@@ -1,8 +1,8 @@
 /* list.h - Generic polymorphic list with pluggable storage backends.
  *
  * Two implementations share one API and one iterator type, so callers never see
- * which is in use.  Both are backed by kmem and neither carries a lock: a list
- * shared across CPUs needs the caller's own.
+ * which is in use.  Both draw on container_alloc (container_alloc.h) and neither carries a lock: a
+ * list shared across CPUs needs the caller's own.
  *
  * ELEMENT OWNERSHIP.  The list owns the storage.  list_alloc hands out an
  * interior pointer into a node (LINKED) or a chunk slot (ARRAY_CHUNK); the
@@ -25,7 +25,7 @@
  *
  * CHOOSING A BACKEND.  Pick ARRAY_CHUNK for many small elements of a fixed
  * size that are allocated and freed repeatedly (its slots are reused, and one
- * kmem allocation covers a whole chunk); pick LINKED when elements are few or
+ * container_alloc covers a whole chunk); pick LINKED when elements are few or
  * long-lived, since its slots are never reused and its removal is a scan. */
 #ifndef WASMOS_LIST_H
 #define WASMOS_LIST_H
@@ -34,13 +34,13 @@
 #include <stdint.h>
 
 typedef enum {
-    /* One kmem allocation per element, pushed at the HEAD of a singly-linked
+    /* One container_alloc per element, pushed at the HEAD of a singly-linked
      * chain: list_alloc is O(1) but iteration yields elements in reverse
      * allocation order, and list_remove is an O(n) scan for the matching
      * payload address that frees the node outright.  config_value is unused, so
-     * the list is bounded only by kmem. */
+     * the list is bounded only by container_alloc. */
     LIST_IMPL_LINKED = 0,
-    /* Elements packed into chunks of config_value slots, one kmem allocation
+    /* Elements packed into chunks of config_value slots, one container_alloc
      * per chunk.  list_alloc reuses the first free slot and is therefore
      * O(total slots), allocating a new chunk only when every existing one is
      * full; list_remove just clears the slot's in-use flag, and chunks are
@@ -75,7 +75,7 @@ typedef struct {
 /* Initialize a list for elements of elem_size bytes.
  * array_chunk_capacity is used only for LIST_IMPL_ARRAY_CHUNK.
  * Returns 0 on success, -1 for a NULL list, elem_size 0, an unknown impl, a
- * zero array_chunk_capacity under LIST_IMPL_ARRAY_CHUNK, or a failed kmem
+ * zero array_chunk_capacity under LIST_IMPL_ARRAY_CHUNK, or a failed container_alloc
  * allocation.  On failure the handle is left zeroed, so calling the rest of the
  * API on it is safe (everything returns NULL/-1). */
 int list_init(list_t* list, uint32_t elem_size, list_impl_t impl, uint32_t array_chunk_capacity);
@@ -85,7 +85,7 @@ int list_init(list_t* list, uint32_t elem_size, list_impl_t impl, uint32_t array
 void list_destroy(list_t* list);
 
 /* Allocate a new zeroed element and return the pointer the caller uses; NULL if
- * the list was never initialised or kmem is exhausted.  The element is added,
+ * the list was never initialised or container_alloc is exhausted.  The element is added,
  * but not appended in any observable order -- see the backend notes above. */
 void* list_alloc(list_t* list);
 

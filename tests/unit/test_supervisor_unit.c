@@ -9,7 +9,9 @@
  * first end is reported as such instead of restarted. A kill on request is
  * refused unless an instance runs, and its end is a failure. What the supervisor
  * reports of its table over SUPERVISOR_IPC_LIST_REQ is each held unit's own
- * state, in ABI values, and never more records than the caller made room for.
+ * state, in ABI values, in submission order, and never more records than the
+ * caller made room for. The table has no fixed size; a retracted unit's id is
+ * not reused, and the first unit submitted is the first spawned.
  * Only a sender holding svc.control changes what runs, and only one also
  * holding spawn.grant hands a unit hardware grants. A unit bound to a parent
  * is killed and respawned, uncounted, when the parent's instance is replaced,
@@ -19,7 +21,8 @@
  * degrades its children; a start brings back a stopped or failed unit with a
  * clear intensity window, and its degraded children with it.
  *
- * Only supervisor_unit.c is linked; time is passed in explicitly.
+ * supervisor_unit.c is linked with the shared idtable and list (src/shared)
+ * over the host heap; time is passed in explicitly.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +66,48 @@ static void start(sv_unit_t* u, uint32_t pid, uint32_t now) {
     CHECK(sv_unit_tick(u, &k_timing, now) == SV_VERDICT_SPAWN, "a due unit is spawned");
     sv_unit_spawn_sent(u);
     sv_unit_spawned(u, &k_timing, pid, now);
+}
+
+static void table_init(sv_table_t* t) {
+    CHECK(sv_table_init(t) == 0, "the table initialises");
+}
+
+/* Parses `spec` at `now` and admits it into `t` from submitter 1; returns the
+ * held unit. */
+static sv_unit_t* put_at(sv_table_t* t, const char* spec, uint32_t now) {
+    sv_unit_t u = parse_ok(spec, now);
+    sv_unit_t* held = 0;
+    CHECK(sv_units_admit(t, &u, 1u, &held) == 0 && held != 0, spec);
+    return held;
+}
+
+static sv_unit_t* put(sv_table_t* t, const char* spec) {
+    return put_at(t, spec, 0);
+}
+
+/* Where sv_units_list hands its records in these tests. */
+typedef struct {
+    wasmos_supervisor_unit_record_t* out;
+    uint32_t cap;
+} sink_t;
+
+static int32_t sink_keep(void* user, uint32_t index, const wasmos_supervisor_unit_record_t* r) {
+    sink_t* sink = (sink_t*)user;
+    if (index >= sink->cap) {
+        return WASMOS_ERR_SUPERVISOR_BAD_DESC;
+    }
+    sink->out[index] = *r;
+    return 0;
+}
+
+/* Lists `t` into out[0..cap); returns the records written. */
+static uint32_t list(sv_table_t* t, wasmos_supervisor_unit_record_t* out, uint32_t cap,
+                     uint32_t* total) {
+    sink_t sink = {out, cap};
+    uint32_t count = 0;
+    CHECK(sv_units_list(t, &k_timing, out ? sink_keep : 0, &sink, cap, &count, total) == 0,
+          "the listing succeeds");
+    return count;
 }
 
 static void test_a_spec_parses_into_its_policy(void) {
@@ -323,22 +368,28 @@ static void test_stale_events_are_ignored(void) {
 }
 
 static void test_the_list_reports_each_held_unit(void) {
-    sv_unit_t units[4];
+    sv_table_t t;
+    sv_unit_t* cli;
+    sv_unit_t* gone;
+    sv_unit_t* pr;
+    sv_verdict_t v = SV_VERDICT_NONE;
     wasmos_supervisor_unit_record_t out[4];
     uint32_t total = 99;
-    memset(units, 0, sizeof(units));
     memset(out, 0x5A, sizeof(out));
-    units[1] = parse_ok("cli@tty1 /c.wap restart=always class=required tty=1", 0);
-    start(&units[1], 12, 0);
-    sv_unit_ready(&units[1], &k_timing, SV_PROBE_NONE, 5);
-    units[3] = parse_ok("probe /p.wap", 0);
-    start(&units[3], 40, 0);
-    (void)sv_unit_exited(&units[3], &k_timing, 7, PROC_EXIT_REASON_TRAPPED, 100);
+    table_init(&t);
+    cli = put(&t, "cli@tty1 /c.wap restart=always class=required tty=1");
+    start(cli, 12, 0);
+    sv_unit_ready(cli, &k_timing, SV_PROBE_NONE, 5);
+    gone = put(&t, "gone /g.wap");
+    pr = put(&t, "probe /p.wap");
+    start(pr, 40, 0);
+    (void)sv_unit_exited(pr, &k_timing, 7, PROC_EXIT_REASON_TRAPPED, 100);
+    CHECK(sv_unit_retract(gone, &v) == 0 && v == SV_VERDICT_RETRACTED, "one is retracted");
+    sv_unit_clear(gone);
 
-    CHECK(sv_units_list(units, 4, &k_timing, out, 4, &total) == 2,
-          "two records, free slots skipped");
+    CHECK(list(&t, out, 4, &total) == 2, "two records, a retracted unit skipped");
     CHECK(total == 2, "two units held");
-    CHECK(strcmp(out[0].name, "cli@tty1") == 0, "table order: cli first");
+    CHECK(strcmp(out[0].name, "cli@tty1") == 0, "submission order: cli first");
     CHECK(out[0].state == SUPERVISOR_UNIT_STATE_RUNNING, "cli is running");
     CHECK(out[0].restart == SUPERVISOR_RESTART_ALWAYS, "cli restart policy");
     CHECK(out[0].cls == SUPERVISOR_CLASS_REQUIRED, "cli class");
@@ -351,22 +402,117 @@ static void test_the_list_reports_each_held_unit(void) {
     CHECK(out[1].last_reason == PROC_EXIT_REASON_TRAPPED && out[1].last_status == 7,
           "the end that caused it");
     CHECK(out[2].name[0] == 0x5A, "nothing written past the records");
+    idtable_destroy(&t);
 }
 
 static void test_a_short_list_reports_the_total(void) {
-    sv_unit_t units[3];
+    sv_table_t t;
     wasmos_supervisor_unit_record_t out[1];
     uint32_t total = 0;
-    memset(units, 0, sizeof(units));
+    table_init(&t);
     for (int i = 0; i < 3; ++i) {
         char spec[32];
         snprintf(spec, sizeof(spec), "u%d /u.wap", i);
-        units[i] = parse_ok(spec, 0);
+        (void)put(&t, spec);
     }
-    CHECK(sv_units_list(units, 3, &k_timing, out, 1, &total) == 1, "one record fits");
+    CHECK(list(&t, out, 1, &total) == 1, "one record fits");
     CHECK(total == 3, "the total says the room was short");
     CHECK(strcmp(out[0].name, "u0") == 0, "the first unit");
-    CHECK(sv_units_list(units, 3, &k_timing, 0, 0, &total) == 0 && total == 3, "a count-only call");
+    CHECK(list(&t, 0, 0, &total) == 0 && total == 3, "a count-only call");
+    idtable_destroy(&t);
+}
+
+/* The table has no fixed size: it holds every unit submitted, well past the
+ * 32 slots it once had, and lists them all in submission order although the
+ * store keeps them in chunks it walks newest first. */
+static void test_the_table_holds_every_unit_submitted(void) {
+    enum { N = 100 };
+    sv_table_t t;
+    static wasmos_supervisor_unit_record_t out[N];
+    uint32_t total = 0;
+    int ordered = 1;
+    int found = 1;
+    table_init(&t);
+    for (int i = 0; i < N; ++i) {
+        char spec[32];
+        snprintf(spec, sizeof(spec), "u%d /u.wap", i);
+        (void)put(&t, spec);
+    }
+    CHECK(sv_units_held(&t) == (uint32_t)N, "every unit is held");
+    for (int i = 0; i < N; ++i) {
+        char name[16];
+        snprintf(name, sizeof(name), "u%d", i);
+        found = found && sv_units_find(&t, name) != 0;
+    }
+    CHECK(found, "and found by name");
+    CHECK(list(&t, out, N, &total) == (uint32_t)N && total == (uint32_t)N, "and listed");
+    for (int i = 0; i < N; ++i) {
+        char name[16];
+        snprintf(name, sizeof(name), "u%d", i);
+        ordered = ordered && strcmp(out[i].name, name) == 0;
+    }
+    CHECK(ordered, "in submission order");
+    idtable_destroy(&t);
+}
+
+/* A retracted unit is skipped at once and its slot returned at the reap; its
+ * id is not handed to the unit that takes its name next, so a late reply for
+ * the old unit finds nothing. */
+static void test_a_retracted_unit_is_reaped_and_its_id_not_reused(void) {
+    sv_table_t t;
+    sv_unit_t* a;
+    sv_unit_t* b;
+    sv_verdict_t v = SV_VERDICT_NONE;
+    list_iter_t it;
+    uint32_t old_id;
+    uint32_t walked = 0;
+    table_init(&t);
+    a = put(&t, "a /a");
+    b = put(&t, "b /b");
+    old_id = a->header.id;
+    CHECK(sv_units_by_id(&t, old_id) == a, "a unit is found by its id");
+    CHECK(sv_unit_retract(a, &v) == 0 && v == SV_VERDICT_RETRACTED, "a is retracted");
+    sv_unit_clear(a);
+    CHECK(a->state == SV_UNIT_FREE && a->header.id == old_id, "cleared in place, its id kept");
+    CHECK(sv_units_find(&t, "a") == 0 && sv_units_by_id(&t, old_id) == 0, "and no longer seen");
+    for (sv_unit_t* u = sv_table_first(&t, &it); u; u = sv_table_next(&it)) {
+        walked++;
+        CHECK(u == b, "a walk sees only b");
+    }
+    CHECK(walked == 1u && sv_units_held(&t) == 1u, "one unit held");
+    CHECK(sv_units_reap(&t) == 1u && sv_units_reap(&t) == 0u, "its slot is reaped once");
+    a = put(&t, "a /a2");
+    CHECK(a->header.id != old_id && sv_units_by_id(&t, old_id) == 0,
+          "the name comes back under a new id");
+    idtable_destroy(&t);
+}
+
+/* Of the units due, the first submitted spawns first, wherever its slot is. */
+static void test_the_next_spawn_is_the_earliest_submitted(void) {
+    sv_table_t t;
+    sv_unit_t* first;
+    sv_unit_t* later;
+    table_init(&t);
+    for (uint32_t i = 0; i < 3u * SV_TABLE_CHUNK; ++i) {
+        char spec[32];
+        snprintf(spec, sizeof(spec), "u%u /u.wap", i);
+        (void)put_at(&t, spec, 1000);
+    }
+    first = sv_units_find(&t, "u0");
+    later = sv_units_find(&t, "u20");
+    CHECK(sv_units_next_spawn(&t, &k_timing, 999) == 0, "nothing is due before its deadline");
+    CHECK(sv_units_next_spawn(&t, &k_timing, 1000) == first, "the first submitted");
+    sv_unit_spawn_sent(first);
+    CHECK(sv_units_next_spawn(&t, &k_timing, 1000) == sv_units_find(&t, "u1"),
+          "then the next, once it is in flight");
+    later->deadline = 0;
+    for (uint32_t i = 1; i < 20u; ++i) {
+        char name[16];
+        snprintf(name, sizeof(name), "u%u", i);
+        sv_unit_spawn_sent(sv_units_find(&t, name));
+    }
+    CHECK(sv_units_next_spawn(&t, &k_timing, 1000) == later, "order is by submission, not slot");
+    idtable_destroy(&t);
 }
 
 /* Brings a parsed unit to a READY instance with `pid` that named `ep` for
@@ -505,100 +651,114 @@ static void test_a_respawn_starts_the_probe_count_over(void) {
 }
 
 static void test_the_list_reports_liveness(void) {
-    sv_unit_t units[2];
+    sv_table_t t;
+    sv_unit_t* probed;
+    sv_unit_t* plain;
     wasmos_supervisor_unit_record_t out[2];
     uint32_t total = 0;
-    memset(units, 0, sizeof(units));
-    units[0] = parse_ok("probed /p.wap probe=4", 0);
-    start_probed(&units[0], 12, 33, 0);
-    probe(&units[0], 1, 0);
-    (void)sv_unit_probe_answered(&units[0], &k_timing, 1, 1);
-    probe(&units[0], 2, 4000);
-    probe(&units[0], 3, 8000);
-    units[1] = parse_ok("plain /p.wap", 0);
-    start(&units[1], 13, 0);
-    sv_unit_ready(&units[1], &k_timing, SV_PROBE_NONE, 0);
+    table_init(&t);
+    probed = put(&t, "probed /p.wap probe=4");
+    start_probed(probed, 12, 33, 0);
+    probe(probed, 1, 0);
+    (void)sv_unit_probe_answered(probed, &k_timing, 1, 1);
+    probe(probed, 2, 4000);
+    probe(probed, 3, 8000);
+    plain = put(&t, "plain /p.wap");
+    start(plain, 13, 0);
+    sv_unit_ready(plain, &k_timing, SV_PROBE_NONE, 0);
 
-    CHECK(sv_units_list(units, 2, &k_timing, out, 2, &total) == 2, "two records");
+    CHECK(list(&t, out, 2, &total) == 2, "two records");
     CHECK(out[0].probe_interval_ms == 4000u, "the probed unit's period");
     CHECK(out[0].probes_answered == 1u && out[0].probe_misses == 1u, "its answers and misses");
     CHECK(out[1].probe_interval_ms == 0u && out[1].probes_answered == 0u,
           "an unprobed unit reports no period");
+    idtable_destroy(&t);
 }
 
 /* A boot table: vt and cli required, logger optional, all in the boot set. */
-static void boot_table(sv_unit_t units[4]) {
-    memset(units, 0, 4 * sizeof(units[0]));
-    units[0] = parse_ok("vt /vt.wap class=required", 0);
-    units[1] = parse_ok("logger /logger.wap", 0);
-    units[3] = parse_ok("cli@tty1 /cli.wap class=critical", 0);
-    for (int i = 0; i < 4; ++i) {
-        units[i].boot = units[i].state != SV_UNIT_FREE;
+typedef struct {
+    sv_table_t t;
+    sv_unit_t* vt;
+    sv_unit_t* logger;
+    sv_unit_t* cli;
+} boot_t;
+
+static void boot_table(boot_t* b) {
+    list_iter_t it;
+    table_init(&b->t);
+    b->vt = put(&b->t, "vt /vt.wap class=required");
+    b->logger = put(&b->t, "logger /logger.wap");
+    b->cli = put(&b->t, "cli@tty1 /cli.wap class=critical");
+    for (sv_unit_t* u = sv_table_first(&b->t, &it); u; u = sv_table_next(&it)) {
+        u->boot = 1;
     }
-    start(&units[0], 10, 0);
-    start(&units[1], 11, 0);
-    start(&units[3], 13, 0);
+    start(b->vt, 10, 0);
+    start(b->logger, 11, 0);
+    start(b->cli, 13, 0);
 }
 
 static void test_boot_completes_when_every_required_unit_is_up(void) {
-    sv_unit_t units[4];
+    boot_t b;
     uint32_t count = 99;
-    boot_table(units);
-    CHECK(sv_boot_check(units, 4, &count, 0) == SV_BOOT_PENDING, "nothing is up yet");
-    sv_unit_ready(&units[0], &k_timing, SV_PROBE_NONE, 5);
-    CHECK(sv_boot_check(units, 4, &count, 0) == SV_BOOT_PENDING, "cli is not up yet");
-    sv_unit_ready(&units[3], &k_timing, SV_PROBE_NONE, 6);
-    CHECK(sv_boot_check(units, 4, &count, 0) == SV_BOOT_COMPLETE && count == 2u,
+    boot_table(&b);
+    CHECK(sv_boot_check(&b.t, &count, 0) == SV_BOOT_PENDING, "nothing is up yet");
+    sv_unit_ready(b.vt, &k_timing, SV_PROBE_NONE, 5);
+    CHECK(sv_boot_check(&b.t, &count, 0) == SV_BOOT_PENDING, "cli is not up yet");
+    sv_unit_ready(b.cli, &k_timing, SV_PROBE_NONE, 6);
+    CHECK(sv_boot_check(&b.t, &count, 0) == SV_BOOT_COMPLETE && count == 2u,
           "vt and cli are up; the optional logger does not count");
-    CHECK(units[0].state == SV_UNIT_RUNNING, "up does not wait to be stable");
+    CHECK(b.vt->state == SV_UNIT_RUNNING, "up does not wait to be stable");
+    idtable_destroy(&b.t);
 }
 
 static void test_a_probed_unit_is_up_once_it_answers(void) {
-    sv_unit_t units[4];
-    boot_table(units);
-    sv_unit_ready(&units[0], &k_timing, 44, 5);
-    sv_unit_ready(&units[3], &k_timing, SV_PROBE_NONE, 5);
-    CHECK(!sv_unit_is_up(&units[0]), "READY alone is not up for a probed unit");
-    CHECK(sv_boot_check(units, 4, 0, 0) == SV_BOOT_PENDING, "so boot waits for it");
-    probe(&units[0], 1, 5);
-    CHECK(sv_unit_probe_answered(&units[0], &k_timing, 1, 6) == 1, "it answers");
-    CHECK(sv_unit_is_up(&units[0]) && sv_boot_check(units, 4, 0, 0) == SV_BOOT_COMPLETE,
-          "and is up");
+    boot_t b;
+    boot_table(&b);
+    sv_unit_ready(b.vt, &k_timing, 44, 5);
+    sv_unit_ready(b.cli, &k_timing, SV_PROBE_NONE, 5);
+    CHECK(!sv_unit_is_up(b.vt), "READY alone is not up for a probed unit");
+    CHECK(sv_boot_check(&b.t, 0, 0) == SV_BOOT_PENDING, "so boot waits for it");
+    probe(b.vt, 1, 5);
+    CHECK(sv_unit_probe_answered(b.vt, &k_timing, 1, 6) == 1, "it answers");
+    CHECK(sv_unit_is_up(b.vt) && sv_boot_check(&b.t, 0, 0) == SV_BOOT_COMPLETE, "and is up");
+    idtable_destroy(&b.t);
 }
 
 static void test_a_required_unit_that_gives_up_fails_the_boot(void) {
-    sv_unit_t units[4];
-    uint32_t index = 99;
-    boot_table(units);
-    sv_unit_ready(&units[3], &k_timing, SV_PROBE_NONE, 5);
-    units[0].restart = SV_RESTART_NEVER;
-    CHECK(sv_unit_exited(&units[0], &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 7) == SV_VERDICT_FAILED,
+    boot_t b;
+    const sv_unit_t* failed = 0;
+    boot_table(&b);
+    sv_unit_ready(b.cli, &k_timing, SV_PROBE_NONE, 5);
+    b.vt->restart = SV_RESTART_NEVER;
+    CHECK(sv_unit_exited(b.vt, &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 7) == SV_VERDICT_FAILED,
           "vt fails for good");
-    CHECK(sv_boot_check(units, 4, 0, &index) == SV_BOOT_FAILED && index == 0u,
+    CHECK(sv_boot_check(&b.t, 0, &failed) == SV_BOOT_FAILED && failed == b.vt,
           "the boot fails, naming vt");
+    idtable_destroy(&b.t);
 }
 
 static void test_an_optional_or_late_unit_does_not_hold_the_boot(void) {
-    sv_unit_t units[4];
-    boot_table(units);
-    sv_unit_ready(&units[0], &k_timing, SV_PROBE_NONE, 5);
-    sv_unit_ready(&units[3], &k_timing, SV_PROBE_NONE, 5);
-    (void)sv_unit_exited(&units[1], &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 6);
-    units[1].restart = SV_RESTART_NEVER;
-    units[2] = parse_ok("late /late.wap class=required", 0);
-    CHECK(sv_boot_check(units, 4, 0, 0) == SV_BOOT_COMPLETE,
+    boot_t b;
+    boot_table(&b);
+    sv_unit_ready(b.vt, &k_timing, SV_PROBE_NONE, 5);
+    sv_unit_ready(b.cli, &k_timing, SV_PROBE_NONE, 5);
+    (void)sv_unit_exited(b.logger, &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 6);
+    b.logger->restart = SV_RESTART_NEVER;
+    (void)put(&b.t, "late /late.wap class=required");
+    CHECK(sv_boot_check(&b.t, 0, 0) == SV_BOOT_COMPLETE,
           "a crashing optional unit and a required unit submitted later do not count");
+    idtable_destroy(&b.t);
 }
 
 static void test_a_restarting_required_unit_holds_the_boot(void) {
-    sv_unit_t units[4];
-    boot_table(units);
-    sv_unit_ready(&units[3], &k_timing, SV_PROBE_NONE, 5);
-    sv_unit_ready(&units[0], &k_timing, SV_PROBE_NONE, 5);
-    CHECK(sv_unit_exited(&units[0], &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 7) ==
-              SV_VERDICT_RESTART,
+    boot_t b;
+    boot_table(&b);
+    sv_unit_ready(b.cli, &k_timing, SV_PROBE_NONE, 5);
+    sv_unit_ready(b.vt, &k_timing, SV_PROBE_NONE, 5);
+    CHECK(sv_unit_exited(b.vt, &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 7) == SV_VERDICT_RESTART,
           "vt crashed and is due again");
-    CHECK(sv_boot_check(units, 4, 0, 0) == SV_BOOT_PENDING, "boot waits for it to come back");
+    CHECK(sv_boot_check(&b.t, 0, 0) == SV_BOOT_PENDING, "boot waits for it to come back");
+    idtable_destroy(&b.t);
 }
 
 /* Writes a wasmos_spawn_caps_v2_t with `ranges` region grants into buf. */
@@ -740,17 +900,6 @@ static void test_listing_is_open_to_everyone(void) {
 
 /* ---------------------------------------------------------- parent links */
 
-/* A table of `n` parsed specs, each admitted in order. */
-static void admit_all(sv_unit_t* units, uint32_t cap, const char* const* specs, uint32_t n) {
-    memset(units, 0, cap * sizeof(*units));
-    for (uint32_t i = 0; i < n; ++i) {
-        sv_unit_t u = parse_ok(specs[i], 0);
-        uint32_t slot = 99;
-        CHECK(sv_units_admit(units, cap, &u, &slot) == 0, specs[i]);
-        CHECK(slot == i, "the first free slot");
-    }
-}
-
 static void test_a_spec_names_its_parent(void) {
     sv_unit_t u =
         parse_ok("fs-wfs@vda /boot/system/drivers/fs-wfs.wap parent=virtio-blk@pci:00:04.0", 0);
@@ -769,37 +918,35 @@ static void test_a_spec_names_its_parent(void) {
 }
 
 static void test_a_unit_is_admitted_only_under_a_held_parent(void) {
-    sv_unit_t units[3];
-    uint32_t slot = 0;
-    static const char* const specs[] = {"p /p"};
-    admit_all(units, 3, specs, 1);
+    sv_table_t t;
+    sv_unit_t* held = 0;
+    sv_unit_t* child_held;
+    table_init(&t);
+    (void)put(&t, "p /p");
     sv_unit_t orphan = parse_ok("c /c parent=nobody", 0);
-    CHECK(sv_units_admit(units, 3, &orphan, &slot) == WASMOS_ERR_SUPERVISOR_NO_PARENT,
+    CHECK(sv_units_admit(&t, &orphan, 1u, &held) == WASMOS_ERR_SUPERVISOR_NO_PARENT,
           "a parent that is not held is refused");
     sv_unit_t dup = parse_ok("p /other", 0);
-    CHECK(sv_units_admit(units, 3, &dup, &slot) == WASMOS_ERR_SUPERVISOR_EXISTS, "a held name");
-    sv_unit_t child = parse_ok("c /c parent=p", 0);
-    CHECK(sv_units_admit(units, 3, &child, &slot) == 0 && slot == 1, "admitted under p");
-    CHECK(units[1].state == SV_UNIT_SPAWN_DUE, "due like any unit: start order is not gated");
-    sv_unit_t third = parse_ok("d /d", 0);
-    sv_unit_t fourth = parse_ok("e /e", 0);
-    CHECK(sv_units_admit(units, 3, &third, &slot) == 0, "the last slot");
-    CHECK(sv_units_admit(units, 3, &fourth, &slot) == WASMOS_ERR_SUPERVISOR_NO_SPACE, "full");
-    CHECK(sv_units_find(units, 3, "c") == 1 && sv_units_find(units, 3, "zz") == -1, "find");
+    CHECK(sv_units_admit(&t, &dup, 1u, &held) == WASMOS_ERR_SUPERVISOR_EXISTS, "a held name");
+    child_held = put(&t, "c /c parent=p");
+    CHECK(child_held->state == SV_UNIT_SPAWN_DUE, "due like any unit: start order is not gated");
+    CHECK(child_held->header.owner_context_id == 1u, "recorded with its submitter");
+    CHECK(sv_units_find(&t, "c") == child_held && sv_units_find(&t, "zz") == 0, "find");
+    idtable_destroy(&t);
 }
 
 static void test_a_unit_under_a_parent_that_is_down_is_held_degraded(void) {
-    sv_unit_t units[2];
-    uint32_t slot = 0;
-    static const char* const specs[] = {"p /p restart=never"};
-    admit_all(units, 2, specs, 1);
-    start(&units[0], 5, 0);
-    CHECK(sv_unit_exited(&units[0], &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 10) ==
-              SV_VERDICT_FAILED,
+    sv_table_t t;
+    sv_unit_t* p;
+    sv_unit_t* c;
+    table_init(&t);
+    p = put(&t, "p /p restart=never");
+    start(p, 5, 0);
+    CHECK(sv_unit_exited(p, &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 10) == SV_VERDICT_FAILED,
           "the parent gives up");
-    sv_unit_t child = parse_ok("c /c parent=p", 20);
-    CHECK(sv_units_admit(units, 2, &child, &slot) == 0, "admitted");
-    CHECK(units[slot].state == SV_UNIT_DEGRADED, "held, not spawned behind a parent that is down");
+    c = put_at(&t, "c /c parent=p", 20);
+    CHECK(c->state == SV_UNIT_DEGRADED, "held, not spawned behind a parent that is down");
+    idtable_destroy(&t);
 }
 
 /* The point of a parent link: the child's state was built against the parent's
@@ -943,37 +1090,43 @@ static void test_a_retracted_unit_is_freed_without_a_failure(void) {
 }
 
 static void test_a_tree_with_a_critical_unit_is_not_retractable(void) {
-    sv_unit_t units[4];
-    static const char* const specs[] = {
-        "ata /a", "part /p parent=ata", "fat /f class=critical parent=part", "other /o"};
-    admit_all(units, 4, specs, 4);
-    CHECK(sv_units_subtree_critical(units, 4, 0), "a grandchild is critical");
-    CHECK(sv_units_subtree_critical(units, 4, 1), "a child is critical");
-    CHECK(!sv_units_subtree_critical(units, 4, 3), "an unrelated unit is not");
+    sv_table_t t;
+    table_init(&t);
+    sv_unit_t* ata = put(&t, "ata /a");
+    sv_unit_t* part = put(&t, "part /p parent=ata");
+    (void)put(&t, "fat /f class=critical parent=part");
+    sv_unit_t* other = put(&t, "other /o");
+    CHECK(sv_units_subtree_critical(&t, ata), "a grandchild is critical");
+    CHECK(sv_units_subtree_critical(&t, part), "a child is critical");
+    CHECK(!sv_units_subtree_critical(&t, other), "an unrelated unit is not");
+    idtable_destroy(&t);
 }
 
 static void test_the_list_reports_the_parent_and_degraded(void) {
-    sv_unit_t units[2];
+    sv_table_t t;
     wasmos_supervisor_unit_record_t out[2];
     uint32_t total = 0;
-    static const char* const specs[] = {"p /p", "c /c parent=p"};
-    admit_all(units, 2, specs, 2);
-    (void)sv_unit_parent_event(&units[1], &k_timing, SV_PARENT_GONE, 0);
-    CHECK(sv_units_list(units, 2, &k_timing, out, 2, &total) == 2u, "two records");
+    table_init(&t);
+    (void)put(&t, "p /p");
+    sv_unit_t* c = put(&t, "c /c parent=p");
+    (void)sv_unit_parent_event(c, &k_timing, SV_PARENT_GONE, 0);
+    CHECK(list(&t, out, 2, &total) == 2u, "two records");
     CHECK(out[0].parent[0] == '\0' && strcmp(out[1].parent, "p") == 0, "the parent");
     CHECK(out[1].state == SUPERVISOR_UNIT_STATE_DEGRADED, "degraded, in its ABI value");
     CHECK(strcmp(sv_state_name(SV_UNIT_DEGRADED), "degraded") == 0, "its name");
+    idtable_destroy(&t);
 }
 
 static void test_a_degraded_boot_unit_fails_the_boot(void) {
-    sv_unit_t units[1];
-    uint32_t index = 9;
-    static const char* const specs[] = {"c /c class=required"};
-    admit_all(units, 1, specs, 1);
-    units[0].boot = 1;
-    units[0].state = SV_UNIT_DEGRADED;
-    CHECK(sv_boot_check(units, 1, 0, &index) == SV_BOOT_FAILED && index == 0u,
+    sv_table_t t;
+    const sv_unit_t* failed = 0;
+    table_init(&t);
+    sv_unit_t* c = put(&t, "c /c class=required");
+    c->boot = 1;
+    c->state = SV_UNIT_DEGRADED;
+    CHECK(sv_boot_check(&t, 0, &failed) == SV_BOOT_FAILED && failed == c,
           "a degraded unit will not come up");
+    idtable_destroy(&t);
 }
 
 static void test_a_retract_without_svc_control_is_refused(void) {
@@ -1170,6 +1323,9 @@ int main(void) {
     test_stale_events_are_ignored();
     test_the_list_reports_each_held_unit();
     test_a_short_list_reports_the_total();
+    test_the_table_holds_every_unit_submitted();
+    test_a_retracted_unit_is_reaped_and_its_id_not_reused();
+    test_the_next_spawn_is_the_earliest_submitted();
     test_a_spec_names_its_probe_period_in_scaled_seconds();
     test_a_unit_that_names_no_endpoint_is_never_probed();
     test_a_unit_that_answers_stays_up();

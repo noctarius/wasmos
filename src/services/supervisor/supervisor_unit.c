@@ -619,129 +619,239 @@ int sv_unit_deadline(const sv_unit_t* unit, uint32_t* out) {
     return have;
 }
 
-uint32_t sv_units_list(const sv_unit_t* units, uint32_t n, const sv_timing_t* timing,
-                       wasmos_supervisor_unit_record_t* out, uint32_t capacity, uint32_t* total) {
-    uint32_t held = 0;
-    uint32_t written = 0;
-    for (uint32_t i = 0; units && i < n; ++i) {
-        const sv_unit_t* u = &units[i];
-        wasmos_supervisor_unit_record_t* r;
-        if (u->state == SV_UNIT_FREE) {
-            continue;
-        }
-        held++;
-        if (!out || written >= capacity) {
-            continue;
-        }
-        r = &out[written++];
-        memset(r, 0, sizeof(*r));
-        memcpy(r->name, u->name, sizeof(u->name));
-        r->state = (uint32_t)u->state;
-        r->restart = (uint32_t)u->restart;
-        r->cls = (uint32_t)u->cls;
-        r->tty = u->tty;
-        r->pid = u->pid;
-        r->restart_count = u->restart_count;
-        r->last_reason = u->last_reason;
-        r->last_status = u->last_status;
-        r->probe_interval_ms = sv_is_probed(u) ? sv_unit_probe_interval(u, timing) : 0u;
-        r->probes_answered = u->probes_answered;
-        r->probe_misses = u->probe_misses;
-        memcpy(r->parent, u->parent, sizeof(u->parent));
-    }
-    if (total) {
-        *total = held;
-    }
-    return written;
-}
-
 int sv_unit_is_up(const sv_unit_t* unit) {
     return unit && (unit->state == SV_UNIT_RUNNING || unit->state == SV_UNIT_STABLE) &&
            !sv_awaits_first_answer(unit);
 }
 
-int32_t sv_units_find(const sv_unit_t* units, uint32_t n, const char* name) {
-    for (uint32_t i = 0; units && name && i < n; ++i) {
-        if (units[i].state != SV_UNIT_FREE && strcmp(units[i].name, name) == 0) {
-            return (int32_t)i;
-        }
-    }
-    return -1;
-}
+/* ------------------------------------------------------------------ table */
 
-int32_t sv_units_admit(sv_unit_t* units, uint32_t n, const sv_unit_t* unit, uint32_t* slot) {
-    int32_t free_slot = -1;
-    int32_t parent = -1;
-    if (!units || !unit || !slot) {
-        return WASMOS_ERR_SUPERVISOR_BAD_SPEC;
-    }
-    if (sv_units_find(units, n, unit->name) >= 0) {
-        return WASMOS_ERR_SUPERVISOR_EXISTS;
-    }
-    if (unit->parent[0] != '\0') {
-        parent = sv_units_find(units, n, unit->parent);
-        if (parent < 0 || units[parent].stop == SV_STOP_RETRACT) {
-            return WASMOS_ERR_SUPERVISOR_NO_PARENT;
-        }
-    }
-    for (uint32_t i = 0; i < n; ++i) {
-        if (units[i].state == SV_UNIT_FREE) {
-            free_slot = (int32_t)i;
-            break;
-        }
-    }
-    if (free_slot < 0) {
+int32_t sv_table_init(sv_table_t* table) {
+    if (!table ||
+        idtable_init(table, (uint32_t)sizeof(sv_unit_t), SV_TABLE_CHUNK, 0u) != WASMOS_OK) {
         return WASMOS_ERR_SUPERVISOR_NO_SPACE;
     }
-    units[free_slot] = *unit;
-    if (parent >= 0) {
-        sv_state_t ps = units[parent].state;
-        if (ps == SV_UNIT_STOPPED || ps == SV_UNIT_FAILED || ps == SV_UNIT_DEGRADED) {
-            units[free_slot].state = SV_UNIT_DEGRADED;
-        }
-    }
-    *slot = (uint32_t)free_slot;
     return 0;
 }
 
-/* Units are admitted only under a parent already held and names are unique,
- * so the parent links form a forest; `depth` bounds the walk regardless. */
-static int sv_subtree_critical(const sv_unit_t* units, uint32_t n, uint32_t index, uint32_t depth) {
-    if (units[index].cls == SV_CLASS_CRITICAL) {
-        return 1;
+static sv_unit_t* sv_table_held(sv_unit_t* unit, list_iter_t* it) {
+    while (unit && unit->state == SV_UNIT_FREE) {
+        unit = (sv_unit_t*)idtable_next(it);
     }
-    if (depth >= n) {
+    return unit;
+}
+
+sv_unit_t* sv_table_first(sv_table_t* table, list_iter_t* it) {
+    return sv_table_held((sv_unit_t*)idtable_first(table, it), it);
+}
+
+sv_unit_t* sv_table_next(list_iter_t* it) {
+    return sv_table_held((sv_unit_t*)idtable_next(it), it);
+}
+
+uint32_t sv_units_held(sv_table_t* table) {
+    list_iter_t it;
+    uint32_t held = 0;
+    for (sv_unit_t* u = sv_table_first(table, &it); u; u = sv_table_next(&it)) {
+        held++;
+    }
+    return held;
+}
+
+sv_unit_t* sv_units_by_id(sv_table_t* table, uint32_t id) {
+    sv_unit_t* unit = (sv_unit_t*)idtable_get(table, id);
+    return unit && unit->state != SV_UNIT_FREE ? unit : 0;
+}
+
+sv_unit_t* sv_units_find(sv_table_t* table, const char* name) {
+    list_iter_t it;
+    if (!name) {
         return 0;
     }
-    for (uint32_t i = 0; i < n; ++i) {
-        if (units[i].state != SV_UNIT_FREE && i != index &&
-            strcmp(units[i].parent, units[index].name) == 0 &&
-            sv_subtree_critical(units, n, i, depth + 1u)) {
+    for (sv_unit_t* u = sv_table_first(table, &it); u; u = sv_table_next(&it)) {
+        if (strcmp(u->name, name) == 0) {
+            return u;
+        }
+    }
+    return 0;
+}
+
+/* Ids rise in submission order until the id counter wraps (2^32 - 2
+ * submissions), after which this order is merely deterministic. */
+sv_unit_t* sv_units_after(sv_table_t* table, uint32_t after) {
+    list_iter_t it;
+    sv_unit_t* best = 0;
+    for (sv_unit_t* u = sv_table_first(table, &it); u; u = sv_table_next(&it)) {
+        if (u->header.id > after && (!best || u->header.id < best->header.id)) {
+            best = u;
+        }
+    }
+    return best;
+}
+
+int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, uint32_t submitter,
+                       sv_unit_t** out) {
+    sv_unit_t* parent = 0;
+    sv_unit_t* slot;
+    idtable_header_t header;
+    int status = WASMOS_OK;
+    if (!table || !unit || !out) {
+        return WASMOS_ERR_SUPERVISOR_BAD_SPEC;
+    }
+    if (sv_units_find(table, unit->name)) {
+        return WASMOS_ERR_SUPERVISOR_EXISTS;
+    }
+    if (unit->parent[0] != '\0') {
+        parent = sv_units_find(table, unit->parent);
+        if (!parent || parent->stop == SV_STOP_RETRACT) {
+            return WASMOS_ERR_SUPERVISOR_NO_PARENT;
+        }
+    }
+    slot = (sv_unit_t*)idtable_alloc(table, submitter, &status);
+    if (!slot) {
+        return WASMOS_ERR_SUPERVISOR_NO_SPACE;
+    }
+    header = slot->header;
+    *slot = *unit;
+    slot->header = header;
+    if (parent) {
+        sv_state_t ps = parent->state;
+        if (ps == SV_UNIT_STOPPED || ps == SV_UNIT_FAILED || ps == SV_UNIT_DEGRADED) {
+            slot->state = SV_UNIT_DEGRADED;
+        }
+    }
+    *out = slot;
+    return 0;
+}
+
+void sv_unit_clear(sv_unit_t* unit) {
+    idtable_header_t header;
+    if (!unit) {
+        return;
+    }
+    header = unit->header;
+    memset(unit, 0, sizeof(*unit));
+    unit->header = header;
+    unit->state = SV_UNIT_FREE;
+}
+
+uint32_t sv_units_reap(sv_table_t* table) {
+    uint32_t reaped = 0;
+    /* Restarted after each release, which invalidates the walk. */
+    for (;;) {
+        list_iter_t it;
+        sv_unit_t* victim = 0;
+        for (sv_unit_t* u = (sv_unit_t*)idtable_first(table, &it); u;
+             u = (sv_unit_t*)idtable_next(&it)) {
+            if (u->state == SV_UNIT_FREE) {
+                victim = u;
+                break;
+            }
+        }
+        if (!victim || idtable_free(table, victim->header.id) != WASMOS_OK) {
+            return reaped;
+        }
+        reaped++;
+    }
+}
+
+/* Units are admitted only under a parent already held and names are unique,
+ * so the parent links form a forest; `depth` bounds the walk regardless, by
+ * the number of units held. */
+static int sv_subtree_critical(sv_table_t* table, const sv_unit_t* unit, uint32_t depth,
+                               uint32_t held) {
+    list_iter_t it;
+    if (unit->cls == SV_CLASS_CRITICAL) {
+        return 1;
+    }
+    if (depth >= held) {
+        return 0;
+    }
+    for (sv_unit_t* c = sv_table_first(table, &it); c; c = sv_table_next(&it)) {
+        if (c != unit && strcmp(c->parent, unit->name) == 0 &&
+            sv_subtree_critical(table, c, depth + 1u, held)) {
             return 1;
         }
     }
     return 0;
 }
 
-int sv_units_subtree_critical(const sv_unit_t* units, uint32_t n, uint32_t index) {
-    if (!units || index >= n || units[index].state == SV_UNIT_FREE) {
+int sv_units_subtree_critical(sv_table_t* table, const sv_unit_t* unit) {
+    if (!table || !unit || unit->state == SV_UNIT_FREE) {
         return 0;
     }
-    return sv_subtree_critical(units, n, index, 0);
+    return sv_subtree_critical(table, unit, 0, sv_units_held(table));
 }
 
-sv_boot_t sv_boot_check(const sv_unit_t* units, uint32_t n, uint32_t* count, uint32_t* index) {
+sv_unit_t* sv_units_next_spawn(sv_table_t* table, const sv_timing_t* timing, uint32_t now) {
+    list_iter_t it;
+    sv_unit_t* best = 0;
+    for (sv_unit_t* u = sv_table_first(table, &it); u; u = sv_table_next(&it)) {
+        if (u->state == SV_UNIT_SPAWN_DUE && sv_unit_tick(u, timing, now) == SV_VERDICT_SPAWN &&
+            (!best || u->header.id < best->header.id)) {
+            best = u;
+        }
+    }
+    return best;
+}
+
+static void sv_unit_record(const sv_unit_t* u, const sv_timing_t* timing,
+                           wasmos_supervisor_unit_record_t* r) {
+    memset(r, 0, sizeof(*r));
+    memcpy(r->name, u->name, sizeof(u->name));
+    r->state = (uint32_t)u->state;
+    r->restart = (uint32_t)u->restart;
+    r->cls = (uint32_t)u->cls;
+    r->tty = u->tty;
+    r->pid = u->pid;
+    r->restart_count = u->restart_count;
+    r->last_reason = u->last_reason;
+    r->last_status = u->last_status;
+    r->probe_interval_ms = sv_is_probed(u) ? sv_unit_probe_interval(u, timing) : 0u;
+    r->probes_answered = u->probes_answered;
+    r->probe_misses = u->probe_misses;
+    memcpy(r->parent, u->parent, sizeof(u->parent));
+}
+
+int32_t sv_units_list(sv_table_t* table, const sv_timing_t* timing, sv_record_sink_t sink,
+                      void* user, uint32_t capacity, uint32_t* count, uint32_t* total) {
+    uint32_t held = sv_units_held(table);
+    uint32_t written = 0;
+    /* Submission order: the boot chain first, then each unit as it came. A
+     * walk in id order is quadratic, which a listing of a few dozen units
+     * affords and the store's own order would not give. */
+    for (sv_unit_t* u = sv_units_after(table, 0); u && sink && written < capacity;
+         u = sv_units_after(table, u->header.id)) {
+        wasmos_supervisor_unit_record_t record;
+        int32_t rc;
+        sv_unit_record(u, timing, &record);
+        rc = sink(user, written, &record);
+        if (rc != 0) {
+            return rc;
+        }
+        written++;
+    }
+    if (count) {
+        *count = written;
+    }
+    if (total) {
+        *total = held;
+    }
+    return 0;
+}
+
+sv_boot_t sv_boot_check(sv_table_t* table, uint32_t* count, const sv_unit_t** failed) {
+    list_iter_t it;
     uint32_t up = 0;
     int pending = 0;
-    for (uint32_t i = 0; units && i < n; ++i) {
-        const sv_unit_t* u = &units[i];
-        if (u->state == SV_UNIT_FREE || !u->boot || u->cls == SV_CLASS_OPTIONAL) {
+    for (sv_unit_t* u = sv_table_first(table, &it); u; u = sv_table_next(&it)) {
+        if (!u->boot || u->cls == SV_CLASS_OPTIONAL) {
             continue;
         }
         if (u->state == SV_UNIT_FAILED || u->state == SV_UNIT_STOPPED ||
             u->state == SV_UNIT_DEGRADED) {
-            if (index) {
-                *index = i;
+            if (failed) {
+                *failed = u;
             }
             return SV_BOOT_FAILED;
         }

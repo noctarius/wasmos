@@ -1603,7 +1603,7 @@ static void test_a_wrapped_id_never_collides_with_a_live_endpoint(void) {
 
     ipc_endpoints_release_owner(ctx);
     /* Rewind the counter for whatever runs next, but leave the wrapped flag SET.
-     * idtable_alloc_id (src/kernel/idtable.c) scans for a live collision only
+     * idtable_alloc_id (src/shared/idtable.c) scans for a live collision only
      * once that flag is on, so clearing it here would hand the next case low ids
      * with no collision check, and an endpoint still alive at such an id would
      * gain a second, ambiguous owner. The flag is never cleared in production

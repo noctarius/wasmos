@@ -561,8 +561,6 @@ enum {
 enum {
     /* Current wasmos_supervisor_list_desc_t and record layout (3: parent). */
     SUPERVISOR_LIST_DESC_VERSION = 3,
-    /* Units the supervisor's table holds: a list sized for this many records is never short. */
-    SUPERVISOR_UNITS_MAX = 32,
 };
 
 /* Where a supervised unit is in its lifecycle, as a

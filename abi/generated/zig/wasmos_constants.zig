@@ -487,8 +487,6 @@ pub const SUPERVISOR_UNIT_DESC_VERSION: i32 = 1;
 /// A reader MUST reject a descriptor whose version it does not know.
 /// Current wasmos_supervisor_list_desc_t and record layout (3: parent).
 pub const SUPERVISOR_LIST_DESC_VERSION: i32 = 3;
-/// Units the supervisor's table holds: a list sized for this many records is never short.
-pub const SUPERVISOR_UNITS_MAX: i32 = 32;
 
 // supervisor_unit_state
 /// Where a supervised unit is in its lifecycle, as a

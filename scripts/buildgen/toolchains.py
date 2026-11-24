@@ -412,6 +412,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-I{runtime_inc}",
         f"-I{srcdir / 'src/kernel'}",
         f"-I{srcdir / 'src/kernel/include'}",
+        f"-I{srcdir / 'src/shared'}",
         f"-I{srcdir / 'src/drivers/include'}",
         f"-I{srcdir / 'abi/generated/c'}",
         f"-B{lld_dir}",

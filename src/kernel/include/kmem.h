@@ -3,7 +3,8 @@
  * Slab-backed (kalloc_small/kfree_small, one global kernel heap), with a fixed
  * early-boot arena fallback for allocations made before the slab allocator is
  * initialized or once it is exhausted.  Shared by the generic container
- * primitives (list.c, hashmap.c); not tied to any one of them.
+ * primitives (src/shared list and idtable through container_alloc, hashmap.c);
+ * not tied to any one of them.
  *
  * kmem must not use the plain libc malloc/free: on the wasm3 backend that heap
  * is per-process, so kernel-global container nodes allocated from it dangle the

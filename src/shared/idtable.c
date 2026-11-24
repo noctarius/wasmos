@@ -1,4 +1,4 @@
-/* idtable.c - id-addressed, owner-scoped table of kernel objects.
+/* idtable.c - id-addressed, owner-scoped object table.
  *
  * See idtable.h for the contract and docs/architecture/35-kernel-object-tables.md
  * for the pattern. Every function here assumes the caller's table lock is held.
@@ -153,6 +153,30 @@ void* idtable_get(idtable_t* table, uint32_t id) {
         elem = list_next(&it);
     }
     return 0;
+}
+
+/* Store slots are live exactly while in_use is set (it is cleared just before
+ * list_remove), so the walk skips nothing in practice; the check keeps the
+ * contract independent of that ordering. */
+static void* idtable_live_from(void* elem, list_iter_t* it) {
+    while (elem && !idtable_header(elem)->in_use) {
+        elem = list_next(it);
+    }
+    return elem;
+}
+
+void* idtable_first(idtable_t* table, list_iter_t* it) {
+    if (!table || !it) {
+        return 0;
+    }
+    return idtable_live_from(list_first(&table->store, it), it);
+}
+
+void* idtable_next(list_iter_t* it) {
+    if (!it) {
+        return 0;
+    }
+    return idtable_live_from(list_next(it), it);
 }
 
 int idtable_free(idtable_t* table, uint32_t id) {

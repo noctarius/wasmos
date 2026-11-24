@@ -70,8 +70,12 @@ the same manifest, so a new `.c` needs no other edit.
   binary (args carry `-I` paths such as `src/kernel/include` or
   `src/libsys/wasm/include` plus the sources), and a `(RUN, name, args)` entry runs
   it. `ninja -C out/<dir> run-kernel-unit-tests` runs every suite in order.
-- Modules using `list_t` link `list.c list_linked.c list_array_chunk.c kmem.c` +
-  `tests/unit/stubs_slab.c` (see `test_subsystem_registry` / `test_service_class_registry`).
+- Modules using `list_t` link `src/shared/{list,list_linked,list_array_chunk}.c`
+  and `kmem.c` (which defines the containers' `container_alloc`) +
+  `tests/unit/stubs_slab.c`, with `src/shared` on the include path (see
+  `test_subsystem_registry` / `test_service_class_registry`). A test of guest code
+  that uses them links `src/shared/container_alloc_libc.c` instead of `kmem.c`
+  (`test_supervisor_unit`).
 - `-Isrc/kernel/include` shadows `<stdio.h>` with the kernel's; use `printf` (not
   `stderr`) in these tests.
 

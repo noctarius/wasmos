@@ -2,7 +2,8 @@
  * docs/architecture/35-kernel-object-tables.md).
  *
  * The cases below are the contract its callers -- the ipc.c endpoint and select
- * tables -- depend on: a store that grows out of kmem, ids that never collide
+ * tables and the supervisor's unit table -- depend on: a store that grows out of
+ * container_alloc (kmem here), ids that never collide
  * with a live object even across a counter wrap, lookup from nothing but an id,
  * a per-owner bound so one context cannot take every slot, and wholesale
  * release when a context dies. A wrapped id landing on a live endpoint and an
@@ -247,6 +248,47 @@ static void test_bad_arguments_are_refused(void) {
     idtable_destroy(&table);
 }
 
+/* A walk visits every live element exactly once, across chunk boundaries, and
+ * never a freed one. */
+static void test_a_walk_visits_each_live_element_once(void) {
+    idtable_t table;
+    uint32_t ids[3u * CHUNK_CAPACITY];
+    uint32_t seen[3u * CHUNK_CAPACITY] = {0};
+    uint32_t n = 3u * CHUNK_CAPACITY;
+    uint32_t visited = 0;
+    list_iter_t it;
+    int status = WASMOS_OK;
+
+    table_init(&table, 0);
+    CHECK(idtable_first(&table, &it) == 0, "an empty table has nothing to walk");
+    for (uint32_t i = 0; i < n; ++i) {
+        thing_t* t = (thing_t*)idtable_alloc(&table, 1u, &status);
+        CHECK(t != 0, "allocated");
+        ids[i] = t ? t->header.id : 0u;
+        if (t) {
+            t->payload = i;
+        }
+    }
+    /* Every third element goes, in each chunk. */
+    for (uint32_t i = 0; i < n; i += 3u) {
+        CHECK(idtable_free(&table, ids[i]) == WASMOS_OK, "freed");
+    }
+    for (thing_t* t = (thing_t*)idtable_first(&table, &it); t; t = (thing_t*)idtable_next(&it)) {
+        visited++;
+        CHECK(t->payload < n && t->payload % 3u != 0u, "only a live element is visited");
+        if (t->payload < n) {
+            seen[t->payload]++;
+        }
+    }
+    CHECK(visited == n - n / 3u, "every live element is visited");
+    for (uint32_t i = 0; i < n; ++i) {
+        CHECK(seen[i] == (i % 3u != 0u ? 1u : 0u), "each live element once");
+    }
+    CHECK(idtable_first(0, &it) == 0 && idtable_next(0) == 0,
+          "a NULL table or iterator walks nothing");
+    idtable_destroy(&table);
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_alloc_assigns_an_id_and_lookup_finds_it),
@@ -256,6 +298,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_zero_quota_is_unbounded),
         WASMOS_TEST_CASE(test_release_owner_takes_only_that_owner),
         WASMOS_TEST_CASE(test_bad_arguments_are_refused),
+        WASMOS_TEST_CASE(test_a_walk_visits_each_live_element_once),
     };
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */

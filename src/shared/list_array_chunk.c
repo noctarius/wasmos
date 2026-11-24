@@ -1,7 +1,7 @@
 /* list_array_chunk.c - Chunk-array list backend for list.h.
  *
  * Elements are packed into chunks of list_init's config_value slots (rejected
- * if zero), one kmem_alloc per chunk instead of one per element. A slot is a
+ * if zero), one container_alloc per chunk instead of one per element. A slot is a
  * LIST_ARRAY_SLOT_ALIGN-byte header whose first byte is the in-use flag,
  * followed by the payload; the stride is rounded up so every payload stays
  * 8-byte aligned.
@@ -12,7 +12,7 @@
  * Iteration therefore visits the newest chunk first, and an element added
  * during a walk may land in a slot the iterator has already passed. */
 #include "list_internal.h"
-#include "kmem.h"
+#include "container_alloc.h"
 #include "string.h"
 
 typedef struct list_array_chunk {
@@ -55,10 +55,10 @@ static void list_array_chunk_destroy(list_t* list) {
     list_array_chunk_t* chunk = state ? state->head : 0;
     while (chunk) {
         list_array_chunk_t* next = chunk->next;
-        kmem_free(chunk);
+        container_free(chunk);
         chunk = next;
     }
-    kmem_free(state);
+    container_free(state);
 }
 
 static void* list_array_chunk_alloc(list_t* list) {
@@ -82,7 +82,7 @@ static void* list_array_chunk_alloc(list_t* list) {
 
     uint64_t alloc_size =
         sizeof(list_array_chunk_t) + (uint64_t)state->chunk_capacity * (uint64_t)stride;
-    chunk = (list_array_chunk_t*)kmem_alloc((size_t)alloc_size);
+    chunk = (list_array_chunk_t*)container_alloc((size_t)alloc_size);
     if (!chunk) {
         return 0;
     }
@@ -164,7 +164,7 @@ int list_array_chunk_impl_init(list_t* list) {
     if (!list || list->elem_size == 0 || list->config_value == 0) {
         return -1;
     }
-    state = (list_array_chunk_state_t*)kmem_alloc(sizeof(list_array_chunk_state_t));
+    state = (list_array_chunk_state_t*)container_alloc(sizeof(list_array_chunk_state_t));
     if (!state) {
         return -1;
     }

@@ -506,8 +506,9 @@ silently dropped. The slab is guarded by `g_slab_lock`, so `kalloc_small` /
 #### kmem: kernel container allocator
 
 `src/kernel/kmem.c` is the allocator for generic kernel container metadata —
-the nodes of `list.c` and `hashmap.c` (e.g. the xfer-buffer registry's object
-and borrow lists). It allocates from the global slab (`kalloc_small` /
+the nodes of `hashmap.c` and of the shared `list` and `idtable` containers
+(`src/shared`, through their `container_alloc` hook; e.g. the xfer-buffer
+registry's object and borrow lists). It allocates from the global slab (`kalloc_small` /
 `kfree_small`) with a fixed early-boot arena as a fallback for allocations that
 happen before `slab_init()` or when a class is exhausted.
 

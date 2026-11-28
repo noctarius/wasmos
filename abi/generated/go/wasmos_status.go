@@ -51,6 +51,7 @@ const (
 	WASMOS_ERR_DOMAIN_BLOCK_DEV uint16 = 25
 	WASMOS_ERR_DOMAIN_SUPERVISOR uint16 = 26
 	WASMOS_ERR_DOMAIN_DISPLAY uint16 = 27
+	WASMOS_ERR_DOMAIN_KEYRING uint16 = 28
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -290,6 +291,7 @@ const (
 	WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL int32 = -0x0013000D // a ring-3 host-call trap carried an ordinal that names no host call
 	WASMOS_ERR_KERNEL_KEY_UNSUPPORTED int32 = -0x0013000E // a key offered to the kernel's trusted-key table is not a DER Ed25519 SubjectPublicKeyInfo, the only form the kernel verifies with
 	WASMOS_ERR_KERNEL_KEYRING_FULL int32 = -0x0013000F // the kernel's trusted-key table holds as many keys as it can; the key was not registered
+	WASMOS_ERR_KERNEL_SYSTEM_KEY int32 = -0x00130010 // the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -348,6 +350,10 @@ const (
 	WASMOS_ERR_DISPLAY_DEVICE int32 = -0x001B0003 // the device refused a transfer or flush command (a virtio-gpu error response)
 	WASMOS_ERR_DISPLAY_BUSY int32 = -0x001B0004 // the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds
 	WASMOS_ERR_DISPLAY_NOT_PRESENTER int32 = -0x001B0005 // FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to "display"; the presenter is unchanged
+	WASMOS_ERR_KEYRING_STAGE int32 = -0x001C0001 // a request payload could not be staged in a transfer buffer
+	WASMOS_ERR_KEYRING_SVC_REGISTER int32 = -0x001C0002 // the process manager refused the keyring's service name, so nothing can wait for it
+	WASMOS_ERR_KEYRING_NOTIFY_READY int32 = -0x001C0003 // the keyring could not report ready to the process manager
+	WASMOS_ERR_KEYRING_HANDLER int32 = -0x001C0004 // the keyring's event loop has no free slot for a message handler it needs
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -448,6 +454,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "supervisor"
 	case WASMOS_ERR_DOMAIN_DISPLAY:
 		return "display"
+	case WASMOS_ERR_DOMAIN_KEYRING:
+		return "keyring"
 	default:
 		return "unknown"
 	}
@@ -923,6 +931,8 @@ func WasmosStrerror(c int32) string {
 		return "a key offered to the kernel's trusted-key table is not a DER Ed25519 SubjectPublicKeyInfo, the only form the kernel verifies with"
 	case WASMOS_ERR_KERNEL_KEYRING_FULL:
 		return "the kernel's trusted-key table holds as many keys as it can; the key was not registered"
+	case WASMOS_ERR_KERNEL_SYSTEM_KEY:
+		return "the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:
@@ -1039,6 +1049,14 @@ func WasmosStrerror(c int32) string {
 		return "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds"
 	case WASMOS_ERR_DISPLAY_NOT_PRESENTER:
 		return "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged"
+	case WASMOS_ERR_KEYRING_STAGE:
+		return "a request payload could not be staged in a transfer buffer"
+	case WASMOS_ERR_KEYRING_SVC_REGISTER:
+		return "the process manager refused the keyring's service name, so nothing can wait for it"
+	case WASMOS_ERR_KEYRING_NOTIFY_READY:
+		return "the keyring could not report ready to the process manager"
+	case WASMOS_ERR_KEYRING_HANDLER:
+		return "the keyring's event loop has no free slot for a message handler it needs"
 	default:
 		return "unknown error"
 	}

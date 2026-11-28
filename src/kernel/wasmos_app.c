@@ -791,11 +791,11 @@ int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len) {
     uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
     wasmos_app_key_id(der, der_len, id);
     /* The system key is compiled in and stays the only key that grants
-     * privilege: registering it changes nothing. */
+     * privilege: registering it changes nothing, and says so. */
     uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
     wasmos_app_system_key_id(system_id);
     if (memcmp(id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
-        return WASMOS_OK;
+        return WASMOS_ERR_KERNEL_SYSTEM_KEY;
     }
     int rc = WASMOS_OK;
     ksync_spinlock_lock(&g_trusted_keys_lock);
@@ -817,8 +817,12 @@ int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len) {
     return rc;
 }
 
+int wasmos_app_keyring_authorized(uint32_t context_id) {
+    return capability_has(context_id, CAP_KEYRING_REGISTER) ? 1 : 0;
+}
+
 int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len) {
-    if (!capability_has(context_id, CAP_KEYRING_REGISTER)) {
+    if (!wasmos_app_keyring_authorized(context_id)) {
         return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
     }
     uint8_t copy[sizeof(k_ed25519_spki_prefix) + 32u];

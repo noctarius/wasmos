@@ -40,4 +40,10 @@ void keyring_key_id(const uint8_t* der, uint32_t len, uint8_t id[KEYRING_KEY_ID_
 int keyring_listing_next(const char* listing, uint32_t len, uint32_t* pos, char* name,
                          uint32_t cap);
 
+/* How much of a directory listing to read: all `len` bytes when the listing is
+ * whole, and when it was cut short (`cut`), only up to and including its last
+ * '\n' -- the entry after it may be a longer name cut in mid-word, which must
+ * not be taken for another file ("vendor.pem.revoked" cut to "vendor.pem"). */
+uint32_t keyring_listing_usable(const char* listing, uint32_t len, int cut);
+
 #endif /* WASMOS_KEYRING_PEM_H */

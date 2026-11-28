@@ -1002,8 +1002,9 @@ extern int32_t wasmos_rtc_efi_set(int32_t buf, int32_t len) WASMOS_WASM_IMPORT("
  * the key verifies then starts as a publisher's (docs/architecture/10,
  * "Signed Packages"); the kernel derives the key's id itself and verifies
  * Ed25519 only. Requires the keyring.register capability
- * (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0, also for a key already
- * registered and for the system key, which stays the only key that grants
+ * (WASMOS_ERR_KERNEL_NOT_AUTHORIZED), checked before anything else. Returns
+ * 0, also for a key already registered; WASMOS_ERR_KERNEL_SYSTEM_KEY for the
+ * system key, which is compiled in and stays the only key that grants
  * privilege; WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for anything but an Ed25519
  * key; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full. A buffer
  * outside linear memory traps the module under wasm3 and answers

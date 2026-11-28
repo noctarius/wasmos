@@ -491,11 +491,14 @@ static int test_a_registered_key_makes_a_publisher(void) {
         wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID) {
         return __LINE__;
     }
-    /* Registering the system key changes nothing: it still grants privilege. */
+    /* The system key is compiled in: registering it is answered SYSTEM_KEY and
+     * changes nothing -- it still grants privilege and takes no table slot.
+     * Regression: PR #102 review -- it was answered OK, so the keyring counted
+     * it as a registered key the kernel never held. */
     uint8_t system_der[44];
     key_der(SYSTEM_SEED, system_der);
     len = sign_blob(build(1, aot, 1, 0));
-    if (wasmos_app_trust_register(system_der, sizeof(system_der)) != WASMOS_OK ||
+    if (wasmos_app_trust_register(system_der, sizeof(system_der)) != WASMOS_ERR_KERNEL_SYSTEM_KEY ||
         wasmos_app_parse(g_blob, len, &desc) != 0 ||
         wasmos_app_trust(&desc) != WASMOS_APP_TRUST_SYSTEM) {
         return __LINE__;
@@ -526,7 +529,14 @@ static int test_a_registered_key_makes_a_publisher(void) {
     /* The host call's way in needs keyring.register (stubs_app_runtime.c). */
     extern uint32_t stubs_app_keyring_context;
     stubs_app_keyring_context = 7u;
+    /* Authorization comes first: an unauthorized caller learns nothing about its
+     * arguments. Regression: PR #102 review -- the wrappers checked the length
+     * first and answered KEY_UNSUPPORTED to any caller. */
+    if (wasmos_app_keyring_authorized(8u) || !wasmos_app_keyring_authorized(7u)) {
+        return __LINE__;
+    }
     if (wasmos_app_trust_register_as(8u, der, sizeof(der)) != WASMOS_ERR_KERNEL_NOT_AUTHORIZED ||
+        wasmos_app_trust_register_as(8u, der, 43u) != WASMOS_ERR_KERNEL_NOT_AUTHORIZED ||
         wasmos_app_trust_register_as(7u, der, sizeof(der)) != WASMOS_OK ||
         wasmos_app_trust_register_as(7u, der, 43u) != WASMOS_ERR_KERNEL_KEY_UNSUPPORTED) {
         return __LINE__;

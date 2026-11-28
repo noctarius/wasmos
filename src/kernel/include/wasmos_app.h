@@ -314,12 +314,17 @@ uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc);
 
 /* Make an Ed25519 key, given as its DER SubjectPublicKeyInfo, a trusted publisher
  * key: a package whose signature it verifies is WASMOS_APP_TRUST_PUBLISHER from
- * now on. The kernel derives the key's id itself. Registering the system key or a
- * key already registered changes nothing. Returns WASMOS_OK,
+ * now on. The kernel derives the key's id itself. Registering a key already
+ * registered changes nothing. Returns WASMOS_OK, WASMOS_ERR_KERNEL_SYSTEM_KEY for
+ * the system key (compiled in; nothing changes),
  * WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for anything but an Ed25519 key, or
  * WASMOS_ERR_KERNEL_KEYRING_FULL. Only the keyring service, which holds
  * keyring.register, reaches this (api->keyring_register_key). */
 int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len);
+
+/* 1 when the process with memory context `context_id` holds keyring.register,
+ * the capability every keyring_* host call checks before anything else. */
+int wasmos_app_keyring_authorized(uint32_t context_id);
 
 /* wasmos_app_trust_register on behalf of the process with memory context
  * `context_id`, which must hold keyring.register: the keyring_register_key host

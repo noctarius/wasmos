@@ -1042,12 +1042,15 @@ static uint32_t warp_rtc_efi_set(uint32_t buf, uint32_t len, void* ctx_) {
     return p ? (uint32_t)efi_rtc_set(p) : rc;
 }
 
-/* keyring_register_key (abi/hostcalls.yaml): the check and the copy are
+/* keyring_register_key (abi/hostcalls.yaml): authorization first, so a caller
+ * without keyring.register learns nothing about its arguments; the copy is
  * wasmos_app_trust_register_as's, shared with wasm3. */
 static uint32_t warp_keyring_register_key(uint32_t der, uint32_t len, void* ctx_) {
     uint32_t context_id = 0;
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
+    if (!wasmos_app_keyring_authorized(context_id))
+        return (uint32_t)WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
     if ((int32_t)len <= 0 || len > 64u)
         return (uint32_t)WASMOS_ERR_KERNEL_KEY_UNSUPPORTED;
     const uint8_t* p = warp_mem(warp_call_ctx(ctx_), der, len);

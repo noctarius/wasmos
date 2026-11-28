@@ -169,9 +169,13 @@ One 4 KB page holds up to 512 stubs of 8 bytes each.  Each stub:
 The kernel generates these stubs into a kernel-writable scratch page, then
 maps the physical page at `WARP_R3_HC_TRAMPOLINE` with R-X + user flags.
 
-`WARP_HC_MAX = 128` (enough for all current wasmos hostcalls; table in
-`src/kernel/warp/link.cpp`).  Each entry in `warp_wasmos_symbols_ring3[]`
-has `ptr = WARP_R3_HC_TRAMPOLINE + N * 8` for the Nth hostcall.
+`WARP_HC_MAX = 256` bounds both the stubs in the page and the numbers the
+dispatch accepts; the page holds 256 stubs of the widest architecture's 16
+bytes. `HC_COUNT`, the number of host calls in `abi/hostcalls.yaml`, must not
+exceed it: `warp_ring3.h` asserts it at build time, because a host call
+without a stub jumps into the zeroed rest of the page. Each entry in
+`warp_wasmos_symbols_ring3[]` has `ptr = WARP_R3_HC_TRAMPOLINE + N *
+WARP_R3_HC_STUB_BYTES` for the Nth hostcall.
 
 ### 4.2  Return trampoline
 

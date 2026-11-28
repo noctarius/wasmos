@@ -57,7 +57,7 @@
  * accepted N and the number of stubs written into the trampoline page, which must hold
  * WARP_HC_MAX stubs of WARP_R3_HC_STUB_BYTES each; arch/warp_ring3_arch.h asserts it. */
 #define WARP_HC_SYSCALL_BASE 0x100U
-#define WARP_HC_MAX 128U
+#define WARP_HC_MAX 256U
 
 /* Physical zone floor for JIT allocations (separate from linmem zone).  Above the 64 MiB
  * low buffer zone and above where linear memory is taken, so WARP's linear-memory zero-fill
@@ -67,6 +67,14 @@
 /* Ordered hostcall IDs — generated from abi/hostcalls.yaml
  * (scripts/gen_abi_hostcalls.py); position == ring-3 syscall id. */
 #include "wasmos_hostcall_ids.h"
+
+/* A host call past WARP_HC_MAX would have no stub and be refused by the dispatch:
+ * its call would jump into the zeroed rest of the trampoline page. */
+#ifdef __cplusplus
+static_assert(HC_COUNT <= WARP_HC_MAX, "abi/hostcalls.yaml has outgrown WARP_HC_MAX");
+#else
+_Static_assert(HC_COUNT <= WARP_HC_MAX, "abi/hostcalls.yaml has outgrown WARP_HC_MAX");
+#endif
 
 /* ring3_trampolines.c
  *

@@ -12,7 +12,14 @@
  * the kernel read wherever it pointed: a kernel fault, or kernel memory handed
  * to the host call as an argument. The generated dispatch now refuses the call
  * unless this check passes for the widest host call; the dispatch itself
- * cannot be linked on the host, so the check is what is tested here. */
+ * cannot be linked on the host, so the check is what is tested here.
+ *
+ * Regression: 2026-11-28-warp-r3-hostcall-ceiling -- the trampoline page carried
+ * stubs, and the dispatch accepted numbers, for 128 host calls only, while
+ * abi/hostcalls.yaml grew past 128. Host call 128 jumped into the zeroed rest of
+ * the page: an undefined instruction that panicked an aarch64 kernel (an EL0
+ * undefined instruction is fatal there) and, on x86_64, ran zero bytes as code.
+ * Nothing at build time compared the two counts. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -119,8 +126,16 @@ static void test_arguments_come_from_registers_then_the_stack(void) {
           "the second stack argument");
 }
 
+/* Every host call has a stub in the one trampoline page, and the dispatch
+ * accepts its number. */
+static void test_every_host_call_has_a_stub(void) {
+    CHECK(HC_COUNT <= WARP_HC_MAX, "a host call past WARP_HC_MAX has no stub and is refused");
+    CHECK(WARP_HC_MAX * WARP_R3_HC_STUB_BYTES <= 4096u, "the stubs fit one page");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
+        WASMOS_TEST_CASE(test_every_host_call_has_a_stub),
         WASMOS_TEST_CASE(test_a_stack_pointer_inside_the_ring3_stack_passes),
         WASMOS_TEST_CASE(test_a_stack_pointer_outside_the_ring3_stack_is_refused),
         WASMOS_TEST_CASE(test_a_stack_pointer_too_close_to_the_top_is_refused),

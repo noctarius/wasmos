@@ -285,6 +285,8 @@ pub const WASMOS_ERR_KERNEL_KEY_UNSUPPORTED: i32 = -0x0013000E; // a key offered
 pub const WASMOS_ERR_KERNEL_KEYRING_FULL: i32 = -0x0013000F; // the kernel's trusted-key table holds as many keys as it can; the key was not registered
 pub const WASMOS_ERR_KERNEL_BAD_HASH: i32 = -0x00130010; // a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest
 pub const WASMOS_ERR_KERNEL_ALLOWLIST_FULL: i32 = -0x00130011; // the kernel's allowlist of package hashes holds as many as it can; the hash was not registered
+pub const WASMOS_ERR_KERNEL_NOT_REGISTERED: i32 = -0x00130012; // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
+pub const WASMOS_ERR_KERNEL_SYSTEM_KEY: i32 = -0x00130013; // the system key is compiled into the kernel and cannot be withdrawn
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -348,6 +350,8 @@ pub const WASMOS_ERR_KEYRING_BAD_REQUEST: i32 = -0x001C0002; // the request's pa
 pub const WASMOS_ERR_KEYRING_NOT_A_KEY: i32 = -0x001C0003; // the payload holds no PEM "PUBLIC KEY" block of an Ed25519 or RSA key
 pub const WASMOS_ERR_KEYRING_BUSY: i32 = -0x001C0004; // the keyring is serving as many requests as it queues; the request was not taken
 pub const WASMOS_ERR_KEYRING_PERSIST: i32 = -0x001C0005; // the change is in force but could not be written to /boot/system/keys, so it does not survive a restart
+pub const WASMOS_ERR_KEYRING_NO_MATCH: i32 = -0x001C0006; // no trusted key or allowed package has an id or digest starting with the given hex digits
+pub const WASMOS_ERR_KEYRING_AMBIGUOUS: i32 = -0x001C0007; // more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -651,6 +655,8 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_KERNEL_KEYRING_FULL => "the kernel's trusted-key table holds as many keys as it can; the key was not registered",
         WASMOS_ERR_KERNEL_BAD_HASH => "a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest",
         WASMOS_ERR_KERNEL_ALLOWLIST_FULL => "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered",
+        WASMOS_ERR_KERNEL_NOT_REGISTERED => "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist",
+        WASMOS_ERR_KERNEL_SYSTEM_KEY => "the system key is compiled into the kernel and cannot be withdrawn",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",
@@ -714,6 +720,8 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_KEYRING_NOT_A_KEY => "the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key",
         WASMOS_ERR_KEYRING_BUSY => "the keyring is serving as many requests as it queues; the request was not taken",
         WASMOS_ERR_KEYRING_PERSIST => "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart",
+        WASMOS_ERR_KEYRING_NO_MATCH => "no trusted key or allowed package has an id or digest starting with the given hex digits",
+        WASMOS_ERR_KEYRING_AMBIGUOUS => "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them",
         _ => "unknown error",
     }
 }

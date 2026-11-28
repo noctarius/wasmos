@@ -1485,6 +1485,29 @@ enum {
      * /boot/system/keys/<first 8 hex digits of its id>.pem before the answer.
      */
     KEYRING_IPC_ADD_KEY_REQ = 0x1201,
+    /* Describe what the keyring trusts, as text: a line "key <Ed25519|RSA>
+     * <id, 32 hex digits> <file>" per key and "allow <digest, first 32 hex
+     * digits> <path>" per allowed package. The caller owns a transfer buffer
+     * and has lent WRITE to the keyring: arg0=buffer_id arg1=offset
+     * arg2=size. Needs no capability. The answer is KEYRING_IPC_RESP with
+     * arg1 = bytes written and arg2 = the listing's whole length (larger
+     * when it did not fit).
+     */
+    KEYRING_IPC_LIST_REQ = 0x1202,
+    /* Withdraw a trusted key: the payload is hex digits (8 to 32) starting
+     * the key's id, in a transfer buffer the caller owns and has lent READ:
+     * arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. The key
+     * is withdrawn from the kernel and its file deleted from
+     * /boot/system/keys before the answer. Packages it signed are refused
+     * from the next spawn on; running ones keep what they were granted.
+     */
+    KEYRING_IPC_REMOVE_KEY_REQ = 0x1203,
+    /* Withdraw an allowed package: the payload is hex digits (8 to 128)
+     * starting its digest, carried as for KEYRING_IPC_REMOVE_KEY_REQ.
+     * Requires keyring.admin. The digest is withdrawn from the kernel and
+     * allow.lst rewritten before the answer.
+     */
+    KEYRING_IPC_DISALLOW_REQ = 0x1204,
     /* arg0 = 0: the change is in force and recorded; the payload buffer is the caller's again. */
     KEYRING_IPC_RESP = 0x1280,
     /* arg0 = packed WASMOS_ERR_KEYRING_* code, or the kernel's WASMOS_ERR_KERNEL_* refusal; the payload buffer is the caller's again. */
@@ -1893,6 +1916,9 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         switch (type) {
         case 0x1200: return "KEYRING_IPC_ALLOW_REQ";
         case 0x1201: return "KEYRING_IPC_ADD_KEY_REQ";
+        case 0x1202: return "KEYRING_IPC_LIST_REQ";
+        case 0x1203: return "KEYRING_IPC_REMOVE_KEY_REQ";
+        case 0x1204: return "KEYRING_IPC_DISALLOW_REQ";
         case 0x1280: return "KEYRING_IPC_RESP";
         case 0x12FF: return "KEYRING_IPC_ERROR";
         default: return "UNKNOWN";

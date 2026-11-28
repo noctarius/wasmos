@@ -306,6 +306,8 @@ enum {
     WASMOS_ERR_KERNEL_KEYRING_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 15), /* the kernel's trusted-key table holds as many keys as it can; the key was not registered */
     WASMOS_ERR_KERNEL_BAD_HASH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 16), /* a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest */
     WASMOS_ERR_KERNEL_ALLOWLIST_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 17), /* the kernel's allowlist of package hashes holds as many as it can; the hash was not registered */
+    WASMOS_ERR_KERNEL_NOT_REGISTERED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 18), /* the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist */
+    WASMOS_ERR_KERNEL_SYSTEM_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 19), /* the system key is compiled into the kernel and cannot be withdrawn */
     WASMOS_ERR_BLOCK_NO_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 1), /* no per-process block slot is available */
     WASMOS_ERR_BLOCK_NO_BACKING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 2), /* no physical backing could be obtained for the buffer */
     WASMOS_ERR_BLOCK_ABOVE_4G = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 3), /* the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address */
@@ -369,6 +371,8 @@ enum {
     WASMOS_ERR_KEYRING_NOT_A_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 3), /* the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key */
     WASMOS_ERR_KEYRING_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 4), /* the keyring is serving as many requests as it queues; the request was not taken */
     WASMOS_ERR_KEYRING_PERSIST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 5), /* the change is in force but could not be written to /boot/system/keys, so it does not survive a restart */
+    WASMOS_ERR_KEYRING_NO_MATCH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 6), /* no trusted key or allowed package has an id or digest starting with the given hex digits */
+    WASMOS_ERR_KEYRING_AMBIGUOUS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 7), /* more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -681,6 +685,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_KEYRING_FULL: return "kernel.KEYRING_FULL";
     case WASMOS_ERR_KERNEL_BAD_HASH: return "kernel.BAD_HASH";
     case WASMOS_ERR_KERNEL_ALLOWLIST_FULL: return "kernel.ALLOWLIST_FULL";
+    case WASMOS_ERR_KERNEL_NOT_REGISTERED: return "kernel.NOT_REGISTERED";
+    case WASMOS_ERR_KERNEL_SYSTEM_KEY: return "kernel.SYSTEM_KEY";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "block.NO_SLOT";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "block.NO_BACKING";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "block.ABOVE_4G";
@@ -744,6 +750,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_NOT_A_KEY: return "keyring.NOT_A_KEY";
     case WASMOS_ERR_KEYRING_BUSY: return "keyring.BUSY";
     case WASMOS_ERR_KEYRING_PERSIST: return "keyring.PERSIST";
+    case WASMOS_ERR_KEYRING_NO_MATCH: return "keyring.NO_MATCH";
+    case WASMOS_ERR_KEYRING_AMBIGUOUS: return "keyring.AMBIGUOUS";
     default: return "unknown";
     }
 }
@@ -987,6 +995,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_KEYRING_FULL: return "the kernel's trusted-key table holds as many keys as it can; the key was not registered";
     case WASMOS_ERR_KERNEL_BAD_HASH: return "a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest";
     case WASMOS_ERR_KERNEL_ALLOWLIST_FULL: return "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered";
+    case WASMOS_ERR_KERNEL_NOT_REGISTERED: return "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist";
+    case WASMOS_ERR_KERNEL_SYSTEM_KEY: return "the system key is compiled into the kernel and cannot be withdrawn";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";
@@ -1050,6 +1060,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_NOT_A_KEY: return "the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key";
     case WASMOS_ERR_KEYRING_BUSY: return "the keyring is serving as many requests as it queues; the request was not taken";
     case WASMOS_ERR_KEYRING_PERSIST: return "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart";
+    case WASMOS_ERR_KEYRING_NO_MATCH: return "no trusted key or allowed package has an id or digest starting with the given hex digits";
+    case WASMOS_ERR_KEYRING_AMBIGUOUS: return "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them";
     default: return "unknown error";
     }
 }

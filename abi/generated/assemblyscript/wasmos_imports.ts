@@ -1025,3 +1025,21 @@ export declare function keyring_register_key(a0: i32, a1: i32): i32;
 // WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
 @external("wasmos", "keyring_allow_package")
 export declare function keyring_allow_package(a0: i32, a1: i32): i32;
+// Withdraw a trusted package-signing key: `id` holds `len` bytes, the
+// 16-byte key id (BLAKE2b-256 of its DER SubjectPublicKeyInfo, first 16
+// bytes). Packages it signed are refused from the next spawn on; a running
+// process keeps what it was granted. Requires the keyring.register
+// capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0;
+// WASMOS_ERR_KERNEL_SYSTEM_KEY for the system key, which is compiled in;
+// WASMOS_ERR_KERNEL_NOT_REGISTERED for a key not registered;
+// WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 16.
+@external("wasmos", "keyring_unregister_key")
+export declare function keyring_unregister_key(a0: i32, a1: i32): i32;
+// Withdraw a package digest from the allowlist (keyring_allow_package):
+// `hash` holds `len` bytes, the SHA-512 digest. The package is refused from
+// the next spawn on; a running process keeps what it was granted. Requires
+// the keyring.register capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED).
+// Returns 0; WASMOS_ERR_KERNEL_NOT_REGISTERED for a digest not listed;
+// WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 64.
+@external("wasmos", "keyring_disallow_package")
+export declare function keyring_disallow_package(a0: i32, a1: i32): i32;

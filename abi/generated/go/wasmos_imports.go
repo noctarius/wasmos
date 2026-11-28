@@ -1159,3 +1159,23 @@ func KeyringRegisterKey(a0 int32, a1 int32) int32
 // WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
 //go:wasmimport wasmos keyring_allow_package
 func KeyringAllowPackage(a0 int32, a1 int32) int32
+
+// Withdraw a trusted package-signing key: `id` holds `len` bytes, the
+// 16-byte key id (BLAKE2b-256 of its DER SubjectPublicKeyInfo, first 16
+// bytes). Packages it signed are refused from the next spawn on; a running
+// process keeps what it was granted. Requires the keyring.register
+// capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0;
+// WASMOS_ERR_KERNEL_SYSTEM_KEY for the system key, which is compiled in;
+// WASMOS_ERR_KERNEL_NOT_REGISTERED for a key not registered;
+// WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 16.
+//go:wasmimport wasmos keyring_unregister_key
+func KeyringUnregisterKey(a0 int32, a1 int32) int32
+
+// Withdraw a package digest from the allowlist (keyring_allow_package):
+// `hash` holds `len` bytes, the SHA-512 digest. The package is refused from
+// the next spawn on; a running process keeps what it was granted. Requires
+// the keyring.register capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED).
+// Returns 0; WASMOS_ERR_KERNEL_NOT_REGISTERED for a digest not listed;
+// WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 64.
+//go:wasmimport wasmos keyring_disallow_package
+func KeyringDisallowPackage(a0 int32, a1 int32) int32

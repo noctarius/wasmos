@@ -339,10 +339,7 @@ int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32
 /* Length of a package digest on the allowlist: SHA-512 of every byte of the package
  * file, the signature record included. */
 #define WASMOS_APP_PACKAGE_HASH_LEN 64u
-/* How many digests the allowlist holds.
- * TODO: neither a digest nor a registered key can be withdrawn; both tables only
- * grow until restart, so an administrator who trusted the wrong package or key
- * must delete its file in /boot/system/keys and restart (docs/TASKS.md). */
+/* How many digests the allowlist holds. */
 #define WASMOS_APP_MAX_ALLOWED 64u
 
 /* Allow the package whose SHA-512 digest is `hash` (`len` bytes) to start although
@@ -353,6 +350,27 @@ int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32
  * NULL `hash` or a `len` other than WASMOS_APP_PACKAGE_HASH_LEN, or
  * WASMOS_ERR_KERNEL_ALLOWLIST_FULL. */
 int wasmos_app_allow_register(const uint8_t* hash, uint32_t len);
+
+/* Withdraw a registered key by its id: packages it signed are INVALID from the next
+ * decision on (a running process keeps what it was granted). Returns WASMOS_OK,
+ * WASMOS_ERR_KERNEL_SYSTEM_KEY for the compiled-in system key, or
+ * WASMOS_ERR_KERNEL_NOT_REGISTERED. */
+int wasmos_app_trust_unregister(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]);
+
+/* wasmos_app_trust_unregister on behalf of `context_id`, which must hold
+ * keyring.register (the keyring_unregister_key host call):
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise, WASMOS_ERR_KERNEL_BAD_HASH when `len`
+ * is not WASMOS_APP_SIG_KEY_ID_LEN. */
+int wasmos_app_trust_unregister_as(uint32_t context_id, const uint8_t* id, uint32_t len);
+
+/* Withdraw a digest from the allowlist: the package is INVALID again from the next
+ * decision on. Returns WASMOS_OK, WASMOS_ERR_KERNEL_BAD_HASH for a NULL `hash` or a
+ * `len` other than WASMOS_APP_PACKAGE_HASH_LEN, or WASMOS_ERR_KERNEL_NOT_REGISTERED. */
+int wasmos_app_allow_unregister(const uint8_t* hash, uint32_t len);
+
+/* wasmos_app_allow_unregister on behalf of `context_id`, which must hold
+ * keyring.register (the keyring_disallow_package host call). */
+int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uint32_t len);
 
 /* wasmos_app_allow_register on behalf of the process with memory context
  * `context_id`, which must hold keyring.register: the keyring_allow_package host

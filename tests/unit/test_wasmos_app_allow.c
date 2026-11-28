@@ -1,6 +1,7 @@
-/* test_wasmos_app_allow.c - the kernel's allowlist of package hashes
- * (wasmos_app_allow_register, src/kernel/wasmos_app.c): "start anyway" for a
- * signed package that no trusted key verifies.
+/* test_wasmos_app_allow.c - changing the kernel's trust tables at run time
+ * (src/kernel/wasmos_app.c): the allowlist of package hashes
+ * (wasmos_app_allow_register) -- "start anyway" for a signed package that no
+ * trusted key verifies -- and withdrawing a digest or a registered key again.
  *
  * Regression: 2026-11-28-start-anyway -- a package signed by a publisher this
  * system does not know could never be started: a signature no trusted key
@@ -11,7 +12,10 @@
  * A separate suite because the allowlist is global kernel state. Packages are
  * signed with an Ed25519 key the kernel does not trust; the expected trust level
  * of an allowed one is WASMOS_APP_TRUST_ALLOWED: admitted, but no more trusted
- * than an unsigned package. */
+ * than an unsigned package.
+ *
+ * Regression: 2026-11-28-trust-withdraw -- a key or a digest, once trusted,
+ * stayed trusted until restart: nothing withdrew it from the kernel. */
 
 #include "wasmos_app.h"
 
@@ -75,19 +79,29 @@ static uint32_t build(const char payload[4], int signed_pkg) {
     return put(off, payload, 4);
 }
 
-/* Sign the `len` bytes build() left with the Ed25519 key from `seed_byte`
- * repeated, which this kernel does not trust; returns the package length. */
-static uint32_t sign(uint32_t len, uint8_t seed_byte) {
+/* The Ed25519 key from `seed_byte` repeated: its secret, its DER
+ * SubjectPublicKeyInfo and its key id. */
+static void key_pair(uint8_t seed_byte, uint8_t secret[64], uint8_t der[44],
+                     uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
     uint8_t seed[32];
-    uint8_t secret[64];
     uint8_t pub[32];
-    uint8_t der[44];
     uint8_t hash[32];
     memset(seed, seed_byte, sizeof(seed));
     crypto_ed25519_key_pair(secret, pub, seed);
     memcpy(der, k_spki_prefix, sizeof(k_spki_prefix));
     memcpy(der + sizeof(k_spki_prefix), pub, sizeof(pub));
-    crypto_blake2b(hash, sizeof(hash), der, sizeof(der));
+    crypto_blake2b(hash, sizeof(hash), der, 44u);
+    memcpy(id, hash, WASMOS_APP_SIG_KEY_ID_LEN);
+}
+
+/* Sign the `len` bytes build() left with the Ed25519 key from `seed_byte`
+ * repeated, which this kernel does not trust until registered; returns the
+ * package length. */
+static uint32_t sign(uint32_t len, uint8_t seed_byte) {
+    uint8_t secret[64];
+    uint8_t der[44];
+    uint8_t hash[WASMOS_APP_SIG_KEY_ID_LEN];
+    key_pair(seed_byte, secret, der, hash);
     uint16_t head[2] = {WASMOS_APP_SIG_ALG_ED25519, 64u};
     memcpy(&g_blob[len], head, sizeof(head));
     memcpy(&g_blob[len + 4u], hash, WASMOS_APP_SIG_KEY_ID_LEN);
@@ -173,6 +187,75 @@ static int test_only_the_keyring_registers_a_digest(void) {
     return 0;
 }
 
+static int test_a_withdrawn_digest_is_refused_again(void) {
+    extern uint32_t stubs_app_keyring_context;
+    wasmos_app_desc_t desc;
+    uint8_t hash[64];
+    uint32_t len = sign(build("\0asp", 1), 0x34u);
+    package_hash(len, hash);
+    if (wasmos_app_allow_register(hash, sizeof(hash)) != WASMOS_OK ||
+        wasmos_app_parse(g_blob, len, &desc) != 0 ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_ALLOWED) {
+        return __LINE__;
+    }
+    stubs_app_keyring_context = 9u;
+    if (wasmos_app_allow_unregister_as(8u, hash, sizeof(hash)) !=
+            WASMOS_ERR_KERNEL_NOT_AUTHORIZED ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_ALLOWED) {
+        return __LINE__;
+    }
+    if (wasmos_app_allow_unregister(hash, 63u) != WASMOS_ERR_KERNEL_BAD_HASH) {
+        return __LINE__;
+    }
+    if (wasmos_app_allow_unregister_as(9u, hash, sizeof(hash)) != WASMOS_OK ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc) == 0) {
+        return __LINE__;
+    }
+    if (wasmos_app_allow_unregister(hash, sizeof(hash)) != WASMOS_ERR_KERNEL_NOT_REGISTERED) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+static int test_a_withdrawn_key_no_longer_verifies(void) {
+    extern uint32_t stubs_app_keyring_context;
+    extern const uint8_t wasmos_image_signing_key_id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_desc_t desc;
+    uint8_t secret[64];
+    uint8_t der[44];
+    uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
+    key_pair(0x35u, secret, der, id);
+    uint32_t len = sign(build("\0asq", 1), 0x35u);
+    if (wasmos_app_trust_register(der, sizeof(der)) != WASMOS_OK ||
+        wasmos_app_parse(g_blob, len, &desc) != 0 ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER) {
+        return __LINE__;
+    }
+    stubs_app_keyring_context = 9u;
+    if (wasmos_app_trust_unregister_as(8u, id, sizeof(id)) != WASMOS_ERR_KERNEL_NOT_AUTHORIZED ||
+        wasmos_app_trust_unregister_as(9u, id, 15u) != WASMOS_ERR_KERNEL_BAD_HASH ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER) {
+        return __LINE__;
+    }
+    if (wasmos_app_trust_unregister_as(9u, id, sizeof(id)) != WASMOS_OK ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID) {
+        return __LINE__;
+    }
+    if (wasmos_app_trust_unregister(id) != WASMOS_ERR_KERNEL_NOT_REGISTERED) {
+        return __LINE__;
+    }
+    /* The compiled-in system key stays. */
+    if (wasmos_app_trust_unregister(wasmos_image_signing_key_id) != WASMOS_ERR_KERNEL_SYSTEM_KEY) {
+        return __LINE__;
+    }
+    /* Registered again, it verifies again. */
+    if (wasmos_app_trust_register(der, sizeof(der)) != WASMOS_OK ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 static int test_the_allowlist_is_bounded(void) {
     uint8_t hash[64];
     int32_t rc = WASMOS_OK;
@@ -193,6 +276,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_unsigned_package_is_not_made_allowed),
         WASMOS_TEST_CASE(test_a_digest_of_the_wrong_length_is_refused),
         WASMOS_TEST_CASE(test_only_the_keyring_registers_a_digest),
+        WASMOS_TEST_CASE(test_a_withdrawn_digest_is_refused_again),
+        WASMOS_TEST_CASE(test_a_withdrawn_key_no_longer_verifies),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

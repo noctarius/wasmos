@@ -889,6 +889,72 @@ int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint3
     return wasmos_app_allow_register(copy, len);
 }
 
+int wasmos_app_allow_unregister(const uint8_t* hash, uint32_t len) {
+    if (!hash || len != WASMOS_APP_PACKAGE_HASH_LEN) {
+        return WASMOS_ERR_KERNEL_BAD_HASH;
+    }
+    int rc = WASMOS_ERR_KERNEL_NOT_REGISTERED;
+    ksync_spinlock_lock(&g_allowed_lock);
+    for (uint32_t i = 0; i < g_allowed_count; ++i) {
+        if (memcmp(g_allowed[i], hash, WASMOS_APP_PACKAGE_HASH_LEN) == 0) {
+            /* Order carries no meaning: the last entry fills the gap. */
+            g_allowed_count--;
+            memcpy(g_allowed[i], g_allowed[g_allowed_count], WASMOS_APP_PACKAGE_HASH_LEN);
+            rc = WASMOS_OK;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_allowed_lock);
+    return rc;
+}
+
+int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uint32_t len) {
+    if (!capability_has(context_id, CAP_KEYRING_REGISTER)) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
+    uint8_t copy[WASMOS_APP_PACKAGE_HASH_LEN];
+    if (!hash || len != sizeof(copy)) {
+        return WASMOS_ERR_KERNEL_BAD_HASH;
+    }
+    memcpy(copy, hash, sizeof(copy));
+    return wasmos_app_allow_unregister(copy, len);
+}
+
+int wasmos_app_trust_unregister(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
+    if (!id) {
+        return WASMOS_ERR_KERNEL_BAD_HASH;
+    }
+    if (memcmp(id, wasmos_image_signing_key_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+        return WASMOS_ERR_KERNEL_SYSTEM_KEY;
+    }
+    int rc = WASMOS_ERR_KERNEL_NOT_REGISTERED;
+    ksync_spinlock_lock(&g_trusted_keys_lock);
+    for (uint32_t i = 0; i < g_trusted_key_count; ++i) {
+        if (memcmp(g_trusted_keys[i].id, id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+            g_trusted_key_count--;
+            if (i != g_trusted_key_count) {
+                g_trusted_keys[i] = g_trusted_keys[g_trusted_key_count];
+            }
+            rc = WASMOS_OK;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_trusted_keys_lock);
+    return rc;
+}
+
+int wasmos_app_trust_unregister_as(uint32_t context_id, const uint8_t* id, uint32_t len) {
+    if (!capability_has(context_id, CAP_KEYRING_REGISTER)) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
+    uint8_t copy[WASMOS_APP_SIG_KEY_ID_LEN];
+    if (!id || len != sizeof(copy)) {
+        return WASMOS_ERR_KERNEL_BAD_HASH;
+    }
+    memcpy(copy, id, sizeof(copy));
+    return wasmos_app_trust_unregister(copy);
+}
+
 /* 1 when the SHA-512 digest of the whole package is on the allowlist. Hashes only
  * when the list holds something. */
 static int wasmos_app_allowed(const wasmos_app_desc_t* desc) {

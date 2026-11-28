@@ -132,4 +132,6 @@
     X("wasmos", "rtc_efi_get", "i(*i)", wasmos_rtc_efi_get) \
     X("wasmos", "rtc_efi_set", "i(*i)", wasmos_rtc_efi_set) \
     X("wasmos", "keyring_register_key", "i(*i)", wasmos_keyring_register_key) \
-    X("wasmos", "keyring_allow_package", "i(*i)", wasmos_keyring_allow_package)
+    X("wasmos", "keyring_allow_package", "i(*i)", wasmos_keyring_allow_package) \
+    X("wasmos", "keyring_unregister_key", "i(*i)", wasmos_keyring_unregister_key) \
+    X("wasmos", "keyring_disallow_package", "i(*i)", wasmos_keyring_disallow_package)

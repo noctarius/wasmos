@@ -350,6 +350,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_KEYRING_FULL` | -0x0013000F | the kernel's trusted-key table holds as many keys as it can; the key was not registered |
 | `WASMOS_ERR_KERNEL_BAD_HASH` | -0x00130010 | a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest |
 | `WASMOS_ERR_KERNEL_ALLOWLIST_FULL` | -0x00130011 | the kernel's allowlist of package hashes holds as many as it can; the hash was not registered |
+| `WASMOS_ERR_KERNEL_NOT_REGISTERED` | -0x00130012 | the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist |
+| `WASMOS_ERR_KERNEL_SYSTEM_KEY` | -0x00130013 | the system key is compiled into the kernel and cannot be withdrawn |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 
@@ -463,3 +465,5 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KEYRING_NOT_A_KEY` | -0x001C0003 | the payload holds no PEM "PUBLIC KEY" block of an Ed25519 or RSA key |
 | `WASMOS_ERR_KEYRING_BUSY` | -0x001C0004 | the keyring is serving as many requests as it queues; the request was not taken |
 | `WASMOS_ERR_KEYRING_PERSIST` | -0x001C0005 | the change is in force but could not be written to /boot/system/keys, so it does not survive a restart |
+| `WASMOS_ERR_KEYRING_NO_MATCH` | -0x001C0006 | no trusted key or allowed package has an id or digest starting with the given hex digits |
+| `WASMOS_ERR_KEYRING_AMBIGUOUS` | -0x001C0007 | more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them |

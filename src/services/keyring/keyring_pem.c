@@ -159,3 +159,13 @@ int keyring_listing_next(const char* listing, uint32_t len, uint32_t* pos, char*
     }
     return 0;
 }
+
+uint32_t keyring_listing_usable(const char* listing, uint32_t len, int cut) {
+    if (!cut || !listing) {
+        return cut ? 0u : len;
+    }
+    while (len > 0u && listing[len - 1u] != '\n') {
+        --len;
+    }
+    return len;
+}

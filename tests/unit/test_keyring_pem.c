@@ -95,12 +95,25 @@ static void test_only_pem_files_are_picked_from_a_listing(void) {
           "a name that does not fit is skipped");
 }
 
+/* Regression: PR #102 review -- a listing longer than the keyring's buffer was
+ * cut silently, and a name cut in mid-word could still end in ".pem". */
+static void test_a_cut_listing_drops_its_partial_entry(void) {
+    static const char listing[] = "a.pem\nvendor.pem";
+    CHECK(keyring_listing_usable(listing, sizeof(listing) - 1u, 0) == sizeof(listing) - 1u,
+          "a whole listing is read whole");
+    CHECK(keyring_listing_usable(listing, sizeof(listing) - 1u, 1) == 6u,
+          "a cut listing ends at its last newline");
+    CHECK(keyring_listing_usable("vendor.pem", 10u, 1) == 0u,
+          "a cut listing without a newline has no whole entry");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_an_ed25519_key_reads_as_the_packer_wrote_it),
         WASMOS_TEST_CASE(test_an_rsa_key_is_recognised),
         WASMOS_TEST_CASE(test_malformed_pem_is_refused),
         WASMOS_TEST_CASE(test_only_pem_files_are_picked_from_a_listing),
+        WASMOS_TEST_CASE(test_a_cut_listing_drops_its_partial_entry),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_keyring_pem: ok\n");

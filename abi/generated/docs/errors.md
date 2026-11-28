@@ -348,6 +348,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL` | -0x0013000D | a ring-3 host-call trap carried an ordinal that names no host call |
 | `WASMOS_ERR_KERNEL_KEY_UNSUPPORTED` | -0x0013000E | a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with |
 | `WASMOS_ERR_KERNEL_KEYRING_FULL` | -0x0013000F | the kernel's trusted-key table holds as many keys as it can; the key was not registered |
+| `WASMOS_ERR_KERNEL_SYSTEM_KEY` | -0x00130010 | the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 
@@ -451,3 +452,12 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DISPLAY_DEVICE` | -0x001B0003 | the device refused a transfer or flush command (a virtio-gpu error response) |
 | `WASMOS_ERR_DISPLAY_BUSY` | -0x001B0004 | the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds |
 | `WASMOS_ERR_DISPLAY_NOT_PRESENTER` | -0x001B0005 | FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to "display"; the presenter is unchanged |
+
+### `keyring` (domain 28) — keyring service failures: reading the trusted keys and offering the keyring service
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_KEYRING_STAGE` | -0x001C0001 | a request payload could not be staged in a transfer buffer |
+| `WASMOS_ERR_KEYRING_SVC_REGISTER` | -0x001C0002 | the process manager refused the keyring's service name, so nothing can wait for it |
+| `WASMOS_ERR_KEYRING_NOTIFY_READY` | -0x001C0003 | the keyring could not report ready to the process manager |
+| `WASMOS_ERR_KEYRING_HANDLER` | -0x001C0004 | the keyring's event loop has no free slot for a message handler it needs |

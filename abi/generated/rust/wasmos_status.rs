@@ -46,6 +46,7 @@ pub const WASMOS_ERR_DOMAIN_VIRTIO_BLK: u16 = 24;
 pub const WASMOS_ERR_DOMAIN_BLOCK_DEV: u16 = 25;
 pub const WASMOS_ERR_DOMAIN_SUPERVISOR: u16 = 26;
 pub const WASMOS_ERR_DOMAIN_DISPLAY: u16 = 27;
+pub const WASMOS_ERR_DOMAIN_KEYRING: u16 = 28;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -282,6 +283,7 @@ pub const WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE: i32 = -0x0013000C; // a physical 
 pub const WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL: i32 = -0x0013000D; // a ring-3 host-call trap carried an ordinal that names no host call
 pub const WASMOS_ERR_KERNEL_KEY_UNSUPPORTED: i32 = -0x0013000E; // a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with
 pub const WASMOS_ERR_KERNEL_KEYRING_FULL: i32 = -0x0013000F; // the kernel's trusted-key table holds as many keys as it can; the key was not registered
+pub const WASMOS_ERR_KERNEL_SYSTEM_KEY: i32 = -0x00130010; // the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -340,6 +342,10 @@ pub const WASMOS_ERR_DISPLAY_NOT_READY: i32 = -0x001B0002; // the display has no
 pub const WASMOS_ERR_DISPLAY_DEVICE: i32 = -0x001B0003; // the device refused a transfer or flush command (a virtio-gpu error response)
 pub const WASMOS_ERR_DISPLAY_BUSY: i32 = -0x001B0004; // the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds
 pub const WASMOS_ERR_DISPLAY_NOT_PRESENTER: i32 = -0x001B0005; // FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to "display"; the presenter is unchanged
+pub const WASMOS_ERR_KEYRING_STAGE: i32 = -0x001C0001; // a request payload could not be staged in a transfer buffer
+pub const WASMOS_ERR_KEYRING_SVC_REGISTER: i32 = -0x001C0002; // the process manager refused the keyring's service name, so nothing can wait for it
+pub const WASMOS_ERR_KEYRING_NOTIFY_READY: i32 = -0x001C0003; // the keyring could not report ready to the process manager
+pub const WASMOS_ERR_KEYRING_HANDLER: i32 = -0x001C0004; // the keyring's event loop has no free slot for a message handler it needs
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -400,6 +406,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_BLOCK_DEV => "block_dev",
         WASMOS_ERR_DOMAIN_SUPERVISOR => "supervisor",
         WASMOS_ERR_DOMAIN_DISPLAY => "display",
+        WASMOS_ERR_DOMAIN_KEYRING => "keyring",
         _ => "unknown",
     }
 }
@@ -640,6 +647,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL => "a ring-3 host-call trap carried an ordinal that names no host call",
         WASMOS_ERR_KERNEL_KEY_UNSUPPORTED => "a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with",
         WASMOS_ERR_KERNEL_KEYRING_FULL => "the kernel's trusted-key table holds as many keys as it can; the key was not registered",
+        WASMOS_ERR_KERNEL_SYSTEM_KEY => "the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",
@@ -698,6 +706,10 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_DISPLAY_DEVICE => "the device refused a transfer or flush command (a virtio-gpu error response)",
         WASMOS_ERR_DISPLAY_BUSY => "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds",
         WASMOS_ERR_DISPLAY_NOT_PRESENTER => "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged",
+        WASMOS_ERR_KEYRING_STAGE => "a request payload could not be staged in a transfer buffer",
+        WASMOS_ERR_KEYRING_SVC_REGISTER => "the process manager refused the keyring's service name, so nothing can wait for it",
+        WASMOS_ERR_KEYRING_NOTIFY_READY => "the keyring could not report ready to the process manager",
+        WASMOS_ERR_KEYRING_HANDLER => "the keyring's event loop has no free slot for a message handler it needs",
         _ => "unknown error",
     }
 }

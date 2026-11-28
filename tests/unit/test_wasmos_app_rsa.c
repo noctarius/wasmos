@@ -251,14 +251,14 @@ static int test_a_registered_rsa_key_makes_a_publisher(void) {
     if (wasmos_app_trust_register(t2048_pub_der, t2048_pub_der_len) != WASMOS_OK) {
         return __LINE__;
     }
-    if (wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER || wasmos_app_admit(&desc) != 0 ||
-        wasmos_app_signature_valid(&desc) != 0) {
+    if (wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER ||
+        wasmos_app_admit(&desc, NULL) != 0 || wasmos_app_signature_valid(&desc) != 0) {
         return __LINE__;
     }
     /* Altered after signing. */
     g_blob[len - WASMOS_APP_SIG_HEAD_LEN - 256u - 1u] ^= 0x01u;
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
-        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc) == 0) {
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc, NULL) == 0) {
         return __LINE__;
     }
     /* A record claiming Ed25519 for the RSA key's id is checked only with the

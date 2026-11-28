@@ -16,12 +16,12 @@
 #include "mbedtls/sha512.h"
 #include <string.h>
 
-/* The build's system signing key and its id (WASMOS_APP_SIG_*), generated from the
- * system seed by make_wasmos_app --pubkey-c (WASMOS_SIGNING_KEY in Kconfig): the one
+/* The build's system signing key (its id is derived from it,
+ * wasmos_app_system_key_id), generated from the system seed by make_wasmos_app
+ * --pubkey-c (WASMOS_SIGNING_KEY in Kconfig): the one
  * key compiled into the kernel. Every other trusted key, the build's app key
  * included, reaches the kernel through the keyring. */
 extern const uint8_t wasmos_image_signing_pubkey[32];
-extern const uint8_t wasmos_image_signing_key_id[WASMOS_APP_SIG_KEY_ID_LEN];
 
 /*
  * WASMOS-APP parsing is kept separate from process-manager policy so the binary
@@ -822,9 +822,11 @@ int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len) {
     uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
     wasmos_app_key_id(der, der_len, id);
     /* The system key is compiled in and stays the only key that grants
-     * privilege: registering it changes nothing. */
-    if (memcmp(id, wasmos_image_signing_key_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
-        return WASMOS_OK;
+     * privilege: registering it changes nothing, and says so. */
+    uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(system_id);
+    if (memcmp(id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+        return WASMOS_ERR_KERNEL_SYSTEM_KEY;
     }
     int rc = WASMOS_OK;
     ksync_spinlock_lock(&g_trusted_keys_lock);
@@ -848,8 +850,12 @@ int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len) {
     return rc;
 }
 
+int wasmos_app_keyring_authorized(uint32_t context_id) {
+    return capability_has(context_id, CAP_KEYRING_REGISTER) ? 1 : 0;
+}
+
 int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len) {
-    if (!capability_has(context_id, CAP_KEYRING_REGISTER)) {
+    if (!wasmos_app_keyring_authorized(context_id)) {
         return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
     }
     uint8_t copy[WASMOS_APP_MAX_KEY_DER];
@@ -877,6 +883,15 @@ static int wasmos_app_registered_key(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]
     }
     ksync_spinlock_unlock(&g_trusted_keys_lock);
     return found;
+}
+
+void wasmos_app_system_key_id(uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
+    uint8_t der[sizeof(k_ed25519_spki_prefix) + 32u];
+    uint8_t hash[32];
+    memcpy(der, k_ed25519_spki_prefix, sizeof(k_ed25519_spki_prefix));
+    memcpy(der + sizeof(k_ed25519_spki_prefix), wasmos_image_signing_pubkey, 32u);
+    crypto_blake2b(hash, sizeof(hash), der, sizeof(der));
+    memcpy(id, hash, WASMOS_APP_SIG_KEY_ID_LEN);
 }
 
 /* 1 when the package's Ed25519 signature verifies against `pubkey`. */
@@ -918,9 +933,10 @@ uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc) {
     if (!desc || !desc->signature || !desc->blob || desc->signed_size == 0u) {
         return WASMOS_APP_TRUST_UNSIGNED;
     }
+    uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(system_id);
     if (desc->signature_alg == WASMOS_APP_SIG_ALG_ED25519 &&
-        memcmp(desc->signature_key_id, wasmos_image_signing_key_id, WASMOS_APP_SIG_KEY_ID_LEN) ==
-            0) {
+        memcmp(desc->signature_key_id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
         return wasmos_app_ed25519_verifies(desc, wasmos_image_signing_pubkey)
                    ? WASMOS_APP_TRUST_SYSTEM
                    : WASMOS_APP_TRUST_INVALID;
@@ -941,8 +957,11 @@ uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc) {
     return ok ? WASMOS_APP_TRUST_PUBLISHER : WASMOS_APP_TRUST_INVALID;
 }
 
-int wasmos_app_admit(const wasmos_app_desc_t* desc) {
-    if (wasmos_app_trust(desc) != WASMOS_APP_TRUST_INVALID) {
+/* The refusal of a package no trusted key verifies, as admission and start both
+ * make it: logged with the package's name, which ends the line. 0 for any other
+ * trust. */
+static int wasmos_app_refuse_untrusted(const wasmos_app_desc_t* desc, uint32_t trust) {
+    if (trust != WASMOS_APP_TRUST_INVALID) {
         return 0;
     }
     char name[64];
@@ -952,6 +971,14 @@ int wasmos_app_admit(const wasmos_app_desc_t* desc) {
     }
     klog_printf("[wasmos-app] refused, signed but verified by no trusted key: %s\n", name);
     return -1;
+}
+
+int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust) {
+    uint32_t trust = wasmos_app_trust(desc);
+    if (out_trust) {
+        *out_trust = trust;
+    }
+    return wasmos_app_refuse_untrusted(desc, trust);
 }
 
 int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
@@ -974,12 +1001,16 @@ int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
  * desc is borrowed and, since it points into the package blob, that blob must
  * stay mapped through the call.
  *
+ * `trust` is wasmos_app_admit's decision for the same bytes; it is not computed
+ * again.
+ *
  * Returns 0 with the instance marked active, or -1 for a NULL instance or desc,
- * a zero owner context, a name or entry that does not fit, a refused capability, an unresolvable
- * subsystem, or a failed start hook.  On failure the instance is left inactive, but capabilities
- * already granted to the context are NOT withdrawn. */
+ * a zero owner context, a name or entry that does not fit, an INVALID trust, a
+ * refused capability, an unresolvable subsystem, or a failed start hook.  On
+ * failure the instance is left inactive, but capabilities already granted to the
+ * context are NOT withdrawn. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
-                     uint32_t owner_context_id, uint32_t requester_cap_mask,
+                     uint32_t owner_context_id, uint32_t requester_cap_mask, uint32_t trust,
                      const uint32_t* init_argv, uint32_t init_argc) {
     if (!instance || !desc || owner_context_id == 0) {
         return -1;
@@ -991,22 +1022,14 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
         return -1;
     }
 
-    /* Evaluated once: it hashes the whole package. A signature that no trusted key
-     * verifies refuses the start here too, whichever path reached it; the process
-     * manager refuses such a spawn before creating the process
-     * (wasmos_app_admit). */
-    uint32_t trust = wasmos_app_trust(desc);
-    if (trust == WASMOS_APP_TRUST_INVALID) {
-        klog_printf("[wasmos-app] refused, signed but verified by no trusted key: %s\n",
-                    instance->name);
+    /* `trust` is admission's decision for these bytes (wasmos_app_admit); a
+     * caller that passes INVALID is refused as admission refuses. */
+    if (wasmos_app_refuse_untrusted(desc, trust) != 0) {
         return -1;
     }
 
     wasmos_app_grant_ctx_t grant_ctx = {
-        .image_trust =
-            (uint8_t)(trust == WASMOS_APP_TRUST_SYSTEM      ? CAPABILITY_IMAGE_SYSTEM
-                      : trust == WASMOS_APP_TRUST_PUBLISHER ? CAPABILITY_IMAGE_PUBLISHER
-                                                            : CAPABILITY_IMAGE_UNTRUSTED),
+        .image_trust = (uint8_t)trust,
         .requester_cap_mask = requester_cap_mask,
         .image_name = desc->name,
         .image_name_len = desc->name_len,

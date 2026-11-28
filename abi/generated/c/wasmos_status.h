@@ -58,6 +58,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_BLOCK_DEV = 25, /* Block-device SERVER failures, as a BLOCK_IPC_ERROR reply's arg0. Distinct from `block`, which describes the staging buffer a transfer moves through, and shared by every backend rather than per-driver: a client that reaches a disk through the `block` class should read one vocabulary whichever driver answers it. */
     WASMOS_ERR_DOMAIN_SUPERVISOR = 26, /* Supervisor refusals of a request, as a SUPERVISOR_IPC_ERROR reply's arg0. A refused submission recorded no unit and spawned nothing; a refused kill killed nothing. */
     WASMOS_ERR_DOMAIN_DISPLAY = 27, /* display presenter (DISPLAY_IPC_*) failures: the virtio-gpu scanout and its flush protocol */
+    WASMOS_ERR_DOMAIN_KEYRING = 28, /* keyring service failures: reading the trusted keys and offering the keyring service */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -303,6 +304,7 @@ enum {
     WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 13), /* a ring-3 host-call trap carried an ordinal that names no host call */
     WASMOS_ERR_KERNEL_KEY_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 14), /* a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with */
     WASMOS_ERR_KERNEL_KEYRING_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 15), /* the kernel's trusted-key table holds as many keys as it can; the key was not registered */
+    WASMOS_ERR_KERNEL_SYSTEM_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 16), /* the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn */
     WASMOS_ERR_BLOCK_NO_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 1), /* no per-process block slot is available */
     WASMOS_ERR_BLOCK_NO_BACKING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 2), /* no physical backing could be obtained for the buffer */
     WASMOS_ERR_BLOCK_ABOVE_4G = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 3), /* the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address */
@@ -361,6 +363,10 @@ enum {
     WASMOS_ERR_DISPLAY_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 3), /* the device refused a transfer or flush command (a virtio-gpu error response) */
     WASMOS_ERR_DISPLAY_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 4), /* the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds */
     WASMOS_ERR_DISPLAY_NOT_PRESENTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 5), /* FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged */
+    WASMOS_ERR_KEYRING_STAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 1), /* a request payload could not be staged in a transfer buffer */
+    WASMOS_ERR_KEYRING_SVC_REGISTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 2), /* the process manager refused the keyring's service name, so nothing can wait for it */
+    WASMOS_ERR_KEYRING_NOTIFY_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 3), /* the keyring could not report ready to the process manager */
+    WASMOS_ERR_KEYRING_HANDLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 4), /* the keyring's event loop has no free slot for a message handler it needs */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -429,6 +435,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_BLOCK_DEV: return "block_dev";
     case WASMOS_ERR_DOMAIN_SUPERVISOR: return "supervisor";
     case WASMOS_ERR_DOMAIN_DISPLAY: return "display";
+    case WASMOS_ERR_DOMAIN_KEYRING: return "keyring";
     default: return "unknown";
     }
 }
@@ -670,6 +677,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL: return "kernel.UNKNOWN_HOSTCALL";
     case WASMOS_ERR_KERNEL_KEY_UNSUPPORTED: return "kernel.KEY_UNSUPPORTED";
     case WASMOS_ERR_KERNEL_KEYRING_FULL: return "kernel.KEYRING_FULL";
+    case WASMOS_ERR_KERNEL_SYSTEM_KEY: return "kernel.SYSTEM_KEY";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "block.NO_SLOT";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "block.NO_BACKING";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "block.ABOVE_4G";
@@ -728,6 +736,10 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_DISPLAY_DEVICE: return "display.DEVICE";
     case WASMOS_ERR_DISPLAY_BUSY: return "display.BUSY";
     case WASMOS_ERR_DISPLAY_NOT_PRESENTER: return "display.NOT_PRESENTER";
+    case WASMOS_ERR_KEYRING_STAGE: return "keyring.STAGE";
+    case WASMOS_ERR_KEYRING_SVC_REGISTER: return "keyring.SVC_REGISTER";
+    case WASMOS_ERR_KEYRING_NOTIFY_READY: return "keyring.NOTIFY_READY";
+    case WASMOS_ERR_KEYRING_HANDLER: return "keyring.HANDLER";
     default: return "unknown";
     }
 }
@@ -969,6 +981,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL: return "a ring-3 host-call trap carried an ordinal that names no host call";
     case WASMOS_ERR_KERNEL_KEY_UNSUPPORTED: return "a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with";
     case WASMOS_ERR_KERNEL_KEYRING_FULL: return "the kernel's trusted-key table holds as many keys as it can; the key was not registered";
+    case WASMOS_ERR_KERNEL_SYSTEM_KEY: return "the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";
@@ -1027,6 +1040,10 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_DISPLAY_DEVICE: return "the device refused a transfer or flush command (a virtio-gpu error response)";
     case WASMOS_ERR_DISPLAY_BUSY: return "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds";
     case WASMOS_ERR_DISPLAY_NOT_PRESENTER: return "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged";
+    case WASMOS_ERR_KEYRING_STAGE: return "a request payload could not be staged in a transfer buffer";
+    case WASMOS_ERR_KEYRING_SVC_REGISTER: return "the process manager refused the keyring's service name, so nothing can wait for it";
+    case WASMOS_ERR_KEYRING_NOTIFY_READY: return "the keyring could not report ready to the process manager";
+    case WASMOS_ERR_KEYRING_HANDLER: return "the keyring's event loop has no free slot for a message handler it needs";
     default: return "unknown error";
     }
 }

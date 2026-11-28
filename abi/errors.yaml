@@ -385,6 +385,7 @@ domains:
       - { name: UNKNOWN_HOSTCALL, description: "a ring-3 host-call trap carried an ordinal that names no host call" }
       - { name: KEY_UNSUPPORTED, description: "a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with" }
       - { name: KEYRING_FULL,    description: "the kernel's trusted-key table holds as many keys as it can; the key was not registered" }
+      - { name: SYSTEM_KEY,      description: "the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn" }
 
   block:
     id: 20
@@ -508,3 +509,12 @@ domains:
       - { name: DEVICE,    description: "the device refused a transfer or flush command (a virtio-gpu error response)" }
       - { name: BUSY,      description: "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds" }
       - { name: NOT_PRESENTER, description: "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged" }
+
+  keyring:
+    id: 28
+    description: "keyring service failures: reading the trusted keys and offering the keyring service"
+    codes:
+      - { name: STAGE,        description: "a request payload could not be staged in a transfer buffer" }
+      - { name: SVC_REGISTER, description: "the process manager refused the keyring's service name, so nothing can wait for it" }
+      - { name: NOTIFY_READY, description: "the keyring could not report ready to the process manager" }
+      - { name: HANDLER,      description: "the keyring's event loop has no free slot for a message handler it needs" }

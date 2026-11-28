@@ -252,7 +252,11 @@ static void test_signing_secret(uint8_t secret[64]) {
     crypto_ed25519_key_pair(secret, pub, seed);
 }
 
-extern const uint8_t wasmos_image_signing_key_id[WASMOS_APP_SIG_KEY_ID_LEN];
+/* The system key's id for the test seed 00 01 ... 1f (stubs_signing_pubkey.c), as
+ * make_wasmos_app --pubkey-c reported it; the kernel derives it from the public
+ * key (wasmos_app_system_key_id). */
+static const uint8_t k_system_key_id[WASMOS_APP_SIG_KEY_ID_LEN] = {
+    0x40, 0x2d, 0x8a, 0xb0, 0x0f, 0xef, 0xe6, 0xc9, 0x01, 0x52, 0x29, 0x75, 0xbd, 0xd2, 0xfd, 0xda};
 
 #define SIG_RECORD_LEN (WASMOS_APP_SIG_HEAD_LEN + WASMOS_APP_SIG_ED25519_LEN)
 
@@ -268,7 +272,7 @@ static uint32_t sign_blob(uint32_t len) {
     test_signing_secret(secret);
     uint16_t head[2] = {WASMOS_APP_SIG_ALG_ED25519, WASMOS_APP_SIG_ED25519_LEN};
     memcpy(&g_blob[len], head, sizeof(head));
-    memcpy(&g_blob[len + 4u], wasmos_image_signing_key_id, WASMOS_APP_SIG_KEY_ID_LEN);
+    memcpy(&g_blob[len + 4u], k_system_key_id, WASMOS_APP_SIG_KEY_ID_LEN);
     crypto_ed25519_sign(&g_blob[len + WASMOS_APP_SIG_HEAD_LEN], secret, g_blob, len);
     return len + SIG_RECORD_LEN;
 }
@@ -364,10 +368,30 @@ static int test_a_boot_module_is_found_by_its_app_name(void) {
     return 0;
 }
 
+/* The kernel derives the system key's id from the compiled-in public key; it must
+ * be the id the packer writes into every system-signed package, or the whole boot
+ * would be refused. Admission reports the trust it decided. */
+static int test_the_system_key_id_is_derived_from_its_public_key(void) {
+    uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(id);
+    if (memcmp(id, k_system_key_id, sizeof(id)) != 0) {
+        return __LINE__;
+    }
+    wasmos_app_desc_t desc;
+    uint32_t trust = WASMOS_APP_TRUST_INVALID;
+    uint32_t len = sign_blob(build(WASMOS_APP_VERSION, 0, 0, 0));
+    if (wasmos_app_parse(g_blob, len, &desc) != 0 || wasmos_app_admit(&desc, &trust) != 0 ||
+        trust != WASMOS_APP_TRUST_SYSTEM) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
     static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_the_system_key_id_is_derived_from_its_public_key),
         WASMOS_TEST_CASE(test_records_parse_and_later_sections_follow),
         WASMOS_TEST_CASE(test_no_records),
         WASMOS_TEST_CASE(test_truncated_table_is_refused),

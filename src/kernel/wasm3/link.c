@@ -2058,13 +2058,17 @@ m3ApiRawFunction(wasmos_rtc_efi_set) {
     m3ApiReturn(efi_rtc_set(buf));
 }
 
-/* keyring_register_key (abi/hostcalls.yaml): the check and the copy are
+/* keyring_register_key (abi/hostcalls.yaml): authorization first, so a caller
+ * without keyring.register learns nothing about its arguments; the copy is
  * wasmos_app_trust_register_as's, shared with WARP. */
 m3ApiRawFunction(wasmos_keyring_register_key) {
     m3ApiReturnType(int32_t) m3ApiGetArgMem(const uint8_t*, der) m3ApiGetArg(int32_t, len);
     uint32_t context_id = 0;
     if (current_process_context(&context_id) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    if (!wasmos_app_keyring_authorized(context_id)) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NOT_AUTHORIZED);
     }
     if (len <= 0 || (uint32_t)len > WASMOS_APP_MAX_KEY_DER) {
         m3ApiReturn(WASMOS_ERR_KERNEL_KEY_UNSUPPORTED);

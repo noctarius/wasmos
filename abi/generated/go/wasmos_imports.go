@@ -1168,7 +1168,7 @@ func KeyringAllowPackage(a0 int32, a1 int32) int32
 // capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0;
 // WASMOS_ERR_KERNEL_SYSTEM_KEY for the system key, which is compiled in;
 // WASMOS_ERR_KERNEL_NOT_REGISTERED for a key not registered;
-// WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 16.
+// WASMOS_ERR_KERNEL_BAD_KEY_ID when `len` is not 16.
 //go:wasmimport wasmos keyring_unregister_key
 func KeyringUnregisterKey(a0 int32, a1 int32) int32
 

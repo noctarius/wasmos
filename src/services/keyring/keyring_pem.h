@@ -73,10 +73,20 @@ int keyring_hex_prefix_match(const char* hex, uint32_t hex_len, const uint8_t* b
 int32_t keyring_allow_line(const uint8_t digest[KEYRING_DIGEST_LEN], const char* path,
                            uint32_t path_len, char* out, uint32_t cap);
 
-/* The file a key added at run time is written to in the keyring directory: the
- * first 4 bytes of its id as 8 hex digits, ".pem" -- an 8.3 name, which every
- * FAT driver creates. `out` receives 13 bytes, the NUL included. */
-void keyring_key_file_name(const uint8_t id[KEYRING_KEY_ID_LEN], char out[13]);
+/* A file name for a key added at run time, in the keyring directory: variant 0 is
+ * the first 4 bytes of its id as 8 hex digits and ".pem"; variant n (1 to
+ * KEYRING_KEY_FILE_VARIANTS - 1) replaces the eighth character with a letter
+ * that is no hex digit, for a key whose first name another key's file holds.
+ * Every variant is an 8.3 name, which every FAT driver creates. `out` receives 13
+ * bytes, the NUL included. */
+#define KEYRING_KEY_FILE_VARIANTS 21u
+void keyring_key_file_name(const uint8_t id[KEYRING_KEY_ID_LEN], uint32_t variant, char out[13]);
+
+/* The lines of an allowlist (allow.lst, `len` bytes) the keyring does not own --
+ * comments and lines that hold no digest -- copied to `out` with a '\n' each,
+ * so a rewrite of the file keeps them. Blank lines and digest lines are left
+ * out. Returns the bytes written; a line that does not fit `cap` is dropped. */
+uint32_t keyring_allow_kept(const char* text, uint32_t len, char* out, uint32_t cap);
 
 /* How much of a directory listing to read: all `len` bytes when the listing is
  * whole, and when it was cut short (`cut`), only up to and including its last

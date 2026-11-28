@@ -167,7 +167,7 @@ static int32_t trust_task(void* user, uintptr_t* out_value) {
         reply = wasmos_sys_wasm_ipc_future_reply(&c->ipc);
         if (!reply || reply->type != SVC_IPC_LOOKUP_RESP || reply->arg0 < 0) {
             c->failed = "no keyring service is running";
-            return WASMOS_ERR_KEYRING_BAD_REQUEST;
+            return WASMOS_ERR_KEYRING_NOT_RUNNING;
         }
         c->keyring = reply->arg0;
         if (c->verb != TRUST_ALLOW && c->verb != TRUST_ADD_KEY) {
@@ -224,9 +224,13 @@ static int32_t trust_task(void* user, uintptr_t* out_value) {
         /* fallthrough */
     case TRUST_PC_CLOSED:
         (void)wasmos_sys_wasm_fs_operation_finish(&c->op, 0, 0, 0);
-        if (c->read_status != 0 || c->size == 0u) {
+        if (c->read_status != 0) {
             c->failed = c->verb == TRUST_ADD_KEY ? "cannot read a key from it" : "cannot read it";
-            return c->read_status != 0 ? c->read_status : WASMOS_ERR_KEYRING_BAD_REQUEST;
+            return c->read_status;
+        }
+        if (c->verb == TRUST_ADD_KEY && c->size == 0u) {
+            c->failed = "the file is empty";
+            return WASMOS_ERR_KEYRING_NOT_A_KEY;
         }
         if (c->verb == TRUST_ADD_KEY) {
             c->payload_len = c->size;
@@ -238,15 +242,22 @@ static int32_t trust_task(void* user, uintptr_t* out_value) {
         lend = c->payload_len;
     send:
         c->buffer = wasmos_xfer_buffer_acquire((int32_t)lend);
-        if (c->buffer < 0 ||
-            (c->payload_len > 0u &&
-             wasmos_xfer_buffer_write(c->buffer, c->payload, (int32_t)c->payload_len, 0) != 0) ||
-            wasmos_xfer_buffer_borrow(c->keyring,
+        if (c->buffer < 0) {
+            c->failed = "cannot hand the request over";
+            return c->buffer;
+        }
+        if (c->payload_len > 0u &&
+            wasmos_xfer_buffer_write(c->buffer, c->payload, (int32_t)c->payload_len, 0) != 0) {
+            c->failed = "cannot hand the request over";
+            return WASMOS_ERR_KEYRING_STAGE;
+        }
+        n = wasmos_xfer_buffer_borrow(c->keyring,
                                       c->buffer,
                                       c->verb == TRUST_LIST ? WASMOS_BUFFER_GRANT_WRITE
-                                                            : WASMOS_BUFFER_GRANT_READ) < 0) {
+                                                            : WASMOS_BUFFER_GRANT_READ);
+        if (n < 0) {
             c->failed = "cannot hand the request over";
-            return c->buffer < 0 ? c->buffer : WASMOS_ERR_KEYRING_BAD_REQUEST;
+            return n;
         }
         wasmos_sys_wasm_ipc_future_init(&c->ipc, 0, 0);
         TRUST_AWAIT(c,
@@ -270,19 +281,22 @@ static int32_t trust_task(void* user, uintptr_t* out_value) {
     reply = wasmos_sys_wasm_ipc_future_reply(&c->ipc);
     if (!reply) {
         c->failed = "the keyring did not answer";
-        return WASMOS_ERR_KEYRING_BAD_REQUEST;
+        return WASMOS_ERR_KEYRING_NO_REPLY;
     }
     if (reply->type != KEYRING_IPC_RESP) {
         c->failed = "the keyring refused it";
         return reply->type == KEYRING_IPC_ERROR && reply->arg0 < 0 ? reply->arg0
-                                                                   : WASMOS_ERR_KEYRING_BAD_REQUEST;
+                                                                   : WASMOS_ERR_KEYRING_NO_REPLY;
     }
     if (c->verb == TRUST_LIST) {
         uint32_t written = (uint32_t)reply->arg1;
-        if (written > TRUST_LIST_MAX - 1u ||
-            wasmos_xfer_buffer_read(c->buffer, c->payload, (int32_t)written, 0) != 0) {
+        if (written > TRUST_LIST_MAX - 1u) {
+            written = TRUST_LIST_MAX - 1u;
+        }
+        n = wasmos_xfer_buffer_read(c->buffer, c->payload, (int32_t)written, 0);
+        if (n != 0) {
             c->failed = "cannot read the listing";
-            return WASMOS_ERR_KEYRING_BAD_REQUEST;
+            return n;
         }
         c->payload[written] = '\0';
         c->payload_len = written;
@@ -297,7 +311,7 @@ static int32_t run(trust_ctx_t* ctx) {
     memset(&task, 0, sizeof(task));
     if (!wasmos_async_start(&g_runtime, &task, trust_task, ctx)) {
         ctx->failed = "cannot start";
-        return WASMOS_ERR_KEYRING_BAD_REQUEST;
+        return WASMOS_ERR_KEYRING_CLIENT_START;
     }
     for (;;) {
         int32_t status = 0;

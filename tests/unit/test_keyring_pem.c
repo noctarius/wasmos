@@ -172,8 +172,44 @@ static void test_an_id_is_named_by_its_leading_hex_digits(void) {
 static void test_a_key_file_is_named_by_its_id(void) {
     const uint8_t id[KEYRING_KEY_ID_LEN] = {0xde, 0xad, 0x0b, 0xef, 1, 2, 3};
     char name[13];
-    keyring_key_file_name(id, name);
+    keyring_key_file_name(id, 0u, name);
     CHECK(strcmp(name, "dead0bef.pem") == 0, "8 hex digits and .pem");
+    /* Regression: PR #104 review -- a second key whose id began with the same 8
+     * hex digits replaced the first key's file. A variant differs in its eighth
+     * character, which is then no hex digit, so it is no other key's first name. */
+    keyring_key_file_name(id, 1u, name);
+    CHECK(strcmp(name, "dead0beg.pem") == 0, "the first variant");
+    keyring_key_file_name(id, KEYRING_KEY_FILE_VARIANTS - 1u, name);
+    CHECK(strcmp(name, "dead0bez.pem") == 0, "the last variant");
+}
+
+/* Regression: PR #104 review -- rewriting allow.lst from the keyring's table
+ * dropped every line the table did not hold: an administrator's comments, and
+ * lines the keyring could not read. */
+static void test_a_rewrite_keeps_the_lines_the_keyring_does_not_own(void) {
+    char digest_line[2u * KEYRING_DIGEST_LEN + 8u];
+    memset(digest_line, 'a', 2u * KEYRING_DIGEST_LEN);
+    memcpy(digest_line + 2u * KEYRING_DIGEST_LEN, " /x.wap\n", 8u);
+    char text[512];
+    uint32_t len = 0;
+    static const char comment[] = "# allowed by the operator\n";
+    static const char junk[] = "not a digest\n";
+    memcpy(text + len, comment, sizeof(comment) - 1u);
+    len += (uint32_t)sizeof(comment) - 1u;
+    memcpy(text + len, digest_line, sizeof(digest_line));
+    len += (uint32_t)sizeof(digest_line);
+    text[len++] = '\n'; /* a blank line */
+    memcpy(text + len, junk, sizeof(junk) - 1u);
+    len += (uint32_t)sizeof(junk) - 1u;
+    static const char tail[] = "# no final newline";
+    memcpy(text + len, tail, sizeof(tail) - 1u);
+    len += (uint32_t)sizeof(tail) - 1u;
+    char out[256];
+    uint32_t n = keyring_allow_kept(text, len, out, sizeof(out));
+    static const char want[] = "# allowed by the operator\nnot a digest\n# no final newline\n";
+    CHECK(n == sizeof(want) - 1u && memcmp(out, want, n) == 0,
+          "comments and unreadable lines are kept, digests and blank lines are not");
+    CHECK(keyring_allow_kept(text, len, out, 10u) == 0u, "a line that does not fit is dropped");
 }
 
 /* Regression: PR #102 review -- a listing longer than the keyring's buffer was
@@ -200,6 +236,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_id_is_named_by_its_leading_hex_digits),
 
         WASMOS_TEST_CASE(test_a_cut_listing_drops_its_partial_entry),
+        WASMOS_TEST_CASE(test_a_rewrite_keeps_the_lines_the_keyring_does_not_own),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_keyring_pem: ok\n");

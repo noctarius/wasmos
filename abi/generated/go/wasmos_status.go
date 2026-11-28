@@ -295,6 +295,7 @@ const (
 	WASMOS_ERR_KERNEL_BAD_HASH int32 = -0x00130011 // a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest
 	WASMOS_ERR_KERNEL_ALLOWLIST_FULL int32 = -0x00130012 // the kernel's allowlist of package hashes holds as many as it can; the hash was not registered
 	WASMOS_ERR_KERNEL_NOT_REGISTERED int32 = -0x00130013 // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
+	WASMOS_ERR_KERNEL_BAD_KEY_ID int32 = -0x00130014 // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -364,6 +365,10 @@ const (
 	WASMOS_ERR_KEYRING_PERSIST int32 = -0x001C0009 // the change is in force but could not be written to /boot/system/keys, so it does not survive a restart
 	WASMOS_ERR_KEYRING_NO_MATCH int32 = -0x001C000A // no trusted key or allowed package has an id or digest starting with the given hex digits
 	WASMOS_ERR_KEYRING_AMBIGUOUS int32 = -0x001C000B // more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them
+	WASMOS_ERR_KEYRING_FULL int32 = -0x001C000C // the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed
+	WASMOS_ERR_KEYRING_NOT_RUNNING int32 = -0x001C000D // no keyring service is registered: the trust utility found nothing to ask
+	WASMOS_ERR_KEYRING_NO_REPLY int32 = -0x001C000E // no answer of the keyring's kind arrived for the request
+	WASMOS_ERR_KEYRING_CLIENT_START int32 = -0x001C000F // the trust utility could not start the task that makes its request
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -949,6 +954,8 @@ func WasmosStrerror(c int32) string {
 		return "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered"
 	case WASMOS_ERR_KERNEL_NOT_REGISTERED:
 		return "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist"
+	case WASMOS_ERR_KERNEL_BAD_KEY_ID:
+		return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:
@@ -1087,6 +1094,14 @@ func WasmosStrerror(c int32) string {
 		return "no trusted key or allowed package has an id or digest starting with the given hex digits"
 	case WASMOS_ERR_KEYRING_AMBIGUOUS:
 		return "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them"
+	case WASMOS_ERR_KEYRING_FULL:
+		return "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed"
+	case WASMOS_ERR_KEYRING_NOT_RUNNING:
+		return "no keyring service is registered: the trust utility found nothing to ask"
+	case WASMOS_ERR_KEYRING_NO_REPLY:
+		return "no answer of the keyring's kind arrived for the request"
+	case WASMOS_ERR_KEYRING_CLIENT_START:
+		return "the trust utility could not start the task that makes its request"
 	default:
 		return "unknown error"
 	}

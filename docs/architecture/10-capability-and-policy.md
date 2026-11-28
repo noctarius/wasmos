@@ -317,13 +317,21 @@ hold. Two rules keep a process from acquiring one through an image instead
    withdrawal is `keyring_disallow_package` / `keyring_unregister_key`; the
    compiled-in system key cannot be withdrawn (`WASMOS_ERR_KERNEL_SYSTEM_KEY`).
    A withdrawal refuses the next spawn; a process already running keeps what
-   it was granted. The keyring makes each change in the kernel when the request
-   arrives and answers only once it is written to `/boot/system/keys/` --
-   `allow.lst` rewritten from its table, `<first 8 hex digits of the key
-   id>.pem` written or deleted -- so an answered change survives a restart; a
-   change in force but not written is answered `WASMOS_ERR_KEYRING_PERSIST`.
-   Rewriting `allow.lst` keeps one line per allowed digest and drops anything
-   else an administrator wrote there. The `trust` utility (`trust list`,
+   it was granted. A change is either in force and recorded in
+   `/boot/system/keys/`, or neither: an addition is made in the kernel when the
+   request arrives and undone there if it cannot be written; a removal is
+   written first (the key's file deleted, `allow.lst` rewritten) and made in
+   the kernel only then. The answer comes after both, so an answered change
+   survives a restart, and `WASMOS_ERR_KEYRING_PERSIST` means nothing changed.
+   A key added at run time is written as `<first 8 hex digits of its
+   id>.pem`, or a variant of that 8.3 name when another key's file holds it;
+   adding a key the keyring holds already changes nothing. A rewrite of
+   `allow.lst` keeps every line the keyring does not own -- comments, lines
+   it cannot read, digests the kernel refused -- beside one line per allowed
+   digest. `trust list` shows the system key, marked `system`, when its PEM
+   file is in the directory; it is not counted among the registered keys. The
+   keyring tracks as many keys and digests as the kernel holds, and refuses a
+   change past that (`WASMOS_ERR_KEYRING_FULL`). The `trust` utility (`trust list`,
    `allow`, `disallow`, `add-key`, `remove-key`) is the client; the console
    shell holds `keyring.admin`, which follows the requester like the kinds
    below, so only it can run `trust` with effect. A publisher's key may equally

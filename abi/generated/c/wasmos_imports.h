@@ -1030,7 +1030,7 @@ extern int32_t wasmos_keyring_allow_package(int32_t hash, int32_t len) WASMOS_WA
  * capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0;
  * WASMOS_ERR_KERNEL_SYSTEM_KEY for the system key, which is compiled in;
  * WASMOS_ERR_KERNEL_NOT_REGISTERED for a key not registered;
- * WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 16.
+ * WASMOS_ERR_KERNEL_BAD_KEY_ID when `len` is not 16.
  */
 extern int32_t wasmos_keyring_unregister_key(int32_t id, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_unregister_key");
 /* Withdraw a package digest from the allowlist (keyring_allow_package):

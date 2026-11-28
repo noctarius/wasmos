@@ -910,18 +910,6 @@ int wasmos_app_allow_register(const uint8_t* hash, uint32_t len) {
     return rc;
 }
 
-int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint32_t len) {
-    if (!wasmos_app_keyring_authorized(context_id)) {
-        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
-    }
-    uint8_t copy[WASMOS_APP_PACKAGE_HASH_LEN];
-    if (!hash || len != sizeof(copy)) {
-        return WASMOS_ERR_KERNEL_BAD_HASH;
-    }
-    memcpy(copy, hash, sizeof(copy));
-    return wasmos_app_allow_register(copy, len);
-}
-
 int wasmos_app_allow_unregister(const uint8_t* hash, uint32_t len) {
     if (!hash || len != WASMOS_APP_PACKAGE_HASH_LEN) {
         return WASMOS_ERR_KERNEL_BAD_HASH;
@@ -941,21 +929,9 @@ int wasmos_app_allow_unregister(const uint8_t* hash, uint32_t len) {
     return rc;
 }
 
-int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uint32_t len) {
-    if (!wasmos_app_keyring_authorized(context_id)) {
-        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
-    }
-    uint8_t copy[WASMOS_APP_PACKAGE_HASH_LEN];
-    if (!hash || len != sizeof(copy)) {
-        return WASMOS_ERR_KERNEL_BAD_HASH;
-    }
-    memcpy(copy, hash, sizeof(copy));
-    return wasmos_app_allow_unregister(copy, len);
-}
-
 int wasmos_app_trust_unregister(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
     if (!id) {
-        return WASMOS_ERR_KERNEL_BAD_HASH;
+        return WASMOS_ERR_KERNEL_BAD_KEY_ID;
     }
     uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
     wasmos_app_system_key_id(system_id);
@@ -976,18 +952,6 @@ int wasmos_app_trust_unregister(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
     }
     ksync_spinlock_unlock(&g_trusted_keys_lock);
     return rc;
-}
-
-int wasmos_app_trust_unregister_as(uint32_t context_id, const uint8_t* id, uint32_t len) {
-    if (!wasmos_app_keyring_authorized(context_id)) {
-        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
-    }
-    uint8_t copy[WASMOS_APP_SIG_KEY_ID_LEN];
-    if (!id || len != sizeof(copy)) {
-        return WASMOS_ERR_KERNEL_BAD_HASH;
-    }
-    memcpy(copy, id, sizeof(copy));
-    return wasmos_app_trust_unregister(copy);
 }
 
 /* 1 when the SHA-512 digest of the whole package is on the allowlist. Hashes only
@@ -1013,16 +977,70 @@ int wasmos_app_keyring_authorized(uint32_t context_id) {
     return capability_has(context_id, CAP_KEYRING_REGISTER) ? 1 : 0;
 }
 
-int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len) {
+/* One of the operations behind a keyring_* host call. */
+typedef int (*wasmos_app_keyring_op_t)(const uint8_t* bytes, uint32_t len);
+
+/* What every keyring_* host call does before its operation: authorization first,
+ * so a caller without keyring.register learns nothing about its arguments; then
+ * the length, which must lie in [min, max] (`bad_len` otherwise, also for NULL
+ * `bytes`); then a copy, so the caller cannot change the bytes meanwhile. */
+static int wasmos_app_keyring_as(uint32_t context_id, const uint8_t* bytes, uint32_t len,
+                                 uint32_t min, uint32_t max, int bad_len,
+                                 wasmos_app_keyring_op_t op) {
     if (!wasmos_app_keyring_authorized(context_id)) {
         return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
     }
     uint8_t copy[WASMOS_APP_MAX_KEY_DER];
-    if (!der || der_len == 0u || der_len > sizeof(copy)) {
-        return WASMOS_ERR_KERNEL_KEY_UNSUPPORTED;
+    if (!bytes || len < min || len > max || len > sizeof(copy)) {
+        return bad_len;
     }
-    memcpy(copy, der, der_len);
-    return wasmos_app_trust_register(copy, der_len);
+    memcpy(copy, bytes, len);
+    return op(copy, len);
+}
+
+static int wasmos_app_trust_unregister_op(const uint8_t* id, uint32_t len) {
+    (void)len;
+    return wasmos_app_trust_unregister(id);
+}
+
+int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len) {
+    return wasmos_app_keyring_as(context_id,
+                                 der,
+                                 der_len,
+                                 1u,
+                                 WASMOS_APP_MAX_KEY_DER,
+                                 WASMOS_ERR_KERNEL_KEY_UNSUPPORTED,
+                                 wasmos_app_trust_register);
+}
+
+int wasmos_app_trust_unregister_as(uint32_t context_id, const uint8_t* id, uint32_t len) {
+    return wasmos_app_keyring_as(context_id,
+                                 id,
+                                 len,
+                                 WASMOS_APP_SIG_KEY_ID_LEN,
+                                 WASMOS_APP_SIG_KEY_ID_LEN,
+                                 WASMOS_ERR_KERNEL_BAD_KEY_ID,
+                                 wasmos_app_trust_unregister_op);
+}
+
+int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint32_t len) {
+    return wasmos_app_keyring_as(context_id,
+                                 hash,
+                                 len,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_ERR_KERNEL_BAD_HASH,
+                                 wasmos_app_allow_register);
+}
+
+int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uint32_t len) {
+    return wasmos_app_keyring_as(context_id,
+                                 hash,
+                                 len,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_ERR_KERNEL_BAD_HASH,
+                                 wasmos_app_allow_unregister);
 }
 
 /* The registered key with id `id`, copied out (its algorithm, DER and length):

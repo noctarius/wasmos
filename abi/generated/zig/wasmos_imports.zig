@@ -908,7 +908,7 @@ pub extern "wasmos" fn keyring_allow_package(a0: i32, a1: i32) callconv(.c) i32;
 /// capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0;
 /// WASMOS_ERR_KERNEL_SYSTEM_KEY for the system key, which is compiled in;
 /// WASMOS_ERR_KERNEL_NOT_REGISTERED for a key not registered;
-/// WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 16.
+/// WASMOS_ERR_KERNEL_BAD_KEY_ID when `len` is not 16.
 pub extern "wasmos" fn keyring_unregister_key(a0: i32, a1: i32) callconv(.c) i32;
 /// Withdraw a package digest from the allowlist (keyring_allow_package):
 /// `hash` holds `len` bytes, the SHA-512 digest. The package is refused from

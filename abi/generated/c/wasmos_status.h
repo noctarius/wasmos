@@ -308,6 +308,7 @@ enum {
     WASMOS_ERR_KERNEL_BAD_HASH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 17), /* a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest */
     WASMOS_ERR_KERNEL_ALLOWLIST_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 18), /* the kernel's allowlist of package hashes holds as many as it can; the hash was not registered */
     WASMOS_ERR_KERNEL_NOT_REGISTERED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 19), /* the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist */
+    WASMOS_ERR_KERNEL_BAD_KEY_ID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 20), /* a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes) */
     WASMOS_ERR_BLOCK_NO_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 1), /* no per-process block slot is available */
     WASMOS_ERR_BLOCK_NO_BACKING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 2), /* no physical backing could be obtained for the buffer */
     WASMOS_ERR_BLOCK_ABOVE_4G = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_BLOCK, 3), /* the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address */
@@ -377,6 +378,10 @@ enum {
     WASMOS_ERR_KEYRING_PERSIST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 9), /* the change is in force but could not be written to /boot/system/keys, so it does not survive a restart */
     WASMOS_ERR_KEYRING_NO_MATCH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 10), /* no trusted key or allowed package has an id or digest starting with the given hex digits */
     WASMOS_ERR_KEYRING_AMBIGUOUS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 11), /* more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them */
+    WASMOS_ERR_KEYRING_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 12), /* the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed */
+    WASMOS_ERR_KEYRING_NOT_RUNNING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 13), /* no keyring service is registered: the trust utility found nothing to ask */
+    WASMOS_ERR_KEYRING_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 14), /* no answer of the keyring's kind arrived for the request */
+    WASMOS_ERR_KEYRING_CLIENT_START = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 15), /* the trust utility could not start the task that makes its request */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -691,6 +696,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_BAD_HASH: return "kernel.BAD_HASH";
     case WASMOS_ERR_KERNEL_ALLOWLIST_FULL: return "kernel.ALLOWLIST_FULL";
     case WASMOS_ERR_KERNEL_NOT_REGISTERED: return "kernel.NOT_REGISTERED";
+    case WASMOS_ERR_KERNEL_BAD_KEY_ID: return "kernel.BAD_KEY_ID";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "block.NO_SLOT";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "block.NO_BACKING";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "block.ABOVE_4G";
@@ -760,6 +766,10 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_PERSIST: return "keyring.PERSIST";
     case WASMOS_ERR_KEYRING_NO_MATCH: return "keyring.NO_MATCH";
     case WASMOS_ERR_KEYRING_AMBIGUOUS: return "keyring.AMBIGUOUS";
+    case WASMOS_ERR_KEYRING_FULL: return "keyring.FULL";
+    case WASMOS_ERR_KEYRING_NOT_RUNNING: return "keyring.NOT_RUNNING";
+    case WASMOS_ERR_KEYRING_NO_REPLY: return "keyring.NO_REPLY";
+    case WASMOS_ERR_KEYRING_CLIENT_START: return "keyring.CLIENT_START";
     default: return "unknown";
     }
 }
@@ -1005,6 +1015,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KERNEL_BAD_HASH: return "a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest";
     case WASMOS_ERR_KERNEL_ALLOWLIST_FULL: return "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered";
     case WASMOS_ERR_KERNEL_NOT_REGISTERED: return "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist";
+    case WASMOS_ERR_KERNEL_BAD_KEY_ID: return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";
@@ -1074,6 +1085,10 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_PERSIST: return "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart";
     case WASMOS_ERR_KEYRING_NO_MATCH: return "no trusted key or allowed package has an id or digest starting with the given hex digits";
     case WASMOS_ERR_KEYRING_AMBIGUOUS: return "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them";
+    case WASMOS_ERR_KEYRING_FULL: return "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed";
+    case WASMOS_ERR_KEYRING_NOT_RUNNING: return "no keyring service is registered: the trust utility found nothing to ask";
+    case WASMOS_ERR_KEYRING_NO_REPLY: return "no answer of the keyring's kind arrived for the request";
+    case WASMOS_ERR_KEYRING_CLIENT_START: return "the trust utility could not start the task that makes its request";
     default: return "unknown error";
     }
 }

@@ -389,6 +389,7 @@ domains:
       - { name: BAD_HASH,        description: "a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest" }
       - { name: ALLOWLIST_FULL,  description: "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered" }
       - { name: NOT_REGISTERED,  description: "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist" }
+      - { name: BAD_KEY_ID,      description: "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)" }
 
   block:
     id: 20
@@ -528,3 +529,7 @@ domains:
       - { name: PERSIST,        description: "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart" }
       - { name: NO_MATCH,       description: "no trusted key or allowed package has an id or digest starting with the given hex digits" }
       - { name: AMBIGUOUS,      description: "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them" }
+      - { name: FULL,           description: "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed" }
+      - { name: NOT_RUNNING,    description: "no keyring service is registered: the trust utility found nothing to ask" }
+      - { name: NO_REPLY,       description: "no answer of the keyring's kind arrived for the request" }
+      - { name: CLIENT_START,   description: "the trust utility could not start the task that makes its request" }

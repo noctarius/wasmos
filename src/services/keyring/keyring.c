@@ -28,6 +28,7 @@
  * settles on the first message with its id. So READDIR is sent as a plain
  * message under KEYRING_LIST_REQ_ID, outside the loop's request ids, and the
  * frames and the final reply reach type handlers that collect them. */
+#include <stddef.h>
 #include <stdint.h>
 
 #include "fcntl.h"
@@ -51,6 +52,8 @@
 #define KEYRING_ALLOW_MAX (64u * KEYRING_ALLOW_LINE_MAX)
 /* One FS read of the allowlist. */
 #define KEYRING_READ_CHUNK 4096u
+/* The lines of allow.lst kept beside the table's (keyring_allow_kept). */
+#define KEYRING_KEPT_MAX 2048u
 /* Requests taken but not yet answered: a request beyond these is answered BUSY. */
 #define KEYRING_QUEUE 4u
 /* The keys and the allowed packages the keyring holds: as many as the kernel's
@@ -80,20 +83,24 @@ typedef enum {
     KEYRING_SAVE_UNLINKING,
 } keyring_state_t;
 
-/* How a change is written down. */
+/* What a change does, and how it is written down. An addition is made in the
+ * kernel when it is taken and undone there when it cannot be written; a removal
+ * is written first and made in the kernel only once it is. A change is
+ * therefore either in force and recorded, or neither. */
 typedef enum {
-    KEYRING_JOB_WRITE = 0, /* `data` replaces the file at `path` */
-    KEYRING_JOB_ALLOWLIST, /* allow.lst is rewritten from the table */
-    KEYRING_JOB_UNLINK,    /* the file at `path` is deleted */
+    KEYRING_JOB_ADD_KEY = 0, /* write `data` to `path`; undone: withdraw the key */
+    KEYRING_JOB_ALLOW,       /* rewrite allow.lst; undone: withdraw the digest */
+    KEYRING_JOB_REMOVE_KEY,  /* delete `path`; then withdraw the key */
+    KEYRING_JOB_DISALLOW,    /* rewrite allow.lst without it; then withdraw the digest */
 } keyring_job_kind_t;
 
-/* A request whose change is in force and is still to be written down, then
- * answered. */
+/* A change taken from a request, still to be written down and then answered. */
 typedef struct {
     keyring_job_kind_t kind;
     int32_t source;
     int32_t request_id;
-    int32_t len;
+    int32_t len;                      /* bytes of `data` (ADD_KEY) */
+    uint8_t what[KEYRING_DIGEST_LEN]; /* the key id (first 16 bytes) or the digest */
     char path[sizeof(KEYRING_DIR) + KEYRING_NAME_MAX];
     char data[KEYRING_PEM_MAX];
 } keyring_job_t;
@@ -101,7 +108,8 @@ typedef struct {
 /* A key the keyring registered, and the file in KEYRING_DIR it came from. */
 typedef struct {
     uint8_t id[KEYRING_KEY_ID_LEN];
-    int rsa;
+    uint8_t rsa;
+    uint8_t withdrawing; /* a removal is being written */
     char file[KEYRING_NAME_MAX];
 } keyring_key_t;
 
@@ -109,6 +117,7 @@ typedef struct {
  * none was). */
 typedef struct {
     uint8_t digest[KEYRING_DIGEST_LEN];
+    uint8_t withdrawing; /* a removal is being written; left out of allow.lst */
     char path[KEYRING_ALLOW_PATH_MAX + 1u];
 } keyring_allowed_t;
 
@@ -133,6 +142,15 @@ typedef struct {
     uint32_t key_count;
     keyring_allowed_t allowed[KEYRING_MAX_ALLOWED];
     uint32_t allowed_count;
+    /* The lines of allow.lst the table does not hold, kept by every rewrite:
+     * comments, unreadable lines, digests the kernel refused. */
+    char kept[KEYRING_KEPT_MAX];
+    uint32_t kept_len;
+    /* The system key, when its PEM file is in KEYRING_DIR: listed, never
+     * withdrawn, and not in `keys` (the kernel holds it compiled in). */
+    int have_system;
+    uint8_t system_id[KEYRING_KEY_ID_LEN];
+    char system_file[KEYRING_NAME_MAX];
     const char* save_data; /* what the head job writes */
     int32_t save_len;
     keyring_job_t jobs[KEYRING_QUEUE];
@@ -210,41 +228,85 @@ static void keyring_hex(const uint8_t* bytes, uint32_t len, char* out) {
     out[2u * len] = '\0';
 }
 
-/* Record a key the kernel accepted, unless it is already recorded. */
-static void keyring_remember_key(keyring_t* kr, const uint8_t id[KEYRING_KEY_ID_LEN], int rsa,
-                                 const char* file) {
+/* The table entry of key `id`, or -1. */
+static int32_t keyring_key_index(const keyring_t* kr, const uint8_t id[KEYRING_KEY_ID_LEN]) {
     for (uint32_t i = 0; i < kr->key_count; ++i) {
         if (memcmp(kr->keys[i].id, id, KEYRING_KEY_ID_LEN) == 0) {
-            return;
+            return (int32_t)i;
         }
     }
-    if (kr->key_count == KEYRING_MAX_KEYS) {
-        return;
-    }
-    keyring_key_t* k = &kr->keys[kr->key_count++];
-    memcpy(k->id, id, KEYRING_KEY_ID_LEN);
-    k->rsa = rsa;
-    snprintf(k->file, sizeof(k->file), "%s", file);
+    return -1;
 }
 
-/* Record a digest the kernel accepted, replacing the path of one already
- * recorded. */
-static void keyring_remember_allowed(keyring_t* kr, const uint8_t digest[KEYRING_DIGEST_LEN],
-                                     const char* path) {
-    keyring_allowed_t* a = 0;
-    for (uint32_t i = 0; i < kr->allowed_count && !a; ++i) {
+/* The table entry of digest `digest`, or -1. */
+static int32_t keyring_allowed_index(const keyring_t* kr,
+                                     const uint8_t digest[KEYRING_DIGEST_LEN]) {
+    for (uint32_t i = 0; i < kr->allowed_count; ++i) {
         if (memcmp(kr->allowed[i].digest, digest, KEYRING_DIGEST_LEN) == 0) {
-            a = &kr->allowed[i];
+            return (int32_t)i;
         }
     }
-    if (!a) {
-        if (kr->allowed_count == KEYRING_MAX_ALLOWED) {
-            return;
-        }
-        a = &kr->allowed[kr->allowed_count++];
-        memcpy(a->digest, digest, KEYRING_DIGEST_LEN);
+    return -1;
+}
+
+/* Record a key the kernel accepted: 1, or 0 when the table is full. */
+static int keyring_remember_key(keyring_t* kr, const uint8_t id[KEYRING_KEY_ID_LEN], int rsa,
+                                const char* file) {
+    if (keyring_key_index(kr, id) >= 0) {
+        return 1;
     }
+    if (kr->key_count == KEYRING_MAX_KEYS) {
+        return 0;
+    }
+    keyring_key_t* k = &kr->keys[kr->key_count++];
+    memset(k, 0, sizeof(*k));
+    memcpy(k->id, id, KEYRING_KEY_ID_LEN);
+    k->rsa = rsa ? 1u : 0u;
+    snprintf(k->file, sizeof(k->file), "%s", file);
+    return 1;
+}
+
+static void keyring_forget_key(keyring_t* kr, const uint8_t id[KEYRING_KEY_ID_LEN]) {
+    int32_t i = keyring_key_index(kr, id);
+    if (i >= 0) {
+        kr->keys[i] = kr->keys[--kr->key_count];
+    }
+}
+
+/* Record a digest the kernel accepted: 1, or 0 when the table is full. */
+static int keyring_remember_allowed(keyring_t* kr, const uint8_t digest[KEYRING_DIGEST_LEN],
+                                    const char* path) {
+    if (keyring_allowed_index(kr, digest) >= 0) {
+        return 1;
+    }
+    if (kr->allowed_count == KEYRING_MAX_ALLOWED) {
+        return 0;
+    }
+    keyring_allowed_t* a = &kr->allowed[kr->allowed_count++];
+    memset(a, 0, sizeof(*a));
+    memcpy(a->digest, digest, KEYRING_DIGEST_LEN);
     snprintf(a->path, sizeof(a->path), "%s", path);
+    return 1;
+}
+
+static void keyring_forget_allowed(keyring_t* kr, const uint8_t digest[KEYRING_DIGEST_LEN]) {
+    int32_t i = keyring_allowed_index(kr, digest);
+    if (i >= 0) {
+        kr->allowed[i] = kr->allowed[--kr->allowed_count];
+    }
+}
+
+/* Keep one more line of allow.lst beside the table's. */
+static void keyring_keep_line(keyring_t* kr, const uint8_t digest[KEYRING_DIGEST_LEN],
+                              const char* path) {
+    int32_t n = keyring_allow_line(digest,
+                                   path,
+                                   (uint32_t)strlen(path),
+                                   kr->kept + kr->kept_len,
+                                   KEYRING_KEPT_MAX - kr->kept_len);
+    if (n > 0) {
+        kr->kept_len += (uint32_t)n;
+    }
 }
 
 /* Register the key just read, or say why not. The file's name ends each line:
@@ -268,6 +330,9 @@ static void keyring_take_key(keyring_t* kr) {
     keyring_hex(id, KEYRING_KEY_ID_LEN, hex);
     int32_t rc = wasmos_keyring_register_key((int32_t)(uintptr_t)kr->der, der_len);
     if (rc == WASMOS_ERR_KERNEL_SYSTEM_KEY) {
+        kr->have_system = 1;
+        memcpy(kr->system_id, id, KEYRING_KEY_ID_LEN);
+        snprintf(kr->system_file, sizeof(kr->system_file), "%s", kr->name);
         printf("[keyring] the system key, compiled into the kernel: %s\n", kr->name);
         return;
     }
@@ -275,8 +340,14 @@ static void keyring_take_key(keyring_t* kr) {
         printf("[keyring] the kernel refused %s key %s (%d): %s\n", alg, hex, (int)rc, kr->name);
         return;
     }
+    if (!keyring_remember_key(kr, id, kind == KEYRING_KEY_RSA, kr->name)) {
+        /* The tables are the kernel's size, so this cannot fill first; if it
+         * did, a key nothing could list or withdraw would stay trusted. */
+        (void)wasmos_keyring_unregister_key((int32_t)(uintptr_t)id, KEYRING_KEY_ID_LEN);
+        printf("[keyring] skipped, no room to track the key: %s\n", kr->name);
+        return;
+    }
     kr->trusted++;
-    keyring_remember_key(kr, id, kind == KEYRING_KEY_RSA, kr->name);
     printf("[keyring] trusted %s key %s: %s\n", alg, hex, kr->name);
 }
 
@@ -287,6 +358,7 @@ static void keyring_take_allowlist(keyring_t* kr) {
     uint32_t pos = 0;
     uint32_t allowed = 0;
     int rc;
+    kr->kept_len = keyring_allow_kept(kr->allow, kr->allow_len, kr->kept, KEYRING_KEPT_MAX);
     while ((rc = keyring_allow_next(
                 kr->allow, kr->allow_len, &pos, digest, path, (uint32_t)sizeof(path))) != 0) {
         if (rc < 0) {
@@ -295,11 +367,18 @@ static void keyring_take_allowlist(keyring_t* kr) {
         }
         int32_t status =
             wasmos_keyring_allow_package((int32_t)(uintptr_t)digest, (int32_t)KEYRING_DIGEST_LEN);
+        if (status == 0 && !keyring_remember_allowed(kr, digest, path)) {
+            (void)wasmos_keyring_disallow_package((int32_t)(uintptr_t)digest,
+                                                  (int32_t)KEYRING_DIGEST_LEN);
+            status = WASMOS_ERR_KEYRING_FULL;
+        }
         if (status != 0) {
-            printf("[keyring] the kernel refused a digest (%d): allow.lst\n", (int)status);
+            /* Kept in the file, so it is not lost to the next rewrite. */
+            keyring_keep_line(kr, digest, path);
+            printf("[keyring] a digest is not in force (%s): allow.lst\n",
+                   wasmos_error_code_name((wasmos_error_code_t)status));
             continue;
         }
-        keyring_remember_allowed(kr, digest, path);
         allowed++;
     }
     if (allowed > 0u) {
@@ -323,11 +402,16 @@ static void keyring_reply(int32_t destination, int32_t request_id, int32_t statu
     keyring_reply_args(destination, request_id, status, 0, 0);
 }
 
-/* allow.lst as it follows from the table, in kr->allow; its length. */
+/* allow.lst as it follows from the table, in kr->allow: the kept lines, then a
+ * line per allowed digest not being withdrawn. Its length. */
 static int32_t keyring_allowlist_text(keyring_t* kr) {
-    uint32_t len = 0;
+    uint32_t len = kr->kept_len;
+    memcpy(kr->allow, kr->kept, kr->kept_len);
     for (uint32_t i = 0; i < kr->allowed_count; ++i) {
         const keyring_allowed_t* a = &kr->allowed[i];
+        if (a->withdrawing) {
+            continue;
+        }
         int32_t n = keyring_allow_line(a->digest,
                                        a->path,
                                        (uint32_t)strlen(a->path),
@@ -343,9 +427,9 @@ static int32_t keyring_allowlist_text(keyring_t* kr) {
 
 /* KEYRING_IPC_LIST_REQ: the listing, line by line into the caller's buffer,
  * as much as fits; answered at once with what was written and how long the
- * whole listing is. */
+ * whole listing is. The system key comes first, marked as such. */
 static void keyring_on_list(keyring_t* kr, const wasmos_ipc_message_t* msg) {
-    char line[16u + 2u * KEYRING_KEY_ID_LEN + KEYRING_ALLOW_PATH_MAX + KEYRING_NAME_MAX];
+    char line[24u + 2u * KEYRING_KEY_ID_LEN + KEYRING_ALLOW_PATH_MAX + KEYRING_NAME_MAX];
     char hex[2u * KEYRING_KEY_ID_LEN + 1u];
     int32_t written = 0;
     int32_t total = 0;
@@ -353,15 +437,19 @@ static void keyring_on_list(keyring_t* kr, const wasmos_ipc_message_t* msg) {
         keyring_reply(msg->source, msg->request_id, WASMOS_ERR_KEYRING_BAD_REQUEST);
         return;
     }
-    for (uint32_t i = 0; i < kr->key_count + kr->allowed_count; ++i) {
+    uint32_t first = kr->have_system ? 0u : 1u;
+    for (uint32_t i = first; i < 1u + kr->key_count + kr->allowed_count; ++i) {
         int n;
-        if (i < kr->key_count) {
-            const keyring_key_t* k = &kr->keys[i];
+        if (i == 0u) {
+            keyring_hex(kr->system_id, KEYRING_KEY_ID_LEN, hex);
+            n = snprintf(line, sizeof(line), "key Ed25519 %s %s system\n", hex, kr->system_file);
+        } else if (i <= kr->key_count) {
+            const keyring_key_t* k = &kr->keys[i - 1u];
             keyring_hex(k->id, KEYRING_KEY_ID_LEN, hex);
             n = snprintf(
                 line, sizeof(line), "key %s %s %s\n", k->rsa ? "RSA" : "Ed25519", hex, k->file);
         } else {
-            const keyring_allowed_t* a = &kr->allowed[i - kr->key_count];
+            const keyring_allowed_t* a = &kr->allowed[i - 1u - kr->key_count];
             keyring_hex(a->digest, KEYRING_KEY_ID_LEN, hex);
             n = snprintf(line, sizeof(line), "allow %s %s\n", hex, a->path[0] ? a->path : "?");
         }
@@ -377,23 +465,29 @@ static void keyring_on_list(keyring_t* kr, const wasmos_ipc_message_t* msg) {
     keyring_reply_args(msg->source, msg->request_id, 0, written, total);
 }
 
-/* The one table entry whose leading hex digits the payload gives: its index,
- * or a WASMOS_ERR_KEYRING_* code. `ids` are `count` entries of `stride` bytes,
- * each starting with an id of `id_len` bytes. */
-static int32_t keyring_find(const wasmos_ipc_message_t* msg, const uint8_t* ids, uint32_t count,
-                            uint32_t stride, uint32_t id_len) {
-    char hex[2u * KEYRING_DIGEST_LEN];
+/* The hex digits a withdrawal names, read from the caller's buffer into `hex`
+ * (at most 2 * id_len): their count, or WASMOS_ERR_KEYRING_BAD_REQUEST. */
+static int32_t keyring_read_prefix(const wasmos_ipc_message_t* msg, char* hex, uint32_t id_len) {
     if (msg->arg2 <= 0 || msg->arg2 > (int32_t)(2u * id_len) || msg->arg1 < 0 ||
         wasmos_xfer_buffer_read(msg->arg0, hex, msg->arg2, msg->arg1) != 0) {
         return WASMOS_ERR_KEYRING_BAD_REQUEST;
     }
+    return msg->arg2;
+}
+
+/* The one table entry whose leading hex digits are `hex`: its index, or a
+ * WASMOS_ERR_KEYRING_* code. `ids` are `count` entries of `stride` bytes, each
+ * starting with an id of `id_len` bytes; an entry being withdrawn is not one. */
+static int32_t keyring_find(const char* hex, uint32_t hex_len, const uint8_t* ids, uint32_t count,
+                            uint32_t stride, uint32_t id_len, uint32_t withdrawing_at) {
     int32_t found = WASMOS_ERR_KEYRING_NO_MATCH;
     for (uint32_t i = 0; i < count; ++i) {
-        int m = keyring_hex_prefix_match(hex, (uint32_t)msg->arg2, ids + i * stride, id_len);
+        const uint8_t* entry = ids + i * stride;
+        int m = keyring_hex_prefix_match(hex, hex_len, entry, id_len);
         if (m < 0) {
             return WASMOS_ERR_KEYRING_BAD_REQUEST;
         }
-        if (m == 1) {
+        if (m == 1 && entry[withdrawing_at] == 0u) {
             if (found >= 0) {
                 return WASMOS_ERR_KEYRING_AMBIGUOUS;
             }
@@ -403,56 +497,67 @@ static int32_t keyring_find(const wasmos_ipc_message_t* msg, const uint8_t* ids,
     return found;
 }
 
-/* KEYRING_IPC_REMOVE_KEY_REQ: withdraw the key from the kernel; its file is
- * deleted by `job`. */
+/* KEYRING_IPC_REMOVE_KEY_REQ: the key is marked; `job` deletes its file and then
+ * withdraws it from the kernel. The system key is refused. */
 static int32_t keyring_take_remove_key(keyring_t* kr, const wasmos_ipc_message_t* msg,
                                        keyring_job_t* job) {
-    int32_t i = keyring_find(
-        msg, kr->keys[0].id, kr->key_count, (uint32_t)sizeof(keyring_key_t), KEYRING_KEY_ID_LEN);
+    char hex[2u * KEYRING_KEY_ID_LEN];
+    int32_t n = keyring_read_prefix(msg, hex, KEYRING_KEY_ID_LEN);
+    if (n < 0) {
+        return n;
+    }
+    if (kr->have_system &&
+        keyring_hex_prefix_match(hex, (uint32_t)n, kr->system_id, KEYRING_KEY_ID_LEN) == 1) {
+        return WASMOS_ERR_KERNEL_SYSTEM_KEY;
+    }
+    int32_t i = keyring_find(hex,
+                             (uint32_t)n,
+                             kr->keys[0].id,
+                             kr->key_count,
+                             (uint32_t)sizeof(keyring_key_t),
+                             KEYRING_KEY_ID_LEN,
+                             (uint32_t)offsetof(keyring_key_t, withdrawing));
     if (i < 0) {
         return i;
     }
     keyring_key_t* k = &kr->keys[i];
-    int32_t rc = wasmos_keyring_unregister_key((int32_t)(uintptr_t)k->id, KEYRING_KEY_ID_LEN);
-    if (rc != 0) {
-        return rc;
-    }
-    char hex[2u * KEYRING_KEY_ID_LEN + 1u];
-    keyring_hex(k->id, KEYRING_KEY_ID_LEN, hex);
-    printf("[keyring] withdrew %s key %s: %s\n", k->rsa ? "RSA" : "Ed25519", hex, k->file);
-    job->kind = KEYRING_JOB_UNLINK;
+    k->withdrawing = 1u;
+    job->kind = KEYRING_JOB_REMOVE_KEY;
+    memcpy(job->what, k->id, KEYRING_KEY_ID_LEN);
     snprintf(job->path, sizeof(job->path), "%s/%s", KEYRING_DIR, k->file);
-    kr->keys[i] = kr->keys[--kr->key_count];
-    kr->trusted--;
     return 0;
 }
 
-/* KEYRING_IPC_DISALLOW_REQ: withdraw the digest from the kernel; allow.lst is
- * rewritten by `job`. */
+/* KEYRING_IPC_DISALLOW_REQ: the digest is marked; `job` rewrites allow.lst without
+ * it and then withdraws it from the kernel. */
 static int32_t keyring_take_disallow(keyring_t* kr, const wasmos_ipc_message_t* msg,
                                      keyring_job_t* job) {
-    int32_t i = keyring_find(msg,
+    char hex[2u * KEYRING_DIGEST_LEN];
+    int32_t n = keyring_read_prefix(msg, hex, KEYRING_DIGEST_LEN);
+    if (n < 0) {
+        return n;
+    }
+    int32_t i = keyring_find(hex,
+                             (uint32_t)n,
                              kr->allowed[0].digest,
                              kr->allowed_count,
                              (uint32_t)sizeof(keyring_allowed_t),
-                             KEYRING_DIGEST_LEN);
+                             KEYRING_DIGEST_LEN,
+                             (uint32_t)offsetof(keyring_allowed_t, withdrawing));
     if (i < 0) {
         return i;
     }
-    keyring_allowed_t* a = &kr->allowed[i];
-    int32_t rc = wasmos_keyring_disallow_package((int32_t)(uintptr_t)a->digest, KEYRING_DIGEST_LEN);
-    if (rc != 0) {
-        return rc;
-    }
-    char hex[2u * KEYRING_KEY_ID_LEN + 1u];
-    keyring_hex(a->digest, KEYRING_KEY_ID_LEN, hex);
-    printf("[keyring] withdrew allowed package %s: %s\n", hex, a->path[0] ? a->path : "?");
-    kr->allowed[i] = kr->allowed[--kr->allowed_count];
-    job->kind = KEYRING_JOB_ALLOWLIST;
+    kr->allowed[i].withdrawing = 1u;
+    job->kind = KEYRING_JOB_DISALLOW;
+    memcpy(job->what, kr->allowed[i].digest, KEYRING_DIGEST_LEN);
     return 0;
 }
 
-/* KEYRING_IPC_ALLOW_REQ: register the digest and record its line in `job`. */
+/* A request already satisfied: answered at once, nothing to write. */
+#define KEYRING_ALREADY 1
+
+/* KEYRING_IPC_ALLOW_REQ: the digest is allowed in the kernel and recorded; `job`
+ * rewrites allow.lst, or withdraws it again when that fails. */
 static int32_t keyring_take_allow(keyring_t* kr, const wasmos_ipc_message_t* msg,
                                   keyring_job_t* job) {
     char payload[KEYRING_DIGEST_LEN + KEYRING_ALLOW_PATH_MAX];
@@ -461,33 +566,56 @@ static int32_t keyring_take_allow(keyring_t* kr, const wasmos_ipc_message_t* msg
         return WASMOS_ERR_KEYRING_BAD_REQUEST;
     }
     const uint8_t* digest = (const uint8_t*)payload;
-    uint32_t path_len = (uint32_t)msg->arg2 - KEYRING_DIGEST_LEN;
-    job->len = keyring_allow_line(
-        digest, payload + KEYRING_DIGEST_LEN, path_len, job->data, (uint32_t)sizeof(job->data));
-    if (job->len < 0) {
-        return WASMOS_ERR_KEYRING_BAD_REQUEST;
+    int32_t at = keyring_allowed_index(kr, digest);
+    if (at >= 0) {
+        return kr->allowed[at].withdrawing ? WASMOS_ERR_KEYRING_BUSY : KEYRING_ALREADY;
     }
+    if (kr->allowed_count == KEYRING_MAX_ALLOWED) {
+        return WASMOS_ERR_KEYRING_FULL;
+    }
+    /* The path as recorded: control characters become '?', so a line of
+     * allow.lst stays one line (keyring_allow_line writes it the same way). */
+    char shown[KEYRING_ALLOW_PATH_MAX + 1u];
+    uint32_t n = (uint32_t)msg->arg2 - KEYRING_DIGEST_LEN;
+    for (uint32_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)payload[KEYRING_DIGEST_LEN + i];
+        shown[i] = (c < 0x20u || c == 0x7fu) ? '?' : (char)c;
+    }
+    shown[n] = '\0';
     int32_t rc =
         wasmos_keyring_allow_package((int32_t)(uintptr_t)digest, (int32_t)KEYRING_DIGEST_LEN);
     if (rc != 0) {
         return rc;
     }
-    job->kind = KEYRING_JOB_ALLOWLIST;
-    /* The path as recorded: control characters replaced. */
-    char shown[KEYRING_ALLOW_PATH_MAX + 1u];
-    uint32_t n = 0;
-    for (int32_t i = 2 * (int32_t)KEYRING_DIGEST_LEN + 1; i < job->len - 1; ++i) {
-        shown[n++] = job->data[i];
-    }
-    shown[n] = '\0';
-    keyring_remember_allowed(kr, digest, shown);
+    (void)keyring_remember_allowed(kr, digest, shown);
+    job->kind = KEYRING_JOB_ALLOW;
+    memcpy(job->what, digest, KEYRING_DIGEST_LEN);
     char hex[2u * KEYRING_KEY_ID_LEN + 1u];
     keyring_hex(digest, KEYRING_KEY_ID_LEN, hex);
     printf("[keyring] allowed package %s to start anyway: %s\n", hex, n ? shown : "?");
     return 0;
 }
 
-/* KEYRING_IPC_ADD_KEY_REQ: register the key and record its PEM file in `job`. */
+/* A file name in KEYRING_DIR for key `id` that no recorded key's file has: the
+ * first variant free (keyring_key_file_name); 0 when every variant is taken. */
+static int keyring_free_file_name(const keyring_t* kr, const uint8_t id[KEYRING_KEY_ID_LEN],
+                                  char name[13]) {
+    for (uint32_t v = 0; v < KEYRING_KEY_FILE_VARIANTS; ++v) {
+        keyring_key_file_name(id, v, name);
+        int taken = kr->have_system && strcmp(kr->system_file, name) == 0;
+        for (uint32_t i = 0; i < kr->key_count && !taken; ++i) {
+            taken = strcmp(kr->keys[i].file, name) == 0;
+        }
+        if (!taken) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* KEYRING_IPC_ADD_KEY_REQ: the key is registered in the kernel and recorded;
+ * `job` writes its PEM file, or withdraws it again when that fails. A key the
+ * keyring holds already is answered at once: its file exists. */
 static int32_t keyring_take_add_key(keyring_t* kr, const wasmos_ipc_message_t* msg,
                                     keyring_job_t* job) {
     if (msg->arg2 <= 0 || msg->arg2 > (int32_t)sizeof(job->data) || msg->arg1 < 0 ||
@@ -501,20 +629,30 @@ static int32_t keyring_take_add_key(keyring_t* kr, const wasmos_ipc_message_t* m
     if (kind == KEYRING_KEY_UNKNOWN) {
         return WASMOS_ERR_KEYRING_NOT_A_KEY;
     }
+    uint8_t id[KEYRING_KEY_ID_LEN];
+    keyring_key_id(kr->der, (uint32_t)der_len, id);
+    int32_t at = keyring_key_index(kr, id);
+    if (at >= 0) {
+        return kr->keys[at].withdrawing ? WASMOS_ERR_KEYRING_BUSY : KEYRING_ALREADY;
+    }
+    if (kr->have_system && memcmp(id, kr->system_id, KEYRING_KEY_ID_LEN) == 0) {
+        return KEYRING_ALREADY;
+    }
+    char name[13];
+    if (kr->key_count == KEYRING_MAX_KEYS || !keyring_free_file_name(kr, id, name)) {
+        return WASMOS_ERR_KEYRING_FULL;
+    }
     int32_t rc = wasmos_keyring_register_key((int32_t)(uintptr_t)kr->der, der_len);
     if (rc != 0) {
         return rc;
     }
-    uint8_t id[KEYRING_KEY_ID_LEN];
-    char name[13];
-    char hex[2u * KEYRING_KEY_ID_LEN + 1u];
-    keyring_key_id(kr->der, (uint32_t)der_len, id);
-    keyring_key_file_name(id, name);
-    keyring_hex(id, KEYRING_KEY_ID_LEN, hex);
-    snprintf(job->path, sizeof(job->path), "%s/%s", KEYRING_DIR, name);
-    job->kind = KEYRING_JOB_WRITE;
+    (void)keyring_remember_key(kr, id, kind == KEYRING_KEY_RSA, name);
     kr->trusted++;
-    keyring_remember_key(kr, id, kind == KEYRING_KEY_RSA, name);
+    job->kind = KEYRING_JOB_ADD_KEY;
+    memcpy(job->what, id, KEYRING_KEY_ID_LEN);
+    snprintf(job->path, sizeof(job->path), "%s/%s", KEYRING_DIR, name);
+    char hex[2u * KEYRING_KEY_ID_LEN + 1u];
+    keyring_hex(id, KEYRING_KEY_ID_LEN, hex);
     printf("[keyring] trusted %s key %s: %s\n",
            kind == KEYRING_KEY_RSA ? "RSA" : "Ed25519",
            hex,
@@ -522,8 +660,8 @@ static int32_t keyring_take_add_key(keyring_t* kr, const wasmos_ipc_message_t* m
     return 0;
 }
 
-/* A change request: answered at once when it is refused; otherwise queued to be
- * written down and answered by the task, which is woken. */
+/* A change request: answered at once when it is refused or already satisfied;
+ * otherwise queued to be written down and answered by the task, which is woken. */
 static void keyring_on_request(void* user, const wasmos_ipc_message_t* msg) {
     keyring_t* kr = (keyring_t*)user;
     int32_t rc;
@@ -551,7 +689,9 @@ static void keyring_on_request(void* user, const wasmos_ipc_message_t* msg) {
             rc = keyring_take_disallow(kr, msg, job);
             break;
         }
-        if (rc == 0) {
+        if (rc == KEYRING_ALREADY) {
+            rc = 0;
+        } else if (rc == 0) {
             job->source = msg->source;
             job->request_id = msg->request_id;
             kr->job_count++;
@@ -562,6 +702,67 @@ static void keyring_on_request(void* user, const wasmos_ipc_message_t* msg) {
         }
     }
     keyring_reply(msg->source, msg->request_id, rc);
+}
+
+/* The head job has been written down (`status` 0) or could not be: complete its
+ * change or undo it, so it is either in force and recorded or neither, and
+ * answer. */
+static void keyring_finish_job(keyring_t* kr, keyring_job_t* job, int32_t status) {
+    char hex[2u * KEYRING_KEY_ID_LEN + 1u];
+    keyring_hex(job->what, KEYRING_KEY_ID_LEN, hex);
+    switch (job->kind) {
+    case KEYRING_JOB_ADD_KEY:
+        if (status != 0) {
+            (void)wasmos_keyring_unregister_key((int32_t)(uintptr_t)job->what, KEYRING_KEY_ID_LEN);
+            keyring_forget_key(kr, job->what);
+            kr->trusted--;
+            printf("[keyring] key %s not trusted after all, cannot write: %s\n", hex, job->path);
+        }
+        break;
+    case KEYRING_JOB_ALLOW:
+        if (status != 0) {
+            (void)wasmos_keyring_disallow_package((int32_t)(uintptr_t)job->what,
+                                                  (int32_t)KEYRING_DIGEST_LEN);
+            keyring_forget_allowed(kr, job->what);
+            printf("[keyring] package %s not allowed after all, cannot write: allow.lst\n", hex);
+        }
+        break;
+    case KEYRING_JOB_REMOVE_KEY: {
+        int32_t at = keyring_key_index(kr, job->what);
+        if (status == 0) {
+            status =
+                wasmos_keyring_unregister_key((int32_t)(uintptr_t)job->what, KEYRING_KEY_ID_LEN);
+        }
+        if (status == 0) {
+            printf("[keyring] withdrew %s key %s: %s\n",
+                   at >= 0 && kr->keys[at].rsa ? "RSA" : "Ed25519",
+                   hex,
+                   job->path);
+            keyring_forget_key(kr, job->what);
+            kr->trusted--;
+        } else if (at >= 0) {
+            kr->keys[at].withdrawing = 0u;
+        }
+        break;
+    }
+    case KEYRING_JOB_DISALLOW: {
+        int32_t at = keyring_allowed_index(kr, job->what);
+        if (status == 0) {
+            status = wasmos_keyring_disallow_package((int32_t)(uintptr_t)job->what,
+                                                     (int32_t)KEYRING_DIGEST_LEN);
+        }
+        if (status == 0) {
+            printf("[keyring] withdrew allowed package %s: %s\n",
+                   hex,
+                   at >= 0 && kr->allowed[at].path[0] ? kr->allowed[at].path : "?");
+            keyring_forget_allowed(kr, job->what);
+        } else if (at >= 0) {
+            kr->allowed[at].withdrawing = 0u;
+        }
+        break;
+    }
+    }
+    keyring_reply(job->source, job->request_id, status);
 }
 
 /* Stage `len` bytes for `endpoint` to read and write: the buffer id, or the
@@ -922,7 +1123,8 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 kr->job_status = 0;
                 kr->pending = 0;
                 kr->fd = -1;
-                if (job->kind == KEYRING_JOB_ALLOWLIST) {
+                if (job->kind == KEYRING_JOB_ALLOW || job->kind == KEYRING_JOB_DISALLOW) {
+                    /* From the table as it is now: every change taken so far. */
                     memcpy(job->path, KEYRING_ALLOW_FILE, sizeof(KEYRING_ALLOW_FILE));
                     kr->save_len = keyring_allowlist_text(kr);
                     kr->save_data = kr->allow;
@@ -930,8 +1132,8 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                     kr->save_len = job->len;
                     kr->save_data = job->data;
                 }
-                kr->state =
-                    job->kind == KEYRING_JOB_UNLINK ? KEYRING_SAVE_UNLINKING : KEYRING_SAVE_OPENING;
+                kr->state = job->kind == KEYRING_JOB_REMOVE_KEY ? KEYRING_SAVE_UNLINKING
+                                                                : KEYRING_SAVE_OPENING;
                 break;
             }
             if (!kr->idle_armed) {
@@ -1049,10 +1251,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 }
                 kr->pending = 0;
             }
-            if (kr->job_status != 0) {
-                printf("[keyring] in force until restart, could not be written: %s\n", job->path);
-            }
-            keyring_reply(job->source, job->request_id, kr->job_status);
+            keyring_finish_job(kr, job, kr->job_status);
             kr->job_head = (kr->job_head + 1u) % KEYRING_QUEUE;
             kr->job_count--;
             kr->state = KEYRING_IDLE;

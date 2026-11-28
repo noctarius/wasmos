@@ -247,16 +247,57 @@ int32_t keyring_allow_line(const uint8_t digest[KEYRING_DIGEST_LEN], const char*
     return (int32_t)o;
 }
 
-void keyring_key_file_name(const uint8_t id[KEYRING_KEY_ID_LEN], char out[13]) {
+void keyring_key_file_name(const uint8_t id[KEYRING_KEY_ID_LEN], uint32_t variant, char out[13]) {
+    static const char k_variants[] = "ghijklmnopqrstuvwxyz";
     for (uint32_t i = 0; i < 4u; ++i) {
         out[2u * i] = k_hex_digits[id[i] >> 4];
         out[2u * i + 1u] = k_hex_digits[id[i] & 15u];
+    }
+    if (variant > 0u && variant < KEYRING_KEY_FILE_VARIANTS) {
+        out[7] = k_variants[variant - 1u];
     }
     out[8] = '.';
     out[9] = 'p';
     out[10] = 'e';
     out[11] = 'm';
     out[12] = '\0';
+}
+
+uint32_t keyring_allow_kept(const char* text, uint32_t len, char* out, uint32_t cap) {
+    uint32_t written = 0;
+    uint32_t pos = 0;
+    if (!text || !out) {
+        return 0;
+    }
+    while (pos < len) {
+        uint32_t start = pos;
+        while (pos < len && text[pos] != '\n') {
+            ++pos;
+        }
+        uint32_t end = pos;
+        if (pos < len) {
+            ++pos;
+        }
+        /* A line keyring_allow_next reads as a digest is the table's. */
+        uint8_t digest[KEYRING_DIGEST_LEN];
+        char path[2];
+        uint32_t probe = 0;
+        int kind =
+            keyring_allow_next(text + start, end - start, &probe, digest, path, sizeof(path));
+        uint32_t n = end - start;
+        while (n > 0u && (text[start + n - 1u] == '\r' || text[start + n - 1u] == ' ' ||
+                          text[start + n - 1u] == '\t')) {
+            --n;
+        }
+        if (kind == 1 || n == 0u || written + n + 1u > cap) {
+            continue;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            out[written++] = text[start + i];
+        }
+        out[written++] = '\n';
+    }
+    return written;
 }
 
 int keyring_hex_prefix_match(const char* hex, uint32_t hex_len, const uint8_t* bytes,

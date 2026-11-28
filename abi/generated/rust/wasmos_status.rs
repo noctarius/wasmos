@@ -287,6 +287,7 @@ pub const WASMOS_ERR_KERNEL_SYSTEM_KEY: i32 = -0x00130010; // the key is the sys
 pub const WASMOS_ERR_KERNEL_BAD_HASH: i32 = -0x00130011; // a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest
 pub const WASMOS_ERR_KERNEL_ALLOWLIST_FULL: i32 = -0x00130012; // the kernel's allowlist of package hashes holds as many as it can; the hash was not registered
 pub const WASMOS_ERR_KERNEL_NOT_REGISTERED: i32 = -0x00130013; // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
+pub const WASMOS_ERR_KERNEL_BAD_KEY_ID: i32 = -0x00130014; // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -356,6 +357,10 @@ pub const WASMOS_ERR_KEYRING_BUSY: i32 = -0x001C0008; // the keyring is serving 
 pub const WASMOS_ERR_KEYRING_PERSIST: i32 = -0x001C0009; // the change is in force but could not be written to /boot/system/keys, so it does not survive a restart
 pub const WASMOS_ERR_KEYRING_NO_MATCH: i32 = -0x001C000A; // no trusted key or allowed package has an id or digest starting with the given hex digits
 pub const WASMOS_ERR_KEYRING_AMBIGUOUS: i32 = -0x001C000B; // more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them
+pub const WASMOS_ERR_KEYRING_FULL: i32 = -0x001C000C; // the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed
+pub const WASMOS_ERR_KEYRING_NOT_RUNNING: i32 = -0x001C000D; // no keyring service is registered: the trust utility found nothing to ask
+pub const WASMOS_ERR_KEYRING_NO_REPLY: i32 = -0x001C000E; // no answer of the keyring's kind arrived for the request
+pub const WASMOS_ERR_KEYRING_CLIENT_START: i32 = -0x001C000F; // the trust utility could not start the task that makes its request
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -661,6 +666,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_KERNEL_BAD_HASH => "a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest",
         WASMOS_ERR_KERNEL_ALLOWLIST_FULL => "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered",
         WASMOS_ERR_KERNEL_NOT_REGISTERED => "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist",
+        WASMOS_ERR_KERNEL_BAD_KEY_ID => "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",
@@ -730,6 +736,10 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_KEYRING_PERSIST => "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart",
         WASMOS_ERR_KEYRING_NO_MATCH => "no trusted key or allowed package has an id or digest starting with the given hex digits",
         WASMOS_ERR_KEYRING_AMBIGUOUS => "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them",
+        WASMOS_ERR_KEYRING_FULL => "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed",
+        WASMOS_ERR_KEYRING_NOT_RUNNING => "no keyring service is registered: the trust utility found nothing to ask",
+        WASMOS_ERR_KEYRING_NO_REPLY => "no answer of the keyring's kind arrived for the request",
+        WASMOS_ERR_KEYRING_CLIENT_START => "the trust utility could not start the task that makes its request",
         _ => "unknown error",
     }
 }

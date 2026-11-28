@@ -232,7 +232,9 @@ static int test_a_withdrawn_key_no_longer_verifies(void) {
     }
     stubs_app_keyring_context = 9u;
     if (wasmos_app_trust_unregister_as(8u, id, sizeof(id)) != WASMOS_ERR_KERNEL_NOT_AUTHORIZED ||
-        wasmos_app_trust_unregister_as(9u, id, 15u) != WASMOS_ERR_KERNEL_BAD_HASH ||
+        /* Regression: PR #104 review -- a key id of the wrong length was
+         * answered BAD_HASH, a code that names a package digest. */
+        wasmos_app_trust_unregister_as(9u, id, 15u) != WASMOS_ERR_KERNEL_BAD_KEY_ID ||
         wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER) {
         return __LINE__;
     }

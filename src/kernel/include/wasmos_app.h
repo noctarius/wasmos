@@ -360,8 +360,8 @@ int wasmos_app_trust_unregister(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]);
 
 /* wasmos_app_trust_unregister on behalf of `context_id`, which must hold
  * keyring.register (the keyring_unregister_key host call):
- * WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise, WASMOS_ERR_KERNEL_BAD_HASH when `len`
- * is not WASMOS_APP_SIG_KEY_ID_LEN. */
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise, WASMOS_ERR_KERNEL_BAD_KEY_ID when
+ * `len` is not WASMOS_APP_SIG_KEY_ID_LEN. */
 int wasmos_app_trust_unregister_as(uint32_t context_id, const uint8_t* id, uint32_t len);
 
 /* Withdraw a digest from the allowlist: the package is INVALID again from the next

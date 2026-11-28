@@ -64,6 +64,8 @@ PUBLISHER_PROBE = (
     b"and the image is a publisher's"
 )
 ADDED_KEY = re.compile(rb"\[keyring\] trusted RSA key [0-9a-f]{32}: ([0-9a-f]{8}\.pem)")
+# The key files the build installs in /boot/system/keys.
+BUILD_KEY_FILES = ("system.pem", "apps.pem", "rsa-test.pem")
 LISTED_KEY = re.compile(rb"key (Ed25519|RSA) ([0-9a-f]{32}) (\S+)")
 LISTED_ALLOW = re.compile(rb"allow ([0-9a-f]{32}) (\S+)")
 
@@ -154,11 +156,17 @@ class TrustTest(_SessionMixin, unittest.TestCase):
             self.assertIn(name, keys, f"`trust list` names no {name}: {keys}")
 
     def test_a_withdrawn_key_refuses_its_packages_again(self):
-        log = self._run("trust add-key /boot/apps/rsa-untrusted.pem", b"is trusted")
-        key_file = ADDED_KEY.search(log).group(1).decode()
-        self._run("priv_rsa_untrusted", PUBLISHER_PROBE)
+        # Another case may have added the key already; adding it again is
+        # answered without a log line, so its file is taken from the listing.
+        before, _allowed = self._listing()
+        self._run("trust add-key /boot/apps/rsa-untrusted.pem", b"is trusted")
         keys, _allowed = self._listing()
-        self.assertIn(key_file, keys)
+        added = [f for f in keys if f not in BUILD_KEY_FILES]
+        self.assertEqual(
+            len(added), 1, f"no single added key in {keys} (before: {before})"
+        )
+        key_file = added[0]
+        self._run("priv_rsa_untrusted", PUBLISHER_PROBE)
         self._run(f"trust remove-key {keys[key_file][:8]}", b"is no longer trusted")
         self._run("priv_rsa_untrusted", REFUSED_PROBE)
         keys, _allowed = self._listing()
@@ -183,6 +191,18 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         self.assertNotIn(
             path.encode(), log.split(b"cat /boot/system/keys/allow.lst", 1)[-1]
         )
+
+    def test_a_key_trusted_already_is_not_written_again(self):
+        # Regression: PR #104 review -- adding a key the keyring already held
+        # wrote a second file for it, which a later remove-key left behind, so
+        # the key came back at the next boot.
+        keys, _allowed = self._listing()
+        if "rsa-test.pem" not in keys:
+            self.skipTest("WASMOS_TEST_SIGNING_KEYS is off")
+        self._run("trust add-key /boot/system/keys/rsa-test.pem", b"is trusted")
+        second = f"/boot/system/keys/{keys['rsa-test.pem'][:8]}.pem"
+        log = self._run(f"cat {second}", PROMPT)
+        self.assertNotIn(b"-----BEGIN PUBLIC KEY-----", log, f"{second} was written")
 
     def test_the_system_key_cannot_be_withdrawn(self):
         keys, _allowed = self._listing()
@@ -251,7 +271,9 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
         boot = session.buf.decode("utf-8", "replace") + session.syslog_tail(1 << 20)
         self.assertIn("[keyring] 1 package(s) allowed to start anyway: allow.lst", boot)
         self.assertIn(f": {key_file}", boot)
-        self.assertIn("[keyring] ready, 4 key(s) registered", boot)
+        # The app key, the RSA test key and the added key; the system key is
+        # compiled in and not counted.
+        self.assertIn("[keyring] ready, 3 key(s) registered", boot)
         self._run("hello_untrusted", ALLOWED_HELLO, HELLO_OK)
         self._run("priv_rsa_untrusted", PUBLISHER_PROBE)
         self._halt()

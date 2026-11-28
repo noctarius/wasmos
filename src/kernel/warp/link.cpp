@@ -1042,63 +1042,40 @@ static uint32_t warp_rtc_efi_set(uint32_t buf, uint32_t len, void* ctx_) {
     return p ? (uint32_t)efi_rtc_set(p) : rc;
 }
 
-/* keyring_register_key (abi/hostcalls.yaml): authorization first, so a caller
- * without keyring.register learns nothing about its arguments; the copy is
- * wasmos_app_trust_register_as's, shared with wasm3. */
-static uint32_t warp_keyring_register_key(uint32_t der, uint32_t len, void* ctx_) {
+/* The keyring_* host calls (abi/hostcalls.yaml): the guest buffer is resolved
+ * here; authorization, the length check and the copy are
+ * wasmos_app_keyring_as's, shared with wasm3. A length no call accepts is
+ * answered by `as` itself (handed NULL), so it is checked only after
+ * authorization. */
+static uint32_t warp_keyring_call(uint32_t ptr, uint32_t len, void* ctx_,
+                                  int (*as)(uint32_t, const uint8_t*, uint32_t)) {
     uint32_t context_id = 0;
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     if (!wasmos_app_keyring_authorized(context_id))
         return (uint32_t)WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
     if ((int32_t)len <= 0 || len > WASMOS_APP_MAX_KEY_DER)
-        return (uint32_t)WASMOS_ERR_KERNEL_KEY_UNSUPPORTED;
-    const uint8_t* p = warp_mem(warp_call_ctx(ctx_), der, len);
+        return (uint32_t)as(context_id, nullptr, len);
+    const uint8_t* p = warp_mem(warp_call_ctx(ctx_), ptr, len);
     if (!p)
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    return (uint32_t)wasmos_app_trust_register_as(context_id, p, len);
+    return (uint32_t)as(context_id, p, len);
 }
 
-/* keyring_allow_package (abi/hostcalls.yaml): the check and the copy are
- * wasmos_app_allow_register_as's, shared with wasm3. */
+static uint32_t warp_keyring_register_key(uint32_t der, uint32_t len, void* ctx_) {
+    return warp_keyring_call(der, len, ctx_, wasmos_app_trust_register_as);
+}
+
 static uint32_t warp_keyring_allow_package(uint32_t hash, uint32_t len, void* ctx_) {
-    uint32_t context_id = 0;
-    if (warp_current_context_id(&context_id) != 0)
-        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
-    if (len != WASMOS_APP_PACKAGE_HASH_LEN)
-        return (uint32_t)WASMOS_ERR_KERNEL_BAD_HASH;
-    const uint8_t* p = warp_mem(warp_call_ctx(ctx_), hash, len);
-    if (!p)
-        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    return (uint32_t)wasmos_app_allow_register_as(context_id, p, len);
+    return warp_keyring_call(hash, len, ctx_, wasmos_app_allow_register_as);
 }
 
-/* keyring_unregister_key (abi/hostcalls.yaml): the check and the copy are
- * wasmos_app_trust_unregister_as's, shared with wasm3. */
 static uint32_t warp_keyring_unregister_key(uint32_t id, uint32_t len, void* ctx_) {
-    uint32_t context_id = 0;
-    if (warp_current_context_id(&context_id) != 0)
-        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
-    if (len != WASMOS_APP_SIG_KEY_ID_LEN)
-        return (uint32_t)WASMOS_ERR_KERNEL_BAD_HASH;
-    const uint8_t* p = warp_mem(warp_call_ctx(ctx_), id, len);
-    if (!p)
-        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    return (uint32_t)wasmos_app_trust_unregister_as(context_id, p, len);
+    return warp_keyring_call(id, len, ctx_, wasmos_app_trust_unregister_as);
 }
 
-/* keyring_disallow_package (abi/hostcalls.yaml): the check and the copy are
- * wasmos_app_allow_unregister_as's, shared with wasm3. */
 static uint32_t warp_keyring_disallow_package(uint32_t hash, uint32_t len, void* ctx_) {
-    uint32_t context_id = 0;
-    if (warp_current_context_id(&context_id) != 0)
-        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
-    if (len != WASMOS_APP_PACKAGE_HASH_LEN)
-        return (uint32_t)WASMOS_ERR_KERNEL_BAD_HASH;
-    const uint8_t* p = warp_mem(warp_call_ctx(ctx_), hash, len);
-    if (!p)
-        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    return (uint32_t)wasmos_app_allow_unregister_as(context_id, p, len);
+    return warp_keyring_call(hash, len, ctx_, wasmos_app_allow_unregister_as);
 }
 
 /* The context that owns `endpoint`, the driver a pci-bus request is made for;

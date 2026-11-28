@@ -2450,13 +2450,11 @@ and the reason it prints names what is missing. Read
 - [x] [FEATURE][P2] Per-arch WARP AOT artifacts in packaging: `warp_aot`
   compiles for the tree's architecture and aarch64 WARP trees load AOT
   (`tests/test_warp_aot.py`).
-- [ ] [BUG][P2] A single-CPU WARP system never echoes the first CLI command
-  after boot: on `aarch64_warp_single`, and on `x86_64_warp_smp` booted with
-  one CPU (`WASMOS_QEMU_SMP_COUNT=1`), `test_hello_go` times out on its first
-  `send_command` while the CPU stays busy in the kernel (stall dumps land in
-  `ipc_endpoint_dequeue_locked` and `thread_owner_tid_at`); with four CPUs the
-  same test passes in 8 s. CI boots the single-CPU trees with `run-qemu-test`
-  only, so the batteries do not cover it.
+- [x] [BUG][P2] A single-CPU WARP system never echoed the first CLI command
+  after boot (`aarch64_warp_single`, `run-qemu-test`'s `halt`): the keys were
+  typed while no serial driver held COM1 yet and were lost, not a WARP
+  scheduling stall. Fixed by the serial type-ahead change (#100,
+  Regression: 2026-11-28-serial-typeahead-lost).
 - [ ] [TEST][P2] aarch64 counterparts of the inline x86_64 ring-3 probes (the
   smoke process and the fault probes with their policy verdict;
   `kernel_ring3_suite_runtime.c` TODO), and an arm64 battery axis with a CI

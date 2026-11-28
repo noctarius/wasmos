@@ -6,6 +6,7 @@ b.exports, so the subdir order below is the dependency order."""
 import os
 from pathlib import Path
 
+import mbedtls_modules
 from wasmos_rules import install
 
 
@@ -20,29 +21,7 @@ def build(b):
     # mbedTLS (libs/mbedtls, a subtree), the subset in
     # scripts/packer_mbedtls_config.h: RSA-PSS package signing and RSA key files.
     mbed = b.root / "libs/mbedtls"
-    packer_mbedtls = [
-        mbed / "library" / f"{name}.c"
-        for name in (
-            "asn1parse",
-            "asn1write",
-            "base64",
-            "bignum",
-            "bignum_core",
-            "constant_time",
-            "md",
-            "oid",
-            "pem",
-            "pk",
-            "pk_wrap",
-            "pkparse",
-            "pkwrite",
-            "platform",
-            "platform_util",
-            "rsa",
-            "rsa_alt_helpers",
-            "sha512",
-        )
-    ]
+    packer_mbedtls = mbedtls_modules.sources(b.root, mbedtls_modules.PACKER)
     packer_mbedtls_flags = [
         f"-I{mbed / 'include'}",
         f"-I{b.root / 'scripts'}",

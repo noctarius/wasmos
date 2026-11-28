@@ -35,6 +35,68 @@ SIMPLE = [
 ]
 
 
+def _rsa_test_fixtures(b, probe_wasm):
+    """Two RSA test keys, generated once per build directory: the trusted one's
+    public half is installed in the keyring directory, the other's nowhere. A
+    package signed with each (RSASSA-PSS, SHA-512) starts as a publisher's and is
+    refused, respectively (tests/test_signed_packages.py). Built only with
+    WASMOS_TEST_SIGNING_KEYS: every image that has rsa-test.pem trusts a key
+    whose private half lies in the build directory.
+
+    The packer is an order-only dependency of the key generation: a key is made
+    once, not again whenever the packer is relinked, which would rotate the key
+    and every package signed with it."""
+    packer = b.exports["packer"]
+    for key, bits in (("rsa-test", 3072), ("rsa-untrusted", 2048)):
+        b.command(
+            [f"signing/{key}.key.pem"],
+            [f"./{packer}", "--genkey-rsa", str(bits), f"signing/{key}.key.pem"],
+            order_only=[packer],
+            description=f"KEY signing/{key}.key.pem",
+        )
+    b.command(
+        ["signing/rsa-test.pem"],
+        [
+            f"./{packer}",
+            "--rsa-pubkey-pem",
+            "signing/rsa-test.key.pem",
+            "signing/rsa-test.pem",
+        ],
+        inputs=["signing/rsa-test.key.pem"],
+        implicit=[packer],
+        description="KEY signing/rsa-test.pem",
+    )
+    install(b, "system/keys/rsa-test.pem", b.out / "signing/rsa-test.pem")
+    for name, key in (
+        ("priv_rsa", "rsa-test"),
+        ("priv_rsa_untrusted", "rsa-untrusted"),
+    ):
+        wap = pack(
+            b,
+            name,
+            probe_wasm,
+            b.src("priv_probe/linker.metadata"),
+            aot=False,
+            sign=b.out / f"signing/{key}.key.pem",
+        )
+        install(b, f"apps/{name}.wap", wap)
+    # The untrusted key's public half, for `trust add-key` (tests/test_trust.py).
+    # It is installed where packages live, not in the keyring directory.
+    b.command(
+        ["signing/rsa-untrusted.pem"],
+        [
+            f"./{packer}",
+            "--rsa-pubkey-pem",
+            "signing/rsa-untrusted.key.pem",
+            "signing/rsa-untrusted.pem",
+        ],
+        inputs=["signing/rsa-untrusted.key.pem"],
+        implicit=[packer],
+        description="KEY signing/rsa-untrusted.pem",
+    )
+    install(b, "apps/rsa-untrusted.pem", b.out / "signing/rsa-untrusted.pem")
+
+
 def build(b):
     # chardev_client ships as apps/chardevc.wap and is also embedded in the
     # kernel image as a blob of its bytecode.
@@ -167,50 +229,14 @@ def build(b):
     )
     install(b, "apps/priv_publisher.wap", publisher)
 
-    # Two RSA keys, generated once per build directory: the trusted one's public
-    # half is installed in the keyring directory, the other's nowhere. A package
-    # signed with each (RSASSA-PSS, SHA-512) starts as a publisher's and is
-    # refused, respectively (tests/test_signed_packages.py). Test keys, not
-    # secrets: a build that ships the examples trusts this one.
-    packer = b.exports["packer"]
-    for key, bits in (("rsa-test", 3072), ("rsa-untrusted", 2048)):
-        b.command(
-            [f"signing/{key}.key.pem"],
-            [f"./{packer}", "--genkey-rsa", str(bits), f"signing/{key}.key.pem"],
-            implicit=[packer],
-            description=f"KEY signing/{key}.key.pem",
-        )
-    b.command(
-        ["signing/rsa-test.pem"],
-        [
-            f"./{packer}",
-            "--rsa-pubkey-pem",
-            "signing/rsa-test.key.pem",
-            "signing/rsa-test.pem",
-        ],
-        inputs=["signing/rsa-test.key.pem"],
-        implicit=[packer],
-        description="KEY signing/rsa-test.pem",
-    )
-    install(b, "system/keys/rsa-test.pem", b.out / "signing/rsa-test.pem")
-    for name, key in (
-        ("priv_rsa", "rsa-test"),
-        ("priv_rsa_untrusted", "rsa-untrusted"),
-    ):
-        wap = pack(
-            b,
-            name,
-            probe_wasm,
-            b.src("priv_probe/linker.metadata"),
-            aot=False,
-            sign=b.out / f"signing/{key}.key.pem",
-        )
-        install(b, f"apps/{name}.wap", wap)
+    if b.cfg.get("WASMOS_TEST_SIGNING_KEYS", True):
+        _rsa_test_fixtures(b, probe_wasm)
 
     # The "start anyway" fixtures (tests/test_trust.py): hello_c signed with the
-    # untrusted Ed25519 test seed, which `trust allow` lets start; the untrusted
-    # RSA key's public half, which `trust add-key` adds; and the trust utility
-    # without keyring.admin, whose requests the keyring refuses.
+    # untrusted Ed25519 test seed, which `trust allow` lets start, and the trust
+    # utility without keyring.admin, whose requests the keyring refuses. The
+    # untrusted RSA key's public half, which `trust add-key` adds, comes with the
+    # RSA test keys (_rsa_test_fixtures).
     b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
     wap = pack(
         b,
@@ -221,19 +247,6 @@ def build(b):
         sign=b.out / "signing/untrusted-test-seed.hex",
     )
     install(b, "apps/hello_untrusted.wap", wap)
-    b.command(
-        ["signing/rsa-untrusted.pem"],
-        [
-            f"./{packer}",
-            "--rsa-pubkey-pem",
-            "signing/rsa-untrusted.key.pem",
-            "signing/rsa-untrusted.pem",
-        ],
-        inputs=["signing/rsa-untrusted.key.pem"],
-        implicit=[packer],
-        description="KEY signing/rsa-untrusted.pem",
-    )
-    install(b, "apps/rsa-untrusted.pem", b.out / "signing/rsa-untrusted.pem")
     wap = pack(
         b,
         "trust_noadmin",

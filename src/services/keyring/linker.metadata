@@ -11,6 +11,14 @@ native = false
 stack_pages = 16
 heap_pages = 16
 
+# The keyring's state is static: the key and allowlist tables, the allowlist
+# text it reads and rewrites, and the queue of changes waiting to be written
+# (keyring.c). It does not fit the default 64 KiB.
+[link]
+stack_size = 16384
+initial_memory = 196608
+max_memory = 196608
+
 [deps]
 needs = ["fs.vfs"]
 provides = ["keyring"]

@@ -14,8 +14,11 @@ key included, was refused.
 
 import os
 import re
+import shutil
 import sys
+import tempfile
 import unittest
+from dataclasses import replace
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS = os.path.join(ROOT, "scripts")
@@ -25,6 +28,15 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import QemuSession, default_config
+
+
+def requires_rsa_test_key(test):
+    """Skip a case the build has no RSA test key for (WASMOS_TEST_SIGNING_KEYS
+    off): it installs /boot/system/keys/rsa-test.pem only when that is on."""
+    esp = default_config().esp_dir
+    have = os.path.exists(os.path.join(esp, "system", "keys", "rsa-test.pem"))
+    return unittest.skipUnless(have, "WASMOS_TEST_SIGNING_KEYS is off")(test)
+
 
 TRUSTED = re.compile(r"\[keyring\] trusted (Ed25519|RSA) key ([0-9a-f]{32}): (\S+)")
 HELLO_OK = b"Hello from C"
@@ -54,12 +66,16 @@ class KeyringTest(unittest.TestCase):
         self.assertIn(
             "apps.pem", files, f"the app key was not registered\n{log[-3000:]}"
         )
+        # The system key is compiled in: reported as such, not counted.
+        # Regression: PR #102 review -- it was counted, so "ready, 2 key(s)"
+        # claimed a key the kernel's table never held.
+        self.assertNotIn("system.pem", files)
         self.assertIn(
-            "system.pem", files, f"the system key was not read\n{log[-3000:]}"
+            "[keyring] the system key, compiled into the kernel: system.pem", log
         )
-        self.assertNotEqual(files["apps.pem"], files["system.pem"])
         self.assertEqual(files["apps.pem"][0], "Ed25519")
 
+    @requires_rsa_test_key
     def test_an_rsa_key_is_registered_at_boot(self):
         # Regression: 2026-11-28-rsa-keys-skipped -- the keyring recognised an
         # RSA key and skipped it, so a package signed with one was refused.
@@ -70,7 +86,7 @@ class KeyringTest(unittest.TestCase):
             "RSA",
             f"the RSA test key was not registered\n{log[-3000:]}",
         )
-        self.assertIn("[keyring] ready, 3 key(s) registered", log)
+        self.assertIn("[keyring] ready, 2 key(s) registered", log)
 
     def test_an_app_signed_with_the_app_key_runs(self):
         # hello_c asks only for ipc.basic, so the build signs it with the app
@@ -83,6 +99,41 @@ class KeyringTest(unittest.TestCase):
         self.assertNotIn(
             "refused, signed but verified by no trusted key: hello-c", self._log()
         )
+
+
+class KeyringWithoutKeysTest(unittest.TestCase):
+    """Regression: PR #102 review -- without /boot/system/keys the keyring ended
+    before registering its name, so the required unit failed and sysinit's
+    `wait-svc keyring` held the boot for its whole timeout. The keys are
+    optional: the keyring now offers its service with none."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="wasmos-nokeys-")
+        esp = os.path.join(self.root, "esp")
+        shutil.copytree(default_config().esp_dir, esp)
+        shutil.rmtree(os.path.join(esp, "system", "keys"))
+        self.session = QemuSession(
+            replace(default_config(), esp_dir=esp, isolate_esp=False),
+            timeout_s=180,
+            echo=True,
+        )
+
+    def tearDown(self):
+        try:
+            self.session.send("halt")
+        except RuntimeError:
+            pass  # the guest is already gone; its failure is the test's result
+        self.session.close()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_the_keyring_is_ready_without_a_key_directory(self):
+        self.session.start()
+        self.session.require_prompt()
+        log = self.session.buf.decode("utf-8", "replace") + self.session.syslog_tail(
+            1 << 20
+        )
+        self.assertIn("[keyring] no /boot/system/keys directory", log)
+        self.assertIn("[keyring] ready, 0 key(s) registered", log)
 
 
 if __name__ == "__main__":

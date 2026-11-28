@@ -1,6 +1,7 @@
 """Kernel: kernel.elf, linked twice so the final image embeds its own symbol
 table (scripts/gen_kernel_kallsyms.py reads the first link's symbols)."""
 
+import mbedtls_modules
 from toolchains import arch
 
 # Per-architecture sources. `head` links first, so the image starts with the
@@ -205,25 +206,6 @@ WARP_LIB = [
 WASM3_GLUE_KERNEL = ["wasm_driver.c"]
 WASM3_GLUE = ["wasm3/link.c", "wasm3/link_dma.c", "wasm3/link_ipc.c"]
 WASM3_SHIM = ["wasm3/shim.c"]
-# libs/mbedtls sources of the kernel's RSA-PSS verifier
-# (crypto/kernel_mbedtls_config.h enables the rest of each away).
-KERNEL_MBEDTLS = [
-    "asn1parse.c",
-    "asn1write.c",
-    "bignum.c",
-    "bignum_core.c",
-    "constant_time.c",
-    "md.c",
-    "oid.c",
-    "pk.c",
-    "pk_wrap.c",
-    "pkparse.c",
-    "platform.c",
-    "platform_util.c",
-    "rsa.c",
-    "rsa_alt_helpers.c",
-    "sha512.c",
-]
 
 WASM3_LIB = [
     "m3_code.c",
@@ -328,12 +310,8 @@ def build(b):
     # package signatures with them (wasmos_app_signature_valid).
     mono = b.exports["monocypher"]
     objs += kernel.compile(mono["sources"], flags=mono["include"])
-    b.exports["kernel.mbedtls"] = {
-        "sources": [mbedtls / "library" / s for s in KERNEL_MBEDTLS],
-        "flags": mbedtls_flags,
-    }
     objs += kernel.compile(
-        [mbedtls / "library" / s for s in KERNEL_MBEDTLS],
+        mbedtls_modules.sources(b.root, mbedtls_modules.KERNEL),
         flags=mbedtls_flags + ["-Wno-unused-parameter", "-Wno-sign-compare"],
         subdir="obj/kernel_mbedtls",
     )

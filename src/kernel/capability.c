@@ -277,16 +277,16 @@ static int capability_kind_for_apps(capability_kind_t kind) {
     return kind == CAP_DMA_BUFFER;
 }
 
-int capability_manifest_grant_check(capability_kind_t kind, int image_trust,
+int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust,
                                     uint32_t requester_mask) {
     uint32_t mask = kind_to_mask(kind);
     if (mask == 0u) {
         return CAPABILITY_GRANT_UNKNOWN;
     }
-    if (image_trust != CAPABILITY_IMAGE_SYSTEM && image_trust != CAPABILITY_IMAGE_PUBLISHER) {
+    if (image_trust != WASMOS_APP_TRUST_SYSTEM && image_trust != WASMOS_APP_TRUST_PUBLISHER) {
         return CAPABILITY_GRANT_UNSIGNED;
     }
-    if (image_trust == CAPABILITY_IMAGE_PUBLISHER && !capability_kind_for_apps(kind)) {
+    if (image_trust == WASMOS_APP_TRUST_PUBLISHER && !capability_kind_for_apps(kind)) {
         return CAPABILITY_GRANT_SYSTEM_ONLY;
     }
     if (capability_kind_acts_for_requester(kind) && (requester_mask & mask) == 0u &&

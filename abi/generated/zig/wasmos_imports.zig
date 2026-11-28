@@ -883,8 +883,9 @@ pub extern "wasmos" fn rtc_efi_set(a0: i32, a1: i32) callconv(.c) i32;
 /// "Signed Packages"); the kernel derives the key's id itself. Ed25519 keys
 /// and RSA keys of 2048 to 4096 bits (RSA-PSS-SHA512 signatures) are
 /// accepted. Requires the keyring.register capability
-/// (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0, also for a key already
-/// registered and for the system key, which stays the only key that grants
+/// (WASMOS_ERR_KERNEL_NOT_AUTHORIZED), checked before anything else. Returns
+/// 0, also for a key already registered; WASMOS_ERR_KERNEL_SYSTEM_KEY for the
+/// system key, which is compiled in and stays the only key that grants
 /// privilege; WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for any other key or one
 /// over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full. A buffer
 /// outside linear memory traps the module under wasm3 and answers

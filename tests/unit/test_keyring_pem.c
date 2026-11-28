@@ -176,6 +176,18 @@ static void test_a_key_file_is_named_by_its_id(void) {
     CHECK(strcmp(name, "dead0bef.pem") == 0, "8 hex digits and .pem");
 }
 
+/* Regression: PR #102 review -- a listing longer than the keyring's buffer was
+ * cut silently, and a name cut in mid-word could still end in ".pem". */
+static void test_a_cut_listing_drops_its_partial_entry(void) {
+    static const char listing[] = "a.pem\nvendor.pem";
+    CHECK(keyring_listing_usable(listing, sizeof(listing) - 1u, 0) == sizeof(listing) - 1u,
+          "a whole listing is read whole");
+    CHECK(keyring_listing_usable(listing, sizeof(listing) - 1u, 1) == 6u,
+          "a cut listing ends at its last newline");
+    CHECK(keyring_listing_usable("vendor.pem", 10u, 1) == 0u,
+          "a cut listing without a newline has no whole entry");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_an_ed25519_key_reads_as_the_packer_wrote_it),
@@ -186,6 +198,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_allowlist_line_must_fit),
         WASMOS_TEST_CASE(test_a_key_file_is_named_by_its_id),
         WASMOS_TEST_CASE(test_an_id_is_named_by_its_leading_hex_digits),
+
+        WASMOS_TEST_CASE(test_a_cut_listing_drops_its_partial_entry),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_keyring_pem: ok\n");

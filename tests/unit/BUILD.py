@@ -12,6 +12,7 @@ import platform
 import subprocess
 from pathlib import Path
 
+import mbedtls_modules
 from wasmos_rules import lang_available
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
@@ -117,17 +118,15 @@ WARP_COMPAT_TRAITS = [
 # The .wap parser (wasmos_app.c) compiled for real with what it links against:
 # the subsystem registry, Ed25519 and the test signing key, runtime and slab
 # stubs. Shared by every suite that parses packages.
-# The kernel's mbedTLS subset (KERNEL_MBEDTLS in src/kernel/BUILD.py, which this
-# list must match), compiled as the kernel compiles it: wasmos_app.c verifies
-# RSA-PSS package signatures with it.
-KERNEL_MBEDTLS = [R('libs/mbedtls/library/' + f) for f in (
-    "asn1parse.c", "asn1write.c", "bignum.c", "bignum_core.c", "constant_time.c", "md.c",
-    "oid.c", "pk.c", "pk_wrap.c", "pkparse.c", "platform.c", "platform_util.c", "rsa.c",
-    "rsa_alt_helpers.c", "sha512.c",
-)] + [R('src/kernel/crypto/kernel_mbedtls.c')]
+# The kernel's mbedTLS subset (mbedtls_modules.KERNEL), compiled once into
+# KERNEL_MBEDTLS_LIB by build() with its own warning suppressions, as the kernel
+# compiles it; wasmos_app.c verifies RSA-PSS package signatures with it. The
+# suites compile only the kernel's platform layer (kernel_mbedtls.c) and keep
+# their own warnings.
+KERNEL_MBEDTLS_LIB = 'unit_kernel_mbedtls.a'
 KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/crypto'),
-                        '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"',
-                        '-Wno-unused-parameter', '-Wno-sign-compare']
+                        '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
+KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
 
 WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c'), *KERNEL_MBEDTLS_FLAGS, *KERNEL_MBEDTLS]
 
@@ -461,7 +460,7 @@ def _index_sources(b, cc, args):
         for a in args
         if a not in sources
         and a not in ("-x", "c", "c++", "none")
-        and not a.endswith(".o")
+        and not a.endswith((".o", ".a"))
     ]
     sources = [a for a in sources if Path(a).is_relative_to(ROOT / "tests")]
     for src in sources:
@@ -536,6 +535,16 @@ def build(b):
     san_cxx = _host_sdk_compiler("clang++") or [clangxx]
     steps, built = [], []
     unit = ROOT / "tests/unit"
+
+    # The kernel's mbedTLS subset, compiled once for every suite that links it.
+    host = b.toolchain("host")
+    mbedtls_objs = host.compile(
+        mbedtls_modules.sources(ROOT, mbedtls_modules.KERNEL),
+        flags=KERNEL_MBEDTLS_FLAGS + ["-Wno-unused-parameter", "-Wno-sign-compare"],
+        subdir="obj/unit_kernel_mbedtls",
+    )
+    host.archive(KERNEL_MBEDTLS_LIB, mbedtls_objs)
+    built.append(KERNEL_MBEDTLS_LIB)
 
     # The Rust coroutine binding's host test links the core object the table
     # builds (test_wasm_coroutine_rust_core.o); the table's RUN entry runs it.

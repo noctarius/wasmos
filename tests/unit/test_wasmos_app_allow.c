@@ -118,14 +118,14 @@ static int test_an_allowed_hash_admits_a_package_no_key_verifies(void) {
     uint8_t hash[64];
     uint32_t len = sign(build("\0asm", 1), 0x31u);
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
-        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc) == 0) {
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc, NULL) == 0) {
         return __LINE__; /* refused until allowed */
     }
     package_hash(len, hash);
     if (wasmos_app_allow_register(hash, sizeof(hash)) != WASMOS_OK) {
         return __LINE__;
     }
-    if (wasmos_app_trust(&desc) != WASMOS_APP_TRUST_ALLOWED || wasmos_app_admit(&desc) != 0 ||
+    if (wasmos_app_trust(&desc) != WASMOS_APP_TRUST_ALLOWED || wasmos_app_admit(&desc, NULL) != 0 ||
         wasmos_app_signature_valid(&desc) != 0) {
         return __LINE__;
     }
@@ -138,7 +138,7 @@ static int test_an_allowed_hash_admits_a_package_no_key_verifies(void) {
      * refused again. */
     g_blob[len - WASMOS_APP_SIG_HEAD_LEN - 64u - 1u] ^= 0x01u;
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
-        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc) == 0) {
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc, NULL) == 0) {
         return __LINE__;
     }
     return 0;
@@ -208,7 +208,7 @@ static int test_a_withdrawn_digest_is_refused_again(void) {
         return __LINE__;
     }
     if (wasmos_app_allow_unregister_as(9u, hash, sizeof(hash)) != WASMOS_OK ||
-        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc) == 0) {
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc, NULL) == 0) {
         return __LINE__;
     }
     if (wasmos_app_allow_unregister(hash, sizeof(hash)) != WASMOS_ERR_KERNEL_NOT_REGISTERED) {
@@ -219,7 +219,6 @@ static int test_a_withdrawn_digest_is_refused_again(void) {
 
 static int test_a_withdrawn_key_no_longer_verifies(void) {
     extern uint32_t stubs_app_keyring_context;
-    extern const uint8_t wasmos_image_signing_key_id[WASMOS_APP_SIG_KEY_ID_LEN];
     wasmos_app_desc_t desc;
     uint8_t secret[64];
     uint8_t der[44];
@@ -245,7 +244,9 @@ static int test_a_withdrawn_key_no_longer_verifies(void) {
         return __LINE__;
     }
     /* The compiled-in system key stays. */
-    if (wasmos_app_trust_unregister(wasmos_image_signing_key_id) != WASMOS_ERR_KERNEL_SYSTEM_KEY) {
+    uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(system_id);
+    if (wasmos_app_trust_unregister(system_id) != WASMOS_ERR_KERNEL_SYSTEM_KEY) {
         return __LINE__;
     }
     /* Registered again, it verifies again. */

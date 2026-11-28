@@ -32,6 +32,15 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config
 
+
+def requires_rsa_test_key(test):
+    """Skip a case the build has no RSA test key for (WASMOS_TEST_SIGNING_KEYS
+    off): it installs /boot/system/keys/rsa-test.pem only when that is on."""
+    esp = default_config().esp_dir
+    have = os.path.exists(os.path.join(esp, "system", "keys", "rsa-test.pem"))
+    return unittest.skipUnless(have, "WASMOS_TEST_SIGNING_KEYS is off")(test)
+
+
 STARTED = b"[priv-probe] started"
 UNSIGNED = b"[pm] refused svc.control to priv-probe: the image is not signed"
 REQUESTER = b"[pm] refused svc.control to priv-probe: the requester holds neither"
@@ -125,6 +134,7 @@ class SignedPackagesTest(unittest.TestCase):
         # registered: it is trusted, and its svc.control is refused.
         self._run("priv_publisher", SYSTEM_ONLY, refused=True)
 
+    @requires_rsa_test_key
     def test_an_rsa_signed_package_is_a_publishers(self):
         # Regression: 2026-11-28-rsa-keys-skipped -- an RSA signature was
         # verified by no key, so the package was refused outright. Signed with
@@ -132,6 +142,7 @@ class SignedPackagesTest(unittest.TestCase):
         # svc.control is refused for that reason and no other.
         self._run("priv_rsa", SYSTEM_ONLY, refused=True)
 
+    @requires_rsa_test_key
     def test_an_rsa_signature_from_an_untrusted_key_does_not_start(self):
         syslog_start = len(self.session.syslog_tail(1 << 20))
         start = self.session.send_command("priv_rsa_untrusted", timeout_s=20)

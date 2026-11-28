@@ -240,7 +240,7 @@ jobs:
             scripts/make_wasmos_app_rsa.c \
             libs/monocypher/src/monocypher.c \
             libs/monocypher/src/optional/monocypher-ed25519.c \
-            libs/mbedtls/library/{asn1parse,asn1write,base64,bignum,bignum_core,constant_time,md,oid,pem,pk,pk_wrap,pkparse,pkwrite,platform,platform_util,rsa,rsa_alt_helpers,sha512}.c
+            $(python3 scripts/buildgen/mbedtls_modules.py packer)
       - name: Run battery (${{ matrix.battery }})
         run: python3 scripts/run_unittest_suite.py --battery "${{ matrix.battery }}"
 

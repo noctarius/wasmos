@@ -8,6 +8,7 @@
 #ifndef WASMOS_CAPABILITY_H
 #define WASMOS_CAPABILITY_H
 
+#include "image_trust.h"
 #include <stdint.h>
 #include "wasmos_driver_abi.h"
 
@@ -114,13 +115,10 @@ typedef enum {
     CAPABILITY_GRANT_SYSTEM_ONLY = 4, /* a critical kind, and the image is a publisher's */
 } capability_grant_check_t;
 
-/* How far the package asking for a capability is trusted (image_trust): signed by
- * no trusted key, by the build's system key, or by a publisher's key (the build's
- * app key, or one the keyring registered). */
-#define CAPABILITY_IMAGE_UNTRUSTED 0
-#define CAPABILITY_IMAGE_SYSTEM 1
-#define CAPABILITY_IMAGE_PUBLISHER 2
-int capability_manifest_grant_check(capability_kind_t kind, int image_trust,
+/* `image_trust` is how far the package asking for a capability is trusted,
+ * WASMOS_APP_TRUST_* (image_trust.h): only SYSTEM and PUBLISHER images are granted
+ * anything beyond ipc.basic. */
+int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust,
                                     uint32_t requester_mask);
 
 /* Drops context_id's record -- grants and spawn profile -- when its process is

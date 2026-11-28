@@ -17,7 +17,9 @@ int rsa_signature_len(const char* key_path);
 int rsa_sign_package(const char* path, const char* key_path,
                      void (*key_id)(const uint8_t* der, uint32_t len, uint8_t id[16]));
 
-/* Write a new RSA private key of `bits` bits to `out_path` as PEM. */
+/* Write a new RSA private key of `bits` bits (2048 to 4096, the sizes the packer
+ * and the kernel accept; -1 otherwise) to `out_path` as PEM, readable by its
+ * owner only (mode 0600). */
 int rsa_genkey(const char* out_path, unsigned bits);
 
 /* Write the public half of the PEM private key at `key_path` to `out_path` as a

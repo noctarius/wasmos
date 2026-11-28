@@ -278,3 +278,13 @@ int keyring_hex_prefix_match(const char* hex, uint32_t hex_len, const uint8_t* b
     }
     return match;
 }
+
+uint32_t keyring_listing_usable(const char* listing, uint32_t len, int cut) {
+    if (!cut || !listing) {
+        return cut ? 0u : len;
+    }
+    while (len > 0u && listing[len - 1u] != '\n') {
+        --len;
+    }
+    return len;
+}

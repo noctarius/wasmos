@@ -237,7 +237,11 @@ static int test_truncated_table_or_binary_is_refused(void) {
 #define SYSTEM_SEED 0x00u
 #define APP_SEED 0x20u
 #define STRANGER_SEED 0x80u
-extern const uint8_t wasmos_image_signing_key_id[WASMOS_APP_SIG_KEY_ID_LEN];
+/* The system key's id for the test seed 00 01 ... 1f (stubs_signing_pubkey.c), as
+ * make_wasmos_app --pubkey-c reported it; the kernel derives it from the public
+ * key (wasmos_app_system_key_id). */
+static const uint8_t k_system_key_id[WASMOS_APP_SIG_KEY_ID_LEN] = {
+    0x40, 0x2d, 0x8a, 0xb0, 0x0f, 0xef, 0xe6, 0xc9, 0x01, 0x52, 0x29, 0x75, 0xbd, 0xd2, 0xfd, 0xda};
 /* The id of the key from seed 20 21 22 ... 3f: a valid key the kernel does not
  * compile in (as the build's app key, which only the keyring registers). */
 static const uint8_t k_app_key_id[WASMOS_APP_SIG_KEY_ID_LEN] = {
@@ -267,7 +271,7 @@ static uint32_t sign_blob_with(uint32_t len, uint8_t first, const uint8_t* key_i
 }
 
 static uint32_t sign_blob(uint32_t len) {
-    return sign_blob_with(len, SYSTEM_SEED, wasmos_image_signing_key_id);
+    return sign_blob_with(len, SYSTEM_SEED, k_system_key_id);
 }
 
 static uint32_t select_for(const wasmos_app_desc_t* desc, uint16_t machine, const char* want) {
@@ -353,29 +357,14 @@ static int test_the_signing_key_decides_the_trust(void) {
         int system;
         uint32_t aot;
     } cases[] = {
-        {SYSTEM_SEED,
-         wasmos_image_signing_key_id,
-         WASMOS_APP_TRUST_SYSTEM,
-         1,
-         1,
-         WASMOS_APP_AOT_SELECTED},
+        {SYSTEM_SEED, k_system_key_id, WASMOS_APP_TRUST_SYSTEM, 1, 1, WASMOS_APP_AOT_SELECTED},
         /* A correctly signed package by a key the kernel was not given is
          * unknown, so invalid: only the keyring can vouch for it. */
         {APP_SEED, k_app_key_id, WASMOS_APP_TRUST_INVALID, 0, 0, WASMOS_APP_AOT_UNTRUSTED},
         {STRANGER_SEED, unknown_id, WASMOS_APP_TRUST_INVALID, 0, 0, WASMOS_APP_AOT_UNTRUSTED},
         /* A stranger naming a trusted key's id is checked against that key. */
-        {STRANGER_SEED,
-         wasmos_image_signing_key_id,
-         WASMOS_APP_TRUST_INVALID,
-         0,
-         0,
-         WASMOS_APP_AOT_UNTRUSTED},
-        {APP_SEED,
-         wasmos_image_signing_key_id,
-         WASMOS_APP_TRUST_INVALID,
-         0,
-         0,
-         WASMOS_APP_AOT_UNTRUSTED},
+        {STRANGER_SEED, k_system_key_id, WASMOS_APP_TRUST_INVALID, 0, 0, WASMOS_APP_AOT_UNTRUSTED},
+        {APP_SEED, k_system_key_id, WASMOS_APP_TRUST_INVALID, 0, 0, WASMOS_APP_AOT_UNTRUSTED},
     };
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         uint32_t len = sign_blob_with(build(1, aot, 1, 0), cases[i].seed, cases[i].key_id);
@@ -383,7 +372,7 @@ static int test_the_signing_key_decides_the_trust(void) {
             return __LINE__;
         }
         if (wasmos_app_trust(&desc) != cases[i].trust ||
-            (wasmos_app_admit(&desc) == 0) != cases[i].admitted ||
+            (wasmos_app_admit(&desc, NULL) == 0) != cases[i].admitted ||
             wasmos_app_signature_valid(&desc) != cases[i].system ||
             select_for(&desc, EM_X86_64, "x86code") != cases[i].aot) {
             return __LINE__;
@@ -397,8 +386,8 @@ static int test_an_unsigned_package_is_admitted_untrusted(void) {
     wasmos_app_desc_t desc;
     uint32_t len = build(1, aot, 1, 0);
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
-        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_UNSIGNED || wasmos_app_admit(&desc) != 0 ||
-        wasmos_app_signature_valid(&desc) != 0) {
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_UNSIGNED ||
+        wasmos_app_admit(&desc, NULL) != 0 || wasmos_app_signature_valid(&desc) != 0) {
         return __LINE__;
     }
     return 0;
@@ -410,7 +399,7 @@ static int test_an_altered_signed_package_is_refused(void) {
     uint32_t len = sign_blob(build(1, aot, 1, 0));
     g_blob[len - SIG_RECORD_LEN - 1u] ^= 0x01u;
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
-        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc) == 0) {
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID || wasmos_app_admit(&desc, NULL) == 0) {
         return __LINE__;
     }
     return 0;
@@ -488,8 +477,8 @@ static int test_a_registered_key_makes_a_publisher(void) {
         return __LINE__; /* unknown until registered */
     }
     if (wasmos_app_trust_register(der, sizeof(der)) != WASMOS_OK ||
-        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER || wasmos_app_admit(&desc) != 0 ||
-        wasmos_app_signature_valid(&desc) != 0 ||
+        wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER ||
+        wasmos_app_admit(&desc, NULL) != 0 || wasmos_app_signature_valid(&desc) != 0 ||
         select_for(&desc, EM_X86_64, "x86code") != WASMOS_APP_AOT_SELECTED) {
         return __LINE__;
     }
@@ -502,11 +491,14 @@ static int test_a_registered_key_makes_a_publisher(void) {
         wasmos_app_trust(&desc) != WASMOS_APP_TRUST_INVALID) {
         return __LINE__;
     }
-    /* Registering the system key changes nothing: it still grants privilege. */
+    /* The system key is compiled in: registering it is answered SYSTEM_KEY and
+     * changes nothing -- it still grants privilege and takes no table slot.
+     * Regression: PR #102 review -- it was answered OK, so the keyring counted
+     * it as a registered key the kernel never held. */
     uint8_t system_der[44];
     key_der(SYSTEM_SEED, system_der);
     len = sign_blob(build(1, aot, 1, 0));
-    if (wasmos_app_trust_register(system_der, sizeof(system_der)) != WASMOS_OK ||
+    if (wasmos_app_trust_register(system_der, sizeof(system_der)) != WASMOS_ERR_KERNEL_SYSTEM_KEY ||
         wasmos_app_parse(g_blob, len, &desc) != 0 ||
         wasmos_app_trust(&desc) != WASMOS_APP_TRUST_SYSTEM) {
         return __LINE__;
@@ -537,7 +529,14 @@ static int test_a_registered_key_makes_a_publisher(void) {
     /* The host call's way in needs keyring.register (stubs_app_runtime.c). */
     extern uint32_t stubs_app_keyring_context;
     stubs_app_keyring_context = 7u;
+    /* Authorization comes first: an unauthorized caller learns nothing about its
+     * arguments. Regression: PR #102 review -- the wrappers checked the length
+     * first and answered KEY_UNSUPPORTED to any caller. */
+    if (wasmos_app_keyring_authorized(8u) || !wasmos_app_keyring_authorized(7u)) {
+        return __LINE__;
+    }
     if (wasmos_app_trust_register_as(8u, der, sizeof(der)) != WASMOS_ERR_KERNEL_NOT_AUTHORIZED ||
+        wasmos_app_trust_register_as(8u, der, 43u) != WASMOS_ERR_KERNEL_NOT_AUTHORIZED ||
         wasmos_app_trust_register_as(7u, der, sizeof(der)) != WASMOS_OK ||
         wasmos_app_trust_register_as(7u, der, 43u) != WASMOS_ERR_KERNEL_KEY_UNSUPPORTED) {
         return __LINE__;

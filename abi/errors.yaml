@@ -385,10 +385,10 @@ domains:
       - { name: UNKNOWN_HOSTCALL, description: "a ring-3 host-call trap carried an ordinal that names no host call" }
       - { name: KEY_UNSUPPORTED, description: "a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with" }
       - { name: KEYRING_FULL,    description: "the kernel's trusted-key table holds as many keys as it can; the key was not registered" }
+      - { name: SYSTEM_KEY,      description: "the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn" }
       - { name: BAD_HASH,        description: "a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest" }
       - { name: ALLOWLIST_FULL,  description: "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered" }
       - { name: NOT_REGISTERED,  description: "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist" }
-      - { name: SYSTEM_KEY,      description: "the system key is compiled into the kernel and cannot be withdrawn" }
 
   block:
     id: 20
@@ -515,8 +515,12 @@ domains:
 
   keyring:
     id: 28
-    description: "keyring service (KEYRING_IPC_*) failures: changing the trusted keys and the package allowlist"
+    description: "keyring service failures: reading the trusted keys, offering the service, and changing the trusted keys and the package allowlist (KEYRING_IPC_*)"
     codes:
+      - { name: STAGE,        description: "a request payload could not be staged in a transfer buffer" }
+      - { name: SVC_REGISTER, description: "the process manager refused the keyring's service name, so nothing can wait for it" }
+      - { name: NOTIFY_READY, description: "the keyring could not report ready to the process manager" }
+      - { name: HANDLER,      description: "the keyring's event loop has no free slot for a message handler it needs" }
       - { name: NOT_AUTHORIZED, description: "the sender lacks the keyring.admin capability, which every change to the keyring requires" }
       - { name: BAD_REQUEST,    description: "the request's payload cannot be read from the caller's buffer, or its size is wrong for the request" }
       - { name: NOT_A_KEY,      description: "the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key" }

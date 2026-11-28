@@ -26,6 +26,11 @@ int kernel_mbedtls_snprintf(char* buf, size_t size, const char* fmt, ...);
 #define MBEDTLS_PLATFORM_FREE_MACRO kernel_mbedtls_free
 #define MBEDTLS_PLATFORM_SNPRINTF_MACRO kernel_mbedtls_snprintf
 
+/* mbedtls_platform_zeroize comes from kernel_mbedtls.c: mbedTLS's own picks
+ * explicit_bzero when the toolchain's headers say glibc, which the kernel's
+ * string.h does not provide (and the host unit tests build against it). */
+#define MBEDTLS_PLATFORM_ZEROIZE_ALT
+
 /* Parsing a DER SubjectPublicKeyInfo and verifying RSASSA-PSS over a SHA-512
  * digest. */
 #define MBEDTLS_BIGNUM_C

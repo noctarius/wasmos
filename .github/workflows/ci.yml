@@ -225,17 +225,22 @@ jobs:
       # reaches this tool -- and installing LLVM to compile one self-contained
       # host program would cost more than the battery saves.
       #
-      # This holds only because scripts/make_wasmos_app.c needs nothing beyond
-      # libc and the vendored Monocypher (package signatures), both plain C. If
-      # it ever gains a project header, build it through ./configure and ninja
-      # here and install the toolchain to match.
+      # This holds only because the packer needs nothing beyond libc and vendored
+      # plain-C libraries: Monocypher (Ed25519 signatures) and the mbedTLS subset
+      # of scripts/packer_mbedtls_config.h (RSA signatures), the same sources the
+      # root BUILD.py compiles. If it ever gains a project header, build it
+      # through ./configure and ninja here and install the toolchain to match.
       - name: Build the packer
         run: |
           mkdir -p out/default
           cc -O2 -Ilibs/monocypher/src -Ilibs/monocypher/src/optional \
+            -Ilibs/mbedtls/include -Iscripts \
+            '-DMBEDTLS_CONFIG_FILE="packer_mbedtls_config.h"' \
             -o out/default/make_wasmos_app scripts/make_wasmos_app.c \
+            scripts/make_wasmos_app_rsa.c \
             libs/monocypher/src/monocypher.c \
-            libs/monocypher/src/optional/monocypher-ed25519.c
+            libs/monocypher/src/optional/monocypher-ed25519.c \
+            libs/mbedtls/library/{asn1parse,asn1write,base64,bignum,bignum_core,constant_time,md,oid,pem,pk,pk_wrap,pkparse,pkwrite,platform,platform_util,rsa,rsa_alt_helpers,sha512}.c
       - name: Run battery (${{ matrix.battery }})
         run: python3 scripts/run_unittest_suite.py --battery "${{ matrix.battery }}"
 

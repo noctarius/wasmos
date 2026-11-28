@@ -1,7 +1,8 @@
 /* kernel_mbedtls.c - the platform functions kernel_mbedtls_config.h binds
  * mbedTLS to. Allocation goes to the kernel heap (kmem); the zeroing calloc
  * promises is done here. snprintf is reached only from string helpers the kernel
- * never calls, and writes nothing. */
+ * never calls, and writes nothing. Zeroizing writes through a volatile pointer,
+ * so the clearing of key material is not optimized away. */
 #include <stdint.h>
 
 #include "kmem.h"
@@ -24,6 +25,13 @@ void* kernel_mbedtls_calloc(size_t nmemb, size_t size) {
 void kernel_mbedtls_free(void* ptr) {
     if (ptr) {
         kmem_free(ptr);
+    }
+}
+
+void mbedtls_platform_zeroize(void* buf, size_t len) {
+    volatile uint8_t* p = (volatile uint8_t*)buf;
+    for (size_t i = 0; i < len; ++i) {
+        p[i] = 0u;
     }
 }
 

@@ -789,6 +789,34 @@ static void wasmos_app_key_id(const uint8_t* der, uint32_t der_len,
     memcpy(id, hash, WASMOS_APP_SIG_KEY_ID_LEN);
 }
 
+/* The AlgorithmIdentifier an RSA SubjectPublicKeyInfo opens with:
+ * SEQUENCE { OID 1.2.840.113549.1.1.1 (rsaEncryption), NULL }. */
+static const uint8_t k_rsa_spki_algorithm[15] = {
+    0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00};
+
+/* 1 when `der` is shaped as an RSA SubjectPublicKeyInfo -- an outer SEQUENCE
+ * whose length covers exactly the rest, opening with the rsaEncryption
+ * AlgorithmIdentifier -- rather than any other RSA encoding mbedTLS would also
+ * parse (a bare PKCS#1 RSAPublicKey), whose id no package would ever name. */
+static int wasmos_app_is_rsa_spki(const uint8_t* der, uint32_t der_len) {
+    if (der_len < 2u || der[0] != 0x30u) {
+        return 0;
+    }
+    uint32_t len = der[1];
+    uint32_t head = 2u;
+    if (len == 0x81u && der_len >= 3u) {
+        len = der[2];
+        head = 3u;
+    } else if (len == 0x82u && der_len >= 4u) {
+        len = ((uint32_t)der[2] << 8) | der[3];
+        head = 4u;
+    } else if (len >= 0x80u) {
+        return 0;
+    }
+    return head + len == der_len && der_len >= head + sizeof(k_rsa_spki_algorithm) &&
+           memcmp(der + head, k_rsa_spki_algorithm, sizeof(k_rsa_spki_algorithm)) == 0;
+}
+
 /* The signature algorithm a DER SubjectPublicKeyInfo verifies: Ed25519 for the
  * RFC 8410 form, RSA-PSS-SHA512 for an RSA key of 2048 to 4096 bits; 0 for
  * anything else. */
@@ -796,6 +824,9 @@ static uint16_t wasmos_app_key_alg(const uint8_t* der, uint32_t der_len) {
     if (der_len == sizeof(k_ed25519_spki_prefix) + 32u &&
         memcmp(der, k_ed25519_spki_prefix, sizeof(k_ed25519_spki_prefix)) == 0) {
         return WASMOS_APP_SIG_ALG_ED25519;
+    }
+    if (!wasmos_app_is_rsa_spki(der, der_len)) {
+        return 0;
     }
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);

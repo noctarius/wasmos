@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "kernel_mbedtls.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/rsa.h"
 #include "mbedtls/sha512.h"
@@ -290,14 +291,67 @@ static int test_a_registered_rsa_key_makes_a_publisher(void) {
     return 0;
 }
 
+/* A key is a DER SubjectPublicKeyInfo. Regression: PR #103 review -- mbedTLS
+ * also parses a bare PKCS#1 RSAPublicKey, which the kernel then stored under an
+ * id no package ever names (the packer derives ids over the SPKI): a second
+ * table slot for the same key, reported registered, verifying nothing. */
+static int test_only_a_subject_public_key_info_is_a_key(void) {
+    /* The PKCS#1 RSAPublicKey inside the SPKI's BIT STRING, 24 bytes in. */
+    const uint8_t* pkcs1 = t2048_pub_der + 24;
+    const uint32_t pkcs1_len = (uint32_t)t2048_pub_der_len - 24u;
+    if (pkcs1[0] != 0x30u ||
+        wasmos_app_trust_register(pkcs1, pkcs1_len) != WASMOS_ERR_KERNEL_KEY_UNSUPPORTED) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* An RSA verification allocates from the allocator's own pool, and returns all
+ * of it. Regression: PR #103 review -- every mbedTLS allocation above the
+ * 128-byte slab took kmem's page-backed path, a frame-allocator round trip
+ * each on the spawn path, with the never-freed early arena as its fallback. */
+static int test_a_verification_is_served_by_the_pool(void) {
+    uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_desc_t desc;
+    uint32_t before = 0;
+    uint32_t after = 0;
+    uint32_t in_use = 0;
+    key_id(t2048_pub_der, t2048_pub_der_len, id);
+    uint32_t len = rsa_sign(build(), id);
+    if (len <= WASMOS_APP_SIG_HEAD_LEN + 256u || wasmos_app_parse(g_blob, len, &desc) != 0) {
+        return __LINE__;
+    }
+    (void)wasmos_app_trust_register(t2048_pub_der, t2048_pub_der_len);
+    kernel_mbedtls_pool_stats(NULL, &before);
+    if (wasmos_app_trust(&desc) != WASMOS_APP_TRUST_PUBLISHER) {
+        return __LINE__;
+    }
+    kernel_mbedtls_pool_stats(&in_use, &after);
+    if (after != before || in_use != 0u) {
+        printf("  %u allocations fell back to kmem, %u pool blocks still held\n",
+               (unsigned)(after - before),
+               (unsigned)in_use);
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_registered_rsa_key_makes_a_publisher),
+        WASMOS_TEST_CASE(test_only_a_subject_public_key_info_is_a_key),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {
         return 1;
     }
-    printf("test_wasmos_app_rsa: %d groups passed\n", groups);
+    /* Registers the key, so it runs after the shuffled cases that need it
+     * unknown first. */
+    int line = test_a_verification_is_served_by_the_pool();
+    if (line != 0) {
+        printf("test_a_verification_is_served_by_the_pool failed at line %d\n", line);
+        return 1;
+    }
+    printf("test_wasmos_app_rsa: %d groups passed\n", groups + 1);
     return 0;
 }

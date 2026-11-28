@@ -29,6 +29,15 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config
 
+
+def requires_rsa_test_key(test):
+    """Skip a case the build has no RSA test key for (WASMOS_TEST_SIGNING_KEYS
+    off): it installs /boot/system/keys/rsa-test.pem only when that is on."""
+    esp = default_config().esp_dir
+    have = os.path.exists(os.path.join(esp, "system", "keys", "rsa-test.pem"))
+    return unittest.skipUnless(have, "WASMOS_TEST_SIGNING_KEYS is off")(test)
+
+
 TRUSTED = re.compile(r"\[keyring\] trusted (Ed25519|RSA) key ([0-9a-f]{32}): (\S+)")
 HELLO_OK = b"Hello from C"
 
@@ -66,6 +75,7 @@ class KeyringTest(unittest.TestCase):
         )
         self.assertEqual(files["apps.pem"][0], "Ed25519")
 
+    @requires_rsa_test_key
     def test_an_rsa_key_is_registered_at_boot(self):
         # Regression: 2026-11-28-rsa-keys-skipped -- the keyring recognised an
         # RSA key and skipped it, so a package signed with one was refused.

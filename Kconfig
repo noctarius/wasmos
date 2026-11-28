@@ -200,4 +200,15 @@ config WASMOS_APP_SIGNING_KEY
       ipc.basic and the app kinds (dma.buffer), never a critical capability.
       Empty: a development seed is created once as signing/dev-app-seed.hex.
 
+config WASMOS_TEST_SIGNING_KEYS
+    bool "Trust the build's RSA test key"
+    default y
+    help
+      Generates two RSA test keys in the build directory (signing/), installs
+      the first one's public half as /boot/system/keys/rsa-test.pem, and packs
+      the RSA-signed test fixtures. Every package signed with that key starts
+      as a publisher's, and its private half lies unprotected in the build
+      directory: turn this off for an image anyone else runs. The RSA cases of
+      tests/test_keyring.py and tests/test_signed_packages.py need it.
+
 endmenu

@@ -1059,7 +1059,13 @@ int main(int argc, char** argv) {
         return emit_pubkey_pem(argv[2], argv[3]);
     }
     if (argc == 4 && strcmp(argv[1], "--genkey-rsa") == 0) {
-        return rsa_genkey(argv[3], (unsigned)strtoul(argv[2], NULL, 10)) == 0 ? 0 : 1;
+        char* end = NULL;
+        unsigned long bits = strtoul(argv[2], &end, 10);
+        if (!end || *end != '\0' || bits > 0xFFFFFFFFul) {
+            fprintf(stderr, "--genkey-rsa: '%s' is not a bit count\n", argv[2]);
+            return 1;
+        }
+        return rsa_genkey(argv[3], (unsigned)bits) == 0 ? 0 : 1;
     }
     if (argc == 4 && strcmp(argv[1], "--rsa-pubkey-pem") == 0) {
         return rsa_pubkey_pem(argv[2], argv[3]) == 0 ? 0 : 1;

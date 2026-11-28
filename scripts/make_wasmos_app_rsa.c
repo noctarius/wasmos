@@ -1,9 +1,11 @@
 /* make_wasmos_app_rsa.c - see make_wasmos_app_rsa.h. */
 #include "make_wasmos_app_rsa.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "mbedtls/pk.h"
 #include "mbedtls/rsa.h"
@@ -84,8 +86,11 @@ int rsa_sign_package(const char* path, const char* key_path,
     if (!record || der_len <= 0 || mbedtls_sha512(data, (size_t)size, digest, 0) != 0) {
         goto out;
     }
-    uint16_t head[2] = {RSA_ALG_PSS_SHA512, (uint16_t)sig_len};
-    memcpy(record, head, sizeof(head));
+    /* The record head, little-endian as the kernel reads it. */
+    record[0] = (uint8_t)(RSA_ALG_PSS_SHA512 & 0xFFu);
+    record[1] = (uint8_t)(RSA_ALG_PSS_SHA512 >> 8);
+    record[2] = (uint8_t)(sig_len & 0xFFu);
+    record[3] = (uint8_t)(sig_len >> 8);
     /* mbedtls_pk_write_pubkey_der writes at the END of the buffer. */
     key_id(der + sizeof(der) - (size_t)der_len, (uint32_t)der_len, record + 4);
     mbedtls_rsa_context* rsa = mbedtls_pk_rsa(pk);
@@ -114,6 +119,10 @@ out:
 }
 
 int rsa_genkey(const char* out_path, unsigned bits) {
+    if (bits < 2048u || bits > 4096u) {
+        fprintf(stderr, "--genkey-rsa: %u bits; 2048 to 4096 bits are accepted\n", bits);
+        return -1;
+    }
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     unsigned char pem[8192];
@@ -129,11 +138,15 @@ int rsa_genkey(const char* out_path, unsigned bits) {
         fprintf(stderr, "RSA key generation failed (-0x%04x)\n", (unsigned)-rc);
         return -1;
     }
-    FILE* f = fopen(out_path, "w");
+    /* A private key: readable by its owner only, whatever the umask. */
+    int fd = open(out_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    FILE* f = fd >= 0 ? fdopen(fd, "w") : NULL;
     if (!f || fputs((const char*)pem, f) < 0) {
         perror(out_path);
         if (f) {
             fclose(f);
+        } else if (fd >= 0) {
+            close(fd);
         }
         return -1;
     }

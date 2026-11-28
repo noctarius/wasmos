@@ -8,6 +8,7 @@ the packer, WARP AOT or the ESP layout lives here.
 from __future__ import annotations
 
 import tomllib
+import os
 from pathlib import Path
 
 from toolchains import arch
@@ -121,9 +122,11 @@ def pack(b, name, image, manifest, aot=None, sign=True):
     `aot="foreign"` bundles every architecture EXCEPT the tree's: a test fixture
     for a package this kernel has no AOT binary for.
     `aot=False` forces the plain path (native images are never AOT-compiled).
-    The package is signed with one of the build's keys (_signing_seed) unless
-    `sign=False`, or with the seed file `sign` names when it is a path: both only
-    a test of the signature policy wants."""
+    The package is signed with one of the build's keys (_signing_seed) when
+    `sign` is True, unsigned when it is False, or with the seed file `sign` names
+    when it is a path (str or PathLike): both only a test of the signature policy
+    wants. Any other value stops the generation rather than signing with a build
+    key."""
     sdk = b.exports["sdk"]
     manifest = Path(manifest)
     b.regen_on(manifest)  # `aot = true` is read at generation time
@@ -154,8 +157,17 @@ def pack(b, name, image, manifest, aot=None, sign=True):
             implicit.append(warpbin)
     # The kernel grants a privileged capability only to a package signed with
     # the build's key (docs/architecture/10-capability-and-policy.md).
-    if sign:
-        seed = sign if isinstance(sign, Path) else _signing_seed(b, name, manifest)
+    if sign is True:
+        seed = _signing_seed(b, name, manifest)
+    elif sign is False:
+        seed = None
+    elif isinstance(sign, (str, os.PathLike)):
+        seed = Path(sign)
+    else:
+        raise TypeError(
+            f"pack({name}): sign must be True, False or a key path, not {sign!r}"
+        )
+    if seed is not None:
         argv += ["--sign", seed]
         implicit.append(seed)
     argv += ["--out", wap]

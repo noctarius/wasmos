@@ -64,6 +64,10 @@ typedef struct {
     /* capability_mask_of the process that requested this spawn, taken when it
      * asked; the child's manifest capabilities are granted against it. */
     uint32_t requester_cap_mask;
+    /* wasmos_app_admit's decision for the blob this slot starts (WASMOS_APP_TRUST_*),
+     * handed to wasmos_app_start so the package is verified once per spawn;
+     * INVALID until admission sets it. */
+    uint32_t trust;
     /* WASM entry signature, part of the module ABI: argc is always 4 and every
      * arg is 0. Real startup values reach the child through its spawn-info
      * buffer and svc_lookup, not through these. */

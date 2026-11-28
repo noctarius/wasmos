@@ -78,11 +78,8 @@
 #define WASMOS_APP_SIG_RSA_MIN_LEN 256u
 #define WASMOS_APP_SIG_RSA_MAX_LEN 512u
 
-/* How far a package is trusted (wasmos_app_trust). */
-#define WASMOS_APP_TRUST_UNSIGNED 0u  /* no signature: bytecode, ipc.basic only */
-#define WASMOS_APP_TRUST_SYSTEM 1u    /* the build's system key: everything */
-#define WASMOS_APP_TRUST_PUBLISHER 2u /* another trusted key: AOT, ipc.basic only */
-#define WASMOS_APP_TRUST_INVALID 3u   /* a signature no trusted key verifies: refused */
+/* How far a package is trusted (wasmos_app_trust): WASMOS_APP_TRUST_*. */
+#include "image_trust.h"
 
 /* Capacities of the fixed-size tables in wasmos_app_desc_t.  A header count above any of
  * these makes wasmos_app_parse reject the whole package rather than truncate — a
@@ -290,7 +287,7 @@ struct wasmos_subsystem_ops {
  * itself).  `image_name` is the package's name, borrowed and not NUL-terminated,
  * for the granter's log line. */
 typedef struct {
-    uint8_t image_trust; /* CAPABILITY_IMAGE_* */
+    uint8_t image_trust; /* WASMOS_APP_TRUST_* */
     uint32_t requester_cap_mask;
     const uint8_t* image_name;
     uint32_t image_name_len;
@@ -330,11 +327,18 @@ int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len);
  * copied before its id is derived, so the caller cannot change it meanwhile. */
 int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len);
 
-/* 0 when the package may be started, -1 (logged) when its signature is verified by no
- * trusted key (WASMOS_APP_TRUST_INVALID).  An unsigned package is admitted: it runs
- * from bytecode with ipc.basic only.  The process manager calls this before creating
- * the process, so the requester learns of the refusal. */
-int wasmos_app_admit(const wasmos_app_desc_t* desc);
+/* Decide whether the package may be started: 0 with its trust in *out_trust (when
+ * not NULL), or -1 (logged) when its signature is verified by no trusted key
+ * (WASMOS_APP_TRUST_INVALID).  An unsigned package is admitted: it runs from
+ * bytecode with ipc.basic only.  The process manager calls this once per spawn,
+ * before creating the process, so the requester learns of the refusal, and hands
+ * the trust to wasmos_app_start: the package is verified once. */
+int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
+
+/* The system key's id: the first WASMOS_APP_SIG_KEY_ID_LEN bytes of BLAKE2b-256
+ * over the DER SubjectPublicKeyInfo of the compiled-in public key, derived from
+ * it on each call. */
+void wasmos_app_system_key_id(uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]);
 
 /* 1 when wasmos_app_trust is WASMOS_APP_TRUST_SYSTEM: signed with the build's system
  * key, the only signature that lets a manifest grant itself privilege. */
@@ -433,17 +437,18 @@ int wasmos_app_requires_explicit_ready(const wasmos_app_desc_t* desc);
  * supplies the entry-point arguments; at most 4 are kept and init_argc is clamped to 4.
  * `desc` and `init_argv` are borrowed for the call only.  Returns 0 with instance->active
  * set, or -1 on a NULL argument, owner_context_id 0, a name or entry that does not fit
- * the instance's 64-byte fields, a missing policy hook, a refused capability grant, an
+ * the instance's 64-byte fields, an INVALID `trust` (refused and logged as
+ * wasmos_app_admit does), a missing policy hook, a refused capability grant, an
  * unresolved or broker-backed subsystem, or a failing start hook.  The dependency table
  * is not consulted.  On failure the instance is left inactive, but capabilities already
  * granted are not rolled back.
  *
- * requester_cap_mask is what the process that asked for this spawn held when it asked
- * (see wasmos_app_grant_ctx_t); the policy hook decides each capability with it and
- * with whether the package's signature is valid, which is checked here only when the
- * package asks for a capability other than ipc.basic. */
+ * `trust` is what wasmos_app_admit decided for these same bytes; the package is not
+ * verified again.  It decides the AOT binary and, with requester_cap_mask -- what
+ * the process that asked for this spawn held when it asked (wasmos_app_grant_ctx_t)
+ * -- every capability. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
-                     uint32_t owner_context_id, uint32_t requester_cap_mask,
+                     uint32_t owner_context_id, uint32_t requester_cap_mask, uint32_t trust,
                      const uint32_t* init_argv, uint32_t init_argc);
 
 /* Invoke the started instance's entry export through its subsystem's call_entry hook,

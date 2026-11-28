@@ -16,8 +16,17 @@ hello_untrusted is hello_c signed with a key the kernel does not trust;
 priv_rsa_untrusted is priv_probe signed with an RSA key the keyring does not
 hold, whose public half the build installs as /boot/apps/rsa-untrusted.pem.
 
+`trust list` shows both; `trust remove-key <id>` and `trust disallow <digest>`
+withdraw them again, named by the leading hex digits the listing shows.
+Regression: 2026-11-28-trust-withdraw -- once trusted, a key or a package stayed
+trusted until its file was deleted by hand and the system restarted.
+
 TrustSurvivesRestartTest boots twice on one ESP copy of its own: what the first
-boot allowed and trusted is in force from the second boot's start.
+boot allowed and trusted is in force from the second boot's start. A withdrawal
+is checked inside the guest instead (the key file is gone, allow.lst no longer
+names the package): QEMU's `fat:rw:` ESP writes new files back to the host
+directory but not deletions or truncations, so a second boot over that directory
+would see them again however the guest's filesystem left them.
 """
 
 import os
@@ -55,6 +64,8 @@ PUBLISHER_PROBE = (
     b"and the image is a publisher's"
 )
 ADDED_KEY = re.compile(rb"\[keyring\] trusted RSA key [0-9a-f]{32}: ([0-9a-f]{8}\.pem)")
+LISTED_KEY = re.compile(rb"key (Ed25519|RSA) ([0-9a-f]{32}) (\S+)")
+LISTED_ALLOW = re.compile(rb"allow ([0-9a-f]{32}) (\S+)")
 
 
 class _SessionMixin:
@@ -86,6 +97,13 @@ class _SessionMixin:
         )
         return self._log_since(start, syslog_start)
 
+    def _listing(self) -> tuple[dict, dict]:
+        """`trust list`: {file: id} for the keys, {path: digest} for packages."""
+        log = self._run("trust list", PROMPT)
+        keys = {f.decode(): i.decode() for _a, i, f in LISTED_KEY.findall(log)}
+        allowed = {p.decode(): d.decode() for d, p in LISTED_ALLOW.findall(log)}
+        return keys, allowed
+
 
 class TrustTest(_SessionMixin, unittest.TestCase):
     @classmethod
@@ -115,7 +133,7 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         self._run("priv_rsa_untrusted", REFUSED_PROBE)
         log = self._run(
             "trust add-key /boot/apps/rsa-untrusted.pem",
-            b"trust: packages signed with the key in /boot/apps/rsa-untrusted.pem now start",
+            b"trust: /boot/apps/rsa-untrusted.pem is trusted: the packages it signs now start",
         )
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(
@@ -130,10 +148,55 @@ class TrustTest(_SessionMixin, unittest.TestCase):
             b"-----BEGIN PUBLIC KEY-----",
         )
 
+    def test_list_shows_the_build_keys(self):
+        keys, _allowed = self._listing()
+        for name in ("system.pem", "apps.pem", "rsa-test.pem"):
+            self.assertIn(name, keys, f"`trust list` names no {name}: {keys}")
+
+    def test_a_withdrawn_key_refuses_its_packages_again(self):
+        log = self._run("trust add-key /boot/apps/rsa-untrusted.pem", b"is trusted")
+        key_file = ADDED_KEY.search(log).group(1).decode()
+        self._run("priv_rsa_untrusted", PUBLISHER_PROBE)
+        keys, _allowed = self._listing()
+        self.assertIn(key_file, keys)
+        self._run(f"trust remove-key {keys[key_file][:8]}", b"is no longer trusted")
+        self._run("priv_rsa_untrusted", REFUSED_PROBE)
+        keys, _allowed = self._listing()
+        self.assertNotIn(key_file, keys)
+        # The key's file is deleted, so the next boot does not trust it either.
+        log = self._run(f"cat /boot/system/keys/{key_file}", PROMPT)
+        self.assertNotIn(b"-----BEGIN PUBLIC KEY-----", log)
+
+    def test_a_withdrawn_package_is_refused_again(self):
+        self._run("trust allow /boot/apps/hello_untrusted.wap", b"may now start")
+        _keys, allowed = self._listing()
+        path = "/boot/apps/hello_untrusted.wap"
+        self.assertIn(path, allowed)
+        self._run(
+            f"trust disallow {allowed[path][:8]}", b"is no longer allowed to start"
+        )
+        log = self._run("hello_untrusted", REFUSED_HELLO)
+        self.assertNotIn(HELLO_OK, log)
+        _keys, allowed = self._listing()
+        self.assertNotIn(path, allowed)
+        log = self._run("cat /boot/system/keys/allow.lst", PROMPT)
+        self.assertNotIn(
+            path.encode(), log.split(b"cat /boot/system/keys/allow.lst", 1)[-1]
+        )
+
+    def test_the_system_key_cannot_be_withdrawn(self):
+        keys, _allowed = self._listing()
+        self._run(f"trust remove-key {keys['system.pem'][:8]}", b"kernel.SYSTEM_KEY")
+        keys, _allowed = self._listing()
+        self.assertIn("system.pem", keys)
+
+    def test_an_unknown_id_matches_nothing(self):
+        self._run("trust remove-key 0000000000000000", b"keyring.NO_MATCH")
+
     def test_a_sender_without_keyring_admin_changes_nothing(self):
         log = self._run(
             "trust_noadmin allow /boot/apps/hello_c.wap",
-            b"was not allowed, the keyring refused it",
+            b"allow /boot/apps/hello_c.wap failed, the keyring refused it",
         )
         self.assertIn(b"NOT_AUTHORIZED", log)
         self.assertNotIn(b"may now start", log)
@@ -169,7 +232,7 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
     def test_what_was_allowed_and_trusted_is_in_force_after_a_restart(self):
         self._boot()
         self._run("trust allow /boot/apps/hello_untrusted.wap", b"may now start")
-        log = self._run("trust add-key /boot/apps/rsa-untrusted.pem", b"now start")
+        log = self._run("trust add-key /boot/apps/rsa-untrusted.pem", b"is trusted")
         added = ADDED_KEY.search(log)
         self.assertIsNotNone(
             added, f"the keyring did not log the key.\n{log[-2000:]!r}"
@@ -177,9 +240,11 @@ class TrustSurvivesRestartTest(_SessionMixin, unittest.TestCase):
         key_file = added.group(1).decode()
         self._halt()
 
-        keys = os.path.join(self.cfg.esp_dir, "system", "keys")
-        self.assertTrue(os.path.exists(os.path.join(keys, key_file)), os.listdir(keys))
-        with open(os.path.join(keys, "allow.lst"), "rb") as f:
+        keys_path = os.path.join(self.cfg.esp_dir, "system", "keys")
+        self.assertTrue(
+            os.path.exists(os.path.join(keys_path, key_file)), os.listdir(keys_path)
+        )
+        with open(os.path.join(keys_path, "allow.lst"), "rb") as f:
             self.assertIn(b" /boot/apps/hello_untrusted.wap\n", f.read())
 
         session = self._boot()

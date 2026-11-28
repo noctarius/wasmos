@@ -528,8 +528,10 @@ linked feature documents for rationale and rollout plans.
   package no trusted key verifies start anyway -- its SHA-512 digest goes on
   the kernel's allowlist and into `/boot/system/keys/allow.lst`, and it runs
   from bytecode with `ipc.basic` -- and `trust add-key <key.pem>` trusts a
-  publisher's key at run time; both need `keyring.admin`, held by the console
-  shell (`test_trust.py`). A package signed by a key the keyring registered is a
+  publisher's key at run time; `trust list` shows both, and `trust disallow` /
+  `trust remove-key` withdraw them by leading hex digits (the system key
+  excepted). Changes need `keyring.admin`, held by the console shell
+  (`test_trust.py`). A package signed by a key the keyring registered is a
   publisher's and gets `dma.buffer` at most. The build signs the `examples/`
   apps that need nothing else with its app key. A manifest
   capability beyond `ipc.basic` is granted only to a package that verifies;

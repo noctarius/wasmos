@@ -305,19 +305,29 @@ hold. Two rules keep a process from acquiring one through an image instead
    keyring reads the allowlist from `/boot/system/keys/allow.lst` at boot, one
    digest per line in hex, optionally followed by the package path.
 
-   Both kinds of trust are changed at run time through the keyring by a sender
-   holding `keyring.admin`: `KEYRING_IPC_ALLOW_REQ` carries a digest and the
-   package path, `KEYRING_IPC_ADD_KEY_REQ` a publisher's PEM key, each in a
-   transfer buffer the sender owns (`abi/opcodes.yaml`, subsystem `keyring`).
-   The keyring registers the change with the kernel when the request arrives
-   and answers only once it is written to `/boot/system/keys/` (`allow.lst`, or
-   `<first 8 hex digits of the key id>.pem`), so an answered change survives a
-   restart; a change in force but not written is answered
-   `WASMOS_ERR_KEYRING_PERSIST`. The `trust` utility (`trust allow
-   <package.wap>`, `trust add-key <key.pem>`) is the client; the console shell
-   holds `keyring.admin`, which follows the requester like the kinds below, so
-   only it can run `trust` with effect. A publisher's key may equally be
-   trusted by placing its PEM file in the directory before boot.
+   Both kinds of trust are listed and changed at run time through the keyring
+   (`abi/opcodes.yaml`, subsystem `keyring`), each request carrying its payload
+   in a transfer buffer the sender owns. `KEYRING_IPC_LIST_REQ` describes the
+   keys and the allowed packages the keyring registered and needs no
+   capability. The changes need `keyring.admin`: `KEYRING_IPC_ALLOW_REQ` (a
+   digest and the package path), `KEYRING_IPC_ADD_KEY_REQ` (a publisher's PEM
+   key), and their withdrawals `KEYRING_IPC_DISALLOW_REQ` and
+   `KEYRING_IPC_REMOVE_KEY_REQ`, which name the digest or key id by its
+   leading hex digits (8 or more, matching exactly one). The kernel side of a
+   withdrawal is `keyring_disallow_package` / `keyring_unregister_key`; the
+   compiled-in system key cannot be withdrawn (`WASMOS_ERR_KERNEL_SYSTEM_KEY`).
+   A withdrawal refuses the next spawn; a process already running keeps what
+   it was granted. The keyring makes each change in the kernel when the request
+   arrives and answers only once it is written to `/boot/system/keys/` --
+   `allow.lst` rewritten from its table, `<first 8 hex digits of the key
+   id>.pem` written or deleted -- so an answered change survives a restart; a
+   change in force but not written is answered `WASMOS_ERR_KEYRING_PERSIST`.
+   Rewriting `allow.lst` keeps one line per allowed digest and drops anything
+   else an administrator wrote there. The `trust` utility (`trust list`,
+   `allow`, `disallow`, `add-key`, `remove-key`) is the client; the console
+   shell holds `keyring.admin`, which follows the requester like the kinds
+   below, so only it can run `trust` with effect. A publisher's key may equally
+   be trusted by placing its PEM file in the directory before boot.
 2. **A kind that acts on requests follows the requester.** `system.control`,
    `subsystem.register`, `svc.class`, `console.owner`, `spawn.grant`,
    `svc.control`, `pci.config`, `rtc.efi`, `inventory.device`,

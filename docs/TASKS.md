@@ -2454,10 +2454,13 @@ and the reason it prints names what is missing. Read
   package's SHA-512 digest (kernel allowlist, `/boot/system/keys/allow.lst`),
   `trust add-key <key.pem>` adds a publisher's key; both need `keyring.admin`,
   which the console shell holds. An allowed package starts from bytecode with
-  `ipc.basic` (`test_wasmos_app_allow`, `tests/test_trust.py`).
-- [ ] [ENHANCEMENT][P3] Nothing removes a key or a digest once trusted: `trust`
-  has no `revoke`, and the kernel tables only grow until restart. Deleting the
-  file in `/boot/system/keys/` takes effect at the next boot only.
+  `ipc.basic` (`test_wasmos_app_allow`, `tests/test_trust.py`). `trust list`,
+  `trust disallow` and `trust remove-key` show and withdraw both.
+- [ ] [TEST][P3] A withdrawal by `trust remove-key` / `trust disallow` is
+  checked inside the guest only (`tests/test_trust.py`): QEMU's `fat:rw:` ESP
+  writes created and appended files back to the host directory, but not a
+  deleted file or a truncation, so a restart test over that directory sees the
+  withdrawn key again. Needs an ESP on a disk image the guest writes directly.
 - [ ] [ENHANCEMENT][P3] An AOT binary rebinds imports by position in the
   host-call table and records no table identity, so a package compiled
   against an older table binds the wrong functions on a newer kernel

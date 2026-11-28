@@ -174,8 +174,8 @@ static int hex_value(char c) {
 }
 
 int keyring_allow_next(const char* text, uint32_t len, uint32_t* pos,
-                       uint8_t digest[KEYRING_DIGEST_LEN]) {
-    if (!text || !pos || !digest) {
+                       uint8_t digest[KEYRING_DIGEST_LEN], char* path, uint32_t path_cap) {
+    if (!text || !pos || !digest || !path || path_cap == 0u) {
         return 0;
     }
     while (*pos < len) {
@@ -206,6 +206,15 @@ int keyring_allow_next(const char* text, uint32_t len, uint32_t* pos,
             }
             digest[i] = (uint8_t)((hi << 4) | lo);
         }
+        uint32_t from = start + hex_len;
+        while (from < start + n && (text[from] == ' ' || text[from] == '\t')) {
+            ++from;
+        }
+        uint32_t p = 0;
+        while (from < start + n && p + 1u < path_cap) {
+            path[p++] = text[from++];
+        }
+        path[p] = '\0';
         return 1;
     }
     return 0;
@@ -248,4 +257,24 @@ void keyring_key_file_name(const uint8_t id[KEYRING_KEY_ID_LEN], char out[13]) {
     out[10] = 'e';
     out[11] = 'm';
     out[12] = '\0';
+}
+
+int keyring_hex_prefix_match(const char* hex, uint32_t hex_len, const uint8_t* bytes,
+                             uint32_t bytes_len) {
+    if (!hex || !bytes || hex_len < 8u || hex_len > 2u * bytes_len) {
+        return -1;
+    }
+    int match = 1;
+    for (uint32_t i = 0; i < hex_len; ++i) {
+        int v = hex_value(hex[i]);
+        if (v < 0) {
+            return -1;
+        }
+        uint8_t b = bytes[i / 2u];
+        int nibble = (i & 1u) ? (b & 15) : (b >> 4);
+        if (v != nibble) {
+            match = 0;
+        }
+    }
+    return match;
 }

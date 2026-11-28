@@ -126,13 +126,18 @@ static void test_an_allowlist_line_reads_back_as_its_digest(void) {
     }
 
     uint8_t got[KEYRING_DIGEST_LEN];
+    char got_path[KEYRING_ALLOW_PATH_MAX + 1u];
     uint32_t pos = 0;
-    CHECK(keyring_allow_next(text, len, &pos, got) == 1 && memcmp(got, digest, sizeof(got)) == 0,
+    CHECK(keyring_allow_next(text, len, &pos, got, got_path, sizeof(got_path)) == 1 &&
+              memcmp(got, digest, sizeof(got)) == 0,
           "the written line reads back");
-    CHECK(keyring_allow_next(text, len, &pos, got) == -1, "a malformed line is reported");
-    CHECK(keyring_allow_next(text, len, &pos, got) == 1 && got[0] == 255u && got[63] == 192u,
-          "a bare upper-case digest at the end");
-    CHECK(keyring_allow_next(text, len, &pos, got) == 0, "the end");
+    CHECK(strcmp(got_path, "/boot/apps/a?b.wap") == 0, "with its path, the newline replaced");
+    CHECK(keyring_allow_next(text, len, &pos, got, got_path, sizeof(got_path)) == -1,
+          "a malformed line is reported");
+    CHECK(keyring_allow_next(text, len, &pos, got, got_path, sizeof(got_path)) == 1 &&
+              got[0] == 255u && got[63] == 192u && got_path[0] == '\0',
+          "a bare upper-case digest at the end, without a path");
+    CHECK(keyring_allow_next(text, len, &pos, got, got_path, sizeof(got_path)) == 0, "the end");
 }
 
 static void test_an_allowlist_line_must_fit(void) {
@@ -147,6 +152,21 @@ static void test_an_allowlist_line_must_fit(void) {
           "a longer path is refused");
     CHECK(keyring_allow_line(digest, path, 4u, out, 2u * KEYRING_DIGEST_LEN) == -1,
           "a line longer than the buffer is refused");
+}
+
+/* Regression: 2026-11-28-trust-withdraw -- a key or package is withdrawn by the
+ * leading hex digits `trust list` shows. */
+static void test_an_id_is_named_by_its_leading_hex_digits(void) {
+    const uint8_t id[4] = {0xde, 0xad, 0x0b, 0xef};
+    CHECK(keyring_hex_prefix_match("dead0bef", 8u, id, 4u) == 1, "the whole id");
+    CHECK(keyring_hex_prefix_match("DEAD0BEF", 8u, id, 4u) == 1, "either case");
+    CHECK(keyring_hex_prefix_match("dead0bee", 8u, id, 4u) == 0, "another id");
+    CHECK(keyring_hex_prefix_match("dead0be", 7u, id, 4u) == -1, "fewer than 8 digits");
+    CHECK(keyring_hex_prefix_match("dead0bef0", 9u, id, 4u) == -1, "longer than the id");
+    CHECK(keyring_hex_prefix_match("dead0bez", 8u, id, 4u) == -1, "not hex");
+    const uint8_t longer[8] = {0xde, 0xad, 0x0b, 0xef, 0x12, 0x34, 0x56, 0x78};
+    CHECK(keyring_hex_prefix_match("dead0bef1", 9u, longer, 8u) == 1, "an odd digit count");
+    CHECK(keyring_hex_prefix_match("dead0bef2", 9u, longer, 8u) == 0, "an odd digit differs");
 }
 
 static void test_a_key_file_is_named_by_its_id(void) {
@@ -165,6 +185,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_allowlist_line_reads_back_as_its_digest),
         WASMOS_TEST_CASE(test_an_allowlist_line_must_fit),
         WASMOS_TEST_CASE(test_a_key_file_is_named_by_its_id),
+        WASMOS_TEST_CASE(test_an_id_is_named_by_its_leading_hex_digits),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_keyring_pem: ok\n");

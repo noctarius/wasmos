@@ -51,10 +51,19 @@ int keyring_listing_next(const char* listing, uint32_t len, uint32_t* pos, char*
 /* The next digest of an allowlist (allow.lst) starting at *pos: each line is a
  * digest as 128 hex digits, optionally followed by a space or tab and the package
  * it was taken from. Blank lines and lines starting with '#' are skipped. Returns
- * 1 with the digest in `digest`, 0 at the end, or -1 for a line that is none of
- * these (*pos is past it either way, so the caller may go on). */
+ * 1 with the digest in `digest` and the package path in `path` (NUL-terminated,
+ * empty when the line names none, cut to `path_cap` - 1 bytes), 0 at the end, or
+ * -1 for a line that is none of these (*pos is past it either way, so the caller
+ * may go on). */
 int keyring_allow_next(const char* text, uint32_t len, uint32_t* pos,
-                       uint8_t digest[KEYRING_DIGEST_LEN]);
+                       uint8_t digest[KEYRING_DIGEST_LEN], char* path, uint32_t path_cap);
+
+/* Whether the `hex_len` hex digits at `hex` (either case) start the hex form of
+ * `bytes` (`bytes_len` bytes): 1 when they do, 0 when they do not, -1 when they
+ * cannot name an id -- fewer than 8 digits, more than 2 * bytes_len, or a
+ * character that is not a hex digit. */
+int keyring_hex_prefix_match(const char* hex, uint32_t hex_len, const uint8_t* bytes,
+                             uint32_t bytes_len);
 
 /* The allowlist line for `digest` taken from the package at `path` (`path_len`
  * bytes, not NUL-terminated; a control character in it is written as '?', so the

@@ -208,18 +208,23 @@ static int test_the_image_policy_decides_each_kind(void) {
     const uint32_t none = 0u;
     const uint32_t svc_control = 1u << CAP_SVC_CONTROL;
     const uint32_t spawn_grant = 1u << CAP_SPAWN_GRANT;
-    if (capability_manifest_grant_check(CAP_SVC_CONTROL, 0, ~0u) != CAPABILITY_GRANT_UNSIGNED ||
-        capability_manifest_grant_check(CAP_DMA_BUFFER, 0, ~0u) != CAPABILITY_GRANT_UNSIGNED) {
+    if (capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_UNSIGNED, ~0u) !=
+            CAPABILITY_GRANT_UNSIGNED ||
+        capability_manifest_grant_check(CAP_DMA_BUFFER, WASMOS_APP_TRUST_UNSIGNED, ~0u) !=
+            CAPABILITY_GRANT_UNSIGNED) {
         return __LINE__; /* no signature, no capability, whoever asks */
     }
-    if (capability_manifest_grant_check(CAP_SVC_CONTROL, 1, none) != CAPABILITY_GRANT_REQUESTER) {
+    if (capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_SYSTEM, none) !=
+        CAPABILITY_GRANT_REQUESTER) {
         return __LINE__; /* a requester without it cannot hand it out */
     }
-    if (capability_manifest_grant_check(CAP_SVC_CONTROL, 1, svc_control) != CAPABILITY_GRANT_OK ||
-        capability_manifest_grant_check(CAP_SVC_CONTROL, 1, spawn_grant) != CAPABILITY_GRANT_OK) {
+    if (capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_SYSTEM, svc_control) !=
+            CAPABILITY_GRANT_OK ||
+        capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_SYSTEM, spawn_grant) !=
+            CAPABILITY_GRANT_OK) {
         return __LINE__; /* a holder, or a spawn.grant holder, can */
     }
-    if (capability_manifest_grant_check(CAP_SYSTEM_CONTROL, 1, svc_control) !=
+    if (capability_manifest_grant_check(CAP_SYSTEM_CONTROL, WASMOS_APP_TRUST_SYSTEM, svc_control) !=
         CAPABILITY_GRANT_REQUESTER) {
         return __LINE__; /* holding one kind does not hand out another */
     }
@@ -234,14 +239,16 @@ static int test_the_image_policy_decides_each_kind(void) {
                                         CAP_INVENTORY_DEVICE,
                                         CAP_INVENTORY_STORAGE};
     for (uint32_t i = 0; i < sizeof(acting) / sizeof(acting[0]); ++i) {
-        if (capability_manifest_grant_check(acting[i], 1, none) != CAPABILITY_GRANT_REQUESTER) {
+        if (capability_manifest_grant_check(acting[i], WASMOS_APP_TRUST_SYSTEM, none) !=
+            CAPABILITY_GRANT_REQUESTER) {
             printf("  kind %u is handed out by a requester without it\n", (unsigned)acting[i]);
             return __LINE__;
         }
     }
     const capability_kind_t hardware[] = {CAP_IO_PORT, CAP_IRQ_ROUTE, CAP_MMIO_MAP, CAP_DMA_BUFFER};
     for (uint32_t i = 0; i < sizeof(hardware) / sizeof(hardware[0]); ++i) {
-        if (capability_manifest_grant_check(hardware[i], 1, none) != CAPABILITY_GRANT_OK) {
+        if (capability_manifest_grant_check(hardware[i], WASMOS_APP_TRUST_SYSTEM, none) !=
+            CAPABILITY_GRANT_OK) {
             printf("  hardware kind %u needs more than a signature\n", (unsigned)hardware[i]);
             return __LINE__;
         }
@@ -257,7 +264,7 @@ static int test_the_image_policy_decides_each_kind(void) {
  * granted every capability its manifest declared. */
 static int test_a_publisher_image_gets_the_app_kinds_only(void) {
     const uint32_t all = ~0u;
-    if (capability_manifest_grant_check(CAP_DMA_BUFFER, CAPABILITY_IMAGE_PUBLISHER, all) !=
+    if (capability_manifest_grant_check(CAP_DMA_BUFFER, WASMOS_APP_TRUST_PUBLISHER, all) !=
         CAPABILITY_GRANT_OK) {
         return __LINE__;
     }
@@ -275,12 +282,12 @@ static int test_a_publisher_image_gets_the_app_kinds_only(void) {
                                           CAP_INVENTORY_DEVICE,
                                           CAP_INVENTORY_STORAGE};
     for (uint32_t i = 0; i < sizeof(critical) / sizeof(critical[0]); ++i) {
-        if (capability_manifest_grant_check(critical[i], CAPABILITY_IMAGE_PUBLISHER, all) !=
+        if (capability_manifest_grant_check(critical[i], WASMOS_APP_TRUST_PUBLISHER, all) !=
             CAPABILITY_GRANT_SYSTEM_ONLY) {
             printf("  critical kind %u granted to a publisher image\n", (unsigned)critical[i]);
             return __LINE__;
         }
-        if (capability_manifest_grant_check(critical[i], CAPABILITY_IMAGE_SYSTEM, all) !=
+        if (capability_manifest_grant_check(critical[i], WASMOS_APP_TRUST_SYSTEM, all) !=
             CAPABILITY_GRANT_OK) {
             return __LINE__;
         }

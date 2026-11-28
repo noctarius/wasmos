@@ -196,7 +196,8 @@ config WASMOS_APP_SIGNING_KEY
       The Ed25519 seed for apps that ask for no privilege. Its public key is
       installed in the keyring directory as /boot/system/keys/apps.pem and is
       NOT compiled into the kernel: it is trusted only once the keyring has
-      registered it, and a package signed with it is granted ipc.basic only.
+      registered it, and a package signed with it is a publisher's: AOT code,
+      ipc.basic and the app kinds (dma.buffer), never a critical capability.
       Empty: a development seed is created once as signing/dev-app-seed.hex.
 
 endmenu

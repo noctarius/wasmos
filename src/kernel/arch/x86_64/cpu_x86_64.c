@@ -701,8 +701,8 @@ int x86_user_exception_handler(uint64_t vector, const uint64_t* frame) {
  * rather than passed in, so this must run before anything else can fault.
  *
  * Returns 0 when the faulting instruction may be retried — the mapping was
- * installed by the memory service, a stale-TLB linmem entry was invalidated
- * locally, or a ring-3 process was terminated for the fault (in which case the
+ * installed by the memory service, a linmem page committed concurrently was
+ * invalidated locally, or a ring-3 process was terminated for the fault (in which case the
  * stub's iretq resumes some other context, not the faulting one). Returns -1 when
  * the fault is unhandled, and the stub then panics. Recovery is per-fault: the
  * TLB retry path invalidates one page and returns without re-checking, so a
@@ -751,13 +751,12 @@ int x86_page_fault_handler(uint64_t error_code, const uint64_t* frame) {
         cr2 <
             WARP_LINMEM_VA_BASE + (uint64_t)(WARP_LINMEM_PDPT_COUNT / 2u) * WARP_LINMEM_VA_STRIDE &&
         paging_virt_to_phys(cr2) != 0) {
-        /* The shared higher-half linmem slot window is updated in one CPU's
-         * page tables and reaches every CR3 via PML4[511], but the mapping CPU
-         * only invalidates its local TLB. A second CPU can therefore fault on
-         * a stale non-present TLB entry even though the backing PTE is already
-         * live. Retry once after a local invalidation instead of panicking.
-         * TODO(smp-tlb): replace this recovery path with a real cross-CPU TLB
-         * shootdown for linmem slot commit/decommit updates. */
+        /* A not-present fault on a linmem slot page whose PTE is present now:
+         * the page was committed on another CPU after this access walked the
+         * tables (x86 caches no not-present translation, SDM Vol. 3A 4.10.2.3,
+         * so the walk saw the PTE before its write). Retry once after a local
+         * invalidation instead of panicking. A removed page needs no such path:
+         * linmem_slot_decommit invalidates it on every CPU. */
         paging_invalidate(cr2);
         return 0;
     }

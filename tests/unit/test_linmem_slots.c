@@ -88,10 +88,43 @@ uint64_t pfa_alloc_pages_above(uint64_t pages, uint64_t min_addr) {
     return take_from(&g_next_high, g_ram_end, pages);
 }
 
+/* Decommit fixture: pages [0, DECOMMIT_PAGES) of the slot resolve to frames
+ * DECOMMIT_PHYS + i * PAGE until unmapped. g_invalidated[i] is set once a
+ * paging_invalidate_range_all covering page i has returned; a frame freed
+ * while its page is not yet invalidated is counted in g_freed_early. */
+#define DECOMMIT_PAGES 3u
+#define DECOMMIT_PHYS 0x9000000ull
+static uint64_t g_decommit_va;
+static uint8_t g_mapped[DECOMMIT_PAGES];
+static uint8_t g_invalidated[DECOMMIT_PAGES];
+static unsigned g_freed_early;
+
+static int decommit_page(uint64_t virt, unsigned* out) {
+    if (g_decommit_va == 0u || virt < g_decommit_va ||
+        (virt - g_decommit_va) / PAGE >= DECOMMIT_PAGES) {
+        return 0;
+    }
+    *out = (unsigned)((virt - g_decommit_va) / PAGE);
+    return 1;
+}
+
 void pfa_free_pages(uint64_t base, uint64_t pages) {
     (void)pages;
     g_frees++;
     g_freed_phys = base;
+    if (base >= DECOMMIT_PHYS && base < DECOMMIT_PHYS + DECOMMIT_PAGES * PAGE &&
+        !g_invalidated[(base - DECOMMIT_PHYS) / PAGE]) {
+        g_freed_early++;
+    }
+}
+
+void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
+    for (uint64_t va = virt & ~(PAGE - 1u); va < virt + len; va += PAGE) {
+        unsigned i = 0;
+        if (decommit_page(va, &i)) {
+            g_invalidated[i] = 1;
+        }
+    }
 }
 
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
@@ -103,12 +136,18 @@ int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
 }
 
 int paging_unmap_4k(uint64_t virt) {
-    (void)virt;
+    unsigned i = 0;
+    if (decommit_page(virt, &i)) {
+        g_mapped[i] = 0;
+    }
     return 0;
 }
 
 uint64_t paging_virt_to_phys(uint64_t virt) {
-    (void)virt;
+    unsigned i = 0;
+    if (decommit_page(virt, &i) && g_mapped[i]) {
+        return DECOMMIT_PHYS + i * PAGE;
+    }
     return 0;
 }
 
@@ -131,9 +170,28 @@ static void test_commit_fails_when_no_frame_lies_above_the_floor(void) {
     CHECK(g_map_calls == 0, "no buffer-zone frame is mapped as linear memory");
 }
 
+/* Regression: 2026-11-29-linmem-decommit-frees-cached-frames -- decommit freed
+ * each frame as soon as it had unmapped the page, with the translation removed
+ * from the calling CPU's TLB only. Another CPU that had touched the slot kept
+ * resolving the page to the freed frame, so once the allocator handed that
+ * frame to someone else, a host call on that CPU read or wrote the new owner's
+ * memory. */
+static void test_decommit_frees_a_frame_only_after_every_cpu_dropped_it(void) {
+    reset(WASMOS_BUFFER_PHYS_LIMIT + 16 * PAGE);
+    g_decommit_va = linmem_slot_va(1);
+    memset(g_mapped, 1, sizeof(g_mapped));
+    memset(g_invalidated, 0, sizeof(g_invalidated));
+    g_freed_early = 0;
+    linmem_slot_decommit(g_decommit_va, DECOMMIT_PAGES);
+    CHECK(g_frees == DECOMMIT_PAGES, "every committed frame is freed");
+    CHECK(g_freed_early == 0, "no frame is freed before its page is invalidated on every CPU");
+    g_decommit_va = 0;
+}
+
 int main(void) {
     test_commit_backs_linear_memory_above_the_floor();
     test_commit_fails_when_no_frame_lies_above_the_floor();
+    test_decommit_frees_a_frame_only_after_every_cpu_dropped_it();
     printf("test_linmem_slots: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

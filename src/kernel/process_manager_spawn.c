@@ -580,7 +580,9 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
 /* Installs caps as the child's spawn profile. Each memory-mapped window is
  * mapped into the kernel first (device_window_map), since the io_region_* host
  * calls reach it through that mapping; a window that cannot be mapped refuses
- * the spawn like any other grant the kernel cannot honour. */
+ * the spawn like any other grant the kernel cannot honour, and drops the
+ * windows already mapped. The profile then owns each window reference until the
+ * child is reaped (capability_set_spawn_profile). */
 static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
     process_t* proc = 0;
     capability_region_t regions[WASMOS_REGION_LIMIT];
@@ -599,6 +601,11 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
         if (caps->regions[i].kind == WASMOS_REGION_GRANT_MMIO &&
             device_window_map(caps->regions[i].base, caps->regions[i].length, &regions[i].kva) !=
                 0) {
+            for (uint32_t j = 0; j < i; ++j) {
+                if (regions[j].kva != 0u) {
+                    device_window_release(regions[j].kva);
+                }
+            }
             return PM_SPAWN_INTERNAL_ERR_CAPS_APPLY;
         }
     }

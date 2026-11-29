@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "stubs_device_window.h"
 #include "test_shuffle.h"
 
 /* capability.c matches manifest names with this; the kernel's definition lives
@@ -147,6 +148,56 @@ static int test_a_region_the_kernel_cannot_honour_refuses_the_profile(void) {
         return __LINE__;
     }
     return 0;
+}
+
+/* A profile's memory-mapped window holds a device-window reference until the
+ * context is released, and the release drops exactly that one. */
+static int test_a_released_profile_drops_its_window_references(void) {
+    if (install_mixed_profile() != 0) {
+        return __LINE__;
+    }
+    g_stub_window_release_count = 0;
+    capability_release_context(DRIVER);
+    if (g_stub_window_release_count != 1u || g_stub_window_released[0] != MMIO_KVA) {
+        return __LINE__;
+    }
+    capability_release_context(DRIVER);
+    return g_stub_window_release_count == 1u ? 0 : __LINE__;
+}
+
+/* A refused profile drops the references it was handed at once and keeps no
+ * region, so the context's release has nothing left to drop. */
+static int test_a_refused_profile_drops_its_window_references(void) {
+    const capability_region_t regions[2] = {
+        {WASMOS_REGION_GRANT_MMIO, 0x1000, 0xFEB00000u, MMIO_KVA},
+        {WASMOS_REGION_GRANT_IO, 0x20, 0xFFF0, 0},
+    };
+    capability_init();
+    g_stub_window_release_count = 0;
+    if (capability_set_spawn_profile(
+            DRIVER, DEVMGR_CAP_IO_PORT | DEVMGR_CAP_MMIO_MAP, 2, regions, 0, 0, 0, 0, 0, 0) == 0) {
+        return __LINE__;
+    }
+    if (g_stub_window_release_count != 1u || g_stub_window_released[0] != MMIO_KVA) {
+        return __LINE__;
+    }
+    capability_release_context(DRIVER);
+    return g_stub_window_release_count == 1u ? 0 : __LINE__;
+}
+
+/* Replacing a profile drops the references of the one it replaces. */
+static int test_a_replaced_profile_drops_the_old_references(void) {
+    if (install_mixed_profile() != 0) {
+        return __LINE__;
+    }
+    const capability_region_t io[1] = {{WASMOS_REGION_GRANT_IO, 8, 0x1F0, 0}};
+    g_stub_window_release_count = 0;
+    if (capability_set_spawn_profile(DRIVER, DEVMGR_CAP_IO_PORT, 1, io, 0, 0, 0, 0, 0, 0) != 0 ||
+        g_stub_window_release_count != 1u || g_stub_window_released[0] != MMIO_KVA) {
+        return __LINE__;
+    }
+    capability_release_context(DRIVER);
+    return g_stub_window_release_count == 1u ? 0 : __LINE__;
 }
 
 #define SOAK_THREADS 4u
@@ -346,6 +397,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_regions_resolve_by_position_and_kind),
         WASMOS_TEST_CASE(test_region_refusals_name_their_reason),
         WASMOS_TEST_CASE(test_a_region_the_kernel_cannot_honour_refuses_the_profile),
+        WASMOS_TEST_CASE(test_a_released_profile_drops_its_window_references),
+        WASMOS_TEST_CASE(test_a_refused_profile_drops_its_window_references),
+        WASMOS_TEST_CASE(test_a_replaced_profile_drops_the_old_references),
         WASMOS_TEST_CASE(test_concurrent_grants_keep_their_own_records),
         WASMOS_TEST_CASE(test_keyring_admin_is_granted_by_name),
     };

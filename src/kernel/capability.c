@@ -3,6 +3,7 @@
  * sets the spawn profile once at driver start; hardware hostcalls then call
  * capability_region_resolve / capability_irq_line_allowed / etc. before acting. */
 #include "capability.h"
+#include "device_window.h"
 #include "list.h"
 #include "memory.h"
 #include "string.h"
@@ -399,15 +400,37 @@ static int capability_set_spawn_profile_locked(capability_context_state_t* ctx, 
     return 0;
 }
 
+/* Append the device-window references (device_window_map) of the
+ * memory-mapped windows among regions[0, count) to out at *n. */
+static void capability_collect_windows(const capability_region_t* regions, uint32_t count,
+                                       uint64_t* out, uint32_t* n) {
+    for (uint32_t i = 0; i < count && i < CAPABILITY_REGION_LIMIT; ++i) {
+        if (regions[i].kind == WASMOS_REGION_GRANT_MMIO && regions[i].kva != 0u) {
+            out[(*n)++] = regions[i].kva;
+        }
+    }
+}
+
+/* Drop collected window references. Called after g_cap_lock is released: the
+ * last reference to a window invalidates it on every CPU. */
+static void capability_release_windows(const uint64_t* kvas, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        device_window_release(kvas[i]);
+    }
+}
+
 int capability_set_spawn_profile(uint32_t context_id, uint32_t cap_flags, uint32_t region_count,
                                  const capability_region_t* regions, uint32_t irq_count,
                                  const uint32_t* irqs, uint32_t dma_direction_flags,
                                  uint32_t dma_max_bytes, uint32_t dma_window_count,
                                  const wasmos_dma_window_t* dma_windows) {
     int rc = -1;
+    uint64_t drop[2u * CAPABILITY_REGION_LIMIT];
+    uint32_t dropped = 0;
     ksync_spinlock_lock(&g_cap_lock);
     capability_context_state_t* ctx = capability_state_for_context(context_id, 1);
     if (ctx) {
+        capability_collect_windows(ctx->regions, ctx->region_count, drop, &dropped);
         rc = capability_set_spawn_profile_locked(ctx,
                                                  cap_flags,
                                                  region_count,
@@ -418,8 +441,15 @@ int capability_set_spawn_profile(uint32_t context_id, uint32_t cap_flags, uint32
                                                  dma_max_bytes,
                                                  dma_window_count,
                                                  dma_windows);
+        if (rc != 0) {
+            ctx->region_count = 0;
+        }
     }
     ksync_spinlock_unlock(&g_cap_lock);
+    if (rc != 0 && regions) {
+        capability_collect_windows(regions, region_count, drop, &dropped);
+    }
+    capability_release_windows(drop, dropped);
     return rc;
 }
 
@@ -657,10 +687,14 @@ void capability_release_context(uint32_t context_id) {
     if (context_id == 0) {
         return; /* the kernel context is never reaped */
     }
+    uint64_t drop[CAPABILITY_REGION_LIMIT];
+    uint32_t dropped = 0;
     ksync_spinlock_lock(&g_cap_lock);
     ctx = capability_state_for_context(context_id, 0);
     if (ctx) {
+        capability_collect_windows(ctx->regions, ctx->region_count, drop, &dropped);
         (void)list_remove(&g_cap_ctx, ctx);
     }
     ksync_spinlock_unlock(&g_cap_lock);
+    capability_release_windows(drop, dropped);
 }

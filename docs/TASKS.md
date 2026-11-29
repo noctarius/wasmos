@@ -122,11 +122,15 @@ Source: `architecture/06-memory-management.md`,
   found nothing" and "blocked, woke, did work"; only the first is a poller to
   keep home. The anti-starvation slot (`SCHED_ANTISTARVATION_STREAK`) does not
   cover it either: it is granted at dispatch, and a CPU whose current thread
-  never gives up the CPU never dispatches. Observed on x86_64 TCG `-smp 4`
-  (macOS host), main `b208204aa`: `tests/test_timer_tick.py` stalls before the
-  prompt 3 of 3 runs and `test_threading_ipc_stress` about 1 in 3, with the
-  process manager `st=ready rq=1` on the queue of the CPU fs-wfs holds while
-  the other CPUs run their idle threads (the next entry is what holds it).
+  never gives up the CPU never dispatches. Seen only under heavy host
+  contention (x86_64 TCG `-smp 4` on a macOS host also running four stray
+  QEMU guests and a second TCG session): `tests/test_timer_tick.py` stalled
+  before the prompt with the process manager `st=ready rq=1` on the queue of
+  the CPU fs-wfs held while the other CPUs ran their idle threads (the next
+  entry is what held it). On an unloaded host the same test passes 6 of 6
+  (branch and main `b208204aa`), so this is a latent starvation path that host
+  load exposes, not a reproducible failure; a test for it has to slow the
+  holder deliberately.
 - [ ] [BUG][P2] fs-wfs drives each file operation in a busy wait.
   `wfs_ops_run` (`src/drivers/fs/wfs/wfs_ops.c`) starts the operation's
   coroutine, then loops -- 32 coroutine steps, a `wasmos_sys_event_loop_poll`
@@ -134,11 +138,10 @@ Source: `architecture/06-memory-management.md`,
   to the driver's event loop and resuming the request when its completion
   arrives. While an operation is outstanding fs-wfs wakes at least every 8 ms
   whether or not anything completed, and serves no other request. In the
-  stall above, fs-wfs is
-  `st=running` with climbing ticks and `disp=0`, saved PC `process_trampoline`
-  (one dispatch, never redispatched; on main the last line is
-  `[warp-driver] start: fs-wfs`): consistent with this loop during mount, not
-  yet confirmed. Needed: the request path suspends on the coroutine/future
+  contended stall above, fs-wfs was `st=running` with climbing ticks and
+  `disp=0`, saved PC `process_trampoline` (one dispatch, never redispatched;
+  the last line was `[warp-driver] start: fs-wfs`): consistent with this loop
+  during mount, not confirmed. Needed: the request path suspends on the coroutine/future
   runtime and the event loop resumes it, with no drive-until-done wrapper.
 - [x] [CLEANUP][P3] Retire the `shmem` subsystem in favour of a single
   `xfer_buffer` sharing mechanism. DONE. The eight `shmem_*` host calls, both

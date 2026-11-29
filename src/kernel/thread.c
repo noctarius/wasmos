@@ -150,6 +150,11 @@ static int thread_reset_slot(thread_t* thread) {
     thread->kstack_top = 0;
     thread->kstack_alloc_base_phys = 0;
     thread->kstack_pages = 0;
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    /* A thread that ended inside a ring-3 call (a kill) never ran its clear;
+     * the next occupant of the slot would enter ring 3 traps on its stack. */
+    thread->warp_r3_entry_sp = 0;
+#endif
     thread->worker_entry = 0;
     thread->worker_arg = 0;
     thread->time_slice_ticks = 0;

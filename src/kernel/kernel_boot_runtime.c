@@ -14,6 +14,9 @@
  *   - kernel_boot_exception_test: the debug.exception_test boot option, which
  *     raises a CPU exception in ring 0 from a known rip and rsp, so a test can
  *     check what the exception dump reports for them.
+ *   - kernel_boot_el0_fault_test: the debug.el0_fault_test boot option, which
+ *     spawns EL0 probes that raise each non-abort exception class on aarch64,
+ *     so a test can see each one end its process rather than the kernel.
  *   - kernel_boot_leak_test: the debug.leak_test boot option, which builds and
  *     tears down address spaces (and WARP ring-3 setups) repeatedly and logs
  *     free physical memory before and after, so a test can see a leak. */
@@ -25,6 +28,7 @@
 #include "process.h"
 #include "memory.h"
 #include "klog.h"
+#include "kernel_ring3_probe_runtime.h"
 #include "kpanic.h"
 #include "serial.h"
 #include "string.h"
@@ -131,6 +135,36 @@ void kernel_boot_exception_test(void) {
     klog_write("[exception-test] needs x86_64; not run\n");
 #else
     x86_exception_test_raise(vector);
+#endif
+}
+
+void kernel_boot_el0_fault_test(uint32_t init_pid) {
+    static const char* const classes[] = {"udf", "brk", "pc"};
+    char value[8];
+    uint32_t written = 0;
+    if (kenv_get("debug.el0_fault_test", value, sizeof(value), &written) != WASMOS_OK) {
+        return;
+    }
+    if (strcmp(value, "all") != 0) {
+        klog_printf("[el0-fault-test] value %s unknown; not run\n", value);
+        return;
+    }
+#if defined(WASMOS_ARCH_AARCH64)
+    for (uint32_t i = 0; i < sizeof(classes) / sizeof(classes[0]); ++i) {
+        uint32_t pid = 0;
+        if (kernel_ring3_spawn_el0_fault_probe(init_pid, classes[i], &pid) != 0) {
+            klog_printf("[el0-fault-test] %s spawn failed\n", classes[i]);
+            continue;
+        }
+        /* Nothing waits for a probe's exit status: the test reads the
+         * terminate line. Auto-reap frees the slot as soon as it faults. */
+        (void)process_set_auto_reap(pid, 1);
+        klog_printf("[el0-fault-test] %s pid=%u\n", classes[i], (unsigned)pid);
+    }
+#else
+    (void)init_pid;
+    (void)classes;
+    klog_write("[el0-fault-test] needs aarch64; not run\n");
 #endif
 }
 

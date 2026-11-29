@@ -98,6 +98,40 @@ int main(int argc, char** argv) {
         printf("[test] xfer map alias frames-to-guest MISSING first=%02x\n", (unsigned)mapped[0]);
     }
 
+    /* Range: an offset whose sum with the length leaves the buffer is refused
+     * with xfer_buffer.RANGE by both runtimes and both directions. Offset -1 is
+     * 0xFFFFFFFF as an unsigned 32-bit value, so a bound computed in 32 bits
+     * wraps to len - 1 and passes; the copy then addresses ~4 GiB past the
+     * buffer's frames in the kernel's direct map.
+     * Regression: 2026-11-29-warp-xfer-offset-wrap -- WARP checked
+     * `offset + len` in 32 bits, so a guest read or wrote kernel memory beyond
+     * its own transfer buffer. */
+    rc = wasmos_xfer_buffer_read(bid, seen, 16, -1);
+    if (rc == WASMOS_ERR_XFER_BUFFER_RANGE) {
+        putsn("[test] xfer range read refused\n", 31);
+    } else {
+        printf("[test] xfer range read ACCEPTED rc=%d\n", (int)rc);
+    }
+    rc = wasmos_xfer_buffer_write(bid, src, 16, -1);
+    if (rc == WASMOS_ERR_XFER_BUFFER_RANGE) {
+        putsn("[test] xfer range write refused\n", 32);
+    } else {
+        printf("[test] xfer range write ACCEPTED rc=%d\n", (int)rc);
+    }
+
+    /* A call that is wrong twice over -- a buffer id no one holds AND offset -1
+     * -- reports the buffer, because both runtimes check the buffer before the
+     * range. The generated error contract must not depend on the runtime.
+     * Regression: 2026-11-29-xfer-check-order -- wasm3 refused the offset
+     * before looking the buffer up and returned xfer_buffer.RANGE where WARP
+     * returned NOT_FOUND. */
+    rc = wasmos_xfer_buffer_read(0x7FFFFFF0, seen, 16, -1);
+    if (rc == WASMOS_ERR_XFER_BUFFER_NOT_FOUND) {
+        putsn("[test] xfer range unknown buffer not found\n", 43);
+    } else {
+        printf("[test] xfer range unknown buffer rc=%d\n", (int)rc);
+    }
+
     (void)wasmos_xfer_buffer_unmap(bid);
     (void)wasmos_xfer_buffer_release(bid);
     putsn("[test] xfer map alias done\n", 27);

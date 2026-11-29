@@ -7,8 +7,10 @@
 /* Spawn a ring-3 probe process under parent_pid, writing its pid to *out_pid.  Each loads
  * a small hand-assembled payload into a fresh user address space and starts it parked, so
  * the caller can wait on the pid.  All return 0 on success and -1 on a NULL out_pid, a
- * missing payload, a failed spawn, or a failed mapping; on failure *out_pid may already
- * hold the pid of a spawned-but-unusable process.
+ * missing payload, a failed spawn, or a failed mapping. On failure the native and
+ * thread-lifecycle probes may leave *out_pid holding the pid of a spawned-but-unusable
+ * process; the fault probes below kill and reap theirs, so *out_pid then names no
+ * process.
  *
  * kernel_ring3_spawn_native_probe runs a payload that exercises the normal syscall path;
  * kernel_ring3_spawn_thread_lifecycle_probe exercises ring-3 thread create/exit. */
@@ -31,5 +33,14 @@ int kernel_ring3_spawn_fault_of_probe(uint32_t parent_pid, uint32_t* out_pid);
 int kernel_ring3_spawn_fault_nm_probe(uint32_t parent_pid, uint32_t* out_pid);
 int kernel_ring3_spawn_fault_ss_probe(uint32_t parent_pid, uint32_t* out_pid);
 int kernel_ring3_spawn_fault_ac_probe(uint32_t parent_pid, uint32_t* out_pid);
+
+/* aarch64 EL0 fault probes (the debug.el0_fault_test boot option): each payload
+ * raises one synchronous exception class from EL0 that is neither an SVC nor a
+ * translation or permission abort. `cls` names it: "udf" (undefined
+ * instruction, EC 0x00), "brk" (EC 0x3C) or "pc" (a branch to a misaligned
+ * address, EC 0x22). The process is named
+ * "el0-fault-<cls>". Returns -1 for an unknown class, on x86_64, or on any
+ * failure kernel_ring3_spawn_fault_probe reports. */
+int kernel_ring3_spawn_el0_fault_probe(uint32_t parent_pid, const char* cls, uint32_t* out_pid);
 
 #endif

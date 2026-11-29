@@ -1027,6 +1027,21 @@ int xfer_buffer_can_access(const xfer_buffer_t* buffer, uint32_t accessor_contex
     return rc;
 }
 
+/* Pure arithmetic; takes no lock. Both values are non-negative once the sign
+ * tests pass, so their 64-bit sum is below 2^32 and cannot wrap. */
+int xfer_buffer_check_copy_range(int32_t offset, int32_t len, uint64_t size_bytes) {
+    if (len < 0) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_SIZE;
+    }
+    if (offset < 0) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    if ((uint64_t)offset + (uint64_t)len > size_bytes) {
+        return WASMOS_ERR_XFER_BUFFER_RANGE;
+    }
+    return WASMOS_ERR_NONE;
+}
+
 int xfer_buffer_same_object(const xfer_buffer_t* buffer, uint32_t accessor_context_id,
                             uint32_t owner_context_id) {
     ksync_spinlock_lock(&g_xfer_lock);

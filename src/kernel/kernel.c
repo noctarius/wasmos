@@ -364,6 +364,7 @@ void kmain(boot_info_t* boot_info) {
             kpanic("ring3_spawn_suite_failed", 0ULL, 0ULL);
         }
     }
+    kernel_boot_el0_fault_test(init_pid);
     kernel_boot_run_low_slot_sweep_diagnostic();
 
     /* The rate is ABI: guests convert milliseconds to sched_ticks with it. */

@@ -51,6 +51,11 @@ linked feature documents for rationale and rollout plans.
 - UDP ring records now include IPv4 address/port metadata. Bound UDP sockets
   can provide a destination record for unconnected sendto-style transmission;
   received records retain their source endpoint.
+- `xfer_buffer_read`/`xfer_buffer_write` validate the byte range identically
+  on wasm3 and WARP (`xfer_buffer_check_copy_range`): the guest's i32 offset
+  and length as passed, the end computed in 64 bits, checked after the buffer
+  lookup and access right, so a bad call gets the same code from either
+  runtime and no offset wraps the bound (`tests/test_xfer_map_alias.py`).
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls
@@ -829,6 +834,9 @@ linked feature documents for rationale and rollout plans.
   secondaries started through PSCI `CPU_ON`, and runs every QEMU battery on the
   SMP configuration, in CI on an aarch64-linux runner; `run-qemu-test` and
   `run-qemu-ring3-threading-test` pass. It drives: EL0/EL1 with `svc` syscalls,
+  with every synchronous exception from EL0 ending only the faulting process
+  (exit -11, `PROC_EXIT_REASON_FAULTED`; `tests/test_el0_faults.py`; an SError
+  from EL0 still panics),
   TTBR0/TTBR1 paging with the x86_64 slot geometry, GICv3 SPIs, MSI/MSI-X
   through the ITS, PCIe through ECAM, ACPI devices plus a board table, the
   PL011 console, virtio-blk as the boot disk, virtio-net, -rng, -console, the

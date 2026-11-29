@@ -131,40 +131,55 @@ static uint32_t abort_access(uint64_t esr) {
 
 /* Service an instruction or data abort through the memory service, the
  * neutral fault path (memory.h MM_FAULT_*). Returns 0 when the fault was
- * resolved or the faulting user process was terminated, -1 when a kernel
- * access could not be resolved. Unlike x86_64 there is no stale-TLB retry:
- * every invalidation here is broadcast (paging.c). */
-static int handle_abort(uint64_t esr, uint64_t far, const irq_frame_t* frame) {
-    uint32_t pid = process_current_pid();
-    process_t* proc = process_get(pid);
+ * resolved, -1 when it was not; the caller decides what an unresolved abort
+ * costs (terminate_el0 for EL0, a panic for EL1). Unlike x86_64 there is no
+ * stale-TLB retry: every invalidation here is broadcast (paging.c). */
+static int handle_abort(uint64_t esr, uint64_t far) {
+    process_t* proc = process_get(process_current_pid());
     if (!proc) {
         return -1;
     }
-    uint32_t access = abort_access(esr);
-    if (memory_service_handle_fault_ipc(proc->context_id, far, access) == 0) {
-        return 0;
+    return memory_service_handle_fault_ipc(proc->context_id, far, abort_access(esr)) == 0 ? 0 : -1;
+}
+
+/* End the current process for a synchronous exception taken from EL0 that
+ * neither the syscall path nor the memory service consumed: an unresolved
+ * instruction or data abort, an undefined instruction, BRK, a PC or SP
+ * alignment fault, or any other EL0 class. The one place that sets the exit
+ * status (-11) and reason (PROC_EXIT_REASON_FAULTED) for an EL0 fault, matching
+ * every CPL3 exception on x86_64. `what` names the class in the log line
+ * ("page fault" for an abort, "exception" otherwise). Does not return to the
+ * faulting context. */
+static void terminate_el0(const char* what, uint64_t esr, uint64_t far, const irq_frame_t* frame) {
+    uint32_t pid = process_current_pid();
+    process_t* proc = process_get(pid);
+    if (!proc) {
+        kpanic("aarch64_el0_exception_without_process", esr, frame->elr);
     }
-    if (access & MM_FAULT_USER) {
-        klog_printf("[cpu] user page fault terminate pid=%u esr=%016llx far=%016llx elr=%016llx\n",
-                    (unsigned int)pid,
-                    (unsigned long long)esr,
-                    (unsigned long long)far,
-                    (unsigned long long)frame->elr);
-        process_set_exit(proc, -11, PROC_EXIT_REASON_FAULTED);
-        process_yield(PROCESS_RUN_EXITED);
-        return 0;
-    }
-    klog_write("[cpu] page fault not handled\n");
-    return -1;
+    klog_printf("[cpu] user %s terminate pid=%u ec=%02x esr=%016llx far=%016llx elr=%016llx\n",
+                what,
+                (unsigned int)pid,
+                (unsigned int)ESR_EC(esr),
+                (unsigned long long)esr,
+                (unsigned long long)far,
+                (unsigned long long)frame->elr);
+    process_set_exit(proc, -11, PROC_EXIT_REASON_FAULTED);
+    process_yield(PROCESS_RUN_EXITED);
 }
 
 /* Called from vectors.S for every exception. `kind` is the vector index. IRQs
- * go to the GIC dispatch, instruction and data aborts to the memory service,
- * and an SVC from EL0 to syscall_dispatch, whose result returns in x0 (ELR
- * already points past the SVC). Every other exception is fatal.
- * TODO: an EL0 sync exception other than an abort -- an undefined instruction,
- * BRK, an alignment fault -- panics the kernel instead of terminating the
- * process, so a user program can take the system down (docs/TASKS.md). */
+ * go to the GIC dispatch, and an SVC from EL0 to syscall_dispatch, whose result
+ * returns in x0 (ELR already points past the SVC). Instruction and data aborts
+ * go to the memory service. Every SYNCHRONOUS exception from EL0 that is not an
+ * SVC or a resolved abort ends the process (terminate_el0). Anything else is
+ * fatal: an EL1 exception that is not a resolvable abort, and an SError from
+ * either level.
+ * TODO: an SError taken from EL0 (an asynchronous external abort, for example
+ * on a device or DMA window the process was granted) still panics the kernel.
+ * It is asynchronous, so the process current when it is taken need not be the
+ * one that caused it; containing it needs the RAS syndrome (ESR ISS.IDS/AET)
+ * to decide whether the error is attributable and recoverable (docs/TASKS.md,
+ * "arm64 Port"). */
 void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
     if (kind == VECTOR_EL1_FIQ || kind == VECTOR_EL0_FIQ) {
         aarch64_fiq(frame);
@@ -190,12 +205,22 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
         arch_syscall_set_result(frame, syscall_dispatch(frame));
         return;
     }
-    if (kind == VECTOR_EL1_SYNC || kind == VECTOR_EL0_SYNC) {
+    if (kind == VECTOR_EL0_SYNC) {
         uint32_t ec = (uint32_t)ESR_EC(esr);
-        if ((ec == ESR_EC_IABT_LOWER || ec == ESR_EC_IABT_SAME || ec == ESR_EC_DABT_LOWER ||
-             ec == ESR_EC_DABT_SAME) &&
-            handle_abort(esr, far, frame) == 0) {
+        int is_abort = ec == ESR_EC_IABT_LOWER || ec == ESR_EC_DABT_LOWER;
+        if (is_abort && handle_abort(esr, far) == 0) {
             return;
+        }
+        terminate_el0(is_abort ? "page fault" : "exception", esr, far, frame);
+        return;
+    }
+    if (kind == VECTOR_EL1_SYNC) {
+        uint32_t ec = (uint32_t)ESR_EC(esr);
+        if (ec == ESR_EC_IABT_SAME || ec == ESR_EC_DABT_SAME) {
+            if (handle_abort(esr, far) == 0) {
+                return;
+            }
+            klog_write("[cpu] page fault not handled\n");
         }
     }
     klog_printf("[cpu] unhandled exception kind=%llu esr=%016llx far=%016llx\n",

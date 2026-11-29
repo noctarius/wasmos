@@ -105,6 +105,17 @@ int paging_unmap_4k(uint64_t virt);
  * writing a PTE by hand; the map/unmap helpers already do it for the page they touch. */
 void paging_invalidate(uint64_t virt);
 
+/* Invalidate every page of [virt, virt + len) on EVERY CPU, and return only once
+ * no CPU can still use a translation of the range it cached before the call.
+ * Required after removing or changing a mapping another CPU may have used;
+ * adding a mapping where none was present needs only paging_invalidate.
+ *
+ * The caller has already written the page tables. Callable with spinlocks held
+ * and interrupts masked, never from an NMI or other exception handler. len is
+ * rounded out to whole pages; len 0 does nothing. During a panic it
+ * invalidates on the calling CPU only and returns. */
+void paging_invalidate_range_all(uint64_t virt, uint64_t len);
+
 /* Make `len` bytes of instructions just written at `addr` through a data
  * mapping visible to instruction fetch, before any CPU executes them. Callers
  * are code loaders (WARP JIT and AOT). A no-op on x86_64, where instruction

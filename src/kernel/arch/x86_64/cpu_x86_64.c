@@ -17,6 +17,7 @@
 #include "framebuffer.h"
 #include "linmem_slots.h"
 #include "paging.h"
+#include "tlb_shootdown.h"
 #include "stdio.h"
 #include "string.h"
 #include <stdint.h>
@@ -957,9 +958,15 @@ enum {
     NMI_REG_RSP = 18,
 };
 
-/* C side of isr_nmi: decodes the pushed frame for kpanic_nmi. regs is borrowed
- * for the call. Returns only when kpanic_nmi does (an NMI outside a panic). */
+/* C side of isr_nmi. The NMI carries two signals: a TLB shootdown request
+ * (tlb_shootdown.h), serviced here and returned from, and kpanic's stop. During
+ * a panic every NMI goes to kpanic_nmi, which halts; an NMI that carried no
+ * shootdown request goes there too, which logs it and returns. regs is
+ * borrowed for the call. */
 void x86_nmi_handler(uint64_t* regs) {
+    if (tlb_shootdown_service(cpu_local()->cpu_id) && !kpanic_in_progress()) {
+        return;
+    }
     kpanic_nmi(regs[NMI_REG_RIP],
                regs[NMI_REG_RSP],
                regs[NMI_REG_RBP],

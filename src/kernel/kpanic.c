@@ -466,6 +466,10 @@ void diag_dump_sched_counters(void) {
  *
  * The arch NMI entry (x86_nmi_handler on x86_64) decodes the interrupted
  * register state and passes it here. */
+int kpanic_in_progress(void) {
+    return __atomic_load_n(&g_panicking, __ATOMIC_ACQUIRE) != 0u;
+}
+
 void kpanic_nmi(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode) {
     if (!__atomic_load_n(&g_panicking, __ATOMIC_ACQUIRE)) {
         /* Not a panic stop — an NMI the kernel did not initiate, which is how a

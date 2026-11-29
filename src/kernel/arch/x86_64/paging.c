@@ -7,6 +7,11 @@
 #include "physmem.h"
 #include "sync/spinlock.h"
 #include "memory.h"
+#include "cpu_local.h"
+#include "tlb_shootdown.h"
+#if WASMOS_SMP
+#include "arch/x86_64/lapic.h"
+#endif
 #include <stdint.h>
 
 /* Serialises every change to the page tables. The kernel half of every root
@@ -186,10 +191,52 @@ static void invlpg(uint64_t virt) {
 }
 
 /* invlpg is a per-CPU instruction: this flushes the entry on the executing CPU
- * only.  There is no TLB shootdown IPI, so a mapping changed on one CPU stays
- * stale in another CPU's TLB until that CPU reloads CR3. */
+ * only.  paging_invalidate_range_all reaches the other CPUs. */
 void paging_invalidate(uint64_t virt) {
     invlpg(virt);
+}
+
+/* Ranges longer than this are dropped by reloading CR3 instead of page by
+ * page. No mapping is global (CR4.PGE is never set), so the reload flushes
+ * every translation. */
+#define TLB_LOCAL_PAGE_LIMIT 64u
+
+void arch_tlb_invalidate_local(uint64_t va, uint64_t len) {
+    uint64_t start = va & ~0xFFFULL;
+    uint64_t end = va + len;
+    if (end < va || (end - start) / 0x1000ULL > TLB_LOCAL_PAGE_LIMIT) {
+        uint64_t cr3;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+        WRITE_CR3(cr3);
+        return;
+    }
+    for (uint64_t page = start; page < end; page += 0x1000ULL) {
+        invlpg(page);
+    }
+}
+
+/* The shootdown signal is the NMI: a target spinning with interrupts masked
+ * still takes it (tlb_shootdown.h). x86_nmi_handler services the request. */
+void arch_tlb_shootdown_signal(uint32_t cpu) {
+#if WASMOS_SMP
+    if (cpu < WASMOS_MAX_CPUS) {
+        lapic_send_nmi(g_cpus[cpu].arch.apic_id);
+    }
+#else
+    (void)cpu;
+#endif
+}
+
+uint32_t arch_tlb_shootdown_self(void) {
+    return cpu_local()->cpu_id;
+}
+
+void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
+#if WASMOS_SMP
+    tlb_shootdown_range(virt, len);
+#else
+    arch_tlb_invalidate_local(virt, len);
+#endif
 }
 
 /* x86_64 instruction fetch snoops data writes, so freshly written code needs no

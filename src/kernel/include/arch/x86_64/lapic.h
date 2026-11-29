@@ -38,6 +38,9 @@ void lapic_send_init_ipi(uint32_t apic_id);
  * begins executing in real mode at vector * 4 KiB, so the trampoline must be copied below
  * 1 MiB first.  Spins until delivery completes, then stalls ~200 us. */
 void lapic_send_sipi(uint32_t apic_id, uint8_t vector);
+/* Send an NMI to one CPU by physical APIC ID and wait for the ICR to accept it
+ * (used by the TLB shootdown). */
+void lapic_send_nmi(uint32_t apic_id);
 /* Send an NMI to all CPUs except the caller (used by kpanic to stop the world). */
 void lapic_send_nmi_allbutself(void);
 /* Enable and configure the LAPIC timer on an AP (LAPIC already mapped by BSP).  Called by

@@ -287,6 +287,15 @@ void lapic_send_sipi(uint32_t apic_id, uint8_t vector) {
 #define LAPIC_ICR_DELIVERY_NMI (0x4u << 8)
 #define LAPIC_ICR_DEST_ALL_BUT_SELF (0x3u << 18) /* destination shorthand */
 
+/* Send an NMI to the CPU with physical APIC ID `apic_id`. Used by the TLB
+ * shootdown (tlb_shootdown.h), which signals only the CPUs it waits for. */
+void lapic_send_nmi(uint32_t apic_id) {
+    lapic_write(LAPIC_REG_ICR_HI, apic_id << 24);
+    lapic_write(LAPIC_REG_ICR_LO, LAPIC_ICR_LEVEL_ASSERT | LAPIC_ICR_DELIVERY_NMI);
+    while (lapic_read(LAPIC_REG_ICR_LO) & LAPIC_ICR_SEND_PENDING)
+        ;
+}
+
 /* Send an NMI to every CPU except this one. Used by kpanic() to stop the world;
  * NMI is chosen because it is delivered even to CPUs running with interrupts
  * disabled (cli). No-op in practice on a single-CPU machine. */

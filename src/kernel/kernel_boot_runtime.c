@@ -23,6 +23,7 @@
 #include "kernel_boot_runtime.h"
 
 #include "arch/arch_cpu.h"
+#include "arch/vm_layout.h"
 #include "paging.h"
 #include "physmem.h"
 #include "process.h"
@@ -34,6 +35,7 @@
 #include "string.h"
 #include "timer.h"
 #include "sched.h"
+#include "thread.h"
 #include "cpu_local.h"
 #include "kenv.h"
 #include "wasmos_status.h"
@@ -475,4 +477,201 @@ void kernel_boot_run_scheduler_loop(void) {
         klog_poll();
         kmsg_poll();
     }
+}
+
+/* debug.tlb_shootdown_test: a reader process pinned to each started CPU other
+ * than CPU 0 caches a translation of a kernel-half test page while the page maps
+ * frame A; the coordinator, on CPU 0, then remaps the page to frame B, invalidates
+ * it with paging_invalidate_range_all and lets the readers read it once more.
+ * A reader that still sees A used a translation the invalidation left behind.
+ *
+ * The page is the last one of the device-window span, which device_window_map
+ * fills from the bottom and never reaches in a test boot. Readers spin without
+ * yielding between their two reads, so nothing reloads their translation root
+ * and the cached entry survives until something invalidates it. */
+#define TLB_TEST_VA (KERNEL_MMIO_DEVICE_VA + KERNEL_MMIO_DEVICE_BYTES - 0x1000ULL)
+#define TLB_TEST_MARK_A 0x7A7A00A1u
+#define TLB_TEST_MARK_B 0x7A7A00B2u
+#define TLB_TEST_TIMEOUT_MS 10000u
+
+enum {
+    TLB_TEST_PHASE_SETUP = 0,
+    TLB_TEST_PHASE_A = 1,
+    TLB_TEST_PHASE_B = 2,
+    TLB_TEST_PHASE_ABORT = 3,
+};
+
+typedef struct {
+    uint32_t readers;
+    uint32_t phase;
+    uint32_t warmed;
+    uint32_t finished;
+    uint32_t seen[WASMOS_MAX_CPUS];
+    uint32_t cpu_mismatch[WASMOS_MAX_CPUS];
+    uint64_t phys_a;
+    uint64_t phys_b;
+    uint64_t deadline;
+    uint32_t stage;
+} tlb_test_state_t;
+
+static tlb_test_state_t g_tlb_test;
+
+static uint32_t tlb_test_read(void) {
+    return *(volatile uint32_t*)(uintptr_t)TLB_TEST_VA;
+}
+
+/* arg is the CPU the reader is pinned to. */
+static process_run_result_t tlb_test_reader_entry(process_t* process, void* arg) {
+    uint32_t cpu = (uint32_t)(uintptr_t)arg;
+    uint8_t warmed = 0;
+    for (;;) {
+        uint32_t phase = __atomic_load_n(&g_tlb_test.phase, __ATOMIC_ACQUIRE);
+        if (phase == TLB_TEST_PHASE_ABORT) {
+            break;
+        }
+        /* One read caches the translation; reading on while CPU 0 remaps
+         * would fault in the window between its unmap and map. */
+        if (phase == TLB_TEST_PHASE_A && !warmed) {
+            if (tlb_test_read() == TLB_TEST_MARK_A) {
+                warmed = 1;
+                __atomic_fetch_add(&g_tlb_test.warmed, 1u, __ATOMIC_ACQ_REL);
+            }
+        } else if (phase == TLB_TEST_PHASE_B) {
+            g_tlb_test.seen[cpu] = tlb_test_read();
+            g_tlb_test.cpu_mismatch[cpu] = cpu_local()->cpu_id != cpu ? 1u : 0u;
+            __atomic_fetch_add(&g_tlb_test.finished, 1u, __ATOMIC_ACQ_REL);
+            break;
+        }
+        arch_cpu_relax();
+    }
+    process_set_exit_status(process, 0);
+    return PROCESS_RUN_EXITED;
+}
+
+static void tlb_test_abort(const char* why) {
+    __atomic_store_n(&g_tlb_test.phase, TLB_TEST_PHASE_ABORT, __ATOMIC_RELEASE);
+    klog_printf("[tlb-test] aborted: %s\n", why);
+}
+
+/* The coordinator is a state machine that yields while it waits, so it never
+ * holds a CPU a reader needs. */
+static process_run_result_t tlb_test_coordinator_entry(process_t* process, void* arg) {
+    (void)arg;
+    tlb_test_state_t* s = &g_tlb_test;
+    const uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    if (s->stage == 0u) {
+        if (paging_map_4k(TLB_TEST_VA, s->phys_a, flags) != 0) {
+            tlb_test_abort("map A");
+            goto done;
+        }
+        paging_invalidate(TLB_TEST_VA);
+        s->deadline = timer_ticks() + timer_ms_to_ticks(TLB_TEST_TIMEOUT_MS);
+        s->stage = 1u;
+        __atomic_store_n(&s->phase, TLB_TEST_PHASE_A, __ATOMIC_RELEASE);
+        return PROCESS_RUN_YIELDED;
+    }
+    if (s->stage == 1u) {
+        if (__atomic_load_n(&s->warmed, __ATOMIC_ACQUIRE) < s->readers) {
+            if (timer_ticks() > s->deadline) {
+                tlb_test_abort("readers never saw A");
+                goto done;
+            }
+            return PROCESS_RUN_YIELDED;
+        }
+        if (paging_unmap_4k(TLB_TEST_VA) != 0 ||
+            paging_map_4k(TLB_TEST_VA, s->phys_b, flags) != 0) {
+            tlb_test_abort("remap B");
+            goto done;
+        }
+        paging_invalidate_range_all(TLB_TEST_VA, 0x1000ULL);
+        s->deadline = timer_ticks() + timer_ms_to_ticks(TLB_TEST_TIMEOUT_MS);
+        s->stage = 2u;
+        __atomic_store_n(&s->phase, TLB_TEST_PHASE_B, __ATOMIC_RELEASE);
+        return PROCESS_RUN_YIELDED;
+    }
+    if (__atomic_load_n(&s->finished, __ATOMIC_ACQUIRE) < s->readers) {
+        if (timer_ticks() > s->deadline) {
+            tlb_test_abort("readers never read B");
+            goto done;
+        }
+        return PROCESS_RUN_YIELDED;
+    }
+    uint32_t stale = 0;
+    for (uint32_t cpu = 0; cpu < WASMOS_MAX_CPUS; ++cpu) {
+        if (s->seen[cpu] == 0u) {
+            continue;
+        }
+        const char* what = s->seen[cpu] == TLB_TEST_MARK_B   ? "new"
+                           : s->seen[cpu] == TLB_TEST_MARK_A ? "stale"
+                                                             : "other";
+        if (s->seen[cpu] != TLB_TEST_MARK_B) {
+            stale++;
+        }
+        klog_printf("[tlb-test] cpu=%u read=%08x %s%s\n",
+                    (unsigned)cpu,
+                    (unsigned)s->seen[cpu],
+                    what,
+                    s->cpu_mismatch[cpu] ? " (migrated)" : "");
+    }
+    klog_printf("[tlb-test] done readers=%u stale=%u\n", (unsigned)s->readers, (unsigned)stale);
+done:
+    (void)paging_unmap_4k(TLB_TEST_VA);
+    paging_invalidate_range_all(TLB_TEST_VA, 0x1000ULL);
+    process_set_exit_status(process, 0);
+    return PROCESS_RUN_EXITED;
+}
+
+void kernel_boot_tlb_shootdown_test(uint32_t init_pid) {
+    char value[4];
+    uint32_t written = 0;
+    if (kenv_get("debug.tlb_shootdown_test", value, sizeof(value), &written) != WASMOS_OK) {
+        return;
+    }
+    tlb_test_state_t* s = &g_tlb_test;
+    s->phys_a = pfa_alloc_pages(1);
+    s->phys_b = pfa_alloc_pages(1);
+    if (s->phys_a == 0u || s->phys_b == 0u) {
+        klog_write("[tlb-test] no frames; not run\n");
+        return;
+    }
+    *(volatile uint32_t*)(uintptr_t)(s->phys_a | KERNEL_HIGHER_HALF_BASE) = TLB_TEST_MARK_A;
+    *(volatile uint32_t*)(uintptr_t)(s->phys_b | KERNEL_HIGHER_HALF_BASE) = TLB_TEST_MARK_B;
+
+    /* CPU 0 runs the coordinator; every other started CPU gets a reader. */
+    for (uint32_t cpu = 1; cpu < g_cpu_count && cpu < WASMOS_MAX_CPUS; ++cpu) {
+        if (!__atomic_load_n(&g_cpus[cpu].started, __ATOMIC_ACQUIRE)) {
+            continue;
+        }
+        uint32_t pid = 0;
+        if (process_spawn_as_parked(
+                init_pid, "tlb-reader", tlb_test_reader_entry, (void*)(uintptr_t)cpu, &pid) != 0) {
+            klog_printf("[tlb-test] reader spawn failed cpu=%u\n", (unsigned)cpu);
+            continue;
+        }
+        process_t* p = process_get(pid);
+        thread_t* t = p ? thread_get(p->main_tid) : 0;
+        if (t) {
+            t->cpu_affinity = 1u << cpu;
+        }
+        (void)process_set_auto_reap(pid, 1);
+        s->readers++;
+        (void)process_unpark_pid(pid);
+    }
+    if (s->readers == 0u) {
+        klog_write("[tlb-test] needs a second CPU; not run\n");
+        return;
+    }
+    uint32_t pid = 0;
+    if (process_spawn_as_parked(init_pid, "tlb-coord", tlb_test_coordinator_entry, 0, &pid) != 0) {
+        tlb_test_abort("coordinator spawn");
+        return;
+    }
+    process_t* p = process_get(pid);
+    thread_t* t = p ? thread_get(p->main_tid) : 0;
+    if (t) {
+        t->cpu_affinity = 1u;
+    }
+    (void)process_set_auto_reap(pid, 1);
+    klog_printf("[tlb-test] readers=%u\n", (unsigned)s->readers);
+    (void)process_unpark_pid(pid);
 }

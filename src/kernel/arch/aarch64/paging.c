@@ -17,7 +17,8 @@
  * MAIR index 0 is Device-nGnRE, 1 Normal write-back (entry.S programs MAIR).
  *
  * TLB maintenance uses the inner-shareable broadcast forms, so an invalidation
- * reaches every CPU, which is stronger than paging.h requires. No ASIDs are
+ * reaches every CPU: paging_invalidate does more than paging.h asks, and
+ * paging_invalidate_range_all needs no shootdown request. No ASIDs are
  * allocated yet: paging_switch_root invalidates the whole TLB.
  * TODO: per-root ASIDs, so a root switch keeps other roots' entries. */
 #include "paging.h"
@@ -181,6 +182,32 @@ static void tlb_invalidate_all(void) {
 
 void paging_invalidate(uint64_t virt) {
     tlb_invalidate_page(virt);
+}
+
+/* Ranges longer than this drop the whole TLB instead of page by page. */
+#define TLB_RANGE_PAGE_LIMIT 64u
+
+/* TLBI ...IS is broadcast to every CPU in the inner-shareable domain, and the
+ * DSB ISH after it completes only once every CPU has dropped the entries, so
+ * no shootdown request is needed (ARM ARM D8.13.4). */
+void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
+    uint64_t start = virt & ~0xFFFULL;
+    uint64_t end = virt + len;
+    if (len == 0u) {
+        return;
+    }
+    if (end < virt || (end - start) / PAGE_SIZE_4K > TLB_RANGE_PAGE_LIMIT) {
+        tlb_invalidate_all();
+        return;
+    }
+    __asm__ volatile("dsb ishst" ::: "memory");
+    for (uint64_t page = start; page < end; page += PAGE_SIZE_4K) {
+        uint64_t operand = (page >> 12) & 0xFFFFFFFFFFFULL;
+        __asm__ volatile("tlbi vaae1is, %0" ::"r"(operand) : "memory");
+    }
+    __asm__ volatile("dsb ish\n"
+                     "isb" ::
+                         : "memory");
 }
 
 /* Clean the data cache and invalidate the instruction cache to the point of

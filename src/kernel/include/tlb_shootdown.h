@@ -1,0 +1,49 @@
+/* tlb_shootdown.h - cross-CPU TLB invalidation by request and acknowledgement.
+ *
+ * The protocol behind paging_invalidate_range_all on an architecture whose TLB
+ * invalidation acts on the executing CPU only (x86_64 INVLPG). An architecture
+ * that broadcasts invalidation in hardware (aarch64 TLBI ...IS) does not use it.
+ *
+ * One request is in flight at a time. The sender takes the request lock,
+ * invalidates the range locally, publishes it, marks every other online CPU
+ * pending, signals each one, and returns once every mark has been cleared. A
+ * target clears its mark from the signal handler only AFTER it has invalidated
+ * the range, so a cleared mark is the acknowledgement.
+ *
+ * The signal must reach a target whatever it is doing, including spinning with
+ * interrupts masked on a lock the sender holds; otherwise the sender waits on a
+ * CPU that waits on the sender. x86_64 signals with the NMI. */
+#ifndef WASMOS_TLB_SHOOTDOWN_H
+#define WASMOS_TLB_SHOOTDOWN_H
+
+#include <stdint.h>
+
+/* Make `cpu` a shootdown target. A CPU calls it for itself once it can take the
+ * signal (its NMI vector is installed) and before it runs anything that could
+ * cache a translation a later shootdown must reach. Never undone: an online CPU
+ * stays a target until the machine stops. */
+void tlb_shootdown_cpu_online(uint32_t cpu);
+
+/* Invalidate [va, va + len) on the calling CPU and on every other online CPU,
+ * and return once each of them has. The page tables are already updated. Takes
+ * the request lock with interrupts masked; callable with other spinlocks held,
+ * never from the signal handler. Returns early, after the local invalidation,
+ * when a panic is in progress, since a stopped CPU never acknowledges. */
+void tlb_shootdown_range(uint64_t va, uint64_t len);
+
+/* The signal handler's half: if the calling CPU `self` has a pending request,
+ * invalidate the published range locally and acknowledge it. Returns 1 when a
+ * request was serviced, 0 when none was pending (the signal was someone
+ * else's). Takes no lock; safe in an NMI. */
+int tlb_shootdown_service(uint32_t self);
+
+/* Architecture hooks the protocol calls. */
+
+/* Invalidate [va, va + len) in the calling CPU's TLB. May flush more. */
+void arch_tlb_invalidate_local(uint64_t va, uint64_t len);
+/* Deliver the shootdown signal to logical CPU `cpu`, which is not the caller. */
+void arch_tlb_shootdown_signal(uint32_t cpu);
+/* The calling CPU's logical id. Called with preemption disabled. */
+uint32_t arch_tlb_shootdown_self(void);
+
+#endif

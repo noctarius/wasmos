@@ -1,4 +1,7 @@
-"""A remapped kernel page reads the new frame on every CPU.
+"""TLB maintenance: a changed mapping is gone from every CPU, and a translation
+cached under one address space never answers in another.
+
+A remapped kernel page reads the new frame on every CPU.
 
 paging_invalidate_range_all must return only once no CPU can use a translation
 of the range it cached before the call. The boot option
@@ -12,6 +15,12 @@ changed mapping on the calling CPU only (INVLPG), so every other CPU kept
 resolving the page to its previous frame until it next reloaded CR3: a
 recycled linear-memory slot or device window could still reach the previous
 owner's frame.
+
+A root switch keeps the other roots' entries (aarch64 ASIDs). The boot option
+debug.asid_test=1 maps one supervisor VA to a different frame in each of two
+roots and reads it while switching between them; every read must see its own
+root's frame. A TTBR0 leaf left global would be cached once and answer for
+every root.
 """
 
 import os
@@ -29,6 +38,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config
 
 DONE = re.compile(rb"\[tlb-test\] done readers=(\d+) stale=(\d+)")
+ASID_DONE = re.compile(rb"\[asid-test\] done reads=(\d+) wrong=(\d+)")
 
 
 class TlbShootdownTest(unittest.TestCase):
@@ -37,7 +47,7 @@ class TlbShootdownTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cfg = default_config()
-        cfg.kernel_options = ("debug.tlb_shootdown_test=1",)
+        cfg.kernel_options = ("debug.tlb_shootdown_test=1", "debug.asid_test=1")
         cls.session = QemuSession(cfg, timeout_s=150, echo=True)
         cls.session.start()
         cls.session.require_prompt()
@@ -65,6 +75,20 @@ class TlbShootdownTest(unittest.TestCase):
             int(done.group(2)),
             0,
             f"a CPU still read the old frame after the invalidation\n{tail}",
+        )
+
+    def test_a_root_never_reads_another_roots_translation(self):
+        assert self.session is not None
+        log = self.session.buf + self.session.syslog_tail(1 << 20).encode()
+        if b"[asid-test] needs aarch64" in log:
+            self.skipTest("an x86_64 root switch reloads CR3 and drops every entry")
+        tail = log[-4096:].decode("utf-8", "replace")
+        done = ASID_DONE.search(log)
+        self.assertIsNotNone(done, f"the ASID probe never finished\n{tail}")
+        self.assertEqual(
+            int(done.group(2)),
+            0,
+            f"a read returned a frame mapped under another root\n{tail}",
         )
 
 

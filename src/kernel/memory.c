@@ -898,9 +898,9 @@ int mm_context_activate(uint32_t id) {
     return paging_switch_root(ctx->root_table);
 }
 
-/* The context's root as a PHYSICAL frame address, suitable for CR3 or for the
- * paging_*_in_root family.  Returns 0 for an unknown context and for one whose
- * address space has not been created — the two are indistinguishable. */
+/* The context's root (paging.h: an opaque value naming the root frame), for
+ * paging_switch_root or the paging_*_in_root family.  Returns 0 for an unknown context and for one
+ * whose address space has not been created — the two are indistinguishable. */
 uint64_t mm_context_root_table(uint32_t id) {
     mm_context_t* ctx = mm_context_get(id);
     if (!ctx) {

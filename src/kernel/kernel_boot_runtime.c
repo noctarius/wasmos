@@ -675,3 +675,63 @@ void kernel_boot_tlb_shootdown_test(uint32_t init_pid) {
     klog_printf("[tlb-test] readers=%u\n", (unsigned)s->readers);
     (void)process_unpark_pid(pid);
 }
+
+/* debug.asid_test: two address spaces map one supervisor-only VA in their low
+ * slot (above the identity map, which a fresh root does not have) to different
+ * frames; the boot CPU switches between them and reads the VA in each, several
+ * times over, with interrupts masked so nothing else switches roots. Every read
+ * must return the frame of the root it was made in: a translation cached in
+ * one root must never answer in another, now that a root switch keeps the
+ * other roots' entries under their ASIDs. aarch64 only: an x86_64 root switch
+ * reloads CR3, which drops every entry. */
+#define ASID_TEST_VA 0x0000004000000000ULL
+#define ASID_TEST_ROUNDS 8u
+
+void kernel_boot_asid_test(void) {
+    char value[4];
+    uint32_t written = 0;
+    if (kenv_get("debug.asid_test", value, sizeof(value), &written) != WASMOS_OK) {
+        return;
+    }
+#if !defined(WASMOS_ARCH_AARCH64)
+    klog_write("[asid-test] needs aarch64; not run\n");
+    return;
+#endif
+    const uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE;
+    uint64_t roots[2] = {0, 0};
+    uint64_t frames[2] = {0, 0};
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < 2u; ++i) {
+        frames[i] = pfa_alloc_pages(1);
+        if (frames[i] == 0u || paging_create_address_space(&roots[i]) != 0 ||
+            paging_map_4k_in_root(roots[i], ASID_TEST_VA, frames[i], flags) != 0) {
+            klog_write("[asid-test] setup failed; not run\n");
+            goto out;
+        }
+        *(volatile uint32_t*)(uintptr_t)(frames[i] | KERNEL_HIGHER_HALF_BASE) = 0xA5100000u + i;
+    }
+    uint64_t home = paging_get_current_root_table();
+    arch_irq_flags_t irq = arch_irq_save();
+    for (uint32_t round = 0; round < ASID_TEST_ROUNDS; ++round) {
+        for (uint32_t i = 0; i < 2u; ++i) {
+            (void)paging_switch_root(roots[i]);
+            if (*(volatile uint32_t*)(uintptr_t)ASID_TEST_VA != 0xA5100000u + i) {
+                wrong++;
+            }
+        }
+    }
+    (void)paging_switch_root(home);
+    arch_irq_restore(irq);
+    klog_printf(
+        "[asid-test] done reads=%u wrong=%u\n", (unsigned)(2u * ASID_TEST_ROUNDS), (unsigned)wrong);
+out:
+    for (uint32_t i = 0; i < 2u; ++i) {
+        if (roots[i] != 0u) {
+            (void)paging_unmap_4k_in_root(roots[i], ASID_TEST_VA);
+            paging_destroy_address_space(roots[i]);
+        }
+        if (frames[i] != 0u) {
+            pfa_free_pages(frames[i], 1);
+        }
+    }
+}

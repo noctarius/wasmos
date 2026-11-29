@@ -2867,11 +2867,11 @@ static int process_schedule_once_impl(void) {
     if (!thread->is_kernel_worker) {
         process_validate_thread_context(proc, thread, run_ctx, "dispatch");
     }
-    /* Every root table this kernel allocates comes from below 4 GiB, so a value
-     * at or above that is corruption, not a legitimate high root.  Loading it
-     * into CR3 would fault immediately, so fall back to the kernel root and
-     * report instead. */
-    if (run_ctx->root_table >= 0x100000000ULL) {
+    /* Every root frame this kernel allocates comes from below 4 GiB, so a root
+     * naming a frame at or above that is corruption, not a legitimate high
+     * root.  Loading it would fault immediately, so fall back to the kernel
+     * root and report instead. */
+    if (paging_root_frame(run_ctx->root_table) >= 0x100000000ULL) {
         serial_printf_unlocked(
             "[sched] CORRUPT root_table pid=%u name=%s root=%016llx rip=%016llx\n",
             (unsigned)proc->pid,

@@ -60,6 +60,10 @@ uint64_t paging_get_root_table(void) {
 uint64_t paging_get_current_root_table(void) {
     return FAKE_ROOT_TABLE;
 }
+/* The x86_64 identity: a root value here carries no ASID. */
+uint64_t paging_root_frame(uint64_t root_table) {
+    return root_table;
+}
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
     (void)virt;
     (void)phys;

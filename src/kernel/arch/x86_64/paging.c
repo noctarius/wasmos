@@ -231,6 +231,10 @@ uint32_t arch_tlb_shootdown_self(void) {
     return cpu_local()->cpu_id;
 }
 
+uint64_t paging_root_frame(uint64_t root_table) {
+    return root_table;
+}
+
 void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
 #if WASMOS_SMP
     tlb_shootdown_range(virt, len);

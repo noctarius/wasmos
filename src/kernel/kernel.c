@@ -374,6 +374,7 @@ void kmain(boot_info_t* boot_info) {
     klog_write("[kernel] interrupts on\n");
     arch_irq_enable();
     kernel_boot_leak_test();
+    kernel_boot_asid_test();
     smp_cpus_up();
     kernel_boot_kpanic_stop_test();
     kernel_boot_exception_test();

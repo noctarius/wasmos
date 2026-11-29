@@ -1,9 +1,12 @@
 /* paging.h - page-table management: map, unmap, walk, and root switch.
  *
  * The interface is architecture-neutral: mapping flags are MEM_REGION_FLAG_*
- * (memory.h), never raw page-table bits, and a root table is an opaque physical
- * address. The implementation is per architecture (arch/x86_64/paging.c,
- * arch/aarch64/paging.c), and the descriptions below name the x86_64
+ * (memory.h), never raw page-table bits, and a root table is an opaque value
+ * that names a root frame (paging_root_frame). On x86_64 the value is the
+ * frame's physical address; on aarch64 it is the TTBR0 value, the frame plus
+ * the root's ASID in bits 55:48. Callers compare roots for equality and pass
+ * them back, and never treat one as an address. The implementation is per architecture
+ * (arch/x86_64/paging.c, arch/aarch64/paging.c), and the descriptions below name the x86_64
  * structures -- PML4 slots, CR3, INVLPG -- where the contract depends on them.
  * aarch64 uses the same four-level slot geometry: a root is a TTBR0 table
  * (slot 0 low identity, slot 1 user), and PML4[511] is the TTBR1 table every
@@ -26,6 +29,9 @@ int paging_init(void);
 /* Value of KERNEL_HIGHER_HALF_BASE, for callers that convert physical addresses to the
  * kernel alias without including this header's constants. */
 uint64_t paging_get_higher_half_base(void);
+
+/* Physical address of the root frame `root_table` names. */
+uint64_t paging_root_frame(uint64_t root_table);
 
 /* Physical address of the kernel root PML4 established by paging_init, or 0 before it.
  * This is the root idle/kernel threads run on, not necessarily the live CR3. */

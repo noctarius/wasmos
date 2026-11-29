@@ -113,6 +113,16 @@ Source: `architecture/06-memory-management.md`,
   Booted check: `debug.tlb_shootdown_test=1` (`tests/test_tlb_shootdown.py`).
   Remaining consumer: page-table reclaim of an address space while another CPU
   still runs on it, which nothing does today.
+- [ ] [BUG][P2] A ready process manager is not stolen from a CPU that fs-wfs
+  holds. On x86_64 TCG `-smp 4` (macOS host), `tests/test_timer_tick.py`
+  stalls before the prompt 3 of 3 runs on main `b208204aa`, and
+  `test_threading_ipc_stress` about 1 run in 3: the stall dump shows fs-wfs
+  `st=running` on one CPU with its ticks climbing across samples, the process
+  manager `st=ready rq=1` on THAT CPU's queue, and the other CPUs running their
+  idle threads. Two gaps: fs-wfs keeps its CPU (a busy loop or a host-call
+  yield that never blocks), and work stealing does not move a thread that is
+  ready on a busy CPU's queue to an idle CPU. Boot reaches the prompt only if
+  fs-wfs stops on its own.
 - [x] [CLEANUP][P3] Retire the `shmem` subsystem in favour of a single
   `xfer_buffer` sharing mechanism. DONE. The eight `shmem_*` host calls, both
   runtime shims, the native-driver `shmem_*` hooks, the `mm_shared_*` registry,

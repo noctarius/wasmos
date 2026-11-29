@@ -842,7 +842,7 @@ linked feature documents for rationale and rollout plans.
   PL011 console, virtio-blk as the boot disk, virtio-net, -rng, -console, the
   clock (below), the display and input (below), and PSCI power-off. The design
   is [architecture/38-aarch64-platform.md](architecture/38-aarch64-platform.md);
-  ASIDs and a framebuffer for firmware without a GOP are open
+  a framebuffer for firmware without a GOP is open
   (`TASKS.md`, "arm64 Port"). The SMP scheduler stress gate
   (`run-qemu-sched-stress-test`) passes on aarch64 SMP under HVF (25 of 25
   runs) and runs in CI's `defconfig` job on the arm64 runner. A panic stops
@@ -964,6 +964,15 @@ linked feature documents for rationale and rollout plans.
   no free and no split is ever dropped; host-tested in `tests/unit/test_physmem.c`.
   A process-manager spawn that cannot get its transfer buffer logs the packed
   `xfer_buffer` reason and the free memory (`[pm] no ... transfer buffer`).
+- Cross-CPU TLB invalidation: `paging_invalidate_range_all` returns once every
+  CPU has dropped the range -- an NMI request/acknowledgement on x86_64
+  (`tlb_shootdown.c`, host-tested in `test_tlb_shootdown`), broadcast
+  `TLBI ...IS` on aarch64. Linear-memory decommit frees a frame only after its
+  page is invalidated everywhere (`test_linmem_slots`), and device windows are
+  reference-counted and unmapped when their last driver is reaped
+  (`test_device_window`, `test_capability`). aarch64 roots carry ASIDs, so a
+  root switch flushes nothing. `tests/test_tlb_shootdown.py` checks both from
+  a booted kernel (`debug.tlb_shootdown_test=1`, `debug.asid_test=1`).
 
 ## Runtime, Isolation, and IPC
 
@@ -2455,8 +2464,6 @@ linked feature documents for rationale and rollout plans.
 
 ## Current Gaps and Guardrails
 
-- Shared WARP linear-memory updates need a real cross-CPU TLB shootdown; the
-  current fault-path retry is an interim SMP safeguard.
 - WARP still has a few hostcall refinements pending (SMP sync, overlay-window
   growth, PAT, irq.configure split), no working multithreaded WASM, and an
   internal shim used to access a vendored runtime pointer. Do not modify

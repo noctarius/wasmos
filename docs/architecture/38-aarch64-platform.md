@@ -84,7 +84,14 @@ geometry is shared (`src/kernel/include/arch/aarch64/vm_layout.h`):
   a live block.
 
 Page-table updates follow break-before-make, and TLB maintenance is broadcast
-(`TLBI ...IS`); there are no ASIDs yet. Aborts decode into the same
+(`TLBI ...IS`). Every root carries an 8-bit ASID (`TCR_EL1.AS = 0`, `A1 = 0`)
+and a root value is the TTBR0 value, so a root switch keeps the other roots'
+translations. Every TTBR0 leaf is non-global, since even a supervisor mapping
+in the low or user slot may differ between roots; TTBR1 leaves are global. The
+kernel root has ASID 0. A destroyed root's ASID is reused only after a
+full invalidation, and roots created while every ASID is taken share ASID 255,
+which is dropped on each switch into it (`paging.c`, `context_switch.S`;
+`debug.asid_test=1`, `tests/test_tlb_shootdown.py`). Aborts decode into the same
 `MM_FAULT_*` memory-service path as x86_64 page faults (`paging.c`).
 
 ### Interrupts and Timer
@@ -140,8 +147,9 @@ is [28-smp.md](28-smp.md).
   `debug.kpanic_stop_test=1` and `=2`).
   With two security states Group 0 is the secure world's and the stop is an
   ordinary Group 1 SGI, masked with IRQs.
-- **TLB.** Every invalidation is already broadcast (`TLBI ...IS`), so mappings
-  need no shootdown IPI.
+- **TLB.** Every invalidation is broadcast (`TLBI ...IS`), so
+  `paging_invalidate_range_all` needs no shootdown request
+  ([28-smp.md](28-smp.md), MM/TLB Safety Contract).
 
 Under `-accel hvf` the CPUs are real Apple cores with the architecture's weak
 memory ordering (no TSO), so an ordering bug reproduces locally; under CI's TCG
@@ -236,7 +244,6 @@ whose reason names what is missing.
 - Containment of an SError taken from EL0: it is asynchronous, so the process
   current when it arrives need not be the one that caused it; deciding needs
   the RAS syndrome (`aarch64_exception` TODO).
-- ASIDs, so an address-space switch need not flush the TLB.
 - Runtime mode setting through virtio-gpu, and virtio-gpu 3D.
 - A framebuffer for firmware without a GOP (x86_64's 0xCF8 scan has no
   counterpart), and console discovery from the SPCR in the kernel.

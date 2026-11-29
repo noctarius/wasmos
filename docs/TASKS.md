@@ -103,27 +103,16 @@ Source: `architecture/06-memory-management.md`,
   (`tests/test_devmgr_inventory_auth.py`). The capabilities are only as strong
   as the rule over which images may declare them -- see the signed-package
   entry below.
-- [ ] [ENHANCEMENT][P2] Cross-CPU TLB invalidation. `paging_invalidate` acts on
-  the calling CPU only (`paging.h`, `arch/x86_64/paging.c`), so a mapping
-  removed or changed on one CPU stays live on every other CPU that cached it,
-  and nothing in the kernel can safely unmap or remap a page another CPU may
-  have touched. Needed: an arch-neutral `paging_invalidate_range_all(root, va,
-  len)` (or equivalent) that returns once every CPU that may hold the
-  translation has dropped it -- x86_64 via a shootdown IPI with an
-  acknowledgement (and only to CPUs whose current root shares the mapping, all
-  CPUs for the shared higher half); arm64 via broadcast `TLBI ...IS` + `DSB
-  ISH`, which needs no IPI. Consumers it unblocks:
-  - WARP linear-memory slots: commit/decommit reuse a slot VA with no
-    invalidation elsewhere, so a recycled slot can still resolve to the previous
-    app's frames on another CPU (`src/kernel/linmem_slots.c:185`); the local
-    fault-retry recovery stands in for it (`arch/x86_64/cpu_x86_64.c:692`
-    `TODO(smp-tlb)`, `src/kernel/warp/ring3_trampolines.c:175`).
-  - Device windows (`device_window.c`): mapped once and never unmapped,
-    precisely because unmapping would need this; with it, a window could be
-    released when its last driver is reaped and the VA span recycled.
-  - Any live page-table reclaim under concurrent CPUs (address-space teardown
-    while another CPU still runs on the root, per-process unmap).
-  Pair it with the stress test in Validation (`[TEST][P2]` TLB shootdown).
+- [x] [ENHANCEMENT][P2] Cross-CPU TLB invalidation. DONE.
+  `paging_invalidate_range_all(va, len)` returns once no CPU can use a
+  translation of the range: x86_64 by an NMI request/acknowledgement
+  (`tlb_shootdown.c`, `test_tlb_shootdown`), aarch64 by broadcast `TLBI ...IS`.
+  `linmem_slot_decommit` invalidates everywhere before freeing a frame
+  (`test_linmem_slots`), and device windows are reference-counted and released
+  when their last driver is reaped (`test_device_window`, `test_capability`).
+  Booted check: `debug.tlb_shootdown_test=1` (`tests/test_tlb_shootdown.py`).
+  Remaining consumer: page-table reclaim of an address space while another CPU
+  still runs on it, which nothing does today.
 - [x] [CLEANUP][P3] Retire the `shmem` subsystem in favour of a single
   `xfer_buffer` sharing mechanism. DONE. The eight `shmem_*` host calls, both
   runtime shims, the native-driver `shmem_*` hooks, the `mm_shared_*` registry,
@@ -2487,8 +2476,15 @@ and the reason it prints names what is missing. Read
   is the secure world's and the stop is still an ordinary SGI
   (`smp_aarch64.c` TODO): a GICv3 pseudo-NMI (priority masking through
   `ICC_PMR_EL1`) would reach it.
-- [ ] [ENHANCEMENT][P2] Per-root ASIDs, so a root switch keeps the other roots'
-  TLB entries (`arch/aarch64/paging.c` TODO); today every switch flushes.
+- [x] [ENHANCEMENT][P2] Per-root ASIDs, so a root switch keeps the other roots'
+  TLB entries. DONE: 8-bit ASIDs carried in the root value (TTBR0 format),
+  every TTBR0 leaf non-global, ASID reuse after a full invalidation, a shared
+  overflow ASID flushed on switch-in (`debug.asid_test=1`,
+  `tests/test_tlb_shootdown.py`).
+- [ ] [ENHANCEMENT][P3] aarch64 kernel exception frames: an EL1 frame's `sp`
+  is recorded but not restored, so an interrupted kernel context cannot be
+  resumed on another stack, and there is no separate exception stack, so a
+  kernel stack overflow faults onto the overflowed stack (`vectors.S` TODO).
 - [x] [FEATURE][P2] WARP aarch64 backend in the kernel (ring-3 trampolines and
   `ERET` entry, `warp_jmp`, guest atomics, stack fence); every QEMU battery runs
   on `aarch64_warp_smp`.

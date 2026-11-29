@@ -95,8 +95,13 @@ same interface with the same slot geometry: a process's root is a TTBR0 table,
 the kernel half lives in one TTBR1 table shared by every address space and
 never switched, memory types come from `MAIR_EL1` (Device-nGnRE, Normal
 write-back) rather than PAT/PCD bits, updates follow break-before-make with
-broadcast TLB invalidation, and there are no ASIDs yet
-([38-aarch64-platform.md](38-aarch64-platform.md)). `paging_sync_instruction_cache()`
+broadcast TLB invalidation, and every root carries an ASID, so a root switch
+keeps the other roots' translations ([38-aarch64-platform.md](38-aarch64-platform.md)).
+A root is therefore an opaque value, not an address: the frame on x86_64, the
+TTBR0 value (frame plus ASID) on aarch64; `paging_root_frame` names its frame.
+A mapping removed or changed while another CPU may hold it is dropped
+everywhere with `paging_invalidate_range_all` ([28-smp.md](28-smp.md), MM/TLB
+Safety Contract). `paging_sync_instruction_cache()`
 is the hook code loaders call after writing instructions; it is a no-op on
 x86_64 and cleans the data cache and invalidates the instruction cache on
 aarch64. The subsections below describe x86_64's tables where they name
@@ -157,12 +162,14 @@ register windows drivers are granted (doc 10, Register Windows), mapped by
 
 - A window is page-aligned, at most `DEVICE_WINDOW_MAX_BYTES` (2 MiB), outside
   system RAM (`pfa_range_overlaps_ram`) and mapped uncached.
-- A window is mapped once and stays mapped for the life of the kernel; a range
-  inside a mapped window reuses it. A device's registers do not move once
-  enumerated, so a window VA's translation never changes, and a restarted
-  driver needs no cross-CPU TLB shootdown.
-- At most `DEVICE_WINDOW_LIMIT` (64) distinct windows are mapped; the table and
-  the VA span only grow.
+- A window is reference-counted: each memory-mapped region of a driver's spawn
+  profile holds one reference, and a range inside a live window shares it. The
+  capability record owns the references and drops them when the driver is
+  reaped (`capability_release_context`). The last release unmaps the window
+  and invalidates it on every CPU (`paging_invalidate_range_all`) before its
+  table entry and VA span are reused.
+- At most `DEVICE_WINDOW_LIMIT` (64) windows are live at once; a new one takes
+  the lowest free span.
 
 #### Per-Process CR3
 

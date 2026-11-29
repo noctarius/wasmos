@@ -16,7 +16,6 @@ skips otherwise, like test_libui_click.
 """
 
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -29,13 +28,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, guest_qemu_binary
 
 
 def _best_display() -> str:
     if not os.environ.get("WASMOS_TEST_INPUT_INJECTION"):
         return ""
-    qemu_bin = shutil.which("qemu-system-x86_64") or "qemu-system-x86_64"
+    qemu_bin = guest_qemu_binary()
     try:
         result = subprocess.run(
             [qemu_bin, "-display", "help"], capture_output=True, text=True

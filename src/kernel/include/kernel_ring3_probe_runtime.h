@@ -32,4 +32,13 @@ int kernel_ring3_spawn_fault_nm_probe(uint32_t parent_pid, uint32_t* out_pid);
 int kernel_ring3_spawn_fault_ss_probe(uint32_t parent_pid, uint32_t* out_pid);
 int kernel_ring3_spawn_fault_ac_probe(uint32_t parent_pid, uint32_t* out_pid);
 
+/* aarch64 EL0 fault probes (the debug.el0_fault_test boot option): each payload
+ * raises one synchronous exception class from EL0 that is neither an SVC nor a
+ * translation or permission abort. `cls` names it: "udf" (undefined
+ * instruction, EC 0x00), "brk" (EC 0x3C) or "pc" (a branch to a misaligned
+ * address, EC 0x22). The process is named
+ * "el0-fault-<cls>". Returns -1 for an unknown class, on x86_64, or on any
+ * failure kernel_ring3_spawn_fault_probe reports. */
+int kernel_ring3_spawn_el0_fault_probe(uint32_t parent_pid, const char* cls, uint32_t* out_pid);
+
 #endif

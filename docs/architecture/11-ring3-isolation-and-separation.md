@@ -12,11 +12,13 @@ kernel half in the shared TTBR1; syscalls are `svc #0` (number in `x8`), and
 native ring-3 images link with `arch/aarch64/ring3_native.ld`. User-root
 verification, user-pointer copies and capabilities are arch-neutral, and
 `run-qemu-ring3-threading-test` passes on both architectures
-([38-aarch64-platform.md](38-aarch64-platform.md)). Fault containment is not
-yet complete on aarch64: an unresolved instruction or data abort from EL0
-terminates only the process, but any other EL0 exception (undefined
-instruction, `BRK`, alignment) still panics the kernel, where x86_64 contains
-every CPL3 exception type listed below.
+([38-aarch64-platform.md](38-aarch64-platform.md)). Fault containment matches
+x86_64's: every synchronous exception taken from EL0 that is neither an SVC nor
+an abort the memory service resolves -- an undefined instruction, `BRK`, a PC
+alignment fault, an unresolved abort -- terminates only the process, with exit
+status -11 and `PROC_EXIT_REASON_FAULTED` (`aarch64_exception`). The boot
+option `debug.el0_fault_test=all` raises each provokable class from EL0
+(`tests/test_el0_faults.py`).
 
 ---
 

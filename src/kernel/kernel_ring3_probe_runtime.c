@@ -471,3 +471,41 @@ int kernel_ring3_spawn_fault_ac_probe(uint32_t parent_pid, uint32_t* out_pid) {
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-ac", code, (uint32_t)sizeof(code), out_pid);
 }
+
+/* A64 payloads, one instruction word each (little-endian, as the CPU fetches
+ * them), every one followed by `b .` so a probe the kernel fails to stop spins
+ * at EL0 instead of running off its page:
+ *   udf   udf #0                             EC 0x00
+ *   brk   brk #0                             EC 0x3C
+ *   pc    adr x0, .+2 ; br x0                EC 0x22 on the misaligned fetch
+ * An unaligned exclusive load is not among them: neither QEMU's TCG nor HVF on
+ * Apple Silicon raises the alignment fault for one, so it is not a class a
+ * probe can provoke deterministically. */
+int kernel_ring3_spawn_el0_fault_probe(uint32_t parent_pid, const char* cls, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    static const uint32_t udf[] = {0x00000000u, 0x14000000u};
+    static const uint32_t brk[] = {0xD4200000u, 0x14000000u};
+    static const uint32_t pc[] = {0x50000000u, 0xD61F0000u, 0x14000000u};
+    const uint32_t* code = 0;
+    uint32_t size = 0;
+    const char* name = 0;
+    if (!cls) {
+        return -1;
+    }
+    if (strcmp(cls, "udf") == 0) {
+        code = udf, size = sizeof(udf), name = "el0-fault-udf";
+    } else if (strcmp(cls, "brk") == 0) {
+        code = brk, size = sizeof(brk), name = "el0-fault-brk";
+    } else if (strcmp(cls, "pc") == 0) {
+        code = pc, size = sizeof(pc), name = "el0-fault-pc";
+    } else {
+        return -1;
+    }
+    return spawn_ring3_fault_probe_named(parent_pid, name, (const uint8_t*)code, size, out_pid);
+#else
+    (void)parent_pid;
+    (void)cls;
+    (void)out_pid;
+    return -1;
+#endif
+}

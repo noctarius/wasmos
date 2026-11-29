@@ -158,13 +158,34 @@ static int handle_abort(uint64_t esr, uint64_t far, const irq_frame_t* frame) {
     return -1;
 }
 
+/* End the current process for a synchronous exception taken from EL0 that
+ * neither the syscall path nor the memory service consumed: an undefined
+ * instruction, BRK, a PC or SP alignment fault, or any other EL0 class. Exit status -11 with
+ * PROC_EXIT_REASON_FAULTED, as for an unresolved user abort here and for every CPL3 exception on
+ * x86_64. Does not return to the faulting context. */
+static void terminate_el0(uint64_t esr, uint64_t far, const irq_frame_t* frame) {
+    uint32_t pid = process_current_pid();
+    process_t* proc = process_get(pid);
+    if (!proc) {
+        kpanic("aarch64_el0_exception_without_process", esr, frame->elr);
+    }
+    klog_printf("[cpu] user exception terminate pid=%u ec=%02x esr=%016llx far=%016llx "
+                "elr=%016llx\n",
+                (unsigned int)pid,
+                (unsigned int)ESR_EC(esr),
+                (unsigned long long)esr,
+                (unsigned long long)far,
+                (unsigned long long)frame->elr);
+    process_set_exit(proc, -11, PROC_EXIT_REASON_FAULTED);
+    process_yield(PROCESS_RUN_EXITED);
+}
+
 /* Called from vectors.S for every exception. `kind` is the vector index. IRQs
- * go to the GIC dispatch, instruction and data aborts to the memory service,
- * and an SVC from EL0 to syscall_dispatch, whose result returns in x0 (ELR
- * already points past the SVC). Every other exception is fatal.
- * TODO: an EL0 sync exception other than an abort -- an undefined instruction,
- * BRK, an alignment fault -- panics the kernel instead of terminating the
- * process, so a user program can take the system down (docs/TASKS.md). */
+ * go to the GIC dispatch, and an SVC from EL0 to syscall_dispatch, whose result
+ * returns in x0 (ELR already points past the SVC). Instruction and data aborts
+ * go to the memory service; an EL0 abort it cannot resolve, and every other
+ * synchronous exception from EL0, ends the process (terminate_el0). An EL1
+ * exception that is not a resolvable abort is fatal. */
 void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
     if (kind == VECTOR_EL1_FIQ || kind == VECTOR_EL0_FIQ) {
         aarch64_fiq(frame);
@@ -190,10 +211,18 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
         arch_syscall_set_result(frame, syscall_dispatch(frame));
         return;
     }
-    if (kind == VECTOR_EL1_SYNC || kind == VECTOR_EL0_SYNC) {
+    if (kind == VECTOR_EL0_SYNC) {
         uint32_t ec = (uint32_t)ESR_EC(esr);
-        if ((ec == ESR_EC_IABT_LOWER || ec == ESR_EC_IABT_SAME || ec == ESR_EC_DABT_LOWER ||
-             ec == ESR_EC_DABT_SAME) &&
+        if ((ec == ESR_EC_IABT_LOWER || ec == ESR_EC_DABT_LOWER) &&
+            handle_abort(esr, far, frame) == 0) {
+            return;
+        }
+        terminate_el0(esr, far, frame);
+        return;
+    }
+    if (kind == VECTOR_EL1_SYNC) {
+        uint32_t ec = (uint32_t)ESR_EC(esr);
+        if ((ec == ESR_EC_IABT_SAME || ec == ESR_EC_DABT_SAME) &&
             handle_abort(esr, far, frame) == 0) {
             return;
         }

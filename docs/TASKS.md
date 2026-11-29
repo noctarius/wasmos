@@ -2394,14 +2394,22 @@ and the reason it prints names what is missing. Read
 `docs/architecture/38-aarch64-platform.md` first, then `04-boot-and-handoff.md`,
 `06-memory-management.md` and `10-capability-and-policy.md`.
 
-- [ ] [BUG][P1] An EL0 exception other than an instruction or data abort panics
+- [x] [BUG][P1] An EL0 exception other than an instruction or data abort panics
   the kernel on aarch64: `aarch64_exception` (`src/kernel/arch/aarch64/cpu_aarch64.c`)
   contains only aborts the memory service cannot resolve, and sends an
   undefined instruction, `BRK`, an alignment fault or any other EL0 sync
   exception to `kpanic`. A user process can therefore bring the system down.
   x86_64 terminates the process for every CPL3 exception type; aarch64 should
   do the same for every exception taken from EL0 (`VECTOR_EL0_SYNC`), with a
-  ring-3 fault test that raises each class from EL0.
+  ring-3 fault test that raises each class from EL0. Fixed: `aarch64_exception`
+  ends the process (`terminate_el0`, exit -11, `PROC_EXIT_REASON_FAULTED`) for
+  every EL0 sync exception the syscall path and the memory service do not
+  consume. `debug.el0_fault_test=all` spawns raw-code EL0 probes for an
+  undefined instruction, `BRK` and a misaligned PC
+  (`tests/test_el0_faults.py`, boot-and-init; red before the fix: the `udf`
+  probe panicked the kernel). An unaligned exclusive load is not probed:
+  neither TCG nor HVF raises its alignment fault. Regression:
+  2026-11-29-aarch64-el0-sync-panic.
 - [ ] [FEATURE][P3] virtio-tablet (absolute pointer): `virtio_input` refuses a
   device with only absolute axes, because `MOUSE_IPC_MOVE_NOTIFY` carries
   relative 8-bit deltas only. A tablet needs an absolute pointer event.

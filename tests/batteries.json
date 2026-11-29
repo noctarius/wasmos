@@ -77,6 +77,7 @@
         "test_decode_kernel_panic.py",
         "test_kpanic_stop.py",
         "test_exception_dump.py",
+        "test_el0_faults.py",
         "test_teardown_leaks.py",
         "test_device_manager.py",
         "test_devmgr_declined_spawn.py",

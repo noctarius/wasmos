@@ -1358,8 +1358,9 @@ m3ApiRawFunction(wasmos_xfer_buffer_read) {
     if (!xfer_buffer_can_access(&desc, context_id, BUFFER_BORROW_READ)) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NO_ACCESS);
     }
-    if ((uint32_t)offset + (uint32_t)len > desc.size_bytes) {
-        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_RANGE);
+    rc = xfer_buffer_check_copy_range(offset, len, desc.size_bytes);
+    if (rc != WASMOS_ERR_NONE) {
+        m3ApiReturn(rc);
     }
     m3ApiCheckMem(ptr, (uint32_t)len);
     uint64_t ptr_user = 0;
@@ -1425,8 +1426,9 @@ m3ApiRawFunction(wasmos_xfer_buffer_write) {
     if (!xfer_buffer_can_access(&desc, context_id, BUFFER_BORROW_WRITE)) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NO_ACCESS);
     }
-    if ((uint32_t)offset + (uint32_t)len > desc.size_bytes) {
-        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_RANGE);
+    rc = xfer_buffer_check_copy_range(offset, len, desc.size_bytes);
+    if (rc != WASMOS_ERR_NONE) {
+        m3ApiReturn(rc);
     }
     m3ApiCheckMem(ptr, (uint32_t)len);
     uint64_t ptr_user = 0;

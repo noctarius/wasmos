@@ -103,6 +103,36 @@ class XferMapAliasTest(unittest.TestCase):
             f"{self.session.tail()}\n",
         )
 
+    def test_b_an_offset_past_the_buffer_is_refused(self):
+        """An offset that wraps a 32-bit bound is RANGE, both directions.
+
+        Regression: 2026-11-29-warp-xfer-offset-wrap -- WARP checked
+        `offset + len` in 32 bits, so offset -1 (0xFFFFFFFF) wrapped past the
+        bound and a guest read or wrote kernel memory ~4 GiB beyond its own
+        transfer buffer.
+        """
+        assert self.session is not None
+        mark = self.session.mark()
+        self.session.send("spawn /boot/apps/xfer_map_alias")
+        if not self.session.expect_from(
+            mark, b"[test] xfer map alias done", timeout_s=60
+        ):
+            self.fail(
+                "the probe never finished; an unchecked copy at offset -1 can "
+                "fault in the kernel.\n--- tail ---\n"
+                f"{self.session.tail()}\n"
+            )
+        for direction in (b"read", b"write"):
+            self.assertTrue(
+                self.session.expect_from(
+                    mark, b"[test] xfer range " + direction + b" refused", timeout_s=5
+                ),
+                f"xfer_buffer_{direction.decode()} at offset -1 was not refused "
+                "with xfer_buffer.RANGE, so the bound wrapped and the kernel "
+                "copied outside the buffer.\n--- tail ---\n"
+                f"{self.session.tail()}\n",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

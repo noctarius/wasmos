@@ -515,8 +515,11 @@ static uint32_t warp_xfer_buffer_read(uint32_t buffer_id, uint32_t ptr_off, uint
         return (uint32_t)rc;
     if (!xfer_buffer_can_access(&desc, context_id, BUFFER_BORROW_READ))
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    if (offset + len > desc.size_bytes)
-        return (uint32_t)WASMOS_ERR_XFER_BUFFER_RANGE;
+    /* The guest's i32 arguments arrive as raw words; reinterpreting them
+     * signed is what makes offset -1 a refusal rather than 0xFFFFFFFF. */
+    rc = xfer_buffer_check_copy_range((int32_t)offset, (int32_t)len, desc.size_bytes);
+    if (rc != WASMOS_ERR_NONE)
+        return (uint32_t)rc;
     uint8_t* wasm_ptr = warp_mem(ctx, ptr_off, len);
     if (!wasm_ptr)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_RANGE;
@@ -556,8 +559,11 @@ static uint32_t warp_xfer_buffer_write(uint32_t buffer_id, uint32_t ptr_off, uin
         return (uint32_t)rc;
     if (!xfer_buffer_can_access(&desc, context_id, BUFFER_BORROW_WRITE))
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    if (offset + len > desc.size_bytes)
-        return (uint32_t)WASMOS_ERR_XFER_BUFFER_RANGE;
+    /* The guest's i32 arguments arrive as raw words; reinterpreting them
+     * signed is what makes offset -1 a refusal rather than 0xFFFFFFFF. */
+    rc = xfer_buffer_check_copy_range((int32_t)offset, (int32_t)len, desc.size_bytes);
+    if (rc != WASMOS_ERR_NONE)
+        return (uint32_t)rc;
     uint8_t* wasm_ptr = warp_mem(ctx, ptr_off, len);
     if (!wasm_ptr)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_RANGE;

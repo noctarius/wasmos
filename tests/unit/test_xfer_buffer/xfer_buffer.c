@@ -34,6 +34,36 @@ static void check(test_stats_t* stats, int condition, const char* name) {
     }
 }
 
+/* Regression: 2026-11-29-warp-xfer-offset-wrap -- WARP bounded a guest copy
+ * with `offset + len` in 32 bits, so offset -1 (0xFFFFFFFF) wrapped to len - 1,
+ * passed, and the kernel read or wrote ~4 GiB past the buffer's frames. The
+ * shared check takes the guest's i32 arguments as passed. */
+static void test_copy_range_contract(test_stats_t* stats) {
+    check(stats, xfer_buffer_check_copy_range(0, 16, 4096) == WASMOS_ERR_NONE, "range: inside");
+    check(stats,
+          xfer_buffer_check_copy_range(4080, 16, 4096) == WASMOS_ERR_NONE,
+          "range: ending exactly at the size");
+    check(stats,
+          xfer_buffer_check_copy_range(4096, 0, 4096) == WASMOS_ERR_NONE,
+          "range: empty at the end");
+    check(stats,
+          xfer_buffer_check_copy_range(4081, 16, 4096) == WASMOS_ERR_XFER_BUFFER_RANGE,
+          "range: one byte past the size");
+    check(stats,
+          xfer_buffer_check_copy_range(-1, 16, 4096) == WASMOS_ERR_XFER_BUFFER_RANGE,
+          "range: offset -1 does not wrap");
+    check(stats,
+          xfer_buffer_check_copy_range((int32_t)0xFFFFFFF0u, 16, 4096) ==
+              WASMOS_ERR_XFER_BUFFER_RANGE,
+          "range: offset whose 32-bit sum with len is 0");
+    check(stats,
+          xfer_buffer_check_copy_range(INT32_MAX, INT32_MAX, 4096) == WASMOS_ERR_XFER_BUFFER_RANGE,
+          "range: largest positive offset and length");
+    check(stats,
+          xfer_buffer_check_copy_range(0, -1, 4096) == WASMOS_ERR_XFER_BUFFER_INVALID_SIZE,
+          "range: negative length");
+}
+
 static void test_acquire_validation(test_stats_t* stats) {
     xfer_buffer_owner_t owner = {0};
     xfer_buffer_owner_t owner_two = {0};
@@ -1909,6 +1939,7 @@ int main(void) {
     test_context_teardown_extended(&stats);
     test_negative_handle_and_zero_context_cases(&stats);
     test_stale_handle_and_identity_cases(&stats);
+    test_copy_range_contract(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

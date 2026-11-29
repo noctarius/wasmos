@@ -2474,6 +2474,19 @@ and the reason it prints names what is missing. Read
   against an older table binds the wrong functions on a newer kernel
   (TODO in `architecture/13`, "AOT Binaries"). A per-record ABI tag would let
   the kernel fall back to the bytecode.
+- [x] [BUG][P1] A WARP ring-3 guest resumed after a preemption took its next
+  trap or host call at the top of its thread's kernel stack, 4 KiB (the red
+  zone) above the kernel frames that made the ring-3 call; a host-call chain
+  deeper than that overwrote them, and `pm_app_entry` resumed with garbage
+  locals (`aarch64_unhandled_exception` in `wasmos_app_stop` or
+  `process_set_exit`, `aarch64_warp_smp` boot-and-init, `test_supervisor`).
+  The ring-3 entry stack pointer is now per thread
+  (`thread_t.warp_r3_entry_sp`) and the dispatch publishes it.
+  Regression: 2026-11-29-warp-r3-entry-stack. No host test reaches it (it
+  needs a preemption in ring 3 and a real trap path); evidence is QEMU under
+  TCG, `test_supervisor` on `aarch64_warp_smp`: 4/4 runs panicked without the
+  fix, 4/4 passed with it, and 2/2 passed with only the red zone raised to
+  64 KiB.
 - [x] [BUG][P2] A single-CPU WARP system never echoed the first CLI command
   after boot (`aarch64_warp_single`, `run-qemu-test`'s `halt`): the keys were
   typed while no serial driver held COM1 yet and were lost, not a WARP

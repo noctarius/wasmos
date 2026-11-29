@@ -145,6 +145,21 @@ Points that repeatedly matter:
   different components' lines is not guaranteed — match each independently.
 - A test that needs no NIC should set `WASMOS_QEMU_NIC_MODEL=none`; one that
   needs it must NOT (see `test_virtio_net_notify_e2e`).
+- **Anchor a log needle to its unit.** A bare `"; restart 1 in "` matched
+  another test's unit in the same session; `"[supervisor] sv-x ended"` cannot.
+- **Read a table by the shape of its rows, not by word count.** The console is
+  shared, so another process's line can land between `svc list` rows; a
+  five-word log line parsed as a row becomes a phantom unit. Match the row
+  (`tests/test_supervisor.py` `_list_rows`).
+- **`session.buf` grows only while the session pumps.** `time.sleep()` and then
+  reading `buf` sees nothing new. Wait with `expect_from(mark, ...)`, or
+  `send_command(cmd)` and search from the offset it returns.
+- **Give a spawn-heavy test a boot of its own.** Under WARP every process that
+  starts and ends leaks ~2 of the 256 `g_mmap_table` entries (docs/TASKS.md,
+  `[BUG][P1]`), so a session that has spawned ~90 processes stops loading
+  modules; and at most 48 wasm processes run at once (kernel linear-memory
+  slots). A test that would push a shared session past either fails the tests
+  after it, not itself (`SupervisorTableTests`).
 
 ## Step 2: Assign it to a battery
 
@@ -180,6 +195,11 @@ WASMOS_TEST_BATTERY=filesystem ninja -C out/<dir> run-qemu-cli-test
 ninja -C out/<dir> run-qemu-cli-test
 ```
 
+To run a module by hand with exactly the target's environment, take it from
+the tree's own `run-qemu-cli-test` line in `out/<dir>/build.ninja` (the
+`cmd = cd ... && VAR=... python ...` line): it names the architecture, the
+firmware, every disk image and the SMP count for that tree.
+
 `run-qemu-cli-test` brings `out/<dir>/esp` and the disk images up to date,
 exports the `WASMOS_ESP` / `WASMOS_KERNEL` / image / OVMF / SMP environment the
 framework reads (`scripts/system/BUILD.py`), and sets
@@ -207,6 +227,14 @@ ninja -C out/<dir> run-qemu-test   # boot gate, always
 ## Diagnosing a failure
 
 - Serial output is not always clean; `grep -a` rather than `grep`.
+- **A timed-out `expect` dumps every process's wait state** (`=== [stall-dump]`,
+  `QemuSession.dump_stall_state`). Read it before adding markers: it is what
+  found both process-manager <-> fs-manager wait cycles.
+- **A loaded host stalls x86 boots.** Under TCG, every boot of a run can time
+  out before the prompt while the guest is still printing (`[stall-dump]`
+  shows live progress, not a wait cycle). Check `uptime` and for stray
+  `qemu-system-*` processes before reading it as a regression; aarch64 under
+  HVF is far less sensitive.
 - **A test that mutates the filesystem must clean up first, not after.** The ESP
   persists between local runs, so a test that creates something and leaves it
   passes once and fails forever after, while CI's fresh ESP passes every time --

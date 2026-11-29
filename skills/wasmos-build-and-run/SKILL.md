@@ -142,3 +142,11 @@ one runtime; state which you ran.
   build. Run `ninja -C <dir>` before running a Python test directly, and point
   it at the tree with `WASMOS_ESP` / `WASMOS_KERNEL` (the targets set both).
 - Use LLVM `clang`, not AppleClang: `./configure <dir> ... --clang=/opt/homebrew/opt/llvm/bin/clang`.
+- `./configure` on a new directory repoints the repo-root
+  `compile_commands.json` symlink (what CLion/clangd index) at that tree.
+  Point it back (`ln -sfn out/<dir>/compile_commands.json compile_commands.json`)
+  after configuring a scratch tree.
+- A loaded host makes x86 TCG boots miss their deadlines while the guest still
+  prints. Check `uptime` and for leftover `qemu-system-*` processes (kill only
+  ones you started) before trusting a failure
+  (`skills/wasmos-integration-test`, "Diagnosing a failure").

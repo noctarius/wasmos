@@ -64,6 +64,14 @@ the same manifest, so a new `.c` needs no other edit.
   a project target." Verify coverage: a file's realpath appears in
   `out/<dir>/compile_commands.json`. See `skills/wasmos-ide-targets`.
 
+## Teardown order
+
+A kernel object a process holds by physical address without a pin (its
+console ring, `klog_release_ring`) is released in the reap path BEFORE
+`xfer_buffer_drop_context`; otherwise the kernel writes into a freed ring
+after the process is gone. Restarting a service is what exposes the order
+(`src/kernel/process.c`).
+
 ## Host unit tests
 - Live in `tests/unit/`, wired into the `run-kernel-unit-tests` target by the
   `TESTS` table in `tests/unit/BUILD.py`: a `(CC, name, args)` entry builds the

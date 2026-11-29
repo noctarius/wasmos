@@ -186,3 +186,12 @@ client. Remove debug markers before committing.
 - Keep `libc`/`libsys` and their per-runtime wrappers in sync (repo rule).
 - Never modify `libs/warp` or `libs/wasm3`.
 - Prefer class registration + discovery (`svc.class`) over hardwired names.
+- The wasm libc `printf` has no `%.*s`: it prints the directive literally and
+  shifts every later argument. Host tests do not catch it; copy into a
+  terminated buffer instead.
+- Zero a `wasmos_sys_svc_watch_t` (and any watch record) before its first start.
+- A `wasmos_sys_event_loop_t` pumped from ANOTHER loop must give up its own
+  select set (`select_id = -1`), or `event_loop_poll` parks on it.
+- A client whose loop is pumped only by its own requests never sees a peer's
+  `WASMOS_IPC_HANGUP` once that peer is dead: pump pushed messages from the
+  idle wait too. Restarting the peer under the supervisor is what exposes it.

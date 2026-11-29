@@ -663,13 +663,19 @@ Tables](35-kernel-object-tables.md)) in the supervisor's own heap: it grows with
 the submissions, so the number of units is bounded by that heap alone, and a
 submission is refused `WASMOS_ERR_SUPERVISOR_NO_SPACE` only when it cannot
 grow. A unit's id, not its slot, is what a reply in flight finds it by, and a
-retracted unit's id is never handed to the next unit. `SUPERVISOR_IPC_LIST_REQ`
-reports the units in submission order; a caller whose room was short (`count <
-total`) asks again with room for `total`, as `svc list` does.
+retracted unit's id is never handed to the next unit; a retracted unit is
+released at once, inside a walk of the table too, which idtable guarantees.
+`SUPERVISOR_IPC_LIST_REQ` reports the units in submission order (sorted by id
+once per listing, O(n log n)); a caller whose room was short (`count < total`)
+asks again with room for `total`, as `svc list` does. `svc` asks three times;
+a listing still short after that is reported as incomplete, and `svc status`
+then does not claim that a unit missing from it does not exist.
 
 **Lifecycle.** Every spawn is a `PROC_IPC_SPAWN_WATCHED` whose notify
 endpoint is the supervisor's own, one in flight at a time, so the spawn reply
-precedes every event of the child. A unit moves through
+precedes every event of the child. The earliest-submitted due unit is sent
+first; one whose request cannot be sent waits `backoff_min_ms` without a
+failure counted, and the next due unit is sent meanwhile. A unit moves through
 
 ```
 spawn-due -> spawning -> starting --READY--> running --stable--> stable
@@ -743,7 +749,9 @@ script has run; the units held then are the boot set. When every required or
 critical one is *up* -- READY, and a probe answered when probed; not stable,
 which would add 10 s to every boot -- the supervisor logs `[supervisor] boot
 complete at <ms> ms: <n> required units up` once, or `[supervisor] boot
-failed: required unit <unit> ...` when one fails first. This line, not "the
+failed: required unit <unit> ...` when one fails first; of several failed
+units it names the earliest submitted, the boot chain's root cause rather than
+a unit that went down with it. This line, not "the
 shell printed a prompt", is what the test harness waits for.
 
 **Operator view.** `SUPERVISOR_IPC_LIST_REQ` writes one

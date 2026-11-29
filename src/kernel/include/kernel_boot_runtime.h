@@ -39,7 +39,8 @@ void kernel_boot_exception_test(void);
 /* With the boot option debug.el0_fault_test=all, spawn under `init_pid` one
  * EL0 fault probe per class kernel_ring3_spawn_el0_fault_probe knows, logging
  * "[el0-fault-test] <class> pid=<pid>" for each, so a test can check that every
- * class ends its process and nothing else. aarch64 only; on x86_64, whose
+ * class ends its process and nothing else. The probes are auto-reaped, so none
+ * stays behind as a zombie. aarch64 only; on x86_64, whose
  * fault probes run in the ring-3 smoke suite, it logs that and returns. */
 void kernel_boot_el0_fault_test(uint32_t init_pid);
 

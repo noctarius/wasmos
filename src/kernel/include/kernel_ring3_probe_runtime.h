@@ -7,8 +7,10 @@
 /* Spawn a ring-3 probe process under parent_pid, writing its pid to *out_pid.  Each loads
  * a small hand-assembled payload into a fresh user address space and starts it parked, so
  * the caller can wait on the pid.  All return 0 on success and -1 on a NULL out_pid, a
- * missing payload, a failed spawn, or a failed mapping; on failure *out_pid may already
- * hold the pid of a spawned-but-unusable process.
+ * missing payload, a failed spawn, or a failed mapping. On failure the native and
+ * thread-lifecycle probes may leave *out_pid holding the pid of a spawned-but-unusable
+ * process; the fault probes below kill and reap theirs, so *out_pid then names no
+ * process.
  *
  * kernel_ring3_spawn_native_probe runs a payload that exercises the normal syscall path;
  * kernel_ring3_spawn_thread_lifecycle_probe exercises ring-3 thread create/exit. */

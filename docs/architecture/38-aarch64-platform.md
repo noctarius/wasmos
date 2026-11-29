@@ -233,6 +233,9 @@ whose reason names what is missing.
 - Stopping a CPU that spins with IRQs masked on a GIC with two security
   states: there Group 0 is the secure world's, and the stop would need a GICv3
   pseudo-NMI (priority masking through `ICC_PMR_EL1`).
+- Containment of an SError taken from EL0: it is asynchronous, so the process
+  current when it arrives need not be the one that caused it; deciding needs
+  the RAS syndrome (`aarch64_exception` TODO).
 - ASIDs, so an address-space switch need not flush the TLB.
 - Runtime mode setting through virtio-gpu, and virtio-gpu 3D.
 - A framebuffer for firmware without a GOP (x86_64's 0xCF8 scan has no

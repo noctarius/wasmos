@@ -156,6 +156,9 @@ void kernel_boot_el0_fault_test(uint32_t init_pid) {
             klog_printf("[el0-fault-test] %s spawn failed\n", classes[i]);
             continue;
         }
+        /* Nothing waits for a probe's exit status: the test reads the
+         * terminate line. Auto-reap frees the slot as soon as it faults. */
+        (void)process_set_auto_reap(pid, 1);
         klog_printf("[el0-fault-test] %s pid=%u\n", classes[i], (unsigned)pid);
     }
 #else

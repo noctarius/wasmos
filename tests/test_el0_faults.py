@@ -58,13 +58,16 @@ class El0FaultTest(unittest.TestCase):
             cls.session.send("halt")
             cls.session.close()
 
-    def _log(self) -> bytes:
-        assert self.session is not None
-        return self.session.buf + self.session.syslog_tail(1 << 20).encode()
-
     def test_a_every_class_ends_its_process(self):
         """Each probe class is terminated, and its terminate line names it."""
-        log = self._log()
+        assert self.session is not None
+        # The probes are unparked during boot and fault whenever a CPU first
+        # runs them, which on a loaded runner can be after the prompt is up.
+        # Wait for every terminate line rather than reading the log once.
+        waited = self.session.syslog_wait_count(
+            "[cpu] user exception terminate", len(CLASSES), timeout_s=60
+        )
+        log = self.session.buf + (waited or self.session.syslog_tail(1 << 20)).encode()
         spawned = {
             m.group(1).decode(): m.group(2).decode() for m in SPAWNED.finditer(log)
         }

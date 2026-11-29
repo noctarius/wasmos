@@ -834,6 +834,9 @@ linked feature documents for rationale and rollout plans.
   secondaries started through PSCI `CPU_ON`, and runs every QEMU battery on the
   SMP configuration, in CI on an aarch64-linux runner; `run-qemu-test` and
   `run-qemu-ring3-threading-test` pass. It drives: EL0/EL1 with `svc` syscalls,
+  with every synchronous exception from EL0 ending only the faulting process
+  (exit -11, `PROC_EXIT_REASON_FAULTED`; `tests/test_el0_faults.py`; an SError
+  from EL0 still panics),
   TTBR0/TTBR1 paging with the x86_64 slot geometry, GICv3 SPIs, MSI/MSI-X
   through the ITS, PCIe through ECAM, ACPI devices plus a board table, the
   PL011 console, virtio-blk as the boot disk, virtio-net, -rng, -console, the

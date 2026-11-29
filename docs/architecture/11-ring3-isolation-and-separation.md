@@ -18,7 +18,8 @@ an abort the memory service resolves -- an undefined instruction, `BRK`, a PC
 alignment fault, an unresolved abort -- terminates only the process, with exit
 status -11 and `PROC_EXIT_REASON_FAULTED` (`aarch64_exception`). The boot
 option `debug.el0_fault_test=all` raises each provokable class from EL0
-(`tests/test_el0_faults.py`).
+(`tests/test_el0_faults.py`). An SError taken from EL0 is asynchronous and is
+not contained: it still panics the kernel (`docs/TASKS.md`, "arm64 Port").
 
 ---
 

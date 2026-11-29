@@ -264,18 +264,18 @@ static int spawn_ring3_fault_probe_named(uint32_t parent_pid, const char* name, 
     }
     proc = process_get(*out_pid);
     if (!proc) {
-        return -1;
+        goto discard;
     }
     ctx = mm_context_get(proc->context_id);
     if (!ctx) {
-        return -1;
+        goto discard;
     }
     if (mm_context_region_for_type(ctx, MEM_REGION_WASM_LINEAR, &linear) != 0 ||
         mm_context_region_for_type(ctx, MEM_REGION_STACK, &stack) != 0) {
-        return -1;
+        goto discard;
     }
     if (linear.phys_base == 0 || linear.size < code_size || stack.base == 0 || stack.size < 16u) {
-        return -1;
+        goto discard;
     }
     if (map_linear_pages(ctx->root_table,
                          linear.base,
@@ -283,10 +283,10 @@ static int spawn_ring3_fault_probe_named(uint32_t parent_pid, const char* name, 
                          code_size,
                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER) !=
         0) {
-        return -1;
+        goto discard;
     }
     if (mm_copy_to_user(proc->context_id, linear.base, code, code_size) != 0) {
-        return -1;
+        goto discard;
     }
     /* Make the copied code visible to instruction fetch (a no-op on x86_64). */
     paging_sync_instruction_cache(ptr_cast(void, (linear.phys_base | KERNEL_HIGHER_HALF_BASE)),
@@ -296,7 +296,7 @@ static int spawn_ring3_fault_probe_named(uint32_t parent_pid, const char* name, 
                          linear.phys_base,
                          code_size,
                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC | MEM_REGION_FLAG_USER) != 0) {
-        return -1;
+        goto discard;
     }
     stack_top_page_virt = (stack.base + stack.size - 1u) & ~0xFFFULL;
     stack_top_page_phys = (stack.phys_base + stack.size - 1u) & ~0xFFFULL;
@@ -306,7 +306,7 @@ static int spawn_ring3_fault_probe_named(uint32_t parent_pid, const char* name, 
                          0x1000u,
                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER) !=
         0) {
-        return -1;
+        goto discard;
     }
     list_iter_t it;
     mem_region_t* region = (mem_region_t*)list_first(&ctx->regions, &it);
@@ -321,11 +321,19 @@ static int spawn_ring3_fault_probe_named(uint32_t parent_pid, const char* name, 
     user_rip = linear.base;
     user_rsp = stack.base + stack.size - 16u;
     if (process_set_user_entry(*out_pid, user_rip, user_rsp) != 0) {
-        return -1;
+        goto discard;
     }
     process_unpark_pid(*out_pid);
     klog_printf("[kernel] %s pid=%016llx\n", name, (unsigned long long)*out_pid);
     return 0;
+
+discard:
+    /* The child is parked and has never run. Killing it with auto-reap set
+     * frees its slot and address space at once, so a failed probe leaves no
+     * process behind for the rest of the boot. */
+    (void)process_set_auto_reap(*out_pid, 1);
+    (void)process_kill(*out_pid, -1);
+    return -1;
 }
 
 /* The twelve fault probes below share one shape. Each blob opens with

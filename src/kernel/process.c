@@ -2837,8 +2837,14 @@ static int process_schedule_once_impl(void) {
      * and a sibling entering the kernel on the same stack would overwrite it,
      * so the blocked thread would return to user mode through the sibling's
      * frame. A main thread has no kstack of its own and runs on the process
-     * stack. */
+     * stack. A thread inside a WARP ring-3 call enters below the kernel frames
+     * that made the call (thread_t.warp_r3_entry_sp), not at the stack top. */
     uintptr_t entry_stack_top = thread->kstack_top ? thread->kstack_top : proc->stack_top;
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    if (thread->warp_r3_entry_sp != 0) {
+        entry_stack_top = thread->warp_r3_entry_sp;
+    }
+#endif
     cpu_set_kernel_stack((uint64_t)(entry_stack_top - 16u));
     /* Restore the wasm3 heap binding saved when this thread last yielded. */
     cpu_local()->wasm3_heap_bound_pid = thread->wasm3_heap_bound_pid;

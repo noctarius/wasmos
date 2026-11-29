@@ -760,7 +760,7 @@ class SupervisorTableTests(unittest.TestCase):
                 self, self.session, f"{name} {PROBE} parent={parent} -- stay {name}"
             )
         out = _svc(self, self.session, "list")
-        self.assertNotIn("not shown", out, out)
+        self.assertNotIn("listing incomplete", out, out)
         rows = _list_rows(self, self.session)
         self.assertGreaterEqual(len(rows), target, f"svc list showed {sorted(rows)}")
         for name in names:

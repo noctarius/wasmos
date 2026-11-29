@@ -98,8 +98,14 @@ int idtable_free(idtable_t* table, uint32_t id);
  * Walk the live elements: idtable_first returns one, or NULL when there are
  * none, and binds `it`; idtable_next returns the following one, or NULL at the
  * end. The order is unspecified (the store's, list.h) and is not allocation
- * order. Freeing an element invalidates the walk, as any list_remove does: a
- * caller that frees while walking restarts the walk or collects first.
+ * order.
+ *
+ * A walk SURVIVES idtable_free of any element, the one it just returned
+ * included: the freed element is not returned again and every other live
+ * element is returned exactly once. The store is always the ARRAY_CHUNK list,
+ * whose removal never moves or frees memory (list.h). A freed element's
+ * pointer must not be used afterwards. An element allocated during a walk may
+ * go unseen by it.
  */
 void* idtable_first(idtable_t* table, list_iter_t* it);
 void* idtable_next(list_iter_t* it);

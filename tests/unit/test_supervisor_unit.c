@@ -72,12 +72,11 @@ static void table_init(sv_table_t* t) {
     CHECK(sv_table_init(t) == 0, "the table initialises");
 }
 
-/* Parses `spec` at `now` and admits it into `t` from submitter 1; returns the
- * held unit. */
+/* Parses `spec` at `now` and admits it into `t`; returns the held unit. */
 static sv_unit_t* put_at(sv_table_t* t, const char* spec, uint32_t now) {
     sv_unit_t u = parse_ok(spec, now);
     sv_unit_t* held = 0;
-    CHECK(sv_units_admit(t, &u, 1u, &held) == 0 && held != 0, spec);
+    CHECK(sv_units_admit(t, &u, &held) == 0 && held != 0, spec);
     return held;
 }
 
@@ -385,7 +384,7 @@ static void test_the_list_reports_each_held_unit(void) {
     start(pr, 40, 0);
     (void)sv_unit_exited(pr, &k_timing, 7, PROC_EXIT_REASON_TRAPPED, 100);
     CHECK(sv_unit_retract(gone, &v) == 0 && v == SV_VERDICT_RETRACTED, "one is retracted");
-    sv_unit_clear(gone);
+    sv_units_release(&t, gone);
 
     CHECK(list(&t, out, 4, &total) == 2, "two records, a retracted unit skipped");
     CHECK(total == 2, "two units held");
@@ -455,10 +454,9 @@ static void test_the_table_holds_every_unit_submitted(void) {
     idtable_destroy(&t);
 }
 
-/* A retracted unit is skipped at once and its slot returned at the reap; its
- * id is not handed to the unit that takes its name next, so a late reply for
- * the old unit finds nothing. */
-static void test_a_retracted_unit_is_reaped_and_its_id_not_reused(void) {
+/* A retracted unit is released at once; its id is not handed to the unit
+ * that takes its name next, so a late reply for the old unit finds nothing. */
+static void test_a_retracted_unit_is_released_and_its_id_not_reused(void) {
     sv_table_t t;
     sv_unit_t* a;
     sv_unit_t* b;
@@ -472,15 +470,13 @@ static void test_a_retracted_unit_is_reaped_and_its_id_not_reused(void) {
     old_id = a->header.id;
     CHECK(sv_units_by_id(&t, old_id) == a, "a unit is found by its id");
     CHECK(sv_unit_retract(a, &v) == 0 && v == SV_VERDICT_RETRACTED, "a is retracted");
-    sv_unit_clear(a);
-    CHECK(a->state == SV_UNIT_FREE && a->header.id == old_id, "cleared in place, its id kept");
-    CHECK(sv_units_find(&t, "a") == 0 && sv_units_by_id(&t, old_id) == 0, "and no longer seen");
+    sv_units_release(&t, a);
+    CHECK(sv_units_find(&t, "a") == 0 && sv_units_by_id(&t, old_id) == 0, "and no longer held");
     for (sv_unit_t* u = sv_table_first(&t, &it); u; u = sv_table_next(&it)) {
         walked++;
         CHECK(u == b, "a walk sees only b");
     }
     CHECK(walked == 1u && sv_units_held(&t) == 1u, "one unit held");
-    CHECK(sv_units_reap(&t) == 1u && sv_units_reap(&t) == 0u, "its slot is reaped once");
     a = put(&t, "a /a2");
     CHECK(a->header.id != old_id && sv_units_by_id(&t, old_id) == 0,
           "the name comes back under a new id");
@@ -512,6 +508,30 @@ static void test_the_next_spawn_is_the_earliest_submitted(void) {
         sv_unit_spawn_sent(sv_units_find(&t, name));
     }
     CHECK(sv_units_next_spawn(&t, &k_timing, 1000) == later, "order is by submission, not slot");
+    idtable_destroy(&t);
+}
+
+/* Regression: 2026-11-29-spawn-head-of-line. The next spawn is always the
+ * earliest-submitted due unit, so a unit whose request could not be sent was
+ * picked again on every tick: no unit submitted after it was ever spawned, and
+ * with its deadline already past the loop parked for 0 ms and spun. */
+static void test_a_unit_whose_request_cannot_be_sent_does_not_hold_the_others(void) {
+    sv_table_t t;
+    sv_unit_t* a;
+    sv_unit_t* b;
+    table_init(&t);
+    a = put_at(&t, "a /a", 1000);
+    b = put_at(&t, "b /b", 1000);
+    CHECK(sv_units_next_spawn(&t, &k_timing, 1000) == a, "a is first");
+    sv_unit_spawn_unsent(a, &k_timing, 1000);
+    CHECK(sv_units_next_spawn(&t, &k_timing, 1000) == b, "b is spawned while a waits");
+    sv_unit_spawn_sent(b);
+    CHECK(sv_units_next_spawn(&t, &k_timing, 1000 + k_timing.backoff_min_ms - 1u) == 0,
+          "a waits out the retry delay");
+    CHECK(sv_units_next_spawn(&t, &k_timing, 1000 + k_timing.backoff_min_ms) == a,
+          "then a is tried again");
+    CHECK(a->state == SV_UNIT_SPAWN_DUE && a->restart_count == 0u,
+          "an unsent request is not a failure");
     idtable_destroy(&t);
 }
 
@@ -737,6 +757,33 @@ static void test_a_required_unit_that_gives_up_fails_the_boot(void) {
     idtable_destroy(&b.t);
 }
 
+/* Regression: 2026-11-29-boot-failure-store-order. The boot check named the
+ * first failed unit the store's walk reached, and the store walks its newest
+ * chunk first: once the table outgrew one chunk, "boot failed: required unit X"
+ * could name a late dependent instead of the earliest-submitted failure, which
+ * is the boot chain's root cause. */
+static void test_a_failed_boot_names_the_earliest_submitted_failure(void) {
+    enum { N = 2 * SV_TABLE_CHUNK };
+    sv_table_t t;
+    sv_unit_t* u[N];
+    const sv_unit_t* failed = 0;
+    table_init(&t);
+    for (uint32_t i = 0; i < (uint32_t)N; ++i) {
+        char spec[48];
+        snprintf(spec, sizeof(spec), "u%u /u.wap class=required restart=never", i);
+        u[i] = put(&t, spec);
+        u[i]->boot = 1;
+        start(u[i], 100u + i, 0);
+    }
+    CHECK(sv_unit_exited(u[1], &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 5) == SV_VERDICT_FAILED,
+          "u1 fails");
+    CHECK(sv_unit_exited(u[N - 1], &k_timing, 1, PROC_EXIT_REASON_TRAPPED, 6) == SV_VERDICT_FAILED,
+          "and so does the last one submitted");
+    CHECK(sv_boot_check(&t, 0, &failed) == SV_BOOT_FAILED && failed == u[1],
+          "the boot fails, naming u1");
+    idtable_destroy(&t);
+}
+
 static void test_an_optional_or_late_unit_does_not_hold_the_boot(void) {
     boot_t b;
     boot_table(&b);
@@ -924,13 +971,13 @@ static void test_a_unit_is_admitted_only_under_a_held_parent(void) {
     table_init(&t);
     (void)put(&t, "p /p");
     sv_unit_t orphan = parse_ok("c /c parent=nobody", 0);
-    CHECK(sv_units_admit(&t, &orphan, 1u, &held) == WASMOS_ERR_SUPERVISOR_NO_PARENT,
+    CHECK(sv_units_admit(&t, &orphan, &held) == WASMOS_ERR_SUPERVISOR_NO_PARENT,
           "a parent that is not held is refused");
     sv_unit_t dup = parse_ok("p /other", 0);
-    CHECK(sv_units_admit(&t, &dup, 1u, &held) == WASMOS_ERR_SUPERVISOR_EXISTS, "a held name");
+    CHECK(sv_units_admit(&t, &dup, &held) == WASMOS_ERR_SUPERVISOR_EXISTS, "a held name");
     child_held = put(&t, "c /c parent=p");
     CHECK(child_held->state == SV_UNIT_SPAWN_DUE, "due like any unit: start order is not gated");
-    CHECK(child_held->header.owner_context_id == 1u, "recorded with its submitter");
+    CHECK(child_held->header.owner_context_id == 0u, "recorded with no owner");
     CHECK(sv_units_find(&t, "c") == child_held && sv_units_find(&t, "zz") == 0, "find");
     idtable_destroy(&t);
 }
@@ -1324,8 +1371,9 @@ int main(void) {
     test_the_list_reports_each_held_unit();
     test_a_short_list_reports_the_total();
     test_the_table_holds_every_unit_submitted();
-    test_a_retracted_unit_is_reaped_and_its_id_not_reused();
+    test_a_retracted_unit_is_released_and_its_id_not_reused();
     test_the_next_spawn_is_the_earliest_submitted();
+    test_a_unit_whose_request_cannot_be_sent_does_not_hold_the_others();
     test_a_spec_names_its_probe_period_in_scaled_seconds();
     test_a_unit_that_names_no_endpoint_is_never_probed();
     test_a_unit_that_answers_stays_up();
@@ -1338,6 +1386,7 @@ int main(void) {
     test_boot_completes_when_every_required_unit_is_up();
     test_a_probed_unit_is_up_once_it_answers();
     test_a_required_unit_that_gives_up_fails_the_boot();
+    test_a_failed_boot_names_the_earliest_submitted_failure();
     test_an_optional_or_late_unit_does_not_hold_the_boot();
     test_a_restarting_required_unit_holds_the_boot();
     test_a_unit_keeps_the_caps_it_was_submitted_with();

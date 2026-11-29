@@ -41,7 +41,10 @@
 /* A listing first asks for room for SVC_LIST_FIRST records. The supervisor's
  * table has no fixed size, so a short room is answered with count < total and
  * the listing is asked again with room for total and SVC_LIST_SLACK more, for
- * units submitted in between; after SVC_LIST_ATTEMPTS it prints what it has. */
+ * units submitted in between. A listing still short after SVC_LIST_ATTEMPTS is
+ * INCOMPLETE: `list` prints what it has and says so, and `status` of a unit
+ * not among the records says the listing was incomplete rather than that no
+ * such unit exists. Both then exit 1. */
 #define SVC_LIST_FIRST 32u
 #define SVC_LIST_SLACK 8u
 #define SVC_LIST_ATTEMPTS 3
@@ -353,10 +356,16 @@ static void svc_fit(uint32_t* width, const char* s) {
     }
 }
 
+/* 1 when the records are short of the units held: the table kept outgrowing
+ * the room asked for (SVC_LIST_ATTEMPTS). */
+static int svc_list_incomplete(void) {
+    return g_list_desc.count < g_list_desc.total;
+}
+
 /* Each column is as wide as its widest value, heading included, plus a
  * two-space gap, so every value sits under its heading whatever the unit
- * names are. */
-static void svc_print_list(void) {
+ * names are. Returns 0, or 1 when the listing is incomplete. */
+static int svc_print_list(void) {
     char line[128];
     char num[16];
     uint32_t col[4] = {0u, 0u, 0u, 0u};
@@ -397,12 +406,19 @@ static void svc_print_list(void) {
             printf("%s%s (status %d)\n", line, svc_end_name(r->last_reason), (int)r->last_status);
         }
     }
-    if (g_list_desc.count < g_list_desc.total) {
-        printf("svc: %u more unit(s) not shown\n", g_list_desc.total - g_list_desc.count);
+    if (svc_list_incomplete()) {
+        printf("svc: listing incomplete: %u of %u units shown; units arrived faster than they "
+               "could be listed\n",
+               g_list_desc.count,
+               g_list_desc.total);
+        return 1;
     }
+    return 0;
 }
 
-/* Returns 0, or 1 when no unit has that name. */
+/* Returns 0, or 1 when no unit of that name is among the records: either none
+ * exists or, when the listing is incomplete, it may be among the units left
+ * out, which is said instead. */
 static int svc_print_status(const char* name) {
     for (uint32_t i = 0; i < g_list_desc.count; ++i) {
         const wasmos_supervisor_unit_record_t* r = &g_records[i];
@@ -433,6 +449,13 @@ static int svc_print_status(const char* name) {
                 "  last end: %s (status %d)\n", svc_end_name(r->last_reason), (int)r->last_status);
         }
         return 0;
+    }
+    if (svc_list_incomplete()) {
+        printf("svc: listing incomplete (%u of %u units); %s was not among them, try again\n",
+               g_list_desc.count,
+               g_list_desc.total,
+               name);
+        return 1;
     }
     printf("svc: no unit named %s\n", name);
     return 1;
@@ -550,8 +573,7 @@ int main(void) {
         return 1;
     }
     if (g_cmd == SVC_LIST) {
-        svc_print_list();
-        return 0;
+        return svc_print_list();
     }
     if (g_cmd == SVC_STATUS) {
         return svc_print_status(spec);

@@ -12,16 +12,20 @@
  * backend.
  *
  * ITERATOR INVALIDATION.  An iterator is bound to the list it was started on
- * and holds the position it last returned.  Any list_remove during a walk
- * invalidates it: under LINKED the node is freed, so the next list_next reads
- * freed memory; under ARRAY_CHUNK the slot is cleared but the walk's own cursor
- * survives, which is a difference callers must not rely on.  Restart the walk
- * after any mutation, or collect victims first and remove them afterwards (the
- * restart-after-each-removal loop in idtable_release_owner is the in-tree
- * pattern).  list_alloc during a walk is not fatal but is not ordered either:
- * the new element may land in a slot the iterator has already passed and go
- * unseen.  Iteration order is unspecified in both backends and differs between
- * them; do not depend on it.
+ * and holds the position it last returned.  What a list_remove during a walk
+ * does to it depends on the backend:
+ *   - LINKED: the node is freed, so the next list_next reads freed memory.
+ *     Restart the walk after any removal, or collect victims first and remove
+ *     them afterwards.
+ *   - ARRAY_CHUNK: GUARANTEED to survive.  A removal only clears its slot's
+ *     in-use flag and zeroes the payload; no slot moves and no chunk is freed
+ *     before list_destroy.  Removing the element the walk just returned, or one
+ *     it has not reached, leaves the walk valid: it continues with the next
+ *     live slot, never returns a removed element, and returns every other
+ *     element exactly once.  idtable relies on this (idtable.h).  list_alloc during a walk is not
+ * fatal but is not ordered either: the new element may land in a slot the iterator has already
+ * passed and go unseen.  Iteration order is unspecified in both backends and differs between them;
+ * do not depend on it.
  *
  * CHOOSING A BACKEND.  Pick ARRAY_CHUNK for many small elements of a fixed
  * size that are allocated and freed repeatedly (its slots are reused, and one
@@ -63,8 +67,8 @@ typedef struct {
     void* impl_state;
 } list_t;
 
-/* Iterator state for list_first / list_next traversal.
- * Invalidated by any list_alloc or list_remove during iteration. */
+/* Iterator state for list_first / list_next traversal.  See ITERATOR
+ * INVALIDATION above for what a list_alloc or list_remove during it does. */
 typedef struct {
     list_t* list;
     void* state0;
@@ -91,17 +95,19 @@ void* list_alloc(list_t* list);
 
 /* Remove elem (must be a pointer previously returned by list_alloc) from the
  * list.  Returns 0 if it was removed, -1 if the list is uninitialised or the
- * pointer names no live element (including a double remove).  Invalidates any
- * live iterator; under LIST_IMPL_LINKED it also frees the memory elem points
- * into. */
+ * pointer names no live element (including a double remove).  Under
+ * LIST_IMPL_LINKED it frees the memory elem points into and invalidates any
+ * live iterator; under LIST_IMPL_ARRAY_CHUNK live iterators survive (ITERATOR
+ * INVALIDATION above). */
 int list_remove(list_t* list, void* elem);
 
 /* Begin iteration; returns the first element or NULL if empty.  Rebinds *iter
  * to this list, so one iterator can be reused across lists sequentially. */
 void* list_first(list_t* list, list_iter_t* iter);
 
-/* Advance to the next element; returns NULL at end.  Undefined if the list was
- * mutated since the iterator's last call -- see ITERATOR INVALIDATION above. */
+/* Advance to the next element; returns NULL at end.  After a removal since the
+ * iterator's last call it is undefined under LINKED and well defined under
+ * ARRAY_CHUNK -- see ITERATOR INVALIDATION above. */
 void* list_next(list_iter_t* iter);
 
 #endif

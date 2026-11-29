@@ -345,10 +345,13 @@ linked feature documents for rationale and rollout plans.
   `wasmos_supervisor_unit_record_t` per unit, into a buffer the caller owns and
   lends READ|WRITE (layout version 3, with the liveness fields and the parent),
   in submission order; `svc list` asks for 32 and asks again with room for the
-  total when that was short. The unit table is an idtable (`src/shared`, doc 35)
-  in the supervisor's heap with no fixed size (it was 32 slots; a boot holds
-  about 23 units); a unit is found by its id across a spawn reply, and a
-  retracted unit's slot is returned at the next tick. All times scale by kenv
+  total when that was short, and says the listing is incomplete if it still is
+  after three tries (`svc status` then does not claim the unit is missing).
+  The unit table is an idtable (`src/shared`, doc 35) in the supervisor's heap
+  with no fixed size (it was 32 slots; a boot holds about 23 units); a unit is
+  found by its id across a spawn reply, a retracted unit is released at once,
+  and a unit whose spawn request cannot be sent is retried after the minimum
+  backoff while the units after it spawn. All times scale by kenv
   `supervisor.timescale` (1-100, default 1). The policy is `supervisor_unit.c`,
   host-tested in `test_supervisor_unit`.
 - Parent links and retraction: a spec's `parent=<unit>` binds a unit to a unit

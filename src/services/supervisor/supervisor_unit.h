@@ -48,7 +48,9 @@ typedef enum {
 } sv_class_t;
 
 typedef enum {
-    SV_UNIT_FREE = 0, /* table slot unused; never reported */
+    /* retracted; released from the table at once (sv_units_release), so never
+     * held or reported */
+    SV_UNIT_FREE = 0,
     /* to be spawned once `deadline` has passed */
     SV_UNIT_SPAWN_DUE = SUPERVISOR_UNIT_STATE_SPAWN_DUE,
     /* spawn request in flight; no pid yet */
@@ -300,11 +302,9 @@ int sv_exit_is_failure(int32_t status, uint32_t reason);
  * handle a reply finds it by: it is never reused while the unit is held, so a
  * late reply for a unit that is gone finds nothing rather than its successor.
  *
- * A unit leaves the table in two steps. Its retraction clears it in place to
- * FREE (sv_unit_clear), which every lookup and walk below skips, and
- * sv_units_reap returns its slot later, outside any walk: a walk is
- * invalidated by a slot's release (list.h), and retractions happen inside
- * walks (a cascade, a retracted tree). */
+ * A retracted unit is released at once (sv_units_release), inside walks too
+ * (a cascade, a retracted tree): idtable guarantees that a walk survives the
+ * release of any element, the one it just returned included. */
 typedef idtable_t sv_table_t;
 
 #define SV_TABLE_CHUNK 8u
@@ -313,11 +313,10 @@ typedef idtable_t sv_table_t;
  * its store cannot be created. */
 int32_t sv_table_init(sv_table_t* table);
 
-/* Walks the held units (any state but FREE) in an unspecified order: first
- * binds `it`, next continues it; both return NULL at the end. A walk survives
- * any change to a unit's fields, retraction included (sv_unit_clear), and
- * nested walks are independent; only sv_units_admit and sv_units_reap
- * invalidate one. */
+/* Walks the held units in an unspecified order: first binds `it`, next
+ * continues it; both return NULL at the end. A walk survives any change to a
+ * unit's fields and the release of any unit (sv_units_release), and nested
+ * walks are independent. A unit admitted during a walk may go unseen by it. */
 sv_unit_t* sv_table_first(sv_table_t* table, list_iter_t* it);
 sv_unit_t* sv_table_next(list_iter_t* it);
 
@@ -330,26 +329,16 @@ sv_unit_t* sv_units_by_id(sv_table_t* table, uint32_t id);
 /* The held unit named `name`, or NULL. */
 sv_unit_t* sv_units_find(sv_table_t* table, const char* name);
 
-/* The held unit with the lowest id above `after` (0 for the first), or NULL:
- * the units in submission order. */
-sv_unit_t* sv_units_after(sv_table_t* table, uint32_t after);
+/* Records a parsed `unit` in a new slot; *out names it. Refused with WASMOS_ERR_SUPERVISOR_EXISTS
+ * when its name is held, WASMOS_ERR_SUPERVISOR_NO_PARENT when it names a parent that is not held or
+ * is being retracted, and WASMOS_ERR_SUPERVISOR_NO_SPACE when the table cannot grow. A unit whose
+ * parent is stopped, failed or degraded is recorded DEGRADED instead of due. */
+int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, sv_unit_t** out);
 
-/* Records a parsed `unit`, submitted from endpoint `submitter`, in a new slot;
- * *out names it. Refused with WASMOS_ERR_SUPERVISOR_EXISTS when its name is
- * held, WASMOS_ERR_SUPERVISOR_NO_PARENT when it names a parent that is not
- * held or is being retracted, and WASMOS_ERR_SUPERVISOR_NO_SPACE when the
- * table cannot grow. A unit whose parent is stopped, failed or degraded is
- * recorded DEGRADED instead of due. */
-int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, uint32_t submitter,
-                       sv_unit_t** out);
-
-/* Clears a retracted unit to FREE in place, keeping its slot and id until
- * sv_units_reap: lookups and walks no longer see it. */
-void sv_unit_clear(sv_unit_t* unit);
-
-/* Returns the slot of every FREE unit to the table. Returns how many went.
- * Not to be called inside a walk. */
-uint32_t sv_units_reap(sv_table_t* table);
+/* Releases a retracted unit's slot. `unit` is invalid afterwards; its id is
+ * not handed out again, so a late reply carrying it finds nothing. Safe
+ * inside a walk (sv_table_first). */
+void sv_units_release(sv_table_t* table, sv_unit_t* unit);
 
 /* 1 when `unit` or any unit bound to it through parent=, at any depth, is
  * critical: retracting it would end the system. */
@@ -359,15 +348,21 @@ int sv_units_subtree_critical(sv_table_t* table, const sv_unit_t* unit);
  * (sv_unit_tick says SPAWN), the one submitted first. NULL when none is. */
 sv_unit_t* sv_units_next_spawn(sv_table_t* table, const sv_timing_t* timing, uint32_t now);
 
+/* The unit's spawn request could not be sent. It stays due without counting
+ * a failure, but not before backoff_min_ms from `now`, so the units submitted
+ * after it are spawned meanwhile and the loop does not spin on it. */
+void sv_unit_spawn_unsent(sv_unit_t* unit, const sv_timing_t* timing, uint32_t now);
+
 /* Takes one SUPERVISOR_IPC_LIST_REQ record, the `index`th; returns 0, or a
  * packed code that ends the listing with it. */
 typedef int32_t (*sv_record_sink_t)(void* user, uint32_t index,
                                     const wasmos_supervisor_unit_record_t* record);
 
 /* Hands the records of the held units, in submission order, to `sink`, at
- * most `capacity` of them. *count gets the records handed over and *total the
- * units held, which exceeds *count when `capacity` was short. Returns 0, or
- * the sink's refusal. */
+ * most `capacity` of them, in O(n log n). *count gets the records handed over
+ * and *total the units held, which exceeds *count when `capacity` was short.
+ * Returns 0, the sink's refusal, or WASMOS_ERR_SUPERVISOR_NO_SPACE when the
+ * order cannot be built (one pointer per unit from container_alloc). */
 int32_t sv_units_list(sv_table_t* table, const sv_timing_t* timing, sv_record_sink_t sink,
                       void* user, uint32_t capacity, uint32_t* count, uint32_t* total);
 
@@ -380,7 +375,8 @@ int sv_unit_is_up(const sv_unit_t* unit);
 typedef enum {
     SV_BOOT_PENDING = 0,
     SV_BOOT_COMPLETE, /* every one of them is up; *count gets how many */
-    SV_BOOT_FAILED,   /* one failed or stopped, so it will not come up; *failed names it */
+    SV_BOOT_FAILED,   /* one failed or stopped, so it will not come up; *failed names the
+                       * earliest submitted of them */
 } sv_boot_t;
 
 sv_boot_t sv_boot_check(sv_table_t* table, uint32_t* count, const sv_unit_t** failed);

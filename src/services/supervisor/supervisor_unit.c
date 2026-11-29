@@ -4,6 +4,7 @@
 
 #include "../../../abi/generated/c/wasmos_constants.h"
 #include "../../../abi/generated/c/wasmos_status.h"
+#include "../../shared/container_alloc.h"
 
 _Static_assert(sizeof(((wasmos_supervisor_unit_record_t*)0)->name) == SV_UNIT_NAME_MAX,
                "a unit name is copied whole into its list record");
@@ -634,19 +635,12 @@ int32_t sv_table_init(sv_table_t* table) {
     return 0;
 }
 
-static sv_unit_t* sv_table_held(sv_unit_t* unit, list_iter_t* it) {
-    while (unit && unit->state == SV_UNIT_FREE) {
-        unit = (sv_unit_t*)idtable_next(it);
-    }
-    return unit;
-}
-
 sv_unit_t* sv_table_first(sv_table_t* table, list_iter_t* it) {
-    return sv_table_held((sv_unit_t*)idtable_first(table, it), it);
+    return (sv_unit_t*)idtable_first(table, it);
 }
 
 sv_unit_t* sv_table_next(list_iter_t* it) {
-    return sv_table_held((sv_unit_t*)idtable_next(it), it);
+    return (sv_unit_t*)idtable_next(it);
 }
 
 uint32_t sv_units_held(sv_table_t* table) {
@@ -659,8 +653,7 @@ uint32_t sv_units_held(sv_table_t* table) {
 }
 
 sv_unit_t* sv_units_by_id(sv_table_t* table, uint32_t id) {
-    sv_unit_t* unit = (sv_unit_t*)idtable_get(table, id);
-    return unit && unit->state != SV_UNIT_FREE ? unit : 0;
+    return (sv_unit_t*)idtable_get(table, id);
 }
 
 sv_unit_t* sv_units_find(sv_table_t* table, const char* name) {
@@ -676,21 +669,7 @@ sv_unit_t* sv_units_find(sv_table_t* table, const char* name) {
     return 0;
 }
 
-/* Ids rise in submission order until the id counter wraps (2^32 - 2
- * submissions), after which this order is merely deterministic. */
-sv_unit_t* sv_units_after(sv_table_t* table, uint32_t after) {
-    list_iter_t it;
-    sv_unit_t* best = 0;
-    for (sv_unit_t* u = sv_table_first(table, &it); u; u = sv_table_next(&it)) {
-        if (u->header.id > after && (!best || u->header.id < best->header.id)) {
-            best = u;
-        }
-    }
-    return best;
-}
-
-int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, uint32_t submitter,
-                       sv_unit_t** out) {
+int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, sv_unit_t** out) {
     sv_unit_t* parent = 0;
     sv_unit_t* slot;
     idtable_header_t header;
@@ -707,7 +686,10 @@ int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, uint32_t submit
             return WASMOS_ERR_SUPERVISOR_NO_PARENT;
         }
     }
-    slot = (sv_unit_t*)idtable_alloc(table, submitter, &status);
+    /* No owner: the table has no per-owner quota and releases nothing by owner
+     * (a unit outlives its submitter, docs/TASKS.md "Tie a unit's lifetime to
+     * its submitter"). */
+    slot = (sv_unit_t*)idtable_alloc(table, 0u, &status);
     if (!slot) {
         return WASMOS_ERR_SUPERVISOR_NO_SPACE;
     }
@@ -724,34 +706,9 @@ int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, uint32_t submit
     return 0;
 }
 
-void sv_unit_clear(sv_unit_t* unit) {
-    idtable_header_t header;
-    if (!unit) {
-        return;
-    }
-    header = unit->header;
-    memset(unit, 0, sizeof(*unit));
-    unit->header = header;
-    unit->state = SV_UNIT_FREE;
-}
-
-uint32_t sv_units_reap(sv_table_t* table) {
-    uint32_t reaped = 0;
-    /* Restarted after each release, which invalidates the walk. */
-    for (;;) {
-        list_iter_t it;
-        sv_unit_t* victim = 0;
-        for (sv_unit_t* u = (sv_unit_t*)idtable_first(table, &it); u;
-             u = (sv_unit_t*)idtable_next(&it)) {
-            if (u->state == SV_UNIT_FREE) {
-                victim = u;
-                break;
-            }
-        }
-        if (!victim || idtable_free(table, victim->header.id) != WASMOS_OK) {
-            return reaped;
-        }
-        reaped++;
+void sv_units_release(sv_table_t* table, sv_unit_t* unit) {
+    if (table && unit) {
+        (void)idtable_free(table, unit->header.id);
     }
 }
 
@@ -777,7 +734,7 @@ static int sv_subtree_critical(sv_table_t* table, const sv_unit_t* unit, uint32_
 }
 
 int sv_units_subtree_critical(sv_table_t* table, const sv_unit_t* unit) {
-    if (!table || !unit || unit->state == SV_UNIT_FREE) {
+    if (!table || !unit) {
         return 0;
     }
     return sv_subtree_critical(table, unit, 0, sv_units_held(table));
@@ -793,6 +750,15 @@ sv_unit_t* sv_units_next_spawn(sv_table_t* table, const sv_timing_t* timing, uin
         }
     }
     return best;
+}
+
+void sv_unit_spawn_unsent(sv_unit_t* unit, const sv_timing_t* timing, uint32_t now) {
+    if (!unit || !timing || unit->state != SV_UNIT_SPAWN_DUE) {
+        return;
+    }
+    /* At least 1 ms, or a zero backoff would leave it due at `now` and
+     * sv_spawn_next would pick it again at once. */
+    unit->deadline = now + (timing->backoff_min_ms > 0u ? timing->backoff_min_ms : 1u);
 }
 
 static void sv_unit_record(const sv_unit_t* u, const sv_timing_t* timing,
@@ -813,23 +779,74 @@ static void sv_unit_record(const sv_unit_t* u, const sv_timing_t* timing,
     memcpy(r->parent, u->parent, sizeof(u->parent));
 }
 
+/* Restores the heap property below `root` in by_id[0..n), largest id on top. */
+static void sv_sift_down(sv_unit_t** by_id, uint32_t root, uint32_t n) {
+    for (;;) {
+        uint32_t child = 2u * root + 1u;
+        sv_unit_t* swap;
+        if (child >= n) {
+            return;
+        }
+        if (child + 1u < n && by_id[child + 1u]->header.id > by_id[child]->header.id) {
+            child++;
+        }
+        if (by_id[root]->header.id >= by_id[child]->header.id) {
+            return;
+        }
+        swap = by_id[root];
+        by_id[root] = by_id[child];
+        by_id[child] = swap;
+        root = child;
+    }
+}
+
+/* Sorts by_id[0..n) by ascending id, in place, in O(n log n). */
+static void sv_sort_by_id(sv_unit_t** by_id, uint32_t n) {
+    for (uint32_t i = n / 2u; i > 0u; --i) {
+        sv_sift_down(by_id, i - 1u, n);
+    }
+    for (uint32_t end = n; end > 1u; --end) {
+        sv_unit_t* top = by_id[0];
+        by_id[0] = by_id[end - 1u];
+        by_id[end - 1u] = top;
+        sv_sift_down(by_id, 0, end - 1u);
+    }
+}
+
+/* Submission order is ascending id: ids rise in submission order until the id
+ * counter wraps (2^32 - 2 submissions), after which the order is merely
+ * deterministic. The store's own walk visits its newest chunk first and reuses
+ * slots, so the held units are collected once and sorted. */
 int32_t sv_units_list(sv_table_t* table, const sv_timing_t* timing, sv_record_sink_t sink,
                       void* user, uint32_t capacity, uint32_t* count, uint32_t* total) {
+    list_iter_t it;
     uint32_t held = sv_units_held(table);
+    uint32_t n = 0;
     uint32_t written = 0;
-    /* Submission order: the boot chain first, then each unit as it came. A
-     * walk in id order is quadratic, which a listing of a few dozen units
-     * affords and the store's own order would not give. */
-    for (sv_unit_t* u = sv_units_after(table, 0); u && sink && written < capacity;
-         u = sv_units_after(table, u->header.id)) {
-        wasmos_supervisor_unit_record_t record;
-        int32_t rc;
-        sv_unit_record(u, timing, &record);
-        rc = sink(user, written, &record);
-        if (rc != 0) {
-            return rc;
+    int32_t rc = 0;
+    sv_unit_t** by_id = 0;
+
+    if (sink && capacity > 0u && held > 0u) {
+        by_id = (sv_unit_t**)container_alloc((size_t)held * sizeof(*by_id));
+        if (!by_id) {
+            return WASMOS_ERR_SUPERVISOR_NO_SPACE;
         }
-        written++;
+        for (sv_unit_t* u = sv_table_first(table, &it); u && n < held; u = sv_table_next(&it)) {
+            by_id[n++] = u;
+        }
+        sv_sort_by_id(by_id, n);
+        for (; written < n && written < capacity; ++written) {
+            wasmos_supervisor_unit_record_t record;
+            sv_unit_record(by_id[written], timing, &record);
+            rc = sink(user, written, &record);
+            if (rc != 0) {
+                break;
+            }
+        }
+        container_free(by_id);
+    }
+    if (rc != 0) {
+        return rc;
     }
     if (count) {
         *count = written;
@@ -840,26 +857,36 @@ int32_t sv_units_list(sv_table_t* table, const sv_timing_t* timing, sv_record_si
     return 0;
 }
 
+/* Of several failed units the earliest submitted is named: the boot chain is
+ * submitted in dependency order, so it is the root cause rather than a unit
+ * that went down with it. */
 sv_boot_t sv_boot_check(sv_table_t* table, uint32_t* count, const sv_unit_t** failed) {
     list_iter_t it;
     uint32_t up = 0;
     int pending = 0;
+    const sv_unit_t* first_failed = 0;
     for (sv_unit_t* u = sv_table_first(table, &it); u; u = sv_table_next(&it)) {
         if (!u->boot || u->cls == SV_CLASS_OPTIONAL) {
             continue;
         }
         if (u->state == SV_UNIT_FAILED || u->state == SV_UNIT_STOPPED ||
             u->state == SV_UNIT_DEGRADED) {
-            if (failed) {
-                *failed = u;
+            if (!first_failed || u->header.id < first_failed->header.id) {
+                first_failed = u;
             }
-            return SV_BOOT_FAILED;
+            continue;
         }
         if (sv_unit_is_up(u)) {
             up++;
         } else {
             pending = 1;
         }
+    }
+    if (first_failed) {
+        if (failed) {
+            *failed = first_failed;
+        }
+        return SV_BOOT_FAILED;
     }
     if (pending) {
         return SV_BOOT_PENDING;

@@ -199,22 +199,31 @@ static int sv_fault_is_trap(void) {
     return sv_env(SV_FAULT_KEY, fault, (int32_t)sizeof(fault)) > 0 && strcmp(fault, "trap") == 0;
 }
 
-/* The unit table, one line per held unit, for the kernel log. */
-static void sv_dump_units(void) {
+/* sv_units_list's sink for sv_dump_units: one kernel-log line per unit. */
+static int32_t sv_dump_record(void* user, uint32_t index,
+                              const wasmos_supervisor_unit_record_t* r) {
     char line[160];
+    (void)user;
+    (void)index;
+    (void)snprintf(line,
+                   sizeof(line),
+                   "[supervisor]   %s %s pid=%u restarts=%u last=%s status=%d\n",
+                   r->name,
+                   sv_state_name((sv_state_t)r->state),
+                   r->pid,
+                   r->restart_count,
+                   r->last_reason == 0 ? "-" : sv_reason_name(r->last_reason),
+                   (int)r->last_status);
+    sv_log(line);
+    return 0;
+}
+
+/* The unit table in submission order, one line per held unit, for the
+ * kernel log. */
+static void sv_dump_units(void) {
     sv_log("[supervisor] unit table:\n");
-    for (const sv_unit_t* u = sv_units_after(&g_units, 0); u;
-         u = sv_units_after(&g_units, u->header.id)) {
-        (void)snprintf(line,
-                       sizeof(line),
-                       "[supervisor]   %s %s pid=%u restarts=%u last=%s status=%d\n",
-                       u->name,
-                       sv_state_name(u->state),
-                       u->pid,
-                       u->restart_count,
-                       u->last_reason == 0 ? "-" : sv_reason_name(u->last_reason),
-                       (int)u->last_status);
-        sv_log(line);
+    if (sv_units_list(&g_units, &g_timing, sv_dump_record, 0, UINT32_MAX, 0, 0) != 0) {
+        sv_log("[supervisor]   (no memory to order the table)\n");
     }
 }
 
@@ -253,21 +262,16 @@ static void sv_critical(const sv_unit_t* u) {
 /* Asks the PM to kill the unit's instance. The end arrives as
  * PROC_IPC_CHILD_EXITED and is judged there, so the kill's own reply carries
  * nothing. */
-static void sv_kill(const sv_unit_t* u) {
-    (void)wasmos_sys_intent_send(&g_loop,
-                                 g_proc_ep,
-                                 g_ep,
-                                 PROC_IPC_KILL,
-                                 (int32_t)u->pid,
-                                 -1,
-                                 0,
-                                 0,
-                                 sv_on_ignored_reply,
-                                 0,
-                                 0);
+static void sv_kill_pid(uint32_t pid) {
+    (void)wasmos_sys_intent_send(
+        &g_loop, g_proc_ep, g_ep, PROC_IPC_KILL, (int32_t)pid, -1, 0, 0, sv_on_ignored_reply, 0, 0);
 }
 
-static void sv_act(sv_unit_t* u, sv_verdict_t verdict);
+static void sv_kill(const sv_unit_t* u) {
+    sv_kill_pid(u->pid);
+}
+
+static int sv_act(sv_unit_t* u, sv_verdict_t verdict);
 
 /* Tells the units bound to `parent` what its verdict means for them, each of
  * whose own verdict tells theirs in turn. */
@@ -279,16 +283,17 @@ static void sv_cascade(const sv_unit_t* parent, sv_verdict_t verdict) {
     }
     for (sv_unit_t* c = sv_table_first(&g_units, &it); c; c = sv_table_next(&it)) {
         if (c != parent && strcmp(c->parent, parent->name) == 0) {
-            sv_act(c, sv_unit_parent_event(c, &g_timing, event, sv_now()));
+            (void)sv_act(c, sv_unit_parent_event(c, &g_timing, event, sv_now()));
         }
     }
 }
 
 /* Logs a verdict and carries out the parts that are not the next spawn, then
- * tells the unit's children. A retracted unit is cleared last: its name is
- * what the log line and the children's lookup read. Its slot is returned at
- * the next tick (sv_units_reap), outside the walks this may run inside. */
-static void sv_act(sv_unit_t* u, sv_verdict_t verdict) {
+ * tells the unit's children. A retracted unit is released last, after the log
+ * line that names it; that is safe inside the walks this runs in (idtable
+ * guarantees it). Returns 1 when `u` was released, so the caller does not
+ * touch it again, and 0 otherwise. */
+static int sv_act(sv_unit_t* u, sv_verdict_t verdict) {
     char line[160];
     switch (verdict) {
     case SV_VERDICT_CASCADE:
@@ -333,8 +338,8 @@ static void sv_act(sv_unit_t* u, sv_verdict_t verdict) {
     case SV_VERDICT_RETRACTED:
         (void)snprintf(line, sizeof(line), "[supervisor] %s retracted\n", u->name);
         sv_log(line);
-        sv_unit_clear(u);
-        return;
+        sv_units_release(&g_units, u);
+        return 1;
     case SV_VERDICT_RESTART:
         sv_log_end(u, "ended");
         (void)snprintf(line,
@@ -380,26 +385,39 @@ static void sv_act(sv_unit_t* u, sv_verdict_t verdict) {
         break;
     }
     sv_cascade(u, verdict);
+    return 0;
 }
 
 /* ----------------------------------------------------------------- spawn */
 
 static void sv_spawn_next(void);
 
-/* `user` is the unit's id. A unit is not freed while its spawn is in flight
- * (sv_unit_retract defers to the reply), so the id finds it. */
+/* `user` is the unit's id. A unit is not released while its spawn is in
+ * flight (sv_unit_retract defers to the reply), so the id finds it. Should it
+ * not, a child the reply reports would run with no unit to watch, probe or
+ * stop it, so it is killed. */
 static void sv_on_spawn_reply(void* user, const wasmos_ipc_message_t* msg) {
     sv_unit_t* u = sv_units_by_id(&g_units, (uint32_t)(uintptr_t)user);
+    int spawned = msg->type == PROC_IPC_RESP && msg->arg0 > 0;
     g_spawn_unit = 0;
     if (!u) {
+        if (spawned) {
+            char line[96];
+            (void)snprintf(line,
+                           sizeof(line),
+                           "[supervisor] pid %d spawned for a unit no longer held; killing it\n",
+                           (int)msg->arg0);
+            sv_log(line);
+            sv_kill_pid((uint32_t)msg->arg0);
+        }
         sv_spawn_next();
         return;
     }
-    if (msg->type == PROC_IPC_RESP && msg->arg0 > 0) {
-        sv_act(u, sv_unit_spawned(u, &g_timing, (uint32_t)msg->arg0, sv_now()));
+    if (spawned) {
+        (void)sv_act(u, sv_unit_spawned(u, &g_timing, (uint32_t)msg->arg0, sv_now()));
     } else {
         int32_t code = msg->type == PROC_IPC_ERROR ? msg->arg1 : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
-        sv_act(u, sv_unit_spawn_failed(u, &g_timing, code, sv_now()));
+        (void)sv_act(u, sv_unit_spawn_failed(u, &g_timing, code, sv_now()));
     }
     sv_spawn_next();
 }
@@ -454,16 +472,26 @@ static int sv_spawn_send(sv_unit_t* u) {
 }
 
 /* Sends the next due spawn, the earliest submitted, unless one is in flight.
- * A unit whose request cannot be sent stays due and is retried on the next
- * tick. */
+ * A unit whose request cannot be sent is deferred (sv_unit_spawn_unsent) and
+ * the next due unit is tried, so one unit's failing request holds up no other
+ * and its passed deadline does not spin the loop. */
 static void sv_spawn_next(void) {
     sv_unit_t* u;
+    char line[128];
     if (g_spawn_unit != 0) {
         return;
     }
-    u = sv_units_next_spawn(&g_units, &g_timing, sv_now());
-    if (u) {
-        (void)sv_spawn_send(u);
+    while ((u = sv_units_next_spawn(&g_units, &g_timing, sv_now())) != 0) {
+        if (sv_spawn_send(u) == 0) {
+            return;
+        }
+        sv_unit_spawn_unsent(u, &g_timing, sv_now());
+        (void)snprintf(line,
+                       sizeof(line),
+                       "[supervisor] %s: spawn request not sent; retry in %u ms\n",
+                       u->name,
+                       g_timing.backoff_min_ms);
+        sv_log(line);
     }
 }
 
@@ -494,28 +522,28 @@ static void sv_on_health_resp(void* user, const wasmos_ipc_message_t* msg) {
 
 /* -------------------------------------------------------------- deadlines */
 
-/* Returns the slots of the units retracted since the last tick, runs every
- * unit's due deadline, then starts the next spawn and bounds the loop's park
- * by the earliest deadline left. A due spawn waiting behind the one in flight
- * is not a deadline: the reply wakes the loop for it. */
+/* Runs every unit's due deadline, then starts the next spawn and bounds the
+ * loop's park by the earliest deadline left. A due spawn waiting behind the
+ * one in flight is not a deadline: the reply wakes the loop for it. */
 static void sv_tick(void) {
     uint32_t now = sv_now();
     uint32_t next = 0;
     int have_next = 0;
     list_iter_t it;
 
-    (void)sv_units_reap(&g_units);
     for (sv_unit_t* u = sv_table_first(&g_units, &it); u; u = sv_table_next(&it)) {
         sv_verdict_t probe;
         if (u->state == SV_UNIT_SPAWN_DUE) {
             continue;
         }
-        sv_act(u, sv_unit_tick(u, &g_timing, now));
+        if (sv_act(u, sv_unit_tick(u, &g_timing, now))) {
+            continue;
+        }
         probe = sv_unit_probe_tick(u, &g_timing, now);
         if (probe == SV_VERDICT_PROBE) {
             sv_probe_send(u);
         } else {
-            sv_act(u, probe);
+            (void)sv_act(u, probe);
         }
     }
     sv_spawn_next();
@@ -592,7 +620,7 @@ static void sv_on_child_exited(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     sv_unit_t* u = sv_unit_by_pid((uint32_t)msg->arg0);
     if (u) {
-        sv_act(u, sv_unit_exited(u, &g_timing, msg->arg1, (uint32_t)msg->arg2, sv_now()));
+        (void)sv_act(u, sv_unit_exited(u, &g_timing, msg->arg1, (uint32_t)msg->arg2, sv_now()));
     }
 }
 
@@ -667,9 +695,9 @@ static void sv_on_submit(void* user, const wasmos_ipc_message_t* msg) {
         sv_reply(msg, rc);
         return;
     }
-    rc = sv_units_admit(&g_units, &unit, (uint32_t)msg->source, &held);
+    rc = sv_units_admit(&g_units, &unit, &held);
     if (rc == 0 && held->state == SV_UNIT_DEGRADED) {
-        sv_act(held, SV_VERDICT_DEGRADED);
+        (void)sv_act(held, SV_VERDICT_DEGRADED);
     }
     sv_reply(msg, rc);
 }
@@ -754,7 +782,7 @@ static void sv_retract_tree(sv_unit_t* u, uint32_t depth, uint32_t held) {
         }
     }
     if (sv_unit_retract(u, &verdict) == 0) {
-        sv_act(u, verdict);
+        (void)sv_act(u, verdict);
     }
 }
 
@@ -825,7 +853,7 @@ static void sv_on_stop(void* user, const wasmos_ipc_message_t* msg) {
         return;
     }
     pid = verdict == SV_VERDICT_CASCADE ? u->pid : 0u;
-    sv_act(u, verdict);
+    (void)sv_act(u, verdict);
     sv_reply_arg(msg, 0, (int32_t)pid);
 }
 
@@ -859,7 +887,7 @@ static void sv_on_start(void* user, const wasmos_ipc_message_t* msg) {
         sv_reply(msg, rc);
         return;
     }
-    sv_act(u, SV_VERDICT_START);
+    (void)sv_act(u, SV_VERDICT_START);
     sv_reply(msg, 0);
 }
 
@@ -998,7 +1026,7 @@ static void sv_seed_boot_units(void) {
         sv_unit_t unit;
         sv_unit_t* held = 0;
         if (sv_spec_parse(k_boot_units[i], &g_timing, sv_now(), &unit) != 0 ||
-            sv_units_admit(&g_units, &unit, (uint32_t)g_ep, &held) != 0) {
+            sv_units_admit(&g_units, &unit, &held) != 0) {
             sv_fatal("[supervisor] cannot record a boot-chain unit\n");
         }
     }

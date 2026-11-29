@@ -35,6 +35,68 @@ SIMPLE = [
 ]
 
 
+def _rsa_test_fixtures(b, probe_wasm):
+    """Two RSA test keys, generated once per build directory: the trusted one's
+    public half is installed in the keyring directory, the other's nowhere. A
+    package signed with each (RSASSA-PSS, SHA-512) starts as a publisher's and is
+    refused, respectively (tests/test_signed_packages.py). Built only with
+    WASMOS_TEST_SIGNING_KEYS: every image that has rsa-test.pem trusts a key
+    whose private half lies in the build directory.
+
+    The packer is an order-only dependency of the key generation: a key is made
+    once, not again whenever the packer is relinked, which would rotate the key
+    and every package signed with it."""
+    packer = b.exports["packer"]
+    for key, bits in (("rsa-test", 3072), ("rsa-untrusted", 2048)):
+        b.command(
+            [f"signing/{key}.key.pem"],
+            [f"./{packer}", "--genkey-rsa", str(bits), f"signing/{key}.key.pem"],
+            order_only=[packer],
+            description=f"KEY signing/{key}.key.pem",
+        )
+    b.command(
+        ["signing/rsa-test.pem"],
+        [
+            f"./{packer}",
+            "--rsa-pubkey-pem",
+            "signing/rsa-test.key.pem",
+            "signing/rsa-test.pem",
+        ],
+        inputs=["signing/rsa-test.key.pem"],
+        implicit=[packer],
+        description="KEY signing/rsa-test.pem",
+    )
+    install(b, "system/keys/rsa-test.pem", b.out / "signing/rsa-test.pem")
+    for name, key in (
+        ("priv_rsa", "rsa-test"),
+        ("priv_rsa_untrusted", "rsa-untrusted"),
+    ):
+        wap = pack(
+            b,
+            name,
+            probe_wasm,
+            b.src("priv_probe/linker.metadata"),
+            aot=False,
+            sign=b.out / f"signing/{key}.key.pem",
+        )
+        install(b, f"apps/{name}.wap", wap)
+    # The untrusted key's public half, for `trust add-key` (tests/test_trust.py).
+    # It is installed where packages live, not in the keyring directory.
+    b.command(
+        ["signing/rsa-untrusted.pem"],
+        [
+            f"./{packer}",
+            "--rsa-pubkey-pem",
+            "signing/rsa-untrusted.key.pem",
+            "signing/rsa-untrusted.pem",
+        ],
+        inputs=["signing/rsa-untrusted.key.pem"],
+        implicit=[packer],
+        description="KEY signing/rsa-untrusted.pem",
+    )
+    install(b, "apps/rsa-untrusted.pem", b.out / "signing/rsa-untrusted.pem")
+
+
 def build(b):
     # chardev_client ships as apps/chardevc.wap and is also embedded in the
     # kernel image as a blob of its bytecode.
@@ -48,6 +110,45 @@ def build(b):
     b.exports.setdefault("kernel.blobs", []).append(
         kernel_blob(b, "chardev_client.wasm")
     )
+
+    # One module packed four ways for tests/test_warp_aot.py: signed with an
+    # AOT binary for every architecture; signed with binaries only for the
+    # architectures other than the tree's; unsigned, with the tree's own; and
+    # signed with a key the kernel does not trust.
+    wap = guest(
+        b,
+        "aot_fat",
+        [b.src("aot_probe/aot_probe.c")],
+        manifest=b.src("aot_probe/linker.metadata"),
+    )
+    install(b, "apps/aotfat.wap", wap)
+    if wap is not None:
+        probe = "aot_fat.wasm"
+        wap = pack(
+            b, "aot_foreign", probe, b.src("aot_probe/foreign.metadata"), aot="foreign"
+        )
+        install(b, "apps/aotforgn.wap", wap)
+        wap = pack(
+            b,
+            "aot_unsigned",
+            probe,
+            b.src("aot_probe/unsigned.metadata"),
+            aot=True,
+            sign=False,
+        )
+        install(b, "apps/aotunsig.wap", wap)
+        # Signed, but with a key this kernel does not trust: a fixed test seed,
+        # not a secret. The kernel must refuse to start it.
+        b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
+        wap = pack(
+            b,
+            "aot_untrusted",
+            probe,
+            b.src("aot_probe/untrusted.metadata"),
+            aot=True,
+            sign=b.out / "signing/untrusted-test-seed.hex",
+        )
+        install(b, "apps/aotuntru.wap", wap)
 
     wap = guest(
         b,
@@ -90,9 +191,10 @@ def build(b):
     )
     install(b, "apps/crypto_smoke.wap", wap)
 
-    # priv_probe's bytecode packed two more ways for the signature policy
-    # (tests/test_signed_packages.py): without a signature, and signed and then
-    # altered by one byte in its payload, so the signature no longer matches.
+    # priv_probe's bytecode packed three more ways for the signature policy
+    # (tests/test_signed_packages.py): without a signature; signed and then
+    # altered by one byte in its payload, so the signature no longer matches;
+    # and signed with the build's app key.
     probe_wasm = "priv_probe.wasm"
     unsigned = pack(
         b,
@@ -115,6 +217,44 @@ def build(b):
         description="TAMPER priv_tampered.wap",
     )
     install(b, "apps/priv_tampered.wap", "priv_tampered.wap")
+    # Signed with the build's app key: trusted, but a publisher's, so its
+    # svc.control is refused while it still starts.
+    publisher = pack(
+        b,
+        "priv_publisher",
+        probe_wasm,
+        b.src("priv_probe/linker.metadata"),
+        aot=False,
+        sign=b.exports["signing.app_seed"],
+    )
+    install(b, "apps/priv_publisher.wap", publisher)
+
+    if b.cfg.get("WASMOS_TEST_SIGNING_KEYS", True):
+        _rsa_test_fixtures(b, probe_wasm)
+
+    # The "start anyway" fixtures (tests/test_trust.py): hello_c signed with the
+    # untrusted Ed25519 test seed, which `trust allow` lets start, and the trust
+    # utility without keyring.admin, whose requests the keyring refuses. The
+    # untrusted RSA key's public half, which `trust add-key` adds, comes with the
+    # RSA test keys (_rsa_test_fixtures).
+    b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
+    wap = pack(
+        b,
+        "hello_untrusted",
+        "hello_c.wasm",
+        b.src("trust_fixtures/hello_untrusted.metadata"),
+        aot=False,
+        sign=b.out / "signing/untrusted-test-seed.hex",
+    )
+    install(b, "apps/hello_untrusted.wap", wap)
+    wap = pack(
+        b,
+        "trust_noadmin",
+        "trust.wasm",
+        b.src("trust_fixtures/trust_noadmin.metadata"),
+        aot=False,
+    )
+    install(b, "apps/trust_noadmin.wap", wap)
 
     for name in SIMPLE:
         wap = guest(

@@ -25,7 +25,10 @@
 /* Container version the packer (scripts/make_wasmos_app.c) emits, and the only one
  * the parser accepts.  The version is bound to an exact header_size, so a blob whose
  * header_size disagrees is rejected rather than reinterpreted. */
-#define WASMOS_APP_VERSION 11u
+#define WASMOS_APP_VERSION 12u
+/* Most WARP AOT binaries one package carries: one per architecture it ships
+ * compiled code for (v12). */
+#define WASMOS_APP_MAX_COMPILED 4u
 /* On-wire width of the subsystem tag field (v5+).  Struct fields that hold a parsed tag
  * are this + 1 so the tag is always NUL-terminated in memory. */
 #define WASMOS_APP_SUBSYSTEM_TAG_LEN 8u
@@ -58,9 +61,28 @@
 #define WASMOS_APP_MEM_HINT_IPC 3u
 #define WASMOS_APP_MEM_HINT_DEVICE 4u
 
-/* Byte length of a package signature: Ed25519 (RFC 8032), over every byte of the
- * package before it. */
-#define WASMOS_APP_SIGNATURE_LEN 64u
+/* The signature record that ends a signed package: a 20-byte head -- u16
+ * algorithm, u16 signature length, the 16-byte id of the signing key -- then the
+ * signature, over every byte of the package before the record.  The header's
+ * signature_size is the record's whole length.  The head is not signed: the
+ * algorithm and key id only say where to look, and naming the wrong ones makes
+ * verification fail.  A key's id is the first 16 bytes of the BLAKE2b-256 hash of
+ * its DER SubjectPublicKeyInfo, so the keyring and the packer derive it alike. */
+#define WASMOS_APP_SIG_HEAD_LEN 20u
+#define WASMOS_APP_SIG_KEY_ID_LEN 16u
+/* Ed25519 (RFC 8032), over the signed bytes themselves. */
+#define WASMOS_APP_SIG_ALG_ED25519 1u
+#define WASMOS_APP_SIG_ED25519_LEN 64u
+/* RSA-PSS with SHA-512, over the SHA-512 digest of the signed bytes. */
+#define WASMOS_APP_SIG_ALG_RSA_PSS_SHA512 2u
+#define WASMOS_APP_SIG_RSA_MIN_LEN 256u
+#define WASMOS_APP_SIG_RSA_MAX_LEN 512u
+/* Longest DER SubjectPublicKeyInfo the kernel keeps: a 4096-bit RSA key is 550
+ * bytes. */
+#define WASMOS_APP_MAX_KEY_DER 600u
+
+/* How far a package is trusted (wasmos_app_trust): WASMOS_APP_TRUST_*. */
+#include "image_trust.h"
 
 /* Capacities of the fixed-size tables in wasmos_app_desc_t.  A header count above any of
  * these makes wasmos_app_parse reject the whole package rather than truncate — a
@@ -138,13 +160,26 @@ typedef struct {
     char subsystem_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
     const uint8_t* wasm_bytes;
     uint32_t wasm_size;
-    const uint8_t* compiled_bytes; /* pre-compiled WARP AOT binary; NULL if absent */
-    uint32_t compiled_size;
-    /* The package's Ed25519 signature (WASMOS_APP_SIGNATURE_LEN bytes, the last in
-     * the blob) and the length of what it signs: every byte before it.  NULL and 0
-     * for an unsigned package.  Parsing locates the signature; whether it is valid
-     * is wasmos_app_signature_valid's question. */
+    /* The package's WARP AOT binaries, one per architecture, each tagged with the
+     * ELF e_machine of the code it holds (EM_X86_64, EM_AARCH64).  WARP records no
+     * ISA in a compiled binary, so the tag is the only thing that keeps a binary
+     * for one architecture from executing on another; wasmos_app_compiled_for
+     * selects by it.  The parser guarantees non-zero sizes and distinct tags. */
+    uint32_t compiled_count;
+    struct {
+        uint16_t machine;
+        const uint8_t* bytes;
+        uint32_t size;
+    } compiled[WASMOS_APP_MAX_COMPILED];
+    /* The package's signature record (WASMOS_APP_SIG_*): the signature's bytes, their
+     * length and algorithm, the signing key's id, and the length of what it signs,
+     * every byte before the record.  signature is NULL and signed_size 0 for an
+     * unsigned package.  Parsing locates the record; whether it verifies is
+     * wasmos_app_trust's question. */
     const uint8_t* signature;
+    uint32_t signature_len;
+    uint16_t signature_alg;
+    uint8_t signature_key_id[WASMOS_APP_SIG_KEY_ID_LEN];
     uint32_t signed_size;
     const uint8_t* name;
     uint32_t name_len;
@@ -184,6 +219,7 @@ typedef struct {
     uint32_t module_size;
     const uint8_t* compiled_bytes;
     uint32_t compiled_size;
+    uint32_t compiled_status; /* WASMOS_APP_AOT_* */
     const char* entry_export;
     uint32_t stack_size;
     uint32_t heap_size;
@@ -254,7 +290,7 @@ struct wasmos_subsystem_ops {
  * itself).  `image_name` is the package's name, borrowed and not NUL-terminated,
  * for the granter's log line. */
 typedef struct {
-    uint8_t image_signed;
+    uint8_t image_trust; /* WASMOS_APP_TRUST_* */
     uint32_t requester_cap_mask;
     const uint8_t* image_name;
     uint32_t image_name_len;
@@ -268,11 +304,95 @@ typedef int (*wasmos_app_capability_granter_t)(uint32_t owner_context_id, const 
                                                uint32_t name_len, uint32_t flags,
                                                const wasmos_app_grant_ctx_t* ctx);
 
-/* 1 when the package carries a signature (wasmos_app_desc_t.signature) that is a valid
- * Ed25519 signature, by the key compiled into this kernel
- * (wasmos_image_signing_pubkey), over every byte before it; 0 otherwise, including for
- * an unsigned package.  Hashes the whole package, so it costs time proportional to
- * its size. */
+/* How far the package is trusted, WASMOS_APP_TRUST_*.  A signature is looked up by
+ * its key id among the keys this kernel trusts -- the build's system key, the one
+ * compiled in, and the keys the keyring registered (wasmos_app_trust_register),
+ * which yield WASMOS_APP_TRUST_PUBLISHER -- and verified against that key alone; an
+ * unknown key, an algorithm this kernel cannot check, or a signature that does not
+ * verify is INVALID -- unless the SHA-512 digest of the whole package is on the
+ * allowlist (wasmos_app_allow_register), which makes it ALLOWED: admitted, and no
+ * more trusted than an unsigned package.  Hashes the whole package, so it costs
+ * time proportional to its size: call it once per decision. */
+uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc);
+
+/* Make a key, given as its DER SubjectPublicKeyInfo, a trusted publisher key: a
+ * package whose signature it verifies is WASMOS_APP_TRUST_PUBLISHER from now on.
+ * An Ed25519 key verifies WASMOS_APP_SIG_ALG_ED25519 signatures, an RSA key of
+ * 2048 to 4096 bits WASMOS_APP_SIG_ALG_RSA_PSS_SHA512 ones. The kernel derives
+ * the key's id itself. Registering a key already registered changes nothing.
+ * Returns WASMOS_OK, WASMOS_ERR_KERNEL_SYSTEM_KEY for the system key (compiled
+ * in; nothing changes), WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for any other key or
+ * one over WASMOS_APP_MAX_KEY_DER bytes, or
+ * WASMOS_ERR_KERNEL_KEYRING_FULL. Only the keyring service, which holds
+ * keyring.register, reaches this (api->keyring_register_key). */
+int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len);
+
+/* 1 when the process with memory context `context_id` holds keyring.register,
+ * the capability every keyring_* host call checks before anything else. */
+int wasmos_app_keyring_authorized(uint32_t context_id);
+
+/* wasmos_app_trust_register on behalf of the process with memory context
+ * `context_id`, which must hold keyring.register: the keyring_register_key host
+ * call of both runtimes. WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise. `der` is
+ * copied before its id is derived, so the caller cannot change it meanwhile. */
+int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len);
+
+/* Length of a package digest on the allowlist: SHA-512 of every byte of the package
+ * file, the signature record included. */
+#define WASMOS_APP_PACKAGE_HASH_LEN 64u
+/* How many digests the allowlist holds. */
+#define WASMOS_APP_MAX_ALLOWED 64u
+
+/* Allow the package whose SHA-512 digest is `hash` (`len` bytes) to start although
+ * its signature is verified by no trusted key ("start anyway"): wasmos_app_trust
+ * answers WASMOS_APP_TRUST_ALLOWED for it from now on. The digest covers the whole
+ * file, so any change to the package makes it INVALID again. A digest already
+ * registered changes nothing. Returns WASMOS_OK, WASMOS_ERR_KERNEL_BAD_HASH for a
+ * NULL `hash` or a `len` other than WASMOS_APP_PACKAGE_HASH_LEN, or
+ * WASMOS_ERR_KERNEL_ALLOWLIST_FULL. */
+int wasmos_app_allow_register(const uint8_t* hash, uint32_t len);
+
+/* Withdraw a registered key by its id: packages it signed are INVALID from the next
+ * decision on (a running process keeps what it was granted). Returns WASMOS_OK,
+ * WASMOS_ERR_KERNEL_SYSTEM_KEY for the compiled-in system key, or
+ * WASMOS_ERR_KERNEL_NOT_REGISTERED. */
+int wasmos_app_trust_unregister(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]);
+
+/* wasmos_app_trust_unregister on behalf of `context_id`, which must hold
+ * keyring.register (the keyring_unregister_key host call):
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise, WASMOS_ERR_KERNEL_BAD_KEY_ID when
+ * `len` is not WASMOS_APP_SIG_KEY_ID_LEN. */
+int wasmos_app_trust_unregister_as(uint32_t context_id, const uint8_t* id, uint32_t len);
+
+/* Withdraw a digest from the allowlist: the package is INVALID again from the next
+ * decision on. Returns WASMOS_OK, WASMOS_ERR_KERNEL_BAD_HASH for a NULL `hash` or a
+ * `len` other than WASMOS_APP_PACKAGE_HASH_LEN, or WASMOS_ERR_KERNEL_NOT_REGISTERED. */
+int wasmos_app_allow_unregister(const uint8_t* hash, uint32_t len);
+
+/* wasmos_app_allow_unregister on behalf of `context_id`, which must hold
+ * keyring.register (the keyring_disallow_package host call). */
+int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uint32_t len);
+
+/* wasmos_app_allow_register on behalf of the process with memory context
+ * `context_id`, which must hold keyring.register: the keyring_allow_package host
+ * call of both runtimes. WASMOS_ERR_KERNEL_NOT_AUTHORIZED otherwise. */
+int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint32_t len);
+
+/* Decide whether the package may be started: 0 with its trust in *out_trust (when
+ * not NULL), or -1 (logged) when its signature is verified by no trusted key
+ * (WASMOS_APP_TRUST_INVALID).  An unsigned package is admitted: it runs from
+ * bytecode with ipc.basic only.  The process manager calls this once per spawn,
+ * before creating the process, so the requester learns of the refusal, and hands
+ * the trust to wasmos_app_start: the package is verified once. */
+int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
+
+/* The system key's id: the first WASMOS_APP_SIG_KEY_ID_LEN bytes of BLAKE2b-256
+ * over the DER SubjectPublicKeyInfo of the compiled-in public key, derived from
+ * it on each call. */
+void wasmos_app_system_key_id(uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]);
+
+/* 1 when wasmos_app_trust is WASMOS_APP_TRUST_SYSTEM: signed with the build's system
+ * key, the only signature that lets a manifest grant itself privilege. */
 int wasmos_app_signature_valid(const wasmos_app_desc_t* desc);
 
 /* A started package.  Unlike wasmos_app_desc_t this owns its data: name and entry are
@@ -293,7 +413,7 @@ typedef struct {
 
 /* Validate a .wap blob and fill *out_desc with zero-copy views into it.  The parser walks
  * the blob strictly in packer order — header, name, entry, dependency table, capability
- * table, region table, memory hints, raw payload bytes, then the optional AOT binary —
+ * table, region table, memory hints, raw payload bytes, then the AOT table and binaries —
  * bounds-checking each step with overflow-
  * safe 32-bit arithmetic.  Every header count is walked even when this build ignores the
  * section, because skipping one desynchronises the running offset and misreads
@@ -302,9 +422,31 @@ typedef struct {
  * with the version, a count above its table capacity, a dependency record with an
  * unknown strength or kind or a name that is empty or over its kind's limit, a
  * NATIVE package that is neither driver nor service, an invalid subsystem tag, an
- * inverted I/O window, a BAR index >= 6, or any section that runs past blob_size.
+ * inverted I/O window, a BAR index >= 6, an AOT entry with a zero machine or size
+ * or a machine already listed, or any section that runs past blob_size.
  * `blob` is borrowed: the descriptor's pointers dangle once the blob is freed or moved. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc);
+
+/* The package's AOT binary for ELF machine `machine` (ARCH_ELF_MACHINE for this
+ * kernel): 0 with *bytes and *size set when the package carries one, -1 with
+ * both cleared when it does not.  A package without one for this architecture is
+ * still runnable from its bytecode. */
+int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, const uint8_t** bytes,
+                            uint32_t* size);
+
+/* What became of a package's AOT binaries (wasmos_app_aot_select). */
+#define WASMOS_APP_AOT_ABSENT 0u     /* the package carries none */
+#define WASMOS_APP_AOT_SELECTED 1u   /* the binary for this machine is used */
+#define WASMOS_APP_AOT_OTHER_ARCH 2u /* none is for this machine */
+#define WASMOS_APP_AOT_UNTRUSTED 3u  /* the package's signature is not trusted */
+
+/* The AOT binary a package of trust level `trust` (wasmos_app_trust) may run as
+ * native code on ELF machine `machine`: only SYSTEM and PUBLISHER packages qualify.
+ * *bytes and *size are set for WASMOS_APP_AOT_SELECTED and cleared otherwise,
+ * and the status says why.  The package then runs from its bytecode, so every
+ * status but SELECTED costs start-up time, never correctness. */
+uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
+                               const uint8_t** bytes, uint32_t* size);
 
 /* Index into info's boot module table of the WASMOS-APP whose embedded app name
  * is the name_len bytes at `name`, or 0xFFFFFFFF when the table holds none (or
@@ -346,17 +488,18 @@ int wasmos_app_requires_explicit_ready(const wasmos_app_desc_t* desc);
  * supplies the entry-point arguments; at most 4 are kept and init_argc is clamped to 4.
  * `desc` and `init_argv` are borrowed for the call only.  Returns 0 with instance->active
  * set, or -1 on a NULL argument, owner_context_id 0, a name or entry that does not fit
- * the instance's 64-byte fields, a missing policy hook, a refused capability grant, an
+ * the instance's 64-byte fields, an INVALID `trust` (refused and logged as
+ * wasmos_app_admit does), a missing policy hook, a refused capability grant, an
  * unresolved or broker-backed subsystem, or a failing start hook.  The dependency table
  * is not consulted.  On failure the instance is left inactive, but capabilities already
  * granted are not rolled back.
  *
- * requester_cap_mask is what the process that asked for this spawn held when it asked
- * (see wasmos_app_grant_ctx_t); the policy hook decides each capability with it and
- * with whether the package's signature is valid, which is checked here only when the
- * package asks for a capability other than ipc.basic. */
+ * `trust` is what wasmos_app_admit decided for these same bytes; the package is not
+ * verified again.  It decides the AOT binary and, with requester_cap_mask -- what
+ * the process that asked for this spawn held when it asked (wasmos_app_grant_ctx_t)
+ * -- every capability. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
-                     uint32_t owner_context_id, uint32_t requester_cap_mask,
+                     uint32_t owner_context_id, uint32_t requester_cap_mask, uint32_t trust,
                      const uint32_t* init_argv, uint32_t init_argc);
 
 /* Invoke the started instance's entry export through its subsystem's call_entry hook,

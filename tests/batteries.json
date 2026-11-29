@@ -58,6 +58,7 @@
     {
       "name": "aarch64",
       "runtimes": [
+        "aarch64_warp_smp",
         "aarch64_wasm3_smp"
       ]
     }
@@ -69,6 +70,8 @@
       "needs_qemu": true,
       "files": [
         "test_boot_smoke.py",
+        "test_keyring.py",
+        "test_trust.py",
         "test_cli.py",
         "test_rtc_range.py",
         "test_decode_kernel_panic.py",
@@ -181,6 +184,7 @@
       "description": "One guest per supported source language boots and runs, plus the guest the staged SDK builds from plain C.",
       "needs_qemu": true,
       "files": [
+        "test_warp_aot.py",
         "test_hello_as.py",
         "test_hello_c.py",
         "test_hello_go.py",

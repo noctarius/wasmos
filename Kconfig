@@ -17,10 +17,10 @@ config WASMOS_ARCH_X86_64
 config WASMOS_ARCH_AARCH64
     bool "aarch64 (QEMU virt, edk2)"
     help
-      arm64 port under wasm3, booting to the CLI and gated by
-      run-qemu-test and the QEMU batteries, on one core or (WASMOS_SMP)
-      several brought up through PSCI CPU_ON. WARP is not implemented on
-      aarch64 yet; the interrupt controller choice (PIC/LAPIC/IOAPIC) is
+      arm64 port, booting to the CLI and gated by run-qemu-test and the
+      QEMU batteries under both runtimes, on one core or (WASMOS_SMP)
+      several brought up through PSCI CPU_ON. WARP runs on aarch64,
+      AOT and JIT. The interrupt controller choice (PIC/LAPIC/IOAPIC) is
       x86_64's.
 
 endchoice
@@ -141,6 +141,7 @@ config WASMOS_PM_LIST_ARRAY_CHUNK_CAP
 
 choice
     prompt "WASM runtime backend"
+    default WASMOS_WASM_RUNTIME_WASM3 if WASMOS_ARCH_AARCH64
     default WASMOS_WASM_RUNTIME_WARP
 
 config WASMOS_WASM_RUNTIME_WASM3
@@ -150,7 +151,6 @@ config WASMOS_WASM_RUNTIME_WASM3
 
 config WASMOS_WASM_RUNTIME_WARP
     bool "WARP (JIT compiler)"
-    depends on WASMOS_ARCH_X86_64
     help
       Use the WARP single-pass JIT compiler. C++14, near-native execution speed.
       Requires the freestanding C++ ABI shim in the kernel (warp_shim.cpp).
@@ -163,7 +163,8 @@ config WASMOS_WARP_RUNTIME_LOAD_AOT
     help
       When disabled, every WARP app takes the JIT path (initFromBytecode)
       without changing any packed artifact, so an AOT build and a JIT build
-      differ only in the kernel.
+      differ only in the kernel. The bundled AOT code is compiled for the
+      tree's architecture (src/tools/warp_aot).
 
 config WASMOS_SCHED_SMP_STRESS
     bool "Run the standalone SMP scheduler stress test"
@@ -177,15 +178,37 @@ config QEMU_GDB_PORT
     default 1234
 
 config WASMOS_SIGNING_KEY
-    string "Package signing seed (path to a hex file)"
+    string "System package signing seed (path to a hex file)"
     default ""
     help
-      The Ed25519 seed every .wap this build packs is signed with, as a file
+      The Ed25519 seed the system's own packages are signed with, as a file
       of 32 bytes in hex. Its public key is compiled into the kernel, which
       grants a manifest's privileged capabilities only to a package signed
       with it (docs/architecture/10-capability-and-policy.md). Empty: the
       build creates a development seed in the build directory
       (signing/dev-seed.hex) once and keeps using it. Packages signed with one
-      build's key are refused privilege by a kernel built with another.
+      build's key are refused by a kernel built with another.
+
+config WASMOS_APP_SIGNING_KEY
+    string "App package signing seed (path to a hex file)"
+    default ""
+    help
+      The Ed25519 seed for apps that ask for no privilege. Its public key is
+      installed in the keyring directory as /boot/system/keys/apps.pem and is
+      NOT compiled into the kernel: it is trusted only once the keyring has
+      registered it, and a package signed with it is a publisher's: AOT code,
+      ipc.basic and the app kinds (dma.buffer), never a critical capability.
+      Empty: a development seed is created once as signing/dev-app-seed.hex.
+
+config WASMOS_TEST_SIGNING_KEYS
+    bool "Trust the build's RSA test key"
+    default y
+    help
+      Generates two RSA test keys in the build directory (signing/), installs
+      the first one's public half as /boot/system/keys/rsa-test.pem, and packs
+      the RSA-signed test fixtures. Every package signed with that key starts
+      as a publisher's, and its private half lies unprotected in the build
+      directory: turn this off for an image anyone else runs. The RSA cases of
+      tests/test_keyring.py and tests/test_signed_packages.py need it.
 
 endmenu

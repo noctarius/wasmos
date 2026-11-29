@@ -208,18 +208,23 @@ static int test_the_image_policy_decides_each_kind(void) {
     const uint32_t none = 0u;
     const uint32_t svc_control = 1u << CAP_SVC_CONTROL;
     const uint32_t spawn_grant = 1u << CAP_SPAWN_GRANT;
-    if (capability_manifest_grant_check(CAP_SVC_CONTROL, 0, ~0u) != CAPABILITY_GRANT_UNSIGNED ||
-        capability_manifest_grant_check(CAP_DMA_BUFFER, 0, ~0u) != CAPABILITY_GRANT_UNSIGNED) {
+    if (capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_UNSIGNED, ~0u) !=
+            CAPABILITY_GRANT_UNSIGNED ||
+        capability_manifest_grant_check(CAP_DMA_BUFFER, WASMOS_APP_TRUST_UNSIGNED, ~0u) !=
+            CAPABILITY_GRANT_UNSIGNED) {
         return __LINE__; /* no signature, no capability, whoever asks */
     }
-    if (capability_manifest_grant_check(CAP_SVC_CONTROL, 1, none) != CAPABILITY_GRANT_REQUESTER) {
+    if (capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_SYSTEM, none) !=
+        CAPABILITY_GRANT_REQUESTER) {
         return __LINE__; /* a requester without it cannot hand it out */
     }
-    if (capability_manifest_grant_check(CAP_SVC_CONTROL, 1, svc_control) != CAPABILITY_GRANT_OK ||
-        capability_manifest_grant_check(CAP_SVC_CONTROL, 1, spawn_grant) != CAPABILITY_GRANT_OK) {
+    if (capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_SYSTEM, svc_control) !=
+            CAPABILITY_GRANT_OK ||
+        capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_SYSTEM, spawn_grant) !=
+            CAPABILITY_GRANT_OK) {
         return __LINE__; /* a holder, or a spawn.grant holder, can */
     }
-    if (capability_manifest_grant_check(CAP_SYSTEM_CONTROL, 1, svc_control) !=
+    if (capability_manifest_grant_check(CAP_SYSTEM_CONTROL, WASMOS_APP_TRUST_SYSTEM, svc_control) !=
         CAPABILITY_GRANT_REQUESTER) {
         return __LINE__; /* holding one kind does not hand out another */
     }
@@ -232,20 +237,84 @@ static int test_the_image_policy_decides_each_kind(void) {
                                         CAP_PCI_CONFIG,
                                         CAP_RTC_EFI,
                                         CAP_INVENTORY_DEVICE,
-                                        CAP_INVENTORY_STORAGE};
+                                        CAP_INVENTORY_STORAGE,
+                                        CAP_KEYRING_REGISTER,
+                                        CAP_KEYRING_ADMIN};
     for (uint32_t i = 0; i < sizeof(acting) / sizeof(acting[0]); ++i) {
-        if (capability_manifest_grant_check(acting[i], 1, none) != CAPABILITY_GRANT_REQUESTER) {
+        if (capability_manifest_grant_check(acting[i], WASMOS_APP_TRUST_SYSTEM, none) !=
+            CAPABILITY_GRANT_REQUESTER) {
             printf("  kind %u is handed out by a requester without it\n", (unsigned)acting[i]);
             return __LINE__;
         }
     }
     const capability_kind_t hardware[] = {CAP_IO_PORT, CAP_IRQ_ROUTE, CAP_MMIO_MAP, CAP_DMA_BUFFER};
     for (uint32_t i = 0; i < sizeof(hardware) / sizeof(hardware[0]); ++i) {
-        if (capability_manifest_grant_check(hardware[i], 1, none) != CAPABILITY_GRANT_OK) {
+        if (capability_manifest_grant_check(hardware[i], WASMOS_APP_TRUST_SYSTEM, none) !=
+            CAPABILITY_GRANT_OK) {
             printf("  hardware kind %u needs more than a signature\n", (unsigned)hardware[i]);
             return __LINE__;
         }
     }
+    return 0;
+}
+
+/* A package signed by a publisher's key (the build's app key, or one the keyring
+ * registered) is granted the app kinds only; the critical kinds -- hardware,
+ * system control, other processes, system roles -- stay with the system key,
+ * whatever the requester holds.
+ * Regression: 2026-11-28-publisher-grants -- any signature the kernel trusted
+ * granted every capability its manifest declared. */
+static int test_a_publisher_image_gets_the_app_kinds_only(void) {
+    const uint32_t all = ~0u;
+    if (capability_manifest_grant_check(CAP_DMA_BUFFER, WASMOS_APP_TRUST_PUBLISHER, all) !=
+        CAPABILITY_GRANT_OK) {
+        return __LINE__;
+    }
+    const capability_kind_t critical[] = {CAP_IO_PORT,
+                                          CAP_IRQ_ROUTE,
+                                          CAP_MMIO_MAP,
+                                          CAP_SYSTEM_CONTROL,
+                                          CAP_SUBSYSTEM_REGISTER,
+                                          CAP_SVC_CLASS_REGISTER,
+                                          CAP_CONSOLE_OWNER,
+                                          CAP_SPAWN_GRANT,
+                                          CAP_SVC_CONTROL,
+                                          CAP_PCI_CONFIG,
+                                          CAP_RTC_EFI,
+                                          CAP_INVENTORY_DEVICE,
+                                          CAP_INVENTORY_STORAGE,
+                                          CAP_KEYRING_REGISTER,
+                                          CAP_KEYRING_ADMIN};
+    for (uint32_t i = 0; i < sizeof(critical) / sizeof(critical[0]); ++i) {
+        if (capability_manifest_grant_check(critical[i], WASMOS_APP_TRUST_PUBLISHER, all) !=
+            CAPABILITY_GRANT_SYSTEM_ONLY) {
+            printf("  critical kind %u granted to a publisher image\n", (unsigned)critical[i]);
+            return __LINE__;
+        }
+        if (capability_manifest_grant_check(critical[i], WASMOS_APP_TRUST_SYSTEM, all) !=
+            CAPABILITY_GRANT_OK) {
+            return __LINE__;
+        }
+    }
+    return 0;
+}
+
+/* keyring.admin is a capability a manifest can name and a context can hold: the
+ * keyring asks the kernel whether a request's sender holds it.
+ * Regression: 2026-11-28-start-anyway -- nothing let an administrator change
+ * what the keyring trusts while the system runs. */
+static int test_keyring_admin_is_granted_by_name(void) {
+    capability_init();
+    capability_kind_t kind;
+    if (capability_kind_from_name((const uint8_t*)"keyring.admin", 13u, &kind) != 0 ||
+        kind != CAP_KEYRING_ADMIN) {
+        return __LINE__;
+    }
+    if (grant(0x5151u, "keyring.admin") != 0 || !capability_has(0x5151u, CAP_KEYRING_ADMIN) ||
+        capability_has(0x5151u, CAP_KEYRING_REGISTER)) {
+        return __LINE__;
+    }
+    capability_release_context(0x5151u);
     return 0;
 }
 
@@ -270,6 +339,7 @@ static int test_the_requester_mask_is_what_the_context_holds(void) {
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_the_image_policy_decides_each_kind),
+        WASMOS_TEST_CASE(test_a_publisher_image_gets_the_app_kinds_only),
         WASMOS_TEST_CASE(test_the_requester_mask_is_what_the_context_holds),
         WASMOS_TEST_CASE(test_a_released_context_holds_nothing),
         WASMOS_TEST_CASE(test_releasing_one_context_leaves_the_others),
@@ -277,6 +347,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_region_refusals_name_their_reason),
         WASMOS_TEST_CASE(test_a_region_the_kernel_cannot_honour_refuses_the_profile),
         WASMOS_TEST_CASE(test_concurrent_grants_keep_their_own_records),
+        WASMOS_TEST_CASE(test_keyring_admin_is_granted_by_name),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

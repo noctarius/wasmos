@@ -9,10 +9,13 @@ a deputy and steer it with arguments of its choosing.
 
 priv_probe declares svc.control and reports that it started. The build packs
 it signed (priv_probe.wap), unsigned (priv_unsigned.wap), and signed then
-altered by one byte (priv_tampered.wap). priv_deputy exits only ipc.basic and
+altered by one byte (priv_tampered.wap), which is refused outright: a
+signature no trusted key verifies stops the spawn. priv_deputy exits only ipc.basic and
 asks for priv_probe to be spawned; `priv_deputy exit` asks and exits without
 waiting for the answer. The shell holds svc.control, so it may start
-the signed probe; nothing else here may.
+the signed probe; nothing else here may. priv_rsa and priv_rsa_untrusted are
+the probe signed with RSA-PSS keys: one the keyring trusts (rsa-test.pem), one
+it does not.
 """
 
 import os
@@ -29,10 +32,24 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config
 
+
+def requires_rsa_test_key(test):
+    """Skip a case the build has no RSA test key for (WASMOS_TEST_SIGNING_KEYS
+    off): it installs /boot/system/keys/rsa-test.pem only when that is on."""
+    esp = default_config().esp_dir
+    have = os.path.exists(os.path.join(esp, "system", "keys", "rsa-test.pem"))
+    return unittest.skipUnless(have, "WASMOS_TEST_SIGNING_KEYS is off")(test)
+
+
 STARTED = b"[priv-probe] started"
 UNSIGNED = b"[pm] refused svc.control to priv-probe: the image is not signed"
 REQUESTER = b"[pm] refused svc.control to priv-probe: the requester holds neither"
 APP_START_FAILED = b"[pm] app start failed"
+INVALID = b"[wasmos-app] refused, signed but verified by no trusted key: priv-probe"
+SYSTEM_ONLY = (
+    b"[pm] refused svc.control to priv-probe: only the system key grants it, "
+    b"and the image is a publisher's"
+)
 
 
 class SignedPackagesTest(unittest.TestCase):
@@ -95,8 +112,50 @@ class SignedPackagesTest(unittest.TestCase):
     def test_an_unsigned_package_gets_no_privilege(self):
         self._run("priv_unsigned", UNSIGNED, refused=True)
 
-    def test_an_altered_package_gets_no_privilege(self):
-        self._run("priv_tampered", UNSIGNED, refused=True)
+    def test_an_altered_package_does_not_start(self):
+        # Regression: 2026-11-28-signed-invalid-starts -- an altered signed
+        # package started, merely unprivileged. The spawn is now refused before
+        # any child exists, so there is no failed start to wait for.
+        syslog_start = len(self.session.syslog_tail(1 << 20))
+        start = self.session.send_command("priv_tampered", timeout_s=20)
+        log = self._wait_for(start, syslog_start, INVALID)
+        tail = f"--- tail ---\n{self.session.tail()}\n"
+        self.assertTrue(INVALID in log, f"the altered package was not refused.\n{tail}")
+        self.assertTrue(
+            self.session.expect_from(start, b"wamos> ", timeout_s=20),
+            f"no prompt after the refused spawn.\n{tail}",
+        )
+        self.assertFalse(STARTED in self._log_since(start, syslog_start), tail)
+
+    def test_a_publisher_package_gets_no_critical_kind(self):
+        # Regression: 2026-11-28-publisher-grants -- any trusted signature
+        # granted every capability the manifest declared. priv_publisher is
+        # priv_probe signed with the build's app key, which the keyring
+        # registered: it is trusted, and its svc.control is refused.
+        self._run("priv_publisher", SYSTEM_ONLY, refused=True)
+
+    @requires_rsa_test_key
+    def test_an_rsa_signed_package_is_a_publishers(self):
+        # Regression: 2026-11-28-rsa-keys-skipped -- an RSA signature was
+        # verified by no key, so the package was refused outright. Signed with
+        # the trusted RSA test key, the probe starts as a publisher's: its
+        # svc.control is refused for that reason and no other.
+        self._run("priv_rsa", SYSTEM_ONLY, refused=True)
+
+    @requires_rsa_test_key
+    def test_an_rsa_signature_from_an_untrusted_key_does_not_start(self):
+        syslog_start = len(self.session.syslog_tail(1 << 20))
+        start = self.session.send_command("priv_rsa_untrusted", timeout_s=20)
+        log = self._wait_for(start, syslog_start, INVALID)
+        tail = f"--- tail ---\n{self.session.tail()}\n"
+        self.assertTrue(
+            INVALID in log, f"the untrusted package was not refused.\n{tail}"
+        )
+        self.assertTrue(
+            self.session.expect_from(start, b"wamos> ", timeout_s=20),
+            f"no prompt after the refused spawn.\n{tail}",
+        )
+        self.assertFalse(STARTED in self._log_since(start, syslog_start), tail)
 
     def test_a_requester_cannot_hand_out_what_it_does_not_hold(self):
         self._run("priv_deputy", REQUESTER, refused=True)

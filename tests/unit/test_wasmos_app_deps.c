@@ -31,7 +31,7 @@ typedef struct __attribute__((packed)) {
     uint32_t dep_count;
     uint32_t cap_count;
     uint32_t mem_hint_count;
-    uint32_t compiled_size;
+    uint32_t compiled_count;
     char subsystem_tag[8];
     uint32_t region_count;
     uint32_t signature_size;
@@ -252,18 +252,29 @@ static void test_signing_secret(uint8_t secret[64]) {
     crypto_ed25519_key_pair(secret, pub, seed);
 }
 
+/* The system key's id for the test seed 00 01 ... 1f (stubs_signing_pubkey.c), as
+ * make_wasmos_app --pubkey-c reported it; the kernel derives it from the public
+ * key (wasmos_app_system_key_id). */
+static const uint8_t k_system_key_id[WASMOS_APP_SIG_KEY_ID_LEN] = {
+    0x40, 0x2d, 0x8a, 0xb0, 0x0f, 0xef, 0xe6, 0xc9, 0x01, 0x52, 0x29, 0x75, 0xbd, 0xd2, 0xfd, 0xda};
+
+#define SIG_RECORD_LEN (WASMOS_APP_SIG_HEAD_LEN + WASMOS_APP_SIG_ED25519_LEN)
+
 /* Turn the package build() left in g_blob into a signed one, as the packer does:
- * declare the signature in the header, sign every byte, append it. Returns the
- * new length. */
+ * declare the record in the header, sign every byte, append the record
+ * (algorithm, length, key id, signature). Returns the new length. */
 static uint32_t sign_blob(uint32_t len) {
     uint8_t secret[64];
     test_header_t hdr;
     memcpy(&hdr, g_blob, sizeof(hdr));
-    hdr.signature_size = WASMOS_APP_SIGNATURE_LEN;
+    hdr.signature_size = SIG_RECORD_LEN;
     memcpy(g_blob, &hdr, sizeof(hdr));
     test_signing_secret(secret);
-    crypto_ed25519_sign(&g_blob[len], secret, g_blob, len);
-    return len + WASMOS_APP_SIGNATURE_LEN;
+    uint16_t head[2] = {WASMOS_APP_SIG_ALG_ED25519, WASMOS_APP_SIG_ED25519_LEN};
+    memcpy(&g_blob[len], head, sizeof(head));
+    memcpy(&g_blob[len + 4u], k_system_key_id, WASMOS_APP_SIG_KEY_ID_LEN);
+    crypto_ed25519_sign(&g_blob[len + WASMOS_APP_SIG_HEAD_LEN], secret, g_blob, len);
+    return len + SIG_RECORD_LEN;
 }
 
 /* Regression: 2026-11-26-manifest-grants-itself-privilege -- nothing tied a
@@ -281,7 +292,7 @@ static int test_a_signed_package_verifies_and_an_unsigned_one_does_not(void) {
     if (wasmos_app_parse(g_blob, signed_len, &desc) != 0) {
         return __LINE__;
     }
-    if (desc.signature != &g_blob[len] || desc.signed_size != len) {
+    if (desc.signature != &g_blob[len + WASMOS_APP_SIG_HEAD_LEN] || desc.signed_size != len) {
         return __LINE__;
     }
     if (wasmos_app_signature_valid(&desc) != 1) {
@@ -293,7 +304,7 @@ static int test_a_signed_package_verifies_and_an_unsigned_one_does_not(void) {
 static int test_an_altered_package_does_not_verify(void) {
     wasmos_app_desc_t desc;
     uint32_t len = sign_blob(build(WASMOS_APP_VERSION, 0, 0, 0));
-    g_blob[len - WASMOS_APP_SIGNATURE_LEN - 1u] ^= 0x01u; /* the payload's last byte */
+    g_blob[len - SIG_RECORD_LEN - 1u] ^= 0x01u; /* the payload's last byte */
     if (wasmos_app_parse(g_blob, len, &desc) != 0 || wasmos_app_signature_valid(&desc) != 0) {
         return __LINE__;
     }
@@ -357,10 +368,30 @@ static int test_a_boot_module_is_found_by_its_app_name(void) {
     return 0;
 }
 
+/* The kernel derives the system key's id from the compiled-in public key; it must
+ * be the id the packer writes into every system-signed package, or the whole boot
+ * would be refused. Admission reports the trust it decided. */
+static int test_the_system_key_id_is_derived_from_its_public_key(void) {
+    uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(id);
+    if (memcmp(id, k_system_key_id, sizeof(id)) != 0) {
+        return __LINE__;
+    }
+    wasmos_app_desc_t desc;
+    uint32_t trust = WASMOS_APP_TRUST_INVALID;
+    uint32_t len = sign_blob(build(WASMOS_APP_VERSION, 0, 0, 0));
+    if (wasmos_app_parse(g_blob, len, &desc) != 0 || wasmos_app_admit(&desc, &trust) != 0 ||
+        trust != WASMOS_APP_TRUST_SYSTEM) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
     static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_the_system_key_id_is_derived_from_its_public_key),
         WASMOS_TEST_CASE(test_records_parse_and_later_sections_follow),
         WASMOS_TEST_CASE(test_no_records),
         WASMOS_TEST_CASE(test_truncated_table_is_refused),

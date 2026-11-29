@@ -2,6 +2,8 @@
  * wasmos_app_parse() validates the magic/version and builds a wasmos_app_desc_t
  * with zero-copy pointers into the blob.  wasmos_app_start() creates the WASM
  * driver instance, grants capabilities, and prepares entry args. */
+#include "arch/arch_cpu.h"
+#include "capability.h"
 #include "klog.h"
 #include "native_driver.h"
 #include "serial.h"
@@ -10,10 +12,15 @@
 #include "wasmos_app.h"
 #include "wasmos_exec_format.h"
 #include "monocypher-ed25519.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/sha512.h"
 #include <string.h>
 
-/* The Ed25519 public key packages are signed with, generated from the build's
- * signing seed (make_wasmos_app --pubkey-c; WASMOS_SIGNING_KEY in Kconfig). */
+/* The build's system signing key (its id is derived from it,
+ * wasmos_app_system_key_id), generated from the system seed by make_wasmos_app
+ * --pubkey-c (WASMOS_SIGNING_KEY in Kconfig): the one
+ * key compiled into the kernel. Every other trusted key, the build's app key
+ * included, reaches the kernel through the keyring. */
 extern const uint8_t wasmos_image_signing_pubkey[32];
 
 /*
@@ -45,15 +52,25 @@ typedef struct __attribute__((packed)) {
     uint32_t dep_count;
     uint32_t cap_count;
     uint32_t mem_hint_count;
-    /* Byte length of a WARP AOT binary appended after the payload; 0 if absent. */
-    uint32_t compiled_size;
+    /* Number of WARP AOT binaries (v12): a table of compiled_count
+     * wasmos_app_compiled_record_t follows the payload, then the binaries in
+     * table order. */
+    uint32_t compiled_count;
     char subsystem_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN];
     /* Declared register windows, written after the driver matches. */
     uint32_t region_count;
-    /* 0 for an unsigned package, else WASMOS_APP_SIGNATURE_LEN: the signature that
+    /* 0 for an unsigned package, else the length of the signature record that
      * ends the package, over every byte before it, this header included. */
     uint32_t signature_size;
 } wasmos_app_header_t;
+
+/* One AOT table record: the ELF e_machine of the binary's code and its byte
+ * length.  `reserved` is written as 0 and not read. */
+typedef struct __attribute__((packed)) {
+    uint16_t machine;
+    uint16_t reserved;
+    uint32_t size;
+} wasmos_app_compiled_record_t;
 
 /* Dependency record, followed by name_len raw name bytes with no terminator. */
 typedef struct __attribute__((packed)) {
@@ -105,6 +122,7 @@ static int wasmos_wasm_subsystem_start(wasmos_app_runtime_state_t* state,
     manifest.module_size = params->module_size;
     manifest.compiled_bytes = params->compiled_bytes;
     manifest.compiled_size = params->compiled_size;
+    manifest.compiled_status = params->compiled_status;
     manifest.entry_export = 0;
     manifest.entry_argc = 0;
     manifest.entry_argv = 0;
@@ -388,7 +406,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     uint32_t dep_count = 0;
     uint32_t cap_count = 0;
     uint32_t mem_hint_count = 0;
-    uint32_t compiled_size = 0;
+    uint32_t compiled_count = 0;
     char subsystem_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
     subsystem_tag_default_for_flags(0, subsystem_tag);
     uint32_t region_count = 0;
@@ -410,7 +428,10 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     if (region_count > WASMOS_APP_MAX_REGIONS) {
         return -1;
     }
-    compiled_size = hdr->compiled_size;
+    compiled_count = hdr->compiled_count;
+    if (compiled_count > WASMOS_APP_MAX_COMPILED) {
+        return -1;
+    }
     for (uint32_t i = 0; i < WASMOS_APP_SUBSYSTEM_TAG_LEN; ++i) {
         subsystem_tag[i] = hdr->subsystem_tag[i];
     }
@@ -530,28 +551,64 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     const uint8_t* wasm_bytes = &blob[off];
     off += wasm_size;
 
-    /* Version 4+ may append a pre-compiled WARP AOT binary after the WASM bytes. */
-    const uint8_t* compiled_bytes = 0;
-    if (compiled_size > 0) {
-        if (check_bounds(off, compiled_size, blob_size) != 0) {
+    /* Version 12: the AOT table, then the binaries it describes, in its order. */
+    uint32_t table_size = compiled_count * (uint32_t)sizeof(wasmos_app_compiled_record_t);
+    if (check_bounds(off, table_size, blob_size) != 0) {
+        return -1;
+    }
+    const uint8_t* table = &blob[off];
+    off += table_size;
+    for (uint32_t i = 0; i < compiled_count; ++i) {
+        wasmos_app_compiled_record_t rec;
+        memcpy(&rec, table + i * sizeof(rec), sizeof(rec));
+        if (rec.machine == 0u || rec.size == 0u || check_bounds(off, rec.size, blob_size) != 0) {
             return -1;
         }
-        compiled_bytes = &blob[off];
-        off += compiled_size;
+        for (uint32_t j = 0; j < i; ++j) {
+            if (out_desc->compiled[j].machine == rec.machine) {
+                return -1;
+            }
+        }
+        out_desc->compiled[i].machine = rec.machine;
+        out_desc->compiled[i].bytes = &blob[off];
+        out_desc->compiled[i].size = rec.size;
+        off += rec.size;
     }
 
-    /* Version 11: an optional signature, which must be exactly the last bytes of
-     * the blob, so a signed package carries no byte its signature does not cover.
-     * An unsigned package's trailing bytes are not read, as before. */
+    /* An optional signature record (WASMOS_APP_SIG_*), which must be exactly the
+     * last bytes of the blob, so a signed package carries no byte its signature does
+     * not cover.  An unsigned package's trailing bytes are not read. */
     const uint8_t* signature = 0;
+    uint32_t signature_len = 0;
+    uint16_t signature_alg = 0;
     uint32_t signed_size = 0;
     if (hdr->signature_size != 0u) {
-        if (hdr->signature_size != WASMOS_APP_SIGNATURE_LEN ||
-            check_bounds(off, WASMOS_APP_SIGNATURE_LEN, blob_size) != 0 ||
-            off + WASMOS_APP_SIGNATURE_LEN != blob_size) {
+        uint16_t head[2];
+        if (hdr->signature_size < WASMOS_APP_SIG_HEAD_LEN ||
+            check_bounds(off, hdr->signature_size, blob_size) != 0 ||
+            off + hdr->signature_size != blob_size) {
             return -1;
         }
-        signature = &blob[off];
+        memcpy(head, &blob[off], sizeof(head));
+        signature_alg = head[0];
+        signature_len = head[1];
+        if (WASMOS_APP_SIG_HEAD_LEN + signature_len != hdr->signature_size) {
+            return -1;
+        }
+        if (signature_alg == WASMOS_APP_SIG_ALG_ED25519) {
+            if (signature_len != WASMOS_APP_SIG_ED25519_LEN) {
+                return -1;
+            }
+        } else if (signature_alg == WASMOS_APP_SIG_ALG_RSA_PSS_SHA512) {
+            if (signature_len < WASMOS_APP_SIG_RSA_MIN_LEN ||
+                signature_len > WASMOS_APP_SIG_RSA_MAX_LEN) {
+                return -1;
+            }
+        } else {
+            return -1;
+        }
+        memcpy(out_desc->signature_key_id, &blob[off + 4u], WASMOS_APP_SIG_KEY_ID_LEN);
+        signature = &blob[off + WASMOS_APP_SIG_HEAD_LEN];
         signed_size = off;
     }
 
@@ -565,13 +622,53 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     out_desc->entry_len = entry_len;
     out_desc->wasm_bytes = wasm_bytes;
     out_desc->wasm_size = wasm_size;
-    out_desc->compiled_bytes = compiled_bytes;
-    out_desc->compiled_size = compiled_size;
+    out_desc->compiled_count = compiled_count;
     out_desc->signature = signature;
+    out_desc->signature_len = signature_len;
+    out_desc->signature_alg = signature_alg;
     out_desc->signed_size = signed_size;
     out_desc->stack_pages_hint = stack_pages_hint;
     out_desc->heap_pages_hint = heap_pages_hint;
     return 0;
+}
+
+int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, const uint8_t** bytes,
+                            uint32_t* size) {
+    *bytes = 0;
+    *size = 0;
+    for (uint32_t i = 0; i < desc->compiled_count; ++i) {
+        if (desc->compiled[i].machine == machine) {
+            *bytes = desc->compiled[i].bytes;
+            *size = desc->compiled[i].size;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* Whether a package's AOT code may run. AOT code executes as native code and
+ * skips every check WARP's compiler would have emitted for the bytecode, so it
+ * is trusted like a native image: only a package signed by a trusted key
+ * qualifies -- the system key or a publisher's -- whatever capabilities it asks
+ * for. */
+static int wasmos_app_aot_trusted(uint32_t trust) {
+    return trust == WASMOS_APP_TRUST_SYSTEM || trust == WASMOS_APP_TRUST_PUBLISHER;
+}
+
+uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, uint16_t machine,
+                               const uint8_t** bytes, uint32_t* size) {
+    *bytes = 0;
+    *size = 0;
+    if (desc->compiled_count == 0) {
+        return WASMOS_APP_AOT_ABSENT;
+    }
+    if (!wasmos_app_aot_trusted(trust)) {
+        return WASMOS_APP_AOT_UNTRUSTED;
+    }
+    if (wasmos_app_compiled_for(desc, machine, bytes, size) != 0) {
+        return WASMOS_APP_AOT_OTHER_ARCH;
+    }
+    return WASMOS_APP_AOT_SELECTED;
 }
 
 /* Looks up the registered handler for a package's subsystem tag and copies its
@@ -662,6 +759,418 @@ int wasmos_app_call_entry(wasmos_app_instance_t* instance) {
     return rc;
 }
 
+/* Keys the keyring service registered (wasmos_app_trust_register): publishers'
+ * keys, the build's app key among them, each Ed25519 or RSA. A key is added once
+ * and never removed while the system runs; the table is read on every signed
+ * spawn and written only at registration, both under g_trusted_keys_lock. An RSA
+ * key is kept as its DER SubjectPublicKeyInfo and parsed when a signature is
+ * checked against it. */
+#define WASMOS_APP_MAX_TRUSTED_KEYS 32u
+static struct {
+    uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
+    uint16_t alg; /* WASMOS_APP_SIG_ALG_* the key verifies */
+    uint16_t der_len;
+    uint8_t der[WASMOS_APP_MAX_KEY_DER];
+} g_trusted_keys[WASMOS_APP_MAX_TRUSTED_KEYS];
+static uint32_t g_trusted_key_count;
+static ksync_spinlock_t g_trusted_keys_lock; /* zero storage is unlocked; no init */
+
+/* DER SubjectPublicKeyInfo of an Ed25519 key (RFC 8410): this prefix, then the
+ * 32-byte key. */
+static const uint8_t k_ed25519_spki_prefix[12] = {
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
+
+/* The key id of a DER SubjectPublicKeyInfo (WASMOS_APP_SIG_KEY_ID_LEN bytes of
+ * BLAKE2b-256 over it), as the packer and the keyring derive it. */
+static void wasmos_app_key_id(const uint8_t* der, uint32_t der_len,
+                              uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
+    uint8_t hash[32];
+    crypto_blake2b(hash, sizeof(hash), der, der_len);
+    memcpy(id, hash, WASMOS_APP_SIG_KEY_ID_LEN);
+}
+
+/* The AlgorithmIdentifier an RSA SubjectPublicKeyInfo opens with:
+ * SEQUENCE { OID 1.2.840.113549.1.1.1 (rsaEncryption), NULL }. */
+static const uint8_t k_rsa_spki_algorithm[15] = {
+    0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00};
+
+/* 1 when `der` is shaped as an RSA SubjectPublicKeyInfo -- an outer SEQUENCE
+ * whose length covers exactly the rest, opening with the rsaEncryption
+ * AlgorithmIdentifier -- rather than any other RSA encoding mbedTLS would also
+ * parse (a bare PKCS#1 RSAPublicKey), whose id no package would ever name. */
+static int wasmos_app_is_rsa_spki(const uint8_t* der, uint32_t der_len) {
+    if (der_len < 2u || der[0] != 0x30u) {
+        return 0;
+    }
+    uint32_t len = der[1];
+    uint32_t head = 2u;
+    if (len == 0x81u && der_len >= 3u) {
+        len = der[2];
+        head = 3u;
+    } else if (len == 0x82u && der_len >= 4u) {
+        len = ((uint32_t)der[2] << 8) | der[3];
+        head = 4u;
+    } else if (len >= 0x80u) {
+        return 0;
+    }
+    return head + len == der_len && der_len >= head + sizeof(k_rsa_spki_algorithm) &&
+           memcmp(der + head, k_rsa_spki_algorithm, sizeof(k_rsa_spki_algorithm)) == 0;
+}
+
+/* The signature algorithm a DER SubjectPublicKeyInfo verifies: Ed25519 for the
+ * RFC 8410 form, RSA-PSS-SHA512 for an RSA key of 2048 to 4096 bits; 0 for
+ * anything else. */
+static uint16_t wasmos_app_key_alg(const uint8_t* der, uint32_t der_len) {
+    if (der_len == sizeof(k_ed25519_spki_prefix) + 32u &&
+        memcmp(der, k_ed25519_spki_prefix, sizeof(k_ed25519_spki_prefix)) == 0) {
+        return WASMOS_APP_SIG_ALG_ED25519;
+    }
+    if (!wasmos_app_is_rsa_spki(der, der_len)) {
+        return 0;
+    }
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    uint16_t alg = 0;
+    if (mbedtls_pk_parse_public_key(&pk, der, der_len) == 0 &&
+        mbedtls_pk_get_type(&pk) == MBEDTLS_PK_RSA) {
+        size_t bits = mbedtls_pk_get_bitlen(&pk);
+        if (bits >= 2048u && bits <= 4096u) {
+            alg = WASMOS_APP_SIG_ALG_RSA_PSS_SHA512;
+        }
+    }
+    mbedtls_pk_free(&pk);
+    return alg;
+}
+
+int wasmos_app_trust_register(const uint8_t* der, uint32_t der_len) {
+    if (!der || der_len == 0u || der_len > WASMOS_APP_MAX_KEY_DER) {
+        return WASMOS_ERR_KERNEL_KEY_UNSUPPORTED;
+    }
+    uint16_t alg = wasmos_app_key_alg(der, der_len);
+    if (alg == 0u) {
+        return WASMOS_ERR_KERNEL_KEY_UNSUPPORTED;
+    }
+    uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_key_id(der, der_len, id);
+    /* The system key is compiled in and stays the only key that grants
+     * privilege: registering it changes nothing, and says so. */
+    uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(system_id);
+    if (memcmp(id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+        return WASMOS_ERR_KERNEL_SYSTEM_KEY;
+    }
+    int rc = WASMOS_OK;
+    ksync_spinlock_lock(&g_trusted_keys_lock);
+    uint32_t i = 0;
+    while (i < g_trusted_key_count &&
+           memcmp(g_trusted_keys[i].id, id, WASMOS_APP_SIG_KEY_ID_LEN) != 0) {
+        ++i;
+    }
+    if (i == g_trusted_key_count) {
+        if (g_trusted_key_count == WASMOS_APP_MAX_TRUSTED_KEYS) {
+            rc = WASMOS_ERR_KERNEL_KEYRING_FULL;
+        } else {
+            memcpy(g_trusted_keys[i].id, id, WASMOS_APP_SIG_KEY_ID_LEN);
+            g_trusted_keys[i].alg = alg;
+            g_trusted_keys[i].der_len = (uint16_t)der_len;
+            memcpy(g_trusted_keys[i].der, der, der_len);
+            g_trusted_key_count++;
+        }
+    }
+    ksync_spinlock_unlock(&g_trusted_keys_lock);
+    return rc;
+}
+
+/* The allowlist: SHA-512 digests of packages allowed to start although no trusted
+ * key verifies their signature. Read at every spawn of such a package and written
+ * only at registration, both under g_allowed_lock. */
+static uint8_t g_allowed[WASMOS_APP_MAX_ALLOWED][WASMOS_APP_PACKAGE_HASH_LEN];
+static uint32_t g_allowed_count;
+static ksync_spinlock_t g_allowed_lock; /* zero storage is unlocked; no init */
+
+int wasmos_app_allow_register(const uint8_t* hash, uint32_t len) {
+    if (!hash || len != WASMOS_APP_PACKAGE_HASH_LEN) {
+        return WASMOS_ERR_KERNEL_BAD_HASH;
+    }
+    int rc = WASMOS_OK;
+    ksync_spinlock_lock(&g_allowed_lock);
+    uint32_t i = 0;
+    while (i < g_allowed_count && memcmp(g_allowed[i], hash, WASMOS_APP_PACKAGE_HASH_LEN) != 0) {
+        ++i;
+    }
+    if (i == g_allowed_count) {
+        if (g_allowed_count == WASMOS_APP_MAX_ALLOWED) {
+            rc = WASMOS_ERR_KERNEL_ALLOWLIST_FULL;
+        } else {
+            memcpy(g_allowed[i], hash, WASMOS_APP_PACKAGE_HASH_LEN);
+            g_allowed_count++;
+        }
+    }
+    ksync_spinlock_unlock(&g_allowed_lock);
+    return rc;
+}
+
+int wasmos_app_allow_unregister(const uint8_t* hash, uint32_t len) {
+    if (!hash || len != WASMOS_APP_PACKAGE_HASH_LEN) {
+        return WASMOS_ERR_KERNEL_BAD_HASH;
+    }
+    int rc = WASMOS_ERR_KERNEL_NOT_REGISTERED;
+    ksync_spinlock_lock(&g_allowed_lock);
+    for (uint32_t i = 0; i < g_allowed_count; ++i) {
+        if (memcmp(g_allowed[i], hash, WASMOS_APP_PACKAGE_HASH_LEN) == 0) {
+            /* Order carries no meaning: the last entry fills the gap. */
+            g_allowed_count--;
+            memcpy(g_allowed[i], g_allowed[g_allowed_count], WASMOS_APP_PACKAGE_HASH_LEN);
+            rc = WASMOS_OK;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_allowed_lock);
+    return rc;
+}
+
+int wasmos_app_trust_unregister(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
+    if (!id) {
+        return WASMOS_ERR_KERNEL_BAD_KEY_ID;
+    }
+    uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(system_id);
+    if (memcmp(id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+        return WASMOS_ERR_KERNEL_SYSTEM_KEY;
+    }
+    int rc = WASMOS_ERR_KERNEL_NOT_REGISTERED;
+    ksync_spinlock_lock(&g_trusted_keys_lock);
+    for (uint32_t i = 0; i < g_trusted_key_count; ++i) {
+        if (memcmp(g_trusted_keys[i].id, id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+            g_trusted_key_count--;
+            if (i != g_trusted_key_count) {
+                g_trusted_keys[i] = g_trusted_keys[g_trusted_key_count];
+            }
+            rc = WASMOS_OK;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_trusted_keys_lock);
+    return rc;
+}
+
+/* 1 when the SHA-512 digest of the whole package is on the allowlist. Hashes only
+ * when the list holds something. */
+static int wasmos_app_allowed(const wasmos_app_desc_t* desc) {
+    ksync_spinlock_lock(&g_allowed_lock);
+    uint32_t count = g_allowed_count;
+    ksync_spinlock_unlock(&g_allowed_lock);
+    uint8_t digest[WASMOS_APP_PACKAGE_HASH_LEN];
+    if (count == 0u || mbedtls_sha512(desc->blob, desc->blob_size, digest, 0) != 0) {
+        return 0;
+    }
+    int found = 0;
+    ksync_spinlock_lock(&g_allowed_lock);
+    for (uint32_t i = 0; i < g_allowed_count && !found; ++i) {
+        found = memcmp(g_allowed[i], digest, sizeof(digest)) == 0;
+    }
+    ksync_spinlock_unlock(&g_allowed_lock);
+    return found;
+}
+
+int wasmos_app_keyring_authorized(uint32_t context_id) {
+    return capability_has(context_id, CAP_KEYRING_REGISTER) ? 1 : 0;
+}
+
+/* One of the operations behind a keyring_* host call. */
+typedef int (*wasmos_app_keyring_op_t)(const uint8_t* bytes, uint32_t len);
+
+/* What every keyring_* host call does before its operation: authorization first,
+ * so a caller without keyring.register learns nothing about its arguments; then
+ * the length, which must lie in [min, max] (`bad_len` otherwise, also for NULL
+ * `bytes`); then a copy, so the caller cannot change the bytes meanwhile. */
+static int wasmos_app_keyring_as(uint32_t context_id, const uint8_t* bytes, uint32_t len,
+                                 uint32_t min, uint32_t max, int bad_len,
+                                 wasmos_app_keyring_op_t op) {
+    if (!wasmos_app_keyring_authorized(context_id)) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
+    uint8_t copy[WASMOS_APP_MAX_KEY_DER];
+    if (!bytes || len < min || len > max || len > sizeof(copy)) {
+        return bad_len;
+    }
+    memcpy(copy, bytes, len);
+    return op(copy, len);
+}
+
+static int wasmos_app_trust_unregister_op(const uint8_t* id, uint32_t len) {
+    (void)len;
+    return wasmos_app_trust_unregister(id);
+}
+
+int wasmos_app_trust_register_as(uint32_t context_id, const uint8_t* der, uint32_t der_len) {
+    return wasmos_app_keyring_as(context_id,
+                                 der,
+                                 der_len,
+                                 1u,
+                                 WASMOS_APP_MAX_KEY_DER,
+                                 WASMOS_ERR_KERNEL_KEY_UNSUPPORTED,
+                                 wasmos_app_trust_register);
+}
+
+int wasmos_app_trust_unregister_as(uint32_t context_id, const uint8_t* id, uint32_t len) {
+    return wasmos_app_keyring_as(context_id,
+                                 id,
+                                 len,
+                                 WASMOS_APP_SIG_KEY_ID_LEN,
+                                 WASMOS_APP_SIG_KEY_ID_LEN,
+                                 WASMOS_ERR_KERNEL_BAD_KEY_ID,
+                                 wasmos_app_trust_unregister_op);
+}
+
+int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint32_t len) {
+    return wasmos_app_keyring_as(context_id,
+                                 hash,
+                                 len,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_ERR_KERNEL_BAD_HASH,
+                                 wasmos_app_allow_register);
+}
+
+int wasmos_app_allow_unregister_as(uint32_t context_id, const uint8_t* hash, uint32_t len) {
+    return wasmos_app_keyring_as(context_id,
+                                 hash,
+                                 len,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_APP_PACKAGE_HASH_LEN,
+                                 WASMOS_ERR_KERNEL_BAD_HASH,
+                                 wasmos_app_allow_unregister);
+}
+
+/* The registered key with id `id`, copied out (its algorithm, DER and length):
+ * 1 when there is one. */
+static int wasmos_app_registered_key(const uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN], uint16_t* alg,
+                                     uint8_t der[WASMOS_APP_MAX_KEY_DER], uint32_t* der_len) {
+    int found = 0;
+    ksync_spinlock_lock(&g_trusted_keys_lock);
+    for (uint32_t i = 0; i < g_trusted_key_count; ++i) {
+        if (memcmp(g_trusted_keys[i].id, id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+            *alg = g_trusted_keys[i].alg;
+            *der_len = g_trusted_keys[i].der_len;
+            memcpy(der, g_trusted_keys[i].der, g_trusted_keys[i].der_len);
+            found = 1;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_trusted_keys_lock);
+    return found;
+}
+
+void wasmos_app_system_key_id(uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
+    uint8_t der[sizeof(k_ed25519_spki_prefix) + 32u];
+    uint8_t hash[32];
+    memcpy(der, k_ed25519_spki_prefix, sizeof(k_ed25519_spki_prefix));
+    memcpy(der + sizeof(k_ed25519_spki_prefix), wasmos_image_signing_pubkey, 32u);
+    crypto_blake2b(hash, sizeof(hash), der, sizeof(der));
+    memcpy(id, hash, WASMOS_APP_SIG_KEY_ID_LEN);
+}
+
+/* 1 when the package's Ed25519 signature verifies against `pubkey`. */
+static int wasmos_app_ed25519_verifies(const wasmos_app_desc_t* desc, const uint8_t* pubkey) {
+    return crypto_ed25519_check(desc->signature, pubkey, desc->blob, desc->signed_size) == 0;
+}
+
+/* 1 when the package's RSASSA-PSS signature (SHA-512 as hash and MGF1, any salt
+ * length) over the SHA-512 digest of its signed bytes verifies against the RSA
+ * key with DER SubjectPublicKeyInfo `der`. */
+static int wasmos_app_rsa_pss_verifies(const wasmos_app_desc_t* desc, const uint8_t* der,
+                                       uint32_t der_len) {
+    uint8_t digest[64];
+    if (mbedtls_sha512(desc->blob, desc->signed_size, digest, 0) != 0) {
+        return 0;
+    }
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int ok = 0;
+    if (mbedtls_pk_parse_public_key(&pk, der, der_len) == 0) {
+        mbedtls_pk_rsassa_pss_options opts = {
+            .mgf1_hash_id = MBEDTLS_MD_SHA512,
+            .expected_salt_len = MBEDTLS_RSA_SALT_LEN_ANY,
+        };
+        ok = mbedtls_pk_verify_ext(MBEDTLS_PK_RSASSA_PSS,
+                                   &opts,
+                                   &pk,
+                                   MBEDTLS_MD_SHA512,
+                                   digest,
+                                   sizeof(digest),
+                                   desc->signature,
+                                   desc->signature_len) == 0;
+    }
+    mbedtls_pk_free(&pk);
+    return ok;
+}
+
+/* wasmos_app_trust without the allowlist: SYSTEM, PUBLISHER, UNSIGNED or INVALID. */
+static uint32_t wasmos_app_verify(const wasmos_app_desc_t* desc) {
+    if (!desc || !desc->signature || !desc->blob || desc->signed_size == 0u) {
+        return WASMOS_APP_TRUST_UNSIGNED;
+    }
+    uint8_t system_id[WASMOS_APP_SIG_KEY_ID_LEN];
+    wasmos_app_system_key_id(system_id);
+    if (desc->signature_alg == WASMOS_APP_SIG_ALG_ED25519 &&
+        memcmp(desc->signature_key_id, system_id, WASMOS_APP_SIG_KEY_ID_LEN) == 0) {
+        return wasmos_app_ed25519_verifies(desc, wasmos_image_signing_pubkey)
+                   ? WASMOS_APP_TRUST_SYSTEM
+                   : WASMOS_APP_TRUST_INVALID;
+    }
+    /* A key the keyring registered: a publisher's, the build's app key included.
+     * Verified outside the lock against the copy of the key as registered, and
+     * only with the algorithm the key is for. */
+    uint8_t der[WASMOS_APP_MAX_KEY_DER];
+    uint16_t alg = 0;
+    uint32_t der_len = 0;
+    if (!wasmos_app_registered_key(desc->signature_key_id, &alg, der, &der_len) ||
+        alg != desc->signature_alg) {
+        return WASMOS_APP_TRUST_INVALID;
+    }
+    int ok = alg == WASMOS_APP_SIG_ALG_ED25519
+                 ? wasmos_app_ed25519_verifies(desc, der + sizeof(k_ed25519_spki_prefix))
+                 : wasmos_app_rsa_pss_verifies(desc, der, der_len);
+    return ok ? WASMOS_APP_TRUST_PUBLISHER : WASMOS_APP_TRUST_INVALID;
+}
+
+uint32_t wasmos_app_trust(const wasmos_app_desc_t* desc) {
+    uint32_t trust = wasmos_app_verify(desc);
+    if (trust == WASMOS_APP_TRUST_INVALID && wasmos_app_allowed(desc)) {
+        return WASMOS_APP_TRUST_ALLOWED;
+    }
+    return trust;
+}
+
+/* The refusal of a package no trusted key verifies, as admission and start both
+ * make it: logged with the package's name, which ends the line. 0 for any other
+ * trust. */
+static int wasmos_app_refuse_untrusted(const wasmos_app_desc_t* desc, uint32_t trust) {
+    if (trust != WASMOS_APP_TRUST_INVALID) {
+        return 0;
+    }
+    char name[64];
+    if (str_copy_bytes(name, sizeof(name), desc->name, desc->name_len) != 0) {
+        name[0] = '?';
+        name[1] = '\0';
+    }
+    klog_printf("[wasmos-app] refused, signed but verified by no trusted key: %s\n", name);
+    return -1;
+}
+
+int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust) {
+    uint32_t trust = wasmos_app_trust(desc);
+    if (out_trust) {
+        *out_trust = trust;
+    }
+    return wasmos_app_refuse_untrusted(desc, trust);
+}
+
+int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
+    return wasmos_app_trust(desc) == WASMOS_APP_TRUST_SYSTEM;
+}
+
 /* Brings a parsed package up as a live instance owned by owner_context_id:
  * copies its name and entry export into the instance, grants every requested
  * capability, resolves the subsystem, and calls that subsystem's start hook.  The
@@ -678,35 +1187,16 @@ int wasmos_app_call_entry(wasmos_app_instance_t* instance) {
  * desc is borrowed and, since it points into the package blob, that blob must
  * stay mapped through the call.
  *
+ * `trust` is wasmos_app_admit's decision for the same bytes; it is not computed
+ * again.
+ *
  * Returns 0 with the instance marked active, or -1 for a NULL instance or desc,
- * a zero owner context, a name or entry that does not fit, a refused capability, an unresolvable
- * subsystem, or a failed start hook.  On failure the instance is left inactive, but capabilities
- * already granted to the context are NOT withdrawn. */
-int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
-    if (!desc || !desc->signature || !desc->blob || desc->signed_size == 0u) {
-        return 0;
-    }
-    return crypto_ed25519_check(
-               desc->signature, wasmos_image_signing_pubkey, desc->blob, desc->signed_size) == 0
-               ? 1
-               : 0;
-}
-
-/* 1 when the package asks for any capability beyond ipc.basic, which is the only
- * one granted without regard to signature or requester. */
-static int wasmos_app_wants_privilege(const wasmos_app_desc_t* desc) {
-    static const char basic[] = "ipc.basic";
-    for (uint32_t i = 0; i < desc->cap_count; ++i) {
-        if (desc->caps[i].name_len != sizeof(basic) - 1u ||
-            memcmp(desc->caps[i].name, basic, sizeof(basic) - 1u) != 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
+ * a zero owner context, a name or entry that does not fit, an INVALID trust, a
+ * refused capability, an unresolvable subsystem, or a failed start hook.  On
+ * failure the instance is left inactive, but capabilities already granted to the
+ * context are NOT withdrawn. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
-                     uint32_t owner_context_id, uint32_t requester_cap_mask,
+                     uint32_t owner_context_id, uint32_t requester_cap_mask, uint32_t trust,
                      const uint32_t* init_argv, uint32_t init_argc) {
     if (!instance || !desc || owner_context_id == 0) {
         return -1;
@@ -718,9 +1208,18 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
         return -1;
     }
 
+    /* `trust` is admission's decision for these bytes (wasmos_app_admit); a
+     * caller that passes INVALID is refused as admission refuses. */
+    if (wasmos_app_refuse_untrusted(desc, trust) != 0) {
+        return -1;
+    }
+    if (trust == WASMOS_APP_TRUST_ALLOWED) {
+        klog_printf("[wasmos-app] started anyway, verified by no trusted key but allowed: %s\n",
+                    instance->name);
+    }
+
     wasmos_app_grant_ctx_t grant_ctx = {
-        .image_signed =
-            (uint8_t)(wasmos_app_wants_privilege(desc) ? wasmos_app_signature_valid(desc) : 0),
+        .image_trust = (uint8_t)trust,
         .requester_cap_mask = requester_cap_mask,
         .image_name = desc->name,
         .image_name_len = desc->name_len,
@@ -761,8 +1260,8 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     params.name = instance->name;
     params.module_bytes = desc->wasm_bytes;
     params.module_size = desc->wasm_size;
-    params.compiled_bytes = desc->compiled_bytes;
-    params.compiled_size = desc->compiled_size;
+    params.compiled_status = wasmos_app_aot_select(
+        desc, trust, ARCH_ELF_MACHINE, &params.compiled_bytes, &params.compiled_size);
     params.entry_export = 0;
     params.entry_argc = 0;
     params.entry_argv = 0;

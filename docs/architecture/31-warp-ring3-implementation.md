@@ -5,8 +5,8 @@
 > concurrency, and TLB-shootdown work remain explicitly deferred.
 
 This document is the engineering reference for WARP JIT execution in ring 3.
-WARP is x86_64-only: its aarch64 backend is not wired into the kernel, so
-aarch64 builds use wasm3 ([38-aarch64-platform.md](38-aarch64-platform.md)).
+WARP runs on x86_64 and aarch64
+([38-aarch64-platform.md](38-aarch64-platform.md)).
 It is a companion to
 `11-ring3-isolation-and-separation.md` (ring 3 kernel model) and should be
 read alongside it.
@@ -18,8 +18,17 @@ services, drivers, and utilities:
 
 - WARP exports execute from per-module user mappings with dedicated user CR3,
   ring-3 stack pages, and user-visible JIT/linear-memory aliases.
-- Hostcalls and export returns use ring-3 trampoline pages plus `int 0x80`
-  dispatch back into the kernel.
+- Hostcalls and export returns use ring-3 trampoline pages that raise a
+  syscall back into the kernel (`int 0x80` on x86_64, `svc #0` with the number
+  in `x8` on aarch64, where the entry is an `ERET` with the return trampoline
+  in `x30`).
+- The architecture-specific half is confined to `arch/warp_ring3_arch.h` and
+  `src/kernel/arch/<arch>/warp_ring3_<arch>.c`: the stub machine code
+  (`WARP_R3_HC_STUB_BYTES` per host-call stub), the transition into user mode
+  (`arch_warp_r3_enter`, which also places the wrapper's return address), and
+  where a host call's arguments live (`arch_warp_r3_hostcall_arg`, which the
+  generated `wasmos_ring3_dispatch.inc` reads every argument through). The VA
+  layout, syscall numbers, dispatch and address-space setup are neutral.
 - Linear-memory growth is handled in the kernel wrapper layer by a ring-3
   memory-helper trampoline that remaps the module's user linear-memory window
   after WARP extends the backing allocation.
@@ -85,8 +94,12 @@ Ring 3  (execution, new):
   Fault → x86_user_exception_handler → process_set_exit_status(-11) → killed
 ```
 
-WARP source (`libs/warp`) is **never modified**.  All changes are in the
-kernel wrapper layer.
+WARP source (`libs/warp`) is modified only by the sanctioned guest-atomics
+patch: decoding the threads proposal's atomic loads, stores and fence, and on
+aarch64 the alignment trap and the `DMB ISH` barriers that make them
+sequentially consistent (`executeAtomicBarrierAfterLoad` /
+`executeAtomicBarrierBeforeStore`). Everything else is in the kernel wrapper
+layer.
 
 ---
 
@@ -156,9 +169,13 @@ One 4 KB page holds up to 512 stubs of 8 bytes each.  Each stub:
 The kernel generates these stubs into a kernel-writable scratch page, then
 maps the physical page at `WARP_R3_HC_TRAMPOLINE` with R-X + user flags.
 
-`WARP_HC_MAX = 128` (enough for all current wasmos hostcalls; table in
-`src/kernel/warp/link.cpp`).  Each entry in `warp_wasmos_symbols_ring3[]`
-has `ptr = WARP_R3_HC_TRAMPOLINE + N * 8` for the Nth hostcall.
+`WARP_HC_MAX = 256` bounds both the stubs in the page and the numbers the
+dispatch accepts; the page holds 256 stubs of the widest architecture's 16
+bytes. `HC_COUNT`, the number of host calls in `abi/hostcalls.yaml`, must not
+exceed it: `warp_ring3.h` asserts it at build time, because a host call
+without a stub jumps into the zeroed rest of the page. Each entry in
+`warp_wasmos_symbols_ring3[]` has `ptr = WARP_R3_HC_TRAMPOLINE + N *
+WARP_R3_HC_STUB_BYTES` for the Nth hostcall.
 
 ### 4.2  Return trampoline
 
@@ -501,7 +518,9 @@ trampoline VAs as `ptr` values.
 
 ### 13.3  Stack fence
 
-`k_stack_fence = 0xFFFFFFFF00000000` works for ring 0 (always below RSP).
+`k_stack_fence = 0xFFFF800000000000` lies below every kernel stack under both
+backends' comparisons: x86_64 compares the stack pointer against it signed,
+aarch64 unsigned, so a fence must be below kernel stacks in both orders.
 For ring 3, the fence must be `ring3_stack_base` (below which RSP must not
 drop).  This requires passing the fence per-process:
 

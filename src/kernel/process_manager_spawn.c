@@ -60,7 +60,8 @@ typedef enum {
     PM_SPAWN_INTERNAL_ERR_SEND = -1010,
     PM_SPAWN_INTERNAL_ERR_BOUNDS = -1011,
     PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012,
-    PM_SPAWN_INTERNAL_ERR_EMPTY_PATH = -1013
+    PM_SPAWN_INTERNAL_ERR_EMPTY_PATH = -1013,
+    PM_SPAWN_INTERNAL_ERR_UNTRUSTED = -1014
 } pm_spawn_internal_error_t;
 
 /* --- PM's per-operation transfer buffers ----------------------------------
@@ -164,6 +165,7 @@ static void pm_slot_reset(pm_app_state_t* slot) {
     slot->blob = 0;
     slot->blob_size = 0;
     slot->started = 0;
+    slot->trust = WASMOS_APP_TRUST_INVALID;
     slot->entry_argc = 0;
     slot->entry_arg0 = 0;
     slot->entry_arg1 = 0;
@@ -397,6 +399,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
                              &desc,
                              process->context_id,
                              state->requester_cap_mask,
+                             state->trust,
                              init_args,
                              state->entry_argc) != 0) {
             klog_write("[pm] app start failed\n");
@@ -469,6 +472,14 @@ static uint32_t pm_requester_cap_mask(uint32_t parent_pid) {
     return capability_mask_of(requester->context_id);
 }
 
+/* The packed code a refused spawn answers its requester with: SPAWN_UNTRUSTED for
+ * a package no trusted key verifies, whichever path spawned it, else `otherwise`,
+ * the path's own code for its other failures. */
+static int32_t pm_spawn_refusal(int internal_rc, int32_t otherwise) {
+    return internal_rc == PM_SPAWN_INTERNAL_ERR_UNTRUSTED ? WASMOS_ERR_PROC_SPAWN_UNTRUSTED
+                                                          : otherwise;
+}
+
 static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uint32_t module_index,
                            uint32_t* out_pid) {
     const boot_module_t* mod = pm_module_at(module_index);
@@ -491,6 +502,10 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     if (wasmos_app_parse(ptr_cast(uint8_t, mod->base), (uint32_t)mod->size, &desc) != 0) {
         klog_write("[pm] spawn_module parse failed\n");
         return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+    }
+    /* Boot-module memory is immutable, so this decision holds for the start. */
+    if (wasmos_app_admit(&desc, &slot->trust) != 0) {
+        return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
     }
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
         klog_write("[pm] spawn_module subsystem resolve failed\n");
@@ -651,6 +666,17 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
     if (pm_slot_alloc_owned_blob(slot, blob, blob_size) != 0) {
         klog_write("[pm] blob storage alloc failed\n");
         return PM_SPAWN_INTERNAL_ERR_ALLOC;
+    }
+    /* Admitted on the slot's own copy, the bytes that will start, so nothing can
+     * change them between this decision and the start that uses it. */
+    wasmos_app_desc_t owned;
+    if (wasmos_app_parse(slot->blob, slot->blob_size, &owned) != 0) {
+        pm_slot_reset(slot);
+        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+    }
+    if (wasmos_app_admit(&owned, &slot->trust) != 0) {
+        pm_slot_reset(slot);
+        return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
     }
 
     slot->started = 0;
@@ -1241,7 +1267,7 @@ int pm_handle_spawn_sync(uint32_t pm_context_id, const ipc_message_t* msg) {
     int spawn_rc = pm_spawn_module(parent_pid, requester_cap_mask, (uint32_t)msg->arg0, &child_pid);
     if (spawn_rc != 0) {
         klog_printf("[pm] spawn_module failed rc=%d\n", spawn_rc);
-        return WASMOS_ERR_PROC_PM_SPAWN_FAILED;
+        return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_PM_SPAWN_FAILED);
     }
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, child_pid);
 
@@ -1345,7 +1371,7 @@ int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg) 
          * one happened leaves a caller guessing. */
         klog_printf("[pm] spawn failed rc=%d\n", spawn_rc);
         pm_xfer_release(&pmbuf);
-        return WASMOS_ERR_PROC_PM_SPAWN_FAILED;
+        return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_PM_SPAWN_FAILED);
     }
     pm_xfer_release(&pmbuf);
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, child_pid);
@@ -1636,8 +1662,9 @@ int pm_handle_spawn(uint32_t pm_context_id, const ipc_message_t* msg) {
     parent_pid = caller->pid;
     uint32_t requester_cap_mask = pm_requester_cap_mask(parent_pid);
 
-    if (pm_spawn_module(parent_pid, requester_cap_mask, msg->arg0, &pid) != 0) {
-        return WASMOS_ERR_PROC_PM_INVALID_MODULE;
+    int spawn_rc = pm_spawn_module(parent_pid, requester_cap_mask, msg->arg0, &pid);
+    if (spawn_rc != 0) {
+        return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_PM_INVALID_MODULE);
     }
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
     process_unpark_pid(pid);
@@ -1725,8 +1752,9 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
         return WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED;
     }
 
-    if (pm_spawn_module(parent_pid, requester_cap_mask, msg->arg0, &pid) != 0) {
-        return WASMOS_ERR_PROC_PM_INVALID_MODULE;
+    int spawn_rc = pm_spawn_module(parent_pid, requester_cap_mask, msg->arg0, &pid);
+    if (spawn_rc != 0) {
+        return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_PM_INVALID_MODULE);
     }
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
     if (pm_apply_spawn_caps(pid, &caps) != 0) {
@@ -1885,7 +1913,7 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
                     (unsigned)kmem_early_arena_count(),
                     (unsigned)kmem_early_arena_max_request());
         pm_xfer_release(&pmbuf);
-        return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        return pm_spawn_refusal(sfb_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
     }
     pm_xfer_release(&pmbuf);
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
@@ -2062,11 +2090,16 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
         }
         /* desc points into the module image, which lives as long as the kernel. */
         if (wasmos_app_parse((const uint8_t*)(uintptr_t)mod->base, (uint32_t)mod->size, &desc) !=
-                0 ||
-            pm_spawn_module(caller->pid, requester_cap_mask, index, &pid) != 0) {
+            0) {
             ipc_owed_cancel(on_ready);
             ipc_owed_cancel(on_exit);
             return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        }
+        int spawn_rc = pm_spawn_module(caller->pid, requester_cap_mask, index, &pid);
+        if (spawn_rc != 0) {
+            ipc_owed_cancel(on_ready);
+            ipc_owed_cancel(on_exit);
+            return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
         }
     } else {
         if (pm_xfer_acquire(pm_context_id, xfer_buffer_size(BUFFER_KIND_TRANSFER), &pmbuf) !=
@@ -2090,19 +2123,20 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
             return resolve_rc;
         }
         const uint8_t* blob = (const uint8_t*)pm_xfer_owner_ptr(&pmbuf);
+        int sfb_rc = PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
         if (wasmos_app_parse(blob, resolved.blob_size, &desc) != 0 ||
-            pm_spawn_from_buffer(caller->pid,
-                                 requester_cap_mask,
-                                 blob,
-                                 resolved.blob_size,
-                                 resolved.args_len > 0u ? resolved.args : 0,
-                                 resolved.args_len,
-                                 req.tty,
-                                 &pid) != 0) {
+            (sfb_rc = pm_spawn_from_buffer(caller->pid,
+                                           requester_cap_mask,
+                                           blob,
+                                           resolved.blob_size,
+                                           resolved.args_len > 0u ? resolved.args : 0,
+                                           resolved.args_len,
+                                           req.tty,
+                                           &pid)) != 0) {
             pm_xfer_release(&pmbuf);
             ipc_owed_cancel(on_ready);
             ipc_owed_cancel(on_exit);
-            return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+            return pm_spawn_refusal(sfb_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
         }
     }
 

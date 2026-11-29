@@ -1315,3 +1315,45 @@ const DISPLAY_IPC_FLUSH_REQ int32 = 0x1100
 const DISPLAY_IPC_RESP int32 = 0x1180
 // arg0 = packed WASMOS_ERR_DISPLAY_* code; the descriptor buffer is the caller's again.
 const DISPLAY_IPC_ERROR int32 = 0x11FF
+
+// keyring (0x1200..0x12FF)
+// Let a package start although its signature is verified by no trusted
+// key ("start anyway"): it then runs from bytecode with ipc.basic only.
+// The payload is the package's SHA-512 digest (64 bytes) followed by its
+// path (up to 128 bytes, not NUL-terminated, recorded beside the digest),
+// in a transfer buffer the caller owns and has lent READ to the keyring:
+// arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. The
+// digest is registered with the kernel and appended to
+// /boot/system/keys/allow.lst before the answer.
+const KEYRING_IPC_ALLOW_REQ int32 = 0x1200
+// Trust a publisher's key: the payload is a PEM "PUBLIC KEY" file
+// (Ed25519, or RSA of 2048 to 4096 bits; at most 4096 bytes) in a
+// transfer buffer the caller owns and has lent READ to the keyring:
+// arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. The key
+// is registered with the kernel and written to
+// /boot/system/keys/<first 8 hex digits of its id>.pem before the answer.
+const KEYRING_IPC_ADD_KEY_REQ int32 = 0x1201
+// Describe what the keyring trusts, as text: a line "key <Ed25519|RSA>
+// <id, 32 hex digits> <file>" per key and "allow <digest, first 32 hex
+// digits> <path>" per allowed package. The caller owns a transfer buffer
+// and has lent WRITE to the keyring: arg0=buffer_id arg1=offset
+// arg2=size. Needs no capability. The answer is KEYRING_IPC_RESP with
+// arg1 = bytes written and arg2 = the listing's whole length (larger
+// when it did not fit).
+const KEYRING_IPC_LIST_REQ int32 = 0x1202
+// Withdraw a trusted key: the payload is hex digits (8 to 32) starting
+// the key's id, in a transfer buffer the caller owns and has lent READ:
+// arg0=buffer_id arg1=offset arg2=size. Requires keyring.admin. The key
+// is withdrawn from the kernel and its file deleted from
+// /boot/system/keys before the answer. Packages it signed are refused
+// from the next spawn on; running ones keep what they were granted.
+const KEYRING_IPC_REMOVE_KEY_REQ int32 = 0x1203
+// Withdraw an allowed package: the payload is hex digits (8 to 128)
+// starting its digest, carried as for KEYRING_IPC_REMOVE_KEY_REQ.
+// Requires keyring.admin. The digest is withdrawn from the kernel and
+// allow.lst rewritten before the answer.
+const KEYRING_IPC_DISALLOW_REQ int32 = 0x1204
+// arg0 = 0: the change is in force and recorded; the payload buffer is the caller's again.
+const KEYRING_IPC_RESP int32 = 0x1280
+// arg0 = packed WASMOS_ERR_KEYRING_* code, or the kernel's WASMOS_ERR_KERNEL_* refusal; the payload buffer is the caller's again.
+const KEYRING_IPC_ERROR int32 = 0x12FF

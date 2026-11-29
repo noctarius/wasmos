@@ -81,7 +81,7 @@ jobs:
       fail-fast: false
       matrix:
         config: [x86_64_warp_single, x86_64_warp_smp, x86_64_wasm3_single, x86_64_wasm3_smp,
-                 aarch64_wasm3_single, aarch64_wasm3_smp]
+                 aarch64_wasm3_single, aarch64_wasm3_smp, aarch64_warp_single, aarch64_warp_smp]
     env:
       # Force TCG (software emulation). wasmos is only validated under TCG (the
       # dev environment is macOS QEMU); under KVM the bootloader->kernel handoff
@@ -225,17 +225,22 @@ jobs:
       # reaches this tool -- and installing LLVM to compile one self-contained
       # host program would cost more than the battery saves.
       #
-      # This holds only because scripts/make_wasmos_app.c needs nothing beyond
-      # libc and the vendored Monocypher (package signatures), both plain C. If
-      # it ever gains a project header, build it through ./configure and ninja
-      # here and install the toolchain to match.
+      # This holds only because the packer needs nothing beyond libc and vendored
+      # plain-C libraries: Monocypher (Ed25519 signatures) and the mbedTLS subset
+      # of scripts/packer_mbedtls_config.h (RSA signatures), the same sources the
+      # root BUILD.py compiles. If it ever gains a project header, build it
+      # through ./configure and ninja here and install the toolchain to match.
       - name: Build the packer
         run: |
           mkdir -p out/default
           cc -O2 -Ilibs/monocypher/src -Ilibs/monocypher/src/optional \
+            -Ilibs/mbedtls/include -Iscripts \
+            '-DMBEDTLS_CONFIG_FILE="packer_mbedtls_config.h"' \
             -o out/default/make_wasmos_app scripts/make_wasmos_app.c \
+            scripts/make_wasmos_app_rsa.c \
             libs/monocypher/src/monocypher.c \
-            libs/monocypher/src/optional/monocypher-ed25519.c
+            libs/monocypher/src/optional/monocypher-ed25519.c \
+            $(python3 scripts/buildgen/mbedtls_modules.py packer)
       - name: Run battery (${{ matrix.battery }})
         run: python3 scripts/run_unittest_suite.py --battery "${{ matrix.battery }}"
 

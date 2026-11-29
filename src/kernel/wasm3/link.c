@@ -2058,6 +2058,34 @@ m3ApiRawFunction(wasmos_rtc_efi_set) {
     m3ApiReturn(efi_rtc_set(buf));
 }
 
+/* The keyring_* host calls (abi/hostcalls.yaml): authorization first, so a
+ * caller without keyring.register learns nothing about its arguments; a length
+ * no call accepts is answered by `as` itself (handed NULL); the guest range is
+ * checked (a buffer outside linear memory traps) before `as`, which owns the
+ * length check and the copy and is shared with WARP. One generator, since
+ * m3ApiCheckMem works only inside a host-call body. */
+#define WASM3_KEYRING_CALL(name, as)                                                               \
+    m3ApiRawFunction(name) {                                                                       \
+        m3ApiReturnType(int32_t) m3ApiGetArgMem(const uint8_t*, bytes) m3ApiGetArg(int32_t, len);  \
+        uint32_t context_id = 0;                                                                   \
+        if (current_process_context(&context_id) != 0) {                                           \
+            m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);                                              \
+        }                                                                                          \
+        if (!wasmos_app_keyring_authorized(context_id)) {                                          \
+            m3ApiReturn(WASMOS_ERR_KERNEL_NOT_AUTHORIZED);                                         \
+        }                                                                                          \
+        if (len <= 0 || (uint32_t)len > WASMOS_APP_MAX_KEY_DER) {                                  \
+            m3ApiReturn(as(context_id, NULL, (uint32_t)len));                                      \
+        }                                                                                          \
+        m3ApiCheckMem(bytes, (uint32_t)len);                                                       \
+        m3ApiReturn(as(context_id, bytes, (uint32_t)len));                                         \
+    }
+
+WASM3_KEYRING_CALL(wasmos_keyring_register_key, wasmos_app_trust_register_as)
+WASM3_KEYRING_CALL(wasmos_keyring_allow_package, wasmos_app_allow_register_as)
+WASM3_KEYRING_CALL(wasmos_keyring_unregister_key, wasmos_app_trust_unregister_as)
+WASM3_KEYRING_CALL(wasmos_keyring_disallow_package, wasmos_app_allow_unregister_as)
+
 /* The context that owns `endpoint`, the driver a pci-bus request is made for;
  * WASMOS_INVAL for a negative handle, WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER when
  * the endpoint has no live owner, which drives nothing. */
@@ -3391,9 +3419,11 @@ m3ApiRawFunction(wasmos_sched_cpu_stats) {
         ready += cs->thread_count[p];
     }
     out->ready_count = ready;
-    out->running_pid = g_cpus[(uint32_t)cpu_id].current_process
-                           ? g_cpus[(uint32_t)cpu_id].current_process->pid
-                           : 0;
+    /* Read once: that CPU may switch away meanwhile and clear it. Process slots
+     * are a static table, so a stale pointer still names a readable pid. */
+    process_t* running =
+        __atomic_load_n(&g_cpus[(uint32_t)cpu_id].current_process, __ATOMIC_ACQUIRE);
+    out->running_pid = running ? running->pid : 0;
     out->steal_count = g_cpus[(uint32_t)cpu_id].steal_count;
     out->dispatch_count = g_cpus[(uint32_t)cpu_id].dispatch_count;
     out->last_pid = g_cpus[(uint32_t)cpu_id].last_dispatched_pid;

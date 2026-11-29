@@ -997,5 +997,49 @@ extern int32_t wasmos_rtc_efi_get(int32_t buf, int32_t len) WASMOS_WASM_IMPORT("
  * below 24; an unmapped buffer as for rtc_efi_get.
  */
 extern int32_t wasmos_rtc_efi_set(int32_t buf, int32_t len) WASMOS_WASM_IMPORT("wasmos", "rtc_efi_set");
+/* Register a trusted package-signing key with the kernel: `der` holds `len`
+ * bytes of the key's DER SubjectPublicKeyInfo. A package whose signature
+ * the key verifies then starts as a publisher's (docs/architecture/10,
+ * "Signed Packages"); the kernel derives the key's id itself. Ed25519 keys
+ * and RSA keys of 2048 to 4096 bits (RSA-PSS-SHA512 signatures) are
+ * accepted. Requires the keyring.register capability
+ * (WASMOS_ERR_KERNEL_NOT_AUTHORIZED), checked before anything else. Returns
+ * 0, also for a key already registered; WASMOS_ERR_KERNEL_SYSTEM_KEY for the
+ * system key, which is compiled in and stays the only key that grants
+ * privilege; WASMOS_ERR_KERNEL_KEY_UNSUPPORTED for any other key or one
+ * over 600 bytes; WASMOS_ERR_KERNEL_KEYRING_FULL when the table is full. A buffer
+ * outside linear memory traps the module under wasm3 and answers
+ * WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+ */
+extern int32_t wasmos_keyring_register_key(int32_t der, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_register_key");
+/* Let a package start although its signature is verified by no trusted
+ * key: `hash` holds `len` bytes, the SHA-512 digest of the whole package
+ * file. Such a package is then admitted and runs from bytecode with
+ * ipc.basic only (docs/architecture/10, "Signed Packages"). Requires the
+ * keyring.register capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0,
+ * also for a digest already registered; WASMOS_ERR_KERNEL_BAD_HASH when
+ * `len` is not 64; WASMOS_ERR_KERNEL_ALLOWLIST_FULL when the table is full.
+ * A buffer outside linear memory traps the module under wasm3 and answers
+ * WASMOS_ERR_KERNEL_BAD_POINTER under WARP.
+ */
+extern int32_t wasmos_keyring_allow_package(int32_t hash, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_allow_package");
+/* Withdraw a trusted package-signing key: `id` holds `len` bytes, the
+ * 16-byte key id (BLAKE2b-256 of its DER SubjectPublicKeyInfo, first 16
+ * bytes). Packages it signed are refused from the next spawn on; a running
+ * process keeps what it was granted. Requires the keyring.register
+ * capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED). Returns 0;
+ * WASMOS_ERR_KERNEL_SYSTEM_KEY for the system key, which is compiled in;
+ * WASMOS_ERR_KERNEL_NOT_REGISTERED for a key not registered;
+ * WASMOS_ERR_KERNEL_BAD_KEY_ID when `len` is not 16.
+ */
+extern int32_t wasmos_keyring_unregister_key(int32_t id, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_unregister_key");
+/* Withdraw a package digest from the allowlist (keyring_allow_package):
+ * `hash` holds `len` bytes, the SHA-512 digest. The package is refused from
+ * the next spawn on; a running process keeps what it was granted. Requires
+ * the keyring.register capability (WASMOS_ERR_KERNEL_NOT_AUTHORIZED).
+ * Returns 0; WASMOS_ERR_KERNEL_NOT_REGISTERED for a digest not listed;
+ * WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 64.
+ */
+extern int32_t wasmos_keyring_disallow_package(int32_t hash, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_disallow_package");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

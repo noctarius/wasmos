@@ -263,11 +263,13 @@ Source: `architecture/06-memory-management.md`,
 
   Reuse rather than invent -- all of this is built and proven for WARP:
   the `WARP_R3_*` VA layout (`src/kernel/include/warp_ring3.h`: linmem RW, HC
-  stub page R-X with 8 bytes per call, entry/ret trampolines, 256 KiB user
-  stack), the `READ|EXEC|USER` mapping in
-  `src/kernel/warp/ring3_trampolines.c:103`, `r3_do_iretq`
-  (`src/kernel/warp_driver.cpp:348`), and the embedded-blob-into-a-process
-  loader pattern in `src/kernel/kernel_ring3_probe_runtime.c`.
+  stub page R-X with `WARP_R3_HC_STUB_BYTES` per call, entry/ret trampolines,
+  256 KiB user stack), the `READ|EXEC|USER` mapping in
+  `src/kernel/warp/ring3_trampolines.c`, the per-architecture entry into user
+  mode and host-call argument access (`arch_warp_r3_enter`,
+  `arch_warp_r3_hostcall_arg` in `src/kernel/include/arch/warp_ring3_arch.h`),
+  and the embedded-blob-into-a-process loader pattern in
+  `src/kernel/kernel_ring3_probe_runtime.c`.
 
   A second compile of `libs/wasm3` is unavoidable and is the right shape:
   today its objects compile through the `kernel` toolchain profile
@@ -2354,10 +2356,10 @@ Other graphics/VT/UI:
 
 The aarch64 port targets QEMU `virt` (GICv3 + ITS, PCIe ECAM, virtio) under
 HVF on Apple Silicon or TCG; bare-metal Apple Silicon is out of scope. It boots
-to the CLI under wasm3 on one core or, with `WASMOS_SMP`, on several started
-through PSCI `CPU_ON`, with console input through the PL011 driver, and passes
-`run-qemu-test`. Every QEMU battery runs on it in CI (`aarch64_wasm3_smp` in
-`tests/batteries.json`); a test whose subject aarch64
+to the CLI under wasm3 or WARP on one core or, with `WASMOS_SMP`, on several
+started through PSCI `CPU_ON`, with console input through the PL011 driver, and
+passes `run-qemu-test`. Every QEMU battery runs on it in CI (`aarch64_wasm3_smp`
+and `aarch64_warp_smp` in `tests/batteries.json`); a test whose subject aarch64
 lacks is skipped there with `requires_arch` (`scripts/qemu_test_framework.py`),
 and the reason it prints names what is missing. Read
 `docs/architecture/38-aarch64-platform.md` first, then `04-boot-and-handoff.md`,
@@ -2442,8 +2444,61 @@ and the reason it prints names what is missing. Read
   `ICC_PMR_EL1`) would reach it.
 - [ ] [ENHANCEMENT][P2] Per-root ASIDs, so a root switch keeps the other roots'
   TLB entries (`arch/aarch64/paging.c` TODO); today every switch flushes.
-- [ ] [FEATURE][P2] WARP aarch64 backend in the kernel (code loading, ring-3
-  trampolines) and per-arch AOT artifacts in packaging.
+- [x] [FEATURE][P2] WARP aarch64 backend in the kernel (ring-3 trampolines and
+  `ERET` entry, `warp_jmp`, guest atomics, stack fence); every QEMU battery runs
+  on `aarch64_warp_smp`.
+- [x] [FEATURE][P2] Per-arch WARP AOT artifacts in packaging: `warp_aot`
+  compiles for the tree's architecture and aarch64 WARP trees load AOT
+  (`tests/test_warp_aot.py`).
+- [x] [FEATURE][P2] Fat packages: `.wap` v12 tags each AOT binary with its ELF
+  machine and may carry one per architecture; the kernel uses only its own
+  and otherwise compiles the bytecode. `examples/` demo apps ship fat
+  (`aot = "all"`).
+- [x] [FEATURE][P1] Keyring service (`src/services/keyring`): reads the PEM
+  public keys in `/boot/system/keys/` and registers the Ed25519 ones with the
+  kernel (`keyring_register_key`, `keyring.register`), which then verifies a
+  package signed by one to the publisher trust level. The build's app key signs
+  the `examples/` apps that ask only for app kinds (`tests/test_keyring.py`).
+- [x] [FEATURE][P1] RSA-PSS package signatures (algorithm 2 of the signature
+  record): the packer signs with a host mbedTLS subset (`--sign-rsa`), the
+  keyring registers RSA keys of 2048 to 4096 bits, and the kernel verifies with
+  its own mbedTLS subset (`test_wasmos_app_rsa`, `tests/test_keyring.py`,
+  `tests/test_signed_packages.py`).
+- [x] [FEATURE][P1] "Start anyway" for a signed package that fails
+  verification, as macOS and Windows offer: `trust allow <app.wap>` allows the
+  package's SHA-512 digest (kernel allowlist, `/boot/system/keys/allow.lst`),
+  `trust add-key <key.pem>` adds a publisher's key; both need `keyring.admin`,
+  which the console shell holds. An allowed package starts from bytecode with
+  `ipc.basic` (`test_wasmos_app_allow`, `tests/test_trust.py`). `trust list`,
+  `trust disallow` and `trust remove-key` show and withdraw both.
+- [ ] [TEST][P3] A withdrawal by `trust remove-key` / `trust disallow` is
+  checked inside the guest only (`tests/test_trust.py`): QEMU's `fat:rw:` ESP
+  writes created and appended files back to the host directory, but not a
+  deleted file or a truncation, so a restart test over that directory sees the
+  withdrawn key again. Needs an ESP on a disk image the guest writes directly.
+- [ ] [ENHANCEMENT][P3] An AOT binary rebinds imports by position in the
+  host-call table and records no table identity, so a package compiled
+  against an older table binds the wrong functions on a newer kernel
+  (TODO in `architecture/13`, "AOT Binaries"). A per-record ABI tag would let
+  the kernel fall back to the bytecode.
+- [x] [BUG][P1] A WARP ring-3 guest resumed after a preemption took its next
+  trap or host call at the top of its thread's kernel stack, 4 KiB (the red
+  zone) above the kernel frames that made the ring-3 call; a host-call chain
+  deeper than that overwrote them, and `pm_app_entry` resumed with garbage
+  locals (`aarch64_unhandled_exception` in `wasmos_app_stop` or
+  `process_set_exit`, `aarch64_warp_smp` boot-and-init, `test_supervisor`).
+  The ring-3 entry stack pointer is now per thread
+  (`thread_t.warp_r3_entry_sp`) and the dispatch publishes it.
+  Regression: 2026-11-29-warp-r3-entry-stack. No host test reaches it (it
+  needs a preemption in ring 3 and a real trap path); evidence is QEMU under
+  TCG, `test_supervisor` on `aarch64_warp_smp`: 4/4 runs panicked without the
+  fix, 4/4 passed with it, and 2/2 passed with only the red zone raised to
+  64 KiB.
+- [x] [BUG][P2] A single-CPU WARP system never echoed the first CLI command
+  after boot (`aarch64_warp_single`, `run-qemu-test`'s `halt`): the keys were
+  typed while no serial driver held COM1 yet and were lost, not a WARP
+  scheduling stall. Fixed by the serial type-ahead change (#100,
+  Regression: 2026-11-28-serial-typeahead-lost).
 - [ ] [TEST][P2] aarch64 counterparts of the inline x86_64 ring-3 probes (the
   smoke process and the fault probes with their policy verdict;
   `kernel_ring3_suite_runtime.c` TODO), and an arm64 battery axis with a CI

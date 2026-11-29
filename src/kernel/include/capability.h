@@ -8,6 +8,7 @@
 #ifndef WASMOS_CAPABILITY_H
 #define WASMOS_CAPABILITY_H
 
+#include "image_trust.h"
 #include <stdint.h>
 #include "wasmos_driver_abi.h"
 
@@ -34,12 +35,14 @@ typedef enum {
     CAP_PCI_CONFIG = 10,        /* read and write PCI configuration space */
     CAP_RTC_EFI = 11,           /* read and set the clock through UEFI runtime services */
     CAP_INVENTORY_DEVICE = 12,  /* publish PCI/ACPI device records to device-manager */
-    CAP_INVENTORY_STORAGE = 13  /* publish/retire block and volume records to device-manager */
+    CAP_INVENTORY_STORAGE = 13, /* publish/retire block and volume records to device-manager */
+    CAP_KEYRING_REGISTER = 14,  /* register a trusted package-signing key (the keyring) */
+    CAP_KEYRING_ADMIN = 15      /* change what the keyring trusts (trust, the console shell) */
 } capability_kind_t;
 
 /* Kinds are numbered 0..CAPABILITY_KIND_COUNT-1. Their values are ABI: a guest
  * names one to ipc_endpoint_has_cap as WASMOS_CAP_* (abi/constants.yaml). */
-#define CAPABILITY_KIND_COUNT 14u
+#define CAPABILITY_KIND_COUNT 16u
 _Static_assert(CAP_IO_PORT == WASMOS_CAP_IO_PORT && CAP_IRQ_ROUTE == WASMOS_CAP_IRQ_ROUTE &&
                    CAP_MMIO_MAP == WASMOS_CAP_MMIO_MAP && CAP_DMA_BUFFER == WASMOS_CAP_DMA_BUFFER &&
                    CAP_SYSTEM_CONTROL == WASMOS_CAP_SYSTEM_CONTROL &&
@@ -50,7 +53,9 @@ _Static_assert(CAP_IO_PORT == WASMOS_CAP_IO_PORT && CAP_IRQ_ROUTE == WASMOS_CAP_
                    CAP_SVC_CONTROL == WASMOS_CAP_SVC_CONTROL &&
                    CAP_PCI_CONFIG == WASMOS_CAP_PCI_CONFIG && CAP_RTC_EFI == WASMOS_CAP_RTC_EFI &&
                    CAP_INVENTORY_DEVICE == WASMOS_CAP_INVENTORY_DEVICE &&
-                   CAP_INVENTORY_STORAGE == WASMOS_CAP_INVENTORY_STORAGE,
+                   CAP_INVENTORY_STORAGE == WASMOS_CAP_INVENTORY_STORAGE &&
+                   CAP_KEYRING_REGISTER == WASMOS_CAP_KEYRING_REGISTER &&
+                   CAP_KEYRING_ADMIN == WASMOS_CAP_KEYRING_ADMIN,
                "capability_kind_t is the WASMOS_CAP_* ABI");
 
 /* Initialize the capability table; called once during kernel startup.
@@ -104,11 +109,16 @@ uint32_t capability_mask_of(uint32_t context_id);
  * a spawn the kernel made).  ipc.basic is not a kind and is not asked about. */
 typedef enum {
     CAPABILITY_GRANT_OK = 0,
-    CAPABILITY_GRANT_UNKNOWN = 1,   /* not a capability kind */
-    CAPABILITY_GRANT_UNSIGNED = 2,  /* the package is not signed with the build's key */
-    CAPABILITY_GRANT_REQUESTER = 3, /* the requester holds neither the kind nor spawn.grant */
+    CAPABILITY_GRANT_UNKNOWN = 1,     /* not a capability kind */
+    CAPABILITY_GRANT_UNSIGNED = 2,    /* the package is not signed with the build's key */
+    CAPABILITY_GRANT_REQUESTER = 3,   /* the requester holds neither the kind nor spawn.grant */
+    CAPABILITY_GRANT_SYSTEM_ONLY = 4, /* a critical kind, and the image is a publisher's */
 } capability_grant_check_t;
-int capability_manifest_grant_check(capability_kind_t kind, int image_signed,
+
+/* `image_trust` is how far the package asking for a capability is trusted,
+ * WASMOS_APP_TRUST_* (image_trust.h): only SYSTEM and PUBLISHER images are granted
+ * anything beyond ipc.basic. */
+int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust,
                                     uint32_t requester_mask);
 
 /* Drops context_id's record -- grants and spawn profile -- when its process is

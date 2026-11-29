@@ -7,6 +7,8 @@ the packer, WARP AOT or the ESP layout lives here.
 
 from __future__ import annotations
 
+import tomllib
+import os
 from pathlib import Path
 
 from toolchains import arch
@@ -47,21 +49,84 @@ def _run(tool: str) -> str:
     return tool if "/" in tool else f"./{tool}"
 
 
-def _manifest_wants_aot(manifest: Path) -> bool:
+def _manifest_aot(manifest: Path):
+    """The manifest's [package] `aot` setting: "all" for `aot = "all"`, True for
+    `aot = true`, False when it is false or absent. Any other value stops the
+    generation rather than quietly packing no AOT code."""
     try:
-        return "aot = true" in Path(manifest).read_text()
+        package = tomllib.loads(Path(manifest).read_text()).get("package", {})
     except OSError:
         return False
+    value = package.get("aot", False)
+    if value is True or value is False or value == "all":
+        return value
+    raise SystemExit(
+        f'{manifest}: [package] aot must be true, false or "all", not {value!r}'
+    )
+
+
+# Capability kinds a publisher's key may grant (capability_kind_for_apps in
+# src/kernel/capability.c); ipc.basic is everyone's.
+APP_KINDS = {"ipc.basic", "dma.buffer"}
+
+
+def _initfs_packages(b):
+    """The package files the tree's initfs image carries
+    (scripts/initfs.<arch>.toml): started before the keyring exists."""
+    toml = b.root / f"scripts/initfs.{arch(b.cfg).name}.toml"
+    b.regen_on(toml)
+    try:
+        entries = tomllib.loads(toml.read_text())
+    except OSError:
+        return set()
+    return {
+        e.get("source", "")
+        for table in entries.values()
+        if isinstance(table, list)
+        for e in table
+        if isinstance(e, dict)
+    }
+
+
+def _signing_seed(b, name, manifest: Path):
+    """The seed a package is signed with: the build's app key for an examples/
+    package whose manifest asks only for app kinds (APP_KINDS) and that the
+    initfs image does not carry, the system key for everything else. The kernel
+    trusts the app key only once the keyring has registered it, and grants it the
+    app kinds only, so a demo app that needs a critical kind -- system.control,
+    mmio.map -- or that boot starts before the keyring is signed with the system
+    key like the system's own packages (docs/architecture/10, "Signed
+    Packages")."""
+    try:
+        examples = Path(manifest).resolve().is_relative_to(b.root / "examples")
+        caps = tomllib.loads(Path(manifest).read_text()).get("capabilities", [])
+    except OSError:
+        return b.exports["signing.seed"]
+    if (
+        examples
+        and all(c.get("name") in APP_KINDS for c in caps)
+        and f"{name}.wap" not in _initfs_packages(b)
+    ):
+        return b.exports["signing.app_seed"]
+    return b.exports["signing.seed"]
 
 
 def pack(b, name, image, manifest, aot=None, sign=True):
     """Pack a module image (.wasm or native .elf) into <name>.wap.
 
     Under WARP, a wasm module whose manifest says `aot = true` is compiled
-    ahead of time by warp_aot and the .warpbin is bundled next to the bytecode.
+    ahead of time for the tree's architecture and the .warpbin is bundled next
+    to the bytecode, tagged with that architecture. `aot = "all"` bundles one per
+    architecture (a "fat" package that runs from AOT code on either); system
+    modules ship with the kernel that runs them and need only their own.
+    `aot="foreign"` bundles every architecture EXCEPT the tree's: a test fixture
+    for a package this kernel has no AOT binary for.
     `aot=False` forces the plain path (native images are never AOT-compiled).
-    The package is signed with the build's key unless `sign=False`, which only
-    a test of the signature policy wants."""
+    The package is signed with one of the build's keys (_signing_seed) when
+    `sign` is True, unsigned when it is False, or with the key `sign` names when
+    it is a path (str or PathLike) -- an Ed25519 seed file, or an RSA private key
+    when it ends in ".pem": both only a test of the signature policy wants. Any
+    other value stops the generation rather than signing with a build key."""
     sdk = b.exports["sdk"]
     manifest = Path(manifest)
     b.regen_on(manifest)  # `aot = true` is read at generation time
@@ -69,24 +134,41 @@ def pack(b, name, image, manifest, aot=None, sign=True):
     argv = [_run(sdk["packer"]), "--manifest", manifest, "--in", image]
     implicit = [manifest, sdk["packer"]]
     if aot is None:
-        aot = _manifest_wants_aot(manifest)
+        aot = _manifest_aot(manifest)
     warp_aot = b.exports.get("warp_aot")
     if aot and warp_aot:
-        warpbin = f"{name}.warpbin"
-        b.command(
-            [warpbin],
-            [_run(warp_aot), image, warpbin],
-            inputs=[image],
-            implicit=[warp_aot],
-            description=f"AOT {warpbin}",
-        )
-        argv += ["--compiled", warpbin]
-        implicit.append(warpbin)
+        tools = warp_aot["tools"]
+        if aot == "all":
+            arches = sorted(tools)
+        elif aot == "foreign":
+            arches = sorted(a for a in tools if a != warp_aot["tree"])
+        else:
+            arches = [warp_aot["tree"]]
+        for arch in arches:
+            warpbin = f"{name}.{arch}.warpbin"
+            b.command(
+                [warpbin],
+                [_run(tools[arch]), image, warpbin],
+                inputs=[image],
+                implicit=[tools[arch]],
+                description=f"AOT {warpbin}",
+            )
+            argv += ["--compiled", f"{arch}={warpbin}"]
+            implicit.append(warpbin)
     # The kernel grants a privileged capability only to a package signed with
     # the build's key (docs/architecture/10-capability-and-policy.md).
-    if sign:
-        seed = b.exports["signing.seed"]
-        argv += ["--sign", seed]
+    if sign is True:
+        seed = _signing_seed(b, name, manifest)
+    elif sign is False:
+        seed = None
+    elif isinstance(sign, (str, os.PathLike)):
+        seed = Path(sign)
+    else:
+        raise TypeError(
+            f"pack({name}): sign must be True, False or a key path, not {sign!r}"
+        )
+    if seed is not None:
+        argv += ["--sign-rsa" if seed.suffix == ".pem" else "--sign", seed]
         implicit.append(seed)
     argv += ["--out", wap]
     b.command([wap], argv, inputs=[image], implicit=implicit, description=f"PACK {wap}")

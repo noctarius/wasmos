@@ -12,6 +12,7 @@ import platform
 import subprocess
 from pathlib import Path
 
+import mbedtls_modules
 from wasmos_rules import lang_available
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
@@ -39,6 +40,14 @@ HOST_ASM = R(
 # The arch headers matching the host, for a suite whose kernel source reaches an
 # arch inline (arch/arch_context.h selects on WASMOS_ARCH_AARCH64).
 HOST_ARCH_DEFS = ["-DWASMOS_ARCH_AARCH64=1"] if _ARCH in ("arm64", "aarch64") else []
+
+# The kernel's warp_setjmp/warp_longjmp for the host: the aarch64 assembly pair on
+# an arm64 host, nothing extra on x86_64 (its header maps to clang builtins).
+HOST_WARP_JMP = (
+    [R("src/kernel/arch/aarch64/warp_jmp_aarch64.S")]
+    if _ARCH in ("arm64", "aarch64")
+    else []
+)
 
 # Linker flag that drops unreferenced sections (ld64 vs GNU/lld spelling).
 DEAD_STRIP = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
@@ -106,6 +115,21 @@ WARP_COMPAT_TRAITS = [
 
 # Suites in run order.
 # fmt: off
+# The .wap parser (wasmos_app.c) compiled for real with what it links against:
+# the subsystem registry, Ed25519 and the test signing key, runtime and slab
+# stubs. Shared by every suite that parses packages.
+# The kernel's mbedTLS subset (mbedtls_modules.KERNEL), compiled once into
+# KERNEL_MBEDTLS_LIB by build() with its own warning suppressions, as the kernel
+# compiles it; wasmos_app.c verifies RSA-PSS package signatures with it. The
+# suites compile only the kernel's platform layer (kernel_mbedtls.c) and keep
+# their own warnings.
+KERNEL_MBEDTLS_LIB = 'unit_kernel_mbedtls.a'
+KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/crypto'),
+                        '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
+KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
+
+WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c'), *KERNEL_MBEDTLS_FLAGS, *KERNEL_MBEDTLS]
+
 TESTS = [
     (CC, 'test_list', [*C11, "-I" + R('src/kernel/include'), R('tests/unit/test_list.c'), R('src/kernel/list.c'), R('src/kernel/list_linked.c'), R('src/kernel/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_list', []),
@@ -117,8 +141,14 @@ TESTS = [
     (RUN, 'test_subsystem_registry', []),
     (CC, 'test_wasmos_exec_format', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), '-iquote', R('src/libc/include'), R('tests/unit/test_wasmos_exec_format.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_exec_format.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_wasmos_exec_format', []),
-    (CC, 'test_wasmos_app_deps', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/test_wasmos_app_deps.c'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_wasmos_app_deps', [R('tests/unit/test_wasmos_app_deps.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_deps', []),
+    (CC, 'test_wasmos_app_aot', [R('tests/unit/test_wasmos_app_aot.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasmos_app_aot', []),
+    (CC, 'test_wasmos_app_rsa', [R('tests/unit/test_wasmos_app_rsa.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasmos_app_rsa', []),
+    (CC, 'test_wasmos_app_allow', [R('tests/unit/test_wasmos_app_allow.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasmos_app_allow', []),
     (CC, 'test_device_manager_rules', [*C11, "-I" + R('src/services/device_manager'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_device_manager_rules.c'), R('src/services/device_manager/device_manager_rules.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_device_manager_rules', []),
     (CC, 'test_device_manager_unit', [*C11, "-I" + R('src/services/device_manager'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('tests/unit'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_device_manager_unit.c'), R('src/services/device_manager/device_manager_unit.c')]),
@@ -259,6 +289,12 @@ TESTS = [
     (RUN, 'test_kmsg', []),
     (CC, 'test_mm_regions', [*C11, '-D_POSIX_C_SOURCE=200809L', '-Wno-unused-parameter', '-pthread', *HOST_ARCH_DEFS, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), R('tests/unit/test_mm_regions.c'), R('src/kernel/memory.c'), R('src/kernel/list.c'), R('src/kernel/list_linked.c'), R('src/kernel/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_mm_regions', []),
+    (CC, 'test_warp_r3_hostcall_args', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('abi/generated/c'), '-I', R('tests/unit/include'), R('tests/unit/test_warp_r3_hostcall_args.c')]),
+    (RUN, 'test_warp_r3_hostcall_args', []),
+    (CC, 'test_warp_r3_hostcall_args_aarch64', [*C11, '-DWASMOS_ARCH_AARCH64', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('abi/generated/c'), '-I', R('tests/unit/include'), R('tests/unit/test_warp_r3_hostcall_args.c')]),
+    (RUN, 'test_warp_r3_hostcall_args_aarch64', []),
+    (CC, 'test_keyring_pem', [*C11, '-I', R('src/services/keyring'), '-I', R('libs/monocypher/src'), R('tests/unit/test_keyring_pem.c'), R('src/services/keyring/keyring_pem.c'), R('libs/monocypher/src/monocypher.c')]),
+    (RUN, 'test_keyring_pem', []),
     (CC, 'test_physmem', [*C11, '-DWASMOS_PHYSMEM_TEST_SEAMS=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_physmem.c'), R('src/kernel/physmem.c'), R('tests/unit/stubs_kpanic.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_physmem', []),
     (CC, 'test_linmem_slots', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_linmem_slots.c'), R('src/kernel/linmem_slots.c'), R('tests/unit/stubs_spinlock.c')]),
@@ -311,6 +347,8 @@ TESTS = [
     (RUN, 'test_warp_compat_sync_tsan', []),
     (CXX, 'test_warp_compat_traits', WARP_COMPAT_TRAITS),
     (RUN, 'test_warp_compat_traits', []),
+    (CC, 'test_warp_jmp', [*C11, '-O2', *HOST_ARCH_DEFS, '-iquote', R('src/kernel/include'), '-iquote', R('tests/unit'), R('tests/unit/test_warp_jmp.c'), *HOST_WARP_JMP]),
+    (RUN, 'test_warp_jmp', []),
     (CC, 'test_warp_exception_checkpoint', [*C11, '-Wno-unused-parameter', *HOST_ARCH_DEFS, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SMP=1', '-DWASMOS_WASM_RUNTIME_WARP', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), '-iquote', R('src/kernel'), R('tests/unit/test_warp_exception_checkpoint.c'), R('src/kernel/warp/exception_checkpoint.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_warp_exception_checkpoint', []),
     (CC, 'test_warp_driver_ring3_call_policy', [*C11, "-I" + R('src/kernel/include'), R('tests/unit/test_warp_driver_ring3_call_policy.c'), R('src/kernel/warp_driver_ring3_call_policy.c')]),
@@ -422,7 +460,7 @@ def _index_sources(b, cc, args):
         for a in args
         if a not in sources
         and a not in ("-x", "c", "c++", "none")
-        and not a.endswith(".o")
+        and not a.endswith((".o", ".a"))
     ]
     sources = [a for a in sources if Path(a).is_relative_to(ROOT / "tests")]
     for src in sources:
@@ -497,6 +535,16 @@ def build(b):
     san_cxx = _host_sdk_compiler("clang++") or [clangxx]
     steps, built = [], []
     unit = ROOT / "tests/unit"
+
+    # The kernel's mbedTLS subset, compiled once for every suite that links it.
+    host = b.toolchain("host")
+    mbedtls_objs = host.compile(
+        mbedtls_modules.sources(ROOT, mbedtls_modules.KERNEL),
+        flags=KERNEL_MBEDTLS_FLAGS + ["-Wno-unused-parameter", "-Wno-sign-compare"],
+        subdir="obj/unit_kernel_mbedtls",
+    )
+    host.archive(KERNEL_MBEDTLS_LIB, mbedtls_objs)
+    built.append(KERNEL_MBEDTLS_LIB)
 
     # The Rust coroutine binding's host test links the core object the table
     # builds (test_wasm_coroutine_rust_core.o); the table's RUN entry runs it.

@@ -76,6 +76,8 @@ these kinds via `capability_grant_name`:
 | `"rtc.efi"`            | `CAP_RTC_EFI`            |
 | `"inventory.device"`   | `CAP_INVENTORY_DEVICE`   |
 | `"inventory.storage"`  | `CAP_INVENTORY_STORAGE`  |
+| `"keyring.register"`   | `CAP_KEYRING_REGISTER`   |
+| `"keyring.admin"`      | `CAP_KEYRING_ADMIN`      |
 
 The kind values are ABI: `abi/constants.yaml` publishes them as `WASMOS_CAP_*`,
 and `capability.h` asserts that the enum matches. Any unrecognized name returns
@@ -239,17 +241,105 @@ hold. Two rules keep a process from acquiring one through an image instead
 (`capability_manifest_grant_check`, applied to every manifest capability but
 `ipc.basic` when the process manager starts a package):
 
-1. **The image must be signed with the build's key.** `/boot`, `/user` and
-   `/wfs` are writable, so a manifest alone proves nothing: any process could
-   write a `.wap` declaring `spawn.grant` and spawn it. Every package the
-   build packs ends in an Ed25519 signature
-   ([Runtime and Packaging](13-runtime-and-packaging.md), "Signature"), and the
-   kernel checks it against the public key it was built with. An unsigned or
-   altered package is granted no capability beyond `ipc.basic`.
+1. **What the signing key may grant.** `/boot`, `/user` and `/wfs` are
+   writable, so a manifest alone proves nothing: any process could write a
+   `.wap` declaring `spawn.grant` and spawn it. Every package the build packs
+   ends in a signature record naming its key
+   ([Runtime and Packaging](13-runtime-and-packaging.md), "Signature"), and
+   `wasmos_app_trust` decides the package's trust level:
+
+   | Signed by | Trust | Starts | Capabilities | AOT code |
+   |---|---|---|---|---|
+   | the build's system key, compiled into the kernel | system | yes | all its manifest declares | yes |
+   | a publisher's key (the build's app key, or a keyring key) | publisher | yes | `ipc.basic` and the app kinds | yes |
+   | nothing | unsigned | yes | `ipc.basic` | no |
+   | a key no trusted key matches, or an altered package | invalid | **refused** | -- | -- |
+
+   The app kinds are the ones an app may hold whoever published it:
+   `dma.buffer` (an app's own memory for a display surface or a device it
+   reaches through a driver). Every other kind is critical -- hardware
+   (`io.port`, `irq.route`, `mmio.map`, `pci.config`), control of the system
+   or of other processes (`system.control`, `spawn.grant`, `svc.control`), a
+   system role (`subsystem.register`, `svc.class`, `console.owner`), the
+   firmware clock and the inventories -- and only the system key grants it
+   (`capability_kind_for_apps` in `capability.c`; a refusal reads `only the
+   system key grants it, and the image is a publisher's`).
+
+   A signature that verifies against no trusted key means the package was
+   altered or comes from a publisher this system does not know, so the
+   process manager refuses the spawn before creating the process
+   (`wasmos_app_admit`, `WASMOS_ERR_PROC_SPAWN_UNTRUSTED`) and logs
+   `[wasmos-app] refused, signed but verified by no trusted key: <package>`.
+
+   Only the system key is compiled into the kernel. Every other trusted key
+   reaches it through the **keyring** service (`src/services/keyring`): at boot
+   it lists `/boot/system/keys/`, reads each PEM "PUBLIC KEY" file and
+   registers every Ed25519 and RSA key with the `keyring_register_key` host
+   call, which needs the `keyring.register` capability (a critical kind only
+   the keyring's manifest declares). The kernel derives each key's id itself
+   (`wasmos_app_trust_register`), accepts an RSA key only with a modulus of
+   2048 to 4096 bits (`WASMOS_ERR_KERNEL_KEY_UNSUPPORTED` otherwise), and checks
+   a signature record only with the algorithm its key is for; registering the
+   system key changes nothing. The kernel verifies RSA-PSS itself, with an
+   mbedTLS subset, so admission stays one synchronous check inside the spawn
+   and no service sits on the spawn path. Only then does the keyring register
+   its service name, and sysinit waits for it (`wait-svc keyring`) before
+   starting anything a publisher signed. The build installs its system key
+   (`system.pem`), its app key (`apps.pem`) and an RSA test key
+   (`rsa-test.pem`, generated once per build directory, whose packages are test
+   fixtures) there, and signs with the app key every `examples/` package that
+   asks for app kinds only and that the initfs image does not carry -- an
+   initfs package starts before the keyring exists (`_signing_seed` in
+   `scripts/buildgen/wasmos_rules.py`).
+
+   **Start anyway.** A package no trusted key verifies can still be let start,
+   as macOS and Windows let a user open an app from an unidentified developer.
+   The kernel keeps an allowlist of package digests -- SHA-512 of the whole
+   `.wap` file, signature record included -- registered by the keyring with the
+   `keyring_allow_package` host call (`keyring.register` again). A package whose
+   signature fails but whose digest is listed is `WASMOS_APP_TRUST_ALLOWED`: it
+   is admitted and logged (`[wasmos-app] started anyway, verified by no trusted
+   key but allowed: <package>`), and is otherwise no more trusted than an
+   unsigned package -- bytecode only, `ipc.basic` only. The digest names exactly
+   those bytes, so any later change to the package refuses it again. The
+   keyring reads the allowlist from `/boot/system/keys/allow.lst` at boot, one
+   digest per line in hex, optionally followed by the package path.
+
+   Both kinds of trust are listed and changed at run time through the keyring
+   (`abi/opcodes.yaml`, subsystem `keyring`), each request carrying its payload
+   in a transfer buffer the sender owns. `KEYRING_IPC_LIST_REQ` describes the
+   keys and the allowed packages the keyring registered and needs no
+   capability. The changes need `keyring.admin`: `KEYRING_IPC_ALLOW_REQ` (a
+   digest and the package path), `KEYRING_IPC_ADD_KEY_REQ` (a publisher's PEM
+   key), and their withdrawals `KEYRING_IPC_DISALLOW_REQ` and
+   `KEYRING_IPC_REMOVE_KEY_REQ`, which name the digest or key id by its
+   leading hex digits (8 or more, matching exactly one). The kernel side of a
+   withdrawal is `keyring_disallow_package` / `keyring_unregister_key`; the
+   compiled-in system key cannot be withdrawn (`WASMOS_ERR_KERNEL_SYSTEM_KEY`).
+   A withdrawal refuses the next spawn; a process already running keeps what
+   it was granted. A change is either in force and recorded in
+   `/boot/system/keys/`, or neither: an addition is made in the kernel when the
+   request arrives and undone there if it cannot be written; a removal is
+   written first (the key's file deleted, `allow.lst` rewritten) and made in
+   the kernel only then. The answer comes after both, so an answered change
+   survives a restart, and `WASMOS_ERR_KEYRING_PERSIST` means nothing changed.
+   A key added at run time is written as `<first 8 hex digits of its
+   id>.pem`, or a variant of that 8.3 name when another key's file holds it;
+   adding a key the keyring holds already changes nothing. A rewrite of
+   `allow.lst` keeps every line the keyring does not own -- comments, lines
+   it cannot read, digests the kernel refused -- beside one line per allowed
+   digest. `trust list` shows the system key, marked `system`, when its PEM
+   file is in the directory; it is not counted among the registered keys. The
+   keyring tracks as many keys and digests as the kernel holds, and refuses a
+   change past that (`WASMOS_ERR_KEYRING_FULL`). The `trust` utility (`trust list`,
+   `allow`, `disallow`, `add-key`, `remove-key`) is the client; the console
+   shell holds `keyring.admin`, which follows the requester like the kinds
+   below, so only it can run `trust` with effect. A publisher's key may equally
+   be trusted by placing its PEM file in the directory before boot.
 2. **A kind that acts on requests follows the requester.** `system.control`,
    `subsystem.register`, `svc.class`, `console.owner`, `spawn.grant`,
-   `svc.control`, `pci.config`, `rtc.efi`, `inventory.device` and
-   `inventory.storage` are granted only when the process that asked for the
+   `svc.control`, `pci.config`, `rtc.efi`, `inventory.device`,
+   `inventory.storage`, `keyring.register` and `keyring.admin` are granted only when the process that asked for the
    spawn holds the same kind, or holds `spawn.grant`. Otherwise any process
    could start a signed privileged utility -- `svc kill vt` -- as a deputy and
    steer it with arguments. What the requester holds is taken when the
@@ -267,6 +357,12 @@ hold. Two rules keep a process from acquiring one through an image instead
 
 A refusal fails the start and is logged:
 `[pm] refused <capability> to <package>: <reason>`.
+
+The signature also decides whether a package's WARP AOT code may run. AOT code
+executes as native code and skips the checks WARP's compiler emits for the
+bytecode, so it is trusted like a native image: only a system or publisher
+package has it used, and an unsigned one runs from its bytecode
+([Runtime and Packaging](13-runtime-and-packaging.md), "AOT Binaries").
 
 Consequences for who holds what: the shell (`cli`) holds `svc.control` so the
 console user can run `svc`; the vt, which spawns the shell for each console

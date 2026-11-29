@@ -7,13 +7,28 @@
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 
+#include "make_wasmos_app_rsa.h"
+
 /* Container identity. MAGIC is the 8-byte magic, compared byte-for-byte and
  * NOT NUL-terminated in the file. VERSION selects which header layout the parser
- * applies; this packer emits 11, and src/kernel/wasmos_app.c accepts only 11. */
+ * applies; this packer emits 12, and src/kernel/wasmos_app.c accepts only 12. */
 #define MAGIC "WASMOSAP"
-#define VERSION 11u
+#define VERSION 12u
+/* Most WARP AOT binaries one package carries (WASMOS_APP_MAX_COMPILED), and the
+ * ELF e_machine values that tag them. */
+#define MAX_COMPILED 4u
+#define EM_X86_64 62u
+#define EM_AARCH64 183u
 /* An Ed25519 signature (RFC 8032), and the seed and public key it is made from. */
 #define SIGNATURE_LEN 64u
+/* The signature record that ends a signed package (WASMOS_APP_SIG_* in
+ * src/kernel/include/wasmos_app.h): u16 algorithm, u16 signature length, the
+ * 16-byte key id, then the signature over every byte before the record. This
+ * packer signs with Ed25519 only. */
+#define SIG_HEAD_LEN 20u
+#define SIG_KEY_ID_LEN 16u
+#define SIG_ALG_ED25519 1u
+#define SIG_RECORD_ED25519_LEN (SIG_HEAD_LEN + SIGNATURE_LEN)
 #define SEED_LEN 32u
 #define PUBKEY_LEN 32u
 
@@ -68,7 +83,8 @@
  *   cap_count x (wasmos_cap_request_t + name bytes),
  *   region_count x wasmos_region_entry_t,
  *   mem_hint_count x wasmos_mem_hint_t (stack then heap),
- *   wasm_size raw payload bytes, then compiled_size WARP AOT bytes if non-zero,
+ *   wasm_size raw payload bytes, then compiled_count x wasmos_compiled_record_t,
+ *   then the compiled_count WARP AOT binaries in table order,
  *   then signature_size signature bytes if non-zero.
  * Nothing is padded or aligned between sections; the parser advances by the
  * counts in this header alone.
@@ -91,15 +107,17 @@
  *                            the manifest's [deps] table; 0 without one.
  *   cap_count                Number of capability-request records (max 8).
  *   mem_hint_count           Number of memory-hint records; always 2.
- *   compiled_size            Byte length of the WARP AOT binary appended after
- *                            the payload; 0 when absent.
+ *   compiled_count           Number of WARP AOT binaries (max MAX_COMPILED),
+ *                            each for a different architecture; 0 when none.
  *   subsystem_tag            Up-to-8-byte tag, NUL-padded, from [A-Z0-9+_-];
  *                            defaults to "NATIVE" or "WASM".
  *   region_count             Number of wasmos_region_entry_t records, written
  *                            after the capability table and before the mem hints.
- *   signature_size           0 for an unsigned package, else SIGNATURE_LEN: an
- *                            Ed25519 signature over every byte before it (this
- *                            header included), which ends the package.
+ *   signature_size           0 for an unsigned package, else the length of the
+ *                            signature record (SIG_HEAD_LEN + signature) that
+ *                            ends the package: Ed25519 over every byte before
+ *                            the record (this header included), or RSASSA-PSS
+ *                            over the SHA-512 digest of those bytes.
  */
 typedef struct __attribute__((packed)) {
     char magic[8];
@@ -112,10 +130,10 @@ typedef struct __attribute__((packed)) {
     uint32_t dep_count;
     uint32_t cap_count;
     uint32_t mem_hint_count;
-    uint32_t compiled_size; /* size of the WARP AOT binary appended after WASM; 0 if absent */
+    uint32_t compiled_count; /* WARP AOT binaries after the payload; 0 if none */
     char subsystem_tag[SUBSYSTEM_TAG_LEN];
     uint32_t region_count;   /* declared register windows */
-    uint32_t signature_size; /* 0, or SIGNATURE_LEN: the signature that ends the package */
+    uint32_t signature_size; /* 0, or the length of the signature record ending the package */
 } wasmos_app_header_t;
 
 /* One declared register window, carrying no trailing name. Its position in the
@@ -169,7 +187,8 @@ static int capability_name_supported(const char* name) {
            strcmp(name, "console.owner") == 0 || strcmp(name, "spawn.grant") == 0 ||
            strcmp(name, "svc.control") == 0 || strcmp(name, "pci.config") == 0 ||
            strcmp(name, "rtc.efi") == 0 || strcmp(name, "inventory.device") == 0 ||
-           strcmp(name, "inventory.storage") == 0;
+           strcmp(name, "inventory.storage") == 0 || strcmp(name, "keyring.register") == 0 ||
+           strcmp(name, "keyring.admin") == 0;
 }
 
 static int subsystem_tag_has_valid_char(char c) {
@@ -756,27 +775,70 @@ static int check_deps(int count, char** paths) {
     return rc;
 }
 
-/* Pack one payload into a .wap package, or check dependencies. Three mutually
- * exclusive command lines:
- *
- *   --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled <in.warpbin>]
- *       Preferred form. Everything except the payload comes from the linker
- *       manifest, and --compiled appends a pre-built WARP AOT binary.
- *
- *   --check-deps <manifest>...
- *       Writes nothing; fails on a cycle of [deps] needs edges (check_deps).
- *
- *   <in.wasm> <out.wap> <name> <entry> <stack_pages> <heap_pages> <flags>
- *   <cap_count> [<cap_name> <cap_flags>]...
- *       Positional form, kept for callers that have no manifest. This form
- *       emits no AOT binary, no region records and no dependencies.
- *
- * Writes the header and sections in the exact order src/kernel/wasmos_app.c
- * parses them, then the payload, then the AOT binary if present. Returns 0 on
- * success and 1 on any failure: bad arguments, an unknown capability name, a
- * non-zero capability flags value, an unreadable input, an empty --compiled
- * file, or a short write. A failed run may leave a truncated output file behind,
- * because errors after fopen do not remove it. */
+/* One AOT table record, byte-identical to wasmos_app_compiled_record_t in
+ * src/kernel/wasmos_app.c: the ELF e_machine of the binary's code and its byte
+ * length. The kernel uses a binary only on the architecture its tag names, so a
+ * package can carry one per architecture and stay runnable on each. */
+typedef struct __attribute__((packed)) {
+    uint16_t machine;
+    uint16_t reserved;
+    uint32_t size;
+} wasmos_compiled_record_t;
+
+/* Load one `--compiled <arch>=<path>` argument: `arch` is x86_64 or aarch64.
+ * Fills *rec and hands the bytes to *data (malloc'd, the caller frees). Returns
+ * 0, or -1 after a message for an unknown architecture, an unreadable or empty
+ * file, or a file over 4 GiB. */
+static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t** data) {
+    const char* eq = strchr(arg, '=');
+    if (!eq) {
+        fprintf(stderr, "--compiled wants <arch>=<path>: %s\n", arg);
+        return -1;
+    }
+    size_t arch_len = (size_t)(eq - arg);
+    if (arch_len == 6 && strncmp(arg, "x86_64", 6) == 0) {
+        rec->machine = EM_X86_64;
+    } else if (arch_len == 7 && strncmp(arg, "aarch64", 7) == 0) {
+        rec->machine = EM_AARCH64;
+    } else {
+        fprintf(stderr, "--compiled: unknown architecture in %s\n", arg);
+        return -1;
+    }
+    rec->reserved = 0;
+    const char* path = eq + 1;
+    FILE* cf = fopen(path, "rb");
+    if (!cf) {
+        perror(path);
+        return -1;
+    }
+    long csz = -1;
+    if (fseek(cf, 0, SEEK_END) == 0) {
+        csz = ftell(cf);
+    }
+    if (csz <= 0 || (unsigned long)csz > 0xFFFFFFFFul || fseek(cf, 0, SEEK_SET) != 0) {
+        fprintf(stderr, "compiled file is empty or unreadable: %s\n", path);
+        fclose(cf);
+        return -1;
+    }
+    *data = (uint8_t*)malloc((size_t)csz);
+    if (!*data || fread(*data, 1, (size_t)csz, cf) != (size_t)csz) {
+        perror(path);
+        free(*data);
+        *data = NULL;
+        fclose(cf);
+        return -1;
+    }
+    fclose(cf);
+    rec->size = (uint32_t)csz;
+    return 0;
+}
+
+static void free_compiled(uint8_t** data, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        free(data[i]);
+    }
+}
+
 /* Read a signing seed: SEED_LEN bytes written as hex, whitespace ignored. */
 static int read_seed(const char* path, uint8_t seed[SEED_LEN]) {
     FILE* f = fopen(path, "r");
@@ -822,9 +884,42 @@ static int load_key_pair(const char* seed_path, uint8_t secret[64], uint8_t pub[
     return 0;
 }
 
+/* DER SubjectPublicKeyInfo of an Ed25519 key (RFC 8410): this fixed prefix, then
+ * the 32-byte key. */
+static const uint8_t ED25519_SPKI_PREFIX[12] = {
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
+
+static void ed25519_spki(const uint8_t pub[PUBKEY_LEN], uint8_t der[44]) {
+    memcpy(der, ED25519_SPKI_PREFIX, sizeof(ED25519_SPKI_PREFIX));
+    memcpy(der + sizeof(ED25519_SPKI_PREFIX), pub, PUBKEY_LEN);
+}
+
+/* A key's id: the first SIG_KEY_ID_LEN bytes of BLAKE2b-256 over its DER
+ * SubjectPublicKeyInfo, the form the keyring reads it in from PEM. */
+static void der_key_id(const uint8_t* der, uint32_t len, uint8_t id[SIG_KEY_ID_LEN]) {
+    uint8_t hash[32];
+    crypto_blake2b(hash, sizeof(hash), der, len);
+    memcpy(id, hash, SIG_KEY_ID_LEN);
+}
+
+static void ed25519_key_id(const uint8_t pub[PUBKEY_LEN], uint8_t id[SIG_KEY_ID_LEN]) {
+    uint8_t der[44];
+    ed25519_spki(pub, der);
+    der_key_id(der, sizeof(der), id);
+}
+
+/* The head of a signature record, little-endian like every .wap field the kernel
+ * reads: u16 algorithm, u16 signature length. The key id follows it. */
+static void put_sig_head(uint8_t* record, uint16_t alg, uint16_t sig_len) {
+    record[0] = (uint8_t)(alg & 0xFFu);
+    record[1] = (uint8_t)(alg >> 8);
+    record[2] = (uint8_t)(sig_len & 0xFFu);
+    record[3] = (uint8_t)(sig_len >> 8);
+}
+
 /* Sign the package just written at `path`, whose header already says
- * signature_size = SIGNATURE_LEN: sign every byte of the file and append the
- * signature. */
+ * signature_size = SIG_RECORD_ED25519_LEN: sign every byte of the file and
+ * append the record (algorithm, length, key id, signature). */
 static int sign_package(const char* path, const char* seed_path) {
     uint8_t secret[64];
     uint8_t pub[PUBKEY_LEN];
@@ -848,12 +943,14 @@ static int sign_package(const char* path, const char* seed_path) {
         fprintf(stderr, "%s: cannot read back for signing\n", path);
         return -1;
     }
-    uint8_t sig[SIGNATURE_LEN];
-    crypto_ed25519_sign(sig, secret, data, (size_t)size);
+    uint8_t record[SIG_RECORD_ED25519_LEN];
+    put_sig_head(record, SIG_ALG_ED25519, SIGNATURE_LEN);
+    ed25519_key_id(pub, record + 4);
+    crypto_ed25519_sign(record + SIG_HEAD_LEN, secret, data, (size_t)size);
     crypto_wipe(secret, sizeof(secret));
     free(data);
     f = fopen(path, "ab");
-    ok = f && fwrite(sig, 1, sizeof(sig), f) == sizeof(sig);
+    ok = f && fwrite(record, 1, sizeof(record), f) == sizeof(record);
     if (f) {
         ok &= fclose(f) == 0;
     }
@@ -864,8 +961,18 @@ static int sign_package(const char* path, const char* seed_path) {
     return 0;
 }
 
-/* Write the public key of a seed as the C definition the kernel compiles in:
- * the key a package's signature is checked against. */
+static void emit_c_array(FILE* f, const char* name, const uint8_t* bytes, uint32_t len) {
+    fprintf(f, "const uint8_t %s[%u] = {", name, len);
+    for (uint32_t i = 0; i < len; ++i) {
+        fprintf(f, "%s0x%02x", i ? ", " : "", bytes[i]);
+    }
+    fprintf(f, "};\n");
+}
+
+/* Write the public key of the build's system seed as the C
+ * definitions the kernel compiles in (src/kernel/wasmos_app.c, wasmos_app_trust):
+ * the one key whose signature lets a manifest grant itself privilege. Every other
+ * key reaches the kernel through the keyring (--pubkey-pem). */
 static int emit_pubkey_c(const char* seed_path, const char* out_path) {
     uint8_t secret[64];
     uint8_t pub[PUBKEY_LEN];
@@ -879,21 +986,90 @@ static int emit_pubkey_c(const char* seed_path, const char* out_path) {
         return 1;
     }
     fprintf(f,
-            "/* GENERATED by make_wasmos_app --pubkey-c from the build's signing seed.\n"
-            " * The Ed25519 key a package must be signed with to be granted a\n"
-            " * privileged capability (src/kernel/capability.c). */\n"
-            "#include <stdint.h>\n\n"
-            "const uint8_t wasmos_image_signing_pubkey[32] = {");
-    for (uint32_t i = 0; i < PUBKEY_LEN; ++i) {
-        fprintf(f, "%s0x%02x", i ? ", " : "", pub[i]);
-    }
-    fprintf(f, "};\n");
+            "/* GENERATED by make_wasmos_app --pubkey-c from the build's system signing\n"
+            " * seed: the Ed25519 key a package signature is checked against; the kernel\n"
+            " * derives its key id (src/kernel/wasmos_app.c, wasmos_app_system_key_id). */\n"
+            "#include <stdint.h>\n\n");
+    emit_c_array(f, "wasmos_image_signing_pubkey", pub, PUBKEY_LEN);
     return fclose(f) == 0 ? 0 : 1;
 }
 
+/* Write the public key of a seed as a PEM "PUBLIC KEY" (DER SubjectPublicKeyInfo,
+ * RFC 8410), the form the keyring reads from /boot/system/keys. */
+static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint8_t secret[64];
+    uint8_t pub[PUBKEY_LEN];
+    uint8_t der[44];
+    if (load_key_pair(seed_path, secret, pub) != 0) {
+        return 1;
+    }
+    crypto_wipe(secret, sizeof(secret));
+    ed25519_spki(pub, der);
+    FILE* f = fopen(out_path, "w");
+    if (!f) {
+        perror(out_path);
+        return 1;
+    }
+    fprintf(f, "-----BEGIN PUBLIC KEY-----\n");
+    for (uint32_t i = 0; i < sizeof(der); i += 3) {
+        uint32_t n = (uint32_t)der[i] << 16;
+        uint32_t left = (uint32_t)sizeof(der) - i;
+        if (left > 1) {
+            n |= (uint32_t)der[i + 1] << 8;
+        }
+        if (left > 2) {
+            n |= der[i + 2];
+        }
+        fputc(b64[(n >> 18) & 63], f);
+        fputc(b64[(n >> 12) & 63], f);
+        fputc(left > 1 ? b64[(n >> 6) & 63] : '=', f);
+        fputc(left > 2 ? b64[n & 63] : '=', f);
+    }
+    fprintf(f, "\n-----END PUBLIC KEY-----\n");
+    return fclose(f) == 0 ? 0 : 1;
+}
+
+/* Pack one payload into a .wap package, or check dependencies. Three mutually
+ * exclusive command lines:
+ *
+ *   --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled <arch>=<in.warpbin>]...
+ *       Preferred form. Everything except the payload comes from the linker
+ *       manifest; each --compiled adds a pre-built WARP AOT binary for one
+ *       architecture (load_compiled).
+ *
+ *   --check-deps <manifest>...
+ *       Writes nothing; fails on a cycle of [deps] needs edges (check_deps).
+ *
+ *   <in.wasm> <out.wap> <name> <entry> <stack_pages> <heap_pages> <flags>
+ *   <cap_count> [<cap_name> <cap_flags>]...
+ *       Positional form, kept for callers that have no manifest. This form
+ *       emits no AOT binary, no region records and no dependencies.
+ *
+ * Writes the header and sections in the exact order src/kernel/wasmos_app.c
+ * parses them, then the payload, then the AOT table and binaries. Returns 0 on
+ * success and 1 on any failure: bad arguments, an unknown capability name, a
+ * non-zero capability flags value, an unreadable input, an empty --compiled
+ * file, or a short write. A failed run may leave a truncated output file behind,
+ * because errors after fopen do not remove it. */
 int main(int argc, char** argv) {
     if (argc == 4 && strcmp(argv[1], "--pubkey-c") == 0) {
         return emit_pubkey_c(argv[2], argv[3]);
+    }
+    if (argc == 4 && strcmp(argv[1], "--pubkey-pem") == 0) {
+        return emit_pubkey_pem(argv[2], argv[3]);
+    }
+    if (argc == 4 && strcmp(argv[1], "--genkey-rsa") == 0) {
+        char* end = NULL;
+        unsigned long bits = strtoul(argv[2], &end, 10);
+        if (!end || *end != '\0' || bits > 0xFFFFFFFFul) {
+            fprintf(stderr, "--genkey-rsa: '%s' is not a bit count\n", argv[2]);
+            return 1;
+        }
+        return rsa_genkey(argv[3], (unsigned)bits) == 0 ? 0 : 1;
+    }
+    if (argc == 4 && strcmp(argv[1], "--rsa-pubkey-pem") == 0) {
+        return rsa_pubkey_pem(argv[2], argv[3]) == 0 ? 0 : 1;
     }
     if (argc >= 2 && strcmp(argv[1], "--check-deps") == 0) {
         return check_deps(argc - 2, argv + 2);
@@ -902,26 +1078,34 @@ int main(int argc, char** argv) {
         const char* manifest_path = argv[2];
         const char* in_path = NULL;
         const char* out_path = NULL;
-        const char* compiled_path = NULL;
+        const char* compiled_arg[MAX_COMPILED];
+        uint32_t compiled_count = 0;
         const char* sign_seed_path = NULL;
+        const char* sign_rsa_path = NULL;
         for (int i = 3; i + 1 < argc; i += 2) {
             if (strcmp(argv[i], "--in") == 0) {
                 in_path = argv[i + 1];
             } else if (strcmp(argv[i], "--out") == 0) {
                 out_path = argv[i + 1];
             } else if (strcmp(argv[i], "--compiled") == 0) {
-                compiled_path = argv[i + 1];
+                if (compiled_count >= MAX_COMPILED) {
+                    fprintf(stderr, "more than %u --compiled binaries\n", MAX_COMPILED);
+                    return 1;
+                }
+                compiled_arg[compiled_count++] = argv[i + 1];
             } else if (strcmp(argv[i], "--sign") == 0) {
                 sign_seed_path = argv[i + 1];
+            } else if (strcmp(argv[i], "--sign-rsa") == 0) {
+                sign_rsa_path = argv[i + 1];
             } else {
                 fprintf(stderr, "unknown flag '%s'\n", argv[i]);
                 return 1;
             }
         }
-        if (!in_path || !out_path) {
+        if (!in_path || !out_path || (sign_seed_path && sign_rsa_path)) {
             fprintf(stderr,
                     "usage: %s --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled "
-                    "<in.warpbin>] [--sign <seed.hex>]\n",
+                    "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>]\n",
                     argv[0]);
             return 1;
         }
@@ -991,51 +1175,31 @@ int main(int argc, char** argv) {
         }
         fclose(in);
 
-        /* Optional: load pre-compiled WARP AOT binary. */
-        uint8_t* compiled_data = NULL;
-        size_t compiled_data_size = 0;
-        if (compiled_path) {
-            FILE* cf = fopen(compiled_path, "rb");
-            if (!cf) {
-                perror("open compiled");
+        /* The WARP AOT binaries, one per architecture. */
+        uint8_t* compiled_data[MAX_COMPILED] = {0};
+        wasmos_compiled_record_t compiled_rec[MAX_COMPILED];
+        for (uint32_t i = 0; i < compiled_count; ++i) {
+            if (load_compiled(compiled_arg[i], &compiled_rec[i], &compiled_data[i]) != 0) {
+                free_compiled(compiled_data, compiled_count);
                 free(wasm);
                 return 1;
             }
-            if (fseek(cf, 0, SEEK_END) != 0) {
-                perror("seek compiled");
-                fclose(cf);
-                free(wasm);
-                return 1;
+            for (uint32_t j = 0; j < i; ++j) {
+                if (compiled_rec[j].machine == compiled_rec[i].machine) {
+                    fprintf(stderr,
+                            "two --compiled binaries for one architecture: %s\n",
+                            compiled_arg[i]);
+                    free_compiled(compiled_data, compiled_count);
+                    free(wasm);
+                    return 1;
+                }
             }
-            long csz = ftell(cf);
-            if (csz <= 0) {
-                fprintf(stderr, "compiled file is empty\n");
-                fclose(cf);
-                free(wasm);
-                return 1;
-            }
-            fseek(cf, 0, SEEK_SET);
-            compiled_data = (uint8_t*)malloc((size_t)csz);
-            if (!compiled_data) {
-                fclose(cf);
-                free(wasm);
-                return 1;
-            }
-            if (fread(compiled_data, 1, (size_t)csz, cf) != (size_t)csz) {
-                perror("read compiled");
-                fclose(cf);
-                free(compiled_data);
-                free(wasm);
-                return 1;
-            }
-            fclose(cf);
-            compiled_data_size = (size_t)csz;
         }
 
         FILE* outf = fopen(out_path, "wb");
         if (!outf) {
             perror("open output");
-            free(compiled_data);
+            free_compiled(compiled_data, compiled_count);
             free(wasm);
             return 1;
         }
@@ -1053,10 +1217,21 @@ int main(int argc, char** argv) {
         hdr.dep_count = lm.dep_count;
         hdr.cap_count = cap_count;
         hdr.mem_hint_count = 2;
-        hdr.compiled_size = (uint32_t)compiled_data_size;
+        hdr.compiled_count = compiled_count;
         subsystem_tag_copy(hdr.subsystem_tag, lm.subsystem);
         hdr.region_count = lm.region_count;
-        hdr.signature_size = sign_seed_path ? SIGNATURE_LEN : 0u;
+        hdr.signature_size = sign_seed_path ? SIG_RECORD_ED25519_LEN : 0u;
+        if (sign_rsa_path) {
+            int rsa_len = rsa_signature_len(sign_rsa_path);
+            if (rsa_len < 0) {
+                fclose(outf);
+                (void)remove(out_path);
+                free_compiled(compiled_data, compiled_count);
+                free(wasm);
+                return 1;
+            }
+            hdr.signature_size = SIG_HEAD_LEN + (uint32_t)rsa_len;
+        }
 
         wasmos_mem_hint_t stack_hint = {MEM_HINT_STACK, lm.stack_pages, 0};
         wasmos_mem_hint_t heap_hint = {MEM_HINT_HEAP, lm.heap_pages, 0};
@@ -1088,14 +1263,20 @@ int main(int argc, char** argv) {
         ok &= fwrite(&stack_hint, sizeof(stack_hint), 1, outf) == 1;
         ok &= fwrite(&heap_hint, sizeof(heap_hint), 1, outf) == 1;
         ok &= fwrite(wasm, 1, (size_t)in_size, outf) == (size_t)in_size;
-        if (compiled_data_size > 0) {
-            ok &= fwrite(compiled_data, 1, compiled_data_size, outf) == compiled_data_size;
+        for (uint32_t i = 0; i < compiled_count; ++i) {
+            ok &= fwrite(&compiled_rec[i], sizeof(compiled_rec[i]), 1, outf) == 1;
+        }
+        for (uint32_t i = 0; i < compiled_count; ++i) {
+            ok &= fwrite(compiled_data[i], 1, compiled_rec[i].size, outf) == compiled_rec[i].size;
         }
 
-        free(compiled_data);
+        free_compiled(compiled_data, compiled_count);
         free(wasm);
         ok &= fclose(outf) == 0;
         if (ok && sign_seed_path && sign_package(out_path, sign_seed_path) != 0) {
+            ok = 0;
+        }
+        if (ok && sign_rsa_path && rsa_sign_package(out_path, sign_rsa_path, der_key_id) != 0) {
             ok = 0;
         }
         if (!ok) {
@@ -1108,9 +1289,15 @@ int main(int argc, char** argv) {
                 "usage: %s <in.wasm> <out.wap> <name> <entry> <stack_pages> <heap_pages> <flags> "
                 "<cap_count> [<cap_name> <cap_flags>]...\n"
                 "       %s --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled "
-                "<in.warpbin>] [--sign <seed.hex>]\n"
-                "       %s --pubkey-c <seed.hex> <out.c>\n"
+                "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>]\n"
+                "       %s --pubkey-c <system-seed.hex> <out.c>\n"
+                "       %s --pubkey-pem <seed.hex> <out.pem>\n"
+                "       %s --genkey-rsa <bits> <out.pem>\n"
+                "       %s --rsa-pubkey-pem <key.pem> <out.pem>\n"
                 "       %s --check-deps <manifest>...\n",
+                argv[0],
+                argv[0],
+                argv[0],
                 argv[0],
                 argv[0],
                 argv[0],
@@ -1231,7 +1418,7 @@ int main(int argc, char** argv) {
     hdr.dep_count = 0; /* dependencies need the manifest's [deps] table */
     hdr.cap_count = cap_count;
     hdr.mem_hint_count = 2;
-    hdr.compiled_size = 0; /* positional path emits no AOT binary; use --manifest --compiled */
+    hdr.compiled_count = 0; /* positional path emits no AOT binary; use --manifest --compiled */
     subsystem_tag_copy(hdr.subsystem_tag, (flags & (1u << 4)) != 0 ? "NATIVE" : "WASM");
     /* No regions without a manifest: declaring a register window needs the
      * [[regions]] table, so this path emits none.  The count must still be

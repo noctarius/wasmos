@@ -327,7 +327,7 @@ linked feature documents for rationale and rollout plans.
   descriptor v3), so their deaths are named and end the system (`svc kill
   device-manager` halts it, `tests/test_supervisor.py`). Kernel init spawns
   only the PM and the supervisor, then waits for /boot and spawns sysinit; the
-  boot milestone counts 7 required units. device-manager sends READY once
+  boot milestone counts 8 required units (the keyring among them). device-manager sends READY once
   `devmgr.inv` and `devmgr.query` are registered, not after enumeration. A unit arrives as a one-line
   spec in `SUPERVISOR_IPC_SUBMIT_REQ` (`<unit> <path> [restart=never|on-failure|
   always] [class=optional|required|critical] [tty=<slot>] [probe=<s>]
@@ -515,9 +515,25 @@ linked feature documents for rationale and rollout plans.
   `test_supervisor_unit` and, on both runtimes, `test_hostcall_ipc`.
 - Packages are signed and a manifest's privilege is checked
   (`architecture/10`, "Signed Packages"). The build signs every `.wap` with
-  Ed25519 (`libs/monocypher` 4.0.3; `.wap` v11 ends in the signature) using
-  `WASMOS_SIGNING_KEY` or a development seed it creates once in the build
-  directory, and compiles the public key into the kernel. A manifest
+  Ed25519 (`libs/monocypher` 4.0.3; the `.wap` ends in a signature record
+  naming the key) using `WASMOS_SIGNING_KEY` or a development seed it creates
+  once in the build directory, compiles that system key into the kernel, and
+  installs it and a second, app key as PEM in `/boot/system/keys/`. A signed
+  package no trusted key verifies is refused at spawn
+  (`WASMOS_ERR_PROC_SPAWN_UNTRUSTED`); an unsigned one starts with `ipc.basic`.
+  The keyring service registers the PEM keys in `/boot/system/keys/` --
+  Ed25519, or RSA of 2048 to 4096 bits, whose RSASSA-PSS (SHA-512) signatures
+  the kernel verifies with an mbedTLS subset -- with the kernel at boot
+  (`test_keyring.py`, `test_wasmos_app_rsa`). `trust allow <app.wap>` lets a
+  package no trusted key verifies start anyway -- its SHA-512 digest goes on
+  the kernel's allowlist and into `/boot/system/keys/allow.lst`, and it runs
+  from bytecode with `ipc.basic` -- and `trust add-key <key.pem>` trusts a
+  publisher's key at run time; `trust list` shows both, and `trust disallow` /
+  `trust remove-key` withdraw them by leading hex digits (the system key
+  excepted). Changes need `keyring.admin`, held by the console shell
+  (`test_trust.py`). A package signed by a key the keyring registered is a
+  publisher's and gets `dma.buffer` at most. The build signs the `examples/`
+  apps that need nothing else with its app key. A manifest
   capability beyond `ipc.basic` is granted only to a package that verifies;
   a kind that acts on requests also needs the requester to hold it or
   `spawn.grant` (`capability_manifest_grant_check`), so the shell holds
@@ -754,8 +770,10 @@ linked feature documents for rationale and rollout plans.
   `POPCNT`/`LZCNT`/`TZCNT` for wasm `i32.popcnt`/`clz`/`ctz`) with no CPUID
   guard, so the default `qemu64` model faults them with `#UD`.
 - Recent baseline: wasm3 and WARP+SMP boot through `init` to the CLI/halt path;
-  the WARP build uses AOT payloads for internal non-native modules and JIT for
-  examples and graphical apps.
+  the WARP build uses AOT payloads for internal non-native modules (the tree's
+  architecture) and for the AOT examples, which ship fat (`.wap` v12: one
+  tagged binary per architecture, `aot = "all"`), and JIT for the rest; a
+  package without a binary for the running architecture starts from bytecode.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in
@@ -798,8 +816,8 @@ linked feature documents for rationale and rollout plans.
 - Target architecture is a Kconfig choice (`WASMOS_ARCH_X86_64` /
   `WASMOS_ARCH_AARCH64`); `ARCHES` in `scripts/buildgen/toolchains.py` holds
   every per-architecture build and QEMU value. aarch64
-  (`aarch64_wasm3_{single,smp}_defconfig`, QEMU `virt` with GICv3, HVF locally
-  and TCG in CI) boots to the CLI under wasm3, on one core or on four with the
+  (`aarch64_{wasm3,warp}_{single,smp}_defconfig`, QEMU `virt` with GICv3, HVF
+  locally and TCG in CI) boots to the CLI under wasm3 or WARP (AOT and JIT), on one core or on four with the
   secondaries started through PSCI `CPU_ON`, and runs every QEMU battery on the
   SMP configuration, in CI on an aarch64-linux runner; `run-qemu-test` and
   `run-qemu-ring3-threading-test` pass. It drives: EL0/EL1 with `svc` syscalls,
@@ -808,7 +826,7 @@ linked feature documents for rationale and rollout plans.
   PL011 console, virtio-blk as the boot disk, virtio-net, -rng, -console, the
   clock (below), the display and input (below), and PSCI power-off. The design
   is [architecture/38-aarch64-platform.md](architecture/38-aarch64-platform.md);
-  WARP, ASIDs and a framebuffer for firmware without a GOP are open
+  ASIDs and a framebuffer for firmware without a GOP are open
   (`TASKS.md`, "arm64 Port"). The SMP scheduler stress gate
   (`run-qemu-sched-stress-test`) passes on aarch64 SMP under HVF (25 of 25
   runs) and runs in CI's `defconfig` job on the arm64 runner. A panic stops

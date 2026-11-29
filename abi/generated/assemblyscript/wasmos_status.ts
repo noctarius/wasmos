@@ -46,6 +46,7 @@ export const WASMOS_ERR_DOMAIN_VIRTIO_BLK: u16 = 24;
 export const WASMOS_ERR_DOMAIN_BLOCK_DEV: u16 = 25;
 export const WASMOS_ERR_DOMAIN_SUPERVISOR: u16 = 26;
 export const WASMOS_ERR_DOMAIN_DISPLAY: u16 = 27;
+export const WASMOS_ERR_DOMAIN_KEYRING: u16 = 28;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -67,6 +68,7 @@ export const WASMOS_ERR_PROC_SPAWN_BAD_CAPS: i32 = -0x0001000F; // the capabilit
 export const WASMOS_ERR_PROC_SPAWN_CAPS_APPLY: i32 = -0x00010010; // the kernel refused the parsed capability profile for the new child, which was killed before it ran
 export const WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED: i32 = -0x00010011; // the watched spawn carries hardware grants (a capability descriptor with any cap bit set) and the caller lacks the spawn.grant capability; no child was created
 export const WASMOS_ERR_PROC_SPAWN_NO_MODULE: i32 = -0x00010012; // the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created
+export const WASMOS_ERR_PROC_SPAWN_UNTRUSTED: i32 = -0x00010013; // the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused
 export const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 export const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 export const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -278,6 +280,14 @@ export const WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT: i32 = -0x00130009; // the proce
 export const WASMOS_ERR_KERNEL_NO_CONTEXT_DUMPED: i32 = -0x0013000A; // an all-contexts page-table dump resolved no process context, so it emitted no mappings and no attribution
 export const WASMOS_ERR_KERNEL_NO_SUBSCRIBER_SLOT: i32 = -0x0013000B; // every kernel-log subscriber slot is held by another process
 export const WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE: i32 = -0x0013000C; // a physical range does not lie inside firmware ACPI table memory (it is system RAM, device memory, or nothing), so phys_map will not map it
+export const WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL: i32 = -0x0013000D; // a ring-3 host-call trap carried an ordinal that names no host call
+export const WASMOS_ERR_KERNEL_KEY_UNSUPPORTED: i32 = -0x0013000E; // a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with
+export const WASMOS_ERR_KERNEL_KEYRING_FULL: i32 = -0x0013000F; // the kernel's trusted-key table holds as many keys as it can; the key was not registered
+export const WASMOS_ERR_KERNEL_SYSTEM_KEY: i32 = -0x00130010; // the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn
+export const WASMOS_ERR_KERNEL_BAD_HASH: i32 = -0x00130011; // a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest
+export const WASMOS_ERR_KERNEL_ALLOWLIST_FULL: i32 = -0x00130012; // the kernel's allowlist of package hashes holds as many as it can; the hash was not registered
+export const WASMOS_ERR_KERNEL_NOT_REGISTERED: i32 = -0x00130013; // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
+export const WASMOS_ERR_KERNEL_BAD_KEY_ID: i32 = -0x00130014; // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
 export const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 export const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -336,6 +346,21 @@ export const WASMOS_ERR_DISPLAY_NOT_READY: i32 = -0x001B0002; // the display has
 export const WASMOS_ERR_DISPLAY_DEVICE: i32 = -0x001B0003; // the device refused a transfer or flush command (a virtio-gpu error response)
 export const WASMOS_ERR_DISPLAY_BUSY: i32 = -0x001B0004; // the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds
 export const WASMOS_ERR_DISPLAY_NOT_PRESENTER: i32 = -0x001B0005; // FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to "display"; the presenter is unchanged
+export const WASMOS_ERR_KEYRING_STAGE: i32 = -0x001C0001; // a request payload could not be staged in a transfer buffer
+export const WASMOS_ERR_KEYRING_SVC_REGISTER: i32 = -0x001C0002; // the process manager refused the keyring's service name, so nothing can wait for it
+export const WASMOS_ERR_KEYRING_NOTIFY_READY: i32 = -0x001C0003; // the keyring could not report ready to the process manager
+export const WASMOS_ERR_KEYRING_HANDLER: i32 = -0x001C0004; // the keyring's event loop has no free slot for a message handler it needs
+export const WASMOS_ERR_KEYRING_NOT_AUTHORIZED: i32 = -0x001C0005; // the sender lacks the keyring.admin capability, which every change to the keyring requires
+export const WASMOS_ERR_KEYRING_BAD_REQUEST: i32 = -0x001C0006; // the request's payload cannot be read from the caller's buffer, or its size is wrong for the request
+export const WASMOS_ERR_KEYRING_NOT_A_KEY: i32 = -0x001C0007; // the payload holds no PEM "PUBLIC KEY" block of an Ed25519 or RSA key
+export const WASMOS_ERR_KEYRING_BUSY: i32 = -0x001C0008; // the keyring is serving as many requests as it queues; the request was not taken
+export const WASMOS_ERR_KEYRING_PERSIST: i32 = -0x001C0009; // the change is in force but could not be written to /boot/system/keys, so it does not survive a restart
+export const WASMOS_ERR_KEYRING_NO_MATCH: i32 = -0x001C000A; // no trusted key or allowed package has an id or digest starting with the given hex digits
+export const WASMOS_ERR_KEYRING_AMBIGUOUS: i32 = -0x001C000B; // more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them
+export const WASMOS_ERR_KEYRING_FULL: i32 = -0x001C000C; // the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed
+export const WASMOS_ERR_KEYRING_NOT_RUNNING: i32 = -0x001C000D; // no keyring service is registered: the trust utility found nothing to ask
+export const WASMOS_ERR_KEYRING_NO_REPLY: i32 = -0x001C000E; // no answer of the keyring's kind arrived for the request
+export const WASMOS_ERR_KEYRING_CLIENT_START: i32 = -0x001C000F; // the trust utility could not start the task that makes its request
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -389,6 +414,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_BLOCK_DEV: return "block_dev";
     case WASMOS_ERR_DOMAIN_SUPERVISOR: return "supervisor";
     case WASMOS_ERR_DOMAIN_DISPLAY: return "display";
+    case WASMOS_ERR_DOMAIN_KEYRING: return "keyring";
     default: return "unknown";
   }
 }
@@ -414,6 +440,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_SPAWN_CAPS_APPLY: return "the kernel refused the parsed capability profile for the new child, which was killed before it ran";
     case WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED: return "the watched spawn carries hardware grants (a capability descriptor with any cap bit set) and the caller lacks the spawn.grant capability; no child was created";
     case WASMOS_ERR_PROC_SPAWN_NO_MODULE: return "the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created";
+    case WASMOS_ERR_PROC_SPAWN_UNTRUSTED: return "the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "source endpoint owner has no live process";
@@ -625,6 +652,14 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KERNEL_NO_CONTEXT_DUMPED: return "an all-contexts page-table dump resolved no process context, so it emitted no mappings and no attribution";
     case WASMOS_ERR_KERNEL_NO_SUBSCRIBER_SLOT: return "every kernel-log subscriber slot is held by another process";
     case WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE: return "a physical range does not lie inside firmware ACPI table memory (it is system RAM, device memory, or nothing), so phys_map will not map it";
+    case WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL: return "a ring-3 host-call trap carried an ordinal that names no host call";
+    case WASMOS_ERR_KERNEL_KEY_UNSUPPORTED: return "a key offered to the kernel's trusted-key table is not a DER SubjectPublicKeyInfo of an Ed25519 key or an RSA key of 2048 to 4096 bits, the keys the kernel verifies package signatures with";
+    case WASMOS_ERR_KERNEL_KEYRING_FULL: return "the kernel's trusted-key table holds as many keys as it can; the key was not registered";
+    case WASMOS_ERR_KERNEL_SYSTEM_KEY: return "the key is the system key, compiled into the kernel: it is trusted already and cannot be registered or withdrawn";
+    case WASMOS_ERR_KERNEL_BAD_HASH: return "a package hash offered to the kernel's allowlist is not a 64-byte SHA-512 digest";
+    case WASMOS_ERR_KERNEL_ALLOWLIST_FULL: return "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered";
+    case WASMOS_ERR_KERNEL_NOT_REGISTERED: return "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist";
+    case WASMOS_ERR_KERNEL_BAD_KEY_ID: return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";
@@ -683,6 +718,21 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_DISPLAY_DEVICE: return "the device refused a transfer or flush command (a virtio-gpu error response)";
     case WASMOS_ERR_DISPLAY_BUSY: return "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds";
     case WASMOS_ERR_DISPLAY_NOT_PRESENTER: return "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged";
+    case WASMOS_ERR_KEYRING_STAGE: return "a request payload could not be staged in a transfer buffer";
+    case WASMOS_ERR_KEYRING_SVC_REGISTER: return "the process manager refused the keyring's service name, so nothing can wait for it";
+    case WASMOS_ERR_KEYRING_NOTIFY_READY: return "the keyring could not report ready to the process manager";
+    case WASMOS_ERR_KEYRING_HANDLER: return "the keyring's event loop has no free slot for a message handler it needs";
+    case WASMOS_ERR_KEYRING_NOT_AUTHORIZED: return "the sender lacks the keyring.admin capability, which every change to the keyring requires";
+    case WASMOS_ERR_KEYRING_BAD_REQUEST: return "the request's payload cannot be read from the caller's buffer, or its size is wrong for the request";
+    case WASMOS_ERR_KEYRING_NOT_A_KEY: return "the payload holds no PEM \"PUBLIC KEY\" block of an Ed25519 or RSA key";
+    case WASMOS_ERR_KEYRING_BUSY: return "the keyring is serving as many requests as it queues; the request was not taken";
+    case WASMOS_ERR_KEYRING_PERSIST: return "the change is in force but could not be written to /boot/system/keys, so it does not survive a restart";
+    case WASMOS_ERR_KEYRING_NO_MATCH: return "no trusted key or allowed package has an id or digest starting with the given hex digits";
+    case WASMOS_ERR_KEYRING_AMBIGUOUS: return "more than one trusted key or allowed package has an id or digest starting with the given hex digits; give more of them";
+    case WASMOS_ERR_KEYRING_FULL: return "the keyring tracks as many keys or allowed packages as the kernel holds, or every file name for the key is taken; nothing was changed";
+    case WASMOS_ERR_KEYRING_NOT_RUNNING: return "no keyring service is registered: the trust utility found nothing to ask";
+    case WASMOS_ERR_KEYRING_NO_REPLY: return "no answer of the keyring's kind arrived for the request";
+    case WASMOS_ERR_KEYRING_CLIENT_START: return "the trust utility could not start the task that makes its request";
     default: return "unknown error";
   }
 }

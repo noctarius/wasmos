@@ -6,7 +6,7 @@
  *
  * Exception strategy: try/catch requires a working C++ unwinder, so the
  * per-thread exception checkpoint (include/warp_exception.h) is used instead.  Each call into
- * WARP arms a __builtin_setjmp checkpoint first; __cxa_throw longjmps directly back to
+ * WARP arms a warp_setjmp checkpoint first; __cxa_throw longjmps directly back to
  * it, so an exception never propagates through kernel call frames — and nothing between
  * the throw and the checkpoint is unwound.  The WARP_CALL macro below packages that
  * pattern, but the call sites open-code it so they can run their own recovery. */
@@ -19,6 +19,7 @@
 
 extern "C" {
 #include "wasm_driver.h"
+#include "wasmos_app.h"
 #include "klog.h"
 #include "serial.h"
 #include "process.h"
@@ -31,6 +32,8 @@ extern "C" {
 #include "warp_driver_ring3_call_policy.h"
 #ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
+#include "arch/warp_ring3_arch.h"
+#include "cpu.h"
 #include "cpu_local.h"
 #endif
 }
@@ -39,6 +42,7 @@ extern "C" {
 #include "src/WasmModule/WasmModule.hpp"
 #undef private
 #include "src/core/runtime/MemoryHelper.hpp"
+#include "src/core/runtime/TrapException.hpp"
 #include "src/core/common/Span.hpp"
 #include "src/core/common/ILogger.hpp"
 #include "warp/shim.h"
@@ -89,7 +93,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
     do {                                                                                           \
         warp_exception_checkpoint_t* _ckpt = warp_exception_get_checkpoint();                      \
         _ckpt->active = 1;                                                                         \
-        if (__builtin_setjmp(_ckpt->jbuf)) {                                                       \
+        if (warp_setjmp(_ckpt->jbuf)) {                                                            \
             klog_write("[warp-driver] WARP exception caught\n");                                   \
             _ckpt->active = 0;                                                                     \
             return (err_ret);                                                                      \
@@ -102,13 +106,14 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
 // Helpers
 // ---------------------------------------------------------------------------
 
-/* Stack fence handed to every ring-0 WARP entry point.  WARP's
- * ACTIVE_STACK_OVERFLOW_CHECK compares RSP against this with a SIGNED jle, and a kernel
- * RSP near 0xFFFFFFFF8... is signed ~-2 GiB, so a fence at signed ~-4 GiB never trips.
- * It is therefore a disabling value, not a real guard: ring-0 WARP code gets no stack
+/* Stack fence handed to every ring-0 WARP entry point: the bottom of the canonical
+ * higher half.  WARP's ACTIVE_STACK_OVERFLOW_CHECK traps when the stack pointer is at
+ * or below it, comparing SIGNED on x86_64 (jle) and UNSIGNED on aarch64 (b.ls); every
+ * kernel stack is above this address under both comparisons, so it never trips.  It
+ * is therefore a disabling value, not a real guard: ring-0 WARP code gets no stack
  * overflow detection.  The ring-3 path replaces it with a genuine fence inside the user
  * stack (see warp_r3_patch_basedata). */
-static const uint8_t* const k_stack_fence = reinterpret_cast<const uint8_t*>(0xFFFFFFFF00000000ULL);
+static const uint8_t* const k_stack_fence = reinterpret_cast<const uint8_t*>(0xFFFF800000000000ULL);
 
 /* The driver's vb::WasmModule, stored type-erased in the C struct.  Undefined for a
  * driver whose wasm_module is null; every caller checks driver->active first. */
@@ -157,7 +162,7 @@ static KernelLogger g_logger;
 static int warp_driver_start_module(vb::WasmModule* mod, uint64_t user_root) {
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
     ckpt->active = 1;
-    if (__builtin_setjmp(ckpt->jbuf) != 0) {
+    if (warp_setjmp(ckpt->jbuf) != 0) {
         klog_write("[warp-driver] exception during start\n");
         ckpt->active = 0;
         return -1;
@@ -258,7 +263,7 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
 #endif
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
     ckpt->active = 1;
-    if (__builtin_setjmp(ckpt->jbuf)) {
+    if (warp_setjmp(ckpt->jbuf)) {
         klog_write("[warp-driver] exception during export call\n");
         ckpt->active = 0;
         return -1;
@@ -303,11 +308,8 @@ __attribute__((unused)) static int call_export(wasm_driver_t* driver, const char
 // Ring-3 execution helpers
 // ---------------------------------------------------------------------------
 
-/* USER_CS / USER_SS selectors as used in process.c */
-static constexpr uint64_t kUserCS = 0x1Bu;
-static constexpr uint64_t kUserSS = 0x23u;
-/* Kernel higher-half base for physical → virtual alias translation */
-static constexpr uint64_t kHalfBase = 0xFFFFFFFF80000000ULL;
+/* Kernel direct-map base for physical → virtual alias translation */
+static constexpr uint64_t kHalfBase = KERNEL_HIGHER_HALF_BASE;
 
 /* Patch the basedata so ring-3 JIT code can reload linMem correctly after
  * any hostcall (LINEAR_MEMORY_BOUNDS_CHECKS=1 caches/restores linMem base
@@ -384,39 +386,6 @@ static void warp_r3_patch_basedata(uint8_t* linmem_kernel_ptr, uint64_t basedata
         linmem_kernel_ptr - static_cast<ptrdiff_t>(BD::FromEnd::linkStatusAddressOffset)));
 }
 
-/* IRET to ring-3: loads rdi/rsi/rdx/rcx from memory then builds and executes
- * a 5-dword IRET frame.  Uses memory constraints for the register values so
- * the compiler cannot place the 5 IRET-frame values in rdi/rsi/rdx/rcx.
- * Never returns; caller must follow with __builtin_unreachable(). */
-static __attribute__((noinline)) void r3_do_iretq(uint64_t rip, uint64_t rsp, uint64_t rflags,
-                                                  uint64_t rdi_v, uint64_t rsi_v, uint64_t rdx_v,
-                                                  uint64_t rcx_v) {
-    uint64_t user_cs = kUserCS;
-    uint64_t user_ss = kUserSS;
-    __asm__ volatile("movq %[rdi_v], %%rdi\n\t"
-                     "movq %[rsi_v], %%rsi\n\t"
-                     "movq %[rdx_v], %%rdx\n\t"
-                     "movq %[rcx_v], %%rcx\n\t"
-                     "pushq %[ss]\n\t"
-                     "pushq %[rsp_v]\n\t"
-                     "pushq %[rf]\n\t"
-                     "pushq %[cs]\n\t"
-                     "pushq %[rip_v]\n\t"
-                     "iretq"
-                     :
-                     : [rdi_v] "m"(rdi_v),
-                       [rsi_v] "m"(rsi_v),
-                       [rdx_v] "m"(rdx_v),
-                       [rcx_v] "m"(rcx_v),
-                       [ss] "r"(user_ss),
-                       [rsp_v] "r"(rsp),
-                       [rf] "r"(rflags),
-                       [cs] "r"(user_cs),
-                       [rip_v] "r"(rip)
-                     : "memory", "rdi", "rsi", "rdx", "rcx");
-    __builtin_unreachable();
-}
-
 /* Ring-3 user VA of the JIT wrapper for exported function `name`.  Resolves the kernel
  * address through WARP's runtime under an exception checkpoint, then rebases it into the
  * user JIT window by its offset within the compiled binary.  Returns 0 when the lookup
@@ -427,7 +396,7 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name) {
     uint8_t const* kernel_fn = nullptr;
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
     ckpt->active = 1;
-    if (__builtin_setjmp(ckpt->jbuf)) {
+    if (warp_setjmp(ckpt->jbuf)) {
         ckpt->active = 0;
         return 0;
     }
@@ -446,7 +415,7 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name) {
     return WARP_R3_JIT_BASE + offset;
 }
 
-/* Invoke WASM export 'name' via ring-3 IRET, blocking the kernel thread until
+/* Invoke WASM export 'name' in ring 3, blocking the kernel thread until
  * the WARP_RETURN syscall fires.  Returns 0 on success, -1 on error.
  *
  * Entry/exit contract.  What is saved is exactly the calling process's page-table root,
@@ -454,14 +423,14 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name) {
  * THREAD, not on cpu_local, because the guest can block inside a host call and be
  * resumed on a different CPU, and the WARP_RETURN handler must find this thread's
  * landing pad wherever it fires.  Nothing else is saved: the guest's general registers
- * are set up on the ring-3 stack and in the IRET frame, and the kernel keeps no copy.
+ * are set up by arch_warp_r3_enter, and the kernel keeps no copy.
  *
  * The checkpoint covers the whole guest execution, from the setjmp to WARP_RETURN.  It
  * is NOT the C++ exception checkpoint — that one (warp_exception_get_checkpoint) is
  * armed here only around warp_r3_resolve_export; the guest itself leaves
  * through the return trampoline or faults, it does not unwind into this frame.
  *
- * Between arming t->warp_r3_active and the IRET nothing may block, reschedule, or
+ * Between arming t->warp_r3_active and the entry into ring 3 nothing may block, reschedule, or
  * switch the root table: the CR3 is already the guest's, so a context switch out of
  * here would restore a root that no longer matches the saved one.  The caller therefore
  * drops driver->lock and the runtime binding before calling in (see
@@ -474,6 +443,12 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
     uint64_t r3_fn_va = warp_r3_resolve_export(mod, name);
     if (r3_fn_va == 0) {
         klog_write("[warp-r3] failed to resolve export\n");
+        /* TODO: a missing export and a guest trap (below) both return -1, and the
+         * process manager maps any failed entry to PROC_EXIT_REASON_TRAPPED
+         * (process_manager_spawn.c, wasmos_app_call_entry's caller), so a module
+         * without its entry export is reported as having trapped. The return is
+         * kernel-internal; distinguishing them needs a reason in
+         * wasmos_app_call_entry's result, on both runtimes (wasm_driver.c). */
         return -1;
     }
 
@@ -485,42 +460,40 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
      *   [+40] trapCode: uint64_t, 0 = no trap
      *   [+48] results: uint64_t (space for one i32 return value)
      *   [+56] entryTarget: uint64_t, loaded by the debug entry trampoline
-     *   [+64] entryRsp: uint64_t, captures user RSP right after IRET
-     * Return address (WARP_R3_RET_TRAMPOLINE) at [STACK_TOP - 8]; RSP = that. */
+     *   [+64] entryRsp: uint64_t, captures the user stack pointer at entry
+     * The return address (WARP_R3_RET_TRAMPOLINE) and the initial stack pointer
+     * are arch_warp_r3_enter's to place. */
     uint8_t* kstack = reinterpret_cast<uint8_t*>(stack_phys | kHalfBase);
 
     /* proxy_ptr is already set by warp_r3_patch_basedata. */
 
     /* serArgs at kstack+8, user VA = WARP_R3_STACK_BASE + 8 */
-    uint64_t* ser_args = reinterpret_cast<uint64_t*>(kstack + 8);
+    uint64_t* ser_args = reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_SER_ARGS);
     for (uint32_t i = 0; i < 4; ++i)
         ser_args[i] = (i < argc) ? static_cast<uint64_t>(argv[i]) : 0ULL;
 
     /* trapCode, results, and entry trampoline scratch */
-    uint64_t* trap_code_k = reinterpret_cast<uint64_t*>(kstack + 40);
-    uint64_t* results_k = reinterpret_cast<uint64_t*>(kstack + 48);
-    uint64_t* entry_target_k = reinterpret_cast<uint64_t*>(kstack + 56);
+    uint64_t* trap_code_k = reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_TRAP_CODE);
+    uint64_t* results_k = reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_RESULTS);
+    uint64_t* entry_target_k = reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_ENTRY_TARGET);
     *trap_code_k = 0;
     *results_k = 0;
     *entry_target_k = r3_fn_va;
 
-    /* Return address for the JIT wrapper */
-    *reinterpret_cast<uint64_t*>(kstack + WARP_R3_STACK_SIZE - 8) = WARP_R3_RET_TRAMPOLINE;
-
-    /* Ring-3 register values:
-     *   RDI = serArgs user VA
-     *   RSI = per-module linMem user VA (preserves low-page offset)
-     *   RDX = trapCode user VA
-     *   RCX = results user VA
-     *   RSP = return address slot (STACK_TOP - 8) */
-    uint64_t rdi_v = WARP_R3_STACK_BASE + 8u;
-    uint64_t rsi_v = r3_linmem_base;
-    uint64_t rdx_v = WARP_R3_STACK_BASE + 40u;
-    uint64_t rcx_v = WARP_R3_STACK_BASE + 48u;
-    uint64_t r3_rsp = WARP_R3_STACK_TOP - 8u;
-
-    /* RFLAGS: IF=1 (enable interrupts for INT 0x80 hostcalls), DF=0. */
-    uint64_t rflags = 0x202ULL;
+    /* The JIT wrapper's arguments:
+     *   0 = serArgs user VA
+     *   1 = per-module linMem user VA (preserves low-page offset)
+     *   2 = trapCode user VA
+     *   3 = results user VA */
+    arch_warp_r3_call_t call = {};
+    call.entry_va = WARP_R3_ENTRY_TRAMPOLINE;
+    call.return_va = WARP_R3_RET_TRAMPOLINE;
+    call.stack_top_va = WARP_R3_STACK_TOP;
+    call.stack_top_kernel = kstack + WARP_R3_STACK_SIZE;
+    call.args[0] = WARP_R3_STACK_BASE + 8u;
+    call.args[1] = r3_linmem_base;
+    call.args[2] = WARP_R3_STACK_BASE + 40u;
+    call.args[3] = WARP_R3_STACK_BASE + 48u;
 
     /* Switch to WARP user CR3; kernel higher-half is still accessible
      * because paging_create_address_space shares PML4[511].
@@ -534,19 +507,44 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
     t->warp_r3_old_cr3 = paging_get_current_root_table();
     paging_switch_root(user_root);
 
+    /* The interrupt state the call starts in. The jump back lands from the
+     * WARP_RETURN syscall, which runs with interrupts masked (an x86_64 interrupt
+     * gate, an aarch64 exception), and the jump buffer restores no PSTATE/RFLAGS,
+     * so without this the driver thread would continue with interrupts masked and
+     * never be preempted. Not modified between the setjmp and the jump. */
+    arch_irq_flags_t irq_state = arch_irq_save();
+    arch_irq_restore(irq_state);
+
     /* Checkpoint: longjmp from WARP_RETURN syscall handler lands here. */
     t->warp_r3_active = 1;
-    if (__builtin_setjmp(t->warp_r3_jbuf) != 0) {
-        /* WARP_RETURN fired — restore kernel CR3 and return. */
+    if (warp_setjmp(t->warp_r3_jbuf) != 0) {
+        /* WARP_RETURN fired — restore the kernel root first, with interrupts
+         * still masked, then the interrupt state the call began in. */
         paging_switch_root(t->warp_r3_old_cr3);
-        uint64_t tc = *reinterpret_cast<uint64_t*>(kstack + 40);
-        return (tc == 0) ? 0 : -1;
+        t->warp_r3_entry_sp = 0;
+        arch_irq_restore(irq_state);
+        uint64_t tc = *reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_TRAP_CODE);
+        if (tc == 0) {
+            return 0;
+        }
+        /* A guest trap never reaches __cxa_throw: the JIT returns its code here. The
+         * message is WARP's own for that code (TrapException::what). */
+        vb::TrapException trap(static_cast<vb::TrapCode>(tc));
+        klog_printf(
+            "[warp] trap in %s: %s (code %u)\n", name, trap.what(), static_cast<unsigned>(tc));
+        return -1;
     }
 
-    /* IRET to the debug entry trampoline, which captures user RSP and jumps to
-     * the real JIT wrapper stored in entryTarget. Never returns here; resumes above. */
-    r3_do_iretq(WARP_R3_ENTRY_TRAMPOLINE, r3_rsp, rflags, rdi_v, rsi_v, rdx_v, rcx_v);
-    __builtin_unreachable();
+    /* Ring-3 exceptions enter below this frame, on every CPU the call runs on
+     * (thread_t.warp_r3_entry_sp); this CPU's entry stack is set here, the
+     * dispatch sets it on any CPU the thread resumes on. */
+    t->warp_r3_entry_sp = arch_read_sp();
+    cpu_set_kernel_stack(static_cast<uint64_t>(t->warp_r3_entry_sp - 16u));
+
+    /* Enter the debug entry trampoline, which captures the user stack pointer
+     * and jumps to the real JIT wrapper stored in entryTarget. Never returns
+     * here; resumes above. */
+    arch_warp_r3_enter(&call);
 }
 
 /* Kernel side of WASMOS_SYSCALL_WARP_MEMORY_HELPER: a ring-3 guest asking for its
@@ -622,7 +620,7 @@ static void warp_linmem_reserve_hint_for(uint32_t pid, uint64_t initial_linmem) 
      * can grow on demand and host zero-copy overlays, rather than the tiny
      * per-driver heap declared in the manifest.  This only sizes the reserved-VA
      * placement/scan window inside the fixed WARP_LINMEM_VA_STRIDE slot; physical
-     * pages are still committed lazily and bounded by kPhysLimit.  Mirrors the
+     * pages are still committed lazily.  Mirrors the
      * wasm3 side, where InitMemory floors maxPages to the 2 GiB slot. */
     const uint64_t floor = 512ULL * 1024ULL * 1024ULL; /* 512 MiB */
     if (initial_linmem < floor) {
@@ -673,7 +671,11 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
 
     /* Allocate and compile/load the WASM module; catch any WARP exceptions. */
-    vb::WasmModule* mod = nullptr;
+    /* volatile: assigned after the checkpoints below are armed and read in their
+     * landing pads, and a non-volatile local modified between warp_setjmp and the
+     * jump holds an unspecified value there (arch/warp_jmp.h) -- in practice the
+     * nullptr it held at the setjmp, so the half-built module would leak. */
+    vb::WasmModule* volatile mod = nullptr;
     void* warp_ctx = warp_context_for_pid(driver->owner_pid);
     if (!warp_ctx) {
         warp_runtime_leave(prev);
@@ -689,18 +691,41 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
      * app through the JIT while leaving the packed artifacts byte-identical, so
      * an AOT and a JIT boot differ only in the kernel and stay A/B comparable. */
     int use_jit = 1;
+    /* A package that carries AOT code this kernel will not run is compiled at
+     * load instead (wasmos_app_aot_select). The name ends the line: console
+     * output is test input, and a utility's own errors start with "<name>:". */
+    if (WASMOS_WARP_RUNTIME_LOAD_AOT) {
+        const char* why = nullptr;
+        if (manifest->compiled_status == WASMOS_APP_AOT_OTHER_ARCH) {
+            why = "no AOT binary for this architecture";
+        } else if (manifest->compiled_status == WASMOS_APP_AOT_UNTRUSTED) {
+            why = "AOT binary of a package not signed by a trusted key";
+        }
+        if (why) {
+            klog_printf("[warp-driver] %s, compiling %s at load\n",
+                        why,
+                        manifest->name ? manifest->name : "?");
+        }
+    }
+    /* TODO: an AOT binary rebinds its imports by POSITION in the host-call table
+     * (wasmos_symbols_aot.inc) and records no identity of the table it was
+     * compiled against, so a package built for an older table binds the wrong
+     * host functions here. A per-binary ABI tag in the .wap AOT table would let
+     * this fall back to the bytecode (docs/architecture/13, "AOT Binaries"). */
     if (WASMOS_WARP_RUNTIME_LOAD_AOT && manifest->compiled_bytes != nullptr &&
         manifest->compiled_size > 0) {
         ckpt->active = 1;
-        if (__builtin_setjmp(ckpt->jbuf)) {
+        if (warp_setjmp(ckpt->jbuf)) {
             /* AOT load failed — discard the half-initialised module and let
              * the JIT path below handle it. */
             ckpt->active = 0;
-            klog_write("[warp-driver] AOT load failed, falling back to JIT\n");
+            klog_printf("[warp-driver] AOT load failed for %s, falling back to JIT\n",
+                        manifest->name ? manifest->name : "?");
             delete mod;
             mod = nullptr;
         } else {
-            klog_write("[warp-driver] using AOT binary\n");
+            klog_printf("[warp-driver] using AOT binary for %s\n",
+                        manifest->name ? manifest->name : "?");
             mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
             /* Arm the linmem-block identification: the first warp_krealloc grow
              * (inside initFromCompiledBinary) moves the block into a dedicated
@@ -719,14 +744,14 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     /* JIT path: used when no AOT binary was present or AOT loading failed. */
     if (use_jit) {
         ckpt->active = 1;
-        if (__builtin_setjmp(ckpt->jbuf)) {
+        if (warp_setjmp(ckpt->jbuf)) {
             klog_write("[warp-driver] module compilation failed\n");
             /* Re-arm the checkpoint before calling the WasmModule destructor.
              * If the destructor throws (e.g. while freeing partially-compiled
              * JIT code), the exception is caught here rather than reaching the
              * top-level handler and causing a kernel panic. */
             ckpt->active = 1;
-            if (__builtin_setjmp(ckpt->jbuf) == 0) {
+            if (warp_setjmp(ckpt->jbuf) == 0) {
                 delete mod;
             }
             ckpt->active = 0;
@@ -858,7 +883,7 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
 #ifdef WASMOS_WASM_RUNTIME_WARP
     warp_driver_ring3_call_policy_t policy = warp_driver_ring3_call_policy_resolve(r3_root);
     if (policy.release_before_call) {
-        /* Release lock and runtime binding before IRET to ring-3.  Clear any
+        /* Release lock and runtime binding before entering ring 3.  Clear any
          * need_resched that accumulated during ring-0 ensure_started so the
          * ring-3 process starts with a fresh scheduling window. */
         warp_runtime_leave(prev);
@@ -952,7 +977,7 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t 
          * re-entrancy protection, but ring-3 WARP execution must be
          * timer-preemptible.  Drain the guard so:
          *  - ensure_started / mod->start() do not trigger watchdog stalls,
-         *  - the ring-3 IRET runs with preempt_disable_count=0, and
+         *  - the ring-3 entry runs with preempt_disable_count=0, and
          *  - the timer can preempt ring-3 code normally.
          * pm_app_entry's paired preempt_enable() is a safe no-op at zero. */
         while (preempt_disable_depth() > 0)

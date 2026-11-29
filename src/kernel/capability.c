@@ -66,6 +66,10 @@ static uint32_t kind_to_mask(capability_kind_t kind) {
         return 1u << 12;
     case CAP_INVENTORY_STORAGE:
         return 1u << 13;
+    case CAP_KEYRING_REGISTER:
+        return 1u << 14;
+    case CAP_KEYRING_ADMIN:
+        return 1u << 15;
     default:
         return 0;
     }
@@ -152,6 +156,8 @@ static const struct {
     {"rtc.efi", CAP_RTC_EFI},
     {"inventory.device", CAP_INVENTORY_DEVICE},
     {"inventory.storage", CAP_INVENTORY_STORAGE},
+    {"keyring.register", CAP_KEYRING_REGISTER},
+    {"keyring.admin", CAP_KEYRING_ADMIN},
 };
 
 int capability_kind_from_name(const uint8_t* name, uint32_t name_len, capability_kind_t* out_kind) {
@@ -251,20 +257,37 @@ static int capability_kind_acts_for_requester(capability_kind_t kind) {
     case CAP_RTC_EFI:
     case CAP_INVENTORY_DEVICE:
     case CAP_INVENTORY_STORAGE:
+    case CAP_KEYRING_REGISTER:
+    case CAP_KEYRING_ADMIN:
         return 1;
     default:
         return 0;
     }
 }
 
-int capability_manifest_grant_check(capability_kind_t kind, int image_signed,
+/* The kinds an app may hold: a package signed by a publisher's key gets these and
+ * no other. Every kind not listed is critical -- hardware (io.port, irq.route,
+ * mmio.map, pci.config), control of the system or of other processes
+ * (system.control, spawn.grant, svc.control), a system role (subsystem.register,
+ * svc.class, console.owner, keyring.register, keyring.admin), the firmware clock and the device
+ * and storage inventories -- and only the build's system key grants it. dma.buffer is an
+ * app's own memory for a display surface or a device it talks to through a
+ * driver, bounded by the manifest and charged to the process. */
+static int capability_kind_for_apps(capability_kind_t kind) {
+    return kind == CAP_DMA_BUFFER;
+}
+
+int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust,
                                     uint32_t requester_mask) {
     uint32_t mask = kind_to_mask(kind);
     if (mask == 0u) {
         return CAPABILITY_GRANT_UNKNOWN;
     }
-    if (!image_signed) {
+    if (image_trust != WASMOS_APP_TRUST_SYSTEM && image_trust != WASMOS_APP_TRUST_PUBLISHER) {
         return CAPABILITY_GRANT_UNSIGNED;
+    }
+    if (image_trust == WASMOS_APP_TRUST_PUBLISHER && !capability_kind_for_apps(kind)) {
+        return CAPABILITY_GRANT_SYSTEM_ONLY;
     }
     if (capability_kind_acts_for_requester(kind) && (requester_mask & mask) == 0u &&
         (requester_mask & kind_to_mask(CAP_SPAWN_GRANT)) == 0u) {

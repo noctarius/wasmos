@@ -113,25 +113,33 @@ Source: `architecture/06-memory-management.md`,
   Booted check: `debug.tlb_shootdown_test=1` (`tests/test_tlb_shootdown.py`).
   Remaining consumer: page-table reclaim of an address space while another CPU
   still runs on it, which nothing does today.
-- [ ] [BUG][P2] A ready process manager is not stolen from a CPU that fs-wfs
-  holds. On x86_64 TCG `-smp 4` (macOS host), `tests/test_timer_tick.py`
-  stalls before the prompt 3 of 3 runs on main `b208204aa`, and
-  `test_threading_ipc_stress` about 1 run in 3: the stall dump shows fs-wfs
-  `st=running` on one CPU with its ticks climbing across samples, the process
-  manager `st=ready rq=1` on THAT CPU's queue, and the other CPUs running their
-  idle threads. Three mechanisms combine:
-  - fs-wfs shows `disp=0` with a saved PC of `process_trampoline`: it was
-    dispatched once and never again, so it is still in its first kernel-side
-    run (on main the last line is `[warp-driver] start: fs-wfs`), accruing
-    ticks without a preemption point. What it does there for over a minute
-    under TCG -- presumably the WARP module load -- is the open question.
-  - Work stealing skips `sched_sticky` threads (`cpu_sched_steal_pick`), and
-    every `PROCESS_RUN_YIELDED` sets it, so the process manager -- a
-    yield-poller -- is never stolen by the idle CPUs.
-  - The anti-starvation slot (`SCHED_ANTISTARVATION_STREAK`) is granted at
-    dispatch, and that CPU never dispatches, so the lower SYSTEM band never
-    gets it.
-  Boot reaches the prompt only once fs-wfs's first run ends.
+- [ ] [BUG][P2] The process manager is classified as a poller although it
+  blocks, so work stealing never moves it off a busy CPU. It returns
+  `PROCESS_RUN_YIELDED` after every handled request and after waking from
+  `ipc_select_wait` (`process_manager.cpp`, the empty-queue path), and every
+  `PROCESS_RUN_YIELDED` sets `sched_sticky` (`process.c`), which
+  `cpu_sched_steal_pick` skips. `PROCESS_RUN_YIELDED` means both "polled and
+  found nothing" and "blocked, woke, did work"; only the first is a poller to
+  keep home. The anti-starvation slot (`SCHED_ANTISTARVATION_STREAK`) does not
+  cover it either: it is granted at dispatch, and a CPU whose current thread
+  never gives up the CPU never dispatches. Observed on x86_64 TCG `-smp 4`
+  (macOS host), main `b208204aa`: `tests/test_timer_tick.py` stalls before the
+  prompt 3 of 3 runs and `test_threading_ipc_stress` about 1 in 3, with the
+  process manager `st=ready rq=1` on the queue of the CPU fs-wfs holds while
+  the other CPUs run their idle threads (the next entry is what holds it).
+- [ ] [BUG][P2] fs-wfs drives each file operation in a busy wait.
+  `wfs_ops_run` (`src/drivers/fs/wfs/wfs_ops.c`) starts the operation's
+  coroutine, then loops -- 32 coroutine steps, a `wasmos_sys_event_loop_poll`
+  with an 8 ms timeout, repeat -- until the task is dead, instead of returning
+  to the driver's event loop and resuming the request when its completion
+  arrives. While an operation is outstanding fs-wfs wakes at least every 8 ms
+  whether or not anything completed, and serves no other request. In the
+  stall above, fs-wfs is
+  `st=running` with climbing ticks and `disp=0`, saved PC `process_trampoline`
+  (one dispatch, never redispatched; on main the last line is
+  `[warp-driver] start: fs-wfs`): consistent with this loop during mount, not
+  yet confirmed. Needed: the request path suspends on the coroutine/future
+  runtime and the event loop resumes it, with no drive-until-done wrapper.
 - [x] [CLEANUP][P3] Retire the `shmem` subsystem in favour of a single
   `xfer_buffer` sharing mechanism. DONE. The eight `shmem_*` host calls, both
   runtime shims, the native-driver `shmem_*` hooks, the `mm_shared_*` registry,

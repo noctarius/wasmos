@@ -120,6 +120,14 @@ typedef struct thread {
     uint64_t warp_r3_old_cr3;    /* CR3 to restore when the ring-3 call returns */
     uint8_t warp_r3_active;      /* 1 while a ring-3 call is in progress */
     warp_jmp_buf_t warp_r3_jbuf; /* warp_setjmp checkpoint for WARP_RETURN */
+    /* Kernel stack pointer at the ring-3 entry, 0 outside a ring-3 call.  The
+     * kernel frames that made the call (the jump buffer's frame and its callers)
+     * live above it on this thread's stack, so a trap, host call or interrupt
+     * out of ring 3 must land below it.  The dispatch publishes it as the
+     * CPU's kernel entry stack in place of the stack top; the stack top would
+     * put the trap frame and the host-call handler's frames over the live ones
+     * once their depth exceeds the red zone. */
+    uintptr_t warp_r3_entry_sp;
     /* This thread's C++ exception checkpoint (warp_exception.h).  A ring-0 WARP
      * call runs with preemption enabled and can block in a host call, so the
      * checkpoint armed before it must stay with the thread across a switch and a

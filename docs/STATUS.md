@@ -51,6 +51,11 @@ linked feature documents for rationale and rollout plans.
 - UDP ring records now include IPv4 address/port metadata. Bound UDP sockets
   can provide a destination record for unconnected sendto-style transmission;
   received records retain their source endpoint.
+- `xfer_buffer_read`/`xfer_buffer_write` validate the byte range identically
+  on wasm3 and WARP (`xfer_buffer_check_copy_range`): the guest's i32 offset
+  and length as passed, the end computed in 64 bits, checked after the buffer
+  lookup and access right, so a bad call gets the same code from either
+  runtime and no offset wraps the bound (`tests/test_xfer_map_alias.py`).
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

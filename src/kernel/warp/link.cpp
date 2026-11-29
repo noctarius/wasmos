@@ -498,13 +498,14 @@ static uint32_t warp_fs_endpoint(void* ctx_) {
 static uint32_t warp_xfer_buffer_read(uint32_t buffer_id, uint32_t ptr_off, uint32_t len,
                                       uint32_t offset, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
-    /* A zero-length transfer is a no-op success. wasm3 refused it until this
-     * was settled; there is nothing to move, so there is nothing to fail. */
-    if (!len)
-        return 0;
     uint32_t context_id = 0;
     if ((int32_t)buffer_id <= 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    /* A zero-length transfer is a no-op success; there is nothing to move, so
+     * there is nothing to fail. The checks run in wasm3's order (link.c), so a
+     * bad call gets the same code from either runtime. */
+    if (!len)
+        return 0;
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     /* Look up the object the caller named; describe confirms owner-or-borrower
@@ -544,13 +545,14 @@ static uint32_t warp_xfer_buffer_read(uint32_t buffer_id, uint32_t ptr_off, uint
 static uint32_t warp_xfer_buffer_write(uint32_t buffer_id, uint32_t ptr_off, uint32_t len,
                                        uint32_t offset, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
-    /* A zero-length transfer is a no-op success. wasm3 refused it until this
-     * was settled; there is nothing to move, so there is nothing to fail. */
-    if (!len)
-        return 0;
     uint32_t context_id = 0;
     if ((int32_t)buffer_id <= 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    /* A zero-length transfer is a no-op success; there is nothing to move, so
+     * there is nothing to fail. The checks run in wasm3's order (link.c), so a
+     * bad call gets the same code from either runtime. */
+    if (!len)
+        return 0;
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     xfer_buffer_t desc = {};

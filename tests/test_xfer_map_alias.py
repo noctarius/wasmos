@@ -132,6 +132,17 @@ class XferMapAliasTest(unittest.TestCase):
                 "copied outside the buffer.\n--- tail ---\n"
                 f"{self.session.tail()}\n",
             )
+        # Regression: 2026-11-29-xfer-check-order -- wasm3 checked the offset
+        # before the buffer and answered RANGE where WARP answered NOT_FOUND.
+        self.assertTrue(
+            self.session.expect_from(
+                mark, b"[test] xfer range unknown buffer not found", timeout_s=5
+            ),
+            "a read naming an unknown buffer at offset -1 did not report "
+            "xfer_buffer.NOT_FOUND, so the runtimes check in different orders "
+            "and the error a guest sees depends on the runtime.\n--- tail ---\n"
+            f"{self.session.tail()}\n",
+        )
 
 
 if __name__ == "__main__":

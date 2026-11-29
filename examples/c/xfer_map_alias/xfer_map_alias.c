@@ -119,6 +119,19 @@ int main(int argc, char** argv) {
         printf("[test] xfer range write ACCEPTED rc=%d\n", (int)rc);
     }
 
+    /* A call that is wrong twice over -- a buffer id no one holds AND offset -1
+     * -- reports the buffer, because both runtimes check the buffer before the
+     * range. The generated error contract must not depend on the runtime.
+     * Regression: 2026-11-29-xfer-check-order -- wasm3 refused the offset
+     * before looking the buffer up and returned xfer_buffer.RANGE where WARP
+     * returned NOT_FOUND. */
+    rc = wasmos_xfer_buffer_read(0x7FFFFFF0, seen, 16, -1);
+    if (rc == WASMOS_ERR_XFER_BUFFER_NOT_FOUND) {
+        putsn("[test] xfer range unknown buffer not found\n", 43);
+    } else {
+        printf("[test] xfer range unknown buffer rc=%d\n", (int)rc);
+    }
+
     (void)wasmos_xfer_buffer_unmap(bid);
     (void)wasmos_xfer_buffer_release(bid);
     putsn("[test] xfer map alias done\n", 27);

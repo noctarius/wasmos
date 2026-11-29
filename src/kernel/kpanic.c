@@ -204,12 +204,14 @@ void diag_dump_threads(const char* reason) {
         thread_t* cur = cpu->current_thread;
         thread_t* idle = cpu->idle_thread;
         current_tids[c] = cur ? cur->tid : 0u;
+        /* Read once: a CPU this dump did not stop may switch away meanwhile. */
+        process_t* cur_proc = __atomic_load_n(&cpu->current_process, __ATOMIC_ACQUIRE);
         serial_printf_unlocked(
             "[diag] cpu=%u cur_tid=%u cur_pid=%u idle_tid=%u in_sched=%u in_ctxsw=%u "
             "irq_depth=%u preempt=%u dispatches=%u\n",
             (unsigned)c,
             (unsigned)current_tids[c],
-            (unsigned)(cpu->current_process ? cpu->current_process->pid : 0u),
+            (unsigned)(cur_proc ? cur_proc->pid : 0u),
             (unsigned)(idle ? idle->tid : 0u),
             (unsigned)cpu->in_scheduler,
             (unsigned)cpu->in_context_switch,

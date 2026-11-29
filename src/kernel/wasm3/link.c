@@ -3410,9 +3410,11 @@ m3ApiRawFunction(wasmos_sched_cpu_stats) {
         ready += cs->thread_count[p];
     }
     out->ready_count = ready;
-    out->running_pid = g_cpus[(uint32_t)cpu_id].current_process
-                           ? g_cpus[(uint32_t)cpu_id].current_process->pid
-                           : 0;
+    /* Read once: that CPU may switch away meanwhile and clear it. Process slots
+     * are a static table, so a stale pointer still names a readable pid. */
+    process_t* running =
+        __atomic_load_n(&g_cpus[(uint32_t)cpu_id].current_process, __ATOMIC_ACQUIRE);
+    out->running_pid = running ? running->pid : 0;
     out->steal_count = g_cpus[(uint32_t)cpu_id].steal_count;
     out->dispatch_count = g_cpus[(uint32_t)cpu_id].dispatch_count;
     out->last_pid = g_cpus[(uint32_t)cpu_id].last_dispatched_pid;

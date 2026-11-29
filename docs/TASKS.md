@@ -119,10 +119,19 @@ Source: `architecture/06-memory-management.md`,
   `test_threading_ipc_stress` about 1 run in 3: the stall dump shows fs-wfs
   `st=running` on one CPU with its ticks climbing across samples, the process
   manager `st=ready rq=1` on THAT CPU's queue, and the other CPUs running their
-  idle threads. Two gaps: fs-wfs keeps its CPU (a busy loop or a host-call
-  yield that never blocks), and work stealing does not move a thread that is
-  ready on a busy CPU's queue to an idle CPU. Boot reaches the prompt only if
-  fs-wfs stops on its own.
+  idle threads. Three mechanisms combine:
+  - fs-wfs shows `disp=0` with a saved PC of `process_trampoline`: it was
+    dispatched once and never again, so it is still in its first kernel-side
+    run (on main the last line is `[warp-driver] start: fs-wfs`), accruing
+    ticks without a preemption point. What it does there for over a minute
+    under TCG -- presumably the WARP module load -- is the open question.
+  - Work stealing skips `sched_sticky` threads (`cpu_sched_steal_pick`), and
+    every `PROCESS_RUN_YIELDED` sets it, so the process manager -- a
+    yield-poller -- is never stolen by the idle CPUs.
+  - The anti-starvation slot (`SCHED_ANTISTARVATION_STREAK`) is granted at
+    dispatch, and that CPU never dispatches, so the lower SYSTEM band never
+    gets it.
+  Boot reaches the prompt only once fs-wfs's first run ends.
 - [x] [CLEANUP][P3] Retire the `shmem` subsystem in favour of a single
   `xfer_buffer` sharing mechanism. DONE. The eight `shmem_*` host calls, both
   runtime shims, the native-driver `shmem_*` hooks, the `mm_shared_*` registry,

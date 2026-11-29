@@ -33,6 +33,7 @@ extern "C" {
 #ifdef WASMOS_WASM_RUNTIME_WARP
 #include "warp_ring3.h"
 #include "arch/warp_ring3_arch.h"
+#include "cpu.h"
 #include "cpu_local.h"
 #endif
 }
@@ -520,6 +521,7 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
         /* WARP_RETURN fired — restore the kernel root first, with interrupts
          * still masked, then the interrupt state the call began in. */
         paging_switch_root(t->warp_r3_old_cr3);
+        t->warp_r3_entry_sp = 0;
         arch_irq_restore(irq_state);
         uint64_t tc = *reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_TRAP_CODE);
         if (tc == 0) {
@@ -532,6 +534,12 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
             "[warp] trap in %s: %s (code %u)\n", name, trap.what(), static_cast<unsigned>(tc));
         return -1;
     }
+
+    /* Ring-3 exceptions enter below this frame, on every CPU the call runs on
+     * (thread_t.warp_r3_entry_sp); this CPU's entry stack is set here, the
+     * dispatch sets it on any CPU the thread resumes on. */
+    t->warp_r3_entry_sp = arch_read_sp();
+    cpu_set_kernel_stack(static_cast<uint64_t>(t->warp_r3_entry_sp - 16u));
 
     /* Enter the debug entry trampoline, which captures the user stack pointer
      * and jumps to the real JIT wrapper stored in entryTarget. Never returns

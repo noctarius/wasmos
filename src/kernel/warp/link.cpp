@@ -1838,7 +1838,10 @@ static uint32_t warp_sched_cpu_stats(uint32_t cpu_id, uint32_t out_off, void* ct
         ready += cs->thread_count[p];
     cpu_stats_t st;
     st.ready_count = ready;
-    st.running_pid = g_cpus[cpu_id].current_process ? g_cpus[cpu_id].current_process->pid : 0;
+    /* Read once: that CPU may switch away meanwhile and clear it. Process slots
+     * are a static table, so a stale pointer still names a readable pid. */
+    process_t* running = __atomic_load_n(&g_cpus[cpu_id].current_process, __ATOMIC_ACQUIRE);
+    st.running_pid = running ? running->pid : 0;
     st.steal_count = g_cpus[cpu_id].steal_count;
     st.dispatch_count = g_cpus[cpu_id].dispatch_count;
     st.last_pid = g_cpus[cpu_id].last_dispatched_pid;

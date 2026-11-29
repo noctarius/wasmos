@@ -790,12 +790,17 @@ Source: `architecture/13-runtime-and-packaging.md`,
   instance has ended, so the operator waits for the `stopped` line between
   them. A restart request would kill the instance with a pending stop that
   respawns it uncounted, as a parent's restart does for its children.
-- [ ] [TEST][P3] The shell stopped echoing input once, in the wasm3_smp CLI
+- [x] [TEST][P3] The shell stopped echoing input once, in the wasm3_smp CLI
   suite, right after `svc retract sv-par` in `test_supervisor.test_8a` returned
   to the prompt; the following four tests in that session failed on
   "was never echoed". No panic was logged, and four further runs of
-  `test_supervisor` on wasm3_smp passed. If it recurs, capture the vt's and the
-  cli's state (`ps`, the syslog) before the session is torn down.
+  `test_supervisor` on wasm3_smp passed. Attributed, not reproduced: the
+  serial driver lost messages until `5c366eca7` (#92), whose AssemblyScript
+  `EventLoop.rearmMessage()` dropped the first of two messages dispatched in
+  one pump turn and served the second twice. A lost `SERIAL_DRIVER_WRITE_REQ`
+  leaves the vt waiting on a reply that never comes, which stops the console
+  for good -- the symptom here. Reopen if it recurs on a tree with #92; then
+  capture the vt's and the cli's state (`ps`, the syslog) before teardown.
 - [ ] [TEST][P3] QEMU itself crashed in CI: SIGSEGV in
   `address_space_translate_for_iotlb` under MTTCG, run 44799393421, battery
   `filesystem` on `warp_smp` (artifact `qemu-crash-filesystem-warp_smp`, with the
@@ -832,7 +837,7 @@ Source: `architecture/13-runtime-and-packaging.md`,
   `[fs-wfs] unmounted clean` did arrive, after the test had stopped waiting;
   the rerun passed. If it recurs, capture where fs-wfs's sync task stands (the
   block request in flight, `ps`) before the session is torn down.
-- [ ] [TEST][P2] `test_supervisor.test_9b_a_killed_vt_brings_the_shell_back`
+- [x] [TEST][P2] `test_supervisor.test_9b_a_killed_vt_brings_the_shell_back`
   failed once in a local `boot-and-init` battery on `x86_64_wasm3_smp` (PR #73):
   after `svc kill vt` the supervisor restarted vt and cli@tty1, the new shell
   printed its banner and prompt, and the `echo vt-came-back` typed on serial was
@@ -840,8 +845,14 @@ Source: `architecture/13-runtime-and-packaging.md`,
   the restarted vt's serial binding against the new shell's first read. The test
   alone passed 4/4 and the battery rerun passed. Not attributed: the PR changes
   only how vt follows a framebuffer mode change, which this test does not make.
-  If it recurs, capture vt's serial-bound slot and cli@tty1's reader
-  registration (`VT_IPC_REGISTER_WRITER`/`READ_REQ`) before teardown.
+  Attributed, not reproduced: a restarted vt binds serial input by sending
+  `SERIAL_IPC_SUBSCRIBE_REQ` (`vt_main.c`) alongside its first writes, and
+  until `5c366eca7` (#92) the serial driver's AssemblyScript event loop dropped
+  the first of two messages dispatched in one pump turn. A dropped subscribe
+  leaves input routed to nobody while the banner and prompt still print --
+  exactly this failure. Reopen if it recurs on a tree with #92; then capture
+  vt's serial-bound slot and cli@tty1's reader registration
+  (`VT_IPC_REGISTER_WRITER`/`READ_REQ`) before teardown.
 - [ ] [FEATURE][P3] Tie a unit's lifetime to its submitter, and device-manager's
   units to their device. The mechanism exists: `SUPERVISOR_IPC_RETRACT_REQ`
   withdraws a unit and its `parent=` subtree without a failure. Nothing calls
@@ -861,13 +872,15 @@ Source: `architecture/13-runtime-and-packaging.md`,
   what `supervisor.timescale` and `probe=` exist for.
 - [ ] [ENHANCEMENT][P3] Bound reboot loops under `supervisor.on_critical=reboot`: a
   critical unit that dies on every boot reboots forever
-  (`src/services/supervisor/supervisor.c:223` `TODO`). Needs a boot counter that
+  (`src/services/supervisor/supervisor.c:240` `TODO`). Needs a boot counter that
   survives the reboot, on the ESP or a WFS volume.
 - [ ] [TEST][P2] Exercise a keyboard and a mouse driver restart end to end. `svc
   kill` of `rtc@acpi:0070` is covered (`tests/test_supervisor.py`), but the
   harness types over serial, so the vt's and the compositor's rebind to a
   restarted `kbd` / `mouse` provider is verified by reading the code only. Needs
-  PS/2 input injection through QEMU's monitor (`sendkey`) after the kill.
+  PS/2 input injection through QEMU's monitor (`sendkey`) after the kill. On
+  aarch64 the input driver is virtio-input (`virtio_input@...`, supervised by
+  `default.aarch64.rules`), which `sendkey` reaches as well.
 - [ ] [TEST][P2] Boot with the start order permuted. Add a debug knob that reverses
   or shuffles the non-critical spawns (the `service` lines of `sysinit.rc`, the
   order of device-manager rules) and a battery that boots N times with different
@@ -889,6 +902,10 @@ Source: `architecture/13-runtime-and-packaging.md`,
 - [ ] [FEATURE][P3] Warn when a service looks up or awaits a name its `[deps]` do not
   declare, so the declared graph stays honest. Route it to the kernel log, not
   the serial console, which CLI tests read.
+- [ ] [ENHANCEMENT][P3] Read units from unit files instead of `sysinit.rc`
+  `service` lines. The supervisor would load them itself, so sysinit, whose
+  remaining job is submitting those lines, could be retired. Optional: the
+  lines already carry every policy field a unit has.
 
 
 - [ ] [BUG][P1] Bound `argc` in `wasm_driver_call` before marshalling. The wasm3 backend
@@ -2043,20 +2060,11 @@ Source: `architecture/19-virtual-terminal.md`,
     driver, so placement is one mechanism whether it comes from a boot rule or a
     request. Its reply is DEFERRED because the process manager reads the driver
     module through fs-manager -- see `docs/architecture/18-filesystem-stack.md`.
-  - fs-manager still BLOCKS on other nested calls, and every one is the same
-    latent deadlock the mount request had to be built around: `forward_request`,
-    `backend_stat_dir`, `fsmgr_pull_backend` and `fsmgr_backend_mkdir` all park
-    fs-manager on a reply while it is the service everything else needs to read a
-    file. They are safe TODAY only because the peers they wait on (filesystem
-    backends) do not themselves need the filesystem. The general fix is the async
-    service runtime (`docs/architecture/32-*`), which fs-manager does not use.
-
-    The PROTOCOL obstacle to that is gone: backends no longer hold a working
-    directory, so no pair of requests has to stay adjacent and concurrency is no
-    longer a correctness question. What remains is the conversion itself, and on
-    a wasm guest that means stackless state machines -- doc 32 §52 (stackful
-    coroutines for wasm guests, via suspension at the host-call boundary) is a
-    spike, not implemented.
+  - DONE: fs-manager never waits on a backend (`a9ae83565`). Every nested call
+    -- forwarding a client request, the backend-info pull, the mount-point MKDIRs
+    (`fsmgr_pull_backend`, `fsmgr_backend_mkdir`) -- sends and records a pending
+    entry (`fs_manager_pending.{h,c}`), and the client is answered by deferred
+    reply when the backend's answer arrives.
   - The backend PROCESS survives its unmount. fs-manager quiesces it
     (`WASMOS_IPC_SHUTDOWN_REQ` with `WASMOS_SHUTDOWN_REASON_UNMOUNT`) and drops
     the table entry, but the driver keeps running and holding a process slot, so
@@ -2123,7 +2131,9 @@ Source: `architecture/19-virtual-terminal.md`,
   contact for a REPLY (it would need to know a message's kind, which only
   `abi/opcodes.yaml` records), or every synchronous wait tolerates unsolicited
   messages, which `wasmos_sys_ipc_await_reply` already does and the raw
-  `select_one` sites do not.
+  `select_one` sites do not. fs-manager itself no longer has the exposure: it
+  waits on no reply since `a9ae83565`, and its pending records match an answer
+  by request id. The other raw `select_one` sites still do.
 
 - [x] [BUG][P1] Under wasm3, the ~30th app of a CLI session could not reach
   any service: `date: rtc service not found`, `mount: no filesystem service`.

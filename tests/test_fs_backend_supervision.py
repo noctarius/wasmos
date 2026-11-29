@@ -9,6 +9,7 @@ then answers, so the path can be mounted again at once.
 """
 
 import os
+import re
 import sys
 import time
 import unittest
@@ -26,6 +27,8 @@ HELLO_TEXT = b"hello from the WFS volume"
 WFS_UNIT = "fs_wfs@/wfs"
 TMPFS_UNIT = "fs_tmpfs@/home/user"
 PROBE_MOUNT = "/svmnt"
+# One `svc list` row: UNIT, STATE, PID, RESTARTS, then LAST.
+LIST_ROW = re.compile(r"^\S+ +[a-z]+ +[0-9]+ +[0-9]+ +\S")
 
 
 @requires_arch(
@@ -58,12 +61,13 @@ class FsBackendSupervisionTest(unittest.TestCase):
         return self.session.buf[start:].decode("utf-8", errors="replace")
 
     def _units(self) -> dict:
-        rows = {}
-        for line in self._run("svc list").splitlines():
-            fields = line.split()
-            if len(fields) >= 5 and fields[0] != "UNIT":
-                rows[fields[0]] = fields[1:]
-        return rows
+        # A row is a line of the shape svc prints, not any line with five words:
+        # another process's output can land between rows on the shared console.
+        return {
+            line.split()[0]: line.split()[1:]
+            for line in self._run("svc list").splitlines()
+            if LIST_ROW.match(line)
+        }
 
     def _wait_unit(self, unit: str, pred, timeout_s: float = 30) -> list:
         deadline = time.time() + timeout_s

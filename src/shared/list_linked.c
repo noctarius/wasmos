@@ -1,6 +1,6 @@
 /* list_linked.c - Singly-linked list backend for list.h.
  *
- * One kmem_alloc per element: a node header plus elem_size bytes of inline
+ * One container_alloc per element: a node header plus elem_size bytes of inline
  * payload, and the payload address is what the list API hands out. Nodes are
  * pushed at the head, so list_alloc is O(1) and iteration yields elements in
  * reverse allocation order. list_remove scans for the matching payload
@@ -9,9 +9,9 @@
  * The iterator holds the node it last returned. Removing that element frees the
  * node, so list_next on the same iterator afterwards reads freed memory; list.h
  * states the rule for both backends, which is to restart the walk after any
- * mutation. config_value is unused here, so the list is bounded only by kmem. */
+ * mutation. config_value is unused here, so the list is bounded only by container_alloc. */
 #include "list_internal.h"
-#include "kmem.h"
+#include "container_alloc.h"
 #include "string.h"
 
 typedef struct list_linked_node {
@@ -28,10 +28,10 @@ static void list_linked_destroy(list_t* list) {
     list_linked_node_t* node = state ? state->head : 0;
     while (node) {
         list_linked_node_t* next = node->next;
-        kmem_free(node);
+        container_free(node);
         node = next;
     }
-    kmem_free(state);
+    container_free(state);
 }
 
 static void* list_linked_alloc(list_t* list) {
@@ -40,7 +40,7 @@ static void* list_linked_alloc(list_t* list) {
         return 0;
     }
     uint64_t size = sizeof(list_linked_node_t) + list->elem_size;
-    list_linked_node_t* node = (list_linked_node_t*)kmem_alloc((size_t)size);
+    list_linked_node_t* node = (list_linked_node_t*)container_alloc((size_t)size);
     if (!node) {
         return 0;
     }
@@ -61,7 +61,7 @@ static int list_linked_remove(list_t* list, void* elem) {
             } else {
                 state->head = node->next;
             }
-            kmem_free(node);
+            container_free(node);
             return 0;
         }
         prev = node;
@@ -110,7 +110,7 @@ int list_linked_impl_init(list_t* list) {
     if (!list || list->elem_size == 0) {
         return -1;
     }
-    state = (list_linked_state_t*)kmem_alloc(sizeof(list_linked_state_t));
+    state = (list_linked_state_t*)container_alloc(sizeof(list_linked_state_t));
     if (!state) {
         return -1;
     }

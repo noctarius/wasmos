@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 #include "stdio.h"
+#include "stdlib.h"
 #include "string.h"
 #include "wasmos/api.h"
 #include "wasmos/libsys.h"
@@ -37,9 +38,16 @@
 #define SVC_FIND_TIMEOUT_MS 5000
 #define SVC_TICK_MS 50
 #define SVC_LOOP_REQ_BASE 0x5300
-#define SVC_LIST_REGION                                                                            \
-    ((int32_t)(sizeof(wasmos_supervisor_list_desc_t) +                                             \
-               SUPERVISOR_UNITS_MAX * sizeof(wasmos_supervisor_unit_record_t)))
+/* A listing first asks for room for SVC_LIST_FIRST records. The supervisor's
+ * table has no fixed size, so a short room is answered with count < total and
+ * the listing is asked again with room for total and SVC_LIST_SLACK more, for
+ * units submitted in between. A listing still short after SVC_LIST_ATTEMPTS is
+ * INCOMPLETE: `list` prints what it has and says so, and `status` of a unit
+ * not among the records says the listing was incomplete rather than that no
+ * such unit exists. Both then exit 1. */
+#define SVC_LIST_FIRST 32u
+#define SVC_LIST_SLACK 8u
+#define SVC_LIST_ATTEMPTS 3
 
 typedef enum {
     SVC_SUBMIT,
@@ -72,7 +80,10 @@ static wasmos_supervisor_submit_desc_t g_desc;
 static wasmos_supervisor_unit_desc_t g_unit_desc;
 static int32_t g_killed_pid;
 static wasmos_supervisor_list_desc_t g_list_desc;
-static wasmos_supervisor_unit_record_t g_records[SUPERVISOR_UNITS_MAX];
+static wasmos_supervisor_unit_record_t* g_records; /* room for g_list_capacity */
+static uint32_t g_list_capacity;
+static int g_list_attempts;
+static int32_t g_supervisor_ep = -1;
 static int32_t g_ep = -1;
 static int32_t g_bid = -1;
 static int g_done;
@@ -87,7 +98,7 @@ static const char* svc_reason(int32_t code) {
     case WASMOS_ERR_SUPERVISOR_EXISTS:
         return "a unit of that name exists";
     case WASMOS_ERR_SUPERVISOR_NO_SPACE:
-        return "the supervisor's unit table is full";
+        return "the supervisor's unit table cannot grow";
     case WASMOS_ERR_SUPERVISOR_DMA_CAPS:
         return "a DMA unit cannot be restarted safely";
     case WASMOS_ERR_SUPERVISOR_NO_UNIT:
@@ -120,7 +131,10 @@ static void svc_finish(int32_t status) {
     g_done = 1;
 }
 
-/* A list reply is read back out of the buffer before svc_finish releases it. */
+static int svc_list_send(void);
+
+/* A list reply is read back out of the buffer before svc_finish releases it.
+ * A short one is asked again with room for the total it reported. */
 static void svc_on_reply(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     if (msg->type != SUPERVISOR_IPC_RESP) {
@@ -131,13 +145,25 @@ static void svc_on_reply(void* user, const wasmos_ipc_message_t* msg) {
         g_killed_pid = msg->arg1;
     } else if (g_cmd != SVC_SUBMIT) {
         if (wasmos_xfer_buffer_read(g_bid, &g_list_desc, (int32_t)sizeof(g_list_desc), 0) != 0 ||
-            g_list_desc.count > SUPERVISOR_UNITS_MAX ||
-            (g_list_desc.count > 0 &&
-             wasmos_xfer_buffer_read(
-                 g_bid,
-                 g_records,
-                 (int32_t)(g_list_desc.count * sizeof(wasmos_supervisor_unit_record_t)),
-                 (int32_t)sizeof(g_list_desc)) != 0)) {
+            g_list_desc.count > g_list_capacity) {
+            svc_finish(-1);
+            return;
+        }
+        if (g_list_desc.count < g_list_desc.total && g_list_attempts < SVC_LIST_ATTEMPTS) {
+            (void)wasmos_xfer_buffer_release(g_bid);
+            g_bid = -1;
+            g_list_capacity = g_list_desc.total + SVC_LIST_SLACK;
+            if (svc_list_send() != 0) {
+                svc_finish(-1);
+            }
+            return;
+        }
+        if (g_list_desc.count > 0 &&
+            wasmos_xfer_buffer_read(
+                g_bid,
+                g_records,
+                (int32_t)(g_list_desc.count * sizeof(wasmos_supervisor_unit_record_t)),
+                (int32_t)sizeof(g_list_desc)) != 0) {
             svc_finish(-1);
             return;
         }
@@ -145,35 +171,74 @@ static void svc_on_reply(void* user, const wasmos_ipc_message_t* msg) {
     svc_finish(0);
 }
 
+/* Lends the supervisor a buffer for a listing of g_list_capacity records,
+ * READ|WRITE, and asks for it; the records are read into g_records, sized to
+ * match. Returns 0, or -1 with nothing in flight. */
+static int svc_list_send(void) {
+    int32_t region = (int32_t)(sizeof(wasmos_supervisor_list_desc_t) +
+                               g_list_capacity * sizeof(wasmos_supervisor_unit_record_t));
+    wasmos_supervisor_unit_record_t* records =
+        realloc(g_records, g_list_capacity * sizeof(wasmos_supervisor_unit_record_t));
+    if (!records) {
+        return -1;
+    }
+    g_records = records;
+    g_list_attempts++;
+    memset(&g_list_desc, 0, sizeof(g_list_desc));
+    g_list_desc.version = SUPERVISOR_LIST_DESC_VERSION;
+    g_list_desc.capacity = g_list_capacity;
+    g_bid = wasmos_xfer_buffer_acquire(region);
+    if (g_bid < 0) {
+        g_bid = -1;
+        return -1;
+    }
+    if (wasmos_xfer_buffer_write(g_bid, &g_list_desc, (int32_t)sizeof(g_list_desc), 0) != 0 ||
+        wasmos_xfer_buffer_borrow(
+            g_supervisor_ep, g_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0 ||
+        wasmos_sys_intent_send(&g_loop,
+                               g_supervisor_ep,
+                               g_ep,
+                               SUPERVISOR_IPC_LIST_REQ,
+                               g_bid,
+                               0,
+                               region,
+                               0,
+                               svc_on_reply,
+                               0,
+                               0) != 0) {
+        (void)wasmos_xfer_buffer_release(g_bid);
+        g_bid = -1;
+        return -1;
+    }
+    return 0;
+}
+
 /* submit and the commands that name one unit lend their descriptor READ; list and status lend the
- * descriptor and the room for the records READ|WRITE. Releasing the buffer after the reply
- * revokes the loan. */
+ * descriptor and the room for the records READ|WRITE (svc_list_send). Releasing the buffer after
+ * the reply revokes the loan. */
 static void svc_on_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
     int32_t region;
     int32_t rights;
     int32_t op;
     (void)user;
     wasmos_sys_svc_watch_stop(watch);
+    g_supervisor_ep = endpoint;
+    if (g_cmd != SVC_SUBMIT && g_unit_op == 0) {
+        if (svc_list_send() != 0) {
+            svc_finish(-1);
+        }
+        return;
+    }
     if (g_cmd == SVC_SUBMIT) {
         region = (int32_t)sizeof(g_desc);
         rights = WASMOS_BUFFER_GRANT_READ;
         op = SUPERVISOR_IPC_SUBMIT_REQ;
         g_bid = wasmos_xfer_stage(&g_desc, region);
-    } else if (g_unit_op != 0) {
+    } else {
         region = (int32_t)sizeof(g_unit_desc);
         rights = WASMOS_BUFFER_GRANT_READ;
         op = g_unit_op;
         g_bid = wasmos_xfer_stage(&g_unit_desc, region);
-    } else {
-        region = SVC_LIST_REGION;
-        rights = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
-        op = SUPERVISOR_IPC_LIST_REQ;
-        g_bid = wasmos_xfer_buffer_acquire(region);
-        if (g_bid >= 0 &&
-            wasmos_xfer_buffer_write(g_bid, &g_list_desc, (int32_t)sizeof(g_list_desc), 0) != 0) {
-            (void)wasmos_xfer_buffer_release(g_bid);
-            g_bid = -1;
-        }
     }
     if (g_bid < 0) {
         g_bid = -1;
@@ -291,10 +356,16 @@ static void svc_fit(uint32_t* width, const char* s) {
     }
 }
 
+/* 1 when the records are short of the units held: the table kept outgrowing
+ * the room asked for (SVC_LIST_ATTEMPTS). */
+static int svc_list_incomplete(void) {
+    return g_list_desc.count < g_list_desc.total;
+}
+
 /* Each column is as wide as its widest value, heading included, plus a
  * two-space gap, so every value sits under its heading whatever the unit
- * names are. */
-static void svc_print_list(void) {
+ * names are. Returns 0, or 1 when the listing is incomplete. */
+static int svc_print_list(void) {
     char line[128];
     char num[16];
     uint32_t col[4] = {0u, 0u, 0u, 0u};
@@ -335,12 +406,19 @@ static void svc_print_list(void) {
             printf("%s%s (status %d)\n", line, svc_end_name(r->last_reason), (int)r->last_status);
         }
     }
-    if (g_list_desc.count < g_list_desc.total) {
-        printf("svc: %u more unit(s) not shown\n", g_list_desc.total - g_list_desc.count);
+    if (svc_list_incomplete()) {
+        printf("svc: listing incomplete: %u of %u units shown; units arrived faster than they "
+               "could be listed\n",
+               g_list_desc.count,
+               g_list_desc.total);
+        return 1;
     }
+    return 0;
 }
 
-/* Returns 0, or 1 when no unit has that name. */
+/* Returns 0, or 1 when no unit of that name is among the records: either none
+ * exists or, when the listing is incomplete, it may be among the units left
+ * out, which is said instead. */
 static int svc_print_status(const char* name) {
     for (uint32_t i = 0; i < g_list_desc.count; ++i) {
         const wasmos_supervisor_unit_record_t* r = &g_records[i];
@@ -371,6 +449,13 @@ static int svc_print_status(const char* name) {
                 "  last end: %s (status %d)\n", svc_end_name(r->last_reason), (int)r->last_status);
         }
         return 0;
+    }
+    if (svc_list_incomplete()) {
+        printf("svc: listing incomplete (%u of %u units); %s was not among them, try again\n",
+               g_list_desc.count,
+               g_list_desc.total,
+               name);
+        return 1;
     }
     printf("svc: no unit named %s\n", name);
     return 1;
@@ -440,9 +525,7 @@ int main(void) {
                 return 2;
             }
         }
-        memset(&g_list_desc, 0, sizeof(g_list_desc));
-        g_list_desc.version = SUPERVISOR_LIST_DESC_VERSION;
-        g_list_desc.capacity = SUPERVISOR_UNITS_MAX;
+        g_list_capacity = SVC_LIST_FIRST;
     } else if (svc_unit_cmd(args, &spec)) {
         len = (uint32_t)strlen(spec);
         if (len == 0) {
@@ -490,8 +573,7 @@ int main(void) {
         return 1;
     }
     if (g_cmd == SVC_LIST) {
-        svc_print_list();
-        return 0;
+        return svc_print_list();
     }
     if (g_cmd == SVC_STATUS) {
         return svc_print_status(spec);

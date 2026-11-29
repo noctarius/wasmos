@@ -1,6 +1,7 @@
 # Kernel Object Tables
 
-Status: implemented (`src/kernel/idtable.{h,c}`); both IPC tables adopted.
+Status: implemented (`src/shared/idtable.{h,c}`); both IPC tables and the
+supervisor's unit table adopted.
 
 A recurring shape in the kernel: a table of objects that user space refers to by
 an opaque id. Endpoints, select sets, futexes, shared-memory regions and
@@ -32,8 +33,8 @@ one has already produced a bug in this tree.
 
 ## The component
 
-`idtable_t` (`src/kernel/include/idtable.h`) implements all five over the
-existing `list_t` array-chunk backend. The element type embeds
+`idtable_t` (`src/shared/idtable.h`) implements all five over the
+`list_t` array-chunk backend (`src/shared/list.h`). The element type embeds
 `idtable_header_t` as its first member:
 
 ```c
@@ -44,10 +45,27 @@ typedef struct {
 ```
 
 `idtable_alloc` / `idtable_get` / `idtable_free` / `idtable_count_for_owner` /
-`idtable_release_owner` are the whole surface. A `per_owner_max` of zero means
+`idtable_release_owner`, and the walk `idtable_first` / `idtable_next`, are the
+whole surface. A walk is in the store's order, not allocation order, and it
+survives `idtable_free` of any element, the one it just returned included: the
+store is always the array-chunk list, whose removal clears a slot without
+moving or freeing memory, so the walk returns every other live element exactly
+once and never a freed one (`list.h`, ITERATOR INVALIDATION). A `per_owner_max` of zero means
 unbounded, so a table with no starvation concern does not have to invent a
 number. Failures are the generated transport axis (`WASMOS_FULL`, `WASMOS_NOENT`,
 `WASMOS_INVAL`), never a bare `-1`.
+
+## One component, kernel and guest
+
+`list` and `idtable` live in `src/shared` and name no allocator of their own:
+they call `container_alloc` / `container_free` (`src/shared/container_alloc.h`),
+which each image that links them defines once. The kernel defines them over
+`kmem` (`src/kernel/kmem.c`), so its tables are kernel-global; a guest links
+`src/shared/container_alloc_libc.c`, so its tables live in its own heap. The
+sources include only `<stddef.h>`/`<stdint.h>`, `"string.h"` and
+`"wasmos_status.h"`, which the kernel resolves to its own headers and a guest
+to its libc and the generated ABI header; a guest reaches `src/shared` by quote
+include only (`-iquote`), so nothing there can shadow its libc.
 
 ## What it deliberately does not do
 
@@ -74,6 +92,7 @@ on a hot path, it should hold the object pointer rather than re-resolving the id
 |---------------------------|-------------------------------------------------------------------------------------------------------------------------------------|
 | IPC endpoints (`ipc.c`)   | Adopted. The hard case: a per-object lock, a lock ORDER that matters, and teardown work of its own — all of which stayed in `ipc.c` where they belong. |
 | IPC select sets (`ipc.c`) | Adopted, and no longer a fixed array. Ids stopped being array indices, which removed a latent bug: a destroyed slot could be reissued to another context while a waiter still held it. |
+| Supervisor units (`src/services/supervisor`) | Adopted, in a guest. It replaced a 32-slot array that a boot already filled to 23. No owner and no per-owner quota (both 0): a unit outlives its submitter. A retracted unit is released at once, inside walks too (a cascade, a retracted tree), which the walk guarantee above allows. Listings sort the held units by id once, so `svc list` stays O(n log n). |
 | Futex table (`futex.c`)   | Entries live for the system's lifetime; obligations 2–5 do not apply as written.                                                    |
 
 When adding a new id-addressed object table, use this rather than writing the

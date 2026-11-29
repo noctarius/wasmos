@@ -474,7 +474,6 @@ A reader MUST reject a descriptor whose version it does not know.
 | Symbol | Value | Meaning |
 | --- | --- | --- |
 | `SUPERVISOR_LIST_DESC_VERSION` | 3 | Current wasmos_supervisor_list_desc_t and record layout (3: parent). |
-| `SUPERVISOR_UNITS_MAX` | 32 | Units the supervisor's table holds: a list sized for this many records is never short. |
 
 ## supervisor_unit_state
 

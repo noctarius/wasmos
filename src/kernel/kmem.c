@@ -10,6 +10,8 @@
  * (and the arena fallback) are process-independent, matching the WARP backend
  * where malloc already forwards to kalloc_small. */
 #include "kmem.h"
+
+#include "container_alloc.h"
 #include "slab.h"
 #include "physmem.h"
 #include "paging.h"
@@ -191,4 +193,15 @@ void kmem_free(void* ptr) {
         }
     }
     kfree_small(ptr);
+}
+
+/* The shared containers' allocator (src/shared/container_alloc.h) is kmem in
+ * the kernel, so list and idtable storage is kernel-global like the rest of
+ * kmem's. */
+void* container_alloc(size_t size) {
+    return kmem_alloc(size);
+}
+
+void container_free(void* ptr) {
+    kmem_free(ptr);
 }

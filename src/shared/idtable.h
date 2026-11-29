@@ -1,9 +1,11 @@
-/* idtable.h - id-addressed, owner-scoped table of kernel objects.
+/* idtable.h - id-addressed, owner-scoped object table.
  *
  * One implementation of a shape that recurs across the kernel (the endpoint and
- * select tables are both instances). It guarantees that the table
+ * select tables are both instances) and in guests (the supervisor's unit
+ * table); it allocates through container_alloc (container_alloc.h). It
+ * guarantees that the table
  *
- *   - grows on demand out of kmem rather than being a fixed array,
+ *   - grows on demand out of container_alloc rather than being a fixed array,
  *   - hands out ids that never collide with a live object, even after the id
  *     counter wraps,
  *   - is looked up by id from a caller that holds nothing but that id,
@@ -58,7 +60,7 @@ typedef struct {
 } idtable_t;
 
 /**
- * Prepare a table of `elem_size` elements, `chunk_capacity` per kmem chunk.
+ * Prepare a table of `elem_size` elements, `chunk_capacity` per container_alloc chunk.
  *
  * `per_owner_max` of 0 means unbounded -- a table with no starvation concern
  * does not have to invent a number. Returns WASMOS_INVAL if the element is too
@@ -91,6 +93,22 @@ void* idtable_get(idtable_t* table, uint32_t id);
 
 /** Release one element by id. WASMOS_NOENT if no live element has that id. */
 int idtable_free(idtable_t* table, uint32_t id);
+
+/**
+ * Walk the live elements: idtable_first returns one, or NULL when there are
+ * none, and binds `it`; idtable_next returns the following one, or NULL at the
+ * end. The order is unspecified (the store's, list.h) and is not allocation
+ * order.
+ *
+ * A walk SURVIVES idtable_free of any element, the one it just returned
+ * included: the freed element is not returned again and every other live
+ * element is returned exactly once. The store is always the ARRAY_CHUNK list,
+ * whose removal never moves or frees memory (list.h). A freed element's
+ * pointer must not be used afterwards. An element allocated during a walk may
+ * go unseen by it.
+ */
+void* idtable_first(idtable_t* table, list_iter_t* it);
+void* idtable_next(list_iter_t* it);
 
 /** How many live elements `owner_context_id` holds. */
 uint32_t idtable_count_for_owner(const idtable_t* table, uint32_t owner_context_id);

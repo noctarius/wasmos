@@ -554,7 +554,6 @@ groups:
       A reader MUST reject a descriptor whose version it does not know.
     constants:
       - { symbol: SUPERVISOR_LIST_DESC_VERSION, value: 3, doc: "Current wasmos_supervisor_list_desc_t and record layout (3: parent)." }
-      - { symbol: SUPERVISOR_UNITS_MAX, value: 32, doc: "Units the supervisor's table holds: a list sized for this many records is never short." }
 
   - name: supervisor_unit_state
     doc: |

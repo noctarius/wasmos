@@ -1359,10 +1359,11 @@ enum {
      * wasmos_supervisor_unit_record_t, in a transfer buffer the caller
      * owns and has lent READ|WRITE to the supervisor: arg0=buffer_id
      * arg1=offset arg2=size, where size covers the records. The
-     * supervisor writes up to `capacity` records in table order, then
-     * `total` (units held) and `count` (records written) into the
-     * descriptor, and answers. count < total means the room was short;
-     * SUPERVISOR_UNITS_MAX records are always enough.
+     * supervisor writes up to `capacity` records in submission order,
+     * then `total` (units held) and `count` (records written) into the
+     * descriptor, and answers. The table has no fixed size: count <
+     * total means the room was short, and the caller asks again with
+     * room for at least `total` (more units may arrive in between).
      */
     SUPERVISOR_IPC_LIST_REQ = 0x1001,
     /* Every unit of the boot set has been submitted: sent by sysinit when

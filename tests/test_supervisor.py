@@ -718,6 +718,72 @@ def _await_new_instance(
     return row
 
 
+class SupervisorTableTests(unittest.TestCase):
+    """The unit table has no fixed size. On a boot of its own: every process
+    this test starts (one svc per submission) adds to what a session has
+    spawned, and the WARP kernel's g_mmap_table loses about two entries per
+    process that ends (docs/TASKS.md), so stacked on SupervisorTests' spawns it
+    would fill that table, not test this one."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.session = QemuSession(default_config(), timeout_s=120, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def test_the_table_holds_more_units_than_it_once_had_slots(self):
+        # The unit table grows with the submissions. It once had 32 slots, and
+        # a boot alone held 23 units, so a few more drivers or mounts were
+        # refused NO_SPACE. Fill it to 50 with units that hold no process: the
+        # children of a parent that gave up are held degraded and never
+        # spawned, so the table's growth is measured apart from what the
+        # kernel lets run at once. svc list -- which first asks for room for
+        # 32 -- shows every one.
+        target = 50
+        parent = "sv-nparent"
+        _submit(self, self.session, f"{parent} {PROBE} restart=never -- crash {parent}")
+        self.assertTrue(
+            _syslog_wait(self.session, f"[supervisor] {parent} failed", 60),
+            f"{parent} was never given up on.\n"
+            f"--- syslog ---\n{self.session.syslog_tail(4096)}\n",
+        )
+        held = _list_rows(self, self.session)
+        names = [f"sv-n{i:02d}" for i in range(max(0, target - len(held)))]
+        for name in names:
+            _submit(
+                self, self.session, f"{name} {PROBE} parent={parent} -- stay {name}"
+            )
+        out = _svc(self, self.session, "list")
+        self.assertNotIn("listing incomplete", out, out)
+        rows = _list_rows(self, self.session)
+        self.assertGreaterEqual(len(rows), target, f"svc list showed {sorted(rows)}")
+        for name in names:
+            self.assertIn(name, rows, f"{name} is missing from svc list")
+            self.assertEqual(rows[name][0], "degraded", f"{name}: {rows[name]}")
+        # Retracting the parent retracts the tree; the slots are returned, and
+        # the table takes a unit again.
+        self.assertIn(
+            f"svc: {parent} retracted", _svc(self, self.session, f"retract {parent}")
+        )
+        rows = _list_rows(self, self.session)
+        for name in [parent, *names]:
+            self.assertNotIn(name, rows, f"{name} was not retracted")
+        _submit(self, self.session, f"{parent} {PROBE} restart=never -- crash again")
+        self.assertIn(parent, _list_rows(self, self.session))
+        self.assertTrue(
+            _syslog_wait_count(self.session, f"[supervisor] {parent} failed", 2, 60)
+        )
+        self.assertIn(
+            f"svc: {parent} retracted", _svc(self, self.session, f"retract {parent}")
+        )
+
+
 class SupervisorClientTests(unittest.TestCase):
     """A restart helps only if the provider's clients follow it. These restart a
     provider under its clients and check that each client either rebinds or

@@ -658,7 +658,14 @@ name its PCI function (`DEVMGR_CAP_PCI_FUNCTION`) or it is refused
 bus-mastering, and only a named function is quiesced by the kernel at the
 driver's end -- before its frames are recycled and before the supervisor hears
 of the exit ([Capability and Policy](10-capability-and-policy.md), "Device
-Quiesce"). The table holds `SUPERVISOR_UNITS_MAX` units.
+Quiesce"). The unit table is an idtable ([Kernel Object
+Tables](35-kernel-object-tables.md)) in the supervisor's own heap: it grows with
+the submissions, so the number of units is bounded by that heap alone, and a
+submission is refused `WASMOS_ERR_SUPERVISOR_NO_SPACE` only when it cannot
+grow. A unit's id, not its slot, is what a reply in flight finds it by, and a
+retracted unit's id is never handed to the next unit. `SUPERVISOR_IPC_LIST_REQ`
+reports the units in submission order; a caller whose room was short (`count <
+total`) asks again with room for `total`, as `svc list` does.
 
 **Lifecycle.** Every spawn is a `PROC_IPC_SPAWN_WATCHED` whose notify
 endpoint is the supervisor's own, one in flight at a time, so the spawn reply

@@ -112,7 +112,11 @@ struct MmapEntry {
  * preemption stay enabled while it is held, because a legacy linear-memory
  * publication holds it across the whole user page-table walk so the block cannot be
  * freed while its frames are being mapped.  Every taker runs in thread context and
- * holds no interrupt-masking lock.  No path holds it across a blocking wait. */
+ * holds no interrupt-masking lock.  No path holds it across a blocking wait.
+ *
+ * FIXME: entries are lost to ended processes, about two per WARP process that starts
+ * and ends, so a long session fills the table and no further module can load
+ * (docs/TASKS.md, "Stop WARP's g_mmap_table from losing entries"). */
 static MmapEntry g_mmap_table[256];
 static ksync_spinlock_t g_mmap_lock;
 

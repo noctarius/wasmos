@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "../../drivers/include/wasmos_driver_abi.h"
+#include "../../shared/idtable.h"
 
 /* The supervisor's per-unit policy: what a unit spec says, and what to do when
  * a unit is spawned, becomes READY, ends, or reaches a deadline. No IPC, no
@@ -47,7 +48,9 @@ typedef enum {
 } sv_class_t;
 
 typedef enum {
-    SV_UNIT_FREE = 0, /* table slot unused; never reported */
+    /* retracted; released from the table at once (sv_units_release), so never
+     * held or reported */
+    SV_UNIT_FREE = 0,
     /* to be spawned once `deadline` has passed */
     SV_UNIT_SPAWN_DUE = SUPERVISOR_UNIT_STATE_SPAWN_DUE,
     /* spawn request in flight; no pid yet */
@@ -100,6 +103,10 @@ typedef struct {
 } sv_timing_t;
 
 typedef struct {
+    /* FIRST (idtable.h): the unit's id, which is its handle across an IPC
+     * round trip, and the endpoint that submitted it. Ids rise in submission
+     * order. A unit outside a table (a parsed spec) has a zero header. */
+    idtable_header_t header;
     sv_state_t state;
     sv_restart_t restart;
     sv_class_t cls;
@@ -288,27 +295,76 @@ int sv_unit_deadline(const sv_unit_t* unit, uint32_t* out);
  * exit says; sv_unit_exited knows it by the STOPPING state, not this. */
 int sv_exit_is_failure(int32_t status, uint32_t reason);
 
-/* Writes the SUPERVISOR_IPC_LIST_REQ records of the occupied slots of
- * `units[0..n)`, in table order, into out[0..capacity). Returns the records
- * written; *total gets the occupied slots, which exceeds the return value
- * when `capacity` was short. */
-uint32_t sv_units_list(const sv_unit_t* units, uint32_t n, const sv_timing_t* timing,
-                       wasmos_supervisor_unit_record_t* out, uint32_t capacity, uint32_t* total);
+/* The unit table: an idtable of sv_unit_t (src/shared/idtable.h,
+ * docs/architecture/35-kernel-object-tables.md). It grows by SV_TABLE_CHUNK
+ * units whenever every slot is held, so the number of units is bounded by the
+ * supervisor's heap alone; there is no per-submitter quota. A unit's id is the
+ * handle a reply finds it by: it is never reused while the unit is held, so a
+ * late reply for a unit that is gone finds nothing rather than its successor.
+ *
+ * A retracted unit is released at once (sv_units_release), inside walks too
+ * (a cascade, a retracted tree): idtable guarantees that a walk survives the
+ * release of any element, the one it just returned included. */
+typedef idtable_t sv_table_t;
 
-/* The index of the held unit named `name`, or -1. */
-int32_t sv_units_find(const sv_unit_t* units, uint32_t n, const char* name);
+#define SV_TABLE_CHUNK 8u
 
-/* Records a parsed `unit` in a free slot of units[0..n), *slot naming it.
- * Refused with WASMOS_ERR_SUPERVISOR_EXISTS when its name is held,
- * WASMOS_ERR_SUPERVISOR_NO_PARENT when it names a parent that is not held or
- * is being retracted, and WASMOS_ERR_SUPERVISOR_NO_SPACE when no slot is
- * free. A unit whose parent is stopped, failed or degraded is recorded
- * DEGRADED instead of due. */
-int32_t sv_units_admit(sv_unit_t* units, uint32_t n, const sv_unit_t* unit, uint32_t* slot);
+/* Prepares an empty table. Returns 0, or WASMOS_ERR_SUPERVISOR_NO_SPACE when
+ * its store cannot be created. */
+int32_t sv_table_init(sv_table_t* table);
 
-/* 1 when units[index] or any unit bound to it through parent=, at any depth,
- * is critical: retracting it would end the system. */
-int sv_units_subtree_critical(const sv_unit_t* units, uint32_t n, uint32_t index);
+/* Walks the held units in an unspecified order: first binds `it`, next
+ * continues it; both return NULL at the end. A walk survives any change to a
+ * unit's fields and the release of any unit (sv_units_release), and nested
+ * walks are independent. A unit admitted during a walk may go unseen by it. */
+sv_unit_t* sv_table_first(sv_table_t* table, list_iter_t* it);
+sv_unit_t* sv_table_next(list_iter_t* it);
+
+/* How many units are held. */
+uint32_t sv_units_held(sv_table_t* table);
+
+/* The held unit with id `id`, or NULL. */
+sv_unit_t* sv_units_by_id(sv_table_t* table, uint32_t id);
+
+/* The held unit named `name`, or NULL. */
+sv_unit_t* sv_units_find(sv_table_t* table, const char* name);
+
+/* Records a parsed `unit` in a new slot; *out names it. Refused with WASMOS_ERR_SUPERVISOR_EXISTS
+ * when its name is held, WASMOS_ERR_SUPERVISOR_NO_PARENT when it names a parent that is not held or
+ * is being retracted, and WASMOS_ERR_SUPERVISOR_NO_SPACE when the table cannot grow. A unit whose
+ * parent is stopped, failed or degraded is recorded DEGRADED instead of due. */
+int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, sv_unit_t** out);
+
+/* Releases a retracted unit's slot. `unit` is invalid afterwards; its id is
+ * not handed out again, so a late reply carrying it finds nothing. Safe
+ * inside a walk (sv_table_first). */
+void sv_units_release(sv_table_t* table, sv_unit_t* unit);
+
+/* 1 when `unit` or any unit bound to it through parent=, at any depth, is
+ * critical: retracting it would end the system. */
+int sv_units_subtree_critical(sv_table_t* table, const sv_unit_t* unit);
+
+/* The unit to spawn next at `now`: of the units whose spawn is due
+ * (sv_unit_tick says SPAWN), the one submitted first. NULL when none is. */
+sv_unit_t* sv_units_next_spawn(sv_table_t* table, const sv_timing_t* timing, uint32_t now);
+
+/* The unit's spawn request could not be sent. It stays due without counting
+ * a failure, but not before backoff_min_ms from `now`, so the units submitted
+ * after it are spawned meanwhile and the loop does not spin on it. */
+void sv_unit_spawn_unsent(sv_unit_t* unit, const sv_timing_t* timing, uint32_t now);
+
+/* Takes one SUPERVISOR_IPC_LIST_REQ record, the `index`th; returns 0, or a
+ * packed code that ends the listing with it. */
+typedef int32_t (*sv_record_sink_t)(void* user, uint32_t index,
+                                    const wasmos_supervisor_unit_record_t* record);
+
+/* Hands the records of the held units, in submission order, to `sink`, at
+ * most `capacity` of them, in O(n log n). *count gets the records handed over
+ * and *total the units held, which exceeds *count when `capacity` was short.
+ * Returns 0, the sink's refusal, or WASMOS_ERR_SUPERVISOR_NO_SPACE when the
+ * order cannot be built (one pointer per unit from container_alloc). */
+int32_t sv_units_list(sv_table_t* table, const sv_timing_t* timing, sv_record_sink_t sink,
+                      void* user, uint32_t capacity, uint32_t* count, uint32_t* total);
 
 /* Up: READY, and -- when probed -- a probe answered, which shows the loop
  * runs. Unlike stable, up does not wait out stable_ms. */
@@ -319,10 +375,11 @@ int sv_unit_is_up(const sv_unit_t* unit);
 typedef enum {
     SV_BOOT_PENDING = 0,
     SV_BOOT_COMPLETE, /* every one of them is up; *count gets how many */
-    SV_BOOT_FAILED,   /* one failed or stopped, so it will not come up; *index names it */
+    SV_BOOT_FAILED,   /* one failed or stopped, so it will not come up; *failed names the
+                       * earliest submitted of them */
 } sv_boot_t;
 
-sv_boot_t sv_boot_check(const sv_unit_t* units, uint32_t n, uint32_t* count, uint32_t* index);
+sv_boot_t sv_boot_check(sv_table_t* table, uint32_t* count, const sv_unit_t** failed);
 
 /* What the sender of a request holds, as supervisor.c learns it from the
  * kernel for the request's source endpoint. */

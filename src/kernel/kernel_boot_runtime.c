@@ -599,6 +599,17 @@ out:
     return PROCESS_RUN_EXITED;
 }
 
+static void tlb_test_free_frames(void) {
+    if (g_tlb_test.phys_a != 0u) {
+        pfa_free_pages(g_tlb_test.phys_a, 1);
+        g_tlb_test.phys_a = 0;
+    }
+    if (g_tlb_test.phys_b != 0u) {
+        pfa_free_pages(g_tlb_test.phys_b, 1);
+        g_tlb_test.phys_b = 0;
+    }
+}
+
 static void tlb_test_abort(const char* why) {
     tlb_test_publish(0, TLB_TEST_PHASE_ABORT);
     klog_printf("[tlb-test] aborted: %s\n", why);
@@ -646,7 +657,10 @@ static process_run_result_t tlb_test_coordinator_entry(process_t* process, void*
     }
     klog_printf("[tlb-test] done readers=%u stale=%u\n", (unsigned)s->readers, (unsigned)stale);
 done:
+    /* Every reader has finished or seen the abort, and the unmap drops the page
+     * from every CPU, so no translation reaches either frame any more. */
     (void)paging_unmap_4k(TLB_TEST_VA);
+    tlb_test_free_frames();
     process_set_exit_status(process, 0);
     return PROCESS_RUN_EXITED;
 }
@@ -662,6 +676,7 @@ void kernel_boot_tlb_shootdown_test(uint32_t init_pid) {
     s->phys_a = pfa_alloc_pages(1);
     s->phys_b = pfa_alloc_pages(1);
     if (s->phys_a == 0u || s->phys_b == 0u) {
+        tlb_test_free_frames();
         klog_write("[tlb-test] no frames; not run\n");
         return;
     }
@@ -689,12 +704,16 @@ void kernel_boot_tlb_shootdown_test(uint32_t init_pid) {
         (void)process_unpark_pid(pid);
     }
     if (s->readers == 0u) {
+        tlb_test_free_frames();
         klog_write("[tlb-test] needs a second CPU; not run\n");
         return;
     }
     uint32_t pid = 0;
     if (process_spawn_as_parked(init_pid, "tlb-coord", tlb_test_coordinator_entry, 0, &pid) != 0) {
+        /* The readers see the abort and exit without touching the page, which
+         * was never mapped. */
         tlb_test_abort("coordinator spawn");
+        tlb_test_free_frames();
         return;
     }
     process_t* p = process_get(pid);

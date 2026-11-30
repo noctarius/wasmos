@@ -106,23 +106,30 @@ them.
 
 Every build option is a Kconfig symbol (`Kconfig` at the repository root). The
 tracked defconfigs in `configs/` pin the target architecture, the WASM runtime
-and the CPU topology.
+and the CPU topology. `menuconfig` shows the symbols in top-level menus by the
+part of the system they configure; a symbol keeps its name when it moves
+between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 
-| Symbol | Default | Effect |
-|--------|---------|--------|
-| `WASMOS_ARCH_X86_64` / `_AARCH64` | `X86_64` | target architecture: compiler triples, code model, boot file name, QEMU machine and firmware (`ARCHES` in `toolchains.py`). aarch64 runs wasm3 and WARP; the IRQ-mode choice is x86_64-only |
-| `WASMOS_WASM_RUNTIME_WASM3` / `_WARP` | choice | kernel runtime; WARP adds the WARP sources, `warp_aot` and AOT packing |
-| `WASMOS_IRQ_PIC` / `_LAPIC` / `_IOAPIC` | `IOAPIC` | `-DWASMOS_IRQ_MODE=0/1/2` |
-| `WASMOS_SMP` | `n` (depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with 4 CPUs |
-| `WASMOS_SCHED_CALLER_CPU_BIAS` | `y` | `-DWASMOS_SCHED_CALLER_CPU_BIAS` |
-| `WASMOS_SCHED_SMP_STRESS` | `n` | `-DWASMOS_SCHED_SMP_STRESS=1` (for `run-qemu-sched-stress-test`) |
-| `WASMOS_WARP_RUNTIME_LOAD_AOT` | `y` | load bundled AOT binaries at runtime |
-| `WASMOS_TRACE` | `n` | `-DWASMOS_TRACE` for kernel and guests; gfx-compositor's `gfx_trace` |
-| `WASMOS_RING3_SMOKE`, `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE` | `n` | ring-3 probe spawn defaults |
-| `WASMOS_PM_TEST_HOOKS` | `n` | process-manager test injection hooks |
-| `WASMOS_PM_LIST_LINKED` / `_ARRAY_CHUNK`, `WASMOS_PM_LIST_ARRAY_CHUNK_CAP` | linked, 16 | PM list backend |
-| `AS_ENABLE`, `RUST_ENABLE`, `GO_ENABLE`, `ZIG_ENABLE` | `y` | build that language's modules (also needs the tool) |
-| `QEMU_GDB_PORT` | 1234 | `run-qemu-debug` |
+| Menu | Symbol | Default | Effect |
+|------|--------|---------|--------|
+| Target | `WASMOS_ARCH_X86_64` / `_AARCH64` | `X86_64` | target architecture: compiler triples, code model, boot file name, QEMU machine and firmware (`ARCHES` in `toolchains.py`). aarch64 runs wasm3 and WARP; the IRQ-mode choice is x86_64-only |
+| Kernel | `WASMOS_WASM_RUNTIME_WASM3` / `_WARP` | choice | kernel runtime; WARP adds the WARP sources, `warp_aot` and AOT packing |
+| Kernel | `WASMOS_WARP_RUNTIME_LOAD_AOT` | `y` | load bundled AOT binaries at runtime |
+| Kernel | `WASMOS_IRQ_PIC` / `_LAPIC` / `_IOAPIC` | `IOAPIC` | `-DWASMOS_IRQ_MODE=0/1/2` |
+| Kernel | `WASMOS_SMP` | `n` (depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with 4 CPUs |
+| Kernel | `WASMOS_SCHED_CALLER_CPU_BIAS` | `y` | `-DWASMOS_SCHED_CALLER_CPU_BIAS` |
+| Kernel | `WASMOS_PM_LIST_LINKED` / `_ARRAY_CHUNK`, `WASMOS_PM_LIST_ARRAY_CHUNK_CAP` | linked, 16 | PM list backend |
+| Drivers | `WASMOS_RTC_PL031` / `_EFI` | `PL031` | aarch64 clock driver (x86_64 always uses CMOS) |
+| Package signing | `WASMOS_SIGNING_KEY`, `WASMOS_APP_SIGNING_KEY` | `""` | Ed25519 seeds for system and app packages; empty creates development seeds in `signing/` |
+| Package signing | `WASMOS_TEST_SIGNING_KEYS` | `y` | generate and trust the RSA test key and pack the RSA-signed fixtures |
+| Applications | `AS_ENABLE`, `RUST_ENABLE`, `GO_ENABLE`, `ZIG_ENABLE` | `y` | build that language's modules (also needs the tool) |
+| Applications > Games | `WASMOS_GAMES_IMAGE`, the `WASMOS_GAMES_WAD_*` choice, `WASMOS_GAMES_EXTRA_WAD_DIR`, `WASMOS_DOOM_IWAD` | `y`, Freedoom | `games.img` at `/games`: the downloaded WAD pack, extra WADs, Doom's default IWAD |
+| Emulation (QEMU) | `QEMU_GDB_PORT` | 1234 | `run-qemu-debug` |
+| Emulation (QEMU) | `WASMOS_QEMU_FULL_GRAB` | `y` on a macOS host | `run-qemu-ui` opens `-display cocoa,full-grab=on`, so macOS's own shortcuts reach the guest while the window holds the grab; offered only when `WASMOS_HOST_MACOS` (computed from `uname -s` on every configure) is set |
+| Debugging and testing | `WASMOS_TRACE` | `n` | `-DWASMOS_TRACE` for kernel and guests; gfx-compositor's `gfx_trace` |
+| Debugging and testing | `WASMOS_RING3_SMOKE`, `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE` | `n` | ring-3 probe spawn defaults |
+| Debugging and testing | `WASMOS_PM_TEST_HOOKS` | `n` | process-manager test injection hooks |
+| Debugging and testing | `WASMOS_SCHED_SMP_STRESS` | `n` | `-DWASMOS_SCHED_SMP_STRESS=1` (for `run-qemu-sched-stress-test`) |
 
 The mapping from symbols to compile flags lives in one place,
 `scripts/buildgen/toolchains.py`.

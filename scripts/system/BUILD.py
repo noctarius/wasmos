@@ -517,6 +517,9 @@ def run_targets(b, esp_stamp, images):
     ]
     b.run_target("run-qemu", qemu, deps=[esp_stamp, *run_images], description="QEMU")
     display = [a for a in qemu if a != "-nographic"]
+    if b.cfg.WASMOS_QEMU_FULL_GRAB:
+        # Kconfig offers it only on a macOS host, where QEMU's display is cocoa.
+        display += ["-display", "cocoa,full-grab=on"]
     b.run_target(
         "run-qemu-ui",
         display,

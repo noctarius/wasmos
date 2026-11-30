@@ -110,6 +110,43 @@ config WASMOS_PM_LIST_ARRAY_CHUNK_CAP
     default 16
     depends on WASMOS_PM_LIST_ARRAY_CHUNK
 
+menu "Boot command line"
+
+# The options below become \kernel.cmdline on the ESP (scripts/system/BUILD.py),
+# which the loader hands to the kernel; kernel_apply_cmdline in
+# src/kernel/kernel.c documents each. The test harness appends a session's own
+# options to the file.
+
+config WASMOS_CMDLINE_LOG_UART
+    bool "Copy the kernel log to the second UART (log.serial=com2)"
+    default n
+    help
+      The kernel log goes to the vt's console and the virtio kernel-log
+      port; this also transmits it on the platform's second UART (COM2 on
+      x86_64), replaying the boot output written before. A machine without
+      that UART reports it and carries on. The run targets attach no second
+      serial port, so add one (e.g. -serial file:com2.log) to read it.
+
+config WASMOS_CMDLINE_LINMEM_SLOTS
+    int "Linear-memory slots handed out (linmem.slots, 0 = all)"
+    range 0 48
+    default 0
+    help
+      Caps how many WASM processes get a dedicated linear-memory VA slot at
+      once (linmem_slot_set_limit); 0 leaves the cap at the 48 slots the VA
+      layout has. A lower cap is for testing what happens when the pool
+      runs out.
+
+config WASMOS_CMDLINE_EXTRA
+    string "Additional boot options"
+    default ""
+    help
+      Appended verbatim, space-separated key=value pairs. Every option ends
+      up in the kernel environment (kenv), where services can read it, so
+      this also carries options the kernel itself does not interpret.
+
+endmenu
+
 endmenu
 
 menu "Drivers"

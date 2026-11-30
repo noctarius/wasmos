@@ -302,12 +302,24 @@ def boot_rules(b):
     return "devmgr-default.rules"
 
 
+def kernel_cmdline(b):
+    """\\kernel.cmdline from Kconfig's "Boot command line" menu."""
+    options = []
+    if b.cfg.WASMOS_CMDLINE_LOG_UART:
+        options.append("log.serial=com2")
+    if b.cfg.WASMOS_CMDLINE_LINMEM_SLOTS:
+        options.append(f"linmem.slots={b.cfg.WASMOS_CMDLINE_LINMEM_SLOTS}")
+    if b.cfg.WASMOS_CMDLINE_EXTRA:
+        options.append(b.cfg.WASMOS_CMDLINE_EXTRA.strip())
+    return b.write_file("kernel.cmdline", " ".join(options) + ("\n" if options else ""))
+
+
 def esp(b, initfs_img):
     root, system = b.root, b.dir
     files = [
         (f"EFI/BOOT/{arch(b.cfg).efi_boot_name}", b.exports["bootloader"]),
         ("kernel.elf", b.exports["kernel.elf"]),
-        ("kernel.cmdline", system / "kernel.cmdline"),
+        ("kernel.cmdline", kernel_cmdline(b)),
         ("initfs.img", initfs_img),
         ("system/sysinit.rc", system / "sysinit.rc"),
         # The boot rules, per architecture like the initfs set plus the

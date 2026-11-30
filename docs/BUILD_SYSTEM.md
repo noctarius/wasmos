@@ -371,7 +371,7 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
 <dir>/esp/
 ├── EFI/BOOT/BOOTX64.EFI       # UEFI bootloader
 ├── kernel.elf                 # kernel
-├── kernel.cmdline             # kernel command line (scripts/system/kernel.cmdline)
+├── kernel.cmdline             # kernel command line (Kconfig "Boot command line")
 ├── initfs.img                 # boot-phase drivers and services
 ├── startup.nsh                # UEFI shell startup script
 ├── large_read.txt, write_smoke.txt   # test fixtures

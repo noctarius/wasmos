@@ -174,14 +174,15 @@ int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root) {
     return 0;
 }
 
-uint32_t g_stub_released_roots;
-uint64_t g_stub_last_released_root;
-
-void warp_mem_ring3_release_root(uint64_t user_root) {
-    g_stub_released_roots++;
-    g_stub_last_released_root = user_root;
-}
 #endif
+
+uint32_t g_stub_released_apps;
+uint32_t g_stub_last_released_app_pid;
+
+void pm_app_release_pid(uint32_t pid) {
+    g_stub_released_apps++;
+    g_stub_last_released_app_pid = pid;
+}
 
 /* No region table here (mm_context_region_at reports none either), so every
  * typed lookup misses. That is what makes the region-walking paths skip. */

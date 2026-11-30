@@ -3141,6 +3141,15 @@ void warp_ctx_release_pid(uint32_t pid) {
  * accumulate one dead entry per spawn and eventually wedge new spawns.  This
  * only clears bookkeeping (hashmap entry + slot tags); the heavyweight ring-3
  * teardown stays in wasm_driver_stop(), so this path touches no page tables. */
+/* Unmap every firmware table `pid`'s phys_map windows placed in its linear-memory slot.
+ * The slot's decommit frees every frame still mapped there, and these frames are the
+ * firmware's, so this comes before any decommit: before the module is deleted
+ * (wasm_driver_stop -- the module's linear memory is the slot) and before
+ * warp_heap_release.  Idempotent: a released window is gone from the table. */
+extern "C" void warp_phys_map_release_pid(uint32_t pid) {
+    phys_map_window_release_pid(pid, warp_phys_map_unmap_slot);
+}
+
 extern "C" void warp_release_pid(uint32_t pid) {
     if (pid == 0) {
         return;
@@ -3165,10 +3174,7 @@ extern "C" void warp_release_pid(uint32_t pid) {
     }
     /* Every window record of the process: block buffer, regions, xfer overlays. */
     warp_overlay_map_release_pid(pid);
-    /* phys_map windows map firmware frames into the linear-memory slot; unmap them
-     * before warp_heap_release decommits the slot, which frees every frame still
-     * mapped there. */
-    phys_map_window_release_pid(pid, warp_phys_map_unmap_slot);
+    warp_phys_map_release_pid(pid);
     /* Per-pid WARP heap config (warp/shim.cpp). */
     warp_heap_release(pid);
 }

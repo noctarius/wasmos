@@ -2089,27 +2089,23 @@ static void s_a_ring3_resume_and_preemption_use_the_entry_stack(void) {
     drop_transition_target(pid);
 }
 
-#ifdef WASMOS_WASM_RUNTIME_WARP
-/* Regression: 2026-11-30-ring3-linmem-state-never-released -- a reaped process's
- * root kept its WARP ring-3 publication state, so the state table filled after
- * 32 roots and every later root shared one slot, republishing its whole linear
- * memory on each dispatch; a later spawn whose root frame reused the address
- * inherited the dead root's state. The reap must release the root's state while
- * the root still exists. */
-static void s_a_reaped_process_releases_its_ring3_root(void) {
+/* Regression: 2026-11-30-app-not-torn-down-on-exit -- an app's runtime instance
+ * was torn down only when its entry function returned to pm_app_entry. Every app
+ * ends through proc_exit, which never returns there, and the process manager's
+ * fallback skipped auto-reaped and CLI-parented children, so the instance -- under
+ * WARP its module, code, ring-3 address space and that root's publication state --
+ * and the image PM copied for it stayed for the life of the kernel. The reap, which
+ * every ended process goes through, must release the process's app. */
+static void s_a_reaped_process_releases_its_app(void) {
     uint32_t pid = 0;
 
     be_cpu(0);
-    CHECK(process_spawn("r3-root", idle_main, 0, &pid) == 0, "spawned a target");
-    process_t* proc = process_get(pid);
-    uint64_t root = proc ? mm_context_root_table(proc->context_id) : 0;
-    uint32_t released_before = g_stub_released_roots;
+    CHECK(process_spawn("app-release", idle_main, 0, &pid) == 0, "spawned a target");
+    uint32_t released_before = g_stub_released_apps;
     drop_transition_target(pid);
-    CHECK(g_stub_released_roots == released_before + 1u,
-          "the reap released the root's ring-3 publication state once");
-    CHECK(g_stub_last_released_root == root && root != 0, "and released the process's own root");
+    CHECK(g_stub_released_apps == released_before + 1u, "the reap released the process's app once");
+    CHECK(g_stub_last_released_app_pid == pid && pid != 0, "and released the app of that pid");
 }
-#endif
 
 int main(void) {
     harness_init();
@@ -2141,9 +2137,7 @@ int main(void) {
     s_an_unwatched_process_owes_nothing();
     s_a_failed_spawn_gives_its_slot_back();
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
-#ifdef WASMOS_WASM_RUNTIME_WARP
-    s_a_reaped_process_releases_its_ring3_root();
-#endif
+    s_a_reaped_process_releases_its_app();
 
     s_healthy_owner_still_runs_and_requeues();
     s_kill_races_the_lifecycle_transitions();

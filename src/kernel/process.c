@@ -29,7 +29,6 @@
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
 extern int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root);
-extern void warp_mem_ring3_release_root(uint64_t user_root);
 #endif
 
 /*
@@ -1359,6 +1358,10 @@ static void process_reap(process_t* proc) {
     if (proc->context_id != 0) {
         pci_quiesce_context(proc->context_id, proc->pid);
     }
+    /* The app goes first, while everything its teardown may touch -- its context,
+     * endpoints and buffers -- is still there, as on an exit through its entry's
+     * return; the per-pid runtime releases below are idempotent with it. */
+    pm_app_release_pid(proc->pid);
     /* The spawner learns of the exit here, beside the hangups the context owes,
      * with the same delivery guarantee. A READY still held was never earned. */
     ipc_owed_cancel(__atomic_exchange_n(&proc->watch_ready, NULL, __ATOMIC_ACQ_REL));
@@ -1378,11 +1381,6 @@ static void process_reap(process_t* proc) {
         klog_release_ring(proc->context_id);
         xfer_buffer_drop_context(proc->context_id);
         capability_release_context(proc->context_id);
-#ifdef WASMOS_WASM_RUNTIME_WARP
-        /* The root's ring-3 publication state goes while the root still exists:
-         * its frame is reused by a later spawn, which must not inherit it. */
-        warp_mem_ring3_release_root(mm_context_root_table(proc->context_id));
-#endif
         (void)mm_context_destroy(proc->context_id);
     }
     if (proc->pid != 0) {

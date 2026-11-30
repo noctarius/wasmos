@@ -54,6 +54,12 @@ extern "C" {
  * kernel init, before any module is compiled or bound. */
 void warp_link_init(const boot_info_t* boot_info);
 
+/* Unmap the firmware tables `pid`'s phys_map windows placed in its linear-memory
+ * slot, ahead of any decommit of that slot (which frees every frame mapped there).
+ * wasm_driver_stop calls it before deleting the module, warp_release_pid before
+ * releasing the heap.  Idempotent. */
+void warp_phys_map_release_pid(uint32_t pid);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

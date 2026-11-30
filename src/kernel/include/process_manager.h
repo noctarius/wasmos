@@ -66,6 +66,14 @@ process_run_result_t process_manager_entry(process_t* process, void* arg);
  * the PM's in-flight spawn state. No-op for an unknown pid. */
 void process_manager_on_child_ready(uint32_t pid);
 
+/* Tear down the app of an ended process: stop its runtime instance and free the
+ * process manager's record of it, including the image copied for it.  Called from
+ * the process reap, which every ended process goes through whichever way it ended
+ * -- returning from its entry, proc_exit, a trap, a kill -- while its threads no
+ * longer run.  A pid without an app, or whose app its own exit path already
+ * released, is a no-op. */
+void pm_app_release_pid(uint32_t pid);
+
 #ifdef __cplusplus
 }
 #endif

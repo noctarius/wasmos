@@ -995,6 +995,12 @@ linked feature documents for rationale and rollout plans.
   timer preemption runs the scheduler trampoline there too; both used to take a
   stale ring-0 sp or the process stack top, which an NMI could land on above a
   WARP ring-3 call's live frames (`test_process_lifecycle_warp`).
+- An ended process's app is torn down at reap (`pm_app_release_pid`), whichever
+  way the process ended: apps end through `proc_exit`, which never returns to
+  the entry's own teardown, so every app run used to keep its runtime instance
+  -- under WARP its module, code, ring-3 address space and that root's
+  publication state -- and its copied image (`test_app_churn`,
+  `test_process_lifecycle`).
 - WARP's allocation tracking table and its per-root ring-3 publication states
   are growable lists with no capacity; the driver teardown releases a ring-3
   root's state before destroying the root, so a reused root frame is published

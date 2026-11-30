@@ -409,20 +409,17 @@ Source: `architecture/06-memory-management.md`,
   could together exceed it -- is now one step: `capability_dma_charge` tests
   and charges under the lock, `dma_region_unreserve` refunds a mapping that
   failed (`test_hostcall_dma`).
-- [ ] [BUG][P1] Stop WARP's `g_mmap_table` from losing entries to ended processes. Its
-  occupancy only rises: about 72 of its 256 entries are held once a boot
-  settles, and every WARP process that starts and ends leaves about two more
-  behind, so a session that has spawned around 90 processes fills it. From then
-  on `[warp-mem] g_mmap_table full, kmalloc not tracked` precedes `AOT load
-  failed` and `module compilation failed`, and no new process starts -- not
-  `svc`, not a supervised restart. Measured on `warp_smp` with an occupancy
-  marker in `alloc_entry` through `tests/test_supervisor.py`: 72 after boot,
-  200 by `test_8d`, 256 after about 25 more `svc` runs; on a fresh boot 70
-  `svc list` runs or 70 trapping units end below it, consistent with ~2 per
-  process. Not attributed: which `warp_kmalloc` large allocation a process
-  teardown does not free (`warp_mem_kmalloc_unregister`) is open
-  (`src/kernel/warp/mem_utils_kernel.cpp:117`). `SupervisorTableTests` runs on
-  a boot of its own because of it.
+- [x] [BUG][P1] Stop WARP's `g_mmap_table` from losing entries to ended processes. Its
+  occupancy only rose, about two entries per WARP process that ended, so a
+  session that had spawned around 90 processes filled its 256 entries and no
+  module could load after that. Attributed: the two entries were the ended app's
+  `vb::WasmModule` and its executable code. Apps end through `proc_exit`, which
+  never returns to `pm_app_entry`'s `wasmos_app_stop`, and `pm_reap_apps` skipped
+  auto-reaped and CLI-parented children, so no app run was ever torn down -- its
+  module, code, ring-3 stack and root, and its copied image stayed (about 350 KiB
+  per run). The reap now tears the app down (`pm_app_release_pid`), and the table
+  is a growable list. `test_app_churn` (100 runs, free memory held) and
+  `test_process_lifecycle`.
 - [ ] [ENHANCEMENT][P2] Validate the initfs higher-half alias. The pointer fixup assumes initfs
   lies inside the 512 MiB shared window; a higher firmware placement yields an
   unmapped pointer with no diagnostic (`src/kernel/kernel_boot_runtime.c:69`).

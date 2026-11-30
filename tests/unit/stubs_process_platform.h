@@ -24,8 +24,8 @@
  *     calls it with the context it was asked to resume, from inside the
  *     dispatch -- current_process / current_thread name the dispatched thread
  *     and it is RUNNING, as it is while that thread executes on target.
- *   - WARP builds only: g_stub_released_roots counts warp_mem_ring3_release_root
- *     calls and g_stub_last_released_root holds the last root released.
+ *   - the app release: g_stub_released_apps counts pm_app_release_pid calls
+ *     and g_stub_last_released_app_pid holds the last pid released.
  */
 #ifndef WASMOS_TEST_STUBS_PROCESS_PLATFORM_H
 #define WASMOS_TEST_STUBS_PROCESS_PLATFORM_H
@@ -59,9 +59,7 @@ extern uint32_t g_stub_mm_destroyed;
 
 extern uint64_t g_stub_kernel_stack;
 extern void (*g_stub_switch_hook)(process_context_t* in);
-#ifdef WASMOS_WASM_RUNTIME_WARP
-extern uint32_t g_stub_released_roots;
-extern uint64_t g_stub_last_released_root;
-#endif
+extern uint32_t g_stub_released_apps;
+extern uint32_t g_stub_last_released_app_pid;
 
 #endif

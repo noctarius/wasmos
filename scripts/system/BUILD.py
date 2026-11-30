@@ -47,13 +47,30 @@ SHADOW_TOOLS = [
     "aavmf-code",
     "aavmf-vars",
 ]
-# The SMP topology QEMU emulates for an SMP kernel.
-SMP_CPUS = 4
 # What run-qemu-bringup-test waits for on an architecture whose kernel cannot
 # reach the CLI yet: the preemption self-test passed, which takes the MMU and
 # demand paging, context switches, the scheduler, the timer interrupt and
 # preemption of a running thread.
 BRINGUP_MARKER = "[test] preempt ok"
+
+
+def interactive_netdev(cfg):
+    """The -netdev and NIC arguments of the interactive run targets, from the
+    "Network backend" choice in Kconfig. The test targets keep user-mode NAT
+    (scripts/qemu_test_framework.py), whose fixed addresses the networking
+    tests name. Returns [] for no network device."""
+    if cfg.WASMOS_QEMU_NET_NONE:
+        return []
+    if cfg.WASMOS_QEMU_NET_VMNET_SHARED:
+        backend = "vmnet-shared,id=net0"
+    elif cfg.WASMOS_QEMU_NET_VMNET_BRIDGED:
+        backend = f"vmnet-bridged,id=net0,ifname={cfg.WASMOS_QEMU_NET_IFNAME}"
+    elif cfg.WASMOS_QEMU_NET_BRIDGE:
+        backend = f"bridge,id=net0,br={cfg.WASMOS_QEMU_NET_IFNAME}"
+    else:
+        backend = "user,id=net0"
+    rom = "" if arch(cfg).qemu_nic_option_rom else ",romfile="
+    return ["-netdev", backend, "-device", "virtio-net-pci,netdev=net0" + rom]
 
 
 def interactive_cpu_accel(machine, host_os):
@@ -364,7 +381,8 @@ def esp(b, initfs_img):
 def run_targets(b, esp_stamp, images):
     tools, out, root = b.tools, b.out, b.root
     machine = arch(b.cfg)
-    smp = SMP_CPUS if b.cfg.WASMOS_SMP else 1
+    smp = b.cfg.WASMOS_QEMU_SMP_CPUS if b.cfg.WASMOS_SMP else 1
+    memory = f"{b.cfg.WASMOS_QEMU_MEMORY_MB}M"
     deps = [esp_stamp, *images]
     ovmf_code = tools.get(machine.firmware_code_tool, "")
     ovmf_vars = tools.get(machine.firmware_vars_tool, "")
@@ -384,6 +402,7 @@ def run_targets(b, esp_stamp, images):
         "WASMOS_WFS_VIRTIO_IMAGE": out / "wfs_virtio.img",
         "WASMOS_GAMES_IMAGE": out / "games.img" if "games.img" in images else "",
         "WASMOS_QEMU_SMP_COUNT": smp,
+        "WASMOS_QEMU_MEMORY": memory,
         "PYTHONDONTWRITEBYTECODE": 1,
     }
     py = tools["python"]
@@ -460,7 +479,7 @@ def run_targets(b, esp_stamp, images):
         *machine.qemu_display,
         *machine.qemu_input,
         "-m",
-        "512M",
+        memory,
         *interactive_cpu_accel(machine, tools.get("host-os", "")),
         *(["-smp", str(smp)] if smp > 1 else []),
         "-nographic",
@@ -477,11 +496,7 @@ def run_targets(b, esp_stamp, images):
         f"file,id=klog,path={out / 'syslog.log'}",
         "-device",
         "virtconsole,bus=klogbus.0,chardev=klog",
-        "-netdev",
-        "user,id=net0",
-        "-device",
-        "virtio-net-pci,netdev=net0"
-        + ("" if machine.qemu_nic_option_rom else ",romfile="),
+        *interactive_netdev(b.cfg),
         "-device",
         "virtio-rng-pci",
         "-drive",

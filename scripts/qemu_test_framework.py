@@ -87,6 +87,9 @@ class QemuConfig:
     enable_monitor: bool = False
     monitor_socket: str = ""
     smp_count: int = 1
+    # Guest RAM, a QEMU -m size. Empty takes WASMOS_QEMU_MEMORY (the build
+    # passes Kconfig's WASMOS_QEMU_MEMORY_MB), else 512M.
+    memory: str = ""
     # NIC model attached via user-mode networking so the virtio-net driver has a
     # device to probe.  Set to "none" (or WASMOS_QEMU_NIC_MODEL=none) to omit.
     nic_model: str = "virtio-net-pci"
@@ -120,6 +123,8 @@ class QemuConfig:
             self.wfs_image = os.environ.get(
                 "WASMOS_WFS_IMAGE", os.path.join("out", "default", "wfs.img")
             )
+        if not self.memory:
+            self.memory = os.environ.get("WASMOS_QEMU_MEMORY", "512M")
         if not self.klog_port:
             self.klog_port = os.environ.get("WASMOS_QEMU_KLOG_PORT", "virtio")
         if not self.arch:
@@ -545,7 +550,7 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
         *(arch.qemu_display if cfg.display_devices is None else cfg.display_devices),
         *arch.qemu_input,
         "-m",
-        "512M",
+        cfg.memory,
         "-cpu",
         cpu,
     ]

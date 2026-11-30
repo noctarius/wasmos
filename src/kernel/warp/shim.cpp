@@ -456,14 +456,14 @@ namespace {
 /* Per-pid WARP heap state.  `heap_size` / `heap_max` are the bytes passed to
  * warp_heap_configure, stored unmodified.  The remaining fields describe the dedicated
  * linear-memory VA slot and are only populated once the block has moved into one:
- * `linmem_slot` is LINMEM_SLOT_NONE until then, `linmem_reserved` is the map_auto scan
- * ceiling (set to heap_size, deliberately not the 2 GiB slot stride), and
+ * `linmem_slot` is LINMEM_SLOT_NONE until then, `linmem_reserved` is the slot's
+ * capacity (the ceiling the overlay mapper places windows below), and
  * `linmem_committed_pages` tracks how much of the slot is backed so teardown knows what
  * to decommit. */
 struct WarpPidConfig {
     uint64_t heap_size;
     uint64_t heap_max;
-    uint64_t linmem_reserved;        /* map_auto scan ceiling (bytes) */
+    uint64_t linmem_reserved;        /* slot capacity (bytes): the overlay ceiling */
     uint32_t linmem_slot;            /* dedicated-VA slot index, or LINMEM_SLOT_NONE */
     uint64_t linmem_va_base;         /* VA slot base (AllocHeader lives here) */
     uint64_t linmem_committed_pages; /* pages committed into the slot so far */
@@ -548,12 +548,7 @@ static void* warp_linmem_move(uint32_t pid, void* old_ptr, size_t old_bytes, siz
     cfg->linmem_va_base = va_base;
     cfg->linmem_committed_pages = need_pages;
     linmem_slot_set_owner((uint32_t)slot, pid);
-    /* map_auto scan ceiling = the app's DECLARED size, NOT the 2 GiB slot.  The
-     * slot's capacity is 2 GiB (commit-on-demand growth), but the overlay-window
-     * scan must stay within what the app declared/can commit — a 2 GiB ceiling
-     * would trip map_auto's 2 MiB low_guard and push a window past the app's
-     * module max (fault).  This mirrors the ceiling that worked pre-VA-slot. */
-    cfg->linmem_reserved = cfg->heap_size;
+    cfg->linmem_reserved = nh->capacity;
 #if WASMOS_TRACE
     klog_printf("[trace-linmem] move pid=%u va=%llx committed_pages=%llx reserved=%llx\n",
                 (unsigned)pid,
@@ -684,20 +679,15 @@ void warp_heap_release(uint32_t pid) {
     ksync_spinlock_unlock(&g_pid_config_lock);
 }
 
-uint64_t warp_heap_committed_bytes(uint32_t pid) {
-    WarpPidConfig* cfg = pid_config_get(pid);
-    if (!cfg || !cfg->configured)
-        return 0;
-    return cfg->heap_size;
-}
-
-/* Reserved linmem-block capacity (bytes) for this pid — the map_auto scan
- * ceiling.  0 until the block moves into its dedicated VA slot. */
 uint64_t warp_linmem_reserved_bytes(uint32_t pid) {
     WarpPidConfig* cfg = pid_config_get(pid);
     if (!cfg || !cfg->configured)
         return 0;
-    return cfg->linmem_reserved;
+    if (cfg->linmem_slot != LINMEM_SLOT_NONE)
+        return cfg->linmem_reserved;
+    if (__atomic_load_n(&cfg->linmem_reserve_pending, __ATOMIC_ACQUIRE) != 0)
+        return WARP_LINMEM_VA_STRIDE - sizeof(AllocHeader);
+    return 0;
 }
 
 /* One-shot, per pid: arm the linmem block about to be identified at the pid's

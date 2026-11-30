@@ -10,7 +10,9 @@ extern "C" {
 #endif
 
 /* The heap is a per-instance first-fit free list over a bump allocator that
- * starts at __heap_base and grows WASM linear memory 64 KiB at a time. Blocks
+ * starts at __heap_base and grows WASM linear memory as it needs to. Pages the
+ * kernel committed for a transfer-buffer mapping (xfer_buffer_map) are never
+ * part of it: the heap resumes above them. Blocks
  * carry an inline header, so a pointer handed to free/realloc must be one this
  * allocator returned; adjacent free blocks are coalesced on free. Allocations
  * are pointer-aligned (not 16-byte aligned), and the heap is not thread-safe. */

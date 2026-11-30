@@ -144,6 +144,37 @@ class XferMapAliasTest(unittest.TestCase):
             f"{self.session.tail()}\n",
         )
 
+    def test_c_the_heap_grows_past_a_live_mapping(self):
+        """Memory malloc returns never overlaps a mapped buffer's window.
+
+        Regression: 2026-11-30-heap-grows-through-overlay -- the kernel commits
+        linear memory up to a mapping's end when it places one, so the heap's
+        next memory.grow returns pages ABOVE the window; libc's malloc assumed
+        its pages continued where its own ended and walked through the window.
+        Doom's zone shared pages with its window surface and the engine trapped
+        out of bounds one frame after it started.
+        """
+        assert self.session is not None
+        mark = self.session.mark()
+        self.session.send("spawn /boot/apps/xfer_map_alias")
+        if not self.session.expect_from(
+            mark, b"[test] xfer map alias done", timeout_s=60
+        ):
+            self.fail(
+                "the probe never finished; a heap block inside the mapping can "
+                "corrupt the probe itself.\n--- tail ---\n"
+                f"{self.session.tail()}\n"
+            )
+        self.assertTrue(
+            self.session.expect_from(
+                mark, b"[test] xfer map heap skips mapping ok", timeout_s=5
+            ),
+            "a heap block allocated while a buffer was mapped overlapped the "
+            "mapping, or the heap never climbed past it, so an app that maps a "
+            "surface and then allocates draws into its own heap.\n--- tail ---\n"
+            f"{self.session.tail()}\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

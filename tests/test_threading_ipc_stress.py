@@ -9,9 +9,10 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_option
 
 
+@requires_option("WASMOS_BOOT_SELFTESTS")
 class ThreadingIpcStressTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

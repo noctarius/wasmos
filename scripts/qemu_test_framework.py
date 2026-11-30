@@ -458,17 +458,23 @@ def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
         return False
 
 
-def requires_driver(symbol: str, on: tuple = ()):
+def requires_option(symbol: str, on: tuple = ()):
     """Skip a test or test class when the tree under test switched off the
-    driver Kconfig `symbol` names (menu "Drivers", WASMOS_DRV_*): its package
-    is then neither installed nor spawned, so the test's subject is absent,
-    not broken. `on` limits the requirement to those guest architectures --
-    the virtio GPU is aarch64's display but nothing on x86_64."""
+    default-on Kconfig bool `symbol`, which takes the test's subject out of the
+    image: a driver (menu "Drivers", WASMOS_DRV_*), the boot self-tests, the
+    demo apps. The subject is then absent, not broken. `on` limits the
+    requirement to those guest architectures -- the virtio GPU is aarch64's
+    display but nothing on x86_64."""
     if on and guest_arch() not in on:
         return unittest.skipIf(False, "")
     return unittest.skipIf(
         build_config_disabled(symbol), f"the tree is configured without {symbol}"
     )
+
+
+def requires_driver(symbol: str, on: tuple = ()):
+    """requires_option for a WASMOS_DRV_* driver switch."""
+    return requires_option(symbol, on)
 
 
 def default_host_tool_path(name: str, build_dir: str = "out/default") -> str:

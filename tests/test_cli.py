@@ -10,7 +10,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_arch
+from qemu_test_framework import QemuSession, default_config, guest_arch, requires_option
 
 
 class CliIntegrationTests(unittest.TestCase):
@@ -222,6 +222,8 @@ class CliIntegrationTests(unittest.TestCase):
             self.session.tail(),
         )
 
+    # Runs init_smoke, an initfs probe that WASMOS_BOOT_SELFTESTS leaves out.
+    @requires_option("WASMOS_BOOT_SELFTESTS")
     def test_path_lookup_for_exec(self):
         self._cmd_expect("cd /", b"/ wamos>")
         self._cmd_expect("export PATH=/boot/apps", b"wamos> ")

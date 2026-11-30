@@ -337,6 +337,14 @@ config ZIG_ENABLE
     bool "Enable Zig example builds"
     default y
 
+config WASMOS_DEMO_APPS
+    bool "Install the demo apps (gfx_smoke, calculator)"
+    default y
+    help
+      gfx_smoke (the libui demo windows) and the Zig calculator, which
+      sysinit starts on the desktop when they are installed. The graphics
+      tests drive them and skip without them.
+
 menu "Games"
 
 config WASMOS_GAMES_IMAGE
@@ -588,6 +596,20 @@ config WASMOS_QEMU_FULL_GRAB
 endmenu
 
 menu "Debugging and testing"
+
+config WASMOS_BOOT_SELFTESTS
+    bool "Run the boot-time self-tests"
+    default y
+    help
+      The kernel's scheduler self-test, its demand-paging, IPC-wake and
+      threading self-tests, and the initfs probes init spawns
+      (native-call-min, native-call-smoke, init-smoke), each reporting a
+      "[test] ..." or probe line during boot. Several QEMU tests read those
+      lines and skip without them. Off gives a quieter boot. The
+      wamos-script broker that the kernel's broker self-test starts is
+      started either way, since `#!` scripts need it; so is the
+      scheduler's "[test] preempt ok", which run-qemu-bringup-test waits
+      for.
 
 config WASMOS_TRACE
     bool "Enable verbose kernel and userland tracing"

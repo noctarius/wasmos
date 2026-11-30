@@ -4,6 +4,12 @@ from wasmos_rules import guest, install
 
 
 def build(b):
+    if b.cfg.WASMOS_DEMO_APPS:
+        _calculator(b)
+    _hello(b)
+
+
+def _calculator(b):
     wap = guest(
         b,
         "calculator",
@@ -18,6 +24,9 @@ def build(b):
         lang="zig",
     )
     install(b, "apps/calculator.wap", wap)
+
+
+def _hello(b):
     wap = guest(
         b,
         "hello_zig",

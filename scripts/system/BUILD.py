@@ -100,6 +100,20 @@ def interactive_cpu_accel(machine, host_os):
     return ["-cpu", "max"]
 
 
+# The initfs probes init spawns by module name (kernel_init_runtime.c), left out
+# when WASMOS_BOOT_SELFTESTS is off; init skips a module the initfs lacks.
+SELFTEST_INITFS = [
+    "apps/native_call_min.wap",
+    "apps/native_call_smoke.wap",
+    "apps/init_smoke.wap",
+]
+
+
+def initfs_omitted(b):
+    """initfs entry paths the configuration switches off."""
+    return [] if b.cfg.WASMOS_BOOT_SELFTESTS else SELFTEST_INITFS
+
+
 def initfs(b):
     """initfs.img + initfs_config.bin from the architecture's manifest
     (scripts/initfs.<arch>.toml) and bootstrap rules
@@ -134,6 +148,7 @@ def initfs(b):
             "initfs.img",
             "--config-output",
             "initfs_config.bin",
+            *[a for p in initfs_omitted(b) for a in ("--omit", p)],
         ],
         inputs=[toml],
         implicit=[make, *dict.fromkeys(payloads)],
@@ -397,6 +412,8 @@ def esp(b, initfs_img):
     for symbol, waps in DRIVER_RULES.items():
         if not b.cfg.get(symbol, False):
             remove += [f"system/drivers/{wap}" for wap in waps]
+    if not b.cfg.WASMOS_DEMO_APPS:
+        remove += ["apps/gfx_smoke.wap", "apps/calculator.wap"]
     # The TLS trust store is fetched on demand (scripts/fetch-ca-certs.sh); an
     # empty placeholder keeps the build offline, and net-stack then reports no
     # CA store.

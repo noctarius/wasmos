@@ -366,6 +366,8 @@ def build(b):
     install(b, "apps/trust_noadmin.wap", wap)
 
     for name in SIMPLE:
+        if name == "gfx_smoke" and not b.cfg.WASMOS_DEMO_APPS:
+            continue
         wap = guest(
             b,
             name,

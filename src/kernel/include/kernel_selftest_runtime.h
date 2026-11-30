@@ -13,4 +13,10 @@
  * state lives in module globals, so there is one instance per kernel. */
 int kernel_selftest_spawn_baseline(uint32_t init_pid, uint8_t preempt_test_enabled);
 
+/* Spawn the broker spawn self-test, which starts the wamos-script broker and runs
+ * initfs apps/hello.rc through it. Unlike the baseline it runs whether or not
+ * WASMOS_BOOT_SELFTESTS is set, because nothing else starts the broker. Returns 0
+ * once spawned, -1 if the spawn fails. */
+int kernel_selftest_spawn_script_broker(uint32_t init_pid);
+
 #endif

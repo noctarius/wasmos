@@ -67,6 +67,10 @@ It defines repository workflow and documentation/update conventions.
   <img src="wasmos-ui.png" alt="WASMOS graphical desktop and compositor" width="600">
 </p>
 
+<p align="center">
+  <img src="wasmos-doom.png" alt="Doom (Freedoom: Phase 1) running as a WASM app in a WASMOS compositor window" width="600">
+</p>
+
 ## Quick Start
 
 ### Requirements

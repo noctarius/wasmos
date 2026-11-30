@@ -196,18 +196,31 @@ void paging_invalidate(uint64_t virt) {
     invlpg(virt);
 }
 
-/* Ranges longer than this are dropped by reloading CR3 instead of page by
- * page. No mapping is global (CR4.PGE is never set), so the reload flushes
- * every translation. */
+/* Ranges longer than this drop the whole TLB instead of going page by page. */
 #define TLB_LOCAL_PAGE_LIMIT 64u
+#define X86_CR4_PGE (1ULL << 7)
+
+/* Drop every translation on this CPU, global ones included. A CR3 reload
+ * keeps global entries; clearing CR4.PGE flushes them too (SDM Vol. 3A
+ * 4.10.4.1), and restoring it re-enables global pages. */
+static void tlb_flush_all_local(void) {
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    if (cr4 & X86_CR4_PGE) {
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4 & ~X86_CR4_PGE) : "memory");
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+        return;
+    }
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    WRITE_CR3(cr3);
+}
 
 void arch_tlb_invalidate_local(uint64_t va, uint64_t len) {
     uint64_t start = va & ~0xFFFULL;
     uint64_t end = va + len;
     if (end < va || (end - start) / 0x1000ULL > TLB_LOCAL_PAGE_LIMIT) {
-        uint64_t cr3;
-        __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-        WRITE_CR3(cr3);
+        tlb_flush_all_local();
         return;
     }
     for (uint64_t page = start; page < end; page += 0x1000ULL) {

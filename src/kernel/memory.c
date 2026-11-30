@@ -626,9 +626,9 @@ static int mm_rebind_wasm_linear_locked(mm_context_t* ctx, uint64_t phys_base, u
     if (mm_page_align_up(size) > unmap_bytes) {
         unmap_bytes = mm_page_align_up(size);
     }
-    for (uint64_t off = 0; off < unmap_bytes; off += PAGE_SIZE) {
-        (void)paging_unmap_4k_in_root(ctx->root_table, region->base + off);
-    }
+    /* Gone from every CPU running this process before the old frames are
+     * freed below. */
+    (void)paging_unmap_range_in_root(ctx->root_table, region->base, unmap_bytes);
 
     if (old_phys != 0 && !(old_flags & MEM_REGION_FLAG_PHYS_EXTERNAL) && old_phys != phys_base) {
         uint64_t old_pages = (old_size + PAGE_SIZE - 1ULL) / PAGE_SIZE;

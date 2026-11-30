@@ -482,9 +482,10 @@ void kernel_boot_run_scheduler_loop(void) {
 
 /* debug.tlb_shootdown_test: a reader process pinned to each started CPU other
  * than CPU 0 caches a translation of a kernel-half test page while the page maps
- * frame A; the coordinator, on CPU 0, then remaps the page to frame B, invalidates
- * it with paging_invalidate_range_all and lets the readers read it once more.
- * A reader that still sees A used a translation the invalidation left behind.
+ * frame A; the coordinator, on CPU 0, then remaps the page to frame B with
+ * paging_unmap_4k and paging_map_4k -- whose contract is that the old
+ * translation is gone from every CPU -- and lets the readers read it once more.
+ * A reader that still sees A used a translation the unmap left behind.
  *
  * The page is the last one of the device-window span, which device_window_map
  * fills from the bottom and never reaches in a test boot.
@@ -492,8 +493,8 @@ void kernel_boot_run_scheduler_loop(void) {
  * Every wait blocks on g_tlb_test.event except one: between its two reads a
  * reader spins. Blocking there would switch its CPU to the idle thread and its
  * root, and the root switch drops the very translation under test. That window
- * lasts from the reader's first read to the coordinator's remap and
- * invalidation, which follow as soon as every reader has read. */
+ * lasts from the reader's first read to the coordinator's remap, which
+ * follows as soon as every reader has read. */
 #define TLB_TEST_VA (KERNEL_MMIO_DEVICE_VA + KERNEL_MMIO_DEVICE_BYTES - 0x1000ULL)
 #define TLB_TEST_MARK_A 0x7A7A00A1u
 #define TLB_TEST_MARK_B 0x7A7A00B2u
@@ -611,7 +612,6 @@ static process_run_result_t tlb_test_coordinator_entry(process_t* process, void*
         tlb_test_abort("remap B");
         goto done;
     }
-    paging_invalidate_range_all(TLB_TEST_VA, 0x1000ULL);
     tlb_test_publish(0, TLB_TEST_PHASE_B);
     if (tlb_test_wait(&s->finished, s->readers, 1) != 0) {
         tlb_test_abort("readers never read B");
@@ -637,7 +637,6 @@ static process_run_result_t tlb_test_coordinator_entry(process_t* process, void*
     klog_printf("[tlb-test] done readers=%u stale=%u\n", (unsigned)s->readers, (unsigned)stale);
 done:
     (void)paging_unmap_4k(TLB_TEST_VA);
-    paging_invalidate_range_all(TLB_TEST_VA, 0x1000ULL);
     process_set_exit_status(process, 0);
     return PROCESS_RUN_EXITED;
 }

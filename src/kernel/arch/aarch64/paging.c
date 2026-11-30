@@ -789,6 +789,23 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     return rc;
 }
 
+/* Each page's unmap already broadcasts its invalidation (TLBI VAAE1IS). */
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
+    uint32_t unmapped = 0;
+    if (!root_table) {
+        return -1;
+    }
+    uint64_t start = virt & ~0xFFFULL;
+    ksync_spinlock_lock(&g_paging_lock);
+    for (uint64_t page = start; page < virt + len; page += PAGE_SIZE_4K) {
+        if (paging_unmap_4k_in_root_locked(root_table, page) == 0) {
+            unmapped++;
+        }
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return (int)unmapped;
+}
+
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
     return paging_map_4k_in_root(paging_get_current_root_table(), virt, phys, flags);
 }

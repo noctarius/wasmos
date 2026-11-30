@@ -28,10 +28,8 @@ static void device_window_unmap_pages(uint64_t va, uint64_t pages) {
     if (pages == 0u) {
         return;
     }
-    for (uint64_t i = 0; i < pages; ++i) {
-        (void)paging_unmap_4k(va + i * DEVICE_WINDOW_PAGE);
-    }
-    paging_invalidate_range_all(va, pages * DEVICE_WINDOW_PAGE);
+    (void)paging_unmap_range_in_root(
+        paging_get_current_root_table(), va, pages * DEVICE_WINDOW_PAGE);
 }
 
 /* Lowest VA in the device-window span where `length` bytes overlap no live

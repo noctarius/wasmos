@@ -3,18 +3,23 @@ cached under one address space never answers in another.
 
 A remapped kernel page reads the new frame on every CPU.
 
-paging_invalidate_range_all must return only once no CPU can use a translation
-of the range it cached before the call. The boot option
-debug.tlb_shootdown_test=1 pins a reader to every CPU but CPU 0; each caches a
-translation of a kernel-half test page mapped to frame A, CPU 0 remaps the page
-to frame B and invalidates it, and every reader reads it again. A reader that
-reads A used a stale translation.
+paging_unmap_4k must leave no CPU able to use the translation it removed. The
+boot option debug.tlb_shootdown_test=1 pins a reader to every CPU but CPU 0;
+each caches a translation of a kernel-half test page mapped to frame A, CPU 0
+remaps the page to frame B with paging_unmap_4k and paging_map_4k alone, and
+every reader reads it again. A reader that reads A used a stale translation.
 
 Regression: 2026-11-29-x86-local-only-invalidation -- x86_64 invalidated a
 changed mapping on the calling CPU only (INVLPG), so every other CPU kept
 resolving the page to its previous frame until it next reloaded CR3: a
 recycled linear-memory slot or device window could still reach the previous
 owner's frame.
+
+Regression: 2026-11-29-x86-unmap-local-only -- with a cross-CPU invalidation
+available, paging_unmap_4k_in_root still invalidated on the calling CPU only
+and left the shootdown to each caller, so a user-region remap
+(mm_context_rebind_wasm_linear) freed frames another CPU running the same
+process could still reach.
 
 A root switch keeps the other roots' entries (aarch64 ASIDs). The boot option
 debug.asid_test=1 maps one supervisor VA to a different frame in each of two

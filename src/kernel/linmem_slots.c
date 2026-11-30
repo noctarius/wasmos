@@ -202,12 +202,12 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
  * larger than what was committed and calling it twice for the same range is
  * safe — the second pass finds nothing to resolve.
  *
- * A frame is freed only after paging_invalidate_range_all has dropped its
+ * A frame is freed only after paging_unmap_range_in_root has dropped its
  * page's translation on every CPU: the slot VA is in the shared kernel half,
  * so any CPU that ran a host call for the owner may still hold it, and a frame
  * freed earlier could be reached through that stale entry once the allocator
  * hands it to someone else.  Pages go in batches of LINMEM_DECOMMIT_BATCH, one
- * invalidation per batch.
+ * cross-CPU invalidation per batch.
  *
  * It must run under the same root the pages were committed in: the frame to free
  * is recovered by walking that root, and a walk in the wrong address space frees
@@ -223,9 +223,7 @@ void linmem_slot_decommit(uint64_t va_base, uint64_t pages) {
             count = LINMEM_DECOMMIT_BATCH;
         }
         for (uint64_t p = first; p < first + count; ++p) {
-            uint64_t va = va_base + p * LINMEM_PAGE_SIZE;
-            uint64_t phys = paging_virt_to_phys(va);
-            (void)paging_unmap_4k(va);
+            uint64_t phys = paging_virt_to_phys(va_base + p * LINMEM_PAGE_SIZE);
             if (phys) {
                 frames[held++] = phys & ~0xFFFULL;
             }
@@ -233,7 +231,9 @@ void linmem_slot_decommit(uint64_t va_base, uint64_t pages) {
         if (held == 0u) {
             continue;
         }
-        paging_invalidate_range_all(va_base + first * LINMEM_PAGE_SIZE, count * LINMEM_PAGE_SIZE);
+        (void)paging_unmap_range_in_root(paging_get_current_root_table(),
+                                         va_base + first * LINMEM_PAGE_SIZE,
+                                         count * LINMEM_PAGE_SIZE);
         for (uint32_t i = 0; i < held; ++i) {
             pfa_free_pages(frames[i], 1);
         }

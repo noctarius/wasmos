@@ -89,6 +89,22 @@ void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
     }
 }
 
+/* The contract of the real primitive: every page is unmapped, then the range is
+ * invalidated on every CPU, before it returns. */
+uint64_t paging_get_current_root_table(void) {
+    return 0x1000u;
+}
+
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
+    int unmapped = 0;
+    (void)root_table;
+    for (uint64_t va = virt & ~0xFFFull; va < virt + len; va += 0x1000ull) {
+        unmapped += paging_unmap_4k(va) == 0;
+    }
+    paging_invalidate_range_all(virt, len);
+    return unmapped;
+}
+
 void klog_printf(const char* fmt, ...) {
     (void)fmt;
 }

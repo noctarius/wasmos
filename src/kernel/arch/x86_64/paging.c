@@ -818,9 +818,10 @@ static int paging_map_4k_in_root_locked(uint64_t root_table, uint64_t virt, uint
     }
     if (pt[pt_idx] & PT_FLAG_PRESENT) {
         /* Allow explicit remap updates (e.g. shared-memory overlays on wasm
-         * linear pages) by replacing present 4K PTEs in place. */
+         * linear pages) by replacing present 4K PTEs in place. The old
+         * translation may be cached on any CPU running this root. */
         pt[pt_idx] = (phys & ~0xFFFULL) | map_flags;
-        invlpg(virt);
+        paging_invalidate_range_all(virt, 0x1000ULL);
         return 0;
     }
     pt[pt_idx] = (phys & ~0xFFFULL) | map_flags;
@@ -978,8 +979,32 @@ static int paging_unmap_4k_in_root_locked(uint64_t root_table, uint64_t virt) {
 int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     ksync_spinlock_lock(&g_paging_lock);
     int rc = paging_unmap_4k_in_root_locked(root_table, virt);
+    if (rc == 0) {
+        paging_invalidate_range_all(virt, 0x1000ULL);
+    }
     ksync_spinlock_unlock(&g_paging_lock);
     return rc;
+}
+
+/* Every present page is cleared first, with only the local INVLPG each, and
+ * then the whole range goes in one paging_invalidate_range_all. */
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
+    uint32_t unmapped = 0;
+    if (!root_table) {
+        return -1;
+    }
+    uint64_t start = virt & ~0xFFFULL;
+    ksync_spinlock_lock(&g_paging_lock);
+    for (uint64_t page = start; page < virt + len; page += 0x1000ULL) {
+        if (paging_unmap_4k_in_root_locked(root_table, page) == 0) {
+            unmapped++;
+        }
+    }
+    if (unmapped != 0u) {
+        paging_invalidate_range_all(start, virt + len - start);
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return (int)unmapped;
 }
 
 /* paging_map_4k_in_root against the executing CPU's live CR3, so on a user CR3

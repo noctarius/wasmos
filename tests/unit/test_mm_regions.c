@@ -154,6 +154,12 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     return 0;
 }
 
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
+    (void)root_table;
+    (void)virt;
+    return (int)(len / 0x1000ull);
+}
+
 /* The two backings the writer alternates between: A covers two pages, B one. */
 #define BACKING_A 0x40000000ull
 #define BACKING_B 0x50000000ull

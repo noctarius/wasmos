@@ -913,6 +913,16 @@ linked feature documents for rationale and rollout plans.
   and builds and bring-up boots the aarch64 tree on aarch64-linux; QEMU batteries run on
   x86_64-linux. The harness accelerates a host-native guest (KVM, or HVF for
   aarch64 on macOS) and runs a foreign one under TCG.
+- Kconfig's top-level menus follow the system: Target, Kernel (with the boot
+  command line, which generates `\kernel.cmdline`), Drivers (the RTC choice and
+  a switch per optional driver, which drops its build, its boot rules and its
+  ESP package), User interface (keyboard layout, preferred display mode, font
+  weights), Package signing, Applications (languages, demo apps, Games),
+  Networking (static or DHCP eth0, which generates `/boot/system/net/interfaces`),
+  Emulation (RAM, CPU count, the interactive targets' NIC backend -- user NAT,
+  vmnet or a Linux bridge -- and on a macOS host QEMU's full keyboard grab) and
+  Debugging and testing (tracing, probes, the boot self-tests). Tests whose
+  subject an option removes skip through `requires_option` / `requires_driver`.
 - Developer checks: `fmt`, `fmt-check`, `lint`, and `quality` are Ninja targets
   (root `BUILD.py`) backed by `scripts/quality.sh`; only first-party source roots
   are in scope.

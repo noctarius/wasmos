@@ -119,13 +119,23 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Kernel | `WASMOS_SMP` | `n` (depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with 4 CPUs |
 | Kernel | `WASMOS_SCHED_CALLER_CPU_BIAS` | `y` | `-DWASMOS_SCHED_CALLER_CPU_BIAS` |
 | Kernel | `WASMOS_PM_LIST_LINKED` / `_ARRAY_CHUNK`, `WASMOS_PM_LIST_ARRAY_CHUNK_CAP` | linked, 16 | PM list backend |
+| Kernel > Boot command line | `WASMOS_CMDLINE_LOG_UART`, `WASMOS_CMDLINE_LINMEM_SLOTS`, `WASMOS_CMDLINE_EXTRA` | off, 0, `""` | generate `\kernel.cmdline`: `log.serial=com2`, `linmem.slots=N`, extra options verbatim (all land in kenv); the harness appends a session's own options |
 | Drivers | `WASMOS_RTC_PL031` / `_EFI` | `PL031` | aarch64 clock driver (x86_64 always uses CMOS) |
+| Drivers | `WASMOS_DRV_VIRTIO_GPU`, `_RAMFB`, `_VIRTIO_INPUT`, `_PS2`, `_VIRTIO_NET`, `_VIRTIO_RNG`, `_VIRTIO_BLK` | `y` | an optional driver switched off is not built (`src/drivers/BUILD.py` `OPTIONAL`), its rule lines are dropped from the boot rules (`DRIVER_RULES` in `scripts/system/BUILD.py`) and its package leaves the ESP; boot-critical drivers and the console/kernel-log ports have no switch. Tests that need one use `requires_driver` |
+| User interface | `WASMOS_KEYMAP_US` / `_DE_NODEADKEYS` | US | the vt's layout file (`-DVT_KEYMAP_PATH`) |
+| User interface | `WASMOS_DISPLAY_WIDTH`, `WASMOS_DISPLAY_HEIGHT` | 1280, 800 | the boot loader's preferred GOP mode; the interactive targets size a virtio GPU to it |
+| User interface | `WASMOS_FONTS_ALL_WEIGHTS` | `n` | also install all 50 Roboto files under `/boot/system/fonts/roboto/` |
 | Package signing | `WASMOS_SIGNING_KEY`, `WASMOS_APP_SIGNING_KEY` | `""` | Ed25519 seeds for system and app packages; empty creates development seeds in `signing/` |
 | Package signing | `WASMOS_TEST_SIGNING_KEYS` | `y` | generate and trust the RSA test key and pack the RSA-signed fixtures |
 | Applications | `AS_ENABLE`, `RUST_ENABLE`, `GO_ENABLE`, `ZIG_ENABLE` | `y` | build that language's modules (also needs the tool) |
+| Applications | `WASMOS_DEMO_APPS` | `y` | install gfx_smoke and the calculator, which sysinit starts when present |
 | Applications > Games | `WASMOS_GAMES_IMAGE`, the `WASMOS_GAMES_WAD_*` choice, `WASMOS_GAMES_EXTRA_WAD_DIR`, `WASMOS_DOOM_IWAD` | `y`, Freedoom | `games.img` at `/games`: the downloaded WAD pack, extra WADs, Doom's default IWAD |
+| Networking | `WASMOS_NET_STATIC` / `_DHCP`, `WASMOS_NET_ADDRESS`, `_NETMASK`, `_GATEWAY`, `_DNS` | static 10.0.2.15/24 via 10.0.2.2, DNS 10.0.2.3 | generate `/boot/system/net/interfaces` for net-stack |
+| Emulation (QEMU) | `WASMOS_QEMU_MEMORY_MB`, `WASMOS_QEMU_SMP_CPUS` | 512, 4 | `-m` and `-smp` for every QEMU target, the harness included (`WASMOS_QEMU_MEMORY`, `WASMOS_QEMU_SMP_COUNT`) |
+| Emulation (QEMU) | `WASMOS_QEMU_NET_USER` / `_VMNET_SHARED` / `_VMNET_BRIDGED` / `_BRIDGE` / `_NONE`, `WASMOS_QEMU_NET_IFNAME` | user | the interactive targets' NIC backend (vmnet on macOS, a bridge on Linux); the tests stay on user-mode NAT |
 | Emulation (QEMU) | `QEMU_GDB_PORT` | 1234 | `run-qemu-debug` |
 | Emulation (QEMU) | `WASMOS_QEMU_FULL_GRAB` | `y` on a macOS host | `run-qemu-ui` opens `-display cocoa,full-grab=on`, so macOS's own shortcuts reach the guest while the window holds the grab; offered only when `WASMOS_HOST_MACOS` (computed from `uname -s` on every configure) is set |
+| Debugging and testing | `WASMOS_BOOT_SELFTESTS` | `y` | the kernel's boot self-tests and the initfs probes init spawns; the script broker starts either way. Tests that read their lines use `requires_option` |
 | Debugging and testing | `WASMOS_TRACE` | `n` | `-DWASMOS_TRACE` for kernel and guests; gfx-compositor's `gfx_trace` |
 | Debugging and testing | `WASMOS_RING3_SMOKE`, `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE` | `n` | ring-3 probe spawn defaults |
 | Debugging and testing | `WASMOS_PM_TEST_HOOKS` | `n` | process-manager test injection hooks |

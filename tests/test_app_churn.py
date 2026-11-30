@@ -43,6 +43,11 @@ class AppChurnTests(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=120, echo=False)
         cls.session.start()
         cls.session.require_prompt()
+        # `date` needs the RTC driver, which the prompt can precede.
+        if not cls.session.await_output(b"[rtc] driver ready"):
+            tail = cls.session.tail()
+            cls.session.close()
+            raise RuntimeError(f"the RTC driver never came up\n--- tail ---\n{tail}\n")
 
     @classmethod
     def tearDownClass(cls):

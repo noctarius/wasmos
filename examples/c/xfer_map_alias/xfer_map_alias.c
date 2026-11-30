@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 #include "stdio.h"
+#include "stdlib.h"
 #include "wasmos/api.h"
 #include "wasmos_driver_abi.h"
 
@@ -51,6 +52,51 @@ static int all_equal(const uint8_t* p, uint8_t byte, int32_t len) {
         }
     }
     return 1;
+}
+
+/* Heap blocks allocated while a mapping is live, and how far they may climb. */
+#define HEAP_STEP 65536
+#define HEAP_STEPS_MAX 128
+
+/* The heap allocated past a live mapping must never hand out the mapping's
+ * pages. The kernel commits linear memory up to a window's end when it places
+ * one (above the memory committed so far), so the heap's next memory.grow
+ * returns pages ABOVE the window, and an allocator that assumes its pages
+ * continue where its own last ones ended walks straight through it.
+ *
+ * Regression: 2026-11-30-heap-grows-through-overlay -- libc's malloc kept its
+ * own limit and bumped its cursor linearly, so a block allocated after a
+ * surface was mapped shared pages with the surface. Doom's 32 MiB zone did:
+ * every frame copied into the surface overwrote zone metadata, and the engine
+ * trapped out of bounds one frame after it started. */
+static void check_heap_skips_mapping(uint8_t* mapped, int32_t off) {
+    const uint32_t lo = (uint32_t)off;
+    const uint32_t hi = lo + PROBE_BYTES;
+    fill(mapped, PATTERN_GUEST, PROBE_BYTES);
+    for (int32_t i = 0; i < HEAP_STEPS_MAX; ++i) {
+        uint8_t* block = (uint8_t*)malloc(HEAP_STEP);
+        if (!block) {
+            printf("[test] xfer map heap exhausted below the mapping\n");
+            return;
+        }
+        uint32_t at = addr_cast(uint32_t, block);
+        if (at < hi && at + HEAP_STEP > lo) {
+            printf("[test] xfer map heap OVERLAPS mapping block=%x map=%x\n",
+                   (unsigned)at,
+                   (unsigned)lo);
+            return;
+        }
+        fill(block, 0x11, HEAP_STEP);
+        if (at > hi) {
+            if (all_equal(mapped, PATTERN_GUEST, PROBE_BYTES)) {
+                printf("[test] xfer map heap skips mapping ok\n");
+            } else {
+                printf("[test] xfer map heap CLOBBERED mapping\n");
+            }
+            return;
+        }
+    }
+    printf("[test] xfer map heap never passed the mapping\n");
 }
 
 int main(int argc, char** argv) {
@@ -131,6 +177,8 @@ int main(int argc, char** argv) {
     } else {
         printf("[test] xfer range unknown buffer rc=%d\n", (int)rc);
     }
+
+    check_heap_skips_mapping(mapped, off);
 
     (void)wasmos_xfer_buffer_unmap(bid);
     (void)wasmos_xfer_buffer_release(bid);

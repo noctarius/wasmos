@@ -25,6 +25,7 @@
 #include "test_shuffle.h"
 
 float sqrtf(float x);
+double fabs(double x);
 
 #define SQUARE_REL_TOLERANCE 2e-6
 
@@ -110,6 +111,15 @@ static int test_sqrtf_domain_edges(void) {
     return 0;
 }
 
+/* fabs clears the sign bit: -0.0 comes back as +0.0, not as itself. */
+static int test_fabs(void) {
+    if (fabs(-2.5) != 2.5 || fabs(2.5) != 2.5)
+        return __LINE__;
+    if (1.0 / fabs(-0.0) < 0.0)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -119,6 +129,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_sqrtf_small),
         WASMOS_TEST_CASE(test_sqrtf_exact_squares),
         WASMOS_TEST_CASE(test_sqrtf_domain_edges),
+        WASMOS_TEST_CASE(test_fabs),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

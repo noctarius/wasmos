@@ -3,9 +3,15 @@ import shutil
 import tempfile
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, default_kernel_path
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    default_kernel_path,
+    requires_driver,
+)
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
 class NetStackDhcpE2ETest(unittest.TestCase):
     """Verify net-stack honors `iface eth0 inet dhcp` in /boot/system/net/interfaces.
 

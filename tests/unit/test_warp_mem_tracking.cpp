@@ -35,6 +35,7 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
 extern "C" void warp_mem_kmalloc_register(uint64_t phys, uint64_t pages, uint64_t data_offset);
 extern "C" void warp_mem_kmalloc_unregister(uint64_t phys);
 extern "C" void warp_mem_ring3_release_root(uint64_t user_root);
+extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base);
 
 namespace {
 
@@ -371,12 +372,23 @@ static const uint8_t* slot_linmem(uint64_t window) {
                                             0x120);
 }
 
-/* More roots than the publication-state table has slots, each published once and
- * then released as its process is reaped. */
+/* A linear memory still in the legacy contiguous layout: block `index` of four
+ * tracked allocations of two pages each, allocated on first use and kept for the
+ * process.  Its publication state is keyed by root. */
+static const uint8_t* legacy_linmem(uint64_t index) {
+    static uint8_t* blocks[4];
+    if (!blocks[index]) {
+        blocks[index] = static_cast<uint8_t*>(vb::MemUtils::allocVirtualMemory(2 * kPage));
+    }
+    return blocks[index] + 16;
+}
+
+/* More roots than the publication-state table had slots, each published once and
+ * then released as its driver is torn down. */
 static void churn_released_roots(void) {
     for (uint64_t k = 0; k < 40u; ++k) {
         const uint64_t root = 0x100000u + k * 0x1000u;
-        (void)warp_mem_ring3_map_linmem(root, slot_linmem(3));
+        (void)warp_mem_ring3_map_linmem(root, legacy_linmem(0));
         warp_mem_ring3_release_root(root);
     }
 }
@@ -391,11 +403,11 @@ static void test_released_roots_leave_live_roots_their_state(void) {
     churn_released_roots();
     const uint64_t a = 0x200000u;
     const uint64_t b = 0x201000u;
-    (void)warp_mem_ring3_map_linmem(a, slot_linmem(3));
-    (void)warp_mem_ring3_map_linmem(b, slot_linmem(4));
+    (void)warp_mem_ring3_map_linmem(a, legacy_linmem(0));
+    (void)warp_mem_ring3_map_linmem(b, legacy_linmem(1));
     g_maps_in_root.store(0);
     g_unmaps_in_root.store(0);
-    (void)warp_mem_ring3_map_linmem(a, slot_linmem(3));
+    (void)warp_mem_ring3_map_linmem(a, legacy_linmem(0));
     if (g_maps_in_root.load() != 0 || g_unmaps_in_root.load() != 0) {
         std::fprintf(stderr,
                      "publish: an unchanged republish redid %d maps and %d unmaps "
@@ -415,17 +427,35 @@ static void test_released_roots_leave_live_roots_their_state(void) {
  * page tables got no linear memory at all. */
 static void test_a_reused_root_value_is_published_in_full(void) {
     const uint64_t root = 0x300000u;
-    (void)warp_mem_ring3_map_linmem(root, slot_linmem(5));
+    (void)warp_mem_ring3_map_linmem(root, legacy_linmem(2));
     warp_mem_ring3_release_root(root);
     g_maps_in_root.store(0);
-    (void)warp_mem_ring3_map_linmem(root, slot_linmem(5));
-    if (g_maps_in_root.load() != 4) {
+    (void)warp_mem_ring3_map_linmem(root, legacy_linmem(2));
+    if (g_maps_in_root.load() != 2) {
         std::fprintf(stderr,
-                     "publish: a reused root value mapped %d of 4 committed pages\n",
+                     "publish: a reused root value mapped %d of 2 block pages\n",
                      g_maps_in_root.load());
         std::abort();
     }
     warp_mem_ring3_release_root(root);
+}
+
+/* A dedicated slot has one owner at a time, and the next owner's root may be a
+ * recycled frame of the old one's.  Once the slot is released its next publication
+ * must map every committed page, not pass for an up-to-date one. */
+static void test_a_released_slot_is_published_in_full(void) {
+    const uint64_t root = 0x380000u;
+    (void)warp_mem_ring3_map_linmem(root, slot_linmem(5));
+    warp_mem_ring3_linmem_slot_forget(WARP_LINMEM_VA_BASE + 5u * WARP_LINMEM_VA_STRIDE);
+    g_maps_in_root.store(0);
+    (void)warp_mem_ring3_map_linmem(root, slot_linmem(5));
+    if (g_maps_in_root.load() != 4) {
+        std::fprintf(stderr,
+                     "publish: a released slot republished %d of 4 committed pages\n",
+                     g_maps_in_root.load());
+        std::abort();
+    }
+    warp_mem_ring3_linmem_slot_forget(WARP_LINMEM_VA_BASE + 5u * WARP_LINMEM_VA_STRIDE);
 }
 
 /* Regression: 2026-11-30-ring3-linmem-state-slots-short -- the publication-state
@@ -441,12 +471,12 @@ static void test_every_live_root_keeps_its_own_state(void) {
     constexpr uint64_t kLiveRoots = 200u;
     const uint64_t first = 0x400000u;
     for (uint64_t k = 0; k < kLiveRoots; ++k) {
-        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, slot_linmem(6 + (k % 4u)));
+        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, legacy_linmem(k % 4u));
     }
     g_maps_in_root.store(0);
     g_unmaps_in_root.store(0);
     for (uint64_t k = 0; k < kLiveRoots; ++k) {
-        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, slot_linmem(6 + (k % 4u)));
+        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, legacy_linmem(k % 4u));
     }
     if (g_maps_in_root.load() != 0 || g_unmaps_in_root.load() != 0) {
         std::fprintf(stderr,
@@ -471,6 +501,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_different_roots_publish_concurrently),
         WASMOS_TEST_CASE(test_released_roots_leave_live_roots_their_state),
         WASMOS_TEST_CASE(test_a_reused_root_value_is_published_in_full),
+        WASMOS_TEST_CASE(test_a_released_slot_is_published_in_full),
         WASMOS_TEST_CASE(test_every_live_root_keeps_its_own_state),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));

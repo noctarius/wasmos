@@ -9,7 +9,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_arch,
+    requires_driver,
+)
 
 
 @requires_arch(
@@ -17,6 +22,7 @@ from qemu_test_framework import QemuSession, default_config, requires_arch
     reason="needs a matched device whose driver finds nothing to drive: QEMU "
     "virt's fw_cfg (QEMU0002) without a ramfb",
 )
+@requires_driver("WASMOS_DRV_RAMFB")
 class DevmgrDeclinedSpawnTest(unittest.TestCase):
     """A driver that exits cleanly before READY has declined its device.
 
@@ -49,6 +55,13 @@ class DevmgrDeclinedSpawnTest(unittest.TestCase):
             cls.session.close()
 
     def test_clean_exit_before_ready_is_not_retried(self) -> None:
+        # The prompt can precede the fw_cfg match and the ramfb spawn; a retry
+        # would come after the decline, which the count below then includes.
+        self.assertTrue(
+            self.session.await_output(b"declined the device"),
+            f"device-manager did not report the declined spawn\n"
+            f"--- tail ---\n{self.session.tail()}",
+        )
         buf = bytes(self.session.buf)
         loads = buf.count(b"[native-driver] loading fbramfb")
         self.assertEqual(

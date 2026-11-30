@@ -12,7 +12,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_arch, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    guest_arch,
+    requires_arch,
+    requires_driver,
+)
 
 # The virtio GPU on each architecture: aarch64's default display, and on
 # x86_64 in place of the standard VGA (bochs) its machine brings otherwise.
@@ -22,6 +28,7 @@ _DISPLAY = {
 }
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_GPU")
 class VirtioGpuBootTest(unittest.TestCase):
     """A boot whose display is a virtio GPU.
 
@@ -60,7 +67,16 @@ class VirtioGpuBootTest(unittest.TestCase):
             cls.session.send("halt")
             cls.session.close()
 
+    def _await_writers(self) -> None:
+        """The prompt can precede the GPU driver and its first flushes."""
+        self.assertTrue(
+            self.session.await_output(b"[virtio-gpu] presenting for client", count=2),
+            f"the compositor and the text console never both flushed\n"
+            f"--- tail ---\n{self.session.tail()}",
+        )
+
     def test_driver_presents_what_the_writers_report(self) -> None:
+        self._await_writers()
         buf = bytes(self.session.buf)
         self.assertIn(b"[virtio-gpu] scanout 1280x800", buf)
         # The compositor and the text console each report their damage; the
@@ -74,6 +90,7 @@ class VirtioGpuBootTest(unittest.TestCase):
         )
 
     def test_the_scanout_shows_the_desktop(self) -> None:
+        self._await_writers()
         path = os.path.join(self.tmpdir, "scanout.ppm")
         self.session.monitor.screendump(path, fmt="ppm")
         time.sleep(0.5)
@@ -104,6 +121,7 @@ class VirtioGpuBootTest(unittest.TestCase):
     @requires_arch(
         "aarch64", reason="fw_cfg (QEMU0002) and its ramfb rule are QEMU virt's"
     )
+    @requires_driver("WASMOS_DRV_RAMFB")
     def test_ramfb_driver_declines_a_framebuffer_that_is_not_a_ramfb(self) -> None:
         """Regression: 2026-11-24-ramfb-claims-foreign-framebuffer.
 
@@ -113,6 +131,13 @@ class VirtioGpuBootTest(unittest.TestCase):
         for want of etc/ramfb and was retried eight times -- each retry wiping
         the console of the driver the framebuffer did belong to.
         """
+        self.assertTrue(
+            self.session.await_output(
+                b"[framebuffer-ramfb] the framebuffer is not this"
+            ),
+            f"the ramfb driver never declined the framebuffer\n"
+            f"--- tail ---\n{self.session.tail()}",
+        )
         buf = bytes(self.session.buf)
         loads = buf.count(b"[native-driver] loading fbramfb")
         self.assertEqual(
@@ -124,6 +149,7 @@ class VirtioGpuBootTest(unittest.TestCase):
         self.assertIn(b"[framebuffer-ramfb] the framebuffer is not this", buf)
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_GPU")
 class VirtioGpuOwnershipTest(unittest.TestCase):
     """The GPU's PCI function belongs to virtio_gpu, the driver that programs it.
 

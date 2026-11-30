@@ -4,9 +4,15 @@ import socket
 import threading
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, default_kernel_path
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    default_kernel_path,
+    requires_driver,
+)
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
 class NetStackTcpEchoE2ETest(unittest.TestCase):
     """Exercise TCP socket rings through net-stack and the QEMU SLIRP gateway."""
 

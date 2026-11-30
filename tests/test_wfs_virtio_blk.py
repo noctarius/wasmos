@@ -34,7 +34,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_arch,
+    requires_driver,
+)
 
 # Content of scripts/wfs/hello.txt as mkfs_wfs placed it in the volume. Stored
 # INLINE in the object record at this size, so reading it over virtio exercises
@@ -86,6 +91,7 @@ def _config_with_wfs_over_virtio(wfs_image: str):
     "x86_64",
     reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
 )
+@requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class WfsOverVirtioBlkTest(unittest.TestCase):
     """A WFS volume mounts and reads over virtio-blk, matching the ATA mount."""
 
@@ -108,6 +114,15 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         )
         cls.session.start()
         cls.session.require_prompt()
+        # Both WFS backends, /wfs over ATA and /vwfs over virtio-blk, each
+        # registered once: the prompt can precede the virtio disk's driver and
+        # its volume rule.
+        if not cls.session.await_output(b"[fs-wfs] fs.backend registered", count=2):
+            tail = cls.session.tail()
+            cls.session.close()
+            raise RuntimeError(
+                f"both WFS volumes never mounted\n--- tail ---\n{tail}\n"
+            )
 
     @classmethod
     def tearDownClass(cls):

@@ -169,29 +169,38 @@ static MmapEntry* find_entry_by_phys(uint64_t phys) {
     });
 }
 
-/* Last linear-memory publication for one user root, so a re-publication can tell an
+/* Last linear-memory publication into one user root, so a re-publication can tell an
  * incremental extension (same base, same phys identity, more pages — map only the tail)
- * from a relocation (unmap the old range first).  A root holds its state from its first
- * publication until warp_mem_ring3_release_root, which wasm_driver_stop calls before
- * the root is destroyed (and the process reap reaches through the app teardown); a
- * root value is a root frame's address and is reused by a later address space, which
- * must not find the dead root's state.
+ * from a relocation (unmap the old range first).  Two homes:
  *
- * Every live root has a state of its own.  Two roots sharing one would make every
- * dispatch of either a full republish -- an unmap and a map of every committed page,
- * each with a cross-CPU TLB shootdown -- so there is no capacity: the states live in a
- * list that grows by a chunk whenever every state is taken.  A released state (root 0)
- * is reused by the next claim and its memory is never freed (the array-chunk list frees
- * nothing before list_destroy), so a state pointer stays valid for the kernel's
- * lifetime even after the root that held it is gone.
+ *  - a block in a dedicated VA slot publishes through g_ring3_slot_maps, one state per
+ *    slot (the VA layout fixes the slot count, and a slot has one owner at a time).
+ *    warp_mem_ring3_linmem_slot_forget clears it when the slot is released, so the
+ *    next owner -- whose root may be a recycled frame of the old one -- starts with a
+ *    full publication;
+ *  - a block still in the legacy contiguous layout publishes through
+ *    g_ring3_linmem_maps, keyed by root.  A root holds its entry from its first
+ *    publication until warp_mem_ring3_release_root: when its block moves into a slot,
+ *    or when wasm_driver_stop tears the root down (a root value is a root frame's
+ *    address and is reused by a later address space, which must not find the dead
+ *    root's entry).
  *
- * g_ring3_linmem_lock guards the list and the choice of a state for a root; a free
- * state is marked with its root inside that section, so two roots cannot claim one.
- * Each state's own `lock` (noirq flavour, like g_mmap_lock) is held from the state
- * comparison through the page-table writes to the state update, so two publications
- * for the same root cannot interleave their unmap and map walks while publications
- * for different roots proceed in parallel.  A state lock nests outside g_mmap_lock,
- * and is never taken while g_ring3_linmem_lock is held. */
+ * Every live legacy root has an entry of its own.  Two roots sharing one would make
+ * every dispatch of either a full republish -- an unmap and a map of every committed
+ * page, each with a cross-CPU TLB shootdown -- so there is no capacity: the entries live
+ * in a list that grows by a chunk whenever every entry is taken.  A released entry
+ * (root 0) is reused by the next claim and its memory is never freed (the array-chunk
+ * list frees nothing before list_destroy), so an entry pointer stays valid for the
+ * kernel's lifetime even after the root that held it is gone.
+ *
+ * A state's `lock` (noirq flavour, like g_mmap_lock) is held from the state comparison
+ * through the page-table writes to the state update, so two publications into one
+ * state cannot interleave their unmap and map walks while publications into different
+ * states proceed in parallel.  g_ring3_linmem_lock guards the legacy list and the
+ * choice of an entry for a root; a free entry is marked with its root inside that
+ * section, so two roots cannot claim one.  A state lock nests outside g_mmap_lock, and
+ * is never taken while g_ring3_linmem_lock is held; a slot state's lock nests outside a
+ * legacy entry's (a slot publication releases the root's legacy entry). */
 struct Ring3LinmemMapState {
     ksync_spinlock_t lock;
     uint64_t user_root;
@@ -266,6 +275,22 @@ static Ring3LinmemMapState* lock_ring3_linmem_map(uint64_t user_root) {
         }
         ksync_spinlock_unlock_noirq(&state->lock);
     }
+}
+
+static constexpr uint32_t kLinmemSlots = WARP_LINMEM_PDPT_COUNT / 2u;
+static Ring3LinmemMapState g_ring3_slot_maps[kLinmemSlots];
+
+/* The state of the dedicated slot whose VA base is `slot_va_base`, or nullptr for an
+ * address that is not a slot base. */
+static Ring3LinmemMapState* ring3_slot_map(uint64_t slot_va_base) {
+    if (slot_va_base < WARP_LINMEM_VA_BASE) {
+        return nullptr;
+    }
+    uint64_t rel = slot_va_base - WARP_LINMEM_VA_BASE;
+    if (rel % WARP_LINMEM_VA_STRIDE != 0 || rel / WARP_LINMEM_VA_STRIDE >= kLinmemSlots) {
+        return nullptr;
+    }
+    return &g_ring3_slot_maps[rel / WARP_LINMEM_VA_STRIDE];
 }
 #endif /* WASMOS_WASM_RUNTIME_WARP */
 
@@ -449,9 +474,10 @@ static int ring3_map_linmem_locked(Ring3LinmemMapState* state, uint64_t user_roo
     return 0;
 }
 
-/* Forget `user_root`'s publication state and return it for reuse.  Called by
+/* Forget `user_root`'s legacy publication entry and return it for reuse.  Called by
  * wasm_driver_stop while the ring-3 root still exists, before warp_r3_teardown
- * destroys it; the root's page tables are left as they are, since they go with it.  Taking
+ * destroys it, and when the root's block moves into a dedicated slot, whose own state
+ * takes over; the root's page tables are left as they are.  Taking
  * the state lock waits out a publication in flight; the root is re-checked under it so
  * that a state released and claimed by another root since the lookup is left to its new
  * owner.  A root with no state is a no-op. */
@@ -498,10 +524,14 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         uint64_t data_offset = linmem_virt - basedataLength - slot_va_base;
         uint64_t user_linmem_base = WARP_R3_LINMEM_BASE + (linmem_virt & (kPageSize - 1ULL));
         uint64_t user_va_base = user_linmem_base - data_offset - basedataLength;
-        Ring3LinmemMapState* state = lock_ring3_linmem_map(user_root);
+        Ring3LinmemMapState* state = ring3_slot_map(slot_va_base);
         if (!state) {
-            klog_write("[warp] r3 linmem: no memory for the root's publication state\n");
+            klog_write("[warp] r3 linmem: slot base outside the slot window\n");
             return -1;
+        }
+        ksync_spinlock_lock_noirq(&state->lock);
+        if (__atomic_load_n(&state->user_root, __ATOMIC_RELAXED) != user_root) {
+            warp_mem_ring3_release_root(user_root);
         }
         int rc = ring3_map_linmem_locked(state,
                                          user_root,
@@ -551,6 +581,21 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         klog_write("[warp] r3 linmem: no tracked allocation for the base\n");
     }
     return rc;
+}
+
+/* Forget the publication state of the dedicated slot at `slot_va_base`.  Called when
+ * the slot is released: its next owner publishes into a fresh root, and a root frame
+ * recycled from the old one must not pass for an up-to-date mapping.  The user mappings
+ * themselves go with the old root's address space. */
+extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base) {
+    Ring3LinmemMapState* state = ring3_slot_map(slot_va_base);
+    if (!state) {
+        return;
+    }
+    ksync_spinlock_lock_noirq(&state->lock);
+    __atomic_store_n(&state->user_root, 0, __ATOMIC_RELAXED);
+    state->pages = 0;
+    ksync_spinlock_unlock_noirq(&state->lock);
 }
 #endif /* WASMOS_WASM_RUNTIME_WARP */
 

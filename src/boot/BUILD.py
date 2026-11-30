@@ -6,7 +6,12 @@ from toolchains import arch
 
 def build(b):
     efi = b.toolchain("efi")
-    flags = [f"-I{b.root / 'src/kernel/include'}", f"-I{b.dir}"]
+    flags = [
+        f"-I{b.root / 'src/kernel/include'}",
+        f"-I{b.dir}",
+        f"-DGOP_PREFERRED_WIDTH={b.cfg.WASMOS_DISPLAY_WIDTH}u",
+        f"-DGOP_PREFERRED_HEIGHT={b.cfg.WASMOS_DISPLAY_HEIGHT}u",
+    ]
     # The firmware clock (Kconfig WASMOS_RTC_EFI) needs the runtime services
     # mapped where the kernel can call them; the loader does that only then,
     # because SetVirtualAddressMap cannot be undone.

@@ -26,7 +26,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from scripts.qemu_test_framework import QemuSession, find_echo
+from scripts.qemu_test_framework import QemuSession, find_echo, requires_driver
 
 CMD = "fs_leave_open /leakfds/held 8"
 PROMPT = b"/ wamos> "
@@ -135,6 +135,8 @@ BODY = b"wasmos-verify-body-42"
 SPAWN = "spawn /boot/system/utils/curl https://10.0.2.2:5583/hello"
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_driver("WASMOS_DRV_VIRTIO_RNG")
 class EchoEndTest(unittest.TestCase):
     """send_command's offset is where the command's OUTPUT starts.
 

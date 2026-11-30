@@ -28,7 +28,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_qemu_binary
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    guest_qemu_binary,
+    requires_driver,
+    requires_option,
+)
 
 
 def _best_display() -> str:
@@ -61,6 +67,8 @@ _ANIM_TITLE_Y = 135
 _MOUSE_STEP = 16
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_option("WASMOS_DEMO_APPS")
 class GfxKeyboardTest(unittest.TestCase):
     """Verify keyboard input is delivered to the focused gfx window."""
 

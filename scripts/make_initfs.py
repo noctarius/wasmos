@@ -28,10 +28,16 @@ def encode_c_string(value: str, width: int) -> bytes:
     return raw + (b"\x00" * (width - len(raw)))
 
 
-def build_initfs(manifest: dict, build_dir: pathlib.Path) -> bytes:
+def build_initfs(
+    manifest: dict, build_dir: pathlib.Path, omit: frozenset = frozenset()
+) -> bytes:
+    """Pack the manifest's entries, leaving out those whose path is in `omit`
+    (entries a configuration switches off, e.g. the boot self-test probes)."""
     entry_payloads: list[tuple[dict, bytes]] = []
 
     for entry in manifest.get("entries", []):
+        if entry.get("path") in omit:
+            continue
         kind = entry.get("kind")
         if kind not in ENTRY_KIND:
             raise ValueError(f"unsupported initfs entry kind: {kind}")
@@ -93,6 +99,12 @@ def main() -> None:
     parser.add_argument("--build-dir", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--config-output", required=True)
+    parser.add_argument(
+        "--omit",
+        action="append",
+        default=[],
+        help="an entry path to leave out (repeatable)",
+    )
     args = parser.parse_args()
 
     manifest_path = pathlib.Path(args.manifest)
@@ -101,7 +113,7 @@ def main() -> None:
     config_output_path = pathlib.Path(args.config_output)
 
     manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    initfs_blob = build_initfs(manifest, build_dir)
+    initfs_blob = build_initfs(manifest, build_dir, frozenset(args.omit))
     output_path.write_bytes(initfs_blob)
     config_output_path.write_bytes(b"")
 

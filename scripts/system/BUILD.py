@@ -10,9 +10,21 @@ import re
 from pathlib import Path
 
 from toolchains import arch
+from wasmos_rules import doom_extra_wads, doom_wad_pack
 
 WFS_UUID = "5746532d74654573742d766f6c756d65"
 WFS_VIRTIO_UUID = "5746532d76697274696f2d766f6c3031"
+# "WFS-games-volume": the games image, mounted at /games by the device-manager
+# rule that names this UUID (scripts/system/devmgr/rules/default.<arch>.rules).
+GAMES_UUID = "5746532d67616d65732d766f6c756d65"
+# The games disk's PCI slot in the run targets and in tests/test_doom.py: clear
+# of the test disks pinned to slots 5 and 6.
+GAMES_VIRTIO_ADDR = "0x8.0"
+# The games image's size: room for WADs added later and for Doom's config and
+# savegames, which it writes beside the WADs. It grows past this only when the
+# configured WADs need more (plus GAMES_IMAGE_HEADROOM for WFS metadata).
+GAMES_IMAGE_MIN = 512 * 1024 * 1024
+GAMES_IMAGE_HEADROOM = 16 * 1024 * 1024
 # Tool paths a ring-3 shadow tree inherits from its parent (configure options).
 SHADOW_TOOLS = [
     "clang",
@@ -35,13 +47,40 @@ SHADOW_TOOLS = [
     "aavmf-code",
     "aavmf-vars",
 ]
-# The SMP topology QEMU emulates for an SMP kernel.
-SMP_CPUS = 4
 # What run-qemu-bringup-test waits for on an architecture whose kernel cannot
 # reach the CLI yet: the preemption self-test passed, which takes the MMU and
 # demand paging, context switches, the scheduler, the timer interrupt and
 # preemption of a running thread.
 BRINGUP_MARKER = "[test] preempt ok"
+
+
+def interactive_display(machine, cfg):
+    """The architecture's display device, sized to the preferred resolution:
+    a virtio GPU offers no mode larger than its xres/yres (QEMU's default
+    1280x800), so the boot loader could not choose a larger one."""
+    size = f",xres={cfg.WASMOS_DISPLAY_WIDTH},yres={cfg.WASMOS_DISPLAY_HEIGHT}"
+    return [
+        a + size if a.startswith("virtio-gpu-pci") else a for a in machine.qemu_display
+    ]
+
+
+def interactive_netdev(cfg):
+    """The -netdev and NIC arguments of the interactive run targets, from the
+    "Network backend" choice in Kconfig. The test targets keep user-mode NAT
+    (scripts/qemu_test_framework.py), whose fixed addresses the networking
+    tests name. Returns [] for no network device."""
+    if cfg.WASMOS_QEMU_NET_NONE:
+        return []
+    if cfg.WASMOS_QEMU_NET_VMNET_SHARED:
+        backend = "vmnet-shared,id=net0"
+    elif cfg.WASMOS_QEMU_NET_VMNET_BRIDGED:
+        backend = f"vmnet-bridged,id=net0,ifname={cfg.WASMOS_QEMU_NET_IFNAME}"
+    elif cfg.WASMOS_QEMU_NET_BRIDGE:
+        backend = f"bridge,id=net0,br={cfg.WASMOS_QEMU_NET_IFNAME}"
+    else:
+        backend = "user,id=net0"
+    rom = "" if arch(cfg).qemu_nic_option_rom else ",romfile="
+    return ["-netdev", backend, "-device", "virtio-net-pci,netdev=net0" + rom]
 
 
 def interactive_cpu_accel(machine, host_os):
@@ -59,6 +98,20 @@ def interactive_cpu_accel(machine, host_os):
             return ["-accel", "hvf", "-cpu", "host"]
         return ["-accel", "kvm", "-accel", "tcg", "-cpu", "max"]
     return ["-cpu", "max"]
+
+
+# The initfs probes init spawns by module name (kernel_init_runtime.c), left out
+# when WASMOS_BOOT_SELFTESTS is off; init skips a module the initfs lacks.
+SELFTEST_INITFS = [
+    "apps/native_call_min.wap",
+    "apps/native_call_smoke.wap",
+    "apps/init_smoke.wap",
+]
+
+
+def initfs_omitted(b):
+    """initfs entry paths the configuration switches off."""
+    return [] if b.cfg.WASMOS_BOOT_SELFTESTS else SELFTEST_INITFS
 
 
 def initfs(b):
@@ -95,6 +148,7 @@ def initfs(b):
             "initfs.img",
             "--config-output",
             "initfs_config.bin",
+            *[a for p in initfs_omitted(b) for a in ("--omit", p)],
         ],
         inputs=[toml],
         implicit=[make, *dict.fromkeys(payloads)],
@@ -124,6 +178,11 @@ def disk_images(b):
             implicit=[mkfs, *content],
             description=f"MKFS {image}",
         )
+    images = []
+    if b.cfg.get("WASMOS_GAMES_IMAGE", False):
+        games = games_image(b, mkfs)
+        if games:
+            images.append(games)
     gpt = root / "scripts/make_gpt_image.py"
     userfs = root / "userfs"
     userfs.mkdir(exist_ok=True)
@@ -142,15 +201,88 @@ def disk_images(b):
         implicit=[gpt, *b.glob("**/*", root=userfs)],
         description="GPT user.img",
     )
+    images = ["wfs.img", "wfs_virtio.img", "user.img", *images]
     # Interactive sessions boot copies, never the fixtures the tests expect.
-    for image in ("wfs.img", "wfs_virtio.img", "user.img"):
+    for image in images:
         b.command(
             [f"run/{image}"],
             ["cp", image, f"run/{image}"],
             inputs=[image],
             description=f"COPY run/{image}",
         )
-    return ["wfs.img", "wfs_virtio.img", "user.img"]
+    return images
+
+
+def games_image(b, mkfs):
+    """games.img: a WFS volume holding the doom example's game data under doom/.
+    The configured pack (WASMOS_GAMES_WAD_*) is fetched by a pinned URL and
+    checksum into <repo>/.cache/doom, once per checkout, and the WADs of
+    WASMOS_GAMES_EXTRA_WAD_DIR are copied beside it; both are staged into
+    games/doom/ here. The image is GAMES_IMAGE_MIN, or larger when the WADs
+    need it."""
+    root = b.root
+    archive, members, licence, _ = doom_wad_pack(b.cfg)
+    extras = doom_extra_wads(b.cfg)
+    staged = []
+    payload = 0
+    if archive:
+        fetch = root / "scripts/fetch_doom_wads.py"
+        outs = [f"games/doom/{name}" for name in (*members, licence)]
+        b.command(
+            outs,
+            [
+                b.tools["python"],
+                fetch,
+                "--archive",
+                archive,
+                "--cache-dir",
+                root / ".cache/doom",
+                "--out-dir",
+                "games/doom",
+                *members,
+                licence,
+            ],
+            implicit=[fetch],
+            description=f"FETCH {archive}",
+        )
+        staged += outs
+        payload += sum(members.values())
+    for name, path in extras.items():
+        out = f"games/doom/{name}"
+        b.command([out], ["cp", path, out], inputs=[path], description=f"COPY {out}")
+        staged.append(out)
+        payload += path.stat().st_size
+    if not staged:
+        return None
+    size = max(GAMES_IMAGE_MIN, payload + payload // 10 + GAMES_IMAGE_HEADROOM)
+    size_mib = (size + (1 << 20) - 1) >> 20
+    # games/ is populated whole, so a WAD staged under an earlier configuration
+    # (another pack, a file since removed from the extra directory) is deleted
+    # first: the image holds exactly what this configuration names.
+    keep = [Path(out).name for out in staged]
+    prune = (
+        'cd games/doom && for f in *; do case " $* " in *" $f "*) ;; '
+        '*) rm -f -- "$f" ;; esac; done'
+    )
+    b.command(
+        ["games.img"],
+        [
+            ["sh", "-c", prune, "prune", *keep],
+            [
+                f"./{mkfs}",
+                "--quiet",
+                "--uuid",
+                GAMES_UUID,
+                "--populate",
+                "games",
+                "games.img",
+                f"{size_mib}M",
+            ],
+        ],
+        implicit=[mkfs, *staged],
+        description="MKFS games.img",
+    )
+    return "games.img"
 
 
 # The aarch64 "rtc" service, by Kconfig choice (WASMOS_RTC_*): the PL031 that
@@ -164,10 +296,30 @@ RTC_RULES = {
 }
 
 
+# The packages of each switchable driver (Kconfig menu "Drivers",
+# src/drivers/BUILD.py OPTIONAL): a rule that runs one is dropped from the boot
+# rules when its driver is switched off.
+DRIVER_RULES = {
+    "WASMOS_DRV_VIRTIO_GPU": ["virtio_gpu.wap"],
+    "WASMOS_DRV_RAMFB": ["fbramfb.wap"],
+    "WASMOS_DRV_VIRTIO_INPUT": ["virtio_input.wap"],
+    "WASMOS_DRV_PS2": ["keyboard.wap", "mouse.wap"],
+    "WASMOS_DRV_VIRTIO_NET": ["virtio_net.wap"],
+    "WASMOS_DRV_VIRTIO_RNG": ["virtio_rng.wap"],
+    "WASMOS_DRV_VIRTIO_BLK": ["virtio_blk.wap"],
+}
+
+
 def boot_rules(b):
-    """The architecture's boot-FAT rules file with the configured RTC rule
-    appended, staged as default.rules."""
+    """The architecture's boot-FAT rules file without the rules of switched-off
+    drivers and with the configured RTC rule appended, staged as default.rules."""
     base = b.dir / f"devmgr/rules/default.{arch(b.cfg).name}.rules"
+    dropped = [
+        f'RUN+="system/drivers/{wap}"'
+        for symbol, waps in DRIVER_RULES.items()
+        if not b.cfg.get(symbol, False)
+        for wap in waps
+    ]
     lines = [rule for symbol, rule in RTC_RULES.items() if b.cfg.get(symbol, False)]
     extra = b.write_file(
         "devmgr-rules-config.rules",
@@ -178,11 +330,53 @@ def boot_rules(b):
     )
     b.command(
         ["devmgr-default.rules"],
-        ["sh", "-c", 'cat "$0" "$1" > devmgr-default.rules', base, extra],
+        [
+            "sh",
+            "-c",
+            # $0 the base rules, $1 the Kconfig rules, then -e <pattern> pairs.
+            # grep -v exits 1 when it keeps no line; only >1 is an error.
+            'b="$0"; x="$1"; shift; '
+            'if [ $# -eq 0 ]; then cat "$b"; else grep -v -F "$@" "$b"; [ $? -le 1 ]; fi '
+            '> devmgr-default.rules && cat "$x" >> devmgr-default.rules',
+            base,
+            extra,
+            *[a for p in dropped for a in ("-e", p)],
+        ],
         inputs=[base, extra],
         description="RULES devmgr-default.rules",
     )
     return "devmgr-default.rules"
+
+
+def net_interfaces(b):
+    """/boot/system/net/interfaces from Kconfig's "Networking" menu, in the
+    /etc/network/interfaces subset net-stack parses (net_stack_ifcfg.c): the
+    first `iface eth0 inet <dhcp|static>` stanza applies."""
+    lines = ["# Generated from Kconfig (Networking).\n"]
+    if b.cfg.WASMOS_NET_DHCP:
+        lines.append("iface eth0 inet dhcp\n")
+    else:
+        lines += [
+            "iface eth0 inet static\n",
+            f"    address {b.cfg.WASMOS_NET_ADDRESS}\n",
+            f"    netmask {b.cfg.WASMOS_NET_NETMASK}\n",
+            f"    gateway {b.cfg.WASMOS_NET_GATEWAY}\n",
+        ]
+    if b.cfg.WASMOS_NET_DNS:
+        lines.append(f"    dns-nameservers {b.cfg.WASMOS_NET_DNS.strip()}\n")
+    return b.write_file("net-interfaces", "".join(lines))
+
+
+def kernel_cmdline(b):
+    """\\kernel.cmdline from Kconfig's "Boot command line" menu."""
+    options = []
+    if b.cfg.WASMOS_CMDLINE_LOG_UART:
+        options.append("log.serial=com2")
+    if b.cfg.WASMOS_CMDLINE_LINMEM_SLOTS:
+        options.append(f"linmem.slots={b.cfg.WASMOS_CMDLINE_LINMEM_SLOTS}")
+    if b.cfg.WASMOS_CMDLINE_EXTRA:
+        options.append(b.cfg.WASMOS_CMDLINE_EXTRA.strip())
+    return b.write_file("kernel.cmdline", " ".join(options) + ("\n" if options else ""))
 
 
 def esp(b, initfs_img):
@@ -190,14 +384,14 @@ def esp(b, initfs_img):
     files = [
         (f"EFI/BOOT/{arch(b.cfg).efi_boot_name}", b.exports["bootloader"]),
         ("kernel.elf", b.exports["kernel.elf"]),
-        ("kernel.cmdline", system / "kernel.cmdline"),
+        ("kernel.cmdline", kernel_cmdline(b)),
         ("initfs.img", initfs_img),
         ("system/sysinit.rc", system / "sysinit.rc"),
         # The boot rules, per architecture like the initfs set plus the
         # configured RTC rule; installed under the one name the device manager
         # reads.
         ("system/devmgr/rules/default.rules", boot_rules(b)),
-        ("system/net/interfaces", system / "net/interfaces"),
+        ("system/net/interfaces", net_interfaces(b)),
         ("system/fonts/roboto.ttf", system / "fonts/Roboto-Regular.ttf"),
         ("system/fonts/roboto_mono.ttf", system / "fonts/RobotoMono-Regular.ttf"),
         ("system/fonts/roboto_serif.ttf", system / "fonts/RobotoSerif-Regular.ttf"),
@@ -209,6 +403,17 @@ def esp(b, initfs_img):
     trees = [
         ("system/keymaps", system / "keymaps"),
     ]
+    # Trees an option adds, removed from an existing ESP when it is off.
+    remove = []
+    if b.cfg.WASMOS_FONTS_ALL_WEIGHTS:
+        trees.append(("system/fonts/roboto", system / "fonts"))
+    else:
+        remove.append("system/fonts/roboto")
+    for symbol, waps in DRIVER_RULES.items():
+        if not b.cfg.get(symbol, False):
+            remove += [f"system/drivers/{wap}" for wap in waps]
+    if not b.cfg.WASMOS_DEMO_APPS:
+        remove += ["apps/gfx_smoke.wap", "apps/calculator.wap"]
     # The TLS trust store is fetched on demand (scripts/fetch-ca-certs.sh); an
     # empty placeholder keeps the build offline, and net-stack then reports no
     # CA store.
@@ -240,6 +445,7 @@ def esp(b, initfs_img):
                 # plan, which re-stages the placeholder.
                 "optional_present": [Path(s).is_file() for _, s in optional],
                 "dirs": dirs,
+                "remove": remove,
             },
             indent=1,
         )
@@ -274,7 +480,8 @@ def esp(b, initfs_img):
 def run_targets(b, esp_stamp, images):
     tools, out, root = b.tools, b.out, b.root
     machine = arch(b.cfg)
-    smp = SMP_CPUS if b.cfg.WASMOS_SMP else 1
+    smp = b.cfg.WASMOS_QEMU_SMP_CPUS if b.cfg.WASMOS_SMP else 1
+    memory = f"{b.cfg.WASMOS_QEMU_MEMORY_MB}M"
     deps = [esp_stamp, *images]
     ovmf_code = tools.get(machine.firmware_code_tool, "")
     ovmf_vars = tools.get(machine.firmware_vars_tool, "")
@@ -292,7 +499,9 @@ def run_targets(b, esp_stamp, images):
         "WASMOS_USERFS_IMAGE": out / "user.img",
         "WASMOS_WFS_IMAGE": out / "wfs.img",
         "WASMOS_WFS_VIRTIO_IMAGE": out / "wfs_virtio.img",
+        "WASMOS_GAMES_IMAGE": out / "games.img" if "games.img" in images else "",
         "WASMOS_QEMU_SMP_COUNT": smp,
+        "WASMOS_QEMU_MEMORY": memory,
         "PYTHONDONTWRITEBYTECODE": 1,
     }
     py = tools["python"]
@@ -362,14 +571,14 @@ def run_targets(b, esp_stamp, images):
         description="QEMU UI test",
     )
 
-    run_images = [f"run/{i}" for i in ("user.img", "wfs.img", "wfs_virtio.img")]
+    run_images = [f"run/{i}" for i in images]
     qemu = [
         qemu_bin,
         *machine.qemu_machine,
-        *machine.qemu_display,
+        *interactive_display(machine, b.cfg),
         *machine.qemu_input,
         "-m",
-        "512M",
+        memory,
         *interactive_cpu_accel(machine, tools.get("host-os", "")),
         *(["-smp", str(smp)] if smp > 1 else []),
         "-nographic",
@@ -386,11 +595,7 @@ def run_targets(b, esp_stamp, images):
         f"file,id=klog,path={out / 'syslog.log'}",
         "-device",
         "virtconsole,bus=klogbus.0,chardev=klog",
-        "-netdev",
-        "user,id=net0",
-        "-device",
-        "virtio-net-pci,netdev=net0"
-        + ("" if machine.qemu_nic_option_rom else ",romfile="),
+        *interactive_netdev(b.cfg),
         "-device",
         "virtio-rng-pci",
         "-drive",
@@ -399,23 +604,36 @@ def run_targets(b, esp_stamp, images):
         "-drive",
         f"format=raw,file=fat:rw:{out / 'esp'}",
         "-drive",
-        f"format=raw,file={out / run_images[0]}",
+        f"format=raw,file={out / 'run/user.img'}",
         # The ata driver's WFS unit; a machine without IDE has no such unit.
         *(
             [
                 "-drive",
-                f"if=ide,index=2,media=disk,format=raw,file={out / run_images[1]}",
+                f"if=ide,index=2,media=disk,format=raw,file={out / 'run/wfs.img'}",
             ]
             if machine.qemu_ide
             else []
         ),
         "-drive",
-        f"if=none,format=raw,file={out / run_images[2]},id=vwfs0",
+        f"if=none,format=raw,file={out / 'run/wfs_virtio.img'},id=vwfs0",
         "-device",
         "virtio-blk-pci,drive=vwfs0,id=vwfs,addr=0x6.0",
+        *(
+            [
+                "-drive",
+                f"if=none,format=raw,file={out / 'run/games.img'},id=games0",
+                "-device",
+                f"virtio-blk-pci,drive=games0,id=games,addr={GAMES_VIRTIO_ADDR}",
+            ]
+            if "games.img" in images
+            else []
+        ),
     ]
     b.run_target("run-qemu", qemu, deps=[esp_stamp, *run_images], description="QEMU")
     display = [a for a in qemu if a != "-nographic"]
+    if b.cfg.WASMOS_QEMU_FULL_GRAB:
+        # Kconfig offers it only on a macOS host, where QEMU's display is cocoa.
+        display += ["-display", "cocoa,full-grab=on"]
     b.run_target(
         "run-qemu-ui",
         display,

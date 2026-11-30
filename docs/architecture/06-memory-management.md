@@ -355,9 +355,9 @@ release the pin before decrementing the shared region's logical refcount.
 
 ### Pinned VA Arena (buffer overlays, rings, and any stable mapping)
 
-The **top of a WASM process's linear-memory VA window is a general-purpose
-pinned-VA arena**: every mapping that must keep a stable virtual address for its
-lifetime lands here. Consumers include all transfer-buffer overlays (compositor framebuffer
+**Linear memory above a WASM process's formal size is where pinned mappings
+go**: every mapping that must keep a stable virtual address for its lifetime
+lands there. Consumers include all transfer-buffer overlays (compositor framebuffer
 and backbuffer, font-service font data, GFX window surfaces), the per-socket
 network ring buffers
 ([Networking → Socket Data Plane](architecture/22-networking-virtio-net-and-stack.md)),
@@ -366,11 +366,17 @@ reference the same physical pages for the whole lifetime of the mapping**: a
 one-shot copy tolerates a mapping that moves between calls; a persistent shared
 mapping does not. This invariant makes that safe:
 
-> Any pinned mapping exposed to a WASM process lives in a **reserved arena at the
-> top of that process's linear-memory VA**, backed by dedicated physical pages,
-> with PTEs **established once and owned solely by the transfer-buffer mapper**
-> — never touched by the linear-memory grow/relocation path. The process heap
-> only ever commits *below* the arena.
+> Any pinned mapping exposed to a WASM process is placed **above the process's
+> formal linear-memory size** (what `memory.size` reports) at the moment it is
+> mapped, and the mapper then extends the formal size over it. It is backed by
+> dedicated physical pages, with PTEs **established once and owned solely by the
+> transfer-buffer mapper** — never touched by the linear-memory grow/relocation
+> path. Nothing below the formal size is ever a window, because every page there
+> is the guest's whether or not it has touched it; and the guest's allocator
+> never hands out a window's pages, because its next `memory.grow` returns pages
+> above the window and it resumes there (`src/libc/src/stdlib.c`). Both runtimes
+> place this way: `warp_linmem_place_phys` (`src/kernel/warp/link.cpp`) and
+> `wasm_linmem_place_overlay` (`src/kernel/wasm3/link.c`).
 
 Three failure modes this rules out, each a consequence of a mapping that changes
 underneath a holder while the physical pages it referenced stay live elsewhere:

@@ -9,6 +9,11 @@ float fabsf(float x) {
     return (x < 0.0f) ? -x : x;
 }
 
+/* f64.abs: clears the sign bit, so fabs(-0.0) is +0.0. */
+double fabs(double x) {
+    return __builtin_fabs(x);
+}
+
 float floorf(float x) {
     if (x >= 2147483648.0f || x < -2147483648.0f) {
         return x;

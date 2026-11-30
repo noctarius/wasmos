@@ -21,7 +21,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_qemu_binary
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    guest_qemu_binary,
+    requires_option,
+)
 
 
 def _best_display() -> str:
@@ -53,6 +58,7 @@ _LIBUI_BUTTON_Y = 189
 _MOUSE_STEP = 16
 
 
+@requires_option("WASMOS_DEMO_APPS")
 class LibuiClickTest(unittest.TestCase):
     """Verify that mouse clicks are delivered to libui components end-to-end."""
 

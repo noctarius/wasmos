@@ -913,6 +913,16 @@ linked feature documents for rationale and rollout plans.
   and builds and bring-up boots the aarch64 tree on aarch64-linux; QEMU batteries run on
   x86_64-linux. The harness accelerates a host-native guest (KVM, or HVF for
   aarch64 on macOS) and runs a foreign one under TCG.
+- Kconfig's top-level menus follow the system: Target, Kernel (with the boot
+  command line, which generates `\kernel.cmdline`), Drivers (the RTC choice and
+  a switch per optional driver, which drops its build, its boot rules and its
+  ESP package), User interface (keyboard layout, preferred display mode, font
+  weights), Package signing, Applications (languages, demo apps, Games),
+  Networking (static or DHCP eth0, which generates `/boot/system/net/interfaces`),
+  Emulation (RAM, CPU count, the interactive targets' NIC backend -- user NAT,
+  vmnet or a Linux bridge -- and on a macOS host QEMU's full keyboard grab) and
+  Debugging and testing (tracing, probes, the boot self-tests). Tests whose
+  subject an option removes skip through `requires_option` / `requires_driver`.
 - Developer checks: `fmt`, `fmt-check`, `lint`, and `quality` are Ninja targets
   (root `BUILD.py`) backed by `scripts/quality.sh`; only first-party source roots
   are in scope.
@@ -1001,10 +1011,12 @@ linked feature documents for rationale and rollout plans.
   -- under WARP its module, code, ring-3 address space and that root's
   publication state -- and its copied image (`test_app_churn`,
   `test_process_lifecycle`).
-- WARP's allocation tracking table and its per-root ring-3 publication states
-  are growable lists with no capacity; the driver teardown releases a ring-3
-  root's state before destroying the root, so a reused root frame is published
-  in full (`test_warp_mem_tracking`).
+- WARP's allocation tracking table and its root-keyed ring-3 publication
+  entries (blocks still in the legacy contiguous layout) are growable lists with
+  no capacity; the driver teardown releases a ring-3 root's entry before
+  destroying the root, so a reused root frame is published in full. Blocks in a
+  dedicated slot publish through a state per slot, cleared when the slot is
+  released (`test_warp_mem_tracking`).
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native
@@ -2372,11 +2384,42 @@ linked feature documents for rationale and rollout plans.
   compositor is ready when present in `sysinit`: gfx_smoke spawned, menu_bar
   as a supervised unit.
 
+- `doom` (`examples/c/doom`) runs doomgeneric (`libs/doomgeneric`, an unmodified
+  subtree): the platform layer drives the compositor entirely through
+  event-loop intents (window, client-owned surface, present, title) and parks in
+  `DG_SleepMs` on its own select set. The game data is `games.img`, a 512 MiB
+  WFS volume mounted at `/games` by its uuid. Kconfig chooses the WAD pack the
+  build downloads, pinned by checksum and cached in `.cache/doom`
+  (`scripts/fetch_doom_wads.py`): Freedoom Phase 1 and 2, either phase alone,
+  FreeDM, or id's shareware `doom1.wad` (from Debian's non-free package);
+  `WASMOS_GAMES_EXTRA_WAD_DIR` adds WADs from a host directory, and
+  `WASMOS_DOOM_IWAD` names the one Doom starts. Under
+  aarch64 WARP with HVF it presents ~17 frames a second and shows its first
+  frame within seconds of being spawned (`tests/test_doom.py`).
+- The vt forwards Ctrl, Shift and AltGr presses and releases on `vt-0` as keys of
+  their own, so a gfx app can bind a modifier.
+
 ## Applications and Language Support
 
 - `.wap` packages cover WASM and native apps, services, and drivers. C, C++,
   Zig, Go, Rust, and AssemblyScript examples are supported through shared libc
   and runtime-specific libsys wrappers.
+- libc formats with flags (`-`, `+`, space, `0`), `*` width and precision,
+  integer and string precision, `%o` and `%f`; scans with `sscanf`/`fscanf`
+  (scansets, `%n`, suppression); and has `stdin`/`stdout`/`stderr`, `fprintf`,
+  `strtod`/`atof`, `strdup`, `strncasecmp`, `exit`/`abort`, `getenv`, a `system`
+  that reports no command processor, and `assert.h`, `strings.h` and
+  `inttypes.h`. A `FILE` opened with `fopen` buffers 64 KiB in its direction
+  (`src/libc/src/stream.c`): reads, `fgetc`/`fgets`/`fscanf` and seeks inside
+  the buffered window cost no FS request, small writes leave in one, and
+  `exit()` flushes what is pending; the standard streams stay unbuffered, and
+  `ungetc`, `fputc`/`putc` and `rewind` exist. Guests compile with `-mno-nontrapping-fptoint`: WARP does not
+  implement the saturating float-to-int conversions clang otherwise emits.
+- A transfer-buffer overlay window is placed above the module's formal
+  linear-memory size, which the mapper extends over it, under both runtimes;
+  libc's `malloc` resumes above any window `memory.grow` reports past its limit.
+  Under WARP this commits the module's whole formal size, which a lazily
+  touched module did not commit before.
 - An app's link-time memory lives in its manifest's `[link]` section
   (`stack_size`/`initial_memory`/`max_memory`, bytes), read at configure time by
   `wasmos_add_wasm_c_app_target`; passing the old

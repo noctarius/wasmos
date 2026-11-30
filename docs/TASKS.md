@@ -67,16 +67,16 @@ Source: `architecture/06-memory-management.md`,
   (`src/kernel/phys_map.c`) and, under WARP, unmapped from the linear-memory
   slot at reap before its decommit would free the firmware frames.
   `tests/test_phys_map.py`, `test_phys_map`, `test_physmem`.
-- [ ] [BUG][P2] `warp_linmem_place_phys` panics the kernel when the window it
-  picks lies past the module's current wasm size: its commit probe
-  (`getLinearMemoryRegion`) throws, and an uncaught C++ exception in the kernel
-  is a panic. The scan is bounded by the slot's reserved capacity and the heap
-  configuration, not by what the module may address, and it starts no lower
-  than 2 MiB when the reservation allows. Any guest with `initial_memory` under
-  about 2 MiB that calls `xfer_buffer_map`, `region_alloc`, `block_buffer_map`
-  or `phys_map` under WARP takes the kernel down; acpi-bus did, with 128 KiB,
-  until it was given 4 MiB. The placement must stay inside the module's wasm
-  size and answer `WASMOS_ERR_LINMEM_NO_WINDOW` otherwise.
+- [x] [BUG][P1] A WARP overlay window shared pages with the guest's heap.
+  `warp_linmem_place_phys` placed a window above WARP's lazy commit frontier,
+  which lies inside the module's formal memory, and libc's `malloc` bumped its
+  cursor through any window committed above the heap. Doom's zone heap and its
+  window surface shared pages, and the engine trapped one frame in. Windows now
+  go above the formal size, which the mapper extends over them before its
+  commit probe (so the probe can no longer throw past the module's size), and
+  `malloc` starts from `__heap_end` and resumes above whatever `memory.grow`
+  reports was committed past its limit. Regression:
+  2026-11-30-heap-grows-through-overlay (`tests/test_xfer_map_alias.py`).
 - [ ] [BUG][P2] WARP's `framebuffer_map` remaps the framebuffer's frames into
   the linear-memory slot (`paging_map_4k` on the slot alias) and records
   nothing, so the slot decommit at reap passes the framebuffer's frames to
@@ -707,6 +707,13 @@ Source: `architecture/13-runtime-and-packaging.md`,
 `architecture/14-libsys-and-service-runtime.md`, and
 `architecture/15-drivers-and-services.md`.
 
+- [ ] [BUG][P2] The wamos-script broker is started only by a kernel self-test:
+  `kernel_selftest_spawn_script_broker` (`src/kernel/kernel_selftest_runtime.c`)
+  spawns it and then drives initfs `apps/hello.rc` through it, and nothing else
+  starts it, so the system's `#!` support depends on a test running at every
+  boot. With `WASMOS_BOOT_SELFTESTS` off the call is kept for that reason. Start
+  the broker as a service (sysinit or a supervised unit) and leave the test only
+  driving it.
 - [ ] [FEATURE][P2] Give the non-C entry shims a real `argv`. The C `crt1`
   (`src/libc/src/startup.c`) now calls `main(argc, argv)` from
   `wasmos_startup_argv()`, but the Rust, Go, Zig and AssemblyScript shims
@@ -729,8 +736,7 @@ Source: `architecture/13-runtime-and-packaging.md`,
   argv)` and needs its own guest check.
 - [ ] [ENHANCEMENT][P2] Close the remaining WARP refinement TODOs (host-call coverage itself is
   broad): audit `libs/warp` for mutable state shared between modules
-  (`FIXME(smp-warp)` at `warp_runtime_enter`, `src/kernel/warp/shim.cpp`); reserve
-  overlay windows against real heap growth (`link.cpp`); write-combining
+  (`FIXME(smp-warp)` at `warp_runtime_enter`, `src/kernel/warp/shim.cpp`); write-combining
   PAT for framebuffer/scanout (`link.cpp:2145`); enable W^X once kernel paging
   supports per-4K remap, and define `MemUtils::setPermissionRX`/`RW`/`RWX`
   (`src/kernel/warp/mem_utils_kernel.cpp`), which are deliberately undefined until
@@ -2396,6 +2402,36 @@ Other graphics/VT/UI:
   reads and writes at offset -1 (`tests/test_xfer_map_alias.py`); before the
   fix the read took a kernel translation fault on aarch64 WARP. Host cases in
   `test_xfer_buffer_object`. Regression: 2026-11-29-warp-xfer-offset-wrap.
+- [x] [ENHANCEMENT][P2] Buffer libc's stdio streams. A `FILE` was unbuffered:
+  every `fread` is an `xfer_buffer` acquire, grant and release plus a synchronous
+  FS round trip, and every `fseek` another. Doom's `R_Init` reads each texture and
+  sprite lump with a seek and a read, thousands of them, and takes ~130 s under
+  HVF before the first frame (`tests/test_doom.py` waits 600 s for it). A per-
+  stream read buffer, with `fseek` inside it moving only the position, would turn
+  runs of adjacent lumps into one read each; `fgetc`/`fscanf` would stop costing
+  a round trip per byte. Done: `src/libc/src/stream.c` keeps a 64 KiB buffer per
+  file stream, a seek inside it moves only the position, and `exit()` flushes
+  pending writes; `tests/unit/test_libc_stream.c` counts the read/write/lseek
+  calls. `tests/test_doom.py` (boot, first frame, 35 frames, keys) now passes in
+  25 s under HVF.
+- [ ] [BUG][P2] Doom's F2 (save), F3 (load) and F4 (volume) never arrive: on vt-0
+  the vt takes F2..F4 as slot-switch hotkeys before forwarding
+  (`vt_handle_key_notify`), so a gfx app cannot bind them. The menu reaches the
+  same functions.
+- [ ] [ENHANCEMENT][P3] Doom does not survive a compositor restart: it follows the
+  "gfx" name only until the first bind (`examples/c/doom/doom_wasmos.c`,
+  `on_gfx_bound`), so a restarted compositor leaves it presenting to a dead
+  endpoint. Re-create the window and re-attach the surface on a new bind.
+- [ ] [TEST][P2] Run `tests/test_doom.py` under wasm3. The engine's render loop
+  makes no host call for whole frames, and a wasm3 guest is not preempted
+  between host calls, so on a single-CPU wasm3 tree Doom can hold its CPU for a
+  frame at a time. Only the aarch64 WARP SMP tree has run it.
+- [ ] [TEST][P2] Check the other languages' allocators against a non-contiguous
+  `memory.grow`. Since a WARP overlay window is committed above the module's
+  formal size, the next `memory.grow` returns pages above the window, not where
+  the allocator's last pages ended. libc's `malloc` handles it
+  (2026-11-30-heap-grows-through-overlay); the Rust, Zig, TinyGo and
+  AssemblyScript allocators have not been checked.
 
 ## arm64 Port
 

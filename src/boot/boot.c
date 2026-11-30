@@ -369,9 +369,14 @@ static int capture_framebuffer_from_pci_config(EFI_SYSTEM_TABLE* system,
 }
 #endif /* __x86_64__ */
 
-/* The desktop's preferred size, and the bound on every other choice. */
+/* The desktop's preferred size, and the bound on every other choice. The build
+ * passes Kconfig's WASMOS_DISPLAY_WIDTH/HEIGHT (src/boot/BUILD.py). */
+#ifndef GOP_PREFERRED_WIDTH
 #define GOP_PREFERRED_WIDTH 1280u
+#endif
+#ifndef GOP_PREFERRED_HEIGHT
 #define GOP_PREFERRED_HEIGHT 800u
+#endif
 
 /* Switches the GOP to the preferred mode before its geometry is captured:
  * exactly GOP_PREFERRED_WIDTH x GOP_PREFERRED_HEIGHT when offered, otherwise the

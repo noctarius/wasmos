@@ -431,6 +431,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-DWASMOS_IRQ_MODE={2 if cfg.WASMOS_IRQ_IOAPIC else 1 if cfg.WASMOS_IRQ_LAPIC else 0}",
         f"-DWASMOS_SMP={cfg.flag('WASMOS_SMP')}",
         f"-DWASMOS_SCHED_CALLER_CPU_BIAS={cfg.flag('WASMOS_SCHED_CALLER_CPU_BIAS')}",
+        f"-DWASMOS_BOOT_SELFTESTS={cfg.flag('WASMOS_BOOT_SELFTESTS')}",
     ]
     if cfg.WASMOS_SCHED_SMP_STRESS:
         kernel.append("-DWASMOS_SCHED_SMP_STRESS=1")
@@ -497,6 +498,13 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         # ordered CPU. Atomic read-modify-write ops are NOT executed by either
         # runtime; a module that emits one fails to compile when spawned.
         "-matomics",
+        # The saturating float-to-int conversions (0xFC 0x00..0x07) are on in
+        # clang's default wasm CPU but WARP does not implement them, so a guest
+        # that converts a float to an integer would not compile when spawned.
+        # Without the feature clang emits the trapping i32/i64.trunc forms,
+        # which both runtimes execute; C leaves an out-of-range conversion
+        # undefined, so trapping on one is a permitted outcome.
+        "-mno-nontrapping-fptoint",
         "-nostdlib",
         "-ffreestanding",
         "-fno-builtin",

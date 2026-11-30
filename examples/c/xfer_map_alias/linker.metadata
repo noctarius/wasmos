@@ -13,10 +13,11 @@ heap_pages = 16
 
 # wasmos_xfer_buffer_map places its overlay above the 2 MiB floor and clear of
 # the heap, so linear memory has to reach past it for the mapping to land at
-# all. Same reasoning and same size as net_tcp_echo's socket rings.
+# all. The ceiling leaves the heap room to grow past the mapping, which the
+# heap case allocates its way through (up to 8 MiB of 64 KiB blocks).
 [link]
 initial_memory = 4194304
-max_memory = 4194304
+max_memory = 16777216
 
 [[capabilities]]
 name = "ipc.basic"

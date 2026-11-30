@@ -112,6 +112,38 @@ static int test_malloc_overflow(void) {
     return 0;
 }
 
+/* strtod: sign, fraction, exponent, and where parsing stopped. Values that are
+ * exact in binary are compared exactly; the others within a relative bound,
+ * since the parser scales a 19-digit mantissa rather than rounding correctly. */
+static int near(double got, double want) {
+    double diff = got - want;
+    if (diff < 0)
+        diff = -diff;
+    return diff <= (want < 0 ? -want : want) * 1e-12;
+}
+
+static int test_strtod(void) {
+    char* end = NULL;
+    if (strtod("1.5", NULL) != 1.5)
+        return __LINE__;
+    if (strtod("  -0.25xyz", &end) != -0.25 || *end != 'x')
+        return __LINE__;
+    if (!near(strtod("3.14159", NULL), 3.14159))
+        return __LINE__;
+    if (strtod("2e3", NULL) != 2000.0 || strtod("2.5E-1", NULL) != 0.25)
+        return __LINE__;
+    /* An exponent marker without digits is not part of the number. */
+    if (strtod("7e", &end) != 7.0 || *end != 'e')
+        return __LINE__;
+    if (strtod(".5", NULL) != 0.5 || strtod("+4.", NULL) != 4.0)
+        return __LINE__;
+    if (strtod("abc", &end) != 0.0 || *end != 'a')
+        return __LINE__;
+    if (atof("1.0") != 1.0)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -125,6 +157,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_overflow_just_above_max),
         WASMOS_TEST_CASE(test_max_exact),
         WASMOS_TEST_CASE(test_malloc_overflow),
+        WASMOS_TEST_CASE(test_strtod),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

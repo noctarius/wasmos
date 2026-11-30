@@ -1,5 +1,6 @@
-/* test_libc_stdio.c - unit tests for the wasmos libc vsnprintf format engine.
- * Compiled against the real stdio.c + string.c sources on the host.
+/* test_libc_stdio.c - unit tests for the wasmos libc vsnprintf format engine
+ * and the sscanf scan engine. Compiled against the real stdio.c, scanf.c and
+ * string.c sources on the host.
  *
  * Only the buffer-formatting half of stdio.c is covered: snprintf writes into
  * the caller's buffer and never reaches the console, so the specifier set, the
@@ -144,6 +145,157 @@ static int test_width_padding(void) {
     return 0;
 }
 
+/* ---- flags, precision, %o and %f ---- */
+static int test_string_precision(void) {
+    char buf[32];
+    /* Doom prints 8-byte lump names, which are not NUL-terminated, with %.8s. */
+    static const char lump[8] = {'S', 'T', 'C', 'F', 'N', '0', '3', '3'};
+    snprintf(buf, sizeof(buf), "[%.8s]", lump);
+    if (!streq(buf, "[STCFN033]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%.3s]", "abcdef");
+    if (!streq(buf, "[abc]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%.*s]", 2, "abcdef");
+    if (!streq(buf, "[ab]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%5.2s]", "abc");
+    if (!streq(buf, "[   ab]"))
+        return __LINE__;
+    return 0;
+}
+
+static int test_integer_precision(void) {
+    char buf[32];
+    /* The lump-name builders: STCFN%.3d, WIA%d%.2d%.2d, CWILV%2.2d. */
+    snprintf(buf, sizeof(buf), "STCFN%.3d", 33);
+    if (!streq(buf, "STCFN033"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "WIA%d%.2d%.2d", 0, 1, 2);
+    if (!streq(buf, "WIA00102"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "CWILV%2.2d", 7);
+    if (!streq(buf, "CWILV07"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%.0d]", 0);
+    if (!streq(buf, "[]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%.3d", -5);
+    if (!streq(buf, "-005"))
+        return __LINE__;
+    /* A precision disables zero padding. */
+    snprintf(buf, sizeof(buf), "%06.3d", 5);
+    if (!streq(buf, "   005"))
+        return __LINE__;
+    return 0;
+}
+
+static int test_flags(void) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "[%-5d]", 42);
+    if (!streq(buf, "[42   ]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%-6s]", "ab");
+    if (!streq(buf, "[ab    ]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%+d %+d % d", 3, -3, 4);
+    if (!streq(buf, "+3 -3  4"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%*d]", 4, 7);
+    if (!streq(buf, "[   7]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%*d]", -4, 7);
+    if (!streq(buf, "[7   ]"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%05d", -42);
+    if (!streq(buf, "-0042"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "[%-3c]", 'x');
+    if (!streq(buf, "[x  ]"))
+        return __LINE__;
+    return 0;
+}
+
+static int test_octal_and_short(void) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%o", 8u);
+    if (!streq(buf, "10"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%hhd %hu", 300, 70000u);
+    if (!streq(buf, "44 4464"))
+        return __LINE__;
+    return 0;
+}
+
+static int test_fixed(void) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%f", 1.5);
+    if (!streq(buf, "1.500000"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%.2f", 3.14159);
+    if (!streq(buf, "3.14"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%.2f", 2.999);
+    if (!streq(buf, "3.00"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%.0f", 7.0);
+    if (!streq(buf, "7"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%8.3f|%-8.1f|", -0.25, 2.0);
+    if (!streq(buf, "  -0.250|2.0     |"))
+        return __LINE__;
+    snprintf(buf, sizeof(buf), "%f", (float)0.0f);
+    if (!streq(buf, "0.000000"))
+        return __LINE__;
+    return 0;
+}
+
+/* ---- sscanf ---- */
+static int test_sscanf_integers(void) {
+    int a = 0;
+    int b = 0;
+    unsigned int x = 0;
+    if (sscanf(" 0x1F", " 0x%x", &x) != 1 || x != 0x1Fu)
+        return __LINE__;
+    /* m_misc.c tries " 0x%x" first; a decimal must fail that match, not EOF. */
+    if (sscanf("12", " 0x%x", &x) != 0)
+        return __LINE__;
+    if (sscanf(" 017", " 0%o", &x) != 1 || x != 15u)
+        return __LINE__;
+    if (sscanf("  -42 7", "%d %d", &a, &b) != 2 || a != -42 || b != 7)
+        return __LINE__;
+    if (sscanf("0x10 010 9", "%i %i %i", &a, &b, &x) != 3 || a != 16 || b != 8 || x != 9u)
+        return __LINE__;
+    if (sscanf("", "%d", &a) != EOF)
+        return __LINE__;
+    if (sscanf("abc", "%d", &a) != 0)
+        return __LINE__;
+    if (sscanf("12345", "%3d%d", &a, &b) != 2 || a != 123 || b != 45)
+        return __LINE__;
+    return 0;
+}
+
+static int test_sscanf_strings(void) {
+    char name[16];
+    char rest[32];
+    int n = 0;
+    char c = 0;
+    /* m_config.c's line format: a key, then the rest of the line. */
+    if (sscanf("key_up   \"some value\"\nnext", "%15s %31[^\n]", name, rest) != 2)
+        return __LINE__;
+    if (!streq(name, "key_up") || !streq(rest, "\"some value\""))
+        return __LINE__;
+    if (sscanf("abcdef", "%3s%n", name, &n) != 1 || !streq(name, "abc") || n != 3)
+        return __LINE__;
+    if (sscanf("x=5", "%c=%d", &c, &n) != 2 || c != 'x' || n != 5)
+        return __LINE__;
+    if (sscanf("100%", "%d%%", &n) != 1 || n != 100)
+        return __LINE__;
+    if (sscanf("aaab", "%*[a]%c", &c) != 1 || c != 'b')
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -158,6 +310,13 @@ int main(void) {
         WASMOS_TEST_CASE(test_llx),
         WASMOS_TEST_CASE(test_zu),
         WASMOS_TEST_CASE(test_zd),
+        WASMOS_TEST_CASE(test_string_precision),
+        WASMOS_TEST_CASE(test_integer_precision),
+        WASMOS_TEST_CASE(test_flags),
+        WASMOS_TEST_CASE(test_octal_and_short),
+        WASMOS_TEST_CASE(test_fixed),
+        WASMOS_TEST_CASE(test_sscanf_integers),
+        WASMOS_TEST_CASE(test_sscanf_strings),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

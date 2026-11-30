@@ -11,7 +11,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_arch,
+    requires_driver,
+)
 
 # The mode the bootloader picks on ramfb: the largest it offers within 1280x800.
 # edk2 allocates the buffer for exactly this mode, so every runtime mode must
@@ -34,6 +39,7 @@ def ppm_size(path):
     reason="ramfb is the aarch64 display; x86_64 changes modes through the Bochs VBE "
     "adapter (framebuffer_pci)",
 )
+@requires_driver("WASMOS_DRV_RAMFB")
 class RamfbModeTests(unittest.TestCase):
     """A display mode requested from the compositor reaches QEMU's ramfb.
 

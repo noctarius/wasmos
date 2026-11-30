@@ -7,7 +7,12 @@ import tempfile
 import threading
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, default_kernel_path
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    default_kernel_path,
+    requires_driver,
+)
 
 # Positive server: cert signed by the bundled test CA, SAN IP:10.0.2.2.
 # Negative server: a DIFFERENT self-signed cert NOT signed by the bundled CA.
@@ -171,6 +176,8 @@ def _spawn_tls_server(cert: str, key: str, port: int) -> socket.socket:
     return srv
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_driver("WASMOS_DRV_VIRTIO_RNG")
 class NetStackHttpsVerifyE2ETest(unittest.TestCase):
     """Milestone C: curl https:// with real chain + hostname verification.
 

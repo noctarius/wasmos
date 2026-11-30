@@ -7,7 +7,7 @@
  * several return 0 where ISO C requires NaN. The accuracy notes below bound the
  * error over the stated range only.
  *
- * fabsf is exact.
+ * fabsf and fabs are exact.
  *
  * floorf/ceilf round via a 32-bit integer conversion and return |x| >= 2^31
  * unchanged (already integral at that magnitude). A NaN argument reaches the
@@ -36,6 +36,7 @@
  * log error of up to ~0.08 absolute just below each power of two, so results
  * there can be off by a few percent; a fractional y with x <= 0 returns 0. */
 float fabsf(float x);
+double fabs(double x);
 float floorf(float x);
 float ceilf(float x);
 float fmodf(float x, float y);

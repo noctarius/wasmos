@@ -373,7 +373,7 @@ lives in one place, `scripts/sdk/wasmos-clang`.
 | Library | Contents |
 |---|---|
 | `crt1.o` | the `wasmos_main` export and the bridge to `main()` |
-| `libc.a` | `string`, `stdio`, `stdlib`, `ctype`, `math`, `unistd`, `spawn_info`, `ipc_managed`, `script` |
+| `libc.a` | `string`, `stdio` (with `scanf` and buffered `FILE` streams), `stdlib` (with `process`: `exit`, `abort`, `getenv`, `system`), `ctype`, `math`, `unistd`, `spawn_info`, `ipc_managed`, `script` |
 | `libsys.a` | coroutines, IPC futures, the service runtime |
 | `libmonocypher.a` | [Monocypher](../libs/monocypher) 4.0.3: Ed25519, X25519, BLAKE2b, ChaCha20-Poly1305, Argon2, SHA-512; not linked by default, an app adds `-lmonocypher` (`examples/c/crypto_smoke`). C and C++ only: the Rust, Zig and TinyGo drivers do not pass library arguments to the link, and AssemblyScript has no link step |
 
@@ -385,6 +385,14 @@ the packed `(domain, code)` values single-sourced in `abi/errors.yaml` (see
 `skills/wasmos-add-error`), and a parallel POSIX `errno` channel would reintroduce
 exactly the ambiguity that model removes. `wasmos/abi/wasmos_status.h` is the
 header that answers "what went wrong".
+
+Every guest is compiled with `-mno-nontrapping-fptoint`: clang's default wasm CPU
+turns on the saturating float-to-int conversions (`0xFC 0x00..0x07`), which WARP
+does not implement, so a module containing one would not compile when spawned.
+Without the feature clang emits the trapping `i32/i64.trunc` forms both runtimes
+execute; C leaves an out-of-range conversion undefined, and a trap is one of its
+permitted outcomes. The flag is set in both `scripts/sdk/wasmos-clang` and the
+wasm32 profile of `scripts/buildgen/toolchains.py`.
 
 There is also no `libclang_rt.builtins-wasm32.a`, and the gap is narrower than a
 freestanding target usually implies. WebAssembly has native i64 divide, remainder

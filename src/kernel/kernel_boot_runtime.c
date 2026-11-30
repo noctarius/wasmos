@@ -711,9 +711,9 @@ void kernel_boot_tlb_shootdown_test(uint32_t init_pid) {
  * slot (above the identity map, which a fresh root does not have) to different
  * frames; the boot CPU switches between them and reads the VA in each, several
  * times over, with interrupts masked so nothing else switches roots. Every read
- * must return the frame of the root it was made in: a translation cached in
- * one root must never answer in another, now that a root switch keeps the
- * other roots' entries under their ASIDs. aarch64 only: an x86_64 root switch
+ * must return the frame of the root it was made in: a root switch keeps the
+ * other roots' entries cached under their ASIDs, and none of them may answer
+ * in this root. aarch64 only: an x86_64 root switch
  * reloads CR3, which drops every entry. */
 #define ASID_TEST_VA 0x0000004000000000ULL
 #define ASID_TEST_ROUNDS 8u

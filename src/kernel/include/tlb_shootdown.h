@@ -31,10 +31,14 @@ void tlb_shootdown_cpu_online(uint32_t cpu);
  * when a panic is in progress, since a stopped CPU never acknowledges. */
 void tlb_shootdown_range(uint64_t va, uint64_t len);
 
-/* The signal handler's half: if the calling CPU `self` has a pending request,
- * invalidate the published range locally and acknowledge it. Returns 1 when a
- * request was serviced, 0 when none was pending (the signal was someone
- * else's). Takes no lock; safe in an NMI. */
+/* The signal handler's half, run first on every signal: if the calling CPU
+ * `self` has a pending request, invalidate the published range locally and
+ * acknowledge it. Returns 1 when the signal is accounted to shootdown signals
+ * sent to this CPU, 0 when none is owed -- the signal was someone else's (on
+ * x86_64 an NMI injected for diagnosis), and the caller handles it as such.
+ * A foreign signal that arrives between a request's mark and its own signal
+ * services the request and is taken as its signal; the request's signal then
+ * counts as foreign. Takes no lock; safe in an NMI. */
 int tlb_shootdown_service(uint32_t self);
 
 /* Architecture hooks the protocol calls. */

@@ -957,11 +957,12 @@ enum {
     NMI_REG_RSP = 18,
 };
 
-/* C side of isr_nmi. The NMI carries two signals: a TLB shootdown request
- * (tlb_shootdown.h), serviced here and returned from, and kpanic's stop. During
- * a panic every NMI goes to kpanic_nmi, which halts; an NMI that carried no
- * shootdown request goes there too, which logs it and returns. regs is
- * borrowed for the call. */
+/* C side of isr_nmi. The NMI carries a TLB shootdown signal
+ * (tlb_shootdown.h), kpanic's stop, or a diagnosis request injected from
+ * outside. A pending shootdown request is serviced first, whatever the NMI was.
+ * An NMI accounted to shootdown signals returns here; every other one, and
+ * every NMI during a panic, goes to kpanic_nmi, which halts during a panic and
+ * otherwise logs and dumps the thread table. regs is borrowed for the call. */
 void x86_nmi_handler(uint64_t* regs) {
     if (tlb_shootdown_service(cpu_local()->cpu_id) && !kpanic_in_progress()) {
         return;

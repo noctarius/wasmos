@@ -7,7 +7,8 @@ paging_unmap_4k must leave no CPU able to use the translation it removed. The
 boot option debug.tlb_shootdown_test=1 pins a reader to every CPU but CPU 0;
 each caches a translation of a kernel-half test page mapped to frame A, CPU 0
 remaps the page to frame B with paging_unmap_4k and paging_map_4k alone, and
-every reader reads it again. A reader that reads A used a stale translation.
+every reader reads it again with preemption off throughout, so no root switch
+can drop its entry. A reader that reads A used a stale translation.
 
 Regression: 2026-11-29-x86-local-only-invalidation -- x86_64 invalidated a
 changed mapping on the calling CPU only (INVLPG), so every other CPU kept

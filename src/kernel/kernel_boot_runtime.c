@@ -491,10 +491,11 @@ void kernel_boot_run_scheduler_loop(void) {
  * fills from the bottom and never reaches in a test boot.
  *
  * Every wait blocks on g_tlb_test.event except one: between its two reads a
- * reader spins. Blocking there would switch its CPU to the idle thread and its
- * root, and the root switch drops the very translation under test. That window
- * lasts from the reader's first read to the coordinator's remap, which
- * follows as soon as every reader has read. */
+ * reader spins with preemption disabled. Blocking or being preempted there
+ * would switch its CPU to another thread and root, and the root switch drops
+ * the very translation under test, so the second read would pass whatever the
+ * unmap did. That window lasts from the reader's first read to the
+ * coordinator's remap, which follows as soon as every reader has read. */
 #define TLB_TEST_VA (KERNEL_MMIO_DEVICE_VA + KERNEL_MMIO_DEVICE_BYTES - 0x1000ULL)
 #define TLB_TEST_MARK_A 0x7A7A00A1u
 #define TLB_TEST_MARK_B 0x7A7A00B2u
@@ -564,16 +565,24 @@ static int tlb_test_wait(const uint32_t* value, uint32_t want, uint8_t at_least)
 static process_run_result_t tlb_test_reader_entry(process_t* process, void* arg) {
     uint32_t cpu = (uint32_t)(uintptr_t)arg;
     if (tlb_test_wait(&g_tlb_test.phase, TLB_TEST_PHASE_A, 0) != 0 ||
-        __atomic_load_n(&g_tlb_test.phase, __ATOMIC_ACQUIRE) != TLB_TEST_PHASE_A ||
-        tlb_test_read() != TLB_TEST_MARK_A) {
+        __atomic_load_n(&g_tlb_test.phase, __ATOMIC_ACQUIRE) != TLB_TEST_PHASE_A) {
+        goto out;
+    }
+    /* The one spin: see the comment above TLB_TEST_VA. Preemption goes off
+     * before the read that caches the translation and stays off until the
+     * second read, so no root switch can fall between them. Reading on while
+     * CPU 0 remaps would fault between its unmap and map, so the spin reads
+     * only the phase. */
+    preempt_disable();
+    if (tlb_test_read() != TLB_TEST_MARK_A) {
+        preempt_enable();
         goto out;
     }
     tlb_test_publish(&g_tlb_test.warmed, 0);
-    /* The one spin: see the comment above TLB_TEST_VA. Reading on while CPU 0
-     * remaps would fault between its unmap and map, so only the phase is read. */
     for (;;) {
         uint32_t phase = __atomic_load_n(&g_tlb_test.phase, __ATOMIC_ACQUIRE);
         if (phase == TLB_TEST_PHASE_ABORT) {
+            preempt_enable();
             goto out;
         }
         if (phase == TLB_TEST_PHASE_B) {
@@ -583,6 +592,7 @@ static process_run_result_t tlb_test_reader_entry(process_t* process, void* arg)
     }
     g_tlb_test.seen[cpu] = tlb_test_read();
     g_tlb_test.cpu_mismatch[cpu] = cpu_local()->cpu_id != cpu ? 1u : 0u;
+    preempt_enable();
     tlb_test_publish(&g_tlb_test.finished, 0);
 out:
     process_set_exit_status(process, 0);

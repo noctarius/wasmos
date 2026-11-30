@@ -54,6 +54,16 @@ SHADOW_TOOLS = [
 BRINGUP_MARKER = "[test] preempt ok"
 
 
+def interactive_display(machine, cfg):
+    """The architecture's display device, sized to the preferred resolution:
+    a virtio GPU offers no mode larger than its xres/yres (QEMU's default
+    1280x800), so the boot loader could not choose a larger one."""
+    size = f",xres={cfg.WASMOS_DISPLAY_WIDTH},yres={cfg.WASMOS_DISPLAY_HEIGHT}"
+    return [
+        a + size if a.startswith("virtio-gpu-pci") else a for a in machine.qemu_display
+    ]
+
+
 def interactive_netdev(cfg):
     """The -netdev and NIC arguments of the interactive run targets, from the
     "Network backend" choice in Kconfig. The test targets keep user-mode NAT
@@ -316,6 +326,12 @@ def esp(b, initfs_img):
     trees = [
         ("system/keymaps", system / "keymaps"),
     ]
+    # Trees an option adds, removed from an existing ESP when it is off.
+    remove = []
+    if b.cfg.WASMOS_FONTS_ALL_WEIGHTS:
+        trees.append(("system/fonts/roboto", system / "fonts"))
+    else:
+        remove.append("system/fonts/roboto")
     # The TLS trust store is fetched on demand (scripts/fetch-ca-certs.sh); an
     # empty placeholder keeps the build offline, and net-stack then reports no
     # CA store.
@@ -347,6 +363,7 @@ def esp(b, initfs_img):
                 # plan, which re-stages the placeholder.
                 "optional_present": [Path(s).is_file() for _, s in optional],
                 "dirs": dirs,
+                "remove": remove,
             },
             indent=1,
         )
@@ -476,7 +493,7 @@ def run_targets(b, esp_stamp, images):
     qemu = [
         qemu_bin,
         *machine.qemu_machine,
-        *machine.qemu_display,
+        *interactive_display(machine, b.cfg),
         *machine.qemu_input,
         "-m",
         memory,

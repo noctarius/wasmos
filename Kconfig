@@ -144,6 +144,54 @@ endchoice
 
 endmenu
 
+menu "User interface"
+
+choice
+    prompt "Keyboard layout"
+    default WASMOS_KEYMAP_US
+    help
+      The layout the vt decodes keys with, read from /boot/system/keymaps
+      once the filesystem is up; until then, and if the file cannot be
+      read, the vt's built-in US layout decodes. Every layout file is
+      installed whichever is chosen.
+
+config WASMOS_KEYMAP_US
+    bool "US (QWERTY)"
+
+config WASMOS_KEYMAP_DE_NODEADKEYS
+    bool "German (QWERTZ, no dead keys)"
+
+endchoice
+
+config WASMOS_DISPLAY_WIDTH
+    int "Preferred display width"
+    range 640 3840
+    default 1280
+
+config WASMOS_DISPLAY_HEIGHT
+    int "Preferred display height"
+    range 480 2160
+    default 800
+    help
+      The boot loader switches the firmware's display to exactly
+      WASMOS_DISPLAY_WIDTH x WASMOS_DISPLAY_HEIGHT when the firmware offers
+      it, and otherwise to the largest mode within it. On aarch64 the run
+      targets also size QEMU's virtio GPU to it (xres/yres), since the GPU
+      offers nothing larger than its own size. The test harness keeps
+      QEMU's default display, so tests see 1280x800 whatever this is.
+
+config WASMOS_FONTS_ALL_WEIGHTS
+    bool "Install every Roboto weight and style"
+    default n
+    help
+      The font service loads Roboto, Roboto Mono and Roboto Serif Regular
+      (/boot/system/fonts/roboto*.ttf), and only those are installed by
+      default. This also installs all 50 weights and italics of the three
+      families from scripts/system/fonts under /boot/system/fonts/roboto/
+      (about 8 MiB), for apps that open a font file themselves.
+
+endmenu
+
 menu "Package signing"
 
 config WASMOS_SIGNING_KEY

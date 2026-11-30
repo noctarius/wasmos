@@ -33,6 +33,7 @@ extern "C" {
  * Track large warp_kmalloc allocations so ring-3 phys-range queries work. */
 extern "C" void warp_mem_kmalloc_register(uint64_t phys, uint64_t pages, uint64_t data_offset);
 extern "C" void warp_mem_kmalloc_unregister(uint64_t phys);
+extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base);
 #endif
 
 /* Physical base of a page-backed allocation's kernel-alias pointer.  Routes
@@ -594,6 +595,9 @@ static void warp_linmem_slot_free_pid(uint32_t pid) {
     if (!cfg || cfg->linmem_slot == LINMEM_SLOT_NONE) {
         return;
     }
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    warp_mem_ring3_linmem_slot_forget(cfg->linmem_va_base);
+#endif
     linmem_slot_decommit(cfg->linmem_va_base, cfg->linmem_committed_pages);
     linmem_slot_release(cfg->linmem_slot);
     cfg->linmem_slot = LINMEM_SLOT_NONE;

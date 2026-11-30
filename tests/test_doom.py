@@ -21,6 +21,10 @@ libc's stdio. What each stage pins:
 
 The games image is attached with snapshot=on: Doom writes its config and
 savegames beside the WADs, and a test must not change the fixture.
+
+CI configures without the games image, so the test skips there: start-up takes
+minutes under TCG (see the R_Init note below). It runs wherever the tree is
+configured with WASMOS_GAMES_IMAGE, the default.
 """
 
 import os

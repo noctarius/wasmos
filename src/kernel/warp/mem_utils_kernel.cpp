@@ -154,18 +154,24 @@ static MmapEntry* find_entry_by_phys(uint64_t phys) {
     return nullptr;
 }
 
-/* Last linear-memory publication for one user root, so a re-publication can tell an
+/* Last linear-memory publication into one user root, so a re-publication can tell an
  * incremental extension (same base, same phys identity, more pages — map only the tail)
- * from a relocation (unmap the old range first).  32 slots, and when they are all taken
- * by other roots the lookup falls back to slot 0 and that root's state is overwritten,
- * which costs a redundant full remap rather than correctness.
+ * from a relocation (unmap the old range first).  Two homes:
  *
- * g_ring3_linmem_lock guards only the choice of a slot for a root, and a free slot is
- * marked with the root inside that section, so two roots cannot claim one free slot.
- * Each slot's own `lock` (noirq flavour, like g_mmap_lock) is held from the state
- * comparison through the page-table writes to the state update, so two publications
- * for the same root cannot interleave their unmap and map walks while publications
- * for different roots proceed in parallel.  A slot lock nests outside g_mmap_lock. */
+ *  - a block in a dedicated VA slot publishes through g_ring3_slot_maps, one state per
+ *    slot (the VA layout fixes the slot count, and a slot has one owner at a time).
+ *    warp_mem_ring3_linmem_slot_forget clears it when the slot is released, so the
+ *    next owner -- whose root may be a recycled frame of the old one -- starts with a
+ *    full publication;
+ *  - a block still in the legacy contiguous layout publishes through
+ *    g_ring3_linmem_maps, keyed by root.  Its entry is dropped when the block moves
+ *    into a slot.  When all 32 are taken the lookup falls back to entry 0, whose root
+ *    is overwritten: a redundant full remap, not a wrong mapping.
+ *
+ * A state's `lock` (noirq flavour, like g_mmap_lock) is held from the state comparison
+ * through the page-table writes to the state update, so two publications into one
+ * state cannot interleave their unmap and map walks.  g_ring3_linmem_lock guards only
+ * the choice of a legacy entry for a root.  A state lock nests outside g_mmap_lock. */
 struct Ring3LinmemMapState {
     ksync_spinlock_t lock;
     uint64_t user_root;
@@ -200,6 +206,36 @@ static Ring3LinmemMapState* claim_ring3_linmem_map(uint64_t user_root) {
     }
     ksync_spinlock_unlock(&g_ring3_linmem_lock);
     return found != nullptr ? found : &g_ring3_linmem_maps[0];
+}
+
+/* Release the legacy entry of `user_root`, if it has one: its block has moved into a
+ * dedicated slot, whose own state takes over. */
+static void drop_ring3_legacy_map(uint64_t user_root) {
+    ksync_spinlock_lock(&g_ring3_linmem_lock);
+    for (auto& slot : g_ring3_linmem_maps) {
+        if (__atomic_load_n(&slot.user_root, __ATOMIC_RELAXED) == user_root) {
+            __atomic_store_n(&slot.user_root, 0, __ATOMIC_RELAXED);
+            slot.pages = 0;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_ring3_linmem_lock);
+}
+
+static constexpr uint32_t kLinmemSlots = WARP_LINMEM_PDPT_COUNT / 2u;
+static Ring3LinmemMapState g_ring3_slot_maps[kLinmemSlots];
+
+/* The state of the dedicated slot whose VA base is `slot_va_base`, or nullptr for an
+ * address that is not a slot base. */
+static Ring3LinmemMapState* ring3_slot_map(uint64_t slot_va_base) {
+    if (slot_va_base < WARP_LINMEM_VA_BASE) {
+        return nullptr;
+    }
+    uint64_t rel = slot_va_base - WARP_LINMEM_VA_BASE;
+    if (rel % WARP_LINMEM_VA_STRIDE != 0 || rel / WARP_LINMEM_VA_STRIDE >= kLinmemSlots) {
+        return nullptr;
+    }
+    return &g_ring3_slot_maps[rel / WARP_LINMEM_VA_STRIDE];
 }
 #endif /* WASMOS_WASM_RUNTIME_WARP */
 
@@ -407,8 +443,15 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         uint64_t data_offset = linmem_virt - basedataLength - slot_va_base;
         uint64_t user_linmem_base = WARP_R3_LINMEM_BASE + (linmem_virt & (kPageSize - 1ULL));
         uint64_t user_va_base = user_linmem_base - data_offset - basedataLength;
-        Ring3LinmemMapState* state = claim_ring3_linmem_map(user_root);
+        Ring3LinmemMapState* state = ring3_slot_map(slot_va_base);
+        if (!state) {
+            klog_write("[warp] r3 linmem: slot base outside the slot window\n");
+            return -1;
+        }
         ksync_spinlock_lock_noirq(&state->lock);
+        if (__atomic_load_n(&state->user_root, __ATOMIC_RELAXED) != user_root) {
+            drop_ring3_legacy_map(user_root);
+        }
         int rc = ring3_map_linmem_locked(state,
                                          user_root,
                                          user_va_base,
@@ -421,6 +464,9 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         return rc;
     }
 
+    /* TODO: a module whose block never leaves the contiguous layout keeps its legacy
+     * entry after its root is destroyed; once 32 such roots have existed, every later
+     * contiguous block shares entry 0 and is remapped in full on each publication. */
     if (linmem_virt < kHalfBase) {
         klog_write("[warp] r3 linmem: base is not a kernel alias\n");
         return -1;
@@ -454,6 +500,21 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         klog_write("[warp] r3 linmem: no tracked allocation for the base\n");
     }
     return rc;
+}
+
+/* Forget the publication state of the dedicated slot at `slot_va_base`.  Called when
+ * the slot is released: its next owner publishes into a fresh root, and a root frame
+ * recycled from the old one must not pass for an up-to-date mapping.  The user mappings
+ * themselves go with the old root's address space. */
+extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base) {
+    Ring3LinmemMapState* state = ring3_slot_map(slot_va_base);
+    if (!state) {
+        return;
+    }
+    ksync_spinlock_lock_noirq(&state->lock);
+    __atomic_store_n(&state->user_root, 0, __ATOMIC_RELAXED);
+    state->pages = 0;
+    ksync_spinlock_unlock_noirq(&state->lock);
 }
 #endif /* WASMOS_WASM_RUNTIME_WARP */
 

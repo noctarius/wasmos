@@ -43,11 +43,6 @@ void warp_runtime_leave(uint32_t previous_pid);
  * entry.  A pid of 0 is ignored.  Safe to call for a pid that was never configured. */
 void warp_heap_release(uint32_t pid);
 
-/* Configured linear-memory footprint in bytes for `pid` (the `initial_size` passed to
- * warp_heap_configure), or 0 when the pid has no configuration.  This is the declared
- * size, not a measurement of pages actually committed. */
-uint64_t warp_heap_committed_bytes(uint32_t pid);
-
 /* Test whether the WARP allocator can currently satisfy a `size`-byte block: allocates
  * and immediately frees one.  Returns 0 when it can, -1 when the allocation failed.
  * Charged to whichever pid this CPU is bound to.  No in-tree caller. */
@@ -66,10 +61,12 @@ int warp_heap_probe_growth(size_t size);
  * buffer takes the slot instead. */
 void warp_linmem_reserve_hint(uint32_t pid, uint64_t reserve_bytes);
 
-/* Reserved linmem capacity in bytes for `pid`: the ceiling the overlay mapper scans
- * when placing a window.  0 until the pid's block has moved into its VA slot, and 0
- * for an unconfigured pid.  Set to the pid's configured heap size, NOT the 2 GiB slot
- * stride — a slot-sized ceiling would push a window past the module's own maximum. */
+/* Linear-memory capacity in bytes `pid` can commit without relocating: the ceiling
+ * the overlay mapper scans to when it places a window above the module's formal
+ * memory size.  The slot's capacity once the block has moved into its VA slot, or
+ * while that move is armed (the mapper's own commit probe is the growth that
+ * performs it); 0 for an unconfigured pid and for a block left in the legacy
+ * contiguous layout, whose growth reallocates and would move every window. */
 uint64_t warp_linmem_reserved_bytes(uint32_t pid);
 
 #ifdef __cplusplus

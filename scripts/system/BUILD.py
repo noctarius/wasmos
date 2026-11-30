@@ -10,9 +10,21 @@ import re
 from pathlib import Path
 
 from toolchains import arch
+from wasmos_rules import doom_extra_wads, doom_wad_pack
 
 WFS_UUID = "5746532d74654573742d766f6c756d65"
 WFS_VIRTIO_UUID = "5746532d76697274696f2d766f6c3031"
+# "WFS-games-volume": the games image, mounted at /games by the device-manager
+# rule that names this UUID (scripts/system/devmgr/rules/default.<arch>.rules).
+GAMES_UUID = "5746532d67616d65732d766f6c756d65"
+# The games disk's PCI slot in the run targets and in tests/test_doom.py: clear
+# of the test disks pinned to slots 5 and 6.
+GAMES_VIRTIO_ADDR = "0x8.0"
+# The games image's size: room for WADs added later and for Doom's config and
+# savegames, which it writes beside the WADs. It grows past this only when the
+# configured WADs need more (plus GAMES_IMAGE_HEADROOM for WFS metadata).
+GAMES_IMAGE_MIN = 512 * 1024 * 1024
+GAMES_IMAGE_HEADROOM = 16 * 1024 * 1024
 # Tool paths a ring-3 shadow tree inherits from its parent (configure options).
 SHADOW_TOOLS = [
     "clang",
@@ -124,6 +136,11 @@ def disk_images(b):
             implicit=[mkfs, *content],
             description=f"MKFS {image}",
         )
+    images = []
+    if b.cfg.get("WASMOS_GAMES_IMAGE", False):
+        games = games_image(b, mkfs)
+        if games:
+            images.append(games)
     gpt = root / "scripts/make_gpt_image.py"
     userfs = root / "userfs"
     userfs.mkdir(exist_ok=True)
@@ -142,15 +159,88 @@ def disk_images(b):
         implicit=[gpt, *b.glob("**/*", root=userfs)],
         description="GPT user.img",
     )
+    images = ["wfs.img", "wfs_virtio.img", "user.img", *images]
     # Interactive sessions boot copies, never the fixtures the tests expect.
-    for image in ("wfs.img", "wfs_virtio.img", "user.img"):
+    for image in images:
         b.command(
             [f"run/{image}"],
             ["cp", image, f"run/{image}"],
             inputs=[image],
             description=f"COPY run/{image}",
         )
-    return ["wfs.img", "wfs_virtio.img", "user.img"]
+    return images
+
+
+def games_image(b, mkfs):
+    """games.img: a WFS volume holding the doom example's game data under doom/.
+    The configured pack (WASMOS_GAMES_WAD_*) is fetched by a pinned URL and
+    checksum into <repo>/.cache/doom, once per checkout, and the WADs of
+    WASMOS_GAMES_EXTRA_WAD_DIR are copied beside it; both are staged into
+    games/doom/ here. The image is GAMES_IMAGE_MIN, or larger when the WADs
+    need it."""
+    root = b.root
+    archive, members, licence, _ = doom_wad_pack(b.cfg)
+    extras = doom_extra_wads(b.cfg)
+    staged = []
+    payload = 0
+    if archive:
+        fetch = root / "scripts/fetch_doom_wads.py"
+        outs = [f"games/doom/{name}" for name in (*members, licence)]
+        b.command(
+            outs,
+            [
+                b.tools["python"],
+                fetch,
+                "--archive",
+                archive,
+                "--cache-dir",
+                root / ".cache/doom",
+                "--out-dir",
+                "games/doom",
+                *members,
+                licence,
+            ],
+            implicit=[fetch],
+            description=f"FETCH {archive}",
+        )
+        staged += outs
+        payload += sum(members.values())
+    for name, path in extras.items():
+        out = f"games/doom/{name}"
+        b.command([out], ["cp", path, out], inputs=[path], description=f"COPY {out}")
+        staged.append(out)
+        payload += path.stat().st_size
+    if not staged:
+        return None
+    size = max(GAMES_IMAGE_MIN, payload + payload // 10 + GAMES_IMAGE_HEADROOM)
+    size_mib = (size + (1 << 20) - 1) >> 20
+    # games/ is populated whole, so a WAD staged under an earlier configuration
+    # (another pack, a file since removed from the extra directory) is deleted
+    # first: the image holds exactly what this configuration names.
+    keep = [Path(out).name for out in staged]
+    prune = (
+        'cd games/doom && for f in *; do case " $* " in *" $f "*) ;; '
+        '*) rm -f -- "$f" ;; esac; done'
+    )
+    b.command(
+        ["games.img"],
+        [
+            ["sh", "-c", prune, "prune", *keep],
+            [
+                f"./{mkfs}",
+                "--quiet",
+                "--uuid",
+                GAMES_UUID,
+                "--populate",
+                "games",
+                "games.img",
+                f"{size_mib}M",
+            ],
+        ],
+        implicit=[mkfs, *staged],
+        description="MKFS games.img",
+    )
+    return "games.img"
 
 
 # The aarch64 "rtc" service, by Kconfig choice (WASMOS_RTC_*): the PL031 that
@@ -292,6 +382,7 @@ def run_targets(b, esp_stamp, images):
         "WASMOS_USERFS_IMAGE": out / "user.img",
         "WASMOS_WFS_IMAGE": out / "wfs.img",
         "WASMOS_WFS_VIRTIO_IMAGE": out / "wfs_virtio.img",
+        "WASMOS_GAMES_IMAGE": out / "games.img" if "games.img" in images else "",
         "WASMOS_QEMU_SMP_COUNT": smp,
         "PYTHONDONTWRITEBYTECODE": 1,
     }
@@ -362,7 +453,7 @@ def run_targets(b, esp_stamp, images):
         description="QEMU UI test",
     )
 
-    run_images = [f"run/{i}" for i in ("user.img", "wfs.img", "wfs_virtio.img")]
+    run_images = [f"run/{i}" for i in images]
     qemu = [
         qemu_bin,
         *machine.qemu_machine,
@@ -399,20 +490,30 @@ def run_targets(b, esp_stamp, images):
         "-drive",
         f"format=raw,file=fat:rw:{out / 'esp'}",
         "-drive",
-        f"format=raw,file={out / run_images[0]}",
+        f"format=raw,file={out / 'run/user.img'}",
         # The ata driver's WFS unit; a machine without IDE has no such unit.
         *(
             [
                 "-drive",
-                f"if=ide,index=2,media=disk,format=raw,file={out / run_images[1]}",
+                f"if=ide,index=2,media=disk,format=raw,file={out / 'run/wfs.img'}",
             ]
             if machine.qemu_ide
             else []
         ),
         "-drive",
-        f"if=none,format=raw,file={out / run_images[2]},id=vwfs0",
+        f"if=none,format=raw,file={out / 'run/wfs_virtio.img'},id=vwfs0",
         "-device",
         "virtio-blk-pci,drive=vwfs0,id=vwfs,addr=0x6.0",
+        *(
+            [
+                "-drive",
+                f"if=none,format=raw,file={out / 'run/games.img'},id=games0",
+                "-device",
+                f"virtio-blk-pci,drive=games0,id=games,addr={GAMES_VIRTIO_ADDR}",
+            ]
+            if "games.img" in images
+            else []
+        ),
     ]
     b.run_target("run-qemu", qemu, deps=[esp_stamp, *run_images], description="QEMU")
     display = [a for a in qemu if a != "-nographic"]

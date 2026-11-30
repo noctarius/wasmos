@@ -142,6 +142,7 @@
         "test_ramfb_mode.py",
         "test_virtio_gpu.py",
         "test_gfx_keyboard.py",
+        "test_doom.py",
         "test_gfx_surface_recycle.py",
         "test_irq_input.py",
         "test_virtio_input.py",

@@ -16,6 +16,7 @@
 #include "test_shuffle.h"
 
 int memcmp(const void* lhs, const void* rhs, size_t count);
+int strncasecmp(const char* lhs, const char* rhs, size_t count);
 
 /* A NULL operand with a non-zero count must be answered, not dereferenced. The
  * non-NULL side is defined to compare greater, so the result is a usable
@@ -80,6 +81,21 @@ static int test_memcmp_equal_contents(void) {
     return 0;
 }
 
+/* strncasecmp folds ASCII case and stops after `count` bytes or at a NUL. */
+static int test_strncasecmp(void) {
+    if (strncasecmp("DOOM.WAD", "doom.wad", 8) != 0)
+        return __LINE__;
+    if (strncasecmp("doom1", "DOOM2", 4) != 0)
+        return __LINE__;
+    if (strncasecmp("doom1", "DOOM2", 5) >= 0)
+        return __LINE__;
+    if (strncasecmp("abc", "ab", 3) <= 0)
+        return __LINE__;
+    if (strncasecmp("x", "y", 0) != 0)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -88,6 +104,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_memcmp_equal_and_empty),
         WASMOS_TEST_CASE(test_memcmp_ordering),
         WASMOS_TEST_CASE(test_memcmp_equal_contents),
+        WASMOS_TEST_CASE(test_strncasecmp),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

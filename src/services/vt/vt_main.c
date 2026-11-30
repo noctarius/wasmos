@@ -1533,16 +1533,25 @@ static void vt_forward_key_to_compositor(int32_t scancode, int32_t keyup, int32_
 }
 
 static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extended) {
+    /* Modifiers update the vt's own state and produce no text. On vt-0 they are
+     * still forwarded, press and release, so a gfx app can bind a modifier as a
+     * key of its own (a game's fire or run key); the flags word of every other
+     * key carries the same state for apps that only need chords. */
+    int modifier = 0;
     if (scancode == 0x1D) { /* Ctrl (left + extended right) */
         g_ctrl_down = keyup ? 0 : 1;
-        return;
-    }
-    if (scancode == 0x2A || scancode == 0x36) { /* Left/Right Shift */
+        modifier = 1;
+    } else if (scancode == 0x2A || scancode == 0x36) { /* Left/Right Shift */
         g_shift_down = keyup ? 0 : 1;
-        return;
-    }
-    if (scancode == 0x38 && extended) { /* AltGr (right Alt) */
+        modifier = 1;
+    } else if (scancode == 0x38 && extended) { /* AltGr (right Alt) */
         g_altgr_down = keyup ? 0 : 1;
+        modifier = 1;
+    }
+    if (modifier) {
+        if (g_active_tty == 0) {
+            vt_forward_key_to_compositor(scancode, keyup, extended);
+        }
         return;
     }
 

@@ -162,6 +162,8 @@ jobs:
           zig version; rustc --version; tinygo version || true
           asc --version || true
 
+      # No games image (WASMOS_GAMES_IMAGE): every run target depends on it,
+      # and building it downloads the Doom WAD pack, which no gate here uses.
       - name: Configure (${{ matrix.config }})
         run: |
           if [ "$ARCH" = aarch64 ]; then
@@ -171,6 +173,7 @@ jobs:
               --ovmf-code="$RUNNER_TEMP/ovmf/OVMF_CODE.fd" \
               --ovmf-vars="$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
           fi
+          ./configure "out/${{ matrix.config }}" --set WASMOS_GAMES_IMAGE=n
 
       # WASMOS_QEMU_TEST_TIMEOUT (job env) sets the halt test's budget.
       - name: Build + boot test (${{ matrix.config }})
@@ -335,6 +338,10 @@ jobs:
               --ovmf-code="$RUNNER_TEMP/ovmf/OVMF_CODE.fd" \
               --ovmf-vars="$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
           fi
+          # No games image, so tests/test_doom.py skips: Doom's start-up reads
+          # ~1,900 lumps through unbuffered stdio, minutes under TCG. It runs
+          # locally, where the run targets attach the image.
+          ./configure out/build --set WASMOS_GAMES_IMAGE=n
 
       # QEMU itself has crashed with SIGSEGV mid-battery (docs/TASKS.md, the P0
       # "no CLI prompt" item, second face). Its core is the only evidence of

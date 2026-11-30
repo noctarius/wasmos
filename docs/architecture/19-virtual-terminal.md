@@ -645,7 +645,11 @@ tracked; AltGr is (`g_altgr_down`).
 | 0x36      | Right Shift      | `g_shift_down`    |
 | 0x38 ext  | AltGr            | `g_altgr_down`    |
 
-Key-up events update modifier state and return immediately (no character output).
+A modifier key's press and release update the modifier state and produce no
+character. On `vt-0` both are also forwarded to the compositor
+(`VT_IPC_KEY_FORWARD`, character 0), so a gfx app can bind a modifier as a key of
+its own -- Doom's fire (Ctrl) and run (Shift); every other key's flags word
+carries the same state for apps that only need chords.
 
 #### TTY Switch Hotkeys
 

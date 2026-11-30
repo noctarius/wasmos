@@ -103,6 +103,26 @@ int strcasecmp(const char* lhs, const char* rhs) {
     }
 }
 
+int strncasecmp(const char* lhs, const char* rhs, size_t count) {
+    if (count == 0 || lhs == rhs) {
+        return 0;
+    }
+    if (!lhs) {
+        return -1;
+    }
+    if (!rhs) {
+        return 1;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        unsigned char a = (unsigned char)tolower((unsigned char)lhs[i]);
+        unsigned char b = (unsigned char)tolower((unsigned char)rhs[i]);
+        if (a != b || a == '\0') {
+            return (int)a - (int)b;
+        }
+    }
+    return 0;
+}
+
 char* strcpy(char* dest, const char* src) {
     size_t i = 0;
 

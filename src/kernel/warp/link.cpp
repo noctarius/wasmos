@@ -1664,18 +1664,6 @@ static uint8_t warp_overlay_map_overlaps(uint32_t pid, uint32_t offset, uint32_t
     return overlaps;
 }
 
-/* Bytes of linear memory WARP currently treats as live, read from the basedata field
- * that precedes the linear-memory base.  This is the committed frontier, not the
- * declared maximum, and it is the floor the window scan starts above.  Returns 0 when
- * the base cannot be resolved. */
-static uint32_t warp_linear_memory_active_size(WarpCallContext* ctx) {
-    uint8_t* base = warp_mem(ctx, 0, 0);
-    if (!base) {
-        return 0;
-    }
-    return *(uint32_t*)(void*)(base - Basedata::FromEnd::actualLinMemByteSize);
-}
-
 /* Undo a window remap: put ordinary backing back under [offset, offset+size) of the
  * caller's linear memory so the guest does not keep reading the unmapped object.  For a
  * dedicated-VA slot the original frames were released when the window was mapped and
@@ -2058,48 +2046,50 @@ static uint32_t warp_serial_owner_write(uint32_t buf_offset, uint32_t len, void*
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     return (uint32_t)serial_owner_write(context_id, reinterpret_cast<const char*>(buf), len);
 }
-/* Place a page-aligned window of `window_size` bytes somewhere in the calling
- * app's linear memory, grow/commit linmem to cover it, and remap the window's
+/* Set the module's formal linear-memory size, in 64 KiB pages: the value
+ * memory.size reports, memory.grow adds to, and WARP's bounds checks admit
+ * accesses below. `base` is the linear-memory base; the field lives in the
+ * basedata below it (libs/warp/src/core/common/basedataoffsets.hpp). Only the
+ * overlay mapper writes it, to extend the size over a window it placed past the
+ * end, or to put the old size back when that placement fails. */
+static void warp_set_formal_pages(uint8_t* base, uint32_t pages) {
+    *(uint32_t*)(void*)(base - Basedata::FromEnd::linMemWasmSize) = pages;
+}
+
+/* Place a page-aligned window of `window_size` bytes in the calling app's
+ * linear memory above its formal size, extend that size and commit linmem to
+ * cover it, and remap the window's
  * host pages onto [phys_base, phys_base + map_pages*4KiB).  This is the delicate
  * scan + commit-probe + paging_map_4k core shared by the overlay mappers
  * (peer-granted shared phys) and warp_region_alloc (driver-owned pinned phys) —
  * one code path so the pinned-linmem-base invariants only live in one place.
  * Caller owns tracking/retain and the physical backing.  Returns the wasm
  * offset (>= 0) on success, or a packed WASMOS_ERR_LINMEM_* code (negative) on
- * failure, after which the slot and the ring-3 view are as they were. */
+ * failure, after which the formal size, the slot's mappings and the ring-3 view
+ * are as they were; pages the commit probe committed stay committed. */
 static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, uint64_t map_pages,
                                       uint32_t window_size, bool take_ref) {
-    /* Scan linear memory for a free, page-aligned, non-overlapping window.
-     * Start from the current active/committed linear-memory size instead of a
-     * fixed 2 MiB floor so the first map stays inside memory WARP has already
-     * extended. That avoids the Could_not_extend_linear_memory fault seen when
-     * gfx_smoke/menu_bar perform their first libui buffer map.
-     * TODO(warp-overlay-place): reserve windows against actual heap growth
-     * instead of relying on a fixed post-active guard band.
-     * FIXME(warp-overlay-place): the scan is not bounded by the module's
-     * current wasm size, so a window past it makes the commit probe below throw,
-     * and an uncaught C++ exception panics the kernel (docs/TASKS.md). */
-    /* Use the WARP-configured heap limit rather than the WASM binary's
-     * declared page count.  Zig freestanding binaries declare only the
-     * minimum memory they need statically (often 1 page = 64 KB) regardless
-     * of heap_pages in linker.metadata, so getLinearMemorySizeInPages() gives
-     * too small an upper bound for the scan.  Fall back to the configured heap
-     * ceiling when it is larger. */
-    uint32_t mem_pages = ctx->module->getLinearMemorySizeInPages();
-    uint64_t cfg_bytes = warp_heap_committed_bytes(ctx->pid);
-    if (cfg_bytes > (uint64_t)mem_pages << 16)
-        mem_pages = (uint32_t)((cfg_bytes + 0xFFFFULL) >> 16);
-    /* Bound the scan by the RESERVED linmem capacity when the block has moved
-     * into its dedicated VA slot: the slot commits pages on demand, so windows
-     * placed within it are backed as the commit-probe grows the block (no
-     * relocation, base pinned).  0 before the move → committed-size bound. */
-    uint64_t reserved = warp_linmem_reserved_bytes(ctx->pid);
-    if (reserved > (uint64_t)mem_pages << 16)
-        mem_pages = (uint32_t)((reserved + 0xFFFFULL) >> 16);
-    uint64_t mem_size = (uint64_t)mem_pages << 16;
-    uint64_t scan_min = (uint64_t)warp_linear_memory_active_size(ctx) + 0x10000ULL;
+    /* The window goes ABOVE the module's formal memory size (what memory.size
+     * reports), never inside it. Every page below the formal size is the
+     * guest's, touched or not: a window placed there shares pages with its heap
+     * or statics, and the guest's own allocator hands them out
+     * (docs/architecture/06-memory-management.md: pinned mappings live above
+     * what the heap commits). The formal size is then raised to cover the
+     * window -- before the commit probe, whose range must lie inside it -- so
+     * the guest's bounds checks admit the window and its memory.grow resumes
+     * above it. wasm3 places the same way (wasm_linmem_place_overlay).
+     *
+     * Only a block that grows in place can host a window above its formal size:
+     * the ceiling is the capacity warp_linmem_reserved_bytes reports, 0 for a
+     * block in the legacy contiguous layout, which refuses. */
     uint8_t* base = ctx->module->getLinearMemoryRegion(0, 0);
-    uint64_t base_mod = base ? (addr_cast(uint64_t, base) & 0xFFFULL) : 0;
+    if (!base) {
+        return (int64_t)WASMOS_ERR_LINMEM_NO_BASE;
+    }
+    const uint32_t formal_pages = ctx->module->getLinearMemorySizeInPages();
+    const uint64_t capacity = warp_linmem_reserved_bytes(ctx->pid);
+    uint64_t base_mod = addr_cast(uint64_t, base) & 0xFFFULL;
+    uint64_t scan_min = (uint64_t)formal_pages << 16;
     if (scan_min < 0x4000ULL) {
         scan_min = 0x4000ULL;
     }
@@ -2108,21 +2098,8 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
     /* WARP's host linear-memory base is not guaranteed to be page-aligned.
      * Choose guest offsets that make the resulting host virtual address
      * page-aligned, because paging_map_4k remaps host pages, not guest
-     * offsets. Keep windows away from both the low live data/stack frontier
-     * and the top-of-memory tail, where WARP keeps private runtime state
-     * outside the app's explicit globals. */
-    if (mem_size < (uint64_t)window_size) {
-        return (int64_t)WASMOS_ERR_LINMEM_NO_WINDOW;
-    }
-    const uint64_t low_guard = 0x200000ULL;
-    const uint64_t high_guard = 0x20000ULL;
-    if (scan_min < low_guard && mem_size > low_guard + (uint64_t)window_size + high_guard) {
-        scan_min = low_guard;
-    }
-    uint64_t scan_limit = mem_size;
-    if (scan_limit > high_guard) {
-        scan_limit -= high_guard;
-    }
+     * offsets. */
+    uint64_t scan_limit = capacity;
     if (scan_limit < (uint64_t)window_size || scan_min + (uint64_t)window_size > scan_limit) {
         return (int64_t)WASMOS_ERR_LINMEM_NO_WINDOW;
     }
@@ -2132,7 +2109,7 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
     }
     for (uint64_t off = start_off; off + window_size <= scan_limit; off += 0x1000ULL) {
         uint32_t off32 = (uint32_t)off;
-        if (!warp_overlay_map_overlaps(ctx->pid, off32, window_size) && base) {
+        if (!warp_overlay_map_overlaps(ctx->pid, off32, window_size)) {
             uint8_t* p = base + off32;
             if ((addr_cast(uint64_t, p) & 0xFFFULL) == 0) {
                 found_off = off32;
@@ -2143,6 +2120,10 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
     }
     if (!found) {
         return (int64_t)WASMOS_ERR_LINMEM_NO_WINDOW;
+    }
+    const uint64_t window_pages = ((uint64_t)found_off + window_size + 0xFFFFULL) >> 16;
+    if (window_pages > (uint64_t)formal_pages) {
+        warp_set_formal_pages(base, (uint32_t)window_pages);
     }
     /* Commit the target range via probe() BEFORE paging_map_4k.
      * ensureLinearSize() zero-initialises newly committed WASM pages.  If the
@@ -2158,12 +2139,14 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
 #ifdef WASMOS_WASM_RUNTIME_WARP
     if (warp_ring3_sync_linmem_user_window(linmem_base) != 0) {
         klog_write("[warp] linmem place: user-window sync failed\n");
+        warp_set_formal_pages(linmem_base, formal_pages);
         return (int64_t)WASMOS_ERR_LINMEM_USER_WINDOW;
     }
 #endif
     uint8_t* lmem = linmem_base + found_off;
     if (addr_cast(uint64_t, lmem) & 0xFFF) {
         klog_write("[warp] linmem place: placed offset is not page-aligned\n");
+        warp_set_formal_pages(linmem_base, formal_pages);
         return (int64_t)WASMOS_ERR_LINMEM_MISALIGNED;
     }
 
@@ -2180,6 +2163,7 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
         klog_write("[warp] linmem place: user-window map failed\n");
         if (warp_ring3_sync_user_range(ctx, found_off, (uint32_t)(map_pages * 0x1000ULL)) != 0)
             kpanic("warp: ring-3 window not restored after a failed map", found_off, phys_base);
+        warp_set_formal_pages(linmem_base, formal_pages);
         return (int64_t)WASMOS_ERR_LINMEM_USER_WINDOW;
     }
 #endif

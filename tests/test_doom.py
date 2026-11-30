@@ -1,0 +1,141 @@
+"""Doom (examples/c/doom over libs/doomgeneric) boots, renders and takes keys.
+
+The app is the first gfx client whose every request to the compositor is an
+event-loop intent, and the one guest that loads a 28 MiB data file through
+libc's stdio. What each stage pins:
+
+  window ready        the bring-up chain of intents -- await the "gfx" name,
+                      CREATE_WINDOW, GET_SURFACE_SPEC, the client-owned surface,
+                      ATTACH_SURFACE -- completed without a blocking call
+  frames presented 1  the engine found its IWAD on the games volume (/games,
+                      mounted by the uuid rule), read the WAD directory and the
+                      lumps of the title screen, and its first frame composited
+  frames presented 35 the game loop keeps running: tics advance against
+                      DG_GetTicksMs, DG_SleepMs parks and returns, and each
+                      PRESENT is answered before the next frame is copied in
+  key fire down/up    Ctrl reaches the window as a key of its own, press AND
+                      release. The vt used to keep modifiers to itself, so a gfx
+                      app could see Ctrl only as a flag on other keys and Doom's
+                      fire key never arrived
+  key arrow           an extended key reaches the window by scancode
+
+The games image is attached with snapshot=on: Doom writes its config and
+savegames beside the WADs, and a test must not change the fixture.
+
+CI configures without the games image, so the test skips there: start-up takes
+minutes under TCG (see the R_Init note below). It runs wherever the tree is
+configured with WASMOS_GAMES_IMAGE, the default.
+"""
+
+import os
+import sys
+import time
+import unittest
+from dataclasses import replace
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, default_config
+
+# GAMES_VIRTIO_ADDR in scripts/system/BUILD.py: the slot the run targets give
+# the games disk. The /games rule matches the volume's uuid, not the slot, so
+# this only has to stay clear of the slots other tests pin (5 and 6).
+GAMES_VIRTIO_ADDR = "0x8.0"
+# Doom key codes (libs/doomgeneric/doomgeneric/doomkeys.h).
+DOOM_KEY_FIRE = b"doom=0xa3"
+DOOM_KEY_UPARROW = b"doom=0xad"
+
+
+def _games_config(games_image: str):
+    cfg = replace(
+        default_config(),
+        extra_args=(
+            "-drive",
+            f"file={games_image},format=raw,if=none,snapshot=on,id=games0",
+            "-device",
+            f"virtio-blk-pci,drive=games0,id=games,addr={GAMES_VIRTIO_ADDR}",
+        ),
+    )
+    cfg.enable_monitor = True
+    return cfg
+
+
+class DoomTest(unittest.TestCase):
+    session = None
+
+    @classmethod
+    def setUpClass(cls):
+        games_image = os.environ.get("WASMOS_GAMES_IMAGE", "")
+        if not games_image or not os.path.exists(games_image):
+            raise unittest.SkipTest(
+                f"no games image at {games_image!r}; the tree was configured "
+                "without WASMOS_GAMES_IMAGE"
+            )
+        cls.session = QemuSession(_games_config(games_image), timeout_s=900, echo=True)
+        cls.session.start()
+        cls.session.require_prompt(timeout_s=180)
+        start = cls.session.send_command("spawn /boot/apps/doom -keylog", timeout_s=60)
+        cls.started = start
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def _expect(self, needle: bytes, timeout_s: float, what: str) -> None:
+        if not self.session.expect_from(self.started, needle, timeout_s=timeout_s):
+            self.fail(f"{what}\n--- tail ---\n{self.session.tail()}")
+
+    def test_a_window_comes_up_and_frames_are_presented(self):
+        self._expect(b"[doom] window ready", 60, "Doom's window never came up")
+        # The engine reads every texture and sprite lump during R_Init, each a
+        # synchronous seek+read through fs-manager: ~130 s under HVF on a loaded
+        # host. TODO: buffered stdio streams would cut that to a few reads per
+        # lump run (docs/TASKS.md).
+        self._expect(
+            b"[doom] frames presented 1\r",
+            600,
+            "Doom never presented a frame (IWAD not found on /games, or the "
+            "engine failed during start-up)",
+        )
+        self._expect(
+            b"[doom] frames presented 35\r", 120, "Doom stopped presenting frames"
+        )
+
+    def test_b_modifier_and_extended_keys_reach_doom(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+        mark = self.session.mark()
+        mon.key_down("ctrl")
+        time.sleep(0.2)
+        mon.key_up("ctrl")
+        if not self.session.expect_from(mark, DOOM_KEY_FIRE + b" down", timeout_s=10):
+            self.fail(
+                f"Ctrl press never reached Doom\n--- tail ---\n{self.session.tail()}"
+            )
+        if not self.session.expect_from(mark, DOOM_KEY_FIRE + b" up", timeout_s=10):
+            self.fail(
+                f"Ctrl release never reached Doom\n--- tail ---\n{self.session.tail()}"
+            )
+        mark = self.session.mark()
+        mon.key_press("up")
+        if not self.session.expect_from(
+            mark, DOOM_KEY_UPARROW + b" down", timeout_s=10
+        ):
+            self.fail(
+                f"Up arrow never reached Doom\n--- tail ---\n{self.session.tail()}"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

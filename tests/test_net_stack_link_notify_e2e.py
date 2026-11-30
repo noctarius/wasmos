@@ -2,9 +2,15 @@ import os
 import shutil
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, default_kernel_path
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    default_kernel_path,
+    requires_driver,
+)
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
 class NetStackLinkNotifyE2ETest(unittest.TestCase):
     """Verify net-stack survives a link down/up cycle without restarting.
 

@@ -9,7 +9,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_arch,
+    requires_driver,
+)
 
 
 @requires_arch(
@@ -17,6 +22,7 @@ from qemu_test_framework import QemuSession, default_config, requires_arch
     reason="needs a matched device whose driver finds nothing to drive: QEMU "
     "virt's fw_cfg (QEMU0002) without a ramfb",
 )
+@requires_driver("WASMOS_DRV_RAMFB")
 class DevmgrDeclinedSpawnTest(unittest.TestCase):
     """A driver that exits cleanly before READY has declined its device.
 

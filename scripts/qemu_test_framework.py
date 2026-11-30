@@ -442,6 +442,35 @@ def build_config_enabled(symbol: str, build_dir: str = "out/default") -> bool:
         return False
 
 
+def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
+    """Whether the tree under test switched Kconfig bool `symbol` off
+    (`# CONFIG_<symbol> is not set` or `=n` in its .config). False when the
+    tree has no .config or does not name the symbol, so a default-on option
+    reads as on."""
+    path = os.path.join(default_build_dir(build_dir), ".config")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return any(
+                line.strip() in (f"# CONFIG_{symbol} is not set", f"CONFIG_{symbol}=n")
+                for line in fh
+            )
+    except OSError:
+        return False
+
+
+def requires_driver(symbol: str, on: tuple = ()):
+    """Skip a test or test class when the tree under test switched off the
+    driver Kconfig `symbol` names (menu "Drivers", WASMOS_DRV_*): its package
+    is then neither installed nor spawned, so the test's subject is absent,
+    not broken. `on` limits the requirement to those guest architectures --
+    the virtio GPU is aarch64's display but nothing on x86_64."""
+    if on and guest_arch() not in on:
+        return unittest.skipIf(False, "")
+    return unittest.skipIf(
+        build_config_disabled(symbol), f"the tree is configured without {symbol}"
+    )
+
+
 def default_host_tool_path(name: str, build_dir: str = "out/default") -> str:
     """Path to a host tool built by the tree under test.
 

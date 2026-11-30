@@ -9,12 +9,18 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_arch,
+    requires_driver,
+)
 
 
 @requires_arch(
     "x86_64", reason="x86_64 hardware: the PS/2 keyboard and mouse controller"
 )
+@requires_driver("WASMOS_DRV_PS2")
 class IrqInputTest(unittest.TestCase):
     """Verify that keyboard and mouse drivers start in IRQ-driven mode.
 

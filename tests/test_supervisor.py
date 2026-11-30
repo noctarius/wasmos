@@ -12,6 +12,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
+    requires_driver,
     GuestRestarted,
     QemuSession,
     build_config_enabled,
@@ -199,6 +200,7 @@ class SupervisorTests(unittest.TestCase):
         )
         self.assertEqual(rows["probe-loop"][3], "trapped", rows["probe-loop"])
 
+    @requires_driver("WASMOS_DRV_VIRTIO_RNG")
     def test_5a_svc_list_columns_line_up(self):
         # Regression: 2026-11-22-svc-list-fixed-columns -- the columns sat at
         # fixed offsets sized for a 19-character unit name, so a longer one
@@ -600,6 +602,7 @@ class SupervisorTests(unittest.TestCase):
             f"[sv-probe] {tag} entropy ok", out, f"no entropy from virtio-rng:\n{out}"
         )
 
+    @requires_driver("WASMOS_DRV_VIRTIO_RNG")
     def test_9a_a_killed_dma_driver_is_quiesced_and_restarted(self):
         # virtio-rng drives DMA. Its rule hands it to the supervisor with its
         # PCI function in the grants, so the kernel quiesces the function at

@@ -7,7 +7,12 @@ import tempfile
 import threading
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, default_kernel_path
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    default_kernel_path,
+    requires_driver,
+)
 
 _PORT = 5581
 _BODY = b"wasmos-https-body-7"
@@ -104,6 +109,8 @@ def _make_ca_signed(d: str) -> tuple[str, str, str]:
     return ca_pem, srv_pem, srv_key
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_driver("WASMOS_DRV_VIRTIO_RNG")
 class NetStackHttpsE2ETest(unittest.TestCase):
     """Fetch a body over TLS through curl https:// with full verification.
 

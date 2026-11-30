@@ -281,10 +281,30 @@ RTC_RULES = {
 }
 
 
+# The packages of each switchable driver (Kconfig menu "Drivers",
+# src/drivers/BUILD.py OPTIONAL): a rule that runs one is dropped from the boot
+# rules when its driver is switched off.
+DRIVER_RULES = {
+    "WASMOS_DRV_VIRTIO_GPU": ["virtio_gpu.wap"],
+    "WASMOS_DRV_RAMFB": ["fbramfb.wap"],
+    "WASMOS_DRV_VIRTIO_INPUT": ["virtio_input.wap"],
+    "WASMOS_DRV_PS2": ["keyboard.wap", "mouse.wap"],
+    "WASMOS_DRV_VIRTIO_NET": ["virtio_net.wap"],
+    "WASMOS_DRV_VIRTIO_RNG": ["virtio_rng.wap"],
+    "WASMOS_DRV_VIRTIO_BLK": ["virtio_blk.wap"],
+}
+
+
 def boot_rules(b):
-    """The architecture's boot-FAT rules file with the configured RTC rule
-    appended, staged as default.rules."""
+    """The architecture's boot-FAT rules file without the rules of switched-off
+    drivers and with the configured RTC rule appended, staged as default.rules."""
     base = b.dir / f"devmgr/rules/default.{arch(b.cfg).name}.rules"
+    dropped = [
+        f'RUN+="system/drivers/{wap}"'
+        for symbol, waps in DRIVER_RULES.items()
+        if not b.cfg.get(symbol, False)
+        for wap in waps
+    ]
     lines = [rule for symbol, rule in RTC_RULES.items() if b.cfg.get(symbol, False)]
     extra = b.write_file(
         "devmgr-rules-config.rules",
@@ -295,7 +315,18 @@ def boot_rules(b):
     )
     b.command(
         ["devmgr-default.rules"],
-        ["sh", "-c", 'cat "$0" "$1" > devmgr-default.rules', base, extra],
+        [
+            "sh",
+            "-c",
+            # $0 the base rules, $1 the Kconfig rules, then -e <pattern> pairs.
+            # grep -v exits 1 when it keeps no line; only >1 is an error.
+            'b="$0"; x="$1"; shift; '
+            'if [ $# -eq 0 ]; then cat "$b"; else grep -v -F "$@" "$b"; [ $? -le 1 ]; fi '
+            '> devmgr-default.rules && cat "$x" >> devmgr-default.rules',
+            base,
+            extra,
+            *[a for p in dropped for a in ("-e", p)],
+        ],
         inputs=[base, extra],
         description="RULES devmgr-default.rules",
     )
@@ -363,6 +394,9 @@ def esp(b, initfs_img):
         trees.append(("system/fonts/roboto", system / "fonts"))
     else:
         remove.append("system/fonts/roboto")
+    for symbol, waps in DRIVER_RULES.items():
+        if not b.cfg.get(symbol, False):
+            remove += [f"system/drivers/{wap}" for wap in waps]
     # The TLS trust store is fetched on demand (scripts/fetch-ca-certs.sh); an
     # empty placeholder keeps the build offline, and net-stack then reports no
     # CA store.

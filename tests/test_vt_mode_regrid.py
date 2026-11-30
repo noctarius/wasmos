@@ -11,7 +11,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_arch
+from qemu_test_framework import QemuSession, default_config, guest_arch, requires_driver
 
 # The text renderer's cell (src/drivers/gpu/framebuffer/fbtext_internal.h).
 CELL_W = 8
@@ -50,6 +50,7 @@ def text_rows(pixels, width, height):
     ]
 
 
+@requires_driver("WASMOS_DRV_RAMFB", on=("aarch64",))
 class VtModeRegridTests(unittest.TestCase):
     """A text slot follows a display mode change.
 

@@ -7,13 +7,13 @@ The plan is JSON written by the build generator:
      "trees":    [[dest, srcdir], ...],# replace <esp>/dest with a copy of srcdir
      "optional": [[dest, src], ...],   # copy src if it exists, else an empty file
      "dirs":     [dest, ...],          # directories that exist even when empty
-     "remove":   [dest, ...]}          # trees the configuration turned off
+     "remove":   [dest, ...]}          # files and trees the configuration turned off
 
 Files are copied only when their content differs, so an unchanged ESP keeps
 its timestamps. Entries that are not in the plan are left alone: a test may
 have written them, and QEMU's fat:rw: backend writes NvVars. An optional tree
-the configuration no longer stages is named under "remove" instead, so turning
-an option off takes its files out of an existing ESP.
+or package the configuration no longer stages is named under "remove" instead,
+so turning an option off takes its files out of an existing ESP.
 """
 
 from __future__ import annotations
@@ -44,7 +44,11 @@ def main() -> int:
     esp = args.esp
     esp.mkdir(parents=True, exist_ok=True)
     for dest in plan.get("remove", []):
-        shutil.rmtree(esp / dest, ignore_errors=True)
+        target = esp / dest
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        elif target.exists():
+            target.unlink()
     for dest in plan.get("dirs", []):
         (esp / dest).mkdir(parents=True, exist_ok=True)
     for dest, src in plan.get("files", []):

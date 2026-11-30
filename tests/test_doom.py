@@ -41,7 +41,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_driver
 
 # GAMES_VIRTIO_ADDR in scripts/system/BUILD.py: the slot the run targets give
 # the games disk. The /games rule matches the volume's uuid, not the slot, so
@@ -66,6 +66,7 @@ def _games_config(games_image: str):
     return cfg
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
 class DoomTest(unittest.TestCase):
     session = None
 
@@ -108,6 +109,8 @@ class DoomTest(unittest.TestCase):
             b"[doom] frames presented 35\r", 120, "Doom stopped presenting frames"
         )
 
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
     def test_b_modifier_and_extended_keys_reach_doom(self):
         mon = self.session.monitor
         if mon is None:

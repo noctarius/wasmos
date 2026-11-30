@@ -20,7 +20,12 @@ from dataclasses import replace
 
 import re
 
-from scripts.qemu_test_framework import QemuSession, default_config, requires_arch
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_arch,
+    requires_driver,
+)
 
 # Written at the start of LBA 0 of the test disk. Sixteen bytes, because that is
 # what blkinfo previews, and recognisable in a serial log that interleaves other
@@ -149,6 +154,7 @@ def _config_with_disk(disk_path: str, device_opts: str = ""):
     "x86_64",
     reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
 )
+@requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class VirtioBlkTest(unittest.TestCase):
     """A virtio-blk disk is discovered, identified, read and written end to end."""
 
@@ -472,6 +478,7 @@ class VirtioBlkTest(unittest.TestCase):
         )
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class TwoVirtioBlkDisksTest(unittest.TestCase):
     """Two virtio-blk disks each register, publish and come up supervised.
 
@@ -564,6 +571,7 @@ class TwoVirtioBlkDisksTest(unittest.TestCase):
     "x86_64",
     reason='no PCI INTx on aarch64 yet: legacy interrupts are not routed to GIC SPIs (docs/TASKS.md "arm64 Port")',
 )
+@requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class VirtioBlkIntxFallbackTest(unittest.TestCase):
     """With no MSI-X vectors on offer, the driver falls back to a routed INTx line.
 
@@ -658,6 +666,7 @@ class VirtioBlkIntxFallbackTest(unittest.TestCase):
             self.session.buf[start:]
         )
 
+    @requires_driver("WASMOS_DRV_VIRTIO_RNG")
     def test_y_entropy_works_on_the_intx_path_after_a_restart(self) -> None:
         """virtio-rng's successor on the INTx path asks pci-bus to arm its
         quiesced function and serves entropy again.

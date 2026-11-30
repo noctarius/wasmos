@@ -4,7 +4,12 @@ import socket
 import threading
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, default_kernel_path
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    default_kernel_path,
+    requires_driver,
+)
 
 _PORT = 5580
 _BODY = b"wasmos-curl-body-42"
@@ -17,6 +22,7 @@ _RESPONSE = (
 )
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
 class NetStackCurlE2ETest(unittest.TestCase):
     """Fetch an HTTP body through curl over the TCP socket rings.
 

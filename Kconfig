@@ -151,6 +151,58 @@ endmenu
 
 menu "Drivers"
 
+# A driver switched off is neither built nor installed, and its rule lines
+# are dropped from the boot rules device-manager reads (scripts/system/BUILD.py
+# DRIVER_RULES). Drivers the boot needs -- the initfs set, ATA on x86_64,
+# virtio-blk on aarch64 -- and the console and kernel-log ports (UARTs,
+# virtio-serial) have no switch. A switch whose prompt the architecture hides
+# keeps its default, so the driver is still built there. Tests that need a
+# driver skip when it is off (qemu_test_framework.requires_driver).
+
+config WASMOS_DRV_VIRTIO_GPU
+    bool "virtio GPU (virtio_gpu)"
+    default y
+    help
+      Presents the scanout of a virtio GPU, aarch64's display. Without it
+      an aarch64 desktop is drawn but never reaches QEMU's window.
+
+config WASMOS_DRV_RAMFB
+    bool "QEMU ramfb framebuffer (fbramfb)" if WASMOS_ARCH_AARCH64
+    default y
+
+config WASMOS_DRV_VIRTIO_INPUT
+    bool "virtio keyboard and mouse (virtio_input)" if WASMOS_ARCH_AARCH64
+    default y
+    help
+      aarch64's only keyboard and mouse.
+
+config WASMOS_DRV_PS2
+    bool "PS/2 keyboard and mouse (keyboard, mouse)" if WASMOS_ARCH_X86_64
+    default y
+    help
+      x86_64's only keyboard and mouse.
+
+config WASMOS_DRV_VIRTIO_NET
+    bool "virtio network card (virtio_net)"
+    default y
+    help
+      The only NIC driver; without it net-stack runs with no interface.
+
+config WASMOS_DRV_VIRTIO_RNG
+    bool "virtio entropy source (virtio_rng)"
+    default y
+    help
+      Provides the "hrng" service, which seeds net-stack's TLS. Without it
+      TLS has no entropy source.
+
+config WASMOS_DRV_VIRTIO_BLK
+    bool "virtio block devices (virtio_blk)" if WASMOS_ARCH_X86_64
+    default y
+    help
+      Disks attached as virtio-blk, beside x86_64's ATA boot disk: the
+      /vwfs test volume and the games disk. aarch64 boots from virtio-blk,
+      so there it is always built.
+
 choice
     prompt "Real-time clock (aarch64)"
     default WASMOS_RTC_PL031

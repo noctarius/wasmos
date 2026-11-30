@@ -12,7 +12,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_arch, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    guest_arch,
+    requires_arch,
+    requires_driver,
+)
 
 # The virtio GPU on each architecture: aarch64's default display, and on
 # x86_64 in place of the standard VGA (bochs) its machine brings otherwise.
@@ -22,6 +28,7 @@ _DISPLAY = {
 }
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_GPU")
 class VirtioGpuBootTest(unittest.TestCase):
     """A boot whose display is a virtio GPU.
 
@@ -114,6 +121,7 @@ class VirtioGpuBootTest(unittest.TestCase):
     @requires_arch(
         "aarch64", reason="fw_cfg (QEMU0002) and its ramfb rule are QEMU virt's"
     )
+    @requires_driver("WASMOS_DRV_RAMFB")
     def test_ramfb_driver_declines_a_framebuffer_that_is_not_a_ramfb(self) -> None:
         """Regression: 2026-11-24-ramfb-claims-foreign-framebuffer.
 
@@ -141,6 +149,7 @@ class VirtioGpuBootTest(unittest.TestCase):
         self.assertIn(b"[framebuffer-ramfb] the framebuffer is not this", buf)
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_GPU")
 class VirtioGpuOwnershipTest(unittest.TestCase):
     """The GPU's PCI function belongs to virtio_gpu, the driver that programs it.
 

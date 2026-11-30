@@ -1967,6 +1967,127 @@ static void s_a_failed_spawn_gives_its_slot_back(void) {
     }
 }
 
+/* What the switch hook saw from inside the dispatch of the user-mode thread. */
+static uint32_t g_r3_hook_pid;
+static uint32_t g_r3_hook_hits;
+static uint64_t g_r3_resume_kernel_sp;
+static uint64_t g_r3_entry_stack;
+static int g_r3_preempted;
+static uint64_t g_r3_preempt_sp;
+
+/* A timer interrupt taken from the dispatched thread's user code, the moment it
+ * is resumed: the frame a ring-3 tick hands process_preempt_from_irq. */
+static void r3_entry_hook(process_context_t* in) {
+    if (cpu_local()->current_pid != g_r3_hook_pid) {
+        return;
+    }
+    g_r3_hook_hits++;
+    g_r3_resume_kernel_sp = arch_context_kernel_sp(in);
+    g_r3_entry_stack = g_stub_kernel_stack;
+
+    irq_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+#if defined(WASMOS_ARCH_AARCH64)
+    frame.spsr = AARCH64_SPSR_EL0T;
+    frame.elr = 0x401000u;
+    frame.sp = 0x7ff000u;
+#else
+    frame.cs = X86_SEL_USER_CS;
+    frame.rip = 0x401000u;
+    frame.user_ss = X86_SEL_USER_DS;
+    frame.user_rsp = 0x7ff000u;
+#endif
+    /* The thread is executing: on target process_trampoline / the resumed
+     * context left the scheduler, which is what the preemption gate asks. */
+    uint8_t in_scheduler = cpu_local()->in_scheduler;
+    cpu_local()->in_scheduler = 0;
+    process_set_need_resched();
+    g_r3_preempted = process_preempt_from_irq(&frame);
+    cpu_local()->in_scheduler = in_scheduler;
+#if defined(WASMOS_ARCH_AARCH64)
+    g_r3_preempt_sp = frame.sp;
+#else
+    g_r3_preempt_sp = frame.user_rsp;
+#endif
+}
+
+/* Regression: 2026-11-30-ring3-resume-on-stale-kernel-sp -- a user-mode
+ * context was resumed on the kernel sp its thread last saved in RING 0 (or its
+ * initial one), not on the entry stack dispatch installs for traps from user
+ * mode. A ring-3 save (the timer preemption) records only the user state, so
+ * that sp goes stale: for a thread inside a WARP ring-3 call it lies ABOVE the
+ * call's entry frame, in the live frames of process_trampoline and pm_app_entry.
+ * The x86_64 resume builds its iret frame there, and an NMI (a TLB shootdown)
+ * taken in that window pushed its frame and handler over pm_app_entry's locals;
+ * the next guest trap then called wasmos_app_stop on a garbage instance (#GP,
+ * test_supervisor under globally invalidating unmaps). The timer preemption had
+ * the same defect from the other side: it redirected into the scheduler
+ * trampoline on proc->stack_top, the main thread's stack, whatever thread it
+ * interrupted.
+ *
+ * The contract pinned: a ring-3 context resumes with its kernel sp on the entry
+ * stack installed for it, and a ring-3 preemption runs the trampoline on that
+ * same stack. */
+static void s_a_ring3_resume_and_preemption_use_the_entry_stack(void) {
+    uint32_t pid = 0;
+
+    be_cpu(0);
+    CHECK(process_spawn("r3-target", idle_main, 0, &pid) == 0, "spawned a ring-3 target");
+    process_t* proc = process_get(pid);
+    thread_t* thread = proc ? thread_get(proc->main_tid) : 0;
+    CHECK(thread != 0, "the target has a main thread");
+    if (!thread) {
+        return;
+    }
+    /* Resumes in user mode. Its kernel sp stays the initial ring-0 one, which
+     * no ring-3 save ever updates. */
+    arch_context_set_user_entry(&thread->ctx, 0x401000u, 0x7ff000u);
+    uint64_t entry_top = proc->stack_top;
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    /* Inside a WARP ring-3 call: user-mode traps enter below the call's frame,
+     * which sits deeper than the thread's first ring-0 frame. */
+    entry_top = proc->stack_top - 0x780u;
+    thread->warp_r3_entry_sp = (uintptr_t)entry_top;
+#endif
+
+    g_r3_hook_pid = pid;
+    g_r3_hook_hits = 0;
+    g_r3_preempted = 0;
+    g_stub_switch_hook = r3_entry_hook;
+    /* Dispatch as each CPU in turn: the spawn may have queued the thread on any
+     * of them. */
+    for (uint32_t i = 0; i < 64u * NCPU && g_r3_hook_hits == 0; ++i) {
+        be_cpu(i % NCPU);
+        (void)process_schedule_once();
+    }
+    be_cpu(0);
+    g_stub_switch_hook = 0;
+
+    CHECK(g_r3_hook_hits > 0, "the ring-3 target was dispatched");
+    CHECK(g_r3_entry_stack != 0 && g_r3_entry_stack < entry_top,
+          "dispatch installed an entry stack below the thread's entry top");
+    if (g_r3_resume_kernel_sp != g_r3_entry_stack) {
+        printf("  ... resumed with kernel sp %llx, entry stack %llx\n",
+               (unsigned long long)g_r3_resume_kernel_sp,
+               (unsigned long long)g_r3_entry_stack);
+    }
+    CHECK(g_r3_resume_kernel_sp == g_r3_entry_stack,
+          "a ring-3 context resumes on its entry stack, not a stale ring-0 sp");
+    CHECK(g_r3_preempted == 1, "a tick from ring 3 preempted the thread");
+    if (g_r3_preempt_sp != g_r3_entry_stack) {
+        printf("  ... preempt trampoline sp %llx, entry stack %llx\n",
+               (unsigned long long)g_r3_preempt_sp,
+               (unsigned long long)g_r3_entry_stack);
+    }
+    CHECK(g_r3_preempt_sp == g_r3_entry_stack,
+          "the preemption trampoline runs on the interrupted thread's entry stack");
+
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    thread->warp_r3_entry_sp = 0;
+#endif
+    drop_transition_target(pid);
+}
+
 int main(void) {
     harness_init();
 
@@ -1996,6 +2117,7 @@ int main(void) {
     s_a_thread_exiting_inside_the_join_still_wakes_its_joiner();
     s_an_unwatched_process_owes_nothing();
     s_a_failed_spawn_gives_its_slot_back();
+    s_a_ring3_resume_and_preemption_use_the_entry_stack();
 
     s_healthy_owner_still_runs_and_requeues();
     s_kill_races_the_lifecycle_transitions();

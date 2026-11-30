@@ -17,11 +17,20 @@
  *     g_stub_mm_destroyed count the contexts mm_context_create handed out and
  *     mm_context_destroy took back; g_stub_pfa_pages_allocated /
  *     g_stub_pfa_pages_freed count frames the same way.
+ *   - the kernel entry stack: g_stub_kernel_stack holds the last value passed to
+ *     cpu_set_kernel_stack (the stack a trap from user mode lands on: TSS.rsp0 /
+ *     the aarch64 entry sp).
+ *   - the switch hook: while g_stub_switch_hook is set, the inert context_switch
+ *     calls it with the context it was asked to resume, from inside the
+ *     dispatch -- current_process / current_thread name the dispatched thread
+ *     and it is RUNNING, as it is while that thread executes on target.
  */
 #ifndef WASMOS_TEST_STUBS_PROCESS_PLATFORM_H
 #define WASMOS_TEST_STUBS_PROCESS_PLATFORM_H
 
 #include <stdint.h>
+
+#include "process.h"
 
 #define STUB_OWED_LOG_MAX 32u
 
@@ -45,5 +54,8 @@ extern uint64_t g_stub_pfa_pages_allocated;
 extern uint64_t g_stub_pfa_pages_freed;
 extern uint32_t g_stub_mm_created;
 extern uint32_t g_stub_mm_destroyed;
+
+extern uint64_t g_stub_kernel_stack;
+extern void (*g_stub_switch_hook)(process_context_t* in);
 
 #endif

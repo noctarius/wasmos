@@ -991,6 +991,10 @@ linked feature documents for rationale and rollout plans.
   (`linmem_slots` host call, `sysinfo`), and `linmem.slots=N` on the boot
   command line lowers the limit; `tests/test_linmem_slots.py` runs it out on
   both runtimes.
+- A user-mode context resumes on its thread's kernel entry stack, and a ring-3
+  timer preemption runs the scheduler trampoline there too; both used to take a
+  stale ring-0 sp or the process stack top, which an NMI could land on above a
+  WARP ring-3 call's live frames (`test_process_lifecycle_warp`).
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native

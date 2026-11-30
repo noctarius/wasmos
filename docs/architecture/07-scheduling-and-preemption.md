@@ -358,7 +358,11 @@ The main scheduling loop calls `process_schedule_once` after each dispatch.
 5. `process_set_running(proc, thread)`.
 6. Refresh `ticks_remaining` if zero.
 7. `cpu_set_kernel_stack(top - 16)` with the thread's `kstack_top` (the
-   process `stack_top` for a main thread) → update TSS.rsp0.
+   process `stack_top` for a main thread; `warp_r3_entry_sp` inside a WARP
+   ring-3 call) → update TSS.rsp0 (`process_thread_entry_sp`). A context that
+   resumes in user mode gets the same value as its kernel sp: a ring-3 save
+   records only user state, so the sp it carries is a stale ring-0 one, and
+   the x86_64 resume builds its iret frame at that sp.
 8. Set `g_current_pid`, `g_current_process`, `g_current_thread`.
 9. Load `root_table` from the process MM context.
 10. **Kernel workers** (`is_kernel_worker`):
@@ -443,7 +447,9 @@ decrements `ticks_remaining`, sets `g_need_resched = 1` at zero.
 **Step 4** — Context capture into `g_current_thread->ctx`.
 
 **Step 5** — Frame rewrite: overwrite frame `cs` → `KERNEL_CS`, `rip` →
-`process_preempt_trampoline`.  Re-enqueue thread.  Clear `g_need_resched`.
+`process_preempt_trampoline`, and the stack → the interrupted thread's entry
+stack (`process_thread_entry_sp`), the one stack that holds no live frame while
+the thread is in user mode.  Re-enqueue thread.  Clear `g_need_resched`.
 
 **Step 6** — IRETQ jumps to `process_preempt_trampoline` in ring0.
 

@@ -714,6 +714,28 @@ static process_context_t* process_sched_ctx_for_thread(process_t* proc, thread_t
     return &thread->ctx;
 }
 
+/* The kernel stack a trap from `thread`'s user mode enters on (x86_64 TSS.rsp0,
+ * aarch64 aarch64_kernel_entry_sp), as the stack pointer value installed there.
+ * It is the dispatched THREAD's own kernel stack: a thread blocked inside a
+ * syscall keeps its frame there, and a sibling entering the kernel on the same
+ * stack would overwrite it. A main thread has no kstack of its own and runs on
+ * the process stack. A thread inside a WARP ring-3 call enters below the kernel
+ * frames that made the call (thread_t.warp_r3_entry_sp), not at the stack top.
+ *
+ * Everything below this value is dead while the thread runs in user mode, which
+ * makes it the one stack the kernel may use on the thread's behalf at that
+ * point: the ring-3 resume (an x86_64 iret frame) and the preemption trampoline
+ * both run here. Any other choice lands on frames that are live. */
+static uint64_t process_thread_entry_sp(const process_t* proc, const thread_t* thread) {
+    uintptr_t top = thread->kstack_top ? thread->kstack_top : proc->stack_top;
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    if (thread->warp_r3_entry_sp != 0) {
+        top = thread->warp_r3_entry_sp;
+    }
+#endif
+    return (uint64_t)(top - 16u);
+}
+
 static void process_trampoline(void) {
     for (;;) {
         cpu_local()->in_scheduler = 0;
@@ -2831,21 +2853,18 @@ static int process_schedule_once_impl(void) {
     }
     thread_set_current(thread ? thread->tid : 0);
     critical_section_leave();
-    /* A trap from user mode lands on the kernel entry stack (x86_64 TSS.rsp0,
-     * aarch64 aarch64_kernel_entry_sp), which must be the dispatched THREAD's
-     * own kernel stack: a thread blocked inside a syscall keeps its frame there,
-     * and a sibling entering the kernel on the same stack would overwrite it,
-     * so the blocked thread would return to user mode through the sibling's
-     * frame. A main thread has no kstack of its own and runs on the process
-     * stack. A thread inside a WARP ring-3 call enters below the kernel frames
-     * that made the call (thread_t.warp_r3_entry_sp), not at the stack top. */
-    uintptr_t entry_stack_top = thread->kstack_top ? thread->kstack_top : proc->stack_top;
-#ifdef WASMOS_WASM_RUNTIME_WARP
-    if (thread->warp_r3_entry_sp != 0) {
-        entry_stack_top = thread->warp_r3_entry_sp;
+    /* A trap from user mode lands on the thread's entry stack
+     * (process_thread_entry_sp). A context resuming in user mode is resumed on
+     * that same stack: a ring-3 save (the timer preemption) records only the
+     * user state, so the kernel sp the context carries is whatever it last saved
+     * in ring 0 -- for a thread inside a WARP ring-3 call, a point above the
+     * call's frame, among live frames the x86_64 iret-frame build would
+     * overwrite. */
+    uint64_t entry_sp = process_thread_entry_sp(proc, thread);
+    cpu_set_kernel_stack(entry_sp);
+    if (run_ctx && arch_context_is_user(run_ctx)) {
+        arch_context_set_kernel_sp(run_ctx, entry_sp);
     }
-#endif
-    cpu_set_kernel_stack((uint64_t)(entry_stack_top - 16u));
     /* Restore the wasm3 heap binding saved when this thread last yielded. */
     cpu_local()->wasm3_heap_bound_pid = thread->wasm3_heap_bound_pid;
     cpu_local()->sched_ctx.root_table = paging_get_root_table();
@@ -3401,11 +3420,14 @@ int process_preempt_from_irq(irq_frame_t* frame) {
      * ownership checks and can strand or duplicate the running thread. */
     /* The interrupt entered from user mode; send its return into the kernel
      * scheduler trampoline instead (arch_irq_frame_redirect_kernel rewrites the
-     * whole privilege-return frame). */
+     * whole privilege-return frame). The trampoline runs on the interrupted
+     * thread's entry stack, the one stack that is dead while it is in user mode
+     * (process_thread_entry_sp); the process stack top holds the main thread's
+     * live frames whenever another thread, or a WARP ring-3 call, is running. */
     arch_irq_frame_redirect_kernel(
         frame,
         (uint64_t)process_kernel_alias_addr((uintptr_t)process_preempt_trampoline),
-        (uint64_t)(cpu_local()->current_process->stack_top - 16u));
+        process_thread_entry_sp(cpu_local()->current_process, thread));
     return 1;
 }
 

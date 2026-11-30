@@ -1,7 +1,7 @@
 /* stdio_internal.h - libc-private formatting and scanning engines.
  *
  * The format engine lives in stdio.c and the scan engine in scanf.c; the FILE
- * front ends (fprintf, fscanf) live in unistd.c beside the stream table. This
+ * front ends (fprintf, fscanf) live in stream.c beside the stream table. This
  * header is how they share the engines without exporting them to applications:
  * it is not staged into the SDK sysroot. */
 #ifndef WASMOS_LIBC_STDIO_INTERNAL_H
@@ -30,5 +30,11 @@ typedef struct {
  * stdio.h. Returns the number of assignments made, or EOF when the input ended
  * before the first conversion. */
 int libc_vscan(const libc_scan_source_t* src, const char* format, va_list args);
+
+/* Called by exit() before the process ends, when set: the first fopen sets it
+ * to the function that writes out every stream's buffered bytes. A hook rather
+ * than a call so that a program that never opens a stream does not link the
+ * stream code. Defined in process.c. */
+extern void (*libc_exit_flush_hook)(void);
 
 #endif

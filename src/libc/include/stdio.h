@@ -9,16 +9,25 @@
 extern "C" {
 #endif
 
-/* Stream handle. `fd` is the underlying FS descriptor, `mode` the read/write
- * rights fopen granted, and eof/error are sticky flags cleared only by
- * clearerr(). There is no user-space buffering: every stream call is an
- * immediate read()/write(). Streams live in a fixed pool owned by libc, so a
- * FILE* stays valid until fclose() and must never be freed by the caller. */
+/* Stream handle. `fd` is the underlying FS descriptor, `mode` the read or
+ * write right fopen granted, and eof/error are sticky flags cleared by
+ * clearerr() and a successful fseek(). A file stream buffers 64 KiB in the
+ * direction it was opened for (src/libc/src/stream.c): reads are served from
+ * the buffer and a seek inside it costs no FS request; writes collect there
+ * until the buffer fills, fflush(), fseek(), ftell(), fclose() or exit(). The
+ * standard streams are unbuffered. The remaining fields are libc's. Streams
+ * live in a fixed pool owned by libc, so a FILE* stays valid until fclose()
+ * and must never be freed by the caller. */
 typedef struct {
     int fd;
     int mode;
     int eof;
     int error;
+    unsigned char* buf;
+    size_t buf_size;
+    size_t pos;
+    size_t len;
+    long buf_off;
 } FILE;
 
 #define EOF (-1)
@@ -90,8 +99,9 @@ int printf(const char* format, ...);
  * also sets the stream's error flag). */
 int vfprintf(FILE* stream, const char* format, va_list args);
 int fprintf(FILE* stream, const char* format, ...);
-/* Streams are unbuffered, so there is nothing to flush: returns 0 for any
- * stream, NULL (all streams) included. */
+/* Write out a write stream's buffered bytes; NULL flushes every open stream. A
+ * read stream has nothing to flush. Returns 0, or EOF when a write failed
+ * (setting the stream's error flag; the bytes are dropped). */
 int fflush(FILE* stream);
 /* Parse `s` against `format`. Supported: %d %i %u %o %x %X (with the integer
  * prefixes strtol accepts; %i auto-detects the base), %c, %s, %[...] scansets
@@ -103,8 +113,8 @@ int fflush(FILE* stream);
 int vsscanf(const char* s, const char* format, va_list args);
 int sscanf(const char* s, const char* format, ...);
 /* As vsscanf, reading `stream`. A byte read past the end of a field is given
- * back with a one-byte backward fseek, so every field costs one extra FS round
- * trip; the stream is unbuffered and each byte is its own read. */
+ * back to the stream's buffer; on an unbuffered stream it is given back with a
+ * one-byte backward fseek, one FS round trip. */
 int vfscanf(FILE* stream, const char* format, va_list args);
 int fscanf(FILE* stream, const char* format, ...);
 /* unlink(path): remove a file. 0 on success, the packed reason otherwise. */
@@ -120,11 +130,14 @@ FILE* fopen(const char* path, const char* mode);
  * transferred, which is 0 on any error (with the stream's error flag set), on a
  * stream lacking the required mode, or for a NULL/zero argument. fread marks EOF
  * when it gets fewer bytes than requested. A trailing partial item is not
- * reported and its bytes are lost, since the byte count is divided by `size`. */
+ * reported and its bytes are lost, since the byte count is divided by `size`.
+ * fwrite counts bytes it buffered as written; a failure to write them out
+ * later is reported by the call that flushes. */
 size_t fread(void* ptr, size_t size, size_t nmemb, FILE* stream);
 size_t fwrite(const void* ptr, size_t size, size_t nmemb, FILE* stream);
-/* Close the stream and return its slot to the pool. Returns close()'s result,
- * or -1 for NULL or a pointer that is not a currently open stream. */
+/* Flush and close the stream and return its slot to the pool. Returns close()'s
+ * result, or EOF for a failed flush, NULL, or a pointer that is not a currently
+ * open stream. */
 int fclose(FILE* stream);
 /* Read up to `size`-1 bytes into `s`, stopping after a newline (which is kept).
  * Returns `s`, or NULL on a bad argument or when no byte could be read at all
@@ -134,6 +147,14 @@ char* fgets(char* s, int size, FILE* stream);
  * (sets the eof flag) or on error (sets the error flag). */
 int fgetc(FILE* stream);
 int getc(FILE* stream);
+/* Push `ch` back onto a buffered read stream, to be the next byte read; clears
+ * the eof flag. One byte is always accepted after a successful read from the
+ * stream. Returns `ch` as an unsigned char value, or EOF for an EOF argument,
+ * an unbuffered or write stream, or nothing read yet. */
+int ungetc(int ch, FILE* stream);
+/* Write one byte. Returns it as an unsigned char value, or EOF on failure. */
+int fputc(int ch, FILE* stream);
+int putc(int ch, FILE* stream);
 /* Seek the stream. `whence` is SEEK_SET/SEEK_CUR/SEEK_END. Returns 0 on
  * success and clears both eof and error; on failure returns -1 and sets the
  * error flag. */
@@ -141,6 +162,8 @@ int fseek(FILE* stream, long offset, int whence);
 /* Current offset, or -1 on a NULL/closed stream or a failed query (which sets
  * the error flag). */
 long ftell(FILE* stream);
+/* fseek(stream, 0, SEEK_SET), then clear both flags. */
+void rewind(FILE* stream);
 /* Report and clear the sticky flags. All three treat a NULL stream as a no-op,
  * reporting 0. */
 int feof(FILE* stream);

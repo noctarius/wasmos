@@ -338,9 +338,10 @@ jobs:
               --ovmf-code="$RUNNER_TEMP/ovmf/OVMF_CODE.fd" \
               --ovmf-vars="$RUNNER_TEMP/ovmf/OVMF_VARS.fd"
           fi
-          # No games image, so tests/test_doom.py skips: Doom's start-up reads
-          # ~1,900 lumps through unbuffered stdio, minutes under TCG. It runs
-          # locally, where the run targets attach the image.
+          # No games image, so tests/test_doom.py skips: building the image
+          # downloads the WAD pack, and Doom's start-up reads ~1,900 lumps,
+          # minutes under TCG. It runs locally, where the run targets attach
+          # the image.
           ./configure out/build --set WASMOS_GAMES_IMAGE=n
 
       # QEMU itself has crashed with SIGSEGV mid-battery (docs/TASKS.md, the P0

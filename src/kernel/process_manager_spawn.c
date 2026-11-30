@@ -601,11 +601,7 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
         if (caps->regions[i].kind == WASMOS_REGION_GRANT_MMIO &&
             device_window_map(caps->regions[i].base, caps->regions[i].length, &regions[i].kva) !=
                 0) {
-            for (uint32_t j = 0; j < i; ++j) {
-                if (regions[j].kva != 0u) {
-                    device_window_release(regions[j].kva);
-                }
-            }
+            capability_release_region_windows(regions, i);
             return PM_SPAWN_INTERNAL_ERR_CAPS_APPLY;
         }
     }

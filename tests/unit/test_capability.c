@@ -200,6 +200,25 @@ static int test_a_replaced_profile_drops_the_old_references(void) {
     return g_stub_window_release_count == 1u ? 0 : __LINE__;
 }
 
+/* The standalone release applies the same rule as a profile: only a
+ * memory-mapped region with a kernel mapping holds a reference. */
+static int test_region_windows_release_by_the_profile_rule(void) {
+    const capability_region_t regions[4] = {
+        {WASMOS_REGION_GRANT_IO, 8, 0x1F0, 0},
+        {WASMOS_REGION_GRANT_MMIO, 0x1000, 0xFEB00000u, MMIO_KVA},
+        {WASMOS_REGION_GRANT_MMIO, 0x1000, 0xFEC00000u, 0},
+        {WASMOS_REGION_GRANT_IO, 1, 0x3F6, MMIO_KVA + 0x1000u},
+    };
+    g_stub_window_release_count = 0;
+    capability_release_region_windows(regions, 4);
+    if (g_stub_window_release_count != 1u || g_stub_window_released[0] != MMIO_KVA) {
+        return __LINE__;
+    }
+    capability_release_region_windows(regions, 1);
+    capability_release_region_windows(0, 4);
+    return g_stub_window_release_count == 1u ? 0 : __LINE__;
+}
+
 #define SOAK_THREADS 4u
 #define SOAK_ROUNDS 20000u
 
@@ -400,6 +419,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_released_profile_drops_its_window_references),
         WASMOS_TEST_CASE(test_a_refused_profile_drops_its_window_references),
         WASMOS_TEST_CASE(test_a_replaced_profile_drops_the_old_references),
+        WASMOS_TEST_CASE(test_region_windows_release_by_the_profile_rule),
         WASMOS_TEST_CASE(test_concurrent_grants_keep_their_own_records),
         WASMOS_TEST_CASE(test_keyring_admin_is_granted_by_name),
     };

@@ -142,6 +142,12 @@ typedef struct {
     uint64_t kva;    /* MMIO: kernel VA of `base`; IO: 0 */
 } capability_region_t;
 
+/* Drop the device-window reference each region among regions[0, count) holds:
+ * a memory-mapped window with a non-zero kva, the same rule the spawn profile
+ * applies to the references it owns. For a caller that mapped windows and
+ * hands them to no profile. Takes no lock. */
+void capability_release_region_windows(const capability_region_t* regions, uint32_t count);
+
 /* Set the full hardware access profile for a newly spawned driver process.
  * cap_flags is a DEVMGR_CAP_* bitmask. regions lists the register windows in
  * region-index order (a device's registers are not always contiguous, nor all

@@ -400,13 +400,29 @@ static int capability_set_spawn_profile_locked(capability_context_state_t* ctx, 
     return 0;
 }
 
-/* Append the device-window references (device_window_map) of the
- * memory-mapped windows among regions[0, count) to out at *n. */
+/* The one rule for which regions hold a device-window reference
+ * (device_window_map): a memory-mapped window with its kernel mapping. */
+static int capability_region_holds_window(const capability_region_t* r) {
+    return r->kind == WASMOS_REGION_GRANT_MMIO && r->kva != 0u;
+}
+
+/* Append the device-window references among regions[0, count) to out at *n. */
 static void capability_collect_windows(const capability_region_t* regions, uint32_t count,
                                        uint64_t* out, uint32_t* n) {
     for (uint32_t i = 0; i < count && i < CAPABILITY_REGION_LIMIT; ++i) {
-        if (regions[i].kind == WASMOS_REGION_GRANT_MMIO && regions[i].kva != 0u) {
+        if (capability_region_holds_window(&regions[i])) {
             out[(*n)++] = regions[i].kva;
+        }
+    }
+}
+
+void capability_release_region_windows(const capability_region_t* regions, uint32_t count) {
+    if (!regions) {
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (capability_region_holds_window(&regions[i])) {
+            device_window_release(regions[i].kva);
         }
     }
 }

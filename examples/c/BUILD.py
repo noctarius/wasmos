@@ -1,6 +1,6 @@
 """C example guest modules, each staged on the ESP under apps/."""
 
-from wasmos_rules import guest, install, kernel_blob, pack
+from wasmos_rules import doom_default_iwad, guest, install, kernel_blob, pack
 
 # Examples laid out as <name>/<name>.c with <name>/linker.metadata.
 SIMPLE = [
@@ -194,7 +194,13 @@ def _doom(b):
         # -O2 over the SDK's -Oz: the renderer is the hot path. The engine is
         # 1990s C and is compiled as it is, so its warnings are not this
         # build's to fix.
-        flags=[f"-I{b.src('doom/compat')}", f"-I{engine}", "-O2", "-w"],
+        flags=[
+            f"-I{b.src('doom/compat')}",
+            f"-I{engine}",
+            "-O2",
+            "-w",
+            f'-DDOOM_DEFAULT_IWAD="{doom_default_iwad(b.cfg)}"',
+        ],
     )
     install(b, "apps/doom.wap", wap)
 

@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 from toolchains import arch
+from wasmos_rules import doom_extra_wads, doom_wad_pack
 
 WFS_UUID = "5746532d74654573742d766f6c756d65"
 WFS_VIRTIO_UUID = "5746532d76697274696f2d766f6c3031"
@@ -19,9 +20,11 @@ GAMES_UUID = "5746532d67616d65732d766f6c756d65"
 # The games disk's PCI slot in the run targets and in tests/test_doom.py: clear
 # of the test disks pinned to slots 5 and 6.
 GAMES_VIRTIO_ADDR = "0x8.0"
-# Freedoom's two WADs are 28 MiB each; the rest is room for Doom's config and
-# savegames, which it writes beside them.
-GAMES_IMAGE_SIZE = "80M"
+# The games image's size: room for WADs added later and for Doom's config and
+# savegames, which it writes beside the WADs. It grows past this only when the
+# configured WADs need more (plus GAMES_IMAGE_HEADROOM for WFS metadata).
+GAMES_IMAGE_MIN = 512 * 1024 * 1024
+GAMES_IMAGE_HEADROOM = 16 * 1024 * 1024
 # Tool paths a ring-3 shadow tree inherits from its parent (configure options).
 SHADOW_TOOLS = [
     "clang",
@@ -135,7 +138,9 @@ def disk_images(b):
         )
     images = []
     if b.cfg.get("WASMOS_GAMES_IMAGE", False):
-        images.append(games_image(b, mkfs))
+        games = games_image(b, mkfs)
+        if games:
+            images.append(games)
     gpt = root / "scripts/make_gpt_image.py"
     userfs = root / "userfs"
     userfs.mkdir(exist_ok=True)
@@ -167,39 +172,70 @@ def disk_images(b):
 
 
 def games_image(b, mkfs):
-    """games.img: a WFS volume holding the doom example's game data under
-    doom/. The Freedoom release is fetched by a pinned URL and checksum into
-    <repo>/.cache/doom, once per checkout, and staged into games/doom/ here."""
+    """games.img: a WFS volume holding the doom example's game data under doom/.
+    The configured pack (WASMOS_GAMES_WAD_*) is fetched by a pinned URL and
+    checksum into <repo>/.cache/doom, once per checkout, and the WADs of
+    WASMOS_GAMES_EXTRA_WAD_DIR are copied beside it; both are staged into
+    games/doom/ here. The image is GAMES_IMAGE_MIN, or larger when the WADs
+    need it."""
     root = b.root
-    fetch = root / "scripts/fetch_freedoom.py"
-    staged = [
-        f"games/doom/{name}"
-        for name in ("freedoom1.wad", "freedoom2.wad", "COPYING.txt")
-    ]
-    b.command(
-        staged,
-        [
-            b.tools["python"],
-            fetch,
-            "--cache-dir",
-            root / ".cache/doom",
-            "--out-dir",
-            "games/doom",
-        ],
-        implicit=[fetch],
-        description="FETCH freedoom",
+    archive, members, licence, _ = doom_wad_pack(b.cfg)
+    extras = doom_extra_wads(b.cfg)
+    staged = []
+    payload = 0
+    if archive:
+        fetch = root / "scripts/fetch_doom_wads.py"
+        outs = [f"games/doom/{name}" for name in (*members, licence)]
+        b.command(
+            outs,
+            [
+                b.tools["python"],
+                fetch,
+                "--archive",
+                archive,
+                "--cache-dir",
+                root / ".cache/doom",
+                "--out-dir",
+                "games/doom",
+                *members,
+                licence,
+            ],
+            implicit=[fetch],
+            description=f"FETCH {archive}",
+        )
+        staged += outs
+        payload += sum(members.values())
+    for name, path in extras.items():
+        out = f"games/doom/{name}"
+        b.command([out], ["cp", path, out], inputs=[path], description=f"COPY {out}")
+        staged.append(out)
+        payload += path.stat().st_size
+    if not staged:
+        return None
+    size = max(GAMES_IMAGE_MIN, payload + payload // 10 + GAMES_IMAGE_HEADROOM)
+    size_mib = (size + (1 << 20) - 1) >> 20
+    # games/ is populated whole, so a WAD staged under an earlier configuration
+    # (another pack, a file since removed from the extra directory) is deleted
+    # first: the image holds exactly what this configuration names.
+    keep = [Path(out).name for out in staged]
+    prune = (
+        'cd games/doom && for f in *; do case " $* " in *" $f "*) ;; '
+        '*) rm -f -- "$f" ;; esac; done'
     )
     b.command(
         ["games.img"],
         [
-            f"./{mkfs}",
-            "--quiet",
-            "--uuid",
-            GAMES_UUID,
-            "--populate",
-            "games",
-            "games.img",
-            GAMES_IMAGE_SIZE,
+            ["sh", "-c", prune, "prune", *keep],
+            [
+                f"./{mkfs}",
+                "--quiet",
+                "--uuid",
+                GAMES_UUID,
+                "--populate",
+                "games",
+                "games.img",
+                f"{size_mib}M",
+            ],
         ],
         implicit=[mkfs, *staged],
         description="MKFS games.img",

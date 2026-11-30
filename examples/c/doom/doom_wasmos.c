@@ -47,7 +47,13 @@
 /* The directory the game data image provides (scripts/system/BUILD.py,
  * games.img, mounted at /games by the device-manager rules). */
 #define DOOM_GAME_DIR "/games/doom"
-#define DOOM_DEFAULT_IWAD DOOM_GAME_DIR "/freedoom1.wad"
+/* DOOM_DEFAULT_IWAD is the file name the build chose (WASMOS_DOOM_IWAD, else
+ * the configured WAD pack's; examples/c/BUILD.py), passed as -iwad when the
+ * command line names none. Empty leaves the choice to Doom's own search of the
+ * working directory, which is the game directory. */
+#ifndef DOOM_DEFAULT_IWAD
+#define DOOM_DEFAULT_IWAD ""
+#endif
 /* Doom's zone heap. doomgeneric defaults to 6 MiB, which the Freedoom maps
  * outgrow; linear memory is demand-committed, so asking for more costs nothing
  * until the zone actually uses it. */
@@ -599,7 +605,7 @@ static void doom_shutdown(void) {
 /* Doom's argv with the WASMOS defaults appended for any the user did not give:
  * the IWAD on the game image and a zone size. */
 static char** doom_build_argv(int argc, char** argv, int* out_argc) {
-    static char* defaults[] = {"-iwad", DOOM_DEFAULT_IWAD, "-mb", DOOM_ZONE_MB};
+    static char* defaults[] = {"-iwad", DOOM_GAME_DIR "/" DOOM_DEFAULT_IWAD, "-mb", DOOM_ZONE_MB};
     char** out = (char**)malloc(sizeof(char*) * (size_t)(argc + 5));
     int n = 0;
     int has_iwad = 0;
@@ -617,7 +623,7 @@ static char** doom_build_argv(int argc, char** argv, int* out_argc) {
     if (n == 0) {
         out[n++] = "doom";
     }
-    if (!has_iwad) {
+    if (!has_iwad && DOOM_DEFAULT_IWAD[0] != '\0') {
         out[n++] = defaults[0];
         out[n++] = defaults[1];
     }

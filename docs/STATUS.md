@@ -2350,11 +2350,15 @@ linked feature documents for rationale and rollout plans.
   as a supervised unit.
 
 - `doom` (`examples/c/doom`) runs doomgeneric (`libs/doomgeneric`, an unmodified
-  subtree) on Freedoom: the platform layer drives the compositor entirely through
+  subtree): the platform layer drives the compositor entirely through
   event-loop intents (window, client-owned surface, present, title) and parks in
-  `DG_SleepMs` on its own select set. The game data is `games.img`, a WFS volume
-  mounted at `/games` by its uuid, built from Freedoom 0.13 fetched by a pinned
-  URL and checksum (`scripts/fetch_freedoom.py`, `WASMOS_GAMES_IMAGE`). Under
+  `DG_SleepMs` on its own select set. The game data is `games.img`, a 512 MiB
+  WFS volume mounted at `/games` by its uuid. Kconfig chooses the WAD pack the
+  build downloads, pinned by checksum and cached in `.cache/doom`
+  (`scripts/fetch_doom_wads.py`): Freedoom Phase 1 and 2, either phase alone,
+  FreeDM, or id's shareware `doom1.wad` (from Debian's non-free package);
+  `WASMOS_GAMES_EXTRA_WAD_DIR` adds WADs from a host directory, and
+  `WASMOS_DOOM_IWAD` names the one Doom starts. Under
   aarch64 WARP with HVF it presents ~17 frames a second; start-up takes ~130 s in
   `R_Init`, one synchronous seek and read per lump (`tests/test_doom.py`).
 - The vt forwards Ctrl, Shift and AltGr presses and releases on `vt-0` as keys of

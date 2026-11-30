@@ -381,3 +381,77 @@ def kernel_blob(b, payload):
         description=f"BLOB {blob}",
     )
     return blob
+
+
+# The doom example's WAD packs (Kconfig choice WASMOS_GAMES_WAD_*): the archive
+# scripts/fetch_doom_wads.py fetches, the WADs staged from it onto the games
+# image (with their sizes in bytes), the pack's licence file, and the IWAD the
+# app starts when its command line names none.
+DOOM_WAD_PACKS = {
+    "WASMOS_GAMES_WAD_FREEDOOM": (
+        "freedoom",
+        {"freedoom1.wad": 28795076, "freedoom2.wad": 28787748},
+        "COPYING.txt",
+        "freedoom1.wad",
+    ),
+    "WASMOS_GAMES_WAD_FREEDOOM1": (
+        "freedoom",
+        {"freedoom1.wad": 28795076},
+        "COPYING.txt",
+        "freedoom1.wad",
+    ),
+    "WASMOS_GAMES_WAD_FREEDOOM2": (
+        "freedoom",
+        {"freedoom2.wad": 28787748},
+        "COPYING.txt",
+        "freedoom2.wad",
+    ),
+    "WASMOS_GAMES_WAD_FREEDM": (
+        "freedm",
+        {"freedm.wad": 22218796},
+        "COPYING.txt",
+        "freedm.wad",
+    ),
+    "WASMOS_GAMES_WAD_SHAREWARE": (
+        "doom1",
+        {"doom1.wad": 4196020},
+        "DOOM1-LICENSE.txt",
+        "doom1.wad",
+    ),
+}
+
+
+def doom_wad_pack(cfg):
+    """(archive, {wad: bytes}, licence file, default IWAD) of the configured
+    pack, or (None, {}, "", "") when the games image is off or the pack is
+    "None"."""
+    if not cfg.get("WASMOS_GAMES_IMAGE", False):
+        return None, {}, "", ""
+    for symbol, pack in DOOM_WAD_PACKS.items():
+        if cfg.get(symbol, False):
+            return pack
+    return None, {}, "", ""
+
+
+def doom_extra_wads(cfg):
+    """{name on the image: host path} for WASMOS_GAMES_EXTRA_WAD_DIR's *.wad
+    files, names lower-cased. Read at configure time."""
+    if not cfg.get("WASMOS_GAMES_IMAGE", False):
+        return {}
+    directory = cfg.get("WASMOS_GAMES_EXTRA_WAD_DIR", "") or ""
+    if not directory:
+        return {}
+    root = Path(os.path.expanduser(directory))
+    if not root.is_dir():
+        raise SystemExit(f"WASMOS_GAMES_EXTRA_WAD_DIR={directory!r} is not a directory")
+    return {
+        p.name.lower(): p
+        for p in sorted(root.iterdir())
+        if p.is_file() and p.suffix.lower() == ".wad"
+    }
+
+
+def doom_default_iwad(cfg) -> str:
+    """WASMOS_DOOM_IWAD, else the pack's IWAD; empty lets Doom search."""
+    explicit = cfg.get("WASMOS_DOOM_IWAD", "") or ""
+    return explicit or doom_wad_pack(cfg)[3]

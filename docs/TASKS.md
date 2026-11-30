@@ -691,6 +691,13 @@ Source: `architecture/13-runtime-and-packaging.md`,
 `architecture/14-libsys-and-service-runtime.md`, and
 `architecture/15-drivers-and-services.md`.
 
+- [ ] [BUG][P2] The wamos-script broker is started only by a kernel self-test:
+  `kernel_selftest_spawn_script_broker` (`src/kernel/kernel_selftest_runtime.c`)
+  spawns it and then drives initfs `apps/hello.rc` through it, and nothing else
+  starts it, so the system's `#!` support depends on a test running at every
+  boot. With `WASMOS_BOOT_SELFTESTS` off the call is kept for that reason. Start
+  the broker as a service (sysinit or a supervised unit) and leave the test only
+  driving it.
 - [ ] [FEATURE][P2] Give the non-C entry shims a real `argv`. The C `crt1`
   (`src/libc/src/startup.c`) now calls `main(argc, argv)` from
   `wasmos_startup_argv()`, but the Rust, Go, Zig and AssemblyScript shims

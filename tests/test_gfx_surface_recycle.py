@@ -54,7 +54,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_driver,
+    requires_option,
+)
 
 # The kernel's report from warp_mem_ring3_map_linmem when it walks the committed
 # page count and finds a page with no backing frame. Asserted on directly because
@@ -67,6 +72,8 @@ SYNC_FAILED = b"[warp] linmem place: user-window sync failed"
 ALLOC_FAILED = b"gfx smoke resize-alloc failed"
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_option("WASMOS_DEMO_APPS")
 class GfxSurfaceRecycleTest(unittest.TestCase):
     """A graphical boot where windows resize, and the mapping still works."""
 

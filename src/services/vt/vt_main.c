@@ -1247,8 +1247,11 @@ static int vt_parse_keymap(const char* data, uint32_t len) {
 
 /* The active layout, read from the filesystem once fs.vfs is first reported.
  * Until then, and for good if the read fails, the built-in US layout decodes, so
- * keyboard input always works. */
-#define VT_KEYMAP_PATH "/boot/system/keymaps/de-nodeadkeys.kmap"
+ * keyboard input always works. The build names the file (Kconfig "Keyboard
+ * layout", src/services/vt/BUILD.py). */
+#ifndef VT_KEYMAP_PATH
+#define VT_KEYMAP_PATH "/boot/system/keymaps/us-qwerty.kmap"
+#endif
 #define VT_KEYMAP_MAX 4096u
 
 /* Keymap read state: the transfer buffer the filesystem writes the file into,

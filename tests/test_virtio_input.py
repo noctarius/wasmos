@@ -10,13 +10,19 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_arch
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    requires_arch,
+    requires_driver,
+)
 
 
 @requires_arch(
     "aarch64",
     reason="QEMU virt's virtio-input keyboard and mouse; x86_64 keeps PS/2",
 )
+@requires_driver("WASMOS_DRV_VIRTIO_INPUT")
 class VirtioInputTest(unittest.TestCase):
     """Keyboard and mouse on a machine without a PS/2 controller.
 

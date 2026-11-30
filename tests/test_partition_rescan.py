@@ -45,7 +45,7 @@ from dataclasses import replace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.make_gpt_image import build_image
-from scripts.qemu_test_framework import QemuSession, default_config
+from scripts.qemu_test_framework import QemuSession, default_config, requires_driver
 
 # Nothing in scripts/system/devmgr/rules matches this label, so the partition is
 # published and then left alone -- which is what lets this test decide when it
@@ -75,6 +75,7 @@ def _config_with_gpt_disk(disk_path: str):
     )
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class PartitionRescanTest(unittest.TestCase):
     """Rescanning a disk whose table changed, and one whose table did not."""
 

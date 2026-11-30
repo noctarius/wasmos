@@ -87,6 +87,9 @@ class QemuConfig:
     enable_monitor: bool = False
     monitor_socket: str = ""
     smp_count: int = 1
+    # Guest RAM, a QEMU -m size. Empty takes WASMOS_QEMU_MEMORY (the build
+    # passes Kconfig's WASMOS_QEMU_MEMORY_MB), else 512M.
+    memory: str = ""
     # NIC model attached via user-mode networking so the virtio-net driver has a
     # device to probe.  Set to "none" (or WASMOS_QEMU_NIC_MODEL=none) to omit.
     nic_model: str = "virtio-net-pci"
@@ -120,6 +123,8 @@ class QemuConfig:
             self.wfs_image = os.environ.get(
                 "WASMOS_WFS_IMAGE", os.path.join("out", "default", "wfs.img")
             )
+        if not self.memory:
+            self.memory = os.environ.get("WASMOS_QEMU_MEMORY", "512M")
         if not self.klog_port:
             self.klog_port = os.environ.get("WASMOS_QEMU_KLOG_PORT", "virtio")
         if not self.arch:
@@ -437,6 +442,41 @@ def build_config_enabled(symbol: str, build_dir: str = "out/default") -> bool:
         return False
 
 
+def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
+    """Whether the tree under test switched Kconfig bool `symbol` off
+    (`# CONFIG_<symbol> is not set` or `=n` in its .config). False when the
+    tree has no .config or does not name the symbol, so a default-on option
+    reads as on."""
+    path = os.path.join(default_build_dir(build_dir), ".config")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return any(
+                line.strip() in (f"# CONFIG_{symbol} is not set", f"CONFIG_{symbol}=n")
+                for line in fh
+            )
+    except OSError:
+        return False
+
+
+def requires_option(symbol: str, on: tuple = ()):
+    """Skip a test or test class when the tree under test switched off the
+    default-on Kconfig bool `symbol`, which takes the test's subject out of the
+    image: a driver (menu "Drivers", WASMOS_DRV_*), the boot self-tests, the
+    demo apps. The subject is then absent, not broken. `on` limits the
+    requirement to those guest architectures -- the virtio GPU is aarch64's
+    display but nothing on x86_64."""
+    if on and guest_arch() not in on:
+        return unittest.skipIf(False, "")
+    return unittest.skipIf(
+        build_config_disabled(symbol), f"the tree is configured without {symbol}"
+    )
+
+
+def requires_driver(symbol: str, on: tuple = ()):
+    """requires_option for a WASMOS_DRV_* driver switch."""
+    return requires_option(symbol, on)
+
+
 def default_host_tool_path(name: str, build_dir: str = "out/default") -> str:
     """Path to a host tool built by the tree under test.
 
@@ -545,7 +585,7 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
         *(arch.qemu_display if cfg.display_devices is None else cfg.display_devices),
         *arch.qemu_input,
         "-m",
-        "512M",
+        cfg.memory,
         "-cpu",
         cpu,
     ]

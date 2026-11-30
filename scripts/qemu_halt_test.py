@@ -5,6 +5,7 @@ import sys
 from qemu_test_framework import (
     QemuConfig,
     QemuSession,
+    build_config_disabled,
     default_config,
     default_userfs_image,
 )
@@ -42,8 +43,11 @@ def main():
         # Calculator is spawned by sysinit.rc before the CLI starts.
         # Wait for full initialisation (window created, first render done),
         # not just the early start log — catching that alone would miss
-        # crashes that happen during ui_init or the first drain().
-        if not session.expect(b"[calculator] ready"):
+        # crashes that happen during ui_init or the first drain(). A tree
+        # configured without WASMOS_DEMO_APPS installs no calculator.
+        if not build_config_disabled("WASMOS_DEMO_APPS") and not session.expect(
+            b"[calculator] ready"
+        ):
             sys.stderr.write("FAIL: calculator did not fully initialise\n")
             sys.stderr.write(session.tail() + "\n")
             return 1

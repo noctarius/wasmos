@@ -1,6 +1,10 @@
 mainmenu "WASMOS Configuration"
 
-menu "Build Options"
+# Top-level menus group the options by the part of the system they configure.
+# Symbol names are the contract (configs/*_defconfig, BUILD.py's b.cfg.*,
+# -D flags); a symbol moves between menus without renaming.
+
+menu "Target"
 
 choice
     prompt "Target architecture"
@@ -24,6 +28,180 @@ config WASMOS_ARCH_AARCH64
       x86_64's.
 
 endchoice
+
+endmenu
+
+menu "Kernel"
+
+choice
+    prompt "WASM runtime backend"
+    default WASMOS_WASM_RUNTIME_WASM3 if WASMOS_ARCH_AARCH64
+    default WASMOS_WASM_RUNTIME_WARP
+
+config WASMOS_WASM_RUNTIME_WASM3
+    bool "wasm3 (interpreter)"
+    help
+      Use the wasm3 tree-walking interpreter. Pure C, minimal footprint.
+
+config WASMOS_WASM_RUNTIME_WARP
+    bool "WARP (JIT compiler)"
+    help
+      Use the WARP single-pass JIT compiler. C++14, near-native execution speed.
+      Requires the freestanding C++ ABI shim in the kernel (warp_shim.cpp).
+
+endchoice
+
+config WASMOS_WARP_RUNTIME_LOAD_AOT
+    bool "Load bundled AOT binaries at runtime"
+    default y
+    help
+      When disabled, every WARP app takes the JIT path (initFromBytecode)
+      without changing any packed artifact, so an AOT build and a JIT build
+      differ only in the kernel. The bundled AOT code is compiled for the
+      tree's architecture (src/tools/warp_aot).
+
+choice
+    prompt "IRQ controller mode"
+    default WASMOS_IRQ_IOAPIC
+    depends on WASMOS_ARCH_X86_64
+
+config WASMOS_IRQ_PIC
+    bool "PIC (legacy 8259 + PIT)"
+
+config WASMOS_IRQ_LAPIC
+    bool "LAPIC only (Local APIC + LAPIC timer, 8259 via LINT0 ExtINT)"
+
+config WASMOS_IRQ_IOAPIC
+    bool "LAPIC + I/O APIC (full APIC)"
+
+endchoice
+
+config WASMOS_SMP
+    bool "Enable Symmetric Multi-Processing (SMP)"
+    # The PIC modes keep their mask bytes unlocked and are sound only on one
+    # CPU (irq_x86_64.c, g_pic_mask1).
+    depends on WASMOS_IRQ_IOAPIC || WASMOS_ARCH_AARCH64
+    default n
+
+config WASMOS_SCHED_CALLER_CPU_BIAS
+    bool "Enqueue woken threads on the waking CPU's ready queue"
+    default y
+    help
+      When enabled, sched_wake_thread records the calling CPU as the
+      receiver's last_cpu before enqueuing, so woken threads land on
+      the same CPU as their waker.  This keeps IPC call chains
+      cache-local and reduces cross-CPU queue traffic.  Disable to
+      revert to scheduler-default placement.
+
+choice
+    prompt "Process-manager list backend"
+    default WASMOS_PM_LIST_LINKED
+
+config WASMOS_PM_LIST_LINKED
+    bool "Linked list"
+
+config WASMOS_PM_LIST_ARRAY_CHUNK
+    bool "Array-chunk list (growable)"
+
+endchoice
+
+config WASMOS_PM_LIST_ARRAY_CHUNK_CAP
+    int "Array-chunk list capacity per chunk"
+    default 16
+    depends on WASMOS_PM_LIST_ARRAY_CHUNK
+
+menu "Boot command line"
+
+# The options below become \kernel.cmdline on the ESP (scripts/system/BUILD.py),
+# which the loader hands to the kernel; kernel_apply_cmdline in
+# src/kernel/kernel.c documents each. The test harness appends a session's own
+# options to the file.
+
+config WASMOS_CMDLINE_LOG_UART
+    bool "Copy the kernel log to the second UART (log.serial=com2)"
+    default n
+    help
+      The kernel log goes to the vt's console and the virtio kernel-log
+      port; this also transmits it on the platform's second UART (COM2 on
+      x86_64), replaying the boot output written before. A machine without
+      that UART reports it and carries on. The run targets attach no second
+      serial port, so add one (e.g. -serial file:com2.log) to read it.
+
+config WASMOS_CMDLINE_LINMEM_SLOTS
+    int "Linear-memory slots handed out (linmem.slots, 0 = all)"
+    range 0 48
+    default 0
+    help
+      Caps how many WASM processes get a dedicated linear-memory VA slot at
+      once (linmem_slot_set_limit); 0 leaves the cap at the 48 slots the VA
+      layout has. A lower cap is for testing what happens when the pool
+      runs out.
+
+config WASMOS_CMDLINE_EXTRA
+    string "Additional boot options"
+    default ""
+    help
+      Appended verbatim, space-separated key=value pairs. Every option ends
+      up in the kernel environment (kenv), where services can read it, so
+      this also carries options the kernel itself does not interpret.
+
+endmenu
+
+endmenu
+
+menu "Drivers"
+
+# A driver switched off is neither built nor installed, and its rule lines
+# are dropped from the boot rules device-manager reads (scripts/system/BUILD.py
+# DRIVER_RULES). Drivers the boot needs -- the initfs set, ATA on x86_64,
+# virtio-blk on aarch64 -- and the console and kernel-log ports (UARTs,
+# virtio-serial) have no switch. A switch whose prompt the architecture hides
+# keeps its default, so the driver is still built there. Tests that need a
+# driver skip when it is off (qemu_test_framework.requires_driver).
+
+config WASMOS_DRV_VIRTIO_GPU
+    bool "virtio GPU (virtio_gpu)"
+    default y
+    help
+      Presents the scanout of a virtio GPU, aarch64's display. Without it
+      an aarch64 desktop is drawn but never reaches QEMU's window.
+
+config WASMOS_DRV_RAMFB
+    bool "QEMU ramfb framebuffer (fbramfb)" if WASMOS_ARCH_AARCH64
+    default y
+
+config WASMOS_DRV_VIRTIO_INPUT
+    bool "virtio keyboard and mouse (virtio_input)" if WASMOS_ARCH_AARCH64
+    default y
+    help
+      aarch64's only keyboard and mouse.
+
+config WASMOS_DRV_PS2
+    bool "PS/2 keyboard and mouse (keyboard, mouse)" if WASMOS_ARCH_X86_64
+    default y
+    help
+      x86_64's only keyboard and mouse.
+
+config WASMOS_DRV_VIRTIO_NET
+    bool "virtio network card (virtio_net)"
+    default y
+    help
+      The only NIC driver; without it net-stack runs with no interface.
+
+config WASMOS_DRV_VIRTIO_RNG
+    bool "virtio entropy source (virtio_rng)"
+    default y
+    help
+      Provides the "hrng" service, which seeds net-stack's TLS. Without it
+      TLS has no entropy source.
+
+config WASMOS_DRV_VIRTIO_BLK
+    bool "virtio block devices (virtio_blk)" if WASMOS_ARCH_X86_64
+    default y
+    help
+      Disks attached as virtio-blk, beside x86_64's ATA boot disk: the
+      /vwfs test volume and the games disk. aarch64 boots from virtio-blk,
+      so there it is always built.
 
 choice
     prompt "Real-time clock (aarch64)"
@@ -53,7 +231,95 @@ config WASMOS_RTC_EFI
 
 endchoice
 
-menu "Examples"
+endmenu
+
+menu "User interface"
+
+choice
+    prompt "Keyboard layout"
+    default WASMOS_KEYMAP_US
+    help
+      The layout the vt decodes keys with, read from /boot/system/keymaps
+      once the filesystem is up; until then, and if the file cannot be
+      read, the vt's built-in US layout decodes. Every layout file is
+      installed whichever is chosen.
+
+config WASMOS_KEYMAP_US
+    bool "US (QWERTY)"
+
+config WASMOS_KEYMAP_DE_NODEADKEYS
+    bool "German (QWERTZ, no dead keys)"
+
+endchoice
+
+config WASMOS_DISPLAY_WIDTH
+    int "Preferred display width"
+    range 640 3840
+    default 1280
+
+config WASMOS_DISPLAY_HEIGHT
+    int "Preferred display height"
+    range 480 2160
+    default 800
+    help
+      The boot loader switches the firmware's display to exactly
+      WASMOS_DISPLAY_WIDTH x WASMOS_DISPLAY_HEIGHT when the firmware offers
+      it, and otherwise to the largest mode within it. On aarch64 the run
+      targets also size QEMU's virtio GPU to it (xres/yres), since the GPU
+      offers nothing larger than its own size. The test harness keeps
+      QEMU's default display, so tests see 1280x800 whatever this is.
+
+config WASMOS_FONTS_ALL_WEIGHTS
+    bool "Install every Roboto weight and style"
+    default n
+    help
+      The font service loads Roboto, Roboto Mono and Roboto Serif Regular
+      (/boot/system/fonts/roboto*.ttf), and only those are installed by
+      default. This also installs all 50 weights and italics of the three
+      families from scripts/system/fonts under /boot/system/fonts/roboto/
+      (about 8 MiB), for apps that open a font file themselves.
+
+endmenu
+
+menu "Package signing"
+
+config WASMOS_SIGNING_KEY
+    string "System package signing seed (path to a hex file)"
+    default ""
+    help
+      The Ed25519 seed the system's own packages are signed with, as a file
+      of 32 bytes in hex. Its public key is compiled into the kernel, which
+      grants a manifest's privileged capabilities only to a package signed
+      with it (docs/architecture/10-capability-and-policy.md). Empty: the
+      build creates a development seed in the build directory
+      (signing/dev-seed.hex) once and keeps using it. Packages signed with one
+      build's key are refused by a kernel built with another.
+
+config WASMOS_APP_SIGNING_KEY
+    string "App package signing seed (path to a hex file)"
+    default ""
+    help
+      The Ed25519 seed for apps that ask for no privilege. Its public key is
+      installed in the keyring directory as /boot/system/keys/apps.pem and is
+      NOT compiled into the kernel: it is trusted only once the keyring has
+      registered it, and a package signed with it is a publisher's: AOT code,
+      ipc.basic and the app kinds (dma.buffer), never a critical capability.
+      Empty: a development seed is created once as signing/dev-app-seed.hex.
+
+config WASMOS_TEST_SIGNING_KEYS
+    bool "Trust the build's RSA test key"
+    default y
+    help
+      Generates two RSA test keys in the build directory (signing/), installs
+      the first one's public half as /boot/system/keys/rsa-test.pem, and packs
+      the RSA-signed test fixtures. Every package signed with that key starts
+      as a publisher's, and its private half lies unprotected in the build
+      directory: turn this off for an image anyone else runs. The RSA cases of
+      tests/test_keyring.py and tests/test_signed_packages.py need it.
+
+endmenu
+
+menu "Applications"
 
 config AS_ENABLE
     bool "Enable AssemblyScript example builds"
@@ -70,6 +336,16 @@ config GO_ENABLE
 config ZIG_ENABLE
     bool "Enable Zig example builds"
     default y
+
+config WASMOS_DEMO_APPS
+    bool "Install the demo apps (gfx_smoke, calculator)"
+    default y
+    help
+      gfx_smoke (the libui demo windows) and the Zig calculator, which
+      sysinit starts on the desktop when they are installed. The graphics
+      tests drive them and skip without them.
+
+menu "Games"
 
 config WASMOS_GAMES_IMAGE
     bool "Build the games disk image (doom game data)"
@@ -148,11 +424,192 @@ config WASMOS_DOOM_IWAD
       The IWAD file name doom passes as -iwad when its command line names
       none, e.g. "doom2.wad" for a WAD from WASMOS_GAMES_EXTRA_WAD_DIR. Empty
       takes the pack's: freedoom1.wad, freedoom2.wad, freedm.wad or doom1.wad,
-      and for
-      "None" lets Doom search the game directory itself. `doom -iwad <file>`
-      still chooses at run time.
+      and for "None" lets Doom search the game directory itself.
+      `doom -iwad <file>` still chooses at run time.
 
 endmenu
+
+endmenu
+
+menu "Networking"
+
+# These become /boot/system/net/interfaces (scripts/system/BUILD.py), which
+# net-stack reads when eth0 comes up (src/services/net_stack/net_stack_ifcfg.c).
+
+choice
+    prompt "eth0 address configuration"
+    default WASMOS_NET_STATIC
+    help
+      How net-stack configures eth0. The static default matches QEMU's
+      user-mode network, which the networking tests run on. If no lease
+      arrives under DHCP, the interface stays up but unconfigured.
+
+config WASMOS_NET_STATIC
+    bool "Static"
+
+config WASMOS_NET_DHCP
+    bool "DHCP"
+    help
+      Ask the network's DHCP server for an address, netmask, gateway and
+      resolver. Use it with any QEMU network backend but user-mode NAT, whose
+      addresses the static defaults name.
+
+endchoice
+
+config WASMOS_NET_ADDRESS
+    string "Address"
+    depends on WASMOS_NET_STATIC
+    default "10.0.2.15"
+
+config WASMOS_NET_NETMASK
+    string "Netmask"
+    depends on WASMOS_NET_STATIC
+    default "255.255.255.0"
+
+config WASMOS_NET_GATEWAY
+    string "Gateway"
+    depends on WASMOS_NET_STATIC
+    default "10.0.2.2"
+
+config WASMOS_NET_DNS
+    string "DNS servers (up to two, space-separated)"
+    default "10.0.2.3" if WASMOS_NET_STATIC
+    default ""
+    help
+      The resolver. With static addressing it is the only way to name one;
+      with DHCP it overrides the server the lease hands out, and empty keeps
+      the lease's.
+
+endmenu
+
+menu "Emulation (QEMU)"
+
+# The host the build runs on, re-evaluated on every configure: it has no
+# prompt, so a .config carried to another host does not keep it.
+config WASMOS_HOST_MACOS
+    def_bool "$(shell,uname -s)" = "Darwin"
+
+config WASMOS_QEMU_MEMORY_MB
+    int "Guest RAM in MiB"
+    range 256 16384
+    default 512
+    help
+      The machine size every QEMU target boots with (-m), the interactive
+      ones and the test harness alike (WASMOS_QEMU_MEMORY).
+
+config WASMOS_QEMU_SMP_CPUS
+    int "CPUs QEMU emulates for an SMP kernel"
+    depends on WASMOS_SMP
+    range 2 16
+    default 4
+    help
+      -smp for every QEMU target when WASMOS_SMP is set; the harness reads it
+      as WASMOS_QEMU_SMP_COUNT. 16 is the kernel's WASMOS_MAX_CPUS.
+
+choice
+    prompt "Network backend of the interactive run targets"
+    default WASMOS_QEMU_NET_USER
+    help
+      What the guest's virtio-net NIC is attached to in run-qemu, run-qemu-ui
+      and run-qemu-debug. The test targets always use user-mode NAT: the
+      networking tests address QEMU's built-in gateway, DNS and DHCP server
+      at their fixed 10.0.2.x addresses. Every backend but user-mode puts the
+      guest on a network whose addresses are not the ones a static guest
+      configuration names, so pair it with DHCP (WASMOS_NET_DHCP).
+
+config WASMOS_QEMU_NET_USER
+    bool "User-mode NAT (slirp)"
+    help
+      QEMU's own NAT, with a DHCP server and DNS forwarder at 10.0.2.2/.3.
+      Needs no privileges. The guest reaches the host's networks; nothing
+      reaches the guest.
+
+config WASMOS_QEMU_NET_VMNET_SHARED
+    bool "vmnet shared (macOS NAT)"
+    depends on WASMOS_HOST_MACOS
+    help
+      macOS's vmnet framework in shared mode: NAT through the host with
+      Apple's DHCP server, on a private network the host can reach. QEMU
+      needs root (sudo ninja ... run-qemu-ui) or the vmnet entitlement.
+
+config WASMOS_QEMU_NET_VMNET_BRIDGED
+    bool "vmnet bridged (macOS)"
+    depends on WASMOS_HOST_MACOS
+    help
+      macOS's vmnet framework bridged onto WASMOS_QEMU_NET_IFNAME: the
+      guest is a host on that network and gets its address from that
+      network's DHCP server. QEMU needs root or the vmnet entitlement.
+
+config WASMOS_QEMU_NET_BRIDGE
+    bool "Bridge (Linux)"
+    depends on !WASMOS_HOST_MACOS
+    help
+      -netdev bridge onto the host bridge WASMOS_QEMU_NET_IFNAME, through
+      qemu-bridge-helper: the bridge must exist and be allowed in
+      /etc/qemu/bridge.conf ("allow br0"), and the helper must be setuid
+      root or run with CAP_NET_ADMIN.
+
+config WASMOS_QEMU_NET_NONE
+    bool "No network device"
+    help
+      The guest gets no NIC; virtio-net is never probed and net-stack runs
+      with no interface.
+
+endchoice
+
+config WASMOS_QEMU_NET_IFNAME
+    string "Host interface or bridge to attach to"
+    depends on WASMOS_QEMU_NET_VMNET_BRIDGED || WASMOS_QEMU_NET_BRIDGE
+    default "en0" if WASMOS_QEMU_NET_VMNET_BRIDGED
+    default "br0"
+    help
+      The host network interface vmnet bridges onto (en0 is a Mac's
+      built-in Ethernet or Wi-Fi), or the Linux bridge QEMU attaches a tap
+      to.
+
+config QEMU_GDB_PORT
+    int "QEMU gdb port for run-qemu-debug"
+    default 1234
+
+config WASMOS_QEMU_FULL_GRAB
+    bool "Capture all keys in the QEMU window (macOS)"
+    depends on WASMOS_HOST_MACOS
+    default y
+    help
+      Opens run-qemu-ui's window with -display cocoa,full-grab=on, so that
+      while the window holds the input grab, macOS's own shortcuts --
+      Cmd-Tab, Cmd-Space, the Mission Control and brightness keys -- reach
+      the guest instead of the host. macOS asks once to grant QEMU (or the
+      terminal it runs from) Accessibility access; without it QEMU warns and
+      the window behaves as it does with this off. Ctrl-Opt-G releases the
+      grab.
+
+      Mission Control's shortcuts (Ctrl-Up, Ctrl-Down, Ctrl-Left, Ctrl-Right)
+      are taken by macOS before any event tap and still never reach the
+      guest; turn them off or rebind them under System Settings > Keyboard >
+      Keyboard Shortcuts > Mission Control.
+
+      The pointer is a relative mouse (virtio-mouse on aarch64, PS/2 on
+      x86_64), so the window still takes the pointer only once clicked; an
+      absolute pointer needs virtio-tablet support (docs/TASKS.md).
+
+endmenu
+
+menu "Debugging and testing"
+
+config WASMOS_BOOT_SELFTESTS
+    bool "Run the boot-time self-tests"
+    default y
+    help
+      The kernel's scheduler self-test, its demand-paging, IPC-wake and
+      threading self-tests, and the initfs probes init spawns
+      (native-call-min, native-call-smoke, init-smoke), each reporting a
+      "[test] ..." or probe line during boot. Several QEMU tests read those
+      lines and skip without them. Off gives a quieter boot. The
+      wamos-script broker that the kernel's broker self-test starts is
+      started either way, since `#!` scripts need it; so is the
+      scheduler's "[test] preempt ok", which run-qemu-bringup-test waits
+      for.
 
 config WASMOS_TRACE
     bool "Enable verbose kernel and userland tracing"
@@ -170,126 +627,11 @@ config WASMOS_PM_TEST_HOOKS
     bool "Enable process-manager test inject hooks"
     default n
 
-choice
-    prompt "Process-manager list backend"
-    default WASMOS_PM_LIST_LINKED
-
-config WASMOS_PM_LIST_LINKED
-    bool "Linked list"
-
-config WASMOS_PM_LIST_ARRAY_CHUNK
-    bool "Array-chunk list (growable)"
-
-endchoice
-
-choice
-    prompt "IRQ controller mode"
-    default WASMOS_IRQ_IOAPIC
-    depends on WASMOS_ARCH_X86_64
-
-config WASMOS_IRQ_PIC
-    bool "PIC (legacy 8259 + PIT)"
-
-config WASMOS_IRQ_LAPIC
-    bool "LAPIC only (Local APIC + LAPIC timer, 8259 via LINT0 ExtINT)"
-
-config WASMOS_IRQ_IOAPIC
-    bool "LAPIC + I/O APIC (full APIC)"
-
-endchoice
-
-config WASMOS_SMP
-    bool "Enable Symmetric Multi-Processing (SMP)"
-    # The PIC modes keep their mask bytes unlocked and are sound only on one
-    # CPU (irq_x86_64.c, g_pic_mask1).
-    depends on WASMOS_IRQ_IOAPIC || WASMOS_ARCH_AARCH64
-    default n
-
-config WASMOS_SCHED_CALLER_CPU_BIAS
-    bool "Enqueue woken threads on the waking CPU's ready queue"
-    default y
-    help
-      When enabled, sched_wake_thread records the calling CPU as the
-      receiver's last_cpu before enqueuing, so woken threads land on
-      the same CPU as their waker.  This keeps IPC call chains
-      cache-local and reduces cross-CPU queue traffic.  Disable to
-      revert to scheduler-default placement.
-
-config WASMOS_PM_LIST_ARRAY_CHUNK_CAP
-    int "Array-chunk list capacity per chunk"
-    default 16
-    depends on WASMOS_PM_LIST_ARRAY_CHUNK
-
-choice
-    prompt "WASM runtime backend"
-    default WASMOS_WASM_RUNTIME_WASM3 if WASMOS_ARCH_AARCH64
-    default WASMOS_WASM_RUNTIME_WARP
-
-config WASMOS_WASM_RUNTIME_WASM3
-    bool "wasm3 (interpreter)"
-    help
-      Use the wasm3 tree-walking interpreter. Pure C, minimal footprint.
-
-config WASMOS_WASM_RUNTIME_WARP
-    bool "WARP (JIT compiler)"
-    help
-      Use the WARP single-pass JIT compiler. C++14, near-native execution speed.
-      Requires the freestanding C++ ABI shim in the kernel (warp_shim.cpp).
-
-endchoice
-
-config WASMOS_WARP_RUNTIME_LOAD_AOT
-    bool "Load bundled AOT binaries at runtime"
-    default y
-    help
-      When disabled, every WARP app takes the JIT path (initFromBytecode)
-      without changing any packed artifact, so an AOT build and a JIT build
-      differ only in the kernel. The bundled AOT code is compiled for the
-      tree's architecture (src/tools/warp_aot).
-
 config WASMOS_SCHED_SMP_STRESS
     bool "Run the standalone SMP scheduler stress test"
     default n
     help
       Spawn a cross-CPU token-ring stress and invariant test before the
       scheduler loop starts (kernel_sched_smp_stress_runtime.c).
-
-config QEMU_GDB_PORT
-    int "QEMU gdb port for run-qemu-debug"
-    default 1234
-
-config WASMOS_SIGNING_KEY
-    string "System package signing seed (path to a hex file)"
-    default ""
-    help
-      The Ed25519 seed the system's own packages are signed with, as a file
-      of 32 bytes in hex. Its public key is compiled into the kernel, which
-      grants a manifest's privileged capabilities only to a package signed
-      with it (docs/architecture/10-capability-and-policy.md). Empty: the
-      build creates a development seed in the build directory
-      (signing/dev-seed.hex) once and keeps using it. Packages signed with one
-      build's key are refused by a kernel built with another.
-
-config WASMOS_APP_SIGNING_KEY
-    string "App package signing seed (path to a hex file)"
-    default ""
-    help
-      The Ed25519 seed for apps that ask for no privilege. Its public key is
-      installed in the keyring directory as /boot/system/keys/apps.pem and is
-      NOT compiled into the kernel: it is trusted only once the keyring has
-      registered it, and a package signed with it is a publisher's: AOT code,
-      ipc.basic and the app kinds (dma.buffer), never a critical capability.
-      Empty: a development seed is created once as signing/dev-app-seed.hex.
-
-config WASMOS_TEST_SIGNING_KEYS
-    bool "Trust the build's RSA test key"
-    default y
-    help
-      Generates two RSA test keys in the build directory (signing/), installs
-      the first one's public half as /boot/system/keys/rsa-test.pem, and packs
-      the RSA-signed test fixtures. Every package signed with that key starts
-      as a publisher's, and its private half lies unprotected in the build
-      directory: turn this off for an image anyone else runs. The RSA cases of
-      tests/test_keyring.py and tests/test_signed_packages.py need it.
 
 endmenu

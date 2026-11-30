@@ -160,7 +160,9 @@ static void kernel_apply_log_serial(void) {
     klog_write("[kernel] log.serial=com2: kernel log also on COM2\n");
 }
 
+#if WASMOS_BOOT_SELFTESTS
 static const uint8_t g_preempt_test_enabled = 0;
+#endif
 #ifndef WASMOS_RING3_SMOKE_DEFAULT
 #define WASMOS_RING3_SMOKE_DEFAULT 0
 #endif
@@ -345,6 +347,7 @@ void kmain(boot_info_t* boot_info) {
 
     wasmos_app_set_policy_hooks(wasmos_capability_grant);
 
+#if WASMOS_BOOT_SELFTESTS
     if (kernel_sched_selftest_run() != 0) {
         kpanic("kernel_sched_selftest_run_failed", 0ULL, 0ULL);
     }
@@ -355,6 +358,12 @@ void kmain(boot_info_t* boot_info) {
 
     if (kernel_threading_selftest_spawn(init_pid, g_ring3_thread_lifecycle_smoke_enabled) != 0) {
         kpanic("kernel_threading_selftest_spawn_failed", 0ULL, 0ULL);
+    }
+#endif
+
+    /* Not gated with the self-tests: it is what starts the wamos-script broker. */
+    if (kernel_selftest_spawn_script_broker(init_pid) != 0) {
+        kpanic("kernel_selftest_spawn_script_broker_failed", 0ULL, 0ULL);
     }
 
     if (g_ring3_smoke_enabled) {

@@ -431,6 +431,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-DWASMOS_IRQ_MODE={2 if cfg.WASMOS_IRQ_IOAPIC else 1 if cfg.WASMOS_IRQ_LAPIC else 0}",
         f"-DWASMOS_SMP={cfg.flag('WASMOS_SMP')}",
         f"-DWASMOS_SCHED_CALLER_CPU_BIAS={cfg.flag('WASMOS_SCHED_CALLER_CPU_BIAS')}",
+        f"-DWASMOS_BOOT_SELFTESTS={cfg.flag('WASMOS_BOOT_SELFTESTS')}",
     ]
     if cfg.WASMOS_SCHED_SMP_STRESS:
         kernel.append("-DWASMOS_SCHED_SMP_STRESS=1")

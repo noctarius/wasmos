@@ -3,11 +3,17 @@ import re
 import shutil
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, default_kernel_path
+from scripts.qemu_test_framework import (
+    QemuSession,
+    default_config,
+    default_kernel_path,
+    requires_driver,
+)
 
 NOTIFY_RX_RE = re.compile(rb"\[net-smoke\] notify rx=\d+ ethertype=(0x[0-9A-Fa-f]{4})")
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_NET")
 class VirtioNetNotifyE2ETest(unittest.TestCase):
     """Packet-socket RX push test.
 

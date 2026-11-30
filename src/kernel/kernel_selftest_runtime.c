@@ -541,24 +541,6 @@ int kernel_selftest_spawn_baseline(uint32_t init_pid, uint8_t preempt_test_enabl
         return -1;
     }
 
-    /* Broker spawn self-test: spawn the wamos-script broker and drive a `#!`
-     * guest script through it (delegated spawn plan -> standalone executor). */
-    g_broker_spawn_request_state.reply_endpoint = IPC_ENDPOINT_NONE;
-    g_broker_spawn_request_state.request_id = 1u;
-    g_broker_spawn_request_state.attempts = 0u;
-    g_broker_spawn_request_state.phase = 0u;
-
-    uint32_t broker_request_pid = 0;
-    if (process_spawn_as(init_pid,
-                         "broker-spawn-test",
-                         broker_spawn_request_entry,
-                         &g_broker_spawn_request_state,
-                         &broker_request_pid) != 0) {
-        klog_write("[kernel] broker spawn request failed\n");
-        return -1;
-    }
-    (void)process_set_auto_reap(broker_request_pid, 1);
-
     if (preempt_test_enabled) {
         g_preempt_test_state.observer_runs = 0;
         g_preempt_test_state.done = 0;
@@ -580,5 +562,31 @@ int kernel_selftest_spawn_baseline(uint32_t init_pid, uint8_t preempt_test_enabl
         (void)process_set_auto_reap(preempt_observer_pid, 1);
     }
 
+    return 0;
+}
+
+/* Spawns the broker spawn self-test: it starts the wamos-script broker and drives
+ * a `#!` guest script (initfs apps/hello.rc) through it, delegated spawn plan to
+ * standalone executor. Returns 0 once the request process is spawned, -1 if it
+ * cannot be.
+ * TODO: this self-test is the only thing that starts the broker, so the system's
+ * `#!` support depends on it running at every boot; the broker belongs in the
+ * service set (sysinit or the supervisor) and this test should only drive it. */
+int kernel_selftest_spawn_script_broker(uint32_t init_pid) {
+    g_broker_spawn_request_state.reply_endpoint = IPC_ENDPOINT_NONE;
+    g_broker_spawn_request_state.request_id = 1u;
+    g_broker_spawn_request_state.attempts = 0u;
+    g_broker_spawn_request_state.phase = 0u;
+
+    uint32_t broker_request_pid = 0;
+    if (process_spawn_as(init_pid,
+                         "broker-spawn-test",
+                         broker_spawn_request_entry,
+                         &g_broker_spawn_request_state,
+                         &broker_request_pid) != 0) {
+        klog_write("[kernel] broker spawn request failed\n");
+        return -1;
+    }
+    (void)process_set_auto_reap(broker_request_pid, 1);
     return 0;
 }

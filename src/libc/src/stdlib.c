@@ -329,3 +329,116 @@ int atoi(const char* s) {
 long atol(const char* s) {
     return strtol(s, NULL, 10);
 }
+
+double strtod(const char* s, char** endptr) {
+    const char* p = s;
+    unsigned long long mantissa = 0;
+    int mantissa_digits = 0;
+    int exp10 = 0;
+    int digits = 0;
+    int negative = 0;
+    double value;
+
+    if (!s) {
+        if (endptr) {
+            *endptr = NULL;
+        }
+        return 0.0;
+    }
+    while (is_space(*p)) {
+        p++;
+    }
+    if (*p == '-' || *p == '+') {
+        negative = *p == '-';
+        p++;
+    }
+    /* Digits past the 19th no longer fit the mantissa; they only scale it. */
+    while (*p >= '0' && *p <= '9') {
+        if (mantissa_digits < 19) {
+            mantissa = mantissa * 10u + (unsigned long long)(*p - '0');
+            if (mantissa != 0) {
+                mantissa_digits++;
+            }
+        } else {
+            exp10++;
+        }
+        digits++;
+        p++;
+    }
+    if (*p == '.') {
+        p++;
+        while (*p >= '0' && *p <= '9') {
+            if (mantissa_digits < 19) {
+                mantissa = mantissa * 10u + (unsigned long long)(*p - '0');
+                if (mantissa != 0) {
+                    mantissa_digits++;
+                }
+                exp10--;
+            }
+            digits++;
+            p++;
+        }
+    }
+    if (digits == 0) {
+        if (endptr) {
+            *endptr = (char*)s;
+        }
+        return 0.0;
+    }
+    if (*p == 'e' || *p == 'E') {
+        const char* e = p + 1;
+        int exp_negative = 0;
+        int exp_value = 0;
+        if (*e == '-' || *e == '+') {
+            exp_negative = *e == '-';
+            e++;
+        }
+        if (*e >= '0' && *e <= '9') {
+            while (*e >= '0' && *e <= '9') {
+                if (exp_value < 10000) {
+                    exp_value = exp_value * 10 + (*e - '0');
+                }
+                e++;
+            }
+            exp10 += exp_negative ? -exp_value : exp_value;
+            p = e;
+        }
+    }
+    value = (double)mantissa;
+    while (exp10 > 0 && value != 0.0) {
+        value *= 10.0;
+        exp10--;
+        if (value > 1.7976931348623157e308) {
+            break;
+        }
+    }
+    while (exp10 < 0 && value != 0.0) {
+        value /= 10.0;
+        exp10++;
+    }
+    if (endptr) {
+        *endptr = (char*)p;
+    }
+    return negative ? -value : value;
+}
+
+double atof(const char* s) {
+    return strtod(s, NULL);
+}
+
+/* Declared in string.h; defined here because it allocates, and string.c is
+ * also linked into native services that have no guest heap. */
+char* strdup(const char* s) {
+    size_t len;
+    char* copy;
+
+    if (!s) {
+        return NULL;
+    }
+    len = strlen(s) + 1u;
+    copy = (char*)malloc(len);
+    if (copy) {
+        memcpy(copy, s, len);
+    }
+    return copy;
+}

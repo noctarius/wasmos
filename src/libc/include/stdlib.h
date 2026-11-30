@@ -1,5 +1,5 @@
 /* stdlib.h - Minimal stdlib declarations for WASM libc: the malloc family,
- * abs/labs, and the strtol-based string-to-integer conversions. */
+ * abs/labs, the string-to-number conversions, and process exit/environment. */
 #ifndef WASMOS_LIBC_STDLIB_H
 #define WASMOS_LIBC_STDLIB_H
 
@@ -51,6 +51,30 @@ long atol(const char* s);
  * saturates at LONG_MAX / LONG_MIN and is not otherwise reported — there is no
  * errno. An out-of-range `base` returns 0 with *endptr = s. */
 long strtol(const char* s, char** endptr, int base);
+/* Parse a decimal floating-point number: optional whitespace and sign, digits
+ * with an optional '.', and an optional e/E exponent. *endptr (optional)
+ * receives the first unconsumed character, or `s` when no digit was consumed.
+ * The value is the first 19 significant digits scaled by repeated *10 or /10,
+ * so it can differ from the correctly rounded double in the last bits. There
+ * is no hex-float, "inf" or "nan" input, and overflow is not reported. */
+double strtod(const char* s, char** endptr);
+/* strtod(s, NULL). */
+double atof(const char* s);
+
+/* Terminate the process with `status` (wasmos proc_exit). There are no atexit
+ * handlers and no stream buffers to flush. Does not return. */
+void exit(int status) __attribute__((noreturn));
+/* exit(134), the status a POSIX shell reports for an abort. */
+void abort(void) __attribute__((noreturn));
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+/* The value of process-environment variable `name`, or NULL when it is unset.
+ * The result points at a static buffer that the next getenv() overwrites, and
+ * a value longer than 255 bytes is truncated. */
+char* getenv(const char* name);
+/* There is no command processor: system(NULL) returns 0 to say so, and any
+ * command returns -1. */
+int system(const char* command);
 
 #ifdef __cplusplus
 }

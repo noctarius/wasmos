@@ -27,6 +27,11 @@ int strncmp(const char* lhs, const char* rhs, size_t count);
 /* ASCII-case-insensitive strcmp: both bytes are lowercased with tolower(), so
  * only 'A'-'Z' fold and no locale is consulted. */
 int strcasecmp(const char* lhs, const char* rhs);
+/* strcasecmp over at most `count` bytes. */
+int strncasecmp(const char* lhs, const char* rhs, size_t count);
+/* A malloc()ed copy of `s`, terminator included; NULL for a NULL `s` or when
+ * the allocation fails. The caller frees it. */
+char* strdup(const char* s);
 /* Copies including the terminator with no bound on `dest` — the caller must
  * already know the source fits. Prefer str_copy for anything sized at runtime.
  * Returns `dest`. */

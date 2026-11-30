@@ -71,6 +71,16 @@ config ZIG_ENABLE
     bool "Enable Zig example builds"
     default y
 
+config WASMOS_GAMES_IMAGE
+    bool "Build the games disk image (downloads Freedoom)"
+    default y
+    help
+      Builds games.img, a WFS volume mounted at /games that carries the game
+      data of the doom example: Freedoom phases 1 and 2, fetched once from a
+      pinned release (scripts/fetch_freedoom.py) into .cache/doom. The
+      interactive run targets attach it. Turn it off for a build without
+      network access and without a cached archive.
+
 endmenu
 
 config WASMOS_TRACE

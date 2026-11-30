@@ -58,6 +58,9 @@ SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7465-4573-742d-7
 # separately rather than one file attached twice: one file carries one identity,
 # and policy could not tell the two mounts apart.
 SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-7669-7274-696f-2d766f6c3031", ENV{MOUNT}="/vwfs", ENV{FSTYPE}="wfs"
+# The games volume (GAMES_UUID in scripts/system/BUILD.py): the doom example's
+# game data, attached by the interactive run targets and by the doom test.
+SUBSYSTEM=="volume", ATTR{fstype}=="wfs", ATTR{uuid}=="5746532d-6761-6d65-732d-766f6c756d65", ENV{MOUNT}="/games", ENV{FSTYPE}="wfs"
 # Supervised as virtio_net@pci:<function>. net-stack keeps eth0 -- its address
 # and its sockets -- across the restart and rebinds it to the successor, which
 # registers the same net.ifc instance; a frame sent while the driver is down is

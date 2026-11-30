@@ -11,7 +11,9 @@
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos_driver_abi.h"
+#include "stdio_internal.h"
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -23,6 +25,16 @@ static int32_t g_fs_reply_endpoint = -1;
 static int32_t g_fs_request_id = 1;
 static FILE g_file_streams[WASMOS_FILE_STREAM_COUNT];
 static uint8_t g_file_stream_used[WASMOS_FILE_STREAM_COUNT];
+
+/* The standard streams. Outside the pool, so fclose() cannot retire them. */
+static FILE g_std_streams[3] = {
+    {STDIN_FILENO, WASMOS_FILE_MODE_READ, 0, 0},
+    {STDOUT_FILENO, WASMOS_FILE_MODE_WRITE, 0, 0},
+    {STDERR_FILENO, WASMOS_FILE_MODE_WRITE, 0, 0},
+};
+FILE* stdin = &g_std_streams[0];
+FILE* stdout = &g_std_streams[1];
+FILE* stderr = &g_std_streams[2];
 
 static int32_t libc_fs_reply_endpoint(void) {
     if (g_fs_reply_endpoint >= 0) {
@@ -830,4 +842,104 @@ void clearerr(FILE* stream) {
     }
     stream->eof = 0;
     stream->error = 0;
+}
+
+int remove(const char* path) {
+    return unlink(path);
+}
+
+int fflush(FILE* stream) {
+    (void)stream;
+    return 0;
+}
+
+/* vfprintf sink: batches formatted bytes and fwrites them 256 at a time. */
+typedef struct {
+    FILE* stream;
+    char data[256];
+    size_t len;
+    size_t total;
+    int failed;
+} libc_file_sink_t;
+
+static void file_sink_flush(libc_file_sink_t* sink) {
+    if (sink->len == 0 || sink->failed) {
+        sink->len = 0;
+        return;
+    }
+    if (fwrite(sink->data, 1u, sink->len, sink->stream) != sink->len) {
+        sink->failed = 1;
+    }
+    sink->len = 0;
+}
+
+static void file_sink_emit(void* ctx, char ch) {
+    libc_file_sink_t* sink = (libc_file_sink_t*)ctx;
+    if (sink->len == sizeof(sink->data)) {
+        file_sink_flush(sink);
+    }
+    sink->data[sink->len++] = ch;
+    sink->total++;
+}
+
+int vfprintf(FILE* stream, const char* format, va_list args) {
+    libc_file_sink_t sink;
+
+    if (!stream || stream->fd < 0) {
+        return -1;
+    }
+    sink.stream = stream;
+    sink.len = 0;
+    sink.total = 0;
+    sink.failed = 0;
+    if (libc_vformat(file_sink_emit, &sink, format, args) < 0) {
+        return -1;
+    }
+    file_sink_flush(&sink);
+    if (sink.failed) {
+        return -1;
+    }
+    return (int)sink.total;
+}
+
+int fprintf(FILE* stream, const char* format, ...) {
+    int rc;
+    va_list args;
+
+    va_start(args, format);
+    rc = vfprintf(stream, format, args);
+    va_end(args);
+    return rc;
+}
+
+static int file_scan_get(void* ctx) {
+    int ch = fgetc((FILE*)ctx);
+    return ch == EOF ? -1 : ch;
+}
+
+/* A FILE has no pushback slot, so a byte read past a field is given back by
+ * seeking over it again. */
+static void file_scan_unget(void* ctx, int ch) {
+    FILE* stream = (FILE*)ctx;
+    (void)ch;
+    (void)fseek(stream, -1L, SEEK_CUR);
+}
+
+int vfscanf(FILE* stream, const char* format, va_list args) {
+    libc_scan_source_t src = {file_scan_get, file_scan_unget, stream};
+
+    if (!stream || stream->fd < 0) {
+        return EOF;
+    }
+    return libc_vscan(&src, format, args);
+}
+
+int fscanf(FILE* stream, const char* format, ...) {
+    int rc;
+    va_list args;
+
+    va_start(args, format);
+    rc = vfscanf(stream, format, args);
+    va_end(args);
+    return rc;
 }

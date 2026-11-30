@@ -2349,11 +2349,34 @@ linked feature documents for rationale and rollout plans.
   compositor is ready when present in `sysinit`: gfx_smoke spawned, menu_bar
   as a supervised unit.
 
+- `doom` (`examples/c/doom`) runs doomgeneric (`libs/doomgeneric`, an unmodified
+  subtree) on Freedoom: the platform layer drives the compositor entirely through
+  event-loop intents (window, client-owned surface, present, title) and parks in
+  `DG_SleepMs` on its own select set. The game data is `games.img`, a WFS volume
+  mounted at `/games` by its uuid, built from Freedoom 0.13 fetched by a pinned
+  URL and checksum (`scripts/fetch_freedoom.py`, `WASMOS_GAMES_IMAGE`). Under
+  aarch64 WARP with HVF it presents ~17 frames a second; start-up takes ~130 s in
+  `R_Init`, one synchronous seek and read per lump (`tests/test_doom.py`).
+- The vt forwards Ctrl, Shift and AltGr presses and releases on `vt-0` as keys of
+  their own, so a gfx app can bind a modifier.
+
 ## Applications and Language Support
 
 - `.wap` packages cover WASM and native apps, services, and drivers. C, C++,
   Zig, Go, Rust, and AssemblyScript examples are supported through shared libc
   and runtime-specific libsys wrappers.
+- libc formats with flags (`-`, `+`, space, `0`), `*` width and precision,
+  integer and string precision, `%o` and `%f`; scans with `sscanf`/`fscanf`
+  (scansets, `%n`, suppression); and has `stdin`/`stdout`/`stderr`, `fprintf`,
+  `strtod`/`atof`, `strdup`, `strncasecmp`, `exit`/`abort`, `getenv`, a `system`
+  that reports no command processor, and `assert.h`, `strings.h` and
+  `inttypes.h`. Guests compile with `-mno-nontrapping-fptoint`: WARP does not
+  implement the saturating float-to-int conversions clang otherwise emits.
+- A transfer-buffer overlay window is placed above the module's formal
+  linear-memory size, which the mapper extends over it, under both runtimes;
+  libc's `malloc` resumes above any window `memory.grow` reports past its limit.
+  Under WARP this commits the module's whole formal size, which a lazily
+  touched module did not commit before.
 - An app's link-time memory lives in its manifest's `[link]` section
   (`stack_size`/`initial_memory`/`max_memory`, bytes), read at configure time by
   `wasmos_add_wasm_c_app_target`; passing the old

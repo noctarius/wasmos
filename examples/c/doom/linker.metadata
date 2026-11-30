@@ -1,0 +1,30 @@
+version = 1
+
+[package]
+name = "doom"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 4096
+
+# Link-time memory in bytes (docs/toolchain.md). The window surface is mapped
+# into the reserved arena at the top of linear memory, and the heap commits
+# below it on demand: Doom's 32 MiB zone, its lump cache and the 1 MiB screen
+# buffer are committed as they are touched, so the ceiling costs nothing until
+# it is used. Doom's renderer recurses through the BSP, hence the larger
+# shadow stack.
+[link]
+stack_size = 262144
+initial_memory = 16777216
+max_memory = 268435456
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "dma.buffer"
+flags = 0

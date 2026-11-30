@@ -7,6 +7,8 @@ SOURCES = [
     "ctype.c",
     "ipc_managed.c",
     "math.c",
+    "process.c",
+    "scanf.c",
     "script.c",
     "spawn_info.c",
     "stdio.c",

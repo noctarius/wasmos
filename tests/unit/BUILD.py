@@ -361,7 +361,7 @@ TESTS = [
     (RUN, 'test_kernel_sync_primitives', []),
     (CC, 'test_user_mutex', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_user_mutex.c')]),
     (RUN, 'test_user_mutex', []),
-    (CC, 'test_libc_stdio', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stdio.c'), R('src/libc/src/stdio.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_libc_stdio', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stdio.c'), R('src/libc/src/stdio.c'), R('src/libc/src/scanf.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_stdio', []),
     (CC, 'test_libc_math', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_math.c'), R('src/libc/src/math.c')]),
     (RUN, 'test_libc_math', []),

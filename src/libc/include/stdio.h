@@ -23,6 +23,20 @@ typedef struct {
 
 #define EOF (-1)
 
+/* `whence` selectors for fseek; the same values as unistd.h's. */
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
+
+/* The standard streams, over descriptors 0, 1 and 2: the console, not the FS
+ * manager (see unistd.h). They are not pool streams, so fclose() on one is
+ * refused with -1 and the stream stays usable. */
+extern FILE* stdin;
+extern FILE* stdout;
+extern FILE* stderr;
+
 /* Write `len` bytes (embedded NULs included) to the console. Returns 0 on
  * success — a status, not a byte count — and a negative host-call code on
  * failure. A NULL `s`, a zero `len`, or a `len` above INT32_MAX is reported as
@@ -53,12 +67,16 @@ int readline(char* s, int size);
  * NUL (so a value >= size means truncation), or -1 on a NULL format or a format
  * string ending in a bare '%', in which case buffer[0] is set to '\0'.
  * A NULL `buffer` or a `size` of 0 is allowed and only computes the length.
- * Supported: %c %s %d %i %u %x %X %p %%, an optional '0' pad flag, a decimal
- * minimum field width, and the l/ll/z length modifiers. No precision, no
- * left-justification, no floating point; an unknown conversion is echoed
- * verbatim. A NULL %s argument prints "(null)". The ll modifier fetches a long
- * long but narrows it to long before formatting, so on wasm32, where long is 32
- * bits, a %lld or %llx value wider than 32 bits prints truncated. */
+ * Supported: %c %s %d %i %u %o %x %X %p %f %F %%; the flags '-' (left-justify),
+ * '0' (zero-pad numbers), '+' and ' ' (sign of a non-negative signed value); a
+ * minimum field width and a precision, either of which may be '*'; and the
+ * hh/h/l/ll/z length modifiers. A precision is the minimum digit count of an
+ * integer (zero-filled, and no digits at all for a zero value with precision
+ * 0), the maximum byte count of a string (which is then not required to be
+ * NUL-terminated), and the fractional digit count of %f (default 6, capped at
+ * 17). %f rounds half up on the decimal digits and is exact in the integer part
+ * below 2^64. There is no %e/%g/%a; an unknown conversion is echoed verbatim. A
+ * NULL %s argument prints "(null)". */
 int vsnprintf(char* buffer, size_t size, const char* format, va_list args);
 int snprintf(char* buffer, size_t size, const char* format, ...);
 /* Format to the console through 256-byte batched writes, same conversions as
@@ -66,6 +84,33 @@ int snprintf(char* buffer, size_t size, const char* format, ...);
  * string, or the negative host-call code of the first failed console write. */
 int vprintf(const char* format, va_list args);
 int printf(const char* format, ...);
+/* Format to `stream`, same conversions as vsnprintf, written in 256-byte
+ * batches through fwrite. Returns the number of characters formatted, or a
+ * negative value on a malformed format, a NULL stream, or a failed write (which
+ * also sets the stream's error flag). */
+int vfprintf(FILE* stream, const char* format, va_list args);
+int fprintf(FILE* stream, const char* format, ...);
+/* Streams are unbuffered, so there is nothing to flush: returns 0 for any
+ * stream, NULL (all streams) included. */
+int fflush(FILE* stream);
+/* Parse `s` against `format`. Supported: %d %i %u %o %x %X (with the integer
+ * prefixes strtol accepts; %i auto-detects the base), %c, %s, %[...] scansets
+ * (with '^' negation; '-' is a literal member, not a range), %n and %%; a '*'
+ * assignment suppression, a maximum field width, and the hh/h/l/ll/z length
+ * modifiers. Whitespace in the format matches any run of input whitespace,
+ * including none. There is no floating-point conversion. Returns the number of
+ * assignments, or EOF when the input ends before the first conversion. */
+int vsscanf(const char* s, const char* format, va_list args);
+int sscanf(const char* s, const char* format, ...);
+/* As vsscanf, reading `stream`. A byte read past the end of a field is given
+ * back with a one-byte backward fseek, so every field costs one extra FS round
+ * trip; the stream is unbuffered and each byte is its own read. */
+int vfscanf(FILE* stream, const char* format, va_list args);
+int fscanf(FILE* stream, const char* format, ...);
+/* unlink(path): remove a file. 0 on success, the packed reason otherwise. */
+int remove(const char* path);
+/* As declared in unistd.h, where its contract is documented. */
+int rename(const char* old_path, const char* new_path);
 /* Open `path` as a stream. `mode` must be one of "r"/"rb" (read), "w"/"wb"
  * (create/truncate for writing) or "a"/"ab" (create/append); update modes are
  * rejected. Returns NULL on a bad mode, a failed open, or when all eight stream

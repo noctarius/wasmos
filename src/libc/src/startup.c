@@ -9,6 +9,7 @@
 #include "wasmos/imports.h"
 #include "wasmos/api.h"
 #include "wasmos/startup.h"
+#include "stdlib.h"
 
 #include <stdint.h>
 
@@ -32,7 +33,7 @@ extern int main(int argc, char** argv);
 WASMOS_WASM_EXPORT int32_t wasmos_main(void) {
     int argc = wasmos_startup_argv(
         g_wasmos_args, WASMOS_MAIN_ARGS_MAX, g_wasmos_argv, WASMOS_MAIN_ARGV_MAX);
-    int32_t rc = main(argc, g_wasmos_argv);
-    (void)wasmos_proc_exit(rc);
-    return rc;
+    /* exit() flushes buffered streams and does not return. */
+    exit(main(argc, g_wasmos_argv));
+    return 0;
 }

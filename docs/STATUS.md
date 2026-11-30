@@ -2359,8 +2359,8 @@ linked feature documents for rationale and rollout plans.
   FreeDM, or id's shareware `doom1.wad` (from Debian's non-free package);
   `WASMOS_GAMES_EXTRA_WAD_DIR` adds WADs from a host directory, and
   `WASMOS_DOOM_IWAD` names the one Doom starts. Under
-  aarch64 WARP with HVF it presents ~17 frames a second; start-up takes ~130 s in
-  `R_Init`, one synchronous seek and read per lump (`tests/test_doom.py`).
+  aarch64 WARP with HVF it presents ~17 frames a second and shows its first
+  frame within seconds of being spawned (`tests/test_doom.py`).
 - The vt forwards Ctrl, Shift and AltGr presses and releases on `vt-0` as keys of
   their own, so a gfx app can bind a modifier.
 
@@ -2374,7 +2374,11 @@ linked feature documents for rationale and rollout plans.
   (scansets, `%n`, suppression); and has `stdin`/`stdout`/`stderr`, `fprintf`,
   `strtod`/`atof`, `strdup`, `strncasecmp`, `exit`/`abort`, `getenv`, a `system`
   that reports no command processor, and `assert.h`, `strings.h` and
-  `inttypes.h`. Guests compile with `-mno-nontrapping-fptoint`: WARP does not
+  `inttypes.h`. A `FILE` opened with `fopen` buffers 64 KiB in its direction
+  (`src/libc/src/stream.c`): reads, `fgetc`/`fgets`/`fscanf` and seeks inside
+  the buffered window cost no FS request, small writes leave in one, and
+  `exit()` flushes what is pending; the standard streams stay unbuffered, and
+  `ungetc`, `fputc`/`putc` and `rewind` exist. Guests compile with `-mno-nontrapping-fptoint`: WARP does not
   implement the saturating float-to-int conversions clang otherwise emits.
 - A transfer-buffer overlay window is placed above the module's formal
   linear-memory size, which the mapper extends over it, under both runtimes;

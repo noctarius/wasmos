@@ -60,7 +60,16 @@ class VirtioGpuBootTest(unittest.TestCase):
             cls.session.send("halt")
             cls.session.close()
 
+    def _await_writers(self) -> None:
+        """The prompt can precede the GPU driver and its first flushes."""
+        self.assertTrue(
+            self.session.await_output(b"[virtio-gpu] presenting for client", count=2),
+            f"the compositor and the text console never both flushed\n"
+            f"--- tail ---\n{self.session.tail()}",
+        )
+
     def test_driver_presents_what_the_writers_report(self) -> None:
+        self._await_writers()
         buf = bytes(self.session.buf)
         self.assertIn(b"[virtio-gpu] scanout 1280x800", buf)
         # The compositor and the text console each report their damage; the
@@ -74,6 +83,7 @@ class VirtioGpuBootTest(unittest.TestCase):
         )
 
     def test_the_scanout_shows_the_desktop(self) -> None:
+        self._await_writers()
         path = os.path.join(self.tmpdir, "scanout.ppm")
         self.session.monitor.screendump(path, fmt="ppm")
         time.sleep(0.5)
@@ -113,6 +123,13 @@ class VirtioGpuBootTest(unittest.TestCase):
         for want of etc/ramfb and was retried eight times -- each retry wiping
         the console of the driver the framebuffer did belong to.
         """
+        self.assertTrue(
+            self.session.await_output(
+                b"[framebuffer-ramfb] the framebuffer is not this"
+            ),
+            f"the ramfb driver never declined the framebuffer\n"
+            f"--- tail ---\n{self.session.tail()}",
+        )
         buf = bytes(self.session.buf)
         loads = buf.count(b"[native-driver] loading fbramfb")
         self.assertEqual(

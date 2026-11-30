@@ -1762,6 +1762,27 @@ class QemuSession:
                 return True
         return False
 
+    def await_output(self, needle: bytes, timeout_s: int = 120, count: int = 1) -> bool:
+        """Wait until the whole session output holds `needle` `count` times.
+
+        The CLI prompt means the CLI is up and nothing more. The drivers
+        device-manager spawns keep coming up after it, at a pace the runtime
+        and the accelerator decide: under wasm3 on TCG the prompt can precede
+        the RTC, display and second-disk drivers by seconds. A test whose subject
+        is one of them waits here for that driver's own marker before asserting
+        on it or sending a command that needs it.
+
+        Searches from the start of the output, so a marker printed before the
+        call counts. Returns False on timeout without stopping the VM, like
+        expect_from; the caller reports it.
+        """
+        deadline = time.time() + timeout_s * _TIMEOUT_SCALE
+        while time.time() < deadline:
+            if self.buf.count(needle) >= count:
+                return True
+            self._pump(0.2)
+        return False
+
     def tail(self, max_bytes: int = 2048) -> str:
         if max_bytes <= 0:
             return ""

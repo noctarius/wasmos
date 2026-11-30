@@ -2379,14 +2379,18 @@ Other graphics/VT/UI:
   reads and writes at offset -1 (`tests/test_xfer_map_alias.py`); before the
   fix the read took a kernel translation fault on aarch64 WARP. Host cases in
   `test_xfer_buffer_object`. Regression: 2026-11-29-warp-xfer-offset-wrap.
-- [ ] [ENHANCEMENT][P2] Buffer libc's stdio streams. A `FILE` is unbuffered:
+- [x] [ENHANCEMENT][P2] Buffer libc's stdio streams. A `FILE` was unbuffered:
   every `fread` is an `xfer_buffer` acquire, grant and release plus a synchronous
   FS round trip, and every `fseek` another. Doom's `R_Init` reads each texture and
   sprite lump with a seek and a read, thousands of them, and takes ~130 s under
   HVF before the first frame (`tests/test_doom.py` waits 600 s for it). A per-
   stream read buffer, with `fseek` inside it moving only the position, would turn
   runs of adjacent lumps into one read each; `fgetc`/`fscanf` would stop costing
-  a round trip per byte.
+  a round trip per byte. Done: `src/libc/src/stream.c` keeps a 64 KiB buffer per
+  file stream, a seek inside it moves only the position, and `exit()` flushes
+  pending writes; `tests/unit/test_libc_stream.c` counts the read/write/lseek
+  calls. `tests/test_doom.py` (boot, first frame, 35 frames, keys) now passes in
+  25 s under HVF.
 - [ ] [BUG][P2] Doom's F2 (save), F3 (load) and F4 (volume) never arrive: on vt-0
   the vt takes F2..F4 as slot-switch hotkeys before forwarding
   (`vt_handle_key_notify`), so a gfx app cannot bind them. The menu reaches the

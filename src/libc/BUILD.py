@@ -13,6 +13,7 @@ SOURCES = [
     "spawn_info.c",
     "stdio.c",
     "stdlib.c",
+    "stream.c",
     "string.c",
     "unistd.c",
 ]

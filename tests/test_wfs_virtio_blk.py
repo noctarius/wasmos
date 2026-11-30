@@ -108,6 +108,15 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         )
         cls.session.start()
         cls.session.require_prompt()
+        # Both WFS backends, /wfs over ATA and /vwfs over virtio-blk, each
+        # registered once: the prompt can precede the virtio disk's driver and
+        # its volume rule.
+        if not cls.session.await_output(b"[fs-wfs] fs.backend registered", count=2):
+            tail = cls.session.tail()
+            cls.session.close()
+            raise RuntimeError(
+                f"both WFS volumes never mounted\n--- tail ---\n{tail}\n"
+            )
 
     @classmethod
     def tearDownClass(cls):

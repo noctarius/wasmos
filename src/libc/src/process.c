@@ -4,10 +4,16 @@
 #include "stdio.h"
 #include "string.h"
 #include "wasmos/api.h"
+#include "stdio_internal.h"
 
 #include <stdint.h>
 
+void (*libc_exit_flush_hook)(void) = NULL;
+
 void exit(int status) {
+    if (libc_exit_flush_hook) {
+        libc_exit_flush_hook();
+    }
     (void)wasmos_proc_exit(status);
     /* proc_exit does not return (abi/hostcalls.yaml); this keeps the
      * declaration's noreturn promise if a runtime ever lets it. */
@@ -17,9 +23,13 @@ void exit(int status) {
 }
 
 /* 134 is the status a POSIX shell reports for a SIGABRT death (128 + 6), so
- * an aborted guest reads the same way in an exit-status listing. */
+ * an aborted guest reads the same way in an exit-status listing. Streams are
+ * not flushed, as ISO C permits. */
 void abort(void) {
-    exit(134);
+    (void)wasmos_proc_exit(134);
+    for (;;) {
+        (void)wasmos_sched_yield();
+    }
 }
 
 void wasmos_assert_fail(const char* expr, const char* file, int line) {

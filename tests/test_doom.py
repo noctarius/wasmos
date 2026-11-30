@@ -23,7 +23,8 @@ The games image is attached with snapshot=on: Doom writes its config and
 savegames beside the WADs, and a test must not change the fixture.
 
 CI configures without the games image, so the test skips there: start-up takes
-minutes under TCG (see the R_Init note below). It runs wherever the tree is
+minutes under TCG (see the R_Init note below), and building the image
+downloads the WAD pack. It runs wherever the tree is
 configured with WASMOS_GAMES_IMAGE, the default.
 """
 
@@ -94,10 +95,9 @@ class DoomTest(unittest.TestCase):
 
     def test_a_window_comes_up_and_frames_are_presented(self):
         self._expect(b"[doom] window ready", 60, "Doom's window never came up")
-        # The engine reads every texture and sprite lump during R_Init, each a
-        # synchronous seek+read through fs-manager: ~130 s under HVF on a loaded
-        # host. TODO: buffered stdio streams would cut that to a few reads per
-        # lump run (docs/TASKS.md).
+        # R_Init reads every texture and sprite lump, a seek and a read each.
+        # libc's stream buffer serves most from memory: seconds under HVF, but
+        # several minutes under TCG, which this budget still allows.
         self._expect(
             b"[doom] frames presented 1\r",
             600,

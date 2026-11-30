@@ -302,6 +302,25 @@ def boot_rules(b):
     return "devmgr-default.rules"
 
 
+def net_interfaces(b):
+    """/boot/system/net/interfaces from Kconfig's "Networking" menu, in the
+    /etc/network/interfaces subset net-stack parses (net_stack_ifcfg.c): the
+    first `iface eth0 inet <dhcp|static>` stanza applies."""
+    lines = ["# Generated from Kconfig (Networking).\n"]
+    if b.cfg.WASMOS_NET_DHCP:
+        lines.append("iface eth0 inet dhcp\n")
+    else:
+        lines += [
+            "iface eth0 inet static\n",
+            f"    address {b.cfg.WASMOS_NET_ADDRESS}\n",
+            f"    netmask {b.cfg.WASMOS_NET_NETMASK}\n",
+            f"    gateway {b.cfg.WASMOS_NET_GATEWAY}\n",
+        ]
+    if b.cfg.WASMOS_NET_DNS:
+        lines.append(f"    dns-nameservers {b.cfg.WASMOS_NET_DNS.strip()}\n")
+    return b.write_file("net-interfaces", "".join(lines))
+
+
 def kernel_cmdline(b):
     """\\kernel.cmdline from Kconfig's "Boot command line" menu."""
     options = []
@@ -326,7 +345,7 @@ def esp(b, initfs_img):
         # configured RTC rule; installed under the one name the device manager
         # reads.
         ("system/devmgr/rules/default.rules", boot_rules(b)),
-        ("system/net/interfaces", system / "net/interfaces"),
+        ("system/net/interfaces", net_interfaces(b)),
         ("system/fonts/roboto.ttf", system / "fonts/Roboto-Regular.ttf"),
         ("system/fonts/roboto_mono.ttf", system / "fonts/RobotoMono-Regular.ttf"),
         ("system/fonts/roboto_serif.ttf", system / "fonts/RobotoSerif-Regular.ttf"),

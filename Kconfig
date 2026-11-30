@@ -371,6 +371,57 @@ endmenu
 
 endmenu
 
+menu "Networking"
+
+# These become /boot/system/net/interfaces (scripts/system/BUILD.py), which
+# net-stack reads when eth0 comes up (src/services/net_stack/net_stack_ifcfg.c).
+
+choice
+    prompt "eth0 address configuration"
+    default WASMOS_NET_STATIC
+    help
+      How net-stack configures eth0. The static default matches QEMU's
+      user-mode network, which the networking tests run on. If no lease
+      arrives under DHCP, the interface stays up but unconfigured.
+
+config WASMOS_NET_STATIC
+    bool "Static"
+
+config WASMOS_NET_DHCP
+    bool "DHCP"
+    help
+      Ask the network's DHCP server for an address, netmask, gateway and
+      resolver. Use it with any QEMU network backend but user-mode NAT, whose
+      addresses the static defaults name.
+
+endchoice
+
+config WASMOS_NET_ADDRESS
+    string "Address"
+    depends on WASMOS_NET_STATIC
+    default "10.0.2.15"
+
+config WASMOS_NET_NETMASK
+    string "Netmask"
+    depends on WASMOS_NET_STATIC
+    default "255.255.255.0"
+
+config WASMOS_NET_GATEWAY
+    string "Gateway"
+    depends on WASMOS_NET_STATIC
+    default "10.0.2.2"
+
+config WASMOS_NET_DNS
+    string "DNS servers (up to two, space-separated)"
+    default "10.0.2.3" if WASMOS_NET_STATIC
+    default ""
+    help
+      The resolver. With static addressing it is the only way to name one;
+      with DHCP it overrides the server the lease hands out, and empty keeps
+      the lease's.
+
+endmenu
+
 menu "Emulation (QEMU)"
 
 # The host the build runs on, re-evaluated on every configure: it has no

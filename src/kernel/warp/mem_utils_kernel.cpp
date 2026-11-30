@@ -156,9 +156,12 @@ static MmapEntry* find_entry_by_phys(uint64_t phys) {
 
 /* Last linear-memory publication for one user root, so a re-publication can tell an
  * incremental extension (same base, same phys identity, more pages — map only the tail)
- * from a relocation (unmap the old range first).  32 slots, and when they are all taken
- * by other roots the lookup falls back to slot 0 and that root's state is overwritten,
- * which costs a redundant full remap rather than correctness.
+ * from a relocation (unmap the old range first).  A root holds its slot from its first
+ * publication until warp_mem_ring3_release_root, which the process reap calls before
+ * the root is destroyed; a root value is a root frame's address and is reused by a
+ * later spawn, which must not find the dead root's state.  32 slots, one per live WARP
+ * root; when they are all taken the lookup falls back to slot 0 and that root's state
+ * is overwritten, which costs a redundant full remap rather than correctness.
  *
  * g_ring3_linmem_lock guards only the choice of a slot for a root, and a free slot is
  * marked with the root inside that section, so two roots cannot claim one free slot.
@@ -386,6 +389,42 @@ static int ring3_map_linmem_locked(Ring3LinmemMapState* state, uint64_t user_roo
     state->basedata_length = basedataLength;
     state->data_offset = data_offset;
     return 0;
+}
+
+/* Forget `user_root`'s publication state and free its slot.  Called from the process
+ * reap while the root still exists, before mm_context_destroy frees it; the root's page
+ * tables are left as they are, since they are destroyed with it.  Taking the slot lock
+ * waits out a publication in flight; the root is re-checked under it because a
+ * slot-0 fallback publication for another root may have taken the slot over since the
+ * lookup, and that root's state is not this caller's to clear.  A root with no slot is
+ * a no-op. */
+extern "C" void warp_mem_ring3_release_root(uint64_t user_root) {
+    if (user_root == 0) {
+        return;
+    }
+    Ring3LinmemMapState* state = nullptr;
+    ksync_spinlock_lock(&g_ring3_linmem_lock);
+    for (auto& slot : g_ring3_linmem_maps) {
+        if (__atomic_load_n(&slot.user_root, __ATOMIC_RELAXED) == user_root) {
+            state = &slot;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_ring3_linmem_lock);
+    if (!state) {
+        return;
+    }
+    ksync_spinlock_lock_noirq(&state->lock);
+    if (__atomic_load_n(&state->user_root, __ATOMIC_RELAXED) == user_root) {
+        state->user_va_base = 0;
+        state->phys_base = 0;
+        state->pages = 0;
+        state->basedata_length = 0;
+        state->data_offset = 0;
+        /* Last: a zero root is what makes the slot claimable again. */
+        __atomic_store_n(&state->user_root, 0, __ATOMIC_RELEASE);
+    }
+    ksync_spinlock_unlock_noirq(&state->lock);
 }
 
 extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linmem_kernel_ptr) {

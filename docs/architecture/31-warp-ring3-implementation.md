@@ -607,6 +607,10 @@ committed but unmapped for ring 3, on the bytes the host call just wrote
 committed size on every successful lookup, not only on one that grew, so a
 publish that failed part-way is completed by the next lookup rather than
 leaving a grown live size over unmapped pages; the publish is incremental.
+That rests on the per-root publication state, which a root holds from its first
+publish until the process reap releases it (`warp_mem_ring3_release_root`,
+before the root is destroyed): a root value is a frame address that a later
+spawn reuses, and that spawn must be published in full.
 
 ### 15.1  The problem it removes
 

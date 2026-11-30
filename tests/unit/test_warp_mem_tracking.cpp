@@ -62,7 +62,20 @@ void (*volatile g_map_in_root_hook)(uint64_t root) = nullptr;
 std::atomic<int> g_maps_in_root{0};
 std::atomic<int> g_unmaps_in_root{0};
 
+/* The tracking table's and the publication states' container allocator: malloc,
+ * unless a case makes it fail. */
+std::atomic<bool> g_container_alloc_fails{false};
+std::atomic<int> g_untracked_registers{0};
+
 } // namespace
+
+extern "C" void* container_alloc(size_t size) {
+    return g_container_alloc_fails.load() ? nullptr : std::malloc(size);
+}
+
+extern "C" void container_free(void* ptr) {
+    std::free(ptr);
+}
 
 extern "C" uint64_t pfa_alloc_pages_above(uint64_t pages, uint64_t min_addr) {
     t_last_floor = min_addr;
@@ -109,6 +122,9 @@ extern "C" void paging_sync_instruction_cache(const void*, uint64_t) {}
 extern "C" void klog_write(const char* s) {
     if (s && std::strstr(s, "no tracked allocation")) {
         g_untracked_logs.fetch_add(1);
+    }
+    if (s && std::strstr(s, "kmalloc not tracked")) {
+        g_untracked_registers.fetch_add(1);
     }
 }
 
@@ -210,16 +226,20 @@ static void test_concurrent_allocations_keep_their_zone(void) {
     }
 }
 
-constexpr int kTableSlots = 256;
-
-/* Review of PR #93 -- an allocation finding the tracking table full split and
- * remapped its direct-map alias before discovering there was no slot, so every
- * allocation past the 256th consumed page-table frames and left 2 MiB pages
- * split, then failed anyway. */
-static void test_a_full_table_fails_before_touching_page_tables(void) {
+/* Review of PR #93 -- an allocation finding no tracking entry split and remapped its
+ * direct-map alias before discovering there was none, consuming page-table frames
+ * and leaving 2 MiB pages split, then failed anyway. The table has no capacity, so
+ * the case runs out of the allocator behind it: registrations fill every free entry
+ * until one needs a new chunk the allocator refuses, and the allocation after them
+ * must fail without touching a page table. */
+static void test_an_untrackable_allocation_fails_before_touching_page_tables(void) {
     const uint64_t base = 0x7000000ULL;
-    for (int i = 0; i < kTableSlots; ++i) {
-        warp_mem_kmalloc_register(base + (uint64_t)i * kPage, 1, 0);
+    g_container_alloc_fails.store(true);
+    g_untracked_registers.store(0);
+    uint64_t registered = 0;
+    while (g_untracked_registers.load() == 0 && registered < 100000u) {
+        warp_mem_kmalloc_register(base + registered * kPage, 1, 0);
+        ++registered;
     }
     g_alias_remaps.store(0);
     bool threw = false;
@@ -229,11 +249,16 @@ static void test_a_full_table_fails_before_touching_page_tables(void) {
         threw = true;
     }
     const int remaps = g_alias_remaps.load();
-    for (int i = 0; i < kTableSlots; ++i) {
-        warp_mem_kmalloc_unregister(base + (uint64_t)i * kPage);
+    g_container_alloc_fails.store(false);
+    for (uint64_t i = 0; i < registered; ++i) {
+        warp_mem_kmalloc_unregister(base + i * kPage);
     }
-    if (!threw || remaps != 0) {
-        std::fprintf(stderr, "full table: threw=%d, %d direct-map pages remapped\n", threw, remaps);
+    if (g_untracked_registers.load() == 0 || !threw || remaps != 0) {
+        std::fprintf(stderr,
+                     "untrackable allocation: refused=%d threw=%d, %d direct-map pages remapped\n",
+                     g_untracked_registers.load(),
+                     threw,
+                     remaps);
         std::abort();
     }
 }
@@ -403,15 +428,50 @@ static void test_a_reused_root_value_is_published_in_full(void) {
     warp_mem_ring3_release_root(root);
 }
 
+/* Regression: 2026-11-30-ring3-linmem-state-slots-short -- the publication-state
+ * table had 32 slots and every root past them shared slot 0, the state of a live
+ * root. A full boot with the test battery's supervisor units runs more WARP
+ * processes than that at once, so the shared slot's state named whichever root
+ * published last, and each dispatch of another root republished its whole linear
+ * memory: an unmap and a map of every committed page, one cross-CPU TLB shootdown
+ * per page. Dispatches took seconds and the x86 WARP SMP boot-and-init battery
+ * timed out on CLI echoes. The number of live roots has no ceiling, so the case
+ * holds far more of them than any fixed table sized to today's boot would. */
+static void test_every_live_root_keeps_its_own_state(void) {
+    constexpr uint64_t kLiveRoots = 200u;
+    const uint64_t first = 0x400000u;
+    for (uint64_t k = 0; k < kLiveRoots; ++k) {
+        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, slot_linmem(6 + (k % 4u)));
+    }
+    g_maps_in_root.store(0);
+    g_unmaps_in_root.store(0);
+    for (uint64_t k = 0; k < kLiveRoots; ++k) {
+        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, slot_linmem(6 + (k % 4u)));
+    }
+    if (g_maps_in_root.load() != 0 || g_unmaps_in_root.load() != 0) {
+        std::fprintf(stderr,
+                     "publish: unchanged republishes of %d live roots redid %d maps and %d "
+                     "unmaps\n",
+                     (int)kLiveRoots,
+                     g_maps_in_root.load(),
+                     g_unmaps_in_root.load());
+        std::abort();
+    }
+    for (uint64_t k = 0; k < kLiveRoots; ++k) {
+        warp_mem_ring3_release_root(first + k * 0x1000u);
+    }
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_concurrent_allocations_stay_resolvable),
         WASMOS_TEST_CASE(test_concurrent_allocations_keep_their_zone),
-        WASMOS_TEST_CASE(test_a_full_table_fails_before_touching_page_tables),
+        WASMOS_TEST_CASE(test_an_untrackable_allocation_fails_before_touching_page_tables),
         WASMOS_TEST_CASE(test_a_block_is_not_freed_while_it_is_published),
         WASMOS_TEST_CASE(test_different_roots_publish_concurrently),
         WASMOS_TEST_CASE(test_released_roots_leave_live_roots_their_state),
         WASMOS_TEST_CASE(test_a_reused_root_value_is_published_in_full),
+        WASMOS_TEST_CASE(test_every_live_root_keeps_its_own_state),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     std::printf("test_warp_mem_tracking: ok\n");

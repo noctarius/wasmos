@@ -608,9 +608,14 @@ committed size on every successful lookup, not only on one that grew, so a
 publish that failed part-way is completed by the next lookup rather than
 leaving a grown live size over unmapped pages; the publish is incremental.
 That rests on the per-root publication state, which a root holds from its first
-publish until the process reap releases it (`warp_mem_ring3_release_root`,
-before the root is destroyed): a root value is a frame address that a later
-spawn reuses, and that spawn must be published in full.
+publish until the driver's teardown releases it (`warp_mem_ring3_release_root`
+in `wasm_driver_stop`, before `warp_r3_teardown` destroys the root): a root
+value is a frame address that a later address space reuses, and that one must
+be published in full. The ring-3 root is the driver's own, not the process's
+memory-context root, so the release is keyed by it. Every live root has
+a state of its own, in a list that grows with the number of roots and has no
+capacity: a state shared by two roots would make every dispatch of either a full
+republish, one cross-CPU TLB shootdown per committed page.
 
 ### 15.1  The problem it removes
 

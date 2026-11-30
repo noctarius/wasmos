@@ -53,6 +53,7 @@ extern "C" {
 /* from mem_utils_kernel.cpp */
 int warp_mem_ring3_map_jit(uint64_t user_root, uint8_t const* jit_ptr, size_t jit_size);
 int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linmem_ptr);
+void warp_mem_ring3_release_root(uint64_t user_root);
 uint64_t warp_mem_linmem_basedata_length(uint8_t const* linmem_ptr);
 }
 /* basedataoffsets.hpp supplies BD::FromEnd::jobMemoryDataPtrPtr at compile time
@@ -837,6 +838,9 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     driver->started = 0;
 #ifdef WASMOS_WASM_RUNTIME_WARP
     if (driver->r3_user_root) {
+        /* The root's publication state goes before the root: its frame is reused
+         * by a later address space, which must not inherit the state. */
+        warp_mem_ring3_release_root(driver->r3_user_root);
         warp_r3_teardown(driver->r3_user_root, driver->r3_stack_phys);
         driver->r3_user_root = 0;
         driver->r3_stack_phys = 0;

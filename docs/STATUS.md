@@ -995,9 +995,10 @@ linked feature documents for rationale and rollout plans.
   timer preemption runs the scheduler trampoline there too; both used to take a
   stale ring-0 sp or the process stack top, which an NMI could land on above a
   WARP ring-3 call's live frames (`test_process_lifecycle_warp`).
-- WARP's per-root ring-3 publication state is released at reap, so its 32
-  slots track live roots and a reused root frame is published in full
-  (`test_warp_mem_tracking`, `test_process_lifecycle_warp`).
+- WARP's allocation tracking table and its per-root ring-3 publication states
+  are growable lists with no capacity; the driver teardown releases a ring-3
+  root's state before destroying the root, so a reused root frame is published
+  in full (`test_warp_mem_tracking`).
 - Native `libsys` now includes a caller-storage, single-worker stackful
   coroutine core and local future/promise state. The target backend is x86-64
   SysV; an AArch64 AAPCS64 backend runs the same runtime behavior in native

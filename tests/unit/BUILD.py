@@ -84,6 +84,14 @@ WARP_MEM_TRACKING = [
     R("tests/unit/test_warp_mem_tracking.cpp"),
     R("src/kernel/warp/mem_utils_kernel.cpp"),
 ]
+# The C sources mem_utils_kernel.cpp links from src/shared: the list that holds
+# the allocation tracking table and the ring-3 publication states. The test
+# defines container_alloc itself, so a case can make it fail.
+WARP_MEM_TRACKING_C = [
+    "list",
+    "list_linked",
+    "list_array_chunk",
+]
 
 # The WARP backend's freestanding C++ synchronization (src/kernel/warp/compat
 # and warp/cxx_abi.cpp) on the host; the plain and the ThreadSanitizer arm
@@ -346,10 +354,12 @@ TESTS = [
     (SAN, 'test_ipc_concurrency_asan', ['-std=c11', '-Wall', '-pthread', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_TEST_NTHREADS=8', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), R('tests/unit/test_ipc_concurrency.c'), R('src/kernel/ipc.c'), R('src/shared/idtable.c'), R('tests/unit/stubs_kpanic.c'), R('src/kernel/poll.c'), R('src/kernel/sched_event.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
     (RUN, 'test_ipc_concurrency_asan', []),
     (CC, 'test_warp_mem_tracking_spin.o', [*C11, '-O1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-c', R('tests/unit/stubs_spinlock.c')]),
-    (CXX, 'test_warp_mem_tracking', [*WARP_MEM_TRACKING, '-O1', 'test_warp_mem_tracking_spin.o']),
+    *[(CC, f'test_warp_mem_tracking_{n}.o', [*C11, '-O1', '-iquote', R('src/shared'), '-c', R(f'src/shared/{n}.c')]) for n in WARP_MEM_TRACKING_C],
+    (CXX, 'test_warp_mem_tracking', [*WARP_MEM_TRACKING, '-O1', 'test_warp_mem_tracking_spin.o', *[f'test_warp_mem_tracking_{n}.o' for n in WARP_MEM_TRACKING_C]]),
     (RUN, 'test_warp_mem_tracking', []),
     (SAN, 'test_warp_mem_tracking_spin_tsan.o', [*C11, '-fsanitize=thread', '-g', '-O1', '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-c', R('tests/unit/stubs_spinlock.c')]),
-    (SANXX, 'test_warp_mem_tracking_tsan', [*WARP_MEM_TRACKING, '-fsanitize=thread', '-g', '-O1', 'test_warp_mem_tracking_spin_tsan.o']),
+    *[(SAN, f'test_warp_mem_tracking_{n}_tsan.o', [*C11, '-fsanitize=thread', '-g', '-O1', '-iquote', R('src/shared'), '-c', R(f'src/shared/{n}.c')]) for n in WARP_MEM_TRACKING_C],
+    (SANXX, 'test_warp_mem_tracking_tsan', [*WARP_MEM_TRACKING, '-fsanitize=thread', '-g', '-O1', 'test_warp_mem_tracking_spin_tsan.o', *[f'test_warp_mem_tracking_{n}_tsan.o' for n in WARP_MEM_TRACKING_C]]),
     (RUN, 'test_warp_mem_tracking_tsan', []),
     (CXX, 'test_warp_compat_sync', [*WARP_COMPAT_SYNC, '-O1', 'test_warp_mem_tracking_spin.o']),
     (RUN, 'test_warp_compat_sync', []),

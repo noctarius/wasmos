@@ -215,7 +215,9 @@ static void tlb_invalidate_all(void) {
                          : "memory");
 }
 
-/* Drop every non-global entry tagged with `asid`, on every CPU. */
+/* Drop every non-global entry tagged with `asid`, on every CPU, with any walk
+ * cached for it: invalidation by ASID covers every level of the walk, not only
+ * the leaf. Global (TTBR1) entries and other ASIDs' entries stay cached. */
 static void tlb_invalidate_asid(uint32_t asid) {
     uint64_t operand = (uint64_t)asid << ROOT_ASID_SHIFT;
     __asm__ volatile("dsb ishst\n"
@@ -601,12 +603,14 @@ static void free_subtree(uint64_t entry, uint32_t levels) {
  * and the root, and release its ASID. Leaf frames belong to the region and
  * shared-memory owners, and in the low slot to the kernel's identity map. No
  * CPU runs on the root any more; its entries, and any walk cached through its
- * tables, are dropped on every CPU before the tables and the ASID are reused. */
+ * tables, are dropped on every CPU by invalidating its ASID before the tables
+ * and the ASID are reused. A root on ASID_OVERFLOW drops the other overflow
+ * roots' entries too, which a switch into one of them drops anyway. */
 void paging_destroy_address_space(uint64_t root_table) {
     if (!root_table || root_table == g_kernel_root) {
         return;
     }
-    tlb_invalidate_all();
+    tlb_invalidate_asid(root_asid(root_table));
     ksync_spinlock_lock(&g_paging_lock);
     if (root_asid(root_table) != ASID_OVERFLOW) {
         g_asid_used[root_asid(root_table)] = 0u;
@@ -677,8 +681,8 @@ int paging_strip_low_slot_in_root(uint64_t root_table) {
     root[LOW_L0_INDEX] = 0;
     /* Whether or not a CPU runs on the root now, its entries for the low slot
      * may still be cached under its ASID, and walks through the tables about
-     * to be freed with them. */
-    tlb_invalidate_all();
+     * to be freed with them; invalidating the ASID drops both. */
+    tlb_invalidate_asid(root_asid(root_table));
     uint64_t kernel_low = entry_phys(table_ptr(g_kernel_root)[LOW_L0_INDEX]);
     if (entry_phys(low) != kernel_low) {
         free_subtree(low, 3u);

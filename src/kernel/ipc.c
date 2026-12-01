@@ -400,7 +400,9 @@ static void ipc_endpoint_info_locked(ipc_endpoint_t* ep, ipc_endpoint_info_t* ou
     out->queued = ep->count;
     out->notify_count = ep->notify_count;
     out->waiters = waiters;
-    out->watched = ep->poll_struct ? 1u : 0u;
+    /* The hub outlives its watchers (it is freed only with the endpoint), so
+     * a watch is a watcher on it, not the hub's existence. */
+    out->watched = (ep->poll_struct && ep->poll_struct->watchers[POLL_EV_IN]) ? 1u : 0u;
     out->contact_count = ep->contact_count;
     out->refused_count = ep->refused_count;
     out->pending_hangups = pending;

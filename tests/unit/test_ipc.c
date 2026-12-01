@@ -2971,6 +2971,35 @@ static void test_info_reports_queue_and_contacts(void) {
     CHECK(ipc_endpoint_info(b_ep, 0) == IPC_ERR_INVALID, "a NULL record is refused");
 }
 
+/* Regression: 2026-12-01-lsipc-watched-after-unwatch
+ * `watched` was read from the existence of the endpoint's poll hub, which is
+ * allocated with the first watcher and kept until the endpoint ends. Once the
+ * last select set stopped watching, lsipc still reported SEL=yes. */
+static void test_info_reports_a_watch_only_while_one_exists(void) {
+    const uint32_t owner_ctx = 246u;
+    const uint32_t watcher_ctx = 247u;
+    uint32_t ep = 0, sel = 0;
+    ipc_endpoint_info_t info;
+
+    CHECK(ipc_endpoint_create(owner_ctx, &ep) == IPC_OK, "the endpoint exists");
+    CHECK(ipc_endpoint_info(ep, &info) == IPC_OK && info.watched == 0u, "nobody watches it yet");
+    CHECK(ipc_select_create(owner_ctx, &sel) == IPC_OK, "a select set exists");
+    CHECK(ipc_select_add(sel, ep, owner_ctx) == IPC_OK, "and watches the endpoint");
+    CHECK(ipc_endpoint_info(ep, &info) == IPC_OK && info.watched == 1u, "the watch is reported");
+
+    /* Releasing a context drops its select sets before its endpoints, so a
+     * second endpoint of a context that stays alive shows the hub kept with no
+     * watcher in it. */
+    uint32_t kept = 0, sel2 = 0;
+    CHECK(ipc_endpoint_create(owner_ctx, &kept) == IPC_OK, "a second endpoint exists");
+    CHECK(ipc_select_create(watcher_ctx, &sel2) == IPC_OK, "another context's select set");
+    CHECK(ipc_select_add(sel2, kept, watcher_ctx) == IPC_OK, "watches the second endpoint");
+    ipc_endpoints_release_owner(watcher_ctx);
+    CHECK(ipc_endpoint_info(kept, &info) == IPC_OK && info.watched == 0u,
+          "a watch that ended is not reported");
+    ipc_endpoints_release_owner(owner_ctx);
+}
+
 static void test_info_next_walks_in_id_order_by_owner(void) {
     const uint32_t mine_ctx = 242u;
     const uint32_t other_ctx = 243u;
@@ -3723,6 +3752,8 @@ int main(void) {
          test_a_recycled_record_address_keeps_the_live_peers_contact},
         {"L1 info reports queue and contacts", test_info_reports_queue_and_contacts},
         {"L2 info_next walks in id order by owner", test_info_next_walks_in_id_order_by_owner},
+        {"L4 info reports a watch only while one exists",
+         test_info_reports_a_watch_only_while_one_exists},
         {"L3 contacts pages through the destinations",
          test_contacts_pages_through_the_destinations},
         {"H9 teardown hangs up on every endpoint it sent to",

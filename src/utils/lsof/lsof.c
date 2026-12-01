@@ -14,7 +14,10 @@
  * fs-manager READ|WRITE: the request descriptor at its start, the records
  * written over it. A listing larger than one answer continues from the cursor
  * the answer returns. Each request is a future on one task: this tree adds no
- * synchronous request/reply (AGENTS.md).
+ * synchronous request/reply (AGENTS.md). The future is rejected if fs-manager
+ * ends before answering (an ipc_peer_await registered before each request
+ * delivers its hangup) or has not answered within LSOF_REPLY_TIMEOUT_MS, so a
+ * shell running `lsof` in the foreground always gets its prompt back.
  */
 #include <stdint.h>
 
@@ -28,6 +31,10 @@
 #include "wasmos_driver_abi.h"
 
 #define LSOF_BUFFER_BYTES 4096u
+/* fs-manager answers a listing at once, from its own table; this is the bound
+ * for one that is alive but not serving. */
+#define LSOF_REPLY_TIMEOUT_MS 5000
+#define LSOF_POLL_MS 250
 #define LSOF_NAME_MAX 24u
 #define LSOF_PATH_MAX 256u
 
@@ -63,6 +70,8 @@ typedef struct {
 } lsof_ctx_t;
 
 static lsof_ctx_t g_ctx;
+/* Milliseconds the outstanding request has gone unanswered. */
+static int32_t g_waited_ms;
 
 /* Await `future`, resuming this task at `next_pc`; a stackless task re-enters
  * from the top, so its state lives in the context (trust has the same form). */
@@ -172,6 +181,13 @@ static int32_t lsof_task(void* user, uintptr_t* out_value) {
                 c->failed = "cannot write the request";
                 return WASMOS_ERR_FS_BUFFER;
             }
+            /* Registered before every request: one await per waiter, and a
+             * hangup for it ends the wait instead of leaving it pending. */
+            if (wasmos_ipc_peer_await(g_reply_endpoint, c->fs_endpoint) != 0) {
+                c->failed = "fs-manager is not running";
+                return WASMOS_PEER_GONE;
+            }
+            g_waited_ms = 0;
             wasmos_sys_wasm_ipc_future_init(&c->ipc, 0, 0);
             LSOF_AWAIT(c,
                        wasmos_sys_wasm_ipc_future_send(&g_loop,
@@ -190,6 +206,10 @@ static int32_t lsof_task(void* user, uintptr_t* out_value) {
         case LSOF_PC_ANSWERED:
         default:
             break;
+        }
+        if (c->ipc.future.state == WASMOS_FUTURE_FAILED) {
+            c->failed = c->failed ? c->failed : "fs-manager did not answer";
+            return c->ipc.future.status < 0 ? c->ipc.future.status : WASMOS_ERR_FS_BACKEND_IPC;
         }
         reply = wasmos_sys_wasm_ipc_future_reply(&c->ipc);
         if (!reply) {
@@ -216,6 +236,29 @@ static int32_t lsof_task(void* user, uintptr_t* out_value) {
             return 0;
         }
         c->pc = LSOF_PC_START;
+    }
+}
+
+/* fs-manager ended with a request outstanding: its answer cannot come. Any
+ * other unsolicited message is not this utility's and is dropped. */
+static void lsof_on_message(void* user, const wasmos_ipc_message_t* msg) {
+    lsof_ctx_t* c = (lsof_ctx_t*)user;
+    if (msg->type == WASMOS_IPC_HANGUP && msg->arg0 == c->fs_endpoint && c->ipc.active) {
+        c->failed = "fs-manager ended before answering";
+        wasmos_sys_wasm_ipc_future_cancel(&c->ipc, WASMOS_PEER_GONE);
+    }
+}
+
+/* A poll window passed with nothing delivered. */
+static void lsof_on_timeout(void* user) {
+    lsof_ctx_t* c = (lsof_ctx_t*)user;
+    if (!c->ipc.active) {
+        return;
+    }
+    g_waited_ms += LSOF_POLL_MS;
+    if (g_waited_ms >= LSOF_REPLY_TIMEOUT_MS) {
+        c->failed = "fs-manager did not answer in time";
+        wasmos_sys_wasm_ipc_future_cancel(&c->ipc, WASMOS_TIMEOUT);
     }
 }
 
@@ -307,6 +350,11 @@ int main(void) {
     }
     wasmos_wasm_runtime_init(&g_runtime);
     wasmos_sys_event_loop_init(&g_loop, g_reply_endpoint, 0x5500);
+    g_loop.default_on_message = lsof_on_message;
+    g_loop.default_user = &g_ctx;
+    g_loop.poll_timeout_ms = LSOF_POLL_MS;
+    g_loop.on_timeout = lsof_on_timeout;
+    g_loop.timeout_user = &g_ctx;
 
     (void)printf("  PID NAME                   FD PATH\n");
     int32_t status = run(&g_ctx);

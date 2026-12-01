@@ -51,8 +51,8 @@ static void close_next_orphan(fs_client_table_t* table, int32_t request_id) {
 static uint32_t list_open(fs_client_table_t* table, int32_t context_id, int any, uint32_t cursor,
                           uint8_t* out, uint32_t cap, uint32_t* records, uint32_t* next) {
     uint32_t written = 0;
-    assert(fsmgr_clients_list_open(table, context_id, any, cursor, out, cap, &written, records,
-                                   next) == 0);
+    assert(fsmgr_clients_list_open(
+               table, context_id, any, cursor, out, cap, &written, records, next) == 0);
     return written;
 }
 
@@ -146,8 +146,7 @@ static void test_a_listing_continues_from_its_cursor(void) {
     do {
         listed_t got[8];
         uint32_t next = 0;
-        uint32_t len =
-            list_open(&table, 7, 0, cursor, buf, sizeof(buf), &records, &next);
+        uint32_t len = list_open(&table, 7, 0, cursor, buf, sizeof(buf), &records, &next);
         assert(records > 0);
         assert(parse_listing(buf, len, got, 8) == records);
         for (uint32_t r = 0; r < records; ++r) {

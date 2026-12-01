@@ -320,6 +320,12 @@ linked feature documents for rationale and rollout plans.
   endpoint it has sent to, and each release drops the records naming the
   endpoints it released (`ipc_endpoints_drop_dead_contacts_locked`). A boot's
   process-manager endpoint holds about 75. Host-tested in `test_ipc` (H9, H10).
+- `lsof [pid]` (`src/utils/lsof`) lists open files with the absolute path each
+  was opened as: fs-manager records it per fd and lists it through
+  `FSMGR_IPC_LIST_OPEN_REQ` (client-owned buffer, cursor-paged). Another
+  process's files need the `fs.inspect` capability (vt, shell and `lsof` hold
+  it). Host-tested in `test_fs_manager_clients`; `tests/test_lsof.py` runs it in
+  QEMU against a `fs_leave_open ... hold` fixture.
 - `lsipc [pid]` (`src/utils/lsipc`) lists IPC endpoints with their owner, queue,
   waiters, select watch, refused sends and live peers, through the
   `ipc_endpoint_next` / `ipc_endpoint_contacts` host calls

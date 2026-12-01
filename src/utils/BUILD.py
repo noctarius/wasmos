@@ -24,4 +24,5 @@ def build(b):
         "svc",
         "trust",
         "lsipc",
+        "lsof",
     )

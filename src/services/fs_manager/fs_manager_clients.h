@@ -72,7 +72,33 @@ int fsmgr_client_orphan_closed(fs_client_table_t* table, int32_t request_id, int
  * against the cap as soon as its files are forgotten. */
 uint32_t fsmgr_client_orphans_in_flight(const fs_client_table_t* table);
 
-/* Forget every open file in `state` without closing anything on a backend. */
+/* Forget every open file in `state` without closing anything on a backend. Each
+ * slot keeps its path buffer for the next file it holds. */
 void fsmgr_client_reset_fds(fs_client_state_t* state);
+
+/* Record a file the backend at `backend_endpoint` opened as `backend_fd` for
+ * `state`, opened as the absolute `path` (truncated to FSMGR_CWD_MAX - 1 bytes;
+ * NULL records none), and return the client's fd in *out_fd. Returns 0, or -1
+ * when every one of the client's FSMGR_CLIENT_FD_CAP slots is in use. */
+int fsmgr_client_fd_open(fs_client_state_t* state, int32_t backend_endpoint, int32_t backend_fd,
+                         const char* path, int32_t* out_fd);
+
+/* The open file the client knows as `fd`, or NULL. */
+fsmgr_client_fd_t* fsmgr_client_fd(fs_client_state_t* state, int32_t fd);
+
+/* The client closed `fd`; a no-op for an fd it does not hold. */
+void fsmgr_client_fd_close(fs_client_state_t* state, int32_t fd);
+
+/* Write the open files of the client whose context is `context_id` -- or of
+ * every client, when `any` is set -- into `out` (`cap` bytes) as
+ * fsmgr_open_file_t records, starting at position `cursor` (0 for the first
+ * call). Released clients are skipped: their files are being closed for a
+ * process that no longer exists. Returns the bytes written; *out_records gets
+ * the record count and *out_next the cursor to continue from, or 0 once the
+ * walk is complete. A position names a (client slot, fd) pair, and slots never
+ * move, so continuing visits each file open throughout exactly once. */
+uint32_t fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, int any,
+                                 uint32_t cursor, uint8_t* out, uint32_t cap, uint32_t* out_records,
+                                 uint32_t* out_next);
 
 #endif

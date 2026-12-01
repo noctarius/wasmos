@@ -684,6 +684,35 @@ typedef struct {
 _Static_assert(sizeof(wasmos_fsmgr_mount_wait_desc_t) == 8u + FSMGR_MOUNT_WAIT_PATH_MAX + 1u,
                "wasmos_fsmgr_mount_wait_desc_t is part of the FSMGR_IPC_MOUNT_WAIT_REQ ABI");
 
+/* FSMGR_IPC_LIST_OPEN_REQ request record (abi/opcodes.yaml), at the start of a
+ * transfer buffer the caller owns and lends READ|WRITE to fs-manager. It names
+ * whose open files to list -- the client context `context_id`, or every client
+ * when `all` is non-zero -- and the position to continue from (0 for the
+ * first request, then the RESP's arg3). fs-manager overwrites the buffer with
+ * fsmgr_open_file_t records. */
+#define FSMGR_LIST_OPEN_DESC_VERSION 1u
+typedef struct {
+    uint32_t version; /* FSMGR_LIST_OPEN_DESC_VERSION */
+    uint32_t context_id;
+    uint32_t all;
+    uint32_t cursor;
+} wasmos_fsmgr_list_open_desc_t;
+_Static_assert(sizeof(wasmos_fsmgr_list_open_desc_t) == 16u,
+               "wasmos_fsmgr_list_open_desc_t is part of the FSMGR_IPC_LIST_OPEN_REQ ABI");
+
+/* One open file in an FSMGR_IPC_LIST_OPEN_REQ listing: the client context that
+ * holds it, the fd that client knows it by, and the length of the absolute path
+ * it was opened as, whose bytes follow the record (not NUL-terminated). The
+ * next record starts at the next 4-byte boundary. A path longer than
+ * fs-manager keeps is cut short; path_len 0 means none was recorded. */
+typedef struct {
+    uint32_t context_id;
+    int32_t fd;
+    uint32_t path_len;
+} fsmgr_open_file_t;
+_Static_assert(sizeof(fsmgr_open_file_t) == 12u,
+               "fsmgr_open_file_t is part of the FSMGR_IPC_LIST_OPEN_REQ ABI");
+
 /* SUPERVISOR_IPC_SUBMIT_REQ request record (abi/opcodes.yaml), in a transfer
  * buffer the submitter owns and lends READ to the supervisor. `spec` is one
  * NUL-terminated unit line whose grammar the opcode documents; spec_len counts

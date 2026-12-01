@@ -565,3 +565,5 @@ const WASMOS_CAP_INVENTORY_STORAGE int32 = 13
 const WASMOS_CAP_KEYRING_REGISTER int32 = 14
 // keyring.admin: change what the keyring trusts -- add a publisher key, allow a package to start anyway (the trust utility, the console shell).
 const WASMOS_CAP_KEYRING_ADMIN int32 = 15
+// fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell).
+const WASMOS_CAP_FS_INSPECT int32 = 16

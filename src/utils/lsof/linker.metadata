@@ -1,0 +1,23 @@
+version = 1
+
+[package]
+name = "lsof"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+# Another process's open files are fs-manager's to show only to a holder of
+# fs.inspect (FSMGR_IPC_LIST_OPEN_REQ); the console shell holds it and passes
+# it on.
+[[capabilities]]
+name = "fs.inspect"
+flags = 0

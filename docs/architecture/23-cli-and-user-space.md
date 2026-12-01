@@ -234,6 +234,21 @@ process's) as a `wasmos_ipc_endpoint_info_t`, and `ipc_endpoint_contacts(endpoin
 start, out, len)` pages through its peers. Each record is consistent with itself
 but the listing is a sequence of snapshots.
 
+#### `lsof` (standalone tool)
+
+`lsof` lists every process's open files; `lsof <pid>` lists one process's, and
+names an unknown pid (`lsof: no process <pid>`, exit 1).
+
+```
+  PID NAME                   FD PATH
+   45 logger                  3 /var/log/messages
+<n> open file(s)
+```
+
+The listing is fs-manager's (`FSMGR_IPC_LIST_OPEN_REQ`, doc 18): the path is
+the absolute one each file was opened as. `lsof` holds `fs.inspect`, which
+another process's files need, and the console shell holds it to start `lsof`.
+
 #### Directory Navigation
 
 `cd <path>` stages the target in a transfer buffer, grants the FS manager

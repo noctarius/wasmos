@@ -37,12 +37,13 @@ typedef enum {
     CAP_INVENTORY_DEVICE = 12,  /* publish PCI/ACPI device records to device-manager */
     CAP_INVENTORY_STORAGE = 13, /* publish/retire block and volume records to device-manager */
     CAP_KEYRING_REGISTER = 14,  /* register a trusted package-signing key (the keyring) */
-    CAP_KEYRING_ADMIN = 15      /* change what the keyring trusts (trust, the console shell) */
+    CAP_KEYRING_ADMIN = 15,     /* change what the keyring trusts (trust, the console shell) */
+    CAP_FS_INSPECT = 16         /* list other processes' open files (lsof, the console shell) */
 } capability_kind_t;
 
 /* Kinds are numbered 0..CAPABILITY_KIND_COUNT-1. Their values are ABI: a guest
  * names one to ipc_endpoint_has_cap as WASMOS_CAP_* (abi/constants.yaml). */
-#define CAPABILITY_KIND_COUNT 16u
+#define CAPABILITY_KIND_COUNT 17u
 _Static_assert(CAP_IO_PORT == WASMOS_CAP_IO_PORT && CAP_IRQ_ROUTE == WASMOS_CAP_IRQ_ROUTE &&
                    CAP_MMIO_MAP == WASMOS_CAP_MMIO_MAP && CAP_DMA_BUFFER == WASMOS_CAP_DMA_BUFFER &&
                    CAP_SYSTEM_CONTROL == WASMOS_CAP_SYSTEM_CONTROL &&
@@ -55,7 +56,8 @@ _Static_assert(CAP_IO_PORT == WASMOS_CAP_IO_PORT && CAP_IRQ_ROUTE == WASMOS_CAP_
                    CAP_INVENTORY_DEVICE == WASMOS_CAP_INVENTORY_DEVICE &&
                    CAP_INVENTORY_STORAGE == WASMOS_CAP_INVENTORY_STORAGE &&
                    CAP_KEYRING_REGISTER == WASMOS_CAP_KEYRING_REGISTER &&
-                   CAP_KEYRING_ADMIN == WASMOS_CAP_KEYRING_ADMIN,
+                   CAP_KEYRING_ADMIN == WASMOS_CAP_KEYRING_ADMIN &&
+                   CAP_FS_INSPECT == WASMOS_CAP_FS_INSPECT,
                "capability_kind_t is the WASMOS_CAP_* ABI");
 
 /* Initialize the capability table; called once during kernel startup.

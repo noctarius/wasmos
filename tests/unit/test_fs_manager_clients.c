@@ -47,6 +47,131 @@ static void close_next_orphan(fs_client_table_t* table, int32_t request_id) {
     assert(fsmgr_client_orphan_closed(table, request_id, 0) == 1);
 }
 
+/* Parse a listing into (context, fd, path) triples; returns how many. */
+typedef struct {
+    uint32_t context_id;
+    int32_t fd;
+    char path[FSMGR_CWD_MAX];
+} listed_t;
+
+static uint32_t parse_listing(const uint8_t* buf, uint32_t len, listed_t* out, uint32_t max) {
+    uint32_t off = 0;
+    uint32_t n = 0;
+    while (off < len && n < max) {
+        fsmgr_open_file_t rec;
+        memcpy(&rec, buf + off, sizeof(rec));
+        out[n].context_id = rec.context_id;
+        out[n].fd = rec.fd;
+        memcpy(out[n].path, buf + off + sizeof(rec), rec.path_len);
+        out[n].path[rec.path_len] = '\0';
+        off += ((uint32_t)sizeof(rec) + rec.path_len + 3u) & ~3u;
+        n++;
+    }
+    return n;
+}
+
+/* lsof lists a file by the path it was opened as, and by the fd its client
+ * knows it by. */
+static void test_an_open_file_is_listed_with_its_path(void) {
+    fs_client_table_t table = {0};
+    fs_client_state_t* a = fsmgr_client_get(&table, 7);
+    fs_client_state_t* b = fsmgr_client_get(&table, 9);
+    int32_t fd_a = -1, fd_b = -1;
+    uint8_t buf[512];
+    uint32_t records = 0, next = 1;
+    listed_t got[4];
+
+    assert(fsmgr_client_fd_open(a, 40, 2, "/wfs/notes.txt", &fd_a) == 0);
+    assert(fsmgr_client_fd_open(b, 41, 5, "/boot/config", &fd_b) == 0);
+    uint32_t len = fsmgr_clients_list_open(&table, 0, 1, 0, buf, sizeof(buf), &records, &next);
+    assert(records == 2);
+    assert(next == 0);
+    assert(parse_listing(buf, len, got, 4) == 2);
+    assert(got[0].context_id == 7 && got[0].fd == fd_a &&
+           strcmp(got[0].path, "/wfs/notes.txt") == 0);
+    assert(got[1].context_id == 9 && got[1].fd == fd_b && strcmp(got[1].path, "/boot/config") == 0);
+
+    len = fsmgr_clients_list_open(&table, 9, 0, 0, buf, sizeof(buf), &records, &next);
+    assert(records == 1 && parse_listing(buf, len, got, 4) == 1);
+    assert(got[0].context_id == 9 && strcmp(got[0].path, "/boot/config") == 0);
+    table_free(&table);
+}
+
+/* A slot's path buffer is reused: a closed file leaves no name behind, and the
+ * next file in that slot gets its own. */
+static void test_a_reopened_slot_lists_the_new_path_only(void) {
+    fs_client_table_t table = {0};
+    fs_client_state_t* a = fsmgr_client_get(&table, 7);
+    int32_t fd = -1, again = -1;
+    uint8_t buf[256];
+    uint32_t records = 0, next = 0;
+    listed_t got[2];
+
+    assert(fsmgr_client_fd_open(a, 40, 2, "/a/long/first/name", &fd) == 0);
+    fsmgr_client_fd_close(a, fd);
+    assert(fsmgr_clients_list_open(&table, 7, 0, 0, buf, sizeof(buf), &records, &next) == 0);
+    assert(records == 0);
+    uint32_t allocated = g_chunks_allocated;
+    assert(fsmgr_client_fd_open(a, 40, 3, "/b", &again) == 0);
+    assert(again == fd);
+    assert(g_chunks_allocated == allocated);
+    uint32_t len = fsmgr_clients_list_open(&table, 7, 0, 0, buf, sizeof(buf), &records, &next);
+    assert(records == 1 && parse_listing(buf, len, got, 2) == 1);
+    assert(strcmp(got[0].path, "/b") == 0);
+    table_free(&table);
+}
+
+/* A listing larger than the reply buffer continues from its cursor without
+ * repeating or skipping a file. */
+static void test_a_listing_continues_from_its_cursor(void) {
+    fs_client_table_t table = {0};
+    fs_client_state_t* a = fsmgr_client_get(&table, 7);
+    int32_t fd = -1;
+    uint8_t buf[64];
+    uint32_t cursor = 0, records = 0, total = 0, rounds = 0;
+    int seen[FSMGR_CLIENT_FD_CAP + 3] = {0};
+
+    for (int i = 0; i < 10; ++i) {
+        assert(fsmgr_client_fd_open(a, 40, i, "/tmp/some-file", &fd) == 0);
+    }
+    do {
+        listed_t got[8];
+        uint32_t next = 0;
+        uint32_t len =
+            fsmgr_clients_list_open(&table, 7, 0, cursor, buf, sizeof(buf), &records, &next);
+        assert(records > 0);
+        assert(parse_listing(buf, len, got, 8) == records);
+        for (uint32_t r = 0; r < records; ++r) {
+            seen[got[r].fd]++;
+        }
+        total += records;
+        cursor = next;
+        rounds++;
+    } while (cursor != 0 && rounds < 20);
+    assert(total == 10);
+    assert(rounds > 1);
+    for (int f = 3; f < 13; ++f) {
+        assert(seen[f] == 1);
+    }
+    table_free(&table);
+}
+
+/* A released client's files are being closed for a process that is gone; they
+ * are not its, nor anyone's, to list. */
+static void test_a_released_clients_files_are_not_listed(void) {
+    fs_client_table_t table = {0};
+    fs_client_state_t* a = fsmgr_client_get(&table, 7);
+    int32_t fd = -1;
+    uint8_t buf[128];
+    uint32_t records = 0, next = 0;
+
+    assert(fsmgr_client_fd_open(a, 40, 2, "/x", &fd) == 0);
+    fsmgr_client_release(&table, 7);
+    assert(fsmgr_clients_list_open(&table, 0, 1, 0, buf, sizeof(buf), &records, &next) == 0);
+    assert(records == 0);
+    table_free(&table);
+}
+
 static void test_a_new_client_starts_at_the_root_with_no_open_files(void) {
     fs_client_table_t table = {0};
     fs_client_state_t* state = fsmgr_client_get(&table, 7);
@@ -273,6 +398,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_releasing_slot_with_nothing_left_is_freed),
         WASMOS_TEST_CASE(test_an_orphan_survives_a_close_that_did_not_happen),
         WASMOS_TEST_CASE(test_only_a_matching_reply_completes_a_close),
+        WASMOS_TEST_CASE(test_an_open_file_is_listed_with_its_path),
+        WASMOS_TEST_CASE(test_a_reopened_slot_lists_the_new_path_only),
+        WASMOS_TEST_CASE(test_a_listing_continues_from_its_cursor),
+        WASMOS_TEST_CASE(test_a_released_clients_files_are_not_listed),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_fs_manager_clients: ok\n");

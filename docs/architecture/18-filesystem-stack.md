@@ -289,6 +289,26 @@ queue. That works because a backend keys an open file by the sender's CONTEXT,
 not by the endpoint the open arrived on: every endpoint of `fs_manager` may name
 a file `fs_manager` opened.
 
+#### Open-File Listing (`lsof`)
+
+Each fd a client holds records the absolute path it was opened as, resolved
+against the client's working directory when the open is routed and stored with
+the fd when the backend answers. The buffer is allocated the first time an fd
+slot holds a file and stays with the slot, because fs-manager's heap never
+frees: memory follows the fd slots ever in use, not one path per open. A path
+longer than `FSMGR_CWD_MAX` - 1 bytes is kept cut short.
+
+`FSMGR_IPC_LIST_OPEN_REQ` lists them. The caller owns the transfer buffer and
+lends it READ|WRITE: a `wasmos_fsmgr_list_open_desc_t` at its start names one
+client context or every one, and a cursor; fs-manager overwrites it with
+`fsmgr_open_file_t` records (context, fd, path) and answers at once with the
+cursor to continue from, 0 when done. A position names a (client slot, fd)
+pair and slots never move, so a listing in several answers repeats and skips
+nothing open throughout. Released clients, whose files are being closed for a
+process that has ended, are not listed. A caller may list its own files; any
+other's need `fs.inspect`. The `lsof` utility maps contexts to processes with
+`proc_info_stats`.
+
 #### Deferred Replies
 
 `fs_manager` never waits for a backend. It is below everything that needs a

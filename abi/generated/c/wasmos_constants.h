@@ -644,6 +644,8 @@ enum {
     WASMOS_CAP_KEYRING_REGISTER = 14,
     /* keyring.admin: change what the keyring trusts -- add a publisher key, allow a package to start anyway (the trust utility, the console shell). */
     WASMOS_CAP_KEYRING_ADMIN = 15,
+    /* fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell). */
+    WASMOS_CAP_FS_INSPECT = 16,
 };
 
 #endif /* WASMOS_GENERATED_CONSTANTS_H */

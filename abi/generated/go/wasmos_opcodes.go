@@ -397,7 +397,7 @@ const FS_IPC_RESP int32 = 0x480
 const FS_IPC_STREAM int32 = 0x481
 const FS_IPC_ERROR int32 = 0x4FF
 
-// fs_manager (0x420..0x4A5)
+// fs_manager (0x420..0x4A6)
 // fs-manager -> backend pull: report kind/fs-type/mount/device into a
 // buffer the CALLER owns. arg0 = buffer_id. Reply RESP packs arg0=kind,
 // arg1=fs_type, arg2=mount_name_len, arg3=device_id_len. Backends are
@@ -539,6 +539,23 @@ const FSMGR_IPC_MOUNT_REQ int32 = 0x424
 // a relative path, WASMOS_ERR_FS_NO_CLIENT_SLOT when every waiter slot
 // is taken.
 const FSMGR_IPC_MOUNT_WAIT_REQ int32 = 0x425
+// List open files (lsof). The request is a wasmos_fsmgr_list_open_desc_t
+// at the start of a transfer buffer the caller owns and has lent
+// READ|WRITE to fs-manager: arg0=buffer_id arg1=offset arg2=size. It
+// names one client context or all of them, and a cursor (0 to start).
+// fs-manager overwrites [offset, offset+size) with fsmgr_open_file_t
+// records, each followed by the path the file was opened as, and answers
+// FSMGR_IPC_LIST_OPEN_RESP arg0=0 arg1=bytes written arg2=records
+// arg3=cursor to continue from, 0 once every file has been listed.
+//
+// A caller may list its own context's files. Any other context's, or
+// all of them, needs the fs.inspect capability
+// (WASMOS_ERR_FS_NOT_AUTHORIZED).
+//
+// Refusals (FS_IPC_ERROR): WASMOS_ERR_FS_BUFFER when the descriptor
+// cannot be read or the records written, WASMOS_ERR_FS_BAD_ARGS for a
+// wrong version or a size smaller than the descriptor.
+const FSMGR_IPC_LIST_OPEN_REQ int32 = 0x426
 const FSMGR_IPC_BACKEND_INFO_RESP int32 = 0x4A0
 const FSMGR_IPC_CLONE_CWD_RESP int32 = 0x4A1
 const FSMGR_IPC_QUERY_MOUNTS_RESP int32 = 0x4A2
@@ -546,6 +563,8 @@ const FSMGR_IPC_UNMOUNT_RESP int32 = 0x4A3
 const FSMGR_IPC_MOUNT_RESP int32 = 0x4A4
 // arg0 = 0: a mount exists at the path that was waited for.
 const FSMGR_IPC_MOUNT_WAIT_RESP int32 = 0x4A5
+// arg0 = 0, arg1 = bytes written, arg2 = records, arg3 = cursor to continue from (0 = done).
+const FSMGR_IPC_LIST_OPEN_RESP int32 = 0x4A6
 
 // fbtext (0x600..0x6FF)
 const FBTEXT_IPC_CELL_WRITE_REQ int32 = 0x600

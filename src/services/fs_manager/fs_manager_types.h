@@ -46,6 +46,13 @@ typedef struct {
     int32_t backend_endpoint;
     int32_t backend_fd;
     int32_t close_request_id;
+    /* The absolute path the file was opened as, for listing (lsof). Allocated
+     * the first time this slot holds a file and kept with the slot across
+     * every later open, close and client: fs-manager's heap never frees, so a
+     * buffer per open would leak, and inline storage would cost every slot of
+     * every client the full length whether used or not. NULL when the
+     * allocation failed; the file is then listed without a path. */
+    char* path;
 } fsmgr_client_fd_t;
 
 /* Longest mount path fs-manager will hold, NUL included. A mount is an absolute

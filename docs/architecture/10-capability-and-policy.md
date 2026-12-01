@@ -78,6 +78,7 @@ these kinds via `capability_grant_name`:
 | `"inventory.storage"`  | `CAP_INVENTORY_STORAGE`  |
 | `"keyring.register"`   | `CAP_KEYRING_REGISTER`   |
 | `"keyring.admin"`      | `CAP_KEYRING_ADMIN`      |
+| `"fs.inspect"`         | `CAP_FS_INSPECT`         |
 
 The kind values are ABI: `abi/constants.yaml` publishes them as `WASMOS_CAP_*`,
 and `capability.h` asserts that the enum matches. Any unrecognized name returns
@@ -339,7 +340,7 @@ hold. Two rules keep a process from acquiring one through an image instead
 2. **A kind that acts on requests follows the requester.** `system.control`,
    `subsystem.register`, `svc.class`, `console.owner`, `spawn.grant`,
    `svc.control`, `pci.config`, `rtc.efi`, `inventory.device`,
-   `inventory.storage`, `keyring.register` and `keyring.admin` are granted only when the process that asked for the
+   `inventory.storage`, `keyring.register`, `keyring.admin` and `fs.inspect` are granted only when the process that asked for the
    spawn holds the same kind, or holds `spawn.grant`. Otherwise any process
    could start a signed privileged utility -- `svc kill vt` -- as a deputy and
    steer it with arguments. What the requester holds is taken when the

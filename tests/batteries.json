@@ -169,6 +169,7 @@
         "test_ata_restart.py",
         "test_fs_backend_supervision.py",
         "test_fs_open_smoke.py",
+        "test_lsof.py",
         "test_init_sysinit_giveup.py",
         "test_fat_virtio_blk.py",
         "test_fs_write_smoke.py",

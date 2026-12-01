@@ -93,12 +93,14 @@ void fsmgr_client_fd_close(fs_client_state_t* state, int32_t fd);
  * every client, when `any` is set -- into `out` (`cap` bytes) as
  * fsmgr_open_file_t records, starting at position `cursor` (0 for the first
  * call). Released clients are skipped: their files are being closed for a
- * process that no longer exists. Returns the bytes written; *out_records gets
- * the record count and *out_next the cursor to continue from, or 0 once the
- * walk is complete. A position names a (client slot, fd) pair, and slots never
- * move, so continuing visits each file open throughout exactly once. */
-uint32_t fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, int any,
-                                 uint32_t cursor, uint8_t* out, uint32_t cap, uint32_t* out_records,
-                                 uint32_t* out_next);
+ * process that no longer exists. *out_written gets the bytes written,
+ * *out_records the record count, and *out_next the cursor to continue from, or
+ * 0 once the walk is complete. A position names a (client slot, fd) pair, and
+ * slots never move, so continuing visits each file open throughout exactly
+ * once. Returns 0, or -1 when `cap` cannot hold even the next record: an empty
+ * answer would read as a complete listing, or as a cursor that never advances. */
+int fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, int any, uint32_t cursor,
+                            uint8_t* out, uint32_t cap, uint32_t* out_written,
+                            uint32_t* out_records, uint32_t* out_next);
 
 #endif

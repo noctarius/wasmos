@@ -554,7 +554,8 @@ const FSMGR_IPC_MOUNT_WAIT_REQ int32 = 0x425
 //
 // Refusals (FS_IPC_ERROR): WASMOS_ERR_FS_BUFFER when the descriptor
 // cannot be read or the records written, WASMOS_ERR_FS_BAD_ARGS for a
-// wrong version or a size smaller than the descriptor.
+// wrong version, WASMOS_ERR_FS_SPAN_TOO_SMALL when the span cannot hold
+// the next record (an empty answer would read as a complete listing).
 const FSMGR_IPC_LIST_OPEN_REQ int32 = 0x426
 const FSMGR_IPC_BACKEND_INFO_RESP int32 = 0x4A0
 const FSMGR_IPC_CLONE_CWD_RESP int32 = 0x4A1

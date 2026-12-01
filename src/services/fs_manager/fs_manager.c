@@ -879,14 +879,19 @@ static void handle_list_open_req(int32_t source, int32_t source_owner, int32_t r
         return;
     }
     uint32_t cap = (uint32_t)size < FSMGR_LIST_OPEN_CHUNK ? (uint32_t)size : FSMGR_LIST_OPEN_CHUNK;
-    uint32_t written = fsmgr_clients_list_open(&g_clients,
-                                               (int32_t)desc.context_id,
-                                               desc.all != 0,
-                                               desc.cursor,
-                                               listing,
-                                               cap,
-                                               &records,
-                                               &next);
+    uint32_t written = 0;
+    if (fsmgr_clients_list_open(&g_clients,
+                                (int32_t)desc.context_id,
+                                desc.all != 0,
+                                desc.cursor,
+                                listing,
+                                cap,
+                                &written,
+                                &records,
+                                &next) != 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_SPAN_TOO_SMALL);
+        return;
+    }
     if (written != 0 &&
         wasmos_xfer_buffer_write(buffer_id, listing, (int32_t)written, offset) != 0) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);

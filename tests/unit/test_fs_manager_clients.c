@@ -47,6 +47,15 @@ static void close_next_orphan(fs_client_table_t* table, int32_t request_id) {
     assert(fsmgr_client_orphan_closed(table, request_id, 0) == 1);
 }
 
+/* fsmgr_clients_list_open, returning the bytes written; asserts it succeeded. */
+static uint32_t list_open(fs_client_table_t* table, int32_t context_id, int any, uint32_t cursor,
+                          uint8_t* out, uint32_t cap, uint32_t* records, uint32_t* next) {
+    uint32_t written = 0;
+    assert(fsmgr_clients_list_open(table, context_id, any, cursor, out, cap, &written, records,
+                                   next) == 0);
+    return written;
+}
+
 /* Parse a listing into (context, fd, path) triples; returns how many. */
 typedef struct {
     uint32_t context_id;
@@ -83,7 +92,7 @@ static void test_an_open_file_is_listed_with_its_path(void) {
 
     assert(fsmgr_client_fd_open(a, 40, 2, "/wfs/notes.txt", &fd_a) == 0);
     assert(fsmgr_client_fd_open(b, 41, 5, "/boot/config", &fd_b) == 0);
-    uint32_t len = fsmgr_clients_list_open(&table, 0, 1, 0, buf, sizeof(buf), &records, &next);
+    uint32_t len = list_open(&table, 0, 1, 0, buf, sizeof(buf), &records, &next);
     assert(records == 2);
     assert(next == 0);
     assert(parse_listing(buf, len, got, 4) == 2);
@@ -91,7 +100,7 @@ static void test_an_open_file_is_listed_with_its_path(void) {
            strcmp(got[0].path, "/wfs/notes.txt") == 0);
     assert(got[1].context_id == 9 && got[1].fd == fd_b && strcmp(got[1].path, "/boot/config") == 0);
 
-    len = fsmgr_clients_list_open(&table, 9, 0, 0, buf, sizeof(buf), &records, &next);
+    len = list_open(&table, 9, 0, 0, buf, sizeof(buf), &records, &next);
     assert(records == 1 && parse_listing(buf, len, got, 4) == 1);
     assert(got[0].context_id == 9 && strcmp(got[0].path, "/boot/config") == 0);
     table_free(&table);
@@ -109,13 +118,13 @@ static void test_a_reopened_slot_lists_the_new_path_only(void) {
 
     assert(fsmgr_client_fd_open(a, 40, 2, "/a/long/first/name", &fd) == 0);
     fsmgr_client_fd_close(a, fd);
-    assert(fsmgr_clients_list_open(&table, 7, 0, 0, buf, sizeof(buf), &records, &next) == 0);
+    assert(list_open(&table, 7, 0, 0, buf, sizeof(buf), &records, &next) == 0);
     assert(records == 0);
     uint32_t allocated = g_chunks_allocated;
     assert(fsmgr_client_fd_open(a, 40, 3, "/b", &again) == 0);
     assert(again == fd);
     assert(g_chunks_allocated == allocated);
-    uint32_t len = fsmgr_clients_list_open(&table, 7, 0, 0, buf, sizeof(buf), &records, &next);
+    uint32_t len = list_open(&table, 7, 0, 0, buf, sizeof(buf), &records, &next);
     assert(records == 1 && parse_listing(buf, len, got, 2) == 1);
     assert(strcmp(got[0].path, "/b") == 0);
     table_free(&table);
@@ -138,7 +147,7 @@ static void test_a_listing_continues_from_its_cursor(void) {
         listed_t got[8];
         uint32_t next = 0;
         uint32_t len =
-            fsmgr_clients_list_open(&table, 7, 0, cursor, buf, sizeof(buf), &records, &next);
+            list_open(&table, 7, 0, cursor, buf, sizeof(buf), &records, &next);
         assert(records > 0);
         assert(parse_listing(buf, len, got, 8) == records);
         for (uint32_t r = 0; r < records; ++r) {
@@ -156,6 +165,28 @@ static void test_a_listing_continues_from_its_cursor(void) {
     table_free(&table);
 }
 
+/* Regression: 2026-12-01-list-open-span-too-small
+ * A reply span big enough for the request descriptor but not for one record
+ * produced an answer with no records and cursor 0 -- the protocol's "complete"
+ * -- so lsof reported no open files where there were some; past the start, the
+ * cursor never advanced. Such a span is refused. */
+static void test_a_span_too_small_for_one_record_is_refused(void) {
+    fs_client_table_t table = {0};
+    fs_client_state_t* a = fsmgr_client_get(&table, 7);
+    int32_t fd = -1;
+    uint8_t buf[64];
+    uint32_t written = 0, records = 0, next = 0;
+
+    assert(fsmgr_client_fd_open(a, 40, 2, "/a/path/longer/than/the/span", &fd) == 0);
+    assert(fsmgr_clients_list_open(&table, 7, 0, 0, buf, 16, &written, &records, &next) == -1);
+    assert(fsmgr_client_fd_open(a, 40, 3, "/a/second/path/longer/than/the/span", &fd) == 0);
+    assert(fsmgr_clients_list_open(&table, 7, 0, 1, buf, 16, &written, &records, &next) == -1);
+    assert(fsmgr_clients_list_open(&table, 7, 0, 0, buf, sizeof(buf), &written, &records, &next) ==
+           0);
+    assert(records == 1 && next != 0);
+    table_free(&table);
+}
+
 /* A released client's files are being closed for a process that is gone; they
  * are not its, nor anyone's, to list. */
 static void test_a_released_clients_files_are_not_listed(void) {
@@ -167,7 +198,7 @@ static void test_a_released_clients_files_are_not_listed(void) {
 
     assert(fsmgr_client_fd_open(a, 40, 2, "/x", &fd) == 0);
     fsmgr_client_release(&table, 7);
-    assert(fsmgr_clients_list_open(&table, 0, 1, 0, buf, sizeof(buf), &records, &next) == 0);
+    assert(list_open(&table, 0, 1, 0, buf, sizeof(buf), &records, &next) == 0);
     assert(records == 0);
     table_free(&table);
 }
@@ -402,6 +433,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_reopened_slot_lists_the_new_path_only),
         WASMOS_TEST_CASE(test_a_listing_continues_from_its_cursor),
         WASMOS_TEST_CASE(test_a_released_clients_files_are_not_listed),
+        WASMOS_TEST_CASE(test_a_span_too_small_for_one_record_is_refused),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_fs_manager_clients: ok\n");

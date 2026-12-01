@@ -716,7 +716,8 @@ subsystems:
 
           Refusals (FS_IPC_ERROR): WASMOS_ERR_FS_BUFFER when the descriptor
           cannot be read or the records written, WASMOS_ERR_FS_BAD_ARGS for a
-          wrong version or a size smaller than the descriptor.
+          wrong version, WASMOS_ERR_FS_SPAN_TOO_SMALL when the span cannot hold
+          the next record (an empty answer would read as a complete listing).
       - { symbol: FSMGR_IPC_BACKEND_INFO_RESP, value: 0x4a0, kind: resp }
       - { symbol: FSMGR_IPC_CLONE_CWD_RESP, value: 0x4a1, kind: resp }
       - { symbol: FSMGR_IPC_QUERY_MOUNTS_RESP, value: 0x4a2, kind: resp }

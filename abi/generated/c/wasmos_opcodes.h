@@ -610,7 +610,8 @@ enum {
      *
      * Refusals (FS_IPC_ERROR): WASMOS_ERR_FS_BUFFER when the descriptor
      * cannot be read or the records written, WASMOS_ERR_FS_BAD_ARGS for a
-     * wrong version or a size smaller than the descriptor.
+     * wrong version, WASMOS_ERR_FS_SPAN_TOO_SMALL when the span cannot hold
+     * the next record (an empty answer would read as a complete listing).
      */
     FSMGR_IPC_LIST_OPEN_REQ = 0x426,
     FSMGR_IPC_BACKEND_INFO_RESP = 0x4A0,

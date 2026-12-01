@@ -101,13 +101,14 @@ void fsmgr_client_fd_close(fs_client_state_t* state, int32_t fd) {
     }
 }
 
-uint32_t fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, int any,
-                                 uint32_t cursor, uint8_t* out, uint32_t cap, uint32_t* out_records,
-                                 uint32_t* out_next) {
+int fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, int any, uint32_t cursor,
+                            uint8_t* out, uint32_t cap, uint32_t* out_written,
+                            uint32_t* out_records, uint32_t* out_next) {
     uint32_t written = 0;
     uint32_t records = 0;
     uint32_t base = 0;
 
+    *out_written = 0;
     *out_records = 0;
     *out_next = 0;
     for (fs_client_chunk_t* chunk = table->chunks; chunk;
@@ -126,9 +127,15 @@ uint32_t fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, i
                 uint32_t path_len = fd->path ? (uint32_t)strlen(fd->path) : 0u;
                 uint32_t size = ((uint32_t)sizeof(fsmgr_open_file_t) + path_len + 3u) & ~3u;
                 if (written + size > cap) {
+                    if (records == 0) {
+                        /* Not even this one record fits: an empty answer would
+                         * read as "done", or as a cursor that never moves. */
+                        return -1;
+                    }
+                    *out_written = written;
                     *out_records = records;
                     *out_next = position;
-                    return written;
+                    return 0;
                 }
                 fsmgr_open_file_t rec;
                 rec.context_id = (uint32_t)slot->context_id;
@@ -146,8 +153,9 @@ uint32_t fsmgr_clients_list_open(fs_client_table_t* table, int32_t context_id, i
             }
         }
     }
+    *out_written = written;
     *out_records = records;
-    return written;
+    return 0;
 }
 
 fs_client_state_t* fsmgr_client_lookup(fs_client_table_t* table, int32_t context_id) {

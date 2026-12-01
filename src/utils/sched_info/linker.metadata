@@ -1,7 +1,7 @@
 version = 1
-aot = true
 
 [package]
+aot = true
 name = "sched_info"
 entry = "wasmos_main"
 kind = "app"

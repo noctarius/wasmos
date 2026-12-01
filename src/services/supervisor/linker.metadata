@@ -1,7 +1,7 @@
 version = 1
-aot = true
 
 [package]
+aot = true
 name = "supervisor"
 entry = "initialize"
 kind = "service"

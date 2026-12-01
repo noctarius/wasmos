@@ -1,7 +1,7 @@
 version = 1
-aot = true
 
 [package]
+aot = true
 name = "virtio-gpu"
 entry = "initialize"
 kind = "driver"

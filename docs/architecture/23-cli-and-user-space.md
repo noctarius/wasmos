@@ -207,6 +207,48 @@ typedef struct {
 report the resolved subsystem runtime (`WASM3`, `WARP`, or `NATIVE` today),
 while internal kernel-managed processes use `KERNEL`.
 
+#### `lsipc` (standalone tool)
+
+`lsipc` lists IPC endpoints; `lsipc <pid>` lists only the endpoints process
+`<pid>` owns, and names an unknown pid (`lsipc: no process <pid>`, exit 1).
+
+```
+EP      PID NAME                     KIND  QUEUED WAIT SEL REFUSED PEERS
+5        11 process-manager          msg        0    0 yes       0    75
+        -> 157      53 cli
+...
+<n> endpoint(s)
+```
+
+One line per endpoint, in id order: owner, kind (`msg` or `note`), queued
+messages (a notification endpoint's count), blocked receivers, whether a select
+set watches it, sends refused on a full queue, and its peer count. The peers
+listed under it are the live endpoints it has sent to -- the kernel's record of
+whom to tell when it ends (`WASMOS_IPC_HANGUP`, doc 09), so a reply endpoint
+lists every client it answered that still exists. A peer that ends between two
+calls prints as `(gone)`.
+
+The data comes from two host calls, not a service: `ipc_endpoint_next(after,
+pid, out)` returns the next endpoint after `after` (in id order, optionally one
+process's) as a `wasmos_ipc_endpoint_info_t`, and `ipc_endpoint_contacts(endpoint,
+start, out, len)` pages through its peers. Each record is consistent with itself
+but the listing is a sequence of snapshots.
+
+#### `lsof` (standalone tool)
+
+`lsof` lists every process's open files; `lsof <pid>` lists one process's, and
+names an unknown pid (`lsof: no process <pid>`, exit 1).
+
+```
+  PID NAME                   FD PATH
+   45 logger                  3 /var/log/messages
+<n> open file(s)
+```
+
+The listing is fs-manager's (`FSMGR_IPC_LIST_OPEN_REQ`, doc 18): the path is
+the absolute one each file was opened as. `lsof` holds `fs.inspect`, which
+another process's files need, and the console shell holds it to start `lsof`.
+
 #### Directory Navigation
 
 `cd <path>` stages the target in a transfer buffer, grants the FS manager

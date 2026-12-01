@@ -155,6 +155,7 @@ export const WASMOS_ERR_FS_MOUNT_BUSY: i32 = -0x00040028; // a mount cannot be r
 export const WASMOS_ERR_FS_NEED_BLOCK: i32 = -0x00040029; // the operation needs a free block the caller did not supply, and nothing has been modified: an extent-tree insert that must SPLIT a full leaf needs a block for the new leaf, and the first such split needs one more for the interior root above it. The caller allocates and retries rather than the operation nesting an allocator inside itself
 export const WASMOS_ERR_FS_MOUNT_EXISTS: i32 = -0x0004002A; // a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already
 export const WASMOS_ERR_FS_MOUNT_FSTYPE: i32 = -0x0004002B; // the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem
+export const WASMOS_ERR_FS_SPAN_TOO_SMALL: i32 = -0x0004002C; // the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path
 export const WASMOS_ERR_NET_WOULD_BLOCK: i32 = -0x00050001; // operation is deferred; completion arrives as a later event (retryable)
 export const WASMOS_ERR_NET_INVALID: i32 = -0x00050002; // invalid request arguments (socket, address, or length)
 export const WASMOS_ERR_NET_NOT_READY: i32 = -0x00050003; // interface or socket is not in a state that permits the operation
@@ -288,6 +289,7 @@ export const WASMOS_ERR_KERNEL_BAD_HASH: i32 = -0x00130011; // a package hash of
 export const WASMOS_ERR_KERNEL_ALLOWLIST_FULL: i32 = -0x00130012; // the kernel's allowlist of package hashes holds as many as it can; the hash was not registered
 export const WASMOS_ERR_KERNEL_NOT_REGISTERED: i32 = -0x00130013; // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
 export const WASMOS_ERR_KERNEL_BAD_KEY_ID: i32 = -0x00130014; // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
+export const WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: i32 = -0x00130015; // a pid named as a filter or target is not a live process
 export const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 export const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -527,6 +529,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FS_NEED_BLOCK: return "the operation needs a free block the caller did not supply, and nothing has been modified: an extent-tree insert that must SPLIT a full leaf needs a block for the new leaf, and the first such split needs one more for the interior root above it. The caller allocates and retries rather than the operation nesting an allocator inside itself";
     case WASMOS_ERR_FS_MOUNT_EXISTS: return "a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already";
     case WASMOS_ERR_FS_MOUNT_FSTYPE: return "the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem";
+    case WASMOS_ERR_FS_SPAN_TOO_SMALL: return "the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";
     case WASMOS_ERR_NET_INVALID: return "invalid request arguments (socket, address, or length)";
     case WASMOS_ERR_NET_NOT_READY: return "interface or socket is not in a state that permits the operation";
@@ -660,6 +663,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KERNEL_ALLOWLIST_FULL: return "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered";
     case WASMOS_ERR_KERNEL_NOT_REGISTERED: return "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist";
     case WASMOS_ERR_KERNEL_BAD_KEY_ID: return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)";
+    case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: return "a pid named as a filter or target is not a live process";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";

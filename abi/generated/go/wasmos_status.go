@@ -163,6 +163,7 @@ const (
 	WASMOS_ERR_FS_NEED_BLOCK int32 = -0x00040029 // the operation needs a free block the caller did not supply, and nothing has been modified: an extent-tree insert that must SPLIT a full leaf needs a block for the new leaf, and the first such split needs one more for the interior root above it. The caller allocates and retries rather than the operation nesting an allocator inside itself
 	WASMOS_ERR_FS_MOUNT_EXISTS int32 = -0x0004002A // a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already
 	WASMOS_ERR_FS_MOUNT_FSTYPE int32 = -0x0004002B // the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem
+	WASMOS_ERR_FS_SPAN_TOO_SMALL int32 = -0x0004002C // the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path
 	WASMOS_ERR_NET_WOULD_BLOCK int32 = -0x00050001 // operation is deferred; completion arrives as a later event (retryable)
 	WASMOS_ERR_NET_INVALID int32 = -0x00050002 // invalid request arguments (socket, address, or length)
 	WASMOS_ERR_NET_NOT_READY int32 = -0x00050003 // interface or socket is not in a state that permits the operation
@@ -296,6 +297,7 @@ const (
 	WASMOS_ERR_KERNEL_ALLOWLIST_FULL int32 = -0x00130012 // the kernel's allowlist of package hashes holds as many as it can; the hash was not registered
 	WASMOS_ERR_KERNEL_NOT_REGISTERED int32 = -0x00130013 // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
 	WASMOS_ERR_KERNEL_BAD_KEY_ID int32 = -0x00130014 // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
+	WASMOS_ERR_KERNEL_NO_SUCH_PROCESS int32 = -0x00130015 // a pid named as a filter or target is not a live process
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -690,6 +692,8 @@ func WasmosStrerror(c int32) string {
 		return "a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already"
 	case WASMOS_ERR_FS_MOUNT_FSTYPE:
 		return "the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem"
+	case WASMOS_ERR_FS_SPAN_TOO_SMALL:
+		return "the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path"
 	case WASMOS_ERR_NET_WOULD_BLOCK:
 		return "operation is deferred; completion arrives as a later event (retryable)"
 	case WASMOS_ERR_NET_INVALID:
@@ -956,6 +960,8 @@ func WasmosStrerror(c int32) string {
 		return "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist"
 	case WASMOS_ERR_KERNEL_BAD_KEY_ID:
 		return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)"
+	case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS:
+		return "a pid named as a filter or target is not a live process"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:

@@ -234,9 +234,12 @@ The contract a receiver relies on:
 - **One context may arrive more than once**, once per endpoint of it that was a
   peer plus once per watch, so releasing must be idempotent.
 
-An endpoint records at most `IPC_ENDPOINT_CONTACTS_MAX` destinations; beyond
-that, or when a record cannot be allocated, the untracked peers are not told and
-the reap reports the overflow on the serial console.
+An endpoint's destination list has no fixed size: it holds one record per
+destination that is still alive. Each release drops, from every surviving
+endpoint, the records naming the endpoints it released, so a server that has
+replied to thousands of clients over its life carries records only for the ones
+it serves now. Only a record that cannot be allocated leaves a peer untold, and
+the reap reports that on the serial console.
 
 A server that ends before it ever sends to a client owes the client nothing by
 that rule, so a caller about to wait for an answer registers an **await**:

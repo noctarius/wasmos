@@ -127,6 +127,7 @@ CORE = [
     "block_buffer.c",
     "hostcall_dma.c",
     "hostcall_value.c",
+    "hostcall_ipc_info.c",
     "phys_map.c",
     "kenv.c",
     "kmsg.c",

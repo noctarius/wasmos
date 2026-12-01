@@ -606,3 +606,4 @@ groups:
       - { symbol: WASMOS_CAP_INVENTORY_STORAGE, value: 13, doc: "inventory.storage: publish and retire block-device and volume records in device-manager's inventory." }
       - { symbol: WASMOS_CAP_KEYRING_REGISTER, value: 14, doc: "keyring.register: register a trusted package-signing key with the kernel (the keyring service)." }
       - { symbol: WASMOS_CAP_KEYRING_ADMIN, value: 15, doc: "keyring.admin: change what the keyring trusts -- add a publisher key, allow a package to start anyway (the trust utility, the console shell)." }
+      - { symbol: WASMOS_CAP_FS_INSPECT, value: 16, doc: "fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell)." }

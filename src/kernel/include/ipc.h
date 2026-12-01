@@ -31,15 +31,6 @@
  * receiver drains it; none is ever refused. Kept as a separate constant so
  * IPC_QUEUE_DEPTH remains what it says: the depth a sender sees. */
 #define IPC_QUEUE_SLOTS (IPC_QUEUE_DEPTH + 1u)
-/* Destinations one endpoint remembers having sent to, so its teardown can tell
- * them it is gone (WASMOS_IPC_HANGUP). Sized for what a client actually talks
- * to -- the filesystem, the console, the process manager, the compositor, the
- * font service, the network stack -- with room to spare. An endpoint that
- * exceeds it, or whose hangup record cannot be allocated, records the overflow
- * rather than evicting silently, and its teardown reports it: the untracked
- * destinations keep that client's state, which is a leak, and a leak nobody can
- * see is the part worth avoiding. */
-#define IPC_ENDPOINT_CONTACTS_MAX 8
 /* Endpoints per kmem chunk of the endpoint table. A growth granularity, not a
  * ceiling -- see IPC_ENDPOINT_PER_CONTEXT_MAX for the actual bound. */
 #define IPC_ENDPOINT_TABLE_CHUNK 16u
@@ -151,6 +142,47 @@ int ipc_notification_create(uint32_t owner_context_id, uint32_t* out_endpoint);
  * pointer. The workhorse of PM-side authorisation: "who owns the endpoint this
  * request claims as its source?". */
 int ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id);
+/* A snapshot of one endpoint for diagnostics (lsipc). Every field is read under
+ * the endpoint's lock, so the record is consistent with itself, and stale once
+ * the lock is dropped.
+ *
+ * queued: messages in the ring, hangups in the reserved slot included.
+ * notify_count: a notification endpoint's counter; 0 for a message endpoint.
+ * waiters: threads blocked in a receive on it.
+ * watched: 1 when a select set watches it.
+ * contact_count: destinations its teardown will send a hangup to.
+ * refused_count: sends it refused because its queue was full.
+ * pending_hangups: hangups owed to it that wait for room in its ring. */
+typedef struct {
+    uint32_t id;
+    uint32_t owner_context_id;
+    uint32_t type;
+    uint32_t queued;
+    uint32_t notify_count;
+    uint32_t waiters;
+    uint32_t watched;
+    uint32_t contact_count;
+    uint32_t refused_count;
+    uint32_t pending_hangups;
+} ipc_endpoint_info_t;
+/* Snapshot `endpoint`. Returns IPC_OK, IPC_ERR_NOENT when it does not exist, or
+ * IPC_ERR_INVALID for a NULL out pointer. */
+int ipc_endpoint_info(uint32_t endpoint, ipc_endpoint_info_t* out);
+/* Snapshot the live endpoint with the smallest id greater than `after`, owned
+ * by `owner_context_id`, or by anyone when `any_owner` is set. Walking with
+ * `after` = the previous record's id visits each endpoint that lives through
+ * the walk exactly once, in id order. Returns IPC_OK, IPC_ERR_NOENT past the
+ * last one, or IPC_ERR_INVALID for a NULL out pointer. One call walks the whole
+ * table under its lock. */
+int ipc_endpoint_info_next(uint32_t after, uint32_t owner_context_id, int any_owner,
+                           ipc_endpoint_info_t* out);
+/* Copy up to `cap` of the destinations `endpoint` owes a hangup to, skipping the
+ * first `start`, into `out`, and report how many there are in *out_total.
+ * *out_copied receives the number copied. The list is unordered and changes
+ * with every first send to a new peer and every release, so paging through it
+ * is a best-effort view. Returns IPC_OK, IPC_ERR_NOENT, or IPC_ERR_INVALID. */
+int ipc_endpoint_contacts(uint32_t endpoint, uint32_t start, uint32_t* out, uint32_t cap,
+                          uint32_t* out_copied, uint32_t* out_total);
 /* Print what this endpoint refused (if anything) and the last `want` messages it
  * delivered, newest first.  These
  * need no trace ring: the endpoint's queue array already holds them, because
@@ -408,6 +440,13 @@ void ipc_select_signal(struct ipc_select* sel, uint32_t ep_id);
  */
 void ipc_test_set_next_endpoint_id(uint32_t next_id, int wrapped);
 int ipc_test_set_notify_count(uint32_t endpoint, uint32_t value);
+/* Destinations `endpoint` currently owes a hangup; 0 for an unknown endpoint. */
+uint32_t ipc_test_contact_count(uint32_t endpoint);
+/* Called by ipc_endpoint_note_contact after it has inserted a record and dropped
+ * the source's lock, before it checks the destination still exists: the window
+ * in which a concurrent release and send can run. NULL (the default) calls
+ * nothing. */
+extern void (*g_ipc_test_after_contact_insert)(uint32_t source, uint32_t destination);
 #endif
 
 #endif

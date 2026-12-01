@@ -85,7 +85,9 @@ typedef struct {
     /* READ_PATH: bytes read once the read succeeded, or the packed code the
      * client is answered with after the close. */
     int32_t result;
-    char path[FSMGR_CWD_MAX]; /* CHDIR: the canonical target */
+    /* CHDIR: the canonical target. FORWARD of an open: the absolute path the
+     * file is opened as, recorded with its fd when the backend answers. */
+    char path[FSMGR_CWD_MAX];
 } fsmgr_pending_t;
 
 typedef struct {

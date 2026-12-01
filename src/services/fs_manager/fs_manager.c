@@ -131,47 +131,6 @@ static int fsmgr_is_fd_op_type(int32_t type) {
            type == FS_IPC_SEEK_REQ;
 }
 
-static fsmgr_client_fd_t* fsmgr_fd_entry(fs_client_state_t* state, int32_t client_fd) {
-    int32_t index = client_fd - 3;
-
-    if (!state || index < 0 || index >= FSMGR_CLIENT_FD_CAP) {
-        return 0;
-    }
-    if (!state->fds[index].in_use) {
-        return 0;
-    }
-    return &state->fds[index];
-}
-
-static int fsmgr_fd_alloc(fs_client_state_t* state, int32_t backend_endpoint, int32_t backend_fd,
-                          int32_t* out_client_fd) {
-    if (!state || !out_client_fd || backend_endpoint < 0 || backend_fd < 0) {
-        return -1;
-    }
-    for (int32_t i = 0; i < FSMGR_CLIENT_FD_CAP; ++i) {
-        if (state->fds[i].in_use) {
-            continue;
-        }
-        state->fds[i].in_use = 1;
-        state->fds[i].backend_endpoint = backend_endpoint;
-        state->fds[i].backend_fd = backend_fd;
-        *out_client_fd = i + 3;
-        return 0;
-    }
-    return -1;
-}
-
-static void fsmgr_fd_release(fs_client_state_t* state, int32_t client_fd) {
-    fsmgr_client_fd_t* entry = fsmgr_fd_entry(state, client_fd);
-
-    if (!entry) {
-        return;
-    }
-    entry->in_use = 0;
-    entry->backend_endpoint = -1;
-    entry->backend_fd = -1;
-}
-
 /* Register or update a backend at endpoint.  The caller sets the mount name from
  * what the backend reported; none is assigned here, because nothing on this side
  * knows where a backend belongs and a default could only be a guess.  `slot` is
@@ -524,7 +483,8 @@ static int32_t route_absolute_path(const char* path, char* out_path, int32_t out
  * *inout_arg0 is updated to the tail path length.
  * Returns 1 on successful routing, 0 if path is at VFS root, -1 on error. */
 static int route_root_path_request(fs_client_state_t* state, int32_t buffer_id, int32_t type,
-                                   int32_t* inout_arg0, int32_t* out_backend) {
+                                   int32_t* inout_arg0, int32_t* out_backend, char* out_abs,
+                                   int32_t out_abs_cap) {
     int32_t path_len = inout_arg0 ? *inout_arg0 : 0;
     int32_t fs_buf_size = wasmos_xfer_buffer_size();
     uint8_t scratch[256];
@@ -565,6 +525,9 @@ static int route_root_path_request(fs_client_state_t* state, int32_t buffer_id, 
     }
     *inout_arg0 = open_path_len;
     *out_backend = routed_backend;
+    if (out_abs && out_abs_cap > 0) {
+        str_copy(out_abs, (size_t)out_abs_cap, abs_path);
+    }
     return 1;
 }
 
@@ -884,6 +847,63 @@ static void handle_mount_wait_req(int32_t source, int32_t request_id, int32_t bu
     slot->source = source;
     slot->request_id = request_id;
     memcpy(slot->path, desc.path, desc.path_len + 1u);
+}
+
+/* Bytes of listing written per FSMGR_IPC_LIST_OPEN_REQ answer. A caller's buffer
+ * may be larger; the reply's cursor lets it ask again for the rest. */
+#define FSMGR_LIST_OPEN_CHUNK 2048u
+
+/* FSMGR_IPC_LIST_OPEN_REQ: write the open files the descriptor names into the
+ * caller's buffer and answer at once; nothing here waits on a backend. A
+ * caller may list its own context's files; any other context's, or every one,
+ * needs fs.inspect, since a path names what another process is working on. */
+static void handle_list_open_req(int32_t source, int32_t source_owner, int32_t request_id,
+                                 int32_t buffer_id, int32_t offset, int32_t size) {
+    static uint8_t listing[FSMGR_LIST_OPEN_CHUNK];
+    wasmos_fsmgr_list_open_desc_t desc;
+    uint32_t records = 0;
+    uint32_t next = 0;
+
+    if (size < (int32_t)sizeof(desc) || offset < 0 ||
+        wasmos_xfer_buffer_read(buffer_id, &desc, (int32_t)sizeof(desc), offset) != 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
+        return;
+    }
+    if (desc.version != FSMGR_LIST_OPEN_DESC_VERSION) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
+        return;
+    }
+    int own = !desc.all && source_owner > 0 && (int32_t)desc.context_id == source_owner;
+    if (!own && wasmos_ipc_endpoint_has_cap(source, WASMOS_CAP_FS_INSPECT) != 1) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_AUTHORIZED);
+        return;
+    }
+    uint32_t cap = (uint32_t)size < FSMGR_LIST_OPEN_CHUNK ? (uint32_t)size : FSMGR_LIST_OPEN_CHUNK;
+    uint32_t written = 0;
+    if (fsmgr_clients_list_open(&g_clients,
+                                (int32_t)desc.context_id,
+                                desc.all != 0,
+                                desc.cursor,
+                                listing,
+                                cap,
+                                &written,
+                                &records,
+                                &next) != 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_SPAN_TOO_SMALL);
+        return;
+    }
+    if (written != 0 &&
+        wasmos_xfer_buffer_write(buffer_id, listing, (int32_t)written, offset) != 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
+        return;
+    }
+    (void)reply_to_client(source,
+                          FSMGR_IPC_LIST_OPEN_RESP,
+                          request_id,
+                          0,
+                          (int32_t)written,
+                          (int32_t)records,
+                          (int32_t)next);
 }
 
 /* Ask a discovered backend for its identity over FSMGR_IPC_BACKEND_INFO; the
@@ -2301,7 +2321,8 @@ static void fsmgr_relay_done(fsmgr_pending_t* entry, int32_t type, int32_t r0, i
         int32_t backend_fd = r0;
         /* A client that ended meanwhile, or has no fd left, cannot hold the
          * file, so it is closed again on the backend. */
-        if (!state || client < 0 || fsmgr_fd_alloc(state, backend, backend_fd, &r0) != 0) {
+        if (!state || client < 0 ||
+            fsmgr_client_fd_open(state, backend, backend_fd, entry->path, &r0) != 0) {
             pending_abort(entry, WASMOS_ERR_FS_NO_FD);
             pending_discard_close(backend, backend_fd);
             return;
@@ -2309,7 +2330,7 @@ static void fsmgr_relay_done(fsmgr_pending_t* entry, int32_t type, int32_t r0, i
     }
     if (entry->type == FS_IPC_CLOSE_REQ && type == FS_IPC_RESP && r0 == 0 &&
         entry->client_fd >= 0 && state) {
-        fsmgr_fd_release(state, entry->client_fd);
+        fsmgr_client_fd_close(state, entry->client_fd);
     }
     pending_end(entry);
     if (client >= 0) {
@@ -2573,6 +2594,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             handle_mount_wait_req(source, request_id, arg0, arg1f, arg2f);
             continue;
         }
+        if (type == FSMGR_IPC_LIST_OPEN_REQ) {
+            handle_list_open_req(source, source_owner, request_id, arg0, arg1f, arg2f);
+            continue;
+        }
         if (type == FSMGR_IPC_QUERY_MOUNTS_REQ) {
             /* Client owns the listing buffer (arg2) and granted fs-manager W;
              * fs-manager writes it and replies. fs-manager is the grant's
@@ -2637,8 +2662,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         int32_t client_borrow = uses_buf ? arg3f : 0;
         int32_t fwd_arg3 = arg3f;
         fsmgr_pending_t* entry;
+        char opened[FSMGR_CWD_MAX];
+        opened[0] = '\0';
         if (is_path_op_type(type)) {
-            if (route_root_path_request(state, arg2f, type, &req_arg0, &backend) < 0) {
+            if (route_root_path_request(
+                    state, arg2f, type, &req_arg0, &backend, opened, (int32_t)sizeof(opened)) < 0) {
                 send_fs_error(source, request_id, WASMOS_ERR_FS_TRANSLATE);
                 continue;
             }
@@ -2650,7 +2678,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             }
         }
         if (fsmgr_is_fd_op_type(type)) {
-            fsmgr_client_fd_t* fd_entry = fsmgr_fd_entry(state, arg0);
+            fsmgr_client_fd_t* fd_entry = fsmgr_client_fd(state, arg0);
             if (!fd_entry) {
                 send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_FD);
                 continue;
@@ -2668,6 +2696,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         }
         entry->type = type;
         entry->client_fd = client_fd;
+        if (type == FS_IPC_OPEN_REQ) {
+            /* Kept for the reply, which records it with the fd (lsof). */
+            str_copy(entry->path, sizeof(entry->path), opened);
+        }
         if (uses_buf) {
             entry->borrow = wasmos_xfer_buffer_reborrow(
                 backend, client_borrow, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);

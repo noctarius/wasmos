@@ -115,10 +115,14 @@ static int32_t g_alloc_failure = 0;
  *
  * Registering the ring also hands COM1 to the VT: the kernel stops transmitting
  * what it publishes, and the VT writes the serial-bound slot's output stream
- * through wasmos_serial_owner_write.  Text the ring cannot take is transmitted
- * by the kernel directly, so a full ring reorders serial output but loses none.
+ * through wasmos_serial_owner_write.  A process writing to its own slot waits
+ * while the ring is full, and is woken by wasmos_console_ring_consumed after
+ * each drain; kernel log the ring cannot take is transmitted by the kernel
+ * directly, so a full ring can reorder kernel log on serial but loses none.
  * Sized for a boot-time log burst between two VT wakes. */
 #define VT_KLOG_RING_CAPACITY 16384u /* SPSC data capacity (power of two) */
+/* Bytes a drain consumes between two wasmos_console_ring_consumed reports. */
+#define VT_KLOG_CONSUMED_REPORT_BYTES 4096u
 static wasmos_ringbuf_t g_klog_ring;
 static int32_t g_klog_ring_ready = 0;
 
@@ -1737,6 +1741,8 @@ static void vt_drain_klog_ring(void) {
     }
     uint8_t record[1u + VT_CONSOLE_RECORD_TEXT_MAX];
     uint32_t touched = 0;
+    uint32_t consumed = 0;
+    uint32_t consumed_bytes = 0;
     g_render_defer = 1;
     for (;;) {
         uint32_t len = 0;
@@ -1745,6 +1751,7 @@ static void vt_drain_klog_ring(void) {
         if (n == -2) {
             /* Longer than any record the kernel writes: skip it whole. */
             (void)wasmos_ringbuf_skip(&g_klog_ring, 4u + len);
+            consumed++;
             continue;
         }
         if (n <= 0) {
@@ -1752,6 +1759,14 @@ static void vt_drain_klog_ring(void) {
                 break;
             }
             continue;
+        }
+        consumed++;
+        consumed_bytes += (uint32_t)n;
+        if (consumed_bytes >= VT_KLOG_CONSUMED_REPORT_BYTES) {
+            /* A long drain reports as it goes: a writer parked on the full ring
+             * resumes while the rest is rendered, instead of after all of it. */
+            (void)wasmos_console_ring_consumed();
+            consumed_bytes = 0;
         }
         uint32_t slot = record[0];
         const uint8_t* text = &record[1];
@@ -1770,6 +1785,12 @@ static void vt_drain_klog_ring(void) {
         }
     }
     g_render_defer = 0;
+    /* The read index has moved past every record taken above, so a writer the
+     * kernel parked on a full ring (console_write) now finds room. Told before
+     * the repaint, so the writer runs while this slot is redrawn. */
+    if (consumed) {
+        (void)wasmos_console_ring_consumed();
+    }
     if ((touched & (1u << g_active_tty)) != 0 && !g_switch_barrier) {
         (void)vt_replay_tty(g_active_tty, 0);
     }

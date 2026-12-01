@@ -149,6 +149,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_NEED_BLOCK` | -0x00040029 | the operation needs a free block the caller did not supply, and nothing has been modified: an extent-tree insert that must SPLIT a full leaf needs a block for the new leaf, and the first such split needs one more for the interior root above it. The caller allocates and retries rather than the operation nesting an allocator inside itself |
 | `WASMOS_ERR_FS_MOUNT_EXISTS` | -0x0004002A | a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already |
 | `WASMOS_ERR_FS_MOUNT_FSTYPE` | -0x0004002B | the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem |
+| `WASMOS_ERR_FS_SPAN_TOO_SMALL` | -0x0004002C | the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path |
 
 ### `net` (domain 5) — networking stack / socket failures (was NET_STATUS_*)
 
@@ -353,6 +354,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_ALLOWLIST_FULL` | -0x00130012 | the kernel's allowlist of package hashes holds as many as it can; the hash was not registered |
 | `WASMOS_ERR_KERNEL_NOT_REGISTERED` | -0x00130013 | the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist |
 | `WASMOS_ERR_KERNEL_BAD_KEY_ID` | -0x00130014 | a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes) |
+| `WASMOS_ERR_KERNEL_NO_SUCH_PROCESS` | -0x00130015 | a pid named as a filter or target is not a live process |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 

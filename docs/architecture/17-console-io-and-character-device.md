@@ -43,13 +43,16 @@ length; `WASMOS_ERR_KERNEL_BAD_POINTER` for a range outside linear memory.
 Implementation path:
 
 1. Validates the range against the caller's linear memory.
-2. Relays it in NUL-terminated 127-byte chunks to
-   `console_write_tty(process_current_ctty(), chunk)`, with preemption disabled
-   so one write is not interleaved with another process's.
-3. `console_write_tty` publishes each chunk into the vt's console ring as a
-   record tagged with the slot (0 = kernel log). Before the vt registers the ring,
-   or when the ring is too full to take the text, the kernel transmits it on
-   COM1 itself.
+2. Hands the range to `console_write_slot(process_current_ctty(), ...)`, which
+   relays it in NUL-terminated 127-byte chunks.
+3. Each chunk is published into the vt's console ring as a record tagged with
+   the slot (0 = kernel log). Before the vt registers the ring the kernel
+   transmits it on COM1 itself. When the ring is too full to take it, a process
+   writing to its own slot WAITS until the vt has drained room
+   (`wasmos_console_ring_consumed` wakes it), so its output reaches the slot
+   whole and in order; only kernel log, and a writer whose vt has consumed
+   nothing for a second, go to COM1 directly
+   (doc 19, "Backpressure").
 
 ---
 
@@ -132,13 +135,14 @@ Error response arg0 values:
 process calls printf / write
          │
          ▼
-wasmos_console_write (hostcall) ──► console_write_tty(ctty)
+wasmos_console_write (hostcall) ──► console_write_slot(ctty)
          │
          ├── console ring registered ──► record {slot, text} ──► vt
-         │                                  ├─► slot grid ──► framebuffer (if visible)
-         │                                  └─► COM1 via serial_owner_write (if serial-bound)
+         │     │                            ├─► slot grid ──► framebuffer (if visible)
+         │     │                            └─► COM1 via serial_owner_write (if serial-bound)
+         │     └── ring full ──► writer waits for wasmos_console_ring_consumed, then publishes
          │
-         └── no ring yet / ring full ──► COM1 directly
+         └── no ring yet / vt stuck ──► COM1 directly
 ```
 
 ---
@@ -148,8 +152,9 @@ wasmos_console_write (hostcall) ──► console_write_tty(ctty)
 1. **Serial carries the serial-bound slot.** Once the vt owns the console UART
    (COM1 on x86_64, the PL011 on aarch64), a write
    reaches the UART if and only if it belongs to the serial-bound slot (kernel
-   log belongs to vt-1). Before the vt is up, and for text the console ring
-   cannot take, the kernel transmits directly, so output is never lost. Panic
+   log belongs to vt-1). Before the vt is up, for kernel log the console ring
+   cannot take, and for a writer whose vt has stopped draining, the kernel
+   transmits directly, so output is never lost. Panic
    output always goes straight to the UART.
    The kernel log alone also leaves on a separate kernel-log port: by default
    a virtio console the `virtio-serial` driver feeds from the kmsg ring, or,

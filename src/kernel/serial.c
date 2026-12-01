@@ -23,6 +23,8 @@
 #include "stdio.h"
 
 #include "process.h"
+#include "sched_event.h"
+#include "thread.h"
 #include "sync/spinlock.h"
 #include "paging.h"
 #include "xfer_buffer.h"
@@ -85,6 +87,11 @@ static volatile uint8_t g_klog_doorbell_pending = 0;
 /* Context that registered the ring.  It drains every record and owns COM1 for
  * the text it was handed, so it is the only caller serial_owner_write accepts. */
 static uint32_t g_klog_ring_owner = 0;
+/* Writers waiting for room in the console ring (console_write_slot). Woken by
+ * the ring's owner once it has drained records (console_ring_consumed) and when
+ * the ring is released. Its lock also guards the initialised flag. */
+static sched_event_t g_console_space;
+static uint8_t g_console_space_ready = 0;
 /* Kernel-log port: set once the platform's kernel-log UART (arch_log_uart_*) is
  * enabled; it carries the kernel log and nothing else, written by the kernel
  * directly on every kernel-log write -- whatever the vt is doing, whichever slot
@@ -162,6 +169,22 @@ static inline uint32_t* serial_klog_ring_owner_slot(void) {
         addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
     }
     return (uint32_t*)(void*)addr;
+}
+
+static inline sched_event_t* serial_console_space(void) {
+    uintptr_t addr = (uintptr_t)&g_console_space;
+    if (g_serial_high_alias_enabled && (uint64_t)addr < KERNEL_HIGHER_HALF_BASE) {
+        addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
+    }
+    return (sched_event_t*)(void*)addr;
+}
+
+static inline uint8_t* serial_console_space_ready_slot(void) {
+    uintptr_t addr = (uintptr_t)&g_console_space_ready;
+    if (g_serial_high_alias_enabled && (uint64_t)addr < KERNEL_HIGHER_HALF_BASE) {
+        addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
+    }
+    return (uint8_t*)(void*)addr;
 }
 
 static inline uint8_t* serial_log_port_slot(void) {
@@ -542,19 +565,33 @@ static uint32_t console_ring_publish(uint8_t slot, const char* s) {
     return published;
 }
 
-int console_ring_drained(void) {
+/* Attach `rb` to the registered console ring. Returns 0, or -1 when none is
+ * registered. Caller holds g_serial_lock, and keeps holding it for as long as it
+ * reads through `rb`: klog_release_ring clears the registration under that lock
+ * and the vt's buffer is freed only after, so the lock is what keeps the ring's
+ * memory alive between the lookup and the read. */
+static int console_ring_attach_locked(wasmos_ringbuf_t* rb) {
     uint64_t phys = klog_ring_phys();
     if (!phys) {
-        return 1;
+        return -1;
     }
     if (g_serial_high_alias_enabled && phys < KERNEL_HIGHER_HALF_BASE) {
         phys += KERNEL_HIGHER_HALF_BASE;
     }
+    return wasmos_ringbuf_attach(rb, ptr_cast(void, phys), *serial_klog_ring_bytes_slot()) == 0
+               ? 0
+               : -1;
+}
+
+int console_ring_drained(void) {
     wasmos_ringbuf_t rb;
-    if (wasmos_ringbuf_attach(&rb, ptr_cast(void, phys), *serial_klog_ring_bytes_slot()) != 0) {
-        return 1;
+    int drained = 1;
+    ksync_spinlock_lock(serial_lock_ptr());
+    if (console_ring_attach_locked(&rb) == 0) {
+        drained = wasmos_ringbuf_is_empty(&rb) ? 1 : 0;
     }
-    return wasmos_ringbuf_is_empty(&rb) ? 1 : 0;
+    ksync_spinlock_unlock(serial_lock_ptr());
+    return drained;
 }
 
 /* Deliver a pending klog doorbell to the registered consumer.  Called from the
@@ -655,6 +692,12 @@ int klog_register_ring(uint32_t owner_context_id, uint32_t id, uint32_t notify_e
     if (wasmos_ringbuf_attach(&rb, ptr_cast(void, alias), region_bytes) != 0) {
         return WASMOS_INVAL;
     }
+    /* Initialised once and never again: a second registration (a restarted vt)
+     * must not reinitialise a wait list writers may still be parked on. */
+    if (!*serial_console_space_ready_slot()) {
+        sched_event_init(serial_console_space(), SCHED_EVENT_TYPE_IPC);
+        *serial_console_space_ready_slot() = 1;
+    }
     *serial_klog_ring_bytes_slot() = region_bytes;
     *serial_klog_notify_endpoint_slot() = notify_endpoint;
     *serial_klog_ring_owner_slot() = owner_context_id;
@@ -679,6 +722,22 @@ void klog_release_ring(uint32_t owner_context_id) {
     *serial_klog_ring_owner_slot() = 0;
     preempt_enable();
     ksync_spinlock_unlock(serial_lock_ptr());
+    /* Writers waiting for room find the ring gone and fall back to COM1. */
+    if (*serial_console_space_ready_slot()) {
+        ksync_spinlock_lock(&serial_console_space()->lock);
+        (void)sched_event_wake_all(serial_console_space(), 0, SCHED_PEND_OK);
+        ksync_spinlock_unlock(&serial_console_space()->lock);
+    }
+}
+
+int32_t console_ring_consumed(uint32_t context_id) {
+    if (klog_ring_phys() == 0 || context_id == 0 || context_id != *serial_klog_ring_owner_slot()) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
+    ksync_spinlock_lock(&serial_console_space()->lock);
+    (void)sched_event_wake_all(serial_console_space(), 0, SCHED_PEND_OK);
+    ksync_spinlock_unlock(&serial_console_space()->lock);
+    return 0;
 }
 
 static void serial_transmit(char c) {
@@ -714,9 +773,19 @@ void serial_init(void) {
  * caller cannot be descheduled part-way through a line.  A NULL string is
  * ignored, and a string literal in the kernel image is rebased onto the
  * higher-half alias when that alias is armed. */
+static const char* serial_emit_ex(uint8_t slot, const char* s, int route, int spill);
+
 static void serial_emit(uint8_t slot, const char* s, int route) {
+    (void)serial_emit_ex(slot, s, route, 1);
+}
+
+/* serial_emit, except that with `spill` clear the text the ring could not take
+ * is not transmitted but returned, for a caller that waits for room and
+ * publishes it itself. Returns the untaken remainder: an empty string when
+ * everything went out. */
+static const char* serial_emit_ex(uint8_t slot, const char* s, int route, int spill) {
     if (!s) {
-        return;
+        return "";
     }
     if (g_serial_high_alias_enabled) {
         uintptr_t sp = (uintptr_t)s;
@@ -741,17 +810,22 @@ static void serial_emit(uint8_t slot, const char* s, int route) {
             arch_log_uart_write((uint8_t)*p);
         }
     }
-    /* TODO: a slot writer's text that the full ring cannot take goes to COM1 here
-     * and never reaches its slot's screen; console_write needs backpressure for a
-     * writer with a controlling slot (docs/TASKS.md). */
+    /* Text the ring cannot take goes to COM1 here when `spill` is set: kernel log,
+     * and writers that may not wait for the ring to drain. It overtakes what is
+     * still queued in the ring and never reaches a slot's screen, which is why a
+     * process writing to its own slot waits instead (console_write_slot). */
     const char* rest = route ? s + console_ring_publish(slot, s) : s;
-    for (const char* p = rest; *p; ++p) {
-        if (*p == '\n') {
-            serial_transmit('\r');
+    if (spill) {
+        for (const char* p = rest; *p; ++p) {
+            if (*p == '\n') {
+                serial_transmit('\r');
+            }
+            serial_transmit(*p);
         }
-        serial_transmit(*p);
+        rest = "";
     }
     preempt_enable();
+    return rest;
 }
 
 /* The normal console writer: takes g_serial_lock so concurrent CPUs cannot
@@ -785,6 +859,124 @@ void console_write_tty(uint32_t tty, const char* s) {
     ksync_spinlock_lock(serial_lock_ptr());
     serial_emit(slot, s, 1);
     ksync_spinlock_unlock(serial_lock_ptr());
+}
+
+/* The registered console ring's read index (free-running), or 0 when none is
+ * registered. It moves only when the vt consumes records. Takes g_serial_lock
+ * (console_ring_attach_locked). */
+static uint32_t console_ring_read_index(void) {
+    wasmos_ringbuf_t rb;
+    uint32_t read = 0;
+    ksync_spinlock_lock(serial_lock_ptr());
+    if (console_ring_attach_locked(&rb) == 0) {
+        read = __atomic_load_n(&rb.hdr->read, __ATOMIC_ACQUIRE);
+    }
+    ksync_spinlock_unlock(serial_lock_ptr());
+    return read;
+}
+
+/* Free bytes in the registered console ring, or 0 when none is registered.
+ * Takes g_serial_lock (console_ring_attach_locked); called under the
+ * console-space event's lock, so the order is that event's lock, then the
+ * serial lock, and nothing holding the serial lock takes the event's. */
+static uint32_t console_ring_free_bytes(void) {
+    wasmos_ringbuf_t rb;
+    uint32_t free_bytes = 0;
+    ksync_spinlock_lock(serial_lock_ptr());
+    if (console_ring_attach_locked(&rb) == 0) {
+        free_bytes = wasmos_ringbuf_free(&rb);
+    }
+    ksync_spinlock_unlock(serial_lock_ptr());
+    return free_bytes;
+}
+
+/* Park the calling thread until the console ring has room for a record of
+ * `text_len` text bytes. Returns 1 to retry the publish, 0 when the ring is gone
+ * or the vt has consumed nothing for CONSOLE_SPACE_WAIT_MS: a slow vt is waited
+ * for, a stuck one is not. The free-space test runs under the event's lock, and
+ * console_ring_consumed wakes under it after the vt has advanced the ring's
+ * read index, so a drain between the test and the park is not lost. */
+static int console_wait_for_space(uint32_t text_len) {
+    sched_event_t* ev = serial_console_space();
+    uint32_t need =
+        4u + 1u + (text_len < VT_CONSOLE_RECORD_TEXT_MAX ? text_len : VT_CONSOLE_RECORD_TEXT_MAX);
+    uint32_t read_before = console_ring_read_index();
+
+    for (;;) {
+        ksync_spinlock_lock(&ev->lock);
+        if (klog_ring_phys() == 0) {
+            ksync_spinlock_unlock(&ev->lock);
+            return 0;
+        }
+        if (console_ring_free_bytes() >= need) {
+            ksync_spinlock_unlock(&ev->lock);
+            return 1;
+        }
+        sched_event_wait(ev, CONSOLE_SPACE_WAIT_MS);
+        thread_t* t = thread_get(thread_current_tid());
+        if (t && t->pend_state == SCHED_PEND_TIMEOUT) {
+            uint32_t read_now = console_ring_read_index();
+            if (read_now == read_before) {
+                return 0;
+            }
+            read_before = read_now;
+        }
+    }
+}
+
+void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
+    char chunk[128];
+    uint32_t done = 0;
+    uint8_t slot = (tty > 0xFFu) ? (uint8_t)VT_CONSOLE_SLOT_KLOG : (uint8_t)tty;
+    process_t* proc = process_get(process_current_pid());
+    /* Kernel log keeps the COM1 fallback, and so does the ring's owner: the vt
+     * writing to its own console would wait on itself. So does a caller with
+     * no thread to park. The preempt depth is not consulted: it gates IRQ
+     * preemption only, and a wasm3 host call runs with it raised for the whole
+     * guest call yet parks in a blocking receive the same way. */
+    int may_wait = slot != VT_CONSOLE_SLOT_KLOG && *serial_console_space_ready_slot() && proc &&
+                   proc->context_id != 0 && proc->context_id != *serial_klog_ring_owner_slot() &&
+                   thread_current_tid() != 0;
+
+    while (done < len) {
+        uint32_t n = len - done;
+        if (n > (uint32_t)(sizeof(chunk) - 1u)) {
+            n = (uint32_t)(sizeof(chunk) - 1u);
+        }
+        __builtin_memcpy(chunk, p + done, n);
+        chunk[n] = '\0';
+        done += n;
+
+        ksync_spinlock_lock(serial_lock_ptr());
+        const char* rest = serial_emit_ex(slot, chunk, 1, !may_wait);
+        ksync_spinlock_unlock(serial_lock_ptr());
+        while (*rest) {
+            uint32_t rest_len = 0;
+            while (rest[rest_len]) {
+                rest_len++;
+            }
+            int retry = console_wait_for_space(rest_len);
+            ksync_spinlock_lock(serial_lock_ptr());
+            preempt_disable();
+            if (retry) {
+                rest += console_ring_publish(slot, rest);
+            } else {
+                /* The vt has not drained for CONSOLE_SPACE_WAIT_MS, or is gone:
+                 * fall back to COM1 rather than stall the writer behind it, and
+                 * for the rest of this write too -- every later chunk would
+                 * find the same full ring and stall another wait. */
+                may_wait = 0;
+                for (; *rest; ++rest) {
+                    if (*rest == '\n') {
+                        serial_transmit('\r');
+                    }
+                    serial_transmit(*rest);
+                }
+            }
+            preempt_enable();
+            ksync_spinlock_unlock(serial_lock_ptr());
+        }
+    }
 }
 
 /* COM1 output on behalf of the console ring's owner: the vt writing the

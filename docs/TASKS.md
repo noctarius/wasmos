@@ -2293,14 +2293,6 @@ VT I/O-multiplexer phase 5 (remaining; phases 0–4 shipped):
   `serial_console_ring_id`, `serial_console_ring_ptr`), the native driver API's
   `console_ring_id` (an ABI version bump), and the type itself in
   `src/drivers/include/wasmos_driver_abi.h`. The klog ring replaced it.
-- [ ] [BUG][P2] A process's console output that overflows the vt's 16 KiB console
-  ring is transmitted on COM1 directly (`src/kernel/serial.c` `serial_emit`) and
-  never reaches its slot: it is missing from that tty's screen, and it reaches
-  serial even when another slot is bound there. Kernel log is meant to fall back
-  this way; a slot writer has nowhere better to go only because `console_write`
-  has no backpressure. `dmesg` prints up to 64 KiB in one run and reaches it once
-  the kernel log grows past what the vt drains between two of its wakes. A
-  writer with a controlling slot should wait for the vt to drain instead.
 - [ ] [ENHANCEMENT][P3] Rotate `/var/log/messages` instead of truncating it. The
   logger (`src/services/logger/logger.c`) truncates the file at 1 MiB because the
   async FS client has no rename; add `wasmos_sys_wasm_fs_rename_async` to libsys

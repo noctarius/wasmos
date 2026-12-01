@@ -36,6 +36,7 @@ extern "C" {
 #include "warp/shim.h"
 #include "block_buffer.h"
 #include "hostcall_value.h"
+#include "hostcall_ipc_info.h"
 #include "kenv.h"
 #include "kpanic.h"
 #include "hostcall_buffer.h"
@@ -332,10 +333,10 @@ static uint32_t warp_console_read(uint32_t buf_offset, uint32_t len, void* ctx_)
 
 /* hostcalls.yaml `console_write`.  Relays `len` bytes of guest memory at `buf_offset`
  * to the caller's controlling text slot, or to the kernel log when it has none
- * (console_write_tty); the guest buffer is read-only to this call.  Returns 0 on success,
- * 0 for len == 0 (a no-op, not a failure), WASMOS_INVAL for a negative `len`, and
- * WASMOS_ERR_KERNEL_BAD_POINTER when the range leaves the caller's linear memory.
- * Preemption is disabled across the whole relay so one write is not interleaved. */
+ * (console_write_slot), waiting for the vt when its console ring is full; the guest buffer
+ * is read-only to this call.  Returns 0 on success, 0 for len == 0 (a no-op, not a
+ * failure), WASMOS_INVAL for a negative `len`, and WASMOS_ERR_KERNEL_BAD_POINTER when the
+ * range leaves the caller's linear memory. */
 static uint32_t warp_console_write(uint32_t buf_offset, uint32_t len, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     if ((int32_t)len < 0)
@@ -345,24 +346,9 @@ static uint32_t warp_console_write(uint32_t buf_offset, uint32_t len, void* ctx_
     uint8_t* buf = warp_mem(ctx, buf_offset, len);
     if (!buf)
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
-    /* console_write_tty takes a NUL-terminated string but the guest buffer is a
-     * counted range, so the payload is relayed in <= 127-byte chunks through a
-     * stack buffer that is terminated in place.  The guest buffer is never
-     * written. */
-    uint32_t tty = process_current_ctty();
-    preempt_disable();
-    uint32_t written = 0;
-    char tmp[128];
-    while (written < len) {
-        uint32_t chunk = len - written;
-        if (chunk > 127)
-            chunk = 127;
-        __builtin_memcpy(tmp, buf + written, chunk);
-        tmp[chunk] = '\0';
-        console_write_tty(tty, tmp);
-        written += chunk;
-    }
-    preempt_enable();
+    /* console_write_slot may park the thread until the vt drains the console
+     * ring, as a blocking receive does; the guest buffer is only read. */
+    console_write_slot(process_current_ctty(), reinterpret_cast<const char*>(buf), len);
     return 0;
 }
 
@@ -2046,6 +2032,16 @@ static uint32_t warp_serial_owner_write(uint32_t buf_offset, uint32_t len, void*
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     return (uint32_t)serial_owner_write(context_id, reinterpret_cast<const char*>(buf), len);
 }
+
+/* hostcalls.yaml `console_ring_consumed`: wake the writers waiting for room in the
+ * console ring the caller registered (console_ring_consumed). */
+static uint32_t warp_console_ring_consumed(void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
+    return (uint32_t)console_ring_consumed(context_id);
+}
 /* Set the module's formal linear-memory size, in 64 KiB pages: the value
  * memory.size reports, memory.grow adds to, and WARP's bounds checks admit
  * accesses below. `base` is the linear-memory base; the field lives in the
@@ -3038,6 +3034,36 @@ static uint32_t warp_physmem_stats(uint32_t out_off, void* ctx_) {
     tmp.free_bytes = pfa_free_bytes();
     __builtin_memcpy(raw, &tmp, sizeof(tmp));
     return 0;
+}
+
+/* hostcalls.yaml `ipc_endpoint_next`: the next endpoint after `after` owned by `pid`
+ * (0 = any), as a wasmos_ipc_endpoint_info_t at guest offset `out_off`. */
+static uint32_t warp_ipc_endpoint_next(uint32_t after, uint32_t pid, uint32_t out_off, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    uint8_t* raw = warp_mem(ctx, out_off, sizeof(hostcall_ipc_endpoint_info_t));
+    if (!raw)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    hostcall_ipc_endpoint_info_t tmp;
+    int32_t rc = hostcall_ipc_endpoint_next(after, pid, &tmp);
+    if (rc != WASMOS_OK)
+        return (uint32_t)rc;
+    __builtin_memcpy(raw, &tmp, sizeof(tmp));
+    return 0;
+}
+
+/* hostcalls.yaml `ipc_endpoint_contacts`: `endpoint`'s hangup destinations from
+ * `start`, as u32s into the `len` bytes at guest offset `out_off`; returns the total. */
+static uint32_t warp_ipc_endpoint_contacts(uint32_t endpoint, uint32_t start, uint32_t out_off,
+                                           uint32_t len, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    uint32_t cap = len / (uint32_t)sizeof(uint32_t);
+    uint32_t* out = nullptr;
+    if (cap) {
+        out = reinterpret_cast<uint32_t*>(warp_mem(ctx, out_off, cap * sizeof(uint32_t)));
+        if (!out)
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    return (uint32_t)hostcall_ipc_endpoint_contacts(endpoint, start, out, cap);
 }
 
 /* hostcalls.yaml `linmem_slots`: write {used, limit, total} as three u32s at guest

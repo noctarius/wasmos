@@ -61,6 +61,10 @@ export declare function console_read(a0: i32, a1: i32): i32;
 // Write len bytes from guest memory at buf_offset to the caller's controlling
 // text slot -- the vt slot of the shell that started it -- or, for a process
 // with none, to the kernel log; emitted in NUL-terminated 127-byte chunks.
+// While the vt's console ring is full, a write to the caller's own slot waits
+// for the vt to drain it (console_ring_consumed), so the slot receives the
+// text whole and in order; only once the vt has consumed nothing for a
+// second does the rest go to COM1.
 // The vt puts a slot on serial only while that slot is serial-bound. Returns 0
 // on success -- including for len==0,
 // which is a no-op rather than a failure -- WASMOS_INVAL if `len` is negative,
@@ -1044,3 +1048,30 @@ export declare function keyring_unregister_key(a0: i32, a1: i32): i32;
 // WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 64.
 @external("wasmos", "keyring_disallow_package")
 export declare function keyring_disallow_package(a0: i32, a1: i32): i32;
+// Report that the caller has drained records from the console ring it
+// registered (klog_register_ring), waking the writers that wait for room in
+// it: console_write parks a process writing to its own slot while the ring is
+// full rather than sending the overflow to COM1 out of order. The vt calls it
+// during and after every drain that consumed a record. Returns 0, or
+// WASMOS_ERR_KERNEL_NOT_AUTHORIZED when the caller did not register the
+// console ring.
+@external("wasmos", "console_ring_consumed")
+export declare function console_ring_consumed(): i32;
+// Describe the live endpoint with the smallest id greater than `after`,
+// owned by process `pid` (0 = any owner), into the wasmos_ipc_endpoint_info_t
+// at `out`. Walking with `after` = the previous record's id lists every
+// endpoint that lives through the walk exactly once, in id order; start at
+// 0. Returns 0; WASMOS_NOENT past the last endpoint;
+// WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when `pid` is not a live process;
+// WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+@external("wasmos", "ipc_endpoint_next")
+export declare function ipc_endpoint_next(a0: i32, a1: i32, a2: i32): i32;
+// Copy the endpoints `endpoint` will send a hangup to when it ends -- the
+// destinations it has sent to that are still alive -- as u32 ids into `out`,
+// `len` bytes, skipping the first `start`. Returns how many there are in
+// total, which may exceed what fit; WASMOS_NOENT when `endpoint` does not
+// exist; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+// The list is unordered and changes with every first send to a new peer, so
+// paging through it is a best-effort view.
+@external("wasmos", "ipc_endpoint_contacts")
+export declare function ipc_endpoint_contacts(a0: i32, a1: i32, a2: i32, a3: i32): i32;

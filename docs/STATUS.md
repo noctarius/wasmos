@@ -316,6 +316,21 @@ linked feature documents for rationale and rollout plans.
   but had not completed. A native module's entry runs inside its start hook, so
   a native driver that returns non-zero is reported `START_FAILED` (TODO in
   `pm_app_entry`). The supervisor reads it from `PROC_IPC_CHILD_EXITED`.
+- An endpoint's hangup destinations have no fixed count: one record per live
+  endpoint it has sent to, and each release drops the records naming the
+  endpoints it released (`ipc_endpoints_drop_dead_contacts_locked`). A boot's
+  process-manager endpoint holds about 75. Host-tested in `test_ipc` (H9, H10).
+- `lsof [pid]` (`src/utils/lsof`) lists open files with the absolute path each
+  was opened as: fs-manager records it per fd and lists it through
+  `FSMGR_IPC_LIST_OPEN_REQ` (client-owned buffer, cursor-paged). Another
+  process's files need the `fs.inspect` capability (vt, shell and `lsof` hold
+  it). Host-tested in `test_fs_manager_clients`; `tests/test_lsof.py` runs it in
+  QEMU against a `fs_leave_open ... hold` fixture.
+- `lsipc [pid]` (`src/utils/lsipc`) lists IPC endpoints with their owner, queue,
+  waiters, select watch, refused sends and live peers, through the
+  `ipc_endpoint_next` / `ipc_endpoint_contacts` host calls
+  (`src/kernel/hostcall_ipc_info.c`). Host-tested in `test_ipc` (L1-L3);
+  `tests/test_lsipc.py` runs it in QEMU.
 - `PROC_IPC_SPAWN_WATCHED` spawns from a path with the spawner watching:
   `PROC_IPC_CHILD_READY` / `PROC_IPC_CHILD_EXITED` (pid, status, reason) go to a
   notify endpoint the spawner owns, reserved before the child exists and
@@ -1953,8 +1968,13 @@ linked feature documents for rationale and rollout plans.
   `VT_IPC_KLOG_NOTIFY` doorbell) as records tagged with that slot; kernel log is
   slot 0 and is shown on vt-1. Registering the ring hands COM1 to the vt, which
   transmits only the serial-bound slot's stream (`serial_owner_write`); the kernel
-  transmits directly only before the ring exists, when the ring is full, and on
-  the unlocked panic path. Per slot, `vt_outmux` merges writer output with the
+  transmits directly only before the ring exists, kernel log a full ring cannot
+  take, and on the unlocked panic path. A guest writing to its own slot waits
+  while the ring is full (`console_write_slot`, woken by the vt's
+  `wasmos_console_ring_consumed` every 4 KiB of a drain), so its output arrives
+  whole and in order; it falls back to COM1 only when the vt has consumed nothing
+  for a second. Regression-tested by `tests/test_console_flood.py` (2000 lines,
+  several rings' worth). Per slot, `vt_outmux` merges writer output with the
   kernel log so a log line never lands inside a typed command (it erases the open
   line, prints, and repaints it). `VT_IPC_WRITE_REQ` is retired.
 - The bootloader passes `\kernel.cmdline` from the ESP (optional, 255 bytes,

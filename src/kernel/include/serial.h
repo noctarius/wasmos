@@ -68,6 +68,28 @@ void serial_printf_unlocked(const char* fmt, ...) __attribute__((format(printf, 
  * it is transmitted directly.  Same lock and context rules as serial_write. */
 void console_write_tty(uint32_t tty, const char* s);
 
+/* How long a console_write_slot writer waits for the vt to consume ANY of the console
+ * ring before it takes the vt for stuck and transmits the rest on COM1. A vt that is
+ * merely slow keeps moving the ring's read index and is waited for however long the
+ * drain takes; a hung one costs each writer one such stall. */
+#define CONSOLE_SPACE_WAIT_MS 1000u
+
+/* The console_write host call: `len` bytes at `p` (not NUL-terminated) for the slot `tty`,
+ * as console_write_tty does, except that a process writing to its own slot WAITS for the
+ * vt to drain the ring when the ring is full, instead of transmitting the overflow on
+ * COM1 ahead of the text still queued there. So its output reaches the slot whole and in
+ * order however far it runs ahead of the vt. Kernel log, the ring's owner, and a caller
+ * with no thread keep console_write_tty's COM1 fallback, as does a writer for the rest of
+ * its write once a wait has lasted CONSOLE_SPACE_WAIT_MS with no progress. Must be called
+ * with no spinlock held, from a host call; it may block. */
+void console_write_slot(uint32_t tty, const char* p, uint32_t len);
+
+/* Wake the writers console_write_slot parked on a full ring. Called by the ring's owner
+ * (the vt) after a drain that consumed records. Returns 0, or
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED when no ring is registered or `context_id` did not
+ * register it. */
+int32_t console_ring_consumed(uint32_t context_id);
+
 /* Enable the kernel-log port: the platform's second UART (COM2 on x86_64) that receives
  * every kernel-log write (and only those) directly from the kernel, starting with a
  * replay of the kmsg ring.  Returns 0, or WASMOS_NOENT when no UART answers.

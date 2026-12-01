@@ -2806,6 +2806,292 @@ static void test_a_hangup_fits_even_when_the_queue_is_full(void) {
           "the hangup is delivered past a queue that is otherwise full");
 }
 
+/* Regression: 2026-12-01-hangup-contacts-capped-at-eight
+ * An endpoint remembered at most eight destinations it had sent to. A client
+ * that talked to a ninth service ended without that service ever hearing of it,
+ * so the service held the client's state -- a socket, a window, open files --
+ * until the service itself died. */
+static void test_teardown_hangs_up_on_every_endpoint_it_sent_to(void) {
+    const uint32_t client_ctx = 90u;
+    const uint32_t first_service_ctx = 91u;
+    const uint32_t services = 20u;
+    uint32_t client_ep = 0;
+    uint32_t service_eps[20];
+    ipc_message_t msg;
+    uint32_t told = 0;
+    uint32_t i;
+
+    CHECK(ipc_endpoint_create(client_ctx, &client_ep) == IPC_OK, "the client endpoint exists");
+    for (i = 0; i < services; ++i) {
+        CHECK(ipc_endpoint_create(first_service_ctx + i, &service_eps[i]) == IPC_OK,
+              "a service endpoint exists");
+        memset(&msg, 0, sizeof(msg));
+        msg.type = 0x400u;
+        msg.source = client_ep;
+        CHECK(ipc_send_from(client_ctx, service_eps[i], &msg) == IPC_OK, "the client sends to it");
+        CHECK(ipc_recv(service_eps[i], &msg) == IPC_OK, "and the service consumes the request");
+    }
+
+    ipc_endpoints_release_owner(client_ctx);
+
+    for (i = 0; i < services; ++i) {
+        told += drain_hangups(service_eps[i], 0, 0);
+    }
+    CHECK(told == services, "every service the client sent to is told it is gone");
+    for (i = 0; i < services; ++i) {
+        ipc_endpoints_release_owner(first_service_ctx + i);
+    }
+}
+
+/* Regression: 2026-12-01-hangup-contacts-capped-at-eight
+ * A long-lived server replies to every client it serves, and each reply records
+ * the client as a destination. Once eight clients had come and gone the
+ * server's list was full of the dead, so the server's own end was never
+ * reported to the client it was serving then. A record for a destination
+ * that no longer exists is owed to no one; it must not occupy the list. */
+static void test_a_server_tracks_its_live_clients_not_every_client_it_had(void) {
+    const uint32_t server_ctx = 120u;
+    const uint32_t first_client_ctx = 121u;
+    const uint32_t past_clients = 100u;
+    uint32_t server_ep = 0, client_ep = 0, current_ep = 0;
+    uint32_t dead_ep = 0;
+    ipc_message_t msg;
+    uint32_t i;
+
+    CHECK(ipc_endpoint_create(server_ctx, &server_ep) == IPC_OK, "the server endpoint exists");
+    for (i = 0; i < past_clients; ++i) {
+        CHECK(ipc_endpoint_create(first_client_ctx + i, &client_ep) == IPC_OK,
+              "a client endpoint exists");
+        memset(&msg, 0, sizeof(msg));
+        msg.type = 0x401u;
+        msg.source = server_ep;
+        CHECK(ipc_send_from(server_ctx, client_ep, &msg) == IPC_OK, "the server replies to it");
+        ipc_endpoints_release_owner(first_client_ctx + i);
+    }
+    CHECK(ipc_test_contact_count(server_ep) == 0u,
+          "the server remembers none of the clients that have ended");
+
+    CHECK(ipc_endpoint_create(first_client_ctx + past_clients, &current_ep) == IPC_OK,
+          "the current client's endpoint exists");
+    memset(&msg, 0, sizeof(msg));
+    msg.type = 0x401u;
+    msg.source = server_ep;
+    CHECK(ipc_send_from(server_ctx, current_ep, &msg) == IPC_OK, "the server replies to it");
+    CHECK(ipc_recv(current_ep, &msg) == IPC_OK, "which reads the reply");
+    CHECK(ipc_test_contact_count(server_ep) == 1u, "and the server remembers exactly that client");
+
+    ipc_endpoints_release_owner(server_ctx);
+    CHECK(drain_hangups(current_ep, &dead_ep, 0) == 1u,
+          "the current client is told when the server ends");
+    CHECK(dead_ep == server_ep, "and the hangup names the server's endpoint");
+    ipc_endpoints_release_owner(first_client_ctx + past_clients);
+}
+
+/* Regression: 2026-12-01-contact-record-address-reuse
+ * ipc_endpoint_note_contact took a record back out by its ADDRESS after
+ * finding its destination gone. In the window after the source's lock was
+ * dropped, the destination's release could free that record and a send from
+ * the same source to a live peer could get the same address for its own; the
+ * live peer's record was then removed, and it never heard the source end. */
+static uint32_t g_reuse_source_ctx;
+static uint32_t g_reuse_dead_ctx;
+static uint32_t g_reuse_live_ep;
+
+static void reuse_hook(uint32_t source, uint32_t destination) {
+    ipc_message_t msg;
+    (void)destination;
+    g_ipc_test_after_contact_insert = 0;
+    ipc_endpoints_release_owner(g_reuse_dead_ctx);
+    memset(&msg, 0, sizeof(msg));
+    msg.type = 0x400u;
+    msg.source = source;
+    (void)ipc_send_from(g_reuse_source_ctx, g_reuse_live_ep, &msg);
+}
+
+static void test_a_recycled_record_address_keeps_the_live_peers_contact(void) {
+    const uint32_t source_ctx = 250u;
+    const uint32_t dead_ctx = 251u;
+    const uint32_t live_ctx = 252u;
+    uint32_t source_ep = 0, dead_ep = 0, live_ep = 0;
+    ipc_message_t msg;
+
+    CHECK(ipc_endpoint_create(source_ctx, &source_ep) == IPC_OK, "the source exists");
+    CHECK(ipc_endpoint_create(dead_ctx, &dead_ep) == IPC_OK, "the peer that ends exists");
+    CHECK(ipc_endpoint_create(live_ctx, &live_ep) == IPC_OK, "the live peer exists");
+    g_reuse_source_ctx = source_ctx;
+    g_reuse_dead_ctx = dead_ctx;
+    g_reuse_live_ep = live_ep;
+    g_ipc_test_after_contact_insert = reuse_hook;
+
+    memset(&msg, 0, sizeof(msg));
+    msg.type = 0x400u;
+    msg.source = source_ep;
+    CHECK(ipc_send_from(source_ctx, dead_ep, &msg) == IPC_OK, "the source sends to the first peer");
+    g_ipc_test_after_contact_insert = 0;
+
+    CHECK(ipc_test_contact_count(source_ep) == 1u,
+          "the source still owes the live peer its hangup, and nothing else");
+    (void)drain_hangups(live_ep, 0, 0);
+    ipc_endpoints_release_owner(source_ctx);
+    CHECK(drain_hangups(live_ep, 0, 0) == 1u, "the live peer is told the source ended");
+    ipc_endpoints_release_owner(live_ctx);
+}
+
+/* ---- Endpoint introspection (lsipc) ------------------------------------- *
+ * The snapshot reports what the endpoint holds right now, and the ordered walk
+ * visits each live endpoint once, so a listing neither repeats nor skips one. */
+
+static void test_info_reports_queue_and_contacts(void) {
+    const uint32_t a_ctx = 240u;
+    const uint32_t b_ctx = 241u;
+    uint32_t a_ep = 0, b_ep = 0;
+    ipc_endpoint_info_t info;
+    ipc_message_t msg;
+
+    CHECK(ipc_endpoint_create(a_ctx, &a_ep) == IPC_OK, "endpoint A exists");
+    CHECK(ipc_endpoint_create(b_ctx, &b_ep) == IPC_OK, "endpoint B exists");
+    memset(&msg, 0, sizeof(msg));
+    msg.type = 0x400u;
+    msg.source = a_ep;
+    CHECK(ipc_send_from(a_ctx, b_ep, &msg) == IPC_OK, "A sends to B");
+    CHECK(ipc_send_from(a_ctx, b_ep, &msg) == IPC_OK, "twice");
+
+    CHECK(ipc_endpoint_info(b_ep, &info) == IPC_OK, "B can be described");
+    CHECK(info.id == b_ep && info.owner_context_id == b_ctx, "B's id and owner");
+    CHECK(info.type == IPC_ENDPOINT_TYPE_MESSAGE, "B is a message endpoint");
+    CHECK(info.queued == 2u, "both messages wait in B's queue");
+    CHECK(info.contact_count == 0u, "B has sent to no one");
+    CHECK(ipc_endpoint_info(a_ep, &info) == IPC_OK, "A can be described");
+    CHECK(info.queued == 0u, "A's queue is empty");
+    CHECK(info.contact_count == 1u, "A has sent to one destination, however often");
+
+    ipc_endpoints_release_owner(a_ctx);
+    ipc_endpoints_release_owner(b_ctx);
+    CHECK(ipc_endpoint_info(a_ep, &info) == IPC_ERR_NOENT, "a released endpoint is not described");
+    CHECK(ipc_endpoint_info(b_ep, 0) == IPC_ERR_INVALID, "a NULL record is refused");
+}
+
+/* Regression: 2026-12-01-lsipc-watched-after-unwatch
+ * `watched` was read from the existence of the endpoint's poll hub, which is
+ * allocated with the first watcher and kept until the endpoint ends. Once the
+ * last select set stopped watching, lsipc still reported SEL=yes. */
+static void test_info_reports_a_watch_only_while_one_exists(void) {
+    const uint32_t owner_ctx = 246u;
+    const uint32_t watcher_ctx = 247u;
+    uint32_t ep = 0, sel = 0;
+    ipc_endpoint_info_t info;
+
+    CHECK(ipc_endpoint_create(owner_ctx, &ep) == IPC_OK, "the endpoint exists");
+    CHECK(ipc_endpoint_info(ep, &info) == IPC_OK && info.watched == 0u, "nobody watches it yet");
+    CHECK(ipc_select_create(owner_ctx, &sel) == IPC_OK, "a select set exists");
+    CHECK(ipc_select_add(sel, ep, owner_ctx) == IPC_OK, "and watches the endpoint");
+    CHECK(ipc_endpoint_info(ep, &info) == IPC_OK && info.watched == 1u, "the watch is reported");
+
+    /* Releasing a context drops its select sets before its endpoints, so a
+     * second endpoint of a context that stays alive shows the hub kept with no
+     * watcher in it. */
+    uint32_t kept = 0, sel2 = 0;
+    CHECK(ipc_endpoint_create(owner_ctx, &kept) == IPC_OK, "a second endpoint exists");
+    CHECK(ipc_select_create(watcher_ctx, &sel2) == IPC_OK, "another context's select set");
+    CHECK(ipc_select_add(sel2, kept, watcher_ctx) == IPC_OK, "watches the second endpoint");
+    ipc_endpoints_release_owner(watcher_ctx);
+    CHECK(ipc_endpoint_info(kept, &info) == IPC_OK && info.watched == 0u,
+          "a watch that ended is not reported");
+    ipc_endpoints_release_owner(owner_ctx);
+}
+
+static void test_info_next_walks_in_id_order_by_owner(void) {
+    const uint32_t mine_ctx = 242u;
+    const uint32_t other_ctx = 243u;
+    uint32_t mine[3], other = 0;
+    ipc_endpoint_info_t info;
+    uint32_t after = 0, seen = 0, last = 0;
+    uint32_t i;
+
+    for (i = 0; i < 3u; ++i) {
+        CHECK(ipc_endpoint_create(mine_ctx, &mine[i]) == IPC_OK, "an endpoint of mine exists");
+        if (i == 1u) {
+            CHECK(ipc_endpoint_create(other_ctx, &other) == IPC_OK, "another context's exists");
+        }
+    }
+    while (ipc_endpoint_info_next(after, mine_ctx, 0, &info) == IPC_OK) {
+        CHECK(info.owner_context_id == mine_ctx, "only my endpoints are visited");
+        CHECK(info.id > last, "in increasing id order");
+        CHECK(info.id == mine[seen < 3u ? seen : 2u], "each of mine, in creation order");
+        last = info.id;
+        after = info.id;
+        seen++;
+    }
+    CHECK(seen == 3u, "every endpoint of mine is visited exactly once");
+
+    after = 0;
+    seen = 0;
+    uint32_t found_other = 0;
+    while (ipc_endpoint_info_next(after, 0, 1, &info) == IPC_OK) {
+        if (info.id == other) {
+            found_other = 1u;
+        }
+        after = info.id;
+        seen++;
+    }
+    CHECK(found_other == 1u, "the any-owner walk includes other contexts' endpoints");
+    CHECK(seen >= 4u, "and all of mine");
+
+    ipc_endpoints_release_owner(mine_ctx);
+    ipc_endpoints_release_owner(other_ctx);
+    CHECK(ipc_endpoint_info_next(0, mine_ctx, 0, &info) == IPC_ERR_NOENT,
+          "a released context has nothing left to walk");
+}
+
+static void test_contacts_pages_through_the_destinations(void) {
+    const uint32_t client_ctx = 244u;
+    const uint32_t first_ctx = 245u;
+    uint32_t client_ep = 0;
+    uint32_t dest[5];
+    uint32_t got[5];
+    uint32_t copied = 0, total = 0, page = 0;
+    ipc_message_t msg;
+    uint32_t i, j;
+
+    CHECK(ipc_endpoint_create(client_ctx, &client_ep) == IPC_OK, "the client exists");
+    for (i = 0; i < 5u; ++i) {
+        CHECK(ipc_endpoint_create(first_ctx + i, &dest[i]) == IPC_OK, "a destination exists");
+        memset(&msg, 0, sizeof(msg));
+        msg.type = 0x400u;
+        msg.source = client_ep;
+        CHECK(ipc_send_from(client_ctx, dest[i], &msg) == IPC_OK, "the client sends to it");
+    }
+
+    CHECK(ipc_endpoint_contacts(client_ep, 0, got, 2u, &copied, &total) == IPC_OK,
+          "the first page is read");
+    CHECK(total == 5u && copied == 2u, "two of five copied");
+    page = copied;
+    CHECK(ipc_endpoint_contacts(client_ep, 2u, got + 2, 2u, &copied, &total) == IPC_OK,
+          "the second page is read");
+    page += copied;
+    CHECK(ipc_endpoint_contacts(client_ep, 4u, got + 4, 2u, &copied, &total) == IPC_OK,
+          "the last page is read");
+    page += copied;
+    CHECK(page == 5u, "the pages together hold every destination");
+    for (i = 0; i < 5u; ++i) {
+        uint32_t hits = 0;
+        for (j = 0; j < 5u; ++j) {
+            hits += got[j] == dest[i] ? 1u : 0u;
+        }
+        CHECK(hits == 1u, "each destination appears exactly once");
+    }
+    CHECK(ipc_endpoint_contacts(client_ep, 0, 0, 0, &copied, &total) == IPC_OK && total == 5u &&
+              copied == 0u,
+          "a zero-capacity read reports the total alone");
+
+    ipc_endpoints_release_owner(client_ctx);
+    for (i = 0; i < 5u; ++i) {
+        ipc_endpoints_release_owner(first_ctx + i);
+    }
+    CHECK(ipc_endpoint_contacts(client_ep, 0, got, 5u, &copied, &total) == IPC_ERR_NOENT,
+          "a released endpoint has no contacts to read");
+}
+
 /* Regression: 2026-10-28-forged-hangup
  * A guest could send WASMOS_IPC_HANGUP from its own endpoint naming ANOTHER
  * context in arg1, and fs-manager released that live client's working directory
@@ -3462,6 +3748,18 @@ int main(void) {
         {"H3 a hangup fits even when the queue is full",
          test_a_hangup_fits_even_when_the_queue_is_full},
         {"H4 a guest cannot send a hangup", test_a_guest_cannot_send_a_hangup},
+        {"H12 a recycled record address keeps the live peer's contact",
+         test_a_recycled_record_address_keeps_the_live_peers_contact},
+        {"L1 info reports queue and contacts", test_info_reports_queue_and_contacts},
+        {"L2 info_next walks in id order by owner", test_info_next_walks_in_id_order_by_owner},
+        {"L4 info reports a watch only while one exists",
+         test_info_reports_a_watch_only_while_one_exists},
+        {"L3 contacts pages through the destinations",
+         test_contacts_pages_through_the_destinations},
+        {"H9 teardown hangs up on every endpoint it sent to",
+         test_teardown_hangs_up_on_every_endpoint_it_sent_to},
+        {"H10 a server tracks its live clients, not every client it had",
+         test_a_server_tracks_its_live_clients_not_every_client_it_had},
         {"H5 every hangup survives a full queue", test_every_hangup_survives_a_full_queue},
         {"H6 a watched context is reported without any endpoint",
          test_a_watched_context_is_reported_without_any_endpoint},

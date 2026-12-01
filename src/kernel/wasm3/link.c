@@ -3,6 +3,7 @@
 #include "klog.h"
 #include "block_buffer.h"
 #include "hostcall_value.h"
+#include "hostcall_ipc_info.h"
 #include "kenv.h"
 #include "hostcall_buffer.h"
 #include "ipc.h"
@@ -2548,6 +2549,16 @@ m3ApiRawFunction(wasmos_serial_owner_write) {
     m3ApiReturn(serial_owner_write(context_id, ptr, (uint32_t)len));
 }
 
+/* hostcalls.yaml `console_ring_consumed`: wake the writers waiting for room in the
+ * console ring the caller registered (console_ring_consumed). */
+m3ApiRawFunction(wasmos_console_ring_consumed) {
+    m3ApiReturnType(int32_t) uint32_t context_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    m3ApiReturn(console_ring_consumed(context_id));
+}
+
 /* Route hardware IRQ line `irq_line` to the caller's context, delivering each interrupt as an
  * IPC message to `msg_endpoint`.  Requires POLICY_ACTION_IRQ_CONTROL.  Returns irq_register's
  * result (0 on success), WASMOS_ERR_IRQ_BAD_LINE, WASMOS_ERR_IRQ_BAD_ENDPOINT, or
@@ -3054,9 +3065,8 @@ m3ApiRawFunction(wasmos_initfs_find_path) {
 }
 
 /* Write `len` bytes from the caller's linear memory at `ptr` to the caller's controlling text
- * slot, or to the kernel log when it has none (console_write_tty).  Preemption is
- * disabled across the whole relay so a multi-chunk write is not interleaved with another
- * process's output.  A zero `len` is a no-op success; a negative one is WASMOS_INVAL.  `ptr`
+ * slot, or to the kernel log when it has none (console_write_slot), waiting for the vt when
+ * its console ring is full.  A zero `len` is a no-op success; a negative one is WASMOS_INVAL. `ptr`
  * is a wasm32 linear-memory range and one outside linear memory TRAPS the module via
  * m3ApiCheckMem.  The vt's console ring carries the text to the screen and serial, so this
  * writes only to the kernel — both runtimes.  Returns 0. */
@@ -3072,24 +3082,10 @@ m3ApiRawFunction(wasmos_console_write) {
     m3ApiCheckMem(ptr, (uint32_t)len);
     /* m3ApiGetArgMem/m3ApiCheckMem bound ptr inside linear memory, and the
      * pointer they produce is the same one the interpreter dereferences, so it
-     * is used as-is rather than re-derived from the offset.  console_write_tty
-     * needs a NUL-terminated string, so the counted range is relayed in <= 127-byte
-     * chunks through a stack buffer; the guest buffer is never written. */
-    uint32_t tty = process_current_ctty();
-    preempt_disable();
-    char buf[128];
-    uint32_t copied = 0;
-    while (copied < (uint32_t)len) {
-        uint32_t chunk = (uint32_t)len - copied;
-        if (chunk > (uint32_t)(sizeof(buf) - 1U)) {
-            chunk = (uint32_t)(sizeof(buf) - 1U);
-        }
-        __builtin_memcpy(buf, ptr + copied, chunk);
-        buf[chunk] = '\0';
-        console_write_tty(tty, buf);
-        copied += chunk;
-    }
-    preempt_enable();
+     * is used as-is rather than re-derived from the offset.  console_write_slot
+     * may park the thread until the vt drains the console ring, as a blocking
+     * receive does; the guest buffer is only read. */
+    console_write_slot(process_current_ctty(), ptr, (uint32_t)len);
     m3ApiReturn(0);
 }
 
@@ -3366,6 +3362,33 @@ m3ApiRawFunction(wasmos_physmem_stats) {
     out->total_bytes = pfa_total_bytes();
     out->free_bytes = pfa_free_bytes();
     m3ApiReturn(0);
+}
+
+/* hostcalls.yaml `ipc_endpoint_next`: the next endpoint after `after` owned by `pid`
+ * (0 = any) into the record at `out`; an `out` outside linear memory traps the module
+ * via m3ApiCheckMem. */
+m3ApiRawFunction(wasmos_ipc_endpoint_next) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, after) m3ApiGetArg(uint32_t, pid)
+        m3ApiGetArgMem(hostcall_ipc_endpoint_info_t*, out)
+            m3ApiCheckMem(out, sizeof(hostcall_ipc_endpoint_info_t));
+    hostcall_ipc_endpoint_info_t tmp;
+    int32_t rc = hostcall_ipc_endpoint_next(after, pid, &tmp);
+    if (rc == WASMOS_OK) {
+        memcpy(out, &tmp, sizeof(tmp));
+    }
+    m3ApiReturn(rc);
+}
+
+/* hostcalls.yaml `ipc_endpoint_contacts`: `endpoint`'s hangup destinations from
+ * `start`, as u32s into the `len` bytes at `out`; returns the total. */
+m3ApiRawFunction(wasmos_ipc_endpoint_contacts) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, endpoint) m3ApiGetArg(uint32_t, start)
+        m3ApiGetArgMem(uint32_t*, out) m3ApiGetArg(uint32_t, len) uint32_t cap =
+            len / (uint32_t)sizeof(uint32_t);
+    if (cap) {
+        m3ApiCheckMem(out, cap * sizeof(uint32_t));
+    }
+    m3ApiReturn(hostcall_ipc_endpoint_contacts(endpoint, start, out, cap));
 }
 
 /* hostcalls.yaml `linmem_slots`: {used, limit, total} into the record at `out`; an

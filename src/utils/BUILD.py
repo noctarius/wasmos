@@ -23,4 +23,6 @@ def build(b):
         "dmesg",
         "svc",
         "trust",
+        "lsipc",
+        "lsof",
     )

@@ -104,6 +104,7 @@
         "test_phys_map.py",
         "test_chardev_preempt.py",
         "test_ipc_wakeup.py",
+        "test_lsipc.py",
         "test_preempt_smoke.py",
         "test_threading_ipc_stress.py",
         "test_timer_tick.py",
@@ -140,6 +141,7 @@
       "needs_qemu": true,
       "files": [
         "test_console_claim.py",
+        "test_console_flood.py",
         "test_ramfb_mode.py",
         "test_virtio_gpu.py",
         "test_gfx_keyboard.py",
@@ -167,6 +169,7 @@
         "test_ata_restart.py",
         "test_fs_backend_supervision.py",
         "test_fs_open_smoke.py",
+        "test_lsof.py",
         "test_init_sysinit_giveup.py",
         "test_fat_virtio_blk.py",
         "test_fs_write_smoke.py",

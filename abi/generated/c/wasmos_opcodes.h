@@ -448,7 +448,7 @@ enum {
     FS_IPC_ERROR = 0x4FF,
 };
 
-/* fs_manager (0x420..0x4A5) */
+/* fs_manager (0x420..0x4A6) */
 enum {
     /* fs-manager -> backend pull: report kind/fs-type/mount/device into a
      * buffer the CALLER owns. arg0 = buffer_id. Reply RESP packs arg0=kind,
@@ -595,6 +595,25 @@ enum {
      * is taken.
      */
     FSMGR_IPC_MOUNT_WAIT_REQ = 0x425,
+    /* List open files (lsof). The request is a wasmos_fsmgr_list_open_desc_t
+     * at the start of a transfer buffer the caller owns and has lent
+     * READ|WRITE to fs-manager: arg0=buffer_id arg1=offset arg2=size. It
+     * names one client context or all of them, and a cursor (0 to start).
+     * fs-manager overwrites [offset, offset+size) with fsmgr_open_file_t
+     * records, each followed by the path the file was opened as, and answers
+     * FSMGR_IPC_LIST_OPEN_RESP arg0=0 arg1=bytes written arg2=records
+     * arg3=cursor to continue from, 0 once every file has been listed.
+     *
+     * A caller may list its own context's files. Any other context's, or
+     * all of them, needs the fs.inspect capability
+     * (WASMOS_ERR_FS_NOT_AUTHORIZED).
+     *
+     * Refusals (FS_IPC_ERROR): WASMOS_ERR_FS_BUFFER when the descriptor
+     * cannot be read or the records written, WASMOS_ERR_FS_BAD_ARGS for a
+     * wrong version, WASMOS_ERR_FS_SPAN_TOO_SMALL when the span cannot hold
+     * the next record (an empty answer would read as a complete listing).
+     */
+    FSMGR_IPC_LIST_OPEN_REQ = 0x426,
     FSMGR_IPC_BACKEND_INFO_RESP = 0x4A0,
     FSMGR_IPC_CLONE_CWD_RESP = 0x4A1,
     FSMGR_IPC_QUERY_MOUNTS_RESP = 0x4A2,
@@ -602,6 +621,8 @@ enum {
     FSMGR_IPC_MOUNT_RESP = 0x4A4,
     /* arg0 = 0: a mount exists at the path that was waited for. */
     FSMGR_IPC_MOUNT_WAIT_RESP = 0x4A5,
+    /* arg0 = 0, arg1 = bytes written, arg2 = records, arg3 = cursor to continue from (0 = done). */
+    FSMGR_IPC_LIST_OPEN_RESP = 0x4A6,
 };
 
 /* fbtext (0x600..0x6FF) */
@@ -1659,12 +1680,14 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x423: return "FSMGR_IPC_UNMOUNT_REQ";
         case 0x424: return "FSMGR_IPC_MOUNT_REQ";
         case 0x425: return "FSMGR_IPC_MOUNT_WAIT_REQ";
+        case 0x426: return "FSMGR_IPC_LIST_OPEN_REQ";
         case 0x4A0: return "FSMGR_IPC_BACKEND_INFO_RESP";
         case 0x4A1: return "FSMGR_IPC_CLONE_CWD_RESP";
         case 0x4A2: return "FSMGR_IPC_QUERY_MOUNTS_RESP";
         case 0x4A3: return "FSMGR_IPC_UNMOUNT_RESP";
         case 0x4A4: return "FSMGR_IPC_MOUNT_RESP";
         case 0x4A5: return "FSMGR_IPC_MOUNT_WAIT_RESP";
+        case 0x4A6: return "FSMGR_IPC_LIST_OPEN_RESP";
         default: return "UNKNOWN";
         }
     case WASMOS_OPCODE_SUBSYS_FBTEXT:

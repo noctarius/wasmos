@@ -43,6 +43,7 @@ typedef struct wasmos_physmem_stats wasmos_physmem_stats_t;
 typedef struct wasmos_framebuffer_info wasmos_framebuffer_info_t;
 typedef struct wasmos_msi_desc wasmos_msi_desc_t;
 typedef struct wasmos_linmem_slot_stats wasmos_linmem_slot_stats_t;
+typedef struct wasmos_ipc_endpoint_info wasmos_ipc_endpoint_info_t;
 #include "wasmos_imports.h"
 
 /* --- Volume geometry (see the header comment for why these values). --- */

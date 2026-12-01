@@ -210,6 +210,12 @@ class NetStackHttpsE2ETest(unittest.TestCase):
             session.expect(b"[net-stack] tls: CA trust store loaded", timeout_s=60),
             "net-stack CA trust store not loaded",
         )
+        # TLS opens are refused until net-stack has seeded from the entropy
+        # device, which registers independently of the CA store.
+        self.assertTrue(
+            session.expect(b"[net-stack] tls: entropy seeded", timeout_s=60),
+            "net-stack never seeded its TLS entropy",
+        )
         target = "https://10.0.2.2:%d/hello" % _PORT
         mark = session.mark()
         session.send("spawn /boot/system/utils/curl " + target)

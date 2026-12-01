@@ -1499,6 +1499,13 @@ static void net_stack_hrng_seed_complete(void* user, int32_t status) {
         uint32_t seed = (uint32_t)g_entropy_pool[0] | ((uint32_t)g_entropy_pool[1] << 8) |
                         ((uint32_t)g_entropy_pool[2] << 16) | ((uint32_t)g_entropy_pool[3] << 24);
         lwip_port_seed(seed);
+        /* Announced once: TLS opens are refused until this point
+         * (net_stack_ensure_tls_config), so a client that must not race the
+         * entropy device waits for this line. */
+        if (!g_hrng_seeded && g_api != NULL && g_api->console_write != NULL) {
+            static const char msg[] = "[net-stack] tls: entropy seeded\n";
+            g_api->console_write(msg, (int)(sizeof(msg) - 1));
+        }
         g_hrng_seeded = 1u;
     }
 }

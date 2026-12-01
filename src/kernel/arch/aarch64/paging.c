@@ -17,9 +17,16 @@
  * MAIR index 0 is Device-nGnRE, 1 Normal write-back (entry.S programs MAIR).
  *
  * TLB maintenance uses the inner-shareable broadcast forms, so an invalidation
- * reaches every CPU, which is stronger than paging.h requires. No ASIDs are
- * allocated yet: paging_switch_root invalidates the whole TLB.
- * TODO: per-root ASIDs, so a root switch keeps other roots' entries. */
+ * reaches every CPU: paging_invalidate does more than paging.h asks, and
+ * paging_invalidate_range_all needs no shootdown request.
+ *
+ * Every root carries an 8-bit ASID (TCR_EL1.AS = 0, A1 = 0: TTBR0 supplies
+ * it), and a root value is the TTBR0 value: the table frame in bits 47:12 and
+ * the ASID in bits 55:48. The kernel root has ASID 0. Every TTBR0 leaf is
+ * non-global, so a translation is tagged with the ASID of the root it was
+ * walked in, and a root switch keeps the other roots' entries. TTBR1 leaves
+ * are global. Table walks reach a root through table_ptr unmasked: the
+ * direct-map base already sets bits 63:39. */
 #include "paging.h"
 #include "klog.h"
 #include "memory.h"
@@ -58,6 +65,35 @@ static ksync_spinlock_t g_paging_lock;
 #define DESC_OA_MASK 0x0000FFFFFFFFF000ULL
 /* Lower (bits 11:2) and upper (bits 63:50) attributes of a block or page. */
 #define DESC_LEAF_ATTRS 0xFFFC000000000FFCULL
+
+#define ROOT_ASID_SHIFT 48
+#define ASID_COUNT 256u
+/* Shared by every root created while ASIDs 1..ASID_OVERFLOW-1 are all taken.
+ * Such roots cannot keep entries apart, so a switch into one drops the
+ * ASID's entries first (paging_switch_root, restore_context). */
+#define ASID_OVERFLOW 255u
+/* ASIDs held by a live root, under g_paging_lock. ASID 0 is the kernel
+ * root's and is never handed out. */
+static uint8_t g_asid_used[ASID_COUNT];
+
+uint64_t paging_root_frame(uint64_t root_table) {
+    return root_table & DESC_OA_MASK;
+}
+
+static uint32_t root_asid(uint64_t root_table) {
+    return (uint32_t)(root_table >> ROOT_ASID_SHIFT) & (ASID_COUNT - 1u);
+}
+
+/* A free ASID, or ASID_OVERFLOW when none is. Under g_paging_lock. */
+static uint32_t asid_alloc(void) {
+    for (uint32_t asid = 1; asid < ASID_OVERFLOW; ++asid) {
+        if (!g_asid_used[asid]) {
+            g_asid_used[asid] = 1u;
+            return asid;
+        }
+    }
+    return ASID_OVERFLOW;
+}
 
 #define USER_L0_INDEX 1u
 #define LOW_L0_INDEX 0u
@@ -179,8 +215,46 @@ static void tlb_invalidate_all(void) {
                          : "memory");
 }
 
+/* Drop every non-global entry tagged with `asid`, on every CPU, with any walk
+ * cached for it: invalidation by ASID covers every level of the walk, not only
+ * the leaf. Global (TTBR1) entries and other ASIDs' entries stay cached. */
+static void tlb_invalidate_asid(uint32_t asid) {
+    uint64_t operand = (uint64_t)asid << ROOT_ASID_SHIFT;
+    __asm__ volatile("dsb ishst\n"
+                     "tlbi aside1is, %0\n"
+                     "dsb ish\n"
+                     "isb" ::"r"(operand)
+                     : "memory");
+}
+
 void paging_invalidate(uint64_t virt) {
     tlb_invalidate_page(virt);
+}
+
+/* Ranges longer than this drop the whole TLB instead of page by page. */
+#define TLB_RANGE_PAGE_LIMIT 64u
+
+/* TLBI ...IS is broadcast to every CPU in the inner-shareable domain, and the
+ * DSB ISH after it completes only once every CPU has dropped the entries, so
+ * no shootdown request is needed (ARM ARM D8.13.4). */
+void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
+    uint64_t start = virt & ~0xFFFULL;
+    uint64_t end = virt + len;
+    if (len == 0u) {
+        return;
+    }
+    if (end < virt || (end - start) / PAGE_SIZE_4K > TLB_RANGE_PAGE_LIMIT) {
+        tlb_invalidate_all();
+        return;
+    }
+    __asm__ volatile("dsb ishst" ::: "memory");
+    for (uint64_t page = start; page < end; page += PAGE_SIZE_4K) {
+        uint64_t operand = (page >> 12) & 0xFFFFFFFFFFFULL;
+        __asm__ volatile("tlbi vaae1is, %0" ::"r"(operand) : "memory");
+    }
+    __asm__ volatile("dsb ish\n"
+                     "isb" ::
+                         : "memory");
 }
 
 /* Clean the data cache and invalidate the instruction cache to the point of
@@ -208,8 +282,7 @@ void paging_sync_instruction_cache(const void* addr, uint64_t len) {
 
 /* Leaf attributes for a MEM_REGION_FLAG_* mask. Kernel mappings are never
  * executable at EL0 and user mappings never at EL1; device memory is never
- * executable. User mappings are not global, so they are tagged by ASID once
- * ASIDs exist. */
+ * executable. Callers add DESC_NG for a TTBR0 address (ttbr0_leaf_attrs). */
 static uint64_t leaf_attrs(uint64_t flags) {
     uint64_t attrs = DESC_VALID | DESC_AF;
     if (flags & MEM_REGION_FLAG_DEVICE) {
@@ -232,6 +305,14 @@ static uint64_t leaf_attrs(uint64_t flags) {
         }
     }
     return attrs;
+}
+
+/* leaf_attrs for a leaf in a TTBR0 table: not global, so it is tagged with the
+ * walking root's ASID. TTBR0 is per root -- even a supervisor mapping in the
+ * low or user slot may differ between roots -- so a global entry there would
+ * answer for every root. */
+static uint64_t ttbr0_leaf_attrs(uint64_t flags) {
+    return leaf_attrs(flags) | DESC_NG;
 }
 
 /* Whether a block already provides the translation a 4 KiB request asks for:
@@ -372,8 +453,8 @@ int paging_init(void) {
     volatile uint64_t* low = table_ptr(low_l1);
     volatile uint64_t* high = table_ptr(hi_l1);
     uint64_t device = leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_DEVICE);
-    uint64_t normal = leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC);
-    low[0] = device;
+    uint64_t normal = ttbr0_leaf_attrs(MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_EXEC);
+    low[0] = device | DESC_NG;
     high[0] = device;
     for (uint32_t i = 1; i < DIRECT_MAP_L1_COUNT; ++i) {
         uint64_t gib = (uint64_t)i * LEVEL1_BLOCK;
@@ -410,16 +491,18 @@ uint64_t paging_get_root_table(void) {
     return g_kernel_root;
 }
 
-/* This CPU's TTBR0 table, without the ASID field. */
+/* This CPU's root: its TTBR0 value, ASID included. */
 uint64_t paging_get_current_root_table(void) {
     uint64_t ttbr0;
     __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(ttbr0));
-    return ttbr0 & DESC_OA_MASK;
+    return ttbr0 & (DESC_OA_MASK | ((uint64_t)(ASID_COUNT - 1u) << ROOT_ASID_SHIFT));
 }
 
-/* Load root_table into TTBR0 and drop every cached translation. The kernel
- * runs from TTBR1, which a root switch does not touch, so no code or stack
- * straddles the switch. */
+/* Load root_table (frame and ASID) into TTBR0. The other roots' entries stay
+ * cached under their own ASIDs; only a root on ASID_OVERFLOW drops that ASID's
+ * entries, which another such root may have left. The kernel runs from TTBR1,
+ * which a root switch does not touch, so no code or stack straddles the
+ * switch. */
 int paging_switch_root(uint64_t root_table) {
     if (!root_table) {
         return -1;
@@ -427,7 +510,9 @@ int paging_switch_root(uint64_t root_table) {
     __asm__ volatile("msr ttbr0_el1, %0\n"
                      "isb" ::"r"(root_table)
                      : "memory");
-    tlb_invalidate_all();
+    if (root_asid(root_table) == ASID_OVERFLOW) {
+        tlb_invalidate_asid(ASID_OVERFLOW);
+    }
     return 0;
 }
 
@@ -482,9 +567,11 @@ static int paging_create_address_space_locked(uint64_t* out_root_table) {
         return -1;
     }
     /* The root reaches a walker through a TTBR0 write, possibly on another CPU,
-     * not through a descriptor: its zeroing has to be complete first. */
+     * not through a descriptor: its zeroing has to be complete first. An ASID
+     * handed out again was dropped from every TLB when its last root was
+     * destroyed. */
     table_store_barrier();
-    *out_root_table = root;
+    *out_root_table = root | ((uint64_t)asid_alloc() << ROOT_ASID_SHIFT);
     return 0;
 }
 
@@ -513,19 +600,29 @@ static void free_subtree(uint64_t entry, uint32_t levels) {
 
 /* Free the user slot's level-1/2/3 tables, a private low slot's level-1/2/3
  * tables (paging_clone_low_slot_in_root gives the root its own at every level),
- * and the root. Leaf frames belong to the region and shared-memory owners, and
- * in the low slot to the kernel's identity map. */
+ * and the root, and release its ASID. Leaf frames belong to the region and
+ * shared-memory owners, and in the low slot to the kernel's identity map. No
+ * CPU runs on the root any more; its entries, and any walk cached through its
+ * tables, are dropped on every CPU by invalidating its ASID before the tables
+ * and the ASID are reused. A root on ASID_OVERFLOW drops the other overflow
+ * roots' entries too, which a switch into one of them drops anyway. */
 void paging_destroy_address_space(uint64_t root_table) {
     if (!root_table || root_table == g_kernel_root) {
         return;
     }
+    tlb_invalidate_asid(root_asid(root_table));
+    ksync_spinlock_lock(&g_paging_lock);
+    if (root_asid(root_table) != ASID_OVERFLOW) {
+        g_asid_used[root_asid(root_table)] = 0u;
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
     volatile uint64_t* root = table_ptr(root_table);
     free_subtree(root[USER_L0_INDEX], 3u);
     uint64_t kernel_low = entry_phys(table_ptr(g_kernel_root)[LOW_L0_INDEX]);
     if ((root[LOW_L0_INDEX] & DESC_VALID) && entry_phys(root[LOW_L0_INDEX]) != kernel_low) {
         free_subtree(root[LOW_L0_INDEX], 3u);
     }
-    pfa_free_pages(root_table, 1);
+    pfa_free_pages(paging_root_frame(root_table), 1);
 }
 
 /* Deep-copy `src` (a level-`level` table) into a fresh table; leaves are
@@ -582,9 +679,10 @@ int paging_strip_low_slot_in_root(uint64_t root_table) {
         return verify_user_root(root_table, 0);
     }
     root[LOW_L0_INDEX] = 0;
-    if (paging_get_current_root_table() == root_table) {
-        tlb_invalidate_all();
-    }
+    /* Whether or not a CPU runs on the root now, its entries for the low slot
+     * may still be cached under its ASID, and walks through the tables about
+     * to be freed with them; invalidating the ASID drops both. */
+    tlb_invalidate_asid(root_asid(root_table));
     uint64_t kernel_low = entry_phys(table_ptr(g_kernel_root)[LOW_L0_INDEX]);
     if (entry_phys(low) != kernel_low) {
         free_subtree(low, 3u);
@@ -634,7 +732,8 @@ static int paging_map_4k_in_root_locked(uint64_t root_table, uint64_t virt, uint
         return -1;
     }
     volatile uint64_t* pte = &table_ptr(l3)[l3_index(virt)];
-    uint64_t desc = (phys & DESC_OA_MASK) | leaf_attrs(flags) | DESC_PAGE;
+    uint64_t attrs = virt_is_lower(virt) ? ttbr0_leaf_attrs(flags) : leaf_attrs(flags);
+    uint64_t desc = (phys & DESC_OA_MASK) | attrs | DESC_PAGE;
     if (*pte & DESC_VALID) {
         /* Remap of a live page: break before make. */
         *pte = 0;
@@ -692,6 +791,23 @@ int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     int rc = paging_unmap_4k_in_root_locked(root_table, virt);
     ksync_spinlock_unlock(&g_paging_lock);
     return rc;
+}
+
+/* Each page's unmap already broadcasts its invalidation (TLBI VAAE1IS). */
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
+    uint32_t unmapped = 0;
+    if (!root_table) {
+        return -1;
+    }
+    uint64_t start = virt & ~0xFFFULL;
+    ksync_spinlock_lock(&g_paging_lock);
+    for (uint64_t page = start; page < virt + len; page += PAGE_SIZE_4K) {
+        if (paging_unmap_4k_in_root_locked(root_table, page) == 0) {
+            unmapped++;
+        }
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return (int)unmapped;
 }
 
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {

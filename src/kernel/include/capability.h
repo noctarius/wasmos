@@ -123,7 +123,9 @@ int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust
 
 /* Drops context_id's record -- grants and spawn profile -- when its process is
  * reaped, so records do not outlive their processes and every later lookup
- * scans only live contexts. A context without a record is a no-op. */
+ * scans only live contexts, and drops the device-window reference each of its
+ * memory-mapped windows held (device_window_release). A context without a
+ * record is a no-op. */
 void capability_release_context(uint32_t context_id);
 
 /* Return non-zero if a capability record exists for context_id. */
@@ -139,6 +141,12 @@ typedef struct {
     uint64_t base;   /* first port (IO) or physical address (MMIO) */
     uint64_t kva;    /* MMIO: kernel VA of `base`; IO: 0 */
 } capability_region_t;
+
+/* Drop the device-window reference each region among regions[0, count) holds:
+ * a memory-mapped window with a non-zero kva, the same rule the spawn profile
+ * applies to the references it owns. For a caller that mapped windows and
+ * hands them to no profile. Takes no lock. */
+void capability_release_region_windows(const capability_region_t* regions, uint32_t count);
 
 /* Set the full hardware access profile for a newly spawned driver process.
  * cap_flags is a DEVMGR_CAP_* bitmask. regions lists the register windows in
@@ -156,7 +164,13 @@ typedef struct {
  * unknown kind, without its bit, of zero length, past port 0xFFFF or (MMIO)
  * without a mapping, interrupts without DEVMGR_CAP_IRQ or past
  * WASMOS_IRQ_GRANT_LIMIT, or a DMA bit set with no windows. Called once per driver
- * at spawn, before the child first runs. */
+ * at spawn, before the child first runs.
+ *
+ * Each memory-mapped region carries one device-window reference
+ * (device_window_map), which this call takes over in every case: on success the
+ * record holds it until the profile is replaced or the context is released; on
+ * failure it is dropped before returning, and the record keeps no region. A
+ * replaced profile's references are dropped. */
 int capability_set_spawn_profile(uint32_t context_id, uint32_t cap_flags, uint32_t region_count,
                                  const capability_region_t* regions, uint32_t irq_count,
                                  const uint32_t* irqs, uint32_t dma_direction_flags,

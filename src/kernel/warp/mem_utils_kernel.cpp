@@ -20,6 +20,7 @@ extern "C" {
 #include "paging.h"
 #include "slab.h"
 #include "klog.h"
+#include "list.h"
 #include "memory.h"
 #include "serial.h"
 #include "sync/spinlock.h"
@@ -101,57 +102,71 @@ struct MmapEntry {
     MmapType type;
     uint64_t data_offset;
 };
-/* Fixed 256-entry tracking table; an allocation that finds no free slot is not tracked
- * and its physical range then cannot be resolved by find_entry_by_phys.
+/* The tracking table: one entry per live allocation, in a list that grows by a chunk
+ * whenever every entry is taken and has no capacity.  An allocation whose entry cannot
+ * be allocated fails (alloc_paged_in_zone) or is not tracked (warp_mem_kmalloc_register,
+ * which logs it), and only when the kernel allocator is exhausted.
  *
  * g_mmap_lock guards every read and write of the table: several CPUs can be inside
- * WARP at once (see warp_runtime_enter in warp/shim.cpp).  A slot is claimed and
+ * WARP at once (see warp_runtime_enter in warp/shim.cpp).  An entry is claimed and
  * filled in one critical section, and readers copy the fields they need out of an
  * entry before releasing the lock -- an entry pointer is not valid past the unlock.
  * The helpers below require the lock held.  It is the noirq flavour: interrupts and
  * preemption stay enabled while it is held, because a legacy linear-memory
  * publication holds it across the whole user page-table walk so the block cannot be
  * freed while its frames are being mapped.  Every taker runs in thread context and
- * holds no interrupt-masking lock.  No path holds it across a blocking wait.
- *
- * FIXME: entries are lost to ended processes, about two per WARP process that starts
- * and ends, so a long session fills the table and no further module can load
- * (docs/TASKS.md, "Stop WARP's g_mmap_table from losing entries"). */
-static MmapEntry g_mmap_table[256];
+ * holds no interrupt-masking lock.  No path holds it across a blocking wait. */
+static list_t g_mmap_table;
+static uint8_t g_mmap_table_ready;
 static ksync_spinlock_t g_mmap_lock;
 
+/* Entries per chunk: one container allocation covers this many allocations. */
+constexpr uint32_t kMmapEntriesPerChunk = 64u;
+
+/* A new zeroed entry, or nullptr when the kernel allocator is exhausted. */
 static MmapEntry* alloc_entry() {
-    for (auto& e : g_mmap_table)
-        if (!e.virt)
-            return &e;
+    if (!g_mmap_table_ready) {
+        if (list_init(
+                &g_mmap_table, sizeof(MmapEntry), LIST_IMPL_ARRAY_CHUNK, kMmapEntriesPerChunk) !=
+            0) {
+            return nullptr;
+        }
+        g_mmap_table_ready = 1;
+    }
+    return static_cast<MmapEntry*>(list_alloc(&g_mmap_table));
+}
+
+/* The first entry `match` accepts, or nullptr. */
+template <typename Match> static MmapEntry* find_entry_if(Match match) {
+    if (!g_mmap_table_ready) {
+        return nullptr;
+    }
+    list_iter_t it;
+    for (void* p = list_first(&g_mmap_table, &it); p; p = list_next(&it)) {
+        auto* e = static_cast<MmapEntry*>(p);
+        if (match(*e)) {
+            return e;
+        }
+    }
     return nullptr;
 }
 
 static MmapEntry* find_entry(uint8_t* v) {
-    for (auto& e : g_mmap_table)
-        if (e.virt == v)
-            return &e;
-    return nullptr;
+    return find_entry_if([v](const MmapEntry& e) { return e.virt == v; });
 }
 
 static void clear_entry(MmapEntry* e) {
-    if (!e) {
-        return;
+    if (e) {
+        (void)list_remove(&g_mmap_table, e);
     }
-    e->virt = nullptr;
-    e->phys = 0;
-    e->pages = 0;
-    e->type = MMAP_OTHER;
-    e->data_offset = 0;
 }
 
 /* Find the entry that contains the given physical address.  Requires g_mmap_lock. */
 #ifdef WASMOS_WASM_RUNTIME_WARP
 static MmapEntry* find_entry_by_phys(uint64_t phys) {
-    for (auto& e : g_mmap_table)
-        if (e.virt && e.phys <= phys && phys < e.phys + e.pages * kPageSize)
-            return &e;
-    return nullptr;
+    return find_entry_if([phys](const MmapEntry& e) {
+        return e.phys <= phys && phys < e.phys + e.pages * kPageSize;
+    });
 }
 
 /* Last linear-memory publication into one user root, so a re-publication can tell an
@@ -164,14 +179,28 @@ static MmapEntry* find_entry_by_phys(uint64_t phys) {
  *    next owner -- whose root may be a recycled frame of the old one -- starts with a
  *    full publication;
  *  - a block still in the legacy contiguous layout publishes through
- *    g_ring3_linmem_maps, keyed by root.  Its entry is dropped when the block moves
- *    into a slot.  When all 32 are taken the lookup falls back to entry 0, whose root
- *    is overwritten: a redundant full remap, not a wrong mapping.
+ *    g_ring3_linmem_maps, keyed by root.  A root holds its entry from its first
+ *    publication until warp_mem_ring3_release_root: when its block moves into a slot,
+ *    or when wasm_driver_stop tears the root down (a root value is a root frame's
+ *    address and is reused by a later address space, which must not find the dead
+ *    root's entry).
+ *
+ * Every live legacy root has an entry of its own.  Two roots sharing one would make
+ * every dispatch of either a full republish -- an unmap and a map of every committed
+ * page, each with a cross-CPU TLB shootdown -- so there is no capacity: the entries live
+ * in a list that grows by a chunk whenever every entry is taken.  A released entry
+ * (root 0) is reused by the next claim and its memory is never freed (the array-chunk
+ * list frees nothing before list_destroy), so an entry pointer stays valid for the
+ * kernel's lifetime even after the root that held it is gone.
  *
  * A state's `lock` (noirq flavour, like g_mmap_lock) is held from the state comparison
  * through the page-table writes to the state update, so two publications into one
- * state cannot interleave their unmap and map walks.  g_ring3_linmem_lock guards only
- * the choice of a legacy entry for a root.  A state lock nests outside g_mmap_lock. */
+ * state cannot interleave their unmap and map walks while publications into different
+ * states proceed in parallel.  g_ring3_linmem_lock guards the legacy list and the
+ * choice of an entry for a root; a free entry is marked with its root inside that
+ * section, so two roots cannot claim one.  A state lock nests outside g_mmap_lock, and
+ * is never taken while g_ring3_linmem_lock is held; a slot state's lock nests outside a
+ * legacy entry's (a slot publication releases the root's legacy entry). */
 struct Ring3LinmemMapState {
     ksync_spinlock_t lock;
     uint64_t user_root;
@@ -182,44 +211,70 @@ struct Ring3LinmemMapState {
     uint64_t data_offset;
 };
 
-static Ring3LinmemMapState g_ring3_linmem_maps[32];
+/* States per chunk: one container allocation covers this many roots. */
+constexpr uint32_t kRing3LinmemStatesPerChunk = 16u;
+
+static list_t g_ring3_linmem_maps;
+static uint8_t g_ring3_linmem_maps_ready;
 static ksync_spinlock_t g_ring3_linmem_lock;
 
-static Ring3LinmemMapState* claim_ring3_linmem_map(uint64_t user_root) {
-    Ring3LinmemMapState* found = nullptr;
-    Ring3LinmemMapState* free_slot = nullptr;
-    ksync_spinlock_lock(&g_ring3_linmem_lock);
-    for (auto& slot : g_ring3_linmem_maps) {
-        uint64_t root = __atomic_load_n(&slot.user_root, __ATOMIC_RELAXED);
+/* The state `user_root` holds, or nullptr.  When `claim` is set and the root holds
+ * none, a released state is claimed for it, or a new one allocated; nullptr then means
+ * the allocator is exhausted.  Requires g_ring3_linmem_lock. */
+static Ring3LinmemMapState* find_ring3_linmem_map_locked(uint64_t user_root, bool claim) {
+    if (!g_ring3_linmem_maps_ready) {
+        if (!claim || list_init(&g_ring3_linmem_maps,
+                                sizeof(Ring3LinmemMapState),
+                                LIST_IMPL_ARRAY_CHUNK,
+                                kRing3LinmemStatesPerChunk) != 0) {
+            return nullptr;
+        }
+        g_ring3_linmem_maps_ready = 1;
+    }
+    Ring3LinmemMapState* released = nullptr;
+    list_iter_t it;
+    for (void* p = list_first(&g_ring3_linmem_maps, &it); p; p = list_next(&it)) {
+        auto* state = static_cast<Ring3LinmemMapState*>(p);
+        uint64_t root = __atomic_load_n(&state->user_root, __ATOMIC_RELAXED);
         if (root == user_root) {
-            found = &slot;
-            break;
+            return state;
         }
-        if (root == 0 && free_slot == nullptr) {
-            free_slot = &slot;
+        if (root == 0 && released == nullptr) {
+            released = state;
         }
     }
-    if (!found && free_slot) {
-        __atomic_store_n(&free_slot->user_root, user_root, __ATOMIC_RELAXED);
-        free_slot->pages = 0;
-        found = free_slot;
+    if (!claim) {
+        return nullptr;
     }
-    ksync_spinlock_unlock(&g_ring3_linmem_lock);
-    return found != nullptr ? found : &g_ring3_linmem_maps[0];
+    if (!released) {
+        released = static_cast<Ring3LinmemMapState*>(list_alloc(&g_ring3_linmem_maps));
+        if (!released) {
+            return nullptr;
+        }
+    }
+    released->pages = 0;
+    __atomic_store_n(&released->user_root, user_root, __ATOMIC_RELAXED);
+    return released;
 }
 
-/* Release the legacy entry of `user_root`, if it has one: its block has moved into a
- * dedicated slot, whose own state takes over. */
-static void drop_ring3_legacy_map(uint64_t user_root) {
-    ksync_spinlock_lock(&g_ring3_linmem_lock);
-    for (auto& slot : g_ring3_linmem_maps) {
-        if (__atomic_load_n(&slot.user_root, __ATOMIC_RELAXED) == user_root) {
-            __atomic_store_n(&slot.user_root, 0, __ATOMIC_RELAXED);
-            slot.pages = 0;
-            break;
+/* `user_root`'s state, claimed if it has none, with its lock held; nullptr when no
+ * state could be allocated.  Ownership is re-checked under the state lock: between the
+ * lookup and the lock the root's state can be released and claimed by another root,
+ * whose state this caller must not write, and the lookup is then repeated. */
+static Ring3LinmemMapState* lock_ring3_linmem_map(uint64_t user_root) {
+    for (;;) {
+        ksync_spinlock_lock(&g_ring3_linmem_lock);
+        Ring3LinmemMapState* state = find_ring3_linmem_map_locked(user_root, true);
+        ksync_spinlock_unlock(&g_ring3_linmem_lock);
+        if (!state) {
+            return nullptr;
         }
+        ksync_spinlock_lock_noirq(&state->lock);
+        if (__atomic_load_n(&state->user_root, __ATOMIC_RELAXED) == user_root) {
+            return state;
+        }
+        ksync_spinlock_unlock_noirq(&state->lock);
     }
-    ksync_spinlock_unlock(&g_ring3_linmem_lock);
 }
 
 static constexpr uint32_t kLinmemSlots = WARP_LINMEM_PDPT_COUNT / 2u;
@@ -312,19 +367,14 @@ extern "C" void warp_mem_kmalloc_register(uint64_t phys, uint64_t pages, uint64_
     }
     ksync_spinlock_unlock_noirq(&g_mmap_lock);
     if (!slot) {
-        klog_write("[warp-mem] g_mmap_table full, kmalloc not tracked\n");
+        klog_write("[warp-mem] no memory for a tracking entry, kmalloc not tracked\n");
     }
 }
 
 /* Remove the tracking entry for a warp_kmalloc large allocation. */
 extern "C" void warp_mem_kmalloc_unregister(uint64_t phys) {
     ksync_spinlock_lock_noirq(&g_mmap_lock);
-    for (auto& e : g_mmap_table) {
-        if (e.virt && e.phys == phys) {
-            clear_entry(&e);
-            break;
-        }
-    }
+    clear_entry(find_entry_if([phys](const MmapEntry& e) { return e.phys == phys; }));
     ksync_spinlock_unlock_noirq(&g_mmap_lock);
 }
 
@@ -424,6 +474,37 @@ static int ring3_map_linmem_locked(Ring3LinmemMapState* state, uint64_t user_roo
     return 0;
 }
 
+/* Forget `user_root`'s legacy publication entry and return it for reuse.  Called by
+ * wasm_driver_stop while the ring-3 root still exists, before warp_r3_teardown
+ * destroys it, and when the root's block moves into a dedicated slot, whose own state
+ * takes over; the root's page tables are left as they are.  Taking
+ * the state lock waits out a publication in flight; the root is re-checked under it so
+ * that a state released and claimed by another root since the lookup is left to its new
+ * owner.  A root with no state is a no-op. */
+extern "C" void warp_mem_ring3_release_root(uint64_t user_root) {
+    if (user_root == 0) {
+        return;
+    }
+    Ring3LinmemMapState* state = nullptr;
+    ksync_spinlock_lock(&g_ring3_linmem_lock);
+    state = find_ring3_linmem_map_locked(user_root, false);
+    ksync_spinlock_unlock(&g_ring3_linmem_lock);
+    if (!state) {
+        return;
+    }
+    ksync_spinlock_lock_noirq(&state->lock);
+    if (__atomic_load_n(&state->user_root, __ATOMIC_RELAXED) == user_root) {
+        state->user_va_base = 0;
+        state->phys_base = 0;
+        state->pages = 0;
+        state->basedata_length = 0;
+        state->data_offset = 0;
+        /* Last: a zero root is what makes the state claimable again. */
+        __atomic_store_n(&state->user_root, 0, __ATOMIC_RELEASE);
+    }
+    ksync_spinlock_unlock_noirq(&state->lock);
+}
+
 extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linmem_kernel_ptr) {
     if (!linmem_kernel_ptr) {
         klog_write("[warp] r3 linmem: null kernel base\n");
@@ -450,7 +531,7 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         }
         ksync_spinlock_lock_noirq(&state->lock);
         if (__atomic_load_n(&state->user_root, __ATOMIC_RELAXED) != user_root) {
-            drop_ring3_legacy_map(user_root);
+            warp_mem_ring3_release_root(user_root);
         }
         int rc = ring3_map_linmem_locked(state,
                                          user_root,
@@ -464,9 +545,6 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         return rc;
     }
 
-    /* TODO: a module whose block never leaves the contiguous layout keeps its legacy
-     * entry after its root is destroyed; once 32 such roots have existed, every later
-     * contiguous block shares entry 0 and is remapped in full on each publication. */
     if (linmem_virt < kHalfBase) {
         klog_write("[warp] r3 linmem: base is not a kernel alias\n");
         return -1;
@@ -482,8 +560,11 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
      * warp_kmalloc prepends (0 for mmap entries).  g_mmap_lock stays held until the
      * frames are mapped, so the block cannot be freed and its frames reused while
      * they are being made user-writable. */
-    Ring3LinmemMapState* state = claim_ring3_linmem_map(user_root);
-    ksync_spinlock_lock_noirq(&state->lock);
+    Ring3LinmemMapState* state = lock_ring3_linmem_map(user_root);
+    if (!state) {
+        klog_write("[warp] r3 linmem: no memory for the root's publication state\n");
+        return -1;
+    }
     ksync_spinlock_lock_noirq(&g_mmap_lock);
     MmapEntry* e = find_entry_by_phys(linmem_phys);
     int rc = -1;
@@ -543,11 +624,12 @@ namespace {
  * selects, and track the allocation.  JIT allocations come from WARP_JIT_PHYS_MIN
  * upward and everything else from WASMOS_BUFFER_PHYS_LIMIT upward, so a linear-memory
  * commit's zero-fill cannot land on JIT code.  The zone is an argument because
- * vb::MemUtils' own signatures carry none.  The tracking slot is claimed and filled in
- * one g_mmap_lock section BEFORE the direct-map alias is split into 4 KiB pages, so a
- * full table fails without splitting large pages or spending page-table frames; a
- * failed split releases the slot again.  Returns the kernel alias, or nullptr when no frames, no
- * mapping or no tracking slot is available; nothing stays allocated on failure. */
+ * vb::MemUtils' own signatures carry none.  The tracking entry is claimed and filled in
+ * one g_mmap_lock section BEFORE the direct-map alias is split into 4 KiB pages, so an
+ * entry that cannot be allocated fails the allocation without splitting large pages or
+ * spending page-table frames; a failed split releases the entry again.  Returns the
+ * kernel alias, or nullptr when no frames, no mapping or no tracking entry is available;
+ * nothing stays allocated on failure. */
 uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
     uint64_t pages = round_up_page(static_cast<uint64_t>(size)) / kPageSize;
 #ifdef WASMOS_WASM_RUNTIME_WARP

@@ -183,11 +183,9 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
         }
         /* SUPERVISOR only (no MEM_REGION_FLAG_USER): this kernel alias must be
          * unreachable from ring 3, and paging_map_4k_in_root rejects the USER
-         * bit on higher-half VAs anyway.
-         * TODO: paging_map_4k invalidates the new mapping only on the CPU that
-         * installs it, and there is no cross-CPU TLB shootdown here or in
-         * linmem_slot_decommit, so a CPU that touched a released slot VA can
-         * retain a stale translation once the slot is reused. */
+         * bit on higher-half VAs anyway.  The page was absent, so no CPU holds
+         * a translation of it and paging_map_4k's local invalidation suffices:
+         * linmem_slot_decommit removed the previous one from every CPU. */
         if (paging_map_4k(va, phys, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE) != 0) {
             pfa_free_pages(phys, 1);
             return -1;
@@ -204,16 +202,40 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
  * larger than what was committed and calling it twice for the same range is
  * safe — the second pass finds nothing to resolve.
  *
+ * A frame is freed only after paging_unmap_range_in_root has dropped its
+ * page's translation on every CPU: the slot VA is in the shared kernel half,
+ * so any CPU that ran a host call for the owner may still hold it, and a frame
+ * freed earlier could be reached through that stale entry once the allocator
+ * hands it to someone else.  Pages go in batches of LINMEM_DECOMMIT_BATCH, one
+ * cross-CPU invalidation per batch.
+ *
  * It must run under the same root the pages were committed in: the frame to free
  * is recovered by walking that root, and a walk in the wrong address space frees
  * nothing (or, if the VA resolves elsewhere, the wrong frame). */
+#define LINMEM_DECOMMIT_BATCH 64u
+
 void linmem_slot_decommit(uint64_t va_base, uint64_t pages) {
-    for (uint64_t p = 0; p < pages; ++p) {
-        uint64_t va = va_base + p * LINMEM_PAGE_SIZE;
-        uint64_t phys = paging_virt_to_phys(va);
-        (void)paging_unmap_4k(va);
-        if (phys) {
-            pfa_free_pages(phys & ~0xFFFULL, 1);
+    uint64_t frames[LINMEM_DECOMMIT_BATCH];
+    for (uint64_t first = 0; first < pages; first += LINMEM_DECOMMIT_BATCH) {
+        uint64_t count = pages - first;
+        uint32_t held = 0;
+        if (count > LINMEM_DECOMMIT_BATCH) {
+            count = LINMEM_DECOMMIT_BATCH;
+        }
+        for (uint64_t p = first; p < first + count; ++p) {
+            uint64_t phys = paging_virt_to_phys(va_base + p * LINMEM_PAGE_SIZE);
+            if (phys) {
+                frames[held++] = phys & ~0xFFFULL;
+            }
+        }
+        if (held == 0u) {
+            continue;
+        }
+        (void)paging_unmap_range_in_root(paging_get_current_root_table(),
+                                         va_base + first * LINMEM_PAGE_SIZE,
+                                         count * LINMEM_PAGE_SIZE);
+        for (uint32_t i = 0; i < held; ++i) {
+            pfa_free_pages(frames[i], 1);
         }
     }
 }

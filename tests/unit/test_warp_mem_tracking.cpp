@@ -34,6 +34,8 @@ extern "C" {
 extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linmem_kernel_ptr);
 extern "C" void warp_mem_kmalloc_register(uint64_t phys, uint64_t pages, uint64_t data_offset);
 extern "C" void warp_mem_kmalloc_unregister(uint64_t phys);
+extern "C" void warp_mem_ring3_release_root(uint64_t user_root);
+extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base);
 
 namespace {
 
@@ -56,7 +58,25 @@ std::atomic<int> g_frees{0};
  * the moment a publication is writing user page tables. */
 void (*volatile g_map_in_root_hook)(uint64_t root) = nullptr;
 
+/* User page-table writes, counted for the cases that assert how much of a
+ * publication was redone. */
+std::atomic<int> g_maps_in_root{0};
+std::atomic<int> g_unmaps_in_root{0};
+
+/* The tracking table's and the publication states' container allocator: malloc,
+ * unless a case makes it fail. */
+std::atomic<bool> g_container_alloc_fails{false};
+std::atomic<int> g_untracked_registers{0};
+
 } // namespace
+
+extern "C" void* container_alloc(size_t size) {
+    return g_container_alloc_fails.load() ? nullptr : std::malloc(size);
+}
+
+extern "C" void container_free(void* ptr) {
+    std::free(ptr);
+}
 
 extern "C" uint64_t pfa_alloc_pages_above(uint64_t pages, uint64_t min_addr) {
     t_last_floor = min_addr;
@@ -81,6 +101,7 @@ extern "C" int paging_map_4k(uint64_t, uint64_t, uint64_t) {
 }
 
 extern "C" int paging_map_4k_in_root(uint64_t root, uint64_t, uint64_t, uint64_t) {
+    g_maps_in_root.fetch_add(1);
     if (g_map_in_root_hook) {
         g_map_in_root_hook(root);
     }
@@ -88,6 +109,7 @@ extern "C" int paging_map_4k_in_root(uint64_t root, uint64_t, uint64_t, uint64_t
 }
 
 extern "C" int paging_unmap_4k_in_root(uint64_t, uint64_t) {
+    g_unmaps_in_root.fetch_add(1);
     return 0;
 }
 
@@ -101,6 +123,9 @@ extern "C" void paging_sync_instruction_cache(const void*, uint64_t) {}
 extern "C" void klog_write(const char* s) {
     if (s && std::strstr(s, "no tracked allocation")) {
         g_untracked_logs.fetch_add(1);
+    }
+    if (s && std::strstr(s, "kmalloc not tracked")) {
+        g_untracked_registers.fetch_add(1);
     }
 }
 
@@ -202,16 +227,20 @@ static void test_concurrent_allocations_keep_their_zone(void) {
     }
 }
 
-constexpr int kTableSlots = 256;
-
-/* Review of PR #93 -- an allocation finding the tracking table full split and
- * remapped its direct-map alias before discovering there was no slot, so every
- * allocation past the 256th consumed page-table frames and left 2 MiB pages
- * split, then failed anyway. */
-static void test_a_full_table_fails_before_touching_page_tables(void) {
+/* Review of PR #93 -- an allocation finding no tracking entry split and remapped its
+ * direct-map alias before discovering there was none, consuming page-table frames
+ * and leaving 2 MiB pages split, then failed anyway. The table has no capacity, so
+ * the case runs out of the allocator behind it: registrations fill every free entry
+ * until one needs a new chunk the allocator refuses, and the allocation after them
+ * must fail without touching a page table. */
+static void test_an_untrackable_allocation_fails_before_touching_page_tables(void) {
     const uint64_t base = 0x7000000ULL;
-    for (int i = 0; i < kTableSlots; ++i) {
-        warp_mem_kmalloc_register(base + (uint64_t)i * kPage, 1, 0);
+    g_container_alloc_fails.store(true);
+    g_untracked_registers.store(0);
+    uint64_t registered = 0;
+    while (g_untracked_registers.load() == 0 && registered < 100000u) {
+        warp_mem_kmalloc_register(base + registered * kPage, 1, 0);
+        ++registered;
     }
     g_alias_remaps.store(0);
     bool threw = false;
@@ -221,11 +250,16 @@ static void test_a_full_table_fails_before_touching_page_tables(void) {
         threw = true;
     }
     const int remaps = g_alias_remaps.load();
-    for (int i = 0; i < kTableSlots; ++i) {
-        warp_mem_kmalloc_unregister(base + (uint64_t)i * kPage);
+    g_container_alloc_fails.store(false);
+    for (uint64_t i = 0; i < registered; ++i) {
+        warp_mem_kmalloc_unregister(base + i * kPage);
     }
-    if (!threw || remaps != 0) {
-        std::fprintf(stderr, "full table: threw=%d, %d direct-map pages remapped\n", threw, remaps);
+    if (g_untracked_registers.load() == 0 || !threw || remaps != 0) {
+        std::fprintf(stderr,
+                     "untrackable allocation: refused=%d threw=%d, %d direct-map pages remapped\n",
+                     g_untracked_registers.load(),
+                     threw,
+                     remaps);
         std::abort();
     }
 }
@@ -331,13 +365,144 @@ static void test_different_roots_publish_concurrently(void) {
     }
 }
 
+/* A slot-backed linear memory in dedicated window `window`: four committed pages
+ * (warp_linmem_kernel_window_query above). */
+static const uint8_t* slot_linmem(uint64_t window) {
+    return reinterpret_cast<const uint8_t*>(WARP_LINMEM_VA_BASE + window * WARP_LINMEM_VA_STRIDE +
+                                            0x120);
+}
+
+/* A linear memory still in the legacy contiguous layout: block `index` of four
+ * tracked allocations of two pages each, allocated on first use and kept for the
+ * process.  Its publication state is keyed by root. */
+static const uint8_t* legacy_linmem(uint64_t index) {
+    static uint8_t* blocks[4];
+    if (!blocks[index]) {
+        blocks[index] = static_cast<uint8_t*>(vb::MemUtils::allocVirtualMemory(2 * kPage));
+    }
+    return blocks[index] + 16;
+}
+
+/* More roots than the publication-state table had slots, each published once and
+ * then released as its driver is torn down. */
+static void churn_released_roots(void) {
+    for (uint64_t k = 0; k < 40u; ++k) {
+        const uint64_t root = 0x100000u + k * 0x1000u;
+        (void)warp_mem_ring3_map_linmem(root, legacy_linmem(0));
+        warp_mem_ring3_release_root(root);
+    }
+}
+
+/* Regression: 2026-11-30-ring3-linmem-state-never-released -- the per-root
+ * publication state kept its slot after the root's process was reaped. After 32
+ * WARP roots every later root shared the slot-0 fallback and overwrote the
+ * previous one's state, so each dispatch of a live process republished its whole
+ * linear memory -- unmap and map of every committed page, a cross-CPU TLB
+ * shootdown per page -- whenever another overflow root had published since. */
+static void test_released_roots_leave_live_roots_their_state(void) {
+    churn_released_roots();
+    const uint64_t a = 0x200000u;
+    const uint64_t b = 0x201000u;
+    (void)warp_mem_ring3_map_linmem(a, legacy_linmem(0));
+    (void)warp_mem_ring3_map_linmem(b, legacy_linmem(1));
+    g_maps_in_root.store(0);
+    g_unmaps_in_root.store(0);
+    (void)warp_mem_ring3_map_linmem(a, legacy_linmem(0));
+    if (g_maps_in_root.load() != 0 || g_unmaps_in_root.load() != 0) {
+        std::fprintf(stderr,
+                     "publish: an unchanged republish redid %d maps and %d unmaps "
+                     "after released roots\n",
+                     g_maps_in_root.load(),
+                     g_unmaps_in_root.load());
+        std::abort();
+    }
+    warp_mem_ring3_release_root(a);
+    warp_mem_ring3_release_root(b);
+}
+
+/* Regression: 2026-11-30-ring3-linmem-state-never-released -- a root value is a
+ * root frame's address, and a reaped process's frame is reused by a later
+ * spawn. The later root found the dead root's state, and a publication with the
+ * same layout was taken for an incremental one with nothing to add: its fresh
+ * page tables got no linear memory at all. */
+static void test_a_reused_root_value_is_published_in_full(void) {
+    const uint64_t root = 0x300000u;
+    (void)warp_mem_ring3_map_linmem(root, legacy_linmem(2));
+    warp_mem_ring3_release_root(root);
+    g_maps_in_root.store(0);
+    (void)warp_mem_ring3_map_linmem(root, legacy_linmem(2));
+    if (g_maps_in_root.load() != 2) {
+        std::fprintf(stderr,
+                     "publish: a reused root value mapped %d of 2 block pages\n",
+                     g_maps_in_root.load());
+        std::abort();
+    }
+    warp_mem_ring3_release_root(root);
+}
+
+/* A dedicated slot has one owner at a time, and the next owner's root may be a
+ * recycled frame of the old one's.  Once the slot is released its next publication
+ * must map every committed page, not pass for an up-to-date one. */
+static void test_a_released_slot_is_published_in_full(void) {
+    const uint64_t root = 0x380000u;
+    (void)warp_mem_ring3_map_linmem(root, slot_linmem(5));
+    warp_mem_ring3_linmem_slot_forget(WARP_LINMEM_VA_BASE + 5u * WARP_LINMEM_VA_STRIDE);
+    g_maps_in_root.store(0);
+    (void)warp_mem_ring3_map_linmem(root, slot_linmem(5));
+    if (g_maps_in_root.load() != 4) {
+        std::fprintf(stderr,
+                     "publish: a released slot republished %d of 4 committed pages\n",
+                     g_maps_in_root.load());
+        std::abort();
+    }
+    warp_mem_ring3_linmem_slot_forget(WARP_LINMEM_VA_BASE + 5u * WARP_LINMEM_VA_STRIDE);
+}
+
+/* Regression: 2026-11-30-ring3-linmem-state-slots-short -- the publication-state
+ * table had 32 slots and every root past them shared slot 0, the state of a live
+ * root. A full boot with the test battery's supervisor units runs more WARP
+ * processes than that at once, so the shared slot's state named whichever root
+ * published last, and each dispatch of another root republished its whole linear
+ * memory: an unmap and a map of every committed page, one cross-CPU TLB shootdown
+ * per page. Dispatches took seconds and the x86 WARP SMP boot-and-init battery
+ * timed out on CLI echoes. The number of live roots has no ceiling, so the case
+ * holds far more of them than any fixed table sized to today's boot would. */
+static void test_every_live_root_keeps_its_own_state(void) {
+    constexpr uint64_t kLiveRoots = 200u;
+    const uint64_t first = 0x400000u;
+    for (uint64_t k = 0; k < kLiveRoots; ++k) {
+        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, legacy_linmem(k % 4u));
+    }
+    g_maps_in_root.store(0);
+    g_unmaps_in_root.store(0);
+    for (uint64_t k = 0; k < kLiveRoots; ++k) {
+        (void)warp_mem_ring3_map_linmem(first + k * 0x1000u, legacy_linmem(k % 4u));
+    }
+    if (g_maps_in_root.load() != 0 || g_unmaps_in_root.load() != 0) {
+        std::fprintf(stderr,
+                     "publish: unchanged republishes of %d live roots redid %d maps and %d "
+                     "unmaps\n",
+                     (int)kLiveRoots,
+                     g_maps_in_root.load(),
+                     g_unmaps_in_root.load());
+        std::abort();
+    }
+    for (uint64_t k = 0; k < kLiveRoots; ++k) {
+        warp_mem_ring3_release_root(first + k * 0x1000u);
+    }
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_concurrent_allocations_stay_resolvable),
         WASMOS_TEST_CASE(test_concurrent_allocations_keep_their_zone),
-        WASMOS_TEST_CASE(test_a_full_table_fails_before_touching_page_tables),
+        WASMOS_TEST_CASE(test_an_untrackable_allocation_fails_before_touching_page_tables),
         WASMOS_TEST_CASE(test_a_block_is_not_freed_while_it_is_published),
         WASMOS_TEST_CASE(test_different_roots_publish_concurrently),
+        WASMOS_TEST_CASE(test_released_roots_leave_live_roots_their_state),
+        WASMOS_TEST_CASE(test_a_reused_root_value_is_published_in_full),
+        WASMOS_TEST_CASE(test_a_released_slot_is_published_in_full),
+        WASMOS_TEST_CASE(test_every_live_root_keeps_its_own_state),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     std::printf("test_warp_mem_tracking: ok\n");

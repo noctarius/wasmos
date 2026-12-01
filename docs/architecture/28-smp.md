@@ -2,8 +2,8 @@
 
 ## Status
 
-> **Documentation status: Implemented reference with deferred CPU hotplug,
-> NUMA, and TLB-shootdown work.**
+> **Documentation status: Implemented reference with deferred CPU hotplug and
+> NUMA work.**
 
 Implemented on x86_64 (Phases 0–9) and on aarch64, where secondaries start
 through PSCI `CPU_ON` ([38-aarch64-platform.md](38-aarch64-platform.md), *SMP*).
@@ -55,11 +55,9 @@ The contract for what an AP may do in steady state:
   (ring0) or user thread (ring3). The context-switch path loads the correct CR3
   on each dispatch, so ring3 contexts execute normally on any CPU.
 - **Shared address space.** All CPUs share the same higher-half kernel PML4.
-  User-process mappings are added during spawn but are never removed while
-  SMP bring-up is active (removal requires TLB shootdown, which is out of scope
-  for this phase — see [MM/TLB Safety Contract](#mmtlb-safety-contract)). This
-  makes user address space safe to enter from any AP without additional
-  coordination.
+  A mapping that is removed or changed while another CPU may hold it is
+  invalidated everywhere with `paging_invalidate_range_all` — see
+  [MM/TLB Safety Contract](#mmtlb-safety-contract).
 - **Per-CPU isolation.** `current_process`, `current_thread`, `sched_ctx`,
   `preempt_disable_count`, `pm_preempt_safe_depth`, and `in_scheduler` live in
   `cpu_local_t`. Each AP has
@@ -217,7 +215,8 @@ Phase 0–9. The table below gives the complete picture:
 | Device IRQs (IOAPIC RTE 1–15) | BSP (LAPIC 0) only | All 16 RTEs are programmed with physical destination LAPIC 0. Reprogramming RTE destination for per-CPU affinity is not done in this phase.                                                                                                      |
 | Scheduler timer ticks         | Every online CPU   | Each AP calls `lapic_timer_init()` in `smp_ap_c_entry()`. Every CPU receives its own periodic LAPIC timer interrupt and runs `timer_handle_irq()` / `process_tick()` independently against its own `cpu_local()`.                                |
 | IRQ0 / vector 32 (timer)      | BSP (LAPIC 0) only | In IOAPIC mode the LAPIC timer replaces the PIT. The IOAPIC RTE for IRQ0 still points to physical LAPIC 0; APs receive the timer via their *own* LAPIC timer, not the IOAPIC route. Both paths fire vector 32 and reach `x86_timer_irq_handler`. |
-| INIT/SIPI IPIs                | APs (targeted)     | Used only during bring-up. No runtime IPIs (remote wakeup, TLB shootdown) are issued in this phase.                                                                                                                                              |
+| INIT/SIPI IPIs                | APs (targeted)     | Used only during bring-up.                                                                                                                                                                                                                       |
+| NMI                           | Every CPU, or one  | kpanic's stop (all but self), and the TLB shootdown signal (targeted, per online CPU). See [MM/TLB Safety Contract](#mmtlb-safety-contract). No remote-wakeup IPI exists.                                                                         |
 
 `docs/architecture/05-x86-cpu-architecture.md` describes IOAPIC RTE programming
 in detail, including how all RTEs default to fixed delivery to LAPIC 0.
@@ -429,41 +428,38 @@ acquire and release.
 
 ## MM/TLB Safety Contract
 
-TLB shootdown IPIs are out of scope for this phase. This section explains why
-the current design is still safe and what operations are therefore constrained.
+`paging_invalidate_range_all(va, len)` (`paging.h`) is the one call for a
+mapping that is removed or changed while another CPU may have used it. It
+returns once no CPU can use a translation of the range cached before the call.
+Adding a mapping where none was present needs only the local
+`paging_invalidate`: no CPU caches an absent translation.
 
-**Why no shootdown is needed now.**
-The kernel address space is identical on all CPUs — all share the same higher-half
-PML4 subtree. User-process page tables are extended (mappings added) during spawn
-and demand paging, but no mapping is ever *removed* while SMP is active in Phase 0–9:
-process teardown (`process_reap`) does not execute concurrently on another CPU
-because the reaped process is in `ZOMBIE` state and no AP will dequeue it from the
-ready queue. No currently-running mapping is unmapped from under a live CPU.
+- **x86_64.** INVLPG acts on one CPU, so the call runs the request and
+  acknowledgement protocol in `tlb_shootdown.c`: the sender takes the request
+  lock, invalidates locally, publishes the range, marks every other online
+  CPU pending and NMIs each one; a target invalidates in its NMI handler and
+  only then clears its mark, and the sender returns when every mark is clear.
+  The signal is the NMI because a target may be spinning with interrupts
+  masked on a lock the sender holds; an ordinary vector would deadlock there.
+  A CPU becomes a target (`tlb_shootdown_cpu_online`) once its NMI vector is
+  live, before it runs anything that could cache a changing translation.
+  During a panic the sender stops waiting.
+- **aarch64.** `TLBI ...IS` is broadcast in hardware and the `DSB ISH` after
+  it completes only once every CPU has dropped the entries, so the call needs
+  no request ([38-aarch64-platform.md](38-aarch64-platform.md)).
 
-**Scope of AP address-space access.**
-APs may dispatch ring3 threads and enter user address spaces. The CR3 loaded on
-dispatch points to the process PML4, which is only extended (never shrunk) while
-the process is live. An AP that is mid-execution in a user address space will
-never see a present-page disappear from under it.
+Callers: `linmem_slot_decommit` invalidates a slot's pages everywhere before it
+frees their frames, and `device_window_release` invalidates a window before its
+VA span is reused. `debug.tlb_shootdown_test=1` checks the contract from every
+CPU (`tests/test_tlb_shootdown.py`).
 
-**What must remain BSP-serialized.**
-Mapping changes that could race with a concurrent AP execution are serialized
-because they either (a) only happen before a process is runnable (spawn-time
-mappings) or (b) only happen after the process is zombie and unreachable from
-the ready queue. The physical page-frame allocator and the page-table walker
-are protected by spinlocks.
-
-**Future constraint.**
-Once process teardown reclaims live page-table entries under concurrent APs
-(required for multi-process shared memory revocation at ring3 scale), TLB
-shootdown IPIs must be added before that path is enabled.
+Address-space teardown (`process_reap`) still relies on the reaped process
+being a zombie no CPU runs; a root is never torn down under a running CPU.
 
 ---
 
 ## What is out of scope for this phase
 
-- TLB shootdown IPIs (see [MM/TLB Safety Contract](#mmtlb-safety-contract) for
-  why the current phase is safe without them).
 - CPU hotplug / ACPI re-enumeration.
 - NUMA awareness.
 

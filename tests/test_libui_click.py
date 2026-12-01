@@ -11,7 +11,6 @@ Requires WASMOS_TEST_INPUT_INJECTION=1 and a display backend.
 import os
 import sys
 import subprocess
-import shutil
 import time
 import unittest
 
@@ -22,13 +21,18 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_option
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    guest_qemu_binary,
+    requires_option,
+)
 
 
 def _best_display() -> str:
     if not os.environ.get("WASMOS_TEST_INPUT_INJECTION"):
         return ""
-    qemu_bin = shutil.which("qemu-system-x86_64") or "qemu-system-x86_64"
+    qemu_bin = guest_qemu_binary()
     try:
         result = subprocess.run(
             [qemu_bin, "-display", "help"], capture_output=True, text=True

@@ -1,9 +1,12 @@
 /* paging.h - page-table management: map, unmap, walk, and root switch.
  *
  * The interface is architecture-neutral: mapping flags are MEM_REGION_FLAG_*
- * (memory.h), never raw page-table bits, and a root table is an opaque physical
- * address. The implementation is per architecture (arch/x86_64/paging.c,
- * arch/aarch64/paging.c), and the descriptions below name the x86_64
+ * (memory.h), never raw page-table bits, and a root table is an opaque value
+ * that names a root frame (paging_root_frame). On x86_64 the value is the
+ * frame's physical address; on aarch64 it is the TTBR0 value, the frame plus
+ * the root's ASID in bits 55:48. Callers compare roots for equality and pass
+ * them back, and never treat one as an address. The implementation is per architecture
+ * (arch/x86_64/paging.c, arch/aarch64/paging.c), and the descriptions below name the x86_64
  * structures -- PML4 slots, CR3, INVLPG -- where the contract depends on them.
  * aarch64 uses the same four-level slot geometry: a root is a TTBR0 table
  * (slot 0 low identity, slot 1 user), and PML4[511] is the TTBR1 table every
@@ -26,6 +29,9 @@ int paging_init(void);
 /* Value of KERNEL_HIGHER_HALF_BASE, for callers that convert physical addresses to the
  * kernel alias without including this header's constants. */
 uint64_t paging_get_higher_half_base(void);
+
+/* Physical address of the root frame `root_table` names. */
+uint64_t paging_root_frame(uint64_t root_table);
 
 /* Physical address of the kernel root PML4 established by paging_init, or 0 before it.
  * This is the root idle/kernel threads run on, not necessarily the live CR3. */
@@ -75,18 +81,27 @@ int paging_clone_low_slot_in_root(uint64_t root_table);
  * flag disagrees with the slot — user VAs (PML4[1]) require it and every other VA
  * forbids it, which is what keeps the kernel higher-half alias out of ring-3 reach — and
  * when a user mapping asks for WRITE and EXEC together (W^X).  Remapping an already
- * present PTE is allowed and replaces it in place.  Invalidates the TLB entry on the
- * calling CPU only; other CPUs running the same root need a separate shootdown.
+ * present PTE is allowed and replaces it in place; the old translation is then gone
+ * from every CPU on return (paging_invalidate_range_all).  Mapping an absent page
+ * invalidates on the calling CPU only, which suffices: no CPU caches an absent
+ * translation.
  * Returns 0 on success, -1 on a 0 root_table, a rejected flag combination, or a failed
  * table allocation. */
 int paging_map_4k_in_root(uint64_t root_table, uint64_t virt, uint64_t phys, uint64_t flags);
 
-/* Clear the PTE for one 4 KiB page in root_table and invalidate it on this CPU.  A
- * covering 2 MiB large page is first exploded into 4 KiB entries so only the requested
- * page is removed.  Does not free the physical frame that was mapped.  Returns 0 on
- * success, -1 when root_table is 0, when any level is absent, or when the large-page
- * split fails. */
+/* Clear the PTE for one 4 KiB page in root_table and invalidate it on EVERY CPU: on
+ * return no CPU can reach the old frame through this VA, so the caller may free it.
+ * A covering 2 MiB large page is first exploded into 4 KiB entries so only the
+ * requested page is removed.  Does not free the physical frame that was mapped.
+ * Returns 0 on success, -1 when root_table is 0, when any level is absent, or when the
+ * large-page split fails. */
 int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt);
+
+/* paging_unmap_4k_in_root over every page of [virt, virt + len), with one cross-CPU
+ * invalidation for the whole range rather than one per page.  Pages that are not
+ * mapped are skipped.  Returns the number of pages unmapped, or -1 for a 0
+ * root_table. */
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len);
 
 /* Remove the low identity mapping (PML4[0]) from a user root, the last step before that
  * address space runs ring-3 code with no identity window.  Reloads CR3 when root_table
@@ -104,6 +119,18 @@ int paging_unmap_4k(uint64_t virt);
 /* Invalidate the TLB entry covering `virt` on the calling CPU (INVLPG).  Needed after
  * writing a PTE by hand; the map/unmap helpers already do it for the page they touch. */
 void paging_invalidate(uint64_t virt);
+
+/* Invalidate every page of [virt, virt + len) on EVERY CPU, and return only once
+ * no CPU can still use a translation of the range it cached before the call.
+ * The unmap and remap helpers above already call it; it is required after
+ * removing or changing a PTE by hand.  Adding a mapping where none was present
+ * needs only paging_invalidate.
+ *
+ * The caller has already written the page tables. Callable with spinlocks held
+ * and interrupts masked, never from an NMI or other exception handler. len is
+ * rounded out to whole pages; len 0 does nothing. During a panic it
+ * invalidates on the calling CPU only and returns. */
+void paging_invalidate_range_all(uint64_t virt, uint64_t len);
 
 /* Make `len` bytes of instructions just written at `addr` through a data
  * mapping visible to instruction fetch, before any CPU executes them. Callers

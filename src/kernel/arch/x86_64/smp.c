@@ -4,6 +4,7 @@
 #include "arch/x86_64/cpu_x86_64.h"
 #include "serial.h"
 #include "paging.h"
+#include "tlb_shootdown.h"
 #include "memory.h"
 #include "kernel_boot_runtime.h"
 
@@ -131,6 +132,10 @@ void smp_ap_c_entry(uint32_t cpu_id) {
     /* Perform per-CPU GDT/TSS/IDT/GS-base setup (runs on the AP). */
     x86_ap_cpu_init(cpu_id);
 
+    /* The NMI vector is live from here, so this CPU can acknowledge a TLB
+     * shootdown. Bring-up so far touched only mappings that never change. */
+    tlb_shootdown_cpu_online(cpu_id);
+
     /* Initialize per-CPU scheduler state before enabling the LAPIC timer so
      * that no timer interrupt can preempt against an uninitialized sched_ctx. */
     process_ap_init();
@@ -170,6 +175,7 @@ void smp_ap_c_entry(uint32_t cpu_id) {
  */
 void smp_init(void) {
     g_cpus[0].arch.apic_id = lapic_read_id();
+    tlb_shootdown_cpu_online(0);
     serial_printf("[smp] bsp apic_id=%u cpu_count=%u\n", g_cpus[0].arch.apic_id, g_cpu_count);
 }
 

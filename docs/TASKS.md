@@ -103,27 +103,46 @@ Source: `architecture/06-memory-management.md`,
   (`tests/test_devmgr_inventory_auth.py`). The capabilities are only as strong
   as the rule over which images may declare them -- see the signed-package
   entry below.
-- [ ] [ENHANCEMENT][P2] Cross-CPU TLB invalidation. `paging_invalidate` acts on
-  the calling CPU only (`paging.h`, `arch/x86_64/paging.c`), so a mapping
-  removed or changed on one CPU stays live on every other CPU that cached it,
-  and nothing in the kernel can safely unmap or remap a page another CPU may
-  have touched. Needed: an arch-neutral `paging_invalidate_range_all(root, va,
-  len)` (or equivalent) that returns once every CPU that may hold the
-  translation has dropped it -- x86_64 via a shootdown IPI with an
-  acknowledgement (and only to CPUs whose current root shares the mapping, all
-  CPUs for the shared higher half); arm64 via broadcast `TLBI ...IS` + `DSB
-  ISH`, which needs no IPI. Consumers it unblocks:
-  - WARP linear-memory slots: commit/decommit reuse a slot VA with no
-    invalidation elsewhere, so a recycled slot can still resolve to the previous
-    app's frames on another CPU (`src/kernel/linmem_slots.c:185`); the local
-    fault-retry recovery stands in for it (`arch/x86_64/cpu_x86_64.c:692`
-    `TODO(smp-tlb)`, `src/kernel/warp/ring3_trampolines.c:175`).
-  - Device windows (`device_window.c`): mapped once and never unmapped,
-    precisely because unmapping would need this; with it, a window could be
-    released when its last driver is reaped and the VA span recycled.
-  - Any live page-table reclaim under concurrent CPUs (address-space teardown
-    while another CPU still runs on the root, per-process unmap).
-  Pair it with the stress test in Validation (`[TEST][P2]` TLB shootdown).
+- [x] [ENHANCEMENT][P2] Cross-CPU TLB invalidation. DONE.
+  `paging_invalidate_range_all(va, len)` returns once no CPU can use a
+  translation of the range: x86_64 by an NMI request/acknowledgement
+  (`tlb_shootdown.c`, `test_tlb_shootdown`), aarch64 by broadcast `TLBI ...IS`.
+  `linmem_slot_decommit` invalidates everywhere before freeing a frame
+  (`test_linmem_slots`), and device windows are reference-counted and released
+  when their last driver is reaped (`test_device_window`, `test_capability`).
+  Booted check: `debug.tlb_shootdown_test=1` (`tests/test_tlb_shootdown.py`).
+  Remaining consumer: page-table reclaim of an address space while another CPU
+  still runs on it, which nothing does today.
+- [ ] [BUG][P2] The process manager is classified as a poller although it
+  blocks, so work stealing never moves it off a busy CPU. It returns
+  `PROCESS_RUN_YIELDED` after every handled request and after waking from
+  `ipc_select_wait` (`process_manager.cpp`, the empty-queue path), and every
+  `PROCESS_RUN_YIELDED` sets `sched_sticky` (`process.c`), which
+  `cpu_sched_steal_pick` skips. `PROCESS_RUN_YIELDED` means both "polled and
+  found nothing" and "blocked, woke, did work"; only the first is a poller to
+  keep home. The anti-starvation slot (`SCHED_ANTISTARVATION_STREAK`) does not
+  cover it either: it is granted at dispatch, and a CPU whose current thread
+  never gives up the CPU never dispatches. Seen only under heavy host
+  contention (x86_64 TCG `-smp 4` on a macOS host also running four stray
+  QEMU guests and a second TCG session): `tests/test_timer_tick.py` stalled
+  before the prompt with the process manager `st=ready rq=1` on the queue of
+  the CPU fs-wfs held while the other CPUs ran their idle threads (the next
+  entry is what held it). On an unloaded host the same test passes 6 of 6
+  (branch and main `b208204aa`), so this is a latent starvation path that host
+  load exposes, not a reproducible failure; a test for it has to slow the
+  holder deliberately.
+- [ ] [BUG][P2] fs-wfs drives each file operation in a busy wait.
+  `wfs_ops_run` (`src/drivers/fs/wfs/wfs_ops.c`) starts the operation's
+  coroutine, then loops -- 32 coroutine steps, a `wasmos_sys_event_loop_poll`
+  with an 8 ms timeout, repeat -- until the task is dead, instead of returning
+  to the driver's event loop and resuming the request when its completion
+  arrives. While an operation is outstanding fs-wfs wakes at least every 8 ms
+  whether or not anything completed, and serves no other request. In the
+  contended stall above, fs-wfs was `st=running` with climbing ticks and
+  `disp=0`, saved PC `process_trampoline` (one dispatch, never redispatched;
+  the last line was `[warp-driver] start: fs-wfs`): consistent with this loop
+  during mount, not confirmed. Needed: the request path suspends on the coroutine/future
+  runtime and the event loop resumes it, with no drive-until-done wrapper.
 - [x] [CLEANUP][P3] Retire the `shmem` subsystem in favour of a single
   `xfer_buffer` sharing mechanism. DONE. The eight `shmem_*` host calls, both
   runtime shims, the native-driver `shmem_*` hooks, the `mm_shared_*` registry,
@@ -390,20 +409,17 @@ Source: `architecture/06-memory-management.md`,
   could together exceed it -- is now one step: `capability_dma_charge` tests
   and charges under the lock, `dma_region_unreserve` refunds a mapping that
   failed (`test_hostcall_dma`).
-- [ ] [BUG][P1] Stop WARP's `g_mmap_table` from losing entries to ended processes. Its
-  occupancy only rises: about 72 of its 256 entries are held once a boot
-  settles, and every WARP process that starts and ends leaves about two more
-  behind, so a session that has spawned around 90 processes fills it. From then
-  on `[warp-mem] g_mmap_table full, kmalloc not tracked` precedes `AOT load
-  failed` and `module compilation failed`, and no new process starts -- not
-  `svc`, not a supervised restart. Measured on `warp_smp` with an occupancy
-  marker in `alloc_entry` through `tests/test_supervisor.py`: 72 after boot,
-  200 by `test_8d`, 256 after about 25 more `svc` runs; on a fresh boot 70
-  `svc list` runs or 70 trapping units end below it, consistent with ~2 per
-  process. Not attributed: which `warp_kmalloc` large allocation a process
-  teardown does not free (`warp_mem_kmalloc_unregister`) is open
-  (`src/kernel/warp/mem_utils_kernel.cpp:117`). `SupervisorTableTests` runs on
-  a boot of its own because of it.
+- [x] [BUG][P1] Stop WARP's `g_mmap_table` from losing entries to ended processes. Its
+  occupancy only rose, about two entries per WARP process that ended, so a
+  session that had spawned around 90 processes filled its 256 entries and no
+  module could load after that. Attributed: the two entries were the ended app's
+  `vb::WasmModule` and its executable code. Apps end through `proc_exit`, which
+  never returns to `pm_app_entry`'s `wasmos_app_stop`, and `pm_reap_apps` skipped
+  auto-reaped and CLI-parented children, so no app run was ever torn down -- its
+  module, code, ring-3 stack and root, and its copied image stayed (about 350 KiB
+  per run). The reap now tears the app down (`pm_app_release_pid`), and the table
+  is a growable list. `test_app_churn` (100 runs, free memory held) and
+  `test_process_lifecycle`.
 - [ ] [ENHANCEMENT][P2] Validate the initfs higher-half alias. The pointer fixup assumes initfs
   lies inside the 512 MiB shared window; a higher firmware placement yields an
   unmapped pointer with no diagnostic (`src/kernel/kernel_boot_runtime.c:69`).
@@ -2523,8 +2539,15 @@ and the reason it prints names what is missing. Read
   is the secure world's and the stop is still an ordinary SGI
   (`smp_aarch64.c` TODO): a GICv3 pseudo-NMI (priority masking through
   `ICC_PMR_EL1`) would reach it.
-- [ ] [ENHANCEMENT][P2] Per-root ASIDs, so a root switch keeps the other roots'
-  TLB entries (`arch/aarch64/paging.c` TODO); today every switch flushes.
+- [x] [ENHANCEMENT][P2] Per-root ASIDs, so a root switch keeps the other roots'
+  TLB entries. DONE: 8-bit ASIDs carried in the root value (TTBR0 format),
+  every TTBR0 leaf non-global, ASID reuse after a full invalidation, a shared
+  overflow ASID flushed on switch-in (`debug.asid_test=1`,
+  `tests/test_tlb_shootdown.py`).
+- [ ] [ENHANCEMENT][P3] aarch64 kernel exception frames: an EL1 frame's `sp`
+  is recorded but not restored, so an interrupted kernel context cannot be
+  resumed on another stack, and there is no separate exception stack, so a
+  kernel stack overflow faults onto the overflowed stack (`vectors.S` TODO).
 - [x] [FEATURE][P2] WARP aarch64 backend in the kernel (ring-3 trampolines and
   `ERET` entry, `warp_jmp`, guest atomics, stack fence); every QEMU battery runs
   on `aarch64_warp_smp`.

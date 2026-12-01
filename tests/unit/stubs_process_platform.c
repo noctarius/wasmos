@@ -60,6 +60,10 @@ uint64_t paging_get_root_table(void) {
 uint64_t paging_get_current_root_table(void) {
     return FAKE_ROOT_TABLE;
 }
+/* The x86_64 identity: a root value here carries no ASID. */
+uint64_t paging_root_frame(uint64_t root_table) {
+    return root_table;
+}
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
     (void)virt;
     (void)phys;
@@ -156,8 +160,28 @@ uint64_t mm_context_root_table(uint32_t id) {
     return FAKE_ROOT_TABLE;
 }
 
+uint64_t g_stub_kernel_stack;
+
 void cpu_set_kernel_stack(uint64_t rsp0) {
-    (void)rsp0;
+    g_stub_kernel_stack = rsp0;
+}
+
+#ifdef WASMOS_WASM_RUNTIME_WARP
+/* No ring-3 linear-memory window to publish: nothing here maps anything. */
+int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root) {
+    (void)pid;
+    (void)user_root;
+    return 0;
+}
+
+#endif
+
+uint32_t g_stub_released_apps;
+uint32_t g_stub_last_released_app_pid;
+
+void pm_app_release_pid(uint32_t pid) {
+    g_stub_released_apps++;
+    g_stub_last_released_app_pid = pid;
 }
 
 /* No region table here (mm_context_region_at reports none either), so every
@@ -302,9 +326,13 @@ static process_run_result_t stub_switch_result(void) {
                                                           : PROCESS_RUN_YIELDED;
 }
 
+void (*g_stub_switch_hook)(process_context_t* in);
+
 void context_switch(process_context_t* out, process_context_t* in) {
     (void)out;
-    (void)in;
+    if (g_stub_switch_hook) {
+        g_stub_switch_hook(in);
+    }
     cpu_local()->last_run_result = stub_switch_result();
 }
 void context_switch_to(process_context_t* in) {

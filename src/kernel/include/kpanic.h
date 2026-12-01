@@ -37,6 +37,10 @@ __attribute__((noreturn)) void kpanic(const char* reason, uint64_t a, uint64_t b
  * CPU id past WASMOS_MAX_CPUS is silently ignored. */
 void kpanic_capture_origin(uint64_t pc, uint64_t sp, uint64_t fp, uint64_t flags, uint64_t mode);
 
+/* 1 once some CPU has entered kpanic, 0 before. A loop that waits on another CPU
+ * checks it: a stopped CPU never answers. */
+int kpanic_in_progress(void);
+
 /* NMI handler body, called by the arch NMI entry with the interrupted state (same five
  * values as kpanic_capture_origin).  During a panic it captures this CPU and halts
  * forever; otherwise it logs the unexpected NMI, dumps the thread table and returns. */

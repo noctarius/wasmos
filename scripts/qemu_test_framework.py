@@ -538,6 +538,14 @@ def guest_arch() -> str:
     return os.environ.get("WASMOS_ARCH", "x86_64")
 
 
+def guest_qemu_binary() -> str:
+    """The qemu-system binary for the guest architecture, resolved as a session
+    resolves it when the config names none: WASMOS_QEMU, else
+    qemu-system-<arch> from PATH. For probing the binary before a session
+    exists, such as asking it for `-display help`."""
+    return os.environ.get("WASMOS_QEMU") or f"qemu-system-{guest_arch()}"
+
+
 def requires_arch(*arches: str, reason: str):
     """Skip a test or test class unless the guest is one of `arches`.
 

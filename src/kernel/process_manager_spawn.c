@@ -7,6 +7,7 @@
 #include "kmem.h"
 #include "serial.h"
 #include "process_manager.h"
+#include "sync/spinlock.h"
 #include "capability.h"
 #include "device_window.h"
 #include "pci_config.h"
@@ -262,16 +263,73 @@ uint32_t pm_find_module_index_by_name(const char* name) {
     return 0xFFFFFFFFu;
 }
 
+/* Guards the g_pm.apps list against the reap path, which releases an ended
+ * process's slot from whichever CPU and context reaps it (pm_app_release_pid):
+ * the list's structure (a walk against PM's list_alloc) and the claim of a slot
+ * for release. Never held across wasmos_app_stop or a reap -- PM reaps its own
+ * children, and the reap takes this lock. */
+static ksync_spinlock_t g_pm_apps_lock;
+
 static pm_app_state_t* pm_find_app_slot(void) {
+    pm_app_state_t* found = 0;
     list_iter_t it;
+    ksync_spinlock_lock(&g_pm_apps_lock);
     pm_app_state_t* slot = (pm_app_state_t*)list_first(&g_pm.apps, &it);
     while (slot) {
         if (!slot->in_use) {
-            return slot;
+            found = slot;
+            break;
         }
         slot = (pm_app_state_t*)list_next(&it);
     }
-    return (pm_app_state_t*)list_alloc(&g_pm.apps);
+    if (!found) {
+        found = (pm_app_state_t*)list_alloc(&g_pm.apps);
+    }
+    ksync_spinlock_unlock(&g_pm_apps_lock);
+    return found;
+}
+
+/* Tear down the app in `slot` if it still belongs to `pid`: stop its runtime
+ * instance and reset the slot, which frees the image PM copied for it. The
+ * claim -- clearing the slot's pid under g_pm_apps_lock -- makes exactly one
+ * caller do it when the child's own exit path and the reap both try; the other
+ * finds the pid gone and returns. */
+static void pm_app_release_slot(pm_app_state_t* slot, uint32_t pid) {
+    uint8_t claimed = 0;
+    ksync_spinlock_lock(&g_pm_apps_lock);
+    if (slot->in_use && slot->pid == pid) {
+        slot->pid = 0;
+        claimed = 1;
+    }
+    ksync_spinlock_unlock(&g_pm_apps_lock);
+    if (!claimed) {
+        return;
+    }
+    wasmos_app_stop(&slot->app);
+    ksync_spinlock_lock(&g_pm_apps_lock);
+    pm_slot_reset(slot);
+    ksync_spinlock_unlock(&g_pm_apps_lock);
+}
+
+void pm_app_release_pid(uint32_t pid) {
+    pm_app_state_t* found = 0;
+    list_iter_t it;
+    if (pid == 0) {
+        return;
+    }
+    ksync_spinlock_lock(&g_pm_apps_lock);
+    pm_app_state_t* slot = (pm_app_state_t*)list_first(&g_pm.apps, &it);
+    while (slot) {
+        if (slot->in_use && slot->pid == pid) {
+            found = slot;
+            break;
+        }
+        slot = (pm_app_state_t*)list_next(&it);
+    }
+    ksync_spinlock_unlock(&g_pm_apps_lock);
+    if (found) {
+        pm_app_release_slot(found, pid);
+    }
 }
 
 /* Startup values reach the child through the spawn-info contract (see
@@ -313,7 +371,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         if (wasmos_app_parse(state->blob, state->blob_size, &desc) != 0) {
             klog_write("[pm] app parse failed\n");
             process_set_exit(process, -1, PROC_EXIT_REASON_START_FAILED);
-            pm_slot_reset(state);
+            pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
             preempt_enable();
 #endif
@@ -340,7 +398,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
             (si_phys = xfer_buffer_object_phys(&si_xfer.buffer)) == 0u) {
             klog_write("[pm] spawn info alloc failed\n");
             process_set_exit(process, -1, PROC_EXIT_REASON_START_FAILED);
-            pm_slot_reset(state);
+            pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
             preempt_enable();
 #endif
@@ -404,7 +462,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
                              state->entry_argc) != 0) {
             klog_write("[pm] app start failed\n");
             process_set_exit(process, -1, PROC_EXIT_REASON_START_FAILED);
-            pm_slot_reset(state);
+            pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
             preempt_enable();
 #endif
@@ -424,8 +482,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         process_set_exit_status(process, 0);
     }
 
-    wasmos_app_stop(&state->app);
-    pm_slot_reset(state);
+    pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
     preempt_enable();
 #endif
@@ -580,7 +637,9 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
 /* Installs caps as the child's spawn profile. Each memory-mapped window is
  * mapped into the kernel first (device_window_map), since the io_region_* host
  * calls reach it through that mapping; a window that cannot be mapped refuses
- * the spawn like any other grant the kernel cannot honour. */
+ * the spawn like any other grant the kernel cannot honour, and drops the
+ * windows already mapped. The profile then owns each window reference until the
+ * child is reaped (capability_set_spawn_profile). */
 static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
     process_t* proc = 0;
     capability_region_t regions[WASMOS_REGION_LIMIT];
@@ -599,6 +658,7 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
         if (caps->regions[i].kind == WASMOS_REGION_GRANT_MMIO &&
             device_window_map(caps->regions[i].base, caps->regions[i].length, &regions[i].kva) !=
                 0) {
+            capability_release_region_windows(regions, i);
             return PM_SPAWN_INTERNAL_ERR_CAPS_APPLY;
         }
     }
@@ -1602,39 +1662,35 @@ void pm_check_waits(uint32_t pm_context_id) {
     }
 }
 
-/* Collects PM's own exited children once per dispatch: for each in-use app slot
- * whose process has exited, stops the wasm instance, frees the slot's owned blob
- * pages and clears the slot.  `owner` is PM's own process_t, needed because
- * process_wait enforces the parent check — so this only reaps children PM
- * itself spawned, never a CLI's.
+/* Collects PM's own exited children once per dispatch by reaping them: the reap
+ * releases the child's app (pm_app_release_pid), so this owes no teardown of its
+ * own.  `owner` is PM's own process_t, needed because process_wait enforces the
+ * parent check -- so this only reaps children PM itself spawned, never a CLI's,
+ * whose reap comes from their own parent's wait.
  *
  * Deliberately non-blocking: process_get_exit_status is tested first, so
  * process_wait is only ever reached on an already-exited child and cannot park
- * PM.  A still-running app is skipped and retried next dispatch. */
+ * PM.  A still-running app is skipped and retried next dispatch.  The walk drops
+ * g_pm_apps_lock around the wait, because the reap takes it; the array-chunk list
+ * keeps the iterator valid across slots released meanwhile. */
 void pm_reap_apps(process_t* owner) {
     if (!owner) {
         return;
     }
     list_iter_t it;
+    ksync_spinlock_lock(&g_pm_apps_lock);
     pm_app_state_t* app = (pm_app_state_t*)list_first(&g_pm.apps, &it);
     while (app) {
-        if (!app->in_use || app->pid == 0) {
-            app = (pm_app_state_t*)list_next(&it);
-            continue;
-        }
+        uint32_t pid = app->in_use ? app->pid : 0;
+        ksync_spinlock_unlock(&g_pm_apps_lock);
         int32_t exit_status = 0;
-        if (process_get_exit_status(app->pid, &exit_status) != 0) {
-            app = (pm_app_state_t*)list_next(&it);
-            continue;
+        if (pid != 0 && process_get_exit_status(pid, &exit_status) == 0) {
+            (void)process_wait(owner, pid, &exit_status);
         }
-        if (process_wait(owner, app->pid, &exit_status) != 0) {
-            app = (pm_app_state_t*)list_next(&it);
-            continue;
-        }
-        wasmos_app_stop(&app->app);
-        pm_slot_reset(app);
+        ksync_spinlock_lock(&g_pm_apps_lock);
         app = (pm_app_state_t*)list_next(&it);
     }
+    ksync_spinlock_unlock(&g_pm_apps_lock);
 }
 
 /* Spawn by boot-module index, replying IMMEDIATELY (PROC_IPC_SPAWN).  arg0 =

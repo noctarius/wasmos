@@ -7,6 +7,11 @@
 #include "physmem.h"
 #include "sync/spinlock.h"
 #include "memory.h"
+#include "cpu_local.h"
+#include "tlb_shootdown.h"
+#if WASMOS_SMP
+#include "arch/x86_64/lapic.h"
+#endif
 #include <stdint.h>
 
 /* Serialises every change to the page tables. The kernel half of every root
@@ -186,10 +191,69 @@ static void invlpg(uint64_t virt) {
 }
 
 /* invlpg is a per-CPU instruction: this flushes the entry on the executing CPU
- * only.  There is no TLB shootdown IPI, so a mapping changed on one CPU stays
- * stale in another CPU's TLB until that CPU reloads CR3. */
+ * only.  paging_invalidate_range_all reaches the other CPUs. */
 void paging_invalidate(uint64_t virt) {
     invlpg(virt);
+}
+
+/* Ranges longer than this drop the whole TLB instead of going page by page. */
+#define TLB_LOCAL_PAGE_LIMIT 64u
+#define X86_CR4_PGE (1ULL << 7)
+
+/* Drop every translation on this CPU, global ones included. A CR3 reload
+ * keeps global entries; clearing CR4.PGE flushes them too (SDM Vol. 3A
+ * 4.10.4.1), and restoring it re-enables global pages. */
+static void tlb_flush_all_local(void) {
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    if (cr4 & X86_CR4_PGE) {
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4 & ~X86_CR4_PGE) : "memory");
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+        return;
+    }
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    WRITE_CR3(cr3);
+}
+
+void arch_tlb_invalidate_local(uint64_t va, uint64_t len) {
+    uint64_t start = va & ~0xFFFULL;
+    uint64_t end = va + len;
+    if (end < va || (end - start) / 0x1000ULL > TLB_LOCAL_PAGE_LIMIT) {
+        tlb_flush_all_local();
+        return;
+    }
+    for (uint64_t page = start; page < end; page += 0x1000ULL) {
+        invlpg(page);
+    }
+}
+
+/* The shootdown signal is the NMI: a target spinning with interrupts masked
+ * still takes it (tlb_shootdown.h). x86_nmi_handler services the request. */
+void arch_tlb_shootdown_signal(uint32_t cpu) {
+#if WASMOS_SMP
+    if (cpu < WASMOS_MAX_CPUS) {
+        lapic_send_nmi(g_cpus[cpu].arch.apic_id);
+    }
+#else
+    (void)cpu;
+#endif
+}
+
+uint32_t arch_tlb_shootdown_self(void) {
+    return cpu_local()->cpu_id;
+}
+
+uint64_t paging_root_frame(uint64_t root_table) {
+    return root_table;
+}
+
+void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
+#if WASMOS_SMP
+    tlb_shootdown_range(virt, len);
+#else
+    arch_tlb_invalidate_local(virt, len);
+#endif
 }
 
 /* x86_64 instruction fetch snoops data writes, so freshly written code needs no
@@ -767,9 +831,10 @@ static int paging_map_4k_in_root_locked(uint64_t root_table, uint64_t virt, uint
     }
     if (pt[pt_idx] & PT_FLAG_PRESENT) {
         /* Allow explicit remap updates (e.g. shared-memory overlays on wasm
-         * linear pages) by replacing present 4K PTEs in place. */
+         * linear pages) by replacing present 4K PTEs in place. The old
+         * translation may be cached on any CPU running this root. */
         pt[pt_idx] = (phys & ~0xFFFULL) | map_flags;
-        invlpg(virt);
+        paging_invalidate_range_all(virt, 0x1000ULL);
         return 0;
     }
     pt[pt_idx] = (phys & ~0xFFFULL) | map_flags;
@@ -927,8 +992,32 @@ static int paging_unmap_4k_in_root_locked(uint64_t root_table, uint64_t virt) {
 int paging_unmap_4k_in_root(uint64_t root_table, uint64_t virt) {
     ksync_spinlock_lock(&g_paging_lock);
     int rc = paging_unmap_4k_in_root_locked(root_table, virt);
+    if (rc == 0) {
+        paging_invalidate_range_all(virt, 0x1000ULL);
+    }
     ksync_spinlock_unlock(&g_paging_lock);
     return rc;
+}
+
+/* Every present page is cleared first, with only the local INVLPG each, and
+ * then the whole range goes in one paging_invalidate_range_all. */
+int paging_unmap_range_in_root(uint64_t root_table, uint64_t virt, uint64_t len) {
+    uint32_t unmapped = 0;
+    if (!root_table) {
+        return -1;
+    }
+    uint64_t start = virt & ~0xFFFULL;
+    ksync_spinlock_lock(&g_paging_lock);
+    for (uint64_t page = start; page < virt + len; page += 0x1000ULL) {
+        if (paging_unmap_4k_in_root_locked(root_table, page) == 0) {
+            unmapped++;
+        }
+    }
+    if (unmapped != 0u) {
+        paging_invalidate_range_all(start, virt + len - start);
+    }
+    ksync_spinlock_unlock(&g_paging_lock);
+    return (int)unmapped;
 }
 
 /* paging_map_4k_in_root against the executing CPU's live CR3, so on a user CR3

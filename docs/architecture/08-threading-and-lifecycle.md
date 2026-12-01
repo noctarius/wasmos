@@ -433,7 +433,11 @@ Markers emitted to the serial log:
    the process `stack_top` for a main thread (which has no kstack of its own).
    Ring3 interrupts and syscalls always land on the current thread's kernel
    stack, so a thread blocked in a syscall keeps its frame while a sibling
-   enters the kernel.
+   enters the kernel. Inside a WARP ring-3 call `top` is
+   `thread_t.warp_r3_entry_sp`. Everything below the entry stack is dead while
+   the thread runs in user mode, and it is the only stack the kernel uses on
+   that thread's behalf then: a user-mode context is resumed with it as its
+   kernel sp, and a ring-3 preemption runs `process_preempt_trampoline` on it.
 
 7. **`blocking_transition` guards against lost wakes.** When a thread sets
    `blocking_transition = 1` and begins saving its context, a concurrent

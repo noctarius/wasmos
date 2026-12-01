@@ -107,6 +107,7 @@
         "test_preempt_smoke.py",
         "test_threading_ipc_stress.py",
         "test_timer_tick.py",
+        "test_tlb_shootdown.py",
         "test_work_stealing.py",
         "test_xfer_map_alias.py"
       ]
@@ -209,6 +210,7 @@
         "test_boot_diagnosis.py",
         "test_cli_echo_match.py",
         "test_configure_cli.py",
+        "test_display_probe_binary.py",
         "test_make_wasmos_app_capabilities.py"
       ]
     }

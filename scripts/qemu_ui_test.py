@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 import argparse
-import shutil
 import subprocess
 import sys
 import time
 
 from qemu_test_framework import (
+    guest_qemu_binary,
     QemuConfig,
     QemuSession,
     default_config,
@@ -16,7 +16,7 @@ PREFERRED_DISPLAYERS = ["cocoa", "gtk", "sdl", "dbus", "curses"]
 
 
 def _available_display_backends() -> list[str]:
-    qemu_bin = shutil.which("qemu-system-x86_64") or "qemu-system-x86_64"
+    qemu_bin = guest_qemu_binary()
     try:
         result = subprocess.run(
             [qemu_bin, "-display", "help"],

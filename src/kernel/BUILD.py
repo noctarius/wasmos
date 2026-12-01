@@ -26,6 +26,7 @@ ARCH = {
             "arch/x86_64/platform_x86_64.c",
             "arch/x86_64/pci_cfg_x86_64.c",
             "arch/x86_64/timer_x86_64.c",
+            "tlb_shootdown.c",
         ],
         # Compiled with the WARP glue, only when WARP is the runtime. The SJLJ
         # unwinder is dormant (WARP compiles with Dwarf -fexceptions) and its

@@ -36,6 +36,21 @@ void kernel_boot_kpanic_stop_test(void);
  * other vector or architecture it logs that and returns. Boot CPU only. */
 void kernel_boot_exception_test(void);
 
+/* With the boot option debug.tlb_shootdown_test=1, check that
+ * paging_invalidate_range_all reaches every CPU: a reader pinned to each
+ * started CPU but CPU 0 caches a translation of a kernel-half test page, the
+ * page is remapped to a different frame and invalidated, and each reader
+ * reads it again. Logs "[tlb-test] cpu=<n> read=<mark> new|stale" per reader
+ * and "[tlb-test] done readers=<n> stale=<n>". Call once the CPUs are up. */
+void kernel_boot_tlb_shootdown_test(uint32_t init_pid);
+
+/* With the boot option debug.asid_test=1 on aarch64, check that a translation
+ * cached under one root never answers under another: two roots map one
+ * supervisor VA to different frames and the boot CPU reads it while switching
+ * between them. Logs "[asid-test] done reads=<n> wrong=<n>". Elsewhere it logs
+ * that it needs aarch64. */
+void kernel_boot_asid_test(void);
+
 /* With the boot option debug.el0_fault_test=all, spawn under `init_pid` one
  * EL0 fault probe per class kernel_ring3_spawn_el0_fault_probe knows, logging
  * "[el0-fault-test] <class> pid=<pid>" for each, so a test can check that every

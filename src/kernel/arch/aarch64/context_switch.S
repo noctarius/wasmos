@@ -29,7 +29,10 @@
 .set SPSR_MODE_MASK, 0xf
 /* Offset of cpu_local_t.cpu_id; cpu_aarch64.c asserts it. */
 .set CPU_LOCAL_CPU_ID_OFFSET, 8
-.set OA_MASK_LO, 0xfffffffff000
+.set ROOT_ASID_SHIFT, 48
+.set ROOT_ASID_MASK, 0xff
+/* paging.c's ASID_OVERFLOW: a root on it drops the ASID's entries on entry. */
+.set ASID_OVERFLOW, 0xff
 
 .section .text
 
@@ -54,18 +57,23 @@ restore_context:
     mov x1, x2
 2:
     mov sp, x1
-    /* A different TTBR0 table: switch and drop the old root's translations
-     * (no ASIDs yet, as in paging_switch_root). */
+    /* A different root (TTBR0 value, ASID included): switch. The old root's
+     * entries stay cached under its own ASID; a root on ASID_OVERFLOW drops
+     * that ASID's entries first, as paging_switch_root does. */
     ldr x1, [x0, #CTX_ROOT]
     cbz x1, 1f
     mrs x2, ttbr0_el1
-    and x2, x2, #OA_MASK_LO
     cmp x1, x2
     b.eq 1f
     msr ttbr0_el1, x1
     isb
+    lsr x2, x1, #ROOT_ASID_SHIFT
+    and x2, x2, #ROOT_ASID_MASK
+    cmp x2, #ASID_OVERFLOW
+    b.ne 1f
+    lsl x2, x2, #ROOT_ASID_SHIFT
     dsb ishst
-    tlbi vmalle1is
+    tlbi aside1is, x2
     dsb ish
     isb
 1:
@@ -127,7 +135,6 @@ context_switch:
     mrs x9, sp_el0
     str x9, [x0, #CTX_USER_SP]
     mrs x9, ttbr0_el1
-    and x9, x9, #OA_MASK_LO
     str x9, [x0, #CTX_ROOT]
     mov x0, x1
     b restore_context
@@ -167,7 +174,6 @@ arch_call_on_stack_resumable:
     mrs x9, sp_el0
     str x9, [x0, #CTX_USER_SP]
     mrs x9, ttbr0_el1
-    and x9, x9, #OA_MASK_LO
     str x9, [x0, #CTX_ROOT]
     mov x0, x1
     mov x1, x2

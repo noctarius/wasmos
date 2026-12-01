@@ -565,19 +565,33 @@ static uint32_t console_ring_publish(uint8_t slot, const char* s) {
     return published;
 }
 
-int console_ring_drained(void) {
+/* Attach `rb` to the registered console ring. Returns 0, or -1 when none is
+ * registered. Caller holds g_serial_lock, and keeps holding it for as long as it
+ * reads through `rb`: klog_release_ring clears the registration under that lock
+ * and the vt's buffer is freed only after, so the lock is what keeps the ring's
+ * memory alive between the lookup and the read. */
+static int console_ring_attach_locked(wasmos_ringbuf_t* rb) {
     uint64_t phys = klog_ring_phys();
     if (!phys) {
-        return 1;
+        return -1;
     }
     if (g_serial_high_alias_enabled && phys < KERNEL_HIGHER_HALF_BASE) {
         phys += KERNEL_HIGHER_HALF_BASE;
     }
+    return wasmos_ringbuf_attach(rb, ptr_cast(void, phys), *serial_klog_ring_bytes_slot()) == 0
+               ? 0
+               : -1;
+}
+
+int console_ring_drained(void) {
     wasmos_ringbuf_t rb;
-    if (wasmos_ringbuf_attach(&rb, ptr_cast(void, phys), *serial_klog_ring_bytes_slot()) != 0) {
-        return 1;
+    int drained = 1;
+    ksync_spinlock_lock(serial_lock_ptr());
+    if (console_ring_attach_locked(&rb) == 0) {
+        drained = wasmos_ringbuf_is_empty(&rb) ? 1 : 0;
     }
-    return wasmos_ringbuf_is_empty(&rb) ? 1 : 0;
+    ksync_spinlock_unlock(serial_lock_ptr());
+    return drained;
 }
 
 /* Deliver a pending klog doorbell to the registered consumer.  Called from the
@@ -848,33 +862,32 @@ void console_write_tty(uint32_t tty, const char* s) {
 }
 
 /* The registered console ring's read index (free-running), or 0 when none is
- * registered. It moves only when the vt consumes records. */
+ * registered. It moves only when the vt consumes records. Takes g_serial_lock
+ * (console_ring_attach_locked). */
 static uint32_t console_ring_read_index(void) {
-    uint64_t phys = klog_ring_phys();
-    if (!phys) {
-        return 0;
+    wasmos_ringbuf_t rb;
+    uint32_t read = 0;
+    ksync_spinlock_lock(serial_lock_ptr());
+    if (console_ring_attach_locked(&rb) == 0) {
+        read = __atomic_load_n(&rb.hdr->read, __ATOMIC_ACQUIRE);
     }
-    if (g_serial_high_alias_enabled && phys < KERNEL_HIGHER_HALF_BASE) {
-        phys += KERNEL_HIGHER_HALF_BASE;
-    }
-    const wasmos_ringbuf_hdr_t* hdr = ptr_cast(const wasmos_ringbuf_hdr_t, phys);
-    return __atomic_load_n(&hdr->read, __ATOMIC_ACQUIRE);
+    ksync_spinlock_unlock(serial_lock_ptr());
+    return read;
 }
 
-/* Free bytes in the registered console ring, or 0 when none is registered. */
+/* Free bytes in the registered console ring, or 0 when none is registered.
+ * Takes g_serial_lock (console_ring_attach_locked); called under the
+ * console-space event's lock, so the order is that event's lock, then the
+ * serial lock, and nothing holding the serial lock takes the event's. */
 static uint32_t console_ring_free_bytes(void) {
-    uint64_t phys = klog_ring_phys();
-    if (!phys) {
-        return 0;
-    }
-    if (g_serial_high_alias_enabled && phys < KERNEL_HIGHER_HALF_BASE) {
-        phys += KERNEL_HIGHER_HALF_BASE;
-    }
     wasmos_ringbuf_t rb;
-    if (wasmos_ringbuf_attach(&rb, ptr_cast(void, phys), *serial_klog_ring_bytes_slot()) != 0) {
-        return 0;
+    uint32_t free_bytes = 0;
+    ksync_spinlock_lock(serial_lock_ptr());
+    if (console_ring_attach_locked(&rb) == 0) {
+        free_bytes = wasmos_ringbuf_free(&rb);
     }
-    return wasmos_ringbuf_free(&rb);
+    ksync_spinlock_unlock(serial_lock_ptr());
+    return free_bytes;
 }
 
 /* Park the calling thread until the console ring has room for a record of

@@ -31,15 +31,6 @@
  * receiver drains it; none is ever refused. Kept as a separate constant so
  * IPC_QUEUE_DEPTH remains what it says: the depth a sender sees. */
 #define IPC_QUEUE_SLOTS (IPC_QUEUE_DEPTH + 1u)
-/* Destinations one endpoint remembers having sent to, so its teardown can tell
- * them it is gone (WASMOS_IPC_HANGUP). Sized for what a client actually talks
- * to -- the filesystem, the console, the process manager, the compositor, the
- * font service, the network stack -- with room to spare. An endpoint that
- * exceeds it, or whose hangup record cannot be allocated, records the overflow
- * rather than evicting silently, and its teardown reports it: the untracked
- * destinations keep that client's state, which is a leak, and a leak nobody can
- * see is the part worth avoiding. */
-#define IPC_ENDPOINT_CONTACTS_MAX 8
 /* Endpoints per kmem chunk of the endpoint table. A growth granularity, not a
  * ceiling -- see IPC_ENDPOINT_PER_CONTEXT_MAX for the actual bound. */
 #define IPC_ENDPOINT_TABLE_CHUNK 16u
@@ -408,6 +399,8 @@ void ipc_select_signal(struct ipc_select* sel, uint32_t ep_id);
  */
 void ipc_test_set_next_endpoint_id(uint32_t next_id, int wrapped);
 int ipc_test_set_notify_count(uint32_t endpoint, uint32_t value);
+/* Destinations `endpoint` currently owes a hangup; 0 for an unknown endpoint. */
+uint32_t ipc_test_contact_count(uint32_t endpoint);
 #endif
 
 #endif

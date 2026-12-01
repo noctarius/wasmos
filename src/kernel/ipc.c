@@ -68,14 +68,15 @@ typedef struct {
     uint32_t last_refused_source;
     sched_event_t event;        /* supports N waiters */
     poll_struct_t* poll_struct; /* lazily allocated; notified on send */
-    /* The hangups this endpoint's teardown owes, one per destination it has
-     * sent to. Recording it under the DESTINATION's lock is impossible -- that
-     * would need two endpoint locks -- so it is recorded under this endpoint's
+    /* The hangups this endpoint's teardown owes, one per live destination it
+     * has sent to; a destination's release drops its records here
+     * (ipc_endpoints_drop_dead_contacts_locked). Recording it under the DESTINATION's lock is
+     * impossible -- that would need two endpoint locks -- so it is recorded under this endpoint's
      * own lock by ipc_endpoint_note_contact, after the send completes. */
     ipc_owed_t* contacts;
     uint32_t contact_count;
-    /* Set when a destination could not be recorded: the list was full or its
-     * record could not be allocated. Reported at teardown, because the
+    /* Set when a destination could not be recorded because its record could
+     * not be allocated. Reported at teardown, because the
      * consequence -- that destination never hears this endpoint die, and holds
      * its state -- is otherwise invisible. */
     uint32_t contacts_overflowed;
@@ -525,10 +526,17 @@ static int ipc_endpoint_has_contact(const ipc_endpoint_t* ep, uint32_t destinati
 /* Remember that `source` has sent to `destination`, so tearing `source` down can
  * tell `destination` it is gone.
  *
- * Idempotent per pair, and bounded: a full list, or a record that cannot be
- * allocated, sets contacts_overflowed rather than evicting, because evicting
- * would silently pick which peer never learns this endpoint died. Takes the
- * SOURCE endpoint's lock and no other, and allocates with no lock held.
+ * Idempotent per pair and unbounded: the list holds one record per LIVE
+ * destination, because ipc_endpoints_release_owner drops the records naming
+ * the endpoints it releases. A record that cannot be allocated sets
+ * contacts_overflowed, because that destination will never learn this endpoint
+ * died. Takes the SOURCE endpoint's lock and no other, and allocates with no
+ * lock held.
+ *
+ * A destination released between the send and the record's insertion would
+ * leave a record that release already looked for and missed, so the insertion
+ * is followed by a check that the destination still exists; a record for one
+ * that does not is taken back out.
  *
  * Kernel-owned endpoints are skipped: they are never torn down
  * (ipc_endpoints_release_owner ignores context 0), so a record would never be
@@ -554,11 +562,6 @@ static void ipc_endpoint_note_contact(uint32_t source, uint32_t destination) {
         ksync_spinlock_unlock(&src->lock);
         return;
     }
-    if (src->contact_count >= IPC_ENDPOINT_CONTACTS_MAX) {
-        src->contacts_overflowed = 1u;
-        ksync_spinlock_unlock(&src->lock);
-        return;
-    }
     ksync_spinlock_unlock(&src->lock);
 
     record = (ipc_owed_t*)kmem_alloc(sizeof(*record));
@@ -567,14 +570,14 @@ static void ipc_endpoint_note_contact(uint32_t source, uint32_t destination) {
         kmem_free(record);
         return;
     }
-    /* Re-checked: another send from this endpoint may have recorded the same
-     * destination, or filled the list, while the lock was dropped. */
-    if (!record || src->contact_count >= IPC_ENDPOINT_CONTACTS_MAX) {
+    if (!record) {
         src->contacts_overflowed = 1u;
         ksync_spinlock_unlock(&src->lock);
         kmem_free(record);
         return;
     }
+    /* Re-checked: another send from this endpoint may have recorded the same
+     * destination while the lock was dropped. */
     if (ipc_endpoint_has_contact(src, destination)) {
         ksync_spinlock_unlock(&src->lock);
         kmem_free(record);
@@ -584,6 +587,30 @@ static void ipc_endpoint_note_contact(uint32_t source, uint32_t destination) {
     record->next = src->contacts;
     src->contacts = record;
     src->contact_count++;
+    ksync_spinlock_unlock(&src->lock);
+
+    /* The destination's release either ran after the insertion, and dropped the
+     * record itself, or before this lookup, which then fails. */
+    ipc_endpoint_t* dst = ipc_endpoint_get(destination);
+    if (dst) {
+        ksync_spinlock_unlock(&dst->lock);
+        return;
+    }
+    src = ipc_endpoint_acquire(source, IPC_ENDPOINT_TYPE_MESSAGE, &rc);
+    if (!src) {
+        /* The source's own teardown took the record into its batch, whose
+         * delivery discards a hangup with no destination. */
+        return;
+    }
+    for (ipc_owed_t** link = &src->contacts; *link; link = &(*link)->next) {
+        if (*link == record) {
+            *link = record->next;
+            src->contact_count--;
+            ksync_spinlock_unlock(&src->lock);
+            kmem_free(record);
+            return;
+        }
+    }
     ksync_spinlock_unlock(&src->lock);
 }
 
@@ -881,7 +908,7 @@ typedef struct {
     ipc_owed_t* deliver;
     /* Hangups that were owed TO a dying endpoint and are now owed to no one. */
     ipc_owed_t* discard;
-    /* Endpoints whose contact list overflowed, so peers keep their state. */
+    /* Endpoints that could not record a destination, so peers keep their state. */
     uint32_t overflowed;
 } ipc_hangup_batch_t;
 
@@ -980,6 +1007,35 @@ static void ipc_owed_deliver(ipc_owed_t* record) {
  * by the teardown and its ipc_recv_blocking_for re-resolve then answers
  * IPC_ERR_PEER_GONE. Context 0 is ignored, since it is the "no context"
  * sentinel and matching on it would release endpoints indiscriminately. */
+/* Drop, from every surviving endpoint, the hangup records whose destination no
+ * longer exists. Caller holds g_endpoint_table_lock and has just released a
+ * context's endpoints.
+ *
+ * A server records each client it replies to, so without this its list would
+ * grow by one record per client it ever served, and every send would scan
+ * them. Run at each release, it keeps each list to the destinations that are
+ * alive, at the cost of one walk over all contacts per ended context. The lock
+ * order is table -> endpoint, so each ep->lock nests inside the table lock. */
+static void ipc_endpoints_drop_dead_contacts_locked(ipc_hangup_batch_t* batch) {
+    list_iter_t it;
+    for (ipc_endpoint_t* ep = (ipc_endpoint_t*)idtable_first(&g_endpoint_table, &it); ep;
+         ep = (ipc_endpoint_t*)idtable_next(&it)) {
+        ksync_spinlock_lock(&ep->lock);
+        for (ipc_owed_t** link = &ep->contacts; *link;) {
+            ipc_owed_t* record = *link;
+            if (idtable_get(&g_endpoint_table, record->destination)) {
+                link = &record->next;
+                continue;
+            }
+            *link = record->next;
+            ep->contact_count--;
+            record->next = batch->discard;
+            batch->discard = record;
+        }
+        ksync_spinlock_unlock(&ep->lock);
+    }
+}
+
 void ipc_endpoints_release_owner(uint32_t owner_context_id) {
     ipc_hangup_batch_t batch = {0};
 
@@ -994,6 +1050,7 @@ void ipc_endpoints_release_owner(uint32_t owner_context_id) {
     ksync_spinlock_unlock(&g_select_table_lock);
     ksync_spinlock_lock(&g_endpoint_table_lock);
     (void)idtable_release_owner(&g_endpoint_table, owner_context_id, ipc_endpoint_teardown, &batch);
+    ipc_endpoints_drop_dead_contacts_locked(&batch);
     for (ipc_owed_t** link = &g_context_watches; *link;) {
         ipc_owed_t* record = *link;
         if (record->owner_context_id != owner_context_id) {
@@ -1036,8 +1093,8 @@ void ipc_endpoints_release_owner(uint32_t owner_context_id) {
     if (batch.overflowed) {
         /* serial_printf_unlocked, not klog: this file is linked into the host
          * unit tests, which provide the serial shim and not the kernel log. */
-        serial_printf_unlocked("[ipc] context %u: %u endpoint(s) outgrew their hangup "
-                               "records; some peers keep the client's state\n",
+        serial_printf_unlocked("[ipc] context %u: %u endpoint(s) could not record a hangup "
+                               "destination; some peers keep the client's state\n",
                                (unsigned)owner_context_id,
                                (unsigned)batch.overflowed);
     }
@@ -1552,6 +1609,17 @@ int ipc_test_set_notify_count(uint32_t endpoint, uint32_t value) {
     ep->notify_count = value;
     ksync_spinlock_unlock(&ep->lock);
     return IPC_OK;
+}
+
+uint32_t ipc_test_contact_count(uint32_t endpoint) {
+    ipc_endpoint_t* ep = ipc_endpoint_get(endpoint);
+    uint32_t count = 0;
+    if (!ep) {
+        return 0;
+    }
+    count = ep->contact_count;
+    ksync_spinlock_unlock(&ep->lock);
+    return count;
 }
 #endif
 

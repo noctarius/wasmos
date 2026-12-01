@@ -316,6 +316,10 @@ linked feature documents for rationale and rollout plans.
   but had not completed. A native module's entry runs inside its start hook, so
   a native driver that returns non-zero is reported `START_FAILED` (TODO in
   `pm_app_entry`). The supervisor reads it from `PROC_IPC_CHILD_EXITED`.
+- An endpoint's hangup destinations have no fixed count: one record per live
+  endpoint it has sent to, and each release drops the records naming the
+  endpoints it released (`ipc_endpoints_drop_dead_contacts_locked`). A boot's
+  process-manager endpoint holds about 75. Host-tested in `test_ipc` (H9, H10).
 - `PROC_IPC_SPAWN_WATCHED` spawns from a path with the spawner watching:
   `PROC_IPC_CHILD_READY` / `PROC_IPC_CHILD_EXITED` (pid, status, reason) go to a
   notify endpoint the spawner owns, reserved before the child exists and

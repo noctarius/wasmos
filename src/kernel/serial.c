@@ -962,7 +962,10 @@ void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
                 rest += console_ring_publish(slot, rest);
             } else {
                 /* The vt has not drained for CONSOLE_SPACE_WAIT_MS, or is gone:
-                 * fall back to COM1 rather than stall the writer behind it. */
+                 * fall back to COM1 rather than stall the writer behind it, and
+                 * for the rest of this write too -- every later chunk would
+                 * find the same full ring and stall another wait. */
+                may_wait = 0;
                 for (; *rest; ++rest) {
                     if (*rest == '\n') {
                         serial_transmit('\r');

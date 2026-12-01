@@ -79,9 +79,9 @@ void console_write_tty(uint32_t tty, const char* s);
  * vt to drain the ring when the ring is full, instead of transmitting the overflow on
  * COM1 ahead of the text still queued there. So its output reaches the slot whole and in
  * order however far it runs ahead of the vt. Kernel log, the ring's owner, and a caller
- * with no thread keep console_write_tty's COM1 fallback, as does any writer once a wait
- * has lasted CONSOLE_SPACE_WAIT_MS. Must be called with no spinlock held, from a host
- * call; it may block. */
+ * with no thread keep console_write_tty's COM1 fallback, as does a writer for the rest of
+ * its write once a wait has lasted CONSOLE_SPACE_WAIT_MS with no progress. Must be called
+ * with no spinlock held, from a host call; it may block. */
 void console_write_slot(uint32_t tty, const char* p, uint32_t len);
 
 /* Wake the writers console_write_slot parked on a full ring. Called by the ring's owner

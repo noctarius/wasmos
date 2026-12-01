@@ -785,64 +785,14 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
     return 0;
 }
 
-/* How long a spawn's filesystem read may take before the PM gives up on it.
+/* How long one step of a path read (STAT, OPEN, or one READ) may take before the
+ * PM gives up on the read and fails its request.
  *
  * Generous: a cold read through a filesystem driver, a partition proxy and a
  * disk backend, on a machine still bringing itself up. It is a DEADLINE, not a
- * latency budget -- reaching it means the answer is never coming. */
+ * latency budget -- reaching it means the answer is never coming. The run loop
+ * notices it within one poll interval (WASMOS_PM_POLL_INTERVAL_MS). */
 #define PM_FS_REPLY_TIMEOUT_MS 15000u
-/* One sleep's length. Only a backstop: a reply wakes the sleeper immediately, so
- * this decides how promptly the DEADLINE is noticed when no reply ever comes,
- * not how promptly a reply is seen. Long enough that a silent wait costs a
- * handful of wakes rather than a poll. */
-#define PM_FS_REPLY_SLICE_MS 250u
-
-/* Wait for the FS reply to `request_id`, bounded.
- *
- * The bound is the point. This blocked without one, so a filesystem that
- * accepted a read and then died -- a driver whose mount failed after the rule
- * spawned it -- parked the PROCESS MANAGER for the rest of the boot. Nothing
- * else spawns, so the system stops without a fault to look at: every process
- * blocked, fs-manager idle with an empty queue, and no clue which request was
- * outstanding.
- *
- * On the deadline the spawn fails with a reason its caller can report, which is
- * recoverable in a way a hung PM is not.
- *
- * A reply for another request is discarded, as before: ids are the PM's own and
- * an unmatched one is a stale reply to a request already abandoned. Each such
- * message restarts the wait, which is correct -- the deadline covers the reply
- * being ABSENT, and a message arriving proves the peer is alive. */
-static int pm_recv_fs_reply(uint32_t source_context_id, uint32_t source_endpoint,
-                            uint32_t request_id, ipc_message_t* out_msg) {
-    ipc_message_t msg;
-    /* The deadline is kept HERE, in ticks, because ipc_endpoint_wait_for cannot
-     * report one: it returns IPC_OK whether it was woken or its timeout expired,
-     * so its timeout bounds one sleep and says nothing about the whole wait. */
-    const uint64_t deadline = timer_ticks() + timer_ms_to_ticks(PM_FS_REPLY_TIMEOUT_MS);
-    for (;;) {
-        int rc = ipc_recv_for(source_context_id, source_endpoint, &msg);
-        if (rc == IPC_OK) {
-            if (msg.request_id != request_id) {
-                continue;
-            }
-            if (out_msg) {
-                *out_msg = msg;
-            }
-            return 0;
-        }
-        if (rc != IPC_EMPTY) {
-            return PM_SPAWN_INTERNAL_ERR_RECV;
-        }
-        if (timer_ticks() >= deadline) {
-            klog_write("[pm] fs reply timed out; the filesystem never answered\n");
-            return PM_SPAWN_INTERNAL_ERR_RECV;
-        }
-        /* Sleep rather than re-poll. The slice bounds one sleep so the deadline
-         * above is re-tested even if no message ever arrives to wake us. */
-        (void)ipc_endpoint_wait_for(source_context_id, source_endpoint, PM_FS_REPLY_SLICE_MS);
-    }
-}
 
 static int pm_recv_reply_matching(uint32_t source_context_id, uint32_t source_endpoint,
                                   uint32_t request_id, uint32_t expected_source,
@@ -1048,110 +998,6 @@ broker_plan_fail:
     return WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
 }
 
-static int pm_fs_read_blob_for_spawn(uint32_t pm_context_id, const xfer_buffer_owner_t* pmbuf,
-                                     const char* path, uint32_t path_len, uint32_t* out_blob_size);
-
-typedef struct {
-    char path[256];
-    char args[256];
-    uint32_t path_len;
-    uint32_t args_len;
-    uint32_t blob_size;
-} pm_resolved_spawn_path_t;
-
-/* Resolves a spawn path into a ready-to-parse blob in the caller-provided,
- * PM-owned per-operation buffer `pmbuf` (acquired and released by the handler).
- * The blob stays live in *pmbuf on success for the handler to spawn from. */
-static int pm_resolve_spawn_path(uint32_t pm_context_id, const xfer_buffer_owner_t* pmbuf,
-                                 const char* path, uint32_t path_len, const char* cli_args,
-                                 uint32_t args_len, uint32_t spawn_flags,
-                                 pm_resolved_spawn_path_t* out_resolved) {
-    const uint8_t* pm_fs_buf = 0;
-    wasmos_exec_format_match_t format_match;
-    wasmos_exec_broker_plan_t broker_plan;
-    int broker_rc = 0;
-
-    if (!path || !out_resolved || path_len == 0u || path_len >= sizeof(out_resolved->path)) {
-        return WASMOS_ERR_PROC_SPAWN_BAD_PATH;
-    }
-    memset(out_resolved, 0, sizeof(*out_resolved));
-    memcpy(out_resolved->path, path, path_len);
-    out_resolved->path[path_len] = '\0';
-    out_resolved->path_len = path_len;
-    if (args_len > 0u) {
-        if (!cli_args || args_len >= sizeof(out_resolved->args)) {
-            return WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG;
-        }
-        memcpy(out_resolved->args, cli_args, args_len);
-        out_resolved->args[args_len] = '\0';
-        out_resolved->args_len = args_len;
-    }
-
-    pm_fs_buf = (const uint8_t*)pm_xfer_owner_ptr(pmbuf);
-    if (!pm_fs_buf) {
-        return WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF;
-    }
-    if (pm_fs_read_blob_for_spawn(pm_context_id,
-                                  pmbuf,
-                                  out_resolved->path,
-                                  out_resolved->path_len,
-                                  &out_resolved->blob_size) != 0) {
-        return WASMOS_ERR_PROC_SPAWN_FS_READ;
-    }
-    if (wasmos_exec_format_classify(
-            out_resolved->path, pm_fs_buf, out_resolved->blob_size, &format_match) != 0) {
-        return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
-    }
-    if (format_match.kind != WASMOS_EXEC_FORMAT_BROKER) {
-        return 0;
-    }
-    broker_rc = pm_request_broker_spawn_plan(pm_context_id,
-                                             pmbuf,
-                                             &format_match.handler,
-                                             out_resolved->path,
-                                             out_resolved->path_len,
-                                             out_resolved->args_len > 0u ? out_resolved->args : 0,
-                                             out_resolved->args_len,
-                                             spawn_flags,
-                                             out_resolved->blob_size,
-                                             &broker_plan);
-    if (broker_rc != 0) {
-        return broker_rc;
-    }
-    if (!broker_plan.host_path || broker_plan.host_path_len == 0u ||
-        broker_plan.host_path_len >= sizeof(out_resolved->path) ||
-        broker_plan.host_args_len >= sizeof(out_resolved->args)) {
-        return WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
-    }
-    memset(out_resolved->path, 0, sizeof(out_resolved->path));
-    memcpy(out_resolved->path, broker_plan.host_path, broker_plan.host_path_len);
-    out_resolved->path[broker_plan.host_path_len] = '\0';
-    out_resolved->path_len = broker_plan.host_path_len;
-    memset(out_resolved->args, 0, sizeof(out_resolved->args));
-    /* Broker plans describe the final host invocation: after delegation, the
-     * broker-supplied host args REPLACE the guest argv string; PM never
-     * concatenates the two. */
-    if (broker_plan.host_args_len > 0u) {
-        memcpy(out_resolved->args, broker_plan.host_args, broker_plan.host_args_len);
-        out_resolved->args[broker_plan.host_args_len] = '\0';
-    }
-    out_resolved->args_len = broker_plan.host_args_len;
-
-    if (pm_fs_read_blob_for_spawn(pm_context_id,
-                                  pmbuf,
-                                  out_resolved->path,
-                                  out_resolved->path_len,
-                                  &out_resolved->blob_size) != 0) {
-        return WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
-    }
-    if (wasmos_exec_format_classify(
-            out_resolved->path, pm_fs_buf, out_resolved->blob_size, &format_match) != 0 ||
-        format_match.kind != WASMOS_EXEC_FORMAT_WAP) {
-        return WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
-    }
-    return 0;
-}
-
 static int pm_inherit_child_cwd(uint32_t pm_context_id, uint32_t parent_context_id,
                                 uint32_t child_pid) {
     process_t* child = 0;
@@ -1192,95 +1038,345 @@ static int pm_inherit_child_cwd(uint32_t pm_context_id, uint32_t parent_context_
     return 0;
 }
 
-static int pm_fs_read_blob_for_spawn(uint32_t pm_context_id, const xfer_buffer_owner_t* pmbuf,
-                                     const char* path, uint32_t path_len, uint32_t* out_blob_size) {
-    uint8_t* pm_fs_buf = 0;
-    uint32_t max = 0;
-    uint32_t req_id = 0;
-    ipc_message_t reply;
+/* ---- Deferred path reads ---------------------------------------------------
+ * A request that names a package by path is answered from a pm_path_job_t
+ * (process_manager_internal.h): the handler validates the request, records
+ * what its answer needs and starts the read, then returns to the run loop
+ * without replying. pm_path_jobs_step advances the read on each fs-manager
+ * answer; once the whole file is in the job's pages, pm_path_job_read_done
+ * classifies it and runs the request's own completion, which replies. */
 
-    if (!path || path_len == 0 || !out_blob_size) {
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, int status);
+
+/* A free record, or a new one when every record is in use; NULL only when the
+ * list cannot grow. The record is zeroed and claimed. */
+static pm_path_job_t* pm_path_job_new(void) {
+    list_iter_t it;
+    pm_path_job_t* job = (pm_path_job_t*)list_first(&g_pm.path_jobs, &it);
+    while (job && job->in_use) {
+        job = (pm_path_job_t*)list_next(&it);
     }
-    pm_fs_buf = pm_xfer_owner_ptr(pmbuf);
-    max = xfer_buffer_size(BUFFER_KIND_TRANSFER);
-    if (!pm_fs_buf || max == 0 || path_len >= max) {
+    if (!job) {
+        job = (pm_path_job_t*)list_alloc(&g_pm.path_jobs);
+        if (!job) {
+            return 0;
+        }
+    }
+    memset(job, 0, sizeof(*job));
+    job->in_use = 1;
+    job->fd = -1;
+    return job;
+}
+
+static void pm_path_job_drop_data(pm_path_job_t* job) {
+    if (job->data_phys != 0u && job->data_pages != 0u) {
+        pfa_free_pages(job->data_phys, (uint64_t)job->data_pages);
+    }
+    job->data = 0;
+    job->data_phys = 0u;
+    job->data_pages = 0u;
+    job->size = 0u;
+    job->got = 0u;
+}
+
+/* Ends the read's lease on the transfer buffer: fs-manager is the borrower of
+ * `grant` and never drops it, so the PM, its grantor, does. */
+static void pm_path_job_end_grant(pm_path_job_t* job) {
+    if (job->has_grant) {
+        (void)xfer_buffer_unborrow(&job->grant);
+        job->has_grant = 0;
+    }
+}
+
+/* Releases everything the job holds and frees the record. The reserved
+ * lifecycle messages of a watched spawn are the caller's to post or cancel
+ * before this. */
+static void pm_path_job_free(pm_path_job_t* job) {
+    pm_path_job_end_grant(job);
+    if (job->has_buf) {
+        pm_xfer_release(&job->buf);
+        job->has_buf = 0;
+    }
+    pm_path_job_drop_data(job);
+    job->in_use = 0;
+}
+
+/* Answers the job's request with PROC_IPC_ERROR carrying `code`, the reply the
+ * run loop sends for a handler that fails synchronously, and frees the job. */
+static void pm_path_job_fail(uint32_t pm_context_id, pm_path_job_t* job, int code) {
+    ipc_message_t resp;
+
+    if (job->kind == PM_PATH_JOB_SPAWN_WATCHED) {
+        ipc_owed_cancel(job->on_ready);
+        ipc_owed_cancel(job->on_exit);
+        job->on_ready = 0;
+        job->on_exit = 0;
+    }
+    resp.type = PROC_IPC_ERROR;
+    resp.source = g_pm.proc_endpoint;
+    resp.destination = job->msg.source;
+    resp.request_id = job->msg.request_id;
+    resp.arg0 = job->msg.type;
+    resp.arg1 = (uint32_t)code;
+    resp.arg2 = 0;
+    resp.arg3 = 0;
+    (void)ipc_send_from(pm_context_id, job->msg.source, &resp);
+    pm_path_job_free(job);
+}
+
+/* Sends one step of the read from fs_reply_endpoint under a fresh request id,
+ * so a late answer to an earlier step is never taken for this one. */
+static int pm_path_job_send(uint32_t pm_context_id, pm_path_job_t* job, uint8_t step, uint32_t type,
+                            uint32_t arg0, uint32_t arg1, uint32_t arg2, uint32_t arg3) {
+    ipc_message_t req;
+
+    job->request_id = g_pm.fs_request_id++;
+    req.type = type;
+    req.source = g_pm.fs_reply_endpoint;
+    req.destination = g_pm.fs_endpoint;
+    req.request_id = job->request_id;
+    req.arg0 = arg0;
+    req.arg1 = arg1;
+    req.arg2 = arg2;
+    req.arg3 = arg3;
+    if (ipc_send_from(pm_context_id, g_pm.fs_endpoint, &req) != IPC_OK) {
+        job->step = PM_PATH_READ_IDLE;
+        return PM_SPAWN_INTERNAL_ERR_SEND;
+    }
+    job->step = step;
+    job->deadline = timer_ticks() + timer_ms_to_ticks(PM_FS_REPLY_TIMEOUT_MS);
+    return 0;
+}
+
+/* Closes fs-manager's fd without waiting for the answer: nothing the job does
+ * next depends on it, and pm_path_jobs_step drops an answer no job awaits. */
+static void pm_path_job_close_fd(uint32_t pm_context_id, pm_path_job_t* job) {
+    ipc_message_t req;
+
+    if (job->fd < 0) {
+        return;
+    }
+    req.type = FS_IPC_CLOSE_REQ;
+    req.source = g_pm.fs_reply_endpoint;
+    req.destination = g_pm.fs_endpoint;
+    req.request_id = g_pm.fs_request_id++;
+    req.arg0 = (uint32_t)job->fd;
+    req.arg1 = 0;
+    req.arg2 = 0;
+    req.arg3 = 0;
+    (void)ipc_send_from(pm_context_id, g_pm.fs_endpoint, &req);
+    job->fd = -1;
+}
+
+/* Writes the job's path into its transfer buffer, where STAT and OPEN read it.
+ * Rewritten before each, since the buffer is lent R|W in between. */
+static int pm_path_job_stage_path(pm_path_job_t* job) {
+    uint8_t* buf = pm_xfer_owner_ptr(&job->buf);
+    if (!buf || job->path_len == 0u || job->path_len >= xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
         return PM_SPAWN_INTERNAL_ERR_BOUNDS;
     }
-    for (uint32_t i = 0; i < path_len; ++i) {
-        pm_fs_buf[i] = (uint8_t)path[i];
-    }
-    if (pm_fs_buf[0] == '\0') {
-        klog_write("[pm] spawn_path path empty\n");
-        return PM_SPAWN_INTERNAL_ERR_EMPTY_PATH;
-    }
-
-    /* READ_PATH request: arg0 = path length (path bytes are already at offset 0
-     * of PM's buffer), arg1 = client buffer capacity (0 = full transfer size),
-     * arg2 = PM's buffer_id, arg3 = the grant handle. PM owns the buffer and,
-     * owner-push, grants fs-manager R|W over it (fs-manager reborrows to the
-     * backend, which writes the blob back, then unborrows so PM can release).
-     * PM's buffer is full transfer size, so arg1 = 0 lets the backend fill it. */
-    uint32_t fsmgr_ctx = 0;
-    xfer_buffer_borrow_t fs_grant;
-    if (ipc_endpoint_owner(g_pm.fs_endpoint, &fsmgr_ctx) != IPC_OK || fsmgr_ctx == 0) {
-        return PM_SPAWN_INTERNAL_ERR_SEND;
-    }
-    if (xfer_buffer_borrow(pmbuf, fsmgr_ctx, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &fs_grant) !=
-        WASMOS_ERR_NONE) {
-        return PM_SPAWN_INTERNAL_ERR_SEND;
-    }
-    req_id = g_pm.fs_request_id++;
-    ipc_message_t req = {.type = FS_IPC_READ_PATH_REQ,
-                         .source = g_pm.fs_reply_endpoint,
-                         .destination = g_pm.fs_endpoint,
-                         .request_id = req_id,
-                         .arg0 = (int32_t)path_len,
-                         .arg1 = 0,
-                         .arg2 = (int32_t)pmbuf->buffer.buffer_id,
-                         .arg3 = (int32_t)fs_grant.borrow_id};
-    if (ipc_send_from(pm_context_id, g_pm.fs_endpoint, &req) != IPC_OK) {
-        (void)xfer_buffer_unborrow(&fs_grant);
-        return PM_SPAWN_INTERNAL_ERR_SEND;
-    }
-
-    int recv_rc = pm_recv_fs_reply(pm_context_id, g_pm.fs_reply_endpoint, req_id, &reply);
-    /* Drop PM's grant now (not at buffer release): pmbuf is reused across
-     * multiple reads in one spawn (e.g. broker: guest blob then host
-     * executor), and fs-manager is the grant's borrower so it never drops
-     * it. Leaving it active would make the next read's re-grant fail
-     * ALREADY_BORROWED. PM created the grant, so it holds the handle. */
-    (void)xfer_buffer_unborrow(&fs_grant);
-    if (recv_rc != 0 || reply.type != FS_IPC_RESP || reply.arg0 <= 0 ||
-        (uint32_t)reply.arg0 > max) {
-        /* Four different failures reach this point and only one of them is the
-         * filesystem saying no.  The reason is reported because the caller
-         * RETRIES: a boot that cannot read a service spawns this line thousands
-         * of times, and without the discriminator every one of them is the same
-         * unattributable string.  FS_IPC_ERROR carries the backend's packed code
-         * in arg0 (send_fs_error in fs_manager.c), which is the only place that
-         * code is ever visible -- it is dropped here otherwise. */
-        klog_write("[pm] spawn_path fs read failed: ");
-        for (uint32_t i = 0; i < path_len; ++i) {
-            char c[2];
-            c[0] = path[i];
-            c[1] = '\0';
-            klog_write(c);
-        }
-        if (recv_rc != 0) {
-            klog_write(" (no reply)\n");
-        } else if (reply.type == FS_IPC_ERROR) {
-            klog_printf(" (fs: %s)\n", wasmos_strerror((wasmos_error_code_t)reply.arg0));
-        } else if (reply.type != FS_IPC_RESP) {
-            klog_printf(" (unexpected reply type=0x%x)\n", (unsigned)reply.type);
-        } else {
-            klog_printf(" (blob size %d outside 1..%u)\n", (int)reply.arg0, (unsigned)max);
-        }
-        return PM_SPAWN_INTERNAL_ERR_BAD_REPLY;
-    }
-
-    *out_blob_size = (uint32_t)reply.arg0;
+    memcpy(buf, job->path, job->path_len);
     return 0;
+}
+
+/* Starts reading job->path: STAT, then OPEN and READs as each answer arrives.
+ * Returns 0 once the STAT is sent; the job then completes through
+ * pm_path_job_read_done. On failure nothing is outstanding and the job still
+ * belongs to the caller. */
+static int pm_path_job_start_read(uint32_t pm_context_id, pm_path_job_t* job) {
+    uint32_t fsmgr_ctx = 0;
+
+    if (g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
+        return PM_SPAWN_INTERNAL_ERR_SEND;
+    }
+    if (!job->has_buf) {
+        if (pm_xfer_acquire(pm_context_id, xfer_buffer_size(BUFFER_KIND_TRANSFER), &job->buf) !=
+            WASMOS_ERR_NONE) {
+            return PM_SPAWN_INTERNAL_ERR_ALLOC;
+        }
+        job->has_buf = 1;
+    }
+    if (pm_path_job_stage_path(job) != 0) {
+        return PM_SPAWN_INTERNAL_ERR_BOUNDS;
+    }
+    /* Owner-push (docs/architecture/12-dma-transfers.md): the PM is the client
+     * and owns the buffer; one R|W grant to fs-manager serves every step of this
+     * read and is ended when the read is. */
+    if (ipc_endpoint_owner(g_pm.fs_endpoint, &fsmgr_ctx) != IPC_OK || fsmgr_ctx == 0 ||
+        xfer_buffer_borrow(
+            &job->buf, fsmgr_ctx, BUFFER_BORROW_READ | BUFFER_BORROW_WRITE, &job->grant) !=
+            WASMOS_ERR_NONE) {
+        return PM_SPAWN_INTERNAL_ERR_SEND;
+    }
+    job->has_grant = 1;
+    pm_path_job_drop_data(job);
+    int rc = pm_path_job_send(pm_context_id,
+                              job,
+                              PM_PATH_READ_STAT,
+                              FS_IPC_STAT_REQ,
+                              job->path_len,
+                              0,
+                              job->buf.buffer.buffer_id,
+                              job->grant.borrow_id);
+    if (rc != 0) {
+        pm_path_job_end_grant(job);
+    }
+    return rc;
+}
+
+/* Ends the read with `status` (0 = the whole file is in `data`) and hands the
+ * job to its completion. */
+static void pm_path_job_finish_read(uint32_t pm_context_id, pm_path_job_t* job, int status) {
+    pm_path_job_close_fd(pm_context_id, job);
+    job->step = PM_PATH_READ_IDLE;
+    pm_path_job_end_grant(job);
+    pm_path_job_read_done(pm_context_id, job, status);
+}
+
+/* Logs why a read stopped: the caller's reply carries only a packed code, and a
+ * spawn that cannot be read is otherwise anonymous. */
+static void pm_path_job_log_failure(const pm_path_job_t* job, const char* why, int32_t code) {
+    klog_printf("[pm] spawn_path fs read failed: %s (%s", job->path, why);
+    if (code < 0) {
+        klog_printf(": %s", wasmos_strerror((wasmos_error_code_t)code));
+    }
+    klog_write(")\n");
+}
+
+static void pm_path_job_send_read(uint32_t pm_context_id, pm_path_job_t* job) {
+    uint32_t cap = xfer_buffer_size(BUFFER_KIND_TRANSFER);
+    uint32_t want = job->size - job->got;
+    if (want > cap) {
+        want = cap;
+    }
+    if (pm_path_job_send(pm_context_id,
+                         job,
+                         PM_PATH_READ_READ,
+                         FS_IPC_READ_REQ,
+                         (uint32_t)job->fd,
+                         want,
+                         job->buf.buffer.buffer_id,
+                         job->grant.borrow_id) != 0) {
+        pm_path_job_log_failure(job, "send", 0);
+        pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_SEND);
+    }
+}
+
+/* Advances the job on fs-manager's answer to its outstanding step. */
+static void pm_path_job_on_reply(uint32_t pm_context_id, pm_path_job_t* job,
+                                 const ipc_message_t* reply) {
+    int32_t result = (int32_t)reply->arg0;
+
+    if (reply->type != FS_IPC_RESP || result < 0) {
+        pm_path_job_log_failure(job,
+                                job->step == PM_PATH_READ_STAT   ? "stat"
+                                : job->step == PM_PATH_READ_OPEN ? "open"
+                                                                 : "read",
+                                result);
+        pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_BAD_REPLY);
+        return;
+    }
+    switch (job->step) {
+    case PM_PATH_READ_STAT: {
+        /* arg1 is the POSIX mode; only a regular file is a package. */
+        if (result == 0 || ((uint32_t)reply->arg1 & 0xF000u) == 0x4000u) {
+            pm_path_job_log_failure(job, "not a regular file, or empty", 0);
+            pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_BAD_REPLY);
+            return;
+        }
+        uint64_t pages = ((uint64_t)(uint32_t)result + 4095u) / 4096u;
+        uint64_t phys = pfa_alloc_pages(pages);
+        if (phys == 0u) {
+            klog_printf(
+                "[pm] spawn_path fs read failed: %s (%u bytes: no memory for the package)\n",
+                job->path,
+                (unsigned)result);
+            pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_ALLOC);
+            return;
+        }
+        job->data_phys = phys;
+        job->data_pages = (uint32_t)pages;
+        job->data = ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+        job->size = (uint32_t)result;
+        job->got = 0u;
+        if (pm_path_job_stage_path(job) != 0 || pm_path_job_send(pm_context_id,
+                                                                 job,
+                                                                 PM_PATH_READ_OPEN,
+                                                                 FS_IPC_OPEN_REQ,
+                                                                 job->path_len,
+                                                                 0 /* O_RDONLY */,
+                                                                 job->buf.buffer.buffer_id,
+                                                                 job->grant.borrow_id) != 0) {
+            pm_path_job_log_failure(job, "send", 0);
+            pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_SEND);
+        }
+        return;
+    }
+    case PM_PATH_READ_OPEN:
+        job->fd = result;
+        pm_path_job_send_read(pm_context_id, job);
+        return;
+    case PM_PATH_READ_READ: {
+        uint32_t asked = job->size - job->got;
+        uint32_t cap = xfer_buffer_size(BUFFER_KIND_TRANSFER);
+        const uint8_t* buf = pm_xfer_owner_ptr(&job->buf);
+        if (asked > cap) {
+            asked = cap;
+        }
+        /* A short file -- one that shrank since its STAT -- ends with a zero
+         * read before `size`; the package would be incomplete. */
+        if (result == 0 || (uint32_t)result > asked || !buf) {
+            pm_path_job_log_failure(job, "short read", 0);
+            pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_BAD_REPLY);
+            return;
+        }
+        memcpy(job->data + job->got, buf, (uint32_t)result);
+        job->got += (uint32_t)result;
+        if (job->got < job->size) {
+            pm_path_job_send_read(pm_context_id, job);
+            return;
+        }
+        pm_path_job_finish_read(pm_context_id, job, 0);
+        return;
+    }
+    default:
+        return;
+    }
+}
+
+void pm_path_jobs_step(uint32_t pm_context_id) {
+    uint32_t fs_reply_endpoint = pm_atomic_load_u32(&g_pm.fs_reply_endpoint);
+    ipc_message_t reply;
+    list_iter_t it;
+    pm_path_job_t* job = 0;
+
+    if (fs_reply_endpoint == IPC_ENDPOINT_NONE) {
+        return;
+    }
+    while (ipc_recv_for(pm_context_id, fs_reply_endpoint, &reply) == IPC_OK) {
+        /* An answer no job awaits is to a CLOSE, or to a step of a job that has
+         * already given up on it. */
+        for (job = (pm_path_job_t*)list_first(&g_pm.path_jobs, &it); job;
+             job = (pm_path_job_t*)list_next(&it)) {
+            if (job->in_use && job->step != PM_PATH_READ_IDLE &&
+                job->request_id == reply.request_id) {
+                pm_path_job_on_reply(pm_context_id, job, &reply);
+                break;
+            }
+        }
+    }
+    /* A deadline covers one step, so a large file is bounded per chunk rather
+     * than as a whole. A filesystem that stops answering fails the request
+     * instead of leaving it, and its caller, waiting forever. */
+    uint64_t now = timer_ticks();
+    for (job = (pm_path_job_t*)list_first(&g_pm.path_jobs, &it); job;
+         job = (pm_path_job_t*)list_next(&it)) {
+        if (job->in_use && job->step != PM_PATH_READ_IDLE && now >= job->deadline) {
+            klog_printf("[pm] spawn_path fs read failed: %s (the filesystem never answered)\n",
+                        job->path);
+            pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_RECV);
+        }
+    }
 }
 
 /* ---- Spawn request handlers ----------------------------------------------
@@ -1354,10 +1450,11 @@ int pm_handle_spawn_sync(uint32_t pm_context_id, const ipc_message_t* msg) {
  * arguments directly after them; PM reads both directly (it is kernel) and
  * requires path_len < 256 and args_len < 256.
  *
- * The blob is read into a PM-OWNED per-operation buffer and the child is built
- * from that, so the caller cannot mutate the image after PM has validated it.
- * That buffer is released before the reply is armed, on both the success and the
- * failure paths. */
+ * The package is read by a deferred path job (pm_path_job_t) into pages the PM
+ * owns, and the child is built from that copy, so the caller cannot mutate the
+ * image after PM has validated it. Returns 0 once the read has started (the job
+ * then answers, see pm_spawn_path_sync_complete), or a packed code when the
+ * request is refused before any read. */
 int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
     process_t* caller = 0;
@@ -1370,9 +1467,7 @@ int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg) 
     const uint8_t* caller_fs_buf = 0;
     char path[256];
     char args[256];
-    pm_resolved_spawn_path_t resolved;
-    uint32_t child_pid = 0;
-    xfer_buffer_owner_t pmbuf = {0};
+    pm_path_job_t* job = 0;
 
     if (g_pm.spawn.in_use) {
         return WASMOS_ERR_PROC_PM_BUSY;
@@ -1402,57 +1497,73 @@ int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg) 
         args[i] = (char)caller_fs_buf[path_len + i];
     }
     args[args_len] = '\0';
-    if (pm_xfer_acquire(pm_context_id, xfer_buffer_size(BUFFER_KIND_TRANSFER), &pmbuf) !=
-        WASMOS_ERR_NONE) {
+    job = pm_path_job_new();
+    if (!job) {
         return WASMOS_ERR_PROC_PM_NO_PM_FSBUF;
     }
-    if (pm_resolve_spawn_path(pm_context_id,
-                              &pmbuf,
-                              path,
-                              path_len,
-                              args_len > 0u ? args : 0,
-                              args_len,
-                              spawn_req_flags,
-                              &resolved) != 0) {
-        pm_xfer_release(&pmbuf);
+    job->kind = PM_PATH_JOB_SPAWN_SYNC;
+    job->msg = *msg;
+    job->owner_context = owner_context;
+    job->parent_pid = parent_pid;
+    job->requester_cap_mask = requester_cap_mask;
+    job->spawn_flags = spawn_req_flags;
+    job->timeout_ms = timeout_ms;
+    memcpy(job->path, path, path_len + 1u);
+    job->path_len = path_len;
+    memcpy(job->args, args, args_len + 1u);
+    job->args_len = args_len;
+    if (pm_path_job_start_read(pm_context_id, job) != 0) {
+        pm_path_job_free(job);
         return WASMOS_ERR_PROC_PM_PATH_RESOLVE;
     }
-    int spawn_rc = pm_spawn_from_buffer(parent_pid,
-                                        requester_cap_mask,
-                                        (const uint8_t*)pm_xfer_owner_ptr(&pmbuf),
-                                        resolved.blob_size,
-                                        resolved.args_len > 0u ? resolved.args : 0,
-                                        resolved.args_len,
-                                        PROC_SPAWN_PATH_TTY_OF(spawn_req_flags),
+    return 0;
+}
+
+/* Completes a PROC_IPC_SPAWN_PATH_SYNC once its package is in job->data: spawns
+ * the child and arms g_pm.spawn so the reply goes out when the child is ready.
+ * Returns 0 with the reply armed, or the packed code to answer with. */
+static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* job) {
+    uint32_t child_pid = 0;
+
+    /* Requests are served while the package is read, so the slot may have been
+     * taken since this one was accepted. */
+    if (g_pm.spawn.in_use) {
+        return WASMOS_ERR_PROC_PM_BUSY;
+    }
+    int spawn_rc = pm_spawn_from_buffer(job->parent_pid,
+                                        job->requester_cap_mask,
+                                        job->data,
+                                        job->size,
+                                        job->args_len > 0u ? job->args : 0,
+                                        job->args_len,
+                                        PROC_SPAWN_PATH_TTY_OF(job->spawn_flags),
                                         &child_pid);
     if (spawn_rc != 0) {
         /* The internal reason, which the packed code cannot carry: several
          * distinct failures collapse into SPAWN_FAILED, and discarding which
          * one happened leaves a caller guessing. */
         klog_printf("[pm] spawn failed rc=%d\n", spawn_rc);
-        pm_xfer_release(&pmbuf);
         return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_PM_SPAWN_FAILED);
     }
-    pm_xfer_release(&pmbuf);
-    (void)pm_inherit_child_cwd(pm_context_id, owner_context, child_pid);
+    (void)pm_inherit_child_cwd(pm_context_id, job->owner_context, child_pid);
     /* Sync spawns complete on the child's READY, not its exit; a one-shot child
      * (e.g. pci-bus/acpi-bus enumerators) exits afterwards.  If the caller asked
      * to auto-reap (PROC_SPAWN_PATH_FLAG_AUTOREAP in arg0), free its slot on that
      * exit — reaping fires post-exit so it cannot race the ready reply. */
-    if ((spawn_req_flags & PROC_SPAWN_PATH_FLAG_AUTOREAP) != 0) {
+    if ((job->spawn_flags & PROC_SPAWN_PATH_FLAG_AUTOREAP) != 0) {
         (void)process_set_auto_reap(child_pid, 1);
     }
 
     g_pm.spawn.in_use = 1;
     g_pm.spawn.is_sync = 1;
-    g_pm.spawn.reply_endpoint = msg->source;
-    g_pm.spawn.request_id = msg->request_id;
-    g_pm.spawn.parent_pid = parent_pid;
-    g_pm.spawn.parent_context_id = owner_context;
+    g_pm.spawn.reply_endpoint = job->msg.source;
+    g_pm.spawn.request_id = job->msg.request_id;
+    g_pm.spawn.parent_pid = job->parent_pid;
+    g_pm.spawn.parent_context_id = job->owner_context;
     g_pm.spawn.sync_child_pid = child_pid;
     g_pm.spawn.app_flags = 0;
     g_pm.spawn.sync_timeout_ticks =
-        (timeout_ms > 0) ? (timer_ticks() + timer_ms_to_ticks(timeout_ms)) : 0;
+        (job->timeout_ms > 0) ? (timer_ticks() + timer_ms_to_ticks(job->timeout_ms)) : 0;
     process_unpark_pid(child_pid);
     return 0;
 }
@@ -1857,7 +1968,11 @@ int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg) {
  * the single g_pm.spawn slot (refusing with WASMOS_ERR_PROC_PM_BUSY if taken)
  * and defers the reply.  Otherwise it replies as soon as the child is unparked,
  * with the app's flags in arg1.  A parse failure is not fatal: it just means no
- * flags and no ready gating, so a non-WASMOS-APP image still spawns. */
+ * flags and no ready gating, so a non-WASMOS-APP image still spawns.
+ *
+ * The package is read by a deferred path job; the reply comes from
+ * pm_spawn_path_complete. Returns 0 once the read has started, or a packed code
+ * when the request is refused before any read. */
 int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
     process_t* caller = 0;
@@ -1868,10 +1983,8 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     const uint8_t* caller_fs_buf = 0;
     char path[256];
     char cli_args[256];
-    pm_resolved_spawn_path_t resolved;
-    uint32_t pid = 0;
     uint32_t spawn_req_flags = (uint32_t)msg->arg0;
-    xfer_buffer_owner_t pmbuf = {0};
+    pm_path_job_t* job = 0;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
         return WASMOS_ERR_PROC_SPAWN_BAD_ENDPOINT;
@@ -1907,28 +2020,36 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     } else {
         cli_args[0] = '\0';
     }
-    if (pm_xfer_acquire(pm_context_id, xfer_buffer_size(BUFFER_KIND_TRANSFER), &pmbuf) !=
-        WASMOS_ERR_NONE) {
+    job = pm_path_job_new();
+    if (!job) {
         return WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF;
     }
-
-    int resolve_rc = pm_resolve_spawn_path(pm_context_id,
-                                           &pmbuf,
-                                           path,
-                                           path_len,
-                                           args_len > 0u ? cli_args : 0,
-                                           args_len,
-                                           spawn_req_flags,
-                                           &resolved);
-    if (resolve_rc != 0) {
-        pm_xfer_release(&pmbuf);
-        return resolve_rc;
+    job->kind = PM_PATH_JOB_SPAWN;
+    job->msg = *msg;
+    job->owner_context = owner_context;
+    job->parent_pid = parent_pid;
+    job->requester_cap_mask = requester_cap_mask;
+    job->spawn_flags = spawn_req_flags;
+    memcpy(job->path, path, path_len + 1u);
+    job->path_len = path_len;
+    memcpy(job->args, cli_args, args_len + 1u);
+    job->args_len = args_len;
+    if (pm_path_job_start_read(pm_context_id, job) != 0) {
+        pm_path_job_free(job);
+        return WASMOS_ERR_PROC_SPAWN_FS_READ;
     }
+    return 0;
+}
 
+/* Completes a PROC_IPC_SPAWN_PATH once its package is in job->data. Returns 0
+ * once the reply is sent or armed in g_pm.spawn, or the packed code to answer
+ * with. */
+static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
+    uint32_t pid = 0;
+    uint32_t spawn_req_flags = job->spawn_flags;
     wasmos_app_desc_t desc;
     uint32_t app_flags = 0;
-    int parse_rc =
-        wasmos_app_parse((const uint8_t*)pm_xfer_owner_ptr(&pmbuf), resolved.blob_size, &desc);
+    int parse_rc = wasmos_app_parse(job->data, job->size, &desc);
     if (parse_rc == 0) {
         app_flags = desc.flags;
     }
@@ -1936,21 +2057,19 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     if (parse_rc == 0) {
         ready_policy = wasmos_app_requires_explicit_ready(&desc);
         if (ready_policy < 0) {
-            pm_xfer_release(&pmbuf);
             return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
         }
     }
     int needs_ready = ready_policy != 0 && !(spawn_req_flags & PROC_SPAWN_PATH_FLAG_DETACH);
     if (needs_ready && g_pm.spawn.in_use) {
-        pm_xfer_release(&pmbuf);
         return WASMOS_ERR_PROC_PM_BUSY;
     }
-    int sfb_rc = pm_spawn_from_buffer(parent_pid,
-                                      requester_cap_mask,
-                                      (const uint8_t*)pm_xfer_owner_ptr(&pmbuf),
-                                      resolved.blob_size,
-                                      resolved.args_len > 0u ? resolved.args : 0,
-                                      resolved.args_len,
+    int sfb_rc = pm_spawn_from_buffer(job->parent_pid,
+                                      job->requester_cap_mask,
+                                      job->data,
+                                      job->size,
+                                      job->args_len > 0u ? job->args : 0,
+                                      job->args_len,
                                       PROC_SPAWN_PATH_TTY_OF(spawn_req_flags),
                                       &pid);
     if (sfb_rc != 0) {
@@ -1968,11 +2087,9 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
                     (unsigned)kmem_early_arena_bytes(),
                     (unsigned)kmem_early_arena_count(),
                     (unsigned)kmem_early_arena_max_request());
-        pm_xfer_release(&pmbuf);
         return pm_spawn_refusal(sfb_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
     }
-    pm_xfer_release(&pmbuf);
-    (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
+    (void)pm_inherit_child_cwd(pm_context_id, job->owner_context, pid);
 
     /* Auto-reap fire-and-forget one-shots on exit so their g_processes[] slot is
      * freed (PROC_SPAWN_PATH_FLAG_AUTOREAP); DETACH implies the same (no waiter).
@@ -1987,10 +2104,10 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     if (needs_ready) {
         g_pm.spawn.in_use = 1;
         g_pm.spawn.is_sync = 1;
-        g_pm.spawn.reply_endpoint = msg->source;
-        g_pm.spawn.request_id = msg->request_id;
-        g_pm.spawn.parent_pid = parent_pid;
-        g_pm.spawn.parent_context_id = owner_context;
+        g_pm.spawn.reply_endpoint = job->msg.source;
+        g_pm.spawn.request_id = job->msg.request_id;
+        g_pm.spawn.parent_pid = job->parent_pid;
+        g_pm.spawn.parent_context_id = job->owner_context;
         g_pm.spawn.sync_child_pid = pid;
         g_pm.spawn.app_flags = app_flags;
         g_pm.spawn.sync_timeout_ticks = 0;
@@ -2002,13 +2119,13 @@ int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg) {
     ipc_message_t resp;
     resp.type = PROC_IPC_RESP;
     resp.source = g_pm.proc_endpoint;
-    resp.destination = msg->source;
-    resp.request_id = msg->request_id;
+    resp.destination = job->msg.source;
+    resp.request_id = job->msg.request_id;
     resp.arg0 = pid;
     resp.arg1 = app_flags;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
+    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
                ? 0
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
@@ -2034,6 +2151,76 @@ static void pm_watch_desc_fill_deps(wasmos_spawn_watch_desc_t* out, const wasmos
     out->dep_count = desc->dep_count;
 }
 
+/* The part of a watched spawn after the child exists, parked: grant its
+ * capabilities, attach the two lifecycle messages, write the reply fields into
+ * the caller's region and reply. Consumes `on_ready`/`on_exit` on every path,
+ * and kills the child on any failure. The region is looked up again from the
+ * request rather than kept: when the package was read first, the caller may
+ * have released its buffer in the meantime. */
+static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* msg,
+                                   uint32_t owner_context, wasmos_spawn_watch_desc_t* req,
+                                   const pm_spawn_caps_t* caps, ipc_owed_t* on_ready,
+                                   ipc_owed_t* on_exit, const wasmos_app_desc_t* desc,
+                                   uint32_t pid) {
+    uint32_t buffer_size = 0;
+    uint32_t region_off = (uint32_t)msg->arg1;
+    uint32_t region_size = (uint32_t)msg->arg2;
+    uint8_t* region =
+        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
+
+    if (!region || region_size < sizeof(*req) ||
+        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+        ipc_owed_cancel(on_ready);
+        ipc_owed_cancel(on_exit);
+        (void)process_kill(pid, -1);
+        (void)process_set_auto_reap(pid, 1);
+        return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
+    }
+    region += region_off;
+    if (pm_apply_spawn_caps(pid, caps) != 0) {
+        ipc_owed_cancel(on_ready);
+        ipc_owed_cancel(on_exit);
+        (void)process_kill(pid, -1);
+        (void)process_set_auto_reap(pid, 1);
+        return WASMOS_ERR_PROC_SPAWN_CAPS_APPLY;
+    }
+
+    /* The reply fields, while desc still points into the package. */
+    req->pid = pid;
+    req->app_flags = desc->flags;
+    req->reserved1 = 0;
+    pm_watch_desc_fill_deps(req, desc);
+
+    if (process_set_watch(pid, on_ready, on_exit) != 0) {
+        ipc_owed_cancel(on_ready);
+        ipc_owed_cancel(on_exit);
+        (void)process_kill(pid, -1);
+        (void)process_set_auto_reap(pid, 1);
+        return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+    }
+    (void)process_set_auto_reap(pid, 1);
+    (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
+    __builtin_memcpy(region + __builtin_offsetof(wasmos_spawn_watch_desc_t, pid),
+                     &req->pid,
+                     sizeof(*req) - __builtin_offsetof(wasmos_spawn_watch_desc_t, pid));
+
+    ipc_message_t resp;
+    resp.type = PROC_IPC_RESP;
+    resp.source = g_pm.proc_endpoint;
+    resp.destination = msg->source;
+    resp.request_id = msg->request_id;
+    resp.arg0 = pid;
+    resp.arg1 = desc->flags;
+    resp.arg2 = 0;
+    resp.arg3 = 0;
+    if (ipc_send_from(pm_context_id, msg->source, &resp) != IPC_OK) {
+        (void)process_kill(pid, -1);
+        return WASMOS_ERR_PROC_PM_REPLY_SEND;
+    }
+    process_unpark_pid(pid);
+    return 0;
+}
+
 /* Spawn from a path with the spawner watching (PROC_IPC_SPAWN_WATCHED):
  * arg0 = buffer_id of a transfer buffer the caller owns, arg1 = offset of the
  * wasmos_spawn_watch_desc_t in it, arg2 = size of the region the PM may use.
@@ -2050,8 +2237,11 @@ static void pm_watch_desc_fill_deps(wasmos_spawn_watch_desc_t* out, const wasmos
  * precedes the child's CHILD_READY. A reply that cannot be sent kills the
  * parked child; the spawner then sees only its CHILD_EXITED, KILLED.
  *
- * Returns 0 once the reply is sent, or a packed WASMOS_ERR_PROC_SPAWN_* code
- * with no child left behind. */
+ * A path is read by a deferred path job, and the reply then comes from
+ * pm_spawn_watched_complete; a boot module is spawned and answered here.
+ *
+ * Returns 0 once the reply is sent or the read has started, or a packed
+ * WASMOS_ERR_PROC_SPAWN_* code with no child left behind. */
 int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
     uint32_t notify_owner = 0;
@@ -2068,8 +2258,6 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
     pm_spawn_caps_t caps = {0};
     ipc_owed_t* on_ready = 0;
     ipc_owed_t* on_exit = 0;
-    pm_resolved_spawn_path_t resolved;
-    xfer_buffer_owner_t pmbuf = {0};
     wasmos_app_desc_t desc;
     uint32_t pid = 0;
     uint8_t from_module = 0;
@@ -2158,88 +2346,76 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
             return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
         }
     } else {
-        if (pm_xfer_acquire(pm_context_id, xfer_buffer_size(BUFFER_KIND_TRANSFER), &pmbuf) !=
-            WASMOS_ERR_NONE) {
+        pm_path_job_t* job = pm_path_job_new();
+        if (!job) {
             ipc_owed_cancel(on_ready);
             ipc_owed_cancel(on_exit);
             return WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF;
         }
-        int resolve_rc = pm_resolve_spawn_path(pm_context_id,
-                                               &pmbuf,
-                                               path,
-                                               req.path_len,
-                                               req.args_len > 0u ? cli_args : 0,
-                                               req.args_len,
-                                               0,
-                                               &resolved);
-        if (resolve_rc != 0) {
-            pm_xfer_release(&pmbuf);
+        job->kind = PM_PATH_JOB_SPAWN_WATCHED;
+        job->msg = *msg;
+        job->owner_context = owner_context;
+        job->parent_pid = caller->pid;
+        job->requester_cap_mask = requester_cap_mask;
+        memcpy(job->path, path, req.path_len + 1u);
+        job->path_len = req.path_len;
+        memcpy(job->args, cli_args, req.args_len + 1u);
+        job->args_len = req.args_len;
+        job->watch = req;
+        job->caps = caps;
+        job->on_ready = on_ready;
+        job->on_exit = on_exit;
+        if (pm_path_job_start_read(pm_context_id, job) != 0) {
             ipc_owed_cancel(on_ready);
             ipc_owed_cancel(on_exit);
-            return resolve_rc;
+            job->on_ready = 0;
+            job->on_exit = 0;
+            pm_path_job_free(job);
+            return WASMOS_ERR_PROC_SPAWN_FS_READ;
         }
-        const uint8_t* blob = (const uint8_t*)pm_xfer_owner_ptr(&pmbuf);
-        int sfb_rc = PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
-        if (wasmos_app_parse(blob, resolved.blob_size, &desc) != 0 ||
-            (sfb_rc = pm_spawn_from_buffer(caller->pid,
-                                           requester_cap_mask,
-                                           blob,
-                                           resolved.blob_size,
-                                           resolved.args_len > 0u ? resolved.args : 0,
-                                           resolved.args_len,
-                                           req.tty,
-                                           &pid)) != 0) {
-            pm_xfer_release(&pmbuf);
-            ipc_owed_cancel(on_ready);
-            ipc_owed_cancel(on_exit);
-            return pm_spawn_refusal(sfb_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
-        }
+        return 0;
     }
+    return pm_spawn_watched_finish(
+        pm_context_id, msg, owner_context, &req, &caps, on_ready, on_exit, &desc, pid);
+}
 
-    if (pm_apply_spawn_caps(pid, &caps) != 0) {
-        pm_xfer_release(&pmbuf);
+/* Completes a path-named PROC_IPC_SPAWN_WATCHED once its package is in
+ * job->data. The reserved lifecycle messages pass to pm_spawn_watched_finish,
+ * which disposes of them on every path. */
+static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job) {
+    wasmos_app_desc_t desc;
+    uint32_t pid = 0;
+    int sfb_rc = PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+    ipc_owed_t* on_ready = job->on_ready;
+    ipc_owed_t* on_exit = job->on_exit;
+
+    job->on_ready = 0;
+    job->on_exit = 0;
+    if (wasmos_app_parse(job->data, job->size, &desc) == 0) {
+        sfb_rc = pm_spawn_from_buffer(job->parent_pid,
+                                      job->requester_cap_mask,
+                                      job->data,
+                                      job->size,
+                                      job->args_len > 0u ? job->args : 0,
+                                      job->args_len,
+                                      job->watch.tty,
+                                      &pid);
+    }
+    if (sfb_rc != 0) {
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
-        (void)process_kill(pid, -1);
-        (void)process_set_auto_reap(pid, 1);
-        return WASMOS_ERR_PROC_SPAWN_CAPS_APPLY;
+        return pm_spawn_refusal(sfb_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
     }
-
-    /* The reply fields, while desc still points into the blob. */
-    req.pid = pid;
-    req.app_flags = desc.flags;
-    req.reserved1 = 0;
-    pm_watch_desc_fill_deps(&req, &desc);
-    pm_xfer_release(&pmbuf);
-
-    if (process_set_watch(pid, on_ready, on_exit) != 0) {
-        ipc_owed_cancel(on_ready);
-        ipc_owed_cancel(on_exit);
-        (void)process_kill(pid, -1);
-        (void)process_set_auto_reap(pid, 1);
-        return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
-    }
-    (void)process_set_auto_reap(pid, 1);
-    (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
-    __builtin_memcpy(region + __builtin_offsetof(wasmos_spawn_watch_desc_t, pid),
-                     &req.pid,
-                     sizeof(req) - __builtin_offsetof(wasmos_spawn_watch_desc_t, pid));
-
-    ipc_message_t resp;
-    resp.type = PROC_IPC_RESP;
-    resp.source = g_pm.proc_endpoint;
-    resp.destination = msg->source;
-    resp.request_id = msg->request_id;
-    resp.arg0 = pid;
-    resp.arg1 = desc.flags;
-    resp.arg2 = 0;
-    resp.arg3 = 0;
-    if (ipc_send_from(pm_context_id, msg->source, &resp) != IPC_OK) {
-        (void)process_kill(pid, -1);
-        return WASMOS_ERR_PROC_PM_REPLY_SEND;
-    }
-    process_unpark_pid(pid);
-    return 0;
+    /* desc points into job->data, which the job keeps until it is freed. */
+    return pm_spawn_watched_finish(pm_context_id,
+                                   &job->msg,
+                                   job->owner_context,
+                                   &job->watch,
+                                   &job->caps,
+                                   on_ready,
+                                   on_exit,
+                                   &desc,
+                                   pid);
 }
 
 /* What a boot module declares about itself: its capability flags, its declared
@@ -2409,10 +2585,7 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
     uint8_t* region = 0;
     wasmos_module_meta_file_desc_t req;
     char path[SPAWN_WATCH_PATH_MAX + 1];
-    xfer_buffer_owner_t pmbuf = {0};
-    wasmos_app_desc_t desc;
-    uint32_t blob_size = 0;
-    ipc_message_t resp;
+    pm_path_job_t* job = 0;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK ||
         !process_find_by_context(owner_context)) {
@@ -2438,33 +2611,190 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
     if (g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
         return WASMOS_ERR_PROC_PM_FS_UNAVAILABLE;
     }
-    if (pm_xfer_acquire(pm_context_id, xfer_buffer_size(BUFFER_KIND_TRANSFER), &pmbuf) !=
-        WASMOS_ERR_NONE) {
+    job = pm_path_job_new();
+    if (!job) {
         return WASMOS_ERR_PROC_PM_NO_PM_FSBUF;
     }
-    if (pm_fs_read_blob_for_spawn(pm_context_id, &pmbuf, path, req.path_len, &blob_size) != 0 ||
-        wasmos_app_parse((const uint8_t*)pm_xfer_owner_ptr(&pmbuf), blob_size, &desc) != 0) {
-        pm_xfer_release(&pmbuf);
+    job->kind = PM_PATH_JOB_META_FILE;
+    job->msg = *msg;
+    job->owner_context = owner_context;
+    job->meta = req;
+    memcpy(job->path, path, req.path_len + 1u);
+    job->path_len = req.path_len;
+    if (pm_path_job_start_read(pm_context_id, job) != 0) {
+        pm_path_job_free(job);
+        return WASMOS_ERR_PROC_PM_META_LOOKUP;
+    }
+    return 0;
+}
+
+/* Completes a PROC_IPC_MODULE_META_FILE once the package is in job->data:
+ * writes the descriptor back into the caller's region, looked up again because
+ * the caller may have released it while the package was read, and replies. */
+static int pm_module_meta_file_complete(uint32_t pm_context_id, pm_path_job_t* job) {
+    uint32_t buffer_size = 0;
+    uint32_t region_off = (uint32_t)job->msg.arg1;
+    uint32_t region_size = (uint32_t)job->msg.arg2;
+    wasmos_app_desc_t desc;
+    ipc_message_t resp;
+    uint8_t* region = (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr(
+        (uint32_t)job->msg.arg0, job->owner_context, &buffer_size);
+
+    if (!region || region_size < sizeof(job->meta) ||
+        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
+    region += region_off;
+    if (wasmos_app_parse(job->data, job->size, &desc) != 0) {
         return WASMOS_ERR_PROC_PM_META_LOOKUP;
     }
     if ((desc.flags & WASMOS_APP_FLAG_DRIVER) == 0) {
-        pm_xfer_release(&pmbuf);
         return WASMOS_ERR_PROC_PM_META_NOT_DRIVER;
     }
-    /* desc points into the blob, so fill before the buffer goes. */
-    pm_module_meta_fill(&desc, &req.meta);
-    pm_xfer_release(&pmbuf);
-    __builtin_memcpy(region, &req, sizeof(req));
+    /* desc points into job->data, so fill before the job is freed. */
+    pm_module_meta_fill(&desc, &job->meta.meta);
+    __builtin_memcpy(region, &job->meta, sizeof(job->meta));
 
     resp.type = PROC_IPC_RESP;
     resp.source = g_pm.proc_endpoint;
-    resp.destination = msg->source;
-    resp.request_id = msg->request_id;
-    resp.arg0 = (int32_t)sizeof(req.meta);
+    resp.destination = job->msg.source;
+    resp.request_id = job->msg.request_id;
+    resp.arg0 = (int32_t)sizeof(job->meta.meta);
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
-    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
+    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
                ? 0
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
+}
+
+/* The code a failed path resolution answers with: what each request reported
+ * when it resolved its path synchronously. PROC_IPC_SPAWN_PATH_SYNC reports
+ * every resolution failure as PATH_RESOLVE; META_FILE as META_LOOKUP. */
+static int pm_path_job_resolve_code(const pm_path_job_t* job, int code) {
+    if (job->kind == PM_PATH_JOB_SPAWN_SYNC) {
+        return WASMOS_ERR_PROC_PM_PATH_RESOLVE;
+    }
+    if (job->kind == PM_PATH_JOB_META_FILE) {
+        return WASMOS_ERR_PROC_PM_META_LOOKUP;
+    }
+    return code;
+}
+
+/* A `#!` script names its interpreter through a broker plan: the broker reads
+ * the script from the PM's transfer buffer and answers with the host executor's
+ * path and arguments, which replace the job's and are read in turn.
+ * TODO: the plan request still blocks the PM until the broker answers
+ * (pm_request_broker_spawn_plan); it belongs on the run loop like the read. */
+static int pm_path_job_start_broker(uint32_t pm_context_id, pm_path_job_t* job,
+                                    const wasmos_exec_format_match_t* match) {
+    wasmos_exec_broker_plan_t plan;
+    uint8_t* buf = pm_xfer_owner_ptr(&job->buf);
+
+    if (job->brokered || !buf || job->size > xfer_buffer_size(BUFFER_KIND_TRANSFER)) {
+        return WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
+    }
+    memcpy(buf, job->data, job->size);
+    int rc = pm_request_broker_spawn_plan(pm_context_id,
+                                          &job->buf,
+                                          &match->handler,
+                                          job->path,
+                                          job->path_len,
+                                          job->args_len > 0u ? job->args : 0,
+                                          job->args_len,
+                                          job->spawn_flags,
+                                          job->size,
+                                          &plan);
+    if (rc != 0) {
+        return rc;
+    }
+    if (!plan.host_path || plan.host_path_len == 0u || plan.host_path_len >= sizeof(job->path) ||
+        plan.host_args_len >= sizeof(job->args)) {
+        return WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
+    }
+    memset(job->path, 0, sizeof(job->path));
+    memcpy(job->path, plan.host_path, plan.host_path_len);
+    job->path_len = plan.host_path_len;
+    /* The plan describes the final host invocation: its arguments REPLACE the
+     * guest's; the PM never concatenates the two. */
+    memset(job->args, 0, sizeof(job->args));
+    if (plan.host_args_len > 0u) {
+        memcpy(job->args, plan.host_args, plan.host_args_len);
+    }
+    job->args_len = plan.host_args_len;
+    job->brokered = 1;
+    return pm_path_job_start_read(pm_context_id, job) == 0 ? 0 : WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
+}
+
+static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, int status) {
+    wasmos_exec_format_match_t match;
+    int rc = 0;
+
+    /* The requester may have exited while its package was read; there is then
+     * nobody to spawn for or to answer. */
+    process_t* caller = process_find_by_context(job->owner_context);
+    if (!caller || (job->kind != PM_PATH_JOB_META_FILE && caller->pid != job->parent_pid)) {
+        if (job->kind == PM_PATH_JOB_SPAWN_WATCHED) {
+            ipc_owed_cancel(job->on_ready);
+            ipc_owed_cancel(job->on_exit);
+            job->on_ready = 0;
+            job->on_exit = 0;
+        }
+        pm_path_job_free(job);
+        return;
+    }
+    if (status != 0) {
+        pm_path_job_fail(pm_context_id,
+                         job,
+                         pm_path_job_resolve_code(job,
+                                                  job->brokered ? WASMOS_ERR_PROC_SPAWN_BROKER_PLAN
+                                                                : WASMOS_ERR_PROC_SPAWN_FS_READ));
+        return;
+    }
+    if (job->kind != PM_PATH_JOB_META_FILE) {
+        if (wasmos_exec_format_classify(job->path, job->data, job->size, &match) != 0) {
+            pm_path_job_fail(pm_context_id,
+                             job,
+                             pm_path_job_resolve_code(job,
+                                                      job->brokered
+                                                          ? WASMOS_ERR_PROC_SPAWN_BROKER_PLAN
+                                                          : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED));
+            return;
+        }
+        if (match.kind == WASMOS_EXEC_FORMAT_BROKER) {
+            rc = pm_path_job_start_broker(pm_context_id, job, &match);
+            if (rc != 0) {
+                pm_path_job_fail(pm_context_id, job, pm_path_job_resolve_code(job, rc));
+            }
+            return;
+        }
+        if (job->brokered && match.kind != WASMOS_EXEC_FORMAT_WAP) {
+            pm_path_job_fail(pm_context_id,
+                             job,
+                             pm_path_job_resolve_code(job, WASMOS_ERR_PROC_SPAWN_BROKER_PLAN));
+            return;
+        }
+    }
+    switch (job->kind) {
+    case PM_PATH_JOB_SPAWN:
+        rc = pm_spawn_path_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_SPAWN_SYNC:
+        rc = pm_spawn_path_sync_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_SPAWN_WATCHED:
+        rc = pm_spawn_watched_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_META_FILE:
+        rc = pm_module_meta_file_complete(pm_context_id, job);
+        break;
+    default:
+        rc = WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        break;
+    }
+    if (rc != 0) {
+        pm_path_job_fail(pm_context_id, job, rc);
+        return;
+    }
+    pm_path_job_free(job);
 }

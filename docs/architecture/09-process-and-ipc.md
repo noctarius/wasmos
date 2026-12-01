@@ -561,6 +561,45 @@ prompt without waiting for process exit.
 `proc->ready = 1` without sending an IPC.  `wasmos_sys_notify_ready()` (libsys)
 sends an IPC to PM's `proc` endpoint.
 
+#### Deferred Path Reads
+
+Every request that names a package by path -- `PROC_IPC_SPAWN_PATH`,
+`PROC_IPC_SPAWN_PATH_SYNC`, `PROC_IPC_SPAWN_WATCHED` without
+`SPAWN_WATCH_FLAG_MODULE`, and `PROC_IPC_MODULE_META_FILE` -- is answered from a
+path job (`pm_path_job_t`, `process_manager_internal.h`). The handler validates
+the request, records what its answer needs and starts the read, then returns to
+the run loop without replying; the PM serves other requests while the package
+arrives.
+
+- **The read is fs-manager's ordinary client protocol.** `FS_IPC_STAT_REQ` gives
+  the size, `FS_IPC_OPEN_REQ` an fd, then `FS_IPC_READ_REQ`s of at most one
+  transfer buffer each continue from the fd's position; the fd is closed without
+  waiting for the answer. Every step is sent from `fs_reply_endpoint` under a
+  fresh request id, and `pm_path_jobs_step` drains that endpoint on each pass of
+  the run loop and advances the job the answer belongs to.
+- **The package is not bounded by a transfer buffer.** Each chunk is copied out
+  of the PM's transfer buffer into physical pages the job owns, sized from the
+  STAT. A package larger than memory allows fails with a log line naming its
+  size; a file that is shorter than its STAT said fails rather than spawning a
+  truncated image.
+- **Buffer ownership is owner-push.** The PM owns the per-job transfer buffer and
+  lends fs-manager one R|W grant for the length of one read
+  ([Transfer Buffers & DMA](12-dma-transfers.md)).
+- **Each step has a deadline** (`PM_FS_REPLY_TIMEOUT_MS`); a filesystem that
+  stops answering fails the request instead of parking it forever.
+- **A request outlives nothing.** If the requester exits while its package is
+  read, the job is dropped without spawning or replying.
+- **Completion is per request kind** (`pm_spawn_path_complete`,
+  `pm_spawn_path_sync_complete`, `pm_spawn_watched_complete`,
+  `pm_module_meta_file_complete`) and answers with the codes the request has
+  always used. A failure is answered with `PROC_IPC_ERROR`, `arg0` = the request
+  type and `arg1` = the packed code, exactly as the run loop answers a handler
+  that fails before any read.
+- **A `#!` script reads twice.** The script is classified, the broker's spawn
+  plan names the host executor, and the job reads that in turn. The plan request
+  itself still blocks the PM until the broker answers (TODO in
+  `pm_path_job_start_broker`).
+
 #### Exit Status and Exit Reason
 
 A process ends with an exit status and a **reason** (`PROC_EXIT_REASON_*`,

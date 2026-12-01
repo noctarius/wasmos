@@ -382,7 +382,7 @@ All filesystem operations use opcodes in the range `0x400–0x4FF`.
 | `FS_IPC_READDIR`   | 0x410 | Read directory entries                         |
 | `FS_IPC_CHDIR`     | 0x412 | Change working directory                       |
 | `FS_IPC_READ_APP`  | 0x413 | Retired; range sentinel only (see below)       |
-| `FS_IPC_READ_PATH` | 0x414 | Read a file by absolute path in one shot       |
+| `FS_IPC_READ_PATH` | 0x414 | Read up to one buffer of a file by path        |
 
 Mount-table operations are answered by `fs_manager` itself and never reach a
 backend, so they carry their own response opcodes rather than `FS_IPC_RESP`:
@@ -429,10 +429,13 @@ For a file read/write (`open`/`read`/`write`/`stat`/`unlink`/…), the client:
    release cascade-revokes `b1` (fs-manager never unborrows the client's grant).
 
 No copy through `fs_manager` occurs — the backend writes straight into the
-client's buffer. `FS_IPC_READ_PATH` (spawn/one-shot read) works the same way,
-with the kernel PM as the owning client; PM grants fs-manager via the kernel core
-API and its `release` cascades the grant. For requests with no payload (seek,
-close) `arg2`/`arg3` carry their normal op args and no borrow is taken.
+client's buffer. The kernel PM reads the packages it spawns as such a client
+too -- STAT, OPEN, then READs of at most one transfer buffer each -- granting
+fs-manager through the kernel core API
+([Process Model and IPC](09-process-and-ipc.md), "Deferred Path Reads").
+`FS_IPC_READ_PATH` (one-shot read) works the same way. For requests with no
+payload (seek, close) `arg2`/`arg3` carry their normal op args and no borrow is
+taken.
 
 `FS_IPC_CHDIR` carries its target as a path in the client's buffer, like `OPEN`:
 `arg0` = length, `arg2` = buffer id, `arg3` = the grant, a zero length naming the
@@ -692,9 +695,17 @@ own transfer buffer for that, since such a request supplies none.
    own, and a mount at `/mnt/usb` needs no special handling — it simply outranks
    `/mnt`.
 
-4. **`FS_IPC_READ_APP` is retired.** PM spawn now reads app blobs via
-   `FS_IPC_READ_PATH` (see `process_manager_spawn.c`); `FS_IPC_READ_APP_REQ`
-   (0x413) survives only as a range sentinel and has no live handler.
+4. **`FS_IPC_READ_APP` is retired.** PM spawn reads packages with the ordinary
+   STAT/OPEN/READ client protocol (see `process_manager_spawn.c`);
+   `FS_IPC_READ_APP_REQ` (0x413) survives only as a range sentinel and has no
+   live handler.
+
+   `FS_IPC_READ_PATH` is a single open, read and close: it returns at most one
+   transfer buffer (or the client's smaller capacity) and reports a longer file
+   as a successful read of its first bytes.
+   TODO: its remaining callers (device-manager, net-stack, vt, font-service and
+   `wasmos_sys_fs_read_path`) move to the chunked client protocol and the opcode
+   is retired (`docs/TASKS.md`).
 
 5. **`fs_manager` is the sole client-facing endpoint.** Services never talk
    directly to `fs_fat` or `fs_init`. All FS traffic goes through

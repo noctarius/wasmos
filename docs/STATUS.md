@@ -308,6 +308,14 @@ linked feature documents for rationale and rollout plans.
 
 ### Process Lifecycle
 
+- A package is read for a spawn by a deferred path job, not a blocking read:
+  `PROC_IPC_SPAWN_PATH`, `_PATH_SYNC`, a path-named `_WATCHED` and
+  `PROC_IPC_MODULE_META_FILE` start an fs-manager STAT/OPEN/READ chain and
+  answer from the PM run loop once the whole file is in PM-owned pages
+  (docs/architecture/09, "Deferred Path Reads"). A package is no longer bounded
+  by the 2 MiB transfer buffer: `tests/test_spawn_large_module.py` spawns a
+  4.6 MB signed package (`examples/c/big_probe`). The broker's spawn plan for a
+  `#!` script is still a blocking request (TODO in `pm_path_job_start_broker`).
 - Every process ends with a `PROC_EXIT_REASON_*` beside its exit status
   (`EXITED`, `TRAPPED`, `FAULTED`, `KILLED`, `START_FAILED`), recorded at the
   exit site and returned in the `PROC_IPC_WAIT` reply's `arg2` and, for a zombie,

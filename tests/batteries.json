@@ -182,7 +182,8 @@
         "test_volume_manager.py",
         "test_wfs_clean_unmount.py",
         "test_wfs_mount_read.py",
-        "test_wfs_virtio_blk.py"
+        "test_wfs_virtio_blk.py",
+        "test_spawn_large_module.py"
       ]
     },
     {

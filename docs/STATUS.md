@@ -320,6 +320,11 @@ linked feature documents for rationale and rollout plans.
   endpoint it has sent to, and each release drops the records naming the
   endpoints it released (`ipc_endpoints_drop_dead_contacts_locked`). A boot's
   process-manager endpoint holds about 75. Host-tested in `test_ipc` (H9, H10).
+- `lsipc [pid]` (`src/utils/lsipc`) lists IPC endpoints with their owner, queue,
+  waiters, select watch, refused sends and live peers, through the
+  `ipc_endpoint_next` / `ipc_endpoint_contacts` host calls
+  (`src/kernel/hostcall_ipc_info.c`). Host-tested in `test_ipc` (L1-L3);
+  `tests/test_lsipc.py` runs it in QEMU.
 - `PROC_IPC_SPAWN_WATCHED` spawns from a path with the spawner watching:
   `PROC_IPC_CHILD_READY` / `PROC_IPC_CHILD_EXITED` (pid, status, reason) go to a
   notify endpoint the spawner owns, reserved before the child exists and

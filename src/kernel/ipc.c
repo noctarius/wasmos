@@ -381,6 +381,99 @@ int ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id) {
     return IPC_OK;
 }
 
+/* Fill `out` from `ep`. Caller holds ep->lock. */
+static void ipc_endpoint_info_locked(ipc_endpoint_t* ep, ipc_endpoint_info_t* out) {
+    uint32_t waiters = 0;
+    uint32_t pending = 0;
+
+    ksync_spinlock_lock(&ep->event.lock);
+    for (list_head_t* n = ep->event.wait_list.next; n != &ep->event.wait_list; n = n->next) {
+        waiters++;
+    }
+    ksync_spinlock_unlock(&ep->event.lock);
+    for (const ipc_owed_t* h = ep->pending_head; h; h = h->next) {
+        pending++;
+    }
+    out->id = ep->header.id;
+    out->owner_context_id = ep->header.owner_context_id;
+    out->type = (uint32_t)ep->type;
+    out->queued = ep->count;
+    out->notify_count = ep->notify_count;
+    out->waiters = waiters;
+    out->watched = ep->poll_struct ? 1u : 0u;
+    out->contact_count = ep->contact_count;
+    out->refused_count = ep->refused_count;
+    out->pending_hangups = pending;
+}
+
+int ipc_endpoint_info(uint32_t endpoint, ipc_endpoint_info_t* out) {
+    if (!out) {
+        return IPC_ERR_INVALID;
+    }
+    ipc_endpoint_t* ep = ipc_endpoint_get(endpoint);
+    if (!ep) {
+        return IPC_ERR_NOENT;
+    }
+    ipc_endpoint_info_locked(ep, out);
+    ksync_spinlock_unlock(&ep->lock);
+    return IPC_OK;
+}
+
+int ipc_endpoint_info_next(uint32_t after, uint32_t owner_context_id, int any_owner,
+                           ipc_endpoint_info_t* out) {
+    list_iter_t it;
+    ipc_endpoint_t* best = 0;
+
+    if (!out) {
+        return IPC_ERR_INVALID;
+    }
+    ksync_spinlock_lock(&g_endpoint_table_lock);
+    for (ipc_endpoint_t* ep = (ipc_endpoint_t*)idtable_first(&g_endpoint_table, &it); ep;
+         ep = (ipc_endpoint_t*)idtable_next(&it)) {
+        if (ep->header.id <= after) {
+            continue;
+        }
+        if (!any_owner && ep->header.owner_context_id != owner_context_id) {
+            continue;
+        }
+        if (!best || ep->header.id < best->header.id) {
+            best = ep;
+        }
+    }
+    if (!best) {
+        ksync_spinlock_unlock(&g_endpoint_table_lock);
+        return IPC_ERR_NOENT;
+    }
+    ksync_spinlock_lock(&best->lock);
+    ksync_spinlock_unlock(&g_endpoint_table_lock);
+    ipc_endpoint_info_locked(best, out);
+    ksync_spinlock_unlock(&best->lock);
+    return IPC_OK;
+}
+
+int ipc_endpoint_contacts(uint32_t endpoint, uint32_t start, uint32_t* out, uint32_t cap,
+                          uint32_t* out_copied, uint32_t* out_total) {
+    uint32_t index = 0;
+    uint32_t copied = 0;
+
+    if ((!out && cap) || !out_copied || !out_total) {
+        return IPC_ERR_INVALID;
+    }
+    ipc_endpoint_t* ep = ipc_endpoint_get(endpoint);
+    if (!ep) {
+        return IPC_ERR_NOENT;
+    }
+    for (const ipc_owed_t* h = ep->contacts; h && copied < cap; h = h->next, ++index) {
+        if (index >= start) {
+            out[copied++] = h->destination;
+        }
+    }
+    *out_total = ep->contact_count;
+    ksync_spinlock_unlock(&ep->lock);
+    *out_copied = copied;
+    return IPC_OK;
+}
+
 /* Queue depth of `endpoint` right now, in messages (0..IPC_QUEUE_DEPTH).  A
  * snapshot: it is stale as soon as ep->lock is dropped, so acting on a non-zero
  * answer with a receive that assumes a message is there is a race — the receive

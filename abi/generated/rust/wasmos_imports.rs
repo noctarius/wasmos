@@ -933,4 +933,20 @@ unsafe extern "C" {
     /// WASMOS_ERR_KERNEL_NOT_AUTHORIZED when the caller did not register the
     /// console ring.
     pub fn console_ring_consumed() -> i32;
+    /// Describe the live endpoint with the smallest id greater than `after`,
+    /// owned by process `pid` (0 = any owner), into the wasmos_ipc_endpoint_info_t
+    /// at `out`. Walking with `after` = the previous record's id lists every
+    /// endpoint that lives through the walk exactly once, in id order; start at
+    /// 0. Returns 0; WASMOS_NOENT past the last endpoint;
+    /// WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when `pid` is not a live process;
+    /// WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+    pub fn ipc_endpoint_next(a0: i32, a1: i32, a2: i32) -> i32;
+    /// Copy the endpoints `endpoint` will send a hangup to when it ends -- the
+    /// destinations it has sent to that are still alive -- as u32 ids into `out`,
+    /// `len` bytes, skipping the first `start`. Returns how many there are in
+    /// total, which may exceed what fit; WASMOS_NOENT when `endpoint` does not
+    /// exist; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+    /// The list is unordered and changes with every first send to a new peer, so
+    /// paging through it is a best-effort view.
+    pub fn ipc_endpoint_contacts(a0: i32, a1: i32, a2: i32, a3: i32) -> i32;
 }

@@ -1054,5 +1054,23 @@ extern int32_t wasmos_keyring_disallow_package(int32_t hash, int32_t len) WASMOS
  * console ring.
  */
 extern int32_t wasmos_console_ring_consumed(void) WASMOS_WASM_IMPORT("wasmos", "console_ring_consumed");
+/* Describe the live endpoint with the smallest id greater than `after`,
+ * owned by process `pid` (0 = any owner), into the wasmos_ipc_endpoint_info_t
+ * at `out`. Walking with `after` = the previous record's id lists every
+ * endpoint that lives through the walk exactly once, in id order; start at
+ * 0. Returns 0; WASMOS_NOENT past the last endpoint;
+ * WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when `pid` is not a live process;
+ * WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+ */
+extern int32_t wasmos_ipc_endpoint_next(int32_t after, int32_t pid, wasmos_ipc_endpoint_info_t* out) WASMOS_WASM_IMPORT("wasmos", "ipc_endpoint_next");
+/* Copy the endpoints `endpoint` will send a hangup to when it ends -- the
+ * destinations it has sent to that are still alive -- as u32 ids into `out`,
+ * `len` bytes, skipping the first `start`. Returns how many there are in
+ * total, which may exceed what fit; WASMOS_NOENT when `endpoint` does not
+ * exist; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+ * The list is unordered and changes with every first send to a new peer, so
+ * paging through it is a best-effort view.
+ */
+extern int32_t wasmos_ipc_endpoint_contacts(int32_t endpoint, int32_t start, uint32_t* out, int32_t len) WASMOS_WASM_IMPORT("wasmos", "ipc_endpoint_contacts");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

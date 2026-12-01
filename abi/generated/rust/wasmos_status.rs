@@ -288,6 +288,7 @@ pub const WASMOS_ERR_KERNEL_BAD_HASH: i32 = -0x00130011; // a package hash offer
 pub const WASMOS_ERR_KERNEL_ALLOWLIST_FULL: i32 = -0x00130012; // the kernel's allowlist of package hashes holds as many as it can; the hash was not registered
 pub const WASMOS_ERR_KERNEL_NOT_REGISTERED: i32 = -0x00130013; // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
 pub const WASMOS_ERR_KERNEL_BAD_KEY_ID: i32 = -0x00130014; // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
+pub const WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: i32 = -0x00130015; // a pid named as a filter or target is not a live process
 pub const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 pub const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 pub const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -667,6 +668,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_KERNEL_ALLOWLIST_FULL => "the kernel's allowlist of package hashes holds as many as it can; the hash was not registered",
         WASMOS_ERR_KERNEL_NOT_REGISTERED => "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist",
         WASMOS_ERR_KERNEL_BAD_KEY_ID => "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)",
+        WASMOS_ERR_KERNEL_NO_SUCH_PROCESS => "a pid named as a filter or target is not a live process",
         WASMOS_ERR_BLOCK_NO_SLOT => "no per-process block slot is available",
         WASMOS_ERR_BLOCK_NO_BACKING => "no physical backing could be obtained for the buffer",
         WASMOS_ERR_BLOCK_ABOVE_4G => "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address",

@@ -2887,6 +2887,132 @@ static void test_a_server_tracks_its_live_clients_not_every_client_it_had(void) 
     ipc_endpoints_release_owner(first_client_ctx + past_clients);
 }
 
+/* ---- Endpoint introspection (lsipc) ------------------------------------- *
+ * The snapshot reports what the endpoint holds right now, and the ordered walk
+ * visits each live endpoint once, so a listing neither repeats nor skips one. */
+
+static void test_info_reports_queue_and_contacts(void) {
+    const uint32_t a_ctx = 240u;
+    const uint32_t b_ctx = 241u;
+    uint32_t a_ep = 0, b_ep = 0;
+    ipc_endpoint_info_t info;
+    ipc_message_t msg;
+
+    CHECK(ipc_endpoint_create(a_ctx, &a_ep) == IPC_OK, "endpoint A exists");
+    CHECK(ipc_endpoint_create(b_ctx, &b_ep) == IPC_OK, "endpoint B exists");
+    memset(&msg, 0, sizeof(msg));
+    msg.type = 0x400u;
+    msg.source = a_ep;
+    CHECK(ipc_send_from(a_ctx, b_ep, &msg) == IPC_OK, "A sends to B");
+    CHECK(ipc_send_from(a_ctx, b_ep, &msg) == IPC_OK, "twice");
+
+    CHECK(ipc_endpoint_info(b_ep, &info) == IPC_OK, "B can be described");
+    CHECK(info.id == b_ep && info.owner_context_id == b_ctx, "B's id and owner");
+    CHECK(info.type == IPC_ENDPOINT_TYPE_MESSAGE, "B is a message endpoint");
+    CHECK(info.queued == 2u, "both messages wait in B's queue");
+    CHECK(info.contact_count == 0u, "B has sent to no one");
+    CHECK(ipc_endpoint_info(a_ep, &info) == IPC_OK, "A can be described");
+    CHECK(info.queued == 0u, "A's queue is empty");
+    CHECK(info.contact_count == 1u, "A has sent to one destination, however often");
+
+    ipc_endpoints_release_owner(a_ctx);
+    ipc_endpoints_release_owner(b_ctx);
+    CHECK(ipc_endpoint_info(a_ep, &info) == IPC_ERR_NOENT, "a released endpoint is not described");
+    CHECK(ipc_endpoint_info(b_ep, 0) == IPC_ERR_INVALID, "a NULL record is refused");
+}
+
+static void test_info_next_walks_in_id_order_by_owner(void) {
+    const uint32_t mine_ctx = 242u;
+    const uint32_t other_ctx = 243u;
+    uint32_t mine[3], other = 0;
+    ipc_endpoint_info_t info;
+    uint32_t after = 0, seen = 0, last = 0;
+    uint32_t i;
+
+    for (i = 0; i < 3u; ++i) {
+        CHECK(ipc_endpoint_create(mine_ctx, &mine[i]) == IPC_OK, "an endpoint of mine exists");
+        if (i == 1u) {
+            CHECK(ipc_endpoint_create(other_ctx, &other) == IPC_OK, "another context's exists");
+        }
+    }
+    while (ipc_endpoint_info_next(after, mine_ctx, 0, &info) == IPC_OK) {
+        CHECK(info.owner_context_id == mine_ctx, "only my endpoints are visited");
+        CHECK(info.id > last, "in increasing id order");
+        CHECK(info.id == mine[seen < 3u ? seen : 2u], "each of mine, in creation order");
+        last = info.id;
+        after = info.id;
+        seen++;
+    }
+    CHECK(seen == 3u, "every endpoint of mine is visited exactly once");
+
+    after = 0;
+    seen = 0;
+    uint32_t found_other = 0;
+    while (ipc_endpoint_info_next(after, 0, 1, &info) == IPC_OK) {
+        if (info.id == other) {
+            found_other = 1u;
+        }
+        after = info.id;
+        seen++;
+    }
+    CHECK(found_other == 1u, "the any-owner walk includes other contexts' endpoints");
+    CHECK(seen >= 4u, "and all of mine");
+
+    ipc_endpoints_release_owner(mine_ctx);
+    ipc_endpoints_release_owner(other_ctx);
+    CHECK(ipc_endpoint_info_next(0, mine_ctx, 0, &info) == IPC_ERR_NOENT,
+          "a released context has nothing left to walk");
+}
+
+static void test_contacts_pages_through_the_destinations(void) {
+    const uint32_t client_ctx = 244u;
+    const uint32_t first_ctx = 245u;
+    uint32_t client_ep = 0;
+    uint32_t dest[5];
+    uint32_t got[5];
+    uint32_t copied = 0, total = 0, page = 0;
+    ipc_message_t msg;
+    uint32_t i, j;
+
+    CHECK(ipc_endpoint_create(client_ctx, &client_ep) == IPC_OK, "the client exists");
+    for (i = 0; i < 5u; ++i) {
+        CHECK(ipc_endpoint_create(first_ctx + i, &dest[i]) == IPC_OK, "a destination exists");
+        memset(&msg, 0, sizeof(msg));
+        msg.type = 0x400u;
+        msg.source = client_ep;
+        CHECK(ipc_send_from(client_ctx, dest[i], &msg) == IPC_OK, "the client sends to it");
+    }
+
+    CHECK(ipc_endpoint_contacts(client_ep, 0, got, 2u, &copied, &total) == IPC_OK,
+          "the first page is read");
+    CHECK(total == 5u && copied == 2u, "two of five copied");
+    page = copied;
+    CHECK(ipc_endpoint_contacts(client_ep, 2u, got + 2, 2u, &copied, &total) == IPC_OK,
+          "the second page is read");
+    page += copied;
+    CHECK(ipc_endpoint_contacts(client_ep, 4u, got + 4, 2u, &copied, &total) == IPC_OK,
+          "the last page is read");
+    page += copied;
+    CHECK(page == 5u, "the pages together hold every destination");
+    for (i = 0; i < 5u; ++i) {
+        uint32_t hits = 0;
+        for (j = 0; j < 5u; ++j) {
+            hits += got[j] == dest[i] ? 1u : 0u;
+        }
+        CHECK(hits == 1u, "each destination appears exactly once");
+    }
+    CHECK(ipc_endpoint_contacts(client_ep, 0, 0, 0, &copied, &total) == IPC_OK && total == 5u &&
+              copied == 0u,
+          "a zero-capacity read reports the total alone");
+
+    ipc_endpoints_release_owner(client_ctx);
+    for (i = 0; i < 5u; ++i) {
+        ipc_endpoints_release_owner(first_ctx + i);
+    }
+    CHECK(ipc_endpoint_contacts(client_ep, 0, got, 5u, &copied, &total) == IPC_ERR_NOENT,
+          "a released endpoint has no contacts to read");
+}
+
 /* Regression: 2026-10-28-forged-hangup
  * A guest could send WASMOS_IPC_HANGUP from its own endpoint naming ANOTHER
  * context in arg1, and fs-manager released that live client's working directory
@@ -3543,6 +3669,10 @@ int main(void) {
         {"H3 a hangup fits even when the queue is full",
          test_a_hangup_fits_even_when_the_queue_is_full},
         {"H4 a guest cannot send a hangup", test_a_guest_cannot_send_a_hangup},
+        {"L1 info reports queue and contacts", test_info_reports_queue_and_contacts},
+        {"L2 info_next walks in id order by owner", test_info_next_walks_in_id_order_by_owner},
+        {"L3 contacts pages through the destinations",
+         test_contacts_pages_through_the_destinations},
         {"H9 teardown hangs up on every endpoint it sent to",
          test_teardown_hangs_up_on_every_endpoint_it_sent_to},
         {"H10 a server tracks its live clients, not every client it had",

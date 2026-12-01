@@ -142,6 +142,47 @@ int ipc_notification_create(uint32_t owner_context_id, uint32_t* out_endpoint);
  * pointer. The workhorse of PM-side authorisation: "who owns the endpoint this
  * request claims as its source?". */
 int ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id);
+/* A snapshot of one endpoint for diagnostics (lsipc). Every field is read under
+ * the endpoint's lock, so the record is consistent with itself, and stale once
+ * the lock is dropped.
+ *
+ * queued: messages in the ring, hangups in the reserved slot included.
+ * notify_count: a notification endpoint's counter; 0 for a message endpoint.
+ * waiters: threads blocked in a receive on it.
+ * watched: 1 when a select set watches it.
+ * contact_count: destinations its teardown will send a hangup to.
+ * refused_count: sends it refused because its queue was full.
+ * pending_hangups: hangups owed to it that wait for room in its ring. */
+typedef struct {
+    uint32_t id;
+    uint32_t owner_context_id;
+    uint32_t type;
+    uint32_t queued;
+    uint32_t notify_count;
+    uint32_t waiters;
+    uint32_t watched;
+    uint32_t contact_count;
+    uint32_t refused_count;
+    uint32_t pending_hangups;
+} ipc_endpoint_info_t;
+/* Snapshot `endpoint`. Returns IPC_OK, IPC_ERR_NOENT when it does not exist, or
+ * IPC_ERR_INVALID for a NULL out pointer. */
+int ipc_endpoint_info(uint32_t endpoint, ipc_endpoint_info_t* out);
+/* Snapshot the live endpoint with the smallest id greater than `after`, owned
+ * by `owner_context_id`, or by anyone when `any_owner` is set. Walking with
+ * `after` = the previous record's id visits each endpoint that lives through
+ * the walk exactly once, in id order. Returns IPC_OK, IPC_ERR_NOENT past the
+ * last one, or IPC_ERR_INVALID for a NULL out pointer. One call walks the whole
+ * table under its lock. */
+int ipc_endpoint_info_next(uint32_t after, uint32_t owner_context_id, int any_owner,
+                           ipc_endpoint_info_t* out);
+/* Copy up to `cap` of the destinations `endpoint` owes a hangup to, skipping the
+ * first `start`, into `out`, and report how many there are in *out_total.
+ * *out_copied receives the number copied. The list is unordered and changes
+ * with every first send to a new peer and every release, so paging through it
+ * is a best-effort view. Returns IPC_OK, IPC_ERR_NOENT, or IPC_ERR_INVALID. */
+int ipc_endpoint_contacts(uint32_t endpoint, uint32_t start, uint32_t* out, uint32_t cap,
+                          uint32_t* out_copied, uint32_t* out_total);
 /* Print what this endpoint refused (if anything) and the last `want` messages it
  * delivered, newest first.  These
  * need no trace ring: the endpoint's queue array already holds them, because

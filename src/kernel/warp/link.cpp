@@ -36,6 +36,7 @@ extern "C" {
 #include "warp/shim.h"
 #include "block_buffer.h"
 #include "hostcall_value.h"
+#include "hostcall_ipc_info.h"
 #include "kenv.h"
 #include "kpanic.h"
 #include "hostcall_buffer.h"
@@ -3033,6 +3034,36 @@ static uint32_t warp_physmem_stats(uint32_t out_off, void* ctx_) {
     tmp.free_bytes = pfa_free_bytes();
     __builtin_memcpy(raw, &tmp, sizeof(tmp));
     return 0;
+}
+
+/* hostcalls.yaml `ipc_endpoint_next`: the next endpoint after `after` owned by `pid`
+ * (0 = any), as a wasmos_ipc_endpoint_info_t at guest offset `out_off`. */
+static uint32_t warp_ipc_endpoint_next(uint32_t after, uint32_t pid, uint32_t out_off, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    uint8_t* raw = warp_mem(ctx, out_off, sizeof(hostcall_ipc_endpoint_info_t));
+    if (!raw)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    hostcall_ipc_endpoint_info_t tmp;
+    int32_t rc = hostcall_ipc_endpoint_next(after, pid, &tmp);
+    if (rc != WASMOS_OK)
+        return (uint32_t)rc;
+    __builtin_memcpy(raw, &tmp, sizeof(tmp));
+    return 0;
+}
+
+/* hostcalls.yaml `ipc_endpoint_contacts`: `endpoint`'s hangup destinations from
+ * `start`, as u32s into the `len` bytes at guest offset `out_off`; returns the total. */
+static uint32_t warp_ipc_endpoint_contacts(uint32_t endpoint, uint32_t start, uint32_t out_off,
+                                           uint32_t len, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    uint32_t cap = len / (uint32_t)sizeof(uint32_t);
+    uint32_t* out = nullptr;
+    if (cap) {
+        out = reinterpret_cast<uint32_t*>(warp_mem(ctx, out_off, cap * sizeof(uint32_t)));
+        if (!out)
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    }
+    return (uint32_t)hostcall_ipc_endpoint_contacts(endpoint, start, out, cap);
 }
 
 /* hostcalls.yaml `linmem_slots`: write {used, limit, total} as three u32s at guest

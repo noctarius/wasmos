@@ -1194,3 +1194,23 @@ func KeyringDisallowPackage(a0 int32, a1 int32) int32
 // console ring.
 //go:wasmimport wasmos console_ring_consumed
 func ConsoleRingConsumed() int32
+
+// Describe the live endpoint with the smallest id greater than `after`,
+// owned by process `pid` (0 = any owner), into the wasmos_ipc_endpoint_info_t
+// at `out`. Walking with `after` = the previous record's id lists every
+// endpoint that lives through the walk exactly once, in id order; start at
+// 0. Returns 0; WASMOS_NOENT past the last endpoint;
+// WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when `pid` is not a live process;
+// WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+//go:wasmimport wasmos ipc_endpoint_next
+func IpcEndpointNext(a0 int32, a1 int32, a2 int32) int32
+
+// Copy the endpoints `endpoint` will send a hangup to when it ends -- the
+// destinations it has sent to that are still alive -- as u32 ids into `out`,
+// `len` bytes, skipping the first `start`. Returns how many there are in
+// total, which may exceed what fit; WASMOS_NOENT when `endpoint` does not
+// exist; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear memory.
+// The list is unordered and changes with every first send to a new peer, so
+// paging through it is a best-effort view.
+//go:wasmimport wasmos ipc_endpoint_contacts
+func IpcEndpointContacts(a0 int32, a1 int32, a2 int32, a3 int32) int32

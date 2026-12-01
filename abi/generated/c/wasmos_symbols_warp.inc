@@ -135,4 +135,6 @@
     LINK("wasmos", "keyring_allow_package", warp_keyring_allow_package) , \
     LINK("wasmos", "keyring_unregister_key", warp_keyring_unregister_key) , \
     LINK("wasmos", "keyring_disallow_package", warp_keyring_disallow_package) , \
-    LINK("wasmos", "console_ring_consumed", warp_console_ring_consumed)
+    LINK("wasmos", "console_ring_consumed", warp_console_ring_consumed) , \
+    LINK("wasmos", "ipc_endpoint_next", warp_ipc_endpoint_next) , \
+    LINK("wasmos", "ipc_endpoint_contacts", warp_ipc_endpoint_contacts)

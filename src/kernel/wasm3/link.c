@@ -3,6 +3,7 @@
 #include "klog.h"
 #include "block_buffer.h"
 #include "hostcall_value.h"
+#include "hostcall_ipc_info.h"
 #include "kenv.h"
 #include "hostcall_buffer.h"
 #include "ipc.h"
@@ -3361,6 +3362,33 @@ m3ApiRawFunction(wasmos_physmem_stats) {
     out->total_bytes = pfa_total_bytes();
     out->free_bytes = pfa_free_bytes();
     m3ApiReturn(0);
+}
+
+/* hostcalls.yaml `ipc_endpoint_next`: the next endpoint after `after` owned by `pid`
+ * (0 = any) into the record at `out`; an `out` outside linear memory traps the module
+ * via m3ApiCheckMem. */
+m3ApiRawFunction(wasmos_ipc_endpoint_next) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, after) m3ApiGetArg(uint32_t, pid)
+        m3ApiGetArgMem(hostcall_ipc_endpoint_info_t*, out)
+            m3ApiCheckMem(out, sizeof(hostcall_ipc_endpoint_info_t));
+    hostcall_ipc_endpoint_info_t tmp;
+    int32_t rc = hostcall_ipc_endpoint_next(after, pid, &tmp);
+    if (rc == WASMOS_OK) {
+        memcpy(out, &tmp, sizeof(tmp));
+    }
+    m3ApiReturn(rc);
+}
+
+/* hostcalls.yaml `ipc_endpoint_contacts`: `endpoint`'s hangup destinations from
+ * `start`, as u32s into the `len` bytes at `out`; returns the total. */
+m3ApiRawFunction(wasmos_ipc_endpoint_contacts) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, endpoint) m3ApiGetArg(uint32_t, start)
+        m3ApiGetArgMem(uint32_t*, out) m3ApiGetArg(uint32_t, len) uint32_t cap =
+            len / (uint32_t)sizeof(uint32_t);
+    if (cap) {
+        m3ApiCheckMem(out, cap * sizeof(uint32_t));
+    }
+    m3ApiReturn(hostcall_ipc_endpoint_contacts(endpoint, start, out, cap));
 }
 
 /* hostcalls.yaml `linmem_slots`: {used, limit, total} into the record at `out`; an

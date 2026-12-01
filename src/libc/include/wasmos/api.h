@@ -93,6 +93,32 @@ typedef struct {
     uint32_t last_cpu;
 } wasmos_proc_stats_t;
 
+/* One IPC endpoint, filled by wasmos_ipc_endpoint_next. A snapshot taken under
+ * the endpoint's lock: consistent with itself, stale once it lands here.
+ *
+ * owner_pid: the owning process; 0 for a kernel-owned endpoint.
+ * type: 0 = message endpoint, 1 = notification endpoint.
+ * queued: messages waiting in its queue.
+ * notify_count: a notification endpoint's pending count; 0 otherwise.
+ * waiters: threads blocked receiving on it.
+ * watched: 1 when a select set watches it.
+ * contact_count: endpoints it has sent to that are still alive, each of which
+ *     is told when it ends (wasmos_ipc_endpoint_contacts lists them).
+ * refused_count: sends it refused because its queue was full.
+ * pending_hangups: hangups owed to it that wait for room in its queue. */
+typedef struct {
+    uint32_t id;
+    uint32_t owner_pid;
+    uint32_t type;
+    uint32_t queued;
+    uint32_t notify_count;
+    uint32_t waiters;
+    uint32_t watched;
+    uint32_t contact_count;
+    uint32_t refused_count;
+    uint32_t pending_hangups;
+} wasmos_ipc_endpoint_info_t;
+
 /* Per-CPU scheduler counters filled by wasmos_sched_cpu_stats(cpu_id, out).
  * ready_count is the number of ready threads queued on that CPU summed over all
  * priority bands; running_pid is 0 when the CPU runs no process; steal_count and

@@ -353,6 +353,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_ALLOWLIST_FULL` | -0x00130012 | the kernel's allowlist of package hashes holds as many as it can; the hash was not registered |
 | `WASMOS_ERR_KERNEL_NOT_REGISTERED` | -0x00130013 | the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist |
 | `WASMOS_ERR_KERNEL_BAD_KEY_ID` | -0x00130014 | a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes) |
+| `WASMOS_ERR_KERNEL_NO_SUCH_PROCESS` | -0x00130015 | a pid named as a filter or target is not a live process |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 

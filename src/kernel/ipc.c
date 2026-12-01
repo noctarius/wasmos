@@ -682,6 +682,11 @@ static void ipc_endpoint_note_contact(uint32_t source, uint32_t destination) {
     src->contact_count++;
     ksync_spinlock_unlock(&src->lock);
 
+#ifdef WASMOS_IPC_TEST_SEAMS
+    if (g_ipc_test_after_contact_insert) {
+        g_ipc_test_after_contact_insert(source, destination);
+    }
+#endif
     /* The destination's release either ran after the insertion, and dropped the
      * record itself, or before this lookup, which then fails. */
     ipc_endpoint_t* dst = ipc_endpoint_get(destination);
@@ -695,12 +700,17 @@ static void ipc_endpoint_note_contact(uint32_t source, uint32_t destination) {
          * delivery discards a hangup with no destination. */
         return;
     }
+    /* Found by its destination, never by `record`: once the lock was dropped,
+     * the destination's release may have freed that record and a send to a live
+     * peer may have been handed the same address. A record naming an endpoint
+     * that no longer exists is owed to no one, whichever record it is. */
     for (ipc_owed_t** link = &src->contacts; *link; link = &(*link)->next) {
-        if (*link == record) {
-            *link = record->next;
+        ipc_owed_t* found = *link;
+        if (found->destination == destination) {
+            *link = found->next;
             src->contact_count--;
             ksync_spinlock_unlock(&src->lock);
-            kmem_free(record);
+            kmem_free(found);
             return;
         }
     }
@@ -1703,6 +1713,8 @@ int ipc_test_set_notify_count(uint32_t endpoint, uint32_t value) {
     ksync_spinlock_unlock(&ep->lock);
     return IPC_OK;
 }
+
+void (*g_ipc_test_after_contact_insert)(uint32_t source, uint32_t destination) = 0;
 
 uint32_t ipc_test_contact_count(uint32_t endpoint) {
     ipc_endpoint_t* ep = ipc_endpoint_get(endpoint);

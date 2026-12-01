@@ -2887,6 +2887,56 @@ static void test_a_server_tracks_its_live_clients_not_every_client_it_had(void) 
     ipc_endpoints_release_owner(first_client_ctx + past_clients);
 }
 
+/* Regression: 2026-12-01-contact-record-address-reuse
+ * ipc_endpoint_note_contact took a record back out by its ADDRESS after
+ * finding its destination gone. In the window after the source's lock was
+ * dropped, the destination's release could free that record and a send from
+ * the same source to a live peer could get the same address for its own; the
+ * live peer's record was then removed, and it never heard the source end. */
+static uint32_t g_reuse_source_ctx;
+static uint32_t g_reuse_dead_ctx;
+static uint32_t g_reuse_live_ep;
+
+static void reuse_hook(uint32_t source, uint32_t destination) {
+    ipc_message_t msg;
+    (void)destination;
+    g_ipc_test_after_contact_insert = 0;
+    ipc_endpoints_release_owner(g_reuse_dead_ctx);
+    memset(&msg, 0, sizeof(msg));
+    msg.type = 0x400u;
+    msg.source = source;
+    (void)ipc_send_from(g_reuse_source_ctx, g_reuse_live_ep, &msg);
+}
+
+static void test_a_recycled_record_address_keeps_the_live_peers_contact(void) {
+    const uint32_t source_ctx = 250u;
+    const uint32_t dead_ctx = 251u;
+    const uint32_t live_ctx = 252u;
+    uint32_t source_ep = 0, dead_ep = 0, live_ep = 0;
+    ipc_message_t msg;
+
+    CHECK(ipc_endpoint_create(source_ctx, &source_ep) == IPC_OK, "the source exists");
+    CHECK(ipc_endpoint_create(dead_ctx, &dead_ep) == IPC_OK, "the peer that ends exists");
+    CHECK(ipc_endpoint_create(live_ctx, &live_ep) == IPC_OK, "the live peer exists");
+    g_reuse_source_ctx = source_ctx;
+    g_reuse_dead_ctx = dead_ctx;
+    g_reuse_live_ep = live_ep;
+    g_ipc_test_after_contact_insert = reuse_hook;
+
+    memset(&msg, 0, sizeof(msg));
+    msg.type = 0x400u;
+    msg.source = source_ep;
+    CHECK(ipc_send_from(source_ctx, dead_ep, &msg) == IPC_OK, "the source sends to the first peer");
+    g_ipc_test_after_contact_insert = 0;
+
+    CHECK(ipc_test_contact_count(source_ep) == 1u,
+          "the source still owes the live peer its hangup, and nothing else");
+    (void)drain_hangups(live_ep, 0, 0);
+    ipc_endpoints_release_owner(source_ctx);
+    CHECK(drain_hangups(live_ep, 0, 0) == 1u, "the live peer is told the source ended");
+    ipc_endpoints_release_owner(live_ctx);
+}
+
 /* ---- Endpoint introspection (lsipc) ------------------------------------- *
  * The snapshot reports what the endpoint holds right now, and the ordered walk
  * visits each live endpoint once, so a listing neither repeats nor skips one. */
@@ -3669,6 +3719,8 @@ int main(void) {
         {"H3 a hangup fits even when the queue is full",
          test_a_hangup_fits_even_when_the_queue_is_full},
         {"H4 a guest cannot send a hangup", test_a_guest_cannot_send_a_hangup},
+        {"H12 a recycled record address keeps the live peer's contact",
+         test_a_recycled_record_address_keeps_the_live_peers_contact},
         {"L1 info reports queue and contacts", test_info_reports_queue_and_contacts},
         {"L2 info_next walks in id order by owner", test_info_next_walks_in_id_order_by_owner},
         {"L3 contacts pages through the destinations",

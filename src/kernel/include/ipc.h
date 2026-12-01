@@ -442,6 +442,11 @@ void ipc_test_set_next_endpoint_id(uint32_t next_id, int wrapped);
 int ipc_test_set_notify_count(uint32_t endpoint, uint32_t value);
 /* Destinations `endpoint` currently owes a hangup; 0 for an unknown endpoint. */
 uint32_t ipc_test_contact_count(uint32_t endpoint);
+/* Called by ipc_endpoint_note_contact after it has inserted a record and dropped
+ * the source's lock, before it checks the destination still exists: the window
+ * in which a concurrent release and send can run. NULL (the default) calls
+ * nothing. */
+extern void (*g_ipc_test_after_contact_insert)(uint32_t source, uint32_t destination);
 #endif
 
 #endif

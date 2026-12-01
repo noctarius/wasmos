@@ -92,8 +92,8 @@ Native services use the same semantics through the vtable + Zig/C libsys wrapper
 Real example (`src/services/net_stack/linker.metadata`):
 ```toml
 version = 1
-# aot = true            # add for WASM/AOT services (cli, vt, fs_manager, sysinit)
 [package]
+# aot = true            # add for WASM/AOT services (cli, vt, fs_manager, sysinit)
 name  = "net-stack"
 entry = "initialize"    # async native links -e async_initialize
 kind  = "service"

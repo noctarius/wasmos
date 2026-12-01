@@ -51,13 +51,16 @@ def _run(tool: str) -> str:
 
 def _manifest_aot(manifest: Path):
     """The manifest's [package] `aot` setting: "all" for `aot = "all"`, True for
-    `aot = true`, False when it is false or absent. Any other value stops the
-    generation rather than quietly packing no AOT code."""
+    `aot = true`, False when it is false or absent. Any other value, and an
+    `aot` key outside [package], stops the generation rather than quietly
+    packing no AOT code."""
     try:
-        package = tomllib.loads(Path(manifest).read_text()).get("package", {})
+        data = tomllib.loads(Path(manifest).read_text())
     except OSError:
         return False
-    value = package.get("aot", False)
+    if "aot" in data:
+        raise SystemExit(f"{manifest}: aot belongs in the [package] table")
+    value = data.get("package", {}).get("aot", False)
     if value is True or value is False or value == "all":
         return value
     raise SystemExit(

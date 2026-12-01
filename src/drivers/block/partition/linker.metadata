@@ -1,7 +1,7 @@
 version = 1
-aot = true
 
 [package]
+aot = true
 name = "partition-manager"
 # The libsys async-service entry: it creates the reply endpoint, the event loop
 # and the coroutine runtime, then pumps the root task this driver supplies.

@@ -97,8 +97,8 @@ Real example (`src/drivers/char/virtio_rng/linker.metadata`):
 
 ```toml
 version = 1
-aot = true
 [package]
+aot = true
 name = "virtio-rng"
 entry = "initialize"
 kind = "driver"

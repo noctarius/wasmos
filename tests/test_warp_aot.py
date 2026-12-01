@@ -18,6 +18,8 @@ UNTRUSTED = (
     "[warp-driver] AOT binary of a package not signed by a trusted key, compiling "
 )
 PROBE_OK = b"[test] aot-probe ok sum=5050"
+# Services every boot spawns on both architectures, each packed with `aot = true`.
+BOOT_AOT_MODULES = ("supervisor", "device-manager", "fs-manager", "vt", "cli")
 REFUSED = "[wasmos-app] refused, signed but verified by no trusted key: "
 
 
@@ -81,11 +83,18 @@ class WarpAotLoadTest(unittest.TestCase):
             log,
             f"a bundled AOT binary did not load\n--- kernel log ---\n{log[-4096:]}",
         )
-        self.assertGreater(
-            log.count(AOT_USED),
-            0,
-            f"no module loaded an AOT binary\n--- kernel log ---\n{log[-4096:]}",
-        )
+        # Regression: 2026-12-01-aot-top-level-ignored -- every driver and
+        # service shipped without its AOT binary (the build ignored their
+        # manifests' `aot = true`), so each was compiled at spawn and the boot
+        # took twice as long under TCG. A count above zero passed: one utility
+        # still had its binary. The boot's own services are named instead.
+        for name in BOOT_AOT_MODULES:
+            self.assertIn(
+                AOT_USED + name + "\n",
+                log,
+                f"{name} was compiled at load instead of loading its AOT binary"
+                f"\n--- kernel log ---\n{log[-4096:]}",
+            )
 
     def _spawn_probe(self, path: str) -> str:
         start = self.session.send_command(f"spawn {path}", timeout_s=30)

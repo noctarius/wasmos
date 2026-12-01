@@ -195,10 +195,12 @@ only changes how fast it starts. The module's name never opens a kernel log
 line: console output is test input, and a utility's own errors start with
 `<name>:`.
 
-The manifest's `aot` key chooses what is packed: `aot = true` the tree's own
-architecture, which is all a system driver, service or utility needs since it
-ships with the kernel that runs it; `aot = "all"` every architecture, a "fat"
-package for apps that travel between systems (the `examples/` demo apps).
+The `aot` key of the manifest's `[package]` table chooses what is packed:
+`aot = true` the tree's own architecture, which is all a system driver,
+service or utility needs since it ships with the kernel that runs it;
+`aot = "all"` every architecture, a "fat" package for apps that travel between
+systems (the `examples/` demo apps). The build refuses an `aot` key outside
+`[package]` instead of reading it as "no AOT code".
 A WARP tree builds one `warp_aot-<arch>` tool per target architecture and
 only the ones its packages use.
 

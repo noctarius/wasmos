@@ -1,7 +1,7 @@
 version = 1
-aot = false
 
 [package]
+aot = false
 name = "script-broker"
 entry = "initialize"
 kind = "service"

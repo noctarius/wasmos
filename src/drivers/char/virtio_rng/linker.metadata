@@ -1,7 +1,7 @@
 version = 1
-aot = true
 
 [package]
+aot = true
 name = "virtio-rng"
 entry = "initialize"
 kind = "driver"

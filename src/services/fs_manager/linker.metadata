@@ -1,7 +1,7 @@
 version = 1
-aot = true
 
 [package]
+aot = true
 name = "fs-manager"
 entry = "initialize"
 kind = "service"

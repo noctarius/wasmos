@@ -421,9 +421,19 @@ the IRQ→VT path and make the CLI event-driven.
   the VT transmits the serial-bound slot's stream through `serial_owner_write`, a
   host call only the ring's registrant may make, which reaches neither the ring
   nor the kernel log. What the kernel transmits directly is limited to: output
-  before the ring is registered (early boot), text a full ring cannot take
+  before the ring is registered (early boot), KERNEL LOG a full ring cannot take
   (reordered ahead of what the VT has yet to drain, never lost), and the
   unlocked panic/NMI path below.
+- **Backpressure (Shipped):** a process writing to its own slot never overflows
+  to COM1. When the ring cannot take its text, `console_write_slot` parks the
+  writer on the kernel's console-space event and publishes the rest once there
+  is room; the VT wakes it with `wasmos_console_ring_consumed`, which it calls
+  every 4 KiB of a drain and at its end. So a slot receives a process's output
+  whole and in the order it was written, however far the process runs ahead of
+  the VT. The wait is bounded by progress, not by length: a writer gives up and
+  transmits the rest on COM1 only when the ring's read index has not moved for
+  `CONSOLE_SPACE_WAIT_MS` (1 s), i.e. when the VT is stuck. The VT itself, kernel
+  log, and kernel threads never wait.
 - **Kernel-log port (phase 5, Shipped):** the kernel log alone, complete and in
   order whatever the vt is doing and whichever slot COM1 is bound to, on a port
   of its own; it never carries a process's slot output. Two ports provide it:

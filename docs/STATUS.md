@@ -1957,8 +1957,13 @@ linked feature documents for rationale and rollout plans.
   `VT_IPC_KLOG_NOTIFY` doorbell) as records tagged with that slot; kernel log is
   slot 0 and is shown on vt-1. Registering the ring hands COM1 to the vt, which
   transmits only the serial-bound slot's stream (`serial_owner_write`); the kernel
-  transmits directly only before the ring exists, when the ring is full, and on
-  the unlocked panic path. Per slot, `vt_outmux` merges writer output with the
+  transmits directly only before the ring exists, kernel log a full ring cannot
+  take, and on the unlocked panic path. A guest writing to its own slot waits
+  while the ring is full (`console_write_slot`, woken by the vt's
+  `wasmos_console_ring_consumed` every 4 KiB of a drain), so its output arrives
+  whole and in order; it falls back to COM1 only when the vt has consumed nothing
+  for a second. Regression-tested by `tests/test_console_flood.py` (2000 lines,
+  several rings' worth). Per slot, `vt_outmux` merges writer output with the
   kernel log so a log line never lands inside a typed command (it erases the open
   line, prints, and repaints it). `VT_IPC_WRITE_REQ` is retired.
 - The bootloader passes `\kernel.cmdline` from the ESP (optional, 255 bytes,

@@ -283,6 +283,8 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         return warp_keyring_unregister_key((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_KEYRING_DISALLOW_PACKAGE:
         return warp_keyring_disallow_package((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
+    case HC_CONSOLE_RING_CONSUMED:
+        return warp_console_ring_consumed(reinterpret_cast<void*>(arg(0)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

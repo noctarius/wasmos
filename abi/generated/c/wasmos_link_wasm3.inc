@@ -134,4 +134,5 @@
     X("wasmos", "keyring_register_key", "i(*i)", wasmos_keyring_register_key) \
     X("wasmos", "keyring_allow_package", "i(*i)", wasmos_keyring_allow_package) \
     X("wasmos", "keyring_unregister_key", "i(*i)", wasmos_keyring_unregister_key) \
-    X("wasmos", "keyring_disallow_package", "i(*i)", wasmos_keyring_disallow_package)
+    X("wasmos", "keyring_disallow_package", "i(*i)", wasmos_keyring_disallow_package) \
+    X("wasmos", "console_ring_consumed", "i()", wasmos_console_ring_consumed)

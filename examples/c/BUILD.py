@@ -5,6 +5,7 @@ from wasmos_rules import doom_default_iwad, guest, install, kernel_blob, pack
 # Examples laid out as <name>/<name>.c with <name>/linker.metadata.
 SIMPLE = [
     "chardev_preempt",
+    "console_flood",
     "console_claim_deny",
     "fs_leave_open",
     "fs_open_smoke",

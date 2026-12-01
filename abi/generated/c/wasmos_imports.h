@@ -68,6 +68,10 @@ extern int32_t wasmos_console_read(int32_t buf, int32_t len) WASMOS_WASM_IMPORT(
 /* Write len bytes from guest memory at buf_offset to the caller's controlling
  * text slot -- the vt slot of the shell that started it -- or, for a process
  * with none, to the kernel log; emitted in NUL-terminated 127-byte chunks.
+ * While the vt's console ring is full, a write to the caller's own slot waits
+ * for the vt to drain it (console_ring_consumed), so the slot receives the
+ * text whole and in order; only once the vt has consumed nothing for a
+ * second does the rest go to COM1.
  * The vt puts a slot on serial only while that slot is serial-bound. Returns 0
  * on success -- including for len==0,
  * which is a no-op rather than a failure -- WASMOS_INVAL if `len` is negative,
@@ -1041,5 +1045,14 @@ extern int32_t wasmos_keyring_unregister_key(int32_t id, int32_t len) WASMOS_WAS
  * WASMOS_ERR_KERNEL_BAD_HASH when `len` is not 64.
  */
 extern int32_t wasmos_keyring_disallow_package(int32_t hash, int32_t len) WASMOS_WASM_IMPORT("wasmos", "keyring_disallow_package");
+/* Report that the caller has drained records from the console ring it
+ * registered (klog_register_ring), waking the writers that wait for room in
+ * it: console_write parks a process writing to its own slot while the ring is
+ * full rather than sending the overflow to COM1 out of order. The vt calls it
+ * during and after every drain that consumed a record. Returns 0, or
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED when the caller did not register the
+ * console ring.
+ */
+extern int32_t wasmos_console_ring_consumed(void) WASMOS_WASM_IMPORT("wasmos", "console_ring_consumed");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

@@ -26,6 +26,7 @@
 #include "boot.h"
 #include "ipc.h"
 #include "list.h"
+#include "pm_fs_orphans.h"
 #include "process.h"
 #include "wasmos_app.h"
 #include "wasmos_driver_abi.h"
@@ -142,6 +143,73 @@ typedef struct {
     uint16_t pci_function; /* bdf, valid with DEVMGR_CAP_PCI_FUNCTION */
 } pm_spawn_caps_t;
 
+/* The requests whose answer needs a package read from the filesystem. */
+typedef enum {
+    PM_PATH_JOB_SPAWN = 1,     /* PROC_IPC_SPAWN_PATH */
+    PM_PATH_JOB_SPAWN_SYNC,    /* PROC_IPC_SPAWN_PATH_SYNC */
+    PM_PATH_JOB_SPAWN_WATCHED, /* PROC_IPC_SPAWN_WATCHED naming a path */
+    PM_PATH_JOB_META_FILE,     /* PROC_IPC_MODULE_META_FILE */
+} pm_path_job_kind_t;
+
+/* The step of a job's file read that is waiting for fs-manager's answer. */
+typedef enum {
+    PM_PATH_READ_IDLE = 0, /* nothing outstanding */
+    PM_PATH_READ_STAT,
+    PM_PATH_READ_OPEN,
+    PM_PATH_READ_READ,
+} pm_path_read_step_t;
+
+/* One request the PM answers after reading a file through fs-manager
+ * (docs/architecture/09-process-and-ipc.md, "Deferred Path Reads").
+ *
+ * The read is fs-manager's ordinary client protocol -- STAT for the size, OPEN,
+ * then READs of at most one transfer buffer each -- with every step sent from
+ * fs_reply_endpoint and answered on the PM's run loop, so the PM serves other
+ * requests while the file arrives. The file collects in `data`, physical pages
+ * the job owns, so its size is bounded by memory rather than by a transfer
+ * buffer. `buf` is the PM-owned transfer buffer each step uses, lent to
+ * fs-manager through `grant` for the length of one read.
+ *
+ * Records live in g_pm.path_jobs and are reused once `in_use` drops; a record
+ * is only ever touched from the PM's own context. */
+typedef struct {
+    uint8_t in_use;
+    uint8_t kind;      /* pm_path_job_kind_t */
+    uint8_t step;      /* pm_path_read_step_t */
+    uint8_t brokered;  /* path/args now name a broker plan's host executor */
+    ipc_message_t msg; /* the request; answered when the job ends */
+    uint32_t owner_context;
+    uint32_t parent_pid;
+    uint32_t requester_cap_mask;
+    uint32_t spawn_flags; /* PROC_SPAWN_PATH_FLAG_* (SPAWN, SPAWN_SYNC) */
+    uint32_t timeout_ms;  /* SPAWN_SYNC */
+    char path[256];
+    uint32_t path_len;
+    char args[256];
+    uint32_t args_len;
+    /* SPAWN_WATCHED: the validated request, its capabilities and the two
+     * reserved lifecycle messages, cancelled if the job fails. */
+    wasmos_spawn_watch_desc_t watch;
+    pm_spawn_caps_t caps;
+    ipc_owed_t* on_ready;
+    ipc_owed_t* on_exit;
+    /* META_FILE: the validated request. */
+    wasmos_module_meta_file_desc_t meta;
+    /* The read. */
+    xfer_buffer_owner_t buf;
+    uint8_t has_buf;
+    xfer_buffer_borrow_t grant;
+    uint8_t has_grant;
+    uint32_t request_id; /* of the outstanding step */
+    uint64_t deadline;   /* tick by which the outstanding step must answer */
+    int32_t fd;          /* fs-manager's fd once opened, else -1 */
+    uint8_t* data;
+    uint64_t data_phys;
+    uint32_t data_pages;
+    uint32_t size; /* the file's size, from STAT */
+    uint32_t got;  /* bytes of it in `data` */
+} pm_path_job_t;
+
 /* Parses a wasmos_spawn_caps_v2_t and its tail arrays (wasmos_driver_abi.h)
  * from payload_size bytes the caller has already copied out of, or validated
  * inside, the requester's buffer. The size must be exactly what the counts in
@@ -224,7 +292,8 @@ typedef struct {
     uint32_t fs_endpoint;   /* the fs.vfs service, once registered */
     uint32_t block_endpoint;
     uint32_t fb_endpoint;
-    uint32_t fs_reply_endpoint;     /* replies to the PM's own FS requests */
+    uint32_t fs_reply_endpoint;     /* replies to the PM's own FS requests,
+                                     * drained by pm_path_jobs_step */
     uint32_t fs_ctrl_endpoint;      /* drained and discarded each iteration */
     uint32_t broker_reply_endpoint; /* drained synchronously inside the broker
                                      * spawn plan, deliberately NOT in select_id */
@@ -238,7 +307,9 @@ typedef struct {
     list_t apps;  /* pm_app_state_t */
     list_t waits; /* pm_wait_state_t */
     pm_spawn_state_t spawn;
-    list_t services; /* pm_service_entry_t */
+    list_t services;   /* pm_service_entry_t */
+    list_t path_jobs;  /* pm_path_job_t */
+    list_t fs_orphans; /* pm_fs_orphan_t: descriptors still to close */
     pm_shutdown_state_t shutdown;
 } pm_state_t;
 
@@ -382,6 +453,10 @@ uint32_t pm_find_module_index_by_name(const char* name);
  * fail it if its deadline passed or it died first. No-op when nothing is in
  * flight. Called once per PM dispatch. */
 void pm_poll_spawn(uint32_t pm_context_id);
+/* Advance the deferred path reads: drain fs_reply_endpoint, step the job each
+ * answer belongs to, and fail a job whose outstanding step passed its deadline.
+ * Called once per PM dispatch. */
+void pm_path_jobs_step(uint32_t pm_context_id);
 /* Answer every parked PROC_IPC_WAIT whose child has now exited, then reap that
  * child. A waiter whose reply endpoint no longer belongs to the context that
  * registered it is dropped without a reply. Called once per PM dispatch. */

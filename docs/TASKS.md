@@ -1244,6 +1244,25 @@ tail.
 
 ## Filesystems and Storage
 
+- [ ] [BUG][P1] `FS_IPC_READ_PATH_REQ` reads at most one transfer buffer (2 MiB)
+  or the client's smaller capacity, and fs-manager reports a longer file as a
+  successful read of its first bytes. The process manager hit it first: a
+  package over 2 MiB (Doom with AOT code for both architectures) arrived
+  truncated and failed to parse as `rc=-1000`. The PM now reads packages with a
+  deferred STAT/OPEN/READ chain (docs/architecture/09, "Deferred Path Reads",
+  `tests/test_spawn_large_module.py`); every other caller still silently
+  truncates:
+  - device-manager's boot rules (`device_manager.c`, deferred) and its
+    `wasmos_sys_fs_read_path` call (blocking);
+  - net-stack, two reads (`net_stack.c`);
+  - vt's keymap (`vt_main.c`);
+  - font-service (`font_service.zig`, a blocking `ipc_call`).
+
+  Give libsys one asynchronous whole-file read on the existing
+  `wasmos_sys_wasm_fs_open/stat/read/close_async` futures (with its Zig wrapper),
+  move the callers to it, then retire `FS_IPC_READ_PATH_REQ`, fs-manager's three
+  `FSMGR_STEP_READ_PATH_*` steps and the blocking `wasmos_sys_fs_read_path`.
+
 - [ ] [BUG][P1] A command the CLI resolved seconds ago stops resolving, and the
   open() behind the lookup fails transiently for a reason nothing records.
 

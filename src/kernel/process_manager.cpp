@@ -157,6 +157,18 @@ class ProcessManager {
                       WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
             return -1;
         }
+        if (list_init(&g_pm.path_jobs,
+                      sizeof(pm_path_job_t),
+                      (list_impl_t)WASMOS_PM_LIST_IMPL,
+                      WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
+            return -1;
+        }
+        if (list_init(&g_pm.fs_orphans,
+                      sizeof(pm_fs_orphan_t),
+                      (list_impl_t)WASMOS_PM_LIST_IMPL,
+                      WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
+            return -1;
+        }
         g_pm.spawn.in_use = 0;
         return 0;
     }
@@ -344,6 +356,7 @@ class ProcessManager {
         pm_reap_apps(process);
         pm_services_reap(process->context_id);
         pm_poll_spawn(process->context_id);
+        pm_path_jobs_step(process->context_id);
         /* Stepped here, before the receive, so a shutdown makes progress on the
          * idle path too: with no request queued the receive below parks on the
          * select set for the poll interval, which bounds how long a participant

@@ -5,6 +5,7 @@ name = "doom"
 entry = "wasmos_main"
 kind = "app"
 native = false
+aot = "all"
 
 [resources]
 stack_pages = 16

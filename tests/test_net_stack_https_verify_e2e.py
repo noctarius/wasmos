@@ -228,8 +228,8 @@ class NetStackHttpsVerifyE2ETest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=180)
         cls.session.start()
         cls.session.require_prompt(timeout_s=120)
-        # Wait for the interface AND the CA trust store to be ready before driving
-        # TLS, so neither assertion races the async CA load.
+        # Wait for the interface, the CA trust store AND the entropy seed before
+        # driving TLS, so no assertion races boot.
         if not cls.session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90):
             cls.session.close()
             raise RuntimeError("net-stack interface not ready")
@@ -238,6 +238,11 @@ class NetStackHttpsVerifyE2ETest(unittest.TestCase):
         ):
             cls.session.close()
             raise RuntimeError("net-stack CA trust store not loaded")
+        # TLS opens are refused until net-stack has seeded from the entropy
+        # device, which registers independently of the CA store.
+        if not cls.session.expect(b"[net-stack] tls: entropy seeded", timeout_s=60):
+            cls.session.close()
+            raise RuntimeError("net-stack never seeded its TLS entropy")
 
     @classmethod
     def tearDownClass(cls) -> None:

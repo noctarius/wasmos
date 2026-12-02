@@ -260,6 +260,27 @@ def build(b):
         )
         install(b, "apps/aotuntru.wap", wap)
 
+    # A package larger than one transfer buffer for
+    # tests/test_spawn_large_module.py: the probe's wasm padded with a 4.5 MiB
+    # custom section, which the loader has to read in several chunks.
+    core = guest(
+        b,
+        "big_probe_core",
+        [b.src("big_probe/big_probe.c")],
+        manifest=b.src("big_probe/linker.metadata"),
+    )
+    if core is not None:
+        pad = b.root / "scripts/wasm_custom_pad.py"
+        b.command(
+            ["big_probe.wasm"],
+            [b.tools["python"], pad, "big_probe_core.wasm", "big_probe.wasm", 4718592],
+            inputs=["big_probe_core.wasm"],
+            implicit=[pad],
+            description="PAD big_probe.wasm",
+        )
+        wap = pack(b, "big_probe", "big_probe.wasm", b.src("big_probe/linker.metadata"))
+        install(b, "apps/bigprobe.wap", wap)
+
     wap = guest(
         b,
         "hello_c",

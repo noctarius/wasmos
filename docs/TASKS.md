@@ -1433,30 +1433,51 @@ tail.
   format a mounted volume -- has no call site yet. Whoever adds a guest `mkfs.wfs`
   owes it the same check `fsck.wfs` makes.
 
-- [ ] [PERF][P2] A block WRITE cannot be a DMA transfer, on either backend, so a
-  guest that writes in bulk pays one 8 KiB-capped PIO round trip per request.
-  READS already take the fast path -- ATA programs bus-master DMA and virtio-blk
-  maps the borrow and points the disk at it -- but both refuse the same
-  destination on a write:
+- [ ] [ENHANCEMENT][P2] A block WRITE cannot be a DMA transfer anywhere in the
+  stack, so every write moves one block-buffer's worth per round trip. READS
+  already take the fast path: fs-wfs and fs-fat reborrow the client's transfer
+  buffer to the block server, and ATA and virtio-blk land up to 64 KiB
+  (`WASMOS_BLOCK_ZC_MAX_SECTORS`) there by DMA in one request
+  (docs/architecture/12-dma-transfers.md, "Disk read straight into the app's
+  buffer"). The write direction needs the mirror image in all four layers:
 
-  - `src/drivers/block/ata/ata.c` serves only `BLOCK_DST_BLOCK_BUFFER` for a write and
-    says why in a TODO: `WASMOS_DMA_DIR_TO_DEVICE` is what `ata_dma_prepare`
-    still denies. The transfer itself is `ata_write_lba28`, i.e. PIO; only
-    `READ_DMA` has a bus-master counterpart here.
   - `src/drivers/block/virtio_blk/virtio_blk.zig` refuses `BLOCK_DST_XFER_BUFFER`
-    outright when `is_write`, because it has no staging path and maps the borrow
-    only `DMA_DIR_FROM_DEVICE`.
+    outright when `is_write`. It needs to map the borrow `DMA_DIR_TO_DEVICE`
+    (the request's `dst_*` fields name the SOURCE on a write) and accept up to
+    `WASMOS_BLOCK_ZC_MAX_SECTORS`, cut to `size_max` as reads are.
+  - `src/drivers/block/ata/ata.c` serves only `BLOCK_DST_BLOCK_BUFFER` for a write
+    and says why in a TODO: `WASMOS_DMA_DIR_TO_DEVICE` is what `ata_dma_prepare`
+    still denies, and the transfer is `ata_write_lba28`, i.e. PIO. It needs a
+    bus-master `WRITE_DMA` counterpart to `ata_read_lba28_dma` (same PRD
+    table, direction bit cleared) and a transfer-buffer source.
+  - fs-wfs (`src/drivers/fs/wfs/fs_wfs.c`, `wfs_do_write`) copies the client's
+    bytes out in 4 KiB pieces (`WFS_WRITE_STAGE`) and writes one block per
+    request through the block buffer. The journal holds METADATA only (WFS
+    spec §14, §17: ordered mode); file data goes straight to its blocks,
+    BEFORE the transaction commits, so an extent never names a block whose
+    contents were not written (`wfs_write.c:329`). Whole-block data runs can
+    therefore be one request each with the client's buffer reborrowed READ to
+    the block server -- the mirror of `wfs_block_direct_arm` -- provided each
+    direct write has COMPLETED before the transaction's journal writes and
+    barrier are issued; that ordering must be tested, not assumed. Partial
+    blocks keep the read-modify-write through the block buffer.
+  - fs-fat (`src/drivers/fs/fat/fat_file.c`, `fat_op_write`) is the slowest:
+    one 512-byte SECTOR per request (`fat_block_write`,
+    `sector_count = 1`), staged through a stack buffer and the block buffer.
+    Whole sectors within a cluster should be one request from the client's
+    buffer, as `fat_read_direct_run` already does for reads.
 
   The consequence is measurable rather than theoretical: `mkfs.wfs` writing every
   block of a 16 MiB volume takes 110s for 4096 requests, about 27ms each, and a
-  disk of any real size is unusable that way. It is also why the request struct's
-  `dst_buffer_id`/`dst_borrow_id` pair is dead weight on the write side -- the
-  ABI already describes the transfer that neither backend performs.
+  disk of any real size is unusable that way.
 
-  Two fixes, in order: allow a transfer-buffer source so one request can carry
-  far more than the 8 KiB per-process block buffer, and issue `WRITE_DMA` on ATA.
-  The first is the larger win, because it removes round trips rather than making
-  each one faster.
+  Order: the block servers first (virtio-blk is the smaller change, ATA needs
+  `WRITE_DMA`), then the two filesystems. A filesystem must keep its staged
+  path for a server that refuses the source, as fs-wfs's read does
+  (`WFS_READ_PC_DIRECT_DONE`); fs-fat's READ lacks that fallback too (TODO in
+  `fat_file.c`), and both directions should get it in the same change. Tests:
+  extend `tests/unit/test_wfs_read_direct.c`'s fake server and
+  `tests/unit/test_fat_block.c` to count write requests per run, red first.
 
 - [x] [FEATURE][P2] A guest-side wrapper for `SVC_IPC_UNREGISTER_CLASS_REQ`.
   `driver.ClassRetire` (`src/libc/zig/driver.zig`): `start` sends and returns,

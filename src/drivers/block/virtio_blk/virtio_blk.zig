@@ -135,6 +135,7 @@ const MSIX_ENTRY_QUEUE: u16 = 0;
 /// device size in 512-byte sectors and is the only field this driver reads
 /// unconditionally -- the rest are gated on feature bits.
 const CFG_CAPACITY: u32 = 0x00;
+const CFG_SIZE_MAX: u32 = 0x08;
 const CFG_BLK_SIZE: u32 = 0x14;
 
 /// Feature bits this driver reads. RO is the only one it must honour -- writing
@@ -143,6 +144,9 @@ const CFG_BLK_SIZE: u32 = 0x14;
 /// it is deliberately NOT accepted: leaving the bit unset keeps the device on
 /// the 512-byte sectors the block protocol is defined in.
 const FEATURE_BLK_SIZE: u64 = 1 << 6;
+/// The device bounds the bytes of one data segment by `size_max`. Accepted, so
+/// a large read is cut to what the device takes rather than refused by it.
+const FEATURE_SIZE_MAX: u64 = 1 << 1;
 const FEATURE_RO: u64 = 1 << 5;
 /// The device supports VIRTIO_BLK_T_FLUSH. Without it the device has no volatile
 /// write cache to commit, so a flush request is unnecessary rather than
@@ -281,10 +285,18 @@ const MAX_QUEUE: u16 = 256;
 
 /// Fixed 512-byte sector, which is what the block IPC protocol is defined in.
 const SECTOR_BYTES: u32 = 512;
-/// Sectors one request may move. Matches WASMOS_BLOCK_ZC_MAX_SECTORS, which is
-/// what a zero-copy client may ask for, so the two paths accept the same
-/// requests.
-const MAX_SECTORS: u32 = 8;
+/// Sectors one request may move, by destination. A read into a transfer buffer
+/// is one physically contiguous range and one data descriptor, so it may carry
+/// a 64 KiB run; a transfer to or from the requester's block buffer is one
+/// filesystem block. A device that advertises a smaller maximum segment
+/// (VIRTIO_BLK_F_SIZE_MAX) moves fewer and reports the count it moved.
+const XFER_MAX_SECTORS: u32 = driver.BLOCK_ZC_MAX_SECTORS;
+const BLOCK_BUFFER_MAX_SECTORS: u32 = driver.BLOCK_BUFFER_MAX_SECTORS;
+/// Data descriptors one chain may carry, beside its header and status byte.
+/// A transfer is split into segments of at most `size_max` bytes, so a block
+/// buffer's whole block always fits (8 sectors, at worst one per segment) and a
+/// transfer-buffer run is cut to DATA_SEGMENTS_MAX segments.
+const DATA_SEGMENTS_MAX: u32 = vring.MAX_CHAIN - 2;
 
 /// Requests that may be on the queue at once. Each holds three descriptors and
 /// one SLOT_STRIDE-byte span of the scratch page, so the ceiling is the scratch
@@ -341,6 +353,9 @@ const Device = struct {
     irq: u32 = 0,
     /// The request queue's doorbell offset in region 0.
     notify_off: u32 = 0,
+    /// Sectors one data segment may hold (VIRTIO_BLK_F_SIZE_MAX); 0 when the
+    /// device sets no bound.
+    max_segment_sectors: u32 = 0,
     /// Device size in 512-byte sectors, clamped to what fits an IPC argument.
     capacity_sectors: u32 = 0,
     /// True when the device reports more sectors than an IPC argument can
@@ -474,8 +489,13 @@ fn readCapacity() ?u64 {
 /// The logical block size the device advertises (VIRTIO_BLK_F_BLK_SIZE), for
 /// the log only; 0 when it cannot be read.
 fn readBlkSize() u32 {
+    return readU32(CFG_BLK_SIZE);
+}
+
+/// A little-endian 32-bit config field; 0 when it cannot be read.
+fn readU32(offset: u32) u32 {
     var raw: [4]u8 = undefined;
-    if (!virtio.deviceRead(CFG_BLK_SIZE, &raw)) return 0;
+    if (!virtio.deviceRead(offset, &raw)) return 0;
     return @as(u32, raw[0]) | (@as(u32, raw[1]) << 8) | (@as(u32, raw[2]) << 16) |
         (@as(u32, raw[3]) << 24);
 }
@@ -626,7 +646,7 @@ fn initializeDevice() bool {
         return false;
     }
 
-    // Accept the read-only bit and FLUSH. Every other feature either changes a
+    // Accept the read-only bit, FLUSH and SIZE_MAX. Every other feature either changes a
     // layout this driver does not implement (BLK_SIZE) or is an optimisation it
     // does not use, and an unaccepted feature is simply one the device must not
     // rely on.
@@ -634,12 +654,16 @@ fn initializeDevice() bool {
     // FLUSH is accepted because a filesystem journal barrier needs it: ordering
     // a request after its reply only guarantees the device SAW the writes in
     // that order, and a volatile write cache can still lose the earlier ones.
-    const features = virtio.negotiate(FEATURE_RO | FEATURE_FLUSH) orelse {
+    const features = virtio.negotiate(FEATURE_RO | FEATURE_FLUSH | FEATURE_SIZE_MAX) orelse {
         driver.log("[virtio-blk] feature negotiation failed");
         return false;
     };
     g_dev.read_only = (features.accepted & FEATURE_RO) != 0;
     g_dev.flush_supported = (features.accepted & FEATURE_FLUSH) != 0;
+    if ((features.accepted & FEATURE_SIZE_MAX) != 0) {
+        g_dev.max_segment_sectors = readU32(CFG_SIZE_MAX) / SECTOR_BYTES;
+        if (g_dev.max_segment_sectors == 0) g_dev.max_segment_sectors = 1;
+    }
     const state: u8 = virtio.STATUS_ACKNOWLEDGE | virtio.STATUS_DRIVER | virtio.STATUS_FEATURES_OK;
 
     // Before queue setup, which binds the queue to its MSI-X entry.
@@ -779,9 +803,9 @@ fn sendError(dest: i32, request_id: i32, code: i32) void {
 
 /// Validate the sector range every transfer request carries. Returns 0 when the
 /// range is servable, or the packed code to refuse it with.
-fn checkRange(lba: i32, count: i32) i32 {
+fn checkRange(lba: i32, count: i32, max_sectors: u32) i32 {
     if (!g_dev.present or !g_dev.ready) return status.WASMOS_ERR_VIRTIO_BLK_NOT_READY;
-    if (count <= 0 or count > @as(i32, @intCast(MAX_SECTORS)) or lba < 0) {
+    if (count <= 0 or count > @as(i32, @intCast(max_sectors)) or lba < 0) {
         return status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST;
     }
     // A request past the end of the device is a caller error, not something to
@@ -915,10 +939,26 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
         return;
     }
-    const check = checkRange(@intCast(req.lba), @intCast(req.sector_count));
+    const to_xfer = req.dst_kind == driver.BLOCK_DST_XFER_BUFFER;
+    const check = checkRange(
+        @intCast(req.lba),
+        @intCast(req.sector_count),
+        if (to_xfer) XFER_MAX_SECTORS else BLOCK_BUFFER_MAX_SECTORS,
+    );
     if (check != 0) {
         sendError(msg.source, msg.request_id, check);
         return;
+    }
+    // The run is split into segments of at most `size_max` (submit), so the
+    // device's bound cuts a transfer-buffer run to DATA_SEGMENTS_MAX of them;
+    // the reply's count says how much moved and the requester continues. A
+    // block-buffer transfer always fits whole and is never cut, since its
+    // requester takes the whole block.
+    var count: u32 = req.sector_count;
+    if (to_xfer and g_dev.max_segment_sectors != 0 and
+        count > g_dev.max_segment_sectors * DATA_SEGMENTS_MAX)
+    {
+        count = g_dev.max_segment_sectors * DATA_SEGMENTS_MAX;
     }
 
     // Resolve the destination BEFORE claiming a slot, so a refused mapping does
@@ -926,7 +966,7 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
     var data_phys: u32 = 0;
     var borrow: i32 = 0;
     var borrow_bytes: u32 = 0;
-    if (req.dst_kind == driver.BLOCK_DST_XFER_BUFFER) {
+    if (to_xfer) {
         // The request names the buffer twice; this driver uses only the GRANT,
         // because mapping it yields a device address the disk is pointed at
         // directly. Without a borrow there is nothing to map -- there is no
@@ -937,7 +977,7 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
             return;
         }
         borrow = req.dst_borrow_id;
-        borrow_bytes = req.sector_count * SECTOR_BYTES;
+        borrow_bytes = count * SECTOR_BYTES;
         data_phys = driver.dmaMapBorrow(borrow, req.dst_offset, borrow_bytes, driver.DMA_DIR_FROM_DEVICE) orelse {
             sendError(msg.source, msg.request_id, status.WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST);
             return;
@@ -960,7 +1000,7 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
     slot.request_id = msg.request_id;
     slot.msg_type = msg.type;
     slot.lba = @intCast(req.lba);
-    slot.count = @intCast(req.sector_count);
+    slot.count = @intCast(count);
     slot.data_phys = data_phys;
     slot.borrow = borrow;
     slot.borrow_bytes = borrow_bytes;
@@ -1069,25 +1109,35 @@ fn submit(index: usize) bool {
     slotHeader(index).* = .{ .type = req_type, .ioprio = 0, .sector = slot.lba };
     slotStatus(index).* = REQ_STATUS_UNSET;
 
-    const bufs = [3]vring.Buf{
-        .{ .addr = slotHeaderPhys(index), .len = @sizeOf(ReqHeader), .flags = 0 },
-        .{
-            .addr = slot.data_phys,
-            .len = slot.count * SECTOR_BYTES,
-            // The direction of this one descriptor is the whole difference
-            // between a read and a write.
-            .flags = if (req_type == REQ_TYPE_IN) vring.DESC_F_WRITE else 0,
-        },
-        .{ .addr = slotStatusPhys(index), .len = 1, .flags = vring.DESC_F_WRITE },
-    };
+    var bufs: [vring.MAX_CHAIN]vring.Buf = undefined;
+    var n: usize = 0;
+    bufs[n] = .{ .addr = slotHeaderPhys(index), .len = @sizeOf(ReqHeader), .flags = 0 };
+    n += 1;
+    // A flush has no data: header and status only. A zero-length data
+    // descriptor is not something the device is required to accept.
+    if (!is_flush) {
+        // The data range is physically contiguous; it is described in segments
+        // of at most `size_max` bytes when the device sets that bound. The
+        // direction flag is the whole difference between a read and a write.
+        const seg_bytes: u32 = if (g_dev.max_segment_sectors != 0)
+            g_dev.max_segment_sectors * SECTOR_BYTES
+        else
+            slot.count * SECTOR_BYTES;
+        const flags: u16 = if (req_type == REQ_TYPE_IN) vring.DESC_F_WRITE else 0;
+        var off: u32 = 0;
+        const total: u32 = slot.count * SECTOR_BYTES;
+        while (off < total) {
+            if (n + 1 >= bufs.len) return false; // bounded by the handler; never taken
+            const len = @min(seg_bytes, total - off);
+            bufs[n] = .{ .addr = slot.data_phys + off, .len = len, .flags = flags };
+            n += 1;
+            off += len;
+        }
+    }
+    bufs[n] = .{ .addr = slotStatusPhys(index), .len = 1, .flags = vring.DESC_F_WRITE };
+    n += 1;
 
-    // A flush has no data: header and status only. Passing the middle descriptor
-    // with a zero length would put a zero-length buffer on the queue, which the
-    // device is not required to accept.
-    const head = (if (is_flush)
-        g_queue.allocChain(&[2]vring.Buf{ bufs[0], bufs[2] })
-    else
-        g_queue.allocChain(&bufs)) orelse return false;
+    const head = g_queue.allocChain(bufs[0..n]) orelse return false;
     slot.chain_head = head;
     slot.state = .in_flight;
     g_queue.publish(head);

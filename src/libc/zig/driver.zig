@@ -189,6 +189,10 @@ comptime {
 pub const BLOCK_DST_BLOCK_BUFFER: u32 = 0;
 pub const BLOCK_DST_XFER_BUFFER: u32 = 1;
 pub const BLOCK_REQUEST_VERSION: u32 = 1;
+/// Sectors one request may move, by destination: WASMOS_BLOCK_ZC_MAX_SECTORS and
+/// WASMOS_BLOCK_BUFFER_MAX_SECTORS in `src/drivers/include/wasmos_driver_abi.h`.
+pub const BLOCK_ZC_MAX_SECTORS: u32 = 128;
+pub const BLOCK_BUFFER_MAX_SECTORS: u32 = 8;
 
 /// One block transfer, mirroring `wasmos_block_request_t` in
 /// `src/drivers/include/wasmos_driver_abi.h`. Carried in a transfer buffer by

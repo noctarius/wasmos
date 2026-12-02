@@ -558,7 +558,11 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
                                op->zc_borrow,
                                op->done);
             /* The server may have transferred fewer than asked; advance by what
-             * it reported and let the loop issue the remainder. */
+             * it reported and let the loop issue the remainder.
+             * TODO: a server that refuses the transfer-buffer destination (a
+             * DMA mapping past its budget, say) fails this READ; fs-wfs reads
+             * the same blocks through its block buffer instead
+             * (wfs_read_task, WFS_READ_PC_DIRECT_DONE). */
             op->io_run_sectors = fat_block_direct_sectors(blk);
             if (op->io_run_sectors == 0u) {
                 FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_IO);

@@ -123,16 +123,18 @@ typedef struct __attribute__((packed)) {
 #define ATA_IRQ_LINE_SECONDARY 15u
 
 /* ATA_SECTOR_SIZE is the fixed 512-byte block this driver assumes throughout.
- * ATA_MAX_READ_SECTORS bounds the sectors one request may move, whatever its
- * destination. ATA_UNIT_COUNT is the four devices the two IDE channels address
- * (master and slave on each), which is a property of the bus, not a local
- * budget: a unit's channel is unit >> 1 and its drive-select bit is unit & 1.
+ * The sectors one request may move depend on its destination:
+ * WASMOS_BLOCK_ZC_MAX_SECTORS into a transfer buffer, which the controller
+ * reaches with at most ATA_PRD_MAX entries, and WASMOS_BLOCK_BUFFER_MAX_SECTORS
+ * to or from the requester's block buffer. ATA_UNIT_COUNT is the four devices
+ * the two IDE channels address (master and slave on each), which is a property
+ * of the bus, not a local budget: a unit's channel is unit >> 1 and its
+ * drive-select bit is unit & 1.
  *
  * There is no client table. A transfer names the drive it addresses in its
  * request, so nothing here has to remember who asked for what -- which is also
  * why two clients may use one drive concurrently. */
 #define ATA_SECTOR_SIZE 512u
-#define ATA_MAX_READ_SECTORS 8u
 #define ATA_UNIT_COUNT 4u
 #define ATA_CHANNEL_COUNT 2u
 
@@ -763,7 +765,7 @@ static int ata_read_zc_dma(uint8_t unit, uint32_t lba, uint8_t count, int32_t bo
 
 static int ata_read_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_sink_t* sink) {
     ata_select_channel(unit);
-    if (count == 0 || count > ATA_MAX_READ_SECTORS || !sink || sink->id <= 0) {
+    if (count == 0 || count > WASMOS_BLOCK_ZC_MAX_SECTORS || !sink || sink->id <= 0) {
         return -1;
     }
 
@@ -802,7 +804,7 @@ static int ata_read_lba28(uint8_t unit, uint32_t lba, uint8_t count, const ata_s
 
 static int ata_write_lba28(uint8_t unit, uint32_t lba, uint8_t count, uint32_t buffer_phys) {
     ata_select_channel(unit);
-    if (count == 0 || count > ATA_MAX_READ_SECTORS || buffer_phys == 0) {
+    if (count == 0 || count > WASMOS_BLOCK_BUFFER_MAX_SECTORS || buffer_phys == 0) {
         return -1;
     }
 
@@ -1197,7 +1199,13 @@ static int ata_handle_ipc(int32_t type, int32_t source, int32_t req_id, int32_t 
         ata_send_resp(source, req_id, BLOCK_IPC_FLUSH_RESP, 0, 0);
         return 0;
     }
-    if (req.sector_count == 0u || req.sector_count > ATA_MAX_READ_SECTORS) {
+    /* A read into a transfer buffer may carry a 64 KiB run; anything that
+     * touches the block buffer, one filesystem block. */
+    const uint32_t max_sectors =
+        (type == BLOCK_IPC_READ_REQ && req.dst_kind == (uint32_t)BLOCK_DST_XFER_BUFFER)
+            ? WASMOS_BLOCK_ZC_MAX_SECTORS
+            : WASMOS_BLOCK_BUFFER_MAX_SECTORS;
+    if (req.sector_count == 0u || req.sector_count > max_sectors) {
         ata_send_resp(source, req_id, BLOCK_IPC_ERROR, WASMOS_ERR_BLOCK_DEV_BAD_REQUEST, 0);
         return 0;
     }

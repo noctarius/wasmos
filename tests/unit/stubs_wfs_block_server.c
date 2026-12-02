@@ -96,6 +96,34 @@ wfs_block_t* wfs_stub_block(void) {
 int32_t wasmos_xfer_buffer_acquire(int32_t size) {
     return size > 0 ? WFS_STUB_BUF_ID : -1;
 }
+uint8_t wfs_stub_client_buf[WFS_STUB_CLIENT_BUF_SIZE];
+uint32_t wfs_stub_reborrows_live;
+int32_t wfs_stub_last_reborrow_endpoint = -1;
+uint32_t wfs_stub_direct_reads;
+uint32_t wfs_stub_direct_max_seen;
+uint32_t wfs_stub_direct_limit;
+int wfs_stub_direct_refuse;
+/* The reborrow ids handed out start here, so an id is never mistaken for the
+ * request buffer's grant (1) or the upstream one. */
+#define WFS_STUB_REBORROW_BASE 40
+static int32_t g_next_reborrow = WFS_STUB_REBORROW_BASE;
+static int32_t g_live_reborrow;
+
+int32_t wasmos_xfer_buffer_reborrow(int32_t endpoint, int32_t borrow, int32_t flags) {
+    if (borrow != WFS_STUB_UPSTREAM_BORROW || (flags & WASMOS_BUFFER_GRANT_WRITE) == 0) {
+        return -1;
+    }
+    /* One active borrow per borrower: a second reborrow before the first is
+     * dropped is refused, as the kernel refuses it (ALREADY_BORROWED). */
+    if (g_live_reborrow != 0 && wfs_stub_last_reborrow_endpoint == endpoint) {
+        return -1;
+    }
+    wfs_stub_last_reborrow_endpoint = endpoint;
+    wfs_stub_reborrows_live++;
+    g_live_reborrow = g_next_reborrow++;
+    return g_live_reborrow;
+}
+
 int32_t wasmos_xfer_buffer_borrow(int32_t endpoint, int32_t buffer, int32_t flags) {
     (void)buffer;
     (void)flags;
@@ -103,7 +131,15 @@ int32_t wasmos_xfer_buffer_borrow(int32_t endpoint, int32_t buffer, int32_t flag
     return 1;
 }
 int32_t wasmos_xfer_buffer_unborrow(int32_t borrow) {
-    (void)borrow;
+    if (borrow >= WFS_STUB_REBORROW_BASE) {
+        if (wfs_stub_reborrows_live == 0u) {
+            return -1;
+        }
+        wfs_stub_reborrows_live--;
+        if (borrow == g_live_reborrow) {
+            g_live_reborrow = 0;
+        }
+    }
     return 0;
 }
 int32_t wasmos_xfer_buffer_release(int32_t buffer) {
@@ -117,7 +153,13 @@ int32_t wasmos_xfer_buffer_release(int32_t buffer) {
 static uint8_t g_req_buf[128];
 
 int32_t wasmos_xfer_buffer_write(int32_t buffer, const void* ptr, int32_t len, int32_t offset) {
-    (void)buffer;
+    if (buffer == WFS_STUB_CLIENT_BUF_ID) {
+        if (len < 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(wfs_stub_client_buf)) {
+            return -1;
+        }
+        memcpy(wfs_stub_client_buf + offset, ptr, (size_t)len);
+        return 0;
+    }
     if (len < 0 || offset < 0 || (size_t)offset + (size_t)len > sizeof(g_req_buf)) {
         return -1;
     }
@@ -188,6 +230,58 @@ int32_t wasmos_block_buffer_write(int32_t phys, int32_t src, int32_t len, int32_
 
 /* ---- the fake server ---------------------------------------------------- */
 
+/* A read into a client's transfer buffer: whole filesystem blocks, landed at
+ * dst_offset as a bus-master device would land them. The grant it names must be
+ * a live reborrow made to THIS server -- the property a restart breaks. */
+static int32_t stub_serve_direct(int32_t destination, int32_t source, int32_t request_id,
+                                 const wasmos_block_request_t* req) {
+    uint32_t spb = wfs_stub_block_size / 512u;
+    uint32_t sectors = req->sector_count;
+    uint32_t block;
+    uint32_t count;
+
+    if (req->dst_buffer_id != WFS_STUB_CLIENT_BUF_ID || req->dst_borrow_id != g_live_reborrow ||
+        g_live_reborrow == 0 || wfs_stub_last_reborrow_endpoint != destination || spb == 0u ||
+        req->lba % spb != 0u || sectors % spb != 0u) {
+        return -1;
+    }
+    if (wfs_stub_direct_limit != 0u && sectors > wfs_stub_direct_limit) {
+        sectors = wfs_stub_direct_limit;
+    }
+    block = (uint32_t)(req->lba / spb);
+    count = sectors / spb;
+    if (wfs_stub_req_count < WFS_STUB_REQ_LOG_MAX) {
+        wfs_stub_req_blocks[wfs_stub_req_count] = block;
+    }
+    wfs_stub_req_count++;
+    wfs_stub_reads++;
+    wfs_stub_direct_reads++;
+    if (req->sector_count > wfs_stub_direct_max_seen) {
+        wfs_stub_direct_max_seen = req->sector_count;
+    }
+    memset(&g_queued, 0, sizeof(g_queued));
+    g_queued.request_id = request_id;
+    g_queued.source = destination;
+    g_queued.destination = source;
+    if (wfs_stub_direct_refuse) {
+        g_queued.type = BLOCK_IPC_ERROR;
+        g_queued.arg0 = WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST;
+    } else if (block + count > wfs_stub_blocks ||
+               (size_t)req->dst_offset + (size_t)count * wfs_stub_block_size >
+                   sizeof(wfs_stub_client_buf)) {
+        g_queued.type = BLOCK_IPC_ERROR;
+        g_queued.arg0 = WASMOS_ERR_FS_IO;
+    } else {
+        memcpy(wfs_stub_client_buf + req->dst_offset,
+               wfs_stub_image + (size_t)block * wfs_stub_block_size,
+               (size_t)count * wfs_stub_block_size);
+        g_queued.type = BLOCK_IPC_READ_RESP;
+        g_queued.arg1 = (int32_t)sectors;
+    }
+    stub_push(&g_queued);
+    return 0;
+}
+
 int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32_t request_id,
                         int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) {
     wasmos_block_request_t req;
@@ -253,6 +347,9 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
     }
     sectors = req.sector_count;
     wfs_stub_last_sectors = sectors;
+    if (type == BLOCK_IPC_READ_REQ && req.dst_kind == (uint32_t)BLOCK_DST_XFER_BUFFER) {
+        return stub_serve_direct(destination, source, request_id, &req);
+    }
     /* Undo the driver's block -> sector scaling. This is the encoding under
      * test: the request must name a whole filesystem block. */
     block = sectors ? (uint32_t)(req.lba / sectors) : 0xFFFFFFFFu;
@@ -409,6 +506,13 @@ void wfs_stub_reset_counters(void) {
     wfs_stub_die_next = 0;
     wfs_stub_replace = 0;
     wfs_stub_return_at_ms = 0;
+    wfs_stub_direct_reads = 0;
+    wfs_stub_direct_max_seen = 0;
+    wfs_stub_direct_limit = 0;
+    wfs_stub_direct_refuse = 0;
+    wfs_stub_reborrows_live = 0;
+    wfs_stub_last_reborrow_endpoint = -1;
+    g_live_reborrow = 0;
     g_now_ms = 0;
     g_queue_head = 0;
     g_queue_len = 0;

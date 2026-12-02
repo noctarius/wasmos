@@ -85,6 +85,30 @@ void wfs_stub_server_returns(void);
 
 wfs_block_t* wfs_stub_block(void);
 
+/* A client's transfer buffer, as fs-manager would have reborrowed it to the
+ * driver: the object id, the grant the driver holds on it, and its bytes. A
+ * direct read (BLOCK_DST_XFER_BUFFER) lands here, and so does a staged copy
+ * into a read's sink. */
+#define WFS_STUB_CLIENT_BUF_ID 21
+#define WFS_STUB_UPSTREAM_BORROW 31
+#define WFS_STUB_CLIENT_BUF_SIZE (512u * 1024u)
+extern uint8_t wfs_stub_client_buf[WFS_STUB_CLIENT_BUF_SIZE];
+/* Reborrows of the upstream grant still outstanding, and the endpoint the last
+ * one was made to. A direct read must name a live reborrow made to the server
+ * it is sent to; the fake server refuses anything else. */
+extern uint32_t wfs_stub_reborrows_live;
+extern int32_t wfs_stub_last_reborrow_endpoint;
+/* Direct requests served, the blocks each began at (in wfs_stub_req_blocks with
+ * the rest) and the most sectors one moved. */
+extern uint32_t wfs_stub_direct_reads;
+extern uint32_t wfs_stub_direct_max_seen;
+/* A server that moves at most this many sectors per direct request, reporting
+ * the short count; 0 moves all it is asked for. */
+extern uint32_t wfs_stub_direct_limit;
+/* A server that refuses every direct read with BLOCK_IPC_ERROR, as virtio-blk
+ * refuses one whose buffer it may not map for DMA. */
+extern int wfs_stub_direct_refuse;
+
 /* The driver -> server direction of the block buffer. Declared here because the
  * suites reach it through this fixture rather than through a hostcall header off
  * wasm. */

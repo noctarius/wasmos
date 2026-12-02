@@ -862,11 +862,21 @@ typedef struct __attribute__((packed)) {
     wasmos_pci_bar_t bars[WASMOS_PCI_BAR_COUNT];
 } wasmos_pci_device_desc_t;
 
-/* Whole sectors one BLOCK_IPC_READ_ZC_REQ may carry. A bound is needed because
- * the request names a single contiguous run; the server is free to transfer
- * fewer and reports the count it managed in BLOCK_IPC_READ_RESP.arg1, so a
- * server with a smaller limit stays correct without the client knowing. */
-#define WASMOS_BLOCK_ZC_MAX_SECTORS 8u
+/* Whole sectors one read into a transfer buffer (BLOCK_DST_XFER_BUFFER) may
+ * carry: 64 KiB. A bound is needed because the request names a single
+ * contiguous run; the server is free to transfer fewer and reports the count it
+ * managed in BLOCK_IPC_READ_RESP.arg1, so a server with a smaller limit -- a
+ * device's maximum segment size -- stays correct without the client knowing.
+ *
+ * A transfer buffer is one physically contiguous allocation, so the run is one
+ * DMA range: one virtqueue data descriptor, at most two ATA PRD entries (one
+ * may not cross a 64 KiB boundary). Mirrored as BLOCK_ZC_MAX_SECTORS in
+ * src/libc/zig/driver.zig. */
+#define WASMOS_BLOCK_ZC_MAX_SECTORS 128u
+/* Whole sectors one transfer to or from the requester's BLOCK BUFFER may carry:
+ * one 4 KiB filesystem block. The block buffer is a small per-process bounce
+ * page, not a bulk path. */
+#define WASMOS_BLOCK_BUFFER_MAX_SECTORS 8u
 
 /* One block transfer, as its requester describes it. Carried in a transfer
  * buffer by BLOCK_IPC_READ_REQ and BLOCK_IPC_WRITE_REQ; see abi/opcodes.yaml for

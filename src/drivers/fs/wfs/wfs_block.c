@@ -173,9 +173,29 @@ static void on_hold_timeout(void* user) {
     }
 }
 
+/* Re-lend an armed client buffer to the server at `endpoint`, dropping the
+ * reborrow to its predecessor first. Returns 0, or -1 when the reborrow was
+ * refused; the client buffer is then disarmed. */
+static int wfs_block_direct_relend(wfs_block_t* b, int32_t endpoint) {
+    if (b->direct_borrow > 0) {
+        (void)wasmos_xfer_buffer_unborrow(b->direct_borrow);
+        b->direct_borrow = 0;
+    }
+    b->direct_borrow =
+        wasmos_xfer_buffer_reborrow(endpoint, b->direct_upstream, WASMOS_BUFFER_GRANT_WRITE);
+    if (b->direct_borrow <= 0) {
+        b->direct_borrow = 0;
+        b->direct_upstream = 0;
+        return -1;
+    }
+    return 0;
+}
+
 /* A new instance serves the disk at `endpoint`: lend it the request buffer and
  * resend what is held. The previous grant is revoked first; a buffer is lent to
- * one borrower at a time. */
+ * one borrower at a time. An armed client buffer is re-lent too, and a held
+ * direct read is resent naming the new reborrow, since the old one names the
+ * dead instance. */
 static void wfs_block_rebind(wfs_block_t* b, int32_t endpoint) {
     if (b->req_borrow >= 0) {
         (void)wasmos_xfer_buffer_unborrow(b->req_borrow);
@@ -190,7 +210,20 @@ static void wfs_block_rebind(wfs_block_t* b, int32_t endpoint) {
     b->block_endpoint = endpoint;
     b->gone = 0u;
     b->hold_logged = 0u;
+    if (b->direct_upstream > 0 && wfs_block_direct_relend(b, endpoint) != 0 && b->held &&
+        b->direct_pending) {
+        wfs_block_fail(b, WASMOS_ERR_FS_BUFFER);
+        return;
+    }
     if (b->held) {
+        if (b->direct_pending) {
+            b->direct_req.dst_borrow_id = b->direct_borrow;
+            if (wasmos_xfer_buffer_write(
+                    b->req_bid, &b->direct_req, (int32_t)sizeof(b->direct_req), 0) != 0) {
+                wfs_block_fail(b, WASMOS_ERR_FS_BUFFER);
+                return;
+            }
+        }
         wfs_block_unhold(b);
         wfs_block_transmit(b);
     }
@@ -274,6 +307,9 @@ wasmos_error_code_t wfs_block_configure(wfs_block_t* b, wasmos_sys_event_loop_t*
     b->hold_logged = 0u;
     b->gone = 0u;
     b->hold_deadline = 0u;
+    b->direct_upstream = 0;
+    b->direct_borrow = 0;
+    b->direct_pending = 0u;
 
     /* The descriptor buffer is the CLIENT's and is borrowed to the server, which
      * is the direction docs/architecture/12-dma-transfers.md requires: the
@@ -390,6 +426,87 @@ wasmos_future_t* wfs_block_read_begin(wfs_block_t* b, uint32_t block) {
         return 0;
     }
     return submit(b, block, 0);
+}
+
+int wfs_block_direct_arm(wfs_block_t* b, int32_t upstream_borrow) {
+    if (upstream_borrow <= 0 || b->block_endpoint < 0) {
+        return 0;
+    }
+    if (b->direct_upstream > 0) {
+        wfs_block_direct_disarm(b);
+    }
+    b->direct_upstream = upstream_borrow;
+    return wfs_block_direct_relend(b, b->block_endpoint) == 0;
+}
+
+void wfs_block_direct_disarm(wfs_block_t* b) {
+    if (b->direct_borrow > 0) {
+        (void)wasmos_xfer_buffer_unborrow(b->direct_borrow);
+    }
+    b->direct_borrow = 0;
+    b->direct_upstream = 0;
+}
+
+int wfs_block_direct_ready(const wfs_block_t* b) {
+    return b->direct_borrow > 0 && !b->in_flight && !b->redirect;
+}
+
+uint32_t wfs_block_direct_max_blocks(const wfs_block_t* b) {
+    uint32_t sectors = b->block_size / WFS_SECTOR_BYTES;
+    uint32_t blocks = sectors ? WASMOS_BLOCK_ZC_MAX_SECTORS / sectors : 0u;
+    return blocks ? blocks : 1u;
+}
+
+wasmos_future_t* wfs_block_read_direct_begin(wfs_block_t* b, uint32_t block, uint32_t count,
+                                             int32_t buffer_id, uint32_t dst_offset) {
+    uint32_t sectors = b->block_size / WFS_SECTOR_BYTES;
+    wasmos_block_request_t* req = &b->direct_req;
+
+    if (!wfs_block_direct_ready(b) || count == 0u) {
+        b->stage_failed = 1u;
+        return 0;
+    }
+    wasmos_future_init(&b->future, &b->promise);
+    b->pending_block = WFS_BLOCK_NONE;
+    b->in_flight = 1u;
+    b->direct_pending = 1u;
+
+    *req = (wasmos_block_request_t){0};
+    req->version = BLOCK_REQUEST_VERSION;
+    req->target = b->target;
+    req->lba = (uint64_t)block * sectors;
+    req->sector_count = count * sectors;
+    req->dst_kind = (uint32_t)BLOCK_DST_XFER_BUFFER;
+    req->dst_buffer_id = buffer_id;
+    req->dst_borrow_id = b->direct_borrow;
+    req->dst_offset = dst_offset;
+    return send_request(b, BLOCK_IPC_READ_REQ, req);
+}
+
+wasmos_error_code_t wfs_block_take_direct(wfs_block_t* b, uint32_t* out_blocks) {
+    uint32_t sectors = b->block_size / WFS_SECTOR_BYTES;
+
+    *out_blocks = 0u;
+    if (b->stage_failed) {
+        b->stage_failed = 0u;
+        b->direct_pending = 0u;
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    if (!b->in_flight || !b->direct_pending) {
+        return WASMOS_ERR_FS_IO;
+    }
+    b->in_flight = 0u;
+    b->direct_pending = 0u;
+    if (b->future.state != WASMOS_FUTURE_READY) {
+        return b->future.status ? (wasmos_error_code_t)b->future.status : WASMOS_ERR_FS_IO;
+    }
+    /* BLOCK_IPC_READ_RESP.arg1 is the sectors the server moved. */
+    if (b->reply.type != BLOCK_IPC_READ_RESP || sectors == 0u || b->reply.arg1 <= 0 ||
+        (uint32_t)b->reply.arg1 / sectors == 0u) {
+        return WASMOS_ERR_FS_IO;
+    }
+    *out_blocks = (uint32_t)b->reply.arg1 / sectors;
+    return WASMOS_ERR_NONE;
 }
 
 wasmos_future_t* wfs_block_flush_begin(wfs_block_t* b) {

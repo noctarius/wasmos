@@ -154,6 +154,7 @@ CORE = [
     "warp_driver_ring3_call_policy.c",
     "process_manager_services.c",
     "process_manager_spawn.c",
+    "pm_fs_orphans.c",
     "process_manager_caps.c",
     "process_manager_shutdown.c",
     "shutdown_order.c",

@@ -163,6 +163,12 @@ class ProcessManager {
                       WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
             return -1;
         }
+        if (list_init(&g_pm.fs_orphans,
+                      sizeof(pm_fs_orphan_t),
+                      (list_impl_t)WASMOS_PM_LIST_IMPL,
+                      WASMOS_PM_LIST_ARRAY_CHUNK_CAP) != 0) {
+            return -1;
+        }
         g_pm.spawn.in_use = 0;
         return 0;
     }

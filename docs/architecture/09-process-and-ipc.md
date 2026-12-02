@@ -573,8 +573,7 @@ arrives.
 
 - **The read is fs-manager's ordinary client protocol.** `FS_IPC_STAT_REQ` gives
   the size, `FS_IPC_OPEN_REQ` an fd, then `FS_IPC_READ_REQ`s of at most one
-  transfer buffer each continue from the fd's position; the fd is closed without
-  waiting for the answer. Every step is sent from `fs_reply_endpoint` under a
+  transfer buffer each continue from the fd's position. Every step is sent from `fs_reply_endpoint` under a
   fresh request id, and `pm_path_jobs_step` drains that endpoint on each pass of
   the run loop and advances the job the answer belongs to.
 - **The package is not bounded by a transfer buffer.** Each chunk is copied out
@@ -587,8 +586,16 @@ arrives.
   ([Transfer Buffers & DMA](12-dma-transfers.md)).
 - **Each step has a deadline** (`PM_FS_REPLY_TIMEOUT_MS`); a filesystem that
   stops answering fails the request instead of parking it forever.
+- **Every descriptor is closed.** An fd belongs to the PM's own long-lived
+  context, so one left open holds a PM slot in fs-manager for good. A job
+  hands its fd to `g_pm.fs_orphans` (`pm_fs_orphans.h`) and moves on without
+  waiting; the table resends a CLOSE the endpoint refused or fs-manager
+  answered `WASMOS_ERR_FS_BUSY`, and closes the fd a timed-out OPEN returns
+  late. Orphans recorded against an fs-manager endpoint the PM no longer uses
+  are dropped, since their descriptors went with it.
 - **A request outlives nothing.** If the requester exits while its package is
-  read, the job is dropped without spawning or replying.
+  read -- including while it is exiting or an unreaped zombie -- the job is
+  dropped without spawning or replying.
 - **Completion is per request kind** (`pm_spawn_path_complete`,
   `pm_spawn_path_sync_complete`, `pm_spawn_watched_complete`,
   `pm_module_meta_file_complete`) and answers with the codes the request has

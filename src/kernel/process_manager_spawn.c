@@ -1148,24 +1148,43 @@ static int pm_path_job_send(uint32_t pm_context_id, pm_path_job_t* job, uint8_t 
     return 0;
 }
 
-/* Closes fs-manager's fd without waiting for the answer: nothing the job does
- * next depends on it, and pm_path_jobs_step drops an answer no job awaits. */
-static void pm_path_job_close_fd(uint32_t pm_context_id, pm_path_job_t* job) {
+/* Sends every CLOSE g_pm.fs_orphans still owes. A send the endpoint refuses
+ * stays owed and is retried on the next pass of the run loop, which comes at
+ * the latest after WASMOS_PM_POLL_INTERVAL_MS. */
+static void pm_fs_orphans_pump(uint32_t pm_context_id) {
+    uint32_t fs_endpoint = pm_atomic_load_u32(&g_pm.fs_endpoint);
+    pm_fs_orphan_t* orphan = 0;
     ipc_message_t req;
 
+    while ((orphan = pm_fs_orphan_next_unsent(&g_pm.fs_orphans, fs_endpoint)) != 0) {
+        req.type = FS_IPC_CLOSE_REQ;
+        req.source = g_pm.fs_reply_endpoint;
+        req.destination = fs_endpoint;
+        req.request_id = g_pm.fs_request_id++;
+        req.arg0 = (uint32_t)orphan->fd;
+        req.arg1 = 0;
+        req.arg2 = 0;
+        req.arg3 = 0;
+        if (ipc_send_from(pm_context_id, fs_endpoint, &req) != IPC_OK) {
+            return;
+        }
+        pm_fs_orphan_sent(orphan, req.request_id);
+    }
+}
+
+/* Hands fs-manager's fd to g_pm.fs_orphans, which closes it without the job
+ * waiting: nothing the job does next depends on the answer. The descriptor
+ * belongs to the PM's own context, so it must be closed even when the first
+ * CLOSE is refused, or it holds one of the PM's slots in fs-manager for good. */
+static void pm_path_job_close_fd(uint32_t pm_context_id, pm_path_job_t* job) {
     if (job->fd < 0) {
         return;
     }
-    req.type = FS_IPC_CLOSE_REQ;
-    req.source = g_pm.fs_reply_endpoint;
-    req.destination = g_pm.fs_endpoint;
-    req.request_id = g_pm.fs_request_id++;
-    req.arg0 = (uint32_t)job->fd;
-    req.arg1 = 0;
-    req.arg2 = 0;
-    req.arg3 = 0;
-    (void)ipc_send_from(pm_context_id, g_pm.fs_endpoint, &req);
+    /* TODO: a failed record allocation leaves the descriptor open in
+     * fs-manager; the PM has no other place to remember it. */
+    (void)pm_fs_orphan_close(&g_pm.fs_orphans, pm_atomic_load_u32(&g_pm.fs_endpoint), job->fd);
     job->fd = -1;
+    pm_fs_orphans_pump(pm_context_id);
 }
 
 /* Writes the job's path into its transfer buffer, where STAT and OPEN read it.
@@ -1354,8 +1373,9 @@ void pm_path_jobs_step(uint32_t pm_context_id) {
         return;
     }
     while (ipc_recv_for(pm_context_id, fs_reply_endpoint, &reply) == IPC_OK) {
-        /* An answer no job awaits is to a CLOSE, or to a step of a job that has
-         * already given up on it. */
+        /* An answer no job awaits is to an orphan's CLOSE or abandoned OPEN
+         * (g_pm.fs_orphans), or to a step of a job that has already given up
+         * on it. */
         for (job = (pm_path_job_t*)list_first(&g_pm.path_jobs, &it); job;
              job = (pm_path_job_t*)list_next(&it)) {
             if (job->in_use && job->step != PM_PATH_READ_IDLE &&
@@ -1363,6 +1383,10 @@ void pm_path_jobs_step(uint32_t pm_context_id) {
                 pm_path_job_on_reply(pm_context_id, job, &reply);
                 break;
             }
+        }
+        if (!job) {
+            (void)pm_fs_orphan_reply(
+                &g_pm.fs_orphans, reply.request_id, reply.type, (int32_t)reply.arg0);
         }
     }
     /* A deadline covers one step, so a large file is bounded per chunk rather
@@ -1374,9 +1398,15 @@ void pm_path_jobs_step(uint32_t pm_context_id) {
         if (job->in_use && job->step != PM_PATH_READ_IDLE && now >= job->deadline) {
             klog_printf("[pm] spawn_path fs read failed: %s (the filesystem never answered)\n",
                         job->path);
+            /* An OPEN that answers later still opens a descriptor for the PM. */
+            if (job->step == PM_PATH_READ_OPEN) {
+                (void)pm_fs_orphan_open_abandoned(
+                    &g_pm.fs_orphans, pm_atomic_load_u32(&g_pm.fs_endpoint), job->request_id);
+            }
             pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_RECV);
         }
     }
+    pm_fs_orphans_pump(pm_context_id);
 }
 
 /* ---- Spawn request handlers ----------------------------------------------
@@ -2731,9 +2761,13 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
     int rc = 0;
 
     /* The requester may have exited while its package was read; there is then
-     * nobody to spawn for or to answer. */
+     * nobody to spawn for or to answer. process_find_by_context still finds an
+     * exiting process and an unreaped zombie, so the pid alone does not show
+     * the requester is alive. */
     process_t* caller = process_find_by_context(job->owner_context);
-    if (!caller || (job->kind != PM_PATH_JOB_META_FILE && caller->pid != job->parent_pid)) {
+    if (!caller || caller->state == PROCESS_STATE_ZOMBIE ||
+        __atomic_load_n(&caller->exiting, __ATOMIC_ACQUIRE) != 0u ||
+        (job->kind != PM_PATH_JOB_META_FILE && caller->pid != job->parent_pid)) {
         if (job->kind == PM_PATH_JOB_SPAWN_WATCHED) {
             ipc_owed_cancel(job->on_ready);
             ipc_owed_cancel(job->on_exit);

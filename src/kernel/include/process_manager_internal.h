@@ -26,6 +26,7 @@
 #include "boot.h"
 #include "ipc.h"
 #include "list.h"
+#include "pm_fs_orphans.h"
 #include "process.h"
 #include "wasmos_app.h"
 #include "wasmos_driver_abi.h"
@@ -306,8 +307,9 @@ typedef struct {
     list_t apps;  /* pm_app_state_t */
     list_t waits; /* pm_wait_state_t */
     pm_spawn_state_t spawn;
-    list_t services;  /* pm_service_entry_t */
-    list_t path_jobs; /* pm_path_job_t */
+    list_t services;   /* pm_service_entry_t */
+    list_t path_jobs;  /* pm_path_job_t */
+    list_t fs_orphans; /* pm_fs_orphan_t: descriptors still to close */
     pm_shutdown_state_t shutdown;
 } pm_state_t;
 

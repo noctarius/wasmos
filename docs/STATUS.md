@@ -1765,6 +1765,21 @@ linked feature documents for rationale and rollout plans.
   data. An open source or destination is refused (`WASMOS_ERR_FS_BUSY`) because
   a descriptor records where its directory entry lives, and cross-mount renames
   are refused by fs-manager.
+- fs-wfs reads straight into the client's transfer buffer: a READ resolves the
+  object record once, and each run of whole blocks contiguous on disk is one
+  `BLOCK_DST_XFER_BUFFER` request of up to 64 KiB, written by the block server
+  through fs-manager's grant re-lent for the READ (`wfs_block_direct_arm`).
+  Partial blocks, redirected reads, an ungranted client and a refused
+  destination stage one block at a time. Before, every 4 KiB cost two block
+  round trips; Doom's start-up on aarch64 HVF went from 20-49 s to 5-8 s
+  (host under load) to its first frame. `tests/unit/test_wfs_read_direct.c`
+  pins the request count, short transfers, the restart re-lend and the
+  refusal fallback.
+- Block transfers are capped by destination: 128 sectors (64 KiB) into a
+  transfer buffer (`WASMOS_BLOCK_ZC_MAX_SECTORS`), 8 to or from a block buffer
+  (`WASMOS_BLOCK_BUFFER_MAX_SECTORS`). virtio-blk accepts `VIRTIO_BLK_F_SIZE_MAX`
+  and moves at most `size_max` per request, reporting the count; virtio-blk and
+  ata declare a 16-page `dma.buffer` budget, which bounds one mapping.
 - WFS, the repository's own on-disk filesystem
   (`docs/WFS_WASMOS_FILE_SYSTEM.md`), has the whole of the spec's PHASE 1 (§23)
   IMPLEMENTED: superblock and byte-offset mount, block-group descriptors, the object

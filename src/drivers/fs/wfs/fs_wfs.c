@@ -71,7 +71,8 @@
 #include "wfs_write.h"
 
 #define WFS_SEND_RETRIES 64
-#define WFS_READ_STAGE 4096u
+/* A WRITE copies the client's bytes out of its buffer in pieces of this size. */
+#define WFS_WRITE_STAGE 4096u
 
 static int32_t g_proc_endpoint = -1;
 static int32_t g_fs_endpoint = -1;
@@ -121,7 +122,7 @@ static wfs_write_ctx_t g_write;
 static wfs_trunc_ctx_t g_trunc;
 static wfs_dir_ctx_t g_dir;
 static wfs_mount_ctx_t g_mount_ctx;
-static uint8_t g_stage[WFS_READ_STAGE];
+static uint8_t g_stage[WFS_WRITE_STAGE];
 
 static void wfs_log(const char* msg) {
     int32_t n = 0;
@@ -360,11 +361,22 @@ static void wfs_do_stat(int32_t src, int32_t request_id, int32_t path_len, int32
         src, FS_IPC_RESP, request_id, reported, (int32_t)(wfs_stat_mode(&g_path.object.out)));
 }
 
+/* READ: bytes of the file the fd names into the client's transfer buffer, at
+ * its start, up to one buffer's worth.
+ *
+ * `upstream_borrow` is fs-manager's reborrow of the client's buffer to this
+ * backend (docs/architecture/12-dma-transfers.md). Re-lent to the block server
+ * for the length of this request, it lets runs of whole blocks land in the
+ * client's buffer by the server's own transfer, one request per run; without it
+ * -- a client talking to the backend directly -- every block is staged and
+ * copied. */
 static void wfs_do_read(int32_t src, int32_t request_id, int32_t fd, int32_t count,
-                        int32_t buffer_id) {
+                        int32_t buffer_id, int32_t upstream_borrow) {
     wfs_open_file_t* f = wfs_fd_get(&g_fds, wfs_fd_owner(src), fd);
+    wfs_block_t* b = wfs_ops_block();
     uint32_t want;
-    uint32_t done = 0u;
+    int armed;
+    int32_t status;
     struct wfs_object obj;
 
     if (!f) {
@@ -380,60 +392,39 @@ static void wfs_do_read(int32_t src, int32_t request_id, int32_t fd, int32_t cou
         want = (uint32_t)wasmos_xfer_buffer_size();
     }
 
-    /* The read op takes an object record; the fd carries what open latched, so a
-     * read costs no second fetch of the record. */
+    /* The fd carries what open latched; the extent map lives in the object
+     * record, which the fd does not carry, so a non-inline read resolves the
+     * record once per request. */
     obj = (struct wfs_object){0};
     obj.object_id = f->object_id;
     obj.type = f->type;
     obj.flags = f->flags;
     obj.size = f->size;
-
-    while (done < want) {
-        uint32_t chunk = want - done;
-        int32_t status;
-
-        if (chunk > WFS_READ_STAGE) {
-            chunk = WFS_READ_STAGE;
-        }
-        /* The extent map lives in the object record, which the fd does not
-         * carry, so a non-inline read resolves the object again per chunk. That
-         * is one extra block read per chunk and is the price of not holding a
-         * record per open fd; a record cache belongs in wfs_ops, not here. */
-        if ((f->flags & WFS_OBJ_INLINE_DATA) == 0u) {
-            g_path.object.pc = WFS_OBJECT_PC_START;
-            g_path.object.vol = &g_vol;
-            g_path.object.object_id = f->object_id;
-            g_path.object.err = WASMOS_ERR_NONE;
-            status = wfs_run(wfs_object_task, &g_path.object);
-            if (status != 0) {
-                (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
-                return;
-            }
-            obj = g_path.object.out;
-        }
-
-        wfs_read_init(&g_read, &g_vol, &obj, f->inline_data, f->offset + done, g_stage, chunk);
-        status = wfs_run(wfs_read_task, &g_read);
+    if ((f->flags & WFS_OBJ_INLINE_DATA) == 0u) {
+        g_path.object.pc = WFS_OBJECT_PC_START;
+        g_path.object.vol = &g_vol;
+        g_path.object.object_id = f->object_id;
+        g_path.object.err = WASMOS_ERR_NONE;
+        status = wfs_run(wfs_object_task, &g_path.object);
         if (status != 0) {
             (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
             return;
         }
-        if (g_read.done == 0u) {
-            break; /* end of file */
-        }
-        if (wasmos_xfer_buffer_write(buffer_id, g_stage, (int32_t)g_read.done, (int32_t)done) !=
-            0) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BUFFER, 0);
-            return;
-        }
-        done += g_read.done;
-        if (g_read.done < chunk) {
-            break; /* short read: the object ended */
-        }
+        obj = g_path.object.out;
     }
 
-    f->offset += done;
-    (void)wfs_reply(src, FS_IPC_RESP, request_id, (int32_t)done, 0);
+    armed = wfs_block_direct_arm(b, upstream_borrow);
+    wfs_read_init_sink(&g_read, &g_vol, &obj, f->inline_data, f->offset, buffer_id, 0u, want);
+    status = wfs_run(wfs_read_task, &g_read);
+    if (armed) {
+        wfs_block_direct_disarm(b);
+    }
+    if (status != 0) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        return;
+    }
+    f->offset += g_read.done;
+    (void)wfs_reply(src, FS_IPC_RESP, request_id, (int32_t)g_read.done, 0);
 }
 
 /* WRITE: bytes from the client's buffer into the file the fd names.
@@ -473,8 +464,8 @@ static void wfs_do_write(int32_t src, int32_t request_id, int32_t fd, int32_t co
         wasmos_error_code_t rc;
         int32_t status;
 
-        if (chunk > WFS_READ_STAGE) {
-            chunk = WFS_READ_STAGE;
+        if (chunk > WFS_WRITE_STAGE) {
+            chunk = WFS_WRITE_STAGE;
         }
         if (wasmos_sys_buffer_read(buffer_id, g_stage, (int32_t)chunk, (int32_t)done) != 0) {
             (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BUFFER, 0);
@@ -1118,7 +1109,7 @@ static void wfs_dispatch(int32_t type, int32_t src, int32_t request_id, int32_t 
         wfs_do_stat(src, request_id, a0, a2);
         return;
     case FS_IPC_READ_REQ:
-        wfs_do_read(src, request_id, a0, a1, a2);
+        wfs_do_read(src, request_id, a0, a1, a2, a3);
         return;
     case FS_IPC_WRITE_REQ:
         wfs_do_write(src, request_id, a0, a1, a2);

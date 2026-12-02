@@ -273,16 +273,19 @@ typedef struct {
 
 /* Reading bytes out of an object.
  *
- * The destination is plain driver memory. Landing bytes in a client's transfer
- * buffer is the dispatch layer's job, and keeping it out of here leaves room for
- * the zero-copy path — where the block server writes the client's buffer
- * directly — without this op changing shape. */
+ * The destination is driver memory (`dst`) or a client's transfer buffer
+ * (`sink_buffer`, wfs_read_init_sink). Into a transfer buffer, a run of whole
+ * blocks the block server can reach directly is read there by the server itself,
+ * one request per run (wfs_block_read_direct_begin); everything else is staged
+ * through the block buffer and copied. */
 typedef enum {
     WFS_READ_PC_START = 0,
-    WFS_READ_PC_MAP,   /* start the extent walk for the byte the cursor is on */
-    WFS_READ_PC_JOIN,  /* collect it */
-    WFS_READ_PC_BLOCK, /* read the block it named */
-    WFS_READ_PC_COPY,  /* take the slice this iteration wants */
+    WFS_READ_PC_MAP,         /* start the extent walk for the byte the cursor is on */
+    WFS_READ_PC_JOIN,        /* collect it */
+    WFS_READ_PC_BLOCK,       /* read the block it named */
+    WFS_READ_PC_COPY,        /* take the slice this iteration wants */
+    WFS_READ_PC_DIRECT,      /* read a run of whole blocks into the sink */
+    WFS_READ_PC_DIRECT_DONE, /* account for what the server moved */
 } wfs_read_pc_t;
 
 typedef struct {
@@ -297,8 +300,14 @@ typedef struct {
     const uint8_t* inline_data;
 
     uint64_t offset; /* byte offset in the object */
-    uint8_t* dst;
-    uint32_t len; /* bytes requested */
+    uint8_t* dst;    /* NULL in sink mode */
+    uint32_t len;    /* bytes requested */
+    /* Sink mode: the bytes go to this transfer buffer, starting at sink_offset,
+     * instead of to `dst`. 0 when the destination is `dst`. */
+    int32_t sink_buffer;
+    uint32_t sink_offset;
+    /* Whole blocks the direct read in flight asks for; survives the await. */
+    uint32_t direct_blocks;
 
     /* Bytes delivered so far, and the block the cursor is in. Both survive the
      * awaits, so neither can be a C local. */

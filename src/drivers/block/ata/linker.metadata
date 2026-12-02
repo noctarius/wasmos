@@ -24,10 +24,12 @@ flags = 0
 name = "irq.route"
 flags = 0
 
-# flags = DMA budget in pages; bounds one borrow-mapped transfer (DMA currently PIO-stubbed).
+# flags = DMA budget in pages, which bounds one borrow-mapped transfer
+# (capability_dma_max_bytes): a bus-master read into a client's transfer buffer
+# moves up to 64 KiB (WASMOS_BLOCK_ZC_MAX_SECTORS).
 [[capabilities]]
 name = "dma.buffer"
-flags = 1
+flags = 16
 
 # Required to claim the virtual service class "block" at registration time (PM
 # gates class claims in SVC_IPC_REGISTER_DESC_REQ on CAP_SVC_CLASS_REGISTER).

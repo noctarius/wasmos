@@ -146,6 +146,28 @@ Rules exercised: app owns + reuses one grant (never re-grants per chunk — that
 would hit `ALREADY_BORROWED`); fs-manager only unborrows the reborrow it created;
 the app's `release` is the whole-tree teardown; the backend never unborrows.
 
+**Disk read straight into the app's buffer (backend → block server).** A
+filesystem backend extends the same chain one hop for the length of one READ,
+so the block server lands whole sectors in the app's buffer itself:
+
+```
+backend       reborrow(block_ep, b2, W)=b3                      // grantor of b3
+              BLOCK_IPC_READ_REQ{dst_kind=XFER_BUFFER, dst_buffer_id=buf,
+                                 dst_borrow_id=b3, dst_offset, sector_count}
+block server  dma_map_borrow(b3, ...) ; device writes ; unmap   // mapper, per transfer
+backend       unborrow(b3)                                      // at the READ's end
+```
+
+A transfer buffer is one physically contiguous allocation, so a run is one DMA
+range; a run carries at most `WASMOS_BLOCK_ZC_MAX_SECTORS` (64 KiB), and a
+server may move fewer and report the count. A mapping is also bounded by the
+server's `dma.buffer` budget, which `capability_dma_max_bytes` treats as its
+largest single transfer, so a block driver declares at least 16 pages. fs-fat
+(`fat_read_direct_arm`) and fs-wfs (`wfs_block_direct_arm`) both extend the
+chain this way, and both re-lend the grant to a restarted server before
+resending a held read. fs-wfs treats a refused destination as refusing only
+that, and reads the same blocks through its block buffer instead.
+
 **Path ops (open/stat/unlink/…), owner + kernel-read.** For spawn paths and
 service-register descriptors the *kernel* (PM) reads the caller's buffer directly
 by ownership (`pm_foreign_xfer_ptr`) — no grant needed. The owner just

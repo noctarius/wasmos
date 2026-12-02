@@ -38,12 +38,15 @@ flags = 0
 name = "irq.route"
 flags = 0
 
-# flags = DMA budget in pages: the request virtqueue ring (up to 3 for a
-# 256-entry queue) plus one scratch page for the request header and status byte.
-# The data buffers are the CLIENT's memory and are not charged here.
+# flags = DMA budget in pages, which is also the largest single DMA transfer
+# (capability_dma_max_bytes). The driver pins the request virtqueue ring (up to
+# 3 pages for a 256-entry queue) plus one scratch page for the request header
+# and status byte; a read into a client's transfer buffer maps up to 64 KiB of
+# it (WASMOS_BLOCK_ZC_MAX_SECTORS). The data buffers are the CLIENT's memory and
+# are not charged here.
 [[capabilities]]
 name = "dma.buffer"
-flags = 4
+flags = 16
 
 # Required to claim the virtual service class "block" at registration time (PM
 # gates class claims in SVC_IPC_REGISTER_DESC_REQ on CAP_SVC_CLASS_REGISTER).

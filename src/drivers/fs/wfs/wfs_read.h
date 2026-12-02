@@ -39,4 +39,12 @@ int32_t wfs_read_task(void* user, uintptr_t* out_value);
 void wfs_read_init(wfs_read_ctx_t* ctx, const wfs_volume_t* vol, const struct wfs_object* obj,
                    const uint8_t* inline_data, uint64_t offset, uint8_t* dst, uint32_t len);
 
+/* Prepare `ctx` for a read into transfer buffer `buffer_id` at byte
+ * `dst_offset`, which this process may write. With a client buffer armed on the
+ * block client (wfs_block_direct_arm), runs of whole blocks are read there by
+ * the block server directly; see wfs_read_ctx_t. */
+void wfs_read_init_sink(wfs_read_ctx_t* ctx, const wfs_volume_t* vol, const struct wfs_object* obj,
+                        const uint8_t* inline_data, uint64_t offset, int32_t buffer_id,
+                        uint32_t dst_offset, uint32_t len);
+
 #endif /* FS_WFS_WFS_READ_H */

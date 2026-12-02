@@ -496,6 +496,24 @@ so the restarted driver's own module is read through it meanwhile.
 
 ---
 
+### `fs_wfs` Backend
+
+**Source**: `src/drivers/fs/wfs/`; on-disk format in
+[WFS](../WFS_WASMOS_FILE_SYSTEM.md).
+
+A READ resolves the file's object record once, then reads into the client's
+transfer buffer directly. Every run of whole blocks that the file's extents
+place contiguously on disk is one block request of up to 64 KiB, which the
+block server writes into the client's buffer through fs-manager's grant,
+re-lent for the READ (see [Transfer Buffers & DMA](12-dma-transfers.md)). A
+partial first or last block, a block read while a journal transaction redirects
+reads, a client that talks to the backend without a grant, and a server that
+refuses the destination all stage through the block buffer instead, one block
+per request. The grant follows a restarted block server like every held
+transfer (above).
+
+---
+
 ### `fs_tmpfs` Backend
 
 **Source**: `src/drivers/fs/tmpfs/` (Zig)

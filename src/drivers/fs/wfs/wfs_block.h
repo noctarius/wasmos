@@ -109,6 +109,18 @@ typedef struct {
     /* The read redirect, or NULL when reads address blocks directly. */
     wfs_block_redirect_fn redirect;
     void* redirect_user;
+
+    /* Direct reads (wfs_block_direct_arm). `direct_upstream` is the grant this
+     * process holds on a client's transfer buffer -- fs-manager's reborrow --
+     * and `direct_borrow` this process's reborrow of it to block_endpoint,
+     * WRITE only, so the server may land sectors there. Both 0 while nothing
+     * is armed. */
+    int32_t direct_upstream;
+    int32_t direct_borrow;
+    /* The in-flight request is a direct read; its descriptor is kept, because a
+     * resend to a successor must name a reborrow to THAT server. */
+    uint8_t direct_pending;
+    wasmos_block_request_t direct_req;
 } wfs_block_t;
 
 /* The staged block. Valid only until the next await. */
@@ -164,6 +176,44 @@ void wfs_block_invalidate(wfs_block_t* b);
  * wfs_block_take() must be called once it settles.
  */
 wasmos_future_t* wfs_block_read_begin(wfs_block_t* b, uint32_t block);
+
+/* Direct reads: a run of whole blocks lands in a client's transfer buffer by
+ * the block server's own transfer -- DMA where the server can do it -- in one
+ * request, instead of one staged block at a time.
+ *
+ * The buffer is the client's, granted to fs-manager and reborrowed to this
+ * process (docs/architecture/12-dma-transfers.md): `upstream_borrow` is that
+ * grant, which this process re-lends to the block server for the length of one
+ * client request. wfs_block_direct_arm makes the reborrow and returns 1, or 0
+ * when there is nothing to re-lend or the reborrow is refused -- not an error:
+ * the read then stages every block, as it would without a sink. The grant
+ * follows a restarted server: it is re-lent to the successor before a held
+ * direct read is resent. wfs_block_direct_disarm drops it; the client request's
+ * end must call it, since this process is the reborrow's grantor. */
+int wfs_block_direct_arm(wfs_block_t* b, int32_t upstream_borrow);
+void wfs_block_direct_disarm(wfs_block_t* b);
+
+/* 1 when a direct read may be begun now: armed, nothing in flight, and no read
+ * redirect -- a redirected read must go through the staged path that applies
+ * it. */
+int wfs_block_direct_ready(const wfs_block_t* b);
+
+/* Whole blocks one direct request may move: WASMOS_BLOCK_ZC_MAX_SECTORS worth,
+ * at least 1. */
+uint32_t wfs_block_direct_max_blocks(const wfs_block_t* b);
+
+/* Begin reading `count` blocks starting at `block` into transfer buffer
+ * `buffer_id` at byte `dst_offset`. The staged block is untouched. Returns the
+ * future to await, or NULL when no request was sent, which
+ * wfs_block_take_direct reports. Requires wfs_block_direct_ready. */
+wasmos_future_t* wfs_block_read_direct_begin(wfs_block_t* b, uint32_t block, uint32_t count,
+                                             int32_t buffer_id, uint32_t dst_offset);
+
+/* Consume the settled direct read. On success `*out_blocks` is the whole blocks
+ * the server moved, which may be fewer than asked: a server reports a short
+ * transfer and the caller continues from there. A transfer of no whole block is
+ * WASMOS_ERR_FS_IO, since continuing would ask for the same blocks forever. */
+wasmos_error_code_t wfs_block_take_direct(wfs_block_t* b, uint32_t* out_blocks);
 
 /* Begin writing the staged buffer to `block`.
  *

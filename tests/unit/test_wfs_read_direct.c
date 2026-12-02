@@ -123,9 +123,17 @@ static int32_t read_sink(uint64_t offset, uint32_t len, uint32_t dst_offset, int
     wasmos_wasm_coroutine_t task;
     wfs_block_t* b = wfs_stub_block();
     int32_t rc;
-    /* The server's behaviour is the case's setting, not a counter. */
+    /* The server's behaviour is the case's setting, not a counter, and a
+     * restart is meant for the READ: it is held back while the record is
+     * resolved, which would otherwise consume it, and restored after the reset
+     * that would clear it. */
     uint32_t limit = wfs_stub_direct_limit;
     int refuse = wfs_stub_direct_refuse;
+    int die_next = wfs_stub_die_next;
+    int replace = wfs_stub_replace;
+
+    wfs_stub_die_next = 0;
+    wfs_stub_replace = 0;
 
     memset(&o, 0, sizeof(o));
     o.vol = &g_vol;
@@ -139,6 +147,8 @@ static int32_t read_sink(uint64_t offset, uint32_t len, uint32_t dst_offset, int
     if (arm) {
         expect(wfs_block_direct_arm(b, WFS_STUB_UPSTREAM_BORROW) == 1, "the client buffer arms");
     }
+    wfs_stub_die_next = die_next;
+    wfs_stub_replace = replace;
     memset(&r, 0, sizeof(r));
     wfs_read_init_sink(
         &r, &g_vol, &o.out, o.inline_data, offset, WFS_STUB_CLIENT_BUF_ID, dst_offset, len);
@@ -228,9 +238,13 @@ static void test_a_restart_relends_the_client_buffer(void) {
         wfs_stub_teardown();
         return;
     }
+    const int32_t first_server = wfs_stub_live_endpoint;
+
     wfs_stub_die_next = 1;
     wfs_stub_replace = 1;
     expect(read_sink(0u, 64u * 1024u, 0u, 1, &done) == 0, "the read survives the restart");
+    expect(wfs_stub_die_next == 0 && wfs_stub_live_endpoint != first_server,
+           "the server died holding the direct read and was succeeded");
     expect_u32(done, 64u * 1024u, "every byte is delivered");
     expect_u32(mismatches(0u, done, 0u), 0u, "the bytes are the file's");
     expect(wfs_stub_last_reborrow_endpoint == wfs_stub_live_endpoint,

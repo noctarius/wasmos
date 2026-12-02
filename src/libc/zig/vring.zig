@@ -22,6 +22,9 @@
 /// completion; a buffer the driver filled for the device to read carries 0.
 /// NEXT is set by `allocChain` itself and must not be passed in.
 pub const DESC_F_WRITE: u16 = 2;
+/// Longest chain `allocChain` builds: VRING_MAX_CHAIN in
+/// `src/libsys/wasm/include/wasmos/vring.h`.
+pub const MAX_CHAIN: usize = 18;
 
 /// Legacy vring alignment, fixed by the spec's page granularity: the queue
 /// address is programmed into the device as a page frame number.

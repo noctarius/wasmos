@@ -292,6 +292,11 @@ const SECTOR_BYTES: u32 = 512;
 /// (VIRTIO_BLK_F_SIZE_MAX) moves fewer and reports the count it moved.
 const XFER_MAX_SECTORS: u32 = driver.BLOCK_ZC_MAX_SECTORS;
 const BLOCK_BUFFER_MAX_SECTORS: u32 = driver.BLOCK_BUFFER_MAX_SECTORS;
+/// Data descriptors one chain may carry, beside its header and status byte.
+/// A transfer is split into segments of at most `size_max` bytes, so a block
+/// buffer's whole block always fits (8 sectors, at worst one per segment) and a
+/// transfer-buffer run is cut to DATA_SEGMENTS_MAX segments.
+const DATA_SEGMENTS_MAX: u32 = vring.MAX_CHAIN - 2;
 
 /// Requests that may be on the queue at once. Each holds three descriptors and
 /// one SLOT_STRIDE-byte span of the scratch page, so the ceiling is the scratch
@@ -944,11 +949,16 @@ fn acceptTransfer(msg: *const co.IpcMessage) void {
         sendError(msg.source, msg.request_id, check);
         return;
     }
-    // One data descriptor carries the run, so a device segment bound cuts it;
-    // the reply's count says how much moved and the requester continues.
+    // The run is split into segments of at most `size_max` (submit), so the
+    // device's bound cuts a transfer-buffer run to DATA_SEGMENTS_MAX of them;
+    // the reply's count says how much moved and the requester continues. A
+    // block-buffer transfer always fits whole and is never cut, since its
+    // requester takes the whole block.
     var count: u32 = req.sector_count;
-    if (to_xfer and g_dev.max_segment_sectors != 0 and count > g_dev.max_segment_sectors) {
-        count = g_dev.max_segment_sectors;
+    if (to_xfer and g_dev.max_segment_sectors != 0 and
+        count > g_dev.max_segment_sectors * DATA_SEGMENTS_MAX)
+    {
+        count = g_dev.max_segment_sectors * DATA_SEGMENTS_MAX;
     }
 
     // Resolve the destination BEFORE claiming a slot, so a refused mapping does
@@ -1099,25 +1109,35 @@ fn submit(index: usize) bool {
     slotHeader(index).* = .{ .type = req_type, .ioprio = 0, .sector = slot.lba };
     slotStatus(index).* = REQ_STATUS_UNSET;
 
-    const bufs = [3]vring.Buf{
-        .{ .addr = slotHeaderPhys(index), .len = @sizeOf(ReqHeader), .flags = 0 },
-        .{
-            .addr = slot.data_phys,
-            .len = slot.count * SECTOR_BYTES,
-            // The direction of this one descriptor is the whole difference
-            // between a read and a write.
-            .flags = if (req_type == REQ_TYPE_IN) vring.DESC_F_WRITE else 0,
-        },
-        .{ .addr = slotStatusPhys(index), .len = 1, .flags = vring.DESC_F_WRITE },
-    };
+    var bufs: [vring.MAX_CHAIN]vring.Buf = undefined;
+    var n: usize = 0;
+    bufs[n] = .{ .addr = slotHeaderPhys(index), .len = @sizeOf(ReqHeader), .flags = 0 };
+    n += 1;
+    // A flush has no data: header and status only. A zero-length data
+    // descriptor is not something the device is required to accept.
+    if (!is_flush) {
+        // The data range is physically contiguous; it is described in segments
+        // of at most `size_max` bytes when the device sets that bound. The
+        // direction flag is the whole difference between a read and a write.
+        const seg_bytes: u32 = if (g_dev.max_segment_sectors != 0)
+            g_dev.max_segment_sectors * SECTOR_BYTES
+        else
+            slot.count * SECTOR_BYTES;
+        const flags: u16 = if (req_type == REQ_TYPE_IN) vring.DESC_F_WRITE else 0;
+        var off: u32 = 0;
+        const total: u32 = slot.count * SECTOR_BYTES;
+        while (off < total) {
+            if (n + 1 >= bufs.len) return false; // bounded by the handler; never taken
+            const len = @min(seg_bytes, total - off);
+            bufs[n] = .{ .addr = slot.data_phys + off, .len = len, .flags = flags };
+            n += 1;
+            off += len;
+        }
+    }
+    bufs[n] = .{ .addr = slotStatusPhys(index), .len = 1, .flags = vring.DESC_F_WRITE };
+    n += 1;
 
-    // A flush has no data: header and status only. Passing the middle descriptor
-    // with a zero length would put a zero-length buffer on the queue, which the
-    // device is not required to accept.
-    const head = (if (is_flush)
-        g_queue.allocChain(&[2]vring.Buf{ bufs[0], bufs[2] })
-    else
-        g_queue.allocChain(&bufs)) orelse return false;
+    const head = g_queue.allocChain(bufs[0..n]) orelse return false;
     slot.chain_head = head;
     slot.state = .in_flight;
     g_queue.publish(head);

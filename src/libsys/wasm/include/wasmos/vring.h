@@ -260,8 +260,10 @@ typedef struct {
 
 /* Longest chain vring_alloc_chain() builds and vring_free_chain() walks. The
  * bound is what keeps a corrupted `next` link from looping the free walk
- * forever; virtio-blk's longest chain is three. */
-#define VRING_MAX_CHAIN 8u
+ * forever. virtio-blk's longest chain is a header, up to 16 data segments --
+ * one per `size_max` of a transfer -- and a status byte. Mirrored as
+ * MAX_CHAIN in src/libc/zig/vring.zig. */
+#define VRING_MAX_CHAIN 18u
 
 /* Allocate one descriptor per entry of bufs[0..count) and link them into a
  * single chain, returning the head index, or -1 when count is 0 or above

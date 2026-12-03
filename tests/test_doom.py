@@ -35,6 +35,17 @@ libc's stdio. What each stage pins:
   saved fullscreen    a Doom started after one that switched to fullscreen
                       comes up in fullscreen: the port's own settings file
                       round-trips (doomgeneric never saves Doom's config)
+  grip drag           dragging the window's resize grip re-attaches a surface
+                      per step and every retired one is detached and released
+                      (Regression: 2026-12-03-doom-grip-resize-leak: a grip drag
+                      leaves the retired surface the window's current buffer,
+                      so its immediate DETACH was refused BUSY and the surface
+                      leaked, with a slot of the shared native mapping pool)
+  focus loss          keys held when the window loses focus are released in
+                      Doom (Regression: 2026-12-03-doom-stuck-keys-on-focus-
+                      loss: releases go to the focused window, so a held W kept
+                      the player walking and a held Alt turned the next Enter
+                      into a fullscreen toggle)
 
 The games image is attached with snapshot=on: Doom writes its config and
 savegames beside the WADs, and a test must not change the fixture.
@@ -221,12 +232,14 @@ class DoomTest(unittest.TestCase):
             "the Enter of the Alt+Enter hotkey reached Doom",
         )
 
-    def _spawn_doom(self) -> int:
+    def _spawn_doom(self, args: str = "") -> int:
         """Start another Doom; its window takes focus on its first frame. The
         first instance keeps running unfocused, so markers are matched from
         the returned mark on."""
         mark = self.session.mark()
-        self.session.send_command("spawn /boot/apps/doom -keylog", timeout_s=60)
+        self.session.send_command(
+            f"spawn /boot/apps/doom -keylog {args}".strip(), timeout_s=60
+        )
         self._expect_from(
             mark, b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
         )
@@ -266,6 +279,97 @@ class DoomTest(unittest.TestCase):
             "a Doom started after quitting in fullscreen came up windowed",
         )
         self._quit(mon, menu_open=False)
+
+    def _centred_doom(self, mon):
+        """A fresh Doom, switched to fullscreen and back so the port centres it
+        on the display. -window: test_d leaves the saved choice at fullscreen.
+        Returns (mark, display width, display height)."""
+        mark = self._spawn_doom("-window")
+        self._toggle_fullscreen(mon)
+        self._expect_from(mark, FULLSCREEN_ON, 30, "Alt+Enter did not switch")
+        match = FULLSCREEN_ON.search(self.session.buf[mark:])
+        off = self._toggle_fullscreen(mon)
+        self._expect_from(
+            off, b"[doom] presenting 640x400\r", 30, "fullscreen off never presented"
+        )
+        return mark, int(match.group(1)), int(match.group(2))
+
+    def _move_pointer(self, mon, dx: int, dy: int, step: int = 16) -> None:
+        while dx or dy:
+            sx = max(-step, min(step, dx))
+            sy = max(-step, min(step, dy))
+            mon.hmp(f"mouse_move {sx} {sy}")
+            dx -= sx
+            dy -= sy
+            time.sleep(0.02)
+
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    def test_e_grip_drag_releases_every_retired_surface(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+        _, display_w, display_h = self._centred_doom(mon)
+        # The centred window's outer rect: 640x400 content plus a 1 px border
+        # and a 24 px title bar (gfx_compositor.zig CHROME_*); the resize grip
+        # is its bottom-right 12x12 corner.
+        grip_x = (display_w - 640) // 2 + 642 - 6
+        grip_y = (display_h - 400) // 2 + 425 - 6
+        mark = self.session.mark()
+        self._move_pointer(mon, -4096, -4096, step=256)  # clamps to (0, 0)
+        self._move_pointer(mon, grip_x, grip_y)
+        time.sleep(0.3)
+        mon.hmp("mouse_button 1")
+        time.sleep(0.2)
+        self._move_pointer(mon, -100, -60)
+        time.sleep(0.3)
+        mon.hmp("mouse_button 0")
+        if not self.session.expect_from(
+            mark, re.compile(rb"\[doom\] presenting (?!640x400)\d+x\d+\r"), 15
+        ):
+            self.fail(f"the grip drag never resized Doom\n{self.session.tail()}")
+        time.sleep(1)
+        self._quit(mon, menu_open=True)
+        self.assertNotIn(
+            b"surface detach failed",
+            self.session.buf[mark:],
+            "a retired surface was refused its detach and leaked",
+        )
+        self.assertIn(
+            b"retired=0\r",
+            self.session.buf[mark:],
+            "Doom exited still holding retired surfaces",
+        )
+
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    def test_f_focus_loss_releases_held_keys(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+        self._spawn_doom()
+        mon.key_down("w")
+        mon.key_down("alt")
+        time.sleep(0.3)
+        # A second Doom takes focus on its first frame. Nothing has been
+        # released yet, so a release logged now is the first Doom's own.
+        mark = self._spawn_doom()
+        try:
+            self._expect_from(
+                mark, b"doom=0x77 up", 15, "a held W stayed down after focus loss"
+            )
+            self._expect_from(
+                mark, b"doom=0xb8 up", 15, "a held Alt stayed down after focus loss"
+            )
+        finally:
+            mon.key_up("alt")
+            mon.key_up("w")
 
     def _expect_from(self, mark: int, needle: bytes, timeout_s: float, what: str):
         if not self.session.expect_from(mark, needle, timeout_s=timeout_s):

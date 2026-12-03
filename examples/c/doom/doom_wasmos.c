@@ -29,10 +29,12 @@
  * only while no PRESENT is outstanding, so the compositor never composites a
  * half-written frame; a frame finished while one is in flight is dropped.
  *
- * Every MOVE or RESIZE of the window, the app's own or the compositor's, bumps
- * the window generation and retires the attached surface. The answer is a new
- * surface at the new spec, attached before the old one is detached and
- * released; nothing is presented in between. Doom renders 640x400 and the frame
+ * Every change of the window's extent or position, the app's own request or
+ * the compositor's (maximize, a drag of the resize grip), retires the attached
+ * surface: GFX_EVENT_RESIZE announces it. The answer is a new surface at the
+ * new spec; nothing is presented until it is attached. The old one is detached
+ * and released only after a frame was presented into the new one, because a
+ * grip resize leaves it the window's current buffer until then. Doom renders 640x400 and the frame
  * is scaled into whatever extent the surface has, nearest-neighbour and at
  * Doom's 8:5 aspect, with black bars filling the rest.
  *
@@ -103,6 +105,14 @@ typedef enum {
     DOOM_MODE_RESIZE,
 } doom_mode_step_t;
 
+/* A surface replaced by a re-attach. It may still be the window's current
+ * buffer, so it is detached only once a frame has been presented into its
+ * successor; detaching marks a DETACH in flight. */
+struct doom_retired {
+    int32_t surface_id;
+    int detaching;
+};
+
 typedef struct {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_svc_watch_set_t watches;
@@ -136,6 +146,11 @@ typedef struct {
      * or RESIZE): nothing is presented until a new surface is attached. */
     int surface_stale;
     int reattach_in_flight;
+    /* Surfaces replaced by a re-attach and not yet released, oldest first
+     * (retired_count of retired_cap entries; see doom_retired_detach). */
+    struct doom_retired* retired;
+    uint32_t retired_count;
+    uint32_t retired_cap;
     /* The new surface while its ATTACH is outstanding. */
     int32_t next_surface_id;
     int32_t next_stride;
@@ -192,6 +207,11 @@ static uint16_t g_keys[DOOM_KEY_QUEUE];
 static uint32_t g_key_head;
 static uint32_t g_key_tail;
 
+/* The keys queued to Doom as pressed and not yet released, one bit per Doom
+ * key code. A release reaches only the focused window, so these are the keys
+ * Doom would keep holding if focus moved away mid-press (doom_release_held). */
+static uint8_t g_held[256 / 8];
+
 static void key_push(int pressed, unsigned char key) {
     uint32_t next = (g_key_tail + 1u) % DOOM_KEY_QUEUE;
     if (key == 0 || next == g_key_head) {
@@ -199,6 +219,11 @@ static void key_push(int pressed, unsigned char key) {
     }
     g_keys[g_key_tail] = (uint16_t)(((pressed ? 1u : 0u) << 8) | key);
     g_key_tail = next;
+    if (pressed) {
+        g_held[key / 8] |= (uint8_t)(1u << (key % 8));
+    } else {
+        g_held[key / 8] &= (uint8_t)~(1u << (key % 8));
+    }
 }
 
 /* Raw set-1 scancode (the vt's decoder output, docs/architecture/19) to a Doom
@@ -554,18 +579,83 @@ static void on_attach(void* user, const wasmos_ipc_message_t* reply) {
 
 static void doom_mode_report(void);
 
-/* A retired surface, detached: it is no longer mapped by the compositor and is
- * the app's alone to release. A refused detach leaves it acquired; process exit
- * reclaims it. */
+static void doom_retired_remove(uint32_t index) {
+    g_app.retired_count--;
+    for (uint32_t i = index; i < g_app.retired_count; ++i) {
+        g_app.retired[i] = g_app.retired[i + 1u];
+    }
+}
+
+/* Queue the surface a re-attach replaced. A MOVE or RESIZE request clears the
+ * window's current buffer, but a resize by the window's grip does not (the
+ * compositor keeps compositing the old surface until the new one is presented),
+ * so the old surface cannot be detached yet. Returns 0, or -1 when the queue
+ * cannot grow; the surface is then left to process exit. */
+static int doom_retire(int32_t surface_id) {
+    if (g_app.retired_count == g_app.retired_cap) {
+        uint32_t cap = g_app.retired_cap ? g_app.retired_cap * 2u : 4u;
+        struct doom_retired* grown =
+            (struct doom_retired*)realloc(g_app.retired, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+            printf("[doom] no memory to retire surface %d\n", (int)surface_id);
+            return -1;
+        }
+        g_app.retired = grown;
+        g_app.retired_cap = cap;
+    }
+    g_app.retired[g_app.retired_count].surface_id = surface_id;
+    g_app.retired[g_app.retired_count].detaching = 0;
+    g_app.retired_count++;
+    return 0;
+}
+
+/* A retired surface's DETACH answered. Detached (or unknown to the
+ * compositor, which then maps nothing of it), it is the app's alone to
+ * release. BUSY means it is still the window's current buffer: it stays queued
+ * and is detached again after the next present. Any other refusal leaves it
+ * acquired; process exit reclaims it. */
 static void on_detach_retired(void* user, const wasmos_ipc_message_t* reply) {
     int32_t id = (int32_t)(intptr_t)user;
     int32_t status = gfx_status(reply);
-    if (status != WASMOS_ERR_NONE) {
+    for (uint32_t i = 0; i < g_app.retired_count; ++i) {
+        if (g_app.retired[i].surface_id != id) {
+            continue;
+        }
+        if (status == WASMOS_ERR_GFX_BUSY) {
+            g_app.retired[i].detaching = 0;
+            return;
+        }
+        doom_retired_remove(i);
+        break;
+    }
+    if (status != WASMOS_ERR_NONE && status != WASMOS_ERR_GFX_INVALID) {
         printf("[doom] surface detach failed status=%d\n", (int)status);
         return;
     }
     (void)wasmos_xfer_buffer_unmap(id);
     (void)wasmos_xfer_buffer_release(id);
+}
+
+/* Detach every retired surface not already being detached. Called after a
+ * frame was presented into the current surface: from then on no retired one
+ * is the window's current buffer. */
+static void doom_retired_detach(void) {
+    for (uint32_t i = 0; i < g_app.retired_count; ++i) {
+        struct doom_retired* r = &g_app.retired[i];
+        if (r->detaching) {
+            continue;
+        }
+        if (gfx_send(GFX_IPC_DETACH_SURFACE,
+                     g_app.window_id,
+                     r->surface_id,
+                     0,
+                     0,
+                     on_detach_retired,
+                     (void*)(intptr_t)r->surface_id) != 0) {
+            return; /* intent table full: retried after the next present */
+        }
+        r->detaching = 1;
+    }
 }
 
 static void on_reattach(void* user, const wasmos_ipc_message_t* reply) {
@@ -580,16 +670,8 @@ static void on_reattach(void* user, const wasmos_ipc_message_t* reply) {
     }
     doom_surface_commit();
     g_app.announce_present = 1;
-    /* The window generation moved on, so the retired surface is no longer the
-     * window's current buffer and the compositor accepts its DETACH. */
-    if (retired > 0 && gfx_send(GFX_IPC_DETACH_SURFACE,
-                                g_app.window_id,
-                                retired,
-                                0,
-                                0,
-                                on_detach_retired,
-                                (void*)(intptr_t)retired) != 0) {
-        printf("[doom] surface detach send failed\n");
+    if (retired > 0) {
+        (void)doom_retire(retired);
     }
     doom_reattach_kick();
     doom_mode_report();
@@ -918,6 +1000,22 @@ static void doom_start_chdir(void) {
 
 /* ------------------------------------------------------------------- events */
 
+/* Focus moved away: the releases of keys held now go to another window, so
+ * Doom is sent them here instead, and the Alt+Enter state starts clean. */
+static void doom_release_held(void) {
+    for (int key = 1; key < 256; ++key) {
+        if ((g_held[key / 8] & (1u << (key % 8))) == 0) {
+            continue;
+        }
+        key_push(0, (unsigned char)key);
+        if (g_app.keylog) {
+            printf("[doom] key doom=0x%02x up (focus lost)\n", (unsigned)key);
+        }
+    }
+    g_app.alt_down = 0;
+    g_app.enter_swallowed = 0;
+}
+
 static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     switch (msg->arg1) {
@@ -960,6 +1058,11 @@ static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
         key_push(pressed, key);
         break;
     }
+    case GFX_EVENT_FOCUS_LOST:
+        if ((int32_t)msg->arg2 == g_app.window_id) {
+            doom_release_held();
+        }
+        break;
     case GFX_EVENT_RESIZE:
         /* The compositor moved or resized the window (a maximize, a drag, or
          * one of this app's own requests): the attached surface is retired. */
@@ -1033,6 +1136,9 @@ static void on_present(void* user, const wasmos_ipc_message_t* reply) {
         return;
     }
     g_app.frames_presented++;
+    if (g_app.present_surface_id == g_app.surface_id && g_app.retired_count > 0) {
+        doom_retired_detach();
+    }
     if (g_app.announce_present && g_app.present_surface_id == g_app.surface_id) {
         g_app.announce_present = 0;
         printf("[doom] presenting %dx%d\n", (int)g_app.surface_w, (int)g_app.surface_h);
@@ -1160,9 +1266,9 @@ static void on_destroy(void* user, const wasmos_ipc_message_t* reply) {
  * after the engine's own exit functions. The window is destroyed first: a surface
  * that is a window's current buffer cannot be detached, and releasing a buffer
  * the compositor may still be compositing from is what the detach exists to
- * prevent. The surface is then simply released: destroying the window ended
- * the compositor's use of it. A compositor that never answers is waited for
- * for a bounded time; process exit then reclaims both. */
+ * prevent. The surfaces, current and retired, are then simply released:
+ * destroying the window ended the compositor's use of them. A compositor that never answers is
+ * waited for for a bounded time; process exit then reclaims both. */
 static void doom_shutdown(void) {
     if (g_app.window_id > 0 && g_app.gfx_ep >= 0 &&
         gfx_send(GFX_IPC_DESTROY_WINDOW, g_app.window_id, 0, 0, 0, on_destroy, NULL) == 0) {
@@ -1171,6 +1277,14 @@ static void doom_shutdown(void) {
             doom_park(DOOM_BRINGUP_PARK_MS);
         }
     }
+    uint32_t retired = g_app.retired_count;
+    if (g_app.window_gone) {
+        for (uint32_t i = 0; i < g_app.retired_count; ++i) {
+            (void)wasmos_xfer_buffer_unmap(g_app.retired[i].surface_id);
+            (void)wasmos_xfer_buffer_release(g_app.retired[i].surface_id);
+        }
+    }
+    g_app.retired_count = 0;
     if (g_app.surface_id > 0) {
         if (g_app.window_gone) {
             (void)wasmos_xfer_buffer_unmap(g_app.surface_id);
@@ -1180,7 +1294,9 @@ static void doom_shutdown(void) {
     }
     free(g_app.view_src_x);
     g_app.view_src_x = NULL;
-    printf("[doom] exit frames=%u\n", (unsigned)g_app.frames_presented);
+    /* retired: surfaces still awaiting their detach when the quit began. */
+    printf(
+        "[doom] exit frames=%u retired=%u\n", (unsigned)g_app.frames_presented, (unsigned)retired);
     exit(0);
 }
 

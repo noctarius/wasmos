@@ -2441,10 +2441,10 @@ linked feature documents for rationale and rollout plans.
   frame within seconds of being spawned (`tests/test_doom.py`).
 - Doom switches between its 640x400 window and fullscreen with Alt+Enter, the
   port's own hotkey (Alt alone still reaches the game as strafe). The choice is
-  the engine's `fullscreen` config variable, bound by the port so it loads and
-  saves with the rest of Doom's config; `-fullscreen` and `-window` override it
-  for one run. Nothing is saved yet: quitting traps before the config is
-  written (`docs/TASKS.md`, Doom quit). Fullscreen drops the chrome, moves the
+  saved when made in `/games/doom/.wasmos.cfg`, the port's settings file:
+  doomgeneric compiles Doom's own config load and save out, so the engine's
+  settings never persist. `-fullscreen` and `-window` override the saved choice
+  for one run. Fullscreen drops the chrome, moves the
   window to the origin and resizes it to the display; every move or resize, the
   port's or the compositor's (maximize, drag), is answered with a new surface
   at the new extent, and the frame is scaled into it nearest-neighbour at 8:5
@@ -2452,6 +2452,16 @@ linked feature documents for rationale and rollout plans.
   Leaving fullscreen centres the window: the compositor reports no window
   position, so the earlier one is not restored. The Options menu has no entry
   for it (the menu table is in the doomgeneric subtree).
+- Doom plays with a WASD layout the port binds at start-up: W/S/A/D move and
+  strafe, the left/right arrows turn, Space fires, E uses, Shift runs, Alt held
+  strafes with the arrows. The port reports keys as themselves and sets the
+  engine's play bindings, so menus, save names and cheats still get the
+  characters typed. Quitting (F10, or the menu) runs the engine's exit
+  functions and destroys the window: the port links with
+  `-Wl,--wrap=I_AtExit` to register a correctly typed adapter for the one exit
+  function the engine registers through a mistyped cast, and turns off the
+  ENDOOM screen, whose exit function would `exit(0)` before the window is torn
+  down.
 - The vt forwards Ctrl, Shift and AltGr presses and releases on `vt-0` as keys of
   their own, so a gfx app can bind a modifier.
 

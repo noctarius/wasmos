@@ -2454,18 +2454,21 @@ Other graphics/VT/UI:
   "gfx" name only until the first bind (`examples/c/doom/doom_wasmos.c`,
   `on_gfx_bound`), so a restarted compositor leaves it presenting to a dead
   endpoint. Re-create the window and re-attach the surface on a new bind.
-- [ ] [BUG][P1] Quitting Doom traps before anything is saved. `D_DoomMain`
+- [x] [BUG][P1] Quitting Doom trapped before anything was saved. `D_DoomMain`
   registers `I_AtExit((atexit_func_t) G_CheckDemoStatus, true)`
   (`libs/doomgeneric/doomgeneric/d_main.c`), a `boolean (void)` called through a
-  `void (*)(void)`. Native ABIs tolerate that; wasm's `call_indirect` checks
-  the signature, so `I_Quit` traps (`[warp] trap in wasmos_main: Indirect call
-  performed with wrong signature`) on the first exit function it runs, before
-  `M_SaveDefaults` and the port's `doom_shutdown`. Neither the config (key
-  bindings, `fullscreen`) nor a clean window teardown ever happens: process
-  exit reclaims the window. Reproduce: spawn `doom`, F10, `y`. The fix is one
-  cast in the subtree, which needs an AGENTS.md sanction, or a port-side
-  replacement for `i_system.c`'s exit list; owes a red-first QEMU test (quit,
-  `[doom] exit frames`, the config file gains `fullscreen`).
+  `void (*)(void)`; wasm's `call_indirect` checks the signature, so `I_Quit`
+  trapped. Fixed in the port: it links with `-Wl,--wrap=I_AtExit` and registers
+  a correctly typed adapter instead, and sets `show_endoom = 0` (the ENDOOM exit
+  function ends in `exit(0)` before the window teardown). `tests/test_doom.py`
+  `test_d` quits twice. Regression: 2026-12-03-doom-quit-trap.
+- [ ] [ENHANCEMENT][P3] Doom's engine settings (volume, screen size, gamma,
+  messages) never persist: doomgeneric compiles `LoadDefaultCollection` and
+  `SaveDefaultCollection` out without `ORIGCODE`. Turning `ORIGCODE` on for
+  `m_config.c` alone would also move the savegame directory
+  (`M_GetSaveGameDir`). The port keeps its own settings (fullscreen) in
+  `/games/doom/.wasmos.cfg`; a port-side load/save over the engine's
+  `default_t` tables needs an accessor the subtree does not export.
 - [ ] [ENHANCEMENT][P3] Doom's fullscreen window sits below the menu bar, which
   is TOPMOST in the system z-band and covers the top of the frame. Making Doom
   TOPMOST would only tie with the bar and would cover its popups. A compositor

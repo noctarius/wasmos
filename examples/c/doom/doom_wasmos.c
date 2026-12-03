@@ -36,7 +36,7 @@
  * is scaled into whatever extent the surface has, nearest-neighbour and at
  * Doom's 8:5 aspect, with black bars filling the rest.
  *
- * Fullscreen (Alt+Enter, the `fullscreen` config variable, -fullscreen and
+ * Fullscreen (Alt+Enter, the port's own config file, -fullscreen and
  * -window) is a chain of window requests: chrome off, move to the origin,
  * resize to the display. Leaving it reverses the chain and centres the
  * 640x400 window on the display; the compositor reports no window position, so
@@ -46,9 +46,10 @@
 
 #include "doomgeneric.h"
 #include "doomkeys.h"
+#include "g_game.h"
 #include "i_system.h"
 #include "m_argv.h"
-#include "m_config.h"
+#include "m_controls.h"
 
 #include "stdio.h"
 #include "stdlib.h"
@@ -148,10 +149,9 @@ typedef struct {
     int32_t next_view_h;
     uint16_t* next_view_src_x;
 
-    /* Fullscreen. fullscreen_cfg is bound to the config variable and holds the
-     * saved choice; fullscreen is the mode wanted for this run (the command
-     * line may override the saved one) and fullscreen_applied the mode the
-     * window was last switched to. */
+    /* Fullscreen. fullscreen_cfg is the choice saved in DOOM_PORT_CONFIG; fullscreen is the mode
+     * wanted for this run (the command line may override the saved one) and fullscreen_applied the
+     * mode the window was last switched to. */
     int fullscreen_cfg;
     int fullscreen;
     int fullscreen_applied;
@@ -204,7 +204,12 @@ static void key_push(int pressed, unsigned char key) {
 /* Raw set-1 scancode (the vt's decoder output, docs/architecture/19) to a Doom
  * key. Keys are mapped by POSITION, not by the character the active keymap
  * decoded: a press and its release must name the same key even when a
- * modifier changed in between, and Doom's bindings are positional anyway. */
+ * modifier changed in between, and Doom's bindings are positional anyway.
+ *
+ * A key is reported as itself (a letter as its character, Space as ' ', Ctrl
+ * as KEY_RCTRL), never as an action: what a key does in play is the engine's
+ * key_* binding (doom_bind_keys), consulted only by the game responder, so the
+ * menu, save names and cheats still see the characters typed. */
 static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
     static const char row_top[] = "1234567890-="; /* 0x02..0x0D */
     static const char row_q[] = "qwertyuiop[]";   /* 0x10..0x1B */
@@ -221,7 +226,7 @@ static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
     case 0x4D:
         return KEY_RIGHTARROW;
     case 0x1D:
-        return KEY_FIRE; /* either Ctrl */
+        return KEY_RCTRL; /* either Ctrl */
     case 0x38:
         return KEY_LALT; /* either Alt: strafe */
     case 0x1C:
@@ -258,11 +263,7 @@ static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
     case 0x36:
         return KEY_RSHIFT; /* either Shift: run */
     case 0x39:
-        return KEY_USE; /* Space */
-    case 0x33:
-        return KEY_STRAFE_L; /* ',' */
-    case 0x34:
-        return KEY_STRAFE_R; /* '.' */
+        return ' ';
     case 0x57:
         return KEY_F11;
     case 0x58:
@@ -288,6 +289,59 @@ static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
         return (unsigned char)row_z[scancode - 0x2B];
     }
     return 0;
+}
+
+/* The play layout: W/S/A/D move and strafe, the left/right arrows turn, Space
+ * fires, E uses, Shift runs, Alt held turns the arrows into strafes. These
+ * replace the engine's 1993 defaults (arrows, Ctrl fire, Space use). This
+ * doomgeneric build neither loads nor saves Doom's config file (m_config.c's
+ * LoadDefaultCollection and SaveDefaultCollection are compiled out without
+ * ORIGCODE), so these are the bindings every run plays with. Each action takes exactly one key
+ * (G_BuildTiccmd), so the up/down arrows no longer move; they still drive the menus. */
+static void doom_bind_keys(void) {
+    key_up = 'w';
+    key_down = 's';
+    key_strafeleft = 'a';
+    key_straferight = 'd';
+    key_fire = ' ';
+    key_use = 'e';
+    key_speed = KEY_RSHIFT;
+    key_strafe = KEY_RALT;
+}
+
+/* The play binding `key` triggers, for -keylog; NULL when it has none. */
+static const char* doom_key_action(int key) {
+    if (key == key_fire) {
+        return "fire";
+    }
+    if (key == key_use) {
+        return "use";
+    }
+    if (key == key_up) {
+        return "forward";
+    }
+    if (key == key_down) {
+        return "back";
+    }
+    if (key == key_strafeleft) {
+        return "strafe-left";
+    }
+    if (key == key_straferight) {
+        return "strafe-right";
+    }
+    if (key == key_left) {
+        return "turn-left";
+    }
+    if (key == key_right) {
+        return "turn-right";
+    }
+    if (key == key_speed) {
+        return "run";
+    }
+    if (key == key_strafe) {
+        return "strafe";
+    }
+    return NULL;
 }
 
 /* ----------------------------------------------------------- the event loop */
@@ -727,9 +781,40 @@ static void doom_mode_send_step(void) {
     }
 }
 
+/* The port's settings, one "name value" line each, in the game directory.
+ * Doom's own config file is never read or written in this build (see
+ * doom_bind_keys), so a setting the port owns is kept here, and written when it
+ * changes rather than at quit. */
+#define DOOM_PORT_CONFIG ".wasmos.cfg"
+
+static void doom_load_port_config(void) {
+    char line[64];
+    FILE* f = fopen(DOOM_PORT_CONFIG, "r");
+    if (!f) {
+        return; /* first run */
+    }
+    while (fgets(line, (int)sizeof(line), f)) {
+        if (strncmp(line, "fullscreen ", 11) == 0) {
+            g_app.fullscreen_cfg = atoi(line + 11) != 0;
+        }
+    }
+    fclose(f);
+}
+
+static void doom_save_port_config(void) {
+    FILE* f = fopen(DOOM_PORT_CONFIG, "w");
+    if (!f) {
+        printf("[doom] cannot write %s\n", DOOM_PORT_CONFIG);
+        return;
+    }
+    fprintf(f, "fullscreen %d\n", g_app.fullscreen_cfg);
+    fclose(f);
+}
+
 static void doom_toggle_fullscreen(void) {
     g_app.fullscreen = !g_app.fullscreen;
     g_app.fullscreen_cfg = g_app.fullscreen;
+    doom_save_port_config();
     doom_mode_apply();
 }
 
@@ -864,10 +949,13 @@ static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
             }
         }
         if (g_app.keylog) {
-            printf("[doom] key sc=0x%02x doom=0x%02x %s\n",
+            const char* action = pressed ? doom_key_action(key) : NULL;
+            printf("[doom] key sc=0x%02x doom=0x%02x %s%s%s\n",
                    (unsigned)scancode,
                    (unsigned)key,
-                   pressed ? "down" : "up");
+                   pressed ? "down" : "up",
+                   action ? " " : "",
+                   action ? action : "");
         }
         key_push(pressed, key);
         break;
@@ -899,11 +987,32 @@ static void on_other(void* user, const wasmos_ipc_message_t* msg) {
 /* ------------------------------------------------------------- doomgeneric API */
 
 /* Window bring-up happened in main() before the engine started; see the
- * comment at the top of this file. DG_Init runs before D_DoomMain loads the
- * config, so a variable bound here is loaded from and saved to Doom's config
- * file like the engine's own. */
+ * comment at the top of this file. */
 void DG_Init(void) {
-    M_BindVariable("fullscreen", &g_app.fullscreen_cfg);
+    doom_bind_keys();
+}
+
+/* G_CheckDemoStatus returns a boolean, and D_DoomMain registers it as an exit
+ * function through a cast to atexit_func_t (void (*)(void)). A native ABI
+ * ignores the unused return value; wasm's call_indirect checks the callee's
+ * type, so I_Quit trapped on it before M_SaveDefaults or doom_shutdown ran.
+ * This adapter has the exit-function type and calls it directly. */
+static void doom_check_demo_status_at_exit(void) {
+    (void)G_CheckDemoStatus();
+}
+
+void __real_I_AtExit(atexit_func_t func, boolean run_on_error);
+extern int show_endoom; /* d_main.c; declared in no header */
+
+/* Every engine call to I_AtExit lands here: the module links with
+ * -Wl,--wrap=I_AtExit (examples/c/BUILD.py), so the subtree stays unmodified.
+ * Function addresses are unique table slots, so the cast pointer compares
+ * equal to the one D_DoomMain registers. */
+void __wrap_I_AtExit(atexit_func_t func, boolean run_on_error) {
+    if (func == (atexit_func_t)G_CheckDemoStatus) {
+        func = doom_check_demo_status_at_exit;
+    }
+    __real_I_AtExit(func, run_on_error);
 }
 
 static void on_present(void* user, const wasmos_ipc_message_t* reply) {
@@ -1048,7 +1157,7 @@ static void on_destroy(void* user, const wasmos_ipc_message_t* reply) {
 }
 
 /* Registered with I_AtExit (not on error), so it runs last on a normal quit,
- * after Doom has saved its config. The window is destroyed first: a surface
+ * after the engine's own exit functions. The window is destroyed first: a surface
  * that is a window's current buffer cannot be detached, and releasing a buffer
  * the compositor may still be compositing from is what the detach exists to
  * prevent. The surface is then simply released: destroying the window ended
@@ -1158,8 +1267,9 @@ int main(int argc, char** argv) {
     I_AtExit(doom_shutdown, false);
     doom_argv = doom_build_argv(argc, argv, &doom_argc);
     doomgeneric_Create(doom_argc, doom_argv);
-    /* The config is loaded now. -fullscreen and -window choose the mode for
-     * this run only; the saved choice changes only with the hotkey. */
+    /* -fullscreen and -window choose the mode for this run only; the saved
+     * choice changes only with the hotkey. */
+    doom_load_port_config();
     g_app.fullscreen = g_app.fullscreen_cfg != 0;
     if (M_CheckParm("-fullscreen") > 0) {
         g_app.fullscreen = 1;
@@ -1167,6 +1277,10 @@ int main(int argc, char** argv) {
     if (M_CheckParm("-window") > 0) {
         g_app.fullscreen = 0;
     }
+    /* ENDOOM is a text-mode screen this build cannot draw (I_Endoom is
+     * empty without ORIGCODE), and its exit function ends with exit(0), which
+     * would skip doom_shutdown. */
+    show_endoom = 0;
     g_app.engine_started = 1;
     for (;;) {
         doomgeneric_Tick();

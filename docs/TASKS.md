@@ -2454,6 +2454,27 @@ Other graphics/VT/UI:
   "gfx" name only until the first bind (`examples/c/doom/doom_wasmos.c`,
   `on_gfx_bound`), so a restarted compositor leaves it presenting to a dead
   endpoint. Re-create the window and re-attach the surface on a new bind.
+- [ ] [BUG][P1] Quitting Doom traps before anything is saved. `D_DoomMain`
+  registers `I_AtExit((atexit_func_t) G_CheckDemoStatus, true)`
+  (`libs/doomgeneric/doomgeneric/d_main.c`), a `boolean (void)` called through a
+  `void (*)(void)`. Native ABIs tolerate that; wasm's `call_indirect` checks
+  the signature, so `I_Quit` traps (`[warp] trap in wasmos_main: Indirect call
+  performed with wrong signature`) on the first exit function it runs, before
+  `M_SaveDefaults` and the port's `doom_shutdown`. Neither the config (key
+  bindings, `fullscreen`) nor a clean window teardown ever happens: process
+  exit reclaims the window. Reproduce: spawn `doom`, F10, `y`. The fix is one
+  cast in the subtree, which needs an AGENTS.md sanction, or a port-side
+  replacement for `i_system.c`'s exit list; owes a red-first QEMU test (quit,
+  `[doom] exit frames`, the config file gains `fullscreen`).
+- [ ] [ENHANCEMENT][P3] Doom's fullscreen window sits below the menu bar, which
+  is TOPMOST in the system z-band and covers the top of the frame. Making Doom
+  TOPMOST would only tie with the bar and would cover its popups. A compositor
+  fullscreen state (above the shell, hiding the bar while focused) is the fix.
+- [ ] [ENHANCEMENT][P3] Leaving Doom's fullscreen centres the window instead of
+  restoring where it was: the gfx protocol has no request that reports a
+  window's position (`GFX_IPC_LIST_WINDOWS` answers id and owner only), so the
+  port cannot remember it. A window-geometry query, or the compositor's own
+  maximize/restore exposed as a request, would let it.
 - [ ] [TEST][P2] Run `tests/test_doom.py` under wasm3. The engine's render loop
   makes no host call for whole frames, and a wasm3 guest is not preempted
   between host calls, so on a single-CPU wasm3 tree Doom can hold its CPU for a

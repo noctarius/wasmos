@@ -2439,6 +2439,19 @@ linked feature documents for rationale and rollout plans.
   `WASMOS_DOOM_IWAD` names the one Doom starts. Under
   aarch64 WARP with HVF it presents ~17 frames a second and shows its first
   frame within seconds of being spawned (`tests/test_doom.py`).
+- Doom switches between its 640x400 window and fullscreen with Alt+Enter, the
+  port's own hotkey (Alt alone still reaches the game as strafe). The choice is
+  the engine's `fullscreen` config variable, bound by the port so it loads and
+  saves with the rest of Doom's config; `-fullscreen` and `-window` override it
+  for one run. Nothing is saved yet: quitting traps before the config is
+  written (`docs/TASKS.md`, Doom quit). Fullscreen drops the chrome, moves the
+  window to the origin and resizes it to the display; every move or resize, the
+  port's or the compositor's (maximize, drag), is answered with a new surface
+  at the new extent, and the frame is scaled into it nearest-neighbour at 8:5
+  with black bars. The menu bar still covers the top of a fullscreen window.
+  Leaving fullscreen centres the window: the compositor reports no window
+  position, so the earlier one is not restored. The Options menu has no entry
+  for it (the menu table is in the doomgeneric subtree).
 - The vt forwards Ctrl, Shift and AltGr presses and releases on `vt-0` as keys of
   their own, so a gfx app can bind a modifier.
 

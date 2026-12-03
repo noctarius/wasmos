@@ -18,6 +18,11 @@ libc's stdio. What each stage pins:
                       app could see Ctrl only as a flag on other keys and Doom's
                       fire key never arrived
   key arrow           an extended key reaches the window by scancode
+  fullscreen on/off   Alt+Enter is the port's own hotkey: it never reaches
+                      Doom (Alt alone still does, as strafe), and each switch
+                      re-attaches a surface at the window's new extent -- a
+                      resize retires the old one -- and frames are presented
+                      into it
 
 The games image is attached with snapshot=on: Doom writes its config and
 savegames beside the WADs, and a test must not change the fixture.
@@ -29,6 +34,7 @@ configured with WASMOS_GAMES_IMAGE, the default.
 """
 
 import os
+import re
 import sys
 import time
 import unittest
@@ -50,6 +56,9 @@ GAMES_VIRTIO_ADDR = "0x8.0"
 # Doom key codes (libs/doomgeneric/doomgeneric/doomkeys.h).
 DOOM_KEY_FIRE = b"doom=0xa3"
 DOOM_KEY_UPARROW = b"doom=0xad"
+DOOM_KEY_ALT = b"doom=0xb8"
+DOOM_KEY_ENTER = b"doom=0x0d"
+FULLSCREEN_ON = re.compile(rb"\[doom\] fullscreen on (\d+)x(\d+)\r")
 
 
 def _games_config(games_image: str):
@@ -138,6 +147,70 @@ class DoomTest(unittest.TestCase):
             self.fail(
                 f"Up arrow never reached Doom\n--- tail ---\n{self.session.tail()}"
             )
+
+    def _toggle_fullscreen(self, mon) -> int:
+        mark = self.session.mark()
+        mon.key_down("alt")
+        time.sleep(0.1)
+        mon.key_press("ret")
+        time.sleep(0.1)
+        mon.key_up("alt")
+        return mark
+
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    def test_c_alt_enter_toggles_fullscreen(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+
+        mark = self._toggle_fullscreen(mon)
+        if not self.session.expect_from(mark, FULLSCREEN_ON, timeout_s=30):
+            self.fail(
+                "Alt+Enter did not switch Doom to fullscreen\n--- tail ---\n"
+                f"{self.session.tail()}"
+            )
+        match = FULLSCREEN_ON.search(self.session.buf[mark:])
+        width, height = int(match.group(1)), int(match.group(2))
+        self.assertTrue(
+            width >= 640 and height >= 400 and (width, height) != (640, 400),
+            f"fullscreen extent {width}x{height} is not the display's",
+        )
+        self._expect_from(
+            mark,
+            f"[doom] presenting {width}x{height}\r".encode(),
+            30,
+            "no frame was presented into the fullscreen surface",
+        )
+        self._expect_from(mark, DOOM_KEY_ALT + b" down", 10, "Alt never reached Doom")
+        self.assertNotIn(
+            DOOM_KEY_ENTER,
+            self.session.buf[mark:],
+            "the Enter of the Alt+Enter hotkey reached Doom",
+        )
+
+        mark = self._toggle_fullscreen(mon)
+        self._expect_from(
+            mark, b"[doom] fullscreen off\r", 30, "Alt+Enter did not leave fullscreen"
+        )
+        self._expect_from(
+            mark,
+            b"[doom] presenting 640x400\r",
+            30,
+            "no frame was presented after leaving fullscreen",
+        )
+        self.assertNotIn(
+            DOOM_KEY_ENTER,
+            self.session.buf[mark:],
+            "the Enter of the Alt+Enter hotkey reached Doom",
+        )
+
+    def _expect_from(self, mark: int, needle: bytes, timeout_s: float, what: str):
+        if not self.session.expect_from(mark, needle, timeout_s=timeout_s):
+            self.fail(f"{what}\n--- tail ---\n{self.session.tail()}")
 
 
 if __name__ == "__main__":

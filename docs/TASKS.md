@@ -2454,6 +2454,30 @@ Other graphics/VT/UI:
   "gfx" name only until the first bind (`examples/c/doom/doom_wasmos.c`,
   `on_gfx_bound`), so a restarted compositor leaves it presenting to a dead
   endpoint. Re-create the window and re-attach the surface on a new bind.
+- [x] [BUG][P1] Quitting Doom trapped before anything was saved. `D_DoomMain`
+  registers `I_AtExit((atexit_func_t) G_CheckDemoStatus, true)`
+  (`libs/doomgeneric/doomgeneric/d_main.c`), a `boolean (void)` called through a
+  `void (*)(void)`; wasm's `call_indirect` checks the signature, so `I_Quit`
+  trapped. Fixed in the port: it links with `-Wl,--wrap=I_AtExit` and registers
+  a correctly typed adapter instead, and sets `show_endoom = 0` (the ENDOOM exit
+  function ends in `exit(0)` before the window teardown). `tests/test_doom.py`
+  `test_d` quits twice. Regression: 2026-12-03-doom-quit-trap.
+- [ ] [ENHANCEMENT][P3] Doom's engine settings (volume, screen size, gamma,
+  messages) never persist: doomgeneric compiles `LoadDefaultCollection` and
+  `SaveDefaultCollection` out without `ORIGCODE`. Turning `ORIGCODE` on for
+  `m_config.c` alone would also move the savegame directory
+  (`M_GetSaveGameDir`). The port keeps its own settings (fullscreen) in
+  `/games/doom/.wasmos.cfg`; a port-side load/save over the engine's
+  `default_t` tables needs an accessor the subtree does not export.
+- [ ] [ENHANCEMENT][P3] Doom's fullscreen window sits below the menu bar, which
+  is TOPMOST in the system z-band and covers the top of the frame. Making Doom
+  TOPMOST would only tie with the bar and would cover its popups. A compositor
+  fullscreen state (above the shell, hiding the bar while focused) is the fix.
+- [ ] [ENHANCEMENT][P3] Leaving Doom's fullscreen centres the window instead of
+  restoring where it was: the gfx protocol has no request that reports a
+  window's position (`GFX_IPC_LIST_WINDOWS` answers id and owner only), so the
+  port cannot remember it. A window-geometry query, or the compositor's own
+  maximize/restore exposed as a request, would let it.
 - [ ] [TEST][P2] Run `tests/test_doom.py` under wasm3. The engine's render loop
   makes no host call for whole frames, and a wasm3 guest is not preempted
   between host calls, so on a single-CPU wasm3 tree Doom can hold its CPU for a

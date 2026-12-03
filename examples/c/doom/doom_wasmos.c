@@ -28,12 +28,30 @@
  * and releases it (docs/architecture/12-dma-transfers.md). A frame is copied in
  * only while no PRESENT is outstanding, so the compositor never composites a
  * half-written frame; a frame finished while one is in flight is dropped.
+ *
+ * Every change of the window's extent or position, the app's own request or
+ * the compositor's (maximize, a drag of the resize grip), retires the attached
+ * surface: GFX_EVENT_RESIZE announces it. The answer is a new surface at the
+ * new spec; nothing is presented until it is attached. The old one is detached
+ * and released only after a frame was presented into the new one, because a
+ * grip resize leaves it the window's current buffer until then. Doom renders 640x400 and the frame
+ * is scaled into whatever extent the surface has, nearest-neighbour and at
+ * Doom's 8:5 aspect, with black bars filling the rest.
+ *
+ * Fullscreen (Alt+Enter, the port's own config file, -fullscreen and
+ * -window) is a chain of window requests: chrome off, move to the origin,
+ * resize to the display. Leaving it reverses the chain and centres the
+ * 640x400 window on the display; the compositor reports no window position, so
+ * the windowed position before the switch is not restored.
  */
 #include <stdint.h>
 
 #include "doomgeneric.h"
 #include "doomkeys.h"
+#include "g_game.h"
 #include "i_system.h"
+#include "m_argv.h"
+#include "m_controls.h"
 
 #include "stdio.h"
 #include "stdlib.h"
@@ -77,6 +95,24 @@ typedef enum {
     DOOM_GFX_FAILED,
 } doom_gfx_phase_t;
 
+/* A fullscreen switch's request chain, one window request per step
+ * (doom_mode_send_step). */
+typedef enum {
+    DOOM_MODE_IDLE,
+    DOOM_MODE_DISPLAY_INFO,
+    DOOM_MODE_FLAGS,
+    DOOM_MODE_MOVE,
+    DOOM_MODE_RESIZE,
+} doom_mode_step_t;
+
+/* A surface replaced by a re-attach. It may still be the window's current
+ * buffer, so it is detached only once a frame has been presented into its
+ * successor; detaching marks a DETACH in flight. */
+struct doom_retired {
+    int32_t surface_id;
+    int detaching;
+};
+
 typedef struct {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_svc_watch_set_t watches;
@@ -90,10 +126,58 @@ typedef struct {
     int32_t surface_id;
     int32_t stride;
     int32_t surface_bytes;
+    int32_t surface_w;
+    int32_t surface_h;
     uint8_t* pixels;
+    /* Where the 640x400 frame lands in the surface, and for each column of
+     * that view the source column it samples (view_w entries). */
+    int32_t view_x;
+    int32_t view_y;
+    int32_t view_w;
+    int32_t view_h;
+    uint16_t* view_src_x;
     int present_in_flight;
+    int32_t present_surface_id;
     int present_error_reported;
+    int announce_present; /* report the extent of the next presented frame */
     uint32_t frames_presented;
+
+    /* The compositor retired the attached surface's window generation (a MOVE
+     * or RESIZE): nothing is presented until a new surface is attached. */
+    int surface_stale;
+    int reattach_in_flight;
+    /* Surfaces replaced by a re-attach and not yet released, oldest first
+     * (retired_count of retired_cap entries; see doom_retired_detach). */
+    struct doom_retired* retired;
+    uint32_t retired_count;
+    uint32_t retired_cap;
+    /* The new surface while its ATTACH is outstanding. */
+    int32_t next_surface_id;
+    int32_t next_stride;
+    int32_t next_surface_bytes;
+    int32_t next_surface_w;
+    int32_t next_surface_h;
+    uint8_t* next_pixels;
+    int32_t next_view_x;
+    int32_t next_view_y;
+    int32_t next_view_w;
+    int32_t next_view_h;
+    uint16_t* next_view_src_x;
+
+    /* Fullscreen. fullscreen_cfg is the choice saved in DOOM_PORT_CONFIG; fullscreen is the mode
+     * wanted for this run (the command line may override the saved one) and fullscreen_applied the
+     * mode the window was last switched to. */
+    int fullscreen_cfg;
+    int fullscreen;
+    int fullscreen_applied;
+    int fullscreen_reported;
+    int engine_started; /* config loaded: the wanted mode is meaningful */
+    doom_mode_step_t mode_step;
+    int mode_target;
+    int32_t display_w;
+    int32_t display_h;
+    int alt_down;
+    int enter_swallowed; /* the Enter of Alt+Enter is down: its release is the port's */
 
     /* The CHDIR request's path buffer; owned until its reply. */
     int32_t chdir_buffer;
@@ -123,6 +207,11 @@ static uint16_t g_keys[DOOM_KEY_QUEUE];
 static uint32_t g_key_head;
 static uint32_t g_key_tail;
 
+/* The keys queued to Doom as pressed and not yet released, one bit per Doom
+ * key code. A release reaches only the focused window, so these are the keys
+ * Doom would keep holding if focus moved away mid-press (doom_release_held). */
+static uint8_t g_held[256 / 8];
+
 static void key_push(int pressed, unsigned char key) {
     uint32_t next = (g_key_tail + 1u) % DOOM_KEY_QUEUE;
     if (key == 0 || next == g_key_head) {
@@ -130,12 +219,22 @@ static void key_push(int pressed, unsigned char key) {
     }
     g_keys[g_key_tail] = (uint16_t)(((pressed ? 1u : 0u) << 8) | key);
     g_key_tail = next;
+    if (pressed) {
+        g_held[key / 8] |= (uint8_t)(1u << (key % 8));
+    } else {
+        g_held[key / 8] &= (uint8_t)~(1u << (key % 8));
+    }
 }
 
 /* Raw set-1 scancode (the vt's decoder output, docs/architecture/19) to a Doom
  * key. Keys are mapped by POSITION, not by the character the active keymap
  * decoded: a press and its release must name the same key even when a
- * modifier changed in between, and Doom's bindings are positional anyway. */
+ * modifier changed in between, and Doom's bindings are positional anyway.
+ *
+ * A key is reported as itself (a letter as its character, Space as ' ', Ctrl
+ * as KEY_RCTRL), never as an action: what a key does in play is the engine's
+ * key_* binding (doom_bind_keys), consulted only by the game responder, so the
+ * menu, save names and cheats still see the characters typed. */
 static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
     static const char row_top[] = "1234567890-="; /* 0x02..0x0D */
     static const char row_q[] = "qwertyuiop[]";   /* 0x10..0x1B */
@@ -152,7 +251,7 @@ static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
     case 0x4D:
         return KEY_RIGHTARROW;
     case 0x1D:
-        return KEY_FIRE; /* either Ctrl */
+        return KEY_RCTRL; /* either Ctrl */
     case 0x38:
         return KEY_LALT; /* either Alt: strafe */
     case 0x1C:
@@ -189,11 +288,7 @@ static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
     case 0x36:
         return KEY_RSHIFT; /* either Shift: run */
     case 0x39:
-        return KEY_USE; /* Space */
-    case 0x33:
-        return KEY_STRAFE_L; /* ',' */
-    case 0x34:
-        return KEY_STRAFE_R; /* '.' */
+        return ' ';
     case 0x57:
         return KEY_F11;
     case 0x58:
@@ -219,6 +314,59 @@ static unsigned char doom_key_from_scancode(uint32_t scancode, int extended) {
         return (unsigned char)row_z[scancode - 0x2B];
     }
     return 0;
+}
+
+/* The play layout: W/S/A/D move and strafe, the left/right arrows turn, Space
+ * fires, E uses, Shift runs, Alt held turns the arrows into strafes. These
+ * replace the engine's 1993 defaults (arrows, Ctrl fire, Space use). This
+ * doomgeneric build neither loads nor saves Doom's config file (m_config.c's
+ * LoadDefaultCollection and SaveDefaultCollection are compiled out without
+ * ORIGCODE), so these are the bindings every run plays with. Each action takes exactly one key
+ * (G_BuildTiccmd), so the up/down arrows no longer move; they still drive the menus. */
+static void doom_bind_keys(void) {
+    key_up = 'w';
+    key_down = 's';
+    key_strafeleft = 'a';
+    key_straferight = 'd';
+    key_fire = ' ';
+    key_use = 'e';
+    key_speed = KEY_RSHIFT;
+    key_strafe = KEY_RALT;
+}
+
+/* The play binding `key` triggers, for -keylog; NULL when it has none. */
+static const char* doom_key_action(int key) {
+    if (key == key_fire) {
+        return "fire";
+    }
+    if (key == key_use) {
+        return "use";
+    }
+    if (key == key_up) {
+        return "forward";
+    }
+    if (key == key_down) {
+        return "back";
+    }
+    if (key == key_strafeleft) {
+        return "strafe-left";
+    }
+    if (key == key_straferight) {
+        return "strafe-right";
+    }
+    if (key == key_left) {
+        return "turn-left";
+    }
+    if (key == key_right) {
+        return "turn-right";
+    }
+    if (key == key_speed) {
+        return "run";
+    }
+    if (key == key_strafe) {
+        return "strafe";
+    }
+    return NULL;
 }
 
 /* ----------------------------------------------------------- the event loop */
@@ -258,52 +406,153 @@ static int32_t gfx_status(const wasmos_ipc_message_t* reply) {
 }
 
 static int gfx_send(int32_t opcode, int32_t a0, int32_t a1, int32_t a2, int32_t a3,
-                    void (*on_reply)(void*, const wasmos_ipc_message_t*)) {
+                    void (*on_reply)(void*, const wasmos_ipc_message_t*), void* user) {
     return wasmos_sys_intent_send(
-        &g_app.loop, g_app.gfx_ep, g_app.endpoint, opcode, a0, a1, a2, a3, on_reply, 0, NULL);
+        &g_app.loop, g_app.gfx_ep, g_app.endpoint, opcode, a0, a1, a2, a3, on_reply, user, NULL);
+}
+
+/* ------------------------------------------------------------------ surfaces */
+
+/* Acquire, lend READ and map a surface for a GET_SURFACE_SPEC reply (arg1 =
+ * stride, arg2 = byte size, arg3 = (width << 16) | height) into the next_*
+ * fields, and lay the view out in it: the largest 8:5 rectangle that fits,
+ * centred, with its column map. The surface is filled opaque black, so the bars
+ * around the view need no per-frame writes. READ is all the compositor needs:
+ * it composites from the surface and never writes into it.
+ *
+ * Returns the borrow id, or -1 with the reason printed and nothing left
+ * acquired; the caller fails bring-up. */
+static int32_t doom_surface_prepare(const wasmos_ipc_message_t* reply) {
+    int32_t stride = reply->arg1;
+    int32_t bytes = reply->arg2;
+    int32_t width = (int32_t)(((uint32_t)reply->arg3 >> 16) & 0xFFFFu);
+    int32_t height = (int32_t)((uint32_t)reply->arg3 & 0xFFFFu);
+    int32_t vw;
+    int32_t vh;
+    uint16_t* map;
+    int32_t id;
+    int32_t borrow;
+    int32_t offset;
+
+    if (width <= 0 || height <= 0 || stride < width * 4 || bytes / stride < height) {
+        printf("[doom] surface spec %dx%d stride=%d bytes=%d unusable\n",
+               (int)width,
+               (int)height,
+               (int)stride,
+               (int)bytes);
+        return -1;
+    }
+    if ((int64_t)width * DOOMGENERIC_RESY >= (int64_t)height * DOOMGENERIC_RESX) {
+        vh = height;
+        vw = (int32_t)((int64_t)height * DOOMGENERIC_RESX / DOOMGENERIC_RESY);
+    } else {
+        vw = width;
+        vh = (int32_t)((int64_t)width * DOOMGENERIC_RESY / DOOMGENERIC_RESX);
+    }
+    vw = vw < 1 ? 1 : vw;
+    vh = vh < 1 ? 1 : vh;
+    map = (uint16_t*)malloc(sizeof(uint16_t) * (size_t)vw);
+    if (!map) {
+        printf("[doom] no memory for a %d-column view\n", (int)vw);
+        return -1;
+    }
+    for (int32_t x = 0; x < vw; ++x) {
+        map[x] = (uint16_t)((int64_t)x * DOOMGENERIC_RESX / vw);
+    }
+
+    id = wasmos_xfer_buffer_acquire(bytes);
+    borrow = id > 0 ? wasmos_xfer_buffer_borrow(g_app.gfx_ep, id, WASMOS_BUFFER_GRANT_READ) : 0;
+    offset = borrow > 0 ? wasmos_xfer_buffer_map(id) : -1;
+    if (id <= 0 || borrow <= 0 || offset < 0) {
+        printf("[doom] surface of %d bytes: acquire=%d borrow=%d map=%d\n",
+               (int)bytes,
+               (int)id,
+               (int)borrow,
+               (int)offset);
+        if (id > 0) {
+            (void)wasmos_xfer_buffer_release(id);
+        }
+        free(map);
+        return -1;
+    }
+    for (int32_t y = 0; y < height; ++y) {
+        uint32_t* row = addr_cast(uint32_t*, offset + y * stride);
+        for (int32_t x = 0; x < width; ++x) {
+            row[x] = 0xFF000000u;
+        }
+    }
+    g_app.next_surface_id = id;
+    g_app.next_stride = stride;
+    g_app.next_surface_bytes = bytes;
+    g_app.next_surface_w = width;
+    g_app.next_surface_h = height;
+    g_app.next_pixels = addr_cast(uint8_t*, offset);
+    g_app.next_view_x = (width - vw) / 2;
+    g_app.next_view_y = (height - vh) / 2;
+    g_app.next_view_w = vw;
+    g_app.next_view_h = vh;
+    g_app.next_view_src_x = map;
+    return borrow;
+}
+
+/* Give up a prepared surface the compositor never attached. */
+static void doom_surface_drop_next(void) {
+    if (g_app.next_surface_id > 0) {
+        (void)wasmos_xfer_buffer_unmap(g_app.next_surface_id);
+        (void)wasmos_xfer_buffer_release(g_app.next_surface_id);
+    }
+    free(g_app.next_view_src_x);
+    g_app.next_view_src_x = NULL;
+    g_app.next_surface_id = 0;
+    g_app.next_pixels = NULL;
+}
+
+/* Make the attached next_* surface and its view current. */
+static void doom_surface_commit(void) {
+    free(g_app.view_src_x);
+    g_app.view_src_x = g_app.next_view_src_x;
+    g_app.view_x = g_app.next_view_x;
+    g_app.view_y = g_app.next_view_y;
+    g_app.view_w = g_app.next_view_w;
+    g_app.view_h = g_app.next_view_h;
+    g_app.surface_id = g_app.next_surface_id;
+    g_app.stride = g_app.next_stride;
+    g_app.surface_bytes = g_app.next_surface_bytes;
+    g_app.surface_w = g_app.next_surface_w;
+    g_app.surface_h = g_app.next_surface_h;
+    g_app.pixels = g_app.next_pixels;
+    g_app.next_view_src_x = NULL;
+    g_app.next_surface_id = 0;
+    g_app.next_pixels = NULL;
 }
 
 /* ------------------------------------------------------------- window bring-up */
 
 static void on_attach(void* user, const wasmos_ipc_message_t* reply);
+static void doom_reattach_kick(void);
 
 static void on_spec(void* user, const wasmos_ipc_message_t* reply) {
     int32_t status = gfx_status(reply);
     int32_t borrow;
-    int32_t offset;
     (void)user;
     if (status != WASMOS_ERR_NONE) {
         doom_fail("surface spec", status);
         return;
     }
-    g_app.stride = reply->arg1;
-    g_app.surface_bytes = reply->arg2;
-    if (g_app.stride < DOOMGENERIC_RESX * 4 ||
-        g_app.surface_bytes < g_app.stride * DOOMGENERIC_RESY) {
-        doom_fail("surface spec size", WASMOS_ERR_GFX_INVALID);
+    borrow = doom_surface_prepare(reply);
+    if (borrow < 0) {
+        g_app.phase = DOOM_GFX_FAILED;
         return;
     }
-    g_app.surface_id = wasmos_xfer_buffer_acquire(g_app.surface_bytes);
-    if (g_app.surface_id <= 0) {
-        doom_fail("surface acquire", g_app.surface_id);
-        g_app.surface_id = 0;
-        return;
-    }
-    /* READ is all the compositor needs: it composites from the surface and
-     * never writes into it. */
-    borrow = wasmos_xfer_buffer_borrow(g_app.gfx_ep, g_app.surface_id, WASMOS_BUFFER_GRANT_READ);
-    offset = borrow > 0 ? wasmos_xfer_buffer_map(g_app.surface_id) : -1;
-    if (borrow <= 0 || offset < 0) {
-        doom_fail("surface borrow/map", borrow <= 0 ? borrow : offset);
-        (void)wasmos_xfer_buffer_release(g_app.surface_id);
-        g_app.surface_id = 0;
-        return;
-    }
-    g_app.pixels = addr_cast(uint8_t*, offset);
-    memset(g_app.pixels, 0, (size_t)g_app.surface_bytes);
     g_app.phase = DOOM_GFX_ATTACH;
-    if (gfx_send(GFX_IPC_ATTACH_SURFACE, g_app.window_id, g_app.surface_id, borrow, 0, on_attach) !=
-        0) {
+    if (gfx_send(GFX_IPC_ATTACH_SURFACE,
+                 g_app.window_id,
+                 g_app.next_surface_id,
+                 borrow,
+                 0,
+                 on_attach,
+                 NULL) != 0) {
+        doom_surface_drop_next();
         doom_fail("surface attach send", WASMOS_ERR_GFX_NO_REPLY);
     }
 }
@@ -312,14 +561,343 @@ static void on_attach(void* user, const wasmos_ipc_message_t* reply) {
     int32_t status = gfx_status(reply);
     (void)user;
     if (status != WASMOS_ERR_NONE) {
+        doom_surface_drop_next();
         doom_fail("surface attach", status);
         return;
     }
+    doom_surface_commit();
     g_app.phase = DOOM_GFX_READY;
     printf("[doom] window ready %dx%d stride=%d\n",
-           DOOMGENERIC_RESX,
-           DOOMGENERIC_RESY,
+           (int)g_app.surface_w,
+           (int)g_app.surface_h,
            (int)g_app.stride);
+    /* A resize that landed during bring-up retired this surface already. */
+    doom_reattach_kick();
+}
+
+/* -------------------------------------------------------------- re-attach */
+
+static void doom_mode_report(void);
+
+static void doom_retired_remove(uint32_t index) {
+    g_app.retired_count--;
+    for (uint32_t i = index; i < g_app.retired_count; ++i) {
+        g_app.retired[i] = g_app.retired[i + 1u];
+    }
+}
+
+/* Queue the surface a re-attach replaced. A MOVE or RESIZE request clears the
+ * window's current buffer, but a resize by the window's grip does not (the
+ * compositor keeps compositing the old surface until the new one is presented),
+ * so the old surface cannot be detached yet. Returns 0, or -1 when the queue
+ * cannot grow; the surface is then left to process exit. */
+static int doom_retire(int32_t surface_id) {
+    if (g_app.retired_count == g_app.retired_cap) {
+        uint32_t cap = g_app.retired_cap ? g_app.retired_cap * 2u : 4u;
+        struct doom_retired* grown =
+            (struct doom_retired*)realloc(g_app.retired, sizeof(*grown) * (size_t)cap);
+        if (!grown) {
+            printf("[doom] no memory to retire surface %d\n", (int)surface_id);
+            return -1;
+        }
+        g_app.retired = grown;
+        g_app.retired_cap = cap;
+    }
+    g_app.retired[g_app.retired_count].surface_id = surface_id;
+    g_app.retired[g_app.retired_count].detaching = 0;
+    g_app.retired_count++;
+    return 0;
+}
+
+/* A retired surface's DETACH answered. Detached (or unknown to the
+ * compositor, which then maps nothing of it), it is the app's alone to
+ * release. BUSY means it is still the window's current buffer: it stays queued
+ * and is detached again after the next present. Any other refusal leaves it
+ * acquired; process exit reclaims it. */
+static void on_detach_retired(void* user, const wasmos_ipc_message_t* reply) {
+    int32_t id = (int32_t)(intptr_t)user;
+    int32_t status = gfx_status(reply);
+    for (uint32_t i = 0; i < g_app.retired_count; ++i) {
+        if (g_app.retired[i].surface_id != id) {
+            continue;
+        }
+        if (status == WASMOS_ERR_GFX_BUSY) {
+            g_app.retired[i].detaching = 0;
+            return;
+        }
+        doom_retired_remove(i);
+        break;
+    }
+    if (status != WASMOS_ERR_NONE && status != WASMOS_ERR_GFX_INVALID) {
+        printf("[doom] surface detach failed status=%d\n", (int)status);
+        return;
+    }
+    (void)wasmos_xfer_buffer_unmap(id);
+    (void)wasmos_xfer_buffer_release(id);
+}
+
+/* Detach every retired surface not already being detached. Called after a
+ * frame was presented into the current surface: from then on no retired one
+ * is the window's current buffer. */
+static void doom_retired_detach(void) {
+    for (uint32_t i = 0; i < g_app.retired_count; ++i) {
+        struct doom_retired* r = &g_app.retired[i];
+        if (r->detaching) {
+            continue;
+        }
+        if (gfx_send(GFX_IPC_DETACH_SURFACE,
+                     g_app.window_id,
+                     r->surface_id,
+                     0,
+                     0,
+                     on_detach_retired,
+                     (void*)(intptr_t)r->surface_id) != 0) {
+            return; /* intent table full: retried after the next present */
+        }
+        r->detaching = 1;
+    }
+}
+
+static void on_reattach(void* user, const wasmos_ipc_message_t* reply) {
+    int32_t status = gfx_status(reply);
+    int32_t retired = g_app.surface_id;
+    (void)user;
+    g_app.reattach_in_flight = 0;
+    if (status != WASMOS_ERR_NONE) {
+        doom_surface_drop_next();
+        doom_fail("surface re-attach", status);
+        return;
+    }
+    doom_surface_commit();
+    g_app.announce_present = 1;
+    if (retired > 0) {
+        (void)doom_retire(retired);
+    }
+    doom_reattach_kick();
+    doom_mode_report();
+}
+
+static void on_respec(void* user, const wasmos_ipc_message_t* reply) {
+    int32_t status = gfx_status(reply);
+    int32_t borrow;
+    (void)user;
+    if (status != WASMOS_ERR_NONE) {
+        g_app.reattach_in_flight = 0;
+        doom_fail("surface re-spec", status);
+        return;
+    }
+    borrow = doom_surface_prepare(reply);
+    if (borrow < 0) {
+        g_app.reattach_in_flight = 0;
+        g_app.phase = DOOM_GFX_FAILED;
+        return;
+    }
+    if (gfx_send(GFX_IPC_ATTACH_SURFACE,
+                 g_app.window_id,
+                 g_app.next_surface_id,
+                 borrow,
+                 0,
+                 on_reattach,
+                 NULL) != 0) {
+        g_app.reattach_in_flight = 0;
+        doom_surface_drop_next();
+        doom_fail("surface re-attach send", WASMOS_ERR_GFX_NO_REPLY);
+    }
+}
+
+/* Replace a retired surface. One re-attach runs at a time; a generation change
+ * that lands while one is in flight is picked up when it completes, so the
+ * surface finally attached always matches the window's last extent. */
+static void doom_reattach_kick(void) {
+    if (g_app.phase != DOOM_GFX_READY || g_app.reattach_in_flight || !g_app.surface_stale ||
+        g_app.quitting) {
+        return;
+    }
+    g_app.surface_stale = 0;
+    g_app.reattach_in_flight = 1;
+    if (gfx_send(GFX_IPC_GET_SURFACE_SPEC, g_app.window_id, 0, 0, 0, on_respec, NULL) != 0) {
+        g_app.reattach_in_flight = 0;
+        doom_fail("surface re-spec send", WASMOS_ERR_GFX_NO_REPLY);
+    }
+}
+
+static void doom_surface_retired(void) {
+    g_app.surface_stale = 1;
+    doom_reattach_kick();
+}
+
+/* ---------------------------------------------------------------- fullscreen */
+
+static void doom_mode_send_step(void);
+
+/* Report a finished switch once its surface is in place. */
+static void doom_mode_report(void) {
+    if (g_app.mode_step != DOOM_MODE_IDLE || g_app.reattach_in_flight || g_app.surface_stale ||
+        g_app.phase != DOOM_GFX_READY || g_app.fullscreen_reported == g_app.fullscreen_applied) {
+        return;
+    }
+    g_app.fullscreen_reported = g_app.fullscreen_applied;
+    if (g_app.fullscreen_applied) {
+        printf("[doom] fullscreen on %dx%d\n", (int)g_app.surface_w, (int)g_app.surface_h);
+    } else {
+        printf("[doom] fullscreen off\n");
+    }
+}
+
+/* Start a switch when the wanted mode differs from the applied one and no
+ * switch is running. */
+static void doom_mode_apply(void) {
+    if (!g_app.engine_started || g_app.phase != DOOM_GFX_READY ||
+        g_app.mode_step != DOOM_MODE_IDLE || g_app.quitting ||
+        g_app.fullscreen == g_app.fullscreen_applied) {
+        return;
+    }
+    g_app.mode_target = g_app.fullscreen;
+    g_app.mode_step = g_app.mode_target ? DOOM_MODE_DISPLAY_INFO : DOOM_MODE_RESIZE;
+    doom_mode_send_step();
+}
+
+/* A switch that cannot complete gives up on the wanted mode, so it is not
+ * retried every tick; the window keeps whatever geometry the completed steps
+ * gave it. */
+static void doom_mode_abandon(const char* step, int32_t status) {
+    printf("[doom] fullscreen %s failed status=%d\n", step, (int)status);
+    g_app.mode_step = DOOM_MODE_IDLE;
+    g_app.fullscreen = g_app.fullscreen_applied;
+}
+
+/* The step after `step` in the chain for mode_target, or IDLE when done.
+ * Entering:  DISPLAY_INFO -> FLAGS (no chrome) -> MOVE (0,0) -> RESIZE (display)
+ * Leaving:   RESIZE (640x400) -> FLAGS (chrome) -> MOVE (centred)
+ * Leaving resizes first: dropping NO_CHROME on a display-sized window would
+ * have the compositor clamp it to fit the chrome, which changes its extent
+ * without a generation change. */
+static doom_mode_step_t doom_mode_next(doom_mode_step_t step) {
+    if (g_app.mode_target) {
+        switch (step) {
+        case DOOM_MODE_DISPLAY_INFO:
+            return DOOM_MODE_FLAGS;
+        case DOOM_MODE_FLAGS:
+            return DOOM_MODE_MOVE;
+        case DOOM_MODE_MOVE:
+            return DOOM_MODE_RESIZE;
+        default:
+            return DOOM_MODE_IDLE;
+        }
+    }
+    switch (step) {
+    case DOOM_MODE_RESIZE:
+        return DOOM_MODE_FLAGS;
+    case DOOM_MODE_FLAGS:
+        return DOOM_MODE_MOVE;
+    default:
+        return DOOM_MODE_IDLE;
+    }
+}
+
+static void on_mode_step(void* user, const wasmos_ipc_message_t* reply) {
+    int32_t status = gfx_status(reply);
+    doom_mode_step_t step = g_app.mode_step;
+    (void)user;
+    if (status != WASMOS_ERR_NONE) {
+        doom_mode_abandon("step", status);
+        return;
+    }
+    if (step == DOOM_MODE_DISPLAY_INFO) {
+        g_app.display_w = reply->arg1;
+        g_app.display_h = reply->arg2;
+        if (g_app.display_w <= 0 || g_app.display_h <= 0) {
+            doom_mode_abandon("display info", WASMOS_ERR_GFX_INVALID);
+            return;
+        }
+    } else if (step == DOOM_MODE_MOVE || step == DOOM_MODE_RESIZE) {
+        /* Its GFX_EVENT_RESIZE may still be queued behind this reply. */
+        doom_surface_retired();
+    }
+    g_app.mode_step = doom_mode_next(step);
+    if (g_app.mode_step != DOOM_MODE_IDLE) {
+        doom_mode_send_step();
+        return;
+    }
+    g_app.fullscreen_applied = g_app.mode_target;
+    doom_mode_report();
+    doom_mode_apply();
+}
+
+static void doom_mode_send_step(void) {
+    int32_t a1 = 0;
+    int32_t a2 = 0;
+    int32_t opcode;
+    switch (g_app.mode_step) {
+    case DOOM_MODE_DISPLAY_INFO:
+        opcode = GFX_IPC_GET_DISPLAY_INFO;
+        break;
+    case DOOM_MODE_FLAGS:
+        opcode = GFX_IPC_SET_WINDOW_FLAGS;
+        a1 = g_app.mode_target ? (int32_t)GFX_WINDOW_FLAG_NO_CHROME : 0;
+        break;
+    case DOOM_MODE_MOVE:
+        opcode = GFX_IPC_MOVE_WINDOW;
+        if (!g_app.mode_target && g_app.display_w > DOOMGENERIC_RESX &&
+            g_app.display_h > DOOMGENERIC_RESY) {
+            a1 = (g_app.display_w - DOOMGENERIC_RESX) / 2;
+            a2 = (g_app.display_h - DOOMGENERIC_RESY) / 2;
+        }
+        break;
+    case DOOM_MODE_RESIZE:
+        opcode = GFX_IPC_RESIZE_WINDOW;
+        a1 = g_app.mode_target ? g_app.display_w : DOOMGENERIC_RESX;
+        a2 = g_app.mode_target ? g_app.display_h : DOOMGENERIC_RESY;
+        break;
+    default:
+        return;
+    }
+    if (opcode == GFX_IPC_GET_DISPLAY_INFO) {
+        if (gfx_send(opcode, 0, 0, 0, 0, on_mode_step, NULL) != 0) {
+            doom_mode_abandon("send", WASMOS_ERR_GFX_NO_REPLY);
+        }
+        return;
+    }
+    if (gfx_send(opcode, g_app.window_id, a1, a2, 0, on_mode_step, NULL) != 0) {
+        doom_mode_abandon("send", WASMOS_ERR_GFX_NO_REPLY);
+    }
+}
+
+/* The port's settings, one "name value" line each, in the game directory.
+ * Doom's own config file is never read or written in this build (see
+ * doom_bind_keys), so a setting the port owns is kept here, and written when it
+ * changes rather than at quit. */
+#define DOOM_PORT_CONFIG ".wasmos.cfg"
+
+static void doom_load_port_config(void) {
+    char line[64];
+    FILE* f = fopen(DOOM_PORT_CONFIG, "r");
+    if (!f) {
+        return; /* first run */
+    }
+    while (fgets(line, (int)sizeof(line), f)) {
+        if (strncmp(line, "fullscreen ", 11) == 0) {
+            g_app.fullscreen_cfg = atoi(line + 11) != 0;
+        }
+    }
+    fclose(f);
+}
+
+static void doom_save_port_config(void) {
+    FILE* f = fopen(DOOM_PORT_CONFIG, "w");
+    if (!f) {
+        printf("[doom] cannot write %s\n", DOOM_PORT_CONFIG);
+        return;
+    }
+    fprintf(f, "fullscreen %d\n", g_app.fullscreen_cfg);
+    fclose(f);
+}
+
+static void doom_toggle_fullscreen(void) {
+    g_app.fullscreen = !g_app.fullscreen;
+    g_app.fullscreen_cfg = g_app.fullscreen;
+    doom_save_port_config();
+    doom_mode_apply();
 }
 
 static void on_create(void* user, const wasmos_ipc_message_t* reply) {
@@ -331,7 +909,7 @@ static void on_create(void* user, const wasmos_ipc_message_t* reply) {
     }
     g_app.window_id = reply->arg1;
     g_app.phase = DOOM_GFX_SPEC;
-    if (gfx_send(GFX_IPC_GET_SURFACE_SPEC, g_app.window_id, 0, 0, 0, on_spec) != 0) {
+    if (gfx_send(GFX_IPC_GET_SURFACE_SPEC, g_app.window_id, 0, 0, 0, on_spec, NULL) != 0) {
         doom_fail("surface spec send", WASMOS_ERR_GFX_NO_REPLY);
     }
 }
@@ -350,7 +928,8 @@ static void on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endp
                  DOOMGENERIC_RESY,
                  (int32_t)GFX_IPC_ABI_MAGIC,
                  (int32_t)gfx_ipc_header_pack(GFX_IPC_ABI_VERSION, GFX_IPC_CREATE_WINDOW),
-                 on_create) != 0) {
+                 on_create,
+                 NULL) != 0) {
         doom_fail("create window send", WASMOS_ERR_GFX_NO_REPLY);
     }
 }
@@ -421,6 +1000,22 @@ static void doom_start_chdir(void) {
 
 /* ------------------------------------------------------------------- events */
 
+/* Focus moved away: the releases of keys held now go to another window, so
+ * Doom is sent them here instead, and the Alt+Enter state starts clean. */
+static void doom_release_held(void) {
+    for (int key = 1; key < 256; ++key) {
+        if ((g_held[key / 8] & (1u << (key % 8))) == 0) {
+            continue;
+        }
+        key_push(0, (unsigned char)key);
+        if (g_app.keylog) {
+            printf("[doom] key doom=0x%02x up (focus lost)\n", (unsigned)key);
+        }
+    }
+    g_app.alt_down = 0;
+    g_app.enter_swallowed = 0;
+}
+
 static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     switch (msg->arg1) {
@@ -431,15 +1026,50 @@ static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
         int pressed = (msg->arg3 & 1) != 0;
         int extended = (msg->arg3 & 2) != 0;
         unsigned char key = doom_key_from_scancode(scancode, extended);
+        if (scancode == 0x38) {
+            g_app.alt_down = pressed; /* the flags word carries AltGr only */
+        }
+        /* Alt+Enter (either Enter) is the port's fullscreen toggle and never
+         * reaches Doom; Alt itself still does, as strafe. Auto-repeat of a held
+         * Enter toggles nothing, and its release belongs to the toggle even
+         * if Alt went up first. */
+        if (scancode == 0x1C) {
+            if (pressed && (g_app.alt_down || g_app.enter_swallowed)) {
+                if (!g_app.enter_swallowed) {
+                    g_app.enter_swallowed = 1;
+                    doom_toggle_fullscreen();
+                }
+                break;
+            }
+            if (!pressed && g_app.enter_swallowed) {
+                g_app.enter_swallowed = 0;
+                break;
+            }
+        }
         if (g_app.keylog) {
-            printf("[doom] key sc=0x%02x doom=0x%02x %s\n",
+            const char* action = pressed ? doom_key_action(key) : NULL;
+            printf("[doom] key sc=0x%02x doom=0x%02x %s%s%s\n",
                    (unsigned)scancode,
                    (unsigned)key,
-                   pressed ? "down" : "up");
+                   pressed ? "down" : "up",
+                   action ? " " : "",
+                   action ? action : "");
         }
         key_push(pressed, key);
         break;
     }
+    case GFX_EVENT_FOCUS_LOST:
+        if ((int32_t)msg->arg2 == g_app.window_id) {
+            doom_release_held();
+        }
+        break;
+    case GFX_EVENT_RESIZE:
+        /* The compositor moved or resized the window (a maximize, a drag, or
+         * one of this app's own requests): the attached surface is retired. */
+        if ((int32_t)msg->arg2 == g_app.window_id) {
+            doom_surface_retired();
+        }
+        break;
     case GFX_EVENT_CLOSE_REQUEST:
         if ((int32_t)msg->arg2 == g_app.window_id) {
             g_app.quitting = 1;
@@ -459,9 +1089,33 @@ static void on_other(void* user, const wasmos_ipc_message_t* msg) {
 
 /* ------------------------------------------------------------- doomgeneric API */
 
+/* Window bring-up happened in main() before the engine started; see the
+ * comment at the top of this file. */
 void DG_Init(void) {
-    /* Bring-up happened in main() before the engine started; see the comment
-     * at the top of this file. Nothing to do here. */
+    doom_bind_keys();
+}
+
+/* G_CheckDemoStatus returns a boolean, and D_DoomMain registers it as an exit
+ * function through a cast to atexit_func_t (void (*)(void)). A native ABI
+ * ignores the unused return value; wasm's call_indirect checks the callee's
+ * type, so I_Quit trapped on it before M_SaveDefaults or doom_shutdown ran.
+ * This adapter has the exit-function type and calls it directly. */
+static void doom_check_demo_status_at_exit(void) {
+    (void)G_CheckDemoStatus();
+}
+
+void __real_I_AtExit(atexit_func_t func, boolean run_on_error);
+extern int show_endoom; /* d_main.c; declared in no header */
+
+/* Every engine call to I_AtExit lands here: the module links with
+ * -Wl,--wrap=I_AtExit (examples/c/BUILD.py), so the subtree stays unmodified.
+ * Function addresses are unique table slots, so the cast pointer compares
+ * equal to the one D_DoomMain registers. */
+void __wrap_I_AtExit(atexit_func_t func, boolean run_on_error) {
+    if (func == (atexit_func_t)G_CheckDemoStatus) {
+        func = doom_check_demo_status_at_exit;
+    }
+    __real_I_AtExit(func, run_on_error);
 }
 
 static void on_present(void* user, const wasmos_ipc_message_t* reply) {
@@ -469,6 +1123,12 @@ static void on_present(void* user, const wasmos_ipc_message_t* reply) {
     (void)user;
     g_app.present_in_flight = 0;
     if (status != WASMOS_ERR_NONE) {
+        /* A present into a surface retired while it was in flight fails by
+         * design; the re-attach replaces the surface. */
+        if (g_app.present_surface_id != g_app.surface_id || g_app.surface_stale ||
+            g_app.reattach_in_flight) {
+            return;
+        }
         if (!g_app.present_error_reported) {
             g_app.present_error_reported = 1;
             printf("[doom] present failed status=%d\n", (int)status);
@@ -476,29 +1136,56 @@ static void on_present(void* user, const wasmos_ipc_message_t* reply) {
         return;
     }
     g_app.frames_presented++;
+    if (g_app.present_surface_id == g_app.surface_id && g_app.retired_count > 0) {
+        doom_retired_detach();
+    }
+    if (g_app.announce_present && g_app.present_surface_id == g_app.surface_id) {
+        g_app.announce_present = 0;
+        printf("[doom] presenting %dx%d\n", (int)g_app.surface_w, (int)g_app.surface_h);
+    }
     if (g_app.frames_presented == 1 || g_app.frames_presented == 35u ||
         g_app.frames_presented % 350u == 0) {
         printf("[doom] frames presented %u\n", (unsigned)g_app.frames_presented);
     }
 }
 
-void DG_DrawFrame(void) {
-    doom_drain();
-    if (g_app.phase != DOOM_GFX_READY || g_app.present_in_flight || g_app.quitting) {
-        return;
-    }
-    /* The surface stride is the compositor's to choose, and Doom leaves the
-     * alpha byte zero: copy row by row and make every pixel opaque. */
-    for (int y = 0; y < DOOMGENERIC_RESY; ++y) {
-        const uint32_t* src = (const uint32_t*)DG_ScreenBuffer + (size_t)y * DOOMGENERIC_RESX;
-        uint32_t* dst = (uint32_t*)(g_app.pixels + (size_t)y * (size_t)g_app.stride);
-        for (int x = 0; x < DOOMGENERIC_RESX; ++x) {
-            dst[x] = src[x] | 0xFF000000u;
+/* Nearest-neighbour from DG_ScreenBuffer into the view rectangle, row by row:
+ * the surface stride is the compositor's to choose, and Doom leaves the alpha
+ * byte zero, so every pixel is made opaque. A destination row that samples the
+ * same source row as the one above it is a copy of that row. */
+static void doom_scale_frame(void) {
+    size_t stride = (size_t)g_app.stride;
+    uint8_t* base = g_app.pixels + (size_t)g_app.view_y * stride + (size_t)g_app.view_x * 4u;
+    const uint16_t* src_x = g_app.view_src_x;
+    int32_t prev_sy = -1;
+    for (int32_t y = 0; y < g_app.view_h; ++y) {
+        int32_t sy = (int32_t)((int64_t)y * DOOMGENERIC_RESY / g_app.view_h);
+        uint32_t* dst = (uint32_t*)(base + (size_t)y * stride);
+        const uint32_t* src;
+        if (sy == prev_sy) {
+            memcpy(dst, base + (size_t)(y - 1) * stride, (size_t)g_app.view_w * 4u);
+            continue;
+        }
+        prev_sy = sy;
+        src = (const uint32_t*)DG_ScreenBuffer + (size_t)sy * DOOMGENERIC_RESX;
+        for (int32_t x = 0; x < g_app.view_w; ++x) {
+            dst[x] = src[src_x[x]] | 0xFF000000u;
         }
     }
-    if (gfx_send(GFX_IPC_PRESENT_WINDOW, g_app.window_id, g_app.surface_id, 0, 0, on_present) ==
+}
+
+void DG_DrawFrame(void) {
+    doom_drain();
+    if (g_app.phase != DOOM_GFX_READY || g_app.present_in_flight || g_app.quitting ||
+        g_app.surface_stale || g_app.reattach_in_flight) {
+        return;
+    }
+    doom_scale_frame();
+    if (gfx_send(
+            GFX_IPC_PRESENT_WINDOW, g_app.window_id, g_app.surface_id, 0, 0, on_present, NULL) ==
         0) {
         g_app.present_in_flight = 1;
+        g_app.present_surface_id = g_app.surface_id;
     }
 }
 
@@ -551,7 +1238,8 @@ static void doom_send_title(void) {
                                g_app.title_buffer,
                                grant,
                                (int32_t)len,
-                               on_title) != 0) {
+                               on_title,
+                               NULL) != 0) {
         (void)wasmos_xfer_buffer_release(g_app.title_buffer);
         g_app.title_buffer = 0;
     }
@@ -575,20 +1263,28 @@ static void on_destroy(void* user, const wasmos_ipc_message_t* reply) {
 }
 
 /* Registered with I_AtExit (not on error), so it runs last on a normal quit,
- * after Doom has saved its config. The window is destroyed first: a surface
+ * after the engine's own exit functions. The window is destroyed first: a surface
  * that is a window's current buffer cannot be detached, and releasing a buffer
  * the compositor may still be compositing from is what the detach exists to
- * prevent. The surface is then simply released: destroying the window ended
- * the compositor's use of it. A compositor that never answers is waited for
- * for a bounded time; process exit then reclaims both. */
+ * prevent. The surfaces, current and retired, are then simply released:
+ * destroying the window ended the compositor's use of them. A compositor that never answers is
+ * waited for for a bounded time; process exit then reclaims both. */
 static void doom_shutdown(void) {
     if (g_app.window_id > 0 && g_app.gfx_ep >= 0 &&
-        gfx_send(GFX_IPC_DESTROY_WINDOW, g_app.window_id, 0, 0, 0, on_destroy) == 0) {
+        gfx_send(GFX_IPC_DESTROY_WINDOW, g_app.window_id, 0, 0, 0, on_destroy, NULL) == 0) {
         uint32_t deadline = DG_GetTicksMs() + 1000u;
         while (!g_app.window_gone && (int32_t)(deadline - DG_GetTicksMs()) > 0) {
             doom_park(DOOM_BRINGUP_PARK_MS);
         }
     }
+    uint32_t retired = g_app.retired_count;
+    if (g_app.window_gone) {
+        for (uint32_t i = 0; i < g_app.retired_count; ++i) {
+            (void)wasmos_xfer_buffer_unmap(g_app.retired[i].surface_id);
+            (void)wasmos_xfer_buffer_release(g_app.retired[i].surface_id);
+        }
+    }
+    g_app.retired_count = 0;
     if (g_app.surface_id > 0) {
         if (g_app.window_gone) {
             (void)wasmos_xfer_buffer_unmap(g_app.surface_id);
@@ -596,7 +1292,11 @@ static void doom_shutdown(void) {
         }
         g_app.surface_id = 0;
     }
-    printf("[doom] exit frames=%u\n", (unsigned)g_app.frames_presented);
+    free(g_app.view_src_x);
+    g_app.view_src_x = NULL;
+    /* retired: surfaces still awaiting their detach when the quit began. */
+    printf(
+        "[doom] exit frames=%u retired=%u\n", (unsigned)g_app.frames_presented, (unsigned)retired);
     exit(0);
 }
 
@@ -683,10 +1383,26 @@ int main(int argc, char** argv) {
     I_AtExit(doom_shutdown, false);
     doom_argv = doom_build_argv(argc, argv, &doom_argc);
     doomgeneric_Create(doom_argc, doom_argv);
+    /* -fullscreen and -window choose the mode for this run only; the saved
+     * choice changes only with the hotkey. */
+    doom_load_port_config();
+    g_app.fullscreen = g_app.fullscreen_cfg != 0;
+    if (M_CheckParm("-fullscreen") > 0) {
+        g_app.fullscreen = 1;
+    }
+    if (M_CheckParm("-window") > 0) {
+        g_app.fullscreen = 0;
+    }
+    /* ENDOOM is a text-mode screen this build cannot draw (I_Endoom is
+     * empty without ORIGCODE), and its exit function ends with exit(0), which
+     * would skip doom_shutdown. */
+    show_endoom = 0;
+    g_app.engine_started = 1;
     for (;;) {
         doomgeneric_Tick();
         doom_drain();
         doom_send_title();
+        doom_mode_apply();
         if (g_app.quitting) {
             I_Quit();
         }

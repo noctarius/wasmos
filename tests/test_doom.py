@@ -13,11 +13,39 @@ libc's stdio. What each stage pins:
   frames presented 35 the game loop keeps running: tics advance against
                       DG_GetTicksMs, DG_SleepMs parks and returns, and each
                       PRESENT is answered before the next frame is copied in
-  key fire down/up    Ctrl reaches the window as a key of its own, press AND
-                      release. The vt used to keep modifiers to itself, so a gfx
-                      app could see Ctrl only as a flag on other keys and Doom's
-                      fire key never arrived
-  key arrow           an extended key reaches the window by scancode
+  keys and bindings   each key reaches the window press AND release, by
+                      position, and the play bindings are the modern layout:
+                      W/S/A/D move and strafe, Space fires, E uses, Shift runs,
+                      the arrows turn (Regression: 2026-12-03-doom-fire-ctrl-
+                      only: fire was bound to Ctrl alone, and on a macOS host
+                      Ctrl+arrow is taken by the desktop, so a player could not
+                      fire while turning). Ctrl reaching the window at all pins
+                      the vt forwarding modifiers as keys of their own
+  fullscreen on/off   Alt+Enter is the port's own hotkey: it never reaches
+                      Doom (Alt alone still does, as strafe), and each switch
+                      re-attaches a surface at the window's new extent -- a
+                      resize retires the old one -- and frames are presented
+                      into it
+  quit                F10, y quits cleanly: the exit functions run and the port
+                      destroys its window (Regression: 2026-12-03-doom-quit-
+                      trap: the engine registers G_CheckDemoStatus, which
+                      returns a value, as a void exit function; wasm's
+                      call_indirect checks the signature, so every quit trapped
+                      before the window was torn down)
+  saved fullscreen    a Doom started after one that switched to fullscreen
+                      comes up in fullscreen: the port's own settings file
+                      round-trips (doomgeneric never saves Doom's config)
+  grip drag           dragging the window's resize grip re-attaches a surface
+                      per step and every retired one is detached and released
+                      (Regression: 2026-12-03-doom-grip-resize-leak: a grip drag
+                      leaves the retired surface the window's current buffer,
+                      so its immediate DETACH was refused BUSY and the surface
+                      leaked, with a slot of the shared native mapping pool)
+  focus loss          keys held when the window loses focus are released in
+                      Doom (Regression: 2026-12-03-doom-stuck-keys-on-focus-
+                      loss: releases go to the focused window, so a held W kept
+                      the player walking and a held Alt turned the next Enter
+                      into a fullscreen toggle)
 
 The games image is attached with snapshot=on: Doom writes its config and
 savegames beside the WADs, and a test must not change the fixture.
@@ -29,6 +57,7 @@ configured with WASMOS_GAMES_IMAGE, the default.
 """
 
 import os
+import re
 import sys
 import time
 import unittest
@@ -48,8 +77,9 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 # this only has to stay clear of the slots other tests pin (5 and 6).
 GAMES_VIRTIO_ADDR = "0x8.0"
 # Doom key codes (libs/doomgeneric/doomgeneric/doomkeys.h).
-DOOM_KEY_FIRE = b"doom=0xa3"
-DOOM_KEY_UPARROW = b"doom=0xad"
+DOOM_KEY_ALT = b"doom=0xb8"
+DOOM_KEY_ENTER = b"doom=0x0d"
+FULLSCREEN_ON = re.compile(rb"\[doom\] fullscreen on (\d+)x(\d+)\r")
 
 
 def _games_config(games_image: str):
@@ -111,33 +141,239 @@ class DoomTest(unittest.TestCase):
 
     @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
     @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
-    def test_b_modifier_and_extended_keys_reach_doom(self):
+    def test_b_keys_reach_doom_with_their_bindings(self):
         mon = self.session.monitor
         if mon is None:
             self.skipTest("QMP monitor not connected")
         self._expect(
             b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
         )
-        mark = self.session.mark()
-        mon.key_down("ctrl")
-        time.sleep(0.2)
-        mon.key_up("ctrl")
-        if not self.session.expect_from(mark, DOOM_KEY_FIRE + b" down", timeout_s=10):
-            self.fail(
-                f"Ctrl press never reached Doom\n--- tail ---\n{self.session.tail()}"
-            )
-        if not self.session.expect_from(mark, DOOM_KEY_FIRE + b" up", timeout_s=10):
-            self.fail(
-                f"Ctrl release never reached Doom\n--- tail ---\n{self.session.tail()}"
-            )
-        mark = self.session.mark()
-        mon.key_press("up")
-        if not self.session.expect_from(
-            mark, DOOM_KEY_UPARROW + b" down", timeout_s=10
+        # (QMP qcode, Doom key code, the binding the key triggers in play)
+        for qcode, doom_key, action in (
+            ("ctrl", 0x9D, None),  # a modifier reaches the window on its own
+            ("spc", 0x20, "fire"),
+            ("e", 0x65, "use"),
+            ("w", 0x77, "forward"),
+            ("s", 0x73, "back"),
+            ("a", 0x61, "strafe-left"),
+            ("d", 0x64, "strafe-right"),
+            ("shift", 0xB6, "run"),
+            ("up", 0xAD, None),  # an extended key, by scancode
+            ("left", 0xAC, "turn-left"),
         ):
+            down = f"doom=0x{doom_key:02x} down".encode()
+            if action:
+                down += f" {action}".encode()
+            up = f"doom=0x{doom_key:02x} up".encode()
+            mark = self.session.mark()
+            mon.key_down(qcode)
+            time.sleep(0.2)
+            mon.key_up(qcode)
+            self._expect_from(mark, down, 10, f"{qcode}: press as {down!r}")
+            self._expect_from(mark, up, 10, f"{qcode}: release")
+
+    def _toggle_fullscreen(self, mon) -> int:
+        mark = self.session.mark()
+        mon.key_down("alt")
+        time.sleep(0.1)
+        mon.key_press("ret")
+        time.sleep(0.1)
+        mon.key_up("alt")
+        return mark
+
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    def test_c_alt_enter_toggles_fullscreen(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+
+        mark = self._toggle_fullscreen(mon)
+        if not self.session.expect_from(mark, FULLSCREEN_ON, timeout_s=30):
             self.fail(
-                f"Up arrow never reached Doom\n--- tail ---\n{self.session.tail()}"
+                "Alt+Enter did not switch Doom to fullscreen\n--- tail ---\n"
+                f"{self.session.tail()}"
             )
+        match = FULLSCREEN_ON.search(self.session.buf[mark:])
+        width, height = int(match.group(1)), int(match.group(2))
+        self.assertTrue(
+            width >= 640 and height >= 400 and (width, height) != (640, 400),
+            f"fullscreen extent {width}x{height} is not the display's",
+        )
+        self._expect_from(
+            mark,
+            f"[doom] presenting {width}x{height}\r".encode(),
+            30,
+            "no frame was presented into the fullscreen surface",
+        )
+        self._expect_from(mark, DOOM_KEY_ALT + b" down", 10, "Alt never reached Doom")
+        self.assertNotIn(
+            DOOM_KEY_ENTER,
+            self.session.buf[mark:],
+            "the Enter of the Alt+Enter hotkey reached Doom",
+        )
+
+        mark = self._toggle_fullscreen(mon)
+        self._expect_from(
+            mark, b"[doom] fullscreen off\r", 30, "Alt+Enter did not leave fullscreen"
+        )
+        self._expect_from(
+            mark,
+            b"[doom] presenting 640x400\r",
+            30,
+            "no frame was presented after leaving fullscreen",
+        )
+        self.assertNotIn(
+            DOOM_KEY_ENTER,
+            self.session.buf[mark:],
+            "the Enter of the Alt+Enter hotkey reached Doom",
+        )
+
+    def _spawn_doom(self, args: str = "") -> int:
+        """Start another Doom; its window takes focus on its first frame. The
+        first instance keeps running unfocused, so markers are matched from
+        the returned mark on."""
+        mark = self.session.mark()
+        self.session.send_command(
+            f"spawn /boot/apps/doom -keylog {args}".strip(), timeout_s=60
+        )
+        self._expect_from(
+            mark, b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+        return mark
+
+    def _quit(self, mon, menu_open: bool) -> None:
+        """F10, y. Doom ignores its F-keys while the menu is open, and any key
+        pressed during the title loop opens it."""
+        mark = self.session.mark()
+        if menu_open:
+            mon.key_press("esc")
+            time.sleep(1)
+        mon.key_press("f10")
+        time.sleep(1)
+        mon.key_press("y")
+        self._expect_from(mark, b"[doom] exit frames", 60, "Doom did not quit")
+
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    def test_d_quit_and_the_saved_fullscreen_choice(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+        mark = self._spawn_doom()
+        self._toggle_fullscreen(mon)
+        self._expect_from(mark, FULLSCREEN_ON, 30, "Alt+Enter did not switch")
+        self._quit(mon, menu_open=True)
+
+        mark = self._spawn_doom()
+        self._expect_from(
+            mark,
+            FULLSCREEN_ON,
+            30,
+            "a Doom started after quitting in fullscreen came up windowed",
+        )
+        self._quit(mon, menu_open=False)
+
+    def _centred_doom(self, mon):
+        """A fresh Doom, switched to fullscreen and back so the port centres it
+        on the display. -window: test_d leaves the saved choice at fullscreen.
+        Returns (mark, display width, display height)."""
+        mark = self._spawn_doom("-window")
+        self._toggle_fullscreen(mon)
+        self._expect_from(mark, FULLSCREEN_ON, 30, "Alt+Enter did not switch")
+        match = FULLSCREEN_ON.search(self.session.buf[mark:])
+        off = self._toggle_fullscreen(mon)
+        self._expect_from(
+            off, b"[doom] presenting 640x400\r", 30, "fullscreen off never presented"
+        )
+        return mark, int(match.group(1)), int(match.group(2))
+
+    def _move_pointer(self, mon, dx: int, dy: int, step: int = 16) -> None:
+        while dx or dy:
+            sx = max(-step, min(step, dx))
+            sy = max(-step, min(step, dy))
+            mon.hmp(f"mouse_move {sx} {sy}")
+            dx -= sx
+            dy -= sy
+            time.sleep(0.02)
+
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    def test_e_grip_drag_releases_every_retired_surface(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+        _, display_w, display_h = self._centred_doom(mon)
+        # The centred window's outer rect: 640x400 content plus a 1 px border
+        # and a 24 px title bar (gfx_compositor.zig CHROME_*); the resize grip
+        # is its bottom-right 12x12 corner.
+        grip_x = (display_w - 640) // 2 + 642 - 6
+        grip_y = (display_h - 400) // 2 + 425 - 6
+        mark = self.session.mark()
+        self._move_pointer(mon, -4096, -4096, step=256)  # clamps to (0, 0)
+        self._move_pointer(mon, grip_x, grip_y)
+        time.sleep(0.3)
+        mon.hmp("mouse_button 1")
+        time.sleep(0.2)
+        self._move_pointer(mon, -100, -60)
+        time.sleep(0.3)
+        mon.hmp("mouse_button 0")
+        if not self.session.expect_from(
+            mark, re.compile(rb"\[doom\] presenting (?!640x400)\d+x\d+\r"), 15
+        ):
+            self.fail(f"the grip drag never resized Doom\n{self.session.tail()}")
+        time.sleep(1)
+        self._quit(mon, menu_open=True)
+        self.assertNotIn(
+            b"surface detach failed",
+            self.session.buf[mark:],
+            "a retired surface was refused its detach and leaked",
+        )
+        self.assertIn(
+            b"retired=0\r",
+            self.session.buf[mark:],
+            "Doom exited still holding retired surfaces",
+        )
+
+    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
+    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    def test_f_focus_loss_releases_held_keys(self):
+        mon = self.session.monitor
+        if mon is None:
+            self.skipTest("QMP monitor not connected")
+        self._expect(
+            b"[doom] frames presented 1\r", 600, "Doom never presented a frame"
+        )
+        self._spawn_doom()
+        mon.key_down("w")
+        mon.key_down("alt")
+        time.sleep(0.3)
+        # A second Doom takes focus on its first frame. Nothing has been
+        # released yet, so a release logged now is the first Doom's own.
+        mark = self._spawn_doom()
+        try:
+            self._expect_from(
+                mark, b"doom=0x77 up", 15, "a held W stayed down after focus loss"
+            )
+            self._expect_from(
+                mark, b"doom=0xb8 up", 15, "a held Alt stayed down after focus loss"
+            )
+        finally:
+            mon.key_up("alt")
+            mon.key_up("w")
+
+    def _expect_from(self, mark: int, needle: bytes, timeout_s: float, what: str):
+        if not self.session.expect_from(mark, needle, timeout_s=timeout_s):
+            self.fail(f"{what}\n--- tail ---\n{self.session.tail()}")
 
 
 if __name__ == "__main__":

@@ -202,6 +202,10 @@ def _doom(b):
             "-w",
             f'-DDOOM_DEFAULT_IWAD="{doom_default_iwad(b.cfg)}"',
         ],
+        # The engine's I_AtExit calls go through the port, which replaces an
+        # exit function whose type does not match the call (doom_wasmos.c,
+        # __wrap_I_AtExit).
+        libs=["-Wl,--wrap=I_AtExit"],
     )
     install(b, "apps/doom.wap", wap)
 

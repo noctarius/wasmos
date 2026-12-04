@@ -2617,13 +2617,17 @@ and the reason it prints names what is missing. Read
   are skipped there. Most of what they check (partitions, volumes, WFS, driver
   restart under a mount) is not ATA-specific; a WFS volume over virtio-blk
   would carry it on aarch64.
-- [ ] [FEATURE][P2] PCI INTx on aarch64: route a function's legacy interrupt
-  pin to its GIC SPI (the `_PRT` of the host bridge, or `virt`'s fixed
-  swizzle onto SPIs 3-6). pci-bus reports `irq FF` today, so a driver without
-  MSI-X has no interrupt; `test_virtio_blk`'s INTx-fallback cases are skipped
-  on aarch64 until then.
+- [x] [FEATURE][P2] PCI INTx on aarch64. A read of a function's Interrupt Line
+  register that finds it unknown (0xFF) routes the pin first, as x86 firmware
+  would have: swizzled through every bridge above the function to the host
+  bridge, whose INTA..INTD are `virt`'s SPIs 3..6, and the INTID written back
+  (`pci_cfg_aarch64.c`, `pci_intx.h`). The virtio drivers route any line but
+  `WASMOS_PCI_IRQ_NOT_ROUTED` rather than only ISA lines below 16.
+  `VirtioBlkIntxFallbackTest` runs on aarch64. The wiring is `virt`'s; the
+  `_PRT` belongs to the firmware-tables entry below.
 - [ ] [FEATURE][P2] Discover the platform from firmware tables instead of the
-  QEMU `virt` fixed addresses: GIC distributor/redistributor and ITS from the
+  QEMU `virt` fixed addresses: PCI INTx routing from the host bridge's `_PRT`
+  (`pci_cfg_aarch64.c` TODO), GIC distributor/redistributor and ITS from the
   MADT (`gic_aarch64.c`, `its_aarch64.c`, `irq_aarch64.c` TODOs), the console
   UART from the SPCR (`platform_aarch64.c`), the PSCI conduit from the FADT
   (`cpu_aarch64.c`).

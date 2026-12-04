@@ -1276,6 +1276,12 @@ pub const Ports = struct {
     }
 };
 
+/// The irq=XX startup argument of a PCI function whose interrupt pin is wired
+/// to nothing the platform knows (WASMOS_PCI_IRQ_NOT_ROUTED in
+/// wasmos_driver_abi.h). Any other value is an interrupt identifier: an ISA line
+/// on x86_64, a GIC SPI INTID on aarch64.
+pub const pci_irq_not_routed: u32 = 0xFF;
+
 /// Deliver interrupts on `irq_line` to `endpoint` as IPC. Returns true when the
 /// line is routed. Requires the `irq.route` capability.
 pub fn irqRoute(irq_line: u32, endpoint: i32) bool {

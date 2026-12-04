@@ -822,6 +822,11 @@ _Static_assert(sizeof(wasmos_supervisor_unit_record_t) ==
  * BAR occupies two adjacent slots, so a function may expose fewer than six
  * usable windows. */
 #define WASMOS_PCI_DEVICE_DESC_VERSION 1u
+/* irq_line of a function whose interrupt pin is wired to nothing the platform
+ * knows: PCI's "unknown or no connection" (PCI Local Bus 3.0, 6.2.4). Any other
+ * value is the interrupt identifier the pin raises -- an ISA line on x86_64, a
+ * GIC SPI INTID on aarch64 -- and is what the irq=XX startup argument carries. */
+#define WASMOS_PCI_IRQ_NOT_ROUTED 0xFFu
 #define WASMOS_PCI_BAR_COUNT 6u
 
 enum {
@@ -850,7 +855,7 @@ typedef struct __attribute__((packed)) {
     uint8_t class_code;
     uint8_t subclass;
     uint8_t prog_if;
-    uint8_t irq_line; /* config 0x3C; 0xFF = not routed */
+    uint8_t irq_line; /* config 0x3C; WASMOS_PCI_IRQ_NOT_ROUTED = not routed */
     uint8_t irq_pin;  /* config 0x3D; 0 = does not assert INTx */
     uint16_t vendor_id;
     uint16_t device_id;

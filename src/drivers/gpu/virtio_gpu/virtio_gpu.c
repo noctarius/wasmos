@@ -808,7 +808,7 @@ static void vgpu_finish_bringup(void) {
         return;
     }
     g_bringup_done = 1;
-    if (!g_dev.msix_enabled && g_dev.irq < 16u) {
+    if (!g_dev.msix_enabled && g_dev.irq != WASMOS_PCI_IRQ_NOT_ROUTED) {
         if (wasmos_irq_route_ipc((int32_t)g_dev.irq, g_ep) == 0) {
             g_dev.irq_routed = 1;
         } else {

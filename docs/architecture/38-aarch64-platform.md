@@ -100,7 +100,13 @@ The GICv3 distributor and redistributor (`gic_aarch64.c`) deliver device
 interrupts as SPIs and the tick from the EL1 virtual timer (`timer_aarch64.c`).
 An `irq_line` in `irq.h` is the GIC INTID on aarch64; routing goes through the
 same arch-neutral sharing layer as on x86_64, with a slot table in
-`irq_aarch64.c`. The PL011 is the one driver that routes an SPI today.
+`irq_aarch64.c`. The PL011 routes its SPI, and a PCI driver on its INTx
+fallback routes the SPI its pin raises. Firmware leaves a function's Interrupt
+Line register unknown (0xFF), so the configuration-space read routes the pin
+the way x86 firmware does before boot: swizzled through the bridges above the
+function (`pci_intx.h`) to the host bridge, whose INTA..INTD are QEMU `virt`'s
+SPIs 3..6, and the INTID written to the register (`pci_cfg_aarch64.c`). Above
+the kernel the line is read as on x86_64.
 
 MSI and MSI-X go through the GICv3 ITS (`its_aarch64.c`, `msi_aarch64.c`):
 vector slot `i` is EventID `i` and LPI 8192 + `i`, and the DeviceID is the

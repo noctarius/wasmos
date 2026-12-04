@@ -567,10 +567,6 @@ class TwoVirtioBlkDisksTest(unittest.TestCase):
         )
 
 
-@requires_arch(
-    "x86_64",
-    reason='no PCI INTx on aarch64 yet: legacy interrupts are not routed to GIC SPIs (docs/TASKS.md "arm64 Port")',
-)
 @requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class VirtioBlkIntxFallbackTest(unittest.TestCase):
     """With no MSI-X vectors on offer, the driver falls back to a routed INTx line.
@@ -656,10 +652,16 @@ class VirtioBlkIntxFallbackTest(unittest.TestCase):
     def _entropy(self, tag: str) -> bool:
         assert self.session is not None
         start = self.session.send_command(f"sv_probe entropy {tag}", timeout_s=20)
+        # The whole line, up to its end: the console delivers it in pieces, and a
+        # check on a partial line reads "entropy " without its "ok" as a failure.
+        # Regression: 2026-12-04-entropy-partial-line -- on aarch64_wasm3_smp
+        # under CI's TCG the check ran after "entropy " and before "ok" arrived,
+        # and failed a probe that had succeeded.
+        line = re.compile(
+            rb"\[sv-probe\] " + re.escape(tag.encode()) + rb" entropy [^\r\n]*\r?\n"
+        )
         self.assertTrue(
-            self.session.expect_from(
-                start, f"[sv-probe] {tag} entropy ".encode(), timeout_s=60
-            ),
+            self.session.expect_from(start, line, timeout_s=60),
             f"sv_probe did not report.\n--- tail ---\n{self.session.tail()}\n",
         )
         return f"[sv-probe] {tag} entropy ok".encode() in bytes(
@@ -716,7 +718,9 @@ class VirtioBlkIntxFallbackTest(unittest.TestCase):
         then never heard a completion, and every transfer ran to its deadline.
         """
         assert self.session is not None
-        unit = self._supervised_unit("virtio_blk@")
+        # The test disk's own unit, named by the slot _config_with_disk pins: on
+        # aarch64 the boot and image disks are virtio-blk too, each with a unit.
+        unit = self._supervised_unit("virtio_blk@pci:00:05.0")
         routed = self.session.syslog_tail(1 << 20).count(
             "[virtio-blk] irq routed line="
         )

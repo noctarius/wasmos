@@ -567,10 +567,6 @@ class TwoVirtioBlkDisksTest(unittest.TestCase):
         )
 
 
-@requires_arch(
-    "x86_64",
-    reason='no PCI INTx on aarch64 yet: legacy interrupts are not routed to GIC SPIs (docs/TASKS.md "arm64 Port")',
-)
 @requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class VirtioBlkIntxFallbackTest(unittest.TestCase):
     """With no MSI-X vectors on offer, the driver falls back to a routed INTx line.
@@ -716,7 +712,9 @@ class VirtioBlkIntxFallbackTest(unittest.TestCase):
         then never heard a completion, and every transfer ran to its deadline.
         """
         assert self.session is not None
-        unit = self._supervised_unit("virtio_blk@")
+        # The test disk's own unit, named by the slot _config_with_disk pins: on
+        # aarch64 the boot and image disks are virtio-blk too, each with a unit.
+        unit = self._supervised_unit("virtio_blk@pci:00:05.0")
         routed = self.session.syslog_tail(1 << 20).count(
             "[virtio-blk] irq routed line="
         )

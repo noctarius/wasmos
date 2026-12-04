@@ -566,7 +566,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         (void)virtio_modern_reset(&g_dev.vm);
         return WASMOS_ERR_DRIVER_DEVICE_INIT;
     }
-    if (!g_dev.msix_enabled && g_dev.ready && g_dev.irq < 16u && g_irq_endpoint >= 0) {
+    if (!g_dev.msix_enabled && g_dev.ready && g_dev.irq != WASMOS_PCI_IRQ_NOT_ROUTED &&
+        g_irq_endpoint >= 0) {
         if (wasmos_irq_route_ipc((int32_t)g_dev.irq, g_irq_endpoint) == 0) {
             g_irq_routed = 1;
             (void)printf("[virtio-rng] irq routed line=%u\n", (unsigned)g_dev.irq);

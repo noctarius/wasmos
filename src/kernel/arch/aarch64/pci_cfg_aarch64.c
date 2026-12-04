@@ -10,7 +10,21 @@
  * looks like through ECAM itself.
  *
  * Each access is one 32-bit load or store through arch_mmio_*, which a
- * hypervisor can emulate from the fault syndrome. */
+ * hypervisor can emulate from the fault syndrome.
+ *
+ * Legacy interrupts. UEFI on this platform leaves a function's Interrupt Line
+ * register (0x3C) at 0xFF, "unknown", where x86 firmware writes the IRQ the
+ * function's pin is wired to. A read of that register therefore routes the pin
+ * first, the way that firmware would: the pin is swizzled through every bridge
+ * above the function (pci_intx.h) to the host bridge, whose INTA..INTD are
+ * QEMU virt's SPIs 3..6 under the same swizzle (hw/arm/virt.c,
+ * create_pcie_irq_map), and the GIC INTID is written to the register and
+ * returned. Everything above the kernel reads the line as it would on x86
+ * (irq.h: an aarch64 irq_line is the INTID). A line already programmed is left
+ * as it is.
+ * TODO: the routing is QEMU virt's fixed wiring; other platforms describe it in
+ * the host bridge's ACPI _PRT (docs/TASKS.md, "Discover the platform from
+ * firmware tables"). */
 #include "arch/arch_pci.h"
 
 #include "acpi_aarch64.h"
@@ -19,6 +33,7 @@
 #include "klog.h"
 #include "memory.h"
 #include "paging.h"
+#include "pci_intx.h"
 
 /* MCFG (PCI Firmware 3.3, 4.1.2): the SDT header, 8 reserved bytes, then
  * 16-byte allocations. */
@@ -91,9 +106,103 @@ static uintptr_t ecam_address(uint16_t bdf, uint8_t reg) {
                        (reg & 0xFCu));
 }
 
-uint32_t arch_pci_cfg_read32(uint16_t bdf, uint8_t reg) {
+static uint32_t ecam_read_raw(uint16_t bdf, uint8_t reg) {
     uintptr_t addr = ecam_address(bdf, reg);
     return addr ? arch_mmio_read32(addr) : 0xFFFFFFFFu;
+}
+
+/* Configuration registers the INTx routing reads (PCI Local Bus 3.0, 6.1). */
+#define PCI_REG_ID 0x00u
+#define PCI_REG_HEADER 0x0Cu
+#define PCI_REG_BRIDGE_BUSES 0x18u
+#define PCI_REG_INTERRUPT 0x3Cu
+#define PCI_HEADER_TYPE(v) (((v) >> 16) & 0x7Fu)
+#define PCI_HEADER_MULTIFUNCTION(v) ((((v) >> 16) & 0x80u) != 0u)
+#define PCI_HEADER_TYPE_BRIDGE 1u
+#define PCI_INTX_LINE_UNKNOWN 0xFFu
+
+/* GIC INTID of the host bridge's INTA: QEMU virt's PCIe INTx are SPIs 3..6. */
+#define VIRT_PCI_INTX_INTID_BASE (32u + 3u)
+/* Bridges crossed before giving up: deeper than any real hierarchy, and a
+ * bound on a malformed bus numbering that loops. */
+#define PCI_INTX_MAX_DEPTH 32u
+
+static uint16_t make_bdf(uint32_t bus, uint32_t device, uint32_t function) {
+    return (uint16_t)((bus << 8) | (device << 3) | function);
+}
+
+/* The PCI-to-PCI bridge whose secondary bus is `bus`, searched on the buses
+ * numbered below it (firmware numbers a bridge's secondary above its own bus).
+ * Returns 1 and sets *out_bdf, or 0 when none is found. */
+static int ecam_find_bridge_to(uint8_t bus, uint16_t* out_bdf) {
+    for (uint32_t b = g_ecam_start_bus; b < bus; ++b) {
+        for (uint32_t d = 0; d < 32u; ++d) {
+            for (uint32_t f = 0; f < 8u; ++f) {
+                uint16_t bdf = make_bdf(b, d, f);
+                if ((ecam_read_raw(bdf, PCI_REG_ID) & 0xFFFFu) == 0xFFFFu) {
+                    if (f == 0) {
+                        break;
+                    }
+                    continue;
+                }
+                uint32_t header = ecam_read_raw(bdf, PCI_REG_HEADER);
+                if (PCI_HEADER_TYPE(header) == PCI_HEADER_TYPE_BRIDGE &&
+                    ((ecam_read_raw(bdf, PCI_REG_BRIDGE_BUSES) >> 8) & 0xFFu) == bus) {
+                    *out_bdf = bdf;
+                    return 1;
+                }
+                if (f == 0 && !PCI_HEADER_MULTIFUNCTION(header)) {
+                    break;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* The GIC INTID that pin `pin` (1..4) of function `bdf` raises, or 0 when the
+ * path to the host bridge cannot be traced. */
+static uint32_t ecam_intx_intid(uint16_t bdf, uint8_t pin) {
+    for (uint32_t depth = 0; depth < PCI_INTX_MAX_DEPTH; ++depth) {
+        uint8_t bus = (uint8_t)(bdf >> 8);
+        pin = pci_intx_swizzle(pin, (uint8_t)((bdf >> 3) & 0x1Fu));
+        if (bus == g_ecam_start_bus) {
+            return VIRT_PCI_INTX_INTID_BASE + (uint32_t)pin - 1u;
+        }
+        if (!ecam_find_bridge_to(bus, &bdf)) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/* `value` is the Interrupt Line/Pin register of `bdf` as read. A function that
+ * drives a pin and whose line is unknown gets the line routed, written back,
+ * and returned in place; any other value is returned unchanged. */
+static uint32_t ecam_route_intx(uint16_t bdf, uint32_t value) {
+    uint8_t pin = (uint8_t)((value >> 8) & 0xFFu);
+    if (pin < 1u || pin > 4u || (value & 0xFFu) != PCI_INTX_LINE_UNKNOWN) {
+        return value;
+    }
+    uint32_t intid = ecam_intx_intid(bdf, pin);
+    /* The register holds eight bits, and 0xFF is "unknown". */
+    if (intid == 0u || intid >= PCI_INTX_LINE_UNKNOWN) {
+        return value;
+    }
+    value = (value & ~0xFFu) | intid;
+    uintptr_t addr = ecam_address(bdf, PCI_REG_INTERRUPT);
+    if (addr) {
+        arch_mmio_write32(addr, value);
+    }
+    return value;
+}
+
+uint32_t arch_pci_cfg_read32(uint16_t bdf, uint8_t reg) {
+    uint32_t value = ecam_read_raw(bdf, reg);
+    if ((reg & 0xFCu) == PCI_REG_INTERRUPT && value != 0xFFFFFFFFu) {
+        value = ecam_route_intx(bdf, value);
+    }
+    return value;
 }
 
 void arch_pci_cfg_write32(uint16_t bdf, uint8_t reg, uint32_t value) {

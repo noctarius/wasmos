@@ -1358,7 +1358,7 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     // is routed to the loop's endpoint so an interrupt arrives as a message the
     // loop dispatches, like everything else this driver waits on.
     if (!g_dev.msix_enabled and !requestIntxEnable()) return;
-    if (!g_dev.msix_enabled and g_dev.irq < 16) {
+    if (!g_dev.msix_enabled and g_dev.irq != driver.pci_irq_not_routed) {
         if (driver.irqRoute(g_dev.irq, endpoint())) {
             g_dev.irq_routed = true;
             var line = driver.Line{};

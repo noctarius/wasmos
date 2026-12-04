@@ -241,9 +241,13 @@ whose reason names what is missing.
 - Stopping a CPU that spins with IRQs masked on a GIC with two security
   states: there Group 0 is the secure world's, and the stop would need a GICv3
   pseudo-NMI (priority masking through `ICC_PMR_EL1`).
-- Containment of an SError taken from EL0: it is asynchronous, so the process
-  current when it arrives need not be the one that caused it; deciding needs
-  the RAS syndrome (`aarch64_exception` TODO).
+- Containment of an uncorrected SError taken from EL0. The RAS syndrome
+  decides whether the system continues (`aarch64_serror_classify`: a corrected
+  error or a restartable unconsumed one resumes, every other SError is fatal),
+  but it does not name a culprit: the error is asynchronous, so the process
+  current when it arrives need not be the one that caused it. Ending only that
+  process needs error synchronization at exception entry (`aarch64_exception`
+  TODO).
 - Runtime mode setting through virtio-gpu, and virtio-gpu 3D.
 - A framebuffer for firmware without a GOP (x86_64's 0xCF8 scan has no
   counterpart), and console discovery from the SPCR in the kernel.

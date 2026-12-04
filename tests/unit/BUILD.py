@@ -373,6 +373,8 @@ TESTS = [
     (RUN, 'test_warp_compat_traits', []),
     (CC, 'test_warp_jmp', [*C11, '-O2', *HOST_ARCH_DEFS, '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_warp_jmp.c'), *HOST_WARP_JMP]),
     (RUN, 'test_warp_jmp', []),
+    (CC, 'test_serror_aarch64', [*C11, '-iquote', R('src/kernel'), '-iquote', R('tests/unit'), R('tests/unit/test_serror_aarch64.c'), R('src/kernel/arch/aarch64/serror_aarch64.c')]),
+    (RUN, 'test_serror_aarch64', []),
     (CC, 'test_warp_exception_checkpoint', [*C11, '-Wno-unused-parameter', *HOST_ARCH_DEFS, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SMP=1', '-DWASMOS_WASM_RUNTIME_WARP', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), '-iquote', R('src/kernel'), R('tests/unit/test_warp_exception_checkpoint.c'), R('src/kernel/warp/exception_checkpoint.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_warp_exception_checkpoint', []),
     (CC, 'test_warp_driver_ring3_call_policy', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_warp_driver_ring3_call_policy.c'), R('src/kernel/warp_driver_ring3_call_policy.c')]),

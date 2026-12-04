@@ -423,6 +423,14 @@ index.
 `ipc_select_wait` calls `sched_event_wait(&sel->event, 0)`.  When a sender
 fires `poll_notify`, `ipc_select_signal` calls `sched_event_wake_one(&sel->event)`.
 
+A set is level-triggered: `ipc_select_wait` reports an endpoint only when a
+scan of the watched queues finds it non-empty. `ready_ep` is a wake hint, never
+an answer. Every set watching an endpoint latches on every send, so when one
+endpoint sits in two sets and its message is drained through one, the other's
+latch names an empty endpoint; the wait consumes such a latch and scans again
+rather than reporting it, and returns `IPC_EMPTY` after a wake that finds
+nothing queued.
+
 **WASM host functions (`wasmos/api.h`):**
 
 ```c

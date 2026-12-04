@@ -2016,14 +2016,22 @@ Source: `architecture/19-virtual-terminal.md`,
   COM1 itself. The driver now keeps the FIFO, drains the UART before and after
   init, and the kernel never reads COM1. With one CPU under WARP the driver
   starts after the first prompt, so the first command of a session was lost.
-- [ ] [BUG][P2] The CLI does not park while idle: on a 1-CPU WARP boot
-  (`out/default` x86_64, `test_hello_go`'s session) the stall dump's thread
-  table shows `cli` and `vt` trading about 17,000 `VT_IPC_READ_REQ` /
-  `VT_IPC_RESP` pairs in about a minute with no input pending, while
-  `cli_idle_wait` (`src/services/cli/cli.c`) is meant to block until
-  `VT_IPC_INPUT_NOTIFY` or `CLI_IDLE_WAIT_MS` (1 s). Something keeps the idle
-  select ready. On one CPU it takes the time the rest of boot needs, which is
-  why the serial driver there starts after the first prompt.
+- [x] [BUG][P2] The CLI did not park while idle: `cli` and `vt` traded
+  `VT_IPC_READ_REQ` / `VT_IPC_RESP` pairs at full dispatch rate with no input
+  pending (~770,000 idle wakes in 90 s on `aarch64_warp_single` under HVF). The
+  CLI's vt endpoint is watched by two select sets, its reply set and its idle
+  set; every send latches both, the reply is drained through the reply set, and
+  `ipc_select_wait` then reported the idle set's stale latch as ready on an
+  empty endpoint -- and the READ_REQ that wake issued re-armed it. A latch found
+  after an empty scan is now re-verified by another scan, never reported as it
+  stands (`src/kernel/ipc.c`; `tests/unit/test_ipc.c` S29,
+  Regression: 2026-12-04-cli-idle-stale-latch). Stale latches are routine --
+  every event loop owns a set, and a second set over the same endpoint latches
+  on each message -- and the device manager depended on the spurious wakes: a
+  rules load left the PCI descriptor refresh due, which runs only at the top of
+  its loop, and the idle path parked untimed over it. Under the strict wait
+  every tree stalled after `/user` mounted; the idle path now goes round while
+  the refresh is due (`dm_rule_meta_refresh_due`).
 - [ ] [BUG][P2] Typed-ahead console input past about 256 bytes is lost. Lines
   typed in one write faster than the shell runs them stop arriving after
   roughly 250 bytes -- three 77-byte `echo` lines and part of a fourth -- and

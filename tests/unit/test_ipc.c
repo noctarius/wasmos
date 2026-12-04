@@ -1911,6 +1911,39 @@ static void test_two_sets_watching_one_endpoint_are_both_signalled(void) {
     ipc_endpoints_release_owner(ctx);
 }
 
+/* Regression: 2026-12-04-cli-idle-stale-latch -- an endpoint watched by two
+ * sets latches both on every send, and the message is drained through one of
+ * them. The other set's latch then names an endpoint that holds nothing, and
+ * its next wait reported that endpoint ready without blocking. The CLI watches
+ * its vt endpoint from a reply set and an idle set: every READ_REQ reply re-armed
+ * the idle latch, so the idle wait never parked and the shell traded READ_REQ /
+ * RESP pairs with the vt at full dispatch rate (~8,500 per second under HVF),
+ * starving everything else on a single CPU. */
+static void test_a_latch_drained_through_another_set_does_not_report_ready(void) {
+    uint32_t ctx = fresh_ctx();
+    uint32_t ep = 0, reply_set = 0, idle_set = 0;
+    (void)ipc_endpoint_create(ctx, &ep);
+    (void)ipc_select_listen(ctx, &ep, 1, &reply_set);
+    (void)ipc_select_listen(ctx, &ep, 1, &idle_set);
+    reset_threads();
+
+    CHECK(ksend(ep, 1u) == IPC_OK, "a reply arrives, signalling both sets");
+    uint32_t ready = 0;
+    CHECK(ipc_select_wait(reply_set, ctx, &ready, 0) == IPC_OK && ready == ep,
+          "the reply set reports it");
+    ipc_message_t got;
+    CHECK(ipc_recv_for(ctx, ep, &got) == IPC_OK, "and the reply is taken");
+
+    ready = 0xAAu;
+    CHECK(ipc_select_wait(idle_set, ctx, &ready, 0) == IPC_EMPTY,
+          "the idle set does not report the drained endpoint ready");
+    CHECK(g_yield_calls == 1, "its wait blocks instead of returning at once");
+
+    ipc_select_destroy(reply_set, ctx);
+    ipc_select_destroy(idle_set, ctx);
+    ipc_endpoints_release_owner(ctx);
+}
+
 static void test_a_full_set_reports_each_of_its_endpoints(void) {
     uint32_t ctx = fresh_ctx();
     uint32_t eps[IPC_SELECT_EPS_MAX];
@@ -3720,6 +3753,8 @@ int main(void) {
          test_re_blocking_on_the_same_endpoint_keeps_the_wait_list_intact},
         {"S16 two sets on one endpoint both signal",
          test_two_sets_watching_one_endpoint_are_both_signalled},
+        {"S29 a latch drained through another set does not report ready",
+         test_a_latch_drained_through_another_set_does_not_report_ready},
         {"S17 a full set reports each endpoint", test_a_full_set_reports_each_of_its_endpoints},
         {"S18 a collapsed latch still reports every ready endpoint",
          test_a_collapsed_latch_still_reports_every_ready_endpoint},

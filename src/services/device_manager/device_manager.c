@@ -3338,6 +3338,12 @@ static void dm_spawn_loop_init(void) {
     g_dm.spawn_endpoint = ep;
 }
 
+/* Whether the per-rule descriptors a rules load invalidated are to be refetched
+ * on the next pass of the main loop. */
+static int dm_rule_meta_refresh_due(void) {
+    return g_dm.pci_rule_meta_dirty && !g_dm.rule_spawn_pending && g_dm.registry_count > 0u;
+}
+
 static hw_spawn_target_t next_spawn_target(void) {
     if (g_dm.need_pci_bus) {
         return HW_SPAWN_PCI_BUS;
@@ -3716,7 +3722,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * spawn in flight drains the reply endpoint under it and corrupts
          * active_rule_spawn_* state. This loop is the one context that is
          * neither an event-handler callback nor mid-spawn. */
-        if (g_dm.pci_rule_meta_dirty && !g_dm.rule_spawn_pending && g_dm.registry_count > 0u) {
+        if (dm_rule_meta_refresh_due()) {
             load_pci_rule_metadata();
             queue_block_fs_rule_spawns();
         }
@@ -3978,6 +3984,13 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             drain_reply_endpoint_nonblocking(4);
             if (next_spawn_target() != HW_SPAWN_NONE) {
                 g_dm.phase = HW_PHASE_SPAWN;
+                continue;
+            }
+            /* A rules load above can leave the descriptor refresh due, and that
+             * refresh runs only at the top of this loop. It is work with no
+             * message behind it, so no wait below would ever end for it: go
+             * round instead of parking. */
+            if (dm_rule_meta_refresh_due()) {
                 continue;
             }
             /* Block on real events instead of yield-spinning (which pegged a CPU

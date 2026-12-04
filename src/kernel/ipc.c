@@ -1532,45 +1532,60 @@ int ipc_select_wait(uint32_t select_id, uint32_t owner_context_id, uint32_t* out
     }
 
     int find_rc = IPC_OK;
-    ksync_spinlock_lock(&g_select_table_lock);
-    ipc_select_t* sel = ipc_select_find(select_id, owner_context_id, &find_rc);
-    if (!sel) {
+    ipc_select_t* sel = 0;
+    for (;;) {
+        ksync_spinlock_lock(&g_select_table_lock);
+        sel = ipc_select_find(select_id, owner_context_id, &find_rc);
+        if (!sel) {
+            ksync_spinlock_unlock(&g_select_table_lock);
+            return find_rc;
+        }
+
+        /* Readiness is a property of the watched queues, so ask them first.
+         * The latch below is only a wake hint; it can be stale, collapsed, or
+         * never have been written (see ipc_select_scan_ready).  Running the scan
+         * here, under the table lock and before any event lock, keeps the
+         * file-wide lock order and opens no lost-wakeup window: a signal that
+         * lands between this scan and the event.lock acquisition below writes
+         * ready_ep under that lock, so the take below still sees it. */
+        if (ipc_select_scan_ready(sel, out_ready_ep)) {
+            ipc_select_clear_latch(sel);
+            ksync_spinlock_unlock(&g_select_table_lock);
+            return IPC_OK;
+        }
+
+        /* Acquire event.lock BEFORE releasing g_select_table_lock.  It does two
+         * jobs at once, and both are required.
+         *
+         * It closes the SMP lost-wakeup window around the block:
+         * ipc_select_signal holds event.lock while it writes ready_ep and calls
+         * sched_event_wake_one, so any signal firing after this point must wait
+         * until this thread is already in the wait_list inside sched_event_wait.
+         *
+         * It also puts the take below on the same lock the signal writes under.
+         * Reading ready_ep under g_select_table_lock instead races a concurrent
+         * signal and can overwrite the endpoint that signal just published with
+         * IPC_ENDPOINT_NONE, dropping that readiness entirely: the set then
+         * blocks until some *later* message arrives, and the queued one is never
+         * looked at. */
+        ksync_spinlock_lock(&sel->event.lock);
         ksync_spinlock_unlock(&g_select_table_lock);
-        return find_rc;
-    }
 
-    /* Readiness is a property of the watched queues, so ask them first.  The
-     * latch below is only a wake hint; it can be stale, collapsed, or never
-     * have been written (see ipc_select_scan_ready).  Running the scan here,
-     * under the table lock and before any event lock, keeps the file-wide lock
-     * order and opens no lost-wakeup window: a signal that lands between this
-     * scan and the event.lock acquisition below writes ready_ep under that
-     * lock, so the take-and-clear still sees it. */
-    if (ipc_select_scan_ready(sel, out_ready_ep)) {
-        ipc_select_clear_latch(sel);
-        ksync_spinlock_unlock(&g_select_table_lock);
-        return IPC_OK;
-    }
-
-    /* Acquire event.lock BEFORE releasing g_select_table_lock.  It does two
-     * jobs at once, and both are required.
-     *
-     * It closes the SMP lost-wakeup window around the block: ipc_select_signal
-     * holds event.lock while it writes ready_ep and calls
-     * sched_event_wake_one, so any signal firing after this point must wait
-     * until this thread is already in the wait_list inside sched_event_wait.
-     *
-     * It also puts the take-and-clear below on the same lock the signal writes
-     * under.  Reading ready_ep under g_select_table_lock instead races a
-     * concurrent signal and can overwrite the endpoint that signal just
-     * published with IPC_ENDPOINT_NONE, dropping that readiness entirely: the set then blocks until
-     * some *later* message arrives, and the queued one is never looked at. */
-    ksync_spinlock_lock(&sel->event.lock);
-    ksync_spinlock_unlock(&g_select_table_lock);
-
-    if (ipc_select_take_ready(sel, out_ready_ep)) {
+        /* A latch found after an empty scan is never reported as it stands.  It
+         * is either a signal that landed after the scan, whose message the next
+         * scan finds (a send enqueues before it signals, both under ep->lock),
+         * or a stale one whose message was drained elsewhere -- typically
+         * through another set watching the same endpoint, since every set on an
+         * endpoint latches on every send.  Reporting a stale latch makes the
+         * wait return at once on an empty endpoint; a caller that answers that
+         * by sending a request whose reply re-arms the latch never parks again.
+         * So the latch is consumed and the queues are asked once more.  Each
+         * extra pass consumes a signal raised after the previous scan. */
+        uint32_t hint = IPC_ENDPOINT_NONE;
+        if (!ipc_select_take_ready(sel, &hint)) {
+            break;
+        }
         ksync_spinlock_unlock(&sel->event.lock);
-        return IPC_OK;
     }
 
     /* sched_event_wait releases sel->event.lock before yielding. A non-zero
@@ -1598,11 +1613,13 @@ int ipc_select_wait(uint32_t select_id, uint32_t owner_context_id, uint32_t* out
         ksync_spinlock_unlock(&g_select_table_lock);
         return IPC_OK;
     }
-    ksync_spinlock_lock(&sel->event.lock);
+    /* Nothing queued after the wake: a timeout, a teardown, or a signal whose
+     * message another receiver took first.  The latch is dropped rather than
+     * reported, for the reason given above; a message that arrives after this
+     * scan is still queued, so the caller's next wait finds it. */
+    ipc_select_clear_latch(sel);
     ksync_spinlock_unlock(&g_select_table_lock);
-    int got = ipc_select_take_ready(sel, out_ready_ep);
-    ksync_spinlock_unlock(&sel->event.lock);
-    return got ? IPC_OK : IPC_EMPTY; /* EMPTY = spurious/timeout; caller retries */
+    return IPC_EMPTY; /* EMPTY = spurious/timeout; caller retries */
 }
 
 /* Convenience: create a select set watching `endpoints[0..count)`. Avoids each

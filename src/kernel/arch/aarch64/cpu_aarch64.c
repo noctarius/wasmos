@@ -14,6 +14,7 @@
 #include "memory.h"
 #include "memory_service.h"
 #include "process.h"
+#include "serror_aarch64.h"
 #include "syscall.h"
 
 void aarch64_irq(irq_frame_t* frame);
@@ -81,6 +82,17 @@ void arch_irq_frame_log(const irq_frame_t* frame) {
 #define VECTOR_EL0_SYNC 8u
 #define VECTOR_EL0_IRQ 9u
 #define VECTOR_EL0_FIQ 10u
+/* The low two bits of a vector index are its type; 3 is SError. */
+#define VECTOR_TYPE_MASK 3u
+#define VECTOR_TYPE_SERROR 3u
+
+/* Whether the PE implements FEAT_RAS: ID_AA64PFR0_EL1.RAS, bits [31:28], is
+ * non-zero (ARM ARM D17.2.67). */
+static int aarch64_ras_implemented(void) {
+    uint64_t pfr0;
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    return ((pfr0 >> 28) & 0xFu) != 0u;
+}
 
 /* The only FIQ is kpanic's stop request (gic_send_stop_others): capture the
  * interrupted state and halt. Ended first, since a panicking capture does not
@@ -171,15 +183,17 @@ static void terminate_el0(const char* what, uint64_t esr, uint64_t far, const ir
  * go to the GIC dispatch, and an SVC from EL0 to syscall_dispatch, whose result
  * returns in x0 (ELR already points past the SVC). Instruction and data aborts
  * go to the memory service. Every SYNCHRONOUS exception from EL0 that is not an
- * SVC or a resolved abort ends the process (terminate_el0). Anything else is
- * fatal: an EL1 exception that is not a resolvable abort, and an SError from
- * either level.
- * TODO: an SError taken from EL0 (an asynchronous external abort, for example
- * on a device or DMA window the process was granted) still panics the kernel.
- * It is asynchronous, so the process current when it is taken need not be the
- * one that caused it; containing it needs the RAS syndrome (ESR ISS.IDS/AET)
- * to decide whether the error is attributable and recoverable (docs/TASKS.md,
- * "arm64 Port"). */
+ * SVC or a resolved abort ends the process (terminate_el0). An SError from
+ * either level is decided by its RAS syndrome (aarch64_serror_classify): a
+ * corrected error is logged and the interrupted context resumes. Anything else
+ * is fatal: an EL1 exception that is not a resolvable abort, and every other
+ * SError.
+ * TODO: an uncorrected SError taken from EL0 (an asynchronous external abort,
+ * for example on a device or DMA window the process was granted) still panics
+ * the kernel rather than ending the process that caused it. It is
+ * asynchronous, so the process current when it is taken need not be that one;
+ * attributing it needs error synchronization (IESB / an ESB at exception
+ * entry) or the error record's address (docs/TASKS.md, "arm64 Port"). */
 void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
     if (kind == VECTOR_EL1_FIQ || kind == VECTOR_EL0_FIQ) {
         aarch64_fiq(frame);
@@ -212,6 +226,14 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
             return;
         }
         terminate_el0(is_abort ? "page fault" : "exception", esr, far, frame);
+        return;
+    }
+    if ((kind & VECTOR_TYPE_MASK) == VECTOR_TYPE_SERROR &&
+        aarch64_serror_classify(esr, aarch64_ras_implemented()) == AARCH64_SERROR_CONTINUE) {
+        klog_printf("[cpu] SError survived kind=%llu esr=%016llx elr=%016llx\n",
+                    (unsigned long long)kind,
+                    (unsigned long long)esr,
+                    (unsigned long long)frame->elr);
         return;
     }
     if (kind == VECTOR_EL1_SYNC) {

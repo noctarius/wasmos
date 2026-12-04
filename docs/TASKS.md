@@ -2559,14 +2559,22 @@ and the reason it prints names what is missing. Read
   probe panicked the kernel). An unaligned exclusive load is not probed:
   neither TCG nor HVF raises its alignment fault. Regression:
   2026-11-29-aarch64-el0-sync-panic.
-- [ ] [BUG][P2] An SError taken from EL0 panics the kernel on aarch64
-  (`aarch64_exception` TODO, `src/kernel/arch/aarch64/cpu_aarch64.c`). Every
-  SYNCHRONOUS EL0 exception ends only the process, but an SError -- for example
-  an asynchronous external abort on a device or DMA window a process was
-  granted -- still takes the fatal path. It is asynchronous, so the process
-  current when it is taken need not be the one that caused it; containing it
-  needs the RAS syndrome (ESR ISS.IDS/AET) to decide whether the error is
-  attributable and recoverable. Found by the PR #107 review.
+- [x] [BUG][P2] Every SError panicked the kernel on aarch64, including a
+  a corrected error (AET=CE), which the RAS syndrome reports so the PE can
+  continue. It is now logged and the interrupted context resumes; every other
+  SError stays fatal, UEO included, since there is no memory-failure handling
+  to contain a poisoned location when it is consumed
+  (`aarch64_serror_classify`, `src/kernel/arch/aarch64/serror_aarch64.c`;
+  `tests/unit/test_serror_aarch64.c`, Regression: 2026-12-04-serror-ce-panics).
+  Found by the PR #107 review.
+- [ ] [FEATURE][P2] End only the process behind an uncorrected SError taken
+  from EL0 on aarch64, instead of panicking (`aarch64_exception` TODO,
+  `src/kernel/arch/aarch64/cpu_aarch64.c`) -- for example an asynchronous
+  external abort on a device or DMA window the process was granted. The error
+  is asynchronous, so the process current when it is taken need not be the one
+  that caused it; attributing it needs error synchronization at exception entry
+  (IESB, or an ESB in the vectors) or the address in the RAS error record.
+  QEMU `virt` raises no RAS SErrors, so the path is reachable only on hardware.
 - [ ] [FEATURE][P3] virtio-tablet (absolute pointer): `virtio_input` refuses a
   device with only absolute axes, because `MOUSE_IPC_MOVE_NOTIFY` carries
   relative 8-bit deltas only. A tablet needs an absolute pointer event.

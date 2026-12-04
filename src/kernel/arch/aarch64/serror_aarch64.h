@@ -22,7 +22,9 @@ typedef enum {
     AARCH64_SERROR_FATAL = 1,
 } aarch64_serror_action_t;
 
-/* Disposition of the SError whose ESR_EL1 value is `esr`. */
-aarch64_serror_action_t aarch64_serror_classify(uint64_t esr);
+/* Disposition of the SError whose ESR_EL1 value is `esr`, on a PE that
+ * implements FEAT_RAS (ID_AA64PFR0_EL1.RAS != 0) when `ras_implemented` is
+ * non-zero. */
+aarch64_serror_action_t aarch64_serror_classify(uint64_t esr, int ras_implemented);
 
 #endif

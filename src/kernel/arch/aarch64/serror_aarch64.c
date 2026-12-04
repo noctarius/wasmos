@@ -9,7 +9,9 @@
 #define SERROR_DFSC_ASYNC 0x11u
 #define SERROR_AET_CE 0x6u
 
-/* Only an architected syndrome (IDS = 0) of an asynchronous SError
+/* Without FEAT_RAS the syndrome is not the RAS encoding, so no bit pattern in
+ * it establishes that an error was corrected: every SError is fatal. With RAS,
+ * only an architected syndrome (IDS = 0) of an asynchronous SError
  * (DFSC = 0x11) carries a meaningful AET, and of its values only CE -- an error
  * the hardware has already corrected, so no data was lost -- lets the PE
  * continue. UEO (uncorrected, not yet consumed) is survivable only with
@@ -20,8 +22,8 @@
  * containable; the rest are reserved. An IMPLEMENTATION DEFINED or
  * uncategorized syndrome says nothing, so it is fatal, which is also what a PE
  * without RAS reports. */
-aarch64_serror_action_t aarch64_serror_classify(uint64_t esr) {
-    if (ESR_EC(esr) != AARCH64_ESR_EC_SERROR || (esr & ESR_SERROR_IDS) != 0u ||
+aarch64_serror_action_t aarch64_serror_classify(uint64_t esr, int ras_implemented) {
+    if (!ras_implemented || ESR_EC(esr) != AARCH64_ESR_EC_SERROR || (esr & ESR_SERROR_IDS) != 0u ||
         ESR_SERROR_DFSC(esr) != SERROR_DFSC_ASYNC) {
         return AARCH64_SERROR_FATAL;
     }

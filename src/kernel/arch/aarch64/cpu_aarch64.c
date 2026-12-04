@@ -86,6 +86,14 @@ void arch_irq_frame_log(const irq_frame_t* frame) {
 #define VECTOR_TYPE_MASK 3u
 #define VECTOR_TYPE_SERROR 3u
 
+/* Whether the PE implements FEAT_RAS: ID_AA64PFR0_EL1.RAS, bits [31:28], is
+ * non-zero (ARM ARM D17.2.67). */
+static int aarch64_ras_implemented(void) {
+    uint64_t pfr0;
+    __asm__ volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+    return ((pfr0 >> 28) & 0xFu) != 0u;
+}
+
 /* The only FIQ is kpanic's stop request (gic_send_stop_others): capture the
  * interrupted state and halt. Ended first, since a panicking capture does not
  * return. Anything else Group 0 is ended and ignored. */
@@ -221,7 +229,7 @@ void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
         return;
     }
     if ((kind & VECTOR_TYPE_MASK) == VECTOR_TYPE_SERROR &&
-        aarch64_serror_classify(esr) == AARCH64_SERROR_CONTINUE) {
+        aarch64_serror_classify(esr, aarch64_ras_implemented()) == AARCH64_SERROR_CONTINUE) {
         klog_printf("[cpu] SError survived kind=%llu esr=%016llx elr=%016llx\n",
                     (unsigned long long)kind,
                     (unsigned long long)esr,

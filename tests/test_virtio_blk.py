@@ -652,10 +652,16 @@ class VirtioBlkIntxFallbackTest(unittest.TestCase):
     def _entropy(self, tag: str) -> bool:
         assert self.session is not None
         start = self.session.send_command(f"sv_probe entropy {tag}", timeout_s=20)
+        # The whole line, up to its end: the console delivers it in pieces, and a
+        # check on a partial line reads "entropy " without its "ok" as a failure.
+        # Regression: 2026-12-04-entropy-partial-line -- on aarch64_wasm3_smp
+        # under CI's TCG the check ran after "entropy " and before "ok" arrived,
+        # and failed a probe that had succeeded.
+        line = re.compile(
+            rb"\[sv-probe\] " + re.escape(tag.encode()) + rb" entropy [^\r\n]*\r?\n"
+        )
         self.assertTrue(
-            self.session.expect_from(
-                start, f"[sv-probe] {tag} entropy ".encode(), timeout_s=60
-            ),
+            self.session.expect_from(start, line, timeout_s=60),
             f"sv_probe did not report.\n--- tail ---\n{self.session.tail()}\n",
         )
         return f"[sv-probe] {tag} entropy ok".encode() in bytes(

@@ -227,6 +227,18 @@ ninja -C out/<dir> run-qemu-test   # boot gate, always
 ## Diagnosing a failure
 
 - Serial output is not always clean; `grep -a` rather than `grep`.
+- **A stray `F` inside a serial line of a CI log is a failing test, not
+  corruption.** The runner's unittest progress markers (`.` pass, `F` fail,
+  `E` error, `s` skip) share the log stream with the guest's serial output, so
+  `[sv-probe] intx-before entropy Fok` means a test failed at the moment
+  `entropy ` had arrived and `ok` had not. Find the test that failed at that
+  timestamp and ask what it had read so far; the test's own capture buffer
+  never contains the marker.
+- **Match a whole line, never a prefix followed by a check.** Expecting the
+  prefix of a line and then testing the buffer for its ending races the rest
+  of the line on a slow runner. Wait for the line's end -- `expect_from`
+  takes a compiled bytes regex, e.g. `rb"... entropy [^\r\n]*\r?\n"` -- and
+  only then inspect it (`_entropy` in `tests/test_supervisor.py`).
 - **A timed-out `expect` dumps every process's wait state** (`=== [stall-dump]`,
   `QemuSession.dump_stall_state`). Read it before adding markers: it is what
   found both process-manager <-> fs-manager wait cycles.

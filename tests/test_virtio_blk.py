@@ -93,7 +93,7 @@ def _why_the_command_produced_nothing(session, since: int, command: str = "") ->
     )
 
 
-def _virtio_disk_id(session) -> str:
+def _virtio_disk_id(session, since: int = 0) -> str:
     """The test disk's canonical id, as the guest reports it, checked against
     the unit its descriptor reports.
 
@@ -106,12 +106,17 @@ def _virtio_disk_id(session) -> str:
     opaque fingerprint of this string, so nothing can be decoded out of it and
     every tool names a disk this way instead.
     """
-    match = re.search(
+    # Waited for, not merely searched: blkinfo lists every disk, and on aarch64
+    # a harness disk's line can arrive before the test disk's.
+    line = re.compile(
         rb"\[blkinfo\] id=("
         + re.escape(TEST_DISK.encode())
-        + rb") driver=virtio-blk unit=(\d+)",
-        session.buf,
+        + rb") driver=virtio-blk unit=(\d+) "
     )
+    assert session.expect_from(
+        since, line, timeout_s=60
+    ), f"blkinfo reported no {TEST_DISK}"
+    match = line.search(bytes(session.buf[since:]))
     assert match is not None, f"blkinfo reported no {TEST_DISK}"
     disk_id = match.group(1).decode()
     id_unit = TEST_DISK_UNIT
@@ -228,7 +233,7 @@ class VirtioBlkTest(unittest.TestCase):
             "blkinfo did not enumerate the virtio disk"
             + _why_the_command_produced_nothing(self.session, mark, "blkinfo"),
         )
-        disk_id = _virtio_disk_id(self.session)
+        disk_id = _virtio_disk_id(self.session, mark)
         # LBA 1, not 0: the signature at LBA 0 is what the read test asserts on,
         # and a write there would make the two tests order-dependent.
         # --write names the disk, and refuses to run without one, so it can never

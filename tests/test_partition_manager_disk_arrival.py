@@ -258,6 +258,7 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
         units = [
             line.split()[0]
             for line in listing.decode("utf-8", errors="replace").splitlines()
+            if line.startswith("virtio_blk@")
         ]
         self.assertIn(
             DISK_UNIT, units, f"the disk's driver is a supervised unit:\n{listing!r}"

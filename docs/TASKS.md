@@ -518,6 +518,22 @@ Source: `architecture/06-memory-management.md`,
 - [ ] [CLEANUP][P3] Remove or wire up `g_mem_service_reply_endpoint`: memory_service
   registers and stores it, and nothing ever reads it
   (`src/kernel/memory_service.c`).
+- [ ] [BUG][P3] The early-log host calls copy the kernel log without the serial
+  lock: `serial_early_log_size` and `serial_early_log_copy` (`src/kernel/serial.c`,
+  callers in `src/kernel/wasm3/link.c` and `src/kernel/native_driver.c`) read
+  `kmsg` while another CPU appends, so the result can be torn, and on aarch64 the
+  bytes are not ordered against the size. `serial_kmsg_read` is the consistent
+  reader; the early-log path should go through it (bouncing in small chunks, as
+  it holds interrupts off). Found by the weak-memory audit.
+- [ ] [BUG][P3] Two stats/trace-only races on SMP: `nd_heap_set` guards
+  `g_nd_heap_pid`/`g_nd_heap_bytes` with `critical_section_enter`, which only
+  disables preemption on the calling CPU -- it neither masks interrupts nor
+  excludes other CPUs -- so two CPUs can claim the same empty slot and readers
+  can see a torn pid/bytes pair; the table needs a spinlock
+  (`src/kernel/native_driver.c`); `timer_poll` clears
+  `g_timer_log_pending` with a plain load and store that any CPU may race
+  (`src/kernel/timer.c`). Neither affects anything beyond memory statistics and
+  `WASMOS_TRACE` output. Found by the weak-memory audit.
 
 ## Scheduler, Threads, and IPC
 
@@ -700,6 +716,16 @@ and `architecture/33-completion-ports.md`.
   sanctioned blocking point per component, at the bottom of its loop -- and none in
   a call site, where blocking is what makes a component unable to service anything
   else while it waits.
+- [ ] [ENHANCEMENT][P3] `sched_event`'s timeout scan reads `t->state` of threads
+  on other CPUs with plain loads and without `g_thread_table_lock`
+  (`src/kernel/sched_event.c`, the RUNNING/READY/BLOCKED checks in the deadline
+  loop), while `thread_set_state` and `thread_wake_if_blocked`
+  (`src/kernel/thread.c`) write it with plain stores under that lock. The
+  decision is re-checked under the wake handshake, so no wrong outcome is
+  known, but it is a data race in the C model. Removing it takes both sides:
+  relaxed atomic loads in the scan AND atomic stores at every writer of
+  `t->state` (or the scan taking the table lock). Found by the weak-memory
+  audit.
 
 ## Runtime, Packaging, and Service Discovery
 
@@ -976,6 +1002,13 @@ Source: `architecture/13-runtime-and-packaging.md`,
   the live count; `wasi.random_get` fills zeros; `env.strlen` is wasm3-only;
   `wasm3_runtime_enter` disables preemption for the whole call while
   `warp_runtime_enter` does not.
+- [ ] [FEATURE][P3] Atomic read-modify-write for guests. wasm3 and WARP execute
+  the threads-proposal atomic loads, stores and fence only, so a guest built with
+  `-matomics` that emits an RMW fails to compile at spawn. The one in-tree RMW is
+  `wasmos_ringbuf_set_flags` (`src/drivers/include/wasmos/ringbuf.h` TODO),
+  called only by the native net-stack today. A guest caller needs either
+  single-writer flag words or RMW support in both runtimes, which would extend
+  the sanctioned atomics patch recorded in `AGENTS.md`.
 
 ## ABI, Code Generation, and Error Handling
 
@@ -2667,6 +2700,13 @@ and the reason it prints names what is missing. Read
   typed while no serial driver held COM1 yet and were lost, not a WARP
   scheduling stall. Fixed by the serial type-ahead change (#100,
   Regression: 2026-11-28-serial-typeahead-lost).
+- [ ] [FEATURE][P3] Cache maintenance for DMA on non-coherent aarch64 platforms.
+  `xfer_buffer_dma_sync` validates the mapping and range and does nothing else
+  (`src/kernel/xfer_buffer/xfer_buffer.c`); that is correct on QEMU `virt`, whose
+  DMA is cache-coherent, but a platform without coherent DMA needs clean
+  (`DC CVAC`) for to-device and invalidate (`DC IVAC`) for from-device, honouring
+  the sync direction the host call already carries. Found by the weak-memory
+  audit.
 - [ ] [TEST][P2] aarch64 counterparts of the inline x86_64 ring-3 probes (the
   smoke process and the fault probes with their policy verdict;
   `kernel_ring3_suite_runtime.c` TODO), and an arm64 battery axis with a CI
@@ -2732,6 +2772,15 @@ Source: `architecture/25-diagnostics-status.md`,
   gap to close on demand rather than a missing piece; and ship a standalone SDK
   build that does not borrow the host LLVM. Stage 2 (a native
   `wasm32-unknown-wasmos` LLVM triple) follows those.
+- [ ] [ENHANCEMENT][P3] Guest builds are not reproducible across hosts: clang's
+  wasm driver runs Binaryen `wasm-opt` after every link at `-O*` if one is on
+  `PATH` (for example `node_modules/.bin`), and skips it otherwise, so the same
+  tree produces different guest `.wasm` depending on the shell. Binaryen also
+  deletes `atomic.fence` (fences order only atomics in the wasm memory model),
+  which is why guest ordering uses atomic index accesses, never fences.
+  `--no-wasm-opt` everywhere was measured at ~30% larger guests (1.81 -> 2.35 MB);
+  the fix is to resolve one pinned `wasm-opt` in `./configure` and pass it
+  explicitly, or to fail when none is found.
 - [ ] [ENHANCEMENT][P3] Decide whether the 32 KiB layout budget
   (`WASMOS_ZIG_USER_VA_LIMIT`, enforced by `scripts/wasm_stack_check.py`) should be
   relaxed or dropped. The reason it existed is gone: it was documented as a

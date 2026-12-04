@@ -37,8 +37,8 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import (
     QemuSession,
     default_config,
-    requires_arch,
     requires_driver,
+    storage_layout,
 )
 
 # Content of scripts/wfs/hello.txt as mkfs_wfs placed it in the volume. Stored
@@ -62,13 +62,16 @@ WFS_HOLD_LINE = "[fs-wfs] holding a block transfer until the disk driver returns
 # reason, and the two must not collide.
 WFS_VIRTIO_ADDR = "0x6.0"
 WFS_VIRTIO_UNIT = 48
+WFS_VIRTIO_DISK_UNIT = "virtio_blk@pci:00:06.0"
+WFS_VIRTIO_PUBLISHED = f"[virtio-blk] published id=block:virtio-blk:{WFS_VIRTIO_UNIT} "
 
 
 def _config_with_wfs_over_virtio(wfs_image: str):
     """The standard device set plus build/wfs_virtio.img as a virtio-blk disk.
 
-    The ATA WFS drive stays attached too, so both mounts come up in one boot and
-    can be compared against each other rather than across runs.
+    The harness's own WFS drive (ATA on x86_64, virtio-blk on aarch64) stays
+    attached too, so both mounts come up in one boot and can be compared against
+    each other rather than across runs.
 
     snapshot=on for the same reason the ATA WFS drive carries it: a mount marks
     the volume dirty and the guest writes to it, so without a throwaway overlay
@@ -87,10 +90,6 @@ def _config_with_wfs_over_virtio(wfs_image: str):
     )
 
 
-@requires_arch(
-    "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
-)
 @requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class WfsOverVirtioBlkTest(unittest.TestCase):
     """A WFS volume mounts and reads over virtio-blk, matching the ATA mount."""
@@ -114,7 +113,8 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         )
         cls.session.start()
         cls.session.require_prompt()
-        # Both WFS backends, /wfs over ATA and /vwfs over virtio-blk, each
+        # Both WFS backends, /wfs on the harness's WFS disk and /vwfs on this
+        # test's, each
         # registered once: the prompt can precede the virtio disk's driver and
         # its volume rule.
         if not cls.session.await_output(b"[fs-wfs] fs.backend registered", count=2):
@@ -185,7 +185,7 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         self.assertRegex(log, r"\[supervisor\] boot complete at \d+ ms")
 
     def test_the_driver_claims_the_disk_as_its_own_identity(self):
-        """The virtio disk registers under its own canonical id, distinct from ATA's.
+        """The virtio disk registers under its own canonical id, distinct from /wfs's.
 
         Matched on the id rather than on a class instance: an instance is the
         FINGERPRINT of that id now, so asserting the number would test the hash
@@ -209,11 +209,11 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         that holds whichever way round they went. Hence mount= and id= together.
 
         The uuids are pinned by mkfs_wfs, so the expected pairing is fixed: /wfs
-        is WFS_IMAGE_UUID on the ATA drive, /vwfs is WFS_VIRTIO_IMAGE_UUID on the
-        virtio one.
+        is WFS_IMAGE_UUID on the harness's WFS disk, /vwfs is
+        WFS_VIRTIO_IMAGE_UUID on the one this test adds.
         """
         for mount, volume in (
-            (b"/wfs", b"volume:block:ata:2"),
+            (b"/wfs", f"volume:{storage_layout().wfs_disk}".encode()),
             (b"/vwfs", b"volume:block:virtio-blk:48"),
         ):
             self.assertIn(
@@ -243,10 +243,10 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         )
 
     def test_the_volume_mounts_over_virtio(self):
-        """fs_wfs mounted the virtio disk, not only the ATA one.
+        """fs_wfs mounted this test's virtio disk, not only the harness's WFS disk.
 
         Both mounts report the same marker, so this asserts the count: one for
-        /wfs over ATA and one for /vwfs over virtio. A single occurrence means the
+        /wfs and one for /vwfs. A single occurrence means the
         virtio rule did not fire or its driver refused the volume.
         """
         self.assertGreaterEqual(
@@ -345,13 +345,13 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         start = self.session.send_command("svc list", timeout_s=20)
         self.assertTrue(self.session.expect_from(start, b"wamos> ", timeout_s=30))
         listing = self.session.buf[start:].decode("utf-8", errors="replace")
-        units = [
-            line.split()[0]
-            for line in listing.splitlines()
-            if line.startswith("virtio_blk@")
-        ]
-        self.assertEqual(len(units), 1, f"one supervised virtio-blk driver:\n{listing}")
-        unit = units[0]
+        # The /vwfs disk's driver, named by its slot: on aarch64 every disk is
+        # virtio-blk, so "the" supervised virtio-blk unit is not unique.
+        units = [line.split()[0] for line in listing.splitlines() if line.split()]
+        self.assertIn(
+            WFS_VIRTIO_DISK_UNIT, units, f"the disk's driver is supervised:\n{listing}"
+        )
+        unit = WFS_VIRTIO_DISK_UNIT
         fs_pid_before = self._pid_of("fs-wfs")
         self.assertTrue(fs_pid_before, "ps lists the fs-wfs backends")
 
@@ -361,9 +361,7 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
         # successor -- or reach the successor. The read is whole, from the
         # same fs-wfs, so nothing remounted.
         for n in range(1, 4):
-            published = self.session.syslog_tail(1 << 20).count(
-                "[virtio-blk] published id="
-            )
+            published = self.session.syslog_tail(1 << 20).count(WFS_VIRTIO_PUBLISHED)
             start = self.session.send_command(f"svc kill {unit}", timeout_s=20)
             self.assertTrue(
                 self.session.expect_from(
@@ -377,7 +375,7 @@ class WfsOverVirtioBlkTest(unittest.TestCase):
             )
             log = self.session.syslog_tail(1 << 20)
             self.assertGreater(
-                log.count("[virtio-blk] published id="),
+                log.count(WFS_VIRTIO_PUBLISHED),
                 published,
                 f"the read completed, but not on a restarted driver ({n})",
             )

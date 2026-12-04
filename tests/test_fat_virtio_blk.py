@@ -12,7 +12,6 @@ label is one no rule mounts, so nothing but this test touches the volume.
 """
 
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -25,7 +24,6 @@ from scripts.make_gpt_image import build_fat16
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    requires_arch,
     requires_driver,
 )
 
@@ -46,7 +44,13 @@ FILES = [("BEFORE.TXT", BEFORE_TEXT)] + [
 HELD_TEXT = b"read while the disk driver was stopped"
 FILES.append(("HELD.TXT", HELD_TEXT))
 
-DISK_RE = re.compile(rb"\[virtio-blk\] published id=(block:virtio-blk:\d+)")
+# The disk's slot is pinned, and with it its identity: a virtio-blk unit is
+# (slot << 3) | function. On aarch64 the boot and image disks are virtio-blk as
+# well, so the disk under test is named, never found as "the" virtio disk.
+DISK_SLOT = 5
+DISK_ID = f"block:virtio-blk:{DISK_SLOT << 3}"
+DISK_UNIT = f"virtio_blk@pci:00:{DISK_SLOT:02X}.0"
+PUBLISHED = f"[virtio-blk] published id={DISK_ID} "
 # fs-fat's word that a transfer is waiting for the disk's next driver.
 HOLD_LINE = "[fat] holding a block transfer until the disk driver returns"
 
@@ -63,15 +67,11 @@ def _config_with_fat_disk(disk_path: str):
             "-drive",
             f"file={disk_path},format=raw,if=none,id=fatblk",
             "-device",
-            "virtio-blk-pci,drive=fatblk,id=fatblkdev",
+            f"virtio-blk-pci,drive=fatblk,id=fatblkdev,addr=0x{DISK_SLOT:x}.0",
         ),
     )
 
 
-@requires_arch(
-    "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
-)
 @requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class FatOverVirtioBlkRestartTest(unittest.TestCase):
     session: QemuSession | None = None
@@ -112,29 +112,25 @@ class FatOverVirtioBlkRestartTest(unittest.TestCase):
         """
         assert self.session is not None
         self.assertTrue(
-            self.session.expect(DISK_RE, timeout_s=90),
+            self.session.expect(PUBLISHED.encode(), timeout_s=90),
             "the virtio-blk driver never published its disk",
         )
-        match = DISK_RE.search(self.session.buf)
-        assert match is not None
-        disk_id = match.group(1).decode()
 
-        self._run(f"mount -t fat {MOUNT_POINT} {disk_id}", [b"mount: mounted"])
+        self._run(f"mount -t fat {MOUNT_POINT} {DISK_ID}", [b"mount: mounted"])
         self._run(f"cat {MOUNT_POINT}/before.txt", [BEFORE_TEXT])
 
         listing = self._run("svc list", [])
         units = [
             line.split()[0]
             for line in listing.decode("utf-8", errors="replace").splitlines()
-            if line.startswith("virtio_blk@")
         ]
-        self.assertEqual(
-            len(units), 1, f"one supervised virtio-blk driver:\n{listing!r}"
+        self.assertIn(
+            DISK_UNIT, units, f"the disk's driver is a supervised unit:\n{listing!r}"
         )
-        unit = units[0]
+        unit = DISK_UNIT
         for n in range(1, RESTARTS + 1):
             log = self.session.syslog_tail(1 << 20)
-            published = log.count("[virtio-blk] published id=")
+            published = log.count(PUBLISHED)
             self._run(f"svc kill {unit}", [f"svc: killing {unit}".encode()])
             # Read at once: a read that catches the driver down is held and
             # served by the successor. The same mount and the same fs-fat --
@@ -146,7 +142,7 @@ class FatOverVirtioBlkRestartTest(unittest.TestCase):
             )
             log = self.session.syslog_tail(1 << 20)
             self.assertGreater(
-                log.count("[virtio-blk] published id="),
+                log.count(PUBLISHED),
                 published,
                 f"the read completed, but not on a restarted driver ({n})",
             )

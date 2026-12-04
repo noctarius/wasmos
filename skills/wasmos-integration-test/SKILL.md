@@ -161,6 +161,19 @@ Points that repeatedly matter:
   slots). A test that would push a shared session past either fails the tests
   after it, not itself (`SupervisorTableTests`).
 
+### Naming disks
+
+The harness's disks differ by architecture -- ATA on x86_64, virtio-blk on
+aarch64 -- but have the same shape: an MBR boot disk (the ESP), a GPT `/user`
+disk and a raw WFS disk mounted at `/wfs`. Name them through
+`storage_layout()` (`scripts/qemu_test_framework.py`: `boot_disk`,
+`user_disk`, `wfs_disk`, their units and `driver`), never as `block:ata:N`
+literals. A disk the test adds gets a pinned slot (`addr=0x5.0`) and is named
+by it -- a virtio-blk unit is `(slot << 3) | function` -- never found as "the"
+virtio disk or "the one" `virtio_blk@` unit: on aarch64 there are several.
+Slots 5, 6 and 7 are taken by existing tests; 0x4 and 0x1a..0x1e by the
+harness and its console and input devices.
+
 ## Step 2: Assign it to a battery
 
 Add the filename to the right battery's `files` list in `tests/batteries.json`,

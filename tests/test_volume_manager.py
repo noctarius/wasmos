@@ -4,13 +4,15 @@
 `block` answers "what storage exists". That does not settle what holds a
 filesystem, in either direction: a partition-table entry may hold none, and a
 disk with no table may hold one. This boot has one instance of each, so the two
-questions have visibly different answers:
+questions have visibly different answers. The disks are the harness's own
+(`storage_layout`: ATA on x86_64, virtio-blk on aarch64), with the same shape on
+both:
 
-    block:ata:0    MBR disk        -> no volume; its partition is the volume
-    block:ata:0p1  FAT, "QEMU VVFAT" -> volume  (the ESP)
-    block:ata:1    GPT disk        -> no volume; its partition is the volume
-    block:ata:1p1  FAT, "USER"     -> volume  (/user)
-    block:ata:2    raw WFS, no table -> volume (the case `partition` cannot reach)
+    boot disk      MBR disk          -> no volume; its partition is the volume
+    boot disk p1   FAT, "QEMU VVFAT" -> volume  (the ESP)
+    user disk      GPT disk          -> no volume; its partition is the volume
+    user disk p1   FAT, "USER"       -> volume  (/user)
+    WFS disk       raw WFS, no table -> volume (the case `partition` cannot reach)
 
 The last row is why this layer exists. `SUBSYSTEM=="partition"` got mount policy
 as far as matching a partition's label, and a formatted disk with no table at all
@@ -19,7 +21,12 @@ is outside what that can name. See architecture/37-volume-manager.md.
 
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, requires_arch
+from scripts.qemu_test_framework import QemuSession, default_config, storage_layout
+
+LAYOUT = storage_layout()
+BOOT = LAYOUT.boot_disk
+USER = LAYOUT.user_disk
+WFS = LAYOUT.wfs_disk
 
 # Written by QEMU's vvfat into the ESP's FAT boot sector, padded to 11 bytes on
 # disk. `tests/unit/fixtures_disk_images.zig` carries the same bytes. It is NOT
@@ -33,10 +40,6 @@ ESP_LABEL = "QEMU VVFAT"
 USER_LABEL = "USER"
 
 
-@requires_arch(
-    "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
-)
 class VolumeManagerTest(unittest.TestCase):
     """Volumes are published for what holds a filesystem, and only for that."""
 
@@ -68,13 +71,13 @@ class VolumeManagerTest(unittest.TestCase):
 
         The label is the point. An MBR carries no partition label and no PARTUUID,
         so at the block layer this volume's only identity is its position --
-        `ata:0p1`. The FAT boot sector inside it does carry one, which is exactly
+        the boot disk's p1. The FAT boot sector inside it does carry one, which is exactly
         the identity the block layer cannot see and this one can.
         """
         assert self.session is not None
         self.assertTrue(
             self.session.expect(
-                f"[volume-manager] volume id=volume:block:ata:0p1 fstype=fat "
+                f"[volume-manager] volume id=volume:{BOOT}p1 fstype=fat "
                 f"label={ESP_LABEL}".encode(),
                 timeout_s=90,
             ),
@@ -86,7 +89,7 @@ class VolumeManagerTest(unittest.TestCase):
         assert self.session is not None
         self.assertTrue(
             self.session.expect(
-                f"[volume-manager] volume id=volume:block:ata:1p1 fstype=fat "
+                f"[volume-manager] volume id=volume:{USER}p1 fstype=fat "
                 f"label={USER_LABEL}".encode(),
                 timeout_s=90,
             ),
@@ -96,7 +99,7 @@ class VolumeManagerTest(unittest.TestCase):
     def test_a_raw_disk_holding_wfs_becomes_a_volume(self) -> None:
         """The case the block layer cannot express, and the reason for this layer.
 
-        ATA unit 2 is a WFS filesystem written straight to the device with no
+        The WFS disk holds a filesystem written straight to the device with no
         partition table. The partition manager publishes nothing for it -- there
         is no table to parse -- so no `SUBSYSTEM=="partition"` rule can ever name
         it, and a `SUBSYSTEM=="block"` rule can only name it by disk and unit.
@@ -105,7 +108,7 @@ class VolumeManagerTest(unittest.TestCase):
         assert self.session is not None
         self.assertTrue(
             self.session.expect(
-                b"[volume-manager] volume id=volume:block:ata:2 fstype=wfs",
+                f"[volume-manager] volume id=volume:{WFS} fstype=wfs".encode(),
                 timeout_s=90,
             ),
             "the raw WFS disk published no volume. The partition manager reports "
@@ -122,7 +125,7 @@ class VolumeManagerTest(unittest.TestCase):
         mountable things covering the same sectors -- /boot would appear twice.
         """
         assert self.session is not None
-        for device, scheme in ((b"block:ata:0", b"mbr"), (b"block:ata:1", b"gpt")):
+        for device, scheme in ((BOOT.encode(), b"mbr"), (USER.encode(), b"gpt")):
             self.assertTrue(
                 self.session.expect(
                     b"[volume-manager] device probed id="
@@ -134,7 +137,7 @@ class VolumeManagerTest(unittest.TestCase):
                 f"{device!r} was not reported as carrying a {scheme!r} table",
             )
             # The trailing space matters: without it this also matches
-            # `volume:block:ata:0p1`, which is the volume that SHOULD exist.
+            # `volume:<boot disk>p1`, which is the volume that SHOULD exist.
             self.assertNotIn(
                 b"volume id=volume:" + device + b" ",
                 self.session.buf,
@@ -174,7 +177,7 @@ class VolumeManagerTest(unittest.TestCase):
         system came from, so the bootloader reads the HARDDRIVE node of its own
         device path and the kernel publishes the LBA range.
 
-        Asserted on the PARTITION (`ata:0p1`), which is the point: /boot mounts
+        Asserted on the PARTITION (the boot disk's p1), which is the point: /boot mounts
         the volume, so fs_fat is handed a device whose LBA 0 is a boot sector and
         has no table to read.
         """
@@ -186,8 +189,10 @@ class VolumeManagerTest(unittest.TestCase):
         )
         self.assertTrue(
             self.session.expect(
-                b"[device-manager] volume rule queued mount=/boot "
-                b"id=volume:block:ata:0p1 on block:ata:0p1",
+                (
+                    "[device-manager] volume rule queued mount=/boot "
+                    f"id=volume:{BOOT}p1 on {BOOT}p1"
+                ).encode(),
                 timeout_s=90,
             ),
             "/boot did not bind to the ESP volume -- the boot partition reached "
@@ -243,7 +248,7 @@ class VolumeManagerTest(unittest.TestCase):
         assert self.session is not None
         self.assertTrue(
             self.session.expect(
-                b"[device-manager] volume add id=volume:block:ata:2 fstype=",
+                f"[device-manager] volume add id=volume:{WFS} fstype=".encode(),
                 timeout_s=90,
             ),
             "the WFS volume never reached the device-manager inventory -- the "
@@ -270,8 +275,10 @@ class VolumeManagerTest(unittest.TestCase):
         assert self.session is not None
         self.assertTrue(
             self.session.expect(
-                b"[device-manager] volume rule queued mount=/wfs "
-                b"id=volume:block:ata:2 on block:ata:2",
+                (
+                    "[device-manager] volume rule queued mount=/wfs "
+                    f"id=volume:{WFS} on {WFS}"
+                ).encode(),
                 timeout_s=90,
             ),
             "no volume rule fired for the WFS volume -- it was published but "

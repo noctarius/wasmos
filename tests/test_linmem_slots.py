@@ -12,11 +12,12 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config
 
-# The boot peaks at about 28 slots (transient apps included) on both runtimes,
-# and the process table (64) leaves about 28 spawns once the prompt is up, so 36
-# boots cleanly and runs out long before the process table does. The test reads
-# the pool back and fails with the numbers if that stops being true.
-SLOT_LIMIT = 36
+# Once the prompt is up the boot holds 33 slots on x86_64 and 36 on aarch64,
+# which runs more drivers (virtio-gpu, two virtio-input devices, and virtio-blk
+# for every disk) -- measured on both runtimes. 48 boots cleanly with room for a
+# dozen spawns, and runs out long before the process table (64) does. The test
+# reads the pool back and fails with the numbers if that stops being true.
+SLOT_LIMIT = 48
 REFUSED = b"has no slot (none free, or commit failed); refusing the module"
 SLOTS_LINE = re.compile(rb"slots:\s+(\d+) used of (\d+) \(pool (\d+)\)")
 

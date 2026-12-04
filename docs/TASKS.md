@@ -2519,9 +2519,10 @@ and the reason it prints names what is missing. Read
   neither TCG nor HVF raises its alignment fault. Regression:
   2026-11-29-aarch64-el0-sync-panic.
 - [x] [BUG][P2] Every SError panicked the kernel on aarch64, including a
-  corrected error (AET=CE) and a restartable one not yet consumed (UEO), which
-  the RAS syndrome reports so the PE can continue. Both are now logged and the
-  interrupted context resumes; every other SError stays fatal
+  a corrected error (AET=CE), which the RAS syndrome reports so the PE can
+  continue. It is now logged and the interrupted context resumes; every other
+  SError stays fatal, UEO included, since there is no memory-failure handling
+  to contain a poisoned location when it is consumed
   (`aarch64_serror_classify`, `src/kernel/arch/aarch64/serror_aarch64.c`;
   `tests/unit/test_serror_aarch64.c`, Regression: 2026-12-04-serror-ce-panics).
   Found by the PR #107 review.

@@ -34,18 +34,19 @@ static uint64_t serror(uint64_t aet, uint64_t dfsc) {
 }
 
 /* Regression: 2026-12-04-serror-ce-panics -- every SError panicked the kernel,
- * including a corrected error and a restartable one not yet consumed, which the
- * RAS syndrome reports precisely so the PE can carry on. On RAS hardware a single
- * corrected ECC event, or one the system recovers by itself, took the machine
- * down. */
-static void test_corrected_and_unconsumed_errors_continue(void) {
+ * including a corrected error, which the RAS syndrome reports precisely so the
+ * PE can carry on: no data was lost. On RAS hardware a single corrected ECC
+ * event took the machine down. */
+static void test_a_corrected_error_continues(void) {
     CHECK(aarch64_serror_classify(serror(AET_CE, DFSC_ASYNC)) == AARCH64_SERROR_CONTINUE,
           "a corrected error (CE) continues");
-    CHECK(aarch64_serror_classify(serror(AET_UEO, DFSC_ASYNC)) == AARCH64_SERROR_CONTINUE,
-          "a restartable error not yet consumed (UEO) continues");
 }
 
-static void test_uncontained_errors_are_fatal(void) {
+static void test_uncorrected_errors_are_fatal(void) {
+    /* Survivable only with memory-failure handling that contains the poisoned
+     * location when it is consumed, which this kernel does not have. */
+    CHECK(aarch64_serror_classify(serror(AET_UEO, DFSC_ASYNC)) == AARCH64_SERROR_FATAL,
+          "an uncorrected error not yet consumed (UEO) is fatal");
     CHECK(aarch64_serror_classify(serror(AET_UC, DFSC_ASYNC)) == AARCH64_SERROR_FATAL,
           "an uncontainable error (UC) is fatal");
     CHECK(aarch64_serror_classify(serror(AET_UEU, DFSC_ASYNC)) == AARCH64_SERROR_FATAL,
@@ -74,8 +75,8 @@ static void test_syndromes_without_an_architected_aet_are_fatal(void) {
 
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
-        WASMOS_TEST_CASE(test_corrected_and_unconsumed_errors_continue),
-        WASMOS_TEST_CASE(test_uncontained_errors_are_fatal),
+        WASMOS_TEST_CASE(test_a_corrected_error_continues),
+        WASMOS_TEST_CASE(test_uncorrected_errors_are_fatal),
         WASMOS_TEST_CASE(test_syndromes_without_an_architected_aet_are_fatal),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));

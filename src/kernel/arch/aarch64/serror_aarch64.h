@@ -15,11 +15,10 @@
 #define AARCH64_ESR_EC_SERROR 0x2Fu
 
 typedef enum {
-    /* The error was corrected, or is restartable and has not been consumed:
-     * the interrupted context resumes. */
+    /* The error was corrected: the interrupted context resumes. */
     AARCH64_SERROR_CONTINUE = 0,
-    /* Uncontainable, unrecoverable, or not described by an architected
-     * syndrome: the system stops. */
+    /* Uncorrected, or not described by an architected syndrome: the system
+     * stops. */
     AARCH64_SERROR_FATAL = 1,
 } aarch64_serror_action_t;
 

@@ -177,9 +177,9 @@ static void terminate_el0(const char* what, uint64_t esr, uint64_t far, const ir
  * go to the memory service. Every SYNCHRONOUS exception from EL0 that is not an
  * SVC or a resolved abort ends the process (terminate_el0). An SError from
  * either level is decided by its RAS syndrome (aarch64_serror_classify): a
- * corrected error, or a restartable one not yet consumed, is logged and the
- * interrupted context resumes. Anything else is fatal: an EL1 exception that
- * is not a resolvable abort, and every other SError.
+ * corrected error is logged and the interrupted context resumes. Anything else
+ * is fatal: an EL1 exception that is not a resolvable abort, and every other
+ * SError.
  * TODO: an uncorrected SError taken from EL0 (an asynchronous external abort,
  * for example on a device or DMA window the process was granted) still panics
  * the kernel rather than ending the process that caused it. It is

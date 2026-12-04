@@ -243,7 +243,7 @@ whose reason names what is missing.
   pseudo-NMI (priority masking through `ICC_PMR_EL1`).
 - Containment of an uncorrected SError taken from EL0. The RAS syndrome
   decides whether the system continues (`aarch64_serror_classify`: a corrected
-  error or a restartable unconsumed one resumes, every other SError is fatal),
+  error resumes, every other SError is fatal),
   but it does not name a culprit: the error is asynchronous, so the process
   current when it arrives need not be the one that caused it. Ending only that
   process needs error synchronization at exception entry (`aarch64_exception`

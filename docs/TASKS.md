@@ -526,9 +526,11 @@ Source: `architecture/06-memory-management.md`,
   reader; the early-log path should go through it (bouncing in small chunks, as
   it holds interrupts off). Found by the weak-memory audit.
 - [ ] [BUG][P3] Two stats/trace-only races on SMP: `nd_heap_set` guards
-  `g_nd_heap_pid`/`g_nd_heap_bytes` with `critical_section_enter`, which masks
-  only the local CPU, so two CPUs can claim the same empty slot and readers can
-  see a torn pid/bytes pair (`src/kernel/native_driver.c`); `timer_poll` clears
+  `g_nd_heap_pid`/`g_nd_heap_bytes` with `critical_section_enter`, which only
+  disables preemption on the calling CPU -- it neither masks interrupts nor
+  excludes other CPUs -- so two CPUs can claim the same empty slot and readers
+  can see a torn pid/bytes pair; the table needs a spinlock
+  (`src/kernel/native_driver.c`); `timer_poll` clears
   `g_timer_log_pending` with a plain load and store that any CPU may race
   (`src/kernel/timer.c`). Neither affects anything beyond memory statistics and
   `WASMOS_TRACE` output. Found by the weak-memory audit.
@@ -715,11 +717,15 @@ and `architecture/33-completion-ports.md`.
   a call site, where blocking is what makes a component unable to service anything
   else while it waits.
 - [ ] [ENHANCEMENT][P3] `sched_event`'s timeout scan reads `t->state` of threads
-  on other CPUs with plain loads (`src/kernel/sched_event.c`, the
-  RUNNING/READY/BLOCKED checks in the deadline loop). The decision is re-checked
-  under the wake handshake, so no wrong outcome is known, but the reads are data
-  races in the C model; they should be relaxed atomic loads. Found by the
-  weak-memory audit.
+  on other CPUs with plain loads and without `g_thread_table_lock`
+  (`src/kernel/sched_event.c`, the RUNNING/READY/BLOCKED checks in the deadline
+  loop), while `thread_set_state` and `thread_wake_if_blocked`
+  (`src/kernel/thread.c`) write it with plain stores under that lock. The
+  decision is re-checked under the wake handshake, so no wrong outcome is
+  known, but it is a data race in the C model. Removing it takes both sides:
+  relaxed atomic loads in the scan AND atomic stores at every writer of
+  `t->state` (or the scan taking the table lock). Found by the weak-memory
+  audit.
 
 ## Runtime, Packaging, and Service Discovery
 

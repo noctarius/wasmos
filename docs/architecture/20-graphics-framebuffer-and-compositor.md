@@ -674,16 +674,69 @@ typedef struct ui_context {
 
 Initial capacity: `UI_COMPONENTS_INITIAL_CAP = 16`.
 
-#### Key API Functions
+#### Event model: one endpoint, one loop, no blocking
 
-- `ui_loop_handle_ipc(ctx, msg)` — consume compositor event pushes
-  (`GFX_IPC_PUSH_EVENT` key/pointer/resize/close events).
-- `ui_loop_drain(ctx)` — layout + render root component + `PRESENT_WINDOW`.
-- `ui_mark_dirty(ctx)` — schedule repaint on next drain.
-- `ui_font_measure_text(ctx, text, ...)` — measure string width/height
-  via FONT IPC.
-- `ui_draw_text_clip(ctx, x, y, text, color, clip)` — rasterize and
-  alpha-blend text into compositor buffer within clip rect.
+A libui window never waits for a reply. `ui_context_t` holds a
+`wasmos_sys_event_loop_t` whose receiver is the window's event endpoint: the
+compositor pushes the window's events there, and every request libui makes
+(compositor and font service) is sent from it as an intent, so a reply finds
+its continuation by request id and events reach the `GFX_IPC_PUSH_EVENT`
+handler. An app registers its own handlers and sends its own requests on the
+same loop (`ui_loop(ctx)`); the explorer's filesystem and process-manager
+traffic and the menu bar's window list run there.
+
+**Menu popups** (`libui_menu_item.h`) are compositor windows of their own, each
+a small state machine on the same loop: CREATE_WINDOW (from the event
+endpoint, so the popup's events reach the loop), SET_WINDOW_FLAGS with
+INVISIBLE, MOVE_WINDOW, GET_SURFACE_SPEC, ATTACH_SURFACE, then paint and
+present; the first successful present reveals the popup and, for a top-level
+menu, focuses it. A close hands the popup's window and surface to a teardown
+record (DESTROY_WINDOW, DETACH_SURFACE, release) and the item can open again at
+once; a close while the popup is still opening takes effect at its next reply.
+Destroying a menu item cancels the requests still in flight for its popup.
+
+- `ui_open(ctx, proc_endpoint, w, h, on_ready, user)` /
+  `ui_open_menu_bar(ctx, proc_endpoint, on_ready, user)` — zero the context,
+  create the root at once, and start opening: await the `gfx` and `font` names
+  (name watches), `CREATE_WINDOW` (the menu bar first asks for the display
+  width and afterwards sets its flags and position), the surface exchange, and
+  `OPEN_FONT`, each step the continuation of the previous reply. `on_ready`
+  reports `WASMOS_ERR_NONE` or the failing step's code.
+- `ui_run(ctx)` — repaint when dirty and park on the loop until the window
+  closes, then destroy it through the loop.
+- `ui_pump(ctx)` — handle what is queued and repaint without parking, for an
+  app with its own outer wait (menu_bar's clock tick, gfx_smoke's raw windows).
+- `ui_loop_drain(ctx)` — lay out, render and send `PRESENT_WINDOW` as an
+  intent; at most one present is in flight.
+- `ui_window_set_title(ctx, title)` — records the title; it is sent once the
+  window exists, the latest one only.
+- `ui_destroy(ctx)` — release everything without waiting.
+
+**Surface exchange.** The first surface and every resize run one chain:
+`GET_SURFACE_SPEC`, acquire + lend READ + map, `ATTACH_SURFACE`. The previous
+surface is detached only after a present of its successor succeeds (DETACH is
+refused while a surface is current) and released when the DETACH is answered.
+A resize arriving mid-chain is applied when the chain ends.
+
+**Text: the run cache** (`libui_text.h`). Layout and drawing read only a
+per-window cache of rendered runs keyed by (font handle, UTF-8 string): metrics
+plus an owned copy of the coverage mask. A missing run is queued and drawn as
+nothing (width 0) that frame. The queue is fetched one run at a time —
+`MEASURE_GLYPH`, then `RASTER_GLYPH_INTO` for a run with ink — through the
+window's two lent scratch buffers; a finished run marks the window dirty.
+Ready runs are evicted least-recently-drawn first beyond
+`UI_TEXT_CACHE_BYTES` (256 KiB); a refused run is kept as failed and not
+retried. A frame that drew missing text is held back for up to
+`UI_TEXT_HOLD_TICKS` (100 ms) so labels do not flash in, then presented with
+what it has.
+
+#### Other API functions
+
+- `ui_loop_handle_ipc(ctx, msg)` — the event dispatcher (key, pointer, resize,
+  close) behind the loop's `GFX_IPC_PUSH_EVENT` handler.
+- `ui_mark_dirty(ctx)` — schedule a repaint.
+- `ui_measure_text_width(ctx, text)` / `ui_draw_text_clip(ctx, x, y, text,
+  color, clip)` — read the run cache.
 
 Scroll/list views support drag-based vertical scroll with clipped viewport
 composition. Text inputs handle printable characters and backspace. Button

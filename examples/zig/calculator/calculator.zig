@@ -7,7 +7,7 @@
 ///
 /// Worth copying for a new libui app:
 ///   - `libui.Context.init` takes the process-manager endpoint (startup
-///     argument 0) and a caller-owned reply endpoint;
+///     argument 0) and returns at once; the window opens while the loop runs;
 ///   - components are created detached and linked with `appendChild`, so the
 ///     tree is built explicitly rather than by nesting;
 ///   - `style` writes bg and fg unconditionally and the rest only when
@@ -444,7 +444,7 @@ pub fn main() u8 {
 
     g_calc.init();
 
-    var ui = libui.Context.init(proc_ep, wasmos.ipc.createEndpoint() catch return 1, WINDOW_CONTENT_W, WINDOW_CONTENT_H) catch return 1;
+    var ui = libui.Context.init(proc_ep, WINDOW_CONTENT_W, WINDOW_CONTENT_H) catch return 1;
     ui.setTitle("Calculator");
 
     const root = ui.rootId();

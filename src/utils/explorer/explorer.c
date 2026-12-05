@@ -12,16 +12,16 @@
  * The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once the window
  * is closed, 1 if the endpoints or the UI could not be created.
  *
- * Event model. explorer never blocks on a reply of its own. One select set
- * watches three endpoints: the compositor's event endpoint, the reply endpoint
- * of every fs-manager request and the reply endpoint of every process-manager
- * request. Each pass of the main loop drains all three without blocking,
- * repaints if anything changed, and only then waits on the set. A request
- * records what its answer belongs to (its request id and the step it serves)
- * and returns to the loop; the answer advances the step machine when it
- * arrives. The window keeps repainting and taking input while the filesystem
- * or the process manager is slow. libui's own compositor and font requests are
- * still synchronous inside libui and are outside this model.
+ * Event model. explorer never blocks on a reply. It runs on the window's own
+ * event loop (ui_loop): the compositor's events, libui's own replies, and the
+ * answers to explorer's fs-manager and process-manager requests all arrive on
+ * the window's endpoint, which those requests are sent from. Each pass of the
+ * main loop repaints if anything changed and then parks on the loop. A request
+ * records what its answer belongs to (its request id, from a range of its own,
+ * and the step it serves) and returns to the loop; the answer, delivered to a
+ * handler for its message type, advances the step machine. The window keeps
+ * repainting and taking input while the filesystem or the process manager is
+ * slow.
  *
  * Filesystem protocol (docs/architecture/18-filesystem-stack.md). fs-manager
  * owns the working directory: a READDIR lists it and a CHDIR moves it, so
@@ -120,11 +120,8 @@ static int32_t g_tree_id = -1;
 static int32_t g_list_id = -1;
 static int32_t g_status_id = -1;
 
-static int32_t g_select = -1;
 static int32_t g_fs_endpoint = -1;
-static int32_t g_fs_reply_endpoint = -1;
 static int32_t g_proc_endpoint = -1;
-static int32_t g_proc_reply_endpoint = -1;
 static int32_t g_verbose = 0;
 
 /* The directory the window shows. Changes only when a listing completes. */
@@ -133,7 +130,10 @@ static explorer_entries_t g_entries;
 
 /* The fs request in flight. */
 static explorer_step_t g_step = STEP_IDLE;
-static int32_t g_fs_request_id = 1;
+/* Request ids of explorer's own requests, from ranges well clear of the ids
+ * libui's intents take on the same endpoint (UI_REQ_BASE upwards), so an answer
+ * is never matched to one of libui's continuations. */
+static int32_t g_fs_request_id = 0x40000000;
 static int32_t g_fs_inflight_id = 0;
 static int32_t g_fs_busy_tries = 0;
 static int32_t g_fs_buffer = -1; /* the CHDIR/STAT path buffer, released on reply */
@@ -175,7 +175,7 @@ static int32_t g_tree_cap = 0;
 /* The spawn in flight. The path buffer belongs to the request and is released
  * when the process manager answers. */
 static int32_t g_spawn_inflight_id = 0;
-static int32_t g_spawn_request_id = 1;
+static int32_t g_spawn_request_id = 0x50000000;
 static int32_t g_spawn_buffer = -1;
 static char g_spawn_name[EXPLORER_PATH_MAX];
 
@@ -530,7 +530,7 @@ static int32_t explorer_fs_send_path(int32_t type, const char* path) {
     }
     g_fs_inflight_id = g_fs_request_id++;
     rc = wasmos_ipc_send(g_fs_endpoint,
-                         g_fs_reply_endpoint,
+                         g_ctx.event_endpoint,
                          type,
                          g_fs_inflight_id,
                          (int32_t)len,
@@ -550,7 +550,7 @@ static int32_t explorer_fs_send_readdir(void) {
     g_stream_failed = 0;
     g_fs_inflight_id = g_fs_request_id++;
     rc = wasmos_ipc_send(
-        g_fs_endpoint, g_fs_reply_endpoint, FS_IPC_READDIR_REQ, g_fs_inflight_id, 0, 0, 0, 0);
+        g_fs_endpoint, g_ctx.event_endpoint, FS_IPC_READDIR_REQ, g_fs_inflight_id, 0, 0, 0, 0);
     if (rc != 0) {
         g_fs_inflight_id = 0;
     }
@@ -799,7 +799,7 @@ static void explorer_spawn_now(const char* path) {
     rc = wasmos_xfer_buffer_write(g_spawn_buffer, path, (int32_t)len, 0);
     if (rc == 0) {
         rc = wasmos_ipc_send(g_proc_endpoint,
-                             g_proc_reply_endpoint,
+                             g_ctx.event_endpoint,
                              PROC_IPC_SPAWN_PATH,
                              g_spawn_request_id,
                              (int32_t)PROC_SPAWN_PATH_FLAG_DETACH,
@@ -944,11 +944,11 @@ static void explorer_style_button(int32_t id, int32_t width, uint32_t bg, const 
     ui_component_set_text(&g_ctx, id, text);
 }
 
-static int explorer_init_ui(int32_t proc_endpoint, int32_t reply_endpoint) {
+static int explorer_init_ui(int32_t proc_endpoint) {
     ui_component_t* root;
     ui_component_t* c;
 
-    if (ui_init(&g_ctx, proc_endpoint, reply_endpoint, EXPLORER_W, EXPLORER_H) != 0) {
+    if (ui_open(&g_ctx, proc_endpoint, EXPLORER_W, EXPLORER_H, NULL, NULL) != 0) {
         return -1;
     }
     (void)ui_window_set_title(&g_ctx, "Explorer");
@@ -1055,29 +1055,37 @@ static void explorer_run_queued(void) {
     }
 }
 
-/* Handle everything already queued on the three endpoints, without blocking. */
-static void explorer_pump(void) {
-    wasmos_ipc_message_t msg;
-    int progressed;
-    do {
-        progressed = 0;
-        while (!g_ctx.close_requested && wasmos_ipc_drain(g_ctx.event_endpoint) > 0) {
-            wasmos_ipc_message_read_last(&msg);
-            (void)ui_loop_handle_ipc(&g_ctx, &msg);
-            progressed = 1;
-        }
-        while (wasmos_ipc_drain(g_fs_reply_endpoint) > 0) {
-            wasmos_ipc_message_read_last(&msg);
-            explorer_fs_on_message(&msg);
-            progressed = 1;
-        }
-        while (wasmos_ipc_drain(g_proc_reply_endpoint) > 0) {
-            wasmos_ipc_message_read_last(&msg);
-            explorer_proc_on_message(&msg);
-            progressed = 1;
-        }
-        explorer_run_queued();
-    } while (progressed && !g_ctx.close_requested);
+static void explorer_on_fs_message(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    explorer_fs_on_message(msg);
+}
+
+static void explorer_on_proc_message(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    explorer_proc_on_message(msg);
+}
+
+/* A peer of the window ended that is neither the compositor nor the font
+ * service: fs-manager is the one explorer depends on. */
+static void explorer_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* msg) {
+    (void)ctx;
+    if (g_fs_endpoint >= 0 && msg->arg0 == g_fs_endpoint) {
+        explorer_fs_on_message(msg);
+    }
+}
+
+/* The answers to explorer's own requests reach it through the window's loop,
+ * by message type. */
+static int explorer_register_handlers(void) {
+    wasmos_sys_event_loop_t* loop = ui_loop(&g_ctx);
+    g_ctx.on_hangup = explorer_on_hangup;
+    return (wasmos_sys_event_register(loop, FS_IPC_STREAM, explorer_on_fs_message, NULL) != 0 ||
+            wasmos_sys_event_register(loop, FS_IPC_RESP, explorer_on_fs_message, NULL) != 0 ||
+            wasmos_sys_event_register(loop, FS_IPC_ERROR, explorer_on_fs_message, NULL) != 0 ||
+            wasmos_sys_event_register(loop, PROC_IPC_RESP, explorer_on_proc_message, NULL) != 0 ||
+            wasmos_sys_event_register(loop, PROC_IPC_ERROR, explorer_on_proc_message, NULL) != 0)
+               ? -1
+               : 0;
 }
 
 int main(void) {
@@ -1085,7 +1093,6 @@ int main(void) {
     char* args[4];
     const char* start_dir = "/";
     const int arg_count = wasmos_startup_argv(arg_buf, sizeof(arg_buf), args, 4);
-    const int32_t reply_endpoint = wasmos_ipc_create_endpoint();
     int status = 0;
 
     for (int i = 1; i < arg_count; ++i) {
@@ -1096,20 +1103,10 @@ int main(void) {
         }
     }
     g_proc_endpoint = wasmos_startup_arg(0);
-    g_fs_reply_endpoint = wasmos_ipc_create_endpoint();
-    g_proc_reply_endpoint = wasmos_ipc_create_endpoint();
-    if (g_proc_endpoint <= 0 || reply_endpoint < 0 || g_fs_reply_endpoint < 0 ||
-        g_proc_reply_endpoint < 0) {
+    if (g_proc_endpoint <= 0) {
         return 1;
     }
-    if (explorer_init_ui(g_proc_endpoint, reply_endpoint) != 0) {
-        ui_destroy(&g_ctx);
-        return 1;
-    }
-    g_select = wasmos_ipc_select_create();
-    if (g_select <= 0 || wasmos_ipc_select_add(g_select, g_ctx.event_endpoint) != 0 ||
-        wasmos_ipc_select_add(g_select, g_fs_reply_endpoint) != 0 ||
-        wasmos_ipc_select_add(g_select, g_proc_reply_endpoint) != 0) {
+    if (explorer_init_ui(g_proc_endpoint) != 0 || explorer_register_handlers() != 0) {
         ui_destroy(&g_ctx);
         return 1;
     }
@@ -1117,23 +1114,20 @@ int main(void) {
     g_fs_endpoint = wasmos_fs_endpoint();
     explorer_navigate(start_dir);
 
-    for (;;) {
-        explorer_pump();
-        if (g_ctx.close_requested) {
-            break;
-        }
+    while (!g_ctx.close_requested) {
+        explorer_run_queued();
         if (ui_loop_drain(&g_ctx) != 0) {
             status = 1;
             break;
         }
         explorer_print_status();
-        if (wasmos_ipc_select_wait(g_select) < 0) {
-            status = 1;
-            break;
-        }
+        (void)wasmos_sys_event_loop_poll(ui_loop(&g_ctx), 64);
     }
-
-    (void)wasmos_ipc_select_destroy(g_select);
+    /* ui_run returns at once for a window already asked to close; it destroys
+     * the window through the loop. */
+    if (status == 0 && ui_run(&g_ctx) != 0) {
+        status = 1;
+    }
     ui_destroy(&g_ctx);
     return status;
 }

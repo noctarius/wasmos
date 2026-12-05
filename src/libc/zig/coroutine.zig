@@ -308,7 +308,13 @@ pub const EventLoop = extern struct {
     /// unclaimed is dropped. With nothing queued the first iteration parks on
     /// the select set instead of spinning.
     pub fn poll(self: *EventLoop, budget: i32) i32 {
-        return wasmos_sys_event_loop_poll(self, budget);
+        return wasmos_sys_wasm_event_loop_poll(self, budget);
+    }
+    /// Dispatches up to `budget` messages that are already queued (0 means 1)
+    /// and returns how many were handled; never parks. For a caller that owns
+    /// its own outer wait and only needs this loop's queue handled after waking.
+    pub fn drain(self: *EventLoop, budget: i32) i32 {
+        return wasmos_sys_wasm_event_loop_drain(self, budget);
     }
 };
 
@@ -390,7 +396,11 @@ extern fn wasmos_future_then(*Runtime, *Future, *Continuation, ?SuccessCallback,
 extern fn wasmos_future_race(*Runtime, *FutureGroup, [*]const *Future, usize, [*]Continuation) ?*Future;
 extern fn wasmos_future_all(*Runtime, *FutureGroup, [*]const *Future, usize, [*]usize, [*]Continuation) ?*Future;
 extern fn wasmos_sys_event_loop_init(*EventLoop, i32, i32) void;
-extern fn wasmos_sys_event_loop_poll(*EventLoop, i32) i32;
+// The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the libsys
+// header's own wasmos_sys_event_loop_poll/drain are static inline and not
+// linkable.
+extern fn wasmos_sys_wasm_event_loop_poll(*EventLoop, i32) i32;
+extern fn wasmos_sys_wasm_event_loop_drain(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_ipc_future_init(*IpcFuture, ?IpcReplyStatus, ?*anyopaque) void;
 extern fn wasmos_sys_wasm_ipc_future_send(*EventLoop, *IpcFuture, i32, i32, i32, i32, i32, i32, i32, *i32) ?*Future;
 extern fn wasmos_sys_wasm_ipc_future_cancel(*IpcFuture, i32) void;

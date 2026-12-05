@@ -180,6 +180,10 @@ func wasmEventLoopInit(*EventLoop, int32, int32)
 //go:linkname wasmEventLoopPoll wasmos_sys_wasm_event_loop_poll
 func wasmEventLoopPoll(*EventLoop, int32) int32
 
+//go:extern wasmos_sys_wasm_event_loop_drain
+//go:linkname wasmEventLoopDrain wasmos_sys_wasm_event_loop_drain
+func wasmEventLoopDrain(*EventLoop, int32) int32
+
 //go:extern wasmos_sys_wasm_ipc_future_init
 //go:linkname wasmIPCFutureInit wasmos_sys_wasm_ipc_future_init
 func wasmIPCFutureInit(*IPCFuture, IPCReplyStatus, unsafe.Pointer)
@@ -566,6 +570,16 @@ func (loop *EventLoop) Poll(budget int32) int32 {
 		return 0
 	}
 	return wasmEventLoopPoll(loop, budget)
+}
+
+// Drain dispatches up to budget messages that are already queued (0 means 1)
+// and returns how many were handled; it never parks. For a caller that owns its
+// own outer wait and only needs this loop's queue handled after waking.
+func (loop *EventLoop) Drain(budget int32) int32 {
+	if loop == nil {
+		return 0
+	}
+	return wasmEventLoopDrain(loop, budget)
 }
 
 // Init connects this caller-owned operation to a reply-status callback. The

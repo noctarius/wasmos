@@ -639,18 +639,59 @@ int32_t wasmos_sys_wasm_fs_operation_finish(wasmos_sys_wasm_fs_operation_t* oper
                                             void* read_dst, int32_t read_capacity,
                                             wasmos_ipc_message_t* out_reply);
 
+/* Deliver one received message: a WASMOS_IPC_HEALTH_REQ liveness probe is
+ * answered here, with WASMOS_IPC_HEALTH_RESP from the loop's endpoint, and
+ * reaches no intent or handler (the answer means this loop is turning). Every
+ * other message goes to the intent waiting for its request_id, else the handler
+ * for its type, else the default handler; a message matching none of those is
+ * dropped. */
+static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
+                                                  const wasmos_ipc_message_t* msg) {
+    /* Before the intents: a probe's request_id is the prober's and may equal
+     * one of this loop's own. */
+    if (msg->type == WASMOS_IPC_HEALTH_REQ) {
+        (void)wasmos_ipc_send(msg->source,
+                              loop->receiver_endpoint,
+                              WASMOS_IPC_HEALTH_RESP,
+                              msg->request_id,
+                              0,
+                              0,
+                              0,
+                              0);
+        return;
+    }
+    for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
+        if (loop->intents[j].in_use && loop->intents[j].request_id == msg->request_id) {
+            void (*cb)(void* user, const wasmos_ipc_message_t* msg) = loop->intents[j].on_resolve;
+            void* cb_user = loop->intents[j].user;
+            loop->intents[j].in_use = 0;
+            loop->intents[j].request_id = 0;
+            loop->intents[j].on_resolve = 0;
+            loop->intents[j].user = 0;
+            cb(cb_user, msg);
+            return;
+        }
+    }
+    for (int32_t j = 0; j < WASMOS_SYS_HANDLER_MAX; ++j) {
+        if (loop->handlers[j].in_use && loop->handlers[j].msg_type == msg->type &&
+            loop->handlers[j].on_message) {
+            loop->handlers[j].on_message(loop->handlers[j].user, msg);
+            return;
+        }
+    }
+    if (loop->default_on_message) {
+        loop->default_on_message(loop->default_user, msg);
+    }
+}
+
 /* Deliver up to `budget` queued messages (0 is treated as 1) and return how
- * many were dispatched; 0 for a NULL loop. A WASMOS_IPC_HEALTH_REQ liveness
- * probe is answered here, with WASMOS_IPC_HEALTH_RESP from the loop's endpoint,
- * and reaches no intent or handler: the answer means this loop is turning.
- * Every other message goes to the matching intent, else the handler for its
- * type, else the default handler; a message matching none of those is counted
- * as handled and dropped. If nothing is
- * queued on the first iteration and the loop owns a select-set, this PARKS on
- * that set until the endpoint becomes ready, so a caller that loops on poll()
- * sleeps rather than spins. Without a select-set (init() could not create one)
- * it degrades to a non-blocking drain and returns 0 immediately - a bare
- * `while (1) poll()` then busy-spins. */
+ * many were dispatched; 0 for a NULL loop. Each is delivered by
+ * wasmos_sys_event_loop_dispatch(). If nothing is queued on the first iteration
+ * and the loop owns a select-set, this PARKS on that set until the endpoint
+ * becomes ready, so a caller that loops on poll() sleeps rather than spins.
+ * Without a select-set (init() could not create one) it degrades to a
+ * non-blocking drain and returns 0 immediately - a bare `while (1) poll()` then
+ * busy-spins. */
 static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget) {
     int32_t handled = 0;
     if (!loop) {
@@ -665,68 +706,51 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
             /* Nothing queued.  On the first iteration, and only when the loop
              * owns a select-set, park on it rather than returning 0 into a
              * caller that would immediately poll again. */
-            if (i == 0 && loop->select_id > 0) {
-                /* A bounded park is what lets a caller hold a deadline without
-                 * driving its own pump; on_timeout is then the only thing that
-                 * runs, and it is what wakes whoever is waiting. */
-                if (loop->poll_timeout_ms > 0) {
-                    (void)wasmos_ipc_select_wait_timeout(loop->select_id, loop->poll_timeout_ms);
-                } else {
-                    (void)wasmos_ipc_select_wait(loop->select_id);
-                }
-                if (wasmos_ipc_drain(loop->receiver_endpoint) <= 0) {
-                    if (loop->on_timeout) {
-                        loop->on_timeout(loop->timeout_user);
-                    }
-                    break;
-                }
-                wasmos_ipc_message_read_last(&msg);
-                goto wasmos_sys_event_loop_poll_handle;
+            if (i != 0 || loop->select_id <= 0) {
+                break;
             }
-            break;
-        }
-        wasmos_ipc_message_read_last(&msg);
-    wasmos_sys_event_loop_poll_handle:
-        handled++;
-        /* Before the intents: a probe's request_id is the prober's and may equal
-         * one of this loop's own. */
-        if (msg.type == WASMOS_IPC_HEALTH_REQ) {
-            (void)wasmos_ipc_send(msg.source,
-                                  loop->receiver_endpoint,
-                                  WASMOS_IPC_HEALTH_RESP,
-                                  msg.request_id,
-                                  0,
-                                  0,
-                                  0,
-                                  0);
-            goto wasmos_sys_event_loop_poll_done_message;
-        }
-        for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
-            if (loop->intents[j].in_use && loop->intents[j].request_id == msg.request_id) {
-                void (*cb)(void* user, const wasmos_ipc_message_t* msg) =
-                    loop->intents[j].on_resolve;
-                void* cb_user = loop->intents[j].user;
-                loop->intents[j].in_use = 0;
-                loop->intents[j].request_id = 0;
-                loop->intents[j].on_resolve = 0;
-                loop->intents[j].user = 0;
-                cb(cb_user, &msg);
-                goto wasmos_sys_event_loop_poll_done_message;
+            /* A bounded park is what lets a caller hold a deadline without
+             * driving its own pump; on_timeout is then the only thing that
+             * runs, and it is what wakes whoever is waiting. */
+            if (loop->poll_timeout_ms > 0) {
+                (void)wasmos_ipc_select_wait_timeout(loop->select_id, loop->poll_timeout_ms);
+            } else {
+                (void)wasmos_ipc_select_wait(loop->select_id);
             }
-        }
-        int32_t dispatched = 0;
-        for (int32_t j = 0; j < WASMOS_SYS_HANDLER_MAX; ++j) {
-            if (loop->handlers[j].in_use && loop->handlers[j].msg_type == msg.type &&
-                loop->handlers[j].on_message) {
-                loop->handlers[j].on_message(loop->handlers[j].user, &msg);
-                dispatched = 1;
+            if (wasmos_ipc_drain(loop->receiver_endpoint) <= 0) {
+                if (loop->on_timeout) {
+                    loop->on_timeout(loop->timeout_user);
+                }
                 break;
             }
         }
-        if (!dispatched && loop->default_on_message) {
-            loop->default_on_message(loop->default_user, &msg);
+        wasmos_ipc_message_read_last(&msg);
+        handled++;
+        wasmos_sys_event_loop_dispatch(loop, &msg);
+    }
+    return handled;
+}
+
+/* Deliver up to `budget` messages that are already queued (0 is treated as 1)
+ * and return how many were dispatched; never parks. For a caller that owns its
+ * own outer wait -- a select-set over several endpoints, a periodic tick -- and
+ * only needs this loop's queue handled after waking. */
+static inline int32_t wasmos_sys_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget) {
+    int32_t handled = 0;
+    if (!loop) {
+        return 0;
+    }
+    if (budget == 0) {
+        budget = 1;
+    }
+    for (int32_t i = 0; i < budget; ++i) {
+        wasmos_ipc_message_t msg;
+        if (wasmos_ipc_drain(loop->receiver_endpoint) <= 0) {
+            break;
         }
-    wasmos_sys_event_loop_poll_done_message:;
+        wasmos_ipc_message_read_last(&msg);
+        handled++;
+        wasmos_sys_event_loop_dispatch(loop, &msg);
     }
     return handled;
 }

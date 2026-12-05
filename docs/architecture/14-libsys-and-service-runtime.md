@@ -97,6 +97,12 @@ request.
 `budget = 0` is treated as `budget = 1` (always processes at least one
 message if available).
 
+`wasmos_sys_event_loop_drain(loop, budget)` delivers the same way but only what
+is already queued, and never parks. It is for a caller that owns its own outer
+wait (a select set over several endpoints, a periodic tick) and only needs the
+loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
+(`EventLoop::drain`) and Go (`EventLoop.Drain`) bind it like `poll`.
+
 ---
 
 ### Blocking Helpers

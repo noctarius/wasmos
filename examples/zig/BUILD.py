@@ -17,6 +17,7 @@ def _calculator(b):
             b.src("calculator/calculator.zig"),
             b.root / "src/libsys/wasm/coroutine_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
+            b.root / "src/libsys/wasm/svc_watch_wasm.c",
             b.root / "src/libui/zig/libui.zig",
             b.root / "src/libui/zig/libui_shim.c",
         ],

@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "test_shuffle.h"
+#include "wasmos/libsys.h"
 
 void* malloc(size_t size);
 void free(void* ptr);
@@ -70,6 +71,9 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
 int32_t wasmos_sched_yield(void) {
     return -1;
 }
+int32_t wasmos_proc_notify_ready(void) {
+    return 0;
+}
 /* ui_window_set_title carries the title in a transfer buffer the client owns,
  * so the shim pulls these in even though nothing here exercises that path. */
 int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {
@@ -93,6 +97,60 @@ int32_t wasmos_xfer_buffer_unmap(int32_t buffer_id) {
 int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {
     (void)buffer_id;
     return -1;
+}
+
+/* The window's event loop and its service-name watches (libsys), which the
+ * shim's open and poll wrappers reach. */
+int32_t wasmos_ipc_drain(int32_t endpoint) {
+    (void)endpoint;
+    return -1;
+}
+int32_t wasmos_ipc_select_create(void) {
+    return -1;
+}
+int32_t wasmos_ipc_select_add(int32_t select_id, int32_t endpoint) {
+    (void)select_id;
+    (void)endpoint;
+    return -1;
+}
+int32_t wasmos_ipc_select_wait(int32_t select_id) {
+    (void)select_id;
+    return -1;
+}
+int32_t wasmos_ipc_select_wait_timeout(int32_t select_id, int32_t timeout_ms) {
+    (void)select_id;
+    (void)timeout_ms;
+    return -1;
+}
+int32_t wasmos_ipc_select_destroy(int32_t select_id) {
+    (void)select_id;
+    return -1;
+}
+int32_t wasmos_sched_ticks(void) {
+    return 0;
+}
+int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
+                                      wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {
+    (void)set;
+    (void)loop;
+    (void)proc_endpoint;
+    return -1;
+}
+int32_t wasmos_sys_svc_watch_start(wasmos_sys_svc_watch_set_t* set, wasmos_sys_svc_watch_t* watch,
+                                   const char* name, int32_t timeout_ms,
+                                   wasmos_sys_svc_bind_fn on_bind, wasmos_sys_svc_fail_fn on_fail,
+                                   void* user) {
+    (void)set;
+    (void)watch;
+    (void)name;
+    (void)timeout_ms;
+    (void)on_bind;
+    (void)on_fail;
+    (void)user;
+    return -1;
+}
+void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
+    (void)watch;
 }
 
 /* Growing a block must preserve its contents and leave the rest zeroed.
@@ -227,7 +285,7 @@ static int test_calloc_ordinary(void) {
  * page count needed to drain it does not depend on the other cases. */
 static int test_arena_exhaustion_returns_null(void) {
     libui_shim_arena_reset();
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < 4096; ++i) {
         if (malloc(4096) == NULL) {
             /* Once exhausted it must stay exhausted, including for a request
                that would fit if the bounds check had underflowed. */
@@ -237,7 +295,51 @@ static int test_arena_exhaustion_returns_null(void) {
             return 0;
         }
     }
-    return __LINE__; /* 64 * 4 KiB should have exceeded a 12 KiB arena */
+    return __LINE__; /* 16 MiB of live blocks should have exceeded the arena */
+}
+
+/* Regression: 2026-12-05-libui-shim-arena-never-reclaims. free() did nothing,
+ * so an app that kept allocating and freeing -- the text run cache does, one
+ * run, string and mask per distinct label -- exhausted the 12 KiB arena within
+ * a few redraws and then drew new text as nothing. Freed memory must be handed
+ * out again, however many times the cycle repeats. */
+static int test_freed_memory_is_reused(void) {
+    libui_shim_arena_reset();
+    for (int i = 0; i < 4096; ++i) {
+        void* block = malloc(4096);
+        if (!block) {
+            return __LINE__;
+        }
+        free(block);
+    }
+    return 0;
+}
+
+/* Neighbouring free blocks merge, so a request larger than either one still
+ * fits once both are free. */
+static int test_adjacent_free_blocks_merge(void) {
+    libui_shim_arena_reset();
+    for (int i = 0; i < 4096; ++i) {
+        uint8_t* a = (uint8_t*)malloc(1024);
+        uint8_t* b = (uint8_t*)malloc(1024);
+        if (!a || !b) {
+            return __LINE__;
+        }
+        free(b);
+        free(a);
+        uint8_t* both = (uint8_t*)malloc(2048);
+        if (!both) {
+            return __LINE__;
+        }
+        for (size_t k = 0; k < 2048; ++k) {
+            if (both[k] != 0) {
+                return __LINE__; /* malloc still zero-fills a reused block */
+            }
+        }
+        both[0] = 0xCC;
+        free(both);
+    }
+    return 0;
 }
 
 int main(void) {
@@ -252,6 +354,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_calloc_overflow_is_refused),
         WASMOS_TEST_CASE(test_calloc_ordinary),
         WASMOS_TEST_CASE(test_arena_exhaustion_returns_null),
+        WASMOS_TEST_CASE(test_freed_memory_is_reused),
+        WASMOS_TEST_CASE(test_adjacent_free_blocks_merge),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

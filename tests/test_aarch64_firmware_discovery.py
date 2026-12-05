@@ -23,7 +23,8 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_arch
 
 MADT_RE = re.compile(
-    rb"\[irq\] MADT gicd=([0-9a-f]{16}) gicr=([0-9a-f]{16})\+([0-9a-f]+) its=([0-9a-f]{16})"
+    rb"\[irq\] MADT gicd=([0-9a-f]{16}) gicr ranges=(\d+) gicc redistributors=(\d+)"
+    rb" its=([0-9a-f]{16})"
 )
 
 
@@ -55,13 +56,22 @@ class Aarch64FirmwareDiscoveryTest(unittest.TestCase):
         )
         match = MADT_RE.search(bytes(self.session.buf))
         assert match is not None
-        gicd, gicr, gicr_bytes, its = (int(g, 16) for g in match.groups())
+        gicd, ranges, _gicc, its = match.groups()
         # QEMU virt's layout (hw/arm/virt.c, base_memmap): a table that decoded
         # to these is a table that was read correctly.
-        self.assertEqual(gicd, 0x08000000, "GICD base")
-        self.assertEqual(gicr, 0x080A0000, "GICR discovery range base")
-        self.assertGreater(gicr_bytes, 0, "the GICR range carries its length")
-        self.assertEqual(its, 0x08080000, "ITS base")
+        self.assertEqual(int(gicd, 16), 0x08000000, "GICD base")
+        self.assertEqual(int(ranges), 1, "one GICR discovery range")
+        self.assertEqual(int(its, 16), 0x08080000, "ITS base")
+        # Every CPU found its redistributor through the MADT: each secondary the
+        # MADT lists came online (gic_cpu_init fails a CPU with none).
+        buf = bytes(self.session.buf)
+        count = re.search(rb"\[smp\] boot mpidr=\S+ cpu_count=(\d+)", buf)
+        if count:
+            self.assertEqual(
+                len(re.findall(rb"\[smp\] cpu \d+ online", buf)),
+                int(count.group(1)) - 1,
+                "a secondary CPU did not come online -- its redistributor was not found",
+            )
         self.assertNotIn(b"no MADT GIC", bytes(self.session.buf))
 
     def test_the_psci_conduit_comes_from_the_fadt(self):

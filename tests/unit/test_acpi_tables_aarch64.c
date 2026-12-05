@@ -50,9 +50,10 @@ static uint32_t madt_entry(uint8_t type, uint8_t length) {
     return off;
 }
 
-static void add_gicc(uint64_t gicr) {
+static void add_gicc(uint64_t mpidr, uint64_t gicr) {
     uint32_t e = madt_entry(0x0B, 80);
     put_u64(e + 60, gicr);
+    put_u64(e + 68, mpidr);
 }
 
 static void add_gicd(uint64_t base) {
@@ -78,36 +79,69 @@ static const acpi_sdt_header_t* table(void) {
 /* QEMU virt's MADT, in the order its firmware writes it. */
 static void test_a_full_madt_names_every_part(void) {
     madt_begin();
-    add_gicc(0);
+    add_gicc(0, 0);
     add_gicd(0x08000000u);
     add_gicr(0x080A0000u, 0xF60000u);
     add_its(0x08080000u);
     acpi_gic_t gic;
     CHECK(acpi_parse_madt_gic(table(), &gic) == 0, "a MADT with a distributor parses");
     CHECK(gic.gicd == 0x08000000u, "the distributor's base");
-    CHECK(gic.gicr == 0x080A0000u && gic.gicr_bytes == 0xF60000u,
-          "the redistributor discovery range");
+    CHECK(gic.gicr_ranges == 1u, "one redistributor discovery range");
     CHECK(gic.its == 0x08080000u, "the ITS's base");
+    uint64_t base = 0, bytes = 0;
+    CHECK(acpi_madt_gicr_range(table(), 0, &base, &bytes) == 0 && base == 0x080A0000u &&
+              bytes == 0xF60000u,
+          "the range's base and length");
+    CHECK(acpi_madt_gicr_range(table(), 1, &base, &bytes) != 0, "and no second range");
 }
 
-/* Without a GICR entry each GICC names its own redistributor; the lowest is
- * where the contiguous frames start, and only GICR_TYPER.Last bounds them. */
-static void test_without_a_gicr_entry_the_gicc_redistributors_are_used(void) {
+/* A machine may split its redistributors over several discovery ranges (one
+ * per socket, say); every one must be reachable, not only the first. (Copilot
+ * review, #123.) */
+static void test_every_gicr_range_is_listed(void) {
     madt_begin();
-    add_gicd(0x2F000000u);
-    add_gicc(0x2F120000u);
-    add_gicc(0x2F100000u);
+    add_gicd(0x08000000u);
+    add_gicr(0x080A0000u, 0x40000u);
+    add_its(0x08080000u);
+    add_gicr(0x100A0000u, 0x80000u);
     acpi_gic_t gic;
     CHECK(acpi_parse_madt_gic(table(), &gic) == 0, "it parses");
-    CHECK(gic.gicr == 0x2F100000u, "the lowest GICC redistributor");
-    CHECK(gic.gicr_bytes == 0u, "with no range length");
+    CHECK(gic.gicr_ranges == 2u, "both ranges are counted");
+    uint64_t base = 0, bytes = 0;
+    CHECK(acpi_madt_gicr_range(table(), 1, &base, &bytes) == 0 && base == 0x100A0000u &&
+              bytes == 0x80000u,
+          "the second range, past an entry of another type, is found by its index");
+}
+
+/* Without a GICR entry each CPU's GICC names that CPU's own redistributor,
+ * which need not sit in a contiguous run with the others: it is looked up by
+ * the CPU's affinity, never inferred from the lowest address. (Copilot review,
+ * #123.) */
+static void test_without_a_gicr_entry_each_cpu_has_its_gicc_frame(void) {
+    madt_begin();
+    add_gicd(0x2F000000u);
+    add_gicc(0x0000000000ull, 0x2F100000u);
+    add_gicc(0x0000000001ull, 0x2F180000u);
+    add_gicc(0x0100000000ull, 0x3F100000u); /* Aff3 = 1 */
+    acpi_gic_t gic;
+    CHECK(acpi_parse_madt_gic(table(), &gic) == 0, "it parses");
+    CHECK(gic.gicr_ranges == 0u && gic.gicc_redistributors == 3u,
+          "no ranges, three GICC-described redistributors");
     CHECK(gic.its == 0u, "and no ITS");
+    uint64_t rd = 0;
+    CHECK(acpi_madt_gicc_redistributor(table(), 1, &rd) == 0 && rd == 0x2F180000u,
+          "CPU 1's own frame");
+    CHECK(acpi_madt_gicc_redistributor(table(), 0x0100000000ull, &rd) == 0 && rd == 0x3F100000u,
+          "a CPU in another cluster, matched on Aff3 too");
+    CHECK(acpi_madt_gicc_redistributor(table(), 0x80000001ull, &rd) == 0 && rd == 0x2F180000u,
+          "MPIDR_EL1's non-affinity bits (bit 31) are ignored");
+    CHECK(acpi_madt_gicc_redistributor(table(), 7, &rd) != 0, "an unknown CPU has none");
 }
 
 static void test_a_madt_without_a_distributor_is_refused(void) {
     madt_begin();
     add_gicr(0x080A0000u, 0x20000u);
-    acpi_gic_t gic = {.gicd = 0x1234u};
+    acpi_gic_t gic = {.gicd = 0x1234u, .its = 0, .gicr_ranges = 0, .gicc_redistributors = 0};
     CHECK(acpi_parse_madt_gic(table(), &gic) != 0, "no GICD entry is a refusal");
     CHECK(gic.gicd == 0x1234u, "and the output is left alone");
     CHECK(acpi_parse_madt_gic(0, &gic) != 0, "as is no MADT at all");
@@ -122,7 +156,9 @@ static void test_a_zero_length_entry_ends_the_walk(void) {
     g_table[bad + 1] = 0;
     acpi_gic_t gic;
     CHECK(acpi_parse_madt_gic(table(), &gic) == 0, "what came before still counts");
-    CHECK(gic.gicr == 0u, "and nothing after the bad entry is read");
+    CHECK(gic.gicr_ranges == 0u, "and nothing after the bad entry is read");
+    uint64_t base = 0, bytes = 0;
+    CHECK(acpi_madt_gicr_range(table(), 0, &base, &bytes) != 0, "by the range lookup either");
 }
 
 /* A FADT long enough to hold the ARM boot flags at byte 129. */
@@ -149,7 +185,8 @@ static void test_the_fadt_selects_the_psci_conduit(void) {
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_full_madt_names_every_part),
-        WASMOS_TEST_CASE(test_without_a_gicr_entry_the_gicc_redistributors_are_used),
+        WASMOS_TEST_CASE(test_every_gicr_range_is_listed),
+        WASMOS_TEST_CASE(test_without_a_gicr_entry_each_cpu_has_its_gicc_frame),
         WASMOS_TEST_CASE(test_a_madt_without_a_distributor_is_refused),
         WASMOS_TEST_CASE(test_a_zero_length_entry_ends_the_walk),
         WASMOS_TEST_CASE(test_the_fadt_selects_the_psci_conduit),

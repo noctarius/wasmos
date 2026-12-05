@@ -24,9 +24,15 @@
 static uintptr_t g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | PL011_DEFAULT_PHYS);
 /* Zero when the firmware's console UART is one this file cannot drive. */
 static uint8_t g_uart_present = 1;
-/* A PL011 is programmed (baud, line control, enable); an SBSA generic UART has
- * none of those registers and runs as the firmware left it. */
-static uint8_t g_uart_programmable = 1;
+/* Nonzero for QEMU virt's PL011, the fallback, whose 24 MHz clock the baud
+ * divisors below are computed for. A UART the firmware names keeps the baud
+ * and line settings the firmware gave it -- its clock is not known here, and
+ * the SPCR's interface type does not imply one -- as the user-space pl011
+ * driver does; an SBSA generic UART has no such registers at all. */
+static uint8_t g_uart_set_baud = 1;
+/* Nonzero for a PL011, whose control register enables transmit and receive;
+ * an SBSA generic UART has none. */
+static uint8_t g_uart_has_cr = 1;
 
 /* PL011 register offsets and bits (ARM DDI 0183). */
 #define PL011_DR 0x00u
@@ -108,28 +114,30 @@ void arch_platform_early_init(const boot_info_t* boot_info) {
     }
     g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | base);
     g_uart_source = type == BOOT_CONSOLE_UART_PL011 ? "PL011 from SPCR" : "SBSA UART from SPCR";
-    g_uart_programmable = type == BOOT_CONSOLE_UART_PL011;
+    g_uart_set_baud = 0;
+    g_uart_has_cr = type == BOOT_CONSOLE_UART_PL011;
 }
 
-/* 115200 8N1 from QEMU's 24 MHz UART clock (IBRD 13, FBRD 1), FIFOs on,
- * receive and receive-timeout interrupts unmasked. An SBSA generic UART keeps
- * the firmware's line settings and only has its interrupts set. */
+/* Receive and receive-timeout interrupts unmasked, and a PL011 enabled for
+ * transmit and receive. QEMU virt's fallback PL011 is also set to 115200 8N1
+ * with FIFOs, from its 24 MHz clock (IBRD 13, FBRD 1); a UART the firmware
+ * names keeps the baud and line settings it already has. */
 void arch_console_uart_init(void) {
     if (!g_uart_present) {
         return;
     }
-    if (g_uart_programmable) {
+    if (g_uart_set_baud) {
         pl011_write(PL011_CR, 0);
     }
     pl011_write(PL011_ICR, 0x7FFu);
-    if (g_uart_programmable) {
+    if (g_uart_set_baud) {
         pl011_write(PL011_IBRD, 13u);
         pl011_write(PL011_FBRD, 1u);
         pl011_write(PL011_LCR_H, PL011_LCR_H_FEN | PL011_LCR_H_WLEN8);
     }
     pl011_write(PL011_IMSC, PL011_IMSC_RXIM | PL011_IMSC_RTIM);
-    if (g_uart_programmable) {
-        pl011_write(PL011_CR, PL011_CR_UARTEN | PL011_CR_TXE | PL011_CR_RXE);
+    if (g_uart_has_cr) {
+        pl011_write(PL011_CR, pl011_read(PL011_CR) | PL011_CR_UARTEN | PL011_CR_TXE | PL011_CR_RXE);
     }
 }
 

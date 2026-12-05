@@ -5,16 +5,17 @@
 
 #include <stdint.h>
 
+#include "acpi_aarch64.h"
+
 #define GIC_INTID_SPURIOUS 1023u
 /* INTIDs 1020..1023 are special: no interrupt to handle or end. */
 #define GIC_INTID_SPECIAL_FIRST 1020u
 
-/* Use the distributor at physical `gicd` and the redistributors in the range
- * [gicr, gicr + gicr_bytes) -- a gicr_bytes of 0 leaves the walk bounded by
- * GICR_TYPER.Last alone -- in place of QEMU virt's addresses. Call before
- * gic_init. Returns 0, or -1 when either lies outside the direct map's device
- * GiB, leaving the previous addresses in place. */
-int gic_set_bases(uint64_t gicd, uint64_t gicr, uint64_t gicr_bytes);
+/* Use the distributor at physical `gicd` in place of QEMU virt's, and look each
+ * CPU's redistributor up in `madt` (its GICR discovery ranges, or that CPU's
+ * GICC entry). Call before gic_init. Returns 0, or -1 when the distributor lies
+ * outside the direct map's device GiB, leaving QEMU virt's addresses in place. */
+int gic_set_platform(uint64_t gicd, const acpi_sdt_header_t* madt);
 
 /* Bring the distributor up with every SPI disabled, then the boot CPU's own
  * part (gic_cpu_init). Call once on the boot CPU, with IRQs masked, before any

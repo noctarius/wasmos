@@ -52,8 +52,12 @@ const acpi_sdt_header_t* acpi_find_table(const char signature[4]) {
     return 0;
 }
 
+const acpi_sdt_header_t* acpi_madt(void) {
+    return acpi_find_table("APIC");
+}
+
 int acpi_madt_gic(acpi_gic_t* out) {
-    return acpi_parse_madt_gic(acpi_find_table("APIC"), out);
+    return acpi_parse_madt_gic(acpi_madt(), out);
 }
 
 int acpi_fadt_psci_conduit(void) {

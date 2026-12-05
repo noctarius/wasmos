@@ -14,7 +14,11 @@
 #define MADT_TYPE_GICR 0x0Eu
 #define MADT_TYPE_ITS 0x0Fu
 #define MADT_GICC_GICR_OFFSET 60u
-#define MADT_GICC_MIN_LENGTH 68u
+#define MADT_GICC_MPIDR_OFFSET 68u
+#define MADT_GICC_MIN_LENGTH 76u
+/* MPIDR's affinity fields (Aff3 at 39:32, Aff2..Aff0 at 23:0), the part a
+ * GICC entry and MPIDR_EL1 agree on. */
+#define MADT_MPIDR_AFFINITY 0xFF00FFFFFFULL
 #define MADT_GICD_BASE_OFFSET 8u
 #define MADT_GICD_MIN_LENGTH 16u
 #define MADT_GICR_BASE_OFFSET 4u
@@ -35,43 +39,92 @@ static uint32_t read_u32(const uint8_t* p) {
     return v;
 }
 
+/* Walks the MADT's entries: on each call *cursor is the next entry's offset;
+ * returns that entry and advances, or 0 at the end or at an entry whose length
+ * is impossible (which ends the walk rather than looping or reading past the
+ * table). */
+static const uint8_t* madt_next(const acpi_sdt_header_t* madt, uint32_t* cursor) {
+    const uint8_t* base = (const uint8_t*)madt;
+    uint32_t off = *cursor;
+    if (off + 2u > madt->length) {
+        return 0;
+    }
+    uint8_t length = base[off + 1u];
+    if (length < 2u || off + length > madt->length) {
+        return 0;
+    }
+    *cursor = off + length;
+    return base + off;
+}
+
 int acpi_parse_madt_gic(const acpi_sdt_header_t* madt, acpi_gic_t* out) {
     if (!out || !madt || madt->length < MADT_ENTRIES_OFFSET) {
         return -1;
     }
     acpi_gic_t gic = {0};
-    uint64_t gicc_gicr = 0;
-    const uint8_t* base = (const uint8_t*)madt;
-    for (uint32_t off = MADT_ENTRIES_OFFSET; off + 2u <= madt->length;) {
-        uint8_t type = base[off];
-        uint8_t length = base[off + 1u];
-        if (length < 2u || off + length > madt->length) {
-            break;
-        }
-        const uint8_t* e = base + off;
+    uint32_t cursor = MADT_ENTRIES_OFFSET;
+    for (const uint8_t* e; (e = madt_next(madt, &cursor)) != 0;) {
+        uint8_t type = e[0];
+        uint8_t length = e[1];
         if (type == MADT_TYPE_GICD && length >= MADT_GICD_MIN_LENGTH && gic.gicd == 0) {
             gic.gicd = read_u64(e + MADT_GICD_BASE_OFFSET);
-        } else if (type == MADT_TYPE_GICR && length >= MADT_GICR_MIN_LENGTH && gic.gicr == 0) {
-            gic.gicr = read_u64(e + MADT_GICR_BASE_OFFSET);
-            gic.gicr_bytes = read_u32(e + MADT_GICR_LENGTH_OFFSET);
+        } else if (type == MADT_TYPE_GICR && length >= MADT_GICR_MIN_LENGTH) {
+            gic.gicr_ranges++;
         } else if (type == MADT_TYPE_ITS && length >= MADT_ITS_MIN_LENGTH && gic.its == 0) {
             gic.its = read_u64(e + MADT_ITS_BASE_OFFSET);
-        } else if (type == MADT_TYPE_GICC && length >= MADT_GICC_MIN_LENGTH) {
-            uint64_t rd = read_u64(e + MADT_GICC_GICR_OFFSET);
-            if (rd != 0 && (gicc_gicr == 0 || rd < gicc_gicr)) {
-                gicc_gicr = rd;
-            }
+        } else if (type == MADT_TYPE_GICC && length >= MADT_GICC_MIN_LENGTH &&
+                   read_u64(e + MADT_GICC_GICR_OFFSET) != 0) {
+            gic.gicc_redistributors++;
         }
-        off += length;
     }
     if (gic.gicd == 0) {
         return -1;
     }
-    if (gic.gicr == 0) {
-        gic.gicr = gicc_gicr;
-    }
     *out = gic;
     return 0;
+}
+
+int acpi_madt_gicr_range(const acpi_sdt_header_t* madt, uint32_t index, uint64_t* out_base,
+                         uint64_t* out_bytes) {
+    if (!madt || !out_base || !out_bytes || madt->length < MADT_ENTRIES_OFFSET) {
+        return -1;
+    }
+    uint32_t cursor = MADT_ENTRIES_OFFSET;
+    for (const uint8_t* e; (e = madt_next(madt, &cursor)) != 0;) {
+        if (e[0] != MADT_TYPE_GICR || e[1] < MADT_GICR_MIN_LENGTH) {
+            continue;
+        }
+        if (index-- == 0u) {
+            *out_base = read_u64(e + MADT_GICR_BASE_OFFSET);
+            *out_bytes = read_u32(e + MADT_GICR_LENGTH_OFFSET);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int acpi_madt_gicc_redistributor(const acpi_sdt_header_t* madt, uint64_t mpidr,
+                                 uint64_t* out_base) {
+    if (!madt || !out_base || madt->length < MADT_ENTRIES_OFFSET) {
+        return -1;
+    }
+    uint32_t cursor = MADT_ENTRIES_OFFSET;
+    for (const uint8_t* e; (e = madt_next(madt, &cursor)) != 0;) {
+        if (e[0] != MADT_TYPE_GICC || e[1] < MADT_GICC_MIN_LENGTH) {
+            continue;
+        }
+        if ((read_u64(e + MADT_GICC_MPIDR_OFFSET) & MADT_MPIDR_AFFINITY) !=
+            (mpidr & MADT_MPIDR_AFFINITY)) {
+            continue;
+        }
+        uint64_t rd = read_u64(e + MADT_GICC_GICR_OFFSET);
+        if (rd == 0) {
+            return -1;
+        }
+        *out_base = rd;
+        return 0;
+    }
+    return -1;
 }
 
 /* FADT (ACPI 6.5, 5.2.9): the ARM boot architecture flags are a 16-bit field

@@ -105,11 +105,14 @@ which is dropped on each switch into it (`paging.c`, `context_switch.S`;
 
 The GICv3 distributor and redistributor (`gic_aarch64.c`) deliver device
 interrupts as SPIs and the tick from the EL1 virtual timer (`timer_aarch64.c`).
-Their addresses, and the ITS's, come from the ACPI MADT (`acpi_madt_gic`,
-`acpi_tables_aarch64.c`), so the GIC is brought up in `irq_late_init` -- once
-the memory manager's direct map reaches the tables, and before `timer_init`
-enables the tick -- rather than in `cpu_init`. A MADT that names no GIC leaves
-QEMU virt's addresses.
+The distributor and the ITS come from the ACPI MADT (`acpi_madt_gic`,
+`acpi_tables_aarch64.c`), and each CPU's redistributor is looked up in it --
+in every GICR discovery range, or at the frame the CPU's GICC entry names. The
+GIC is therefore brought up in `irq_late_init`, once the memory manager's direct
+map reaches the tables, rather than in `cpu_init`; `timer_init` runs before it
+and only programs the boot CPU's timer, whose PPI `irq_late_init` enables after
+`gic_init` (interrupts are masked until both have run). A MADT that names no
+GIC leaves QEMU virt's addresses.
 An `irq_line` in `irq.h` is the GIC INTID on aarch64; routing goes through the
 same arch-neutral sharing layer as on x86_64, with a slot table in
 `irq_aarch64.c`. The PL011 routes its SPI, and a PCI driver on its INTx
@@ -144,8 +147,8 @@ is [28-smp.md](28-smp.md).
   `paging_init`, not the bootstrap tables), its stack and its `cpu_id`. It takes
   the same EL2-to-EL1 path and MAIR/TCR setup as the boot CPU (shared macros),
   turns the MMU on and calls `smp_ap_c_entry`.
-- **Per-CPU interrupt state.** Each CPU finds its own redistributor among the
-  contiguous frames of the MADT's GICR range by matching MPIDR against
+- **Per-CPU interrupt state.** Each CPU finds its own redistributor through the
+  MADT (its GICR ranges, or its GICC entry) by matching MPIDR against
   `GICR_TYPER` (`gic_cpu_init`), records it in `cpu_local()->arch.gicr_base`,
   and enables its own virtual-timer PPI, so every CPU runs its own scheduler
   tick. SPIs are routed to the boot CPU and the ITS collection targets its

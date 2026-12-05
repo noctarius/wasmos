@@ -285,7 +285,7 @@ static int test_calloc_ordinary(void) {
  * page count needed to drain it does not depend on the other cases. */
 static int test_arena_exhaustion_returns_null(void) {
     libui_shim_arena_reset();
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < 4096; ++i) {
         if (malloc(4096) == NULL) {
             /* Once exhausted it must stay exhausted, including for a request
                that would fit if the bounds check had underflowed. */
@@ -295,7 +295,51 @@ static int test_arena_exhaustion_returns_null(void) {
             return 0;
         }
     }
-    return __LINE__; /* 64 * 4 KiB should have exceeded a 12 KiB arena */
+    return __LINE__; /* 16 MiB of live blocks should have exceeded the arena */
+}
+
+/* Regression: 2026-12-05-libui-shim-arena-never-reclaims. free() did nothing,
+ * so an app that kept allocating and freeing -- the text run cache does, one
+ * run, string and mask per distinct label -- exhausted the 12 KiB arena within
+ * a few redraws and then drew new text as nothing. Freed memory must be handed
+ * out again, however many times the cycle repeats. */
+static int test_freed_memory_is_reused(void) {
+    libui_shim_arena_reset();
+    for (int i = 0; i < 4096; ++i) {
+        void* block = malloc(4096);
+        if (!block) {
+            return __LINE__;
+        }
+        free(block);
+    }
+    return 0;
+}
+
+/* Neighbouring free blocks merge, so a request larger than either one still
+ * fits once both are free. */
+static int test_adjacent_free_blocks_merge(void) {
+    libui_shim_arena_reset();
+    for (int i = 0; i < 4096; ++i) {
+        uint8_t* a = (uint8_t*)malloc(1024);
+        uint8_t* b = (uint8_t*)malloc(1024);
+        if (!a || !b) {
+            return __LINE__;
+        }
+        free(b);
+        free(a);
+        uint8_t* both = (uint8_t*)malloc(2048);
+        if (!both) {
+            return __LINE__;
+        }
+        for (size_t k = 0; k < 2048; ++k) {
+            if (both[k] != 0) {
+                return __LINE__; /* malloc still zero-fills a reused block */
+            }
+        }
+        both[0] = 0xCC;
+        free(both);
+    }
+    return 0;
 }
 
 int main(void) {
@@ -310,6 +354,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_calloc_overflow_is_refused),
         WASMOS_TEST_CASE(test_calloc_ordinary),
         WASMOS_TEST_CASE(test_arena_exhaustion_returns_null),
+        WASMOS_TEST_CASE(test_freed_memory_is_reused),
+        WASMOS_TEST_CASE(test_adjacent_free_blocks_merge),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

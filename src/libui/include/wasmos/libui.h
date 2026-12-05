@@ -370,8 +370,11 @@ typedef struct ui_text_run {
 /* Hash buckets of the run cache. A bucket count, not a capacity: chains grow. */
 #define UI_TEXT_BUCKETS 128
 /* Bytes of coverage masks the run cache keeps per context before it evicts
- * the least recently drawn ready runs. */
+ * the least recently drawn ready runs. An app whose heap is small defines a
+ * lower budget before including this header. */
+#ifndef UI_TEXT_CACHE_BYTES
 #define UI_TEXT_CACHE_BYTES (256 * 1024)
+#endif
 /* How long a frame with text still missing is held back from the screen, in
  * scheduler ticks, before it is presented anyway: long enough that a window's
  * first frame normally appears with its text, short enough that a slow or dead

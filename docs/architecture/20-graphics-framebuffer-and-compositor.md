@@ -151,9 +151,11 @@ The presenter also changes the scanout's geometry for the FBTEXT server, which
 has no adapter of its own to program there (see Runtime Mode Setting):
 `DISPLAY_IPC_SET_MODE_REQ` carries a `wasmos_display_mode_desc_t` (width,
 height, stride in pixels) in the server's descriptor buffer, and only the
-endpoint bound to `fb` may send it. `virtio_gpu` creates a second resource at
-the new geometry over the same scanout pages, binds scanout 0 to it, then
-releases the old one -- each command issued from the previous one's completion,
+endpoint bound to `fb` may send it. `virtio_gpu` creates a resource under a
+fresh id, spanning the whole stride (the device derives its row pitch from the
+resource width), over the same scanout pages, binds scanout 0 to its visible
+width, then releases the old one -- an id the device refused to release is
+never created again -- each command issued from the previous one's completion,
 so the old resource stays shown until the new one is. Presents are declined
 meanwhile and flushes wait in the presenter's queue; they present at the new
 geometry. A failure before `SET_SCANOUT` releases the new resource and leaves
@@ -194,7 +196,9 @@ x86_64's OVMF already boots at 1280x800, edk2's ramfb at 800x600 although it
 offers 1024x768. The server asks the adapter through its backend (`set_mode`) and answers at
 once; a server without one but with a presenter asks the presenter
 (`DISPLAY_IPC_SET_MODE_REQ`) and defers the answer until the presenter's
-arrives, refusing a second SET_RESOLUTION meanwhile (`gfx.MODE_SET_BUSY`).
+arrives, refusing a second SET_RESOLUTION meanwhile (`gfx.MODE_SET_BUSY`). The deferred
+answer is retried from the loop when the requester's queue refuses it: the
+compositor remaps the new geometry only once it arrives.
 A SET_RESOLUTION the adapter
 accepts is reported to the kernel with the native API's
 `framebuffer_set_geometry`, which only the registered framebuffer driver may

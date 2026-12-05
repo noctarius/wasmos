@@ -14,9 +14,10 @@
  * documented per opcode in abi/opcodes.yaml (subsystem `fbtext`).
  */
 
-/* IPC_EMPTY and IPC_OK values — must stay in sync with kernel ipc.h. */
+/* IPC_OK, IPC_EMPTY and IPC_ERR_FULL values — must stay in sync with kernel ipc.h. */
 #define ND_IPC_OK 0
 #define ND_IPC_EMPTY 1
+#define ND_IPC_ERR_FULL WASMOS_FULL
 
 /* Staging buffer for the early-log replay, and therefore the cap on how much of
  * the kernel log is replayed at all: a longer log is TRUNCATED to its most
@@ -89,6 +90,12 @@ static uint32_t g_mode_client = (uint32_t)~0u;
 static uint32_t g_mode_client_req = 0;
 static uint32_t g_mode_width = 0;
 static uint32_t g_mode_height = 0;
+/* The deferred SET_RESOLUTION answer the requester's queue refused, retried on
+ * every loop pass: the requester waits for it before it remaps the new
+ * geometry, so a dropped answer would leave it painting the old one. A new
+ * mode change is refused (gfx.MODE_SET_BUSY) until it is delivered. */
+static uint8_t g_mode_reply_unsent = 0;
+static nd_ipc_message_t g_mode_reply;
 
 typedef struct {
     uint16_t width;
@@ -290,16 +297,27 @@ static void finish_mode_change(wasmos_driver_api_t* api, uint32_t ctx, uint32_t 
     if (g_mode_client == (uint32_t)~0u || g_mode_client_req == 0u) {
         return;
     }
-    nd_ipc_message_t m;
-    m.type = status == 0 ? FBTEXT_IPC_RESP : FBTEXT_IPC_ERROR;
-    m.source = ep;
-    m.destination = g_mode_client;
-    m.request_id = g_mode_client_req;
-    m.arg0 = status == 0 ? g_mode_width : (uint32_t)status;
-    m.arg1 = status == 0 ? g_mode_height : 0u;
-    m.arg2 = 0;
-    m.arg3 = 0;
-    (void)api->ipc_send(ctx, g_mode_client, &m);
+    g_mode_reply.type = status == 0 ? FBTEXT_IPC_RESP : FBTEXT_IPC_ERROR;
+    g_mode_reply.source = ep;
+    g_mode_reply.destination = g_mode_client;
+    g_mode_reply.request_id = g_mode_client_req;
+    g_mode_reply.arg0 = status == 0 ? g_mode_width : (uint32_t)status;
+    g_mode_reply.arg1 = status == 0 ? g_mode_height : 0u;
+    g_mode_reply.arg2 = 0;
+    g_mode_reply.arg3 = 0;
+    g_mode_reply_unsent = api->ipc_send(ctx, g_mode_client, &g_mode_reply) != 0;
+}
+
+/* Delivers a deferred SET_RESOLUTION answer the requester's queue refused
+ * earlier. Dropped when the requester's endpoint is gone. */
+static void retry_mode_reply(wasmos_driver_api_t* api, uint32_t ctx) {
+    if (!g_mode_reply_unsent) {
+        return;
+    }
+    int rc = api->ipc_send(ctx, g_mode_reply.destination, &g_mode_reply);
+    if (rc != ND_IPC_ERR_FULL) {
+        g_mode_reply_unsent = 0u;
+    }
 }
 
 /* FBTEXT_IPC_PRESENTER_REQ, once verified: `presenter` becomes the endpoint damage is reported
@@ -384,7 +402,7 @@ static int32_t apply_geometry(wasmos_driver_api_t* api, uint32_t ctx, uint32_t e
  * Returns 0, or the packed code to refuse SET_RESOLUTION with now. */
 static int32_t request_presenter_mode(wasmos_driver_api_t* api, uint32_t ctx, uint32_t ep,
                                       const nd_ipc_message_t* req) {
-    if (g_mode_pending) {
+    if (g_mode_pending || g_mode_reply_unsent) {
         return WASMOS_ERR_GFX_MODE_SET_BUSY;
     }
     wasmos_display_mode_desc_t* desc =
@@ -546,6 +564,7 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
      * above, so there is nothing to poll for and the idle path just blocks. */
     nd_ipc_message_t msg;
     for (;;) {
+        retry_mode_reply(api, ctx);
         int rc = api->ipc_recv(ctx, ep, &msg);
         if (rc == ND_IPC_EMPTY) {
             if (api->ipc_wait) {

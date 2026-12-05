@@ -198,7 +198,6 @@ domains:
       - { name: BAD_MODE_INDEX,      description: "mode index is out of range for this backend" }
       - { name: MODE_TOO_LARGE,      description: "requested mode does not fit the framebuffer mapping established at boot" }
       - { name: MODE_SET_FAILED,     description: "requested geometry is not a supported mode, or the mode-set path is unavailable" }
-      - { name: MODE_SET_BUSY,       description: "a mode change is already in progress (its display presenter has not answered yet); the request was not taken" }
       # Compositor request statuses (was GFX_STATUS_*).
       - { name: INVALID,             description: "invalid request arguments (window id, geometry, buffer, or opcode header)" }
       - { name: PERMISSION,          description: "caller is not permitted to act on the requested window or buffer" }
@@ -206,6 +205,7 @@ domains:
       - { name: BUSY,                description: "compositor has no free window/buffer slot (retryable)" }
       - { name: IO,                  description: "framebuffer or shared-buffer operation failed" }
       - { name: NO_REPLY,            description: "a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before" }
+      - { name: MODE_SET_BUSY,       description: "a mode change is already in progress (its display presenter has not answered yet); the request was not taken" }
 
   driver:
     id: 7

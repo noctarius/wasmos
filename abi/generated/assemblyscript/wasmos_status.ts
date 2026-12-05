@@ -170,13 +170,13 @@ export const WASMOS_ERR_GFX_NO_RUNTIME_MODES: i32 = -0x00060002; // backend cann
 export const WASMOS_ERR_GFX_BAD_MODE_INDEX: i32 = -0x00060003; // mode index is out of range for this backend
 export const WASMOS_ERR_GFX_MODE_TOO_LARGE: i32 = -0x00060004; // requested mode does not fit the framebuffer mapping established at boot
 export const WASMOS_ERR_GFX_MODE_SET_FAILED: i32 = -0x00060005; // requested geometry is not a supported mode, or the mode-set path is unavailable
-export const WASMOS_ERR_GFX_MODE_SET_BUSY: i32 = -0x00060006; // a mode change is already in progress (its display presenter has not answered yet); the request was not taken
-export const WASMOS_ERR_GFX_INVALID: i32 = -0x00060007; // invalid request arguments (window id, geometry, buffer, or opcode header)
-export const WASMOS_ERR_GFX_PERMISSION: i32 = -0x00060008; // caller is not permitted to act on the requested window or buffer
-export const WASMOS_ERR_GFX_UNSUPPORTED: i32 = -0x00060009; // unknown or unsupported compositor request
-export const WASMOS_ERR_GFX_BUSY: i32 = -0x0006000A; // compositor has no free window/buffer slot (retryable)
-export const WASMOS_ERR_GFX_IO: i32 = -0x0006000B; // framebuffer or shared-buffer operation failed
-export const WASMOS_ERR_GFX_NO_REPLY: i32 = -0x0006000C; // a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before
+export const WASMOS_ERR_GFX_INVALID: i32 = -0x00060006; // invalid request arguments (window id, geometry, buffer, or opcode header)
+export const WASMOS_ERR_GFX_PERMISSION: i32 = -0x00060007; // caller is not permitted to act on the requested window or buffer
+export const WASMOS_ERR_GFX_UNSUPPORTED: i32 = -0x00060008; // unknown or unsupported compositor request
+export const WASMOS_ERR_GFX_BUSY: i32 = -0x00060009; // compositor has no free window/buffer slot (retryable)
+export const WASMOS_ERR_GFX_IO: i32 = -0x0006000A; // framebuffer or shared-buffer operation failed
+export const WASMOS_ERR_GFX_NO_REPLY: i32 = -0x0006000B; // a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before
+export const WASMOS_ERR_GFX_MODE_SET_BUSY: i32 = -0x0006000C; // a mode change is already in progress (its display presenter has not answered yet); the request was not taken
 export const WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT: i32 = -0x00070001; // spawn info carried no process-manager endpoint
 export const WASMOS_ERR_DRIVER_ENDPOINT_CREATE: i32 = -0x00070002; // the driver could not create its own IPC endpoint
 export const WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY: i32 = -0x00070003; // startup args carry no valid device identity for this driver
@@ -549,13 +549,13 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "mode index is out of range for this backend";
     case WASMOS_ERR_GFX_MODE_TOO_LARGE: return "requested mode does not fit the framebuffer mapping established at boot";
     case WASMOS_ERR_GFX_MODE_SET_FAILED: return "requested geometry is not a supported mode, or the mode-set path is unavailable";
-    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "a mode change is already in progress (its display presenter has not answered yet); the request was not taken";
     case WASMOS_ERR_GFX_INVALID: return "invalid request arguments (window id, geometry, buffer, or opcode header)";
     case WASMOS_ERR_GFX_PERMISSION: return "caller is not permitted to act on the requested window or buffer";
     case WASMOS_ERR_GFX_UNSUPPORTED: return "unknown or unsupported compositor request";
     case WASMOS_ERR_GFX_BUSY: return "compositor has no free window/buffer slot (retryable)";
     case WASMOS_ERR_GFX_IO: return "framebuffer or shared-buffer operation failed";
     case WASMOS_ERR_GFX_NO_REPLY: return "a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before";
+    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "a mode change is already in progress (its display presenter has not answered yet); the request was not taken";
     case WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT: return "spawn info carried no process-manager endpoint";
     case WASMOS_ERR_DRIVER_ENDPOINT_CREATE: return "the driver could not create its own IPC endpoint";
     case WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY: return "startup args carry no valid device identity for this driver";

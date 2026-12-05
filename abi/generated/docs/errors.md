@@ -174,13 +174,13 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_GFX_BAD_MODE_INDEX` | -0x00060003 | mode index is out of range for this backend |
 | `WASMOS_ERR_GFX_MODE_TOO_LARGE` | -0x00060004 | requested mode does not fit the framebuffer mapping established at boot |
 | `WASMOS_ERR_GFX_MODE_SET_FAILED` | -0x00060005 | requested geometry is not a supported mode, or the mode-set path is unavailable |
-| `WASMOS_ERR_GFX_MODE_SET_BUSY` | -0x00060006 | a mode change is already in progress (its display presenter has not answered yet); the request was not taken |
-| `WASMOS_ERR_GFX_INVALID` | -0x00060007 | invalid request arguments (window id, geometry, buffer, or opcode header) |
-| `WASMOS_ERR_GFX_PERMISSION` | -0x00060008 | caller is not permitted to act on the requested window or buffer |
-| `WASMOS_ERR_GFX_UNSUPPORTED` | -0x00060009 | unknown or unsupported compositor request |
-| `WASMOS_ERR_GFX_BUSY` | -0x0006000A | compositor has no free window/buffer slot (retryable) |
-| `WASMOS_ERR_GFX_IO` | -0x0006000B | framebuffer or shared-buffer operation failed |
-| `WASMOS_ERR_GFX_NO_REPLY` | -0x0006000C | a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before |
+| `WASMOS_ERR_GFX_INVALID` | -0x00060006 | invalid request arguments (window id, geometry, buffer, or opcode header) |
+| `WASMOS_ERR_GFX_PERMISSION` | -0x00060007 | caller is not permitted to act on the requested window or buffer |
+| `WASMOS_ERR_GFX_UNSUPPORTED` | -0x00060008 | unknown or unsupported compositor request |
+| `WASMOS_ERR_GFX_BUSY` | -0x00060009 | compositor has no free window/buffer slot (retryable) |
+| `WASMOS_ERR_GFX_IO` | -0x0006000A | framebuffer or shared-buffer operation failed |
+| `WASMOS_ERR_GFX_NO_REPLY` | -0x0006000B | a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before |
+| `WASMOS_ERR_GFX_MODE_SET_BUSY` | -0x0006000C | a mode change is already in progress (its display presenter has not answered yet); the request was not taken |
 
 ### `driver` (domain 7) — generic device-driver startup/lifecycle failures
 

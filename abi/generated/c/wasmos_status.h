@@ -191,13 +191,13 @@ enum {
     WASMOS_ERR_GFX_BAD_MODE_INDEX = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 3), /* mode index is out of range for this backend */
     WASMOS_ERR_GFX_MODE_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 4), /* requested mode does not fit the framebuffer mapping established at boot */
     WASMOS_ERR_GFX_MODE_SET_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 5), /* requested geometry is not a supported mode, or the mode-set path is unavailable */
-    WASMOS_ERR_GFX_MODE_SET_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 6), /* a mode change is already in progress (its display presenter has not answered yet); the request was not taken */
-    WASMOS_ERR_GFX_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 7), /* invalid request arguments (window id, geometry, buffer, or opcode header) */
-    WASMOS_ERR_GFX_PERMISSION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 8), /* caller is not permitted to act on the requested window or buffer */
-    WASMOS_ERR_GFX_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 9), /* unknown or unsupported compositor request */
-    WASMOS_ERR_GFX_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 10), /* compositor has no free window/buffer slot (retryable) */
-    WASMOS_ERR_GFX_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 11), /* framebuffer or shared-buffer operation failed */
-    WASMOS_ERR_GFX_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 12), /* a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before */
+    WASMOS_ERR_GFX_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 6), /* invalid request arguments (window id, geometry, buffer, or opcode header) */
+    WASMOS_ERR_GFX_PERMISSION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 7), /* caller is not permitted to act on the requested window or buffer */
+    WASMOS_ERR_GFX_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 8), /* unknown or unsupported compositor request */
+    WASMOS_ERR_GFX_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 9), /* compositor has no free window/buffer slot (retryable) */
+    WASMOS_ERR_GFX_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 10), /* framebuffer or shared-buffer operation failed */
+    WASMOS_ERR_GFX_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 11), /* a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before */
+    WASMOS_ERR_GFX_MODE_SET_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 12), /* a mode change is already in progress (its display presenter has not answered yet); the request was not taken */
     WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DRIVER, 1), /* spawn info carried no process-manager endpoint */
     WASMOS_ERR_DRIVER_ENDPOINT_CREATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DRIVER, 2), /* the driver could not create its own IPC endpoint */
     WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DRIVER, 3), /* startup args carry no valid device identity for this driver */
@@ -586,13 +586,13 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "gfx.BAD_MODE_INDEX";
     case WASMOS_ERR_GFX_MODE_TOO_LARGE: return "gfx.MODE_TOO_LARGE";
     case WASMOS_ERR_GFX_MODE_SET_FAILED: return "gfx.MODE_SET_FAILED";
-    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "gfx.MODE_SET_BUSY";
     case WASMOS_ERR_GFX_INVALID: return "gfx.INVALID";
     case WASMOS_ERR_GFX_PERMISSION: return "gfx.PERMISSION";
     case WASMOS_ERR_GFX_UNSUPPORTED: return "gfx.UNSUPPORTED";
     case WASMOS_ERR_GFX_BUSY: return "gfx.BUSY";
     case WASMOS_ERR_GFX_IO: return "gfx.IO";
     case WASMOS_ERR_GFX_NO_REPLY: return "gfx.NO_REPLY";
+    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "gfx.MODE_SET_BUSY";
     case WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT: return "driver.NO_PROC_ENDPOINT";
     case WASMOS_ERR_DRIVER_ENDPOINT_CREATE: return "driver.ENDPOINT_CREATE";
     case WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY: return "driver.NO_DEVICE_IDENTITY";
@@ -912,13 +912,13 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "mode index is out of range for this backend";
     case WASMOS_ERR_GFX_MODE_TOO_LARGE: return "requested mode does not fit the framebuffer mapping established at boot";
     case WASMOS_ERR_GFX_MODE_SET_FAILED: return "requested geometry is not a supported mode, or the mode-set path is unavailable";
-    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "a mode change is already in progress (its display presenter has not answered yet); the request was not taken";
     case WASMOS_ERR_GFX_INVALID: return "invalid request arguments (window id, geometry, buffer, or opcode header)";
     case WASMOS_ERR_GFX_PERMISSION: return "caller is not permitted to act on the requested window or buffer";
     case WASMOS_ERR_GFX_UNSUPPORTED: return "unknown or unsupported compositor request";
     case WASMOS_ERR_GFX_BUSY: return "compositor has no free window/buffer slot (retryable)";
     case WASMOS_ERR_GFX_IO: return "framebuffer or shared-buffer operation failed";
     case WASMOS_ERR_GFX_NO_REPLY: return "a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before";
+    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "a mode change is already in progress (its display presenter has not answered yet); the request was not taken";
     case WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT: return "spawn info carried no process-manager endpoint";
     case WASMOS_ERR_DRIVER_ENDPOINT_CREATE: return "the driver could not create its own IPC endpoint";
     case WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY: return "startup args carry no valid device identity for this driver";

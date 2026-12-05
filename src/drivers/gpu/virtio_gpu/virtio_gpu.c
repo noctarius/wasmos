@@ -66,8 +66,10 @@
 #define VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM 2u
 
 /* The resource the scanout starts on, and the one scanout this driver uses.
- * Resource id 0 is reserved by the protocol; a mode change alternates between
- * ids 1 and 2, so the old resource stays scanned out until the new one is. */
+ * Resource id 0 is reserved by the protocol. Every mode change creates its
+ * resource under a fresh id (g_next_resource_id), so the old resource stays
+ * scanned out until the new one is, and an id whose release the device
+ * refused is never created again. */
 #define VGPU_RESOURCE_ID 1u
 #define VGPU_SCANOUT_ID 0u
 
@@ -231,6 +233,7 @@ static vgpu_device_t g_dev;
 static wasmos_framebuffer_info_t g_fb;
 /* The resource scanned out now; every present targets it. */
 static uint32_t g_resource_id = VGPU_RESOURCE_ID;
+static uint32_t g_next_resource_id = VGPU_RESOURCE_ID + 1u;
 static vgpu_mode_change_t g_mode;
 static vring_t g_ctrlq;
 static uint8_t* g_cmd;
@@ -644,7 +647,10 @@ static void vgpu_mode_advance(void) {
         req->hdr.type = VIRTIO_GPU_CMD_RESOURCE_CREATE_2D;
         req->resource_id = g_mode.resource_id;
         req->format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
-        req->width = g_mode.width;
+        /* The device derives a resource's row pitch from its width, so the
+         * resource spans the whole stride; SET_SCANOUT shows the visible
+         * width of it. */
+        req->width = g_mode.stride;
         req->height = g_mode.height;
         len = (uint32_t)sizeof(*req);
         break;
@@ -734,8 +740,12 @@ static void vgpu_mode_done(void* user, int32_t status) {
         g_mode.step = VGPU_MODE_UNREF_OLD;
         break;
     case VGPU_MODE_UNREF_OLD:
-        /* A resource the device would not release costs only its host memory;
-         * the scanout already shows the new one. */
+        /* A resource the device would not release costs only its host memory:
+         * the scanout already shows the new one, and its id is never reused. */
+        if (status != 0) {
+            (void)printf("[virtio-gpu] resource %u not released\n",
+                         (unsigned)g_mode.old_resource_id);
+        }
         vgpu_mode_finish(0);
         return;
     case VGPU_MODE_UNREF_NEW:
@@ -768,7 +778,7 @@ static void vgpu_on_set_mode(void* user, const wasmos_ipc_message_t* msg) {
                desc.version != DISPLAY_MODE_DESC_VERSION || desc.width == 0u || desc.height == 0u ||
                desc.stride < desc.width) {
         status = WASMOS_ERR_DISPLAY_BAD_DESC;
-    } else if ((uint64_t)desc.stride * desc.height * 4u > g_fb.framebuffer_size) {
+    } else if ((uint64_t)desc.stride * desc.height > g_fb.framebuffer_size / 4u) {
         status = WASMOS_ERR_DISPLAY_MODE_TOO_LARGE;
     }
     if (status != 0) {
@@ -784,8 +794,9 @@ static void vgpu_on_set_mode(void* user, const wasmos_ipc_message_t* msg) {
     g_mode.height = desc.height;
     g_mode.stride = desc.stride;
     g_mode.old_resource_id = g_resource_id;
-    g_mode.resource_id =
-        g_resource_id == VGPU_RESOURCE_ID ? VGPU_RESOURCE_ID + 1u : VGPU_RESOURCE_ID;
+    g_mode.resource_id = g_next_resource_id;
+    g_next_resource_id =
+        g_next_resource_id == UINT32_MAX ? VGPU_RESOURCE_ID + 1u : g_next_resource_id + 1u;
     vgpu_mode_advance();
 }
 

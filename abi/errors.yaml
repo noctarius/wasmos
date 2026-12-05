@@ -316,6 +316,7 @@ domains:
       - { name: UNSUPPORTED, description: "unknown or unsupported request type" }
       - { name: IO,          description: "reading or decoding the font file failed" }
       - { name: BUSY,        description: "no free rasterizer slot (retryable)" }
+      - { name: NO_MEMORY,   description: "the service could not grow its handle table to open another handle" }
 
   rtc:
     id: 13

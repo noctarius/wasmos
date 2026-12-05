@@ -41,7 +41,7 @@ def build(b):
     tc = b.toolchain("native")
     objs = [zig]
     objs += tc.compile(
-        [libsys / "zig/libsys_native.c"],
+        [libsys / "zig/libsys_native.c", libsys / "heap_native.c"],
         flags=CFLAGS + [f"-I{drivers_inc}", f"-I{libc_inc}", f"-I{libsys / 'include'}"],
         subdir="obj/font_service",
     )

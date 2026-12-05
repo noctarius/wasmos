@@ -2486,6 +2486,12 @@ linked feature documents for rationale and rollout plans.
   buffer sized from its STAT, so a font is no longer limited to 256 KiB
   (`tests/test_font_service_large_font.py`). The reads are intents on the
   service's event loop, and readiness follows the last face.
+- Font handles are freed when the client that opened them ends (the kernel's
+  `WASMOS_IPC_HANGUP` for its endpoint), and the handle table grows on the
+  service's native heap instead of stopping at 16. Before, every window ever
+  opened kept its handle, and a session that had opened about a dozen
+  windows could no longer start a libui app
+  (`tests/test_font_handle_reclaim.py`).
 - The font service rewinds its stb_truetype arena before every glyph it
   rasterises, so a string's length no longer limits what is drawn. A glyph the
   arena cannot hold is left blank and reported once per boot in the kernel log

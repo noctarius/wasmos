@@ -286,6 +286,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FONT_UNSUPPORTED` | -0x000C0003 | unknown or unsupported request type |
 | `WASMOS_ERR_FONT_IO` | -0x000C0004 | reading or decoding the font file failed |
 | `WASMOS_ERR_FONT_BUSY` | -0x000C0005 | no free rasterizer slot (retryable) |
+| `WASMOS_ERR_FONT_NO_MEMORY` | -0x000C0006 | the service could not grow its handle table to open another handle |
 
 ### `rtc` (domain 13) — real-time-clock service failures (was RTC_STATUS_*)
 

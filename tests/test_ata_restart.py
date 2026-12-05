@@ -25,7 +25,7 @@ WFS_TEXT = b"hello from the WFS volume"
 
 @requires_arch(
     "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
+    reason="the ATA driver: QEMU virt has no IDE controller, and its storage is virtio-blk",
 )
 class AtaRestartTest(unittest.TestCase):
     session: QemuSession | None = None

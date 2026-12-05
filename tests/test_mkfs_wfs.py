@@ -31,19 +31,17 @@ import shutil
 import tempfile
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, requires_arch
+from scripts.qemu_test_framework import QemuSession, default_config, wfs_block_id
 
-# The scratch disk takes the place of build/wfs.img, so it arrives as ata unit 2.
-DEVICE = "block:ata:2"
+# The scratch disk takes the place of build/wfs.img, so it arrives where that
+# image would: the IDE secondary master on x86_64, the pinned virtio-blk slot on
+# aarch64.
+DEVICE = wfs_block_id()
 # Matches the fixture it replaces, so the geometry the rest of the suite is
 # written against does not change with it.
 IMAGE_BYTES = 16 * 1024 * 1024
 
 
-@requires_arch(
-    "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
-)
 class MkfsWfsTest(unittest.TestCase):
     """Formatting a blank disk, then proving the result is a WFS volume."""
 

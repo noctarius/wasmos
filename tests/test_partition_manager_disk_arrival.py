@@ -37,7 +37,6 @@ from scripts.make_gpt_image import build_image
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    requires_arch,
     requires_driver,
 )
 
@@ -67,23 +66,31 @@ SPARE_FILES.append(("HELD.TXT", HELD_TEXT))
 PM_HOLD_LINE = " holds a transfer until its driver returns"
 MOUNT_POINT = "/spare"
 
-# How many `block` providers a correct boot holds with this disk attached: ATA's
-# THREE drives, the one partition the partition manager republishes on each of
-# the two that carry a table, the virtio disk, and its partition. The count is
-# what asserts that nothing registered twice; the ids below say which ones are
-# present.
+# How many `block` providers a correct boot holds with this disk attached. The
+# count is what asserts that nothing registered twice; the ids below say which
+# ones are present. Both architectures arrive at seven, from different disks:
 #
-# ATA unit 2 is the raw WFS volume. It contributes a disk and no partition: it
-# holds a filesystem written straight to the device with no table for the
-# partition manager to parse, which is the case a `volume` would cover and a
-# `partition` cannot (architecture/37-volume-manager.md).
+#   x86_64   ATA's three drives, the partition the partition manager republishes
+#            on each of the two that carry a table, the test disk and its
+#            partition.
+#   aarch64  the ESP and the /user image (virtio-blk) with a partition each, the
+#            WFS disk at its pinned slot, the test disk and its partition.
+#
+# The WFS disk (storage_layout().wfs_disk) contributes a disk
+# and no partition: it holds a filesystem written straight to the device with no
+# table for the partition manager to parse, which is the case a `volume` would
+# cover and a `partition` cannot (architecture/37-volume-manager.md).
 EXPECTED_PROVIDERS = 7
 
-# A partition of the virtio disk, whose unit is derived from the device's PCI
-# slot and so is matched by shape rather than by a literal -- the same reason
-# test_virtio_blk.py does not bake the number in.
+# The test disk's slot is pinned, and with it its identity: a virtio-blk unit is
+# (slot << 3) | function. On aarch64 the boot and image disks are virtio-blk as
+# well, so the disk under test is named, never found as "the" virtio disk.
+DISK_SLOT = 5
+DISK_ID = f"block:virtio-blk:{DISK_SLOT << 3}"
+DISK_UNIT = f"virtio_blk@pci:00:{DISK_SLOT:02X}.0"
+PUBLISHED = f"[virtio-blk] published id={DISK_ID} "
 VIRTIO_PARTITION_RE = re.compile(
-    rb"\[partition-manager\] partition id=block:virtio-blk:\d+p\d+"
+    rb"\[partition-manager\] partition id=" + re.escape(DISK_ID.encode()) + rb"p\d+"
 )
 
 
@@ -100,15 +107,11 @@ def _config_with_gpt_disk(disk_path: str):
             "-drive",
             f"file={disk_path},format=raw,if=none,id=arrivalblk",
             "-device",
-            "virtio-blk-pci,drive=arrivalblk,id=arrivalblkdev",
+            f"virtio-blk-pci,drive=arrivalblk,id=arrivalblkdev,addr=0x{DISK_SLOT:x}.0",
         ),
     )
 
 
-@requires_arch(
-    "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
-)
 @requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class PartitionManagerDiskArrivalTest(unittest.TestCase):
     """The partition manager probes disks that appear after its own bring-up."""
@@ -153,9 +156,7 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
             "the partition manager never finished bring-up",
         )
         ready = self.session.buf.find(b"[partition-manager] ready disks=")
-        published = self.session.buf.find(
-            b"[virtio-blk] published id=block:virtio-blk:"
-        )
+        published = self.session.buf.find(PUBLISHED.encode())
         self.assertNotEqual(
             published, -1, "the virtio-blk driver never published its disk"
         )
@@ -218,11 +219,10 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
             self.session.expect(
                 f"[blkinfo] providers={EXPECTED_PROVIDERS}".encode(), timeout_s=60
             ),
-            f"the block class did not hold {EXPECTED_PROVIDERS} providers -- "
-            "ATA's three drives, a partition on each of the two that carry a "
-            "table, the virtio disk and its partition. A count of 6 means the "
-            "virtio disk's partition is "
-            "missing; a higher count means something registered twice",
+            f"the block class did not hold {EXPECTED_PROVIDERS} providers (see "
+            "EXPECTED_PROVIDERS for each architecture's). One fewer usually "
+            "means the test disk's partition is missing; more means something "
+            "registered twice",
         )
 
     def test_z_a_mount_on_the_partition_survives_a_restart_of_its_disk_driver(
@@ -260,13 +260,13 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
             for line in listing.decode("utf-8", errors="replace").splitlines()
             if line.startswith("virtio_blk@")
         ]
-        self.assertEqual(
-            len(units), 1, f"one supervised virtio-blk driver:\n{listing!r}"
+        self.assertIn(
+            DISK_UNIT, units, f"the disk's driver is a supervised unit:\n{listing!r}"
         )
-        unit = units[0]
+        unit = DISK_UNIT
         for n in range(1, RESTARTS + 1):
             log = self.session.syslog_tail(1 << 20)
-            published = log.count("[virtio-blk] published id=")
+            published = log.count(PUBLISHED)
             self._run(f"svc kill {unit}", [f"svc: killing {unit}".encode()])
             # Read at once: a transfer that catches the driver down is held by
             # the partition manager and resent to the successor. The
@@ -279,7 +279,7 @@ class PartitionManagerDiskArrivalTest(unittest.TestCase):
             )
             log = self.session.syslog_tail(1 << 20)
             self.assertGreater(
-                log.count("[virtio-blk] published id="),
+                log.count(PUBLISHED),
                 published,
                 f"the read completed, but not on a restarted driver ({n})",
             )

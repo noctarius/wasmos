@@ -546,6 +546,75 @@ def guest_qemu_binary() -> str:
     return os.environ.get("WASMOS_QEMU") or f"qemu-system-{guest_arch()}"
 
 
+# Where the harness's own disks sit on an architecture without IDE (aarch64),
+# where all three are virtio-blk: the ESP, the /user image (cfg.userfs_image)
+# and the WFS image (cfg.wfs_image, mounted at /wfs). Each slot is pinned,
+# because a virtio-blk unit is derived from it -- (slot << 3) | function -- and
+# an automatic slot moves with the devices a test adds. 0x4 is where the ESP
+# landed before it was pinned; 0x1a and 0x1b are clear of the slots tests pin
+# (5, 6, 7) and of the console and input devices at 0x1c..0x1e.
+BOOT_VIRTIO_BLK_ADDR = "0x4.0"
+USER_VIRTIO_BLK_ADDR = "0x1a.0"
+WFS_VIRTIO_BLK_ADDR = "0x1b.0"
+
+
+@dataclass(frozen=True)
+class StorageLayout:
+    """Block ids of the harness's disks on one architecture, as the guest
+    publishes them. Tests name disks through this rather than by literal, so
+    the same assertions hold on x86_64 (ATA) and aarch64 (virtio-blk)."""
+
+    # The driver that publishes all three, as `blkinfo` prints it (driver=).
+    driver: str
+    # The ESP: a `fat:rw:` drive, which QEMU presents with a classic MBR and
+    # one FAT partition (<boot_disk>p1).
+    boot_disk: str
+    boot_unit: int
+    # The /user image: GPT, one FAT partition labelled for the /user rule.
+    user_disk: str
+    user_unit: int
+    # The WFS image: a filesystem on the whole disk, no partition table.
+    wfs_disk: str
+    wfs_unit: int
+
+
+def storage_layout() -> StorageLayout:
+    """The harness's disks on the guest architecture."""
+    if ARCHES[guest_arch()].qemu_ide:
+        return StorageLayout(
+            driver="ata",
+            boot_disk="block:ata:0",
+            boot_unit=0,
+            user_disk="block:ata:1",
+            user_unit=1,
+            wfs_disk="block:ata:2",
+            wfs_unit=2,
+        )
+
+    def unit(addr: str) -> int:
+        return int(addr.split(".")[0], 16) << 3
+
+    boot, user, wfs = (
+        unit(BOOT_VIRTIO_BLK_ADDR),
+        unit(USER_VIRTIO_BLK_ADDR),
+        unit(WFS_VIRTIO_BLK_ADDR),
+    )
+    return StorageLayout(
+        driver="virtio-blk",
+        boot_disk=f"block:virtio-blk:{boot}",
+        boot_unit=boot,
+        user_disk=f"block:virtio-blk:{user}",
+        user_unit=user,
+        wfs_disk=f"block:virtio-blk:{wfs}",
+        wfs_unit=wfs,
+    )
+
+
+def wfs_block_id() -> str:
+    """Block id of the disk holding the build's WFS image (/wfs)."""
+    return storage_layout().wfs_disk
+
+
 def requires_arch(*arches: str, reason: str):
     """Skip a test or test class unless the guest is one of `arches`.
 
@@ -626,7 +695,17 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
             cmd += ["-display", cfg.display]
     if cfg.ovmf_vars:
         cmd += ["-drive", f"if=pflash,format=raw,file={cfg.ovmf_vars}"]
-    cmd += ["-drive", f"format=raw,file=fat:rw:{cfg.esp_dir}"]
+    if arch.qemu_ide:
+        cmd += ["-drive", f"format=raw,file=fat:rw:{cfg.esp_dir}"]
+    else:
+        # Pinned like every other disk: a virtio-blk unit is derived from its
+        # slot, and an automatic slot moves with the devices a test adds.
+        cmd += [
+            "-drive",
+            f"if=none,id=espdisk,format=raw,file=fat:rw:{cfg.esp_dir}",
+            "-device",
+            f"virtio-blk-pci,drive=espdisk,id=espdiskdev,addr={BOOT_VIRTIO_BLK_ADDR}",
+        ]
     if cfg.userfs_image:
         # A raw GPT image, not a `fat:rw:` directory: the /user volume is a real
         # partition with a label, which is what its mount rule matches on.
@@ -637,7 +716,15 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
         # has made newer than its inputs. A test that needs a write to /user to
         # survive clears cfg.userfs_snapshot and supplies its own copy.
         snapshot = "snapshot=on," if cfg.userfs_snapshot else ""
-        cmd += ["-drive", f"format=raw,{snapshot}file={cfg.userfs_image}"]
+        if arch.qemu_ide:
+            cmd += ["-drive", f"format=raw,{snapshot}file={cfg.userfs_image}"]
+        else:
+            cmd += [
+                "-drive",
+                f"if=none,id=userdisk,format=raw,{snapshot}file={cfg.userfs_image}",
+                "-device",
+                f"virtio-blk-pci,drive=userdisk,id=userdiskdev,addr={USER_VIRTIO_BLK_ADDR}",
+            ]
     if cfg.wfs_image and os.path.exists(cfg.wfs_image) and arch.qemu_ide:
         # if=ide,index=2 explicitly: index 2 is the secondary channel's master,
         # which is the unit the device-manager rule for WFS matches. Relying on
@@ -663,6 +750,20 @@ def build_qemu_cmd(cfg: QemuConfig) -> list:
         cmd += [
             "-drive",
             f"if=ide,index=2,media=disk,format=raw,{snapshot}file={cfg.wfs_image}",
+        ]
+    elif cfg.wfs_image and os.path.exists(cfg.wfs_image):
+        # No IDE (aarch64): the same image over virtio-blk. The /wfs rule matches
+        # the volume's uuid, not its transport, so it mounts there unchanged.
+        # The slot is pinned, as every test disk's is: a virtio-blk unit is
+        # derived from it (storage_layout), and an automatic slot would move
+        # with the devices before it. The snapshot rule is the IDE drive's, for
+        # the same reason.
+        snapshot = "snapshot=on," if cfg.wfs_snapshot else ""
+        cmd += [
+            "-drive",
+            f"if=none,id=wfsdisk,format=raw,{snapshot}file={cfg.wfs_image}",
+            "-device",
+            f"virtio-blk-pci,drive=wfsdisk,id=wfsdiskdev,addr={WFS_VIRTIO_BLK_ADDR}",
         ]
     if cfg.nic_model and cfg.nic_model != "none":
         # Give the NIC a stable device id so the monitor can target it with

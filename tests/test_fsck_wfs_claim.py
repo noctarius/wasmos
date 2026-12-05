@@ -11,8 +11,8 @@ advisory on both sides, because the volume manager is not in the I/O path
 
 The distinction the cases below draw is between three answers, not two:
 
-    block:ata:2   volume, CLAIMED by fs_wfs   -> refused
-    block:ata:0   MBR disk, no volume at all  -> cannot tell, also refused
+    the WFS disk   volume, CLAIMED by fs_wfs   -> refused
+    the boot disk  MBR disk, no volume at all  -> cannot tell, also refused
     --force                                   -> proceeds, saying why it might lie
 
 "Cannot tell" being a refusal rather than a pass is the whole point of splitting
@@ -22,21 +22,17 @@ exactly as dangerous as one that ignored the owner it found.
 
 import unittest
 
-from scripts.qemu_test_framework import QemuSession, default_config, requires_arch
+from scripts.qemu_test_framework import QemuSession, default_config, storage_layout
 
 # The disk /wfs is mounted from in a default boot: a raw WFS volume with no
 # partition table, so the volume manager publishes a volume for the disk itself.
-WFS_DEVICE = "block:ata:2"
+WFS_DEVICE = storage_layout().wfs_disk
 # The MBR disk holding the ESP. Its PARTITIONS are the volumes, so the whole-disk
 # device has none -- which is what makes it the "cannot tell" case rather than a
 # second claimed one.
-TABLED_DEVICE = "block:ata:0"
+TABLED_DEVICE = storage_layout().boot_disk
 
 
-@requires_arch(
-    "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
-)
 class FsckWfsClaimTest(unittest.TestCase):
     """A mounted volume is refused; --force is the documented way past it."""
 
@@ -127,7 +123,7 @@ class FsckWfsClaimTest(unittest.TestCase):
     def test_a_device_with_no_volume_cannot_be_cleared(self) -> None:
         """ "Cannot tell" is refused, not waved through.
 
-        block:ata:0 carries an MBR, so its partitions are the volumes and the disk
+        The boot disk carries an MBR, so its partitions are the volumes and the disk
         itself has none. Nothing can say whether it is idle, and that is reported
         as its own answer rather than collapsed into "not claimed".
         """

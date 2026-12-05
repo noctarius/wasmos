@@ -23,9 +23,17 @@ import re
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    requires_arch,
     requires_driver,
+    storage_layout,
 )
+
+# The harness's own disks on the guest architecture: ATA on x86_64, virtio-blk
+# on aarch64, with the same shape (an MBR boot disk, a GPT /user disk, a raw WFS
+# disk) and so the same partitions and volumes.
+LAYOUT = storage_layout()
+# The test disk, at the slot _config_with_disk pins: unit (5 << 3) | 0.
+TEST_DISK_UNIT = 40
+TEST_DISK = f"block:virtio-blk:{TEST_DISK_UNIT}"
 
 # Written at the start of LBA 0 of the test disk. Sixteen bytes, because that is
 # what blkinfo previews, and recognisable in a serial log that interleaves other
@@ -85,26 +93,34 @@ def _why_the_command_produced_nothing(session, since: int, command: str = "") ->
     )
 
 
-def _virtio_disk_id(session) -> str:
-    """The virtio disk's canonical id, as the guest reports it.
+def _virtio_disk_id(session, since: int = 0) -> str:
+    """The test disk's canonical id, as the guest reports it, checked against
+    the unit its descriptor reports.
 
-    Not hardcoded, because the id ends in a unit derived from the device's PCI
-    slot -- stable for a given machine configuration, but different if QEMU laid
-    the bus out differently. A test that baked the number in would be asserting
-    QEMU's device ordering rather than this driver's behaviour.
+    The test disk sits at the slot _config_with_disk pins, so its id is known
+    (TEST_DISK); what this asserts is that the publisher built that id from the
+    unit it describes. It is looked up by id, never as "the" virtio disk: on
+    aarch64 the harness's own disks are virtio-blk too.
 
     The id is also the only handle a client has: the `block` class instance is an
     opaque fingerprint of this string, so nothing can be decoded out of it and
     every tool names a disk this way instead.
     """
-    match = re.search(
-        rb"\[blkinfo\] id=(block:virtio-blk:(\d+)) driver=virtio-blk unit=(\d+)",
-        session.buf,
+    # Waited for, not merely searched: blkinfo lists every disk, and on aarch64
+    # a harness disk's line can arrive before the test disk's.
+    line = re.compile(
+        rb"\[blkinfo\] id=("
+        + re.escape(TEST_DISK.encode())
+        + rb") driver=virtio-blk unit=(\d+) "
     )
-    assert match is not None, "blkinfo reported no virtio-blk disk"
+    assert session.expect_from(
+        since, line, timeout_s=60
+    ), f"blkinfo reported no {TEST_DISK}"
+    match = line.search(bytes(session.buf[since:]))
+    assert match is not None, f"blkinfo reported no {TEST_DISK}"
     disk_id = match.group(1).decode()
-    id_unit = int(match.group(2))
-    reported_unit = int(match.group(3))
+    id_unit = TEST_DISK_UNIT
+    reported_unit = int(match.group(2))
     assert id_unit == reported_unit, (
         f"canonical id {disk_id} names unit {id_unit} but the descriptor reports "
         f"{reported_unit} -- the publisher built the id from something other than "
@@ -150,10 +166,6 @@ def _config_with_disk(disk_path: str, device_opts: str = ""):
     )
 
 
-@requires_arch(
-    "x86_64",
-    reason='x86_64 storage: ATA disks and the IDE WFS volume (aarch64 boots from virtio-blk; topology-aware storage tests are in docs/TASKS.md "arm64 Port")',
-)
 @requires_driver("WASMOS_DRV_VIRTIO_BLK")
 class VirtioBlkTest(unittest.TestCase):
     """A virtio-blk disk is discovered, identified, read and written end to end."""
@@ -221,11 +233,11 @@ class VirtioBlkTest(unittest.TestCase):
             "blkinfo did not enumerate the virtio disk"
             + _why_the_command_produced_nothing(self.session, mark, "blkinfo"),
         )
-        disk_id = _virtio_disk_id(self.session)
+        disk_id = _virtio_disk_id(self.session, mark)
         # LBA 1, not 0: the signature at LBA 0 is what the read test asserts on,
         # and a write there would make the two tests order-dependent.
         # --write names the disk, and refuses to run without one, so it can never
-        # scribble on the ATA boot disk it now also enumerates.
+        # scribble on the boot disk it also enumerates.
         mark = self.session.mark()
         self.session.send(f"blkinfo --write {disk_id} 1")
         self.assertTrue(
@@ -247,50 +259,52 @@ class VirtioBlkTest(unittest.TestCase):
         )
 
     def test_every_backend_appears_as_its_own_disk(self) -> None:
-        """Both backends enumerate under the `block` class, as distinct disks.
+        """Every disk enumerates under the `block` class, as a distinct disk.
 
-        Each disk is named by its canonical id. ATA's drives are block:ata:0,
-        block:ata:1 and block:ata:2 because its units are drive numbers; the virtio disk's unit
-        comes from its PCI slot, so its id is matched by shape rather than by a
-        literal. All three are derived from what the disk IS rather than handed
-        out on registration, which is what makes them the same every boot however
-        the drivers raced to probe.
+        Each disk is named by its canonical id. ATA's drives are block:ata:0..2
+        because its units are drive numbers; a virtio disk's unit comes from its
+        PCI slot. All are derived from what the disk IS rather than handed out on
+        registration, which is what makes them the same every boot however the
+        drivers raced to probe.
 
-        The third ATA drive carries the WFS volume. It is counted here rather
-        than ignored: a disk the class does not hold is a disk no rule can mount,
-        and this assertion is the one that would catch it.
+        Six providers on either architecture: the harness's three disks (boot,
+        /user, WFS), the partition the partition manager republishes on each of
+        the two that carry a table, and the test disk. The WFS disk is counted
+        rather than ignored: a disk the class does not hold is a disk no rule can
+        mount, and this assertion is the one that would catch it.
         """
         assert self.session is not None
         self.session.send("blkinfo")
         self.assertTrue(
             self.session.expect(b"[blkinfo] providers=6", timeout_s=60),
-            "the block class did not hold all six providers — ATA's three drives, "
-            "the virtio disk, and the one partition on each ATA drive that the "
-            "partition manager republishes. A partition IS a block device here, "
-            "so a count of four means the partition manager did not publish, "
-            "and a count above six means something registered twice",
+            "the block class did not hold all six providers — the harness's "
+            "three disks, the one partition on each of the two with a table, and "
+            "the test disk. A partition IS a block device here, so a count of "
+            "four means the partition manager did not publish, and a count above "
+            "six means something registered twice",
         )
-        for marker in (
-            b"id=block:ata:0 driver=ata unit=0",
-            b"id=block:ata:1 driver=ata unit=1",
-            b"id=block:ata:2 driver=ata unit=2",
+        for disk, unit in (
+            (LAYOUT.boot_disk, LAYOUT.boot_unit),
+            (LAYOUT.user_disk, LAYOUT.user_unit),
+            (LAYOUT.wfs_disk, LAYOUT.wfs_unit),
         ):
+            marker = f"id={disk} driver={LAYOUT.driver} unit={unit} ".encode()
             self.assertTrue(
                 self.session.expect(marker, timeout_s=30),
                 f"{marker!r} missing — a disk did not report the canonical id its "
                 "backend publishes it under",
             )
-        # The same property for the virtio disk without pinning QEMU's PCI
-        # layout: its id must name the unit its descriptor reports.
+        # The same property for the test disk: its id must name the unit its
+        # descriptor reports.
         _virtio_disk_id(self.session)
 
     def test_a_rule_is_queued_only_for_its_own_device(self) -> None:
         """A rule naming one device is not queued for another that resembles it.
 
-        A virtio disk is attached and publishes its own unit 0 — the same unit
-        number ATA's first disk carries. If the matcher compared units alone, an
-        ATA rule would be queued for the virtio disk and a filesystem would try
-        to mount it.
+        The test disk is a virtio disk that resembles the /user disk in every way
+        a unit-only matcher could see. If the matcher compared units without
+        backends or identities, the /user rule would be queued for it and a
+        filesystem would try to mount it.
 
         This is a regression guard: the device manager had TWO copies of the
         match predicate, and the one on the live publish path never compared the
@@ -301,37 +315,33 @@ class VirtioBlkTest(unittest.TestCase):
         from, which no virtio disk can satisfy however its units are numbered.
 
         The rule matches the volume's own uuid, so what is asserted is the device
-        it LANDED on: `volume:block:ata:1p1`, the FAT volume on the ATA GPT
-        partition. That the volume exists at all still requires the partition to
-        have reached the registry, so this remains a guard on the publish path.
+        it LANDED on: the FAT volume on the /user disk's GPT partition. That the
+        volume exists at all still requires the partition to have reached the
+        registry, so this remains a guard on the publish path.
         """
         assert self.session is not None
         self.assertTrue(
             self.session.expect(
-                b"volume rule queued mount=/user id=volume:block:ata:1p1",
+                f"volume rule queued mount=/user id=volume:{LAYOUT.user_disk}p1".encode(),
                 timeout_s=60,
             ),
-            "the /user rule was not queued for its own ATA volume",
+            "the /user rule was not queued for its own volume",
         )
-        # No mount rule names virtio-blk, so none may be queued for one. Asserted
-        # as an absence over the accumulated buffer: by now the ATA rules have
-        # matched and the virtio disk has published. Matched on the ID, because
-        # that is what every layer names a device by and a virtio device's id is
-        # the only place `virtio-blk` appears — as `block:virtio-blk:N` for a disk
-        # rule and `volume:block:virtio-blk:N` for a volume one, so the substring
-        # asserted absent is the part they share.
-        self.assertNotIn(
-            b"mount=/user id=volume:block:virtio-blk",
-            self.session.buf,
-            "the /user rule was queued for the virtio disk — the matcher compared "
-            "units without comparing backends",
-        )
-        self.assertNotIn(
-            b"mount=/user id=block:virtio-blk",
-            self.session.buf,
-            "the /user rule was queued for the virtio disk — the matcher compared "
-            "units without comparing backends",
-        )
+        # No mount rule names the test disk, so none may be queued for it.
+        # Asserted as an absence over the accumulated buffer: by now the rules
+        # have matched and the test disk has published. Matched on the ID,
+        # because that is what every layer names a device by -- as the disk's id
+        # for a disk rule and `volume:<id>` for a volume one.
+        for queued in (
+            f"mount=/user id=volume:{TEST_DISK}",
+            f"mount=/user id={TEST_DISK}",
+        ):
+            self.assertNotIn(
+                queued.encode(),
+                self.session.buf,
+                "the /user rule was queued for the test disk — the matcher "
+                "compared units without comparing backends",
+            )
 
     def test_devmgr_inventory_separates_the_backends(self) -> None:
         """Each disk gets its own inventory record under its own identity.
@@ -351,21 +361,22 @@ class VirtioBlkTest(unittest.TestCase):
         """
         assert self.session is not None
         self.assertTrue(
-            self.session.expect(b"block add id=block:virtio-blk:", timeout_s=60),
-            "the virtio disk is absent from the device-manager inventory, so no "
+            self.session.expect(f"block add id={TEST_DISK} ".encode(), timeout_s=60),
+            "the test disk is absent from the device-manager inventory, so no "
             "block rule can ever match it",
         )
-        for marker in (b"block add id=block:ata:0", b"block add id=block:ata:1"):
+        for disk in (LAYOUT.boot_disk, LAYOUT.user_disk):
+            marker = f"block add id={disk} ".encode()
             self.assertTrue(
                 self.session.expect(marker, timeout_s=30),
-                f"{marker!r} missing — an ATA drive did not reach the inventory "
-                "under the id its own driver publishes it with",
+                f"{marker!r} missing — a disk did not reach the inventory under "
+                "the id its own driver publishes it with",
             )
 
     def test_a_partition_is_a_block_device_with_its_own_window(self) -> None:
         """The partition manager republishes a partition as a block device.
 
-        The ATA disks are QEMU vvfat volumes, which carry a classic MBR with one
+        The boot disk is a QEMU vvfat volume, which carries a classic MBR with one
         FAT16 partition starting at LBA 63 — so this exercises the MBR path on a
         real table rather than a hand-built one.
 
@@ -380,9 +391,13 @@ class VirtioBlkTest(unittest.TestCase):
         self.session.send("blkinfo")
         self.assertTrue(
             self.session.expect(
-                b"id=block:ata:0p1 driver=ata unit=0 sectors=1032129", timeout_s=60
+                (
+                    f"id={LAYOUT.boot_disk}p1 driver={LAYOUT.driver} "
+                    f"unit={LAYOUT.boot_unit} sectors=1032129"
+                ).encode(),
+                timeout_s=60,
             ),
-            "the ATA boot disk's partition was not published as a block device — "
+            "the boot disk's partition was not published as a block device — "
             "the partition manager did not run, or its MBR parse rejected a table "
             "that vvfat really does present",
         )
@@ -390,7 +405,8 @@ class VirtioBlkTest(unittest.TestCase):
         # "MSWIN4.1", which is what vvfat writes at the partition's first sector.
         self.assertTrue(
             self.session.expect(
-                b"id=block:ata:0p1 lba=0 data=EB3E904D5357494E", timeout_s=30
+                f"id={LAYOUT.boot_disk}p1 lba=0 data=EB3E904D5357494E".encode(),
+                timeout_s=30,
             ),
             "reading LBA 0 of the partition did not return the FAT boot sector at "
             "absolute LBA 63 — the request was forwarded without being rebased "
@@ -418,7 +434,7 @@ class VirtioBlkTest(unittest.TestCase):
             "a partition was published for a disk that has no partition table",
         )
 
-    def test_a_mounted_ata_disk_is_readable_by_a_second_client(self) -> None:
+    def test_a_mounted_boot_disk_is_readable_by_a_second_client(self) -> None:
         """A mounted disk answers both IDENTIFY and a read from another client.
 
         ATA used to claim a drive for the first client that transferred on it and
@@ -440,15 +456,21 @@ class VirtioBlkTest(unittest.TestCase):
         self.session.send("blkinfo")
         self.assertTrue(
             self.session.expect(
-                b"id=block:ata:0 driver=ata unit=0 sectors=", timeout_s=60
+                (
+                    f"id={LAYOUT.boot_disk} driver={LAYOUT.driver} "
+                    f"unit={LAYOUT.boot_unit} sectors="
+                ).encode(),
+                timeout_s=60,
             ),
-            "the mounted ATA boot disk could not be identified",
+            "the mounted boot disk could not be identified",
         )
         # The boot disk is FAT-formatted and mounted, so sector 0 is a real
         # partition table read back by a client that is not the filesystem: the
         # MBR signature 0x55AA ends the sector vvfat presents.
         self.assertTrue(
-            self.session.expect(b"id=block:ata:0 lba=0 data=", timeout_s=30),
+            self.session.expect(
+                f"id={LAYOUT.boot_disk} lba=0 data=".encode(), timeout_s=30
+            ),
             "a second client could not read the mounted boot disk — the driver "
             "is still arbitrating access it has no basis to arbitrate",
         )
@@ -464,7 +486,8 @@ class VirtioBlkTest(unittest.TestCase):
         self.assertTrue(
             self.session.expect(b"[blkinfo] providers=6", timeout_s=60),
             'the "block" class did not hold all six providers — four disks plus '
-            "the partition the partition manager publishes for each ATA drive",
+            "the partition the partition manager publishes on each of the two "
+            "that carry a table",
         )
         self.assertTrue(
             self.session.expect(f"sectors={DISK_SECTORS}".encode(), timeout_s=30),

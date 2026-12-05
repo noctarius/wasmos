@@ -35,7 +35,6 @@ Regression: 2026-10-18-fs-fat-never-claimed-its-volume
 """
 
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -54,7 +53,13 @@ VOLUME_LABEL = "spare"
 IMAGE_MIB = 64
 MOUNT_POINT = "/spare"
 
-DISK_RE = re.compile(rb"\[virtio-blk\] published id=(block:virtio-blk:\d+)")
+# The disk's slot is pinned, and with it its identity: a virtio-blk unit is
+# (slot << 3) | function. On aarch64 the boot and image disks are virtio-blk as
+# well, so the disk under test is named, never found as the first virtio disk
+# to publish -- which there is the ESP.
+DISK_SLOT = 5
+DISK_ID = f"block:virtio-blk:{DISK_SLOT << 3}"
+PUBLISHED = f"[virtio-blk] published id={DISK_ID} "
 
 
 def _config_with_gpt_disk(disk_path: str):
@@ -70,7 +75,7 @@ def _config_with_gpt_disk(disk_path: str):
             "-drive",
             f"file={disk_path},format=raw,if=none,id=rescanblk",
             "-device",
-            "virtio-blk-pci,drive=rescanblk,id=rescanblkdev",
+            f"virtio-blk-pci,drive=rescanblk,id=rescanblkdev,addr=0x{DISK_SLOT:x}.0",
         ),
     )
 
@@ -94,13 +99,9 @@ class PartitionRescanTest(unittest.TestCase):
         cls.session.start()
         cls.session.require_prompt(timeout_s=200)
 
-        # The unit is derived from the device's PCI slot, so it is read out of
-        # the boot log rather than baked in.
-        if not cls.session.expect(DISK_RE, timeout_s=90):
+        if not cls.session.expect(PUBLISHED.encode(), timeout_s=90):
             raise AssertionError("the virtio-blk driver never published its disk")
-        match = DISK_RE.search(cls.session.buf)
-        assert match is not None
-        cls.disk_id = match.group(1).decode()
+        cls.disk_id = DISK_ID
 
     @classmethod
     def tearDownClass(cls) -> None:

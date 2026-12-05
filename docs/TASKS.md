@@ -2607,16 +2607,14 @@ and the reason it prints names what is missing. Read
   service grows into the GPU service the compositor submits command streams to
   -- the seam for forwarding the compositor's draw lists (see the compositor
   entry above).
-- [ ] [TEST][P2] Make the storage tests topology-aware, so they run on aarch64.
-  They are written against x86_64's layout -- ATA drives, `/wfs` on the IDE
-  secondary channel, an ATA boot disk beside one virtio disk -- and aarch64
-  boots from virtio-blk with no ATA at all, so `test_virtio_blk`,
-  `test_volume_manager`, `test_wfs_*`, `test_mkfs_wfs`, `test_fsck_wfs_claim`,
-  `test_partition_manager_disk_arrival`, `test_fat_virtio_blk`,
-  `test_fs_backend_supervision` and the `/wfs` cases of `test_vfs_root_mount`
-  are skipped there. Most of what they check (partitions, volumes, WFS, driver
-  restart under a mount) is not ATA-specific; a WFS volume over virtio-blk
-  would carry it on aarch64.
+- [x] [TEST][P2] The storage tests run on aarch64. Where there is no IDE the
+  harness attaches the ESP, the `/user` image and the WFS image as virtio-blk
+  at pinned slots (`BOOT_/USER_/WFS_VIRTIO_BLK_ADDR`), and `storage_layout()`
+  names the harness's disks per architecture (ATA on x86_64, virtio-blk on
+  aarch64, the same shape on both). Tests name disks through it, and a test's
+  own disk by the slot it pins, never as "the" virtio disk. `/wfs` mounts on
+  aarch64 unchanged, since its rule matches the volume's uuid.
+  `test_ata_restart` stays x86_64-only: QEMU `virt` has no IDE.
 - [x] [FEATURE][P2] PCI INTx on aarch64. A read of a function's Interrupt Line
   register that finds it unknown (0xFF) routes the pin first, as x86 firmware
   would have: swizzled through every bridge above the function to the host

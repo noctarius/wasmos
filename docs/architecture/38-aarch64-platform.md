@@ -240,7 +240,11 @@ Every QEMU battery runs on aarch64 (`aarch64_wasm3_smp` in
 `tests/batteries.json`, four CPUs), in CI on an aarch64-linux runner under TCG. A test
 whose subject aarch64 lacks -- ATA drives, the PS/2 controller, a second UART
 -- is skipped there with `requires_arch` (`scripts/qemu_test_framework.py`),
-whose reason names what is missing.
+whose reason names what is missing. The storage suites run on both: with no
+IDE, the harness attaches the ESP, the `/user` image and the WFS image as
+virtio-blk at pinned slots, and `storage_layout()` names those disks per
+architecture, so the same partition, volume, WFS and driver-restart assertions
+hold over ATA and over virtio-blk.
 
 ### Deferred Work
 
@@ -257,4 +261,4 @@ whose reason names what is missing.
 - Runtime mode setting through virtio-gpu, and virtio-gpu 3D.
 - A framebuffer for firmware without a GOP (x86_64's 0xCF8 scan has no
   counterpart), and console discovery from the SPCR in the kernel.
-- CI coverage of the UEFI clock choice, and topology-aware storage tests.
+- CI coverage of the UEFI clock choice.

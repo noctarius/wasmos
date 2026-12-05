@@ -556,17 +556,21 @@ Limits: one font slot per `BUILTIN_FONTS` entry, `MAX_HANDLES = 16`, `RASTER_SCR
 1. Create `g_font_endpoint`, initialize `NativeEventLoop`, register handlers.
 2. `svc_register("font", 1)`.
 3. `svcLookupRetry("fs.vfs", ...)` up to 64 retries → `g_fs_endpoint`.
-4. If fs found: `load_builtin_fonts()` — for each `BUILTIN_FONTS` entry, an
-   `FS_IPC_STAT_REQ` size probe, then an owned xfer buffer of exactly that
-   size, filled by `FS_IPC_OPEN_REQ` and as many `FS_IPC_READ_REQ`s as the size
-   takes through a separate chunk buffer lent to `fs.vfs` R|W (one grant for
-   the whole loop), then `FS_IPC_CLOSE_REQ`. The font buffer itself is never
-   lent; a file shorter than its STAT is refused. Then `stbtt_InitFont` +
-   `parse_ttf_metrics`. A font may be as large as one transfer buffer can be
-   (the kernel's per-object bound). Emits `[font] loaded ok` per font or
-   `[font] load failed` / `[font] stb init failed`.
-5. Emit `[font] service ready`.
-6. `proc_notify_ready()`, enter event loop.
+4. If fs found: start the font loader and enter the event loop. The loader
+   never waits for a reply: every request is an intent on the event loop and
+   its answer sends the next. For each `BUILTIN_FONTS` entry it sends
+   `FS_IPC_STAT_REQ` (the size), acquires an owned xfer buffer of exactly that
+   size, then `FS_IPC_OPEN_REQ`, as many `FS_IPC_READ_REQ`s as the size takes
+   and `FS_IPC_CLOSE_REQ`. All of them name one chunk buffer, lent to `fs.vfs`
+   R|W once for the loader's life; the font buffer itself is never lent. A file
+   shorter than its STAT, or a request unanswered for 10 s, fails that face
+   only. Each face is then parsed (`stbtt_InitFont` + `parse_ttf_metrics`) and
+   reports `[font] loaded ok` or `[font] load failed` / `[font] stb init
+   failed`. A font may be as large as one transfer buffer can be (the kernel's
+   per-object bound).
+5. After the last face: release the chunk buffer, emit `[font] service ready`
+   and `proc_notify_ready()`, so a client the ready signal wakes finds the fonts
+   loaded. Without `fs.vfs` the service is ready at once with no font.
 
 #### IPC Handler Contracts
 

@@ -43,8 +43,12 @@ BUILTIN_FACES = 4
 class FontServiceLargeFontTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = tempfile.mkdtemp(prefix="wasmos-bigfont-")
-        esp = os.path.join(cls.root, "esp")
+        # Cleanups are registered as soon as each resource exists, so a boot
+        # that fails in setUpClass still removes the ESP copy and stops QEMU
+        # (tearDownClass does not run then).
+        root = tempfile.mkdtemp(prefix="wasmos-bigfont-")
+        cls.addClassCleanup(shutil.rmtree, root, ignore_errors=True)
+        esp = os.path.join(root, "esp")
         shutil.copytree(default_config().esp_dir, esp)
         shutil.copyfile(
             LARGE_FONT, os.path.join(esp, "system", "fonts", "roboto_serif.ttf")
@@ -55,18 +59,18 @@ class FontServiceLargeFontTest(unittest.TestCase):
             timeout_s=180,
             echo=True,
         )
+        cls.addClassCleanup(cls._stop_session)
         cls.session.start()
         cls.session.require_prompt(timeout_s=150)
         cls.log = cls.session.syslog_wait_count("[font] service ready", 1, timeout_s=30)
 
     @classmethod
-    def tearDownClass(cls):
+    def _stop_session(cls):
         try:
             cls.session.send("halt")
         except RuntimeError:
-            pass
+            pass  # the guest is already gone, or never came up
         cls.session.close()
-        shutil.rmtree(cls.root, ignore_errors=True)
 
     def test_a_font_larger_than_one_transfer_chunk_loads(self):
         self.assertGreater(self.size, 1 << 20, "the staged font is not large")

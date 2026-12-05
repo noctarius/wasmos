@@ -694,9 +694,10 @@ and `architecture/33-completion-ports.md`.
        `wasmos_ipc_call` on its UI loop (`update_clock`, TODO there); it finds rtc
        through a name watch already, so the read can become an intent on that
        loop.
-  3. **Zig / Rust / Go**, small: font_service (a hand-rolled 50 ms x 200 poll, the
-     one with a symptom to point at), gfx_compositor, `libc/rust/wasmos.rs`,
-     tetris, `libc/go/wasmos.go`.
+  3. **Zig / Rust / Go**, small: gfx_compositor, `libc/rust/wasmos.rs`, tetris,
+     `libc/go/wasmos.go`. font_service's font reads are intents on its event
+     loop (the hand-rolled 50 ms x 200 poll is gone); its startup
+     `svcRegister` and `svcLookupRetry` remain.
   4. **Delete the primitives** -- `ipc_select_one`/`ipc_recv` host calls,
      `wasmos_ipc_call*`, `wasmos_sys_ipc_call_native`, and the synchronous
      request/reply wrappers in libc, libsys and the native shims. Only meaningful
@@ -1289,7 +1290,9 @@ tail.
     `wasmos_sys_fs_read_path` call (blocking);
   - net-stack, two reads (`net_stack.c`);
   - vt's keymap (`vt_main.c`);
-  - font-service (`font_service.zig`, a blocking `ipc_call`).
+  - font-service no longer: it reads each font with STAT, OPEN, READs and
+    CLOSE as intents on its event loop, into a buffer sized from the STAT
+    (`tests/test_font_service_large_font.py`).
 
   Give libsys one asynchronous whole-file read on the existing
   `wasmos_sys_wasm_fs_open/stat/read/close_async` futures (with its Zig wrapper),

@@ -2484,7 +2484,8 @@ linked feature documents for rationale and rollout plans.
   the Lucide icon subset `icons.ttf` and the licences. The font service loads
   four faces (`FONT_ID_ICONS` is the fourth), each read in chunks into a
   buffer sized from its STAT, so a font is no longer limited to 256 KiB
-  (`tests/test_font_service_large_font.py`).
+  (`tests/test_font_service_large_font.py`). The reads are intents on the
+  service's event loop, and readiness follows the last face.
 - The font service rewinds its stb_truetype arena before every glyph it
   rasterises, so a string's length no longer limits what is drawn. A glyph the
   arena cannot hold is left blank and reported once per boot in the kernel log

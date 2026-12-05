@@ -2,11 +2,13 @@
  *
  * Usage: explorer [-v] [directory]
  *
- * Opens a window on `directory` (default: the VFS root) with a folder tree on
+ * Opens a window on `directory` (default: the VFS root; a relative one is
+ * resolved against the inherited working directory) with a folder tree on
  * the left and the directory's entries on the right. Activating a folder opens
  * it, activating a `.wap` package starts it detached, and activating any other
- * file shows its size. -v also writes every status line to the console as
- * "explorer: <path>: <status>"; without it explorer produces no console output.
+ * file shows its size. -v also writes the status line to the console as
+ * "explorer: <path>: <status>" once the frame showing it has been presented;
+ * without it explorer produces no console output.
  * The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once the window
  * is closed, 1 if the endpoints or the UI could not be created.
  *
@@ -148,9 +150,21 @@ static explorer_entries_t* g_tree_levels = NULL; /* one per ancestor of g_nav_pa
 static int32_t g_tree_level_count = 0;
 static int32_t g_tree_level = 0;
 
-/* A navigation requested while another fs request was in flight. */
+/* Work requested while something it depends on was in flight, started by
+ * explorer_run_queued. A navigation waits for the fs request in flight and for
+ * a spawn in flight; a spawn waits for the fs session to be idle. Both because
+ * the process manager copies this process's working directory when it creates
+ * the process, after its asynchronous package read: the cwd must be the
+ * displayed directory, and stay it, from the spawn request to its answer. */
 static int32_t g_nav_queued = 0;
 static char g_nav_queued_path[EXPLORER_PATH_MAX];
+static int32_t g_spawn_queued = 0;
+static char g_spawn_queued_path[EXPLORER_PATH_MAX];
+/* Set when a READDIR stream could not be stored whole; the listing then fails
+ * rather than showing a truncated one. */
+static int32_t g_stream_failed = 0;
+/* Set when the status line changed; -v prints it after the next present. */
+static int32_t g_status_unprinted = 0;
 
 static explorer_tree_node_t* g_tree_nodes = NULL;
 static int32_t g_tree_count = 0;
@@ -166,9 +180,20 @@ static char g_spawn_name[EXPLORER_PATH_MAX];
 static void explorer_set_status(const char* text) {
     ui_component_set_text(&g_ctx, g_status_id, text ? text : "");
     ui_mark_dirty(&g_ctx);
-    if (g_verbose) {
-        printf("explorer: %s: %s\n", g_current_path, text ? text : "");
+    g_status_unprinted = 1;
+}
+
+/* -v: write the status line once the frame showing it has been presented, so
+ * a reader of the console knows the window displays it. Only the latest status
+ * of a frame is printed. */
+static void explorer_print_status(void) {
+    ui_component_t* c = ui_component_by_id(&g_ctx, g_status_id);
+    const ui_text_data_t* td = c ? (const ui_text_data_t*)c->component_data : NULL;
+    if (!g_verbose || !g_status_unprinted) {
+        return;
     }
+    g_status_unprinted = 0;
+    printf("explorer: %s: %s\n", g_current_path, (td && td->text) ? td->text : "");
 }
 
 static void explorer_set_statusf_error(const char* what, const char* path, int32_t code) {
@@ -517,6 +542,7 @@ static int32_t explorer_fs_send_path(int32_t type, const char* path) {
 static int32_t explorer_fs_send_readdir(void) {
     int32_t rc;
     g_stream_len = 0;
+    g_stream_failed = 0;
     g_fs_inflight_id = g_fs_request_id++;
     rc = wasmos_ipc_send(
         g_fs_endpoint, g_fs_reply_endpoint, FS_IPC_READDIR_REQ, g_fs_inflight_id, 0, 0, 0, 0);
@@ -572,7 +598,7 @@ static void explorer_navigate(const char* path) {
         explorer_set_status("The filesystem service is not available");
         return;
     }
-    if (g_step != STEP_IDLE) {
+    if (g_step != STEP_IDLE || g_spawn_inflight_id != 0 || g_spawn_queued) {
         str_copy(g_nav_queued_path, sizeof(g_nav_queued_path), path);
         g_nav_queued = 1;
         return;
@@ -611,11 +637,10 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
     g_fs_inflight_id = 0;
 
     /* A navigation queued meanwhile wins over whatever this one had left,
-     * except a STAT, whose answer the user asked for. */
+     * except a STAT, whose answer the user asked for; explorer_run_queued
+     * starts it. */
     if (g_nav_queued && step != STEP_STAT) {
         explorer_fs_release_buffer();
-        g_nav_queued = 0;
-        explorer_navigate(g_nav_queued_path);
         return;
     }
 
@@ -679,10 +704,6 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
                 line, sizeof(line), "%s - %u bytes", strrchr(g_step_path, '/') + 1, (unsigned)r0);
             explorer_set_status(line);
         }
-        if (g_nav_queued) {
-            g_nav_queued = 0;
-            explorer_navigate(g_nav_queued_path);
-        }
         break;
     }
     case STEP_IDLE:
@@ -696,7 +717,8 @@ static void explorer_stream_append(const wasmos_ipc_message_t* msg) {
         int32_t cap = g_stream_cap ? g_stream_cap * 2 : 1024;
         char* grown = realloc(g_stream, (size_t)cap);
         if (!grown) {
-            return; /* the listing is cut short; the final RESP still arrives */
+            g_stream_failed = 1; /* the final RESP fails the listing */
+            return;
         }
         g_stream = grown;
         g_stream_cap = cap;
@@ -732,6 +754,11 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
             return;
         }
     }
+    if (msg->type == FS_IPC_RESP && msg->arg0 == 0 && g_stream_failed &&
+        (g_step == STEP_NAV_LIST || g_step == STEP_TREE_LIST)) {
+        explorer_fs_advance(WASMOS_NOMEM, 0, 0);
+        return;
+    }
     if (msg->type == FS_IPC_RESP && (g_step == STEP_STAT ? msg->arg0 >= 0 : msg->arg0 == 0)) {
         explorer_fs_advance(0, msg->arg0, msg->arg1);
         return;
@@ -742,16 +769,12 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
 /* --- Spawning ------------------------------------------------------------ */
 
 /* Start the package at `path` detached: the process manager answers once the
- * process exists, reaps it when it exits, and nobody waits for it. */
-static void explorer_spawn(const char* path) {
+ * process exists, reaps it when it exits, and nobody waits for it. The fs
+ * session must be idle (see g_spawn_queued). */
+static void explorer_spawn_now(const char* path) {
     char line[EXPLORER_PATH_MAX + 32];
     size_t len = strlen(path);
     int32_t rc;
-    if (g_spawn_inflight_id != 0) {
-        snprintf(line, sizeof(line), "Still starting %s ...", g_spawn_name);
-        explorer_set_status(line);
-        return;
-    }
     /* PROC_IPC_SPAWN_PATH takes the buffer id and the path length packed into
      * arg1 as (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path
      * is limited to 0xFFF bytes. The process manager reads the buffer through
@@ -788,6 +811,23 @@ static void explorer_spawn(const char* path) {
     snprintf(line, sizeof(line), "Starting %s ...", g_spawn_name);
     ui_component_set_text(&g_ctx, g_status_id, line);
     ui_mark_dirty(&g_ctx);
+}
+
+/* Start the package at `path` now, or once the fs request in flight is done. */
+static void explorer_spawn(const char* path) {
+    char line[EXPLORER_PATH_MAX + 32];
+    if (g_spawn_inflight_id != 0 || g_spawn_queued) {
+        snprintf(line, sizeof(line), "Still starting %s ...", g_spawn_name);
+        explorer_set_status(line);
+        return;
+    }
+    if (g_step != STEP_IDLE) {
+        str_copy(g_spawn_queued_path, sizeof(g_spawn_queued_path), path);
+        str_copy(g_spawn_name, sizeof(g_spawn_name), strrchr(path, '/') + 1);
+        g_spawn_queued = 1;
+        return;
+    }
+    explorer_spawn_now(path);
 }
 
 static void explorer_proc_on_message(const wasmos_ipc_message_t* msg) {
@@ -990,6 +1030,24 @@ static int explorer_init_ui(int32_t proc_endpoint, int32_t reply_endpoint) {
     return 0;
 }
 
+/* Start queued work whose dependencies are no longer in flight. */
+static void explorer_run_queued(void) {
+    char path[EXPLORER_PATH_MAX];
+    if (g_step != STEP_IDLE) {
+        return;
+    }
+    if (g_spawn_queued && g_spawn_inflight_id == 0) {
+        g_spawn_queued = 0;
+        str_copy(path, sizeof(path), g_spawn_queued_path);
+        explorer_spawn_now(path);
+    }
+    if (g_nav_queued && g_spawn_inflight_id == 0 && !g_spawn_queued) {
+        g_nav_queued = 0;
+        str_copy(path, sizeof(path), g_nav_queued_path);
+        explorer_navigate(path);
+    }
+}
+
 /* Handle everything already queued on the three endpoints, without blocking. */
 static void explorer_pump(void) {
     wasmos_ipc_message_t msg;
@@ -1011,6 +1069,7 @@ static void explorer_pump(void) {
             explorer_proc_on_message(&msg);
             progressed = 1;
         }
+        explorer_run_queued();
     } while (progressed && !g_ctx.close_requested);
 }
 
@@ -1025,7 +1084,7 @@ int main(void) {
     for (int i = 1; i < arg_count; ++i) {
         if (strcmp(args[i], "-v") == 0) {
             g_verbose = 1;
-        } else if (args[i][0] == '/') {
+        } else if (args[i][0] != '-') {
             start_dir = args[i];
         }
     }
@@ -1060,6 +1119,7 @@ int main(void) {
             status = 1;
             break;
         }
+        explorer_print_status();
         if (wasmos_ipc_select_wait(g_select) < 0) {
             status = 1;
             break;

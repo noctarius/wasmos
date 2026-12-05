@@ -1,9 +1,10 @@
 """The graphical file explorer reads the VFS through fs-manager's client protocol.
 
 explorer is a libui window, so what it shows is not on any serial line. Started
-with -v it also writes every status line to its console as
-"explorer: <path>: <status>", and that is the observable channel here: a listing
-reports "<n> item(s)", a failure reports what failed.
+with -v it also writes its status line to its console as
+"explorer: <path>: <status>" once the frame showing it has been presented, and
+that is the observable channel here: a listing reports "<n> item(s)", a failure
+reports what failed.
 
 Regression: 2026-12-05-explorer-chdir-without-buffer -- fs-manager's CHDIR
 carries its target in a client-owned transfer buffer and answers the resolved
@@ -21,7 +22,6 @@ window.
 import os
 import re
 import sys
-import time
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -96,6 +96,17 @@ class ExplorerTest(unittest.TestCase):
             f"--- tail ---\n{self.session.tail()}\n",
         )
 
+    def test_resolves_a_relative_start_directory(self):
+        """A start directory without a leading slash is resolved against the
+        working directory explorer inherits from the shell (the root here)."""
+        start = self.session.send_command("spawn explorer -v boot")
+        listed = self.session.expect_from(start, BOOT_LISTED, timeout_s=60)
+        self.assertTrue(
+            listed,
+            f"explorer never reported a listing of /boot for a relative start "
+            f"directory\n--- tail ---\n{self.session.tail()}\n",
+        )
+
     def test_a_long_status_line_is_drawn_whole(self):
         """Regression: 2026-12-05-font-arena-per-string -- the font service
         reset its stb_truetype bump arena once per string, while every glyph's
@@ -103,8 +114,9 @@ class ExplorerTest(unittest.TestCase):
         dozen glyphs and the rest of the string came out blank: every libui
         label and window title longer than that was cut off mid-word. A root
         listing's status ("<n> items (<n> folders, <n> files)") is longer than
-        that, so drawing it is the trigger, and the listing report is the
-        evidence that it was drawn."""
+        that, so drawing it is the trigger, and the listing report -- printed
+        only after the frame showing it was presented -- is the evidence that
+        it was drawn."""
         start = self.session.send_command("spawn explorer -v")
         listed = self.session.expect_from(start, ROOT_LISTED, timeout_s=60)
         self.assertTrue(
@@ -113,8 +125,6 @@ class ExplorerTest(unittest.TestCase):
             f"drawn and nothing below is tested\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
-        # The repaint that draws the status follows the report.
-        time.sleep(2)
         self.assertFalse(
             ARENA_EXHAUSTED in self.session.syslog_tail(1 << 20),
             "the font service dropped glyphs of a string because its raster "

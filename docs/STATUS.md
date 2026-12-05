@@ -2472,8 +2472,11 @@ linked feature documents for rationale and rollout plans.
   each answer advances a step machine (CHDIR, READDIR, tree levels, back to the
   displayed directory). A navigation started while another is in flight
   replaces it. A `.wap` starts detached (`PROC_SPAWN_PATH_FLAG_DETACH`, so the
-  PM reaps it) and inherits the displayed directory as its cwd. `-v` writes each
-  status line to the console; `tests/test_explorer.py` drives it that way.
+  PM reaps it) and inherits the displayed directory as its cwd: a spawn waits
+  for the fs session to be idle and a navigation for the spawn's answer, since
+  the PM copies the cwd only after its package read. `-v` writes the status line
+  to the console once it has been presented; `tests/test_explorer.py` drives it
+  that way.
 - The font service rewinds its stb_truetype arena before every glyph it
   rasterises, so a string's length no longer limits what is drawn. A glyph the
   arena cannot hold is left blank and reported once per boot in the kernel log

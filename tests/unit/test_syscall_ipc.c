@@ -296,25 +296,68 @@ static void reset(void) {
     g_service_saw_request = 0;
 }
 
+/* Syscall argument `index` of `f`, placed where the architecture the suite is
+ * built for passes it (arch_context.h): RDI, RSI, RDX, RCX, R8, R9 on x86_64,
+ * x0..x5 on aarch64. The suite is built for both, because the registers that
+ * double as arguments and as the secondary return differ between them --
+ * RDX is argument 2 on x86_64, x1 is argument 1 on aarch64. */
+static void set_arg(syscall_frame_t* f, unsigned index, uint64_t value) {
+#if defined(WASMOS_ARCH_AARCH64)
+    f->x[index] = value;
+#else
+    switch (index) {
+    case 0:
+        f->rdi = value;
+        break;
+    case 1:
+        f->rsi = value;
+        break;
+    case 2:
+        f->rdx = value;
+        break;
+    case 3:
+        f->rcx = value;
+        break;
+    case 4:
+        f->r8 = value;
+        break;
+    default:
+        f->r9 = value;
+        break;
+    }
+#endif
+}
+
+/* A frame for syscall `number` trapped from user mode: the selector in RAX (x8
+ * on aarch64), and the ring-3 code selector (EL0t in SPSR on aarch64), which is
+ * what makes the handler mirror the frame into the caller's thread resume
+ * context on the way in, as it would for a real user trap. */
+static syscall_frame_t make_user_syscall(uint64_t number) {
+    syscall_frame_t f;
+    memset(&f, 0, sizeof(f));
+#if defined(WASMOS_ARCH_AARCH64)
+    f.x[8] = number;
+    f.spsr = AARCH64_SPSR_EL0T;
+#else
+    f.rax = number;
+    f.cs = 0x1Bu; /* ring 3 */
+#endif
+    return f;
+}
+
 /* Build the register frame a ring-3 WASMOS_SYSCALL_IPC_CALL arrives in: the
- * selector in RAX, the destination and message type in RDI/RSI, and arg0..arg3
- * in RDX/RCX/R8/R9. cs carries the ring-3 selector, which is what makes the
- * handler mirror the frame into the caller's thread resume context on the way
- * in, as it would for a real user trap. Arguments are taken as
- * 64-bit deliberately, so a case can plant bits above 32 that the handler must
+ * destination and message type, then arg0..arg3. Arguments are taken as 64-bit
+ * deliberately, so a case can plant bits above 32 that the handler must
  * refuse. */
 static syscall_frame_t make_call(uint32_t dst, uint32_t type, uint64_t a0, uint64_t a1, uint64_t a2,
                                  uint64_t a3) {
-    syscall_frame_t f;
-    memset(&f, 0, sizeof(f));
-    f.rax = WASMOS_SYSCALL_IPC_CALL;
-    f.cs = 0x1Bu; /* ring 3 */
-    f.rdi = dst;
-    f.rsi = type;
-    f.rdx = a0;
-    f.rcx = a1;
-    f.r8 = a2;
-    f.r9 = a3;
+    syscall_frame_t f = make_user_syscall(WASMOS_SYSCALL_IPC_CALL);
+    set_arg(&f, 0, dst);
+    set_arg(&f, 1, type);
+    set_arg(&f, 2, a0);
+    set_arg(&f, 3, a1);
+    set_arg(&f, 4, a2);
+    set_arg(&f, 5, a3);
     return f;
 }
 
@@ -418,6 +461,12 @@ static uint64_t call_with(reply_mode_t mode, syscall_frame_t* out_frame, uint32_
 
 /* ------------------------------------------------------------------ tests */
 
+/* Regression: 2026-12-05-aarch64-ipc-call-type-zero -- IPC_CALL clears the
+ * secondary-return register before reading its arguments, latching only the one
+ * that shares x86_64's RDX. On aarch64 the secondary return is x1, argument 1,
+ * so every call from EL0 reached its service with message type 0, and a type
+ * with bits above 32 slipped past the width check. Caught by the aarch64 build
+ * of this suite. */
 static void test_a_matching_reply_resolves_the_call(void) {
     reset();
     syscall_frame_t f;
@@ -425,7 +474,8 @@ static void test_a_matching_reply_resolves_the_call(void) {
     CHECK(rc == (uint64_t)IPC_OK, "an answered call returns IPC_OK");
     CHECK(g_service_saw_request, "the peer really received the request");
     CHECK(g_seen_type == 0x1234u, "with the message type the caller passed");
-    CHECK(f.rdx == (uint64_t)(0x55u ^ 0xF0F0u), "and RDX carries the reply's arg0");
+    CHECK(arch_syscall_result2(&f) == (uint64_t)(0x55u ^ 0xF0F0u),
+          "and the secondary return carries the reply's arg0");
 }
 
 static void test_the_request_carries_a_nonzero_correlation_id(void) {
@@ -479,12 +529,13 @@ static void test_a_reply_from_the_wrong_source_is_refused(void) {
     uint64_t rc = call_with(REPLY_FORGED_SOURCE, &f, 1u, 0x11u);
     CHECK(rc != (uint64_t)IPC_OK,
           "a reply claiming the caller's own endpoint as its source is not accepted");
-    CHECK(f.rdx == 0, "and RDX is left clear rather than carrying the forged payload");
+    CHECK(arch_syscall_result2(&f) == 0,
+          "and the secondary return stays clear rather than carrying the forged payload");
 
     reset();
     rc = call_with(REPLY_NO_SOURCE, &f, 1u, 0x22u);
     CHECK(rc != (uint64_t)IPC_OK, "a reply with no source endpoint is not accepted");
-    CHECK(f.rdx == 0, "RDX stays clear");
+    CHECK(arch_syscall_result2(&f) == 0, "the secondary return stays clear");
 }
 
 static void test_a_reply_from_a_third_context_is_refused(void) {
@@ -498,7 +549,7 @@ static void test_a_reply_from_a_third_context_is_refused(void) {
     syscall_frame_t f;
     uint64_t rc = call_with(REPLY_FOREIGN_SOURCE, &f, 1u, 0x33u);
     CHECK(rc != (uint64_t)IPC_OK, "a correctly-correlated reply from a third party is refused");
-    CHECK(f.rdx == 0, "RDX stays clear");
+    CHECK(arch_syscall_result2(&f) == 0, "the secondary return stays clear");
     ipc_endpoints_release_owner(third_ctx);
 }
 
@@ -507,7 +558,7 @@ static void test_a_reply_with_the_wrong_id_does_not_resolve_the_call(void) {
     syscall_frame_t f;
     uint64_t rc = call_with(REPLY_WRONG_REQUEST_ID, &f, 1u, 0x44u);
     CHECK(rc != (uint64_t)IPC_OK, "a reply carrying someone else's request_id does not resolve it");
-    CHECK(f.rdx == 0, "RDX stays clear");
+    CHECK(arch_syscall_result2(&f) == 0, "the secondary return stays clear");
     /* No cleanup needed: the reply the peer planted for request_id+1 is refused
      * at the ring rather than retained, so it cannot leak into the next case.
      * K15 pins that. */
@@ -520,12 +571,14 @@ static void test_an_out_of_order_reply_is_retained(void) {
     syscall_frame_t f;
     uint64_t rc = call_with(REPLY_STALE_THEN_GOOD, &f, 1u, 0x66u);
     CHECK(rc == (uint64_t)IPC_OK, "the matching reply still resolves the call");
-    CHECK(f.rdx == (uint64_t)(0x66u ^ 0xF0F0u), "with the right payload, not the stale one");
+    CHECK(arch_syscall_result2(&f) == (uint64_t)(0x66u ^ 0xF0F0u),
+          "with the right payload, not the stale one");
 
     /* The stale one is still in the ring: a later call whose id happens to
      * match would find it. Prove it did not reach the caller as this call's
      * answer, which is the property that matters. */
-    CHECK(f.rdx != 0xBADBAD00u, "the stale reply was never handed to the caller");
+    CHECK(arch_syscall_result2(&f) != 0xBADBAD00u,
+          "the stale reply was never handed to the caller");
 }
 
 /* A peer that answers with request_id+1 is answering a call that does not
@@ -548,10 +601,11 @@ static void test_a_reply_for_a_future_id_is_refused(void) {
     g_reply_mode = REPLY_NOTHING;
     g_yield_hook = 0;
     syscall_frame_t g = make_call(g_dest_ep, 1u, 0xAAu, 0, 0, 0);
-    g.rdx = 0xD00Du;
+    arch_syscall_set_result2(&g, 0xD00Du);
     rc = syscall_dispatch(&g);
     CHECK(rc != (uint64_t)IPC_OK, "the next call is not resolved by the planted reply");
-    CHECK(g.rdx != (uint64_t)(0x99u ^ 0xF0F0u), "and never sees the previous call's payload");
+    CHECK(arch_syscall_result2(&g) != (uint64_t)(0x99u ^ 0xF0F0u),
+          "and never sees the previous call's payload");
 }
 
 /* The ring's whole purpose: hold a reply whose call is not the one currently
@@ -620,31 +674,12 @@ static void test_arguments_must_be_32_bit_clean(void) {
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         syscall_frame_t f = make_call(g_dest_ep, 1u, 1u, 1u, 1u, 1u);
         uint64_t dirty = 0x100000001ull; /* a value that does not fit in 32 bits */
-        switch (cases[i].field) {
-        case 0:
-            f.rdi = dirty;
-            break;
-        case 1:
-            f.rsi = dirty;
-            break;
-        case 2:
-            f.rdx = dirty;
-            break;
-        case 3:
-            f.rcx = dirty;
-            break;
-        case 4:
-            f.r8 = dirty;
-            break;
-        default:
-            f.r9 = dirty;
-            break;
-        }
-        f.rdx = (cases[i].field == 2) ? dirty : f.rdx;
+        set_arg(&f, (unsigned)cases[i].field, dirty);
         uint64_t rc = syscall_dispatch(&f);
         CHECK(rc == (uint64_t)(int64_t)IPC_ERR_INVALID,
               "a syscall argument with bits above 32 is refused");
-        CHECK(f.rdx == 0, "and RDX is cleared on the error path");
+        CHECK(arch_syscall_result2(&f) == 0,
+              "and the secondary return is cleared on the error path");
     }
     CHECK(g_yield_calls == 0, "none of the rejected calls blocked");
 }
@@ -652,11 +687,13 @@ static void test_arguments_must_be_32_bit_clean(void) {
 static void test_an_unknown_destination_is_refused(void) {
     reset();
     syscall_frame_t f = make_call(0x7FFFFFFFu, 1u, 1u, 0, 0, 0);
-    f.rdx = 0xDEADBEEFu; /* stale register content the caller must not observe */
+    /* Stale content in the secondary-return register, which the caller must
+     * not observe. */
+    arch_syscall_set_result2(&f, 0xDEADBEEFu);
     uint64_t rc = syscall_dispatch(&f);
     CHECK(rc == (uint64_t)(int64_t)IPC_ERR_NOENT,
           "an unknown destination reports NOENT, distinct from a malformed argument");
-    CHECK(f.rdx == 0, "and the stale secondary return is cleared");
+    CHECK(arch_syscall_result2(&f) == 0, "and the stale secondary return is cleared");
     CHECK(g_yield_calls == 0, "the rejection does not block");
 }
 
@@ -670,7 +707,7 @@ static void test_kernel_owned_destinations_are_refused(void) {
     syscall_frame_t f = make_call(kernel_ep, 1u, 1u, 0, 0, 0);
     uint64_t rc = syscall_dispatch(&f);
     CHECK(rc == (uint64_t)(int64_t)IPC_ERR_PERM, "a kernel-owned destination is PERM");
-    CHECK(f.rdx == 0, "RDX stays clear");
+    CHECK(arch_syscall_result2(&f) == 0, "the secondary return stays clear");
 
     /* Opening it as the echo endpoint makes it reachable — and closing it
      * again takes the permission back. */
@@ -678,7 +715,7 @@ static void test_kernel_owned_destinations_are_refused(void) {
     f = make_call(kernel_ep, 0x1111u, 0x77u, 0, 0, 0);
     rc = syscall_dispatch(&f);
     CHECK(rc == (uint64_t)IPC_OK, "the designated echo endpoint answers");
-    CHECK(f.rdx == 0x77u, "echoing arg0 back through RDX");
+    CHECK(arch_syscall_result2(&f) == 0x77u, "echoing arg0 back through the secondary return");
 
     syscall_set_ipc_call_echo_endpoint(IPC_ENDPOINT_NONE);
     f = make_call(kernel_ep, 1u, 1u, 0, 0, 0);
@@ -692,7 +729,7 @@ static void test_a_denied_control_endpoint_is_refused(void) {
     syscall_frame_t f = make_call(g_dest_ep, 1u, 1u, 0, 0, 0);
     uint64_t rc = syscall_dispatch(&f);
     CHECK(rc == (uint64_t)(int64_t)IPC_ERR_PERM, "a denied control endpoint is refused");
-    CHECK(f.rdx == 0, "RDX stays clear");
+    CHECK(arch_syscall_result2(&f) == 0, "the secondary return stays clear");
     syscall_set_ipc_call_control_deny_endpoint(IPC_ENDPOINT_NONE);
 
     f = make_call(g_dest_ep, 1u, 1u, 0, 0, 0);
@@ -705,7 +742,7 @@ static void test_a_denied_control_endpoint_is_refused(void) {
 /* An unanswered call returns rather than wedging: the blocking receive reports
  * a spurious wake, which surfaces to ring 3 as IPC_EMPTY. Pinned because
  * IPC_EMPTY is a POSITIVE value -- a caller testing `rc < 0` for failure treats
- * it as success and then reads a stale RDX. */
+ * it as success and then reads a stale secondary return. */
 static void test_an_unanswered_call_reports_empty_not_success(void) {
     reset();
     syscall_frame_t f;
@@ -713,7 +750,7 @@ static void test_an_unanswered_call_reports_empty_not_success(void) {
     CHECK(g_service_saw_request, "the request was delivered");
     CHECK(rc != (uint64_t)IPC_OK, "an unanswered call does not report success");
     CHECK(rc == (uint64_t)IPC_EMPTY, "it reports IPC_EMPTY, the retry contract");
-    CHECK(f.rdx == 0, "and leaves no payload behind");
+    CHECK(arch_syscall_result2(&f) == 0, "and leaves no payload behind");
 }
 
 /* ------------------------------------------------------------- IPC_NOTIFY */
@@ -723,30 +760,27 @@ static void test_notify_passes_the_transport_result_through(void) {
     uint32_t note = 0;
     (void)ipc_notification_create(CALLER_CTX, &note);
 
-    syscall_frame_t f;
-    memset(&f, 0, sizeof(f));
-    f.rax = WASMOS_SYSCALL_IPC_NOTIFY;
-    f.cs = 0x1Bu;
-    f.rdi = note;
+    syscall_frame_t f = make_user_syscall(WASMOS_SYSCALL_IPC_NOTIFY);
+    set_arg(&f, 0, note);
     CHECK(syscall_dispatch(&f) == (uint64_t)IPC_OK, "the owner may notify its endpoint");
     CHECK(ipc_wait_for(CALLER_CTX, note) == IPC_OK, "and the signal really landed");
 
-    f.rdi = 0x7FFFFFFFu;
+    set_arg(&f, 0, 0x7FFFFFFFu);
     CHECK(syscall_dispatch(&f) == (uint64_t)(int64_t)IPC_ERR_NOENT,
           "an unknown endpoint reports NOENT");
 
     uint32_t foreign = 0;
     (void)ipc_notification_create(SERVICE_CTX, &foreign);
-    f.rdi = foreign;
+    set_arg(&f, 0, foreign);
     CHECK(syscall_dispatch(&f) == (uint64_t)(int64_t)IPC_ERR_PERM,
           "another context's notification endpoint is PERM");
 
-    f.rdi = 0x100000001ull;
+    set_arg(&f, 0, 0x100000001ull);
     CHECK(syscall_dispatch(&f) == (uint64_t)(int64_t)IPC_ERR_INVALID,
           "an endpoint id with bits above 32 is refused");
 
     syscall_set_ipc_notify_control_deny_endpoint(note);
-    f.rdi = note;
+    set_arg(&f, 0, note);
     CHECK(syscall_dispatch(&f) == (uint64_t)IPC_OK,
           "the notify deny endpoint is a trace hook, not a gate");
     syscall_set_ipc_notify_control_deny_endpoint(IPC_ENDPOINT_NONE);

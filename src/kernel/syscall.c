@@ -823,23 +823,25 @@ uint64_t syscall_dispatch(syscall_frame_t* frame) {
         if (!proc) {
             return (uint64_t)-1;
         }
-        /* RDX is both an input (arg0) and the secondary return, so latch the
-         * input before clearing it.
+        /* The secondary-return register is also an argument register -- RDX,
+         * argument 2, on x86_64; x1, argument 1, on aarch64 -- so every
+         * argument is latched before it is cleared.
          *
-         * IPC_CALL returns a secondary value in RDX only on success, and it is
-         * cleared up-front so callers never observe stale register contents on
-         * an error path.  That has to happen BEFORE the argument-width check
-         * below, not after: that check is the one rejection where RDX still
-         * holds caller-supplied input, which a caller reading RDX after a
-         * failed call would take for a reply payload. */
-        uint64_t raw_arg0 = arch_syscall_arg(frame, 2);
+         * IPC_CALL returns a secondary value only on success, and it is cleared
+         * up-front so callers never observe stale register contents on an error
+         * path.  That has to happen BEFORE the argument-width check below, not
+         * after: that check is the one rejection where the register still holds
+         * caller-supplied input, which a caller reading it after a failed call
+         * would take for a reply payload. */
+        uint64_t raw_args[6];
+        for (unsigned i = 0; i < 6u; ++i) {
+            raw_args[i] = arch_syscall_arg(frame, i);
+        }
         arch_syscall_set_result2(frame, 0);
-        if (syscall_arg_u32(arch_syscall_arg(frame, 0), &destination) != 0 ||
-            syscall_arg_u32(arch_syscall_arg(frame, 1), &msg_type) != 0 ||
-            syscall_arg_u32(raw_arg0, &arg0) != 0 ||
-            syscall_arg_u32(arch_syscall_arg(frame, 3), &arg1) != 0 ||
-            syscall_arg_u32(arch_syscall_arg(frame, 4), &arg2) != 0 ||
-            syscall_arg_u32(arch_syscall_arg(frame, 5), &arg3) != 0) {
+        if (syscall_arg_u32(raw_args[0], &destination) != 0 ||
+            syscall_arg_u32(raw_args[1], &msg_type) != 0 ||
+            syscall_arg_u32(raw_args[2], &arg0) != 0 || syscall_arg_u32(raw_args[3], &arg1) != 0 ||
+            syscall_arg_u32(raw_args[4], &arg2) != 0 || syscall_arg_u32(raw_args[5], &arg3) != 0) {
             return (uint64_t)(int64_t)IPC_ERR_INVALID;
         }
         request_id = syscall_ipc_issue_request_id();

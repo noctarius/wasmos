@@ -437,6 +437,20 @@ TESTS = [
 ]
 # fmt: on
 
+# test_syscall_ipc again, against aarch64's syscall registers (x8 and x0..x5,
+# SPSR EL0t): the registers that double as arguments and as the secondary return
+# differ between the architectures, so each needs its own build. The aarch64
+# arch headers carry arm64 inline assembly, so it builds on an arm64 host only --
+# CI's aarch64-linux runner and Apple Silicon.
+if HOST_ARCH_DEFS:
+    _SYSCALL_IPC = next(
+        args for kind, name, args in TESTS if kind == CC and name == "test_syscall_ipc"
+    )
+    TESTS += [
+        (CC, "test_syscall_ipc_aarch64", [*HOST_ARCH_DEFS, *_SYSCALL_IPC]),
+        (RUN, "test_syscall_ipc_aarch64", []),
+    ]
+
 
 def _host_sdk_compiler(driver="clang"):
     """Sanitizer builds use the platform SDK's clang (or clang++, as `driver`)

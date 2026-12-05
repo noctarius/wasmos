@@ -2608,14 +2608,14 @@ and the reason it prints names what is missing. Read
   unconverted: a firmware configured with a time zone yields local time
   (`TODO(efi-rtc-timezone)`, `src/kernel/efi_rtc.c`). edk2 on QEMU virt leaves
   the zone unspecified, so the time is the PL031's UTC.
-- [ ] [FEATURE][P2] Runtime mode setting through virtio-gpu: the FBTEXT server
-  on a virtio-gpu scanout offers no modes (the generic backend), and the
-  loader sizes the scanout for the boot mode
-  (`TODO` at `gop_allocate_scanout`). A mode set needs the GPU driver to
-  recreate its resource and the scanout to be large enough -- a two-step
-  exchange between the FBTEXT server and the `display` presenter. Until then
-  the ramfb tests (`test_ramfb_mode`, `test_vt_mode_regrid`) pin ramfb on
-  aarch64.
+- [x] [FEATURE][P2] Runtime mode setting through virtio-gpu. An FBTEXT server
+  with a presenter but no adapter backend offers the listed modes and asks the
+  presenter (`DISPLAY_IPC_SET_MODE_REQ`, descriptor in its own buffer),
+  answering SET_RESOLUTION once the presenter has; `virtio_gpu` swaps scanout 0
+  onto a resource at the new geometry over the same pages. The loader reserves
+  the blit-only scanout for the largest listed mode. `test_virtio_gpu`
+  (`VirtioGpuModeTest`) covers modes below and above the boot mode on both
+  machines; `test_vt_mode_regrid` runs on aarch64's virtio GPU.
 - [ ] [FEATURE][P2] virtio-gpu 3D (VIRGL / venus contexts): the `display`
   service grows into the GPU service the compositor submits command streams to
   -- the seam for forwarding the compositor's draw lists (see the compositor

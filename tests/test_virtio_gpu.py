@@ -149,6 +149,123 @@ class VirtioGpuBootTest(unittest.TestCase):
         self.assertIn(b"[framebuffer-ramfb] the framebuffer is not this", buf)
 
 
+def _ppm(path):
+    """(width, height, pixels) of QEMU's binary PPM screendump, maxval 255."""
+    with open(path, "rb") as f:
+        data = f.read()
+    header, _, rest = data.partition(b"\n255\n")
+    width, height = map(int, header.split()[1:3])
+    return width, height, rest
+
+
+@requires_driver("WASMOS_DRV_VIRTIO_GPU")
+class VirtioGpuModeTest(unittest.TestCase):
+    """A display mode requested from the compositor reaches the virtio GPU.
+
+    The compositor asks the framebuffer driver (FBTEXT SET_RESOLUTION), which
+    has no adapter of its own to program and asks the presenter
+    (DISPLAY_IPC_SET_MODE_REQ): virtio_gpu creates a resource at the new
+    geometry over the loader's scanout pages and points scanout 0 at it. What
+    QEMU then shows is read back with a screendump -- its size is QEMU's own
+    answer, not anything the system reports about itself.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmpdir = tempfile.mkdtemp(prefix="wasmos-vgpu-mode-")
+        cfg = default_config()
+        cfg.display_devices = _DISPLAY[guest_arch()]
+        cfg.nographic = False
+        cfg.display = "none"
+        cfg.enable_monitor = True
+        cfg.monitor_socket = os.path.join(cls.tmpdir, "mon.sock")
+        cls.session = QemuSession(cfg, timeout_s=180, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+        if not cls.session.await_output(b"[virtio-gpu] presenting for client", count=2):
+            tail = cls.session.tail()
+            cls.session.close()
+            raise RuntimeError(
+                f"the compositor and the text console never both flushed\n"
+                f"--- tail ---\n{tail}\n"
+            )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def _wait_for_scanout(self, name, expected, timeout_s=5.0):
+        """The scanout (width, height, pixels), re-dumped until its size equals
+        `expected` or time runs out; QEMU resizes its surface on its own display
+        refresh."""
+        path = os.path.join(self.tmpdir, f"{name}.ppm")
+        deadline = time.monotonic() + timeout_s
+        while True:
+            self.session.monitor.screendump(path, fmt="ppm")
+            shot = _ppm(path)
+            if shot[:2] == expected or time.monotonic() >= deadline:
+                return shot
+            time.sleep(0.25)
+
+    def _set_mode(self, width, height):
+        start = self.session.send_command(
+            f"spawn gfx_mode {width} {height}", timeout_s=20
+        )
+        self.assertTrue(
+            self.session.expect_from(
+                start, f"gfx-mode: set status=0 {width}x{height}".encode(), timeout_s=30
+            ),
+            f"the compositor did not apply {width}x{height}.\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        # gfx_mode's last line follows one more compositor round-trip, after the
+        # shell has already printed its prompt.
+        self.assertTrue(
+            self.session.expect_from(
+                start, f"gfx-mode: display {width}x{height}".encode(), timeout_s=30
+            ),
+            f"gfx_mode did not report the new display size.\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def _assert_scanout(self, name, expected):
+        width, height, pixels = self._wait_for_scanout(name, expected)
+        self.assertEqual(
+            (width, height),
+            expected,
+            f"QEMU scans out {width}x{height}, not {expected[0]}x{expected[1]}",
+        )
+        # The desktop repainted at the new geometry lights most sampled pixels;
+        # a resource nothing was presented to stays black.
+        lit = sum(
+            1
+            for i in range(0, len(pixels) - 2, 3 * 101)
+            if pixels[i] or pixels[i + 1] or pixels[i + 2]
+        )
+        samples = len(pixels) // (3 * 101)
+        self.assertGreater(
+            lit,
+            samples // 4,
+            f"only {lit} of {samples} sampled pixels are lit at "
+            f"{width}x{height}: nothing was presented after the change",
+        )
+
+    def test_modes_smaller_and_larger_than_the_boot_mode_reach_the_scanout(
+        self,
+    ) -> None:
+        self._assert_scanout("boot", (1280, 800))
+        self._set_mode(640, 480)
+        self._assert_scanout("small", (640, 480))
+        # Larger than the boot mode: it fits only because the loader reserved
+        # scanout memory for the largest mode the framebuffer driver offers.
+        self._set_mode(1600, 900)
+        self._assert_scanout("large", (1600, 900))
+        self._set_mode(1280, 800)
+        self._assert_scanout("restored", (1280, 800))
+
+
 @requires_driver("WASMOS_DRV_VIRTIO_GPU")
 class VirtioGpuOwnershipTest(unittest.TestCase):
     """The GPU's PCI function belongs to virtio_gpu, the driver that programs it.

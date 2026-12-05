@@ -885,7 +885,7 @@ linked feature documents for rationale and rollout plans.
   `QemuConfig.display_devices` replaces it per session, ramfb for the
   mode-setting tests), and x86_64 drives one in place of bochs
   (`-vga none -device virtio-gpu-pci`). edk2's GOP for it is blit-only, so the
-  loader allocates a zeroed BGRX scanout for the boot mode as
+  loader allocates a zeroed BGRX scanout as
   `EFI_LOADER_DATA` and hands it over as the framebuffer. Two drivers bind the
   function (`1AF4:1050`): the generic native `framebuffer` driver serves the
   text console on it, and `virtio_gpu` (WASM) creates a 2D resource backed by
@@ -893,7 +893,10 @@ linked feature documents for rationale and rollout plans.
   and the FBTEXT server report through `DISPLAY_IPC_FLUSH_REQ` (client-owned
   rect descriptors), plus a full present on every idle 250 ms loop tick for
   the kernel's own writes. The FBTEXT server learns its presenter from
-  `FBTEXT_IPC_PRESENTER_REQ`. A framebuffer backend may decline a framebuffer
+  `FBTEXT_IPC_PRESENTER_REQ`. Runtime modes on it go through the presenter:
+  the FBTEXT server sends `DISPLAY_IPC_SET_MODE_REQ` and `virtio_gpu` re-points
+  scanout 0 at a resource of the new geometry over the same pages, which the
+  loader sizes for the largest listed mode (1600x900). A framebuffer backend may decline a framebuffer
   that is not its adapter's (`FBTEXT_BACKEND_DECLINED`; ramfb without
   `etc/ramfb`), and device-manager retires a device whose driver exits 0
   before READY instead of retrying it. The PCI and ACPI rule tables hold 32

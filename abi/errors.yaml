@@ -205,6 +205,7 @@ domains:
       - { name: BUSY,                description: "compositor has no free window/buffer slot (retryable)" }
       - { name: IO,                  description: "framebuffer or shared-buffer operation failed" }
       - { name: NO_REPLY,            description: "a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before" }
+      - { name: MODE_SET_BUSY,       description: "a mode change is already in progress (its display presenter has not answered yet); the request was not taken" }
 
   driver:
     id: 7
@@ -516,6 +517,9 @@ domains:
       - { name: DEVICE,    description: "the device refused a transfer or flush command (a virtio-gpu error response)" }
       - { name: BUSY,      description: "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds" }
       - { name: NOT_PRESENTER, description: "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged" }
+      - { name: NOT_FRAMEBUFFER, description: "DISPLAY_IPC_SET_MODE_REQ came from an endpoint other than the framebuffer driver bound to \"fb\", which alone owns the console's geometry; the scanout is unchanged" }
+      - { name: MODE_TOO_LARGE,  description: "the requested mode's framebuffer (stride x height x 4 bytes) exceeds the scanout memory the loader reserved; the scanout is unchanged" }
+      - { name: MODE_BUSY,       description: "a mode change is already in progress; the scanout finishes that one first" }
 
   keyring:
     id: 28

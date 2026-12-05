@@ -391,8 +391,9 @@ endpoint-scoped and may repeat across subsystems.
 | Opcode | Value | Kind | Description |
 |---|---|---|---|
 | `DISPLAY_IPC_FLUSH_REQ` | 0x1100 | req | Present what was drawn into the scanout inside the given rectangles. The request is a wasmos_display_flush_desc_t (version, count, rects in framebuffer pixels) in a transfer buffer the caller owns and has lent READ to the display: arg0=buffer_id arg1=offset arg2=size. The caller may rewrite the buffer once the answer arrives, so damage drawn meanwhile is accumulated, not sent. Rects are clipped to the scanout; an empty list presents nothing. Served by the endpoint registered as "display", which exists only on a machine whose scanout needs a presenter (virtio-gpu); elsewhere what is drawn is already shown.  |
-| `DISPLAY_IPC_RESP` | 0x1180 | resp | arg0 = 0: the rects were presented; the descriptor buffer is the caller's again. |
-| `DISPLAY_IPC_ERROR` | 0x11FF | error | arg0 = packed WASMOS_ERR_DISPLAY_* code; the descriptor buffer is the caller's again. |
+| `DISPLAY_IPC_SET_MODE_REQ` | 0x1101 | req | Scan out the next frames at a new geometry. The request is a wasmos_display_mode_desc_t (version, width, height, stride in pixels) in a transfer buffer the caller owns and has lent READ to the display: arg0=buffer_id arg1=offset arg2=size. Only the framebuffer driver bound to "fb" may ask -- it owns the console's geometry and changes the kernel's framebuffer info (framebuffer_set_geometry) once the answer says the scanout follows. The mode must fit the scanout memory the loader reserved; it reuses those pages, so what is drawn at the new geometry is what is shown. Flushes that arrive meanwhile wait and are presented at the new geometry.  |
+| `DISPLAY_IPC_RESP` | 0x1180 | resp | arg0 = 0: the rects were presented, or the scanout now shows the requested geometry; the descriptor buffer is the caller's again. |
+| `DISPLAY_IPC_ERROR` | 0x11FF | error | arg0 = packed WASMOS_ERR_DISPLAY_* code; the descriptor buffer is the caller's again, and a refused mode leaves the scanout at its previous geometry. |
 
 ## keyring (0x1200–0x12FF)
 

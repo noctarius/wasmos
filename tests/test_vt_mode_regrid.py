@@ -11,15 +11,16 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_arch, requires_driver
+from qemu_test_framework import QemuSession, default_config, requires_driver
 
 # The text renderer's cell (src/drivers/gpu/framebuffer/fbtext_internal.h).
 CELL_W = 8
 CELL_H = 16
 # A channel above this is ink; a text slot's background is black.
 INK_LEVEL = 0x40
-# Offered by both mode-setting drivers (framebuffer_pci on x86_64,
-# framebuffer_ramfb on aarch64), and smaller than either boot mode.
+# Offered by the framebuffer driver on both machines (programmed through the
+# Bochs VBE adapter on x86_64, through the virtio GPU presenter on aarch64), and
+# smaller than either boot mode.
 SMALL_MODE = (640, 480)
 
 
@@ -50,7 +51,7 @@ def text_rows(pixels, width, height):
     ]
 
 
-@requires_driver("WASMOS_DRV_RAMFB", on=("aarch64",))
+@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
 class VtModeRegridTests(unittest.TestCase):
     """A text slot follows a display mode change.
 
@@ -65,10 +66,6 @@ class VtModeRegridTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmpdir = tempfile.mkdtemp(prefix="wasmos-vtregrid-")
         cfg = default_config()
-        if guest_arch() == "aarch64":
-            # ramfb rather than aarch64's default display (virtio-gpu), which
-            # does not change modes at runtime.
-            cfg.display_devices = ("-device", "ramfb")
         # screendump needs the display device, which -nographic removes;
         # display "none" keeps the run headless.
         cfg.nographic = False

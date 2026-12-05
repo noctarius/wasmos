@@ -14,9 +14,10 @@
  * documented per opcode in abi/opcodes.yaml (subsystem `fbtext`).
  */
 
-/* IPC_EMPTY and IPC_OK values — must stay in sync with kernel ipc.h. */
+/* IPC_OK, IPC_EMPTY and IPC_ERR_FULL values — must stay in sync with kernel ipc.h. */
 #define ND_IPC_OK 0
 #define ND_IPC_EMPTY 1
+#define ND_IPC_ERR_FULL WASMOS_FULL
 
 /* Staging buffer for the early-log replay, and therefore the cap on how much of
  * the kernel log is replayed at all: a longer log is TRUNCATED to its most
@@ -75,11 +76,35 @@ static uint32_t g_presenter_lookup_id = 0;
  * registry answer is never taken for a flush answer or the other way round. */
 #define PRESENTER_LOOKUP_ID_BASE 0x7E000000u
 
+/* A runtime mode change through the presenter (DISPLAY_IPC_SET_MODE_REQ), when
+ * the backend cannot program one itself: the SET_RESOLUTION request it answers
+ * is deferred until the presenter does. One is pending at a time. Its request
+ * ids come from their own range, apart from flushes' and lookups'; its
+ * descriptor sits in the flush buffer at MODE_DESC_OFFSET, past any flush
+ * descriptor. */
+#define MODE_REQUEST_ID_BASE 0x7F000000u
+#define MODE_DESC_OFFSET 2048u
+static uint8_t g_mode_pending = 0;
+static uint32_t g_mode_request_id = 0;
+static uint32_t g_mode_client = (uint32_t)~0u;
+static uint32_t g_mode_client_req = 0;
+static uint32_t g_mode_width = 0;
+static uint32_t g_mode_height = 0;
+/* The deferred SET_RESOLUTION answer the requester's queue refused, retried on
+ * every loop pass: the requester waits for it before it remaps the new
+ * geometry, so a dropped answer would leave it painting the old one. A new
+ * mode change is refused (gfx.MODE_SET_BUSY) until it is delivered. */
+static uint8_t g_mode_reply_unsent = 0;
+static nd_ipc_message_t g_mode_reply;
+
 typedef struct {
     uint16_t width;
     uint16_t height;
 } fb_mode_t;
 
+/* The runtime modes offered. On a blit-only GOP the loader reserves scanout
+ * memory for the largest of them (GOP_SCANOUT_MAX_* in src/boot/boot.c); a
+ * larger mode added here must raise that too. */
 static const fb_mode_t g_modes[] = {{640u, 480u},
                                     {800u, 600u},
                                     {1024u, 768u},
@@ -255,11 +280,52 @@ static int32_t verify_presenter(wasmos_driver_api_t* api, uint32_t ctx, uint32_t
     return api->ipc_send(ctx, g_proc_ep, &m) == 0 ? 0 : WASMOS_ERR_DRIVER_REGISTER;
 }
 
+/* Runtime modes are offered when the backend programs them itself or a
+ * presenter scans out the framebuffer memory at a geometry it is told. */
+static int runtime_modes_available(const fbtext_backend_t* backend) {
+    return backend->set_mode != 0 || g_presenter != (uint32_t)~0u;
+}
+
+/* Answers the deferred SET_RESOLUTION, if one is pending: FBTEXT_IPC_RESP with
+ * the new width and height for status 0, else FBTEXT_IPC_ERROR. */
+static void finish_mode_change(wasmos_driver_api_t* api, uint32_t ctx, uint32_t ep,
+                               int32_t status) {
+    if (!g_mode_pending) {
+        return;
+    }
+    g_mode_pending = 0u;
+    if (g_mode_client == (uint32_t)~0u || g_mode_client_req == 0u) {
+        return;
+    }
+    g_mode_reply.type = status == 0 ? FBTEXT_IPC_RESP : FBTEXT_IPC_ERROR;
+    g_mode_reply.source = ep;
+    g_mode_reply.destination = g_mode_client;
+    g_mode_reply.request_id = g_mode_client_req;
+    g_mode_reply.arg0 = status == 0 ? g_mode_width : (uint32_t)status;
+    g_mode_reply.arg1 = status == 0 ? g_mode_height : 0u;
+    g_mode_reply.arg2 = 0;
+    g_mode_reply.arg3 = 0;
+    g_mode_reply_unsent = api->ipc_send(ctx, g_mode_client, &g_mode_reply) != 0;
+}
+
+/* Delivers a deferred SET_RESOLUTION answer the requester's queue refused
+ * earlier. Dropped when the requester's endpoint is gone. */
+static void retry_mode_reply(wasmos_driver_api_t* api, uint32_t ctx) {
+    if (!g_mode_reply_unsent) {
+        return;
+    }
+    int rc = api->ipc_send(ctx, g_mode_reply.destination, &g_mode_reply);
+    if (rc != ND_IPC_ERR_FULL) {
+        g_mode_reply_unsent = 0u;
+    }
+}
+
 /* FBTEXT_IPC_PRESENTER_REQ, once verified: `presenter` becomes the endpoint damage is reported
  * to. A fresh descriptor buffer is lent to it; releasing the previous one
  * cascade-revokes its loan to an earlier presenter. The whole screen is then
  * reported once. Returns 0, or a packed WASMOS_ERR_* code. */
-static int32_t attach_presenter(wasmos_driver_api_t* api, uint32_t presenter) {
+static int32_t attach_presenter(wasmos_driver_api_t* api, uint32_t ctx, uint32_t ep,
+                                uint32_t presenter) {
     if (g_flush_buffer_id != 0u) {
         (void)api->xfer_buffer_release(g_flush_buffer_id);
         g_flush_buffer_id = 0;
@@ -268,6 +334,9 @@ static int32_t attach_presenter(wasmos_driver_api_t* api, uint32_t presenter) {
     g_presenter = (uint32_t)~0u;
     g_flush_in_flight = 0u;
     g_flush_in_flight_id = 0u;
+    /* A mode change the previous presenter did not answer is not answered by
+     * this one: the requester is refused and the geometry stays. */
+    finish_mode_change(api, ctx, ep, WASMOS_ERR_GFX_MODE_SET_FAILED);
     uint32_t id = 0;
     void* raw = api->xfer_buffer_acquire(ND_BUFFER_KIND_XFER, 4096u, &id);
     if (!raw || id == 0u) {
@@ -284,28 +353,82 @@ static int32_t attach_presenter(wasmos_driver_api_t* api, uint32_t presenter) {
     return 0;
 }
 
-/* Programs width x height through the backend and rebuilds the grid on success.
- * The kernel's framebuffer info is updated to match, so a consumer that reads it
- * -- the compositor remaps from it -- follows the change. Returns 0 or the packed
- * code to answer SET_RESOLUTION with. */
-static int32_t set_resolution(wasmos_driver_api_t* api, const fbtext_backend_t* backend,
-                              uint32_t width, uint32_t height) {
+/* The refusal for a SET_RESOLUTION to width x height, or 0 when the mode is
+ * listed and fits the framebuffer memory. */
+static int32_t check_mode(uint32_t width, uint32_t height) {
     if (!mode_listed(width, height)) {
         return WASMOS_ERR_GFX_MODE_SET_FAILED;
     }
     if (!mode_fits_boot_map(width, height)) {
         return WASMOS_ERR_GFX_MODE_TOO_LARGE;
     }
-    int32_t rc = backend->set_mode(api, width, height, width);
-    if (rc != 0) {
-        return rc;
-    }
-    rc = api->framebuffer_set_geometry(width, height, width);
+    return 0;
+}
+
+/* Adopts width x height once the display shows it: the kernel's framebuffer
+ * info is updated to match, so a consumer that reads it -- the compositor
+ * remaps from it -- follows the change; the grid is rebuilt and cleared, the
+ * whole screen is reported, and the blit client is told the new grid. Returns
+ * 0 or the packed code to answer SET_RESOLUTION with. */
+static int32_t apply_geometry(wasmos_driver_api_t* api, uint32_t ctx, uint32_t ep, uint32_t width,
+                              uint32_t height) {
+    int32_t rc = api->framebuffer_set_geometry(width, height, width);
     if (rc != 0) {
         return rc;
     }
     fbtext_render_init(&g_state, g_state.fb, width, width, height);
     fbtext_clear(&g_state);
+    damage_screen();
+    /* TODO(fbtext-geometry-notify): the notify is sent once; when the vt's
+     * queue is full it is lost and the vt keeps its old grid until the next
+     * framebuffer bind. */
+    if (g_blit_client != (uint32_t)~0u) {
+        nd_ipc_message_t note;
+        note.type = FBTEXT_IPC_GEOMETRY_CHANGED;
+        note.source = ep;
+        note.destination = g_blit_client;
+        note.request_id = 0;
+        note.arg0 = g_state.cols;
+        note.arg1 = g_state.rows;
+        note.arg2 = 0;
+        note.arg3 = 0;
+        (void)api->ipc_send(ctx, g_blit_client, &note);
+    }
+    return 0;
+}
+
+/* Asks the presenter to scan out width x height (DISPLAY_IPC_SET_MODE_REQ);
+ * the requester's SET_RESOLUTION is answered when the presenter answers.
+ * Returns 0, or the packed code to refuse SET_RESOLUTION with now. */
+static int32_t request_presenter_mode(wasmos_driver_api_t* api, uint32_t ctx, uint32_t ep,
+                                      const nd_ipc_message_t* req) {
+    if (g_mode_pending || g_mode_reply_unsent) {
+        return WASMOS_ERR_GFX_MODE_SET_BUSY;
+    }
+    wasmos_display_mode_desc_t* desc =
+        (wasmos_display_mode_desc_t*)(void*)((uint8_t*)g_flush_desc + MODE_DESC_OFFSET);
+    desc->version = DISPLAY_MODE_DESC_VERSION;
+    desc->width = req->arg0;
+    desc->height = req->arg1;
+    desc->stride = req->arg0;
+    g_mode_request_id = MODE_REQUEST_ID_BASE + ((g_mode_request_id + 1u) & 0xFFFFu);
+    nd_ipc_message_t m;
+    m.type = DISPLAY_IPC_SET_MODE_REQ;
+    m.source = ep;
+    m.destination = g_presenter;
+    m.request_id = g_mode_request_id;
+    m.arg0 = g_flush_buffer_id;
+    m.arg1 = MODE_DESC_OFFSET;
+    m.arg2 = (uint32_t)sizeof(*desc);
+    m.arg3 = 0;
+    if (api->ipc_send(ctx, g_presenter, &m) != 0) {
+        return WASMOS_ERR_GFX_MODE_SET_FAILED;
+    }
+    g_mode_pending = 1u;
+    g_mode_client = req->source;
+    g_mode_client_req = req->request_id;
+    g_mode_width = req->arg0;
+    g_mode_height = req->arg1;
     return 0;
 }
 
@@ -441,6 +564,7 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
      * above, so there is nothing to poll for and the idle path just blocks. */
     nd_ipc_message_t msg;
     for (;;) {
+        retry_mode_reply(api, ctx);
         int rc = api->ipc_recv(ctx, ep, &msg);
         if (rc == ND_IPC_EMPTY) {
             if (api->ipc_wait) {
@@ -555,7 +679,7 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             break;
         }
         case FBTEXT_IPC_QUERY_CAPS_REQ:
-            if (backend->set_mode) {
+            if (runtime_modes_available(backend)) {
                 resp.arg0 = FBTEXT_CAP_SET_RESOLUTION | FBTEXT_CAP_QUERY_MODES;
                 resp.arg1 = count_supported_modes();
             }
@@ -563,7 +687,7 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
         case FBTEXT_IPC_QUERY_MODES_REQ: {
             uint32_t w = 0;
             uint32_t h = 0;
-            if (!backend->set_mode) {
+            if (!runtime_modes_available(backend)) {
                 resp.type = FBTEXT_IPC_ERROR;
                 resp.arg0 = (uint32_t)WASMOS_ERR_GFX_NO_RUNTIME_MODES;
                 break;
@@ -579,12 +703,24 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             break;
         }
         case FBTEXT_IPC_SET_RESOLUTION_REQ: {
-            if (!backend->set_mode) {
+            if (!runtime_modes_available(backend)) {
                 resp.type = FBTEXT_IPC_ERROR;
                 resp.arg0 = (uint32_t)WASMOS_ERR_GFX_NO_RUNTIME_MODES;
                 break;
             }
-            int32_t set_rc = set_resolution(api, backend, msg.arg0, msg.arg1);
+            int32_t set_rc = check_mode(msg.arg0, msg.arg1);
+            if (set_rc == 0 && !backend->set_mode) {
+                /* The presenter answers it (DISPLAY_IPC_RESP below). */
+                set_rc = request_presenter_mode(api, ctx, ep, &msg);
+                if (set_rc == 0) {
+                    continue;
+                }
+            } else if (set_rc == 0) {
+                set_rc = backend->set_mode(api, msg.arg0, msg.arg1, msg.arg0);
+                if (set_rc == 0) {
+                    set_rc = apply_geometry(api, ctx, ep, msg.arg0, msg.arg1);
+                }
+            }
             if (set_rc != 0) {
                 resp.type = FBTEXT_IPC_ERROR;
                 resp.arg0 = (uint32_t)set_rc;
@@ -592,19 +728,6 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             }
             resp.arg0 = msg.arg0;
             resp.arg1 = msg.arg1;
-            damage_screen();
-            /* TODO(fbtext-geometry-notify): the notify is sent once; when the
-             * vt's queue is full it is lost and the vt keeps its old grid until
-             * the next framebuffer bind. */
-            if (g_blit_client != (uint32_t)~0u) {
-                nd_ipc_message_t note = resp;
-                note.type = FBTEXT_IPC_GEOMETRY_CHANGED;
-                note.destination = g_blit_client;
-                note.request_id = 0;
-                note.arg0 = g_state.cols;
-                note.arg1 = g_state.rows;
-                api->ipc_send(ctx, g_blit_client, &note);
-            }
             break;
         }
         case FBTEXT_IPC_PRESENTER_REQ: {
@@ -638,7 +761,7 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             uint32_t candidate = g_presenter_candidate;
             uint32_t candidate_req = g_presenter_candidate_req;
             g_presenter_candidate = (uint32_t)~0u;
-            int32_t attach_rc = msg.arg0 == candidate ? attach_presenter(api, candidate)
+            int32_t attach_rc = msg.arg0 == candidate ? attach_presenter(api, ctx, ep, candidate)
                                                       : WASMOS_ERR_DISPLAY_NOT_PRESENTER;
             send_reply(api,
                        ctx,
@@ -652,6 +775,18 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
         }
         case DISPLAY_IPC_RESP:
         case DISPLAY_IPC_ERROR:
+            /* The presenter answered the mode change: the scanout shows the new
+             * geometry, which is adopted before the requester hears of it, or
+             * still the old one. */
+            if (g_mode_pending && msg.source == g_presenter &&
+                msg.request_id == g_mode_request_id) {
+                int32_t mode_rc = msg.type == DISPLAY_IPC_RESP
+                                      ? apply_geometry(api, ctx, ep, g_mode_width, g_mode_height)
+                                      : (int32_t)msg.arg0;
+                finish_mode_change(api, ctx, ep, mode_rc);
+                flush_damage(api, ctx, ep);
+                continue;
+            }
             /* The presenter answered the flush in flight: the descriptor buffer
              * is this driver's again. Any other answer -- another sender, an
              * earlier flush -- leaves the flag alone. A refused flush is not

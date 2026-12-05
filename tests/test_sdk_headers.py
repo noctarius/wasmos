@@ -58,6 +58,7 @@ NOT_STANDALONE = {
             "menu_item",
             "row",
             "scroll_view",
+            "text",
             "text_input",
             "tree_view",
         )

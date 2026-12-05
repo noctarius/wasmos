@@ -17,6 +17,9 @@ void wasmos_sys_wasm_event_loop_init(wasmos_sys_event_loop_t* loop, int32_t endp
 int32_t wasmos_sys_wasm_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget) {
     return wasmos_sys_event_loop_poll(loop, budget);
 }
+int32_t wasmos_sys_wasm_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget) {
+    return wasmos_sys_event_loop_drain(loop, budget);
+}
 
 static void ipc_future_reply(void* user, const wasmos_ipc_message_t* reply) {
     wasmos_sys_wasm_ipc_future_t* operation = user;

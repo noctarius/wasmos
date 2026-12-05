@@ -275,6 +275,7 @@ unsafe extern "C" {
         request_id_base: i32,
     );
     fn wasmos_sys_event_loop_poll(loop_: *mut EventLoop, budget: i32) -> i32;
+    fn wasmos_sys_event_loop_drain(loop_: *mut EventLoop, budget: i32) -> i32;
     fn wasmos_sys_wasm_ipc_future_init(
         operation: *mut IpcFuture,
         reply_status: Option<IpcReplyStatus>,
@@ -598,6 +599,12 @@ impl EventLoop {
     /// the select set instead of spinning.
     pub fn poll(&mut self, budget: i32) -> i32 {
         unsafe { wasmos_sys_event_loop_poll(self, budget) }
+    }
+    /// Dispatches up to `budget` messages that are already queued (0 means 1)
+    /// and returns how many were handled; never parks. For a caller that owns
+    /// its own outer wait and only needs this loop's queue handled after waking.
+    pub fn drain(&mut self, budget: i32) -> i32 {
+        unsafe { wasmos_sys_event_loop_drain(self, budget) }
     }
 }
 

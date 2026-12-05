@@ -310,6 +310,12 @@ pub const EventLoop = extern struct {
     pub fn poll(self: *EventLoop, budget: i32) i32 {
         return wasmos_sys_event_loop_poll(self, budget);
     }
+    /// Dispatches up to `budget` messages that are already queued (0 means 1)
+    /// and returns how many were handled; never parks. For a caller that owns
+    /// its own outer wait and only needs this loop's queue handled after waking.
+    pub fn drain(self: *EventLoop, budget: i32) i32 {
+        return wasmos_sys_event_loop_drain(self, budget);
+    }
 };
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`
@@ -391,6 +397,7 @@ extern fn wasmos_future_race(*Runtime, *FutureGroup, [*]const *Future, usize, [*
 extern fn wasmos_future_all(*Runtime, *FutureGroup, [*]const *Future, usize, [*]usize, [*]Continuation) ?*Future;
 extern fn wasmos_sys_event_loop_init(*EventLoop, i32, i32) void;
 extern fn wasmos_sys_event_loop_poll(*EventLoop, i32) i32;
+extern fn wasmos_sys_event_loop_drain(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_ipc_future_init(*IpcFuture, ?IpcReplyStatus, ?*anyopaque) void;
 extern fn wasmos_sys_wasm_ipc_future_send(*EventLoop, *IpcFuture, i32, i32, i32, i32, i32, i32, i32, *i32) ?*Future;
 extern fn wasmos_sys_wasm_ipc_future_cancel(*IpcFuture, i32) void;

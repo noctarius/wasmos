@@ -1,0 +1,285 @@
+/* Host unit test for libui's text run cache (src/libui/include/wasmos/libui_text.h).
+ *
+ * libui draws and measures text from a cache and fetches missing runs from the
+ * font service one at a time, as intents on the window's event loop, so that
+ * no frame ever waits for a reply. These cases pin that contract at the
+ * message level: what is sent when a run is missing, that only one request is
+ * in flight, what a reply does to the cache, and that the cache stays within
+ * its byte budget.
+ *
+ * libui is header-only and compiled straight into this binary. The font
+ * service is faked: every send is recorded instead of delivered, and a case
+ * answers by handing a reply to the loop's own dispatch. The scratch transfer
+ * buffers are host memory pre-seeded into the context, which ui_font_ensure_buffer
+ * accepts as already big enough, so no mapping is ever requested. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "test_shuffle.h"
+
+#include "wasmos/libui.h"
+
+static int g_failures;
+static int g_checks;
+
+static void expect(int cond, const char* what) {
+    g_checks++;
+    if (!cond) {
+        g_failures++;
+        printf("[fail] %s\n", what);
+    }
+}
+
+/* ---- the faked transport --------------------------------------------------- */
+
+#define SENT_MAX 1024
+static wasmos_ipc_message_t g_sent[SENT_MAX];
+static int g_sent_count;
+
+int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t a0,
+                        int32_t a1, int32_t a2, int32_t a3) {
+    expect(g_sent_count < SENT_MAX, "the send record has room (raise SENT_MAX)");
+    if (g_sent_count < SENT_MAX) {
+        wasmos_ipc_message_t* m = &g_sent[g_sent_count++];
+        memset(m, 0, sizeof(*m));
+        m->type = type;
+        m->source = src;
+        m->destination = dest;
+        m->request_id = request_id;
+        m->arg0 = a0;
+        m->arg1 = a1;
+        m->arg2 = a2;
+        m->arg3 = a3;
+    }
+    return 0;
+}
+
+/* Everything else libui can reach answers the failure value, so a case that
+ * strayed onto one would fail rather than proceed on a fabricated success. */
+int32_t wasmos_ipc_create_endpoint(void) {
+    return -1;
+}
+int32_t wasmos_ipc_drain(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+int32_t wasmos_ipc_last_field(int32_t field) {
+    (void)field;
+    return -1;
+}
+int32_t wasmos_ipc_select_create(void) {
+    return -1;
+}
+int32_t wasmos_ipc_select_add(int32_t s, int32_t e) {
+    (void)s;
+    (void)e;
+    return -1;
+}
+int32_t wasmos_ipc_select_destroy(int32_t s) {
+    (void)s;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_acquire(int32_t n) {
+    (void)n;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_borrow(int32_t e, int32_t b, int32_t f) {
+    (void)e;
+    (void)b;
+    (void)f;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_map(int32_t b) {
+    (void)b;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_unmap(int32_t b) {
+    (void)b;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_release(int32_t b) {
+    (void)b;
+    return -1;
+}
+
+/* ---- the context under test -------------------------------------------------- */
+
+#define EVENT_EP 5
+#define FONT_EP 7
+#define FONT_HANDLE 3
+#define SCRATCH_BYTES (64 * 1024)
+
+static ui_context_t g_ctx;
+static uint8_t g_text_scratch[SCRATCH_BYTES];
+static uint8_t g_mask_scratch[SCRATCH_BYTES];
+
+static void setup(void) {
+    memset(&g_ctx, 0, sizeof(g_ctx));
+    g_sent_count = 0;
+    g_ctx.event_endpoint = EVENT_EP;
+    g_ctx.font_endpoint = FONT_EP;
+    g_ctx.font_handle = FONT_HANDLE;
+    wasmos_sys_event_loop_init(&g_ctx.loop, EVENT_EP, 0x100);
+    g_ctx.font_text_buffer_id = 1;
+    g_ctx.font_text_borrow_id = 11;
+    g_ctx.font_text_ptr = g_text_scratch;
+    g_ctx.font_text_cap = SCRATCH_BYTES;
+    g_ctx.font_mask_buffer_id = 2;
+    g_ctx.font_mask_borrow_id = 12;
+    g_ctx.font_mask_ptr = g_mask_scratch;
+    g_ctx.font_mask_cap = SCRATCH_BYTES;
+}
+
+static void teardown(void) {
+    ui_text_cache_clear(&g_ctx);
+}
+
+/* Answer the most recent request with a FONT_IPC_RESP carrying the args. */
+static void reply_last(int32_t type, int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
+    wasmos_ipc_message_t r;
+    memset(&r, 0, sizeof(r));
+    r.type = type;
+    r.source = FONT_EP;
+    r.request_id = g_sent[g_sent_count - 1].request_id;
+    r.arg0 = a0;
+    r.arg1 = a1;
+    r.arg2 = a2;
+    r.arg3 = a3;
+    wasmos_sys_event_loop_dispatch(&g_ctx.loop, &r);
+}
+
+static int32_t pack_u16(int32_t lo, int32_t hi) {
+    return (int32_t)(((uint32_t)hi << 16) | ((uint32_t)lo & 0xFFFFu));
+}
+
+/* Complete the fetch in flight: MEASURE answered with a w x h run of `advance`,
+ * then (for a run with ink) RASTER answered with the mask filled by `fill`. */
+static void complete_fetch(int32_t w, int32_t h, int32_t advance, uint8_t fill) {
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(w, h), 0, advance);
+    if (w > 0 && h > 0) {
+        memset(g_mask_scratch, fill, (size_t)w * (size_t)h);
+        reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(w, h), 0, advance);
+    }
+}
+
+/* ---- cases ------------------------------------------------------------------- */
+
+static void test_a_missing_run_is_fetched_without_waiting(void) {
+    setup();
+    const int32_t width = ui_measure_text_width(&g_ctx, "abc");
+    expect(width == 0, "a run the cache does not hold measures 0");
+    expect(g_ctx.text_misses == 1, "and counts as a miss for the frame");
+    expect(g_sent_count == 1, "one request is sent");
+    expect(g_sent[0].type == FONT_IPC_MEASURE_GLYPH_REQ, "it is the MEASURE");
+    expect(g_sent[0].destination == FONT_EP, "to the font service");
+    expect(g_sent[0].source == EVENT_EP, "from the window's endpoint");
+    const font_raster_request_t* desc = (const font_raster_request_t*)g_text_scratch;
+    expect(desc->handle_id == FONT_HANDLE && desc->text_len == 3, "naming the handle and run");
+    expect(memcmp(g_text_scratch + sizeof(*desc), "abc", 3) == 0,
+           "with the text after the descriptor");
+
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(6, 4), 0, 7);
+    expect(g_sent_count == 2 && g_sent[1].type == FONT_IPC_RASTER_GLYPH_INTO_REQ,
+           "a run with ink is rasterised next");
+    memset(g_mask_scratch, 0x80, 24);
+    g_ctx.dirty = 0;
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(6, 4), 0, 7);
+    expect(g_ctx.dirty == 1, "a finished run marks the window dirty");
+
+    g_ctx.text_misses = 0;
+    expect(ui_measure_text_width(&g_ctx, "abc") == 7, "the next frame has its advance");
+    expect(g_ctx.text_misses == 0, "and no miss");
+    expect(g_sent_count == 2, "and sends nothing more");
+    expect(g_ctx.text.bytes == 24, "the cache holds its 6x4 mask");
+    teardown();
+}
+
+static void test_only_one_request_is_in_flight(void) {
+    setup();
+    (void)ui_measure_text_width(&g_ctx, "first");
+    (void)ui_measure_text_width(&g_ctx, "second");
+    (void)ui_measure_text_width(&g_ctx, "third");
+    expect(g_sent_count == 1, "three misses send one request");
+    expect(g_ctx.text_misses == 3, "and count three misses");
+    complete_fetch(4, 4, 5, 1);
+    expect(g_sent_count == 3, "the second run is fetched once the first is done");
+    expect(g_sent[2].type == FONT_IPC_MEASURE_GLYPH_REQ, "starting with its MEASURE");
+    expect(memcmp(g_text_scratch + sizeof(font_raster_request_t), "second", 6) == 0,
+           "in the order the runs were missed");
+    teardown();
+}
+
+static void test_a_run_without_ink_needs_no_raster(void) {
+    setup();
+    (void)ui_measure_text_width(&g_ctx, " ");
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(0, 0), 0, 4);
+    expect(g_sent_count == 1, "no RASTER for a run with no pixels");
+    g_ctx.text_misses = 0;
+    expect(ui_measure_text_width(&g_ctx, " ") == 4, "its advance still counts");
+    expect(g_ctx.text_misses == 0, "and it is a hit");
+    teardown();
+}
+
+static void test_a_refused_run_is_not_retried(void) {
+    setup();
+    (void)ui_measure_text_width(&g_ctx, "bad");
+    reply_last(FONT_IPC_ERROR, WASMOS_ERR_FONT_INVALID, 0, 0, 0);
+    g_ctx.text_misses = 0;
+    expect(ui_measure_text_width(&g_ctx, "bad") == 0, "a refused run measures 0");
+    expect(g_ctx.text_misses == 0, "without counting as a miss, so no frame waits for it");
+    expect(g_sent_count == 1, "and is not requested again");
+    teardown();
+}
+
+static void test_ready_runs_stay_within_the_byte_budget(void) {
+    setup();
+    /* Each run gets a 64 x 64 mask (4 KiB); more of them than the budget holds. */
+    const int runs = UI_TEXT_CACHE_BYTES / 4096 + 8;
+    char name[16];
+    for (int i = 0; i < runs; ++i) {
+        snprintf(name, sizeof(name), "run%d", i);
+        (void)ui_measure_text_width(&g_ctx, name);
+        complete_fetch(64, 64, 10, (uint8_t)i);
+    }
+    expect(g_ctx.text.bytes <= UI_TEXT_CACHE_BYTES, "masks stay within the budget");
+    const int sent = g_sent_count;
+    g_ctx.text_misses = 0;
+    snprintf(name, sizeof(name), "run%d", runs - 1);
+    expect(ui_measure_text_width(&g_ctx, name) == 10, "the most recent run is still cached");
+    expect(g_sent_count == sent, "and needs no request");
+    (void)ui_measure_text_width(&g_ctx, "run0");
+    expect(g_ctx.text_misses == 1, "the oldest run was evicted");
+    expect(g_sent_count == sent + 1, "and is fetched again when drawn");
+    teardown();
+}
+
+static void test_clearing_with_a_fetch_in_flight_drops_its_answer(void) {
+    setup();
+    (void)ui_measure_text_width(&g_ctx, "late");
+    ui_text_cache_clear(&g_ctx);
+    expect(g_ctx.text.fetching == NULL, "the fetch in flight is abandoned");
+    /* Its answer still matches the intent; it must find no run and do nothing. */
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(4, 4), 0, 5);
+    expect(g_sent_count == 1, "and starts nothing");
+    expect(g_ctx.text.bytes == 0, "the cache stays empty");
+    teardown();
+}
+
+int main(void) {
+    static const wasmos_test_void_case_t cases[] = {
+        {"a missing run is fetched without waiting", test_a_missing_run_is_fetched_without_waiting},
+        {"only one request is in flight", test_only_one_request_is_in_flight},
+        {"a run without ink needs no raster", test_a_run_without_ink_needs_no_raster},
+        {"a refused run is not retried", test_a_refused_run_is_not_retried},
+        {"ready runs stay within the byte budget", test_ready_runs_stay_within_the_byte_budget},
+        {"clearing with a fetch in flight drops its answer",
+         test_clearing_with_a_fetch_in_flight_drops_its_answer},
+    };
+    const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
+    printf("test_libui_text_cache: %d checks, %d failures\n", g_checks, g_failures);
+    if (g_failures) {
+        wasmos_test_report_seed(seed);
+    }
+    return g_failures == 0 ? 0 : 1;
+}

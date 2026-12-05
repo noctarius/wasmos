@@ -690,6 +690,17 @@ and `architecture/33-completion-ports.md`.
        (`INIT/PROMPT/READ/WAIT_IPC/FAILED`) machine with a coroutine per command.
        Do not collapse the endpoints first: sharing one endpoint while those
        blocking receives remain just moves the input loss into them.
+     - libui (`src/libui/include/wasmos/libui.h`) is asynchronous except its
+       menu popups: `libui_menu_item.h` creates, moves, flags, focuses and
+       destroys popup windows with blocking `ui_send_gfx` calls on
+       `ctx->reply_endpoint`. Each popup becomes a state machine on the
+       window's loop (closed, creating, open, closing), and `ui_send_gfx`,
+       `ui_send_gfx_raw` and `ctx->reply_endpoint` go with them.
+     - `examples/c/gfx_smoke/gfx_smoke.c` drives its three raw-protocol windows
+       (create, surface exchange, title, present, refusal checks) through
+       blocking `send_gfx` calls; it is a scripted test, so it converts as a
+       step machine on one loop. Its libui demo window is already
+       asynchronous.
      - `examples/c/menu_bar/menu_bar.c` reads the clock with a blocking
        `wasmos_ipc_call` on its UI loop (`update_clock`, TODO there); it finds rtc
        through a name watch already, so the read can become an intent on that

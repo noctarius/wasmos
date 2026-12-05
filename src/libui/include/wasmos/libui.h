@@ -50,6 +50,7 @@
 #include "wasmos/font_ipc.h"
 #include "wasmos/gfx_ipc.h"
 #include "wasmos/ipc.h"
+#include "wasmos/libsys.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -83,7 +84,7 @@ void free(void* ptr);
 #define UI_TEXT_INITIAL_CAP 32
 #define UI_LIST_INITIAL_CAP 8
 
-/* Result of ui_loop_handle_ipc() / ui_wait_and_handle(): ERROR for a null
+/* Result of ui_loop_handle_ipc(): ERROR for a null
  * argument, IGNORED for a message libui does not own (the app may handle it),
  * CONSUMED when libui processed it and the app must not. */
 enum { UI_MSG_ERROR = -1, UI_MSG_IGNORED = 0, UI_MSG_CONSUMED = 1 };
@@ -211,7 +212,7 @@ typedef struct {
  * defined once the component headers below have been included. */
 static ui_component_ops_t ui_component_ops[UI_COMPONENT_MENU_ITEM + 1];
 
-/* Prototype so it can be called from ui_init / ui_menu_bar_init (defined after the component
+/* Prototype so it can be called from ui_open / ui_open_menu_bar (defined after the component
  * includes). */
 static inline void ui_init_component_ops(void);
 
@@ -325,14 +326,85 @@ typedef struct {
     char clock_text[24]; /* "YYYY-MM-DD HH:MM:SS\0" or empty */
 } ui_menu_bar_data_t;
 
+/* One rendered text run: the coverage mask and metrics the font service
+ * produced for a UTF-8 string at one font handle. Runs live in the context's
+ * run cache (libui_text.h): a hash chain for lookup, and either the fetch queue
+ * (not yet rasterised) or the LRU list (ready), never both. */
+typedef enum {
+    UI_RUN_QUEUED = 0, /* waiting for the font service */
+    UI_RUN_FETCHING,   /* its MEASURE or RASTER_INTO request is in flight */
+    UI_RUN_READY,      /* metrics (and mask, when it has pixels) available */
+    UI_RUN_FAILED,     /* the service refused it; drawn as nothing, width 0 */
+} ui_run_state_t;
+
+typedef struct ui_text_run {
+    struct ui_text_run* hash_next;
+    struct ui_text_run* prev; /* fetch queue or LRU list, by state */
+    struct ui_text_run* next;
+    char* text; /* owned copy, NUL-terminated */
+    int32_t len;
+    int32_t handle; /* font handle it was rendered with */
+    uint32_t hash;
+    ui_run_state_t state;
+    int32_t w, h;   /* mask size in pixels; 0 for a run with no ink */
+    int32_t x0, y0; /* bearing of the mask relative to the pen */
+    int32_t advance;
+    uint8_t* mask; /* owned w*h coverage bytes, NULL when w*h == 0 */
+} ui_text_run_t;
+
+/* Hash buckets of the run cache. A bucket count, not a capacity: chains grow. */
+#define UI_TEXT_BUCKETS 128
+/* Bytes of coverage masks the run cache keeps per context before it evicts
+ * the least recently drawn ready runs. */
+#define UI_TEXT_CACHE_BYTES (256 * 1024)
+/* How long a frame with text still missing is held back from the screen, in
+ * scheduler ticks, before it is presented anyway: long enough that a window's
+ * first frame normally appears with its text, short enough that a slow or dead
+ * font service cannot freeze the window. */
+#define UI_TEXT_HOLD_TICKS (WASMOS_SCHED_TICK_HZ / 10)
+
+typedef struct {
+    ui_text_run_t* buckets[UI_TEXT_BUCKETS];
+    ui_text_run_t* queue_head; /* oldest queued run first */
+    ui_text_run_t* queue_tail;
+    ui_text_run_t* lru_head; /* most recently drawn first */
+    ui_text_run_t* lru_tail;
+    ui_text_run_t* fetching; /* the one run whose request is in flight */
+    int32_t bytes;           /* mask bytes held by ready runs */
+} ui_text_cache_t;
+
+struct ui_context;
+/* Called once ui_open() has finished: status is WASMOS_ERR_NONE when the
+ * window can be drawn, else the packed code of the step that failed (the
+ * window is then unusable and the app should close). */
+typedef void (*ui_ready_cb_t)(struct ui_context* ctx, int32_t status, void* user);
+
+/* Where ui_open() / ui_open_menu_bar() stand. */
+typedef enum {
+    UI_OPEN_IDLE = 0,
+    UI_OPEN_WAIT_SERVICES, /* awaiting the gfx and font names */
+    UI_OPEN_DISPLAY_INFO,  /* menu bar: GET_DISPLAY_INFO in flight */
+    UI_OPEN_CREATE,        /* CREATE_WINDOW in flight */
+    UI_OPEN_FLAGS,         /* menu bar: SET_WINDOW_FLAGS in flight */
+    UI_OPEN_MOVE,          /* menu bar: MOVE_WINDOW in flight */
+    UI_OPEN_SURFACE,       /* the first surface is being attached */
+    UI_OPEN_FONT,          /* OPEN_FONT in flight */
+    UI_OPEN_READY,
+    UI_OPEN_FAILED,
+} ui_open_step_t;
+
 /* One libui window plus its component tree. Zero-initialised and populated by
- * ui_init() or ui_menu_bar_init(); torn down by ui_destroy(), which also zeroes
+ * ui_open() or ui_open_menu_bar(); torn down by ui_destroy(), which also zeroes
  * it, so a context may be re-initialised afterwards. Applications read fields
  * such as close_requested, root_id, event_endpoint and req_id directly; the
  * gfx/font/buffer members are libui's own bookkeeping. */
 typedef struct ui_context {
-    int32_t proc_endpoint;  /* process-manager endpoint, used for service lookups */
-    int32_t reply_endpoint; /* endpoint synchronous request replies come back on */
+    int32_t proc_endpoint; /* process-manager endpoint, used for service lookups */
+    /* Endpoint the menu popups' synchronous requests still use
+     * (libui_menu_item.h); created by ui_open().
+     * TODO: the popup requests are the last blocking calls in libui; they move
+     * onto `loop` as intents (docs/TASKS.md, libui popups). */
+    int32_t reply_endpoint;
     /* Dedicated endpoint the compositor pushes GFX_IPC_PUSH_EVENT to. It is the
      * window's owner endpoint (source of CREATE_WINDOW); the loop blocks on it.
      * Synchronous requests use reply_endpoint so their replies never mix with
@@ -340,14 +412,14 @@ typedef struct ui_context {
     int32_t event_endpoint;
     int32_t gfx_endpoint; /* compositor service endpoint */
     int32_t req_id;       /* monotonically increasing request id, seeded at UI_REQ_BASE */
-    int32_t window_id;    /* compositor window id, 0 before ui_init succeeds */
+    int32_t window_id;    /* compositor window id, 0 until CREATE_WINDOW is answered */
     int32_t width;        /* content size in pixels; also the framebuffer stride in pixels */
     int32_t height;
     int32_t stride_bytes;  /* bytes per row as reported by the compositor */
     int32_t buffer_id;     /* transfer buffer THIS CLIENT owns and lends to the compositor */
     int32_t borrow_id;     /* the compositor's borrow of it, needed to detach */
     int32_t damage_offset; /* byte offset of the damage-rect array inside that buffer */
-    uint8_t* mapped_base;  /* BGRA32 pixels; invalidated by every ui_realloc_buffer() */
+    uint8_t* mapped_base;  /* BGRA32 pixels; replaced by every surface exchange (resize) */
     int32_t pointer_x;     /* last pointer position, clamped into the window */
     int32_t pointer_y;
     uint32_t pointer_buttons;     /* button mask from the last pointer event; bit 0 is left */
@@ -367,9 +439,8 @@ typedef struct ui_context {
     int32_t root_id;              /* component id of the tree root (PANEL, or MENU_BAR for a bar) */
     int32_t focused_component_id; /* keyboard target; TEXT_INPUT / DROPDOWN only, 0 for none */
     int32_t active_scroll_component_id; /* scroll target for the current drag, 0 when none */
-    int32_t font_reply_endpoint;        /* reply endpoint for font-service requests */
     int32_t font_endpoint;
-    int32_t font_handle; /* open font handle; > 0 once ui_init_font() succeeded */
+    int32_t font_handle; /* open font handle; > 0 once ui_open() has opened the font */
     int32_t font_px;     /* requested pixel size, also used as the text line height */
     /* Scratch transfer buffers lent to the font service: the UTF-8 string to
      * measure/raster, and the 8-bit coverage mask it writes back. This client
@@ -383,6 +454,41 @@ typedef struct ui_context {
     int32_t font_mask_borrow_id;
     uint8_t* font_mask_ptr;
     int32_t font_mask_cap;
+
+    /* The window's reactor. Its receiver is event_endpoint: the compositor
+     * pushes events there, and every libui request is sent from it as an
+     * intent, so a reply finds its continuation by request id. Apps register
+     * their own handlers and intents on it through ui_loop(). */
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_svc_watch_set_t watches;
+    wasmos_sys_svc_watch_t gfx_watch;
+    wasmos_sys_svc_watch_t font_watch;
+    ui_open_step_t open_step;
+    int32_t open_menu_bar; /* ui_open_menu_bar: the menu-bar steps apply */
+    ui_ready_cb_t on_ready;
+    void* on_ready_user;
+    /* Optional hook for WASMOS_IPC_HANGUP messages naming an endpoint that is
+     * neither the compositor nor the font service (an app's own peers). */
+    void (*on_hangup)(struct ui_context* ctx, const wasmos_ipc_message_t* msg);
+    /* Surface exchange (first attach and every resize): the size asked for,
+     * whether a GET_SURFACE_SPEC/ATTACH chain is in flight, a resize that
+     * arrived meanwhile, the surface being prepared, and the previous surface,
+     * detached and released once a present of its successor succeeds. */
+    int32_t surface_w, surface_h;
+    int32_t surface_busy;
+    int32_t resize_w, resize_h;
+    int32_t new_buffer_id, new_borrow_id, new_stride, new_mapped, new_surface_bytes;
+    int32_t retiring_buffer_id;
+    int32_t present_inflight; /* a PRESENT_WINDOW is awaiting its reply */
+    /* Window title: the latest one asked for, and the request in flight (its
+     * transfer buffer is held until the compositor answers). */
+    char title[48];
+    int32_t title_pending;
+    int32_t title_buffer_id;
+    int32_t close_step; /* ui_run's close chain: 0 none, 1 destroying, 2 done */
+    ui_text_cache_t text;
+    int32_t text_misses;      /* runs the frame being rendered could not draw */
+    uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
 
     int32_t next_component_id;  /* id handed to the next allocated component */
     ui_component_t* components; /* pool; reallocation invalidates every element pointer */
@@ -713,245 +819,21 @@ static inline int32_t ui_font_ensure_buffer(int32_t font_endpoint, int32_t* buff
     return 0;
 }
 
-/* Ask the font service for the metrics of `text` at the context's font size.
- * Returns 0 on success and -1 on failure (no font opened, allocation or IPC
- * failure, or an error reply). All five out-parameters are optional.
+#include "wasmos/libui_text.h"
+
+/* TODO: the menu popups (libui_menu_item.h) still make blocking compositor
+ * calls through the two helpers below, on ctx->reply_endpoint; everything else
+ * in libui is an intent on the window's loop. They go when the popups move onto
+ * the loop (docs/TASKS.md, libui popups).
  *
- * out_w / out_h  size of the rendered bitmap in pixels
- * out_x0 / out_y0 signed bearing of that bitmap relative to the pen position
- * out_adv        pen advance, which is the value to use for text width
- *
- * An empty string is a success that zeroes every out-parameter without any IPC.
- * Blocks on the font service for one request/reply round trip. */
-static inline int32_t ui_font_measure_text(ui_context_t* ctx, const char* text, int32_t* out_w,
-                                           int32_t* out_h, int32_t* out_x0, int32_t* out_y0,
-                                           int32_t* out_adv) {
-    if (!ctx || !text || ctx->font_endpoint <= 0 || ctx->font_reply_endpoint <= 0 ||
-        ctx->font_handle <= 0)
-        return -1;
-    const int32_t text_len = (int32_t)strlen(text);
-    if (text_len <= 0) {
-        if (out_w)
-            *out_w = 0;
-        if (out_h)
-            *out_h = 0;
-        if (out_x0)
-            *out_x0 = 0;
-        if (out_y0)
-            *out_y0 = 0;
-        if (out_adv)
-            *out_adv = 0;
-        return 0;
-    }
-    /* The run is preceded by a raster descriptor so one buffer serves both
-     * calls; measure only needs the text, which starts at the same offset. */
-    const int32_t text_off = (int32_t)sizeof(font_raster_request_t);
-    int32_t lent = ui_font_ensure_buffer(ctx->font_endpoint,
-                                         &ctx->font_text_buffer_id,
-                                         &ctx->font_text_borrow_id,
-                                         &ctx->font_text_ptr,
-                                         &ctx->font_text_cap,
-                                         text_off + text_len + 1,
-                                         WASMOS_BUFFER_GRANT_READ);
-    if (lent != 0) {
-        if (ui_font_peer_gone(lent)) {
-            ui_peer_gone(ctx);
-        }
-        return -1;
-    }
-    memcpy(ctx->font_text_ptr + text_off, text, (size_t)text_len);
-    ctx->font_text_ptr[text_off + text_len] = '\0';
-    /* No write-back: the mapping IS the buffer's frames on both runtimes
-     * (tests/test_xfer_map_alias.py). */
-
-    font_raster_request_t* desc = (font_raster_request_t*)ctx->font_text_ptr;
-    desc->handle_id = ctx->font_handle;
-    desc->text_len = text_len;
-    desc->mask_buffer_id = 0;
-    desc->mask_borrow_id = 0;
-
-    wasmos_ipc_message_t reply;
-    int32_t rc = wasmos_ipc_call(ctx->font_endpoint,
-                                 ctx->font_reply_endpoint,
-                                 FONT_IPC_MEASURE_GLYPH_REQ,
-                                 ctx->req_id++,
-                                 ctx->font_text_buffer_id,
-                                 0,
-                                 text_off + text_len + 1,
-                                 ctx->font_text_borrow_id,
-                                 &reply);
-    if (rc != 0) {
-        if (ui_font_peer_gone(rc)) {
-            ui_peer_gone(ctx);
-        }
-        return -1;
-    }
-    if (reply.type != FONT_IPC_RESP || reply.arg0 != WASMOS_ERR_NONE)
-        return -1;
-    if (out_w)
-        *out_w = ui_u16_lo(reply.arg1);
-    if (out_h)
-        *out_h = ui_u16_hi(reply.arg1);
-    if (out_x0)
-        *out_x0 = ui_i16_lo(reply.arg2);
-    if (out_y0)
-        *out_y0 = ui_i16_hi(reply.arg2);
-    if (out_adv)
-        *out_adv = reply.arg3;
-    return 0;
-}
-
-/* Measure `text` and rasterise it into ctx->font_mask_ptr as an 8-bit coverage
- * mask of out_w * out_h bytes, row-major with no padding. Returns 0 on success
- * and -1 on failure; out_w and out_h are mandatory here (a NULL for either is
- * an error), the other three follow ui_font_measure_text().
- *
- * A string that measures to an empty bitmap returns 0 with no mask written, so
- * callers must check *out_w and *out_h before reading the mask. The mask buffer
- * is context-wide scratch: the next call overwrites it, and growing it moves it.
- * Blocks for two font-service round trips. */
-static inline int32_t ui_font_measure_and_raster_text(ui_context_t* ctx, const char* text,
-                                                      int32_t text_len, int32_t* out_w,
-                                                      int32_t* out_h, int32_t* out_x0,
-                                                      int32_t* out_y0, int32_t* out_adv) {
-    if (!ctx || !text || text_len <= 0 || ctx->font_endpoint <= 0 ||
-        ctx->font_reply_endpoint <= 0 || ctx->font_handle <= 0)
-        return -1;
-    if (ui_font_measure_text(ctx, text, out_w, out_h, out_x0, out_y0, out_adv) != 0)
-        return -1;
-    if (!out_w || !out_h)
-        return -1;
-    if (*out_w <= 0 || *out_h <= 0)
-        return 0;
-
-    const int32_t bytes = (*out_w) * (*out_h);
-    if (bytes <= 0)
-        return -1;
-    /* The mask is lent WRITE: the service fills it, this client reads it. */
-    int32_t lent = ui_font_ensure_buffer(ctx->font_endpoint,
-                                         &ctx->font_mask_buffer_id,
-                                         &ctx->font_mask_borrow_id,
-                                         &ctx->font_mask_ptr,
-                                         &ctx->font_mask_cap,
-                                         bytes,
-                                         WASMOS_BUFFER_GRANT_WRITE);
-    if (lent != 0) {
-        if (ui_font_peer_gone(lent)) {
-            ui_peer_gone(ctx);
-        }
-        return -1;
-    }
-
-    const int32_t text_off = (int32_t)sizeof(font_raster_request_t);
-    font_raster_request_t* desc = (font_raster_request_t*)ctx->font_text_ptr;
-    desc->handle_id = ctx->font_handle;
-    desc->text_len = text_len;
-    desc->mask_buffer_id = ctx->font_mask_buffer_id;
-    desc->mask_borrow_id = ctx->font_mask_borrow_id;
-
-    wasmos_ipc_message_t reply;
-    int32_t rc = wasmos_ipc_call(ctx->font_endpoint,
-                                 ctx->font_reply_endpoint,
-                                 FONT_IPC_RASTER_GLYPH_INTO_REQ,
-                                 ctx->req_id++,
-                                 ctx->font_text_buffer_id,
-                                 0,
-                                 text_off + text_len + 1,
-                                 ctx->font_text_borrow_id,
-                                 &reply);
-    if (rc != 0) {
-        if (ui_font_peer_gone(rc)) {
-            ui_peer_gone(ctx);
-        }
-        return -1;
-    }
-    if (reply.type != FONT_IPC_RESP || reply.arg0 != WASMOS_ERR_NONE)
-        return -1;
-    /* No read-back: the mask mapping IS the buffer's frames, so what the service
-     * wrote through its borrow is already visible here. */
-    return 0;
-}
-
-/* Draw `text` into ctx->mapped_base with its top-left at (x, y), alpha-blended
- * with `color` through the font coverage mask and clipped to both `clip` and the
- * context's width/height. Silently draws nothing when no font is open, when the
- * string is empty, or when rasterisation fails.
- *
- * The destination is always ctx->mapped_base at ctx->width x ctx->height, never
- * a caller-supplied surface — painting into a different framebuffer means
- * temporarily repointing those three fields (ui_menu_item_popup_render() does
- * exactly that). Each call costs two font-service round trips. */
-static inline void ui_draw_text_clip(ui_context_t* ctx, int32_t x, int32_t y, const char* text,
-                                     uint32_t color, ui_rect_t clip) {
-    if (!ctx || !ctx->mapped_base || !text || ctx->font_endpoint <= 0 ||
-        ctx->font_reply_endpoint <= 0 || ctx->font_handle <= 0)
-        return;
-    const int32_t text_len = (int32_t)strlen(text);
-    if (text_len <= 0)
-        return;
-    int32_t w = 0, h = 0, x0 = 0, y0 = 0, adv = 0;
-    if (ui_font_measure_and_raster_text(ctx, text, text_len, &w, &h, &x0, &y0, &adv) != 0)
-        return;
-    if (w <= 0 || h <= 0)
-        return;
-    if (!ctx->font_mask_ptr)
-        return;
-
-    const uint8_t* mask = ctx->font_mask_ptr;
-    for (int32_t gy = 0; gy < h; ++gy) {
-        const int32_t py = y + gy;
-        if (py < clip.y || py >= (clip.y + clip.h) || py < 0 || py >= ctx->height)
-            continue;
-        uint32_t* row =
-            (uint32_t*)(void*)(ctx->mapped_base + ((size_t)py * (size_t)ctx->width * 4u));
-        for (int32_t gx = 0; gx < w; ++gx) {
-            const int32_t px = x + gx;
-            if (px < clip.x || px >= (clip.x + clip.w) || px < 0 || px >= ctx->width)
-                continue;
-            const uint8_t a = mask[gy * w + gx];
-            if (a == 0)
-                continue;
-            row[px] = ui_blend_u8(row[px], color, a);
-        }
-    }
-}
-
-/* Advance width of `text` in pixels, for centring and caret placement. Returns
- * 0 both for an empty string and for any failure (no font, IPC error), so it
- * cannot distinguish the two. */
-static inline int32_t ui_measure_text_width(ui_context_t* ctx, const char* text) {
-    int32_t w = 0, h = 0, x0 = 0, y0 = 0, adv = 0;
-    if (ui_font_measure_text(ctx, text, &w, &h, &x0, &y0, &adv) != 0)
-        return 0;
-    return adv;
-}
-
-/* Send one compositor request and block for its reply on `reply_ep`. Returns 0
- * when a GFX_IPC_RESP or GFX_IPC_ERROR message came back — including an error
- * reply, whose status is in out_raw->arg0 — and -1 when the call itself failed
- * or the reply was some other message type. Callers must therefore check the
- * status separately; `out_raw` is only valid on a 0 return.
- *
- * TODO: this -1 is the root of libui's 0/-1 convention, which every ui_* entry
- * point below inherits and which loses the reason a request failed. Converting
- * it to the packed codes in abi/errors.yaml means changing ui_send_gfx_raw,
- * ui_send_gfx, and the ~70 ui_* returns that forward their result, so it is its
- * own change rather than a rider on a caller's. ui_window_set_title already
- * returns packed codes and is the shape the rest should take. */
-/* TODO: the rest of libui still returns bare -1 for real failures (ui_init,
- * ui_init_font, ui_loop_drain, ui_menu_bar_init, ui_font_measure_text,
- * ui_font_measure_and_raster_text, ui_font_ensure_buffer, ui_components_reserve,
+ * TODO: libui still returns bare -1 for some real failures (ui_open's set-up,
+ * ui_loop_drain, ui_font_ensure_buffer, ui_components_reserve,
  * ui_component_alloc, ui_component_append_child, ui_component_list_append,
  * ui_component_set_text_owned, ui_component_tree_append, ui_menu_item_add_item),
  * so an app can only report that a UI call failed and not why. The four
  * ui_find_*_at helpers are NOT in that list and must keep returning -1: there it
  * means "no component at this point", a sentinel rather than an error, and
- * packing it would turn an ordinary miss into a failure.
- *
- * The two send helpers below and ui_realloc_buffer were converted because a
- * resize failure was being reported as "unknown" with no way to tell a full
- * compositor queue from an exhausted buffer pool. The remainder is a sweep of
- * its own; see docs/TASKS.md. */
+ * packing it would turn an ordinary miss into a failure. See docs/TASKS.md. */
 
 /* One compositor round trip, returning 0 or the PACKED reason it did not
  * complete.
@@ -1494,510 +1376,581 @@ static inline int32_t ui_component_text_len(const ui_component_t* c) {
     return td->text_len;
 }
 
-/* Withdraw and release the surface the context currently lends, if any.
- *
- * The order is the protocol's: DETACH first, because releasing under a live
- * borrow leaves the compositor reading revoked frames -- there is no unborrow
- * notification -- and only the acknowledged detach tells it to drop its
- * mapping. That mapping comes out of a pool shared by every native service, so
- * skipping the detach costs more than this client. */
-static inline void ui_release_surface(ui_context_t* ctx) {
-    int32_t status = 0;
-    if (!ctx || ctx->buffer_id <= 0)
-        return;
-    (void)ui_send_gfx(ctx->gfx_endpoint,
-                      ctx->reply_endpoint,
-                      ctx->req_id++,
-                      GFX_IPC_DETACH_SURFACE,
-                      ctx->window_id,
-                      ctx->buffer_id,
-                      0,
-                      0,
-                      &status,
-                      0,
-                      0,
-                      0);
-    (void)wasmos_xfer_buffer_unmap(ctx->buffer_id);
-    (void)wasmos_xfer_buffer_release(ctx->buffer_id);
-    ctx->buffer_id = 0;
-    ctx->borrow_id = 0;
-    ctx->mapped_base = NULL;
-}
+/* --- Requests ------------------------------------------------------------- */
 
-/* Commit a freshly acquired surface into the context. `mapped_ptr` is the guest
- * address xfer_buffer_map returned. On the first allocation the pointer
- * position is centred in the new window; afterwards the caller's saved position
- * is restored, so a resize does not teleport the cursor. */
-__attribute__((noinline)) static void
-ui_apply_realloc_state(ui_context_t* ctx, int32_t new_buffer_id, int32_t new_borrow_id,
-                       int32_t new_stride, int32_t new_w, int32_t new_h, int32_t mapped_ptr,
-                       int32_t first_alloc, int32_t prev_ptr_x, int32_t prev_ptr_y) {
-    if (!ctx)
-        return;
-    ctx->buffer_id = new_buffer_id;
-    ctx->borrow_id = new_borrow_id;
-    ctx->stride_bytes = new_stride;
-    ctx->width = new_w;
-    ctx->height = new_h;
-    ctx->mapped_base = ptr_cast(uint8_t, (uint32_t)mapped_ptr);
-    ctx->pointer_x = first_alloc ? ctx->width / 2 : prev_ptr_x;
-    ctx->pointer_y = first_alloc ? ctx->height / 2 : prev_ptr_y;
-}
-
-/* Allocate a new shared framebuffer of new_w x new_h for the context's window,
- * map it, and release the previous one. Returns 0 on success (including the
- * no-op case where the size already matches and a buffer is mapped), or the
- * PACKED reason it failed, in which case the old buffer stays in place except
- * when the compositor allocation itself succeeded but the mapping failed — that
- * path releases the new buffer and leaves the old one current.
- *
- * The reason is the one its source reported: a gfx code from the compositor for
- * the two round trips, or an xfer-buffer code from the kernel for the acquire,
- * borrow and map. Six distinct failures used to collapse into a bare -1, which
- * made a caller's "resize failed" message unactionable — the log said an
- * allocation failed and nothing about whether the compositor refused the window,
- * the buffer pool was exhausted, or the mapping did not fit.
- *
- * On success ctx->mapped_base, ctx->width, ctx->height and ctx->stride_bytes
- * all change, so any pixel pointer the caller cached is stale. The new buffer's
- * contents are undefined until painted. Blocks for up to three compositor round
- * trips. */
-static inline int32_t ui_realloc_buffer(ui_context_t* ctx, int32_t new_w, int32_t new_h) {
-    int32_t status = 0, new_buffer_id = 0, new_borrow_id = 0, new_stride = 0;
-    if (!ctx || new_w <= 0 || new_h <= 0)
-        return WASMOS_ERR_GFX_INVALID;
-    if (ctx->width == new_w && ctx->height == new_h && ctx->mapped_base)
-        return 0;
-    const int32_t prev_ptr_x = ctx->pointer_x;
-    const int32_t prev_ptr_y = ctx->pointer_y;
-    const int32_t first_alloc = (ctx->mapped_base == NULL);
-    int32_t surface_bytes = 0;
-    /* Three outcomes, three answers: the request never landed, the compositor
-     * refused it, or it answered with a surface of no size. Collapsing them lost
-     * exactly the distinction a reader needs -- whether to look at load on the
-     * compositor's queue or at the window it was asked about. */
-    const int32_t spec_rc = ui_send_gfx(ctx->gfx_endpoint,
-                                        ctx->reply_endpoint,
-                                        ctx->req_id++,
-                                        GFX_IPC_GET_SURFACE_SPEC,
-                                        ctx->window_id,
-                                        0,
-                                        0,
-                                        0,
-                                        &status,
-                                        &new_stride,
-                                        &surface_bytes,
-                                        0);
-    if (spec_rc != 0) {
-        return spec_rc;
+/* Send `opcode` to the compositor from the event endpoint as an intent on the
+ * window's loop; `on_reply` runs with the reply. Returns 0, or
+ * WASMOS_ERR_GFX_NO_REPLY when the request could not be sent. */
+static inline int32_t
+ui_gfx_request(ui_context_t* ctx, int32_t opcode, int32_t arg0, int32_t arg1, int32_t arg2,
+               int32_t arg3, void (*on_reply)(void* user, const wasmos_ipc_message_t* msg)) {
+    if (wasmos_sys_intent_send(&ctx->loop,
+                               ctx->gfx_endpoint,
+                               ctx->event_endpoint,
+                               opcode,
+                               arg0,
+                               arg1,
+                               arg2,
+                               arg3,
+                               on_reply,
+                               ctx,
+                               NULL) != 0) {
+        return WASMOS_ERR_GFX_NO_REPLY;
     }
+    return 0;
+}
+
+/* The compositor's verdict in a reply: arg0 (a packed abi/errors.yaml code) for
+ * GFX_IPC_RESP and GFX_IPC_ERROR, WASMOS_ERR_GFX_NO_REPLY for any other
+ * message, which is a protocol fault rather than an answer. */
+static inline int32_t ui_gfx_status(const wasmos_ipc_message_t* msg) {
+    if (msg->type == GFX_IPC_RESP || msg->type == GFX_IPC_ERROR)
+        return msg->arg0;
+    return WASMOS_ERR_GFX_NO_REPLY;
+}
+
+/* --- Opening the window --------------------------------------------------- */
+
+/* ui_open() failed at a step: the window is unusable. on_ready reports the
+ * step's own code, and close_requested ends ui_run(). */
+static inline void ui_open_fail(ui_context_t* ctx, int32_t status) {
+    ctx->open_step = UI_OPEN_FAILED;
+    ctx->close_requested = 1;
+    if (ctx->on_ready)
+        ctx->on_ready(
+            ctx, status != WASMOS_ERR_NONE ? status : WASMOS_ERR_GFX_IO, ctx->on_ready_user);
+}
+
+static inline void ui_title_pump(ui_context_t* ctx);
+
+static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    if (reply->type != FONT_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE || reply->arg1 <= 0) {
+        ui_open_fail(ctx, reply->arg0 < 0 ? reply->arg0 : WASMOS_ERR_FONT_IO);
+        return;
+    }
+    ctx->font_handle = reply->arg1;
+    ctx->open_step = UI_OPEN_READY;
+    ctx->dirty = 1;
+    ui_title_pump(ctx);
+    ui_text_pump(ctx);
+    if (ctx->on_ready)
+        ctx->on_ready(ctx, WASMOS_ERR_NONE, ctx->on_ready_user);
+}
+
+static inline void ui_open_font(ui_context_t* ctx) {
+    ctx->open_step = UI_OPEN_FONT;
+    if (wasmos_sys_intent_send(&ctx->loop,
+                               ctx->font_endpoint,
+                               ctx->event_endpoint,
+                               FONT_IPC_OPEN_FONT_REQ,
+                               FONT_ID_ROBOTO,
+                               ctx->font_px,
+                               0,
+                               0,
+                               ui_on_font_open,
+                               ctx,
+                               NULL) != 0) {
+        ui_open_fail(ctx, WASMOS_ERR_FONT_IO);
+    }
+}
+
+/* --- The surface exchange -------------------------------------------------- */
+/* One chain serves the first surface and every resize: GET_SURFACE_SPEC, then
+ * acquire + borrow + map a buffer of that size, then ATTACH_SURFACE. The
+ * previous surface is withdrawn only after a present of its successor has
+ * succeeded (DETACH is refused while a surface is still the window's current
+ * buffer), and released once the DETACH is answered: releasing under a live
+ * borrow would leave the compositor reading revoked frames, and its mapping
+ * comes out of a pool shared by every native service. A resize that arrives
+ * while a chain is in flight is remembered and started when it ends. */
+
+static inline void ui_surface_start(ui_context_t* ctx, int32_t w, int32_t h);
+
+static inline void ui_surface_release(int32_t buffer_id) {
+    if (buffer_id <= 0)
+        return;
+    (void)wasmos_xfer_buffer_unmap(buffer_id);
+    (void)wasmos_xfer_buffer_release(buffer_id);
+}
+
+static inline void ui_surface_end(ui_context_t* ctx) {
+    ctx->surface_busy = 0;
+    if (ctx->resize_w > 0 && ctx->resize_h > 0) {
+        const int32_t w = ctx->resize_w;
+        const int32_t h = ctx->resize_h;
+        ctx->resize_w = ctx->resize_h = 0;
+        if (w != ctx->width || h != ctx->height)
+            ui_surface_start(ctx, w, h);
+    }
+}
+
+static inline void ui_surface_failed(ui_context_t* ctx, int32_t status) {
+    ui_surface_release(ctx->new_buffer_id);
+    ctx->new_buffer_id = 0;
+    ctx->surface_busy = 0;
+    if (ctx->open_step == UI_OPEN_SURFACE) {
+        ui_open_fail(ctx, status);
+        return;
+    }
+    /* A failed resize keeps the current surface; the window draws at its old
+     * size until the next RESIZE. */
+    ui_surface_end(ctx);
+}
+
+static inline void ui_on_surface_attach(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
     if (status != WASMOS_ERR_NONE) {
-        return status;
+        ui_surface_failed(ctx, status);
+        return;
     }
+    const int32_t first = (ctx->mapped_base == NULL);
+    /* A surface still retiring from an earlier exchange is past use: the
+     * window has moved on twice. */
+    if (ctx->retiring_buffer_id > 0 && ctx->buffer_id > 0)
+        ui_surface_release(ctx->retiring_buffer_id);
+    ctx->retiring_buffer_id = ctx->buffer_id;
+    ctx->buffer_id = ctx->new_buffer_id;
+    ctx->borrow_id = ctx->new_borrow_id;
+    ctx->stride_bytes = ctx->new_stride;
+    ctx->damage_offset = ctx->new_surface_bytes;
+    ctx->width = ctx->surface_w;
+    ctx->height = ctx->surface_h;
+    ctx->mapped_base = ptr_cast(uint8_t, (uint32_t)ctx->new_mapped);
+    ctx->new_buffer_id = 0;
+    if (first) {
+        ctx->pointer_x = ctx->width / 2;
+        ctx->pointer_y = ctx->height / 2;
+    } else {
+        if (ctx->pointer_x >= ctx->width)
+            ctx->pointer_x = ctx->width - 1;
+        if (ctx->pointer_y >= ctx->height)
+            ctx->pointer_y = ctx->height - 1;
+    }
+    ui_component_t* root = ui_component_by_id(ctx, ctx->root_id);
+    if (root) {
+        root->bounds.w = ctx->width;
+        root->bounds.h = ctx->height;
+    }
+    ctx->dirty = 1;
+    if (ctx->open_step == UI_OPEN_SURFACE) {
+        ctx->surface_busy = 0;
+        ui_open_font(ctx);
+        return;
+    }
+    ui_surface_end(ctx);
+}
+
+static inline void ui_on_surface_spec(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE) {
+        ui_surface_failed(ctx, status);
+        return;
+    }
+    const int32_t stride = reply->arg1;
+    const int32_t surface_bytes = reply->arg2;
     if (surface_bytes <= 0) {
-        return WASMOS_ERR_GFX_IO;
+        ui_surface_failed(ctx, WASMOS_ERR_GFX_IO);
+        return;
     }
     /* The damage list rides in the same buffer, past the pixels: the compositor
      * already holds this surface mapped, so a present's damage needs no second
-     * buffer, borrow or mapping. */
+     * buffer, borrow or mapping. Buffer and borrow ids are issued from 1, so a
+     * zero is as impossible as a negative and is reported rather than used. */
     const int32_t damage_bytes = UI_MAX_DAMAGE_RECTS * (int32_t)sizeof(gfx_rect_t);
-    /* Buffer and borrow ids are issued from 1, so a zero is as impossible as a
-     * negative and is reported rather than passed on as a valid id. */
-    new_buffer_id = wasmos_xfer_buffer_acquire(surface_bytes + damage_bytes);
-    if (new_buffer_id < 0)
-        return new_buffer_id;
-    if (new_buffer_id == 0)
-        return WASMOS_ERR_XFER_BUFFER_INTERNAL;
-    new_borrow_id =
-        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, new_buffer_id, WASMOS_BUFFER_GRANT_READ);
-    if (new_borrow_id <= 0) {
-        (void)wasmos_xfer_buffer_release(new_buffer_id);
-        return new_borrow_id < 0 ? new_borrow_id : WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    const int32_t buffer_id = wasmos_xfer_buffer_acquire(surface_bytes + damage_bytes);
+    if (buffer_id <= 0) {
+        ui_surface_failed(ctx, buffer_id < 0 ? buffer_id : WASMOS_ERR_XFER_BUFFER_INTERNAL);
+        return;
     }
-    const int32_t mapped_ptr = wasmos_xfer_buffer_map(new_buffer_id);
-    if (mapped_ptr < 0) {
-        (void)wasmos_xfer_buffer_release(new_buffer_id);
-        return mapped_ptr;
+    ctx->new_buffer_id = buffer_id;
+    const int32_t borrow_id =
+        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, buffer_id, WASMOS_BUFFER_GRANT_READ);
+    if (borrow_id <= 0) {
+        ui_surface_failed(ctx, borrow_id < 0 ? borrow_id : WASMOS_ERR_XFER_BUFFER_INTERNAL);
+        return;
     }
-    const int32_t attach_rc = ui_send_gfx(ctx->gfx_endpoint,
-                                          ctx->reply_endpoint,
-                                          ctx->req_id++,
-                                          GFX_IPC_ATTACH_SURFACE,
-                                          ctx->window_id,
-                                          new_buffer_id,
-                                          new_borrow_id,
-                                          0,
-                                          &status,
-                                          0,
-                                          0,
-                                          0);
-    if (attach_rc != 0 || status != WASMOS_ERR_NONE) {
-        (void)wasmos_xfer_buffer_unmap(new_buffer_id);
-        (void)wasmos_xfer_buffer_release(new_buffer_id);
-        return attach_rc != 0 ? attach_rc : status;
+    const int32_t mapped = wasmos_xfer_buffer_map(buffer_id);
+    if (mapped < 0) {
+        ui_surface_failed(ctx, mapped);
+        return;
     }
-    /* The old surface is withdrawn only after the new one is attached, so the
-     * window is never without one. DETACH is refused while the surface is still
-     * the window's current buffer, which the PRESENT of the new one clears. */
-    ui_release_surface(ctx);
-    ctx->damage_offset = surface_bytes;
-    ui_apply_realloc_state(ctx,
-                           new_buffer_id,
-                           new_borrow_id,
-                           new_stride,
-                           new_w,
-                           new_h,
-                           mapped_ptr,
-                           first_alloc,
-                           prev_ptr_x,
-                           prev_ptr_y);
-    return 0;
+    ctx->new_borrow_id = borrow_id;
+    ctx->new_stride = stride;
+    ctx->new_mapped = mapped;
+    ctx->new_surface_bytes = surface_bytes;
+    const int32_t rc = ui_gfx_request(
+        ctx, GFX_IPC_ATTACH_SURFACE, ctx->window_id, buffer_id, borrow_id, 0, ui_on_surface_attach);
+    if (rc != 0)
+        ui_surface_failed(ctx, rc);
 }
 
-static inline void ui_destroy(ui_context_t* ctx);
-
-/* Create the font reply endpoint, look up the "font" service and open Roboto at
- * ctx->font_px, storing the handle in ctx->font_handle. Returns 0 on success
- * and -1 on failure. The lookup retries up to 2048 times, yielding the
- * scheduler between attempts, so it tolerates the font service still starting
- * up but gives up rather than waiting forever. */
-static inline int32_t ui_init_font(ui_context_t* ctx) {
-    wasmos_ipc_message_t reply;
-    if (!ctx)
-        return -1;
-    ctx->font_reply_endpoint = wasmos_ipc_create_endpoint();
-    if (ctx->font_reply_endpoint <= 0)
-        return -1;
-    for (int32_t spins = 0; spins < 2048; ++spins) {
-        ctx->font_endpoint =
-            wasmos_svc_lookup(ctx->proc_endpoint, ctx->font_reply_endpoint, "font", ctx->req_id++);
-        if (ctx->font_endpoint >= 0)
-            break;
-        (void)wasmos_sched_yield();
+/* Start a surface exchange for a w x h window, or remember the size when one
+ * is already in flight. */
+static inline void ui_surface_start(ui_context_t* ctx, int32_t w, int32_t h) {
+    if (w <= 0 || h <= 0)
+        return;
+    if (ctx->surface_busy) {
+        ctx->resize_w = w;
+        ctx->resize_h = h;
+        return;
     }
+    ctx->surface_busy = 1;
+    ctx->surface_w = w;
+    ctx->surface_h = h;
+    const int32_t rc =
+        ui_gfx_request(ctx, GFX_IPC_GET_SURFACE_SPEC, ctx->window_id, 0, 0, 0, ui_on_surface_spec);
+    if (rc != 0)
+        ui_surface_failed(ctx, rc);
+}
+
+static inline void ui_on_retired_detach(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    (void)reply;
+    /* Released whatever the verdict: the compositor answered, so it no longer
+     * reads it, and a refusal leaves nothing this client could do better. */
+    ui_surface_release(ctx->retiring_buffer_id);
+    ctx->retiring_buffer_id = 0;
+}
+
+/* --- Opening: the steps before the surface ---------------------------------- */
+
+static inline void ui_on_window_move(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE) {
+        ui_open_fail(ctx, status);
+        return;
+    }
+    ctx->open_step = UI_OPEN_SURFACE;
+    ui_surface_start(ctx, ctx->surface_w, ctx->surface_h);
+}
+
+static inline void ui_on_window_flags(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE) {
+        ui_open_fail(ctx, status);
+        return;
+    }
+    ctx->open_step = UI_OPEN_MOVE;
+    const int32_t rc =
+        ui_gfx_request(ctx, GFX_IPC_MOVE_WINDOW, ctx->window_id, 0, 0, 0, ui_on_window_move);
+    if (rc != 0)
+        ui_open_fail(ctx, rc);
+}
+
+static inline void ui_on_window_create(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE || reply->arg1 <= 0) {
+        ui_open_fail(ctx, status != WASMOS_ERR_NONE ? status : WASMOS_ERR_GFX_IO);
+        return;
+    }
+    ctx->window_id = reply->arg1;
+    if (ctx->open_menu_bar) {
+        /* The bar is pinned to the top-left and is not itself a manageable
+         * window. */
+        ctx->open_step = UI_OPEN_FLAGS;
+        const int32_t rc =
+            ui_gfx_request(ctx,
+                           GFX_IPC_SET_WINDOW_FLAGS,
+                           ctx->window_id,
+                           (int32_t)(GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
+                                     GFX_WINDOW_FLAG_NO_TASK_LIST),
+                           0,
+                           0,
+                           ui_on_window_flags);
+        if (rc != 0)
+            ui_open_fail(ctx, rc);
+        return;
+    }
+    ctx->open_step = UI_OPEN_SURFACE;
+    ui_surface_start(ctx, ctx->surface_w, ctx->surface_h);
+}
+
+static inline void ui_open_create(ui_context_t* ctx) {
+    ctx->open_step = UI_OPEN_CREATE;
+    /* Sent from the event endpoint, which makes it the window's owner endpoint:
+     * the compositor pushes this window's events there. */
+    const int32_t rc =
+        ui_gfx_request(ctx,
+                       GFX_IPC_CREATE_WINDOW,
+                       ctx->surface_w,
+                       ctx->surface_h,
+                       (int32_t)GFX_IPC_ABI_MAGIC,
+                       (int32_t)gfx_ipc_header_pack(GFX_IPC_ABI_VERSION, GFX_IPC_CREATE_WINDOW),
+                       ui_on_window_create);
+    if (rc != 0)
+        ui_open_fail(ctx, rc);
+}
+
+static inline void ui_on_display_info(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE || reply->arg1 <= 0) {
+        ui_open_fail(ctx, status != WASMOS_ERR_NONE ? status : WASMOS_ERR_GFX_IO);
+        return;
+    }
+    ctx->surface_w = reply->arg1; /* the full display width */
+    ui_open_create(ctx);
+}
+
+/* Both services are known: start creating the window. */
+static inline void ui_open_services_bound(ui_context_t* ctx) {
+    if (ctx->open_step != UI_OPEN_WAIT_SERVICES || ctx->gfx_endpoint < 0 || ctx->font_endpoint < 0)
+        return;
+    /* Only the first binding is used; a restarted compositor or font service
+     * takes this window with it (WASMOS_IPC_HANGUP), so later binds are not
+     * followed. */
+    wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
+    wasmos_sys_svc_watch_stop(&ctx->font_watch);
+    if (ctx->open_menu_bar) {
+        ctx->open_step = UI_OPEN_DISPLAY_INFO;
+        const int32_t rc =
+            ui_gfx_request(ctx, GFX_IPC_GET_DISPLAY_INFO, 0, 0, 0, 0, ui_on_display_info);
+        if (rc != 0)
+            ui_open_fail(ctx, rc);
+        return;
+    }
+    ui_open_create(ctx);
+}
+
+static inline void ui_on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    (void)watch;
+    if (ctx->gfx_endpoint < 0)
+        ctx->gfx_endpoint = endpoint;
+    ui_open_services_bound(ctx);
+}
+
+static inline void ui_on_font_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    (void)watch;
     if (ctx->font_endpoint < 0)
-        return -1;
-    if (wasmos_ipc_call(ctx->font_endpoint,
-                        ctx->font_reply_endpoint,
-                        FONT_IPC_OPEN_FONT_REQ,
-                        ctx->req_id++,
-                        FONT_ID_ROBOTO,
-                        ctx->font_px,
-                        0,
-                        0,
-                        &reply) != 0)
-        return -1;
-    if (reply.type != FONT_IPC_RESP || reply.arg0 != WASMOS_ERR_NONE || reply.arg1 <= 0)
-        return -1;
-    ctx->font_handle = reply.arg1;
-    return 0;
+        ctx->font_endpoint = endpoint;
+    ui_open_services_bound(ctx);
 }
 
-/* Bring up a libui window: zero the context, create the pushed-event endpoint,
- * resolve the gfx and font services, create a `width` x `height` window,
- * allocate its framebuffer, register the component vtables, and create the root
- * PANEL sized to the window. Returns 0 on success, -1 on any failure — the
- * failure path runs ui_destroy(), so the context is left zeroed and safe to
- * discard or re-initialise.
- *
- * `proc_endpoint` must be > 0 (the process-manager endpoint from startup arg 0)
- * and `reply_endpoint` an endpoint the caller owns, used for libui's
- * synchronous requests. The context takes no ownership of either. Service
- * lookups retry with sched_yield up to 2048 times.
- *
- * After this returns, ctx->root_id is the tree root and ctx->dirty is set, so
- * the first ui_loop_drain() paints. */
-static inline int32_t ui_init(ui_context_t* ctx, int32_t proc_endpoint, int32_t reply_endpoint,
-                              int32_t width, int32_t height) {
-    int32_t status = 0;
-    int32_t a1 = 0;
-    int32_t a2 = 0;
-    int32_t a3 = 0;
-    if (!ctx || proc_endpoint <= 0 || reply_endpoint < 0 || width <= 0 || height <= 0)
-        return -1;
+/* --- Title ------------------------------------------------------------------ */
+
+static inline void ui_on_title_set(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    (void)reply;
+    /* Releasing the buffer cascade-revokes the compositor's borrow. */
+    ui_surface_release(ctx->title_buffer_id);
+    ctx->title_buffer_id = 0;
+    ui_title_pump(ctx);
+}
+
+/* Send the latest title asked for, once the window exists and no title request
+ * is in flight. */
+static inline void ui_title_pump(ui_context_t* ctx) {
+    if (!ctx->title_pending || ctx->title_buffer_id > 0 || ctx->window_id <= 0 ||
+        ctx->open_step != UI_OPEN_READY)
+        return;
+    const int32_t len = (int32_t)strlen(ctx->title);
+    ctx->title_pending = 0;
+    /* The title travels in a transfer buffer this client OWNS and lends READ to
+     * the compositor until it answers: the client of an exchange owns the
+     * buffer and the server is a transient grantee
+     * (docs/architecture/12-dma-transfers.md). No write-back after the copy --
+     * the mapping IS the buffer's frames on both runtimes. */
+    const int32_t buffer_id = wasmos_xfer_buffer_acquire(UI_PAGE_SIZE);
+    if (buffer_id <= 0)
+        return;
+    const int32_t borrow_id =
+        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, buffer_id, WASMOS_BUFFER_GRANT_READ);
+    const int32_t mapped = borrow_id > 0 ? wasmos_xfer_buffer_map(buffer_id) : -1;
+    if (mapped < 0) {
+        (void)wasmos_xfer_buffer_release(buffer_id);
+        return;
+    }
+    uint8_t* ptr = ptr_cast(uint8_t, (uint32_t)mapped);
+    memcpy(ptr, ctx->title, (size_t)len);
+    ptr[len] = '\0';
+    ctx->title_buffer_id = buffer_id;
+    if (ui_gfx_request(ctx,
+                       GFX_IPC_SET_WINDOW_TITLE,
+                       ctx->window_id,
+                       buffer_id,
+                       borrow_id,
+                       len,
+                       ui_on_title_set) != 0) {
+        ui_surface_release(buffer_id);
+        ctx->title_buffer_id = 0;
+    }
+}
+
+/* Set the window title shown in the compositor chrome and task list. Returns
+ * WASMOS_ERR_NONE once the title is recorded, or WASMOS_ERR_GFX_INVALID for a
+ * title that is empty or longer than 47 bytes (the limit is a refusal, not a
+ * truncation). The request is sent when the window exists and no earlier title
+ * is in flight; a title set again meanwhile replaces it, and only the latest is
+ * sent. Never blocks. */
+static inline int32_t ui_window_set_title(ui_context_t* ctx, const char* title) {
+    if (!ctx || !title)
+        return WASMOS_ERR_GFX_INVALID;
+    const size_t len = strlen(title);
+    if (len == 0 || len >= sizeof(ctx->title))
+        return WASMOS_ERR_GFX_INVALID;
+    memcpy(ctx->title, title, len + 1);
+    ctx->title_pending = 1;
+    ui_title_pump(ctx);
+    return WASMOS_ERR_NONE;
+}
+
+/* --- Events ------------------------------------------------------------------ */
+
+static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_message_t* msg);
+
+static inline void ui_on_push_event(void* user, const wasmos_ipc_message_t* msg) {
+    (void)ui_loop_handle_ipc((ui_context_t*)user, msg);
+}
+
+/* A peer ended (doc 09, "Peer Hangup"): the compositor or the font service
+ * takes the window with it; any other endpoint is the app's to handle. */
+static inline void ui_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    if ((ctx->gfx_endpoint >= 0 && msg->arg0 == ctx->gfx_endpoint) ||
+        (ctx->font_endpoint >= 0 && msg->arg0 == ctx->font_endpoint)) {
+        ui_peer_gone(ctx);
+        return;
+    }
+    if (ctx->on_hangup)
+        ctx->on_hangup(ctx, msg);
+}
+
+/* --- ui_open ------------------------------------------------------------------- */
+
+static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
+                                     int32_t height, int32_t menu_bar, ui_ready_cb_t on_ready,
+                                     void* user) {
     memset(ctx, 0, sizeof(*ctx));
     ctx->proc_endpoint = proc_endpoint;
-    ctx->reply_endpoint = reply_endpoint;
-    ctx->event_endpoint = wasmos_ipc_create_endpoint();
-    if (ctx->event_endpoint < 0)
-        return -1;
+    ctx->gfx_endpoint = -1;
+    ctx->font_endpoint = -1;
+    ctx->on_ready = on_ready;
+    ctx->on_ready_user = user;
+    ctx->open_menu_bar = menu_bar;
     ctx->req_id = UI_REQ_BASE;
-    ctx->font_px = 14;
+    ctx->font_px = menu_bar ? 13 : 14;
     ctx->next_component_id = 1;
+    ctx->surface_w = width;
+    ctx->surface_h = height;
+    ctx->event_endpoint = wasmos_ipc_create_endpoint();
+    ctx->reply_endpoint = wasmos_ipc_create_endpoint();
+    if (ctx->event_endpoint < 0 || ctx->reply_endpoint < 0)
+        return -1;
     if (ui_components_reserve(ctx, UI_COMPONENTS_INITIAL_CAP) != 0)
-        goto fail;
-
-    for (int32_t spins = 0; spins < 2048; ++spins) {
-        ctx->gfx_endpoint = wasmos_svc_lookup(proc_endpoint, reply_endpoint, "gfx", ctx->req_id++);
-        if (ctx->gfx_endpoint >= 0)
-            break;
-        (void)wasmos_sched_yield();
-    }
-    if (ctx->gfx_endpoint < 0)
-        goto fail;
-    if (ui_init_font(ctx) != 0)
-        goto fail;
-
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->event_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_CREATE_WINDOW,
-                    width,
-                    height,
-                    (int32_t)GFX_IPC_ABI_MAGIC,
-                    (int32_t)gfx_ipc_header_pack(GFX_IPC_ABI_VERSION, GFX_IPC_CREATE_WINDOW),
-                    &status,
-                    &a1,
-                    &a2,
-                    &a3) != 0 ||
-        status != WASMOS_ERR_NONE) {
-        goto fail;
-    }
-    ctx->window_id = a1;
-    if (ui_realloc_buffer(ctx, width, height) != 0)
-        goto fail;
+        return -1;
+    wasmos_sys_event_loop_init(&ctx->loop, ctx->event_endpoint, UI_REQ_BASE);
+    if (wasmos_sys_event_register(&ctx->loop, GFX_IPC_PUSH_EVENT, ui_on_push_event, ctx) != 0 ||
+        wasmos_sys_event_register(&ctx->loop, WASMOS_IPC_HANGUP, ui_on_hangup, ctx) != 0 ||
+        wasmos_sys_svc_watch_set_init(&ctx->watches, &ctx->loop, proc_endpoint) != 0)
+        return -1;
     ui_init_component_ops();
-    ctx->root_id = ui_component_create_panel(ctx);
-    if (ctx->root_id < 0)
-        goto fail;
+    ctx->root_id = menu_bar ? ui_component_create_menu_bar(ctx) : ui_component_create_panel(ctx);
     ui_component_t* root = ui_component_by_id(ctx, ctx->root_id);
     if (!root)
-        goto fail;
+        return -1;
     root->bounds.x = 0;
     root->bounds.y = 0;
     root->bounds.w = width;
     root->bounds.h = height;
-    root->padding_px = 8;
-    root->gap_px = 8;
-    root->bg_color = 0xFF202833u;
-    ctx->dirty = 1;
-    return 0;
-fail:
-    ui_destroy(ctx);
-    return -1;
-}
-
-/* Set the window title shown in the compositor chrome and task list. Returns
- * WASMOS_ERR_NONE on success and a packed error code from abi/errors.yaml on
- * failure, including a `title` that is empty or longer than 47 bytes — the limit
- * is a refusal, not a truncation. A failure to acquire, borrow, or map the
- * transfer buffer propagates that primitive's own code rather than restating it
- * as a gfx one. The string is handed over through a one-page transfer buffer
- * this client owns and lends READ to the compositor; it is released before
- * returning, so the caller keeps ownership of `title`. Blocks for one compositor
- * round trip. */
-static inline int32_t ui_window_set_title(ui_context_t* ctx, const char* title) {
-    if (!ctx || !title || ctx->gfx_endpoint <= 0 || ctx->window_id <= 0)
-        return WASMOS_ERR_GFX_INVALID;
-    const int32_t len = (int32_t)strlen(title);
-    if (len <= 0 || len > 47)
-        return WASMOS_ERR_GFX_INVALID;
-    /* The title travels in a transfer buffer this client OWNS and lends READ to
-     * the compositor for the call: the client of an exchange owns the buffer and
-     * the server is a transient grantee (docs/architecture/12-dma-transfers.md).
-     * Releasing at the end cascade-revokes that borrow, so no path leaks one.
-     *
-     * No write-back after the copy -- the mapping IS the buffer's frames on both
-     * runtimes (tests/test_xfer_map_alias.py). */
-    const int32_t buffer_id = wasmos_xfer_buffer_acquire(UI_PAGE_SIZE);
-    if (buffer_id <= 0)
-        return buffer_id < 0 ? buffer_id : WASMOS_ERR_GFX_IO;
-    const int32_t borrow_id =
-        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, buffer_id, WASMOS_BUFFER_GRANT_READ);
-    if (borrow_id <= 0) {
-        (void)wasmos_xfer_buffer_release(buffer_id);
-        return borrow_id < 0 ? borrow_id : WASMOS_ERR_GFX_IO;
+    if (menu_bar) {
+        root->padding_px = 2;
+        root->gap_px = 0;
+        root->bg_color = 0xFF1A2233u;
+    } else {
+        root->padding_px = 8;
+        root->gap_px = 8;
+        root->bg_color = 0xFF202833u;
     }
-    const int32_t mapped = wasmos_xfer_buffer_map(buffer_id);
-    if (mapped < 0) {
-        (void)wasmos_xfer_buffer_release(buffer_id);
-        return mapped;
-    }
-    uint8_t* ptr = ptr_cast(uint8_t, (uint32_t)mapped);
-    memcpy(ptr, title, (size_t)len);
-    ptr[len] = '\0';
-    int32_t status = 0;
-    /* A transport failure leaves `status` untouched, so it cannot be read as the
-     * request's outcome -- distinguish it from a reply that carries one. */
-    const int32_t sent = ui_send_gfx(ctx->gfx_endpoint,
-                                     ctx->reply_endpoint,
-                                     ctx->req_id++,
-                                     GFX_IPC_SET_WINDOW_TITLE,
-                                     ctx->window_id,
-                                     buffer_id,
-                                     borrow_id,
-                                     len,
-                                     &status,
-                                     0,
-                                     0,
-                                     0);
-    (void)wasmos_xfer_buffer_unmap(buffer_id);
-    (void)wasmos_xfer_buffer_release(buffer_id);
-    return sent != 0 ? WASMOS_ERR_GFX_IO : status;
-}
-
-/* ui_init() variant for the system menu bar: sizes the window to the full
- * display width by a fixed 28 px height, pins it to the top-left, and marks it
- * TOPMOST | NO_CHROME | NO_TASK_LIST so it is not itself a manageable window.
- * The root is a MENU_BAR (horizontal layout) rather than a PANEL, and the font
- * is 13 px instead of 14. Returns 0 on success, -1 on failure with the context
- * destroyed and zeroed.
- *
- * Only one menu bar makes sense per display; nothing here enforces that. */
-static inline int32_t ui_menu_bar_init(ui_context_t* ctx, int32_t proc_endpoint,
-                                       int32_t reply_endpoint) {
-    int32_t status = 0, a1 = 0, a2 = 0, a3 = 0;
-    if (!ctx || proc_endpoint <= 0 || reply_endpoint < 0)
+    ctx->open_step = UI_OPEN_WAIT_SERVICES;
+    if (wasmos_sys_svc_watch_start(
+            &ctx->watches, &ctx->gfx_watch, "gfx", 0, ui_on_gfx_bound, NULL, ctx) != 0 ||
+        wasmos_sys_svc_watch_start(
+            &ctx->watches, &ctx->font_watch, "font", 0, ui_on_font_bound, NULL, ctx) != 0)
         return -1;
-    memset(ctx, 0, sizeof(*ctx));
-    ctx->proc_endpoint = proc_endpoint;
-    ctx->reply_endpoint = reply_endpoint;
-    ctx->event_endpoint = wasmos_ipc_create_endpoint();
-    if (ctx->event_endpoint < 0)
-        return -1;
-    ctx->req_id = UI_REQ_BASE;
-    ctx->font_px = 13;
-    ctx->next_component_id = 1;
-    if (ui_components_reserve(ctx, UI_COMPONENTS_INITIAL_CAP) != 0)
-        goto mb_fail;
-
-    for (int32_t spins = 0; spins < 2048; ++spins) {
-        ctx->gfx_endpoint = wasmos_svc_lookup(proc_endpoint, reply_endpoint, "gfx", ctx->req_id++);
-        if (ctx->gfx_endpoint >= 0)
-            break;
-        (void)wasmos_sched_yield();
-    }
-    if (ctx->gfx_endpoint < 0)
-        goto mb_fail;
-    if (ui_init_font(ctx) != 0)
-        goto mb_fail;
-
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_GET_DISPLAY_INFO,
-                    0,
-                    0,
-                    0,
-                    0,
-                    &status,
-                    &a1,
-                    &a2,
-                    &a3) != 0 ||
-        status != WASMOS_ERR_NONE || a1 <= 0)
-        goto mb_fail;
-
-    const int32_t screen_w = a1;
-    const int32_t bar_h = 28;
-
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->event_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_CREATE_WINDOW,
-                    screen_w,
-                    bar_h,
-                    (int32_t)GFX_IPC_ABI_MAGIC,
-                    (int32_t)gfx_ipc_header_pack(GFX_IPC_ABI_VERSION, GFX_IPC_CREATE_WINDOW),
-                    &status,
-                    &a1,
-                    &a2,
-                    &a3) != 0 ||
-        status != WASMOS_ERR_NONE)
-        goto mb_fail;
-    ctx->window_id = a1;
-
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_SET_WINDOW_FLAGS,
-                    ctx->window_id,
-                    (int32_t)(GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
-                              GFX_WINDOW_FLAG_NO_TASK_LIST),
-                    0,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0) != 0 ||
-        status != WASMOS_ERR_NONE)
-        goto mb_fail;
-
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_MOVE_WINDOW,
-                    ctx->window_id,
-                    0,
-                    0,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0) != 0 ||
-        status != WASMOS_ERR_NONE)
-        goto mb_fail;
-
-    if (ui_realloc_buffer(ctx, screen_w, bar_h) != 0)
-        goto mb_fail;
-
-    ui_init_component_ops();
-    ctx->root_id = ui_component_create_menu_bar(ctx);
-    if (ctx->root_id < 0)
-        goto mb_fail;
-
-    ui_component_t* mbroot = ui_component_by_id(ctx, ctx->root_id);
-    mbroot->bounds.x = 0;
-    mbroot->bounds.y = 0;
-    mbroot->bounds.w = screen_w;
-    mbroot->bounds.h = bar_h;
-    mbroot->padding_px = 2;
-    mbroot->gap_px = 0;
-    mbroot->bg_color = 0xFF1A2233u;
-
-    ctx->dirty = 1;
     return 0;
-
-mb_fail:
-    ui_destroy(ctx);
-    return -1;
 }
 
-/* Tear the context down: destroy the window, release and unmap the framebuffer
- * and the font scratch regions, free every component's data through its
- * destroy_data (or plain free() when it has none), free the pool, and zero the
- * context. Safe on a NULL pointer, on a partially initialised context (each
- * step is guarded by its own id check) and when called twice.
+/* Start opening a `width` x `height` libui window and return at once. The
+ * context is zeroed and its root PANEL created immediately, so the app builds
+ * its component tree right away; nothing is drawn until the window is ready.
+ * The rest runs on the window's loop (ui_run / ui_pump): await the gfx and font
+ * services, CREATE_WINDOW, attach a surface, open the font. `on_ready` (may be
+ * NULL) runs once with WASMOS_ERR_NONE when the window can be drawn, or with
+ * the packed code of the step that failed, after which close_requested is set.
+ * `proc_endpoint` is the process-manager endpoint from startup arg 0.
  *
- * The endpoints passed to ui_init() are not destroyed — the caller owns those.
+ * Returns 0, or -1 when the context could not be set up at all (no endpoint,
+ * no memory), in which case on_ready never runs; ui_destroy() still applies. */
+static inline int32_t ui_open(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
+                              int32_t height, ui_ready_cb_t on_ready, void* user) {
+    if (!ctx || proc_endpoint <= 0 || width <= 0 || height <= 0)
+        return -1;
+    return ui_open_common(ctx, proc_endpoint, width, height, 0, on_ready, user);
+}
+
+/* ui_open() for the system menu bar: a window the full display width by 28 px,
+ * pinned to the top-left and marked TOPMOST | NO_CHROME | NO_TASK_LIST, so it
+ * is not itself a manageable window. The root is a MENU_BAR (horizontal
+ * layout) rather than a PANEL, and the font is 13 px instead of 14. Only one
+ * menu bar makes sense per display; nothing here enforces that. */
+static inline int32_t ui_open_menu_bar(ui_context_t* ctx, int32_t proc_endpoint,
+                                       ui_ready_cb_t on_ready, void* user) {
+    if (!ctx || proc_endpoint <= 0)
+        return -1;
+    return ui_open_common(ctx, proc_endpoint, 0, 28, 1, on_ready, user);
+}
+
+/* The window's event loop: register an app's own message handlers on it and
+ * send the app's own requests from it as intents (their source endpoint is
+ * ctx->event_endpoint). libui owns the handlers for GFX_IPC_PUSH_EVENT,
+ * WASMOS_IPC_HANGUP (see ctx->on_hangup) and the service-name events. */
+static inline wasmos_sys_event_loop_t* ui_loop(ui_context_t* ctx) {
+    return ctx ? &ctx->loop : NULL;
+}
+
+/* Tear the context down without waiting for anyone: release the surfaces
+ * (current, retiring, and one still being prepared), the title buffer and the
+ * font scratch buffers, empty the text cache, stop the service watches, free
+ * every component's data through its destroy_data (or plain free() when it has
+ * none), free the pool, and zero the context. A window that ui_run() has not
+ * already destroyed (its close chain) is sent DESTROY_WINDOW without waiting
+ * for the answer. Safe on a NULL pointer, on a partially opened context and
+ * when called twice.
+ *
  * Menu-item popups still open are only partly reclaimed; see the FIXME in
  * ui_menu_item_destroy_data(). */
 static inline void ui_destroy(ui_context_t* ctx) {
-    int32_t status = 0;
     if (!ctx)
         return;
-    if (ctx->window_id > 0) {
-        (void)ui_send_gfx(ctx->gfx_endpoint,
-                          ctx->reply_endpoint,
-                          ctx->req_id++,
-                          GFX_IPC_DESTROY_WINDOW,
-                          ctx->window_id,
-                          0,
-                          0,
-                          0,
-                          &status,
-                          0,
-                          0,
-                          0);
+    if (ctx->window_id > 0 && ctx->close_step != 2 && !ctx->peer_gone && ctx->gfx_endpoint >= 0) {
+        (void)wasmos_ipc_send(ctx->gfx_endpoint,
+                              ctx->event_endpoint,
+                              GFX_IPC_DESTROY_WINDOW,
+                              ctx->req_id++,
+                              ctx->window_id,
+                              0,
+                              0,
+                              0);
     }
-    ui_release_surface(ctx);
-    if (ctx->font_text_buffer_id > 0) {
-        (void)wasmos_xfer_buffer_unmap(ctx->font_text_buffer_id);
-        (void)wasmos_xfer_buffer_release(ctx->font_text_buffer_id);
-    }
-    if (ctx->font_mask_buffer_id > 0) {
-        (void)wasmos_xfer_buffer_unmap(ctx->font_mask_buffer_id);
-        (void)wasmos_xfer_buffer_release(ctx->font_mask_buffer_id);
-    }
+    ui_surface_release(ctx->buffer_id);
+    ui_surface_release(ctx->retiring_buffer_id);
+    ui_surface_release(ctx->new_buffer_id);
+    ui_surface_release(ctx->title_buffer_id);
+    ui_surface_release(ctx->font_text_buffer_id);
+    ui_surface_release(ctx->font_mask_buffer_id);
+    ui_text_cache_clear(ctx);
+    wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
+    wasmos_sys_svc_watch_stop(&ctx->font_watch);
+    if (ctx->loop.select_id > 0)
+        (void)wasmos_ipc_select_destroy(ctx->loop.select_id);
 
     for (int32_t i = 0; i < ctx->component_count; ++i) {
         ui_component_t* c = &ctx->components[i];
@@ -2045,7 +1998,7 @@ static inline void ui_render_component(ui_context_t* ctx, int32_t id);
 #include "wasmos/libui_menu_item.h"
 
 /* Register the vtable implementations owned by the component headers. Called
- * from ui_init / ui_menu_bar_init before any component is created; an unset
+ * from ui_open / ui_open_menu_bar before any component is created; an unset
  * entry means the core's generic behaviour applies for that component kind. */
 static inline void ui_init_component_ops(void) {
     memset(ui_component_ops, 0, sizeof(ui_component_ops));
@@ -2376,14 +2329,10 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
     if (msg->arg1 == GFX_EVENT_RESIZE && msg->arg2 == ctx->window_id) {
         const int32_t rw = ui_u16_lo(msg->arg3);
         const int32_t rh = ui_u16_hi(msg->arg3);
-        if (rw > 0 && rh > 0 && ui_realloc_buffer(ctx, rw, rh) == 0) {
-            ui_component_t* root = ui_component_by_id(ctx, ctx->root_id);
-            if (root) {
-                root->bounds.w = rw;
-                root->bounds.h = rh;
-            }
-            ctx->dirty = 1;
-        }
+        /* The surface exchange resizes the root and redraws once the new
+         * surface is attached; until then frames keep the old surface. */
+        if (rw > 0 && rh > 0)
+            ui_surface_start(ctx, rw, rh);
         return UI_MSG_CONSUMED;
     }
 
@@ -2654,31 +2603,50 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
     return UI_MSG_IGNORED;
 }
 
-/* Block until the compositor pushes an event on the event endpoint, then
- * dispatch it. The thread sleeps in the kernel until a real event arrives, so
- * an idle UI does not spin the scheduler. Returns the ui_loop_handle_ipc
- * result, or UI_MSG_IGNORED when the wait itself failed (invalid endpoint or
- * receive error; the hostcall already retries spurious wakes internally). */
-static inline int32_t ui_wait_and_handle(ui_context_t* ctx) {
-    wasmos_ipc_message_t msg;
-    if (!ctx)
-        return UI_MSG_ERROR;
-    if (wasmos_ipc_select_one(ctx->event_endpoint) != 1)
-        return UI_MSG_IGNORED;
-    wasmos_ipc_message_read_last(&msg);
-    return ui_loop_handle_ipc(ctx, &msg);
+static inline void ui_on_present(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    ctx->present_inflight = 0;
+    if (status == WASMOS_ERR_NONE) {
+        ctx->presented_frames++;
+        /* The new surface is current now, so the one it replaced can be
+         * withdrawn (DETACH is refused while a surface is current). */
+        if (ctx->retiring_buffer_id > 0 && ui_gfx_request(ctx,
+                                                          GFX_IPC_DETACH_SURFACE,
+                                                          ctx->window_id,
+                                                          ctx->retiring_buffer_id,
+                                                          0,
+                                                          0,
+                                                          ui_on_retired_detach) != 0) {
+            ui_surface_release(ctx->retiring_buffer_id);
+            ctx->retiring_buffer_id = 0;
+        }
+        return;
+    }
+    /* GFX_INVALID / GFX_BUSY: the window resized between render and present;
+     * the surface exchange the RESIZE started redraws when it is done. Any
+     * other verdict leaves the frame unshown and is retried by the next
+     * change. */
+    ctx->dirty = 1;
 }
 
-/* Repaint if the tree is dirty: sync menu popup windows, lay out, render into
- * the shared buffer, flush it, and present. A no-op returning 0 while nothing
- * is dirty. Returns -1 when a step fails; a present refused with GFX_INVALID or
- * GFX_BUSY is not a failure — the window resized underneath this frame and the
- * pending RESIZE event will drive the next one. */
+/* Repaint if the tree is dirty and present the frame: sync menu popup windows,
+ * lay out, render into the shared buffer, and send PRESENT_WINDOW as an intent.
+ * Never blocks. Does nothing (and keeps the window dirty) while the window is
+ * not open yet, a surface exchange is under way, or the previous present is
+ * still unanswered; ui_on_present lets the next one through.
+ *
+ * A frame in which text the cache does not hold yet was drawn is held back for
+ * up to UI_TEXT_HOLD_TICKS, so a window does not flash its labels in: the
+ * missing runs are being fetched, each arrival marks the window dirty, and the
+ * loop wakes at least every 20 ms (poll_timeout_ms) to check the deadline.
+ * After it, the frame is presented with what it has. Returns 0, or -1 when the
+ * present could not be sent. */
 static inline int32_t ui_loop_drain(ui_context_t* ctx) {
-    int32_t status = 0;
     if (!ctx)
         return -1;
-    if (!ctx->dirty)
+    if (!ctx->dirty || ctx->open_step != UI_OPEN_READY || !ctx->mapped_base ||
+        ctx->present_inflight || ctx->surface_busy)
         return 0;
     ui_component_t* root = ui_component_by_id(ctx, ctx->root_id);
     if (!root)
@@ -2691,39 +2659,78 @@ static inline int32_t ui_loop_drain(ui_context_t* ctx) {
             ui_menu_item_sync_popup(ctx, mc);
     }
 
+    ctx->text_misses = 0;
     ui_layout_vertical(ctx, root->id);
     ui_render_component(ctx, root->id);
+    if (ctx->text_misses > 0) {
+        const uint32_t now = (uint32_t)wasmos_sched_ticks();
+        if (ctx->text_hold_since == 0)
+            ctx->text_hold_since = now ? now : 1u;
+        if (now - ctx->text_hold_since < (uint32_t)UI_TEXT_HOLD_TICKS) {
+            ctx->loop.poll_timeout_ms = 20;
+            return 0;
+        }
+    }
+    ctx->text_hold_since = 0;
+    ctx->loop.poll_timeout_ms = 0;
 
     /* No write-back before the present: xfer_buffer_map places the surface's own
      * frames in this app's linear memory, so the pixels just rendered ARE what
      * the compositor reads through its borrow. That holds on both runtimes
      * (tests/test_xfer_map_alias.py). */
-
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_PRESENT_WINDOW,
-                    ctx->window_id,
-                    ctx->buffer_id,
-                    0,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0) != 0) {
+    if (ui_gfx_request(
+            ctx, GFX_IPC_PRESENT_WINDOW, ctx->window_id, ctx->buffer_id, 0, 0, ui_on_present) != 0)
         return -1;
-    }
-    if (status == WASMOS_ERR_GFX_INVALID || status == WASMOS_ERR_GFX_BUSY) {
-        /* Window resized between render and present — RESIZE event is incoming. */
-        ctx->dirty = 0;
-        return 0;
-    }
-    if (status != WASMOS_ERR_NONE) {
-        return -1;
-    }
-
-    ctx->presented_frames++;
+    ctx->present_inflight = 1;
     ctx->dirty = 0;
+    return 0;
+}
+
+/* Handle every message already queued on the window's loop, then repaint
+ * (ui_loop_drain); never parks. For an app that owns its own outer wait (a
+ * select set over several endpoints, a periodic tick) with ctx->event_endpoint
+ * among what it waits on. Returns ui_loop_drain()'s result. While a frame is
+ * held for text, such an app should wake within ctx->loop.poll_timeout_ms. */
+static inline int32_t ui_pump(ui_context_t* ctx) {
+    if (!ctx)
+        return -1;
+    (void)wasmos_sys_event_loop_drain(&ctx->loop, 64);
+    return ui_loop_drain(ctx);
+}
+
+static inline void ui_on_window_destroyed(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    (void)reply;
+    ctx->close_step = 2;
+}
+
+/* Run the window until it closes: repaint whenever it is dirty and park on its
+ * loop between messages, so an idle window does not spin. On close (the
+ * compositor's CLOSE_REQUEST, an app setting close_requested, or a failed
+ * open) the window is destroyed through the loop, waiting at most about two
+ * seconds for the compositor's answer. Returns 0 after a close,
+ * WASMOS_PEER_GONE when the compositor or the font service ended, or -1 when a
+ * present could not be sent. ui_destroy() frees the context afterwards. */
+static inline int32_t ui_run(ui_context_t* ctx) {
+    if (!ctx)
+        return -1;
+    while (!ctx->close_requested) {
+        if (ui_loop_drain(ctx) != 0)
+            return -1;
+        if (ctx->close_requested)
+            break;
+        (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);
+    }
+    if (ctx->peer_gone)
+        return WASMOS_PEER_GONE;
+    if (ctx->window_id > 0 && ctx->gfx_endpoint >= 0 &&
+        ui_gfx_request(
+            ctx, GFX_IPC_DESTROY_WINDOW, ctx->window_id, 0, 0, 0, ui_on_window_destroyed) == 0) {
+        ctx->close_step = 1;
+        ctx->loop.poll_timeout_ms = 100;
+        for (int32_t waits = 0; ctx->close_step != 2 && !ctx->peer_gone && waits < 20; ++waits)
+            (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);
+    }
     return 0;
 }
 

@@ -2486,6 +2486,14 @@ linked feature documents for rationale and rollout plans.
   buffer sized from its STAT, so a font is no longer limited to 256 KiB
   (`tests/test_font_service_large_font.py`). The reads are intents on the
   service's event loop, and readiness follows the last face.
+- libui never waits for a reply: each window owns an event loop on its event
+  endpoint, every compositor and font request is an intent on it, and
+  `ui_open` / `ui_run` / `ui_pump` replace the blocking `ui_init` and wait.
+  Text comes from a per-window run cache fetched one run at a time
+  (`libui_text.h`, `tests/unit/test_libui_text_cache.c`); a frame missing text
+  is held back for at most 100 ms. The explorer runs its filesystem and
+  process-manager traffic on the window's loop. Only the menu popups still
+  call the compositor synchronously (docs/TASKS.md).
 - Font handles are freed when the client that opened them ends (the kernel's
   `WASMOS_IPC_HANGUP` for its endpoint), and the handle table grows on the
   service's native heap instead of stopping at 16. Before, every window ever

@@ -442,10 +442,12 @@ void* libui_zig_alloc_ctx(void) {
     return malloc(sizeof(ui_context_t));
 }
 
-/* Initialise the context as a `w` x `h` window.  Returns 0 on success and -1 on
- * failure, in which case the context has already been destroyed and zeroed. */
-int32_t libui_zig_ui_init(void* ctx, int32_t proc_ep, int32_t reply_ep, int32_t w, int32_t h) {
-    return ui_init((ui_context_t*)ctx, proc_ep, reply_ep, w, h);
+/* Start opening the context as a `w` x `h` window (ui_open, no ready callback):
+ * the root exists at once, and the window opens on its loop while the app
+ * polls. Returns 0, or -1 when the context could not be set up, in which case
+ * the caller still destroys it. */
+int32_t libui_zig_ui_init(void* ctx, int32_t proc_ep, int32_t w, int32_t h) {
+    return ui_open((ui_context_t*)ctx, proc_ep, w, h, NULL, NULL);
 }
 
 /* Destroy the window and free everything the context owns, leaving it zeroed.
@@ -483,20 +485,17 @@ int32_t libui_zig_drain(void* ctx) {
     return ui_loop_drain((ui_context_t*)ctx);
 }
 
-/* Block for one pushed GFX event, then layout+render if dirty. The blocking wait
- * is what lets an idle UI sleep instead of polling the compositor in a tight
- * loop.
- *
- * Exactly one event is consumed per call, so a burst is drained one loop
- * iteration at a time. Once close has been requested the wait is skipped and
- * only the drain runs, which keeps a shutdown loop from parking forever. Both
- * the event's own result and the drain's are discarded. */
+/* Repaint if dirty, then park on the window's loop until messages arrive and
+ * handle them (compositor events and libui's own replies). The park is what
+ * lets an idle UI sleep instead of polling in a tight loop. Once close has been
+ * requested only the repaint runs, which keeps a shutdown loop from parking
+ * forever. The drain's result is discarded. */
 void libui_zig_poll_and_drain(void* ctx) {
     ui_context_t* c = (ui_context_t*)ctx;
+    (void)ui_loop_drain(c);
     if (!c->close_requested) {
-        (void)ui_wait_and_handle(c);
+        (void)wasmos_sys_event_loop_poll(&c->loop, 64);
     }
-    ui_loop_drain(c);
 }
 
 /* Component id of the tree root, created by init: a PANEL with vertical

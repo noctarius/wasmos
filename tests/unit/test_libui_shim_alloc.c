@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "test_shuffle.h"
+#include "wasmos/libsys.h"
 
 void* malloc(size_t size);
 void free(void* ptr);
@@ -93,6 +94,60 @@ int32_t wasmos_xfer_buffer_unmap(int32_t buffer_id) {
 int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {
     (void)buffer_id;
     return -1;
+}
+
+/* The window's event loop and its service-name watches (libsys), which the
+ * shim's open and poll wrappers reach. */
+int32_t wasmos_ipc_drain(int32_t endpoint) {
+    (void)endpoint;
+    return -1;
+}
+int32_t wasmos_ipc_select_create(void) {
+    return -1;
+}
+int32_t wasmos_ipc_select_add(int32_t select_id, int32_t endpoint) {
+    (void)select_id;
+    (void)endpoint;
+    return -1;
+}
+int32_t wasmos_ipc_select_wait(int32_t select_id) {
+    (void)select_id;
+    return -1;
+}
+int32_t wasmos_ipc_select_wait_timeout(int32_t select_id, int32_t timeout_ms) {
+    (void)select_id;
+    (void)timeout_ms;
+    return -1;
+}
+int32_t wasmos_ipc_select_destroy(int32_t select_id) {
+    (void)select_id;
+    return -1;
+}
+int32_t wasmos_sched_ticks(void) {
+    return 0;
+}
+int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
+                                      wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {
+    (void)set;
+    (void)loop;
+    (void)proc_endpoint;
+    return -1;
+}
+int32_t wasmos_sys_svc_watch_start(wasmos_sys_svc_watch_set_t* set, wasmos_sys_svc_watch_t* watch,
+                                   const char* name, int32_t timeout_ms,
+                                   wasmos_sys_svc_bind_fn on_bind, wasmos_sys_svc_fail_fn on_fail,
+                                   void* user) {
+    (void)set;
+    (void)watch;
+    (void)name;
+    (void)timeout_ms;
+    (void)on_bind;
+    (void)on_fail;
+    (void)user;
+    return -1;
+}
+void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
+    (void)watch;
 }
 
 /* Growing a block must preserve its contents and leave the rest zeroed.

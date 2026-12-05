@@ -6,14 +6,18 @@
  * window that focuses it.
  *
  * What it demonstrates:
- *   - ui_menu_bar_init, which creates a topmost, chrome-less, task-list-less
- *     window spanning the display and roots the tree in a MENU_BAR;
+ *   - ui_open_menu_bar, which opens a topmost, chrome-less, task-list-less
+ *     window spanning the display, roots the tree in a MENU_BAR at once, and
+ *     reports through menu_bar_on_ready when the window can be drawn (what
+ *     needs the compositor's endpoint is set up there);
  *   - building menus as a component tree: ui_component_create_menu_item for a
  *     bar item, ui_menu_item_add_item for each entry, and a leaf's on_click for
  *     the action. Popups are separate compositor windows managed by libui;
- *   - an event loop that blocks. wasmos_ipc_select_wait_timeout parks on the
- *     event endpoint with a ~250 ms bound, so pushed events wake it at once
- *     while the clock and the app list still refresh at idle without polling;
+ *   - an app-owned outer loop around libui's: wasmos_ipc_select_wait_timeout
+ *     parks on the window's endpoint (and the rtc watch) with a ~250 ms bound,
+ *     so pushed events and libui's replies wake it at once while the clock and
+ *     the app list still refresh at idle; the window's own loop is then drained
+ *     without parking (wasmos_sys_event_loop_drain) and the frame repainted;
  *   - reading a service reply into a transfer buffer this app OWNS:
  *     GFX_IPC_GET_WINDOW_TITLE writes into a buffer acquired and mapped once
  *     here and borrowed WRITE to the compositor, so the request carries both the
@@ -470,17 +474,13 @@ static void refresh_app_list(void) {
 
 /* ---- main ---- */
 
-int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
-    const int32_t proc_ep = (int32_t)(uint32_t)wasmos_startup_arg(0);
-    const int32_t reply_ep = wasmos_ipc_create_endpoint();
-    if (reply_ep < 0)
-        return 1;
-
-    if (ui_menu_bar_init(&g_ctx, proc_ep, reply_ep) != 0)
-        return 1;
-
+/* The bar's window is open (or failed to open): set up what needs the
+ * compositor's endpoint, then fill the app list and the clock. */
+static void menu_bar_on_ready(ui_context_t* ctx, int32_t status, void* user) {
+    (void)user;
+    if (status != WASMOS_ERR_NONE) {
+        return; /* close_requested is set; main returns */
+    }
     /* Title fetch buffer: owned here, borrowed WRITE to the compositor so it can
      * fill it in, mapped here so the reply needs no copy back. */
     g_title_buffer_id = wasmos_xfer_buffer_acquire(4096);
@@ -496,6 +496,18 @@ int main(int argc, char** argv) {
             g_title_borrow_id = -1;
         }
     }
+    (void)ctx;
+    refresh_app_list();
+    update_clock();
+}
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+    const int32_t proc_ep = (int32_t)(uint32_t)wasmos_startup_arg(0);
+
+    if (ui_open_menu_bar(&g_ctx, proc_ep, menu_bar_on_ready, NULL) != 0)
+        return 1;
 
     /* "WasmOS" system menu */
     const int32_t brand_id = ui_component_create_menu_item(&g_ctx);
@@ -538,10 +550,6 @@ int main(int argc, char** argv) {
     ui_component_set_text(&g_ctx, g_apps_mi_id, "Apps");
     ui_component_append_child(&g_ctx, g_ctx.root_id, g_apps_mi_id);
 
-    refresh_app_list();
-    update_clock();
-
-    wasmos_ipc_message_t msg;
     int32_t refresh_ctr = 0;
     int32_t clock_ctr = 0;
 
@@ -560,12 +568,13 @@ int main(int argc, char** argv) {
 
     while (!g_ctx.close_requested) {
         (void)wasmos_ipc_select_wait_timeout(sel, MENU_BAR_TICK_MS);
-        while (wasmos_ipc_drain(g_ctx.event_endpoint) > 0) {
-            wasmos_ipc_message_read_last(&msg);
-            ui_loop_handle_ipc(&g_ctx, &msg);
-        }
+        /* The bar's own loop: compositor events and libui's replies. */
+        (void)wasmos_sys_event_loop_drain(ui_loop(&g_ctx), 64);
 
         (void)wasmos_sys_event_loop_poll(&g_rtc_loop, 4);
+        if (g_ctx.open_step != UI_OPEN_READY) {
+            continue;
+        }
         if (++clock_ctr >= CLOCK_WAKES) {
             clock_ctr = 0;
             update_clock();

@@ -543,6 +543,21 @@ Source: `architecture/07-scheduling-and-preemption.md`,
 `architecture/30-ipc-direct-switch.md`, `architecture/32-coroutines-futures-promises.md`,
 and `architecture/33-completion-ports.md`.
 
+- [ ] [BUG][P1] Honour a pending reschedule on the return from a syscall. A timer
+  tick preempts a guest only when it lands in user-mode code
+  (`process_preempt_from_irq` returns early for `ARCH_IRQ_FRAME_KERNEL`), and
+  nothing checks `process_should_resched()` on the syscall exit path
+  (`syscall_dispatch`, `src/kernel/syscall.c`). A guest whose loop is almost all
+  non-blocking host calls -- a select that returns at once, a drain -- therefore
+  keeps its CPU indefinitely, and every thread queued behind it on that CPU
+  starves while the other CPUs idle. Seen as a whole-system wedge after a font
+  service restart, when gfx_smoke's closed libui demo left messages on an
+  endpoint in its select set (fixed in the app; the kernel gap remains).
+  Diagnosis: the guest stopped under gdb shows the spinning CPU in a host call
+  (`warp_ipc_drain`) and every other CPU in `idle_entry`.
+  Done when: a guest looping on an always-ready `select_wait_timeout` + drain
+  does not stop other processes on its CPU from running.
+
 - [ ] [FEATURE][P2] Add scheduler/process observability: committed-memory-aware process
   reporting (feeds `memory-rss`), scheduler latency/stall counters, and useful
   per-process metrics.

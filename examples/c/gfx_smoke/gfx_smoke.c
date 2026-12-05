@@ -631,11 +631,19 @@ static int start_libui_demo(int32_t proc_endpoint) {
 }
 
 /* Handle what the demo window's loop has queued and repaint, without parking:
- * this app's own wait loop owns the wait. */
+ * this app's own wait loop owns the wait. The demo's endpoint stays in that
+ * loop's select set after the demo closes (a select set has no removal), so a
+ * closed demo still has its queue emptied: an endpoint left holding messages
+ * keeps the select ready, and the wait loop would spin on host calls, which
+ * are not preempted, and starve every thread queued behind it. */
 static int pump_libui_demo(void) {
     ui_context_t* ui = &g_libui_ctx;
-    if (ui->event_endpoint <= 0 || ui->close_requested)
+    if (ui->event_endpoint <= 0)
         return 0;
+    if (ui->close_requested) {
+        (void)wasmos_sys_event_loop_drain(&ui->loop, 64);
+        return 0;
+    }
     return ui_pump(ui) != 0 ? -1 : 0;
 }
 

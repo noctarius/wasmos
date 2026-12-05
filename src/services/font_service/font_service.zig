@@ -84,6 +84,8 @@ const MAX_HANDLES: usize = 16;
 // this is not reachable.  It also sizes the on-stack scratch the text-run
 // rasteriser blits each glyph through.
 const RASTER_SCRATCH_BYTES: usize = 4096;
+// Set once the raster arena has been reported exhausted (handle_raster_text_into).
+var g_arena_exhaustion_reported: bool = false;
 
 const font_handle_t = struct {
     in_use: bool = false,
@@ -174,6 +176,10 @@ fn svc_lookup(name: []const u8, request_id: u32) i32 {
     );
 }
 
+// TODO: a synchronous request/reply. The startup font reads (STAT and
+// READ_PATH to fs-manager) block here, so the service answers nothing until
+// they finish; their removal is tracked in docs/TASKS.md (synchronous
+// request/reply call sites, Zig / Rust / Go).
 fn ipc_call(destination: u32, request_id: u32, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32, out: *c.nd_ipc_message_t) i32 {
     const cb_store = struct {
         fn onResolve(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
@@ -739,7 +745,7 @@ fn handle_raster_text_into(req: *const c.nd_ipc_message_t) void {
     @memset(dst[0..out_size], 0);
 
     const scale = c.stbtt_ScaleForPixelHeight(&f.font_info, @floatFromInt(h.px_size));
-    c.wasmos_stbtt_alloc_reset();
+    var glyph_dropped = false;
     var pen_x: i32 = 0;
     var i: usize = 0;
     while (i < text_n) {
@@ -766,7 +772,13 @@ fn handle_raster_text_into(req: *const c.nd_ipc_message_t) void {
                 return;
             }
             var scratch: [RASTER_SCRATCH_BYTES]u8 = undefined;
+            // Each glyph is one self-contained stbtt operation: everything it
+            // allocates is dead once its bitmap is in `scratch`. Rewinding the
+            // arena per glyph keeps a string's length from mattering; rewinding
+            // once per string let a long one fill it and blank its tail.
+            c.wasmos_stbtt_alloc_reset();
             c.stbtt_MakeCodepointBitmap(&f.font_info, &scratch[0], @intCast(w), @intCast(hgt), @intCast(w), scale, scale, @bitCast(cp));
+            if (c.wasmos_stbtt_alloc_refused() != 0) glyph_dropped = true;
             const dst_x = pen_x + x0 - metrics.x0;
             const dst_y = y0 - metrics.y0;
             var gy: i32 = 0;
@@ -796,6 +808,13 @@ fn handle_raster_text_into(req: *const c.nd_ipc_message_t) void {
             advance_x += scaled_i32(kern_units, h.px_size, f.units_per_em);
         }
         pen_x += advance_x;
+    }
+
+    // A glyph whose rasterisation the arena could not hold is left blank in
+    // the mask; say so once per process, since every repaint would repeat it.
+    if (glyph_dropped and !g_arena_exhaustion_reported) {
+        g_arena_exhaustion_reported = true;
+        logMsg("[font] raster arena exhausted: glyphs dropped\n");
     }
 
     var nz: usize = 0;

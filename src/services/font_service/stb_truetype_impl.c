@@ -14,6 +14,8 @@
 
 static uint8_t g_stbtt_alloc_buf[512 * 1024];
 static size_t g_stbtt_alloc_off = 0;
+/* Allocations refused for want of room since the last reset. */
+static uint32_t g_stbtt_alloc_refused = 0;
 
 static size_t align_up(size_t v, size_t a) {
     return (v + (a - 1u)) & ~(a - 1u);
@@ -32,6 +34,7 @@ void* wasmos_stbtt_malloc(size_t size, void* user) {
     }
     size_t off = align_up(g_stbtt_alloc_off, sizeof(uintptr_t));
     if (off + size > sizeof(g_stbtt_alloc_buf)) {
+        g_stbtt_alloc_refused++;
         return NULL;
     }
     g_stbtt_alloc_off = off + size;
@@ -48,10 +51,17 @@ void wasmos_stbtt_free(void* ptr, void* user) {
 /* Rewind the arena to empty, invalidating every pointer wasmos_stbtt_malloc has
  * returned since the last reset.  Call it immediately BEFORE a self-contained
  * stbtt operation, never between allocating and using a glyph — the font service
- * calls it once per raster request.  Cheap (a single store) and always
- * succeeds. */
+ * calls it once per glyph it rasterises.  Cheap and always succeeds. */
 void wasmos_stbtt_alloc_reset(void) {
     g_stbtt_alloc_off = 0;
+    g_stbtt_alloc_refused = 0;
+}
+
+/* The number of allocations wasmos_stbtt_malloc refused because the arena was
+ * full, since the last wasmos_stbtt_alloc_reset. Non-zero means some stbtt
+ * operation since then was abandoned and its glyph is missing. */
+uint32_t wasmos_stbtt_alloc_refused(void) {
+    return g_stbtt_alloc_refused;
 }
 
 #define STBTT_ifloor(x) ((int)floorf(x))

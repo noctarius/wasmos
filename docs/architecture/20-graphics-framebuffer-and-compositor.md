@@ -290,7 +290,13 @@ Font service interface. Defined in `src/libc/include/wasmos/font_ipc.h`.
 FONT_ID_ROBOTO      = 1   // /boot/system/fonts/roboto.ttf
 FONT_ID_ROBOTO_MONO = 2   // /boot/system/fonts/roboto_mono.ttf
 FONT_ID_NOTO_SERIF  = 3   // /boot/system/fonts/roboto_serif.ttf
+FONT_ID_ICONS       = 4   // /boot/system/fonts/icons.ttf (Lucide, libui_icons.h)
 ```
+
+The build generates every file (`scripts/fetch_fonts.py` from the pins in
+`scripts/buildgen/font_sources.py`; see `docs/BUILD_SYSTEM.md`). The icon font
+holds exactly the Lucide icons `src/libui/include/wasmos/libui_icons.h` lists,
+at Lucide's own Private Use Area codepoints.
 
 #### Status Codes
 
@@ -543,19 +549,21 @@ const font_handle_t = struct {
 };
 ```
 
-Limits: `MAX_FONTS = 3`, `MAX_HANDLES = 16`, `RASTER_SCRATCH_BYTES = 4096`.
+Limits: one font slot per `BUILTIN_FONTS` entry, `MAX_HANDLES = 16`, `RASTER_SCRATCH_BYTES = 4096`.
 
 #### Initialization Sequence
 
 1. Create `g_font_endpoint`, initialize `NativeEventLoop`, register handlers.
 2. `svc_register("font", 1)`.
 3. `svcLookupRetry("fs.vfs", ...)` up to 64 retries → `g_fs_endpoint`.
-4. If fs found: `load_builtin_fonts()` — after an `FS_IPC_STAT_REQ` size probe,
-   acquires a right-sized owned xfer buffer per TTF and reads
-   `/boot/system/fonts/{roboto,roboto_mono,roboto_serif}.ttf` into it via an
-   owner-push `FS_IPC_READ_PATH_REQ` (the font-data buffer *is* the READ_PATH
-   transfer buffer, borrowed to `fs.vfs`), then calls `stbtt_InitFont` +
-   `parse_ttf_metrics`. Emits `[font] loaded ok` per font or
+4. If fs found: `load_builtin_fonts()` — for each `BUILTIN_FONTS` entry, an
+   `FS_IPC_STAT_REQ` size probe, then an owned xfer buffer of exactly that
+   size, filled by `FS_IPC_OPEN_REQ` and as many `FS_IPC_READ_REQ`s as the size
+   takes through a separate chunk buffer lent to `fs.vfs` R|W (one grant for
+   the whole loop), then `FS_IPC_CLOSE_REQ`. The font buffer itself is never
+   lent; a file shorter than its STAT is refused. Then `stbtt_InitFont` +
+   `parse_ttf_metrics`. A font may be as large as one transfer buffer can be
+   (the kernel's per-object bound). Emits `[font] loaded ok` per font or
    `[font] load failed` / `[font] stb init failed`.
 5. Emit `[font] service ready`.
 6. `proc_notify_ready()`, enter event loop.

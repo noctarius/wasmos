@@ -108,7 +108,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ninja-build python3-pip curl xz-utils $emu
-          python3 -m pip install --user kconfiglib
+          # fonttools generates the fonts the ESP installs (scripts/fetch_fonts.py).
+          python3 -m pip install --user kconfiglib "fonttools==4.60.1"
+
+      - name: Cache fetched fonts
+        # The pinned upstream fonts scripts/fetch_fonts.py downloads; the key
+        # changes whenever a pin does.
+        uses: actions/cache@v4
+        with:
+          path: .cache/fonts
+          key: fonts-${{ hashFiles('scripts/buildgen/font_sources.py') }}
 
       - name: Install LLVM 20
         # Ubuntu's default clang 18 mis-handles the x86_64-unknown-uefi target
@@ -290,7 +299,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ninja-build python3-pip curl xz-utils $emu
-          python3 -m pip install --user kconfiglib
+          # fonttools generates the fonts the ESP installs (scripts/fetch_fonts.py).
+          python3 -m pip install --user kconfiglib "fonttools==4.60.1"
+
+      - name: Cache fetched fonts
+        # The pinned upstream fonts scripts/fetch_fonts.py downloads; the key
+        # changes whenever a pin does.
+        uses: actions/cache@v4
+        with:
+          path: .cache/fonts
+          key: fonts-${{ hashFiles('scripts/buildgen/font_sources.py') }}
 
       - name: Install LLVM 20
         run: |

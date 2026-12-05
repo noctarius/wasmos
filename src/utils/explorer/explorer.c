@@ -1,947 +1,1072 @@
 /* explorer - graphical file browser built on libui, for the gfx compositor.
  *
- * Accepts one flag, -v, which also writes every status line to the console as
- * "explorer: <path>: <status>"; without it explorer produces no console output
- * and everything is reported in the window's status line. The proc endpoint
- * comes from wasmos_startup_arg(0). It opens a window, browses the VFS through
- * fs.vfs, and activating a `.wap` entry spawns it (wasmos_sys_spawn_path_sync,
- * 2 s ready timeout) and reports the pid; explorer never waits for it to exit.
- * Directory navigation is done by chdir on the FS session, so this process's cwd
- * IS the displayed directory. Returns 0 once the window is closed, 1 if the
- * endpoints or the UI could not be created.
+ * Usage: explorer [-v] [directory]
+ *
+ * Opens a window on `directory` (default: the VFS root) with a folder tree on
+ * the left and the directory's entries on the right. Activating a folder opens
+ * it, activating a `.wap` package starts it detached, and activating any other
+ * file shows its size. -v also writes every status line to the console as
+ * "explorer: <path>: <status>"; without it explorer produces no console output.
+ * The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once the window
+ * is closed, 1 if the endpoints or the UI could not be created.
+ *
+ * Event model. explorer never blocks on a reply of its own. One select set
+ * watches three endpoints: the compositor's event endpoint, the reply endpoint
+ * of every fs-manager request and the reply endpoint of every process-manager
+ * request. Each pass of the main loop drains all three without blocking,
+ * repaints if anything changed, and only then waits on the set. A request
+ * records what its answer belongs to (its request id and the step it serves)
+ * and returns to the loop; the answer advances the step machine when it
+ * arrives. The window keeps repainting and taking input while the filesystem
+ * or the process manager is slow. libui's own compositor and font requests are
+ * still synchronous inside libui and are outside this model.
+ *
+ * Filesystem protocol (docs/architecture/18-filesystem-stack.md). fs-manager
+ * owns the working directory: a READDIR lists it and a CHDIR moves it, so
+ * this process's cwd IS the displayed directory whenever no navigation is in
+ * flight, and an app started from the window inherits it. Only one fs request
+ * is in flight at a time, because each step depends on the cwd the previous
+ * one left behind. A navigation started while another is in flight supersedes
+ * it: the remaining steps of the old one are dropped when its current request
+ * is answered.
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "unistd.h"
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libui.h"
-#include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 
-/* Fixed window content size in pixels.  The window is not resizable, so every
- * layout constant below is expressed against these. */
-#define EXPLORER_W 680
-#define EXPLORER_H 420
-/* Capacities of the directory listing.  EXPLORER_LIST_BUF is the raw reply text
- * a single readdir is streamed into; EXPLORER_MAX_ENTRIES caps the parsed rows
- * (and separately the sidebar's directory rows).  A directory with more entries
- * than fits in either is truncated, with no indication in the UI. */
-#define EXPLORER_LIST_BUF 4096
-#define EXPLORER_MAX_ENTRIES 96
-/* Per-entry name and per-path buffer sizes, including the NUL.  Longer names and
- * paths are truncated. */
-#define EXPLORER_NAME_MAX 96
+/* Window content size in pixels. The window is not resizable, so the layout
+ * constants below are expressed against it. */
+#define EXPLORER_W 760
+#define EXPLORER_H 480
+#define EXPLORER_TOOLBAR_H 46
+#define EXPLORER_STATUS_H 28
+#define EXPLORER_BODY_H (EXPLORER_H - EXPLORER_TOOLBAR_H - EXPLORER_STATUS_H)
+#define EXPLORER_SIDEBAR_W 210
+#define EXPLORER_UP_W 64
+#define EXPLORER_REFRESH_W 84
+#define EXPLORER_OPEN_W 72
+/* Longest absolute path, including the NUL. A CHDIR buffer is this size because
+ * fs-manager writes the resolved working directory back into it. */
 #define EXPLORER_PATH_MAX 256
-/* Vertical layout, in pixels: the outer padding, the gap between the four
- * stacked rows, and the height of each fixed-height row.  The remaining height
- * goes to the body row, floored at 80 px (see explorer_body_height). */
-#define EXPLORER_ROOT_PADDING 10
-#define EXPLORER_ROOT_GAP 8
-#define EXPLORER_PATH_H 30
-#define EXPLORER_STATUS_H 26
-#define EXPLORER_TOOLBAR_H 34
-/* Width of the directory-tree sidebar, in pixels; the file list takes the rest
- * of the body row. */
-#define EXPLORER_SIDEBAR_W 220
-/* Rows the sidebar tree can hold across all expanded levels. */
-#define EXPLORER_TREE_MAX 128
+/* Attempts of a request the backend refused as WASMOS_ERR_FS_BUSY, which
+ * abi/errors.yaml marks retryable: the backend had no free op context. */
+#define EXPLORER_FS_BUSY_RETRIES 8
 
-/* One parsed directory entry. */
+/* Palette, 0xAARRGGBB. */
+#define COLOR_WINDOW 0xFF121821u
+#define COLOR_BAR 0xFF1A2230u
+#define COLOR_FIELD 0xFF0E131Au
+#define COLOR_BORDER 0xFF2C384Au
+#define COLOR_BUTTON 0xFF263142u
+#define COLOR_ACCENT 0xFF2F6FD0u
+#define COLOR_TEXT 0xFFE4EAF2u
+#define COLOR_MUTED 0xFF8798ADu
+#define COLOR_LIST 0xFF1A283Bu
+
+/* One parsed directory entry; `name` is malloc'd. */
 typedef struct {
-    char name[EXPLORER_NAME_MAX];
-    int32_t is_dir; /* non-zero for a directory */
+    char* name;
+    int32_t is_dir;
 } explorer_entry_t;
 
-/* One row of the sidebar tree.  `label` is the display string (the entry name
- * with a trailing '/', which is why it has headroom over EXPLORER_NAME_MAX),
- * `path` the absolute path the row navigates to, and `depth` the nesting level
- * the tree widget indents by, 0 for the root. */
+/* A growable array of entries. */
+typedef struct {
+    explorer_entry_t* items;
+    int32_t count;
+    int32_t cap;
+} explorer_entries_t;
+
+/* One row of the folder tree: the absolute path it opens and how deep the tree
+ * view indents it. */
 typedef struct {
     char path[EXPLORER_PATH_MAX];
-    char label[EXPLORER_NAME_MAX + 12];
     int32_t depth;
 } explorer_tree_node_t;
 
-static int32_t explorer_body_height(void) {
-    const int32_t fixed_h = (EXPLORER_ROOT_PADDING * 2) + EXPLORER_PATH_H + EXPLORER_STATUS_H +
-                            EXPLORER_TOOLBAR_H + (EXPLORER_ROOT_GAP * 3);
-    const int32_t remaining = EXPLORER_H - fixed_h;
-    return remaining > 80 ? remaining : 80;
-}
+/* What the fs request in flight is for.
+ *   NAV_CHDIR    CHDIR to the navigation target.
+ *   NAV_LIST     READDIR of the target, which becomes the file list.
+ *   TREE_CHDIR   CHDIR to ancestor `tree_level` of the target.
+ *   TREE_LIST    READDIR of that ancestor, which becomes one tree level.
+ *   RESTORE      CHDIR back to the displayed directory.
+ *   STAT         STAT of a file the user activated. */
+typedef enum {
+    STEP_IDLE = 0,
+    STEP_NAV_CHDIR,
+    STEP_NAV_LIST,
+    STEP_TREE_CHDIR,
+    STEP_TREE_LIST,
+    STEP_RESTORE,
+    STEP_STAT,
+} explorer_step_t;
 
 static ui_context_t g_ctx;
-static int32_t g_path_label_id = -1;
-static int32_t g_status_label_id = -1;
-static int32_t g_open_button_id = -1;
-static int32_t g_up_button_id = -1;
-static int32_t g_refresh_button_id = -1;
-static int32_t g_toolbar_row_id = -1;
-static int32_t g_body_row_id = -1;
+static int32_t g_toolbar_id = -1;
+static int32_t g_up_id = -1;
+static int32_t g_refresh_id = -1;
+static int32_t g_open_id = -1;
+static int32_t g_path_id = -1;
+static int32_t g_body_id = -1;
 static int32_t g_tree_id = -1;
-static int32_t g_content_panel_id = -1;
 static int32_t g_list_id = -1;
+static int32_t g_status_id = -1;
+
+static int32_t g_select = -1;
+static int32_t g_fs_endpoint = -1;
 static int32_t g_fs_reply_endpoint = -1;
 static int32_t g_proc_endpoint = -1;
 static int32_t g_proc_reply_endpoint = -1;
-
-static char g_current_path[EXPLORER_PATH_MAX] = "/";
-static char g_listbuf[EXPLORER_LIST_BUF];
-static char g_status_buf[128];
-static explorer_entry_t g_entries[EXPLORER_MAX_ENTRIES];
-static explorer_entry_t g_tree_dirs[EXPLORER_MAX_ENTRIES];
-static explorer_tree_node_t g_tree_nodes[EXPLORER_TREE_MAX];
-static int32_t g_entry_count = 0;
-static int32_t g_tree_count = 0;
-
-static int explorer_fs_request(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
-                               int32_t* out_arg0) {
-    wasmos_ipc_message_t reply;
-    const int32_t fs_endpoint = wasmos_fs_endpoint();
-
-    if (fs_endpoint < 0 || g_fs_reply_endpoint < 0) {
-        return -1;
-    }
-    if (wasmos_ipc_call(fs_endpoint,
-                        g_fs_reply_endpoint,
-                        type,
-                        g_ctx.req_id++,
-                        arg0,
-                        arg1,
-                        arg2,
-                        arg3,
-                        &reply) != 0) {
-        return -1;
-    }
-    if (reply.type != FS_IPC_RESP) {
-        return -1;
-    }
-    if (out_arg0) {
-        *out_arg0 = reply.arg0;
-    }
-    return 0;
-}
-
-static ssize_t explorer_fs_request_stream(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
-                                          int32_t arg3, char* out, size_t out_cap) {
-    wasmos_ipc_message_t reply;
-    const int32_t fs_endpoint = wasmos_fs_endpoint();
-    size_t out_len = 0;
-
-    if (fs_endpoint < 0 || g_fs_reply_endpoint < 0 || !out || out_cap == 0) {
-        return -1;
-    }
-    if (wasmos_ipc_send(
-            fs_endpoint, g_fs_reply_endpoint, type, g_ctx.req_id++, arg0, arg1, arg2, arg3) != 0) {
-        return -1;
-    }
-    for (;;) {
-        if (wasmos_ipc_select_one(g_fs_reply_endpoint) < 0) {
-            return -1;
-        }
-        wasmos_ipc_message_read_last(&reply);
-        if (reply.type == FS_IPC_STREAM) {
-            int32_t args[4] = {reply.arg0, reply.arg1, reply.arg2, reply.arg3};
-            for (int32_t i = 0; i < 4; ++i) {
-                char c = (char)(args[i] & 0xFF);
-                if (c == '\0') {
-                    continue;
-                }
-                if (out_len + 1 >= out_cap) {
-                    out[out_cap - 1] = '\0';
-                    return (ssize_t)out_len;
-                }
-                out[out_len++] = c;
-            }
-            continue;
-        }
-        if (reply.type != FS_IPC_RESP || reply.arg0 != 0) {
-            return -1;
-        }
-        out[out_len < out_cap ? out_len : (out_cap - 1)] = '\0';
-        return (ssize_t)out_len;
-    }
-}
-
-/* Non-zero when started with -v: every status line is also written to the
- * console, so a scripted run or a test can observe what the window shows. */
 static int32_t g_verbose = 0;
 
+/* The directory the window shows. Changes only when a listing completes. */
+static char g_current_path[EXPLORER_PATH_MAX] = "/";
+static explorer_entries_t g_entries;
+
+/* The fs request in flight. */
+static explorer_step_t g_step = STEP_IDLE;
+static int32_t g_fs_request_id = 1;
+static int32_t g_fs_inflight_id = 0;
+static int32_t g_fs_busy_tries = 0;
+static int32_t g_fs_buffer = -1; /* the CHDIR/STAT path buffer, released on reply */
+static char g_step_path[EXPLORER_PATH_MAX];
+
+/* The navigation in progress: its target, the path fs-manager resolved it to,
+ * the listing being streamed, and the tree levels gathered so far. */
+static char g_nav_path[EXPLORER_PATH_MAX];
+static char* g_stream = NULL;
+static int32_t g_stream_len = 0;
+static int32_t g_stream_cap = 0;
+static explorer_entries_t g_nav_entries;
+static explorer_entries_t* g_tree_levels = NULL; /* one per ancestor of g_nav_path */
+static int32_t g_tree_level_count = 0;
+static int32_t g_tree_level = 0;
+
+/* A navigation requested while another fs request was in flight. */
+static int32_t g_nav_queued = 0;
+static char g_nav_queued_path[EXPLORER_PATH_MAX];
+
+static explorer_tree_node_t* g_tree_nodes = NULL;
+static int32_t g_tree_count = 0;
+static int32_t g_tree_cap = 0;
+
+/* The spawn in flight. The path buffer belongs to the request and is released
+ * when the process manager answers. */
+static int32_t g_spawn_inflight_id = 0;
+static int32_t g_spawn_request_id = 1;
+static int32_t g_spawn_buffer = -1;
+static char g_spawn_name[EXPLORER_PATH_MAX];
+
 static void explorer_set_status(const char* text) {
-    ui_component_set_text(&g_ctx, g_status_label_id, text ? text : "");
+    ui_component_set_text(&g_ctx, g_status_id, text ? text : "");
+    ui_mark_dirty(&g_ctx);
     if (g_verbose) {
         printf("explorer: %s: %s\n", g_current_path, text ? text : "");
     }
 }
 
-static int explorer_str_ends_with(const char* s, const char* suffix) {
-    size_t s_len;
-    size_t suffix_len;
-
-    if (!s || !suffix) {
-        return 0;
-    }
-    s_len = strlen(s);
-    suffix_len = strlen(suffix);
-    if (suffix_len > s_len) {
-        return 0;
-    }
-    return memcmp(s + (s_len - suffix_len), suffix, suffix_len) == 0;
+static void explorer_set_statusf_error(const char* what, const char* path, int32_t code) {
+    char line[EXPLORER_PATH_MAX + 96];
+    snprintf(line,
+             sizeof(line),
+             "%s %s: %s",
+             what,
+             path,
+             code < 0 ? wasmos_strerror((wasmos_error_code_t)code) : "no answer");
+    explorer_set_status(line);
 }
 
-static void explorer_build_selected_path(char* out, size_t out_cap, const explorer_entry_t* entry) {
-    if (!out || out_cap == 0 || !entry) {
+/* --- Paths --------------------------------------------------------------- */
+
+static int explorer_path_join(char* out, size_t cap, const char* dir, const char* name) {
+    int n = (strcmp(dir, "/") == 0) ? snprintf(out, cap, "/%s", name)
+                                    : snprintf(out, cap, "%s/%s", dir, name);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+static void explorer_path_parent(char* out, size_t cap, const char* path) {
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] != '/') {
+        len--;
+    }
+    if (len <= 1) {
+        str_copy(out, cap, "/");
         return;
     }
-    if (strcmp(g_current_path, "/") == 0) {
-        snprintf(out, out_cap, "/%s", entry->name);
-    } else {
-        snprintf(out, out_cap, "%s/%s", g_current_path, entry->name);
-    }
+    (void)str_copy_bytes(out, cap, (const uint8_t*)path, len - 1);
 }
 
-static void explorer_update_path_label(void) {
-    char line[EXPLORER_PATH_MAX + 16];
-
-    snprintf(line, sizeof(line), "Path: %s", g_current_path);
-    ui_component_set_text(&g_ctx, g_path_label_id, line);
+/* The number of components of an absolute path: 0 for "/". */
+static int32_t explorer_path_depth(const char* path) {
+    int32_t depth = 0;
+    for (const char* p = path; *p; ++p) {
+        if (*p != '/' && (p == path || p[-1] == '/')) {
+            depth++;
+        }
+    }
+    return depth;
 }
 
-static int explorer_chdir_root(void);
-static int explorer_chdir_name(const char* name);
-static int explorer_fs_chdir_root(void);
-static int explorer_fs_chdir_abs(const char* path);
-
-static int explorer_path_is_prefix(const char* prefix, const char* path) {
-    size_t prefix_len;
-
-    if (!prefix || !path)
-        return 0;
-    if (strcmp(prefix, "/") == 0)
-        return path[0] == '/';
-    prefix_len = strlen(prefix);
-    if (strncmp(prefix, path, prefix_len) != 0)
-        return 0;
-    return path[prefix_len] == '\0' || path[prefix_len] == '/';
-}
-
-/* CHDIR carries its target as a path in a transfer buffer (arg0 = length,
- * arg2 = buffer id, arg3 = the grant), so a name past 15 bytes and a whole path
- * both arrive intact; a zero length names the VFS root. Every CHDIR names a
- * buffer, the root included: fs-manager writes the resolved working directory
- * back into it (doc 18, "Transfer-Buffer Borrow Semantics"), so the buffer is
- * sized for that answer and lent READ|WRITE, and one with no buffer is refused. */
-static int explorer_fs_chdir_path(const char* path) {
-    const int32_t fs_endpoint = wasmos_fs_endpoint();
-    size_t len = path ? strlen(path) : 0u;
-    int32_t bid;
-    int32_t b1;
-    int rc;
-
-    if (fs_endpoint < 0 || len >= EXPLORER_PATH_MAX || (int32_t)len >= wasmos_xfer_buffer_size()) {
-        return -1;
+/* The ancestor of `path` with `level` components ("/" for level 0). */
+static void explorer_path_prefix(char* out, size_t cap, const char* path, int32_t level) {
+    int32_t seen = 0;
+    size_t i = 0;
+    if (level <= 0) {
+        str_copy(out, cap, "/");
+        return;
     }
-    bid = wasmos_xfer_buffer_acquire(EXPLORER_PATH_MAX);
-    if (bid < 0) {
-        return -1;
-    }
-    if (len > 0u && wasmos_xfer_buffer_write(bid, path, (int32_t)len, 0) != 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return -1;
-    }
-    b1 = wasmos_xfer_buffer_borrow(
-        fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (b1 < 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return -1;
-    }
-    rc = explorer_fs_request(FS_IPC_CHDIR_REQ, (int32_t)len, 0, bid, b1, NULL);
-    (void)wasmos_xfer_buffer_release(bid);
-    return rc;
-}
-
-static int explorer_fs_chdir_root(void) {
-    return explorer_fs_chdir_path(NULL);
-}
-
-static int explorer_fs_chdir_abs(const char* path) {
-    const char* seg = NULL;
-    const char* cur = NULL;
-    char name[EXPLORER_NAME_MAX];
-    size_t len = 0;
-
-    if (!path || path[0] != '/')
-        return -1;
-    if (explorer_fs_chdir_root() != 0)
-        return -1;
-    if (strcmp(path, "/") == 0)
-        return 0;
-
-    cur = path + 1;
-    while (*cur) {
-        seg = cur;
-        while (*cur && *cur != '/')
-            cur++;
-        len = (size_t)(cur - seg);
-        if (len == 0) {
-            if (*cur == '/') {
-                cur++;
-                continue;
-            }
+    while (path[i] != '\0') {
+        while (path[i] == '/') {
+            i++;
+        }
+        if (path[i] == '\0') {
             break;
         }
-        if (len >= sizeof(name))
-            return -1;
-        memcpy(name, seg, len);
-        name[len] = '\0';
-        if (explorer_chdir_name(name) != 0)
-            return -1;
-        if (*cur == '/')
-            cur++;
+        while (path[i] != '\0' && path[i] != '/') {
+            i++;
+        }
+        if (++seen == level) {
+            break;
+        }
     }
+    (void)str_copy_bytes(out, cap, (const uint8_t*)path, i);
+}
+
+static int explorer_ends_with(const char* s, const char* suffix) {
+    size_t sl = strlen(s);
+    size_t xl = strlen(suffix);
+    return xl <= sl && memcmp(s + sl - xl, suffix, xl) == 0;
+}
+
+/* --- Entries ------------------------------------------------------------- */
+
+static void explorer_entries_clear(explorer_entries_t* e) {
+    for (int32_t i = 0; i < e->count; ++i) {
+        free(e->items[i].name);
+    }
+    e->count = 0;
+}
+
+static void explorer_entries_free(explorer_entries_t* e) {
+    explorer_entries_clear(e);
+    free(e->items);
+    e->items = NULL;
+    e->cap = 0;
+}
+
+static int explorer_entries_add(explorer_entries_t* e, const char* name, size_t len,
+                                int32_t is_dir) {
+    char* copy;
+    if (e->count == e->cap) {
+        int32_t cap = e->cap ? e->cap * 2 : 32;
+        explorer_entry_t* items = realloc(e->items, (size_t)cap * sizeof(*items));
+        if (!items) {
+            return -1;
+        }
+        e->items = items;
+        e->cap = cap;
+    }
+    copy = malloc(len + 1);
+    if (!copy) {
+        return -1;
+    }
+    memcpy(copy, name, len);
+    copy[len] = '\0';
+    e->items[e->count].name = copy;
+    e->items[e->count].is_dir = is_dir;
+    e->count++;
     return 0;
 }
 
-static int explorer_collect_entries_for_path(const char* path, explorer_entry_t* entries,
-                                             int32_t max_entries, int32_t dirs_only,
-                                             int32_t* out_count) {
-    char saved_path[EXPLORER_PATH_MAX];
-    int32_t count = 0;
-    ssize_t nread;
-    int32_t start = 0;
-
-    if (!path || !entries || max_entries <= 0)
-        return -1;
-    strncpy(saved_path, g_current_path, sizeof(saved_path) - 1);
-    saved_path[sizeof(saved_path) - 1] = '\0';
-
-    if (explorer_fs_chdir_abs(path) != 0) {
-        (void)explorer_fs_chdir_abs(saved_path);
-        return -1;
+static int explorer_name_cmp(const char* a, const char* b) {
+    for (;; ++a, ++b) {
+        int ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
+        int cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+        if (ca != cb || ca == 0) {
+            return ca - cb;
+        }
     }
-    nread =
-        explorer_fs_request_stream(FS_IPC_READDIR_REQ, 0, 0, 0, 0, g_listbuf, sizeof(g_listbuf));
-    (void)explorer_fs_chdir_abs(saved_path);
-    if (nread < 0)
-        return -1;
+}
 
-    for (int32_t i = 0; i <= (int32_t)nread && count < max_entries; ++i) {
-        if (g_listbuf[i] != '\n' && g_listbuf[i] != '\0')
+/* Folders first, then case-insensitive name order. */
+static int explorer_entry_before(const explorer_entry_t* a, const explorer_entry_t* b) {
+    if (a->is_dir != b->is_dir) {
+        return a->is_dir;
+    }
+    return explorer_name_cmp(a->name, b->name) < 0;
+}
+
+/* Insertion sort: the guest libc has no qsort, and a directory listing is
+ * short enough that the quadratic worst case does not matter. */
+static void explorer_entries_sort(explorer_entries_t* e) {
+    for (int32_t i = 1; i < e->count; ++i) {
+        explorer_entry_t key = e->items[i];
+        int32_t j = i - 1;
+        while (j >= 0 && explorer_entry_before(&key, &e->items[j])) {
+            e->items[j + 1] = e->items[j];
+            j--;
+        }
+        e->items[j + 1] = key;
+    }
+}
+
+/* Parse a READDIR listing: names separated by '\n' (or NUL), a folder marked
+ * by a trailing '/'. "." and ".." are skipped. */
+static int explorer_parse_listing(explorer_entries_t* out, const char* text, int32_t len,
+                                  int32_t dirs_only) {
+    int32_t start = 0;
+    explorer_entries_clear(out);
+    for (int32_t i = 0; i <= len; ++i) {
+        if (i < len && text[i] != '\n' && text[i] != '\0') {
             continue;
+        }
         if (i > start) {
-            int32_t raw_len = i - start;
-            int32_t is_dir = 0;
-            int32_t copy_len = raw_len;
-            explorer_entry_t* entry = &entries[count];
-
-            if (g_listbuf[i - 1] == '/') {
-                is_dir = 1;
-                copy_len--;
+            size_t name_len = (size_t)(i - start);
+            int32_t is_dir = text[i - 1] == '/';
+            if (is_dir) {
+                name_len--;
             }
-            if (dirs_only && !is_dir) {
-                start = i + 1;
-                continue;
-            }
-            if (copy_len >= EXPLORER_NAME_MAX)
-                copy_len = EXPLORER_NAME_MAX - 1;
-            if (copy_len > 0)
-                memcpy(entry->name, g_listbuf + start, (size_t)copy_len);
-            entry->name[copy_len] = '\0';
-            entry->is_dir = is_dir;
-            if (entry->name[0] != '\0' && strcmp(entry->name, ".") != 0 &&
-                strcmp(entry->name, "..") != 0) {
-                count++;
+            if (name_len > 0 && (!dirs_only || is_dir) && !(name_len == 1 && text[start] == '.') &&
+                !(name_len == 2 && text[start] == '.' && text[start + 1] == '.') &&
+                explorer_entries_add(out, text + start, name_len, is_dir) != 0) {
+                return -1;
             }
         }
         start = i + 1;
     }
-    if (out_count)
-        *out_count = count;
+    explorer_entries_sort(out);
     return 0;
 }
 
-static void explorer_list_view_clear(int32_t list_id) {
-    ui_component_t* list = ui_component_by_id(&g_ctx, list_id);
-    if (!list)
-        return;
-    ui_component_collection_clear(&g_ctx, list_id);
-}
+/* --- Rendering the model into the widgets ---------------------------------- */
 
-static int32_t explorer_selected_index(void) {
-    ui_component_t* list = ui_component_by_id(&g_ctx, g_list_id);
-    ui_list_view_data_t* data;
-
-    if (!list || list->type != UI_COMPONENT_LIST_VIEW || !list->component_data) {
-        return -1;
-    }
-    data = (ui_list_view_data_t*)list->component_data;
-    if (!data) {
-        return -1;
-    }
-    if (data->list.selected < 0 || data->list.selected >= g_entry_count) {
-        return -1;
-    }
-    return data->list.selected;
-}
-
-static void explorer_rebuild_rows(void) {
-    char line[EXPLORER_NAME_MAX + 2];
-
-    explorer_list_view_clear(g_list_id);
-    for (int32_t i = 0; i < g_entry_count; ++i) {
-        snprintf(line, sizeof(line), "%s%s", g_entries[i].name, g_entries[i].is_dir ? "/" : "");
+static void explorer_list_rebuild(void) {
+    char line[EXPLORER_PATH_MAX + 2];
+    ui_component_collection_clear(&g_ctx, g_list_id);
+    for (int32_t i = 0; i < g_entries.count; ++i) {
+        snprintf(line,
+                 sizeof(line),
+                 "%s%s",
+                 g_entries.items[i].name,
+                 g_entries.items[i].is_dir ? "/" : "");
         (void)ui_component_list_append(&g_ctx, g_list_id, line);
     }
 }
 
-static int32_t explorer_tree_selected_index(void) {
-    ui_component_t* list = ui_component_by_id(&g_ctx, g_tree_id);
-    ui_tree_view_data_t* data;
-
-    if (!list || list->type != UI_COMPONENT_TREE_VIEW || !list->component_data) {
-        return -1;
-    }
-    data = (ui_tree_view_data_t*)list->component_data;
-    if (!data)
-        return -1;
-    if (data->list.selected < 0 || data->list.selected >= g_tree_count)
-        return -1;
-    return data->list.selected;
-}
-
-static void explorer_tree_append_node(const char* path, const char* name, int32_t depth) {
-    explorer_tree_node_t* node;
-    size_t name_len = 0;
-
-    if (!path || !name || g_tree_count >= EXPLORER_TREE_MAX)
-        return;
-    node = &g_tree_nodes[g_tree_count];
-    strncpy(node->path, path, sizeof(node->path) - 1);
-    node->path[sizeof(node->path) - 1] = '\0';
-    node->depth = depth;
-
-    if (strcmp(path, "/") == 0) {
-        node->label[0] = '/';
-        node->label[1] = '\0';
-    } else {
-        name_len = strlen(name);
-        if (name_len + 2 > sizeof(node->label)) {
-            name_len = sizeof(node->label) - 2;
+static int explorer_tree_push(const char* path, int32_t depth) {
+    if (g_tree_count == g_tree_cap) {
+        int32_t cap = g_tree_cap ? g_tree_cap * 2 : 32;
+        explorer_tree_node_t* nodes = realloc(g_tree_nodes, (size_t)cap * sizeof(*nodes));
+        if (!nodes) {
+            return -1;
         }
-        memcpy(node->label, name, name_len);
-        node->label[name_len] = '/';
-        node->label[name_len + 1] = '\0';
+        g_tree_nodes = nodes;
+        g_tree_cap = cap;
     }
+    str_copy(g_tree_nodes[g_tree_count].path, EXPLORER_PATH_MAX, path);
+    g_tree_nodes[g_tree_count].depth = depth;
     g_tree_count++;
-}
-
-static void explorer_tree_walk(const char* path, int32_t depth) {
-    int32_t dir_count = 0;
-
-    if (explorer_collect_entries_for_path(path, g_tree_dirs, EXPLORER_MAX_ENTRIES, 1, &dir_count) !=
-        0)
-        return;
-    for (int32_t i = 0; i < dir_count && g_tree_count < EXPLORER_TREE_MAX; ++i) {
-        char child_path[EXPLORER_PATH_MAX];
-        if (strcmp(path, "/") == 0)
-            snprintf(child_path, sizeof(child_path), "/%s", g_tree_dirs[i].name);
-        else
-            snprintf(child_path, sizeof(child_path), "%s/%s", path, g_tree_dirs[i].name);
-        explorer_tree_append_node(child_path, g_tree_dirs[i].name, depth);
-        if (explorer_path_is_prefix(child_path, g_current_path)) {
-            explorer_tree_walk(child_path, depth + 1);
-        }
-    }
-}
-
-static void explorer_rebuild_tree(void) {
-    ui_component_t* list = ui_component_by_id(&g_ctx, g_tree_id);
-    ui_tree_view_data_t* data;
-
-    g_tree_count = 0;
-    explorer_list_view_clear(g_tree_id);
-    explorer_tree_append_node("/", "/", 0);
-    explorer_tree_walk("/", 1);
-    for (int32_t i = 0; i < g_tree_count; ++i) {
-        (void)ui_component_tree_append(
-            &g_ctx, g_tree_id, g_tree_nodes[i].label, g_tree_nodes[i].depth);
-    }
-    if (!list || list->type != UI_COMPONENT_TREE_VIEW || !list->component_data)
-        return;
-    data = (ui_tree_view_data_t*)list->component_data;
-    if (!data)
-        return;
-    data->list.selected = 0;
-    for (int32_t i = 0; i < g_tree_count; ++i) {
-        if (strcmp(g_tree_nodes[i].path, g_current_path) == 0) {
-            data->list.selected = i;
-            break;
-        }
-    }
-}
-
-static int explorer_chdir_root(void) {
-    if (explorer_fs_chdir_root() != 0) {
-        return -1;
-    }
-    g_current_path[0] = '/';
-    g_current_path[1] = '\0';
     return 0;
 }
 
-static int explorer_chdir_name(const char* name) {
-    if (!name || !name[0]) {
-        return -1;
-    }
-    return explorer_fs_chdir_path(name);
-}
-
-static void explorer_path_push(const char* name) {
-    size_t cur_len;
-    size_t name_len;
-
-    if (!name) {
-        return;
-    }
-    cur_len = strlen(g_current_path);
-    name_len = strlen(name);
-    if (cur_len == 1 && g_current_path[0] == '/') {
-        if (name_len + 2 >= sizeof(g_current_path)) {
-            return;
-        }
-        memcpy(g_current_path + 1, name, name_len + 1);
-        return;
-    }
-    if (cur_len + name_len + 2 >= sizeof(g_current_path)) {
-        return;
-    }
-    g_current_path[cur_len] = '/';
-    memcpy(g_current_path + cur_len + 1, name, name_len + 1);
-}
-
-static void explorer_path_pop(void) {
-    size_t len = strlen(g_current_path);
-
-    if (len <= 1) {
-        g_current_path[0] = '/';
-        g_current_path[1] = '\0';
-        return;
-    }
-    while (len > 1 && g_current_path[len - 1] != '/') {
-        len--;
-    }
-    if (len <= 1) {
-        g_current_path[0] = '/';
-        g_current_path[1] = '\0';
-        return;
-    }
-    g_current_path[len - 1] = '\0';
-}
-
-static int explorer_reload(void) {
-    ssize_t nread;
-    int32_t start = 0;
-
-    g_entry_count = 0;
-    nread =
-        explorer_fs_request_stream(FS_IPC_READDIR_REQ, 0, 0, 0, 0, g_listbuf, sizeof(g_listbuf));
-    if (nread < 0) {
-        explorer_list_view_clear(g_list_id);
-        explorer_update_path_label();
-        explorer_set_status("Listing failed");
-        ui_mark_dirty(&g_ctx);
-        return -1;
-    }
-
-    for (int32_t i = 0; i <= (int32_t)nread && g_entry_count < EXPLORER_MAX_ENTRIES; ++i) {
-        if (g_listbuf[i] != '\n' && g_listbuf[i] != '\0') {
+/* Append the folders of level `level` (the children of the ancestor of
+ * g_current_path with `level` components), expanding the one that lies on the
+ * current path with the next level. The current directory's own children come
+ * from the file list. */
+static void explorer_tree_walk(const char* dir, int32_t level, int32_t depth) {
+    const explorer_entries_t* lv = level < g_tree_level_count ? &g_tree_levels[level] : &g_entries;
+    char next[EXPLORER_PATH_MAX];
+    explorer_path_prefix(next, sizeof(next), g_current_path, level + 1);
+    for (int32_t i = 0; i < lv->count; ++i) {
+        char child[EXPLORER_PATH_MAX];
+        if (!lv->items[i].is_dir ||
+            explorer_path_join(child, sizeof(child), dir, lv->items[i].name) != 0) {
             continue;
         }
-        if (i > start) {
-            int32_t raw_len = i - start;
-            int32_t is_dir = 0;
-            int32_t copy_len = raw_len;
-            explorer_entry_t* entry = &g_entries[g_entry_count];
+        if (explorer_tree_push(child, depth) != 0) {
+            return;
+        }
+        if (level < g_tree_level_count && strcmp(child, next) == 0) {
+            explorer_tree_walk(child, level + 1, depth + 1);
+        }
+    }
+}
 
-            if (g_listbuf[i - 1] == '/') {
-                is_dir = 1;
-                copy_len--;
-            }
-            if (copy_len >= EXPLORER_NAME_MAX) {
-                copy_len = EXPLORER_NAME_MAX - 1;
-            }
-            if (copy_len > 0) {
-                memcpy(entry->name, g_listbuf + start, (size_t)copy_len);
-            }
-            entry->name[copy_len] = '\0';
-            entry->is_dir = is_dir;
-            if (entry->name[0] != '\0') {
-                g_entry_count++;
+static void explorer_tree_rebuild(void) {
+    ui_component_t* tree = ui_component_by_id(&g_ctx, g_tree_id);
+    g_tree_count = 0;
+    ui_component_collection_clear(&g_ctx, g_tree_id);
+    (void)explorer_tree_push("/", 0);
+    explorer_tree_walk("/", 0, 1);
+    for (int32_t i = 0; i < g_tree_count; ++i) {
+        const char* p = g_tree_nodes[i].path;
+        const char* label = (strcmp(p, "/") == 0) ? "/" : strrchr(p, '/') + 1;
+        (void)ui_component_tree_append(&g_ctx, g_tree_id, label, g_tree_nodes[i].depth);
+    }
+    if (tree && tree->type == UI_COMPONENT_TREE_VIEW && tree->component_data) {
+        ui_tree_view_data_t* data = tree->component_data;
+        data->list.selected = 0;
+        for (int32_t i = 0; i < g_tree_count; ++i) {
+            if (strcmp(g_tree_nodes[i].path, g_current_path) == 0) {
+                data->list.selected = i;
             }
         }
-        start = i + 1;
     }
+}
 
-    explorer_rebuild_rows();
-    explorer_rebuild_tree();
-    explorer_update_path_label();
-    snprintf(g_status_buf,
-             sizeof(g_status_buf),
-             "%d item%s",
-             (int)g_entry_count,
-             g_entry_count == 1 ? "" : "s");
-    explorer_set_status(g_status_buf);
-    ui_mark_dirty(&g_ctx);
+static void explorer_show_counts(void) {
+    char line[96];
+    int32_t dirs = 0;
+    for (int32_t i = 0; i < g_entries.count; ++i) {
+        dirs += g_entries.items[i].is_dir ? 1 : 0;
+    }
+    if (g_entries.count == 0) {
+        explorer_set_status("Empty folder");
+        return;
+    }
+    snprintf(line,
+             sizeof(line),
+             "%d item%s (%d folder%s, %d file%s)",
+             (int)g_entries.count,
+             g_entries.count == 1 ? "" : "s",
+             (int)dirs,
+             dirs == 1 ? "" : "s",
+             (int)(g_entries.count - dirs),
+             (g_entries.count - dirs) == 1 ? "" : "s");
+    explorer_set_status(line);
+}
+
+/* The listing of g_nav_path is complete: make it the displayed directory. */
+static void explorer_commit_listing(void) {
+    char title[EXPLORER_PATH_MAX + 16];
+    explorer_entries_t swap = g_entries;
+    g_entries = g_nav_entries;
+    g_nav_entries = swap;
+    explorer_entries_clear(&g_nav_entries);
+    str_copy(g_current_path, sizeof(g_current_path), g_nav_path);
+    ui_component_set_text(&g_ctx, g_path_id, g_current_path);
+    snprintf(title, sizeof(title), "Explorer - %s", g_current_path);
+    (void)ui_window_set_title(&g_ctx, title);
+    explorer_list_rebuild();
+    explorer_show_counts();
+}
+
+/* --- The fs step machine ------------------------------------------------- */
+
+static void explorer_fs_release_buffer(void) {
+    if (g_fs_buffer >= 0) {
+        (void)wasmos_xfer_buffer_release(g_fs_buffer);
+        g_fs_buffer = -1;
+    }
+}
+
+/* Send a request that names `path` in a transfer buffer this process owns and
+ * lends fs-manager READ|WRITE (CHDIR, STAT). The buffer is sized for a whole
+ * path because fs-manager writes CHDIR's resolved directory back into it, and
+ * it stays held until the answer arrives: releasing it earlier would revoke the
+ * grant mid-request. A zero-length CHDIR names the VFS root. */
+static int32_t explorer_fs_send_path(int32_t type, const char* path) {
+    size_t len = strlen(path);
+    int32_t grant;
+    int32_t rc;
+    if (len >= EXPLORER_PATH_MAX || (int32_t)len >= wasmos_xfer_buffer_size()) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    if (type == FS_IPC_CHDIR_REQ && strcmp(path, "/") == 0) {
+        len = 0;
+    }
+    g_fs_buffer = wasmos_xfer_buffer_acquire(EXPLORER_PATH_MAX);
+    if (g_fs_buffer < 0) {
+        rc = g_fs_buffer;
+        g_fs_buffer = -1;
+        return rc;
+    }
+    rc = len > 0 ? wasmos_xfer_buffer_write(g_fs_buffer, path, (int32_t)len, 0) : 0;
+    if (rc != 0) {
+        explorer_fs_release_buffer();
+        return rc;
+    }
+    grant = wasmos_xfer_buffer_borrow(
+        g_fs_endpoint, g_fs_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    if (grant < 0) {
+        explorer_fs_release_buffer();
+        return grant;
+    }
+    g_fs_inflight_id = g_fs_request_id++;
+    rc = wasmos_ipc_send(g_fs_endpoint,
+                         g_fs_reply_endpoint,
+                         type,
+                         g_fs_inflight_id,
+                         (int32_t)len,
+                         0,
+                         g_fs_buffer,
+                         grant);
+    if (rc != 0) {
+        explorer_fs_release_buffer();
+        g_fs_inflight_id = 0;
+    }
+    return rc;
+}
+
+static int32_t explorer_fs_send_readdir(void) {
+    int32_t rc;
+    g_stream_len = 0;
+    g_fs_inflight_id = g_fs_request_id++;
+    rc = wasmos_ipc_send(
+        g_fs_endpoint, g_fs_reply_endpoint, FS_IPC_READDIR_REQ, g_fs_inflight_id, 0, 0, 0, 0);
+    if (rc != 0) {
+        g_fs_inflight_id = 0;
+    }
+    return rc;
+}
+
+/* Issue the request for `step`; g_step_path names its target. */
+static int32_t explorer_fs_issue(explorer_step_t step) {
+    g_step = step;
+    switch (step) {
+    case STEP_NAV_CHDIR:
+    case STEP_TREE_CHDIR:
+    case STEP_RESTORE:
+        return explorer_fs_send_path(FS_IPC_CHDIR_REQ, g_step_path);
+    case STEP_STAT:
+        return explorer_fs_send_path(FS_IPC_STAT_REQ, g_step_path);
+    case STEP_NAV_LIST:
+    case STEP_TREE_LIST:
+        return explorer_fs_send_readdir();
+    case STEP_IDLE:
+        break;
+    }
     return 0;
 }
 
-static void explorer_open_selected(ui_context_t* ctx, int32_t id, void* user) {
-    int32_t index;
-    explorer_entry_t* entry;
+static void explorer_fs_start(explorer_step_t step, const char* path) {
+    int32_t rc;
+    str_copy(g_step_path, sizeof(g_step_path), path);
+    g_fs_busy_tries = 0;
+    rc = explorer_fs_issue(step);
+    if (rc != 0) {
+        g_step = STEP_IDLE;
+        explorer_set_statusf_error("Cannot reach the filesystem for", path, rc);
+    }
+}
 
-    (void)ctx;
-    (void)id;
-    (void)user;
+static void explorer_tree_levels_reset(int32_t count) {
+    for (int32_t i = 0; i < g_tree_level_count; ++i) {
+        explorer_entries_free(&g_tree_levels[i]);
+    }
+    free(g_tree_levels);
+    g_tree_levels = count > 0 ? calloc((size_t)count, sizeof(*g_tree_levels)) : NULL;
+    g_tree_level_count = g_tree_levels ? count : 0;
+}
 
-    index = explorer_selected_index();
-    if (index < 0) {
-        explorer_set_status("Select an item first");
-        ui_mark_dirty(&g_ctx);
+/* Start navigating to `path`, or queue it behind the request in flight. */
+static void explorer_navigate(const char* path) {
+    char line[EXPLORER_PATH_MAX + 16];
+    if (g_fs_endpoint < 0) {
+        explorer_set_status("The filesystem service is not available");
         return;
     }
-    entry = &g_entries[index];
-    if (entry->is_dir) {
-        if (explorer_chdir_name(entry->name) != 0) {
-            explorer_set_status("Open directory failed");
-            ui_mark_dirty(&g_ctx);
+    if (g_step != STEP_IDLE) {
+        str_copy(g_nav_queued_path, sizeof(g_nav_queued_path), path);
+        g_nav_queued = 1;
+        return;
+    }
+    str_copy(g_nav_path, sizeof(g_nav_path), path);
+    snprintf(line, sizeof(line), "Opening %s ...", path);
+    ui_component_set_text(&g_ctx, g_status_id, line);
+    ui_mark_dirty(&g_ctx);
+    explorer_fs_start(STEP_NAV_CHDIR, path);
+}
+
+/* The tree level after `level` is needed, or the tree is done: then return the
+ * session to the displayed directory. */
+static void explorer_tree_next(int32_t level) {
+    if (level < g_tree_level_count) {
+        char ancestor[EXPLORER_PATH_MAX];
+        g_tree_level = level;
+        explorer_path_prefix(ancestor, sizeof(ancestor), g_current_path, level);
+        explorer_fs_start(STEP_TREE_CHDIR, ancestor);
+        return;
+    }
+    explorer_tree_rebuild();
+    ui_mark_dirty(&g_ctx);
+    if (g_tree_level_count > 0) {
+        explorer_fs_start(STEP_RESTORE, g_current_path);
+    } else {
+        g_step = STEP_IDLE;
+    }
+}
+
+/* The request in flight was answered (or failed with `code`); decide the next
+ * step. `r1` is the reply's arg1. */
+static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
+    explorer_step_t step = g_step;
+    g_step = STEP_IDLE;
+    g_fs_inflight_id = 0;
+
+    /* A navigation queued meanwhile wins over whatever this one had left,
+     * except a STAT, whose answer the user asked for. */
+    if (g_nav_queued && step != STEP_STAT) {
+        explorer_fs_release_buffer();
+        g_nav_queued = 0;
+        explorer_navigate(g_nav_queued_path);
+        return;
+    }
+
+    switch (step) {
+    case STEP_NAV_CHDIR:
+        if (code != 0) {
+            explorer_fs_release_buffer();
+            explorer_set_statusf_error("Cannot open", g_nav_path, code);
+            /* fs-manager leaves the cwd where it was. That is the displayed
+             * directory unless this navigation superseded one that had moved
+             * it, so it is restored either way. */
+            explorer_fs_start(STEP_RESTORE, g_current_path);
+            break;
+        }
+        /* fs-manager answers with the canonical path it moved to. */
+        if (r1 > 0 && r1 < EXPLORER_PATH_MAX &&
+            wasmos_xfer_buffer_read(g_fs_buffer, g_nav_path, r1, 0) == 0) {
+            g_nav_path[r1] = '\0';
+        }
+        explorer_fs_release_buffer();
+        explorer_fs_start(STEP_NAV_LIST, g_nav_path);
+        break;
+    case STEP_NAV_LIST:
+        if (code == 0 && explorer_parse_listing(&g_nav_entries, g_stream, g_stream_len, 0) != 0) {
+            code = WASMOS_NOMEM;
+        }
+        if (code != 0) {
+            explorer_set_statusf_error("Cannot list", g_nav_path, code);
+            /* The cwd is the target now; take it back to what the window shows. */
+            explorer_fs_start(STEP_RESTORE, g_current_path);
+            break;
+        }
+        explorer_commit_listing();
+        explorer_tree_levels_reset(explorer_path_depth(g_current_path));
+        explorer_tree_next(0);
+        break;
+    case STEP_TREE_CHDIR:
+        explorer_fs_release_buffer();
+        if (code != 0) {
+            explorer_tree_next(g_tree_level_count); /* draw what there is */
+            break;
+        }
+        explorer_fs_start(STEP_TREE_LIST, g_step_path);
+        break;
+    case STEP_TREE_LIST:
+        if (code == 0) {
+            (void)explorer_parse_listing(&g_tree_levels[g_tree_level], g_stream, g_stream_len, 1);
+        }
+        explorer_tree_next(code == 0 ? g_tree_level + 1 : g_tree_level_count);
+        break;
+    case STEP_RESTORE:
+        explorer_fs_release_buffer();
+        break;
+    case STEP_STAT: {
+        char line[EXPLORER_PATH_MAX + 64];
+        explorer_fs_release_buffer();
+        if (code != 0) {
+            explorer_set_statusf_error("Cannot read", g_step_path, code);
+        } else {
+            snprintf(
+                line, sizeof(line), "%s - %u bytes", strrchr(g_step_path, '/') + 1, (unsigned)r0);
+            explorer_set_status(line);
+        }
+        if (g_nav_queued) {
+            g_nav_queued = 0;
+            explorer_navigate(g_nav_queued_path);
+        }
+        break;
+    }
+    case STEP_IDLE:
+        break;
+    }
+}
+
+static void explorer_stream_append(const wasmos_ipc_message_t* msg) {
+    const int32_t args[4] = {msg->arg0, msg->arg1, msg->arg2, msg->arg3};
+    if (g_stream_len + 4 > g_stream_cap) {
+        int32_t cap = g_stream_cap ? g_stream_cap * 2 : 1024;
+        char* grown = realloc(g_stream, (size_t)cap);
+        if (!grown) {
+            return; /* the listing is cut short; the final RESP still arrives */
+        }
+        g_stream = grown;
+        g_stream_cap = cap;
+    }
+    for (int32_t i = 0; i < 4; ++i) {
+        char c = (char)(args[i] & 0xFF);
+        if (c != '\0') {
+            g_stream[g_stream_len++] = c;
+        }
+    }
+}
+
+static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
+    if (msg->type == WASMOS_IPC_HANGUP) {
+        g_fs_endpoint = -1;
+        g_step = STEP_IDLE;
+        g_fs_inflight_id = 0;
+        explorer_fs_release_buffer();
+        explorer_set_status("The filesystem service went away");
+        return;
+    }
+    if (g_step == STEP_IDLE || msg->request_id != g_fs_inflight_id) {
+        return; /* the answer to a request this process no longer waits for */
+    }
+    if (msg->type == FS_IPC_STREAM) {
+        explorer_stream_append(msg);
+        return;
+    }
+    if ((msg->type == FS_IPC_ERROR || msg->type == FS_IPC_RESP) &&
+        msg->arg0 == WASMOS_ERR_FS_BUSY && ++g_fs_busy_tries < EXPLORER_FS_BUSY_RETRIES) {
+        explorer_fs_release_buffer();
+        if (explorer_fs_issue(g_step) == 0) {
             return;
         }
-        explorer_path_push(entry->name);
-        (void)explorer_reload();
+    }
+    if (msg->type == FS_IPC_RESP && (g_step == STEP_STAT ? msg->arg0 >= 0 : msg->arg0 == 0)) {
+        explorer_fs_advance(0, msg->arg0, msg->arg1);
         return;
     }
+    explorer_fs_advance(msg->arg0 < 0 ? msg->arg0 : WASMOS_ERR_FS_BACKEND_IPC, 0, 0);
+}
 
-    char full_path[EXPLORER_PATH_MAX + EXPLORER_NAME_MAX + 2];
-    char status[128];
-    struct stat st;
+/* --- Spawning ------------------------------------------------------------ */
 
-    explorer_build_selected_path(full_path, sizeof(full_path), entry);
-    if (explorer_str_ends_with(entry->name, ".wap")) {
-        const size_t path_len = strlen(full_path);
-        int32_t pid = -1;
-        /* Owner-push spawn: acquire a buffer, write the path, and pack
-         * (buffer_id << 12 | path_len) into the spawn's path arg; PM reads
-         * it via ownership.  Release after the sync call returns. */
-        if (path_len > 0 && path_len <= 0xFFFu) {
-            int32_t bid = wasmos_xfer_buffer_acquire((int32_t)path_len);
-            if (bid >= 0) {
-                if (wasmos_xfer_buffer_write(bid, full_path, (int32_t)path_len, 0) == 0) {
-                    pid = wasmos_sys_spawn_path_sync(
-                        g_proc_endpoint,
-                        g_proc_reply_endpoint,
-                        (int32_t)(((uint32_t)bid << 12) | ((uint32_t)path_len & 0xFFFu)),
-                        2000,
-                        g_ctx.req_id++);
-                }
-                (void)wasmos_xfer_buffer_release(bid);
-            }
-        }
-        if (pid > 0) {
-            snprintf(status, sizeof(status), "Spawned %s (pid %d)", entry->name, (int)pid);
-        } else {
-            snprintf(status, sizeof(status), "Spawn failed for %s", entry->name);
-        }
-        explorer_set_status(status);
-        ui_mark_dirty(&g_ctx);
+/* Start the package at `path` detached: the process manager answers once the
+ * process exists, reaps it when it exits, and nobody waits for it. */
+static void explorer_spawn(const char* path) {
+    char line[EXPLORER_PATH_MAX + 32];
+    size_t len = strlen(path);
+    int32_t rc;
+    if (g_spawn_inflight_id != 0) {
+        snprintf(line, sizeof(line), "Still starting %s ...", g_spawn_name);
+        explorer_set_status(line);
         return;
     }
-    if (stat(full_path, &st) == 0) {
-        snprintf(status, sizeof(status), "File: %s (%u bytes)", entry->name, (unsigned)st.st_size);
-    } else {
-        snprintf(status, sizeof(status), "File: %s", entry->name);
+    /* PROC_IPC_SPAWN_PATH takes the buffer id and the path length packed into
+     * arg1 as (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path
+     * is limited to 0xFFF bytes. The process manager reads the buffer through
+     * this process's ownership; no grant is involved. */
+    if (len == 0 || len > 0xFFFu) {
+        explorer_set_statusf_error("Cannot start", path, WASMOS_ERR_FS_PATH_TOO_LONG);
+        return;
     }
-    explorer_set_status(status);
+    g_spawn_buffer = wasmos_xfer_buffer_acquire((int32_t)len + 1);
+    if (g_spawn_buffer < 0) {
+        explorer_set_statusf_error("Cannot start", path, g_spawn_buffer);
+        g_spawn_buffer = -1;
+        return;
+    }
+    rc = wasmos_xfer_buffer_write(g_spawn_buffer, path, (int32_t)len, 0);
+    if (rc == 0) {
+        rc = wasmos_ipc_send(g_proc_endpoint,
+                             g_proc_reply_endpoint,
+                             PROC_IPC_SPAWN_PATH,
+                             g_spawn_request_id,
+                             (int32_t)PROC_SPAWN_PATH_FLAG_DETACH,
+                             (int32_t)(((uint32_t)g_spawn_buffer << 12) | (uint32_t)len),
+                             0,
+                             0);
+    }
+    if (rc != 0) {
+        (void)wasmos_xfer_buffer_release(g_spawn_buffer);
+        g_spawn_buffer = -1;
+        explorer_set_statusf_error("Cannot start", path, rc);
+        return;
+    }
+    g_spawn_inflight_id = g_spawn_request_id++;
+    str_copy(g_spawn_name, sizeof(g_spawn_name), strrchr(path, '/') + 1);
+    snprintf(line, sizeof(line), "Starting %s ...", g_spawn_name);
+    ui_component_set_text(&g_ctx, g_status_id, line);
     ui_mark_dirty(&g_ctx);
 }
 
-static void explorer_activate_entry(ui_context_t* ctx, int32_t component_id, int32_t item_index,
-                                    void* user) {
-    (void)ctx;
-    (void)component_id;
-    (void)user;
-    if (item_index < 0 || item_index >= g_entry_count) {
+static void explorer_proc_on_message(const wasmos_ipc_message_t* msg) {
+    char line[EXPLORER_PATH_MAX + 64];
+    if (g_spawn_inflight_id == 0 || msg->request_id != g_spawn_inflight_id) {
         return;
     }
+    g_spawn_inflight_id = 0;
+    (void)wasmos_xfer_buffer_release(g_spawn_buffer);
+    g_spawn_buffer = -1;
+    if (msg->type == PROC_IPC_RESP && msg->arg0 > 0) {
+        snprintf(line, sizeof(line), "Started %s (pid %d)", g_spawn_name, (int)msg->arg0);
+        explorer_set_status(line);
+        return;
+    }
+    explorer_set_statusf_error("Cannot start",
+                               g_spawn_name,
+                               msg->type == PROC_IPC_ERROR && msg->arg1 < 0
+                                   ? msg->arg1
+                                   : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
+}
 
+/* --- UI actions ---------------------------------------------------------- */
+
+static int32_t explorer_list_selected(void) {
     ui_component_t* list = ui_component_by_id(&g_ctx, g_list_id);
-    if (list && list->type == UI_COMPONENT_LIST_VIEW && list->component_data) {
-        ((ui_list_view_data_t*)list->component_data)->list.selected = item_index;
+    if (!list || list->type != UI_COMPONENT_LIST_VIEW || !list->component_data) {
+        return -1;
     }
-
-    explorer_open_selected(&g_ctx, g_open_button_id, NULL);
+    int32_t sel = ((ui_list_view_data_t*)list->component_data)->list.selected;
+    return (sel >= 0 && sel < g_entries.count) ? sel : -1;
 }
 
-static void explorer_open_tree_selected(void) {
-    const int32_t index = explorer_tree_selected_index();
-    if (index < 0 || index >= g_tree_count)
-        return;
-    if (explorer_fs_chdir_abs(g_tree_nodes[index].path) != 0) {
-        explorer_set_status("Open tree folder failed");
-        ui_mark_dirty(&g_ctx);
+static void explorer_activate(int32_t index) {
+    char path[EXPLORER_PATH_MAX];
+    const explorer_entry_t* entry;
+    if (index < 0 || index >= g_entries.count) {
+        explorer_set_status("Select an item first");
         return;
     }
-    strncpy(g_current_path, g_tree_nodes[index].path, sizeof(g_current_path) - 1);
-    g_current_path[sizeof(g_current_path) - 1] = '\0';
-    (void)explorer_reload();
-}
-
-static void explorer_activate_tree(ui_context_t* ctx, int32_t component_id, int32_t item_index,
-                                   void* user) {
-    ui_component_t* list;
-
-    (void)ctx;
-    (void)component_id;
-    (void)user;
-    if (item_index < 0 || item_index >= g_tree_count)
-        return;
-    list = ui_component_by_id(&g_ctx, g_tree_id);
-    if (list && list->type == UI_COMPONENT_TREE_VIEW && list->component_data) {
-        ((ui_tree_view_data_t*)list->component_data)->list.selected = item_index;
-    }
-    explorer_open_tree_selected();
-}
-
-static void explorer_secondary_click(ui_context_t* ctx, int32_t component_id, int32_t item_index,
-                                     void* user) {
-    char status[128];
-
-    (void)ctx;
-    (void)component_id;
-    (void)user;
-    if (item_index < 0 || item_index >= g_entry_count) {
+    entry = &g_entries.items[index];
+    if (explorer_path_join(path, sizeof(path), g_current_path, entry->name) != 0) {
+        explorer_set_statusf_error("Cannot open", entry->name, WASMOS_ERR_FS_PATH_TOO_LONG);
         return;
     }
-    snprintf(
-        status, sizeof(status), "Context menu not implemented for %s", g_entries[item_index].name);
-    explorer_set_status(status);
-    ui_mark_dirty(&g_ctx);
+    if (entry->is_dir) {
+        explorer_navigate(path);
+    } else if (explorer_ends_with(entry->name, ".wap")) {
+        explorer_spawn(path);
+    } else if (g_step == STEP_IDLE && g_fs_endpoint >= 0) {
+        explorer_fs_start(STEP_STAT, path);
+    }
 }
 
-static void explorer_go_up(ui_context_t* ctx, int32_t id, void* user) {
+static void explorer_on_open(ui_context_t* ctx, int32_t id, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
-
-    if (explorer_chdir_name("..") != 0) {
-        explorer_set_status("Up failed");
-        ui_mark_dirty(&g_ctx);
-        return;
-    }
-    explorer_path_pop();
-    (void)explorer_reload();
+    explorer_activate(explorer_list_selected());
 }
 
-static void explorer_refresh(ui_context_t* ctx, int32_t id, void* user) {
+static void explorer_on_up(ui_context_t* ctx, int32_t id, void* user) {
+    char parent[EXPLORER_PATH_MAX];
     (void)ctx;
     (void)id;
     (void)user;
-    (void)explorer_reload();
+    explorer_path_parent(parent, sizeof(parent), g_current_path);
+    explorer_navigate(parent);
+}
+
+static void explorer_on_refresh(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    explorer_navigate(g_current_path);
+}
+
+static void explorer_on_list_activate(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    explorer_activate(index);
+}
+
+static void explorer_on_tree_activate(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    if (index >= 0 && index < g_tree_count) {
+        explorer_navigate(g_tree_nodes[index].path);
+    }
+}
+
+/* --- Window -------------------------------------------------------------- */
+
+static void explorer_style_button(int32_t id, int32_t width, uint32_t bg, const char* text) {
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    if (!c) {
+        return;
+    }
+    c->preferred_h = width; /* a row reads preferred_h as the width */
+    c->bg_color = bg;
+    c->fg_color = COLOR_TEXT;
+    c->border_px = 1;
+    c->border_color = COLOR_BORDER;
+    c->clickable = 1;
+    ui_component_set_text(&g_ctx, id, text);
 }
 
 static int explorer_init_ui(int32_t proc_endpoint, int32_t reply_endpoint) {
     ui_component_t* root;
-    ui_component_t* path_label;
-    ui_component_t* status_label;
-    ui_component_t* open_button;
-    ui_component_t* up_button;
-    ui_component_t* refresh_button;
-    ui_component_t* toolbar_row;
-    ui_component_t* body_row;
-    ui_component_t* tree_list;
-    ui_component_t* content_panel;
-    ui_component_t* list;
+    ui_component_t* c;
 
     if (ui_init(&g_ctx, proc_endpoint, reply_endpoint, EXPLORER_W, EXPLORER_H) != 0) {
         return -1;
     }
     (void)ui_window_set_title(&g_ctx, "Explorer");
-
     root = ui_component_by_id(&g_ctx, g_ctx.root_id);
     if (!root) {
         return -1;
     }
-    root->bg_color = 0xFF192230u;
-    root->padding_px = 10;
-    root->gap_px = 8;
+    root->bg_color = COLOR_WINDOW;
+    root->padding_px = 0;
+    root->gap_px = 0;
 
-    g_path_label_id = ui_component_create_label(&g_ctx);
-    g_toolbar_row_id = ui_component_create_row(&g_ctx);
-    g_open_button_id = ui_component_create_button(&g_ctx);
-    g_up_button_id = ui_component_create_button(&g_ctx);
-    g_refresh_button_id = ui_component_create_button(&g_ctx);
-    g_body_row_id = ui_component_create_row(&g_ctx);
+    g_toolbar_id = ui_component_create_row(&g_ctx);
+    g_up_id = ui_component_create_button(&g_ctx);
+    g_refresh_id = ui_component_create_button(&g_ctx);
+    g_open_id = ui_component_create_button(&g_ctx);
+    g_path_id = ui_component_create_label(&g_ctx);
+    g_body_id = ui_component_create_row(&g_ctx);
     g_tree_id = ui_component_create_tree_view(&g_ctx);
-    g_content_panel_id = ui_component_create_panel(&g_ctx);
     g_list_id = ui_component_create_list_view(&g_ctx);
-    g_status_label_id = ui_component_create_label(&g_ctx);
-    if (g_path_label_id < 0 || g_toolbar_row_id < 0 || g_open_button_id < 0 || g_up_button_id < 0 ||
-        g_refresh_button_id < 0 || g_body_row_id < 0 || g_tree_id < 0 || g_content_panel_id < 0 ||
-        g_list_id < 0 || g_status_label_id < 0) {
+    g_status_id = ui_component_create_label(&g_ctx);
+    if (g_toolbar_id < 0 || g_up_id < 0 || g_refresh_id < 0 || g_open_id < 0 || g_path_id < 0 ||
+        g_body_id < 0 || g_tree_id < 0 || g_list_id < 0 || g_status_id < 0) {
         return -1;
     }
 
-    path_label = ui_component_by_id(&g_ctx, g_path_label_id);
-    toolbar_row = ui_component_by_id(&g_ctx, g_toolbar_row_id);
-    open_button = ui_component_by_id(&g_ctx, g_open_button_id);
-    up_button = ui_component_by_id(&g_ctx, g_up_button_id);
-    refresh_button = ui_component_by_id(&g_ctx, g_refresh_button_id);
-    body_row = ui_component_by_id(&g_ctx, g_body_row_id);
-    tree_list = ui_component_by_id(&g_ctx, g_tree_id);
-    content_panel = ui_component_by_id(&g_ctx, g_content_panel_id);
-    list = ui_component_by_id(&g_ctx, g_list_id);
-    status_label = ui_component_by_id(&g_ctx, g_status_label_id);
-    if (!path_label || !toolbar_row || !open_button || !up_button || !refresh_button || !body_row ||
-        !tree_list || !content_panel || !list || !status_label) {
-        return -1;
-    }
+    /* Toolbar: navigation buttons, then the path field taking the rest. */
+    c = ui_component_by_id(&g_ctx, g_toolbar_id);
+    c->preferred_h = EXPLORER_TOOLBAR_H;
+    c->bg_color = COLOR_BAR;
+    c->padding_px = 8;
+    c->gap_px = 6;
+    c->border_px = 0;
+    explorer_style_button(g_up_id, EXPLORER_UP_W, COLOR_BUTTON, "Up");
+    explorer_style_button(g_refresh_id, EXPLORER_REFRESH_W, COLOR_BUTTON, "Refresh");
+    explorer_style_button(g_open_id, EXPLORER_OPEN_W, COLOR_ACCENT, "Open");
+    c = ui_component_by_id(&g_ctx, g_path_id);
+    c->bg_color = COLOR_FIELD;
+    c->fg_color = COLOR_TEXT;
+    c->border_px = 1;
+    c->border_color = COLOR_BORDER;
+    c->padding_px = 10;
+    ui_component_set_text(&g_ctx, g_path_id, g_current_path);
 
-    path_label->preferred_h = EXPLORER_PATH_H;
-    path_label->bg_color = 0xFF233146u;
-    path_label->padding_px = 6;
-    path_label->fg_color = 0xFFFFFFFFu;
+    /* Body: folder tree, then the entries taking the rest. The row's own fill
+     * shows between them, so it carries the window colour. */
+    c = ui_component_by_id(&g_ctx, g_body_id);
+    c->preferred_h = EXPLORER_BODY_H;
+    c->bg_color = COLOR_WINDOW;
+    c->padding_px = 8;
+    c->gap_px = 8;
+    c->border_px = 0;
+    c = ui_component_by_id(&g_ctx, g_tree_id);
+    c->preferred_h = EXPLORER_SIDEBAR_W;
+    c->bg_color = COLOR_LIST;
+    c->border_px = 1;
+    c->border_color = COLOR_BORDER;
+    c->padding_px = 4;
+    c = ui_component_by_id(&g_ctx, g_list_id);
+    c->bg_color = COLOR_LIST;
+    c->border_px = 1;
+    c->border_color = COLOR_BORDER;
+    c->padding_px = 4;
 
-    toolbar_row->preferred_h = EXPLORER_TOOLBAR_H;
-    toolbar_row->bg_color = 0x00000000u;
-    toolbar_row->border_px = 0;
-    toolbar_row->padding_px = 0;
-    toolbar_row->gap_px = 8;
+    c = ui_component_by_id(&g_ctx, g_status_id);
+    c->preferred_h = EXPLORER_STATUS_H;
+    c->bg_color = COLOR_BAR;
+    c->fg_color = COLOR_MUTED;
+    c->padding_px = 10;
+    c->border_px = 0;
 
-    open_button->preferred_h = 132;
-    open_button->bg_color = 0xFF2B5E72u;
-    open_button->fg_color = 0xFFFFFFFFu;
-    open_button->clickable = 1;
+    ui_component_set_button_action(&g_ctx, g_up_id, explorer_on_up, NULL);
+    ui_component_set_button_action(&g_ctx, g_refresh_id, explorer_on_refresh, NULL);
+    ui_component_set_button_action(&g_ctx, g_open_id, explorer_on_open, NULL);
+    ui_component_set_list_view_activate_action(&g_ctx, g_tree_id, explorer_on_tree_activate, NULL);
+    ui_component_set_list_view_activate_action(&g_ctx, g_list_id, explorer_on_list_activate, NULL);
 
-    up_button->preferred_h = 92;
-    up_button->bg_color = 0xFF31475Fu;
-    up_button->fg_color = 0xFFFFFFFFu;
-    up_button->clickable = 1;
-
-    refresh_button->preferred_h = 108;
-    refresh_button->bg_color = 0xFF31475Fu;
-    refresh_button->fg_color = 0xFFFFFFFFu;
-    refresh_button->clickable = 1;
-
-    body_row->preferred_h = explorer_body_height();
-    body_row->bg_color = 0x00000000u;
-    body_row->border_px = 0;
-    body_row->padding_px = 0;
-    body_row->gap_px = 10;
-
-    tree_list->preferred_h = EXPLORER_SIDEBAR_W;
-    tree_list->bg_color = 0xFF16212Eu;
-    tree_list->border_color = 0xFF58708Du;
-    tree_list->border_px = 1;
-    tree_list->padding_px = 4;
-
-    content_panel->preferred_h = 0;
-    content_panel->bg_color = 0x00000000u;
-    content_panel->border_px = 0;
-    content_panel->padding_px = 0;
-    content_panel->gap_px = 0;
-
-    list->preferred_h = explorer_body_height();
-    list->bg_color = 0xFF1B2535u;
-    list->border_color = 0xFF58708Du;
-    list->border_px = 1;
-    list->padding_px = 4;
-
-    status_label->preferred_h = EXPLORER_STATUS_H;
-    status_label->bg_color = 0xFF1F2B3Eu;
-    status_label->padding_px = 6;
-    status_label->fg_color = 0xFFBFD2E6u;
-
-    ui_component_set_text(&g_ctx, g_open_button_id, "Open Selected");
-    ui_component_set_text(&g_ctx, g_up_button_id, "Up");
-    ui_component_set_text(&g_ctx, g_refresh_button_id, "Refresh");
-
-    ui_component_set_button_action(&g_ctx, g_open_button_id, explorer_open_selected, NULL);
-    ui_component_set_button_action(&g_ctx, g_up_button_id, explorer_go_up, NULL);
-    ui_component_set_button_action(&g_ctx, g_refresh_button_id, explorer_refresh, NULL);
-    ui_component_set_list_view_activate_action(&g_ctx, g_tree_id, explorer_activate_tree, NULL);
-    ui_component_set_list_view_activate_action(&g_ctx, g_list_id, explorer_activate_entry, NULL);
-    ui_component_set_list_view_secondary_click_action(
-        &g_ctx, g_list_id, explorer_secondary_click, NULL);
-
-    (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_path_label_id);
-    (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_toolbar_row_id);
-    (void)ui_component_append_child(&g_ctx, g_toolbar_row_id, g_open_button_id);
-    (void)ui_component_append_child(&g_ctx, g_toolbar_row_id, g_up_button_id);
-    (void)ui_component_append_child(&g_ctx, g_toolbar_row_id, g_refresh_button_id);
-    (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_body_row_id);
-    (void)ui_component_append_child(&g_ctx, g_body_row_id, g_tree_id);
-    (void)ui_component_append_child(&g_ctx, g_body_row_id, g_content_panel_id);
-    (void)ui_component_append_child(&g_ctx, g_content_panel_id, g_list_id);
-    (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_status_label_id);
+    (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_toolbar_id);
+    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_up_id);
+    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_refresh_id);
+    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_open_id);
+    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_path_id);
+    (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_body_id);
+    (void)ui_component_append_child(&g_ctx, g_body_id, g_tree_id);
+    (void)ui_component_append_child(&g_ctx, g_body_id, g_list_id);
+    (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_status_id);
     return 0;
 }
 
-int main(int argc, char** argv) {
-    const int32_t proc_endpoint = wasmos_startup_arg(0);
-    const int32_t reply_endpoint = wasmos_ipc_create_endpoint();
-    int32_t have_root_cwd = 0;
-    g_fs_reply_endpoint = wasmos_ipc_create_endpoint();
-    g_proc_reply_endpoint = wasmos_ipc_create_endpoint();
+/* Handle everything already queued on the three endpoints, without blocking. */
+static void explorer_pump(void) {
+    wasmos_ipc_message_t msg;
+    int progressed;
+    do {
+        progressed = 0;
+        while (!g_ctx.close_requested && wasmos_ipc_drain(g_ctx.event_endpoint) > 0) {
+            wasmos_ipc_message_read_last(&msg);
+            (void)ui_loop_handle_ipc(&g_ctx, &msg);
+            progressed = 1;
+        }
+        while (wasmos_ipc_drain(g_fs_reply_endpoint) > 0) {
+            wasmos_ipc_message_read_last(&msg);
+            explorer_fs_on_message(&msg);
+            progressed = 1;
+        }
+        while (wasmos_ipc_drain(g_proc_reply_endpoint) > 0) {
+            wasmos_ipc_message_read_last(&msg);
+            explorer_proc_on_message(&msg);
+            progressed = 1;
+        }
+    } while (progressed && !g_ctx.close_requested);
+}
 
-    char arg_buf[64];
+int main(void) {
+    char arg_buf[EXPLORER_PATH_MAX + 8];
     char* args[4];
+    const char* start_dir = "/";
     const int arg_count = wasmos_startup_argv(arg_buf, sizeof(arg_buf), args, 4);
+    const int32_t reply_endpoint = wasmos_ipc_create_endpoint();
+    int status = 0;
 
-    (void)argc;
-    (void)argv;
     for (int i = 1; i < arg_count; ++i) {
         if (strcmp(args[i], "-v") == 0) {
             g_verbose = 1;
+        } else if (args[i][0] == '/') {
+            start_dir = args[i];
         }
     }
-    g_proc_endpoint = proc_endpoint;
-
-    if (proc_endpoint <= 0 || reply_endpoint < 0 || g_fs_reply_endpoint < 0 ||
+    g_proc_endpoint = wasmos_startup_arg(0);
+    g_fs_reply_endpoint = wasmos_ipc_create_endpoint();
+    g_proc_reply_endpoint = wasmos_ipc_create_endpoint();
+    if (g_proc_endpoint <= 0 || reply_endpoint < 0 || g_fs_reply_endpoint < 0 ||
         g_proc_reply_endpoint < 0) {
         return 1;
     }
-    if (explorer_init_ui(proc_endpoint, reply_endpoint) != 0) {
+    if (explorer_init_ui(g_proc_endpoint, reply_endpoint) != 0) {
         ui_destroy(&g_ctx);
         return 1;
     }
-    if (explorer_chdir_root() != 0) {
-        explorer_set_status("FS unavailable");
-        ui_mark_dirty(&g_ctx);
-    } else {
-        have_root_cwd = 1;
-    }
-    if (ui_loop_drain(&g_ctx) != 0) {
+    g_select = wasmos_ipc_select_create();
+    if (g_select <= 0 || wasmos_ipc_select_add(g_select, g_ctx.event_endpoint) != 0 ||
+        wasmos_ipc_select_add(g_select, g_fs_reply_endpoint) != 0 ||
+        wasmos_ipc_select_add(g_select, g_proc_reply_endpoint) != 0) {
         ui_destroy(&g_ctx);
         return 1;
-    }
-    if (have_root_cwd) {
-        (void)explorer_reload();
-        if (ui_loop_drain(&g_ctx) != 0) {
-            ui_destroy(&g_ctx);
-            return 1;
-        }
     }
 
-    while (!g_ctx.close_requested) {
-        (void)ui_wait_and_handle(&g_ctx);
+    g_fs_endpoint = wasmos_fs_endpoint();
+    explorer_navigate(start_dir);
+
+    for (;;) {
+        explorer_pump();
+        if (g_ctx.close_requested) {
+            break;
+        }
         if (ui_loop_drain(&g_ctx) != 0) {
+            status = 1;
+            break;
+        }
+        if (wasmos_ipc_select_wait(g_select) < 0) {
+            status = 1;
             break;
         }
     }
 
+    (void)wasmos_ipc_select_destroy(g_select);
     ui_destroy(&g_ctx);
-    return 0;
+    return status;
 }

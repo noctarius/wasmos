@@ -2464,6 +2464,16 @@ linked feature documents for rationale and rollout plans.
   down.
 - The vt forwards Ctrl, Shift and AltGr presses and releases on `vt-0` as keys of
   their own, so a gfx app can bind a modifier.
+- `explorer [-v] [directory]` (`src/utils/explorer`) is the graphical file
+  browser: a folder tree expanded along the current path, the directory's
+  entries sorted folders first, and a toolbar with Up, Refresh, Open and the
+  path. It never blocks on a reply: one select set watches the compositor's
+  event endpoint and the fs-manager and process-manager reply endpoints, and
+  each answer advances a step machine (CHDIR, READDIR, tree levels, back to the
+  displayed directory). A navigation started while another is in flight
+  replaces it. A `.wap` starts detached (`PROC_SPAWN_PATH_FLAG_DETACH`, so the
+  PM reaps it) and inherits the displayed directory as its cwd. `-v` writes each
+  status line to the console; `tests/test_explorer.py` drives it that way.
 
 ## Applications and Language Support
 

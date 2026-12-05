@@ -34,6 +34,8 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 
 # A successful listing of the root, as explorer -v reports it.
 ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
+# A successful listing of /boot, under the canonical path fs-manager resolved.
+BOOT_LISTED = re.compile(rb"explorer: /boot: \d+ items?")
 # What explorer reported when its first CHDIR was refused.
 FS_UNAVAILABLE = b"FS unavailable"
 
@@ -75,6 +77,18 @@ class ExplorerTest(unittest.TestCase):
         self.assertTrue(
             listed,
             f"explorer never reported a listing of /\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def test_opens_the_directory_it_is_started_in(self):
+        """A start directory reaches fs-manager as a CHDIR with a path, and the
+        window shows the path fs-manager resolved it to: a trailing slash and a
+        doubled one are gone."""
+        start = self.session.send_command("spawn explorer -v //boot/")
+        listed = self.session.expect_from(start, BOOT_LISTED, timeout_s=60)
+        self.assertTrue(
+            listed,
+            f"explorer never reported a listing of /boot\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
 

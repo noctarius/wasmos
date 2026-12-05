@@ -163,8 +163,10 @@ static char g_spawn_queued_path[EXPLORER_PATH_MAX];
 /* Set when a READDIR stream could not be stored whole; the listing then fails
  * rather than showing a truncated one. */
 static int32_t g_stream_failed = 0;
-/* Set when the status line changed; -v prints it after the next present. */
+/* Set when the status line changed; -v prints it after the next present.
+ * g_status_frame is ui_context_t.presented_frames when it changed. */
 static int32_t g_status_unprinted = 0;
+static uint32_t g_status_frame = 0;
 
 static explorer_tree_node_t* g_tree_nodes = NULL;
 static int32_t g_tree_count = 0;
@@ -181,6 +183,7 @@ static void explorer_set_status(const char* text) {
     ui_component_set_text(&g_ctx, g_status_id, text ? text : "");
     ui_mark_dirty(&g_ctx);
     g_status_unprinted = 1;
+    g_status_frame = g_ctx.presented_frames;
 }
 
 /* -v: write the status line once the frame showing it has been presented, so
@@ -189,7 +192,9 @@ static void explorer_set_status(const char* text) {
 static void explorer_print_status(void) {
     ui_component_t* c = ui_component_by_id(&g_ctx, g_status_id);
     const ui_text_data_t* td = c ? (const ui_text_data_t*)c->component_data : NULL;
-    if (!g_verbose || !g_status_unprinted) {
+    /* Only a frame the compositor accepted counts: a present refused during a
+     * resize leaves presented_frames where it was. */
+    if (!g_verbose || !g_status_unprinted || g_ctx.presented_frames == g_status_frame) {
         return;
     }
     g_status_unprinted = 0;
@@ -638,8 +643,10 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
 
     /* A navigation queued meanwhile wins over whatever this one had left,
      * except a STAT, whose answer the user asked for; explorer_run_queued
-     * starts it. */
-    if (g_nav_queued && step != STEP_STAT) {
+     * starts it. Not while a spawn is queued: the chain must run to its
+     * RESTORE first, or the spawn would start in whatever directory the tree
+     * walk left behind. */
+    if (g_nav_queued && step != STEP_STAT && !g_spawn_queued) {
         explorer_fs_release_buffer();
         return;
     }

@@ -60,6 +60,7 @@ ARCH = {
             "arch/aarch64/irq_aarch64.c",
             "arch/aarch64/timer_aarch64.c",
             "arch/aarch64/acpi_aarch64.c",
+            "arch/aarch64/acpi_tables_aarch64.c",
             "arch/aarch64/pci_cfg_aarch64.c",
             "arch/aarch64/its_aarch64.c",
             "arch/aarch64/msi_aarch64.c",

@@ -26,14 +26,15 @@ cpu_local_t g_cpus[WASMOS_MAX_CPUS];
 uint32_t g_cpu_count = 1;
 
 /* Exception level _start was entered at (1 or 2), stored by entry.S. It
- * selects the PSCI conduit: firmware below an EL2 entry answers SMC, a
- * hypervisor below an EL1 entry answers HVC.
- * TODO: read the conduit from the FADT ARM boot flags instead. */
+ * selects the PSCI conduit when the FADT declares none (platform_aarch64.c):
+ * firmware below an EL2 entry answers SMC, a hypervisor below an EL1 entry
+ * answers HVC. */
 uint32_t aarch64_boot_el;
 
 /* Point TPIDR_EL1 at the boot CPU's slot, so cpu_local() resolves on an SMP
- * build, and bring the interrupt controller up with every interrupt disabled.
- * entry.S installed the exception vectors before kmain. */
+ * build, and set up the interrupt layer's bookkeeping (irq_init); the GIC
+ * itself comes up in irq_late_init, once the ACPI MADT can be read. entry.S
+ * installed the exception vectors before kmain. */
 void cpu_init(void) {
     cpu_local_t* bsp = &g_cpus[0];
     uint64_t mpidr;

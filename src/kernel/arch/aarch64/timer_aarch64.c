@@ -16,9 +16,12 @@
  * arch_timer_start on the boot CPU before any secondary starts. */
 static uint64_t g_timer_interval;
 
-/* Start the calling CPU's virtual timer one interval from now and enable its
- * PPI on this CPU's redistributor. The timer and the PPI are per CPU. */
-static void timer_start_this_cpu(void) {
+/* Start the calling CPU's virtual timer one interval from now. The timer and
+ * its PPI are per CPU; the PPI is enabled separately (aarch64_timer_enable_ppi),
+ * because the boot CPU starts its timer in timer_init, before irq_late_init
+ * brings the GIC up from the MADT. The timer's output is level-sensitive, so a
+ * deadline that passes before the PPI is enabled is delivered once it is. */
+static void timer_program_this_cpu(void) {
     uint64_t now;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
     __asm__ volatile("msr cntv_cval_el0, %0\n"
@@ -26,6 +29,11 @@ static void timer_start_this_cpu(void) {
                      "isb" ::"r"(now + g_timer_interval),
                      "r"((uint64_t)CNTV_CTL_ENABLE)
                      : "memory");
+}
+
+/* Enable the calling CPU's tick PPI on its redistributor. The boot CPU's comes
+ * from irq_late_init, once gic_init has run. */
+void aarch64_timer_enable_ppi(void) {
     gic_enable_ppi(TIMER_VIRT_PPI);
 }
 
@@ -33,16 +41,18 @@ void arch_timer_start(uint32_t hz) {
     uint64_t freq;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     g_timer_interval = freq / hz;
-    timer_start_this_cpu();
+    timer_program_this_cpu();
     klog_printf("[timer] generic timer freq=%llu hz=%u interval=%llu\n",
                 (unsigned long long)freq,
                 (unsigned int)hz,
                 (unsigned long long)g_timer_interval);
 }
 
-/* A secondary CPU's tick, at the rate arch_timer_start chose. */
+/* A secondary CPU's tick, at the rate arch_timer_start chose. Secondaries
+ * start after the GIC is up, so their PPI is enabled at once. */
 void aarch64_timer_start_secondary(void) {
-    timer_start_this_cpu();
+    timer_program_this_cpu();
+    aarch64_timer_enable_ppi();
 }
 
 /* Arm the next tick, one interval after the previous deadline; a deadline

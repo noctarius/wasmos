@@ -105,6 +105,14 @@ which is dropped on each switch into it (`paging.c`, `context_switch.S`;
 
 The GICv3 distributor and redistributor (`gic_aarch64.c`) deliver device
 interrupts as SPIs and the tick from the EL1 virtual timer (`timer_aarch64.c`).
+The distributor and the ITS come from the ACPI MADT (`acpi_madt_gic`,
+`acpi_tables_aarch64.c`), and each CPU's redistributor is looked up in it --
+in every GICR discovery range, or at the frame the CPU's GICC entry names. The
+GIC is therefore brought up in `irq_late_init`, once the memory manager's direct
+map reaches the tables, rather than in `cpu_init`; `timer_init` runs before it
+and only programs the boot CPU's timer, whose PPI `irq_late_init` enables after
+`gic_init` (interrupts are masked until both have run). A MADT that names no
+GIC leaves QEMU virt's addresses.
 An `irq_line` in `irq.h` is the GIC INTID on aarch64; routing goes through the
 same arch-neutral sharing layer as on x86_64, with a slot table in
 `irq_aarch64.c`. The PL011 routes its SPI, and a PCI driver on its INTx
@@ -139,8 +147,8 @@ is [28-smp.md](28-smp.md).
   `paging_init`, not the bootstrap tables), its stack and its `cpu_id`. It takes
   the same EL2-to-EL1 path and MAIR/TCR setup as the boot CPU (shared macros),
   turns the MMU on and calls `smp_ap_c_entry`.
-- **Per-CPU interrupt state.** Each CPU finds its own redistributor among the
-  contiguous frames at QEMU virt's GICR base by matching MPIDR against
+- **Per-CPU interrupt state.** Each CPU finds its own redistributor through the
+  MADT (its GICR ranges, or its GICC entry) by matching MPIDR against
   `GICR_TYPER` (`gic_cpu_init`), records it in `cpu_local()->arch.gicr_base`,
   and enables its own virtual-timer PPI, so every CPU runs its own scheduler
   tick. SPIs are routed to the boot CPU and the ITS collection targets its
@@ -205,8 +213,10 @@ CMOS, 16550 and bochs rules are x86_64's alone.
 
 ### Console and Kernel Log
 
-QEMU virt has one UART. The kernel drives the PL011 for its own early output
-(`platform_aarch64.c`) until the vt takes it over; user-space console I/O is the
+QEMU virt has one UART. The kernel drives the console UART the firmware's SPCR
+names -- passed by the loader in `boot_info`, so it is right from the first
+byte -- for its own early output (`platform_aarch64.c`) until the vt takes it
+over; user-space console I/O is the
 `pl011` driver's. The kernel log goes to the virtio console port
 (`char/virtio_serial`), which the harness captures as `syslog.log`; x86_64's
 `log.serial=com2` has no aarch64 counterpart.
@@ -234,7 +244,8 @@ The real-time clock is a Kconfig choice, "Real-time clock (aarch64)":
 shared rtc core (`src/drivers/rtc/core/`), as the x86_64 CMOS driver is; the
 rule for the chosen one is appended by `RTC_RULES` in `scripts/system/BUILD.py`.
 `halt` and `reboot` go through PSCI (`SYSTEM_OFF`, `SYSTEM_RESET`), over the
-conduit the firmware's entry level selects (`cpu_aarch64.c`).
+conduit the FADT's ARM boot flags declare (`platform_aarch64.c`), or the one the
+firmware's entry level implies when the FADT declares none.
 
 ### Building and Testing
 
@@ -267,5 +278,9 @@ hold over ATA and over virtio-blk.
   TODO).
 - Runtime mode setting through virtio-gpu, and virtio-gpu 3D.
 - A framebuffer for firmware without a GOP (x86_64's 0xCF8 scan has no
-  counterpart), and console discovery from the SPCR in the kernel.
+  counterpart).
+- PCI INTx routing from the host bridge's ACPI `_PRT`, which needs an AML
+  interpreter; QEMU virt's fixed swizzle is used (`pci_cfg_aarch64.c`).
+- Devices above the direct map's device GiB: a GIC there is refused, an ITS or
+  a console UART there is left unused rather than mapped.
 - CI coverage of the UEFI clock choice.

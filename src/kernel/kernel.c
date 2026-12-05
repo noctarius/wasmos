@@ -1,4 +1,5 @@
 #include "boot.h"
+#include "arch/arch_platform.h"
 #include "cpu.h"
 #include "ipc.h"
 #include "memory.h"
@@ -267,6 +268,7 @@ void kmain(boot_info_t* boot_info) {
     uint32_t idle_pid = 0;
     uint32_t init_pid = 0;
 
+    arch_platform_early_init(boot_info);
     serial_init();
     klog_write("[kernel] kmain\n");
     if (!boot_info || boot_info->version != BOOT_INFO_VERSION ||

@@ -100,6 +100,54 @@ static int guid_eq(const EFI_GUID* a, const EFI_GUID* b) {
     return 1;
 }
 
+static void* memcpy8(void* dst, const void* src, UINTN n);
+
+/* The console UART named by the ACPI SPCR table reachable from `rsdp`: its
+ * register base and interface type, when the table exists and gives its
+ * address in system memory space (a Generic Address Structure with space id 0).
+ * Walks the XSDT, or the RSDT under ACPI 1.0. Runs before ExitBootServices,
+ * while the firmware's identity map still covers its tables. Returns 1 and
+ * fills both outputs, or 0. */
+static int find_spcr_console(const void* rsdp, UINT64* out_base, UINT32* out_type) {
+    const acpi_rsdp_t* desc = (const acpi_rsdp_t*)rsdp;
+    if (!desc || !out_base || !out_type) {
+        return 0;
+    }
+    int wide = desc->revision >= 2 && desc->xsdt_address != 0;
+    const UINT8* root = (const UINT8*)(UINTN)(wide ? desc->xsdt_address : desc->rsdt_address);
+    if (!root) {
+        return 0;
+    }
+    UINT32 root_len = *(const UINT32*)(root + 4);
+    UINT32 entry_size = wide ? 8u : 4u;
+    if (root_len < 36u) {
+        return 0;
+    }
+    for (UINT32 off = 36u; off + entry_size <= root_len; off += entry_size) {
+        UINT64 addr = 0;
+        memcpy8(&addr, root + off, entry_size);
+        const UINT8* table = (const UINT8*)(UINTN)addr;
+        if (!table || table[0] != 'S' || table[1] != 'P' || table[2] != 'C' || table[3] != 'R') {
+            continue;
+        }
+        /* SPCR: interface type at byte 36, then the base address as a Generic
+         * Address Structure at byte 40 (space id, bit width, bit offset,
+         * access size, then the 64-bit address at byte 44). */
+        if (*(const UINT32*)(table + 4) < 52u || table[40] != 0u) {
+            return 0;
+        }
+        UINT64 base = 0;
+        memcpy8(&base, table + 44, sizeof(base));
+        if (base == 0) {
+            return 0;
+        }
+        *out_base = base;
+        *out_type = table[36];
+        return 1;
+    }
+    return 0;
+}
+
 static void* find_acpi_rsdp(EFI_SYSTEM_TABLE* system, UINT32* out_len) {
     static const EFI_GUID acpi20_guid = {
         0x8868e871, 0xe4f1, 0x11d3, {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
@@ -1226,6 +1274,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* system) {
         boot_info->module_entry_size = sizeof(boot_module_t);
         boot_info->rsdp = rsdp;
         boot_info->rsdp_length = rsdp_length;
+        if (rsdp &&
+            find_spcr_console(rsdp, &boot_info->console_uart_base, &boot_info->console_uart_type)) {
+            boot_info->flags |= BOOT_INFO_FLAG_CONSOLE_UART_PRESENT;
+        }
         boot_info->initfs = 0;
         boot_info->initfs_size = 0;
         boot_info->boot_config = 0;

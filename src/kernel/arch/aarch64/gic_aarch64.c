@@ -1,5 +1,5 @@
-/* gic_aarch64.c - GICv3 on QEMU virt: distributor, the boot CPU's
- * redistributor, and the system-register CPU interface (ARM IHI 0069).
+/* gic_aarch64.c - GICv3: distributor, each CPU's redistributor, and the
+ * system-register CPU interface (ARM IHI 0069).
  *
  * Every interrupt is Group 1 with affinity routing, except the stop SGI. The
  * machine has one security state (QEMU virt without secure=on reports
@@ -9,23 +9,34 @@
  * spins with interrupts masked. With two security states Group 0 belongs to the
  * secure world and the stop stays an ordinary Group 1 SGI.
  *
- * Each CPU has its own redistributor; gic_cpu_init finds it among the
- * contiguous frames at QEMU virt's GICR base and records it in cpu_local, and
- * every redistributor access below goes through the calling CPU's frame.
- * Device interrupts (SPIs) and the ITS collection target the boot CPU.
+ * The distributor is the one the ACPI MADT names (gic_set_platform, from
+ * irq_late_init), QEMU virt's until then. Each CPU has its own redistributor;
+ * gic_cpu_init finds it -- in the MADT's GICR discovery ranges, or, where it
+ * has none, at the frame the CPU's GICC entry names -- and records it in
+ * cpu_local, and every redistributor access below goes through the calling
+ * CPU's frame. Device interrupts (SPIs) and the ITS
+ * collection target the boot CPU.
  *
- * TODO: discover the distributor and redistributor bases from the ACPI MADT
- * (GICD/GICR entries) instead of QEMU virt's fixed addresses. */
+ * TODO: both are reached through the direct map, so a GIC above its device GiB
+ * (KERNEL_DIRECT_MAP_DEVICE_BYTES) is refused rather than mapped. */
 #include "gic_aarch64.h"
 
 #include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
 #include "arch/vm_layout.h"
+#include "acpi_aarch64.h"
 #include "cpu_local.h"
 
-#define GICR_PHYS 0x080A0000ULL
-#define GICD_BASE (KERNEL_HIGHER_HALF_BASE | 0x08000000ULL)
-#define GICR_REGION_BASE (KERNEL_HIGHER_HALF_BASE | GICR_PHYS)
+/* QEMU virt's distributor until gic_set_platform. */
+static uintptr_t g_gicd_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | 0x08000000ULL);
+/* QEMU virt's redistributor range, searched while there is no MADT. */
+#define GICR_VIRT_PHYS 0x080A0000ULL
+/* The MADT the redistributors are looked up in (gic_set_platform), or 0. */
+static const acpi_sdt_header_t* g_madt;
+/* Set once gic_init has brought the distributor and the boot CPU's interface
+ * up. */
+static uint8_t g_gic_up;
+#define GICD_BASE g_gicd_base
 /* The calling CPU's redistributor frame (RD_base) and its SGI/PPI frame. */
 #define GICR_BASE (cpu_local()->arch.gicr_base)
 #define GICR_SGI_BASE (GICR_BASE + 0x10000ULL)
@@ -95,6 +106,22 @@ static void gicd_wait_rwp(void) {
     }
 }
 
+/* A [phys, phys + bytes) window the direct map's device GiB covers. */
+static int gic_window_reachable(uint64_t phys, uint64_t bytes) {
+    return phys != 0u && bytes <= KERNEL_DIRECT_MAP_DEVICE_BYTES &&
+           phys <= KERNEL_DIRECT_MAP_DEVICE_BYTES - bytes;
+}
+
+int gic_set_platform(uint64_t gicd, const acpi_sdt_header_t* madt) {
+    /* A distributor spans 64 KiB. */
+    if (!gic_window_reachable(gicd, 0x10000u)) {
+        return -1;
+    }
+    g_gicd_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | gicd);
+    g_madt = madt;
+    return 0;
+}
+
 void gic_init(void) {
     /* Distributor: off while reprogrammed, every SPI disabled, then on with
      * affinity routing and Group 1. */
@@ -116,6 +143,7 @@ void gic_init(void) {
         g_gic_stop_fiq = 1;
     }
     (void)gic_cpu_init();
+    g_gic_up = 1;
 }
 
 static uint64_t gicr_frame_read64(uintptr_t frame, uint32_t reg) {
@@ -124,12 +152,20 @@ static uint64_t gicr_frame_read64(uintptr_t frame, uint32_t reg) {
     return lo | (hi << 32);
 }
 
-/* The redistributor whose GICR_TYPER.Affinity_Value (bits 63:32: Aff3, Aff2,
- * Aff1, Aff0) names `mpidr`, or 0. */
-static uintptr_t gicr_find(uint64_t mpidr) {
-    uint32_t affinity = (uint32_t)(((mpidr >> 32) & 0xFFu) << 24 | (mpidr & 0xFFFFFFu));
-    uintptr_t frame = (uintptr_t)GICR_REGION_BASE;
+/* The redistributor frame in [phys, phys + bytes) whose GICR_TYPER.Affinity_Value
+ * (bits 63:32: Aff3, Aff2, Aff1, Aff0) is `affinity`, or 0. A `bytes` of 0
+ * leaves the walk bounded by GICR_TYPER.Last alone; a range outside the direct
+ * map's device GiB is not walked. */
+static uintptr_t gicr_walk(uint64_t phys, uint64_t bytes, uint32_t affinity) {
+    if (!gic_window_reachable(phys, bytes != 0u ? bytes : GICR_FRAME_STRIDE)) {
+        return 0;
+    }
+    uintptr_t start = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | phys);
+    uintptr_t frame = start;
     for (uint32_t i = 0; i < GICR_MAX_FRAMES; ++i) {
+        if (bytes != 0u && frame - start >= (uintptr_t)bytes) {
+            break;
+        }
         uint64_t typer = gicr_frame_read64(frame, GICR_TYPER);
         if ((uint32_t)(typer >> 32) == affinity) {
             return frame;
@@ -138,6 +174,30 @@ static uintptr_t gicr_find(uint64_t mpidr) {
             break;
         }
         frame += (typer & GICR_TYPER_VLPIS) ? GICR_FRAME_STRIDE_VLPI : GICR_FRAME_STRIDE;
+    }
+    return 0;
+}
+
+/* The redistributor of the CPU with affinity `mpidr`, or 0: searched in every
+ * GICR discovery range the MADT lists, or, when it lists none, at the frame
+ * that CPU's GICC entry names (a GICC-described redistributor need not sit in
+ * a contiguous run with the others). Without a MADT, QEMU virt's range. */
+static uintptr_t gicr_find(uint64_t mpidr) {
+    uint32_t affinity = (uint32_t)(((mpidr >> 32) & 0xFFu) << 24 | (mpidr & 0xFFFFFFu));
+    if (!g_madt) {
+        return gicr_walk(GICR_VIRT_PHYS, 0, affinity);
+    }
+    uint64_t base = 0;
+    uint64_t bytes = 0;
+    uint32_t index = 0;
+    for (; acpi_madt_gicr_range(g_madt, index, &base, &bytes) == 0; ++index) {
+        uintptr_t frame = gicr_walk(base, bytes, affinity);
+        if (frame) {
+            return frame;
+        }
+    }
+    if (index == 0u && acpi_madt_gicc_redistributor(g_madt, mpidr, &base) == 0) {
+        return gicr_walk(base, GICR_FRAME_STRIDE, affinity);
     }
     return 0;
 }
@@ -195,6 +255,12 @@ void gic_enable_ppi(uint32_t intid) {
 }
 
 void gic_send_stop_others(void) {
+    /* Before gic_init the CPU interface's system registers are not enabled,
+     * and only the boot CPU runs (smp_init follows irq_late_init): there is
+     * nothing to stop, and an SGI write would fault inside a panic. */
+    if (!g_gic_up) {
+        return;
+    }
     if (!g_gic_stop_fiq) {
         gic_send_sgi_others(GIC_SGI_STOP);
         return;

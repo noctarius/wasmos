@@ -274,10 +274,14 @@ config WASMOS_FONTS_ALL_WEIGHTS
     default n
     help
       The font service loads Roboto, Roboto Mono and Roboto Serif Regular
-      (/boot/system/fonts/roboto*.ttf), and only those are installed by
+      (/boot/system/fonts/roboto*.ttf) and the Lucide icon font
+      (/boot/system/fonts/icons.ttf), and only those are installed by
       default. This also installs all 50 weights and italics of the three
-      families from scripts/system/fonts under /boot/system/fonts/roboto/
-      (about 8 MiB), for apps that open a font file themselves.
+      families under /boot/system/fonts/roboto/ (about 7 MiB), for apps that
+      open a font file themselves. The build generates every face from the
+      pinned upstream fonts (scripts/buildgen/font_sources.py), which it
+      downloads once into .cache/fonts; with this option that takes about a
+      minute and a half more.
 
 endmenu
 

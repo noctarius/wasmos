@@ -5,7 +5,7 @@
 //! rather than polls when idle.
 //!
 //! Object model.  A *font* is a TTF blob loaded once at startup from the
-//! filesystem into a fixed MAX_FONTS-slot table, named by the FONT_ID_*
+//! filesystem, one per entry of BUILTIN_FONTS, named by the FONT_ID_*
 //! selectors in font_ipc.h.  A *handle* is a (font, pixel size) pair a client
 //! opens; every later request names a handle, and only the endpoint that opened
 //! a handle may use it (WASMOS_ERR_FONT_PERMISSION otherwise).  Handles are not
@@ -57,23 +57,28 @@ const sys = @import("libsys");
 const IPC_OK: i32 = 0;
 const IPC_EMPTY: i32 = 1;
 const IPC_ENDPOINT_NONE: u32 = 0xFFFF_FFFF;
-// Seed for request ids this service originates (font-file reads at startup), and
-// the base for the event loop's own id range.  Distinct per service so a stray
-// reply is attributable to its originator.
+// Base of the event loop's request-id range (the loader's intents and the
+// service lookups).  Distinct per service so a stray reply is attributable to
+// its originator.
 const REQ_BASE: u32 = 0xA000;
-// Size of the per-context xfer buffer the process manager provides, and hence
-// the largest font file that can be read in at startup; a larger TTF is rejected
-// rather than partially loaded.
-const PM_XFER_BUFFER_SIZE: usize = 256 * 1024;
-// Reply-wait budget for a synchronous ipc_call: block on the reply endpoint for
-// up to IPC_CALL_WAIT_MS per empty wait and give up after
-// IPC_CALL_MAX_EMPTY_WAITS of them (200 x 50 ms = ~10 s), so a lost reply cannot
-// hang the call forever.
-const IPC_CALL_WAIT_MS: u32 = 50;
-const IPC_CALL_MAX_EMPTY_WAITS: u32 = 200;
-// Loaded-font slots; one per FONT_ID_* selector in font_ipc.h, all filled at
-// startup, so this is not a runtime limit.
-const MAX_FONTS: usize = 3;
+// Bytes requested per FS_IPC_READ while loading a font. A chunk size, not a
+// limit: a font is read in as many chunks as its size takes, into a buffer sized
+// from its STAT (at most the kernel's per-object transfer-buffer bound).
+const FONT_READ_CHUNK: usize = 256 * 1024;
+// The faces the service loads at startup, one per FONT_ID_* selector in
+// font_ipc.h; the build generates every file (scripts/fetch_fonts.py). g_fonts
+// has one slot per entry, so a face is added here and nowhere else.
+const builtin_font_t = struct {
+    path: []const u8,
+    font_id: u32,
+    label: []const u8,
+};
+const BUILTIN_FONTS = [_]builtin_font_t{
+    .{ .path = "/boot/system/fonts/roboto.ttf", .font_id = c.FONT_ID_ROBOTO, .label = "roboto" },
+    .{ .path = "/boot/system/fonts/roboto_mono.ttf", .font_id = c.FONT_ID_ROBOTO_MONO, .label = "roboto-mono" },
+    .{ .path = "/boot/system/fonts/roboto_serif.ttf", .font_id = c.FONT_ID_NOTO_SERIF, .label = "roboto-serif" },
+    .{ .path = "/boot/system/fonts/icons.ttf", .font_id = c.FONT_ID_ICONS, .label = "icons" },
+};
 // Open (font, pixel size) handles across all clients.  There is no close
 // operation and handles are not reclaimed when a client exits, so exhausting
 // this answers WASMOS_ERR_FONT_BUSY for the rest of the service's life.
@@ -117,9 +122,8 @@ var g_api: ?*c.wasmos_driver_api_t = null;
 var g_proc_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_font_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_fs_endpoint: u32 = IPC_ENDPOINT_NONE;
-var g_req_id: u32 = REQ_BASE;
 var g_next_handle_id: u32 = 1;
-var g_fonts: [MAX_FONTS]loaded_font_t = [_]loaded_font_t{.{}} ** MAX_FONTS;
+var g_fonts: [BUILTIN_FONTS.len]loaded_font_t = [_]loaded_font_t{.{}} ** BUILTIN_FONTS.len;
 var g_handles: [MAX_HANDLES]font_handle_t = [_]font_handle_t{.{}} ** MAX_HANDLES;
 var g_ipc_loop: sys.NativeEventLoop = undefined;
 
@@ -176,93 +180,7 @@ fn svc_lookup(name: []const u8, request_id: u32) i32 {
     );
 }
 
-// TODO: a synchronous request/reply. The startup font reads (STAT and
-// READ_PATH to fs-manager) block here, so the service answers nothing until
-// they finish; their removal is tracked in docs/TASKS.md (synchronous
-// request/reply call sites, Zig / Rust / Go).
-fn ipc_call(destination: u32, request_id: u32, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32, out: *c.nd_ipc_message_t) i32 {
-    const cb_store = struct {
-        fn onResolve(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
-            const state: *struct { done: bool, resp: c.nd_ipc_message_t } = @ptrCast(@alignCast(user.?));
-            const msg: *const c.nd_ipc_message_t = @ptrCast(@alignCast(msg_raw.?));
-            state.done = true;
-            state.resp = msg.*;
-        }
-    }.onResolve;
-    var state = struct { done: bool, resp: c.nd_ipc_message_t }{ .done = false, .resp = undefined };
-    if (sys.intentSendWithRequestId(&g_ipc_loop, destination, g_font_endpoint, request_id, msg_type, arg0, arg1, arg2, arg3, cb_store, @ptrCast(&state)) != 0) {
-        return -1;
-    }
-    var empty_polls: u32 = 0;
-    while (!state.done) {
-        const handled = sys.eventLoopPoll(&g_ipc_loop, 8);
-        if (handled < 0) {
-            sys.intentCancel(&g_ipc_loop, request_id);
-            return -1;
-        }
-        if (handled == 0) {
-            if (empty_polls >= IPC_CALL_MAX_EMPTY_WAITS) {
-                sys.intentCancel(&g_ipc_loop, request_id);
-                return -1;
-            }
-            empty_polls +%= 1;
-            // Block on the reply endpoint instead of yield-spinning: the CPU
-            // reaches idle/hlt until the reply (or another message) arrives,
-            // then the poll above dispatches it.
-            _ = api().ipc_wait.?(ctxId(), g_font_endpoint, IPC_CALL_WAIT_MS);
-        }
-    }
-    out.* = state.resp;
-    return 0;
-}
-
 const FS_GRANT_RW: u32 = c.ND_BUFFER_BORROW_READ | c.ND_BUFFER_BORROW_WRITE;
-
-// Owner-push FS path op: own a transfer buffer sized `cap`,
-// write the NUL-terminated `path` at offset 0, grant fs-manager `flags` over it,
-// and send `msg_type` with arg0=path_len, arg2=buffer_id, arg3=grant. fs-manager
-// reads the path via its grant, reborrows to the backend; for reads the backend
-// writes the reply payload into the same buffer. `flags` is least-privilege per
-// op: READ for path-only ops (STAT), R|W for reads (path in + blob out). On
-// FS_IPC_RESP the payload (if any) is copied into `out_blob` before the buffer
-// is released (release cascade-revokes the grant). Returns reply.arg0 (>=0) or -1.
-fn fs_path_op(msg_type: u32, path: []const u8, cap: usize, flags: u32, out_blob: ?[]u8) i32 {
-    if (g_fs_endpoint == IPC_ENDPOINT_NONE or path.len == 0 or path.len + 1 > cap) {
-        return -1;
-    }
-    var bid: u32 = 0;
-    const raw = api().xfer_buffer_acquire.?(c.ND_BUFFER_KIND_XFER, @intCast(cap), &bid);
-    if (raw == null or bid == 0) {
-        return -1;
-    }
-    const buf: [*]u8 = @ptrCast(@alignCast(raw.?));
-    sys.byteCopy(buf, path.ptr, path.len);
-    buf[path.len] = 0;
-
-    const b1 = api().xfer_buffer_borrow.?(g_fs_endpoint, bid, flags);
-    if (b1 < 0) {
-        _ = api().xfer_buffer_release.?(bid);
-        return -1;
-    }
-
-    var reply: c.nd_ipc_message_t = undefined;
-    const req = g_req_id;
-    g_req_id +%= 1;
-    const rc = ipc_call(g_fs_endpoint, req, msg_type, @intCast(path.len), 0, bid, @bitCast(b1), &reply);
-    var result: i32 = -1;
-    if (rc == 0 and reply.type == c.FS_IPC_RESP) {
-        result = @bitCast(reply.arg0);
-        if (out_blob) |dst| {
-            if (result > 0) {
-                var n: usize = @intCast(result);
-                if (n > dst.len) n = dst.len;
-                sys.byteCopy(dst.ptr, buf, n);
-            }
-        }
-    }
-    _ = api().xfer_buffer_release.?(bid);
-    return result;
-}
 
 fn parse_ttf_metrics(f: *loaded_font_t) bool {
     if (f.ptr == null or f.len < 12) return false;
@@ -290,69 +208,210 @@ fn log_path_issue(prefix: []const u8, path: []const u8) void {
     logMsg("\n");
 }
 
-fn stat_path_size(path: []const u8, out_size: *usize) bool {
-    // R|W required even for STAT: fs-manager rewrites the mount-stripped path back
-    // into the client buffer in place (route_root_path_request), so the grantee
-    // needs WRITE. (A cleaner fs-manager that used its own scratch would let STAT
-    // be READ-only; that's a separate fs-manager cleanup.)
-    const size_i32 = fs_path_op(c.FS_IPC_STAT_REQ, path, path.len + 1, FS_GRANT_RW, null);
-    if (size_i32 <= 0) {
-        log_path_issue("[font] stat failed: ", path);
+// The font loader. It reads every BUILTIN_FONTS face through fs-manager without
+// ever waiting for a reply: each request is an intent on g_ipc_loop, and its
+// answer runs loader_on_reply, which sends the next request. Per face that is
+// STAT (the size), OPEN, as many READs as the size takes, and CLOSE; the bytes
+// land in an owned buffer sized from the STAT, which is never lent and is held
+// for the font's lifetime (general physical pool, not the sub-64 MiB WARP low
+// zone). Every request names one chunk buffer, acquired and lent to fs-manager
+// R|W once for the loader's whole life (doc 18, "Transfer-Buffer Borrow
+// Semantics"): it carries the path for STAT and OPEN (fs-manager rewrites it in
+// place, hence WRITE) and each chunk READ returns. A face that fails is skipped
+// with a log line; the others still load. When the last face is done the chunk
+// buffer is released, which revokes the grant, and readiness is signalled.
+const loader_step_t = enum { idle, stat, open, read, close };
+
+const loader_t = struct {
+    step: loader_step_t = .idle,
+    face: usize = 0,
+    chunk_bid: u32 = 0,
+    chunk_buf: [*]u8 = undefined,
+    grant: i32 = -1,
+    request_id: u32 = 0,
+    // sched_ticks() when the request in flight was sent (LOADER_REPLY_TIMEOUT).
+    sent_at: u32 = 0,
+    font_bid: u32 = 0,
+    font_buf: [*]u8 = undefined,
+    size: usize = 0,
+    total: usize = 0,
+    fd: u32 = 0,
+    // Set when the face in flight failed after OPEN: its CLOSE still runs.
+    failed: bool = false,
+};
+var g_loader: loader_t = .{};
+
+// How long the loader waits for one fs-manager answer before it gives up on the
+// face in flight, in scheduler ticks. A filesystem that stops answering then
+// costs each face this much, instead of holding readiness back forever.
+const LOADER_REPLY_TIMEOUT: u32 = 10 * c.WASMOS_SCHED_TICK_HZ;
+
+fn loader_send(step: loader_step_t, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32) bool {
+    g_loader.step = step;
+    g_loader.sent_at = api().sched_ticks.?();
+    var request_id: u32 = 0;
+    if (sys.intentSend(&g_ipc_loop, g_fs_endpoint, g_font_endpoint, msg_type, arg0, arg1, arg2, arg3, loader_on_reply, null, &request_id) != 0) {
         return false;
     }
-    out_size.* = @intCast(size_i32);
+    g_loader.request_id = request_id;
     return true;
 }
 
-// Load a font file into an OWNED xfer buffer that doubles as the READ_PATH
-// transfer buffer: write the path in, grant fs-manager R|W, and the backend
-// writes the file blob back into the same buffer. No bounce copy —
-// the font is parsed in place from the mapped buffer, which is held owned for
-// the font's lifetime (general physical pool, not the sub-64 MiB WARP low
-// zone). Returns the owned buffer_id + mapped pointer + length.
-fn read_font_file(path: []const u8, out_buffer_id: *u32, out_ptr: *[*]u8, out_len: *usize) i32 {
-    if (g_fs_endpoint == IPC_ENDPOINT_NONE or path.len == 0) return -1;
-    var file_size: usize = 0;
-    if (!stat_path_size(path, &file_size)) {
-        return -1;
-    }
-    if (file_size == 0 or file_size > PM_XFER_BUFFER_SIZE) {
-        log_path_issue("[font] file too large: ", path);
-        return -1;
-    }
+// Write the face's NUL-terminated path at offset 0 of the chunk buffer; returns
+// its length.
+fn loader_put_path() u32 {
+    const path = BUILTIN_FONTS[g_loader.face].path;
+    sys.byteCopy(g_loader.chunk_buf, path.ptr, path.len);
+    g_loader.chunk_buf[path.len] = 0;
+    return @intCast(path.len);
+}
 
-    var buffer_id: u32 = 0;
-    const raw = api().xfer_buffer_acquire.?(c.ND_BUFFER_KIND_XFER, @intCast(file_size), &buffer_id);
-    if (raw == null or buffer_id == 0) {
-        return -1;
+fn loader_start() void {
+    var bid: u32 = 0;
+    const raw = api().xfer_buffer_acquire.?(c.ND_BUFFER_KIND_XFER, @intCast(FONT_READ_CHUNK), &bid);
+    if (raw == null or bid == 0) {
+        logMsg("[font] no loader buffer\n");
+        loader_finish();
+        return;
     }
-    const buf: [*]u8 = @ptrCast(@alignCast(raw.?));
-    sys.byteCopy(buf, path.ptr, path.len);
-    buf[path.len] = 0;
+    g_loader.chunk_bid = bid;
+    g_loader.chunk_buf = @ptrCast(@alignCast(raw.?));
+    g_loader.grant = api().xfer_buffer_borrow.?(g_fs_endpoint, bid, FS_GRANT_RW);
+    if (g_loader.grant < 0) {
+        logMsg("[font] cannot lend the loader buffer\n");
+        loader_finish();
+        return;
+    }
+    g_loader.face = 0;
+    loader_face_begin();
+}
 
-    const b1 = api().xfer_buffer_borrow.?(g_fs_endpoint, buffer_id, FS_GRANT_RW);
-    if (b1 < 0) {
-        _ = api().xfer_buffer_release.?(buffer_id);
-        return -1;
+fn loader_face_begin() void {
+    if (g_loader.face >= BUILTIN_FONTS.len) {
+        loader_finish();
+        return;
     }
-    var reply: c.nd_ipc_message_t = undefined;
-    const req = g_req_id;
-    g_req_id +%= 1;
-    const rc = ipc_call(g_fs_endpoint, req, c.FS_IPC_READ_PATH_REQ, @intCast(path.len), 0, buffer_id, @bitCast(b1), &reply);
-    var total: i32 = -1;
-    if (rc == 0 and reply.type == c.FS_IPC_RESP) {
-        total = @bitCast(reply.arg0);
+    logMsg("[font] loading ");
+    logMsg(BUILTIN_FONTS[g_loader.face].label);
+    logMsg("\n");
+    g_loader.font_bid = 0;
+    g_loader.total = 0;
+    g_loader.failed = false;
+    const len = loader_put_path();
+    if (!loader_send(.stat, c.FS_IPC_STAT_REQ, len, 0, g_loader.chunk_bid, @bitCast(g_loader.grant))) {
+        loader_face_failed("[font] stat failed: ");
     }
-    if (total <= 0 or @as(usize, @intCast(total)) != file_size) {
-        _ = api().xfer_buffer_release.?(buffer_id);
-        log_path_issue("[font] read failed: ", path);
-        return -1;
-    }
+}
 
-    out_buffer_id.* = buffer_id;
-    out_ptr.* = buf;
-    out_len.* = @intCast(total);
-    return 0;
+// The face in flight failed before it was opened, or its CLOSE is done: release
+// its buffer and move to the next face.
+fn loader_face_failed(prefix: []const u8) void {
+    log_path_issue(prefix, BUILTIN_FONTS[g_loader.face].path);
+    logMsg("[font] load failed\n");
+    loader_face_next();
+}
+
+fn loader_face_next() void {
+    if (g_loader.font_bid != 0) {
+        _ = api().xfer_buffer_release.?(g_loader.font_bid);
+        g_loader.font_bid = 0;
+    }
+    g_loader.face += 1;
+    loader_face_begin();
+}
+
+// The face is read whole: parse it and keep its buffer.
+fn loader_face_done() void {
+    install_font(g_loader.face, g_loader.font_bid, g_loader.font_buf, g_loader.size);
+    g_loader.font_bid = 0; // owned by g_fonts now, or released by install_font
+    g_loader.face += 1;
+    loader_face_begin();
+}
+
+fn loader_read_next() void {
+    const want: usize = @min(FONT_READ_CHUNK, g_loader.size - g_loader.total);
+    if (!loader_send(.read, c.FS_IPC_READ_REQ, g_loader.fd, @intCast(want), g_loader.chunk_bid, @bitCast(g_loader.grant))) {
+        g_loader.failed = true;
+        loader_close();
+    }
+}
+
+fn loader_close() void {
+    if (!loader_send(.close, c.FS_IPC_CLOSE_REQ, g_loader.fd, 0, 0, 0)) {
+        if (g_loader.failed) loader_face_failed("[font] read failed: ") else loader_face_done();
+    }
+}
+
+fn loader_on_reply(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
+    _ = user;
+    const msg: *const c.nd_ipc_message_t = @ptrCast(@alignCast(msg_raw.?));
+    const ok = msg.type == c.FS_IPC_RESP;
+    const r0: i32 = @bitCast(msg.arg0);
+    switch (g_loader.step) {
+        .stat => {
+            if (!ok or r0 <= 0) return loader_face_failed("[font] stat failed: ");
+            g_loader.size = @intCast(r0);
+            var bid: u32 = 0;
+            const raw = api().xfer_buffer_acquire.?(c.ND_BUFFER_KIND_XFER, @intCast(g_loader.size), &bid);
+            if (raw == null or bid == 0) return loader_face_failed("[font] no buffer for: ");
+            g_loader.font_bid = bid;
+            g_loader.font_buf = @ptrCast(@alignCast(raw.?));
+            const len = loader_put_path();
+            if (!loader_send(.open, c.FS_IPC_OPEN_REQ, len, c.O_RDONLY, g_loader.chunk_bid, @bitCast(g_loader.grant))) {
+                loader_face_failed("[font] open failed: ");
+            }
+        },
+        .open => {
+            if (!ok or r0 < 0) return loader_face_failed("[font] open failed: ");
+            g_loader.fd = @bitCast(r0);
+            loader_read_next();
+        },
+        .read => {
+            if (!ok or r0 <= 0) {
+                // A file shorter than its STAT is refused, not loaded truncated.
+                g_loader.failed = true;
+                return loader_close();
+            }
+            const want: usize = @min(FONT_READ_CHUNK, g_loader.size - g_loader.total);
+            const n: usize = @min(@as(usize, @intCast(r0)), want);
+            sys.byteCopy(g_loader.font_buf + g_loader.total, g_loader.chunk_buf, n);
+            g_loader.total += n;
+            if (g_loader.total < g_loader.size) return loader_read_next();
+            loader_close();
+        },
+        .close => {
+            if (g_loader.failed) loader_face_failed("[font] read failed: ") else loader_face_done();
+        },
+        .idle => {},
+    }
+}
+
+// Called on every idle wake of the event loop: give up on a request fs-manager
+// has not answered within LOADER_REPLY_TIMEOUT. A face that has an fd is still
+// closed (the CLOSE gets its own timeout); one without is skipped.
+fn loader_check_timeout() void {
+    if (g_loader.step == .idle) return;
+    if (api().sched_ticks.?() -% g_loader.sent_at < LOADER_REPLY_TIMEOUT) return;
+    sys.intentCancel(&g_ipc_loop, g_loader.request_id);
+    switch (g_loader.step) {
+        .read => {
+            g_loader.failed = true;
+            loader_close();
+        },
+        .close => loader_face_failed("[font] close timed out: "),
+        else => loader_face_failed("[font] no answer for: "),
+    }
+}
+
+fn loader_finish() void {
+    g_loader.step = .idle;
+    if (g_loader.chunk_bid != 0) {
+        // Releasing the chunk buffer revokes fs-manager's grant with it.
+        _ = api().xfer_buffer_release.?(g_loader.chunk_bid);
+        g_loader.chunk_bid = 0;
+    }
+    logMsg("[font] service ready\n");
+    _ = api().proc_notify_ready.?();
 }
 
 fn font_slot_by_id(font_id: u32) ?usize {
@@ -883,54 +942,35 @@ fn register_ipc_handlers() i32 {
     return 0;
 }
 
-fn load_builtin_fonts() void {
-    const primary_paths = [_][]const u8{
-        "/boot/system/fonts/roboto.ttf",
-        "/boot/system/fonts/roboto_mono.ttf",
-        "/boot/system/fonts/roboto_serif.ttf",
+// Make the face at BUILTIN_FONTS[i] available from its `len` bytes in the owned
+// buffer `bid`, which g_fonts keeps; a face stb_truetype cannot parse is left
+// unavailable and its buffer released.
+fn install_font(i: usize, bid: u32, ptr: [*]u8, len: usize) void {
+    g_fonts[i] = .{
+        .available = true,
+        .font_id = BUILTIN_FONTS[i].font_id,
+        .buffer_id = bid,
+        .ptr = @ptrCast(ptr),
+        .len = len,
+        .font_info = undefined,
+        .font_info_ready = false,
+        .units_per_em = 0,
+        .ascent = 0,
+        .descent = 0,
+        .line_gap = 0,
     };
-    const ids = [_]u32{ c.FONT_ID_ROBOTO, c.FONT_ID_ROBOTO_MONO, c.FONT_ID_NOTO_SERIF };
-    const labels = [_][]const u8{ "roboto", "roboto-mono", "roboto-serif" };
-
-    var i: usize = 0;
-    while (i < primary_paths.len and i < g_fonts.len) : (i += 1) {
-        logMsg("[font] loading ");
-        logMsg(labels[i]);
-        logMsg("\n");
-        var bid: u32 = 0;
-        var ptr: [*]u8 = undefined;
-        var len: usize = 0;
-        if (read_font_file(primary_paths[i], &bid, &ptr, &len) != 0) {
-            logMsg("[font] load failed\n");
-            continue;
-        }
-        g_fonts[i] = .{
-            .available = true,
-            .font_id = ids[i],
-            .buffer_id = bid,
-            .ptr = @ptrCast(ptr),
-            .len = len,
-            .font_info = undefined,
-            .font_info_ready = false,
-            .units_per_em = 0,
-            .ascent = 0,
-            .descent = 0,
-            .line_gap = 0,
-        };
-        const offset = c.stbtt_GetFontOffsetForIndex(@ptrCast(ptr), 0);
-        if (offset < 0 or c.stbtt_InitFont(&g_fonts[i].font_info, @ptrCast(ptr), offset) == 0) {
-            g_fonts[i].available = false;
-            logMsg("[font] stb init failed\n");
-            continue;
-        }
+    const offset = c.stbtt_GetFontOffsetForIndex(@ptrCast(ptr), 0);
+    if (offset < 0 or c.stbtt_InitFont(&g_fonts[i].font_info, @ptrCast(ptr), offset) == 0) {
+        logMsg("[font] stb init failed\n");
+    } else if (!parse_ttf_metrics(&g_fonts[i])) {
+        logMsg("[font] metrics parse failed\n");
+    } else {
         g_fonts[i].font_info_ready = true;
-        if (!parse_ttf_metrics(&g_fonts[i])) {
-            g_fonts[i].available = false;
-            logMsg("[font] metrics parse failed\n");
-            continue;
-        }
         logMsg("[font] loaded ok\n");
+        return;
     }
+    g_fonts[i].available = false;
+    _ = api().xfer_buffer_release.?(bid);
 }
 
 /// Native service entry point, called by the process manager.
@@ -979,11 +1019,13 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
 
     if (g_fs_endpoint == IPC_ENDPOINT_NONE) {
         logMsg("[font] fs endpoint unavailable\n");
-    } else {
-        load_builtin_fonts();
         logMsg("[font] service ready\n");
+        _ = api().proc_notify_ready.?();
+    } else {
+        // Readiness follows the last face (loader_finish), so a client woken by
+        // it finds the fonts loaded; the loop below already serves meanwhile.
+        loader_start();
     }
-    _ = api().proc_notify_ready.?();
 
     while (true) {
         const handled = sys.eventLoopPoll(&g_ipc_loop, 32);
@@ -997,6 +1039,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
             // Runs on the kernel-thread stack (directly in initialize), so
             // blocking here is safe (unlike inside a coroutine).
             _ = api().ipc_wait.?(ctxId(), g_font_endpoint, FONT_IDLE_WAIT_MS);
+            loader_check_timeout();
             continue;
         }
     }

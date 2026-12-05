@@ -85,7 +85,7 @@ directory keeps the toolchain it was configured with.
 | `ld.lld`, `lld-link` | kernel/native ELF links; UEFI PE/COFF link | `--ld.lld=`, `--lld-link=` |
 | `llvm-objcopy`, `llvm-nm`, `llvm-ar` | blobs, kallsyms, archives | `--llvm-objcopy=` etc. |
 | `wasm-ld` | recorded for the SDK's `wasmos-ld` face | `--wasm-ld=` |
-| Python 3 + `kconfiglib` | the generator, Kconfig, staging scripts, test runners | run `configure` with that Python |
+| Python 3 + `kconfiglib`, `fonttools` | the generator, Kconfig, staging scripts, font generation, test runners | run `configure` with that Python |
 | `ninja` 1.10+ | executes the build | on `PATH` |
 | `zig`, `asc`, `rustc`, `tinygo` + `wasm-opt` | optional guest languages | `--zig=`, `--asc=`, `--rustc=`, `--tinygo=`, `--wasm-opt=` |
 | `qemu-system-x86_64`, OVMF firmware | x86_64 run and test targets | `--qemu=`, `--ovmf-code=`, `--ovmf-vars=` |
@@ -93,7 +93,7 @@ directory keeps the toolchain it was configured with.
 | `clang-format`, `clang-tidy`, `llvm-config`, `black`, `ruff`, `gofmt`, `go`, `rustfmt` | quality gates | `CLANG_FORMAT` pins the formatter |
 
 AppleClang is rejected. On macOS: `brew install llvm lld qemu ninja` and
-`python3 -m pip install kconfiglib`. OVMF candidates are searched in the common
+`python3 -m pip install kconfiglib fonttools`. OVMF candidates are searched in the common
 Homebrew and distribution paths; an i386 vars store beside x86_64 firmware is
 dropped because it hangs the boot. No aarch64 vars store is discovered, so edk2
 keeps its variables in RAM unless `--aavmf-vars=` names one. `WASMOS_CLANG_TIDY_INCLUDE_DIR` (or
@@ -400,8 +400,17 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
 `initfs.img` holds the drivers and services needed before `/boot` is mounted
 (`scripts/initfs.<arch>.toml`); hardware drivers live on the ESP and are loaded by
 device-manager afterwards. The TLS trust store is fetched on demand
-(`scripts/fetch-ca-certs.sh`); without it the ESP carries an empty placeholder
-and the build stays offline.
+(`scripts/fetch-ca-certs.sh`); without it the ESP carries an empty placeholder.
+
+The fonts under `system/fonts` are generated, not vendored. `scripts/fetch_fonts.py`
+downloads the upstream files pinned by URL and SHA-256 in
+`scripts/buildgen/font_sources.py` (the Roboto, Roboto Mono and Roboto Serif
+variable fonts from `google/fonts`, and a Lucide release) once into
+`<repo>/.cache/fonts`, then writes static instances of the three families,
+the Lucide subset `icons.ttf` (the icons `src/libui/include/wasmos/libui_icons.h`
+lists) and their licences under `system/fonts/licenses`. A first build therefore
+needs network access; later builds, and other build directories of the same
+checkout, read the cache.
 
 ---
 

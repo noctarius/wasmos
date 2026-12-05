@@ -8,6 +8,7 @@
 #include "../../drivers/include/wasmos_native_driver.h"
 #include "../../drivers/include/wasmos_driver_abi.h"
 #include "../../../src/libc/include/wasmos/font_ipc.h"
+#include "../../../src/libc/include/fcntl.h"
 void wasmos_stbtt_alloc_reset(void);
 uint32_t wasmos_stbtt_alloc_refused(void);
 #include "../../../libs/stb/stb_truetype.h"

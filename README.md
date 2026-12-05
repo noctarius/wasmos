@@ -75,7 +75,9 @@ It defines repository workflow and documentation/update conventions.
 
 ### Requirements
 - LLVM `clang` + `lld` (`ld.lld`, `lld-link`) and `llvm-objcopy`
-- `ninja` 1.10+ and Python 3 with `kconfiglib` (`python3 -m pip install kconfiglib`)
+- `ninja` 1.10+ and Python 3 with `kconfiglib` and `fonttools`
+  (`python3 -m pip install kconfiglib fonttools`); the first build downloads the
+  fonts it installs
 - `qemu-system-x86_64` / `qemu-system-aarch64` and their EDK2 firmware (OVMF, AAVMF) for the run and test targets
 - optional, per guest language: `zig`, `asc` (`npm install`), `rustc` with the
   `wasm32-unknown-unknown` target, `tinygo` + `wasm-opt`

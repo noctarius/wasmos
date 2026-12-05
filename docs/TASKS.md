@@ -2042,6 +2042,16 @@ Source: `architecture/19-virtual-terminal.md`,
 `architecture/23-cli-and-user-space.md`, and
 `architecture/24-environment-scopes-and-inheritance.md`.
 
+- [ ] [TEST][P2] `test_virtio_gpu.test_the_scanout_shows_the_desktop` fails
+  intermittently on CI's x86_64 wasm3 SMP graphics battery ("only ~430 sampled
+  pixels are lit: nothing reached the scanout", threshold 2534). On one tree
+  (PR #124 at 7d0e0cd3a, identical to main's 11b5e9b11) it failed once, passed
+  on re-run, and passed on main, so it is timing, not the change under test.
+  The case screendumps once `[virtio-gpu] presenting for client` has been
+  seen twice; on the slow wasm3 TCG runner that can precede the compositor's
+  first full desktop present. Uninvestigated: whether the wait should be on a
+  compositor present rather than on the driver's client count, or whether the
+  first presents are partial.
 - [x] [BUG][P2] Keys typed before the serial driver started were lost
   (Regression: 2026-11-28-serial-typeahead-lost, `tests/test_serial_typeahead.py`):
   the 16550 driver's init cleared the receive FIFO and the PL011's cleared the

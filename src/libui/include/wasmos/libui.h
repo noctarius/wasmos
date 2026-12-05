@@ -354,7 +354,10 @@ typedef struct ui_context {
     uint32_t pointer_drag_button; /* button held during an in-progress drag, 0 when none */
     int32_t pointer_drag_x;       /* position of the previous drag sample */
     int32_t pointer_drag_y;
-    int32_t dirty;           /* non-zero asks the next ui_loop_drain() to repaint */
+    int32_t dirty; /* non-zero asks the next ui_loop_drain() to repaint */
+    /* Frames the compositor accepted (GFX_IPC_PRESENT_WINDOW answered NONE);
+     * a present refused during a resize does not count. Wraps. */
+    uint32_t presented_frames;
     int32_t close_requested; /* set once the compositor asks this window to close */
     /* Set, together with close_requested, once the compositor or the font
      * service this window depends on has ended: the window and the open font
@@ -2719,6 +2722,7 @@ static inline int32_t ui_loop_drain(ui_context_t* ctx) {
         return -1;
     }
 
+    ctx->presented_frames++;
     ctx->dirty = 0;
     return 0;
 }

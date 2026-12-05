@@ -778,11 +778,14 @@ fn handle_raster_text_into(req: *const c.nd_ipc_message_t) void {
             // once per string let a long one fill it and blank its tail.
             c.wasmos_stbtt_alloc_reset();
             c.stbtt_MakeCodepointBitmap(&f.font_info, &scratch[0], @intCast(w), @intCast(hgt), @intCast(w), scale, scale, @bitCast(cp));
-            if (c.wasmos_stbtt_alloc_refused() != 0) glyph_dropped = true;
+            // A refused allocation abandons the stbtt operation before it
+            // fills `scratch`, so the glyph is left blank, not blitted.
+            const refused = c.wasmos_stbtt_alloc_refused() != 0;
+            if (refused) glyph_dropped = true;
             const dst_x = pen_x + x0 - metrics.x0;
             const dst_y = y0 - metrics.y0;
             var gy: i32 = 0;
-            while (gy < hgt) : (gy += 1) {
+            while (!refused and gy < hgt) : (gy += 1) {
                 const py = dst_y + gy;
                 if (py < 0 or py >= out_h) continue;
                 var gx: i32 = 0;

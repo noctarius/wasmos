@@ -198,6 +198,7 @@ domains:
       - { name: BAD_MODE_INDEX,      description: "mode index is out of range for this backend" }
       - { name: MODE_TOO_LARGE,      description: "requested mode does not fit the framebuffer mapping established at boot" }
       - { name: MODE_SET_FAILED,     description: "requested geometry is not a supported mode, or the mode-set path is unavailable" }
+      - { name: MODE_SET_BUSY,       description: "a mode change is already in progress (its display presenter has not answered yet); the request was not taken" }
       # Compositor request statuses (was GFX_STATUS_*).
       - { name: INVALID,             description: "invalid request arguments (window id, geometry, buffer, or opcode header)" }
       - { name: PERMISSION,          description: "caller is not permitted to act on the requested window or buffer" }
@@ -516,6 +517,9 @@ domains:
       - { name: DEVICE,    description: "the device refused a transfer or flush command (a virtio-gpu error response)" }
       - { name: BUSY,      description: "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds" }
       - { name: NOT_PRESENTER, description: "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged" }
+      - { name: NOT_FRAMEBUFFER, description: "DISPLAY_IPC_SET_MODE_REQ came from an endpoint other than the framebuffer driver bound to \"fb\", which alone owns the console's geometry; the scanout is unchanged" }
+      - { name: MODE_TOO_LARGE,  description: "the requested mode's framebuffer (stride x height x 4 bytes) exceeds the scanout memory the loader reserved; the scanout is unchanged" }
+      - { name: MODE_BUSY,       description: "a mode change is already in progress; the scanout finishes that one first" }
 
   keyring:
     id: 28

@@ -1481,9 +1481,21 @@ enum {
      * presenter (virtio-gpu); elsewhere what is drawn is already shown.
      */
     DISPLAY_IPC_FLUSH_REQ = 0x1100,
-    /* arg0 = 0: the rects were presented; the descriptor buffer is the caller's again. */
+    /* Scan out the next frames at a new geometry. The request is a
+     * wasmos_display_mode_desc_t (version, width, height, stride in pixels)
+     * in a transfer buffer the caller owns and has lent READ to the display:
+     * arg0=buffer_id arg1=offset arg2=size. Only the framebuffer driver
+     * bound to "fb" may ask -- it owns the console's geometry and changes the
+     * kernel's framebuffer info (framebuffer_set_geometry) once the answer
+     * says the scanout follows. The mode must fit the scanout memory the
+     * loader reserved; it reuses those pages, so what is drawn at the new
+     * geometry is what is shown. Flushes that arrive meanwhile wait and are
+     * presented at the new geometry.
+     */
+    DISPLAY_IPC_SET_MODE_REQ = 0x1101,
+    /* arg0 = 0: the rects were presented, or the scanout now shows the requested geometry; the descriptor buffer is the caller's again. */
     DISPLAY_IPC_RESP = 0x1180,
-    /* arg0 = packed WASMOS_ERR_DISPLAY_* code; the descriptor buffer is the caller's again. */
+    /* arg0 = packed WASMOS_ERR_DISPLAY_* code; the descriptor buffer is the caller's again, and a refused mode leaves the scanout at its previous geometry. */
     DISPLAY_IPC_ERROR = 0x11FF,
 };
 
@@ -1932,6 +1944,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
     case WASMOS_OPCODE_SUBSYS_DISPLAY:
         switch (type) {
         case 0x1100: return "DISPLAY_IPC_FLUSH_REQ";
+        case 0x1101: return "DISPLAY_IPC_SET_MODE_REQ";
         case 0x1180: return "DISPLAY_IPC_RESP";
         case 0x11FF: return "DISPLAY_IPC_ERROR";
         default: return "UNKNOWN";

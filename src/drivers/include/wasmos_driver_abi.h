@@ -762,6 +762,21 @@ _Static_assert(sizeof(wasmos_display_flush_desc_t) == 8u + 16u * DISPLAY_FLUSH_R
 
 #define DISPLAY_FLUSH_DESC_SIZE(count) (8u + 16u * (uint32_t)(count))
 
+/* DISPLAY_IPC_SET_MODE_REQ (abi/opcodes.yaml): the geometry to scan out next, in
+ * pixels, in a transfer buffer the caller owns and lends READ to the display.
+ * The pixel format is the scanout's own (B8G8R8X8, the little-endian 0x00RRGGBB
+ * every writer stores); stride is in pixels and is at least width. */
+#define DISPLAY_MODE_DESC_VERSION 1u
+
+typedef struct {
+    uint32_t version; /* DISPLAY_MODE_DESC_VERSION */
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+} wasmos_display_mode_desc_t;
+_Static_assert(sizeof(wasmos_display_mode_desc_t) == 16u,
+               "wasmos_display_mode_desc_t is part of the DISPLAY_IPC_SET_MODE_REQ ABI");
+
 /* Names one unit in a request about it (SUPERVISOR_IPC_KILL_REQ,
  * SUPERVISOR_IPC_RETRACT_REQ, abi/opcodes.yaml), in a transfer buffer the caller owns and lends
  * READ to the supervisor. `name` is NUL-terminated; name_len counts its bytes without the NUL. */

@@ -170,12 +170,13 @@ export const WASMOS_ERR_GFX_NO_RUNTIME_MODES: i32 = -0x00060002; // backend cann
 export const WASMOS_ERR_GFX_BAD_MODE_INDEX: i32 = -0x00060003; // mode index is out of range for this backend
 export const WASMOS_ERR_GFX_MODE_TOO_LARGE: i32 = -0x00060004; // requested mode does not fit the framebuffer mapping established at boot
 export const WASMOS_ERR_GFX_MODE_SET_FAILED: i32 = -0x00060005; // requested geometry is not a supported mode, or the mode-set path is unavailable
-export const WASMOS_ERR_GFX_INVALID: i32 = -0x00060006; // invalid request arguments (window id, geometry, buffer, or opcode header)
-export const WASMOS_ERR_GFX_PERMISSION: i32 = -0x00060007; // caller is not permitted to act on the requested window or buffer
-export const WASMOS_ERR_GFX_UNSUPPORTED: i32 = -0x00060008; // unknown or unsupported compositor request
-export const WASMOS_ERR_GFX_BUSY: i32 = -0x00060009; // compositor has no free window/buffer slot (retryable)
-export const WASMOS_ERR_GFX_IO: i32 = -0x0006000A; // framebuffer or shared-buffer operation failed
-export const WASMOS_ERR_GFX_NO_REPLY: i32 = -0x0006000B; // a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before
+export const WASMOS_ERR_GFX_MODE_SET_BUSY: i32 = -0x00060006; // a mode change is already in progress (its display presenter has not answered yet); the request was not taken
+export const WASMOS_ERR_GFX_INVALID: i32 = -0x00060007; // invalid request arguments (window id, geometry, buffer, or opcode header)
+export const WASMOS_ERR_GFX_PERMISSION: i32 = -0x00060008; // caller is not permitted to act on the requested window or buffer
+export const WASMOS_ERR_GFX_UNSUPPORTED: i32 = -0x00060009; // unknown or unsupported compositor request
+export const WASMOS_ERR_GFX_BUSY: i32 = -0x0006000A; // compositor has no free window/buffer slot (retryable)
+export const WASMOS_ERR_GFX_IO: i32 = -0x0006000B; // framebuffer or shared-buffer operation failed
+export const WASMOS_ERR_GFX_NO_REPLY: i32 = -0x0006000C; // a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before
 export const WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT: i32 = -0x00070001; // spawn info carried no process-manager endpoint
 export const WASMOS_ERR_DRIVER_ENDPOINT_CREATE: i32 = -0x00070002; // the driver could not create its own IPC endpoint
 export const WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY: i32 = -0x00070003; // startup args carry no valid device identity for this driver
@@ -349,6 +350,9 @@ export const WASMOS_ERR_DISPLAY_NOT_READY: i32 = -0x001B0002; // the display has
 export const WASMOS_ERR_DISPLAY_DEVICE: i32 = -0x001B0003; // the device refused a transfer or flush command (a virtio-gpu error response)
 export const WASMOS_ERR_DISPLAY_BUSY: i32 = -0x001B0004; // the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds
 export const WASMOS_ERR_DISPLAY_NOT_PRESENTER: i32 = -0x001B0005; // FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to "display"; the presenter is unchanged
+export const WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER: i32 = -0x001B0006; // DISPLAY_IPC_SET_MODE_REQ came from an endpoint other than the framebuffer driver bound to "fb", which alone owns the console's geometry; the scanout is unchanged
+export const WASMOS_ERR_DISPLAY_MODE_TOO_LARGE: i32 = -0x001B0007; // the requested mode's framebuffer (stride x height x 4 bytes) exceeds the scanout memory the loader reserved; the scanout is unchanged
+export const WASMOS_ERR_DISPLAY_MODE_BUSY: i32 = -0x001B0008; // a mode change is already in progress; the scanout finishes that one first
 export const WASMOS_ERR_KEYRING_STAGE: i32 = -0x001C0001; // a request payload could not be staged in a transfer buffer
 export const WASMOS_ERR_KEYRING_SVC_REGISTER: i32 = -0x001C0002; // the process manager refused the keyring's service name, so nothing can wait for it
 export const WASMOS_ERR_KEYRING_NOTIFY_READY: i32 = -0x001C0003; // the keyring could not report ready to the process manager
@@ -545,6 +549,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "mode index is out of range for this backend";
     case WASMOS_ERR_GFX_MODE_TOO_LARGE: return "requested mode does not fit the framebuffer mapping established at boot";
     case WASMOS_ERR_GFX_MODE_SET_FAILED: return "requested geometry is not a supported mode, or the mode-set path is unavailable";
+    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "a mode change is already in progress (its display presenter has not answered yet); the request was not taken";
     case WASMOS_ERR_GFX_INVALID: return "invalid request arguments (window id, geometry, buffer, or opcode header)";
     case WASMOS_ERR_GFX_PERMISSION: return "caller is not permitted to act on the requested window or buffer";
     case WASMOS_ERR_GFX_UNSUPPORTED: return "unknown or unsupported compositor request";
@@ -724,6 +729,9 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_DISPLAY_DEVICE: return "the device refused a transfer or flush command (a virtio-gpu error response)";
     case WASMOS_ERR_DISPLAY_BUSY: return "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds";
     case WASMOS_ERR_DISPLAY_NOT_PRESENTER: return "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged";
+    case WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER: return "DISPLAY_IPC_SET_MODE_REQ came from an endpoint other than the framebuffer driver bound to \"fb\", which alone owns the console's geometry; the scanout is unchanged";
+    case WASMOS_ERR_DISPLAY_MODE_TOO_LARGE: return "the requested mode's framebuffer (stride x height x 4 bytes) exceeds the scanout memory the loader reserved; the scanout is unchanged";
+    case WASMOS_ERR_DISPLAY_MODE_BUSY: return "a mode change is already in progress; the scanout finishes that one first";
     case WASMOS_ERR_KEYRING_STAGE: return "a request payload could not be staged in a transfer buffer";
     case WASMOS_ERR_KEYRING_SVC_REGISTER: return "the process manager refused the keyring's service name, so nothing can wait for it";
     case WASMOS_ERR_KEYRING_NOTIFY_READY: return "the keyring could not report ready to the process manager";

@@ -191,12 +191,13 @@ enum {
     WASMOS_ERR_GFX_BAD_MODE_INDEX = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 3), /* mode index is out of range for this backend */
     WASMOS_ERR_GFX_MODE_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 4), /* requested mode does not fit the framebuffer mapping established at boot */
     WASMOS_ERR_GFX_MODE_SET_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 5), /* requested geometry is not a supported mode, or the mode-set path is unavailable */
-    WASMOS_ERR_GFX_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 6), /* invalid request arguments (window id, geometry, buffer, or opcode header) */
-    WASMOS_ERR_GFX_PERMISSION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 7), /* caller is not permitted to act on the requested window or buffer */
-    WASMOS_ERR_GFX_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 8), /* unknown or unsupported compositor request */
-    WASMOS_ERR_GFX_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 9), /* compositor has no free window/buffer slot (retryable) */
-    WASMOS_ERR_GFX_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 10), /* framebuffer or shared-buffer operation failed */
-    WASMOS_ERR_GFX_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 11), /* a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before */
+    WASMOS_ERR_GFX_MODE_SET_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 6), /* a mode change is already in progress (its display presenter has not answered yet); the request was not taken */
+    WASMOS_ERR_GFX_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 7), /* invalid request arguments (window id, geometry, buffer, or opcode header) */
+    WASMOS_ERR_GFX_PERMISSION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 8), /* caller is not permitted to act on the requested window or buffer */
+    WASMOS_ERR_GFX_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 9), /* unknown or unsupported compositor request */
+    WASMOS_ERR_GFX_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 10), /* compositor has no free window/buffer slot (retryable) */
+    WASMOS_ERR_GFX_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 11), /* framebuffer or shared-buffer operation failed */
+    WASMOS_ERR_GFX_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_GFX, 12), /* a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before */
     WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DRIVER, 1), /* spawn info carried no process-manager endpoint */
     WASMOS_ERR_DRIVER_ENDPOINT_CREATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DRIVER, 2), /* the driver could not create its own IPC endpoint */
     WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DRIVER, 3), /* startup args carry no valid device identity for this driver */
@@ -370,6 +371,9 @@ enum {
     WASMOS_ERR_DISPLAY_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 3), /* the device refused a transfer or flush command (a virtio-gpu error response) */
     WASMOS_ERR_DISPLAY_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 4), /* the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds */
     WASMOS_ERR_DISPLAY_NOT_PRESENTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 5), /* FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged */
+    WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 6), /* DISPLAY_IPC_SET_MODE_REQ came from an endpoint other than the framebuffer driver bound to \"fb\", which alone owns the console's geometry; the scanout is unchanged */
+    WASMOS_ERR_DISPLAY_MODE_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 7), /* the requested mode's framebuffer (stride x height x 4 bytes) exceeds the scanout memory the loader reserved; the scanout is unchanged */
+    WASMOS_ERR_DISPLAY_MODE_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DISPLAY, 8), /* a mode change is already in progress; the scanout finishes that one first */
     WASMOS_ERR_KEYRING_STAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 1), /* a request payload could not be staged in a transfer buffer */
     WASMOS_ERR_KEYRING_SVC_REGISTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 2), /* the process manager refused the keyring's service name, so nothing can wait for it */
     WASMOS_ERR_KEYRING_NOTIFY_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 3), /* the keyring could not report ready to the process manager */
@@ -582,6 +586,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "gfx.BAD_MODE_INDEX";
     case WASMOS_ERR_GFX_MODE_TOO_LARGE: return "gfx.MODE_TOO_LARGE";
     case WASMOS_ERR_GFX_MODE_SET_FAILED: return "gfx.MODE_SET_FAILED";
+    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "gfx.MODE_SET_BUSY";
     case WASMOS_ERR_GFX_INVALID: return "gfx.INVALID";
     case WASMOS_ERR_GFX_PERMISSION: return "gfx.PERMISSION";
     case WASMOS_ERR_GFX_UNSUPPORTED: return "gfx.UNSUPPORTED";
@@ -761,6 +766,9 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_DISPLAY_DEVICE: return "display.DEVICE";
     case WASMOS_ERR_DISPLAY_BUSY: return "display.BUSY";
     case WASMOS_ERR_DISPLAY_NOT_PRESENTER: return "display.NOT_PRESENTER";
+    case WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER: return "display.NOT_FRAMEBUFFER";
+    case WASMOS_ERR_DISPLAY_MODE_TOO_LARGE: return "display.MODE_TOO_LARGE";
+    case WASMOS_ERR_DISPLAY_MODE_BUSY: return "display.MODE_BUSY";
     case WASMOS_ERR_KEYRING_STAGE: return "keyring.STAGE";
     case WASMOS_ERR_KEYRING_SVC_REGISTER: return "keyring.SVC_REGISTER";
     case WASMOS_ERR_KEYRING_NOTIFY_READY: return "keyring.NOTIFY_READY";
@@ -904,6 +912,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_GFX_BAD_MODE_INDEX: return "mode index is out of range for this backend";
     case WASMOS_ERR_GFX_MODE_TOO_LARGE: return "requested mode does not fit the framebuffer mapping established at boot";
     case WASMOS_ERR_GFX_MODE_SET_FAILED: return "requested geometry is not a supported mode, or the mode-set path is unavailable";
+    case WASMOS_ERR_GFX_MODE_SET_BUSY: return "a mode change is already in progress (its display presenter has not answered yet); the request was not taken";
     case WASMOS_ERR_GFX_INVALID: return "invalid request arguments (window id, geometry, buffer, or opcode header)";
     case WASMOS_ERR_GFX_PERMISSION: return "caller is not permitted to act on the requested window or buffer";
     case WASMOS_ERR_GFX_UNSUPPORTED: return "unknown or unsupported compositor request";
@@ -1083,6 +1092,9 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_DISPLAY_DEVICE: return "the device refused a transfer or flush command (a virtio-gpu error response)";
     case WASMOS_ERR_DISPLAY_BUSY: return "the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds";
     case WASMOS_ERR_DISPLAY_NOT_PRESENTER: return "FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to \"display\"; the presenter is unchanged";
+    case WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER: return "DISPLAY_IPC_SET_MODE_REQ came from an endpoint other than the framebuffer driver bound to \"fb\", which alone owns the console's geometry; the scanout is unchanged";
+    case WASMOS_ERR_DISPLAY_MODE_TOO_LARGE: return "the requested mode's framebuffer (stride x height x 4 bytes) exceeds the scanout memory the loader reserved; the scanout is unchanged";
+    case WASMOS_ERR_DISPLAY_MODE_BUSY: return "a mode change is already in progress; the scanout finishes that one first";
     case WASMOS_ERR_KEYRING_STAGE: return "a request payload could not be staged in a transfer buffer";
     case WASMOS_ERR_KEYRING_SVC_REGISTER: return "the process manager refused the keyring's service name, so nothing can wait for it";
     case WASMOS_ERR_KEYRING_NOTIFY_READY: return "the keyring could not report ready to the process manager";

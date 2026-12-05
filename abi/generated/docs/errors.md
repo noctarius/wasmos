@@ -174,12 +174,13 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_GFX_BAD_MODE_INDEX` | -0x00060003 | mode index is out of range for this backend |
 | `WASMOS_ERR_GFX_MODE_TOO_LARGE` | -0x00060004 | requested mode does not fit the framebuffer mapping established at boot |
 | `WASMOS_ERR_GFX_MODE_SET_FAILED` | -0x00060005 | requested geometry is not a supported mode, or the mode-set path is unavailable |
-| `WASMOS_ERR_GFX_INVALID` | -0x00060006 | invalid request arguments (window id, geometry, buffer, or opcode header) |
-| `WASMOS_ERR_GFX_PERMISSION` | -0x00060007 | caller is not permitted to act on the requested window or buffer |
-| `WASMOS_ERR_GFX_UNSUPPORTED` | -0x00060008 | unknown or unsupported compositor request |
-| `WASMOS_ERR_GFX_BUSY` | -0x00060009 | compositor has no free window/buffer slot (retryable) |
-| `WASMOS_ERR_GFX_IO` | -0x0006000A | framebuffer or shared-buffer operation failed |
-| `WASMOS_ERR_GFX_NO_REPLY` | -0x0006000B | a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before |
+| `WASMOS_ERR_GFX_MODE_SET_BUSY` | -0x00060006 | a mode change is already in progress (its display presenter has not answered yet); the request was not taken |
+| `WASMOS_ERR_GFX_INVALID` | -0x00060007 | invalid request arguments (window id, geometry, buffer, or opcode header) |
+| `WASMOS_ERR_GFX_PERMISSION` | -0x00060008 | caller is not permitted to act on the requested window or buffer |
+| `WASMOS_ERR_GFX_UNSUPPORTED` | -0x00060009 | unknown or unsupported compositor request |
+| `WASMOS_ERR_GFX_BUSY` | -0x0006000A | compositor has no free window/buffer slot (retryable) |
+| `WASMOS_ERR_GFX_IO` | -0x0006000B | framebuffer or shared-buffer operation failed |
+| `WASMOS_ERR_GFX_NO_REPLY` | -0x0006000C | a compositor request could not be delivered, or no reply arrived: the send exhausted its retries against a full destination queue, or the reply endpoint faulted. Distinct from every other code in this domain, which is the compositor's VERDICT on a request it received -- this one means it may never have seen it, so the request stands unanswered rather than refused, and the caller's state is whatever it was before |
 
 ### `driver` (domain 7) — generic device-driver startup/lifecycle failures
 
@@ -459,6 +460,9 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DISPLAY_DEVICE` | -0x001B0003 | the device refused a transfer or flush command (a virtio-gpu error response) |
 | `WASMOS_ERR_DISPLAY_BUSY` | -0x001B0004 | the display's queue of waiting flushes is full; the request was not taken. A client sends one flush at a time and waits for its answer, so this means more clients than the queue holds |
 | `WASMOS_ERR_DISPLAY_NOT_PRESENTER` | -0x001B0005 | FBTEXT_IPC_PRESENTER_REQ came from an endpoint the service registry does not have bound to "display"; the presenter is unchanged |
+| `WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER` | -0x001B0006 | DISPLAY_IPC_SET_MODE_REQ came from an endpoint other than the framebuffer driver bound to "fb", which alone owns the console's geometry; the scanout is unchanged |
+| `WASMOS_ERR_DISPLAY_MODE_TOO_LARGE` | -0x001B0007 | the requested mode's framebuffer (stride x height x 4 bytes) exceeds the scanout memory the loader reserved; the scanout is unchanged |
+| `WASMOS_ERR_DISPLAY_MODE_BUSY` | -0x001B0008 | a mode change is already in progress; the scanout finishes that one first |
 
 ### `keyring` (domain 28) — keyring service failures: reading the trusted keys, offering the service, and changing the trusted keys and the package allowlist (KEYRING_IPC_*)
 

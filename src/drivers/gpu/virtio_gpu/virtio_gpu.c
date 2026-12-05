@@ -17,8 +17,12 @@
  * Transport: virtio 1.x PCI (virtio_modern.h), registers in BAR 4 as region 0.
  * Only the control queue is driven; the cursor queue is left unconfigured and
  * no feature beyond VERSION_1 is accepted (no VIRGL, no EDID).
- * TODO: 3D (VIRTIO_GPU_F_VIRGL contexts and command submission) and runtime
- * mode setting are not driven; the scanout keeps the boot mode.
+ * Runtime modes are the framebuffer driver's to choose (DISPLAY_IPC_SET_MODE_REQ,
+ * from the endpoint bound to "fb"): a new resource at the new geometry is
+ * created over the same scanout pages, scanout 0 is pointed at it, and the old
+ * one is released -- the loader reserves scanout memory for the largest mode
+ * the framebuffer driver offers.
+ * TODO: 3D (VIRTIO_GPU_F_VIRGL contexts and command submission) is not driven.
  *
  * Every exchange with another process is a loop intent, never a synchronous
  * call (AGENTS.md); bring-up follows virtio_input.c: pci-bus through a service
@@ -50,6 +54,7 @@
 
 /* Control commands and responses (virtio 1.2 §5.7.6.7). */
 #define VIRTIO_GPU_CMD_RESOURCE_CREATE_2D 0x0101u
+#define VIRTIO_GPU_CMD_RESOURCE_UNREF 0x0102u
 #define VIRTIO_GPU_CMD_SET_SCANOUT 0x0103u
 #define VIRTIO_GPU_CMD_RESOURCE_FLUSH 0x0104u
 #define VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D 0x0105u
@@ -60,8 +65,9 @@
  * every writer of the framebuffer stores. */
 #define VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM 2u
 
-/* The one resource and the one scanout this driver uses. Resource id 0 is
- * reserved by the protocol. */
+/* The resource the scanout starts on, and the one scanout this driver uses.
+ * Resource id 0 is reserved by the protocol; a mode change alternates between
+ * ids 1 and 2, so the old resource stays scanned out until the new one is. */
 #define VGPU_RESOURCE_ID 1u
 #define VGPU_SCANOUT_ID 0u
 
@@ -134,6 +140,39 @@ typedef struct {
     uint32_t padding;
 } vgpu_resource_flush_t;
 
+typedef struct {
+    vgpu_ctrl_hdr_t hdr;
+    uint32_t resource_id;
+    uint32_t padding;
+} vgpu_resource_unref_t;
+
+/* A mode change's commands, issued one at a time, each from the previous one's
+ * completion (vgpu_mode_advance). */
+typedef enum {
+    VGPU_MODE_CREATE = 0, /* RESOURCE_CREATE_2D at the new geometry */
+    VGPU_MODE_ATTACH,     /* the scanout pages as its backing */
+    VGPU_MODE_SCANOUT,    /* SET_SCANOUT onto it: from here it is shown */
+    VGPU_MODE_UNREF_OLD,  /* release the resource scanned out before */
+    VGPU_MODE_UNREF_NEW,  /* the change failed after CREATE: release the new one */
+} vgpu_mode_step_t;
+
+/* The mode change in progress (DISPLAY_IPC_SET_MODE_REQ). While `busy`,
+ * presents are declined and flushes wait in g_pending, to be presented at the
+ * new geometry. */
+typedef struct {
+    uint8_t busy;
+    uint8_t posted; /* the current step's command is in flight */
+    vgpu_mode_step_t step;
+    int32_t status; /* the first failure, answered once the new resource is released */
+    int32_t client;
+    int32_t request_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t resource_id;
+    uint32_t old_resource_id;
+} vgpu_mode_change_t;
+
 /* One present -- TRANSFER_TO_HOST_2D then RESOURCE_FLUSH of one region -- and
  * whom to answer when both are done: a client's request, or nobody for the
  * fallback and the first present. */
@@ -190,6 +229,9 @@ static uint8_t g_live; /* the scanout is bound; flushes are served */
 static vgpu_device_t g_dev;
 
 static wasmos_framebuffer_info_t g_fb;
+/* The resource scanned out now; every present targets it. */
+static uint32_t g_resource_id = VGPU_RESOURCE_ID;
+static vgpu_mode_change_t g_mode;
 static vring_t g_ctrlq;
 static uint8_t* g_cmd;
 static uint64_t g_cmd_phys;
@@ -461,7 +503,7 @@ static int vgpu_present(vgpu_region_t region, int32_t client, int32_t request_id
             break;
         }
     }
-    if (!p || vgpu_free_slots() < 2u || g_ctrlq.num_free < 4u) {
+    if (!p || g_mode.busy || vgpu_free_slots() < 2u || g_ctrlq.num_free < 4u) {
         return -1;
     }
     p->in_use = 1u;
@@ -477,13 +519,13 @@ static int vgpu_present(vgpu_region_t region, int32_t client, int32_t request_id
     /* Byte offset of the region's first pixel in the backing, whose rows are
      * the framebuffer's stride. */
     xfer->offset = ((uint64_t)region.y * g_fb.framebuffer_stride + region.x) * 4u;
-    xfer->resource_id = VGPU_RESOURCE_ID;
+    xfer->resource_id = g_resource_id;
     (void)vgpu_post(s, (uint32_t)sizeof(*xfer), vgpu_present_done, p);
 
     vgpu_resource_flush_t* flush = (vgpu_resource_flush_t*)vgpu_slot_request(&s);
     flush->hdr.type = VIRTIO_GPU_CMD_RESOURCE_FLUSH;
     flush->r = region;
-    flush->resource_id = VGPU_RESOURCE_ID;
+    flush->resource_id = g_resource_id;
     (void)vgpu_post(s, (uint32_t)sizeof(*flush), vgpu_present_done, p);
     /* The device executes the control queue in order, so the flush presents
      * what the transfer copied. */
@@ -530,8 +572,12 @@ static int vgpu_take_request(const vgpu_pending_t* req) {
     return vgpu_present(region, req->client, req->request_id);
 }
 
-/* Presents queued requests, oldest first, while the queue has room. */
+static void vgpu_mode_advance(void);
+
+/* Presents queued requests, oldest first, while the queue has room, after
+ * letting a mode change waiting for a free slot take one first. */
 static void vgpu_serve_pending(void) {
+    vgpu_mode_advance();
     while (g_pending_count > 0u) {
         if (vgpu_take_request(&g_pending[g_pending_head]) != 0) {
             return;
@@ -574,6 +620,173 @@ static void vgpu_on_flush(void* user, const wasmos_ipc_message_t* msg) {
     req->size = msg->arg2;
     g_pending_count++;
     vgpu_serve_pending();
+}
+
+// ---------------------------------------------------------------- mode change
+
+static void vgpu_mode_done(void* user, int32_t status);
+
+/* Issues the mode change's current step when no command of it is in flight and
+ * a slot is free; otherwise a completion or the loop tick calls back later. */
+static void vgpu_mode_advance(void) {
+    if (!g_mode.busy || g_mode.posted || g_ctrlq.num_free < 2u) {
+        return;
+    }
+    uint32_t s = 0;
+    void* raw = vgpu_slot_request(&s);
+    if (!raw) {
+        return;
+    }
+    uint32_t len = 0;
+    switch (g_mode.step) {
+    case VGPU_MODE_CREATE: {
+        vgpu_resource_create_2d_t* req = (vgpu_resource_create_2d_t*)raw;
+        req->hdr.type = VIRTIO_GPU_CMD_RESOURCE_CREATE_2D;
+        req->resource_id = g_mode.resource_id;
+        req->format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+        req->width = g_mode.width;
+        req->height = g_mode.height;
+        len = (uint32_t)sizeof(*req);
+        break;
+    }
+    case VGPU_MODE_ATTACH: {
+        vgpu_attach_backing_t* req = (vgpu_attach_backing_t*)raw;
+        req->hdr.type = VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING;
+        req->resource_id = g_mode.resource_id;
+        req->nr_entries = 1u;
+        req->addr = g_fb.framebuffer_base;
+        req->length = g_mode.stride * g_mode.height * 4u;
+        len = (uint32_t)sizeof(*req);
+        break;
+    }
+    case VGPU_MODE_SCANOUT: {
+        vgpu_set_scanout_t* req = (vgpu_set_scanout_t*)raw;
+        req->hdr.type = VIRTIO_GPU_CMD_SET_SCANOUT;
+        req->r.width = g_mode.width;
+        req->r.height = g_mode.height;
+        req->scanout_id = VGPU_SCANOUT_ID;
+        req->resource_id = g_mode.resource_id;
+        len = (uint32_t)sizeof(*req);
+        break;
+    }
+    case VGPU_MODE_UNREF_OLD:
+    case VGPU_MODE_UNREF_NEW: {
+        vgpu_resource_unref_t* req = (vgpu_resource_unref_t*)raw;
+        req->hdr.type = VIRTIO_GPU_CMD_RESOURCE_UNREF;
+        req->resource_id =
+            g_mode.step == VGPU_MODE_UNREF_OLD ? g_mode.old_resource_id : g_mode.resource_id;
+        len = (uint32_t)sizeof(*req);
+        break;
+    }
+    }
+    if (vgpu_post(s, len, vgpu_mode_done, 0) != 0) {
+        return;
+    }
+    g_mode.posted = 1u;
+    vring_kick(&g_ctrlq);
+}
+
+/* Ends the mode change: answers its client and lets the flushes that waited
+ * through it be presented. */
+static void vgpu_mode_finish(int32_t status) {
+    g_mode.busy = 0u;
+    if (status == 0) {
+        (void)printf("[virtio-gpu] scanout %ux%u\n",
+                     (unsigned)g_fb.framebuffer_width,
+                     (unsigned)g_fb.framebuffer_height);
+    } else {
+        (void)printf("[virtio-gpu] mode %ux%u refused: %d\n",
+                     (unsigned)g_mode.width,
+                     (unsigned)g_mode.height,
+                     (int)status);
+    }
+    vgpu_answer(g_mode.client, g_mode.request_id, status);
+    vgpu_serve_pending();
+}
+
+static void vgpu_mode_done(void* user, int32_t status) {
+    (void)user;
+    g_mode.posted = 0u;
+    switch (g_mode.step) {
+    case VGPU_MODE_CREATE:
+        if (status != 0) {
+            vgpu_mode_finish(status);
+            return;
+        }
+        g_mode.step = VGPU_MODE_ATTACH;
+        break;
+    case VGPU_MODE_ATTACH:
+        g_mode.step = status != 0 ? VGPU_MODE_UNREF_NEW : VGPU_MODE_SCANOUT;
+        g_mode.status = status;
+        break;
+    case VGPU_MODE_SCANOUT:
+        if (status != 0) {
+            g_mode.status = status;
+            g_mode.step = VGPU_MODE_UNREF_NEW;
+            break;
+        }
+        /* Scanned out from now on: every later present targets the new resource
+         * and clips to the new geometry. */
+        g_resource_id = g_mode.resource_id;
+        g_fb.framebuffer_width = g_mode.width;
+        g_fb.framebuffer_height = g_mode.height;
+        g_fb.framebuffer_stride = g_mode.stride;
+        g_mode.step = VGPU_MODE_UNREF_OLD;
+        break;
+    case VGPU_MODE_UNREF_OLD:
+        /* A resource the device would not release costs only its host memory;
+         * the scanout already shows the new one. */
+        vgpu_mode_finish(0);
+        return;
+    case VGPU_MODE_UNREF_NEW:
+        vgpu_mode_finish(g_mode.status);
+        return;
+    }
+    vgpu_mode_advance();
+}
+
+/* DISPLAY_IPC_SET_MODE_REQ: arg0 = buffer_id, arg1 = offset, arg2 = size of a
+ * wasmos_display_mode_desc_t the framebuffer driver owns and has lent READ.
+ * Answered once the scanout shows the new geometry, or the change failed and
+ * the old one still shows. */
+static void vgpu_on_set_mode(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->source < 0) {
+        return;
+    }
+    int32_t status = 0;
+    wasmos_display_mode_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    if (!g_live) {
+        status = WASMOS_ERR_DISPLAY_NOT_READY;
+    } else if (msg->source != g_fb_ep) {
+        status = WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER;
+    } else if (g_mode.busy) {
+        status = WASMOS_ERR_DISPLAY_MODE_BUSY;
+    } else if (msg->arg1 < 0 || msg->arg2 < (int32_t)sizeof(desc) ||
+               wasmos_xfer_buffer_read(msg->arg0, &desc, (int32_t)sizeof(desc), msg->arg1) != 0 ||
+               desc.version != DISPLAY_MODE_DESC_VERSION || desc.width == 0u || desc.height == 0u ||
+               desc.stride < desc.width) {
+        status = WASMOS_ERR_DISPLAY_BAD_DESC;
+    } else if ((uint64_t)desc.stride * desc.height * 4u > g_fb.framebuffer_size) {
+        status = WASMOS_ERR_DISPLAY_MODE_TOO_LARGE;
+    }
+    if (status != 0) {
+        vgpu_answer(msg->source, msg->request_id, status);
+        return;
+    }
+    memset(&g_mode, 0, sizeof(g_mode));
+    g_mode.busy = 1u;
+    g_mode.step = VGPU_MODE_CREATE;
+    g_mode.client = msg->source;
+    g_mode.request_id = msg->request_id;
+    g_mode.width = desc.width;
+    g_mode.height = desc.height;
+    g_mode.stride = desc.stride;
+    g_mode.old_resource_id = g_resource_id;
+    g_mode.resource_id =
+        g_resource_id == VGPU_RESOURCE_ID ? VGPU_RESOURCE_ID + 1u : VGPU_RESOURCE_ID;
+    vgpu_mode_advance();
 }
 
 // ----------------------------------------------------------------- interrupt
@@ -937,7 +1150,8 @@ static void vgpu_on_tick(void* user) {
         (void)virtio_modern_isr(&g_dev.vm);
         vgpu_drain_ctrlq();
     }
-    if (g_live && g_pending_count == 0u && vgpu_free_slots() == VGPU_SLOTS) {
+    vgpu_mode_advance();
+    if (g_live && !g_mode.busy && g_pending_count == 0u && vgpu_free_slots() == VGPU_SLOTS) {
         (void)vgpu_present(vgpu_full_region(), -1, 0);
     }
 }
@@ -983,6 +1197,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     g_loop.on_timeout = vgpu_on_tick;
     (void)wasmos_sys_event_set_default(&g_loop, vgpu_on_unclaimed, 0);
     if (wasmos_sys_event_register(&g_loop, DISPLAY_IPC_FLUSH_REQ, vgpu_on_flush, 0) != 0 ||
+        wasmos_sys_event_register(&g_loop, DISPLAY_IPC_SET_MODE_REQ, vgpu_on_set_mode, 0) != 0 ||
         wasmos_sys_event_register(&g_loop, WASMOS_IPC_MSI_EVENT_TYPE, vgpu_on_msi, 0) != 0 ||
         wasmos_sys_event_register(&g_loop, VGPU_IRQ_EVENT_TYPE, vgpu_on_intx, 0) != 0 ||
         wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, g_proc_ep) != 0) {

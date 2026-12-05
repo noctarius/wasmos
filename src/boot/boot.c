@@ -488,14 +488,23 @@ static void gop_select_preferred_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL* gop) {
  * belongs to the kernel, not to that driver, so it outlives a driver restart
  * and stays valid for the panic writer.
  *
- * TODO: the scanout is sized for the boot mode only, so a runtime mode larger
- * than it does not fit; mode setting through the display driver needs a larger
- * reservation or new backing.
+ * The reservation covers the boot mode and the largest runtime mode the
+ * framebuffer driver offers (GOP_SCANOUT_MAX_*, its g_modes list in
+ * src/drivers/gpu/framebuffer/fbtext_server.c), whichever is larger: a mode
+ * change re-points the device at these same pages, so every mode the driver
+ * offers must fit them. The framebuffer's size reports the whole reservation.
  *
  * Returns 0 with base, size and stride set, or -1 when the pages cannot be
  * allocated. */
+#define GOP_SCANOUT_MAX_WIDTH 1600u
+#define GOP_SCANOUT_MAX_HEIGHT 900u
+
 static int gop_allocate_scanout(EFI_SYSTEM_TABLE* system, framebuffer_snapshot_t* snapshot) {
     uint64_t bytes = (uint64_t)snapshot->width * snapshot->height * 4u;
+    uint64_t max_mode_bytes = (uint64_t)GOP_SCANOUT_MAX_WIDTH * GOP_SCANOUT_MAX_HEIGHT * 4u;
+    if (bytes < max_mode_bytes) {
+        bytes = max_mode_bytes;
+    }
     UINTN pages = (UINTN)((bytes + 0xFFFu) / 0x1000u);
     UINT64 base = 0;
     EFI_STATUS status =

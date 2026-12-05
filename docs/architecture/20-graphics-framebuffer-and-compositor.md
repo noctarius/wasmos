@@ -119,7 +119,8 @@ presenter's job, and the presenter announces itself rather than being assumed:
   (`B8G8R8X8`, the little-endian `0x00RRGGBB` every writer stores), attaches
   the framebuffer's physical pages as its backing, binds it to scanout 0, and
   registers `display`. The scanout belongs to the kernel, so a restarted driver
-  attaches the same pages again.
+  attaches the same pages again, at the geometry the kernel's framebuffer
+  info holds then -- a runtime mode set before the restart included.
 - A writer reports what it drew with `DISPLAY_IPC_FLUSH_REQ`: a
   `wasmos_display_flush_desc_t` of up to 16 rects in a transfer buffer the
   WRITER owns and has lent `display` READ. The writer keeps one flush in flight
@@ -146,6 +147,20 @@ presenter's job, and the presenter announces itself rather than being assumed:
 Where there is no presenter, nothing registers `display`, no writer sends a
 flush, and nothing changes.
 
+The presenter also changes the scanout's geometry for the FBTEXT server, which
+has no adapter of its own to program there (see Runtime Mode Setting):
+`DISPLAY_IPC_SET_MODE_REQ` carries a `wasmos_display_mode_desc_t` (width,
+height, stride in pixels) in the server's descriptor buffer, and only the
+endpoint bound to `fb` may send it. `virtio_gpu` creates a second resource at
+the new geometry over the same scanout pages, binds scanout 0 to it, then
+releases the old one -- each command issued from the previous one's completion,
+so the old resource stays shown until the new one is. Presents are declined
+meanwhile and flushes wait in the presenter's queue; they present at the new
+geometry. A failure before `SET_SCANOUT` releases the new resource and leaves
+the old geometry shown. The answer (`DISPLAY_IPC_RESP`, or `DISPLAY_IPC_ERROR`
+with `display.MODE_TOO_LARGE`, `display.MODE_BUSY`, `display.NOT_FRAMEBUFFER`)
+arrives once the scanout shows the result.
+
 #### Backend Selection
 
 Several framebuffer drivers can be spawned on one machine -- the ramfb driver is
@@ -159,7 +174,7 @@ so a declining driver never touches the pixels of the driver that owns them.
 
 #### Driver Variant Differences
 
-| Opcode         | `framebuffer_pci`, `framebuffer_ramfb`                | `framebuffer` (UEFI) |
+| Opcode         | `framebuffer_pci`, `framebuffer_ramfb`, or any variant with a presenter | `framebuffer` (UEFI), no presenter |
 |----------------|-------------------------------------------------------|----------------------|
 | QUERY_CAPS     | `FBTEXT_CAP_SET_RESOLUTION \| FBTEXT_CAP_QUERY_MODES` | 0 (no caps)          |
 | QUERY_MODES    | returns mode list                                     | `FBTEXT_IPC_ERROR`   |
@@ -172,10 +187,15 @@ physical range the bootloader captured and nothing enlarges it, so the modes a
 driver offers are the server's fixed list filtered to those whose framebuffer
 (width x height x 4 bytes, stride = width) fits it. The range is the GOP's
 `FrameBufferSize`, which may exceed the boot mode (edk2's ramfb allocates for
-1024x768). The bootloader picks the boot mode itself: 1280x800 when the GOP
+1024x768); on a blit-only GOP the loader allocates the range itself and sizes it
+for the larger of the boot mode and the largest listed mode (1600x900). The bootloader picks the boot mode itself: 1280x800 when the GOP
 offers it, otherwise the largest direct 32-bit mode within 1280x800 --
 x86_64's OVMF already boots at 1280x800, edk2's ramfb at 800x600 although it
-offers 1024x768. A SET_RESOLUTION the adapter
+offers 1024x768. The server asks the adapter through its backend (`set_mode`) and answers at
+once; a server without one but with a presenter asks the presenter
+(`DISPLAY_IPC_SET_MODE_REQ`) and defers the answer until the presenter's
+arrives, refusing a second SET_RESOLUTION meanwhile (`gfx.MODE_SET_BUSY`).
+A SET_RESOLUTION the adapter
 accepts is reported to the kernel with the native API's
 `framebuffer_set_geometry`, which only the registered framebuffer driver may
 call and which refuses a geometry that does not fit

@@ -274,7 +274,11 @@ unsafe extern "C" {
         receiver_endpoint: i32,
         request_id_base: i32,
     );
+    // The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the
+    // libsys header's own wasmos_sys_event_loop_poll/drain are static inline.
+    #[link_name = "wasmos_sys_wasm_event_loop_poll"]
     fn wasmos_sys_event_loop_poll(loop_: *mut EventLoop, budget: i32) -> i32;
+    #[link_name = "wasmos_sys_wasm_event_loop_drain"]
     fn wasmos_sys_event_loop_drain(loop_: *mut EventLoop, budget: i32) -> i32;
     fn wasmos_sys_wasm_ipc_future_init(
         operation: *mut IpcFuture,

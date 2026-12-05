@@ -3,10 +3,12 @@
  * The probes themselves are spawned by kernel_ring3_probe_runtime.c. This file
  * holds the kernel process that polls their exit statuses and decides the
  * result. Every ring-3 fault must terminate its process with exit status -11,
- * for all twelve probes (#PF read/write/exec, #UD, #GP, #DE, #DB, #BP, #OF,
- * #NM, #SS, #AC); anything else is a mismatch and fails the suite.
+ * for every probe spawned (#PF read/write/exec, #UD, #GP, #DE, #DB, #BP, #OF,
+ * #NM, #SS, #AC on x86_64; the seven aarch64 counterparts under the same
+ * names); anything else is a mismatch and fails the suite. A probe that was not
+ * spawned (pid 0) is not awaited.
  *
- * Once all twelve match it checks three further properties: containment (the
+ * Once every spawned probe matches it checks three further properties: containment (the
  * parent process is still alive, so a ring-3 fault took nothing else with it),
  * churn (churn_rounds further probes spawn, fault with -11, and reap cleanly,
  * which is where a leak in the fault teardown path would show), and a clean
@@ -274,7 +276,7 @@ static process_run_result_t ring3_fault_policy_entry(process_t* process, void* a
     return PROCESS_RUN_YIELDED;
 }
 
-/* Starts the verdict process that polls the twelve fault probes.  Must be called
+/* Starts the verdict process that polls the fault probes.  Must be called
  * AFTER those probes are spawned, since *probes carries their pids.
  *
  * *probes is copied into the module's single static state, so only one
@@ -295,6 +297,22 @@ int kernel_ring3_fault_policy_spawn(uint32_t init_pid, const ring3_fault_policy_
     }
     g_ring3_fault_policy_state = (ring3_fault_policy_state_t){0};
     g_ring3_fault_policy_state.probes = *probes;
+    /* A probe that was not spawned (pid 0) is not awaited: its verdict is
+     * settled up front, so the policy proceeds once the spawned ones are in.
+     * aarch64 spawns no #DE, #DB, #OF, #NM or #SS probe. */
+    ring3_fault_policy_state_t* st = &g_ring3_fault_policy_state;
+    st->fault_ok = probes->fault_pid == 0;
+    st->fault_write_ok = probes->fault_write_pid == 0;
+    st->fault_exec_ok = probes->fault_exec_pid == 0;
+    st->fault_ud_ok = probes->fault_ud_pid == 0;
+    st->fault_gp_ok = probes->fault_gp_pid == 0;
+    st->fault_de_ok = probes->fault_de_pid == 0;
+    st->fault_db_ok = probes->fault_db_pid == 0;
+    st->fault_bp_ok = probes->fault_bp_pid == 0;
+    st->fault_of_ok = probes->fault_of_pid == 0;
+    st->fault_nm_ok = probes->fault_nm_pid == 0;
+    st->fault_ss_ok = probes->fault_ss_pid == 0;
+    st->fault_ac_ok = probes->fault_ac_pid == 0;
     g_ring3_fault_policy_state.churn_rounds = churn_rounds;
     g_ring3_fault_churn_spawn = churn_spawn;
     if (process_spawn_as(init_pid,

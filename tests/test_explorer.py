@@ -21,6 +21,7 @@ window.
 import os
 import re
 import sys
+import time
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -38,6 +39,9 @@ ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
 BOOT_LISTED = re.compile(rb"explorer: /boot: \d+ items?")
 # What explorer reported when its first CHDIR was refused.
 FS_UNAVAILABLE = b"FS unavailable"
+# The font service's report that a glyph was left blank because its raster
+# arena was full (kernel log).
+ARENA_EXHAUSTED = "[font] raster arena exhausted"
 
 
 @requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
@@ -90,6 +94,31 @@ class ExplorerTest(unittest.TestCase):
             listed,
             f"explorer never reported a listing of /boot\n"
             f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def test_a_long_status_line_is_drawn_whole(self):
+        """Regression: 2026-12-05-font-arena-per-string -- the font service
+        reset its stb_truetype bump arena once per string, while every glyph's
+        rasterisation allocates from it, so the arena filled after about two
+        dozen glyphs and the rest of the string came out blank: every libui
+        label and window title longer than that was cut off mid-word. A root
+        listing's status ("<n> items (<n> folders, <n> files)") is longer than
+        that, so drawing it is the trigger, and the listing report is the
+        evidence that it was drawn."""
+        start = self.session.send_command("spawn explorer -v")
+        listed = self.session.expect_from(start, ROOT_LISTED, timeout_s=60)
+        self.assertTrue(
+            listed,
+            f"explorer never reported a listing of /, so no long status was "
+            f"drawn and nothing below is tested\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        # The repaint that draws the status follows the report.
+        time.sleep(2)
+        self.assertFalse(
+            ARENA_EXHAUSTED in self.session.syslog_tail(1 << 20),
+            "the font service dropped glyphs of a string because its raster "
+            "arena was full",
         )
 
 

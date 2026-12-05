@@ -582,6 +582,10 @@ Limits: `MAX_FONTS = 3`, `MAX_HANDLES = 16`, `RASTER_SCRATCH_BYTES = 4096`.
 **RASTER_GLYPH_INTO** (same message shape as MEASURE):
 - The descriptor additionally names the caller's mask buffer and borrow; the
   service maps that borrow and rasterises straight into it.
+- Each glyph is one stb_truetype operation on a bump arena that is rewound
+  before it, so the arena bounds one glyph, never the string. A glyph it cannot
+  hold is left blank in the mask, and the first such glyph of a boot is reported
+  as `[font] raster arena exhausted`.
 - No write-back: the borrowed mapping IS the caller's frames.
 - Returns same layout as MEASURE_GLYPH.
 

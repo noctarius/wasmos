@@ -2474,6 +2474,10 @@ linked feature documents for rationale and rollout plans.
   replaces it. A `.wap` starts detached (`PROC_SPAWN_PATH_FLAG_DETACH`, so the
   PM reaps it) and inherits the displayed directory as its cwd. `-v` writes each
   status line to the console; `tests/test_explorer.py` drives it that way.
+- The font service rewinds its stb_truetype arena before every glyph it
+  rasterises, so a string's length no longer limits what is drawn. A glyph the
+  arena cannot hold is left blank and reported once per boot in the kernel log
+  as `[font] raster arena exhausted`.
 
 ## Applications and Language Support
 

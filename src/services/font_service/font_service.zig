@@ -8,9 +8,9 @@
 //! filesystem, one per entry of BUILTIN_FONTS, named by the FONT_ID_*
 //! selectors in font_ipc.h.  A *handle* is a (font, pixel size) pair a client
 //! opens; every later request names a handle, and only the endpoint that opened
-//! a handle may use it (WASMOS_ERR_FONT_PERMISSION otherwise).  Handles are not
-//! closed explicitly and the table is not reclaimed on client exit, so a client
-//! that repeatedly reopens will eventually get WASMOS_ERR_FONT_BUSY.
+//! a handle may use it (WASMOS_ERR_FONT_PERMISSION otherwise).  There is no close
+//! request: a client's handles are freed when it ends (the kernel's
+//! WASMOS_IPC_HANGUP for its endpoint), and the table grows on demand.
 //!
 //! IPC surface.  Every reply is FONT_IPC_RESP with arg0 = WASMOS_ERR_NONE, or
 //! FONT_IPC_ERROR with arg0 = a negative packed WASMOS_ERR_FONT_* code; a request
@@ -79,10 +79,8 @@ const BUILTIN_FONTS = [_]builtin_font_t{
     .{ .path = "/boot/system/fonts/roboto_serif.ttf", .font_id = c.FONT_ID_NOTO_SERIF, .label = "roboto-serif" },
     .{ .path = "/boot/system/fonts/icons.ttf", .font_id = c.FONT_ID_ICONS, .label = "icons" },
 };
-// Open (font, pixel size) handles across all clients.  There is no close
-// operation and handles are not reclaimed when a client exits, so exhausting
-// this answers WASMOS_ERR_FONT_BUSY for the rest of the service's life.
-const MAX_HANDLES: usize = 16;
+// Initial size of the handle table; it doubles whenever every slot is taken.
+const HANDLES_INITIAL: usize = 16;
 // Largest single-glyph coverage bitmap, in bytes (width * height, 1 byte per
 // pixel).  A glyph whose box exceeds it is refused with WASMOS_ERR_FONT_IO
 // rather than clipped — at the sizes used for window titles and console text
@@ -124,7 +122,14 @@ var g_font_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_fs_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_next_handle_id: u32 = 1;
 var g_fonts: [BUILTIN_FONTS.len]loaded_font_t = [_]loaded_font_t{.{}} ** BUILTIN_FONTS.len;
-var g_handles: [MAX_HANDLES]font_handle_t = [_]font_handle_t{.{}} ** MAX_HANDLES;
+// Open (font, pixel size) handles across all clients, on the native heap
+// (heap_native.c). It grows when every slot is taken; a slot is free again once
+// the client that opened it has ended (release_client_handles), since there is
+// no close request.
+var g_handles: []font_handle_t = &[_]font_handle_t{};
+
+extern fn wasmos_native_heap_init(api: *c.wasmos_driver_api_t) void;
+extern fn realloc(ptr: ?*anyopaque, size: usize) ?*anyopaque;
 var g_ipc_loop: sys.NativeEventLoop = undefined;
 
 fn api() *c.wasmos_driver_api_t {
@@ -598,24 +603,49 @@ fn handle_open_font(req: *const c.nd_ipc_message_t) void {
         return;
     }
 
-    var i: usize = 0;
-    while (i < g_handles.len) : (i += 1) {
-        if (g_handles[i].in_use) continue;
-        const hid = g_next_handle_id;
-        g_next_handle_id +%= 1;
-        if (g_next_handle_id == 0) g_next_handle_id = 1;
-        g_handles[i] = .{
-            .in_use = true,
-            .owner_endpoint = req.source,
-            .handle_id = hid,
-            .font_id = font_id,
-            .px_size = px_size,
-        };
-        reply_with_status(req, c.WASMOS_ERR_NONE, hid, 0, 0);
+    const i = handle_slot_alloc() orelse {
+        reply_with_status(req, c.WASMOS_ERR_FONT_NO_MEMORY, 0, 0, 0);
         return;
-    }
+    };
+    const hid = g_next_handle_id;
+    g_next_handle_id +%= 1;
+    if (g_next_handle_id == 0) g_next_handle_id = 1;
+    g_handles[i] = .{
+        .in_use = true,
+        .owner_endpoint = req.source,
+        .handle_id = hid,
+        .font_id = font_id,
+        .px_size = px_size,
+    };
+    reply_with_status(req, c.WASMOS_ERR_NONE, hid, 0, 0);
+}
 
-    reply_with_status(req, c.WASMOS_ERR_FONT_BUSY, 0, 0, 0);
+// A free slot of g_handles, growing the table when every slot is taken. Null
+// only when the heap cannot hold the larger table.
+fn handle_slot_alloc() ?usize {
+    for (g_handles, 0..) |h, i| {
+        if (!h.in_use) return i;
+    }
+    const old = g_handles.len;
+    const cap = if (old == 0) HANDLES_INITIAL else old * 2;
+    const prev: ?*anyopaque = if (old == 0) null else @ptrCast(g_handles.ptr);
+    const raw = realloc(prev, cap * @sizeOf(font_handle_t)) orelse return null;
+    const grown: [*]font_handle_t = @ptrCast(@alignCast(raw));
+    g_handles = grown[0..cap];
+    for (g_handles[old..]) |*h| h.* = .{};
+    return old;
+}
+
+// The client behind `endpoint` has ended (WASMOS_IPC_HANGUP, arg0 = the client
+// endpoint that had sent here): free every handle it opened. A hangup can
+// arrive more than once for one client and after everything it sent before,
+// so this is idempotent and runs after its last request was served
+// (docs/architecture/09-process-and-ipc.md, "Peer Hangup").
+fn release_client_handles(endpoint: u32) void {
+    if (endpoint == IPC_ENDPOINT_NONE) return;
+    for (g_handles) |*h| {
+        if (h.in_use and h.owner_endpoint == endpoint) h.* = .{};
+    }
 }
 
 fn handle_get_metrics(req: *const c.nd_ipc_message_t) void {
@@ -917,6 +947,7 @@ fn handle_font_ipc_message(msg: *const c.nd_ipc_message_t) void {
         // warning + replying UNSUPPORTED only spams the log and can feed a reply
         // loop back to fs-manager.
         c.FS_IPC_RESP, c.FS_IPC_STREAM, c.FS_IPC_ERROR => {},
+        c.WASMOS_IPC_HANGUP => release_client_handles(msg.arg0),
         else => {
             logHex32("[font] warning: unhandled event type ", msg.type);
             reply_with_status(msg, c.WASMOS_ERR_FONT_UNSUPPORTED, 0, 0, 0);
@@ -938,6 +969,7 @@ fn register_ipc_handlers() i32 {
     if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_GET_METRICS_REQ, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_MEASURE_GLYPH_REQ, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.FONT_IPC_RASTER_GLYPH_INTO_REQ, cb, null) != 0) return -1;
+    if (sys.eventRegister(&g_ipc_loop, c.WASMOS_IPC_HANGUP, cb, null) != 0) return -1;
     if (sys.eventSetDefault(&g_ipc_loop, cb, null) != 0) return -1;
     return 0;
 }
@@ -996,6 +1028,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
     if (driver_api.abi_magic != c.WASMOS_NATIVE_ABI_MAGIC or driver_api.abi_version != c.WASMOS_NATIVE_ABI_VERSION) {
         return -2;
     }
+    wasmos_native_heap_init(driver_api);
 
     var si: c.wasmos_spawn_info_t = undefined;
     if (driver_api.spawn_info.?(&si, null, 0) != 0) return -1;

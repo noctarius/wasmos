@@ -245,6 +245,7 @@ const (
 	WASMOS_ERR_FONT_UNSUPPORTED int32 = -0x000C0003 // unknown or unsupported request type
 	WASMOS_ERR_FONT_IO int32 = -0x000C0004 // reading or decoding the font file failed
 	WASMOS_ERR_FONT_BUSY int32 = -0x000C0005 // no free rasterizer slot (retryable)
+	WASMOS_ERR_FONT_NO_MEMORY int32 = -0x000C0006 // the service could not grow its handle table to open another handle
 	WASMOS_ERR_RTC_INVALID int32 = -0x000D0001 // invalid request arguments
 	WASMOS_ERR_RTC_IO int32 = -0x000D0002 // reading the CMOS/RTC registers failed
 	WASMOS_ERR_RTC_TIMEOUT int32 = -0x000D0003 // the RTC did not settle within the read window
@@ -856,6 +857,8 @@ func WasmosStrerror(c int32) string {
 		return "reading or decoding the font file failed"
 	case WASMOS_ERR_FONT_BUSY:
 		return "no free rasterizer slot (retryable)"
+	case WASMOS_ERR_FONT_NO_MEMORY:
+		return "the service could not grow its handle table to open another handle"
 	case WASMOS_ERR_RTC_INVALID:
 		return "invalid request arguments"
 	case WASMOS_ERR_RTC_IO:

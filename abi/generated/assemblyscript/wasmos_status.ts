@@ -237,6 +237,7 @@ export const WASMOS_ERR_FONT_PERMISSION: i32 = -0x000C0002; // caller is not per
 export const WASMOS_ERR_FONT_UNSUPPORTED: i32 = -0x000C0003; // unknown or unsupported request type
 export const WASMOS_ERR_FONT_IO: i32 = -0x000C0004; // reading or decoding the font file failed
 export const WASMOS_ERR_FONT_BUSY: i32 = -0x000C0005; // no free rasterizer slot (retryable)
+export const WASMOS_ERR_FONT_NO_MEMORY: i32 = -0x000C0006; // the service could not grow its handle table to open another handle
 export const WASMOS_ERR_RTC_INVALID: i32 = -0x000D0001; // invalid request arguments
 export const WASMOS_ERR_RTC_IO: i32 = -0x000D0002; // reading the CMOS/RTC registers failed
 export const WASMOS_ERR_RTC_TIMEOUT: i32 = -0x000D0003; // the RTC did not settle within the read window
@@ -611,6 +612,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FONT_UNSUPPORTED: return "unknown or unsupported request type";
     case WASMOS_ERR_FONT_IO: return "reading or decoding the font file failed";
     case WASMOS_ERR_FONT_BUSY: return "no free rasterizer slot (retryable)";
+    case WASMOS_ERR_FONT_NO_MEMORY: return "the service could not grow its handle table to open another handle";
     case WASMOS_ERR_RTC_INVALID: return "invalid request arguments";
     case WASMOS_ERR_RTC_IO: return "reading the CMOS/RTC registers failed";
     case WASMOS_ERR_RTC_TIMEOUT: return "the RTC did not settle within the read window";

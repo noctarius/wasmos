@@ -258,6 +258,7 @@ enum {
     WASMOS_ERR_FONT_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FONT, 3), /* unknown or unsupported request type */
     WASMOS_ERR_FONT_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FONT, 4), /* reading or decoding the font file failed */
     WASMOS_ERR_FONT_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FONT, 5), /* no free rasterizer slot (retryable) */
+    WASMOS_ERR_FONT_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FONT, 6), /* the service could not grow its handle table to open another handle */
     WASMOS_ERR_RTC_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_RTC, 1), /* invalid request arguments */
     WASMOS_ERR_RTC_IO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_RTC, 2), /* reading the CMOS/RTC registers failed */
     WASMOS_ERR_RTC_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_RTC, 3), /* the RTC did not settle within the read window */
@@ -648,6 +649,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FONT_UNSUPPORTED: return "font.UNSUPPORTED";
     case WASMOS_ERR_FONT_IO: return "font.IO";
     case WASMOS_ERR_FONT_BUSY: return "font.BUSY";
+    case WASMOS_ERR_FONT_NO_MEMORY: return "font.NO_MEMORY";
     case WASMOS_ERR_RTC_INVALID: return "rtc.INVALID";
     case WASMOS_ERR_RTC_IO: return "rtc.IO";
     case WASMOS_ERR_RTC_TIMEOUT: return "rtc.TIMEOUT";
@@ -969,6 +971,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FONT_UNSUPPORTED: return "unknown or unsupported request type";
     case WASMOS_ERR_FONT_IO: return "reading or decoding the font file failed";
     case WASMOS_ERR_FONT_BUSY: return "no free rasterizer slot (retryable)";
+    case WASMOS_ERR_FONT_NO_MEMORY: return "the service could not grow its handle table to open another handle";
     case WASMOS_ERR_RTC_INVALID: return "invalid request arguments";
     case WASMOS_ERR_RTC_IO: return "reading the CMOS/RTC registers failed";
     case WASMOS_ERR_RTC_TIMEOUT: return "the RTC did not settle within the read window";

@@ -549,7 +549,9 @@ const font_handle_t = struct {
 };
 ```
 
-Limits: one font slot per `BUILTIN_FONTS` entry, `MAX_HANDLES = 16`, `RASTER_SCRATCH_BYTES = 4096`.
+Limits: one font slot per `BUILTIN_FONTS` entry and `RASTER_SCRATCH_BYTES = 4096`.
+The handle table has no fixed size: it lives on the service's native heap and
+doubles when every slot is taken.
 
 #### Initialization Sequence
 
@@ -576,7 +578,12 @@ Limits: one font slot per `BUILTIN_FONTS` entry, `MAX_HANDLES = 16`, `RASTER_SCR
 
 **OPEN_FONT** (`arg0=font_id`, `arg1=px_size 1–256`):
 - Allocates a `font_handle_t` slot; returns `handle_id` in `arg1`.
+  `WASMOS_ERR_FONT_NO_MEMORY` when the table cannot grow.
 - Handle is owner-scoped: `owner_endpoint == req.source`.
+- There is no close request. When the client ends, the kernel's
+  `WASMOS_IPC_HANGUP` for its endpoint (`arg0`) frees every handle that
+  endpoint opened; the release is idempotent, since one client can produce
+  several hangups (doc 09, "Peer Hangup").
 
 **GET_METRICS** (`arg0=handle_id`):
 - Returns `ascent`/`descent`/`line_gap` as signed `i32` scaled to `px_size`.

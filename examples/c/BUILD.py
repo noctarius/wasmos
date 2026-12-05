@@ -10,6 +10,7 @@ SIMPLE = [
     "fs_leave_open",
     "fs_open_smoke",
     "fs_write_smoke",
+    "font_probe",
     "gfx_mode",
     "gfx_smoke",
     "init_smoke",

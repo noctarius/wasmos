@@ -1,8 +1,9 @@
 /* explorer - graphical file browser built on libui, for the gfx compositor.
  *
- * Takes no arguments (argc/argv are ignored; the proc endpoint comes from
- * wasmos_startup_arg(0)) and produces no stdout output: everything is reported
- * in the window's status line. It opens a window, browses the VFS through
+ * Accepts one flag, -v, which also writes every status line to the console as
+ * "explorer: <path>: <status>"; without it explorer produces no console output
+ * and everything is reported in the window's status line. The proc endpoint
+ * comes from wasmos_startup_arg(0). It opens a window, browses the VFS through
  * fs.vfs, and activating a `.wap` entry spawns it (wasmos_sys_spawn_path_sync,
  * 2 s ready timeout) and reports the pid; explorer never waits for it to exit.
  * Directory navigation is done by chdir on the FS session, so this process's cwd
@@ -166,8 +167,15 @@ static ssize_t explorer_fs_request_stream(int32_t type, int32_t arg0, int32_t ar
     }
 }
 
+/* Non-zero when started with -v: every status line is also written to the
+ * console, so a scripted run or a test can observe what the window shows. */
+static int32_t g_verbose = 0;
+
 static void explorer_set_status(const char* text) {
     ui_component_set_text(&g_ctx, g_status_label_id, text ? text : "");
+    if (g_verbose) {
+        printf("explorer: %s: %s\n", g_current_path, text ? text : "");
+    }
 }
 
 static int explorer_str_ends_with(const char* s, const char* suffix) {
@@ -223,7 +231,10 @@ static int explorer_path_is_prefix(const char* prefix, const char* path) {
 
 /* CHDIR carries its target as a path in a transfer buffer (arg0 = length,
  * arg2 = buffer id, arg3 = the grant), so a name past 15 bytes and a whole path
- * both arrive intact. An empty path names the VFS root. */
+ * both arrive intact; a zero length names the VFS root. Every CHDIR names a
+ * buffer, the root included: fs-manager writes the resolved working directory
+ * back into it (doc 18, "Transfer-Buffer Borrow Semantics"), so the buffer is
+ * sized for that answer and lent READ|WRITE, and one with no buffer is refused. */
 static int explorer_fs_chdir_path(const char* path) {
     const int32_t fs_endpoint = wasmos_fs_endpoint();
     size_t len = path ? strlen(path) : 0u;
@@ -231,21 +242,19 @@ static int explorer_fs_chdir_path(const char* path) {
     int32_t b1;
     int rc;
 
-    if (len == 0u) {
-        return explorer_fs_request(FS_IPC_CHDIR_REQ, 0, 0, 0, 0, NULL);
-    }
-    if (fs_endpoint < 0 || (int32_t)len >= wasmos_xfer_buffer_size()) {
+    if (fs_endpoint < 0 || len >= EXPLORER_PATH_MAX || (int32_t)len >= wasmos_xfer_buffer_size()) {
         return -1;
     }
-    bid = wasmos_xfer_buffer_acquire((int32_t)len + 1);
+    bid = wasmos_xfer_buffer_acquire(EXPLORER_PATH_MAX);
     if (bid < 0) {
         return -1;
     }
-    if (wasmos_xfer_buffer_write(bid, path, (int32_t)len, 0) != 0) {
+    if (len > 0u && wasmos_xfer_buffer_write(bid, path, (int32_t)len, 0) != 0) {
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
-    b1 = wasmos_xfer_buffer_borrow(fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ);
+    b1 = wasmos_xfer_buffer_borrow(
+        fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
@@ -887,8 +896,17 @@ int main(int argc, char** argv) {
     g_fs_reply_endpoint = wasmos_ipc_create_endpoint();
     g_proc_reply_endpoint = wasmos_ipc_create_endpoint();
 
+    char arg_buf[64];
+    char* args[4];
+    const int arg_count = wasmos_startup_argv(arg_buf, sizeof(arg_buf), args, 4);
+
     (void)argc;
     (void)argv;
+    for (int i = 1; i < arg_count; ++i) {
+        if (strcmp(args[i], "-v") == 0) {
+            g_verbose = 1;
+        }
+    }
     g_proc_endpoint = proc_endpoint;
 
     if (proc_endpoint <= 0 || reply_endpoint < 0 || g_fs_reply_endpoint < 0 ||

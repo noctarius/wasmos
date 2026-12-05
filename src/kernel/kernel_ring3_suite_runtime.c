@@ -1,12 +1,14 @@
 /* kernel_ring3_suite_runtime.c - Aggregated ring-3 test suite launcher.
  *
  * One entry point for the boot path: spawns the smoke process, the native probe
- * (plus the thread-lifecycle probe when enabled), the twelve fault probes, runs
- * and finally
- * starts the fault-policy process that judges them. The return value covers
- * spawning only -- nonzero means a probe could not be started, and the probes'
- * own verdicts arrive later as "[test] ring3 ..." log lines from
- * kernel_ring3_fault_runtime.c and syscall.c.
+ * (plus the thread-lifecycle probe when enabled), the fault probes, and finally
+ * starts the fault-policy process that judges them. x86_64 runs twelve fault
+ * probes; aarch64 runs the seven classes it has a counterpart for (a read of
+ * kernel memory, write, exec, undefined instruction, privileged DAIF write,
+ * breakpoint, misaligned PC), and the five without one (#DE, #DB, #OF, #NM,
+ * #SS) are not spawned -- their pids stay 0, which the policy does not await. The return value
+ * covers spawning only -- nonzero means a probe could not be started, and the probes' own verdicts
+ * arrive later as "[test] ring3 ..." log lines from kernel_ring3_fault_runtime.c and syscall.c.
  *
  * Ordering matters: the fault-policy process is spawned last because it reads
  * the pids of every fault probe out of ring3_fault_policy_probes_t. */
@@ -58,25 +60,6 @@ int kernel_ring3_spawn_suite(uint32_t init_pid, uint8_t ring3_thread_lifecycle_s
     uint32_t ring3_fault_ss_pid = 0;
     uint32_t ring3_fault_ac_pid = 0;
 
-#if !defined(__x86_64__)
-    /* The smoke process and the fault probes are inline x86_64 machine code,
-     * and the fault probes provoke x86 exception classes (#UD, #GP, #DE, ...).
-     * Only the two C-compiled probes run on another architecture.
-     * TODO: aarch64 counterparts of the smoke process and of the fault probes
-     * and their policy verdict (arm64 port, Phase 2). */
-    (void)ring3_fault_churn_rounds;
-    if (kernel_ring3_spawn_native_probe(init_pid, &ring3_native_pid) != 0) {
-        klog_write("[kernel] ring3 native spawn failed\n");
-        return -1;
-    }
-    if (ring3_thread_lifecycle_smoke_enabled &&
-        kernel_ring3_spawn_thread_lifecycle_probe(init_pid, &ring3_threading_pid) != 0) {
-        klog_write("[kernel] ring3 threading spawn failed\n");
-        return -1;
-    }
-    return 0;
-#endif
-
     if (kernel_ring3_spawn_smoke_process(init_pid, &ring3_smoke_pid) != 0) {
         klog_write("[kernel] ring3 smoke spawn failed\n");
         return -1;
@@ -111,30 +94,40 @@ int kernel_ring3_spawn_suite(uint32_t init_pid, uint8_t ring3_thread_lifecycle_s
         klog_write("[kernel] ring3 fault gp spawn failed\n");
         return -1;
     }
+#if !defined(WASMOS_ARCH_AARCH64)
     if (kernel_ring3_spawn_fault_de_probe(init_pid, &ring3_fault_de_pid) != 0) {
         klog_write("[kernel] ring3 fault de spawn failed\n");
         return -1;
     }
+#endif
+#if !defined(WASMOS_ARCH_AARCH64)
     if (kernel_ring3_spawn_fault_db_probe(init_pid, &ring3_fault_db_pid) != 0) {
         klog_write("[kernel] ring3 fault db spawn failed\n");
         return -1;
     }
+#endif
     if (kernel_ring3_spawn_fault_bp_probe(init_pid, &ring3_fault_bp_pid) != 0) {
         klog_write("[kernel] ring3 fault bp spawn failed\n");
         return -1;
     }
+#if !defined(WASMOS_ARCH_AARCH64)
     if (kernel_ring3_spawn_fault_of_probe(init_pid, &ring3_fault_of_pid) != 0) {
         klog_write("[kernel] ring3 fault of spawn failed\n");
         return -1;
     }
+#endif
+#if !defined(WASMOS_ARCH_AARCH64)
     if (kernel_ring3_spawn_fault_nm_probe(init_pid, &ring3_fault_nm_pid) != 0) {
         klog_write("[kernel] ring3 fault nm spawn failed\n");
         return -1;
     }
+#endif
+#if !defined(WASMOS_ARCH_AARCH64)
     if (kernel_ring3_spawn_fault_ss_probe(init_pid, &ring3_fault_ss_pid) != 0) {
         klog_write("[kernel] ring3 fault ss spawn failed\n");
         return -1;
     }
+#endif
     if (kernel_ring3_spawn_fault_ac_probe(init_pid, &ring3_fault_ac_pid) != 0) {
         klog_write("[kernel] ring3 fault ac spawn failed\n");
         return -1;

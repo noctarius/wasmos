@@ -336,6 +336,27 @@ discard:
     return -1;
 }
 
+#if defined(WASMOS_ARCH_AARCH64)
+/* The A64 fault probes (arch/aarch64/ring3_probes_aarch64.S), each spawned
+ * under the name of the x86_64 probe whose role it takes, so the fault-policy
+ * process and the reason markers judge both architectures alike. */
+#define RING3_A64_PROBE(blob)                                                                      \
+    extern const uint8_t ring3_fault_a64_##blob##_start[];                                         \
+    extern const uint8_t ring3_fault_a64_##blob##_end[]
+RING3_A64_PROBE(read);
+RING3_A64_PROBE(write);
+RING3_A64_PROBE(exec);
+RING3_A64_PROBE(udf);
+RING3_A64_PROBE(daif);
+RING3_A64_PROBE(brk);
+RING3_A64_PROBE(pcalign);
+
+static int spawn_a64_fault_probe(uint32_t parent_pid, const char* name, const uint8_t* start,
+                                 const uint8_t* end, uint32_t* out_pid) {
+    return spawn_ring3_fault_probe_named(parent_pid, name, start, (uint32_t)(end - start), out_pid);
+}
+#endif
+
 /* The twelve fault probes below share one shape. Each blob opens with
  * `mov eax, WASMOS_SYSCALL_GETPID; int 0x80`, so a probe that never reaches
  * ring 3 is distinguishable from one that reached it and faulted as intended;
@@ -351,6 +372,10 @@ discard:
  * code copy or mapping.  A 0 says the probe STARTED, never that it produced the
  * fault it is named for. */
 int kernel_ring3_spawn_fault_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    return spawn_a64_fault_probe(
+        parent_pid, "ring3-fault", ring3_fault_a64_read_start, ring3_fault_a64_read_end, out_pid);
+#else
     static const uint8_t code[] = {0xB8,
                                    0x01,
                                    0x00,
@@ -370,9 +395,17 @@ int kernel_ring3_spawn_fault_probe(uint32_t parent_pid, uint32_t* out_pid) {
                                    0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_write_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    return spawn_a64_fault_probe(parent_pid,
+                                 "ring3-fault-write",
+                                 ring3_fault_a64_write_start,
+                                 ring3_fault_a64_write_end,
+                                 out_pid);
+#else
     static const uint8_t code[] = {0xB8,
                                    0x01,
                                    0x00,
@@ -394,9 +427,17 @@ int kernel_ring3_spawn_fault_write_probe(uint32_t parent_pid, uint32_t* out_pid)
                                    0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-write", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_exec_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    return spawn_a64_fault_probe(parent_pid,
+                                 "ring3-fault-exec",
+                                 ring3_fault_a64_exec_start,
+                                 ring3_fault_a64_exec_end,
+                                 out_pid);
+#else
     static const uint8_t code[] = {0xB8,
                                    0x01,
                                    0x00,
@@ -416,68 +457,130 @@ int kernel_ring3_spawn_fault_exec_probe(uint32_t parent_pid, uint32_t* out_pid) 
                                    0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-exec", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_ud_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    return spawn_a64_fault_probe(
+        parent_pid, "ring3-fault-ud", ring3_fault_a64_udf_start, ring3_fault_a64_udf_end, out_pid);
+#else
     static const uint8_t code[] = {
         0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0x0F, 0x0B, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-ud", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_gp_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    return spawn_a64_fault_probe(parent_pid,
+                                 "ring3-fault-gp",
+                                 ring3_fault_a64_daif_start,
+                                 ring3_fault_a64_daif_end,
+                                 out_pid);
+#else
     static const uint8_t code[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xFA, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-gp", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_de_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    /* No aarch64 counterpart: an integer divide by zero does not trap on aarch64. */
+    (void)parent_pid;
+    (void)out_pid;
+    return -1;
+#else
     static const uint8_t code[] = {
         0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0x31, 0xD2, 0x31, 0xC0, 0xF7, 0xF2, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-de", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_db_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    /* No aarch64 counterpart: a debug exception needs debug state no probe sets up. */
+    (void)parent_pid;
+    (void)out_pid;
+    return -1;
+#else
     static const uint8_t code[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xF1, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-db", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_bp_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    return spawn_a64_fault_probe(
+        parent_pid, "ring3-fault-bp", ring3_fault_a64_brk_start, ring3_fault_a64_brk_end, out_pid);
+#else
     static const uint8_t code[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xCC, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-bp", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_of_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    /* No aarch64 counterpart: integer overflow does not trap on aarch64. */
+    (void)parent_pid;
+    (void)out_pid;
+    return -1;
+#else
     static const uint8_t code[] = {
         0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xCD, 0x04, 0x0F, 0x0B, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-of", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_nm_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    /* No aarch64 counterpart: FP/SIMD is enabled at EL0, so its use does not trap. */
+    (void)parent_pid;
+    (void)out_pid;
+    return -1;
+#else
     static const uint8_t code[] = {
         0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xD9, 0xE8, 0x0F, 0x0B, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-nm", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_ss_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    /* No aarch64 counterpart: SCTLR_EL1.SA0 is clear, so a misaligned SP does not fault at EL0. */
+    (void)parent_pid;
+    (void)out_pid;
+    return -1;
+#else
     static const uint8_t code[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0x48,
                                    0xBC, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
                                    0x00, 0x50, 0x0F, 0x0B, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-ss", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 int kernel_ring3_spawn_fault_ac_probe(uint32_t parent_pid, uint32_t* out_pid) {
+#if defined(WASMOS_ARCH_AARCH64)
+    return spawn_a64_fault_probe(parent_pid,
+                                 "ring3-fault-ac",
+                                 ring3_fault_a64_pcalign_start,
+                                 ring3_fault_a64_pcalign_end,
+                                 out_pid);
+#else
     static const uint8_t code[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0x9C, 0x58, 0x48,
                                    0x0D, 0x00, 0x00, 0x04, 0x00, 0x50, 0x9D, 0x48, 0x8D, 0x44,
                                    0x24, 0x01, 0x8B, 0x00, 0x0F, 0x0B, 0xEB, 0xFE};
     return spawn_ring3_fault_probe_named(
         parent_pid, "ring3-fault-ac", code, (uint32_t)sizeof(code), out_pid);
+#endif
 }
 
 /* A64 payloads, one instruction word each (little-endian, as the CPU fetches

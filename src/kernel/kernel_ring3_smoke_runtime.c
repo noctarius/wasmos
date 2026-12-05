@@ -45,6 +45,17 @@ static int map_linear_pages(uint64_t root_table, uint64_t virt_base, uint64_t ph
     return 0;
 }
 
+#if defined(WASMOS_ARCH_AARCH64)
+/* The A64 blob (arch/aarch64/ring3_probes_aarch64.S): the same calls in the same
+ * order, with its endpoint ids read from a five-word table the kernel patches. */
+extern const uint8_t ring3_smoke_a64_start[];
+extern const uint8_t ring3_smoke_a64_endpoints[];
+extern const uint8_t ring3_smoke_a64_end[];
+#endif
+
+/* Largest smoke blob either architecture carries; the copy is patched here. */
+#define RING3_SMOKE_MAX_BYTES 1024u
+
 /* The blob runs, in order: four ipc_notify calls (an endpoint id of all-ones, a
  * 64-bit id that does not fit u32, this process's own notification endpoint, a
  * kernel-owned one), six ipc_call calls (invalid destination, kernel-owned
@@ -70,7 +81,8 @@ int kernel_ring3_spawn_smoke_process(uint32_t parent_pid, uint32_t* out_pid) {
         0x00, 0x00, 0x00, 0xCD, 0x80, 0xB8, 0x03, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xB9, 0x00, 0x40,
         0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xFF, 0xC9, 0x75, 0xF5, 0x31, 0xFF,
         0xB8, 0x02, 0x00, 0x00, 0x00, 0xCD, 0x80, 0xEB, 0xFE};
-    uint8_t ring3_code_patched[sizeof(ring3_code)];
+    static uint8_t ring3_code_patched[RING3_SMOKE_MAX_BYTES];
+    uint32_t code_size = 0;
     process_t* proc = 0;
     mm_context_t* ctx = 0;
     mem_region_t linear = {0};
@@ -109,25 +121,29 @@ int kernel_ring3_spawn_smoke_process(uint32_t parent_pid, uint32_t* out_pid) {
     syscall_set_ipc_call_control_deny_endpoint(ring3_call_control_ep);
     syscall_set_ipc_notify_control_deny_endpoint(ring3_notify_control_ep);
     ctx = mm_context_get(proc->context_id);
-    if (!ctx || mm_context_region_for_type(ctx, MEM_REGION_WASM_LINEAR, &linear) != 0 ||
-        mm_context_region_for_type(ctx, MEM_REGION_STACK, &stack) != 0 || linear.phys_base == 0 ||
-        linear.size < sizeof(ring3_code) || stack.base == 0 || stack.size < 16u) {
+#if defined(WASMOS_ARCH_AARCH64)
+    (void)ring3_code;
+    code_size = (uint32_t)(ring3_smoke_a64_end - ring3_smoke_a64_start);
+    if (code_size > RING3_SMOKE_MAX_BYTES) {
         return -1;
     }
-    if (map_linear_pages(ctx->root_table,
-                         linear.base,
-                         linear.phys_base,
-                         (uint32_t)sizeof(ring3_code),
-                         MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER) !=
-        0) {
-        return -1;
-    }
-    memcpy(ring3_code_patched, ring3_code, sizeof(ring3_code_patched));
-
+    memcpy(ring3_code_patched, ring3_smoke_a64_start, code_size);
+    /* The table's word order is fixed by the blob: notify, notify-control,
+     * call-denied, call-control, echo. */
+    const uint32_t table = (uint32_t)(ring3_smoke_a64_endpoints - ring3_smoke_a64_start);
+    const uint32_t offsets[] = {table, table + 4u, table + 8u, table + 12u, table + 16u};
+    const uint32_t values[] = {ring3_notify_ep,
+                               ring3_notify_control_ep,
+                               ring3_call_denied_ep,
+                               ring3_call_control_ep,
+                               ring3_call_echo_ep};
+#else
+    code_size = (uint32_t)sizeof(ring3_code);
+    memcpy(ring3_code_patched, ring3_code, code_size);
     /* Endpoint ids are only known at spawn time, so they are patched into the
      * blob's `mov edi, imm32` operands. Each offset is the byte position of one
-     * such immediate and pairs positionally with values[]; the two arrays and
-     * the loop bound must be updated together whenever the blob changes. */
+     * such immediate and pairs positionally with values[]; the two arrays must
+     * be updated together whenever the blob changes. */
     const uint32_t offsets[] = {30u, 42u, 76u, 98u, 120u, 142u, 164u};
     const uint32_t values[] = {ring3_notify_ep,
                                ring3_notify_control_ep,
@@ -136,7 +152,21 @@ int kernel_ring3_spawn_smoke_process(uint32_t parent_pid, uint32_t* out_pid) {
                                ring3_call_echo_ep,
                                ring3_call_echo_ep,
                                ring3_call_echo_ep};
-    for (uint32_t i = 0; i < 7u; ++i) {
+#endif
+    if (!ctx || mm_context_region_for_type(ctx, MEM_REGION_WASM_LINEAR, &linear) != 0 ||
+        mm_context_region_for_type(ctx, MEM_REGION_STACK, &stack) != 0 || linear.phys_base == 0 ||
+        linear.size < code_size || stack.base == 0 || stack.size < 16u) {
+        return -1;
+    }
+    if (map_linear_pages(ctx->root_table,
+                         linear.base,
+                         linear.phys_base,
+                         code_size,
+                         MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE | MEM_REGION_FLAG_USER) !=
+        0) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
         uint32_t value = values[i];
         uint32_t offset = offsets[i];
         ring3_code_patched[offset + 0] = (uint8_t)(value & 0xFFu);
@@ -145,14 +175,16 @@ int kernel_ring3_spawn_smoke_process(uint32_t parent_pid, uint32_t* out_pid) {
         ring3_code_patched[offset + 3] = (uint8_t)((value >> 24) & 0xFFu);
     }
 
-    if (mm_copy_to_user(proc->context_id,
-                        linear.base,
-                        ring3_code_patched,
-                        (uint32_t)sizeof(ring3_code_patched)) != 0 ||
-        map_linear_pages(ctx->root_table,
+    if (mm_copy_to_user(proc->context_id, linear.base, ring3_code_patched, code_size) != 0) {
+        return -1;
+    }
+    /* Make the copied code visible to instruction fetch (a no-op on x86_64). */
+    paging_sync_instruction_cache(ptr_cast(void, (linear.phys_base | KERNEL_HIGHER_HALF_BASE)),
+                                  code_size);
+    if (map_linear_pages(ctx->root_table,
                          linear.base,
                          linear.phys_base,
-                         (uint32_t)sizeof(ring3_code),
+                         code_size,
                          MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC | MEM_REGION_FLAG_USER) != 0) {
         return -1;
     }

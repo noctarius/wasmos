@@ -38,8 +38,8 @@ SPAWNED = re.compile(rb"\[el0-fault-test\] (\w+) pid=(\d+)")
 
 @requires_arch(
     "aarch64",
-    reason="EL0 exception classes; x86_64's CPL3 fault probes run in the ring-3 "
-    "smoke suite (run-qemu-ring3-test)",
+    reason="the debug.el0_fault_test probes are A64 code; x86_64's CPL3 fault "
+    "classes are covered by the ring-3 smoke suite (run-qemu-ring3-test)",
 )
 class El0FaultTest(unittest.TestCase):
     session = None

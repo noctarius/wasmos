@@ -6,8 +6,8 @@
 
 /* pids of the already-spawned fault probes, one per exception the policy watcher expects
  * to see: a #PF read, a #PF write, a #PF instruction fetch, then #UD, #GP, #DE, #DB, #BP,
- * #OF, #NM, #SS and #AC.  A zero entry means that probe was not spawned and is not
- * awaited. */
+ * #OF, #NM, #SS and #AC (on aarch64, the counterparts spawned under those names).  A zero
+ * entry means that probe was not spawned and is not awaited. */
 typedef struct {
     uint32_t fault_pid;
     uint32_t fault_write_pid;

@@ -2717,10 +2717,17 @@ and the reason it prints names what is missing. Read
   (`DC CVAC`) for to-device and invalidate (`DC IVAC`) for from-device, honouring
   the sync direction the host call already carries. Found by the weak-memory
   audit.
-- [ ] [TEST][P2] aarch64 counterparts of the inline x86_64 ring-3 probes (the
-  smoke process and the fault probes with their policy verdict;
-  `kernel_ring3_suite_runtime.c` TODO), and an arm64 battery axis with a CI
-  runner beyond the bring-up test.
+- [x] [TEST][P2] The ring-3 suite runs on aarch64 (`run-qemu-ring3-test`): an
+  A64 IPC smoke process making the same syscalls as x86_64's, and seven fault
+  probes under x86_64's names -- a kernel-half read, write, exec, undefined
+  instruction, privileged DAIF write, BRK, misaligned PC
+  (`arch/aarch64/ring3_probes_aarch64.S`) -- with reason markers from
+  `terminate_el0`. #DE, #DB, #OF, #NM and #SS have no aarch64 counterpart and
+  are not spawned; the fault policy no longer waits for a probe it was never
+  given. The smoke process found `IPC_CALL` reading its message type as 0 on
+  aarch64 (the secondary-return register x1 is argument 1 there), fixed with
+  `test_syscall_ipc_aarch64`, Regression: 2026-12-05-aarch64-ipc-call-type-zero.
+  The battery axis and CI runner already exist.
 
 ## Validation and Documentation
 

@@ -66,6 +66,7 @@ ARCH = {
             "arch/aarch64/platform_aarch64.c",
             "arch/aarch64/smp_aarch64.c",
             "arch/aarch64/serror_aarch64.c",
+            "arch/aarch64/ring3_probes_aarch64.S",
         ],
         "warp": ["arch/aarch64/warp_ring3_aarch64.c"],
         # WARP's assembly, compiled with the kernel profile: kernel-warp carries

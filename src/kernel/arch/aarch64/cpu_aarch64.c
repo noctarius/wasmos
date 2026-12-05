@@ -16,6 +16,7 @@
 #include "process.h"
 #include "serror_aarch64.h"
 #include "syscall.h"
+#include "string.h"
 
 void aarch64_irq(irq_frame_t* frame);
 
@@ -154,6 +155,43 @@ static int handle_abort(uint64_t esr, uint64_t far) {
     return memory_service_handle_fault_ipc(proc->context_id, far, abort_access(esr)) == 0 ? 0 : -1;
 }
 
+/* Exception classes the ring-3 suite's fault probes raise, beside the aborts
+ * above (ARM ARM D17.2.37). */
+#define ESR_EC_UNKNOWN 0x00u
+#define ESR_EC_MSR_MRS 0x18u
+#define ESR_EC_PC_ALIGN 0x22u
+#define ESR_EC_BRK64 0x3Cu
+
+/* The ring-3 suite's verdict on a fault probe's class, the aarch64 side of the
+ * "[test] ring3 fault <name> reason ok" markers x86_64 emits from its exception
+ * handlers: a probe (kernel_ring3_probe_runtime.c) is recognised by its process
+ * name and must have died of the class it was written to raise. A probe never
+ * runs outside a WASMOS_RING3_SMOKE kernel, so nothing else matches. */
+static void ring3_fault_reason(const process_t* proc, uint64_t esr, uint64_t far) {
+    const char* name = proc ? proc->name : 0;
+    uint32_t ec = (uint32_t)ESR_EC(esr);
+    if (!name || strncmp(name, "ring3-fault", 11) != 0) {
+        return;
+    }
+    if (strcmp(name, "ring3-fault") == 0 && ec == ESR_EC_DABT_LOWER && (far >> 63) != 0u) {
+        /* The read reached for the kernel half (TTBR1) and was refused. */
+        klog_write("[test] ring3 fault isolate ok\n");
+    } else if (strcmp(name, "ring3-fault-write") == 0 && ec == ESR_EC_DABT_LOWER &&
+               (esr & ESR_ISS_WNR) != 0u && FSC_IS_PERMISSION(ESR_ISS_FSC(esr))) {
+        klog_write("[test] ring3 fault write reason ok\n");
+    } else if (strcmp(name, "ring3-fault-exec") == 0 && ec == ESR_EC_IABT_LOWER) {
+        klog_write("[test] ring3 fault exec reason ok\n");
+    } else if (strcmp(name, "ring3-fault-ud") == 0 && ec == ESR_EC_UNKNOWN) {
+        klog_write("[test] ring3 fault ud reason ok\n");
+    } else if (strcmp(name, "ring3-fault-gp") == 0 && ec == ESR_EC_MSR_MRS) {
+        klog_write("[test] ring3 fault gp reason ok\n");
+    } else if (strcmp(name, "ring3-fault-bp") == 0 && ec == ESR_EC_BRK64) {
+        klog_write("[test] ring3 fault bp reason ok\n");
+    } else if (strcmp(name, "ring3-fault-ac") == 0 && ec == ESR_EC_PC_ALIGN) {
+        klog_write("[test] ring3 fault ac reason ok\n");
+    }
+}
+
 /* End the current process for a synchronous exception taken from EL0 that
  * neither the syscall path nor the memory service consumed: an unresolved
  * instruction or data abort, an undefined instruction, BRK, a PC or SP
@@ -175,6 +213,7 @@ static void terminate_el0(const char* what, uint64_t esr, uint64_t far, const ir
                 (unsigned long long)esr,
                 (unsigned long long)far,
                 (unsigned long long)frame->elr);
+    ring3_fault_reason(proc, esr, far);
     process_set_exit(proc, -11, PROC_EXIT_REASON_FAULTED);
     process_yield(PROCESS_RUN_EXITED);
 }

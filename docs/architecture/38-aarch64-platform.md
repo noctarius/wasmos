@@ -63,7 +63,14 @@ EL0: an `SVC` from EL0 enters `syscall_dispatch` (number in `x8`, result in
 kernel code -- wasm3's float opcodes -- uses FP/SIMD registers, and every
 context resumes through `ERET` (`context_switch.S`). Loaders of native code sync
 the instruction cache before running it. The native ring-3 syscall ABI is the
-shared `wasmos/syscall_native.h` with a per-arch trap stub (`svc #0`).
+shared `wasmos/syscall_native.h` with a per-arch trap stub (`svc #0`): the number
+in `x8`, arguments in `x0`..`x5`, results in `x0` and `x1`. `x1` is thus both
+argument 1 and the secondary return, where x86_64 pairs the secondary return
+(`RDX`) with argument 2 -- a handler that clears it early must latch every
+argument first. The ring-3 self-test suite (`WASMOS_RING3_SMOKE`,
+`run-qemu-ring3-test`) runs A64 counterparts of x86_64's smoke process and
+fault probes (`arch/aarch64/ring3_probes_aarch64.S`), which `terminate_el0`
+classifies by exception class.
 
 ### Memory Layout
 

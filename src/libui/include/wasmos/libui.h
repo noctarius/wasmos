@@ -412,17 +412,23 @@ typedef enum {
  * it, so a context may be re-initialised afterwards. Applications read fields
  * such as close_requested, root_id, event_endpoint and req_id directly; the
  * gfx/font/buffer members are libui's own bookkeeping. */
+/* A surface the window no longer draws into, still attached to the compositor.
+ * It is detached once a present of a later surface has succeeded (DETACH is
+ * refused while a surface is the window's current buffer) and released when
+ * the DETACH is answered. One heap record per surface, linked from
+ * ui_context_t.retiring; `detaching` is set while its DETACH is in flight. */
+typedef struct ui_retired_surface {
+    struct ui_retired_surface* next;
+    struct ui_context* ctx;
+    int32_t buffer_id;
+    int32_t detaching;
+} ui_retired_surface_t;
+
 typedef struct ui_context {
     int32_t proc_endpoint; /* process-manager endpoint, used for service lookups */
-    /* Endpoint the menu popups' synchronous requests still use
-     * (libui_menu_item.h); created by ui_open().
-     * TODO: the popup requests are the last blocking calls in libui; they move
-     * onto `loop` as intents (docs/TASKS.md, libui popups). */
-    int32_t reply_endpoint;
-    /* Dedicated endpoint the compositor pushes GFX_IPC_PUSH_EVENT to. It is the
-     * window's owner endpoint (source of CREATE_WINDOW); the loop blocks on it.
-     * Synchronous requests use reply_endpoint so their replies never mix with
-     * pushed events (compositor ownership is per-process, not per-endpoint). */
+    /* The window's one endpoint: the compositor pushes GFX_IPC_PUSH_EVENT to it
+     * (it is the source of CREATE_WINDOW, so the window's owner endpoint), every
+     * libui request is sent from it, and the window's loop receives on it. */
     int32_t event_endpoint;
     int32_t gfx_endpoint; /* compositor service endpoint */
     int32_t req_id;       /* monotonically increasing request id, seeded at UI_REQ_BASE */
@@ -486,13 +492,14 @@ typedef struct ui_context {
     void (*on_hangup)(struct ui_context* ctx, const wasmos_ipc_message_t* msg);
     /* Surface exchange (first attach and every resize): the size asked for,
      * whether a GET_SURFACE_SPEC/ATTACH chain is in flight, a resize that
-     * arrived meanwhile, the surface being prepared, and the previous surface,
-     * detached and released once a present of its successor succeeds. */
+     * arrived meanwhile, the surface being prepared, and the surfaces it
+     * replaced, each detached and released once a present of a successor
+     * succeeds (see ui_retired_surface_t). */
     int32_t surface_w, surface_h;
     int32_t surface_busy;
     int32_t resize_w, resize_h;
     int32_t new_buffer_id, new_borrow_id, new_stride, new_mapped, new_surface_bytes;
-    int32_t retiring_buffer_id;
+    struct ui_retired_surface* retiring;
     int32_t present_inflight; /* a PRESENT_WINDOW is awaiting its reply */
     /* Window title: the latest one asked for, and the request in flight (its
      * transfer buffer is held until the compositor answers). */
@@ -1379,6 +1386,8 @@ static inline void ui_open_fail(ui_context_t* ctx, int32_t status) {
 
 static inline void ui_title_pump(ui_context_t* ctx);
 
+static inline void ui_surface_end(ui_context_t* ctx);
+
 static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
     if (reply->type != FONT_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE || reply->arg1 <= 0) {
@@ -1393,6 +1402,7 @@ static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply
      * libui app no longer makes, and a supervised one (the menu bar) would
      * otherwise be killed for never becoming ready. */
     (void)wasmos_proc_notify_ready();
+    ui_surface_end(ctx);
     ui_title_pump(ctx);
     ui_text_pump(ctx);
     if (ctx->on_ready)
@@ -1401,6 +1411,9 @@ static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply
 
 static inline void ui_open_font(ui_context_t* ctx) {
     ctx->open_step = UI_OPEN_FONT;
+    /* A font service that ends before it first answers owes this endpoint no
+     * hangup, so ask to hear of its end (doc 09, "Peer Hangup"). */
+    (void)wasmos_ipc_peer_await(ctx->event_endpoint, ctx->font_endpoint);
     if (wasmos_sys_intent_send(&ctx->loop,
                                ctx->font_endpoint,
                                ctx->event_endpoint,
@@ -1435,6 +1448,72 @@ static inline void ui_surface_release(int32_t buffer_id) {
     (void)wasmos_xfer_buffer_release(buffer_id);
 }
 
+/* Queue an attached surface for withdrawal. Without memory for its record the
+ * surface is released at once: the compositor then holds a mapping of revoked
+ * pages until the window ends, which costs it a pool slot but not correctness. */
+static inline void ui_surface_retire(ui_context_t* ctx, int32_t buffer_id) {
+    if (buffer_id <= 0)
+        return;
+    ui_retired_surface_t* r = (ui_retired_surface_t*)malloc(sizeof(*r));
+    if (!r) {
+        ui_surface_release(buffer_id);
+        return;
+    }
+    r->ctx = ctx;
+    r->buffer_id = buffer_id;
+    r->detaching = 0;
+    r->next = ctx->retiring;
+    ctx->retiring = r;
+}
+
+static inline void ui_surface_retired_free(ui_context_t* ctx, ui_retired_surface_t* r) {
+    for (ui_retired_surface_t** link = &ctx->retiring; *link; link = &(*link)->next) {
+        if (*link == r) {
+            *link = r->next;
+            break;
+        }
+    }
+    ui_surface_release(r->buffer_id);
+    free(r);
+}
+
+static inline void ui_on_retired_detach(void* user, const wasmos_ipc_message_t* reply) {
+    ui_retired_surface_t* r = (ui_retired_surface_t*)user;
+    /* GFX_BUSY: the surface is still the window's current buffer; it is asked
+     * again after the next successful present. Any other verdict means the
+     * compositor no longer reads it. */
+    if (ui_gfx_status(reply) == WASMOS_ERR_GFX_BUSY) {
+        r->detaching = 0;
+        return;
+    }
+    ui_surface_retired_free(r->ctx, r);
+}
+
+/* Send DETACH_SURFACE for every retired surface that has none in flight. A
+ * surface whose DETACH cannot be sent is released at once. */
+static inline void ui_surface_detach_retired(ui_context_t* ctx) {
+    ui_retired_surface_t* r = ctx->retiring;
+    while (r) {
+        ui_retired_surface_t* next = r->next;
+        if (!r->detaching) {
+            r->detaching = 1;
+            if (wasmos_sys_intent_send(&ctx->loop,
+                                       ctx->gfx_endpoint,
+                                       ctx->event_endpoint,
+                                       GFX_IPC_DETACH_SURFACE,
+                                       ctx->window_id,
+                                       r->buffer_id,
+                                       0,
+                                       0,
+                                       ui_on_retired_detach,
+                                       r,
+                                       NULL) != 0)
+                ui_surface_retired_free(ctx, r);
+        }
+        r = next;
+    }
+}
+
 static inline void ui_surface_end(ui_context_t* ctx) {
     ctx->surface_busy = 0;
     if (ctx->resize_w > 0 && ctx->resize_h > 0) {
@@ -1467,11 +1546,7 @@ static inline void ui_on_surface_attach(void* user, const wasmos_ipc_message_t* 
         return;
     }
     const int32_t first = (ctx->mapped_base == NULL);
-    /* A surface still retiring from an earlier exchange is past use: the
-     * window has moved on twice. */
-    if (ctx->retiring_buffer_id > 0 && ctx->buffer_id > 0)
-        ui_surface_release(ctx->retiring_buffer_id);
-    ctx->retiring_buffer_id = ctx->buffer_id;
+    ui_surface_retire(ctx, ctx->buffer_id);
     ctx->buffer_id = ctx->new_buffer_id;
     ctx->borrow_id = ctx->new_borrow_id;
     ctx->stride_bytes = ctx->new_stride;
@@ -1496,7 +1571,8 @@ static inline void ui_on_surface_attach(void* user, const wasmos_ipc_message_t* 
     }
     ctx->dirty = 1;
     if (ctx->open_step == UI_OPEN_SURFACE) {
-        ctx->surface_busy = 0;
+        /* surface_busy stays set until the font is open, so a RESIZE that
+         * arrives meanwhile is remembered and exchanged by ui_on_font_open. */
         ui_open_font(ctx);
         return;
     }
@@ -1565,15 +1641,6 @@ static inline void ui_surface_start(ui_context_t* ctx, int32_t w, int32_t h) {
         ui_gfx_request(ctx, GFX_IPC_GET_SURFACE_SPEC, ctx->window_id, 0, 0, 0, ui_on_surface_spec);
     if (rc != 0)
         ui_surface_failed(ctx, rc);
-}
-
-static inline void ui_on_retired_detach(void* user, const wasmos_ipc_message_t* reply) {
-    ui_context_t* ctx = (ui_context_t*)user;
-    (void)reply;
-    /* Released whatever the verdict: the compositor answered, so it no longer
-     * reads it, and a refusal leaves nothing this client could do better. */
-    ui_surface_release(ctx->retiring_buffer_id);
-    ctx->retiring_buffer_id = 0;
 }
 
 /* --- Opening: the steps before the surface ---------------------------------- */
@@ -1668,6 +1735,9 @@ static inline void ui_open_services_bound(ui_context_t* ctx) {
      * followed. */
     wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
     wasmos_sys_svc_watch_stop(&ctx->font_watch);
+    /* A compositor that ends before it first answers owes this endpoint no
+     * hangup; ask to hear of its end (doc 09, "Peer Hangup"). */
+    (void)wasmos_ipc_peer_await(ctx->event_endpoint, ctx->gfx_endpoint);
     if (ctx->open_menu_bar) {
         ctx->open_step = UI_OPEN_DISPLAY_INFO;
         const int32_t rc =
@@ -1685,6 +1755,18 @@ static inline void ui_on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch, in
     if (ctx->gfx_endpoint < 0)
         ctx->gfx_endpoint = endpoint;
     ui_open_services_bound(ctx);
+}
+
+/* A service watch ended on its own (a refused subscription or lookup): the
+ * window cannot open. The other watch is stopped and the open fails once. */
+static inline void ui_on_watch_failed(void* user, wasmos_sys_svc_watch_t* watch, int32_t status) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    (void)watch;
+    if (ctx->open_step != UI_OPEN_WAIT_SERVICES)
+        return;
+    wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
+    wasmos_sys_svc_watch_stop(&ctx->font_watch);
+    ui_open_fail(ctx, status < 0 ? status : WASMOS_ERR_GFX_NO_REPLY);
 }
 
 static inline void ui_on_font_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
@@ -1831,9 +1913,15 @@ static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, i
     }
     ctx->open_step = UI_OPEN_WAIT_SERVICES;
     if (wasmos_sys_svc_watch_start(
-            &ctx->watches, &ctx->gfx_watch, "gfx", 0, ui_on_gfx_bound, NULL, ctx) != 0 ||
-        wasmos_sys_svc_watch_start(
-            &ctx->watches, &ctx->font_watch, "font", 0, ui_on_font_bound, NULL, ctx) != 0)
+            &ctx->watches, &ctx->gfx_watch, "gfx", 0, ui_on_gfx_bound, ui_on_watch_failed, ctx) !=
+            0 ||
+        wasmos_sys_svc_watch_start(&ctx->watches,
+                                   &ctx->font_watch,
+                                   "font",
+                                   0,
+                                   ui_on_font_bound,
+                                   ui_on_watch_failed,
+                                   ctx) != 0)
         return -1;
     return 0;
 }
@@ -1877,8 +1965,8 @@ static inline wasmos_sys_event_loop_t* ui_loop(ui_context_t* ctx) {
     return ctx ? &ctx->loop : NULL;
 }
 
-/* Tear the context down without waiting for anyone: release the surfaces
- * (current, retiring, and one still being prepared), the title buffer and the
+/* Tear the context down without waiting for anyone: detach and release the
+ * surfaces (current and retiring, release one still being prepared), the title buffer and the
  * font scratch buffers, empty the text cache, stop the service watches, free
  * every component's data through its destroy_data (or plain free() when it has
  * none), free the pool, and zero the context. A window that ui_run() has not
@@ -1901,8 +1989,24 @@ static inline void ui_destroy(ui_context_t* ctx) {
                               0,
                               0);
     }
-    ui_surface_release(ctx->buffer_id);
-    ui_surface_release(ctx->retiring_buffer_id);
+    /* Attached surfaces still held: each is withdrawn without waiting (the
+     * compositor's borrow mappings come from a pool every native service
+     * shares), then released. */
+    ui_surface_retire(ctx, ctx->buffer_id);
+    ctx->buffer_id = 0;
+    while (ctx->retiring) {
+        ui_retired_surface_t* r = ctx->retiring;
+        if (!r->detaching && !ctx->peer_gone && ctx->gfx_endpoint >= 0 && ctx->window_id > 0)
+            (void)wasmos_ipc_send(ctx->gfx_endpoint,
+                                  ctx->event_endpoint,
+                                  GFX_IPC_DETACH_SURFACE,
+                                  ctx->req_id++,
+                                  ctx->window_id,
+                                  r->buffer_id,
+                                  0,
+                                  0);
+        ui_surface_retired_free(ctx, r);
+    }
     ui_surface_release(ctx->new_buffer_id);
     ui_surface_release(ctx->title_buffer_id);
     ui_surface_release(ctx->font_text_buffer_id);
@@ -2570,18 +2674,9 @@ static inline void ui_on_present(void* user, const wasmos_ipc_message_t* reply) 
     ctx->present_inflight = 0;
     if (status == WASMOS_ERR_NONE) {
         ctx->presented_frames++;
-        /* The new surface is current now, so the one it replaced can be
+        /* A later surface is current now, so the ones it replaced can be
          * withdrawn (DETACH is refused while a surface is current). */
-        if (ctx->retiring_buffer_id > 0 && ui_gfx_request(ctx,
-                                                          GFX_IPC_DETACH_SURFACE,
-                                                          ctx->window_id,
-                                                          ctx->retiring_buffer_id,
-                                                          0,
-                                                          0,
-                                                          ui_on_retired_detach) != 0) {
-            ui_surface_release(ctx->retiring_buffer_id);
-            ctx->retiring_buffer_id = 0;
-        }
+        ui_surface_detach_retired(ctx);
         return;
     }
     /* GFX_INVALID / GFX_BUSY: the window resized between render and present;
@@ -2668,8 +2763,8 @@ static inline void ui_on_window_destroyed(void* user, const wasmos_ipc_message_t
 /* Run the window until it closes: repaint whenever it is dirty and park on its
  * loop between messages, so an idle window does not spin. On close (the
  * compositor's CLOSE_REQUEST, an app setting close_requested, or a failed
- * open) the window is destroyed through the loop, waiting at most about two
- * seconds for the compositor's answer. Returns 0 after a close,
+ * open) the window is destroyed through the loop and its surfaces detached,
+ * waiting at most about two seconds for each step's answers. Returns 0 after a close,
  * WASMOS_PEER_GONE when the compositor or the font service ended, or -1 when a
  * present could not be sent. ui_destroy() frees the context afterwards. */
 static inline int32_t ui_run(ui_context_t* ctx) {
@@ -2691,6 +2786,16 @@ static inline int32_t ui_run(ui_context_t* ctx) {
         ctx->loop.poll_timeout_ms = 100;
         for (int32_t waits = 0; ctx->close_step != 2 && !ctx->peer_gone && waits < 20; ++waits)
             (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);
+        /* With the window gone no surface is current, so every attached one is
+         * withdrawn and released as its DETACH is answered. */
+        if (ctx->close_step == 2 && !ctx->peer_gone) {
+            ui_surface_retire(ctx, ctx->buffer_id);
+            ctx->buffer_id = 0;
+            ctx->mapped_base = NULL;
+            ui_surface_detach_retired(ctx);
+            for (int32_t waits = 0; ctx->retiring && !ctx->peer_gone && waits < 20; ++waits)
+                (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);
+        }
     }
     return 0;
 }

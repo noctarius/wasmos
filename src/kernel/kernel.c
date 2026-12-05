@@ -1,4 +1,5 @@
 #include "boot.h"
+#include "arch/arch_platform.h"
 #include "cpu.h"
 #include "ipc.h"
 #include "memory.h"
@@ -267,6 +268,7 @@ void kmain(boot_info_t* boot_info) {
     uint32_t idle_pid = 0;
     uint32_t init_pid = 0;
 
+    arch_platform_early_init(boot_info);
     serial_init();
     klog_write("[kernel] kmain\n");
     if (!boot_info || boot_info->version != BOOT_INFO_VERSION ||
@@ -376,9 +378,11 @@ void kmain(boot_info_t* boot_info) {
     kernel_boot_el0_fault_test(init_pid);
     kernel_boot_run_low_slot_sweep_diagnostic();
 
+    /* The interrupt controller before the tick: on aarch64 the GIC comes up
+     * here, from the ACPI MADT, and the tick needs it. */
+    irq_late_init(boot_info);
     /* The rate is ABI: guests convert milliseconds to sched_ticks with it. */
     timer_init(WASMOS_SCHED_TICK_HZ);
-    irq_late_init(boot_info);
     smp_init();
     klog_write("[kernel] interrupts on\n");
     arch_irq_enable();

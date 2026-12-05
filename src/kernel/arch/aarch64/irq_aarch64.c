@@ -11,6 +11,7 @@
 #include "acpi_aarch64.h"
 #include "arch/arch_context.h"
 #include "gic_aarch64.h"
+#include "its_aarch64.h"
 #include "ipc.h"
 #include "irq.h"
 #include "kernel_boot_runtime.h"
@@ -43,20 +44,57 @@ int aarch64_timer_is_tick(uint32_t intid);
 void aarch64_msi_late_init(void);
 void aarch64_msi_dispatch(uint32_t intid);
 
+void aarch64_psci_set_conduit(int hvc);
+void aarch64_platform_report(void);
+
+/* The interrupt layer's bookkeeping only. The GIC is brought up by
+ * irq_late_init: its addresses come from the ACPI MADT, which is not reachable
+ * until the memory manager has built the direct map, and nothing takes an
+ * interrupt before then. */
 void irq_init(void) {
     ksync_spinlock_init(&g_spi_lock);
     irq_sharing_init(g_spi_lines, IRQ_SPI_SLOTS);
-    gic_init();
     msi_init();
 }
 
-/* Record the firmware tables for the platform code that discovers devices
- * through them (MCFG for PCI configuration space), and bring the ITS up now
- * that the frame allocator can provide its tables.
- * TODO: take the GIC's addresses from the MADT here; they are the QEMU virt
- * fixed addresses until then (arm64 port). */
+/* Read the platform from the firmware's ACPI tables and bring the interrupt
+ * controller up: the GIC distributor, redistributors and ITS from the MADT,
+ * the PSCI conduit from the FADT, then the GIC and the ITS (whose tables need
+ * the frame allocator). Runs before timer_init, which enables the tick's PPI.
+ * A table that is missing or names no GIC leaves QEMU virt's addresses; a GIC
+ * outside the direct map's device GiB cannot be reached at all. */
 void irq_late_init(const boot_info_t* boot_info) {
     acpi_init(boot_info);
+    acpi_gic_t gic;
+    if (acpi_madt_gic(&gic) == 0) {
+        if (gic_set_bases(gic.gicd, gic.gicr, gic.gicr_bytes) != 0) {
+            klog_printf("[irq] MADT GIC gicd=%016llx gicr=%016llx outside the direct map\n",
+                        (unsigned long long)gic.gicd,
+                        (unsigned long long)gic.gicr);
+            kpanic("aarch64_gic_unreachable", gic.gicd, gic.gicr);
+        }
+        if (its_set_base(gic.its) != 0) {
+            klog_printf("[irq] MADT ITS %016llx outside the direct map: MSIs unavailable\n",
+                        (unsigned long long)gic.its);
+        }
+        klog_printf("[irq] MADT gicd=%016llx gicr=%016llx+%llx its=%016llx\n",
+                    (unsigned long long)gic.gicd,
+                    (unsigned long long)gic.gicr,
+                    (unsigned long long)gic.gicr_bytes,
+                    (unsigned long long)gic.its);
+    } else {
+        klog_write("[irq] no MADT GIC: using QEMU virt's addresses\n");
+    }
+    int conduit = acpi_fadt_psci_conduit();
+    if (conduit >= 0) {
+        aarch64_psci_set_conduit(conduit == ACPI_PSCI_HVC);
+    }
+    klog_printf("[platform] psci conduit=%s\n",
+                conduit == ACPI_PSCI_HVC   ? "hvc (FADT)"
+                : conduit == ACPI_PSCI_SMC ? "smc (FADT)"
+                                           : "from the boot exception level");
+    aarch64_platform_report();
+    gic_init();
     aarch64_msi_late_init();
 }
 

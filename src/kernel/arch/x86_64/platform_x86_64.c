@@ -21,6 +21,12 @@
 #define UART_LSR_RX_READY 0x01u
 #define UART_LSR_THR_EMPTY 0x20u
 
+/* The 16550s sit at the legacy COM1/COM2 ports on every platform this kernel
+ * runs on, so nothing in boot_info changes them. */
+void arch_platform_early_init(const boot_info_t* boot_info) {
+    (void)boot_info;
+}
+
 void arch_console_uart_init(void) {
     outb(COM1_PORT + UART_IER, 0x00);  /* interrupts off while programming */
     outb(COM1_PORT + UART_LCR, 0x80);  /* DLAB */

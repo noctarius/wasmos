@@ -2623,12 +2623,22 @@ and the reason it prints names what is missing. Read
   `WASMOS_PCI_IRQ_NOT_ROUTED` rather than only ISA lines below 16.
   `VirtioBlkIntxFallbackTest` runs on aarch64. The wiring is `virt`'s; the
   `_PRT` belongs to the firmware-tables entry below.
-- [ ] [FEATURE][P2] Discover the platform from firmware tables instead of the
-  QEMU `virt` fixed addresses: PCI INTx routing from the host bridge's `_PRT`
-  (`pci_cfg_aarch64.c` TODO), GIC distributor/redistributor and ITS from the
-  MADT (`gic_aarch64.c`, `its_aarch64.c`, `irq_aarch64.c` TODOs), the console
-  UART from the SPCR (`platform_aarch64.c`), the PSCI conduit from the FADT
-  (`cpu_aarch64.c`).
+- [x] [FEATURE][P2] The aarch64 platform comes from the firmware's ACPI tables:
+  the GIC distributor, redistributor range and ITS from the MADT
+  (`acpi_tables_aarch64.c`, brought up in `irq_late_init`), the PSCI conduit
+  from the FADT's ARM boot flags, and the console UART from the SPCR, which the
+  loader reads and passes in `boot_info` (version 8) so the kernel's first byte
+  goes to it (`tests/test_aarch64_firmware_discovery.py`,
+  `tests/unit/test_acpi_tables_aarch64.c`).
+- [ ] [FEATURE][P2] PCI INTx routing on aarch64 from the host bridge's ACPI
+  `_PRT` instead of QEMU `virt`'s fixed swizzle (`pci_cfg_aarch64.c` TODO). The
+  `_PRT` is AML in the DSDT, so this needs an AML interpreter in the kernel or
+  acpi-bus.
+- [ ] [ENHANCEMENT][P3] Map aarch64 platform devices above the direct map's
+  device GiB (`KERNEL_DIRECT_MAP_DEVICE_BYTES`): a GIC there is refused at boot,
+  and an ITS or a console UART there is left unused (`gic_aarch64.c`,
+  `its_aarch64.c`, `platform_aarch64.c` TODOs). QEMU `virt` places all of them
+  in the first GiB.
 - [x] [FEATURE][P2] The aarch64-only items of the weak-memory audit: a new
   page table is ordered (`dmb ishst`) before the descriptor that publishes it
   and a new root before it can reach a TTBR; the klog ring is registered with a

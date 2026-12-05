@@ -8,6 +8,14 @@
 
 #include <stdint.h>
 
+#include "boot.h"
+
+/* Adopt the platform devices the loader describes in boot_info (the console
+ * UART from the ACPI SPCR on aarch64). Called first in kmain, before
+ * serial_init and before boot_info is validated, so it checks boot_info's
+ * version and size itself and keeps its defaults when they do not match. */
+void arch_platform_early_init(const boot_info_t* boot_info);
+
 /* Program the console UART: 115200 8N1, FIFO on, receive interrupts enabled.
  * Safe to call again; it only rewrites the UART registers. */
 void arch_console_uart_init(void);

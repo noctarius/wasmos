@@ -1,9 +1,14 @@
-/* its_aarch64.h - the GICv3 Interrupt Translation Service of QEMU virt, which
+/* its_aarch64.h - the GICv3 Interrupt Translation Service, which
  * turns a device's message write (DeviceID, EventID) into an LPI. Private to
  * arch/aarch64; the caller serialises every call. */
 #pragma once
 
 #include <stdint.h>
+
+/* Use the ITS at physical `phys` in place of QEMU virt's; 0 means the platform
+ * has none. Call before its_init. Returns 0, or -1 when it lies outside the
+ * direct map's device GiB -- the ITS is then treated as absent. */
+int its_set_base(uint64_t phys);
 
 /* Program the ITS tables and command queue, map collection 0 to the boot CPU's
  * redistributor, and enable LPIs there. Returns 0, or -1 when the machine has

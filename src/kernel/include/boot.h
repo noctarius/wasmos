@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-#define BOOT_INFO_VERSION 7u /* increment on any boot_info_t field change */
+#define BOOT_INFO_VERSION 8u /* increment on any boot_info_t field change */
 /* boot_info_t.flags.  The three PRESENT bits say whether the corresponding
  * pointer/size pair is meaningful; a clear bit means the kernel must not read the
  * pointer at all.  The top nibble of the low 12 bits carries the UEFI
@@ -21,6 +21,12 @@
 #define BOOT_INFO_FLAG_BOOT_PARTITION_PRESENT (1u << 3)
 #define BOOT_INFO_FLAG_CMDLINE_PRESENT (1u << 4)
 #define BOOT_INFO_FLAG_EFI_RUNTIME_PRESENT (1u << 5)
+#define BOOT_INFO_FLAG_CONSOLE_UART_PRESENT (1u << 6)
+/* SPCR interface types the kernel can drive (SPCR, table 3). */
+#define BOOT_CONSOLE_UART_16550 0x00u
+#define BOOT_CONSOLE_UART_PL011 0x03u
+#define BOOT_CONSOLE_UART_SBSA_32BIT 0x0Du
+#define BOOT_CONSOLE_UART_SBSA 0x0Eu
 #define BOOT_INFO_FLAG_GOP_PIXEL_FORMAT_SHIFT 8u
 #define BOOT_CMDLINE_MAX 256u
 #define BOOT_INFO_FLAG_GOP_PIXEL_FORMAT_MASK (0xFu << BOOT_INFO_FLAG_GOP_PIXEL_FORMAT_SHIFT)
@@ -165,6 +171,16 @@ typedef struct {
      * fields say so. The flag is set only on a loader built with
      * WASMOS_EFI_RUNTIME (Kconfig WASMOS_RTC_EFI) whose map call succeeded. */
     uint64_t efi_runtime_services;
+    /* The console UART the firmware names in its ACPI SPCR table (Microsoft
+     * Serial Port Console Redirection Table, revision 2+), valid only with
+     * BOOT_INFO_FLAG_CONSOLE_UART_PRESENT: the PHYSICAL base of its register
+     * block -- set only when the SPCR's address is in system memory space --
+     * and the SPCR interface type (BOOT_CONSOLE_UART_*). The loader reads it
+     * before ExitBootServices, so the kernel can drive the right UART from its
+     * first byte, long before it could reach the ACPI tables itself. */
+    uint64_t console_uart_base;
+    uint32_t console_uart_type;
+    uint32_t console_uart_reserved;
 } boot_info_t;
 
 #endif

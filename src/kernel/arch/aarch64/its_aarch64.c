@@ -1,5 +1,5 @@
 /* its_aarch64.c - GICv3 ITS (ARM IHI 0069, chapter 5) for message-signalled
- * interrupts on QEMU virt.
+ * interrupts.
  *
  * Flat device and collection tables sized from GITS_TYPER and the GITS_BASER
  * entry sizes, a 4 KiB command queue (128 commands), one 4 KiB interrupt
@@ -8,10 +8,11 @@
  * shareable memory from below the direct-map window, which the ITS reads
  * coherently; it is never freed.
  *
- * TODO: take the ITS base from the ACPI MADT (GIC ITS entry) and the
- * DeviceID mapping from the IORT instead of assuming QEMU virt's address and
- * DeviceID == requester id (arm64 port, Phase 3); route collections to more
- * than one CPU (Phase 4). */
+ * The ITS is the one the ACPI MADT names (its_set_base, from irq_late_init),
+ * QEMU virt's until then; a MADT without one leaves MSIs unsupported.
+ * TODO: take the DeviceID mapping from the IORT instead of assuming DeviceID ==
+ * requester id; route collections to more than one CPU; map an ITS above the
+ * direct map's device GiB instead of refusing it. */
 #include "its_aarch64.h"
 
 #include "arch/arch_cpu.h"
@@ -21,8 +22,12 @@
 #include "klog.h"
 #include "physmem.h"
 
-#define GITS_PHYS 0x08080000ULL
+/* QEMU virt's ITS until its_set_base; 0 when the platform has none. */
+static uint64_t g_gits_phys = 0x08080000ULL;
+#define GITS_PHYS g_gits_phys
 #define GITS_BASE (KERNEL_HIGHER_HALF_BASE | GITS_PHYS)
+/* An ITS's register frames: ITS_base and translation (64 KiB each). */
+#define GITS_SPAN 0x20000ULL
 #define GITS_CTLR 0x0000u
 #define GITS_CTLR_ENABLED (1u << 0)
 #define GITS_TYPER 0x0008u
@@ -147,7 +152,21 @@ static int its_setup_baser(uint32_t n, uint32_t device_id_bits) {
     return 0;
 }
 
+int its_set_base(uint64_t phys) {
+    if (phys != 0u && (GITS_SPAN > KERNEL_DIRECT_MAP_DEVICE_BYTES ||
+                       phys > KERNEL_DIRECT_MAP_DEVICE_BYTES - GITS_SPAN)) {
+        g_gits_phys = 0;
+        return -1;
+    }
+    g_gits_phys = phys;
+    return 0;
+}
+
 int its_init(void) {
+    if (g_gits_phys == 0u) {
+        klog_write("[its] no ITS: message-signalled interrupts unavailable\n");
+        return -1;
+    }
     uint64_t typer = gits_read64(GITS_TYPER);
     if (typer == 0 || typer == 0xFFFFFFFFFFFFFFFFULL) {
         klog_write("[its] no ITS: message-signalled interrupts unavailable\n");

@@ -130,6 +130,19 @@ is accepted as a fallback if no 2.0 entry is found.
 `rsdp_length` is set to 20 bytes for revision 0 (ACPI 1.0) or to
 `acpi_rsdp_t.length` for revision ≥ 2 (ACPI 2.0 extended RSDP).
 
+### Console UART from the SPCR
+
+While the firmware's identity map still covers its tables, the bootloader walks
+the XSDT (the RSDT under ACPI 1.0) for the SPCR (`find_spcr_console`). When the
+table gives its base address in system memory space, `console_uart_base` and
+the SPCR interface type `console_uart_type` are recorded and
+`BOOT_INFO_FLAG_CONSOLE_UART_PRESENT` is set (`BOOT_INFO_VERSION` 8). The
+kernel reads them before `serial_init` (`arch_platform_early_init`), so its
+first byte goes to the UART the firmware names -- it cannot reach the ACPI
+tables itself until the memory manager has built the direct map. aarch64 drives
+a PL011 or an SBSA generic UART from it; x86_64's 16550s are at the legacy COM
+ports and ignore it.
+
 ---
 
 ### ExitBootServices Retry Loop

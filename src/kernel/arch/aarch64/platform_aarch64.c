@@ -1,20 +1,32 @@
-/* platform_aarch64.c - QEMU virt platform: the PL011 console UART, and
- * poweroff/reboot through PSCI. Implements arch/arch_platform.h and
- * system_control.h. */
+/* platform_aarch64.c - the console UART (a PL011, or an SBSA generic UART,
+ * which is its register-compatible subset), and poweroff/reboot through PSCI.
+ * Implements arch/arch_platform.h and system_control.h. */
 #include <stdint.h>
 
 #include "arch/arch_cpu.h"
 #include "arch/arch_mmio.h"
 #include "arch/arch_platform.h"
 #include "arch/vm_layout.h"
+#include "boot.h"
 #include "system_control.h"
 #include "wasmos_status.h"
 
-/* PL011 at QEMU virt's fixed address, reached through the direct map (the
- * first GiB is mapped Device-nGnRE from entry.S on).
- * TODO: discover the console UART from the ACPI SPCR table. */
-#define PL011_PHYS 0x09000000ULL
-#define PL011_BASE (KERNEL_HIGHER_HALF_BASE | PL011_PHYS)
+#include "klog.h"
+
+/* The console UART, reached through the direct map (its first GiB,
+ * KERNEL_DIRECT_MAP_DEVICE_BYTES, is mapped Device-nGnRE from entry.S on). The
+ * firmware names it in its SPCR table, which the loader passes in boot_info
+ * (arch_platform_early_init); until then, and on firmware without an SPCR, it
+ * is QEMU virt's PL011.
+ * TODO: a UART above the direct map's device GiB is not mapped, so the console
+ * is left off rather than driven at an address nothing maps. */
+#define PL011_DEFAULT_PHYS 0x09000000ULL
+static uintptr_t g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | PL011_DEFAULT_PHYS);
+/* Zero when the firmware's console UART is one this file cannot drive. */
+static uint8_t g_uart_present = 1;
+/* A PL011 is programmed (baud, line control, enable); an SBSA generic UART has
+ * none of those registers and runs as the firmware left it. */
+static uint8_t g_uart_programmable = 1;
 
 /* PL011 register offsets and bits (ARM DDI 0183). */
 #define PL011_DR 0x00u
@@ -43,40 +55,102 @@
 
 extern uint32_t aarch64_boot_el;
 
+/* The PSCI conduit the FADT declares: 1 for HVC, 0 for SMC, -1 until
+ * aarch64_psci_set_conduit runs or when the FADT declares none -- the conduit
+ * is then inferred from the exception level _start was entered at (firmware
+ * below an EL2 entry answers SMC, a hypervisor below an EL1 entry HVC). */
+static int g_psci_hvc = -1;
+
+void aarch64_psci_set_conduit(int hvc) {
+    g_psci_hvc = hvc;
+}
+
 static uint32_t pl011_read(uint32_t reg) {
-    return arch_mmio_read32((uintptr_t)(PL011_BASE + reg));
+    return arch_mmio_read32(g_uart_base + reg);
 }
 
 static void pl011_write(uint32_t reg, uint32_t value) {
-    arch_mmio_write32((uintptr_t)(PL011_BASE + reg), value);
+    arch_mmio_write32(g_uart_base + reg, value);
+}
+
+/* Where the console UART came from, as arch_platform_early_init decided. */
+static const char* g_uart_source = "QEMU virt default";
+
+/* Report the console UART's address and its source. Called once the kernel log
+ * is up (irq_late_init), since arch_platform_early_init runs before it. */
+void aarch64_platform_report(void) {
+    klog_printf("[platform] console uart=%016llx %s%s\n",
+                (unsigned long long)(g_uart_base - (uintptr_t)KERNEL_HIGHER_HALF_BASE),
+                g_uart_source,
+                g_uart_present ? "" : " (not driven)");
+}
+
+/* Adopt the console UART the loader found in the SPCR table. boot_info is not
+ * yet validated when this runs (it precedes serial_init, so the kernel can say
+ * why a bad one is refused), so it is used only when its version and size
+ * match and the loader marked the UART present; otherwise QEMU virt's PL011
+ * stays. */
+void arch_platform_early_init(const boot_info_t* boot_info) {
+    if (!boot_info || boot_info->version != BOOT_INFO_VERSION ||
+        boot_info->size < sizeof(*boot_info) ||
+        (boot_info->flags & BOOT_INFO_FLAG_CONSOLE_UART_PRESENT) == 0u) {
+        return;
+    }
+    uint32_t type = boot_info->console_uart_type;
+    uint64_t base = boot_info->console_uart_base;
+    if ((type != BOOT_CONSOLE_UART_PL011 && type != BOOT_CONSOLE_UART_SBSA &&
+         type != BOOT_CONSOLE_UART_SBSA_32BIT) ||
+        base + 0x1000u > KERNEL_DIRECT_MAP_DEVICE_BYTES) {
+        g_uart_present = 0;
+        g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | (base & 0xFFFFFFFFu));
+        g_uart_source = "from SPCR, unsupported type or outside the direct map";
+        return;
+    }
+    g_uart_base = (uintptr_t)(KERNEL_HIGHER_HALF_BASE | base);
+    g_uart_source = type == BOOT_CONSOLE_UART_PL011 ? "PL011 from SPCR" : "SBSA UART from SPCR";
+    g_uart_programmable = type == BOOT_CONSOLE_UART_PL011;
 }
 
 /* 115200 8N1 from QEMU's 24 MHz UART clock (IBRD 13, FBRD 1), FIFOs on,
- * receive and receive-timeout interrupts unmasked. */
+ * receive and receive-timeout interrupts unmasked. An SBSA generic UART keeps
+ * the firmware's line settings and only has its interrupts set. */
 void arch_console_uart_init(void) {
-    pl011_write(PL011_CR, 0);
+    if (!g_uart_present) {
+        return;
+    }
+    if (g_uart_programmable) {
+        pl011_write(PL011_CR, 0);
+    }
     pl011_write(PL011_ICR, 0x7FFu);
-    pl011_write(PL011_IBRD, 13u);
-    pl011_write(PL011_FBRD, 1u);
-    pl011_write(PL011_LCR_H, PL011_LCR_H_FEN | PL011_LCR_H_WLEN8);
+    if (g_uart_programmable) {
+        pl011_write(PL011_IBRD, 13u);
+        pl011_write(PL011_FBRD, 1u);
+        pl011_write(PL011_LCR_H, PL011_LCR_H_FEN | PL011_LCR_H_WLEN8);
+    }
     pl011_write(PL011_IMSC, PL011_IMSC_RXIM | PL011_IMSC_RTIM);
-    pl011_write(PL011_CR, PL011_CR_UARTEN | PL011_CR_TXE | PL011_CR_RXE);
+    if (g_uart_programmable) {
+        pl011_write(PL011_CR, PL011_CR_UARTEN | PL011_CR_TXE | PL011_CR_RXE);
+    }
 }
 
+/* With no usable console UART, writes are dropped (ready at once, so no
+ * writer waits on it) and nothing is ever read. */
 int arch_console_uart_tx_ready(void) {
-    return (pl011_read(PL011_FR) & PL011_FR_TXFF) == 0;
+    return !g_uart_present || (pl011_read(PL011_FR) & PL011_FR_TXFF) == 0;
 }
 
 int arch_console_uart_rx_ready(void) {
-    return (pl011_read(PL011_FR) & PL011_FR_RXFE) == 0;
+    return g_uart_present && (pl011_read(PL011_FR) & PL011_FR_RXFE) == 0;
 }
 
 void arch_console_uart_write(uint8_t byte) {
-    pl011_write(PL011_DR, byte);
+    if (g_uart_present) {
+        pl011_write(PL011_DR, byte);
+    }
 }
 
 uint8_t arch_console_uart_read(void) {
-    return (uint8_t)(pl011_read(PL011_DR) & 0xFFu);
+    return g_uart_present ? (uint8_t)(pl011_read(PL011_DR) & 0xFFu) : 0u;
 }
 
 /* QEMU virt has a single UART; the kernel log goes to the virtio console. */
@@ -88,15 +162,16 @@ void arch_log_uart_write(uint8_t byte) {
     (void)byte;
 }
 
-/* Issue a PSCI call through the conduit the boot exception level implies and
- * return x0 (a PSCI status: 0 success, negative errors). SMCCC lets the callee
+/* Issue a PSCI call through the FADT's conduit (or the one the boot exception
+ * level implies) and return x0 (a PSCI status: 0 success, negative errors). SMCCC lets the callee
  * clobber x0-x17. A SYSTEM_OFF or SYSTEM_RESET that succeeds does not return. */
 static int64_t psci_call(uint32_t function, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
     register uint64_t x0 __asm__("x0") = function;
     register uint64_t x1 __asm__("x1") = arg1;
     register uint64_t x2 __asm__("x2") = arg2;
     register uint64_t x3 __asm__("x3") = arg3;
-    if (aarch64_boot_el == 2u) {
+    int use_smc = g_psci_hvc >= 0 ? g_psci_hvc == 0 : aarch64_boot_el == 2u;
+    if (use_smc) {
         __asm__ volatile("smc #0"
                          : "+r"(x0),
                            "+r"(x1),

@@ -178,7 +178,11 @@ ARCHES = {
         firmware_code_tool="aavmf-code",
         firmware_vars_tool="aavmf-vars",
         # GICv3 explicitly: QEMU virt defaults to a GICv2.
-        qemu_machine=("-M", "virt,gic-version=3"),
+        # `-boot menu=on,splash-time=0` publishes fw_cfg etc/boot-menu-wait = 0,
+        # which edk2's ArmVirtQemu takes as its boot-manager timeout; without it
+        # the firmware waits 5 s for a key before booting the ESP's loader.
+        # x86 OVMF has no such wait, so the x86_64 machine does not need it.
+        qemu_machine=("-M", "virt,gic-version=3", "-boot", "menu=on,splash-time=0"),
         qemu_ide=False,
         qemu_nic_option_rom=False,
         qemu_display=("-device", "virtio-gpu-pci"),

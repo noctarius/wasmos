@@ -159,6 +159,7 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
 
     const int32_t item_h = 22;
     const ui_rect_t full = {0, 0, d->popup_w, d->popup_h};
+    d->popup_text_gen = ctx->text.generation;
 
     ui_fill_rect(d->popup_base, d->popup_w, d->popup_h, 0, 0, d->popup_w, d->popup_h, 0xFF1A2840u);
     ui_stroke_rect_clip(d->popup_base, d->popup_w, d->popup_h, full, 1, 0xFF4A6080u, full);
@@ -626,10 +627,11 @@ static inline void ui_menu_item_close_dropdown(ui_context_t* ctx, ui_component_t
  * repaint; a size change reopens the window.
  *
  * Closed with no window, or open with a window of the right height, are both
- * no-ops. The height comparison is how an item whose entries changed gets a
- * correctly sized popup; a change that leaves the child count the same is not
- * detected and the popup keeps its old contents until something else repaints
- * it. */
+ * no-ops, except that an open popup is repainted and presented when text
+ * runs have settled since it was last painted (ui_text_cache_t.generation).
+ * The height comparison is how an item whose entries changed gets a correctly
+ * sized popup; a change that leaves the child count the same is not detected
+ * and the popup keeps its old contents until something else repaints it. */
 static inline void ui_menu_item_sync_popup(ui_context_t* ctx, ui_component_t* mi) {
     ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;
     if (!d)
@@ -646,6 +648,11 @@ static inline void ui_menu_item_sync_popup(ui_context_t* ctx, ui_component_t* mi
     } else if (d->popup_step == UI_POPUP_OPEN && d->popup_h != expected_h) {
         ui_menu_item_popup_close(ctx, mi);
         ui_menu_item_popup_open(ctx, mi);
+    } else if (d->popup_step == UI_POPUP_OPEN && d->popup_text_gen != ctx->text.generation) {
+        /* Text runs settled since the popup was painted: labels it drew as
+         * missing can be drawn now. */
+        ui_menu_item_popup_render(ctx, mi, d->popup_hovered);
+        ui_menu_item_popup_present(ctx, d);
     }
 }
 

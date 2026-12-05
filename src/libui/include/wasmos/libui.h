@@ -331,6 +331,7 @@ typedef struct {
     int32_t popup_revealed;     /* INVISIBLE cleared after the first present */
     int32_t popup_present_inflight;
     int32_t popup_present_again; /* repainted while a present was in flight */
+    uint32_t popup_text_gen;     /* ctx->text.generation when last painted */
 } ui_menu_item_data_t;
 
 /* Right-aligned status text painted by the menu bar. Purely presentational:
@@ -383,8 +384,15 @@ typedef struct {
     ui_text_run_t* queue_tail;
     ui_text_run_t* lru_head; /* most recently drawn first */
     ui_text_run_t* lru_tail;
-    ui_text_run_t* fetching; /* the one run whose request is in flight */
-    int32_t bytes;           /* mask bytes held by ready runs */
+    ui_text_run_t* fetching; /* the run being fetched; NULL once abandoned */
+    /* A font request is in flight. It outlives `fetching` when the cache is
+     * cleared mid-fetch: the service may still read or write the scratch
+     * buffers, so no new request is sent until the abandoned one is answered. */
+    int32_t busy;
+    int32_t bytes; /* mask bytes held by ready runs */
+    /* Counts settled runs. A surface painted at an older generation may have
+     * drawn text as missing that would now draw (menu popups compare it). */
+    uint32_t generation;
 } ui_text_cache_t;
 
 struct ui_context;

@@ -106,9 +106,11 @@ static inline void ui_text_fetch_done(ui_context_t* ctx, ui_run_state_t state) {
     ui_text_cache_t* cache = &ctx->text;
     ui_text_run_t* run = cache->fetching;
     cache->fetching = NULL;
+    cache->busy = 0;
     if (!run)
         return;
     run->state = state;
+    cache->generation++;
     ui_text_list_push_front(&cache->lru_head, &cache->lru_tail, run);
     if (run->mask)
         cache->bytes += run->w * run->h;
@@ -117,11 +119,20 @@ static inline void ui_text_fetch_done(ui_context_t* ctx, ui_run_state_t state) {
     ui_text_pump(ctx);
 }
 
+/* The answer to a request whose run was abandoned by ui_text_cache_clear():
+ * dropped, and the scratch buffers are free for the next queued run. */
+static inline void ui_text_abandoned_answered(ui_context_t* ctx) {
+    ctx->text.busy = 0;
+    ui_text_pump(ctx);
+}
+
 static inline void ui_text_on_raster(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
     ui_text_run_t* run = ctx->text.fetching;
-    if (!run)
+    if (!run) {
+        ui_text_abandoned_answered(ctx);
         return;
+    }
     if (reply->type != FONT_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE || !ctx->font_mask_ptr) {
         ui_text_fetch_done(ctx, UI_RUN_FAILED);
         return;
@@ -141,8 +152,10 @@ static inline void ui_text_on_raster(void* user, const wasmos_ipc_message_t* rep
 static inline void ui_text_on_measure(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
     ui_text_run_t* run = ctx->text.fetching;
-    if (!run)
+    if (!run) {
+        ui_text_abandoned_answered(ctx);
         return;
+    }
     if (reply->type != FONT_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE) {
         ui_text_fetch_done(ctx, UI_RUN_FAILED);
         return;
@@ -191,16 +204,17 @@ static inline void ui_text_on_measure(void* user, const wasmos_ipc_message_t* re
     }
 }
 
-/* Start fetching the oldest queued run, unless one is in flight or the font is
- * not open yet. */
+/* Start fetching the oldest queued run, unless a request is in flight or the
+ * font is not open yet. */
 static inline void ui_text_pump(ui_context_t* ctx) {
     ui_text_cache_t* cache = &ctx->text;
-    if (cache->fetching || !cache->queue_head || ctx->font_endpoint < 0 || ctx->font_handle <= 0)
+    if (cache->busy || !cache->queue_head || ctx->font_endpoint < 0 || ctx->font_handle <= 0)
         return;
     ui_text_run_t* run = cache->queue_head;
     ui_text_list_remove(&cache->queue_head, &cache->queue_tail, run);
     run->state = UI_RUN_FETCHING;
     cache->fetching = run;
+    cache->busy = 1;
     /* The run follows a raster descriptor so one buffer and one borrow carry
      * both requests (font_ipc.h, font_raster_request_t). */
     const int32_t text_off = (int32_t)sizeof(font_raster_request_t);
@@ -297,7 +311,9 @@ static inline const ui_text_run_t* ui_text_ready(ui_context_t* ctx, const char* 
 
 /* Free every run and empty the cache. Every run, queued, in flight or ready,
  * is on a hash chain, so freeing the chains frees them all. A fetch in flight
- * is abandoned: its answer finds no run and is ignored. */
+ * is abandoned: its answer finds no run and is dropped, and the cache stays
+ * busy until then, so a run queued meanwhile is not sent over scratch buffers
+ * the service may still be using. */
 static inline void ui_text_cache_clear(ui_context_t* ctx) {
     ui_text_cache_t* cache = &ctx->text;
     for (int32_t b = 0; b < UI_TEXT_BUCKETS; ++b) {

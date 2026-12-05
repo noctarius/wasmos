@@ -266,6 +266,33 @@ static void test_clearing_with_a_fetch_in_flight_drops_its_answer(void) {
     teardown();
 }
 
+/* Regression: 2026-12-05-text-cache-clear-in-flight. A run requested after a
+ * clear, while the abandoned fetch was still unanswered, was sent at once: its
+ * MEASURE overwrote the scratch text buffer the font service was still reading
+ * for the old request, and the old answer was then applied to the new run,
+ * which drew with the abandoned run's metrics and pixels. */
+static void test_a_run_requested_after_a_clear_waits_for_the_abandoned_answer(void) {
+    setup();
+    (void)ui_measure_text_width(&g_ctx, "old");
+    ui_text_cache_clear(&g_ctx);
+    (void)ui_measure_text_width(&g_ctx, "new");
+    expect(g_sent_count == 1, "nothing is sent while the abandoned request is unanswered");
+    expect(memcmp(g_text_scratch + sizeof(font_raster_request_t), "old", 3) == 0,
+           "and the scratch buffer still holds the abandoned request");
+    /* The abandoned MEASURE is answered with the old run's metrics. */
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(9, 9), 0, 99);
+    expect(g_sent_count == 2 && g_sent[1].type == FONT_IPC_MEASURE_GLYPH_REQ,
+           "its answer releases the new run's MEASURE");
+    expect(memcmp(g_text_scratch + sizeof(font_raster_request_t), "new", 3) == 0,
+           "which names the new run");
+    g_ctx.text_misses = 0;
+    expect(ui_measure_text_width(&g_ctx, "new") == 0, "the old metrics are not applied to it");
+    expect(g_ctx.text_misses == 1, "so it is still a miss");
+    complete_fetch(0, 0, 6, 0);
+    expect(ui_measure_text_width(&g_ctx, "new") == 6, "its own answer gives its advance");
+    teardown();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a missing run is fetched without waiting", test_a_missing_run_is_fetched_without_waiting},
@@ -275,6 +302,8 @@ int main(void) {
         {"ready runs stay within the byte budget", test_ready_runs_stay_within_the_byte_budget},
         {"clearing with a fetch in flight drops its answer",
          test_clearing_with_a_fetch_in_flight_drops_its_answer},
+        {"a run requested after a clear waits for the abandoned answer",
+         test_a_run_requested_after_a_clear_waits_for_the_abandoned_answer},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_text_cache: %d checks, %d failures\n", g_checks, g_failures);

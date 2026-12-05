@@ -222,87 +222,323 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
     ctx->height = saved_h;
 }
 
-/* Flush the popup's shared buffer and present it. Does nothing when the popup
- * is not fully set up. The compositor's reply status is discarded — a present
- * refused because the popup is being torn down is not an error worth acting on
- * here. Blocks for one compositor round trip. */
-static inline void ui_menu_item_popup_present(ui_context_t* ctx, ui_menu_item_data_t* d) {
-    if (!d || !d->popup_base || d->popup_win_id == 0 || d->popup_buf_id == 0)
-        return;
-    int32_t status = 0;
-    /* No write-back: the mapping IS the surface's frames on both runtimes
-     * (tests/test_xfer_map_alias.py). */
-    ui_send_gfx(ctx->gfx_endpoint,
-                ctx->reply_endpoint,
-                ctx->req_id++,
-                GFX_IPC_PRESENT_WINDOW,
-                d->popup_win_id,
-                d->popup_buf_id,
-                0,
-                0,
-                &status,
-                0,
-                0,
-                0);
+/* --- The popup lifecycle on the window's loop ------------------------------
+ *
+ * A popup opens through a chain of intents, each the continuation of the
+ * previous reply: CREATE_WINDOW (from the event endpoint, so the popup's events
+ * reach the window's loop), SET_WINDOW_FLAGS (INVISIBLE while it has no
+ * content), MOVE_WINDOW, GET_SURFACE_SPEC, then acquire + lend READ + map and
+ * ATTACH_SURFACE. Once attached it is painted and presented; the first
+ * successful present reveals it (flags without INVISIBLE) and, when it should
+ * have focus, focuses it. At most one present is in flight; a repaint meanwhile
+ * presents again after the reply.
+ *
+ * Closing never waits either. An open popup's window and surface are handed to
+ * a teardown record (DESTROY_WINDOW, then DETACH_SURFACE, then release), and the
+ * item's fields are reset at once, so it can open a new popup immediately. A
+ * close that arrives while the popup is still opening is remembered
+ * (popup_close_wanted) and carried out when the step in flight answers. */
+
+typedef enum {
+    UI_POPUP_CLOSED = 0,
+    UI_POPUP_CREATING,
+    UI_POPUP_FLAGS,
+    UI_POPUP_MOVING,
+    UI_POPUP_SPEC,
+    UI_POPUP_ATTACHING,
+    UI_POPUP_OPEN,
+} ui_popup_step_t;
+
+/* What a closed popup still owes the compositor. Freed when done. */
+typedef struct {
+    ui_context_t* ctx;
+    int32_t win_id;
+    int32_t buf_id;
+} ui_popup_teardown_t;
+
+static inline void ui_popup_teardown_released(void* user, const wasmos_ipc_message_t* reply) {
+    ui_popup_teardown_t* t = (ui_popup_teardown_t*)user;
+    (void)reply;
+    if (t->buf_id > 0) {
+        (void)wasmos_xfer_buffer_unmap(t->buf_id);
+        (void)wasmos_xfer_buffer_release(t->buf_id);
+    }
+    free(t);
 }
 
-/* Tear down mi's popup window: destroy the window, withdraw and release the
- * surface this client owns,
- * destroy the window, reset the popup fields, and recursively close every
- * descendant's popup (clearing their dropdown_open too). A no-op when no popup
- * window exists. Blocks for the compositor round trips involved.
- *
- * mi's own dropdown_open is deliberately left alone, so a caller that closes
- * the window without clearing the flag will see ui_menu_item_sync_popup()
- * reopen it on the next drain — ui_menu_item_popup_open() relies on exactly
- * that to reopen at a new size. */
-static inline void ui_menu_item_popup_close(ui_context_t* ctx, ui_component_t* mi) {
-    ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;
-    if (!d || d->popup_win_id == 0)
-        return;
-    int32_t status = 0;
-    /* The window goes first: DETACH is refused while the surface is still its
-     * current buffer, and the surface may only be released once the compositor
-     * has acknowledged the detach and dropped its mapping. */
-    ui_send_gfx(ctx->gfx_endpoint,
-                ctx->reply_endpoint,
-                ctx->req_id++,
-                GFX_IPC_DESTROY_WINDOW,
-                d->popup_win_id,
-                0,
-                0,
-                0,
-                &status,
-                0,
-                0,
-                0);
-    if (d->popup_buf_id > 0) {
-        ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_DETACH_SURFACE,
-                    d->popup_win_id,
-                    d->popup_buf_id,
-                    0,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0);
-        (void)wasmos_xfer_buffer_unmap(d->popup_buf_id);
-        (void)wasmos_xfer_buffer_release(d->popup_buf_id);
-        d->popup_buf_id = 0;
-        d->popup_borrow_id = 0;
+static inline void ui_popup_teardown_destroyed(void* user, const wasmos_ipc_message_t* reply) {
+    ui_popup_teardown_t* t = (ui_popup_teardown_t*)user;
+    (void)reply;
+    /* The window is gone; the surface is released once the compositor has
+     * acknowledged the detach and dropped its mapping. */
+    if (t->buf_id <= 0 || wasmos_sys_intent_send(&t->ctx->loop,
+                                                 t->ctx->gfx_endpoint,
+                                                 t->ctx->event_endpoint,
+                                                 GFX_IPC_DETACH_SURFACE,
+                                                 t->win_id,
+                                                 t->buf_id,
+                                                 0,
+                                                 0,
+                                                 ui_popup_teardown_released,
+                                                 t,
+                                                 NULL) != 0) {
+        ui_popup_teardown_released(t, reply);
     }
+}
+
+/* Hand a window and a surface (either may be 0) to a teardown record. */
+static inline void ui_popup_teardown(ui_context_t* ctx, int32_t win_id, int32_t buf_id) {
+    if (win_id <= 0 && buf_id <= 0)
+        return;
+    ui_popup_teardown_t* t = (ui_popup_teardown_t*)malloc(sizeof(*t));
+    if (t) {
+        t->ctx = ctx;
+        t->win_id = win_id;
+        t->buf_id = buf_id;
+        if (win_id > 0 && wasmos_sys_intent_send(&ctx->loop,
+                                                 ctx->gfx_endpoint,
+                                                 ctx->event_endpoint,
+                                                 GFX_IPC_DESTROY_WINDOW,
+                                                 win_id,
+                                                 0,
+                                                 0,
+                                                 0,
+                                                 ui_popup_teardown_destroyed,
+                                                 t,
+                                                 NULL) == 0)
+            return;
+        free(t);
+    }
+    /* No record or no request: release the surface now (the borrow is revoked
+     * with it) and leave the window to the compositor's orphan cleanup. */
+    if (buf_id > 0) {
+        (void)wasmos_xfer_buffer_unmap(buf_id);
+        (void)wasmos_xfer_buffer_release(buf_id);
+    }
+}
+
+/* Send a popup request as an intent whose user is the popup's record. */
+static inline int32_t ui_popup_request(ui_menu_item_data_t* d, int32_t opcode, int32_t a0,
+                                       int32_t a1, int32_t a2, int32_t a3,
+                                       void (*on_reply)(void* user, const wasmos_ipc_message_t*)) {
+    ui_context_t* ctx = d->ctx;
+    return wasmos_sys_intent_send(&ctx->loop,
+                                  ctx->gfx_endpoint,
+                                  ctx->event_endpoint,
+                                  opcode,
+                                  a0,
+                                  a1,
+                                  a2,
+                                  a3,
+                                  on_reply,
+                                  d,
+                                  NULL);
+}
+
+/* Forget every request still in flight for this popup record: their answers
+ * then match no intent and are dropped. */
+static inline void ui_popup_cancel_requests(ui_context_t* ctx, ui_menu_item_data_t* d) {
+    for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
+        if (ctx->loop.intents[j].in_use && ctx->loop.intents[j].user == d)
+            wasmos_sys_intent_cancel(&ctx->loop, ctx->loop.intents[j].request_id);
+    }
+}
+
+/* Reset the popup fields to CLOSED, handing what it held to a teardown. */
+static inline void ui_popup_reset(ui_context_t* ctx, ui_menu_item_data_t* d) {
+    ui_popup_cancel_requests(ctx, d);
+    ui_popup_teardown(ctx, d->popup_win_id, d->popup_buf_id);
+    d->popup_step = UI_POPUP_CLOSED;
+    d->popup_close_wanted = 0;
     d->popup_win_id = 0;
+    d->popup_buf_id = 0;
+    d->popup_borrow_id = 0;
     d->popup_base = NULL;
     d->popup_w = 0;
     d->popup_h = 0;
     d->popup_hovered = -1;
     d->popup_prev_buttons = 0;
     d->popup_has_focus = 0;
+    d->popup_revealed = 0;
+    d->popup_present_inflight = 0;
+    d->popup_present_again = 0;
+}
 
-    /* Recursively close any open child sub-popups */
+/* The step in flight answered: whether the chain goes on. A close asked for in
+ * the meantime, or a failed step, ends it here. */
+static inline int32_t ui_popup_continue(ui_menu_item_data_t* d, const wasmos_ipc_message_t* reply) {
+    if (d->popup_close_wanted || ui_gfx_status(reply) != WASMOS_ERR_NONE) {
+        ui_popup_reset(d->ctx, d);
+        return 0;
+    }
+    return 1;
+}
+
+static inline void ui_popup_on_revealed(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    (void)reply;
+}
+
+static inline void ui_popup_on_present(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    d->popup_present_inflight = 0;
+    if (d->popup_step != UI_POPUP_OPEN)
+        return;
+    if (!d->popup_revealed && ui_gfx_status(reply) == WASMOS_ERR_NONE) {
+        d->popup_revealed = 1;
+        /* Reveal now that the surface has content, so no placeholder frame
+         * flashes. A top-level popup takes focus so it receives pointer events;
+         * a hover-opened sub-menu stays a preview until its row is clicked,
+         * since focus would trap the pointer and its parent would stop
+         * tracking hover over sibling rows. */
+        (void)ui_popup_request(d,
+                               GFX_IPC_SET_WINDOW_FLAGS,
+                               d->popup_win_id,
+                               (int32_t)(GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
+                                         GFX_WINDOW_FLAG_NO_TASK_LIST),
+                               0,
+                               0,
+                               ui_popup_on_revealed);
+        if (d->popup_take_focus) {
+            (void)ui_popup_request(
+                d, GFX_IPC_FOCUS_WINDOW, d->popup_win_id, 0, 0, 0, ui_popup_on_revealed);
+            d->popup_has_focus = 1;
+        }
+    }
+    if (d->popup_present_again) {
+        d->popup_present_again = 0;
+        ui_menu_item_popup_present(d->ctx, d);
+    }
+}
+
+/* Present the popup's surface (already painted). At most one present is in
+ * flight; a repaint meanwhile presents again when it is answered. */
+static inline void ui_menu_item_popup_present(ui_context_t* ctx, ui_menu_item_data_t* d) {
+    (void)ctx;
+    if (!d || d->popup_step != UI_POPUP_OPEN || !d->popup_base)
+        return;
+    if (d->popup_present_inflight) {
+        d->popup_present_again = 1;
+        return;
+    }
+    /* No write-back: the mapping IS the surface's frames on both runtimes
+     * (tests/test_xfer_map_alias.py). */
+    if (ui_popup_request(d,
+                         GFX_IPC_PRESENT_WINDOW,
+                         d->popup_win_id,
+                         d->popup_buf_id,
+                         0,
+                         0,
+                         ui_popup_on_present) == 0)
+        d->popup_present_inflight = 1;
+}
+
+static inline void ui_popup_on_attach(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    if (!ui_popup_continue(d, reply))
+        return;
+    ui_context_t* ctx = d->ctx;
+    ui_component_t* mi = ui_component_by_id(ctx, d->owner_id);
+    d->popup_step = UI_POPUP_OPEN;
+    d->popup_base = ptr_cast(uint8_t, (uint32_t)d->popup_mapped);
+    d->popup_hovered = -1;
+    d->popup_prev_buttons = 0;
+    d->popup_flushing = 1; /* discard stale button-down events from before the popup opened */
+    if (!mi) {
+        ui_popup_reset(ctx, d);
+        return;
+    }
+    ui_menu_item_popup_render(ctx, mi, -1);
+    ui_menu_item_popup_present(ctx, d);
+}
+
+static inline void ui_popup_on_spec(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    if (!ui_popup_continue(d, reply))
+        return;
+    ui_context_t* ctx = d->ctx;
+    const int32_t surface_bytes = reply->arg2;
+    if (surface_bytes <= 0) {
+        ui_popup_reset(ctx, d);
+        return;
+    }
+    /* The popup surface is OWNED here and lent READ to the compositor, the same
+     * ownership the main window uses: a server cannot own a buffer it hands to
+     * a client. */
+    const int32_t buf_id = wasmos_xfer_buffer_acquire(surface_bytes);
+    if (buf_id <= 0) {
+        ui_popup_reset(ctx, d);
+        return;
+    }
+    d->popup_buf_id = buf_id;
+    const int32_t borrow_id =
+        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, buf_id, WASMOS_BUFFER_GRANT_READ);
+    const int32_t mapped = borrow_id > 0 ? wasmos_xfer_buffer_map(buf_id) : -1;
+    if (mapped < 0) {
+        ui_popup_reset(ctx, d);
+        return;
+    }
+    d->popup_borrow_id = borrow_id;
+    d->popup_mapped = mapped;
+    d->popup_step = UI_POPUP_ATTACHING;
+    if (ui_popup_request(
+            d, GFX_IPC_ATTACH_SURFACE, d->popup_win_id, buf_id, borrow_id, 0, ui_popup_on_attach) !=
+        0)
+        ui_popup_reset(ctx, d);
+}
+
+static inline void ui_popup_on_move(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    if (!ui_popup_continue(d, reply))
+        return;
+    d->popup_step = UI_POPUP_SPEC;
+    if (ui_popup_request(d, GFX_IPC_GET_SURFACE_SPEC, d->popup_win_id, 0, 0, 0, ui_popup_on_spec) !=
+        0)
+        ui_popup_reset(d->ctx, d);
+}
+
+static inline void ui_popup_on_flags(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    if (!ui_popup_continue(d, reply))
+        return;
+    d->popup_step = UI_POPUP_MOVING;
+    if (ui_popup_request(
+            d, GFX_IPC_MOVE_WINDOW, d->popup_win_id, d->popup_x, d->popup_y, 0, ui_popup_on_move) !=
+        0)
+        ui_popup_reset(d->ctx, d);
+}
+
+static inline void ui_popup_on_create(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    if (ui_gfx_status(reply) == WASMOS_ERR_NONE && reply->arg1 > 0)
+        d->popup_win_id = reply->arg1; /* known now, so a teardown destroys it */
+    if (!ui_popup_continue(d, reply))
+        return;
+    d->popup_step = UI_POPUP_FLAGS;
+    /* INVISIBLE during setup prevents the placeholder flash before the first present. */
+    if (ui_popup_request(d,
+                         GFX_IPC_SET_WINDOW_FLAGS,
+                         d->popup_win_id,
+                         (int32_t)(GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
+                                   GFX_WINDOW_FLAG_NO_TASK_LIST | GFX_WINDOW_FLAG_INVISIBLE),
+                         0,
+                         0,
+                         ui_popup_on_flags) != 0)
+        ui_popup_reset(d->ctx, d);
+}
+
+/* Close mi's popup and, recursively, every descendant's (clearing their
+ * dropdown_open too). Never waits: an open popup's window and surface go to a
+ * teardown record and the fields reset at once; a popup still opening is
+ * closed when its step in flight answers.
+ *
+ * mi's own dropdown_open is deliberately left alone, so a caller that closes
+ * the window without clearing the flag will see ui_menu_item_sync_popup()
+ * reopen it on the next drain. */
+static inline void ui_menu_item_popup_close(ui_context_t* ctx, ui_component_t* mi) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;
+    if (!d)
+        return;
     int32_t cid = mi->first_child_id;
     while (cid > 0) {
         ui_component_t* child = ui_component_by_id(ctx, cid);
@@ -311,205 +547,54 @@ static inline void ui_menu_item_popup_close(ui_context_t* ctx, ui_component_t* m
         ui_menu_item_data_t* cd = (ui_menu_item_data_t*)child->component_data;
         if (cd) {
             cd->dropdown_open = 0;
-            if (cd->popup_win_id > 0)
+            if (cd->popup_step != UI_POPUP_CLOSED)
                 ui_menu_item_popup_close(ctx, child);
         }
         cid = child->next_sibling_id;
     }
+    if (d->popup_step == UI_POPUP_CLOSED)
+        return;
+    if (d->popup_step == UI_POPUP_OPEN) {
+        ui_popup_reset(ctx, d);
+        return;
+    }
+    d->popup_close_wanted = 1;
 }
 
-/* Create, paint and reveal mi's popup window. Requires dropdown_open to be set
- * already and does nothing for a leaf item. Any existing popup is closed first,
- * so this doubles as the reopen path after a size change.
- *
- * Whether the popup takes keyboard/pointer focus depends on the parent: a
- * top-level item (parent is the MENU_BAR) focuses its popup, while a sub-menu
- * opened by hover stays a focus-less preview until the row is clicked. The
- * window is created INVISIBLE and revealed only after the first present, so no
- * placeholder frame flashes. Every failure path destroys the partially built
- * window and leaves the popup fields untouched, so the item stays closed.
- * Blocks for several compositor round trips. */
+/* Start opening mi's popup. Requires dropdown_open to be set already and does
+ * nothing for a leaf item or a popup that already exists or is opening (a close
+ * asked for meanwhile is withdrawn instead). Whether the popup takes focus
+ * depends on the parent: a top-level item (parent is the MENU_BAR) focuses its
+ * popup, a sub-menu opened by hover stays a focus-less preview until clicked. */
 static inline void ui_menu_item_popup_open(ui_context_t* ctx, ui_component_t* mi) {
     ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;
     if (!d || !d->dropdown_open)
         return;
-
-    const int32_t child_count = ui_menu_item_child_count(ctx, mi);
-    if (child_count <= 0)
+    if (d->popup_step != UI_POPUP_CLOSED) {
+        d->popup_close_wanted = 0;
         return;
-
+    }
+    const int32_t child_count = ui_menu_item_child_count(ctx, mi);
+    if (child_count <= 0 || ctx->gfx_endpoint < 0)
+        return;
     const ui_component_t* parent = ui_component_by_id(ctx, mi->parent_id);
-    const int32_t take_focus = (parent && parent->type == UI_COMPONENT_MENU_BAR);
-
-    ui_menu_item_popup_close(ctx, mi);
-
-    int32_t popup_x = 0, popup_y = 0, popup_w = 0, popup_h = 0;
-    ui_menu_item_popup_position(ctx, mi, child_count, &popup_x, &popup_y, &popup_w, &popup_h);
-
-    int32_t status = 0, a1 = 0, a2 = 0, a3 = 0;
+    d->ctx = ctx;
+    d->owner_id = mi->id;
+    d->popup_take_focus = (parent && parent->type == UI_COMPONENT_MENU_BAR);
+    ui_menu_item_popup_position(
+        ctx, mi, child_count, &d->popup_x, &d->popup_y, &d->popup_w, &d->popup_h);
+    d->popup_step = UI_POPUP_CREATING;
     /* Source the popup window from the event endpoint so it becomes the popup's
      * owner: the compositor then pushes the popup's pointer/focus events to the
-     * same endpoint the loop drains. (Sourcing from reply_endpoint would send
-     * them to the request/reply channel, where the sync-call loop discards
-     * them — breaking popup hover and focus-lost.) */
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->event_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_CREATE_WINDOW,
-                    popup_w,
-                    popup_h,
-                    (int32_t)GFX_IPC_ABI_MAGIC,
-                    (int32_t)gfx_ipc_header_pack(GFX_IPC_ABI_VERSION, GFX_IPC_CREATE_WINDOW),
-                    &status,
-                    &a1,
-                    &a2,
-                    &a3) != 0 ||
-        status != WASMOS_ERR_NONE)
-        return;
-    const int32_t win_id = a1;
-
-    /* INVISIBLE during setup prevents the placeholder flash before the first present. */
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_SET_WINDOW_FLAGS,
-                    win_id,
-                    (int32_t)(GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
-                              GFX_WINDOW_FLAG_NO_TASK_LIST | GFX_WINDOW_FLAG_INVISIBLE),
-                    0,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0) != 0 ||
-        status != WASMOS_ERR_NONE)
-        goto fail;
-
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_MOVE_WINDOW,
-                    win_id,
-                    popup_x,
-                    popup_y,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0) != 0 ||
-        status != WASMOS_ERR_NONE)
-        goto fail;
-
-    /* The popup surface is OWNED here and lent READ to the compositor, the same
-     * ownership the main window uses: a server cannot own a buffer it hands to
-     * a client. */
-    int32_t stride = 0, surface_bytes = 0;
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_GET_SURFACE_SPEC,
-                    win_id,
-                    0,
-                    0,
-                    0,
-                    &status,
-                    &stride,
-                    &surface_bytes,
-                    0) != 0 ||
-        status != WASMOS_ERR_NONE || surface_bytes <= 0)
-        goto fail;
-
-    const int32_t buf_id = wasmos_xfer_buffer_acquire(surface_bytes);
-    if (buf_id <= 0)
-        goto fail;
-    const int32_t borrow_id =
-        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, buf_id, WASMOS_BUFFER_GRANT_READ);
-    if (borrow_id <= 0) {
-        (void)wasmos_xfer_buffer_release(buf_id);
-        goto fail;
-    }
-    const int32_t mapped = wasmos_xfer_buffer_map(buf_id);
-    if (mapped < 0) {
-        (void)wasmos_xfer_buffer_release(buf_id);
-        goto fail;
-    }
-    if (ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_ATTACH_SURFACE,
-                    win_id,
-                    buf_id,
-                    borrow_id,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0) != 0 ||
-        status != WASMOS_ERR_NONE) {
-        (void)wasmos_xfer_buffer_unmap(buf_id);
-        (void)wasmos_xfer_buffer_release(buf_id);
-        goto fail;
-    }
-
-    d->popup_win_id = win_id;
-    d->popup_buf_id = buf_id;
-    d->popup_borrow_id = borrow_id;
-    d->popup_base = ptr_cast(uint8_t, (uint32_t)mapped);
-    d->popup_w = popup_w;
-    d->popup_h = popup_h;
-    d->popup_hovered = -1;
-    d->popup_prev_buttons = 0;
-    d->popup_flushing = 1; /* discard stale button-down events from before popup opened */
-    d->popup_has_focus = take_focus ? 1 : 0;
-
-    ui_menu_item_popup_render(ctx, mi, -1);
-    ui_menu_item_popup_present(ctx, d);
-    /* Reveal: clear INVISIBLE now that the buffer has content. */
-    ui_send_gfx(ctx->gfx_endpoint,
-                ctx->reply_endpoint,
-                ctx->req_id++,
-                GFX_IPC_SET_WINDOW_FLAGS,
-                win_id,
-                (int32_t)(GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
-                          GFX_WINDOW_FLAG_NO_TASK_LIST),
-                0,
-                0,
-                &status,
-                0,
-                0,
-                0);
-    /* Top-level bar popups need focus so they receive pointer events.
-     * Hover-opened child submenus must stay preview-only until clicked;
-     * otherwise they trap pointer focus and the parent popup stops updating
-     * hover state for sibling rows. */
-    if (take_focus) {
-        ui_send_gfx(ctx->gfx_endpoint,
-                    ctx->reply_endpoint,
-                    ctx->req_id++,
-                    GFX_IPC_FOCUS_WINDOW,
-                    win_id,
-                    0,
-                    0,
-                    0,
-                    &status,
-                    0,
-                    0,
-                    0);
-    }
-    return;
-fail:
-    ui_send_gfx(ctx->gfx_endpoint,
-                ctx->reply_endpoint,
-                ctx->req_id++,
-                GFX_IPC_DESTROY_WINDOW,
-                win_id,
-                0,
-                0,
-                0,
-                &status,
-                0,
-                0,
-                0);
+     * window's loop. */
+    if (ui_popup_request(d,
+                         GFX_IPC_CREATE_WINDOW,
+                         d->popup_w,
+                         d->popup_h,
+                         (int32_t)GFX_IPC_ABI_MAGIC,
+                         (int32_t)gfx_ipc_header_pack(GFX_IPC_ABI_VERSION, GFX_IPC_CREATE_WINDOW),
+                         ui_popup_on_create) != 0)
+        ui_popup_reset(ctx, d);
 }
 
 /* Flag-only open/close for a bar item. ui_loop_drain -> ui_menu_item_sync_popup
@@ -550,15 +635,15 @@ static inline void ui_menu_item_sync_popup(ui_context_t* ctx, ui_component_t* mi
     if (!d)
         return;
     if (!d->dropdown_open) {
-        if (d->popup_win_id > 0)
+        if (d->popup_step != UI_POPUP_CLOSED)
             ui_menu_item_popup_close(ctx, mi);
         return;
     }
     const int32_t child_count = ui_menu_item_child_count(ctx, mi);
     const int32_t expected_h = child_count * 22;
-    if (d->popup_win_id == 0) {
+    if (d->popup_step == UI_POPUP_CLOSED) {
         ui_menu_item_popup_open(ctx, mi);
-    } else if (d->popup_h != expected_h) {
+    } else if (d->popup_step == UI_POPUP_OPEN && d->popup_h != expected_h) {
         ui_menu_item_popup_close(ctx, mi);
         ui_menu_item_popup_open(ctx, mi);
     }
@@ -614,7 +699,7 @@ static inline void ui_menu_item_handle_popup_event(ui_context_t* ctx, ui_compone
                 ui_menu_item_data_t* ocd = (ui_menu_item_data_t*)old_child->component_data;
                 if (ocd) {
                     ocd->dropdown_open = 0;
-                    if (ocd->popup_win_id > 0)
+                    if (ocd->popup_step != UI_POPUP_CLOSED)
                         ui_menu_item_popup_close(ctx, old_child);
                 }
             }
@@ -630,7 +715,7 @@ static inline void ui_menu_item_handle_popup_event(ui_context_t* ctx, ui_compone
             ui_component_t* new_child = ui_menu_item_child_at_row(ctx, mi, hovered);
             if (new_child && new_child->first_child_id > 0) {
                 ui_menu_item_data_t* ncd = (ui_menu_item_data_t*)new_child->component_data;
-                if (ncd && ncd->popup_win_id == 0) {
+                if (ncd && ncd->popup_step == UI_POPUP_CLOSED) {
                     ncd->dropdown_open = 1;
                     ui_menu_item_popup_open(ctx, new_child);
                 }
@@ -659,25 +744,23 @@ static inline void ui_menu_item_handle_popup_event(ui_context_t* ctx, ui_compone
                     /* Non-leaf: give sub-popup focus if preview is showing */
                     ui_menu_item_data_t* cd = (ui_menu_item_data_t*)child->component_data;
                     if (cd) {
-                        if (cd->popup_win_id == 0) {
+                        if (cd->popup_step == UI_POPUP_CLOSED) {
                             /* Preview not yet open — open it now */
                             cd->dropdown_open = 1;
                             ui_menu_item_popup_open(ctx, child);
                         }
-                        if (cd->popup_win_id > 0) {
-                            int32_t status = 0;
-                            ui_send_gfx(ctx->gfx_endpoint,
-                                        ctx->reply_endpoint,
-                                        ctx->req_id++,
-                                        GFX_IPC_FOCUS_WINDOW,
-                                        cd->popup_win_id,
-                                        0,
-                                        0,
-                                        0,
-                                        &status,
-                                        0,
-                                        0,
-                                        0);
+                        /* Hand it focus: now if it is showing, else when it is
+                         * revealed. */
+                        cd->popup_take_focus = 1;
+                        if (cd->popup_step == UI_POPUP_OPEN && cd->popup_revealed) {
+                            (void)ui_popup_request(cd,
+                                                   GFX_IPC_FOCUS_WINDOW,
+                                                   cd->popup_win_id,
+                                                   0,
+                                                   0,
+                                                   0,
+                                                   ui_popup_on_revealed);
+                            cd->popup_has_focus = 1;
                         }
                     }
                 }
@@ -747,9 +830,8 @@ static inline void ui_menu_item_handle_pointer_release(ui_context_t* ctx, int32_
  * observed the focus loss and is not otherwise consulted: dismissal is
  * all-or-nothing across the whole menu hierarchy.
  *
- * Clears dropdown_open on every MENU_ITEM in the pool and destroys any popup
- * window each still owns, then marks the context dirty. Blocks for the
- * compositor round trips of every window it closes. */
+ * Clears dropdown_open on every MENU_ITEM in the pool and closes any popup each
+ * still owns or is opening, then marks the context dirty. Never waits. */
 static inline void ui_menu_item_dismiss_popup(ui_context_t* ctx, ui_component_t* mi) {
     for (int32_t i = 0; i < ctx->component_count; ++i) {
         ui_component_t* c = &ctx->components[i];
@@ -759,30 +841,43 @@ static inline void ui_menu_item_dismiss_popup(ui_context_t* ctx, ui_component_t*
         if (!cd)
             continue;
         cd->dropdown_open = 0;
-        if (cd->popup_win_id > 0)
+        if (cd->popup_step != UI_POPUP_CLOSED)
             ui_menu_item_popup_close(ctx, c);
     }
     (void)mi;
     ui_mark_dirty(ctx);
 }
 
-/* destroy_data op for UI_COMPONENT_MENU_ITEM: frees the label, releases the
- * popup surface if one is still held, frees the data struct and clears
- * component_data. Tolerates already-cleared data; the component pointer itself
- * must be non-NULL. */
+/* destroy_data op for UI_COMPONENT_MENU_ITEM: frees the label, ends the popup
+ * if one is open or opening, frees the data struct and clears component_data.
+ * Tolerates already-cleared data; the component pointer itself must be
+ * non-NULL.
+ *
+ * Requests still in flight for the popup are cancelled, since their
+ * continuations name this record. Its window is destroyed without waiting
+ * (DESTROY_WINDOW is sent and its answer is not awaited, because the context
+ * may be going away with it) and its surface is released, which revokes the
+ * compositor's borrow. */
 static inline void ui_menu_item_destroy_data(ui_component_t* c) {
     ui_menu_item_data_t* d = (ui_menu_item_data_t*)c->component_data;
     if (!d)
         return;
     if (d->text.text)
         free(d->text.text);
-    /* Only this client's own surface is released here; the compositor window is
-     * torn down by ui_menu_item_popup_close(). Releasing cascade-revokes the
-     * compositor's borrow, so the mapping it holds is not stranded even on this
-     * path.
-     * FIXME: a popup still open when ui_destroy() walks the components leaks its
-     * compositor WINDOW, because destroy_data has no gfx endpoint to send
-     * DESTROY_WINDOW on. */
+    if (d->ctx && d->popup_step != UI_POPUP_CLOSED) {
+        ui_context_t* ctx = d->ctx;
+        ui_popup_cancel_requests(ctx, d);
+        if (d->popup_win_id > 0 && ctx->gfx_endpoint >= 0) {
+            (void)wasmos_ipc_send(ctx->gfx_endpoint,
+                                  ctx->event_endpoint,
+                                  GFX_IPC_DESTROY_WINDOW,
+                                  ctx->req_id++,
+                                  d->popup_win_id,
+                                  0,
+                                  0,
+                                  0);
+        }
+    }
     if (d->popup_buf_id > 0) {
         (void)wasmos_xfer_buffer_unmap(d->popup_buf_id);
         (void)wasmos_xfer_buffer_release(d->popup_buf_id);

@@ -659,9 +659,17 @@ compositor pushes the window's events there, and every request libui makes
 its continuation by request id and events reach the `GFX_IPC_PUSH_EVENT`
 handler. An app registers its own handlers and sends its own requests on the
 same loop (`ui_loop(ctx)`); the explorer's filesystem and process-manager
-traffic runs there. The menu popups (`libui_menu_item.h`) are the exception:
-they still call the compositor synchronously on `ctx->reply_endpoint`
-(docs/TASKS.md).
+traffic and the menu bar's window list run there.
+
+**Menu popups** (`libui_menu_item.h`) are compositor windows of their own, each
+a small state machine on the same loop: CREATE_WINDOW (from the event
+endpoint, so the popup's events reach the loop), SET_WINDOW_FLAGS with
+INVISIBLE, MOVE_WINDOW, GET_SURFACE_SPEC, ATTACH_SURFACE, then paint and
+present; the first successful present reveals the popup and, for a top-level
+menu, focuses it. A close hands the popup's window and surface to a teardown
+record (DESTROY_WINDOW, DETACH_SURFACE, release) and the item can open again at
+once; a close while the popup is still opening takes effect at its next reply.
+Destroying a menu item cancels the requests still in flight for its popup.
 
 - `ui_open(ctx, proc_endpoint, w, h, on_ready, user)` /
   `ui_open_menu_bar(ctx, proc_endpoint, on_ready, user)` — zero the context,

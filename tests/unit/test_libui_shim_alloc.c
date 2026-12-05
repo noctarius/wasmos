@@ -71,6 +71,9 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
 int32_t wasmos_sched_yield(void) {
     return -1;
 }
+int32_t wasmos_proc_notify_ready(void) {
+    return 0;
+}
 /* ui_window_set_title carries the title in a transfer buffer the client owns,
  * so the shim pulls these in even though nothing here exercises that path. */
 int32_t wasmos_xfer_buffer_acquire(int32_t minimum_size) {

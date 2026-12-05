@@ -317,6 +317,20 @@ typedef struct {
     uint32_t popup_prev_buttons;
     int32_t popup_flushing;  /* 1 while discarding pre-open stale button-down events */
     int32_t popup_has_focus; /* 1 when compositor focus is currently on this popup window */
+    /* The popup's lifecycle on the window's loop (ui_popup_step_t,
+     * libui_menu_item.h). Every request for it is an intent whose user is this
+     * record, which (unlike the component) never moves; `ctx` and `owner_id`
+     * lead back to the context and the component. */
+    struct ui_context* ctx;
+    int32_t owner_id;
+    int32_t popup_step;
+    int32_t popup_close_wanted; /* a close arrived while the popup was still opening */
+    int32_t popup_take_focus;   /* focus the popup once it is revealed */
+    int32_t popup_x, popup_y;   /* screen position it is opened at */
+    int32_t popup_mapped;       /* guest address of the surface being attached */
+    int32_t popup_revealed;     /* INVISIBLE cleared after the first present */
+    int32_t popup_present_inflight;
+    int32_t popup_present_again; /* repainted while a present was in flight */
 } ui_menu_item_data_t;
 
 /* Right-aligned status text painted by the menu bar. Purely presentational:
@@ -821,12 +835,7 @@ static inline int32_t ui_font_ensure_buffer(int32_t font_endpoint, int32_t* buff
 
 #include "wasmos/libui_text.h"
 
-/* TODO: the menu popups (libui_menu_item.h) still make blocking compositor
- * calls through the two helpers below, on ctx->reply_endpoint; everything else
- * in libui is an intent on the window's loop. They go when the popups move onto
- * the loop (docs/TASKS.md, libui popups).
- *
- * TODO: libui still returns bare -1 for some real failures (ui_open's set-up,
+/* TODO: libui still returns bare -1 for some real failures (ui_open's set-up,
  * ui_loop_drain, ui_font_ensure_buffer, ui_components_reserve,
  * ui_component_alloc, ui_component_append_child, ui_component_list_append,
  * ui_component_set_text_owned, ui_component_tree_append, ui_menu_item_add_item),
@@ -834,59 +843,6 @@ static inline int32_t ui_font_ensure_buffer(int32_t font_endpoint, int32_t* buff
  * ui_find_*_at helpers are NOT in that list and must keep returning -1: there it
  * means "no component at this point", a sentinel rather than an error, and
  * packing it would turn an ordinary miss into a failure. See docs/TASKS.md. */
-
-/* One compositor round trip, returning 0 or the PACKED reason it did not
- * complete.
- *
- * WASMOS_ERR_GFX_NO_REPLY covers both ways of not getting a usable answer: the
- * send exhausting its retries against a full queue, and a reply arriving that is
- * neither GFX_IPC_RESP nor GFX_IPC_ERROR. The second is a compositor protocol
- * fault rather than a transport one, but from here they are the same fact -- the
- * request stands unanswered -- and neither carries a verdict to report.
- *
- * A reply that IS a GFX_IPC_ERROR is a success for this function: the compositor
- * answered, and its verdict is in arg0 for the caller to read. */
-static inline int32_t ui_send_gfx_raw(int32_t gfx_ep, int32_t reply_ep, int32_t req_id,
-                                      int32_t opcode, int32_t arg0, int32_t arg1, int32_t arg2,
-                                      int32_t arg3, wasmos_ipc_message_t* out_raw) {
-    if (!out_raw)
-        return WASMOS_ERR_GFX_INVALID;
-    if (wasmos_ipc_call(gfx_ep, reply_ep, opcode, req_id, arg0, arg1, arg2, arg3, out_raw) != 0) {
-        return WASMOS_ERR_GFX_NO_REPLY;
-    }
-    if (out_raw->type != GFX_IPC_RESP && out_raw->type != GFX_IPC_ERROR) {
-        return WASMOS_ERR_GFX_NO_REPLY;
-    }
-    return 0;
-}
-
-/* ui_send_gfx_raw() with the reply unpacked into optional out-parameters.
- * *out_status receives arg0, which is a packed abi/errors.yaml code
- * (WASMOS_ERR_NONE for success) — a 0 return only means the round trip
- * completed, so both the return value and the status have to be checked. */
-/* As ui_send_gfx_raw, unpacking the reply's arguments. Returns 0 or the packed
- * reason the round trip did not complete; the compositor's own verdict, when it
- * sent one, lands in *out_status rather than in the return. */
-static inline int32_t ui_send_gfx(int32_t gfx_ep, int32_t reply_ep, int32_t req_id, int32_t opcode,
-                                  int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
-                                  int32_t* out_status, int32_t* out_a1, int32_t* out_a2,
-                                  int32_t* out_a3) {
-    wasmos_ipc_message_t msg;
-    const int32_t rc =
-        ui_send_gfx_raw(gfx_ep, reply_ep, req_id, opcode, arg0, arg1, arg2, arg3, &msg);
-    if (rc != 0) {
-        return rc;
-    }
-    if (out_status)
-        *out_status = msg.arg0;
-    if (out_a1)
-        *out_a1 = msg.arg1;
-    if (out_a2)
-        *out_a2 = msg.arg2;
-    if (out_a3)
-        *out_a3 = msg.arg3;
-    return 0;
-}
 
 /* Resolve a component id to its slot, or NULL for a NULL context, a
  * non-positive id, or an id that is retired or unknown. The search is a linear
@@ -1432,6 +1388,11 @@ static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply
     ctx->font_handle = reply->arg1;
     ctx->open_step = UI_OPEN_READY;
     ctx->dirty = 1;
+    /* A window that can be drawn is the app being up. Announced explicitly:
+     * the kernel's implicit READY comes only from a blocking receive, which a
+     * libui app no longer makes, and a supervised one (the menu bar) would
+     * otherwise be killed for never becoming ready. */
+    (void)wasmos_proc_notify_ready();
     ui_title_pump(ctx);
     ui_text_pump(ctx);
     if (ctx->on_ready)
@@ -1841,8 +1802,7 @@ static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, i
     ctx->surface_w = width;
     ctx->surface_h = height;
     ctx->event_endpoint = wasmos_ipc_create_endpoint();
-    ctx->reply_endpoint = wasmos_ipc_create_endpoint();
-    if (ctx->event_endpoint < 0 || ctx->reply_endpoint < 0)
+    if (ctx->event_endpoint < 0)
         return -1;
     if (ui_components_reserve(ctx, UI_COMPONENTS_INITIAL_CAP) != 0)
         return -1;
@@ -1885,6 +1845,7 @@ static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, i
  * services, CREATE_WINDOW, attach a surface, open the font. `on_ready` (may be
  * NULL) runs once with WASMOS_ERR_NONE when the window can be drawn, or with
  * the packed code of the step that failed, after which close_requested is set.
+ * A window that opens also announces the process ready (proc_notify_ready).
  * `proc_endpoint` is the process-manager endpoint from startup arg 0.
  *
  * Returns 0, or -1 when the context could not be set up at all (no endpoint,

@@ -577,6 +577,20 @@ fn compute_text_metrics(f: *const loaded_font_t, px_size: u32, text_ptr: [*]cons
     return out;
 }
 
+/// Sends a reply gets while the client's endpoint is full before this service
+/// gives up on it. The client is waiting for the answer with nothing behind
+/// it: a dropped reply stalls it for good (libui's text pipeline sends its next
+/// request only on this answer), while a full queue is transient -- a READDIR's
+/// stream frames fill a client's 32 slots and it drains them within a few
+/// scheduling rounds. Mirrors fs-manager's FSMGR_REPLY_SEND_RETRIES.
+const REPLY_SEND_RETRIES: u32 = 8192;
+/// IPC_ERR_FULL (kernel include/ipc.h, the native ABI's ipc_send contract): the
+/// destination queue is full, the one send failure worth retrying.
+const IPC_ERR_FULL: c_int = -3;
+
+/// Answer `req`. A client whose endpoint is full is retried, yielding between
+/// tries so it can drain (doc 09: a send is never blocked, a full queue refuses
+/// it); any other refusal (the client is gone) drops the reply.
 fn reply_with_status(req: *const c.nd_ipc_message_t, status: i32, arg1: u32, arg2: u32, arg3: u32) void {
     if (req.source == IPC_ENDPOINT_NONE or req.request_id == 0) return;
     var resp: c.nd_ipc_message_t = undefined;
@@ -588,7 +602,15 @@ fn reply_with_status(req: *const c.nd_ipc_message_t, status: i32, arg1: u32, arg
     resp.arg1 = arg1;
     resp.arg2 = arg2;
     resp.arg3 = arg3;
-    _ = api().ipc_send.?(ctxId(), req.source, &resp);
+    var tries: u32 = 0;
+    while (api().ipc_send.?(ctxId(), req.source, &resp) == IPC_ERR_FULL) {
+        tries += 1;
+        if (tries >= REPLY_SEND_RETRIES) {
+            logMsg("[font] a client's queue stayed full; its reply was dropped\n");
+            return;
+        }
+        api().sched_yield.?();
+    }
 }
 
 fn handle_open_font(req: *const c.nd_ipc_message_t) void {

@@ -558,6 +558,27 @@ and `architecture/33-completion-ports.md`.
   Done when: a guest looping on an always-ready `select_wait_timeout` + drain
   does not stop other processes on its CPU from running.
 
+- [ ] [BUG][P1] The process manager drops a reply that meets a full client queue.
+  A send is never blocked (`IPC_QUEUE_DEPTH` 32, `src/kernel/include/ipc.h`): a
+  full destination refuses it with `IPC_ERR_FULL`. `pm_service_reply_ok`
+  (`src/kernel/process_manager_services.c`) and the PM's other reply paths send
+  once and give up with `WASMOS_ERR_PROC_PM_REPLY_SEND`, so a client whose
+  endpoint is momentarily full -- a READDIR's stream frames fill it in one
+  burst -- never gets its answer and waits forever. Name-watch BIND events are
+  kept and redelivered (`service_name_watch_retry_pending`); replies are not.
+  Seen as a libui window that never opened: explorer started a listing before
+  its gfx/font watches were answered, the SUBSCRIBE_NAME reply was refused
+  (lsipc: the endpoint had 10 refused sends, and no peer but fs-manager and the
+  PM), and the window waited on it with no deadline (about 1 run in 8 of
+  test_explorer's six windows). explorer now lists only once its window is
+  ready; the PM gap remains for any client that takes a burst while it waits.
+  fs-manager and the font service retry a refused reply with a yield between
+  tries; the PM runs every process's requests, so blocking it on one client is
+  not an option -- it needs a deferred reply (keep the answer, send it when the
+  client has room) or kernel-reserved reply capacity.
+  Done when: a client that fills its own endpoint while a PM request is in
+  flight still receives the reply.
+
 - [ ] [FEATURE][P2] Add scheduler/process observability: committed-memory-aware process
   reporting (feeds `memory-rss`), scheduler latency/stall counters, and useful
   per-process metrics.
@@ -1997,6 +2018,18 @@ TCP client (connect/stream/close) and server (listen/accept/echo) over rings,
 DHCP/static addressing, DNS (`NET_IPC_RESOLVE`), and a verifying TLS 1.2 client.
 Remaining:
 
+- [ ] [BUG][P2] net-stack intermittently never seeds its TLS entropy:
+  `test_net_stack_https_e2e` failed on CI (`networking`, x86_64_warp_smp, PR
+  #130 run 47625963559 attempt 1; also on main `cc190b194`) waiting 60 s for
+  `[net-stack] tls: entropy seeded`. Not reproduced locally (12 solo runs, 3
+  full networking-battery runs on x86_64 warp_smp, all green), and the test did
+  not record its serial output, so the failing boot is unseen; its failure
+  message now carries the entropy-device lines and the serial tail. Two paths
+  in `net_stack.c` never retry and would match: an hrng class lookup whose
+  reply never arrives leaves `g_hrng_lookup_pending` set, and a
+  `wasmos_sys_native_random_bytes_async` fill whose reply never arrives (the
+  hrng driver ending mid-request) leaves `g_hrng_request.buffer_id` set --
+  `net_stack_try_seed_random` returns early on either, forever.
 - [ ] [ENHANCEMENT][P2] Harden TCP timeout/retransmit and the close path: drive
   `sys_check_timeouts()` from a dedicated timer source rather than only the idle
   loop, with retransmit/close e2e tests (`src/services/net_stack/net_stack.c:2646`;
@@ -2061,16 +2094,22 @@ Source: `architecture/19-virtual-terminal.md`,
 `architecture/23-cli-and-user-space.md`, and
 `architecture/24-environment-scopes-and-inheritance.md`.
 
-- [ ] [TEST][P2] `test_virtio_gpu.test_the_scanout_shows_the_desktop` fails
-  intermittently on CI's x86_64 wasm3 SMP graphics battery ("only ~430 sampled
-  pixels are lit: nothing reached the scanout", threshold 2534). On one tree
-  (PR #124 at 7d0e0cd3a, identical to main's 11b5e9b11) it failed once, passed
-  on re-run, and passed on main, so it is timing, not the change under test.
-  The case screendumps once `[virtio-gpu] presenting for client` has been
-  seen twice; on the slow wasm3 TCG runner that can precede the compositor's
-  first full desktop present. Uninvestigated: whether the wait should be on a
-  compositor present rather than on the driver's client count, or whether the
-  first presents are partial.
+- [x] [BUG][P2] The desktop vanished from the scanout when the FBTEXT server
+  started after the last window had opened
+  (Regression: 2026-12-06-fb-start-erases-desktop, `tests/test_virtio_gpu.py`):
+  `fbtext_server.c` clears the whole framebuffer and replays the early log
+  before it binds `fb`, and the compositor re-locked the overlay on that bind
+  but never repainted, so only later damage (the menu bar's clock, the
+  pointer) came back and the screendump showed the early log on black (~4% of
+  samples lit). A window opened after the bind hid it with its full repaint,
+  which made it intermittent; the asynchronous libui (#129) opens gfx_smoke's
+  last window before the framebuffer driver starts on CI's x86_64 wasm3 SMP
+  runner, so `test_the_scanout_shows_the_desktop` and the mode test failed on
+  every run there. The compositor now repaints whole on an `fb` bind while
+  vt-0 is visible. Locally the ordering only arises with the framebuffer
+  driver delayed by hand (a temporary 25 s wait before its clear: red at 306 of
+  10138 samples lit, green at 10001 after the fix); there is no deterministic
+  hook that starts it late in a test.
 - [x] [BUG][P2] Keys typed before the serial driver started were lost
   (Regression: 2026-11-28-serial-typeahead-lost, `tests/test_serial_typeahead.py`):
   the 16550 driver's init cleared the receive FIFO and the PL011's cleared the

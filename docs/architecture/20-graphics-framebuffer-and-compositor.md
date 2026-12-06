@@ -220,6 +220,10 @@ when the first window appears (`active_presented_window_count() > 0`,
 owns the handoff: it drives `g_overlay_locked` from `VT_IPC_VIS_NOTIFY`
 (locked while vt-0 is visible, released when a text slot is shown). The
 compositor does not unlock when the window count returns to zero.
+An FBTEXT server clears the whole framebuffer and replays the early log before
+it binds `fb`, and starts unlocked; when `fb` binds while vt-0 is visible, the
+compositor locks the overlay again and repaints the whole screen, since that
+clear may follow the last window's repaint.
 
 ---
 
@@ -728,7 +732,52 @@ Ready runs are evicted least-recently-drawn first beyond
 `UI_TEXT_CACHE_BYTES` (256 KiB); a refused run is kept as failed and not
 retried. A frame that drew missing text is held back for up to
 `UI_TEXT_HOLD_TICKS` (100 ms) so labels do not flash in, then presented with
-what it has.
+what it has. Text is placed on a baseline: `ui_draw_text_clip(x, y)` takes the
+top-left of a line `font_px` tall, the pen starts at x on the baseline
+`font_ascent` below y (the font's ascent, asked for with `GET_METRICS` while
+the window opens), and each run's mask goes at its own bearing from there, so
+runs drawn at one y line up whatever their letters.
+
+**Icons.** `ui_draw_icon(ctx, icon, x, y, size_px, color, clip)` draws a
+`UI_ICON_*` codepoint (`libui_icons.h`) as a run of the icon font through the
+same cache. Each size is its own icon face (`FONT_ID_ICONS` opened at that
+size), opened on first use with an `OPEN_FONT` intent once the window's font
+is open; until the face and the glyph are in, the frame counts a miss like
+missing text. The glyph's ink box is centred in the `size_px` square. Values
+with `UI_ICON_SVG_BIT` set are reserved for vector icons from a separate
+backend and return `WASMOS_UNSUPPORTED` until one exists.
+
+**Styling.** Every component has a corner `radius`: the render pass fills a
+rounded component's background, and draws its border as a ring, in that shape
+(`ui_fill_round_rect_clip`, corners anti-aliased against what the parent
+painted); TEXT_INPUT, DROPDOWN and SCROLL_VIEW paint their own square field
+over it and stay square for now. A BUTTON may carry an icon and a hover fill
+(`ui_component_set_button_icon`); the icon and label are centred together, and
+the button under the pointer is filled in `hover_bg`. LIST_VIEW and TREE_VIEW
+share one row machinery (`libui_rows.h`) configured by a `ui_row_style_t`:
+row height, flat or striped rows, rounded selection and hover fills, an icon
+column (`ui_component_list_set_icon`), and colors. A zeroed style is the
+classic look, so an unstyled view is unchanged; `ui_row_style_modern()` is the
+flat preset. A list view may define columns (`ui_list_view_set_columns`): a
+header row that does not scroll, and each item split at `\t` into one cell per
+column, fixed-width or sharing the rest, left- or right-aligned. Rows outside
+the viewport are not drawn, so a long list fetches text only for what is
+visible. Hover follows the compositor's motion events; no event marks the
+pointer leaving the window, so losing focus clears it. A row view may report a
+single click (`ui_component_set_list_view_select_action`, activation stays the
+double click), keep no selection (`style.keep_unselected`), and have one row's
+text replaced without losing its selection, scroll or icon
+(`ui_component_list_set_item`). A BREADCRUMB (`libui_breadcrumb.h`) draws an
+absolute path as clickable segments -- the root as an icon, each component as
+its name, chevrons between -- reports the clicked segment's level, and keeps
+the root and the deepest segments, with an ellipsis, when the path is wider
+than the component.
+
+**Frame accounting.** `presented_frames` counts frames the compositor
+accepted; `frames_sent` numbers every frame sent and `complete_frame` is the
+number of the latest accepted frame that drew all its text, so a change made
+before frame N is on screen with its text once `complete_frame >= N` (explorer
+`-v` reports on that).
 
 #### Other API functions
 
@@ -736,7 +785,7 @@ what it has.
   close) behind the loop's `GFX_IPC_PUSH_EVENT` handler.
 - `ui_mark_dirty(ctx)` — schedule a repaint.
 - `ui_measure_text_width(ctx, text)` / `ui_draw_text_clip(ctx, x, y, text,
-  color, clip)` — read the run cache.
+  color, clip)` / `ui_draw_icon(...)` — read the run cache.
 
 Scroll/list views support drag-based vertical scroll with clipped viewport
 composition. Text inputs handle printable characters and backspace. Button

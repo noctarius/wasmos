@@ -1,0 +1,519 @@
+/* Host unit test for libui's styling primitives: the row views
+ * (src/libui/include/wasmos/libui_rows.h) -- the geometry, hover, column and
+ * style rules LIST_VIEW and TREE_VIEW share -- the rounded fill, rounded
+ * components, and icon buttons with a hover fill.
+ *
+ * libui is header-only and compiled straight into this binary; components are
+ * created in a context that was never opened, so no message is exchanged
+ * except the font requests text drawing queues, which the faked transport
+ * records and never answers (cells draw as missing text). Rendering goes into a
+ * host framebuffer the cases read back. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "test_shuffle.h"
+
+#include "wasmos/libui.h"
+
+static int g_failures;
+static int g_checks;
+
+static void expect(int cond, const char* what) {
+    g_checks++;
+    if (!cond) {
+        g_failures++;
+        printf("[fail] %s\n", what);
+    }
+}
+
+/* ---- the faked transport --------------------------------------------------- */
+
+int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t a0,
+                        int32_t a1, int32_t a2, int32_t a3) {
+    (void)dest;
+    (void)src;
+    (void)type;
+    (void)request_id;
+    (void)a0;
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    return 0;
+}
+int32_t wasmos_ipc_create_endpoint(void) {
+    return -1;
+}
+int32_t wasmos_ipc_drain(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+int32_t wasmos_ipc_last_field(int32_t field) {
+    (void)field;
+    return -1;
+}
+int32_t wasmos_ipc_select_create(void) {
+    return -1;
+}
+int32_t wasmos_ipc_select_add(int32_t s, int32_t e) {
+    (void)s;
+    (void)e;
+    return -1;
+}
+int32_t wasmos_ipc_select_destroy(int32_t s) {
+    (void)s;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_acquire(int32_t n) {
+    (void)n;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_borrow(int32_t e, int32_t b, int32_t f) {
+    (void)e;
+    (void)b;
+    (void)f;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_map(int32_t b) {
+    (void)b;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_unmap(int32_t b) {
+    (void)b;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_release(int32_t b) {
+    (void)b;
+    return -1;
+}
+/* ui_destroy stops the service watches of a window that never started any. */
+void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
+    (void)watch;
+}
+
+/* ---- the context under test -------------------------------------------------- */
+
+#define FB_W 64
+#define FB_H 64
+static ui_context_t g_ctx;
+static uint32_t g_fb[FB_W * FB_H];
+
+/* A context with a component pool, a host framebuffer and no font (text is
+ * never fetched: font_handle stays 0). */
+static void setup(void) {
+    memset(&g_ctx, 0, sizeof(g_ctx));
+    memset(g_fb, 0, sizeof(g_fb));
+    g_ctx.next_component_id = 1;
+    g_ctx.font_endpoint = -1;
+    g_ctx.font_px = 14;
+    g_ctx.mapped_base = (uint8_t*)g_fb;
+    g_ctx.width = FB_W;
+    g_ctx.height = FB_H;
+    ui_init_component_ops();
+    expect(ui_components_reserve(&g_ctx, UI_COMPONENTS_INITIAL_CAP) == 0, "the pool is reserved");
+}
+
+static void teardown(void) {
+    g_ctx.mapped_base = NULL;
+    ui_destroy(&g_ctx);
+}
+
+static ui_component_t* make_view(ui_component_type_t type, int32_t rows, int32_t x, int32_t y,
+                                 int32_t w, int32_t h) {
+    const int32_t id = ui_component_alloc(&g_ctx, type);
+    expect(id > 0, "a row view is created");
+    for (int32_t i = 0; i < rows; ++i) {
+        char name[16];
+        snprintf(name, sizeof(name), "row%d", (int)i);
+        expect(ui_component_list_append(&g_ctx, id, name) == i, "a row is appended");
+    }
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    c->bounds.x = x;
+    c->bounds.y = y;
+    c->bounds.w = w;
+    c->bounds.h = h;
+    c->padding_px = 0;
+    c->border_px = 0;
+    return c;
+}
+
+static uint32_t px(int32_t x, int32_t y) {
+    return g_fb[y * FB_W + x];
+}
+
+static ui_rect_t full(void) {
+    ui_rect_t r = {0, 0, FB_W, FB_H};
+    return r;
+}
+
+/* ---- cases ------------------------------------------------------------------- */
+
+static void test_a_zeroed_style_is_the_classic_look(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 3, 0, 0, 64, 64);
+    ui_rows_layout(c);
+    expect(ui_rows_index_at(c, 5, 19) == 0 && ui_rows_index_at(c, 5, 20) == 1,
+           "rows are 20 px tall");
+    ui_rows_render(&g_ctx, c, c->bounds, full());
+    expect(px(30, 10) == UI_ROWS_DEFAULT_SELECTED, "the selected first row is filled square");
+    expect(px(0, 0) == UI_ROWS_DEFAULT_SELECTED, "to its very corner");
+    expect(px(30, 30) == UI_ROWS_DEFAULT_STRIPE_ODD, "the second row is an odd stripe");
+    expect(px(30, 50) == UI_ROWS_DEFAULT_STRIPE_EVEN, "the third an even one");
+    teardown();
+}
+
+static void test_row_height_and_header_shape_the_hit_test(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 10, 0, 0, 64, 64);
+    ui_row_style_t s = ui_row_style_modern();
+    s.row_h = 10;
+    expect(ui_component_set_row_style(&g_ctx, c->id, &s) == 0, "the style is applied");
+    const ui_list_column_t cols[2] = {{(char*)"Name", 0, 0}, {(char*)"Size", 20, 1}};
+    expect(ui_list_view_set_columns(&g_ctx, c->id, cols, 2) == 0, "columns are set");
+    c = ui_component_by_id(&g_ctx, c->id);
+    ui_rows_layout(c);
+    expect(ui_rows_index_at(c, 5, 5) == -1, "the header row is no item");
+    expect(ui_rows_index_at(c, 5, 10) == 0 && ui_rows_index_at(c, 5, 19) == 0,
+           "the first item starts below the header");
+    expect(ui_rows_index_at(c, 5, 20) == 1, "and is row_h tall");
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    expect(d->scroll_max == 10 * 10 - (64 - 10), "the scroll range excludes the header");
+    d->scroll_y = 1000;
+    ui_rows_layout(c);
+    expect(d->scroll_y == d->scroll_max, "the offset is clamped into range");
+    expect(ui_rows_index_at(c, 5, 63) == 9, "the last row is reachable when scrolled");
+    expect(ui_rows_index_at(c, 70, 30) == -1, "a point outside the view hits nothing");
+    teardown();
+}
+
+static void test_fixed_columns_leave_the_rest_to_fill_columns(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 1, 0, 0, 64, 64);
+    const ui_list_column_t cols[3] = {
+        {(char*)"Name", 0, 0}, {(char*)"Kind", 100, 0}, {(char*)"Size", 60, 1}};
+    expect(ui_list_view_set_columns(&g_ctx, c->id, cols, 3) == 0, "columns are set");
+    ui_rows_ref_t r;
+    expect(ui_rows_ref(ui_component_by_id(&g_ctx, c->id), &r) == 0, "the view resolves");
+    int32_t w[3];
+    ui_rows_column_widths(&r, 400, w);
+    expect(w[0] == 240 && w[1] == 100 && w[2] == 60, "the fill column takes what is left");
+    ui_rows_column_widths(&r, 100, w);
+    expect(w[0] == 0, "and never goes negative");
+    expect(strcmp(r.columns[0].title, "Name") == 0 && r.columns[0].title != cols[0].title,
+           "titles are owned copies");
+    expect(ui_list_view_set_columns(&g_ctx, c->id, NULL, 0) == 0, "columns can be removed");
+    teardown();
+}
+
+static void test_hover_is_tracked_only_with_a_hover_color(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_TREE_VIEW, 3, 0, 0, 64, 64);
+    ui_rows_layout(c);
+    expect(ui_rows_set_hover(c, 1, 5, 25) == 0, "a classic view does not track hover");
+    ui_row_style_t s = ui_row_style_modern();
+    s.row_h = 20;
+    expect(ui_component_set_row_style(&g_ctx, c->id, &s) == 0, "the style is applied");
+    c = ui_component_by_id(&g_ctx, c->id);
+    ui_tree_view_data_t* d = (ui_tree_view_data_t*)c->component_data;
+    expect(ui_rows_set_hover(c, 1, 5, 25) == 1 && d->hovered == 1, "hover follows the row");
+    expect(ui_rows_set_hover(c, 1, 6, 26) == 0, "moving within the row changes nothing");
+    expect(ui_rows_set_hover(c, 0, 0, 0) == 1 && d->hovered == -1, "leaving clears it");
+    expect(ui_rows_set_hover(c, 1, 5, 25) == 1, "hover returns");
+    ui_component_collection_clear(&g_ctx, c->id);
+    expect(d->hovered == -1, "clearing the rows clears the hover");
+    teardown();
+}
+
+static void test_a_rounded_selection_leaves_its_corners(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 2, 0, 0, 64, 64);
+    ui_row_style_t s = ui_row_style_modern();
+    s.row_h = 20;
+    s.radius = 6;
+    s.inset_px = 4;
+    expect(ui_component_set_row_style(&g_ctx, c->id, &s) == 0, "the style is applied");
+    c = ui_component_by_id(&g_ctx, c->id);
+    ui_rows_layout(c);
+    ui_rows_render(&g_ctx, c, c->bounds, full());
+    expect(px(30, 10) == s.selected_bg, "the selection fills its row");
+    expect(px(2, 10) == s.bg, "inset from the row's edges");
+    expect(px(4, 1) == s.bg, "with its corner cut away");
+    expect(px(4, 1) != px(10, 1), "while the straight edge is filled");
+    expect(px(30, 30) == s.bg, "a flat style draws no stripes");
+    teardown();
+}
+
+static void test_the_round_fill_is_antialiased_and_symmetric(void) {
+    setup();
+    ui_fill_round_rect_clip((uint8_t*)g_fb, FB_W, FB_H, 10, 10, 20, 12, 5, 0xFFFFFFFFu, full());
+    expect(px(20, 16) == 0xFFFFFFFFu, "the middle is filled");
+    expect(px(10, 10) == 0, "the outermost corner pixel is clear");
+    const uint32_t edge = px(11, 11) & 0xFFu;
+    expect(edge > 0 && edge < 0xFFu, "a pixel on the arc is blended");
+    expect(px(11, 11) == px(28, 11) && px(11, 11) == px(11, 20) && px(11, 11) == px(28, 20),
+           "the four corners mirror each other");
+    expect(px(9, 16) == 0 && px(30, 16) == 0 && px(20, 9) == 0 && px(20, 22) == 0,
+           "nothing is drawn outside the rectangle");
+    memset(g_fb, 0, sizeof(g_fb));
+    const ui_rect_t clip = {0, 0, 20, FB_H};
+    ui_fill_round_rect_clip((uint8_t*)g_fb, FB_W, FB_H, 10, 10, 20, 12, 5, 0xFFFFFFFFu, clip);
+    expect(px(25, 16) == 0 && px(15, 16) != 0, "the clip is respected");
+    teardown();
+}
+
+static void test_icons_belong_to_rows_and_clear_with_them(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 3, 0, 0, 64, 64);
+    expect(ui_component_list_set_icon(&g_ctx, c->id, 3, UI_ICON_FOLDER, 0) == -1,
+           "an index past the rows is refused");
+    expect(ui_component_list_set_icon(&g_ctx, c->id, 1, UI_ICON_FOLDER, 0xFF112233u) == 0,
+           "a row is given an icon");
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    expect(d->list.icons[1].icon == UI_ICON_FOLDER && d->list.icons[1].color == 0xFF112233u,
+           "it is stored with its color");
+    expect(d->list.icons[0].icon == UI_ICON_NONE, "other rows have none");
+    for (int32_t i = 3; i < 40; ++i)
+        expect(ui_component_list_append(&g_ctx, c->id, "more") == i, "rows keep growing");
+    expect(ui_component_list_set_icon(&g_ctx, c->id, 39, UI_ICON_FILE, 0) == 0,
+           "a row appended later can be given one");
+    expect(d->list.icons[1].icon == UI_ICON_FOLDER, "and earlier icons survive the growth");
+    ui_component_collection_clear(&g_ctx, c->id);
+    expect(ui_component_list_append(&g_ctx, c->id, "again") == 0, "rows are appended again");
+    expect(d->list.icons[0].icon == UI_ICON_NONE && d->list.icons[1].icon == UI_ICON_NONE,
+           "clearing the rows cleared their icons");
+    teardown();
+}
+
+static void test_a_rounded_component_paints_a_rounded_border(void) {
+    setup();
+    const int32_t id = ui_component_create_panel(&g_ctx);
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    c->bounds = (ui_rect_t){8, 8, 40, 30};
+    c->bg_color = 0xFF102030u;
+    c->border_px = 1;
+    c->border_color = 0xFF808080u;
+    c->radius = 6;
+    g_ctx.root_id = id;
+    ui_render_component(&g_ctx, id);
+    expect(px(28, 22) == 0xFF102030u, "the inside is the background");
+    expect(px(28, 8) == 0xFF808080u && px(8, 22) == 0xFF808080u, "the edges are the border");
+    expect(px(8, 8) == 0 && px(47, 37) == 0, "the corners are left to the parent");
+    teardown();
+}
+
+static void test_a_button_hover_follows_the_pointer(void) {
+    setup();
+    const int32_t root = ui_component_create_panel(&g_ctx);
+    const int32_t plain = ui_component_create_button(&g_ctx);
+    const int32_t hover = ui_component_create_button(&g_ctx);
+    g_ctx.root_id = root;
+    ui_component_by_id(&g_ctx, root)->bounds = (ui_rect_t){0, 0, 64, 64};
+    ui_component_append_child(&g_ctx, root, plain);
+    ui_component_append_child(&g_ctx, root, hover);
+    ui_component_t* p = ui_component_by_id(&g_ctx, plain);
+    p->bounds = (ui_rect_t){0, 0, 32, 20};
+    p->clickable = 1;
+    ui_component_t* h = ui_component_by_id(&g_ctx, hover);
+    h->bounds = (ui_rect_t){32, 0, 32, 20};
+    h->clickable = 1;
+    h->bg_color = 0xFF000010u;
+    expect(ui_component_set_button_icon(&g_ctx, hover, UI_ICON_REFRESH, 16, 0xFF203040u) == 0,
+           "a button is given an icon and a hover fill");
+    expect(ui_component_set_button_icon(&g_ctx, root, UI_ICON_REFRESH, 16, 0) == -1,
+           "only a button takes one");
+
+    g_ctx.pointer_x = 10;
+    g_ctx.pointer_y = 10;
+    g_ctx.dirty = 0;
+    ui_button_track_hover(&g_ctx, 1);
+    expect(g_ctx.hover_button_id == 0 && g_ctx.dirty == 0,
+           "a button without a hover fill draws no hover");
+    g_ctx.pointer_x = 40;
+    ui_button_track_hover(&g_ctx, 1);
+    expect(g_ctx.hover_button_id == hover && g_ctx.dirty == 1, "the hover button lights up");
+    ui_render_component(&g_ctx, root);
+    expect(px(34, 2) == 0xFF203040u, "in its hover fill");
+    g_ctx.dirty = 0;
+    ui_button_track_hover(&g_ctx, 0);
+    expect(g_ctx.hover_button_id == 0 && g_ctx.dirty == 1, "and goes dark when left");
+    ui_render_component(&g_ctx, root);
+    expect(px(34, 2) == 0xFF000010u, "back to its background");
+    teardown();
+}
+
+static int32_t g_selected = -1;
+static void on_select(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_selected = index;
+}
+
+static void test_a_press_selects_and_reports_the_row(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_TREE_VIEW, 3, 0, 0, 64, 64);
+    ui_component_set_list_view_select_action(&g_ctx, c->id, on_select, NULL);
+    ui_rows_layout(c);
+    g_selected = -1;
+    ui_tree_view_handle_pointer_press(&g_ctx, c, 5, 45);
+    expect(((ui_tree_view_data_t*)c->component_data)->list.selected == 2 && g_selected == 2,
+           "a press selects the row and reports it");
+    g_selected = -1;
+    ui_tree_view_handle_pointer_press(&g_ctx, c, 5, 63);
+    expect(g_selected == -1, "a press below the rows reports nothing");
+    teardown();
+}
+
+static void test_a_view_can_keep_no_selection(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 3, 0, 0, 64, 64);
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    ui_rows_layout(c);
+    expect(d->list.selected == 0, "a classic view always shows a selection");
+    d->style.keep_unselected = 1;
+    d->list.selected = -1;
+    ui_rows_layout(c);
+    expect(d->list.selected == -1, "keep_unselected leaves it unselected");
+    ui_rows_render(&g_ctx, c, c->bounds, full());
+    expect(px(30, 10) == UI_ROWS_DEFAULT_STRIPE_EVEN, "and no row is highlighted");
+    teardown();
+}
+
+static void test_replacing_a_row_keeps_selection_and_scroll(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 10, 0, 0, 64, 64);
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    ui_rows_layout(c);
+    d->list.selected = 4;
+    d->scroll_y = 30;
+    expect(ui_component_list_set_icon(&g_ctx, c->id, 4, UI_ICON_FILE, 0) == 0, "an icon is set");
+    expect(ui_component_list_set_item(&g_ctx, c->id, 4, "renamed") == 0, "a row is replaced");
+    expect(strcmp(d->list.items[4], "renamed") == 0, "with a copy of the new text");
+    expect(d->list.selected == 4 && d->scroll_y == 30, "keeping the selection and the scroll");
+    expect(d->list.icons[4].icon == UI_ICON_FILE, "and the row's icon");
+    expect(ui_component_list_set_item(&g_ctx, c->id, 10, "x") == -1,
+           "a row past the end is refused");
+    teardown();
+}
+
+static int32_t g_crumb_level = -2;
+static void on_crumb(ui_context_t* ctx, int32_t id, int32_t level, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_crumb_level = level;
+}
+
+/* Every text run measures 0 in this context (no font), so a segment is just
+ * its padding: the root 16 + 2 * 6 = 28 px, a name 12 px, a chevron 16 px. */
+static void test_a_breadcrumb_maps_clicks_to_levels(void) {
+    setup();
+    const int32_t id = ui_component_create_breadcrumb(&g_ctx);
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    c->bounds = (ui_rect_t){0, 0, 200, 30};
+    ui_component_set_text(&g_ctx, id, "/boot//apps/");
+    expect(ui_component_set_breadcrumb_action(&g_ctx, id, on_crumb, NULL, 0, 0, 0) == 0,
+           "a breadcrumb takes a segment callback");
+    c = ui_component_by_id(&g_ctx, id);
+    expect(c->clickable, "and answers clicks");
+    /* Root at x 6..34, chevron 34..50, "boot" 50..62, chevron 62..78, "apps" 78..90. */
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 10, 10) == 0, "the root icon is level 0");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 55, 10) == 1, "the first name is level 1");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 80, 10) == 2, "empty components are skipped");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 40, 10) == -1, "a chevron is no segment");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 150, 10) == -1, "nor is the space after the path");
+    g_ctx.pointer_x = 55;
+    g_ctx.pointer_y = 10;
+    g_crumb_level = -2;
+    ui_breadcrumb_handle_pointer_release(&g_ctx, c);
+    expect(g_crumb_level == 1, "a click reports the segment's level");
+    teardown();
+}
+
+static void test_a_narrow_breadcrumb_keeps_the_root_and_the_deepest(void) {
+    setup();
+    ui_breadcrumb_seg_t segs[8];
+    int32_t elided = 0;
+    /* Root 28, then three 12 px names each behind a 16 px chevron: 112 px in
+     * all. 110 px fits the root, a chevron, an ellipsis (10), and two names
+     * behind their chevrons. */
+    const int32_t n = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 110, segs, 8, &elided, 10);
+    expect(elided == 1, "a path too wide is elided");
+    expect(n == 3 && segs[0].level == 0 && segs[1].level == 2 && segs[2].level == 3,
+           "keeping the root and the deepest segments");
+    expect(segs[1].x == 28 + 16 + 10 + 16, "after the ellipsis and its chevron");
+    const int32_t one = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 90, segs, 8, &elided, 10);
+    expect(one == 2 && segs[1].level == 3, "narrower still, only the deepest stays");
+    const int32_t all = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 200, segs, 8, &elided, 10);
+    expect(all == 4 && elided == 0, "a path that fits is drawn whole");
+    teardown();
+}
+
+static void test_rows_appended_after_an_icon_have_none(void) {
+    /* Regression: 2026-12-06-row-icons-read-past-capacity -- the icon array
+     * grew only in set_icon, while appending grew the item array alone; a row
+     * appended past the icon array's capacity was drawn by reading its icon
+     * from beyond the allocation (an ASan build reports the read). */
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 1, 0, 0, 64, 64);
+    ui_row_style_t s = ui_row_style_modern();
+    s.row_h = 4;
+    expect(ui_component_set_row_style(&g_ctx, c->id, &s) == 0, "the style is applied");
+    expect(ui_component_list_set_icon(&g_ctx, c->id, 0, UI_ICON_FILE, 0) == 0, "row 0 has an icon");
+    for (int32_t i = 1; i < 12; ++i)
+        expect(ui_component_list_append(&g_ctx, c->id, "more") == i, "rows are appended");
+    c = ui_component_by_id(&g_ctx, c->id);
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    expect(d->list.icon_capacity < d->list.count, "the icon array is shorter than the rows");
+    ui_rows_layout(c);
+    ui_rows_render(&g_ctx, c, c->bounds, full());
+    expect(d->list.icons[0].icon == UI_ICON_FILE, "row 0 keeps its icon");
+    teardown();
+}
+
+static void test_the_deepest_segment_stays_visible_when_little_fits(void) {
+    /* Regression: 2026-12-06-breadcrumb-deepest-off-component -- elision
+     * stopped at the root and the deepest segment even when those two still
+     * did not fit, laying the deepest out past the component's edge, where it
+     * was neither drawn nor clickable. */
+    setup();
+    ui_breadcrumb_seg_t segs[8];
+    int32_t elided = 0;
+    const int32_t n = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 60, segs, 8, &elided, 10);
+    expect(n >= 1 && segs[n - 1].level == 3, "the deepest segment is laid out");
+    expect(segs[n - 1].x + segs[n - 1].w <= 60, "inside the width it was given");
+    teardown();
+}
+
+int main(void) {
+    static const wasmos_test_void_case_t cases[] = {
+        {"a zeroed style is the classic look", test_a_zeroed_style_is_the_classic_look},
+        {"row height and header shape the hit test", test_row_height_and_header_shape_the_hit_test},
+        {"fixed columns leave the rest to fill columns",
+         test_fixed_columns_leave_the_rest_to_fill_columns},
+        {"hover is tracked only with a hover color", test_hover_is_tracked_only_with_a_hover_color},
+        {"a rounded selection leaves its corners", test_a_rounded_selection_leaves_its_corners},
+        {"the round fill is antialiased and symmetric",
+         test_the_round_fill_is_antialiased_and_symmetric},
+        {"icons belong to rows and clear with them", test_icons_belong_to_rows_and_clear_with_them},
+        {"a rounded component paints a rounded border",
+         test_a_rounded_component_paints_a_rounded_border},
+        {"a button hover follows the pointer", test_a_button_hover_follows_the_pointer},
+        {"a press selects and reports the row", test_a_press_selects_and_reports_the_row},
+        {"a view can keep no selection", test_a_view_can_keep_no_selection},
+        {"replacing a row keeps selection and scroll",
+         test_replacing_a_row_keeps_selection_and_scroll},
+        {"a breadcrumb maps clicks to levels", test_a_breadcrumb_maps_clicks_to_levels},
+        {"a narrow breadcrumb keeps the root and the deepest",
+         test_a_narrow_breadcrumb_keeps_the_root_and_the_deepest},
+        {"rows appended after an icon have none", test_rows_appended_after_an_icon_have_none},
+        {"the deepest segment stays visible when little fits",
+         test_the_deepest_segment_stays_visible_when_little_fits},
+    };
+    const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
+    printf("test_libui_style: %d checks, %d failures\n", g_checks, g_failures);
+    if (g_failures) {
+        wasmos_test_report_seed(seed);
+    }
+    return g_failures == 0 ? 0 : 1;
+}

@@ -293,6 +293,176 @@ static void test_a_run_requested_after_a_clear_waits_for_the_abandoned_answer(vo
     teardown();
 }
 
+/* ---- icons ------------------------------------------------------------------- */
+
+#define ICON_HANDLE 9
+#define FB_W 32
+#define FB_H 32
+static uint32_t g_fb[FB_W * FB_H];
+
+static void setup_fb(void) {
+    memset(g_fb, 0, sizeof(g_fb));
+    g_ctx.mapped_base = (uint8_t*)g_fb;
+    g_ctx.width = FB_W;
+    g_ctx.height = FB_H;
+}
+
+static ui_rect_t fb_clip(void) {
+    ui_rect_t r = {0, 0, FB_W, FB_H};
+    return r;
+}
+
+static void icon_teardown(void) {
+    ui_text_cache_clear(&g_ctx);
+    ui_icon_faces_free(&g_ctx);
+}
+
+static void test_an_icon_opens_its_face_and_then_draws_centred(void) {
+    setup();
+    setup_fb();
+    int32_t rc = ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 4, 4, 16, 0xFFFFFFFFu, fb_clip());
+    expect(rc == WASMOS_ERR_NONE, "an icon whose face is not open yet is pending, not an error");
+    expect(g_ctx.text_misses == 1, "and counts as a miss for the frame");
+    expect(g_sent_count == 1 && g_sent[0].type == FONT_IPC_OPEN_FONT_REQ,
+           "the first icon of a size opens the icon face");
+    expect(g_sent[0].arg0 == FONT_ID_ICONS && g_sent[0].arg1 == 16,
+           "naming the icon font at the size asked for");
+
+    rc = ui_draw_icon(&g_ctx, UI_ICON_FILE, 4, 4, 16, 0xFFFFFFFFu, fb_clip());
+    expect(rc == WASMOS_ERR_NONE && g_sent_count == 1,
+           "a second icon of that size waits for the same open");
+
+    g_ctx.dirty = 0;
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, ICON_HANDLE, 0, 0);
+    expect(g_ctx.dirty == 1, "an opened face marks the window dirty");
+
+    g_ctx.text_misses = 0;
+    rc = ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 4, 4, 16, 0xFFFFFFFFu, fb_clip());
+    expect(rc == WASMOS_ERR_NONE && g_ctx.text_misses == 1, "the glyph itself is fetched next");
+    expect(g_sent_count == 2 && g_sent[1].type == FONT_IPC_MEASURE_GLYPH_REQ,
+           "as a run of the icon face");
+    const font_raster_request_t* desc = (const font_raster_request_t*)g_text_scratch;
+    uint8_t utf8[4];
+    const int32_t n = ui_utf8_encode(UI_ICON_FOLDER, utf8);
+    expect(desc->handle_id == ICON_HANDLE && desc->text_len == n &&
+               memcmp(g_text_scratch + sizeof(*desc), utf8, (size_t)n) == 0,
+           "whose text is the icon's codepoint in UTF-8");
+
+    complete_fetch(4, 2, 16, 0xFF);
+    g_ctx.text_misses = 0;
+    rc = ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 4, 4, 16, 0xFFFFFFFFu, fb_clip());
+    expect(rc == WASMOS_ERR_NONE && g_ctx.text_misses == 0, "a fetched icon draws");
+    /* The 4x2 ink box is centred in the 16 px square at (4, 4): x 10..13, y 11..12. */
+    expect(g_fb[11 * FB_W + 10] != 0 && g_fb[12 * FB_W + 13] != 0, "its ink box is centred");
+    expect(g_fb[11 * FB_W + 9] == 0 && g_fb[10 * FB_W + 10] == 0 && g_fb[13 * FB_W + 13] == 0 &&
+               g_fb[11 * FB_W + 14] == 0,
+           "and nothing outside the box is touched");
+    icon_teardown();
+}
+
+static void test_each_icon_size_is_its_own_face(void) {
+    setup();
+    (void)ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 0, 0, 16, 0xFFFFFFFFu, fb_clip());
+    (void)ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 0, 0, 20, 0xFFFFFFFFu, fb_clip());
+    expect(g_sent_count == 2 && g_sent[0].arg1 == 16 && g_sent[1].arg1 == 20,
+           "a second size opens a second face");
+    icon_teardown();
+}
+
+static void test_a_face_waits_for_the_window_font(void) {
+    setup();
+    g_ctx.font_handle = 0;
+    int32_t rc = ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 0, 0, 16, 0xFFFFFFFFu, fb_clip());
+    expect(rc == WASMOS_ERR_NONE && g_sent_count == 0,
+           "no face is opened before the window's font is open");
+    g_ctx.font_handle = FONT_HANDLE;
+    ui_icon_faces_open(&g_ctx);
+    expect(g_sent_count == 1 && g_sent[0].type == FONT_IPC_OPEN_FONT_REQ,
+           "the window's font opening opens the faces asked for");
+    icon_teardown();
+}
+
+static void test_a_refused_face_is_not_retried(void) {
+    setup();
+    (void)ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 0, 0, 16, 0xFFFFFFFFu, fb_clip());
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_FONT_INVALID, 0, 0, 0);
+    const int32_t rc = ui_draw_icon(&g_ctx, UI_ICON_FOLDER, 0, 0, 16, 0xFFFFFFFFu, fb_clip());
+    expect(rc == WASMOS_ERR_FONT_INVALID, "a refused face reports the service's code");
+    expect(g_sent_count == 1, "and is not asked for again");
+    icon_teardown();
+}
+
+static void test_vector_icon_values_are_reserved(void) {
+    setup();
+    expect(ui_draw_icon(&g_ctx, UI_ICON_SVG_BIT | 1u, 0, 0, 16, 0xFFFFFFFFu, fb_clip()) ==
+               WASMOS_UNSUPPORTED,
+           "an SVG icon value is refused until a vector backend exists");
+    expect(ui_draw_icon(&g_ctx, UI_ICON_NONE, 0, 0, 16, 0xFFFFFFFFu, fb_clip()) == WASMOS_INVAL,
+           "UI_ICON_NONE draws nothing");
+    expect(g_sent_count == 0, "neither reaches the font service");
+    icon_teardown();
+}
+
+/* ---- placement ----------------------------------------------------------------- */
+
+static int32_t pack_s16(int32_t lo, int32_t hi) {
+    return (int32_t)(((uint32_t)(hi & 0xFFFF) << 16) | ((uint32_t)lo & 0xFFFFu));
+}
+
+/* Fetch `text` as a w x h run whose ink box starts (x0, y0) from the pen on the
+ * baseline, the mask filled with 0xFF. */
+static void fetch_run_at(const char* text, int32_t w, int32_t h, int32_t x0, int32_t y0) {
+    (void)ui_measure_text_width(&g_ctx, text);
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(w, h), pack_s16(x0, y0), w);
+    memset(g_mask_scratch, 0xFF, (size_t)w * (size_t)h);
+    reply_last(FONT_IPC_RESP, WASMOS_ERR_NONE, pack_u16(w, h), pack_s16(x0, y0), w);
+}
+
+/* The last framebuffer row with ink in column `x`, or -1. */
+static int32_t ink_bottom(int32_t x) {
+    for (int32_t y = FB_H - 1; y >= 0; --y) {
+        if (g_fb[y * FB_W + x] != 0)
+            return y;
+    }
+    return -1;
+}
+
+static int32_t ink_left(int32_t y) {
+    for (int32_t x = 0; x < FB_W; ++x) {
+        if (g_fb[y * FB_W + x] != 0)
+            return x;
+    }
+    return -1;
+}
+
+static void test_runs_drawn_at_one_position_share_a_baseline(void) {
+    /* Regression: 2026-12-06-text-ignores-baseline -- ui_draw_text_clip drew a
+     * run's mask with its top-left at the given point, ignoring where the ink
+     * starts relative to the baseline. A run of lowercase letters without
+     * ascenders (ink from the x-height down) was drawn as high as one with
+     * capitals, so it sat visibly above its neighbours: "apps" floated over
+     * "EFI" in every list. */
+    setup();
+    setup_fb();
+    fetch_run_at("ace", 6, 7, 0, -7);
+    fetch_run_at("Ace", 6, 10, 0, -10);
+    ui_draw_text_clip(&g_ctx, 2, 12, "ace", 0xFFFFFFFFu, fb_clip());
+    ui_draw_text_clip(&g_ctx, 12, 12, "Ace", 0xFFFFFFFFu, fb_clip());
+    expect(ink_bottom(4) >= 0 && ink_bottom(4) == ink_bottom(14),
+           "both runs end on the same baseline row");
+    teardown();
+}
+
+static void test_a_run_starts_at_its_left_bearing(void) {
+    setup();
+    setup_fb();
+    fetch_run_at("(", 3, 10, 2, -10);
+    ui_draw_text_clip(&g_ctx, 4, 12, "(", 0xFFFFFFFFu, fb_clip());
+    const int32_t row = ink_bottom(7);
+    expect(row >= 0 && ink_left(row) == 6, "the ink starts x0 to the right of the pen");
+    teardown();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a missing run is fetched without waiting", test_a_missing_run_is_fetched_without_waiting},
@@ -304,6 +474,15 @@ int main(void) {
          test_clearing_with_a_fetch_in_flight_drops_its_answer},
         {"a run requested after a clear waits for the abandoned answer",
          test_a_run_requested_after_a_clear_waits_for_the_abandoned_answer},
+        {"an icon opens its face and then draws centred",
+         test_an_icon_opens_its_face_and_then_draws_centred},
+        {"each icon size is its own face", test_each_icon_size_is_its_own_face},
+        {"a face waits for the window font", test_a_face_waits_for_the_window_font},
+        {"a refused face is not retried", test_a_refused_face_is_not_retried},
+        {"vector icon values are reserved", test_vector_icon_values_are_reserved},
+        {"runs drawn at one position share a baseline",
+         test_runs_drawn_at_one_position_share_a_baseline},
+        {"a run starts at its left bearing", test_a_run_starts_at_its_left_bearing},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_text_cache: %d checks, %d failures\n", g_checks, g_failures);

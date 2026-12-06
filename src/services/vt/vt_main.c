@@ -1,9 +1,9 @@
-/* vt_main.c - virtual terminal service: owns VT_MAX_TTYS text slots with
- * VT100/ANSI emulation, decodes every keyboard event for the system (the single
- * keymap decoder), and renders the visible slot through the "fb" framebuffer
- * driver.  Slot vt-0 belongs to the gfx compositor: for that slot the vt
- * forwards decoded keys (VT_IPC_KEY_FORWARD) and visibility changes
- * (VT_IPC_VIS_NOTIFY) instead of painting text itself.
+/* vt_main.c - virtual terminal service: owns the slot table (vt_slots.h),
+ * each slot a terminal with VT100/ANSI emulation; decodes every keyboard event
+ * for the system (the single keymap decoder); and renders the visible slot
+ * through the "fb" framebuffer driver.  Slot vt-0 belongs to the gfx
+ * compositor: for that slot the vt forwards decoded keys (VT_IPC_KEY_FORWARD)
+ * and visibility changes (VT_IPC_VIS_NOTIFY) instead of painting text itself.
  *
  * Output does not arrive over IPC.  The kernel publishes the kernel log and
  * every process's console output into the vt's console ring, tagged with the
@@ -51,6 +51,7 @@
 #include "wasmos_driver_abi.h"
 #include "vt_types.h"
 #include "vt_outmux.h"
+#include "vt_slots.h"
 
 #ifndef WASMOS_TRACE
 #define WASMOS_TRACE 0
@@ -59,7 +60,7 @@
 static int32_t g_vt_ep = -1;
 static int32_t g_kbd_ep = -1;
 static int32_t g_fb_ep = -1;
-static vt_tty_t g_ttys[VT_MAX_TTYS];
+static vt_slots_t g_slots;
 /* The system console slot: kernel klog drains here and it is the default visible
  * and serial-bound slot.  vt-0 is the GUI slot (the compositor), never a text
  * console, which is why the console cannot be slot 0
@@ -89,8 +90,6 @@ static wasmos_sys_svc_watch_t g_watch_fb;
 static wasmos_sys_svc_watch_t g_watch_kbd;
 static wasmos_sys_svc_watch_t g_watch_sin;
 static wasmos_sys_svc_watch_t g_watch_fs;
-static int32_t g_tty_reader_ep[VT_MAX_TTYS] = {-1, -1, -1, -1};
-static int32_t g_tty_writer_ep[VT_MAX_TTYS] = {-1, -1, -1, -1};
 static uint32_t g_switch_generation = 1;
 static uint8_t g_switch_barrier = 0;
 /* Suppresses per-cell rendering while a batch of bytes is written to a slot.  The
@@ -102,9 +101,6 @@ static uint8_t g_shift_down = 0;
 static uint8_t g_altgr_down = 0;
 static uint16_t g_vt_cols = VT_COLS_DEFAULT;
 static uint16_t g_vt_rows = VT_ROWS_DEFAULT;
-static uint32_t g_heap_cursor = 0;
-static uint32_t g_heap_limit = 0;
-static int32_t g_alloc_failure = 0;
 
 /* Console ring: the VT owns an SPSC ring overlaid on an xfer buffer, and the
  * kernel publishes into it, as slot-tagged records, both the kernel log
@@ -126,11 +122,6 @@ static int32_t g_alloc_failure = 0;
 static wasmos_ringbuf_t g_klog_ring;
 static int32_t g_klog_ring_ready = 0;
 
-/* Per-slot merge of writer output and kernel log (vt_outmux.h): the single
- * stream that is rendered into the slot and, for the serial-bound slot, sent to
- * serial.  Slot 0 is never a text slot and its entry is unused. */
-static vt_outmux_t g_outmux[VT_MAX_TTYS];
-
 /* Serial-bound slot output not yet handed to wasmos_serial_owner_write.  Flushed
  * when full and once per main-loop iteration, so a burst costs one host call
  * per buffer rather than one per byte. */
@@ -148,8 +139,6 @@ static int32_t g_blit_ready = 0;
 static int32_t g_blit_bid = -1; /* the buffer behind g_blit_grid, -1 when none */
 _Static_assert(sizeof(fbtext_blit_cell_t) == sizeof(vt_cell_t),
                "blit cell must match vt_cell_t so the grid copies without conversion");
-
-extern uint8_t __heap_base;
 
 /* Emit a 32-bit debug_mark tag encoding event (8 bits) and two 12-bit values.
  * Compiled out when WASMOS_TRACE == 0. */
@@ -176,73 +165,17 @@ static uint32_t vt_cell_index(uint16_t row, uint16_t col) {
     return (uint32_t)row * g_vt_cols + (uint32_t)col;
 }
 
-static uint32_t vt_cell_capacity(void) {
-    return (uint32_t)g_vt_cols * (uint32_t)g_vt_rows;
+/* The tty of slot `number`, or NULL when no such slot exists. */
+static vt_tty_t* vt_tty_of(uint32_t number) {
+    vt_slot_t* slot = vt_slots_get(&g_slots, number);
+    return slot ? &slot->tty : 0;
 }
 
-/* Initialise the custom bump heap at &__heap_base for cell-grid allocation. */
-static void vt_heap_init(void) {
-    g_heap_cursor = addr_cast(uint32_t, &__heap_base);
-    g_heap_limit = (uint32_t)__builtin_wasm_memory_size(0) * 65536u;
-    if (g_heap_cursor > g_heap_limit) {
-        g_heap_cursor = g_heap_limit;
-    }
-    g_alloc_failure = VT_ALLOC_FAIL_NONE;
-}
-
-static void vt_log_alloc_failure(const char* tag, int32_t code) {
-    printf("[vt] alloc failed: %s code=%d\n", tag ? tag : "unknown", (int)code);
-}
-
-static void* vt_alloc(uint32_t size, uint32_t align) {
-    if (size == 0u) {
-        return ptr_cast(void, g_heap_cursor);
-    }
-    if (align == 0u) {
-        align = 1u;
-    }
-    if ((align & (align - 1u)) != 0u) {
-        g_alloc_failure = VT_ALLOC_FAIL_ALIGN;
-        return 0;
-    }
-    uint32_t aligned = (g_heap_cursor + (align - 1u)) & ~(align - 1u);
-    uint32_t end = aligned + size;
-    if (end < aligned) {
-        g_alloc_failure = VT_ALLOC_FAIL_OVERFLOW;
-        return 0;
-    }
-    while (end > g_heap_limit) {
-        int32_t grown = (int32_t)__builtin_wasm_memory_grow(0, 1);
-        if (grown < 0) {
-            g_alloc_failure = VT_ALLOC_FAIL_GROW;
-            return 0;
-        }
-        g_heap_limit += 65536u;
-    }
-    g_heap_cursor = end;
-    return ptr_cast(void, aligned);
-}
-
-static void vt_reset_tty_cells(void) {
-    for (uint32_t i = 0; i < VT_MAX_TTYS; ++i) {
-        g_ttys[i].cells = 0;
-    }
-}
-
-/* Allocate one cell grid per TTY from the bump heap; sets cells pointer. Each is
- * sized for the MAXIMUM geometry, because the framebuffer may report its real
- * one only after the vt is serving -- it can come up later, or restart -- and the
- * bump heap cannot reallocate; vt_regrid then only changes the stride. */
-static int vt_alloc_tty_cells(void) {
-    uint32_t bytes = (uint32_t)VT_MAX_COLS * (uint32_t)VT_MAX_ROWS * (uint32_t)sizeof(vt_cell_t);
-    for (uint32_t i = 0; i < VT_MAX_TTYS; ++i) {
-        vt_cell_t* buf = (vt_cell_t*)vt_alloc(bytes, 8u);
-        if (!buf) {
-            return -1;
-        }
-        g_ttys[i].cells = buf;
-    }
-    return 0;
+/* The endpoint that claimed vt-0's reader role: the compositor, which takes
+ * decoded keys and visibility changes for the GUI slot; -1 until it has. */
+static int32_t vt_gfx_sink(void) {
+    vt_slot_t* slot = vt_slots_get(&g_slots, 0);
+    return slot ? slot->reader_ep : -1;
 }
 
 static void vt_render_cell(const vt_tty_t* tty, uint16_t row, uint16_t col);
@@ -274,10 +207,11 @@ static uint16_t vt_input_q_next(uint16_t v) {
 /* Wake a slot's registered reader so it drains the input queue (push model),
  * instead of the reader polling VT_IPC_READ_REQ. */
 static void vt_notify_reader(uint32_t tty_index) {
-    if (tty_index >= VT_MAX_TTYS) {
+    vt_slot_t* slot = vt_slots_get(&g_slots, tty_index);
+    if (!slot) {
         return;
     }
-    int32_t reader = g_tty_reader_ep[tty_index];
+    int32_t reader = slot->reader_ep;
     if (reader >= 0) {
         (void)wasmos_ipc_send(reader, g_vt_ep, VT_IPC_INPUT_NOTIFY, 0, (int32_t)tty_index, 0, 0, 0);
     }
@@ -298,7 +232,7 @@ static int vt_input_q_push(vt_tty_t* tty, uint8_t ch) {
     tty->input_q[tty->input_q_tail] = ch;
     tty->input_q_tail = next;
     if (was_empty) {
-        vt_notify_reader((uint32_t)(tty - g_ttys));
+        vt_notify_reader(tty->slot);
     }
     return 0;
 }
@@ -404,8 +338,9 @@ static void vt_regrid(uint16_t cols, uint16_t rows) {
     if (cols == g_vt_cols && rows == g_vt_rows) {
         return;
     }
-    for (uint32_t t = 0; t < VT_MAX_TTYS; ++t) {
-        vt_tty_t* tty = &g_ttys[t];
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(&g_slots, &it); slot; slot = vt_slots_next(&it)) {
+        vt_tty_t* tty = &slot->tty;
         vt_cell_t* cells = tty->cells;
         if (!cells) {
             continue;
@@ -843,7 +778,10 @@ static void vt_put_char_virtual(vt_tty_t* tty, uint32_t tty_index, uint8_t ch) {
 }
 
 static void vt_draw_tty0_hint(void) {
-    vt_tty_t* tty = &g_ttys[0];
+    vt_tty_t* tty = vt_tty_of(0);
+    if (!tty) {
+        return;
+    }
     tty->fg = 14;
     tty->bg = 0;
     tty->attr = 0;
@@ -928,9 +866,9 @@ static void vt_serial_flush(void) {
  * Serial is mirrored only once the console ring is registered, because until
  * then the kernel still transmits console output itself. */
 static void vt_slot_sink(void* user, uint8_t byte) {
-    uint32_t slot = (uint32_t)(uintptr_t)user;
-    vt_process_byte(slot, &g_ttys[slot], byte);
-    if (slot == g_serial_tty && g_klog_ring_ready) {
+    vt_slot_t* slot = (vt_slot_t*)user;
+    vt_process_byte(slot->number, &slot->tty, byte);
+    if (slot->number == g_serial_tty && g_klog_ring_ready) {
         g_serial_out[g_serial_out_len++] = byte;
         if (g_serial_out_len == (uint32_t)sizeof(g_serial_out)) {
             vt_serial_flush();
@@ -940,28 +878,13 @@ static void vt_slot_sink(void* user, uint8_t byte) {
 
 /* Writer output for a text slot: a console write of a process on that slot, or
  * the VT's own echo of typed input. */
-static void vt_slot_write(uint32_t slot, const uint8_t* bytes, uint32_t len) {
-    if (slot == 0 || slot >= VT_MAX_TTYS) {
+static void vt_slot_write(uint32_t number, const uint8_t* bytes, uint32_t len) {
+    vt_slot_t* slot = number == 0 ? 0 : vt_slots_get(&g_slots, number);
+    if (!slot) {
         return;
     }
-    vt_outmux_set_cols(&g_outmux[slot], g_vt_cols);
-    vt_outmux_write(&g_outmux[slot], bytes, len, vt_slot_sink, (void*)(uintptr_t)slot);
-}
-
-/* Return the TTY index owning source_ep (as reader or writer), or -1. */
-static int32_t vt_tty_index_for_source(int32_t source_ep) {
-    if (source_ep < 0) {
-        return -1;
-    }
-    for (uint32_t i = 0; i < VT_MAX_TTYS; ++i) {
-        if (g_tty_writer_ep[i] == source_ep) {
-            return (int32_t)i;
-        }
-        if (g_tty_reader_ep[i] == source_ep) {
-            return (int32_t)i;
-        }
-    }
-    return -1;
+    vt_outmux_set_cols(&slot->outmux, g_vt_cols);
+    vt_outmux_write(&slot->outmux, bytes, len, vt_slot_sink, slot);
 }
 
 /* A cell that matches the framebuffer's cleared state (a blank space on the
@@ -982,11 +905,8 @@ static int vt_cell_is_blank(const vt_cell_t* cell) {
  * best-effort send.  Cells dropped under sustained backpressure are tolerated in
  * both paths.  Returns 0, or -1 for an invalid slot or an unallocated grid. */
 static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
-    if (tty_index >= VT_MAX_TTYS) {
-        return -1;
-    }
-    vt_tty_t* tty = &g_ttys[tty_index];
-    if (!tty->cells) {
+    vt_tty_t* tty = vt_tty_of(tty_index);
+    if (!tty || !tty->cells) {
         return -1;
     }
 
@@ -1037,26 +957,6 @@ static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
 }
 
 static void vt_init_ttys(void) {
-    uint32_t cell_count = vt_cell_capacity();
-    if (cell_count == 0u || cell_count > (uint32_t)VT_MAX_COLS * (uint32_t)VT_MAX_ROWS) {
-        return;
-    }
-    for (uint32_t i = 0; i < VT_MAX_TTYS; ++i) {
-        vt_outmux_init(&g_outmux[i]);
-        vt_cell_t* cells = g_ttys[i].cells;
-        memset(&g_ttys[i], 0, sizeof(g_ttys[i]));
-        g_ttys[i].cells = cells;
-        g_ttys[i].fg = 15;
-        g_ttys[i].cursor_visible = 1;
-        g_ttys[i].input_history_nav = -1;
-        if (!cells) {
-            continue;
-        }
-        memset(cells, 0, cell_count * (uint32_t)sizeof(vt_cell_t));
-        for (uint32_t j = 0; j < cell_count; ++j) {
-            cells[j].fg = 15;
-        }
-    }
     g_active_tty = VT_KLOG_TTY;
     g_switch_generation = 1;
     g_switch_barrier = 0;
@@ -1065,7 +965,7 @@ static void vt_init_ttys(void) {
 /* Tell the compositor (the vt-0 key sink) whether vt-0 is the visible slot, so
  * it owns the framebuffer only while visible. */
 static void vt_notify_gfx_visibility(int32_t visible) {
-    int32_t sink = g_tty_reader_ep[0];
+    int32_t sink = vt_gfx_sink();
     if (sink < 0) {
         return; /* compositor has not claimed vt-0 yet */
     }
@@ -1077,7 +977,7 @@ static void vt_notify_gfx_visibility(int32_t visible) {
  * repro sequence exists yet, which is why the VT trace markers (switch and
  * writer-registration events) stay enabled. */
 static int32_t vt_switch_tty(uint32_t tty_index) {
-    if (tty_index >= VT_MAX_TTYS) {
+    if (!vt_slots_get(&g_slots, tty_index)) {
         return WASMOS_ERR_VT_BAD_TTY_ID;
     }
     if (tty_index == g_active_tty) {
@@ -1433,10 +1333,10 @@ static void vt_input_history_nav(uint32_t tty_index, vt_tty_t* tty, uint8_t olde
 }
 
 static void vt_input_handle_char(uint32_t tty_index, uint8_t ch) {
-    if (tty_index >= VT_MAX_TTYS) {
+    vt_tty_t* tty = vt_tty_of(tty_index);
+    if (!tty) {
         return;
     }
-    vt_tty_t* tty = &g_ttys[tty_index];
     if (tty->input_canonical) {
         if (ch == 0x03) { /* Ctrl+C */
             tty->input_line_len = 0;
@@ -1528,7 +1428,7 @@ static void vt_set_input_mode(vt_tty_t* tty, uint8_t mode) {
  * arg0=ascii(keysym, 0 if none), arg1=scancode, arg2=flags
  * (bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr). */
 static void vt_forward_key_to_compositor(int32_t scancode, int32_t keyup, int32_t extended) {
-    int32_t sink = g_tty_reader_ep[0];
+    int32_t sink = vt_gfx_sink();
     if (sink < 0) {
         return; /* compositor has not claimed vt-0 yet */
     }
@@ -1586,8 +1486,9 @@ static void vt_handle_key_notify(int32_t scancode, int32_t keyup, int32_t extend
         return;
     }
 
-    if (extended && g_active_tty != 0) {
-        vt_tty_t* tty = &g_ttys[g_active_tty];
+    vt_tty_t* active = vt_tty_of(g_active_tty);
+    if (extended && g_active_tty != 0 && active) {
+        vt_tty_t* tty = active;
         /* Extended set-1 keys include arrows plus nav/edit cluster. */
         if (tty->input_canonical) {
             if (scancode == 0x48) {
@@ -1740,7 +1641,7 @@ static void vt_drain_klog_ring(void) {
         return;
     }
     uint8_t record[1u + VT_CONSOLE_RECORD_TEXT_MAX];
-    uint32_t touched = 0;
+    uint8_t active_touched = 0;
     uint32_t consumed = 0;
     uint32_t consumed_bytes = 0;
     g_render_defer = 1;
@@ -1771,17 +1672,19 @@ static void vt_drain_klog_ring(void) {
         uint32_t slot = record[0];
         const uint8_t* text = &record[1];
         uint32_t text_len = (uint32_t)n - 1u;
-        if (slot == VT_CONSOLE_SLOT_KLOG || slot >= VT_MAX_TTYS) {
-            vt_outmux_set_cols(&g_outmux[VT_KLOG_TTY], g_vt_cols);
-            vt_outmux_log(&g_outmux[VT_KLOG_TTY],
-                          text,
-                          text_len,
-                          vt_slot_sink,
-                          (void*)(uintptr_t)VT_KLOG_TTY);
-            touched |= 1u << VT_KLOG_TTY;
+        vt_slot_t* target = slot == VT_CONSOLE_SLOT_KLOG ? 0 : vt_slots_get(&g_slots, slot);
+        if (!target) {
+            /* Kernel log, or a slot the table does not hold: vt-1 shows it as
+             * kernel log. */
+            vt_slot_t* klog = vt_slots_get(&g_slots, VT_KLOG_TTY);
+            if (klog) {
+                vt_outmux_set_cols(&klog->outmux, g_vt_cols);
+                vt_outmux_log(&klog->outmux, text, text_len, vt_slot_sink, klog);
+            }
+            active_touched |= (uint8_t)(g_active_tty == VT_KLOG_TTY);
         } else {
             vt_slot_write(slot, text, text_len);
-            touched |= 1u << slot;
+            active_touched |= (uint8_t)(g_active_tty == slot);
         }
     }
     g_render_defer = 0;
@@ -1791,7 +1694,7 @@ static void vt_drain_klog_ring(void) {
     if (consumed) {
         (void)wasmos_console_ring_consumed();
     }
-    if ((touched & (1u << g_active_tty)) != 0 && !g_switch_barrier) {
+    if (active_touched && !g_switch_barrier) {
         (void)vt_replay_tty(g_active_tty, 0);
     }
 }
@@ -1850,7 +1753,6 @@ static void vt_blit_init(void) {
 #define VT_CLI_PATH "/boot/system/services/cli.wap"
 
 static int32_t g_proc_ep = -1;
-static uint8_t g_tty_cli_spawned[VT_MAX_TTYS] = {0};
 /* Transfer buffer holding the path of an in-flight spawn request.  PM reads the
  * path out of it while handling the request, so it is released only once the
  * reply lands.  One spawn at a time: they are triggered by user-visible events
@@ -1878,10 +1780,11 @@ static void vt_spawn_reply_done(void* user, const wasmos_ipc_message_t* msg) {
  * other slot's queue where nothing reads it.  Best-effort: on any failure the
  * slot simply stays without a shell, and the next switch to it tries again. */
 static void vt_spawn_cli_for_slot(uint32_t slot) {
-    if (slot == 0u || slot >= VT_MAX_TTYS || g_tty_cli_spawned[slot] || g_proc_ep < 0) {
+    vt_slot_t* target = slot == 0u ? 0 : vt_slots_get(&g_slots, slot);
+    if (!target || target->cli_spawned || g_proc_ep < 0) {
         return;
     }
-    if (g_tty_writer_ep[slot] >= 0) {
+    if (target->writer_ep >= 0) {
         return; /* a shell already owns this slot (sysinit's, or an earlier spawn) */
     }
     if (g_spawn_path_bid >= 0) {
@@ -1900,7 +1803,7 @@ static void vt_spawn_cli_for_slot(uint32_t slot) {
     /* Mark before sending: a failed send leaves the slot marked only until the
      * release below clears it, and a double spawn would give one slot two shells
      * competing for its input. */
-    g_tty_cli_spawned[slot] = 1;
+    target->cli_spawned = 1;
     g_spawn_path_bid = bid;
     if (wasmos_sys_intent_send(&g_loop,
                                g_proc_ep,
@@ -1913,7 +1816,7 @@ static void vt_spawn_cli_for_slot(uint32_t slot) {
                                vt_spawn_reply_done,
                                0,
                                0) != 0) {
-        g_tty_cli_spawned[slot] = 0;
+        target->cli_spawned = 0;
         g_spawn_path_bid = -1;
         (void)wasmos_xfer_buffer_release(bid);
     }
@@ -2134,15 +2037,15 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         break;
 
     case VT_IPC_SET_ATTR_REQ: {
-        int32_t tty_index = vt_tty_index_for_source(msg.source);
-        if (tty_index < 0 || tty_index >= (int32_t)VT_MAX_TTYS) {
+        vt_slot_t* source_slot = vt_slots_find_endpoint(&g_slots, msg.source);
+        if (!source_slot) {
             if (msg.source >= 0 && msg.request_id != 0) {
                 (void)vt_ipc_reply_retry(
                     msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_NO_TTY_FOR_SOURCE, 0);
             }
             break;
         }
-        vt_tty_t* tty = &g_ttys[(uint32_t)tty_index];
+        vt_tty_t* tty = &source_slot->tty;
         uint8_t fg = (uint8_t)(msg.arg0 & 0xFF);
         uint8_t bg = (uint8_t)(msg.arg1 & 0xFF);
         uint8_t attr = (uint8_t)(msg.arg2 & 0xFF);
@@ -2160,13 +2063,14 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
     }
 
     case VT_IPC_SWITCH_TTY: {
-        if (msg.arg0 == 0 && msg.source >= 0 && g_tty_reader_ep[0] < 0) {
+        vt_slot_t* gui = vt_slots_get(&g_slots, 0);
+        if (msg.arg0 == 0 && msg.source >= 0 && gui && gui->reader_ep < 0) {
             /* The first client to take vt-0 (the compositor, at startup)
              * becomes its key/visibility sink; the vt forwards decoded keys
              * (VT_IPC_KEY_FORWARD) and visibility (VT_IPC_VIS_NOTIFY) there.
              * A later `tty 0` (e.g. from a CLI switching the visible slot
              * back) must NOT reclaim it, or those notifies would misroute. */
-            g_tty_reader_ep[0] = msg.source;
+            gui->reader_ep = msg.source;
         }
         int32_t sw = vt_switch_tty((uint32_t)msg.arg0);
         if (sw == 0 && msg.arg0 > 0) {
@@ -2190,7 +2094,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
          * independent selectors"). */
         int32_t tty_id = msg.arg0;
         int32_t rc = 0;
-        if (tty_id < 0 || tty_id >= (int32_t)VT_MAX_TTYS) {
+        if (tty_id < 0 || !vt_slots_get(&g_slots, (uint32_t)tty_id)) {
             rc = WASMOS_ERR_VT_BAD_TTY_ID;
         } else if (tty_id == 0) {
             /* vt-0 is the compositor's; a serial line cannot render it. */
@@ -2226,13 +2130,14 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         int32_t tty_id = msg.arg0;
-        if (tty_id < 0 || tty_id >= (int32_t)VT_MAX_TTYS) {
+        vt_slot_t* target = tty_id < 0 ? 0 : vt_slots_get(&g_slots, (uint32_t)tty_id);
+        if (!target) {
             (void)vt_ipc_reply_retry(
                 msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_BAD_TTY_ID, 0);
             break;
         }
         uint32_t idx = (uint32_t)tty_id;
-        if (g_tty_writer_ep[idx] >= 0 && g_tty_writer_ep[idx] != msg.source) {
+        if (target->writer_ep >= 0 && target->writer_ep != msg.source) {
             vt_trace_mark(VT_TRACE_WRITER_CONFLICT,
                           (uint16_t)(idx & 0x0FFFu),
                           (uint16_t)((uint32_t)msg.source & 0x0FFFu));
@@ -2240,7 +2145,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
              * new registrations. This keeps CLI recovery robust when a
              * prior writer process exited without an explicit unregister. */
         }
-        g_tty_writer_ep[idx] = msg.source;
+        target->writer_ep = msg.source;
         vt_trace_mark(VT_TRACE_WRITER_OK,
                       (uint16_t)(idx & 0x0FFFu),
                       (uint16_t)((uint32_t)msg.source & 0x0FFFu));
@@ -2254,20 +2159,21 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         int32_t tty_id = msg.arg0;
-        if (tty_id < 0 || tty_id >= (int32_t)VT_MAX_TTYS) {
+        vt_slot_t* target = tty_id < 0 ? 0 : vt_slots_get(&g_slots, (uint32_t)tty_id);
+        if (!target) {
             (void)vt_ipc_reply_retry(
                 msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_BAD_TTY_ID, 0);
             break;
         }
-        if (g_tty_reader_ep[(uint32_t)tty_id] < 0) {
-            g_tty_reader_ep[(uint32_t)tty_id] = msg.source;
-        } else if (g_tty_reader_ep[(uint32_t)tty_id] != msg.source) {
+        if (target->reader_ep < 0) {
+            target->reader_ep = msg.source;
+        } else if (target->reader_ep != msg.source) {
             (void)vt_ipc_reply_retry(
                 msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_READER_BUSY, 0);
             break;
         }
         uint8_t ch = 0;
-        if (vt_input_q_pop(&g_ttys[(uint32_t)tty_id], &ch) == 0) {
+        if (vt_input_q_pop(&target->tty, &ch) == 0) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, 0, (int32_t)ch);
         } else {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, 1, 0);
@@ -2279,15 +2185,16 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         if (msg.source < 0 || msg.request_id == 0) {
             break;
         }
-        int32_t tty_index = vt_tty_index_for_source(msg.source);
-        if (tty_index < 0 || tty_index >= (int32_t)VT_MAX_TTYS) {
+        vt_slot_t* source_slot = vt_slots_find_endpoint(&g_slots, msg.source);
+        if (!source_slot) {
             (void)vt_ipc_reply_retry(
                 msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_NO_TTY_FOR_SOURCE, 0);
             break;
         }
         uint8_t mode = (uint8_t)(msg.arg0 & (VT_INPUT_MODE_CANONICAL | VT_INPUT_MODE_ECHO));
-        vt_set_input_mode(&g_ttys[(uint32_t)tty_index], mode);
-        (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, (int32_t)mode, tty_index);
+        vt_set_input_mode(&source_slot->tty, mode);
+        (void)vt_ipc_reply_retry(
+            msg.source, VT_IPC_RESP, msg.request_id, (int32_t)mode, (int32_t)source_slot->number);
         break;
     }
 
@@ -2348,10 +2255,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     /* Grids first, at the default geometry: output can arrive before the
      * framebuffer reports its own. */
-    vt_reset_tty_cells();
-    vt_heap_init();
-    if (vt_alloc_tty_cells() != 0) {
-        vt_log_alloc_failure("grid", g_alloc_failure);
+    int32_t slots_rc = vt_slots_init(&g_slots, VT_FIXED_SLOTS, 0u);
+    if (slots_rc != WASMOS_OK) {
+        printf("[vt] cannot allocate the slot table: %d\n", (int)slots_rc);
         return -1;
     }
     vt_init_ttys();

@@ -1,0 +1,88 @@
+/* vt_slots.h - the vt's slot table.
+ *
+ * Every slot the vt serves is one vt_slot_t in an idtable (src/shared/idtable.h,
+ * docs/architecture/35-kernel-object-tables.md): the table grows on demand, so
+ * the number of slots is not a compile-time ceiling.
+ *
+ * A slot's NUMBER is its idtable id minus one. The number is what the rest of
+ * the system names a slot by: process_t.ctty, the console-ring record tag,
+ * VT_IPC_* arguments and the spawn-info tty. vt_slots_init allocates the fixed
+ * slots first, in order, on an empty table, so they hold numbers 0..fixed-1
+ * (vt-0 the GUI slot, vt-1 the system console, the rest plain text slots; see
+ * vt_types.h). A slot allocated later takes the next unused number. The id
+ * counter is monotonic and wraps only at 2^32 and never hands out a live id,
+ * so a freed slot's number does not come back in practice and never while a
+ * slot still holds it.
+ *
+ * Lookup by number walks the table, which is short. A hot path holds the
+ * vt_slot_t pointer instead of re-resolving its number. A pointer stays valid
+ * until that slot is freed: the table never moves a live element.
+ *
+ * The table holds no lock; the vt is single-threaded.
+ */
+#ifndef WASMOS_VT_SLOTS_H
+#define WASMOS_VT_SLOTS_H
+
+#include <stdint.h>
+
+#include "idtable.h"
+#include "vt_outmux.h"
+#include "vt_types.h"
+
+typedef struct {
+    idtable_header_t header; /* first member (idtable.h); header.id == number + 1 */
+    uint32_t number;
+    vt_tty_t tty; /* tty.cells is owned by the slot, VT_SLOT_CELLS cells */
+    vt_outmux_t outmux;
+    /* Endpoint that claimed the reader role with the first VT_IPC_READ_REQ, or
+     * -1. For vt-0 it is the compositor's key/visibility sink. */
+    int32_t reader_ep;
+    /* Endpoint registered with VT_IPC_REGISTER_WRITER, or -1. */
+    int32_t writer_ep;
+    /* Non-zero once the vt has asked for a shell on this slot. */
+    uint8_t cli_spawned;
+} vt_slot_t;
+
+typedef struct {
+    idtable_t table;
+} vt_slots_t;
+
+/* Every grid is allocated for the maximum geometry: the framebuffer may report
+ * its real geometry only after the vt is serving, and vt_regrid then changes
+ * only the row stride. */
+#define VT_SLOT_CELLS ((uint32_t)VT_MAX_COLS * (uint32_t)VT_MAX_ROWS)
+
+/* Prepare an empty table and allocate the fixed slots 0..fixed_count-1, owned
+ * by `owner_context_id`. Returns WASMOS_OK, or the status of the allocation
+ * that failed (the table is destroyed again then). */
+int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id);
+
+/* Free every slot and the table itself. */
+void vt_slots_destroy(vt_slots_t* slots);
+
+/* Allocate a slot with the next unused number, its tty reset and its grid
+ * blank. Returns the slot, or NULL with *out_status set: WASMOS_FULL when the
+ * table cannot grow, WASMOS_NOMEM when the grid cannot be allocated. */
+vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, int* out_status);
+
+/* The live slot with this number, or NULL. */
+vt_slot_t* vt_slots_get(vt_slots_t* slots, uint32_t number);
+
+/* Free one slot and its grid. WASMOS_NOENT if no live slot has that number. */
+int vt_slots_free(vt_slots_t* slots, uint32_t number);
+
+/* Walk the live slots in unspecified order (idtable_first / idtable_next); the
+ * walk survives vt_slots_free of the slot it just returned. */
+vt_slot_t* vt_slots_first(vt_slots_t* slots, list_iter_t* it);
+vt_slot_t* vt_slots_next(list_iter_t* it);
+
+/* The slot whose reader or writer is `endpoint`, or NULL. A negative endpoint
+ * matches nothing. */
+vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
+
+/* Reset a slot's tty to its initial state (white on black, cursor visible,
+ * cooked mode off, empty queues and history) and blank its grid, keeping the
+ * grid allocation, the slot number and the reader/writer registration. */
+void vt_slot_reset(vt_slot_t* slot);
+
+#endif

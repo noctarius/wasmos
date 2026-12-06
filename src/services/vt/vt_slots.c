@@ -1,0 +1,122 @@
+/* vt_slots.c - the vt's slot table (vt_slots.h). */
+#include "vt_slots.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* Slots per backing chunk: the fixed slots fit in one, and a pseudo slot is
+ * rare enough that a small chunk wastes nothing. */
+#define VT_SLOTS_CHUNK 4u
+
+void vt_slot_reset(vt_slot_t* slot) {
+    vt_cell_t* cells = slot->tty.cells;
+    memset(&slot->tty, 0, sizeof(slot->tty));
+    slot->tty.slot = slot->number;
+    slot->tty.cells = cells;
+    slot->tty.fg = 15;
+    slot->tty.cursor_visible = 1;
+    slot->tty.input_history_nav = -1;
+    vt_outmux_init(&slot->outmux);
+    if (cells) {
+        memset(cells, 0, VT_SLOT_CELLS * (uint32_t)sizeof(vt_cell_t));
+        for (uint32_t i = 0; i < VT_SLOT_CELLS; ++i) {
+            cells[i].fg = 15;
+        }
+    }
+}
+
+vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, int* out_status) {
+    int status = WASMOS_OK;
+    vt_slot_t* slot = (vt_slot_t*)idtable_alloc(&slots->table, owner_context_id, &status);
+    if (!slot) {
+        if (out_status) {
+            *out_status = status;
+        }
+        return NULL;
+    }
+    vt_cell_t* cells = (vt_cell_t*)malloc(VT_SLOT_CELLS * (uint32_t)sizeof(vt_cell_t));
+    if (!cells) {
+        (void)idtable_free(&slots->table, slot->header.id);
+        if (out_status) {
+            *out_status = WASMOS_NOMEM;
+        }
+        return NULL;
+    }
+    slot->number = slot->header.id - 1u;
+    slot->tty.cells = cells;
+    slot->reader_ep = -1;
+    slot->writer_ep = -1;
+    slot->cli_spawned = 0;
+    vt_slot_reset(slot);
+    if (out_status) {
+        *out_status = WASMOS_OK;
+    }
+    return slot;
+}
+
+int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id) {
+    /* No per-owner quota: the fixed slots belong to the vt for its lifetime. */
+    int status = idtable_init(&slots->table, (uint32_t)sizeof(vt_slot_t), VT_SLOTS_CHUNK, 0u);
+    if (status != WASMOS_OK) {
+        return status;
+    }
+    for (uint32_t i = 0; i < fixed_count; ++i) {
+        vt_slot_t* slot = vt_slots_alloc(slots, owner_context_id, &status);
+        if (!slot) {
+            vt_slots_destroy(slots);
+            return status;
+        }
+        /* An empty table hands out ids from 1 in order; anything else breaks
+         * the fixed numbering every peer relies on. */
+        if (slot->number != i) {
+            vt_slots_destroy(slots);
+            return WASMOS_INVAL;
+        }
+    }
+    return WASMOS_OK;
+}
+
+void vt_slots_destroy(vt_slots_t* slots) {
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        free(slot->tty.cells);
+        slot->tty.cells = NULL;
+    }
+    idtable_destroy(&slots->table);
+}
+
+vt_slot_t* vt_slots_get(vt_slots_t* slots, uint32_t number) {
+    /* number + 1 wraps to 0 for UINT32_MAX, which is never a live id. */
+    return (vt_slot_t*)idtable_get(&slots->table, number + 1u);
+}
+
+int vt_slots_free(vt_slots_t* slots, uint32_t number) {
+    vt_slot_t* slot = vt_slots_get(slots, number);
+    if (!slot) {
+        return WASMOS_NOENT;
+    }
+    free(slot->tty.cells);
+    slot->tty.cells = NULL;
+    return idtable_free(&slots->table, slot->header.id);
+}
+
+vt_slot_t* vt_slots_first(vt_slots_t* slots, list_iter_t* it) {
+    return (vt_slot_t*)idtable_first(&slots->table, it);
+}
+
+vt_slot_t* vt_slots_next(list_iter_t* it) {
+    return (vt_slot_t*)idtable_next(it);
+}
+
+vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint) {
+    if (endpoint < 0) {
+        return NULL;
+    }
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        if (slot->writer_ep == endpoint || slot->reader_ep == endpoint) {
+            return slot;
+        }
+    }
+    return NULL;
+}

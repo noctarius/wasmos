@@ -2144,7 +2144,11 @@ static void cli_phase_init_step(int32_t proc_endpoint, int32_t home_tty_arg) {
         (void)wasmos_ipc_select_add(g_idle_select, g_reply_endpoint);
         (void)wasmos_ipc_select_add(g_idle_select, g_vt_client_endpoint);
     }
-    if (home_tty_arg >= 1 && home_tty_arg <= 3) {
+    /* The shell's slot is whatever the spawn-info names: a fixed text slot or a
+     * pseudo slot the vt allocated later, so there is no upper bound. Slot 0 is
+     * the GUI slot and has no text input; a shell handed it, or no slot at all,
+     * runs on the system console. */
+    if (home_tty_arg >= 1) {
         g_home_tty = home_tty_arg;
     } else {
         g_home_tty = 1;

@@ -56,7 +56,11 @@ keeps it; the vt never spawns a second shell for one slot. The **console slot's*
 shell is the exception: `sysinit.rc` starts it, last, so the first prompt still
 means the system is up rather than appearing mid-boot.
 
-`VT_MAX_TTYS` is 4 today (vt-0..vt-3).
+Slots live in a growable table (`src/services/vt/vt_slots.h`, an `idtable_t`,
+doc 35) and are named by number, which is the table id minus one. The
+`VT_FIXED_SLOTS` (4) fixed slots vt-0..vt-3 are allocated first at init and
+exist for the vt's lifetime. Each slot's cell grid comes from the vt's libc
+heap, sized for the maximum geometry.
 
 **vt-1 is an ordinary text slot that also shows the kernel log.** Its stream is
 the output of its own processes (its shell and what that shell runs) merged with
@@ -197,7 +201,7 @@ typedef struct {
 
 | Constant                    | Value | Meaning                                    |
 |-----------------------------|-------|--------------------------------------------|
-| `VT_MAX_TTYS`               | 4     | Total slot count (vt-0..vt-3)              |
+| `VT_FIXED_SLOTS`            | 4     | Fixed slots created at init (vt-0..vt-3)   |
 | `VT_COLS_DEFAULT`           | 80    | Default columns (used when FB unavailable) |
 | `VT_ROWS_DEFAULT`           | 25    | Default rows                               |
 | `VT_MAX_COLS`               | 160   | Maximum columns after geometry clamp       |
@@ -217,8 +221,7 @@ typedef struct {
 | `g_kbd_ep`            | -1   | Keyboard driver endpoint                          |
 | `g_active_tty`        | 1    | Visible slot index (`VT_KLOG_TTY`, the system console) |
 | `g_serial_tty`        | 1    | Serial-bound slot index (`VT_IPC_BIND_SERIAL_REQ`) |
-| `g_tty_writer_ep[4]`  | -1   | Registered writer endpoint per slot               |
-| `g_tty_reader_ep[4]`  | -1   | Registered reader endpoint per slot (push target) |
+| `g_slots`             | —    | Slot table (`vt_slots_t`); each `vt_slot_t` holds the tty, its output merge, `reader_ep` (push target), `writer_ep` and `cli_spawned` |
 | `g_switch_generation` | 1    | Monotonic counter, incremented on each switch     |
 | `g_switch_barrier`    | 0    | Set to 1 during an in-progress switch             |
 | `g_ctrl_down`         | 0    | Ctrl modifier state                               |
@@ -309,8 +312,8 @@ gates whether the compositor or the VT owns the framebuffer.
 - `VT_IPC_RESP`, arg0=0, arg1=byte: byte available
 - `VT_IPC_RESP`, arg0=1, arg1=0: queue empty
 
-The first client to read from a slot claims its reader slot
-(`g_tty_reader_ep[slot]`). Under the redesign readers are notified via
+The first client to read from a slot claims its reader role
+(the slot's `reader_ep`). Under the redesign readers are notified via
 `VT_IPC_INPUT_NOTIFY` when input arrives and drain with `VT_IPC_READ_REQ`
 (no polling).
 
@@ -322,7 +325,7 @@ default 1) through the same line discipline as keyboard input.
 
 #### VT_IPC_INPUT_NOTIFY *(Proposed — phase 2)*
 
-Fire-and-forget push from `vt` to `g_tty_reader_ep[slot]` when a byte is enqueued
+Fire-and-forget push from `vt` to the slot's `reader_ep` when a byte is enqueued
 for that slot. The reader (a CLI) blocks on its VT endpoint and drains via
 `VT_IPC_READ_REQ` on receipt. Replaces the CLI's poll of `VT_IPC_READ_REQ`.
 
@@ -601,7 +604,7 @@ row, and sends `FBTEXT_IPC_SCROLL_REQ(n=1)` to the framebuffer driver.
 
 | Code                        | Value | Meaning                                     |
 |-----------------------------|-------|---------------------------------------------|
-| `VT_SWITCH_ERR_INVALID_TTY` | -1    | slot_index ≥ VT_MAX_TTYS                    |
+| `VT_SWITCH_ERR_INVALID_TTY` | -1    | no slot with that number                    |
 | `VT_SWITCH_ERR_MODE_OFF`    | -11   | CONSOLE_MODE_REQ(0) failed on fb endpoint   |
 | `VT_SWITCH_ERR_CLEAR`       | -12   | CLEAR_REQ failed on fb endpoint             |
 | `VT_SWITCH_ERR_REPLAY`      | -13   | Cell replay returned error                  |
@@ -620,7 +623,7 @@ keeping CLI recovery robust when a prior process exits without an explicit
 unregister.
 
 **Reader** (`VT_IPC_READ_REQ`): the first client to read from a slot claims its
-reader slot (`g_tty_reader_ep[slot]`). Under the redesign the reader is
+reader role (the slot's `reader_ep`). Under the redesign the reader is
 push-notified (`VT_IPC_INPUT_NOTIFY`) and blocks between notifications.
 
 ---

@@ -37,7 +37,7 @@ So this is a GUARD, not a demonstration: it will catch the regression wherever
 the preconditions hold -- they held reliably on the machine the bug was reported
 from -- and it asserts the mechanism directly, so it cannot be satisfied by a
 change that hides the symptom. A deterministic version needs an app forced onto a
-slot; see docs/TASKS.md.
+slot; see #271.
 
 Regression: 2026-09-02-overlay-unmap-leaves-uncommitted-page
 """

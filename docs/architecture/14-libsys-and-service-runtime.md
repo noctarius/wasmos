@@ -146,7 +146,7 @@ loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
   `retries` times with `sched_yield()` between attempts; -1 when none answers.
 - Superseded by name watches for new code: its bound is a yield count, so how
   long it waits depends on CPU speed, and a provider that registers late or
-  restarts is missed. The remaining callers are tracked in `docs/TASKS.md`.
+  restarts is missed. The remaining callers are tracked in #216.
 
 ---
 

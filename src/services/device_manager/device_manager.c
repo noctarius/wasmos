@@ -924,7 +924,7 @@ static int hw_spawn_driver_index_caps_v2(int32_t index, const spawn_caps_t* caps
  * TODO: pci-bus and acpi-bus are spawned by module index here; spawning them
  * by path (PROC_IPC_SPAWN_WATCHED) would retire the index-based form too, but
  * needs device-manager's synchronous spawn calls turned into deferred ones
- * (docs/TASKS.md, synchronous request/reply removal). */
+ * (#217). */
 static int hw_spawn_driver_index_caps(int32_t index, const spawn_caps_t* caps) {
     char what[24];
     if (!caps) {

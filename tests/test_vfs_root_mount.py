@@ -429,8 +429,8 @@ class VfsMountRequestTest(VfsSession, unittest.TestCase):
     system. `mount` reported a table it had no way to change.
 
     Every mount these cases create is removed again in tearDownClass. A backend
-    does not exit when its mount is dropped (docs/TASKS.md), so each one left
-    behind holds a process slot for the rest of the session -- and the cases
+    ends when its mount is dropped, so each mount left behind would keep its
+    backend process, and its slot, for the rest of the session -- and the cases
     below deliberately create several. Cleaning up keeps this class from taxing
     whatever runs after it in the same battery.
     """
@@ -895,9 +895,8 @@ class VfsRootListingWithoutChdirTest(VfsSession, unittest.TestCase):
 class VfsClientReleaseTest(VfsSession, unittest.TestCase):
     """What fs-manager releases when a client process ends.
 
-    Its own session: every utility a case runs is a process, and a wasm3 session
-    stops resolving services after about 28 of them (docs/TASKS.md), so these
-    cases must not add to VfsUnmountTest's count.
+    Its own session: every utility a case runs is a process, so these cases do
+    not add to VfsUnmountTest's count.
     """
 
     def test_a_dead_clients_files_are_closed_on_their_backend(self):
@@ -911,9 +910,8 @@ class VfsClientReleaseTest(VfsSession, unittest.TestCase):
         append and returns without fclose -- libc does not close files at exit.
 
         Eight files per process, six processes: past the 32 slots in few
-        spawns, because a wasm3 session stops resolving services after about
-        28 app processes (a separate defect, docs/TASKS.md) and this case must
-        not depend on it.
+        spawns, so the case does not depend on how many processes a session
+        can run.
 
         Regression: 2026-10-28-dead-client-fds-stay-open-on-backend
         """

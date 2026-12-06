@@ -839,7 +839,7 @@ exit with the compositor and are not started again.
 
 Not built: a one-step operator restart (stop, then start); retraction of a submitter's units
 when it dies; liveness for the boot services; a guard against reboot loops under
-`on_critical=reboot`. They are tracked in `docs/TASKS.md`.
+`on_critical=reboot`. They are tracked in #321, #323, #324 and #325.
 
 #### `sysinit` — Late-Boot Service Launcher
 
@@ -1162,7 +1162,7 @@ Per-participant obligations:
 | participant | on `SHUTDOWN_REQ` |
 |---|---|
 | `fs-wfs` | write the superblock with `state = WFS_STATE_CLEAN` and the free counters reconciled against the bitmaps |
-| `fs-fat` | flush any dirty sector and the FSInfo free count -- not declared yet, tracked in `docs/TASKS.md` |
+| `fs-fat` | flush any dirty sector and the FSInfo free count -- not declared yet, tracked in #357 |
 | everything else | does not declare the flag, and is not notified |
 
 The block drivers beneath `fs-wfs` need no obligation: the filesystem goes

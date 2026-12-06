@@ -1337,7 +1337,7 @@ static const char* g_start_dir = "/";
  * frames that can fill the window's endpoint, and while the window is opening
  * its process-manager requests (the gfx and font name watches) are still
  * waiting for answers the process manager sends only once: one that meets a
- * full queue is lost (docs/TASKS.md) and the window never opens. */
+ * full queue is lost (#137) and the window never opens. */
 static void explorer_on_ready(ui_context_t* ctx, int32_t status, void* user) {
     (void)ctx;
     (void)user;

@@ -16,7 +16,7 @@
  * TODO(phys-map-readonly): windows are mapped read-write, so an mmio.map holder
  * can write firmware ACPI memory. WARP's ring-3 republish maps every committed
  * linear-memory page read-write and would have to keep a read-only window so
- * first (docs/TASKS.md).
+ * first (#307).
  */
 
 /* The largest window one call maps, in pages. */

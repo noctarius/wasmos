@@ -961,7 +961,7 @@ typedef int32_t (*wasmos_sys_ipc_other_fn)(const wasmos_ipc_message_t* message, 
  * message it rejects. When that message was a reply somebody else was waiting
  * for, the loss is silent and the other side blocks forever; that is how typed
  * characters went missing in the CLI before its VT path became a pump, and it
- * is a live suspect in the intermittent whole-session wedge (docs/TASKS.md).
+ * is a live suspect in the intermittent whole-session wedge (#166).
  * Every discard is therefore reported, with enough identity to say whose reply
  * it was: the endpoint, the id awaited, and the type/id/source of what arrived.
  *

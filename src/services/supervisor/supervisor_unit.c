@@ -687,8 +687,7 @@ int32_t sv_units_admit(sv_table_t* table, const sv_unit_t* unit, sv_unit_t** out
         }
     }
     /* No owner: the table has no per-owner quota and releases nothing by owner
-     * (a unit outlives its submitter, docs/TASKS.md "Tie a unit's lifetime to
-     * its submitter"). */
+     * (a unit outlives its submitter, #323). */
     slot = (sv_unit_t*)idtable_alloc(table, 0u, &status);
     if (!slot) {
         return WASMOS_ERR_SUPERVISOR_NO_SPACE;

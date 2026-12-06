@@ -183,9 +183,9 @@ The refusals define the operation:
   mount inside it, or an open file on it. `/` is normally unremovable for the
   first reason rather than as a special case, since every other mount is inside
   it. This is a statement about the namespace, not a shortage — it clears when
-  whoever is standing there leaves, and is not retryable. A client whose working
-  directory is under the mount is NOT counted; see `docs/TASKS.md` for why, and
-  what has to exist first.
+  whoever is standing there leaves, and is not retryable. A live client whose working
+  directory is under the mount counts as well (`fsmgr_mount_busy_reason`); a
+  client being released after its process ended does not.
 
 The backend is quiesced before it is dropped — `WASMOS_IPC_SHUTDOWN_REQ` with
 `WASMOS_SHUTDOWN_REASON_UNMOUNT`, the same sequence machine shutdown uses — so a
@@ -541,9 +541,12 @@ mounted at `/tmp` is another process with another argument and its own separate
 contents. Every identity is therefore DERIVED from the mount path rather than
 fixed: the `fs.backend` class instance is an FNV-1a fingerprint of it, so two
 instances at different paths cannot claim one registry address, and two asked for
-the SAME path are refused the claim rather than answering for each other. The
-refusal is currently a HANG rather than an error, because the process manager
-answers a refused claim with no reply at all (see `docs/TASKS.md`).
+the SAME path are refused rather than answering for each other. The service
+NAME is derived from the mount path too and the process manager checks it
+before the class, so the second instance is answered with `SVC_IPC_ERROR`
+carrying `WASMOS_ERR_PROC_PM_SVC_NAME_TAKEN`; a class collision under a
+different name gets `WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN`
+(`pm_service_register_refuse`).
 
 - Implements the whole opcode set except the retired `READ_APP`: `OPEN` (with
   `O_CREAT`/`O_TRUNC`/`O_APPEND`), `READ`, `WRITE`, `SEEK`, `CLOSE`, `STAT`,
@@ -723,7 +726,7 @@ own transfer buffer for that, since such a request supplies none.
    as a successful read of its first bytes.
    TODO: its remaining callers (device-manager, net-stack, vt, font-service and
    `wasmos_sys_fs_read_path`) move to the chunked client protocol and the opcode
-   is retired (`docs/TASKS.md`).
+   is retired (#152).
 
 5. **`fs_manager` is the sole client-facing endpoint.** Services never talk
    directly to `fs_fat` or `fs_init`. All FS traffic goes through

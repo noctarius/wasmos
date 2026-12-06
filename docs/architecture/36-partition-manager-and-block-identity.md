@@ -393,7 +393,7 @@ FS-MANAGER goes first, and it is the only one that can refuse. It brokers every
 mount in the system and its listing names each one's backing device by canonical
 id (`FSMGR_IPC_QUERY_MOUNTS_REQ`), so its table is the authority. Nothing else
 can answer the question: the device manager's `active_service` is never set, so
-its inventory cannot (TASKS `[BUG][P3]`), and this driver cannot see a mount at
+its inventory cannot (#345), and this driver cannot see a mount at
 all. Any answer that is not a mount table — an error, an unusable length, a read
 that fails — is "cannot tell", and "cannot tell" is treated exactly like "yes,
 it is mounted". There is no answer here that means "no".

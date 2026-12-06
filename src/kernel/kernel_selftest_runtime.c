@@ -381,7 +381,7 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
          * Deliberately NOT a wake from process_notify_ready. Broadcasting there
          * would make this event-driven, but it puts cross-CPU wake traffic on a
          * path every service touches during boot, and doing so turned the SMP
-         * scheduler stress test intermittently fatal (docs/TASKS.md). The
+         * scheduler stress test intermittently fatal (#354). The
          * condition being waited on is a service coming up once, seconds away;
          * it does not merit a hot-path wake. */
         (void)ipc_endpoint_wait_for(

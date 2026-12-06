@@ -579,7 +579,7 @@ static void s_exiting_owner_refuses_both_transitions(void) {
  * Why this is the shape to test now: six CI captures of a whole-session stall all
  * report the same thread as READY, on no run queue, with no wake token and no owed
  * enqueue (`stranded(ready,no-rq)=1`, gfx-compositor, `disp` frozen across every
- * sample; see docs/TASKS.md). That is the state an aborted dispatch leaves behind,
+ * sample; see #166). That is the state an aborted dispatch leaves behind,
  * and no other mechanism in the tree has been shown to produce it.
  *
  * REACHABILITY is the open question this case does not settle, and it must not be
@@ -690,7 +690,7 @@ static void s_aborted_dispatch_leaves_its_thread_reachable(void) {
  * thread ends READY, on no run queue, owed no enqueue and with no wake token.
  * Nothing will enqueue it again: sched_sweep_owed_enqueues is gated on the global
  * debt counter and this thread carries no debt. That is candidate A of the two
- * histories in docs/TASKS.md's wedge entry, demonstrated rather than argued, and
+ * histories in the wedge issue (#166), demonstrated rather than argued, and
  * it is the CI signature field for field.
  *
  * THE REPAIR THIS NOW ASSERTS: the loser of the claim owns a thread it has
@@ -1041,7 +1041,7 @@ static void s_a_wake_that_defers_leaves_something_actionable(void) {
  * This is the mechanism six CI captures point at, and it is also the hypothesis
  * this investigation refuted IN ERROR (by checking the dispatch exits, which do
  * enqueue unconditionally, rather than the consumers, which do not -- see
- * docs/TASKS.md). What this case pins is the consumer contract itself, which is
+ * #166). What this case pins is the consumer contract itself, which is
  * provable here regardless of how the CI strand is finally shown to arise.
  *
  * The claim is published the way the kernel publishes it -- an enqueue refused

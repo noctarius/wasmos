@@ -271,7 +271,7 @@ def find_command_line_end(buf: bytes, echo_end: int, cmd: str) -> tuple:
 # Guest-state capture on a stalled command. A wedged guest answers nothing, and
 # the serial log then ends mid-sentence with no indication of what stopped --
 # which is the whole difficulty of the intermittent whole-session hang (see
-# docs/TASKS.md). QEMU knows what every vCPU is doing even when the guest does
+# #166). QEMU knows what every vCPU is doing even when the guest does
 # not, so on a timeout the session asks it and symbolises the result against the
 # kernel image. Disabled by setting WASMOS_QEMU_STALL_DUMP=0.
 _STALL_DUMP_ENABLED = os.environ.get("WASMOS_QEMU_STALL_DUMP", "1") != "0"
@@ -622,7 +622,7 @@ def requires_arch(*arches: str, reason: str):
     disks, PS/2 controller or second COM port, or something aarch64 does not
     have yet -- rather than one that fails there. `reason` names what is
     missing and, for a gap that is planned work, where it is tracked
-    (docs/TASKS.md "arm64 Port"); it is printed with the skip, so a battery's
+    (an issue labelled `arch:aarch64`); it is printed with the skip, so a battery's
     output says what it did not cover on that architecture.
     """
     arch = guest_arch()

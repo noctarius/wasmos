@@ -121,7 +121,7 @@ static int thread_reset_slot(thread_t* thread) {
      *     published its process.
      *
      * The second is a plausible contributor to the "zero time slice" and "spawn
-     * publish NEW->LIVE failed" panics tracked in docs/TASKS.md, but clearing it
+     * publish NEW->LIVE failed" panics (#194), but clearing it
      * did not measurably reduce either on its own; it is fixed here because it is
      * wrong, not because it closes those. */
     sched_drop_owed_enqueue(thread);

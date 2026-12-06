@@ -75,9 +75,7 @@ All of it comes from `ARCHES` in `scripts/buildgen/toolchains.py`.
 gated by `run-qemu-test` and the QEMU batteries like an x86_64 tree (tests that
 need x86 hardware or topology skip with `requires_arch`).
 `configs/aarch64_warp_{single,smp}_defconfig` run WARP on aarch64, AOT and JIT
-(`warp_aot` compiles for the tree's architecture). Batteries run on the SMP tree: a single-CPU WARP
-tree, on either architecture, does not echo the first CLI command after boot
-(`docs/TASKS.md`, "arm64 Port").
+(`warp_aot` compiles for the tree's architecture). Batteries run on the SMP tree.
 `run-qemu-bringup-test` (boot to `[test] preempt ok`) is the gate for an
 architecture whose kernel cannot reach the CLI yet. An aarch64 guest runs under HVF on Apple Silicon, KVM on
 an aarch64 Linux host that has it, TCG elsewhere. aarch64 has no COM2:

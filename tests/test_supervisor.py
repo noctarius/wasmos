@@ -724,9 +724,9 @@ def _await_new_instance(
 class SupervisorTableTests(unittest.TestCase):
     """The unit table has no fixed size. On a boot of its own: every process
     this test starts (one svc per submission) adds to what a session has
-    spawned, and the WARP kernel's g_mmap_table loses about two entries per
-    process that ends (docs/TASKS.md), so stacked on SupervisorTests' spawns it
-    would fill that table, not test this one."""
+    spawned, and a session runs at most PROCESS_MAX_COUNT processes at once
+    (#183), so stacked on SupervisorTests' spawns it would test that ceiling,
+    not this table."""
 
     @classmethod
     def setUpClass(cls):

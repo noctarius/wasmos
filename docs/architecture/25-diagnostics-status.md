@@ -226,8 +226,7 @@ cannot resolve logs `[cpu] user page fault terminate pid=... ec=..`, and every
 other synchronous class -- an undefined instruction, `BRK`, a PC alignment
 fault -- logs `[cpu] user exception terminate pid=... ec=..`; both carry `esr`,
 `far` and `elr` and end only the process. An SError is not contained from
-either level: one taken from EL0 still takes the fatal path (`docs/TASKS.md`,
-"arm64 Port").
+either level: one taken from EL0 still takes the fatal path (#283).
 
 Two functions in `src/kernel/arch/x86_64/cpu_x86_64.c` handle fatal exceptions:
 

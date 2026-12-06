@@ -731,8 +731,7 @@ static void net_handle_msi(int32_t entry) {
  *
  * TODO: the pci-bus requests here are synchronous wasmos_ipc_call round trips,
  * which AGENTS.md no longer allows for new code; they predate that rule and move
- * to a future together with the driver's bring-up (docs/TASKS.md, synchronous
- * call removal). */
+ * to a future together with the driver's bring-up (#139). */
 static int net_setup_msix(void) {
     if (g_pci_endpoint < 0) {
         return -1;

@@ -2674,7 +2674,7 @@ static uint32_t warp_framebuffer_info(uint32_t out_off, uint32_t len, void* ctx_
  * previous backing of that window; nothing restores it.
  * FIXME(framebuffer-map-reap): the framebuffer's frames stay mapped in the linear-memory
  * slot and are not recorded, so the slot decommit at reap frees them into the allocator,
- * and the slot frames replaced here leak (docs/TASKS.md). */
+ * and the slot frames replaced here leak (#169). */
 static uint32_t warp_framebuffer_map(uint32_t wasm_off, uint32_t size, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     if ((int32_t)size <= 0)

@@ -37,6 +37,8 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
 # A successful listing of /boot, under the canonical path fs-manager resolved.
 BOOT_LISTED = re.compile(rb"explorer: /boot: \d+ items?")
+# A listing of a four-level directory.
+LICENSES_LISTED = re.compile(rb"explorer: /boot/system/fonts/licenses: \d+ items?")
 # A listing of /boot/apps, the largest directory a default boot has.
 APPS_LISTED = re.compile(rb"explorer: /boot/apps: \d+ items?")
 # What explorer reported when its first CHDIR was refused.
@@ -127,6 +129,32 @@ class ExplorerTest(unittest.TestCase):
                 f"explorer window {attempt + 1} never showed its listing of "
                 f"/boot/apps with its text\n--- tail ---\n{self.session.tail()}\n",
             )
+
+    def test_a_deep_directory_does_not_overflow_the_stack(self):
+        """Regression: 2026-12-06-explorer-tree-walk-stack-overflow -- explorer
+        ran on the toolchain's default 4 KiB shadow stack, and its folder-tree
+        walk recursed once per path component with two 256-byte path buffers
+        in every frame, below a handler chain full of path-sized buffers. Four
+        levels deep the stack ran past the bottom of linear memory and wrapped
+        to an address near 4 GiB, which WARP reports as "Could not extend
+        linear memory": explorer died on opening any four-level directory
+        (/boot/system/fonts/licenses, /boot/system/net/certificates)."""
+        start = self.session.send_command(
+            "spawn explorer -v /boot/system/fonts/licenses"
+        )
+        listed = self.session.expect_from(start, LICENSES_LISTED, timeout_s=60)
+        output = bytes(self.session.buf[start:])
+        self.assertNotIn(
+            b"Could not extend linear memory",
+            output,
+            f"explorer trapped opening a four-level directory\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        self.assertTrue(
+            listed,
+            f"explorer never reported a listing of /boot/system/fonts/licenses\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
 
     def test_a_long_status_line_is_drawn_whole(self):
         """Regression: 2026-12-05-font-arena-per-string -- the font service

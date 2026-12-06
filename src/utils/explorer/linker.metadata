@@ -14,6 +14,10 @@ heap_pages = 256
 # A libui window's component tree and its shared framebuffer window, which
 # xfer_buffer_map places above live data.
 [link]
+# The shadow stack. The toolchain default (4 KiB) is too small for explorer's
+# handler chains, whose frames carry path-sized buffers; overflowing it wraps
+# below linear memory and traps.
+stack_size = 65536
 initial_memory = 4194304
 max_memory = 4194304
 

@@ -535,8 +535,10 @@ region is written to the scanout buffer on each compose cycle.
    is invalid/out-of-bounds → `request_repaint_full()`.
 5. Valid damage rects are translated to screen space and enqueued via
    `request_repaint_rect()`.
-6. Sets `buffer.state = .acquired`; emits `[test] gfx damage present path ok`
-   on first valid damage present.
+6. Sets `buffer.state = .acquired` and returns the buffer it replaces as the
+   window's current one to `.allocated`, so a client can present a pair of
+   surfaces in turn; emits `[test] gfx damage present path ok` on first valid
+   damage present.
 
 #### Display Mode Switch (`handle_set_display_mode`)
 
@@ -716,11 +718,17 @@ Destroying a menu item cancels the requests still in flight for its popup.
   window exists, the latest one only.
 - `ui_destroy(ctx)` — release everything without waiting.
 
-**Surface exchange.** The first surface and every resize run one chain:
-`GET_SURFACE_SPEC`, acquire + lend READ + map, `ATTACH_SURFACE`. The previous
-surface is detached only after a present of its successor succeeds (DETACH is
-refused while a surface is current) and released when the DETACH is answered.
-A resize arriving mid-chain is applied when the chain ends.
+**Surface exchange and double buffering.** A window has a PAIR of surfaces.
+The first pair and every resize run one chain: `GET_SURFACE_SPEC`, then for
+each surface acquire + lend READ + map and `ATTACH_SURFACE`. libui draws a
+frame only into the back surface (`buffer_id` / `mapped_base`), the one the
+compositor is not showing, presents it, and swaps the two when the present
+succeeds; a frame held back for missing text is never seen. Without a second
+surface (it could not be acquired, mapped or attached) the window draws into
+its one surface. The pair a resize replaces is detached once a present of a
+successor succeeds (DETACH is refused while a surface is current) and released
+when the DETACH is answered. A resize arriving mid-chain is applied when the
+chain ends. Menu popup windows still draw into their one surface.
 
 **Text: the run cache** (`libui_text.h`). Layout and drawing read only a
 per-window cache of rendered runs keyed by (font handle, UTF-8 string): metrics
@@ -825,9 +833,13 @@ before resize is rejected after the resize increments `generation`.
    `g_backbuffer_pixels` first, then copies only the compose region to
    `g_fb_pixels`. This prevents partial-frame scanout artifacts.
 
-3. **One active buffer per window.** `buffer.state = .acquired` prevents a
-   second `PRESENT_WINDOW` for a different buffer while one is active,
-   unless it is the same buffer already acquired for that window.
+3. **One current buffer per window, read on every composite.** A buffer is
+   `.acquired` exactly while it is some window's current buffer; presenting
+   another buffer to that window releases it back to `.allocated`, and a
+   buffer that is a different window's current one is refused. The compositor
+   reads the current buffer whenever it composites anything, not only at a
+   present, so a client must never draw into it: it draws into a second
+   surface and presents that (libui does).
 
 4. **Overlay lock gates text plane, VT-driven.** The compositor locks the
    overlay once at startup (first window) with `FBTEXT_IPC_GFX_OVERLAY_REQ(1)`;

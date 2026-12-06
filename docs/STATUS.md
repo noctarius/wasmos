@@ -2508,6 +2508,10 @@ linked feature documents for rationale and rollout plans.
   and tree views share a styled row renderer (row height, flat rows, rounded
   selection and hover, an icon column, list columns under a header); the
   default style keeps the classic look (`tests/unit/test_libui_style.c`).
+  Windows are double-buffered: libui draws into the surface of its pair that
+  the compositor is not showing and swaps on a successful present, so no
+  half-drawn or text-less frame reaches the screen (the compositor returns a
+  replaced buffer to `allocated`, which makes the flip possible).
 - Font handles are freed when the client that opened them ends (the kernel's
   `WASMOS_IPC_HANGUP` for its endpoint), and the handle table grows on the
   service's native heap instead of stopping at 16. Before, every window ever

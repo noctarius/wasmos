@@ -557,24 +557,43 @@ static int explorer_tree_push(const char* path, int32_t depth) {
     return 0;
 }
 
-/* Append the folders of level `level` (the children of the ancestor of
- * g_current_path with `level` components), expanding the one that lies on the
- * current path with the next level. The current directory's own children come
- * from the file list. */
-static void explorer_tree_walk(const char* dir, int32_t level, int32_t depth) {
+/* Whether `path` is the displayed directory or one of its ancestors. */
+static int explorer_on_current_path(const char* path) {
+    const size_t len = strlen(path);
+    if (strcmp(path, "/") == 0) {
+        return 1;
+    }
+    return strncmp(g_current_path, path, len) == 0 &&
+           (g_current_path[len] == '\0' || g_current_path[len] == '/');
+}
+
+/* Scratch for one child path at a time; explorer_tree_push copies it. */
+static char g_walk_child[EXPLORER_PATH_MAX];
+
+/* Append the folders of level `level` -- the children of tree node `parent`,
+ * the ancestor of g_current_path with `level` components -- expanding the one
+ * that lies on the current path with the next level. The current directory's
+ * own children come from the file list.
+ *
+ * It recurses once per component of the displayed path, so a frame holds no
+ * path buffer: the parent's path is read from its node (re-read after every
+ * push, which may move g_tree_nodes) and a child's is joined in g_walk_child.
+ * Keep it that way: the app's shadow stack is small, and a path-sized local per
+ * level overflows it on a deep path. */
+static void explorer_tree_walk(int32_t parent, int32_t level, int32_t depth) {
     const explorer_entries_t* lv = level < g_tree_level_count ? &g_tree_levels[level] : &g_entries;
-    char next[EXPLORER_PATH_MAX];
-    explorer_path_prefix(next, sizeof(next), g_current_path, level + 1);
     for (int32_t i = 0; i < lv->count; ++i) {
-        char child[EXPLORER_PATH_MAX];
-        if (!lv->items[i].is_dir ||
-            explorer_path_join(child, sizeof(child), dir, lv->items[i].name) != 0) {
+        if (!lv->items[i].is_dir || explorer_path_join(g_walk_child,
+                                                       sizeof(g_walk_child),
+                                                       g_tree_nodes[parent].path,
+                                                       lv->items[i].name) != 0) {
             continue;
         }
-        if (explorer_tree_push(child, depth) != 0) {
+        if (explorer_tree_push(g_walk_child, depth) != 0) {
             return;
         }
-        if (level < g_tree_level_count && strcmp(child, next) == 0) {
+        const int32_t child = g_tree_count - 1;
+        if (level < g_tree_level_count && explorer_on_current_path(g_tree_nodes[child].path)) {
             explorer_tree_walk(child, level + 1, depth + 1);
         }
     }
@@ -584,16 +603,15 @@ static void explorer_tree_rebuild(void) {
     ui_component_t* tree = ui_component_by_id(&g_ctx, g_tree_id);
     g_tree_count = 0;
     ui_component_collection_clear(&g_ctx, g_tree_id);
-    (void)explorer_tree_push("/", 0);
-    explorer_tree_walk("/", 0, 1);
+    if (explorer_tree_push("/", 0) == 0) {
+        explorer_tree_walk(0, 0, 1);
+    }
     for (int32_t i = 0; i < g_tree_count; ++i) {
         const char* p = g_tree_nodes[i].path;
         const int32_t is_root = strcmp(p, "/") == 0;
         const char* label = is_root ? "Computer" : strrchr(p, '/') + 1;
         /* Folders on the way to the displayed one, and it, are open. */
-        const size_t plen = strlen(p);
-        const int32_t open = !is_root && strncmp(g_current_path, p, plen) == 0 &&
-                             (g_current_path[plen] == '\0' || g_current_path[plen] == '/');
+        const int32_t open = !is_root && explorer_on_current_path(p);
         if (ui_component_tree_append(&g_ctx, g_tree_id, label, g_tree_nodes[i].depth) == i) {
             (void)ui_component_list_set_icon(
                 &g_ctx,
@@ -712,7 +730,6 @@ static void explorer_commit_listing(void) {
     explorer_list_rebuild();
     explorer_update_nav_buttons();
     explorer_sync_places();
-    explorer_show_counts();
 }
 
 /* The next listed file whose size is unknown, from g_size_index on, or -1. */
@@ -869,8 +886,10 @@ static void explorer_navigate(const char* path) {
     explorer_navigate_as(path, NAV_NEW);
 }
 
-/* The tree level after `level` is needed, or the tree is done: then return the
- * session to the displayed directory. */
+/* The tree level after `level` is needed, or the tree is done: then show the
+ * listing's counts and return the session to the displayed directory. The
+ * counts wait for the tree, so a status reporting a listing (and -v's report of
+ * it) means the whole window, folder tree included, shows that directory. */
 static void explorer_tree_next(int32_t level) {
     if (level < g_tree_level_count) {
         char ancestor[EXPLORER_PATH_MAX];
@@ -880,6 +899,7 @@ static void explorer_tree_next(int32_t level) {
         return;
     }
     explorer_tree_rebuild();
+    explorer_show_counts();
     ui_mark_dirty(&g_ctx);
     if (g_tree_level_count > 0) {
         explorer_fs_start(STEP_RESTORE, g_current_path);

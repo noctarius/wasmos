@@ -150,7 +150,11 @@ static inline bool ui_menu_item_popup_contains(const ui_context_t* ctx, const ui
  * row highlighted, and a '>' marker on rows that have children of their own.
  * Also republishes every child's bounds as its row rect in SCREEN coordinates,
  * which is what ui_menu_item_popup_position() reads to place a sub-popup — so
- * this must run before opening one. */
+ * this must run before opening one.
+ *
+ * TODO: a popup draws into its one surface, which the compositor shows while
+ * this runs, so a hover repaint can be seen half drawn; give popups the
+ * surface pair main windows have (libui.h, the surface exchange). */
 static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* mi,
                                              int32_t hovered_row) {
     ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;

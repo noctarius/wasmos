@@ -757,6 +757,8 @@ def run_targets(b, esp_stamp, images):
     # beside this one, and run its marker check there.
     configure = [py, root / "configure"]
     trace = "y" if b.cfg.WASMOS_TRACE else "n"
+    # An offline tree (CA fetch off) keeps its shadow trees offline too.
+    ca_fetch = "y" if b.cfg.WASMOS_TLS_CA_BUNDLE_FETCH else "n"
     shadows = [
         ("run-qemu-ring3-test", "ring3", "run-qemu-ring3-check", []),
         (
@@ -783,6 +785,7 @@ def run_targets(b, esp_stamp, images):
             "WASMOS_PM_TEST_HOOKS=y",
             f"WASMOS_ARCH_{machine.name.upper()}=y",
             f"WASMOS_TRACE={trace}",
+            f"WASMOS_TLS_CA_BUNDLE_FETCH={ca_fetch}",
             *extra,
         ]
         b.run_target(

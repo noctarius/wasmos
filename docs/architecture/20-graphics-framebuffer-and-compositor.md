@@ -739,6 +739,23 @@ missing text. The glyph's ink box is centred in the `size_px` square. Values
 with `UI_ICON_SVG_BIT` set are reserved for vector icons from a separate
 backend and return `WASMOS_UNSUPPORTED` until one exists.
 
+**Styling.** Every component has a corner `radius`: the render pass fills a
+rounded component's background, and draws its border as a ring, in that shape
+(`ui_fill_round_rect_clip`, corners anti-aliased against what the parent
+painted). A BUTTON may carry an icon and a hover fill
+(`ui_component_set_button_icon`); the icon and label are centred together, and
+the button under the pointer is filled in `hover_bg`. LIST_VIEW and TREE_VIEW
+share one row machinery (`libui_rows.h`) configured by a `ui_row_style_t`:
+row height, flat or striped rows, rounded selection and hover fills, an icon
+column (`ui_component_list_set_icon`), and colors. A zeroed style is the
+classic look, so an unstyled view is unchanged; `ui_row_style_modern()` is the
+flat preset. A list view may define columns (`ui_list_view_set_columns`): a
+header row that does not scroll, and each item split at `\t` into one cell per
+column, fixed-width or sharing the rest, left- or right-aligned. Rows outside
+the viewport are not drawn, so a long list fetches text only for what is
+visible. Hover follows the compositor's motion events; no event marks the
+pointer leaving the window, so losing focus clears it.
+
 #### Other API functions
 
 - `ui_loop_handle_ipc(ctx, msg)` — the event dispatcher (key, pointer, resize,

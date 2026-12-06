@@ -150,7 +150,10 @@ typedef struct {
     uint32_t bg_color; /* 0xAARRGGBB; the alpha byte is stored, not blended */
     uint32_t fg_color;
     uint32_t border_color;
-    int32_t border_px;  /* generic border width; <= 0 draws no border */
+    int32_t border_px; /* generic border width; <= 0 draws no border */
+    /* Corner radius of the background and border in pixels; 0 is square. A
+     * rounded component's corners show whatever its parent painted there. */
+    int32_t radius;
     int32_t padding_px; /* inset applied on all four sides by layout and render */
     int32_t gap_px;     /* spacing a container leaves between children */
     int32_t clickable;  /* non-zero makes the component answer hit-tests for clicks */
@@ -230,19 +233,74 @@ typedef struct {
     int32_t text_cap;
 } ui_text_data_t;
 
+/* A row's icon (ui_component_list_set_icon): a UI_ICON_* value and the color
+ * it is drawn in, 0 for the view's style.icon_fg. */
+typedef struct {
+    uint32_t icon;
+    uint32_t color;
+} ui_row_icon_t;
+
 /* Owned array of NUL-terminated strings. Each entry is an individually
  * malloc'd copy of the string the caller appended. `selected` is -1 for "no
  * selection" as allocated, but the layout passes clamp it into [0, count) as
- * soon as the component is laid out with a non-empty list. */
+ * soon as the component is laid out with a non-empty list. `icons` is NULL
+ * until a row is given an icon, then grown to `capacity` entries (zero: no
+ * icon). */
 typedef struct {
     char** items;
     int32_t count;
     int32_t capacity;
     int32_t selected;
+    ui_row_icon_t* icons;
+    int32_t icon_capacity;
 } ui_list_data_t;
+
+/* How a LIST_VIEW or TREE_VIEW draws its rows (libui_rows.h). Every field left
+ * 0 takes the classic default, so a zeroed style is the look libui always had:
+ * 20 px striped rows, a square selection, no hover, no icons. Colors are
+ * 0xAARRGGBB. ui_row_style_modern() returns the flat preset. */
+typedef struct {
+    int32_t row_h;       /* row height in pixels (20) */
+    int32_t flat;        /* non-zero: no stripes and no tree guide lines */
+    int32_t radius;      /* corner radius of the selection and hover fills (0: square) */
+    int32_t inset_px;    /* horizontal inset of a rounded fill from the row's edges */
+    int32_t icon_px;     /* > 0: an icon column of this size before the text */
+    int32_t scrollbar_w; /* scrollbar width (10) */
+    uint32_t bg;         /* view background */
+    uint32_t stripe_even, stripe_odd;
+    uint32_t selected_bg;
+    uint32_t hover_bg;  /* 0: no hover highlight (the view does not track hover) */
+    uint32_t header_bg; /* column header background (0: the view background) */
+    uint32_t fg;
+    uint32_t selected_fg;
+    uint32_t muted_fg;  /* header titles and every column after the first */
+    uint32_t icon_fg;   /* icons whose row gave no color */
+    uint32_t separator; /* line under the column header */
+} ui_row_style_t;
+
+/* One column of a LIST_VIEW (ui_list_view_set_columns). Each item's text is
+ * split at '\t' into one cell per column. `width_px` <= 0 shares the width the
+ * fixed columns leave; `align_right` right-aligns the cell (sizes, counts). */
+typedef struct {
+    char* title; /* owned copy */
+    int32_t width_px;
+    int32_t align_right;
+} ui_list_column_t;
 
 /* Per-type component data structs. ui_component_alloc() allocates the correct
  * struct eagerly so all code can cast component_data without size mismatches. */
+
+/* BUTTON data. Starts with ui_text_data_t like every text-bearing kind. `icon`
+ * (UI_ICON_*, 0 for none) is drawn in fg_color at icon_px before the label, the
+ * two centred together; a button with an icon and no text shows only the icon.
+ * `hover_bg` (0: no hover) fills the button while the pointer is over it. */
+typedef struct {
+    ui_text_data_t text;
+    uint32_t icon;
+    int32_t icon_px;
+    uint32_t hover_bg;
+} ui_button_data_t;
+
 typedef struct {
     ui_text_data_t text;
     int32_t checked; /* 0 or 1; toggled by ui_checkbox_toggle() before on_click */
@@ -256,11 +314,17 @@ typedef struct {
     int32_t scroll_max;
 } ui_scroll_view_data_t;
 
-/* Rows are a flat list of 20 px items. on_activate fires on a left
- * double-click, on_secondary_click on a right click; both are optional and
- * receive the row index. */
+/* Rows drawn as `style` says (libui_rows.h), optionally split into
+ * `columns` under a header. on_activate fires on a left double-click,
+ * on_secondary_click on a right click; both are optional and receive the row
+ * index. `hovered` is the row under the pointer, -1 for none (tracked only
+ * when style.hover_bg is set). */
 typedef struct {
     ui_list_data_t list;
+    ui_row_style_t style;
+    int32_t hovered;
+    ui_list_column_t* columns;
+    int32_t column_count;
     int32_t scroll_y;
     int32_t scroll_max;
     ui_list_view_item_cb_t on_activate;
@@ -275,6 +339,8 @@ typedef struct {
  * are never collapsed or filtered by depth. */
 typedef struct {
     ui_list_data_t list;
+    ui_row_style_t style;
+    int32_t hovered;
     int32_t* depths;
     int32_t depth_capacity;
     int32_t scroll_y;
@@ -533,6 +599,8 @@ typedef struct ui_context {
     int32_t title_buffer_id;
     int32_t close_step; /* ui_run's close chain: 0 none, 1 destroying, 2 done */
     ui_text_cache_t text;
+    int32_t hover_rows_id;      /* LIST_VIEW / TREE_VIEW showing a hover, 0 for none */
+    int32_t hover_button_id;    /* BUTTON under the pointer that draws a hover, 0 for none */
     ui_icon_face_t* icon_faces; /* icon font handles by pixel size */
     int32_t text_misses;        /* runs the frame being rendered could not draw */
     uint32_t text_hold_since;   /* sched tick a frame was first held for text, 0 if none */
@@ -759,6 +827,65 @@ static inline uint32_t ui_blend_u8(uint32_t dst, uint32_t src, uint8_t alpha) {
     return 0xFF000000u | (r << 16) | (g << 8) | b;
 }
 
+/* Fill the rectangle (x, y, w, h) with corners rounded to `radius` pixels,
+ * restricted to `clip` and the framebuffer. Corner pixels are blended by their
+ * coverage (sampled on a 4x4 grid per pixel), so the curve is anti-aliased
+ * against what is already drawn; the rest is written verbatim like
+ * ui_fill_rect(). The radius is limited to half the shorter side; <= 0 is a
+ * plain fill. */
+static inline void ui_fill_round_rect_clip(uint8_t* base, int32_t bw, int32_t bh, int32_t x,
+                                           int32_t y, int32_t w, int32_t h, int32_t radius,
+                                           uint32_t color, ui_rect_t clip) {
+    if (!base || w <= 0 || h <= 0)
+        return;
+    int32_t r = radius;
+    if (r > w / 2)
+        r = w / 2;
+    if (r > h / 2)
+        r = h / 2;
+    if (r <= 0) {
+        ui_fill_rect_clip(base, bw, bh, x, y, w, h, color, clip);
+        return;
+    }
+    /* The body: a cross of the full-height middle and the two side bands
+     * between the corners. */
+    ui_fill_rect_clip(base, bw, bh, x + r, y, w - 2 * r, h, color, clip);
+    ui_fill_rect_clip(base, bw, bh, x, y + r, r, h - 2 * r, color, clip);
+    ui_fill_rect_clip(base, bw, bh, x + w - r, y + r, r, h - 2 * r, color, clip);
+    const ui_rect_t area = ui_rect_intersect(clip, (ui_rect_t){0, 0, bw, bh});
+    /* Corner pixels. Within the top-left corner box [0, r) x [0, r) the arc's
+     * centre is (r, r); positions are in eighths of a pixel so that every
+     * sample centre ((4 * c + s) * 2 + 1) / 8 is an integer. The other three
+     * corners are its mirror images. */
+    const int32_t r8 = r * 8;
+    for (int32_t cy = 0; cy < r; ++cy) {
+        for (int32_t cx = 0; cx < r; ++cx) {
+            int32_t inside = 0;
+            for (int32_t sy = 0; sy < 4; ++sy) {
+                for (int32_t sx = 0; sx < 4; ++sx) {
+                    const int32_t dx = r8 - ((cx * 4 + sx) * 2 + 1);
+                    const int32_t dy = r8 - ((cy * 4 + sy) * 2 + 1);
+                    if (dx * dx + dy * dy <= r8 * r8)
+                        inside++;
+                }
+            }
+            if (inside == 0)
+                continue;
+            const uint8_t a = (uint8_t)(inside >= 16 ? 255 : inside * 16);
+            const int32_t px[4] = {x + cx, x + w - 1 - cx, x + cx, x + w - 1 - cx};
+            const int32_t py[4] = {y + cy, y + cy, y + h - 1 - cy, y + h - 1 - cy};
+            for (int32_t k = 0; k < 4; ++k) {
+                if (px[k] < area.x || py[k] < area.y || px[k] >= area.x + area.w ||
+                    py[k] >= area.y + area.h)
+                    continue;
+                uint32_t* p =
+                    (uint32_t*)(void*)(base + ((size_t)py[k] * (size_t)bw + (size_t)px[k]) * 4u);
+                *p = (a == 255) ? color : ui_blend_u8(*p, color, a);
+            }
+        }
+    }
+}
+
 /* GFX_EVENT_KEY packs two values into one code: the low byte is the character
  * the vt decoded with the active keymap (0 for keys with no character, such as
  * the arrows and function keys), the high byte is the raw set-1 scancode.
@@ -866,7 +993,42 @@ static inline int32_t ui_font_ensure_buffer(int32_t font_endpoint, int32_t* buff
     return 0;
 }
 
+/* Fill component `c`'s background at `r` in `bg`: a plain rectangle, or for a
+ * rounded component (c->radius > 0) a rounded one, with its border drawn as a
+ * rounded ring of border_px in border_color. A square component's border is
+ * stroked separately by the render pass, after the kind's render op. */
+static inline void ui_fill_component_bg(ui_context_t* ctx, const ui_component_t* c, ui_rect_t r,
+                                        uint32_t bg, ui_rect_t clip) {
+    if (c->radius <= 0) {
+        ui_fill_rect_clip(ctx->mapped_base, ctx->width, ctx->height, r.x, r.y, r.w, r.h, bg, clip);
+        return;
+    }
+    int32_t b = c->border_px > 0 ? c->border_px : 0;
+    if (b > 0)
+        ui_fill_round_rect_clip(ctx->mapped_base,
+                                ctx->width,
+                                ctx->height,
+                                r.x,
+                                r.y,
+                                r.w,
+                                r.h,
+                                c->radius,
+                                c->border_color,
+                                clip);
+    ui_fill_round_rect_clip(ctx->mapped_base,
+                            ctx->width,
+                            ctx->height,
+                            r.x + b,
+                            r.y + b,
+                            r.w - 2 * b,
+                            r.h - 2 * b,
+                            c->radius > b ? c->radius - b : 0,
+                            bg,
+                            clip);
+}
+
 #include "wasmos/libui_text.h"
+#include "wasmos/libui_rows.h"
 
 /* TODO: libui still returns bare -1 for some real failures (ui_open's set-up,
  * ui_loop_drain, ui_font_ensure_buffer, ui_components_reserve,
@@ -999,9 +1161,11 @@ static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t 
 
     switch (type) {
     case UI_COMPONENT_LABEL:
-    case UI_COMPONENT_BUTTON:
     case UI_COMPONENT_TEXT_INPUT:
         UI_ALLOC_DATA(ui_text_data_t);
+        break;
+    case UI_COMPONENT_BUTTON:
+        UI_ALLOC_DATA(ui_button_data_t);
         break;
     case UI_COMPONENT_CHECKBOX:
         UI_ALLOC_DATA(ui_checkbox_data_t);
@@ -1012,10 +1176,12 @@ static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t 
     case UI_COMPONENT_LIST_VIEW:
         UI_ALLOC_DATA(ui_list_view_data_t);
         ((ui_list_view_data_t*)c->component_data)->list.selected = -1;
+        ((ui_list_view_data_t*)c->component_data)->hovered = -1;
         break;
     case UI_COMPONENT_TREE_VIEW:
         UI_ALLOC_DATA(ui_tree_view_data_t);
         ((ui_tree_view_data_t*)c->component_data)->list.selected = -1;
+        ((ui_tree_view_data_t*)c->component_data)->hovered = -1;
         break;
     case UI_COMPONENT_DROPDOWN:
         UI_ALLOC_DATA(ui_dropdown_data_t);
@@ -1345,10 +1511,130 @@ static inline void ui_component_collection_clear(ui_context_t* ctx, int32_t id) 
     }
     ld->count = 0;
     ld->selected = -1;
+    if (c->type == UI_COMPONENT_LIST_VIEW)
+        ((ui_list_view_data_t*)c->component_data)->hovered = -1;
+    else if (c->type == UI_COMPONENT_TREE_VIEW)
+        ((ui_tree_view_data_t*)c->component_data)->hovered = -1;
+    if (ld->icons)
+        memset(ld->icons, 0, (size_t)ld->icon_capacity * sizeof(ui_row_icon_t));
     if (scroll_y)
         *scroll_y = 0;
     if (scroll_max)
         *scroll_max = 0;
+}
+
+/* Give a BUTTON an icon (UI_ICON_*, UI_ICON_NONE to remove it) drawn at
+ * `icon_px` in the button's fg_color, and a hover fill (`hover_bg`, 0 for
+ * none). Returns 0, or -1 for another kind or an unknown id. */
+static inline int32_t ui_component_set_button_icon(ui_context_t* ctx, int32_t id, uint32_t icon,
+                                                   int32_t icon_px, uint32_t hover_bg) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_BUTTON || !c->component_data)
+        return -1;
+    ui_button_data_t* d = (ui_button_data_t*)c->component_data;
+    d->icon = icon;
+    d->icon_px = icon_px > 0 ? icon_px : 16;
+    d->hover_bg = hover_bg;
+    ui_mark_dirty(ctx);
+    return 0;
+}
+
+/* Set how a LIST_VIEW or TREE_VIEW draws its rows (ui_row_style_t; a zeroed
+ * style is the classic look, ui_row_style_modern() the flat preset). The style
+ * is copied. Returns 0, or -1 for any other kind or an unknown id. */
+static inline int32_t ui_component_set_row_style(ui_context_t* ctx, int32_t id,
+                                                 const ui_row_style_t* style) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || !c->component_data || !style)
+        return -1;
+    if (c->type == UI_COMPONENT_LIST_VIEW) {
+        ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+        d->style = *style;
+        d->hovered = -1;
+    } else if (c->type == UI_COMPONENT_TREE_VIEW) {
+        ui_tree_view_data_t* d = (ui_tree_view_data_t*)c->component_data;
+        d->style = *style;
+        d->hovered = -1;
+    } else {
+        return -1;
+    }
+    ui_mark_dirty(ctx);
+    return 0;
+}
+
+/* Give row `index` of a LIST_VIEW or TREE_VIEW the icon `icon` (UI_ICON_*,
+ * UI_ICON_NONE for none) in `color` (0: the style's icon_fg). Icons are drawn
+ * only when the view's style has an icon column (icon_px > 0). Cleared with the
+ * rows by ui_component_collection_clear(). Returns 0, or -1 for another kind,
+ * an unknown id, an index outside the rows, or a failed allocation. */
+static inline int32_t ui_component_list_set_icon(ui_context_t* ctx, int32_t id, int32_t index,
+                                                 uint32_t icon, uint32_t color) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || !c->component_data)
+        return -1;
+    ui_list_data_t* ld;
+    if (c->type == UI_COMPONENT_LIST_VIEW)
+        ld = &((ui_list_view_data_t*)c->component_data)->list;
+    else if (c->type == UI_COMPONENT_TREE_VIEW)
+        ld = &((ui_tree_view_data_t*)c->component_data)->list;
+    else
+        return -1;
+    if (index < 0 || index >= ld->count)
+        return -1;
+    if (ld->icon_capacity < ld->capacity) {
+        ui_row_icon_t* icons = (ui_row_icon_t*)malloc((size_t)ld->capacity * sizeof(ui_row_icon_t));
+        if (!icons)
+            return -1;
+        memset(icons, 0, (size_t)ld->capacity * sizeof(ui_row_icon_t));
+        if (ld->icons) {
+            memcpy(icons, ld->icons, (size_t)ld->icon_capacity * sizeof(ui_row_icon_t));
+            free(ld->icons);
+        }
+        ld->icons = icons;
+        ld->icon_capacity = ld->capacity;
+    }
+    ld->icons[index].icon = icon;
+    ld->icons[index].color = color;
+    ui_mark_dirty(ctx);
+    return 0;
+}
+
+/* Give a LIST_VIEW `count` columns under a header row (count 0 removes them).
+ * The array and the titles are copied; each item's text is then split at '\t'
+ * into one cell per column. Returns 0, or -1 for another kind, an unknown id or
+ * a failed allocation (the view keeps its previous columns). */
+static inline int32_t ui_list_view_set_columns(ui_context_t* ctx, int32_t id,
+                                               const ui_list_column_t* columns, int32_t count) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_LIST_VIEW || !c->component_data || count < 0 ||
+        (count > 0 && !columns))
+        return -1;
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    ui_list_column_t* copy = NULL;
+    if (count > 0) {
+        copy = (ui_list_column_t*)malloc((size_t)count * sizeof(ui_list_column_t));
+        if (!copy)
+            return -1;
+        memset(copy, 0, (size_t)count * sizeof(ui_list_column_t));
+        for (int32_t i = 0; i < count; ++i) {
+            const char* title = columns[i].title ? columns[i].title : "";
+            const size_t len = strlen(title) + 1;
+            copy[i].title = (char*)malloc(len);
+            if (!copy[i].title) {
+                int32_t n = i;
+                ui_rows_free_columns(&copy, &n);
+                return -1;
+            }
+            memcpy(copy[i].title, title, len);
+            copy[i].width_px = columns[i].width_px;
+            copy[i].align_right = columns[i].align_right;
+        }
+    }
+    ui_rows_free_columns(&d->columns, &d->column_count);
+    d->columns = copy;
+    d->column_count = count;
+    ui_mark_dirty(ctx);
+    return 0;
 }
 
 /* Length in bytes (not code points) of a text-bearing component's string,
@@ -2115,6 +2401,7 @@ static inline void ui_init_component_ops(void) {
     ui_component_ops[UI_COMPONENT_LIST_VIEW].handle_pointer_press =
         ui_list_view_handle_pointer_press;
     ui_component_ops[UI_COMPONENT_LIST_VIEW].handle_scroll_drag = ui_list_view_handle_scroll_drag;
+    ui_component_ops[UI_COMPONENT_LIST_VIEW].destroy_data = ui_list_view_destroy_data;
 
     ui_component_ops[UI_COMPONENT_TREE_VIEW].render = ui_render_tree_view;
     ui_component_ops[UI_COMPONENT_TREE_VIEW].layout = ui_layout_tree_view;
@@ -2211,15 +2498,7 @@ static inline void ui_render_component_clip(ui_context_t* ctx, int32_t id, ui_re
     const int32_t draw_y = c->bounds.y - offset_y;
     const ui_rect_t draw_bounds = {c->bounds.x, draw_y, c->bounds.w, c->bounds.h};
 
-    ui_fill_rect_clip(ctx->mapped_base,
-                      ctx->width,
-                      ctx->height,
-                      draw_bounds.x,
-                      draw_bounds.y,
-                      draw_bounds.w,
-                      draw_bounds.h,
-                      c->bg_color,
-                      clip);
+    ui_fill_component_bg(ctx, c, draw_bounds, c->bg_color, clip);
 
     const ui_component_ops_t* ops = &ui_component_ops[c->type];
     if (ops->render) {
@@ -2239,13 +2518,14 @@ static inline void ui_render_component_clip(ui_context_t* ctx, int32_t id, ui_re
         return;
     }
 
-    ui_stroke_rect_clip(ctx->mapped_base,
-                        ctx->width,
-                        ctx->height,
-                        draw_bounds,
-                        c->border_px,
-                        c->border_color,
-                        clip);
+    if (c->radius <= 0)
+        ui_stroke_rect_clip(ctx->mapped_base,
+                            ctx->width,
+                            ctx->height,
+                            draw_bounds,
+                            c->border_px,
+                            c->border_color,
+                            clip);
 
     int32_t child_id = c->first_child_id;
     while (child_id > 0) {
@@ -2345,6 +2625,25 @@ static inline int32_t ui_find_list_view_at(ui_context_t* ctx, int32_t id, int32_
     return -1;
 }
 
+/* Move the row hover to the LIST_VIEW / TREE_VIEW under the pointer, or clear
+ * it when `inside` is 0 (the pointer left the window's reach). Only views whose
+ * style has a hover_bg track it; a change marks the window dirty. */
+static inline void ui_rows_track_hover(ui_context_t* ctx, int32_t inside) {
+    ui_component_t* c = NULL;
+    if (inside) {
+        c = ui_component_by_id(
+            ctx, ui_find_list_view_at(ctx, ctx->root_id, ctx->pointer_x, ctx->pointer_y));
+        if (c && c->type != UI_COMPONENT_LIST_VIEW && c->type != UI_COMPONENT_TREE_VIEW)
+            c = NULL;
+    }
+    ui_component_t* prev = ui_component_by_id(ctx, ctx->hover_rows_id);
+    if (prev && prev != c && ui_rows_set_hover(prev, 0, 0, 0))
+        ui_mark_dirty(ctx);
+    ctx->hover_rows_id = c ? c->id : 0;
+    if (c && ui_rows_set_hover(c, 1, ctx->pointer_x, ctx->pointer_y))
+        ui_mark_dirty(ctx);
+}
+
 /* Find the component that should receive a click at (x, y): one the application
  * marked clickable, one whose popup_contains op claims the point, or a DROPDOWN
  * or MENU_ITEM on its own bounds regardless of the clickable flag. Returns -1
@@ -2378,6 +2677,25 @@ static inline int32_t ui_find_clickable_at(ui_context_t* ctx, int32_t id, int32_
         return c->id;
 
     return -1;
+}
+
+/* Move the button hover to the BUTTON under the pointer, or clear it when
+ * `inside` is 0. Only buttons with a hover_bg draw one; a change marks the
+ * window dirty. */
+static inline void ui_button_track_hover(ui_context_t* ctx, int32_t inside) {
+    ui_component_t* c = NULL;
+    if (inside) {
+        c = ui_component_by_id(
+            ctx, ui_find_clickable_at(ctx, ctx->root_id, ctx->pointer_x, ctx->pointer_y));
+        if (c && (c->type != UI_COMPONENT_BUTTON || !c->component_data ||
+                  !((ui_button_data_t*)c->component_data)->hover_bg))
+            c = NULL;
+    }
+    const int32_t id = c ? c->id : 0;
+    if (id != ctx->hover_button_id) {
+        ctx->hover_button_id = id;
+        ui_mark_dirty(ctx);
+    }
 }
 
 /* Dispatch one received IPC message into the UI.
@@ -2433,6 +2751,12 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
      * Pointer coordinates are relative to the focused popup, not necessarily
      * the deepest open submenu. Hover-preview submenus can be open without
      * taking focus, so routing by hierarchy depth misinterprets coordinates. */
+    /* No pointer event follows the pointer out of the window; losing focus is
+     * the nearest signal that it went elsewhere. */
+    if (msg->arg1 == GFX_EVENT_FOCUS_LOST && (int32_t)msg->arg2 == ctx->window_id) {
+        ui_rows_track_hover(ctx, 0);
+        ui_button_track_hover(ctx, 0);
+    }
     if (msg->arg1 == GFX_EVENT_POINTER || msg->arg1 == GFX_EVENT_FOCUS_GAINED ||
         msg->arg1 == GFX_EVENT_FOCUS_LOST) {
         ui_component_t* popup_target = NULL;
@@ -2526,6 +2850,8 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
             ctx->pointer_x = ctx->width - 1;
         if (ctx->pointer_y >= ctx->height)
             ctx->pointer_y = ctx->height - 1;
+        ui_rows_track_hover(ctx, 1);
+        ui_button_track_hover(ctx, 1);
 
         const int32_t left_now = ((buttons & 1u) != 0u);
         const int32_t left_prev = ((ctx->pointer_buttons & 1u) != 0u);

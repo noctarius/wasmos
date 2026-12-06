@@ -2499,6 +2499,10 @@ linked feature documents for rationale and rollout plans.
   on the same loop, and the menu bar reads its window list and the clock as
   intents; libui makes no blocking call. `ui_draw_icon` draws Lucide icons
   from the icon font through the same cache, one icon face per size.
+  Components can be rounded, buttons carry an icon and a hover fill, and list
+  and tree views share a styled row renderer (row height, flat rows, rounded
+  selection and hover, an icon column, list columns under a header); the
+  default style keeps the classic look (`tests/unit/test_libui_style.c`).
 - Font handles are freed when the client that opened them ends (the kernel's
   `WASMOS_IPC_HANGUP` for its endpoint), and the handle table grows on the
   service's native heap instead of stopping at 16. Before, every window ever

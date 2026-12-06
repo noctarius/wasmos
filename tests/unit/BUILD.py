@@ -414,6 +414,8 @@ TESTS = [
     (RUN, 'test_libui_key_decode', []),
     (CC, 'test_libui_text_cache', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_text_cache.c')]),
     (RUN, 'test_libui_text_cache', []),
+    (CC, 'test_libui_style', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_style.c')]),
+    (RUN, 'test_libui_style', []),
     (CC, 'test_heap_native_alloc.o', ['-std=c11', '-Wno-error=c23-extensions', '-Dmalloc=hn_malloc', '-Dfree=hn_free', '-Dcalloc=hn_calloc', '-Drealloc=hn_realloc', "-I" + R('src/drivers/include'), '-c', R('src/libsys/native/heap_native.c')]),
     (CC, 'test_heap_native', [*C11, "-I" + R('src/drivers/include'), R('tests/unit/test_heap_native.c'), 'test_heap_native_alloc.o']),
     (RUN, 'test_heap_native', []),

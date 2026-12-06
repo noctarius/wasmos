@@ -45,6 +45,10 @@ ARCHIVE = f"{ARCHIVE_DIR}-macos-arm64.tar.xz"
 URL = f"{REPOSITORY}/releases/download/{RELEASE}/{ARCHIVE}"
 SHA256 = "1ee147f680bacb01a3e251138fc5885b18a688d413d774a12b444bf16d9e429f"
 
+# Written into the unpacked tree, holding the archive's SHA-256, once it is
+# complete; a tree without it (or for another archive) is unpacked again.
+COMPLETE_MARKER = ".complete"
+
 # The device a GL-capable QEMU offers, and the display each host hosts it on.
 GL_DEVICE = "virtio-gpu-gl-pci"
 GL_DISPLAY = {"Darwin": "cocoa,gl=es", "Linux": "gtk,gl=on"}
@@ -141,18 +145,33 @@ def fetch(cache_dir: Path = DEFAULT_CACHE) -> Path:
             )
         partial.replace(archive)
     target = cache_dir / ARCHIVE_DIR
-    if not (target / "bin").is_dir():
-        root = cache_dir.resolve()
-        with tarfile.open(archive, "r:xz") as tar:
-            for member in tar.getmembers():
-                dest = (cache_dir / member.name).resolve()
-                if root not in dest.parents and dest != root:
-                    raise RuntimeError(
-                        f"{ARCHIVE}: member {member.name} leaves {cache_dir}"
-                    )
-            # The "data" filter refuses absolute paths, links leaving the
-            # directory and device files (PEP 706), beside the check above.
-            tar.extractall(cache_dir, filter="data")
+    marker = target / COMPLETE_MARKER
+    if not marker.is_file() or marker.read_text().strip() != SHA256:
+        # Unpacked into a staging directory, marked complete, then moved into
+        # place: an interrupted unpack leaves only the staging directory, which
+        # the next fetch discards, never a partial tree it would call ready.
+        staging = Path(tempfile.mkdtemp(prefix=".unpack-", dir=cache_dir))
+        try:
+            root = staging.resolve()
+            with tarfile.open(archive, "r:xz") as tar:
+                for member in tar.getmembers():
+                    dest = (staging / member.name).resolve()
+                    if root not in dest.parents and dest != root:
+                        raise RuntimeError(
+                            f"{ARCHIVE}: member {member.name} leaves {cache_dir}"
+                        )
+                # The "data" filter refuses absolute paths, links leaving the
+                # directory and device files (PEP 706), beside the check above.
+                tar.extractall(staging, filter="data")
+            unpacked = staging / ARCHIVE_DIR
+            if not (unpacked / "bin").is_dir():
+                raise RuntimeError(f"{ARCHIVE}: no {ARCHIVE_DIR}/bin in the archive")
+            (unpacked / COMPLETE_MARKER).write_text(SHA256 + "\n")
+            if target.exists():
+                shutil.rmtree(target)
+            unpacked.replace(target)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
     print(f"qemu_gl: {target} ready ({RELEASE})")
     return target
 

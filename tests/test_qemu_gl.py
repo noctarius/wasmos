@@ -134,6 +134,24 @@ class QemuGlFetchTest(unittest.TestCase):
         self.assertFalse((self.cache / qemu_gl.ARCHIVE_DIR).exists())
         self.assertEqual(os.listdir(self.cache), [])
 
+    # Regression: 2026-12-06-qemu-gl-partial-unpack (Copilot review, #134) -- an
+    # extraction interrupted after creating bin/ left a partial tree that every
+    # later fetch took for a finished one, so rerunning fetch-qemu-gl could not
+    # repair it.
+    def test_an_interrupted_unpack_is_redone_by_the_next_fetch(self) -> None:
+        data = self._archive(
+            {f"{qemu_gl.ARCHIVE_DIR}/bin/qemu-system-aarch64": b"#!/bin/sh\n"}
+        )
+        pinned = hashlib.sha256(data).hexdigest()
+        self._fetch(data, pinned)
+        binary = self.cache / qemu_gl.ARCHIVE_DIR / "bin" / "qemu-system-aarch64"
+        # What an interrupted extraction leaves: the directories, not the files.
+        binary.unlink()
+        for marker in (self.cache / qemu_gl.ARCHIVE_DIR).glob(".complete*"):
+            marker.unlink()
+        self._fetch(data, pinned)
+        self.assertTrue(binary.is_file(), "a partial unpack was reported ready")
+
     def test_a_member_leaving_the_cache_directory_is_refused(self) -> None:
         data = self._archive({"../escaped": b"x", f"{qemu_gl.ARCHIVE_DIR}/bin/q": b"x"})
         with self.assertRaises(RuntimeError):

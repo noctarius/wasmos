@@ -2,6 +2,16 @@
 
 from wasmos_rules import guest, install
 
+# The slot table is an idtable (src/shared), linked with the libc-heap
+# allocator; see src/services/supervisor/BUILD.py for the include rules.
+SHARED = [
+    "list.c",
+    "list_linked.c",
+    "list_array_chunk.c",
+    "idtable.c",
+    "container_alloc_libc.c",
+]
+
 # Kconfig's "Keyboard layout" choice -> the layout file under
 # scripts/system/keymaps, installed at /boot/system/keymaps.
 KEYMAPS = {
@@ -14,7 +24,24 @@ def build(b):
     keymap = next(
         (name for sym, name in KEYMAPS.items() if b.cfg.get(sym, False)), "us-qwerty"
     )
-    flags = [f'-DVT_KEYMAP_PATH="/boot/system/keymaps/{keymap}.kmap"']
-    wap = guest(b, "vt", [b.src("vt_main.c"), b.src("vt_outmux.c")], flags=flags)
+    shared = b.root / "src/shared"
+    flags = [
+        f'-DVT_KEYMAP_PATH="/boot/system/keymaps/{keymap}.kmap"',
+        "-iquote",
+        str(shared),
+        "-iquote",
+        str(b.root / "abi/generated/c"),
+    ]
+    wap = guest(
+        b,
+        "vt",
+        [
+            b.src("vt_main.c"),
+            b.src("vt_outmux.c"),
+            b.src("vt_slots.c"),
+            *(shared / s for s in SHARED),
+        ],
+        flags=flags,
+    )
     install(b, "system/services/vt.wap", wap)
     install(b, "apps/vt.wap", wap)

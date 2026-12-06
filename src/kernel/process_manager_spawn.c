@@ -423,7 +423,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
          * run from a shell lands on that shell's slot and a service started by
          * init stays kernel log. */
         if ((desc.flags & WASMOS_APP_FLAG_WANTS_TTY) != 0u) {
-            process->ctty = (uint8_t)si->tty;
+            process->ctty = si->tty;
         }
         si->module_count = g_pm.module_count;
         si->module_index = g_pm.init_module_index;

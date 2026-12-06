@@ -26,6 +26,14 @@ typedef struct {
  * input_line/input_history hold canonical-mode line editing state.
  * csi_params[] holds up to 8 numeric CSI parameters. */
 typedef struct {
+    /* Number of the slot that holds this tty (vt_slots.h); set when the slot is
+     * allocated and never changed. */
+    uint32_t slot;
+    /* The tty's text geometry; the grid's row stride is `cols`.  A slot the vt
+     * renders on the framebuffer follows the framebuffer's geometry; a pseudo
+     * slot has the geometry its master gives it (vt_slots.h). */
+    uint16_t cols;
+    uint16_t rows;
     uint16_t cursor_row;
     uint16_t cursor_col;
     uint16_t cursor_saved_row; /* saved by ESC 7 / CSI s */
@@ -59,8 +67,10 @@ typedef struct {
 
 /* The tty slot model.
  *
- * The vt owns VT_MAX_TTYS slots, indexed 0..VT_MAX_TTYS-1 and selected by the
- * user with Ctrl+Shift+F1..F4 or by a client sending VT_IPC_SWITCH_TTY.  Exactly
+ * The vt's slots live in a growable table (vt_slots.h) and are named by
+ * number.  The VT_FIXED_SLOTS fixed slots, 0..VT_FIXED_SLOTS-1, exist from init
+ * for the vt's lifetime and are selected by the user with Ctrl+Shift+F1..F4 or
+ * by a client sending VT_IPC_SWITCH_TTY.  Exactly
  * one slot is *visible* (rendered to the framebuffer) at a time; every slot
  * keeps a full cell grid and a live input queue whether or not it is visible.
  *
@@ -93,14 +103,14 @@ typedef struct {
  * The vt is the system's only keymap decoder: it consumes raw set-1 scancodes
  * from the `kbd` driver and everything downstream — text slots and the
  * compositor alike — sees decoded characters. */
-#define VT_MAX_TTYS 4u
+#define VT_FIXED_SLOTS 4u
 /* Text geometry until the framebuffer reports its own, and for good when there
  * is no framebuffer or its geometry query fails. */
 #define VT_COLS_DEFAULT 80u
 #define VT_ROWS_DEFAULT 25u
 /* Hard ceiling on a queried geometry.  Every slot's grid is allocated at this
- * size (VT_MAX_TTYS * VT_MAX_COLS * VT_MAX_ROWS * sizeof(vt_cell_t)), so raising
- * them raises the service's memory floor. */
+ * size (VT_MAX_COLS * VT_MAX_ROWS * sizeof(vt_cell_t) per slot), so raising
+ * them raises the memory every slot costs. */
 #define VT_MAX_COLS 160u
 #define VT_MAX_ROWS 64u
 
@@ -112,15 +122,6 @@ typedef struct {
 #define VT_FB_SWITCH_CTRL_RETRIES 8192u
 #define VT_FB_SWITCH_CELL_RETRIES 4096u
 #define VT_IPC_REPLY_RETRIES 1024u
-
-/* Reason recorded in g_alloc_failure when a cell-grid allocation fails; logged
- * by vt_log_alloc_failure. */
-enum {
-    VT_ALLOC_FAIL_NONE = 0,
-    VT_ALLOC_FAIL_ALIGN = 1,
-    VT_ALLOC_FAIL_OVERFLOW = 2,
-    VT_ALLOC_FAIL_GROW = 3
-};
 
 /* Codes passed to wasmos_debug_mark for TTY-switch and writer-registration
  * tracing.  0xA4/0xA5 marked dropped VT_IPC_WRITE_REQ chunks and stay unused. */

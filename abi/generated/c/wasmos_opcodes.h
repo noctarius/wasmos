@@ -705,6 +705,33 @@ enum {
      * slot answers WASMOS_ERR_VT_BAD_TTY_ID.  RESP arg0=the bound slot.
      */
     VT_IPC_BIND_SERIAL_REQ = 0x708,
+    /* Allocate a pseudo slot owned by the sender.  No arguments.  RESP
+     * arg0=the slot number (32-bit, carried as the argument word's bits).
+     */
+    VT_PTY_OPEN_REQ = 0x709,
+    /* Lend the slot its grid buffer: arg0=slot, arg1=buffer_id of a buffer the
+     * master owns and has lent the vt WRITE.  The buffer starts with a
+     * vt_pty_grid_header_t whose cols/rows the master has set; the vt re-lays
+     * the slot to that geometry.  Re-attach with a new buffer to resize.  RESP
+     * arg0=slot.
+     */
+    VT_PTY_ATTACH_REQ = 0x70A,
+    /* Copy the slot's cells, cursor and a new generation into its attached
+     * grid buffer and clear its dirty state: arg0=slot.  RESP arg0=the
+     * generation written.
+     */
+    VT_PTY_FETCH_REQ = 0x70B,
+    /* Feed bytes into the slot's line discipline, as serial input would be:
+     * a vt_pty_input_t descriptor followed by its bytes, arg0=buffer_id,
+     * arg1=byte offset, arg2=size, in a buffer the master owns and has lent
+     * the vt READ.  RESP arg0=bytes taken.
+     */
+    VT_PTY_INPUT_REQ = 0x70C,
+    /* Close the slot: arg0=slot.  The vt hangs up the slot's reader and
+     * writer and frees it.  A master's end is handled the same way.  RESP
+     * arg0=slot.
+     */
+    VT_PTY_CLOSE_REQ = 0x70D,
     VT_IPC_RESP = 0x780,
     /* vt -> a slot's registered reader: input is available on your slot; drain
      * it with VT_IPC_READ_REQ.  Fire-and-forget (request_id 0), arg0=slot.
@@ -729,6 +756,11 @@ enum {
      * message, which strands klog on screen while the system is quiet.
      */
     VT_IPC_KLOG_NOTIFY = 0x784,
+    /* vt -> a pseudo slot's master: the slot's grid changed since the last
+     * VT_PTY_FETCH_REQ.  Fire-and-forget, arg0=slot.  Edge-triggered: sent once,
+     * then not again until the master has fetched.
+     */
+    VT_PTY_DIRTY = 0x785,
     VT_IPC_ERROR = 0x7FF,
 };
 
@@ -1733,11 +1765,17 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x706: return "VT_IPC_SET_MODE_REQ";
         case 0x707: return "VT_IPC_SERIAL_INPUT_REQ";
         case 0x708: return "VT_IPC_BIND_SERIAL_REQ";
+        case 0x709: return "VT_PTY_OPEN_REQ";
+        case 0x70A: return "VT_PTY_ATTACH_REQ";
+        case 0x70B: return "VT_PTY_FETCH_REQ";
+        case 0x70C: return "VT_PTY_INPUT_REQ";
+        case 0x70D: return "VT_PTY_CLOSE_REQ";
         case 0x780: return "VT_IPC_RESP";
         case 0x781: return "VT_IPC_INPUT_NOTIFY";
         case 0x782: return "VT_IPC_KEY_FORWARD";
         case 0x783: return "VT_IPC_VIS_NOTIFY";
         case 0x784: return "VT_IPC_KLOG_NOTIFY";
+        case 0x785: return "VT_PTY_DIRTY";
         case 0x7FF: return "VT_IPC_ERROR";
         default: return "UNKNOWN";
         }

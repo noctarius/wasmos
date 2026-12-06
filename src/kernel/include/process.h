@@ -244,7 +244,7 @@ typedef struct process {
      * case that output is kernel log.  Set once at spawn by the process manager
      * -- the allocated tty for a wants_tty child, the requester's otherwise --
      * and never changed.  docs/architecture/19-virtual-terminal.md. */
-    uint8_t ctty;
+    uint32_t ctty;
 } process_t;
 
 /* Snapshot filled by process_info_at_stats for `ps`-style reporting. Every

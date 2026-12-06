@@ -219,6 +219,14 @@ enum {
     WASMOS_ERR_VT_SWITCH_REPLAY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 7), /* tty switch could not replay the cell buffer */
     WASMOS_ERR_VT_SWITCH_MODE_ON = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 8), /* deprecated: the framebuffer no longer has a console mode to re-enable */
     WASMOS_ERR_VT_SERIAL_SLOT_GUI = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 9), /* slot 0 is the GUI slot and cannot be bound to the serial console */
+    WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 10), /* a pseudo slot is rendered by its master and cannot become the visible slot */
+    WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 11), /* a pseudo slot is rendered by its master and cannot be bound to the serial console */
+    WASMOS_ERR_VT_PTY_NO_SLOT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 12), /* no pseudo slot could be allocated: the slot table or the vt's memory is exhausted */
+    WASMOS_ERR_VT_PTY_NOT_OWNER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 13), /* the sender is not the master that opened this pseudo slot */
+    WASMOS_ERR_VT_PTY_NOT_PSEUDO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 14), /* the slot exists but is not a pseudo slot */
+    WASMOS_ERR_VT_PTY_BAD_GRID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 15), /* the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry */
+    WASMOS_ERR_VT_PTY_NOT_ATTACHED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 16), /* the pseudo slot has no grid buffer attached */
+    WASMOS_ERR_VT_PTY_BAD_INPUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 17), /* the input descriptor cannot be read or does not fit the size it was sent with */
     WASMOS_ERR_CHARDEV_NO_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 1), /* no byte is buffered yet (retryable) */
     WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 2), /* unknown or unsupported request type */
     WASMOS_ERR_HRNG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_HRNG, 1), /* invalid request arguments (byte count or buffer) */
@@ -615,6 +623,14 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_SWITCH_REPLAY: return "vt.SWITCH_REPLAY";
     case WASMOS_ERR_VT_SWITCH_MODE_ON: return "vt.SWITCH_MODE_ON";
     case WASMOS_ERR_VT_SERIAL_SLOT_GUI: return "vt.SERIAL_SLOT_GUI";
+    case WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO: return "vt.SWITCH_SLOT_PSEUDO";
+    case WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO: return "vt.SERIAL_SLOT_PSEUDO";
+    case WASMOS_ERR_VT_PTY_NO_SLOT: return "vt.PTY_NO_SLOT";
+    case WASMOS_ERR_VT_PTY_NOT_OWNER: return "vt.PTY_NOT_OWNER";
+    case WASMOS_ERR_VT_PTY_NOT_PSEUDO: return "vt.PTY_NOT_PSEUDO";
+    case WASMOS_ERR_VT_PTY_BAD_GRID: return "vt.PTY_BAD_GRID";
+    case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "vt.PTY_NOT_ATTACHED";
+    case WASMOS_ERR_VT_PTY_BAD_INPUT: return "vt.PTY_BAD_INPUT";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "chardev.NO_DATA";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "chardev.UNSUPPORTED_REQUEST";
     case WASMOS_ERR_HRNG_INVALID: return "hrng.INVALID";
@@ -942,6 +958,14 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_SWITCH_REPLAY: return "tty switch could not replay the cell buffer";
     case WASMOS_ERR_VT_SWITCH_MODE_ON: return "deprecated: the framebuffer no longer has a console mode to re-enable";
     case WASMOS_ERR_VT_SERIAL_SLOT_GUI: return "slot 0 is the GUI slot and cannot be bound to the serial console";
+    case WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO: return "a pseudo slot is rendered by its master and cannot become the visible slot";
+    case WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO: return "a pseudo slot is rendered by its master and cannot be bound to the serial console";
+    case WASMOS_ERR_VT_PTY_NO_SLOT: return "no pseudo slot could be allocated: the slot table or the vt's memory is exhausted";
+    case WASMOS_ERR_VT_PTY_NOT_OWNER: return "the sender is not the master that opened this pseudo slot";
+    case WASMOS_ERR_VT_PTY_NOT_PSEUDO: return "the slot exists but is not a pseudo slot";
+    case WASMOS_ERR_VT_PTY_BAD_GRID: return "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry";
+    case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "the pseudo slot has no grid buffer attached";
+    case WASMOS_ERR_VT_PTY_BAD_INPUT: return "the input descriptor cannot be read or does not fit the size it was sent with";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_HRNG_INVALID: return "invalid request arguments (byte count or buffer)";

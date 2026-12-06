@@ -637,6 +637,28 @@ pub const VT_IPC_SERIAL_INPUT_REQ: i32 = 0x707;
 /// slot and is refused (WASMOS_ERR_VT_SERIAL_SLOT_GUI); an out-of-range
 /// slot answers WASMOS_ERR_VT_BAD_TTY_ID.  RESP arg0=the bound slot.
 pub const VT_IPC_BIND_SERIAL_REQ: i32 = 0x708;
+/// Allocate a pseudo slot owned by the sender.  No arguments.  RESP
+/// arg0=the slot number (32-bit, carried as the argument word's bits).
+pub const VT_PTY_OPEN_REQ: i32 = 0x709;
+/// Lend the slot its grid buffer: arg0=slot, arg1=buffer_id of a buffer the
+/// master owns and has lent the vt WRITE.  The buffer starts with a
+/// vt_pty_grid_header_t whose cols/rows the master has set; the vt re-lays
+/// the slot to that geometry.  Re-attach with a new buffer to resize.  RESP
+/// arg0=slot.
+pub const VT_PTY_ATTACH_REQ: i32 = 0x70A;
+/// Copy the slot's cells, cursor and a new generation into its attached
+/// grid buffer and clear its dirty state: arg0=slot.  RESP arg0=the
+/// generation written.
+pub const VT_PTY_FETCH_REQ: i32 = 0x70B;
+/// Feed bytes into the slot's line discipline, as serial input would be:
+/// a vt_pty_input_t descriptor followed by its bytes, arg0=buffer_id,
+/// arg1=byte offset, arg2=size, in a buffer the master owns and has lent
+/// the vt READ.  RESP arg0=bytes taken.
+pub const VT_PTY_INPUT_REQ: i32 = 0x70C;
+/// Close the slot: arg0=slot.  The vt hangs up the slot's reader and
+/// writer and frees it.  A master's end is handled the same way.  RESP
+/// arg0=slot.
+pub const VT_PTY_CLOSE_REQ: i32 = 0x70D;
 pub const VT_IPC_RESP: i32 = 0x780;
 /// vt -> a slot's registered reader: input is available on your slot; drain
 /// it with VT_IPC_READ_REQ.  Fire-and-forget (request_id 0), arg0=slot.
@@ -657,6 +679,10 @@ pub const VT_IPC_VIS_NOTIFY: i32 = 0x783;
 /// Without this doorbell an idle vt drains only on the next unrelated
 /// message, which strands klog on screen while the system is quiet.
 pub const VT_IPC_KLOG_NOTIFY: i32 = 0x784;
+/// vt -> a pseudo slot's master: the slot's grid changed since the last
+/// VT_PTY_FETCH_REQ.  Fire-and-forget, arg0=slot.  Edge-triggered: sent once,
+/// then not again until the master has fetched.
+pub const VT_PTY_DIRTY: i32 = 0x785;
 pub const VT_IPC_ERROR: i32 = 0x7FF;
 
 // serial (0x500..0x5FF)

@@ -206,6 +206,14 @@ const (
 	WASMOS_ERR_VT_SWITCH_REPLAY int32 = -0x00080007 // tty switch could not replay the cell buffer
 	WASMOS_ERR_VT_SWITCH_MODE_ON int32 = -0x00080008 // deprecated: the framebuffer no longer has a console mode to re-enable
 	WASMOS_ERR_VT_SERIAL_SLOT_GUI int32 = -0x00080009 // slot 0 is the GUI slot and cannot be bound to the serial console
+	WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO int32 = -0x0008000A // a pseudo slot is rendered by its master and cannot become the visible slot
+	WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO int32 = -0x0008000B // a pseudo slot is rendered by its master and cannot be bound to the serial console
+	WASMOS_ERR_VT_PTY_NO_SLOT int32 = -0x0008000C // no pseudo slot could be allocated: the slot table or the vt's memory is exhausted
+	WASMOS_ERR_VT_PTY_NOT_OWNER int32 = -0x0008000D // the sender is not the master that opened this pseudo slot
+	WASMOS_ERR_VT_PTY_NOT_PSEUDO int32 = -0x0008000E // the slot exists but is not a pseudo slot
+	WASMOS_ERR_VT_PTY_BAD_GRID int32 = -0x0008000F // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
+	WASMOS_ERR_VT_PTY_NOT_ATTACHED int32 = -0x00080010 // the pseudo slot has no grid buffer attached
+	WASMOS_ERR_VT_PTY_BAD_INPUT int32 = -0x00080011 // the input descriptor cannot be read or does not fit the size it was sent with
 	WASMOS_ERR_CHARDEV_NO_DATA int32 = -0x00090001 // no byte is buffered yet (retryable)
 	WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST int32 = -0x00090002 // unknown or unsupported request type
 	WASMOS_ERR_HRNG_INVALID int32 = -0x000E0001 // invalid request arguments (byte count or buffer)
@@ -784,6 +792,22 @@ func WasmosStrerror(c int32) string {
 		return "deprecated: the framebuffer no longer has a console mode to re-enable"
 	case WASMOS_ERR_VT_SERIAL_SLOT_GUI:
 		return "slot 0 is the GUI slot and cannot be bound to the serial console"
+	case WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO:
+		return "a pseudo slot is rendered by its master and cannot become the visible slot"
+	case WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO:
+		return "a pseudo slot is rendered by its master and cannot be bound to the serial console"
+	case WASMOS_ERR_VT_PTY_NO_SLOT:
+		return "no pseudo slot could be allocated: the slot table or the vt's memory is exhausted"
+	case WASMOS_ERR_VT_PTY_NOT_OWNER:
+		return "the sender is not the master that opened this pseudo slot"
+	case WASMOS_ERR_VT_PTY_NOT_PSEUDO:
+		return "the slot exists but is not a pseudo slot"
+	case WASMOS_ERR_VT_PTY_BAD_GRID:
+		return "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry"
+	case WASMOS_ERR_VT_PTY_NOT_ATTACHED:
+		return "the pseudo slot has no grid buffer attached"
+	case WASMOS_ERR_VT_PTY_BAD_INPUT:
+		return "the input descriptor cannot be read or does not fit the size it was sent with"
 	case WASMOS_ERR_CHARDEV_NO_DATA:
 		return "no byte is buffered yet (retryable)"
 	case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST:

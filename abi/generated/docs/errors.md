@@ -212,6 +212,14 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_SWITCH_REPLAY` | -0x00080007 | tty switch could not replay the cell buffer |
 | `WASMOS_ERR_VT_SWITCH_MODE_ON` | -0x00080008 | deprecated: the framebuffer no longer has a console mode to re-enable |
 | `WASMOS_ERR_VT_SERIAL_SLOT_GUI` | -0x00080009 | slot 0 is the GUI slot and cannot be bound to the serial console |
+| `WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO` | -0x0008000A | a pseudo slot is rendered by its master and cannot become the visible slot |
+| `WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO` | -0x0008000B | a pseudo slot is rendered by its master and cannot be bound to the serial console |
+| `WASMOS_ERR_VT_PTY_NO_SLOT` | -0x0008000C | no pseudo slot could be allocated: the slot table or the vt's memory is exhausted |
+| `WASMOS_ERR_VT_PTY_NOT_OWNER` | -0x0008000D | the sender is not the master that opened this pseudo slot |
+| `WASMOS_ERR_VT_PTY_NOT_PSEUDO` | -0x0008000E | the slot exists but is not a pseudo slot |
+| `WASMOS_ERR_VT_PTY_BAD_GRID` | -0x0008000F | the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry |
+| `WASMOS_ERR_VT_PTY_NOT_ATTACHED` | -0x00080010 | the pseudo slot has no grid buffer attached |
+| `WASMOS_ERR_VT_PTY_BAD_INPUT` | -0x00080011 | the input descriptor cannot be read or does not fit the size it was sent with |
 
 ### `chardev` (domain 9) — character-device sample driver failures
 

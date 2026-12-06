@@ -67,7 +67,10 @@ static int32_t g_fs_endpoint = -1;
 static int32_t g_devmgr_endpoint = -1;
 static int32_t g_proc_endpoint = -1;
 static int32_t g_vt_endpoint = -1;
-static int32_t g_home_tty = 1;
+/* The controlling slot this shell reads and registers on: a 32-bit vt slot
+ * number (docs/architecture/19-virtual-terminal.md), sent over IPC as the bits
+ * of an argument word. */
+static uint32_t g_home_tty = 1;
 static int32_t g_request_id = 1;
 /* Select set over the CLI's own endpoints, used to park when idle instead of
  * yield-spinning.  Input arrives as a VT_IPC_INPUT_NOTIFY push on the CLI's VT
@@ -862,7 +865,7 @@ static int cli_switch_tty(int32_t tty, int wait_resp, int32_t* out_error) {
 }
 
 static int cli_register_vt_writer(void) {
-    if (g_vt_endpoint < 0 || g_vt_client_endpoint < 0 || g_home_tty < 0) {
+    if (g_vt_endpoint < 0 || g_vt_client_endpoint < 0) {
         return -1;
     }
     int32_t req_id = g_request_id++;
@@ -870,7 +873,7 @@ static int cli_register_vt_writer(void) {
                                                 g_vt_client_endpoint,
                                                 VT_IPC_REGISTER_WRITER,
                                                 req_id,
-                                                g_home_tty,
+                                                (int32_t)g_home_tty,
                                                 0,
                                                 0,
                                                 0,
@@ -975,7 +978,8 @@ static int32_t cli_vt_read_char(char* out_ch) {
      * cancels it when it gives up, so a dropped read costs at most that
      * character, never a later one. */
     wasmos_ipc_message_t reply;
-    if (cli_vt_call(VT_IPC_READ_REQ, g_home_tty, 0, 0, 0, &reply, CLI_VT_RESP_RETRIES) != 0) {
+    if (cli_vt_call(VT_IPC_READ_REQ, (int32_t)g_home_tty, 0, 0, 0, &reply, CLI_VT_RESP_RETRIES) !=
+        0) {
         return -1;
     }
     if (reply.type != VT_IPC_RESP) {
@@ -2144,8 +2148,12 @@ static void cli_phase_init_step(int32_t proc_endpoint, int32_t home_tty_arg) {
         (void)wasmos_ipc_select_add(g_idle_select, g_reply_endpoint);
         (void)wasmos_ipc_select_add(g_idle_select, g_vt_client_endpoint);
     }
-    if (home_tty_arg >= 1 && home_tty_arg <= 3) {
-        g_home_tty = home_tty_arg;
+    /* The shell's slot is whatever the spawn-info names: a fixed text slot or a
+     * pseudo slot the vt allocated later, so there is no upper bound. Slot 0 is
+     * the GUI slot and has no text input; a shell handed it, or no slot at all,
+     * runs on the system console. */
+    if ((uint32_t)home_tty_arg != 0u) {
+        g_home_tty = (uint32_t)home_tty_arg;
     } else {
         g_home_tty = 1;
     }

@@ -238,6 +238,16 @@ domains:
       - { name: SWITCH_REPLAY,       description: "tty switch could not replay the cell buffer" }
       - { name: SWITCH_MODE_ON,      description: "deprecated: the framebuffer no longer has a console mode to re-enable" }
       - { name: SERIAL_SLOT_GUI,     description: "slot 0 is the GUI slot and cannot be bound to the serial console" }
+      # Pseudo slots (doc 19, "Pseudo Slots"): rendered by their master, never by the vt.
+      - { name: SWITCH_SLOT_PSEUDO,  description: "a pseudo slot is rendered by its master and cannot become the visible slot" }
+      - { name: SERIAL_SLOT_PSEUDO,  description: "a pseudo slot is rendered by its master and cannot be bound to the serial console" }
+      # VT_PTY_* (the pseudo-slot master protocol, abi/opcodes.yaml).
+      - { name: PTY_NO_SLOT,         description: "no pseudo slot could be allocated: the slot table or the vt's memory is exhausted" }
+      - { name: PTY_NOT_OWNER,       description: "the sender is not the master that opened this pseudo slot" }
+      - { name: PTY_NOT_PSEUDO,      description: "the slot exists but is not a pseudo slot" }
+      - { name: PTY_BAD_GRID,        description: "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry" }
+      - { name: PTY_NOT_ATTACHED,    description: "the pseudo slot has no grid buffer attached" }
+      - { name: PTY_BAD_INPUT,       description: "the input descriptor cannot be read or does not fit the size it was sent with" }
 
   chardev:
     id: 9

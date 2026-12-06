@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import font_sources
+import qemu_gl
 from toolchains import arch
 from wasmos_rules import doom_extra_wads, doom_wad_pack
 
@@ -506,6 +507,70 @@ def esp(b, initfs_img):
     return "esp.stamp"
 
 
+def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
+    """run-qemu-3d: run-qemu-ui on a QEMU that offers virtio-gpu-gl-pci, with the
+    GL device as the display and a GL-hosting -display (scripts/qemu_gl.py).
+    configure records that QEMU (tools qemu-gl / qemu-gl-aarch64); without one
+    the target prints what to install, and fetch-qemu-gl fetches the pinned macOS
+    build into <repo>/.cache/qemu-gl and re-runs configure to pick it up. On
+    macOS that build has no vvfat, so the ESP is packed into run/esp-3d.img
+    (hdiutil) instead of attached as fat:rw:; the image is rebuilt from the ESP
+    tree, so a guest's writes to it last only until the next build."""
+    tools, out, root = b.tools, b.out, b.root
+    py = tools["python"]
+    helper = root / "scripts/qemu_gl.py"
+    host_os = tools.get("host-os", "")
+    b.run_target(
+        "fetch-qemu-gl",
+        [[py, helper, "fetch"], [py, root / "configure", out]],
+        description="fetch the 3D (virgl) QEMU",
+    )
+    gl_qemu = tools.get(
+        "qemu-gl-aarch64" if machine.name == "aarch64" else "qemu-gl", ""
+    )
+    gl_display = qemu_gl.gl_display(host_os)
+    b.regen_on(helper)
+    if not gl_qemu or not gl_display:
+        b.run_target(
+            "run-qemu-3d",
+            [py, helper, "hint", machine.name, "--qemu", qemu_bin, "--builddir", out],
+            description="QEMU (3D)",
+        )
+        return
+    size = f",xres={b.cfg.WASMOS_DISPLAY_WIDTH},yres={b.cfg.WASMOS_DISPLAY_HEIGHT}"
+    plain = interactive_display(machine, b.cfg)
+    cmd = [gl_qemu if a == qemu_bin else a for a in display]
+    # Drop the 2D display device and any -display the 2D target chose.
+    for i in range(len(cmd) - len(plain) + 1):
+        if plain and cmd[i : i + len(plain)] == plain:
+            del cmd[i : i + len(plain)]
+            break
+    while "-display" in cmd:
+        i = cmd.index("-display")
+        del cmd[i : i + 2]
+    gl = ["-device", "virtio-gpu-gl-pci" + size]
+    if machine.name == "x86_64":
+        gl = ["-vga", "none", *gl]
+    full_grab = ",full-grab=on" if b.cfg.WASMOS_QEMU_FULL_GRAB else ""
+    cmd = [cmd[0], *gl, "-display", gl_display + full_grab, *cmd[1:]]
+    deps = [esp_stamp, *run_images]
+    if host_os == "Darwin":
+        image = out / "run/esp-3d.img"
+        b.command(
+            [image],
+            [py, helper, "esp-image", "--src", out / "esp", "--out", image],
+            implicit=[esp_stamp, helper],
+            description="ESP image for run-qemu-3d",
+        )
+        esp_drive = f"format=raw,file=fat:rw:{out / 'esp'}"
+        cmd = [f"format=raw,file={image}" if a == esp_drive else a for a in cmd]
+        # TODO(qemu-gl-esp-writes): the guest writes into the image, which the
+        # next build replaces; a 3D session does not keep ESP changes the way
+        # run-qemu's fat:rw: directory does.
+        deps.append(image)
+    b.run_target("run-qemu-3d", cmd, deps=deps, description="QEMU (3D)")
+
+
 def run_targets(b, esp_stamp, images):
     tools, out, root = b.tools, b.out, b.root
     machine = arch(b.cfg)
@@ -669,6 +734,8 @@ def run_targets(b, esp_stamp, images):
         deps=[esp_stamp, *run_images],
         description="QEMU (display)",
     )
+
+    run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images)
 
     # Marker tests a ring-3 test configuration answers (WASMOS_RING3_SMOKE,
     # WASMOS_PM_TEST_HOOKS); run them in such a tree, or through the

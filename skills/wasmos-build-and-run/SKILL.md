@@ -108,6 +108,10 @@ QEMU (need OVMF; **never run two in parallel** — they share `<dir>/esp/`):
   `WASMOS_TEST_BATTERY=<name>` runs one battery of `tests/batteries.json`.
 - `run-qemu-ui-test` — graphics UI smoke.
 - `run-qemu` / `run-qemu-ui` — interactive serial / graphics boot.
+- `run-qemu-3d` — `run-qemu-ui` on a virgl QEMU with `virtio-gpu-gl-pci` (3D
+  work); `fetch-qemu-gl` fetches the pinned macOS build into `.cache/qemu-gl`.
+  configure says which QEMU it found. That macOS build has no vvfat: the ESP is
+  attached as `run/esp-3d.img`, never `fat:rw:`.
 - `run-qemu-debug` — paused QEMU + GDB stub on `QEMU_GDB_PORT` (default 1234).
 - `run-qemu-sched-stress-test` — SMP scheduler stress; needs
   `WASMOS_SCHED_SMP_STRESS=y`.

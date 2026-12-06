@@ -220,7 +220,8 @@
         "test_configure_cli.py",
         "test_display_probe_binary.py",
         "test_make_wasmos_app_capabilities.py",
-        "test_manifest_aot.py"
+        "test_manifest_aot.py",
+        "test_qemu_gl.py"
       ]
     }
   ]

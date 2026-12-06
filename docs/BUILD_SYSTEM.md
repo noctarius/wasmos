@@ -142,6 +142,7 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Applications | `WASMOS_DEMO_APPS` | `y` | install gfx_smoke and the calculator, which sysinit starts when present |
 | Applications > Games | `WASMOS_GAMES_IMAGE`, the `WASMOS_GAMES_WAD_*` choice, `WASMOS_GAMES_EXTRA_WAD_DIR`, `WASMOS_DOOM_IWAD` | `y`, Freedoom | `games.img` at `/games`: the downloaded WAD pack, extra WADs, Doom's default IWAD |
 | Networking | `WASMOS_NET_STATIC` / `_DHCP`, `WASMOS_NET_ADDRESS`, `_NETMASK`, `_GATEWAY`, `_DNS` | static 10.0.2.15/24 via 10.0.2.2, DNS 10.0.2.3 | generate `/boot/system/net/interfaces` for net-stack |
+| Networking | `WASMOS_TLS_CA_BUNDLE_FETCH` | `y` | download the pinned CA bundle (`scripts/fetch_ca_certs.py`) and install it as `/boot/system/net/certificates/ca-certs.pem`; off keeps the build offline and leaves net-stack without a trust store unless one is placed in the source tree |
 | Emulation (QEMU) | `WASMOS_QEMU_MEMORY_MB`, `WASMOS_QEMU_SMP_CPUS` | 512, 4 | `-m` and `-smp` for every QEMU target, the harness included (`WASMOS_QEMU_MEMORY`, `WASMOS_QEMU_SMP_COUNT`) |
 | Emulation (QEMU) | `WASMOS_QEMU_NET_USER` / `_VMNET_SHARED` / `_VMNET_BRIDGED` / `_BRIDGE` / `_NONE`, `WASMOS_QEMU_NET_IFNAME` | user | the interactive targets' NIC backend (vmnet on macOS, a bridge on Linux); the tests stay on user-mode NAT |
 | Emulation (QEMU) | `QEMU_GDB_PORT` | 1234 | `run-qemu-debug` |
@@ -412,8 +413,11 @@ alone: QEMU's `fat:rw:` backend writes `NvVars`, and tests write fixtures.
 
 `initfs.img` holds the drivers and services needed before `/boot` is mounted
 (`scripts/initfs.<arch>.toml`); hardware drivers live on the ESP and are loaded by
-device-manager afterwards. The TLS trust store is fetched on demand
-(`scripts/fetch-ca-certs.sh`); without it the ESP carries an empty placeholder.
+device-manager afterwards. The TLS trust store is the CA bundle
+`scripts/fetch_ca_certs.py` downloads (pinned by URL and SHA-256, cached in
+`<repo>/.cache/ca-certs`) when `WASMOS_TLS_CA_BUNDLE_FETCH` is set; with it off,
+the ESP carries `scripts/system/net/certificates/ca-certs.pem` when that file
+exists and an empty placeholder otherwise.
 
 The fonts under `system/fonts` are generated, not vendored. `scripts/fetch_fonts.py`
 downloads the upstream files pinned by URL and SHA-256 in

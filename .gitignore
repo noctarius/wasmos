@@ -18,7 +18,7 @@ bench/
 HANDOVER.md
 HANDOVER-*.md
 
-# Fetched CA trust bundle (produced by scripts/fetch-ca-certs.sh; not vendored).
+# A locally supplied CA trust bundle for builds with WASMOS_TLS_CA_BUNDLE_FETCH off.
 scripts/system/net/certificates/ca-certs.pem
 /out/
 

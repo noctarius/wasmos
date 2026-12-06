@@ -220,6 +220,10 @@ when the first window appears (`active_presented_window_count() > 0`,
 owns the handoff: it drives `g_overlay_locked` from `VT_IPC_VIS_NOTIFY`
 (locked while vt-0 is visible, released when a text slot is shown). The
 compositor does not unlock when the window count returns to zero.
+An FBTEXT server clears the whole framebuffer and replays the early log before
+it binds `fb`, and starts unlocked; when `fb` binds while vt-0 is visible, the
+compositor locks the overlay again and repaints the whole screen, since that
+clear may follow the last window's repaint.
 
 ---
 

@@ -90,6 +90,15 @@ class VirtioGpuBootTest(unittest.TestCase):
         )
 
     def test_the_scanout_shows_the_desktop(self) -> None:
+        """The desktop, not the text console, is what QEMU scans out.
+
+        Regression: 2026-12-06-fb-start-erases-desktop -- the FBTEXT server
+        clears the framebuffer and replays the early log when it starts; when
+        it started after the last window had opened, nothing repainted the
+        desktop and the scanout showed the early log on black (~4% of samples
+        lit). Red only when the framebuffer driver starts after gfx_smoke's
+        windows, as on CI's x86_64 wasm3 SMP runner.
+        """
         self._await_writers()
         path = os.path.join(self.tmpdir, "scanout.ppm")
         self.session.monitor.screendump(path, fmt="ppm")

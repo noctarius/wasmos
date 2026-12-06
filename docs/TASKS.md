@@ -2082,16 +2082,22 @@ Source: `architecture/19-virtual-terminal.md`,
 `architecture/23-cli-and-user-space.md`, and
 `architecture/24-environment-scopes-and-inheritance.md`.
 
-- [ ] [TEST][P2] `test_virtio_gpu.test_the_scanout_shows_the_desktop` fails
-  intermittently on CI's x86_64 wasm3 SMP graphics battery ("only ~430 sampled
-  pixels are lit: nothing reached the scanout", threshold 2534). On one tree
-  (PR #124 at 7d0e0cd3a, identical to main's 11b5e9b11) it failed once, passed
-  on re-run, and passed on main, so it is timing, not the change under test.
-  The case screendumps once `[virtio-gpu] presenting for client` has been
-  seen twice; on the slow wasm3 TCG runner that can precede the compositor's
-  first full desktop present. Uninvestigated: whether the wait should be on a
-  compositor present rather than on the driver's client count, or whether the
-  first presents are partial.
+- [x] [BUG][P2] The desktop vanished from the scanout when the FBTEXT server
+  started after the last window had opened
+  (Regression: 2026-12-06-fb-start-erases-desktop, `tests/test_virtio_gpu.py`):
+  `fbtext_server.c` clears the whole framebuffer and replays the early log
+  before it binds `fb`, and the compositor re-locked the overlay on that bind
+  but never repainted, so only later damage (the menu bar's clock, the
+  pointer) came back and the screendump showed the early log on black (~4% of
+  samples lit). A window opened after the bind hid it with its full repaint,
+  which made it intermittent; the asynchronous libui (#129) opens gfx_smoke's
+  last window before the framebuffer driver starts on CI's x86_64 wasm3 SMP
+  runner, so `test_the_scanout_shows_the_desktop` and the mode test failed on
+  every run there. The compositor now repaints whole on an `fb` bind while
+  vt-0 is visible. Locally the ordering only arises with the framebuffer
+  driver delayed by hand (a temporary 25 s wait before its clear: red at 306 of
+  10138 samples lit, green at 10001 after the fix); there is no deterministic
+  hook that starts it late in a test.
 - [x] [BUG][P2] Keys typed before the serial driver started were lost
   (Regression: 2026-11-28-serial-typeahead-lost, `tests/test_serial_typeahead.py`):
   the 16550 driver's init cleared the receive FIFO and the PL011's cleared the

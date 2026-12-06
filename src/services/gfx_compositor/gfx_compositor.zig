@@ -616,9 +616,16 @@ fn on_fb_bound(user: ?*anyopaque, watch: [*c]sys.NativeSvcWatch, endpoint: u32) 
     g_fb_endpoint = endpoint;
     g_fb_request = send_intent(endpoint, c.FBTEXT_IPC_GEOMETRY_REQ, 0, 0, 0, 0, &on_fb_geometry);
     if (g_fb_request == 0) logMsg("[gfx] fb geometry probe failed\n");
-    // A restarted fb starts with the overlay unlocked; claim it back while the
-    // compositor's slot is the visible one.
-    if (g_overlay_locked) fb_set_overlay_lock(true);
+    // An fb server clears the whole framebuffer and replays the early log before
+    // it binds "fb" (fbtext_server.c), and a restarted one starts with the
+    // overlay unlocked. While the compositor's slot is the visible one it claims
+    // the overlay back and repaints everything that clear erased: when the fb
+    // binds after the last window has opened, no later request repaints the
+    // screen whole.
+    if (g_overlay_locked) {
+        fb_set_overlay_lock(true);
+        request_repaint_full();
+    }
 }
 
 fn on_vt_bound(user: ?*anyopaque, watch: [*c]sys.NativeSvcWatch, endpoint: u32) callconv(.c) void {
@@ -3413,35 +3420,37 @@ fn register_ipc_handlers() i32 {
 /// just cannot draw.
 ///
 /// Does not return in normal operation — it runs the event loop forever,
-/// blocking in ipc_wait when idle rather than spinning.  Returns -2 if the
-/// native ABI table does not match this build, and -1 for any other startup
-/// failure (no spawn info, endpoint or handler registration failure, name
-/// registration not sent or refused, backbuffer allocation failure) or an
-/// event-loop error.
+/// blocking in ipc_wait when idle rather than spinning.  Returns a packed
+/// WASMOS_ERR_DRIVER_* code (abi/errors.yaml) on a startup failure or an
+/// event-loop error: ABI_MISMATCH for a native ABI table that does not match
+/// this build, NO_PROC_ENDPOINT, ENDPOINT_CREATE, EVENT_LOOP for handler or
+/// watch-set setup and a failing loop, REGISTER for a "gfx" name registration
+/// not sent or refused, and WASMOS_ERR_GFX_IO for a backbuffer it cannot
+/// allocate.
 pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
     g_api = driver_api;
     if (driver_api.abi_magic != c.WASMOS_NATIVE_ABI_MAGIC or
         driver_api.abi_version != c.WASMOS_NATIVE_ABI_VERSION)
     {
-        return -2;
+        return c.WASMOS_ERR_DRIVER_ABI_MISMATCH;
     }
 
     var si: c.wasmos_spawn_info_t = undefined;
-    if (driver_api.spawn_info.?(&si, null, 0) != 0) return -1;
+    if (driver_api.spawn_info.?(&si, null, 0) != 0) return c.WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
     g_proc_endpoint = si.proc_endpoint;
-    if (g_proc_endpoint == IPC_ENDPOINT_NONE) return -1;
+    if (g_proc_endpoint == IPC_ENDPOINT_NONE) return c.WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT;
 
     g_rng_state ^= g_proc_endpoint ^ @as(u32, @intCast(@intFromPtr(driver_api)));
 
     g_gfx_endpoint = api().ipc_create_endpoint.?();
-    if (g_gfx_endpoint == IPC_ENDPOINT_NONE) return -1;
+    if (g_gfx_endpoint == IPC_ENDPOINT_NONE) return c.WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     sys.eventLoopInit(&g_ipc_loop, api(), g_gfx_endpoint, GFX_REQUEST_BASE + 0x8000);
-    if (register_ipc_handlers() != 0) return -1;
+    if (register_ipc_handlers() != 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
 
-    if (sys.svcWatchSetInit(&g_watch_set, &g_ipc_loop, g_proc_endpoint) != 0) return -1;
+    if (sys.svcWatchSetInit(&g_watch_set, &g_ipc_loop, g_proc_endpoint) != 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
     if (!register_gfx_name()) {
         logMsg("[gfx] register failed\n");
-        return -1;
+        return c.WASMOS_ERR_DRIVER_REGISTER;
     }
     start_peer_watch(&g_watch_fb, "fb", &on_fb_bound);
     // Keyboard input is routed through the vt (the compositor is the slot-0 key
@@ -3457,7 +3466,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
             ensure_backbuffer_capacity(@intCast(fb_bytes_u64)) != c.WASMOS_ERR_NONE)
         {
             logMsg("[gfx] backbuffer init failed\n");
-            return -1;
+            return c.WASMOS_ERR_GFX_IO;
         }
         g_pointer_x = @intCast(g_fb_info.framebuffer_width / 2);
         g_pointer_y = @intCast(g_fb_info.framebuffer_height / 2);
@@ -3471,7 +3480,8 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
     const GFX_IDLE_WAIT_MS: u32 = 100;
     while (true) {
         const handled = sys.eventLoopPoll(&g_ipc_loop, 32);
-        if (handled < 0 or g_register_failed) return -1;
+        if (handled < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
+        if (g_register_failed) return c.WASMOS_ERR_DRIVER_REGISTER;
         apply_font_peer_change();
         // Deliver any events the dispatched messages queued (input, focus,
         // resize, close) to their owner endpoints as GFX_IPC_PUSH_EVENT.

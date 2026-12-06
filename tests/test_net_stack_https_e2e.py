@@ -204,17 +204,23 @@ class NetStackHttpsE2ETest(unittest.TestCase):
         session = self.session
         self.assertTrue(
             session.expect(b"[net-stack] eth0 10.0.2.15/24 ready", timeout_s=90),
-            "net-stack interface not ready",
+            f"net-stack interface not ready\n--- tail ---\n{session.tail()}",
         )
         self.assertTrue(
             session.expect(b"[net-stack] tls: CA trust store loaded", timeout_s=60),
-            "net-stack CA trust store not loaded",
+            f"net-stack CA trust store not loaded\n--- tail ---\n{session.tail()}",
         )
         # TLS opens are refused until net-stack has seeded from the entropy
         # device, which registers independently of the CA store.
         self.assertTrue(
             session.expect(b"[net-stack] tls: entropy seeded", timeout_s=60),
-            "net-stack never seeded its TLS entropy",
+            "net-stack never seeded its TLS entropy\n--- entropy lines ---\n"
+            + "\n".join(
+                line.decode("utf-8", "replace")
+                for line in bytes(session.buf).splitlines()
+                if b"virtio-rng" in line or b"hrng" in line or b"entropy" in line
+            )
+            + f"\n--- tail ---\n{session.tail()}",
         )
         target = "https://10.0.2.2:%d/hello" % _PORT
         mark = session.mark()

@@ -848,7 +848,7 @@ carry only identities:
 | Opcode | Value | Arguments | Reply |
 |---|---|---|---|
 | `VT_PTY_OPEN_REQ` | 0x709 | — | `arg0` = slot |
-| `VT_PTY_ATTACH_REQ` | 0x70A | `arg0` = slot, `arg1` = grid buffer (lent WRITE) | `arg0` = slot |
+| `VT_PTY_ATTACH_REQ` | 0x70A | `arg0` = slot, `arg1` = grid buffer (lent READ\|WRITE) | `arg0` = slot |
 | `VT_PTY_FETCH_REQ` | 0x70B | `arg0` = slot | `arg0` = generation |
 | `VT_PTY_INPUT_REQ` | 0x70C | `arg0` = buffer, `arg1` = offset, `arg2` = size of a `vt_pty_input_t` + its bytes (lent READ) | `arg0` = bytes taken |
 | `VT_PTY_CLOSE_REQ` | 0x70D | `arg0` = slot | `arg0` = slot |
@@ -857,11 +857,11 @@ carry only identities:
 Failures answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`,
 `PTY_NOT_OWNER`, `PTY_NOT_PSEUDO`, `PTY_BAD_GRID`, `PTY_NOT_ATTACHED`,
 `PTY_BAD_INPUT`, or `BAD_TTY_ID` for a slot that does not exist. The vt
-serves `VT_PTY_OPEN_REQ`, `VT_PTY_INPUT_REQ` and `VT_PTY_CLOSE_REQ`, with
+serves every `VT_PTY_*` request and raises `VT_PTY_DIRTY`, with
 ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
 `vt_slots_pty_lookup`, `vt_slots_close_pseudo`, `vt_slots_release_owner`,
-`vt_pty_input_check` in `src/services/vt/vt_slots.c`); attach, fetch and dirty
-are defined but not served yet.
+`vt_pty_input_check`, `vt_pty_grid_check`, `vt_slot_pty_attach`,
+`vt_slot_pty_touch`, `vt_slot_pty_fetched` in `src/services/vt/vt_slots.c`).
 
 - **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot: the vt
   records the context that owns the request's source endpoint, which the kernel
@@ -875,13 +875,18 @@ are defined but not served yet.
   `VT_PTY_OPEN` -- and closes every pseudo slot that context owns, as
   `VT_PTY_CLOSE` does.
 - **Grid exchange.** The master is the client of every `VT_PTY_*` exchange, so
-  the master owns the grid buffer and lends it to the vt with WRITE access
-  (doc 12, "The object / owner / borrow model"). This is the reverse of
+  the master owns the grid buffer and lends it to the vt with READ and WRITE
+  access (doc 12, "The object / owner / borrow model"). This is the reverse of
   `FBTEXT_IPC_BLIT_ATTACH`, where the vt is the client. The buffer begins with a
   header (`cols`, `rows`, cursor position and visibility, a generation counter)
   followed by `cols * rows` cells laid out like `vt_cell_t`. Because the
   geometry is in the buffer, `VT_PTY_ATTACH` carries only the slot and the
-  buffer id; the vt writes it as a grantee by buffer id and never maps it.
+  buffer id. At attach the vt reads the header, checks it (`PTY_BAD_GRID` for a
+  wrong magic or version, a short `header_size`, or a geometry of 0 or past
+  `VT_MAX_COLS` x `VT_MAX_ROWS`) and reads the grid's last byte, so a buffer too
+  small for its geometry is refused then rather than at a fetch. It reads and
+  writes the buffer as a grantee by buffer id and never maps it. The endpoint
+  that attached receives the slot's `VT_PTY_DIRTY`.
 - **Pull, not push.** The vt keeps the slot's grid on its own heap. A change
   raises one `VT_PTY_DIRTY`, and nothing more is sent until the master's next
   `VT_PTY_FETCH`, which copies the grid into the lent buffer and replies. The

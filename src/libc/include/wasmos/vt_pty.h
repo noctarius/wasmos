@@ -13,7 +13,8 @@
  * buffer id as a grantee and never maps them.  All fields are little-endian
  * and naturally aligned.
  *
- * Grid buffer (VT_PTY_ATTACH_REQ, lent WRITE):
+ * Grid buffer (VT_PTY_ATTACH_REQ, lent READ|WRITE: the vt reads the header
+ * and checks the buffer's extent at attach, and writes at fetch):
  *
  *     vt_pty_grid_header_t                  at offset 0
  *     vt_pty_cell_t[cols * rows]            at offset header_size

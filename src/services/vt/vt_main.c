@@ -41,6 +41,7 @@
  * (WASMOS_ERR_VT_UNSUPPORTED_REQUEST).  A request that arrives with request_id 0
  * or from a negative source is never answered, since there is nowhere to reply
  * to. */
+#include <stddef.h>
 #include <stdint.h>
 #include "stdio.h"
 #include "wasmos/api.h"
@@ -141,9 +142,13 @@ static int32_t g_blit_ready = 0;
 static int32_t g_blit_bid = -1; /* the buffer behind g_blit_grid, -1 when none */
 _Static_assert(sizeof(fbtext_blit_cell_t) == sizeof(vt_cell_t),
                "blit cell must match vt_cell_t so the grid copies without conversion");
-_Static_assert(
-    sizeof(vt_pty_cell_t) == sizeof(vt_cell_t),
-    "a pseudo slot's grid cell must match vt_cell_t so a fetch copies without conversion");
+/* A fetch copies the slot's cells into the master's grid as they are. */
+_Static_assert(sizeof(vt_pty_cell_t) == sizeof(vt_cell_t) &&
+                   offsetof(vt_pty_cell_t, ch) == offsetof(vt_cell_t, ch) &&
+                   offsetof(vt_pty_cell_t, fg) == offsetof(vt_cell_t, fg) &&
+                   offsetof(vt_pty_cell_t, bg) == offsetof(vt_cell_t, bg) &&
+                   offsetof(vt_pty_cell_t, attr) == offsetof(vt_cell_t, attr),
+               "a pseudo slot's grid cell must match vt_cell_t field for field");
 
 /* Emit a 32-bit debug_mark tag encoding event (8 bits) and two 12-bit values.
  * Compiled out when WASMOS_TRACE == 0. */
@@ -793,6 +798,15 @@ static void vt_serial_flush(void) {
 static void vt_slot_sink(void* user, uint8_t byte) {
     vt_slot_t* slot = (vt_slot_t*)user;
     vt_process_byte(slot->number, &slot->tty, byte);
+    if (slot->kind == VT_SLOT_PSEUDO && vt_slot_pty_touch(slot)) {
+        /* One edge per fetch (vt_slot_pty_touch); one the master's queue
+         * refuses is asked for again by the next byte. */
+        if (wasmos_ipc_send(
+                slot->pty_master_ep, g_vt_ep, VT_PTY_DIRTY, 0, (int32_t)slot->number, 0, 0, 0) !=
+            0) {
+            vt_slot_pty_dirty_lost(slot);
+        }
+    }
     if (slot->number == g_serial_tty && g_klog_ring_ready) {
         g_serial_out[g_serial_out_len++] = byte;
         if (g_serial_out_len == (uint32_t)sizeof(g_serial_out)) {
@@ -1849,6 +1863,63 @@ static int vt_pty_input(const wasmos_ipc_message_t* msg, uint32_t* out_taken) {
     return WASMOS_OK;
 }
 
+/* Serve VT_PTY_ATTACH_REQ: arg0 = slot, arg1 = the master's grid buffer, lent
+ * READ|WRITE. The vt reads the header the master wrote, checks that the buffer
+ * reaches as far as the grid needs (by reading its last byte), and re-lays the
+ * slot to the header's geometry. The request's source endpoint receives the
+ * slot's VT_PTY_DIRTY. Returns WASMOS_OK or the vt code to answer with. */
+static int vt_pty_attach(const wasmos_ipc_message_t* msg) {
+    int status = WASMOS_OK;
+    vt_slot_t* slot = vt_slots_pty_lookup(&g_slots, msg->arg0, vt_context_of(msg->source), &status);
+    if (!slot) {
+        return status;
+    }
+    int32_t buffer = msg->arg1;
+    vt_pty_grid_header_t hdr;
+    uint32_t bytes = 0;
+    uint8_t last = 0;
+    if (wasmos_xfer_buffer_read(buffer, &hdr, (int32_t)sizeof(hdr), 0) != 0 ||
+        vt_pty_grid_check(&hdr, &bytes) != WASMOS_OK ||
+        wasmos_xfer_buffer_read(buffer, &last, 1, (int32_t)bytes - 1) != 0) {
+        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    }
+    return vt_slot_pty_attach(slot, buffer, msg->source, &hdr);
+}
+
+/* Serve VT_PTY_FETCH_REQ: arg0 = slot. Copy the slot's cells, cursor and next
+ * generation into its attached grid buffer; the master reads it only after the
+ * reply, so the two never touch it at once. Returns WASMOS_OK with
+ * *out_generation set, or the vt code to answer with. */
+static int vt_pty_fetch(const wasmos_ipc_message_t* msg, uint32_t* out_generation) {
+    int status = WASMOS_OK;
+    vt_slot_t* slot = vt_slots_pty_lookup(&g_slots, msg->arg0, vt_context_of(msg->source), &status);
+    if (!slot) {
+        return status;
+    }
+    if (slot->pty_grid_buffer < 0) {
+        return WASMOS_ERR_VT_PTY_NOT_ATTACHED;
+    }
+    /* The grid's row stride is its width (vt_cell_index), so the first
+     * cols * rows cells are the screen in the buffer's layout. */
+    uint32_t cells = (uint32_t)slot->tty.cols * slot->tty.rows;
+    uint32_t generation = vt_slot_pty_fetched(slot);
+    vt_pty_grid_header_t hdr;
+    vt_slot_pty_fill_header(slot, &hdr);
+    const uint32_t vt_fields = (uint32_t)offsetof(vt_pty_grid_header_t, cursor_col);
+    if (wasmos_xfer_buffer_write(slot->pty_grid_buffer,
+                                 slot->tty.cells,
+                                 (int32_t)(cells * (uint32_t)sizeof(vt_cell_t)),
+                                 (int32_t)slot->pty_header_size) != 0 ||
+        wasmos_xfer_buffer_write(slot->pty_grid_buffer,
+                                 (const uint8_t*)&hdr + vt_fields,
+                                 (int32_t)(sizeof(hdr) - vt_fields),
+                                 (int32_t)vt_fields) != 0) {
+        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    }
+    *out_generation = generation;
+    return WASMOS_OK;
+}
+
 /* Every message no intent or watch claims: client requests and notifications.
  * The console ring is drained first, so kernel output that preceded a message is
  * rendered before whatever the message produces. */
@@ -2058,6 +2129,33 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             0) {
             vt_slots_close_pseudo(&g_slots, slot, vt_hangup_shell, 0);
         }
+        break;
+    }
+
+    case VT_PTY_ATTACH_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        int status = vt_pty_attach(&msg);
+        (void)vt_ipc_reply_retry(msg.source,
+                                 status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
+                                 msg.request_id,
+                                 status == WASMOS_OK ? msg.arg0 : status,
+                                 0);
+        break;
+    }
+
+    case VT_PTY_FETCH_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        uint32_t generation = 0;
+        int status = vt_pty_fetch(&msg, &generation);
+        (void)vt_ipc_reply_retry(msg.source,
+                                 status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
+                                 msg.request_id,
+                                 status == WASMOS_OK ? (int32_t)generation : status,
+                                 0);
         break;
     }
 

@@ -55,6 +55,8 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
     slot->reader_ep = -1;
     slot->writer_ep = -1;
     slot->cli_spawned = 0;
+    slot->pty_grid_buffer = -1;
+    slot->pty_master_ep = -1;
     vt_slot_reset(slot);
     if (out_status) {
         *out_status = WASMOS_OK;
@@ -303,4 +305,59 @@ void vt_slot_input(const vt_ldisc_t* ld, vt_slot_t* slot, const uint8_t* bytes, 
     for (uint32_t i = 0; i < len; ++i) {
         vt_ldisc_input(ld, &slot->tty, bytes[i]);
     }
+}
+
+int vt_pty_grid_check(const vt_pty_grid_header_t* hdr, uint32_t* out_bytes) {
+    if (!hdr || hdr->magic != VT_PTY_GRID_MAGIC || hdr->version != VT_PTY_GRID_VERSION ||
+        hdr->header_size < (uint32_t)sizeof(vt_pty_grid_header_t) || hdr->cols == 0 ||
+        hdr->rows == 0 || hdr->cols > VT_MAX_COLS || hdr->rows > VT_MAX_ROWS) {
+        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    }
+    uint64_t bytes = (uint64_t)hdr->header_size +
+                     (uint64_t)hdr->cols * hdr->rows * (uint64_t)sizeof(vt_pty_cell_t);
+    if (bytes > (uint64_t)INT32_MAX) {
+        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    }
+    if (out_bytes) {
+        *out_bytes = (uint32_t)bytes;
+    }
+    return WASMOS_OK;
+}
+
+int vt_slot_pty_attach(vt_slot_t* slot, int32_t buffer, int32_t master_ep,
+                       const vt_pty_grid_header_t* hdr) {
+    if (!slot || vt_pty_grid_check(hdr, NULL) != WASMOS_OK ||
+        vt_slot_regrid(slot, hdr->cols, hdr->rows) != WASMOS_OK) {
+        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    }
+    slot->pty_grid_buffer = buffer;
+    slot->pty_master_ep = master_ep;
+    slot->pty_header_size = hdr->header_size;
+    slot->pty_dirty_sent = 0;
+    return WASMOS_OK;
+}
+
+int vt_slot_pty_touch(vt_slot_t* slot) {
+    if (!slot || slot->pty_grid_buffer < 0 || slot->pty_dirty_sent) {
+        return 0;
+    }
+    slot->pty_dirty_sent = 1;
+    return 1;
+}
+
+void vt_slot_pty_dirty_lost(vt_slot_t* slot) {
+    slot->pty_dirty_sent = 0;
+}
+
+uint32_t vt_slot_pty_fetched(vt_slot_t* slot) {
+    slot->pty_generation++;
+    slot->pty_dirty_sent = 0;
+    return slot->pty_generation;
+}
+
+void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr) {
+    hdr->cursor_col = slot->tty.cursor_col;
+    hdr->cursor_row = slot->tty.cursor_row;
+    hdr->flags = slot->tty.cursor_visible ? VT_PTY_GRID_CURSOR_VISIBLE : 0u;
+    hdr->generation = slot->pty_generation;
 }

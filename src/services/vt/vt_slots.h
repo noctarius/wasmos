@@ -62,6 +62,16 @@ typedef struct {
     int32_t writer_ep;
     /* Non-zero once the vt has asked for a shell on this slot. */
     uint8_t cli_spawned;
+    /* Pseudo slots only (VT_PTY_ATTACH_REQ): the master's grid buffer, or -1
+     * before one is attached; the endpoint that attached it, which receives
+     * VT_PTY_DIRTY; the offset of the first cell in it. */
+    int32_t pty_grid_buffer;
+    int32_t pty_master_ep;
+    uint32_t pty_header_size;
+    /* The generation of the last VT_PTY_FETCH_REQ (0 before the first). */
+    uint32_t pty_generation;
+    /* Non-zero while a VT_PTY_DIRTY has been sent and not yet fetched. */
+    uint8_t pty_dirty_sent;
 } vt_slot_t;
 
 typedef struct {
@@ -163,6 +173,39 @@ int vt_pty_input_check(int32_t offset, int32_t size, const vt_pty_input_t* hdr);
 /* Feed `len` input bytes to `slot` through the line discipline, exactly as
  * serial input for a text slot goes (vt_ldisc_input). */
 void vt_slot_input(const vt_ldisc_t* ld, vt_slot_t* slot, const uint8_t* bytes, uint32_t len);
+
+/* Check a grid buffer's header (vt_pty.h) as the master wrote it: magic,
+ * version, a header_size that holds the header, and 1..VT_MAX_COLS by
+ * 1..VT_MAX_ROWS cells. On WASMOS_OK *out_bytes is the extent the grid needs,
+ * header_size + cols * rows cells, which fits an int32 (the buffer calls'
+ * offsets). Otherwise WASMOS_ERR_VT_PTY_BAD_GRID. */
+int vt_pty_grid_check(const vt_pty_grid_header_t* hdr, uint32_t* out_bytes);
+
+/* Attach grid buffer `buffer` with header `hdr` to pseudo slot `slot`, for the
+ * master endpoint `master_ep`: re-lay the slot to the header's geometry
+ * (vt_slot_regrid) and record the buffer, replacing an earlier one. A new
+ * DIRTY edge starts, since the master fetches after the reply. Returns
+ * WASMOS_OK, or WASMOS_ERR_VT_PTY_BAD_GRID with the slot unchanged. The caller
+ * has checked that the buffer is as large as vt_pty_grid_check says. */
+int vt_slot_pty_attach(vt_slot_t* slot, int32_t buffer, int32_t master_ep,
+                       const vt_pty_grid_header_t* hdr);
+
+/* The slot's grid changed. Returns 1 when a VT_PTY_DIRTY is to be sent now --
+ * the slot has a grid and none is outstanding -- and records it as sent;
+ * otherwise 0. */
+int vt_slot_pty_touch(vt_slot_t* slot);
+
+/* The DIRTY vt_slot_pty_touch asked for could not be sent: the next change
+ * asks again. */
+void vt_slot_pty_dirty_lost(vt_slot_t* slot);
+
+/* A VT_PTY_FETCH_REQ copies the grid now: advance and return the generation,
+ * and let the next change raise a DIRTY again. */
+uint32_t vt_slot_pty_fetched(vt_slot_t* slot);
+
+/* Fill the fields the vt owns in a grid header -- cursor position, flags and
+ * the current generation -- leaving the master's fields alone. */
+void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr);
 
 /* Reset a slot's tty to its initial state (white on black, cursor visible,
  * cooked mode off, empty queues and history) and blank its grid, keeping the

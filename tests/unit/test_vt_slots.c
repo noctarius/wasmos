@@ -37,6 +37,14 @@
  * discipline like serial input: a typed line is echoed into the slot and wakes
  * its reader when Enter queues it.
  *
+ * A grid buffer is attached only with a header of the right magic and
+ * version, a header_size that holds the header, and a geometry within the
+ * grid's capacity; attaching re-lays the slot to that geometry, and attaching
+ * again re-lays it again. Output to an attached slot asks for exactly one
+ * VT_PTY_DIRTY until the master fetches; a slot with no grid asks for none.
+ * Every fetch advances the generation and fills in the cursor, its
+ * visibility and the generation.
+ *
  * vt_slots.c is linked with the shared idtable and list (src/shared) over the
  * host heap.
  */
@@ -661,6 +669,138 @@ static void test_pseudo_input_goes_through_the_line_discipline(void) {
     vt_slots_destroy(&slots);
 }
 
+static vt_pty_grid_header_t grid_header(uint16_t cols, uint16_t rows) {
+    vt_pty_grid_header_t h;
+    memset(&h, 0, sizeof(h));
+    h.magic = VT_PTY_GRID_MAGIC;
+    h.version = VT_PTY_GRID_VERSION;
+    h.header_size = (uint32_t)sizeof(h);
+    h.cols = cols;
+    h.rows = rows;
+    return h;
+}
+
+static void test_a_grid_header_is_checked(void) {
+    uint32_t bytes = 0;
+    vt_pty_grid_header_t h = grid_header(80, 24);
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_OK, "valid");
+    CHECK(bytes == (uint32_t)sizeof(h) + 80u * 24u * (uint32_t)sizeof(vt_pty_cell_t),
+          "bytes the grid needs");
+    h.header_size = 64u;
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_OK && bytes == 64u + 80u * 24u * 8u,
+          "a larger header moves the cells");
+    h = grid_header(80, 24);
+    h.magic = 0;
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "magic");
+    h = grid_header(80, 24);
+    h.version = VT_PTY_GRID_VERSION + 1u;
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "version");
+    h = grid_header(80, 24);
+    h.header_size = (uint32_t)sizeof(h) - 1u;
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "header_size too small");
+    h = grid_header(80, 24);
+    h.header_size = 0xFFFFFFF0u;
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID,
+          "a header_size the buffer calls cannot address");
+    h = grid_header(0, 24);
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "no columns");
+    h = grid_header(80, 0);
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "no rows");
+    h = grid_header((uint16_t)(VT_MAX_COLS + 1u), 24);
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "too wide");
+    h = grid_header(80, (uint16_t)(VT_MAX_ROWS + 1u));
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "too tall");
+    h = grid_header((uint16_t)VT_MAX_COLS, (uint16_t)VT_MAX_ROWS);
+    CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_OK, "the largest grid");
+}
+
+static void test_attaching_re_lays_the_slot(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    CHECK(slot->pty_grid_buffer < 0, "no grid at open");
+    CHECK(vt_slot_pty_touch(slot) == 0, "nothing to tell before a grid is attached");
+    vt_pty_grid_header_t h = grid_header(100, 30);
+    CHECK(vt_slot_pty_attach(slot, 12, 40, &h) == WASMOS_OK, "attach");
+    CHECK(slot->tty.cols == 100u && slot->tty.rows == 30u, "laid out to the header");
+    CHECK(slot->pty_grid_buffer == 12 && slot->pty_master_ep == 40, "recorded");
+    CHECK(slot->pty_header_size == (uint32_t)sizeof(h), "where the cells go");
+    h = grid_header(60, 20);
+    h.header_size = 32u;
+    CHECK(vt_slot_pty_attach(slot, 13, 41, &h) == WASMOS_OK, "re-attach");
+    CHECK(slot->tty.cols == 60u && slot->tty.rows == 20u, "laid out again");
+    CHECK(slot->pty_grid_buffer == 13 && slot->pty_master_ep == 41, "the new buffer");
+    CHECK(slot->pty_header_size == 32u, "its header size");
+    h = grid_header(0, 20);
+    CHECK(vt_slot_pty_attach(slot, 14, 41, &h) == WASMOS_ERR_VT_PTY_BAD_GRID, "a bad header");
+    CHECK(slot->pty_grid_buffer == 13 && slot->tty.cols == 60u, "changes nothing");
+    vt_slots_destroy(&slots);
+}
+
+static void test_output_asks_for_one_dirty_until_the_fetch(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    vt_pty_grid_header_t h = grid_header(80, 25);
+    (void)vt_slot_pty_attach(slot, 12, 40, &h);
+    uint32_t dirties = 0;
+    for (int i = 0; i < 50; ++i) {
+        dirties += (uint32_t)vt_slot_pty_touch(slot);
+    }
+    CHECK(dirties == 1u, "fifty writes, one DIRTY");
+    CHECK(vt_slot_pty_fetched(slot) == 1u, "the first fetch is generation 1");
+    CHECK(vt_slot_pty_touch(slot) == 1 && vt_slot_pty_touch(slot) == 0,
+          "after a fetch the next write asks again, once");
+    CHECK(vt_slot_pty_fetched(slot) == 2u, "generations increase");
+    CHECK(vt_slot_pty_fetched(slot) == 3u, "even with nothing new");
+    /* A DIRTY that could not be sent is asked for again by the next write. */
+    CHECK(vt_slot_pty_touch(slot) == 1, "asked");
+    vt_slot_pty_dirty_lost(slot);
+    CHECK(vt_slot_pty_touch(slot) == 1, "asked again after a lost DIRTY");
+    /* Re-attaching starts a new edge: the master fetches after its reply. */
+    (void)vt_slot_pty_attach(slot, 13, 40, &h);
+    CHECK(vt_slot_pty_touch(slot) == 1, "a fresh edge after re-attach");
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_fetch_fills_cursor_and_generation(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    vt_pty_grid_header_t h = grid_header(80, 25);
+    (void)vt_slot_pty_attach(slot, 12, 40, &h);
+    slot->tty.cursor_col = 7;
+    slot->tty.cursor_row = 3;
+    slot->tty.cursor_visible = 1;
+    uint32_t generation = vt_slot_pty_fetched(slot);
+    vt_pty_grid_header_t out = grid_header(80, 25);
+    vt_slot_pty_fill_header(slot, &out);
+    CHECK(out.cursor_col == 7u && out.cursor_row == 3u, "cursor");
+    CHECK(out.flags == VT_PTY_GRID_CURSOR_VISIBLE, "visible");
+    CHECK(out.generation == generation, "generation");
+    CHECK(out.magic == VT_PTY_GRID_MAGIC && out.cols == 80u && out.rows == 25u,
+          "the master's fields are left alone");
+    slot->tty.cursor_visible = 0;
+    vt_slot_pty_fill_header(slot, &out);
+    CHECK(out.flags == 0u, "hidden");
+    vt_slots_destroy(&slots);
+}
+
 int main(void) {
     test_the_fixed_slots_exist_under_their_numbers();
     test_a_slot_starts_reset();
@@ -689,6 +829,10 @@ int main(void) {
     test_a_masters_end_closes_only_its_pseudo_slots();
     test_an_input_descriptor_must_fit_its_size();
     test_pseudo_input_goes_through_the_line_discipline();
+    test_a_grid_header_is_checked();
+    test_attaching_re_lays_the_slot();
+    test_output_asks_for_one_dirty_until_the_fetch();
+    test_a_fetch_fills_cursor_and_generation();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);
         return 1;

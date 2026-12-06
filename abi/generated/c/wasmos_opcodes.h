@@ -710,7 +710,7 @@ enum {
      */
     VT_PTY_OPEN_REQ = 0x709,
     /* Lend the slot its grid buffer: arg0=slot, arg1=buffer_id of a buffer the
-     * master owns and has lent the vt WRITE.  The buffer starts with a
+     * master owns and has lent the vt READ|WRITE.  The buffer starts with a
      * vt_pty_grid_header_t whose cols/rows the master has set; the vt re-lays
      * the slot to that geometry.  Re-attach with a new buffer to resize.  RESP
      * arg0=slot.

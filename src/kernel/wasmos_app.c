@@ -11,6 +11,7 @@
 #include "subsystem_registry.h"
 #include "wasmos_app.h"
 #include "wasmos_exec_format.h"
+#include "../../abi/generated/c/wasmos_hostcall_ids.h"
 #include "monocypher-ed25519.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha512.h"
@@ -52,7 +53,7 @@ typedef struct __attribute__((packed)) {
     uint32_t dep_count;
     uint32_t cap_count;
     uint32_t mem_hint_count;
-    /* Number of WARP AOT binaries (v12): a table of compiled_count
+    /* Number of WARP AOT binaries (v12+): a table of compiled_count
      * wasmos_app_compiled_record_t follows the payload, then the binaries in
      * table order. */
     uint32_t compiled_count;
@@ -64,12 +65,14 @@ typedef struct __attribute__((packed)) {
     uint32_t signature_size;
 } wasmos_app_header_t;
 
-/* One AOT table record: the ELF e_machine of the binary's code and its byte
- * length.  `reserved` is written as 0 and not read. */
+/* One AOT table record: the ELF e_machine of the binary's code, its byte length,
+ * and the host-call table it was compiled against (WASMOS_HOSTCALL_ABI_TAG of the
+ * building tree, v13).  `reserved` is written as 0 and not read. */
 typedef struct __attribute__((packed)) {
     uint16_t machine;
     uint16_t reserved;
     uint32_t size;
+    uint32_t hostcall_abi;
 } wasmos_app_compiled_record_t;
 
 /* Dependency record, followed by name_len raw name bytes with no terminator. */
@@ -551,7 +554,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     const uint8_t* wasm_bytes = &blob[off];
     off += wasm_size;
 
-    /* Version 12: the AOT table, then the binaries it describes, in its order. */
+    /* The AOT table, then the binaries it describes, in its order. */
     uint32_t table_size = compiled_count * (uint32_t)sizeof(wasmos_app_compiled_record_t);
     if (check_bounds(off, table_size, blob_size) != 0) {
         return -1;
@@ -561,7 +564,8 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     for (uint32_t i = 0; i < compiled_count; ++i) {
         wasmos_app_compiled_record_t rec;
         memcpy(&rec, table + i * sizeof(rec), sizeof(rec));
-        if (rec.machine == 0u || rec.size == 0u || check_bounds(off, rec.size, blob_size) != 0) {
+        if (rec.machine == 0u || rec.size == 0u || rec.hostcall_abi == 0u ||
+            check_bounds(off, rec.size, blob_size) != 0) {
             return -1;
         }
         for (uint32_t j = 0; j < i; ++j) {
@@ -570,6 +574,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
             }
         }
         out_desc->compiled[i].machine = rec.machine;
+        out_desc->compiled[i].hostcall_abi = rec.hostcall_abi;
         out_desc->compiled[i].bytes = &blob[off];
         out_desc->compiled[i].size = rec.size;
         off += rec.size;
@@ -665,10 +670,18 @@ uint32_t wasmos_app_aot_select(const wasmos_app_desc_t* desc, uint32_t trust, ui
     if (!wasmos_app_aot_trusted(trust)) {
         return WASMOS_APP_AOT_UNTRUSTED;
     }
-    if (wasmos_app_compiled_for(desc, machine, bytes, size) != 0) {
-        return WASMOS_APP_AOT_OTHER_ARCH;
+    for (uint32_t i = 0; i < desc->compiled_count; ++i) {
+        if (desc->compiled[i].machine != machine) {
+            continue;
+        }
+        if (desc->compiled[i].hostcall_abi != WASMOS_HOSTCALL_ABI_TAG) {
+            return WASMOS_APP_AOT_STALE_ABI;
+        }
+        *bytes = desc->compiled[i].bytes;
+        *size = desc->compiled[i].size;
+        return WASMOS_APP_AOT_SELECTED;
     }
-    return WASMOS_APP_AOT_SELECTED;
+    return WASMOS_APP_AOT_OTHER_ARCH;
 }
 
 /* Looks up the registered handler for a package's subsystem tag and copies its

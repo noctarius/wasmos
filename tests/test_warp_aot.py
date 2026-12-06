@@ -17,6 +17,9 @@ NO_AOT_HERE = "[warp-driver] no AOT binary for this architecture, compiling "
 UNTRUSTED = (
     "[warp-driver] AOT binary of a package not signed by a trusted key, compiling "
 )
+STALE_ABI = (
+    "[warp-driver] AOT binary compiled against another host-call table, compiling "
+)
 PROBE_OK = b"[test] aot-probe ok sum=5050"
 # Services every boot spawns on both architectures, each packed with `aot = true`.
 BOOT_AOT_MODULES = ("supervisor", "device-manager", "fs-manager", "vt", "cli")
@@ -46,7 +49,7 @@ class WarpAotLoadTest(unittest.TestCase):
     Regression: 2026-11-28-wap-aot-untagged -- a .wap did not record which
     architecture its AOT binary was for, so a package built for x86_64 and
     spawned on aarch64 executed x86_64 code at EL0 and panicked the kernel. A
-    v12 package tags each binary with its ELF machine and may carry one per
+    package tags each binary with its ELF machine and may carry one per
     architecture; the kernel uses only its own and otherwise compiles the
     bytecode. examples/c/aot_probe is packed both ways.
 
@@ -131,6 +134,21 @@ class WarpAotLoadTest(unittest.TestCase):
             f"no fallback was reported\n--- kernel log ---\n{log[-4096:]}",
         )
         self.assertNotIn(AOT_USED + "aot-unsigned", log)
+
+    # Regression: 2026-12-06-aot-stale-hostcall-table -- an AOT binary rebinds
+    # its imports by position in the host-call table, and a package recorded no
+    # identity of the table it was compiled against: one built before a host
+    # call was added, removed or re-signatured called the wrong kernel functions
+    # as trusted native code. A signed package whose AOT record names another
+    # table runs from its bytecode.
+    def test_a_binary_for_another_hostcall_table_runs_from_bytecode(self) -> None:
+        log = self._spawn_probe("/boot/apps/aotstale")
+        self.assertIn(
+            STALE_ABI + "aot-stale",
+            log,
+            f"no fallback was reported\n--- kernel log ---\n{log[-4096:]}",
+        )
+        self.assertNotIn(AOT_USED + "aot-stale", log)
 
     def test_a_package_signed_by_an_unknown_key_does_not_start(self) -> None:
         """Regression: 2026-11-28-signed-invalid-starts -- a package carrying a

@@ -252,6 +252,17 @@ def build(b):
             sign=False,
         )
         install(b, "apps/aotunsig.wap", wap)
+        # Signed by the build's key, but its AOT record names a host-call table
+        # this kernel does not have: the kernel must run it from the bytecode.
+        wap = pack(
+            b,
+            "aot_stale",
+            probe,
+            b.src("aot_probe/stale.metadata"),
+            aot=True,
+            hostcall_abi=0x0BADAB10,
+        )
+        install(b, "apps/aotstale.wap", wap)
         # Signed, but with a key this kernel does not trust: a fixed test seed,
         # not a secret. The kernel must refuse to start it.
         b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")

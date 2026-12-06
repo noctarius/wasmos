@@ -5,6 +5,13 @@
 #ifndef WASMOS_HOSTCALL_IDS_H
 #define WASMOS_HOSTCALL_IDS_H
 
+/* The identity of the AOT symbol table (wasmos_symbols_aot.inc): a hash of
+ * every entry's module, name and stub signature in id order. A .wap records
+ * it per AOT binary, and a kernel runs only a binary compiled against its
+ * own table: an AOT binary rebinds imports by POSITION, so one compiled
+ * against another table would call the wrong host functions. */
+#define WASMOS_HOSTCALL_ABI_TAG 0xE9F67358u
+
 /* Ordered hostcall IDs — must match WASMOS_SYMBOLS expansion order. */
 typedef enum {
     HC_IPC_CREATE_ENDPOINT = 0,

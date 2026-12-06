@@ -8,12 +8,13 @@
 #include "monocypher-ed25519.h"
 
 #include "make_wasmos_app_rsa.h"
+#include "../abi/generated/c/wasmos_hostcall_ids.h"
 
 /* Container identity. MAGIC is the 8-byte magic, compared byte-for-byte and
  * NOT NUL-terminated in the file. VERSION selects which header layout the parser
  * applies; this packer emits 12, and src/kernel/wasmos_app.c accepts only 12. */
 #define MAGIC "WASMOSAP"
-#define VERSION 12u
+#define VERSION 13u
 /* Most WARP AOT binaries one package carries (WASMOS_APP_MAX_COMPILED), and the
  * ELF e_machine values that tag them. */
 #define MAX_COMPILED 4u
@@ -91,7 +92,7 @@
  *
  * Fields, all little-endian (the format is not byte-order portable):
  *   magic[8]                 "WASMOSAP", not NUL-terminated.
- *   version                  Always 11 from this packer.
+ *   version                  VERSION (13) from this packer.
  *   header_size              sizeof(this struct); the parser compares it against
  *                            its own and also uses it as the offset of the first
  *                            section, so name bytes start exactly here.
@@ -776,13 +777,18 @@ static int check_deps(int count, char** paths) {
 }
 
 /* One AOT table record, byte-identical to wasmos_app_compiled_record_t in
- * src/kernel/wasmos_app.c: the ELF e_machine of the binary's code and its byte
- * length. The kernel uses a binary only on the architecture its tag names, so a
- * package can carry one per architecture and stay runnable on each. */
+ * src/kernel/wasmos_app.c: the ELF e_machine of the binary's code, its byte
+ * length, and the host-call table it was compiled against. The kernel uses a
+ * binary only on the architecture its tag names, so a package can carry one per
+ * architecture and stay runnable on each, and only when the table tag is its
+ * own: an AOT binary rebinds imports by position in that table. The tag is this
+ * packer's WASMOS_HOSTCALL_ABI_TAG, the same tree's warp_aot tool having
+ * compiled the binaries (both ship in the SDK together). */
 typedef struct __attribute__((packed)) {
     uint16_t machine;
     uint16_t reserved;
     uint32_t size;
+    uint32_t hostcall_abi;
 } wasmos_compiled_record_t;
 
 /* Load one `--compiled <arch>=<path>` argument: `arch` is x86_64 or aarch64.
@@ -805,6 +811,7 @@ static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t
         return -1;
     }
     rec->reserved = 0;
+    rec->hostcall_abi = WASMOS_HOSTCALL_ABI_TAG;
     const char* path = eq + 1;
     FILE* cf = fopen(path, "rb");
     if (!cf) {
@@ -1082,6 +1089,10 @@ int main(int argc, char** argv) {
         uint32_t compiled_count = 0;
         const char* sign_seed_path = NULL;
         const char* sign_rsa_path = NULL;
+        /* The host-call table tag the AOT records name: this tree's table,
+         * unless --hostcall-abi names another -- a test fixture for a package
+         * compiled against a table the kernel does not have. */
+        uint32_t hostcall_abi = WASMOS_HOSTCALL_ABI_TAG;
         for (int i = 3; i + 1 < argc; i += 2) {
             if (strcmp(argv[i], "--in") == 0) {
                 in_path = argv[i + 1];
@@ -1097,6 +1108,15 @@ int main(int argc, char** argv) {
                 sign_seed_path = argv[i + 1];
             } else if (strcmp(argv[i], "--sign-rsa") == 0) {
                 sign_rsa_path = argv[i + 1];
+            } else if (strcmp(argv[i], "--hostcall-abi") == 0) {
+                char* end = NULL;
+                unsigned long v = strtoul(argv[i + 1], &end, 0);
+                if (!end || *end != '\0' || v == 0ul || v > 0xFFFFFFFFul) {
+                    fprintf(
+                        stderr, "--hostcall-abi wants a non-zero 32-bit value: %s\n", argv[i + 1]);
+                    return 1;
+                }
+                hostcall_abi = (uint32_t)v;
             } else {
                 fprintf(stderr, "unknown flag '%s'\n", argv[i]);
                 return 1;
@@ -1105,7 +1125,8 @@ int main(int argc, char** argv) {
         if (!in_path || !out_path || (sign_seed_path && sign_rsa_path)) {
             fprintf(stderr,
                     "usage: %s --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled "
-                    "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>]\n",
+                    "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>] "
+                    "[--hostcall-abi <tag>]\n",
                     argv[0]);
             return 1;
         }
@@ -1184,6 +1205,7 @@ int main(int argc, char** argv) {
                 free(wasm);
                 return 1;
             }
+            compiled_rec[i].hostcall_abi = hostcall_abi;
             for (uint32_t j = 0; j < i; ++j) {
                 if (compiled_rec[j].machine == compiled_rec[i].machine) {
                     fprintf(stderr,

@@ -25,9 +25,9 @@
 /* Container version the packer (scripts/make_wasmos_app.c) emits, and the only one
  * the parser accepts.  The version is bound to an exact header_size, so a blob whose
  * header_size disagrees is rejected rather than reinterpreted. */
-#define WASMOS_APP_VERSION 12u
+#define WASMOS_APP_VERSION 13u
 /* Most WARP AOT binaries one package carries: one per architecture it ships
- * compiled code for (v12). */
+ * compiled code for (v12; each tagged with its host-call table since v13). */
 #define WASMOS_APP_MAX_COMPILED 4u
 /* On-wire width of the subsystem tag field (v5+).  Struct fields that hold a parsed tag
  * are this + 1 so the tag is always NUL-terminated in memory. */
@@ -168,6 +168,9 @@ typedef struct {
     uint32_t compiled_count;
     struct {
         uint16_t machine;
+        /* The host-call table the binary was compiled against
+         * (WASMOS_HOSTCALL_ABI_TAG of the building tree); never 0. */
+        uint32_t hostcall_abi;
         const uint8_t* bytes;
         uint32_t size;
     } compiled[WASMOS_APP_MAX_COMPILED];
@@ -439,9 +442,13 @@ int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, con
 #define WASMOS_APP_AOT_SELECTED 1u   /* the binary for this machine is used */
 #define WASMOS_APP_AOT_OTHER_ARCH 2u /* none is for this machine */
 #define WASMOS_APP_AOT_UNTRUSTED 3u  /* the package's signature is not trusted */
+#define WASMOS_APP_AOT_STALE_ABI 4u  /* compiled against another host-call table */
 
 /* The AOT binary a package of trust level `trust` (wasmos_app_trust) may run as
- * native code on ELF machine `machine`: only SYSTEM and PUBLISHER packages qualify.
+ * native code on ELF machine `machine`: only SYSTEM and PUBLISHER packages qualify,
+ * and only a binary compiled against this kernel's host-call table
+ * (WASMOS_HOSTCALL_ABI_TAG) -- an AOT binary rebinds imports by position, so one
+ * compiled against another table would call the wrong host functions.
  * *bytes and *size are set for WASMOS_APP_AOT_SELECTED and cleared otherwise,
  * and the status says why.  The package then runs from its bytecode, so every
  * status but SELECTED costs start-up time, never correctness. */

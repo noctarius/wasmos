@@ -701,6 +701,8 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
             why = "no AOT binary for this architecture";
         } else if (manifest->compiled_status == WASMOS_APP_AOT_UNTRUSTED) {
             why = "AOT binary of a package not signed by a trusted key";
+        } else if (manifest->compiled_status == WASMOS_APP_AOT_STALE_ABI) {
+            why = "AOT binary compiled against another host-call table";
         }
         if (why) {
             klog_printf("[warp-driver] %s, compiling %s at load\n",
@@ -708,11 +710,9 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
                         manifest->name ? manifest->name : "?");
         }
     }
-    /* TODO: an AOT binary rebinds its imports by POSITION in the host-call table
-     * (wasmos_symbols_aot.inc) and records no identity of the table it was
-     * compiled against, so a package built for an older table binds the wrong
-     * host functions here. A per-binary ABI tag in the .wap AOT table would let
-     * this fall back to the bytecode (docs/architecture/13, "AOT Binaries"). */
+    /* An AOT binary rebinds its imports by POSITION in the host-call table
+     * (wasmos_symbols_aot.inc); wasmos_app_aot_select hands over only a binary
+     * whose .wap record names this kernel's table (WASMOS_HOSTCALL_ABI_TAG). */
     if (WASMOS_WARP_RUNTIME_LOAD_AOT && manifest->compiled_bytes != nullptr &&
         manifest->compiled_size > 0) {
         ckpt->active = 1;

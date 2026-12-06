@@ -807,9 +807,11 @@ linked feature documents for rationale and rollout plans.
   guard, so the default `qemu64` model faults them with `#UD`.
 - Recent baseline: wasm3 and WARP+SMP boot through `init` to the CLI/halt path;
   the WARP build uses AOT payloads for internal non-native modules (the tree's
-  architecture) and for the AOT examples, which ship fat (`.wap` v12: one
-  tagged binary per architecture, `aot = "all"`), and JIT for the rest; a
-  package without a binary for the running architecture starts from bytecode.
+  architecture) and for the AOT examples, which ship fat (`.wap` v13: one
+  binary per architecture, `aot = "all"`, each tagged with its ELF machine and
+  the host-call table it was compiled against, `WASMOS_HOSTCALL_ABI_TAG`), and
+  JIT for the rest; a package without a binary for the running architecture,
+  or whose binary names another host-call table, starts from bytecode.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

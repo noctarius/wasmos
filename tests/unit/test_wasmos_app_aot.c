@@ -1,8 +1,9 @@
-/* Host unit test for the .wap v12 AOT table in wasmos_app_parse() and its
+/* Host unit test for the .wap AOT table in wasmos_app_parse() and its
  * selection, wasmos_app_compiled_for() (src/kernel/wasmos_app.c): a package
  * carries up to WASMOS_APP_MAX_COMPILED WARP AOT binaries, each tagged with the
- * ELF e_machine of its code, and a kernel takes only the one for its own
- * architecture.
+ * ELF e_machine of its code and the host-call table it was compiled against
+ * (WASMOS_HOSTCALL_ABI_TAG), and a kernel takes only the one for its own
+ * architecture and table.
  *
  * Regression: 2026-11-28-wap-aot-untagged -- the AOT binary was untagged, so a
  * package built for x86_64 handed its x86_64 code to an aarch64 kernel, which
@@ -14,6 +15,7 @@
  * __LINE__ to fail (test_shuffle.h). */
 
 #include "wasmos_app.h"
+#include "../../abi/generated/c/wasmos_hostcall_ids.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -26,6 +28,8 @@
 #define EM_X86_64 62u
 #define EM_AARCH64 183u
 #define SIG_RECORD_LEN (WASMOS_APP_SIG_HEAD_LEN + WASMOS_APP_SIG_ED25519_LEN)
+/* One AOT table record: machine, reserved, size, host-call table tag. */
+#define AOT_RECORD_LEN 12u
 
 /* Mirrors wasmos_app_header_t in wasmos_app.c and scripts/make_wasmos_app.c. */
 typedef struct __attribute__((packed)) {
@@ -48,6 +52,7 @@ typedef struct __attribute__((packed)) {
 typedef struct {
     uint16_t machine;
     const char* bytes; /* the binary's content; its length is the record's size */
+    uint32_t abi;      /* host-call table tag; 0 writes WASMOS_HOSTCALL_ABI_TAG */
 } test_aot_t;
 
 static uint8_t g_blob[1024];
@@ -85,8 +90,10 @@ static uint32_t build(uint32_t count_field, const test_aot_t* aot, uint32_t naot
     for (uint32_t i = 0; i < naot; ++i) {
         uint16_t rec16[2] = {aot[i].machine, 0u};
         uint32_t size = (uint32_t)strlen(aot[i].bytes);
+        uint32_t abi = aot[i].abi != 0u ? aot[i].abi : WASMOS_HOSTCALL_ABI_TAG;
         off = put(off, rec16, sizeof(rec16));
         off = put(off, &size, sizeof(size));
+        off = put(off, &abi, sizeof(abi));
     }
     for (uint32_t i = 0; i < naot; ++i) {
         off = put(off, aot[i].bytes, (uint32_t)strlen(aot[i].bytes));
@@ -115,7 +122,7 @@ static int selects(const wasmos_app_desc_t* desc, uint16_t machine, const char* 
 
 /* A fat package gives each architecture its own binary. */
 static int test_each_architecture_gets_its_own_binary(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}, {EM_AARCH64, "a64"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}, {EM_AARCH64, "a64", 0u}};
     uint32_t len = build(2, aot, 2, 0);
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_blob, len, &desc) != 0 || desc.compiled_count != 2) {
@@ -133,7 +140,7 @@ static int test_each_architecture_gets_its_own_binary(void) {
 /* A package with a binary for another architecture only yields none for this
  * one: the binary is never handed over, the bytecode still is. */
 static int test_a_binary_for_another_architecture_is_not_selected(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
     uint32_t len = build(1, aot, 1, 0);
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_blob, len, &desc) != 0 || desc.compiled_count != 1) {
@@ -160,7 +167,7 @@ static int test_no_binaries(void) {
 
 /* The signature follows the last binary and ends the package. */
 static int test_the_signature_follows_the_binaries(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}, {EM_AARCH64, "a64"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}, {EM_AARCH64, "a64", 0u}};
     uint32_t len = build(2, aot, 2, SIG_RECORD_LEN);
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_blob, len, &desc) != 0) {
@@ -176,7 +183,7 @@ static int test_the_signature_follows_the_binaries(void) {
 }
 
 static int test_two_binaries_for_one_architecture_are_refused(void) {
-    const test_aot_t aot[] = {{EM_AARCH64, "one"}, {EM_AARCH64, "two"}};
+    const test_aot_t aot[] = {{EM_AARCH64, "one", 0u}, {EM_AARCH64, "two", 0u}};
     uint32_t len = build(2, aot, 2, 0);
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_blob, len, &desc) == 0) {
@@ -186,13 +193,13 @@ static int test_two_binaries_for_one_architecture_are_refused(void) {
 }
 
 static int test_an_untagged_or_empty_record_is_refused(void) {
-    const test_aot_t untagged[] = {{0u, "code"}};
+    const test_aot_t untagged[] = {{0u, "code", 0u}};
     wasmos_app_desc_t desc;
     uint32_t len = build(1, untagged, 1, 0);
     if (wasmos_app_parse(g_blob, len, &desc) == 0) {
         return __LINE__;
     }
-    const test_aot_t empty[] = {{EM_X86_64, ""}};
+    const test_aot_t empty[] = {{EM_X86_64, "", 0u}};
     len = build(1, empty, 1, 0);
     if (wasmos_app_parse(g_blob, len, &desc) == 0) {
         return __LINE__;
@@ -201,7 +208,8 @@ static int test_an_untagged_or_empty_record_is_refused(void) {
 }
 
 static int test_count_above_capacity_is_refused(void) {
-    const test_aot_t aot[] = {{1u, "a"}, {2u, "b"}, {3u, "c"}, {4u, "d"}, {5u, "e"}};
+    const test_aot_t aot[] = {
+        {1u, "a", 0u}, {2u, "b", 0u}, {3u, "c", 0u}, {4u, "d", 0u}, {5u, "e", 0u}};
     wasmos_app_desc_t desc;
     uint32_t len = build(WASMOS_APP_MAX_COMPILED, aot, WASMOS_APP_MAX_COMPILED, 0);
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
@@ -217,9 +225,9 @@ static int test_count_above_capacity_is_refused(void) {
 
 /* A blob cut anywhere inside the table or a binary is refused. */
 static int test_truncated_table_or_binary_is_refused(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}, {EM_AARCH64, "a64"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}, {EM_AARCH64, "a64", 0u}};
     uint32_t len = build(2, aot, 2, 0);
-    uint32_t payload_end = len - 2 * 8 - 7 - 3;
+    uint32_t payload_end = len - 2u * AOT_RECORD_LEN - 7u - 3u;
     wasmos_app_desc_t desc;
     for (uint32_t cut = payload_end; cut < len; ++cut) {
         if (wasmos_app_parse(g_blob, cut, &desc) == 0) {
@@ -294,7 +302,7 @@ static uint32_t select_for(const wasmos_app_desc_t* desc, uint16_t machine, cons
  * hand-made one tagged for this machine. Only a package whose signature the
  * kernel trusts has its binary used; any other runs from its bytecode. */
 static int test_an_unsigned_package_runs_no_aot_binary(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}, {EM_AARCH64, "a64"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}, {EM_AARCH64, "a64", 0u}};
     uint32_t len = build(2, aot, 2, 0);
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_blob, len, &desc) != 0) {
@@ -308,7 +316,7 @@ static int test_an_unsigned_package_runs_no_aot_binary(void) {
 }
 
 static int test_a_package_altered_after_signing_runs_no_aot_binary(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
     uint32_t len = sign_blob(build(1, aot, 1, 0));
     g_blob[len - SIG_RECORD_LEN - 1u] ^= 0x01u; /* the binary's last byte */
     wasmos_app_desc_t desc;
@@ -322,7 +330,7 @@ static int test_a_package_altered_after_signing_runs_no_aot_binary(void) {
 }
 
 static int test_a_signed_package_runs_its_own_binary_only(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}, {EM_AARCH64, "a64"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}, {EM_AARCH64, "a64", 0u}};
     uint32_t len = sign_blob(build(2, aot, 2, 0));
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_blob, len, &desc) != 0) {
@@ -346,7 +354,7 @@ static int test_a_signed_package_runs_its_own_binary_only(void) {
  * package that carried a signature which did not verify (altered, or signed with
  * a key this kernel does not know) still started, merely unprivileged. */
 static int test_the_signing_key_decides_the_trust(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
     static const uint8_t unknown_id[WASMOS_APP_SIG_KEY_ID_LEN] = {0xEE};
     wasmos_app_desc_t desc;
     const struct {
@@ -382,7 +390,7 @@ static int test_the_signing_key_decides_the_trust(void) {
 }
 
 static int test_an_unsigned_package_is_admitted_untrusted(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
     wasmos_app_desc_t desc;
     uint32_t len = build(1, aot, 1, 0);
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
@@ -394,7 +402,7 @@ static int test_an_unsigned_package_is_admitted_untrusted(void) {
 }
 
 static int test_an_altered_signed_package_is_refused(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
     wasmos_app_desc_t desc;
     uint32_t len = sign_blob(build(1, aot, 1, 0));
     g_blob[len - SIG_RECORD_LEN - 1u] ^= 0x01u;
@@ -408,7 +416,7 @@ static int test_an_altered_signed_package_is_refused(void) {
 /* The record's head must describe what follows it. An RSA-PSS record parses
  * (its signature is the keyring's to check), and is invalid until one does. */
 static int test_signature_records_are_checked(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
     wasmos_app_desc_t desc;
     uint32_t len = sign_blob(build(1, aot, 1, 0));
     uint32_t rec = len - SIG_RECORD_LEN;
@@ -463,7 +471,7 @@ static void key_id_of(const uint8_t der[44], uint8_t id[WASMOS_APP_SIG_KEY_ID_LE
  * run AOT code, and are not the system's. The table is global, so every
  * registration check is in this one case, on seeds no other case uses. */
 static int test_a_registered_key_makes_a_publisher(void) {
-    const test_aot_t aot[] = {{EM_X86_64, "x86code"}};
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
     const uint8_t publisher = 0x40u;
     uint8_t der[44];
     uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN];
@@ -544,6 +552,44 @@ static int test_a_registered_key_makes_a_publisher(void) {
     return 0;
 }
 
+/* Regression: 2026-12-06-aot-stale-hostcall-table -- an AOT binary rebinds its
+ * imports by POSITION in the host-call table, and the package recorded no
+ * identity of the table it was compiled against: a binary built before a host
+ * call was added, removed or re-signatured bound its imports to the wrong
+ * kernel functions, in code trusted like a native image. A binary whose tag is
+ * not this kernel's table runs from the bytecode instead. */
+static int test_a_binary_for_another_hostcall_table_runs_from_bytecode(void) {
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", WASMOS_HOSTCALL_ABI_TAG ^ 0x1u},
+                              {EM_AARCH64, "a64", 0u}};
+    uint32_t len = sign_blob(build(2, aot, 2, 0));
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_blob, len, &desc) != 0) {
+        return __LINE__;
+    }
+    if (select_for(&desc, EM_X86_64, 0) != WASMOS_APP_AOT_STALE_ABI) {
+        return __LINE__;
+    }
+    if (select_for(&desc, EM_AARCH64, "a64") != WASMOS_APP_AOT_SELECTED) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A record without a table tag is malformed, like one without a machine. */
+static int test_a_record_without_a_hostcall_table_tag_is_refused(void) {
+    const test_aot_t aot[] = {{EM_X86_64, "x86code", 0u}};
+    uint32_t len = build(1, aot, 1, 0);
+    /* The record follows the header, "t", "m", the two hints and the payload;
+     * its tag is its last four bytes. */
+    uint32_t tag_off = (uint32_t)sizeof(test_header_t) + 1u + 1u + 24u + 4u + AOT_RECORD_LEN - 4u;
+    memset(&g_blob[tag_off], 0, 4);
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_blob, len, &desc) == 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -559,6 +605,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_unsigned_package_runs_no_aot_binary),
         WASMOS_TEST_CASE(test_a_package_altered_after_signing_runs_no_aot_binary),
         WASMOS_TEST_CASE(test_a_signed_package_runs_its_own_binary_only),
+        WASMOS_TEST_CASE(test_a_binary_for_another_hostcall_table_runs_from_bytecode),
+        WASMOS_TEST_CASE(test_a_record_without_a_hostcall_table_tag_is_refused),
         WASMOS_TEST_CASE(test_the_signing_key_decides_the_trust),
         WASMOS_TEST_CASE(test_an_unsigned_package_is_admitted_untrusted),
         WASMOS_TEST_CASE(test_an_altered_signed_package_is_refused),

@@ -558,6 +558,27 @@ and `architecture/33-completion-ports.md`.
   Done when: a guest looping on an always-ready `select_wait_timeout` + drain
   does not stop other processes on its CPU from running.
 
+- [ ] [BUG][P1] The process manager drops a reply that meets a full client queue.
+  A send is never blocked (`IPC_QUEUE_DEPTH` 32, `src/kernel/include/ipc.h`): a
+  full destination refuses it with `IPC_ERR_FULL`. `pm_service_reply_ok`
+  (`src/kernel/process_manager_services.c`) and the PM's other reply paths send
+  once and give up with `WASMOS_ERR_PROC_PM_REPLY_SEND`, so a client whose
+  endpoint is momentarily full -- a READDIR's stream frames fill it in one
+  burst -- never gets its answer and waits forever. Name-watch BIND events are
+  kept and redelivered (`service_name_watch_retry_pending`); replies are not.
+  Seen as a libui window that never opened: explorer started a listing before
+  its gfx/font watches were answered, the SUBSCRIBE_NAME reply was refused
+  (lsipc: the endpoint had 10 refused sends, and no peer but fs-manager and the
+  PM), and the window waited on it with no deadline (about 1 run in 8 of
+  test_explorer's six windows). explorer now lists only once its window is
+  ready; the PM gap remains for any client that takes a burst while it waits.
+  fs-manager and the font service retry a refused reply with a yield between
+  tries; the PM runs every process's requests, so blocking it on one client is
+  not an option -- it needs a deferred reply (keep the answer, send it when the
+  client has room) or kernel-reserved reply capacity.
+  Done when: a client that fills its own endpoint while a PM request is in
+  flight still receives the reply.
+
 - [ ] [FEATURE][P2] Add scheduler/process observability: committed-memory-aware process
   reporting (feeds `memory-rss`), scheduler latency/stall counters, and useful
   per-process metrics.

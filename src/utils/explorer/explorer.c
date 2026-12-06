@@ -945,11 +945,36 @@ static void explorer_style_button(int32_t id, int32_t width, uint32_t bg, const 
     ui_component_set_text(&g_ctx, id, text);
 }
 
+/* The directory explorer was started on, opened once the window is ready. */
+static const char* g_start_dir = "/";
+
+/* The window finished opening: list the start directory, or, with -v, report a
+ * window that could not open, which otherwise ends explorer without a trace.
+ *
+ * The first listing waits for this on purpose. A READDIR answers in stream
+ * frames that can fill the window's endpoint, and while the window is opening
+ * its process-manager requests (the gfx and font name watches) are still
+ * waiting for answers the process manager sends only once: one that meets a
+ * full queue is lost (docs/TASKS.md) and the window never opens. */
+static void explorer_on_ready(ui_context_t* ctx, int32_t status, void* user) {
+    (void)ctx;
+    (void)user;
+    if (status == WASMOS_ERR_NONE) {
+        g_fs_endpoint = wasmos_fs_endpoint();
+        explorer_navigate(g_start_dir);
+        return;
+    }
+    if (g_verbose) {
+        printf("explorer: cannot open the window: %s\n",
+               wasmos_strerror((wasmos_error_code_t)status));
+    }
+}
+
 static int explorer_init_ui(int32_t proc_endpoint) {
     ui_component_t* root;
     ui_component_t* c;
 
-    if (ui_open(&g_ctx, proc_endpoint, EXPLORER_W, EXPLORER_H, NULL, NULL) != 0) {
+    if (ui_open(&g_ctx, proc_endpoint, EXPLORER_W, EXPLORER_H, explorer_on_ready, NULL) != 0) {
         return -1;
     }
     (void)ui_window_set_title(&g_ctx, "Explorer");
@@ -1092,7 +1117,6 @@ static int explorer_register_handlers(void) {
 int main(void) {
     char arg_buf[EXPLORER_PATH_MAX + 8];
     char* args[4];
-    const char* start_dir = "/";
     const int arg_count = wasmos_startup_argv(arg_buf, sizeof(arg_buf), args, 4);
     int status = 0;
 
@@ -1100,7 +1124,7 @@ int main(void) {
         if (strcmp(args[i], "-v") == 0) {
             g_verbose = 1;
         } else if (args[i][0] != '-') {
-            start_dir = args[i];
+            g_start_dir = args[i];
         }
     }
     g_proc_endpoint = wasmos_startup_arg(0);
@@ -1108,12 +1132,12 @@ int main(void) {
         return 1;
     }
     if (explorer_init_ui(g_proc_endpoint) != 0 || explorer_register_handlers() != 0) {
+        if (g_verbose) {
+            printf("explorer: cannot set up the window\n");
+        }
         ui_destroy(&g_ctx);
         return 1;
     }
-
-    g_fs_endpoint = wasmos_fs_endpoint();
-    explorer_navigate(start_dir);
 
     while (!g_ctx.close_requested) {
         explorer_run_queued();

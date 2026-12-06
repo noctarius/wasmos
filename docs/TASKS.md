@@ -7,6 +7,10 @@ history, and `ARCHITECTURE.md` for the complete document map.
 
 ## How to Use This File
 
+- Work is moving to GitHub issues (labels: type via the issue type, plus
+  `P0`-`P3`, `area:*`, `arch:*`, `runtime:*`). An item that reads
+  `Moved to #N` lives in that issue; read and update it there, not here.
+  Every `[P0]`/`[P1]` item has moved.
 - Treat each top-level section as an independent workstream. Read its linked
   architecture document before changing the subsystem.
 - Keep tasks concrete and remove them when their done condition is met; record
@@ -543,20 +547,7 @@ Source: `architecture/07-scheduling-and-preemption.md`,
 `architecture/30-ipc-direct-switch.md`, `architecture/32-coroutines-futures-promises.md`,
 and `architecture/33-completion-ports.md`.
 
-- [ ] [BUG][P1] Honour a pending reschedule on the return from a syscall. A timer
-  tick preempts a guest only when it lands in user-mode code
-  (`process_preempt_from_irq` returns early for `ARCH_IRQ_FRAME_KERNEL`), and
-  nothing checks `process_should_resched()` on the syscall exit path
-  (`syscall_dispatch`, `src/kernel/syscall.c`). A guest whose loop is almost all
-  non-blocking host calls -- a select that returns at once, a drain -- therefore
-  keeps its CPU indefinitely, and every thread queued behind it on that CPU
-  starves while the other CPUs idle. Seen as a whole-system wedge after a font
-  service restart, when gfx_smoke's closed libui demo left messages on an
-  endpoint in its select set (fixed in the app; the kernel gap remains).
-  Diagnosis: the guest stopped under gdb shows the spinning CPU in a host call
-  (`warp_ipc_drain`) and every other CPU in `idle_entry`.
-  Done when: a guest looping on an always-ready `select_wait_timeout` + drain
-  does not stop other processes on its CPU from running.
+- [ ] [BUG][P1] Moved to #136: Honour a pending reschedule on the return from a syscall
 
 - [ ] [BUG][P2] `test_process_lifecycle_smp2` aborts intermittently with
   `[KPANIC] spawn publish NEW->LIVE failed (a=469 b=4)` after its failure-
@@ -566,26 +557,7 @@ and `architecture/33-completion-ports.md`.
   attributed to any change. Done when: the publish step's precondition is
   understood and the case passes a few hundred loop runs.
 
-- [ ] [BUG][P1] The process manager drops a reply that meets a full client queue.
-  A send is never blocked (`IPC_QUEUE_DEPTH` 32, `src/kernel/include/ipc.h`): a
-  full destination refuses it with `IPC_ERR_FULL`. `pm_service_reply_ok`
-  (`src/kernel/process_manager_services.c`) and the PM's other reply paths send
-  once and give up with `WASMOS_ERR_PROC_PM_REPLY_SEND`, so a client whose
-  endpoint is momentarily full -- a READDIR's stream frames fill it in one
-  burst -- never gets its answer and waits forever. Name-watch BIND events are
-  kept and redelivered (`service_name_watch_retry_pending`); replies are not.
-  Seen as a libui window that never opened: explorer started a listing before
-  its gfx/font watches were answered, the SUBSCRIBE_NAME reply was refused
-  (lsipc: the endpoint had 10 refused sends, and no peer but fs-manager and the
-  PM), and the window waited on it with no deadline (about 1 run in 8 of
-  test_explorer's six windows). explorer now lists only once its window is
-  ready; the PM gap remains for any client that takes a burst while it waits.
-  fs-manager and the font service retry a refused reply with a yield between
-  tries; the PM runs every process's requests, so blocking it on one client is
-  not an option -- it needs a deferred reply (keep the answer, send it when the
-  client has room) or kernel-reserved reply capacity.
-  Done when: a client that fills its own endpoint while a PM request is in
-  flight still receives the reply.
+- [ ] [BUG][P1] Moved to #137: The process manager drops a reply that meets a full client queue
 
 - [ ] [FEATURE][P2] Add scheduler/process observability: committed-memory-aware process
   reporting (feeds `memory-rss`), scheduler latency/stall counters, and useful
@@ -614,8 +586,7 @@ and `architecture/33-completion-ports.md`.
   arbitrary asynchronous thread interruption.
 - [ ] [ENHANCEMENT][P2] Normalize request-id validity across WASM and native `libsys` (signed vs
   unsigned wire representation and the reserved invalid value).
-- [ ] [BUG][P1] Make console-backed libc `read`/`write` reject or chunk counts beyond the
-  `int32_t` ABI limit and return the actual byte count from the console backend.
+- [ ] [BUG][P1] Moved to #138: Bound console-backed libc `read`/`write` counts to the `int32_t` ABI limit
 - [ ] [FEATURE][P2] Defer true WASM parallelism and hard coroutine preemption until runtime
   locking/reentrancy has a dedicated design and validation plan.
 - [ ] [FEATURE][P2] Implement completion ports (`architecture/33`, design proposal only): a
@@ -694,74 +665,7 @@ and `architecture/33-completion-ports.md`.
   out-parameter with a status, as the endpoint lookups already do, so "no such
   endpoint" and "owned by the kernel" stop sharing a value.
 
-- [ ] [CLEANUP][P1] Retire blocking IPC from app and service CALL SITES, then delete
-  the blocking primitives that only those call sites use.
-
-  NEW synchronous request/reply is banned outright (`AGENTS.md`, "Never Do"), so
-  this list only shrinks. It cannot be enforced by a lint check: the call sites
-  below are still present, so a check would flag the tree rather than the change.
-  Convert the ones in files you touch, as with bare `-1`s.
-
-  Nothing gates the start:
-  the four AS drivers (keyboard, mouse, serial, rtc) are already `@coroutine` entry
-  points driven by libc's pump, and the future/promise bridge is live in net-stack
-  and on the CLI's VT path. Sequenced, because the order is forced by what gates
-  what:
-
-  1. **AssemblyScript surface that is still blocking**: five `ipc_recv(...)` sites
-     in `src/libc/assemblyscript/wasmos.ts`, eight `ipc.call` sites in
-     `src/libui/assemblyscript/libui.ts`, three in `src/utils/date/date.ts`, and
-     `examples/assemblyscript/minesweeper`. libui.ts is the one that matters: every
-     AS UI app inherits its blocking behaviour, so a UI cannot service input while
-     it waits on the compositor.
-  2. **C**, ~36 files and not uniform. cli, fs_manager, virtio_net, pci_bus and the
-     net_tcp_* examples already touch futures, so they are partial conversions; the
-     utils and examples are shallow. cli (5) and fs_fat (5) are the bulk, and
-     two sites carry a named hazard:
-     - fs_manager no longer waits on a backend (every request is a record in
-       `fs_manager_pending.h`, completed from the reply endpoint), but still makes
-       its startup calls to the PM synchronously: the `fs.vfs` registration and
-       the `fs.backend` class subscription and lookup (`fsmgr_pull_all_backends`,
-       which carries the TODO). They are safe only because nothing spawns by path
-       before fs-manager has started.
-     - the CLI's PM/FS/spawn paths still block on
-       `wasmos_ipc_select_one(g_reply_endpoint)` (`cli.c` ~1111, ~1381, ~1404,
-       ~2076), and `cli_register_vt_writer` / `cli_set_vt_mode` drain the VT
-       endpoint directly at init, which is why the CLI is structurally blind to
-       input while a command waits (Ctrl+C during a long command cannot work).
-       Converting these is the prerequisite for collapsing the CLI's two endpoints
-       onto one, and then for replacing the `g_phase`
-       (`INIT/PROMPT/READ/WAIT_IPC/FAILED`) machine with a coroutine per command.
-       Do not collapse the endpoints first: sharing one endpoint while those
-       blocking receives remain just moves the input loss into them.
-     - `examples/c/gfx_smoke/gfx_smoke.c` drives its three raw-protocol windows
-       (create, surface exchange, title, present, refusal checks) through
-       blocking `send_gfx` calls; it is a scripted test, so it converts as a
-       step machine on one loop. Its libui demo window is already
-       asynchronous.
-  3. **Zig / Rust / Go**, small: gfx_compositor, `libc/rust/wasmos.rs`, tetris,
-     `libc/go/wasmos.go`. font_service's font reads are intents on its event
-     loop (the hand-rolled 50 ms x 200 poll is gone); its startup
-     `svcRegister` and `svcLookupRetry` remain.
-  4. **Delete the primitives** -- `ipc_select_one`/`ipc_recv` host calls,
-     `wasmos_ipc_call*`, `wasmos_sys_ipc_call_native`, and the synchronous
-     request/reply wrappers in libc, libsys and the native shims. Only meaningful
-     after 1-3; doing it earlier is a flag day.
-
-  **Syscall 6 (`WASMOS_SYSCALL_IPC_CALL`) is independent and can go now.** Its
-  libc wrapper `wasmos_sys_ipc_call` has zero callers, and the kernel handler at
-  `src/kernel/syscall.c:724` is reachable only through it. Removing it also
-  removes the reply-replay surface that `syscall_ipc_request_id_issued` guards.
-  Do not confuse it with `wasmos_sys_ipc_call_native`, which is the native
-  vtable path and has live callers.
-
-  **`ipc_endpoint_wait_for` stays.** A coroutine still has to park somewhere: the
-  bottom of an event loop must block or the CPU spins, which is the whole point of
-  the idle/yield-spin work (native drivers already call `api->ipc_wait` so the CPU
-  can reach idle/hlt). So the target is not "no blocking anywhere" but exactly one
-  sanctioned blocking point per component, at the bottom of its loop -- and none in
-  a call site, where blocking is what makes a component unable to service anything
-  else while it waits.
+- [ ] [CLEANUP][P1] Moved to #139: Retire blocking IPC call sites and delete the primitives only they use
 - [ ] [ENHANCEMENT][P3] `sched_event`'s timeout scan reads `t->state` of threads
   on other CPUs with plain loads and without `g_thread_table_lock`
   (`src/kernel/sched_event.c`, the RUNNING/READY/BLOCKED checks in the deadline
@@ -817,19 +721,11 @@ Source: `architecture/13-runtime-and-packaging.md`,
 - [ ] [FEATURE][P2] Make WARP multithreaded WASM either functional (locate the owner module
   bytes so VM threads run under WARP — `src/kernel/warp_driver.cpp:952`
   `module_bytes = nullptr`) or explicitly unavailable at the API boundary.
-- [ ] [BUG][P1] Fix (or confirm resolved) the WARP ring-3 delegated-executor argv
-  coherence bug: `wasmos_script`'s first xfer-buffer read of argv can read as
-  zero because the kernel higher-half alias and the ring-3 user-VA view diverge
-  for that page (wasm3 is unaffected). Verify against a repro before asserting
-  fixed (`architecture/13`:549-551; STATUS known non-green path).
-- [ ] [BUG][P1] Restore prior linear-memory PTEs on a wasm3 `xfer_buffer` unmap
-  instead of only dropping the overlay tracking entry (`src/kernel/wasm3/link.c`
-  `FIXME(xfer-unmap)`).
+- [ ] [BUG][P1] Moved to #140: Fix or confirm the WARP ring-3 delegated-executor argv coherence bug
+- [ ] [BUG][P1] Moved to #141: Restore prior linear-memory PTEs on a wasm3 `xfer_buffer` unmap
 - [ ] [ENHANCEMENT][P2] Replace the wasm3 parent-name spawn heuristic with explicit per-process
   identity (`src/kernel/wasm3/link.c:589` `FIXME`).
-- [ ] [BUG][P1] Track native VM `malloc`/`free` per-PID so a reaped process's native heap
-  pages are reclaimed (`src/kernel/native_driver.c:597` `TODO(nd-vm)`; native
-  services are currently long-lived, so this leaks).
+- [ ] [BUG][P1] Moved to #142: Track native VM `malloc`/`free` per PID so a reaped process's heap is reclaimed
 - [ ] [FEATURE][P2] Complete executable-broker handoff: route non-builtin subsystem handler
   kinds to a userland broker instead of returning `-1` (`src/kernel/wasmos_app.c:797`),
   ensure delegated argv/transfer-buffer reads are coherent, define failure
@@ -848,27 +744,7 @@ Source: `architecture/13-runtime-and-packaging.md`,
   by anyone); the shell holds `svc.control` to run `svc`. Hardware kinds need
   only the signature. `tests/test_signed_packages.py`, `test_capability`,
   `test_wasmos_app_deps`; architecture/10 "Signed Packages".
-- [ ] [FEATURE][P1] Supervise the storage and network chains. Decided: clients
-  REBIND to a restarted driver where they can, so a restart costs a delay, not
-  the open files or sockets above it; `parent=` (the supervisor's restart
-  cascade) is only for a client that cannot. A block driver's restart leaves the
-  disk's content unchanged and a lost request is idempotent per LBA, and a NIC's
-  leaves its MAC unchanged and a lost frame is packet loss, so both can be
-  rebound. Done: virtio-blk, ata and virtio-net are supervised (ata respawns from the
-  initfs, which it does not serve), fs-wfs on a whole disk follows its
-  restart (`wfs_block.h`), as does fs-fat (`fat_block.h`), and
-  partition-manager rebinds a disk to its restarted driver, so a filesystem on
-  a partition carries over too. All three hold a transfer across the restart
-  and resend it to the successor (`WASMOS_BLOCK_HOLD_MS`). net-stack keeps
-  `eth0`, its addresses and its sockets across virtio-net's restart and rebinds
-  it to the successor by class instance. fs-manager submits the backend of
-  every mount it places as a unit (`<driver>@<mount>`) and retracts it on
-  unmount; a backend's restart brings its mount back. Open:
-  - partition-manager's hold of a transfer that was ON THE WIRE when the driver
-    ended (`diskGone`) has no deterministic test: the QEMU test reads right after
-    `svc kill` and cannot choose whether its read is in flight at the kill or
-    begun after it, and the driver has no host harness.
-    `test_partition_inflight.zig` covers the table's side of it.
+- [ ] [FEATURE][P1] Moved to #143: Supervise the storage and network chains
 - [x] [BUG][P3] Let a restarted PCI driver that falls back to INTx get its
   interrupts back. Fixed: `PCI_IPC_INTX_ENABLE_REQ` (pci-bus) turns bus
   mastering on and clears INTx Disable for the function's driver; virtio-blk
@@ -1002,10 +878,7 @@ Source: `architecture/13-runtime-and-packaging.md`,
   lines already carry every policy field a unit has.
 
 
-- [ ] [BUG][P1] Bound `argc` in `wasm_driver_call` before marshalling. The wasm3 backend
-  builds a fixed 4-slot argument array and passes `argc` straight to `m3_Call`;
-  `wasm_driver_call_entry` checks, this path does not
-  (`src/kernel/include/wasm_driver.h:96` `FIXME`).
+- [ ] [BUG][P1] Moved to #144: Bound `argc` in `wasm_driver_call` before marshalling
 - [ ] [CLEANUP][P3] Retire or build `wasm_chardev.c`. It is absent from the kernel source
   list, nothing calls its API, and no rule emits the
   `_binary_chardev_server_wasm_*` symbols it references
@@ -1037,9 +910,7 @@ Source: `architecture/13-runtime-and-packaging.md`,
 - [x] [BUG][P1] Resolve the `std::terminate` ODR violation. `compat/exception`
   only declares it; the one definition is `warp/cxx_abi.cpp`'s, which panics
   with `std_terminate_panic` whichever translation unit calls it.
-- [ ] [BUG][P1] Make `realloc(ptr, 0)` free and return NULL in the wasm3 shim. It
-  currently returns 0 without freeing -- neither the C contract nor
-  leak-free (`src/kernel/wasm3/shim.c`).
+- [ ] [BUG][P1] Moved to #145: Make `realloc(ptr, 0)` free and return NULL in the wasm3 shim
 - [ ] [ENHANCEMENT][P2] Reconcile the wasm3/WARP behavioural divergences a guest can
   observe, or document them as ABI: physical allocation floor for
   `block_buffer_phys` (512 MiB under WARP vs 2 GiB under wasm3); an
@@ -1136,42 +1007,19 @@ tail.
   link, so `Future.Then` and the `IPCFuture` methods failed to link for any Go
   guest that used them. Covered by `testThenAndIPCFutureReachC` in
   `tests/unit/test_wasm_coroutine.go`, the first caller of each.
-- [ ] [BUG][P1] Replace the remaining bare `-1`/ad-hoc integers that cross a subsystem
-  boundary with packed `abi/errors.yaml` codes: `PROC_IPC_ERROR` arg1 in
-  `src/kernel/process_manager_spawn.c`, the PM spawn retry match in
-  `src/kernel/kernel_init_runtime.c`, `irq_configure` (guest-reachable via
-  the `irq_configure` host call, `src/kernel/arch/x86_64/irq_x86_64.c`),
-  `framebuffer_map_high`/`framebuffer_fill`, `native_ipc_future_status`
-  (`src/libsys/native/ipc_future_native.c`), the FAT zero-copy submit path
-  (`src/drivers/fs/fat/fat_block.c:108` `FIXME`), `virtio_serial` (-2/-22/-38),
-  the AssemblyScript serial/keyboard/mouse reply statuses, `ata.c`'s 1..5 status
-  ints, and `chardev_server.c`.
+- [ ] [BUG][P1] Moved to #146: Replace the remaining boundary-crossing bare `-1` codes with packed error codes
 - [ ] [DOCS][P2] Correct `BLOCK_ABOVE_4G`'s documented threshold. `abi/errors.yaml:335`
   says "above 4 GiB"; `block_buffer_check_phys` rejects at 2 GiB
   (`0x80000000`).
-- [ ] [BUG][P1] Reconcile the wrong-owner code in `socket.c`: bind/connect/listen return
-  `WASMOS_ERR_NET_INVALID` while close returns `WASMOS_ERR_NET_DENIED`
-  (`src/services/net_stack/socket.c:22`).
+- [ ] [BUG][P1] Moved to #147: Reconcile the wrong-owner code in `socket.c`
 - [ ] [CLEANUP][P3] Resolve the duplicate mutex API. `src/libsys/wasm/include/wasmos/mutex.h`
   and `src/libc/include/wasmos/mutex.h` define the same type and functions under
   different include guards; including both in one TU is a redefinition error.
-- [ ] [BUG][P1] Correct or replace `logf`'s accuracy claim and implementation. The
-  coefficients are the truncated `ln(1+t)` series, not a minimax polynomial, and
-  the error reaches ~0.08 near `m -> 2`, which `powf`'s fractional-exponent path
-  inherits (`src/libc/src/math.c`).
+- [ ] [BUG][P1] Moved to #148: Correct or replace `logf`'s accuracy claim and implementation
 
 
-- [ ] [BUG][P1] Align the wasm and native coroutine completion polarity. A wasm task
-  returning a non-zero, non-yield status REJECTS its completion future, so
-  `join()` yields that negative status; `wasmos_native_coroutine_exit()` always
-  RESOLVES, so `join()` yields 0 and the value lands in `out_result`. Same API
-  name, opposite failure signalling.
-- [ ] [BUG][P1] Guard group reuse and partial registration in the wasm coroutine
-  runtime. `future_group` does not test `group->active` before overwriting the
-  record (native does), orphaning continuations that still point at it; and a
-  registration that fails part-way returns NULL with some continuations already
-  linked and `active == false`, a half-built state the caller cannot detect
-  (`src/libsys/wasm/coroutine_wasm.c`).
+- [ ] [BUG][P1] Moved to #149: Align the wasm and native coroutine completion polarity
+- [ ] [BUG][P1] Moved to #150: Guard group reuse and partial registration in the wasm coroutine runtime
 - [ ] [ENHANCEMENT][P2] Reconcile the remaining wasm/native `libsys` divergences:
   `intent_send` returns -1 on wasm but the raw `ipc_send` status on native (a
   caller testing `== -1` misses native failures); `event_loop_poll` never
@@ -1197,44 +1045,7 @@ tail.
   returns -1 when `entry_argc` exceeds 4: the WARP backend does not check
   `argc` and silently drops the extras.
 
-- [ ] [CLEANUP][P1] Retire the register/packed-args spawn and service-registration
-  path in favour of the descriptor form, then delete it. Packing a name into
-  `arg0..arg3` caps it at 16 characters, and packing spawn arguments into the four
-  entry-arg registers caps those at four words -- limits that come from the
-  transport, not from anything the system needs. The register form has already
-  been half-abandoned: `pm_apply_entry_bindings` passes zeros in all four entry-arg
-  registers and startup values travel in the spawn-info buffer instead, which is
-  why the Rust and Go ports (still reading the registers) cannot obtain their PM
-  endpoint. Sizing storage to the packed form is also what produced the
-  service-table name truncation fixed in fa19006629.
-
-  Callers to migrate to `SVC_IPC_REGISTER_DESC_REQ`: all four AssemblyScript
-  drivers (`src/drivers/{serial,keyboard,rtc,mouse}/*.ts`),
-  `src/services/net_stack/net_stack.c:1407`, and
-  `src/libsys/native/zig/libsys_native.c:699`. Each needs an xfer buffer for the
-  descriptor, which the AssemblyScript drivers do not currently acquire -- that is
-  the bulk of the work. Then drop `SVC_IPC_REGISTER_REQ`,
-  `pm_handle_service_register`, `pm_unpack_name_args`, the `char name[17]` locals,
-  and the four `entry_argv` words from `wasmos_app_instance_t` /
-  `wasm_driver_manifest_t` (which also removes the fixed `args[4]` marshalling
-  limit in the wasm3 backend).
-
-  The container half of the entry-argument mechanism is gone: the manifest key, the
-  packer flag, the header count, the record section and the parser's walk over it
-  no longer exist, and `wasmos_app_desc_t` carries `reserved[4]` in their place.
-  **The guest-arity half is now gone too.** Every entry point takes no arguments:
-  all five `wasmos_main` ports, the 19 wasm `initialize` entries, the two wasm
-  libsys async shims, and -- behind native ABI 14 -- the four native entries,
-  where `driver_api` is the only surviving parameter. `pm_apply_entry_bindings`
-  sets `entry_argc = 0` and `native_driver.c` calls `entry(&api)`. Verified on
-  BOTH runtimes, which matters here: `m3_Call` validates the count, so wasm3 is
-  the arm that can actually fail, while the WARP backend does not check `argc`.
-
-  What remains is inert storage: the `entry_arg0..3` words in `pm_app_state_t`,
-  `entry_argv`/`entry_argc` in `wasm_driver_manifest_t` and
-  `wasmos_app_instance_t`, and the fixed `args[4]` marshalling in the wasm3
-  backend. Nothing reads them now that `argc` is 0, so removing them is
-  mechanical rather than a flag day.
+- [ ] [CLEANUP][P1] Moved to #151: Retire the packed-args spawn and service-registration path for the descriptor form
 
 - [ ] [ENHANCEMENT][P3] Decide what the generated cause-chain helpers are for, or
   drop them. `wrap`/`unwrap`/`root`/`is`/`as` and the 8-byte frame / 40-byte error
@@ -1323,53 +1134,9 @@ tail.
 
 ## Filesystems and Storage
 
-- [ ] [BUG][P1] `FS_IPC_READ_PATH_REQ` reads at most one transfer buffer (2 MiB)
-  or the client's smaller capacity, and fs-manager reports a longer file as a
-  successful read of its first bytes. The process manager hit it first: a
-  package over 2 MiB (Doom with AOT code for both architectures) arrived
-  truncated and failed to parse as `rc=-1000`. The PM now reads packages with a
-  deferred STAT/OPEN/READ chain (docs/architecture/09, "Deferred Path Reads",
-  `tests/test_spawn_large_module.py`); every other caller still silently
-  truncates:
-  - device-manager's boot rules (`device_manager.c`, deferred) and its
-    `wasmos_sys_fs_read_path` call (blocking);
-  - net-stack, two reads (`net_stack.c`);
-  - vt's keymap (`vt_main.c`);
-  - font-service no longer: it reads each font with STAT, OPEN, READs and
-    CLOSE as intents on its event loop, into a buffer sized from the STAT
-    (`tests/test_font_service_large_font.py`).
+- [ ] [BUG][P1] Moved to #152: `FS_IPC_READ_PATH_REQ` silently truncates files larger than one transfer buffer
 
-  Give libsys one asynchronous whole-file read on the existing
-  `wasmos_sys_wasm_fs_open/stat/read/close_async` futures (with its Zig wrapper),
-  move the callers to it, then retire `FS_IPC_READ_PATH_REQ`, fs-manager's three
-  `FSMGR_STEP_READ_PATH_*` steps and the blocking `wasmos_sys_fs_read_path`.
-
-- [ ] [BUG][P1] A command the CLI resolved seconds ago stops resolving, and the
-  open() behind the lookup fails transiently for a reason nothing records.
-
-  CI run 39154123903 failed `test_write_then_read_round_trips_a_sector` on BOTH
-  runtimes. In the wasm3 session `blkinfo` had just produced nine lines of
-  output; the next two invocations answered `no such command found`. The boot
-  was healthy by every other measure -- `[fat] fs.backend registered
-  mount=/boot`, the VT loaded a keymap from `/boot/system/keymaps/`, no panic,
-  no reset.
-
-  `cli_resolve_exec_path` probes each $PATH entry and the cwd fallback, so the
-  failure is one of those probes returning something other than FS_NOT_FOUND.
-  Until abf6e653 every cause printed the same sentence, which is why two
-  triages went looking for an unmounted `/boot` that was mounted. The probe now
-  prints `could not look up <cmd>: <domain>/<code>`, so the NEXT capture names
-  the reason -- which is the point of that commit, not a fix for this entry.
-
-  Suspects worth ruling out when the code arrives, in order: `FS_BUSY` (the
-  backend has no free op-context slot, and this reproduces under SMP load with
-  the net stack and gfx running), `FS_NO_FD` (the open-file table is full --
-  note that `fopen` also fails with a full 8-entry FILE stream table, which the
-  probe no longer touches), and `FS_NOT_READY`. If it is `FS_BUSY`, the defect
-  is that a retryable status is terminal at every caller, not just this one.
-
-  Do NOT re-open this as a mount bug without a log that shows `/boot` failing
-  to mount. That claim has been wrong twice.
+- [ ] [BUG][P1] Moved to #153: CLI command lookup fails transiently moments after resolving
 
 - [x] [ENHANCEMENT][P2] Route the ATA secondary channel's interrupt (IRQ 15).
   Done. Both channels now take interrupts; the only thing that polls is a channel
@@ -2009,9 +1776,7 @@ Source: `architecture/16-device-manager-and-bus-enumeration.md`,
   through the normalized device-record contract.
 
 
-- [ ] [BUG][P1] Correct 12-hour RTC decoding. The noon and midnight hours are off by 12 in
-  both the BCD and binary branches; unreached while register B reports 24-hour
-  mode (`src/drivers/rtc/cmos/cmos.ts:133` `FIXME`).
+- [ ] [BUG][P1] Moved to #154: Correct 12-hour RTC decoding
 - [x] [BUG][P1] Add the producer-lapped snap-forward to the PCI framebuffer's console-ring
   drain. Obsolete: neither framebuffer driver drains the console ring any more
   (everything they paint arrives as FBTEXT IPC from the vt), and both now run
@@ -2295,24 +2060,7 @@ Source: `architecture/19-virtual-terminal.md`,
   Pinned by `tests/unit/test_ipc.c` H1-H7, `tests/unit/test_fs_manager_clients.c`
   and `tests/test_vfs_root_mount.py::VfsUnmountTest`.
 
-- [ ] [BUG][P1] `WASMOS_IPC_HANGUP` reaches PRIVATE reply endpoints, where
-  synchronous waits do not expect it. A hangup goes to every endpoint the dead
-  process sent to, and a backend's replies go to fs-manager's
-  `g_reply_endpoint`, so a filesystem backend that exits (an unmounted tmpfs)
-  leaves a hangup there. Seen in CI run 40760260513 as `[ipc-discard]
-  fs-manager/forward ... dropped type=0xff03`: `forward_request` survives it,
-  but `fsmgr_pull_backend` takes the FIRST message on that endpoint and requires
-  it to be `FSMGR_IPC_BACKEND_INFO_RESP`, so a stray hangup fails the pull and
-  the backend is never registered. That is one more way for `/boot` to stay
-  unmounted (the P0 below). Every service that waits on a private reply
-  endpoint with `select_one` + a type check has the same exposure. The decision
-  is a contract one, not a patch per site: either the kernel stops recording a
-  contact for a REPLY (it would need to know a message's kind, which only
-  `abi/opcodes.yaml` records), or every synchronous wait tolerates unsolicited
-  messages, which `wasmos_sys_ipc_await_reply` already does and the raw
-  `select_one` sites do not. fs-manager itself no longer has the exposure: it
-  waits on no reply since `a9ae83565`, and its pending records match an answer
-  by request id. The other raw `select_one` sites still do.
+- [ ] [BUG][P1] Moved to #155: `WASMOS_IPC_HANGUP` reaches private reply endpoints that synchronous waits don't expect
 
 - [x] [BUG][P1] Under wasm3, the ~30th app of a CLI session could not reach
   any service: `date: rtc service not found`, `mount: no filesystem service`.
@@ -2485,9 +2233,7 @@ Other graphics/VT/UI:
 - [ ] [ENHANCEMENT][P2] Make VT cell/reply/replay writes robust under framebuffer backpressure;
   they are best-effort today and drop on persistent queue-full
   (`src/services/vt/vt_main.c:244,287,892`).
-- [ ] [BUG][P1] Reproduce and fix the deferred rapid-TTY-switch prompt
-  duplication/misalignment (`src/services/vt/vt_main.c:1755`); keep deferred
-  until a stable repro exists.
+- [ ] [BUG][P1] Moved to #156: Rapid TTY switching duplicates or misaligns the prompt
 - [ ] [FEATURE][P2] Add a real WASM link step to the AssemblyScript `libui` build (currently a
   stub — `src/libui/assemblyscript/libui.ts:133`).
 - [ ] [ENHANCEMENT][P2] Add script-engine diagnostics for unclosed `if` blocks (the EOF
@@ -2497,13 +2243,8 @@ Other graphics/VT/UI:
   UTF-8, scrollback, or input APIs should each include focused behavioral tests.
 
 
-- [ ] [BUG][P1] Type-check `ui_component_set_text`. It casts `component_data` to
-  `ui_text_data_t*` with no check, so setting text on a LIST_VIEW, TREE_VIEW,
-  SCROLL_VIEW or MENU_BAR reinterprets that component's data
-  (`src/libui/include/wasmos/libui.h:676` `FIXME`).
-- [ ] [BUG][P1] Destroy an open popup's compositor window at teardown.
-  `ui_menu_item_destroy_data` releases only its own surface, leaking the
-  compositor window (`src/libui/include/wasmos/libui_menu_item.h` `FIXME`).
+- [ ] [BUG][P1] Moved to #157: Type-check `ui_component_set_text`
+- [ ] [BUG][P1] Moved to #158: Destroy an open popup's compositor window at teardown
 - [ ] [BUG][P3] Add the '9' glyph to `drawDigit3x5`; the table holds 0-8 and the guard
   rejects 9 (`src/libui/assemblyscript/libui.ts`).
 - [ ] [CLEANUP][P3] Remove the no-op self-assignment `d->list.capacity = d->list.capacity`
@@ -2516,23 +2257,10 @@ Other graphics/VT/UI:
   overlay's, and it went with it.
 
 
-- [ ] [BUG][P1] Apply the scroll offset when hit-testing scroll-view children.
-  `ui_layout_scroll_view` assigns child bounds without it and
-  `ui_render_component_clip` subtracts `offset_y` only at paint time, while
-  `ui_find_clickable_at`/`ui_find_component_at` test the raw `bounds` -- so a
-  click inside a scrolled container does not match what is on screen
-  (`src/libui/include/wasmos/libui.h`,
-  `src/libui/include/wasmos/libui_scroll_view.h`).
-- [ ] [BUG][P1] Type-check `ui_component_text_len`, which has the same missing check
-  as `ui_component_set_text` and reinterprets LIST_VIEW/TREE_VIEW/SCROLL_VIEW/
-  MENU_BAR data as `ui_text_data_t` (`src/libui/include/wasmos/libui.h`).
-- [ ] [BUG][P1] Make "no selection" representable. `ui_component_alloc` and
-  `ui_component_collection_clear` set `selected = -1`, but the list, tree and
-  dropdown layout passes clamp it to 0 for a non-empty collection, so the state
-  cannot survive a layout (`src/libui/include/wasmos/libui.h`).
-- [ ] [BUG][P1] Reopen a menu popup when its entries change without changing the
-  child count: `ui_menu_item_sync_popup` compares only the height, so replacing
-  entries leaves a stale popup (`src/libui/include/wasmos/libui_menu_item.h`).
+- [ ] [BUG][P1] Moved to #159: Apply the scroll offset when hit-testing scroll-view children
+- [ ] [BUG][P1] Moved to #160: Type-check `ui_component_text_len`
+- [ ] [BUG][P1] Moved to #161: Make "no selection" representable
+- [ ] [BUG][P1] Moved to #162: Reopen a menu popup when its entries change without changing the child count
 - [ ] [ENHANCEMENT][P2] Split `ui_component_list_append`'s return: it yields a row
   index for LIST_VIEW/TREE_VIEW/DROPDOWN but a component id for MENU_ITEM, two
   incompatible non-negative domains a caller cannot tell apart
@@ -3017,964 +2745,12 @@ Source: `architecture/25-diagnostics-status.md`,
   measure across configs and repeated boots first
   (`src/kernel/kernel_sched_smp_stress_runtime.c:140`).
 
-- [ ] [BUG][P1] Confirm the SMP scheduler stress panic stays fixed. One cause is
-  found and fixed: dispatch took no exclusive claim on the thread it was about
-  to run, so two CPUs could resume one `process_context_t` on one kernel stack
-  and the thread resumed a torn rip (`cpu_sched_claim_for_dispatch`, pinned by
-  `X7 one dispatch per thread` in `tests/unit/test_sched_concurrency.c`).
+- [ ] [BUG][P1] Moved to #163: Confirm the SMP scheduler stress panic stays fixed
 
-  Reopen — do not re-diagnose from scratch — if `FAIL: SMP scheduler stress test
-  did not pass (stalled ring)` recurs with a `reason : cpu_exception` panic. The
-  two original captures, both on the SMP defconfig jobs (the only ones that run
-  `run-qemu-sched-stress-test`), were run 31949875433 (`wasm3_smp`, `a=0x0e`) and
-  run 31970194315 (`warp_smp`, `a=0x06` at `rip=ffffffff803a2860`). Both resumed
-  a rip inside `g_cpus`; `cpu_local_t.self` is its own address, which is why the
-  bytes at that rip read as a pointer to themselves.
+- [ ] [BUG][P0] Moved to #164: Guest reaches no CLI prompt in CI: whole-session stall (remaining face: QEMU crash)
+- [ ] [BUG][P1] Moved to #165: `test_virtio_net_notify_e2e` RX-frame-notify case fails about 1 run in 5
 
-  What the fix is NOT verified against: whether it was the only cause. The
-  panic's natural rate is roughly 1 boot in 40, so the 85 clean stress boots it
-  has since survived (40 `warp_smp`, 25 instrumented `warp_smp`, 20 `wasm3_smp`,
-  all Linux/MTTCG) do not resolve a second mechanism if one exists. The unit
-  test is what pins this one.
-
-  REOPENED. Third capture, run 33324196644 job 99291341629 (`warp_smp`,
-  `a=0x0e`), and again on the rerun of the same commit, against a tree whose
-  only delta from a green `warp_smp` job on main is documentation. Unlike the
-  two earlier captures the panicking CPU resumed `rip=0`, not an address inside
-  `g_cpus`: CPU 0 `pid=0 tid=0 rip=0000000000000000`, CPU 1 inside the WARP JIT
-  (`vb::Frontend::startCompilation` under `wasm_driver_start` <- `pm_app_entry`),
-  CPU 2 in `process_trampoline`, CPU 3 spinning in `spinlock_lock`. A null rip
-  is a dispatch that resumed a context whose saved rip was never written, which
-  the claim fix does not cover. Not reproducible on a fast 8-core host: 3/3
-  clean stress boots there, so a slower 4-vCPU runner is part of the trigger.
-
-  Reproducing needs a Linux x86 runner; MTTCG on Apple Silicon masks it. Force
-  TCG (`WASMOS_QEMU_ACCEL=tcg`) and reset the OVMF vars file between boots:
-
-      ./configure out/warp_smp configs/warp_smp_defconfig \
-            --set WASMOS_SCHED_SMP_STRESS=y
-      ninja -C out/warp_smp run-qemu-sched-stress-test
-
-  A `[sched] claim lost` line means the race fired and the claim resolved it.
-
-  FOURTH capture, run 39048670258 job 117442481201 (`wasm3_smp`, `a=0x0e`,
-  cr2=`ffffffffffffffff`), on a branch whose delta from the green runs around it
-  is filesystem tooling and a kernel allocator fix -- neither on a scheduler
-  path. CPU 0 `pid=13 tid=23 rip=ffffffff80000512` under `process_schedule_once`,
-  which is the P3 entry's shape exactly: KERNEL_HIGHER_HALF_BASE plus a tiny
-  offset (0x512 against its recorded 0x507), same pid.
-
-  Worth noting across captures: the SIBLING CPU is inside the runtime's compiler
-  every time -- here CPU 1 in wasm3's `ReleaseCompilationCodePage` <-
-  `CompileFunction` <- `m3_FindFunction` <- `wasm_driver_call_unlocked`, and in
-  the third capture CPU 1 in `vb::Frontend::startCompilation`. Two different
-  runtimes, the same position. Compilation is the longest uninterrupted stretch a
-  guest thread spends in the kernel, so it may only be the widest window rather
-  than a participant, but it has now held in three of four captures and is the
-  one correlation the claim fix does not explain.
-
-  FIFTH capture, run 39117014089 job 117644749852 (`wasm3_smp`), on a branch
-  whose delta is a partition-manager rescan and a volume-claim fix -- again
-  nothing on a scheduler path. CPU 0 `rip=ffffffff80000512`, the SAME offset as
-  the fourth capture and the same shape as the first two. The other three CPUs
-  were at `ffffffff80266420`, `ffffffff8022765f` and `ffffffff80200229`; the log
-  expired before they could be resolved to symbols, because re-running the job
-  discards the failed run's log. Capture the panic block BEFORE requesting a
-  rerun -- `gh run view --job <id> --log-failed > file` while it is still red.
-
-  SIXTH, SEVENTH and EIGHTH captures, all on PR #40 and all `rip=ffffffff80000512`:
-  run 39121505505 jobs 117657876134 (`warp_smp`, `a=0x06`, `b=` the rip itself)
-  and 117657876213 (`wasm3_smp`, `a=0x0e`, `cr2=ffffffffffffffff`) -- the SAME
-  run, both runtimes, the same address -- and run 39124795842 job 117667540301
-  (`wasm3_smp`, `a=0x0e`).
-
-  **The resumed address is a SMALL INTEGER, and that is established.** Across
-  the captures it has been `0x50` raw, and `0x507`/`0x512` with the higher-half
-  base applied. `.text` begins at `0xffffffff80200000`, so `0xffffffff80000512`
-  is 2 MiB BELOW `__kernel_start` -- no section, no symbol -- inside the
-  higher-half window that maps physical 0..512 MiB. It is the alias of PHYSICAL
-  `0x512`, which is why one capture took #UD (bytes present, not an
-  instruction) and another #PF at the same address on a different runtime.
-
-  **Which TRANSFER carries it is NOT established.** An earlier revision of this
-  entry claimed the backtrace proved an indirect call through
-  `process_t.entry`. It does not. `panic_backtrace` walks the RBP frame chain
-  (`kpanic.c:73`), and a ring-0 context restore returns with `ret`
-  (`arch/x86_64/context_switch.S:151`) without touching RBP -- so a backtrace
-  naming `process_schedule_once` is equally consistent with a call made there
-  and with a context resumed into a bad rip while RBP still held the
-  scheduler's frame. The capture that followed that claim supports the restore
-  reading rather than the call one: `rip=0x50` RAW, where both entry call sites
-  apply `process_kernel_alias_addr` and would have produced `0xffffffff80000050`.
-
-  Entry-field corruption is therefore a HYPOTHESIS, not a finding. So is
-  context corruption. What is certain is that some pointer or saved rip becomes
-  a small integer.
-
-  Guards are in place at every transfer that can reach one
-  (`process_validate_transfer_target`), each naming what it was transferring to:
-
-  - the process entry call (`process.c`, the ring-0 trampoline),
-  - the WORKER entry call (`process_run_worker_on_stack`) -- the SMP stress
-    participants are kernel workers, so without this the one test that panics
-    could not produce a diagnostic at all,
-  - every ring-0 context restore (`context_switch_high`), which is the funnel
-    the dispatch validator does not cover: `process_yield`'s return to the
-    scheduler and the exit path both bypass `process_validate_thread_context`.
-
-  A user context is skipped at the restore, as the dispatch validator skips
-  one. That leaves a hole worth naming: a context whose `cs` is corrupted to
-  ring 3 passes both unchecked.
-
-  The next occurrence panics `invalid_transfer_target` naming WHICH transfer
-  and whose pointer it was, instead of `cpu_exception` at an unmapped address.
-  **What writes the small integer is still unknown** -- that is the remaining
-  work, and these guards are what will narrow it.
-
-  **ROOT CAUSE FOUND AND FIXED (2026-10-18). `cpu_local()->sched_ctx.rip` was
-  never written on a CPU whose FIRST dispatch was a kernel worker.**
-
-  The chain, all of it checkable by reading:
-
-  - `context_switch` writes `out->rip` on the SAVE side only, as
-    `leaq 1f(%rip), %rax; movq %rax, 128(%rdi)`
-    (`arch/x86_64/context_switch.S`).
-  - The scheduler context is saved that way only by the NON-worker dispatch,
-    `context_switch_high(&cpu_local()->sched_ctx, run_ctx)`.
-  - A kernel worker is dispatched through `process_run_worker_on_stack`
-    instead, and the block above it snapshots `sched_ctx` BY HAND -- callee-
-    saved registers, rsp, rflags, rax -- deliberately not rip, on the stated
-    assumption that "RIP is always label-1, set by the last
-    `context_switch_high(&sched_ctx, ...)` call".
-  - That assumption fails on a CPU that has not yet taken a non-worker
-    dispatch. `sched_ctx.rip` is then still 0 from initialisation.
-  - The worker's first `process_yield` restores that context, and the restore
-    PUSHES `ctx->rip` and `ret`s to it -- so the CPU returns to 0.
-
-  Which is every property the entry has recorded: SMP only, because one CPU
-  dispatches something else first; worst under the stress test, which spawns
-  eight workers at once; intermittent, because it depends on which CPU happens
-  to take a worker as its first dispatch; and `rip=0` exactly, in the capture
-  where nothing had partially written the field.
-
-  Fixed by exporting the resume label as `context_switch_resume` and having the
-  worker snapshot write it, so the hand-made context says what a saved one
-  would.
-
-  NOT verifiable here: the bug needs a Linux x86 TCG runner, and MTTCG on Apple
-  Silicon masks it. What was verified instead: the mechanism by reading the
-  save, dispatch and restore paths; `run-qemu-test` clean; and the SMP
-  scheduler stress gate green three times with zero guard hits.
-
-  FIRST EVIDENCE FROM CI that it holds: commit e2ab1885, the first carrying this
-  fix, passed its full matrix TWICE with zero failed jobs -- the first fully
-  green commit on the branch, against roughly one red run in two before it. Two
-  runs is not proof at this bug's rate, but it is the right direction and it is
-  the only arm where both SMP stress jobs passed together. The guard is
-  the standing detector -- if this recurs it panics `invalid_transfer_target`
-  naming the thread, rather than jumping to zero.
-
-  **THE GUARD CAUGHT IT (run 39144660427 job 117725943763, `wasm3_smp`), and
-  what it caught is a ZEROED context, not a torn one:**
-
-      [sched] invalid context restore target id=0000000000000000 name=(context)
-      [sched] target=0000000000000000 (raw 0000000000000000)
-      [sched] image=ffffffff80200000..ffffffff80409ae0
-      reason : invalid_transfer_target
-
-  `rip` is 0 and so is `cs` -- the whole `process_context_t` reads as never
-  written, which `thread.c:33` leaves it as. So the mechanism is **a thread
-  being dispatched whose context was never initialised**, matching the third
-  capture's `rip=0` and NOT the "torn rip" the claim fix addressed. The small
-  non-zero values (0x50, 0x507, 0x512) are presumably the same context caught
-  with one field partially written; that is a hypothesis, not established.
-
-  This is now a deterministic catch at the moment of the bad restore rather
-  than a #UD or #PF wherever the CPU landed, so the next capture is evidence
-  about the context instead of about the wreckage.
-
-  Next question, and the one the capture could not answer: WHOSE context. The
-  panic reported `id=0` because it identified the context by its own `cs`,
-  which is zero like everything else in it. It now reports the CPU's current
-  tid and process name instead, so the next occurrence names the thread.
-
-  **The offset is not random, and that is the lead this entry has been missing.**
-  Across eight captures it has been one of exactly TWO values: 0x507 twice and
-  0x512 six times, with 0x512 in all of the last six. Two different runtimes
-  produce it, and the FAULT VECTOR differs between them (#UD on warp, #PF on
-  wasm3) while the address does not -- which is what you would see if the rip is
-  a fixed bogus value and the vector depends only on what happens to be mapped
-  there. A dispatch resuming a torn context would land on whatever bytes the
-  tear left; landing on the same small integer six times running means something
-  deterministic WRITES it. Worth chasing as "what assigns 0x512?" before chasing
-  the scheduler again: 0x512 = 1298 and 0x507 = 1287, both plausible as a size,
-  an index or an offset rather than as debris.
-
-- [ ] [BUG][P0] The guest reaches no CLI prompt on roughly one CI run in two, and
-  it is ONE defect with several faces, not several flakes. Every capture is a
-  whole-session stall: the tests that report it differ only by which one happened
-  to open the session first, so the battery that goes red is arbitrary.
-
-  **STATUS (2026-11-17): the `/boot` face is root-caused, FIXED and CONFIRMED** by
-  five consecutive fully green 19-job CI matrices with no `init_no_sysinit`
-  (6c822fc5, d39236c2, 082f9273, 1551ac48, c6d36c19). The 15 s `fs reply timed
-  out` of the fifth face below is root-caused and fixed too. This item stays open
-  for the QEMU crash (the SECOND face below), which is not a guest defect but
-  still costs a battery whenever it fires. Across the 47 failed CI jobs since 2026-10-17 it appears only as
-  `init_no_sysinit` (runs 39147940193 and 40760260513, both `wasm3_smp`); none of
-  the November failures is this face. Its recurrence signature is that panic,
-  preceded by `[pm] spawn_path fs read failed: /boot/... (fs: path component or
-  target entry does not exist)`.
-
-  Two defects, both now addressed:
-
-  1. **The retry was unbounded**, which turned the failure below into a
-     14-minute silent hang (17,081 identical `spawn_path fs read failed` lines in
-     one log, CPU pegged, no panic). Bounded in 73bb22af: init gives up after 512
-     attempts and panics `init_no_sysinit` naming the reason (9424534f).
-  2. **`/boot` stopped reading because the partition manager staged every
-     forwarded transfer's request descriptor at offset 0 of ONE buffer**, while up
-     to eight transfers were in flight and a backend reads the descriptor when it
-     reaches the message. `/boot` (`block:ata:0p1`) and `/user`
-     (`block:ata:1p1`) are both partitions, so both FAT drivers forward through
-     it; a `/boot` read queued alongside `/user`'s bring-up reads was served with
-     `/user`'s disk, LBA and destination borrow. fs_fat keeps a one-sector cache,
-     and a lookup of `/boot/system/...` starts at the root-directory sector: once
-     that read was crossed, "system" was not found, the lookup returned NOT_FOUND
-     without loading another sector, and every later lookup hit the same poisoned
-     cache entry -- 512 identical NOT_FOUNDs, then the panic. In all three
-     captures `/boot` serves reads normally (device-manager loads its
-     `/boot/system/devmgr/rules`, serial/keyboard/mouse/rtc spawn from
-     `/boot/system/drivers`) until the line `[fat] fs.backend registered
-     mount=/user`, and fails from then on. Fixed by giving each in-flight entry a
-     fixed descriptor slot (`src/drivers/block/partition/inflight.zig`), pinned
-     by `tests/unit/test_partition_inflight.zig`. The same crossing could send a
-     WRITE to the other disk.
-
-  The earlier reading -- "no `/boot -> ...` line anywhere in the session, so the
-  mount never completed" -- was wrong: no boot prints that line, healthy or not;
-  it comes only from `mount`. `/boot` was mounted and then misread.
-
-  What the host test does not cover is the live timing: it pins the slot
-  contract, not the race. The CI runs listed above are that confirmation.
-
-  A SECOND face is **not a guest stall: QEMU itself crashed**. Two captures:
-  run 39152571921 job 117749291333 (`filesystem`, `wasm3_smp`, last guest line
-  `[pci-bus]   bar4 m64 00000000 size 16384 pf`) and run 43884154722 job
-  133357830940 (`language-runtimes`, `warp_smp`, last guest line `[pci-bus]
-  bar2 m32 81082000 size 4096`). Both were reported as "the guest was still
-  running when it was sampled: a stall ... (qemu then exited with code -11
-  during the stall dump)", and both carry `[stall-dump] monitor unavailable:
-  [Errno 32] Broken pipe` on the dump's FIRST command -- a read-only `info cpus`
-  sent before any NMI. A closed monitor socket there means QEMU had already
-  exited, with SIGSEGV (-11), before the harness touched it. `boot_diagnosis`
-  counted the attempted dump as having provoked the exit and reported a guest
-  stall that never happened; it now counts only a dump QEMU answered, and reports
-  such an exit as the cause.
-
-  Open, as a lead rather than a finding: both crashes land while pci-bus is
-  SIZING BARs (`pci_probe_bar_size`), which clears a function's memory or I/O
-  decode and writes all-ones to the BAR while other vCPUs run, so QEMU re-lays
-  out its memory map under MTTCG. The VGA function's framebuffer BAR is skipped
-  (`pci_bar_is_console`), but its MMIO BAR2 is sized with memory decode off,
-  which drops the framebuffer's decode too. The battery jobs now keep QEMU's
-  core dump and symbolize it through Ubuntu's debuginfod (QEMU 8.2.2 on the
-  runners): a crash shows up as a `QEMU crashed:` annotation, the backtrace in
-  the `Backtrace QEMU crashes` step, and the core in the `qemu-crash-*`
-  artifact. Read that backtrace before changing the guest.
-
-  The stall dump's own NMIs (`monitor.hmp("nmi")`, twice) can still take a
-  wedged QEMU down mid-dump; `boot_diagnosis` then names the stall and mentions
-  the exit, which is correct for that case. Of the 17 `monitor unavailable`
-  lines seen while investigating the first face, how many were QEMU already
-  dead rather than killed by the dump is not known: the verdict could not tell
-  them apart before.
-
-  Faces seen so far, all on the same code:
-  - `warp_smp`: `FAIL: calculator did not fully initialise`. The calculator is not
-    involved -- the log's last line is `[net-stack] tls: no CA trust store` and
-    nothing after net-stack is ever spawned (no `gfx-smoke`, no `Calculator`, no
-    `cli`). Runs 32625904585 (`main` at 78018f8191) and 32634831416.
-  - `boot-and-init`: `ERROR: setUpClass ... RuntimeError: CLI prompt not detected`
-    (`tests/test_init_smoke.py:24`). Run 32636373451. This is the capture that
-    carries a `[stall-dump]`; see the wedge item below. Seen again on run
-    39046230087 (`wasm3_smp`), where the SAME tree passed that battery on a later
-    run -- so the arbitrariness is confirmed on one commit rather than inferred
-    across several.
-  - `networking`: `ERROR: setUpClass ... RuntimeError: CLI prompt not reached`
-    (`tests/test_net_stack_udp_echo_e2e.py:43`, run 32636373451) and
-    `test_host_resolves_localhost` timing out for 120 s on its FIRST prompt wait
-    (`tests/test_net_stack_dns_resolve_e2e.py:40`, run 32634831416). Neither is a
-    DNS or UDP defect: both fail before their subject matter runs.
-
-  An ERROR in `setUpClass` and an assertion failure are different animals, and
-  the distinction is the fastest triage available: `setUpClass` failing means the
-  session never came up, so the named test is a bystander. Read the battery name
-  as "which suite drew the short straw", never as the subsystem at fault.
-
-  Attribution is settled and is worth stating because it looks like a regression
-  from the scheduler work: PR #18 was DOCUMENTATION ONLY, and `warp_smp` went from
-  passing on PR #17's merge to failing on #18's. The trigger is runner timing.
-
-  The mechanism is the wedge item below, whose second cause now has a persistent
-  signature again. Fix that; this item is the symptom's index.
-
-  Rate, on four CI runs whose kernels are identical in every respect that could
-  matter: `warp_smp` failed, failed, passed, failed. The battery that reports the
-  stall moves between runs; the stall itself is close to a coin flip.
-
-  Where to look for evidence, because the arms are not equivalent: only the
-  BATTERY tests produce a `[stall-dump]`, because the dump comes from the Python
-  framework's stall handling. The `warp_smp` build+boot arm runs the plain
-  `run-qemu-test` halt check, so it reports `FAIL: calculator did not fully
-  initialise` and nothing else -- three captures of it carry no thread state at
-  all. Chase this through `boot-and-init` or `networking` failures, not through
-  `warp_smp`, however tempting its name is.
-
-  Reproduces on CI and probably not on an Apple Silicon box: QEMU there runs
-  `thread=single`, which masks memory-ordering races. Validate on Linux x86 with
-  `-smp 4` over repeated boots.
-
-  A FIFTH face, and the first one that is not silence: the session stays fully
-  alive and the boot spins on a filesystem read it can never complete. Two
-  captures, both `warp_smp`, on `feat/vfs-tmpfs-root`:
-
-  - Local (Linux, TCG, `-smp 4`), `boot-and-init`: 20,449 consecutive
-    `[pm] spawn_path fs read failed:` lines, first for
-    `/boot/system/drivers/fs_wfs.wap` immediately after `[fat] fs.backend
-    registered`, then for `/boot/system/services/sysinit.wap` forever. The
-    thread table is HEALTHY -- 27 live, 22 blocked on their own endpoints,
-    `stranded(ready,no-rq)=0`, no `[diag]!    refused`, every `wait=select:`
-    line `q=0`. So none of the four causes above is present. init (tid=2) is
-    READY on a run queue with `disp=874454` and `ticks=3781`: it is not stuck,
-    it is retrying.
-  - CI run 33436808726 job 99635195798, `filesystem`: 14,829 of the same line,
-    and this one carries the cause immediately before the first failure --
-    `[pm] fs reply timed out; the filesystem never answered`
-    (`PM_FS_REPLY_TIMEOUT_MS`, 15 s) on `/boot/system/drivers/serial.wap`, while
-    volume-manager was probing a GPT on `block:virtio-blk:40`.
-
-  So the symptom's shape is: ONE filesystem read gets no answer, and the caller
-  retries the spawn forever at full speed. That the local capture reaches the
-  same storm WITHOUT a timeout line means at least one fast failure path gets
-  there too, which is why the log line now reports which of its four outcomes
-  fired and, for `FS_IPC_ERROR`, the backend's packed code
-  (`pm_fs_read_blob_for_spawn`); before that every one of those 20,449 lines was
-  the same unattributable string. Take the next capture with that in hand rather
-  than re-deriving it.
-
-  The NOT_FOUND storm of this face is the crossed-descriptor misread in STATUS
-  above, and the retry is bounded since 73bb22af. The 15 s
-  `fs reply timed out` on `serial.wap` was a separate defect, a DEADLOCK between
-  the process manager and the partition manager, now fixed. The process manager
-  reads a module for a spawn synchronously, and that read is forwarded by the
-  partition manager. The partition manager probed the arriving virtio-blk disk
-  on its root task and registered each partition under the `block` class with a
-  synchronous call to the process manager, blocking the whole process. Each
-  waited on the other until the process manager's 15 s fs timeout broke the
-  cycle: every boot with a GPT virtio-blk disk attached lost 15 s and failed the
-  `serial` spawn once (twice per `filesystem` battery, both runtimes, every
-  run). The registration is now asynchronous (`driver.ClassRegister`, finished
-  on the partition manager's message loop), and
-  `test_partition_manager_disk_arrival` asserts that no fs read times out while
-  the disk is probed (Regression: 2026-11-17-partmgr-probe-blocks-on-pm). The
-  probe's disk IDENTIFY and sector reads are still synchronous; that is bounded
-  because they wait only on the disk itself (the TODO on `drainArrivals`).
-- [ ] [BUG][P1] `test_virtio_net_notify_e2e` (the `notify rx=` / RX-frame-notify
-  case) fails intermittently, roughly 1 run in 5: the guest stays alive and
-  reaches `arp sent`, then no `notify rx=` arrives, so it fails as an assertion
-  rather than a timeout. Distinguish it from the whole-session stalls, where
-  everything stops and the test ERRORs instead.
-
-  The cause is known, so this is a scheduling question rather than an
-  investigation: the net-stack-to-driver framing is still legacy per-frame IPC
-  with `tx_slots[4]` and drop-on-`ERR_MEM` under burst, not the ring transport
-  (see the owner-push wire-protocol item under Networking, which is the real
-  fix). Until that lands the test is expected to flake.
-
-  If bisecting it anyway: **use separate build directories and do not `git
-  stash`.** A previous attempt was unsound because a stash silently did not
-  take, so both arms ran identical code and the result meant nothing.
-
-- [ ] [BUG][P0] Confirm the whole-session wedge stays fixed. It has had FOUR
-  causes, each fixed, and finding each only because the previous one was gone is
-  why this item is never closed on a green run. The fourth was diagnosed and fixed
-  on 2026-08-23 and needs the confirmation runs described at the end.
-
-  1. `46bd8b5d26` -- a READDIR's terminating `FS_IPC_RESP` was refused for a full
-     relay queue and dropped, stranding fs-manager and, behind it, the client and
-     every later test in that session. Replies on both sides of the FS chain now
-     retry rather than drop. Its signature is a `[diag]!    refused` line.
-  2. The running-elsewhere guard duplicated in `sched_enqueue_thread_from`, which
-     marked a thread READY and returned without leaving a claim, so nobody owed
-     the enqueue. Same stranding as the `cpu_sched_enqueue` half fixed in
-     `8c063c62f3`, on the second entry point. Its signature is
-     `stranded(ready,no-rq)>0` plus a `[sched] enqueue current` line carrying
-     `caller=`, which is the field that distinguishes the two copies.
-  3. Select-set readiness was edge-triggered: `ipc_select_wait` consulted only
-     the single-slot `ready_ep` latch, so a send that landed before
-     `ipc_select_add` registered the watcher raised no signal at all, and two
-     signals before a wait collapsed into one. Either way the message stayed
-     queued on an endpoint nobody was told about and its owner parked until an
-     unrelated later send re-armed the set. The wait now scans the watched
-     queues first, which makes the queues the authority. Its signature is a
-     blocked thread whose `wait=select:` line shows a watched endpoint with
-     `q>0` (CI run 32009665809: fs-fat parked on `ep:54(q=1)` holding
-     fs-manager's `type=0x420`, wedging the boot before the CLI).
-  4. `sched_wake_thread`'s claim-lost arm marked the target READY and returned
-     without leaving a CLAIM. When `sched_wake_claim_enqueue` reports that the
-     completion path owns the enqueue, that only holds while the completion path
-     has not yet made its decision; once it has -- it clears
-     `blocking_transition`, takes the token, reads the state, sees BLOCKED and
-     correctly declines to enqueue a blocked thread -- the mark lands after the
-     last thing that would have acted on it. A mark is not a message, which is
-     the identical defect the enqueue-current path in `cpu_sched_enqueue` already
-     carried a comment about, fixed the same way: publish `sched_owe_enqueue`
-     alongside the mark. Its signature is a persistent `stranded(ready,no-rq)`
-     whose `[diag]   ready_by=` line names `sched_wake_thread`.
-  5. A timed wait could lose its deadline (2026-11-17). `sched_event_wait` arms
-     the deadline and only afterwards marks the thread BLOCKED, and a
-     `sched_timeout_check` on another CPU inside that window cleared the RUNNING
-     thread's deadline as stale, so the thread parked with no deadline at all.
-     The process manager arms a 50 ms poll on every idle pass and answers
-     `PROC_IPC_WAIT` only from that poll, so a CLI waiting on an exited child
-     hung until some unrelated message woke the process manager, and in a
-     quiet session none came (CI runs 44034393608, `test_vfs_root_mount`, and
-     43863404554, `test_app_churn`). The scan now keeps a live thread's deadline
-     and clears only a dead slot's. Its signature is a thread parked in
-     `ipc_select_wait`/`sched_event_wait` on a TIMED wait whose `disp` does not
-     move across the dump's samples while the CPUs keep dispatching; for the
-     process manager, a CLI whose last send is `type=0x201` (`PROC_IPC_WAIT`) to
-     `ep:5` beside a ZOMBIE child. Pinned by `tests/unit/test_sched_event.c` V18.
-
-  What would settle this: several consecutive green full-suite runs with no
-  `[diag]!    refused` line, no `stranded(ready,no-rq)` that PERSISTS across the
-  dump's samples, and no parked select waiter watching a `q>0` endpoint. Each
-  marker names one of the three causes, so a recurrence says immediately which
-  mechanism came back.
-
-  Persistence is the whole test for the second marker, not a refinement of it. A
-  single sample reporting `stranded=1` is normal: an enqueue claim published but
-  not yet settled looks identical to a stranded thread, and the dump takes its
-  samples ~1 s apart. Run 32009665809 shows exactly that -- `stranded=1` then
-  `stranded=0` on a healthy guest. The real one held across all three samples
-  while the thread's `disp` never moved.
-
-  That test is now MET, in run 32636373451 (`boot-and-init`, WARP SMP):
-
-      live=28 ready=3 blocked=21 stranded(ready,no-rq)=1 running-unclaimed=2
-      [diag]! tid=46 pid=37 gfx-compositor st=ready rsn=- rq=0 wake=0 btrans=0
-              ev=0 cpu=2 ticks=4 disp=1241
-
-  Both lines are IDENTICAL in all FIVE samples: the strand persists and
-  gfx-compositor's `disp` never leaves 1241, so it is not an unsettled claim. The
-  thread is READY, on no run queue, with no wake token (`wake=0`) and no blocking
-  transition (`btrans=0`) -- nothing owes it an enqueue, so nothing will ever
-  perform one. Behind it sysinit parks on `endpoint:84` for a reply to its
-  `type=0x209 req=4` sent to `ep:5`, and the boot never reaches the CLI.
-
-  The other two causes read CLEAN in that capture, which is what points at the
-  second: no `[diag]!    refused` line anywhere, and no parked select waiter
-  watching a `q>0` endpoint (every `wait=select:` line shows `q=0`).
-
-  What is NOT established: which site left the strand. The capture does carry an
-  `[sched] enqueue current ... caller=ffffffff802229ef` line, which is the field
-  that distinguishes the two copies of the running-elsewhere guard -- but it names
-  `tid=18`, not the stranded `tid=46`, so it does not attribute this strand and
-  must not be read as if it did. Resolving that caller address needs the `nm`
-  output of the CI build's `kernel.elf`, which the run does not retain; a local
-  `-smp 4` reproduction on Linux x86 is the way in.
-
-  Start from `thread_t::enqueue_owed` and the claim protocol in
-  `sched_wake_claim_enqueue` / `sched_settle_deferred_enqueue`: a thread that is
-  READY with `wake=0` and `enqueue_owed` clear is precisely the "a mark is not a
-  message" failure those were written to close.
-
-  The dump now reports that field as `owed=` on every thread line, and two further
-  captures have read it. Both say `owed=0`:
-
-      run 32637549686, scheduler-and-ipc (bystander: test_work_stealing)
-      [diag]! tid=46 pid=37 gfx-compositor st=ready rq=0 owed=0 wake=0 btrans=0
-              ev=0 cpu=0 ticks=3 disp=1223            -- identical in 4 samples
-
-      run 32637549686, language-runtimes (bystander: test_hello_as)
-      [diag]! tid=46 pid=37 gfx-compositor st=ready rq=0 owed=0 wake=0 btrans=0
-              ev=0 cpu=2 ticks=2 disp=679             -- identical in 5 samples
-
-  ESTABLISHED by those two plus the earlier one: the strand is always the SAME
-  thread -- gfx-compositor, tid=46, pid=37 -- across three captures in three
-  different batteries; it is READY, on no run queue, with no wake token AND no
-  owed enqueue; and `disp` never moves across a capture's samples, so it is not an
-  unsettled claim caught mid-flight. Nothing owes it an enqueue, so nothing will
-  ever perform one.
-
-  CORRECTED, and the correction matters more than the original claim: the strand
-  does NOT by itself wedge a session. Run 32640235473 (`networking`, on
-  c62da74c64) reports the identical strand in two dumps -- `disp=31` and `disp=47`
-  -- with ZERO `setUpClass` errors and 85 `wamos>` prompts in the log. That session
-  booted and ran its suite with the compositor already stranded, failing only on
-  two ordinary assertion flakes (`test_lwip_arp_roundtrip`, the documented ~1-in-5
-  tx_slots framing case, and `test_link_down_up_preserves_netif`).
-
-  So the strand is necessary but not sufficient, and that resolves the shape of the
-  whole symptom: the compositor is stranded EARLY and fairly often (`disp` in the
-  30s-40s), and whether the session wedges depends on whether anything waits on the
-  compositor before the test's prompt. A battery that never touches graphics
-  finishes; one that does, stalls. That is why the failure moves between batteries
-  and why it looks like a coin flip.
-
-  Do not write "the strand causes the stall" again without a capture showing a
-  waiter on the compositor -- an earlier revision of this entry did, reasoning from
-  four correlated captures with no counter-example. Run 32640235473 is that
-  counter-example.
-
-  REFUTED, and recorded because the refutation is the useful part. Two mechanisms
-  have been proposed; neither survived.
-
-  1. The claim consumers (`sched_settle_deferred_enqueue`,
-     `sched_sweep_owed_enqueues`) take the claim before validating and destroy it
-     when the validation fails. THIS WAS REFUTED IN ERROR AND IS THE LIVE
-     SUSPECT -- see the correction below. The refutation argued that everything
-     downstream enqueues unconditionally, which is true of the DISPATCH exits (the
-     `PROCESS_RUN_BLOCKED` branch enqueues on READY and even repairs a
-     still-RUNNING legacy yielder; the yield branch enqueues with only an
-     `is_idle` guard) and false of the consumers themselves, which is where the
-     debt is destroyed. Refuting a mechanism by checking the wrong code path is
-     the single most expensive mistake made in this investigation.
-  2. An aborted dispatch. `dispatch_done` never re-enqueues, and every path
-     reaching it has already had the thread unlinked, so an abort does leave
-     exactly the captured state -- demonstrated on the host by
-     `s_aborted_dispatch_leaves_its_thread_reachable`, which measures
-     `state=1 on_rq=0 owed=0 wake=0`. But the `SCHED_DEBUG_DISPATCH_LEFT_STRANDED`
-     tripwire added for precisely this did NOT fire in run 32640235473, which
-     carries the strand. Reproducing a state is not the same as being its cause.
-
-  DIAGNOSED AND FIXED, 2026-08-23, in three steps each of which needed the
-  previous one's instrumentation. The chain is recorded because two hypotheses
-  were refuted along the way and the refutations cost less than the guesses would
-  have:
-
-  1. `owed=` on every thread line said the strand was owed nothing, ruling out a
-     dropped hand-off.
-  2. `SCHED_DEBUG_DISPATCH_LEFT_STRANDED` said `rc=7` -- the NORMAL dispatch exit,
-     via `PROCESS_RUN_BLOCKED` -- with no enqueue ever attempted (every skip
-     reason logs on its first hit, and none did). So the promotion happened
-     outside the dispatch, after that branch had read BLOCKED and correctly
-     declined.
-  3. `thread_t::ready_by` named the promoter outright:
-     `ready_by=ffffffff80227a12 (sched_wake_thread)`, on the ata driver's thread
-     at `disp=85`, identical across four samples.
-
-  That is cause 4 in the wedge item above, and the fix is one line:
-  `sched_wake_thread`'s claim-lost arm now publishes `sched_owe_enqueue` alongside
-  its READY mark, which is what the enqueue-current path in `cpu_sched_enqueue`
-  has always done for the same reason. Pinned by "a wake that declines to enqueue
-  left a claim rather than only a mark" in `tests/unit/test_process_lifecycle.c`,
-  red before the fix and green after.
-
-  READ THE TRIPWIRE CAREFULLY, because it has a known false positive and an
-  earlier revision of this entry over-read it. It samples at `dispatch_done`, so a
-  waker on another CPU that promotes a thread and enqueues it a moment later is
-  seen as READY-and-unqueued in between and reported. Counts therefore OVERSTATE
-  strands: one capture reported three hits of which only one matched the dump's
-  persistent strand. The real signal is the dump's `[diag]!` line holding across
-  every sample with `disp` frozen -- a tripwire hit alone proves nothing. The
-  claim that the strand "fires several times per boot" came from reading the
-  counts as strands and is withdrawn.
-
-  CORRECTION, 2026-08-23, and it reinstates suspect 1. The strand that survives
-  the boundary repair names a third promoter:
-
-      [diag]! tid=31 pid=22 ata st=ready rq=0 owed=0 wake=0   (four samples)
-      ready_by=ffffffff80226d91 (sched_mark_ready_if_live)
-
-  All THREE callers of `sched_mark_ready_if_live` pair it with
-  `sched_owe_enqueue` -- the two enqueue-current arms in `cpu_sched_enqueue` and,
-  since 1e46fac0aa, `sched_wake_thread`'s deferral arm. A thread promoted by that
-  function therefore always has a debt published. Observing it with `owed=0`
-  means the debt was published and then DESTROYED by a consumer that did not act
-  on it, which is suspect 1 above.
-
-  The mechanism, end to end: a waker marks the thread READY and owes the enqueue
-  (correct); a consumer takes the debt -- `sched_take_owed_enqueue` exchanges it
-  to 0 and decrements `g_enqueue_owed_count` -- and then finds the thread
-  momentarily not enqueueable (RUNNING on another CPU, or already queued) and
-  returns; the thread later settles as READY with no debt, no token and no queue.
-  Nothing can recover it, because the sweep's own gate is the counter the
-  consumer just decremented.
-
-  READ THIS BEFORE TRUSTING ANY NEGATIVE BELOW. Two independent reviews found that
-  the reasoning in this entry rested on inferences that are not sound, and the
-  errors matter more than the conclusions did:
-
-  1. EVERY "the tripwire never fired for X" and "no skip line ever names X" claim
-     is void. `sched_debug_note` rate-limits on a GLOBAL per-event counter and logs
-     only at powers of two (`sched_thread.c`, `sched.h`), so with 13-28 hits per
-     boot roughly six print. "Never printed" was never "never happened", and a
-     victim-specific hit is unlikely to be among the six. `SCHED_R_STALE` was
-     "ruled out" on exactly this basis and is NOT ruled out.
-  2. The kernel is built with NO `-O` flag, i.e. -O0 (`scripts/buildgen/toolchains.py`,
-     the `common` flags of the `kernel` profile), so nothing is inlined and every static function has its own
-     out-of-line symbol. The hedge that a promoter was "consistent with either
-     after inlining" was false. Worse, FIVE distinct READY-promotion sites live
-     inside `process_schedule_once_impl` and symbolize to that one name; the
-     recorded OFFSET discriminates them and was ignored in favour of the symbol.
-     `0x...80222ada` resolves locally to the `thread_set_state(READY)` call in the
-     PROCESS_RUN_BLOCKED completion path -- a site whose next instructions DO call
-     `sched_enqueue_thread`. Re-resolve against the CI `kernel.elf` before acting,
-     since the layouts differ.
-  3. `ready_by` structurally cannot name a stranding site of the "already READY,
-     then nobody enqueued" shape: `thread_note_ready_by` is only called when the
-     state actually CHANGES, and `sched_mark_ready_if_live` returns 1 without
-     touching it for a thread already READY. So it names the earlier, innocent
-     promoter. The "decisive experiment" of watching `ready_by` move after
-     changing `process.c:928`/`:3537` was therefore invalid -- neither site writes
-     READY, so it could not move even if those were the bug.
-  4. `kpanic_symbolize` has no upper bound on a match, so any higher-half garbage
-     resolves to a confident function name. At least one quoted value
-     (`0x...80227a12`) is mid-prologue and cannot be a return address. Validate a
-     `ready_by` as a post-call address before using it as evidence.
-  5. "Persistent across all samples with `disp` frozen" does NOT distinguish a
-     permanent strand from a pick -> abort -> re-enqueue loop: `dispatch_count` is
-     incremented only after `context_switch_high` returns, so an aborting loop
-     leaves `disp` frozen too. A livelock and a strand need different fixes.
-
-  The two-site hypothesis (`process.c:928`, `:3537`) is REFUTED, by the seq-cst
-  total order: both mark READY BEFORE calling `sched_wake_claim_enqueue`, so a
-  claim that returns 0 guarantees the completion path observes both the token and
-  READY, and `process.c:2601` tests `state == READY` OUTSIDE the token branch and
-  enqueues. It is rescued. Corroborating: that family would leave `wake_pending=1`
-  and every capture shows `wake=0`, and its `ready_by` would name
-  `process_wake_waiters`/`process_set_ready`, never observed.
-
-  TWO LIVE CANDIDATES, both of which produce the captured state exactly. Both are
-  now INSTRUMENTED, and candidate A is no longer a hypothesis -- see the two
-  entries after this list:
-
-  A. An unlink-then-drop. `cpu_sched_pick_next` and `cpu_sched_steal_pick` unlink
-     the thread and clear `on_rq` BEFORE the caller holds any claim; then
-     `process.c` returns `SCHED_R_STALE` on a failed `dispatch_ref` CAS without
-     re-enqueueing, and the neighbouring comment claiming "nothing has been touched
-     yet" is false. Same shape on the steal/owner-gone exit. Neither path counts or
-     logs anything.
-  B. An enqueue attempted and skipped. If the promoter really is the
-     PROCESS_RUN_BLOCKED completion path, the enqueue two instructions later must
-     have declined, and the candidates are enumerable in `cpu_sched_enqueue`: idle,
-     bad prio, non-READY, `on_rq` already set, and the double-link bail, which
-     releases `on_rq` and returns -- yielding READY, rq=0, owed=0 exactly.
-
-  THE DISCRIMINATOR NOW EXISTS, 2026-08-23, and reading it is the next step. Three
-  pieces, all in place:
-
-  1. Per-thread run-queue forensics on `thread_t`: `rq_enq_result` (the outcome of
-     the last enqueue attempt), `rq_link_count` (times this thread was actually
-     linked), `rq_unlink_site` (who last released `on_rq`) and `rq_enq_by` (the
-     call site of that attempt, carried in through the new
-     `cpu_sched_enqueue_from`). The stall dump prints them for a strand as
-     `enq= links= unlink= enq_by=`, beside `ready_by=`.
-  2. A counter and a one-shot log at each of the two formerly blind exits in
-     `process.c` -- `SCHED_DEBUG_DISPATCH_DROPPED_SLOT_LOST` (the `dispatch_ref`
-     CAS failed) and `SCHED_DEBUG_DISPATCH_DROPPED_STEAL_REAPED` (the stolen
-     thread's owner was gone). The `slot claim lost` line carries the OBSERVED
-     `ref=` value, which separates "another CPU raced this pick" (1, DISPATCH) from
-     "a reaper is tearing the slot down" (2, FROZEN).
-  3. Every tripwire's running total on one line in the stall dump
-     (`[diag] sched counters: ...`), printed even when zero. This is what makes a
-     negative reading mean anything: the per-event logs suppress roughly four hits
-     in five, and four conclusions in this entry were drawn from absent log lines.
-
-  How to read a capture: `links>0` with `unlink=pick_next`/`steal` is candidate A
-  and points at the dispatch exits. `enq=skip:*` is candidate B and names which
-  guard in `cpu_sched_enqueue_from` declined -- `skip:double-link`,
-  `skip:already-queued`, `skip:non-ready`, `skip:bad-prio`, `skip:idle`.
-  `links=0` cannot be reached by candidate A at all. `enq=deferred` means a claim
-  was published, which `owed=` then says whether anything still holds.
-
-  Pinned by the X1-X7 cases in `tests/unit/test_sched_runqueue.c`: that the two
-  histories read differently, that each refusal outcome is distinct from every
-  other, that the record describes the last attempt rather than the last failure,
-  that each picker and remover stamps its own site, and that re-init clears the
-  record. All seven were mutation-checked against four deliberate breakages of the
-  recording and each one caught its mutant.
-
-  DO NOT ATTRIBUTE A REGRESSION FROM BATTERY COUNTS. Not because the counts are
-  noise -- they are not -- but because they are a weak, probabilistic OBSERVABLE of
-  a deterministic race, and reasoning from them the wrong way has already misled
-  once in this investigation.
-
-  The mechanism below either lands on a thread's last enqueue or it does not, and
-  that depends on interleaving. So a battery is red when the race lands somewhere
-  fatal and green when it lands somewhere survivable -- the same code, the same
-  bug, a different interleaving. Calling a green battery a "flake" or saying it
-  "flipped" describes the measurement and hides the cause.
-
-  What follows for attribution, and it is the important part: a change that alters
-  the PROBABILITY of hitting the window is a real regression, and comparing run
-  counts cannot detect one. The last eight runs on this branch were red at 1, 2, 3,
-  3, 2, 4, 3 and 4 jobs, several on documentation-only commits; run 32663402965
-  rerun on the IDENTICAL commit gave 4 then 3. Two runs cannot distinguish p=0.3
-  from p=0.4, so "the rerun gave fewer failures" is not evidence of no effect. It
-  is not evidence of anything.
-
-  Measure the RACE, not the outcome. That is what the counters are for:
-  `dispatch-dropped-slot-lost` and `dispatch-left-stranded` count the event itself,
-  per boot, and they are comparable across commits in a way battery counts are not.
-  Compare those (and the persistent red SET, and the failure SIGNATURE -- here
-  `setUpClass` errors with no panic, fault or invariant failure anywhere) rather
-  than how many jobs went red.
-
-  AND HERE IS THE SAME MISTAKE THIS ENTRY KEEPS MAKING, caught this time before it
-  was acted on. The change that added those counters has one behavioural edit,
-  `thread_reset_slot`'s claim restore, and the captures report
-  `thread-reap-refused=0` / `owner-reap-leftover=0`. Reading that as "the changed
-  path never ran, so it cannot have moved the race probability" is WRONG: those
-  zeros have two explanations, and the second is the fix working. Under the old
-  code a refused reset leaked FROZEN, and `thread_reap_owner` then burned all 64
-  passes and reported a leftover -- so `owner-reap-leftover=0` is exactly what a
-  working fix produces, and it does not distinguish that from a cold path.
-
-  What IS established: no reap is currently giving up, so no slot is being leaked.
-  What is NOT: whether returning those slots and threads to circulation changes how
-  often the dispatch race below is hit. The fix can only make reaps SUCCEED where
-  they previously gave up, which puts more live threads in front of the picker, and
-  that is a plausible way to move the probability. It is untested, and these
-  counters cannot test it -- the honest comparison needs
-  `dispatch-dropped-slot-lost` per boot measured across several runs on each side.
-
-  RESOLVED, 2026-08-23, by the first capture read through the new fields (CI run
-  32663402965, four QEMU batteries red). Candidate A is CONFIRMED and candidate B
-  is REFUTED, and for once both by positive evidence rather than by log silence.
-
-  Every strand in that run, paired with its own forensic line:
-
-      tid=46 pid=37 gfx-compositor || enq=linked links=818 unlink=steal
-      tid=46 pid=37 gfx-compositor || enq=linked links=517 unlink=steal
-      tid=46 pid=37 gfx-compositor || enq=linked links=491 unlink=steal
-      tid=31 pid=22 ata           || enq=skip:already-queued links=133 unlink=pick_next
-      tid=31 pid=22 ata           || enq=linked links=189 unlink=pick_next
-
-  `links` is 133-818 and never 0; `unlink` is always a picker, never an enqueue
-  guard. `links=0` is the candidate-B signature and appears nowhere. The counters
-  line settles the rest without relying on any absent log line: `double-link=0`
-  (B's prime suspect never fired at all), `bad-prio=0`, `enqueue-idle=0`,
-  `ghost-head=0`, `init-on-queued=0`.
-
-  And the exit is named. `dispatch-dropped-slot-lost` is non-zero in every boot
-  (1-2), `dispatch-dropped-steal-reaped` is 0, and its log line carries the
-  observed claim value:
-
-      slot claim lost tid=46 owner=37 state=1 ref=1 cpu=0
-      slot claim lost tid=31 owner=22 state=1 ref=1 cpu=1
-
-  `ref=1` is THREAD_SLOT_DISPATCH on every single line -- another CPU racing the
-  same pick, never a reaper (which would read 2, FROZEN). The victim set
-  {10, 20, 24, 31, 46} is a superset of the strand victims {31, 46}.
-
-  THE INTERLEAVING, and it is provable from the source rather than inferred. Every
-  re-enqueue in the result handling (`process.c:2640`, `:2653`, `:2687`) runs
-  BEFORE `dispatch_done` releases `dispatch_ref` (`:2695`, `:2696`). So for a
-  winner A and a second CPU B:
-
-    1. A finishes its dispatch and RE-ENQUEUES the thread (2640/2653/2687).
-    2. B picks it -- it is linked and READY -- so B's picker unlinks it and
-       releases `on_rq`.
-    3. B CASes `dispatch_ref` from FREE and LOSES, because A has not reached 2696
-       yet. B returns SCHED_R_STALE and drops the thread without re-enqueueing.
-    4. A stores FREE and returns. Its enqueue already happened, at step 1.
-
-  Nothing enqueues the thread again: READY, on no run queue, owed nothing, no wake
-  token. The window is exactly the instructions between A's enqueue and A's claim
-  release, which is why the strand is rare, why it lands on different victims, and
-  why `unlink` names both pickers (gfx-compositor via `steal`, ata via
-  `pick_next`).
-
-  CONFIRMED TWICE, independently. The rerun of the same commit reproduced the same
-  reading on different boots with different numbers -- `enq=linked links=2148
-  unlink=steal`, `links=1481 unlink=steal`, `links=356 unlink=steal`,
-  `enq=skip:already-queued links=66 unlink=pick_next`. Never `links=0`, never an
-  enqueue guard. Two independent captures agreeing on the discriminator is what
-  this entry has lacked at every previous stage.
-
-  Why the exit fires far more often than it strands: steps 1-3 are survivable
-  whenever the thread receives a later wake, which re-links it. tids 10, 20 and 24
-  took this exit and did NOT end stranded. It is fatal only when it lands on the
-  last enqueue a thread was going to get -- the same "necessary but not
-  sufficient" shape already recorded for the strand overall.
-
-  WHAT THE FIX MUST DO, and the trap in it. Dropping at that exit is sound only
-  when the CAS winner still has its own re-enqueue ahead of it, and the ordering
-  above shows it may not. So the exit must re-enqueue (or publish a claim) for a
-  thread whose owner is LIVE -- `sched_enqueue_thread` is the right call, being
-  idempotent through the `on_rq` claim, refusing a non-READY thread, and deferring
-  with a claim when the thread is still current somewhere. The live-owner condition
-  is NOT optional: `ref=2` (a reaper) reaches the same exit, and re-enqueueing a
-  dying owner's thread is the non-converging repair loop already measured at
-  `dispatch_done` (the host suite did not terminate at all with that exclusion
-  forced off). Owes its own red-first test; the existing "a lost slot claim strands
-  a live owner's thread" case asserts the CURRENT behaviour and must be rewritten
-  to assert the repair, not relaxed.
-
-  The alternative -- release `dispatch_ref` BEFORE the result handling's enqueue --
-  is worse and should not be reached for: the claim exists to keep the thread and
-  process slots un-recyclable across exactly that handling.
-
-  CANDIDATE A IS FIXED, 2026-08-28. The losing side of the `dispatch_ref` CAS now
-  leaves an owed-enqueue claim for the thread its pick unlinked
-  (`sched_owe_enqueue_for_dropped_pick`, called from the `SCHED_R_STALE` exit in
-  `process_schedule_once_impl`), so the holder or an idle CPU's
-  `sched_sweep_owed_enqueues` re-links it. It publishes the debt WITHOUT linking:
-  the holder is still writing that thread's context, and linking from the loser is
-  the variant that panicked with `rip` inside `g_threads` (see `sched_owe_enqueue`).
-  Only a claim held by another DISPATCH owes anything; a FROZEN slot is
-  `thread_reset_slot` mid-teardown, whose thread is meant to end unqueued.
-
-  Evidence, all at `5ec6f59ef` on linux x86_64 with `-smp 4`:
-
-      unit      s_a_lost_slot_claim_leaves_the_thread_reachable -- red before the
-                fix (state=1 on_rq=0 owed=0), green after; whole host suite green
-      tcg MTTCG battery scheduler-and-ipc 580s failures=1 errors=1 stranded=1
-                -> 234s (documented shmem flake only) stranded=0, then 53s 7/7 OK
-      tcg single  1738s failures=1 errors=4 stranded up to 3 -> 95s 7/7 OK
-
-  The wall-clock collapse is part of the evidence: those runs were slow because
-  sessions wedged and waited out timeouts.
-
-  NOT closed by this, and the reason this item stays open: with the strand gone
-  the sessions stop stalling, so no `[diag]` dump prints and
-  `dispatch-dropped-slot-lost` becomes unobservable. "The race fired and was
-  harmless" is therefore shown by the unit case, not by a capture. A CI run that
-  dumps with `slot-lost>0` and `stranded=0` would close it.
-
-  CORRECTION to "the strand is always the SAME thread -- gfx-compositor, tid=46,
-  pid=37": run-dependent, not fixed. Local reproduction stranded `ata` tid=31 with
-  no compositor strand at all under MTTCG, and `net-stack` tid=29, `ata` tid=31,
-  `fs-fat` tid=32 AND gfx-compositor tid=46 under single-threaded TCG. A repair
-  aimed at anything compositor-specific would be aimed wrong.
-
-  CORRECTION to "`-smp 4` reproduction on Linux x86 is the way in", which is true
-  but for the wrong reason: this is an INTERLEAVING race, not a memory-ordering
-  one. The orderings are already correct (`__ATOMIC_ACQ_REL`/`ACQUIRE` on the CAS,
-  `RELEASE` on the store), and it reproduces under `-accel tcg,thread=single`,
-  where one host thread round-robins the vCPUs and no cross-thread reordering
-  exists -- more often than under MTTCG, in fact. Single-threaded TCG cannot rule
-  this class of bug out, and an apple-silicon host's silence is a probability
-  difference, not a concurrency-model one.
-
-  CANDIDATE A WAS DEMONSTRATED, 2026-08-23, with a LIVE owner and no race. Pinned
-  by the case now named "a lost slot claim leaves the thread reachable" in
-  `tests/unit/test_process_lifecycle.c`, which holds `thread_t::dispatch_ref` at
-  `THREAD_SLOT_DISPATCH` before driving a real dispatch -- exactly what a second
-  CPU that won the same pick, or a reaper mid-teardown, presents. Measured:
-
-      state=1 on_rq=0 owed=0 wake=0 links=2 unlink=pick_next
-
-  which is the CI signature field for field, with the owner still live and
-  therefore never reaped. `cpu_sched_pick_next` had already unlinked the thread and
-  released `on_rq`; the exit returns `SCHED_R_STALE` without re-enqueueing; nothing
-  can recover it, because `sched_sweep_owed_enqueues` is gated on the global debt
-  counter and this thread carries no debt.
-
-  This SUPERSEDES, for this exit only, the note in
-  `s_aborted_dispatch_leaves_its_thread_reachable` that calls the live-owner abort
-  "not constructible from here". That note stands for the
-  `SCHED_DEBUG_SET_RUNNING_EXITING` route it was written about.
-
-  It also explains why `rc=7` on every `SCHED_DEBUG_DISPATCH_LEFT_STRANDED` report
-  never contradicted candidate A: this exit returns BEFORE `dispatch_done`, where
-  that tripwire lives, so it is structurally invisible to it. The test asserts that
-  silence so it is a documented property rather than another negative read as
-  evidence.
-
-  What that does NOT settle: whether this exit is the mechanism behind the CI
-  strands, only that it can produce them. The remaining work is one capture read
-  through the new fields. A naive repair -- re-enqueueing at the exit -- makes the
-  host case go green, and is NOT the fix to reach for: the same exit is taken for a
-  slot a reaper has FROZEN, and re-enqueueing a dying owner's thread is the
-  non-converging repair loop already measured at `dispatch_done` (the host suite
-  did not terminate at all with the live-owner exclusion forced off). Any fix here
-  needs the same owner-liveness condition.
-
-  FIXED in the consumer, 2026-08-23, and it IS a real defect regardless of the
-  above: `sched_settle_deferred_enqueue` now reads the
-  state BEFORE taking the claim, so a thread that is momentarily not enqueueable
-  keeps its debt for whoever can honour it. Pinned by "a consumer that declined to
-  enqueue left the claim outstanding" in `tests/unit/test_process_lifecycle.c`,
-  which publishes the claim through the real protocol (an enqueue refused because
-  another CPU still names the thread) rather than by poking the field: red at
-  `owed=0`, green at `owed=1`.
-
-  Validate-first rather than re-publish-on-failure, deliberately. Re-publishing
-  keeps a debt alive for a thread that is legitimately blocked, which leaves
-  `g_enqueue_owed_count` non-zero and makes the sweep scan on every idle pass.
-  Validate-first costs one thing instead: the state can change between the read and
-  the exchange, so a claim may be taken for a thread that has just stopped being
-  READY -- `cpu_sched_enqueue` re-checks and skips, a logged no-op rather than a
-  lost wake.
-
-  `sched_sweep_owed_enqueues` deliberately keeps take-then-validate. It is the
-  DEFINITIVE resolver: it runs only when a CPU has nothing else to do, so it sees
-  settled state rather than the transients the settle path meets the instant a
-  dispatch ends, and something has to be able to retire a debt whose thread is
-  never coming back. If a capture ever shows a strand whose debt the sweep
-  discarded, that is the next thing to change.
-
-  The boundary repair added in a83b9d4d35 is REVERTED to report-only, and the
-  measurement is why: 28 firings in a single clean boot. A synchronous check at
-  `dispatch_done` cannot separate "stranded" from "in flight" -- the only
-  difference is elapsed time, and a waker that promotes then enqueues a statement
-  later, or a stealer that has unlinked but not yet claimed, both present exactly
-  that state. It also could not see the case above at all, since the final
-  promotion happens outside any dispatch. The tripwire stays; it is what found all
-  of this, and `rc` is the field that names the exit.
-
-  CAUSE 4 IS FIXED AND A FIFTH WAS SUSPECTED, which is this item's usual pattern.
-  The first post-fix capture (`graphics-and-vt`, on 1e46fac0aa, failing
-  `test_tty_switch_stress_with_output_spam`) still shows a persistent strand --
-  `stranded(ready,no-rq)=1` across five samples, tid=31 `ata`, READY, unqueued,
-  owed nothing -- but the breadcrumb has MOVED:
-
-      ready_by=ffffffff80222ada (process_schedule_once_impl)
-
-  It is no longer `sched_wake_thread`, so that path is closed. The new promoter is
-  the dispatcher itself. `SCHED_R_STALE` was suspected and is now RULED OUT: with
-  the tripwire's owner resolution fixed it reports this case, and every one of the
-  seven reports in a clean boot carries `rc=7`, the normal exit, not `rc=8`. The
-  suspect text below is retained only to show what was checked:
-  `thread->tid != picked_tid || thread->owner_pid != proc->pid` transits
-  RUNNING -> READY and jumps to `dispatch_done`, which never enqueues. That is the
-  aborted-dispatch mechanism demonstrated on the host by
-  `s_aborted_dispatch_leaves_its_thread_reachable`, previously set aside as benign
-  -- it was a SECOND cause, not a refuted one, and the note above that reads it as
-  refuted should be read as "not the cause of the sched_wake_thread strand".
-
-  The tripwire was blind to exactly that case -- no `[sched] dispatch left
-  stranded` line appears anywhere in that run despite the strand -- because its
-  exclusion consulted `proc`, the process the dispatch STARTED with. A STALE exit
-  means the slot was recycled: `proc` is the old process, typically already ZOMBIE,
-  while the thread belongs to a live one, so the report was suppressed for the one
-  exit that needed it. It now re-resolves the owner from `thread->owner_pid`.
-
-  And `dispatch_done` now REPAIRS the invariant rather than only reporting it: a
-  thread that is READY, unqueued, owed nothing and whose live owner wants it
-  runnable is handed to `sched_enqueue_thread`, which links it, defers it with a
-  claim, or declines -- it cannot double-link. Justified by the invariant, not by
-  knowing which exit produced it: a READY thread with a live owner is runnable by
-  definition, so leaving it on no run queue is wrong however it got there. The
-  report runs FIRST, because the repair publishes a claim and the tripwire tests
-  for the absence of one.
-
-  The live-owner exclusion on that repair is load-bearing, and verified rather
-  than assumed: with it forced off, the host suite does not terminate at all
-  (killed at 25 s against a normal 1.5 s), because a dying owner's thread is
-  re-enqueued, re-picked, refused at `process_set_running` and repaired again. A
-  repair that ignores the owner's state does not converge.
-
-  What would confirm a fix, once that is done: several consecutive full-suite runs
-  with no persistent `stranded(ready,no-rq)` in any dump. The strand is present in
-  runs that still boot (it is fatal only when it lands on the last wake a thread
-  was going to receive), so a green run proves less here than usual, and dumps are
-  only emitted on failure -- so the confirmation has to be the absence of the
-  marker in the captures that do appear, not the absence of failures.
+- [ ] [BUG][P0] Moved to #166: Confirm the whole-session wedge stays fixed
 
 - [x] [BUG][P1] `test_shmem_grant_revoke_pair` fails intermittently in the
   `scheduler-and-ipc` battery. OBSOLETE: the test and the apps it drove were
@@ -4006,15 +2782,7 @@ Source: `architecture/25-diagnostics-status.md`,
   marker plus `nm` on the staged `kernel.elf`
   (`skills/wasmos-build-and-run/SKILL.md`).
 
-- [ ] [TEST][P1] Give the host unit gate a per-test timeout. A corrupted wait
-  list HANGS the gate instead of failing it -- demonstrated by the M-D mutant --
-  and the scheduler suite has the same property, because nothing bounds an
-  individual case. The consequence is worse than a slow gate: the bugs most
-  likely to produce a corrupted list or a lost wake are exactly the run-queue and
-  wait-list defects this suite exists to catch, so the suite converts a
-  diagnosable red test into an indefinite stall with no indication of which case
-  was running. A per-case alarm that reports the case name and aborts would make
-  those failures readable.
+- [ ] [TEST][P1] Moved to #167: Give the host unit gate a per-test timeout
 
 - [ ] [TEST][P2] Investigate the `ps tree` flake under the 64-test CLI suite. It
   passes in isolation in ~12 s and the suite went green on a re-run, so it is

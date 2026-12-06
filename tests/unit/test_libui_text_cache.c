@@ -102,6 +102,11 @@ int32_t wasmos_xfer_buffer_release(int32_t b) {
     (void)b;
     return -1;
 }
+/* The frame-hold clock: tests set the tick a held frame is checked at. */
+static int32_t g_ticks = 1;
+int32_t wasmos_sched_ticks(void) {
+    return g_ticks;
+}
 
 /* ---- the context under test -------------------------------------------------- */
 
@@ -463,6 +468,107 @@ static void test_a_run_starts_at_its_left_bearing(void) {
     teardown();
 }
 
+/* ---- double buffering ------------------------------------------------------------ */
+
+#define SURF_W 8
+#define SURF_H 8
+#define GFX_EP 9
+static uint32_t g_surface_a[SURF_W * SURF_H];
+static uint32_t g_surface_b[SURF_W * SURF_H];
+
+/* An open window with a surface pair: buffer 21 (back, drawn next) and 22
+ * (front, on screen). The root panel fills it with `bg`. */
+static void setup_window(uint32_t bg) {
+    setup();
+    memset(g_surface_a, 0, sizeof(g_surface_a));
+    memset(g_surface_b, 0, sizeof(g_surface_b));
+    g_ctx.gfx_endpoint = GFX_EP;
+    g_ctx.window_id = 4;
+    g_ctx.open_step = UI_OPEN_READY;
+    g_ctx.width = SURF_W;
+    g_ctx.height = SURF_H;
+    g_ctx.buffer_id = 21;
+    g_ctx.mapped_base = (uint8_t*)g_surface_a;
+    g_ctx.front_buffer_id = 22;
+    g_ctx.front_mapped = (uint8_t*)g_surface_b;
+    g_ctx.next_component_id = 1;
+    ui_init_component_ops();
+    expect(ui_components_reserve(&g_ctx, UI_COMPONENTS_INITIAL_CAP) == 0, "the pool is reserved");
+    g_ctx.root_id = ui_component_create_panel(&g_ctx);
+    ui_component_t* root = ui_component_by_id(&g_ctx, g_ctx.root_id);
+    root->bounds = (ui_rect_t){0, 0, SURF_W, SURF_H};
+    root->bg_color = bg;
+    root->border_px = 0;
+    g_ctx.dirty = 1;
+}
+
+static void teardown_window(void) {
+    free(g_ctx.components);
+    g_ctx.components = NULL;
+    ui_text_cache_clear(&g_ctx);
+}
+
+static void reply_present(int32_t status) {
+    wasmos_ipc_message_t r;
+    memset(&r, 0, sizeof(r));
+    r.type = GFX_IPC_RESP;
+    r.source = GFX_EP;
+    r.request_id = g_sent[g_sent_count - 1].request_id;
+    r.arg0 = status;
+    wasmos_sys_event_loop_dispatch(&g_ctx.loop, &r);
+}
+
+static void test_frames_are_drawn_into_the_surface_not_on_screen(void) {
+    /* Regression: 2026-12-06-libui-draws-into-the-shown-surface -- libui drew
+     * every frame into the one surface the compositor shows, and the compositor
+     * reads it on every composite, not only at a present: a window showed its
+     * frames half drawn, and the frames held back for missing text, so it
+     * flickered on every directory change and selection. */
+    setup_window(0xFF112233u);
+    expect(ui_loop_drain(&g_ctx) == 0, "a frame is drawn and presented");
+    expect(g_surface_a[0] == 0xFF112233u, "into the back surface");
+    expect(g_surface_b[0] == 0, "leaving the surface on screen untouched");
+    expect(g_sent_count == 1 && g_sent[0].type == GFX_IPC_PRESENT_WINDOW && g_sent[0].arg1 == 21,
+           "and the back surface is presented");
+    reply_present(WASMOS_ERR_NONE);
+    expect(g_ctx.buffer_id == 22 && g_ctx.mapped_base == (uint8_t*)g_surface_b,
+           "once it is on screen the other surface is drawn next");
+    expect(g_ctx.front_buffer_id == 21, "and the presented one is the front");
+
+    ui_component_by_id(&g_ctx, g_ctx.root_id)->bg_color = 0xFF445566u;
+    g_ctx.dirty = 1;
+    expect(ui_loop_drain(&g_ctx) == 0, "the next frame is drawn");
+    expect(g_surface_b[0] == 0xFF445566u && g_surface_a[0] == 0xFF112233u,
+           "into the other surface, the shown one keeping its frame");
+    expect(g_sent[g_sent_count - 1].arg1 == 22, "and that one is presented");
+    teardown_window();
+}
+
+static void test_a_refused_present_keeps_the_surfaces(void) {
+    setup_window(0xFF112233u);
+    (void)ui_loop_drain(&g_ctx);
+    reply_present(WASMOS_ERR_GFX_BUSY);
+    expect(g_ctx.buffer_id == 21 && g_ctx.front_buffer_id == 22, "a refused present swaps nothing");
+    expect(g_ctx.dirty == 1, "and the frame is drawn again");
+    teardown_window();
+}
+
+static void test_a_frame_held_for_text_never_reaches_the_screen(void) {
+    setup_window(0xFF112233u);
+    const int32_t label = ui_component_create_label(&g_ctx);
+    ui_component_set_text(&g_ctx, label, "late");
+    ui_component_append_child(&g_ctx, g_ctx.root_id, label);
+    g_sent_count = 0;
+    g_ticks = 1;
+    expect(ui_loop_drain(&g_ctx) == 0, "a frame missing text is drawn");
+    int32_t presents = 0;
+    for (int32_t i = 0; i < g_sent_count; ++i)
+        presents += g_sent[i].type == GFX_IPC_PRESENT_WINDOW;
+    expect(presents == 0, "but held back");
+    expect(g_surface_b[0] == 0, "and the surface on screen does not show it");
+    teardown_window();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a missing run is fetched without waiting", test_a_missing_run_is_fetched_without_waiting},
@@ -483,6 +589,11 @@ int main(void) {
         {"runs drawn at one position share a baseline",
          test_runs_drawn_at_one_position_share_a_baseline},
         {"a run starts at its left bearing", test_a_run_starts_at_its_left_bearing},
+        {"frames are drawn into the surface not on screen",
+         test_frames_are_drawn_into_the_surface_not_on_screen},
+        {"a refused present keeps the surfaces", test_a_refused_present_keeps_the_surfaces},
+        {"a frame held for text never reaches the screen",
+         test_a_frame_held_for_text_never_reaches_the_screen},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_text_cache: %d checks, %d failures\n", g_checks, g_failures);

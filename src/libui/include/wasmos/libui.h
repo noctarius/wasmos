@@ -554,12 +554,22 @@ typedef struct ui_context {
     int32_t window_id;    /* compositor window id, 0 until CREATE_WINDOW is answered */
     int32_t width;        /* content size in pixels; also the framebuffer stride in pixels */
     int32_t height;
-    int32_t stride_bytes;  /* bytes per row as reported by the compositor */
-    int32_t buffer_id;     /* transfer buffer THIS CLIENT owns and lends to the compositor */
+    int32_t stride_bytes; /* bytes per row as reported by the compositor */
+    /* The window's surfaces are a pair of transfer buffers THIS CLIENT owns and
+     * lends the compositor, presented in turn. The compositor reads the one it
+     * was last given on every composite, so libui draws only into the other:
+     * buffer_id / borrow_id / mapped_base name the BACK surface, the one the
+     * next frame is drawn into and presented; front_* name the one on screen.
+     * A successful present swaps them. front_buffer_id is 0 when the second
+     * surface could not be had: the window then draws into its one surface. */
+    int32_t buffer_id;
     int32_t borrow_id;     /* the compositor's borrow of it, needed to detach */
-    int32_t damage_offset; /* byte offset of the damage-rect array inside that buffer */
-    uint8_t* mapped_base;  /* BGRA32 pixels; replaced by every surface exchange (resize) */
-    int32_t pointer_x;     /* last pointer position, clamped into the window */
+    int32_t damage_offset; /* byte offset of the damage-rect array inside a surface */
+    uint8_t* mapped_base;  /* BGRA32 pixels of the back surface */
+    int32_t front_buffer_id;
+    int32_t front_borrow_id;
+    uint8_t* front_mapped;
+    int32_t pointer_x; /* last pointer position, clamped into the window */
     int32_t pointer_y;
     uint32_t pointer_buttons;     /* button mask from the last pointer event; bit 0 is left */
     uint32_t pointer_drag_button; /* button held during an in-progress drag, 0 when none */
@@ -622,13 +632,14 @@ typedef struct ui_context {
     void (*on_hangup)(struct ui_context* ctx, const wasmos_ipc_message_t* msg);
     /* Surface exchange (first attach and every resize): the size asked for,
      * whether a GET_SURFACE_SPEC/ATTACH chain is in flight, a resize that
-     * arrived meanwhile, the surface being prepared, and the surfaces it
-     * replaced, each detached and released once a present of a successor
-     * succeeds (see ui_retired_surface_t). */
+     * arrived meanwhile, the pair being prepared (new_* first, new_back_*
+     * second), and the surfaces it replaced, each detached and released once
+     * a present of a successor succeeds (see ui_retired_surface_t). */
     int32_t surface_w, surface_h;
     int32_t surface_busy;
     int32_t resize_w, resize_h;
     int32_t new_buffer_id, new_borrow_id, new_stride, new_mapped, new_surface_bytes;
+    int32_t new_back_buffer_id, new_back_borrow_id, new_back_mapped;
     struct ui_retired_surface* retiring;
     int32_t present_inflight; /* a PRESENT_WINDOW is awaiting its reply */
     /* Window title: the latest one asked for, and the request in flight (its
@@ -1986,6 +1997,8 @@ static inline void ui_surface_end(ui_context_t* ctx) {
 static inline void ui_surface_failed(ui_context_t* ctx, int32_t status) {
     ui_surface_release(ctx->new_buffer_id);
     ctx->new_buffer_id = 0;
+    ui_surface_release(ctx->new_back_buffer_id);
+    ctx->new_back_buffer_id = 0;
     ctx->surface_busy = 0;
     if (ctx->open_step == UI_OPEN_SURFACE) {
         ui_open_fail(ctx, status);
@@ -1996,23 +2009,26 @@ static inline void ui_surface_failed(ui_context_t* ctx, int32_t status) {
     ui_surface_end(ctx);
 }
 
-static inline void ui_on_surface_attach(void* user, const wasmos_ipc_message_t* reply) {
-    ui_context_t* ctx = (ui_context_t*)user;
-    const int32_t status = ui_gfx_status(reply);
-    if (status != WASMOS_ERR_NONE) {
-        ui_surface_failed(ctx, status);
-        return;
-    }
+/* Make the prepared pair the window's surfaces: new_* becomes the back
+ * surface the next frame is drawn into, new_back_* (when it was had) the
+ * other. The pair it replaces is retired. */
+static inline void ui_surface_install(ui_context_t* ctx) {
     const int32_t first = (ctx->mapped_base == NULL);
     ui_surface_retire(ctx, ctx->buffer_id);
+    ui_surface_retire(ctx, ctx->front_buffer_id);
     ctx->buffer_id = ctx->new_buffer_id;
     ctx->borrow_id = ctx->new_borrow_id;
+    ctx->mapped_base = ptr_cast(uint8_t, (uint32_t)ctx->new_mapped);
+    ctx->front_buffer_id = ctx->new_back_buffer_id;
+    ctx->front_borrow_id = ctx->new_back_buffer_id ? ctx->new_back_borrow_id : 0;
+    ctx->front_mapped =
+        ctx->new_back_buffer_id ? ptr_cast(uint8_t, (uint32_t)ctx->new_back_mapped) : NULL;
     ctx->stride_bytes = ctx->new_stride;
     ctx->damage_offset = ctx->new_surface_bytes;
     ctx->width = ctx->surface_w;
     ctx->height = ctx->surface_h;
-    ctx->mapped_base = ptr_cast(uint8_t, (uint32_t)ctx->new_mapped);
     ctx->new_buffer_id = 0;
+    ctx->new_back_buffer_id = 0;
     if (first) {
         ctx->pointer_x = ctx->width / 2;
         ctx->pointer_y = ctx->height / 2;
@@ -2037,6 +2053,76 @@ static inline void ui_on_surface_attach(void* user, const wasmos_ipc_message_t* 
     ui_surface_end(ctx);
 }
 
+/* Acquire, lend READ and map one surface of the size GET_SURFACE_SPEC gave
+ * (pixels, then the damage list), writing its ids and offset. Returns 0, or
+ * the failing call's packed status with nothing left held. */
+static inline int32_t ui_surface_make(ui_context_t* ctx, int32_t* buffer_id, int32_t* borrow_id,
+                                      int32_t* mapped) {
+    /* The damage list rides in the same buffer, past the pixels: the
+     * compositor already holds this surface mapped, so a present's damage
+     * needs no second buffer, borrow or mapping. Buffer and borrow ids are
+     * issued from 1, so a zero is as impossible as a negative and is reported
+     * rather than used. */
+    const int32_t damage_bytes = UI_MAX_DAMAGE_RECTS * (int32_t)sizeof(gfx_rect_t);
+    const int32_t id = wasmos_xfer_buffer_acquire(ctx->new_surface_bytes + damage_bytes);
+    if (id <= 0)
+        return id < 0 ? id : WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    const int32_t borrow =
+        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, id, WASMOS_BUFFER_GRANT_READ);
+    if (borrow <= 0) {
+        ui_surface_release(id);
+        return borrow < 0 ? borrow : WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    }
+    const int32_t at = wasmos_xfer_buffer_map(id);
+    if (at < 0) {
+        ui_surface_release(id);
+        return at;
+    }
+    *buffer_id = id;
+    *borrow_id = borrow;
+    *mapped = at;
+    return 0;
+}
+
+/* The second surface of the pair is attached, or could not be had: either
+ * way the pair is installed (without a second surface the window draws into
+ * its one surface, as a single-buffered window would). */
+static inline void ui_on_surface_back_attach(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    if (ui_gfx_status(reply) != WASMOS_ERR_NONE) {
+        ui_surface_release(ctx->new_back_buffer_id);
+        ctx->new_back_buffer_id = 0;
+    }
+    ui_surface_install(ctx);
+}
+
+static inline void ui_on_surface_attach(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE) {
+        ui_surface_failed(ctx, status);
+        return;
+    }
+    /* The first surface is attached; prepare and attach its partner. */
+    if (ui_surface_make(
+            ctx, &ctx->new_back_buffer_id, &ctx->new_back_borrow_id, &ctx->new_back_mapped) != 0) {
+        ctx->new_back_buffer_id = 0;
+        ui_surface_install(ctx);
+        return;
+    }
+    if (ui_gfx_request(ctx,
+                       GFX_IPC_ATTACH_SURFACE,
+                       ctx->window_id,
+                       ctx->new_back_buffer_id,
+                       ctx->new_back_borrow_id,
+                       0,
+                       ui_on_surface_back_attach) != 0) {
+        ui_surface_release(ctx->new_back_buffer_id);
+        ctx->new_back_buffer_id = 0;
+        ui_surface_install(ctx);
+    }
+}
+
 static inline void ui_on_surface_spec(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
     const int32_t status = ui_gfx_status(reply);
@@ -2050,34 +2136,22 @@ static inline void ui_on_surface_spec(void* user, const wasmos_ipc_message_t* re
         ui_surface_failed(ctx, WASMOS_ERR_GFX_IO);
         return;
     }
-    /* The damage list rides in the same buffer, past the pixels: the compositor
-     * already holds this surface mapped, so a present's damage needs no second
-     * buffer, borrow or mapping. Buffer and borrow ids are issued from 1, so a
-     * zero is as impossible as a negative and is reported rather than used. */
-    const int32_t damage_bytes = UI_MAX_DAMAGE_RECTS * (int32_t)sizeof(gfx_rect_t);
-    const int32_t buffer_id = wasmos_xfer_buffer_acquire(surface_bytes + damage_bytes);
-    if (buffer_id <= 0) {
-        ui_surface_failed(ctx, buffer_id < 0 ? buffer_id : WASMOS_ERR_XFER_BUFFER_INTERNAL);
-        return;
-    }
-    ctx->new_buffer_id = buffer_id;
-    const int32_t borrow_id =
-        wasmos_xfer_buffer_borrow(ctx->gfx_endpoint, buffer_id, WASMOS_BUFFER_GRANT_READ);
-    if (borrow_id <= 0) {
-        ui_surface_failed(ctx, borrow_id < 0 ? borrow_id : WASMOS_ERR_XFER_BUFFER_INTERNAL);
-        return;
-    }
-    const int32_t mapped = wasmos_xfer_buffer_map(buffer_id);
-    if (mapped < 0) {
-        ui_surface_failed(ctx, mapped);
-        return;
-    }
-    ctx->new_borrow_id = borrow_id;
     ctx->new_stride = stride;
-    ctx->new_mapped = mapped;
     ctx->new_surface_bytes = surface_bytes;
-    const int32_t rc = ui_gfx_request(
-        ctx, GFX_IPC_ATTACH_SURFACE, ctx->window_id, buffer_id, borrow_id, 0, ui_on_surface_attach);
+    const int32_t made =
+        ui_surface_make(ctx, &ctx->new_buffer_id, &ctx->new_borrow_id, &ctx->new_mapped);
+    if (made != 0) {
+        ctx->new_buffer_id = 0;
+        ui_surface_failed(ctx, made);
+        return;
+    }
+    const int32_t rc = ui_gfx_request(ctx,
+                                      GFX_IPC_ATTACH_SURFACE,
+                                      ctx->window_id,
+                                      ctx->new_buffer_id,
+                                      ctx->new_borrow_id,
+                                      0,
+                                      ui_on_surface_attach);
     if (rc != 0)
         ui_surface_failed(ctx, rc);
 }
@@ -2451,7 +2525,9 @@ static inline void ui_destroy(ui_context_t* ctx) {
      * compositor's borrow mappings come from a pool every native service
      * shares), then released. */
     ui_surface_retire(ctx, ctx->buffer_id);
+    ui_surface_retire(ctx, ctx->front_buffer_id);
     ctx->buffer_id = 0;
+    ctx->front_buffer_id = 0;
     while (ctx->retiring) {
         ui_retired_surface_t* r = ctx->retiring;
         if (!r->detaching && !ctx->peer_gone && ctx->gfx_endpoint >= 0 && ctx->window_id > 0)
@@ -2466,6 +2542,7 @@ static inline void ui_destroy(ui_context_t* ctx) {
         ui_surface_retired_free(ctx, r);
     }
     ui_surface_release(ctx->new_buffer_id);
+    ui_surface_release(ctx->new_back_buffer_id);
     ui_surface_release(ctx->title_buffer_id);
     ui_surface_release(ctx->font_text_buffer_id);
     ui_surface_release(ctx->font_mask_buffer_id);
@@ -3190,6 +3267,22 @@ static inline void ui_on_present(void* user, const wasmos_ipc_message_t* reply) 
         ctx->presented_frames++;
         if (ctx->present_complete)
             ctx->complete_frame = ctx->present_seq;
+        /* The frame just presented is on screen now; the next one is drawn into
+         * the other surface. */
+        if (ctx->front_buffer_id > 0) {
+            const int32_t id = ctx->buffer_id;
+            const int32_t borrow = ctx->borrow_id;
+            uint8_t* base = ctx->mapped_base;
+            ctx->buffer_id = ctx->front_buffer_id;
+            ctx->borrow_id = ctx->front_borrow_id;
+            ctx->mapped_base = ctx->front_mapped;
+            ctx->front_buffer_id = id;
+            ctx->front_borrow_id = borrow;
+            ctx->front_mapped = base;
+            /* The back surface now holds the frame before last. Nothing is
+             * carried over from it: libui redraws the whole window for every
+             * frame. */
+        }
         /* A later surface is current now, so the ones it replaced can be
          * withdrawn (DETACH is refused while a surface is current). */
         ui_surface_detach_retired(ctx);
@@ -3308,8 +3401,11 @@ static inline int32_t ui_run(ui_context_t* ctx) {
          * withdrawn and released as its DETACH is answered. */
         if (ctx->close_step == 2 && !ctx->peer_gone) {
             ui_surface_retire(ctx, ctx->buffer_id);
+            ui_surface_retire(ctx, ctx->front_buffer_id);
             ctx->buffer_id = 0;
+            ctx->front_buffer_id = 0;
             ctx->mapped_base = NULL;
+            ctx->front_mapped = NULL;
             ui_surface_detach_retired(ctx);
             for (int32_t waits = 0; ctx->retiring && !ctx->peer_gone && waits < 20; ++waits)
                 (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);

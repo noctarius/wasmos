@@ -36,12 +36,13 @@
 //!     request) must match that window's current size exactly, and may only be
 //!     presented to that window and only while the window's generation is
 //!     unchanged — a resize bumps the generation and retires the binding.
-//!   - Presenting transfers the buffer to the compositor: the slot enters the
-//!     `acquired` state and stays there.  The compositor reads from it on every
-//!     composite, so a client that keeps drawing into an acquired buffer will
-//!     see tearing; the intended pattern is a second buffer.  Presenting an
-//!     already-acquired buffer to a *different* window is refused with
-//!     WASMOS_ERR_GFX_BUSY.
+//!   - Presenting makes the buffer the window's current one: the slot enters
+//!     the `acquired` state, and the buffer it replaces returns to `allocated`.
+//!     The compositor reads the current buffer on every composite -- not only
+//!     at a present -- so a client that draws into it shows half-drawn frames;
+//!     the intended pattern is a pair of buffers presented in turn, drawing
+//!     into the one that is not current.  A buffer that is another window's
+//!     current one is refused with WASMOS_ERR_GFX_BUSY.
 //!   - The buffer must be at least as large as the window in both dimensions;
 //!     larger is allowed (the excess is not drawn).
 //!   - GFX_IPC_RELEASE_SHARED_BUFFER is refused with WASMOS_ERR_GFX_BUSY while
@@ -2984,6 +2985,12 @@ fn handle_present_window(msg: *const c.nd_ipc_message_t) void {
     }
 
     const was_no_buffer = g_windows[window_idx].current_buffer_id == 0;
+    // The buffer this one replaces is no longer read; it may be presented
+    // again (a client flipping between two surfaces) or detached.
+    const previous_id = g_windows[window_idx].current_buffer_id;
+    if (previous_id != 0 and previous_id != buffer_id) {
+        if (buffer_find_by_id(previous_id)) |prev_idx| g_buffers[prev_idx].state = .allocated;
+    }
     g_windows[window_idx].current_buffer_id = buffer_id;
     g_buffers[buf_idx].state = .acquired;
     g_buffers[buf_idx].bound_window_id = window_id;

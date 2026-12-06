@@ -541,7 +541,15 @@ typedef struct ui_context {
     /* Frames the compositor accepted (GFX_IPC_PRESENT_WINDOW answered NONE);
      * a present refused during a resize does not count. Wraps. */
     uint32_t presented_frames;
-    int32_t close_requested; /* set once the compositor asks this window to close */
+    /* Frames sent to the compositor, numbered from 1 (wraps); and the number of
+     * the latest one it accepted that drew all its text (no run missing from
+     * the cache), 0 before the first. A frame numbered after some change that
+     * is <= complete_frame is on screen with that change's text. */
+    uint32_t frames_sent;
+    uint32_t complete_frame;
+    uint32_t present_seq;     /* number of the frame whose present is in flight */
+    int32_t present_complete; /* that frame drew all its text */
+    int32_t close_requested;  /* set once the compositor asks this window to close */
     /* Set, together with close_requested, once the compositor or the font
      * service this window depends on has ended: the window and the open font
      * went with it. An app then exits with WASMOS_PEER_GONE; supervised, it is
@@ -3028,6 +3036,8 @@ static inline void ui_on_present(void* user, const wasmos_ipc_message_t* reply) 
     ctx->present_inflight = 0;
     if (status == WASMOS_ERR_NONE) {
         ctx->presented_frames++;
+        if (ctx->present_complete)
+            ctx->complete_frame = ctx->present_seq;
         /* A later surface is current now, so the ones it replaced can be
          * withdrawn (DETACH is refused while a surface is current). */
         ui_surface_detach_retired(ctx);
@@ -3092,6 +3102,8 @@ static inline int32_t ui_loop_drain(ui_context_t* ctx) {
             ctx, GFX_IPC_PRESENT_WINDOW, ctx->window_id, ctx->buffer_id, 0, 0, ui_on_present) != 0)
         return -1;
     ctx->present_inflight = 1;
+    ctx->present_seq = ++ctx->frames_sent;
+    ctx->present_complete = ctx->text_misses == 0;
     ctx->dirty = 0;
     return 0;
 }

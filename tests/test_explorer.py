@@ -37,6 +37,8 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
 # A successful listing of /boot, under the canonical path fs-manager resolved.
 BOOT_LISTED = re.compile(rb"explorer: /boot: \d+ items?")
+# A listing of /boot/apps, the largest directory a default boot has.
+APPS_LISTED = re.compile(rb"explorer: /boot/apps: \d+ items?")
 # What explorer reported when its first CHDIR was refused.
 FS_UNAVAILABLE = b"FS unavailable"
 # The font service's report that a glyph was left blank because its raster
@@ -106,6 +108,25 @@ class ExplorerTest(unittest.TestCase):
             f"explorer never reported a listing of /boot for a relative start "
             f"directory\n--- tail ---\n{self.session.tail()}\n",
         )
+
+    def test_a_large_directory_does_not_lose_the_window_text(self):
+        """Regression: 2026-12-06-font-reply-dropped-on-full-queue -- the font
+        service answered a request with one send and ignored its result. A
+        READDIR of a large directory arrives as hundreds of 4-byte stream
+        frames that fill the window's 32-message endpoint; a font answer sent
+        while it was full was dropped, libui's text pipeline waited for it
+        forever, and the window never drew a single label (about half the
+        time for /boot/apps). -v reports the status only once a frame showing
+        it is on screen with all its text, so each report is the evidence.
+        Several windows are opened because one survives the race by luck."""
+        for attempt in range(3):
+            start = self.session.send_command("spawn explorer -v /boot/apps")
+            listed = self.session.expect_from(start, APPS_LISTED, timeout_s=60)
+            self.assertTrue(
+                listed,
+                f"explorer window {attempt + 1} never showed its listing of "
+                f"/boot/apps with its text\n--- tail ---\n{self.session.tail()}\n",
+            )
 
     def test_a_long_status_line_is_drawn_whole(self):
         """Regression: 2026-12-05-font-arena-per-string -- the font service

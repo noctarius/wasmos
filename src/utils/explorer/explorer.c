@@ -163,8 +163,9 @@ static char g_spawn_queued_path[EXPLORER_PATH_MAX];
 /* Set when a READDIR stream could not be stored whole; the listing then fails
  * rather than showing a truncated one. */
 static int32_t g_stream_failed = 0;
-/* Set when the status line changed; -v prints it after the next present.
- * g_status_frame is ui_context_t.presented_frames when it changed. */
+/* Set when the status line changed; -v prints it once a later frame is on
+ * screen with all its text. g_status_frame is ui_context_t.frames_sent when it
+ * changed: every frame numbered above it was rendered with the new status. */
 static int32_t g_status_unprinted = 0;
 static uint32_t g_status_frame = 0;
 
@@ -183,18 +184,18 @@ static void explorer_set_status(const char* text) {
     ui_component_set_text(&g_ctx, g_status_id, text ? text : "");
     ui_mark_dirty(&g_ctx);
     g_status_unprinted = 1;
-    g_status_frame = g_ctx.presented_frames;
+    g_status_frame = g_ctx.frames_sent;
 }
 
-/* -v: write the status line once the frame showing it has been presented, so
- * a reader of the console knows the window displays it. Only the latest status
- * of a frame is printed. */
+/* -v: write the status line once a frame rendered after it was set has been
+ * presented with all its text, so a reader of the console knows the window
+ * displays it -- not a frame shown without its text because the text was late.
+ * Only the latest status of a frame is printed. */
 static void explorer_print_status(void) {
     ui_component_t* c = ui_component_by_id(&g_ctx, g_status_id);
     const ui_text_data_t* td = c ? (const ui_text_data_t*)c->component_data : NULL;
-    /* Only a frame the compositor accepted counts: a present refused during a
-     * resize leaves presented_frames where it was. */
-    if (!g_verbose || !g_status_unprinted || g_ctx.presented_frames == g_status_frame) {
+    if (!g_verbose || !g_status_unprinted ||
+        (int32_t)(g_ctx.complete_frame - g_status_frame) <= 0) {
         return;
     }
     g_status_unprinted = 0;

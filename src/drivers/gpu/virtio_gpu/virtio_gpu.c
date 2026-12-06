@@ -557,9 +557,8 @@ static int vgpu_take_request(const vgpu_pending_t* req) {
     int32_t status = 0;
     /* A negative offset or size is refused here, not left to the host call:
      * with a non-negative offset and a size bounded by the descriptor, the
-     * range the kernel checks cannot wrap.
-     * TODO: WARP's xfer_buffer_read adds offset + len in 32 bits, so the
-     * kernel itself must refuse a wrapping range (docs/TASKS.md). */
+     * range the kernel checks cannot wrap. The kernel checks offset + len in
+     * 64 bits as well (xfer_buffer_check_copy_range). */
     if (req->offset < 0 || size < (int32_t)DISPLAY_FLUSH_DESC_SIZE(0) ||
         wasmos_xfer_buffer_read(req->buffer_id, &desc, size, req->offset) != 0) {
         status = WASMOS_ERR_DISPLAY_BAD_DESC;

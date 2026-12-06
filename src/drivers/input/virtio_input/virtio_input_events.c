@@ -93,7 +93,7 @@ void vin_events_unclaimed(vin_events_t* ev, int32_t type, int32_t arg0) {
 /* TODO: a notify a full subscriber queue refuses is lost, so a missed key or
  * button release leaves that client seeing the key held. The PS/2 drivers
  * share the gap; closing it means a bounded per-subscriber backlog retried
- * from the loop (docs/TASKS.md, input drivers). */
+ * from the loop (#377). */
 static void vin_notify_all(vin_events_t* ev, int32_t type, int32_t a0, int32_t a1, int32_t a2) {
     for (int i = 0; i < VIN_MAX_SUBSCRIBERS; ++i) {
         if (ev->subscribers[i] >= 0) {

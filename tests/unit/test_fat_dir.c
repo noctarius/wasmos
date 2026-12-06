@@ -898,7 +898,7 @@ static void test_fat32_readdir_lists_the_root_chain(void) {
  * These drive the WRITE paths, which the block layer above now lands in the
  * image, so each case reads back what the driver actually stored rather than
  * trusting a return code. Everything here stays inside the root's first
- * cluster: fat_find_free_dir_slots is still single-cluster (see TASKS.md), and
+ * cluster: fat_find_free_dir_slots is still single-cluster (#359), and
  * a case that needed a second cluster would be testing that gap, not FAT32. */
 
 /* Read a raw FAT32 table entry straight out of the image, reserved nibble and
@@ -1173,7 +1173,7 @@ static void test_fat32_append_cluster_links_the_chain(void) {
  * The root is used because the new name needs a free directory slot, and this
  * fixture fills /SUB's first cluster to its last entry on purpose. Renaming
  * INTO a directory whose first cluster is full fails WASMOS_ERR_FS_NO_SPACE --
- * inherited from fat_find_free_dir_slots, which create has too (docs/TASKS.md),
+ * inherited from fat_find_free_dir_slots, which create has too (#359),
  * not something rename introduces. */
 static void test_rename_within_a_directory_preserves_the_chain(void) {
     fat_mount_t mnt;

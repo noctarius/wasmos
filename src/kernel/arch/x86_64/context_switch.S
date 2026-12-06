@@ -208,7 +208,7 @@ context_switch:
 # through process_run_worker_on_stack, which snapshots the scheduler context by
 # hand -- callee-saved registers and rsp -- and cannot name this label from C.
 # A CPU whose first dispatch was a worker therefore had sched_ctx.rip == 0, and
-# the worker's first process_yield returned to 0 (docs/TASKS.md [BUG][P1]).
+# the worker's first process_yield returned to 0 (#163).
     .globl context_switch_resume
 context_switch_resume:
 1:

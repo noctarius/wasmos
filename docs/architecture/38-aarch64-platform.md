@@ -2,7 +2,7 @@
 
 > **Documentation status: Implemented reference.** Describes the aarch64 port as
 > it runs in the source tree; open work is listed under *Deferred Work* and in
-> the "arm64 Port" section of `docs/TASKS.md`.
+> the issues labelled `arch:aarch64`.
 
 **Related**: [04-boot-and-handoff.md](04-boot-and-handoff.md) (the UEFI loader
 both architectures share), [05-x86-cpu-architecture.md](05-x86-cpu-architecture.md)
@@ -276,9 +276,9 @@ hold over ATA and over virtio-blk.
   current when it arrives need not be the one that caused it. Ending only that
   process needs error synchronization at exception entry (`aarch64_exception`
   TODO).
-- Runtime mode setting through virtio-gpu, and virtio-gpu 3D.
+- virtio-gpu 3D (#284).
 - A framebuffer for firmware without a GOP (x86_64's 0xCF8 scan has no
-  counterpart).
+  counterpart; #399).
 - PCI INTx routing from the host bridge's ACPI `_PRT`, which needs an AML
   interpreter; QEMU virt's fixed swizzle is used (`pci_cfg_aarch64.c`).
 - Devices above the direct map's device GiB: a GIC there is refused, an ITS or

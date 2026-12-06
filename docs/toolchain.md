@@ -82,10 +82,10 @@ Two properties of that argv are worth knowing:
   silently shortened path or number is a failure nothing downstream can detect,
   while one fewer argument is visible in `argc`.
 
-This is currently the **C path only**. The Rust, Go, Zig and AssemblyScript entry
-shims still call their `main` with an empty argument list, so a guest in those
-languages reads `wasmos_startup_args` and tokenizes it itself. Closing that is
-tracked in `docs/TASKS.md`.
+The Rust, Go and AssemblyScript entry shims pass the tokenized arguments too,
+with the first argument at index 0 rather than at index 1 as in C; the Zig shim
+still calls `main` with no arguments, so a Zig guest reads `wasmos_startup_args`
+and tokenizes it itself. Closing that is tracked in #208.
 
 **Imports** are declared, never inferred. Every host call is an import of module
 `wasmos` declared through `WASMOS_WASM_IMPORT` in `wasmos/api.h`, generated from
@@ -331,7 +331,7 @@ Measured on 2026-08-21 rather than argued: a Zig module built with
 `--stack 1048576` — data at `0x100000`, failing the check outright — executed
 `console_write` *and* read its spawn-info buffer through `xfer_buffer_read`, with
 pointers above 1 MB, under **both** runtimes. `examples/rust/hello` has had data at
-`0x100000` all along and passes its guest test on both. `docs/TASKS.md` carries the
+`0x100000` all along and passes its guest test on both. #387 carries the
 open question of whether the budget should be relaxed.
 
 ## Linker behavior

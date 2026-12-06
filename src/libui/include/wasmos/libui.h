@@ -1087,7 +1087,7 @@ static inline void ui_fill_component_bg(ui_context_t* ctx, const ui_component_t*
  * so an app can only report that a UI call failed and not why. The four
  * ui_find_*_at helpers are NOT in that list and must keep returning -1: there it
  * means "no component at this point", a sentinel rather than an error, and
- * packing it would turn an ordinary miss into a failure. See docs/TASKS.md. */
+ * packing it would turn an ordinary miss into a failure. See #363. */
 
 /* Resolve a component id to its slot, or NULL for a NULL context, a
  * non-positive id, or an id that is retired or unknown. The search is a linear
@@ -2504,10 +2504,8 @@ static inline wasmos_sys_event_loop_t* ui_loop(ui_context_t* ctx) {
  * none), free the pool, and zero the context. A window that ui_run() has not
  * already destroyed (its close chain) is sent DESTROY_WINDOW without waiting
  * for the answer. Safe on a NULL pointer, on a partially opened context and
- * when called twice.
- *
- * Menu-item popups still open are only partly reclaimed; see the FIXME in
- * ui_menu_item_destroy_data(). */
+ * when called twice. Menu-item popups still open are destroyed with their
+ * component (ui_menu_item_destroy_data()). */
 static inline void ui_destroy(ui_context_t* ctx) {
     if (!ctx)
         return;

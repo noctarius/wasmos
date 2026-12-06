@@ -2245,7 +2245,7 @@ void process_block_on_ipc(process_t* process) {
  * Deliberately does NOT broadcast. A waiter for "some named service is up" would
  * be woken by one, and that was tried: it puts cross-CPU wake traffic on a path
  * every service touches during boot, and the SMP scheduler stress test began
- * panicking intermittently (docs/TASKS.md). Such a waiter sleeps on its own
+ * panicking intermittently (#354). Such a waiter sleeps on its own
  * endpoint with a timeout instead -- what it waits for is seconds away and does
  * not merit a hot-path wake. */
 void process_notify_ready(process_t* process) {

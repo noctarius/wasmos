@@ -25,7 +25,7 @@ leaves it dirty, so sharing one would make the order they run in part of the
 result.
 
 Four boots is four times the exposure to the boot wedge tracked in
-docs/TASKS.md, which is the dominant reason this file fails when it fails.
+#166, which is the dominant reason this file fails when it fails.
 
 Regression: 2026-08-28-ata-cache-flush-budget
 

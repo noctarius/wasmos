@@ -352,7 +352,7 @@ static void wfs_do_stat(int32_t src, int32_t request_id, int32_t path_len, int32
         (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
         return;
     }
-    /* The FS ABI carries size as int32 (tracked in docs/TASKS.md), so a larger
+    /* The FS ABI carries size as int32 (#356), so a larger
      * object is reported at the ceiling rather than wrapped into a small
      * plausible size. */
     size = g_path.object.out.size;

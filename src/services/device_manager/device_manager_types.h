@@ -37,7 +37,7 @@
  * TODO: a rules file larger than this loses the rules past its last whole line
  * within the cap; the loss is logged (dm_rules_text_usable) but the rules stay
  * unloaded. Size the read from FS_IPC_STAT_REQ, or stream it, so the file has
- * no size limit (see docs/TASKS.md). */
+ * no size limit (#249). */
 #define DEVMGR_RULE_TEXT_CAP 16384
 #define ALWAYS_SPAWN_RULE_CAP 8
 #define BLOCK_FS_RULE_CAP 8

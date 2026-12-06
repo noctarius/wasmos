@@ -233,7 +233,7 @@ static void terminate_el0(const char* what, uint64_t esr, uint64_t far, const ir
  * the kernel rather than ending the process that caused it. It is
  * asynchronous, so the process current when it is taken need not be that one;
  * attributing it needs error synchronization (IESB / an ESB at exception
- * entry) or the error record's address (docs/TASKS.md, "arm64 Port"). */
+ * entry) or the error record's address (#283). */
 void aarch64_exception(irq_frame_t* frame, uint64_t kind) {
     if (kind == VECTOR_EL1_FIQ || kind == VECTOR_EL0_FIQ) {
         aarch64_fiq(frame);

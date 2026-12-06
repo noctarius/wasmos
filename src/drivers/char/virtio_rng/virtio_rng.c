@@ -246,8 +246,7 @@ static int setup_queue(void) {
  *
  * TODO: both pci-bus requests below are synchronous wasmos_ipc_call round
  * trips, which AGENTS.md no longer allows for new code; they predate that rule
- * and move to a future together with the driver's bring-up (docs/TASKS.md,
- * synchronous call removal). */
+ * and move to a future together with the driver's bring-up (#139). */
 static int rng_setup_msix(void) {
     if (g_pci_endpoint < 0) {
         return -1;

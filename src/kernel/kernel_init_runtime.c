@@ -29,7 +29,7 @@ static const uint8_t g_skip_wasm_boot = 0;
  * bound only decides how long the system waits to find out. Before it existed
  * the retry was unbounded, and a boot that never got /boot retried 17,081 times
  * over 14 minutes, logging each one, pegging a CPU and reaching no prompt
- * (docs/TASKS.md `[BUG][P0]`). */
+ * (#164). */
 #define INIT_SYSINIT_MAX_ATTEMPTS 512u
 
 /* How long init waits, from the supervisor's spawn, for fs-manager to report

@@ -214,7 +214,7 @@ var g_pending: [MAX_DISKS]Arrival = [_]Arrival{.{}} ** MAX_DISKS;
 /// every mount in the system and names each one's backing device by canonical
 /// id, so its table is the authority on what is mounted -- the device manager's
 /// `active_service` is never set, so its inventory cannot answer this
-/// (docs/TASKS.md `[BUG][P3]`), and this driver cannot see a mount at all.
+/// (#345), and this driver cannot see a mount at all.
 ///
 /// The volume manager's CLAIM was tried here first and is NOT sufficient, which
 /// a CI run proved rather than an argument: `[volume-manager] prefix read

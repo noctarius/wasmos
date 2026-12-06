@@ -23,8 +23,7 @@
  * (irq.h: an aarch64 irq_line is the INTID). A line already programmed is left
  * as it is.
  * TODO: the routing is QEMU virt's fixed wiring; other platforms describe it in
- * the host bridge's ACPI _PRT (docs/TASKS.md, "Discover the platform from
- * firmware tables"). */
+ * the host bridge's ACPI _PRT (#285). */
 #include "arch/arch_pci.h"
 
 #include "acpi_aarch64.h"

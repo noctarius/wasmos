@@ -197,7 +197,7 @@ class PartitionRescanTest(unittest.TestCase):
         discovery and out of the inventory while the mount still wrote to it.
 
         The device manager cannot answer this. Its `active_service` field is
-        never set (TASKS `[BUG][P3]`), so its inventory reads "no filesystem"
+        never set (#345), so its inventory reads "no filesystem"
         for every device, mounted or not -- which is why the check is where it
         is rather than behind the unpublish opcode.
         """

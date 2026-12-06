@@ -32,7 +32,7 @@
 /// The name lives in the node record, so this is 255 bytes per node whether the
 /// names are long or not -- 50 KiB of table rather than 13 KiB. That is the price
 /// of the parity and is paid per instance; variable-length names in a cell arena
-/// would not pay it, at the cost of an allocator for them (docs/TASKS.md).
+/// would not pay it, at the cost of an allocator for them (#395).
 ///
 /// 255 is also the ceiling `name_len` can express as a u8, so raising it further
 /// is not just a constant.

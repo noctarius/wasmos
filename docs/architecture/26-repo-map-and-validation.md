@@ -118,7 +118,7 @@ wasmos/
 ├── docs/                   Architecture documentation
 │   ├── ARCHITECTURE.md     Index and entry point
 │   ├── STATUS.md           Implementation snapshot
-│   ├── TASKS.md            Open work tracking
+│   ├── TASKS.md            Former task list, mapped to issue numbers
 │   └── architecture/       Per-topic doc files (01–33)
 ├── Kconfig                 Build configuration symbols (resolved by kconfiglib)
 ├── configs/                Defconfigs that seed a build directory's .config

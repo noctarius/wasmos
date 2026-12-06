@@ -20,16 +20,12 @@
 //! --------------------------
 //! `/` is the mount the system cannot do without, which is why the kernel's init
 //! sequence spawns an instance for it and why `/` is what this driver falls back
-//! to when no `mount=` is given. fs-manager routes a path to the mount that owns
-//! it and does not serve a path owned by none, so with nothing mounted at `/` the
-//! root is a directory that can hold nothing: `ls /` prints the mount table
-//! rather than reading a directory, and a mount can only exist at the top level
-//! because there is no directory anywhere to mount ONTO.
-//!
-//! Serving that root takes one more thing this driver cannot supply: fs-manager
-//! matches a mount NAME against a path's first segment, and `/` is a mount PATH,
-//! so it declines this backend until routing matches longest-prefix over mount
-//! paths. See `docs/TASKS.md`.
+//! to when no `mount=` is given. fs-manager routes a path to the longest mount
+//! path that prefixes it on a whole-segment boundary, with `/` as the owner of
+//! last resort, so the root instance serves every path no other mount owns:
+//! `ls /` reads its directory, and the mount point of every other filesystem is a
+//! directory fs-manager creates in the filesystem that covers it
+//! (`docs/architecture/18-filesystem-stack.md`).
 //!
 //! Storage model
 //! -------------

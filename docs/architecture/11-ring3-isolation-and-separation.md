@@ -19,7 +19,7 @@ alignment fault, an unresolved abort -- terminates only the process, with exit
 status -11 and `PROC_EXIT_REASON_FAULTED` (`aarch64_exception`). The boot
 option `debug.el0_fault_test=all` raises each provokable class from EL0
 (`tests/test_el0_faults.py`). An SError taken from EL0 is asynchronous and is
-not contained: it still panics the kernel (`docs/TASKS.md`, "arm64 Port").
+not contained: it still panics the kernel (#283).
 
 ---
 
@@ -498,14 +498,14 @@ execution path rather than adding a new one:
 
 This is shared across every native service (`gfx_compositor`, `font_service`,
 and the planned `net-stack`), not net-stack-specific. Tracked in
-`docs/TASKS.md` (Memory and Isolation).
+#175.
 
 ### Deferred Hardening
 
 The following are intentionally left out of current scope:
 
 - Native service isolation (run native `.wap` services in ring-3 instead of
-  ring-0) — see "Native Service Isolation (planned)" above and `docs/TASKS.md`
+  ring-0) — see "Native Service Isolation (planned)" above and #175
 
 - Full hostcall split-view/coherence-bridge cleanup (tracked with
   `TODO` comments in `wasm3_link.c`)

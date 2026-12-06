@@ -874,7 +874,7 @@ linked feature documents for rationale and rollout plans.
   clock (below), the display and input (below), and PSCI power-off. The design
   is [architecture/38-aarch64-platform.md](architecture/38-aarch64-platform.md);
   a framebuffer for firmware without a GOP is open
-  (`TASKS.md`, "arm64 Port"). The SMP scheduler stress gate
+  (#399). The SMP scheduler stress gate
   (`run-qemu-sched-stress-test`) passes on aarch64 SMP under HVF (25 of 25
   runs) and runs in CI's `defconfig` job on the arm64 runner. A panic stops
   the other CPUs with a Group 0 SGI taken as an FIQ, so a CPU spinning with IRQs
@@ -1699,7 +1699,8 @@ linked feature documents for rationale and rollout plans.
   Judge that target by its output, not its exit status: `fsck -n` reports a
   fault and still exits 0, so the script greps the report. Two real defects came
   out of its first run — a `..` entry written with a non-zero start cluster
-  under a FAT12/16 root, and FSInfo free-space drift (still open, `TASKS.md`).
+  under a FAT12/16 root, and FSInfo free-space drift. Both are fixed: the FSInfo free count is kept in
+  step on every allocation change (`fat_alloc.c`).
 
   Writes go through `fat_op_write` itself. That entry point used to be
   unreachable from a 64-bit host because it passes the client buffer's address

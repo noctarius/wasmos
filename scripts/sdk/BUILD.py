@@ -26,7 +26,7 @@ SDK_VERSION = "0.1.0-spike"
 # ZIG_VA_LIMIT is the budget scripts/wasm_stack_check.py enforces on stack
 # pointer + data end. It checks that the small stack was applied -- a module
 # that reverted to the 1 MiB default trips it -- and is not a bound the kernel
-# imposes. See docs/TASKS.md before treating it as a safety property.
+# imposes. See #387 before treating it as a safety property.
 ZIG_STACK_SIZE = 8192
 ZIG_VA_LIMIT = 32768
 AS_SOURCES = [

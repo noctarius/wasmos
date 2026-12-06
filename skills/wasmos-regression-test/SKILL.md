@@ -45,14 +45,14 @@ outlives this conversation:
 static void test_enqueue_current_leaves_a_consumable_claim(void) {
 ```
 
-Identifier, in order of preference:
+Identifier: the bug's GitHub issue number, `Regression: #142`. Open the issue
+first if none exists (type Bug, its priority and `area:*` label; see `AGENTS.md`),
+so the marker, the issue and the fixing PR (`Fixes #142`) point at each other.
 
-- A GitHub issue number: `Regression: #142`.
-- A date-based id when there is no issue: `Regression: 2026-08-17-readdir-terminator`
-  — the date the bug was diagnosed plus a short slug. Unique, sortable, and it
-  survives being copied into a commit message.
-- Add the fixing commit once it exists, if it helps a reader:
-  `Regression: 2026-08-17-readdir-terminator (fixed 46bd8b5d26)`.
+Date-based ids already in the tree (`Regression: 2026-08-17-readdir-terminator`,
+the diagnosis date plus a slug) stay valid and are not renamed; new markers use
+an issue. Add the fixing commit once it exists, if it helps a reader:
+`Regression: #142 (fixed 46bd8b5d26)`.
 
 State the **failure**, not the fix: what went wrong and what it cost. A reader
 hitting this test in three years needs to know what breaks if they delete it.
@@ -212,8 +212,8 @@ Do this instead:
   be reproduced on the host — there is no serial line — but "a tripwire reports
   through the locking writer" is a contract, assertable at runtime by which
   symbol the linker resolved, and it is what keeps the fix from being undone.
-- If even that is impossible, say so plainly in the commit message and in
-  `docs/TASKS.md`, with what you did verify instead (boots, sweeps, sample
+- If even that is impossible, say so plainly in the commit message and on
+  the issue, with what you did verify instead (boots, sweeps, sample
   sizes). An honest "not covered by a test, verified by 40 boots" is worth more
   than a test that cannot fail.
 - Record the reproduction recipe where the next person will find it — the task

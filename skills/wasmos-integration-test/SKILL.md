@@ -154,12 +154,10 @@ Points that repeatedly matter:
 - **`session.buf` grows only while the session pumps.** `time.sleep()` and then
   reading `buf` sees nothing new. Wait with `expect_from(mark, ...)`, or
   `send_command(cmd)` and search from the offset it returns.
-- **Give a spawn-heavy test a boot of its own.** Under WARP every process that
-  starts and ends leaks ~2 of the 256 `g_mmap_table` entries (docs/TASKS.md,
-  `[BUG][P1]`), so a session that has spawned ~90 processes stops loading
-  modules; and at most 48 wasm processes run at once (kernel linear-memory
-  slots). A test that would push a shared session past either fails the tests
-  after it, not itself (`SupervisorTableTests`).
+- **Give a spawn-heavy test a boot of its own.** At most 48 wasm processes run
+  at once (`PROCESS_MAX_COUNT` and the kernel linear-memory slots, #183, #182).
+  A test that would push a shared session past it fails the tests after it, not
+  itself (`SupervisorTableTests`).
 
 ### Naming disks
 

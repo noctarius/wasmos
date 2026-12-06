@@ -58,7 +58,17 @@ This repository uses Codex CLI to assist with development. Follow these conventi
   set.
 - Add a short `TODO` or `FIXME` comment at the relevant source location when you
   identify a real known gap or deferred issue that is intentionally left in
-  place.
+  place, naming its issue when one exists (`TODO(#123): ...`).
+- Track unfinished work as GitHub issues, not in `docs/TASKS.md` (which only maps
+  the former task list to issue numbers). Give each issue an issue type (Bug,
+  Feature, or Task; a Task also gets `enhancement`, `cleanup`, `test` or
+  `documentation`), exactly one priority (`P0` broken on a default path,
+  guest-reachable, or a red gate; `P1` memory-unsafe, unenforced security check,
+  data loss, or blocks a committed direction; `P2` should be fixed; `P3`
+  opportunistic), an `area:*` label for what it touches, `arch:*`/`runtime:*`
+  only when specific to one, and `security`, `flaky`, `blocked` or
+  `needs-design` where they apply. Close an issue from the fixing PR
+  (`Fixes #123`) and record the resulting baseline in `docs/STATUS.md`.
 - Make small, focused changes that preserve the project’s minimalism.
 - Prefer `rg` for searching and `./configure` + `ninja` for build orchestration.
 - Use `clang`/`lld` for UEFI targets (AppleClang is insufficient).
@@ -104,8 +114,8 @@ This repository uses Codex CLI to assist with development. Follow these conventi
   no file in your change set points at. Reading the implementation is NOT a
   substitute — it says what the code does today, not what a caller is promised,
   and the two differ exactly where the contract is interesting. A doc that
-  disagrees with the code is a `[DOCS]`/`[BUG]` entry for `docs/TASKS.md`, not
-  permission to follow the code.
+  disagrees with the code is a GitHub issue (Bug, or Task with `documentation`),
+  not permission to follow the code.
 - NEVER design a cross-process interaction around the four IPC argument words.
   `ipc_message_t` carries exactly four opcode words, and that ceiling is not a
   budget to spend cleverly. A request that carries more than a couple of
@@ -144,7 +154,7 @@ This repository uses Codex CLI to assist with development. Follow these conventi
   This CANNOT be gated: plenty of existing code still calls synchronously, so a
   lint check would flag the tree rather than the change. It is enforced by review
   and by this file. The existing call sites are a tracked removal in
-  `docs/TASKS.md`; convert the ones in files you touch, as with bare `-1`s, and
+  #139; convert the ones in files you touch, as with bare `-1`s, and
   do not add to them.
 
 ## Code Style
@@ -337,10 +347,11 @@ Do not:
   binding, not stylistic: a test written after the fix never demonstrated that it
   can fail, so it may assert nothing. See `skills/wasmos-regression-test`.
   1. Reproduce the bug and understand its mechanism.
-  2. Write the failing test, carrying a `Regression:` marker in its comment — a
-     GitHub issue number (`Regression: #142`) or, when there is none, a
-     date-based identifier (`Regression: 2026-08-17-readdir-terminator`). State
-     the failure and what it cost, not the fix.
+  2. Write the failing test, carrying a `Regression:` marker in its comment
+     naming the bug's GitHub issue (`Regression: #142`); open the issue first
+     if none exists. Date-based markers already in the tree
+     (`Regression: 2026-08-17-readdir-terminator`) stay valid; new ones use an
+     issue. State the failure and what it cost, not the fix.
   3. Run it against the UNFIXED tree and confirm it is red for the reason the bug
      describes. A test that fails to compile, or fails on a missing stub, has
      demonstrated nothing.
@@ -348,7 +359,7 @@ Do not:
 - When a bug genuinely cannot be reproduced on the host — real SMP ordering, a
   context switch, hardware timing — test the nearest observable contract instead.
   If even that is impossible, say so plainly in the commit message and
-  `docs/TASKS.md` along with what you verified instead (boot counts, sweep
+  on the issue along with what you verified instead (boot counts, sweep
   sizes). Never fake a test, and never weaken a real one until it passes.
 - Valid unit tests MUST verify runtime behavior, outputs, state transitions, or API contracts.
 - Unit tests MUST NOT use source-text presence assertions (for example regex/string matching

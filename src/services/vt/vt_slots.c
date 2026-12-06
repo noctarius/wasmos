@@ -25,7 +25,8 @@ void vt_slot_reset(vt_slot_t* slot) {
     }
 }
 
-vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, int* out_status) {
+vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_kind_t kind,
+                          int* out_status) {
     int status = WASMOS_OK;
     vt_slot_t* slot = (vt_slot_t*)idtable_alloc(&slots->table, owner_context_id, &status);
     if (!slot) {
@@ -43,6 +44,7 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, int* out
         return NULL;
     }
     slot->number = slot->header.id - 1u;
+    slot->kind = kind;
     slot->tty.cells = cells;
     slot->reader_ep = -1;
     slot->writer_ep = -1;
@@ -61,7 +63,8 @@ int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_contex
         return status;
     }
     for (uint32_t i = 0; i < fixed_count; ++i) {
-        vt_slot_t* slot = vt_slots_alloc(slots, owner_context_id, &status);
+        vt_slot_kind_t kind = i == 0 ? VT_SLOT_GUI : VT_SLOT_TEXT;
+        vt_slot_t* slot = vt_slots_alloc(slots, owner_context_id, kind, &status);
         if (!slot) {
             vt_slots_destroy(slots);
             return status;
@@ -119,4 +122,24 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint) {
         }
     }
     return NULL;
+}
+
+int vt_slot_may_show(const vt_slot_t* slot) {
+    return slot->kind == VT_SLOT_PSEUDO ? WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO : WASMOS_OK;
+}
+
+int vt_slot_may_bind_serial(const vt_slot_t* slot) {
+    switch (slot->kind) {
+    case VT_SLOT_TEXT:
+        return WASMOS_OK;
+    case VT_SLOT_GUI:
+        return WASMOS_ERR_VT_SERIAL_SLOT_GUI;
+    case VT_SLOT_PSEUDO:
+        return WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO;
+    }
+    return WASMOS_ERR_VT_BAD_TTY_ID;
+}
+
+int vt_slot_wants_lazy_cli(const vt_slot_t* slot) {
+    return slot->kind == VT_SLOT_TEXT && !slot->cli_spawned && slot->writer_ep < 0;
 }

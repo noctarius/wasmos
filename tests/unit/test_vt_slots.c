@@ -9,6 +9,11 @@
  * one -- not even after the id counter wraps. A slot is found by the endpoint
  * of its reader or writer, and a walk survives freeing the slot it is on.
  *
+ * vt-0 is the GUI slot and vt-1..vt-3 are text slots. A pseudo slot, which its
+ * master renders, is refused as the visible slot and as the serial-bound
+ * slot, each with its own code; the GUI slot cannot be serial-bound either.
+ * The vt starts a shell itself only on a text slot that has none.
+ *
  * vt_slots.c is linked with the shared idtable and list (src/shared) over the
  * host heap.
  */
@@ -109,7 +114,7 @@ static void test_slots_grow_past_the_fixed_ones(void) {
     /* Well past one backing chunk, so the table has to grow. */
     for (uint32_t i = 0; i < 40; ++i) {
         int status = -1;
-        vt_slot_t* slot = vt_slots_alloc(&slots, VT_TEST_OWNER, &status);
+        vt_slot_t* slot = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, &status);
         CHECK(slot != NULL && status == WASMOS_OK, "alloc");
         if (slot) {
             CHECK(slot->number == VT_FIXED_SLOTS + i, "next number");
@@ -126,13 +131,13 @@ static void test_slots_grow_past_the_fixed_ones(void) {
 static void test_a_freed_number_is_not_handed_out_again(void) {
     vt_slots_t slots;
     init_fixed(&slots);
-    vt_slot_t* first = vt_slots_alloc(&slots, VT_TEST_OWNER, NULL);
+    vt_slot_t* first = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
     CHECK(first != NULL, "alloc");
     uint32_t freed = first ? first->number : 0;
     CHECK(vt_slots_free(&slots, freed) == WASMOS_OK, "free");
     CHECK(vt_slots_get(&slots, freed) == NULL, "freed slot is gone");
     CHECK(vt_slots_free(&slots, freed) == WASMOS_NOENT, "double free refused");
-    vt_slot_t* next = vt_slots_alloc(&slots, VT_TEST_OWNER, NULL);
+    vt_slot_t* next = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
     CHECK(next != NULL && next->number != freed, "freed number not reused");
     vt_slots_destroy(&slots);
 }
@@ -144,9 +149,9 @@ static void test_a_wrapped_counter_skips_the_live_slots(void) {
      * the last id below it, the one after wraps back to the low ids, which
      * vt-0..vt-3 still hold. */
     idtable_test_set_next_id(&slots.table, IDTABLE_ID_NONE - 1u, 0);
-    vt_slot_t* high = vt_slots_alloc(&slots, VT_TEST_OWNER, NULL);
+    vt_slot_t* high = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
     CHECK(high != NULL && high->number == IDTABLE_ID_NONE - 2u, "last number before the wrap");
-    vt_slot_t* wrapped = vt_slots_alloc(&slots, VT_TEST_OWNER, NULL);
+    vt_slot_t* wrapped = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
     CHECK(wrapped != NULL, "alloc after wrap");
     if (wrapped) {
         CHECK(wrapped->number >= VT_FIXED_SLOTS, "wrapped allocation skips the fixed slots");
@@ -180,7 +185,7 @@ static void test_a_walk_survives_freeing_the_current_slot(void) {
     vt_slots_t slots;
     init_fixed(&slots);
     for (uint32_t i = 0; i < 6; ++i) {
-        (void)vt_slots_alloc(&slots, VT_TEST_OWNER, NULL);
+        (void)vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
     }
     uint32_t seen = 0;
     list_iter_t it;
@@ -200,6 +205,61 @@ static void test_a_walk_survives_freeing_the_current_slot(void) {
     vt_slots_destroy(&slots);
 }
 
+static void test_the_fixed_slots_have_their_kinds(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* gui = vt_slots_get(&slots, 0);
+    CHECK(gui != NULL && gui->kind == VT_SLOT_GUI, "vt-0 is the GUI slot");
+    for (uint32_t n = 1; n < VT_FIXED_SLOTS; ++n) {
+        vt_slot_t* slot = vt_slots_get(&slots, n);
+        CHECK(slot != NULL && slot->kind == VT_SLOT_TEXT, "vt-1.. are text slots");
+    }
+    vt_slot_t* pseudo = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
+    CHECK(pseudo != NULL && pseudo->kind == VT_SLOT_PSEUDO, "allocated with its kind");
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_pseudo_slot_cannot_become_visible(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* pseudo = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
+    CHECK(vt_slot_may_show(vt_slots_get(&slots, 0)) == WASMOS_OK, "GUI slot may be shown");
+    CHECK(vt_slot_may_show(vt_slots_get(&slots, 2)) == WASMOS_OK, "text slot may be shown");
+    CHECK(pseudo && vt_slot_may_show(pseudo) == WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO,
+          "pseudo slot refused");
+    vt_slots_destroy(&slots);
+}
+
+static void test_only_a_text_slot_binds_to_serial(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* pseudo = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
+    CHECK(vt_slot_may_bind_serial(vt_slots_get(&slots, 3)) == WASMOS_OK, "text slot binds");
+    CHECK(vt_slot_may_bind_serial(vt_slots_get(&slots, 0)) == WASMOS_ERR_VT_SERIAL_SLOT_GUI,
+          "GUI slot refused");
+    CHECK(pseudo && vt_slot_may_bind_serial(pseudo) == WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO,
+          "pseudo slot refused");
+    vt_slots_destroy(&slots);
+}
+
+static void test_the_vt_starts_a_shell_only_on_an_empty_text_slot(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* text = vt_slots_get(&slots, 2);
+    vt_slot_t* pseudo = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
+    CHECK(text && vt_slot_wants_lazy_cli(text), "empty text slot wants a shell");
+    CHECK(!vt_slot_wants_lazy_cli(vt_slots_get(&slots, 0)), "GUI slot never");
+    CHECK(pseudo && !vt_slot_wants_lazy_cli(pseudo), "pseudo slot never: its master spawns");
+    if (text) {
+        text->writer_ep = 9;
+        CHECK(!vt_slot_wants_lazy_cli(text), "a slot with a writer has its shell");
+        text->writer_ep = -1;
+        text->cli_spawned = 1;
+        CHECK(!vt_slot_wants_lazy_cli(text), "a slot already asked for");
+    }
+    vt_slots_destroy(&slots);
+}
+
 int main(void) {
     test_the_fixed_slots_exist_under_their_numbers();
     test_a_slot_starts_reset();
@@ -209,6 +269,10 @@ int main(void) {
     test_a_wrapped_counter_skips_the_live_slots();
     test_a_slot_is_found_by_its_reader_or_writer();
     test_a_walk_survives_freeing_the_current_slot();
+    test_the_fixed_slots_have_their_kinds();
+    test_a_pseudo_slot_cannot_become_visible();
+    test_only_a_text_slot_binds_to_serial();
+    test_the_vt_starts_a_shell_only_on_an_empty_text_slot();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);
         return 1;

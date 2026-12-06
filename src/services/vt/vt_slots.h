@@ -18,6 +18,18 @@
  * vt_slot_t pointer instead of re-resolving its number. A pointer stays valid
  * until that slot is freed: the table never moves a live element.
  *
+ * Every slot has a KIND, fixed at allocation, which decides where it is
+ * rendered and what may be done with it (docs/architecture/19-virtual-terminal.md,
+ * "Slot kinds"):
+ *
+ *   GUI     vt-0. The compositor draws the screen while it is visible; no
+ *           text, no serial binding, no shell.
+ *   TEXT    vt-1..vt-3. Rendered by the vt on the framebuffer while visible,
+ *           bindable to serial, given a shell by the vt on first use.
+ *   PSEUDO  allocated at run time for a master process that renders the
+ *           slot itself. Never visible on the framebuffer, never bound to
+ *           serial, and its shell is started by its master, not by the vt.
+ *
  * The table holds no lock; the vt is single-threaded.
  */
 #ifndef WASMOS_VT_SLOTS_H
@@ -29,9 +41,16 @@
 #include "vt_outmux.h"
 #include "vt_types.h"
 
+typedef enum {
+    VT_SLOT_GUI = 0,
+    VT_SLOT_TEXT = 1,
+    VT_SLOT_PSEUDO = 2,
+} vt_slot_kind_t;
+
 typedef struct {
     idtable_header_t header; /* first member (idtable.h); header.id == number + 1 */
     uint32_t number;
+    vt_slot_kind_t kind;
     vt_tty_t tty; /* tty.cells is owned by the slot, VT_SLOT_CELLS cells */
     vt_outmux_t outmux;
     /* Endpoint that claimed the reader role with the first VT_IPC_READ_REQ, or
@@ -53,17 +72,18 @@ typedef struct {
 #define VT_SLOT_CELLS ((uint32_t)VT_MAX_COLS * (uint32_t)VT_MAX_ROWS)
 
 /* Prepare an empty table and allocate the fixed slots 0..fixed_count-1, owned
- * by `owner_context_id`. Returns WASMOS_OK, or the status of the allocation
- * that failed (the table is destroyed again then). */
+ * by `owner_context_id`: slot 0 GUI, the rest TEXT. Returns WASMOS_OK, or the
+ * status of the allocation that failed (the table is destroyed again then). */
 int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_context_id);
 
 /* Free every slot and the table itself. */
 void vt_slots_destroy(vt_slots_t* slots);
 
-/* Allocate a slot with the next unused number, its tty reset and its grid
- * blank. Returns the slot, or NULL with *out_status set: WASMOS_FULL when the
- * table cannot grow, WASMOS_NOMEM when the grid cannot be allocated. */
-vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, int* out_status);
+/* Allocate a slot of `kind` with the next unused number, its tty reset and its
+ * grid blank. Returns the slot, or NULL with *out_status set: WASMOS_FULL when
+ * the table cannot grow, WASMOS_NOMEM when the grid cannot be allocated. */
+vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_kind_t kind,
+                          int* out_status);
 
 /* The live slot with this number, or NULL. */
 vt_slot_t* vt_slots_get(vt_slots_t* slots, uint32_t number);
@@ -84,5 +104,19 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
  * cooked mode off, empty queues and history) and blank its grid, keeping the
  * grid allocation, the slot number and the reader/writer registration. */
 void vt_slot_reset(vt_slot_t* slot);
+
+/* Whether `slot` may become the visible slot (VT_IPC_SWITCH_TTY, the
+ * Ctrl+Shift+Fn hotkeys): WASMOS_OK for GUI and TEXT,
+ * WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO for a pseudo slot. */
+int vt_slot_may_show(const vt_slot_t* slot);
+
+/* Whether `slot` may be bound to the serial console (VT_IPC_BIND_SERIAL_REQ):
+ * WASMOS_OK for TEXT, WASMOS_ERR_VT_SERIAL_SLOT_GUI for the GUI slot,
+ * WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO for a pseudo slot. */
+int vt_slot_may_bind_serial(const vt_slot_t* slot);
+
+/* Whether the vt should start a shell on `slot` itself: only a TEXT slot that
+ * has no registered writer and for which the vt has not asked already. */
+int vt_slot_wants_lazy_cli(const vt_slot_t* slot);
 
 #endif

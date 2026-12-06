@@ -789,9 +789,15 @@ duplicate it.
 | `TEXT`   | `vt-1..vt-3`    | framebuffer        | yes             | vt (lazily) / `sysinit` | boot              |
 | `PSEUDO` | allocated       | its master         | no              | its master              | open to close     |
 
-- `VT_IPC_SWITCH_TTY` and `VT_IPC_BIND_SERIAL_REQ` refuse a `PSEUDO` slot with a
-  packed vt error, as `tty -s 0` is refused today (`vt.SERIAL_SLOT_GUI`).
+- `VT_IPC_SWITCH_TTY` (and the switch hotkeys) refuse a `PSEUDO` slot with
+  `vt.SWITCH_SLOT_PSEUDO`; `VT_IPC_BIND_SERIAL_REQ` refuses it with
+  `vt.SERIAL_SLOT_PSEUDO`, as it refuses the GUI slot with `vt.SERIAL_SLOT_GUI`.
 - The vt never spawns a shell onto a `PSEUDO` slot.
+
+The kinds and these three rules are implemented (`vt_slot_kind_t`,
+`vt_slot_may_show`, `vt_slot_may_bind_serial` and `vt_slot_wants_lazy_cli` in
+`src/services/vt/vt_slots.c`, `tests/unit/test_vt_slots.c`); no request
+allocates a `PSEUDO` slot yet.
 - A `PSEUDO` slot has its own geometry, set by its master. A framebuffer
   `GEOMETRY_CHANGED` re-lays `TEXT` slots only.
 

@@ -977,8 +977,13 @@ static void vt_notify_gfx_visibility(int32_t visible) {
  * repro sequence exists yet, which is why the VT trace markers (switch and
  * writer-registration events) stay enabled. */
 static int32_t vt_switch_tty(uint32_t tty_index) {
-    if (!vt_slots_get(&g_slots, tty_index)) {
+    vt_slot_t* target = vt_slots_get(&g_slots, tty_index);
+    if (!target) {
         return WASMOS_ERR_VT_BAD_TTY_ID;
+    }
+    int32_t allowed = vt_slot_may_show(target);
+    if (allowed != WASMOS_OK) {
+        return allowed;
     }
     if (tty_index == g_active_tty) {
         return 0;
@@ -1780,12 +1785,12 @@ static void vt_spawn_reply_done(void* user, const wasmos_ipc_message_t* msg) {
  * other slot's queue where nothing reads it.  Best-effort: on any failure the
  * slot simply stays without a shell, and the next switch to it tries again. */
 static void vt_spawn_cli_for_slot(uint32_t slot) {
-    vt_slot_t* target = slot == 0u ? 0 : vt_slots_get(&g_slots, slot);
-    if (!target || target->cli_spawned || g_proc_ep < 0) {
+    vt_slot_t* target = vt_slots_get(&g_slots, slot);
+    if (!target || g_proc_ep < 0) {
         return;
     }
-    if (target->writer_ep >= 0) {
-        return; /* a shell already owns this slot (sysinit's, or an earlier spawn) */
+    if (!vt_slot_wants_lazy_cli(target)) {
+        return; /* not a text slot, or it has a shell (sysinit's, or an earlier spawn) */
     }
     if (g_spawn_path_bid >= 0) {
         return; /* one in flight; the next switch to this slot retries */
@@ -2094,12 +2099,15 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
          * independent selectors"). */
         int32_t tty_id = msg.arg0;
         int32_t rc = 0;
-        if (tty_id < 0 || !vt_slots_get(&g_slots, (uint32_t)tty_id)) {
+        vt_slot_t* target = tty_id < 0 ? 0 : vt_slots_get(&g_slots, (uint32_t)tty_id);
+        /* Only a text slot is rendered by the vt, so only a text slot can be
+         * rendered down a serial line. */
+        if (!target) {
             rc = WASMOS_ERR_VT_BAD_TTY_ID;
-        } else if (tty_id == 0) {
-            /* vt-0 is the compositor's; a serial line cannot render it. */
-            rc = WASMOS_ERR_VT_SERIAL_SLOT_GUI;
         } else {
+            rc = vt_slot_may_bind_serial(target);
+        }
+        if (rc == WASMOS_OK) {
             g_serial_tty = (uint32_t)tty_id;
             /* Same reason as a switch: a serial line bound to a slot with no
              * shell has nothing to answer it. */

@@ -558,6 +558,14 @@ and `architecture/33-completion-ports.md`.
   Done when: a guest looping on an always-ready `select_wait_timeout` + drain
   does not stop other processes on its CPU from running.
 
+- [ ] [BUG][P2] `test_process_lifecycle_smp2` aborts intermittently with
+  `[KPANIC] spawn publish NEW->LIVE failed (a=469 b=4)` after its failure-
+  injection passes ("spawn failing at ...: 65 failed, then rc=0"). Seen once in
+  a local run-kernel-unit-tests (2026-12-06, macOS host); the suite passed 10
+  reruns in a row right after. A host SMP race in the spawn publish step, not
+  attributed to any change. Done when: the publish step's precondition is
+  understood and the case passes a few hundred loop runs.
+
 - [ ] [BUG][P1] The process manager drops a reply that meets a full client queue.
   A send is never blocked (`IPC_QUEUE_DEPTH` 32, `src/kernel/include/ipc.h`): a
   full destination refuses it with `IPC_ERR_FULL`. `pm_service_reply_ok`

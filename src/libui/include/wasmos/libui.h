@@ -2528,6 +2528,14 @@ static inline void ui_destroy(ui_context_t* ctx) {
     ui_surface_retire(ctx, ctx->front_buffer_id);
     ctx->buffer_id = 0;
     ctx->front_buffer_id = 0;
+    /* A surface exchange in flight: its first surface is attached once the
+     * second is being prepared, and the second's ATTACH may have landed, so
+     * both are withdrawn like attached ones (DETACH of a surface the
+     * compositor never took is refused harmlessly). */
+    ui_surface_retire(ctx, ctx->new_buffer_id);
+    ui_surface_retire(ctx, ctx->new_back_buffer_id);
+    ctx->new_buffer_id = 0;
+    ctx->new_back_buffer_id = 0;
     while (ctx->retiring) {
         ui_retired_surface_t* r = ctx->retiring;
         if (!r->detaching && !ctx->peer_gone && ctx->gfx_endpoint >= 0 && ctx->window_id > 0)
@@ -2541,8 +2549,6 @@ static inline void ui_destroy(ui_context_t* ctx) {
                                   0);
         ui_surface_retired_free(ctx, r);
     }
-    ui_surface_release(ctx->new_buffer_id);
-    ui_surface_release(ctx->new_back_buffer_id);
     ui_surface_release(ctx->title_buffer_id);
     ui_surface_release(ctx->font_text_buffer_id);
     ui_surface_release(ctx->font_mask_buffer_id);

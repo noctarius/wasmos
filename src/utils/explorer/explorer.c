@@ -730,7 +730,6 @@ static void explorer_commit_listing(void) {
     explorer_list_rebuild();
     explorer_update_nav_buttons();
     explorer_sync_places();
-    explorer_show_counts();
 }
 
 /* The next listed file whose size is unknown, from g_size_index on, or -1. */
@@ -887,8 +886,10 @@ static void explorer_navigate(const char* path) {
     explorer_navigate_as(path, NAV_NEW);
 }
 
-/* The tree level after `level` is needed, or the tree is done: then return the
- * session to the displayed directory. */
+/* The tree level after `level` is needed, or the tree is done: then show the
+ * listing's counts and return the session to the displayed directory. The
+ * counts wait for the tree, so a status reporting a listing (and -v's report of
+ * it) means the whole window, folder tree included, shows that directory. */
 static void explorer_tree_next(int32_t level) {
     if (level < g_tree_level_count) {
         char ancestor[EXPLORER_PATH_MAX];
@@ -898,6 +899,7 @@ static void explorer_tree_next(int32_t level) {
         return;
     }
     explorer_tree_rebuild();
+    explorer_show_counts();
     ui_mark_dirty(&g_ctx);
     if (g_tree_level_count > 0) {
         explorer_fs_start(STEP_RESTORE, g_current_path);

@@ -102,6 +102,11 @@ int32_t wasmos_xfer_buffer_release(int32_t b) {
     (void)b;
     return -1;
 }
+/* ui_destroy stops the service watches of a window that never started any. */
+void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
+    (void)watch;
+}
+
 /* The frame-hold clock: tests set the tick a held frame is checked at. */
 static int32_t g_ticks = 1;
 int32_t wasmos_sched_ticks(void) {
@@ -569,6 +574,30 @@ static void test_a_frame_held_for_text_never_reaches_the_screen(void) {
     teardown_window();
 }
 
+static int sent_detach_of(int32_t buffer_id) {
+    for (int32_t i = 0; i < g_sent_count; ++i) {
+        if (g_sent[i].type == GFX_IPC_DETACH_SURFACE && g_sent[i].arg1 == buffer_id)
+            return 1;
+    }
+    return 0;
+}
+
+static void test_destroying_mid_exchange_detaches_the_prepared_pair(void) {
+    /* Regression: 2026-12-06-prepared-surfaces-released-attached -- a window
+     * destroyed while its surface exchange was in flight released the
+     * prepared surfaces without DETACH, though the first was already attached
+     * (and the second's ATTACH could be): the compositor kept their mapping
+     * slots, which come from a pool every native service shares. */
+    setup_window(0xFF112233u);
+    g_ctx.new_buffer_id = 31;
+    g_ctx.new_back_buffer_id = 32;
+    g_sent_count = 0;
+    ui_destroy(&g_ctx);
+    expect(sent_detach_of(31), "the attached first surface of the pair is detached");
+    expect(sent_detach_of(32), "and its partner, whose ATTACH may have landed");
+    expect(sent_detach_of(21) && sent_detach_of(22), "as are the window's own surfaces");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a missing run is fetched without waiting", test_a_missing_run_is_fetched_without_waiting},
@@ -594,6 +623,8 @@ int main(void) {
         {"a refused present keeps the surfaces", test_a_refused_present_keeps_the_surfaces},
         {"a frame held for text never reaches the screen",
          test_a_frame_held_for_text_never_reaches_the_screen},
+        {"destroying mid exchange detaches the prepared pair",
+         test_destroying_mid_exchange_detaches_the_prepared_pair},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_text_cache: %d checks, %d failures\n", g_checks, g_failures);

@@ -138,7 +138,9 @@ class ExplorerTest(unittest.TestCase):
         levels deep the stack ran past the bottom of linear memory and wrapped
         to an address near 4 GiB, which WARP reports as "Could not extend
         linear memory": explorer died on opening any four-level directory
-        (/boot/system/fonts/licenses, /boot/system/net/certificates)."""
+        (/boot/system/fonts/licenses, /boot/system/net/certificates). explorer
+        reports a listing only once its folder tree is rebuilt, so the report is
+        evidence the recursive walk ran and survived."""
         start = self.session.send_command(
             "spawn explorer -v /boot/system/fonts/licenses"
         )

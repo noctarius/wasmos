@@ -252,6 +252,17 @@ def build(b):
             sign=False,
         )
         install(b, "apps/aotunsig.wap", wap)
+        # Signed by the build's key, but its AOT record names a host-call table
+        # this kernel does not have: the kernel must run it from the bytecode.
+        wap = pack(
+            b,
+            "aot_stale",
+            probe,
+            b.src("aot_probe/stale.metadata"),
+            aot=True,
+            hostcall_abi=0x0BADAB10,
+        )
+        install(b, "apps/aotstale.wap", wap)
         # Signed, but with a key this kernel does not trust: a fixed test seed,
         # not a secret. The kernel must refuse to start it.
         b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
@@ -264,6 +275,29 @@ def build(b):
             sign=b.out / "signing/untrusted-test-seed.hex",
         )
         install(b, "apps/aotuntru.wap", wap)
+
+    # A package importing a host call no kernel provides, for
+    # tests/test_unknown_hostcall.py: the kernel refuses it at spawn. Never
+    # AOT-compiled -- warp_aot refuses the unknown import at build time.
+    wap = guest(
+        b,
+        "unknown_hostcall",
+        [b.src("unknown_hostcall/unknown_hostcall.c")],
+        manifest=b.src("unknown_hostcall/linker.metadata"),
+        aot=False,
+    )
+    install(b, "apps/badimprt.wap", wap)
+    # WARP's own "builtin" imports: one it provides (admitted on WARP, refused on
+    # wasm3, which has none) and one no runtime provides.
+    for variant, image in (("ok", "bltinok"), ("bad", "bltinbad")):
+        wap = guest(
+            b,
+            f"builtin_{variant}",
+            [b.src(f"builtin_probe/builtin_{variant}.c")],
+            manifest=b.src(f"builtin_probe/{variant}.metadata"),
+            aot=False,
+        )
+        install(b, f"apps/{image}.wap", wap)
 
     # A package larger than one transfer buffer for
     # tests/test_spawn_large_module.py: the probe's wasm padded with a 4.5 MiB

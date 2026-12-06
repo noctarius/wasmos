@@ -24,6 +24,23 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     return -1;
 }
 
+static int stub_name_is(const uint8_t* bytes, uint32_t len, const char* lit) {
+    uint32_t i = 0;
+    while (lit[i] != '\0' && i < len && bytes[i] == (uint8_t)lit[i]) {
+        ++i;
+    }
+    return i == len && lit[i] == '\0';
+}
+
+/* The host calls this stub runtime provides: wasmos.proc_exit and
+ * wasmos.console_write, so a test can import one it has and one it lacks. */
+int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                             uint32_t name_len) {
+    return stub_name_is(module, module_len, "wasmos") &&
+           (stub_name_is(name, name_len, "proc_exit") ||
+            stub_name_is(name, name_len, "console_write"));
+}
+
 void wasm_driver_stop(wasm_driver_t* driver) {
     (void)driver;
 }

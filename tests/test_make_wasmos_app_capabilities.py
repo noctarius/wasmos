@@ -307,3 +307,100 @@ class MakeWasmosAppDepsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_AOT_MANIFEST = """version = 1
+
+[package]
+name = "abi-test"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 1
+heap_pages = 1
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+"""
+_WASM = b"\x00asm\x01\x00\x00\x00"
+
+
+class MakeWasmosAppAotTagTest(unittest.TestCase):
+    """The host-call table tag of an AOT record is the compiler's: warp_aot
+    writes it beside the binary (<binary>.abi) and the packer copies it.
+
+    Regression: 2026-12-06-packer-stamps-own-abi (Copilot review, #130) -- the
+    packer stamped its own tree's tag onto every --compiled binary, so a
+    .warpbin compiled by an older tree's warp_aot and repacked here was
+    labelled current and the kernel bound its imports to the wrong host
+    functions."""
+
+    def _pack(self, td: Path, *extra: str) -> subprocess.CompletedProcess:
+        packer = Path(default_host_tool_path("make_wasmos_app"))
+        self.assertTrue(packer.exists(), f"{packer} must exist")
+        manifest = td / "linker.metadata"
+        manifest.write_text(_AOT_MANIFEST)
+        wasm = td / "m.wasm"
+        wasm.write_bytes(_WASM)
+        (td / "m.warpbin").write_bytes(b"compiled-code")
+        return subprocess.run(
+            [
+                str(packer),
+                "--manifest",
+                str(manifest),
+                "--in",
+                str(wasm),
+                "--out",
+                str(td / "m.wap"),
+                "--compiled",
+                f"aarch64={td / 'm.warpbin'}",
+                *extra,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @staticmethod
+    def _record_tag(wap: bytes) -> int:
+        """The first AOT record's host-call table tag: the record follows the
+        payload; its fields are machine u16, reserved u16, size u32, tag u32."""
+        at = wap.index(_WASM) + len(_WASM)
+        return struct.unpack_from("<HHII", wap, at)[3]
+
+    def test_a_binary_without_its_tag_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = self._pack(Path(td))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no host-call table tag", result.stderr)
+
+    def test_the_record_carries_the_compilers_tag(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            (td_path / "m.warpbin.abi").write_text("0x12345678\n")
+            result = self._pack(td_path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self._record_tag((td_path / "m.wap").read_bytes()), 0x12345678
+            )
+
+    def test_hostcall_abi_replaces_the_tag(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            (td_path / "m.warpbin.abi").write_text("0x12345678\n")
+            result = self._pack(td_path, "--hostcall-abi", "0x0BADAB10")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self._record_tag((td_path / "m.wap").read_bytes()), 0x0BADAB10
+            )
+
+    def test_a_zero_or_malformed_tag_is_refused(self):
+        for text in ("0x0\n", "not-a-tag\n", ""):
+            with tempfile.TemporaryDirectory() as td:
+                td_path = Path(td)
+                (td_path / "m.warpbin.abi").write_text(text)
+                result = self._pack(td_path)
+                self.assertNotEqual(result.returncode, 0, f"tag {text!r} was accepted")

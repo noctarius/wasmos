@@ -65,6 +65,13 @@ the AOT rebind index (position == id in both WARP tables), so you must never
 reorder or renumber existing ids or leave a gap. To retire a host call, replace
 its entry with `{ id: N, reserved: true }` (keeps the slot; never delete it).
 
+Any change to the table -- an added, retired or re-signatured entry -- changes
+`WASMOS_HOSTCALL_ABI_TAG` (`wasmos_hostcall_ids.h`, a hash of the AOT table).
+Every in-tree package is repacked with the new tag on the next build; a package
+built by another tree keeps its old tag and the kernel runs its AOT binary's
+bytecode instead (`AOT binary compiled against another host-call table`). That
+is the intended outcome, not a regression to work around.
+
 ```yaml
   - name: my_call
     id: 117            # HC_COUNT was 117 → next free id

@@ -2773,11 +2773,18 @@ and the reason it prints names what is missing. Read
   writes created and appended files back to the host directory, but not a
   deleted file or a truncation, so a restart test over that directory sees the
   withdrawn key again. Needs an ESP on a disk image the guest writes directly.
-- [ ] [ENHANCEMENT][P3] An AOT binary rebinds imports by position in the
-  host-call table and records no table identity, so a package compiled
-  against an older table binds the wrong functions on a newer kernel
-  (TODO in `architecture/13`, "AOT Binaries"). A per-record ABI tag would let
-  the kernel fall back to the bytecode.
+- [x] [ENHANCEMENT][P3] An AOT binary rebinds imports by position in the
+  host-call table and recorded no table identity, so a package compiled
+  against an older table bound the wrong functions on a newer kernel. `.wap`
+  v13 records `WASMOS_HOSTCALL_ABI_TAG` (generated hash of the AOT table) per
+  AOT binary; a binary naming another table runs from its bytecode
+  (`WASMOS_APP_AOT_STALE_ABI`; `test_wasmos_app_aot`, `test_warp_aot`
+  `aotstale`).
+- [x] [BUG][P2] A package importing a host call its runtime does not provide
+  was admitted and started; the guest trapped only on reaching the call, and
+  the spawner saw a process die with a bare -1. Spawn admission now refuses it
+  (`proc_spawn.UNKNOWN_HOSTCALL`, the import named in the kernel log, a CLI
+  reason; `test_wasm_imports`, `test_unknown_hostcall`).
 - [x] [BUG][P1] A WARP ring-3 guest resumed after a preemption took its next
   trap or host call at the top of its thread's kernel stack, 4 KiB (the red
   zone) above the kernel frames that made the ring-3 call; a host-call chain

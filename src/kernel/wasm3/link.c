@@ -1,6 +1,7 @@
 #include "boot.h"
 #include "cpu_local.h"
 #include "klog.h"
+#include "string.h"
 #include "block_buffer.h"
 #include "hostcall_value.h"
 #include "hostcall_ipc_info.h"
@@ -3895,6 +3896,19 @@ int wasm3_link_wasmos(IM3Module module) {
         return -1;
     }
     return 0;
+}
+
+int wasm3_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                       uint32_t name_len) {
+#define X(mod, sym, sig, fn)                                                                       \
+    if (str_eq_bytes(module, module_len, mod) && str_eq_bytes(name, name_len, sym)) {              \
+        return 1;                                                                                  \
+    }
+    WASMOS_WASM3_LINKS(X)
+#undef X
+    /* The links wasm3_link_env makes. */
+    return str_eq_bytes(module, module_len, "env") &&
+           (str_eq_bytes(name, name_len, "strlen") || str_eq_bytes(name, name_len, "abort"));
 }
 
 /* Link the "env" module imports that are not part of the generated table: env.strlen (wasm3

@@ -25,9 +25,9 @@
 /* Container version the packer (scripts/make_wasmos_app.c) emits, and the only one
  * the parser accepts.  The version is bound to an exact header_size, so a blob whose
  * header_size disagrees is rejected rather than reinterpreted. */
-#define WASMOS_APP_VERSION 12u
+#define WASMOS_APP_VERSION 13u
 /* Most WARP AOT binaries one package carries: one per architecture it ships
- * compiled code for (v12). */
+ * compiled code for (v12; each tagged with its host-call table since v13). */
 #define WASMOS_APP_MAX_COMPILED 4u
 /* On-wire width of the subsystem tag field (v5+).  Struct fields that hold a parsed tag
  * are this + 1 so the tag is always NUL-terminated in memory. */
@@ -168,6 +168,9 @@ typedef struct {
     uint32_t compiled_count;
     struct {
         uint16_t machine;
+        /* The host-call table the binary was compiled against
+         * (WASMOS_HOSTCALL_ABI_TAG of the building tree); never 0. */
+        uint32_t hostcall_abi;
         const uint8_t* bytes;
         uint32_t size;
     } compiled[WASMOS_APP_MAX_COMPILED];
@@ -281,6 +284,12 @@ struct wasmos_subsystem_ops {
     int (*call_entry)(wasmos_app_runtime_state_t* state, const char* entry_export,
                       uint32_t entry_argc, uint32_t* entry_argv);
     void (*stop)(wasmos_app_runtime_state_t* state);
+    /* Whether the runtime provides the function import module.name (non-zero
+     * when it does), asked at spawn admission for every function import of a
+     * wasm payload (wasmos_app_check_imports). NULL for a subsystem without
+     * imports to check: a native image. */
+    int (*import_known)(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                        uint32_t name_len);
 };
 
 /* What decides a manifest capability beyond its name, passed to the granter with
@@ -386,6 +395,16 @@ int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint3
  * the trust to wasmos_app_start: the package is verified once. */
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
 
+/* The refusal of a package that imports a function its runtime does not provide:
+ * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL, after logging the first such import by
+ * name ("[wasmos-app] refused, imports a host call this kernel does not provide
+ * (<module>.<name>): <package>"), else 0. Asked of the subsystem the package
+ * resolves to (its import_known hook), so a package is judged against the runtime
+ * that would run it; a native image, a broker subsystem and a payload whose import
+ * section does not parse (the runtime refuses that itself) are not refused here.
+ * Spawn admission calls it after wasmos_app_admit, before a process exists. */
+int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc);
+
 /* The system key's id: the first WASMOS_APP_SIG_KEY_ID_LEN bytes of BLAKE2b-256
  * over the DER SubjectPublicKeyInfo of the compiled-in public key, derived from
  * it on each call. */
@@ -439,9 +458,13 @@ int wasmos_app_compiled_for(const wasmos_app_desc_t* desc, uint16_t machine, con
 #define WASMOS_APP_AOT_SELECTED 1u   /* the binary for this machine is used */
 #define WASMOS_APP_AOT_OTHER_ARCH 2u /* none is for this machine */
 #define WASMOS_APP_AOT_UNTRUSTED 3u  /* the package's signature is not trusted */
+#define WASMOS_APP_AOT_STALE_ABI 4u  /* compiled against another host-call table */
 
 /* The AOT binary a package of trust level `trust` (wasmos_app_trust) may run as
- * native code on ELF machine `machine`: only SYSTEM and PUBLISHER packages qualify.
+ * native code on ELF machine `machine`: only SYSTEM and PUBLISHER packages qualify,
+ * and only a binary compiled against this kernel's host-call table
+ * (WASMOS_HOSTCALL_ABI_TAG) -- an AOT binary rebinds imports by position, so one
+ * compiled against another table would call the wrong host functions.
  * *bytes and *size are set for WASMOS_APP_AOT_SELECTED and cleared otherwise,
  * and the status says why.  The package then runs from its bytecode, so every
  * status but SELECTED costs start-up time, never correctness. */

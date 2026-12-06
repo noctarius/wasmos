@@ -196,6 +196,7 @@
       "needs_qemu": true,
       "files": [
         "test_warp_aot.py",
+        "test_unknown_hostcall.py",
         "test_hello_as.py",
         "test_hello_c.py",
         "test_hello_go.py",

@@ -114,7 +114,7 @@ def _signing_seed(b, name, manifest: Path):
     return b.exports["signing.seed"]
 
 
-def pack(b, name, image, manifest, aot=None, sign=True):
+def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None):
     """Pack a module image (.wasm or native .elf) into <name>.wap.
 
     Under WARP, a wasm module whose manifest says `aot = true` is compiled
@@ -129,7 +129,9 @@ def pack(b, name, image, manifest, aot=None, sign=True):
     `sign` is True, unsigned when it is False, or with the key `sign` names when
     it is a path (str or PathLike) -- an Ed25519 seed file, or an RSA private key
     when it ends in ".pem": both only a test of the signature policy wants. Any
-    other value stops the generation rather than signing with a build key."""
+    other value stops the generation rather than signing with a build key.
+    `hostcall_abi` (an int) makes the AOT records name another host-call table
+    than the tree's: a test fixture for a binary the kernel must not run."""
     sdk = b.exports["sdk"]
     manifest = Path(manifest)
     b.regen_on(manifest)  # `aot = true` is read at generation time
@@ -150,14 +152,16 @@ def pack(b, name, image, manifest, aot=None, sign=True):
         for arch in arches:
             warpbin = f"{name}.{arch}.warpbin"
             b.command(
-                [warpbin],
+                [warpbin, f"{warpbin}.abi"],
                 [_run(tools[arch]), image, warpbin],
                 inputs=[image],
                 implicit=[tools[arch]],
                 description=f"AOT {warpbin}",
             )
             argv += ["--compiled", f"{arch}={warpbin}"]
-            implicit.append(warpbin)
+            implicit += [warpbin, f"{warpbin}.abi"]
+        if hostcall_abi is not None:
+            argv += ["--hostcall-abi", f"0x{hostcall_abi:08X}"]
     # The kernel grants a privileged capability only to a package signed with
     # the build's key (docs/architecture/10-capability-and-policy.md).
     if sign is True:

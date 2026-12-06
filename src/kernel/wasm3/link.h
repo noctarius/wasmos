@@ -25,4 +25,10 @@ int wasm3_link_wasmos(IM3Module module);
  * NULL module or a link failure. */
 int wasm3_link_env(IM3Module module);
 
+/* Whether wasm3_link_wasmos or wasm3_link_env links the function import
+ * module.name: non-zero when one of them does. The names are borrowed and
+ * length-counted. */
+int wasm3_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                       uint32_t name_len);
+
 #endif

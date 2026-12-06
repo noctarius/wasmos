@@ -8,6 +8,9 @@
  * at boot time.
  *
  * Usage: warp_aot <input.wasm> <output.warpbin>
+ * It also writes <output.warpbin>.abi, the host-call table tag the binary was
+ * compiled against (WASMOS_HOSTCALL_ABI_TAG), which make_wasmos_app copies
+ * into the package's AOT record.
  *
  * The symbol table uses DYNAMIC_LINK stubs whose function-pointer types match
  * the exact signatures in src/kernel/warp/link.cpp.  WARP records the type
@@ -18,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "src/WasmModule/WasmModule.hpp"
@@ -67,6 +71,7 @@ static uint32_t stub_i8(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32
  * mirrors the kernel WASMOS_SYMBOLS table so initFromCompiledBinary() can rebind
  * by position at load. Stubs (stub_i<N>/stub_v<N>) are defined above. */
 #include "wasmos_symbols_aot.inc"
+#include "wasmos_hostcall_ids.h"
 
 /* The symbol table WARP links the module against. Position is the contract: the
  * kernel's initFromCompiledBinary() rebinds each entry by its index in this
@@ -185,6 +190,20 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     fclose(fout);
+
+    /* The table the binary's imports were bound against, beside it as
+     * `<output>.abi`: the packer copies it into the .wap record, so a binary
+     * keeps its compiler's table wherever it is packed. */
+    std::string abi_path = std::string(out_path) + ".abi";
+    FILE* fabi = fopen(abi_path.c_str(), "w");
+    if (!fabi || fprintf(fabi, "0x%08X\n", (unsigned)WASMOS_HOSTCALL_ABI_TAG) < 0) {
+        perror(abi_path.c_str());
+        if (fabi) {
+            fclose(fabi);
+        }
+        return 1;
+    }
+    fclose(fabi);
 
     fprintf(stderr, "warp_aot: %s -> %s (%zu bytes)\n", in_path, out_path, compiled.size());
     return 0;

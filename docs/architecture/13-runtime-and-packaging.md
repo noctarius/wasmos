@@ -118,7 +118,7 @@ application is packed into this format by `make_wasmos_app`.
 #### Format Version
 
 The parser in `wasmos_app.c` accepts exactly one version, `WASMOS_APP_VERSION`
-(currently **12**), with exactly one `header_size`. Every package is repacked from
+(currently **13**), with exactly one `header_size`. Every package is repacked from
 source on each build, so an older container is rejected, never reinterpreted:
 v10 reuses v9's header size and changes what one count means, which only the
 version tells apart. Out-of-tree packages have to be repacked after a bump.
@@ -128,7 +128,8 @@ version tells apart. Out-of-tree packages have to be repacked after a bump.
 | 9            | Register-window (`[[regions]]`) table; driver-match table removed       |
 | 10           | Dependency table (`[deps]`) replaces the required-endpoint table        |
 | 11           | `signature_size`: an optional Ed25519 signature ends the package        |
-| 12 (current) | AOT table: `compiled_count` binaries, each tagged with its ELF machine  |
+| 12           | AOT table: `compiled_count` binaries, each tagged with its ELF machine  |
+| 13 (current) | Each AOT record names the host-call table it was compiled against       |
 
 #### Header Layout
 
@@ -168,7 +169,7 @@ The parser walks the blob in this fixed order, same as the packer writes it:
 [region_count × wasmos_app_region_t]
 [mem_hint_count × wasmos_mem_hint_t]
 [raw WASM or ELF bytes]
-[compiled_count × {u16 e_machine, u16 reserved, u32 size}]
+[compiled_count × {u16 e_machine, u16 reserved, u32 size, u32 hostcall_abi}]
 [the compiled_count WARP AOT binaries, in table order]
 [Ed25519 signature if signature_size > 0]
 ```
@@ -204,11 +205,38 @@ systems (the `examples/` demo apps). The build refuses an `aot` key outside
 A WARP tree builds one `warp_aot-<arch>` tool per target architecture and
 only the ones its packages use.
 
-TODO: an AOT binary rebinds its imports by POSITION in the host-call table
-(`wasmos_symbols_aot.inc`), and neither the tag nor WARP's binary version
-records which table it was compiled against. A package built for an older
-host-call table would bind imports to the wrong functions on a newer kernel;
-an ABI tag per record would let the kernel fall back to the bytecode instead.
+An AOT binary rebinds its imports by POSITION in the host-call table
+(`wasmos_symbols_aot.inc`), so each record also names the table it was compiled
+against: `hostcall_abi` is `WASMOS_HOSTCALL_ABI_TAG`, a 32-bit FNV-1a hash
+`scripts/gen_abi_hostcalls.py` derives from every entry's module, name and stub
+signature in id order (`abi/generated/c/wasmos_hostcall_ids.h`). `warp_aot`
+writes the tag of the table it compiled against beside each binary
+(`<binary>.warpbin.abi`), and `make_wasmos_app` copies it into the record --
+it refuses a `--compiled` binary without one -- so a binary keeps its
+compiler's table wherever it is packed. The parser refuses a record with tag 0. A binary whose tag
+is not the kernel's runs from its bytecode instead (`WASMOS_APP_AOT_STALE_ABI`;
+the WARP driver logs `AOT binary compiled against another host-call table,
+compiling <name> at load`), so adding, removing or re-signaturing a host call
+costs an out-of-tree package its AOT start-up speed, never correctness.
+
+#### Host-Call Imports
+
+A package whose bytecode imports a function its runtime does not provide is
+refused at spawn admission, after the signature check and before a process
+exists (`wasmos_app_check_imports`). Both runtimes would otherwise leave such an
+import unlinked and start the guest, which traps only when it reaches the call.
+The check walks the module's import section (`wasm_imports_find_unknown`,
+`src/kernel/wasm_imports.c`; table, memory and global imports are skipped) and
+asks the runtime the package resolves to through its subsystem's `import_known`
+hook, answered from the table that runtime links (WARP: the ring-3 symbol table;
+wasm3: its generated link table plus its `env` links), so a package is judged
+against exactly what would run it. The spawner is answered
+`proc_spawn.UNKNOWN_HOSTCALL` and the kernel logs the first unknown import:
+`[wasmos-app] refused, imports a host call this kernel does not provide
+(<module>.<name>): <package>` -- the names are the guest's bytes, printed with
+anything outside printable ASCII replaced and cut to a fixed length. A native
+image and a broker subsystem have no hook and are not checked; an import section
+that does not parse is left to the runtime, which refuses the module itself.
 
 Variable-length sections are bounds-checked with 32-bit overflow-safe
 arithmetic before any pointer access.
@@ -344,6 +372,10 @@ The tool in `scripts/make_wasmos_app.c` has two invocation modes:
 make_wasmos_app --manifest <path> --in <module.wasm|elf> --out <module.wap>
                 [--compiled <arch>=<module.warpbin>]... [--sign <seed.hex>]
 ```
+
+Each `--compiled` binary needs the `.abi` sidecar `warp_aot` writes beside it
+(its host-call table tag, "AOT Binaries" above); `--hostcall-abi <tag>` replaces
+that tag in every record, a test fixture for a stale package.
 
 `--sign` signs the package with the Ed25519 key a hex seed file (32 bytes)
 names. The build signs every package it packs with its seed

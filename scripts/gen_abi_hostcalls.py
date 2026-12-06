@@ -237,11 +237,35 @@ BANNER = [
 ]
 
 
+def aot_stub(m, e):
+    """The AOT stub an entry binds: stub_v<N> for a void return, else stub_i<N>."""
+    return f'stub_{"v" if m.returns(e) == "void" else "i"}{m.arity(e)}'
+
+
+def hostcall_abi_tag(m):
+    """32-bit FNV-1a over the AOT symbol table in id order: each entry's module,
+    name and stub signature. An AOT binary rebinds its imports by position in that
+    table, so two tables with the same tag bind every import to the same host
+    function. Never 0, which a .wap record cannot carry."""
+    h = 0x811C9DC5
+    for e in m.ordered:
+        for byte in f"{m.module(e)}\0{e['name']}\0{aot_stub(m, e)}\n".encode():
+            h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return h or 1
+
+
 def emit_hostcall_ids(m):
     o = list(BANNER)
     w = o.append
     w("#ifndef WASMOS_HOSTCALL_IDS_H")
     w("#define WASMOS_HOSTCALL_IDS_H")
+    w("")
+    w("/* The identity of the AOT symbol table (wasmos_symbols_aot.inc): a hash of")
+    w(" * every entry's module, name and stub signature in id order. A .wap records")
+    w(" * it per AOT binary, and a kernel runs only a binary compiled against its")
+    w(" * own table: an AOT binary rebinds imports by POSITION, so one compiled")
+    w(" * against another table would call the wrong host functions. */")
+    w(f"#define WASMOS_HOSTCALL_ABI_TAG 0x{hostcall_abi_tag(m):08X}u")
     w("")
     w("/* Ordered hostcall IDs — must match WASMOS_SYMBOLS expansion order. */")
     w("typedef enum {")
@@ -325,9 +349,7 @@ def emit_aot_symbols(m):
     w(" *   static vb::NativeSymbol syms[] = { WASMOS_AOT_SYMBOLS(DYNAMIC_LINK) }; */")
     w("#define WASMOS_AOT_SYMBOLS(LINK) \\")
     lines = [
-        f'    LINK("{m.module(e)}", "{e["name"]}", '
-        f'stub_{"v" if m.returns(e) == "void" else "i"}{m.arity(e)})'
-        for e in m.ordered
+        f'    LINK("{m.module(e)}", "{e["name"]}", {aot_stub(m, e)})' for e in m.ordered
     ]
     w(" , \\\n".join(lines))
     w("")

@@ -13,7 +13,7 @@
  * NOT NUL-terminated in the file. VERSION selects which header layout the parser
  * applies; this packer emits 12, and src/kernel/wasmos_app.c accepts only 12. */
 #define MAGIC "WASMOSAP"
-#define VERSION 12u
+#define VERSION 13u
 /* Most WARP AOT binaries one package carries (WASMOS_APP_MAX_COMPILED), and the
  * ELF e_machine values that tag them. */
 #define MAX_COMPILED 4u
@@ -91,7 +91,7 @@
  *
  * Fields, all little-endian (the format is not byte-order portable):
  *   magic[8]                 "WASMOSAP", not NUL-terminated.
- *   version                  Always 11 from this packer.
+ *   version                  VERSION (13) from this packer.
  *   header_size              sizeof(this struct); the parser compares it against
  *                            its own and also uses it as the offset of the first
  *                            section, so name bytes start exactly here.
@@ -776,19 +776,58 @@ static int check_deps(int count, char** paths) {
 }
 
 /* One AOT table record, byte-identical to wasmos_app_compiled_record_t in
- * src/kernel/wasmos_app.c: the ELF e_machine of the binary's code and its byte
- * length. The kernel uses a binary only on the architecture its tag names, so a
- * package can carry one per architecture and stay runnable on each. */
+ * src/kernel/wasmos_app.c: the ELF e_machine of the binary's code, its byte
+ * length, and the host-call table it was compiled against. The kernel uses a
+ * binary only on the architecture its tag names, so a package can carry one per
+ * architecture and stay runnable on each, and only when the table tag is its
+ * own: an AOT binary rebinds imports by position in that table. The tag is the
+ * one warp_aot recorded beside the binary (`<path>.abi`, read_abi_sidecar) --
+ * the table it was compiled against, whichever tree's tool compiled it. */
 typedef struct __attribute__((packed)) {
     uint16_t machine;
     uint16_t reserved;
     uint32_t size;
+    uint32_t hostcall_abi;
 } wasmos_compiled_record_t;
 
 /* Load one `--compiled <arch>=<path>` argument: `arch` is x86_64 or aarch64.
  * Fills *rec and hands the bytes to *data (malloc'd, the caller frees). Returns
  * 0, or -1 after a message for an unknown architecture, an unreadable or empty
  * file, or a file over 4 GiB. */
+/* Read the host-call table tag warp_aot wrote next to a .warpbin, `<path>.abi`:
+ * one non-zero 32-bit value (C syntax, "0x..." as warp_aot writes it). The tag
+ * is the compiler's, never this packer's: a .warpbin compiled by another tree's
+ * warp_aot keeps the table it was compiled against. Returns 0, or -1 after a
+ * message when the sidecar is missing or does not hold such a value. */
+static int read_abi_sidecar(const char* path, uint32_t* out) {
+    char sidecar[1024];
+    if (snprintf(sidecar, sizeof(sidecar), "%s.abi", path) >= (int)sizeof(sidecar)) {
+        fprintf(stderr, "--compiled path too long: %s\n", path);
+        return -1;
+    }
+    FILE* f = fopen(sidecar, "r");
+    if (!f) {
+        fprintf(
+            stderr, "%s: no host-call table tag (warp_aot writes it beside the binary)\n", sidecar);
+        return -1;
+    }
+    char text[32] = {0};
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[n] = '\0';
+    char* end = NULL;
+    unsigned long v = strtoul(text, &end, 0);
+    while (end && (*end == '\n' || *end == '\r' || *end == ' ')) {
+        ++end;
+    }
+    if (n == 0 || !end || *end != '\0' || v == 0ul || v > 0xFFFFFFFFul) {
+        fprintf(stderr, "%s: not a non-zero 32-bit host-call table tag\n", sidecar);
+        return -1;
+    }
+    *out = (uint32_t)v;
+    return 0;
+}
+
 static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t** data) {
     const char* eq = strchr(arg, '=');
     if (!eq) {
@@ -806,6 +845,9 @@ static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t
     }
     rec->reserved = 0;
     const char* path = eq + 1;
+    if (read_abi_sidecar(path, &rec->hostcall_abi) != 0) {
+        return -1;
+    }
     FILE* cf = fopen(path, "rb");
     if (!cf) {
         perror(path);
@@ -1082,6 +1124,10 @@ int main(int argc, char** argv) {
         uint32_t compiled_count = 0;
         const char* sign_seed_path = NULL;
         const char* sign_rsa_path = NULL;
+        /* --hostcall-abi replaces the tag every AOT record names (from each
+         * binary's .abi sidecar): a test fixture for a package compiled against
+         * a table the kernel does not have. 0 when not given. */
+        uint32_t hostcall_abi = 0;
         for (int i = 3; i + 1 < argc; i += 2) {
             if (strcmp(argv[i], "--in") == 0) {
                 in_path = argv[i + 1];
@@ -1097,6 +1143,15 @@ int main(int argc, char** argv) {
                 sign_seed_path = argv[i + 1];
             } else if (strcmp(argv[i], "--sign-rsa") == 0) {
                 sign_rsa_path = argv[i + 1];
+            } else if (strcmp(argv[i], "--hostcall-abi") == 0) {
+                char* end = NULL;
+                unsigned long v = strtoul(argv[i + 1], &end, 0);
+                if (!end || *end != '\0' || v == 0ul || v > 0xFFFFFFFFul) {
+                    fprintf(
+                        stderr, "--hostcall-abi wants a non-zero 32-bit value: %s\n", argv[i + 1]);
+                    return 1;
+                }
+                hostcall_abi = (uint32_t)v;
             } else {
                 fprintf(stderr, "unknown flag '%s'\n", argv[i]);
                 return 1;
@@ -1105,7 +1160,8 @@ int main(int argc, char** argv) {
         if (!in_path || !out_path || (sign_seed_path && sign_rsa_path)) {
             fprintf(stderr,
                     "usage: %s --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled "
-                    "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>]\n",
+                    "<arch>=<in.warpbin>]... [--sign <seed.hex> | --sign-rsa <key.pem>] "
+                    "[--hostcall-abi <tag>]\n",
                     argv[0]);
             return 1;
         }
@@ -1183,6 +1239,9 @@ int main(int argc, char** argv) {
                 free_compiled(compiled_data, compiled_count);
                 free(wasm);
                 return 1;
+            }
+            if (hostcall_abi != 0u) {
+                compiled_rec[i].hostcall_abi = hostcall_abi;
             }
             for (uint32_t j = 0; j < i; ++j) {
                 if (compiled_rec[j].machine == compiled_rec[i].machine) {

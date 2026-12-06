@@ -5,7 +5,7 @@ import struct
 WASM_MAGIC = b"\0asm"
 WASM_VERSION = 1
 WASMOS_MAGIC = b"WASMOSAP"
-WASMOS_APP_VERSION = 12
+WASMOS_APP_VERSION = 13
 # ELF e_machine values that tag a package's WARP AOT binaries.
 AOT_MACHINES = {62: "x86_64", 183: "aarch64"}
 # Signature algorithms of the record that ends a signed package.
@@ -115,6 +115,7 @@ def parse_wasmos_app(data):
         machine, off = read_u16_le(data, off)
         _, off = read_u16_le(data, off)
         size, off = read_u32_le(data, off)
+        _hostcall_abi, off = read_u32_le(data, off)
         aot.append((AOT_MACHINES.get(machine, f"e_machine {machine}"), size))
     # The binaries follow the table back to back; a table that claims more than
     # the file holds is refused, as the kernel's parser refuses it.

@@ -701,6 +701,8 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
             why = "no AOT binary for this architecture";
         } else if (manifest->compiled_status == WASMOS_APP_AOT_UNTRUSTED) {
             why = "AOT binary of a package not signed by a trusted key";
+        } else if (manifest->compiled_status == WASMOS_APP_AOT_STALE_ABI) {
+            why = "AOT binary compiled against another host-call table";
         }
         if (why) {
             klog_printf("[warp-driver] %s, compiling %s at load\n",
@@ -708,11 +710,9 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
                         manifest->name ? manifest->name : "?");
         }
     }
-    /* TODO: an AOT binary rebinds its imports by POSITION in the host-call table
-     * (wasmos_symbols_aot.inc) and records no identity of the table it was
-     * compiled against, so a package built for an older table binds the wrong
-     * host functions here. A per-binary ABI tag in the .wap AOT table would let
-     * this fall back to the bytecode (docs/architecture/13, "AOT Binaries"). */
+    /* An AOT binary rebinds its imports by POSITION in the host-call table
+     * (wasmos_symbols_aot.inc); wasmos_app_aot_select hands over only a binary
+     * whose .wap record names this kernel's table (WASMOS_HOSTCALL_ABI_TAG). */
     if (WASMOS_WARP_RUNTIME_LOAD_AOT && manifest->compiled_bytes != nullptr &&
         manifest->compiled_size > 0) {
         ckpt->active = 1;
@@ -850,6 +850,50 @@ void wasm_driver_stop(wasm_driver_t* driver) {
         driver->r3_linmem_base = 0;
     }
 #endif
+}
+
+int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                             uint32_t name_len) {
+#if BUILTIN_FUNCTIONS
+    /* WARP links its "builtin" module itself, before consulting any symbol table
+     * (Frontend::parseImportSection in libs/warp/src/core/compiler/frontend/
+     * Frontend.cpp, builtinFunctionNames): these names, in that list's order.
+     * WARP also matches each builtin's signature; a mismatched one stays
+     * unlinked and traps when called, which this name check does not catch. */
+    static const char* const k_builtins[] = {"trap",
+                                             "getLengthOfLinkedMemory",
+                                             "getU8FromLinkedMemory",
+                                             "getI8FromLinkedMemory",
+                                             "getU16FromLinkedMemory",
+                                             "getI16FromLinkedMemory",
+                                             "getU32FromLinkedMemory",
+                                             "getI32FromLinkedMemory",
+                                             "getU64FromLinkedMemory",
+                                             "getI64FromLinkedMemory",
+                                             "getF32FromLinkedMemory",
+                                             "getF64FromLinkedMemory",
+                                             "copyFromLinkedMemory",
+                                             "isFunctionLinked",
+                                             "tracePoint"};
+    if (str_eq_bytes(module, module_len, "builtin")) {
+        for (const char* builtin : k_builtins) {
+            if (str_eq_bytes(name, name_len, builtin)) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+#endif
+    /* WARP's default import symbols (the MemoryDump extension) exist only with
+     * ENABLE_EXTENSIONS, which this build leaves off. */
+    vb::Span<vb::NativeSymbol const> syms = warp_wasmos_symbols_ring3();
+    for (uint32_t i = 0; i < syms.size(); ++i) {
+        if (str_eq_bytes(module, module_len, syms[i].moduleName) &&
+            str_eq_bytes(name, name_len, syms[i].symbol)) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out) {

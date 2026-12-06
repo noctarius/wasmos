@@ -162,6 +162,7 @@ CORE = [
     "process_manager_shutdown.c",
     "shutdown_order.c",
     "wasmos_app.c",
+    "wasm_imports.c",
     "wasmos_app_meta.c",
     "native_driver.c",
     "serial.c",

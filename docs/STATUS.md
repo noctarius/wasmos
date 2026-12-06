@@ -557,6 +557,9 @@ linked feature documents for rationale and rollout plans.
   installs it and a second, app key as PEM in `/boot/system/keys/`. A signed
   package no trusted key verifies is refused at spawn
   (`WASMOS_ERR_PROC_SPAWN_UNTRUSTED`); an unsigned one starts with `ipc.basic`.
+  A package importing a host call its runtime does not provide is refused at the
+  same admission step (`WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL`), with the import
+  named in the kernel log and the reason printed by the CLI.
   The keyring service registers the PEM keys in `/boot/system/keys/` --
   Ed25519, or RSA of 2048 to 4096 bits, whose RSASSA-PSS (SHA-512) signatures
   the kernel verifies with an mbedTLS subset -- with the kernel at boot
@@ -807,9 +810,11 @@ linked feature documents for rationale and rollout plans.
   guard, so the default `qemu64` model faults them with `#UD`.
 - Recent baseline: wasm3 and WARP+SMP boot through `init` to the CLI/halt path;
   the WARP build uses AOT payloads for internal non-native modules (the tree's
-  architecture) and for the AOT examples, which ship fat (`.wap` v12: one
-  tagged binary per architecture, `aot = "all"`), and JIT for the rest; a
-  package without a binary for the running architecture starts from bytecode.
+  architecture) and for the AOT examples, which ship fat (`.wap` v13: one
+  binary per architecture, `aot = "all"`, each tagged with its ELF machine and
+  the host-call table it was compiled against, `WASMOS_HOSTCALL_ABI_TAG`), and
+  JIT for the rest; a package without a binary for the running architecture,
+  or whose binary names another host-call table, starts from bytecode.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

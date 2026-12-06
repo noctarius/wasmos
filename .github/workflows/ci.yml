@@ -119,6 +119,14 @@ jobs:
           path: .cache/fonts
           key: fonts-${{ hashFiles('scripts/buildgen/font_sources.py') }}
 
+      - name: Cache fetched CA bundle
+        # The pinned CA trust bundle scripts/fetch_ca_certs.py downloads; the
+        # key changes whenever the pin does.
+        uses: actions/cache@v4
+        with:
+          path: .cache/ca-certs
+          key: ca-certs-${{ hashFiles('scripts/fetch_ca_certs.py') }}
+
       - name: Install LLVM 20
         # Ubuntu's default clang 18 mis-handles the x86_64-unknown-uefi target
         # (bootloader codegen: "backend data layout 'e-m:w-...' does not match
@@ -309,6 +317,14 @@ jobs:
         with:
           path: .cache/fonts
           key: fonts-${{ hashFiles('scripts/buildgen/font_sources.py') }}
+
+      - name: Cache fetched CA bundle
+        # The pinned CA trust bundle scripts/fetch_ca_certs.py downloads; the
+        # key changes whenever the pin does.
+        uses: actions/cache@v4
+        with:
+          path: .cache/ca-certs
+          key: ca-certs-${{ hashFiles('scripts/fetch_ca_certs.py') }}
 
       - name: Install LLVM 20
         run: |

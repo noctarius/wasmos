@@ -412,6 +412,28 @@ def fonts(b):
     return [(f"system/fonts/{name}", out) for name, out in zip(names, outs)]
 
 
+def ca_bundle(b):
+    """The TLS CA trust bundle, downloaded by scripts/fetch_ca_certs.py from the
+    URL and SHA-256 it pins and cached in <repo>/.cache/ca-certs, once per
+    checkout. Returns the build output."""
+    fetch = b.root / "scripts/fetch_ca_certs.py"
+    out = "net/certificates/ca-certs.pem"
+    b.command(
+        [out],
+        [
+            b.tools["python"],
+            fetch,
+            "--cache-dir",
+            b.root / ".cache/ca-certs",
+            "--out",
+            out,
+        ],
+        implicit=[fetch],
+        description=f"CA-CERTS {out}",
+    )
+    return out
+
+
 def esp(b, initfs_img):
     root, system = b.root, b.dir
     files = [
@@ -443,15 +465,15 @@ def esp(b, initfs_img):
             remove += [f"system/drivers/{wap}" for wap in waps]
     if not b.cfg.WASMOS_DEMO_APPS:
         remove += ["apps/gfx_smoke.wap", "apps/calculator.wap"]
-    # The TLS trust store is fetched on demand (scripts/fetch-ca-certs.sh); an
-    # empty placeholder keeps the build offline, and net-stack then reports no
-    # CA store.
-    optional = [
-        (
-            "system/net/certificates/ca-certs.pem",
-            system / "net/certificates/ca-certs.pem",
-        )
-    ]
+    # The TLS trust store: the downloaded bundle, or, in an offline build, a
+    # bundle placed in the source tree, else an empty placeholder (net-stack
+    # then reports no CA store and refuses TLS).
+    ca_dest = "system/net/certificates/ca-certs.pem"
+    optional = []
+    if b.cfg.WASMOS_TLS_CA_BUNDLE_FETCH:
+        files.append((ca_dest, ca_bundle(b)))
+    else:
+        optional.append((ca_dest, system / "net/certificates/ca-certs.pem"))
     dirs = [
         "apps",
         "system/services",

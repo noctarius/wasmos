@@ -484,6 +484,18 @@ config WASMOS_NET_DNS
       with DHCP it overrides the server the lease hands out, and empty keeps
       the lease's.
 
+config WASMOS_TLS_CA_BUNDLE_FETCH
+    bool "Download the TLS CA trust bundle"
+    default y
+    help
+      Fetches curl.se's dated Mozilla CA bundle (pinned by URL and SHA-256 in
+      scripts/fetch_ca_certs.py, cached once per checkout in .cache/ca-certs)
+      and installs it as /boot/system/net/certificates/ca-certs.pem, the trust
+      store net-stack verifies every TLS server certificate against. Off, the
+      build stays offline and installs scripts/system/net/certificates/
+      ca-certs.pem when that file exists, else an empty store: net-stack then
+      logs "tls: no CA trust store" and every TLS open fails.
+
 endmenu
 
 menu "Emulation (QEMU)"

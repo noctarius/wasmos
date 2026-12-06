@@ -113,10 +113,13 @@ linked feature documents for rationale and rollout plans.
     `mbedtls_ssl_set_hostname()` on the TLS pcb before the handshake so the server
     certificate CN/SAN is checked (and SNI is sent). A TLS open with no SNI is
     refused (verification without a name would be a MITM hole).
-  - **Real trust bundle.** `scripts/fetch-ca-certs.sh` downloads and SHA-256-pins a
-    dated curl.se Mozilla CA bundle into `scripts/system/net/certificates/ca-certs.pem`;
-    the ESP assembly copies it to the guest path above (empty placeholder when not
-    fetched, so the build never needs the network).
+  - **Real trust bundle.** With `WASMOS_TLS_CA_BUNDLE_FETCH` (default `y`) the
+    build runs `scripts/fetch_ca_certs.py`, which downloads a dated curl.se Mozilla
+    CA bundle pinned by URL and SHA-256 (cached once per checkout in
+    `.cache/ca-certs`), and the ESP assembly installs it at the guest path above.
+    With the option off the build stays offline and installs
+    `scripts/system/net/certificates/ca-certs.pem` when present, else an empty
+    placeholder.
   - Certificate **date validity is not checked** (`MBEDTLS_HAVE_TIME`/`HAVE_TIME_DATE`
     stay off — no RTC is wired to mbedTLS yet); wiring RTC time is a follow-up.
     Large TLS transfers can also still stall on RX-ring backpressure (the app must

@@ -9,7 +9,8 @@
  *
  * A path wider than the component keeps the root and the deepest segments that
  * fit, with an ellipsis between them, so the segment the user is in stays
- * visible. The text is the path (ui_component_set_text); it is split at '/'
+ * visible; when not even that fits, the deepest segment is shown alone. The
+ * text is the path (ui_component_set_text); it is split at '/'
  * and empty components ("//") are skipped. */
 
 #define UI_BREADCRUMB_PAD 6     /* inner padding and space around a chevron */
@@ -74,7 +75,13 @@ static inline int32_t ui_breadcrumb_layout(ui_context_t* ctx, const char* path, 
         *elided = 1;
         first++;
     }
-    if (first > 1) {
+    if (total > max_w && n > 1) {
+        /* Not even the root, an ellipsis and the deepest segment fit: the
+         * deepest alone is what the user needs to see and click. */
+        out[0] = out[n - 1];
+        n = 1;
+        *elided = 1;
+    } else if (first > 1) {
         for (int32_t i = first; i < n; ++i)
             out[1 + i - first] = out[i];
         n -= first - 1;
@@ -257,6 +264,17 @@ static inline int32_t ui_breadcrumb_set_hover(ui_context_t* ctx, ui_component_t*
         return 0;
     d->hovered_level = level;
     return 1;
+}
+
+/* destroy_data op for UI_COMPONENT_BREADCRUMB: frees the path and the data
+ * struct, then clears component_data. Tolerates already-cleared data. */
+static inline void ui_breadcrumb_destroy_data(ui_component_t* c) {
+    if (!c || !c->component_data)
+        return;
+    ui_breadcrumb_data_t* d = (ui_breadcrumb_data_t*)c->component_data;
+    free(d->text.text);
+    free(d);
+    c->component_data = NULL;
 }
 
 #endif /* WASMOS_LIBUI_BREADCRUMB_H */

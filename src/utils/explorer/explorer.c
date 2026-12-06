@@ -222,6 +222,10 @@ static int32_t g_tree_level = 0;
 static int32_t g_nav_queued = 0;
 static char g_nav_queued_path[EXPLORER_PATH_MAX];
 static explorer_nav_kind_t g_nav_queued_kind = NAV_NEW;
+/* A file the user activated while a size STAT was in flight; its STAT runs
+ * once the fs session is idle, before the next size. */
+static int32_t g_stat_queued = 0;
+static char g_stat_queued_path[EXPLORER_PATH_MAX];
 static int32_t g_spawn_queued = 0;
 static char g_spawn_queued_path[EXPLORER_PATH_MAX];
 /* Set when a READDIR stream could not be stored whole; the listing then fails
@@ -854,6 +858,7 @@ static void explorer_navigate_as(const char* path, explorer_nav_kind_t kind) {
     }
     str_copy(g_nav_path, sizeof(g_nav_path), path);
     g_nav_kind = kind;
+    g_stat_queued = 0; /* a file of the directory being left */
     snprintf(line, sizeof(line), "Opening %s ...", path);
     ui_component_set_text(&g_ctx, g_status_id, line);
     ui_mark_dirty(&g_ctx);
@@ -955,10 +960,11 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
         if (g_size_index < g_entries.count) {
             explorer_entry_t* e = &g_entries.items[g_size_index];
             char line[EXPLORER_PATH_MAX + 64];
-            /* A file that cannot be read keeps a blank size. */
-            e->size_known = 1;
-            e->size = code == 0 ? (uint32_t)r0 : 0;
+            /* A file that cannot be read keeps a blank size and stays unknown, so
+             * activating it asks again and reports why it failed. */
             if (code == 0) {
+                e->size_known = 1;
+                e->size = (uint32_t)r0;
                 explorer_row_text(line, sizeof(line), g_size_index);
                 (void)ui_component_list_set_item(&g_ctx, g_list_id, g_size_index, line);
             }
@@ -1152,12 +1158,13 @@ static void explorer_activate(int32_t index) {
                  size,
                  (unsigned)entry->size);
         explorer_set_status(line);
-    } else if ((g_step == STEP_IDLE || g_step == STEP_SIZE) && g_fs_endpoint >= 0) {
-        if (g_step == STEP_SIZE) {
-            explorer_set_status("Reading sizes ...");
-            return;
-        }
+    } else if (g_step == STEP_IDLE && g_fs_endpoint >= 0) {
         explorer_fs_start(STEP_STAT, path);
+    } else if (g_step == STEP_SIZE) {
+        /* A size STAT is in flight: this one is served when it is answered,
+         * ahead of the next size. */
+        str_copy(g_stat_queued_path, sizeof(g_stat_queued_path), path);
+        g_stat_queued = 1;
     }
 }
 
@@ -1471,6 +1478,12 @@ static void explorer_run_queued(void) {
         g_nav_queued = 0;
         str_copy(path, sizeof(path), g_nav_queued_path);
         explorer_navigate_as(path, g_nav_queued_kind);
+        return;
+    }
+    if (g_stat_queued && g_step == STEP_IDLE && !g_nav_queued && g_fs_endpoint >= 0) {
+        g_stat_queued = 0;
+        str_copy(path, sizeof(path), g_stat_queued_path);
+        explorer_fs_start(STEP_STAT, path);
         return;
     }
     /* Nothing the user asked for is waiting: fetch the next size. */

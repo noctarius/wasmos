@@ -746,7 +746,8 @@ backend and return `WASMOS_UNSUPPORTED` until one exists.
 **Styling.** Every component has a corner `radius`: the render pass fills a
 rounded component's background, and draws its border as a ring, in that shape
 (`ui_fill_round_rect_clip`, corners anti-aliased against what the parent
-painted). A BUTTON may carry an icon and a hover fill
+painted); TEXT_INPUT, DROPDOWN and SCROLL_VIEW paint their own square field
+over it and stay square for now. A BUTTON may carry an icon and a hover fill
 (`ui_component_set_button_icon`); the icon and label are centred together, and
 the button under the pointer is filled in `hover_bg`. LIST_VIEW and TREE_VIEW
 share one row machinery (`libui_rows.h`) configured by a `ui_row_style_t`:

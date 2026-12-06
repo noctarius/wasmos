@@ -411,7 +411,10 @@ static inline void ui_rows_render(ui_context_t* ctx, const ui_component_t* c, ui
             }
         }
         if (s->icon_px > 0) {
-            const ui_row_icon_t* icon = r.list->icons ? &r.list->icons[i] : NULL;
+            /* The icon array grows only in set_icon; rows appended since are
+             * past its capacity and have no icon. */
+            const ui_row_icon_t* icon =
+                (r.list->icons && i < r.list->icon_capacity) ? &r.list->icons[i] : NULL;
             if (icon && icon->icon != UI_ICON_NONE)
                 (void)ui_draw_icon(ctx,
                                    icon->icon,

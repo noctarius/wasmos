@@ -449,6 +449,42 @@ static void test_a_narrow_breadcrumb_keeps_the_root_and_the_deepest(void) {
     teardown();
 }
 
+static void test_rows_appended_after_an_icon_have_none(void) {
+    /* Regression: 2026-12-06-row-icons-read-past-capacity -- the icon array
+     * grew only in set_icon, while appending grew the item array alone; a row
+     * appended past the icon array's capacity was drawn by reading its icon
+     * from beyond the allocation (an ASan build reports the read). */
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 1, 0, 0, 64, 64);
+    ui_row_style_t s = ui_row_style_modern();
+    s.row_h = 4;
+    expect(ui_component_set_row_style(&g_ctx, c->id, &s) == 0, "the style is applied");
+    expect(ui_component_list_set_icon(&g_ctx, c->id, 0, UI_ICON_FILE, 0) == 0, "row 0 has an icon");
+    for (int32_t i = 1; i < 12; ++i)
+        expect(ui_component_list_append(&g_ctx, c->id, "more") == i, "rows are appended");
+    c = ui_component_by_id(&g_ctx, c->id);
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    expect(d->list.icon_capacity < d->list.count, "the icon array is shorter than the rows");
+    ui_rows_layout(c);
+    ui_rows_render(&g_ctx, c, c->bounds, full());
+    expect(d->list.icons[0].icon == UI_ICON_FILE, "row 0 keeps its icon");
+    teardown();
+}
+
+static void test_the_deepest_segment_stays_visible_when_little_fits(void) {
+    /* Regression: 2026-12-06-breadcrumb-deepest-off-component -- elision
+     * stopped at the root and the deepest segment even when those two still
+     * did not fit, laying the deepest out past the component's edge, where it
+     * was neither drawn nor clickable. */
+    setup();
+    ui_breadcrumb_seg_t segs[8];
+    int32_t elided = 0;
+    const int32_t n = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 60, segs, 8, &elided, 10);
+    expect(n >= 1 && segs[n - 1].level == 3, "the deepest segment is laid out");
+    expect(segs[n - 1].x + segs[n - 1].w <= 60, "inside the width it was given");
+    teardown();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a zeroed style is the classic look", test_a_zeroed_style_is_the_classic_look},
@@ -470,6 +506,9 @@ int main(void) {
         {"a breadcrumb maps clicks to levels", test_a_breadcrumb_maps_clicks_to_levels},
         {"a narrow breadcrumb keeps the root and the deepest",
          test_a_narrow_breadcrumb_keeps_the_root_and_the_deepest},
+        {"rows appended after an icon have none", test_rows_appended_after_an_icon_have_none},
+        {"the deepest segment stays visible when little fits",
+         test_the_deepest_segment_stays_visible_when_little_fits},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_style: %d checks, %d failures\n", g_checks, g_failures);

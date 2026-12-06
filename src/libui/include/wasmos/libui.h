@@ -156,8 +156,11 @@ typedef struct {
     uint32_t fg_color;
     uint32_t border_color;
     int32_t border_px; /* generic border width; <= 0 draws no border */
-    /* Corner radius of the background and border in pixels; 0 is square. A
-     * rounded component's corners show whatever its parent painted there. */
+    /* Corner radius of the background and border the render pass paints, in
+     * pixels; 0 is square. A rounded component's corners show whatever its
+     * parent painted there. Kinds that paint their own field over that
+     * background stay square: TEXT_INPUT, DROPDOWN and SCROLL_VIEW.
+     * TODO: round those fields too; until then their radius has no effect. */
     int32_t radius;
     int32_t padding_px; /* inset applied on all four sides by layout and render */
     int32_t gap_px;     /* spacing a container leaves between children */
@@ -2578,6 +2581,7 @@ static inline void ui_init_component_ops(void) {
     ui_component_ops[UI_COMPONENT_BREADCRUMB].render = ui_render_breadcrumb;
     ui_component_ops[UI_COMPONENT_BREADCRUMB].handle_pointer_release =
         ui_breadcrumb_handle_pointer_release;
+    ui_component_ops[UI_COMPONENT_BREADCRUMB].destroy_data = ui_breadcrumb_destroy_data;
 }
 
 /* Lay out `parent_id`'s children and recurse into theirs. When the parent's

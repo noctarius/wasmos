@@ -518,6 +518,7 @@ typedef enum {
     UI_OPEN_MOVE,          /* menu bar: MOVE_WINDOW in flight */
     UI_OPEN_SURFACE,       /* the first surface is being attached */
     UI_OPEN_FONT,          /* OPEN_FONT in flight */
+    UI_OPEN_METRICS,       /* GET_METRICS (the font's ascent) in flight */
     UI_OPEN_READY,
     UI_OPEN_FAILED,
 } ui_open_step_t;
@@ -585,6 +586,9 @@ typedef struct ui_context {
     int32_t font_endpoint;
     int32_t font_handle; /* open font handle; > 0 once ui_open() has opened the font */
     int32_t font_px;     /* requested pixel size, also used as the text line height */
+    /* Pixels from the top of a text line to its baseline: the font's ascent at
+     * font_px (GET_METRICS), known once the window is ready. */
+    int32_t font_ascent;
     /* Scratch transfer buffers lent to the font service: the UTF-8 string to
      * measure/raster, and the 8-bit coverage mask it writes back. This client
      * owns both and grows them on demand via ui_font_ensure_buffer(). The text
@@ -1809,13 +1813,17 @@ static inline void ui_title_pump(ui_context_t* ctx);
 
 static inline void ui_surface_end(ui_context_t* ctx);
 
-static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply) {
+/* The font's ascent arrived (or could not be had): the window is ready. A
+ * refused GET_METRICS does not fail the open; text is then placed with an
+ * estimate (Roboto's ascent is about 0.79 of its pixel height). */
+static inline void ui_on_font_metrics(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
-    if (reply->type != FONT_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE || reply->arg1 <= 0) {
-        ui_open_fail(ctx, reply->arg0 < 0 ? reply->arg0 : WASMOS_ERR_FONT_IO);
-        return;
+    if (reply->type == FONT_IPC_RESP && reply->arg0 == WASMOS_ERR_NONE && reply->arg1 > 0 &&
+        reply->arg1 <= ctx->font_px * 2) {
+        ctx->font_ascent = reply->arg1;
+    } else {
+        ctx->font_ascent = (ctx->font_px * 4) / 5;
     }
-    ctx->font_handle = reply->arg1;
     ctx->open_step = UI_OPEN_READY;
     ctx->dirty = 1;
     /* A window that can be drawn is the app being up. Announced explicitly:
@@ -1829,6 +1837,31 @@ static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply
     ui_text_pump(ctx);
     if (ctx->on_ready)
         ctx->on_ready(ctx, WASMOS_ERR_NONE, ctx->on_ready_user);
+}
+
+static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    if (reply->type != FONT_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE || reply->arg1 <= 0) {
+        ui_open_fail(ctx, reply->arg0 < 0 ? reply->arg0 : WASMOS_ERR_FONT_IO);
+        return;
+    }
+    ctx->font_handle = reply->arg1;
+    ctx->open_step = UI_OPEN_METRICS;
+    if (wasmos_sys_intent_send(&ctx->loop,
+                               ctx->font_endpoint,
+                               ctx->event_endpoint,
+                               FONT_IPC_GET_METRICS_REQ,
+                               ctx->font_handle,
+                               0,
+                               0,
+                               0,
+                               ui_on_font_metrics,
+                               ctx,
+                               NULL) != 0) {
+        wasmos_ipc_message_t none;
+        memset(&none, 0, sizeof(none));
+        ui_on_font_metrics(ctx, &none);
+    }
 }
 
 static inline void ui_open_font(ui_context_t* ctx) {

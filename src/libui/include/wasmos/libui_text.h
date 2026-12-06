@@ -360,10 +360,13 @@ static inline void ui_blit_run(ui_context_t* ctx, const ui_text_run_t* run, int3
     }
 }
 
-/* Draw `text` into ctx->mapped_base with its top-left at (x, y), alpha-blended
- * with `color` through the run's coverage mask and clipped to both `clip` and
- * the context's width/height. A run the cache does not hold yet draws nothing
- * this frame (and is counted in ctx->text_misses).
+/* Draw `text` into ctx->mapped_base as a line whose top-left is (x, y): the pen
+ * starts at x on the baseline ctx->font_ascent below y, and the run's mask is
+ * placed at its own bearing from there (x0, y0), so every run drawn at one y
+ * shares a baseline whatever its letters. Alpha-blended with `color` through
+ * the coverage mask and clipped to both `clip` and the context's width/height.
+ * A run the cache does not hold yet draws nothing this frame (and is counted
+ * in ctx->text_misses).
  *
  * The destination is always ctx->mapped_base at ctx->width x ctx->height, never
  * a caller-supplied surface — painting into a different framebuffer means
@@ -375,7 +378,7 @@ static inline void ui_draw_text_clip(ui_context_t* ctx, int32_t x, int32_t y, co
         return;
     const ui_text_run_t* run = ui_text_ready(ctx, text);
     if (run)
-        ui_blit_run(ctx, run, x, y, color, clip);
+        ui_blit_run(ctx, run, x + run->x0, y + ctx->font_ascent + run->y0, color, clip);
 }
 
 /* --- Icons ------------------------------------------------------------------ */

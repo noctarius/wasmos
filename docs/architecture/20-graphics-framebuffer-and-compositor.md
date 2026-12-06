@@ -728,7 +728,11 @@ Ready runs are evicted least-recently-drawn first beyond
 `UI_TEXT_CACHE_BYTES` (256 KiB); a refused run is kept as failed and not
 retried. A frame that drew missing text is held back for up to
 `UI_TEXT_HOLD_TICKS` (100 ms) so labels do not flash in, then presented with
-what it has.
+what it has. Text is placed on a baseline: `ui_draw_text_clip(x, y)` takes the
+top-left of a line `font_px` tall, the pen starts at x on the baseline
+`font_ascent` below y (the font's ascent, asked for with `GET_METRICS` while
+the window opens), and each run's mask goes at its own bearing from there, so
+runs drawn at one y line up whatever their letters.
 
 **Icons.** `ui_draw_icon(ctx, icon, x, y, size_px, color, clip)` draws a
 `UI_ICON_*` codepoint (`libui_icons.h`) as a run of the icon font through the

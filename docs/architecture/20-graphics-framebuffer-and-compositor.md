@@ -730,13 +730,22 @@ retried. A frame that drew missing text is held back for up to
 `UI_TEXT_HOLD_TICKS` (100 ms) so labels do not flash in, then presented with
 what it has.
 
+**Icons.** `ui_draw_icon(ctx, icon, x, y, size_px, color, clip)` draws a
+`UI_ICON_*` codepoint (`libui_icons.h`) as a run of the icon font through the
+same cache. Each size is its own icon face (`FONT_ID_ICONS` opened at that
+size), opened on first use with an `OPEN_FONT` intent once the window's font
+is open; until the face and the glyph are in, the frame counts a miss like
+missing text. The glyph's ink box is centred in the `size_px` square. Values
+with `UI_ICON_SVG_BIT` set are reserved for vector icons from a separate
+backend and return `WASMOS_UNSUPPORTED` until one exists.
+
 #### Other API functions
 
 - `ui_loop_handle_ipc(ctx, msg)` — the event dispatcher (key, pointer, resize,
   close) behind the loop's `GFX_IPC_PUSH_EVENT` handler.
 - `ui_mark_dirty(ctx)` — schedule a repaint.
 - `ui_measure_text_width(ctx, text)` / `ui_draw_text_clip(ctx, x, y, text,
-  color, clip)` — read the run cache.
+  color, clip)` / `ui_draw_icon(...)` — read the run cache.
 
 Scroll/list views support drag-based vertical scroll with clipped viewport
 composition. Text inputs handle printable characters and backspace. Button

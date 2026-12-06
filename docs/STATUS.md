@@ -2497,7 +2497,8 @@ linked feature documents for rationale and rollout plans.
   is held back for at most 100 ms. The explorer runs its filesystem and
   process-manager traffic on the window's loop. Menu popups are state machines
   on the same loop, and the menu bar reads its window list and the clock as
-  intents; libui makes no blocking call.
+  intents; libui makes no blocking call. `ui_draw_icon` draws Lucide icons
+  from the icon font through the same cache, one icon face per size.
 - Font handles are freed when the client that opened them ends (the kernel's
   `WASMOS_IPC_HANGUP` for its endpoint), and the handle table grows on the
   service's native heap instead of stopping at 16. Before, every window ever

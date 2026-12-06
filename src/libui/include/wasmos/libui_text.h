@@ -1,6 +1,8 @@
 #ifndef WASMOS_LIBUI_TEXT_H
 #define WASMOS_LIBUI_TEXT_H
 
+#include "wasmos/libui_icons.h"
+
 /* libui_text.h - text without blocking: the run cache and its fetch pipeline.
  *
  * Layout and render never wait for the font service. Every text run a frame
@@ -333,21 +335,11 @@ static inline void ui_text_cache_clear(ui_context_t* ctx) {
     cache->bytes = 0;
 }
 
-/* Draw `text` into ctx->mapped_base with its top-left at (x, y), alpha-blended
- * with `color` through the run's coverage mask and clipped to both `clip` and
- * the context's width/height. A run the cache does not hold yet draws nothing
- * this frame (and is counted in ctx->text_misses).
- *
- * The destination is always ctx->mapped_base at ctx->width x ctx->height, never
- * a caller-supplied surface — painting into a different framebuffer means
- * temporarily repointing those three fields (ui_menu_item_popup_render() does
- * exactly that). */
-static inline void ui_draw_text_clip(ui_context_t* ctx, int32_t x, int32_t y, const char* text,
-                                     uint32_t color, ui_rect_t clip) {
-    if (!ctx || !ctx->mapped_base)
-        return;
-    const ui_text_run_t* run = ui_text_ready(ctx, text);
-    if (!run || !run->mask)
+/* Blend a ready run's coverage mask into ctx->mapped_base with its top-left at
+ * (x, y) in `color`, clipped to `clip` and to the context's width/height. */
+static inline void ui_blit_run(ui_context_t* ctx, const ui_text_run_t* run, int32_t x, int32_t y,
+                               uint32_t color, ui_rect_t clip) {
+    if (!run->mask)
         return;
     const uint8_t* mask = run->mask;
     for (int32_t gy = 0; gy < run->h; ++gy) {
@@ -366,6 +358,150 @@ static inline void ui_draw_text_clip(ui_context_t* ctx, int32_t x, int32_t y, co
             row[px] = ui_blend_u8(row[px], color, a);
         }
     }
+}
+
+/* Draw `text` into ctx->mapped_base with its top-left at (x, y), alpha-blended
+ * with `color` through the run's coverage mask and clipped to both `clip` and
+ * the context's width/height. A run the cache does not hold yet draws nothing
+ * this frame (and is counted in ctx->text_misses).
+ *
+ * The destination is always ctx->mapped_base at ctx->width x ctx->height, never
+ * a caller-supplied surface — painting into a different framebuffer means
+ * temporarily repointing those three fields (ui_menu_item_popup_render() does
+ * exactly that). */
+static inline void ui_draw_text_clip(ui_context_t* ctx, int32_t x, int32_t y, const char* text,
+                                     uint32_t color, ui_rect_t clip) {
+    if (!ctx || !ctx->mapped_base)
+        return;
+    const ui_text_run_t* run = ui_text_ready(ctx, text);
+    if (run)
+        ui_blit_run(ctx, run, x, y, color, clip);
+}
+
+/* --- Icons ------------------------------------------------------------------ */
+/* An icon is one glyph of the icon font (FONT_ID_ICONS, libui_icons.h) drawn
+ * through the run cache like any text run, at the icon face of the size asked
+ * for. Faces are opened on first use: OPEN_FONT is an intent like every other
+ * font request, and the frame that needed the face counts a miss until it is
+ * open. Icon values with UI_ICON_SVG_BIT set name vector icons drawn by a
+ * separate backend, which libui does not have yet. */
+
+/* Icon values with this bit set are reserved for registered vector (SVG)
+ * icons; font codepoints never have it. */
+#define UI_ICON_SVG_BIT 0x80000000u
+
+static inline void ui_icon_on_open(void* user, const wasmos_ipc_message_t* reply) {
+    ui_icon_face_t* face = (ui_icon_face_t*)user;
+    face->opening = 0;
+    if (reply->type == FONT_IPC_RESP && reply->arg0 == WASMOS_ERR_NONE && reply->arg1 > 0) {
+        face->handle = reply->arg1;
+    } else {
+        face->handle = reply->arg0 < 0 ? reply->arg0 : WASMOS_ERR_FONT_IO;
+    }
+    /* A frame that drew without the face counted a miss; draw it again. */
+    ui_mark_dirty(face->ctx);
+}
+
+/* Send OPEN_FONT for `face` once the window's font service is known and its
+ * own font is open (the service is then known to answer this endpoint). */
+static inline void ui_icon_face_open(ui_context_t* ctx, ui_icon_face_t* face) {
+    if (face->handle != 0 || face->opening || ctx->font_endpoint < 0 || ctx->font_handle <= 0)
+        return;
+    if (wasmos_sys_intent_send(&ctx->loop,
+                               ctx->font_endpoint,
+                               ctx->event_endpoint,
+                               FONT_IPC_OPEN_FONT_REQ,
+                               FONT_ID_ICONS,
+                               face->px,
+                               0,
+                               0,
+                               ui_icon_on_open,
+                               face,
+                               NULL) != 0) {
+        face->handle = WASMOS_ERR_FONT_IO;
+        return;
+    }
+    face->opening = 1;
+}
+
+/* Open every face asked for before the window's font was open. */
+static inline void ui_icon_faces_open(ui_context_t* ctx) {
+    for (ui_icon_face_t* f = ctx->icon_faces; f; f = f->next)
+        ui_icon_face_open(ctx, f);
+}
+
+/* The icon face at `px`, created (and its open started) on first use; NULL
+ * only when memory runs out. */
+static inline ui_icon_face_t* ui_icon_face_get(ui_context_t* ctx, int32_t px) {
+    for (ui_icon_face_t* f = ctx->icon_faces; f; f = f->next) {
+        if (f->px == px)
+            return f;
+    }
+    ui_icon_face_t* face = (ui_icon_face_t*)malloc(sizeof(*face));
+    if (!face)
+        return NULL;
+    memset(face, 0, sizeof(*face));
+    face->ctx = ctx;
+    face->px = px;
+    face->next = ctx->icon_faces;
+    ctx->icon_faces = face;
+    ui_icon_face_open(ctx, face);
+    return face;
+}
+
+/* Free every face record. An OPEN_FONT still in flight names its face as the
+ * intent's user, so this runs only where the loop is torn down with it
+ * (ui_destroy). The handles themselves are the font service's, reclaimed when
+ * this client's endpoint ends. */
+static inline void ui_icon_faces_free(ui_context_t* ctx) {
+    while (ctx->icon_faces) {
+        ui_icon_face_t* f = ctx->icon_faces;
+        ctx->icon_faces = f->next;
+        free(f);
+    }
+}
+
+/* Draw `icon` (a UI_ICON_* codepoint) centred in the `size_px` square whose
+ * top-left is (x, y), in `color`, clipped like ui_draw_text_clip. The glyph is
+ * rendered at `size_px`; its ink box is centred in the square, so icons of one
+ * size line up regardless of each glyph's own bearings.
+ *
+ * Returns WASMOS_ERR_NONE when the icon was drawn or will be drawn by a later
+ * frame (its face or glyph is still being fetched, counted in
+ * ctx->text_misses). Returns WASMOS_UNSUPPORTED for a UI_ICON_SVG_BIT value,
+ * the font service's packed code when it refused the face or the glyph, and
+ * WASMOS_INVAL for UI_ICON_NONE or a size below 1. */
+static inline int32_t ui_draw_icon(ui_context_t* ctx, uint32_t icon, int32_t x, int32_t y,
+                                   int32_t size_px, uint32_t color, ui_rect_t clip) {
+    if (!ctx || icon == UI_ICON_NONE || size_px <= 0)
+        return WASMOS_INVAL;
+    if (icon & UI_ICON_SVG_BIT)
+        return WASMOS_UNSUPPORTED;
+    ui_icon_face_t* face = ui_icon_face_get(ctx, size_px);
+    if (!face)
+        return WASMOS_NOMEM;
+    if (face->handle < 0)
+        return face->handle;
+    if (face->handle == 0) {
+        ctx->text_misses++;
+        return WASMOS_ERR_NONE;
+    }
+    uint8_t utf8[4];
+    const int32_t n = ui_utf8_encode(icon, utf8);
+    if (n <= 0)
+        return WASMOS_INVAL;
+    const ui_text_run_t* run = ui_text_run_get(ctx, face->handle, (const char*)utf8, n);
+    if (!run)
+        return WASMOS_NOMEM;
+    if (run->state == UI_RUN_FAILED)
+        return WASMOS_ERR_FONT_IO;
+    if (run->state != UI_RUN_READY) {
+        ctx->text_misses++;
+        return WASMOS_ERR_NONE;
+    }
+    if (ctx->mapped_base)
+        ui_blit_run(ctx, run, x + (size_px - run->w) / 2, y + (size_px - run->h) / 2, color, clip);
+    return WASMOS_ERR_NONE;
 }
 
 /* Advance width of `text` in pixels, for centring and caret placement: 0 for an

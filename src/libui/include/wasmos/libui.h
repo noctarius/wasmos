@@ -398,6 +398,20 @@ typedef struct {
     uint32_t generation;
 } ui_text_cache_t;
 
+/* The icon font opened at one pixel size (ui_draw_icon). One heap record per
+ * size a window has drawn icons at, linked from ui_context_t.icon_faces; the
+ * font service hands out one handle per (font, size), so each size is its own
+ * OPEN_FONT. `handle` is > 0 once open, 0 while the open is pending or not yet
+ * sent (the window's font is not open yet), and the service's negative packed
+ * code once it refused. */
+typedef struct ui_icon_face {
+    struct ui_icon_face* next;
+    struct ui_context* ctx;
+    int32_t px;
+    int32_t handle;
+    int32_t opening; /* its OPEN_FONT is in flight */
+} ui_icon_face_t;
+
 struct ui_context;
 /* Called once ui_open() has finished: status is WASMOS_ERR_NONE when the
  * window can be drawn, else the packed code of the step that failed (the
@@ -519,8 +533,9 @@ typedef struct ui_context {
     int32_t title_buffer_id;
     int32_t close_step; /* ui_run's close chain: 0 none, 1 destroying, 2 done */
     ui_text_cache_t text;
-    int32_t text_misses;      /* runs the frame being rendered could not draw */
-    uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
+    ui_icon_face_t* icon_faces; /* icon font handles by pixel size */
+    int32_t text_misses;        /* runs the frame being rendered could not draw */
+    uint32_t text_hold_since;   /* sched tick a frame was first held for text, 0 if none */
 
     int32_t next_component_id;  /* id handed to the next allocated component */
     ui_component_t* components; /* pool; reallocation invalidates every element pointer */
@@ -1415,6 +1430,7 @@ static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply
     (void)wasmos_proc_notify_ready();
     ui_surface_end(ctx);
     ui_title_pump(ctx);
+    ui_icon_faces_open(ctx);
     ui_text_pump(ctx);
     if (ctx->on_ready)
         ctx->on_ready(ctx, WASMOS_ERR_NONE, ctx->on_ready_user);
@@ -1978,7 +1994,7 @@ static inline wasmos_sys_event_loop_t* ui_loop(ui_context_t* ctx) {
 
 /* Tear the context down without waiting for anyone: detach and release the
  * surfaces (current and retiring, release one still being prepared), the title buffer and the
- * font scratch buffers, empty the text cache, stop the service watches, free
+ * font scratch buffers, empty the text cache, forget the icon faces, stop the service watches, free
  * every component's data through its destroy_data (or plain free() when it has
  * none), free the pool, and zero the context. A window that ui_run() has not
  * already destroyed (its close chain) is sent DESTROY_WINDOW without waiting
@@ -2023,6 +2039,7 @@ static inline void ui_destroy(ui_context_t* ctx) {
     ui_surface_release(ctx->font_text_buffer_id);
     ui_surface_release(ctx->font_mask_buffer_id);
     ui_text_cache_clear(ctx);
+    ui_icon_faces_free(ctx);
     wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
     wasmos_sys_svc_watch_stop(&ctx->font_watch);
     if (ctx->loop.select_id > 0)

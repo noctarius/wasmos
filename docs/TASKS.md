@@ -10,7 +10,8 @@ history, and `ARCHITECTURE.md` for the complete document map.
 - Work is moving to GitHub issues (labels: type via the issue type, plus
   `P0`-`P3`, `area:*`, `arch:*`, `runtime:*`). An item that reads
   `Moved to #N` lives in that issue; read and update it there, not here.
-  Every `[P0]`/`[P1]` item has moved.
+  Every `[P0]`, `[P1]` and `[P2]` work item has moved; the two `[P2]` entries
+  left in place are standing rules, not work.
 - Treat each top-level section as an independent workstream. Read its linked
   architecture document before changing the subsystem.
 - Keep tasks concrete and remove them when their done condition is met; record
@@ -81,23 +82,13 @@ Source: `architecture/06-memory-management.md`,
   `malloc` starts from `__heap_end` and resumes above whatever `memory.grow`
   reports was committed past its limit. Regression:
   2026-11-30-heap-grows-through-overlay (`tests/test_xfer_map_alias.py`).
-- [ ] [BUG][P2] WARP's `framebuffer_map` remaps the framebuffer's frames into
-  the linear-memory slot (`paging_map_4k` on the slot alias) and records
-  nothing, so the slot decommit at reap passes the framebuffer's frames to
-  `pfa_free_pages`, which inserts frames above the tracked range straight into
-  the free pool; the slot frames it replaced leak. Found by reading the code
-  while making `phys_map` a mapping (which unmaps its windows before the
-  decommit); not reproduced, since the compositor never exits in the suite.
+- [ ] [BUG][P2] Moved to #169: WARP `framebuffer_map` frames reach `pfa_free_pages` at reap; the slot frames it replaced leak
 - [ ] [GAP][P3] `phys_map` windows are writable. wasm3 could map them
   read-only, but WARP's ring-3 republish (`warp_mem_ring3_map_linmem`) maps
   every committed linear-memory page read-write, so a read-only overlay needs
   per-window attributes there first. Until then an `mmio.map` holder can write
   firmware ACPI memory, NVS included.
-- [ ] [BUG][P2] An x86_64 guest with more than about 512 MiB of RAM panics at
-  boot: with `-m 2G` the kernel takes a #PF at `0x7db23000` in `memcpy` from
-  `kernel_boot_build_bootinfo_shadow`, reading boot data the firmware placed
-  outside the 512 MiB higher-half window (`KERNEL_HIGHER_HALF_WINDOW_BYTES`).
-  The harness boots 512 MiB, so no suite sees it.
+- [ ] [BUG][P2] Moved to #170: An x86_64 guest with more than about 512 MiB of RAM panics at boot
 - [x] [BUG][P1] Authenticate device-inventory publishers. Device-manager checks
   every record on `devmgr.inv` against its sender: `inventory.device` for PCI
   and ACPI records and scan completion (pci-bus, acpi-bus), `inventory.storage`
@@ -117,36 +108,8 @@ Source: `architecture/06-memory-management.md`,
   Booted check: `debug.tlb_shootdown_test=1` (`tests/test_tlb_shootdown.py`).
   Remaining consumer: page-table reclaim of an address space while another CPU
   still runs on it, which nothing does today.
-- [ ] [BUG][P2] The process manager is classified as a poller although it
-  blocks, so work stealing never moves it off a busy CPU. It returns
-  `PROCESS_RUN_YIELDED` after every handled request and after waking from
-  `ipc_select_wait` (`process_manager.cpp`, the empty-queue path), and every
-  `PROCESS_RUN_YIELDED` sets `sched_sticky` (`process.c`), which
-  `cpu_sched_steal_pick` skips. `PROCESS_RUN_YIELDED` means both "polled and
-  found nothing" and "blocked, woke, did work"; only the first is a poller to
-  keep home. The anti-starvation slot (`SCHED_ANTISTARVATION_STREAK`) does not
-  cover it either: it is granted at dispatch, and a CPU whose current thread
-  never gives up the CPU never dispatches. Seen only under heavy host
-  contention (x86_64 TCG `-smp 4` on a macOS host also running four stray
-  QEMU guests and a second TCG session): `tests/test_timer_tick.py` stalled
-  before the prompt with the process manager `st=ready rq=1` on the queue of
-  the CPU fs-wfs held while the other CPUs ran their idle threads (the next
-  entry is what held it). On an unloaded host the same test passes 6 of 6
-  (branch and main `b208204aa`), so this is a latent starvation path that host
-  load exposes, not a reproducible failure; a test for it has to slow the
-  holder deliberately.
-- [ ] [BUG][P2] fs-wfs drives each file operation in a busy wait.
-  `wfs_ops_run` (`src/drivers/fs/wfs/wfs_ops.c`) starts the operation's
-  coroutine, then loops -- 32 coroutine steps, a `wasmos_sys_event_loop_poll`
-  with an 8 ms timeout, repeat -- until the task is dead, instead of returning
-  to the driver's event loop and resuming the request when its completion
-  arrives. While an operation is outstanding fs-wfs wakes at least every 8 ms
-  whether or not anything completed, and serves no other request. In the
-  contended stall above, fs-wfs was `st=running` with climbing ticks and
-  `disp=0`, saved PC `process_trampoline` (one dispatch, never redispatched;
-  the last line was `[warp-driver] start: fs-wfs`): consistent with this loop
-  during mount, not confirmed. Needed: the request path suspends on the coroutine/future
-  runtime and the event loop resumes it, with no drive-until-done wrapper.
+- [ ] [BUG][P2] Moved to #171: Process manager is classified as a poller, so work stealing never moves it off a busy CPU
+- [ ] [BUG][P2] Moved to #172: fs-wfs drives each file operation in a busy wait
 - [x] [CLEANUP][P3] Retire the `shmem` subsystem in favour of a single
   `xfer_buffer` sharing mechanism. DONE. The eight `shmem_*` host calls, both
   runtime shims, the native-driver `shmem_*` hooks, the `mm_shared_*` registry,
@@ -173,216 +136,18 @@ Source: `architecture/06-memory-management.md`,
   - Host-call ids are now assigned from list order rather than written by hand,
     since the id already WAS the position; that is what makes a removal a
     deletion instead of a renumbering chore.
-- [ ] [FEATURE][P2] Add `xfer_buffer_map_borrow`: a rights-checked, borrow-scoped
-  CPU mapping, so a BORROWER can reach a buffer zero-copy. Today the matrix has a
-  hole. Owner + CPU is `xfer_buffer_map`; borrower + device is `dma_map_borrow`,
-  which returns a device DMA address; borrower + CPU has no zero-copy path at all
-  and must use `xfer_buffer_read`/`write`. The distinction the ABI actually draws
-  is not owner-vs-borrower but WHO TOUCHES THE PAGES -- a device or a guest CPU --
-  and the CPU half of the borrow side is simply missing.
-
-  The hole binds precisely because ownership is fixed by contract: the client owns
-  and the server is a grantee (`12-dma-transfers.md`), so any server that must
-  READ a client's bytes with the CPU rather than a device is forced onto a copy.
-  A compositor reading an app's surface to blend it is the case that makes this
-  worth closing; the FS and block paths avoid it only because they DMA.
-
-  Model it on `dma_map_borrow`, which already establishes borrow-scoped mapping
-  with rights validation (`flags` must be non-zero and a subset of the borrow's
-  rights): take a `borrow_id`, validate the requested access against the borrow,
-  return a linmem byte offset like `xfer_buffer_map` does, idempotent per borrow,
-  with an unmap that tears the window down.
-
-  Constraints established 2026-08-29, all load-bearing:
-  - WRITE implies a readable mapping. x86-64 PTEs encode permission as presence
-    plus a single R/W bit (`paging.c:683-690` translates MEM_REGION_FLAG_WRITE to
-    PT_FLAG_WRITE, MEM_REGION_FLAG_READ is not consulted at all), so write-only is
-    not representable. Say so in the ABI doc rather than implying an enforcement
-    the MMU cannot deliver. WRITE alone stays meaningful for `dma_map_borrow` and
-    the copy calls, where direction is enforced by the device or by the call.
-  - The mapping necessarily sets MEM_REGION_FLAG_USER, so the guard at
-    `paging.c:651` on USER && WRITE is where the existing safety reasoning about
-    writable user mappings lives; read it before adding a second caller.
-  - Teardown ordering: the window must not outlive the borrow. `unborrow` and
-    `reborrow` already exist, so revocation has to tear the mapping down rather
-    than leave stale PTEs over frames the owner may release.
-  - No new disclosure: the frames are already readable by any acquirer via the
-    owner map, and a borrower is someone the owner chose to hand the buffer to.
-    See the zero-on-acquire item below, which is the pre-existing gap and is
-    independent of this one.
-
-  Unblocks the compositor compositing from a borrowed surface without a copy,
-  which is the shape the graphics migration wants: a draw list by default via
-  `GFX_IPC_SUBMIT_COMMANDS` (0x0204, allocated and "not yet dispatched" --
-  `docs/architecture/20-graphics-framebuffer-and-compositor.md:131`), and an
-  app-owned surface borrowed to the compositor when an app must author pixels
-  itself.
-
-  The draw list itself goes in a CLIENT-OWNED DESCRIPTOR, never in the four IPC
-  argument words: `arg0 = buffer_id, arg1 = offset, arg2 = size`, per the rule in
-  `AGENTS.md` and `skills/wasmos-add-opcode` §"Step 0". A command list is
-  unbounded and grows by construction, which is exactly what the four words are
-  not for. The app acquires the descriptor buffer once and reuses it, so the
-  per-frame cost is one write into an already-mapped buffer.
-
-  Moving the primitives compositor-side also retires four separate rasterizers --
-  `vt_main.c` (35 fill/blit sites), `tetris.rs` (20), `libui.ts` (12),
-  `gfx_smoke.c` (2) -- into the one service that owns the pixels.
-
-  TEXT IS THE CASE THAT PAYS BEST. With a text command in the list, NO app needs
-  font rendering at all: the compositor resolves it through `font_service`, which
-  already exposes `handle_raster_glyph` and `handle_raster_text_into`. Today an
-  app that wants text either talks to font_service itself -- acquiring the text
-  and mask buffers itself -- or hand-rolls a bitmap font, as `libui.ts` does with its built-in 3x5 digit
-  font (`drawDigit3x5`, digits 0-8 only). Both disappear.
-
-  That also settles what the app-owned pixel surface is FOR. Rendering pixels
-  yourself stops being the default path every app walks and becomes an ACTIVE
-  CHOICE, taken by the apps that genuinely author pixels -- an image viewer, a
-  game, a terminal's scrollback blit. Everything else -- chrome, widgets, labels,
-  menus -- submits commands and never acquires a surface, never borrows one to
-  the compositor. It is also the natural
-  virtio-gpu seam: a draw list is already the shape a GPU consumes, so forwarding
-  becomes a backend swap behind `SUBMIT_COMMANDS` rather than an ABI change.
-- [ ] [BUG][P2] `xfer_buffer_acquire` hands out frames without zeroing them, so a
-  fresh buffer can carry a previous tenant's bytes: another process's released
-  buffer, a dead app's window contents, a previous FS response. The path is
-  `xfer_buffer_acquire` -> `object_alloc_backing` -> `pfa_alloc_pages`, and there
-  is no `memset` in `src/kernel/xfer_buffer/xfer_buffer.c` or in the frame
-  allocator. Acquiring is not capability-gated (`warp_buffer_acquire` checks kind,
-  size, context and `warp_buffer_role_allowed`, no DMA capability), so any process
-  that may hold buffers can acquire one, map it as owner and read the recycled
-  contents before writing.
-
-  Fix is one `memset` over the freshly allocated frames in `object_alloc_backing`
-  -- once at acquire, not per borrow or per map, so it costs nothing on the
-  read/write/borrow paths. The value is that "a fresh buffer is empty" becomes a
-  property callers may rely on.
-
-  Graphics surfaces are the largest recycled frames in the system, so a freed
-  3 MB window handed to the next app is this issue at its worst size.
-
-  Tagged P2 because it is deliberately deferred, not because the consequence is
-  small -- by this file's own tag rules a silently-unenforced isolation property is
-  P1. Re-tag if guest isolation becomes a near-term goal.
-- [ ] [FEATURE][P2] Move native `.wap` services from ring 0 to the ring-3 native execution
-  path (syscall-backed `libsys_native` primitives + capability enforcement).
-  Unblocks isolating `gfx-compositor`, `font-service`, and `net-stack`
-  (`architecture/11`:380-414).
-- [ ] [FEATURE][P2] Run the **wasm3 interpreter at CPL=3** via a ring-3 trampoline, reusing the
-  WARP scaffolding. Depends on the native ring-3 execution path above.
-
-  Two payoffs, the second bigger than the first. (a) A wasm3 guest is currently
-  never timer-preempted -- `process_preempt_from_irq` refuses a kernel-mode
-  frame outright (`src/kernel/process.c`, `if (from_kernel) return 0;`), so a
-  guest loop with no host call holds its CPU until it returns and one heavy app
-  stalls the desktop (`architecture/11`, *Which Workloads Reach Ring 3*).
-  (b) `src/kernel/wasm3/link.c` is ~3,400 lines of 103 hand-written host-call
-  shims that exist only because the interpreter runs in-kernel and can call
-  kernel functions directly. In ring 3 they become syscalls into the SAME
-  dispatch WARP already uses (`abi/generated/c/wasmos_ring3_dispatch.inc`), so
-  there is one implementation per host call instead of two. Most wasm3/WARP
-  divergences fixed to date were two copies of one rule drifting apart.
-
-  Reuse rather than invent -- all of this is built and proven for WARP:
-  the `WARP_R3_*` VA layout (`src/kernel/include/warp_ring3.h`: linmem RW, HC
-  stub page R-X with `WARP_R3_HC_STUB_BYTES` per call, entry/ret trampolines,
-  256 KiB user stack), the `READ|EXEC|USER` mapping in
-  `src/kernel/warp/ring3_trampolines.c`, the per-architecture entry into user
-  mode and host-call argument access (`arch_warp_r3_enter`,
-  `arch_warp_r3_hostcall_arg` in `src/kernel/include/arch/warp_ring3_arch.h`),
-  and the embedded-blob-into-a-process loader pattern in
-  `src/kernel/kernel_ring3_probe_runtime.c`.
-
-  A second compile of `libs/wasm3` is unavoidable and is the right shape:
-  today its objects compile through the `kernel` toolchain profile
-  (`src/kernel/BUILD.py` `WASM3_LIB`, flags in `scripts/buildgen/toolchains.py`),
-  which carries `-mcmodel=kernel` (top-2 GiB
-  addressing, wrong for a user VA) and links against kernel symbols. A separate
-  link unit makes "no kernel symbols" a **link error** instead of a runtime #GP.
-
-  Phases, each independently verifiable:
-  1. **Spike.** Build `libs/wasm3` plus a minimal ring-3 platform layer as a user
-     blob; map it R-X per process with a private RW data copy and a user stack;
-     `iretq` to it; run a trivial module whose only host call is `console_write`
-     through the HC stub page. Answers the three unknowns at once: does it link
-     with no kernel symbols, does entry/exit work, is writable state per-process.
-  2. **Generated ring-3 host-call client.** A new emitter in
-     `scripts/gen_abi_hostcalls.py` producing syscall stubs (`RAX = 0x100 + id`);
-     the `m3ApiRawFunction` bodies become those stubs. Deletes the 103 kernel
-     shims.
-  3. **Linear memory** at `WARP_R3_LINMEM_BASE`, grown by syscall. Expect
-     surgical edits in `libs/wasm3/source/m3_env.c` -- it has been patched
-     exactly here twice already (`d7f644f02c`, `fbb5b0dc81`), which is the
-     accepted last resort for this file, kept minimal.
-  4. **Heap and libc** from a user RW region. This RETIRES most of
-     `src/kernel/wasm3/shim.c`: the per-pid heap table, the CPU-local heap
-     binding, its 42 spinlock calls and its `preempt_disable` all exist solely
-     because one in-kernel interpreter multiplexes every wasm process. One
-     interpreter per address space removes the multiplexing, not just the lock.
-  5. Flip wasm3 apps onto the ring-3 path and delete the in-kernel execution
-     path.
-
-  Done when: a wasm3 guest is preempted (a full-frame blitting app stays
-  responsive AND leaves the desktop responsive), `wasm3/link.c`'s shims are
-  gone, and both runtimes pass `run-qemu-test` plus the CLI suite.
-
-  Risks: the user code model versus `-mcmodel=kernel`; wasm3 internals that
-  assume a kernel-ish environment (`setjmp`/`longjmp`, allocator assumptions);
-  and step 3, which is where the historical linmem aliasing bugs lived.
-- [ ] [ENHANCEMENT][P2] Finish ring-3 hardening TODOs: drop `PML4[0]` from the kernel root once
-  bootstrap no longer needs the low slot (`src/kernel/arch/x86_64/paging.c:338`
-  `TODO(ring3-phase3)`); add process-local exception handling beyond the
-  current `-11` kill (`src/kernel/arch/x86_64/cpu_x86_64.c:484`
-  `TODO(ring3-phase5)`); handle stack allocations that can exceed the 512 MB
-  higher-half window (`src/kernel/process.c:131` `TODO(ring3-phase2)`).
-- [ ] [ENHANCEMENT][P2] Tighten the temporarily-broadened page-fault reason back to
-  `EXEC_VIOLATION`-only once the ring-3 fault tests are stable
-  (`src/kernel/arch/x86_64/cpu_x86_64.c:578`).
-- [ ] [ENHANCEMENT][P2] Introduce allocation intents (`STACK`, `PGTABLE`, `DMA32`, `GENERIC`),
-  then remove the low-memory DMA constraint from kernel stacks and page tables
-  (`src/kernel/arch/x86_64/paging.c:31`; `architecture/06`:455-497).
-- [ ] [FEATURE][P2] Decide and implement kernel reachability beyond the current 512 MB low
-  window: full physmap or a bounded `kmap` cache (`architecture/06`).
-- [ ] [ENHANCEMENT][P2] Route pointer-bearing syscall/IPC entry paths through
-  `mm_user_range_permitted` (`src/kernel/memory.c:1204`).
-- [ ] [ENHANCEMENT][P2] Replace the 64-bit-bitmap linmem-slot ceiling with a growable pool so
-  concurrent linear-memory slots are bounded by memory, not 64
-  (`src/kernel/linmem_slots.c:15` `TODO(linmem-pool)`).
-- [ ] [ENHANCEMENT][P2] Retire `PROCESS_MAX_COUNT` (48) and `THREAD_MAX_COUNT`
-  (128), moving `g_processes[]` and `g_threads[]` onto `idtable` so live processes
-  and threads are bounded by memory rather than by a compile-time constant. Spawn
-  currently fails outright past 48 processes (`src/kernel/process.c:42`,
-  `src/kernel/thread.c:9`, `FIXME(process-list)`).
-
-  This is a storage swap, not an identity change: `pid` and `tid` already come
-  from monotonic counters (`g_next_pid`, `g_next_tid`), not from the slot index,
-  so nothing outside these two files depends on an element's position. `idtable`
-  already provides the needed shape -- id-keyed lookup, chunked growth, and
-  `idtable_release_owner` for teardown -- and the endpoint table is precedent.
-
-  Three things make it more than a mechanical substitution:
-
-  - **`PROCESS_MAX_COUNT` also sizes three unrelated per-process side tables**,
-    each indexed by process slot: `g_wasm_driver_registry`
-    (`src/kernel/wasm_driver.c:26`), `ND_HEAP_SLOTS`
-    (`src/kernel/native_driver.c:79`), and `g_syscall_ipc_call_slots`
-    (`src/kernel/syscall.c:78`). Leaving these behind keeps the 48-process cap in
-    disguise, so they have to become id-keyed too (or move into the process
-    record).
-  - **Roughly eighteen `for (i = 0; i < MAX; ++i)` scans** across `process.c`,
-    `thread.c` and `wasm_driver.c` become iterations. `sched_event.c:98`
-    documents its timeout sweep as O(`THREAD_MAX_COUNT`) and leans on the
-    `g_sched_timeout_next` hint to stay cheap; that cost model needs re-checking
-    against unbounded storage.
-  - **`idtable` recycles ids after the id space wraps** (`src/shared/idtable.c`),
-    whereas the current counters are monotonic for the kernel's lifetime. Reused
-    pids/tids must be checked against `process_wait` and `thread_join`, which
-    park on a target id and would otherwise be satisfiable by an unrelated
-    later process.
-- [ ] [ENHANCEMENT][P2] Replace the global shared-region cap, make context region sizing
-  configurable, and add committed/resident (RSS) memory accounting for `ps`
-  (`src/kernel/process.c:2492` `TODO(memory-rss)`; `architecture/06`:507-512).
+- [ ] [FEATURE][P2] Moved to #173: Add `xfer_buffer_map_borrow`
+- [ ] [BUG][P2] Moved to #174: `xfer_buffer_acquire` hands out frames without zeroing them
+- [ ] [FEATURE][P2] Moved to #175: Move native `.wap` services from ring 0 to the ring-3 native execution path
+- [ ] [FEATURE][P2] Moved to #176: Run the wasm3 interpreter at CPL=3 via a ring-3 trampoline
+- [ ] [ENHANCEMENT][P2] Moved to #177: Finish ring-3 hardening TODOs
+- [ ] [ENHANCEMENT][P2] Moved to #178: Tighten the broadened page-fault reason back to `EXEC_VIOLATION`-only
+- [ ] [ENHANCEMENT][P2] Moved to #179: Introduce allocation intents and drop the low-memory DMA constraint from stacks and page tables
+- [ ] [FEATURE][P2] Moved to #180: Decide and implement kernel reachability beyond the current 512 MB low window
+- [ ] [ENHANCEMENT][P2] Moved to #181: Route pointer-bearing syscall/IPC entry paths through `mm_user_range_permitted`
+- [ ] [ENHANCEMENT][P2] Moved to #182: Replace the 64-slot linmem bitmap with a growable pool
+- [ ] [ENHANCEMENT][P2] Moved to #183: Retire `PROCESS_MAX_COUNT` and `THREAD_MAX_COUNT` in favour of `idtable`
+- [ ] [ENHANCEMENT][P2] Moved to #184: Replace the global shared-region cap and add committed/resident (RSS) accounting
 - [ ] [CLEANUP][P3] Wire the kernel-thread trampoline into PM launch policy and delete the
   legacy trampoline (`src/kernel/process.c:1503,1771`).
 - [x] [BUG][P1] Fix the `warp_ring3_dispatch` `proc_info_stats` ctx bug. Fixed in
@@ -390,13 +155,8 @@ Source: `architecture/06-memory-management.md`,
   `wasmos_ring3_dispatch.inc`: `emit_ring3_dispatch` passes ctx as the
   (arity+1)-th argument, so `HC_PROC_INFO_STATS` (five parameters) takes it from
   `a5`. Confirmed against the generated table; no hand-written case remains.
-- [ ] [FEATURE][P2] Extend DMA isolation to an IOMMU domain model (VT-d/AMD-Vi) and add
-  non-coherent cache-maintenance hooks before targeting non-coherent hardware
-  (`architecture/12`:88,618,625).
-- [ ] [ENHANCEMENT][P2] Harden the boot and native ELF loaders with checked arithmetic for
-  program-header offsets, segment file/virtual ranges, boot-info layout totals,
-  and cursor advances; reject values that overflow allocation sizes or boot ABI
-  fields before copying.
+- [ ] [FEATURE][P2] Moved to #185: Extend DMA isolation to an IOMMU domain model and non-coherent cache maintenance
+- [ ] [ENHANCEMENT][P2] Moved to #186: Harden the boot and native ELF loaders with checked arithmetic
 
 
 - [x] [BUG][P1] Pass `MEM_REGION_FLAG_*` to `paging_map_4k`, not raw `PT_FLAG_*`.
@@ -424,9 +184,7 @@ Source: `architecture/06-memory-management.md`,
   per run). The reap now tears the app down (`pm_app_release_pid`), and the table
   is a growable list. `test_app_churn` (100 runs, free memory held) and
   `test_process_lifecycle`.
-- [ ] [ENHANCEMENT][P2] Validate the initfs higher-half alias. The pointer fixup assumes initfs
-  lies inside the 512 MiB shared window; a higher firmware placement yields an
-  unmapped pointer with no diagnostic (`src/kernel/kernel_boot_runtime.c:69`).
+- [ ] [ENHANCEMENT][P2] Moved to #187: Validate the initfs higher-half alias
 - [x] [BUG][P1] Give `isr_exception_1` (#DB) the `PUSH_REGS` every other user-fault stub
   performs. Without it `x86_exception_panic_frame` read the CPU frame where it
   expects the register block, so the #DB dump was garbage. Fixed; covered by
@@ -470,19 +228,10 @@ Source: `architecture/06-memory-management.md`,
   `g_irq_lines_lock` (interrupts masked) or runs before interrupts are enabled.
   The dependency is now documented where it is relied on and where it is set
   (`irq_x86_64.c`, `Kconfig`).
-- [ ] [ENHANCEMENT][P2] Pack `EFI_ADDRESS_SPACE_DESCRIPTOR`. Without
-  `__attribute__((packed))` the padding disagrees with the ACPI byte stream it
-  mirrors; harmless only because nothing reads it (`src/boot/uefi.h`).
-- [ ] [ENHANCEMENT][P2] Give the 64 KiB boot stack a real output section.
-  `linker.ld` reserves it by address arithmetic only, so no program header
-  allocates or zeroes it; it works because entry.S's 2 MiB identity map happens
-  to cover the range (`src/kernel/arch/x86_64/linker.ld`).
-- [ ] [ENHANCEMENT][P2] Clear `bootstrap_pd_high` entries 32..511 in `_start`. Only
-  the first 32 are written, unlike the three upper-level tables, so their
-  contents depend on section placement (`src/kernel/arch/x86_64/entry.S`).
-- [ ] [DOCS][P2] Correct `architecture/06-memory-management.md:112`: it states
-  `paging_clone_low_slot_in_root` copies PML4[511]; it deep-copies PML4[0], the
-  low identity slot. PML4[511] is copied by `paging_create_address_space`.
+- [ ] [ENHANCEMENT][P2] Moved to #188: Pack `EFI_ADDRESS_SPACE_DESCRIPTOR`
+- [ ] [ENHANCEMENT][P2] Moved to #189: Give the 64 KiB boot stack a real output section
+- [ ] [ENHANCEMENT][P2] Moved to #190: Clear `bootstrap_pd_high` entries 32..511 in `_start`
+- [ ] [DOCS][P2] Moved to #191: Correct `architecture/06-memory-management.md:112`
 
 - [x] [BUG][P1] Refuse a fault against a region with `phys_base == 0` instead of
   mapping physical page 0. The fault path and `mm_ensure_user_range_mapped` take
@@ -492,26 +241,14 @@ Source: `architecture/06-memory-management.md`,
   `mm_shared_*` registry was removed with the shmem subsystem in a66ede51.
 - [x] [BUG][P2] Reclaim a shared region that is created and never used.
   Obsolete: `mm_shared_create` was removed with the shmem subsystem in a66ede51.
-- [ ] [DOCS][P2] Remove the shmem subsystem from the documents that still
-  describe it (removed in a66ede51): `architecture/06-memory-management.md`
-  §"Shared Memory" (the whole `mm_shared_*` API and its pin rules),
-  `architecture/11-ring3-isolation-and-separation.md` (the `mm_shared_grant`
-  isolation rule and invariant 6), `architecture/25-diagnostics-status.md`
-  (the console ring "allocated as a shared-memory region"),
-  `LOCK_HIERARCHY.md` (`g_shared_lock`), and the comments in
-  `src/kernel/include/serial.h` and `src/kernel/physmem.c` that name
-  `mm_shared_create`. Each needs what replaced it, mostly the transfer-buffer
-  registry (`architecture/12-dma-transfers.md`).
+- [ ] [DOCS][P2] Moved to #192: Remove the shmem subsystem from the documents that still describe it (removed in a66ede51)
 - [x] [BUG][P2] Give `capability_dma_commit` a matching release, a clamp to
   `dma_max_bytes`, and an overflow check. Replaced by `capability_dma_charge`,
   which refuses a charge past the budget (no wrap: it compares against the
   remainder) and `capability_dma_refund` for an abandoned reservation. A region
   that was mapped stays pinned until the context is reaped, which releases the
   whole record, so a successful charge needs no release.
-- [ ] [ENHANCEMENT][P2] Make `kernel_boot_run_low_slot_sweep_diagnostic` behave like
-  its name. It mutates every root it visits, returns nothing, and stops at the first
-  failure -- leaving later processes with their low slot intact and no indication
-  which ones (`src/kernel/kernel_boot_runtime.c`).
+- [ ] [ENHANCEMENT][P2] Moved to #193: Make `kernel_boot_run_low_slot_sweep_diagnostic` behave like its name
 - [ ] [CLEANUP][P3] Remove the dead branch in `paging.c` whose
   `if (pt[pt_idx] & PT_FLAG_PRESENT)` arm is byte-identical to its fallthrough.
 - [ ] [CLEANUP][P3] Resolve the unused serial driver-hook surface:
@@ -549,69 +286,23 @@ and `architecture/33-completion-ports.md`.
 
 - [ ] [BUG][P1] Moved to #136: Honour a pending reschedule on the return from a syscall
 
-- [ ] [BUG][P2] `test_process_lifecycle_smp2` aborts intermittently with
-  `[KPANIC] spawn publish NEW->LIVE failed (a=469 b=4)` after its failure-
-  injection passes ("spawn failing at ...: 65 failed, then rc=0"). Seen once in
-  a local run-kernel-unit-tests (2026-12-06, macOS host); the suite passed 10
-  reruns in a row right after. A host SMP race in the spawn publish step, not
-  attributed to any change. Done when: the publish step's precondition is
-  understood and the case passes a few hundred loop runs.
+- [ ] [BUG][P2] Moved to #194: `test_process_lifecycle_smp2` intermittently panics with `spawn publish NEW->LIVE failed`
 
 - [ ] [BUG][P1] Moved to #137: The process manager drops a reply that meets a full client queue
 
-- [ ] [FEATURE][P2] Add scheduler/process observability: committed-memory-aware process
-  reporting (feeds `memory-rss`), scheduler latency/stall counters, and useful
-  per-process metrics.
-- [ ] [FEATURE][P2] Define a fairness/budget policy now that the priority bands are actually
-  wired (`pm_sched_prio_for_flags` → `process_set_main_prio`); measure first and
-  keep the existing preemption and SMP regression gates.
-- [ ] [FEATURE][P2] Surface futex to userspace. The kernel primitive exists (`futex_wait/wake`
-  in `src/kernel/futex.c`, WASM hostcalls at `src/kernel/wasm3/link.c:3800`) but
-  is absent from libc `api.h` and the native `int 0x80` path; user mutexes still
-  yield-spin (`src/libsys/wasm/include/wasmos/mutex.h:44`,
-  `src/libsys/native/include/wasmos/libsys_native.h:296`,
-  `src/libc/include/wasmos/mutex.h:44`). Add the declarations + native syscall
-  and make the user mutex consume it.
-- [ ] [ENHANCEMENT][P2] Promote libsys event-loop intents into the shared future/promise contract
-  with one receive pump per endpoint and request-id/generation cancellation.
+- [ ] [FEATURE][P2] Moved to #195: Add scheduler/process observability
+- [ ] [FEATURE][P2] Moved to #196: Define a scheduler fairness/budget policy for the wired priority bands
+- [ ] [FEATURE][P2] Moved to #197: Surface futex to userspace
+- [ ] [ENHANCEMENT][P2] Moved to #198: Promote libsys event-loop intents into the shared future/promise contract
 - [ ] [CLEANUP][P3] Remove the legacy `process_block_on_ipc` shim once all callers move to the
   select/idle-wait path (`src/kernel/process.h:225`, `src/kernel/process.c:1588`).
-- [ ] [DOCS][P2] Reconcile `architecture/30-ipc-direct-switch.md` (fully unimplemented; its
-  header flags conflict with the futures direction) with the futures model, or
-  formally drop it. Do not add a direct-switch API that reintroduces nested
-  blocking IPC.
-- [ ] [FEATURE][P2] Define a PM-mediated cooperative lifecycle-control protocol over IPC:
-  capability-gated shutdown/cancel, acknowledgement, deadline-based escalation
-  to `process_kill`, and event-loop safe points. No POSIX signal handlers or
-  arbitrary asynchronous thread interruption.
-- [ ] [ENHANCEMENT][P2] Normalize request-id validity across WASM and native `libsys` (signed vs
-  unsigned wire representation and the reserved invalid value).
+- [ ] [DOCS][P2] Moved to #199: Reconcile `architecture/30-ipc-direct-switch.md` with the futures model, or drop it
+- [ ] [FEATURE][P2] Moved to #200: Define a PM-mediated cooperative lifecycle-control protocol over IPC
+- [ ] [ENHANCEMENT][P2] Moved to #201: Normalize request-id validity across WASM and native `libsys`
 - [ ] [BUG][P1] Moved to #138: Bound console-backed libc `read`/`write` counts to the `int32_t` ABI limit
-- [ ] [FEATURE][P2] Defer true WASM parallelism and hard coroutine preemption until runtime
-  locking/reentrancy has a dedicated design and validation plan.
-- [ ] [FEATURE][P2] Implement completion ports (`architecture/33`, design proposal only): a
-  kernel-owned bounded CQ with notification doorbells and generation-tagged
-  operation tokens, as a batched completion source for the future/promise
-  runtime and high-rate networking.
-- [ ] [FEATURE][P2] Green-thread coroutine runtime (`architecture/32` §52, spike): re-base the
-  WASM coroutine substrate onto stackful **green threads** (M:1 — many coroutines
-  on one OS-scheduled entity per instance), suspending guests at the host-call
-  boundary rather than the §51 stackless C baseline. Public API stays
-  coroutine/future vocabulary (never `thread_create`; `thread_*` demoted to hidden
-  substrate). Engines stay untouched (0 `libs/warp`; 0–10 `libs/wasm3`): WARP rides
-  the kernel thread switch at the ring-3 host-call trap (single-invocation already
-  works via `process_yield`; concurrent coroutines need per-coroutine ring-3 stacks,
-  ~100–200 LOC glue), wasm3 runs `m3_Call` on a switchable C stack (per-coroutine
-  operand buffers). Expose the primitives as a generated host-call family so all
-  languages — including **AssemblyScript**, which cannot link the C runtime — are
-  first-class (closes the AS-has-no-coroutines gap and retires `coroutine.{rs,go,zig}`).
-  Invariants: waits yield through the scheduler (never block the OS entity);
-  cooperative safepoints for compute-bound coroutines. Boundary: concurrency
-  in-process (coroutines), parallelism across processes (no M:N). Decision record:
-  native stackless engine support (stack-switching proposal / split state machines)
-  **declined** — only buys a coroutine-count scale WASMOS won't reach, at the cost
-  of forking two vendored engines + continuation surgery on a single-pass JIT.
-  Migration must keep the net stack + TLS green throughout.
+- [ ] [FEATURE][P2] Moved to #202: Design runtime locking/reentrancy before true WASM parallelism or hard coroutine preemption
+- [ ] [FEATURE][P2] Moved to #203: Implement completion ports (`architecture/33`, design proposal only)
+- [ ] [FEATURE][P2] Moved to #204: Green-thread coroutine runtime (`architecture/32` §52, spike)
 
 
 - [x] [BUG][P1] Make the `IPC_CALL` request-id counter atomic and lock the per-pid slot
@@ -635,9 +326,7 @@ and `architecture/33-completion-ports.md`.
 - [x] [BUG][P1] Sweep select sets on owner death. `ipc_endpoints_release_owner`
   now releases the context's select sets through `idtable_release_owner`, with
   the same teardown `ipc_select_destroy` runs (`test_ipc` S28).
-- [ ] [ENHANCEMENT][P2] Initialise `g_user_mutex_lock` with `ksync_spinlock_init`.
-  It is never initialised, benign today only because all-zero storage happens
-  to be a valid unlocked `spinlock_t` (`src/kernel/user_mutex.c`).
+- [ ] [ENHANCEMENT][P2] Moved to #205: Initialise `g_user_mutex_lock` with `ksync_spinlock_init`
 - [ ] [CLEANUP][P3] Remove `process_t::wait_event` and `process_t::wait_target_pid`.
   Nothing waits on or signals the event, and the pid field is only ever written
   0; real waiters park on `thread_t` and `process_wake_waiters` scans the thread
@@ -651,19 +340,7 @@ and `architecture/33-completion-ports.md`.
   `POLL_EV_KERNEL`, which are declared but never signalled
   (`src/kernel/include/poll.h`).
 
-- [ ] [ENHANCEMENT][P2] Make `ipc_endpoint_owner_context` distinguish its outcomes.
-  It returns 0 for a rejected argument, for an endpoint that does not exist, and
-  for an endpoint owned by the kernel -- because `IPC_CONTEXT_KERNEL` *is* 0
-  (`src/kernel/ipc.c:87`). Its only caller (`ipc_send_from`, `ipc.c:269`) is
-  reached solely when the sender is not the kernel, where every one of those three
-  cases must deny, so the answer is right today for reasons the function cannot
-  express.
-
-  That is the hazard rather than a live bug: a second caller, or a guard that
-  learns to treat kernel-owned sources as permitted, would read 0 as "the kernel
-  owns it, allow" and admit a forged source endpoint. Return the owner through an
-  out-parameter with a status, as the endpoint lookups already do, so "no such
-  endpoint" and "owned by the kernel" stop sharing a value.
+- [ ] [ENHANCEMENT][P2] Moved to #206: Make `ipc_endpoint_owner_context` distinguish its outcomes
 
 - [ ] [CLEANUP][P1] Moved to #139: Retire blocking IPC call sites and delete the primitives only they use
 - [ ] [ENHANCEMENT][P3] `sched_event`'s timeout scan reads `t->state` of threads
@@ -683,20 +360,8 @@ Source: `architecture/13-runtime-and-packaging.md`,
 `architecture/14-libsys-and-service-runtime.md`, and
 `architecture/15-drivers-and-services.md`.
 
-- [ ] [BUG][P2] The wamos-script broker is started only by a kernel self-test:
-  `kernel_selftest_spawn_script_broker` (`src/kernel/kernel_selftest_runtime.c`)
-  spawns it and then drives initfs `apps/hello.rc` through it, and nothing else
-  starts it, so the system's `#!` support depends on a test running at every
-  boot. With `WASMOS_BOOT_SELFTESTS` off the call is kept for that reason. Start
-  the broker as a service (sysinit or a supervised unit) and leave the test only
-  driving it.
-- [ ] [FEATURE][P2] Give the non-C entry shims a real `argv`. The C `crt1`
-  (`src/libc/src/startup.c`) now calls `main(argc, argv)` from
-  `wasmos_startup_argv()`, but the Rust, Go, Zig and AssemblyScript shims
-  (`src/libc/{rust,go,zig,assemblyscript}`) still call their `main` with an empty
-  argument list, so a guest in those languages must read `wasmos_startup_args`
-  and tokenize it. Port the same split per language, with a guest test per
-  language that passes an argument and asserts it lands at index 1.
+- [ ] [BUG][P2] Moved to #207: The wamos-script broker is started only by a kernel self-test
+- [ ] [FEATURE][P2] Moved to #208: Give the non-C entry shims a real `argv`
 - [ ] [FEATURE][P3] Carry the program name in the startup contract so `argv[0]` can
   be one. `wasmos_spawn_info_t` (`src/drivers/include/wasmos_spawn_info.h`) has no
   name field, so `wasmos_startup_argv` fills `argv[0]` with an empty string
@@ -710,29 +375,14 @@ Source: `architecture/13-runtime-and-packaging.md`,
   `src/services/wasmos_script/wamos_script.c` each split the argument string
   themselves. Each conversion is a behaviour-preserving switch to `main(argc,
   argv)` and needs its own guest check.
-- [ ] [ENHANCEMENT][P2] Close the remaining WARP refinement TODOs (host-call coverage itself is
-  broad): audit `libs/warp` for mutable state shared between modules
-  (`FIXME(smp-warp)` at `warp_runtime_enter`, `src/kernel/warp/shim.cpp`); write-combining
-  PAT for framebuffer/scanout (`link.cpp:2145`); enable W^X once kernel paging
-  supports per-4K remap, and define `MemUtils::setPermissionRX`/`RW`/`RWX`
-  (`src/kernel/warp/mem_utils_kernel.cpp`), which are deliberately undefined until
-  then. Provide a supported
-  alternative to the vendored-runtime-pointer shim without modifying `libs/warp`.
-- [ ] [FEATURE][P2] Make WARP multithreaded WASM either functional (locate the owner module
-  bytes so VM threads run under WARP — `src/kernel/warp_driver.cpp:952`
-  `module_bytes = nullptr`) or explicitly unavailable at the API boundary.
+- [ ] [ENHANCEMENT][P2] Moved to #209: Close the remaining WARP refinement TODOs (host-call coverage itself is broad)
+- [ ] [FEATURE][P2] Moved to #210: Make WARP multithreaded WASM functional or explicitly unavailable
 - [ ] [BUG][P1] Moved to #140: Fix or confirm the WARP ring-3 delegated-executor argv coherence bug
 - [ ] [BUG][P1] Moved to #141: Restore prior linear-memory PTEs on a wasm3 `xfer_buffer` unmap
-- [ ] [ENHANCEMENT][P2] Replace the wasm3 parent-name spawn heuristic with explicit per-process
-  identity (`src/kernel/wasm3/link.c:589` `FIXME`).
+- [ ] [ENHANCEMENT][P2] Moved to #211: Replace the wasm3 parent-name spawn heuristic with explicit per-process identity
 - [ ] [BUG][P1] Moved to #142: Track native VM `malloc`/`free` per PID so a reaped process's heap is reclaimed
-- [ ] [FEATURE][P2] Complete executable-broker handoff: route non-builtin subsystem handler
-  kinds to a userland broker instead of returning `-1` (`src/kernel/wasmos_app.c:797`),
-  ensure delegated argv/transfer-buffer reads are coherent, define failure
-  handling, and add end-to-end broker tests.
-- [ ] [FEATURE][P2] Finish service-class discovery lifecycle: enumeration,
-  add/remove/death notifications, capability-gated registration, and consumer
-  migration where class lookup removes hardwired provider names.
+- [ ] [FEATURE][P2] Moved to #212: Complete executable-broker handoff
+- [ ] [FEATURE][P2] Moved to #213: Finish service-class discovery lifecycle
 - [x] [BUG][P1] Stop a manifest from granting itself privileged capabilities.
   Packages are signed: every `.wap` the build packs ends in an Ed25519
   signature (`libs/monocypher`), and the kernel grants a manifest capability
@@ -844,31 +494,10 @@ Source: `architecture/13-runtime-and-packaging.md`,
   critical unit that dies on every boot reboots forever
   (`src/services/supervisor/supervisor.c:240` `TODO`). Needs a boot counter that
   survives the reboot, on the ESP or a WFS volume.
-- [ ] [TEST][P2] Exercise a keyboard and a mouse driver restart end to end. `svc
-  kill` of `rtc@acpi:0070` is covered (`tests/test_supervisor.py`), but the
-  harness types over serial, so the vt's and the compositor's rebind to a
-  restarted `kbd` / `mouse` provider is verified by reading the code only. Needs
-  PS/2 input injection through QEMU's monitor (`sendkey`) after the kill. On
-  aarch64 the input driver is virtio-input (`virtio_input@...`, supervised by
-  `default.aarch64.rules`), which `sendkey` reaches as well.
-- [ ] [TEST][P2] Boot with the start order permuted. Add a debug knob that reverses
-  or shuffles the non-critical spawns (the `service` lines of `sysinit.rc`, the
-  order of device-manager rules) and a battery that boots N times with different
-  seeds, asserting `[supervisor] boot complete` each time. Start order is not
-  supposed to be a correctness property (`architecture/03`, invariant 5); this
-  is the test that would show where it still is.
-- [ ] [CLEANUP][P2] Replace the remaining startup lookups that poll with name watches
-  (`wasmos_sys_svc_watch_*`, `architecture/09` "Name Watches"):
-  `wasmos_sys_svc_lookup_retry` and hand-rolled retry loops in font_service,
-  virtio_net, virtio_rng, virtio_blk, acpi_bus, pci_bus, ata, partition_manager,
-  volume_manager and the gfx apps (gfx_smoke, libui, calculator). Their bound is
-  a yield count, so how long they wait depends on CPU speed, and a provider that
-  registers late or restarts is missed. Once the gfx apps await `gfx`, drop the
-  `wait-svc gfx` line from `sysinit.rc`.
-- [ ] [CLEANUP][P2] Retire device-manager's READY-gated driver spawns
-  (`dm_spawn_sync_call`, `PROC_IPC_SPAWN_*_SYNC`) for watched spawns. They bring
-  drivers up one at a time, each blocking device-manager until the driver's
-  READY, and they are what keeps the PM's single sync-spawn slot in use.
+- [ ] [TEST][P2] Moved to #214: Exercise a keyboard and a mouse driver restart end to end
+- [ ] [TEST][P2] Moved to #215: Boot with the start order permuted
+- [ ] [CLEANUP][P2] Moved to #216: Replace the remaining polling startup lookups with name watches
+- [ ] [CLEANUP][P2] Moved to #217: Retire device-manager's READY-gated synchronous driver spawns
 - [ ] [FEATURE][P3] Warn when a service looks up or awaits a name its `[deps]` do not
   declare, so the declared graph stays honest. Route it to the kernel log, not
   the serial console, which CLI tests read.
@@ -911,14 +540,7 @@ Source: `architecture/13-runtime-and-packaging.md`,
   only declares it; the one definition is `warp/cxx_abi.cpp`'s, which panics
   with `std_terminate_panic` whichever translation unit calls it.
 - [ ] [BUG][P1] Moved to #145: Make `realloc(ptr, 0)` free and return NULL in the wasm3 shim
-- [ ] [ENHANCEMENT][P2] Reconcile the wasm3/WARP behavioural divergences a guest can
-  observe, or document them as ABI: physical allocation floor for
-  `block_buffer_phys` (512 MiB under WARP vs 2 GiB under wasm3); an
-  out-of-linear-memory guest pointer traps the module under wasm3 but returns
-  `BAD_POINTER` under WARP; `sched_ready_count` returns 0 under WARP rather than
-  the live count; `wasi.random_get` fills zeros; `env.strlen` is wasm3-only;
-  `wasm3_runtime_enter` disables preemption for the whole call while
-  `warp_runtime_enter` does not.
+- [ ] [ENHANCEMENT][P2] Moved to #218: Reconcile guest-observable wasm3/WARP behavioural divergences, or document them as ABI
 - [ ] [FEATURE][P3] Atomic read-modify-write for guests. wasm3 and WARP execute
   the threads-proposal atomic loads, stores and fence only, so a guest built with
   `-matomics` that emits an RMW fails to compile at spawn. The one in-tree RMW is
@@ -947,17 +569,7 @@ tail.
   add a native (`wasmos_sys_native_*`) flavour, and adopt it at a real call site
   (`src/utils/date/date.ts` onto `rtcIpcRead`). Roll out only if the ergonomics
   pay off — this is the optional tail of the ABI effort.
-- [ ] [CLEANUP][P2] Convert `src/libui/include/wasmos/libui.h` off its 0/-1
-  convention onto the packed codes in `abi/errors.yaml`. The root is
-  `ui_send_gfx_raw`, which returns -1 for "the call failed" and "the reply was
-  the wrong type" alike; `ui_send_gfx` forwards that, and roughly 70 `ui_*` entry
-  points forward it again, so an app cannot tell a transport failure from a
-  refused request. `ui_window_set_title` was converted with the transfer-buffer
-  migration and is the shape the rest should take: propagate the primitive's own
-  code where one exists, `WASMOS_ERR_GFX_*` where the failure is libui's own, and
-  return the reply `status` unmodified. All current callers discard the value, so
-  the change is source-compatible; the cost is that the conversion touches every
-  entry point at once, which is why it is not a rider on a caller's change.
+- [ ] [CLEANUP][P2] Moved to #219: Convert `libui.h` from its 0/-1 convention to packed error codes
 - [ ] [CLEANUP][P3] Unify the transport axis: `IPC_ERR_INVALID/PERM/FULL` in
   `src/kernel/include/ipc.h` duplicates `wasmos_status_t`'s `INVAL`/`DENIED`/
   `FULL` at the same values, and the same three names are redeclared in
@@ -967,25 +579,9 @@ tail.
   `PM_SPAWN_INTERNAL_ERR_*` (internal by name) and `WAMOS_SCRIPT_ERR_*` /
   `SCRIPT_BROKER_ERR_*`, which are service startup/exit statuses returned from
   `initialize()`, not IPC reply codes.
-- [ ] [BUG][P2] Make the ABI re-gen check fail loudly when PyYAML is missing rather
-  than skipping. `scripts/gen_abi_*.py --check` prints
-  `skipping (PyYAML is required ...)` and exits 0, so on a machine without
-  PyYAML `ninja -C out/<dir> lint` reports success while verifying
-  none of the generated ABI. That is not hypothetical: a `clang-format -i` sweep
-  re-wrapped `abi/generated/c/wasmos_imports.h` and `wasmos_opcodes.h`, the
-  local gate passed, and CI caught it only because its runners have PyYAML.
+- [ ] [BUG][P2] Moved to #220: Make the ABI re-gen check fail loudly when PyYAML is missing rather than skipping
 
-  A skipped check should be visible in the gate's exit status, or the gate
-  should refuse to run without the dependency. Related: generated files are
-  reformattable at all, so a formatter sweep can silently desynchronise them
-  from their generator -- excluding `abi/generated/` from the format pass would
-  remove the hazard at its source.
-
-- [ ] [ENHANCEMENT][P2] Widen the advisory `-1` lint: it greps for a literal `return -1;`,
-  which is why the `fs_init` reply-code default and the named `*_STATUS_` `-1`
-  values were invisible to it. It should also flag a reply code arg that is a
-  variable reaching `-1`, and any negative-int status enum defined outside
-  `abi/errors.yaml`.
+- [ ] [ENHANCEMENT][P2] Moved to #221: Widen the advisory `-1` lint
 
 
 - [x] [BUG][P1] Match replies by request id in the Zig, Rust and Go `ipc.call`. All three
@@ -998,19 +594,14 @@ tail.
   `ipc_peer_await` on the server before sending and ends with `PeerGone` on
   `WASMOS_NOENT` or a hangup naming the server, as C does, so a server that dies
   before answering no longer blocks the caller forever (same tests).
-- [ ] [BUG][P2] Match the reply source in the AssemblyScript `ipc.call` as well. It
-  checks the request id only, so a message carrying the right id from another
-  endpoint is accepted; C, Go, Rust and Zig also require the source to be the
-  endpoint the request went to (`src/libc/assemblyscript/wasmos.ts`).
+- [ ] [BUG][P2] Moved to #222: Match the reply source in the AssemblyScript `ipc.call` as well
 - [x] [BUG][P1] Add `//go:linkname` beside `//go:extern` on `wasmFutureThen` and the four
   `wasmIPCFuture*` declarations. Without both, the symbols stayed undefined at
   link, so `Future.Then` and the `IPCFuture` methods failed to link for any Go
   guest that used them. Covered by `testThenAndIPCFutureReachC` in
   `tests/unit/test_wasm_coroutine.go`, the first caller of each.
 - [ ] [BUG][P1] Moved to #146: Replace the remaining boundary-crossing bare `-1` codes with packed error codes
-- [ ] [DOCS][P2] Correct `BLOCK_ABOVE_4G`'s documented threshold. `abi/errors.yaml:335`
-  says "above 4 GiB"; `block_buffer_check_phys` rejects at 2 GiB
-  (`0x80000000`).
+- [ ] [DOCS][P2] Moved to #223: Correct `BLOCK_ABOVE_4G`'s documented threshold
 - [ ] [BUG][P1] Moved to #147: Reconcile the wrong-owner code in `socket.c`
 - [ ] [CLEANUP][P3] Resolve the duplicate mutex API. `src/libsys/wasm/include/wasmos/mutex.h`
   and `src/libc/include/wasmos/mutex.h` define the same type and functions under
@@ -1020,30 +611,11 @@ tail.
 
 - [ ] [BUG][P1] Moved to #149: Align the wasm and native coroutine completion polarity
 - [ ] [BUG][P1] Moved to #150: Guard group reuse and partial registration in the wasm coroutine runtime
-- [ ] [ENHANCEMENT][P2] Reconcile the remaining wasm/native `libsys` divergences:
-  `intent_send` returns -1 on wasm but the raw `ipc_send` status on native (a
-  caller testing `== -1` misses native failures); `event_loop_poll` never
-  returns negative on wasm but returns -1 on native, discarding the count
-  already dispatched; `HANDLER_MAX` is 16 vs 24; "no endpoint" is a negative
-  value vs `0xFFFFFFFF`.
-- [ ] [ENHANCEMENT][P2] Add a `wasmos_sys_event_loop_destroy`. `event_loop_init`
-  creates a select set that is never released, so a transient loop leaks it
-  (`src/libsys/wasm/include/wasmos/libsys.h`).
-- [ ] [DOCS][P2] Correct `ipc_last_field` in `abi/hostcalls.yaml` (~line 132): it
-  documents -1 for both "no message stored" and "field out of range". Both
-  shims return `IPC_ERR_NOENT` (-4) for the former and `IPC_ERR_INVALID` (-1)
-  only for the latter (`src/kernel/warp/link_ipc.cpp:209,236`,
-  `src/kernel/wasm3/link_ipc.c:296,317`). The generated C header inherits the
-  wrong text.
-- [ ] [DOCS][P2] Document the argument layouts missing from `abi/opcodes.yaml`:
-  `FONT_IPC_*` and `PCI_IPC_MSI_*` have none at all, unlike the vt/gfx
-  families; `VT_IPC_WRITE_REQ`/`VT_IPC_SERIAL_INPUT_REQ` omit that `request_id`
-  carries the sender's cached switch generation rather than a request id, and
-  that a stale value silently drops the chunk; `NET_IPC_IFADDR_LIST` overloads
-  `arg0` (the status slot) with the record count.
-- [ ] [DOCS][P2] Correct `wasm_driver.h`'s claim that `wasm_driver_call_entry`
-  returns -1 when `entry_argc` exceeds 4: the WARP backend does not check
-  `argc` and silently drops the extras.
+- [ ] [ENHANCEMENT][P2] Moved to #224: Reconcile the remaining wasm/native `libsys` divergences
+- [ ] [ENHANCEMENT][P2] Moved to #225: Add a `wasmos_sys_event_loop_destroy`
+- [ ] [DOCS][P2] Moved to #226: Correct `ipc_last_field` in `abi/hostcalls.yaml` (~line 132)
+- [ ] [DOCS][P2] Moved to #227: Document the argument layouts missing from `abi/opcodes.yaml`
+- [ ] [DOCS][P2] Moved to #228: Correct `wasm_driver.h`'s claim about `wasm_driver_call_entry` and `entry_argc` > 4
 
 - [ ] [CLEANUP][P1] Moved to #151: Retire the packed-args spawn and service-registration path for the descriptor form
 
@@ -1068,37 +640,9 @@ tail.
   present/absent flag per field would remove the collision; the same convention
   makes a real class or vendor of 0xFF/0xFFFF inexpressible.
 
-- [ ] [CLEANUP][P2] Generate the POSIX libc constants; they are hand-copied into
-  four languages today. `abi/constants.yaml` and `gen_abi_constants.py` now exist,
-  so this is adopting a generator rather than building one.
+- [ ] [CLEANUP][P2] Moved to #229: Generate the POSIX libc constants; they are hand-copied into four languages today
 
-  `O_RDONLY`, `O_WRONLY`, `O_CREAT`, `O_TRUNC`, `O_APPEND` (`libc/include/fcntl.h`),
-  `SEEK_SET`, `SEEK_CUR`, `SEEK_END` (`unistd.h`) and `S_IFDIR`, `S_IFREG`
-  (`sys/stat.h`) are each re-declared in `src/libc/rust/wasmos.rs`,
-  `src/libc/zig/wasmos.zig` and the AssemblyScript runtime. The copies are
-  byte-identical down to their comments ("Open flags, POSIX-valued. Bit 0 is the
-  access mode..." appears verbatim in the Rust and Zig files), which is what makes
-  drift a matter of time rather than a risk: nothing detects it. They cross a
-  boundary in both directions -- the flags go to the FS service, the `S_IF*` bits
-  come back in a stat reply -- so they are ABI, not a per-language convenience.
-  Phase 3b deferred these deliberately ("can adopt the generated files
-  incrementally"); the value generator is what was missing.
-
-- [ ] [CLEANUP][P2] Generate the gfx protocol values, and move the gfx/fb opcodes
-  to `abi/opcodes.yaml` where they belong. `libc/include/wasmos/gfx_ipc.h` holds
-  30 hand-written constants of two different kinds, and the split matters:
-
-  Message opcodes -- `FB_IPC_GET_INFO` (0x0100) through `FB_IPC_QUERY_MODES`
-  (0x0107) -- are `ipc_message_t.type` values and belong in `opcodes.yaml`, which
-  already models fb/gfx as subsystems.
-
-  Everything else is a value a peer interprets and belongs in `constants.yaml`:
-  `GFX_EVENT_*` (8 event codes), `GFX_POINTER_BUTTON_*` (3),
-  `GFX_POINTER_GESTURE_*` (7), and the `FB_IPC_ABI_MAGIC`/`_VERSION` +
-  `GFX_IPC_ABI_MAGIC`/`_VERSION` handshake pairs. Five of them
-  (`GFX_EVENT_KEY`, `_POINTER`, `_CLOSE_REQUEST`, `GFX_IPC_ABI_MAGIC`,
-  `_VERSION`) are already hand-declared in Rust, so the duplication has started.
-  A gfx app in any language has to name an event code to dispatch on it.
+- [ ] [CLEANUP][P2] Moved to #230: Generate the gfx protocol values and move gfx/fb opcodes to `abi/opcodes.yaml`
 
 - [ ] [CLEANUP][P3] Generate the remaining cross-service values in
   `wasmos_driver_abi.h`. That header exists to be shared, so a value in it is
@@ -1171,24 +715,9 @@ tail.
   runtimes and each cell asserts the runtime it actually linked from the boot
   marker.
 
-- [ ] [ENHANCEMENT][P2] Make `scripts/make_wasmos_app.c` refuse an entry export
-  whose arity is not zero. A path-spawned entry is called with argc 0, so a
-  module declaring parameters is not startable -- under wasm3 it dies at the call
-  with "argument count mismatch" before its first line of output, and under WARP
-  it runs by accident. The packer already reads the module and knows the entry
-  name from the manifest; checking the signature turns a runtime failure that
-  reads as a spawn problem into a build error naming the function.
+- [ ] [ENHANCEMENT][P2] Moved to #231: Make `scripts/make_wasmos_app.c` refuse an entry export whose arity is not zero
 
-- [ ] [ENHANCEMENT][P2] Give a guest a way to reach truncation at an arbitrary
-  size. `wfs_truncate_task` now shrinks a tree-mapped object to a size INSIDE a
-  block and promotes an inline object a grow takes past `WFS_INLINE_DATA_MAX`,
-  but no guest API reaches either: the libc has no `ftruncate`, so `O_TRUNC` is
-  the only route and it always truncates to zero, which is block aligned and
-  never grows. Both paths are covered by the host suites
-  (`tests/unit/test_wfs_truncate.c`) and by nothing end to end. Adding
-  `ftruncate` means a host call plus the libc and libsys wrappers kept in sync
-  across the runtime-specific variants, then a case in
-  `examples/c/wfs_write_smoke`.
+- [ ] [ENHANCEMENT][P2] Moved to #232: Give a guest a way to reach truncation at an arbitrary size
 - [x] [BUG][P3] `mount` named every WFS volume `fs-fat`. Fixed: a backend now
   reports its own `FS_TYPE_*` in `FSMGR_IPC_BACKEND_INFO_RESP` arg1 and the
   listing names a filesystem from that alone (`fsmgr_backend_fs_name`, one lookup
@@ -1200,23 +729,7 @@ tail.
   it as "the volume booted from" is what produced both defects.
   `tests/unit/test_fs_manager_backends.c` plus the `mount` cases in
   `tests/test_device_manager.py` and `tests/test_wfs_virtio_blk.py`.
-- [ ] [BUG][P2] The `fs.backend` class instance encodes (kind, unit) and not the
-  BLOCK BACKEND, so two volumes whose units collide across backends -- ATA unit
-  2 and a virtio-blk device at slot 0 function 2 -- derive one instance. The
-  second registration is refused and its mount never appears. This is the defect
-  the retired `block` NAME had, one layer up: a disk is (backend, unit), so the
-  instance has to carry the backend. Fixing it widens the encoding, which
-  fs-manager and `fs_fat` decode too (`src/drivers/fs/wfs/fs_wfs.c`).
-
-  Carrying the backend is NOT sufficient on its own. A partition reports the same
-  backend AND the same unit as the disk beneath it (see the `SUBSYSTEM=="partition"`
-  note in `scripts/system/devmgr/rules/default.<arch>.rules`), so a whole-disk backend and
-  a partition backend on that disk still derive one instance under the widened
-  encoding. The instance has to be derived from the block device's CANONICAL ID --
-  which already distinguishes `block:ata:1` from `block:ata:1p1` and is what
-  `wasmos_block_fingerprint` hashes for the `block` and `volume` classes -- rather
-  than from any (backend, unit) pair. Not reachable today: the mounted volumes are
-  units 0, 1, 2 and 48.
+- [ ] [BUG][P2] Moved to #233: `fs.backend` instance ids collide across block backends, so a second volume never mounts
 - [ ] [FEATURE][P3] Symlinks (spec §20). Nothing creates or resolves one:
   `WFS_TYPE_SYMLINK` is defined by the format and used by no code. The format
   stores a short target inline in the object record, so this is a namespace
@@ -1250,15 +763,7 @@ tail.
   which is what Phase 3 set out to retire. Both now match
   `SUBSYSTEM=="volume"` on fstype and uuid and differ only in identity.
 
-- [ ] [ENHANCEMENT][P2] Batch several WFS metadata operations into one journal
-  transaction. The driver retires each transaction before the next begins
-  (`wfs_journal_t`), so every metadata write pays a full descriptor, commit and
-  checkpoint round trip, and the log's tail never leaves its first block. Lazy
-  checkpointing would amortise that, and is what makes a CHAIN of live
-  transactions possible -- which in turn needs §21's three separate passes in
-  `wfs_recover.c`, since a later transaction's revoke bars an earlier one's image
-  and the revoke table must be complete before any image is applied. Recovery
-  refuses a chain today rather than half-applying one, so the two land together.
+- [ ] [ENHANCEMENT][P2] Moved to #234: Batch several WFS metadata operations into one journal transaction
 - [x] [FEATURE][P2] Give the block ABI a flush, so a WFS journal barrier means
   what §14 says it means. `BLOCK_IPC_FLUSH_REQ` / `BLOCK_IPC_FLUSH_RESP` are
   served by both block backends -- `ata` issues ATA CACHE FLUSH, `virtio_blk`
@@ -1281,51 +786,7 @@ tail.
   format a mounted volume -- has no call site yet. Whoever adds a guest `mkfs.wfs`
   owes it the same check `fsck.wfs` makes.
 
-- [ ] [ENHANCEMENT][P2] A block WRITE cannot be a DMA transfer anywhere in the
-  stack, so every write moves one block-buffer's worth per round trip. READS
-  already take the fast path: fs-wfs and fs-fat reborrow the client's transfer
-  buffer to the block server, and ATA and virtio-blk land up to 64 KiB
-  (`WASMOS_BLOCK_ZC_MAX_SECTORS`) there by DMA in one request
-  (docs/architecture/12-dma-transfers.md, "Disk read straight into the app's
-  buffer"). The write direction needs the mirror image in all four layers:
-
-  - `src/drivers/block/virtio_blk/virtio_blk.zig` refuses `BLOCK_DST_XFER_BUFFER`
-    outright when `is_write`. It needs to map the borrow `DMA_DIR_TO_DEVICE`
-    (the request's `dst_*` fields name the SOURCE on a write) and accept up to
-    `WASMOS_BLOCK_ZC_MAX_SECTORS`, cut to `size_max` as reads are.
-  - `src/drivers/block/ata/ata.c` serves only `BLOCK_DST_BLOCK_BUFFER` for a write
-    and says why in a TODO: `WASMOS_DMA_DIR_TO_DEVICE` is what `ata_dma_prepare`
-    still denies, and the transfer is `ata_write_lba28`, i.e. PIO. It needs a
-    bus-master `WRITE_DMA` counterpart to `ata_read_lba28_dma` (same PRD
-    table, direction bit cleared) and a transfer-buffer source.
-  - fs-wfs (`src/drivers/fs/wfs/fs_wfs.c`, `wfs_do_write`) copies the client's
-    bytes out in 4 KiB pieces (`WFS_WRITE_STAGE`) and writes one block per
-    request through the block buffer. The journal holds METADATA only (WFS
-    spec §14, §17: ordered mode); file data goes straight to its blocks,
-    BEFORE the transaction commits, so an extent never names a block whose
-    contents were not written (`wfs_write.c:329`). Whole-block data runs can
-    therefore be one request each with the client's buffer reborrowed READ to
-    the block server -- the mirror of `wfs_block_direct_arm` -- provided each
-    direct write has COMPLETED before the transaction's journal writes and
-    barrier are issued; that ordering must be tested, not assumed. Partial
-    blocks keep the read-modify-write through the block buffer.
-  - fs-fat (`src/drivers/fs/fat/fat_file.c`, `fat_op_write`) is the slowest:
-    one 512-byte SECTOR per request (`fat_block_write`,
-    `sector_count = 1`), staged through a stack buffer and the block buffer.
-    Whole sectors within a cluster should be one request from the client's
-    buffer, as `fat_read_direct_run` already does for reads.
-
-  The consequence is measurable rather than theoretical: `mkfs.wfs` writing every
-  block of a 16 MiB volume takes 110s for 4096 requests, about 27ms each, and a
-  disk of any real size is unusable that way.
-
-  Order: the block servers first (virtio-blk is the smaller change, ATA needs
-  `WRITE_DMA`), then the two filesystems. A filesystem must keep its staged
-  path for a server that refuses the source, as fs-wfs's read does
-  (`WFS_READ_PC_DIRECT_DONE`); fs-fat's READ lacks that fallback too (TODO in
-  `fat_file.c`), and both directions should get it in the same change. Tests:
-  extend `tests/unit/test_wfs_read_direct.c`'s fake server and
-  `tests/unit/test_fat_block.c` to count write requests per run, red first.
+- [ ] [ENHANCEMENT][P2] Moved to #235: Block writes cannot be DMA transfers anywhere in the stack
 
 - [x] [FEATURE][P2] A guest-side wrapper for `SVC_IPC_UNREGISTER_CLASS_REQ`.
   `driver.ClassRetire` (`src/libc/zig/driver.zig`): `start` sends and returns,
@@ -1399,17 +860,7 @@ tail.
   only to write a table and send `PARTITION_IPC_RESCAN_REQ`, which is what
   `partprobe` does on its own.
 
-- [ ] [BUG][P2] A rescan's mount check is a snapshot, not a reservation. The
-  partition manager asks fs-manager what is mounted and then proceeds to change
-  the partition, and a mount landing between the two is accepted: fs-manager has
-  no notion of a change in progress, so the partition can be retired or moved
-  under a filesystem that mounted a moment after the check passed. Closing it
-  needs a reservation fs-manager honours -- a mount refused, or deferred, while
-  a retirement holds the device -- plus a release when the change completes or
-  is abandoned. Narrow in practice today, because nothing mounts a partition
-  except a devmgr rule or an explicit `mount`, and a rescan is a deliberate act;
-  it stops being narrow the moment a rule can fire on a partition a rescan just
-  published.
+- [ ] [BUG][P2] Moved to #236: A rescan's mount check is a snapshot, not a reservation
 
 - [ ] [BUG][P3] `[volume-manager] prefix read failed on <device>` leaves a
   device with NO volume for the rest of the boot. Seen on CI for a virtio-blk
@@ -1422,18 +873,7 @@ tail.
   prefix read would cover it; so would re-probing on the first failure of any
   later read against the device.
 
-- [ ] [BUG][P2] Retiring a partition leaves its VOLUME published.
-  `volume_manager.handleClassEvent` ignores `SVC_CLASS_EVENT_REMOVE`, so a
-  partition withdrawn from the `block` class keeps its volume record, its
-  `volume` class registration and its entry in the device manager's volume
-  inventory. `volinfo` goes on advertising a volume whose backing device no
-  longer answers, and recreating the same partition is then skipped by
-  `volumeKnown`, so the stale filesystem metadata survives the next rescan too.
-  This is the exact failure the partition manager's own retirement order exists
-  to avoid -- retiring from one view and not the other -- one layer up. The fix
-  is the same two-stage withdrawal the partition manager now runs
-  (`DEVMGR_UNPUBLISH_VOLUME` then `SVC_IPC_UNREGISTER_CLASS_REQ`), driven from
-  the REMOVE event.
+- [ ] [BUG][P2] Moved to #237: Retiring a partition leaves its VOLUME published
 
 - [ ] [ENHANCEMENT][P3] A rescan drops an addition it has no slot for instead of
   retrying it. New partitions are published during the diff, while the
@@ -1570,15 +1010,10 @@ tail.
   direct DMA into client buffer" on a normal boot. What is missing is that path
   for writes (`TODO(zero-copy writes)` in the same file) and for the generic
   prepare/finish hook above.
-- [ ] [FEATURE][P2] Complete initfs zero-copy mapping with an explicit entry-offset ABI and
-  correct revoke/lifetime behavior (still copy-based today).
-- [ ] [ENHANCEMENT][P2] Refetch fs-manager boot metadata out-of-band (push/idle-step) to remove
-  the nested synchronous `DEVMGR_QUERY_MOUNT_REQ` deadlock hazard during
-  class discovery (`src/services/fs_manager/fs_manager.c:608`).
-- [ ] [TEST][P2] Expand FAT coverage deliberately: FAT32 update modes and behavioral tests
-  for each added contract.
-- [ ] [FEATURE][P2] Evaluate additional filesystems and dynamic mount lifecycle only after the
-  existing VFS/backends have clear mount, ownership, and recovery semantics.
+- [ ] [FEATURE][P2] Moved to #238: Complete initfs zero-copy mapping with an explicit entry-offset ABI
+- [ ] [ENHANCEMENT][P2] Moved to #239: Refetch fs-manager boot metadata out-of-band to remove a nested sync `DEVMGR_QUERY_MOUNT_REQ`
+- [ ] [TEST][P2] Moved to #240: Expand FAT coverage deliberately
+- [ ] [FEATURE][P2] Moved to #241: Evaluate additional filesystems and dynamic mount lifecycle
 - [ ] [ENHANCEMENT][P3] Widen file offsets past 2 GiB across the FS ABI. `lseek`
   refuses any offset outside `INT32_MIN..INT32_MAX`
   (`src/libc/src/unistd.c:370-380`) and `stat` carries size as `int32_t`, so a
@@ -1672,24 +1107,7 @@ tail.
   keyboard, mouse, rtc) that way, because their linear memory first grows after
   start and moves into its slot only then. Refusing an unslotted block would
   refuse them.
-- [ ] [BUG][P2] `run-qemu-test` flakes roughly 1 run in 3 on the WARP build, in
-  TWO distinct shapes. Both were seen while landing WFS work that reaches no boot
-  artifact (no app target, no manifest, no device-manager rule, absent from
-  `build/esp`), so neither is attributed to it.
-
-  Shape 1: `FAIL: calculator did not fully initialise`. The guest prints
-  `[calculator] start` and the harness times out before `[calculator] ready`.
-
-  Shape 2: no `FAIL:` line at all and no `halt`. The guest reaches
-  `[calculator] ready` and the harness's typed `halt` never takes effect, so it
-  times out with the log ending mid-session. This is the serial-input path, the
-  same family as the drain-and-discard bug fixed in 24afe3fc4c.
-
-  Everything earlier in the boot — script broker, gfx smoke, compositor
-  handshake, CLI banner — is identical in passing and failing logs for both.
-  Capture a failing run with the FULL log (a `tail` loses the signal, which cost
-  two runs to learn), and check whether the harness deadlines are simply too
-  tight under MTTCG before treating either as a guest bug.
+- [ ] [BUG][P2] Moved to #242: `run-qemu-test` flakes about 1 run in 3 on WARP, in two shapes
 
 - [x] [BUG][P2] A QEMU CLI test failed with "'<cmd>' was never echoed" when a
   service's log line landed in the middle of the CLI's echo. Service logs and
@@ -1715,13 +1133,7 @@ tail.
   sectors the current ceiling is 2 TiB.
 
 
-- [ ] [TEST][P2] Mount a volume whose `bytes_per_sector` is not 512. The block
-  layer now transfers `blk->sector_bytes`, set from the BPB at mount and refused
-  unless it is a 512-multiple within `FAT_MAX_SECTOR_BYTES`, so the FAT and
-  directory code no longer parses past what was staged. No fixture exercises it:
-  both `newfs_msdos` and `mkfs.vfat` default to 512, and the host harnesses
-  address their RAM images in 512-byte units. Needs a formatter invocation with
-  an explicit sector size plus a harness that reads its own geometry.
+- [ ] [TEST][P2] Moved to #243: Mount a volume whose `bytes_per_sector` is not 512
 
 - [ ] [ENHANCEMENT][P3] Let a slot run longer than one cluster span a GROWN
   directory. `fat_find_free_dir_slots` refuses `WASMOS_ERR_FS_NO_SPACE` when
@@ -1745,21 +1157,11 @@ Source: `architecture/16-device-manager-and-bus-enumeration.md`,
 `architecture/17-console-io-and-character-device.md`, and
 `architecture/21-virtual-input-testing-via-virtio-serial.md`.
 
-- [ ] [FEATURE][P2] Implement virtio-serial queue setup plus data/control-plane byte-stream
-  IPC; discovery/register access alone cannot transport host data
-  (`src/drivers/char/virtio_serial/virtio_serial.c:160` `TODO(virtio-serial-transport)`).
-- [ ] [FEATURE][P2] Build the `virt-input` service and host bridge after virtio-serial data
-  transport exists; inject keyboard/mouse events through the normal compositor
-  IPC path and add sequential QEMU UI automation tests (no source exists yet;
-  `architecture/21`).
-- [ ] [FEATURE][P2] Wire parsed device-manager rules into runtime bind/unbind/mount policy;
-  spawn already works but the rule actions are still informational
-  (`src/services/device_manager/device_manager.c:127`).
-- [ ] [ENHANCEMENT][P2] Split a dedicated `irq.configure` capability from `irq.route` for
-  level/active-low configuration (`src/services/pci_bus/linker.metadata:25`;
-  kernel side `src/kernel/warp/link.cpp:2414`).
-- [ ] [ENHANCEMENT][P2] Preserve each driver module's declared IRQ capability mask in
-  device-manager metadata instead of granting the fixed IRQ 14/15 pair.
+- [ ] [FEATURE][P2] Moved to #244: Implement virtio-serial queue setup and byte-stream IPC
+- [ ] [FEATURE][P2] Moved to #245: Build the `virt-input` service and host bridge on virtio-serial
+- [ ] [FEATURE][P2] Moved to #246: Wire parsed device-manager rules into runtime bind/unbind/mount policy
+- [ ] [ENHANCEMENT][P2] Moved to #247: Split an `irq.configure` capability from `irq.route`
+- [ ] [ENHANCEMENT][P2] Moved to #248: Preserve each driver's declared IRQ capability mask instead of granting IRQ 14/15
 - [ ] [CLEANUP][P3] Remove the now-dead DMA-window defaulting in the individual
   `PROC_IPC_SPAWN_*_CAPS` handlers (`process_manager_spawn.c`); DMA windows are
   now installed from the driver's `dma.buffer` manifest capability
@@ -1767,13 +1169,8 @@ Source: `architecture/16-device-manager-and-bus-enumeration.md`,
 - [ ] [CLEANUP][P3] Consolidate the per-file `#define PAGE_SIZE 0x1000` copies
   (physmem.c/process.c/memory.c/native_driver.c/capability.c/…) into one shared
   header.
-- [ ] [ENHANCEMENT][P2] Replace the fixed `DEVMGR_RULE_TEXT_CAP` rules-file read buffer (now 16384)
-  with an `FS_IPC_STAT_REQ`-sized (or streaming/chunked) read so the rules file
-  has no size limit. A longer file is cut at its last whole line and the loss is
-  logged (`[device-manager] <path> exceeds ...`), but its trailing rules are not
-  loaded.
-- [ ] [FEATURE][P2] Add hotplug/event publication and future bus providers (USB/virtual)
-  through the normalized device-record contract.
+- [ ] [ENHANCEMENT][P2] Moved to #249: Size the device-manager rules-file read from STAT instead of `DEVMGR_RULE_TEXT_CAP`
+- [ ] [FEATURE][P2] Moved to #250: Add hotplug/event publication and future bus providers (USB/virtual)
 
 
 - [ ] [BUG][P1] Moved to #154: Correct 12-hour RTC decoding
@@ -1791,71 +1188,25 @@ TCP client (connect/stream/close) and server (listen/accept/echo) over rings,
 DHCP/static addressing, DNS (`NET_IPC_RESOLVE`), and a verifying TLS 1.2 client.
 Remaining:
 
-- [ ] [BUG][P2] net-stack intermittently never seeds its TLS entropy:
-  `test_net_stack_https_e2e` failed on CI (`networking`, x86_64_warp_smp, PR
-  #130 run 47625963559 attempt 1; also on main `cc190b194`) waiting 60 s for
-  `[net-stack] tls: entropy seeded`. Not reproduced locally (12 solo runs, 3
-  full networking-battery runs on x86_64 warp_smp, all green), and the test did
-  not record its serial output, so the failing boot is unseen; its failure
-  message now carries the entropy-device lines and the serial tail. Two paths
-  in `net_stack.c` never retry and would match: an hrng class lookup whose
-  reply never arrives leaves `g_hrng_lookup_pending` set, and a
-  `wasmos_sys_native_random_bytes_async` fill whose reply never arrives (the
-  hrng driver ending mid-request) leaves `g_hrng_request.buffer_id` set --
-  `net_stack_try_seed_random` returns early on either, forever.
-- [ ] [ENHANCEMENT][P2] Harden TCP timeout/retransmit and the close path: drive
-  `sys_check_timeouts()` from a dedicated timer source rather than only the idle
-  loop, with retransmit/close e2e tests (`src/services/net_stack/net_stack.c:2646`;
-  STATUS `Current Gaps`).
-- [ ] [FEATURE][P2] Add IPv6 / NDP / ICMPv6 / dual-stack, multiple addresses per interface,
-  and isolated multi-stack instances (`src/services/net_stack/lwipopts.h:41`
-  `LWIP_IPV6 0`).
-- [ ] [FEATURE][P2] Validate TLS certificate dates: wire an RTC time source into mbedTLS
-  (`MBEDTLS_HAVE_TIME`/`HAVE_TIME_DATE`) so validity windows are checked.
-- [ ] [ENHANCEMENT][P2] Harden TLS/large-transfer RX-ring backpressure so big bodies do not stall
-  on a full RX ring (app-side flow control).
-- [ ] [FEATURE][P2] Enable guest-to-guest loopback (`LWIP_NETIF_LOOPBACK` + net-stack loopback
-  polling) so an in-guest server is reachable.
-- [ ] [FEATURE][P2] Give `ata` real device DMA. There is no bus-master IDE (BMIDE/PRD)
-  programming today, so every transfer is PIO regardless of the `dma_*`
-  scaffolding. On QEMU's PIIX this means bus-master IDE; an AHCI controller
-  (`ich9-ahci`) would be the better target and would also bring MSI, which
-  legacy IDE cannot offer at all.
-- [ ] [ENHANCEMENT][P2] Move the resident pci-bus request loop onto the coroutine/event-loop
-  runtime. It blocks (never spins), which is sufficient while every request is
-  answered from config space, but hot-plug will need it to originate requests
-  while serving.
-- [ ] [FEATURE][P2] PCI hot-plug: add a rescan opcode over `pci_scan_and_publish()` — small on
-  its own, but knowing *when* to rescan needs an ACPI GPE/SCI path that does not
-  exist yet. Depends on the coroutine-loop item above.
-- [ ] [FEATURE][P2] Support multi-message plain MSI (cap `0x05`): needs a contiguous,
-  naturally-aligned vector block from the kernel (an `msi_alloc_block`), so
-  pci-bus currently reports MSI as exactly one vector
-  (`src/services/pci_bus/pci_bus.c`, `msi_query`). Only the MSI-X path is
-  exercised in-tree — no QEMU device in the default boot offers MSI without
-  MSI-X.
-- [ ] [ENHANCEMENT][P2] Steer MSI vectors at CPUs other than the BSP. Both `msi_x86_64.c`
-  (`MSI_DEST_APIC_ID`) and `ioapic_program_rtes()` hardcode LAPIC 0; changing
-  one without the other splits interrupt affinity across two models.
-- [ ] [CLEANUP][P2] Move the kernel notify-type space (`IPC_IRQ_EVENT_TYPE` 0xFF00,
-  `IPC_MSI_EVENT_TYPE` 0xFF01) into `abi/opcodes.yaml`. Both are currently
-  hand-mirrored into each driver source instead of generated.
-- [ ] [FEATURE][P2] Define the net owner-push wire protocol so TX/RX carry an explicit
-  client `buffer_id`/grant instead of overloading `msg.arg0`/`arg1`
-  (`src/drivers/net/virtio_net/virtio_net.c:479,718,752,775,900` `FIXME(owner-push)`).
-- [ ] [FEATURE][P2] Add a multi-interface ifcfg selector so boot config can target non-default
-  interfaces (`src/services/net_stack/net_stack.c:977` `FIXME(multinet-ifcfg)`).
-- [ ] [ENHANCEMENT][P2] Evaluate a packet DMA fast path that removes the RX copy (only after the
-  negative-path/restart/link-down test coverage lands).
-- [ ] [ENHANCEMENT][P2] Minor: expand the net-stack lwIP diagnostic `vprintf`
-  (`net_stack.c:316`) and source net-stack's clock directly from a native
-  driver-api millisecond hook (`src/services/net_stack/port.c:34`).
+- [ ] [BUG][P2] Moved to #251: net-stack intermittently never seeds its TLS entropy
+- [ ] [ENHANCEMENT][P2] Moved to #252: Harden TCP timeout/retransmit and the close path
+- [ ] [FEATURE][P2] Moved to #253: Add IPv6 / dual-stack, multiple addresses per interface, and multi-stack instances
+- [ ] [FEATURE][P2] Moved to #254: Validate TLS certificate dates
+- [ ] [ENHANCEMENT][P2] Moved to #255: Harden TLS/large-transfer RX-ring backpressure
+- [ ] [FEATURE][P2] Moved to #256: Enable guest-to-guest loopback in net-stack
+- [ ] [FEATURE][P2] Moved to #257: Give `ata` real device DMA
+- [ ] [ENHANCEMENT][P2] Moved to #258: Move the resident pci-bus request loop onto the coroutine/event-loop runtime
+- [ ] [FEATURE][P2] Moved to #259: PCI hot-plug
+- [ ] [FEATURE][P2] Moved to #260: Support multi-message plain MSI (cap `0x05`)
+- [ ] [ENHANCEMENT][P2] Moved to #261: Steer MSI vectors at CPUs other than the BSP
+- [ ] [CLEANUP][P2] Moved to #262: Move the kernel notify-type space (0xFF00, 0xFF01) into `abi/opcodes.yaml`
+- [ ] [FEATURE][P2] Moved to #263: Define the net owner-push wire protocol with an explicit client `buffer_id`/grant
+- [ ] [FEATURE][P2] Moved to #264: Add a multi-interface ifcfg selector
+- [ ] [ENHANCEMENT][P2] Moved to #265: Evaluate a packet DMA fast path that removes the RX copy
+- [ ] [ENHANCEMENT][P2] Moved to #266: Expand net-stack's lwIP diagnostic `vprintf` and source its clock from a native hook
 
 
-- [ ] [ENHANCEMENT][P2] Raise `MEM_ALIGNMENT` to 8 in `lwipopts.h`. It is 4 on an
-  LP64 x86_64 target against lwIP's guidance of 8 for 64-bit platforms; it
-  works only because x86 tolerates misaligned access
-  (`src/services/net_stack/lwipopts.h`).
+- [ ] [ENHANCEMENT][P2] Moved to #267: Raise `MEM_ALIGNMENT` to 8 in `lwipopts.h`
 - [ ] [CLEANUP][P3] Use `IP_IFADDR_RECORD_BYTES` in `ip`'s `cmd_show` instead of the
   hardcoded `24u` it repeats twice; a record-size change would otherwise desync
   silently (`src/utils/ip/ip.c`).
@@ -1906,50 +1257,10 @@ Source: `architecture/19-virtual-terminal.md`,
   its loop, and the idle path parked untimed over it. Under the strict wait
   every tree stalled after `/user` mounted; the idle path now goes round while
   the refresh is due (`dm_rule_meta_refresh_due`).
-- [ ] [BUG][P2] Typed-ahead console input past about 256 bytes is lost. Lines
-  typed in one write faster than the shell runs them stop arriving after
-  roughly 250 bytes -- three 77-byte `echo` lines and part of a fourth -- and
-  the rest never reaches the shell, on x86_64 (16550) and aarch64 (PL011)
-  alike, so the limit is in the shared path (serial driver ring -> vt slot
-  input -> cli), not a UART. Reproduce by sending twenty `echo burstNN <60 x>`
-  lines in one QemuSession.send() and expecting every output line; it was a
-  candidate regression test for the PL011 receive race and failed for this
-  reason instead. Find which buffer drops instead of holding, and give it
-  backpressure rather than a larger size.
-- [ ] [BUG][P2] The CLI can lose the ability to resolve ANY command mid-session:
-  after two successful `blkinfo` execs it answered `no such command found:
-  blkinfo` to every later attempt, permanently and within 20 ms — too fast to be
-  a timed-out FS request. Captured once under `wasm3_smp` in the filesystem
-  battery (run 33324196644 job 99291355777, `test_virtio_blk`), green on the
-  rerun of the same commit and on 8 local runs (1, 4 and 16 vCPU), so it is
-  load-dependent, not deterministic.
+- [ ] [BUG][P2] Moved to #268: Typed-ahead console input past about 256 bytes is lost
+- [ ] [BUG][P2] Moved to #269: The CLI can lose the ability to resolve ANY command mid-session
 
-  `cli_resolve_exec_path` fails only when every PATH candidate's `fopen` fails,
-  and `open()` fails fast when `libc_fs_stage_path` cannot acquire a transfer
-  buffer — so the suspect is a per-context transfer-buffer leak on the exec
-  path, not the FS lookup itself. `g_pending_spawn_bid` is released when the
-  PENDING_EXEC reply arrives (`cli.c`); an exec whose reply is dropped or
-  mismatched leaks its buffer, and the CLI acquires one per exec. Confirm by
-  counting a context's live buffers across execs before changing anything.
-
-- [ ] [BUG][P2] `gfx-smoke` can page-fault the kernel inside WARP's linear-memory
-  growth. Captured once locally on `warp_smp` (`run-qemu-test`, 4 vCPU) right
-  after `[test] gfx smoke visible done`, green on 4 further runs of the same
-  tree, so it is load-dependent rather than deterministic.
-
-  The fault is a kernel `#PF` with `err=0` (a not-present read) at
-  `cr2=0xffffffff84746000`, inside `memcpy` called from `warp_krealloc` —
-  `ActiveMemoryManager::probe` → `ensureLinearSize` → `ensureCapacityForLinearSize`
-  → `ExtendableMemory::extensionRequest` → `WasmModule::runtimeMemoryAllocFnc`.
-  So the guest asked to grow its linear memory and the copy into the new
-  allocation walked off the end of a mapping, which points at the reallocation
-  itself rather than at anything gfx-specific; `gfx-smoke` is simply the guest
-  that grows.
-
-  Note this is the reserve-then-commit linmem path (`architecture/06`), which is
-  supposed to make a grow non-relocating — a `krealloc` + `memcpy` in the growth
-  path is itself worth explaining before diagnosing the fault. A second CPU was
-  concurrently in `warp_sync_linmem_for_pid`, which is where to look first.
+- [ ] [BUG][P2] Moved to #270: `gfx-smoke` can page-fault the kernel inside WARP's linear-memory growth
 
 - [x] [FEATURE][P2] Back the VFS root with a real filesystem (a tmpfs), so a mount
   point is a DIRECTORY rather than a reserved top-level name. DONE.
@@ -2016,24 +1327,7 @@ Source: `architecture/19-virtual-terminal.md`,
     driver can call after answering DONE, which no driver has today.
     (`src/services/fs_manager/fs_manager.c`, the TODO above `handle_unmount_req`.)
 
-- [ ] [TEST][P2] The overlay-unmap fix (`de9bc5e71e`) has a GUARD, not a
-  demonstration. `tests/test_gfx_surface_recycle.py` asserts the mechanism and
-  the consequence on a graphical boot, but it passes against a tree with the fix
-  reverted, so it has never been shown to fail.
-
-  The precondition is why: only SLOT-BACKED linear memory is affected, and a
-  block moves into a dedicated VA slot only on its first page-backed grow
-  (`warp_linmem_move`, `src/kernel/warp/shim.cpp`). The reserve hint used to be
-  one global that a concurrent spawn could overwrite, so slot-backing depended
-  on startup order; it is per pid now, and a block that cannot move is refused
-  rather than relocated, so slot-backing depends only on whether the app grows.
-
-  A deterministic test needs an app whose linmem is FORCED onto a slot, then
-  mapping and unmapping an overlay over it and mapping again. `surface_attach`'s
-  remap stage is that shape already and passes either way, because that app is
-  not slot-backed: make it grow its linear memory before the overlay
-  (`examples/c/linmem_hold` shows the grow) and the case becomes a real
-  regression test on any machine.
+- [ ] [TEST][P2] Moved to #271: The overlay-unmap fix (`de9bc5e71e`) has a GUARD, not a demonstration
 
 - [ ] [CLEANUP][P3] libui returns bare -1 for real failures, so an app can say a
   UI call failed and not why. 63 sites across 20 functions in
@@ -2107,36 +1401,7 @@ Source: `architecture/19-virtual-terminal.md`,
   waiters from the same place. Pinned by `test_ipc` H8 (a hangup wakes a parked
   receiver).
 
-- [ ] [REFACTOR][P2] Remove the PROCESS_MAX_COUNT ceiling without giving up slot
-  stability. The count is a compile-time guess a boot has to fit under, and it has
-  already cost one regression: at 48 the ring3 boot tree sat exactly on it, so
-  adding one long-lived driver broke `run-qemu-ring3-test`. Raising it to 64 buys
-  time, not a fix.
-
-  An id-map is NOT the replacement. `g_processes[]` is not a fixed array for
-  lookup speed -- it is fixed so that a POINTER into it stays valid:
-  `process_find_by_pid` runs LOCK-FREE in the dispatch hot path, and
-  `cpu_local()->current_process` caches a raw `process_t*` across operations. A
-  container that rehashes or reallocates breaks exactly that, which is the hard
-  half; the lookup is the easy half.
-
-  The reach is also wider than the process table. Nine files size a PARALLEL
-  slot-indexed table from the same macro -- `wasm3/link.c` (`g_wasm_last_slots`,
-  `g_wasm_block_slots`, `g_wasm_fs_peer_slots`), `wasm3/shim.c`, `wasm_driver.c`,
-  `warp/link.cpp` (`PROCESS_MAX_COUNT * 32` overlay slots), `syscall.c`,
-  `native_driver.c` -- so swapping the process table alone fixes the wrong half
-  and leaves every one of those still bounded.
-
-  The shape that keeps the invariants is CHUNKED slabs, the pattern
-  `fs_manager`'s client-state list already uses in this tree: a chunk is
-  allocated once from `kmem_alloc` and never moves, so pointers stay valid and the
-  lock-free reader survives, while the table grows on demand. The per-runtime
-  parallel tables want folding into the process record (or into their own chunk
-  list) in the same pass, which is what makes this a piece of work rather than a
-  one-liner.
-
-  Mitigated meanwhile: `process_find_slot` reports the table filling at 3/4
-  occupancy and reports exhaustion, so the ceiling warns before it bites.
+- [ ] [REFACTOR][P2] Moved to #272: Remove the PROCESS_MAX_COUNT ceiling without giving up slot stability
 
 - [ ] [BUG][P3] A refused service-class claim gets NO REPLY, so the registering
   driver blocks in its bring-up call forever instead of learning it lost. The
@@ -2186,13 +1451,7 @@ VT I/O-multiplexer phase 5 (remaining; phases 0–4 shipped):
   by `test_device_manager_block_rules` (a driver that never comes up does not
   starve the queue) and `tests/test_serial_second_uart.py` (both UARTs served,
   console input intact).
-- [ ] [CLEANUP][P2] Convert the boundary-crossing bare `-1`s left in the files the
-  console-routing change touched: `src/kernel/native_driver.c` (the `nd_*` driver
-  API returns, ~40 sites), `src/kernel/serial.c` (`serial_read_char` and the
-  remote-read helpers), `src/services/vt/vt_main.c` (~27, mostly internal; check
-  which reach an IPC reply), and `src/services/cli/cli.c` (~78, mostly internal
-  helpers). Left out of that change because converting ~150 sites would have
-  buried it; `nd_console_write` and `klog_register_ring` were converted.
+- [ ] [CLEANUP][P2] Moved to #273: Convert the bare `-1`s left in the files the console-routing change touched
 - [ ] [CLEANUP][P3] Delete `console_ring_t` and the plumbing that fills it now that nothing
   drains it: the kernel producer (`src/kernel/serial.c` `serial_ring_write`,
   `serial_console_ring_id`, `serial_console_ring_ptr`), the native driver API's
@@ -2221,26 +1480,18 @@ Other graphics/VT/UI:
   migration: `ui_font_ensure_buffer` and the compositor's `ensure_font_buffer`
   both release the previous buffer before publishing the new one, and the
   release cascade-revokes its borrow, so neither an id nor a grant is stranded.
-- [ ] [ENHANCEMENT][P2] Make `libui`, font-service, and compositor allocation/index arithmetic
-  overflow-safe: validate dimensions before multiplication, compute buffer
-  indexes in `usize`, and cap growth before capacity doubling.
+- [ ] [ENHANCEMENT][P2] Moved to #274: Make `libui`, font-service, and compositor allocation/index arithmetic overflow-safe
 - [x] [FEATURE][P2] Add an explicit mode-set / update-framebuffer-info path for runtime
   mode changes. Done: after its adapter accepts a mode the framebuffer driver
   reports it through the native API's `framebuffer_set_geometry`
   (`framebuffer_set_geometry`, `src/kernel/framebuffer.c`; only the registered
   framebuffer driver may), so the compositor, which remaps from the kernel's
   framebuffer info, follows the change (`tests/test_ramfb_mode.py`).
-- [ ] [ENHANCEMENT][P2] Make VT cell/reply/replay writes robust under framebuffer backpressure;
-  they are best-effort today and drop on persistent queue-full
-  (`src/services/vt/vt_main.c:244,287,892`).
+- [ ] [ENHANCEMENT][P2] Moved to #275: Make VT cell/reply/replay writes robust under framebuffer backpressure
 - [ ] [BUG][P1] Moved to #156: Rapid TTY switching duplicates or misaligns the prompt
-- [ ] [FEATURE][P2] Add a real WASM link step to the AssemblyScript `libui` build (currently a
-  stub — `src/libui/assemblyscript/libui.ts:133`).
-- [ ] [ENHANCEMENT][P2] Add script-engine diagnostics for unclosed `if` blocks (the EOF
-  `total_depth > 0` warn path is a no-op) and preserve the documented `script`
-  vs `source` environment-scope semantics.
-- [ ] [FEATURE][P2] Expand VT behavior only from an explicit compatibility need: richer ANSI,
-  UTF-8, scrollback, or input APIs should each include focused behavioral tests.
+- [ ] [FEATURE][P2] Moved to #276: Add a real WASM link step to the AssemblyScript `libui` build
+- [ ] [ENHANCEMENT][P2] Moved to #277: Script engine: diagnose unclosed `if` blocks and keep `script`/`source` scope semantics
+- [ ] [FEATURE][P2] Moved to #278: Expand VT behavior only from an explicit compatibility need
 
 
 - [ ] [BUG][P1] Moved to #157: Type-check `ui_component_set_text`
@@ -2261,10 +1512,7 @@ Other graphics/VT/UI:
 - [ ] [BUG][P1] Moved to #160: Type-check `ui_component_text_len`
 - [ ] [BUG][P1] Moved to #161: Make "no selection" representable
 - [ ] [BUG][P1] Moved to #162: Reopen a menu popup when its entries change without changing the child count
-- [ ] [ENHANCEMENT][P2] Split `ui_component_list_append`'s return: it yields a row
-  index for LIST_VIEW/TREE_VIEW/DROPDOWN but a component id for MENU_ITEM, two
-  incompatible non-negative domains a caller cannot tell apart
-  (`src/libui/include/wasmos/libui.h`).
+- [ ] [ENHANCEMENT][P2] Moved to #279: Split `ui_component_list_append`'s return
 
 - [x] [BUG][P1] WARP's `xfer_buffer_read` and `xfer_buffer_write` host calls
   check `offset + len` in 32 bits (`src/kernel/warp/link.cpp`), so a guest
@@ -2291,10 +1539,7 @@ Other graphics/VT/UI:
   pending writes; `tests/unit/test_libc_stream.c` counts the read/write/lseek
   calls. `tests/test_doom.py` (boot, first frame, 35 frames, keys) now passes in
   25 s under HVF.
-- [ ] [BUG][P2] Doom's F2 (save), F3 (load) and F4 (volume) never arrive: on vt-0
-  the vt takes F2..F4 as slot-switch hotkeys before forwarding
-  (`vt_handle_key_notify`), so a gfx app cannot bind them. The menu reaches the
-  same functions.
+- [ ] [BUG][P2] Moved to #280: Doom's F2 (save), F3 (load) and F4 (volume) never arrive
 - [ ] [ENHANCEMENT][P3] Doom does not survive a compositor restart: it follows the
   "gfx" name only until the first bind (`examples/c/doom/doom_wasmos.c`,
   `on_gfx_bound`), so a restarted compositor leaves it presenting to a dead
@@ -2323,16 +1568,8 @@ Other graphics/VT/UI:
   window's position (`GFX_IPC_LIST_WINDOWS` answers id and owner only), so the
   port cannot remember it. A window-geometry query, or the compositor's own
   maximize/restore exposed as a request, would let it.
-- [ ] [TEST][P2] Run `tests/test_doom.py` under wasm3. The engine's render loop
-  makes no host call for whole frames, and a wasm3 guest is not preempted
-  between host calls, so on a single-CPU wasm3 tree Doom can hold its CPU for a
-  frame at a time. Only the aarch64 WARP SMP tree has run it.
-- [ ] [TEST][P2] Check the other languages' allocators against a non-contiguous
-  `memory.grow`. Since a WARP overlay window is committed above the module's
-  formal size, the next `memory.grow` returns pages above the window, not where
-  the allocator's last pages ended. libc's `malloc` handles it
-  (2026-11-30-heap-grows-through-overlay); the Rust, Zig, TinyGo and
-  AssemblyScript allocators have not been checked.
+- [ ] [TEST][P2] Moved to #281: Run `tests/test_doom.py` under wasm3
+- [ ] [TEST][P2] Moved to #282: Check the other languages' allocators against a non-contiguous `memory.grow`
 
 ## arm64 Port
 
@@ -2371,14 +1608,7 @@ and the reason it prints names what is missing. Read
   (`aarch64_serror_classify`, `src/kernel/arch/aarch64/serror_aarch64.c`;
   `tests/unit/test_serror_aarch64.c`, Regression: 2026-12-04-serror-ce-panics).
   Found by the PR #107 review.
-- [ ] [FEATURE][P2] End only the process behind an uncorrected SError taken
-  from EL0 on aarch64, instead of panicking (`aarch64_exception` TODO,
-  `src/kernel/arch/aarch64/cpu_aarch64.c`) -- for example an asynchronous
-  external abort on a device or DMA window the process was granted. The error
-  is asynchronous, so the process current when it is taken need not be the one
-  that caused it; attributing it needs error synchronization at exception entry
-  (IESB, or an ESB in the vectors) or the address in the RAS error record.
-  QEMU `virt` raises no RAS SErrors, so the path is reachable only on hardware.
+- [ ] [FEATURE][P2] Moved to #283: aarch64: end only the offending process on an uncorrected SError from EL0
 - [ ] [FEATURE][P3] virtio-tablet (absolute pointer): `virtio_input` refuses a
   device with only absolute axes, because `MOUSE_IPC_MOVE_NOTIFY` carries
   relative 8-bit deltas only. A tablet needs an absolute pointer event.
@@ -2407,10 +1637,7 @@ and the reason it prints names what is missing. Read
   the blit-only scanout for the largest listed mode. `test_virtio_gpu`
   (`VirtioGpuModeTest`) covers modes below and above the boot mode on both
   machines; `test_vt_mode_regrid` runs on aarch64's virtio GPU.
-- [ ] [FEATURE][P2] virtio-gpu 3D (VIRGL / venus contexts): the `display`
-  service grows into the GPU service the compositor submits command streams to
-  -- the seam for forwarding the compositor's draw lists (see the compositor
-  entry above).
+- [ ] [FEATURE][P2] Moved to #284: virtio-gpu 3D (VIRGL / venus contexts)
 - [x] [TEST][P2] The storage tests run on aarch64. Where there is no IDE the
   harness attaches the ESP, the `/user` image and the WFS image as virtio-blk
   at pinned slots (`BOOT_/USER_/WFS_VIRTIO_BLK_ADDR`), and `storage_layout()`
@@ -2434,10 +1661,7 @@ and the reason it prints names what is missing. Read
   loader reads and passes in `boot_info` (version 8) so the kernel's first byte
   goes to it (`tests/test_aarch64_firmware_discovery.py`,
   `tests/unit/test_acpi_tables_aarch64.c`).
-- [ ] [FEATURE][P2] PCI INTx routing on aarch64 from the host bridge's ACPI
-  `_PRT` instead of QEMU `virt`'s fixed swizzle (`pci_cfg_aarch64.c` TODO). The
-  `_PRT` is AML in the DSDT, so this needs an AML interpreter in the kernel or
-  acpi-bus.
+- [ ] [FEATURE][P2] Moved to #285: aarch64: route PCI INTx from the host bridge's ACPI `_PRT`
 - [ ] [ENHANCEMENT][P3] Map aarch64 platform devices above the direct map's
   device GiB (`KERNEL_DIRECT_MAP_DEVICE_BYTES`): a GIC there is refused at boot,
   and an ITS or a console UART there is left unused (`gic_aarch64.c`,
@@ -2558,20 +1782,8 @@ Source: `architecture/25-diagnostics-status.md`,
 
 - [ ] [TEST][P2] Add behavioral regression coverage with every new subsystem contract;
   reject source-text assertions.
-- [ ] [CLEANUP][P2] Reconcile the diverged duplicate headers
-  `src/libc/include/wasmos/{mutex,rtc_ipc}.h` and
-  `src/libsys/wasm/include/wasmos/{mutex,rtc_ipc}.h`. The SDK sysroot ships
-  libc's copy (include-search order; `scripts/sdk_stage.py` TODO), so a libsys
-  object and an SDK app can see different declarations under one name.
-- [ ] [BUG][P2] Host unit tests do not rebuild when a header they reach only
-  through `-iquote` or a relative `#include "../.."` changes:
-  `tests/unit/BUILD.py` `_inputs` tracks the listed sources and the headers
-  under `-I<dir>` arguments only (multi-source commands get no depfile). A
-  changed `wasmos_driver_abi.h` left `test_supervisor_unit` running its old
-  binary and reporting ok while its source no longer compiled. Track
-  `-iquote`/`-include` arguments and the quoted includes of every listed
-  source (or give each suite a depfile), with a regression test that a header
-  edit rebuilds the suite.
+- [ ] [CLEANUP][P2] Moved to #286: Reconcile the diverged duplicate `mutex.h` and `rtc_ipc.h` headers in libc and libsys
+- [ ] [BUG][P2] Moved to #287: Host unit tests do not rebuild when an `-iquote` or relative-include header changes
 - [x] [BUG][P2] Find why a `date` request to the rtc goes unanswered on WARP SMP
   (`test_app_churn`: "run N: date produced no result"). Root cause: the
   AssemblyScript `EventLoop.rearmMessage()` settled the message future from the
@@ -2600,16 +1812,7 @@ Source: `architecture/25-diagnostics-status.md`,
   `ipc_send`, whose result `serveRequest` ignores. Suspects: the per-pid
   last-message slot read by `ipc_last_field` racing on SMP, and the loop's
   intent match by request id alone (`date` always uses `req=2`).
-- [ ] [FEATURE][P2] Finish the toolchain SDK's remaining Stage 1 milestones
-  (`docs/toolchain.md`): build `compiler-rt` builtins for wasm32 if a guest ever
-  needs `__int128` — measured to be the ONLY shape that needs them, reaching eight
-  symbols (`__multi3`, `__udivti3`, `__divti3`, `__umodti3`, `__modti3`,
-  `__fixdfti`, `__fixunsdfti`, `__floatuntidf`); 64-bit arithmetic and float
-  conversions are native wasm instructions and need nothing, nothing in tree uses
-  `__int128`, and `tests/test_sdk_arithmetic.py` pins that boundary, so this is a
-  gap to close on demand rather than a missing piece; and ship a standalone SDK
-  build that does not borrow the host LLVM. Stage 2 (a native
-  `wasm32-unknown-wasmos` LLVM triple) follows those.
+- [ ] [FEATURE][P2] Moved to #288: Finish the toolchain SDK's remaining Stage 1 milestones
 - [ ] [ENHANCEMENT][P3] Guest builds are not reproducible across hosts: clang's
   wasm driver runs Binaryen `wasm-opt` after every link at `-O*` if one is on
   `PATH` (for example `node_modules/.bin`), and skips it otherwise, so the same
@@ -2636,15 +1839,7 @@ Source: `architecture/25-diagnostics-status.md`,
   prompted this is gone: `examples/rust/hello` builds through `wasmos-rustc` now, so
   it takes the same small-stack layout as an SDK-built module and passes the check
   where it used to fail it.)
-- [ ] [BUG][P2] `wasmos-rustc`, `wasmos-zig` and `wasmos-tinygo` drop every argument
-  that is not a source file of their language or a `.c` file, without a diagnostic,
-  so `-lmonocypher` (or any `-l`/`-L`/`.a`) never reaches the link and the app fails
-  later with undefined symbols. The SDK's `libmonocypher.a` is therefore usable from
-  C and C++ only. Pass library arguments through (`-C link-arg=` for Rust, the
-  `zig build-exe` command line for Zig, the generated target file's `ldflags` for
-  TinyGo), reject anything else by name, and ship a Rust `extern "C"` module for
-  Monocypher. AssemblyScript has no link step and is out of reach of a static
-  library.
+- [ ] [BUG][P2] Moved to #289: `wasmos-rustc`/`-zig`/`-tinygo` silently drop `-l`/`-L`/`.a` arguments
 - [ ] [TEST][P3] Run the SDK's *compilers* on Linux. The wrappers themselves are
   covered: all eight parse and run their argument handling, manifest reading and
   path resolution under busybox `ash`/`awk` on Linux (harsher than CI's `dash`),
@@ -2653,97 +1848,28 @@ Source: `architecture/25-diagnostics-status.md`,
   builds `run-qemu-test`, and each SDK smoke app is a dependency of the kernel
   target, so the first CI run of this branch is that check — it just has not run
   yet.
-- [ ] [TEST][P2] Give the host suite a way to test wasm32-only libc behaviour.
-  Some defects are invisible on the host by construction: `%lld`/`%llx` truncated
-  to 32 bits because `vsnprintf` cast `long long` through `long`, which is 64-bit
-  on the host and 32-bit on wasm32, so `test_libc_stdio.c`'s existing `%lld`
-  cases passed throughout and the fix is verified by inspection alone. The only
-  wasm32 coverage today is `test_go_abi_sizes.c`, which is `-fsyntax-only` and
-  therefore limited to `_Static_assert`. A runtime harness would need a C module
-  compiled `--target=wasm32` and executed — node with a stub import table, as
-  `tests/unit/{as,go}/run_*_test.mjs` already do for those languages, is the
-  cheapest route and would serve every future bug of this class.
-- [ ] [TEST][P2] Cover `fread`/`fwrite`. Both were fixed (short reads no longer
-  report EOF, short writes now raise the error flag) with no test, because a
-  `FILE` here is backed by an fd whose `read`/`write` go through FS IPC, and the
-  host suite has no stub for that layer. A fake backend would also make the
-  console-vs-file split testable, which is where the remaining `read`/`write`
-  ABI-limit item lives (`src/libc/src/unistd.c`).
-- [ ] [TEST][P2] Add focused stress/negative tests for TLB shootdown, service restart,
-  futures cancellation, virtio-serial transport, networking link-down/restart,
-  and new DMA paths.
-- [ ] [TEST][P2] Add graphical input-injection tests only after virtio-serial transport is
-  usable; use distinct sockets and never run QEMU sessions in parallel.
-- [ ] [ENHANCEMENT][P2] Make `scripts/quality.sh:235` clang-tidy lint C++ sources
-  (missing `--extra-arg` flags).
+- [ ] [TEST][P2] Moved to #290: Give the host suite a way to test wasm32-only libc behaviour
+- [ ] [TEST][P2] Moved to #291: Cover `fread`/`fwrite`
+- [ ] [TEST][P2] Moved to #292: Add stress/negative tests for shootdown, restart, cancellation, link-down and DMA paths
+- [ ] [TEST][P2] Moved to #293: Add graphical input-injection tests on virtio-serial
+- [ ] [ENHANCEMENT][P2] Moved to #294: Make `scripts/quality.sh` clang-tidy lint C++ sources
 - [ ] [DOCS][P2] Keep architecture documents authoritative for design, `STATUS.md` concise
   for current behavior, and this file limited to unfinished work.
 
 
-- [ ] [TEST][P2] Restore coverage for the cases whose assertions no longer reach the
-  documented scenario: the `sched_timeout_arm` 0-to-1 coercion is unreachable
-  through `sched_event_wait` (`tests/unit/test_sched_event.c:312` `FIXME`);
-  `test_malloc_overflow` cannot distinguish overflow handling from a heap the
-  harness stubs dead (`tests/unit/test_libc_stdlib.c:89` `FIXME`); the P5
-  work-steal case is pinned against the opposite field from the one the
-  scheduler reads (`tests/unit/test_sched_runqueue.c:1450` `FIXME`); the libui
-  key-decode clamp case reaches only the lower bound; `test_ipc.c` S4 duplicates
-  Q10 rather than exhausting the select table.
-- [ ] [TEST][P2] Align `stubs_native_libsys.c`'s `str_copy_bytes` with the real one. The
-  stub accepts `src_len == 0` where `src/libc/src/string.c` refuses it, and
-  `libsys_native.c` branches on that return, so host and target disagree
-  (`tests/unit/stubs_native_libsys.c:7` `FIXME`).
-- [ ] [TEST][P2] Correct the `user_mutex_user_try_lock`/`_unlock` stub arity. The stubs take
-  2 parameters; `user_mutex.h` declares 4 and `syscall.c` calls with 4. It
-  compiles only because the test never includes the header
-  (`tests/unit/test_syscall_ipc.c`).
-- [ ] [TEST][P2] Wire up or delete `tests/unit/include/spinlock.h`. Nothing includes it, so
-  `-DWASMOS_TEST_USE_REAL_SPINLOCK_DECLS` has no effect
-  (`tests/unit/include/spinlock.h:11` `TODO`).
-- [ ] [TEST][P2] Make the threading selftest's join markers reflect what they name. Three
-  markers are emitted from the wait/kill result, so a broken join-after-kill
-  still prints "ok" (`src/kernel/kernel_threading_selftest_runtime.c:320`
-  `FIXME`).
+- [ ] [TEST][P2] Moved to #295: Restore coverage for cases whose assertions no longer reach the documented scenario
+- [ ] [TEST][P2] Moved to #296: Align `stubs_native_libsys.c`'s `str_copy_bytes` with the real one
+- [ ] [TEST][P2] Moved to #297: Correct the `user_mutex_user_try_lock`/`_unlock` stub arity
+- [ ] [TEST][P2] Moved to #298: Wire up or delete `tests/unit/include/spinlock.h`
+- [ ] [TEST][P2] Moved to #299: Make the threading selftest's join markers reflect what they name
 
 
-- [ ] [TEST][P2] Make `stubs_xfer_buffer_platform.c`'s `pfa_free_pages` model the
-  real allocator. It is a total no-op, so both leaks and double-frees are
-  invisible to every test built on it.
-- [ ] [TEST][P2] Distinguish the `_noirq` spinlock forms in `stubs_spinlock.c`. On
-  the host lock/unlock and their `_noirq` variants are interchangeable, so a
-  mispaired acquire/release passes in tests and corrupts the preempt depth on
-  target.
-- [ ] [TEST][P2] Close the gaps in `tests/unit/include/sched_event.h`: it is
-  layout-incompatible with the kernel struct (`wait_list` replaced by a pthread
-  mutex/condvar), ignores `timeout_ms` so no timed-wait path is covered, and
-  loses a wake raised before a waiter parks -- something the kernel's
-  under-lock enqueue cannot do.
-- [ ] [TEST][P2] Make `test_hostcall_ipc.cpp`'s timed-select rows actually reach a
-  deadline. `timer_ticks()` is frozen and nothing calls `sched_timeout_check`,
-  so `WASMOS_TIMEOUT` arrives via the spurious-wake path instead.
+- [ ] [TEST][P2] Moved to #300: Make `stubs_xfer_buffer_platform.c`'s `pfa_free_pages` model the real allocator
+- [ ] [TEST][P2] Moved to #301: Distinguish the `_noirq` spinlock forms in `stubs_spinlock.c`
+- [ ] [TEST][P2] Moved to #302: Close the gaps in `tests/unit/include/sched_event.h`
+- [ ] [TEST][P2] Moved to #303: Make `test_hostcall_ipc.cpp`'s timed-select rows actually reach a deadline
 
-- [ ] [TEST][P2] Make `run-qemu-sched-stress-test` actually spread across CPUs, or
-  stop claiming it does. Its pass condition is only "every worker finished with
-  no orphans"; the summary line reports `cpus=`/`mask=` and nothing checks them.
-  Observed over three runs with `online=4` every time: `cpus=3`, then `cpus=2
-  mask=0x9` (CPUs 0 and 3) under `warp_smp`, and `cpus=1` under `wasm3_smp` --
-  that last run forwarded all 2048 tokens on a single CPU and exercised no
-  cross-CPU path at all.
-
-  The cause is structural, not luck. The ring is a strict hand-off: each
-  `ipc_send_from` wakes the next worker, and `sched_wake_thread` enqueues a woken
-  thread on the **waking** CPU's queue (`src/kernel/sched_thread.c:634`), with
-  `WASMOS_SCHED_CALLER_CPU_BIAS` (Kconfig, `default y`, `Kconfig:73`) also
-  rewriting `last_cpu` to the waker's CPU. A token therefore follows whichever
-  CPU currently holds it, and only work stealing moves it. With
-  `SMP_STRESS_TOKENS` (4) at most equal to the core count, the ring can sit
-  entirely on one CPU while satisfying every assertion.
-
-  So the fix is not just asserting `cpus > 1` -- that would make a green gate red
-  without making it test more. Raising the token count above the core count, or
-  giving workers disjoint affinity, is what would force the migration path;
-  measure across configs and repeated boots first
-  (`src/kernel/kernel_sched_smp_stress_runtime.c:140`).
+- [ ] [TEST][P2] Moved to #304: Make `run-qemu-sched-stress-test` spread across CPUs, or stop claiming it does
 
 - [ ] [BUG][P1] Moved to #163: Confirm the SMP scheduler stress panic stays fixed
 
@@ -2766,26 +1892,8 @@ Source: `architecture/25-diagnostics-status.md`,
   itself was verified; only the messages are wrong. A follow-up note commit is
   preferable to a history rewrite.
 
-- [ ] [ENHANCEMENT][P2] Make the build configuration say what it is, or refuse.
-  Two related traps, both of which have already cost a session by testing the
-  wrong runtime:
-  - `-DWASMOS_WASM_RUNTIME_*` on the command line LOSES to a `.config` already
-    seeded in the build directory, because kconfig FORCEs the cached value
-    afterwards. Consistent with the documentation, but the flag silently does
-    nothing rather than erroring.
-  - A build tree seeded from the base defconfig ends up with a `.config` that does
-    not describe its own runtime (the cache retains the previous value). Trees
-    seeded from a runtime-bearing defconfig are correct.
-
-  Either make the explicit flag win, or fail the configure step when it disagrees
-  with the cached value. Until then the only reliable check is the `runtime=` boot
-  marker plus `nm` on the staged `kernel.elf`
-  (`skills/wasmos-build-and-run/SKILL.md`).
+- [ ] [ENHANCEMENT][P2] Moved to #305: Make the build configuration say what it is, or refuse
 
 - [ ] [TEST][P1] Moved to #167: Give the host unit gate a per-test timeout
 
-- [ ] [TEST][P2] Investigate the `ps tree` flake under the 64-test CLI suite. It
-  passes in isolation in ~12 s and the suite went green on a re-run, so it is
-  order- or timing-dependent rather than broken. Uninvestigated; the value is in
-  finding out whether it shares a cause with the other intermittent CLI-suite
-  failures rather than in the case itself.
+- [ ] [TEST][P2] Moved to #306: Investigate the `ps tree` flake under the 64-test CLI suite

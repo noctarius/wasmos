@@ -49,6 +49,7 @@ NOT_STANDALONE = {
     **{
         os.path.join("wasmos", f"libui_{part}.h"): "wasmos/libui.h"
         for part in (
+            "breadcrumb",
             "button",
             "checkbox",
             "dropdown",
@@ -57,6 +58,7 @@ NOT_STANDALONE = {
             "menu_bar",
             "menu_item",
             "row",
+            "rows",
             "scroll_view",
             "text",
             "text_input",

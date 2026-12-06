@@ -803,9 +803,7 @@ The kinds, the three rules above and per-slot geometry are implemented in
 `src/services/vt/vt_slots.c` (`vt_slot_kind_t`, `vt_slot_may_show`,
 `vt_slot_may_bind_serial`, `vt_slot_wants_lazy_cli`, `vt_slot_regrid`,
 `vt_slots_follow_framebuffer`; `tests/unit/test_vt_slots.c`), and `ctty` and
-the console-ring slot are 32 bits wide. No request allocates a `PSEUDO` slot
-yet, and a record for a slot the table does not hold is still shown as kernel
-log on vt-1; dropping it comes with closing a pseudo slot.
+the console-ring slot are 32 bits wide.
 - A `PSEUDO` slot has its own geometry, set by its master. A framebuffer
   `GEOMETRY_CHANGED` re-lays the `GUI` and `TEXT` slots only.
 
@@ -854,14 +852,24 @@ carry only identities:
 
 Failures answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`,
 `PTY_NOT_OWNER`, `PTY_NOT_PSEUDO`, `PTY_BAD_GRID`, `PTY_NOT_ATTACHED`,
-`PTY_BAD_INPUT`, or `BAD_TTY_ID` for a slot that does not exist. The opcodes,
-codes and layouts are defined; the vt does not serve them yet.
+`PTY_BAD_INPUT`, or `BAD_TTY_ID` for a slot that does not exist. The vt
+serves `VT_PTY_OPEN_REQ` and `VT_PTY_CLOSE_REQ`, with ownership, the per-master
+quota and the master's end (`vt_slots_open_pseudo`, `vt_slots_pty_lookup`,
+`vt_slots_close_pseudo`, `vt_slots_release_owner` in
+`src/services/vt/vt_slots.c`); attach, fetch, dirty and input are defined but
+not served yet.
 
-- **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot. Every other
-  `VT_PTY_*` request for it from another process is refused with a packed
-  permission error, so one program cannot type into another's session. The
-  master's end reaches the vt as `WASMOS_IPC_HANGUP` (doc 09, "Peer Hangup")
-  and is handled as `VT_PTY_CLOSE`.
+- **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot: the vt
+  records the context that owns the request's source endpoint, which the kernel
+  has verified belongs to the sender (doc 09), so a master may use any of its
+  endpoints. Every other `VT_PTY_*` request for it from another process is
+  refused with `PTY_NOT_OWNER`, so one program cannot type into another's
+  session. One master holds at most `VT_PTY_PER_OWNER_MAX` pseudo slots, since
+  each costs the vt a full grid; past that `VT_PTY_OPEN` fails with
+  `PTY_NO_SLOT`. The master's end reaches the vt as `WASMOS_IPC_HANGUP` (doc
+  09, "Peer Hangup") -- owed to the master because the vt replied to its
+  `VT_PTY_OPEN` -- and closes every pseudo slot that context owns, as
+  `VT_PTY_CLOSE` does.
 - **Grid exchange.** The master is the client of every `VT_PTY_*` exchange, so
   the master owns the grid buffer and lends it to the vt with WRITE access
   (doc 12, "The object / owner / borrow model"). This is the reverse of
@@ -885,8 +893,11 @@ codes and layouts are defined; the vt does not serve them yet.
   the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager
   refuses a pin to a pseudo slot the requester does not own, without a
   synchronous call to the vt.
-- **Close.** `VT_PTY_CLOSE` hangs up the slot's reader and writer; the shell's
-  next read fails and it exits. The slot is freed at once.
+- **Close.** `VT_PTY_CLOSE` frees the slot at once, then hangs up its reader
+  and writer: each gets one last `VT_IPC_INPUT_NOTIFY`, its `VT_IPC_READ_REQ`
+  for the slot fails with `BAD_TTY_ID`, and the shell exits. A process the
+  session started keeps running; its output names a slot the table no longer
+  holds and is dropped.
 
 The first master is the graphical terminal, a libui application that draws the
 grid in the monospaced font (`FONT_ID_ROBOTO_MONO`, doc 20) inside a compositor

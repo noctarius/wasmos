@@ -396,7 +396,10 @@ is push-driven:
    There is no poll-count loop and no `vt_read_backoff`.
 2. If a transient VT read error occurs (`rc < 0`) it is treated as "no char" and
    retried on the next wake (the endpoints are not torn down, and no serial
-   `wasmos_console_read()` fallback is used).
+   `wasmos_console_read()` fallback is used). The exception is a read the vt
+   refuses with `vt.BAD_TTY_ID`: the home slot no longer exists, which happens
+   only when its pseudo slot is closed (doc 19, "Pseudo Slots"), and the CLI
+   exits.
 3. When nothing is queued, the CLI blocks in `cli_idle_wait`
    (`wasmos_ipc_select_wait_timeout`) until the VT pushes `VT_IPC_INPUT_NOTIFY`
    (or the backstop interval elapses) — no yield-spin.

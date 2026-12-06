@@ -106,6 +106,51 @@ vt_slot_t* vt_slots_next(list_iter_t* it);
  * matches nothing. */
 vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
 
+/* ----------------------------------------------------------- pseudo slots
+ *
+ * A pseudo slot belongs to the master context that opened it (VT_PTY_OPEN_REQ):
+ * its header's owner_context_id. Every other VT_PTY_* request names the slot
+ * and is served only for that context. Context 0 is never a guest's, so the
+ * fixed slots, which the vt creates under its own owner id, are never a
+ * master's. docs/architecture/19-virtual-terminal.md, "Pseudo Slots". */
+
+/* Pseudo slots one master holds open at once. A starvation bound, not a
+ * capacity: each slot costs the vt a full grid (VT_SLOT_CELLS cells), so one
+ * master must not take the memory every other master would use. */
+#define VT_PTY_PER_OWNER_MAX 8u
+
+/* Told, once per distinct endpoint, that the pseudo slot `number` it read from
+ * or wrote to has been closed. */
+typedef void (*vt_slot_hangup_fn)(int32_t endpoint, uint32_t number, void* user);
+
+/* Open a pseudo slot owned by `owner_context_id`, at the default geometry and
+ * with no reader or writer. Returns it, or NULL with *out_status set to
+ * WASMOS_ERR_VT_PTY_NO_SLOT for context 0, an owner already holding
+ * VT_PTY_PER_OWNER_MAX pseudo slots, or a table or heap that cannot grow. */
+vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, int* out_status);
+
+/* The pseudo slot a VT_PTY_* request names by its IPC word, when
+ * `requester_context_id` owns it. Otherwise NULL with *out_status set to
+ * WASMOS_ERR_VT_BAD_TTY_ID (no such slot), WASMOS_ERR_VT_PTY_NOT_PSEUDO (a
+ * fixed slot) or WASMOS_ERR_VT_PTY_NOT_OWNER (another context's, or context
+ * 0). */
+vt_slot_t* vt_slots_pty_lookup(vt_slots_t* slots, int32_t word, uint32_t requester_context_id,
+                               int* out_status);
+
+/* Free pseudo slot `slot`, then hang up its reader and its writer through
+ * `hangup` (NULL for none), each distinct endpoint once, reader first. The slot
+ * is gone before `hangup` runs, so a read it provokes finds no slot. Its number
+ * is never handed out again (vt_slots_alloc). */
+void vt_slots_close_pseudo(vt_slots_t* slots, vt_slot_t* slot, vt_slot_hangup_fn hangup,
+                           void* user);
+
+/* Close every pseudo slot `owner_context_id` owns, as vt_slots_close_pseudo
+ * does, and return how many. A fixed slot is never closed. Idempotent: the
+ * hangup for an ended context may arrive more than once (doc 09, "Peer
+ * Hangup"). */
+uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
+                                vt_slot_hangup_fn hangup, void* user);
+
 /* Reset a slot's tty to its initial state (white on black, cursor visible,
  * cooked mode off, empty queues and history) and blank its grid, keeping the
  * grid allocation, the geometry, the slot number and the reader/writer

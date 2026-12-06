@@ -217,3 +217,73 @@ int vt_slots_follow_framebuffer(vt_slots_t* slots, uint16_t cols, uint16_t rows)
     }
     return WASMOS_OK;
 }
+
+vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, int* out_status) {
+    uint32_t held = 0;
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        if (slot->kind == VT_SLOT_PSEUDO && slot->header.owner_context_id == owner_context_id) {
+            held++;
+        }
+    }
+    vt_slot_t* slot = NULL;
+    if (owner_context_id != 0u && held < VT_PTY_PER_OWNER_MAX) {
+        slot = vt_slots_alloc(slots, owner_context_id, VT_SLOT_PSEUDO, NULL);
+    }
+    if (out_status) {
+        *out_status = slot ? WASMOS_OK : WASMOS_ERR_VT_PTY_NO_SLOT;
+    }
+    return slot;
+}
+
+vt_slot_t* vt_slots_pty_lookup(vt_slots_t* slots, int32_t word, uint32_t requester_context_id,
+                               int* out_status) {
+    int status = WASMOS_OK;
+    vt_slot_t* slot = vt_slots_from_ipc(slots, word);
+    if (!slot) {
+        status = WASMOS_ERR_VT_BAD_TTY_ID;
+    } else if (slot->kind != VT_SLOT_PSEUDO) {
+        status = WASMOS_ERR_VT_PTY_NOT_PSEUDO;
+    } else if (requester_context_id == 0u ||
+               slot->header.owner_context_id != requester_context_id) {
+        status = WASMOS_ERR_VT_PTY_NOT_OWNER;
+    }
+    if (out_status) {
+        *out_status = status;
+    }
+    return status == WASMOS_OK ? slot : NULL;
+}
+
+void vt_slots_close_pseudo(vt_slots_t* slots, vt_slot_t* slot, vt_slot_hangup_fn hangup,
+                           void* user) {
+    if (!slot || slot->kind != VT_SLOT_PSEUDO) {
+        return;
+    }
+    uint32_t number = slot->number;
+    int32_t reader = slot->reader_ep;
+    int32_t writer = slot->writer_ep;
+    (void)vt_slots_free(slots, number);
+    if (!hangup) {
+        return;
+    }
+    if (reader >= 0) {
+        hangup(reader, number, user);
+    }
+    if (writer >= 0 && writer != reader) {
+        hangup(writer, number, user);
+    }
+}
+
+uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
+                                vt_slot_hangup_fn hangup, void* user) {
+    uint32_t closed = 0;
+    list_iter_t it;
+    /* The walk survives freeing the slot it is on (vt_slots_first). */
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        if (slot->kind == VT_SLOT_PSEUDO && slot->header.owner_context_id == owner_context_id) {
+            vt_slots_close_pseudo(slots, slot, hangup, user);
+            closed++;
+        }
+    }
+    return closed;
+}

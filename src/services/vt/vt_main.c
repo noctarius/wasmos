@@ -221,6 +221,23 @@ static void vt_notify_reader(uint32_t tty_index) {
     }
 }
 
+/* Hang up a shell whose pseudo slot was closed (vt_slots_close_pseudo): one
+ * last VT_IPC_INPUT_NOTIFY makes it read, and the read of a slot that no
+ * longer exists fails with WASMOS_ERR_VT_BAD_TTY_ID, on which it exits. Slot
+ * numbers are never reused, so the read cannot reach a later slot. */
+static void vt_hangup_shell(int32_t endpoint, uint32_t number, void* user) {
+    (void)user;
+    (void)wasmos_ipc_send(endpoint, g_vt_ep, VT_IPC_INPUT_NOTIFY, 0, (int32_t)number, 0, 0, 0);
+}
+
+/* The context that owns `endpoint`, or 0 (never a guest's) when it has none.
+ * The kernel has verified that a request's source endpoint belongs to its
+ * sender (doc 09), so this names the process a request came from. */
+static uint32_t vt_context_of(int32_t endpoint) {
+    int32_t context = wasmos_ipc_endpoint_owner(endpoint);
+    return context > 0 ? (uint32_t)context : 0u;
+}
+
 static int vt_input_q_push(vt_tty_t* tty, uint8_t ch) {
     if (!tty) {
         return -1;
@@ -1648,9 +1665,14 @@ static void vt_drain_klog_ring(void) {
         const uint8_t* text = &record[VT_CONSOLE_RECORD_SLOT_BYTES];
         uint32_t text_len = (uint32_t)n - VT_CONSOLE_RECORD_SLOT_BYTES;
         vt_slot_t* target = slot == VT_CONSOLE_SLOT_KLOG ? 0 : vt_slots_get(&g_slots, slot);
+        if (!target && slot != VT_CONSOLE_SLOT_KLOG) {
+            /* A slot the table does not hold is a closed pseudo slot, written
+             * to by a process its session left behind: dropped, since slot
+             * numbers are never reused and nobody shows it any more. */
+            continue;
+        }
         if (!target) {
-            /* Kernel log, or a slot the table does not hold: vt-1 shows it as
-             * kernel log. */
+            /* Kernel log: vt-1 shows it. */
             vt_slot_t* klog = vt_slots_get(&g_slots, VT_KLOG_TTY);
             if (klog) {
                 vt_outmux_set_cols(&klog->outmux, klog->tty.cols);
@@ -2176,6 +2198,42 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
         break;
     }
 
+    case VT_PTY_OPEN_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        int status = WASMOS_OK;
+        vt_slot_t* slot = vt_slots_open_pseudo(&g_slots, vt_context_of(msg.source), &status);
+        if (!slot) {
+            (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
+            break;
+        }
+        /* The reply is also what makes the master's end reach the vt: a
+         * hangup is owed only to endpoints that were sent to (doc 09, "Peer
+         * Hangup"). A slot whose number never reached its master is closed. */
+        if (vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, (int32_t)slot->number, 0) !=
+            0) {
+            vt_slots_close_pseudo(&g_slots, slot, vt_hangup_shell, 0);
+        }
+        break;
+    }
+
+    case VT_PTY_CLOSE_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        int status = WASMOS_OK;
+        vt_slot_t* slot =
+            vt_slots_pty_lookup(&g_slots, msg.arg0, vt_context_of(msg.source), &status);
+        if (!slot) {
+            (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
+            break;
+        }
+        vt_slots_close_pseudo(&g_slots, slot, vt_hangup_shell, 0);
+        (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, msg.arg0, 0);
+        break;
+    }
+
     case VT_IPC_KLOG_NOTIFY:
         /* The kernel's console-ring doorbell.  Waking the loop is its entire
          * purpose -- the ring was drained above -- so there is nothing to do
@@ -2200,8 +2258,11 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
 
     case WASMOS_IPC_HANGUP:
         /* Sent by the kernel only; arg0 names the peer endpoint whose
-         * process ended. */
+         * process ended and arg1 that process's context. A master's end
+         * closes its pseudo slots (vt_slots_release_owner is idempotent, as a
+         * context's hangup can arrive once per endpoint). */
         vt_on_peer_gone(msg.arg0);
+        (void)vt_slots_release_owner(&g_slots, (uint32_t)msg.arg1, vt_hangup_shell, 0);
         break;
 
     default:

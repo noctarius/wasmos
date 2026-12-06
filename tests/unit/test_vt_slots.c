@@ -23,6 +23,14 @@
  * Slot numbers cross IPC as the bits of a signed argument word, so a slot
  * whose number has bit 31 set arrives negative and must still be found.
  *
+ * A pseudo slot belongs to the master context that opened it, up to
+ * VT_PTY_PER_OWNER_MAX at once; the fixed slots never count against a master.
+ * Every VT_PTY_* request names its slot, and one for a slot that does not
+ * exist, is not a pseudo slot, or belongs to another context is refused with
+ * its own code. Closing a pseudo slot frees it and hangs up its reader and
+ * writer, each endpoint once; a master's end closes every pseudo slot it holds
+ * and nothing else.
+ *
  * vt_slots.c is linked with the shared idtable and list (src/shared) over the
  * host heap.
  */
@@ -401,6 +409,182 @@ static void test_an_ipc_word_names_any_32_bit_slot(void) {
     vt_slots_destroy(&slots);
 }
 
+#define VT_TEST_MASTER 21u
+#define VT_TEST_OTHER 22u
+
+typedef struct {
+    int32_t endpoints[8];
+    uint32_t numbers[8];
+    uint32_t count;
+} hangups_t;
+
+static void record_hangup(int32_t endpoint, uint32_t number, void* user) {
+    hangups_t* h = (hangups_t*)user;
+    if (h->count < 8u) {
+        h->endpoints[h->count] = endpoint;
+        h->numbers[h->count] = number;
+    }
+    h->count++;
+}
+
+static void test_a_master_opens_a_pseudo_slot_it_owns(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    int status = 0;
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, &status);
+    CHECK(slot != NULL && status == WASMOS_OK, "open");
+    if (slot) {
+        CHECK(slot->kind == VT_SLOT_PSEUDO, "kind");
+        CHECK(slot->number >= VT_FIXED_SLOTS, "past the fixed slots");
+        CHECK(slot->header.owner_context_id == VT_TEST_MASTER, "owner");
+        CHECK(slot->reader_ep < 0 && slot->writer_ep < 0, "no shell yet");
+        CHECK(vt_slots_pty_lookup(&slots, (int32_t)slot->number, VT_TEST_MASTER, &status) == slot &&
+                  status == WASMOS_OK,
+              "its master finds it");
+    }
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_pseudo_request_is_refused_unless_it_names_an_owned_pseudo_slot(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    int status = 0;
+    if (slot) {
+        CHECK(vt_slots_pty_lookup(&slots, (int32_t)slot->number, VT_TEST_OTHER, &status) == NULL &&
+                  status == WASMOS_ERR_VT_PTY_NOT_OWNER,
+              "another context is refused");
+        CHECK(vt_slots_pty_lookup(&slots, (int32_t)slot->number, 0u, &status) == NULL &&
+                  status == WASMOS_ERR_VT_PTY_NOT_OWNER,
+              "an unknown context is refused");
+    }
+    CHECK(vt_slots_pty_lookup(&slots, 1, VT_TEST_MASTER, &status) == NULL &&
+              status == WASMOS_ERR_VT_PTY_NOT_PSEUDO,
+          "a text slot is not a pseudo slot");
+    CHECK(vt_slots_pty_lookup(&slots, 1, VT_TEST_OWNER, &status) == NULL &&
+              status == WASMOS_ERR_VT_PTY_NOT_PSEUDO,
+          "not even for the fixed slots' owner");
+    CHECK(vt_slots_pty_lookup(&slots, 4242, VT_TEST_MASTER, &status) == NULL &&
+              status == WASMOS_ERR_VT_BAD_TTY_ID,
+          "a slot that does not exist");
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_master_holds_at_most_its_quota(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    int status = 0;
+    for (uint32_t i = 0; i < VT_PTY_PER_OWNER_MAX; ++i) {
+        CHECK(vt_slots_open_pseudo(&slots, VT_TEST_MASTER, &status) != NULL, "within quota");
+    }
+    CHECK(vt_slots_open_pseudo(&slots, VT_TEST_MASTER, &status) == NULL &&
+              status == WASMOS_ERR_VT_PTY_NO_SLOT,
+          "past quota");
+    CHECK(vt_slots_open_pseudo(&slots, VT_TEST_OTHER, &status) != NULL,
+          "another master is not starved");
+    CHECK(vt_slots_open_pseudo(&slots, 0u, &status) == NULL && status == WASMOS_ERR_VT_PTY_NO_SLOT,
+          "no slot for an unknown context");
+    vt_slots_destroy(&slots);
+}
+
+static void test_the_fixed_slots_do_not_count_against_a_master(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    /* The fixed slots' owner opening pseudo slots still gets its full quota. */
+    for (uint32_t i = 0; i < VT_PTY_PER_OWNER_MAX; ++i) {
+        CHECK(vt_slots_open_pseudo(&slots, VT_TEST_OWNER, NULL) != NULL, "full quota");
+    }
+    vt_slots_destroy(&slots);
+}
+
+static void test_closing_frees_the_slot_and_hangs_up_reader_and_writer(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    uint32_t number = slot->number;
+    slot->reader_ep = 40;
+    slot->writer_ep = 41;
+    hangups_t h;
+    memset(&h, 0, sizeof(h));
+    vt_slots_close_pseudo(&slots, slot, record_hangup, &h);
+    CHECK(vt_slots_get(&slots, number) == NULL, "freed");
+    CHECK(h.count == 2u, "two hangups");
+    CHECK(h.endpoints[0] == 40 && h.endpoints[1] == 41, "reader then writer");
+    CHECK(h.numbers[0] == number && h.numbers[1] == number, "naming the slot");
+    int status = 0;
+    CHECK(vt_slots_pty_lookup(&slots, (int32_t)number, VT_TEST_MASTER, &status) == NULL &&
+              status == WASMOS_ERR_VT_BAD_TTY_ID,
+          "a closed slot is gone");
+    vt_slot_t* next = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(next != NULL && next->number != number, "its number is not reused");
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_shell_that_reads_and_writes_is_hung_up_once(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    hangups_t h;
+    memset(&h, 0, sizeof(h));
+    if (slot) {
+        slot->reader_ep = 40;
+        slot->writer_ep = 40;
+        vt_slots_close_pseudo(&slots, slot, record_hangup, &h);
+        CHECK(h.count == 1u && h.endpoints[0] == 40, "one hangup");
+    }
+    slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    memset(&h, 0, sizeof(h));
+    if (slot) {
+        vt_slots_close_pseudo(&slots, slot, record_hangup, &h);
+        CHECK(h.count == 0u, "no shell, no hangup");
+    }
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_masters_end_closes_only_its_pseudo_slots(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* a = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    vt_slot_t* b = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    vt_slot_t* other = vt_slots_open_pseudo(&slots, VT_TEST_OTHER, NULL);
+    CHECK(a && b && other, "open");
+    if (!a || !b || !other) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    uint32_t na = a->number;
+    uint32_t nb = b->number;
+    uint32_t nother = other->number;
+    a->reader_ep = 50;
+    b->writer_ep = 51;
+    other->reader_ep = 52;
+    hangups_t h;
+    memset(&h, 0, sizeof(h));
+    CHECK(vt_slots_release_owner(&slots, VT_TEST_MASTER, record_hangup, &h) == 2u, "two closed");
+    CHECK(vt_slots_get(&slots, na) == NULL && vt_slots_get(&slots, nb) == NULL, "both freed");
+    CHECK(vt_slots_get(&slots, nother) != NULL, "another master's slot stays");
+    CHECK(h.count == 2u, "each shell hung up");
+    for (uint32_t n = 0; n < VT_FIXED_SLOTS; ++n) {
+        CHECK(vt_slots_get(&slots, n) != NULL, "fixed slots stay");
+    }
+    /* The fixed slots' owner ending closes no fixed slot. */
+    memset(&h, 0, sizeof(h));
+    CHECK(vt_slots_release_owner(&slots, VT_TEST_OWNER, record_hangup, &h) == 0u, "none");
+    for (uint32_t n = 0; n < VT_FIXED_SLOTS; ++n) {
+        CHECK(vt_slots_get(&slots, n) != NULL, "fixed slots survive their owner");
+    }
+    CHECK(vt_slots_release_owner(&slots, VT_TEST_MASTER, record_hangup, &h) == 0u,
+          "a second hangup for the same context closes nothing");
+    vt_slots_destroy(&slots);
+}
+
 int main(void) {
     test_the_fixed_slots_exist_under_their_numbers();
     test_a_slot_starts_reset();
@@ -420,6 +604,13 @@ int main(void) {
     test_a_regrid_out_of_range_changes_nothing();
     test_a_framebuffer_change_leaves_a_pseudo_slot_alone();
     test_an_ipc_word_names_any_32_bit_slot();
+    test_a_master_opens_a_pseudo_slot_it_owns();
+    test_a_pseudo_request_is_refused_unless_it_names_an_owned_pseudo_slot();
+    test_a_master_holds_at_most_its_quota();
+    test_the_fixed_slots_do_not_count_against_a_master();
+    test_closing_frees_the_slot_and_hangs_up_reader_and_writer();
+    test_a_shell_that_reads_and_writes_is_hung_up_once();
+    test_a_masters_end_closes_only_its_pseudo_slots();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);
         return 1;

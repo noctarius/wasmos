@@ -963,6 +963,9 @@ static int cli_set_vt_mode(uint32_t mode) {
     return -1;
 }
 
+/* cli_vt_read_char: the vt no longer holds the home slot. */
+#define CLI_READ_HUNG_UP (-2)
+
 static int32_t cli_vt_read_char(char* out_ch) {
     if (!out_ch) {
         return -1;
@@ -981,6 +984,12 @@ static int32_t cli_vt_read_char(char* out_ch) {
     if (cli_vt_call(VT_IPC_READ_REQ, (int32_t)g_home_tty, 0, 0, 0, &reply, CLI_VT_RESP_RETRIES) !=
         0) {
         return -1;
+    }
+    if (reply.type == VT_IPC_ERROR && reply.arg0 == WASMOS_ERR_VT_BAD_TTY_ID) {
+        /* The home slot no longer exists: its pseudo slot was closed, which is
+         * this session's hangup (doc 19, "Pseudo Slots"). Slot numbers are
+         * never reused and the fixed slots are never freed. */
+        return CLI_READ_HUNG_UP;
     }
     if (reply.type != VT_IPC_RESP) {
         return -1;
@@ -2325,6 +2334,11 @@ static void cli_phase_read_step(void) {
          * mistaken for a fresh one. */
         g_input_notified = 0;
         have_ch = cli_vt_read_char(&ch);
+        if (have_ch == CLI_READ_HUNG_UP) {
+            /* Nothing can reach this session any more; anything it started
+             * keeps running, and its output is dropped by the vt. */
+            exit(0);
+        }
         if (have_ch < 0) {
             /* Transient VT read error; treat as empty and retry on the next
              * wake.  All input arrives through the VT (the VT injects serial RX

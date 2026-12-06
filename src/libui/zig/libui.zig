@@ -6,7 +6,7 @@
 /// ui_context_t allocated by the shim's arena allocator.
 ///
 /// Usage:
-///   var ui = try libui.Context.init(proc_ep, reply_ep, 280, 350);
+///   var ui = try libui.Context.init(proc_ep, 280, 350);
 ///   defer ui.deinit();
 ///   try ui.setTitle("Calculator");
 ///   const panel = try ui.createPanel();
@@ -25,7 +25,7 @@ const Error = error{ InitFailed, CreateFailed };
 // ---------------------------------------------------------------------------
 
 extern fn libui_zig_alloc_ctx() callconv(.c) ?*anyopaque;
-extern fn libui_zig_ui_init(ctx: *anyopaque, proc_ep: i32, reply_ep: i32, w: i32, h: i32) callconv(.c) i32;
+extern fn libui_zig_ui_init(ctx: *anyopaque, proc_ep: i32, w: i32, h: i32) callconv(.c) i32;
 extern fn libui_zig_ui_destroy(ctx: *anyopaque) callconv(.c) void;
 extern fn libui_zig_set_title(ctx: *anyopaque, title: [*:0]const u8) callconv(.c) void;
 extern fn libui_zig_close_requested(ctx: *const anyopaque) callconv(.c) i32;
@@ -86,17 +86,17 @@ pub const Style = struct {
 pub const Context = struct {
     handle: *anyopaque,
 
-    /// Allocate and initialise a libui window of the given pixel dimensions.
-    ///
-    /// `proc_ep` is the process-manager endpoint (startup argument 0) and
-    /// `reply_ep` an endpoint the caller owns, used for libui's synchronous
-    /// compositor and font requests; the Context does not take ownership of it.
-    /// Blocks while it resolves the gfx and font services, which it retries with
-    /// sched_yield rather than waiting indefinitely. Returns InitFailed on any
-    /// failure, with nothing left to clean up.
-    pub fn init(proc_ep: i32, reply_ep: i32, width: i32, height: i32) Error!Context {
+    /// Allocate a libui window of the given pixel dimensions and start opening
+    /// it. `proc_ep` is the process-manager endpoint (startup argument 0).
+    /// Returns at once: the root panel exists, so the app builds its tree right
+    /// away, and the window opens (services, window, surface, font) while the
+    /// app runs `pollAndDrain`; nothing is drawn until then. A window that
+    /// fails to open sets closeRequested(). Returns InitFailed when the context
+    /// could not be set up at all.
+    pub fn init(proc_ep: i32, width: i32, height: i32) Error!Context {
         const h = libui_zig_alloc_ctx() orelse return Error.InitFailed;
-        if (libui_zig_ui_init(h, proc_ep, reply_ep, width, height) != 0) {
+        if (libui_zig_ui_init(h, proc_ep, width, height) != 0) {
+            libui_zig_ui_destroy(h);
             return Error.InitFailed;
         }
         return Context{ .handle = h };
@@ -135,20 +135,19 @@ pub const Context = struct {
         libui_zig_mark_dirty(self.handle);
     }
 
-    /// Lay out, render and present if the tree is dirty; a no-op otherwise.
-    /// Blocks for the compositor round trips a repaint needs. The failure
-    /// result is discarded.
+    /// Lay out, render and send the present if the tree is dirty; a no-op
+    /// otherwise. Never blocks. The failure result is discarded.
     pub fn drain(self: *Context) void {
         _ = libui_zig_drain(self.handle);
     }
 
-    /// Block until the compositor pushes one GFX event, dispatch it through
-    /// libui, then lay out and render if anything became dirty. An idle UI
-    /// sleeps in the kernel here rather than spinning.
+    /// Repaint if anything is dirty, then park on the window's loop until
+    /// messages arrive and handle them (compositor events, libui's replies).
+    /// An idle UI sleeps in the kernel here rather than spinning.
     ///
-    /// One event per call, so this belongs in a `while (!closeRequested())`
-    /// loop; once close has been requested it stops waiting and only drains.
-    /// Application click callbacks run from inside this call.
+    /// This belongs in a `while (!closeRequested())` loop; once close has been
+    /// requested it stops waiting and only repaints. Application click
+    /// callbacks run from inside this call.
     pub fn pollAndDrain(self: *Context) void {
         libui_zig_poll_and_drain(self.handle);
     }

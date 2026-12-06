@@ -1,10 +1,15 @@
 /* gfx_smoke - compositor and libui exercise, and the reference for how a C app
  * drives the gfx service.
  *
- * Two levels are demonstrated side by side. Three windows are created through
- * libui (ui_init) but painted by hand at the raw protocol level, and a fourth
- * is a pure libui component demo (label, button, checkbox, text input, list
- * view inside a panel) driven only by ui_loop_handle_ipc / ui_loop_drain.
+ * Two levels are demonstrated side by side. Three windows are created and
+ * painted by hand at the raw protocol level (raw_window_t), and a fourth is a
+ * pure libui component demo (label, button, checkbox, text input, list view
+ * inside a panel) opened with ui_open and driven by ui_pump from this app's
+ * own wait loop.
+ *
+ * TODO: the raw-protocol sequence below is a scripted test and waits for every
+ * compositor reply (send_gfx is a blocking call); converting it is part of the
+ * synchronous request/reply removal tracked in docs/TASKS.md.
  *
  * The raw painting sequence an app author has to get right:
  *   1. GFX_IPC_GET_SURFACE_SPEC reports the stride and byte size the surface
@@ -94,15 +99,29 @@ enum {
     GFX_SMOKE_E_EVENT_CLOSE = 32
 };
 
-static ui_context_t g_ctx1;
-static ui_context_t g_ctx2;
-static ui_context_t g_ctx3;
+/* One raw-protocol window: its id, the endpoint its events are pushed to (the
+ * source of its CREATE_WINDOW), and the surface it currently lends. */
+typedef struct {
+    int32_t window_id;
+    int32_t event_endpoint;
+    int32_t buffer_id;
+    int32_t borrow_id;
+    uint8_t* mapped_base;
+    int32_t stride_bytes;
+    int32_t damage_offset; /* byte offset of the damage list inside the surface */
+    int32_t width;
+    int32_t height;
+} raw_window_t;
+
+static raw_window_t g_ctx1;
+static raw_window_t g_ctx2;
+static raw_window_t g_ctx3;
 
 /* Write a single full-window damage rect into the surface's own damage region.
  * It rides in the buffer this client already lent, so the compositor reads it
  * through the mapping it already holds -- no second buffer, borrow or grant.
  * Returns the byte offset the present should name. */
-static int32_t write_full_damage_rect(ui_context_t* ctx, int32_t width, int32_t height) {
+static int32_t write_full_damage_rect(raw_window_t* ctx, int32_t width, int32_t height) {
     if (!ctx || !ctx->mapped_base || ctx->damage_offset <= 0) {
         puts("[test] gfx smoke damage region missing");
         return -1;
@@ -225,6 +244,142 @@ static int recv_gfx_event(int32_t event_ep, gfx_reply_t* out) {
     return 0;
 }
 
+/* Attach a new surface of new_w x new_h to `win` and withdraw the one it lent
+ * before: GET_SURFACE_SPEC, acquire + lend READ + map a buffer of that size
+ * (plus the damage list past the pixels), ATTACH_SURFACE, then DETACH and
+ * release the old one. A borrowed buffer is never resized in place. Returns 0
+ * or the packed reason it failed, leaving the old surface in place. */
+static int32_t raw_surface_attach(raw_window_t* win, int32_t gfx_ep, int32_t reply_ep, int32_t* req,
+                                  int32_t new_w, int32_t new_h) {
+    gfx_reply_t reply;
+    if (send_gfx(gfx_ep,
+                 reply_ep,
+                 (*req)++,
+                 GFX_IPC_GET_SURFACE_SPEC,
+                 win->window_id,
+                 0,
+                 0,
+                 0,
+                 &reply) != 0) {
+        return WASMOS_ERR_GFX_NO_REPLY;
+    }
+    if (reply.status != WASMOS_ERR_NONE) {
+        return reply.status;
+    }
+    const int32_t stride = reply.arg1;
+    const int32_t surface_bytes = reply.arg2;
+    if (surface_bytes <= 0) {
+        return WASMOS_ERR_GFX_IO;
+    }
+    const int32_t damage_bytes = UI_MAX_DAMAGE_RECTS * (int32_t)sizeof(gfx_rect_t);
+    const int32_t buffer_id = wasmos_xfer_buffer_acquire(surface_bytes + damage_bytes);
+    if (buffer_id <= 0) {
+        return buffer_id < 0 ? buffer_id : WASMOS_ERR_XFER_BUFFER_INTERNAL;
+    }
+    const int32_t borrow_id =
+        wasmos_xfer_buffer_borrow(gfx_ep, buffer_id, WASMOS_BUFFER_GRANT_READ);
+    const int32_t mapped = borrow_id > 0 ? wasmos_xfer_buffer_map(buffer_id) : -1;
+    if (borrow_id <= 0 || mapped < 0) {
+        (void)wasmos_xfer_buffer_release(buffer_id);
+        return borrow_id <= 0 ? (borrow_id < 0 ? borrow_id : WASMOS_ERR_XFER_BUFFER_INTERNAL)
+                              : mapped;
+    }
+    if (send_gfx(gfx_ep,
+                 reply_ep,
+                 (*req)++,
+                 GFX_IPC_ATTACH_SURFACE,
+                 win->window_id,
+                 buffer_id,
+                 borrow_id,
+                 0,
+                 &reply) != 0 ||
+        reply.status != WASMOS_ERR_NONE) {
+        (void)wasmos_xfer_buffer_unmap(buffer_id);
+        (void)wasmos_xfer_buffer_release(buffer_id);
+        return reply.status != WASMOS_ERR_NONE ? reply.status : WASMOS_ERR_GFX_NO_REPLY;
+    }
+    if (win->buffer_id > 0) {
+        (void)send_gfx(gfx_ep,
+                       reply_ep,
+                       (*req)++,
+                       GFX_IPC_DETACH_SURFACE,
+                       win->window_id,
+                       win->buffer_id,
+                       0,
+                       0,
+                       &reply);
+        (void)wasmos_xfer_buffer_unmap(win->buffer_id);
+        (void)wasmos_xfer_buffer_release(win->buffer_id);
+    }
+    win->buffer_id = buffer_id;
+    win->borrow_id = borrow_id;
+    win->mapped_base = ptr_cast(uint8_t, (uint32_t)mapped);
+    win->stride_bytes = stride;
+    win->damage_offset = surface_bytes;
+    win->width = new_w;
+    win->height = new_h;
+    return 0;
+}
+
+/* Create a w x h raw window whose events are pushed to a new endpoint of its
+ * own, and attach its first surface. Returns 0, or -1 on any failure. */
+static int raw_window_open(raw_window_t* win, int32_t gfx_ep, int32_t reply_ep, int32_t* req,
+                           int32_t w, int32_t h) {
+    gfx_reply_t reply;
+    memset(win, 0, sizeof(*win));
+    win->event_endpoint = wasmos_ipc_create_endpoint();
+    if (win->event_endpoint < 0) {
+        return -1;
+    }
+    /* Sent from the event endpoint, which makes it the window's owner endpoint:
+     * the compositor pushes this window's events there. */
+    if (send_gfx(gfx_ep,
+                 win->event_endpoint,
+                 (*req)++,
+                 GFX_IPC_CREATE_WINDOW,
+                 w,
+                 h,
+                 (int32_t)GFX_IPC_ABI_MAGIC,
+                 (int32_t)gfx_ipc_header_pack(GFX_IPC_ABI_VERSION, GFX_IPC_CREATE_WINDOW),
+                 &reply) != 0 ||
+        reply.status != WASMOS_ERR_NONE || reply.arg1 <= 0) {
+        return -1;
+    }
+    win->window_id = reply.arg1;
+    return raw_surface_attach(win, gfx_ep, reply_ep, req, w, h) == 0 ? 0 : -1;
+}
+
+/* Set a raw window's title through a page this app owns and lends READ to the
+ * compositor for the request. */
+static void raw_set_title(raw_window_t* win, int32_t gfx_ep, int32_t reply_ep, int32_t* req,
+                          const char* title) {
+    gfx_reply_t reply;
+    const int32_t len = (int32_t)strlen(title);
+    const int32_t buffer_id = wasmos_xfer_buffer_acquire(PAGE_SIZE);
+    if (buffer_id <= 0) {
+        return;
+    }
+    const int32_t borrow_id =
+        wasmos_xfer_buffer_borrow(gfx_ep, buffer_id, WASMOS_BUFFER_GRANT_READ);
+    const int32_t mapped = borrow_id > 0 ? wasmos_xfer_buffer_map(buffer_id) : -1;
+    if (mapped >= 0) {
+        uint8_t* ptr = ptr_cast(uint8_t, (uint32_t)mapped);
+        memcpy(ptr, title, (size_t)len);
+        ptr[len] = '\0';
+        (void)send_gfx(gfx_ep,
+                       reply_ep,
+                       (*req)++,
+                       GFX_IPC_SET_WINDOW_TITLE,
+                       win->window_id,
+                       buffer_id,
+                       borrow_id,
+                       len,
+                       &reply);
+        (void)wasmos_xfer_buffer_unmap(buffer_id);
+    }
+    (void)wasmos_xfer_buffer_release(buffer_id);
+}
+
 static int poll_gfx_focus_event(int32_t event_ep, int32_t expected_window_id) {
     for (int i = 0; i < 96; ++i) {
         if (wasmos_ipc_select_one(event_ep) != 1) {
@@ -286,12 +441,12 @@ static int poll_gfx_events_once(int32_t event_ep, int32_t* out_close_window_id) 
 }
 
 static int handle_resize_realloc_logo(int32_t gfx_ep, int32_t reply_ep, int32_t* req,
-                                      ui_context_t* ctx, int32_t new_w, int32_t new_h) {
+                                      raw_window_t* ctx, int32_t new_w, int32_t new_h) {
     gfx_reply_t reply;
     if (new_w <= 0 || new_h <= 0) {
         return -1;
     }
-    const int32_t alloc_rc = ui_realloc_buffer(ctx, new_w, new_h);
+    const int32_t alloc_rc = raw_surface_attach(ctx, gfx_ep, reply_ep, req, new_w, new_h);
     if (alloc_rc != 0) {
         printf("[test] gfx smoke resize3 alloc failed: %s\n",
                wasmos_error_code_name((wasmos_error_code_t)alloc_rc));
@@ -322,13 +477,13 @@ static int handle_resize_realloc_logo(int32_t gfx_ep, int32_t reply_ep, int32_t*
     return 0;
 }
 
-static int handle_resize_realloc(int32_t gfx_ep, int32_t reply_ep, int32_t* req, ui_context_t* ctx,
+static int handle_resize_realloc(int32_t gfx_ep, int32_t reply_ep, int32_t* req, raw_window_t* ctx,
                                  int32_t new_w, int32_t new_h, uint32_t phase) {
     gfx_reply_t reply;
     if (new_w <= 0 || new_h <= 0) {
         return -1;
     }
-    const int32_t alloc_rc = ui_realloc_buffer(ctx, new_w, new_h);
+    const int32_t alloc_rc = raw_surface_attach(ctx, gfx_ep, reply_ep, req, new_w, new_h);
     if (alloc_rc != 0) {
         printf("[test] gfx smoke resize alloc failed: %s\n",
                wasmos_error_code_name((wasmos_error_code_t)alloc_rc));
@@ -388,11 +543,24 @@ static void ui_demo_button_click(ui_context_t* ctx, int32_t component_id, void* 
 static ui_context_t g_libui_ctx;
 static int32_t g_libui_click_count = 0;
 
+/* The demo window is open: its first frame is on its way. */
+static void libui_demo_on_ready(ui_context_t* ctx, int32_t status, void* user) {
+    (void)ctx;
+    (void)user;
+    if (status == WASMOS_ERR_NONE) {
+        puts("[test] libui demo ready");
+    } else {
+        printf("[test] libui demo open failed: %s\n",
+               wasmos_error_code_name((wasmos_error_code_t)status));
+    }
+}
+
 static int start_libui_demo(int32_t proc_endpoint) {
     ui_context_t* ui = &g_libui_ctx;
     g_libui_click_count = 0;
-    if (ui_init(ui, proc_endpoint, wasmos_ipc_create_endpoint(), 520, 360) != 0) {
+    if (ui_open(ui, proc_endpoint, 520, 360, libui_demo_on_ready, NULL) != 0) {
         puts("[test] libui demo init failed");
+        ui_destroy(ui);
         return -1;
     }
     (void)ui_window_set_title(ui, "libui demo");
@@ -459,40 +627,29 @@ static int start_libui_demo(int32_t proc_endpoint) {
     (void)ui_component_append_child(ui, panel, input);
     (void)ui_component_append_child(ui, panel, list);
     ui_mark_dirty(ui);
-    if (ui_loop_drain(ui) != 0) {
-        ui_destroy(ui);
-        return -1;
-    }
-
-    puts("[test] libui demo ready");
     return 0;
 }
 
+/* Handle what the demo window's loop has queued and repaint, without parking:
+ * this app's own wait loop owns the wait. The demo's endpoint stays in that
+ * loop's select set after the demo closes (a select set has no removal), so a
+ * closed demo still has its queue emptied: an endpoint left holding messages
+ * keeps the select ready, and the wait loop would spin on host calls, which
+ * are not preempted, and starve every thread queued behind it. */
 static int pump_libui_demo(void) {
     ui_context_t* ui = &g_libui_ctx;
-    if (ui->window_id <= 0)
+    if (ui->event_endpoint <= 0)
         return 0;
-    if (!ui->close_requested) {
-        wasmos_ipc_message_t ev_raw;
-        while (wasmos_ipc_drain(ui->event_endpoint) > 0) {
-            wasmos_ipc_message_read_last(&ev_raw);
-#if GFX_SMOKE_TRACE
-            if (ev_raw.arg1 == GFX_EVENT_POINTER && ((ev_raw.arg3 >> 24) & 1) != 0) {
-                puts("[dbg-libui] pointer btn-down");
-            }
-#endif
-            (void)ui_loop_handle_ipc(ui, &ev_raw);
-        }
+    if (ui->close_requested) {
+        (void)wasmos_sys_event_loop_drain(&ui->loop, 64);
+        return 0;
     }
-    if (ui_loop_drain(ui) != 0) {
-        return -1;
-    }
-    return 0;
+    return ui_pump(ui) != 0 ? -1 : 0;
 }
 
 static void stop_libui_demo(void) {
     ui_context_t* ui = &g_libui_ctx;
-    if (ui->window_id > 0) {
+    if (ui->event_endpoint > 0) {
         ui_destroy(ui);
         puts("[test] libui demo done");
     }
@@ -528,12 +685,12 @@ int main(int argc, char** argv) {
         return GFX_SMOKE_E_NO_GFX;
     }
 
-    /* --- win1: ui_init for initial setup, then raw resize test sequence --- */
-    if (ui_init(&g_ctx1, proc_endpoint, reply_ep, GFX_W, GFX_H) != 0) {
+    /* --- win1: open, then the raw resize test sequence --- */
+    if (raw_window_open(&g_ctx1, gfx_ep, reply_ep, &req, GFX_W, GFX_H) != 0) {
         puts("[test] gfx smoke create failed");
         return GFX_SMOKE_E_CREATE;
     }
-    (void)ui_window_set_title(&g_ctx1, "gfx smoke 1");
+    raw_set_title(&g_ctx1, gfx_ep, reply_ep, &req, "gfx smoke 1");
 
     if (fill_pattern(g_ctx1.mapped_base, GFX_W, GFX_H, g_ctx1.stride_bytes, 1) != 0) {
         puts("[test] gfx smoke paint1 failed");
@@ -573,8 +730,9 @@ int main(int argc, char** argv) {
     }
     /* The surface is re-acquired at the new size rather than resized: a borrowed
      * buffer is never mutated, so a resize attaches a new one and withdraws the
-     * old. ui_realloc_buffer does the whole exchange. */
-    const int32_t alloc_rc = ui_realloc_buffer(&g_ctx1, GFX_RESIZE_W, GFX_RESIZE_H);
+     * old. raw_surface_attach does the whole exchange. */
+    const int32_t alloc_rc =
+        raw_surface_attach(&g_ctx1, gfx_ep, reply_ep, &req, GFX_RESIZE_W, GFX_RESIZE_H);
     if (alloc_rc != 0) {
         /* The reason, not just the fact: this failure is intermittent, so a log
          * line saying only that it happened cannot be acted on after the fact. */
@@ -614,12 +772,12 @@ int main(int argc, char** argv) {
     }
     puts("[test] gfx smoke visible done");
 
-    /* --- win2: ui_init + paint + present --- */
-    if (ui_init(&g_ctx2, proc_endpoint, reply_ep, GFX2_W, GFX2_H) != 0) {
+    /* --- win2: open + paint + present --- */
+    if (raw_window_open(&g_ctx2, gfx_ep, reply_ep, &req, GFX2_W, GFX2_H) != 0) {
         puts("[test] gfx smoke create2 failed");
         return GFX_SMOKE_E_CREATE;
     }
-    (void)ui_window_set_title(&g_ctx2, "gfx smoke 2");
+    raw_set_title(&g_ctx2, gfx_ep, reply_ep, &req, "gfx smoke 2");
 
     if (fill_pattern(g_ctx2.mapped_base, GFX2_W, GFX2_H, g_ctx2.stride_bytes, 42u) != 0) {
         puts("[test] gfx smoke paint2 failed");
@@ -639,12 +797,12 @@ int main(int argc, char** argv) {
         return GFX_SMOKE_E_PRESENT_LOOP;
     }
 
-    /* --- win3: ui_init + paint + present --- */
-    if (ui_init(&g_ctx3, proc_endpoint, reply_ep, GFX3_W, GFX3_H) != 0) {
+    /* --- win3: open + paint + present --- */
+    if (raw_window_open(&g_ctx3, gfx_ep, reply_ep, &req, GFX3_W, GFX3_H) != 0) {
         puts("[test] gfx smoke create3 failed");
         return GFX_SMOKE_E_CREATE;
     }
-    (void)ui_window_set_title(&g_ctx3, "gfx smoke 3");
+    raw_set_title(&g_ctx3, gfx_ep, reply_ep, &req, "gfx smoke 3");
 
     if (fill_wasmos_logo(g_ctx3.mapped_base, GFX3_W, GFX3_H, g_ctx3.stride_bytes) != 0) {
         puts("[test] gfx smoke paint3 failed");

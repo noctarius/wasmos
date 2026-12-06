@@ -543,6 +543,21 @@ Source: `architecture/07-scheduling-and-preemption.md`,
 `architecture/30-ipc-direct-switch.md`, `architecture/32-coroutines-futures-promises.md`,
 and `architecture/33-completion-ports.md`.
 
+- [ ] [BUG][P1] Honour a pending reschedule on the return from a syscall. A timer
+  tick preempts a guest only when it lands in user-mode code
+  (`process_preempt_from_irq` returns early for `ARCH_IRQ_FRAME_KERNEL`), and
+  nothing checks `process_should_resched()` on the syscall exit path
+  (`syscall_dispatch`, `src/kernel/syscall.c`). A guest whose loop is almost all
+  non-blocking host calls -- a select that returns at once, a drain -- therefore
+  keeps its CPU indefinitely, and every thread queued behind it on that CPU
+  starves while the other CPUs idle. Seen as a whole-system wedge after a font
+  service restart, when gfx_smoke's closed libui demo left messages on an
+  endpoint in its select set (fixed in the app; the kernel gap remains).
+  Diagnosis: the guest stopped under gdb shows the spinning CPU in a host call
+  (`warp_ipc_drain`) and every other CPU in `idle_entry`.
+  Done when: a guest looping on an always-ready `select_wait_timeout` + drain
+  does not stop other processes on its CPU from running.
+
 - [ ] [FEATURE][P2] Add scheduler/process observability: committed-memory-aware process
   reporting (feeds `memory-rss`), scheduler latency/stall counters, and useful
   per-process metrics.
@@ -690,10 +705,11 @@ and `architecture/33-completion-ports.md`.
        (`INIT/PROMPT/READ/WAIT_IPC/FAILED`) machine with a coroutine per command.
        Do not collapse the endpoints first: sharing one endpoint while those
        blocking receives remain just moves the input loss into them.
-     - `examples/c/menu_bar/menu_bar.c` reads the clock with a blocking
-       `wasmos_ipc_call` on its UI loop (`update_clock`, TODO there); it finds rtc
-       through a name watch already, so the read can become an intent on that
-       loop.
+     - `examples/c/gfx_smoke/gfx_smoke.c` drives its three raw-protocol windows
+       (create, surface exchange, title, present, refusal checks) through
+       blocking `send_gfx` calls; it is a scripted test, so it converts as a
+       step machine on one loop. Its libui demo window is already
+       asynchronous.
   3. **Zig / Rust / Go**, small: gfx_compositor, `libc/rust/wasmos.rs`, tetris,
      `libc/go/wasmos.go`. font_service's font reads are intents on its event
      loop (the hand-rolled 50 ms x 200 poll is gone); its startup

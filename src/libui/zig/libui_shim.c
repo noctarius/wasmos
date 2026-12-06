@@ -3,8 +3,8 @@
  *
  * Compiled by Zig's built-in Clang for wasm32-freestanding alongside the Zig
  * root source.  Provides:
- *   1. Arena malloc/free (static 12 KB buffer — sufficient for a full libui
- *      context + component arrays for typical GUI apps).
+ *   1. malloc/free/realloc/calloc: a first-fit free list over one static
+ *      arena (ARENA_SIZE), the app's whole heap.
  *   2. The freestanding string/memory primitives libui's static-inline code
  *      and its headers reference (mem*, str*, strtol).
  *   3. libui_zig_* wrappers that expose libui as plain C functions with
@@ -22,117 +22,135 @@
 #include <stdbool.h>
 
 /* -------------------------------------------------------------------------
- * Arena allocator (malloc / free / realloc / calloc)
- * Simple bump allocator backed by a 12 KB static buffer.  Sufficient for
- * one ui_context_t + up to ~30 components + label strings.  free() is a
- * no-op; realloc() allocates new space and leaks the old block (acceptable
- * given the fixed, small working set of a single-window GUI app).
+ * Heap allocator (malloc / free / realloc / calloc)
  *
- * Memory is never returned to the arena, so the whole process budget is
- * ARENA_SIZE bytes for the lifetime of the app.  Every growth libui performs
- * (component pool, list items, text buffers) allocates a fresh, larger block
- * and abandons the old one, so the true cost of an array that doubles N times
- * is the sum of all N sizes.  Exhaustion surfaces as a NULL from malloc, which
- * libui reports as a -1 from whichever call needed the memory.
+ * A first-fit free list over one static arena of ARENA_SIZE bytes, the whole
+ * malloc budget of the app. The arena is a contiguous sequence of blocks, each
+ * an 8-byte header (payload size, in-use flag) followed by its payload, so the
+ * next block always starts right after the current one's payload. free() marks
+ * a block unused; adjacent unused blocks are merged by the first-fit walk, so
+ * a run of freed neighbours serves a request larger than any one of them.
+ * Exhaustion surfaces as a NULL from malloc, which libui reports as a failure
+ * from whichever call needed the memory.
  * ------------------------------------------------------------------------- */
 
-/* Total bytes available to the app through malloc for its entire run. */
-#define ARENA_SIZE 12288
+/* Total bytes available to the app through malloc, headers included. Sized for
+ * one libui context, its component pool and its text run cache (the shim caps
+ * that cache below the arena with UI_TEXT_CACHE_BYTES, see the top of the
+ * libui section). */
+#define ARENA_SIZE (192u * 1024u)
 
-/* Per-block header holding the payload size, so realloc can copy exactly what
- * the old block held instead of guessing. Eight bytes rather than four keeps
- * every payload 8-byte aligned, which is the alignment malloc promises. */
+/* Per-block header: payload size, then a non-zero word while the block is in
+ * use. Eight bytes keep every payload 8-byte aligned, which is the alignment
+ * malloc promises. */
 #define ARENA_HEADER_BYTES 8u
 
-/* Aligned so the header can be read and written as a uint32_t: every block
- * starts at a multiple of 8 because both the header and the rounded payload
- * are. */
-static uint8_t g_arena[ARENA_SIZE] __attribute__((aligned(8)));
-static uint32_t g_arena_pos;
+/* A free remainder smaller than this stays part of the block it was split from
+ * rather than becoming a block of its own. */
+#define ARENA_MIN_SPLIT (ARENA_HEADER_BYTES + 16u)
 
-/* True when `payload` is a block this arena handed out: inside the arena, past
- * room for a header, and 8-aligned as malloc returns. A pointer that fails this
- * did not come from here and its header must not be read. */
+typedef struct {
+    uint32_t size;
+    uint32_t used;
+} arena_header_t;
+
+static uint8_t g_arena[ARENA_SIZE] __attribute__((aligned(8)));
+static int g_arena_ready;
+
+static arena_header_t* arena_header(uint32_t offset) {
+    return (arena_header_t*)(void*)&g_arena[offset];
+}
+
+/* One free block spanning the whole arena. */
+static void arena_init(void) {
+    arena_header_t* h = arena_header(0);
+    h->size = ARENA_SIZE - ARENA_HEADER_BYTES;
+    h->used = 0;
+    g_arena_ready = 1;
+}
+
+/* True when `payload` is a block this arena handed out and has not freed:
+ * inside the arena, 8-aligned, and its header marked in use. A pointer that
+ * fails this did not come from malloc here (or was freed) and its header is
+ * not trusted.
+ * TODO: a stray 8-aligned pointer into a live payload whose bytes happen to
+ * look like an in-use header passes this check; only walking the block chain
+ * would rule it out. */
 static int arena_owns(const void* payload) {
     const uint8_t* p = (const uint8_t*)payload;
     size_t offset;
 
-    if (!p || p < g_arena + ARENA_HEADER_BYTES || p >= g_arena + ARENA_SIZE) {
+    if (!g_arena_ready || !p || p < g_arena + ARENA_HEADER_BYTES || p >= g_arena + ARENA_SIZE) {
         return 0;
     }
     offset = (size_t)(p - g_arena);
-    return (offset % ARENA_HEADER_BYTES) == 0;
+    if ((offset % ARENA_HEADER_BYTES) != 0) {
+        return 0;
+    }
+    const arena_header_t* h = (const arena_header_t*)(const void*)(p - ARENA_HEADER_BYTES);
+    return h->used != 0 && h->size <= ARENA_SIZE - offset;
 }
 
 #ifdef WASMOS_LIBUI_SHIM_TEST_SEAMS
-/* Test seam: return the arena to its initial state.
- *
- * Not compiled into a guest. The arena deliberately never reclaims at runtime,
- * but a test suite that cannot reset it has to share one finite budget across
- * its cases and therefore run them in a fixed order -- which stops the suite
- * from proving that each case passes on its own. */
+/* Test seam: return the arena to a single free block, so each test case starts
+ * from the same state whatever order the suite runs in. Not compiled into a
+ * guest. */
 void libui_shim_arena_reset(void) {
-    g_arena_pos = 0;
+    arena_init();
 }
 #endif
 
-/* Payload size recorded for a block this arena owns. */
-static uint32_t arena_block_size(const void* payload) {
-    const uint8_t* header = (const uint8_t*)payload - ARENA_HEADER_BYTES;
-    uint32_t size;
-    /* Byte-wise so this does not depend on the arena's alignment holding after
-     * a future change to ARENA_HEADER_BYTES. */
-    size = (uint32_t)header[0];
-    size |= (uint32_t)header[1] << 8;
-    size |= (uint32_t)header[2] << 16;
-    size |= (uint32_t)header[3] << 24;
-    return size;
-}
-
-/* Allocate `size` bytes, 8-byte aligned and zero-filled.  Returns NULL for a
- * zero size and when the arena cannot satisfy the request; the arena is never
- * grown and the pointer stays valid until the process exits.
+/* Allocate `size` bytes, 8-byte aligned and zero-filled. Returns NULL for a
+ * zero size and when no free block can hold the request.
  *
  * Differs from the real libc: alignment is fixed at 8 bytes rather than
  * suitable for any type, and the block is zero-filled where C leaves it
- * indeterminate.  Code that relies on either property will not port back to a
+ * indeterminate. Code that relies on either property will not port back to a
  * full libc unchanged. */
 void* malloc(size_t size) {
-    if (!size)
+    if (!size || size > ARENA_SIZE)
         return 0;
-    size = (size + 7u) & ~7u; /* 8-byte align */
-    /* Checked against the remaining space rather than by adding to g_arena_pos,
-     * so a size near SIZE_MAX cannot wrap the comparison into a false pass. The
-     * header room is subtracted in its own step: folding it into the same
-     * expression underflows once the arena is full and turns the test into a
-     * comparison against ~4 GiB, which passes. */
-    if (size > ARENA_SIZE)
-        return 0;
-    if (g_arena_pos + ARENA_HEADER_BYTES > ARENA_SIZE)
-        return 0;
-    if ((uint32_t)size > ARENA_SIZE - g_arena_pos - ARENA_HEADER_BYTES)
-        return 0;
-    uint8_t* header = &g_arena[g_arena_pos];
-    g_arena_pos += ARENA_HEADER_BYTES + (uint32_t)size;
-    header[0] = (uint8_t)(size & 0xFFu);
-    header[1] = (uint8_t)((size >> 8) & 0xFFu);
-    header[2] = (uint8_t)((size >> 16) & 0xFFu);
-    header[3] = (uint8_t)((size >> 24) & 0xFFu);
-    header[4] = header[5] = header[6] = header[7] = 0;
-    void* ptr = header + ARENA_HEADER_BYTES;
-    /* calloc-style zero-init so libui structs start clean */
-    uint8_t* p = (uint8_t*)ptr;
-    for (size_t i = 0; i < size; i++)
-        p[i] = 0;
-    return ptr;
+    if (!g_arena_ready)
+        arena_init();
+    const uint32_t want = ((uint32_t)size + 7u) & ~7u;
+    uint32_t offset = 0;
+    while (offset < ARENA_SIZE) {
+        arena_header_t* h = arena_header(offset);
+        if (!h->used) {
+            /* Absorb the free blocks that follow before testing the fit. */
+            uint32_t next = offset + ARENA_HEADER_BYTES + h->size;
+            while (next < ARENA_SIZE && !arena_header(next)->used) {
+                h->size += ARENA_HEADER_BYTES + arena_header(next)->size;
+                next = offset + ARENA_HEADER_BYTES + h->size;
+            }
+            if (h->size >= want) {
+                if (h->size - want >= ARENA_MIN_SPLIT) {
+                    arena_header_t* rest = arena_header(offset + ARENA_HEADER_BYTES + want);
+                    rest->size = h->size - want - ARENA_HEADER_BYTES;
+                    rest->used = 0;
+                    h->size = want;
+                }
+                h->used = 1;
+                uint8_t* p = &g_arena[offset + ARENA_HEADER_BYTES];
+                /* calloc-style zero-init so libui structs start clean */
+                for (uint32_t i = 0; i < h->size; i++)
+                    p[i] = 0;
+                return p;
+            }
+        }
+        offset += ARENA_HEADER_BYTES + h->size;
+    }
+    return 0;
 }
 
-/* Does nothing.  The arena has no per-block metadata and cannot reclaim, so a
- * freed block stays allocated for the rest of the run.  Accepting any pointer,
- * including NULL and one not from this allocator, is deliberate: callers must
- * still be able to pair every malloc with a free. */
+/* Return a block to the arena. NULL, a pointer this allocator did not hand
+ * out, and a block already freed are ignored, so callers can pair every malloc
+ * with a free without further checks. */
 void free(void* ptr) {
-    (void)ptr; /* arena: no-op */
+    if (!arena_owns(ptr))
+        return;
+    arena_header_t* h = (arena_header_t*)(void*)((uint8_t*)ptr - ARENA_HEADER_BYTES);
+    h->used = 0;
 }
 
 /* Allocate n * size zeroed bytes, or NULL when that product overflows -- a
@@ -145,19 +163,14 @@ void* calloc(size_t n, size_t size) {
     return malloc(n * size); /* malloc already zeroes */
 }
 
-/* Allocate a new `size`-byte block and copy the old contents into it.  Returns
- * NULL when the arena is exhausted, leaving the old block untouched; a NULL
- * `old` behaves as a plain malloc.  The old block is never reclaimed.
+/* Allocate a new `size`-byte block, copy the old contents into it and free
+ * the old one. Returns NULL when the arena cannot hold the new block, leaving
+ * the old block untouched; a NULL `old` behaves as a plain malloc. Bytes beyond
+ * the old contents keep malloc's zero fill.
  *
- * The copy is bounded by the OLD block's recorded size, so a grow no longer
- * reads past it -- previously `size` bytes were copied unconditionally, which
- * for a block at the arena's tail read past g_arena entirely. Bytes beyond the
- * old contents keep malloc's zero fill.
- *
- * Weaker than the real libc in one remaining way: `old` must be a pointer this
- * arena returned. There is no way to know a foreign block's length, and reading
- * a header that was never written is exactly the fault being fixed, so such a
- * pointer yields NULL rather than a guess. */
+ * Weaker than the real libc in one way: `old` must be a live pointer this
+ * allocator returned. A foreign block's length is unknown, so such a pointer
+ * yields NULL rather than a guess. */
 void* realloc(void* old, size_t size) {
     if (!old) {
         return malloc(size);
@@ -165,22 +178,17 @@ void* realloc(void* old, size_t size) {
     if (!arena_owns(old)) {
         return 0;
     }
-    uint32_t old_size = arena_block_size(old);
+    const uint32_t old_size =
+        ((const arena_header_t*)(const void*)((const uint8_t*)old - ARENA_HEADER_BYTES))->size;
     void* n = malloc(size);
     if (!n)
         return 0;
     size_t copy = size < (size_t)old_size ? size : (size_t)old_size;
-    /* Final clamp to what physically remains in the arena from `old`. The
-     * ownership test cannot tell a real block start from any other 8-aligned
-     * address inside the arena, so a recorded size read from the wrong place
-     * must still not be able to drive a read past g_arena. */
-    size_t available = (size_t)((g_arena + ARENA_SIZE) - (const uint8_t*)old);
-    if (copy > available)
-        copy = available;
     uint8_t* dst = (uint8_t*)n;
     const uint8_t* src = (const uint8_t*)old;
     for (size_t i = 0; i < copy; i++)
         dst[i] = src[i];
+    free(old);
     return n;
 }
 
@@ -423,6 +431,10 @@ char* strstr(const char* haystack, const char* needle) {
  * which Clang for __wasm__ resolves to the correct WASM import namespace.
  * ------------------------------------------------------------------------- */
 
+/* The text run cache keeps its masks on this shim's heap; a quarter of the
+ * arena leaves the rest to the context, its components and their strings. */
+#define UI_TEXT_CACHE_BYTES ((int32_t)(ARENA_SIZE / 4u))
+
 #include "wasmos/libui.h"
 
 /* -------------------------------------------------------------------------
@@ -442,10 +454,12 @@ void* libui_zig_alloc_ctx(void) {
     return malloc(sizeof(ui_context_t));
 }
 
-/* Initialise the context as a `w` x `h` window.  Returns 0 on success and -1 on
- * failure, in which case the context has already been destroyed and zeroed. */
-int32_t libui_zig_ui_init(void* ctx, int32_t proc_ep, int32_t reply_ep, int32_t w, int32_t h) {
-    return ui_init((ui_context_t*)ctx, proc_ep, reply_ep, w, h);
+/* Start opening the context as a `w` x `h` window (ui_open, no ready callback):
+ * the root exists at once, and the window opens on its loop while the app
+ * polls. Returns 0, or -1 when the context could not be set up, in which case
+ * the caller still destroys it. */
+int32_t libui_zig_ui_init(void* ctx, int32_t proc_ep, int32_t w, int32_t h) {
+    return ui_open((ui_context_t*)ctx, proc_ep, w, h, NULL, NULL);
 }
 
 /* Destroy the window and free everything the context owns, leaving it zeroed.
@@ -483,20 +497,17 @@ int32_t libui_zig_drain(void* ctx) {
     return ui_loop_drain((ui_context_t*)ctx);
 }
 
-/* Block for one pushed GFX event, then layout+render if dirty. The blocking wait
- * is what lets an idle UI sleep instead of polling the compositor in a tight
- * loop.
- *
- * Exactly one event is consumed per call, so a burst is drained one loop
- * iteration at a time. Once close has been requested the wait is skipped and
- * only the drain runs, which keeps a shutdown loop from parking forever. Both
- * the event's own result and the drain's are discarded. */
+/* Repaint if dirty, then park on the window's loop until messages arrive and
+ * handle them (compositor events and libui's own replies). The park is what
+ * lets an idle UI sleep instead of polling in a tight loop. Once close has been
+ * requested only the repaint runs, which keeps a shutdown loop from parking
+ * forever. The drain's result is discarded. */
 void libui_zig_poll_and_drain(void* ctx) {
     ui_context_t* c = (ui_context_t*)ctx;
+    (void)ui_loop_drain(c);
     if (!c->close_requested) {
-        (void)ui_wait_and_handle(c);
+        (void)wasmos_sys_event_loop_poll(&c->loop, 64);
     }
-    ui_loop_drain(c);
 }
 
 /* Component id of the tree root, created by init: a PANEL with vertical

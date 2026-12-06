@@ -6,14 +6,18 @@
  * window that focuses it.
  *
  * What it demonstrates:
- *   - ui_menu_bar_init, which creates a topmost, chrome-less, task-list-less
- *     window spanning the display and roots the tree in a MENU_BAR;
+ *   - ui_open_menu_bar, which opens a topmost, chrome-less, task-list-less
+ *     window spanning the display, roots the tree in a MENU_BAR at once, and
+ *     reports through menu_bar_on_ready when the window can be drawn (what
+ *     needs the compositor's endpoint is set up there);
  *   - building menus as a component tree: ui_component_create_menu_item for a
  *     bar item, ui_menu_item_add_item for each entry, and a leaf's on_click for
  *     the action. Popups are separate compositor windows managed by libui;
- *   - an event loop that blocks. wasmos_ipc_select_wait_timeout parks on the
- *     event endpoint with a ~250 ms bound, so pushed events wake it at once
- *     while the clock and the app list still refresh at idle without polling;
+ *   - an app-owned outer loop around libui's: wasmos_ipc_select_wait_timeout
+ *     parks on the window's endpoint (and the rtc watch) with a ~250 ms bound,
+ *     so pushed events and libui's replies wake it at once while the clock and
+ *     the app list still refresh at idle; the window's own loop is then drained
+ *     without parking (wasmos_sys_event_loop_drain) and the frame repainted;
  *   - reading a service reply into a transfer buffer this app OWNS:
  *     GFX_IPC_GET_WINDOW_TITLE writes into a buffer acquired and mapped once
  *     here and borrowed WRITE to the compositor, so the request carries both the
@@ -68,6 +72,8 @@ static void on_rtc_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endp
     g_rtc_endpoint = endpoint;
 }
 
+static void on_rtc_hangup(void* user, const wasmos_ipc_message_t* msg);
+
 /* Starts following "rtc", with the watch's endpoint added to `sel`. Returns 0,
  * or -1 with the clock left blank. */
 static int rtc_watch_start(int32_t proc_ep, int32_t sel) {
@@ -82,6 +88,7 @@ static int rtc_watch_start(int32_t proc_ep, int32_t sel) {
     }
     memset(&g_rtc_watch, 0, sizeof(g_rtc_watch));
     if (wasmos_ipc_select_add(sel, ep) != 0 ||
+        wasmos_sys_event_register(&g_rtc_loop, WASMOS_IPC_HANGUP, on_rtc_hangup, NULL) != 0 ||
         wasmos_sys_svc_watch_set_init(&g_rtc_watches, &g_rtc_loop, proc_ep) != 0 ||
         wasmos_sys_svc_watch_start(&g_rtc_watches, &g_rtc_watch, "rtc", 0, on_rtc_bound, 0, 0) !=
             0) {
@@ -116,28 +123,18 @@ static void format_clock(int32_t year, int32_t month, int32_t day, int32_t hour,
     buf[19] = '\0';
 }
 
-/* TODO: the read is a synchronous call on the UI loop (docs/TASKS.md, removal
- * of sync request/reply); it should be an intent answered on g_rtc_loop. */
-static void update_clock(void) {
-    if (g_rtc_endpoint < 0)
-        return;
-    wasmos_ipc_message_t reply;
-    if (wasmos_ipc_call(g_rtc_endpoint,
-                        g_ctx.reply_endpoint,
-                        RTC_IPC_READ_REQ,
-                        g_ctx.req_id++,
-                        0,
-                        0,
-                        0,
-                        0,
-                        &reply) != 0) {
-        /* That rtc is gone (or refused): wait for the watch's next binding. */
+/* The clock read in flight, if any: an intent on g_rtc_loop. */
+static int32_t g_clock_request = 0;
+
+static void on_clock_reply(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    g_clock_request = 0;
+    if (reply->type != RTC_IPC_READ_RESP) {
+        /* That rtc refused: wait for the watch's next binding. */
         g_rtc_endpoint = -1;
         return;
     }
-    if (reply.type != RTC_IPC_READ_RESP)
-        return;
-    const int32_t a0 = reply.arg0, a1 = reply.arg1;
+    const int32_t a0 = reply->arg0, a1 = reply->arg1;
     char buf[24];
     format_clock((a1 >> 8) & 0xFFFF,
                  a1 & 0xFF,
@@ -147,6 +144,38 @@ static void update_clock(void) {
                  a0 & 0xFF,
                  buf);
     ui_menu_bar_set_clock(&g_ctx, g_ctx.root_id, buf);
+}
+
+/* The rtc ended: its read will not be answered. */
+static void on_rtc_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (g_rtc_endpoint >= 0 && msg->arg0 == g_rtc_endpoint) {
+        g_rtc_endpoint = -1;
+        if (g_clock_request > 0) {
+            wasmos_sys_intent_cancel(&g_rtc_loop, g_clock_request);
+            g_clock_request = 0;
+        }
+    }
+}
+
+/* Ask the rtc for the time as an intent on g_rtc_loop; the answer redraws the
+ * clock. One read at a time. */
+static void update_clock(void) {
+    if (g_rtc_endpoint < 0 || g_clock_request > 0)
+        return;
+    if (wasmos_sys_intent_send(&g_rtc_loop,
+                               g_rtc_endpoint,
+                               g_rtc_loop.receiver_endpoint,
+                               RTC_IPC_READ_REQ,
+                               0,
+                               0,
+                               0,
+                               0,
+                               on_clock_reply,
+                               NULL,
+                               &g_clock_request) != 0) {
+        g_clock_request = 0;
+    }
 }
 
 /* ---- app list globals ---- */
@@ -176,22 +205,25 @@ static void on_shutdown(ui_context_t* ctx, int32_t id, void* user) {
     (void)wasmos_system_halt();
 }
 
+static void on_focus_reply(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    (void)reply;
+}
+
 static void on_window_focus(ui_context_t* ctx, int32_t id, void* user) {
     (void)id;
-    int32_t wid = (int32_t)(intptr_t)user;
-    int32_t status = 0;
-    ui_send_gfx(ctx->gfx_endpoint,
-                ctx->reply_endpoint,
-                ctx->req_id++,
-                GFX_IPC_FOCUS_WINDOW,
-                wid,
-                0,
-                0,
-                0,
-                &status,
-                0,
-                0,
-                0);
+    const int32_t wid = (int32_t)(intptr_t)user;
+    (void)wasmos_sys_intent_send(ui_loop(ctx),
+                                 ctx->gfx_endpoint,
+                                 ctx->event_endpoint,
+                                 GFX_IPC_FOCUS_WINDOW,
+                                 wid,
+                                 0,
+                                 0,
+                                 0,
+                                 on_focus_reply,
+                                 NULL,
+                                 NULL);
 }
 
 /* ---- helpers ---- */
@@ -220,30 +252,17 @@ static void int_to_str(int32_t v, char* buf, int32_t cap) {
  * borrowed WRITE to it, so the request carries both ids: arg1 names the buffer
  * (what xfer_buffer_* keys on) and arg2 the borrow (what the borrowed mapping
  * keys on). The compositor cannot derive either -- xfer_buffer_borrow hands the
- * borrow_id to the owner.
+ * borrow_id to the owner. One title request is in flight at a time, since all
+ * of them name that one buffer.
  *
  * No refresh before the read. The mapping IS the buffer's frames under both
  * runtimes (tests/test_xfer_map_alias.py), so the bytes the compositor wrote are
- * already here; the shared-memory path this replaces needed the copy because
- * its mapping only rewrote the process page tables, which the wasm3
- * interpreter does not read through. */
-static int32_t fetch_title(int32_t window_id, char* out, int32_t cap) {
-    if (!g_title_ptr || g_title_buffer_id <= 0 || g_title_borrow_id <= 0)
-        return 0;
-    int32_t status = 0, tlen = 0;
-    ui_send_gfx(g_ctx.gfx_endpoint,
-                g_ctx.reply_endpoint,
-                g_ctx.req_id++,
-                GFX_IPC_GET_WINDOW_TITLE,
-                window_id,
-                g_title_buffer_id,
-                g_title_borrow_id,
-                cap - 1,
-                &status,
-                &tlen,
-                0,
-                0);
-    if (status != WASMOS_ERR_NONE || tlen <= 0)
+ * already here. Copies the title of a GET_WINDOW_TITLE answer into `out`;
+ * returns its length, 0 for none. */
+static int32_t title_from_reply(const wasmos_ipc_message_t* reply, char* out, int32_t cap) {
+    const int32_t tlen = reply->arg1;
+    out[0] = '\0';
+    if (reply->type != GFX_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE || tlen <= 0 || !g_title_ptr)
         return 0;
     /* One line per boot, the first time a title actually round-trips. The
      * failure this catches is silent: GFX_IPC_GET_WINDOW_TITLE replies
@@ -310,25 +329,9 @@ static void remove_all_children(ui_context_t* ctx, int32_t parent_id) {
             break;
         int32_t next = child->next_sibling_id;
         remove_all_children(ctx, child_id);
-        /* Close any open popup */
-        ui_menu_item_data_t* d = (ui_menu_item_data_t*)child->component_data;
-        if (d && d->popup_win_id > 0)
-            ui_menu_item_popup_close(ctx, child);
-        /* Reclaim slot */
-        if (d) {
-            if (d->text.text) {
-                free(d->text.text);
-                d->text.text = NULL;
-            }
-            if (d->popup_buf_id > 0) {
-                (void)wasmos_xfer_buffer_unmap(d->popup_buf_id);
-                (void)wasmos_xfer_buffer_release(d->popup_buf_id);
-                d->popup_buf_id = 0;
-                d->popup_borrow_id = 0;
-            }
-            free(d);
-            child->component_data = NULL;
-        }
+        /* Ends its popup (cancelling requests still in flight for it, which
+         * name its data) and frees the data. */
+        ui_menu_item_destroy_data(child);
         child->in_use = 0;
         child->parent_id = 0;
         child->first_child_id = 0;
@@ -355,10 +358,126 @@ static int32_t g_group_ctx_ids[MAX_APP_GROUPS];
 static int32_t g_group_wids[MAX_APP_GROUPS][MAX_WINS_PER_APP];
 static int32_t g_group_counts[MAX_APP_GROUPS];
 
+/* The app-list refresh is a step machine on the bar's loop: one
+ * GFX_IPC_LIST_WINDOWS per window index, each the continuation of the previous
+ * answer, then one GFX_IPC_GET_WINDOW_TITLE per window, then the rebuild. */
+static int32_t g_refresh_busy = 0;
+static int32_t g_refresh_index = 0;
+static int32_t g_refresh_groups = 0;
+static int32_t g_refresh_group = 0;
+static int32_t g_refresh_window = 0;
+
+static void refresh_list_next(void);
+static void refresh_title_next(void);
+static void refresh_build(void);
+
+static void on_list_reply(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    const int32_t wid = reply->arg1;
+    const int32_t owner_ep = reply->arg2;
+    if (reply->type != GFX_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE || wid == 0) {
+        g_refresh_group = 0;
+        g_refresh_window = 0;
+        refresh_title_next();
+        return;
+    }
+    const int32_t ctx_id = wasmos_ipc_endpoint_owner(owner_ep);
+    int32_t gi = -1;
+    for (int32_t g = 0; g < g_refresh_groups; ++g)
+        if (g_group_ctx_ids[g] == ctx_id) {
+            gi = g;
+            break;
+        }
+    if (gi < 0 && g_refresh_groups < MAX_APP_GROUPS) {
+        gi = g_refresh_groups++;
+        g_group_ctx_ids[gi] = ctx_id;
+        g_group_counts[gi] = 0;
+    }
+    if (gi >= 0 && g_group_counts[gi] < MAX_WINS_PER_APP)
+        g_group_wids[gi][g_group_counts[gi]++] = wid;
+    g_refresh_index++;
+    refresh_list_next();
+}
+
+/* Ask for the window at g_refresh_index, or move on to the titles after 32. */
+static void refresh_list_next(void) {
+    if (g_refresh_index >= 32 || wasmos_sys_intent_send(ui_loop(&g_ctx),
+                                                        g_ctx.gfx_endpoint,
+                                                        g_ctx.event_endpoint,
+                                                        GFX_IPC_LIST_WINDOWS,
+                                                        g_refresh_index,
+                                                        0,
+                                                        0,
+                                                        0,
+                                                        on_list_reply,
+                                                        NULL,
+                                                        NULL) != 0) {
+        g_refresh_group = 0;
+        g_refresh_window = 0;
+        refresh_title_next();
+    }
+}
+
+static void on_title_reply(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    AppGroup* ag = &g_groups[g_refresh_group];
+    (void)title_from_reply(reply, ag->win_titles[g_refresh_window], TITLE_MAX);
+    g_refresh_window++;
+    refresh_title_next();
+}
+
+/* Ask for the next window's title, or build the menu once every title is in. */
+static void refresh_title_next(void) {
+    while (g_refresh_group < g_refresh_groups) {
+        AppGroup* ag = &g_groups[g_refresh_group];
+        if (g_refresh_window == 0) {
+            ag->ctx_id = g_group_ctx_ids[g_refresh_group];
+            ag->count = g_group_counts[g_refresh_group];
+        }
+        if (g_refresh_window < ag->count) {
+            const int32_t w = g_refresh_window;
+            ag->win_ids[w] = g_group_wids[g_refresh_group][w];
+            ag->win_titles[w][0] = '\0';
+            if (!g_title_ptr || g_title_buffer_id <= 0 || g_title_borrow_id <= 0 ||
+                wasmos_sys_intent_send(ui_loop(&g_ctx),
+                                       g_ctx.gfx_endpoint,
+                                       g_ctx.event_endpoint,
+                                       GFX_IPC_GET_WINDOW_TITLE,
+                                       ag->win_ids[w],
+                                       g_title_buffer_id,
+                                       g_title_borrow_id,
+                                       TITLE_MAX - 1,
+                                       on_title_reply,
+                                       NULL,
+                                       NULL) != 0) {
+                g_refresh_window++;
+                continue;
+            }
+            return;
+        }
+        g_refresh_group++;
+        g_refresh_window = 0;
+    }
+    refresh_build();
+}
+
+/* Start a refresh unless one is under way. */
 static void refresh_app_list(void) {
+    if (g_refresh_busy)
+        return;
+    g_refresh_busy = 1;
+    g_refresh_index = 0;
+    g_refresh_groups = 0;
+    for (int32_t i = 0; i < MAX_APP_GROUPS; ++i)
+        g_group_ctx_ids[i] = g_group_counts[i] = 0;
+    refresh_list_next();
+}
+
+static void refresh_build(void) {
+    const int32_t ngroups = g_refresh_groups;
+    g_refresh_busy = 0;
     /* Don't tear down the component tree while the Apps popup is open —
      * remove_all_children destroys sub-popups and clears focus. */
-
     const ui_component_t* mi = ui_component_by_id(&g_ctx, g_apps_mi_id);
     if (mi) {
         const ui_menu_item_data_t* md = (const ui_menu_item_data_t*)mi->component_data;
@@ -366,57 +485,9 @@ static void refresh_app_list(void) {
             return;
     }
 
-    int32_t ngroups = 0;
-    for (int32_t i = 0; i < MAX_APP_GROUPS; ++i)
-        g_group_ctx_ids[i] = g_group_counts[i] = 0;
-
-    for (int32_t idx = 0; idx < 32; ++idx) {
-        int32_t status = 0, wid = 0, owner_ep = 0;
-        if (ui_send_gfx(g_ctx.gfx_endpoint,
-                        g_ctx.reply_endpoint,
-                        g_ctx.req_id++,
-                        GFX_IPC_LIST_WINDOWS,
-                        idx,
-                        0,
-                        0,
-                        0,
-                        &status,
-                        &wid,
-                        &owner_ep,
-                        0) != 0)
-            break;
-        if (status != WASMOS_ERR_NONE || wid == 0)
-            break;
-
-        const int32_t ctx_id = wasmos_ipc_endpoint_owner(owner_ep);
-
-        int32_t gi = -1;
-        for (int32_t g = 0; g < ngroups; ++g)
-            if (g_group_ctx_ids[g] == ctx_id) {
-                gi = g;
-                break;
-            }
-        if (gi < 0) {
-            if (ngroups >= MAX_APP_GROUPS)
-                continue;
-            gi = ngroups++;
-            g_group_ctx_ids[gi] = ctx_id;
-            g_group_counts[gi] = 0;
-        }
-        if (g_group_counts[gi] < MAX_WINS_PER_APP)
-            g_group_wids[gi][g_group_counts[gi]++] = wid;
-    }
-
-    /* Build groups with names and titles */
+    /* Name the groups: the owning process, else the first window's title. */
     for (int32_t i = 0; i < ngroups; ++i) {
         AppGroup* ag = &g_groups[i];
-        ag->ctx_id = g_group_ctx_ids[i];
-        ag->count = g_group_counts[i];
-        for (int32_t w = 0; w < ag->count; ++w) {
-            ag->win_ids[w] = g_group_wids[i][w];
-            ag->win_titles[w][0] = '\0';
-            fetch_title(ag->win_ids[w], ag->win_titles[w], TITLE_MAX);
-        }
         ag->name[0] = '\0';
         if (!context_to_name(ag->ctx_id, ag->name, 32)) {
             if (ag->win_titles[0][0]) {
@@ -470,17 +541,13 @@ static void refresh_app_list(void) {
 
 /* ---- main ---- */
 
-int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
-    const int32_t proc_ep = (int32_t)(uint32_t)wasmos_startup_arg(0);
-    const int32_t reply_ep = wasmos_ipc_create_endpoint();
-    if (reply_ep < 0)
-        return 1;
-
-    if (ui_menu_bar_init(&g_ctx, proc_ep, reply_ep) != 0)
-        return 1;
-
+/* The bar's window is open (or failed to open): set up what needs the
+ * compositor's endpoint, then fill the app list and the clock. */
+static void menu_bar_on_ready(ui_context_t* ctx, int32_t status, void* user) {
+    (void)user;
+    if (status != WASMOS_ERR_NONE) {
+        return; /* close_requested is set; main returns */
+    }
     /* Title fetch buffer: owned here, borrowed WRITE to the compositor so it can
      * fill it in, mapped here so the reply needs no copy back. */
     g_title_buffer_id = wasmos_xfer_buffer_acquire(4096);
@@ -496,6 +563,18 @@ int main(int argc, char** argv) {
             g_title_borrow_id = -1;
         }
     }
+    (void)ctx;
+    refresh_app_list();
+    update_clock();
+}
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+    const int32_t proc_ep = (int32_t)(uint32_t)wasmos_startup_arg(0);
+
+    if (ui_open_menu_bar(&g_ctx, proc_ep, menu_bar_on_ready, NULL) != 0)
+        return 1;
 
     /* "WasmOS" system menu */
     const int32_t brand_id = ui_component_create_menu_item(&g_ctx);
@@ -538,10 +617,6 @@ int main(int argc, char** argv) {
     ui_component_set_text(&g_ctx, g_apps_mi_id, "Apps");
     ui_component_append_child(&g_ctx, g_ctx.root_id, g_apps_mi_id);
 
-    refresh_app_list();
-    update_clock();
-
-    wasmos_ipc_message_t msg;
     int32_t refresh_ctr = 0;
     int32_t clock_ctr = 0;
 
@@ -560,12 +635,13 @@ int main(int argc, char** argv) {
 
     while (!g_ctx.close_requested) {
         (void)wasmos_ipc_select_wait_timeout(sel, MENU_BAR_TICK_MS);
-        while (wasmos_ipc_drain(g_ctx.event_endpoint) > 0) {
-            wasmos_ipc_message_read_last(&msg);
-            ui_loop_handle_ipc(&g_ctx, &msg);
-        }
+        /* The bar's own loop: compositor events and libui's replies. */
+        (void)wasmos_sys_event_loop_drain(ui_loop(&g_ctx), 64);
 
         (void)wasmos_sys_event_loop_poll(&g_rtc_loop, 4);
+        if (g_ctx.open_step != UI_OPEN_READY) {
+            continue;
+        }
         if (++clock_ctr >= CLOCK_WAKES) {
             clock_ctr = 0;
             update_clock();

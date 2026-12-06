@@ -541,9 +541,12 @@ mounted at `/tmp` is another process with another argument and its own separate
 contents. Every identity is therefore DERIVED from the mount path rather than
 fixed: the `fs.backend` class instance is an FNV-1a fingerprint of it, so two
 instances at different paths cannot claim one registry address, and two asked for
-the SAME path are refused the claim rather than answering for each other: the
-process manager answers the refused claim with `SVC_IPC_ERROR` carrying
-`WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN` (`pm_service_register_refuse`).
+the SAME path are refused rather than answering for each other. The service
+NAME is derived from the mount path too and the process manager checks it
+before the class, so the second instance is answered with `SVC_IPC_ERROR`
+carrying `WASMOS_ERR_PROC_PM_SVC_NAME_TAKEN`; a class collision under a
+different name gets `WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN`
+(`pm_service_register_refuse`).
 
 - Implements the whole opcode set except the retired `READ_APP`: `OPEN` (with
   `O_CREAT`/`O_TRUNC`/`O_APPEND`), `READ`, `WRITE`, `SEEK`, `CLOSE`, `STAT`,

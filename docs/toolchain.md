@@ -83,9 +83,10 @@ Two properties of that argv are worth knowing:
   while one fewer argument is visible in `argc`.
 
 The Rust, Go and AssemblyScript entry shims pass the tokenized arguments too,
-with the first argument at index 0 rather than at index 1 as in C; the Zig shim
-still calls `main` with no arguments, so a Zig guest reads `wasmos_startup_args`
-and tokenizes it itself. Closing that is tracked in #208.
+with the first argument at index 0 rather than at index 1 as in C. The Zig shim
+tokenizes them before calling `main` and exposes them through `cliArgs()`
+(`src/libc/zig/wasmos.zig`), but `main` itself takes no parameters. Passing them
+to `main` and aligning the indices is tracked in #208.
 
 **Imports** are declared, never inferred. Every host call is an import of module
 `wasmos` declared through `WASMOS_WASM_IMPORT` in `wasmos/api.h`, generated from

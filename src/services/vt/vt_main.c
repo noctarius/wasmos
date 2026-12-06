@@ -2044,7 +2044,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             gui->reader_ep = msg.source;
         }
         int32_t sw = vt_switch_tty((uint32_t)msg.arg0);
-        if (sw == 0 && msg.arg0 > 0) {
+        if (sw == 0 && (uint32_t)msg.arg0 != 0u) {
             /* A text slot the user just made visible needs a shell to type
              * into; the first switch to it is what creates one. */
             vt_spawn_cli_for_slot((uint32_t)msg.arg0);
@@ -2065,7 +2065,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
          * independent selectors"). */
         int32_t tty_id = msg.arg0;
         int32_t rc = 0;
-        vt_slot_t* target = tty_id < 0 ? 0 : vt_slots_get(&g_slots, (uint32_t)tty_id);
+        vt_slot_t* target = vt_slots_from_ipc(&g_slots, tty_id);
         /* Only a text slot is rendered by the vt, so only a text slot can be
          * rendered down a serial line. */
         if (!target) {
@@ -2104,7 +2104,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         int32_t tty_id = msg.arg0;
-        vt_slot_t* target = tty_id < 0 ? 0 : vt_slots_get(&g_slots, (uint32_t)tty_id);
+        vt_slot_t* target = vt_slots_from_ipc(&g_slots, tty_id);
         if (!target) {
             (void)vt_ipc_reply_retry(
                 msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_BAD_TTY_ID, 0);
@@ -2133,7 +2133,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         int32_t tty_id = msg.arg0;
-        vt_slot_t* target = tty_id < 0 ? 0 : vt_slots_get(&g_slots, (uint32_t)tty_id);
+        vt_slot_t* target = vt_slots_from_ipc(&g_slots, tty_id);
         if (!target) {
             (void)vt_ipc_reply_retry(
                 msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_BAD_TTY_ID, 0);

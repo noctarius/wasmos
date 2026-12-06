@@ -20,6 +20,9 @@
  * is refused without a change. A framebuffer geometry change re-lays the GUI
  * and text slots and leaves a pseudo slot at its master's geometry.
  *
+ * Slot numbers cross IPC as the bits of a signed argument word, so a slot
+ * whose number has bit 31 set arrives negative and must still be found.
+ *
  * vt_slots.c is linked with the shared idtable and list (src/shared) over the
  * host heap.
  */
@@ -383,6 +386,21 @@ static void test_a_framebuffer_change_leaves_a_pseudo_slot_alone(void) {
     vt_slots_destroy(&slots);
 }
 
+static void test_an_ipc_word_names_any_32_bit_slot(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    /* A slot whose number has bit 31 set travels as a negative IPC word. */
+    idtable_test_set_next_id(&slots.table, 0x80000001u, 0);
+    vt_slot_t* high = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
+    CHECK(high != NULL && high->number == 0x80000000u, "slot with bit 31 set");
+    if (high) {
+        CHECK(vt_slots_from_ipc(&slots, (int32_t)high->number) == high, "its IPC word finds it");
+    }
+    CHECK(vt_slots_from_ipc(&slots, 2) == vt_slots_get(&slots, 2), "a fixed slot by word");
+    CHECK(vt_slots_from_ipc(&slots, -1) == NULL, "a word naming no live slot");
+    vt_slots_destroy(&slots);
+}
+
 int main(void) {
     test_the_fixed_slots_exist_under_their_numbers();
     test_a_slot_starts_reset();
@@ -401,6 +419,7 @@ int main(void) {
     test_a_wider_regrid_blanks_the_new_columns();
     test_a_regrid_out_of_range_changes_nothing();
     test_a_framebuffer_change_leaves_a_pseudo_slot_alone();
+    test_an_ipc_word_names_any_32_bit_slot();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);
         return 1;

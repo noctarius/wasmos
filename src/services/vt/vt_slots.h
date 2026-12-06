@@ -89,6 +89,11 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
 /* The live slot with this number, or NULL. */
 vt_slot_t* vt_slots_get(vt_slots_t* slots, uint32_t number);
 
+/* The live slot an IPC argument word names, or NULL. The word carries the
+ * 32-bit slot number's bits; every value is a candidate and the table alone
+ * decides whether it is live. */
+vt_slot_t* vt_slots_from_ipc(vt_slots_t* slots, int32_t word);
+
 /* Free one slot and its grid. WASMOS_NOENT if no live slot has that number. */
 int vt_slots_free(vt_slots_t* slots, uint32_t number);
 

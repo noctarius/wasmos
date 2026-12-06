@@ -99,6 +99,10 @@ vt_slot_t* vt_slots_get(vt_slots_t* slots, uint32_t number) {
     return (vt_slot_t*)idtable_get(&slots->table, number + 1u);
 }
 
+vt_slot_t* vt_slots_from_ipc(vt_slots_t* slots, int32_t word) {
+    return vt_slots_get(slots, (uint32_t)word);
+}
+
 int vt_slots_free(vt_slots_t* slots, uint32_t number) {
     vt_slot_t* slot = vt_slots_get(slots, number);
     if (!slot) {

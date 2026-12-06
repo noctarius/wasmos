@@ -11,6 +11,7 @@
 #include "subsystem_registry.h"
 #include "wasmos_app.h"
 #include "wasmos_exec_format.h"
+#include "wasm_imports.h"
 #include "../../abi/generated/c/wasmos_hostcall_ids.h"
 #include "monocypher-ed25519.h"
 #include "mbedtls/pk.h"
@@ -197,6 +198,7 @@ static const wasmos_subsystem_ops_t g_wasmos_wasm_subsystem_ops = {
     .start = wasmos_wasm_subsystem_start,
     .call_entry = wasmos_wasm_subsystem_call_entry,
     .stop = wasmos_wasm_subsystem_stop,
+    .import_known = wasm_driver_import_known,
 };
 
 static const wasmos_subsystem_ops_t g_wasmos_native_subsystem_ops = {
@@ -1178,6 +1180,42 @@ int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust) {
         *out_trust = trust;
     }
     return wasmos_app_refuse_untrusted(desc, trust);
+}
+
+/* Copies up to `cap - 1` bytes of an untrusted name into `dst` for a log line,
+ * with every byte outside printable ASCII replaced by '?', NUL-terminated. */
+static void wasmos_app_log_name(char* dst, uint32_t cap, const uint8_t* src, uint32_t len) {
+    uint32_t n = len < cap - 1u ? len : cap - 1u;
+    for (uint32_t i = 0; i < n; ++i) {
+        dst[i] = src[i] >= 0x20u && src[i] < 0x7Fu ? (char)src[i] : '?';
+    }
+    dst[n] = '\0';
+}
+
+int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
+    wasmos_app_subsystem_info_t subsystem;
+    if (!desc || wasmos_app_resolve_subsystem(desc, &subsystem) != 0 || !subsystem.ops ||
+        !subsystem.ops->import_known || !subsystem.uses_wasm_payload) {
+        return 0;
+    }
+    wasm_import_ref_t unknown;
+    if (wasm_imports_find_unknown(
+            desc->wasm_bytes, desc->wasm_size, subsystem.ops->import_known, &unknown) !=
+        WASM_IMPORTS_UNKNOWN) {
+        return 0;
+    }
+    char module[32];
+    char field[48];
+    char name[64];
+    wasmos_app_log_name(module, sizeof(module), unknown.module, unknown.module_len);
+    wasmos_app_log_name(field, sizeof(field), unknown.name, unknown.name_len);
+    wasmos_app_log_name(name, sizeof(name), desc->name, desc->name_len);
+    klog_printf("[wasmos-app] refused, imports a host call this kernel does not provide "
+                "(%s.%s): %s\n",
+                module,
+                field,
+                name);
+    return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
 }
 
 int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {

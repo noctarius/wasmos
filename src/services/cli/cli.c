@@ -2462,6 +2462,14 @@ static void cli_phase_wait_ipc_step(void) {
              * ("[process] table full"), so the shell has nothing to add. */
             reason = "the process manager could not create the process";
             break;
+        case WASMOS_ERR_PROC_SPAWN_UNTRUSTED:
+            reason = "signed, but no trusted key verifies the package";
+            break;
+        case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL:
+            /* The kernel log names the import; the package's own name is what
+             * the user typed. */
+            reason = "imports a host call this kernel does not provide";
+            break;
         default:
             break;
         }

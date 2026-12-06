@@ -140,7 +140,7 @@ KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/cry
                         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
 KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
 
-WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c'), *KERNEL_MBEDTLS_FLAGS, *KERNEL_MBEDTLS]
+WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/wasm_imports.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c'), *KERNEL_MBEDTLS_FLAGS, *KERNEL_MBEDTLS]
 
 TESTS = [
     (CC, 'test_list', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_list.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
@@ -157,6 +157,8 @@ TESTS = [
     (RUN, 'test_wasmos_app_deps', []),
     (CC, 'test_wasmos_app_aot', [R('tests/unit/test_wasmos_app_aot.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_aot', []),
+    (CC, 'test_wasm_imports', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasm_imports', []),
     (CC, 'test_wasmos_app_rsa', [R('tests/unit/test_wasmos_app_rsa.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_rsa', []),
     (CC, 'test_wasmos_app_allow', [R('tests/unit/test_wasmos_app_allow.c'), *WASMOS_APP_PARSER]),

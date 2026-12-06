@@ -217,6 +217,25 @@ the WARP driver logs `AOT binary compiled against another host-call table,
 compiling <name> at load`), so adding, removing or re-signaturing a host call
 costs an out-of-tree package its AOT start-up speed, never correctness.
 
+#### Host-Call Imports
+
+A package whose bytecode imports a function its runtime does not provide is
+refused at spawn admission, after the signature check and before a process
+exists (`wasmos_app_check_imports`). Both runtimes would otherwise leave such an
+import unlinked and start the guest, which traps only when it reaches the call.
+The check walks the module's import section (`wasm_imports_find_unknown`,
+`src/kernel/wasm_imports.c`; table, memory and global imports are skipped) and
+asks the runtime the package resolves to through its subsystem's `import_known`
+hook, answered from the table that runtime links (WARP: the ring-3 symbol table;
+wasm3: its generated link table plus its `env` links), so a package is judged
+against exactly what would run it. The spawner is answered
+`proc_spawn.UNKNOWN_HOSTCALL` and the kernel logs the first unknown import:
+`[wasmos-app] refused, imports a host call this kernel does not provide
+(<module>.<name>): <package>` -- the names are the guest's bytes, printed with
+anything outside printable ASCII replaced and cut to a fixed length. A native
+image and a broker subsystem have no hook and are not checked; an import section
+that does not parse is left to the runtime, which refuses the module itself.
+
 Variable-length sections are bounds-checked with 32-bit overflow-safe
 arithmetic before any pointer access.
 

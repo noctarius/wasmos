@@ -86,6 +86,15 @@ void wasm_driver_init(void);
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id);
 
+/* Whether the configured runtime provides the function import module.name: non-zero
+ * when it links that host call, 0 when a module importing it would hold an unlinked
+ * import. Answered from the same table the runtime links modules against (WARP: the
+ * ring-3 symbol table; wasm3: its generated link table plus its "env" links), so
+ * spawn admission refuses exactly what the runtime would leave unlinked. The names
+ * are borrowed and length-counted. */
+int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                             uint32_t name_len);
+
 /* Tear down a started driver: free the runtime and environment, drop it from the per-pid
  * registry, and reset the struct so it can be started again.  A NULL driver is ignored,
  * and stopping an inactive driver is harmless.  Does not free the module bytes the

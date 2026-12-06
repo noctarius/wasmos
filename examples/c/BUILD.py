@@ -276,6 +276,18 @@ def build(b):
         )
         install(b, "apps/aotuntru.wap", wap)
 
+    # A package importing a host call no kernel provides, for
+    # tests/test_unknown_hostcall.py: the kernel refuses it at spawn. Never
+    # AOT-compiled -- warp_aot refuses the unknown import at build time.
+    wap = guest(
+        b,
+        "unknown_hostcall",
+        [b.src("unknown_hostcall/unknown_hostcall.c")],
+        manifest=b.src("unknown_hostcall/linker.metadata"),
+        aot=False,
+    )
+    install(b, "apps/badimprt.wap", wap)
+
     # A package larger than one transfer buffer for
     # tests/test_spawn_large_module.py: the probe's wasm padded with a 4.5 MiB
     # custom section, which the loader has to read in several chunks.

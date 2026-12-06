@@ -557,6 +557,9 @@ linked feature documents for rationale and rollout plans.
   installs it and a second, app key as PEM in `/boot/system/keys/`. A signed
   package no trusted key verifies is refused at spawn
   (`WASMOS_ERR_PROC_SPAWN_UNTRUSTED`); an unsigned one starts with `ipc.basic`.
+  A package importing a host call its runtime does not provide is refused at the
+  same admission step (`WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL`), with the import
+  named in the kernel log and the reason printed by the CLI.
   The keyring service registers the PEM keys in `/boot/system/keys/` --
   Ed25519, or RSA of 2048 to 4096 bits, whose RSASSA-PSS (SHA-512) signatures
   the kernel verifies with an mbedTLS subset -- with the kernel at boot

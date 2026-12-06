@@ -279,6 +279,11 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     wasm_driver_reset(driver);
 }
 
+int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                             uint32_t name_len) {
+    return wasm3_import_known(module, module_len, name, name_len);
+}
+
 /* Reports the driver's IPC endpoint.  Returns 0 with *out_endpoint set, or -1
  * for a NULL argument, a driver that is not active, or one without an endpoint —
  * the three are indistinguishable. */

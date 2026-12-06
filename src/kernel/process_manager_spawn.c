@@ -62,7 +62,8 @@ typedef enum {
     PM_SPAWN_INTERNAL_ERR_BOUNDS = -1011,
     PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012,
     PM_SPAWN_INTERNAL_ERR_EMPTY_PATH = -1013,
-    PM_SPAWN_INTERNAL_ERR_UNTRUSTED = -1014
+    PM_SPAWN_INTERNAL_ERR_UNTRUSTED = -1014,
+    PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL = -1015
 } pm_spawn_internal_error_t;
 
 /* --- PM's per-operation transfer buffers ----------------------------------
@@ -530,11 +531,17 @@ static uint32_t pm_requester_cap_mask(uint32_t parent_pid) {
 }
 
 /* The packed code a refused spawn answers its requester with: SPAWN_UNTRUSTED for
- * a package no trusted key verifies, whichever path spawned it, else `otherwise`,
- * the path's own code for its other failures. */
+ * a package no trusted key verifies and SPAWN_UNKNOWN_HOSTCALL for one importing a
+ * host call its runtime does not provide, whichever path spawned it, else
+ * `otherwise`, the path's own code for its other failures. */
 static int32_t pm_spawn_refusal(int internal_rc, int32_t otherwise) {
-    return internal_rc == PM_SPAWN_INTERNAL_ERR_UNTRUSTED ? WASMOS_ERR_PROC_SPAWN_UNTRUSTED
-                                                          : otherwise;
+    if (internal_rc == PM_SPAWN_INTERNAL_ERR_UNTRUSTED) {
+        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
+    }
+    if (internal_rc == PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL) {
+        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
+    }
+    return otherwise;
 }
 
 static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uint32_t module_index,
@@ -563,6 +570,9 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     /* Boot-module memory is immutable, so this decision holds for the start. */
     if (wasmos_app_admit(&desc, &slot->trust) != 0) {
         return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
+    }
+    if (wasmos_app_check_imports(&desc) != 0) {
+        return PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL;
     }
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
         klog_write("[pm] spawn_module subsystem resolve failed\n");
@@ -737,6 +747,10 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
     if (wasmos_app_admit(&owned, &slot->trust) != 0) {
         pm_slot_reset(slot);
         return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
+    }
+    if (wasmos_app_check_imports(&owned) != 0) {
+        pm_slot_reset(slot);
+        return PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL;
     }
 
     slot->started = 0;

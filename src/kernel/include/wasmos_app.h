@@ -284,6 +284,12 @@ struct wasmos_subsystem_ops {
     int (*call_entry)(wasmos_app_runtime_state_t* state, const char* entry_export,
                       uint32_t entry_argc, uint32_t* entry_argv);
     void (*stop)(wasmos_app_runtime_state_t* state);
+    /* Whether the runtime provides the function import module.name (non-zero
+     * when it does), asked at spawn admission for every function import of a
+     * wasm payload (wasmos_app_check_imports). NULL for a subsystem without
+     * imports to check: a native image. */
+    int (*import_known)(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                        uint32_t name_len);
 };
 
 /* What decides a manifest capability beyond its name, passed to the granter with
@@ -388,6 +394,16 @@ int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint3
  * before creating the process, so the requester learns of the refusal, and hands
  * the trust to wasmos_app_start: the package is verified once. */
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
+
+/* The refusal of a package that imports a function its runtime does not provide:
+ * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL, after logging the first such import by
+ * name ("[wasmos-app] refused, imports a host call this kernel does not provide
+ * (<module>.<name>): <package>"), else 0. Asked of the subsystem the package
+ * resolves to (its import_known hook), so a package is judged against the runtime
+ * that would run it; a native image, a broker subsystem and a payload whose import
+ * section does not parse (the runtime refuses that itself) are not refused here.
+ * Spawn admission calls it after wasmos_app_admit, before a process exists. */
+int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc);
 
 /* The system key's id: the first WASMOS_APP_SIG_KEY_ID_LEN bytes of BLAKE2b-256
  * over the DER SubjectPublicKeyInfo of the compiled-in public key, derived from

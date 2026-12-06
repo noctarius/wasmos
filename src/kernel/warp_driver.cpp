@@ -852,6 +852,18 @@ void wasm_driver_stop(wasm_driver_t* driver) {
 #endif
 }
 
+int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
+                             uint32_t name_len) {
+    vb::Span<vb::NativeSymbol const> syms = warp_wasmos_symbols_ring3();
+    for (uint32_t i = 0; i < syms.size(); ++i) {
+        if (str_eq_bytes(module, module_len, syms[i].moduleName) &&
+            str_eq_bytes(name, name_len, syms[i].symbol)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int wasm_driver_endpoint(const wasm_driver_t* driver, uint32_t* out) {
     if (!driver || !out)
         return -1;

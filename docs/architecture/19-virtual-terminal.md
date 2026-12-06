@@ -749,6 +749,115 @@ without buffering or editing. Echo still applies if `input_echo = 1`.
 
 ---
 
+### Pseudo Slots *(Proposed — phase 6)*
+
+A **pseudo slot** is a vt slot whose screen is a peer process rather than the
+framebuffer or the serial line. It exists so that a program which is not the
+vt — a terminal window in the compositor, later a remote shell over the
+network — can host an ordinary `cli.wap` with no change to the shell or to
+anything the shell starts. That peer is the slot's **master**. The protocol
+names no compositor concept: a master is any IPC peer.
+
+#### Why the shell stays on a slot
+
+A shell is bound to its slot in four places, none of which names a
+destination, so a slot is the only thing that can host it unchanged:
+
+1. **Output:** `wasmos_console_write` publishes into the console ring tagged with
+   the caller's controlling slot (doc 17).
+2. **Input:** the shell drains its slot with `VT_IPC_READ_REQ` after
+   `VT_IPC_INPUT_NOTIFY`; line discipline and echo run in the vt.
+3. **Inheritance:** a child inherits `process_t.ctty`, so a program run from the
+   shell prints into the same session.
+4. **Writer registration:** `VT_IPC_REGISTER_WRITER` marks the slot as having
+   a shell.
+
+The vt keeps terminal emulation for a pseudo slot exactly as for a text slot:
+escape parsing, line discipline, history, cell grid and scrollback. The master
+renders that grid and supplies key input. There is one ANSI implementation in
+the system; a raw byte-stream pty whose master runs its own emulator would
+duplicate it.
+
+#### Slot kinds
+
+| Kind     | Slots           | Rendered on        | Serial-bindable | Shell spawned by        | Lifetime          |
+|----------|-----------------|--------------------|-----------------|-------------------------|-------------------|
+| `GUI`    | `vt-0`          | compositor         | no              | —                       | boot              |
+| `TEXT`   | `vt-1..vt-3`    | framebuffer        | yes             | vt (lazily) / `sysinit` | boot              |
+| `PSEUDO` | allocated       | its master         | no              | its master              | open to close     |
+
+- `VT_IPC_SWITCH_TTY` and `VT_IPC_BIND_SERIAL_REQ` refuse a `PSEUDO` slot with a
+  packed vt error, as `tty -s 0` is refused today (`vt.SERIAL_SLOT_GUI`).
+- The vt never spawns a shell onto a `PSEUDO` slot.
+- A `PSEUDO` slot has its own geometry, set by its master. A framebuffer
+  `GEOMETRY_CHANGED` re-lays `TEXT` slots only.
+
+#### Slot table and ids
+
+Slots live in a growable table (`idtable_t`, doc 35). `vt-0..vt-3` are created
+at init with their fixed ids; pseudo slots take ids allocated after them. The
+table's id counter is monotonic and wraps only at 2^32, so a closed session's
+id does not return in practice. This matters because a process outlives its
+session when it ignores the hangup: it keeps its `ctty`, and its output must
+not reach a later session. The vt drops a console-ring record whose slot is not
+in the table; slot 0 stays the kernel log.
+
+`process_t.ctty`, the console-ring record's slot field and the spawn-info `tty`
+are therefore 32 bits wide. The record header is a 4-byte slot followed by up
+to `VT_CONSOLE_RECORD_TEXT_MAX` bytes of text.
+
+#### Protocol
+
+```
+master                                     vt                          shell (ctty = N)
+  VT_PTY_OPEN ─────────────────────────▶ allocate slot N, owner = master
+  acquire grid buffer, lend WRITE
+  VT_PTY_ATTACH(N, buffer, borrow) ────▶ record the lent grid; lay N out to its geometry
+  PROC_IPC_SPAWN_WATCHED(tty = N) ───────── (process manager) ─────────▶ REGISTER_WRITER(N)
+  VT_PTY_INPUT(N, bytes) ──────────────▶ line discipline / echo ────▶ INPUT_NOTIFY
+                                          ◀── ring record slot = N ── console_write
+  ◀── VT_PTY_DIRTY (edge, no payload) ─── grid changed
+  VT_PTY_FETCH(N) ─────────────────────▶ copy cells + cursor into the lent grid; reply
+  VT_PTY_CLOSE(N) / master ends ───────▶ hang up N's reader and writer; free N
+```
+
+- **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot. Every other
+  `VT_PTY_*` request for it from another process is refused with a packed
+  permission error, so one program cannot type into another's session. The
+  master's end reaches the vt as `WASMOS_IPC_HANGUP` (doc 09, "Peer Hangup")
+  and is handled as `VT_PTY_CLOSE`.
+- **Grid exchange.** The master is the client of every `VT_PTY_*` exchange, so
+  the master owns the grid buffer and lends it to the vt with WRITE access
+  (doc 12, "The object / owner / borrow model"). This is the reverse of
+  `FBTEXT_IPC_BLIT_ATTACH`, where the vt is the client. The buffer begins with a
+  header (`cols`, `rows`, cursor position and visibility, a generation counter)
+  followed by `cols * rows` cells laid out like `vt_cell_t`. Because the
+  geometry is in the buffer, `VT_PTY_ATTACH` carries only the slot, the buffer
+  id and the borrow id.
+- **Pull, not push.** The vt keeps the slot's grid on its own heap. A change
+  raises one `VT_PTY_DIRTY`, and nothing more is sent until the master's next
+  `VT_PTY_FETCH`, which copies the grid into the lent buffer and replies. The
+  master never reads while the vt writes, updates coalesce, and no per-cell
+  traffic reaches the master (the failure *Bulk grid blit* describes).
+- **Resize.** The master acquires a buffer for the new geometry and sends
+  `VT_PTY_ATTACH` again; the vt re-lays slot N alone and the master releases the
+  old buffer after the reply. An attached buffer is never resized in place.
+- **Input.** `VT_PTY_INPUT` feeds slot N's input queue through the path serial
+  input takes, so canonical mode, echo and history behave as on a text slot.
+- **Spawning.** The master starts the shell with `PROC_IPC_SPAWN_WATCHED`
+  (doc 09, "Watched Spawn"): the descriptor's `tty` pins the shell to slot N and
+  the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager
+  refuses a pin to a pseudo slot the requester does not own, without a
+  synchronous call to the vt.
+- **Close.** `VT_PTY_CLOSE` hangs up the slot's reader and writer; the shell's
+  next read fails and it exits. The slot is freed at once.
+
+The first master is the graphical terminal, a libui application that draws the
+grid in the monospaced font (`FONT_ID_ROBOTO_MONO`, doc 20) inside a compositor
+window and turns `GFX_EVENT_KEY` into the bytes the line discipline expects.
+
+---
+
 ### Structural Invariants
 
 1. **The framebuffer has a single owner per frame.** Either the compositor
@@ -789,6 +898,7 @@ without buffering or editing. Echo still applies if `input_echo = 1`.
 | 5c    | Serial-bound selector (`VT_IPC_BIND_SERIAL_REQ`, `tty -s N`) | Shipped  |
 | 5d    | Lazy per-slot CLI spawn, pinned to its slot (console slot still from `sysinit.rc`) | Shipped  |
 | 5e    | Per-process controlling slot; all console output through the slot-tagged console ring; vt owns COM1 (`serial_owner_write`); line merge; `VT_IPC_WRITE_REQ` and vt-1's log-mirror rules retired | Shipped  |
+| 6     | Pseudo slots: growable slot table, slot kinds, per-slot geometry, 32-bit `ctty`, `VT_PTY_*` master protocol, graphical terminal | Proposed |
 
 Keymap layouts are data files under `system/keymaps/` (`us-qwerty.kmap`,
 `de-nodeadkeys.kmap`), loaded by the VT at init (built-in US fallback).  The VT

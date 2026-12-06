@@ -32,8 +32,8 @@ Before the first call to any primitive below, read the document that owns it.
   restriction the code enforces may be a documented *limitation to remove*
   rather than the rule (`09-process-and-ipc.md` says precisely this about the
   one-borrow-per-context restriction).
-- **If the doc and the code disagree, that is a defect** — a `[DOCS]` or `[BUG]`
-  entry in `docs/TASKS.md` — not permission to follow the code.
+- **If the doc and the code disagree, that is a defect** — a GitHub issue (Bug,
+  or Task with `documentation`) — not permission to follow the code.
 - **Skimming for the API is not reading the contract.** The parts that matter
   are who owns the object, who may free it, what happens on failure, and what
   the caller still owes afterwards.

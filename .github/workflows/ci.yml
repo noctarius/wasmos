@@ -378,8 +378,8 @@ jobs:
           # the image.
           ./configure out/build --set WASMOS_GAMES_IMAGE=n
 
-      # QEMU itself has crashed with SIGSEGV mid-battery (docs/TASKS.md, the P0
-      # "no CLI prompt" item, second face). Its core is the only evidence of
+      # QEMU itself has crashed with SIGSEGV mid-battery (#164, the "no CLI
+      # prompt" issue, second face). Its core is the only evidence of
       # where, so cores land in a runner-owned directory rather than apport,
       # which discards crashes of binaries it does not track. Cores are named by
       # executable path (%E), not by %e: %e is the crashing THREAD's name, which

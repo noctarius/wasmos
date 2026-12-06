@@ -2297,14 +2297,14 @@ linked feature documents for rationale and rollout plans.
   the tail a truncation zeroes are all data.
 - WHAT WFS DOES NOT DO, so the phase count is not read as completeness. All four
   phases (§23) are implemented; these are format features and quality-of-service
-  the phases never listed, each tracked in `docs/TASKS.md`:
-  no symlinks (§20) and no way to CREATE a hard link (§19, though `link_count`
-  is maintained and checked); timestamps are the epoch on any guest-written
-  volume, because the driver has no clock; a full-block overwrite still reads
-  the block first; an inconsistency found outside a journal replay is reported
-  but not recorded as `WFS_STATE_ERROR`; an extent tree stops at one interior
-  level; each metadata operation is its own transaction; and no guest can create
-  a volume, only mount one.
+  the phases never listed:
+  no symlinks (§20, #338) and no way to CREATE a hard link (§19, #339, though
+  `link_count` is maintained and checked); timestamps are the epoch on any
+  guest-written volume, because the driver has no clock (#340); a full-block
+  overwrite still reads the block first (#342); an inconsistency found outside a
+  journal replay is reported but not recorded as `WFS_STATE_ERROR` (#341); an
+  extent tree stops at one interior level; each metadata operation is its own
+  transaction (#234); and no guest can create a volume, only mount one (#352).
   Two are visible from outside and worth knowing before reading a failure: the
   `mount` listing names every WFS volume `fs-fat`, because fs-manager derives
   that label from the backend KIND rather than from the driver; and a WFS mount
@@ -2324,7 +2324,7 @@ linked feature documents for rationale and rollout plans.
   sector is read.
 - Formatting is still HOST-ONLY (`src/tools/mkfs_wfs`): a running guest can
   mount, read, write, recover and now CHECK a WFS volume, but cannot create one.
-  `mkfs.wfs` is tracked in `docs/TASKS.md` and is the same shape as `fsck.wfs` --
+  `mkfs.wfs` is tracked in #352 and is the same shape as `fsck.wfs` --
   a utility under `src/utils` over a core shared with the host suites. The
   synchronous sink is no obstacle: a one-shot utility may block on a BLOCK
   request, as `blkinfo` and `fsck.wfs` both do. Only a SERVICE may not.

@@ -17,7 +17,7 @@ Architecture documents use the following labels immediately below their title:
 Implementation claims must name their source locations or validation path.
 Future work must remain under a `Future Work`, `Deferred Work`, `Rollout Plan`,
 or equivalent heading. Use `STATUS.md` for the concise current snapshot and
-`TASKS.md` for unfinished work.
+GitHub issues for unfinished work.
 
 IMPORTANT: Keep this file and `README.md` up to date with every prompt execution
 and code iteration, but do not use as a changelog.
@@ -64,8 +64,8 @@ in-kernel scheduler rather than an optional mode.
   kernel's `WASMOS_ARCH_<ARCH>` define; neutral code never includes an arch
   directory. Per-architecture build and QEMU values live in `ARCHES`
   (`scripts/buildgen/toolchains.py`). Targets: x86_64, and aarch64 on QEMU
-  `virt` (single core, wasm3), which runs every QEMU battery; its open work is
-  the "arm64 Port" section of `TASKS.md`.
+  `virt` (single core, wasm3), which runs every QEMU battery; its open work carries
+  the `arch:aarch64` issue label.
 - [Memory Management](architecture/06-memory-management.md)
 - [Scheduling and Preemption](architecture/07-scheduling-and-preemption.md)
 - [Threading and Lifecycle](architecture/08-threading-and-lifecycle.md)
@@ -127,8 +127,8 @@ in-kernel scheduler rather than an optional mode.
   changes.
 - Record implementation/baseline snapshot updates in `docs/STATUS.md` instead of
   this index.
-- Keep cross-document references consistent across `README.md`, `docs/TASKS.md`, and
-  architecture docs.
+- Keep cross-document references consistent across `README.md`, `docs/STATUS.md`,
+  architecture docs, and the GitHub issues they cite.
 - Prefer appending concrete implementation notes over vague roadmap text.
 
 ## C++ Policy

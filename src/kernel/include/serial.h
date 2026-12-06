@@ -90,6 +90,13 @@ void console_write_slot(uint32_t tty, const char* p, uint32_t len);
  * register it. */
 int32_t console_ring_consumed(uint32_t context_id);
 
+/* Record `owner_context` as the owner of vt pseudo slot `slot`, or forget the
+ * slot with an owner of 0, on behalf of `context_id` (pty_registry.h). Only the
+ * console ring's owner, the vt, may: returns WASMOS_ERR_KERNEL_NOT_AUTHORIZED
+ * otherwise, else pty_registry_set's result. The entries go with the ring
+ * (klog_release_ring). */
+int32_t console_pty_owner_set(uint32_t context_id, uint32_t slot, uint32_t owner_context);
+
 /* Enable the kernel-log port: the platform's second UART (COM2 on x86_64) that receives
  * every kernel-log write (and only those) directly from the kernel, starting with a
  * replay of the kmsg ring.  Returns 0, or WASMOS_NOENT when no UART answers.

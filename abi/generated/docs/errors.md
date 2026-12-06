@@ -49,6 +49,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_NO_MODULE` | -0x00010012 | the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created |
 | `WASMOS_ERR_PROC_SPAWN_UNTRUSTED` | -0x00010013 | the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused |
 | `WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL` | -0x00010014 | the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created |
+| `WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED` | -0x00010015 | the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 
@@ -366,6 +367,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_NOT_REGISTERED` | -0x00130013 | the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist |
 | `WASMOS_ERR_KERNEL_BAD_KEY_ID` | -0x00130014 | a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes) |
 | `WASMOS_ERR_KERNEL_NO_SUCH_PROCESS` | -0x00130015 | a pid named as a filter or target is not a live process |
+| `WASMOS_ERR_KERNEL_PTY_FIXED_SLOT` | -0x00130016 | a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 

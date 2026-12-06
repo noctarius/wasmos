@@ -131,9 +131,16 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
  * master must not take the memory every other master would use. */
 #define VT_PTY_PER_OWNER_MAX 8u
 
-/* Told, once per distinct endpoint, that the pseudo slot `number` it read from
- * or wrote to has been closed. */
-typedef void (*vt_slot_hangup_fn)(int32_t endpoint, uint32_t number, void* user);
+/* What closing a pseudo slot tells the rest of the vt. Either hook may be
+ * NULL. */
+typedef struct {
+    /* Pseudo slot `number` has been freed. */
+    void (*closed)(uint32_t number, void* user);
+    /* Told, once per distinct endpoint, that the pseudo slot `number` it read
+     * from or wrote to has been closed; runs after `closed`. */
+    void (*hangup)(int32_t endpoint, uint32_t number, void* user);
+    void* user;
+} vt_slot_close_ops_t;
 
 /* Open a pseudo slot owned by `owner_context_id`, at the default geometry and
  * with no reader or writer. Returns it, or NULL with *out_status set to
@@ -149,19 +156,19 @@ vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, in
 vt_slot_t* vt_slots_pty_lookup(vt_slots_t* slots, int32_t word, uint32_t requester_context_id,
                                int* out_status);
 
-/* Free pseudo slot `slot`, then hang up its reader and its writer through
- * `hangup` (NULL for none), each distinct endpoint once, reader first. The slot
- * is gone before `hangup` runs, so a read it provokes finds no slot. Its number
- * is never handed out again (vt_slots_alloc). */
-void vt_slots_close_pseudo(vt_slots_t* slots, vt_slot_t* slot, vt_slot_hangup_fn hangup,
-                           void* user);
+/* Free pseudo slot `slot`, report it through `ops->closed`, then hang up its
+ * reader and its writer through `ops->hangup`, each distinct endpoint once,
+ * reader first. The slot is gone before either hook runs, so a read a hangup
+ * provokes finds no slot. Its number is never handed out again
+ * (vt_slots_alloc). `ops` may be NULL. */
+void vt_slots_close_pseudo(vt_slots_t* slots, vt_slot_t* slot, const vt_slot_close_ops_t* ops);
 
 /* Close every pseudo slot `owner_context_id` owns, as vt_slots_close_pseudo
  * does, and return how many. A fixed slot is never closed. Idempotent: the
  * hangup for an ended context may arrive more than once (doc 09, "Peer
  * Hangup"). */
 uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
-                                vt_slot_hangup_fn hangup, void* user);
+                                const vt_slot_close_ops_t* ops);
 
 /* Check a VT_PTY_INPUT_REQ descriptor: the vt_pty_input_t at `offset` of the
  * master's buffer plus the `len` bytes after it must lie within the `size` the

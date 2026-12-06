@@ -140,6 +140,8 @@ static uint32_t g_serial_out_len = 0;
 static fbtext_blit_cell_t* g_blit_grid = 0; /* VT-side mapped write pointer */
 static int32_t g_blit_ready = 0;
 static int32_t g_blit_bid = -1; /* the buffer behind g_blit_grid, -1 when none */
+_Static_assert(VT_FIXED_SLOTS == VT_CONSOLE_FIXED_SLOTS,
+               "the kernel's pin check counts the same fixed slots as the vt");
 _Static_assert(sizeof(fbtext_blit_cell_t) == sizeof(vt_cell_t),
                "blit cell must match vt_cell_t so the grid copies without conversion");
 /* A fetch copies the slot's cells into the master's grid as they are. */
@@ -219,6 +221,16 @@ static void vt_hangup_shell(int32_t endpoint, uint32_t number, void* user) {
     (void)user;
     (void)wasmos_ipc_send(endpoint, g_vt_ep, VT_IPC_INPUT_NOTIFY, 0, (int32_t)number, 0, 0, 0);
 }
+
+/* A pseudo slot closed: the kernel forgets its owner, so no spawn can be
+ * pinned to it any more (console_pty_owner_set). */
+static void vt_pty_forget(uint32_t number, void* user) {
+    (void)user;
+    (void)wasmos_console_pty_owner_set((int32_t)number, 0);
+}
+
+/* What every close of a pseudo slot does beyond freeing it. */
+static const vt_slot_close_ops_t g_pty_close = {vt_pty_forget, vt_hangup_shell, 0};
 
 /* The context that owns `endpoint`, or 0 (never a guest's) when it has none.
  * The kernel has verified that a request's source endpoint belongs to its
@@ -2117,9 +2129,19 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         int status = WASMOS_OK;
-        vt_slot_t* slot = vt_slots_open_pseudo(&g_slots, vt_context_of(msg.source), &status);
+        uint32_t owner = vt_context_of(msg.source);
+        vt_slot_t* slot = vt_slots_open_pseudo(&g_slots, owner, &status);
         if (!slot) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
+            break;
+        }
+        /* The kernel learns the owner before the master does, so the master's
+         * first spawn pinned to the slot is accepted (pty_registry.h). A slot
+         * the kernel cannot record could never get a shell. */
+        if (wasmos_console_pty_owner_set((int32_t)slot->number, (int32_t)owner) != 0) {
+            vt_slots_close_pseudo(&g_slots, slot, &g_pty_close);
+            (void)vt_ipc_reply_retry(
+                msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_PTY_NO_SLOT, 0);
             break;
         }
         /* The reply is also what makes the master's end reach the vt: a
@@ -2127,7 +2149,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
          * Hangup"). A slot whose number never reached its master is closed. */
         if (vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, (int32_t)slot->number, 0) !=
             0) {
-            vt_slots_close_pseudo(&g_slots, slot, vt_hangup_shell, 0);
+            vt_slots_close_pseudo(&g_slots, slot, &g_pty_close);
         }
         break;
     }
@@ -2184,7 +2206,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
             break;
         }
-        vt_slots_close_pseudo(&g_slots, slot, vt_hangup_shell, 0);
+        vt_slots_close_pseudo(&g_slots, slot, &g_pty_close);
         (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, msg.arg0, 0);
         break;
     }
@@ -2217,7 +2239,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
          * closes its pseudo slots (vt_slots_release_owner is idempotent, as a
          * context's hangup can arrive once per endpoint). */
         vt_on_peer_gone(msg.arg0);
-        (void)vt_slots_release_owner(&g_slots, (uint32_t)msg.arg1, vt_hangup_shell, 0);
+        (void)vt_slots_release_owner(&g_slots, (uint32_t)msg.arg1, &g_pty_close);
         break;
 
     default:

@@ -648,7 +648,12 @@ lifecycle as events instead of a wait. The request is a
 `wasmos_spawn_watch_desc_t` in a transfer buffer the spawner owns
 (`arg0=buffer_id arg1=offset arg2=size`); it names the path, the arguments, a
 tty pin and a **notify endpoint the spawner must own** — only the spawner may
-watch its child. On success the PM writes the child's pid, app flags and its
+watch its child. A pin to a vt slot past the fixed four is a pseudo slot,
+which only the master that opened it may pin to: the PM checks the requester
+against the owner the vt recorded in the kernel (`pty_registry.h`,
+`console_pty_owner_set`) and refuses anyone else, or a slot the vt has not
+opened, with `WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED` -- the same check covers
+`PROC_IPC_SPAWN_PATH`'s tty flags. On success the PM writes the child's pid, app flags and its
 `.wap` `[deps]` back into the descriptor and replies `arg0=pid arg1=app_flags`,
 so the spawner never reads an image. With `SPAWN_WATCH_FLAG_MODULE` the path
 is a boot module's app name and the child is built from the module's in-memory

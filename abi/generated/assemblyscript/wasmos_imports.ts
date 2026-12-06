@@ -1075,3 +1075,12 @@ export declare function ipc_endpoint_next(a0: i32, a1: i32, a2: i32): i32;
 // paging through it is a best-effort view.
 @external("wasmos", "ipc_endpoint_contacts")
 export declare function ipc_endpoint_contacts(a0: i32, a1: i32, a2: i32, a3: i32): i32;
+// Record `owner_context` as the owner of vt pseudo slot `slot`, or forget the
+// slot when `owner_context` is 0. The process manager refuses to pin a
+// spawned child to a slot past the fixed ones unless the requester is the
+// recorded owner. Only the caller that registered the console ring (the vt)
+// may record; the records end with its ring. Returns 0,
+// WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller,
+// WASMOS_ERR_KERNEL_PTY_FIXED_SLOT for a fixed slot, or WASMOS_NOMEM.
+@external("wasmos", "console_pty_owner_set")
+export declare function console_pty_owner_set(a0: i32, a1: i32): i32;

@@ -906,8 +906,15 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
 - **Spawning.** The master starts the shell with `PROC_IPC_SPAWN_WATCHED`
   (doc 09, "Watched Spawn"): the descriptor's `tty` pins the shell to slot N and
   the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager
-  refuses a pin to a pseudo slot the requester does not own, without a
-  synchronous call to the vt.
+  refuses a pin to a pseudo slot the requester does not own
+  (`proc_spawn.TTY_NOT_OWNED`) without asking the vt at all: when the vt opens a
+  pseudo slot it records the owner in the kernel with the host call
+  `console_pty_owner_set`, which only the console ring's owner may use, before
+  it replies to the master, and it forgets the slot on every close. The process
+  manager reads that record (`src/kernel/pty_registry.c`). A pin to a slot past
+  the fixed ones that has no record -- not opened yet, or closed -- is refused,
+  so a spawner cannot claim the next slot number before its master opens it.
+  The records end with the vt's console ring.
 - **Close.** `VT_PTY_CLOSE` frees the slot at once, then hangs up its reader
   and writer: each gets one last `VT_IPC_INPUT_NOTIFY`, its `VT_IPC_READ_REQ`
   for the slot fails with `BAD_TTY_ID`, and the shell exits. A process the

@@ -137,4 +137,5 @@
     X("wasmos", "keyring_disallow_package", "i(*i)", wasmos_keyring_disallow_package) \
     X("wasmos", "console_ring_consumed", "i()", wasmos_console_ring_consumed) \
     X("wasmos", "ipc_endpoint_next", "i(ii*)", wasmos_ipc_endpoint_next) \
-    X("wasmos", "ipc_endpoint_contacts", "i(ii*i)", wasmos_ipc_endpoint_contacts)
+    X("wasmos", "ipc_endpoint_contacts", "i(ii*i)", wasmos_ipc_endpoint_contacts) \
+    X("wasmos", "console_pty_owner_set", "i(ii)", wasmos_console_pty_owner_set)

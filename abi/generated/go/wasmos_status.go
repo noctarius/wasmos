@@ -78,6 +78,7 @@ const (
 	WASMOS_ERR_PROC_SPAWN_NO_MODULE int32 = -0x00010012 // the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created
 	WASMOS_ERR_PROC_SPAWN_UNTRUSTED int32 = -0x00010013 // the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused
 	WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL int32 = -0x00010014 // the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created
+	WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED int32 = -0x00010015 // the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created
 	WASMOS_ERR_PROC_PM_BUSY int32 = -0x00020001 // PM already has an incompatible in-flight operation
 	WASMOS_ERR_PROC_PM_BAD_ENDPOINT int32 = -0x00020002 // source endpoint owner lookup failed
 	WASMOS_ERR_PROC_PM_NO_CALLER int32 = -0x00020003 // source endpoint owner has no live process
@@ -309,6 +310,7 @@ const (
 	WASMOS_ERR_KERNEL_NOT_REGISTERED int32 = -0x00130013 // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
 	WASMOS_ERR_KERNEL_BAD_KEY_ID int32 = -0x00130014 // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
 	WASMOS_ERR_KERNEL_NO_SUCH_PROCESS int32 = -0x00130015 // a pid named as a filter or target is not a live process
+	WASMOS_ERR_KERNEL_PTY_FIXED_SLOT int32 = -0x00130016 // a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -536,6 +538,8 @@ func WasmosStrerror(c int32) string {
 		return "the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused"
 	case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL:
 		return "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created"
+	case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED:
+		return "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created"
 	case WASMOS_ERR_PROC_PM_BUSY:
 		return "PM already has an incompatible in-flight operation"
 	case WASMOS_ERR_PROC_PM_BAD_ENDPOINT:
@@ -998,6 +1002,8 @@ func WasmosStrerror(c int32) string {
 		return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)"
 	case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS:
 		return "a pid named as a filter or target is not a live process"
+	case WASMOS_ERR_KERNEL_PTY_FIXED_SLOT:
+		return "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:

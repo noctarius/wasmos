@@ -431,6 +431,8 @@ TESTS = [
     (RUN, 'test_net_socket', []),
     (CC, 'test_net_ifcfg', [*C11, "-I" + R('src/services/net_stack'), R('tests/unit/test_net_ifcfg.c'), R('src/services/net_stack/net_stack_ifcfg.c')]),
     (RUN, 'test_net_ifcfg', []),
+    (CC, 'test_pty_registry', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('src/libc/include'), R('tests/unit/test_pty_registry.c'), R('src/kernel/pty_registry.c'), R('tests/unit/stubs_spinlock.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c')]),
+    (RUN, 'test_pty_registry', []),
     (CC, 'test_service_class_registry', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), '-iquote', R('src/libc/include'), R('tests/unit/test_service_class_registry.c'), R('src/kernel/service_class_registry.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_service_class_registry', []),
     (CC, 'test_service_name_watch', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), '-iquote', R('src/libc/include'), R('tests/unit/test_service_name_watch.c'), R('src/kernel/service_name_watch.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c')]),

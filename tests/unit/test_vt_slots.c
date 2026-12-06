@@ -431,7 +431,17 @@ typedef struct {
     int32_t endpoints[8];
     uint32_t numbers[8];
     uint32_t count;
+    uint32_t closed[8];
+    uint32_t closed_count;
 } hangups_t;
+
+static void record_closed(uint32_t number, void* user) {
+    hangups_t* h = (hangups_t*)user;
+    if (h->closed_count < 8u) {
+        h->closed[h->closed_count] = number;
+    }
+    h->closed_count++;
+}
 
 static void record_hangup(int32_t endpoint, uint32_t number, void* user) {
     hangups_t* h = (hangups_t*)user;
@@ -527,11 +537,12 @@ static void test_closing_frees_the_slot_and_hangs_up_reader_and_writer(void) {
     slot->writer_ep = 41;
     hangups_t h;
     memset(&h, 0, sizeof(h));
-    vt_slots_close_pseudo(&slots, slot, record_hangup, &h);
+    vt_slots_close_pseudo(&slots, slot, &(vt_slot_close_ops_t){record_closed, record_hangup, &h});
     CHECK(vt_slots_get(&slots, number) == NULL, "freed");
     CHECK(h.count == 2u, "two hangups");
     CHECK(h.endpoints[0] == 40 && h.endpoints[1] == 41, "reader then writer");
     CHECK(h.numbers[0] == number && h.numbers[1] == number, "naming the slot");
+    CHECK(h.closed_count == 1u && h.closed[0] == number, "reported closed once");
     int status = 0;
     CHECK(vt_slots_pty_lookup(&slots, (int32_t)number, VT_TEST_MASTER, &status) == NULL &&
               status == WASMOS_ERR_VT_BAD_TTY_ID,
@@ -551,14 +562,17 @@ static void test_a_shell_that_reads_and_writes_is_hung_up_once(void) {
     if (slot) {
         slot->reader_ep = 40;
         slot->writer_ep = 40;
-        vt_slots_close_pseudo(&slots, slot, record_hangup, &h);
+        vt_slots_close_pseudo(
+            &slots, slot, &(vt_slot_close_ops_t){record_closed, record_hangup, &h});
         CHECK(h.count == 1u && h.endpoints[0] == 40, "one hangup");
     }
     slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
     memset(&h, 0, sizeof(h));
     if (slot) {
-        vt_slots_close_pseudo(&slots, slot, record_hangup, &h);
+        vt_slots_close_pseudo(
+            &slots, slot, &(vt_slot_close_ops_t){record_closed, record_hangup, &h});
         CHECK(h.count == 0u, "no shell, no hangup");
+        CHECK(h.closed_count == 1u, "but still reported closed");
     }
     vt_slots_destroy(&slots);
 }
@@ -582,20 +596,29 @@ static void test_a_masters_end_closes_only_its_pseudo_slots(void) {
     other->reader_ep = 52;
     hangups_t h;
     memset(&h, 0, sizeof(h));
-    CHECK(vt_slots_release_owner(&slots, VT_TEST_MASTER, record_hangup, &h) == 2u, "two closed");
+    CHECK(vt_slots_release_owner(&slots,
+                                 VT_TEST_MASTER,
+                                 &(vt_slot_close_ops_t){record_closed, record_hangup, &h}) == 2u,
+          "two closed");
     CHECK(vt_slots_get(&slots, na) == NULL && vt_slots_get(&slots, nb) == NULL, "both freed");
     CHECK(vt_slots_get(&slots, nother) != NULL, "another master's slot stays");
     CHECK(h.count == 2u, "each shell hung up");
+    CHECK(h.closed_count == 2u, "each slot reported closed");
     for (uint32_t n = 0; n < VT_FIXED_SLOTS; ++n) {
         CHECK(vt_slots_get(&slots, n) != NULL, "fixed slots stay");
     }
     /* The fixed slots' owner ending closes no fixed slot. */
     memset(&h, 0, sizeof(h));
-    CHECK(vt_slots_release_owner(&slots, VT_TEST_OWNER, record_hangup, &h) == 0u, "none");
+    CHECK(vt_slots_release_owner(&slots,
+                                 VT_TEST_OWNER,
+                                 &(vt_slot_close_ops_t){record_closed, record_hangup, &h}) == 0u,
+          "none");
     for (uint32_t n = 0; n < VT_FIXED_SLOTS; ++n) {
         CHECK(vt_slots_get(&slots, n) != NULL, "fixed slots survive their owner");
     }
-    CHECK(vt_slots_release_owner(&slots, VT_TEST_MASTER, record_hangup, &h) == 0u,
+    CHECK(vt_slots_release_owner(&slots,
+                                 VT_TEST_MASTER,
+                                 &(vt_slot_close_ops_t){record_closed, record_hangup, &h}) == 0u,
           "a second hangup for the same context closes nothing");
     vt_slots_destroy(&slots);
 }

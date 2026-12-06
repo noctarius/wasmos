@@ -2042,6 +2042,16 @@ static uint32_t warp_console_ring_consumed(void* ctx_) {
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     return (uint32_t)console_ring_consumed(context_id);
 }
+
+/* hostcalls.yaml `console_pty_owner_set`: record or forget a pseudo slot's
+ * owner for the process manager's pin check (console_pty_owner_set). */
+static uint32_t warp_console_pty_owner_set(uint32_t slot, uint32_t owner_context, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
+    return (uint32_t)console_pty_owner_set(context_id, slot, owner_context);
+}
 /* Set the module's formal linear-memory size, in 64 KiB pages: the value
  * memory.size reports, memory.grow adds to, and WARP's bounds checks admit
  * accesses below. `base` is the linear-memory base; the field lives in the

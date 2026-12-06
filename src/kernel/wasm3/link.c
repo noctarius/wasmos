@@ -2560,6 +2560,17 @@ m3ApiRawFunction(wasmos_console_ring_consumed) {
     m3ApiReturn(console_ring_consumed(context_id));
 }
 
+/* hostcalls.yaml `console_pty_owner_set`: record or forget a pseudo slot's
+ * owner for the process manager's pin check (console_pty_owner_set). */
+m3ApiRawFunction(wasmos_console_pty_owner_set) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, slot) m3ApiGetArg(uint32_t, owner_context)
+        uint32_t context_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    m3ApiReturn(console_pty_owner_set(context_id, slot, owner_context));
+}
+
 /* Route hardware IRQ line `irq_line` to the caller's context, delivering each interrupt as an
  * IPC message to `msg_endpoint`.  Requires POLICY_ACTION_IRQ_CONTROL.  Returns irq_register's
  * result (0 on success), WASMOS_ERR_IRQ_BAD_LINE, WASMOS_ERR_IRQ_BAD_ENDPOINT, or

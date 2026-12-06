@@ -6,6 +6,7 @@
 #include "klog.h"
 #include "kmem.h"
 #include "serial.h"
+#include "pty_registry.h"
 #include "process_manager.h"
 #include "sync/spinlock.h"
 #include "capability.h"
@@ -63,7 +64,8 @@ typedef enum {
     PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012,
     PM_SPAWN_INTERNAL_ERR_EMPTY_PATH = -1013,
     PM_SPAWN_INTERNAL_ERR_UNTRUSTED = -1014,
-    PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL = -1015
+    PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL = -1015,
+    PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED = -1016
 } pm_spawn_internal_error_t;
 
 /* --- PM's per-operation transfer buffers ----------------------------------
@@ -541,6 +543,9 @@ static int32_t pm_spawn_refusal(int internal_rc, int32_t otherwise) {
     if (internal_rc == PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL) {
         return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
     }
+    if (internal_rc == PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED) {
+        return WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED;
+    }
     return otherwise;
 }
 
@@ -692,13 +697,26 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
 }
 
 /* requested_tty is the PROC_SPAWN_PATH_TTY encoding: 0 leaves the controlling tty
- * to pm_alloc_cli_tty's round-robin, non-zero pins it to (requested_tty - 1). */
+ * to pm_alloc_cli_tty's round-robin, non-zero pins it to (requested_tty - 1).
+ * A pin past the fixed vt slots is a pseudo slot, which only its master may pin
+ * to (pty_registry.h); it is refused for any other requester before anything is
+ * allocated. */
 static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask,
                                 const uint8_t* blob, uint32_t blob_size, const char* spawn_cli_args,
                                 uint32_t spawn_cli_args_len, uint32_t requested_tty,
                                 uint32_t* out_pid) {
     if (!blob || blob_size == 0 || !out_pid) {
         return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+    }
+    if (requested_tty != 0u) {
+        process_t* requester = parent_pid != 0u ? process_get(parent_pid) : 0;
+        uint32_t requester_context = requester ? requester->context_id : 0u;
+        if (!pty_registry_may_pin(requested_tty - 1u, requester_context)) {
+            klog_printf("[pm] spawn refused: pid %u may not pin to slot %u\n",
+                        (unsigned)parent_pid,
+                        (unsigned)(requested_tty - 1u));
+            return PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED;
+        }
     }
     pm_app_state_t* slot = pm_find_app_slot();
     if (!slot) {

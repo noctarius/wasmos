@@ -354,6 +354,10 @@ enum { FSMGR_BACKEND_BLOCK = 1, FSMGR_BACKEND_PSEUDO = 2 };
  * slot with vt_console_record_slot; neither spells the layout out itself.
  * docs/architecture/19-virtual-terminal.md, "Output routing". */
 #define VT_CONSOLE_SLOT_KLOG 0u
+/* vt-0 (GUI) .. vt-3 exist for the vt's lifetime; every slot past them is a
+ * pseudo slot opened by a master (docs/architecture/19-virtual-terminal.md,
+ * "Pseudo Slots"), whose owner the kernel records (pty_registry.h). */
+#define VT_CONSOLE_FIXED_SLOTS 4u
 #define VT_CONSOLE_RECORD_SLOT_BYTES 4u
 #define VT_CONSOLE_RECORD_TEXT_MAX 255u
 #define VT_CONSOLE_RECORD_MAX (VT_CONSOLE_RECORD_SLOT_BYTES + VT_CONSOLE_RECORD_TEXT_MAX)

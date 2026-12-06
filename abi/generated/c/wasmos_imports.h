@@ -1072,5 +1072,14 @@ extern int32_t wasmos_ipc_endpoint_next(int32_t after, int32_t pid, wasmos_ipc_e
  * paging through it is a best-effort view.
  */
 extern int32_t wasmos_ipc_endpoint_contacts(int32_t endpoint, int32_t start, uint32_t* out, int32_t len) WASMOS_WASM_IMPORT("wasmos", "ipc_endpoint_contacts");
+/* Record `owner_context` as the owner of vt pseudo slot `slot`, or forget the
+ * slot when `owner_context` is 0. The process manager refuses to pin a
+ * spawned child to a slot past the fixed ones unless the requester is the
+ * recorded owner. Only the caller that registered the console ring (the vt)
+ * may record; the records end with its ring. Returns 0,
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller,
+ * WASMOS_ERR_KERNEL_PTY_FIXED_SLOT for a fixed slot, or WASMOS_NOMEM.
+ */
+extern int32_t wasmos_console_pty_owner_set(int32_t slot, int32_t owner_context) WASMOS_WASM_IMPORT("wasmos", "console_pty_owner_set");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

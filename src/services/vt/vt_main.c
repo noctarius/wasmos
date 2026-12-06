@@ -48,6 +48,7 @@
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos/ringbuf.h"
+#include "wasmos/vt_pty.h"
 #include "wasmos_driver_abi.h"
 #include "vt_types.h"
 #include "vt_outmux.h"
@@ -139,6 +140,9 @@ static int32_t g_blit_ready = 0;
 static int32_t g_blit_bid = -1; /* the buffer behind g_blit_grid, -1 when none */
 _Static_assert(sizeof(fbtext_blit_cell_t) == sizeof(vt_cell_t),
                "blit cell must match vt_cell_t so the grid copies without conversion");
+_Static_assert(
+    sizeof(vt_pty_cell_t) == sizeof(vt_cell_t),
+    "a pseudo slot's grid cell must match vt_cell_t so a fetch copies without conversion");
 
 /* Emit a 32-bit debug_mark tag encoding event (8 bits) and two 12-bit values.
  * Compiled out when WASMOS_TRACE == 0. */

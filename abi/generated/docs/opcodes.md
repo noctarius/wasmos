@@ -162,11 +162,17 @@ endpoint-scoped and may repeat across subsystems.
 | `VT_IPC_SET_MODE_REQ` | 0x706 | req |  |
 | `VT_IPC_SERIAL_INPUT_REQ` | 0x707 | req | serial driver -> vt: RX bytes for the serial-bound slot, packed arg0[27:24]=byte_count(1-4), arg0[7:0]..arg3[7:0]=bytes.  |
 | `VT_IPC_BIND_SERIAL_REQ` | 0x708 | req | Bind the serial console to a slot: arg0=slot.  Serial RX is injected into that slot's line discipline from then on, whichever slot is visible, and it is independent of VT_IPC_SWITCH_TTY.  Slot 0 is the GUI slot and is refused (WASMOS_ERR_VT_SERIAL_SLOT_GUI); an out-of-range slot answers WASMOS_ERR_VT_BAD_TTY_ID.  RESP arg0=the bound slot.  |
+| `VT_PTY_OPEN_REQ` | 0x709 | req | Allocate a pseudo slot owned by the sender.  No arguments.  RESP arg0=the slot number (32-bit, carried as the argument word's bits).  |
+| `VT_PTY_ATTACH_REQ` | 0x70A | req | Lend the slot its grid buffer: arg0=slot, arg1=buffer_id of a buffer the master owns and has lent the vt WRITE.  The buffer starts with a vt_pty_grid_header_t whose cols/rows the master has set; the vt re-lays the slot to that geometry.  Re-attach with a new buffer to resize.  RESP arg0=slot.  |
+| `VT_PTY_FETCH_REQ` | 0x70B | req | Copy the slot's cells, cursor and a new generation into its attached grid buffer and clear its dirty state: arg0=slot.  RESP arg0=the generation written.  |
+| `VT_PTY_INPUT_REQ` | 0x70C | req | Feed bytes into the slot's line discipline, as serial input would be: a vt_pty_input_t descriptor followed by its bytes, arg0=buffer_id, arg1=byte offset, arg2=size, in a buffer the master owns and has lent the vt READ.  RESP arg0=bytes taken.  |
+| `VT_PTY_CLOSE_REQ` | 0x70D | req | Close the slot: arg0=slot.  The vt hangs up the slot's reader and writer and frees it.  A master's end is handled the same way.  RESP arg0=slot.  |
 | `VT_IPC_RESP` | 0x780 | resp |  |
 | `VT_IPC_INPUT_NOTIFY` | 0x781 | notify | vt -> a slot's registered reader: input is available on your slot; drain it with VT_IPC_READ_REQ.  Fire-and-forget (request_id 0), arg0=slot.  |
 | `VT_IPC_KEY_FORWARD` | 0x782 | notify | vt -> compositor (the vt-0 key sink): a decoded key event for the focused window.  Fire-and-forget.  arg0=ascii/keysym (0 if none), arg1=scancode, arg2=flags (bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr).  |
 | `VT_IPC_VIS_NOTIFY` | 0x783 | notify | vt -> compositor (the vt-0 key sink): the visible slot changed.  The compositor owns the framebuffer only while vt-0 is visible; on this notify it resumes/relinquishes drawing.  Fire-and-forget.  arg0=1 if vt-0 is now the visible slot, 0 otherwise.  |
 | `VT_IPC_KLOG_NOTIFY` | 0x784 | notify | kernel -> vt: console records are pending in the ring registered through wasmos_klog_register_ring.  Fire-and-forget, carries no payload: the vt drains the ring on every wake, so receiving it is the whole point and the message itself needs no handling beyond not being treated as an error. Without this doorbell an idle vt drains only on the next unrelated message, which strands klog on screen while the system is quiet.  |
+| `VT_PTY_DIRTY` | 0x785 | notify | vt -> a pseudo slot's master: the slot's grid changed since the last VT_PTY_FETCH_REQ.  Fire-and-forget, arg0=slot.  Edge-triggered: sent once, then not again until the master has fetched.  |
 | `VT_IPC_ERROR` | 0x7FF | error |  |
 
 ## serial (0x500–0x5FF)

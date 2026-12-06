@@ -90,6 +90,7 @@ directory keeps the toolchain it was configured with.
 | `zig`, `asc`, `rustc`, `tinygo` + `wasm-opt` | optional guest languages | `--zig=`, `--asc=`, `--rustc=`, `--tinygo=`, `--wasm-opt=` |
 | `qemu-system-x86_64`, OVMF firmware | x86_64 run and test targets | `--qemu=`, `--ovmf-code=`, `--ovmf-vars=` |
 | `qemu-system-aarch64`, edk2 aarch64 firmware | aarch64 run and test targets | `--qemu-aarch64=`, `--aavmf-code=`, `--aavmf-vars=` |
+| a QEMU offering `virtio-gpu-gl-pci` (virgl) | `run-qemu-3d` only | `--qemu-gl=`, `--qemu-gl-aarch64=` |
 | `clang-format`, `clang-tidy`, `llvm-config`, `black`, `ruff`, `gofmt`, `go`, `rustfmt` | quality gates | `CLANG_FORMAT` pins the formatter |
 
 AppleClang is rejected. On macOS: `brew install llvm lld qemu ninja` and
@@ -99,6 +100,16 @@ dropped because it hangs the boot. No aarch64 vars store is discovered, so edk2
 keeps its variables in RAM unless `--aavmf-vars=` names one. `WASMOS_CLANG_TIDY_INCLUDE_DIR` (or
 `--clang-tidy-include=`) supplies `clang-tidy/*.h` when the LLVM install lacks
 them.
+
+`configure` also looks for a 3D-capable QEMU for `run-qemu-3d`
+(`scripts/qemu_gl.py`): the tree's own QEMU when `-device help` lists
+`virtio-gpu-gl-pci`, else the build `fetch-qemu-gl` unpacked into
+`<repo>/.cache/qemu-gl`. It reports which one it took, or why there is none.
+Stock QEMU on macOS has no OpenGL display; there the hint names the virgl build
+at github.com/Samu-K/macos-qemu-ql, and in an interactive terminal configure
+offers to fetch the pinned release (`WASMOS_NO_PROMPT=1` skips the question).
+The fetched archive is checked against the SHA-256 pinned in
+`scripts/qemu_gl.py` and never replaces the QEMU the test targets use.
 
 ---
 
@@ -306,6 +317,8 @@ targets share the tree's `esp/`; never run two at once.
 | Target | What it runs |
 |--------|--------------|
 | `run-qemu` / `run-qemu-ui` | interactive boot, serial / display, on the `run/` image copies; COM2 to `syslog.log` |
+| `run-qemu-3d` | as `run-qemu-ui` on the 3D-capable QEMU (`virtio-gpu-gl-pci`, `-display cocoa,gl=es` on macOS, `gtk,gl=on` on Linux); on macOS the ESP is packed into `run/esp-3d.img` (that build has no vvfat). Without such a QEMU it prints what to install |
+| `fetch-qemu-gl` | download the pinned macOS virgl QEMU into `<repo>/.cache/qemu-gl` and re-run configure |
 | `run-qemu-debug` | as `run-qemu`, paused with a gdb stub on `QEMU_GDB_PORT` |
 | `run-qemu-test` | `scripts/qemu_halt_test.py`: boot to the CLI and halt (the pre-commit gate); `WASMOS_QEMU_TEST_TIMEOUT` sets its budget (default 120 s) |
 | `run-qemu-bringup-test` | `scripts/qemu_bringup_test.py`: boot until `[test] preempt ok` appears (MMU, scheduler, timer interrupt and preemption all working), tolerating a later panic; the gate for an architecture that cannot reach the CLI yet (valid on any tree) |

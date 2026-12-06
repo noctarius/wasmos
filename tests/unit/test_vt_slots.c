@@ -14,6 +14,12 @@
  * slot, each with its own code; the GUI slot cannot be serial-bound either.
  * The vt starts a shell itself only on a text slot that has none.
  *
+ * Every slot has its own geometry, starting at 80x25. Re-laying one slot out
+ * keeps the top-left of its text, blanks what is new, clamps its cursor and
+ * leaves every other slot alone; a geometry of 0 or beyond the grid's capacity
+ * is refused without a change. A framebuffer geometry change re-lays the GUI
+ * and text slots and leaves a pseudo slot at its master's geometry.
+ *
  * vt_slots.c is linked with the shared idtable and list (src/shared) over the
  * host heap.
  */
@@ -260,6 +266,123 @@ static void test_the_vt_starts_a_shell_only_on_an_empty_text_slot(void) {
     vt_slots_destroy(&slots);
 }
 
+static void put_text(vt_slot_t* slot, uint16_t row, const char* text) {
+    for (uint16_t c = 0; text[c]; ++c) {
+        slot->tty.cells[(uint32_t)row * slot->tty.cols + c].ch = (uint32_t)(uint8_t)text[c];
+    }
+}
+
+static int row_starts_with(const vt_slot_t* slot, uint16_t row, const char* text) {
+    for (uint16_t c = 0; text[c]; ++c) {
+        if (slot->tty.cells[(uint32_t)row * slot->tty.cols + c].ch != (uint32_t)(uint8_t)text[c]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void test_a_slot_starts_at_the_default_geometry(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* pseudo = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
+    vt_slot_t* text = vt_slots_get(&slots, 1);
+    CHECK(text && text->tty.cols == VT_COLS_DEFAULT && text->tty.rows == VT_ROWS_DEFAULT,
+          "text slot 80x25");
+    CHECK(pseudo && pseudo->tty.cols == VT_COLS_DEFAULT && pseudo->tty.rows == VT_ROWS_DEFAULT,
+          "pseudo slot 80x25");
+    if (text) {
+        text->tty.cols = 100;
+        vt_slot_reset(text);
+        CHECK(text->tty.cols == 100, "reset keeps the geometry");
+    }
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_narrower_regrid_keeps_the_top_left(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_get(&slots, 2);
+    vt_slot_t* other = vt_slots_get(&slots, 3);
+    if (slot && other) {
+        put_text(slot, 0, "first line");
+        put_text(slot, 1, "second");
+        put_text(other, 0, "untouched");
+        slot->tty.cursor_row = 24;
+        slot->tty.cursor_col = 70;
+        slot->tty.cursor_saved_valid = 1;
+        CHECK(vt_slot_regrid(slot, 40, 10) == WASMOS_OK, "regrid");
+        CHECK(slot->tty.cols == 40 && slot->tty.rows == 10, "new geometry");
+        CHECK(row_starts_with(slot, 0, "first line"), "row 0 kept at the new stride");
+        CHECK(row_starts_with(slot, 1, "second"), "row 1 kept at the new stride");
+        CHECK(slot->tty.cursor_row == 9 && slot->tty.cursor_col == 39, "cursor clamped");
+        CHECK(slot->tty.cursor_saved_valid == 0, "saved cursor dropped");
+        CHECK(other->tty.cols == VT_COLS_DEFAULT && row_starts_with(other, 0, "untouched"),
+              "other slot unchanged");
+    }
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_wider_regrid_blanks_the_new_columns(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_get(&slots, 2);
+    if (slot) {
+        for (uint32_t i = 0; i < (uint32_t)slot->tty.cols * slot->tty.rows; ++i) {
+            slot->tty.cells[i].ch = 'x';
+        }
+        CHECK(vt_slot_regrid(slot, 120, 40) == WASMOS_OK, "regrid");
+        int ok = 1;
+        for (uint16_t r = 0; r < 40; ++r) {
+            for (uint16_t c = 0; c < 120; ++c) {
+                uint32_t want = (r < VT_ROWS_DEFAULT && c < VT_COLS_DEFAULT) ? 'x' : 0u;
+                if (slot->tty.cells[(uint32_t)r * 120u + c].ch != want) {
+                    ok = 0;
+                }
+            }
+        }
+        CHECK(ok, "old text at the new stride, everything new blank");
+    }
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_regrid_out_of_range_changes_nothing(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_get(&slots, 1);
+    if (slot) {
+        CHECK(vt_slot_regrid(slot, 0, 10) == WASMOS_INVAL, "zero columns");
+        CHECK(vt_slot_regrid(slot, 10, 0) == WASMOS_INVAL, "zero rows");
+        CHECK(vt_slot_regrid(slot, VT_MAX_COLS + 1u, 10) == WASMOS_INVAL, "too wide");
+        CHECK(vt_slot_regrid(slot, 10, VT_MAX_ROWS + 1u) == WASMOS_INVAL, "too tall");
+        CHECK(slot->tty.cols == VT_COLS_DEFAULT && slot->tty.rows == VT_ROWS_DEFAULT,
+              "geometry unchanged");
+    }
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_framebuffer_change_leaves_a_pseudo_slot_alone(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* pseudo = vt_slots_alloc(&slots, VT_TEST_OWNER, VT_SLOT_PSEUDO, NULL);
+    if (pseudo) {
+        CHECK(vt_slot_regrid(pseudo, 60, 20) == WASMOS_OK, "master's geometry");
+        put_text(pseudo, 0, "session");
+    }
+    CHECK(vt_slots_follow_framebuffer(&slots, 128, 48) == WASMOS_OK, "follow");
+    for (uint32_t n = 0; n < VT_FIXED_SLOTS; ++n) {
+        vt_slot_t* slot = vt_slots_get(&slots, n);
+        CHECK(slot && slot->tty.cols == 128 && slot->tty.rows == 48, "fixed slot follows");
+    }
+    if (pseudo) {
+        CHECK(pseudo->tty.cols == 60 && pseudo->tty.rows == 20, "pseudo slot keeps its geometry");
+        CHECK(row_starts_with(pseudo, 0, "session"), "pseudo slot's grid untouched");
+    }
+    CHECK(vt_slots_follow_framebuffer(&slots, 0, 48) == WASMOS_INVAL, "bad geometry refused");
+    vt_slot_t* text = vt_slots_get(&slots, 1);
+    CHECK(text && text->tty.cols == 128, "refused geometry changes nothing");
+    vt_slots_destroy(&slots);
+}
+
 int main(void) {
     test_the_fixed_slots_exist_under_their_numbers();
     test_a_slot_starts_reset();
@@ -273,6 +396,11 @@ int main(void) {
     test_a_pseudo_slot_cannot_become_visible();
     test_only_a_text_slot_binds_to_serial();
     test_the_vt_starts_a_shell_only_on_an_empty_text_slot();
+    test_a_slot_starts_at_the_default_geometry();
+    test_a_narrower_regrid_keeps_the_top_left();
+    test_a_wider_regrid_blanks_the_new_columns();
+    test_a_regrid_out_of_range_changes_nothing();
+    test_a_framebuffer_change_leaves_a_pseudo_slot_alone();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);
         return 1;

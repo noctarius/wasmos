@@ -161,8 +161,8 @@ static uint32_t vt_pack_cell_colors(const vt_cell_t* cell) {
     return ((uint32_t)(cell->fg & 0x0Fu) << 8) | (uint32_t)(cell->bg & 0x0Fu);
 }
 
-static uint32_t vt_cell_index(uint16_t row, uint16_t col) {
-    return (uint32_t)row * g_vt_cols + (uint32_t)col;
+static uint32_t vt_cell_index(const vt_tty_t* tty, uint16_t row, uint16_t col) {
+    return (uint32_t)row * tty->cols + (uint32_t)col;
 }
 
 /* The tty of slot `number`, or NULL when no such slot exists. */
@@ -323,54 +323,14 @@ static int vt_ipc_reply_retry(int32_t reply_endpoint, int32_t type, int32_t requ
     }
 }
 
-/* Re-lay every slot's grid out for a new geometry, in place. The grids are
- * allocated at VT_MAX_COLS x VT_MAX_ROWS capacity, so only the row stride
- * changes: the top-left min(rows) x min(cols) of each slot is kept, the rest is
- * blank, and cursors are clamped. A narrower stride copies forward (every
- * destination index is at or below its source), a wider one backward (at or
- * above), so no cell is overwritten before it is read. */
+/* Take the framebuffer's new text geometry: every slot the vt renders there is
+ * re-laid out in place, and a pseudo slot keeps the geometry its master gave
+ * it (vt_slots_follow_framebuffer). */
 static void vt_regrid(uint16_t cols, uint16_t rows) {
-    uint16_t old_cols = g_vt_cols;
-    uint16_t keep_rows = rows < g_vt_rows ? rows : g_vt_rows;
-    uint16_t keep_cols = cols < old_cols ? cols : old_cols;
-    vt_cell_t blank = {.ch = 0u, .fg = 15u, .bg = 0u, .attr = 0u, ._pad = 0u};
-
-    if (cols == g_vt_cols && rows == g_vt_rows) {
-        return;
+    if (vt_slots_follow_framebuffer(&g_slots, cols, rows) == WASMOS_OK) {
+        g_vt_cols = cols;
+        g_vt_rows = rows;
     }
-    list_iter_t it;
-    for (vt_slot_t* slot = vt_slots_first(&g_slots, &it); slot; slot = vt_slots_next(&it)) {
-        vt_tty_t* tty = &slot->tty;
-        vt_cell_t* cells = tty->cells;
-        if (!cells) {
-            continue;
-        }
-        if (cols <= old_cols) {
-            for (uint32_t r = 0; r < keep_rows; ++r) {
-                for (uint32_t c = 0; c < cols; ++c) {
-                    cells[r * cols + c] = cells[r * old_cols + c];
-                }
-            }
-        } else {
-            for (uint32_t r = keep_rows; r-- > 0;) {
-                for (uint32_t c = cols; c-- > 0;) {
-                    cells[r * cols + c] = c < keep_cols ? cells[r * old_cols + c] : blank;
-                }
-            }
-        }
-        for (uint32_t i = (uint32_t)keep_rows * cols; i < (uint32_t)rows * cols; ++i) {
-            cells[i] = blank;
-        }
-        if (tty->cursor_row >= rows) {
-            tty->cursor_row = (uint16_t)(rows - 1u);
-        }
-        if (tty->cursor_col >= cols) {
-            tty->cursor_col = (uint16_t)(cols - 1u);
-        }
-        tty->cursor_saved_valid = 0;
-    }
-    g_vt_cols = cols;
-    g_vt_rows = rows;
 }
 
 static void vt_fb_set_cursor(const vt_tty_t* tty) {
@@ -382,32 +342,32 @@ static void vt_fb_set_cursor(const vt_tty_t* tty) {
 }
 
 static void vt_store_cell(vt_tty_t* tty, uint16_t row, uint16_t col, uint32_t ch) {
-    if (!tty || !tty->cells || row >= g_vt_rows || col >= g_vt_cols) {
+    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
         return;
     }
-    uint32_t idx = vt_cell_index(row, col);
+    uint32_t idx = vt_cell_index(tty, row, col);
     tty->cells[idx].ch = ch;
     tty->cells[idx].fg = tty->fg;
     tty->cells[idx].bg = tty->bg;
     tty->cells[idx].attr = tty->attr;
 }
 
-static uint16_t vt_clamp_row(int32_t row) {
+static uint16_t vt_clamp_row(const vt_tty_t* tty, int32_t row) {
     if (row < 0) {
         return 0;
     }
-    if (row >= (int32_t)g_vt_rows) {
-        return (uint16_t)(g_vt_rows - 1u);
+    if (row >= (int32_t)tty->rows) {
+        return (uint16_t)(tty->rows - 1u);
     }
     return (uint16_t)row;
 }
 
-static uint16_t vt_clamp_col(int32_t col) {
+static uint16_t vt_clamp_col(const vt_tty_t* tty, int32_t col) {
     if (col < 0) {
         return 0;
     }
-    if (col >= (int32_t)g_vt_cols) {
-        return (uint16_t)(g_vt_cols - 1u);
+    if (col >= (int32_t)tty->cols) {
+        return (uint16_t)(tty->cols - 1u);
     }
     return (uint16_t)col;
 }
@@ -448,7 +408,7 @@ static uint16_t vt_csi_param(vt_tty_t* tty, uint8_t index, uint16_t def) {
 }
 
 static void vt_clear_cell(vt_tty_t* tty, uint16_t row, uint16_t col, uint8_t render_now) {
-    if (!tty || !tty->cells || row >= g_vt_rows || col >= g_vt_cols) {
+    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
         return;
     }
     vt_store_cell(tty, row, col, ' ');
@@ -531,52 +491,52 @@ static void vt_apply_csi(uint32_t tty_index, vt_tty_t* tty, uint8_t final) {
     switch (final) {
     case 'A': {
         uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_row = vt_clamp_row((int32_t)tty->cursor_row - (int32_t)n);
+        tty->cursor_row = vt_clamp_row(tty, (int32_t)tty->cursor_row - (int32_t)n);
         break;
     }
     case 'B': {
         uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_row = vt_clamp_row((int32_t)tty->cursor_row + (int32_t)n);
+        tty->cursor_row = vt_clamp_row(tty, (int32_t)tty->cursor_row + (int32_t)n);
         break;
     }
     case 'C': {
         uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_col = vt_clamp_col((int32_t)tty->cursor_col + (int32_t)n);
+        tty->cursor_col = vt_clamp_col(tty, (int32_t)tty->cursor_col + (int32_t)n);
         break;
     }
     case 'D': {
         uint16_t n = vt_csi_param(tty, 0, 1);
-        tty->cursor_col = vt_clamp_col((int32_t)tty->cursor_col - (int32_t)n);
+        tty->cursor_col = vt_clamp_col(tty, (int32_t)tty->cursor_col - (int32_t)n);
         break;
     }
     case 'H':
     case 'f': {
         uint16_t row = vt_csi_param(tty, 0, 1);
         uint16_t col = vt_csi_param(tty, 1, 1);
-        tty->cursor_row = vt_clamp_row((int32_t)row - 1);
-        tty->cursor_col = vt_clamp_col((int32_t)col - 1);
+        tty->cursor_row = vt_clamp_row(tty, (int32_t)row - 1);
+        tty->cursor_col = vt_clamp_col(tty, (int32_t)col - 1);
         break;
     }
     case 'J': {
         uint16_t mode = (tty->csi_count > 0) ? tty->csi_params[0] : 0;
         if (mode == 2) {
-            for (uint16_t r = 0; r < g_vt_rows; ++r) {
-                for (uint16_t c = 0; c < g_vt_cols; ++c) {
+            for (uint16_t r = 0; r < tty->rows; ++r) {
+                for (uint16_t c = 0; c < tty->cols; ++c) {
                     vt_clear_cell(tty, r, c, render_now);
                 }
             }
         } else if (mode == 1) {
             for (uint16_t r = 0; r <= tty->cursor_row; ++r) {
                 uint16_t max_col =
-                    (r == tty->cursor_row) ? tty->cursor_col : (uint16_t)(g_vt_cols - 1u);
+                    (r == tty->cursor_row) ? tty->cursor_col : (uint16_t)(tty->cols - 1u);
                 for (uint16_t c = 0; c <= max_col; ++c) {
                     vt_clear_cell(tty, r, c, render_now);
                 }
             }
         } else {
-            for (uint16_t r = tty->cursor_row; r < g_vt_rows; ++r) {
+            for (uint16_t r = tty->cursor_row; r < tty->rows; ++r) {
                 uint16_t start_col = (r == tty->cursor_row) ? tty->cursor_col : 0;
-                for (uint16_t c = start_col; c < g_vt_cols; ++c) {
+                for (uint16_t c = start_col; c < tty->cols; ++c) {
                     vt_clear_cell(tty, r, c, render_now);
                 }
             }
@@ -586,7 +546,7 @@ static void vt_apply_csi(uint32_t tty_index, vt_tty_t* tty, uint8_t final) {
     case 'K': {
         uint16_t mode = (tty->csi_count > 0) ? tty->csi_params[0] : 0;
         if (mode == 2) {
-            for (uint16_t c = 0; c < g_vt_cols; ++c) {
+            for (uint16_t c = 0; c < tty->cols; ++c) {
                 vt_clear_cell(tty, tty->cursor_row, c, render_now);
             }
         } else if (mode == 1) {
@@ -594,7 +554,7 @@ static void vt_apply_csi(uint32_t tty_index, vt_tty_t* tty, uint8_t final) {
                 vt_clear_cell(tty, tty->cursor_row, c, render_now);
             }
         } else {
-            for (uint16_t c = tty->cursor_col; c < g_vt_cols; ++c) {
+            for (uint16_t c = tty->cursor_col; c < tty->cols; ++c) {
                 vt_clear_cell(tty, tty->cursor_row, c, render_now);
             }
         }
@@ -631,10 +591,10 @@ static void vt_apply_csi(uint32_t tty_index, vt_tty_t* tty, uint8_t final) {
 }
 
 static void vt_render_cell(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    if (!tty || !tty->cells || row >= g_vt_rows || col >= g_vt_cols) {
+    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
         return;
     }
-    uint32_t idx = vt_cell_index(row, col);
+    uint32_t idx = vt_cell_index(tty, row, col);
     const vt_cell_t* cell = &tty->cells[idx];
     uint32_t packed = vt_pack_cell_colors(cell);
     (void)vt_fb_send(
@@ -642,10 +602,10 @@ static void vt_render_cell(const vt_tty_t* tty, uint16_t row, uint16_t col) {
 }
 
 static int32_t vt_render_cell_switch(const vt_tty_t* tty, uint16_t row, uint16_t col) {
-    if (!tty || !tty->cells || row >= g_vt_rows || col >= g_vt_cols) {
+    if (!tty || !tty->cells || row >= tty->rows || col >= tty->cols) {
         return -1;
     }
-    uint32_t idx = vt_cell_index(row, col);
+    uint32_t idx = vt_cell_index(tty, row, col);
     const vt_cell_t* cell = &tty->cells[idx];
     uint32_t packed = vt_pack_cell_colors(cell);
     return vt_fb_send_switch(
@@ -657,15 +617,15 @@ static void vt_scroll_up(vt_tty_t* tty, uint8_t render_now) {
         return;
     }
 
-    for (uint16_t row = 1; row < g_vt_rows; ++row) {
-        for (uint16_t col = 0; col < g_vt_cols; ++col) {
-            uint32_t dst = vt_cell_index((uint16_t)(row - 1u), col);
-            uint32_t src = vt_cell_index(row, col);
+    for (uint16_t row = 1; row < tty->rows; ++row) {
+        for (uint16_t col = 0; col < tty->cols; ++col) {
+            uint32_t dst = vt_cell_index(tty, (uint16_t)(row - 1u), col);
+            uint32_t src = vt_cell_index(tty, row, col);
             tty->cells[dst] = tty->cells[src];
         }
     }
-    for (uint16_t col = 0; col < g_vt_cols; ++col) {
-        uint32_t idx = vt_cell_index((uint16_t)(g_vt_rows - 1u), col);
+    for (uint16_t col = 0; col < tty->cols; ++col) {
+        uint32_t idx = vt_cell_index(tty, (uint16_t)(tty->rows - 1u), col);
         tty->cells[idx].ch = ' ';
         tty->cells[idx].fg = tty->fg;
         tty->cells[idx].bg = tty->bg;
@@ -684,9 +644,9 @@ static void vt_put_char_tty0(vt_tty_t* tty, uint8_t ch) {
             tty->cursor_col = 0;
         } else if (c == '\n') {
             tty->cursor_col = 0;
-            if (tty->cursor_row + 1u >= g_vt_rows) {
+            if (tty->cursor_row + 1u >= tty->rows) {
                 vt_scroll_up(tty, 0);
-                tty->cursor_row = (uint16_t)(g_vt_rows - 1u);
+                tty->cursor_row = (uint16_t)(tty->rows - 1u);
             } else {
                 tty->cursor_row++;
             }
@@ -698,11 +658,11 @@ static void vt_put_char_tty0(vt_tty_t* tty, uint8_t ch) {
         } else {
             vt_store_cell(tty, tty->cursor_row, tty->cursor_col, (uint32_t)c);
             tty->cursor_col++;
-            if (tty->cursor_col >= g_vt_cols) {
+            if (tty->cursor_col >= tty->cols) {
                 tty->cursor_col = 0;
-                if (tty->cursor_row + 1u >= g_vt_rows) {
+                if (tty->cursor_row + 1u >= tty->rows) {
                     vt_scroll_up(tty, 0);
-                    tty->cursor_row = (uint16_t)(g_vt_rows - 1u);
+                    tty->cursor_row = (uint16_t)(tty->rows - 1u);
                 } else {
                     tty->cursor_row++;
                 }
@@ -727,9 +687,9 @@ static void vt_put_char_virtual(vt_tty_t* tty, uint32_t tty_index, uint8_t ch) {
     }
     if (ch == '\n') {
         tty->cursor_col = 0;
-        if (tty->cursor_row + 1u >= g_vt_rows) {
+        if (tty->cursor_row + 1u >= tty->rows) {
             vt_scroll_up(tty, render_now);
-            tty->cursor_row = (uint16_t)(g_vt_rows - 1u);
+            tty->cursor_row = (uint16_t)(tty->rows - 1u);
         } else {
             tty->cursor_row++;
         }
@@ -763,11 +723,11 @@ static void vt_put_char_virtual(vt_tty_t* tty, uint32_t tty_index, uint8_t ch) {
     }
 
     tty->cursor_col++;
-    if (tty->cursor_col >= g_vt_cols) {
+    if (tty->cursor_col >= tty->cols) {
         tty->cursor_col = 0;
-        if (tty->cursor_row + 1u >= g_vt_rows) {
+        if (tty->cursor_row + 1u >= tty->rows) {
             vt_scroll_up(tty, render_now);
-            tty->cursor_row = (uint16_t)(g_vt_rows - 1u);
+            tty->cursor_row = (uint16_t)(tty->rows - 1u);
         } else {
             tty->cursor_row++;
         }
@@ -883,7 +843,7 @@ static void vt_slot_write(uint32_t number, const uint8_t* bytes, uint32_t len) {
     if (!slot) {
         return;
     }
-    vt_outmux_set_cols(&slot->outmux, g_vt_cols);
+    vt_outmux_set_cols(&slot->outmux, slot->tty.cols);
     vt_outmux_write(&slot->outmux, bytes, len, vt_slot_sink, slot);
 }
 
@@ -913,24 +873,24 @@ static int32_t vt_replay_tty(uint32_t tty_index, uint8_t reliable) {
     /* Fast path: copy the whole grid into the shared blit buffer and repaint it
      * with a single IPC.  No per-cell loop, no yield, no queue storm. */
     if (g_blit_ready && g_blit_grid) {
-        uint32_t cells = (uint32_t)g_vt_rows * (uint32_t)g_vt_cols;
+        uint32_t cells = (uint32_t)tty->rows * (uint32_t)tty->cols;
         if (cells > VT_BLIT_MAX_CELLS) {
             cells = VT_BLIT_MAX_CELLS;
         }
         memcpy(g_blit_grid, tty->cells, cells * (uint32_t)sizeof(fbtext_blit_cell_t));
         (void)vt_fb_send_switch(
-            FBTEXT_IPC_BLIT_GRID_REQ, (int32_t)g_vt_cols, (int32_t)g_vt_rows, 0, 0);
+            FBTEXT_IPC_BLIT_GRID_REQ, (int32_t)tty->cols, (int32_t)tty->rows, 0, 0);
         vt_fb_set_cursor(tty);
         return 0;
     }
 
     uint32_t dropped_cells = 0;
 
-    for (uint16_t row = 0; row < g_vt_rows; ++row) {
-        for (uint16_t col = 0; col < g_vt_cols; ++col) {
+    for (uint16_t row = 0; row < tty->rows; ++row) {
+        for (uint16_t col = 0; col < tty->cols; ++col) {
             /* The framebuffer was just cleared to blanks; only paint the cells
              * that differ from that cleared state. */
-            if (vt_cell_is_blank(&tty->cells[vt_cell_index(row, col)])) {
+            if (vt_cell_is_blank(&tty->cells[vt_cell_index(tty, row, col)])) {
                 continue;
             }
             if (reliable) {
@@ -1683,7 +1643,7 @@ static void vt_drain_klog_ring(void) {
              * kernel log. */
             vt_slot_t* klog = vt_slots_get(&g_slots, VT_KLOG_TTY);
             if (klog) {
-                vt_outmux_set_cols(&klog->outmux, g_vt_cols);
+                vt_outmux_set_cols(&klog->outmux, klog->tty.cols);
                 vt_outmux_log(&klog->outmux, text, text_len, vt_slot_sink, klog);
             }
             active_touched |= (uint8_t)(g_active_tty == VT_KLOG_TTY);

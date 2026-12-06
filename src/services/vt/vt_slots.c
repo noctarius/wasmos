@@ -10,8 +10,12 @@
 
 void vt_slot_reset(vt_slot_t* slot) {
     vt_cell_t* cells = slot->tty.cells;
+    uint16_t cols = slot->tty.cols;
+    uint16_t rows = slot->tty.rows;
     memset(&slot->tty, 0, sizeof(slot->tty));
     slot->tty.slot = slot->number;
+    slot->tty.cols = cols;
+    slot->tty.rows = rows;
     slot->tty.cells = cells;
     slot->tty.fg = 15;
     slot->tty.cursor_visible = 1;
@@ -46,6 +50,8 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
     slot->number = slot->header.id - 1u;
     slot->kind = kind;
     slot->tty.cells = cells;
+    slot->tty.cols = VT_COLS_DEFAULT;
+    slot->tty.rows = VT_ROWS_DEFAULT;
     slot->reader_ep = -1;
     slot->writer_ep = -1;
     slot->cli_spawned = 0;
@@ -142,4 +148,68 @@ int vt_slot_may_bind_serial(const vt_slot_t* slot) {
 
 int vt_slot_wants_lazy_cli(const vt_slot_t* slot) {
     return slot->kind == VT_SLOT_TEXT && !slot->cli_spawned && slot->writer_ep < 0;
+}
+
+/* A narrower stride copies forward (every destination index is at or below its
+ * source), a wider one backward (at or above), so no cell is overwritten before
+ * it is read. */
+int vt_slot_regrid(vt_slot_t* slot, uint16_t cols, uint16_t rows) {
+    if (cols == 0u || rows == 0u || cols > VT_MAX_COLS || rows > VT_MAX_ROWS) {
+        return WASMOS_INVAL;
+    }
+    vt_tty_t* tty = &slot->tty;
+    uint16_t old_cols = tty->cols;
+    uint16_t old_rows = tty->rows;
+    if (cols == old_cols && rows == old_rows) {
+        return WASMOS_OK;
+    }
+    uint16_t keep_rows = rows < old_rows ? rows : old_rows;
+    uint16_t keep_cols = cols < old_cols ? cols : old_cols;
+    vt_cell_t blank = {.ch = 0u, .fg = 15u, .bg = 0u, .attr = 0u, ._pad = 0u};
+    vt_cell_t* cells = tty->cells;
+    if (cells) {
+        if (cols <= old_cols) {
+            for (uint32_t r = 0; r < keep_rows; ++r) {
+                for (uint32_t c = 0; c < cols; ++c) {
+                    cells[r * cols + c] = cells[r * old_cols + c];
+                }
+            }
+        } else {
+            for (uint32_t r = keep_rows; r-- > 0;) {
+                for (uint32_t c = cols; c-- > 0;) {
+                    cells[r * cols + c] = c < keep_cols ? cells[r * old_cols + c] : blank;
+                }
+            }
+        }
+        for (uint32_t i = (uint32_t)keep_rows * cols; i < (uint32_t)rows * cols; ++i) {
+            cells[i] = blank;
+        }
+    }
+    if (tty->cursor_row >= rows) {
+        tty->cursor_row = (uint16_t)(rows - 1u);
+    }
+    if (tty->cursor_col >= cols) {
+        tty->cursor_col = (uint16_t)(cols - 1u);
+    }
+    tty->cursor_saved_valid = 0;
+    tty->cols = cols;
+    tty->rows = rows;
+    return WASMOS_OK;
+}
+
+int vt_slot_follows_framebuffer(const vt_slot_t* slot) {
+    return slot->kind != VT_SLOT_PSEUDO;
+}
+
+int vt_slots_follow_framebuffer(vt_slots_t* slots, uint16_t cols, uint16_t rows) {
+    if (cols == 0u || rows == 0u || cols > VT_MAX_COLS || rows > VT_MAX_ROWS) {
+        return WASMOS_INVAL;
+    }
+    list_iter_t it;
+    for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
+        if (vt_slot_follows_framebuffer(slot)) {
+            (void)vt_slot_regrid(slot, cols, rows);
+        }
+    }
+    return WASMOS_OK;
 }

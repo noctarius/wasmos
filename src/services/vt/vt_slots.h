@@ -79,9 +79,10 @@ int vt_slots_init(vt_slots_t* slots, uint32_t fixed_count, uint32_t owner_contex
 /* Free every slot and the table itself. */
 void vt_slots_destroy(vt_slots_t* slots);
 
-/* Allocate a slot of `kind` with the next unused number, its tty reset and its
- * grid blank. Returns the slot, or NULL with *out_status set: WASMOS_FULL when
- * the table cannot grow, WASMOS_NOMEM when the grid cannot be allocated. */
+/* Allocate a slot of `kind` with the next unused number, its tty reset, its
+ * grid blank and its geometry VT_COLS_DEFAULT x VT_ROWS_DEFAULT. Returns the slot, or NULL with
+ * *out_status set: WASMOS_FULL when the table cannot grow, WASMOS_NOMEM when the grid cannot be
+ * allocated. */
 vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_kind_t kind,
                           int* out_status);
 
@@ -102,7 +103,8 @@ vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
 
 /* Reset a slot's tty to its initial state (white on black, cursor visible,
  * cooked mode off, empty queues and history) and blank its grid, keeping the
- * grid allocation, the slot number and the reader/writer registration. */
+ * grid allocation, the geometry, the slot number and the reader/writer
+ * registration. */
 void vt_slot_reset(vt_slot_t* slot);
 
 /* Whether `slot` may become the visible slot (VT_IPC_SWITCH_TTY, the
@@ -114,6 +116,23 @@ int vt_slot_may_show(const vt_slot_t* slot);
  * WASMOS_OK for TEXT, WASMOS_ERR_VT_SERIAL_SLOT_GUI for the GUI slot,
  * WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO for a pseudo slot. */
 int vt_slot_may_bind_serial(const vt_slot_t* slot);
+
+/* Re-lay one slot's grid out for `cols` x `rows`, in place. The grid has
+ * VT_SLOT_CELLS capacity, so only the row stride changes: the top-left
+ * min(rows) x min(cols) is kept, the rest is blank, the cursor is clamped and
+ * a saved cursor is dropped. Returns WASMOS_OK, or WASMOS_INVAL for a
+ * dimension of 0 or beyond VT_MAX_COLS / VT_MAX_ROWS (the slot is unchanged
+ * then). */
+int vt_slot_regrid(vt_slot_t* slot, uint16_t cols, uint16_t rows);
+
+/* Whether `slot` takes the framebuffer's geometry when it changes: the slots
+ * the vt renders there (GUI and TEXT). A pseudo slot keeps its master's. */
+int vt_slot_follows_framebuffer(const vt_slot_t* slot);
+
+/* Re-lay every slot that follows the framebuffer out for its new text geometry
+ * (vt_slot_regrid). Returns WASMOS_OK, or WASMOS_INVAL for a geometry
+ * vt_slot_regrid refuses, in which case no slot changes. */
+int vt_slots_follow_framebuffer(vt_slots_t* slots, uint16_t cols, uint16_t rows);
 
 /* Whether the vt should start a shell on `slot` itself: only a TEXT slot that
  * has no registered writer and for which the vt has not asked already. */

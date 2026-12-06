@@ -272,9 +272,11 @@ cell path is kept as a fallback when the blit buffer cannot be allocated.
 **Geometry.** `vt` asks for the text geometry (`GEOMETRY_REQ`) when a
 framebuffer driver binds, and the driver pushes `GEOMETRY_CHANGED` to the
 endpoint that attached the blit grid whenever a `SET_RESOLUTION` changes it.
-Either way `vt` re-lays every slot's grid out in place (`vt_regrid`: the
+Either way `vt` re-lays every slot it renders on the framebuffer (GUI and
+text) out in place (`vt_slots_follow_framebuffer` -> `vt_slot_regrid`: the
 top-left part that fits is kept, cursors are clamped) and repaints the visible
-text slot. The driver renders `BLIT_GRID` at its own column count, so a grid laid
+text slot. Each slot holds its own geometry (`vt_tty_t.cols`/`rows`); a pseudo
+slot keeps the one its master gave it. The driver renders `BLIT_GRID` at its own column count, so a grid laid
 out for any other geometry would reach the screen sheared. The blit buffer is
 sized for `VT_BLIT_MAX_CELLS` and is not re-attached on a change.
 
@@ -794,12 +796,13 @@ duplicate it.
   `vt.SERIAL_SLOT_PSEUDO`, as it refuses the GUI slot with `vt.SERIAL_SLOT_GUI`.
 - The vt never spawns a shell onto a `PSEUDO` slot.
 
-The kinds and these three rules are implemented (`vt_slot_kind_t`,
-`vt_slot_may_show`, `vt_slot_may_bind_serial` and `vt_slot_wants_lazy_cli` in
-`src/services/vt/vt_slots.c`, `tests/unit/test_vt_slots.c`); no request
+The kinds, the three rules above and per-slot geometry are implemented in
+`src/services/vt/vt_slots.c` (`vt_slot_kind_t`, `vt_slot_may_show`,
+`vt_slot_may_bind_serial`, `vt_slot_wants_lazy_cli`, `vt_slot_regrid`,
+`vt_slots_follow_framebuffer`; `tests/unit/test_vt_slots.c`). No request
 allocates a `PSEUDO` slot yet.
 - A `PSEUDO` slot has its own geometry, set by its master. A framebuffer
-  `GEOMETRY_CHANGED` re-lays `TEXT` slots only.
+  `GEOMETRY_CHANGED` re-lays the `GUI` and `TEXT` slots only.
 
 #### Slot table and ids
 

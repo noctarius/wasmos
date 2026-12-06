@@ -29,6 +29,11 @@ typedef struct {
     /* Number of the slot that holds this tty (vt_slots.h); set when the slot is
      * allocated and never changed. */
     uint32_t slot;
+    /* The tty's text geometry; the grid's row stride is `cols`.  A slot the vt
+     * renders on the framebuffer follows the framebuffer's geometry; a pseudo
+     * slot has the geometry its master gives it (vt_slots.h). */
+    uint16_t cols;
+    uint16_t rows;
     uint16_t cursor_row;
     uint16_t cursor_col;
     uint16_t cursor_saved_row; /* saved by ESC 7 / CSI s */

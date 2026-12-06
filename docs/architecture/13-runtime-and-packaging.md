@@ -209,9 +209,11 @@ An AOT binary rebinds its imports by POSITION in the host-call table
 (`wasmos_symbols_aot.inc`), so each record also names the table it was compiled
 against: `hostcall_abi` is `WASMOS_HOSTCALL_ABI_TAG`, a 32-bit FNV-1a hash
 `scripts/gen_abi_hostcalls.py` derives from every entry's module, name and stub
-signature in id order (`abi/generated/c/wasmos_hostcall_ids.h`), and
-`make_wasmos_app` writes its own tree's value -- the same tree's `warp_aot`
-compiled the binary. The parser refuses a record with tag 0. A binary whose tag
+signature in id order (`abi/generated/c/wasmos_hostcall_ids.h`). `warp_aot`
+writes the tag of the table it compiled against beside each binary
+(`<binary>.warpbin.abi`), and `make_wasmos_app` copies it into the record --
+it refuses a `--compiled` binary without one -- so a binary keeps its
+compiler's table wherever it is packed. The parser refuses a record with tag 0. A binary whose tag
 is not the kernel's runs from its bytecode instead (`WASMOS_APP_AOT_STALE_ABI`;
 the WARP driver logs `AOT binary compiled against another host-call table,
 compiling <name> at load`), so adding, removing or re-signaturing a host call
@@ -370,6 +372,10 @@ The tool in `scripts/make_wasmos_app.c` has two invocation modes:
 make_wasmos_app --manifest <path> --in <module.wasm|elf> --out <module.wap>
                 [--compiled <arch>=<module.warpbin>]... [--sign <seed.hex>]
 ```
+
+Each `--compiled` binary needs the `.abi` sidecar `warp_aot` writes beside it
+(its host-call table tag, "AOT Binaries" above); `--hostcall-abi <tag>` replaces
+that tag in every record, a test fixture for a stale package.
 
 `--sign` signs the package with the Ed25519 key a hex seed file (32 bytes)
 names. The build signs every package it packs with its seed

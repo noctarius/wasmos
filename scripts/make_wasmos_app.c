@@ -8,7 +8,6 @@
 #include "monocypher-ed25519.h"
 
 #include "make_wasmos_app_rsa.h"
-#include "../abi/generated/c/wasmos_hostcall_ids.h"
 
 /* Container identity. MAGIC is the 8-byte magic, compared byte-for-byte and
  * NOT NUL-terminated in the file. VERSION selects which header layout the parser
@@ -781,9 +780,9 @@ static int check_deps(int count, char** paths) {
  * length, and the host-call table it was compiled against. The kernel uses a
  * binary only on the architecture its tag names, so a package can carry one per
  * architecture and stay runnable on each, and only when the table tag is its
- * own: an AOT binary rebinds imports by position in that table. The tag is this
- * packer's WASMOS_HOSTCALL_ABI_TAG, the same tree's warp_aot tool having
- * compiled the binaries (both ship in the SDK together). */
+ * own: an AOT binary rebinds imports by position in that table. The tag is the
+ * one warp_aot recorded beside the binary (`<path>.abi`, read_abi_sidecar) --
+ * the table it was compiled against, whichever tree's tool compiled it. */
 typedef struct __attribute__((packed)) {
     uint16_t machine;
     uint16_t reserved;
@@ -795,6 +794,40 @@ typedef struct __attribute__((packed)) {
  * Fills *rec and hands the bytes to *data (malloc'd, the caller frees). Returns
  * 0, or -1 after a message for an unknown architecture, an unreadable or empty
  * file, or a file over 4 GiB. */
+/* Read the host-call table tag warp_aot wrote next to a .warpbin, `<path>.abi`:
+ * one non-zero 32-bit value (C syntax, "0x..." as warp_aot writes it). The tag
+ * is the compiler's, never this packer's: a .warpbin compiled by another tree's
+ * warp_aot keeps the table it was compiled against. Returns 0, or -1 after a
+ * message when the sidecar is missing or does not hold such a value. */
+static int read_abi_sidecar(const char* path, uint32_t* out) {
+    char sidecar[1024];
+    if (snprintf(sidecar, sizeof(sidecar), "%s.abi", path) >= (int)sizeof(sidecar)) {
+        fprintf(stderr, "--compiled path too long: %s\n", path);
+        return -1;
+    }
+    FILE* f = fopen(sidecar, "r");
+    if (!f) {
+        fprintf(
+            stderr, "%s: no host-call table tag (warp_aot writes it beside the binary)\n", sidecar);
+        return -1;
+    }
+    char text[32] = {0};
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[n] = '\0';
+    char* end = NULL;
+    unsigned long v = strtoul(text, &end, 0);
+    while (end && (*end == '\n' || *end == '\r' || *end == ' ')) {
+        ++end;
+    }
+    if (n == 0 || !end || *end != '\0' || v == 0ul || v > 0xFFFFFFFFul) {
+        fprintf(stderr, "%s: not a non-zero 32-bit host-call table tag\n", sidecar);
+        return -1;
+    }
+    *out = (uint32_t)v;
+    return 0;
+}
+
 static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t** data) {
     const char* eq = strchr(arg, '=');
     if (!eq) {
@@ -811,8 +844,10 @@ static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t
         return -1;
     }
     rec->reserved = 0;
-    rec->hostcall_abi = WASMOS_HOSTCALL_ABI_TAG;
     const char* path = eq + 1;
+    if (read_abi_sidecar(path, &rec->hostcall_abi) != 0) {
+        return -1;
+    }
     FILE* cf = fopen(path, "rb");
     if (!cf) {
         perror(path);
@@ -1089,10 +1124,10 @@ int main(int argc, char** argv) {
         uint32_t compiled_count = 0;
         const char* sign_seed_path = NULL;
         const char* sign_rsa_path = NULL;
-        /* The host-call table tag the AOT records name: this tree's table,
-         * unless --hostcall-abi names another -- a test fixture for a package
-         * compiled against a table the kernel does not have. */
-        uint32_t hostcall_abi = WASMOS_HOSTCALL_ABI_TAG;
+        /* --hostcall-abi replaces the tag every AOT record names (from each
+         * binary's .abi sidecar): a test fixture for a package compiled against
+         * a table the kernel does not have. 0 when not given. */
+        uint32_t hostcall_abi = 0;
         for (int i = 3; i + 1 < argc; i += 2) {
             if (strcmp(argv[i], "--in") == 0) {
                 in_path = argv[i + 1];
@@ -1205,7 +1240,9 @@ int main(int argc, char** argv) {
                 free(wasm);
                 return 1;
             }
-            compiled_rec[i].hostcall_abi = hostcall_abi;
+            if (hostcall_abi != 0u) {
+                compiled_rec[i].hostcall_abi = hostcall_abi;
+            }
             for (uint32_t j = 0; j < i; ++j) {
                 if (compiled_rec[j].machine == compiled_rec[i].machine) {
                     fprintf(stderr,

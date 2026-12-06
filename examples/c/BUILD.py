@@ -287,6 +287,17 @@ def build(b):
         aot=False,
     )
     install(b, "apps/badimprt.wap", wap)
+    # WARP's own "builtin" imports: one it provides (admitted on WARP, refused on
+    # wasm3, which has none) and one no runtime provides.
+    for variant, image in (("ok", "bltinok"), ("bad", "bltinbad")):
+        wap = guest(
+            b,
+            f"builtin_{variant}",
+            [b.src(f"builtin_probe/builtin_{variant}.c")],
+            manifest=b.src(f"builtin_probe/{variant}.metadata"),
+            aot=False,
+        )
+        install(b, f"apps/{image}.wap", wap)
 
     # A package larger than one transfer buffer for
     # tests/test_spawn_large_module.py: the probe's wasm padded with a 4.5 MiB

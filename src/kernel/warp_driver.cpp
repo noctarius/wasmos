@@ -854,6 +854,38 @@ void wasm_driver_stop(wasm_driver_t* driver) {
 
 int wasm_driver_import_known(const uint8_t* module, uint32_t module_len, const uint8_t* name,
                              uint32_t name_len) {
+#if BUILTIN_FUNCTIONS
+    /* WARP links its "builtin" module itself, before consulting any symbol table
+     * (Frontend::parseImportSection in libs/warp/src/core/compiler/frontend/
+     * Frontend.cpp, builtinFunctionNames): these names, in that list's order.
+     * WARP also matches each builtin's signature; a mismatched one stays
+     * unlinked and traps when called, which this name check does not catch. */
+    static const char* const k_builtins[] = {"trap",
+                                             "getLengthOfLinkedMemory",
+                                             "getU8FromLinkedMemory",
+                                             "getI8FromLinkedMemory",
+                                             "getU16FromLinkedMemory",
+                                             "getI16FromLinkedMemory",
+                                             "getU32FromLinkedMemory",
+                                             "getI32FromLinkedMemory",
+                                             "getU64FromLinkedMemory",
+                                             "getI64FromLinkedMemory",
+                                             "getF32FromLinkedMemory",
+                                             "getF64FromLinkedMemory",
+                                             "copyFromLinkedMemory",
+                                             "isFunctionLinked",
+                                             "tracePoint"};
+    if (str_eq_bytes(module, module_len, "builtin")) {
+        for (const char* builtin : k_builtins) {
+            if (str_eq_bytes(name, name_len, builtin)) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+#endif
+    /* WARP's default import symbols (the MemoryDump extension) exist only with
+     * ENABLE_EXTENSIONS, which this build leaves off. */
     vb::Span<vb::NativeSymbol const> syms = warp_wasmos_symbols_ring3();
     for (uint32_t i = 0; i < syms.size(); ++i) {
         if (str_eq_bytes(module, module_len, syms[i].moduleName) &&

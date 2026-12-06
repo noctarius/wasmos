@@ -152,14 +152,14 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None):
         for arch in arches:
             warpbin = f"{name}.{arch}.warpbin"
             b.command(
-                [warpbin],
+                [warpbin, f"{warpbin}.abi"],
                 [_run(tools[arch]), image, warpbin],
                 inputs=[image],
                 implicit=[tools[arch]],
                 description=f"AOT {warpbin}",
             )
             argv += ["--compiled", f"{arch}={warpbin}"]
-            implicit.append(warpbin)
+            implicit += [warpbin, f"{warpbin}.abi"]
         if hostcall_abi is not None:
             argv += ["--hostcall-abi", f"0x{hostcall_abi:08X}"]
     # The kernel grants a privileged capability only to a package signed with

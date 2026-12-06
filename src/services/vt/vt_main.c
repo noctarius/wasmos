@@ -1605,7 +1605,9 @@ static void vt_drain_klog_ring(void) {
     if (!g_klog_ring_ready) {
         return;
     }
-    uint8_t record[1u + VT_CONSOLE_RECORD_TEXT_MAX];
+    /* Zeroed once per drain: every record read fills what it reports, and the
+     * analyzer cannot see through the ring read to know that. */
+    uint8_t record[VT_CONSOLE_RECORD_MAX] = {0};
     uint8_t active_touched = 0;
     uint32_t consumed = 0;
     uint32_t consumed_bytes = 0;
@@ -1627,6 +1629,10 @@ static void vt_drain_klog_ring(void) {
             continue;
         }
         consumed++;
+        if ((uint32_t)n < VT_CONSOLE_RECORD_SLOT_BYTES) {
+            /* Shorter than any record the kernel writes: nothing to render. */
+            continue;
+        }
         consumed_bytes += (uint32_t)n;
         if (consumed_bytes >= VT_KLOG_CONSUMED_REPORT_BYTES) {
             /* A long drain reports as it goes: a writer parked on the full ring
@@ -1634,9 +1640,9 @@ static void vt_drain_klog_ring(void) {
             (void)wasmos_console_ring_consumed();
             consumed_bytes = 0;
         }
-        uint32_t slot = record[0];
-        const uint8_t* text = &record[1];
-        uint32_t text_len = (uint32_t)n - 1u;
+        uint32_t slot = vt_console_record_slot(record);
+        const uint8_t* text = &record[VT_CONSOLE_RECORD_SLOT_BYTES];
+        uint32_t text_len = (uint32_t)n - VT_CONSOLE_RECORD_SLOT_BYTES;
         vt_slot_t* target = slot == VT_CONSOLE_SLOT_KLOG ? 0 : vt_slots_get(&g_slots, slot);
         if (!target) {
             /* Kernel log, or a slot the table does not hold: vt-1 shows it as

@@ -526,7 +526,7 @@ static void serial_ring_write(const char* s) {
  * caller transmits the remainder itself, so text is never lost -- only, on a
  * full ring, reordered ahead of what the vt has yet to drain.  Raises the
  * doorbell when anything was published. */
-static uint32_t console_ring_publish(uint8_t slot, const char* s) {
+static uint32_t console_ring_publish(uint32_t slot, const char* s) {
     uint64_t phys = klog_ring_phys();
     if (!phys || !s) {
         return 0;
@@ -542,16 +542,15 @@ static uint32_t console_ring_publish(uint8_t slot, const char* s) {
     if (wasmos_ringbuf_attach(&rb, ptr_cast(void, phys), bytes) != 0) {
         return 0;
     }
-    uint8_t record[1u + VT_CONSOLE_RECORD_TEXT_MAX];
+    uint8_t record[VT_CONSOLE_RECORD_MAX];
     uint32_t published = 0;
-    record[0] = slot;
     while (s[published]) {
         uint32_t n = 0;
         while (n < VT_CONSOLE_RECORD_TEXT_MAX && s[published + n]) {
-            record[1u + n] = (uint8_t)s[published + n];
             n++;
         }
-        if (wasmos_ringbuf_write_record(&rb, record, 1u + n) < 0) {
+        uint32_t record_len = vt_console_record_encode(record, slot, s + published, n);
+        if (wasmos_ringbuf_write_record(&rb, record, record_len) < 0) {
             break;
         }
         published += n;
@@ -773,9 +772,9 @@ void serial_init(void) {
  * caller cannot be descheduled part-way through a line.  A NULL string is
  * ignored, and a string literal in the kernel image is rebased onto the
  * higher-half alias when that alias is armed. */
-static const char* serial_emit_ex(uint8_t slot, const char* s, int route, int spill);
+static const char* serial_emit_ex(uint32_t slot, const char* s, int route, int spill);
 
-static void serial_emit(uint8_t slot, const char* s, int route) {
+static void serial_emit(uint32_t slot, const char* s, int route) {
     (void)serial_emit_ex(slot, s, route, 1);
 }
 
@@ -783,7 +782,7 @@ static void serial_emit(uint8_t slot, const char* s, int route) {
  * is not transmitted but returned, for a caller that waits for room and
  * publishes it itself. Returns the untaken remainder: an empty string when
  * everything went out. */
-static const char* serial_emit_ex(uint8_t slot, const char* s, int route, int spill) {
+static const char* serial_emit_ex(uint32_t slot, const char* s, int route, int spill) {
     if (!s) {
         return "";
     }
@@ -855,9 +854,8 @@ void console_write_tty(uint32_t tty, const char* s) {
     if (!s) {
         return;
     }
-    uint8_t slot = (tty > 0xFFu) ? (uint8_t)VT_CONSOLE_SLOT_KLOG : (uint8_t)tty;
     ksync_spinlock_lock(serial_lock_ptr());
-    serial_emit(slot, s, 1);
+    serial_emit(tty, s, 1);
     ksync_spinlock_unlock(serial_lock_ptr());
 }
 
@@ -898,8 +896,9 @@ static uint32_t console_ring_free_bytes(void) {
  * read index, so a drain between the test and the park is not lost. */
 static int console_wait_for_space(uint32_t text_len) {
     sched_event_t* ev = serial_console_space();
-    uint32_t need =
-        4u + 1u + (text_len < VT_CONSOLE_RECORD_TEXT_MAX ? text_len : VT_CONSOLE_RECORD_TEXT_MAX);
+    /* The ring's 4-byte length prefix plus the record (wasmos_driver_abi.h). */
+    uint32_t need = 4u + VT_CONSOLE_RECORD_SLOT_BYTES +
+                    (text_len < VT_CONSOLE_RECORD_TEXT_MAX ? text_len : VT_CONSOLE_RECORD_TEXT_MAX);
     uint32_t read_before = console_ring_read_index();
 
     for (;;) {
@@ -927,7 +926,7 @@ static int console_wait_for_space(uint32_t text_len) {
 void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
     char chunk[128];
     uint32_t done = 0;
-    uint8_t slot = (tty > 0xFFu) ? (uint8_t)VT_CONSOLE_SLOT_KLOG : (uint8_t)tty;
+    uint32_t slot = tty;
     process_t* proc = process_get(process_current_pid());
     /* Kernel log keeps the COM1 fallback, and so does the ring's owner: the vt
      * writing to its own console would wait on itself. So does a caller with

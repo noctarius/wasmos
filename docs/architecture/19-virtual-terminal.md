@@ -407,8 +407,11 @@ the IRQ→VT path and make the CLI event-driven.
   so the registration ends with its owner: the reap path drops it
   (`klog_release_ring`) before the owner's transfer buffers are freed. Until a
   restarted vt registers its own ring, console text goes straight to COM1. The kernel then publishes into it, as
-  length-prefixed records of one slot byte plus up to 255 bytes of text
-  (`VT_CONSOLE_SLOT_KLOG`, `wasmos_driver_abi.h`):
+  length-prefixed records of a 32-bit little-endian slot number plus up to 255
+  bytes of text, framed by `vt_console_record_encode` / `vt_console_record_slot`
+  (`VT_CONSOLE_SLOT_KLOG`, `wasmos_driver_abi.h`; `tests/unit/test_console_record.c`).
+  A process's controlling slot (`process_t.ctty`) is 32 bits wide as well, so no
+  slot number is truncated between the writer and the vt:
   - kernel log (`serial_write`, `klog_write`) as slot `VT_CONSOLE_SLOT_KLOG` (0),
     drained into vt-1;
   - every process's `wasmos_console_write` / native `api->console_write` as its
@@ -799,8 +802,10 @@ duplicate it.
 The kinds, the three rules above and per-slot geometry are implemented in
 `src/services/vt/vt_slots.c` (`vt_slot_kind_t`, `vt_slot_may_show`,
 `vt_slot_may_bind_serial`, `vt_slot_wants_lazy_cli`, `vt_slot_regrid`,
-`vt_slots_follow_framebuffer`; `tests/unit/test_vt_slots.c`). No request
-allocates a `PSEUDO` slot yet.
+`vt_slots_follow_framebuffer`; `tests/unit/test_vt_slots.c`), and `ctty` and
+the console-ring slot are 32 bits wide. No request allocates a `PSEUDO` slot
+yet, and a record for a slot the table does not hold is still shown as kernel
+log on vt-1; dropping it comes with closing a pseudo slot.
 - A `PSEUDO` slot has its own geometry, set by its master. A framebuffer
   `GEOMETRY_CHANGED` re-lays the `GUI` and `TEXT` slots only.
 

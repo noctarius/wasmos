@@ -345,13 +345,43 @@ enum { FSMGR_BACKEND_BLOCK = 1, FSMGR_BACKEND_PSEUDO = 2 };
 #define FSMGR_BACKEND_INSTANCE(kind, unit) ((((uint32_t)(kind)) << 8) | ((uint32_t)(unit) & 0xFFu))
 
 /* Console ring (klog_register_ring) record layout.  Each wasmos_ringbuf record
- * is one slot byte followed by up to VT_CONSOLE_RECORD_TEXT_MAX bytes of text:
- * slot VT_CONSOLE_SLOT_KLOG is kernel log, any other value is the console output
- * of a process whose controlling slot it is.  A record is published whole or not
- * at all, so the consumer never sees a slot byte without its text.
+ * is a VT_CONSOLE_RECORD_SLOT_BYTES slot number, little-endian, followed by up
+ * to VT_CONSOLE_RECORD_TEXT_MAX bytes of text: slot VT_CONSOLE_SLOT_KLOG is
+ * kernel log, any other value is the console output of a process whose
+ * controlling slot (process_t.ctty, 32 bits) it is.  A record is published whole
+ * or not at all, so the consumer never sees a slot number without its text.
+ * The kernel writes records with vt_console_record_encode and the vt reads the
+ * slot with vt_console_record_slot; neither spells the layout out itself.
  * docs/architecture/19-virtual-terminal.md, "Output routing". */
 #define VT_CONSOLE_SLOT_KLOG 0u
+#define VT_CONSOLE_RECORD_SLOT_BYTES 4u
 #define VT_CONSOLE_RECORD_TEXT_MAX 255u
+#define VT_CONSOLE_RECORD_MAX (VT_CONSOLE_RECORD_SLOT_BYTES + VT_CONSOLE_RECORD_TEXT_MAX)
+
+/* Fill `record` (VT_CONSOLE_RECORD_MAX bytes) with `slot` and the first
+ * min(text_len, VT_CONSOLE_RECORD_TEXT_MAX) bytes of `text`.  Returns the
+ * record's length; the text bytes it took are that length minus
+ * VT_CONSOLE_RECORD_SLOT_BYTES. */
+static inline uint32_t vt_console_record_encode(uint8_t* record, uint32_t slot, const char* text,
+                                                uint32_t text_len) {
+    if (text_len > VT_CONSOLE_RECORD_TEXT_MAX) {
+        text_len = VT_CONSOLE_RECORD_TEXT_MAX;
+    }
+    record[0] = (uint8_t)slot;
+    record[1] = (uint8_t)(slot >> 8);
+    record[2] = (uint8_t)(slot >> 16);
+    record[3] = (uint8_t)(slot >> 24);
+    for (uint32_t i = 0; i < text_len; ++i) {
+        record[VT_CONSOLE_RECORD_SLOT_BYTES + i] = (uint8_t)text[i];
+    }
+    return VT_CONSOLE_RECORD_SLOT_BYTES + text_len;
+}
+
+/* The slot number of a record of at least VT_CONSOLE_RECORD_SLOT_BYTES bytes. */
+static inline uint32_t vt_console_record_slot(const uint8_t* record) {
+    return (uint32_t)record[0] | ((uint32_t)record[1] << 8) | ((uint32_t)record[2] << 16) |
+           ((uint32_t)record[3] << 24);
+}
 
 /* One cell in a shared FBTEXT_IPC_BLIT grid buffer.  Layout is identical to the
  * framebuffer driver's fbtext_cell_t and the VT's vt_cell_t (8 bytes), so both

@@ -2018,6 +2018,18 @@ TCP client (connect/stream/close) and server (listen/accept/echo) over rings,
 DHCP/static addressing, DNS (`NET_IPC_RESOLVE`), and a verifying TLS 1.2 client.
 Remaining:
 
+- [ ] [BUG][P2] net-stack intermittently never seeds its TLS entropy:
+  `test_net_stack_https_e2e` failed on CI (`networking`, x86_64_warp_smp, PR
+  #130 run 47625963559 attempt 1; also on main `cc190b194`) waiting 60 s for
+  `[net-stack] tls: entropy seeded`. Not reproduced locally (12 solo runs, 3
+  full networking-battery runs on x86_64 warp_smp, all green), and the test did
+  not record its serial output, so the failing boot is unseen; its failure
+  message now carries the entropy-device lines and the serial tail. Two paths
+  in `net_stack.c` never retry and would match: an hrng class lookup whose
+  reply never arrives leaves `g_hrng_lookup_pending` set, and a
+  `wasmos_sys_native_random_bytes_async` fill whose reply never arrives (the
+  hrng driver ending mid-request) leaves `g_hrng_request.buffer_id` set --
+  `net_stack_try_seed_random` returns early on either, forever.
 - [ ] [ENHANCEMENT][P2] Harden TCP timeout/retransmit and the close path: drive
   `sys_check_timeouts()` from a dedicated timer source rather than only the idle
   loop, with retransmit/close e2e tests (`src/services/net_stack/net_stack.c:2646`;

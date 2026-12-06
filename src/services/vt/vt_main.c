@@ -52,6 +52,7 @@
 #include "wasmos_driver_abi.h"
 #include "vt_types.h"
 #include "vt_outmux.h"
+#include "vt_ldisc.h"
 #include "vt_slots.h"
 
 #ifndef WASMOS_TRACE
@@ -192,22 +193,6 @@ static uint8_t vt_render_live(uint32_t tty_index) {
     return (uint8_t)((tty_index == g_active_tty) && !g_switch_barrier && !g_render_defer);
 }
 
-static int vt_bytes_equal(const uint8_t* a, const uint8_t* b, uint16_t len) {
-    if (!a || !b) {
-        return 0;
-    }
-    for (uint16_t i = 0; i < len; ++i) {
-        if (a[i] != b[i]) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static uint16_t vt_input_q_next(uint16_t v) {
-    return (uint16_t)((v + 1u) & 0xFFu);
-}
-
 /* Wake a slot's registered reader so it drains the input queue (push model),
  * instead of the reader polling VT_IPC_READ_REQ. */
 static void vt_notify_reader(uint32_t tty_index) {
@@ -236,47 +221,6 @@ static void vt_hangup_shell(int32_t endpoint, uint32_t number, void* user) {
 static uint32_t vt_context_of(int32_t endpoint) {
     int32_t context = wasmos_ipc_endpoint_owner(endpoint);
     return context > 0 ? (uint32_t)context : 0u;
-}
-
-static int vt_input_q_push(vt_tty_t* tty, uint8_t ch) {
-    if (!tty) {
-        return -1;
-    }
-    uint16_t next = vt_input_q_next(tty->input_q_tail);
-    if (next == tty->input_q_head) {
-        return -1;
-    }
-    /* Edge-triggered: only notify on the empty -> non-empty transition.  The
-     * reader drains fully before blocking again, so one wake per burst suffices;
-     * a later arrival after the queue drains re-triggers. */
-    int was_empty = (tty->input_q_head == tty->input_q_tail);
-    tty->input_q[tty->input_q_tail] = ch;
-    tty->input_q_tail = next;
-    if (was_empty) {
-        vt_notify_reader(tty->slot);
-    }
-    return 0;
-}
-
-static int vt_input_q_pop(vt_tty_t* tty, uint8_t* out_ch) {
-    if (!tty || !out_ch) {
-        return -1;
-    }
-    if (tty->input_q_head == tty->input_q_tail) {
-        return -1;
-    }
-    *out_ch = tty->input_q[tty->input_q_head];
-    tty->input_q_head = vt_input_q_next(tty->input_q_head);
-    return 0;
-}
-
-static void vt_input_q_push_escape(vt_tty_t* tty, uint8_t final) {
-    if (!tty) {
-        return;
-    }
-    (void)vt_input_q_push(tty, 0x1B); /* ESC */
-    (void)vt_input_q_push(tty, '[');
-    (void)vt_input_q_push(tty, final);
 }
 
 static int vt_fb_send(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) {
@@ -1222,189 +1166,31 @@ static void vt_keymap_read_start(void) {
 /* Echo a typed byte into its slot (VT_INPUT_MODE_ECHO).  It is writer output of
  * that slot like any other, so it lands in the slot's grid whether or not the
  * slot is visible, and on serial when the slot is serial-bound. */
-static void vt_input_echo_char(uint32_t tty_index, uint8_t ch) {
-    vt_slot_write(tty_index, &ch, 1u);
+static void vt_ldisc_echo_to_slot(void* user, vt_tty_t* tty, uint8_t ch) {
+    (void)user;
+    vt_slot_write(tty->slot, &ch, 1u);
 }
 
-static void vt_input_commit_line(vt_tty_t* tty) {
-    if (!tty) {
-        return;
-    }
-    for (uint16_t i = 0; i < tty->input_line_len; ++i) {
-        (void)vt_input_q_push(tty, tty->input_line[i]);
-    }
-    (void)vt_input_q_push(tty, '\n');
-    tty->input_line_len = 0;
-    tty->input_line_cursor = 0;
-    tty->input_history_nav = -1;
+static void vt_ldisc_wake_reader(void* user, vt_tty_t* tty) {
+    (void)user;
+    vt_notify_reader(tty->slot);
 }
 
-static void vt_input_history_store(vt_tty_t* tty) {
-    if (!tty || tty->input_line_len == 0) {
-        return;
-    }
+/* The one line discipline every slot's input goes through (vt_ldisc.h). */
+static const vt_ldisc_t g_ldisc = {vt_ldisc_echo_to_slot, vt_ldisc_wake_reader, 0};
 
-    if (tty->input_history_count > 0) {
-        uint8_t newest = (uint8_t)((tty->input_history_head + 8u - 1u) % 8u);
-        uint8_t newest_len = tty->input_history_len[newest];
-        if (newest_len == (uint8_t)tty->input_line_len &&
-            vt_bytes_equal(tty->input_history[newest], tty->input_line, tty->input_line_len)) {
-            return;
-        }
-    }
-
-    uint8_t slot = tty->input_history_head;
-    tty->input_history_len[slot] = (uint8_t)tty->input_line_len;
-    for (uint16_t i = 0; i < tty->input_line_len; ++i) {
-        tty->input_history[slot][i] = tty->input_line[i];
-    }
-    tty->input_history_head = (uint8_t)((tty->input_history_head + 1u) % 8u);
-    if (tty->input_history_count < 8u) {
-        tty->input_history_count++;
-    }
+static int vt_input_q_push(vt_tty_t* tty, uint8_t ch) {
+    return vt_ldisc_push(&g_ldisc, tty, ch);
 }
 
-static void vt_input_replace_line(uint32_t tty_index, vt_tty_t* tty, const uint8_t* line,
-                                  uint16_t len) {
-    if (!tty) {
-        return;
-    }
-
-    while (tty->input_line_len > 0) {
-        tty->input_line_len--;
-        tty->input_line_cursor = tty->input_line_len;
-        if (tty->input_echo) {
-            vt_input_echo_char(tty_index, '\b');
-        }
-    }
-    for (uint16_t i = 0; i < len; ++i) {
-        tty->input_line[i] = line[i];
-        tty->input_line_len++;
-        tty->input_line_cursor = tty->input_line_len;
-        if (tty->input_echo) {
-            vt_input_echo_char(tty_index, line[i]);
-        }
-    }
-}
-
-static void vt_input_history_nav(uint32_t tty_index, vt_tty_t* tty, uint8_t older) {
-    if (!tty || tty->input_history_count == 0) {
-        return;
-    }
-
-    int16_t nav = tty->input_history_nav;
-    if (older) {
-        if (nav + 1 >= (int16_t)tty->input_history_count) {
-            return;
-        }
-        nav++;
-    } else {
-        if (nav < 0) {
-            return;
-        }
-        nav--;
-    }
-
-    if (nav < 0) {
-        tty->input_history_nav = -1;
-        vt_input_replace_line(tty_index, tty, 0, 0);
-        return;
-    }
-
-    tty->input_history_nav = (int8_t)nav;
-    uint8_t newest = (uint8_t)((tty->input_history_head + 8u - 1u) % 8u);
-    uint8_t slot = (uint8_t)((newest + 8u - (uint8_t)nav) % 8u);
-    uint16_t len = tty->input_history_len[slot];
-    vt_input_replace_line(tty_index, tty, tty->input_history[slot], len);
+static void vt_input_q_push_escape(vt_tty_t* tty, uint8_t final) {
+    (void)vt_input_q_push(tty, 0x1B); /* ESC */
+    (void)vt_input_q_push(tty, '[');
+    (void)vt_input_q_push(tty, final);
 }
 
 static void vt_input_handle_char(uint32_t tty_index, uint8_t ch) {
-    vt_tty_t* tty = vt_tty_of(tty_index);
-    if (!tty) {
-        return;
-    }
-    if (tty->input_canonical) {
-        if (ch == 0x03) { /* Ctrl+C */
-            tty->input_line_len = 0;
-            tty->input_line_cursor = 0;
-            tty->input_history_nav = -1;
-            if (tty->input_echo) {
-                vt_input_echo_char(tty_index, '^');
-                vt_input_echo_char(tty_index, 'C');
-                vt_input_echo_char(tty_index, '\n');
-            }
-            (void)vt_input_q_push(tty, ch);
-            return;
-        }
-        if (ch == 0x15) { /* Ctrl+U */
-            while (tty->input_line_len > 0) {
-                tty->input_line_len--;
-                tty->input_line_cursor = tty->input_line_len;
-                if (tty->input_echo) {
-                    vt_input_echo_char(tty_index, '\b');
-                }
-            }
-            tty->input_history_nav = -1;
-            return;
-        }
-        if (ch == 0x10) { /* Ctrl+P => previous history */
-            vt_input_history_nav(tty_index, tty, 1);
-            return;
-        }
-        if (ch == 0x0E) { /* Ctrl+N => next history */
-            vt_input_history_nav(tty_index, tty, 0);
-            return;
-        }
-        if (ch == '\r' || ch == '\n') {
-            if (tty->input_echo) {
-                vt_input_echo_char(tty_index, '\n');
-            }
-            vt_input_history_store(tty);
-            vt_input_commit_line(tty);
-            return;
-        }
-        if (ch == '\b' || ch == 0x7F) {
-            if (tty->input_line_len > 0) {
-                tty->input_line_len--;
-                tty->input_line_cursor = tty->input_line_len;
-                if (tty->input_echo) {
-                    vt_input_echo_char(tty_index, '\b');
-                }
-            }
-            tty->input_history_nav = -1;
-            return;
-        }
-        if (ch < 0x20) {
-            return;
-        }
-        if (tty->input_line_len + 1u >= (uint16_t)sizeof(tty->input_line)) {
-            return;
-        }
-        tty->input_line[tty->input_line_len++] = ch;
-        tty->input_line_cursor = tty->input_line_len;
-        tty->input_history_nav = -1;
-        if (tty->input_echo) {
-            vt_input_echo_char(tty_index, ch);
-        }
-        return;
-    }
-    (void)vt_input_q_push(tty, ch);
-    if (tty->input_echo) {
-        vt_input_echo_char(tty_index, ch);
-    }
-}
-
-static void vt_set_input_mode(vt_tty_t* tty, uint8_t mode) {
-    if (!tty) {
-        return;
-    }
-    tty->input_canonical = (mode & VT_INPUT_MODE_CANONICAL) ? 1 : 0;
-    tty->input_echo = (mode & VT_INPUT_MODE_ECHO) ? 1 : 0;
-    if (!tty->input_canonical) {
-        tty->input_line_len = 0;
-        tty->input_line_cursor = 0;
-        tty->input_history_nav = -1;
-    }
+    vt_ldisc_input(&g_ldisc, vt_tty_of(tty_index), ch);
 }
 
 /* Forward a decoded key event to the compositor (the vt-0 key sink), which maps
@@ -2006,6 +1792,63 @@ static void vt_on_ready_ack(void* user, const wasmos_ipc_message_t* msg) {
 
 /* ------------------------------------------------------- client traffic */
 
+/* Bytes per read of a master's input buffer. */
+#define VT_PTY_INPUT_CHUNK 64u
+/* Bytes one VT_PTY_INPUT_REQ feeds at most: one input queue's worth
+ * (vt_tty_t.input_q), so a master cannot hold the vt, which serves every slot,
+ * in one request. The reply says how many were taken. */
+#define VT_PTY_INPUT_MAX 256u
+
+/* Serve VT_PTY_INPUT_REQ: arg0 = the master's buffer (lent READ), arg1 = the
+ * offset of a vt_pty_input_t, arg2 = the size of it plus its bytes. The slot
+ * is named inside the descriptor, and only its owner may type into it. The
+ * bytes go through the slot's line discipline as serial input does, at most
+ * VT_PTY_INPUT_MAX of them; a read that fails part-way leaves the bytes
+ * before it fed. Returns WASMOS_OK with
+ * *out_taken bytes fed, or the vt code to answer with. */
+static int vt_pty_input(const wasmos_ipc_message_t* msg, uint32_t* out_taken) {
+    int32_t buffer = msg->arg0;
+    int32_t offset = msg->arg1;
+    int32_t size = msg->arg2;
+    int status = vt_pty_input_check(offset, size, NULL);
+    if (status != WASMOS_OK) {
+        return status;
+    }
+    vt_pty_input_t hdr;
+    if (wasmos_xfer_buffer_read(buffer, &hdr, (int32_t)sizeof(hdr), offset) != 0) {
+        return WASMOS_ERR_VT_PTY_BAD_INPUT;
+    }
+    status = vt_pty_input_check(offset, size, &hdr);
+    if (status != WASMOS_OK) {
+        return status;
+    }
+    vt_slot_t* slot =
+        vt_slots_pty_lookup(&g_slots, (int32_t)hdr.slot, vt_context_of(msg->source), &status);
+    if (!slot) {
+        return status;
+    }
+    /* vt_pty_input_check bounded offset + size by INT32_MAX, so every offset
+     * below fits the buffer call's int32. */
+    int32_t bytes_at = offset + (int32_t)sizeof(hdr);
+    uint8_t chunk[VT_PTY_INPUT_CHUNK];
+    uint32_t want = hdr.len < VT_PTY_INPUT_MAX ? hdr.len : VT_PTY_INPUT_MAX;
+    uint32_t done = 0;
+    while (done < want) {
+        uint32_t n = want - done;
+        if (n > VT_PTY_INPUT_CHUNK) {
+            n = VT_PTY_INPUT_CHUNK;
+        }
+        if (wasmos_xfer_buffer_read(buffer, chunk, (int32_t)n, bytes_at + (int32_t)done) != 0) {
+            *out_taken = done;
+            return WASMOS_ERR_VT_PTY_BAD_INPUT;
+        }
+        vt_slot_input(&g_ldisc, slot, chunk, n);
+        done += n;
+    }
+    *out_taken = done;
+    return WASMOS_OK;
+}
+
 /* Every message no intent or watch claims: client requests and notifications.
  * The console ring is drained first, so kernel output that preceded a message is
  * rendered before whatever the message produces. */
@@ -2173,7 +2016,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         uint8_t ch = 0;
-        if (vt_input_q_pop(&target->tty, &ch) == 0) {
+        if (vt_ldisc_pop(&target->tty, &ch) == 0) {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, 0, (int32_t)ch);
         } else {
             (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, 1, 0);
@@ -2192,7 +2035,7 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         uint8_t mode = (uint8_t)(msg.arg0 & (VT_INPUT_MODE_CANONICAL | VT_INPUT_MODE_ECHO));
-        vt_set_input_mode(&source_slot->tty, mode);
+        vt_ldisc_set_mode(&source_slot->tty, mode);
         (void)vt_ipc_reply_retry(
             msg.source, VT_IPC_RESP, msg.request_id, (int32_t)mode, (int32_t)source_slot->number);
         break;
@@ -2215,6 +2058,20 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             0) {
             vt_slots_close_pseudo(&g_slots, slot, vt_hangup_shell, 0);
         }
+        break;
+    }
+
+    case VT_PTY_INPUT_REQ: {
+        if (msg.source < 0 || msg.request_id == 0) {
+            break;
+        }
+        uint32_t taken = 0;
+        int status = vt_pty_input(&msg, &taken);
+        if (status != WASMOS_OK) {
+            (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
+            break;
+        }
+        (void)vt_ipc_reply_retry(msg.source, VT_IPC_RESP, msg.request_id, (int32_t)taken, 0);
         break;
     }
 

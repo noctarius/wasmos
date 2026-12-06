@@ -38,8 +38,10 @@
 #include <stdint.h>
 
 #include "idtable.h"
+#include "vt_ldisc.h"
 #include "vt_outmux.h"
 #include "vt_types.h"
+#include "wasmos/vt_pty.h"
 
 typedef enum {
     VT_SLOT_GUI = 0,
@@ -150,6 +152,17 @@ void vt_slots_close_pseudo(vt_slots_t* slots, vt_slot_t* slot, vt_slot_hangup_fn
  * Hangup"). */
 uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
                                 vt_slot_hangup_fn hangup, void* user);
+
+/* Check a VT_PTY_INPUT_REQ descriptor: the vt_pty_input_t at `offset` of the
+ * master's buffer plus the `len` bytes after it must lie within the `size` the
+ * request was sent with, and offset + size must fit an int32 (the buffer
+ * calls' offsets). With `hdr` NULL only offset and size are checked, before
+ * the header is read. Returns WASMOS_OK or WASMOS_ERR_VT_PTY_BAD_INPUT. */
+int vt_pty_input_check(int32_t offset, int32_t size, const vt_pty_input_t* hdr);
+
+/* Feed `len` input bytes to `slot` through the line discipline, exactly as
+ * serial input for a text slot goes (vt_ldisc_input). */
+void vt_slot_input(const vt_ldisc_t* ld, vt_slot_t* slot, const uint8_t* bytes, uint32_t len);
 
 /* Reset a slot's tty to its initial state (white on black, cursor visible,
  * cooked mode off, empty queues and history) and blank its grid, keeping the

@@ -287,3 +287,20 @@ uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
     }
     return closed;
 }
+
+int vt_pty_input_check(int32_t offset, int32_t size, const vt_pty_input_t* hdr) {
+    const int64_t header = (int64_t)sizeof(vt_pty_input_t);
+    if (offset < 0 || (int64_t)size < header || (int64_t)offset + (int64_t)size > INT32_MAX) {
+        return WASMOS_ERR_VT_PTY_BAD_INPUT;
+    }
+    if (hdr && (int64_t)hdr->len > (int64_t)size - header) {
+        return WASMOS_ERR_VT_PTY_BAD_INPUT;
+    }
+    return WASMOS_OK;
+}
+
+void vt_slot_input(const vt_ldisc_t* ld, vt_slot_t* slot, const uint8_t* bytes, uint32_t len) {
+    for (uint32_t i = 0; i < len; ++i) {
+        vt_ldisc_input(ld, &slot->tty, bytes[i]);
+    }
+}

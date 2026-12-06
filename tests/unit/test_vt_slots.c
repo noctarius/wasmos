@@ -31,6 +31,12 @@
  * writer, each endpoint once; a master's end closes every pseudo slot it holds
  * and nothing else.
  *
+ * A VT_PTY_INPUT_REQ descriptor is accepted only when its header and the bytes
+ * it announces lie within the size the request was sent with, at an offset
+ * the buffer calls can address. Its bytes go through the slot's line
+ * discipline like serial input: a typed line is echoed into the slot and wakes
+ * its reader when Enter queues it.
+ *
  * vt_slots.c is linked with the shared idtable and list (src/shared) over the
  * host heap.
  */
@@ -39,6 +45,7 @@
 #include <string.h>
 
 #include "vt_slots.h"
+#include "wasmos_driver_abi.h"
 
 static int g_failures;
 
@@ -585,6 +592,75 @@ static void test_a_masters_end_closes_only_its_pseudo_slots(void) {
     vt_slots_destroy(&slots);
 }
 
+static void test_an_input_descriptor_must_fit_its_size(void) {
+    vt_pty_input_t hdr = {5u, 3u};
+    const int32_t h = (int32_t)sizeof(vt_pty_input_t);
+    CHECK(vt_pty_input_check(0, h + 3, &hdr) == WASMOS_OK, "header plus its bytes");
+    CHECK(vt_pty_input_check(16, h + 64, &hdr) == WASMOS_OK, "a larger size is fine");
+    CHECK(vt_pty_input_check(0, h + 2, &hdr) == WASMOS_ERR_VT_PTY_BAD_INPUT, "bytes past the size");
+    CHECK(vt_pty_input_check(0, h - 1, NULL) == WASMOS_ERR_VT_PTY_BAD_INPUT,
+          "smaller than a header");
+    CHECK(vt_pty_input_check(-1, h + 3, NULL) == WASMOS_ERR_VT_PTY_BAD_INPUT, "negative offset");
+    CHECK(vt_pty_input_check(INT32_MAX - 4, h + 3, NULL) == WASMOS_ERR_VT_PTY_BAD_INPUT,
+          "offset plus size past int32");
+    hdr.len = 0xFFFFFFFFu;
+    CHECK(vt_pty_input_check(0, INT32_MAX, &hdr) == WASMOS_ERR_VT_PTY_BAD_INPUT,
+          "a length no size can hold");
+    hdr.len = 0u;
+    CHECK(vt_pty_input_check(0, h, &hdr) == WASMOS_OK, "an empty input");
+}
+
+typedef struct {
+    char echoed[64];
+    uint32_t echoed_len;
+    uint32_t woken_slot;
+    uint32_t wakes;
+} input_sink_t;
+
+static void input_echo(void* user, vt_tty_t* tty, uint8_t ch) {
+    input_sink_t* s = (input_sink_t*)user;
+    (void)tty;
+    if (s->echoed_len + 1u < sizeof(s->echoed)) {
+        s->echoed[s->echoed_len++] = (char)ch;
+        s->echoed[s->echoed_len] = '\0';
+    }
+}
+
+static void input_readable(void* user, vt_tty_t* tty) {
+    input_sink_t* s = (input_sink_t*)user;
+    s->wakes++;
+    s->woken_slot = tty->slot;
+}
+
+static void test_pseudo_input_goes_through_the_line_discipline(void) {
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    input_sink_t sink;
+    memset(&sink, 0, sizeof(sink));
+    vt_ldisc_t ld = {input_echo, input_readable, &sink};
+    /* A shell puts its slot in cooked mode with echo (VT_IPC_SET_MODE_REQ). */
+    vt_ldisc_set_mode(&slot->tty, VT_INPUT_MODE_CANONICAL | VT_INPUT_MODE_ECHO);
+    vt_slot_input(&ld, slot, (const uint8_t*)"pwd", 3u);
+    CHECK(strcmp(sink.echoed, "pwd") == 0 && sink.wakes == 0u, "echoed, not yet readable");
+    vt_slot_input(&ld, slot, (const uint8_t*)"\r", 1u);
+    CHECK(strcmp(sink.echoed, "pwd\n") == 0, "Enter echoes a newline");
+    CHECK(sink.wakes == 1u && sink.woken_slot == slot->number, "the slot's reader is woken");
+    char line[8] = {0};
+    uint32_t n = 0;
+    uint8_t ch = 0;
+    while (n + 1u < sizeof(line) && vt_ldisc_pop(&slot->tty, &ch) == 0) {
+        line[n++] = (char)ch;
+    }
+    CHECK(strcmp(line, "pwd\n") == 0, "the line is queued for the reader");
+    vt_slots_destroy(&slots);
+}
+
 int main(void) {
     test_the_fixed_slots_exist_under_their_numbers();
     test_a_slot_starts_reset();
@@ -611,6 +687,8 @@ int main(void) {
     test_closing_frees_the_slot_and_hangs_up_reader_and_writer();
     test_a_shell_that_reads_and_writes_is_hung_up_once();
     test_a_masters_end_closes_only_its_pseudo_slots();
+    test_an_input_descriptor_must_fit_its_size();
+    test_pseudo_input_goes_through_the_line_discipline();
     if (g_failures != 0) {
         printf("test_vt_slots: %d failure(s)\n", g_failures);
         return 1;

@@ -719,15 +719,19 @@ vt-0 receives no text-queue keyboard input; keys route to the compositor.
 
 ### Line Discipline (Canonical Mode)
 
-When `input_canonical = 1`, `vt_input_handle_char` processes each byte before it
-enters the input queue:
+Every slot's input -- keyboard, serial, a pseudo slot's `VT_PTY_INPUT` -- goes
+through one line discipline, `vt_ldisc_input` (`src/services/vt/vt_ldisc.c`,
+host-tested in `tests/unit/test_vt_ldisc.c`). It reaches the rest of the vt only
+through two hooks: echo into the slot, and waking the slot's reader when the
+input queue goes from empty to non-empty. When `input_canonical = 1` it
+processes each byte before it enters the input queue:
 
 | Input           | Action                                               |
 |-----------------|------------------------------------------------------|
 | `\r` or `\n`    | Flush `input_line` + `\n` to queue; store in history |
 | `\b` or `0x7F`  | Delete last char from line buffer; echo `\b`         |
 | `0x03` (Ctrl+C) | Clear line buffer; push `0x03` to queue; echo `^C\n` |
-| `0x15` (Ctrl+U) | Clear line buffer; reset history nav                 |
+| `0x15` (Ctrl+U) | Clear line buffer, echo `\b` per byte; reset nav     |
 | `0x10` (Ctrl+P) | Navigate to older history entry                      |
 | `0x0E` (Ctrl+N) | Navigate to newer history entry                      |
 | `< 0x20`        | Ignored (other control bytes)                        |
@@ -853,11 +857,11 @@ carry only identities:
 Failures answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`,
 `PTY_NOT_OWNER`, `PTY_NOT_PSEUDO`, `PTY_BAD_GRID`, `PTY_NOT_ATTACHED`,
 `PTY_BAD_INPUT`, or `BAD_TTY_ID` for a slot that does not exist. The vt
-serves `VT_PTY_OPEN_REQ` and `VT_PTY_CLOSE_REQ`, with ownership, the per-master
-quota and the master's end (`vt_slots_open_pseudo`, `vt_slots_pty_lookup`,
-`vt_slots_close_pseudo`, `vt_slots_release_owner` in
-`src/services/vt/vt_slots.c`); attach, fetch, dirty and input are defined but
-not served yet.
+serves `VT_PTY_OPEN_REQ`, `VT_PTY_INPUT_REQ` and `VT_PTY_CLOSE_REQ`, with
+ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
+`vt_slots_pty_lookup`, `vt_slots_close_pseudo`, `vt_slots_release_owner`,
+`vt_pty_input_check` in `src/services/vt/vt_slots.c`); attach, fetch and dirty
+are defined but not served yet.
 
 - **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot: the vt
   records the context that owns the request's source endpoint, which the kernel
@@ -887,7 +891,13 @@ not served yet.
   `VT_PTY_ATTACH` again; the vt re-lays slot N alone and the master releases the
   old buffer after the reply. An attached buffer is never resized in place.
 - **Input.** `VT_PTY_INPUT` feeds slot N's input queue through the path serial
-  input takes, so canonical mode, echo and history behave as on a text slot.
+  input takes, so canonical mode, echo and history behave as on a text slot:
+  every slot's input goes through one line discipline,
+  `src/services/vt/vt_ldisc.c`. The slot is named in the descriptor, not in an
+  argument. One request feeds at most 256 bytes (one input queue), so a master
+  cannot hold the vt; the reply's `arg0` says how many were taken and the
+  master sends the rest again. A descriptor whose bytes do not fit the size it
+  was sent with, or a buffer the vt cannot read, fails with `PTY_BAD_INPUT`.
 - **Spawning.** The master starts the shell with `PROC_IPC_SPAWN_WATCHED`
   (doc 09, "Watched Spawn"): the descriptor's `tty` pins the shell to slot N and
   the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager

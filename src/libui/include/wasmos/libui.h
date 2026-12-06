@@ -106,7 +106,8 @@ typedef enum {
     UI_COMPONENT_TREE_VIEW = 9,
     UI_COMPONENT_DROPDOWN = 10,
     UI_COMPONENT_MENU_BAR = 11,
-    UI_COMPONENT_MENU_ITEM = 12
+    UI_COMPONENT_MENU_ITEM = 12,
+    UI_COMPONENT_BREADCRUMB = 13
 } ui_component_type_t;
 
 /* Axis-aligned rectangle in pixels. Coordinates are relative to the window the
@@ -132,6 +133,10 @@ typedef void (*ui_button_click_cb_t)(struct ui_context* ctx, int32_t component_i
  * ui_list_data_t, already stored as the selection before the call. */
 typedef void (*ui_list_view_item_cb_t)(struct ui_context* ctx, int32_t component_id,
                                        int32_t item_index, void* user);
+/* Breadcrumb callback: `level` is the clicked segment, 0 for the root and n for
+ * the path's first n components (libui_breadcrumb.h). */
+typedef void (*ui_breadcrumb_cb_t)(struct ui_context* ctx, int32_t component_id, int32_t level,
+                                   void* user);
 
 /* Pure base component. All type-specific state lives in component_data.
  * This keeps the core struct small and stable across added widget kinds. */
@@ -213,7 +218,7 @@ typedef struct {
 
 /* Indexed by ui_component_type_t; filled by ui_init_component_ops(), which is
  * defined once the component headers below have been included. */
-static ui_component_ops_t ui_component_ops[UI_COMPONENT_MENU_ITEM + 1];
+static ui_component_ops_t ui_component_ops[UI_COMPONENT_BREADCRUMB + 1];
 
 /* Prototype so it can be called from ui_open / ui_open_menu_bar (defined after the component
  * includes). */
@@ -260,13 +265,14 @@ typedef struct {
  * 20 px striped rows, a square selection, no hover, no icons. Colors are
  * 0xAARRGGBB. ui_row_style_modern() returns the flat preset. */
 typedef struct {
-    int32_t row_h;       /* row height in pixels (20) */
-    int32_t flat;        /* non-zero: no stripes and no tree guide lines */
-    int32_t radius;      /* corner radius of the selection and hover fills (0: square) */
-    int32_t inset_px;    /* horizontal inset of a rounded fill from the row's edges */
-    int32_t icon_px;     /* > 0: an icon column of this size before the text */
-    int32_t scrollbar_w; /* scrollbar width (10) */
-    uint32_t bg;         /* view background */
+    int32_t row_h;           /* row height in pixels (20) */
+    int32_t keep_unselected; /* non-zero: "no selection" (-1) is kept, not clamped to row 0 */
+    int32_t flat;            /* non-zero: no stripes and no tree guide lines */
+    int32_t radius;          /* corner radius of the selection and hover fills (0: square) */
+    int32_t inset_px;        /* horizontal inset of a rounded fill from the row's edges */
+    int32_t icon_px;         /* > 0: an icon column of this size before the text */
+    int32_t scrollbar_w;     /* scrollbar width (10) */
+    uint32_t bg;             /* view background */
     uint32_t stripe_even, stripe_odd;
     uint32_t selected_bg;
     uint32_t hover_bg;  /* 0: no hover highlight (the view does not track hover) */
@@ -301,6 +307,20 @@ typedef struct {
     uint32_t hover_bg;
 } ui_button_data_t;
 
+/* BREADCRUMB data (libui_breadcrumb.h). The text is the absolute path shown.
+ * The root segment is drawn as `root_icon` (UI_ICON_HARD_DRIVE when 0), the
+ * deepest segment in fg_color and the others in `muted_fg` (fg_color when 0);
+ * `hover_bg` (0: none) fills the segment under the pointer, `hovered_level`. */
+typedef struct {
+    ui_text_data_t text;
+    ui_breadcrumb_cb_t on_segment;
+    void* on_segment_user;
+    uint32_t root_icon;
+    uint32_t muted_fg;
+    uint32_t hover_bg;
+    int32_t hovered_level;
+} ui_breadcrumb_data_t;
+
 typedef struct {
     ui_text_data_t text;
     int32_t checked; /* 0 or 1; toggled by ui_checkbox_toggle() before on_click */
@@ -327,6 +347,8 @@ typedef struct {
     int32_t column_count;
     int32_t scroll_y;
     int32_t scroll_max;
+    ui_list_view_item_cb_t on_select; /* a left press on a row, after selecting it */
+    void* on_select_user;
     ui_list_view_item_cb_t on_activate;
     void* on_activate_user;
     ui_list_view_item_cb_t on_secondary_click;
@@ -345,6 +367,8 @@ typedef struct {
     int32_t depth_capacity;
     int32_t scroll_y;
     int32_t scroll_max;
+    ui_list_view_item_cb_t on_select;
+    void* on_select_user;
     ui_list_view_item_cb_t on_activate;
     void* on_activate_user;
     ui_list_view_item_cb_t on_secondary_click;
@@ -1175,6 +1199,11 @@ static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t 
     case UI_COMPONENT_BUTTON:
         UI_ALLOC_DATA(ui_button_data_t);
         break;
+    case UI_COMPONENT_BREADCRUMB:
+        UI_ALLOC_DATA(ui_breadcrumb_data_t);
+        ((ui_breadcrumb_data_t*)c->component_data)->hovered_level = -1;
+        c->clickable = 1;
+        break;
     case UI_COMPONENT_CHECKBOX:
         UI_ALLOC_DATA(ui_checkbox_data_t);
         break;
@@ -1279,6 +1308,9 @@ static inline int32_t ui_component_create_dropdown(ui_context_t* ctx) {
 static inline int32_t ui_component_create_menu_bar(ui_context_t* ctx) {
     return ui_component_alloc(ctx, UI_COMPONENT_MENU_BAR);
 }
+static inline int32_t ui_component_create_breadcrumb(ui_context_t* ctx) {
+    return ui_component_alloc(ctx, UI_COMPONENT_BREADCRUMB);
+}
 static inline int32_t ui_component_create_menu_item(ui_context_t* ctx) {
     return ui_component_alloc(ctx, UI_COMPONENT_MENU_ITEM);
 }
@@ -1342,6 +1374,44 @@ static inline void ui_component_set_list_view_activate_action(ui_context_t* ctx,
         ((ui_tree_view_data_t*)c->component_data)->on_activate = cb;
         ((ui_tree_view_data_t*)c->component_data)->on_activate_user = user;
     }
+}
+
+/* Install the select callback, fired by a left press on a row of a LIST_VIEW
+ * or TREE_VIEW after the row became the selection (a single click; activation
+ * is the double click). Other kinds are silently ignored. */
+static inline void ui_component_set_list_view_select_action(ui_context_t* ctx, int32_t id,
+                                                            ui_list_view_item_cb_t cb, void* user) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || !c->component_data)
+        return;
+    if (c->type == UI_COMPONENT_LIST_VIEW) {
+        ((ui_list_view_data_t*)c->component_data)->on_select = cb;
+        ((ui_list_view_data_t*)c->component_data)->on_select_user = user;
+    } else if (c->type == UI_COMPONENT_TREE_VIEW) {
+        ((ui_tree_view_data_t*)c->component_data)->on_select = cb;
+        ((ui_tree_view_data_t*)c->component_data)->on_select_user = user;
+    }
+}
+
+/* Install a BREADCRUMB's segment callback and its presentation: the root icon
+ * (0: UI_ICON_HARD_DRIVE), the color of every segment but the deepest (0:
+ * fg_color) and the hover fill (0: none). Returns 0, or -1 for another kind or
+ * an unknown id. */
+static inline int32_t ui_component_set_breadcrumb_action(ui_context_t* ctx, int32_t id,
+                                                         ui_breadcrumb_cb_t cb, void* user,
+                                                         uint32_t root_icon, uint32_t muted_fg,
+                                                         uint32_t hover_bg) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_BREADCRUMB || !c->component_data)
+        return -1;
+    ui_breadcrumb_data_t* d = (ui_breadcrumb_data_t*)c->component_data;
+    d->on_segment = cb;
+    d->on_segment_user = user;
+    d->root_icon = root_icon;
+    d->muted_fg = muted_fg;
+    d->hover_bg = hover_bg;
+    ui_mark_dirty(ctx);
+    return 0;
 }
 
 /* Install the secondary-click callback, fired on a right click over a row.
@@ -1440,6 +1510,37 @@ static inline int32_t ui_component_list_append(ui_context_t* ctx, int32_t id, co
     ld->items[ld->count] = copy;
     ld->count += 1;
     return ld->count - 1;
+}
+
+/* Replace the text of row `index` of a LIST_VIEW, TREE_VIEW or DROPDOWN with a
+ * copy of `item`, keeping the selection, the scroll offset and the row's icon.
+ * Returns 0, or -1 for another kind, an unknown id, an index outside the rows,
+ * a NULL item or a failed allocation (the row keeps its text). */
+static inline int32_t ui_component_list_set_item(ui_context_t* ctx, int32_t id, int32_t index,
+                                                 const char* item) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || !item || !c->component_data)
+        return -1;
+    ui_list_data_t* ld;
+    if (c->type == UI_COMPONENT_LIST_VIEW)
+        ld = &((ui_list_view_data_t*)c->component_data)->list;
+    else if (c->type == UI_COMPONENT_TREE_VIEW)
+        ld = &((ui_tree_view_data_t*)c->component_data)->list;
+    else if (c->type == UI_COMPONENT_DROPDOWN)
+        ld = &((ui_dropdown_data_t*)c->component_data)->list;
+    else
+        return -1;
+    if (index < 0 || index >= ld->count)
+        return -1;
+    const size_t len = strlen(item) + 1;
+    char* copy = (char*)malloc(len);
+    if (!copy)
+        return -1;
+    memcpy(copy, item, len);
+    free(ld->items[index]);
+    ld->items[index] = copy;
+    ui_mark_dirty(ctx);
+    return 0;
 }
 
 /* Append a row to a TREE_VIEW at indentation level `depth` (negative depths are
@@ -2383,6 +2484,7 @@ static inline void ui_render_component(ui_context_t* ctx, int32_t id);
 #include "wasmos/libui_scroll_view.h"
 #include "wasmos/libui_menu_bar.h"
 #include "wasmos/libui_menu_item.h"
+#include "wasmos/libui_breadcrumb.h"
 
 /* Register the vtable implementations owned by the component headers. Called
  * from ui_open / ui_open_menu_bar before any component is created; an unset
@@ -2439,6 +2541,10 @@ static inline void ui_init_component_ops(void) {
         NULL; /* handled via the global ui_menu_item_handle_pointer_release */
     ui_component_ops[UI_COMPONENT_MENU_ITEM].popup_contains = ui_menu_item_popup_contains;
     ui_component_ops[UI_COMPONENT_MENU_ITEM].destroy_data = ui_menu_item_destroy_data;
+
+    ui_component_ops[UI_COMPONENT_BREADCRUMB].render = ui_render_breadcrumb;
+    ui_component_ops[UI_COMPONENT_BREADCRUMB].handle_pointer_release =
+        ui_breadcrumb_handle_pointer_release;
 }
 
 /* Lay out `parent_id`'s children and recurse into theirs. When the parent's
@@ -2687,23 +2793,32 @@ static inline int32_t ui_find_clickable_at(ui_context_t* ctx, int32_t id, int32_
     return -1;
 }
 
-/* Move the button hover to the BUTTON under the pointer, or clear it when
- * `inside` is 0. Only buttons with a hover_bg draw one; a change marks the
- * window dirty. */
+/* Move the hover to the BUTTON or BREADCRUMB under the pointer, or clear it
+ * when `inside` is 0. Only a button with a hover_bg draws one; a breadcrumb
+ * tracks the segment under the pointer when it has a hover_bg. A change marks
+ * the window dirty. */
 static inline void ui_button_track_hover(ui_context_t* ctx, int32_t inside) {
     ui_component_t* c = NULL;
     if (inside) {
         c = ui_component_by_id(
             ctx, ui_find_clickable_at(ctx, ctx->root_id, ctx->pointer_x, ctx->pointer_y));
-        if (c && (c->type != UI_COMPONENT_BUTTON || !c->component_data ||
-                  !((ui_button_data_t*)c->component_data)->hover_bg))
+        if (c && c->type == UI_COMPONENT_BUTTON &&
+            (!c->component_data || !((ui_button_data_t*)c->component_data)->hover_bg))
+            c = NULL;
+        if (c && c->type != UI_COMPONENT_BUTTON && c->type != UI_COMPONENT_BREADCRUMB)
             c = NULL;
     }
+    ui_component_t* prev = ui_component_by_id(ctx, ctx->hover_button_id);
+    if (prev && prev != c && prev->type == UI_COMPONENT_BREADCRUMB &&
+        ui_breadcrumb_set_hover(ctx, prev, 0))
+        ui_mark_dirty(ctx);
     const int32_t id = c ? c->id : 0;
     if (id != ctx->hover_button_id) {
         ctx->hover_button_id = id;
         ui_mark_dirty(ctx);
     }
+    if (c && c->type == UI_COMPONENT_BREADCRUMB && ui_breadcrumb_set_hover(ctx, c, 1))
+        ui_mark_dirty(ctx);
 }
 
 /* Dispatch one received IPC message into the UI.

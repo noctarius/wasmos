@@ -151,7 +151,8 @@ static inline int32_t ui_rows_index_at(const ui_component_t* c, int32_t x, int32
 
 /* Recompute the scroll range from the row count against the viewport below the
  * header, clamp the offset, and clamp the selection into [0, count) (so a
- * non-empty view always shows one) and the hovered row to a valid row or -1. */
+ * non-empty view always shows one, unless style.keep_unselected lets it stay
+ * -1) and the hovered row to a valid row or -1. */
 static inline void ui_rows_layout(ui_component_t* c) {
     ui_rows_ref_t r;
     if (ui_rows_ref(c, &r) != 0)
@@ -163,10 +164,11 @@ static inline void ui_rows_layout(ui_component_t* c) {
         *r.scroll_y = *r.scroll_max;
     if (*r.scroll_y < 0)
         *r.scroll_y = 0;
-    if (r.list->selected < 0)
+    if (r.list->selected < 0 && !r.style->keep_unselected)
         r.list->selected = 0;
     if (r.list->selected >= r.list->count)
-        r.list->selected = (r.list->count > 0) ? (r.list->count - 1) : 0;
+        r.list->selected =
+            (r.list->count > 0) ? (r.list->count - 1) : (r.style->keep_unselected ? -1 : 0);
     if (*r.hovered >= r.list->count)
         *r.hovered = -1;
 }

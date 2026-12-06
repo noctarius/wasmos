@@ -341,6 +341,114 @@ static void test_a_button_hover_follows_the_pointer(void) {
     teardown();
 }
 
+static int32_t g_selected = -1;
+static void on_select(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_selected = index;
+}
+
+static void test_a_press_selects_and_reports_the_row(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_TREE_VIEW, 3, 0, 0, 64, 64);
+    ui_component_set_list_view_select_action(&g_ctx, c->id, on_select, NULL);
+    ui_rows_layout(c);
+    g_selected = -1;
+    ui_tree_view_handle_pointer_press(&g_ctx, c, 5, 45);
+    expect(((ui_tree_view_data_t*)c->component_data)->list.selected == 2 && g_selected == 2,
+           "a press selects the row and reports it");
+    g_selected = -1;
+    ui_tree_view_handle_pointer_press(&g_ctx, c, 5, 63);
+    expect(g_selected == -1, "a press below the rows reports nothing");
+    teardown();
+}
+
+static void test_a_view_can_keep_no_selection(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 3, 0, 0, 64, 64);
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    ui_rows_layout(c);
+    expect(d->list.selected == 0, "a classic view always shows a selection");
+    d->style.keep_unselected = 1;
+    d->list.selected = -1;
+    ui_rows_layout(c);
+    expect(d->list.selected == -1, "keep_unselected leaves it unselected");
+    ui_rows_render(&g_ctx, c, c->bounds, full());
+    expect(px(30, 10) == UI_ROWS_DEFAULT_STRIPE_EVEN, "and no row is highlighted");
+    teardown();
+}
+
+static void test_replacing_a_row_keeps_selection_and_scroll(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 10, 0, 0, 64, 64);
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    ui_rows_layout(c);
+    d->list.selected = 4;
+    d->scroll_y = 30;
+    expect(ui_component_list_set_icon(&g_ctx, c->id, 4, UI_ICON_FILE, 0) == 0, "an icon is set");
+    expect(ui_component_list_set_item(&g_ctx, c->id, 4, "renamed") == 0, "a row is replaced");
+    expect(strcmp(d->list.items[4], "renamed") == 0, "with a copy of the new text");
+    expect(d->list.selected == 4 && d->scroll_y == 30, "keeping the selection and the scroll");
+    expect(d->list.icons[4].icon == UI_ICON_FILE, "and the row's icon");
+    expect(ui_component_list_set_item(&g_ctx, c->id, 10, "x") == -1,
+           "a row past the end is refused");
+    teardown();
+}
+
+static int32_t g_crumb_level = -2;
+static void on_crumb(ui_context_t* ctx, int32_t id, int32_t level, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_crumb_level = level;
+}
+
+/* Every text run measures 0 in this context (no font), so a segment is just
+ * its padding: the root 16 + 2 * 6 = 28 px, a name 12 px, a chevron 16 px. */
+static void test_a_breadcrumb_maps_clicks_to_levels(void) {
+    setup();
+    const int32_t id = ui_component_create_breadcrumb(&g_ctx);
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    c->bounds = (ui_rect_t){0, 0, 200, 30};
+    ui_component_set_text(&g_ctx, id, "/boot//apps/");
+    expect(ui_component_set_breadcrumb_action(&g_ctx, id, on_crumb, NULL, 0, 0, 0) == 0,
+           "a breadcrumb takes a segment callback");
+    c = ui_component_by_id(&g_ctx, id);
+    expect(c->clickable, "and answers clicks");
+    /* Root at x 6..34, chevron 34..50, "boot" 50..62, chevron 62..78, "apps" 78..90. */
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 10, 10) == 0, "the root icon is level 0");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 55, 10) == 1, "the first name is level 1");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 80, 10) == 2, "empty components are skipped");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 40, 10) == -1, "a chevron is no segment");
+    expect(ui_breadcrumb_level_at(&g_ctx, c, 150, 10) == -1, "nor is the space after the path");
+    g_ctx.pointer_x = 55;
+    g_ctx.pointer_y = 10;
+    g_crumb_level = -2;
+    ui_breadcrumb_handle_pointer_release(&g_ctx, c);
+    expect(g_crumb_level == 1, "a click reports the segment's level");
+    teardown();
+}
+
+static void test_a_narrow_breadcrumb_keeps_the_root_and_the_deepest(void) {
+    setup();
+    ui_breadcrumb_seg_t segs[8];
+    int32_t elided = 0;
+    /* Root 28, then three 12 px names each behind a 16 px chevron: 112 px in
+     * all. 110 px fits the root, a chevron, an ellipsis (10), and two names
+     * behind their chevrons. */
+    const int32_t n = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 110, segs, 8, &elided, 10);
+    expect(elided == 1, "a path too wide is elided");
+    expect(n == 3 && segs[0].level == 0 && segs[1].level == 2 && segs[2].level == 3,
+           "keeping the root and the deepest segments");
+    expect(segs[1].x == 28 + 16 + 10 + 16, "after the ellipsis and its chevron");
+    const int32_t one = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 90, segs, 8, &elided, 10);
+    expect(one == 2 && segs[1].level == 3, "narrower still, only the deepest stays");
+    const int32_t all = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 200, segs, 8, &elided, 10);
+    expect(all == 4 && elided == 0, "a path that fits is drawn whole");
+    teardown();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a zeroed style is the classic look", test_a_zeroed_style_is_the_classic_look},
@@ -355,6 +463,13 @@ int main(void) {
         {"a rounded component paints a rounded border",
          test_a_rounded_component_paints_a_rounded_border},
         {"a button hover follows the pointer", test_a_button_hover_follows_the_pointer},
+        {"a press selects and reports the row", test_a_press_selects_and_reports_the_row},
+        {"a view can keep no selection", test_a_view_can_keep_no_selection},
+        {"replacing a row keeps selection and scroll",
+         test_replacing_a_row_keeps_selection_and_scroll},
+        {"a breadcrumb maps clicks to levels", test_a_breadcrumb_maps_clicks_to_levels},
+        {"a narrow breadcrumb keeps the root and the deepest",
+         test_a_narrow_breadcrumb_keeps_the_root_and_the_deepest},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_style: %d checks, %d failures\n", g_checks, g_failures);

@@ -3,10 +3,15 @@
  * Usage: explorer [-v] [directory]
  *
  * Opens a window on `directory` (default: the VFS root; a relative one is
- * resolved against the inherited working directory) with a folder tree on
- * the left and the directory's entries on the right. Activating a folder opens
- * it, activating a `.wap` package starts it detached, and activating any other
- * file shows its size. -v also writes the status line to the console as
+ * resolved against the inherited working directory). The toolbar has back,
+ * forward, up and refresh buttons and a breadcrumb of the path, each segment
+ * of which opens that ancestor. The sidebar lists Places (fixed locations,
+ * opened by a single click) above the folder tree. The main view lists the
+ * directory's entries with an icon, a kind derived from the name and the
+ * size, which arrives after the listing (one STAT per file, while nothing
+ * else needs the filesystem). Activating (double-clicking) a folder opens it,
+ * activating a `.wap` package starts it detached, and activating any other
+ * file shows its kind and size. -v also writes the status line to the console as
  * "explorer: <path>: <status>" once the frame showing it has been presented;
  * without it explorer produces no console output.
  * The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once the window
@@ -30,7 +35,8 @@
  * is in flight at a time, because each step depends on the cwd the previous
  * one left behind. A navigation started while another is in flight supersedes
  * it: the remaining steps of the old one are dropped when its current request
- * is answered.
+ * is answered. Sizes are fetched last, one STAT at a time, and only while no
+ * navigation or spawn is waiting, so they never delay what the user asked for.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -45,15 +51,19 @@
 
 /* Window content size in pixels. The window is not resizable, so the layout
  * constants below are expressed against it. */
-#define EXPLORER_W 760
-#define EXPLORER_H 480
-#define EXPLORER_TOOLBAR_H 46
-#define EXPLORER_STATUS_H 28
+#define EXPLORER_W 800
+#define EXPLORER_H 500
+#define EXPLORER_TOOLBAR_H 48
+#define EXPLORER_STATUS_H 26
 #define EXPLORER_BODY_H (EXPLORER_H - EXPLORER_TOOLBAR_H - EXPLORER_STATUS_H)
 #define EXPLORER_SIDEBAR_W 210
-#define EXPLORER_UP_W 64
-#define EXPLORER_REFRESH_W 84
-#define EXPLORER_OPEN_W 72
+#define EXPLORER_NAV_W 34     /* an icon button in the toolbar */
+#define EXPLORER_ROW_H 26     /* list and sidebar rows */
+#define EXPLORER_CAPTION_H 22 /* "Places" / "Folders" captions */
+#define EXPLORER_ICON_PX 16
+/* Width of the Kind and Size columns; Name takes the rest. */
+#define EXPLORER_KIND_W 120
+#define EXPLORER_SIZE_W 84
 /* Longest absolute path, including the NUL. A CHDIR buffer is this size because
  * fs-manager writes the resolved working directory back into it. */
 #define EXPLORER_PATH_MAX 256
@@ -63,19 +73,31 @@
 
 /* Palette, 0xAARRGGBB. */
 #define COLOR_WINDOW 0xFF121821u
-#define COLOR_BAR 0xFF1A2230u
+#define COLOR_BAR 0xFF171E29u
+#define COLOR_SIDEBAR 0xFF151B25u
 #define COLOR_FIELD 0xFF0E131Au
-#define COLOR_BORDER 0xFF2C384Au
-#define COLOR_BUTTON 0xFF263142u
-#define COLOR_ACCENT 0xFF2F6FD0u
+#define COLOR_BORDER 0xFF2A3546u
+#define COLOR_HOVER 0xFF232D3Cu
+#define COLOR_SELECTED 0xFF2A4E7Eu
 #define COLOR_TEXT 0xFFE4EAF2u
 #define COLOR_MUTED 0xFF8798ADu
-#define COLOR_LIST 0xFF1A283Bu
+#define COLOR_DISABLED 0xFF4A5566u
+/* Icon colors by kind. */
+#define COLOR_ICON_FOLDER 0xFF5B9BE6u
+#define COLOR_ICON_APP 0xFFE0A84Bu
+#define COLOR_ICON_TEXT 0xFF9FB3C8u
+#define COLOR_ICON_CODE 0xFF7FD1A8u
+#define COLOR_ICON_IMAGE 0xFFD98BD9u
+#define COLOR_ICON_ARCHIVE 0xFFC9A56Bu
+#define COLOR_ICON_FILE 0xFF8798ADu
 
-/* One parsed directory entry; `name` is malloc'd. */
+/* One parsed directory entry; `name` is malloc'd. `size` is valid once
+ * `size_known` is set by the entry's STAT. */
 typedef struct {
     char* name;
     int32_t is_dir;
+    int32_t size_known;
+    uint32_t size;
 } explorer_entry_t;
 
 /* A growable array of entries. */
@@ -98,7 +120,8 @@ typedef struct {
  *   TREE_CHDIR   CHDIR to ancestor `tree_level` of the target.
  *   TREE_LIST    READDIR of that ancestor, which becomes one tree level.
  *   RESTORE      CHDIR back to the displayed directory.
- *   STAT         STAT of a file the user activated. */
+ *   STAT         STAT of a file the user activated.
+ *   SIZE         STAT of listed file `g_size_index`, for the Size column. */
 typedef enum {
     STEP_IDLE = 0,
     STEP_NAV_CHDIR,
@@ -107,18 +130,57 @@ typedef enum {
     STEP_TREE_LIST,
     STEP_RESTORE,
     STEP_STAT,
+    STEP_SIZE,
 } explorer_step_t;
+
+/* How a navigation moves through the history once its listing succeeds:
+ * a new location truncates the forward entries and is appended, back and
+ * forward move the position, and a refresh leaves the history alone. */
+typedef enum {
+    NAV_NEW = 0,
+    NAV_BACK,
+    NAV_FORWARD,
+    NAV_REFRESH,
+} explorer_nav_kind_t;
+
+/* A fixed location of the sidebar. */
+typedef struct {
+    const char* label;
+    const char* path;
+    uint32_t icon;
+} explorer_place_t;
+
+static const explorer_place_t k_places[] = {
+    {"Computer", "/", UI_ICON_MONITOR},
+    {"Boot volume", "/boot", UI_ICON_HARD_DRIVE},
+    {"Applications", "/boot/apps", UI_ICON_APP_WINDOW},
+    {"System", "/boot/system", UI_ICON_SETTINGS},
+};
+#define EXPLORER_PLACES ((int32_t)(sizeof(k_places) / sizeof(k_places[0])))
 
 static ui_context_t g_ctx;
 static int32_t g_toolbar_id = -1;
+static int32_t g_back_id = -1;
+static int32_t g_forward_id = -1;
 static int32_t g_up_id = -1;
 static int32_t g_refresh_id = -1;
-static int32_t g_open_id = -1;
-static int32_t g_path_id = -1;
+static int32_t g_crumb_id = -1;
 static int32_t g_body_id = -1;
+static int32_t g_sidebar_id = -1;
+static int32_t g_places_caption_id = -1;
+static int32_t g_places_id = -1;
+static int32_t g_folders_caption_id = -1;
 static int32_t g_tree_id = -1;
 static int32_t g_list_id = -1;
 static int32_t g_status_id = -1;
+
+/* Visited directories, oldest first; g_history_pos is the displayed one. */
+static char (*g_history)[EXPLORER_PATH_MAX] = NULL;
+static int32_t g_history_count = 0;
+static int32_t g_history_cap = 0;
+static int32_t g_history_pos = -1;
+/* The next file of g_entries whose size is not known yet. */
+static int32_t g_size_index = 0;
 
 static int32_t g_fs_endpoint = -1;
 static int32_t g_proc_endpoint = -1;
@@ -142,6 +204,7 @@ static char g_step_path[EXPLORER_PATH_MAX];
 /* The navigation in progress: its target, the path fs-manager resolved it to,
  * the listing being streamed, and the tree levels gathered so far. */
 static char g_nav_path[EXPLORER_PATH_MAX];
+static explorer_nav_kind_t g_nav_kind = NAV_NEW;
 static char* g_stream = NULL;
 static int32_t g_stream_len = 0;
 static int32_t g_stream_cap = 0;
@@ -158,6 +221,7 @@ static int32_t g_tree_level = 0;
  * displayed directory, and stay it, from the spawn request to its answer. */
 static int32_t g_nav_queued = 0;
 static char g_nav_queued_path[EXPLORER_PATH_MAX];
+static explorer_nav_kind_t g_nav_queued_kind = NAV_NEW;
 static int32_t g_spawn_queued = 0;
 static char g_spawn_queued_path[EXPLORER_PATH_MAX];
 /* Set when a READDIR stream could not be stored whole; the listing then fails
@@ -311,6 +375,8 @@ static int explorer_entries_add(explorer_entries_t* e, const char* name, size_t 
     copy[len] = '\0';
     e->items[e->count].name = copy;
     e->items[e->count].is_dir = is_dir;
+    e->items[e->count].size_known = 0;
+    e->items[e->count].size = 0;
     e->count++;
     return 0;
 }
@@ -377,17 +443,98 @@ static int explorer_parse_listing(explorer_entries_t* out, const char* text, int
 
 /* --- Rendering the model into the widgets ---------------------------------- */
 
+/* A file's kind, from its name, and the icon and icon color that show it. */
+typedef struct {
+    const char* suffix;
+    const char* kind;
+    uint32_t icon;
+    uint32_t color;
+} explorer_kind_t;
+
+static const explorer_kind_t k_kinds[] = {
+    {".wap", "Application", UI_ICON_PACKAGE, COLOR_ICON_APP},
+    {".wasm", "WebAssembly", UI_ICON_FILE_CODE, COLOR_ICON_CODE},
+    {".txt", "Text", UI_ICON_FILE_TEXT, COLOR_ICON_TEXT},
+    {".md", "Text", UI_ICON_FILE_TEXT, COLOR_ICON_TEXT},
+    {".log", "Log", UI_ICON_FILE_TEXT, COLOR_ICON_TEXT},
+    {".cfg", "Settings", UI_ICON_FILE_TEXT, COLOR_ICON_TEXT},
+    {".conf", "Settings", UI_ICON_FILE_TEXT, COLOR_ICON_TEXT},
+    {".ini", "Settings", UI_ICON_FILE_TEXT, COLOR_ICON_TEXT},
+    {".json", "JSON", UI_ICON_FILE_CODE, COLOR_ICON_CODE},
+    {".pem", "Key", UI_ICON_FILE_TEXT, COLOR_ICON_TEXT},
+    {".c", "C source", UI_ICON_FILE_CODE, COLOR_ICON_CODE},
+    {".h", "C header", UI_ICON_FILE_CODE, COLOR_ICON_CODE},
+    {".zig", "Zig source", UI_ICON_FILE_CODE, COLOR_ICON_CODE},
+    {".rs", "Rust source", UI_ICON_FILE_CODE, COLOR_ICON_CODE},
+    {".png", "Image", UI_ICON_FILE_IMAGE, COLOR_ICON_IMAGE},
+    {".bmp", "Image", UI_ICON_FILE_IMAGE, COLOR_ICON_IMAGE},
+    {".ppm", "Image", UI_ICON_FILE_IMAGE, COLOR_ICON_IMAGE},
+    {".tar", "Archive", UI_ICON_FILE_ARCHIVE, COLOR_ICON_ARCHIVE},
+    {".gz", "Archive", UI_ICON_FILE_ARCHIVE, COLOR_ICON_ARCHIVE},
+    {".zip", "Archive", UI_ICON_FILE_ARCHIVE, COLOR_ICON_ARCHIVE},
+    {".wad", "Game data", UI_ICON_FILE_ARCHIVE, COLOR_ICON_ARCHIVE},
+};
+
+static int explorer_ends_with_nocase(const char* s, const char* suffix) {
+    size_t sl = strlen(s);
+    size_t xl = strlen(suffix);
+    return xl <= sl && explorer_name_cmp(s + sl - xl, suffix) == 0;
+}
+
+static explorer_kind_t explorer_kind_of(const explorer_entry_t* e) {
+    static const explorer_kind_t folder = {"", "Folder", UI_ICON_FOLDER, COLOR_ICON_FOLDER};
+    static const explorer_kind_t file = {"", "File", UI_ICON_FILE, COLOR_ICON_FILE};
+    if (e->is_dir) {
+        return folder;
+    }
+    for (size_t i = 0; i < sizeof(k_kinds) / sizeof(k_kinds[0]); ++i) {
+        if (explorer_ends_with_nocase(e->name, k_kinds[i].suffix)) {
+            return k_kinds[i];
+        }
+    }
+    return file;
+}
+
+/* `bytes` as "512 B", "12.3 KB" or "4.0 MB". */
+static void explorer_format_size(char* out, size_t cap, uint32_t bytes) {
+    if (bytes < 1024u) {
+        snprintf(out, cap, "%u B", (unsigned)bytes);
+        return;
+    }
+    const char* unit = "KB";
+    uint32_t div = 1024u;
+    if (bytes >= 1024u * 1024u) {
+        unit = "MB";
+        div = 1024u * 1024u;
+    }
+    const uint32_t whole = bytes / div;
+    const uint32_t tenth = (uint32_t)(((uint64_t)(bytes % div) * 10u) / div);
+    snprintf(out, cap, "%u.%u %s", (unsigned)whole, (unsigned)tenth, unit);
+}
+
+/* The list row of entry `i`: "name\tkind\tsize" (the columns), the size
+ * empty for a folder and until the file's STAT has answered. */
+static void explorer_row_text(char* out, size_t cap, int32_t i) {
+    const explorer_entry_t* e = &g_entries.items[i];
+    const explorer_kind_t k = explorer_kind_of(e);
+    char size[24] = "";
+    if (!e->is_dir && e->size_known) {
+        explorer_format_size(size, sizeof(size), e->size);
+    }
+    snprintf(out, cap, "%s\t%s\t%s", e->name, k.kind, size);
+}
+
 static void explorer_list_rebuild(void) {
-    char line[EXPLORER_PATH_MAX + 2];
+    char line[EXPLORER_PATH_MAX + 64];
     ui_component_collection_clear(&g_ctx, g_list_id);
     for (int32_t i = 0; i < g_entries.count; ++i) {
-        snprintf(line,
-                 sizeof(line),
-                 "%s%s",
-                 g_entries.items[i].name,
-                 g_entries.items[i].is_dir ? "/" : "");
-        (void)ui_component_list_append(&g_ctx, g_list_id, line);
+        const explorer_kind_t k = explorer_kind_of(&g_entries.items[i]);
+        explorer_row_text(line, sizeof(line), i);
+        if (ui_component_list_append(&g_ctx, g_list_id, line) == i) {
+            (void)ui_component_list_set_icon(&g_ctx, g_list_id, i, k.icon, k.color);
+        }
     }
+    g_size_index = 0;
 }
 
 static int explorer_tree_push(const char* path, int32_t depth) {
@@ -437,8 +584,20 @@ static void explorer_tree_rebuild(void) {
     explorer_tree_walk("/", 0, 1);
     for (int32_t i = 0; i < g_tree_count; ++i) {
         const char* p = g_tree_nodes[i].path;
-        const char* label = (strcmp(p, "/") == 0) ? "/" : strrchr(p, '/') + 1;
-        (void)ui_component_tree_append(&g_ctx, g_tree_id, label, g_tree_nodes[i].depth);
+        const int32_t is_root = strcmp(p, "/") == 0;
+        const char* label = is_root ? "Computer" : strrchr(p, '/') + 1;
+        /* Folders on the way to the displayed one, and it, are open. */
+        const size_t plen = strlen(p);
+        const int32_t open = !is_root && strncmp(g_current_path, p, plen) == 0 &&
+                             (g_current_path[plen] == '\0' || g_current_path[plen] == '/');
+        if (ui_component_tree_append(&g_ctx, g_tree_id, label, g_tree_nodes[i].depth) == i) {
+            (void)ui_component_list_set_icon(
+                &g_ctx,
+                g_tree_id,
+                i,
+                is_root ? UI_ICON_MONITOR : (open ? UI_ICON_FOLDER_OPEN : UI_ICON_FOLDER),
+                is_root ? 0 : COLOR_ICON_FOLDER);
+        }
     }
     if (tree && tree->type == UI_COMPONENT_TREE_VIEW && tree->component_data) {
         ui_tree_view_data_t* data = tree->component_data;
@@ -473,6 +632,67 @@ static void explorer_show_counts(void) {
     explorer_set_status(line);
 }
 
+/* Record the displayed directory in the history as `kind` says. */
+static void explorer_history_commit(explorer_nav_kind_t kind) {
+    if (kind == NAV_BACK && g_history_pos > 0) {
+        g_history_pos--;
+        return;
+    }
+    if (kind == NAV_FORWARD && g_history_pos + 1 < g_history_count) {
+        g_history_pos++;
+        return;
+    }
+    if (kind == NAV_REFRESH ||
+        (g_history_pos >= 0 && strcmp(g_history[g_history_pos], g_current_path) == 0)) {
+        return;
+    }
+    g_history_count = g_history_pos + 1; /* a new location drops the forward entries */
+    if (g_history_count == g_history_cap) {
+        const int32_t cap = g_history_cap ? g_history_cap * 2 : 16;
+        char (*grown)[EXPLORER_PATH_MAX] = realloc(g_history, (size_t)cap * sizeof(*g_history));
+        if (!grown) {
+            return; /* the location is shown, just not remembered */
+        }
+        g_history = grown;
+        g_history_cap = cap;
+    }
+    str_copy(g_history[g_history_count], EXPLORER_PATH_MAX, g_current_path);
+    g_history_pos = g_history_count++;
+}
+
+/* Dim the navigation buttons that would go nowhere. */
+static void explorer_update_nav_buttons(void) {
+    const struct {
+        int32_t id;
+        int32_t enabled;
+    } buttons[] = {
+        {g_back_id, g_history_pos > 0},
+        {g_forward_id, g_history_pos + 1 < g_history_count},
+        {g_up_id, strcmp(g_current_path, "/") != 0},
+    };
+    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        ui_component_t* c = ui_component_by_id(&g_ctx, buttons[i].id);
+        if (c) {
+            c->fg_color = buttons[i].enabled ? COLOR_TEXT : COLOR_DISABLED;
+        }
+    }
+}
+
+/* Select the place that is the displayed directory, or none. */
+static void explorer_sync_places(void) {
+    ui_component_t* c = ui_component_by_id(&g_ctx, g_places_id);
+    if (!c || !c->component_data) {
+        return;
+    }
+    ui_list_view_data_t* d = c->component_data;
+    d->list.selected = -1;
+    for (int32_t i = 0; i < EXPLORER_PLACES; ++i) {
+        if (strcmp(k_places[i].path, g_current_path) == 0) {
+            d->list.selected = i;
+        }
+    }
+}
+
 /* The listing of g_nav_path is complete: make it the displayed directory. */
 static void explorer_commit_listing(void) {
     char title[EXPLORER_PATH_MAX + 16];
@@ -481,11 +701,26 @@ static void explorer_commit_listing(void) {
     g_nav_entries = swap;
     explorer_entries_clear(&g_nav_entries);
     str_copy(g_current_path, sizeof(g_current_path), g_nav_path);
-    ui_component_set_text(&g_ctx, g_path_id, g_current_path);
+    explorer_history_commit(g_nav_kind);
+    ui_component_set_text(&g_ctx, g_crumb_id, g_current_path);
     snprintf(title, sizeof(title), "Explorer - %s", g_current_path);
     (void)ui_window_set_title(&g_ctx, title);
     explorer_list_rebuild();
+    explorer_update_nav_buttons();
+    explorer_sync_places();
     explorer_show_counts();
+}
+
+/* The next listed file whose size is unknown, from g_size_index on, or -1. */
+static int32_t explorer_next_unsized(void) {
+    while (g_size_index < g_entries.count) {
+        const explorer_entry_t* e = &g_entries.items[g_size_index];
+        if (!e->is_dir && !e->size_known) {
+            return g_size_index;
+        }
+        g_size_index++;
+    }
+    return -1;
 }
 
 /* --- The fs step machine ------------------------------------------------- */
@@ -567,6 +802,7 @@ static int32_t explorer_fs_issue(explorer_step_t step) {
     case STEP_RESTORE:
         return explorer_fs_send_path(FS_IPC_CHDIR_REQ, g_step_path);
     case STEP_STAT:
+    case STEP_SIZE:
         return explorer_fs_send_path(FS_IPC_STAT_REQ, g_step_path);
     case STEP_NAV_LIST:
     case STEP_TREE_LIST:
@@ -584,6 +820,10 @@ static void explorer_fs_start(explorer_step_t step, const char* path) {
     rc = explorer_fs_issue(step);
     if (rc != 0) {
         g_step = STEP_IDLE;
+        if (step == STEP_SIZE) {
+            g_size_index = g_entries.count; /* sizes stay blank; nothing else waits */
+            return;
+        }
         explorer_set_statusf_error("Cannot reach the filesystem for", path, rc);
     }
 }
@@ -597,8 +837,10 @@ static void explorer_tree_levels_reset(int32_t count) {
     g_tree_level_count = g_tree_levels ? count : 0;
 }
 
-/* Start navigating to `path`, or queue it behind the request in flight. */
-static void explorer_navigate(const char* path) {
+/* Start navigating to `path`, or queue it behind the request in flight. A
+ * size STAT in flight is not waited for: its answer is dropped. `kind` says
+ * how the history moves once the listing succeeds. */
+static void explorer_navigate_as(const char* path, explorer_nav_kind_t kind) {
     char line[EXPLORER_PATH_MAX + 16];
     if (g_fs_endpoint < 0) {
         explorer_set_status("The filesystem service is not available");
@@ -606,14 +848,20 @@ static void explorer_navigate(const char* path) {
     }
     if (g_step != STEP_IDLE || g_spawn_inflight_id != 0 || g_spawn_queued) {
         str_copy(g_nav_queued_path, sizeof(g_nav_queued_path), path);
+        g_nav_queued_kind = kind;
         g_nav_queued = 1;
         return;
     }
     str_copy(g_nav_path, sizeof(g_nav_path), path);
+    g_nav_kind = kind;
     snprintf(line, sizeof(line), "Opening %s ...", path);
     ui_component_set_text(&g_ctx, g_status_id, line);
     ui_mark_dirty(&g_ctx);
     explorer_fs_start(STEP_NAV_CHDIR, path);
+}
+
+static void explorer_navigate(const char* path) {
+    explorer_navigate_as(path, NAV_NEW);
 }
 
 /* The tree level after `level` is needed, or the tree is done: then return the
@@ -702,6 +950,21 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
     case STEP_RESTORE:
         explorer_fs_release_buffer();
         break;
+    case STEP_SIZE:
+        explorer_fs_release_buffer();
+        if (g_size_index < g_entries.count) {
+            explorer_entry_t* e = &g_entries.items[g_size_index];
+            char line[EXPLORER_PATH_MAX + 64];
+            /* A file that cannot be read keeps a blank size. */
+            e->size_known = 1;
+            e->size = code == 0 ? (uint32_t)r0 : 0;
+            if (code == 0) {
+                explorer_row_text(line, sizeof(line), g_size_index);
+                (void)ui_component_list_set_item(&g_ctx, g_list_id, g_size_index, line);
+            }
+            g_size_index++;
+        }
+        break;
     case STEP_STAT: {
         char line[EXPLORER_PATH_MAX + 64];
         explorer_fs_release_buffer();
@@ -767,7 +1030,8 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
         explorer_fs_advance(WASMOS_NOMEM, 0, 0);
         return;
     }
-    if (msg->type == FS_IPC_RESP && (g_step == STEP_STAT ? msg->arg0 >= 0 : msg->arg0 == 0)) {
+    if (msg->type == FS_IPC_RESP &&
+        ((g_step == STEP_STAT || g_step == STEP_SIZE) ? msg->arg0 >= 0 : msg->arg0 == 0)) {
         explorer_fs_advance(0, msg->arg0, msg->arg1);
         return;
     }
@@ -860,15 +1124,6 @@ static void explorer_proc_on_message(const wasmos_ipc_message_t* msg) {
 
 /* --- UI actions ---------------------------------------------------------- */
 
-static int32_t explorer_list_selected(void) {
-    ui_component_t* list = ui_component_by_id(&g_ctx, g_list_id);
-    if (!list || list->type != UI_COMPONENT_LIST_VIEW || !list->component_data) {
-        return -1;
-    }
-    int32_t sel = ((ui_list_view_data_t*)list->component_data)->list.selected;
-    return (sel >= 0 && sel < g_entries.count) ? sel : -1;
-}
-
 static void explorer_activate(int32_t index) {
     char path[EXPLORER_PATH_MAX];
     const explorer_entry_t* entry;
@@ -885,16 +1140,43 @@ static void explorer_activate(int32_t index) {
         explorer_navigate(path);
     } else if (explorer_ends_with(entry->name, ".wap")) {
         explorer_spawn(path);
-    } else if (g_step == STEP_IDLE && g_fs_endpoint >= 0) {
+    } else if (entry->size_known) {
+        char line[EXPLORER_PATH_MAX + 64];
+        char size[24];
+        explorer_format_size(size, sizeof(size), entry->size);
+        snprintf(line,
+                 sizeof(line),
+                 "%s - %s, %s (%u bytes)",
+                 entry->name,
+                 explorer_kind_of(entry).kind,
+                 size,
+                 (unsigned)entry->size);
+        explorer_set_status(line);
+    } else if ((g_step == STEP_IDLE || g_step == STEP_SIZE) && g_fs_endpoint >= 0) {
+        if (g_step == STEP_SIZE) {
+            explorer_set_status("Reading sizes ...");
+            return;
+        }
         explorer_fs_start(STEP_STAT, path);
     }
 }
 
-static void explorer_on_open(ui_context_t* ctx, int32_t id, void* user) {
+static void explorer_on_back(ui_context_t* ctx, int32_t id, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
-    explorer_activate(explorer_list_selected());
+    if (g_history_pos > 0) {
+        explorer_navigate_as(g_history[g_history_pos - 1], NAV_BACK);
+    }
+}
+
+static void explorer_on_forward(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    if (g_history_pos + 1 < g_history_count) {
+        explorer_navigate_as(g_history[g_history_pos + 1], NAV_FORWARD);
+    }
 }
 
 static void explorer_on_up(ui_context_t* ctx, int32_t id, void* user) {
@@ -902,6 +1184,9 @@ static void explorer_on_up(ui_context_t* ctx, int32_t id, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
+    if (strcmp(g_current_path, "/") == 0) {
+        return;
+    }
     explorer_path_parent(parent, sizeof(parent), g_current_path);
     explorer_navigate(parent);
 }
@@ -910,7 +1195,30 @@ static void explorer_on_refresh(ui_context_t* ctx, int32_t id, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
-    explorer_navigate(g_current_path);
+    explorer_navigate_as(g_current_path, NAV_REFRESH);
+}
+
+/* A breadcrumb segment: `level` components of the displayed path. */
+static void explorer_on_crumb(ui_context_t* ctx, int32_t id, int32_t level, void* user) {
+    char path[EXPLORER_PATH_MAX];
+    (void)ctx;
+    (void)id;
+    (void)user;
+    if (level >= explorer_path_depth(g_current_path)) {
+        return; /* the directory already shown */
+    }
+    explorer_path_prefix(path, sizeof(path), g_current_path, level);
+    explorer_navigate(path);
+}
+
+static void explorer_on_place(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    if (index >= 0 && index < EXPLORER_PLACES &&
+        strcmp(k_places[index].path, g_current_path) != 0) {
+        explorer_navigate(k_places[index].path);
+    }
 }
 
 static void explorer_on_list_activate(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
@@ -920,29 +1228,76 @@ static void explorer_on_list_activate(ui_context_t* ctx, int32_t id, int32_t ind
     explorer_activate(index);
 }
 
-static void explorer_on_tree_activate(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
+static void explorer_on_tree_select(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
-    if (index >= 0 && index < g_tree_count) {
+    if (index >= 0 && index < g_tree_count &&
+        strcmp(g_tree_nodes[index].path, g_current_path) != 0) {
         explorer_navigate(g_tree_nodes[index].path);
     }
 }
 
 /* --- Window -------------------------------------------------------------- */
 
-static void explorer_style_button(int32_t id, int32_t width, uint32_t bg, const char* text) {
+/* A flat, rounded icon button of the toolbar. */
+static void explorer_style_nav_button(int32_t id, uint32_t icon) {
     ui_component_t* c = ui_component_by_id(&g_ctx, id);
     if (!c) {
         return;
     }
-    c->preferred_h = width; /* a row reads preferred_h as the width */
-    c->bg_color = bg;
+    c->preferred_h = EXPLORER_NAV_W; /* a row reads preferred_h as the width */
+    c->bg_color = COLOR_BAR;
     c->fg_color = COLOR_TEXT;
-    c->border_px = 1;
-    c->border_color = COLOR_BORDER;
+    c->border_px = 0;
+    c->radius = 6;
     c->clickable = 1;
+    (void)ui_component_set_button_icon(&g_ctx, id, icon, EXPLORER_ICON_PX, COLOR_HOVER);
+}
+
+/* A caption above a sidebar section. */
+static void explorer_style_caption(int32_t id, const char* text) {
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    if (!c) {
+        return;
+    }
+    c->preferred_h = EXPLORER_CAPTION_H;
+    c->bg_color = COLOR_SIDEBAR;
+    c->fg_color = COLOR_MUTED;
+    c->border_px = 0;
+    c->padding_px = 6;
     ui_component_set_text(&g_ctx, id, text);
+}
+
+/* The flat row style every list of the window shares, on `bg`. */
+static ui_row_style_t explorer_row_style(uint32_t bg) {
+    ui_row_style_t s = ui_row_style_modern();
+    s.row_h = EXPLORER_ROW_H;
+    s.icon_px = EXPLORER_ICON_PX;
+    s.bg = bg;
+    s.header_bg = bg;
+    s.selected_bg = COLOR_SELECTED;
+    s.hover_bg = COLOR_HOVER;
+    s.fg = COLOR_TEXT;
+    s.muted_fg = COLOR_MUTED;
+    s.separator = COLOR_BORDER;
+    return s;
+}
+
+/* A row view without its own border or padding beyond the row inset. */
+static void explorer_style_rows(int32_t id, uint32_t bg, int32_t height) {
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    if (!c) {
+        return;
+    }
+    if (height > 0) {
+        c->preferred_h = height;
+    }
+    c->bg_color = bg;
+    c->border_px = 0;
+    c->padding_px = 2;
+    ui_row_style_t s = explorer_row_style(bg);
+    (void)ui_component_set_row_style(&g_ctx, id, &s);
 }
 
 /* The directory explorer was started on, opened once the window is ready. */
@@ -987,77 +1342,115 @@ static int explorer_init_ui(int32_t proc_endpoint) {
     root->gap_px = 0;
 
     g_toolbar_id = ui_component_create_row(&g_ctx);
+    g_back_id = ui_component_create_button(&g_ctx);
+    g_forward_id = ui_component_create_button(&g_ctx);
     g_up_id = ui_component_create_button(&g_ctx);
     g_refresh_id = ui_component_create_button(&g_ctx);
-    g_open_id = ui_component_create_button(&g_ctx);
-    g_path_id = ui_component_create_label(&g_ctx);
+    g_crumb_id = ui_component_create_breadcrumb(&g_ctx);
     g_body_id = ui_component_create_row(&g_ctx);
+    g_sidebar_id = ui_component_create_panel(&g_ctx);
+    g_places_caption_id = ui_component_create_label(&g_ctx);
+    g_places_id = ui_component_create_list_view(&g_ctx);
+    g_folders_caption_id = ui_component_create_label(&g_ctx);
     g_tree_id = ui_component_create_tree_view(&g_ctx);
     g_list_id = ui_component_create_list_view(&g_ctx);
     g_status_id = ui_component_create_label(&g_ctx);
-    if (g_toolbar_id < 0 || g_up_id < 0 || g_refresh_id < 0 || g_open_id < 0 || g_path_id < 0 ||
-        g_body_id < 0 || g_tree_id < 0 || g_list_id < 0 || g_status_id < 0) {
+    if (g_toolbar_id < 0 || g_back_id < 0 || g_forward_id < 0 || g_up_id < 0 || g_refresh_id < 0 ||
+        g_crumb_id < 0 || g_body_id < 0 || g_sidebar_id < 0 || g_places_caption_id < 0 ||
+        g_places_id < 0 || g_folders_caption_id < 0 || g_tree_id < 0 || g_list_id < 0 ||
+        g_status_id < 0) {
         return -1;
     }
 
-    /* Toolbar: navigation buttons, then the path field taking the rest. */
+    /* Toolbar: the navigation buttons, then the breadcrumb taking the rest. */
     c = ui_component_by_id(&g_ctx, g_toolbar_id);
     c->preferred_h = EXPLORER_TOOLBAR_H;
     c->bg_color = COLOR_BAR;
-    c->padding_px = 8;
-    c->gap_px = 6;
+    c->padding_px = 7;
+    c->gap_px = 2;
     c->border_px = 0;
-    explorer_style_button(g_up_id, EXPLORER_UP_W, COLOR_BUTTON, "Up");
-    explorer_style_button(g_refresh_id, EXPLORER_REFRESH_W, COLOR_BUTTON, "Refresh");
-    explorer_style_button(g_open_id, EXPLORER_OPEN_W, COLOR_ACCENT, "Open");
-    c = ui_component_by_id(&g_ctx, g_path_id);
+    explorer_style_nav_button(g_back_id, UI_ICON_ARROW_LEFT);
+    explorer_style_nav_button(g_forward_id, UI_ICON_ARROW_RIGHT);
+    explorer_style_nav_button(g_up_id, UI_ICON_ARROW_UP);
+    explorer_style_nav_button(g_refresh_id, UI_ICON_REFRESH);
+    c = ui_component_by_id(&g_ctx, g_crumb_id);
     c->bg_color = COLOR_FIELD;
     c->fg_color = COLOR_TEXT;
     c->border_px = 1;
     c->border_color = COLOR_BORDER;
-    c->padding_px = 10;
-    ui_component_set_text(&g_ctx, g_path_id, g_current_path);
+    c->radius = 8;
+    ui_component_set_text(&g_ctx, g_crumb_id, g_current_path);
+    (void)ui_component_set_breadcrumb_action(
+        &g_ctx, g_crumb_id, explorer_on_crumb, NULL, UI_ICON_MONITOR, COLOR_MUTED, COLOR_HOVER);
 
-    /* Body: folder tree, then the entries taking the rest. The row's own fill
-     * shows between them, so it carries the window colour. */
+    /* Body: the sidebar, then the entries taking the rest. */
     c = ui_component_by_id(&g_ctx, g_body_id);
     c->preferred_h = EXPLORER_BODY_H;
     c->bg_color = COLOR_WINDOW;
-    c->padding_px = 8;
-    c->gap_px = 8;
+    c->padding_px = 0;
+    c->gap_px = 0;
     c->border_px = 0;
-    c = ui_component_by_id(&g_ctx, g_tree_id);
-    c->preferred_h = EXPLORER_SIDEBAR_W;
-    c->bg_color = COLOR_LIST;
-    c->border_px = 1;
-    c->border_color = COLOR_BORDER;
-    c->padding_px = 4;
+    c = ui_component_by_id(&g_ctx, g_sidebar_id);
+    c->preferred_h = EXPLORER_SIDEBAR_W; /* the body row reads it as the width */
+    c->bg_color = COLOR_SIDEBAR;
+    c->padding_px = 6;
+    c->gap_px = 2;
+    c->border_px = 0;
+    explorer_style_caption(g_places_caption_id, "Places");
+    explorer_style_rows(g_places_id, COLOR_SIDEBAR, EXPLORER_PLACES * EXPLORER_ROW_H + 4);
+    explorer_style_caption(g_folders_caption_id, "Folders");
+    explorer_style_rows(g_tree_id,
+                        COLOR_SIDEBAR,
+                        EXPLORER_BODY_H - 12 - 2 * (EXPLORER_CAPTION_H + 2) -
+                            (EXPLORER_PLACES * EXPLORER_ROW_H + 4) - 2);
+    explorer_style_rows(g_list_id, COLOR_WINDOW, 0);
     c = ui_component_by_id(&g_ctx, g_list_id);
-    c->bg_color = COLOR_LIST;
-    c->border_px = 1;
-    c->border_color = COLOR_BORDER;
-    c->padding_px = 4;
+    c->padding_px = 6;
+    /* Places keep no selection while the window shows somewhere else. */
+    c = ui_component_by_id(&g_ctx, g_places_id);
+    ((ui_list_view_data_t*)c->component_data)->style.keep_unselected = 1;
+    for (int32_t i = 0; i < EXPLORER_PLACES; ++i) {
+        if (ui_component_list_append(&g_ctx, g_places_id, k_places[i].label) == i) {
+            (void)ui_component_list_set_icon(&g_ctx, g_places_id, i, k_places[i].icon, 0);
+        }
+    }
+    const ui_list_column_t columns[] = {
+        {(char*)"Name", 0, 0},
+        {(char*)"Kind", EXPLORER_KIND_W, 0},
+        {(char*)"Size", EXPLORER_SIZE_W, 1},
+    };
+    if (ui_list_view_set_columns(&g_ctx, g_list_id, columns, 3) != 0) {
+        return -1;
+    }
 
     c = ui_component_by_id(&g_ctx, g_status_id);
     c->preferred_h = EXPLORER_STATUS_H;
     c->bg_color = COLOR_BAR;
     c->fg_color = COLOR_MUTED;
-    c->padding_px = 10;
+    c->padding_px = 6;
     c->border_px = 0;
 
+    ui_component_set_button_action(&g_ctx, g_back_id, explorer_on_back, NULL);
+    ui_component_set_button_action(&g_ctx, g_forward_id, explorer_on_forward, NULL);
     ui_component_set_button_action(&g_ctx, g_up_id, explorer_on_up, NULL);
     ui_component_set_button_action(&g_ctx, g_refresh_id, explorer_on_refresh, NULL);
-    ui_component_set_button_action(&g_ctx, g_open_id, explorer_on_open, NULL);
-    ui_component_set_list_view_activate_action(&g_ctx, g_tree_id, explorer_on_tree_activate, NULL);
+    ui_component_set_list_view_select_action(&g_ctx, g_places_id, explorer_on_place, NULL);
+    ui_component_set_list_view_select_action(&g_ctx, g_tree_id, explorer_on_tree_select, NULL);
     ui_component_set_list_view_activate_action(&g_ctx, g_list_id, explorer_on_list_activate, NULL);
+    explorer_update_nav_buttons();
 
     (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_toolbar_id);
+    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_back_id);
+    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_forward_id);
     (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_up_id);
     (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_refresh_id);
-    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_open_id);
-    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_path_id);
+    (void)ui_component_append_child(&g_ctx, g_toolbar_id, g_crumb_id);
     (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_body_id);
-    (void)ui_component_append_child(&g_ctx, g_body_id, g_tree_id);
+    (void)ui_component_append_child(&g_ctx, g_body_id, g_sidebar_id);
+    (void)ui_component_append_child(&g_ctx, g_sidebar_id, g_places_caption_id);
+    (void)ui_component_append_child(&g_ctx, g_sidebar_id, g_places_id);
+    (void)ui_component_append_child(&g_ctx, g_sidebar_id, g_folders_caption_id);
+    (void)ui_component_append_child(&g_ctx, g_sidebar_id, g_tree_id);
     (void)ui_component_append_child(&g_ctx, g_body_id, g_list_id);
     (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_status_id);
     return 0;
@@ -1077,7 +1470,20 @@ static void explorer_run_queued(void) {
     if (g_nav_queued && g_spawn_inflight_id == 0 && !g_spawn_queued) {
         g_nav_queued = 0;
         str_copy(path, sizeof(path), g_nav_queued_path);
-        explorer_navigate(path);
+        explorer_navigate_as(path, g_nav_queued_kind);
+        return;
+    }
+    /* Nothing the user asked for is waiting: fetch the next size. */
+    if (g_step == STEP_IDLE && !g_nav_queued && !g_spawn_queued && g_spawn_inflight_id == 0 &&
+        g_fs_endpoint >= 0 && explorer_next_unsized() >= 0) {
+        char file[EXPLORER_PATH_MAX];
+        if (explorer_path_join(
+                file, sizeof(file), g_current_path, g_entries.items[g_size_index].name) != 0) {
+            g_entries.items[g_size_index].size_known = 1;
+            g_size_index++;
+            return;
+        }
+        explorer_fs_start(STEP_SIZE, file);
     }
 }
 

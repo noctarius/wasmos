@@ -50,6 +50,8 @@ static inline void ui_list_view_handle_pointer_press(ui_context_t* ctx, ui_compo
         if (idx >= 0 && idx < d->list.count) {
             d->list.selected = idx;
             ui_mark_dirty(ctx);
+            if (d->on_select)
+                d->on_select(ctx, lv->id, idx, d->on_select_user);
         }
     }
 }

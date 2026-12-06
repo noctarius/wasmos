@@ -754,7 +754,21 @@ header row that does not scroll, and each item split at `\t` into one cell per
 column, fixed-width or sharing the rest, left- or right-aligned. Rows outside
 the viewport are not drawn, so a long list fetches text only for what is
 visible. Hover follows the compositor's motion events; no event marks the
-pointer leaving the window, so losing focus clears it.
+pointer leaving the window, so losing focus clears it. A row view may report a
+single click (`ui_component_set_list_view_select_action`, activation stays the
+double click), keep no selection (`style.keep_unselected`), and have one row's
+text replaced without losing its selection, scroll or icon
+(`ui_component_list_set_item`). A BREADCRUMB (`libui_breadcrumb.h`) draws an
+absolute path as clickable segments -- the root as an icon, each component as
+its name, chevrons between -- reports the clicked segment's level, and keeps
+the root and the deepest segments, with an ellipsis, when the path is wider
+than the component.
+
+**Frame accounting.** `presented_frames` counts frames the compositor
+accepted; `frames_sent` numbers every frame sent and `complete_frame` is the
+number of the latest accepted frame that drew all its text, so a change made
+before frame N is on screen with its text once `complete_frame >= N` (explorer
+`-v` reports on that).
 
 #### Other API functions
 

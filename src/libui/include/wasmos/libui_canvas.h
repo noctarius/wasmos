@@ -76,11 +76,12 @@ static inline void ui_render_canvas(ui_context_t* ctx, const ui_component_t* c,
     d->paint(ctx, c->id, draw_bounds, inside, d->user);
 }
 
-/* Key op for UI_COMPONENT_CANVAS: the application's key callback. */
+/* Key op for UI_COMPONENT_CANVAS: the application's key callback, with the
+ * flags of the key being dispatched (ctx->key_flags). */
 static inline void ui_canvas_handle_key(ui_context_t* ctx, ui_component_t* c, uint32_t key) {
     const ui_canvas_data_t* d = (const ui_canvas_data_t*)c->component_data;
     if (d && d->key)
-        d->key(ctx, c->id, key, d->user);
+        d->key(ctx, c->id, key, ctx->key_flags, d->user);
 }
 
 #endif /* WASMOS_LIBUI_CANVAS_H */

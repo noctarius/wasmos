@@ -147,9 +147,11 @@ typedef void (*ui_canvas_paint_cb_t)(struct ui_context* ctx, int32_t component_i
                                      ui_rect_t clip, void* user);
 /* CANVAS key callback: a key pressed while the canvas has keyboard focus.
  * `key` is the packed GFX_EVENT_KEY code; decode it with ui_key_char() /
- * ui_key_scancode(). Runs inside event dispatch, like a click callback. */
+ * ui_key_scancode(). `flags` is the event's UI_KEY_FLAG_* word: the modifiers
+ * held, and whether the scancode is extended. Runs inside event dispatch,
+ * like a click callback. */
 typedef void (*ui_canvas_key_cb_t)(struct ui_context* ctx, int32_t component_id, uint32_t key,
-                                   void* user);
+                                   uint32_t flags, void* user);
 
 /* Pure base component. All type-specific state lives in component_data.
  * This keeps the core struct small and stable across added widget kinds. */
@@ -630,6 +632,7 @@ typedef struct ui_context {
     int32_t peer_gone;
     int32_t root_id;              /* component id of the tree root (PANEL, or MENU_BAR for a bar) */
     int32_t focused_component_id; /* keyboard target: a kind with handle_key, 0 for none */
+    uint32_t key_flags;           /* UI_KEY_FLAG_* of the GFX_EVENT_KEY being dispatched */
     int32_t active_scroll_component_id; /* scroll target for the current drag, 0 when none */
     int32_t font_endpoint;
     /* The window's own font, opened by ui_open(): FONT_ID_ROBOTO at font_px.
@@ -985,6 +988,16 @@ static inline uint32_t ui_key_char(uint32_t key) {
 static inline uint32_t ui_key_scancode(uint32_t key) {
     return (key >> 8) & 0xFFu;
 }
+
+/* GFX_EVENT_KEY's flags word (the event's arg3), as the vt forwards it with
+ * VT_IPC_KEY_FORWARD (abi/opcodes.yaml). The character in the key code is
+ * decoded without regard to Ctrl, so Ctrl+C arrives as 'c' with
+ * UI_KEY_FLAG_CTRL set. */
+#define UI_KEY_FLAG_DOWN 0x01u
+#define UI_KEY_FLAG_EXTENDED 0x02u
+#define UI_KEY_FLAG_SHIFT 0x04u
+#define UI_KEY_FLAG_CTRL 0x08u
+#define UI_KEY_FLAG_ALTGR 0x10u
 
 /* Encode one code point into `out` and return the byte count (1..4). Returns 0
  * without writing anything for a NULL out, a surrogate (U+D800..U+DFFF) or a
@@ -3350,6 +3363,7 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
             if (focus) {
                 const ui_component_ops_t* ops = &ui_component_ops[focus->type];
                 if (ops->handle_key) {
+                    ctx->key_flags = flags;
                     ops->handle_key(ctx, focus, key);
                 }
             }

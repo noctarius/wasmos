@@ -119,8 +119,20 @@ pub const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
 pub const PaintCallback = *const fn (ctx: *anyopaque, id: i32, bounds: Rect, clip: Rect, user: ?*anyopaque) callconv(.c) void;
 
 /// A key pressed while the canvas has keyboard focus. `key` is the packed
-/// GFX_EVENT_KEY code; decode it with keyChar and keyScancode.
-pub const KeyCallback = *const fn (ctx: *anyopaque, id: i32, key: u32, user: ?*anyopaque) callconv(.c) void;
+/// GFX_EVENT_KEY code; decode it with keyChar and keyScancode. `flags` is the
+/// event's KeyFlag word.
+pub const KeyCallback = *const fn (ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) callconv(.c) void;
+
+/// The flags word of a key event (libui's UI_KEY_FLAG_*). The character in
+/// the key code is decoded without regard to Ctrl, so Ctrl+C arrives as 'c'
+/// with `ctrl` set.
+pub const KeyFlag = struct {
+    pub const down: u32 = 0x01;
+    pub const extended: u32 = 0x02;
+    pub const shift: u32 = 0x04;
+    pub const ctrl: u32 = 0x08;
+    pub const altgr: u32 = 0x10;
+};
 
 /// A (font id, pixel size) face of the window (libui's ui_font_face_t), owned
 /// by the context. A null face means the window's own font.

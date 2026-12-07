@@ -7,7 +7,7 @@
 //! declaration shows up here as a callback that never runs or a garbled
 //! value: an opened window answers on its own endpoint, a canvas's paint
 //! callback receives its bounds and clip by value and its key callback the
-//! packed key, focus goes only to a kind that takes keys, faces are one per
+//! packed key and its flags, focus goes only to a kind that takes keys, faces are one per
 //! (font, size), a handler registered on the window's loop from Zig hears its
 //! message when the window is pumped, as does the app's hangup hook, a watched
 //! service's bind reaches the app with its endpoint, and an app's close
@@ -20,7 +20,7 @@ const libui = @import("libui");
 
 extern fn libui_shim_arena_reset() void;
 extern fn libui_shim_canvas_paint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect) void;
-extern fn libui_shim_canvas_key(ctx: *anyopaque, id: i32, key: u32) void;
+extern fn libui_shim_canvas_key(ctx: *anyopaque, id: i32, key: u32, flags: u32) void;
 extern fn stub_ipc_queue(msg_type: i32, request_id: i32, arg0: i32) void;
 extern fn stub_ui_endpoint() i32;
 extern fn stub_hangup_type() i32;
@@ -32,6 +32,7 @@ const Seen = struct {
     bounds: libui.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     clip: libui.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     key: u32 = 0,
+    key_flags: u32 = 0,
     key_id: i32 = 0,
     message: i32 = 0,
     bound: i32 = 0,
@@ -48,10 +49,11 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
     s.clip = clip;
 }
 
-fn onKey(ctx: *anyopaque, id: i32, key: u32, user: ?*anyopaque) callconv(.c) void {
+fn onKey(ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) callconv(.c) void {
     _ = ctx;
     const s: *Seen = @ptrCast(@alignCast(user.?));
     s.key = key;
+    s.key_flags = flags;
     s.key_id = id;
 }
 
@@ -96,16 +98,17 @@ test "a canvas paints with its bounds and the clip narrowed to them" {
     try std.testing.expectEqual(libui.Rect{ .x = 10, .y = 30, .w = 100, .h = 40 }, seen.clip);
 }
 
-test "a canvas's key callback gets the packed key, decoded by keyChar and keyScancode" {
+test "a canvas's key callback gets the packed key and its flags" {
     var ui = try openWindow();
     defer ui.deinit();
     var seen: Seen = .{};
     const canvas = try ui.createCanvas();
     try std.testing.expect(ui.setCanvas(canvas, null, onKey, &seen));
-    libui_shim_canvas_key(ui.handle, canvas, 0x1E61);
+    libui_shim_canvas_key(ui.handle, canvas, 0x2E63, libui.KeyFlag.down | libui.KeyFlag.ctrl);
     try std.testing.expectEqual(canvas, seen.key_id);
-    try std.testing.expectEqual(@as(u32, 'a'), libui.keyChar(seen.key));
-    try std.testing.expectEqual(@as(u32, 0x1E), libui.keyScancode(seen.key));
+    try std.testing.expectEqual(@as(u32, 'c'), libui.keyChar(seen.key));
+    try std.testing.expectEqual(@as(u32, 0x2E), libui.keyScancode(seen.key));
+    try std.testing.expect((seen.key_flags & libui.KeyFlag.ctrl) != 0);
 }
 
 test "setCanvas refuses a component that is not a canvas" {

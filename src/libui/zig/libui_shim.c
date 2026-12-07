@@ -723,9 +723,11 @@ void libui_shim_canvas_paint(void* ctx, int32_t id, ui_rect_t bounds, ui_rect_t 
         ui_render_canvas((ui_context_t*)ctx, c, bounds, clip, 0);
 }
 
-void libui_shim_canvas_key(void* ctx, int32_t id, uint32_t key) {
+void libui_shim_canvas_key(void* ctx, int32_t id, uint32_t key, uint32_t flags) {
     ui_component_t* c = comp(ctx, id);
-    if (c && c->type == UI_COMPONENT_CANVAS)
+    if (c && c->type == UI_COMPONENT_CANVAS) {
+        ((ui_context_t*)ctx)->key_flags = flags;
         ui_canvas_handle_key((ui_context_t*)ctx, c, key);
+    }
 }
 #endif

@@ -13,8 +13,8 @@
  * A CANVAS is painted by the application: its paint callback gets the
  * canvas's bounds and a clip narrowed to them, so nothing it draws lands
  * outside the canvas. A canvas has keyboard focus when it is clicked or given
- * focus, and then receives keys; a kind that takes no keys cannot be given
- * focus, and focus can be cleared.
+ * focus, and then receives keys with the modifiers held; a kind that takes no
+ * keys cannot be given focus, and focus can be cleared.
  *
  * libui is header-only and compiled straight into this binary. The transport
  * is faked: every send is recorded and none is answered, so the window never
@@ -394,6 +394,7 @@ typedef struct {
     ui_rect_t clip;
     int keys;
     uint32_t last_key;
+    uint32_t last_flags;
     int32_t last_id;
 } canvas_probe_t;
 
@@ -408,11 +409,12 @@ static void probe_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_rect
     ui_canvas_fill(ctx, 0, 0, FB_W, FB_H, 0xFFFF0000u, clip);
 }
 
-static void probe_key(ui_context_t* ctx, int32_t id, uint32_t key, void* user) {
+static void probe_key(ui_context_t* ctx, int32_t id, uint32_t key, uint32_t flags, void* user) {
     (void)ctx;
     canvas_probe_t* p = (canvas_probe_t*)user;
     p->keys++;
     p->last_key = key;
+    p->last_flags = flags;
     p->last_id = id;
 }
 
@@ -472,15 +474,21 @@ static void test_keys_go_to_the_focused_canvas(void) {
     (void)ui_loop_handle_ipc(&g_ctx, &key);
     expect(probe.keys == 1 && probe.last_key == 0x1E61u && probe.last_id == canvas,
            "then the key goes to it, packed as the compositor sent it");
+    wasmos_ipc_message_t ctrl_c =
+        push_event(GFX_EVENT_KEY, 0x2E63, (int32_t)(UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL));
+    (void)ui_loop_handle_ipc(&g_ctx, &ctrl_c);
+    expect(probe.keys == 2 && probe.last_key == 0x2E63u &&
+               probe.last_flags == (UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL),
+           "with the modifiers held, so Ctrl+C is 'c' with UI_KEY_FLAG_CTRL");
     wasmos_ipc_message_t up = push_event(GFX_EVENT_KEY, 0x1E61, 0);
     (void)ui_loop_handle_ipc(&g_ctx, &up);
-    expect(probe.keys == 1, "a key release is not a key");
+    expect(probe.keys == 2, "a key release is not a key");
     expect(ui_component_focus(&g_ctx, label) == -1 && g_ctx.focused_component_id == canvas,
            "a label takes no keys, so it cannot have focus");
     expect(ui_component_focus(&g_ctx, 0) == 0 && g_ctx.focused_component_id == 0,
            "focus can be cleared");
     (void)ui_loop_handle_ipc(&g_ctx, &key);
-    expect(probe.keys == 1, "and the canvas hears no more keys");
+    expect(probe.keys == 2, "and the canvas hears no more keys");
     close_drawable_window();
 }
 

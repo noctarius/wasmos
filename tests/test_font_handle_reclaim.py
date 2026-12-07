@@ -34,13 +34,15 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 # More clients than the old fixed table had entries, on top of the handles the
 # desktop's own windows hold.
 RUNS = 24
-HANDLE_OK = re.compile(rb"font-probe: handle \d+")
-HANDLE_ID = re.compile(rb"font-probe: handle (\d+)")
+HANDLE_OK = re.compile(rb"font-probe: handle \d+\r?\n")
+HANDLE_ID = re.compile(rb"font-probe: handle (\d+)\r?\n")
+# Each outcome is matched to its line end: a serial read can stop inside a
+# number, and an unanchored match would take the digits read so far.
 OUTCOME = re.compile(
     rb"font-probe: (handle \d+|open failed -?\d+|metrics -?\d+|"
-    rb"request failed -?\d+|no font service)"
+    rb"request failed -?\d+|no font service)\r?\n"
 )
-METRICS = re.compile(rb"font-probe: metrics (-?\d+)")
+METRICS = re.compile(rb"font-probe: metrics (-?\d+)\r?\n")
 # Packed font-domain codes (abi/errors.yaml: font is domain 12; INVALID is code
 # 1, PERMISSION code 2); a packed code is -((domain << 16) | code).
 FONT_INVALID = -((12 << 16) | 1)

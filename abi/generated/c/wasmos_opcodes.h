@@ -419,7 +419,8 @@ enum {
      * have to know a path fs-manager is the authority on. arg0 = cursor (0
      * for the first request, then the previous reply's arg3), arg1 = the
      * capacity in bytes, arg2 = the client's buffer, arg3 = its grant to
-     * fs-manager, which must include WRITE. To the BACKEND it carries a
+     * fs-manager, which must include WRITE and must be the client's own
+     * grant on that buffer (fs-manager checks with xfer_buffer_lent_borrow). To the BACKEND it carries a
      * wasmos_fs_readdir_desc_t (wasmos_driver_abi.h) followed by the
      * mount-relative path in fs-manager's own buffer -- arg0 = their size,
      * arg2 = buffer id, arg3 = the grant -- and fs-manager reborrows the
@@ -428,7 +429,7 @@ enum {
      * RESP: arg0 = 0, arg1 = bytes written, arg2 = entries written, arg3 =
      * the cursor to continue from, or 0 once the listing is complete. A
      * buffer that cannot hold the next entry fails with
-     * FS_LISTING_TOO_SMALL; one the requester did not lend with WRITE fails
+     * FS_SPAN_TOO_SMALL; one the requester did not lend with WRITE fails
      * with FS_NOT_LENT. A directory that changes between two requests may
      * list an entry twice or not at all.
      *

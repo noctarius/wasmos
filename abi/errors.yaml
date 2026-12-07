@@ -155,8 +155,6 @@ domains:
       - { name: BACKEND_IPC,    description: "request could not be delivered to the backend, or no reply arrived" }
       - { name: BAD_FD,         description: "fd is not present in this client's fd table" }
       - { name: REPLY_SEND,     description: "the reply could not be delivered to the client" }
-      - { name: LISTING_TOO_SMALL, description: "a directory listing buffer cannot hold the next entry: the capacity the request offered is smaller than one entry's line, so the listing cannot advance" }
-      - { name: NOT_LENT,       description: "the buffer the request names was not lent to this service by the requester, or not with the rights the request needs" }
       # Kept distinct from CORRUPT on purpose: CORRUPT means a volume OF THIS TYPE
       # whose structures disagree, BAD_MAGIC means the volume is not of this type
       # at all. A caller acts differently on each -- the first is a repair, the
@@ -178,6 +176,7 @@ domains:
       - { name: MOUNT_EXISTS,   description: "a mount already occupies that path. Mounts do not stack: two filesystems at one path would make routing pick between them by registration order, and the covered one unreachable with no way to name it. Distinct from EXISTS, which is a file or directory the caller tried to create -- a mount point is expected to exist already" }
       - { name: MOUNT_FSTYPE,   description: "the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem" }
       - { name: SPAN_TOO_SMALL, description: "the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path" }
+      - { name: NOT_LENT,       description: "the buffer the request names was not lent to this service by the requester, or not with the rights the request needs" }
 
   net:
     id: 5

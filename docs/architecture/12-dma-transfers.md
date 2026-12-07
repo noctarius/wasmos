@@ -118,6 +118,9 @@ xfer_buffer_release(buffer_id)                // OWNER only; cascade-revokes all
 xfer_buffer_lent_by(buffer_id, lender_context, flags)
                                               // did lender_context grant the CALLER's borrow,
                                               // with >= flags? (a server checking its client)
+xfer_buffer_lent_borrow(buffer_id, lender_context, flags) -> borrow_id
+                                              // the same check, answering that borrow's id:
+                                              // a relay reborrows exactly the grant it checked
 // DMA (driver-only, CAP_DMA_BUFFER):
 dma_map_borrow(borrow_id, off, len, dir) -> device_addr   // MAPPER (borrower) maps
 dma_sync_borrow(borrow_id, off, len, sync_op)

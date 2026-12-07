@@ -2431,10 +2431,12 @@ static void cli_phase_wait_ipc_step(void) {
         const int32_t bytes = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
         const int32_t next = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
         char chunk[64];
-        for (int32_t off = 0; bytes > 0 && bytes <= g_ls_cap && off < bytes;) {
+        int read_failed = bytes < 0 || bytes > g_ls_cap;
+        for (int32_t off = 0; !read_failed && off < bytes;) {
             const int32_t n =
                 (bytes - off) < (int32_t)sizeof(chunk) ? (bytes - off) : (int32_t)sizeof(chunk);
             if (wasmos_xfer_buffer_read(g_pending_spawn_bid, chunk, n, off) != 0) {
+                read_failed = 1;
                 break;
             }
             for (int32_t i = 0; i < n; ++i) {
@@ -2442,7 +2444,11 @@ static void cli_phase_wait_ipc_step(void) {
             }
             off += n;
         }
-        if (next > 0) {
+        if (read_failed) {
+            /* Bytes that could not be read are not skipped over: the listing
+             * ends here, reported as incomplete. */
+            console_write("ls: the listing could not be read in full\n");
+        } else if (next > 0) {
             if (cli_send_fs(FS_IPC_READDIR_REQ,
                             (uint32_t)next,
                             (uint32_t)g_ls_cap,

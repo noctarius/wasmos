@@ -340,7 +340,9 @@ int xfer_buffer_get_lent(uint32_t borrow_id, uint32_t lender_context_id,
  * asks this before acting on a buffer a client names, so one client cannot
  * name another's buffer and have the server read or write it on its behalf.
  * A borrower holds at most one borrow per object, so the answer is exact.
- * Owning the object is not holding a borrow on it.
+ * Owning the object is not holding a borrow on it. On success, a non-NULL
+ * {@code out_borrow_id} receives that borrow's id, so a relay reborrows exactly
+ * the grant it checked rather than one its client names.
  *
  * @return {@code WASMOS_ERR_NONE} when it does. Otherwise one of:
  * <ul>
@@ -356,7 +358,8 @@ int xfer_buffer_get_lent(uint32_t borrow_id, uint32_t lender_context_id,
  * </ul>
  */
 int xfer_buffer_check_lent(uint32_t buffer_id, uint32_t borrower_context_id,
-                           uint32_t lender_context_id, uint32_t requested_flags);
+                           uint32_t lender_context_id, uint32_t requested_flags,
+                           uint32_t* out_borrow_id);
 
 /**
  * Whether a context currently holds at least the requested access rights to a

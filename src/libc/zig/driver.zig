@@ -729,7 +729,7 @@ pub const FsListing = struct {
 
     /// Offer the next entry. False once the chunk is complete or the listing
     /// failed: an entry that does not fit ends the chunk before it, one that
-    /// does not fit an empty chunk fails with FS_LISTING_TOO_SMALL, and a name
+    /// does not fit an empty chunk fails with FS_SPAN_TOO_SMALL, and a name
     /// longer than NAME_MAX with FS_NAME.
     pub fn add(self: *FsListing, name: []const u8, is_dir: bool) bool {
         if (self.full or self.err != 0) return false;
@@ -752,7 +752,7 @@ pub const FsListing = struct {
         n += 1;
         if (n > self.cap - self.bytes) {
             self.full = true;
-            if (self.entries == 0) self.err = status.WASMOS_ERR_FS_LISTING_TOO_SMALL;
+            if (self.entries == 0) self.err = status.WASMOS_ERR_FS_SPAN_TOO_SMALL;
             return false;
         }
         if (!bufferWrite(self.buffer, line[0..n], self.bytes)) {

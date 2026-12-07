@@ -2073,8 +2073,9 @@ static void fsmgr_on_supervisor_reply(int32_t type, int32_t request_id, int32_t 
  * at a time. A path in the request needs neither.
  *
  * The client's buffer must have been lent to fs-manager by the client itself
- * with WRITE: fs-manager holds grants from every client, so its own grant on a
- * buffer says nothing about whose it is. The backend's single FS_IPC_RESP
+ * with WRITE, and arg3 must be that grant (xfer_buffer_lent_borrow):
+ * fs-manager holds grants from every client, so neither its own access to a
+ * buffer nor a borrow id a client names says whose it is. The backend's single FS_IPC_RESP
  * (bytes, entries, next cursor) is relayed as is (fsmgr_relay_done). */
 static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                                int32_t cursor, int32_t cap, int32_t client_buffer,
@@ -2090,9 +2091,14 @@ static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t
         send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
         return;
     }
-    if (state->context_id <= 0 ||
-        wasmos_xfer_buffer_lent_by(client_buffer, state->context_id, WASMOS_BUFFER_GRANT_WRITE) !=
-            0) {
+    /* The grant reborrowed below is the one this check finds -- the client's
+     * own WRITE borrow on the buffer it names -- and the client's arg3 must
+     * name exactly it: a borrow id alone could be another client's grant. */
+    const int32_t lent = state->context_id > 0
+                             ? wasmos_xfer_buffer_lent_borrow(
+                                   client_buffer, state->context_id, WASMOS_BUFFER_GRANT_WRITE)
+                             : WASMOS_ERR_FS_NOT_LENT;
+    if (lent <= 0 || lent != client_borrow) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
         return;
     }

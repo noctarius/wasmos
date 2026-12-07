@@ -1247,3 +1247,13 @@ func XferBufferLentBy(a0 int32, a1 int32, a2 int32) int32
 // memory.
 //go:wasmimport wasmos console_ctty_of
 func ConsoleCttyOf(a0 int32, a1 int32) int32
+
+// xfer_buffer_lent_by, answering with the id of the borrow it checked: the
+// caller's borrow on transfer buffer `buffer_id`, granted by
+// `lender_context` with at least `flags`. A borrower holds one borrow per
+// object, so the id is exact. A relay that reborrows a client's grant uses
+// it to reborrow exactly the grant it checked, never a borrow id the client
+// names. Returns the borrow id (> 0), or xfer_buffer_lent_by's negative
+// codes.
+//go:wasmimport wasmos xfer_buffer_lent_borrow
+func XferBufferLentBorrow(a0 int32, a1 int32, a2 int32) int32

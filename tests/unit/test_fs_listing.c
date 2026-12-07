@@ -191,7 +191,7 @@ static void test_an_entry_that_cannot_fit_fails_the_listing(void) {
     const int32_t size = put_request("/", 4u, 0u);
     CHECK(begin(&l, size, path, &path_len) == WASMOS_ERR_NONE, "accepted");
     walk(&l);
-    CHECK(fs_listing_status(&l) == WASMOS_ERR_FS_LISTING_TOO_SMALL,
+    CHECK(fs_listing_status(&l) == WASMOS_ERR_FS_SPAN_TOO_SMALL,
           "a buffer smaller than one line cannot advance, and says so");
 }
 

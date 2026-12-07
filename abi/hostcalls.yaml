@@ -1694,6 +1694,20 @@ hostcalls:
     params:
       - { name: context, kind: scalar }
       - { name: out, kind: out, c_type: "uint32_t*" }
+  - name: xfer_buffer_lent_borrow
+    returns: value
+    doc: |
+      xfer_buffer_lent_by, answering with the id of the borrow it checked: the
+      caller's borrow on transfer buffer `buffer_id`, granted by
+      `lender_context` with at least `flags`. A borrower holds one borrow per
+      object, so the id is exact. A relay that reborrows a client's grant uses
+      it to reborrow exactly the grant it checked, never a borrow id the client
+      names. Returns the borrow id (> 0), or xfer_buffer_lent_by's negative
+      codes.
+    params:
+      - { name: buffer_id, kind: handle }
+      - { name: lender_context, kind: scalar }
+      - { name: flags, kind: scalar }
 
 # Extra links outside the ring-3/AOT id space (no `id`).
 extra:

@@ -2062,7 +2062,20 @@ static uint32_t warp_xfer_buffer_lent_by(uint32_t buffer_id, uint32_t lender_con
     uint32_t context_id = 0;
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
-    return (uint32_t)xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags);
+    return (uint32_t)xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags, NULL);
+}
+
+/* hostcalls.yaml `xfer_buffer_lent_borrow`: xfer_buffer_lent_by answering with
+ * the id of the borrow it checked (xfer_buffer_check_lent). */
+static uint32_t warp_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_context,
+                                             uint32_t flags, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    uint32_t borrow_id = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    int rc = xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags, &borrow_id);
+    return rc != WASMOS_ERR_NONE ? (uint32_t)rc : borrow_id;
 }
 
 /* hostcalls.yaml `console_ctty_of`: a process's controlling vt slot, for the

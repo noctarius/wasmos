@@ -140,4 +140,5 @@
     X("wasmos", "ipc_endpoint_contacts", "i(ii*i)", wasmos_ipc_endpoint_contacts) \
     X("wasmos", "console_pty_owner_set", "i(ii)", wasmos_console_pty_owner_set) \
     X("wasmos", "xfer_buffer_lent_by", "i(iii)", wasmos_xfer_buffer_lent_by) \
-    X("wasmos", "console_ctty_of", "i(i*)", wasmos_console_ctty_of)
+    X("wasmos", "console_ctty_of", "i(i*)", wasmos_console_ctty_of) \
+    X("wasmos", "xfer_buffer_lent_borrow", "i(iii)", wasmos_xfer_buffer_lent_borrow)

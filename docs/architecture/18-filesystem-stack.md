@@ -454,7 +454,9 @@ the caller-owned object by ownership (`pm_foreign_xfer_ptr`).
 **READDIR** lists the client's working directory into a buffer the client owns
 and lends fs-manager WRITE: `arg0` = cursor, `arg1` = capacity, `arg2` = the
 buffer, `arg3` = the grant. fs-manager checks that the client lent that buffer
-(`xfer_buffer_lent_by`), reborrows the grant to the backend, and sends the
+WRITE and that `arg3` is that very grant (`xfer_buffer_lent_borrow`, so a
+client cannot name another client's borrow), reborrows it to the backend, and
+sends the
 backend a `wasmos_fs_readdir_desc_t` (`wasmos_driver_abi.h`) followed by the
 mount-relative path in its own buffer. The backend writes one line per entry --
 the name, a '/' for a directory, a '\n' -- whole lines only, and answers once:

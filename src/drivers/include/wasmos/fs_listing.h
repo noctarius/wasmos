@@ -89,7 +89,7 @@ static inline int32_t fs_listing_begin(fs_listing_t* l, int32_t buffer, int32_t 
  * next entry, 0 once the chunk is complete or the listing failed (see
  * fs_listing_status). An entry whose line does not fit ends the chunk before
  * it; one that does not fit an empty chunk fails the listing with
- * FS_LISTING_TOO_SMALL, and a name longer than FS_LISTING_NAME_MAX with
+ * FS_SPAN_TOO_SMALL, and a name longer than FS_LISTING_NAME_MAX with
  * FS_NAME. */
 static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t name_len, int is_dir) {
     char line[FS_LISTING_NAME_MAX + 2u];
@@ -116,7 +116,7 @@ static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t nam
     if (n > l->cap - l->bytes) {
         l->full = 1u;
         if (l->entries == 0u) {
-            l->status = WASMOS_ERR_FS_LISTING_TOO_SMALL;
+            l->status = WASMOS_ERR_FS_SPAN_TOO_SMALL;
         }
         return 0;
     }

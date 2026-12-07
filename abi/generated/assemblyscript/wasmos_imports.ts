@@ -1105,3 +1105,12 @@ export declare function xfer_buffer_lent_by(a0: i32, a1: i32, a2: i32): i32;
 // memory.
 @external("wasmos", "console_ctty_of")
 export declare function console_ctty_of(a0: i32, a1: i32): i32;
+// xfer_buffer_lent_by, answering with the id of the borrow it checked: the
+// caller's borrow on transfer buffer `buffer_id`, granted by
+// `lender_context` with at least `flags`. A borrower holds one borrow per
+// object, so the id is exact. A relay that reborrows a client's grant uses
+// it to reborrow exactly the grant it checked, never a borrow id the client
+// names. Returns the borrow id (> 0), or xfer_buffer_lent_by's negative
+// codes.
+@external("wasmos", "xfer_buffer_lent_borrow")
+export declare function xfer_buffer_lent_borrow(a0: i32, a1: i32, a2: i32): i32;

@@ -1929,26 +1929,28 @@ static void test_check_lent(test_stats_t* stats) {
               xfer_buffer_borrow(&b, server, BUFFER_BORROW_READ, &b_to_server) == 0,
           "check_lent: both lend theirs to the server, b READ only");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, rw) == WASMOS_ERR_NONE,
+          xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, rw, NULL) == WASMOS_ERR_NONE,
           "check_lent: a's buffer, named by a, with the rights a lent");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, server, 94u, BUFFER_BORROW_READ) ==
+          xfer_buffer_check_lent(a.buffer.buffer_id, server, 94u, BUFFER_BORROW_READ, NULL) ==
               WASMOS_ERR_XFER_BUFFER_NOT_LENDER,
           "check_lent: a's buffer named by b");
+    uint32_t found = 0;
     check(stats,
-          xfer_buffer_check_lent(b.buffer.buffer_id, server, 94u, BUFFER_BORROW_READ) ==
-              WASMOS_ERR_NONE,
-          "check_lent: b's buffer for reading");
+          xfer_buffer_check_lent(b.buffer.buffer_id, server, 94u, BUFFER_BORROW_READ, &found) ==
+                  WASMOS_ERR_NONE &&
+              found == b_to_server.borrow_id,
+          "check_lent: b's buffer for reading, naming the borrow it checked");
     check(stats,
-          xfer_buffer_check_lent(b.buffer.buffer_id, server, 94u, rw) ==
+          xfer_buffer_check_lent(b.buffer.buffer_id, server, 94u, rw, NULL) ==
               WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS,
           "check_lent: b's buffer for writing, which b did not lend");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, 90u, 90u, BUFFER_BORROW_READ) ==
+          xfer_buffer_check_lent(a.buffer.buffer_id, 90u, 90u, BUFFER_BORROW_READ, NULL) ==
               WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
           "check_lent: owning the object is not holding a borrow on it");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, other, 90u, BUFFER_BORROW_READ) ==
+          xfer_buffer_check_lent(a.buffer.buffer_id, other, 90u, BUFFER_BORROW_READ, NULL) ==
               WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
           "check_lent: a context holding no borrow");
     /* A relay's reborrow is lent by the relay, not by the object's owner. */
@@ -1957,28 +1959,28 @@ static void test_check_lent(test_stats_t* stats) {
               xfer_buffer_reborrow(&a_to_relay, other, BUFFER_BORROW_READ, &relay_to_other) == 0,
           "check_lent: a lends to a relay, which reborrows on");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, other, relay, BUFFER_BORROW_READ) ==
+          xfer_buffer_check_lent(a.buffer.buffer_id, other, relay, BUFFER_BORROW_READ, NULL) ==
               WASMOS_ERR_NONE,
           "check_lent: the reborrow's lender is the relay");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, other, 90u, BUFFER_BORROW_READ) ==
+          xfer_buffer_check_lent(a.buffer.buffer_id, other, 90u, BUFFER_BORROW_READ, NULL) ==
               WASMOS_ERR_XFER_BUFFER_NOT_LENDER,
           "check_lent: the owner is not the reborrow's lender");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, server, 0u, BUFFER_BORROW_READ) ==
+          xfer_buffer_check_lent(a.buffer.buffer_id, server, 0u, BUFFER_BORROW_READ, NULL) ==
                   WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT &&
-              xfer_buffer_check_lent(a.buffer.buffer_id, 0u, 90u, BUFFER_BORROW_READ) ==
+              xfer_buffer_check_lent(a.buffer.buffer_id, 0u, 90u, BUFFER_BORROW_READ, NULL) ==
                   WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT,
           "check_lent: a zero context");
     check(stats,
-          xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, 0u) ==
+          xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, 0u, NULL) ==
                   WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS &&
-              xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, 0x4u) ==
+              xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, 0x4u, NULL) ==
                   WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS,
           "check_lent: no rights, or an unknown one");
     check(stats,
           xfer_buffer_unborrow(&a_to_server) == 0 &&
-              xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, BUFFER_BORROW_READ) ==
+              xfer_buffer_check_lent(a.buffer.buffer_id, server, 90u, BUFFER_BORROW_READ, NULL) ==
                   WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
           "check_lent: an unborrowed grant no longer counts");
     uint32_t a_id = a.buffer.buffer_id;
@@ -1986,9 +1988,9 @@ static void test_check_lent(test_stats_t* stats) {
           xfer_buffer_release_owned(&a) == 0 && xfer_buffer_release_owned(&b) == 0,
           "check_lent: owners release");
     check(stats,
-          xfer_buffer_check_lent(a_id, other, relay, BUFFER_BORROW_READ) ==
+          xfer_buffer_check_lent(a_id, other, relay, BUFFER_BORROW_READ, NULL) ==
                   WASMOS_ERR_XFER_BUFFER_NOT_FOUND &&
-              xfer_buffer_check_lent(0u, other, relay, BUFFER_BORROW_READ) ==
+              xfer_buffer_check_lent(0u, other, relay, BUFFER_BORROW_READ, NULL) ==
                   WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
           "check_lent: a released or never-issued buffer");
 }

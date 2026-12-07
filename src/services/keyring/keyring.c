@@ -875,10 +875,12 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             if (rc != 0 || chunk->type != FS_IPC_RESP || chunk->arg0 != 0 || chunk->arg1 < 0 ||
                 chunk->arg1 > kr->list_cap) {
                 keyring_list_release(kr);
+                /* An FS_IPC_ERROR rejects the future with a bare failure, so
+                 * the reply's packed code is the reason when there is one. */
                 keyring_no_keys(kr,
                                 "cannot list " KEYRING_DIR,
-                                rc != 0 ? rc
-                                        : (chunk->arg0 < 0 ? chunk->arg0 : WASMOS_ERR_FS_BUFFER));
+                                chunk->arg0 < 0 ? chunk->arg0
+                                                : (rc != 0 ? rc : WASMOS_ERR_FS_BUFFER));
                 break;
             }
             /* As much of the chunk as KEYRING_LISTING_MAX still holds; a

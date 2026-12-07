@@ -25,10 +25,11 @@ const Error = error{ InitFailed, CreateFailed };
 
 const coroutine = @import("coroutine.zig");
 
-/// The window's loop type and the message its handlers receive
-/// (coroutine.zig), re-exported so an app needs only this import.
+/// The window's loop type, the message its handlers receive and the handler
+/// type (coroutine.zig), re-exported so an app needs only this import.
 pub const EventLoop = coroutine.EventLoop;
 pub const IpcMessage = coroutine.IpcMessage;
+pub const MessageFn = coroutine.MessageFn;
 
 // ---------------------------------------------------------------------------
 // Shim extern declarations
@@ -47,6 +48,8 @@ extern fn libui_zig_run(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_pump(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_loop(ctx: *anyopaque) callconv(.c) *EventLoop;
 extern fn libui_zig_event_endpoint(ctx: *const anyopaque) callconv(.c) i32;
+extern fn libui_zig_request_close(ctx: *anyopaque) callconv(.c) void;
+extern fn libui_zig_watch_service(ctx: *anyopaque, name: [*:0]const u8, on_bind: ServiceBound, on_fail: ?ServiceFailed, user: ?*anyopaque) callconv(.c) i32;
 extern fn libui_zig_set_hangup(ctx: *anyopaque, cb: ?HangupCallback) callconv(.c) void;
 
 extern fn libui_zig_set_font(ctx: *anyopaque, id: i32, font_id: i32, font_px: i32) callconv(.c) i32;
@@ -99,6 +102,13 @@ pub const ReadyCallback = *const fn (ctx: *anyopaque, status: i32, user: ?*anyop
 /// A WASMOS_IPC_HANGUP naming an endpoint other than the compositor or the
 /// font service (the app's own peers); `msg.arg0` is the endpoint that ended.
 pub const HangupCallback = *const fn (ctx: *anyopaque, msg: *const IpcMessage) callconv(.c) void;
+
+/// A watched service name was bound to `endpoint`, a different one from the
+/// last reported (wasmos_sys_svc_bind_fn). `watch` is the watch's record.
+pub const ServiceBound = *const fn (user: ?*anyopaque, watch: *anyopaque, endpoint: i32) callconv(.c) void;
+
+/// A service watch ended on its own with `status` (wasmos_sys_svc_fail_fn).
+pub const ServiceFailed = *const fn (user: ?*anyopaque, watch: *anyopaque, status: i32) callconv(.c) void;
 
 /// A rectangle in window pixels (libui's ui_rect_t).
 pub const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
@@ -195,6 +205,21 @@ pub const Context = struct {
     /// The endpoint the window's loop receives on.
     pub fn eventEndpoint(self: *const Context) i32 {
         return libui_zig_event_endpoint(self.handle);
+    }
+
+    /// Close the window, as the compositor's close request does: `run`
+    /// destroys it and returns once the current handler is done.
+    pub fn requestClose(self: *Context) void {
+        libui_zig_request_close(self.handle);
+    }
+
+    /// Follow service `name` on the window's loop: `on_bind` runs with its
+    /// endpoint when the name is bound and again whenever it is re-bound to
+    /// another endpoint (a restarted provider), `on_fail` (may be null) if the
+    /// watch ends on its own. Subscribes before it looks up, so a binding is
+    /// never missed. False when the watch could not be started.
+    pub fn watchService(self: *Context, name: [*:0]const u8, on_bind: ServiceBound, on_fail: ?ServiceFailed, user: ?*anyopaque) bool {
+        return libui_zig_watch_service(self.handle, name, on_bind, on_fail, user) == 0;
     }
 
     /// Install (or clear, with null) the hook for a hangup of one of the app's

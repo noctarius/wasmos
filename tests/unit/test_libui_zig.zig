@@ -8,8 +8,10 @@
 //! value: an opened window answers on its own endpoint, a canvas's paint
 //! callback receives its bounds and clip by value and its key callback the
 //! packed key, focus goes only to a kind that takes keys, faces are one per
-//! (font, size), and a handler registered on the window's loop from Zig hears
-//! its message when the window is pumped, as does the app's hangup hook.
+//! (font, size), a handler registered on the window's loop from Zig hears its
+//! message when the window is pumped, as does the app's hangup hook, a watched
+//! service's bind reaches the app with its endpoint, and an app's close
+//! request is seen as one.
 //!
 //! The open never completes (the service watches never report), so nothing
 //! here draws; drawing is covered by tests/unit/test_libui_window.c.
@@ -22,6 +24,8 @@ extern fn libui_shim_canvas_key(ctx: *anyopaque, id: i32, key: u32) void;
 extern fn stub_ipc_queue(msg_type: i32, request_id: i32, arg0: i32) void;
 extern fn stub_ui_endpoint() i32;
 extern fn stub_hangup_type() i32;
+extern fn stub_svc_watched_name() [*:0]const u8;
+extern fn stub_svc_bind(endpoint: i32) void;
 
 const Seen = struct {
     painted: i32 = 0,
@@ -30,6 +34,7 @@ const Seen = struct {
     key: u32 = 0,
     key_id: i32 = 0,
     message: i32 = 0,
+    bound: i32 = 0,
 };
 
 var g_hangup_endpoint: i32 = 0;
@@ -53,6 +58,12 @@ fn onKey(ctx: *anyopaque, id: i32, key: u32, user: ?*anyopaque) callconv(.c) voi
 fn onMessage(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
     const s: *Seen = @ptrCast(@alignCast(user.?));
     s.message = msg.arg0;
+}
+
+fn onBound(user: ?*anyopaque, watch: *anyopaque, endpoint: i32) callconv(.c) void {
+    _ = watch;
+    const s: *Seen = @ptrCast(@alignCast(user.?));
+    s.bound = endpoint;
 }
 
 fn onHangup(ctx: *anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
@@ -146,4 +157,22 @@ test "a hangup of the app's own peer reaches the hangup hook" {
     stub_ipc_queue(stub_hangup_type(), 0, 63);
     _ = ui.pump();
     try std.testing.expectEqual(@as(i32, 63), g_hangup_endpoint);
+}
+
+test "a watched service's bind reaches the app with its endpoint" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    var seen: Seen = .{};
+    try std.testing.expect(ui.watchService("vt", onBound, null, &seen));
+    try std.testing.expectEqualStrings("vt", std.mem.span(stub_svc_watched_name()));
+    stub_svc_bind(31);
+    try std.testing.expectEqual(@as(i32, 31), seen.bound);
+}
+
+test "an app's close request is seen as one" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    try std.testing.expect(!ui.closeRequested());
+    ui.requestClose();
+    try std.testing.expect(ui.closeRequested());
 }

@@ -642,6 +642,30 @@ void libui_zig_set_hangup(void* ctx,
     ((ui_context_t*)ctx)->on_hangup = cb;
 }
 
+/* Set close_requested, as the compositor's CLOSE_REQUEST does: ui_run
+ * destroys the window and returns once the handler that set it is done. */
+void libui_zig_request_close(void* ctx) {
+    ((ui_context_t*)ctx)->close_requested = 1;
+}
+
+/* Follow service `name` on the window's loop, through the watch set that also
+ * follows "gfx" and "font": `on_bind` runs each time the name is bound to an
+ * endpoint other than the last one reported, `on_fail` (may be NULL) if the
+ * watch ends on its own. The record comes from the shim's arena and is never
+ * freed; it lives as long as the process, like the context. Returns 0, -1 when
+ * the arena is exhausted, or wasmos_sys_svc_watch_start()'s refusal. */
+int32_t libui_zig_watch_service(void* ctx, const char* name, wasmos_sys_svc_bind_fn on_bind,
+                                wasmos_sys_svc_fail_fn on_fail, void* user) {
+    wasmos_sys_svc_watch_t* watch = (wasmos_sys_svc_watch_t*)malloc(sizeof(*watch));
+    if (!watch)
+        return -1;
+    int32_t rc = wasmos_sys_svc_watch_start(
+        &((ui_context_t*)ctx)->watches, watch, name, 0, on_bind, on_fail, user);
+    if (rc != 0)
+        free(watch);
+    return rc;
+}
+
 /* Fonts: ui_component_set_font, ui_font_face and the face metrics. A face
  * pointer is libui's ui_font_face_t, opaque to Zig; NULL means the window's own
  * font. */

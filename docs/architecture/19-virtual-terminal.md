@@ -719,15 +719,19 @@ vt-0 receives no text-queue keyboard input; keys route to the compositor.
 
 ### Line Discipline (Canonical Mode)
 
-When `input_canonical = 1`, `vt_input_handle_char` processes each byte before it
-enters the input queue:
+Every slot's input -- keyboard, serial, a pseudo slot's `VT_PTY_INPUT` -- goes
+through one line discipline, `vt_ldisc_input` (`src/services/vt/vt_ldisc.c`,
+host-tested in `tests/unit/test_vt_ldisc.c`). It reaches the rest of the vt only
+through two hooks: echo into the slot, and waking the slot's reader when the
+input queue goes from empty to non-empty. When `input_canonical = 1` it
+processes each byte before it enters the input queue:
 
 | Input           | Action                                               |
 |-----------------|------------------------------------------------------|
 | `\r` or `\n`    | Flush `input_line` + `\n` to queue; store in history |
 | `\b` or `0x7F`  | Delete last char from line buffer; echo `\b`         |
 | `0x03` (Ctrl+C) | Clear line buffer; push `0x03` to queue; echo `^C\n` |
-| `0x15` (Ctrl+U) | Clear line buffer; reset history nav                 |
+| `0x15` (Ctrl+U) | Clear line buffer, echo `\b` per byte; reset nav     |
 | `0x10` (Ctrl+P) | Navigate to older history entry                      |
 | `0x0E` (Ctrl+N) | Navigate to newer history entry                      |
 | `< 0x20`        | Ignored (other control bytes)                        |
@@ -803,9 +807,7 @@ The kinds, the three rules above and per-slot geometry are implemented in
 `src/services/vt/vt_slots.c` (`vt_slot_kind_t`, `vt_slot_may_show`,
 `vt_slot_may_bind_serial`, `vt_slot_wants_lazy_cli`, `vt_slot_regrid`,
 `vt_slots_follow_framebuffer`; `tests/unit/test_vt_slots.c`), and `ctty` and
-the console-ring slot are 32 bits wide. No request allocates a `PSEUDO` slot
-yet, and a record for a slot the table does not hold is still shown as kernel
-log on vt-1; dropping it comes with closing a pseudo slot.
+the console-ring slot are 32 bits wide.
 - A `PSEUDO` slot has its own geometry, set by its master. A framebuffer
   `GEOMETRY_CHANGED` re-lays the `GUI` and `TEXT` slots only.
 
@@ -846,7 +848,7 @@ carry only identities:
 | Opcode | Value | Arguments | Reply |
 |---|---|---|---|
 | `VT_PTY_OPEN_REQ` | 0x709 | — | `arg0` = slot |
-| `VT_PTY_ATTACH_REQ` | 0x70A | `arg0` = slot, `arg1` = grid buffer (lent WRITE) | `arg0` = slot |
+| `VT_PTY_ATTACH_REQ` | 0x70A | `arg0` = slot, `arg1` = grid buffer (lent READ\|WRITE) | `arg0` = slot |
 | `VT_PTY_FETCH_REQ` | 0x70B | `arg0` = slot | `arg0` = generation |
 | `VT_PTY_INPUT_REQ` | 0x70C | `arg0` = buffer, `arg1` = offset, `arg2` = size of a `vt_pty_input_t` + its bytes (lent READ) | `arg0` = bytes taken |
 | `VT_PTY_CLOSE_REQ` | 0x70D | `arg0` = slot | `arg0` = slot |
@@ -854,22 +856,58 @@ carry only identities:
 
 Failures answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`,
 `PTY_NOT_OWNER`, `PTY_NOT_PSEUDO`, `PTY_BAD_GRID`, `PTY_NOT_ATTACHED`,
-`PTY_BAD_INPUT`, or `BAD_TTY_ID` for a slot that does not exist. The opcodes,
-codes and layouts are defined; the vt does not serve them yet.
+`PTY_BAD_INPUT`, `PTY_NOT_LENT`, `PTY_NOT_CTTY`, or `BAD_TTY_ID` for a slot
+that does not exist. The vt serves every `VT_PTY_*` request and raises `VT_PTY_DIRTY`, with
+ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
+`vt_slots_pty_lookup`, `vt_slots_close_pseudo`, `vt_slots_release_owner`,
+`vt_slots_pty_input`, `vt_slots_pty_attach`, `vt_slots_pty_fetch`,
+`vt_slot_pty_touch` in `src/services/vt/vt_slots.c`).
 
-- **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot. Every other
-  `VT_PTY_*` request for it from another process is refused with a packed
-  permission error, so one program cannot type into another's session. The
-  master's end reaches the vt as `WASMOS_IPC_HANGUP` (doc 09, "Peer Hangup")
-  and is handled as `VT_PTY_CLOSE`.
+- **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot: the vt
+  records the context that owns the request's source endpoint, which the kernel
+  has verified belongs to the sender (doc 09), so a master may use any of its
+  endpoints. Every other `VT_PTY_*` request for it from another process is
+  refused with `PTY_NOT_OWNER`, so one program cannot type into another's
+  session. One master holds at most `VT_PTY_PER_OWNER_MAX` pseudo slots, since
+  each costs the vt a full grid; past that `VT_PTY_OPEN` fails with
+  `PTY_NO_SLOT`. The master's end reaches the vt as `WASMOS_IPC_HANGUP` (doc
+  09, "Peer Hangup") -- owed to the master because the vt replied to its
+  `VT_PTY_OPEN` -- and closes every pseudo slot that context owns, as
+  `VT_PTY_CLOSE` does.
+- **Reader and writer.** A pseudo slot's reader takes the master's input, and
+  its writer may change the slot's input mode and attributes, so only a
+  process the slot controls -- one whose kernel-recorded controlling slot
+  (`process_t.ctty`, set at spawn) is that slot -- may claim either role. The
+  vt asks the kernel (`console_ctty_of`, which only the console ring's owner
+  may call) when a process first claims the reader, and at every writer
+  registration; any other process is refused with `PTY_NOT_CTTY`. A shell the
+  master spawned pinned to the slot passes, as do the programs it starts,
+  which inherit its slot. The fixed slots keep a first-come reader and a
+  writer any process may replace (`vt_slot_claim_reader`,
+  `vt_slot_register_writer`).
+- **Whose buffer.** The vt holds a grant on every master's buffers, so being
+  able to read or write a buffer says nothing about who named it. Before it
+  touches a buffer a request names, the vt asks the kernel whether that
+  buffer's grant came from the requester with the rights the request uses
+  (`xfer_buffer_lent_by`): READ for `VT_PTY_INPUT`, READ and WRITE for
+  `VT_PTY_ATTACH`, WRITE again at every `VT_PTY_FETCH`. A buffer lent by
+  another context, or without those rights, fails with `PTY_NOT_LENT`, so
+  one master cannot have the vt read another's input or write another's grid.
 - **Grid exchange.** The master is the client of every `VT_PTY_*` exchange, so
-  the master owns the grid buffer and lends it to the vt with WRITE access
-  (doc 12, "The object / owner / borrow model"). This is the reverse of
+  the master owns the grid buffer and lends it to the vt with READ and WRITE
+  access (doc 12, "The object / owner / borrow model"). This is the reverse of
   `FBTEXT_IPC_BLIT_ATTACH`, where the vt is the client. The buffer begins with a
   header (`cols`, `rows`, cursor position and visibility, a generation counter)
   followed by `cols * rows` cells laid out like `vt_cell_t`. Because the
   geometry is in the buffer, `VT_PTY_ATTACH` carries only the slot and the
-  buffer id; the vt writes it as a grantee by buffer id and never maps it.
+  buffer id. At attach the vt reads the header, checks it (`PTY_BAD_GRID` for a
+  wrong magic or version, a short `header_size`, or a geometry of 0 or past
+  `VT_MAX_COLS` x `VT_MAX_ROWS`) and reads the grid's last byte, so a buffer too
+  small for its geometry is refused then rather than at a fetch. A refused
+  attach, a grid lent without WRITE among them, leaves the slot's earlier grid
+  and geometry in place. It reads and
+  writes the buffer as a grantee by buffer id and never maps it. The endpoint
+  that attached receives the slot's `VT_PTY_DIRTY`.
 - **Pull, not push.** The vt keeps the slot's grid on its own heap. A change
   raises one `VT_PTY_DIRTY`, and nothing more is sent until the master's next
   `VT_PTY_FETCH`, which copies the grid into the lent buffer and replies. The
@@ -879,14 +917,33 @@ codes and layouts are defined; the vt does not serve them yet.
   `VT_PTY_ATTACH` again; the vt re-lays slot N alone and the master releases the
   old buffer after the reply. An attached buffer is never resized in place.
 - **Input.** `VT_PTY_INPUT` feeds slot N's input queue through the path serial
-  input takes, so canonical mode, echo and history behave as on a text slot.
+  input takes, so canonical mode, echo and history behave as on a text slot:
+  every slot's input goes through one line discipline,
+  `src/services/vt/vt_ldisc.c`. The slot is named in the descriptor, not in an
+  argument. One request feeds at most 256 bytes (one input queue), so a master
+  cannot hold the vt; the reply's `arg0` says how many were taken and the
+  master sends the rest again. A request is taken whole or not at all: the vt
+  reads the bytes it takes before feeding any of them, so a request that fails
+  typed nothing and is safe to resend. A descriptor whose bytes do not fit the
+  size it was sent with, or a buffer the vt cannot read, fails with
+  `PTY_BAD_INPUT`.
 - **Spawning.** The master starts the shell with `PROC_IPC_SPAWN_WATCHED`
   (doc 09, "Watched Spawn"): the descriptor's `tty` pins the shell to slot N and
   the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager
-  refuses a pin to a pseudo slot the requester does not own, without a
-  synchronous call to the vt.
-- **Close.** `VT_PTY_CLOSE` hangs up the slot's reader and writer; the shell's
-  next read fails and it exits. The slot is freed at once.
+  refuses a pin to a pseudo slot the requester does not own
+  (`proc_spawn.TTY_NOT_OWNED`) without asking the vt at all: when the vt opens a
+  pseudo slot it records the owner in the kernel with the host call
+  `console_pty_owner_set`, which only the console ring's owner may use, before
+  it replies to the master, and it forgets the slot on every close. The process
+  manager reads that record (`src/kernel/pty_registry.c`). A pin to a slot past
+  the fixed ones that has no record -- not opened yet, or closed -- is refused,
+  so a spawner cannot claim the next slot number before its master opens it.
+  The records end with the vt's console ring.
+- **Close.** `VT_PTY_CLOSE` frees the slot at once, then hangs up its reader
+  and writer: each gets one last `VT_IPC_INPUT_NOTIFY`, its `VT_IPC_READ_REQ`
+  for the slot fails with `BAD_TTY_ID`, and the shell exits. A process the
+  session started keeps running; its output names a slot the table no longer
+  holds and is dropped.
 
 The first master is the graphical terminal, a libui application that draws the
 grid in the monospaced font (`FONT_ID_ROBOTO_MONO`, doc 20) inside a compositor

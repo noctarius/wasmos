@@ -65,6 +65,7 @@ domains:
       - { name: NO_MODULE,        description: "the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created" }
       - { name: UNTRUSTED,        description: "the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused" }
       - { name: UNKNOWN_HOSTCALL, description: "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created" }
+      - { name: TTY_NOT_OWNED,    description: "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created" }
 
   proc_pm:
     id: 2
@@ -248,6 +249,8 @@ domains:
       - { name: PTY_BAD_GRID,        description: "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry" }
       - { name: PTY_NOT_ATTACHED,    description: "the pseudo slot has no grid buffer attached" }
       - { name: PTY_BAD_INPUT,       description: "the input descriptor cannot be read or does not fit the size it was sent with" }
+      - { name: PTY_NOT_CTTY,        description: "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer" }
+      - { name: PTY_NOT_LENT,        description: "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs" }
 
   chardev:
     id: 9
@@ -371,6 +374,8 @@ domains:
       - { name: DMA_ACTIVE,             description: "a DMA mapping is already active on this object or borrow" }
       - { name: INACTIVE_MAPPING,       description: "the DMA mapping is inactive" }
       - { name: NO_ACCESS,              description: "the object exists but the context is neither its owner nor a borrower" }
+      - { name: NOT_LENDER,             description: "the context's borrow on the object was granted by another context than the one named" }
+      - { name: INSUFFICIENT_RIGHTS,    description: "the context's borrow on the object lacks an access right the operation needs" }
 
   kernel:
     id: 19
@@ -405,6 +410,7 @@ domains:
       - { name: NOT_REGISTERED,  description: "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist" }
       - { name: BAD_KEY_ID,      description: "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)" }
       - { name: NO_SUCH_PROCESS, description: "a pid named as a filter or target is not a live process" }
+      - { name: PTY_FIXED_SLOT,  description: "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master" }
 
   block:
     id: 20

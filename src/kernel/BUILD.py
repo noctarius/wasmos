@@ -120,6 +120,7 @@ CORE = [
     "hashmap.c",
     "subsystem_registry.c",
     "service_class_registry.c",
+    "pty_registry.c",
     "service_name_watch.c",
     "wasmos_exec_format.c",
     "linmem_slots.c",

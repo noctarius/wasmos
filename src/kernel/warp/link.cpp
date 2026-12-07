@@ -2042,6 +2042,46 @@ static uint32_t warp_console_ring_consumed(void* ctx_) {
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     return (uint32_t)console_ring_consumed(context_id);
 }
+
+/* hostcalls.yaml `console_pty_owner_set`: record or forget a pseudo slot's
+ * owner for the process manager's pin check (console_pty_owner_set). */
+static uint32_t warp_console_pty_owner_set(uint32_t slot, uint32_t owner_context, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
+    return (uint32_t)console_pty_owner_set(context_id, slot, owner_context);
+}
+
+/* hostcalls.yaml `xfer_buffer_lent_by`: whether the caller's borrow on a
+ * transfer buffer came from `lender_context` with `flags`
+ * (xfer_buffer_check_lent). */
+static uint32_t warp_xfer_buffer_lent_by(uint32_t buffer_id, uint32_t lender_context,
+                                         uint32_t flags, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    return (uint32_t)xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags);
+}
+
+/* hostcalls.yaml `console_ctty_of`: a process's controlling vt slot, for the
+ * vt only (console_ctty_of). */
+static uint32_t warp_console_ctty_of(uint32_t context, uint32_t out_off, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    uint32_t context_id = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
+    uint8_t* raw = warp_mem(ctx, out_off, sizeof(uint32_t));
+    if (!raw)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    uint32_t ctty = 0;
+    int32_t rc = console_ctty_of(context_id, context, &ctty);
+    if (rc != 0)
+        return (uint32_t)rc;
+    __builtin_memcpy(raw, &ctty, sizeof(ctty));
+    return 0;
+}
 /* Set the module's formal linear-memory size, in 64 KiB pages: the value
  * memory.size reports, memory.grow adds to, and WARP's bounds checks admit
  * accesses below. `base` is the linear-memory base; the field lives in the

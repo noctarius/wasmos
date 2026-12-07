@@ -13,7 +13,8 @@
  * buffer id as a grantee and never maps them.  All fields are little-endian
  * and naturally aligned.
  *
- * Grid buffer (VT_PTY_ATTACH_REQ, lent WRITE):
+ * Grid buffer (VT_PTY_ATTACH_REQ, lent READ|WRITE: the vt reads the header
+ * and checks the buffer's extent at attach, and writes at fetch):
  *
  *     vt_pty_grid_header_t                  at offset 0
  *     vt_pty_cell_t[cols * rows]            at offset header_size
@@ -31,7 +32,10 @@
  *     vt_pty_input_t                        at the request's offset
  *     uint8_t bytes[len]                    right after it
  *
- * The bytes enter the slot's line discipline exactly as serial input does. */
+ * The bytes enter the slot's line discipline exactly as serial input does.
+ * The vt may take fewer than `len` in one request; the reply's arg0 says how
+ * many, and the master sends the rest in a later request. A request that
+ * fails fed none of its bytes. */
 #ifndef WASMOS_LIBC_WASMOS_VT_PTY_H
 #define WASMOS_LIBC_WASMOS_VT_PTY_H
 

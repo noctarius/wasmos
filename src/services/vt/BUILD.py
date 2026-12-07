@@ -38,6 +38,7 @@ def build(b):
         [
             b.src("vt_main.c"),
             b.src("vt_outmux.c"),
+            b.src("vt_ldisc.c"),
             b.src("vt_slots.c"),
             *(shared / s for s in SHARED),
         ],

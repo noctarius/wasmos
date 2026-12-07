@@ -70,6 +70,7 @@ export const WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED: i32 = -0x00010011; // t
 export const WASMOS_ERR_PROC_SPAWN_NO_MODULE: i32 = -0x00010012; // the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created
 export const WASMOS_ERR_PROC_SPAWN_UNTRUSTED: i32 = -0x00010013; // the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused
 export const WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL: i32 = -0x00010014; // the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created
+export const WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED: i32 = -0x00010015; // the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created
 export const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 export const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 export const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -206,6 +207,8 @@ export const WASMOS_ERR_VT_PTY_NOT_PSEUDO: i32 = -0x0008000E; // the slot exists
 export const WASMOS_ERR_VT_PTY_BAD_GRID: i32 = -0x0008000F; // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
 export const WASMOS_ERR_VT_PTY_NOT_ATTACHED: i32 = -0x00080010; // the pseudo slot has no grid buffer attached
 export const WASMOS_ERR_VT_PTY_BAD_INPUT: i32 = -0x00080011; // the input descriptor cannot be read or does not fit the size it was sent with
+export const WASMOS_ERR_VT_PTY_NOT_CTTY: i32 = -0x00080012; // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
+export const WASMOS_ERR_VT_PTY_NOT_LENT: i32 = -0x00080013; // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 export const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 export const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 export const WASMOS_ERR_HRNG_INVALID: i32 = -0x000E0001; // invalid request arguments (byte count or buffer)
@@ -280,6 +283,8 @@ export const WASMOS_ERR_XFER_BUFFER_DIRECTION: i32 = -0x000B0016; // the DMA dir
 export const WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE: i32 = -0x000B0017; // a DMA mapping is already active on this object or borrow
 export const WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING: i32 = -0x000B0018; // the DMA mapping is inactive
 export const WASMOS_ERR_XFER_BUFFER_NO_ACCESS: i32 = -0x000B0019; // the object exists but the context is neither its owner nor a borrower
+export const WASMOS_ERR_XFER_BUFFER_NOT_LENDER: i32 = -0x000B001A; // the context's borrow on the object was granted by another context than the one named
+export const WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: i32 = -0x000B001B; // the context's borrow on the object lacks an access right the operation needs
 export const WASMOS_ERR_KERNEL_NO_CALLER: i32 = -0x00130001; // the calling process or its memory context could not be resolved
 export const WASMOS_ERR_KERNEL_BAD_POINTER: i32 = -0x00130002; // the guest range is unmapped, or not permitted for this access
 export const WASMOS_ERR_KERNEL_COPY_FAILED: i32 = -0x00130003; // the copy to or from guest memory failed
@@ -301,6 +306,7 @@ export const WASMOS_ERR_KERNEL_ALLOWLIST_FULL: i32 = -0x00130012; // the kernel'
 export const WASMOS_ERR_KERNEL_NOT_REGISTERED: i32 = -0x00130013; // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
 export const WASMOS_ERR_KERNEL_BAD_KEY_ID: i32 = -0x00130014; // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
 export const WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: i32 = -0x00130015; // a pid named as a filter or target is not a live process
+export const WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: i32 = -0x00130016; // a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master
 export const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 export const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -458,6 +464,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_SPAWN_NO_MODULE: return "the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created";
     case WASMOS_ERR_PROC_SPAWN_UNTRUSTED: return "the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused";
     case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL: return "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created";
+    case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED: return "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "source endpoint owner has no live process";
@@ -594,6 +601,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_VT_PTY_BAD_GRID: return "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry";
     case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "the pseudo slot has no grid buffer attached";
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "the input descriptor cannot be read or does not fit the size it was sent with";
+    case WASMOS_ERR_VT_PTY_NOT_CTTY: return "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer";
+    case WASMOS_ERR_VT_PTY_NOT_LENT: return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_HRNG_INVALID: return "invalid request arguments (byte count or buffer)";
@@ -668,6 +677,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE: return "a DMA mapping is already active on this object or borrow";
     case WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING: return "the DMA mapping is inactive";
     case WASMOS_ERR_XFER_BUFFER_NO_ACCESS: return "the object exists but the context is neither its owner nor a borrower";
+    case WASMOS_ERR_XFER_BUFFER_NOT_LENDER: return "the context's borrow on the object was granted by another context than the one named";
+    case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: return "the context's borrow on the object lacks an access right the operation needs";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "the calling process or its memory context could not be resolved";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "the guest range is unmapped, or not permitted for this access";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "the copy to or from guest memory failed";
@@ -689,6 +700,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KERNEL_NOT_REGISTERED: return "the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist";
     case WASMOS_ERR_KERNEL_BAD_KEY_ID: return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)";
     case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: return "a pid named as a filter or target is not a live process";
+    case WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: return "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";

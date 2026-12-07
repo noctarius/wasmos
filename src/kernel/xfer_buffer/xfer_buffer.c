@@ -752,6 +752,31 @@ static int xfer_buffer_get_lent_locked(uint32_t borrow_id, uint32_t lender_conte
     return WASMOS_ERR_NONE;
 }
 
+static int xfer_buffer_check_lent_locked(uint32_t buffer_id, uint32_t borrower_context_id,
+                                         uint32_t lender_context_id, uint32_t requested_flags) {
+    if (borrower_context_id == 0u || lender_context_id == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    if (!valid_flags(requested_flags)) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS;
+    }
+    object_slot_t* object = object_find_by_id(buffer_id);
+    if (!object || object->kind != BUFFER_KIND_TRANSFER) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    }
+    borrow_slot_t* borrow = borrow_find_for(buffer_id, borrower_context_id);
+    if (!borrow) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    if (borrow->lender_context_id != lender_context_id) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_LENDER;
+    }
+    if ((borrow->flags & requested_flags) != requested_flags) {
+        return WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS;
+    }
+    return WASMOS_ERR_NONE;
+}
+
 static int xfer_buffer_can_access_locked(const xfer_buffer_t* buffer, uint32_t accessor_context_id,
                                          uint32_t requested_flags) {
     object_slot_t* slot = object_find(buffer);
@@ -1015,6 +1040,15 @@ int xfer_buffer_get_lent(uint32_t borrow_id, uint32_t lender_context_id,
                          xfer_buffer_borrow_t* out_borrow) {
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = xfer_buffer_get_lent_locked(borrow_id, lender_context_id, out_borrow);
+    ksync_spinlock_unlock(&g_xfer_lock);
+    return rc;
+}
+
+int xfer_buffer_check_lent(uint32_t buffer_id, uint32_t borrower_context_id,
+                           uint32_t lender_context_id, uint32_t requested_flags) {
+    ksync_spinlock_lock(&g_xfer_lock);
+    int rc = xfer_buffer_check_lent_locked(
+        buffer_id, borrower_context_id, lender_context_id, requested_flags);
     ksync_spinlock_unlock(&g_xfer_lock);
     return rc;
 }

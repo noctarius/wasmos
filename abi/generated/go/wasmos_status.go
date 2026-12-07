@@ -78,6 +78,7 @@ const (
 	WASMOS_ERR_PROC_SPAWN_NO_MODULE int32 = -0x00010012 // the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created
 	WASMOS_ERR_PROC_SPAWN_UNTRUSTED int32 = -0x00010013 // the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused
 	WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL int32 = -0x00010014 // the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created
+	WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED int32 = -0x00010015 // the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created
 	WASMOS_ERR_PROC_PM_BUSY int32 = -0x00020001 // PM already has an incompatible in-flight operation
 	WASMOS_ERR_PROC_PM_BAD_ENDPOINT int32 = -0x00020002 // source endpoint owner lookup failed
 	WASMOS_ERR_PROC_PM_NO_CALLER int32 = -0x00020003 // source endpoint owner has no live process
@@ -214,6 +215,8 @@ const (
 	WASMOS_ERR_VT_PTY_BAD_GRID int32 = -0x0008000F // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
 	WASMOS_ERR_VT_PTY_NOT_ATTACHED int32 = -0x00080010 // the pseudo slot has no grid buffer attached
 	WASMOS_ERR_VT_PTY_BAD_INPUT int32 = -0x00080011 // the input descriptor cannot be read or does not fit the size it was sent with
+	WASMOS_ERR_VT_PTY_NOT_CTTY int32 = -0x00080012 // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
+	WASMOS_ERR_VT_PTY_NOT_LENT int32 = -0x00080013 // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 	WASMOS_ERR_CHARDEV_NO_DATA int32 = -0x00090001 // no byte is buffered yet (retryable)
 	WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST int32 = -0x00090002 // unknown or unsupported request type
 	WASMOS_ERR_HRNG_INVALID int32 = -0x000E0001 // invalid request arguments (byte count or buffer)
@@ -288,6 +291,8 @@ const (
 	WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE int32 = -0x000B0017 // a DMA mapping is already active on this object or borrow
 	WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING int32 = -0x000B0018 // the DMA mapping is inactive
 	WASMOS_ERR_XFER_BUFFER_NO_ACCESS int32 = -0x000B0019 // the object exists but the context is neither its owner nor a borrower
+	WASMOS_ERR_XFER_BUFFER_NOT_LENDER int32 = -0x000B001A // the context's borrow on the object was granted by another context than the one named
+	WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS int32 = -0x000B001B // the context's borrow on the object lacks an access right the operation needs
 	WASMOS_ERR_KERNEL_NO_CALLER int32 = -0x00130001 // the calling process or its memory context could not be resolved
 	WASMOS_ERR_KERNEL_BAD_POINTER int32 = -0x00130002 // the guest range is unmapped, or not permitted for this access
 	WASMOS_ERR_KERNEL_COPY_FAILED int32 = -0x00130003 // the copy to or from guest memory failed
@@ -309,6 +314,7 @@ const (
 	WASMOS_ERR_KERNEL_NOT_REGISTERED int32 = -0x00130013 // the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist
 	WASMOS_ERR_KERNEL_BAD_KEY_ID int32 = -0x00130014 // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
 	WASMOS_ERR_KERNEL_NO_SUCH_PROCESS int32 = -0x00130015 // a pid named as a filter or target is not a live process
+	WASMOS_ERR_KERNEL_PTY_FIXED_SLOT int32 = -0x00130016 // a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master
 	WASMOS_ERR_BLOCK_NO_SLOT int32 = -0x00140001 // no per-process block slot is available
 	WASMOS_ERR_BLOCK_NO_BACKING int32 = -0x00140002 // no physical backing could be obtained for the buffer
 	WASMOS_ERR_BLOCK_ABOVE_4G int32 = -0x00140003 // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -536,6 +542,8 @@ func WasmosStrerror(c int32) string {
 		return "the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused"
 	case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL:
 		return "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created"
+	case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED:
+		return "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created"
 	case WASMOS_ERR_PROC_PM_BUSY:
 		return "PM already has an incompatible in-flight operation"
 	case WASMOS_ERR_PROC_PM_BAD_ENDPOINT:
@@ -808,6 +816,10 @@ func WasmosStrerror(c int32) string {
 		return "the pseudo slot has no grid buffer attached"
 	case WASMOS_ERR_VT_PTY_BAD_INPUT:
 		return "the input descriptor cannot be read or does not fit the size it was sent with"
+	case WASMOS_ERR_VT_PTY_NOT_CTTY:
+		return "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer"
+	case WASMOS_ERR_VT_PTY_NOT_LENT:
+		return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs"
 	case WASMOS_ERR_CHARDEV_NO_DATA:
 		return "no byte is buffered yet (retryable)"
 	case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST:
@@ -956,6 +968,10 @@ func WasmosStrerror(c int32) string {
 		return "the DMA mapping is inactive"
 	case WASMOS_ERR_XFER_BUFFER_NO_ACCESS:
 		return "the object exists but the context is neither its owner nor a borrower"
+	case WASMOS_ERR_XFER_BUFFER_NOT_LENDER:
+		return "the context's borrow on the object was granted by another context than the one named"
+	case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS:
+		return "the context's borrow on the object lacks an access right the operation needs"
 	case WASMOS_ERR_KERNEL_NO_CALLER:
 		return "the calling process or its memory context could not be resolved"
 	case WASMOS_ERR_KERNEL_BAD_POINTER:
@@ -998,6 +1014,8 @@ func WasmosStrerror(c int32) string {
 		return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)"
 	case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS:
 		return "a pid named as a filter or target is not a live process"
+	case WASMOS_ERR_KERNEL_PTY_FIXED_SLOT:
+		return "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master"
 	case WASMOS_ERR_BLOCK_NO_SLOT:
 		return "no per-process block slot is available"
 	case WASMOS_ERR_BLOCK_NO_BACKING:

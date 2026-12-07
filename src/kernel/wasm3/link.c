@@ -2560,6 +2560,47 @@ m3ApiRawFunction(wasmos_console_ring_consumed) {
     m3ApiReturn(console_ring_consumed(context_id));
 }
 
+/* hostcalls.yaml `console_pty_owner_set`: record or forget a pseudo slot's
+ * owner for the process manager's pin check (console_pty_owner_set). */
+m3ApiRawFunction(wasmos_console_pty_owner_set) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, slot) m3ApiGetArg(uint32_t, owner_context)
+        uint32_t context_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    m3ApiReturn(console_pty_owner_set(context_id, slot, owner_context));
+}
+
+/* hostcalls.yaml `xfer_buffer_lent_by`: whether the caller's borrow on a
+ * transfer buffer came from `lender_context` with `flags`
+ * (xfer_buffer_check_lent). */
+m3ApiRawFunction(wasmos_xfer_buffer_lent_by) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, buffer_id) m3ApiGetArg(uint32_t, lender_context)
+        m3ApiGetArg(uint32_t, flags) uint32_t context_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
+    }
+    m3ApiReturn(xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags));
+}
+
+/* hostcalls.yaml `console_ctty_of`: a process's controlling vt slot, for the
+ * vt only (console_ctty_of); an `out` outside linear memory traps the module
+ * via m3ApiCheckMem. */
+m3ApiRawFunction(wasmos_console_ctty_of) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, context) m3ApiGetArgMem(uint32_t*, out)
+        m3ApiCheckMem(out, sizeof(uint32_t));
+    uint32_t context_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    uint32_t ctty = 0;
+    int32_t rc = console_ctty_of(context_id, context, &ctty);
+    if (rc == 0) {
+        memcpy(out, &ctty, sizeof(ctty));
+    }
+    m3ApiReturn(rc);
+}
+
 /* Route hardware IRQ line `irq_line` to the caller's context, delivering each interrupt as an
  * IPC message to `msg_endpoint`.  Requires POLICY_ACTION_IRQ_CONTROL.  Returns irq_register's
  * result (0 on success), WASMOS_ERR_IRQ_BAD_LINE, WASMOS_ERR_IRQ_BAD_ENDPOINT, or

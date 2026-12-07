@@ -23,6 +23,7 @@
 #include "stdio.h"
 
 #include "process.h"
+#include "pty_registry.h"
 #include "sched_event.h"
 #include "thread.h"
 #include "sync/spinlock.h"
@@ -721,12 +722,35 @@ void klog_release_ring(uint32_t owner_context_id) {
     *serial_klog_ring_owner_slot() = 0;
     preempt_enable();
     ksync_spinlock_unlock(serial_lock_ptr());
+    /* The pseudo slots the vt recorded end with it; a successor records its own. */
+    pty_registry_release(owner_context_id);
     /* Writers waiting for room find the ring gone and fall back to COM1. */
     if (*serial_console_space_ready_slot()) {
         ksync_spinlock_lock(&serial_console_space()->lock);
         (void)sched_event_wake_all(serial_console_space(), 0, SCHED_PEND_OK);
         ksync_spinlock_unlock(&serial_console_space()->lock);
     }
+}
+
+int32_t console_pty_owner_set(uint32_t context_id, uint32_t slot, uint32_t owner_context) {
+    if (klog_ring_phys() == 0 || context_id == 0 || context_id != *serial_klog_ring_owner_slot()) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
+    return pty_registry_set(context_id, slot, owner_context);
+}
+
+int32_t console_ctty_of(uint32_t context_id, uint32_t target_context, uint32_t* out_ctty) {
+    if (klog_ring_phys() == 0 || context_id == 0 || context_id != *serial_klog_ring_owner_slot()) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
+    /* ctty is written once at spawn, before the process first runs, and never
+     * changes, so one unlocked read of a live process's field is exact. */
+    process_t* process = process_find_by_context(target_context);
+    if (!process) {
+        return WASMOS_ERR_KERNEL_NO_SUCH_PROCESS;
+    }
+    *out_ctty = process->ctty;
+    return 0;
 }
 
 int32_t console_ring_consumed(uint32_t context_id) {

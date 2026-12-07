@@ -949,4 +949,31 @@ unsafe extern "C" {
     /// The list is unordered and changes with every first send to a new peer, so
     /// paging through it is a best-effort view.
     pub fn ipc_endpoint_contacts(a0: i32, a1: i32, a2: i32, a3: i32) -> i32;
+    /// Record `owner_context` as the owner of vt pseudo slot `slot`, or forget the
+    /// slot when `owner_context` is 0. The process manager refuses to pin a
+    /// spawned child to a slot past the fixed ones unless the requester is the
+    /// recorded owner. Only the caller that registered the console ring (the vt)
+    /// may record; the records end with its ring. Returns 0,
+    /// WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller,
+    /// WASMOS_ERR_KERNEL_PTY_FIXED_SLOT for a fixed slot, or WASMOS_NOMEM.
+    pub fn console_pty_owner_set(a0: i32, a1: i32) -> i32;
+    /// Whether the caller holds a borrow on transfer buffer `buffer_id` that
+    /// `lender_context` granted, with at least `flags` (BUFFER_BORROW_READ /
+    /// WRITE). A server that is a grantee of many clients' buffers asks this
+    /// before acting on a buffer a client names, so one client cannot have it
+    /// read or write another client's buffer. Owning the buffer is not holding
+    /// a borrow on it. Returns 0; otherwise WASMOS_ERR_XFER_BUFFER_NOT_LENDER
+    /// (another context granted it), INSUFFICIENT_RIGHTS, NO_ACCESS (no borrow),
+    /// NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
+    pub fn xfer_buffer_lent_by(a0: i32, a1: i32, a2: i32) -> i32;
+    /// Write the controlling vt slot of the process with context `context`
+    /// (process_t.ctty: the slot its console output goes to, set at spawn) to
+    /// `out`. The vt asks it before letting a process become a pseudo slot's
+    /// reader or writer, which only a process controlled by that slot may.
+    /// Only the caller that registered the console ring (the vt) may ask.
+    /// Returns 0; WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller;
+    /// WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when no live process has that
+    /// context; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear
+    /// memory.
+    pub fn console_ctty_of(a0: i32, a1: i32) -> i32;
 }

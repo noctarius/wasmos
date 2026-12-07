@@ -38,8 +38,10 @@
 #include <stdint.h>
 
 #include "idtable.h"
+#include "vt_ldisc.h"
 #include "vt_outmux.h"
 #include "vt_types.h"
+#include "wasmos/vt_pty.h"
 
 typedef enum {
     VT_SLOT_GUI = 0,
@@ -60,6 +62,16 @@ typedef struct {
     int32_t writer_ep;
     /* Non-zero once the vt has asked for a shell on this slot. */
     uint8_t cli_spawned;
+    /* Pseudo slots only (VT_PTY_ATTACH_REQ): the master's grid buffer, or -1
+     * before one is attached; the endpoint that attached it, which receives
+     * VT_PTY_DIRTY; the offset of the first cell in it. */
+    int32_t pty_grid_buffer;
+    int32_t pty_master_ep;
+    uint32_t pty_header_size;
+    /* The generation of the last VT_PTY_FETCH_REQ (0 before the first). */
+    uint32_t pty_generation;
+    /* Non-zero while a VT_PTY_DIRTY has been sent and not yet fetched. */
+    uint8_t pty_dirty_sent;
 } vt_slot_t;
 
 typedef struct {
@@ -105,6 +117,175 @@ vt_slot_t* vt_slots_next(list_iter_t* it);
 /* The slot whose reader or writer is `endpoint`, or NULL. A negative endpoint
  * matches nothing. */
 vt_slot_t* vt_slots_find_endpoint(vt_slots_t* slots, int32_t endpoint);
+
+/* ----------------------------------------------------------- pseudo slots
+ *
+ * A pseudo slot belongs to the master context that opened it (VT_PTY_OPEN_REQ):
+ * its header's owner_context_id. Every other VT_PTY_* request names the slot
+ * and is served only for that context. Context 0 is never a guest's, so the
+ * fixed slots, which the vt creates under its own owner id, are never a
+ * master's. docs/architecture/19-virtual-terminal.md, "Pseudo Slots". */
+
+/* Pseudo slots one master holds open at once. A starvation bound, not a
+ * capacity: each slot costs the vt a full grid (VT_SLOT_CELLS cells), so one
+ * master must not take the memory every other master would use. */
+#define VT_PTY_PER_OWNER_MAX 8u
+
+/* What closing a pseudo slot tells the rest of the vt. Either hook may be
+ * NULL. */
+typedef struct {
+    /* Pseudo slot `number` has been freed. */
+    void (*closed)(uint32_t number, void* user);
+    /* Told, once per distinct endpoint, that the pseudo slot `number` it read
+     * from or wrote to has been closed; runs after `closed`. */
+    void (*hangup)(int32_t endpoint, uint32_t number, void* user);
+    void* user;
+} vt_slot_close_ops_t;
+
+/* Open a pseudo slot owned by `owner_context_id`, at the default geometry and
+ * with no reader or writer. Returns it, or NULL with *out_status set to
+ * WASMOS_ERR_VT_PTY_NO_SLOT for context 0, an owner already holding
+ * VT_PTY_PER_OWNER_MAX pseudo slots, or a table or heap that cannot grow. */
+vt_slot_t* vt_slots_open_pseudo(vt_slots_t* slots, uint32_t owner_context_id, int* out_status);
+
+/* The pseudo slot a VT_PTY_* request names by its IPC word, when
+ * `requester_context_id` owns it. Otherwise NULL with *out_status set to
+ * WASMOS_ERR_VT_BAD_TTY_ID (no such slot), WASMOS_ERR_VT_PTY_NOT_PSEUDO (a
+ * fixed slot) or WASMOS_ERR_VT_PTY_NOT_OWNER (another context's, or context
+ * 0). */
+vt_slot_t* vt_slots_pty_lookup(vt_slots_t* slots, int32_t word, uint32_t requester_context_id,
+                               int* out_status);
+
+/* Free pseudo slot `slot`, report it through `ops->closed`, then hang up its
+ * reader and its writer through `ops->hangup`, each distinct endpoint once,
+ * reader first. The slot is gone before either hook runs, so a read a hangup
+ * provokes finds no slot. Its number is never handed out again
+ * (vt_slots_alloc). `ops` may be NULL. */
+void vt_slots_close_pseudo(vt_slots_t* slots, vt_slot_t* slot, const vt_slot_close_ops_t* ops);
+
+/* Close every pseudo slot `owner_context_id` owns, as vt_slots_close_pseudo
+ * does, and return how many. A fixed slot is never closed. Idempotent: the
+ * hangup for an ended context may arrive more than once (doc 09, "Peer
+ * Hangup"). */
+uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
+                                const vt_slot_close_ops_t* ops);
+
+/* What the vt knows of a requester's controlling slot (process_t.ctty, which
+ * the kernel sets at spawn): `known` is 0 when it could not be learned. */
+typedef struct {
+    uint8_t known;
+    uint32_t ctty;
+} vt_peer_t;
+
+/* Make `endpoint` the slot's reader (VT_IPC_READ_REQ). Returns WASMOS_OK when
+ * it is or becomes the reader, WASMOS_ERR_VT_READER_BUSY when another endpoint
+ * is. A pseudo slot's reader must be a process the slot controls, since it
+ * takes the master's input: else WASMOS_ERR_VT_PTY_NOT_CTTY. `peer` describes
+ * the requester and is consulted only for a pseudo slot's new reader. */
+int vt_slot_claim_reader(vt_slot_t* slot, int32_t endpoint, const vt_peer_t* peer);
+
+/* Make `endpoint` the slot's writer (VT_IPC_REGISTER_WRITER), replacing an
+ * earlier one, whose process may have ended without unregistering. A pseudo
+ * slot's writer, which may also set its input mode and attributes, must be a
+ * process the slot controls: else WASMOS_ERR_VT_PTY_NOT_CTTY and the writer
+ * is unchanged. Returns WASMOS_OK otherwise. */
+int vt_slot_register_writer(vt_slot_t* slot, int32_t endpoint, const vt_peer_t* peer);
+
+/* Whether the vt must learn the requester's controlling slot before
+ * `endpoint` may become `slot`'s reader or writer: only for a pseudo slot,
+ * and for the reader only while `endpoint` is not already it. */
+int vt_slot_needs_peer(const vt_slot_t* slot, int32_t endpoint, int for_reader);
+
+/* Check a VT_PTY_INPUT_REQ descriptor: the vt_pty_input_t at `offset` of the
+ * master's buffer plus the `len` bytes after it must lie within the `size` the
+ * request was sent with, and offset + size must fit an int32 (the buffer
+ * calls' offsets). With `hdr` NULL only offset and size are checked, before
+ * the header is read. Returns WASMOS_OK or WASMOS_ERR_VT_PTY_BAD_INPUT. */
+int vt_pty_input_check(int32_t offset, int32_t size, const vt_pty_input_t* hdr);
+
+/* Feed `len` input bytes to `slot` through the line discipline, exactly as
+ * serial input for a text slot goes (vt_ldisc_input). */
+void vt_slot_input(const vt_ldisc_t* ld, vt_slot_t* slot, const uint8_t* bytes, uint32_t len);
+
+/* Check a grid buffer's header (vt_pty.h) as the master wrote it: magic,
+ * version, a header_size that holds the header, and 1..VT_MAX_COLS by
+ * 1..VT_MAX_ROWS cells. On WASMOS_OK *out_bytes is the extent the grid needs,
+ * header_size + cols * rows cells, which fits an int32 (the buffer calls'
+ * offsets). Otherwise WASMOS_ERR_VT_PTY_BAD_GRID. */
+int vt_pty_grid_check(const vt_pty_grid_header_t* hdr, uint32_t* out_bytes);
+
+/* Attach grid buffer `buffer` with header `hdr` to pseudo slot `slot`, for the
+ * master endpoint `master_ep`: re-lay the slot to the header's geometry
+ * (vt_slot_regrid) and record the buffer, replacing an earlier one. A new
+ * DIRTY edge starts, since the master fetches after the reply. Returns
+ * WASMOS_OK, or WASMOS_ERR_VT_PTY_BAD_GRID with the slot unchanged. The caller
+ * has checked that the buffer is as large as vt_pty_grid_check says. */
+int vt_slot_pty_attach(vt_slot_t* slot, int32_t buffer, int32_t master_ep,
+                       const vt_pty_grid_header_t* hdr);
+
+/* The slot's grid changed. Returns 1 when a VT_PTY_DIRTY is to be sent now --
+ * the slot has a grid and none is outstanding -- and records it as sent;
+ * otherwise 0. */
+int vt_slot_pty_touch(vt_slot_t* slot);
+
+/* The DIRTY vt_slot_pty_touch asked for could not be sent: the next change
+ * asks again. */
+void vt_slot_pty_dirty_lost(vt_slot_t* slot);
+
+/* A VT_PTY_FETCH_REQ copies the grid now: advance and return the generation,
+ * and let the next change raise a DIRTY again. */
+uint32_t vt_slot_pty_fetched(vt_slot_t* slot);
+
+/* Fill the fields the vt owns in a grid header -- cursor position, flags and
+ * the current generation -- leaving the master's fields alone. */
+void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr);
+
+/* The vt's access to a master's transfer buffers, as a grantee
+ * (docs/architecture/12-dma-transfers.md). `read` and `write` return 0 or a
+ * negative code, and `offset` is a byte offset into the buffer. `lent_by`
+ * answers whether the vt's grant on `buffer` was lent by `lender_context` with
+ * at least `rights` (WASMOS_BUFFER_GRANT_READ / WRITE): 0, or a negative code
+ * (xfer_buffer_lent_by). */
+typedef struct {
+    int (*read)(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset);
+    int (*write)(void* user, int32_t buffer, const void* src, uint32_t len, int32_t offset);
+    int (*lent_by)(void* user, int32_t buffer, uint32_t lender_context, uint32_t rights);
+    void* user;
+} vt_pty_xfer_t;
+
+/* Bytes one VT_PTY_INPUT_REQ feeds at most: one input queue's worth
+ * (vt_tty_t.input_q), so a master cannot hold the vt, which serves every slot,
+ * in one request. The reply says how many were taken. */
+#define VT_PTY_INPUT_MAX 256u
+
+/* Serve VT_PTY_INPUT_REQ for `requester_context_id`: the vt_pty_input_t at
+ * `offset` of `buffer`, sent with `size`, names the slot, and only its owner
+ * may type into it, from a buffer it lent the vt READ (else
+ * WASMOS_ERR_VT_PTY_NOT_LENT). Its bytes go through the slot's line discipline as serial
+ * input does, at most VT_PTY_INPUT_MAX of them, all or none: the bytes are
+ * read whole before any is fed, so a refused request typed nothing. Returns WASMOS_OK with
+ * *out_taken bytes fed, or the vt code to answer with. */
+int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfer_t* xfer,
+                       uint32_t requester_context_id, int32_t buffer, int32_t offset, int32_t size,
+                       uint32_t* out_taken);
+
+/* Serve VT_PTY_ATTACH_REQ for `requester_context_id`: read the header the
+ * master wrote at the start of `buffer`, check that the buffer reaches as far
+ * as the grid needs (by reading its last byte), and attach it to the slot
+ * `slot_word` names (vt_slot_pty_attach), with `master_ep` receiving its
+ * VT_PTY_DIRTY. The requester must have lent the buffer READ|WRITE, since
+ * fetches write it; otherwise WASMOS_ERR_VT_PTY_NOT_LENT and the slot keeps
+ * its grid. Returns WASMOS_OK or the vt code to answer with. */
+int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
+                        int32_t slot_word, int32_t buffer, int32_t master_ep);
+
+/* Serve VT_PTY_FETCH_REQ for `requester_context_id`: copy the slot's cells,
+ * cursor and next generation into its attached grid buffer; the master reads
+ * it only after the reply, so the two never touch it at once. The grant
+ * must still be the requester's, with WRITE (else WASMOS_ERR_VT_PTY_NOT_LENT).
+ * Returns WASMOS_OK with *out_generation set, or the vt code to answer with. */
+int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
+                       int32_t slot_word, uint32_t* out_generation);
 
 /* Reset a slot's tty to its initial state (white on black, cursor visible,
  * cooked mode off, empty queues and history) and blank its grid, keeping the

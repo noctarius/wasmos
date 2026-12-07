@@ -49,6 +49,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_NO_MODULE` | -0x00010012 | the watched spawn names a boot module (SPAWN_WATCH_FLAG_MODULE) that this boot image does not carry; no child was created |
 | `WASMOS_ERR_PROC_SPAWN_UNTRUSTED` | -0x00010013 | the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused |
 | `WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL` | -0x00010014 | the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created |
+| `WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED` | -0x00010015 | the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 
@@ -220,6 +221,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_PTY_BAD_GRID` | -0x0008000F | the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry |
 | `WASMOS_ERR_VT_PTY_NOT_ATTACHED` | -0x00080010 | the pseudo slot has no grid buffer attached |
 | `WASMOS_ERR_VT_PTY_BAD_INPUT` | -0x00080011 | the input descriptor cannot be read or does not fit the size it was sent with |
+| `WASMOS_ERR_VT_PTY_NOT_CTTY` | -0x00080012 | the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer |
+| `WASMOS_ERR_VT_PTY_NOT_LENT` | -0x00080013 | the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs |
 
 ### `chardev` (domain 9) — character-device sample driver failures
 
@@ -339,6 +342,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE` | -0x000B0017 | a DMA mapping is already active on this object or borrow |
 | `WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING` | -0x000B0018 | the DMA mapping is inactive |
 | `WASMOS_ERR_XFER_BUFFER_NO_ACCESS` | -0x000B0019 | the object exists but the context is neither its owner nor a borrower |
+| `WASMOS_ERR_XFER_BUFFER_NOT_LENDER` | -0x000B001A | the context's borrow on the object was granted by another context than the one named |
+| `WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS` | -0x000B001B | the context's borrow on the object lacks an access right the operation needs |
 
 ### `kernel` (domain 19) — Facts the kernel establishes at the host-call boundary, before the call reaches the subsystem it fronts. Shared by every family on purpose: a guest cannot act on any of them, they mean the same thing whichever call reports them, and new capability checks belong here rather than growing a fifth spelling of "denied".
 Argument validation that a guest CAN act on stays on the transport axis (WASMOS_INVAL); a missing object stays WASMOS_NOENT.
@@ -366,6 +371,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KERNEL_NOT_REGISTERED` | -0x00130013 | the key or package digest to withdraw is not in the kernel's trusted-key table or allowlist |
 | `WASMOS_ERR_KERNEL_BAD_KEY_ID` | -0x00130014 | a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes) |
 | `WASMOS_ERR_KERNEL_NO_SUCH_PROCESS` | -0x00130015 | a pid named as a filter or target is not a live process |
+| `WASMOS_ERR_KERNEL_PTY_FIXED_SLOT` | -0x00130016 | a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master |
 
 ### `block` (domain 20) — Block-style device access -- the per-process bounce buffer today, and the block backends that share its shape. Distinct from dma: a DMA mapping describes a device's view of memory, while these describe a block transfer's staging buffer and the slice being moved through it.
 

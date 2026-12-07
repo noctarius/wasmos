@@ -1072,5 +1072,35 @@ extern int32_t wasmos_ipc_endpoint_next(int32_t after, int32_t pid, wasmos_ipc_e
  * paging through it is a best-effort view.
  */
 extern int32_t wasmos_ipc_endpoint_contacts(int32_t endpoint, int32_t start, uint32_t* out, int32_t len) WASMOS_WASM_IMPORT("wasmos", "ipc_endpoint_contacts");
+/* Record `owner_context` as the owner of vt pseudo slot `slot`, or forget the
+ * slot when `owner_context` is 0. The process manager refuses to pin a
+ * spawned child to a slot past the fixed ones unless the requester is the
+ * recorded owner. Only the caller that registered the console ring (the vt)
+ * may record; the records end with its ring. Returns 0,
+ * WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller,
+ * WASMOS_ERR_KERNEL_PTY_FIXED_SLOT for a fixed slot, or WASMOS_NOMEM.
+ */
+extern int32_t wasmos_console_pty_owner_set(int32_t slot, int32_t owner_context) WASMOS_WASM_IMPORT("wasmos", "console_pty_owner_set");
+/* Whether the caller holds a borrow on transfer buffer `buffer_id` that
+ * `lender_context` granted, with at least `flags` (BUFFER_BORROW_READ /
+ * WRITE). A server that is a grantee of many clients' buffers asks this
+ * before acting on a buffer a client names, so one client cannot have it
+ * read or write another client's buffer. Owning the buffer is not holding
+ * a borrow on it. Returns 0; otherwise WASMOS_ERR_XFER_BUFFER_NOT_LENDER
+ * (another context granted it), INSUFFICIENT_RIGHTS, NO_ACCESS (no borrow),
+ * NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
+ */
+extern int32_t wasmos_xfer_buffer_lent_by(int32_t buffer_id, int32_t lender_context, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_lent_by");
+/* Write the controlling vt slot of the process with context `context`
+ * (process_t.ctty: the slot its console output goes to, set at spawn) to
+ * `out`. The vt asks it before letting a process become a pseudo slot's
+ * reader or writer, which only a process controlled by that slot may.
+ * Only the caller that registered the console ring (the vt) may ask.
+ * Returns 0; WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller;
+ * WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when no live process has that
+ * context; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear
+ * memory.
+ */
+extern int32_t wasmos_console_ctty_of(int32_t context, uint32_t* out) WASMOS_WASM_IMPORT("wasmos", "console_ctty_of");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

@@ -5,7 +5,9 @@
 //! the vt's own keyboard path queues for a raw-mode slot (vt_main.c,
 //! vt_handle_key_notify): the cursor and editing keys as ANSI escape
 //! sequences, Ctrl+key as its control byte, anything else as the character
-//! the vt decoded. No host calls, so the host unit suite tests it directly
+//! the vt decoded. The vt forwards an extended key without a character, so
+//! the two extended keys that type one -- keypad Enter and keypad '/' -- are
+//! decoded here, as the vt's own keyboard path decodes them for a text slot. No host calls, so the host unit suite tests it directly
 //! (tests/unit/test_terminal_keys.zig).
 
 /// Key-event flag bits (libui's UI_KEY_FLAG_*, as libui.zig KeyFlag).
@@ -30,6 +32,8 @@ pub fn bytesFor(key: u32, flags: u32, out: *[4]u8) []const u8 {
             0x51 => "\x1b[6~", // Page Down
             0x52 => "\x1b[2~", // Insert
             0x53 => "\x1b[3~", // Delete
+            0x1C => "\n", // keypad Enter
+            0x35 => "/", // keypad '/'
             else => "",
         };
         if (seq.len != 0) {

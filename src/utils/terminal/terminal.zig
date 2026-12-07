@@ -147,6 +147,9 @@ var g_slot: i32 = -1;
 var g_grid_bid: i32 = 0;
 var g_spawn_bid: i32 = 0;
 var g_shell_pid: i32 = 0;
+/// Set when the session ended because something failed rather than because
+/// the shell exited or the window was closed; the exit status reports it.
+var g_failed = false;
 
 /// The last fetched grid, read out of the grid buffer after each FETCH reply.
 var g_header: grid.Header = undefined;
@@ -172,6 +175,7 @@ fn log(comptime fmt: []const u8, args: anytype) void {
 /// process and with it the slot.
 fn fail(comptime what: []const u8, status: i32) void {
     log(what ++ " failed: {d}", .{status});
+    g_failed = true;
     g_ui.requestClose();
 }
 
@@ -188,6 +192,7 @@ fn onReady(ctx: *anyopaque, status: i32, user: ?*anyopaque) callconv(.c) void {
     _ = user;
     if (status != 0) {
         log("window open failed: {d}", .{status});
+        g_failed = true;
         return;
     }
     if (!g_ui.watchService("vt", onVtBound, onVtWatchFailed, null)) fail("vt watch", -1);
@@ -437,13 +442,19 @@ fn onChildExited(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) v
     g_ui.requestClose();
 }
 
-/// Close the slot, once. Sent without waiting for the answer: the session is
-/// over either way, and the vt closes the slot by itself when this process
-/// ends.
+/// Close the slot, once. An intent, because the vt answers -- and serves --
+/// only a request that carries a request id; nothing waits for the answer,
+/// since the session is over either way and the vt closes the slot by itself
+/// when this process ends.
 fn closeSlot() void {
     if (g_slot < 0 or g_vt_ep < 0) return;
-    _ = imp.ipc_send(g_vt_ep, g_ui.eventEndpoint(), op.VT_PTY_CLOSE_REQ, 0, g_slot, 0, 0, 0);
+    _ = send(g_vt_ep, op.VT_PTY_CLOSE_REQ, .{ g_slot, 0, 0, 0 }, onSlotClosed);
     g_slot = -1;
+}
+
+fn onSlotClosed(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
+    _ = user;
+    _ = msg;
 }
 
 /// A hangup of the vt: the slot ended with it.
@@ -507,7 +518,8 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
 // ---------------------------------------------------------------------------
 
 /// Open the window, build its canvas and run until the session ends. Returns
-/// 0 after a clean close, 1 when the window could not be set up or ended
+/// 0 after a clean close (the shell exited or the window was closed), 1 when
+/// the window could not be set up, a session step failed, or the window ended
 /// abnormally.
 pub fn main() u8 {
     g_proc_ep = wasmos.startup.arg(0);
@@ -531,5 +543,5 @@ pub fn main() u8 {
     if (g_input_bid > 0) _ = imp.xfer_buffer_release(g_input_bid);
     if (g_grid_bid > 0) _ = imp.xfer_buffer_release(g_grid_bid);
     g_ui.deinit();
-    return if (status == 0) 0 else 1;
+    return if (status == 0 and !g_failed) 0 else 1;
 }

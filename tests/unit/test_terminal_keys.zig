@@ -39,6 +39,11 @@ test "the cursor and editing keys send ANSI escape sequences" {
     try std.testing.expectEqualStrings("\x1b[3~", send(0x5300, ext));
 }
 
+test "keypad Enter and keypad '/' send what their main keys send" {
+    try std.testing.expectEqualStrings("\n", send(0x1C00, keys.FLAG_EXTENDED));
+    try std.testing.expectEqualStrings("/", send(0x3500, keys.FLAG_EXTENDED));
+}
+
 test "a key without a character or a sequence sends nothing" {
     try std.testing.expectEqual(@as(usize, 0), send(0x3B00, 0).len);
     try std.testing.expectEqual(@as(usize, 0), send(0x4800, 0).len);

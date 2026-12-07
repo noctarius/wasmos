@@ -44,7 +44,9 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, requires_driver
 
-SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)")
+# Anchored on the line end, so a read that stops inside the pid cannot match a
+# prefix of it.
+SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)\r?\n")
 STEP_FAILED = re.compile(rb"\[terminal\] [^\r\n]* failed: -?\d+")
 SHELL_EXITED = b"[terminal] shell exited"
 
@@ -147,12 +149,11 @@ class TerminalTest(unittest.TestCase):
         self._require_session()
         mon = self.session.monitor
         self.assertIsNotNone(mon, "the monitor is not connected")
-        mark = self.session.mark()
         for name in sendkey_names("spawn explorer\n"):
             mon.hmp(f"sendkey {name}")
-            # expect_from pumps the serial reader while it waits; a plain
-            # sleep would leave the console unread.
-            self.session.expect_from(mark, b"\x00never\x00", timeout_s=0.1)
+            # Read the console for the key-release interval; a plain sleep
+            # would leave it unread (as tests/test_cli_echo_match.py does).
+            self.session._pump(0.1)
         child = ps_child(self.shell_pid, "explorer")
         found = False
         for _ in range(10):

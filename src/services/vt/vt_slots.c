@@ -1,6 +1,7 @@
 /* vt_slots.c - the vt's slot table (vt_slots.h). */
 #include "vt_slots.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -365,4 +366,100 @@ void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr) {
     hdr->cursor_row = slot->tty.cursor_row;
     hdr->flags = slot->tty.cursor_visible ? VT_PTY_GRID_CURSOR_VISIBLE : 0u;
     hdr->generation = slot->pty_generation;
+}
+
+/* Bytes per read of a master's input buffer. */
+#define VT_PTY_INPUT_CHUNK 64u
+
+int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfer_t* xfer,
+                       uint32_t requester_context_id, int32_t buffer, int32_t offset, int32_t size,
+                       uint32_t* out_taken) {
+    *out_taken = 0;
+    int status = vt_pty_input_check(offset, size, NULL);
+    if (status != WASMOS_OK) {
+        return status;
+    }
+    vt_pty_input_t hdr;
+    if (xfer->read(xfer->user, buffer, &hdr, (uint32_t)sizeof(hdr), offset) != 0) {
+        return WASMOS_ERR_VT_PTY_BAD_INPUT;
+    }
+    status = vt_pty_input_check(offset, size, &hdr);
+    if (status != WASMOS_OK) {
+        return status;
+    }
+    vt_slot_t* slot = vt_slots_pty_lookup(slots, (int32_t)hdr.slot, requester_context_id, &status);
+    if (!slot) {
+        return status;
+    }
+    /* vt_pty_input_check bounded offset + size by INT32_MAX, so every offset
+     * below fits the buffer call's int32. */
+    int32_t bytes_at = offset + (int32_t)sizeof(hdr);
+    uint8_t chunk[VT_PTY_INPUT_CHUNK];
+    uint32_t want = hdr.len < VT_PTY_INPUT_MAX ? hdr.len : VT_PTY_INPUT_MAX;
+    uint32_t done = 0;
+    while (done < want) {
+        uint32_t n = want - done;
+        if (n > VT_PTY_INPUT_CHUNK) {
+            n = VT_PTY_INPUT_CHUNK;
+        }
+        if (xfer->read(xfer->user, buffer, chunk, n, bytes_at + (int32_t)done) != 0) {
+            *out_taken = done;
+            return WASMOS_ERR_VT_PTY_BAD_INPUT;
+        }
+        vt_slot_input(ld, slot, chunk, n);
+        done += n;
+    }
+    *out_taken = done;
+    return WASMOS_OK;
+}
+
+int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
+                        int32_t slot_word, int32_t buffer, int32_t master_ep) {
+    int status = WASMOS_OK;
+    vt_slot_t* slot = vt_slots_pty_lookup(slots, slot_word, requester_context_id, &status);
+    if (!slot) {
+        return status;
+    }
+    vt_pty_grid_header_t hdr;
+    uint32_t bytes = 0;
+    uint8_t last = 0;
+    if (xfer->read(xfer->user, buffer, &hdr, (uint32_t)sizeof(hdr), 0) != 0 ||
+        vt_pty_grid_check(&hdr, &bytes) != WASMOS_OK ||
+        xfer->read(xfer->user, buffer, &last, 1u, (int32_t)bytes - 1) != 0) {
+        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    }
+    return vt_slot_pty_attach(slot, buffer, master_ep, &hdr);
+}
+
+int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
+                       int32_t slot_word, uint32_t* out_generation) {
+    int status = WASMOS_OK;
+    vt_slot_t* slot = vt_slots_pty_lookup(slots, slot_word, requester_context_id, &status);
+    if (!slot) {
+        return status;
+    }
+    if (slot->pty_grid_buffer < 0) {
+        return WASMOS_ERR_VT_PTY_NOT_ATTACHED;
+    }
+    /* The grid's row stride is its width (vt_cell_index), so the first
+     * cols * rows cells are the screen in the buffer's layout. */
+    uint32_t cells = (uint32_t)slot->tty.cols * slot->tty.rows;
+    uint32_t generation = vt_slot_pty_fetched(slot);
+    vt_pty_grid_header_t hdr;
+    vt_slot_pty_fill_header(slot, &hdr);
+    const uint32_t vt_fields = (uint32_t)offsetof(vt_pty_grid_header_t, cursor_col);
+    if (xfer->write(xfer->user,
+                    slot->pty_grid_buffer,
+                    slot->tty.cells,
+                    cells * (uint32_t)sizeof(vt_cell_t),
+                    (int32_t)slot->pty_header_size) != 0 ||
+        xfer->write(xfer->user,
+                    slot->pty_grid_buffer,
+                    (const uint8_t*)&hdr + vt_fields,
+                    (uint32_t)sizeof(hdr) - vt_fields,
+                    (int32_t)vt_fields) != 0) {
+        return WASMOS_ERR_VT_PTY_BAD_GRID;
+    }
+    *out_generation = generation;
+    return WASMOS_OK;
 }

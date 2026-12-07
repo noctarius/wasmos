@@ -214,6 +214,45 @@ uint32_t vt_slot_pty_fetched(vt_slot_t* slot);
  * the current generation -- leaving the master's fields alone. */
 void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr);
 
+/* The vt's access to a master's transfer buffers, as a grantee
+ * (docs/architecture/12-dma-transfers.md). Both calls return 0 or a negative
+ * code, and `offset` is a byte offset into the buffer. */
+typedef struct {
+    int (*read)(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset);
+    int (*write)(void* user, int32_t buffer, const void* src, uint32_t len, int32_t offset);
+    void* user;
+} vt_pty_xfer_t;
+
+/* Bytes one VT_PTY_INPUT_REQ feeds at most: one input queue's worth
+ * (vt_tty_t.input_q), so a master cannot hold the vt, which serves every slot,
+ * in one request. The reply says how many were taken. */
+#define VT_PTY_INPUT_MAX 256u
+
+/* Serve VT_PTY_INPUT_REQ for `requester_context_id`: the vt_pty_input_t at
+ * `offset` of `buffer`, sent with `size`, names the slot, and only its owner
+ * may type into it. Its bytes go through the slot's line discipline as serial
+ * input does, at most VT_PTY_INPUT_MAX of them; a read that fails part-way
+ * leaves the bytes before it fed. Returns WASMOS_OK with *out_taken bytes fed,
+ * or the vt code to answer with. */
+int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfer_t* xfer,
+                       uint32_t requester_context_id, int32_t buffer, int32_t offset, int32_t size,
+                       uint32_t* out_taken);
+
+/* Serve VT_PTY_ATTACH_REQ for `requester_context_id`: read the header the
+ * master wrote at the start of `buffer`, check that the buffer reaches as far
+ * as the grid needs (by reading its last byte), and attach it to the slot
+ * `slot_word` names (vt_slot_pty_attach), with `master_ep` receiving its
+ * VT_PTY_DIRTY. Returns WASMOS_OK or the vt code to answer with. */
+int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
+                        int32_t slot_word, int32_t buffer, int32_t master_ep);
+
+/* Serve VT_PTY_FETCH_REQ for `requester_context_id`: copy the slot's cells,
+ * cursor and next generation into its attached grid buffer; the master reads
+ * it only after the reply, so the two never touch it at once. Returns
+ * WASMOS_OK with *out_generation set, or the vt code to answer with. */
+int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
+                       int32_t slot_word, uint32_t* out_generation);
+
 /* Reset a slot's tty to its initial state (white on black, cursor visible,
  * cooked mode off, empty queues and history) and blank its grid, keeping the
  * grid allocation, the geometry, the slot number and the reader/writer

@@ -54,27 +54,41 @@ int linmem_arena_add(uint32_t pid, uint32_t start, uint32_t end) {
     ksync_spinlock_lock(&g_arena_lock);
     arena_t* a = arena_of(pid, 1);
     if (a) {
-        /* Absorb every range [start, end) touches, then store the union. */
+        /* The first range [start, end) touches becomes the union and every
+         * other touching range is folded into it, so a merge allocates nothing
+         * and cannot lose space. Only a range touching none needs a new node;
+         * if that allocation fails the arena is unchanged. Ranges are disjoint
+         * and non-touching, so the ranges the union touches are exactly those
+         * [start, end) touches. */
         list_iter_t it;
+        arena_range_t* keep = 0;
+        uint32_t lo = start;
+        uint32_t hi = end;
         arena_range_t* r = (arena_range_t*)list_first(&a->ranges, &it);
         while (r) {
             if (r->start <= end && start <= r->end) {
-                if (r->start < start) {
-                    start = r->start;
+                if (r->start < lo) {
+                    lo = r->start;
                 }
-                if (r->end > end) {
-                    end = r->end;
+                if (r->end > hi) {
+                    hi = r->end;
                 }
-                (void)list_remove(&a->ranges, r);
-                r = (arena_range_t*)list_first(&a->ranges, &it);
-                continue;
+                if (!keep) {
+                    keep = r;
+                } else if (r != keep) {
+                    (void)list_remove(&a->ranges, r);
+                    r = (arena_range_t*)list_first(&a->ranges, &it);
+                    continue;
+                }
             }
             r = (arena_range_t*)list_next(&it);
         }
-        arena_range_t* added = (arena_range_t*)list_alloc(&a->ranges);
-        if (added) {
-            added->start = start;
-            added->end = end;
+        if (!keep) {
+            keep = (arena_range_t*)list_alloc(&a->ranges);
+        }
+        if (keep) {
+            keep->start = lo;
+            keep->end = hi;
             rc = 0;
         }
     }

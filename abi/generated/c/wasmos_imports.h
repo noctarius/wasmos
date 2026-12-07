@@ -461,7 +461,8 @@ extern int32_t wasmos_dma_unmap_borrow(int32_t borrow_id) WASMOS_WASM_IMPORT("wa
  * WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE when any byte lies outside the
  * firmware's ACPI memory (system RAM, device memory, or nothing), or
  * WASMOS_ERR_KERNEL_NO_WINDOW / WASMOS_ERR_KERNEL_MAP_FAILED when no window
- * can be placed or mapped.
+ * can be placed or mapped, or WASMOS_ERR_LINMEM_UNTRACKED when the kernel
+ * has no room to record another window for the process.
  */
 extern int32_t wasmos_phys_map(int32_t phys_lo, int32_t phys_hi, int32_t size) WASMOS_WASM_IMPORT("wasmos", "phys_map");
 /* Look up the process at enumeration `index`; write its NUL-terminated name into

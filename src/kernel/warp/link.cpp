@@ -1596,34 +1596,66 @@ static ksync_spinlock_t g_overlay_lock;
 /* Registry of the linear-memory windows a process has had something mapped into, used
  * only to keep a later placement from overlapping an earlier one.  Three id namespaces
  * share it: bit 31 marks a region/block window
- * and bit 30 an xfer-buffer overlay.  The table is a fixed PROCESS_MAX_COUNT*32 array;
- * when it is full a new window is simply not recorded, so it can no longer be seen by
- * the overlap check.  Every access holds g_overlay_lock.
+ * and bit 30 an xfer-buffer overlay.  The table is a fixed PROCESS_MAX_COUNT*32 array
+ * (TODO(#272): growable storage).  A window that is not recorded is invisible to the
+ * overlap check, so a later placement -- above all one reusing the window arena -- could
+ * land on it while it is live.  Every placement therefore claims its entry BEFORE it
+ * places and is refused (WASMOS_ERR_LINMEM_UNTRACKED) when the table is full.  Every
+ * access holds g_overlay_lock.
  *
- * warp_overlay_map_track: record or resize the (pid, id, offset) window.
+ * warp_overlay_map_reserve: claim an entry for a window `pid` is about to place; nullptr
+ *   when the table is full.  The entry has size 0, which the overlap check ignores, and
+ *   the WARP_OVERLAY_PENDING_ID id, which no lookup matches.
+ * warp_overlay_map_set: record the placed window in a reserved entry, or resize an
+ *   existing (pid, id, offset) window and give the reserved entry back.
+ * warp_overlay_map_cancel: give back a reserved entry whose placement failed.
  * warp_overlay_map_untrack: drop every window this pid holds under `id`.
  * warp_overlay_map_find: copy of the first window matching (pid, id); 1 if found.
  * warp_overlay_map_overlaps: whether [offset, offset+size) intersects any window of pid. */
-static void warp_overlay_map_track(uint32_t pid, uint32_t id, uint32_t offset, uint32_t size) {
-    WarpOverlayMap* empty = nullptr;
+/* The id of a reserved entry; every tracking-id namespace leaves it unused. */
+#define WARP_OVERLAY_PENDING_ID 0xFFFFFFFFu
+
+static WarpOverlayMap* warp_overlay_map_reserve(uint32_t pid) {
+    WarpOverlayMap* claimed = nullptr;
     ksync_spinlock_lock(&g_overlay_lock);
     for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
         WarpOverlayMap* s = &g_warp_overlay_maps[i];
-        if (s->valid && s->pid == pid && s->overlay_id == id && s->offset == offset) {
+        if (!s->valid) {
+            s->pid = pid;
+            s->overlay_id = WARP_OVERLAY_PENDING_ID;
+            s->offset = 0;
+            s->size = 0;
+            s->valid = 1;
+            claimed = s;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_overlay_lock);
+    return claimed;
+}
+
+static void warp_overlay_map_set(WarpOverlayMap* reserved, uint32_t id, uint32_t offset,
+                                 uint32_t size) {
+    ksync_spinlock_lock(&g_overlay_lock);
+    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
+        WarpOverlayMap* s = &g_warp_overlay_maps[i];
+        if (s != reserved && s->valid && s->pid == reserved->pid && s->overlay_id == id &&
+            s->offset == offset) {
             s->size = size;
+            reserved->valid = 0;
             ksync_spinlock_unlock(&g_overlay_lock);
             return;
         }
-        if (!empty && !s->valid)
-            empty = s;
     }
-    if (empty) {
-        empty->pid = pid;
-        empty->overlay_id = id;
-        empty->offset = offset;
-        empty->size = size;
-        empty->valid = 1;
-    }
+    reserved->overlay_id = id;
+    reserved->offset = offset;
+    reserved->size = size;
+    ksync_spinlock_unlock(&g_overlay_lock);
+}
+
+static void warp_overlay_map_cancel(WarpOverlayMap* reserved) {
+    ksync_spinlock_lock(&g_overlay_lock);
+    reserved->valid = 0;
     ksync_spinlock_unlock(&g_overlay_lock);
 }
 
@@ -2350,21 +2382,27 @@ static uint32_t warp_region_alloc(uint32_t pages, uint32_t cache_policy, uint32_
     if (!out_ptr) {
         return (uint32_t)WASMOS_ERR_DMA_INVALID;
     }
+    WarpOverlayMap* tracked = warp_overlay_map_reserve(ctx->pid);
+    if (!tracked) {
+        return (uint32_t)WASMOS_ERR_LINMEM_UNTRACKED;
+    }
     uint64_t phys_base = 0;
     int32_t reserve_rc = dma_region_reserve(context_id, pages, &phys_base);
     if (reserve_rc != WASMOS_ERR_NONE) {
+        warp_overlay_map_cancel(tracked);
         return (uint32_t)reserve_rc;
     }
     int64_t placed = warp_linmem_place_phys(ctx, phys_base, pages, (uint32_t)region_bytes, true);
     if (placed < 0) {
+        warp_overlay_map_cancel(tracked);
         dma_region_unreserve(context_id, phys_base, pages);
         return (uint32_t)WASMOS_ERR_DMA_UNAVAILABLE;
     }
     uint32_t found_off = (uint32_t)placed;
     /* warp_linmem_place_phys took the mapping's own reference on the run, so it
      * stays allocated for the driver's lifetime. */
-    warp_overlay_map_track(
-        ctx->pid, WARP_REGION_TRACK_ID(found_off), found_off, (uint32_t)region_bytes);
+    warp_overlay_map_set(
+        tracked, WARP_REGION_TRACK_ID(found_off), found_off, (uint32_t)region_bytes);
     __builtin_memcpy(out_ptr, &phys_base, sizeof(uint64_t));
     return found_off;
 }
@@ -2391,11 +2429,16 @@ static uint32_t warp_block_buffer_map(void* ctx_) {
         return slot->map_off;
 
     const uint32_t window = (uint32_t)(WARP_BLOCK_BUF_PAGES * 0x1000ULL);
+    WarpOverlayMap* tracked = warp_overlay_map_reserve(ctx->pid);
+    if (!tracked)
+        return (uint32_t)WASMOS_ERR_LINMEM_UNTRACKED;
     int64_t placed = warp_linmem_place_phys(ctx, slot->phys, WARP_BLOCK_BUF_PAGES, window, true);
-    if (placed < 0)
+    if (placed < 0) {
+        warp_overlay_map_cancel(tracked);
         return (uint32_t)WASMOS_ERR_KERNEL_NO_WINDOW;
+    }
     uint32_t off = (uint32_t)placed;
-    warp_overlay_map_track(ctx->pid, WARP_REGION_TRACK_ID(off), off, window);
+    warp_overlay_map_set(tracked, WARP_REGION_TRACK_ID(off), off, window);
     slot->map_off = off;
     return off;
 }
@@ -2442,14 +2485,19 @@ static uint32_t warp_xfer_buffer_map(uint32_t buffer_id, void* ctx_) {
         return existing.offset; /* idempotent */
     uint64_t pages = ((uint64_t)buf.size_bytes + 0xFFFULL) >> 12;
     uint32_t window = (uint32_t)(pages << 12);
+    WarpOverlayMap* tracked = warp_overlay_map_reserve(ctx->pid);
+    if (!tracked)
+        return (uint32_t)WASMOS_ERR_LINMEM_UNTRACKED;
     int64_t placed = warp_linmem_place_phys(ctx, phys_base, pages, window, true);
-    if (placed < 0)
+    if (placed < 0) {
+        warp_overlay_map_cancel(tracked);
         return (uint32_t)placed;
+    }
     /* warp_linmem_place_phys took the mapping's reference on the object pages,
      * so a slot decommit at teardown (exit/trap without an unmap) cannot free
      * them out from under the xfer-buffer owner. Released in
      * warp_xfer_buffer_unmap. */
-    warp_overlay_map_track(ctx->pid, track_id, (uint32_t)placed, window);
+    warp_overlay_map_set(tracked, track_id, (uint32_t)placed, window);
     return (uint32_t)placed;
 }
 
@@ -2560,8 +2608,9 @@ static void warp_phys_map_unplace(WarpCallContext* ctx, const phys_map_window_t*
  * a remap of direct-mapped linear memory would repoint the kernel's direct map of a RAM
  * frame with nothing to restore it.  Requires mmio.map.  Returns the offset, else
  * WASMOS_INVAL, WASMOS_ERR_KERNEL_NO_CALLER, WASMOS_ERR_KERNEL_NOT_AUTHORIZED,
- * WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE, WASMOS_ERR_KERNEL_NO_WINDOW, or
- * WASMOS_ERR_KERNEL_TOO_LARGE when the offset does not fit the signed result. */
+ * WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE, WASMOS_ERR_KERNEL_NO_WINDOW,
+ * WASMOS_ERR_LINMEM_UNTRACKED, or WASMOS_ERR_KERNEL_TOO_LARGE when the offset does not fit
+ * the signed result. */
 static uint32_t warp_phys_map(uint32_t phys_lo, uint32_t phys_hi, uint32_t size, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     uint64_t phys = ((uint64_t)phys_hi << 32) | (uint64_t)phys_lo;
@@ -2583,11 +2632,16 @@ static uint32_t warp_phys_map(uint32_t phys_lo, uint32_t phys_hi, uint32_t size,
         uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
         if (!linmem_base || !linmem_slot_contains(addr_cast(uint64_t, linmem_base)))
             return (uint32_t)WASMOS_ERR_KERNEL_NO_WINDOW;
+        WarpOverlayMap* tracked = warp_overlay_map_reserve(ctx->pid);
+        if (!tracked)
+            return (uint32_t)WASMOS_ERR_LINMEM_UNTRACKED;
         int64_t placed = warp_linmem_place_phys(ctx, page, pages, (uint32_t)region_bytes, false);
-        if (placed < 0)
+        if (placed < 0) {
+            warp_overlay_map_cancel(tracked);
             return (uint32_t)WASMOS_ERR_KERNEL_NO_WINDOW;
+        }
         uint32_t off = (uint32_t)placed;
-        warp_overlay_map_track(ctx->pid, WARP_REGION_TRACK_ID(off), off, (uint32_t)region_bytes);
+        warp_overlay_map_set(tracked, WARP_REGION_TRACK_ID(off), off, (uint32_t)region_bytes);
         /* Re-fetch: the placement's commit probe may have moved basedata. */
         linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
         phys_map_window_t window = {.pid = ctx->pid,

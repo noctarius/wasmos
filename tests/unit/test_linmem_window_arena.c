@@ -82,6 +82,22 @@ static void test_touching_ranges_merge(void) {
     linmem_arena_release_pid(pid);
 }
 
+static void test_a_bridging_range_joins_its_neighbours(void) {
+    const uint32_t pid = g_next_pid++;
+    uint32_t off = 0;
+    expect(linmem_arena_add(pid, 4 * MIB, 5 * MIB) == 0 &&
+               linmem_arena_add(pid, 6 * MIB, 7 * MIB) == 0,
+           "two separate ranges are recorded");
+    expect(linmem_arena_find(pid, 3 * MIB, 4 * KIB, 0, accept_all, 0, &off) == -1,
+           "no window spans the gap between them");
+    expect(linmem_arena_add(pid, 5 * MIB, 6 * MIB) == 0, "the gap is recorded");
+    expect(linmem_arena_find(pid, 3 * MIB, 4 * KIB, 0, accept_all, 0, &off) == 0 && off == 4 * MIB,
+           "a window spanning all three is offered");
+    expect(linmem_arena_find(pid, 3 * MIB + 4 * KIB, 4 * KIB, 0, accept_all, 0, &off) == -1,
+           "and the union ends where the outer ranges did");
+    linmem_arena_release_pid(pid);
+}
+
 static void test_the_runtime_decides_what_is_free(void) {
     const uint32_t pid = g_next_pid++;
     uint32_t off = 0;
@@ -133,6 +149,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_an_empty_arena_offers_nothing),
         WASMOS_TEST_CASE(test_a_window_fits_only_inside_the_arena),
         WASMOS_TEST_CASE(test_touching_ranges_merge),
+        WASMOS_TEST_CASE(test_a_bridging_range_joins_its_neighbours),
         WASMOS_TEST_CASE(test_the_runtime_decides_what_is_free),
         WASMOS_TEST_CASE(test_the_lowest_offset_wins_across_ranges),
         WASMOS_TEST_CASE(test_the_bias_aligns_the_host_address),

@@ -461,7 +461,8 @@ export declare function dma_unmap_borrow(a0: i32): i32;
 // WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE when any byte lies outside the
 // firmware's ACPI memory (system RAM, device memory, or nothing), or
 // WASMOS_ERR_KERNEL_NO_WINDOW / WASMOS_ERR_KERNEL_MAP_FAILED when no window
-// can be placed or mapped.
+// can be placed or mapped, or WASMOS_ERR_LINMEM_UNTRACKED when the kernel
+// has no room to record another window for the process.
 @external("wasmos", "phys_map")
 export declare function phys_map(a0: i32, a1: i32, a2: i32): i32;
 // Look up the process at enumeration `index`; write its NUL-terminated name into

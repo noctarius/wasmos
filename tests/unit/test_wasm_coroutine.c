@@ -447,6 +447,62 @@ static int test_ipc_future(void) {
     return 0;
 }
 
+/* The callable exports a language binding uses reach the loop: a handler
+ * registered through them hears its message type, an intent sent through them
+ * resolves on its reply, and a cancelled intent's reply reaches no callback. */
+static int g_exported_handled;
+static int g_exported_resolved;
+static void exported_on_message(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    g_exported_handled = msg->arg0;
+}
+static void exported_on_resolve(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    g_exported_resolved = msg->arg0;
+}
+
+static int test_exported_loop_calls(void) {
+    wasmos_sys_event_loop_t loop;
+    int32_t request_id = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    g_exported_handled = 0;
+    g_exported_resolved = 0;
+    wasmos_sys_wasm_event_loop_init(&loop, 55, 900);
+    if (wasmos_sys_wasm_event_register(&loop, 0x7A1, exported_on_message, NULL) != 0) {
+        return __LINE__;
+    }
+    queued_message = (wasmos_ipc_message_t){.type = 0x7A1, .arg0 = 11, .destination = 55};
+    queued_reply = 1;
+    if (wasmos_sys_wasm_event_loop_drain(&loop, 1) != 1 || g_exported_handled != 11) {
+        return __LINE__;
+    }
+    if (wasmos_sys_wasm_intent_send(
+            &loop, 44, 55, 0x123, 1, 2, 3, 4, exported_on_resolve, NULL, &request_id) != 0 ||
+        request_id != 900 || sent_message.request_id != 900 || sent_message.type != 0x123) {
+        return __LINE__;
+    }
+    queued_message = (wasmos_ipc_message_t){.type = 0x280, .request_id = 900, .arg0 = 22};
+    queued_reply = 1;
+    if (wasmos_sys_wasm_event_loop_drain(&loop, 1) != 1 || g_exported_resolved != 22) {
+        return __LINE__;
+    }
+    if (wasmos_sys_wasm_intent_send(
+            &loop, 44, 55, 0x123, 0, 0, 0, 0, exported_on_resolve, NULL, &request_id) != 0) {
+        return __LINE__;
+    }
+    wasmos_sys_wasm_intent_cancel(&loop, request_id);
+    g_exported_resolved = 0;
+    queued_message = (wasmos_ipc_message_t){.type = 0x280, .request_id = request_id, .arg0 = 33};
+    queued_reply = 1;
+    (void)wasmos_sys_wasm_event_loop_drain(&loop, 1);
+    if (g_exported_resolved != 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 static int test_fs_request_future(void) {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_wasm_fs_request_t request;
@@ -933,6 +989,7 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_race_and_all),
     WASMOS_TEST_CASE(test_contracts),
     WASMOS_TEST_CASE(test_ipc_future),
+    WASMOS_TEST_CASE(test_exported_loop_calls),
     WASMOS_TEST_CASE(test_fs_request_future),
     WASMOS_TEST_CASE(test_multiple_waiters),
     WASMOS_TEST_CASE(test_multiple_joiners),

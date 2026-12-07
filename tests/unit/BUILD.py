@@ -790,6 +790,25 @@ def build(b):
         steps.append(
             zig_test(
                 b,
+                "wasm-event-loop",
+                {"coroutine": libc / "zig/coroutine.zig"},
+                unit / "test_wasm_event_loop.zig",
+                c_sources=[
+                    libsys_wasm / "coroutine_wasm.c",
+                    libsys_wasm / "ipc_future_wasm.c",
+                    unit / "stubs_wasm_loop_ipc.c",
+                ],
+                c_flags=[
+                    f"-I{libsys_wasm / 'include'}",
+                    f"-I{libc / 'include'}",
+                    f"-I{drivers / 'include'}",
+                ],
+                deps=["coroutine"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
                 "ipc-call",
                 {"wasmos": libc / "zig/wasmos.zig"},
                 unit / "test_ipc_call.zig",

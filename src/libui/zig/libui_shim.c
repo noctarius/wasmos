@@ -454,14 +454,6 @@ void* libui_zig_alloc_ctx(void) {
     return malloc(sizeof(ui_context_t));
 }
 
-/* Start opening the context as a `w` x `h` window (ui_open, no ready callback):
- * the root exists at once, and the window opens on its loop while the app
- * polls. Returns 0, or -1 when the context could not be set up, in which case
- * the caller still destroys it. */
-int32_t libui_zig_ui_init(void* ctx, int32_t proc_ep, int32_t w, int32_t h) {
-    return ui_open((ui_context_t*)ctx, proc_ep, w, h, NULL, NULL);
-}
-
 /* Destroy the window and free everything the context owns, leaving it zeroed.
  * The ui_context_t allocation itself stays in the arena. */
 void libui_zig_ui_destroy(void* ctx) {
@@ -489,25 +481,6 @@ int32_t libui_zig_peer_gone(const void* ctx) {
 /* Request a repaint on the next drain. */
 void libui_zig_mark_dirty(void* ctx) {
     ui_mark_dirty((ui_context_t*)ctx);
-}
-
-/* Lay out, render and present if the tree is dirty.  Returns 0 on success or
- * when there was nothing to do, -1 when a step failed. */
-int32_t libui_zig_drain(void* ctx) {
-    return ui_loop_drain((ui_context_t*)ctx);
-}
-
-/* Repaint if dirty, then park on the window's loop until messages arrive and
- * handle them (compositor events and libui's own replies). The park is what
- * lets an idle UI sleep instead of polling in a tight loop. Once close has been
- * requested only the repaint runs, which keeps a shutdown loop from parking
- * forever. The drain's result is discarded. */
-void libui_zig_poll_and_drain(void* ctx) {
-    ui_context_t* c = (ui_context_t*)ctx;
-    (void)ui_loop_drain(c);
-    if (!c->close_requested) {
-        (void)wasmos_sys_event_loop_poll(&c->loop, 64);
-    }
 }
 
 /* Component id of the tree root, created by init: a PANEL with vertical
@@ -624,3 +597,137 @@ void libui_zig_set_clickable(void* ctx, int32_t id, int32_t val) {
     if (c)
         c->clickable = val;
 }
+
+/* Event-driven lifecycle (ui_open + on_ready, ui_run, ui_pump) and the window's
+ * loop. The callback types are libui's own; libui.zig declares the context
+ * argument as an opaque pointer, which has the same representation. */
+
+/* ui_open: start opening a `w` x `h` window and return at once. `on_ready`
+ * (may be NULL) runs from the loop once with the open's status. Returns 0, or
+ * -1 when the context could not be set up (on_ready then never runs). */
+int32_t libui_zig_open(void* ctx, int32_t proc_ep, int32_t w, int32_t h, ui_ready_cb_t on_ready,
+                       void* user) {
+    return ui_open((ui_context_t*)ctx, proc_ep, w, h, on_ready, user);
+}
+
+/* ui_run: run the window until it closes. 0 after a close, WASMOS_PEER_GONE
+ * when the compositor or the font service ended, -1 when a present failed. */
+int32_t libui_zig_run(void* ctx) {
+    return ui_run((ui_context_t*)ctx);
+}
+
+/* ui_pump: handle what is queued on the window's loop, then repaint; never
+ * parks. Returns ui_loop_drain()'s result. */
+int32_t libui_zig_pump(void* ctx) {
+    return ui_pump((ui_context_t*)ctx);
+}
+
+/* The window's wasmos_sys_event_loop_t, for the app's own handlers and
+ * intents. */
+void* libui_zig_loop(void* ctx) {
+    return ui_loop((ui_context_t*)ctx);
+}
+
+/* The window's endpoint: the loop receives on it, so it is the source of every
+ * intent sent from that loop. */
+int32_t libui_zig_event_endpoint(const void* ctx) {
+    return ((const ui_context_t*)ctx)->event_endpoint;
+}
+
+/* Install the hook for WASMOS_IPC_HANGUP naming an endpoint other than the
+ * compositor or the font service. ui_open zeroes the context, so this is set
+ * after the open call. */
+void libui_zig_set_hangup(void* ctx,
+                          void (*cb)(struct ui_context* ctx, const wasmos_ipc_message_t* msg)) {
+    ((ui_context_t*)ctx)->on_hangup = cb;
+}
+
+/* Set close_requested, as the compositor's CLOSE_REQUEST does: ui_run
+ * destroys the window and returns once the handler that set it is done. */
+void libui_zig_request_close(void* ctx) {
+    ((ui_context_t*)ctx)->close_requested = 1;
+}
+
+/* Follow service `name` on the window's loop, through the watch set that also
+ * follows "gfx" and "font": `on_bind` runs each time the name is bound to an
+ * endpoint other than the last one reported, `on_fail` (may be NULL) if the
+ * watch ends on its own. The record comes from the shim's arena and is never
+ * freed; it lives as long as the process, like the context. Returns 0, -1 when
+ * the arena is exhausted, or wasmos_sys_svc_watch_start()'s refusal. */
+int32_t libui_zig_watch_service(void* ctx, const char* name, wasmos_sys_svc_bind_fn on_bind,
+                                wasmos_sys_svc_fail_fn on_fail, void* user) {
+    wasmos_sys_svc_watch_t* watch = (wasmos_sys_svc_watch_t*)malloc(sizeof(*watch));
+    if (!watch)
+        return -1;
+    int32_t rc = wasmos_sys_svc_watch_start(
+        &((ui_context_t*)ctx)->watches, watch, name, 0, on_bind, on_fail, user);
+    if (rc != 0)
+        free(watch);
+    return rc;
+}
+
+/* Fonts: ui_component_set_font, ui_font_face and the face metrics. A face
+ * pointer is libui's ui_font_face_t, opaque to Zig; NULL means the window's own
+ * font. */
+int32_t libui_zig_set_font(void* ctx, int32_t id, int32_t font_id, int32_t font_px) {
+    return ui_component_set_font((ui_context_t*)ctx, id, font_id, font_px);
+}
+
+void* libui_zig_font_face(void* ctx, int32_t font_id, int32_t px) {
+    return ui_font_face((ui_context_t*)ctx, font_id, px);
+}
+
+int32_t libui_zig_face_px(const void* ctx, const void* face) {
+    return ui_face_px((const ui_context_t*)ctx, (const ui_font_face_t*)face);
+}
+
+int32_t libui_zig_face_ascent(const void* ctx, const void* face) {
+    return ui_face_ascent((const ui_context_t*)ctx, (const ui_font_face_t*)face);
+}
+
+/* Canvas: creation, its callbacks, keyboard focus, and the draw calls a paint
+ * callback uses (libui_canvas.h, libui_text.h). */
+int32_t libui_zig_create_canvas(void* ctx) {
+    return ui_component_create_canvas((ui_context_t*)ctx);
+}
+
+int32_t libui_zig_set_canvas(void* ctx, int32_t id, ui_canvas_paint_cb_t paint,
+                             ui_canvas_key_cb_t key, void* user) {
+    return ui_component_set_canvas((ui_context_t*)ctx, id, paint, key, user);
+}
+
+int32_t libui_zig_focus(void* ctx, int32_t id) {
+    return ui_component_focus((ui_context_t*)ctx, id);
+}
+
+void libui_zig_fill(void* ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color,
+                    ui_rect_t clip) {
+    ui_canvas_fill((ui_context_t*)ctx, x, y, w, h, color, clip);
+}
+
+void libui_zig_draw_text(void* ctx, const void* face, int32_t x, int32_t y, const char* text,
+                         uint32_t color, ui_rect_t clip) {
+    ui_draw_text_in((ui_context_t*)ctx, (const ui_font_face_t*)face, x, y, text, color, clip);
+}
+
+int32_t libui_zig_measure_text(void* ctx, const void* face, const char* text) {
+    return ui_measure_text_in((ui_context_t*)ctx, (const ui_font_face_t*)face, text);
+}
+
+#ifdef WASMOS_LIBUI_SHIM_TEST_SEAMS
+/* Test seams: run canvas `id`'s render and key operations as a frame and a
+ * focused key press would, without a compositor. Not compiled into a guest. */
+void libui_shim_canvas_paint(void* ctx, int32_t id, ui_rect_t bounds, ui_rect_t clip) {
+    ui_component_t* c = comp(ctx, id);
+    if (c && c->type == UI_COMPONENT_CANVAS)
+        ui_render_canvas((ui_context_t*)ctx, c, bounds, clip, 0);
+}
+
+void libui_shim_canvas_key(void* ctx, int32_t id, uint32_t key, uint32_t flags) {
+    ui_component_t* c = comp(ctx, id);
+    if (c && c->type == UI_COMPONENT_CANVAS) {
+        ((ui_context_t*)ctx)->key_flags = flags;
+        ui_canvas_handle_key((ui_context_t*)ctx, c, key);
+    }
+}
+#endif

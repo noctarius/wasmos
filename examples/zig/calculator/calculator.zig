@@ -6,16 +6,18 @@
 /// the only colour the button renderer reads per component.
 ///
 /// Worth copying for a new libui app:
-///   - `libui.Context.init` takes the process-manager endpoint (startup
-///     argument 0) and returns at once; the window opens while the loop runs;
+///   - `libui.Context.open` takes the process-manager endpoint (startup
+///     argument 0) and returns at once; the window opens while `run` runs,
+///     and the ready callback reports how the open went;
 ///   - components are created detached and linked with `appendChild`, so the
 ///     tree is built explicitly rather than by nesting;
 ///   - `style` writes bg and fg unconditionally and the rest only when
 ///     non-zero, so a partially filled Style keeps the current geometry;
-///   - the event loop is `while (!closeRequested()) pollAndDrain()`, which
-///     blocks in the kernel for each event instead of polling;
-///   - the click callback is a C function pointer and cannot capture, so all
-///     state it touches lives at module scope.
+///   - `run` is the whole event loop: it repaints when dirty and parks in the
+///     kernel between messages, returning once the window has closed;
+///   - callbacks are C function pointers and cannot capture, so all state they
+///     touch lives at module scope; `Context.fromHandle` wraps the context
+///     pointer they receive.
 ///
 /// Arithmetic is fixed-point: values are integers scaled by 1e6, so there is no
 /// float dependency and the display is exact to six fractional digits.
@@ -411,25 +413,32 @@ fn onButtonClick(ctx: *anyopaque, id: i32, user: ?*anyopaque) callconv(.c) void 
             const row = i / 4;
             const col = i % 4;
             g_calc.handle(layout[row][col].action);
-            libui_zig_set_text(ctx, g_display_id, g_calc.displayText());
-            libui_zig_mark_dirty(ctx);
+            var ui = libui.Context.fromHandle(ctx);
+            ui.setText(g_display_id, g_calc.displayText());
+            ui.markDirty();
             return;
         }
     }
 }
 
-// Re-declare the two shim functions used directly in the callback
-// (avoids needing to import libui.zig in the callback, which Zig can't do from
-// within an anyopaque context — the extern fns are linked directly).
-extern fn libui_zig_set_text(ctx: *anyopaque, id: i32, text: [*:0]const u8) callconv(.c) void;
-extern fn libui_zig_mark_dirty(ctx: *anyopaque) callconv(.c) void;
+/// The window's open finished: announce it, or report the step that failed
+/// (libui has then requested close, so `run` returns).
+fn onReady(ctx: *anyopaque, status: i32, user: ?*anyopaque) callconv(.c) void {
+    _ = ctx;
+    _ = user;
+    if (status == 0) {
+        _ = wasmos.stdlib.println("[calculator] ready", .{}) catch {};
+    } else {
+        _ = wasmos.stdlib.println("[calculator] window open failed: {d}", .{status}) catch {};
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
-/// App entry point: self-test the arithmetic, build the window, then run the
-/// event loop until the compositor asks the window to close.
+/// App entry point: self-test the arithmetic, build the window, then run it
+/// until it closes.
 ///
 /// Returns 0 on a clean exit and 1 when the self-test or any bring-up step
 /// fails, in which case nothing is left on screen.
@@ -444,7 +453,7 @@ pub fn main() u8 {
 
     g_calc.init();
 
-    var ui = libui.Context.init(proc_ep, WINDOW_CONTENT_W, WINDOW_CONTENT_H) catch return 1;
+    var ui = libui.Context.open(proc_ep, WINDOW_CONTENT_W, WINDOW_CONTENT_H, onReady, null) catch return 1;
     ui.setTitle("Calculator");
 
     const root = ui.rootId();
@@ -485,17 +494,10 @@ pub fn main() u8 {
     }
 
     ui.markDirty();
-    ui.drain();
-    _ = wasmos.stdlib.println("[calculator] ready", .{}) catch {};
-
-    // Main event loop
-    while (!ui.closeRequested()) {
-        ui.pollAndDrain();
-    }
-
-    // The compositor or the font service ended under the window: an exit
-    // status of its own (main returns u8, so not WASMOS_PEER_GONE itself).
-    const gone = ui.peerGone();
+    // Non-zero when the open failed, a present failed, or the compositor or
+    // the font service ended under the window (main returns u8, so not
+    // WASMOS_PEER_GONE itself).
+    const status = ui.run();
     ui.deinit();
-    return if (gone) 1 else 0;
+    return if (status == 0) 0 else 1;
 }

@@ -51,6 +51,7 @@ NOT_STANDALONE = {
         for part in (
             "breadcrumb",
             "button",
+            "canvas",
             "checkbox",
             "dropdown",
             "label",

@@ -185,10 +185,22 @@ pub struct IpcMessage {
 /// reply, before the future settles.
 pub type IpcReplyStatus = unsafe extern "C" fn(*mut c_void, *const IpcMessage) -> i32;
 
+/// One slot of the event loop's intent or handler table: the layout shared by
+/// `wasmos_sys_intent_t` (key = request id) and `wasmos_sys_handler_t` (key =
+/// message type), 16 of each (`WASMOS_SYS_INTENT_MAX`,
+/// `WASMOS_SYS_HANDLER_MAX`). Owned by the C loop; a binding only reserves the
+/// storage.
+#[repr(C)]
+struct LoopRecord {
+    in_use: i32,
+    key: i32,
+    callback: *const c_void,
+    user: *mut c_void,
+}
+
 /// The IPC demultiplexer: one receive endpoint, a table of in-flight requests
 /// keyed by request id, and a table of per-message-type handlers. Caller-owned
-/// storage matching `wasmos_sys_event_loop_t`; the two word arrays are opaque
-/// storage for the C records.
+/// storage matching `wasmos_sys_event_loop_t` on any pointer width.
 #[repr(C)]
 pub struct EventLoop {
     receiver_endpoint: i32,
@@ -196,8 +208,8 @@ pub struct EventLoop {
     next_request_id: i32,
     default_on_message: Option<unsafe extern "C" fn(*mut c_void, *const IpcMessage)>,
     default_user: *mut c_void,
-    intents: [u32; 64],
-    handlers: [u32; 64],
+    intents: [LoopRecord; 16],
+    handlers: [LoopRecord; 16],
     /// Bound on how long `poll` parks with nothing queued, in milliseconds; 0
     /// parks until a message arrives. A positive value plus `on_timeout` is how
     /// a reactor holds a deadline without driving its own pump.
@@ -269,13 +281,15 @@ unsafe extern "C" {
         values: *mut usize,
         continuations: *mut Continuation,
     ) -> *mut Future;
+    // The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the
+    // libsys header's own wasmos_sys_event_loop_init/poll/drain are static
+    // inline.
+    #[link_name = "wasmos_sys_wasm_event_loop_init"]
     fn wasmos_sys_event_loop_init(
         loop_: *mut EventLoop,
         receiver_endpoint: i32,
         request_id_base: i32,
     );
-    // The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the
-    // libsys header's own wasmos_sys_event_loop_poll/drain are static inline.
     #[link_name = "wasmos_sys_wasm_event_loop_poll"]
     fn wasmos_sys_event_loop_poll(loop_: *mut EventLoop, budget: i32) -> i32;
     #[link_name = "wasmos_sys_wasm_event_loop_drain"]

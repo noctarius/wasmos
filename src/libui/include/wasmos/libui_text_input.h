@@ -10,6 +10,7 @@
  * rectangle the core passes in. */
 static inline void ui_render_text_input(ui_context_t* ctx, const ui_component_t* c,
                                         ui_rect_t draw_bounds, ui_rect_t clip, int32_t offset_y) {
+    const ui_font_face_t* face = ui_component_face(ctx, c);
     (void)offset_y;
     ui_text_data_t* td = (ui_text_data_t*)c->component_data;
     const int32_t active = (ctx->focused_component_id == c->id);
@@ -26,17 +27,18 @@ static inline void ui_render_text_input(ui_context_t* ctx, const ui_component_t*
                       clip);
     ui_stroke_rect_clip(ctx->mapped_base, ctx->width, ctx->height, draw_bounds, 1, outline, clip);
     const int32_t tx = draw_bounds.x + c->padding_px;
-    const int32_t ty = draw_bounds.y + (draw_bounds.h - ctx->font_px) / 2;
-    ui_draw_text_clip(ctx, tx, ty, (td && td->text) ? td->text : "", 0xFFFFFFFFu, clip);
+    const int32_t ty = draw_bounds.y + (draw_bounds.h - ui_face_px(ctx, face)) / 2;
+    ui_draw_text_in(ctx, face, tx, ty, (td && td->text) ? td->text : "", 0xFFFFFFFFu, clip);
     if (active) {
-        const int32_t caret_x = tx + ui_measure_text_width(ctx, (td && td->text) ? td->text : "");
+        const int32_t caret_x =
+            tx + ui_measure_text_in(ctx, face, (td && td->text) ? td->text : "");
         ui_fill_rect_clip(ctx->mapped_base,
                           ctx->width,
                           ctx->height,
                           caret_x,
                           ty - 1,
                           1,
-                          ctx->font_px + 2,
+                          ui_face_px(ctx, face) + 2,
                           0xFFFFFFFFu,
                           clip);
     }

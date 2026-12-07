@@ -432,6 +432,8 @@ TESTS = [
     (RUN, 'test_libui_style', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),
     (RUN, 'test_fs_listing', []),
+    (CC, 'test_libui_window', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_window.c')]),
+    (RUN, 'test_libui_window', []),
     (CC, 'test_heap_native_alloc.o', ['-std=c11', '-Wno-error=c23-extensions', '-Dmalloc=hn_malloc', '-Dfree=hn_free', '-Dcalloc=hn_calloc', '-Drealloc=hn_realloc', "-I" + R('src/drivers/include'), '-c', R('src/libsys/native/heap_native.c')]),
     (CC, 'test_heap_native', [*C11, "-I" + R('src/drivers/include'), R('tests/unit/test_heap_native.c'), 'test_heap_native_alloc.o']),
     (RUN, 'test_heap_native', []),
@@ -787,6 +789,78 @@ def build(b):
                 c_sources=[libsys_wasm / "coroutine_wasm.c"],
                 c_flags=[f"-I{libsys_wasm / 'include'}"],
                 deps=["coroutine"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
+                "wasm-event-loop",
+                {"coroutine": libc / "zig/coroutine.zig"},
+                unit / "test_wasm_event_loop.zig",
+                c_sources=[
+                    libsys_wasm / "coroutine_wasm.c",
+                    libsys_wasm / "ipc_future_wasm.c",
+                    unit / "stubs_wasm_loop_ipc.c",
+                ],
+                c_flags=[
+                    f"-I{libsys_wasm / 'include'}",
+                    f"-I{libc / 'include'}",
+                    f"-I{drivers / 'include'}",
+                ],
+                deps=["coroutine"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
+                "terminal-grid",
+                {"grid": ROOT / "src/utils/terminal/grid.zig"},
+                unit / "test_terminal_grid.zig",
+                deps=["grid"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
+                "terminal-keys",
+                {"keys": ROOT / "src/utils/terminal/keys.zig"},
+                unit / "test_terminal_keys.zig",
+                deps=["keys"],
+            )
+        )
+        # libui.zig imports coroutine.zig by bare name, as the SDK stages them.
+        ui_stage = "zig_libui_test_src"
+        steps += [
+            ["mkdir", "-p", ui_stage],
+            [
+                "cp",
+                ROOT / "src/libui/zig/libui.zig",
+                libc / "zig/coroutine.zig",
+                f"{ui_stage}/",
+            ],
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "libui",
+                {"libui": f"{ui_stage}/libui.zig"},
+                unit / "test_libui_zig.zig",
+                c_sources=[
+                    ROOT / "src/libui/zig/libui_shim.c",
+                    libsys_wasm / "coroutine_wasm.c",
+                    libsys_wasm / "ipc_future_wasm.c",
+                    unit / "stubs_wasm_loop_ipc.c",
+                    unit / "stubs_libui_zig.c",
+                ],
+                c_flags=[
+                    "-fno-builtin",
+                    "-DWASMOS_LIBUI_SHIM_TEST_SEAMS=1",
+                    f"-I{ROOT / 'src/libui/include'}",
+                    f"-I{libsys_wasm / 'include'}",
+                    f"-I{libc / 'include'}",
+                    f"-I{drivers / 'include'}",
+                ],
+                deps=["libui"],
             )
         )
         steps.append(

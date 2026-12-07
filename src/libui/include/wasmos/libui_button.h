@@ -13,6 +13,7 @@
  * Centring costs one text measurement per frame. */
 static inline void ui_render_button(ui_context_t* ctx, const ui_component_t* c,
                                     ui_rect_t draw_bounds, ui_rect_t clip, int32_t offset_y) {
+    const ui_font_face_t* face = ui_component_face(ctx, c);
     (void)offset_y;
     const ui_button_data_t* d = (const ui_button_data_t*)c->component_data;
     if (c->pressed) {
@@ -26,7 +27,7 @@ static inline void ui_render_button(ui_context_t* ctx, const ui_component_t* c,
         ui_fill_component_bg(ctx, c, draw_bounds, d->hover_bg, clip);
     }
     const char* text = (d && d->text.text) ? d->text.text : "";
-    const int32_t tw = text[0] ? ui_measure_text_width(ctx, text) : 0;
+    const int32_t tw = text[0] ? ui_measure_text_in(ctx, face, text) : 0;
     const int32_t icon_px = (d && d->icon != UI_ICON_NONE) ? d->icon_px : 0;
     const int32_t gap = (icon_px > 0 && tw > 0) ? 6 : 0;
     int32_t x = draw_bounds.x + (draw_bounds.w - (icon_px + gap + tw)) / 2;
@@ -41,8 +42,13 @@ static inline void ui_render_button(ui_context_t* ctx, const ui_component_t* c,
         x += icon_px + gap;
     }
     if (tw > 0)
-        ui_draw_text_clip(
-            ctx, x, draw_bounds.y + (draw_bounds.h - ctx->font_px) / 2, text, c->fg_color, clip);
+        ui_draw_text_in(ctx,
+                        face,
+                        x,
+                        draw_bounds.y + (draw_bounds.h - ui_face_px(ctx, face)) / 2,
+                        text,
+                        c->fg_color,
+                        clip);
 }
 
 /* Release op for UI_COMPONENT_BUTTON: fires the application's on_click, if any.

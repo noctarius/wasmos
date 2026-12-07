@@ -6,7 +6,7 @@ static int32_t ipc_future_status(int32_t status) {
 }
 
 /* libsys exposes the event loop as header inlines for C.  Language bindings
- * link against symbols, so these two shims give them callable exports.
+ * link against symbols, so these shims give them callable exports.
  * Both forward verbatim to the inline of the same name minus the `_wasm_`
  * infix, and inherit its contract exactly - including poll()'s parking
  * behaviour when the loop owns a select-set. */
@@ -19,6 +19,32 @@ int32_t wasmos_sys_wasm_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t b
 }
 int32_t wasmos_sys_wasm_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget) {
     return wasmos_sys_event_loop_drain(loop, budget);
+}
+int32_t wasmos_sys_wasm_event_register(wasmos_sys_event_loop_t* loop, int32_t msg_type,
+                                       void (*on_message)(void* user,
+                                                          const wasmos_ipc_message_t* msg),
+                                       void* user) {
+    return wasmos_sys_event_register(loop, msg_type, on_message, user);
+}
+int32_t wasmos_sys_wasm_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoint,
+                                    int32_t source_endpoint, int32_t type, int32_t arg0,
+                                    int32_t arg1, int32_t arg2, int32_t arg3,
+                                    void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg),
+                                    void* user, int32_t* out_request_id) {
+    return wasmos_sys_intent_send(loop,
+                                  destination_endpoint,
+                                  source_endpoint,
+                                  type,
+                                  arg0,
+                                  arg1,
+                                  arg2,
+                                  arg3,
+                                  on_resolve,
+                                  user,
+                                  out_request_id);
+}
+void wasmos_sys_wasm_intent_cancel(wasmos_sys_event_loop_t* loop, int32_t request_id) {
+    wasmos_sys_intent_cancel(loop, request_id);
 }
 
 static void ipc_future_reply(void* user, const wasmos_ipc_message_t* reply) {

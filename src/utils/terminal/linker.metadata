@@ -1,0 +1,44 @@
+version = 1
+
+[package]
+name = "terminal"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# Link-time memory in bytes (docs/toolchain.md); omitted keys take the defaults.
+# Zig declares its own initial memory from the binary's live data, and the
+# overlay mapper places the window's framebuffer ABOVE it, so the declared
+# minimum leaves room for that mapping.
+[link]
+initial_memory = 4194304
+max_memory = 4194304
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+# The terminal starts the shell (cli.wap), and a process may start a package
+# holding a capability only if it holds that capability itself (or
+# spawn.grant). So the terminal holds exactly the shell's capabilities
+# (src/services/cli/linker.metadata), as the vt does for the shells it starts
+# (docs/architecture/10-capability-and-policy.md, "Signed Packages").
+[[capabilities]]
+name = "system.control"
+flags = 0
+
+[[capabilities]]
+name = "svc.control"
+flags = 0
+
+[[capabilities]]
+name = "keyring.admin"
+flags = 0
+
+[[capabilities]]
+name = "fs.inspect"
+flags = 0

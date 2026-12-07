@@ -2530,6 +2530,18 @@ linked feature documents for rationale and rollout plans.
   the compositor is not showing and swaps on a successful present, so no
   half-drawn or text-less frame reaches the screen (the compositor returns a
   replaced buffer to `allocated`, which makes the flip possible).
+- libui fonts are per component: a component names a `FONT_ID_*` and a pixel
+  size, each inherited from its parent when unset, and the window holds one
+  face per (font, size), opened on first use; a refused face draws in the
+  window's own font. A `CANVAS` component is painted by the application's
+  callback with the clip narrowed to the canvas and receives keys while
+  focused (`libui_canvas.h`, `tests/unit/test_libui_window.c`). The Zig
+  binding (`src/libui/zig/libui.zig`) has the event-driven surface the C
+  apps use -- `open` with a ready callback, `run`, `pump`, the window's
+  `EventLoop` for the app's own handlers and intents, faces, the canvas and
+  its draw calls -- over the shim, tested on the host by
+  `tests/unit/test_libui_zig.zig`; the calculator uses it. libsys exports the
+  loop's register / intent-send / intent-cancel for language bindings.
 - Font handles are freed when the client that opened them ends (the kernel's
   `WASMOS_IPC_HANGUP` for its endpoint), and the handle table grows on the
   service's native heap instead of stopping at 16. Before, every window ever

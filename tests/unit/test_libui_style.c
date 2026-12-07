@@ -437,14 +437,14 @@ static void test_a_narrow_breadcrumb_keeps_the_root_and_the_deepest(void) {
     /* Root 28, then three 12 px names each behind a 16 px chevron: 112 px in
      * all. 110 px fits the root, a chevron, an ellipsis (10), and two names
      * behind their chevrons. */
-    const int32_t n = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 110, segs, 8, &elided, 10);
+    const int32_t n = ui_breadcrumb_layout(&g_ctx, NULL, "/a/b/c", 0, 110, segs, 8, &elided, 10);
     expect(elided == 1, "a path too wide is elided");
     expect(n == 3 && segs[0].level == 0 && segs[1].level == 2 && segs[2].level == 3,
            "keeping the root and the deepest segments");
     expect(segs[1].x == 28 + 16 + 10 + 16, "after the ellipsis and its chevron");
-    const int32_t one = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 90, segs, 8, &elided, 10);
+    const int32_t one = ui_breadcrumb_layout(&g_ctx, NULL, "/a/b/c", 0, 90, segs, 8, &elided, 10);
     expect(one == 2 && segs[1].level == 3, "narrower still, only the deepest stays");
-    const int32_t all = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 200, segs, 8, &elided, 10);
+    const int32_t all = ui_breadcrumb_layout(&g_ctx, NULL, "/a/b/c", 0, 200, segs, 8, &elided, 10);
     expect(all == 4 && elided == 0, "a path that fits is drawn whole");
     teardown();
 }
@@ -479,7 +479,7 @@ static void test_the_deepest_segment_stays_visible_when_little_fits(void) {
     setup();
     ui_breadcrumb_seg_t segs[8];
     int32_t elided = 0;
-    const int32_t n = ui_breadcrumb_layout(&g_ctx, "/a/b/c", 0, 60, segs, 8, &elided, 10);
+    const int32_t n = ui_breadcrumb_layout(&g_ctx, NULL, "/a/b/c", 0, 60, segs, 8, &elided, 10);
     expect(n >= 1 && segs[n - 1].level == 3, "the deepest segment is laid out");
     expect(segs[n - 1].x + segs[n - 1].w <= 60, "inside the width it was given");
     teardown();

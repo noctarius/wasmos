@@ -542,6 +542,24 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
                                             wasmos_sys_svc_await_t* await, const char* name,
                                             int32_t timeout_ms);
 
+/* Callable exports of the event-loop inlines above, for language bindings,
+ * which link against symbols (ipc_future_wasm.c). Each forwards to the inline
+ * of the same name without `_wasm_` and has exactly its contract. */
+void wasmos_sys_wasm_event_loop_init(wasmos_sys_event_loop_t* loop, int32_t endpoint,
+                                     int32_t request_id_base);
+int32_t wasmos_sys_wasm_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t budget);
+int32_t wasmos_sys_wasm_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget);
+int32_t wasmos_sys_wasm_event_register(wasmos_sys_event_loop_t* loop, int32_t msg_type,
+                                       void (*on_message)(void* user,
+                                                          const wasmos_ipc_message_t* msg),
+                                       void* user);
+int32_t wasmos_sys_wasm_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoint,
+                                    int32_t source_endpoint, int32_t type, int32_t arg0,
+                                    int32_t arg1, int32_t arg2, int32_t arg3,
+                                    void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg),
+                                    void* user, int32_t* out_request_id);
+void wasmos_sys_wasm_intent_cancel(wasmos_sys_event_loop_t* loop, int32_t request_id);
+
 /* Zero the record and put its future back in the pending state, with
  * `reply_status` (optional; NULL accepts every reply) as the resolve/reject
  * decision. Required before the first send and before every reuse. */

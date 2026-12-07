@@ -9,6 +9,7 @@
  * theme colours, not the component's bg/border colours. */
 static inline void ui_render_checkbox(ui_context_t* ctx, const ui_component_t* c,
                                       ui_rect_t draw_bounds, ui_rect_t clip, int32_t offset_y) {
+    const ui_font_face_t* face = ui_component_face(ctx, c);
     (void)offset_y;
     ui_checkbox_data_t* d = (ui_checkbox_data_t*)c->component_data;
     const int32_t box = draw_bounds.h > 16 ? 16 : draw_bounds.h - 4;
@@ -34,12 +35,13 @@ static inline void ui_render_checkbox(ui_context_t* ctx, const ui_component_t* c
                           0xFF66CC88u,
                           clip);
     }
-    ui_draw_text_clip(ctx,
-                      bx + box + 8,
-                      draw_bounds.y + (draw_bounds.h - ctx->font_px) / 2,
-                      (d && d->text.text) ? d->text.text : "",
-                      c->fg_color,
-                      clip);
+    ui_draw_text_in(ctx,
+                    face,
+                    bx + box + 8,
+                    draw_bounds.y + (draw_bounds.h - ui_face_px(ctx, face)) / 2,
+                    (d && d->text.text) ? d->text.text : "",
+                    c->fg_color,
+                    clip);
 }
 
 /* Component-owned toggle for checkbox (before its on_click).

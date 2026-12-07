@@ -34,9 +34,10 @@ typedef struct {
  * root and the first visible deeper one were dropped to fit. Segments whose
  * text is not in the run cache yet measure 0 wide; the frame that has them lays
  * out again. */
-static inline int32_t ui_breadcrumb_layout(ui_context_t* ctx, const char* path, int32_t x0,
-                                           int32_t max_w, ui_breadcrumb_seg_t* out, int32_t cap,
-                                           int32_t* elided, int32_t ellipsis_w) {
+static inline int32_t ui_breadcrumb_layout(ui_context_t* ctx, const ui_font_face_t* face,
+                                           const char* path, int32_t x0, int32_t max_w,
+                                           ui_breadcrumb_seg_t* out, int32_t cap, int32_t* elided,
+                                           int32_t ellipsis_w) {
     int32_t n = 0;
     *elided = 0;
     if (cap <= 0)
@@ -59,8 +60,12 @@ static inline int32_t ui_breadcrumb_layout(ui_context_t* ctx, const char* path, 
         memcpy(name, path + start, (size_t)seg_len);
         name[seg_len] = '\0';
         level++;
-        out[n++] = (ui_breadcrumb_seg_t){
-            level, start, seg_len, 0, ui_measure_text_width(ctx, name) + 2 * UI_BREADCRUMB_SEG_PAD};
+        out[n++] =
+            (ui_breadcrumb_seg_t){level,
+                                  start,
+                                  seg_len,
+                                  0,
+                                  ui_measure_text_in(ctx, face, name) + 2 * UI_BREADCRUMB_SEG_PAD};
     }
     /* Each segment after the root is preceded by a chevron. */
     const int32_t chevron_w = UI_BREADCRUMB_ICON;
@@ -126,8 +131,10 @@ static inline int32_t ui_breadcrumb_with_layout(ui_context_t* ctx, const ui_comp
             return -1;
     }
     int32_t elided = 0;
-    const int32_t ellipsis_w = ui_measure_text_width(ctx, "...");
+    const ui_font_face_t* face = ui_component_face(ctx, c);
+    const int32_t ellipsis_w = ui_measure_text_in(ctx, face, "...");
     const int32_t n = ui_breadcrumb_layout(ctx,
+                                           face,
                                            path,
                                            r.x + UI_BREADCRUMB_PAD,
                                            r.w - 2 * UI_BREADCRUMB_PAD,
@@ -178,7 +185,8 @@ static inline int32_t ui_breadcrumb_paint(ui_context_t* ctx, const ui_component_
     const int32_t fill_h = p->bounds.h - 8;
     const int32_t fill_y = p->bounds.y + 4;
     const int32_t icon_y = p->bounds.y + (p->bounds.h - UI_BREADCRUMB_ICON) / 2;
-    const int32_t text_y = p->bounds.y + (p->bounds.h - ctx->font_px) / 2;
+    const ui_font_face_t* face = ui_component_face(ctx, c);
+    const int32_t text_y = p->bounds.y + (p->bounds.h - ui_face_px(ctx, face)) / 2;
     const uint32_t muted = d && d->muted_fg ? d->muted_fg : c->fg_color;
     char name[128];
     for (int32_t i = 0; i < count; ++i) {
@@ -187,7 +195,7 @@ static inline int32_t ui_breadcrumb_paint(ui_context_t* ctx, const ui_component_
         if (i > 0) {
             int32_t cx = s->x - UI_BREADCRUMB_ICON;
             if (i == 1 && elided) {
-                const int32_t ew = ui_measure_text_width(ctx, "...");
+                const int32_t ew = ui_measure_text_in(ctx, face, "...");
                 (void)ui_draw_icon(ctx,
                                    UI_ICON_CHEVRON_RIGHT,
                                    cx - ew - UI_BREADCRUMB_ICON,
@@ -195,7 +203,7 @@ static inline int32_t ui_breadcrumb_paint(ui_context_t* ctx, const ui_component_
                                    UI_BREADCRUMB_ICON,
                                    muted,
                                    p->clip);
-                ui_draw_text_clip(ctx, cx - ew, text_y, "...", muted, p->clip);
+                ui_draw_text_in(ctx, face, cx - ew, text_y, "...", muted, p->clip);
             }
             (void)ui_draw_icon(
                 ctx, UI_ICON_CHEVRON_RIGHT, cx, icon_y, UI_BREADCRUMB_ICON, muted, p->clip);
@@ -224,7 +232,7 @@ static inline int32_t ui_breadcrumb_paint(ui_context_t* ctx, const ui_component_
         }
         memcpy(name, path + s->start, (size_t)s->len);
         name[s->len] = '\0';
-        ui_draw_text_clip(ctx, s->x + UI_BREADCRUMB_SEG_PAD, text_y, name, color, p->clip);
+        ui_draw_text_in(ctx, face, s->x + UI_BREADCRUMB_SEG_PAD, text_y, name, color, p->clip);
     }
     return 0;
 }

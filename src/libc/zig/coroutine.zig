@@ -272,18 +272,28 @@ pub const IpcMessage = extern struct {
 /// reply, before the future settles.
 pub const IpcReplyStatus = *const fn (?*anyopaque, *const IpcMessage) callconv(.c) i32;
 
+/// One slot of the event loop's intent or handler table: the layout shared by
+/// wasmos_sys_intent_t (key = request id) and wasmos_sys_handler_t (key =
+/// message type), 16 of each (WASMOS_SYS_INTENT_MAX, WASMOS_SYS_HANDLER_MAX).
+/// Owned by the C loop; a binding only reserves the storage.
+pub const LoopRecord = extern struct {
+    in_use: i32 = 0,
+    key: i32 = 0,
+    callback: ?*const anyopaque = null,
+    user: ?*anyopaque = null,
+};
+
 /// The IPC demultiplexer: one receive endpoint, a table of in-flight requests
 /// keyed by request id, and a table of per-message-type handlers. Caller-owned
-/// and layout-compatible with wasmos_sys_event_loop_t; the intents/handlers word
-/// arrays are opaque storage for the C records.
+/// and layout-compatible with wasmos_sys_event_loop_t on any pointer width.
 pub const EventLoop = extern struct {
     receiver_endpoint: i32 = 0,
     select_id: i32 = 0,
     next_request_id: i32 = 0,
     default_on_message: ?*const anyopaque = null,
     default_user: ?*anyopaque = null,
-    intents: [64]u32 = [_]u32{0} ** 64,
-    handlers: [64]u32 = [_]u32{0} ** 64,
+    intents: [16]LoopRecord = [_]LoopRecord{.{}} ** 16,
+    handlers: [16]LoopRecord = [_]LoopRecord{.{}} ** 16,
     /// Bound on how long `poll` parks with nothing queued, in milliseconds; 0
     /// parks until a message arrives. A positive value plus `on_timeout` is how
     /// a reactor holds a deadline without driving its own pump.
@@ -300,7 +310,7 @@ pub const EventLoop = extern struct {
     /// non-blocking drain. Bases must not collide between loops in one process,
     /// since the request id is what routes a reply to its intent.
     pub fn init(self: *EventLoop, receiver_endpoint: i32, request_id_base: i32) void {
-        wasmos_sys_event_loop_init(self, receiver_endpoint, request_id_base);
+        wasmos_sys_wasm_event_loop_init(self, receiver_endpoint, request_id_base);
     }
     /// Dispatches up to `budget` messages (0 means 1) and returns how many were
     /// handled. A message matching an in-flight request id resolves that intent,
@@ -316,7 +326,29 @@ pub const EventLoop = extern struct {
     pub fn drain(self: *EventLoop, budget: i32) i32 {
         return wasmos_sys_wasm_event_loop_drain(self, budget);
     }
+    /// Registers (or replaces) the handler for messages of `msg_type` that no
+    /// in-flight request claims. Returns 0, or -1 for a null handler or a full
+    /// handler table.
+    pub fn register(self: *EventLoop, msg_type: i32, on_message: MessageFn, user: ?*anyopaque) i32 {
+        return wasmos_sys_wasm_event_register(self, msg_type, on_message, user);
+    }
+    /// Sends a request from `source` to `destination` and registers
+    /// `on_resolve` for the reply carrying its request id, which goes to
+    /// `request_id` when not null. Never waits: the reply arrives through
+    /// `poll`/`drain`. Returns 0, or -1 for a null callback, a full intent
+    /// table or a failed send, after which no callback runs.
+    pub fn intentSend(self: *EventLoop, destination: i32, source: i32, msg_type: i32, args: [4]i32, on_resolve: MessageFn, user: ?*anyopaque, request_id: ?*i32) i32 {
+        return wasmos_sys_wasm_intent_send(self, destination, source, msg_type, args[0], args[1], args[2], args[3], on_resolve, user, request_id);
+    }
+    /// Forgets the request `request_id`, so its reply reaches no callback.
+    pub fn intentCancel(self: *EventLoop, request_id: i32) void {
+        wasmos_sys_wasm_intent_cancel(self, request_id);
+    }
 };
+
+/// A loop handler: `user` as registered, and the message. Runs from
+/// `EventLoop.poll`/`drain` on the caller's stack.
+pub const MessageFn = *const fn (?*anyopaque, *const IpcMessage) callconv(.c) void;
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`
 /// re-arms it, `send` refuses while the previous round trip is live, and the
@@ -395,12 +427,15 @@ extern fn wasmos_promise_reject(*Promise, i32) bool;
 extern fn wasmos_future_then(*Runtime, *Future, *Continuation, ?SuccessCallback, ?ErrorCallback, ?*anyopaque) ?*Future;
 extern fn wasmos_future_race(*Runtime, *FutureGroup, [*]const *Future, usize, [*]Continuation) ?*Future;
 extern fn wasmos_future_all(*Runtime, *FutureGroup, [*]const *Future, usize, [*]usize, [*]Continuation) ?*Future;
-extern fn wasmos_sys_event_loop_init(*EventLoop, i32, i32) void;
+extern fn wasmos_sys_wasm_event_loop_init(*EventLoop, i32, i32) void;
 // The C bridge's exported names (src/libsys/wasm/ipc_future_wasm.c); the libsys
 // header's own wasmos_sys_event_loop_poll/drain are static inline and not
 // linkable.
 extern fn wasmos_sys_wasm_event_loop_poll(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_drain(*EventLoop, i32) i32;
+extern fn wasmos_sys_wasm_event_register(*EventLoop, i32, MessageFn, ?*anyopaque) i32;
+extern fn wasmos_sys_wasm_intent_send(*EventLoop, i32, i32, i32, i32, i32, i32, i32, MessageFn, ?*anyopaque, ?*i32) i32;
+extern fn wasmos_sys_wasm_intent_cancel(*EventLoop, i32) void;
 extern fn wasmos_sys_wasm_ipc_future_init(*IpcFuture, ?IpcReplyStatus, ?*anyopaque) void;
 extern fn wasmos_sys_wasm_ipc_future_send(*EventLoop, *IpcFuture, i32, i32, i32, i32, i32, i32, i32, *i32) ?*Future;
 extern fn wasmos_sys_wasm_ipc_future_cancel(*IpcFuture, i32) void;

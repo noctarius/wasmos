@@ -65,6 +65,7 @@ static inline ui_component_t* ui_menu_item_child_at_row(ui_context_t* ctx, const
  * does not descend. */
 static inline void ui_render_menu_item(ui_context_t* ctx, const ui_component_t* c,
                                        ui_rect_t draw_bounds, ui_rect_t clip, int32_t offset_y) {
+    const ui_font_face_t* face = ui_component_face(ctx, c);
     (void)offset_y;
     ui_menu_item_data_t* d = (ui_menu_item_data_t*)c->component_data;
     if (d && (d->dropdown_open || c->pressed)) {
@@ -78,12 +79,13 @@ static inline void ui_render_menu_item(ui_context_t* ctx, const ui_component_t* 
                           0xFF2A4060u,
                           clip);
     }
-    ui_draw_text_clip(ctx,
-                      draw_bounds.x + (c->padding_px > 0 ? c->padding_px : 8),
-                      draw_bounds.y + (draw_bounds.h - ctx->font_px) / 2,
-                      (d && d->text.text) ? d->text.text : "",
-                      c->fg_color ? c->fg_color : 0xFFDDE8F0u,
-                      clip);
+    ui_draw_text_in(ctx,
+                    face,
+                    draw_bounds.x + (c->padding_px > 0 ? c->padding_px : 8),
+                    draw_bounds.y + (draw_bounds.h - ui_face_px(ctx, face)) / 2,
+                    (d && d->text.text) ? d->text.text : "",
+                    c->fg_color ? c->fg_color : 0xFFDDE8F0u,
+                    clip);
     /* Only the bar/row label is drawn here; the popup has its own window. */
 }
 
@@ -168,7 +170,7 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
     ui_fill_rect(d->popup_base, d->popup_w, d->popup_h, 0, 0, d->popup_w, d->popup_h, 0xFF1A2840u);
     ui_stroke_rect_clip(d->popup_base, d->popup_w, d->popup_h, full, 1, 0xFF4A6080u, full);
 
-    /* ui_draw_text_clip() always draws into ctx->mapped_base at ctx->width x
+    /* ui_draw_text_in() always draws into ctx->mapped_base at ctx->width x
      * ctx->height, so point the context at the popup framebuffer for the
      * duration and restore it before returning. */
     uint8_t* saved_base = ctx->mapped_base;
@@ -211,11 +213,13 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
 
         const ui_menu_item_data_t* cd = (const ui_menu_item_data_t*)child->component_data;
         const char* label = (cd && cd->text.text) ? cd->text.text : "";
-        ui_draw_text_clip(ctx, 8, row_y + (item_h - ctx->font_px) / 2, label, 0xFFFFFFFFu, full);
+        /* Each row is a child component and draws in that child's face. */
+        const ui_font_face_t* face = ui_component_face(ctx, child);
+        const int32_t text_y = row_y + (item_h - ui_face_px(ctx, face)) / 2;
+        ui_draw_text_in(ctx, face, 8, text_y, label, 0xFFFFFFFFu, full);
 
         if (child->first_child_id > 0) {
-            ui_draw_text_clip(
-                ctx, d->popup_w - 14, row_y + (item_h - ctx->font_px) / 2, ">", 0xFFAABBCCu, full);
+            ui_draw_text_in(ctx, face, d->popup_w - 14, text_y, ">", 0xFFAABBCCu, full);
         }
 
         ++row;

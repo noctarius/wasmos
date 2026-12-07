@@ -1,0 +1,181 @@
+//! Zig binding tests for libui (src/libui/zig/libui.zig) over the real C shim
+//! (src/libui/zig/libui_shim.c, libui compiled in) and the real libsys event
+//! loop, with a scripted transport (stubs_wasm_loop_ipc.c, stubs_libui_zig.c).
+//!
+//! The binding re-declares libui's callback types and ui_rect_t in Zig and
+//! hands the window's loop out as a coroutine.zig EventLoop, so a drifted
+//! declaration shows up here as a callback that never runs or a garbled
+//! value: an opened window answers on its own endpoint, a canvas's paint
+//! callback receives its bounds and clip by value and its key callback the
+//! packed key and its flags, focus goes only to a kind that takes keys, faces are one per
+//! (font, size), a handler registered on the window's loop from Zig hears its
+//! message when the window is pumped, as does the app's hangup hook, a watched
+//! service's bind reaches the app with its endpoint, and an app's close
+//! request is seen as one.
+//!
+//! The open never completes (the service watches never report), so nothing
+//! here draws; drawing is covered by tests/unit/test_libui_window.c.
+const std = @import("std");
+const libui = @import("libui");
+
+extern fn libui_shim_arena_reset() void;
+extern fn libui_shim_canvas_paint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect) void;
+extern fn libui_shim_canvas_key(ctx: *anyopaque, id: i32, key: u32, flags: u32) void;
+extern fn stub_ipc_queue(msg_type: i32, request_id: i32, arg0: i32) void;
+extern fn stub_ui_endpoint() i32;
+extern fn stub_hangup_type() i32;
+extern fn stub_svc_watched_name() [*:0]const u8;
+extern fn stub_svc_bind(endpoint: i32) void;
+
+const Seen = struct {
+    painted: i32 = 0,
+    bounds: libui.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    clip: libui.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    key: u32 = 0,
+    key_flags: u32 = 0,
+    key_id: i32 = 0,
+    message: i32 = 0,
+    bound: i32 = 0,
+};
+
+var g_hangup_endpoint: i32 = 0;
+
+fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user: ?*anyopaque) callconv(.c) void {
+    _ = ctx;
+    _ = id;
+    const s: *Seen = @ptrCast(@alignCast(user.?));
+    s.painted += 1;
+    s.bounds = bounds;
+    s.clip = clip;
+}
+
+fn onKey(ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) callconv(.c) void {
+    _ = ctx;
+    const s: *Seen = @ptrCast(@alignCast(user.?));
+    s.key = key;
+    s.key_flags = flags;
+    s.key_id = id;
+}
+
+fn onMessage(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
+    const s: *Seen = @ptrCast(@alignCast(user.?));
+    s.message = msg.arg0;
+}
+
+fn onBound(user: ?*anyopaque, watch: *anyopaque, endpoint: i32) callconv(.c) void {
+    _ = watch;
+    const s: *Seen = @ptrCast(@alignCast(user.?));
+    s.bound = endpoint;
+}
+
+fn onHangup(ctx: *anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
+    _ = ctx;
+    g_hangup_endpoint = msg.arg0;
+}
+
+fn openWindow() !libui.Context {
+    libui_shim_arena_reset();
+    return libui.Context.open(5, 320, 200, null, null);
+}
+
+test "an opened window has a root and answers on its own endpoint" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    try std.testing.expect(ui.rootId() > 0);
+    try std.testing.expectEqual(stub_ui_endpoint(), ui.eventEndpoint());
+    try std.testing.expect(!ui.closeRequested());
+}
+
+test "a canvas paints with its bounds and the clip narrowed to them" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    var seen: Seen = .{};
+    const canvas = try ui.createCanvas();
+    try std.testing.expect(ui.setCanvas(canvas, onPaint, onKey, &seen));
+    libui_shim_canvas_paint(ui.handle, canvas, .{ .x = 10, .y = 20, .w = 100, .h = 50 }, .{ .x = 0, .y = 30, .w = 400, .h = 400 });
+    try std.testing.expectEqual(@as(i32, 1), seen.painted);
+    try std.testing.expectEqual(libui.Rect{ .x = 10, .y = 20, .w = 100, .h = 50 }, seen.bounds);
+    try std.testing.expectEqual(libui.Rect{ .x = 10, .y = 30, .w = 100, .h = 40 }, seen.clip);
+}
+
+test "a canvas's key callback gets the packed key and its flags" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    var seen: Seen = .{};
+    const canvas = try ui.createCanvas();
+    try std.testing.expect(ui.setCanvas(canvas, null, onKey, &seen));
+    libui_shim_canvas_key(ui.handle, canvas, 0x2E63, libui.KeyFlag.down | libui.KeyFlag.ctrl);
+    try std.testing.expectEqual(canvas, seen.key_id);
+    try std.testing.expectEqual(@as(u32, 'c'), libui.keyChar(seen.key));
+    try std.testing.expectEqual(@as(u32, 0x2E), libui.keyScancode(seen.key));
+    try std.testing.expect((seen.key_flags & libui.KeyFlag.ctrl) != 0);
+}
+
+test "setCanvas refuses a component that is not a canvas" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    const label = try ui.createLabel();
+    try std.testing.expect(!ui.setCanvas(label, onPaint, null, null));
+}
+
+test "focus goes to a canvas and can be cleared, never to a label" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    const canvas = try ui.createCanvas();
+    const label = try ui.createLabel();
+    try std.testing.expect(ui.focus(canvas));
+    try std.testing.expect(!ui.focus(label));
+    try std.testing.expect(ui.focus(0));
+}
+
+test "one face per font and size, measured before it opens" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    const mono = ui.fontFace(2, 16) orelse return error.NoFace;
+    try std.testing.expectEqual(mono, ui.fontFace(2, 16).?);
+    try std.testing.expect(ui.fontFace(2, 18).? != mono);
+    try std.testing.expect(ui.fontFace(0, 16) == null);
+    try std.testing.expectEqual(@as(i32, 16), ui.facePx(mono));
+    try std.testing.expectEqual(@as(i32, 12), ui.faceAscent(mono));
+    try std.testing.expectEqual(@as(i32, 14), ui.facePx(null));
+    try std.testing.expect(ui.setFont(ui.rootId(), 2, 16));
+    try std.testing.expect(!ui.setFont(9999, 2, 16));
+}
+
+test "a handler registered on the window's loop hears its message on pump" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    var seen: Seen = .{};
+    try std.testing.expectEqual(@as(i32, 0), ui.eventLoop().register(0x7A2, onMessage, &seen));
+    stub_ipc_queue(0x7A2, 0, 41);
+    _ = ui.pump();
+    try std.testing.expectEqual(@as(i32, 41), seen.message);
+}
+
+test "a hangup of the app's own peer reaches the hangup hook" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    g_hangup_endpoint = 0;
+    ui.setHangupCallback(onHangup);
+    stub_ipc_queue(stub_hangup_type(), 0, 63);
+    _ = ui.pump();
+    try std.testing.expectEqual(@as(i32, 63), g_hangup_endpoint);
+}
+
+test "a watched service's bind reaches the app with its endpoint" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    var seen: Seen = .{};
+    try std.testing.expect(ui.watchService("vt", onBound, null, &seen));
+    try std.testing.expectEqualStrings("vt", std.mem.span(stub_svc_watched_name()));
+    stub_svc_bind(31);
+    try std.testing.expectEqual(@as(i32, 31), seen.bound);
+}
+
+test "an app's close request is seen as one" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    try std.testing.expect(!ui.closeRequested());
+    ui.requestClose();
+    try std.testing.expect(ui.closeRequested());
+}

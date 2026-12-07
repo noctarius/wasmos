@@ -25,4 +25,5 @@ def build(b):
         "trust",
         "lsipc",
         "lsof",
+        "terminal",
     )

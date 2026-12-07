@@ -324,7 +324,7 @@ static ui_rect_t fb_clip(void) {
 
 static void icon_teardown(void) {
     ui_text_cache_clear(&g_ctx);
-    ui_icon_faces_free(&g_ctx);
+    ui_font_faces_free(&g_ctx);
 }
 
 static void test_an_icon_opens_its_face_and_then_draws_centred(void) {
@@ -386,7 +386,7 @@ static void test_a_face_waits_for_the_window_font(void) {
     expect(rc == WASMOS_ERR_NONE && g_sent_count == 0,
            "no face is opened before the window's font is open");
     g_ctx.font_handle = FONT_HANDLE;
-    ui_icon_faces_open(&g_ctx);
+    ui_font_faces_open(&g_ctx);
     expect(g_sent_count == 1 && g_sent[0].type == FONT_IPC_OPEN_FONT_REQ,
            "the window's font opening opens the faces asked for");
     icon_teardown();

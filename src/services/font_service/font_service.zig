@@ -963,12 +963,12 @@ fn handle_font_ipc_message(msg: *const c.nd_ipc_message_t) void {
         c.FONT_IPC_GET_METRICS_REQ => handle_get_metrics(msg),
         c.FONT_IPC_MEASURE_GLYPH_REQ => handle_measure_text(msg),
         c.FONT_IPC_RASTER_GLYPH_INTO_REQ => handle_raster_text_into(msg),
-        // font-service is itself an FS client; stray FS reply/error/stream
+        // font-service is itself an FS client; stray FS reply/error
         // messages (e.g. a late or unmatched fs-manager reply) can land on this
         // endpoint out-of-band. Drop them silently — they are not requests, so
         // warning + replying UNSUPPORTED only spams the log and can feed a reply
         // loop back to fs-manager.
-        c.FS_IPC_RESP, c.FS_IPC_STREAM, c.FS_IPC_ERROR => {},
+        c.FS_IPC_RESP, c.FS_IPC_ERROR => {},
         c.WASMOS_IPC_HANGUP => release_client_handles(msg.arg0),
         else => {
             logHex32("[font] warning: unhandled event type ", msg.type);

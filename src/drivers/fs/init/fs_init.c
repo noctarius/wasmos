@@ -6,6 +6,7 @@
 #include "stdio.h"
 #include "string.h"
 #include "wasmos/api.h"
+#include "wasmos/fs_listing.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
@@ -316,48 +317,30 @@ static initfs_fd_t* initfs_fd_lookup(int32_t fd) {
     return &g_open_files[fd - 3];
 }
 
-static int emit_stream_text(int32_t source, int32_t req_id, const char* text) {
-    int32_t len = (int32_t)strlen(text);
-    for (int32_t pos = 0; pos < len;) {
-        int32_t a0 = (int32_t)(uint8_t)text[pos++];
-        int32_t a1 = (pos < len) ? (int32_t)(uint8_t)text[pos++] : 0;
-        int32_t a2 = (pos < len) ? (int32_t)(uint8_t)text[pos++] : 0;
-        int32_t a3 = (pos < len) ? (int32_t)(uint8_t)text[pos++] : 0;
-        if (wasmos_ipc_send(source, g_fs_endpoint, FS_IPC_STREAM, req_id, a0, a1, a2, a3) != 0) {
-            return -1;
-        }
-    }
-    return 0;
-}
-
-/* Stream the entries of `dir` (an index into g_dirs; 0 is the image root).
+/* Offer the entries of `dir` (an index into g_dirs; 0 is the image root) to
+ * `listing`: subdirectories first, then files, each in table order -- the
+ * order the listing's cursor counts in.
  *
  * The directory is the one the request named, not one this driver remembers:
  * fs-manager owns the working directory and resolves it to a path before
- * forwarding, so a listing depends on the request alone.
- *
- * Returns WASMOS_ERR_NONE, or the packed reason the listing could not be sent. */
-static wasmos_error_code_t emit_init_listing(int32_t source, int32_t req_id, int32_t cwd_dir) {
-    char line[INITFS_PATH_MAX + 4];
+ * forwarding, so a listing depends on the request alone. */
+static void offer_init_listing(fs_listing_t* listing, int32_t dir) {
     for (int32_t i = 0; i < g_dir_count; ++i) {
-        if (!g_dirs[i].in_use || i == 0 || g_dirs[i].parent_index != cwd_dir) {
+        if (!g_dirs[i].in_use || i == 0 || g_dirs[i].parent_index != dir) {
             continue;
         }
-        snprintf(line, sizeof(line), "%s/\n", g_dirs[i].name);
-        if (emit_stream_text(source, req_id, line) != 0) {
-            return WASMOS_ERR_FS_REPLY_SEND;
+        if (!fs_listing_add(listing, g_dirs[i].name, (uint32_t)strlen(g_dirs[i].name), 1)) {
+            return;
         }
     }
     for (int32_t i = 0; i < g_file_count; ++i) {
-        if (!g_files[i].in_use || g_files[i].dir_index != cwd_dir) {
+        if (!g_files[i].in_use || g_files[i].dir_index != dir) {
             continue;
         }
-        snprintf(line, sizeof(line), "%s\n", g_files[i].name);
-        if (emit_stream_text(source, req_id, line) != 0) {
-            return WASMOS_ERR_FS_REPLY_SEND;
+        if (!fs_listing_add(listing, g_files[i].name, (uint32_t)strlen(g_files[i].name), 0)) {
+            return;
         }
     }
-    return WASMOS_ERR_NONE;
 }
 
 /* Resolve `path` to an index into g_dirs, 0 being the image root.
@@ -500,6 +483,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * `resp_arg1` is the reply's second value, which only STAT uses. */
         int32_t status = WASMOS_ERR_FS_UNSUPPORTED;
         int32_t resp_arg1 = 0;
+        int32_t resp_arg2 = 0;
+        int32_t resp_arg3 = 0;
 
         if (type == FS_IPC_STAT_REQ) {
             /* STAT reports size in arg0 and a POSIX-shaped mode in arg1. The
@@ -607,22 +592,32 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 status = 0;
             }
         } else if (type == FS_IPC_READDIR_REQ) {
-            /* READDIR carries the directory to list as a path in the sender's
-             * transfer buffer (arg0 = length, arg2 = buffer id), the same
-             * transport OPEN uses. Resolved per request: this driver keeps no
-             * working directory, so nothing has to precede the listing to make
-             * it name the right place. */
+            /* READDIR carries a descriptor and the directory to list in the
+             * sender's buffer (arg0 = their size, arg2 = buffer id), and the
+             * listing goes into the client's buffer it names
+             * (wasmos/fs_listing.h). Resolved per request: this driver keeps
+             * no working directory, so nothing has to precede the listing to
+             * make it name the right place. */
+            fs_listing_t listing;
             char name[INITFS_PATH_MAX];
+            uint32_t name_len = 0;
             int32_t dir = 0;
-            wasmos_error_code_t path_rc =
-                copy_path_from_xfer_buffer(arg2, arg0, name, sizeof(name));
-            if (path_rc != WASMOS_ERR_NONE) {
-                status = path_rc;
-            } else {
+            status = fs_listing_begin(&listing,
+                                      arg2,
+                                      arg0,
+                                      wasmos_ipc_endpoint_owner(source),
+                                      name,
+                                      (uint32_t)sizeof(name),
+                                      &name_len);
+            if (status == (int32_t)WASMOS_ERR_NONE) {
                 status = resolve_dir_path(&dir, name);
-                if (status == (int32_t)WASMOS_ERR_NONE) {
-                    status = emit_init_listing(source, req_id, dir);
-                }
+            }
+            if (status == (int32_t)WASMOS_ERR_NONE) {
+                offer_init_listing(&listing, dir);
+                status = fs_listing_status(&listing);
+            }
+            if (status == (int32_t)WASMOS_ERR_NONE) {
+                fs_listing_reply(&listing, &resp_arg1, &resp_arg2, &resp_arg3);
             }
         } else if (type == FS_IPC_READY_REQ) {
             status = 0;
@@ -634,7 +629,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                               req_id,
                               status,
                               resp_arg1,
-                              0,
-                              0);
+                              resp_arg2,
+                              resp_arg3);
     }
 }

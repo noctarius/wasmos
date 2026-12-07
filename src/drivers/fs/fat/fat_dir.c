@@ -1421,59 +1421,7 @@ fat_r_t fat_rename_path(fat_rename_ctx_t* r, fat_block_t* blk, const fat_mount_t
 
 /* --- Directory navigation (READDIR / CHDIR). --- */
 
-/* Stream a NUL-terminated string to the READDIR client, byte-packed 4 per
- * FS_IPC_STREAM message.  An IPC_ERR_FULL send is retried up to
- * FAT_STREAM_SEND_RETRIES (yielding between tries); any other failure, or
- * exhausting the retries, falls back to a single wasmos_console_write of the
- * whole string.  Not a coroutine: the send-retry loop spins in place rather than
- * yielding through the reactor. */
-static void fat_readdir_stream(const fat_op_ctx_t* op, int32_t fs_endpoint, const char* s) {
-    int32_t len;
-    uint32_t pos;
-
-    len = fat_str_len(s);
-    if (len <= 0) {
-        return;
-    }
-    if (!(op->source >= 0 && op->request_id != 0 && fs_endpoint >= 0)) {
-        wasmos_console_write(addr_cast(int32_t, s), len);
-        return;
-    }
-    pos = 0;
-    while (pos < (uint32_t)len) {
-        int32_t a0 = 0;
-        int32_t a1 = 0;
-        int32_t a2 = 0;
-        int32_t a3 = 0;
-        uint32_t tries;
-        a0 = (int32_t)(uint8_t)s[pos++];
-        if (pos < (uint32_t)len) {
-            a1 = (int32_t)(uint8_t)s[pos++];
-        }
-        if (pos < (uint32_t)len) {
-            a2 = (int32_t)(uint8_t)s[pos++];
-        }
-        if (pos < (uint32_t)len) {
-            a3 = (int32_t)(uint8_t)s[pos++];
-        }
-        tries = 0;
-        for (;;) {
-            int32_t rc = wasmos_ipc_send(
-                op->source, fs_endpoint, FS_IPC_STREAM, op->request_id, a0, a1, a2, a3);
-            if (rc == 0) {
-                break;
-            }
-            if (rc != IPC_ERR_FULL || ++tries >= FAT_STREAM_SEND_RETRIES) {
-                wasmos_console_write(addr_cast(int32_t, s), len);
-                return;
-            }
-            (void)wasmos_sched_yield();
-        }
-    }
-}
-
-fat_r_t fat_op_readdir(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
-                       int32_t fs_endpoint) {
+fat_r_t fat_op_readdir(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt) {
     fat_readdir_ctx_t* s = &op->readdir;
     uint8_t* ent;
     uint32_t entries_per_sector;
@@ -1554,55 +1502,38 @@ fat_r_t fat_op_readdir(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mn
                     fat_lfn_reset(&s->lfn);
                     continue;
                 }
-                if (entry_name) {
-                    fat_readdir_stream(op, fs_endpoint, entry_name);
-                } else {
-                    char name[12];
-                    char ext[4];
-                    uint32_t name_len;
-                    uint32_t ext_len;
-                    char nbuf[16];
-                    uint32_t out;
-
-                    for (j = 0; j < 8; ++j) {
-                        name[j] = (char)ent[j];
-                    }
-                    name[8] = '\0';
-                    for (j = 0; j < 3; ++j) {
-                        ext[j] = (char)ent[8 + j];
-                    }
-                    ext[3] = '\0';
-
-                    name_len = 8;
-                    while (name_len > 0 && name[name_len - 1] == ' ') {
+                char short_name[13];
+                if (!entry_name) {
+                    /* The 8.3 name, its padding trimmed: NAME or NAME.EXT. */
+                    uint32_t name_len = 8;
+                    uint32_t ext_len = 3;
+                    uint32_t out = 0;
+                    while (name_len > 0 && ent[name_len - 1] == ' ') {
                         name_len--;
                     }
-                    ext_len = 3;
-                    while (ext_len > 0 && ext[ext_len - 1] == ' ') {
+                    while (ext_len > 0 && ent[8 + ext_len - 1] == ' ') {
                         ext_len--;
                     }
-
-                    out = 0;
-                    for (j = 0; j < name_len && out + 1 < sizeof(nbuf); ++j) {
-                        nbuf[out++] = name[j];
+                    for (j = 0; j < name_len; ++j) {
+                        short_name[out++] = (char)ent[j];
                     }
-                    nbuf[out] = '\0';
-                    fat_readdir_stream(op, fs_endpoint, nbuf);
                     if (ext_len > 0) {
-                        fat_readdir_stream(op, fs_endpoint, ".");
-                        out = 0;
-                        for (j = 0; j < ext_len && out + 1 < sizeof(nbuf); ++j) {
-                            nbuf[out++] = ext[j];
+                        short_name[out++] = '.';
+                        for (j = 0; j < ext_len; ++j) {
+                            short_name[out++] = (char)ent[8 + j];
                         }
-                        nbuf[out] = '\0';
-                        fat_readdir_stream(op, fs_endpoint, nbuf);
                     }
+                    short_name[out] = '\0';
+                    entry_name = short_name;
                 }
-                if (is_dir) {
-                    fat_readdir_stream(op, fs_endpoint, "/");
-                }
-                fat_readdir_stream(op, fs_endpoint, "\n");
+                /* entry_name may point into the LFN accumulator, so it is
+                 * offered before the accumulator is reset. */
+                const int more = fs_listing_add(
+                    &s->listing, entry_name, (uint32_t)fat_str_len(entry_name), is_dir);
                 fat_lfn_reset(&s->lfn);
+                if (!more) {
+                    FAT_CO_DONE(s); /* this chunk is complete, or the listing failed */
+                }
             }
 
             s->entries_left -= s->entries_total;

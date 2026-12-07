@@ -155,6 +155,8 @@ domains:
       - { name: BACKEND_IPC,    description: "request could not be delivered to the backend, or no reply arrived" }
       - { name: BAD_FD,         description: "fd is not present in this client's fd table" }
       - { name: REPLY_SEND,     description: "the reply could not be delivered to the client" }
+      - { name: LISTING_TOO_SMALL, description: "a directory listing buffer cannot hold the next entry: the capacity the request offered is smaller than one entry's line, so the listing cannot advance" }
+      - { name: NOT_LENT,       description: "the buffer the request names was not lent to this service by the requester, or not with the rights the request needs" }
       # Kept distinct from CORRUPT on purpose: CORRUPT means a volume OF THIS TYPE
       # whose structures disagree, BAD_MAGIC means the volume is not of this type
       # at all. A caller acts differently on each -- the first is a repair, the

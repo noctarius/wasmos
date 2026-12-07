@@ -9,7 +9,6 @@ const FS_IPC_MKDIR_REQ: i32 = 0x408;
 const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_RESP: i32 = 0x480;
-const FS_IPC_STREAM: i32 = 0x481;
 
 const IPC_FIELD_TYPE: i32 = 0;
 const IPC_FIELD_REQUEST_ID: i32 = 1;
@@ -378,6 +377,8 @@ class FsResponse {
     constructor(
         public arg0: i32 = 0,
         public arg1: i32 = 0,
+        public arg2: i32 = 0,
+        public arg3: i32 = 0,
     ) {}
 }
 
@@ -412,65 +413,12 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
     ) {
         return null;
     }
-    return new FsResponse(ipc_last_field(IPC_FIELD_ARG0), ipc_last_field(IPC_FIELD_ARG1));
-}
-
-function fsRequestStream(
-    type: i32,
-    arg0: i32,
-    arg1: i32,
-    arg2: i32,
-    arg3: i32,
-    out: Uint8Array,
-): i32 {
-    const endpoint = fs_endpoint();
-    const replyEndpoint = ensureFsReplyEndpoint();
-    if (endpoint < 0 || replyEndpoint < 0 || out.length == 0) {
-        return -1;
-    }
-
-    const requestId = nextFsRequestId();
-    if (ipc_send(endpoint, replyEndpoint, type, requestId, arg0, arg1, arg2, arg3) != 0) {
-        return -1;
-    }
-
-    let outLen: i32 = 0;
-    while (true) {
-        if (ipc_recv(replyEndpoint) < 0) {
-            return -1;
-        }
-        if (ipc_last_field(IPC_FIELD_REQUEST_ID) != requestId) {
-            continue;
-        }
-
-        const respType = ipc_last_field(IPC_FIELD_TYPE);
-        if (respType == FS_IPC_STREAM) {
-            const a0 = ipc_last_field(IPC_FIELD_ARG0);
-            const a1 = ipc_last_field(IPC_FIELD_ARG1);
-            const a2 = ipc_last_field(IPC_FIELD_ARG2);
-            const a3 = ipc_last_field(IPC_FIELD_ARG3);
-            const bytes = [a0, a1, a2, a3];
-            for (let i = 0; i < 4; ++i) {
-                const c = <u8>(bytes[i] & 0xff);
-                if (c == 0) {
-                    continue;
-                }
-                if (outLen + 1 >= out.length) {
-                    out[out.length - 1] = 0;
-                    return outLen;
-                }
-                out[outLen] = c;
-                outLen += 1;
-            }
-            continue;
-        }
-
-        if (respType != FS_IPC_RESP || ipc_last_field(IPC_FIELD_ARG0) != 0) {
-            return -1;
-        }
-        out[outLen] = 0;
-        return outLen;
-    }
+    return new FsResponse(
+        ipc_last_field(IPC_FIELD_ARG0),
+        ipc_last_field(IPC_FIELD_ARG1),
+        ipc_last_field(IPC_FIELD_ARG2),
+        ipc_last_field(IPC_FIELD_ARG3),
+    );
 }
 
 /**
@@ -1020,23 +968,60 @@ export namespace fs {
     }
 
     /**
-     * Lists the current directory as text, or null on failure.
+     * Lists the current directory as text -- one line per entry, a directory's
+     * with a trailing '/' -- or null on failure.
      *
-     * The listing arrives as a stream of messages carrying four bytes each, and
-     * zero bytes inside a message are skipped rather than stored. `maxLen` is
-     * the scratch capacity; a listing that does not fit is truncated and the
-     * remaining stream messages keep arriving on the reply endpoint undrained.
+     * The listing is fetched chunk by chunk through one transfer buffer lent to
+     * the FS manager (FS_IPC_READDIR_REQ). `maxLen` bounds the text returned; a
+     * listing that does not fit is truncated, possibly mid-line, and the rest is
+     * not asked for.
      */
     export function readDir(maxLen: i32 = 512): string | null {
         if (maxLen <= 1) {
             return null;
         }
-        const out = new Uint8Array(maxLen);
-        const got = fsRequestStream(FS_IPC_READDIR_REQ, 0, 0, 0, 0, out);
-        if (got < 0) {
+        const chunkMax = xfer_buffer_size();
+        if (chunkMax <= 0) {
             return null;
         }
-        return String.UTF8.decodeUnsafe(out.dataStart, got, false);
+        const bid = xfer_buffer_acquire(chunkMax);
+        if (bid < 0) {
+            return null;
+        }
+        const grant = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
+        if (grant < 0) {
+            xfer_buffer_release(bid);
+            return null;
+        }
+        const out = new Uint8Array(maxLen);
+        let done: i32 = 0;
+        let cursor: i32 = 0;
+        let failed = false;
+        while (true) {
+            const r = fsRequest(FS_IPC_READDIR_REQ, cursor, chunkMax, bid, grant);
+            if (r == null || r.arg1 < 0 || r.arg1 > chunkMax || r.arg3 < 0) {
+                failed = true;
+                break;
+            }
+            let take = r.arg1;
+            if (take > maxLen - done) {
+                take = maxLen - done;
+            }
+            if (take > 0 && xfer_buffer_read(bid, (out.dataStart as i32) + done, take, 0) != 0) {
+                failed = true;
+                break;
+            }
+            done += take;
+            if (r.arg3 == 0 || done == maxLen) {
+                break;
+            }
+            cursor = r.arg3;
+        }
+        xfer_buffer_release(bid);
+        if (failed) {
+            return null;
+        }
+        return String.UTF8.decodeUnsafe(out.dataStart, done, false);
     }
 
     /**

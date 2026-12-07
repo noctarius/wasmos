@@ -170,12 +170,17 @@ static fs_backend_t* backend_register(uint8_t kind, int32_t endpoint) {
 /* Reply to a client, treating a full client queue as backpressure rather than
  * failure: retry with a yield between tries.
  *
- * Every reply this service sends is one a client is blocked waiting for, with no
- * timeout behind it. Dropping one because the client's 32-slot endpoint is
- * momentarily full -- which a READDIR makes likely, since the stream frames just
- * filled it and the terminating reply follows immediately -- hangs that client
- * forever, and behind it everything waiting on that client. The STREAM relay in
- * fsmgr_reply_drain retries for the same reason.
+ * Every reply this service sends is one a client is waiting for, with no
+ * timeout behind it, so dropping one because the client's 32-slot endpoint is
+ * momentarily full hangs that client. Every request is answered with ONE
+ * message -- a listing goes into the client's buffer, not out as a message per
+ * entry -- so this service never fills a client's endpoint by itself.
+ *
+ * TODO(#137): a yield hands a lower priority the CPU only on the scheduler's
+ * anti-starvation picks (doc 07), and a client is an application below this
+ * service: one whose endpoint something else filled may not drain it before
+ * the retries are spent, and the reply is then lost. A deferred reply (kept,
+ * and sent once the client has room) is the fix.
  *
  * Returns 0 on success, or the send's status (IPC_ERR_FULL once the retries are
  * spent, which means the client is stranded and there is nothing further this
@@ -338,6 +343,49 @@ static int32_t pending_lend_path(fsmgr_pending_t* entry, const char* path, int32
         return WASMOS_ERR_FS_REBORROW;
     }
     *out_len = len;
+    return borrow;
+}
+
+/* pending_lend_path for a READDIR: the buffer holds a wasmos_fs_readdir_desc_t
+ * naming the client's buffer, its capacity and the cursor, and the path right
+ * after it (wasmos_driver_abi.h). *out_size is the descriptor plus the path.
+ *
+ * Returns the backend's grant on it, or a negative packed code. */
+static int32_t pending_lend_readdir(fsmgr_pending_t* entry, const char* path, int32_t client_buffer,
+                                    int32_t cap, int32_t cursor, int32_t* out_size) {
+    wasmos_fs_readdir_desc_t desc;
+    int32_t len;
+    int32_t size;
+    int32_t borrow;
+
+    if (!path || path[0] != '/') {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    len = (int32_t)strlen(path);
+    size = (int32_t)sizeof(desc) + len;
+    if (size > wasmos_xfer_buffer_size()) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    memset(&desc, 0, sizeof(desc));
+    desc.version = FS_READDIR_DESC_VERSION;
+    desc.path_len = (uint32_t)len;
+    desc.out_buffer_id = client_buffer;
+    desc.out_cap = (uint32_t)cap;
+    desc.cursor = (uint32_t)cursor;
+    entry->buffer = wasmos_xfer_buffer_acquire(size);
+    if (entry->buffer < 0) {
+        entry->buffer = -1;
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    if (wasmos_xfer_buffer_write(entry->buffer, &desc, (int32_t)sizeof(desc), 0) != 0 ||
+        wasmos_xfer_buffer_write(entry->buffer, path, len, (int32_t)sizeof(desc)) != 0) {
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    borrow = wasmos_xfer_buffer_borrow(entry->backend, entry->buffer, WASMOS_BUFFER_GRANT_READ);
+    if (borrow < 0) {
+        return WASMOS_ERR_FS_REBORROW;
+    }
+    *out_size = size;
     return borrow;
 }
 
@@ -2008,14 +2056,15 @@ static void fsmgr_on_supervisor_reply(int32_t type, int32_t request_id, int32_t 
     }
 }
 
-/* FS_IPC_READDIR_REQ: list the client's working directory.
+/* FS_IPC_READDIR_REQ: list the client's working directory into the client's
+ * buffer, from entry `cursor`, at most `cap` bytes (abi/opcodes.yaml).
  *
  * The two legs of this opcode carry different things, and deliberately so. From
  * a CLIENT it names no path: fs-manager owns the working directory, so a client
  * that supplied one could name a directory it is not standing in, and would need
  * to know a path fs-manager is the authority on. To the BACKEND it carries the
- * mount-relative path in fs-manager's own buffer, exactly like every other path
- * op.
+ * mount-relative path in fs-manager's own buffer, after a descriptor naming the
+ * client's buffer, which fs-manager reborrows to the backend WRITE.
  *
  * That is what keeps a backend STATELESS about position. It previously listed
  * "whichever directory it currently holds", so fs-manager had to send a CHDIR
@@ -2023,16 +2072,30 @@ static void fsmgr_on_supervisor_reply(int32_t type, int32_t request_id, int32_t 
  * correctness argument that only held because this service handles one request
  * at a time. A path in the request needs neither.
  *
- * Entries come back as FS_IPC_STREAM frames, which fsmgr_reply_drain relays to
- * the client as they arrive; the terminating FS_IPC_RESP completes the record
- * (fsmgr_relay_done). */
-static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t request_id) {
+ * The client's buffer must have been lent to fs-manager by the client itself
+ * with WRITE: fs-manager holds grants from every client, so its own grant on a
+ * buffer says nothing about whose it is. The backend's single FS_IPC_RESP
+ * (bytes, entries, next cursor) is relayed as is (fsmgr_relay_done). */
+static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t request_id,
+                               int32_t cursor, int32_t cap, int32_t client_buffer,
+                               int32_t client_borrow) {
     char tail[FSMGR_CWD_MAX];
     int32_t tail_len = 0;
     int32_t backend = -1;
+    int32_t size = 0;
     int32_t borrow;
     fsmgr_pending_t* entry;
 
+    if (cursor < 0 || cap <= 0 || client_buffer <= 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
+        return;
+    }
+    if (state->context_id <= 0 ||
+        wasmos_xfer_buffer_lent_by(client_buffer, state->context_id, WASMOS_BUFFER_GRANT_WRITE) !=
+            0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+        return;
+    }
     if (!route_absolute_path(state->cwd, tail, (int32_t)sizeof(tail), &tail_len, &backend)) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_NO_BACKEND);
         return;
@@ -2041,12 +2104,18 @@ static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t
     if (!entry) {
         return;
     }
-    borrow = pending_lend_path(entry, tail, &tail_len);
+    entry->borrow = wasmos_xfer_buffer_reborrow(backend, client_borrow, WASMOS_BUFFER_GRANT_WRITE);
+    if (entry->borrow < 0) {
+        entry->borrow = -1;
+        pending_abort(entry, WASMOS_ERR_FS_REBORROW);
+        return;
+    }
+    borrow = pending_lend_readdir(entry, tail, client_buffer, cap, cursor, &size);
     if (borrow < 0) {
         pending_abort(entry, (wasmos_error_code_t)borrow);
         return;
     }
-    if (pending_send(entry, FS_IPC_READDIR_REQ, tail_len, 0, entry->buffer, borrow) != 0) {
+    if (pending_send(entry, FS_IPC_READDIR_REQ, size, 0, entry->buffer, borrow) != 0) {
         pending_abort(entry, WASMOS_ERR_FS_BACKEND_IPC);
     }
 }
@@ -2302,9 +2371,9 @@ static void fsmgr_unmount_done(fsmgr_pending_t* entry, int32_t type) {
 
 /* ---------------------------------------------------------- deferred replies */
 
-/* The answer to a relayed request: a FORWARD, or a READDIR whose entries went to
- * the client as FS_IPC_STREAM frames ahead of it. An OPEN's answer allocates the
- * client fd, a CLOSE's releases it. */
+/* The answer to a relayed request: a FORWARD, or a READDIR whose entries the
+ * backend wrote into the client's buffer. An OPEN's answer allocates the client
+ * fd, a CLOSE's releases it. */
 static void fsmgr_relay_done(fsmgr_pending_t* entry, int32_t type, int32_t r0, int32_t r1,
                              int32_t r2, int32_t r3) {
     int32_t client = entry->client;
@@ -2397,9 +2466,7 @@ static void fsmgr_pending_complete(fsmgr_pending_t* entry, int32_t type, int32_t
 }
 
 /* Take every answer off the reply endpoint and complete the record it belongs to.
- *
- * FS_IPC_STREAM frames are relayed to the record's client as they arrive and
- * leave the record in flight; the terminating answer completes it. An answer no
+ * Every request a backend serves is answered with one message. An answer no
  * record claims belongs to a request already failed -- its backend left its
  * class first -- and is reported, never expected. */
 static void fsmgr_reply_drain(void) {
@@ -2423,24 +2490,6 @@ static void fsmgr_reply_drain(void) {
             printf("[fs-manager] dropped an answer nothing awaits: type=0x%x id=%d\n",
                    (unsigned)type,
                    (int)id);
-            continue;
-        }
-        if (type == FS_IPC_STREAM) {
-            /* Retried for the same reason as reply_to_client. A client still
-             * full after every retry is stranded, and the rest of its answer
-             * goes nowhere. */
-            if (entry->client >= 0 && wasmos_sys_ipc_send_retry(entry->client,
-                                                                g_fs_endpoint,
-                                                                type,
-                                                                entry->client_request_id,
-                                                                a0,
-                                                                a1,
-                                                                a2,
-                                                                a3,
-                                                                FSMGR_REPLY_SEND_RETRIES) != 0) {
-                entry->client = -1;
-                entry->context = -1;
-            }
             continue;
         }
         fsmgr_pending_complete(entry, type, a0, a1, a2, a3);
@@ -2637,7 +2686,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         }
 
         if (type == FS_IPC_READDIR_REQ) {
-            handle_readdir_req(state, source, request_id);
+            handle_readdir_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
             continue;
         }
 

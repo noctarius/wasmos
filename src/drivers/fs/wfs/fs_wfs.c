@@ -51,6 +51,7 @@
  *     wfs_sync.c      record that the volume is mounted for writing (§4)
  */
 #include "wasmos/api.h"
+#include "wasmos/fs_listing.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
@@ -181,17 +182,12 @@ static wasmos_error_code_t wfs_take_path(int32_t buffer_id, uint32_t path_len, c
     return WASMOS_ERR_NONE;
 }
 
-/* Resolve a client path to an object, reporting the outcome as a packed code so
- * a caller can hand it straight to the client. */
-static wasmos_error_code_t wfs_resolve(int32_t owner, int32_t buffer_id, uint32_t path_len) {
-    static char path[WFS_PATH_MAX];
+/* Resolve `path` (`path_len` bytes, NUL-terminated) to an object in g_path,
+ * reporting the outcome as a packed code. */
+static wasmos_error_code_t wfs_resolve_path(const char* path, uint32_t path_len) {
     wasmos_error_code_t rc;
     int32_t status;
 
-    rc = wfs_take_path(buffer_id, path_len, path, sizeof(path));
-    if (rc != WASMOS_ERR_NONE) {
-        return rc;
-    }
     /* Relative to where the CLIENT stands, not to the root: `cat hello.txt`
      * inside a mount sends a bare name, and resolving it from the root would
      * look in the wrong directory — or find a different file of the same name. */
@@ -204,6 +200,20 @@ static wasmos_error_code_t wfs_resolve(int32_t owner, int32_t buffer_id, uint32_
         return (wasmos_error_code_t)status;
     }
     return g_path.found ? WASMOS_ERR_NONE : WASMOS_ERR_FS_NOT_FOUND;
+}
+
+/* Resolve a client path to an object, reporting the outcome as a packed code so
+ * a caller can hand it straight to the client. */
+static wasmos_error_code_t wfs_resolve(int32_t owner, int32_t buffer_id, uint32_t path_len) {
+    static char path[WFS_PATH_MAX];
+    wasmos_error_code_t rc;
+
+    (void)owner;
+    rc = wfs_take_path(buffer_id, path_len, path, sizeof(path));
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+    return wfs_resolve_path(path, path_len);
 }
 
 /* Re-read an object record into g_path.object, after something rewrote it. */
@@ -598,62 +608,39 @@ static void wfs_do_seek(int32_t src, int32_t request_id, int32_t fd, int32_t del
     (void)wfs_reply(src, FS_IPC_RESP, request_id, (int32_t)result, 0);
 }
 
-/* Stream `len` bytes to a READDIR client, four per FS_IPC_STREAM frame — the
- * shape the client reassembles (libc_fs_request_stream) and fs-manager's own
- * root listing already emit.
+/* READDIR: list the directory the request names into the client's buffer, from
+ * the request's cursor, as many whole lines as fit (wasmos/fs_listing.h), and
+ * answer once with bytes, entries and the cursor to continue from.
  *
- * A full receiver queue is backpressure, not failure: the client is blocked on
- * exactly these frames and has no timeout, so a dropped frame strands it. Retry,
- * yielding between tries. Returns 0, or a packed code once the retries are
- * exhausted, which the caller reports instead of a truncated listing that would
- * read as a complete one. */
-static wasmos_error_code_t wfs_stream(int32_t dest, int32_t request_id, const uint8_t* data,
-                                      uint32_t len) {
-    uint32_t pos = 0;
-
-    while (pos < len) {
-        int32_t a[4] = {0, 0, 0, 0};
-        uint32_t i;
-        uint32_t tries = 0;
-
-        for (i = 0; i < 4u && pos < len; ++i) {
-            a[i] = (int32_t)data[pos++];
-        }
-        for (;;) {
-            int32_t rc = wasmos_ipc_send(
-                dest, g_fs_endpoint, FS_IPC_STREAM, request_id, a[0], a[1], a[2], a[3]);
-
-            if (rc == 0) {
-                break;
-            }
-            if (rc != WASMOS_IPC_ERR_FULL || ++tries >= WFS_SEND_RETRIES) {
-                return WASMOS_ERR_FS_REPLY_SEND;
-            }
-            (void)wasmos_sched_yield();
-        }
-    }
-    return WASMOS_ERR_NONE;
-}
-
-/* READDIR: stream the entries of the directory the request names.
- *
- * Directories carry a trailing '/', matching fs-manager's root listing, which is
- * what the CLI renders. "." and ".." are NOT listed: the root listing shows no
- * dot entries either, and `cd ..` resolves through the records whether or not
- * they appear here. */
-static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t path_len, int32_t buffer_id) {
-    uint8_t line[WFS_NAME_MAX + 2u];
-    wasmos_error_code_t rc;
+ * Directories carry a trailing '/', which is what the CLI renders. "." and ".."
+ * are NOT listed: `cd ..` resolves through the records whether or not they
+ * appear here, and the cursor counts only the entries that are listed. */
+static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_t buffer_id) {
+    static char path[WFS_PATH_MAX];
+    fs_listing_t listing;
+    uint32_t path_len = 0;
     int32_t status;
-    uint32_t entries = 0;
+    uint32_t scanned = 0;
 
     /* The directory is the one the request NAMES. This driver holds no working
      * directory: fs-manager owns the cwd and resolves it to a mount-relative
      * path before forwarding, so a listing depends on the request rather than on
      * what the previous one left behind. */
-    rc = wfs_resolve(src, buffer_id, (uint32_t)path_len);
-    if (rc != WASMOS_ERR_NONE) {
-        (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+    status = fs_listing_begin(&listing,
+                              buffer_id,
+                              size,
+                              wasmos_ipc_endpoint_owner(src),
+                              path,
+                              (uint32_t)sizeof(path),
+                              &path_len);
+    if (status == WASMOS_ERR_NONE && path_len == 0u) {
+        status = WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (status == WASMOS_ERR_NONE) {
+        status = wfs_resolve_path(path, path_len);
+    }
+    if (status != WASMOS_ERR_NONE) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
         return;
     }
 
@@ -673,9 +660,6 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t path_len, in
 
     wfs_dir_lookup_init(&g_dir, &g_vol, &g_path.object.out, 0, 0u);
     for (;;) {
-        uint32_t n = 0;
-        uint32_t i;
-
         status = wfs_run(wfs_dir_task, &g_dir);
         if (status != 0) {
             (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
@@ -686,33 +670,33 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t path_len, in
         }
         /* Skip the two records every directory carries. */
         if (!(g_dir.name_length == 1u && g_dir.name[0] == '.') &&
-            !(g_dir.name_length == 2u && g_dir.name[0] == '.' && g_dir.name[1] == '.')) {
-            for (i = 0; i < g_dir.name_length; ++i) {
-                line[n++] = (uint8_t)g_dir.name[i];
-            }
-            if (g_dir.type == WFS_TYPE_DIR) {
-                line[n++] = (uint8_t)'/';
-            }
-            line[n++] = (uint8_t)'\n';
-            rc = wfs_stream(src, request_id, line, n);
-            if (rc != WASMOS_ERR_NONE) {
-                (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
-                return;
-            }
-            entries++;
+            !(g_dir.name_length == 2u && g_dir.name[0] == '.' && g_dir.name[1] == '.') &&
+            !fs_listing_add(
+                &listing, (const char*)g_dir.name, g_dir.name_length, g_dir.type == WFS_TYPE_DIR)) {
+            break;
         }
-        /* Resume in the block already staged: streaming sends no block requests,
-         * so what the scan left staged is still there. */
+        /* Resume in the block already staged: offering an entry sends no block
+         * requests, so what the scan left staged is still there. */
         g_dir.pc = WFS_DIR_PC_SCAN;
         g_dir.found = 0u;
-        if (entries > 4096u) {
+        if (++scanned > 4096u) {
             /* A directory that never ends is a corrupt one; refuse rather than
-             * stream forever at a client that cannot stop us. */
+             * scan forever. */
             (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_CORRUPT, 0);
             return;
         }
     }
-    (void)wfs_reply(src, FS_IPC_RESP, request_id, 0, 0);
+    status = fs_listing_status(&listing);
+    if (status != WASMOS_ERR_NONE) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        return;
+    }
+    int32_t bytes = 0;
+    int32_t entries = 0;
+    int32_t next = 0;
+    fs_listing_reply(&listing, &bytes, &entries, &next);
+    (void)wasmos_sys_ipc_send_retry(
+        src, g_fs_endpoint, FS_IPC_RESP, request_id, 0, bytes, entries, next, WFS_SEND_RETRIES);
 }
 
 static void wfs_do_close(int32_t src, int32_t request_id, int32_t fd) {

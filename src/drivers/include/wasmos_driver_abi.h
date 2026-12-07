@@ -734,6 +734,26 @@ typedef struct {
 _Static_assert(sizeof(wasmos_fsmgr_list_open_desc_t) == 16u,
                "wasmos_fsmgr_list_open_desc_t is part of the FSMGR_IPC_LIST_OPEN_REQ ABI");
 
+/* FS_IPC_READDIR_REQ's backend leg (abi/opcodes.yaml): the record at the
+ * start of a transfer buffer fs-manager owns and lends the backend READ, with
+ * the mount-relative path of the directory to list right after it (path_len
+ * bytes, no NUL). The listing goes into the CLIENT's buffer `out_buffer_id`,
+ * which fs-manager reborrows to the backend WRITE, from offset 0 and at most
+ * `out_cap` bytes: one line per entry, its name, a '/' for a directory, and a
+ * '\n', whole lines only. `cursor` is how many entries to skip -- 0 for the
+ * first request, then the previous reply's arg3. */
+#define FS_READDIR_DESC_VERSION 1u
+typedef struct {
+    uint32_t version; /* FS_READDIR_DESC_VERSION */
+    uint32_t path_len;
+    int32_t out_buffer_id;
+    uint32_t out_cap;
+    uint32_t cursor;
+    uint32_t reserved; /* 0 */
+} wasmos_fs_readdir_desc_t;
+_Static_assert(sizeof(wasmos_fs_readdir_desc_t) == 24u,
+               "wasmos_fs_readdir_desc_t is part of the FS_IPC_READDIR_REQ ABI");
+
 /* One open file in an FSMGR_IPC_LIST_OPEN_REQ listing: the client context that
  * holds it, the fd that client knows it by, and the length of the absolute path
  * it was opened as, whose bytes follow the record (not NUL-terminated). The

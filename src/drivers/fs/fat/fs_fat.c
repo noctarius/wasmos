@@ -309,19 +309,16 @@ static int32_t fat_lookup_block_server(int32_t reply_endpoint, uint32_t instance
 }
 
 /* Send a reply, treating a full receiver queue as backpressure rather than
- * failure: retry up to FAT_STREAM_SEND_RETRIES times, yielding between tries.
+ * failure: retry up to FAT_REPLY_SEND_RETRIES times, yielding between tries.
  *
  * A dropped reply is unrecoverable for the peer. It is waiting on exactly this
  * message and has no timeout, so IPC_ERR_FULL discarded here strands the
  * requester, and behind it every client of that requester -- which is how a
  * single refused FS_IPC_RESP wedges a whole session.
  *
- * READDIR makes that the common case, not a rare one: fat_readdir_stream fills
- * the relay's queue with FS_IPC_STREAM frames (retrying, so they get through)
- * and the terminating response follows immediately, at the moment the queue is
- * at its fullest. Whether it lands depends on how much the relay happened to
- * drain in between, which is why the resulting wedge was intermittent and
- * SMP-timing dependent.
+ * Every request is answered with this one message -- a listing goes into the
+ * client's buffer, not out as a message per entry -- so this driver never
+ * fills its requester's endpoint by itself.
  *
  * Returns the final send result; a caller with nowhere to report it may ignore
  * it, but exhausting the retries means the peer is stranded. */
@@ -335,7 +332,7 @@ static int32_t fat_send_reply(int32_t dest, int32_t type, uint32_t request_id, i
                                      a1,
                                      a2,
                                      a3,
-                                     (int32_t)FAT_STREAM_SEND_RETRIES);
+                                     (int32_t)FAT_REPLY_SEND_RETRIES);
 }
 
 /* Answer an fs-manager FSMGR_IPC_BACKEND_INFO_REQ pull: write this driver's
@@ -542,7 +539,7 @@ static fat_r_t fat_op_dispatch(fat_op_ctx_t* op) {
     case FAT_OP_RMDIR:
         return fat_op_rmdir(op, &g_blk, &g_mnt, &g_pool);
     case FAT_OP_READDIR:
-        return fat_op_readdir(op, &g_blk, &g_mnt, g_fs_endpoint);
+        return fat_op_readdir(op, &g_blk, &g_mnt);
     default:
         op->err = WASMOS_ERR_FS_UNSUPPORTED;
         return FAT_R_ERR;
@@ -550,6 +547,21 @@ static fat_r_t fat_op_dispatch(fat_op_ctx_t* op) {
 }
 
 static void fat_send_response(fat_op_ctx_t* op, fat_r_t r) {
+    if (r == FAT_R_DONE && op->op == FAT_OP_READDIR) {
+        /* The listing went into the client's buffer; the answer says how much,
+         * and where the next chunk starts (wasmos/fs_listing.h). */
+        const int32_t status = fs_listing_status(&op->readdir.listing);
+        int32_t bytes = 0;
+        int32_t entries = 0;
+        int32_t next = 0;
+        if (status != WASMOS_ERR_NONE) {
+            (void)fat_send_reply(op->source, FS_IPC_ERROR, op->request_id, status, 0, 0, 0);
+            return;
+        }
+        fs_listing_reply(&op->readdir.listing, &bytes, &entries, &next);
+        (void)fat_send_reply(op->source, FS_IPC_RESP, op->request_id, 0, bytes, entries, next);
+        return;
+    }
     if (r == FAT_R_DONE) {
         int32_t a0 = op->resp_override ? op->resp_arg0 : 0;
         int32_t a1 = op->resp_override ? op->resp_arg1 : 0;
@@ -963,38 +975,32 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             op->source = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
             op->owner = wasmos_ipc_endpoint_owner(op->source);
             if (op->op == FAT_OP_READDIR) {
-                /* READDIR carries the directory to list as a path in the
-                 * sender's transfer buffer (arg0 = length, arg2 = buffer id),
-                 * the same transport OPEN uses. Reading it here, before the op is
-                 * queued, keeps the op steps free of buffer handling. A path that
-                 * does not fit is left empty, which fat_resolve_dir reads as the
-                 * mount root and would list the wrong directory -- so it is
-                 * failed instead by clearing the op type. */
-                uint32_t chdir_len = (uint32_t)op->arg0;
-                wasmos_error_code_t chdir_rc = WASMOS_ERR_NONE;
-
-                /* Three different failures, three codes. Collapsing them into
-                 * PATH_TOO_LONG told a caller its name was too long when the
-                 * borrow was missing, which is the ambiguity the packed codes
-                 * exist to remove -- and the two are fixed by opposite actions. */
-                if (chdir_len == 0u) {
-                    chdir_rc = WASMOS_ERR_FS_BAD_ARGS;
-                } else if (chdir_len >= sizeof(op->dir_name) ||
-                           chdir_len + 1u > (uint32_t)wasmos_xfer_buffer_size()) {
-                    chdir_rc = WASMOS_ERR_FS_PATH_TOO_LONG;
-                } else if (wasmos_sys_buffer_read(op->arg2, op->dir_name, (int32_t)chdir_len, 0) !=
-                           0) {
-                    chdir_rc = WASMOS_ERR_FS_BUFFER;
+                /* READDIR carries a descriptor and the directory to list in
+                 * the sender's buffer (arg0 = their size, arg2 = buffer id),
+                 * and names the client's buffer the listing goes into
+                 * (wasmos/fs_listing.h). Reading them here, before the op is
+                 * queued, keeps the op steps free of buffer handling. An empty
+                 * path would read as the mount root in fat_resolve_dir and list
+                 * a directory the caller did not name, so it is refused. */
+                uint32_t path_len = 0;
+                int32_t rc = fs_listing_begin(&op->readdir.listing,
+                                              op->arg2,
+                                              op->arg0,
+                                              op->owner,
+                                              op->dir_name,
+                                              (uint32_t)sizeof(op->dir_name),
+                                              &path_len);
+                if (rc == WASMOS_ERR_NONE && path_len == 0u) {
+                    rc = WASMOS_ERR_FS_BAD_ARGS;
                 }
-                if (chdir_rc != WASMOS_ERR_NONE) {
-                    /* Answered here rather than queued: an empty dir_name reads
-                     * as the mount root further down, which would list a
-                     * directory the caller did not name. */
-                    (void)fat_send_reply(
-                        op->source, FS_IPC_ERROR, op->request_id, chdir_rc, 0, 0, 0);
+                if (rc != WASMOS_ERR_NONE) {
+                    /* Answered here rather than queued, and the op is given
+                     * back: it never ran, and kept in use it would count
+                     * against FAT_MAX_INFLIGHT forever. */
+                    (void)fat_send_reply(op->source, FS_IPC_ERROR, op->request_id, rc, 0, 0, 0);
+                    fat_op_free(op);
                     continue;
                 }
-                op->dir_name[chdir_len] = '\0';
             }
             fat_fifo_push(op);
         }

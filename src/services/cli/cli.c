@@ -117,6 +117,10 @@ static char g_cwd[128] = "/";
 static int32_t g_pending_kind = 0;
 static int32_t g_pending_exec_pid = -1;
 static int32_t g_pending_spawn_bid = -1;
+/* `ls`: the grant on the listing buffer (g_pending_spawn_bid) and its size,
+ * kept for the requests that fetch the rest of a listing that did not fit. */
+static int32_t g_ls_grant = -1;
+static int32_t g_ls_cap = 0;
 static char g_history[CLI_HISTORY_MAX][sizeof(g_line)];
 static uint8_t g_history_len[CLI_HISTORY_MAX];
 static uint8_t g_history_count = 0;
@@ -1942,11 +1946,25 @@ static int cli_handle_line(void) {
         return 0;
     }
     if (line_eq_ci("ls")) {
-        if (cli_send_fs(FS_IPC_READDIR_REQ, 0, 0, 0, 0) != 0) {
+        /* The listing comes back in a buffer this CLI owns and lends
+         * fs-manager, a chunk per request (FS_IPC_READDIR_REQ); the buffer is
+         * held until the last chunk has been read. */
+        const int32_t cap = wasmos_xfer_buffer_size();
+        const int32_t bid = cap > 0 ? wasmos_xfer_buffer_acquire(cap) : -1;
+        const int32_t grant =
+            bid >= 0 ? wasmos_xfer_buffer_borrow(g_fs_endpoint, bid, WASMOS_BUFFER_GRANT_WRITE)
+                     : -1;
+        if (grant < 0 || cli_send_fs(FS_IPC_READDIR_REQ, 0, (uint32_t)cap, bid, grant) != 0) {
+            if (bid >= 0) {
+                (void)wasmos_xfer_buffer_release(bid);
+            }
             console_write("ls failed\n");
             return 0;
         }
         cli_ls_reset();
+        g_pending_spawn_bid = bid;
+        g_ls_grant = grant;
+        g_ls_cap = cap;
         g_pending_kind = PENDING_LIST;
         return 1;
     }
@@ -2401,39 +2419,39 @@ static void cli_phase_wait_ipc_step(void) {
     }
     int32_t resp_type = wasmos_ipc_last_field(WASMOS_IPC_FIELD_TYPE);
     int32_t resp_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-    if ((g_pending_kind == PENDING_LIST || g_pending_kind == PENDING_CAT) &&
-        resp_type == FS_IPC_STREAM && resp_req == g_pending_req) {
-        int32_t args[4] = {wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0),
-                           wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1),
-                           wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG2),
-                           wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3)};
-        char out[5];
-        int out_len = 0;
-        for (int i = 0; i < 4; ++i) {
-            char c = (char)(args[i] & 0xFF);
-            if (c == '\0') {
-                break;
-            }
-            out[out_len++] = c;
-        }
-        out[out_len] = '\0';
-        if (out_len > 0) {
-            if (g_pending_kind == PENDING_LIST) {
-                /* Collected and sorted at completion; `cat` keeps streaming,
-                 * because a file's bytes must not be reordered or buffered. */
-                for (int i = 0; i < out_len; ++i) {
-                    cli_ls_put(out[i]);
-                }
-            } else {
-                console_write(out);
-            }
-        }
-        return;
-    }
     int32_t resp_status = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
     if (resp_req != g_pending_req) {
         cli_release_pending_spawn_bid();
         cli_fail_and_stall("[cli] ipc response mismatch\n");
+    }
+    if (g_pending_kind == PENDING_LIST && resp_type == FS_IPC_RESP && resp_status == 0) {
+        /* A chunk of the listing: arg1 bytes in the buffer, and arg3 the
+         * cursor of the next chunk, 0 once there is none. Entries are
+         * collected and sorted when the listing is complete. */
+        const int32_t bytes = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
+        const int32_t next = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG3);
+        char chunk[64];
+        for (int32_t off = 0; bytes > 0 && bytes <= g_ls_cap && off < bytes;) {
+            const int32_t n =
+                (bytes - off) < (int32_t)sizeof(chunk) ? (bytes - off) : (int32_t)sizeof(chunk);
+            if (wasmos_xfer_buffer_read(g_pending_spawn_bid, chunk, n, off) != 0) {
+                break;
+            }
+            for (int32_t i = 0; i < n; ++i) {
+                cli_ls_put(chunk[i]);
+            }
+            off += n;
+        }
+        if (next > 0) {
+            if (cli_send_fs(FS_IPC_READDIR_REQ,
+                            (uint32_t)next,
+                            (uint32_t)g_ls_cap,
+                            (uint32_t)g_pending_spawn_bid,
+                            (uint32_t)g_ls_grant) == 0) {
+                return;
+            }
+            console_write("ls: the rest of the listing could not be asked for\n");
+        }
     }
     if ((g_pending_kind == PENDING_EXEC || g_pending_kind == PENDING_SPAWN) &&
         g_pending_spawn_bid >= 0 && (resp_type == PROC_IPC_RESP || resp_type == PROC_IPC_ERROR)) {

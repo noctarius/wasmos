@@ -120,7 +120,14 @@ class ExplorerTest(unittest.TestCase):
         forever, and the window never drew a single label (about half the
         time for /boot/apps). -v reports the status only once a frame showing
         it is on screen with all its text, so each report is the evidence.
-        Several windows are opened because one survives the race by luck."""
+        Several windows are opened because one survives the race by luck.
+
+        Regression: #406 -- the listing itself was streamed four bytes per
+        message, and fs-manager, retrying the client's full endpoint with
+        yields that seldom ran the lower-priority app, gave up and dropped the
+        rest of it: the window never reported its listing (every run on a
+        local single-CPU WARP boot). A listing is now one reply per chunk of a
+        buffer the client lends."""
         for attempt in range(3):
             start = self.session.send_command("spawn explorer -v /boot/apps")
             listed = self.session.expect_from(start, APPS_LISTED, timeout_s=60)

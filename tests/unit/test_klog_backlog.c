@@ -8,7 +8,10 @@
  * the next drain resumes where the last one stopped. A record ends at the last
  * line end it holds, so a line no longer than a record is never split across
  * two. Kernel log the kmsg ring overwrote before it could be published is
- * replaced by one line saying how many bytes are missing.
+ * replaced by one line saying how many bytes are missing. Kernel log an unlocked
+ * writer already transmitted directly is skipped when it is what would be
+ * published next, so it is not shown twice; when earlier kernel log is still
+ * queued it is published in its place later rather than lost.
  *
  * Regression: #407 -- kernel log that met a full console ring was transmitted
  * on COM1 by the kernel directly, in the middle of the line the vt was writing
@@ -163,6 +166,34 @@ static void test_overwritten_kernel_log_is_reported_not_lost_silently(void) {
     CHECK(g_out_len == strlen(want) + KMSG_SIZE, "then every retained byte");
 }
 
+static void test_text_already_on_com1_is_not_shown_twice(void) {
+    reset(-1);
+    klog_backlog_start(&g_b, &g_k);
+    kmsg_append(&g_k, "[a] queued first\n");
+    CHECK(drain(255u) == 1, "caught up");
+    const uint64_t start = g_k.next;
+    kmsg_append(&g_k, "[panic] direct\n");
+    klog_backlog_skip(&g_b, start, g_k.next);
+    kmsg_append(&g_k, "[b] after\n");
+    CHECK(drain(255u) == 1, "caught up again");
+    CHECK(g_out_len == 17u + 10u && memcmp(g_out + 17, "[b] after\n", 10) == 0,
+          "the directly transmitted line is not published again");
+}
+
+static void test_text_behind_a_backlog_is_published_not_lost(void) {
+    reset(0); /* the ring is full: "[a]" waits */
+    klog_backlog_start(&g_b, &g_k);
+    kmsg_append(&g_k, "[a] waiting\n");
+    CHECK(drain(255u) == 0, "nothing goes out yet");
+    const uint64_t start = g_k.next;
+    kmsg_append(&g_k, "[panic] direct\n");
+    klog_backlog_skip(&g_b, start, g_k.next);
+    g_budget = -1;
+    CHECK(drain(255u) == 1, "caught up");
+    CHECK(g_out_len == 12u + 15u && memcmp(g_out, "[a] waiting\n[panic] direct\n", 27) == 0,
+          "it is published in its place after what was queued before it");
+}
+
 int main(void) {
     test_text_from_before_the_ring_is_not_published_again();
     test_a_full_ring_holds_the_rest_until_the_next_drain();
@@ -170,6 +201,8 @@ int main(void) {
     test_a_line_longer_than_a_record_is_cut_only_where_it_must_be();
     test_a_partial_line_at_the_end_goes_out_and_continues();
     test_overwritten_kernel_log_is_reported_not_lost_silently();
+    test_text_already_on_com1_is_not_shown_twice();
+    test_text_behind_a_backlog_is_published_not_lost();
     if (g_failures != 0) {
         printf("test_klog_backlog: %d failure(s)\n", g_failures);
         return 1;

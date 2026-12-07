@@ -20,7 +20,9 @@
  * it could be published is replaced by one line saying how much is missing;
  * the kernel-log port and dmesg read the ring independently.
  *
- * Callers serialize every call (the serial lock); nothing here blocks. */
+ * Callers serialize every call but klog_backlog_skip (the serial lock); nothing
+ * here blocks. The cursor is read and written atomically, so klog_backlog_skip
+ * may run alongside a drain without the lock. */
 
 #include <stdint.h>
 
@@ -37,6 +39,15 @@ typedef struct {
 /* Start publishing at the kmsg ring's next byte: what came before was already
  * transmitted by the kernel itself, while no console ring was registered. */
 void klog_backlog_start(klog_backlog_t* b, const kmsg_t* k);
+
+/* Kernel log in [start, end) -- sequence numbers in the kmsg ring -- was just
+ * transmitted on COM1 directly by an unlocked writer (panic, NMI, stall
+ * diagnostics), which may not take the lock. When it is exactly what the
+ * backlog would publish next, the backlog moves past it, so it is not shown
+ * twice. When earlier kernel log is still queued ahead of it, the backlog keeps
+ * it and publishes it in its place later: it then appears twice, once out of
+ * order and once in order. Lock-free (one compare-and-swap). */
+void klog_backlog_skip(klog_backlog_t* b, uint64_t start, uint64_t end);
 
 /* Publish the backlog as far as `publish` takes records of at most
  * `record_max` bytes (> 0). Returns 1 when nothing is left, 0 when the console

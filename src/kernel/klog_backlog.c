@@ -3,7 +3,15 @@
 #include "klog_backlog.h"
 
 void klog_backlog_start(klog_backlog_t* b, const kmsg_t* k) {
-    b->seq = k->next;
+    __atomic_store_n(&b->seq, k->next, __ATOMIC_RELEASE);
+}
+
+void klog_backlog_skip(klog_backlog_t* b, uint64_t start, uint64_t end) {
+    uint64_t expected = start;
+    if (end > start) {
+        (void)__atomic_compare_exchange_n(
+            &b->seq, &expected, end, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
 }
 
 /* The line that stands in for kernel log the kmsg ring overwrote before it
@@ -46,29 +54,32 @@ int klog_backlog_drain(klog_backlog_t* b, const kmsg_t* k, uint32_t record_max,
     }
     for (;;) {
         const uint64_t first = kmsg_first(k);
-        if (b->seq < first) {
-            uint32_t n = klog_backlog_lost_line(text, (uint32_t)sizeof(text), first - b->seq);
+        uint64_t seq = __atomic_load_n(&b->seq, __ATOMIC_ACQUIRE);
+        if (seq < first) {
+            uint32_t n = klog_backlog_lost_line(text, (uint32_t)sizeof(text), first - seq);
             if (n > record_max) {
                 n = record_max;
             }
             if (n > 0u && publish(user, text, n) != 0) {
                 return 0;
             }
-            b->seq = first;
+            (void)__atomic_compare_exchange_n(
+                &b->seq, &seq, first, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            continue;
         }
-        if (b->seq >= k->next) {
+        if (seq >= k->next) {
             return 1;
         }
-        uint64_t at = b->seq;
+        uint64_t at = seq;
         int32_t got = kmsg_read(k, &at, (uint8_t*)text, record_max);
-        if (got <= 0 || at != b->seq) {
+        if (got <= 0 || at != seq) {
             /* Overwritten between the two reads: report it on the next turn. */
             continue;
         }
         uint32_t n = (uint32_t)got;
         /* A record that does not reach the end of the log ends at its last
          * line end, so the line after it starts a record of its own. */
-        if (b->seq + n < k->next) {
+        if (seq + n < k->next) {
             for (uint32_t i = n; i > 0u; --i) {
                 if (text[i - 1u] == '\n') {
                     n = i;
@@ -79,6 +90,9 @@ int klog_backlog_drain(klog_backlog_t* b, const kmsg_t* k, uint32_t record_max,
         if (publish(user, text, n) != 0) {
             return 0;
         }
-        b->seq += n;
+        /* A skip that moved the cursor meanwhile stands; this record's text
+         * was then shown twice, which the skip could not prevent. */
+        (void)__atomic_compare_exchange_n(
+            &b->seq, &seq, seq + n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     }
 }

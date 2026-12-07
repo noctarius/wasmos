@@ -449,9 +449,12 @@ the IRQ→VT path and make the CLI event-driven.
   have it. What a writer that may not wait (the VT itself, a caller with no
   thread) cannot fit is kept as kernel log the same way. Two exceptions remain,
   both where the VT may never drain again: unlocked writes (panic, NMI, stall
-  diagnostics) go to COM1 directly, and may appear a second time once the VT
-  drains the backlog; and when the VT releases its ring the kernel transmits
-  the backlog and everything after it on COM1 itself.
+  diagnostics) go to COM1 directly; and when the VT releases its ring the
+  kernel transmits the backlog and everything after it on COM1 itself. An
+  unlocked write is skipped by the backlog when it is exactly what would be
+  published next (`klog_backlog_skip`, one compare-and-swap, since it may not
+  take the lock), so it is not shown twice; only when earlier kernel log is
+  still queued ahead of it does the VT show it again, in its place.
 - **Kernel-log port (phase 5, Shipped):** the kernel log alone, complete and in
   order whatever the vt is doing and whichever slot COM1 is bound to, on a port
   of its own; it never carries a process's slot output. Two ports provide it:

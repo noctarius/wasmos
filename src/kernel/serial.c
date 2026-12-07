@@ -915,8 +915,14 @@ static const char* serial_emit_ex(uint32_t slot, const char* s, int route, int s
     }
     preempt_disable();
     serial_ring_write(s);
+    /* Where this kernel log sits in the kmsg ring, for an unlocked write's
+     * klog_backlog_skip below. */
+    uint64_t klog_start = 0;
+    uint64_t klog_end = 0;
     if (slot == VT_CONSOLE_SLOT_KLOG) {
+        klog_start = serial_kmsg()->next;
         kmsg_append(serial_kmsg(), s);
+        klog_end = serial_kmsg()->next;
         kmsg_notify_mark(serial_kmsg_notify());
     }
     if (*serial_log_port_slot() && slot == VT_CONSOLE_SLOT_KLOG) {
@@ -955,6 +961,12 @@ static const char* serial_emit_ex(uint32_t slot, const char* s, int route, int s
                     serial_transmit('\r');
                 }
                 serial_transmit(*p);
+            }
+            /* Unlocked kernel log just went to COM1 around the vt; when it is
+             * what the backlog would publish next, the vt is not handed it
+             * again (klog_backlog_skip). */
+            if (!route && slot == VT_CONSOLE_SLOT_KLOG && klog_ring_phys() != 0) {
+                klog_backlog_skip(serial_klog_backlog(), klog_start, klog_end);
             }
         }
         rest = "";

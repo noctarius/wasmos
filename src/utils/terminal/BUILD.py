@@ -9,6 +9,7 @@ def build(b):
         "terminal",
         [
             b.src("terminal.zig"),
+            b.src("grid.zig"),
             b.root / "src/libsys/wasm/coroutine_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",
             b.root / "src/libsys/wasm/svc_watch_wasm.c",

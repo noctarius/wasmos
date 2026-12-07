@@ -16,6 +16,15 @@
 ///   window ready -> watch "vt" -> VT_PTY_OPEN -> VT_PTY_ATTACH (grid)
 ///     -> PROC_IPC_SPAWN_WATCHED (cli.wap, tty = slot)
 ///
+/// From then on the vt raises VT_PTY_DIRTY when the grid changes; the terminal
+/// answers with VT_PTY_FETCH, copies the grid out of its buffer once the reply
+/// arrives, and repaints. One fetch is in flight at a time, and a DIRTY that
+/// arrives during one is served by another fetch after it.
+///
+/// Every cell is drawn in the monospaced face (FONT_ID_ROBOTO_MONO), one glyph
+/// per cell, so the window's text cache holds one small run per distinct
+/// character rather than one per distinct line.
+///
 /// The window closes when the shell exits, when the vt ends (the slot ends
 /// with it), or when a step fails. Closing the window ends this process, and
 /// the vt closes the slot then, which hangs up the shell.
@@ -30,36 +39,11 @@ const libui = @import("libui.zig");
 const imp = @import("wasmos_imports.zig");
 const op = @import("wasmos_opcodes.zig");
 const abi = @import("wasmos_constants.zig");
+const grid = @import("grid.zig");
 
 // ---------------------------------------------------------------------------
-// Wire layouts (src/libc/include/wasmos/vt_pty.h, wasmos_driver_abi.h)
+// Wire layouts (wasmos_driver_abi.h; the grid's are in grid.zig)
 // ---------------------------------------------------------------------------
-
-const VT_PTY_GRID_MAGIC: u32 = 0x59545056; // "VPTY"
-const VT_PTY_GRID_VERSION: u32 = 1;
-
-/// vt_pty_grid_header_t: the master writes magic..rows before VT_PTY_ATTACH;
-/// the vt writes the rest during each VT_PTY_FETCH.
-const GridHeader = extern struct {
-    magic: u32,
-    version: u32,
-    header_size: u32,
-    cols: u16,
-    rows: u16,
-    cursor_col: u16 = 0,
-    cursor_row: u16 = 0,
-    flags: u32 = 0,
-    generation: u32 = 0,
-};
-
-/// vt_pty_cell_t.
-const Cell = extern struct {
-    ch: u32,
-    fg: u8,
-    bg: u8,
-    attr: u8,
-    _pad: u8,
-};
 
 /// wasmos_spawn_watch_dep_t.
 const SpawnDep = extern struct {
@@ -91,8 +75,6 @@ const SpawnDesc = extern struct {
 };
 
 comptime {
-    if (@sizeOf(GridHeader) != 28) @compileError("GridHeader must match vt_pty_grid_header_t");
-    if (@sizeOf(Cell) != 8) @compileError("Cell must match vt_pty_cell_t");
     if (@sizeOf(SpawnDesc) != 56 + abi.SPAWN_WATCH_DEPS_MAX * @sizeOf(SpawnDep))
         @compileError("SpawnDesc must match wasmos_spawn_watch_desc_t");
 }
@@ -111,10 +93,23 @@ const SHELL_PATH = "/boot/system/services/cli.wap";
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 
-const WINDOW_W: i32 = 660;
-const WINDOW_H: i32 = 420;
+/// font_ipc.h FONT_ID_ROBOTO_MONO, at FONT_PX pixels: the cell height.
+const FONT_ID_ROBOTO_MONO: i32 = 2;
+const FONT_PX: i32 = 16;
 
-const COLOR_BG: u32 = 0xFF101418;
+/// The root panel's inset around the canvas (libui's default padding).
+const ROOT_PAD: i32 = 8;
+
+/// The window is sized for the grid at the estimated cell width; the face's
+/// measured advance replaces the estimate once it is open.
+const CANVAS_W: i32 = @as(i32, COLS) * grid.cellWidth(0, FONT_PX);
+const CANVAS_H: i32 = @as(i32, ROWS) * FONT_PX;
+const WINDOW_W: i32 = CANVAS_W + 2 * ROOT_PAD;
+const WINDOW_H: i32 = CANVAS_H + 2 * ROOT_PAD;
+
+const COLOR_BG: u32 = grid.palette[0];
+/// The block cursor; the glyph under it is drawn in the cell's background.
+const COLOR_CURSOR: u32 = 0xFFC0C0C0;
 
 /// Callbacks are C function pointers and cannot capture, so the session lives
 /// at module scope; there is one per process.
@@ -126,6 +121,17 @@ var g_slot: i32 = -1;
 var g_grid_bid: i32 = 0;
 var g_spawn_bid: i32 = 0;
 var g_shell_pid: i32 = 0;
+
+/// The last fetched grid, read out of the grid buffer after each FETCH reply.
+var g_header: grid.Header = undefined;
+var g_cells: [@as(usize, COLS) * ROWS]grid.Cell = [_]grid.Cell{.{}} ** (@as(usize, COLS) * ROWS);
+var g_have_grid = false;
+var g_fetching = false;
+var g_refetch = false;
+
+var g_face: ?*libui.Face = null;
+/// The face's measured advance, 0 until the face has drawn a glyph.
+var g_cell_w: i32 = 0;
 
 fn log(comptime fmt: []const u8, args: anytype) void {
     _ = wasmos.stdlib.println("[terminal] " ++ fmt, args) catch {};
@@ -185,20 +191,20 @@ fn onPtyOpened(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) voi
         return;
     }
     g_slot = msg.arg0;
-    const size: i32 = @sizeOf(GridHeader) + @as(i32, COLS) * @as(i32, ROWS) * @sizeOf(Cell);
+    const size: i32 = @sizeOf(grid.Header) + @as(i32, COLS) * @as(i32, ROWS) * @sizeOf(grid.Cell);
     g_grid_bid = imp.xfer_buffer_acquire(size);
     if (g_grid_bid <= 0) {
         fail("grid buffer acquire", g_grid_bid);
         return;
     }
-    const header = GridHeader{
-        .magic = VT_PTY_GRID_MAGIC,
-        .version = VT_PTY_GRID_VERSION,
-        .header_size = @sizeOf(GridHeader),
+    const header = grid.Header{
+        .magic = grid.MAGIC,
+        .version = grid.VERSION,
+        .header_size = @sizeOf(grid.Header),
         .cols = COLS,
         .rows = ROWS,
     };
-    const wrote = imp.xfer_buffer_write(g_grid_bid, @intCast(@intFromPtr(&header)), @sizeOf(GridHeader), 0);
+    const wrote = imp.xfer_buffer_write(g_grid_bid, @intCast(@intFromPtr(&header)), @sizeOf(grid.Header), 0);
     if (wrote < 0) {
         fail("grid header write", wrote);
         return;
@@ -218,7 +224,56 @@ fn onPtyAttached(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) v
         fail("VT_PTY_ATTACH", msg.arg0);
         return;
     }
+    fetch();
     spawnShell();
+}
+
+/// VT_PTY_DIRTY: arg0=slot. Edge-triggered, so every one is answered.
+fn onDirty(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
+    _ = user;
+    if (msg.arg0 == g_slot) fetch();
+}
+
+/// Ask the vt to copy the grid into its buffer, or, with a fetch already in
+/// flight, to fetch again once it is answered.
+fn fetch() void {
+    if (g_fetching) {
+        g_refetch = true;
+        return;
+    }
+    if (!send(g_vt_ep, op.VT_PTY_FETCH_REQ, .{ g_slot, 0, 0, 0 }, onFetched)) {
+        fail("VT_PTY_FETCH send", -1);
+        return;
+    }
+    g_fetching = true;
+}
+
+/// The vt has written the grid into the buffer and will not touch it again
+/// until the next FETCH, so it is read out now and painted from the copy.
+fn onFetched(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
+    _ = user;
+    g_fetching = false;
+    if (msg.type != op.VT_IPC_RESP) {
+        fail("VT_PTY_FETCH", msg.arg0);
+        return;
+    }
+    const read_header = imp.xfer_buffer_read(g_grid_bid, @intCast(@intFromPtr(&g_header)), @sizeOf(grid.Header), 0);
+    const read_cells = imp.xfer_buffer_read(
+        g_grid_bid,
+        @intCast(@intFromPtr(&g_cells)),
+        @intCast(@sizeOf(@TypeOf(g_cells))),
+        @sizeOf(grid.Header),
+    );
+    if (read_header < 0 or read_cells < 0) {
+        fail("grid read", if (read_header < 0) read_header else read_cells);
+        return;
+    }
+    g_have_grid = true;
+    g_ui.markDirty();
+    if (g_refetch) {
+        g_refetch = false;
+        fetch();
+    }
 }
 
 /// Start the shell pinned to the slot, watched from this window's endpoint:
@@ -290,11 +345,54 @@ fn onHangup(ctx: *anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
     if (g_vt_ep >= 0 and msg.arg0 == g_vt_ep) fail("vt ended; session", 0);
 }
 
+/// Paint the last fetched grid: per row, the background in runs of one colour,
+/// then one glyph per non-blank cell (bold struck twice, a pixel apart), then
+/// the cursor as a block with its cell's glyph drawn over it in the
+/// background colour.
 fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user: ?*anyopaque) callconv(.c) void {
     _ = id;
     _ = user;
     var ui = libui.Context.fromHandle(ctx);
     ui.fill(bounds.x, bounds.y, bounds.w, bounds.h, COLOR_BG, clip);
+    if (!g_have_grid) return;
+    if (g_face == null) g_face = ui.fontFace(FONT_ID_ROBOTO_MONO, FONT_PX);
+    const face = g_face;
+    if (g_cell_w == 0) g_cell_w = ui.measureText(face, "M");
+    const cw = grid.cellWidth(g_cell_w, FONT_PX);
+    const ch = ui.facePx(face);
+
+    var glyph: [5]u8 = undefined;
+    for (0..ROWS) |r| {
+        const row = g_cells[r * COLS .. (r + 1) * COLS];
+        const y = bounds.y + @as(i32, @intCast(r)) * ch;
+        var c: usize = 0;
+        while (c < COLS) {
+            const n = grid.bgRun(row, c);
+            if ((row[c].bg & 0xF) != 0) {
+                ui.fill(bounds.x + @as(i32, @intCast(c)) * cw, y, @as(i32, @intCast(n)) * cw, ch, grid.color(row[c].bg), clip);
+            }
+            c += n;
+        }
+        for (row, 0..) |cell, col| {
+            if (grid.isBlank(cell.ch)) continue;
+            const text = grid.encodeUtf8(cell.ch, &glyph);
+            if (text.len == 0) continue;
+            const x = bounds.x + @as(i32, @intCast(col)) * cw;
+            ui.drawText(face, x, y, text.ptr, grid.color(cell.fg), clip);
+            if ((cell.attr & grid.ATTR_BOLD) != 0) ui.drawText(face, x + 1, y, text.ptr, grid.color(cell.fg), clip);
+        }
+    }
+
+    if ((g_header.flags & grid.CURSOR_VISIBLE) != 0 and g_header.cursor_col < COLS and g_header.cursor_row < ROWS) {
+        const x = bounds.x + @as(i32, g_header.cursor_col) * cw;
+        const y = bounds.y + @as(i32, g_header.cursor_row) * ch;
+        ui.fill(x, y, cw, ch, COLOR_CURSOR, clip);
+        const cell = g_cells[@as(usize, g_header.cursor_row) * COLS + g_header.cursor_col];
+        if (!grid.isBlank(cell.ch)) {
+            const text = grid.encodeUtf8(cell.ch, &glyph);
+            if (text.len != 0) ui.drawText(face, x, y, text.ptr, grid.color(cell.bg), clip);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -313,12 +411,13 @@ pub fn main() u8 {
     const root = g_ui.rootId();
     g_ui.style(root, .{ .bg = COLOR_BG });
     const canvas = g_ui.createCanvas() catch return 1;
-    g_ui.style(canvas, .{ .bg = COLOR_BG, .preferred_h = WINDOW_H });
+    g_ui.style(canvas, .{ .bg = COLOR_BG, .preferred_h = CANVAS_H });
     _ = g_ui.setCanvas(canvas, onPaint, null, null);
     g_ui.appendChild(root, canvas);
     _ = g_ui.focus(canvas);
 
-    if (g_ui.eventLoop().register(op.PROC_IPC_CHILD_EXITED, onChildExited, null) != 0) return 1;
+    if (g_ui.eventLoop().register(op.PROC_IPC_CHILD_EXITED, onChildExited, null) != 0 or
+        g_ui.eventLoop().register(op.VT_PTY_DIRTY, onDirty, null) != 0) return 1;
 
     const status = g_ui.run();
     if (g_grid_bid > 0) _ = imp.xfer_buffer_release(g_grid_bid);

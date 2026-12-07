@@ -49,6 +49,9 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)\r?\n")
 STEP_FAILED = re.compile(rb"\[terminal\] [^\r\n]* failed: -?\d+")
 SHELL_EXITED = b"[terminal] shell exited"
+SHELL_EXITED_CLEANLY = re.compile(rb"\[terminal\] shell exited: 0\r?\n")
+# What the shell on a fixed console answers `exit` with.
+EXIT_REFUSED = b"exit: this console has no other shell"
 
 
 def ps_row(pid: int, name: str) -> "re.Pattern[bytes]":
@@ -63,7 +66,7 @@ def ps_child(ppid: int, name: str) -> "re.Pattern[bytes]":
 
 def sendkey_names(text: str) -> list:
     """The monitor's sendkey names that type `text` (lower case, digits,
-    space, '/' and newline)."""
+    space, '/', '_' and newline)."""
     names = []
     for ch in text:
         if ch == " ":
@@ -72,6 +75,8 @@ def sendkey_names(text: str) -> list:
             names.append("ret")
         elif ch == "/":
             names.append("slash")
+        elif ch == "_":
+            names.append("shift-minus")
         elif ch.isalnum() and ch == ch.lower():
             names.append(ch)
         else:
@@ -144,17 +149,18 @@ class TerminalTest(unittest.TestCase):
         )
 
     def test_a_command_typed_into_the_window_runs_in_its_shell(self):
-        """`spawn explorer` typed into the window starts explorer as the
-        shell's child."""
+        """`spawn linmem_hold` typed into the window starts it as the shell's
+        child. linmem_hold blocks for good and opens no window, so the
+        terminal keeps keyboard focus for the cases after this one."""
         self._require_session()
         mon = self.session.monitor
         self.assertIsNotNone(mon, "the monitor is not connected")
-        for name in sendkey_names("spawn explorer\n"):
+        for name in sendkey_names("spawn linmem_hold\n"):
             mon.hmp(f"sendkey {name}")
             # Read the console for the key-release interval; a plain sleep
             # would leave it unread (as tests/test_cli_echo_match.py does).
             self.session._pump(0.1)
-        child = ps_child(self.shell_pid, "explorer")
+        child = ps_child(self.shell_pid, "linmem-hold")
         found = False
         for _ in range(10):
             listed = self.session.send_command("ps", timeout_s=20)
@@ -163,7 +169,43 @@ class TerminalTest(unittest.TestCase):
                 break
         self.assertTrue(
             found,
-            f"ps shows no explorer started by the shell (pid {self.shell_pid})\n"
+            f"ps shows no linmem-hold started by the shell (pid {self.shell_pid})\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def test_typing_exit_ends_the_session(self):
+        """`exit` ends the window's shell and the session with it; the serial
+        console's shell, on a fixed slot, refuses it and keeps running.
+
+        Sorted after the other cases, which need the session alive."""
+        self._require_session()
+        refused = self.session.send_command("exit", timeout_s=20)
+        self.assertTrue(
+            self.session.expect_from(refused, EXIT_REFUSED, timeout_s=20),
+            f"the console's shell did not refuse exit\n--- tail ---\n{self.session.tail()}\n",
+        )
+        alive = self.session.send_command("echo console-still-here", timeout_s=20)
+        self.assertTrue(
+            self.session.expect_from(alive, b"console-still-here", timeout_s=20),
+            f"the console's shell stopped answering\n--- tail ---\n{self.session.tail()}\n",
+        )
+
+        mon = self.session.monitor
+        self.assertIsNotNone(mon, "the monitor is not connected")
+        mark = self.session.mark()
+        for name in sendkey_names("exit\n"):
+            mon.hmp(f"sendkey {name}")
+            self.session._pump(0.1)
+        self.assertTrue(
+            self.session.expect_from(mark, SHELL_EXITED_CLEANLY, timeout_s=30),
+            f"the window's shell did not exit with status 0\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        listed = self.session.send_command("ps", timeout_s=20)
+        self.session.expect_from(listed, b"wamos> ", timeout_s=20)
+        self.assertIsNone(
+            ps_row(self.shell_pid, "cli").search(bytes(self.session.buf[listed:])),
+            f"the shell (pid {self.shell_pid}) is still listed\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
 

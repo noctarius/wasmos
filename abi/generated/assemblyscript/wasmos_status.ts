@@ -308,6 +308,7 @@ export const WASMOS_ERR_KERNEL_NOT_REGISTERED: i32 = -0x00130013; // the key or 
 export const WASMOS_ERR_KERNEL_BAD_KEY_ID: i32 = -0x00130014; // a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)
 export const WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: i32 = -0x00130015; // a pid named as a filter or target is not a live process
 export const WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: i32 = -0x00130016; // a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master
+export const WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL: i32 = -0x00130017; // a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever
 export const WASMOS_ERR_BLOCK_NO_SLOT: i32 = -0x00140001; // no per-process block slot is available
 export const WASMOS_ERR_BLOCK_NO_BACKING: i32 = -0x00140002; // no physical backing could be obtained for the buffer
 export const WASMOS_ERR_BLOCK_ABOVE_4G: i32 = -0x00140003; // the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address
@@ -703,6 +704,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_KERNEL_BAD_KEY_ID: return "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)";
     case WASMOS_ERR_KERNEL_NO_SUCH_PROCESS: return "a pid named as a filter or target is not a live process";
     case WASMOS_ERR_KERNEL_PTY_FIXED_SLOT: return "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master";
+    case WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL: return "a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever";
     case WASMOS_ERR_BLOCK_NO_SLOT: return "no per-process block slot is available";
     case WASMOS_ERR_BLOCK_NO_BACKING: return "no physical backing could be obtained for the buffer";
     case WASMOS_ERR_BLOCK_ABOVE_4G: return "the buffer's physical address is above 4 GiB, which a 32-bit guest cannot address";

@@ -173,7 +173,7 @@ static void test_text_already_on_com1_is_not_shown_twice(void) {
     CHECK(drain(255u) == 1, "caught up");
     const uint64_t start = g_k.next;
     kmsg_append(&g_k, "[panic] direct\n");
-    klog_backlog_skip(&g_b, start, g_k.next);
+    klog_backlog_skip(&g_b, start, g_k.next, 15u);
     kmsg_append(&g_k, "[b] after\n");
     CHECK(drain(255u) == 1, "caught up again");
     CHECK(g_out_len == 17u + 10u && memcmp(g_out + 17, "[b] after\n", 10) == 0,
@@ -187,11 +187,27 @@ static void test_text_behind_a_backlog_is_published_not_lost(void) {
     CHECK(drain(255u) == 0, "nothing goes out yet");
     const uint64_t start = g_k.next;
     kmsg_append(&g_k, "[panic] direct\n");
-    klog_backlog_skip(&g_b, start, g_k.next);
+    klog_backlog_skip(&g_b, start, g_k.next, 15u);
     g_budget = -1;
     CHECK(drain(255u) == 1, "caught up");
     CHECK(g_out_len == 12u + 15u && memcmp(g_out, "[a] waiting\n[panic] direct\n", 27) == 0,
           "it is published in its place after what was queued before it");
+}
+
+static void test_a_skip_never_drops_anothers_line(void) {
+    /* Review of #412: an unlocked writer measures its range around its own
+     * append without the lock, so a locked append on another CPU can land
+     * inside it. Skipping the whole range then dropped that line from the vt
+     * although only the unlocked text reached COM1. */
+    reset(-1);
+    klog_backlog_start(&g_b, &g_k);
+    const uint64_t start = g_k.next;
+    kmsg_append(&g_k, "[other] a locked line\n"); /* lands inside the range */
+    kmsg_append(&g_k, "[panic] direct\n");
+    klog_backlog_skip(&g_b, start, g_k.next, 15u);
+    CHECK(drain(255u) == 1, "caught up");
+    CHECK(g_out_len >= 22u && memcmp(g_out, "[other] a locked line\n", 22) == 0,
+          "the other writer's line still reaches the vt");
 }
 
 int main(void) {
@@ -203,6 +219,7 @@ int main(void) {
     test_overwritten_kernel_log_is_reported_not_lost_silently();
     test_text_already_on_com1_is_not_shown_twice();
     test_text_behind_a_backlog_is_published_not_lost();
+    test_a_skip_never_drops_anothers_line();
     if (g_failures != 0) {
         printf("test_klog_backlog: %d failure(s)\n", g_failures);
         return 1;

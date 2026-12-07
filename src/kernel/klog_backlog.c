@@ -6,9 +6,9 @@ void klog_backlog_start(klog_backlog_t* b, const kmsg_t* k) {
     __atomic_store_n(&b->seq, k->next, __ATOMIC_RELEASE);
 }
 
-void klog_backlog_skip(klog_backlog_t* b, uint64_t start, uint64_t end) {
+void klog_backlog_skip(klog_backlog_t* b, uint64_t start, uint64_t end, uint32_t written) {
     uint64_t expected = start;
-    if (end > start) {
+    if (end > start && end - start == written) {
         (void)__atomic_compare_exchange_n(
             &b->seq, &expected, end, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     }

@@ -439,12 +439,15 @@ the IRQ→VT path and make the CLI event-driven.
   cannot take its text, `console_write_slot` parks the writer on the kernel's
   console-space event and publishes the rest once there is room; the VT wakes
   it with `wasmos_console_ring_consumed`, which it calls every 4 KiB of a drain
-  and at its end. The writer waits as long as the VT makes no room. Kernel log
+  and at its end. The writer waits as long as the VT makes no room, which is
+  why a ring that cannot hold one maximum-sized record is refused at
+  registration (`kernel.CONSOLE_RING_TOO_SMALL`). Kernel log
   may not wait (it is written from interrupt handlers, the scheduler and under
   the logging lock), so it is queued instead: the kmsg ring holds every
   kernel-log byte, and the kernel keeps one cursor into it (`klog_backlog.h`),
   publishing from it after each append and each VT drain as far as the ring
-  has room. Kernel log the kmsg ring overwrote before the VT took it is replaced
+  has room; a VT that registers a new ring in place of a live one keeps that
+  backlog, so the kernel log behind the old ring goes into the new one. Kernel log the kmsg ring overwrote before the VT took it is replaced
   by one `[kernel log: N bytes not shown]` line; the kernel-log port and `dmesg`
   have it. What a writer that may not wait (the VT itself, a caller with no
   thread) cannot fit is kept as kernel log the same way. Two exceptions remain,

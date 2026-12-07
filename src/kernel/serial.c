@@ -712,6 +712,12 @@ int klog_register_ring(uint32_t owner_context_id, uint32_t id, uint32_t notify_e
     if (wasmos_ringbuf_attach(&rb, ptr_cast(void, alias), region_bytes) != 0) {
         return WASMOS_INVAL;
     }
+    /* A writer waits for room as long as the vt makes none, so a ring that
+     * could never hold a maximum-sized record -- its 4-byte length prefix and
+     * VT_CONSOLE_RECORD_MAX -- would hold it forever. */
+    if (rb.capacity < 4u + VT_CONSOLE_RECORD_MAX) {
+        return WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL;
+    }
     /* Initialised once and never again: a second registration (a restarted vt)
      * must not reinitialise a wait list writers may still be parked on. */
     if (!*serial_console_space_ready_slot()) {
@@ -720,17 +726,26 @@ int klog_register_ring(uint32_t owner_context_id, uint32_t id, uint32_t notify_e
     }
     /* Under the serial lock, so no kernel log is appended between the backlog's
      * start and the ring taking over COM1: what came before was transmitted by
-     * the kernel itself, everything after goes through the ring, none twice. */
+     * the kernel itself, everything after goes through the ring, none twice.
+     * A ring that replaces a live one keeps the backlog where it is: the
+     * kernel log still waiting behind the old ring was never transmitted, and
+     * goes into the new one (pumped below). */
     ksync_spinlock_lock(serial_lock_ptr());
     preempt_disable();
+    const int replacing = klog_ring_phys() != 0;
     *serial_klog_ring_bytes_slot() = region_bytes;
     *serial_klog_notify_endpoint_slot() = notify_endpoint;
     *serial_klog_ring_owner_slot() = owner_context_id;
-    klog_backlog_start(serial_klog_backlog(), serial_kmsg());
+    if (!replacing) {
+        klog_backlog_start(serial_klog_backlog(), serial_kmsg());
+    }
     /* Publish phys last, with release: every reader loads phys first with
      * acquire (klog_ring_phys), so a non-zero phys implies the bytes, doorbell
      * endpoint and owner stored above are visible on any CPU. */
     __atomic_store_n(serial_klog_ring_phys_slot(), base, __ATOMIC_RELEASE);
+    if (replacing) {
+        klog_backlog_pump_locked();
+    }
     preempt_enable();
     ksync_spinlock_unlock(serial_lock_ptr());
     return 0;
@@ -966,7 +981,11 @@ static const char* serial_emit_ex(uint32_t slot, const char* s, int route, int s
              * what the backlog would publish next, the vt is not handed it
              * again (klog_backlog_skip). */
             if (!route && slot == VT_CONSOLE_SLOT_KLOG && klog_ring_phys() != 0) {
-                klog_backlog_skip(serial_klog_backlog(), klog_start, klog_end);
+                uint32_t written = 0;
+                while (s[written]) {
+                    written++;
+                }
+                klog_backlog_skip(serial_klog_backlog(), klog_start, klog_end, written);
             }
         }
         rest = "";

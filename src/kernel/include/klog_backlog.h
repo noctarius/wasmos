@@ -46,8 +46,14 @@ void klog_backlog_start(klog_backlog_t* b, const kmsg_t* k);
  * backlog would publish next, the backlog moves past it, so it is not shown
  * twice. When earlier kernel log is still queued ahead of it, the backlog keeps
  * it and publishes it in its place later: it then appears twice, once out of
- * order and once in order. Lock-free (one compare-and-swap). */
-void klog_backlog_skip(klog_backlog_t* b, uint64_t start, uint64_t end);
+ * order and once in order. Lock-free (one compare-and-swap).
+ *
+ * The writer measures [start, end) around its own append without the lock,
+ * so another CPU's append may have landed inside it. Only a range exactly as
+ * long as the `written` bytes it appended is skipped; any other is kept, at
+ * the cost of showing the unlocked text twice rather than dropping someone
+ * else's. */
+void klog_backlog_skip(klog_backlog_t* b, uint64_t start, uint64_t end, uint32_t written);
 
 /* Publish the backlog as far as `publish` takes records of at most
  * `record_max` bytes (> 0). Returns 1 when nothing is left, 0 when the console

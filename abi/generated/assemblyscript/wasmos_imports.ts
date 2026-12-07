@@ -768,7 +768,11 @@ export declare function xfer_buffer_unmap(a0: i32): i32;
 // without polling; pass 0 for no doorbell. Requires the console.owner
 // capability: the ring receives every tty's output and its registrant owns
 // COM1, so owning the buffer and the endpoint is not enough. A later
-// successful registration replaces the earlier one. Returns 0 on success;
+// successful registration replaces the earlier one, and kernel log still
+// waiting behind the earlier ring goes into the new one. A ring must hold one
+// maximum-sized console record (4 + VT_CONSOLE_RECORD_MAX bytes), since a
+// writer waits for room in it as long as there is none. Returns 0 on success;
+// WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL for a smaller ring;
 // WASMOS_ERR_KERNEL_NOT_AUTHORIZED for a caller without console.owner or a
 // notify_endpoint the caller does not own; WASMOS_INVAL for a non-positive id
 // or a region without a valid ringbuf header; the WASMOS_ERR_XFER_BUFFER_*

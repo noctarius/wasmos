@@ -753,7 +753,8 @@ static int xfer_buffer_get_lent_locked(uint32_t borrow_id, uint32_t lender_conte
 }
 
 static int xfer_buffer_check_lent_locked(uint32_t buffer_id, uint32_t borrower_context_id,
-                                         uint32_t lender_context_id, uint32_t requested_flags) {
+                                         uint32_t lender_context_id, uint32_t requested_flags,
+                                         uint32_t* out_borrow_id) {
     if (borrower_context_id == 0u || lender_context_id == 0u) {
         return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     }
@@ -773,6 +774,9 @@ static int xfer_buffer_check_lent_locked(uint32_t buffer_id, uint32_t borrower_c
     }
     if ((borrow->flags & requested_flags) != requested_flags) {
         return WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS;
+    }
+    if (out_borrow_id) {
+        *out_borrow_id = borrow->borrow_id;
     }
     return WASMOS_ERR_NONE;
 }
@@ -1045,10 +1049,11 @@ int xfer_buffer_get_lent(uint32_t borrow_id, uint32_t lender_context_id,
 }
 
 int xfer_buffer_check_lent(uint32_t buffer_id, uint32_t borrower_context_id,
-                           uint32_t lender_context_id, uint32_t requested_flags) {
+                           uint32_t lender_context_id, uint32_t requested_flags,
+                           uint32_t* out_borrow_id) {
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = xfer_buffer_check_lent_locked(
-        buffer_id, borrower_context_id, lender_context_id, requested_flags);
+        buffer_id, borrower_context_id, lender_context_id, requested_flags, out_borrow_id);
     ksync_spinlock_unlock(&g_xfer_lock);
     return rc;
 }

@@ -22,12 +22,9 @@
  * or deleted -- so an answered request survives a restart.
  *
  * Every filesystem and process-manager exchange is a future on the async
- * runtime's loop, never a blocking call. The directory listing is the one
- * exception to a plain future: fs-manager streams it as FS_IPC_STREAM frames
- * that carry the request's id and ends it with an FS_IPC_RESP, and a future
- * settles on the first message with its id. So READDIR is sent as a plain
- * message under KEYRING_LIST_REQ_ID, outside the loop's request ids, and the
- * frames and the final reply reach type handlers that collect them. */
+ * runtime's loop, never a blocking call. The directory listing is one future
+ * per chunk: fs-manager writes it into a buffer the keyring lends it and
+ * answers each FS_IPC_READDIR_REQ once, with where the next chunk starts. */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -60,8 +57,6 @@
  * tables. */
 #define KEYRING_MAX_KEYS 32u
 #define KEYRING_MAX_ALLOWED 64u
-/* The listing's request id: above anything the loop hands its futures. */
-#define KEYRING_LIST_REQ_ID 0x4B520001
 
 typedef enum {
     KEYRING_START = 0,
@@ -128,7 +123,7 @@ typedef struct {
     int32_t staged; /* transfer buffer of the CHDIR path or the service descriptor */
     uint32_t pos;   /* position in the listing */
     uint32_t listing_len;
-    int listing_cut; /* frames arrived past KEYRING_LISTING_MAX */
+    int listing_cut; /* the listing ran past KEYRING_LISTING_MAX */
     uint32_t trusted;
     int32_t pem_len;
     char name[KEYRING_NAME_MAX];
@@ -163,8 +158,13 @@ typedef struct {
     wasmos_sys_wasm_fs_operation_t op;
     wasmos_sys_wasm_ipc_future_t ipc;
     wasmos_future_t* pending;
-    wasmos_future_t listed;
-    wasmos_promise_t listed_promise;
+    /* The READDIR of KEYRING_DIR in flight, and the buffer the listing comes
+     * back in, held across its chunks: its id, the grant to fs-manager and its
+     * size. */
+    wasmos_sys_wasm_fs_request_t list;
+    int32_t list_buf;
+    int32_t list_grant;
+    int32_t list_cap;
     wasmos_future_t idle;
     wasmos_promise_t idle_promise;
 } keyring_t;
@@ -190,33 +190,28 @@ static void keyring_no_keys(keyring_t* kr, const char* what, int32_t rc) {
     kr->state = KEYRING_REGISTERING;
 }
 
-/* One streamed listing frame: four bytes in arg0..arg3, a zero ends it. */
-static void keyring_on_stream(void* user, const wasmos_ipc_message_t* msg) {
-    keyring_t* kr = (keyring_t*)user;
-    if (msg->request_id != KEYRING_LIST_REQ_ID) {
-        return;
-    }
-    const int32_t args[4] = {msg->arg0, msg->arg1, msg->arg2, msg->arg3};
-    for (uint32_t i = 0; i < 4u; ++i) {
-        char c = (char)(args[i] & 0xFF);
-        if (c == '\0') {
-            return;
-        }
-        if (kr->listing_len < KEYRING_LISTING_MAX) {
-            kr->listing[kr->listing_len++] = c;
-        } else {
-            kr->listing_cut = 1;
-        }
-    }
+/* Ask for the chunk of the listing at `cursor` into kr->list_buf. */
+static wasmos_future_t* keyring_list_send(keyring_t* kr, wasmos_sys_event_loop_t* loop,
+                                          int32_t reply_ep, int32_t cursor) {
+    wasmos_sys_wasm_fs_request_init(&kr->list);
+    return wasmos_sys_wasm_fs_request_send(loop,
+                                           &kr->list,
+                                           kr->fs_endpoint,
+                                           reply_ep,
+                                           FS_IPC_READDIR_REQ,
+                                           cursor,
+                                           kr->list_cap,
+                                           kr->list_buf,
+                                           kr->list_grant,
+                                           0);
 }
 
-/* The listing's final reply; any other FS_IPC_RESP belongs to a future and never
- * gets here (the loop settles futures first). */
-static void keyring_on_resp(void* user, const wasmos_ipc_message_t* msg) {
-    keyring_t* kr = (keyring_t*)user;
-    if (msg->request_id == KEYRING_LIST_REQ_ID) {
-        (void)wasmos_promise_resolve(&kr->listed_promise, (uintptr_t)(uint32_t)msg->arg0);
+/* Release the listing buffer, which revokes fs-manager's grant on it. */
+static void keyring_list_release(keyring_t* kr) {
+    if (kr->list_buf >= 0) {
+        (void)wasmos_xfer_buffer_release(kr->list_buf);
     }
+    kr->list_buf = -1;
 }
 
 static void keyring_hex(const uint8_t* bytes, uint32_t len, char* out) {
@@ -816,12 +811,6 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
                 keyring_no_keys(kr, "no filesystem service", kr->fs_endpoint);
                 break;
             }
-            if (wasmos_sys_event_register(loop, FS_IPC_STREAM, keyring_on_stream, kr) != 0 ||
-                wasmos_sys_event_register(loop, FS_IPC_RESP, keyring_on_resp, kr) != 0) {
-                keyring_no_keys(
-                    kr, "cannot receive the directory listing", WASMOS_ERR_KEYRING_HANDLER);
-                break;
-            }
             /* fs-manager lists the client's working directory. */
             static const char dir[] = KEYRING_DIR;
             int32_t borrow = 0;
@@ -863,24 +852,61 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             }
             kr->listing_len = 0;
             kr->listing_cut = 0;
-            wasmos_future_init(&kr->listed, &kr->listed_promise);
-            rc = wasmos_ipc_send(
-                kr->fs_endpoint, reply_ep, FS_IPC_READDIR_REQ, KEYRING_LIST_REQ_ID, 0, 0, 0, 0);
-            if (rc != 0) {
-                keyring_no_keys(kr, "cannot list " KEYRING_DIR, rc);
+            kr->list_cap = wasmos_xfer_buffer_size();
+            kr->list_buf = kr->list_cap > 0 ? wasmos_xfer_buffer_acquire(kr->list_cap) : -1;
+            kr->list_grant = kr->list_buf >= 0
+                                 ? wasmos_xfer_buffer_borrow(
+                                       kr->fs_endpoint, kr->list_buf, WASMOS_BUFFER_GRANT_WRITE)
+                                 : -1;
+            kr->pending = kr->list_grant >= 0 ? keyring_list_send(kr, loop, reply_ep, 0) : NULL;
+            if (!kr->pending) {
+                keyring_list_release(kr);
+                keyring_no_keys(kr, "cannot list " KEYRING_DIR, WASMOS_ERR_KEYRING_STAGE);
                 break;
             }
             kr->state = KEYRING_LISTING;
             break;
-        case KEYRING_LISTING:
-            rc = wasmos_future_await(&kr->listed, &value);
+        case KEYRING_LISTING: {
+            rc = wasmos_future_await(kr->pending, &value);
             if (rc == WASMOS_WASM_AWAIT_PENDING) {
                 return WASMOS_WASM_TASK_YIELDED;
             }
-            if (rc != 0 || (int32_t)value != 0) {
-                keyring_no_keys(kr, "cannot list " KEYRING_DIR, rc != 0 ? rc : (int32_t)value);
+            const wasmos_ipc_message_t* chunk = wasmos_sys_wasm_fs_request_reply(&kr->list);
+            if (rc != 0 || chunk->type != FS_IPC_RESP || chunk->arg0 != 0 || chunk->arg1 < 0 ||
+                chunk->arg1 > kr->list_cap) {
+                keyring_list_release(kr);
+                /* An FS_IPC_ERROR rejects the future with a bare failure, so
+                 * the reply's packed code is the reason when there is one. */
+                keyring_no_keys(kr,
+                                "cannot list " KEYRING_DIR,
+                                chunk->arg0 < 0 ? chunk->arg0
+                                                : (rc != 0 ? rc : WASMOS_ERR_FS_BUFFER));
                 break;
             }
+            /* As much of the chunk as KEYRING_LISTING_MAX still holds; a
+             * listing that runs past it is cut, and the rest not asked for. */
+            uint32_t take = (uint32_t)chunk->arg1;
+            if (take > KEYRING_LISTING_MAX - kr->listing_len) {
+                take = KEYRING_LISTING_MAX - kr->listing_len;
+                kr->listing_cut = 1;
+            }
+            if (take > 0u &&
+                wasmos_xfer_buffer_read(
+                    kr->list_buf, kr->listing + kr->listing_len, (int32_t)take, 0) != 0) {
+                keyring_list_release(kr);
+                keyring_no_keys(
+                    kr, "cannot read the listing of " KEYRING_DIR, WASMOS_ERR_FS_BUFFER);
+                break;
+            }
+            kr->listing_len += take;
+            if (chunk->arg3 > 0 && !kr->listing_cut) {
+                kr->pending = keyring_list_send(kr, loop, reply_ep, chunk->arg3);
+                if (kr->pending) {
+                    break; /* the next chunk */
+                }
+                kr->listing_cut = 1;
+            }
+            keyring_list_release(kr);
             if (kr->listing_cut) {
                 printf("[keyring] the listing of " KEYRING_DIR
                        " is longer than %u bytes; the keys past it are not read\n",
@@ -890,6 +916,7 @@ static int32_t keyring_resume(void* user, uintptr_t* out_value) {
             kr->pos = 0;
             kr->state = KEYRING_NEXT;
             break;
+        }
         case KEYRING_NEXT:
             if (!keyring_listing_next(
                     kr->listing, kr->listing_len, &kr->pos, kr->name, KEYRING_NAME_MAX)) {

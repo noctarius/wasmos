@@ -1,10 +1,10 @@
 /* unistd.c - POSIX file I/O over FS IPC: open/read/write/close/lseek/stat etc.;
  * the FILE streams over them are stream.c.
- * File-descriptor operations funnel through libc_fs_request or
- * libc_fs_request_stream, which talk to the FS manager service through an owned
- * transfer buffer. The three standard descriptors are the exception: read on
- * STDIN_FILENO and write on STDOUT_FILENO/STDERR_FILENO go straight to the
- * console host calls and never reach the FS manager. */
+ * File-descriptor operations funnel through libc_fs_exchange (libc_fs_request
+ * for the common two-word answer), which talks to the FS manager service, with
+ * the data in a transfer buffer the caller owns. The three standard descriptors are the exception:
+ * read on STDIN_FILENO and write on STDOUT_FILENO/STDERR_FILENO go straight to the console host
+ * calls and never reach the FS manager. */
 #include "fcntl.h"
 #include "stdio.h"
 #include "string.h"
@@ -86,7 +86,7 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
 
 /* Send an FS IPC request and wait for FS_IPC_RESP; skips unmatched messages.
  *
- * Returns 0 on success and fills out_arg0/out_arg1 from the response. On failure
+ * Returns 0 on success and copies the response to *out_reply. On failure
  * returns the PACKED reason the backend sent (a negative WASMOS_ERR_*), never a
  * bare -1: the reason arrives in FS_IPC_ERROR.arg0 and discarding it left every
  * caller reporting "it failed" for a missing file, a full open-file table and a
@@ -94,8 +94,8 @@ static int32_t libc_fs_stage_path(const char* path, size_t* out_len) {
  *
  * A BUSY reply is retried here rather than reported, because it says nothing
  * about the request -- see LIBC_FS_BUSY_RETRY_LIMIT. */
-static int libc_fs_request(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
-                           int32_t* out_arg0, int32_t* out_arg1) {
+static int libc_fs_exchange(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
+                            wasmos_ipc_message_t* out_reply) {
     int32_t fs_endpoint = libc_fs_endpoint();
     int32_t reply_endpoint = libc_fs_reply_endpoint();
     wasmos_ipc_message_t reply;
@@ -148,6 +148,19 @@ static int libc_fs_request(int32_t type, int32_t arg0, int32_t arg1, int32_t arg
          * caller the reason rather than the fact of failure. */
         return (reply.arg0 != 0) ? reply.arg0 : WASMOS_ERR_FS_BACKEND_IPC;
     }
+    *out_reply = reply;
+    return 0;
+}
+
+/* libc_fs_exchange, reporting the response's arg0 and arg1 (either may be
+ * NULL). */
+static int libc_fs_request(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
+                           int32_t* out_arg0, int32_t* out_arg1) {
+    wasmos_ipc_message_t reply;
+    const int rc = libc_fs_exchange(type, arg0, arg1, arg2, arg3, &reply);
+    if (rc != 0) {
+        return rc;
+    }
     if (out_arg0) {
         *out_arg0 = reply.arg0;
     }
@@ -155,62 +168,6 @@ static int libc_fs_request(int32_t type, int32_t arg0, int32_t arg1, int32_t arg
         *out_arg1 = reply.arg1;
     }
     return 0;
-}
-
-/* Send an FS IPC request and reassemble FS_IPC_STREAM chunks into out[].
- * Each stream message carries 4 bytes in arg0..arg3 (0 = padding after EOF).
- * Returns total bytes written, or -1 on error. */
-static ssize_t libc_fs_request_stream(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2,
-                                      int32_t arg3, char* out, size_t out_cap) {
-    int32_t fs_endpoint = libc_fs_endpoint();
-    int32_t reply_endpoint = libc_fs_reply_endpoint();
-    wasmos_ipc_message_t reply;
-    int32_t request_id;
-    size_t out_len = 0;
-
-    if (fs_endpoint < 0 || reply_endpoint < 0 || !out || out_cap == 0) {
-        return -1;
-    }
-
-    request_id = g_fs_request_id++;
-    if (g_fs_request_id < 1) {
-        g_fs_request_id = 1;
-    }
-
-    if (wasmos_ipc_send(fs_endpoint, reply_endpoint, type, request_id, arg0, arg1, arg2, arg3) !=
-        0) {
-        return -1;
-    }
-
-    for (;;) {
-        if (wasmos_ipc_select_one(reply_endpoint) < 0) {
-            return -1;
-        }
-        wasmos_ipc_message_read_last(&reply);
-        if (reply.request_id != request_id) {
-            continue;
-        }
-        if (reply.type == FS_IPC_STREAM) {
-            int32_t args[4] = {reply.arg0, reply.arg1, reply.arg2, reply.arg3};
-            for (int i = 0; i < 4; ++i) {
-                char c = (char)(args[i] & 0xFF);
-                if (c == '\0') {
-                    continue;
-                }
-                if (out_len + 1 >= out_cap) {
-                    out[out_cap - 1] = '\0';
-                    return (ssize_t)out_len;
-                }
-                out[out_len++] = c;
-            }
-            continue;
-        }
-        if (reply.type != FS_IPC_RESP || reply.arg0 != 0) {
-            return -1;
-        }
-        out[out_len < out_cap ? out_len : (out_cap - 1)] = '\0';
-        return (ssize_t)out_len;
-    }
 }
 
 int open(const char* path, int flags, ...) {
@@ -531,7 +488,58 @@ int rmdir(const char* path) {
 }
 
 ssize_t listdir(char* buf, size_t count) {
-    return libc_fs_request_stream(FS_IPC_READDIR_REQ, 0, 0, 0, 0, buf, count);
+    size_t done = 0;
+    int32_t cursor = 0;
+    int32_t bid;
+    int32_t grant;
+    int failed = 0;
+    const size_t chunk_max = (size_t)wasmos_xfer_buffer_size();
+
+    if (!buf || count == 0 || chunk_max == 0) {
+        return -1;
+    }
+    /* One buffer, lent WRITE once, for every chunk of the listing: fs-manager
+     * reborrows it to the backend, which writes whole lines into it. release()
+     * at the end revokes the grant. */
+    bid = wasmos_xfer_buffer_acquire((int32_t)chunk_max);
+    if (bid < 0) {
+        return -1;
+    }
+    grant = libc_fs_grant(bid);
+    if (grant < 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return -1;
+    }
+    for (;;) {
+        wasmos_ipc_message_t reply;
+        if (libc_fs_exchange(FS_IPC_READDIR_REQ, cursor, (int32_t)chunk_max, bid, grant, &reply) !=
+                0 ||
+            reply.arg1 < 0 || (size_t)reply.arg1 > chunk_max || reply.arg3 < 0) {
+            failed = 1;
+            break;
+        }
+        size_t take = (size_t)reply.arg1;
+        if (take > count - 1u - done) {
+            take = count - 1u - done;
+        }
+        if (take > 0 && wasmos_xfer_buffer_read(bid, buf + done, (int32_t)take, 0) != 0) {
+            failed = 1;
+            break;
+        }
+        done += take;
+        /* Done when the backend says so, or when `buf` is full: the rest of the
+         * listing is not asked for. */
+        if (reply.arg3 == 0 || done == count - 1u) {
+            break;
+        }
+        cursor = reply.arg3;
+    }
+    (void)wasmos_xfer_buffer_release(bid);
+    if (failed) {
+        return -1;
+    }
+    buf[done] = '\0';
+    return (ssize_t)done;
 }
 
 int getchar(void) {

@@ -328,8 +328,8 @@ So every request `fs_manager` sends a backend is a RECORD
 - The main loop parks on the service, reply and release endpoints together and
   drains the reply endpoint each turn. An answer is matched to its record by id
   and completes it: the client is answered, an OPEN's backend fd becomes a client
-  fd, a CLOSE releases one. `FS_IPC_STREAM` frames are relayed to the client as
-  they arrive and leave the record in flight.
+  fd, a CLOSE releases one. Every request is answered with one message, so a
+  record ends with its first answer.
 - A request of several steps is one record that advances on each answer:
   `READ_PATH` is an open, a read and a close, and the record carries the backend
   fd and the outcome between them. Each step gets a fresh id, so a late answer
@@ -398,8 +398,10 @@ backend, so they carry their own response opcodes rather than `FS_IPC_RESP`:
 | Opcode          | Value | Meaning                                     |
 |-----------------|-------|---------------------------------------------|
 | `FS_IPC_RESP`   | 0x480 | Success reply (carries result data in args) |
-| `FS_IPC_STREAM` | 0x481 | Streaming data chunk (multi-message read)   |
 | `FS_IPC_ERROR`  | 0x4FF | Error reply (arg0 = errno-style code)       |
+
+0x481 was `FS_IPC_STREAM`, a listing four bytes per message; it is retired
+(see READDIR below).
 
 ---
 
@@ -449,9 +451,20 @@ Path-only requests where the *kernel* reads the caller's buffer directly (spawn
 paths, service-register descriptors) need no grant at all — the kernel resolves
 the caller-owned object by ownership (`pm_foreign_xfer_ptr`).
 
-`FS_IPC_STREAM (0x481)` is used for transfers that exceed a single message
-(directory listings): the backend sends stream messages then a final
-`FS_IPC_RESP`. (`FS_IPC_READ_APP` is retired along with spawn-by-name.)
+**READDIR** lists the client's working directory into a buffer the client owns
+and lends fs-manager WRITE: `arg0` = cursor, `arg1` = capacity, `arg2` = the
+buffer, `arg3` = the grant. fs-manager checks that the client lent that buffer
+WRITE and that `arg3` is that very grant (`xfer_buffer_lent_borrow`, so a
+client cannot name another client's borrow), reborrows it to the backend, and
+sends the
+backend a `wasmos_fs_readdir_desc_t` (`wasmos_driver_abi.h`) followed by the
+mount-relative path in its own buffer. The backend writes one line per entry --
+the name, a '/' for a directory, a '\n' -- whole lines only, and answers once:
+`arg1` = bytes, `arg2` = entries, `arg3` = the cursor to continue from, 0 once
+the directory is listed to its end (`wasmos/fs_listing.h` in C,
+`driver.FsListing` in Zig). A listing larger than the buffer takes several
+requests, never more than one reply each. (`FS_IPC_READ_APP` is retired along
+with spawn-by-name.)
 
 ---
 
@@ -689,10 +702,11 @@ row, and costs no branch at any call site. Such a value is meaningless in a
 `SUBSYSTEM=="volume"` rule -- a volume is a formatted block device, so a rule
 spelling one could never match, and the rule parser does not accept one.
 
-A path-less request (`READDIR`) is preceded by a `CHDIR` re-asserting the
-requesting client's directory, because a backend holds one current directory per
-`fs_manager` connection and cannot tell two clients apart. `fs_manager` uses its
-own transfer buffer for that, since such a request supplies none.
+`READDIR` reaches a backend with the directory it lists named in the request:
+`fs_manager` resolves the client's working directory to a mount-relative path
+and puts it, after the request's descriptor, in a transfer buffer of its own,
+since the client's request names no path. No `CHDIR` precedes it, because a
+backend cannot tell two clients apart and so keeps no directory for either.
 
 ---
 
@@ -733,7 +747,8 @@ own transfer buffer for that, since such a request supplies none.
    `fs_manager`, which provides uniform path normalization and backend
    multiplexing regardless of which physical volume holds the file.
 
-6. **Stream messages carry partial data; RESP signals end.** A client reading
-   a large file will receive zero or more `FS_IPC_STREAM (0x481)` messages
-   followed by exactly one `FS_IPC_RESP (0x480)`. The client must buffer all
-   stream chunks before the final response arrives.
+6. **One request, one answer.** Every FS request is answered with exactly one
+   `FS_IPC_RESP` or `FS_IPC_ERROR`. Data that does not fit the answer's words
+   goes into a buffer the client owns, in chunks the client asks for, never
+   as a message per piece: a client's endpoint holds 32 messages, and a burst
+   of them filled it until the ones that met it full were dropped (#406).

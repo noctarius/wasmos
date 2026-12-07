@@ -362,20 +362,37 @@ pub const FS_IPC_WRITE_REQ: i32 = 0x406;
 pub const FS_IPC_UNLINK_REQ: i32 = 0x407;
 pub const FS_IPC_MKDIR_REQ: i32 = 0x408;
 pub const FS_IPC_RMDIR_REQ: i32 = 0x409;
-/// List a directory, streaming one FS_IPC_STREAM frame per entry and
-/// terminating with FS_IPC_RESP.
+/// List a directory into a buffer the CLIENT owns: one line per entry,
+/// its name, a '/' for a directory, and a '\n', whole lines only. A
+/// listing that does not fit continues: the reply says where.
 ///
 /// The two legs carry different things. From a CLIENT it names no path:
 /// fs-manager owns the working directory, so a client supplying one would
-/// have to know a path fs-manager is the authority on. To the BACKEND it
-/// carries the mount-relative path in fs-manager's own buffer -- arg0 =
-/// length, arg2 = buffer id, arg3 = the grant -- exactly like every other
-/// path op.
+/// have to know a path fs-manager is the authority on. arg0 = cursor (0
+/// for the first request, then the previous reply's arg3), arg1 = the
+/// capacity in bytes, arg2 = the client's buffer, arg3 = its grant to
+/// fs-manager, which must include WRITE and must be the client's own
+/// grant on that buffer (fs-manager checks with xfer_buffer_lent_borrow). To the BACKEND it carries a
+/// wasmos_fs_readdir_desc_t (wasmos_driver_abi.h) followed by the
+/// mount-relative path in fs-manager's own buffer -- arg0 = their size,
+/// arg2 = buffer id, arg3 = the grant -- and fs-manager reborrows the
+/// client's grant to the backend WRITE.
 ///
-/// A backend therefore holds NO working directory. It previously listed
-/// whichever directory it last been told to stand in, which cost a CHDIR
-/// round trip before every listing and made the result depend on the
-/// previous request rather than on this one.
+/// RESP: arg0 = 0, arg1 = bytes written, arg2 = entries written, arg3 =
+/// the cursor to continue from, or 0 once the listing is complete. A
+/// buffer that cannot hold the next entry fails with
+/// FS_SPAN_TOO_SMALL; one the requester did not lend with WRITE fails
+/// with FS_NOT_LENT. A directory that changes between two requests may
+/// list an entry twice or not at all.
+///
+/// The listing is one reply per buffer, never a message per entry: a
+/// large directory streamed message by message filled the client's
+/// endpoint, and the replies that met it full were lost (#406).
+///
+/// A backend holds NO working directory. It previously listed whichever
+/// directory it last been told to stand in, which cost a CHDIR round
+/// trip before every listing and made the result depend on the previous
+/// request rather than on this one.
 pub const FS_IPC_READDIR_REQ: i32 = 0x410;
 /// Change the working directory. CLIENT to fs-manager ONLY: fs-manager
 /// owns the working directory as a full VFS path and resolves every client
@@ -394,7 +411,6 @@ pub const FS_IPC_READ_APP_REQ: i32 = 0x413;
 pub const FS_IPC_READ_PATH_REQ: i32 = 0x414;
 pub const FS_IPC_RENAME_REQ: i32 = 0x415;
 pub const FS_IPC_RESP: i32 = 0x480;
-pub const FS_IPC_STREAM: i32 = 0x481;
 pub const FS_IPC_ERROR: i32 = 0x4FF;
 
 // fs_manager (0x420..0x4A6)

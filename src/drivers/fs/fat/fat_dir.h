@@ -135,18 +135,16 @@ fat_r_t fat_rename_path(fat_rename_ctx_t* r, fat_block_t* blk, const fat_mount_t
 
 /* --- Directory navigation (READDIR).  Contexts in fat_types.h. --- */
 
-/* Stream the entries of the directory op->dir_name NAMES to op->source over
- * fs_endpoint as FS_IPC_STREAM messages (4 bytes per message, with the
- * IPC_ERR_FULL retry + wasmos_console_write fallback), one line per
- * entry ("name" + "/" for a directory + "\n").  Uses op->readdir.  Sends no
- * response itself (resp_override stays 0); the reactor emits the final
- * FS_IPC_RESP on FAT_R_DONE.  Resolves op->dir_name through fat_resolve_dir
+/* Offer the entries of the directory op->dir_name NAMES, in directory order,
+ * to op->readdir.listing (wasmos/fs_listing.h), which writes the lines of this
+ * chunk into the client's buffer; the scan stops early once the listing says
+ * the chunk is complete or failed.  Sends no response itself; the reactor
+ * answers on FAT_R_DONE from the listing.  Resolves op->dir_name through fat_resolve_dir
  * first (so it also uses op->chdir), and this driver keeps NO working directory:
  * fs-manager owns the cwd and sends an absolute mount-relative path.  FAT_R_ERR
  * on a block-I/O fault, or WASMOS_ERR_FS_NOT_FOUND / WASMOS_ERR_FS_NOT_DIR for a
  * path that names no directory. */
-fat_r_t fat_op_readdir(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
-                       int32_t fs_endpoint);
+fat_r_t fat_op_readdir(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt);
 
 /* Resolve `path_in` to a directory, reporting it in c->root (1 = the mount root
  * region) and c->cluster.  Empty or "/"-only is the mount root; otherwise the

@@ -198,11 +198,19 @@ static explorer_step_t g_step = STEP_IDLE;
 static int32_t g_fs_request_id = 0x40000000;
 static int32_t g_fs_inflight_id = 0;
 static int32_t g_fs_busy_tries = 0;
-static int32_t g_fs_buffer = -1; /* the CHDIR/STAT path buffer, released on reply */
+/* The buffer of the fs request in flight, released on its reply: a CHDIR or
+ * STAT path, or a READDIR's listing buffer, held across the chunks of one
+ * listing. */
+static int32_t g_fs_buffer = -1;
+/* A READDIR in progress: the grant on g_fs_buffer, its size, and the cursor of
+ * the chunk asked for (abi/opcodes.yaml, FS_IPC_READDIR_REQ). */
+static int32_t g_list_grant = -1;
+static int32_t g_list_cap = 0;
+static int32_t g_list_cursor = 0;
 static char g_step_path[EXPLORER_PATH_MAX];
 
 /* The navigation in progress: its target, the path fs-manager resolved it to,
- * the listing being streamed, and the tree levels gathered so far. */
+ * the listing being gathered, and the tree levels gathered so far. */
 static char g_nav_path[EXPLORER_PATH_MAX];
 static explorer_nav_kind_t g_nav_kind = NAV_NEW;
 static char* g_stream = NULL;
@@ -228,8 +236,8 @@ static int32_t g_stat_queued = 0;
 static char g_stat_queued_path[EXPLORER_PATH_MAX];
 static int32_t g_spawn_queued = 0;
 static char g_spawn_queued_path[EXPLORER_PATH_MAX];
-/* Set when a READDIR stream could not be stored whole; the listing then fails
- * rather than showing a truncated one. */
+/* Set when a listing could not be stored whole; it then fails rather than
+ * showing a truncated one. */
 static int32_t g_stream_failed = 0;
 /* Set when the status line changed; -v prints it once a later frame is on
  * screen with all its text. g_status_frame is ui_context_t.frames_sent when it
@@ -801,14 +809,38 @@ static int32_t explorer_fs_send_path(int32_t type, const char* path) {
     return rc;
 }
 
+/* Ask for the chunk of the working directory's listing at g_list_cursor, into
+ * a buffer this process owns and lends fs-manager WRITE. The buffer is
+ * acquired for the first chunk and held until the listing ends. */
 static int32_t explorer_fs_send_readdir(void) {
     int32_t rc;
-    g_stream_len = 0;
-    g_stream_failed = 0;
+    if (g_fs_buffer < 0) {
+        g_list_cap = wasmos_xfer_buffer_size();
+        g_fs_buffer = g_list_cap > 0 ? wasmos_xfer_buffer_acquire(g_list_cap) : WASMOS_NOMEM;
+        if (g_fs_buffer < 0) {
+            rc = g_fs_buffer;
+            g_fs_buffer = -1;
+            return rc;
+        }
+        g_list_grant =
+            wasmos_xfer_buffer_borrow(g_fs_endpoint, g_fs_buffer, WASMOS_BUFFER_GRANT_WRITE);
+        if (g_list_grant < 0) {
+            rc = g_list_grant;
+            explorer_fs_release_buffer();
+            return rc;
+        }
+    }
     g_fs_inflight_id = g_fs_request_id++;
-    rc = wasmos_ipc_send(
-        g_fs_endpoint, g_ctx.event_endpoint, FS_IPC_READDIR_REQ, g_fs_inflight_id, 0, 0, 0, 0);
+    rc = wasmos_ipc_send(g_fs_endpoint,
+                         g_ctx.event_endpoint,
+                         FS_IPC_READDIR_REQ,
+                         g_fs_inflight_id,
+                         g_list_cursor,
+                         g_list_cap,
+                         g_fs_buffer,
+                         g_list_grant);
     if (rc != 0) {
+        explorer_fs_release_buffer();
         g_fs_inflight_id = 0;
     }
     return rc;
@@ -838,6 +870,11 @@ static void explorer_fs_start(explorer_step_t step, const char* path) {
     int32_t rc;
     str_copy(g_step_path, sizeof(g_step_path), path);
     g_fs_busy_tries = 0;
+    if (step == STEP_NAV_LIST || step == STEP_TREE_LIST) {
+        g_list_cursor = 0;
+        g_stream_len = 0;
+        g_stream_failed = 0;
+    }
     rc = explorer_fs_issue(step);
     if (rc != 0) {
         g_step = STEP_IDLE;
@@ -1008,24 +1045,44 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
     }
 }
 
-static void explorer_stream_append(const wasmos_ipc_message_t* msg) {
-    const int32_t args[4] = {msg->arg0, msg->arg1, msg->arg2, msg->arg3};
-    if (g_stream_len + 4 > g_stream_cap) {
-        int32_t cap = g_stream_cap ? g_stream_cap * 2 : 1024;
-        char* grown = realloc(g_stream, (size_t)cap);
-        if (!grown) {
-            g_stream_failed = 1; /* the final RESP fails the listing */
-            return;
+/* A chunk of a listing has arrived: append its `bytes` from g_fs_buffer to
+ * g_stream. Returns 1 when the next chunk (from cursor `next`) is now in
+ * flight, 0 when the listing has ended -- complete, or failed with
+ * g_stream_failed set -- and g_fs_buffer has been released. */
+static int explorer_list_take(int32_t bytes, int32_t next) {
+    if (bytes < 0 || bytes > g_list_cap) {
+        g_stream_failed = 1;
+    } else if (bytes > 0) {
+        if (g_stream_len + bytes > g_stream_cap) {
+            int32_t cap = g_stream_cap ? g_stream_cap : 1024;
+            while (cap < g_stream_len + bytes) {
+                cap *= 2;
+            }
+            char* grown = realloc(g_stream, (size_t)cap);
+            if (!grown) {
+                g_stream_failed = 1;
+            } else {
+                g_stream = grown;
+                g_stream_cap = cap;
+            }
         }
-        g_stream = grown;
-        g_stream_cap = cap;
-    }
-    for (int32_t i = 0; i < 4; ++i) {
-        char c = (char)(args[i] & 0xFF);
-        if (c != '\0') {
-            g_stream[g_stream_len++] = c;
+        if (!g_stream_failed &&
+            wasmos_xfer_buffer_read(g_fs_buffer, g_stream + g_stream_len, bytes, 0) != 0) {
+            g_stream_failed = 1;
+        }
+        if (!g_stream_failed) {
+            g_stream_len += bytes;
         }
     }
+    if (!g_stream_failed && next > 0) {
+        g_list_cursor = next;
+        if (explorer_fs_send_readdir() == 0) {
+            return 1;
+        }
+        g_stream_failed = 1;
+    }
+    explorer_fs_release_buffer();
+    return 0;
 }
 
 static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
@@ -1040,9 +1097,10 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
     if (g_step == STEP_IDLE || msg->request_id != g_fs_inflight_id) {
         return; /* the answer to a request this process no longer waits for */
     }
-    if (msg->type == FS_IPC_STREAM) {
-        explorer_stream_append(msg);
-        return;
+    const int listing = g_step == STEP_NAV_LIST || g_step == STEP_TREE_LIST;
+    if (listing && msg->type == FS_IPC_RESP && msg->arg0 == 0 &&
+        explorer_list_take(msg->arg1, msg->arg3)) {
+        return; /* the next chunk is in flight */
     }
     if ((msg->type == FS_IPC_ERROR || msg->type == FS_IPC_RESP) &&
         msg->arg0 == WASMOS_ERR_FS_BUSY && ++g_fs_busy_tries < EXPLORER_FS_BUSY_RETRIES) {
@@ -1051,8 +1109,11 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
             return;
         }
     }
-    if (msg->type == FS_IPC_RESP && msg->arg0 == 0 && g_stream_failed &&
-        (g_step == STEP_NAV_LIST || g_step == STEP_TREE_LIST)) {
+    if (listing) {
+        /* The listing has ended; the step that follows may need g_fs_buffer. */
+        explorer_fs_release_buffer();
+    }
+    if (msg->type == FS_IPC_RESP && msg->arg0 == 0 && g_stream_failed && listing) {
         explorer_fs_advance(WASMOS_NOMEM, 0, 0);
         return;
     }
@@ -1333,11 +1394,11 @@ static const char* g_start_dir = "/";
 /* The window finished opening: list the start directory, or, with -v, report a
  * window that could not open, which otherwise ends explorer without a trace.
  *
- * The first listing waits for this on purpose. A READDIR answers in stream
- * frames that can fill the window's endpoint, and while the window is opening
- * its process-manager requests (the gfx and font name watches) are still
- * waiting for answers the process manager sends only once: one that meets a
- * full queue is lost (#137) and the window never opens. */
+ * The first listing waits for this on purpose. While the window is opening, its
+ * process-manager requests (the gfx and font name watches) wait for answers the
+ * process manager sends only once, and one that meets a full queue is lost
+ * (#137): nothing else of explorer's goes to the window's endpoint until they
+ * have arrived. */
 static void explorer_on_ready(ui_context_t* ctx, int32_t status, void* user) {
     (void)ctx;
     (void)user;
@@ -1544,8 +1605,7 @@ static void explorer_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* ms
 static int explorer_register_handlers(void) {
     wasmos_sys_event_loop_t* loop = ui_loop(&g_ctx);
     g_ctx.on_hangup = explorer_on_hangup;
-    return (wasmos_sys_event_register(loop, FS_IPC_STREAM, explorer_on_fs_message, NULL) != 0 ||
-            wasmos_sys_event_register(loop, FS_IPC_RESP, explorer_on_fs_message, NULL) != 0 ||
+    return (wasmos_sys_event_register(loop, FS_IPC_RESP, explorer_on_fs_message, NULL) != 0 ||
             wasmos_sys_event_register(loop, FS_IPC_ERROR, explorer_on_fs_message, NULL) != 0 ||
             wasmos_sys_event_register(loop, PROC_IPC_RESP, explorer_on_proc_message, NULL) != 0 ||
             wasmos_sys_event_register(loop, PROC_IPC_ERROR, explorer_on_proc_message, NULL) != 0)

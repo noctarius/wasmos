@@ -1102,5 +1102,14 @@ extern int32_t wasmos_xfer_buffer_lent_by(int32_t buffer_id, int32_t lender_cont
  * memory.
  */
 extern int32_t wasmos_console_ctty_of(int32_t context, uint32_t* out) WASMOS_WASM_IMPORT("wasmos", "console_ctty_of");
+/* xfer_buffer_lent_by, answering with the id of the borrow it checked: the
+ * caller's borrow on transfer buffer `buffer_id`, granted by
+ * `lender_context` with at least `flags`. A borrower holds one borrow per
+ * object, so the id is exact. A relay that reborrows a client's grant uses
+ * it to reborrow exactly the grant it checked, never a borrow id the client
+ * names. Returns the borrow id (> 0), or xfer_buffer_lent_by's negative
+ * codes.
+ */
+extern int32_t wasmos_xfer_buffer_lent_borrow(int32_t buffer_id, int32_t lender_context, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_lent_borrow");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

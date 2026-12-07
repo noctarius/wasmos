@@ -1502,6 +1502,15 @@ linked feature documents for rationale and rollout plans.
   refused `WASMOS_ERR_FS_NOT_READY` and its unit retracted
   (`tests/test_fs_backend_supervision.py`). `/init` and `/boot` are not
   fs-manager's mounts and stay as they were.
+- A directory listing is written into a buffer the client owns and lends
+  fs-manager WRITE, one reply per chunk with the cursor of the next
+  (`FS_IPC_READDIR_REQ`; backends via `wasmos/fs_listing.h` and Zig
+  `driver.FsListing`). `FS_IPC_STREAM` (four bytes per message) is retired: a
+  large directory filled the client's 32-message endpoint, fs-manager's
+  yield-retry did not let the lower-priority app drain it, and the rest of the
+  listing was dropped -- explorer's large-directory test failed every run on a
+  local single-CPU WARP boot (#406). fs-manager and every backend check that the
+  listing buffer was lent by their requester (`xfer_buffer_lent_by`).
 - FS backends hold NO working directory. `FS_IPC_READDIR` carries the directory
   to list, `FS_IPC_CHDIR` is client-to-fs-manager only, and fs-manager validates
   a chdir with `FS_IPC_STAT_REQ`. Removed from all four backends (fs-tmpfs,

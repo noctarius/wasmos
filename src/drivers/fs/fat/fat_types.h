@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 
+#include "wasmos/fs_listing.h"
+
 /* FAT_SECTOR_SIZE is the assumed 512-byte sector; FAT_MAX_SECTOR_BYTES is what
  * the staging buffer is actually sized for, so a volume declaring a larger
  * bytes_per_sector in its BPB is still readable up to 4096. FAT_LFN_MAX is the
@@ -39,17 +41,11 @@
 #define FAT_MAX_INFLIGHT 8u
 #define FAT_IO_QUEUE_CAP FAT_MAX_INFLIGHT
 
-/* IPC send retry budget for streamed READDIR output when the client endpoint is
- * transiently full.
- *
- * IPC_ERR_FULL restates the kernel's transport code (see the IPC_ERR_* enum in
- * the kernel's ipc.h) because this driver cannot include kernel headers; the two
- * must move together. A full endpoint is ordinary backpressure from a client
- * that has not drained its stream yet, not a failure, which is why the sender
- * retries instead of aborting the listing. The budget is a bound, not a
- * timeout: exhausting it means the client is not consuming at all. */
-#define IPC_ERR_FULL (-3)
-#define FAT_STREAM_SEND_RETRIES 8192
+/* Send retry budget for a reply whose receiver's endpoint is transiently full
+ * (fat_send_reply). A full endpoint is ordinary backpressure, not a failure;
+ * the budget is a bound, not a timeout: exhausting it means the receiver is not
+ * consuming at all. */
+#define FAT_REPLY_SEND_RETRIES 8192
 
 /* Bring-up state of the driver as a whole. WAIT means the mount coroutine has
  * block I/O outstanding; FAILED is terminal for the volume -- it is not retried,
@@ -563,8 +559,9 @@ typedef struct {
 
 /* --- Coroutine sub-machine contexts (fat_dir.c, navigation side). --- */
 
-/* READDIR: stream the entries of the directory the request NAMES to the
- * requesting endpoint.  The path is resolved once (fat_resolve_dir), then
+/* READDIR: list the entries of the directory the request NAMES into the
+ * client's buffer (`listing`, wasmos/fs_listing.h, begun by the reactor when
+ * the request arrives).  The path is resolved once (fat_resolve_dir), then
  * cur_root/base_lba/dir_sectors latch the target region, so the scan keeps
  * listing the directory it started on instead of re-resolving after every yield;
  * the loop cursors and the LFN accumulator survive the per-sector yields. */
@@ -582,6 +579,7 @@ typedef struct {
     uint32_t hops;          /* clusters visited, against a cyclic chain */
     fat_chain_ctx_t chain;
     fat_lfn_t lfn; /* LFN accumulation across entries */
+    fs_listing_t listing;
 } fat_readdir_ctx_t;
 
 /* CHDIR: navigate op->dir_name (relative to the cwd unless it starts with '/')

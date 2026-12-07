@@ -17,7 +17,6 @@ const FS_IPC_MKDIR_REQ: i32 = 0x408;
 const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_RESP: i32 = 0x480;
-const FS_IPC_STREAM: i32 = 0x481;
 
 const IPC_FIELD_TYPE: i32 = 0;
 const IPC_FIELD_REQUEST_ID: i32 = 1;
@@ -442,13 +441,14 @@ fn next_fs_request_id() -> i32 {
     }
 }
 
-fn fs_request(
+/// `fs_request`, reporting all four words of the FS_IPC_RESP.
+fn fs_request_words(
     msg_type: i32,
     arg0: i32,
     arg1: i32,
     arg2: i32,
     arg3: i32,
-) -> Result<(i32, i32), Error> {
+) -> Result<[i32; 4], Error> {
     let endpoint = unsafe { fs_endpoint() };
     if endpoint < 0 {
         return Err(Error::NotAvailable);
@@ -482,80 +482,25 @@ fn fs_request(
         return Err(Error::BadResponse);
     }
 
-    Ok((unsafe { ipc_last_field(IPC_FIELD_ARG0) }, unsafe {
-        ipc_last_field(IPC_FIELD_ARG1)
-    }))
+    Ok(unsafe {
+        [
+            ipc_last_field(IPC_FIELD_ARG0),
+            ipc_last_field(IPC_FIELD_ARG1),
+            ipc_last_field(IPC_FIELD_ARG2),
+            ipc_last_field(IPC_FIELD_ARG3),
+        ]
+    })
 }
 
-fn fs_request_stream(
+fn fs_request(
     msg_type: i32,
     arg0: i32,
     arg1: i32,
     arg2: i32,
     arg3: i32,
-    out: &mut [u8],
-) -> Result<usize, Error> {
-    let endpoint = unsafe { fs_endpoint() };
-    if endpoint < 0 || out.is_empty() {
-        return Err(Error::NotAvailable);
-    }
-    let reply_endpoint = ensure_fs_reply_endpoint()?;
-    let request_id = next_fs_request_id();
-    if unsafe {
-        ipc_send(
-            endpoint,
-            reply_endpoint,
-            msg_type,
-            request_id,
-            arg0,
-            arg1,
-            arg2,
-            arg3,
-        )
-    } != 0
-    {
-        return Err(Error::HostCallFailed);
-    }
-
-    let mut out_len = 0usize;
-    loop {
-        if unsafe { ipc_select_one(reply_endpoint) } < 0 {
-            return Err(Error::HostCallFailed);
-        }
-        let response_request_id = unsafe { ipc_last_field(IPC_FIELD_REQUEST_ID) };
-        if response_request_id != request_id {
-            continue;
-        }
-        let response_type = unsafe { ipc_last_field(IPC_FIELD_TYPE) };
-        if response_type == FS_IPC_STREAM {
-            let args = [
-                unsafe { ipc_last_field(IPC_FIELD_ARG0) },
-                unsafe { ipc_last_field(IPC_FIELD_ARG1) },
-                unsafe { ipc_last_field(IPC_FIELD_ARG2) },
-                unsafe { ipc_last_field(IPC_FIELD_ARG3) },
-            ];
-            for a in args {
-                let c = (a & 0xFF) as u8;
-                if c == 0 {
-                    continue;
-                }
-                if out_len + 1 >= out.len() {
-                    out[out.len() - 1] = 0;
-                    return Ok(out_len);
-                }
-                out[out_len] = c;
-                out_len += 1;
-            }
-            continue;
-        }
-        if response_type != FS_IPC_RESP || unsafe { ipc_last_field(IPC_FIELD_ARG0) } != 0 {
-            return Err(Error::BadResponse);
-        }
-        if out_len < out.len() {
-            out[out_len] = 0;
-        }
-        return Ok(out_len);
-    }
+) -> Result<(i32, i32), Error> {
+    let words = fs_request_words(msg_type, arg0, arg1, arg2, arg3)?;
+    Ok((words[0], words[1]))
 }
 
 /// Console output and line input. Everything here goes to the process's console
@@ -786,7 +731,7 @@ pub mod ipc {
 /// parks until the reply arrives.
 pub mod fs {
     use super::{
-        fs_endpoint, fs_request, fs_request_stream, xfer_buffer_acquire, xfer_buffer_borrow,
+        fs_endpoint, fs_request, fs_request_words, xfer_buffer_acquire, xfer_buffer_borrow,
         xfer_buffer_read, xfer_buffer_release, xfer_buffer_size, xfer_buffer_write, Error,
         FS_IPC_CLOSE_REQ, FS_IPC_MKDIR_REQ, FS_IPC_OPEN_REQ, FS_IPC_READDIR_REQ, FS_IPC_READ_REQ,
         FS_IPC_RMDIR_REQ, FS_IPC_SEEK_REQ, FS_IPC_STAT_REQ, FS_IPC_UNLINK_REQ, FS_IPC_WRITE_REQ,
@@ -1133,13 +1078,49 @@ pub mod fs {
     }
 
     /// Lists the current directory into `buffer` as a NUL-terminated text blob
-    /// and returns its length excluding the terminator.
+    /// -- one line per entry, a directory's with a trailing '/' -- and returns
+    /// its length excluding the terminator.
     ///
-    /// The listing arrives as a stream of messages carrying four bytes each, and
-    /// zero bytes inside a message are skipped rather than stored. A `buffer`
-    /// too small is filled, terminated and returned truncated -- the remaining
-    /// stream messages keep arriving on the reply endpoint and are not drained.
+    /// The listing is fetched chunk by chunk through one transfer buffer lent to
+    /// the FS manager (FS_IPC_READDIR_REQ). A `buffer` too small is filled,
+    /// terminated and returned truncated, possibly mid-line; the rest is not
+    /// asked for.
     pub fn read_dir(buffer: &mut [u8]) -> Result<usize, Error> {
-        fs_request_stream(FS_IPC_READDIR_REQ, 0, 0, 0, 0, buffer)
+        if buffer.is_empty() {
+            return Err(Error::NotAvailable);
+        }
+        let chunk_max = unsafe { xfer_buffer_size() };
+        if chunk_max <= 0 {
+            return Err(Error::NotAvailable);
+        }
+        let xfer = borrow_fs_buffer(chunk_max)?;
+        let mut done = 0usize;
+        let mut cursor = 0i32;
+        loop {
+            let r = fs_request_words(FS_IPC_READDIR_REQ, cursor, chunk_max, xfer.bid, xfer.b1)?;
+            if r[1] < 0 || r[1] > chunk_max || r[3] < 0 {
+                return Err(Error::BadResponse);
+            }
+            let take = (r[1] as usize).min(buffer.len() - 1 - done);
+            if take > 0
+                && unsafe {
+                    xfer_buffer_read(
+                        xfer.bid,
+                        buffer.as_mut_ptr().add(done) as i32,
+                        take as i32,
+                        0,
+                    )
+                } != 0
+            {
+                return Err(Error::HostCallFailed);
+            }
+            done += take;
+            if r[3] == 0 || done == buffer.len() - 1 {
+                break;
+            }
+            cursor = r[3];
+        }
+        buffer[done] = 0;
+        Ok(done)
     }
 }

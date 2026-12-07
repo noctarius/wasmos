@@ -125,7 +125,7 @@ class WfsMountReadTest(unittest.TestCase):
         self._cmd("ls", [b"wfs/"])
 
     def test_listing_the_volume_shows_what_mkfs_placed(self):
-        """READDIR over the FS_IPC_STREAM frames, against a populated volume.
+        """READDIR into the client's listing buffer, against a populated volume.
 
         Directories carry a trailing '/', matching fs-manager's own root listing.
         """

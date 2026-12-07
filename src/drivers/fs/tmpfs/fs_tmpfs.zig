@@ -56,8 +56,8 @@
 //! ------------------------------------
 //! A backend sees every client through fs-manager's single reply endpoint and
 //! cannot tell two clients apart, so the working directory tracked here is
-//! fs-manager's, not any one client's. fs-manager re-asserts it with a CHDIR
-//! before every path-less request (READDIR) for exactly that reason; see
+//! fs-manager's, not any one client's. READDIR names the directory it lists in
+//! the request itself, so a listing never depends on it; see
 //! docs/architecture/18-filesystem-stack.md.
 //!
 //! Why an async service
@@ -237,8 +237,6 @@ var g_path: [PATH_MAX]u8 = [_]u8{0} ** PATH_MAX;
 var g_path2: [PATH_MAX]u8 = [_]u8{0} ** PATH_MAX;
 /// One block's worth of staging for a read or a write, for the same reason.
 var g_stage: [BLOCK]u8 = [_]u8{0} ** BLOCK;
-/// One directory entry plus its trailing '/' and newline, for READDIR.
-var g_line: [NAME_MAX + 2]u8 = [_]u8{0} ** (NAME_MAX + 2);
 
 var g_proc_endpoint: i32 = -1;
 
@@ -527,43 +525,26 @@ fn handleClose(msg: *const co.IpcMessage) void {
 
 /// CHDIR: arg0 = path length, arg2 = the client's buffer. A zero length names the
 /// filesystem's own root, which is how fs-manager asks for it.
-/// Stream `bytes` to a READDIR client, four per FS_IPC_STREAM frame -- the shape
-/// the client reassembles and every other backend emits. `driver.send` treats a
-/// full receiver queue as backpressure and retries, which matters here because
-/// the client is blocked on exactly these frames.
-fn stream(dest: i32, request_id: i32, bytes: []const u8) bool {
-    var pos: usize = 0;
-    while (pos < bytes.len) {
-        var a = [4]i32{ 0, 0, 0, 0 };
-        var i: usize = 0;
-        while (i < 4 and pos < bytes.len) : (i += 1) {
-            a[i] = bytes[pos];
-            pos += 1;
-        }
-        if (driver.send(dest, endpoint(), op.FS_IPC_STREAM, request_id, a[0], a[1], a[2], a[3]) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// READDIR: the entries of the directory this connection currently stands in.
+/// READDIR: list the directory the request NAMES into the client's buffer,
+/// from the request's cursor, as many whole lines as fit (driver.FsListing),
+/// and answer once with bytes, entries and the cursor to continue from.
+///
+/// The request carries a descriptor and the path in fs-manager's buffer (arg0 =
+/// their size, arg2 = the buffer). This driver holds no working directory of
+/// its own: fs-manager owns the cwd and resolves it to a mount-relative path
+/// before forwarding, so a listing depends on the request rather than on
+/// whatever the previous request left behind.
 ///
 /// Directories carry a trailing '/', which is what the CLI renders. `.` and `..`
-/// are not listed, matching every other backend: they resolve whether or not they
-/// appear.
-/// READDIR: stream the entries of the directory the request NAMES.
-///
-/// The path arrives the same way every other path does (arg0 = length, arg2 =
-/// the sender's buffer). This driver holds no working directory of its own:
-/// fs-manager owns the cwd and resolves it to a mount-relative path before
-/// forwarding, so a listing depends on the request rather than on whatever the
-/// previous request left behind.
+/// are not listed, matching every other backend: they resolve whether or not
+/// they appear. The cursor counts entries in node-table order.
 fn handleReaddir(msg: *const co.IpcMessage) void {
-    const path = switch (takePath(msg.arg2, msg.arg0, 0, &g_path)) {
+    var listing: driver.FsListing = .{};
+    const path = switch (listing.begin(msg.arg2, msg.arg0, driver.endpointOwner(msg.source), &g_path)) {
         .err => |code| return fail(msg.source, msg.request_id, code),
         .ok => |p| p,
     };
+    if (path.len == 0) return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_BAD_ARGS);
     const dir = resolve(ROOT, path) orelse
         return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
     if (!g_nodes[dir].is_dir) {
@@ -572,21 +553,11 @@ fn handleReaddir(msg: *const co.IpcMessage) void {
     var i: u16 = 0;
     while (i < MAX_NODES) : (i += 1) {
         if (!g_nodes[i].in_use or i == ROOT or g_nodes[i].parent != dir) continue;
-        const name = nameOf(i);
-        var n: usize = 0;
-        @memcpy(g_line[0..name.len], name);
-        n += name.len;
-        if (g_nodes[i].is_dir) {
-            g_line[n] = '/';
-            n += 1;
-        }
-        g_line[n] = '\n';
-        n += 1;
-        if (!stream(msg.source, msg.request_id, g_line[0..n])) {
-            return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_REPLY_SEND);
-        }
+        if (!listing.add(nameOf(i), g_nodes[i].is_dir)) break;
     }
-    reply(msg.source, msg.request_id, 0, 0);
+    if (listing.failure() != 0) return fail(msg.source, msg.request_id, listing.failure());
+    const words = listing.reply();
+    _ = driver.send(msg.source, endpoint(), op.FS_IPC_RESP, msg.request_id, 0, words[0], words[1], words[2]);
 }
 
 /// MKDIR, UNLINK and RMDIR: arg0 = path length, arg2 = the client's buffer.

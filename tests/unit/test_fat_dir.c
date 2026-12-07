@@ -33,18 +33,9 @@
 #include "fat_geom.h"
 #include "fat_types.h"
 
-/* The generated import declarations, so the stubs below are checked rather than
- * merely name-matched at link. WASMOS_WASM_IMPORT is a no-op off wasm32, and
- * the two struct types the declarations reference are needed only as incomplete
- * pointees here -- pulling in wasmos/api.h's full prerequisite chain would drag
- * the guest headers into a host compile for no gain. */
-#define WASMOS_WASM_IMPORT(module, name)
-typedef struct wasmos_physmem_stats wasmos_physmem_stats_t;
-typedef struct wasmos_framebuffer_info wasmos_framebuffer_info_t;
-typedef struct wasmos_msi_desc wasmos_msi_desc_t;
-typedef struct wasmos_linmem_slot_stats wasmos_linmem_slot_stats_t;
-typedef struct wasmos_ipc_endpoint_info wasmos_ipc_endpoint_info_t;
-#include "wasmos_imports.h"
+/* The FAT headers bring wasmos/api.h (through wasmos/fs_listing.h), so the
+ * stubs below are checked against the real host-call declarations rather than
+ * merely name-matched at link. */
 
 /* --- Volume geometry (see the header comment for why these values). --- */
 
@@ -172,13 +163,25 @@ int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, int32_t 
     return -1;
 }
 
+/* READDIR writes its listing into the client's buffer, T_LISTING_BUFFER here;
+ * the bytes are collected in g_stream so a case can assert on the listing the
+ * client receives. No other client buffer is touched. */
+#define T_LISTING_BUFFER 21
+#define T_STREAM_CAP 1024u
+static char g_stream[T_STREAM_CAP];
+static uint32_t g_stream_len;
+
 int32_t wasmos_xfer_buffer_write(int32_t buffer_id, const void* src, int32_t len, int32_t offset) {
-    (void)buffer_id;
-    (void)src;
-    (void)len;
-    (void)offset;
-    assert(0 && "wasmos_xfer_buffer_write: no case here touches a client buffer");
-    return -1;
+    assert(buffer_id == T_LISTING_BUFFER && "only the listing touches a client buffer");
+    if (len < 0 || offset < 0 || (uint32_t)offset + (uint32_t)len >= T_STREAM_CAP) {
+        return -1;
+    }
+    memcpy(g_stream + offset, src, (size_t)len);
+    if ((uint32_t)offset + (uint32_t)len > g_stream_len) {
+        g_stream_len = (uint32_t)offset + (uint32_t)len;
+        g_stream[g_stream_len] = '\0';
+    }
+    return 0;
 }
 
 int32_t wasmos_xfer_buffer_size(void) {
@@ -198,8 +201,7 @@ fat_r_t fat_block_read_direct(fat_block_t* blk, uint32_t lba, uint32_t count, in
     return FAT_R_ERR;
 }
 
-/* --- Guest API stubs: the three calls fat_dir.c makes, all on the readdir
- * streaming path.
+/* --- Guest API stubs: the calls fat_dir.c could make.
  *
  * wasmos_imports.h is included so the compiler checks these against the real
  * declarations. It is worth the include: an earlier revision of this file gave
@@ -213,30 +215,18 @@ int32_t wasmos_console_write(int32_t ptr, int32_t len) {
     return 0;
 }
 
-/* READDIR streams a listing one byte per argument word. The bytes are collected
- * here so a case can assert on the listing the client would have received. */
-#define T_STREAM_CAP 1024u
-static char g_stream[T_STREAM_CAP];
-static uint32_t g_stream_len;
-
-static void stream_put(int32_t byte) {
-    if (byte != 0 && g_stream_len + 1u < T_STREAM_CAP) {
-        g_stream[g_stream_len++] = (char)byte;
-        g_stream[g_stream_len] = '\0';
-    }
-}
-
 int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t arg0,
                         int32_t arg1, int32_t arg2, int32_t arg3) {
     (void)dest;
     (void)src;
     (void)type;
     (void)request_id;
-    stream_put(arg0);
-    stream_put(arg1);
-    stream_put(arg2);
-    stream_put(arg3);
-    return 0;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    assert(0 && "wasmos_ipc_send: fat_dir.c answers nothing itself");
+    return -1;
 }
 
 int32_t wasmos_sched_yield(void) {
@@ -617,6 +607,21 @@ static void test_directory_with_no_children_is_still_empty(void) {
     free_volume();
 }
 
+/* A READDIR op listing `dir` (NULL: the mount root) from its start into
+ * T_LISTING_BUFFER, with room for every entry the cases put in a directory. */
+static void start_listing(fat_op_ctx_t* op, const char* dir) {
+    memset(op, 0, sizeof(*op));
+    if (dir) {
+        memcpy(op->dir_name, dir, strlen(dir) + 1u);
+    }
+    op->source = 7;
+    op->request_id = 1;
+    op->readdir.listing =
+        (fs_listing_t){T_LISTING_BUFFER, T_STREAM_CAP - 1u, 0u, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
+    g_stream_len = 0;
+    g_stream[0] = '\0';
+}
+
 /* Regression: 2026-08-17-fat-dir-multicluster -- the READDIR scan sizes its
  * budget from mnt->dir_sectors (one cluster) and never hops, so a listing was
  * truncated at the first cluster and entries beyond it never reached the
@@ -631,14 +636,9 @@ static void test_readdir_lists_entries_in_second_cluster(void) {
     mount_volume(&mnt, &blk);
 
     /* READDIR NAMES the directory it lists; the driver keeps no cwd to set. */
-    memset(&op, 0, sizeof(op));
-    memcpy(op.dir_name, "/SUB", sizeof("/SUB"));
-    op.source = 7;
-    op.request_id = 1;
-    g_stream_len = 0;
-    g_stream[0] = '\0';
+    start_listing(&op, "/SUB");
 
-    r = fat_op_readdir(&op, &blk, &mnt, 9);
+    r = fat_op_readdir(&op, &blk, &mnt);
 
     CHECK(r == FAT_R_DONE, "readdir completed");
     CHECK(strstr(g_stream, "FILLER00") != NULL, "listing includes a first-cluster entry");
@@ -878,13 +878,9 @@ static void test_fat32_readdir_lists_the_root_chain(void) {
     build_volume32();
     mount_volume32(&mnt, &blk);
 
-    memset(&op, 0, sizeof(op));
-    op.source = 7;
-    op.request_id = 1;
-    g_stream_len = 0;
-    g_stream[0] = '\0';
+    start_listing(&op, NULL);
 
-    r = fat_op_readdir(&op, &blk, &mnt, 9);
+    r = fat_op_readdir(&op, &blk, &mnt);
 
     CHECK(r == FAT_R_DONE, "readdir completed");
     CHECK(strstr(g_stream, "INROOT.TXT") != NULL, "FAT32 root listing includes its entries");
@@ -1980,13 +1976,8 @@ static void test_readdir_emits_long_names(void) {
     rc = fat_create_empty_file(&c, &blk, &mnt);
     CHECK(rc == FAT_R_DONE, "the long-named file is created");
 
-    memset(&op, 0, sizeof(op));
-    memcpy(op.dir_name, "/", sizeof("/"));
-    op.source = 7;
-    op.request_id = 1;
-    g_stream_len = 0;
-    g_stream[0] = '\0';
-    rc = fat_op_readdir(&op, &blk, &mnt, 9);
+    start_listing(&op, "/");
+    rc = fat_op_readdir(&op, &blk, &mnt);
 
     CHECK(rc == FAT_R_DONE, "readdir completes");
     CHECK(strstr(g_stream, "a-long-listed-name.txt") != NULL,

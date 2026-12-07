@@ -82,7 +82,7 @@ CLI_PHASE_READ (2)
   ▼
 CLI_PHASE_WAIT_IPC (3)
   │  select/idle-wait (wasmos_ipc_select_wait_timeout) on reply endpoint
-  │  on FS_IPC_STREAM: stream bytes to console, stay in WAIT_IPC
+  │  on a listing chunk that is not the last: ask for the next, stay in WAIT_IPC
   │  on final response: clear pending state, back to PROMPT
   ▼
 CLI_PHASE_FAILED (4) — stall loop, no recovery
@@ -94,10 +94,8 @@ The `PENDING_*` enum tracks which async operation is in flight during
 | Pending state      | Triggered by                   | Resolution                         |
 |--------------------|--------------------------------|------------------------------------|
 | `PENDING_NONE`     | —                              | —                                  |
-| `PENDING_LIST`     | `ls`                           | FS stream → print entries          |
-| `PENDING_CAT`      | `cat`                          | FS stream → print bytes            |
-| `PENDING_CD`       | `cd` (short or trailing leg)   | FS_IPC_RESP → update `g_cwd`       |
-| `PENDING_CD_CHAIN` | `cd` (absolute path ≥16 chars) | FS_IPC_RESP → re-send packed tail  |
+| `PENDING_LIST`     | `ls`                           | listing chunks → print entries     |
+| `PENDING_CD`       | `cd`                           | FS_IPC_RESP → update `g_cwd`       |
 | `PENDING_EXEC`     | exec fallthrough               | PROC_IPC_RESP → pid → PENDING_WAIT |
 | `PENDING_WAIT`     | foreground process wait        | PROC_IPC_RESP → exit code → `$?`   |
 | `PENDING_SPAWN`    | `spawn`                        | PROC_IPC_RESP → back to PROMPT     |
@@ -266,10 +264,11 @@ exactly one place.
 
 #### File Listing and Reading
 
-`ls` sends `FS_IPC_READDIR_REQ` (0x410) and enters `PENDING_LIST`. The FS manager
-streams directory entries back as `FS_IPC_STREAM` messages (4 bytes per
-message, packed as `arg0..arg3`); the CLI prints them until the final
-`FS_IPC_RESP` is received.
+`ls` lends fs-manager a transfer buffer the CLI owns and sends
+`FS_IPC_READDIR_REQ` (0x410), entering `PENDING_LIST`. Each answer says how many
+bytes of the listing are in the buffer and the cursor of the next chunk; the CLI
+collects them, asks for the next chunk until the cursor is 0, and then prints
+the entries sorted (doc 18, READDIR).
 
 `cat <path>` is the standalone `cat` tool (ESP `system/utils/cat.wap`, spawned
 by path or via `PATH`), not a CLI built-in. It uses libc `fopen`/`fread`, which

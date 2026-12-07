@@ -2580,7 +2580,20 @@ m3ApiRawFunction(wasmos_xfer_buffer_lent_by) {
     if (current_process_context(&context_id) != 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
     }
-    m3ApiReturn(xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags));
+    m3ApiReturn(xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags, NULL));
+}
+
+/* hostcalls.yaml `xfer_buffer_lent_borrow`: xfer_buffer_lent_by answering with
+ * the id of the borrow it checked (xfer_buffer_check_lent). */
+m3ApiRawFunction(wasmos_xfer_buffer_lent_borrow) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, buffer_id) m3ApiGetArg(uint32_t, lender_context)
+        m3ApiGetArg(uint32_t, flags) uint32_t context_id = 0;
+    uint32_t borrow_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
+    }
+    int rc = xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags, &borrow_id);
+    m3ApiReturn(rc != WASMOS_ERR_NONE ? rc : (int32_t)borrow_id);
 }
 
 /* hostcalls.yaml `console_ctty_of`: a process's controlling vt slot, for the

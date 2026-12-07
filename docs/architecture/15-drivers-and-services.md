@@ -135,7 +135,6 @@ Filesystem IPC opcodes:
 | `FS_IPC_READ_APP_REQ`  | `0x413` | Read WASMOS-APP blob for PM |
 | `FS_IPC_READ_PATH_REQ` | `0x414` | Read file by path           |
 | `FS_IPC_RESP`          | `0x480` | Success response            |
-| `FS_IPC_STREAM`        | `0x481` | Streaming data              |
 | `FS_IPC_ERROR`         | `0x4FF` | Error response              |
 
 #### `fs-init` — Initfs Listing Driver

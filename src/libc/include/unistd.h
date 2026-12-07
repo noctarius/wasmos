@@ -87,12 +87,12 @@ int rename(const char* old_path, const char* new_path);
 /* Remove a directory. Returns 0 on success, or the packed reason on failure. */
 int rmdir(const char* path);
 /* List the FS manager's current directory into `buf`: one newline-terminated
- * entry per name, reassembled from the four payload bytes of each FS_IPC_STREAM
- * reply (embedded NULs are chunk padding and are dropped). The result is always
+ * entry per name, a directory's with a trailing '/', fetched chunk by chunk
+ * through one transfer buffer (FS_IPC_READDIR_REQ). The result is always
  * NUL-terminated. Returns the number of bytes written excluding the terminator,
- * or -1 on a NULL or zero-length buffer or a transport failure. A listing longer
- * than `count` is truncated and reported as the truncated length, not as an
- * error. Blocks until the stream ends with the final FS_IPC_RESP. */
+ * or -1 on a NULL or zero-length buffer or a failed request. A listing longer
+ * than `count` is truncated, possibly mid-line, and reported as the truncated
+ * length, not as an error. Blocks until the listing is complete. */
 ssize_t listdir(char* buf, size_t count);
 
 #ifdef __cplusplus

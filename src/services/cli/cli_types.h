@@ -41,14 +41,6 @@ typedef struct cli_env_var {
 } cli_env_var_t;
 
 /* Tag for the asynchronous operation that is currently in flight. */
-enum {
-    PENDING_NONE = 0,
-    PENDING_LIST,
-    PENDING_CAT,
-    PENDING_CD,
-    PENDING_EXEC,
-    PENDING_WAIT,
-    PENDING_SPAWN
-};
+enum { PENDING_NONE = 0, PENDING_LIST, PENDING_CD, PENDING_EXEC, PENDING_WAIT, PENDING_SPAWN };
 
 #endif

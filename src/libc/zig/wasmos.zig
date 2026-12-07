@@ -18,7 +18,6 @@ const FS_IPC_MKDIR_REQ: i32 = 0x408;
 const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_RESP: i32 = 0x480;
-const FS_IPC_STREAM: i32 = 0x481;
 
 const IPC_FIELD_TYPE: i32 = 0;
 const IPC_FIELD_REQUEST_ID: i32 = 1;
@@ -367,7 +366,7 @@ fn nextFsRequestId() i32 {
     return request_id;
 }
 
-fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!struct { arg0: i32, arg1: i32 } {
+fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!struct { arg0: i32, arg1: i32, arg2: i32, arg3: i32 } {
     const endpoint = fs_endpoint();
     if (endpoint < 0) {
         return Error.NotAvailable;
@@ -388,59 +387,9 @@ fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!st
     return .{
         .arg0 = ipc_last_field(IPC_FIELD_ARG0),
         .arg1 = ipc_last_field(IPC_FIELD_ARG1),
+        .arg2 = ipc_last_field(IPC_FIELD_ARG2),
+        .arg3 = ipc_last_field(IPC_FIELD_ARG3),
     };
-}
-
-fn fsRequestStream(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32, out: []u8) Error!usize {
-    const endpoint = fs_endpoint();
-    if (endpoint < 0 or out.len == 0) {
-        return Error.NotAvailable;
-    }
-
-    const reply_endpoint = try ensureFsReplyEndpoint();
-    const request_id = nextFsRequestId();
-    if (ipc_send(endpoint, reply_endpoint, msg_type, request_id, arg0, arg1, arg2, arg3) != 0) {
-        return Error.HostCallFailed;
-    }
-
-    var out_len: usize = 0;
-    while (true) {
-        if (ipc_select_one(reply_endpoint) < 0) {
-            return Error.HostCallFailed;
-        }
-        if (ipc_last_field(IPC_FIELD_REQUEST_ID) != request_id) {
-            continue;
-        }
-
-        const response_type = ipc_last_field(IPC_FIELD_TYPE);
-        if (response_type == FS_IPC_STREAM) {
-            const args = [4]i32{
-                ipc_last_field(IPC_FIELD_ARG0),
-                ipc_last_field(IPC_FIELD_ARG1),
-                ipc_last_field(IPC_FIELD_ARG2),
-                ipc_last_field(IPC_FIELD_ARG3),
-            };
-            for (args) |a| {
-                const c: u8 = @intCast(a & 0xFF);
-                if (c == 0) continue;
-                if (out_len + 1 >= out.len) {
-                    out[out.len - 1] = 0;
-                    return out_len;
-                }
-                out[out_len] = c;
-                out_len += 1;
-            }
-            continue;
-        }
-
-        if (response_type != FS_IPC_RESP or ipc_last_field(IPC_FIELD_ARG0) != 0) {
-            return Error.BadResponse;
-        }
-        if (out_len < out.len) {
-            out[out_len] = 0;
-        }
-        return out_len;
-    }
 }
 
 /// Console output and line input. Everything here writes to the process's
@@ -899,15 +848,40 @@ pub const fs = struct {
     }
 
     /// Lists the current directory into `buffer` as a NUL-terminated text blob
-    /// and returns its length excluding the terminator.
+    /// -- one line per entry, a directory's with a trailing '/' -- and returns
+    /// its length excluding the terminator.
     ///
-    /// The listing arrives as a stream of FS_IPC_STREAM messages carrying four
-    /// bytes each, and zero bytes inside a message are skipped rather than
-    /// stored. A `buffer` too small to hold the listing is filled, terminated,
-    /// and returned truncated -- the remaining stream messages keep arriving on
-    /// the reply endpoint and are not drained.
+    /// The listing is fetched chunk by chunk through one transfer buffer lent
+    /// to the FS manager (FS_IPC_READDIR_REQ). A `buffer` too small to hold it
+    /// is filled, terminated, and returned truncated, possibly mid-line; the
+    /// rest is not asked for.
     pub fn readDir(buffer: []u8) Error!usize {
-        return fsRequestStream(FS_IPC_READDIR_REQ, 0, 0, 0, 0, buffer);
+        if (buffer.len == 0) return Error.NotAvailable;
+        const chunk_max = xfer_buffer_size();
+        if (chunk_max <= 0) return Error.NotAvailable;
+        const bid = xfer_buffer_acquire(chunk_max);
+        if (bid < 0) return Error.NotAvailable;
+        defer _ = xfer_buffer_release(bid);
+        const grant = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
+        if (grant < 0) return Error.HostCallFailed;
+
+        var done: usize = 0;
+        var cursor: i32 = 0;
+        while (true) {
+            const r = try fsRequest(FS_IPC_READDIR_REQ, cursor, chunk_max, bid, grant);
+            if (r.arg1 < 0 or r.arg1 > chunk_max or r.arg3 < 0) return Error.BadResponse;
+            var take: usize = @intCast(r.arg1);
+            const room = buffer.len - 1 - done;
+            if (take > room) take = room;
+            if (take > 0 and xfer_buffer_read(bid, @intCast(@intFromPtr(&buffer[done])), @intCast(take), 0) != 0) {
+                return Error.HostCallFailed;
+            }
+            done += take;
+            if (r.arg3 == 0 or done == buffer.len - 1) break;
+            cursor = r.arg3;
+        }
+        buffer[done] = 0;
+        return done;
     }
 };
 

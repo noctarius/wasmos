@@ -28,13 +28,8 @@
 #include "fat_geom.h"
 #include "fat_types.h"
 
-#define WASMOS_WASM_IMPORT(module, name)
-typedef struct wasmos_physmem_stats wasmos_physmem_stats_t;
-typedef struct wasmos_framebuffer_info wasmos_framebuffer_info_t;
-typedef struct wasmos_msi_desc wasmos_msi_desc_t;
-typedef struct wasmos_linmem_slot_stats wasmos_linmem_slot_stats_t;
-typedef struct wasmos_ipc_endpoint_info wasmos_ipc_endpoint_info_t;
-#include "wasmos_imports.h"
+/* fat_types.h brings wasmos/api.h, so the stubs below are checked against the
+ * real host-call declarations. */
 
 /* --- The image, in memory. --- */
 
@@ -182,18 +177,10 @@ int32_t wasmos_console_write(int32_t ptr, int32_t len) {
     return 0;
 }
 
-/* READDIR streams one byte per argument word; collected so a case can assert on
- * the listing the client would have received. */
+/* READDIR writes its listing into the client's buffer, which here is g_xfer;
+ * copied to g_stream so a case can assert on it as text. */
 #define STREAM_CAP 8192u
 static char g_stream[STREAM_CAP];
-static uint32_t g_stream_len;
-
-static void stream_put(int32_t byte) {
-    if (byte != 0 && g_stream_len + 1u < STREAM_CAP) {
-        g_stream[g_stream_len++] = (char)byte;
-        g_stream[g_stream_len] = '\0';
-    }
-}
 
 int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t arg0,
                         int32_t arg1, int32_t arg2, int32_t arg3) {
@@ -201,10 +188,10 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
     (void)src;
     (void)type;
     (void)request_id;
-    stream_put(arg0);
-    stream_put(arg1);
-    stream_put(arg2);
-    stream_put(arg3);
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
     return 0;
 }
 
@@ -611,9 +598,12 @@ int main(int argc, char** argv) {
     op.source = 7;
     op.owner = 7;
     op.request_id = 1;
-    g_stream_len = 0;
-    g_stream[0] = '\0';
-    rc = fat_op_readdir(&op, &blk, &mnt, 9);
+    op.readdir.listing = (fs_listing_t){1, (uint32_t)XFER_CAP, 0u, 0u, 0u, 0u, 0u, WASMOS_ERR_NONE};
+    rc = fat_op_readdir(&op, &blk, &mnt);
+    const uint32_t listed =
+        op.readdir.listing.bytes < STREAM_CAP - 1u ? op.readdir.listing.bytes : STREAM_CAP - 1u;
+    memcpy(g_stream, g_xfer, listed);
+    g_stream[listed] = '\0';
     CHECK(rc == FAT_R_DONE, "readdir of the root completes");
     CHECK(strstr(g_stream, "README.TXT") != NULL, "listing includes README.TXT");
     CHECK(strstr(g_stream, "SUBDIR") != NULL, "listing includes SUBDIR");

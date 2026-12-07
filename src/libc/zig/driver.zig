@@ -656,6 +656,135 @@ pub fn bufferReadBytes(buffer_id: i32, out: []u8, offset: i32) bool {
     ) == 0;
 }
 
+/// FS_IPC_READDIR_REQ's backend leg (abi/opcodes.yaml): the record fs-manager
+/// puts at the start of the buffer it lends a backend READ, the mount-relative
+/// path following it. Mirrors wasmos_fs_readdir_desc_t in
+/// src/drivers/include/wasmos_driver_abi.h.
+pub const FS_READDIR_DESC_VERSION: u32 = 1;
+pub const FsReaddirDesc = extern struct {
+    version: u32,
+    path_len: u32,
+    out_buffer_id: i32,
+    out_cap: u32,
+    cursor: u32,
+    reserved: u32,
+};
+comptime {
+    if (@sizeOf(FsReaddirDesc) != 24) @compileError("FsReaddirDesc is part of the FS_IPC_READDIR_REQ ABI");
+}
+
+/// A backend's side of FS_IPC_READDIR_REQ: the Zig form of
+/// src/drivers/include/wasmos/fs_listing.h, with the same contract. `begin`
+/// reads the request; the backend offers every entry in its own stable order to
+/// `add` until it returns false; then it answers `failure()` as an error, or
+/// FS_IPC_RESP with `reply()`'s bytes, entries and next cursor (0 once the
+/// directory has been listed to its end). A line is the name, a '/' for a
+/// directory and a '\n', written whole into the client's buffer; entries before
+/// the request's cursor are counted and skipped.
+pub const FsListing = struct {
+    pub const NAME_MAX: usize = 255;
+
+    buffer: i32 = -1,
+    cap: u32 = 0,
+    cursor: u32 = 0,
+    index: u32 = 0,
+    bytes: u32 = 0,
+    entries: u32 = 0,
+    full: bool = false,
+    err: i32 = 0,
+
+    /// Read the descriptor from `buffer` (`size` bytes) and the path after it
+    /// into `path`. The client's buffer must have been lent to this backend
+    /// WRITE by `requester_context`, the owner of the request's source endpoint
+    /// (fs-manager). Returns the path, or the packed code to answer with:
+    /// FS_BAD_ARGS, FS_PATH_TOO_LONG, FS_BUFFER or FS_NOT_LENT.
+    pub fn begin(self: *FsListing, buffer: i32, size: i32, requester_context: i32, path: []u8) union(enum) { ok: []const u8, err: i32 } {
+        self.* = .{};
+        var desc: FsReaddirDesc = undefined;
+        const desc_size: u32 = @sizeOf(FsReaddirDesc);
+        if (size < 0 or @as(u32, @intCast(size)) < desc_size or path.len == 0) {
+            return .{ .err = status.WASMOS_ERR_FS_BAD_ARGS };
+        }
+        if (!bufferRead(buffer, &desc, 0)) return .{ .err = status.WASMOS_ERR_FS_BUFFER };
+        if (desc.version != FS_READDIR_DESC_VERSION or desc.out_cap == 0 or
+            desc.out_cap > 0x7FFF_FFFF or desc.path_len > @as(u32, @intCast(size)) - desc_size)
+        {
+            return .{ .err = status.WASMOS_ERR_FS_BAD_ARGS };
+        }
+        if (desc.path_len >= path.len) return .{ .err = status.WASMOS_ERR_FS_PATH_TOO_LONG };
+        const out = path[0..desc.path_len];
+        if (!bufferReadBytes(buffer, out, @intCast(desc_size))) {
+            return .{ .err = status.WASMOS_ERR_FS_BUFFER };
+        }
+        if (requester_context <= 0 or
+            abi.xfer_buffer_lent_by(desc.out_buffer_id, requester_context, BUFFER_GRANT_WRITE) != 0)
+        {
+            return .{ .err = status.WASMOS_ERR_FS_NOT_LENT };
+        }
+        self.buffer = desc.out_buffer_id;
+        self.cap = desc.out_cap;
+        self.cursor = desc.cursor;
+        return .{ .ok = out };
+    }
+
+    /// Offer the next entry. False once the chunk is complete or the listing
+    /// failed: an entry that does not fit ends the chunk before it, one that
+    /// does not fit an empty chunk fails with FS_SPAN_TOO_SMALL, and a name
+    /// longer than NAME_MAX with FS_NAME.
+    pub fn add(self: *FsListing, name: []const u8, is_dir: bool) bool {
+        if (self.full or self.err != 0) return false;
+        if (self.index < self.cursor) {
+            self.index += 1;
+            return true;
+        }
+        if (name.len == 0 or name.len > NAME_MAX) {
+            self.err = status.WASMOS_ERR_FS_NAME;
+            return false;
+        }
+        var line: [NAME_MAX + 2]u8 = undefined;
+        var n: usize = name.len;
+        @memcpy(line[0..n], name);
+        if (is_dir) {
+            line[n] = '/';
+            n += 1;
+        }
+        line[n] = '\n';
+        n += 1;
+        if (n > self.cap - self.bytes) {
+            self.full = true;
+            if (self.entries == 0) self.err = status.WASMOS_ERR_FS_SPAN_TOO_SMALL;
+            return false;
+        }
+        if (!bufferWrite(self.buffer, line[0..n], self.bytes)) {
+            self.err = status.WASMOS_ERR_FS_BUFFER;
+            return false;
+        }
+        self.bytes += @intCast(n);
+        self.entries += 1;
+        self.index += 1;
+        return true;
+    }
+
+    /// 0, or the packed code the backend answers with.
+    pub fn failure(self: *const FsListing) i32 {
+        return self.err;
+    }
+
+    /// FS_IPC_RESP words of a listing that succeeded: bytes, entries, next.
+    pub fn reply(self: *const FsListing) [3]i32 {
+        return .{
+            @intCast(self.bytes),
+            @intCast(self.entries),
+            if (self.full) @intCast(self.index) else 0,
+        };
+    }
+};
+
+/// The context that owns `endpoint`, or a non-positive value when none does.
+pub fn endpointOwner(endpoint: i32) i32 {
+    return abi.ipc_endpoint_owner(endpoint);
+}
+
 /// Bytes one transfer buffer holds, which is the ceiling on any single-message
 /// payload: a request naming more than this is refused rather than truncated.
 /// Reports 0 when the host call fails, so a caller sizing a transfer against it

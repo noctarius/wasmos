@@ -47,6 +47,11 @@
  * Every fetch advances the generation and fills in the cursor, its
  * visibility and the generation.
  *
+ * The vt holds a grant on every master's buffers, so it acts on a buffer only
+ * when the requesting master lent it with the rights the request uses: one
+ * master cannot attach, fetch into or type from another's buffer, and a grid
+ * lent without WRITE is refused at attach, leaving the working grid.
+ *
  * vt_slots.c is linked with the shared idtable and list (src/shared) over the
  * host heap.
  */
@@ -55,6 +60,7 @@
 #include <string.h>
 
 #include "vt_slots.h"
+#include "wasmos/api.h"
 #include "wasmos_driver_abi.h"
 
 static int g_failures;
@@ -695,13 +701,16 @@ static void test_pseudo_input_goes_through_the_line_discipline(void) {
 }
 
 /* A master's transfer buffers as the vt sees them through vt_pty_xfer_t. A
- * buffer answers reads and writes within its size. */
+ * buffer was lent to the vt by `lender` with `rights`, and answers the reads
+ * and writes those rights allow within its size. */
 #define FAKE_BUFFERS 3
 #define FAKE_BUFFER_BYTES 65536u
 
 typedef struct {
     uint8_t bytes[FAKE_BUFFER_BYTES];
     uint32_t size;
+    uint32_t lender;
+    uint32_t rights;
 } fake_buffer_t;
 
 static fake_buffer_t g_fake[FAKE_BUFFERS];
@@ -716,7 +725,8 @@ static fake_buffer_t* fake_get(int32_t buffer) {
 static int fake_read(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset) {
     (void)user;
     fake_buffer_t* b = fake_get(buffer);
-    if (!b || offset < 0 || (uint64_t)offset + len > b->size) {
+    if (!b || !(b->rights & WASMOS_BUFFER_GRANT_READ) || offset < 0 ||
+        (uint64_t)offset + len > b->size) {
         return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
     }
     memcpy(dst, b->bytes + offset, len);
@@ -726,19 +736,34 @@ static int fake_read(void* user, int32_t buffer, void* dst, uint32_t len, int32_
 static int fake_write(void* user, int32_t buffer, const void* src, uint32_t len, int32_t offset) {
     (void)user;
     fake_buffer_t* b = fake_get(buffer);
-    if (!b || offset < 0 || (uint64_t)offset + len > b->size) {
+    if (!b || !(b->rights & WASMOS_BUFFER_GRANT_WRITE) || offset < 0 ||
+        (uint64_t)offset + len > b->size) {
         return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
     }
     memcpy(b->bytes + offset, src, len);
     return 0;
 }
 
-static const vt_pty_xfer_t g_fake_xfer = {fake_read, fake_write, NULL};
+static int fake_lent_by(void* user, int32_t buffer, uint32_t lender, uint32_t rights) {
+    (void)user;
+    fake_buffer_t* b = fake_get(buffer);
+    if (!b) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    if (b->lender != lender) {
+        return WASMOS_ERR_XFER_BUFFER_NOT_LENDER;
+    }
+    return (b->rights & rights) == rights ? 0 : WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS;
+}
+
+static const vt_pty_xfer_t g_fake_xfer = {fake_read, fake_write, fake_lent_by, NULL};
 
 static fake_buffer_t* fake_reset(int32_t buffer, uint32_t size) {
     fake_buffer_t* b = &g_fake[buffer - 1];
     memset(b, 0, sizeof(*b));
     b->size = size;
+    b->lender = VT_TEST_MASTER;
+    b->rights = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
     return b;
 }
 
@@ -847,6 +872,98 @@ static void test_a_grid_header_is_checked(void) {
     CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_ERR_VT_PTY_BAD_GRID, "too tall");
     h = grid_header((uint16_t)VT_MAX_COLS, (uint16_t)VT_MAX_ROWS);
     CHECK(vt_pty_grid_check(&h, &bytes) == WASMOS_OK, "the largest grid");
+}
+
+/* Put a grid header for `cols` x `rows` in `buffer`, lent by `lender` with
+ * `rights`, sized exactly for the grid. */
+static void fake_put_grid(int32_t buffer, uint32_t lender, uint32_t rights, uint16_t cols,
+                          uint16_t rows) {
+    vt_pty_grid_header_t h = grid_header(cols, rows);
+    fake_buffer_t* b = fake_reset(
+        buffer, (uint32_t)sizeof(h) + (uint32_t)cols * rows * (uint32_t)sizeof(vt_pty_cell_t));
+    b->lender = lender;
+    b->rights = rights;
+    memcpy(b->bytes, &h, sizeof(h));
+}
+
+static void test_a_master_cannot_use_another_masters_buffer(void) {
+    /* Regression: #402. The vt checked only its own grant on the buffer a
+     * request named, and it holds a grant from every master, so master B
+     * could attach master A's grid buffer to B's slot and overwrite A's grid
+     * with every FETCH, or have the vt read A's input buffer into B's slot. */
+    const uint32_t rw = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* a = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    vt_slot_t* b = vt_slots_open_pseudo(&slots, VT_TEST_OTHER, NULL);
+    CHECK(a != NULL && b != NULL, "open");
+    if (!a || !b) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    fake_put_grid(1, VT_TEST_MASTER, rw, 100, 30);
+    fake_put_grid(2, VT_TEST_OTHER, rw, 60, 20);
+    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_OTHER, (int32_t)b->number, 1, 41) ==
+              WASMOS_ERR_VT_PTY_NOT_LENT,
+          "B cannot attach A's grid");
+    CHECK(b->pty_grid_buffer < 0 && b->tty.cols == VT_COLS_DEFAULT, "B's slot is unchanged");
+    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_OTHER, (int32_t)b->number, 2, 41) ==
+              WASMOS_OK,
+          "B attaches its own");
+    /* The grant B attached under is gone and the buffer is now another
+     * master's: a fetch would write into a grid B did not lend. */
+    g_fake[1].lender = VT_TEST_MASTER;
+    uint32_t generation = 0;
+    CHECK(
+        vt_slots_pty_fetch(&slots, &g_fake_xfer, VT_TEST_OTHER, (int32_t)b->number, &generation) ==
+            WASMOS_ERR_VT_PTY_NOT_LENT,
+        "B cannot fetch into a grid it no longer lends");
+
+    int32_t size = fake_put_input(3, b->number, 4u, (uint8_t)'x');
+    g_fake[2].lender = VT_TEST_MASTER;
+    vt_ldisc_t ld = {NULL, NULL, NULL};
+    uint32_t taken = 99u;
+    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_OTHER, 3, 0, size, &taken) ==
+              WASMOS_ERR_VT_PTY_NOT_LENT,
+          "B cannot type from A's input buffer");
+    CHECK(taken == 0u && queued_bytes(b) == 0u, "nothing reached B's slot");
+    g_fake[2].lender = VT_TEST_OTHER;
+    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_OTHER, 3, 0, size, &taken) ==
+                  WASMOS_OK &&
+              taken == 4u,
+          "B types from its own");
+    vt_slots_destroy(&slots);
+}
+
+static void test_a_grid_lent_read_only_is_refused(void) {
+    /* Regression: #405. Attach read the header and the last byte, so a grid
+     * lent READ-only passed: the slot was re-laid and its working grid
+     * replaced, and then every FETCH failed for want of WRITE. */
+    const uint32_t rw = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    fake_put_grid(1, VT_TEST_MASTER, rw, 100, 30);
+    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 1, 40) ==
+              WASMOS_OK,
+          "a working grid");
+    fake_put_grid(2, VT_TEST_MASTER, WASMOS_BUFFER_GRANT_READ, 60, 20);
+    CHECK(vt_slots_pty_attach(&slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, 2, 40) ==
+              WASMOS_ERR_VT_PTY_NOT_LENT,
+          "a grid lent READ only is refused");
+    CHECK(slot->pty_grid_buffer == 1 && slot->tty.cols == 100u && slot->tty.rows == 30u,
+          "the working grid stays");
+    uint32_t generation = 0;
+    CHECK(vt_slots_pty_fetch(
+              &slots, &g_fake_xfer, VT_TEST_MASTER, (int32_t)slot->number, &generation) ==
+              WASMOS_OK,
+          "and fetches still land in it");
+    vt_slots_destroy(&slots);
 }
 
 static void test_attaching_re_lays_the_slot(void) {
@@ -967,6 +1084,8 @@ int main(void) {
     test_a_request_whose_read_fails_feeds_nothing();
     test_a_grid_header_is_checked();
     test_attaching_re_lays_the_slot();
+    test_a_master_cannot_use_another_masters_buffer();
+    test_a_grid_lent_read_only_is_refused();
     test_output_asks_for_one_dirty_until_the_fetch();
     test_a_fetch_fills_cursor_and_generation();
     if (g_failures != 0) {

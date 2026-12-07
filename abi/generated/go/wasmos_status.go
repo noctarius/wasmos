@@ -215,6 +215,7 @@ const (
 	WASMOS_ERR_VT_PTY_BAD_GRID int32 = -0x0008000F // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
 	WASMOS_ERR_VT_PTY_NOT_ATTACHED int32 = -0x00080010 // the pseudo slot has no grid buffer attached
 	WASMOS_ERR_VT_PTY_BAD_INPUT int32 = -0x00080011 // the input descriptor cannot be read or does not fit the size it was sent with
+	WASMOS_ERR_VT_PTY_NOT_LENT int32 = -0x00080012 // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 	WASMOS_ERR_CHARDEV_NO_DATA int32 = -0x00090001 // no byte is buffered yet (retryable)
 	WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST int32 = -0x00090002 // unknown or unsupported request type
 	WASMOS_ERR_HRNG_INVALID int32 = -0x000E0001 // invalid request arguments (byte count or buffer)
@@ -289,6 +290,8 @@ const (
 	WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE int32 = -0x000B0017 // a DMA mapping is already active on this object or borrow
 	WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING int32 = -0x000B0018 // the DMA mapping is inactive
 	WASMOS_ERR_XFER_BUFFER_NO_ACCESS int32 = -0x000B0019 // the object exists but the context is neither its owner nor a borrower
+	WASMOS_ERR_XFER_BUFFER_NOT_LENDER int32 = -0x000B001A // the context's borrow on the object was granted by another context than the one named
+	WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS int32 = -0x000B001B // the context's borrow on the object lacks an access right the operation needs
 	WASMOS_ERR_KERNEL_NO_CALLER int32 = -0x00130001 // the calling process or its memory context could not be resolved
 	WASMOS_ERR_KERNEL_BAD_POINTER int32 = -0x00130002 // the guest range is unmapped, or not permitted for this access
 	WASMOS_ERR_KERNEL_COPY_FAILED int32 = -0x00130003 // the copy to or from guest memory failed
@@ -812,6 +815,8 @@ func WasmosStrerror(c int32) string {
 		return "the pseudo slot has no grid buffer attached"
 	case WASMOS_ERR_VT_PTY_BAD_INPUT:
 		return "the input descriptor cannot be read or does not fit the size it was sent with"
+	case WASMOS_ERR_VT_PTY_NOT_LENT:
+		return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs"
 	case WASMOS_ERR_CHARDEV_NO_DATA:
 		return "no byte is buffered yet (retryable)"
 	case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST:
@@ -960,6 +965,10 @@ func WasmosStrerror(c int32) string {
 		return "the DMA mapping is inactive"
 	case WASMOS_ERR_XFER_BUFFER_NO_ACCESS:
 		return "the object exists but the context is neither its owner nor a borrower"
+	case WASMOS_ERR_XFER_BUFFER_NOT_LENDER:
+		return "the context's borrow on the object was granted by another context than the one named"
+	case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS:
+		return "the context's borrow on the object lacks an access right the operation needs"
 	case WASMOS_ERR_KERNEL_NO_CALLER:
 		return "the calling process or its memory context could not be resolved"
 	case WASMOS_ERR_KERNEL_BAD_POINTER:

@@ -2052,6 +2052,18 @@ static uint32_t warp_console_pty_owner_set(uint32_t slot, uint32_t owner_context
         return (uint32_t)WASMOS_ERR_KERNEL_NO_CALLER;
     return (uint32_t)console_pty_owner_set(context_id, slot, owner_context);
 }
+
+/* hostcalls.yaml `xfer_buffer_lent_by`: whether the caller's borrow on a
+ * transfer buffer came from `lender_context` with `flags`
+ * (xfer_buffer_check_lent). */
+static uint32_t warp_xfer_buffer_lent_by(uint32_t buffer_id, uint32_t lender_context,
+                                         uint32_t flags, void* ctx_) {
+    (void)ctx_;
+    uint32_t context_id = 0;
+    if (warp_current_context_id(&context_id) != 0)
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    return (uint32_t)xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags);
+}
 /* Set the module's formal linear-memory size, in 64 KiB pages: the value
  * memory.size reports, memory.grow adds to, and WARP's bounds checks admit
  * accesses below. `base` is the linear-memory base; the field lives in the

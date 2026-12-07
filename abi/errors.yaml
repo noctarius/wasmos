@@ -249,6 +249,7 @@ domains:
       - { name: PTY_BAD_GRID,        description: "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry" }
       - { name: PTY_NOT_ATTACHED,    description: "the pseudo slot has no grid buffer attached" }
       - { name: PTY_BAD_INPUT,       description: "the input descriptor cannot be read or does not fit the size it was sent with" }
+      - { name: PTY_NOT_LENT,        description: "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs" }
 
   chardev:
     id: 9
@@ -372,6 +373,8 @@ domains:
       - { name: DMA_ACTIVE,             description: "a DMA mapping is already active on this object or borrow" }
       - { name: INACTIVE_MAPPING,       description: "the DMA mapping is inactive" }
       - { name: NO_ACCESS,              description: "the object exists but the context is neither its owner nor a borrower" }
+      - { name: NOT_LENDER,             description: "the context's borrow on the object was granted by another context than the one named" }
+      - { name: INSUFFICIENT_RIGHTS,    description: "the context's borrow on the object lacks an access right the operation needs" }
 
   kernel:
     id: 19

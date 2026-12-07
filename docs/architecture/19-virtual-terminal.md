@@ -856,12 +856,12 @@ carry only identities:
 
 Failures answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`,
 `PTY_NOT_OWNER`, `PTY_NOT_PSEUDO`, `PTY_BAD_GRID`, `PTY_NOT_ATTACHED`,
-`PTY_BAD_INPUT`, or `BAD_TTY_ID` for a slot that does not exist. The vt
-serves every `VT_PTY_*` request and raises `VT_PTY_DIRTY`, with
+`PTY_BAD_INPUT`, `PTY_NOT_LENT`, or `BAD_TTY_ID` for a slot that does not
+exist. The vt serves every `VT_PTY_*` request and raises `VT_PTY_DIRTY`, with
 ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
 `vt_slots_pty_lookup`, `vt_slots_close_pseudo`, `vt_slots_release_owner`,
-`vt_pty_input_check`, `vt_pty_grid_check`, `vt_slot_pty_attach`,
-`vt_slot_pty_touch`, `vt_slot_pty_fetched` in `src/services/vt/vt_slots.c`).
+`vt_slots_pty_input`, `vt_slots_pty_attach`, `vt_slots_pty_fetch`,
+`vt_slot_pty_touch` in `src/services/vt/vt_slots.c`).
 
 - **Ownership.** The process that sent `VT_PTY_OPEN` owns the slot: the vt
   records the context that owns the request's source endpoint, which the kernel
@@ -874,6 +874,14 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   09, "Peer Hangup") -- owed to the master because the vt replied to its
   `VT_PTY_OPEN` -- and closes every pseudo slot that context owns, as
   `VT_PTY_CLOSE` does.
+- **Whose buffer.** The vt holds a grant on every master's buffers, so being
+  able to read or write a buffer says nothing about who named it. Before it
+  touches a buffer a request names, the vt asks the kernel whether that
+  buffer's grant came from the requester with the rights the request uses
+  (`xfer_buffer_lent_by`): READ for `VT_PTY_INPUT`, READ and WRITE for
+  `VT_PTY_ATTACH`, WRITE again at every `VT_PTY_FETCH`. A buffer lent by
+  another context, or without those rights, fails with `PTY_NOT_LENT`, so
+  one master cannot have the vt read another's input or write another's grid.
 - **Grid exchange.** The master is the client of every `VT_PTY_*` exchange, so
   the master owns the grid buffer and lends it to the vt with READ and WRITE
   access (doc 12, "The object / owner / borrow model"). This is the reverse of
@@ -884,7 +892,9 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   buffer id. At attach the vt reads the header, checks it (`PTY_BAD_GRID` for a
   wrong magic or version, a short `header_size`, or a geometry of 0 or past
   `VT_MAX_COLS` x `VT_MAX_ROWS`) and reads the grid's last byte, so a buffer too
-  small for its geometry is refused then rather than at a fetch. It reads and
+  small for its geometry is refused then rather than at a fetch. A refused
+  attach, a grid lent without WRITE among them, leaves the slot's earlier grid
+  and geometry in place. It reads and
   writes the buffer as a grantee by buffer id and never maps it. The endpoint
   that attached receives the slot's `VT_PTY_DIRTY`.
 - **Pull, not push.** The vt keeps the slot's grid on its own heap. A change

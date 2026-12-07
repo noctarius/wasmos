@@ -221,6 +221,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_PTY_BAD_GRID` | -0x0008000F | the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry |
 | `WASMOS_ERR_VT_PTY_NOT_ATTACHED` | -0x00080010 | the pseudo slot has no grid buffer attached |
 | `WASMOS_ERR_VT_PTY_BAD_INPUT` | -0x00080011 | the input descriptor cannot be read or does not fit the size it was sent with |
+| `WASMOS_ERR_VT_PTY_NOT_LENT` | -0x00080012 | the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs |
 
 ### `chardev` (domain 9) — character-device sample driver failures
 
@@ -340,6 +341,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE` | -0x000B0017 | a DMA mapping is already active on this object or borrow |
 | `WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING` | -0x000B0018 | the DMA mapping is inactive |
 | `WASMOS_ERR_XFER_BUFFER_NO_ACCESS` | -0x000B0019 | the object exists but the context is neither its owner nor a borrower |
+| `WASMOS_ERR_XFER_BUFFER_NOT_LENDER` | -0x000B001A | the context's borrow on the object was granted by another context than the one named |
+| `WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS` | -0x000B001B | the context's borrow on the object lacks an access right the operation needs |
 
 ### `kernel` (domain 19) — Facts the kernel establishes at the host-call boundary, before the call reaches the subsystem it fronts. Shared by every family on purpose: a guest cannot act on any of them, they mean the same thing whichever call reports them, and new capability checks belong here rather than growing a fifth spelling of "denied".
 Argument validation that a guest CAN act on stays on the transport axis (WASMOS_INVAL); a missing object stays WASMOS_NOENT.

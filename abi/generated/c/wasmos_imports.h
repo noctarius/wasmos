@@ -1081,5 +1081,15 @@ extern int32_t wasmos_ipc_endpoint_contacts(int32_t endpoint, int32_t start, uin
  * WASMOS_ERR_KERNEL_PTY_FIXED_SLOT for a fixed slot, or WASMOS_NOMEM.
  */
 extern int32_t wasmos_console_pty_owner_set(int32_t slot, int32_t owner_context) WASMOS_WASM_IMPORT("wasmos", "console_pty_owner_set");
+/* Whether the caller holds a borrow on transfer buffer `buffer_id` that
+ * `lender_context` granted, with at least `flags` (BUFFER_BORROW_READ /
+ * WRITE). A server that is a grantee of many clients' buffers asks this
+ * before acting on a buffer a client names, so one client cannot have it
+ * read or write another client's buffer. Owning the buffer is not holding
+ * a borrow on it. Returns 0; otherwise WASMOS_ERR_XFER_BUFFER_NOT_LENDER
+ * (another context granted it), INSUFFICIENT_RIGHTS, NO_ACCESS (no borrow),
+ * NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
+ */
+extern int32_t wasmos_xfer_buffer_lent_by(int32_t buffer_id, int32_t lender_context, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_lent_by");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

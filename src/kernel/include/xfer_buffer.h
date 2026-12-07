@@ -334,6 +334,31 @@ int xfer_buffer_get_lent(uint32_t borrow_id, uint32_t lender_context_id,
                          xfer_buffer_borrow_t* out_borrow);
 
 /**
+ * Whether {@code borrower_context_id} holds a borrow on transfer object
+ * {@code buffer_id} that {@code lender_context_id} granted, with at least
+ * {@code requested_flags}. A server that is a grantee of many clients' buffers
+ * asks this before acting on a buffer a client names, so one client cannot
+ * name another's buffer and have the server read or write it on its behalf.
+ * A borrower holds at most one borrow per object, so the answer is exact.
+ * Owning the object is not holding a borrow on it.
+ *
+ * @return {@code WASMOS_ERR_NONE} when it does. Otherwise one of:
+ * <ul>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT} - a context id is zero.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS} - {@code requested_flags} is
+ *     empty or has bits other than READ and WRITE.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_NOT_FOUND} - no live transfer object has that id.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_NO_ACCESS} - the borrower holds no borrow on it.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_NOT_LENDER} - its borrow was granted by
+ *     another context.</li>
+ * <li>{@code WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS} - its borrow lacks a
+ *     requested right.</li>
+ * </ul>
+ */
+int xfer_buffer_check_lent(uint32_t buffer_id, uint32_t borrower_context_id,
+                           uint32_t lender_context_id, uint32_t requested_flags);
+
+/**
  * Whether a context currently holds at least the requested access rights to a
  * specific buffer object. The owner satisfies any valid request; borrowers
  * satisfy only their granted rights.

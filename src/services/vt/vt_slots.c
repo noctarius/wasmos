@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wasmos/api.h"
+
 /* Slots per backing chunk: the fixed slots fit in one, and a pseudo slot is
  * rare enough that a small chunk wastes nothing. */
 #define VT_SLOTS_CHUNK 4u
@@ -376,6 +378,9 @@ int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfe
     if (status != WASMOS_OK) {
         return status;
     }
+    if (xfer->lent_by(xfer->user, buffer, requester_context_id, WASMOS_BUFFER_GRANT_READ) != 0) {
+        return WASMOS_ERR_VT_PTY_NOT_LENT;
+    }
     vt_pty_input_t hdr;
     if (xfer->read(xfer->user, buffer, &hdr, (uint32_t)sizeof(hdr), offset) != 0) {
         return WASMOS_ERR_VT_PTY_BAD_INPUT;
@@ -409,6 +414,14 @@ int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t r
     if (!slot) {
         return status;
     }
+    /* Fetches write the grid, so it is lent READ|WRITE or not at all; a grid
+     * refused here leaves the slot's working one in place. */
+    if (xfer->lent_by(xfer->user,
+                      buffer,
+                      requester_context_id,
+                      WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) != 0) {
+        return WASMOS_ERR_VT_PTY_NOT_LENT;
+    }
     vt_pty_grid_header_t hdr;
     uint32_t bytes = 0;
     uint8_t last = 0;
@@ -429,6 +442,11 @@ int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t re
     }
     if (slot->pty_grid_buffer < 0) {
         return WASMOS_ERR_VT_PTY_NOT_ATTACHED;
+    }
+    if (xfer->lent_by(
+            xfer->user, slot->pty_grid_buffer, requester_context_id, WASMOS_BUFFER_GRANT_WRITE) !=
+        0) {
+        return WASMOS_ERR_VT_PTY_NOT_LENT;
     }
     /* The grid's row stride is its width (vt_cell_index), so the first
      * cols * rows cells are the screen in the buffer's layout. */

@@ -291,6 +291,8 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         return warp_ipc_endpoint_contacts((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_CONSOLE_PTY_OWNER_SET:
         return warp_console_pty_owner_set((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
+    case HC_XFER_BUFFER_LENT_BY:
+        return warp_xfer_buffer_lent_by((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

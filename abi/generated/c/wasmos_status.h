@@ -228,6 +228,7 @@ enum {
     WASMOS_ERR_VT_PTY_BAD_GRID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 15), /* the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry */
     WASMOS_ERR_VT_PTY_NOT_ATTACHED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 16), /* the pseudo slot has no grid buffer attached */
     WASMOS_ERR_VT_PTY_BAD_INPUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 17), /* the input descriptor cannot be read or does not fit the size it was sent with */
+    WASMOS_ERR_VT_PTY_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 18), /* the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs */
     WASMOS_ERR_CHARDEV_NO_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 1), /* no byte is buffered yet (retryable) */
     WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 2), /* unknown or unsupported request type */
     WASMOS_ERR_HRNG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_HRNG, 1), /* invalid request arguments (byte count or buffer) */
@@ -302,6 +303,8 @@ enum {
     WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 23), /* a DMA mapping is already active on this object or borrow */
     WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 24), /* the DMA mapping is inactive */
     WASMOS_ERR_XFER_BUFFER_NO_ACCESS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 25), /* the object exists but the context is neither its owner nor a borrower */
+    WASMOS_ERR_XFER_BUFFER_NOT_LENDER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 26), /* the context's borrow on the object was granted by another context than the one named */
+    WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_XFER_BUFFER, 27), /* the context's borrow on the object lacks an access right the operation needs */
     WASMOS_ERR_KERNEL_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 1), /* the calling process or its memory context could not be resolved */
     WASMOS_ERR_KERNEL_BAD_POINTER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 2), /* the guest range is unmapped, or not permitted for this access */
     WASMOS_ERR_KERNEL_COPY_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KERNEL, 3), /* the copy to or from guest memory failed */
@@ -634,6 +637,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_PTY_BAD_GRID: return "vt.PTY_BAD_GRID";
     case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "vt.PTY_NOT_ATTACHED";
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "vt.PTY_BAD_INPUT";
+    case WASMOS_ERR_VT_PTY_NOT_LENT: return "vt.PTY_NOT_LENT";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "chardev.NO_DATA";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "chardev.UNSUPPORTED_REQUEST";
     case WASMOS_ERR_HRNG_INVALID: return "hrng.INVALID";
@@ -708,6 +712,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE: return "xfer_buffer.DMA_ACTIVE";
     case WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING: return "xfer_buffer.INACTIVE_MAPPING";
     case WASMOS_ERR_XFER_BUFFER_NO_ACCESS: return "xfer_buffer.NO_ACCESS";
+    case WASMOS_ERR_XFER_BUFFER_NOT_LENDER: return "xfer_buffer.NOT_LENDER";
+    case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: return "xfer_buffer.INSUFFICIENT_RIGHTS";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "kernel.NO_CALLER";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "kernel.BAD_POINTER";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "kernel.COPY_FAILED";
@@ -971,6 +977,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_PTY_BAD_GRID: return "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry";
     case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "the pseudo slot has no grid buffer attached";
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "the input descriptor cannot be read or does not fit the size it was sent with";
+    case WASMOS_ERR_VT_PTY_NOT_LENT: return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";
     case WASMOS_ERR_HRNG_INVALID: return "invalid request arguments (byte count or buffer)";
@@ -1045,6 +1052,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE: return "a DMA mapping is already active on this object or borrow";
     case WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING: return "the DMA mapping is inactive";
     case WASMOS_ERR_XFER_BUFFER_NO_ACCESS: return "the object exists but the context is neither its owner nor a borrower";
+    case WASMOS_ERR_XFER_BUFFER_NOT_LENDER: return "the context's borrow on the object was granted by another context than the one named";
+    case WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS: return "the context's borrow on the object lacks an access right the operation needs";
     case WASMOS_ERR_KERNEL_NO_CALLER: return "the calling process or its memory context could not be resolved";
     case WASMOS_ERR_KERNEL_BAD_POINTER: return "the guest range is unmapped, or not permitted for this access";
     case WASMOS_ERR_KERNEL_COPY_FAILED: return "the copy to or from guest memory failed";

@@ -115,6 +115,9 @@ xfer_buffer_read(buffer_id, ptr, len, off)    // owner OR any grantee with READ
 xfer_buffer_write(buffer_id, ptr, len, off)   // owner OR any grantee with WRITE
 xfer_buffer_unborrow(borrow_id)               // the (re)borrow's GRANTOR only (get_lent)
 xfer_buffer_release(buffer_id)                // OWNER only; cascade-revokes all borrows
+xfer_buffer_lent_by(buffer_id, lender_context, flags)
+                                              // did lender_context grant the CALLER's borrow,
+                                              // with >= flags? (a server checking its client)
 // DMA (driver-only, CAP_DMA_BUFFER):
 dma_map_borrow(borrow_id, off, len, dir) -> device_addr   // MAPPER (borrower) maps
 dma_sync_borrow(borrow_id, off, len, sync_op)
@@ -125,7 +128,15 @@ The generic `buffer_*` variants take a leading `kind` arg; the `xfer_buffer_*`
 forms above are `BUFFER_KIND_TRANSFER` shorthands. Kernel authority resolvers:
 `xfer_buffer_get_owned` (owner), `xfer_buffer_get_lent` (grantor/lender — used by
 `unborrow`), `xfer_buffer_get_borrowed` (borrower — used by DMA), `describe`
-(owner-or-borrower, used by read/write).
+(owner-or-borrower, used by read/write), `xfer_buffer_check_lent` (the
+borrower's grant came from a named lender with given rights -- used by
+`lent_by`).
+
+A server that is a grantee of many clients' buffers must not act on a buffer id
+a client names merely because the server can read or write it: its own grant
+is not the client's. It asks `xfer_buffer_lent_by(buffer_id, client_context,
+rights)` first. A borrower holds one borrow per object, so the answer names
+exactly one edge; owning the object is not holding a borrow on it.
 
 ### Usage examples
 

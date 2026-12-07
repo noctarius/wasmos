@@ -1664,6 +1664,21 @@ hostcalls:
     params:
       - { name: slot, kind: scalar }
       - { name: owner_context, kind: scalar }
+  - name: xfer_buffer_lent_by
+    returns: status
+    doc: |
+      Whether the caller holds a borrow on transfer buffer `buffer_id` that
+      `lender_context` granted, with at least `flags` (BUFFER_BORROW_READ /
+      WRITE). A server that is a grantee of many clients' buffers asks this
+      before acting on a buffer a client names, so one client cannot have it
+      read or write another client's buffer. Owning the buffer is not holding
+      a borrow on it. Returns 0; otherwise WASMOS_ERR_XFER_BUFFER_NOT_LENDER
+      (another context granted it), INSUFFICIENT_RIGHTS, NO_ACCESS (no borrow),
+      NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
+    params:
+      - { name: buffer_id, kind: handle }
+      - { name: lender_context, kind: scalar }
+      - { name: flags, kind: scalar }
 
 # Extra links outside the ring-3/AOT id space (no `id`).
 extra:

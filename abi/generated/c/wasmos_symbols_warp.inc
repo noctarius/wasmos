@@ -138,4 +138,5 @@
     LINK("wasmos", "console_ring_consumed", warp_console_ring_consumed) , \
     LINK("wasmos", "ipc_endpoint_next", warp_ipc_endpoint_next) , \
     LINK("wasmos", "ipc_endpoint_contacts", warp_ipc_endpoint_contacts) , \
-    LINK("wasmos", "console_pty_owner_set", warp_console_pty_owner_set)
+    LINK("wasmos", "console_pty_owner_set", warp_console_pty_owner_set) , \
+    LINK("wasmos", "xfer_buffer_lent_by", warp_xfer_buffer_lent_by)

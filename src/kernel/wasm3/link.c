@@ -2571,6 +2571,18 @@ m3ApiRawFunction(wasmos_console_pty_owner_set) {
     m3ApiReturn(console_pty_owner_set(context_id, slot, owner_context));
 }
 
+/* hostcalls.yaml `xfer_buffer_lent_by`: whether the caller's borrow on a
+ * transfer buffer came from `lender_context` with `flags`
+ * (xfer_buffer_check_lent). */
+m3ApiRawFunction(wasmos_xfer_buffer_lent_by) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, buffer_id) m3ApiGetArg(uint32_t, lender_context)
+        m3ApiGetArg(uint32_t, flags) uint32_t context_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
+    }
+    m3ApiReturn(xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags));
+}
+
 /* Route hardware IRQ line `irq_line` to the caller's context, delivering each interrupt as an
  * IPC message to `msg_endpoint`.  Requires POLICY_ACTION_IRQ_CONTROL.  Returns irq_register's
  * result (0 on success), WASMOS_ERR_IRQ_BAD_LINE, WASMOS_ERR_IRQ_BAD_ENDPOINT, or

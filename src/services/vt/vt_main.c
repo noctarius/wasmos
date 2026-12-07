@@ -1830,7 +1830,12 @@ static int vt_xfer_write(void* user, int32_t buffer, const void* src, uint32_t l
     return wasmos_xfer_buffer_write(buffer, src, (int32_t)len, offset);
 }
 
-static const vt_pty_xfer_t g_pty_xfer = {vt_xfer_read, vt_xfer_write, 0};
+static int vt_xfer_lent_by(void* user, int32_t buffer, uint32_t lender_context, uint32_t rights) {
+    (void)user;
+    return wasmos_xfer_buffer_lent_by(buffer, (int32_t)lender_context, (int32_t)rights);
+}
+
+static const vt_pty_xfer_t g_pty_xfer = {vt_xfer_read, vt_xfer_write, vt_xfer_lent_by, 0};
 
 /* Every message no intent or watch claims: client requests and notifications.
  * The console ring is drained first, so kernel output that preceded a message is

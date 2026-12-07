@@ -1224,3 +1224,14 @@ func IpcEndpointContacts(a0 int32, a1 int32, a2 int32, a3 int32) int32
 // WASMOS_ERR_KERNEL_PTY_FIXED_SLOT for a fixed slot, or WASMOS_NOMEM.
 //go:wasmimport wasmos console_pty_owner_set
 func ConsolePtyOwnerSet(a0 int32, a1 int32) int32
+
+// Whether the caller holds a borrow on transfer buffer `buffer_id` that
+// `lender_context` granted, with at least `flags` (BUFFER_BORROW_READ /
+// WRITE). A server that is a grantee of many clients' buffers asks this
+// before acting on a buffer a client names, so one client cannot have it
+// read or write another client's buffer. Owning the buffer is not holding
+// a borrow on it. Returns 0; otherwise WASMOS_ERR_XFER_BUFFER_NOT_LENDER
+// (another context granted it), INSUFFICIENT_RIGHTS, NO_ACCESS (no borrow),
+// NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
+//go:wasmimport wasmos xfer_buffer_lent_by
+func XferBufferLentBy(a0 int32, a1 int32, a2 int32) int32

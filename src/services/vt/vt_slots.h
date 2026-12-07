@@ -215,11 +215,15 @@ uint32_t vt_slot_pty_fetched(vt_slot_t* slot);
 void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr);
 
 /* The vt's access to a master's transfer buffers, as a grantee
- * (docs/architecture/12-dma-transfers.md). Both calls return 0 or a negative
- * code, and `offset` is a byte offset into the buffer. */
+ * (docs/architecture/12-dma-transfers.md). `read` and `write` return 0 or a
+ * negative code, and `offset` is a byte offset into the buffer. `lent_by`
+ * answers whether the vt's grant on `buffer` was lent by `lender_context` with
+ * at least `rights` (WASMOS_BUFFER_GRANT_READ / WRITE): 0, or a negative code
+ * (xfer_buffer_lent_by). */
 typedef struct {
     int (*read)(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset);
     int (*write)(void* user, int32_t buffer, const void* src, uint32_t len, int32_t offset);
+    int (*lent_by)(void* user, int32_t buffer, uint32_t lender_context, uint32_t rights);
     void* user;
 } vt_pty_xfer_t;
 
@@ -230,7 +234,8 @@ typedef struct {
 
 /* Serve VT_PTY_INPUT_REQ for `requester_context_id`: the vt_pty_input_t at
  * `offset` of `buffer`, sent with `size`, names the slot, and only its owner
- * may type into it. Its bytes go through the slot's line discipline as serial
+ * may type into it, from a buffer it lent the vt READ (else
+ * WASMOS_ERR_VT_PTY_NOT_LENT). Its bytes go through the slot's line discipline as serial
  * input does, at most VT_PTY_INPUT_MAX of them, all or none: the bytes are
  * read whole before any is fed, so a refused request typed nothing. Returns WASMOS_OK with
  * *out_taken bytes fed, or the vt code to answer with. */
@@ -242,14 +247,17 @@ int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfe
  * master wrote at the start of `buffer`, check that the buffer reaches as far
  * as the grid needs (by reading its last byte), and attach it to the slot
  * `slot_word` names (vt_slot_pty_attach), with `master_ep` receiving its
- * VT_PTY_DIRTY. Returns WASMOS_OK or the vt code to answer with. */
+ * VT_PTY_DIRTY. The requester must have lent the buffer READ|WRITE, since
+ * fetches write it; otherwise WASMOS_ERR_VT_PTY_NOT_LENT and the slot keeps
+ * its grid. Returns WASMOS_OK or the vt code to answer with. */
 int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
                         int32_t slot_word, int32_t buffer, int32_t master_ep);
 
 /* Serve VT_PTY_FETCH_REQ for `requester_context_id`: copy the slot's cells,
  * cursor and next generation into its attached grid buffer; the master reads
- * it only after the reply, so the two never touch it at once. Returns
- * WASMOS_OK with *out_generation set, or the vt code to answer with. */
+ * it only after the reply, so the two never touch it at once. The grant
+ * must still be the requester's, with WRITE (else WASMOS_ERR_VT_PTY_NOT_LENT).
+ * Returns WASMOS_OK with *out_generation set, or the vt code to answer with. */
 int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
                        int32_t slot_word, uint32_t* out_generation);
 

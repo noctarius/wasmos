@@ -1084,3 +1084,13 @@ export declare function ipc_endpoint_contacts(a0: i32, a1: i32, a2: i32, a3: i32
 // WASMOS_ERR_KERNEL_PTY_FIXED_SLOT for a fixed slot, or WASMOS_NOMEM.
 @external("wasmos", "console_pty_owner_set")
 export declare function console_pty_owner_set(a0: i32, a1: i32): i32;
+// Whether the caller holds a borrow on transfer buffer `buffer_id` that
+// `lender_context` granted, with at least `flags` (BUFFER_BORROW_READ /
+// WRITE). A server that is a grantee of many clients' buffers asks this
+// before acting on a buffer a client names, so one client cannot have it
+// read or write another client's buffer. Owning the buffer is not holding
+// a borrow on it. Returns 0; otherwise WASMOS_ERR_XFER_BUFFER_NOT_LENDER
+// (another context granted it), INSUFFICIENT_RIGHTS, NO_ACCESS (no borrow),
+// NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
+@external("wasmos", "xfer_buffer_lent_by")
+export declare function xfer_buffer_lent_by(a0: i32, a1: i32, a2: i32): i32;

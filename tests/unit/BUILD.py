@@ -147,6 +147,8 @@ TESTS = [
     (RUN, 'test_list', []),
     (CC, 'test_kmem', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_kmem.c'), R('src/kernel/kmem.c')]),
     (RUN, 'test_kmem', []),
+    (CC, 'test_linmem_window_arena', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_linmem_window_arena.c'), R('src/kernel/linmem_window_arena.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),
+    (RUN, 'test_linmem_window_arena', []),
     (CC, 'test_hashmap', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_hashmap.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_hashmap', []),
     (CC, 'test_subsystem_registry', [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), '-iquote', R('src/libc/include'), R('tests/unit/test_subsystem_registry.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c')]),

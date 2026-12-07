@@ -39,6 +39,7 @@
 #include "wasm3/link_ipc.h"
 #include "sync/spinlock.h"
 #include "linmem_slots.h"
+#include "linmem_window_arena.h"
 
 #include "futex.h"
 
@@ -379,6 +380,7 @@ void wasm3_release_pid(uint32_t pid) {
     if (pid == 0) {
         return;
     }
+    linmem_arena_release_pid(pid);
     /* phys_map windows live only in the process's own address space, which is
      * torn down with it; the records are all that is left to drop. */
     phys_map_window_release_pid(pid, 0);
@@ -1066,8 +1068,35 @@ m3ApiRawFunction(wasmos_block_buffer_write) {
     m3ApiReturn(0);
 }
 
-/* Choose a linear-memory offset for an overlay window: one page past everything
- * the module already has, growing linear memory to cover it.
+/* Accept callback of the window-arena lookup (linmem_window_arena.h): the
+ * window fits at `offset` when no window of the process overlaps it and its
+ * user range is page-aligned and writable. */
+typedef struct {
+    process_t* proc;
+    uint32_t size;
+} wasm_arena_probe_t;
+
+static int wasm_arena_accept(void* user, uint32_t offset) {
+    const wasm_arena_probe_t* probe = (const wasm_arena_probe_t*)user;
+    uint64_t virt = 0;
+    if (wasm_linear_window_overlaps(probe->proc->pid, offset, probe->size) ||
+        wasm_user_va_from_offset(probe->proc->context_id, offset, probe->size, &virt) != 0 ||
+        (virt & 0xFFFULL) != 0) {
+        return 0;
+    }
+    return mm_user_range_permitted(
+               probe->proc->context_id, virt, probe->size, MEM_REGION_FLAG_WRITE) == 0;
+}
+
+/* Choose a linear-memory offset for an overlay window: a free part of the
+ * process's window arena when one fits, else one page past everything the
+ * module already has, growing linear memory to cover it.
+ *
+ * The range a placement grew linear memory over is the window arena
+ * (linmem_window_arena.h): memory.grow never hands it to the guest, so a window
+ * unmapped there leaves room only windows use. Without it every window would
+ * land above all earlier ones, and a window remapped as it resizes would climb
+ * linear memory until a map failed (#418).
  *
  * Neither available check can see app data. wasm_linear_window_overlaps knows
  * only previously mapped windows, and mm_user_range_permitted(WRITE) PASSES
@@ -1095,6 +1124,23 @@ static wasmos_error_code_t wasm_linmem_place_overlay(IM3Runtime runtime, process
         return WASMOS_INVAL;
     }
     uint64_t mem_size = (uint64_t)m3_GetMemorySize(runtime);
+    if (region_bytes <= 0xFFFFFFFFULL) {
+        wasm_arena_probe_t probe = {proc, (uint32_t)region_bytes};
+        uint64_t va0 = 0;
+        const uint32_t bias = wasm_user_va_from_offset(proc->context_id, 0, 1, &va0) == 0
+                                  ? (uint32_t)(va0 & 0xFFFULL)
+                                  : 0u;
+        if (linmem_arena_find(proc->pid,
+                              (uint32_t)region_bytes,
+                              0x1000u,
+                              bias,
+                              wasm_arena_accept,
+                              &probe,
+                              out_off) == 0) {
+            return WASMOS_OK;
+        }
+    }
+    const uint64_t grown_from = mem_size;
     for (uint32_t attempt = 0; attempt < 16u; ++attempt) {
         uint64_t candidate = ((mem_size + 0xFFFULL) & ~0xFFFULL) + (uint64_t)attempt * 0x1000ULL;
         uint64_t required = candidate + region_bytes;
@@ -1127,6 +1173,10 @@ static wasmos_error_code_t wasm_linmem_place_overlay(IM3Runtime runtime, process
         if (mm_user_range_permitted(
                 proc->context_id, probe_virt, region_bytes, MEM_REGION_FLAG_WRITE) != 0) {
             continue;
+        }
+        if (mem_size > grown_from && mem_size <= 0xFFFFFFFFULL) {
+            /* A failed record only forgoes reuse of this range later. */
+            (void)linmem_arena_add(proc->pid, (uint32_t)grown_from, (uint32_t)mem_size);
         }
         *out_off = (uint32_t)candidate;
         return WASMOS_OK;

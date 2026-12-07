@@ -1,0 +1,240 @@
+"""Resizing the terminal window again and again leaves the system running.
+
+Each resize hands libui a surface of the new size: it maps a fresh transfer
+buffer into the terminal's linear memory as a window and unmaps the old one.
+The test drags the window's resize handle with the monitor's mouse, the way a
+user does: press on the handle, drag, release, a number of times, shrinking
+and growing the window by turns.
+
+Locating the handle: the focused window's border is the only place the
+compositor paints in FOCUS_BORDER, so the bounding box of that colour in a
+screendump is the terminal's outer rectangle (the newest window has focus).
+The handle is the 12-pixel square in its lower right corner. The pointer starts
+at the framebuffer's centre, and the monitor's relative moves reach the handle
+from there; moves are 1:1 in pixels.
+
+The VACUITY GUARD is the window's outline after a final shrink: if the drags
+never reached the handle, the window keeps its size, and the absence of the
+failure would prove nothing.
+
+Regression: #418 -- a window was placed above linear memory's formal size and
+unmapping it never gave that range back, so every resize placed the next
+surface higher. After a handful of drags the reservation ran out: the log
+flooded with "[warp] xfer unmap: slot page re-commit failed" and "Could not
+extend linear memory", and the churn took down the critical fs-tmpfs unit,
+which halted the whole system.
+
+Why this test needs a DISPLAY: the terminal opens a compositor window, and
+without a framebuffer the compositor has none to give it. `display = "none"`
+keeps the display device without opening a host window.
+"""
+
+import os
+import re
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, default_config, requires_driver
+
+SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)\r?\n")
+# gfx_compositor's border colour for the focused window.
+FOCUS_BORDER = bytes((0x7E, 0xC8, 0xFF))
+# gfx_compositor CHROME_RESIZE_HANDLE_SZ is 12; aim at its middle.
+HANDLE_INSET = 6
+ROUNDS = 16
+DRAG_X = 160
+DRAG_Y = 80
+MOUSE_STEP = 16
+
+FAILURES = (
+    b"slot page re-commit failed",
+    b"Could not extend linear memory",
+    b"KERNEL PANIC",
+    b"died (trapped",
+    b"[pm] shutdown: begin",
+)
+
+
+def ps_row(pid: int, name: str) -> "re.Pattern[bytes]":
+    """A `ps` table row for `pid` named `name`: the pid first, the name last."""
+    return re.compile(rb"(?m)^\s*%d\s+\d+\s.*\s%s\r?$" % (pid, name.encode()))
+
+
+def read_ppm(path: str):
+    """(width, height, rgb bytes) of a binary PPM screendump."""
+    with open(path, "rb") as f:
+        data = f.read()
+    magic, dims, _maxval, pixels = data.split(b"\n", 3)
+    if magic != b"P6":
+        raise ValueError(f"not a binary PPM: {magic!r}")
+    width, height = map(int, dims.split())
+    return width, height, pixels
+
+
+def focused_window(width: int, height: int, pixels: bytes):
+    """(left, top, right, bottom) of the FOCUS_BORDER pixels, or None."""
+    left = top = None
+    right = bottom = -1
+    stride = width * 3
+    for y in range(height):
+        row = pixels[y * stride : (y + 1) * stride]
+        x = row.find(FOCUS_BORDER)
+        while x != -1 and x % 3:
+            x = row.find(FOCUS_BORDER, x + 1)
+        if x == -1:
+            continue
+        last = row.rfind(FOCUS_BORDER)
+        while last % 3:
+            last = row.rfind(FOCUS_BORDER, 0, last)
+        left = x // 3 if left is None else min(left, x // 3)
+        right = max(right, last // 3)
+        top = y if top is None else top
+        bottom = y
+    if left is None:
+        return None
+    return left, top, right, bottom
+
+
+@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+class TerminalResizeTest(unittest.TestCase):
+    """Dragging the terminal's resize handle many times breaks nothing."""
+
+    session: QemuSession
+    shell_pid: int = 0
+    mark: int = 0
+
+    @classmethod
+    def setUpClass(cls):
+        cfg = default_config()
+        # -nographic removes the display device; without it the compositor
+        # never owns a framebuffer and the terminal never gets a window.
+        cfg.nographic = False
+        cfg.display = "none"
+        cfg.enable_monitor = True
+        cls.session = QemuSession(cfg, timeout_s=300, echo=True)
+        cls.session.start()
+        cls.session.require_prompt(timeout_s=200)
+        start = cls.session.send_command("spawn terminal")
+        if cls.session.expect_from(start, SESSION, timeout_s=90):
+            match = SESSION.search(bytes(cls.session.buf[start:]))
+            cls.shell_pid = int(match.group(2))
+        # The first frame is drawn after the session line; give it time to
+        # reach the screen before the screendump that locates the window.
+        cls.session._pump(2.0)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def _screen(self):
+        fd, path = tempfile.mkstemp(suffix=".ppm")
+        os.close(fd)
+        try:
+            self.session.monitor.hmp(f"screendump {path}")
+            return read_ppm(path)
+        finally:
+            os.unlink(path)
+
+    def _failed(self) -> bytes:
+        """The first FAILURES line since the drags began, or b""."""
+        output = bytes(self.session.buf[self.mark :])
+        return next((f for f in FAILURES if f in output), b"")
+
+    def _move(self, dx: int, dy: int) -> bool:
+        """Move the pointer by (dx, dy); False once a failure is on the
+        console. The failure halts the system within seconds, and the monitor
+        stops answering when QEMU exits, so every step checks first."""
+        mon = self.session.monitor
+        while dx or dy:
+            if self._failed():
+                return False
+            step_x = max(-MOUSE_STEP, min(MOUSE_STEP, dx))
+            step_y = max(-MOUSE_STEP, min(MOUSE_STEP, dy))
+            mon.hmp(f"mouse_move {step_x} {step_y}")
+            dx -= step_x
+            dy -= step_y
+            # Read the console between steps; a plain sleep leaves it unread.
+            self.session._pump(0.03)
+        return not self._failed()
+
+    def _drag(self, dx: int, dy: int) -> bool:
+        """Press on the pointer's spot, move by (dx, dy), release; False once
+        a failure is on the console."""
+        mon = self.session.monitor
+        mon.hmp("mouse_button 1")
+        self.session._pump(0.1)
+        moved = self._move(dx, dy)
+        if not moved:
+            return False
+        self.session._pump(0.1)
+        mon.hmp("mouse_button 0")
+        # Let the terminal take its resize event and map the new surface.
+        self.session._pump(0.5)
+        return not self._failed()
+
+    def test_repeated_resizes_keep_the_system_running(self):
+        """Many press-drag-release resizes: no mapping failure, no dead
+        unit, and the shell is still there."""
+        self.assertGreater(
+            self.shell_pid,
+            0,
+            f"the terminal never reported its session\n--- tail ---\n{self.session.tail()}\n",
+        )
+        self.assertIsNotNone(self.session.monitor, "the monitor is not connected")
+
+        width, height, pixels = self._screen()
+        before = focused_window(width, height, pixels)
+        self.assertIsNotNone(before, "no focused window on screen")
+        _, _, right, bottom = before
+        handle_x = right - HANDLE_INSET
+        handle_y = bottom - HANDLE_INSET
+
+        self.mark = self.session.mark()
+        ok = self._move(handle_x - width // 2, handle_y - height // 2)
+        for _ in range(ROUNDS):
+            ok = ok and self._drag(-DRAG_X, -DRAG_Y) and self._drag(DRAG_X, DRAG_Y)
+            if not ok:
+                break
+        self.assertTrue(
+            ok and self._drag(-DRAG_X, -DRAG_Y),
+            f"resizing failed: {self._failed()!r}\n--- tail ---\n{self.session.tail()}\n",
+        )
+
+        width, height, pixels = self._screen()
+        after = focused_window(width, height, pixels)
+        self.assertIsNotNone(after, "no focused window on screen after the drags")
+        self.assertLess(
+            after[2],
+            before[2] - DRAG_X // 2,
+            f"the window did not shrink ({before} -> {after}): the drags never "
+            "reached the resize handle, so nothing was tested",
+        )
+
+        self.assertEqual(
+            self._failed(),
+            b"",
+            f"resizing failed\n--- tail ---\n{self.session.tail()}\n",
+        )
+
+        listed = self.session.send_command("ps", timeout_s=20)
+        self.assertTrue(
+            self.session.expect_from(
+                listed, ps_row(self.shell_pid, "cli"), timeout_s=20
+            ),
+            f"the terminal's shell (pid {self.shell_pid}) is gone\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

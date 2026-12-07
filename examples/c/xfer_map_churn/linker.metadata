@@ -1,0 +1,21 @@
+version = 1
+
+[package]
+name = "xfer-map-churn"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = "all"
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Linear memory the guest itself grows; windows are placed above it.
+[link]
+initial_memory = 4194304
+max_memory = 16777216
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

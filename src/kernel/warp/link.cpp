@@ -65,6 +65,7 @@ extern "C" {
 #include "timer.h"
 #include "policy.h"
 #include "linmem_slots.h"
+#include "linmem_window_arena.h"
 #include "paging.h"
 #include "arch/warp_ring3_arch.h"
 #include "hostcall_dma.h"
@@ -2134,9 +2135,21 @@ static void warp_set_formal_pages(uint8_t* base, uint32_t pages) {
     *(uint32_t*)(void*)(base - Basedata::FromEnd::linMemWasmSize) = pages;
 }
 
+/* Accept callback of the window-arena lookup (linmem_window_arena.h): an
+ * offset is free when no window of the process overlaps the window there. */
+struct WarpArenaProbe {
+    uint32_t pid;
+    uint32_t size;
+};
+static int warp_arena_accept(void* user, uint32_t offset) {
+    const auto* probe = static_cast<const WarpArenaProbe*>(user);
+    return !warp_overlay_map_overlaps(probe->pid, offset, probe->size);
+}
+
 /* Place a page-aligned window of `window_size` bytes in the calling app's
- * linear memory above its formal size, extend that size and commit linmem to
- * cover it, and remap the window's
+ * linear memory -- in a free part of its window arena when one fits, else
+ * above its formal size, extending that size and committing linmem to cover
+ * it -- and remap the window's
  * host pages onto [phys_base, phys_base + map_pages*4KiB).  This is the delicate
  * scan + commit-probe + paging_map_4k core shared by the overlay mappers
  * (peer-granted shared phys) and warp_region_alloc (driver-owned pinned phys) —
@@ -2159,7 +2172,14 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
      *
      * Only a block that grows in place can host a window above its formal size:
      * the ceiling is the capacity warp_linmem_reserved_bytes reports, 0 for a
-     * block in the legacy contiguous layout, which refuses. */
+     * block in the legacy contiguous layout, which refuses.
+     *
+     * The range a placement raised the formal size over is the process's window
+     * arena (linmem_window_arena.h): memory.grow never hands it to the guest,
+     * so a window unmapped there leaves room only windows use, and a placement
+     * looks there first. Without it every window would land above all earlier
+     * ones, and a window that is remapped as it resizes would climb the
+     * reservation until a map failed (#418). */
     uint8_t* base = ctx->module->getLinearMemoryRegion(0, 0);
     if (!base) {
         return (int64_t)WASMOS_ERR_LINMEM_NO_BASE;
@@ -2176,16 +2196,27 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
     /* WARP's host linear-memory base is not guaranteed to be page-aligned.
      * Choose guest offsets that make the resulting host virtual address
      * page-aligned, because paging_map_4k remaps host pages, not guest
-     * offsets. */
+     * offsets: the arena lookup's bias is the base's offset into its page. */
+    WarpArenaProbe arena_probe{ctx->pid, window_size};
+    if (linmem_arena_find(ctx->pid,
+                          window_size,
+                          0x1000u,
+                          (uint32_t)base_mod,
+                          warp_arena_accept,
+                          &arena_probe,
+                          &found_off) == 0) {
+        found = 1;
+    }
     uint64_t scan_limit = capacity;
-    if (scan_limit < (uint64_t)window_size || scan_min + (uint64_t)window_size > scan_limit) {
+    if (!found &&
+        (scan_limit < (uint64_t)window_size || scan_min + (uint64_t)window_size > scan_limit)) {
         return (int64_t)WASMOS_ERR_LINMEM_NO_WINDOW;
     }
     uint64_t start_off = ((scan_min + base_mod + 0xFFFULL) & ~0xFFFULL) - base_mod;
     if (start_off < scan_min) {
         start_off += 0x1000ULL;
     }
-    for (uint64_t off = start_off; off + window_size <= scan_limit; off += 0x1000ULL) {
+    for (uint64_t off = start_off; !found && off + window_size <= scan_limit; off += 0x1000ULL) {
         uint32_t off32 = (uint32_t)off;
         if (!warp_overlay_map_overlaps(ctx->pid, off32, window_size)) {
             uint8_t* p = base + off32;
@@ -2275,6 +2306,12 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
         if (paging_map_4k(page_virt, phys_base + i * 0x1000ULL, 3ULL) == 0 && take_ref) {
             pfa_pin_pages(phys_base + i * 0x1000ULL, 1);
         }
+    }
+    if (window_pages > (uint64_t)formal_pages && window_pages < 0x10000ULL) {
+        /* A failed record only forgoes reuse of this range later; a window
+         * ending at 4 GiB has no 32-bit end and is not recorded either. */
+        (void)linmem_arena_add(
+            ctx->pid, (uint32_t)formal_pages << 16, (uint32_t)(window_pages << 16));
     }
     return (int64_t)found_off;
 }
@@ -3271,6 +3308,7 @@ extern "C" void warp_release_pid(uint32_t pid) {
     }
     /* Every window record of the process: block buffer, regions, xfer overlays. */
     warp_overlay_map_release_pid(pid);
+    linmem_arena_release_pid(pid);
     warp_phys_map_release_pid(pid);
     /* Per-pid WARP heap config (warp/shim.cpp). */
     warp_heap_release(pid);

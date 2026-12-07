@@ -13,6 +13,7 @@ SIMPLE = [
     "font_probe",
     "gfx_mode",
     "gfx_smoke",
+    "hostcall_refused",
     "init_smoke",
     "inv_forge",
     "irq_route_allow",

@@ -6,7 +6,10 @@
  * boundary instead of unwinding.  Before a call into WARP, warp_driver.cpp arms a
  * checkpoint with warp_setjmp(jbuf) and active = 1, and disarms it when the
  * call returns.  __cxa_throw longjmps to the armed checkpoint, or panics when none
- * is armed.  Nested checkpoints are not supported. */
+ * is armed.  Nested checkpoints are not supported, with one bounded exception:
+ * warp_linmem_probe (warp/link.cpp) arms a fresh checkpoint around a single
+ * linear-memory probe and restores the one it found, armed or not, before it
+ * returns. */
 
 #include <stdint.h>
 

@@ -60,11 +60,12 @@ export declare function ipc_last_field(a0: i32): i32;
 export declare function console_read(a0: i32, a1: i32): i32;
 // Write len bytes from guest memory at buf_offset to the caller's controlling
 // text slot -- the vt slot of the shell that started it -- or, for a process
-// with none, to the kernel log; emitted in NUL-terminated 127-byte chunks.
-// While the vt's console ring is full, a write to the caller's own slot waits
-// for the vt to drain it (console_ring_consumed), so the slot receives the
-// text whole and in order; only once the vt has consumed nothing for a
-// second does the rest go to COM1.
+// with none, to the kernel log; emitted in chunks of at most one console
+// record (255 bytes) cut at line ends, so a line of up to 255 bytes is never
+// cut by other output. While the vt's console ring is full, a write to the
+// caller's own slot waits for the vt to drain it (console_ring_consumed),
+// so the slot receives the text whole and in order; the vt is COM1's only
+// writer, and kernel log waits for it too.
 // The vt puts a slot on serial only while that slot is serial-bound. Returns 0
 // on success -- including for len==0,
 // which is a no-op rather than a failure -- WASMOS_INVAL if `len` is negative,
@@ -767,7 +768,11 @@ export declare function xfer_buffer_unmap(a0: i32): i32;
 // without polling; pass 0 for no doorbell. Requires the console.owner
 // capability: the ring receives every tty's output and its registrant owns
 // COM1, so owning the buffer and the endpoint is not enough. A later
-// successful registration replaces the earlier one. Returns 0 on success;
+// successful registration replaces the earlier one, and kernel log still
+// waiting behind the earlier ring goes into the new one. A ring must hold one
+// maximum-sized console record (4 + VT_CONSOLE_RECORD_MAX bytes), since a
+// writer waits for room in it as long as there is none. Returns 0 on success;
+// WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL for a smaller ring;
 // WASMOS_ERR_KERNEL_NOT_AUTHORIZED for a caller without console.owner or a
 // notify_endpoint the caller does not own; WASMOS_INVAL for a non-positive id
 // or a region without a valid ringbuf header; the WASMOS_ERR_XFER_BUFFER_*

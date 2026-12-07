@@ -412,6 +412,7 @@ domains:
       - { name: BAD_KEY_ID,      description: "a key id offered to the kernel is not the 16 bytes of a key id (BLAKE2b-256 of the key's DER SubjectPublicKeyInfo, first 16 bytes)" }
       - { name: NO_SUCH_PROCESS, description: "a pid named as a filter or target is not a live process" }
       - { name: PTY_FIXED_SLOT,  description: "a pseudo-slot owner was recorded for one of the fixed vt slots, which have no master" }
+      - { name: CONSOLE_RING_TOO_SMALL, description: "a console ring offered for registration cannot hold one maximum-sized console record, so a writer waiting for room in it could wait forever" }
 
   block:
     id: 20

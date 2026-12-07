@@ -432,16 +432,32 @@ the IRQ→VT path and make the CLI event-driven.
   before the ring is registered (early boot), KERNEL LOG a full ring cannot take
   (reordered ahead of what the VT has yet to drain, never lost), and the
   unlocked panic/NMI path below.
-- **Backpressure (Shipped):** a process writing to its own slot never overflows
-  to COM1. When the ring cannot take its text, `console_write_slot` parks the
-  writer on the kernel's console-space event and publishes the rest once there
-  is room; the VT wakes it with `wasmos_console_ring_consumed`, which it calls
-  every 4 KiB of a drain and at its end. So a slot receives a process's output
-  whole and in the order it was written, however far the process runs ahead of
-  the VT. The wait is bounded by progress, not by length: a writer gives up and
-  transmits the rest on COM1 only when the ring's read index has not moved for
-  `CONSOLE_SPACE_WAIT_MS` (1 s), i.e. when the VT is stuck. The VT itself, kernel
-  log, and kernel threads never wait.
+- **One writer of COM1 (Shipped):** once the vt has registered its console
+  ring, it is the only writer of COM1: nothing the kernel or a process writes
+  reaches the line around it, so text on serial is never spliced into another
+  line. A process writing to its own slot gets backpressure: when the ring
+  cannot take its text, `console_write_slot` parks the writer on the kernel's
+  console-space event and publishes the rest once there is room; the VT wakes
+  it with `wasmos_console_ring_consumed`, which it calls every 4 KiB of a drain
+  and at its end. The writer waits as long as the VT makes no room, which is
+  why a ring that cannot hold one maximum-sized record is refused at
+  registration (`kernel.CONSOLE_RING_TOO_SMALL`). Kernel log
+  may not wait (it is written from interrupt handlers, the scheduler and under
+  the logging lock), so it is queued instead: the kmsg ring holds every
+  kernel-log byte, and the kernel keeps one cursor into it (`klog_backlog.h`),
+  publishing from it after each append and each VT drain as far as the ring
+  has room; a VT that registers a new ring in place of a live one keeps that
+  backlog, so the kernel log behind the old ring goes into the new one. Kernel log the kmsg ring overwrote before the VT took it is replaced
+  by one `[kernel log: N bytes not shown]` line; the kernel-log port and `dmesg`
+  have it. What a writer that may not wait (the VT itself, a caller with no
+  thread) cannot fit is kept as kernel log the same way. Two exceptions remain,
+  both where the VT may never drain again: unlocked writes (panic, NMI, stall
+  diagnostics) go to COM1 directly; and when the VT releases its ring the
+  kernel transmits the backlog and everything after it on COM1 itself. An
+  unlocked write is skipped by the backlog when it is exactly what would be
+  published next (`klog_backlog_skip`, one compare-and-swap, since it may not
+  take the lock), so it is not shown twice; only when earlier kernel log is
+  still queued ahead of it does the VT show it again, in its place.
 - **Kernel-log port (phase 5, Shipped):** the kernel log alone, complete and in
   order whatever the vt is doing and whichever slot COM1 is bound to, on a port
   of its own; it never carries a process's slot output. Two ports provide it:

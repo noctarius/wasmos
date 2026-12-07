@@ -68,20 +68,20 @@ void serial_printf_unlocked(const char* fmt, ...) __attribute__((format(printf, 
  * it is transmitted directly.  Same lock and context rules as serial_write. */
 void console_write_tty(uint32_t tty, const char* s);
 
-/* How long a console_write_slot writer waits for the vt to consume ANY of the console
- * ring before it takes the vt for stuck and transmits the rest on COM1. A vt that is
- * merely slow keeps moving the ring's read index and is waited for however long the
- * drain takes; a hung one costs each writer one such stall. */
-#define CONSOLE_SPACE_WAIT_MS 1000u
+/* How often a console_write_slot writer parked on a full console ring looks at its room
+ * again even without a wake from the vt. It waits as long as the vt makes no room: the vt
+ * is COM1's only writer, so its text has nowhere else to go. */
+#define CONSOLE_SPACE_RECHECK_MS 1000u
 
 /* The console_write host call: `len` bytes at `p` (not NUL-terminated) for the slot `tty`,
  * as console_write_tty does, except that a process writing to its own slot WAITS for the
  * vt to drain the ring when the ring is full, instead of transmitting the overflow on
  * COM1 ahead of the text still queued there. So its output reaches the slot whole and in
- * order however far it runs ahead of the vt. Kernel log, the ring's owner, and a caller
- * with no thread keep console_write_tty's COM1 fallback, as does a writer for the rest of
- * its write once a wait has lasted CONSOLE_SPACE_WAIT_MS with no progress. Must be called
- * with no spinlock held, from a host call; it may block. */
+ * order however far it runs ahead of the vt, and the vt stays COM1's only writer. Kernel
+ * log, the ring's owner, and a caller with no thread may not wait: what the ring cannot
+ * take of their text is kept as kernel log and published from its backlog
+ * (klog_backlog.h). Only once the vt has released the ring does the rest go to COM1
+ * directly. Must be called with no spinlock held, from a host call; it may block. */
 void console_write_slot(uint32_t tty, const char* p, uint32_t len);
 
 /* Wake the writers console_write_slot parked on a full ring. Called by the ring's owner

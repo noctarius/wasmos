@@ -815,6 +815,15 @@ def build(b):
                 deps=["grid"],
             )
         )
+        steps.append(
+            zig_test(
+                b,
+                "terminal-keys",
+                {"keys": ROOT / "src/utils/terminal/keys.zig"},
+                unit / "test_terminal_keys.zig",
+                deps=["keys"],
+            )
+        )
         # libui.zig imports coroutine.zig by bare name, as the SDK stages them.
         ui_stage = "zig_libui_test_src"
         steps += [

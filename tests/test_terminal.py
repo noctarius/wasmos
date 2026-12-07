@@ -1,12 +1,23 @@
 """The graphical terminal hosts a shell on a vt pseudo slot.
 
 terminal is a libui window whose content is the slot's grid, so nothing the
-shell inside it prints reaches a serial line. The terminal's own console --
-the slot it was started from -- is the observable channel: once the window is
-open, it opens a pseudo slot, lends the vt its grid, spawns cli.wap pinned to
-the slot and reports "[terminal] session on slot <n>, shell pid <p>". A failed
-step reports "[terminal] <step> failed: <status>" and closes the window.
-`ps` then shows whether that shell is still running.
+shell inside it prints reaches a serial line. Two channels are observable
+instead:
+
+- The terminal's own console, the slot it was started from: once the window
+  is open, it opens a pseudo slot, lends the vt its grid, spawns cli.wap pinned
+  to the slot and reports "[terminal] session on slot <n>, shell pid <p>". A
+  failed step reports "[terminal] <step> failed: <status>" and closes the
+  window.
+- `ps` on the serial console, which lists every process with its parent. The
+  shell is a process; so is whatever the shell starts for a command typed into
+  the window, with the shell as its parent.
+
+Keys are typed with the monitor's `sendkey`: the keyboard reaches the vt, the
+vt forwards it to the compositor while the GUI slot is visible, and the
+compositor gives it to the focused window, which is the terminal, the newest
+one. The terminal turns each key into the bytes a serial terminal would send
+and feeds them to the slot with VT_PTY_INPUT.
 
 Regression: the shell exited the moment it started ("[pm] refused
 system.control to cli: the requester holds neither it nor spawn.grant"): the
@@ -39,15 +50,40 @@ SHELL_EXITED = b"[terminal] shell exited"
 
 
 def ps_row(pid: int, name: str) -> "re.Pattern[bytes]":
-    """A `ps` table row: the pid first, the name last."""
+    """A `ps` table row for `pid` named `name`: the pid first, the name last."""
     return re.compile(rb"(?m)^\s*%d\s+\d+\s.*\s%s\r?$" % (pid, name.encode()))
+
+
+def ps_child(ppid: int, name: str) -> "re.Pattern[bytes]":
+    """A `ps` table row for a process named `name` whose parent is `ppid`."""
+    return re.compile(rb"(?m)^\s*\d+\s+%d\s.*\s%s\r?$" % (ppid, name.encode()))
+
+
+def sendkey_names(text: str) -> list:
+    """The monitor's sendkey names that type `text` (lower case, digits,
+    space, '/' and newline)."""
+    names = []
+    for ch in text:
+        if ch == " ":
+            names.append("spc")
+        elif ch == "\n":
+            names.append("ret")
+        elif ch == "/":
+            names.append("slash")
+        elif ch.isalnum() and ch == ch.lower():
+            names.append(ch)
+        else:
+            raise ValueError(f"no sendkey name for {ch!r}")
+    return names
 
 
 @requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
 class TerminalTest(unittest.TestCase):
-    """terminal opens a pseudo slot and starts a shell on it."""
+    """terminal opens a pseudo slot, starts a shell on it and types into it."""
 
     session: QemuSession
+    shell_pid: int = 0
+    session_output: bytes = b""
 
     @classmethod
     def setUpClass(cls):
@@ -56,9 +92,15 @@ class TerminalTest(unittest.TestCase):
         # never owns a framebuffer and the terminal never gets a window.
         cfg.nographic = False
         cfg.display = "none"
+        cfg.enable_monitor = True
         cls.session = QemuSession(cfg, timeout_s=240, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=200)
+        start = cls.session.send_command("spawn terminal")
+        if cls.session.expect_from(start, SESSION, timeout_s=90):
+            match = SESSION.search(bytes(cls.session.buf[start:]))
+            cls.shell_pid = int(match.group(2))
+        cls.session_output = bytes(cls.session.buf[start:])
 
     @classmethod
     def tearDownClass(cls):
@@ -66,36 +108,62 @@ class TerminalTest(unittest.TestCase):
             cls.session.send("halt")
             cls.session.close()
 
-    def test_starts_a_shell_on_a_pseudo_slot(self):
-        """The session line names a slot past the fixed four and a live shell."""
-        start = self.session.send_command("spawn terminal")
-        found = self.session.expect_from(start, SESSION, timeout_s=90)
-        output = bytes(self.session.buf[start:])
-        failed = STEP_FAILED.search(output)
+    def _require_session(self):
+        failed = STEP_FAILED.search(self.session_output)
         self.assertIsNone(
             failed,
             f"a terminal step failed: {failed.group(0) if failed else b''!r}\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
-        self.assertTrue(
-            found,
+        self.assertGreater(
+            self.shell_pid,
+            0,
             f"the terminal never reported its session\n--- tail ---\n{self.session.tail()}\n",
         )
-        match = SESSION.search(output)
+
+    def test_starts_a_shell_on_a_pseudo_slot(self):
+        """The session line names a slot past the fixed four and a live shell."""
+        self._require_session()
+        match = SESSION.search(self.session_output)
         self.assertGreaterEqual(int(match.group(1)), 4, "the slot is not a pseudo slot")
-        pid = int(match.group(2))
-        self.assertGreater(pid, 0)
 
         listed = self.session.send_command("ps", timeout_s=20)
-        running = self.session.expect_from(listed, ps_row(pid, "cli"), timeout_s=20)
+        running = self.session.expect_from(
+            listed, ps_row(self.shell_pid, "cli"), timeout_s=20
+        )
         self.assertNotIn(
             SHELL_EXITED,
-            bytes(self.session.buf[start:]),
+            bytes(self.session.buf),
             f"the shell exited\n--- tail ---\n{self.session.tail()}\n",
         )
         self.assertTrue(
             running,
-            f"ps shows no shell with pid {pid}\n--- tail ---\n{self.session.tail()}\n",
+            f"ps shows no shell with pid {self.shell_pid}\n--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def test_a_command_typed_into_the_window_runs_in_its_shell(self):
+        """`spawn explorer` typed into the window starts explorer as the
+        shell's child."""
+        self._require_session()
+        mon = self.session.monitor
+        self.assertIsNotNone(mon, "the monitor is not connected")
+        mark = self.session.mark()
+        for name in sendkey_names("spawn explorer\n"):
+            mon.hmp(f"sendkey {name}")
+            # expect_from pumps the serial reader while it waits; a plain
+            # sleep would leave the console unread.
+            self.session.expect_from(mark, b"\x00never\x00", timeout_s=0.1)
+        child = ps_child(self.shell_pid, "explorer")
+        found = False
+        for _ in range(10):
+            listed = self.session.send_command("ps", timeout_s=20)
+            if self.session.expect_from(listed, child, timeout_s=3):
+                found = True
+                break
+        self.assertTrue(
+            found,
+            f"ps shows no explorer started by the shell (pid {self.shell_pid})\n"
+            f"--- tail ---\n{self.session.tail()}\n",
         )
 
 

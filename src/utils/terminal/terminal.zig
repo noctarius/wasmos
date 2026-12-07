@@ -25,6 +25,13 @@
 /// per cell, so the window's text cache holds one small run per distinct
 /// character rather than one per distinct line.
 ///
+/// A key pressed in the window becomes the bytes a serial terminal would send
+/// (keys.zig), queued here and fed to the slot with VT_PTY_INPUT, one request
+/// at a time: the vt reads the request's bytes before it replies, so the input
+/// buffer is rewritten only between requests. A request the vt takes in part
+/// leaves the rest queued for the next one. The queue holds INPUT_QUEUE bytes;
+/// a key that does not fit is dropped, as the vt drops input into a full queue.
+///
 /// The window closes when the shell exits, when the vt ends (the slot ends
 /// with it), or when a step fails. Closing the window ends this process, and
 /// the vt closes the slot then, which hangs up the shell.
@@ -34,16 +41,24 @@
 /// the vt READ|WRITE for the life of the slot, the spawn descriptor to the
 /// process manager READ|WRITE for one request. Releasing a buffer revokes the
 /// grant.
+const std = @import("std");
 const wasmos = @import("wasmos.zig");
 const libui = @import("libui.zig");
 const imp = @import("wasmos_imports.zig");
 const op = @import("wasmos_opcodes.zig");
 const abi = @import("wasmos_constants.zig");
 const grid = @import("grid.zig");
+const keys = @import("keys.zig");
 
 // ---------------------------------------------------------------------------
-// Wire layouts (wasmos_driver_abi.h; the grid's are in grid.zig)
+// Wire layouts (vt_pty.h, wasmos_driver_abi.h; the grid's are in grid.zig)
 // ---------------------------------------------------------------------------
+
+/// vt_pty_input_t: the slot and the number of bytes that follow it.
+const InputHeader = extern struct {
+    slot: u32,
+    len: u32,
+};
 
 /// wasmos_spawn_watch_dep_t.
 const SpawnDep = extern struct {
@@ -75,6 +90,7 @@ const SpawnDesc = extern struct {
 };
 
 comptime {
+    if (@sizeOf(InputHeader) != 8) @compileError("InputHeader must match vt_pty_input_t");
     if (@sizeOf(SpawnDesc) != 56 + abi.SPAWN_WATCH_DEPS_MAX * @sizeOf(SpawnDep))
         @compileError("SpawnDesc must match wasmos_spawn_watch_desc_t");
 }
@@ -111,6 +127,12 @@ const COLOR_BG: u32 = grid.palette[0];
 /// The block cursor; the glyph under it is drawn in the cell's background.
 const COLOR_CURSOR: u32 = 0xFFC0C0C0;
 
+/// Most bytes one VT_PTY_INPUT carries: the vt takes at most one input queue
+/// (256 bytes) per request.
+const INPUT_MAX: usize = 256;
+/// Keyed bytes not yet taken by the vt.
+const INPUT_QUEUE: usize = 1024;
+
 /// Callbacks are C function pointers and cannot capture, so the session lives
 /// at module scope; there is one per process.
 var g_ui: libui.Context = undefined;
@@ -128,6 +150,11 @@ var g_cells: [@as(usize, COLS) * ROWS]grid.Cell = [_]grid.Cell{.{}} ** (@as(usiz
 var g_have_grid = false;
 var g_fetching = false;
 var g_refetch = false;
+
+var g_input_bid: i32 = 0;
+var g_input_queue: [INPUT_QUEUE]u8 = undefined;
+var g_input_len: usize = 0;
+var g_input_sending = false;
 
 var g_face: ?*libui.Face = null;
 /// The face's measured advance, 0 until the face has drawn a glyph.
@@ -224,14 +251,78 @@ fn onPtyAttached(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) v
         fail("VT_PTY_ATTACH", msg.arg0);
         return;
     }
+    g_input_bid = imp.xfer_buffer_acquire(@intCast(@sizeOf(InputHeader) + INPUT_MAX));
+    if (g_input_bid <= 0) {
+        fail("input buffer acquire", g_input_bid);
+        return;
+    }
+    const lent = imp.xfer_buffer_borrow(g_vt_ep, g_input_bid, BUFFER_GRANT_READ);
+    if (lent < 0) {
+        fail("input buffer lend", lent);
+        return;
+    }
     fetch();
     spawnShell();
+}
+
+/// A key in the canvas: queue its bytes and send them.
+fn onKey(ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) callconv(.c) void {
+    _ = ctx;
+    _ = id;
+    _ = user;
+    var buf: [4]u8 = undefined;
+    const bytes = keys.bytesFor(key, flags, &buf);
+    if (bytes.len == 0 or g_input_len + bytes.len > INPUT_QUEUE) return;
+    @memcpy(g_input_queue[g_input_len .. g_input_len + bytes.len], bytes);
+    g_input_len += bytes.len;
+    sendInput();
+}
+
+/// Feed the queued bytes to the slot, unless a request is already in flight
+/// (its reply sends the rest) or the session has no input buffer yet.
+fn sendInput() void {
+    if (g_input_sending or g_input_len == 0 or g_input_bid <= 0 or g_slot < 0) return;
+    const n: usize = @min(g_input_len, INPUT_MAX);
+    const header = InputHeader{ .slot = @bitCast(g_slot), .len = @intCast(n) };
+    if (imp.xfer_buffer_write(g_input_bid, @intCast(@intFromPtr(&header)), @sizeOf(InputHeader), 0) < 0 or
+        imp.xfer_buffer_write(g_input_bid, @intCast(@intFromPtr(&g_input_queue)), @intCast(n), @sizeOf(InputHeader)) < 0)
+    {
+        fail("input write", -1);
+        return;
+    }
+    const size: i32 = @intCast(@sizeOf(InputHeader) + n);
+    if (!send(g_vt_ep, op.VT_PTY_INPUT_REQ, .{ g_input_bid, 0, size, 0 }, onInputTaken)) {
+        fail("VT_PTY_INPUT send", -1);
+        return;
+    }
+    g_input_sending = true;
+}
+
+/// VT_PTY_INPUT's reply: arg0 = bytes taken. A full input queue takes none;
+/// the bytes stay queued and go with the next key or the next grid change
+/// (the shell draining its input echoes, which dirties the grid).
+fn onInputTaken(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
+    _ = user;
+    g_input_sending = false;
+    if (msg.type != op.VT_IPC_RESP) {
+        fail("VT_PTY_INPUT", msg.arg0);
+        return;
+    }
+    const taken: usize = @min(@as(usize, @intCast(@max(msg.arg0, 0))), g_input_len);
+    if (taken == 0) return;
+    const rest = g_input_len - taken;
+    if (rest != 0) std.mem.copyForwards(u8, g_input_queue[0..rest], g_input_queue[taken..g_input_len]);
+    g_input_len = rest;
+    sendInput();
 }
 
 /// VT_PTY_DIRTY: arg0=slot. Edge-triggered, so every one is answered.
 fn onDirty(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
     _ = user;
-    if (msg.arg0 == g_slot) fetch();
+    if (msg.arg0 == g_slot) {
+        fetch();
+        sendInput();
+    }
 }
 
 /// Ask the vt to copy the grid into its buffer, or, with a fetch already in
@@ -412,7 +503,7 @@ pub fn main() u8 {
     g_ui.style(root, .{ .bg = COLOR_BG });
     const canvas = g_ui.createCanvas() catch return 1;
     g_ui.style(canvas, .{ .bg = COLOR_BG, .preferred_h = CANVAS_H });
-    _ = g_ui.setCanvas(canvas, onPaint, null, null);
+    _ = g_ui.setCanvas(canvas, onPaint, onKey, null);
     g_ui.appendChild(root, canvas);
     _ = g_ui.focus(canvas);
 
@@ -420,6 +511,7 @@ pub fn main() u8 {
         g_ui.eventLoop().register(op.VT_PTY_DIRTY, onDirty, null) != 0) return 1;
 
     const status = g_ui.run();
+    if (g_input_bid > 0) _ = imp.xfer_buffer_release(g_input_bid);
     if (g_grid_bid > 0) _ = imp.xfer_buffer_release(g_grid_bid);
     g_ui.deinit();
     return if (status == 0) 0 else 1;

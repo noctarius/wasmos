@@ -799,6 +799,16 @@ its name, chevrons between -- reports the clicked segment's level, and keeps
 the root and the deepest segments, with an ellipsis, when the path is wider
 than the component.
 
+**Canvas** (`libui_canvas.h`). A CANVAS is a component whose content the
+application paints: `ui_component_set_canvas(ctx, id, paint, key, user)`. The
+render pass calls `paint` with the canvas's bounds and a clip narrowed to them,
+so nothing it draws lands outside the canvas; it draws with `ui_canvas_fill` and
+the text helpers, in any of the window's faces. A canvas has no border or
+padding by default and lays out no children. Keyboard focus goes to any kind
+that takes keys (CANVAS, TEXT_INPUT, DROPDOWN), on a click or through
+`ui_component_focus(ctx, id)` (0 clears it); a focused canvas's `key` callback
+receives each pressed key, packed as the compositor sent it.
+
 **Frame accounting.** `presented_frames` counts frames the compositor
 accepted; `frames_sent` numbers every frame sent and `complete_frame` is the
 number of the latest accepted frame that drew all its text, so a change made

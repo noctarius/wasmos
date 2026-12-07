@@ -1,4 +1,4 @@
-/* Host unit test for the faces a libui window draws text in.
+/* Host unit test for a libui window's faces and canvases.
  *
  * A window has its own font (Roboto at 14 px) and draws in any number of other
  * faces besides: each component may name a FONT_ID_* and a size, each part
@@ -9,6 +9,12 @@
  * then its metrics are fetched, and only then is text drawn in it -- until
  * then a draw counts a missing run. Text in two faces is two runs in the
  * cache. A face the font service refuses draws in the window's own font.
+ *
+ * A CANVAS is painted by the application: its paint callback gets the
+ * canvas's bounds and a clip narrowed to them, so nothing it draws lands
+ * outside the canvas. A canvas has keyboard focus when it is clicked or given
+ * focus, and then receives keys; a kind that takes no keys cannot be given
+ * focus, and focus can be cleared.
  *
  * libui is header-only and compiled straight into this binary. The transport
  * is faked: every send is recorded and none is answered, so the window never
@@ -357,6 +363,145 @@ static void test_a_bad_face_is_refused(void) {
     ui_destroy(&g_ctx);
 }
 
+/* ---- canvases ---------------------------------------------------------------- */
+
+#define FB_W 64
+#define FB_H 48
+static uint32_t g_fb[FB_W * FB_H];
+
+/* A window that can be drawn into: the opened window, a host framebuffer, and
+ * the root laid over all of it. */
+static void open_drawable_window(void) {
+    open_window();
+    memset(g_fb, 0, sizeof(g_fb));
+    g_ctx.mapped_base = (uint8_t*)g_fb;
+    g_ctx.width = FB_W;
+    g_ctx.height = FB_H;
+    g_ctx.window_id = 5;
+    ui_component_t* root = ui_component_by_id(&g_ctx, g_ctx.root_id);
+    root->bounds = (ui_rect_t){0, 0, FB_W, FB_H};
+    root->bg_color = 0xFF000000u;
+}
+
+static void close_drawable_window(void) {
+    g_ctx.mapped_base = NULL;
+    ui_destroy(&g_ctx);
+}
+
+typedef struct {
+    int painted;
+    ui_rect_t bounds;
+    ui_rect_t clip;
+    int keys;
+    uint32_t last_key;
+    int32_t last_id;
+} canvas_probe_t;
+
+static void probe_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_rect_t clip,
+                        void* user) {
+    canvas_probe_t* p = (canvas_probe_t*)user;
+    p->painted++;
+    p->bounds = bounds;
+    p->clip = clip;
+    p->last_id = id;
+    /* Asks for the whole window; only the canvas may change. */
+    ui_canvas_fill(ctx, 0, 0, FB_W, FB_H, 0xFFFF0000u, clip);
+}
+
+static void probe_key(ui_context_t* ctx, int32_t id, uint32_t key, void* user) {
+    (void)ctx;
+    canvas_probe_t* p = (canvas_probe_t*)user;
+    p->keys++;
+    p->last_key = key;
+    p->last_id = id;
+}
+
+static int32_t make_canvas(canvas_probe_t* probe, ui_rect_t bounds) {
+    const int32_t id = ui_component_create_canvas(&g_ctx);
+    expect(id > 0 && ui_component_append_child(&g_ctx, g_ctx.root_id, id) == 0, "a canvas");
+    expect(ui_component_set_canvas(&g_ctx, id, probe_paint, probe_key, probe) == 0,
+           "with the app's callbacks");
+    ui_component_by_id(&g_ctx, id)->bounds = bounds;
+    return id;
+}
+
+static wasmos_ipc_message_t push_event(int32_t kind, int32_t a2, int32_t a3) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GFX_IPC_PUSH_EVENT;
+    m.arg1 = kind;
+    m.arg2 = a2;
+    m.arg3 = a3;
+    return m;
+}
+
+static void test_a_canvas_paints_only_inside_itself(void) {
+    canvas_probe_t probe;
+    memset(&probe, 0, sizeof(probe));
+    open_drawable_window();
+    const int32_t canvas = make_canvas(&probe, (ui_rect_t){10, 8, 20, 12});
+    const ui_component_t* c = ui_component_by_id(&g_ctx, canvas);
+    expect(c->border_px == 0 && c->padding_px == 0, "a canvas has no border or padding");
+    ui_render_component(&g_ctx, g_ctx.root_id);
+    expect(probe.painted == 1 && probe.last_id == canvas, "its paint callback runs");
+    expect(probe.bounds.x == 10 && probe.bounds.y == 8 && probe.bounds.w == 20 &&
+               probe.bounds.h == 12,
+           "with its bounds");
+    expect(probe.clip.x == 10 && probe.clip.y == 8 && probe.clip.w == 20 && probe.clip.h == 12,
+           "and a clip narrowed to them");
+    expect(g_fb[8 * FB_W + 10] == 0xFFFF0000u, "its first pixel is painted");
+    expect(g_fb[19 * FB_W + 29] == 0xFFFF0000u, "and its last");
+    expect(g_fb[7 * FB_W + 10] != 0xFFFF0000u && g_fb[8 * FB_W + 30] != 0xFFFF0000u &&
+               g_fb[20 * FB_W + 10] != 0xFFFF0000u && g_fb[8 * FB_W + 9] != 0xFFFF0000u,
+           "nothing outside it is");
+    expect(ui_component_set_canvas(&g_ctx, g_ctx.root_id, probe_paint, NULL, &probe) == -1,
+           "only a canvas takes canvas callbacks");
+    close_drawable_window();
+}
+
+static void test_keys_go_to_the_focused_canvas(void) {
+    canvas_probe_t probe;
+    memset(&probe, 0, sizeof(probe));
+    open_drawable_window();
+    const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
+    const int32_t label = make_child(g_ctx.root_id);
+    wasmos_ipc_message_t key = push_event(GFX_EVENT_KEY, 0x1E61, 1);
+    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    expect(probe.keys == 0, "an unfocused canvas hears no keys");
+    expect(ui_component_focus(&g_ctx, canvas) == 0, "a canvas can be given focus");
+    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    expect(probe.keys == 1 && probe.last_key == 0x1E61u && probe.last_id == canvas,
+           "then the key goes to it, packed as the compositor sent it");
+    wasmos_ipc_message_t up = push_event(GFX_EVENT_KEY, 0x1E61, 0);
+    (void)ui_loop_handle_ipc(&g_ctx, &up);
+    expect(probe.keys == 1, "a key release is not a key");
+    expect(ui_component_focus(&g_ctx, label) == -1 && g_ctx.focused_component_id == canvas,
+           "a label takes no keys, so it cannot have focus");
+    expect(ui_component_focus(&g_ctx, 0) == 0 && g_ctx.focused_component_id == 0,
+           "focus can be cleared");
+    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    expect(probe.keys == 1, "and the canvas hears no more keys");
+    close_drawable_window();
+}
+
+static void test_a_click_focuses_a_canvas(void) {
+    canvas_probe_t probe;
+    memset(&probe, 0, sizeof(probe));
+    open_drawable_window();
+    const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
+    wasmos_ipc_message_t press =
+        push_event(GFX_EVENT_POINTER, g_ctx.window_id, 10 | (5 << 12) | (1 << 24));
+    (void)ui_loop_handle_ipc(&g_ctx, &press);
+    expect(g_ctx.focused_component_id == canvas, "a click on a canvas gives it focus");
+    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, g_ctx.window_id, 10 | (5 << 12));
+    (void)ui_loop_handle_ipc(&g_ctx, &release);
+    wasmos_ipc_message_t elsewhere =
+        push_event(GFX_EVENT_POINTER, g_ctx.window_id, 50 | (40 << 12) | (1 << 24));
+    (void)ui_loop_handle_ipc(&g_ctx, &elsewhere);
+    expect(g_ctx.focused_component_id == 0, "a click elsewhere takes it away");
+    close_drawable_window();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
@@ -367,6 +512,9 @@ int main(void) {
         {"text in two faces is two runs", test_text_in_two_faces_is_two_runs},
         {"a refused face draws in the window font", test_a_refused_face_draws_in_the_window_font},
         {"a bad face is refused", test_a_bad_face_is_refused},
+        {"a canvas paints only inside itself", test_a_canvas_paints_only_inside_itself},
+        {"keys go to the focused canvas", test_keys_go_to_the_focused_canvas},
+        {"a click focuses a canvas", test_a_click_focuses_a_canvas},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_window: %d checks, %d failures\n", g_checks, g_failures);

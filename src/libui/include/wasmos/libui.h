@@ -107,7 +107,8 @@ typedef enum {
     UI_COMPONENT_DROPDOWN = 10,
     UI_COMPONENT_MENU_BAR = 11,
     UI_COMPONENT_MENU_ITEM = 12,
-    UI_COMPONENT_BREADCRUMB = 13
+    UI_COMPONENT_BREADCRUMB = 13,
+    UI_COMPONENT_CANVAS = 14
 } ui_component_type_t;
 
 /* Axis-aligned rectangle in pixels. Coordinates are relative to the window the
@@ -136,6 +137,18 @@ typedef void (*ui_list_view_item_cb_t)(struct ui_context* ctx, int32_t component
 /* Breadcrumb callback: `level` is the clicked segment, 0 for the root and n for
  * the path's first n components (libui_breadcrumb.h). */
 typedef void (*ui_breadcrumb_cb_t)(struct ui_context* ctx, int32_t component_id, int32_t level,
+                                   void* user);
+/* CANVAS paint callback (libui_canvas.h): draw the component's content inside
+ * `bounds`, window coordinates already shifted by any enclosing scroll, and
+ * nowhere outside `clip`, which is already narrowed to `bounds`. Runs inside
+ * the render pass: it draws, and must not create components or mark the window
+ * dirty. */
+typedef void (*ui_canvas_paint_cb_t)(struct ui_context* ctx, int32_t component_id, ui_rect_t bounds,
+                                     ui_rect_t clip, void* user);
+/* CANVAS key callback: a key pressed while the canvas has keyboard focus.
+ * `key` is the packed GFX_EVENT_KEY code; decode it with ui_key_char() /
+ * ui_key_scancode(). Runs inside event dispatch, like a click callback. */
+typedef void (*ui_canvas_key_cb_t)(struct ui_context* ctx, int32_t component_id, uint32_t key,
                                    void* user);
 
 /* Pure base component. All type-specific state lives in component_data.
@@ -226,7 +239,7 @@ typedef struct {
 
 /* Indexed by ui_component_type_t; filled by ui_init_component_ops(), which is
  * defined once the component headers below have been included. */
-static ui_component_ops_t ui_component_ops[UI_COMPONENT_BREADCRUMB + 1];
+static ui_component_ops_t ui_component_ops[UI_COMPONENT_CANVAS + 1];
 
 /* Prototype so it can be called from ui_open / ui_open_menu_bar (defined after the component
  * includes). */
@@ -439,6 +452,14 @@ typedef struct {
     char clock_text[24]; /* "YYYY-MM-DD HH:MM:SS\0" or empty */
 } ui_menu_bar_data_t;
 
+/* A CANVAS: what the application draws and how it hears keys (libui_canvas.h).
+ * Either callback may be NULL. */
+typedef struct {
+    ui_canvas_paint_cb_t paint;
+    ui_canvas_key_cb_t key;
+    void* user;
+} ui_canvas_data_t;
+
 /* One rendered text run: the coverage mask and metrics the font service
  * produced for a UTF-8 string at one font handle. Runs live in the context's
  * run cache (libui_text.h): a hash chain for lookup, and either the fetch queue
@@ -608,7 +629,7 @@ typedef struct ui_context {
      * started again against the restarted service. */
     int32_t peer_gone;
     int32_t root_id;              /* component id of the tree root (PANEL, or MENU_BAR for a bar) */
-    int32_t focused_component_id; /* keyboard target; TEXT_INPUT / DROPDOWN only, 0 for none */
+    int32_t focused_component_id; /* keyboard target: a kind with handle_key, 0 for none */
     int32_t active_scroll_component_id; /* scroll target for the current drag, 0 when none */
     int32_t font_endpoint;
     /* The window's own font, opened by ui_open(): FONT_ID_ROBOTO at font_px.
@@ -1245,6 +1266,13 @@ static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t 
     case UI_COMPONENT_CHECKBOX:
         UI_ALLOC_DATA(ui_checkbox_data_t);
         break;
+    case UI_COMPONENT_CANVAS:
+        /* The application draws all of it, edge to edge. */
+        UI_ALLOC_DATA(ui_canvas_data_t);
+        c->border_px = 0;
+        c->padding_px = 0;
+        c->gap_px = 0;
+        break;
     case UI_COMPONENT_SCROLL_VIEW:
         UI_ALLOC_DATA(ui_scroll_view_data_t);
         break;
@@ -1351,6 +1379,10 @@ static inline int32_t ui_component_create_breadcrumb(ui_context_t* ctx) {
 }
 static inline int32_t ui_component_create_menu_item(ui_context_t* ctx) {
     return ui_component_alloc(ctx, UI_COMPONENT_MENU_ITEM);
+}
+/* A CANVAS, whose content the application paints (ui_component_set_canvas). */
+static inline int32_t ui_component_create_canvas(ui_context_t* ctx) {
+    return ui_component_alloc(ctx, UI_COMPONENT_CANVAS);
 }
 
 /* Set the label of a text-bearing component (LABEL, BUTTON, TEXT_INPUT,
@@ -2668,6 +2700,7 @@ static inline void ui_render_component(ui_context_t* ctx, int32_t id);
 #include "wasmos/libui_menu_bar.h"
 #include "wasmos/libui_menu_item.h"
 #include "wasmos/libui_breadcrumb.h"
+#include "wasmos/libui_canvas.h"
 
 /* Register the vtable implementations owned by the component headers. Called
  * from ui_open / ui_open_menu_bar before any component is created; an unset
@@ -2729,6 +2762,9 @@ static inline void ui_init_component_ops(void) {
     ui_component_ops[UI_COMPONENT_BREADCRUMB].handle_pointer_release =
         ui_breadcrumb_handle_pointer_release;
     ui_component_ops[UI_COMPONENT_BREADCRUMB].destroy_data = ui_breadcrumb_destroy_data;
+
+    ui_component_ops[UI_COMPONENT_CANVAS].render = ui_render_canvas;
+    ui_component_ops[UI_COMPONENT_CANVAS].handle_key = ui_canvas_handle_key;
 }
 
 /* Lay out `parent_id`'s children and recurse into theirs. When the parent's
@@ -3167,8 +3203,7 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
             const int32_t focus_id =
                 ui_find_component_at(ctx, ctx->root_id, ctx->pointer_x, ctx->pointer_y);
             ui_component_t* focus = ui_component_by_id(ctx, focus_id);
-            if (focus &&
-                (focus->type == UI_COMPONENT_TEXT_INPUT || focus->type == UI_COMPONENT_DROPDOWN)) {
+            if (focus && ui_component_ops[focus->type].handle_key) {
                 ctx->focused_component_id = focus->id;
             } else {
                 ctx->focused_component_id = 0;

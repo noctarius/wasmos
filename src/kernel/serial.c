@@ -948,7 +948,13 @@ static int console_wait_for_space(uint32_t text_len) {
 }
 
 void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
-    char chunk[128];
+    /* One record's worth of text (VT_CONSOLE_RECORD_TEXT_MAX). A ring record is
+     * written whole or not at all, and nothing can come between its bytes, so a
+     * chunk is cut at the last line end it holds: a line of up to a record's
+     * length then reaches the ring as one record, wherever the serial lock is
+     * released -- for another writer, or to wait for room -- between chunks.
+     * Only a line longer than a record can be cut by other output. */
+    char chunk[VT_CONSOLE_RECORD_TEXT_MAX + 1u];
     uint32_t done = 0;
     uint32_t slot = tty;
     process_t* proc = process_get(process_current_pid());
@@ -965,6 +971,12 @@ void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
         uint32_t n = len - done;
         if (n > (uint32_t)(sizeof(chunk) - 1u)) {
             n = (uint32_t)(sizeof(chunk) - 1u);
+            for (uint32_t i = n; i > 0; --i) {
+                if (p[done + i - 1u] == '\n') {
+                    n = i;
+                    break;
+                }
+            }
         }
         __builtin_memcpy(chunk, p + done, n);
         chunk[n] = '\0';

@@ -44,7 +44,11 @@ Implementation path:
 
 1. Validates the range against the caller's linear memory.
 2. Hands the range to `console_write_slot(process_current_ctty(), ...)`, which
-   relays it in NUL-terminated 127-byte chunks.
+   relays it in NUL-terminated chunks of at most one record's text
+   (`VT_CONSOLE_RECORD_TEXT_MAX`, 255 bytes), each ending at the last line end
+   it holds. A record reaches the ring whole or not at all, so a line of up to
+   255 bytes is never cut by another writer's output or by a wait for room;
+   only a longer line can be.
 3. Each chunk is published into the vt's console ring as a record tagged with
    the slot (0 = kernel log). Before the vt registers the ring the kernel
    transmits it on COM1 itself. When the ring is too full to take it, a process

@@ -35,14 +35,11 @@ pub const IpcMessage = coroutine.IpcMessage;
 // ---------------------------------------------------------------------------
 
 extern fn libui_zig_alloc_ctx() callconv(.c) ?*anyopaque;
-extern fn libui_zig_ui_init(ctx: *anyopaque, proc_ep: i32, w: i32, h: i32) callconv(.c) i32;
 extern fn libui_zig_ui_destroy(ctx: *anyopaque) callconv(.c) void;
 extern fn libui_zig_set_title(ctx: *anyopaque, title: [*:0]const u8) callconv(.c) void;
 extern fn libui_zig_close_requested(ctx: *const anyopaque) callconv(.c) i32;
 extern fn libui_zig_peer_gone(ctx: *const anyopaque) callconv(.c) i32;
 extern fn libui_zig_mark_dirty(ctx: *anyopaque) callconv(.c) void;
-extern fn libui_zig_drain(ctx: *anyopaque) callconv(.c) i32;
-extern fn libui_zig_poll_and_drain(ctx: *anyopaque) callconv(.c) void;
 extern fn libui_zig_root_id(ctx: *const anyopaque) callconv(.c) i32;
 
 extern fn libui_zig_open(ctx: *anyopaque, proc_ep: i32, w: i32, h: i32, on_ready: ?ReadyCallback, user: ?*anyopaque) callconv(.c) i32;
@@ -151,22 +148,6 @@ pub const Style = struct {
 /// releases the window and the component tree, not the allocation.
 pub const Context = struct {
     handle: *anyopaque,
-
-    /// Allocate a libui window of the given pixel dimensions and start opening
-    /// it. `proc_ep` is the process-manager endpoint (startup argument 0).
-    /// Returns at once: the root panel exists, so the app builds its tree right
-    /// away, and the window opens (services, window, surface, font) while the
-    /// app runs `pollAndDrain`; nothing is drawn until then. A window that
-    /// fails to open sets closeRequested(). Returns InitFailed when the context
-    /// could not be set up at all.
-    pub fn init(proc_ep: i32, width: i32, height: i32) Error!Context {
-        const h = libui_zig_alloc_ctx() orelse return Error.InitFailed;
-        if (libui_zig_ui_init(h, proc_ep, width, height) != 0) {
-            libui_zig_ui_destroy(h);
-            return Error.InitFailed;
-        }
-        return Context{ .handle = h };
-    }
 
     /// Allocate a libui window of `width` x `height` pixels and start opening
     /// it; returns at once with the root panel created, so the app builds its
@@ -281,8 +262,7 @@ pub const Context = struct {
     }
 
     /// True once the compositor has asked this window to close. The flag is
-    /// only updated by event dispatch, so it changes across run, pump and
-    /// pollAndDrain.
+    /// only updated by event dispatch, so it changes across run and pump.
     pub fn closeRequested(self: *const Context) bool {
         return libui_zig_close_requested(self.handle) != 0;
     }
@@ -298,23 +278,6 @@ pub const Context = struct {
     /// setText or style change made outside libui's own event handling.
     pub fn markDirty(self: *Context) void {
         libui_zig_mark_dirty(self.handle);
-    }
-
-    /// Lay out, render and send the present if the tree is dirty; a no-op
-    /// otherwise. Never blocks. The failure result is discarded.
-    pub fn drain(self: *Context) void {
-        _ = libui_zig_drain(self.handle);
-    }
-
-    /// Repaint if anything is dirty, then park on the window's loop until
-    /// messages arrive and handle them (compositor events, libui's replies).
-    /// An idle UI sleeps in the kernel here rather than spinning.
-    ///
-    /// This belongs in a `while (!closeRequested())` loop; once close has been
-    /// requested it stops waiting and only repaints. Application click
-    /// callbacks run from inside this call.
-    pub fn pollAndDrain(self: *Context) void {
-        libui_zig_poll_and_drain(self.handle);
     }
 
     /// Component id of the root panel, which init sized to the window. Parent

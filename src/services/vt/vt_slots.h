@@ -170,6 +170,32 @@ void vt_slots_close_pseudo(vt_slots_t* slots, vt_slot_t* slot, const vt_slot_clo
 uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
                                 const vt_slot_close_ops_t* ops);
 
+/* What the vt knows of a requester's controlling slot (process_t.ctty, which
+ * the kernel sets at spawn): `known` is 0 when it could not be learned. */
+typedef struct {
+    uint8_t known;
+    uint32_t ctty;
+} vt_peer_t;
+
+/* Make `endpoint` the slot's reader (VT_IPC_READ_REQ). Returns WASMOS_OK when
+ * it is or becomes the reader, WASMOS_ERR_VT_READER_BUSY when another endpoint
+ * is. A pseudo slot's reader must be a process the slot controls, since it
+ * takes the master's input: else WASMOS_ERR_VT_PTY_NOT_CTTY. `peer` describes
+ * the requester and is consulted only for a pseudo slot's new reader. */
+int vt_slot_claim_reader(vt_slot_t* slot, int32_t endpoint, const vt_peer_t* peer);
+
+/* Make `endpoint` the slot's writer (VT_IPC_REGISTER_WRITER), replacing an
+ * earlier one, whose process may have ended without unregistering. A pseudo
+ * slot's writer, which may also set its input mode and attributes, must be a
+ * process the slot controls: else WASMOS_ERR_VT_PTY_NOT_CTTY and the writer
+ * is unchanged. Returns WASMOS_OK otherwise. */
+int vt_slot_register_writer(vt_slot_t* slot, int32_t endpoint, const vt_peer_t* peer);
+
+/* Whether the vt must learn the requester's controlling slot before
+ * `endpoint` may become `slot`'s reader or writer: only for a pseudo slot,
+ * and for the reader only while `endpoint` is not already it. */
+int vt_slot_needs_peer(const vt_slot_t* slot, int32_t endpoint, int for_reader);
+
 /* Check a VT_PTY_INPUT_REQ descriptor: the vt_pty_input_t at `offset` of the
  * master's buffer plus the `len` bytes after it must lie within the `size` the
  * request was sent with, and offset + size must fit an int32 (the buffer

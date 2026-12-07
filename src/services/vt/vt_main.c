@@ -240,6 +240,19 @@ static uint32_t vt_context_of(int32_t endpoint) {
     return context > 0 ? (uint32_t)context : 0u;
 }
 
+/* The controlling slot of the process that owns `endpoint`, when the kernel
+ * can say (console_ctty_of); asked only where vt_slot_needs_peer says so. */
+static vt_peer_t vt_peer_of(int32_t endpoint) {
+    vt_peer_t peer = {0u, 0u};
+    uint32_t context = vt_context_of(endpoint);
+    uint32_t ctty = 0;
+    if (context != 0u && wasmos_console_ctty_of((int32_t)context, &ctty) == 0) {
+        peer.known = 1u;
+        peer.ctty = ctty;
+    }
+    return peer;
+}
+
 static int vt_fb_send(uint32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3) {
     if (g_fb_ep < 0 || g_vt_ep < 0) {
         return -1;
@@ -1968,15 +1981,24 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         uint32_t idx = (uint32_t)tty_id;
-        if (target->writer_ep >= 0 && target->writer_ep != msg.source) {
+        vt_peer_t peer = {0u, 0u};
+        if (vt_slot_needs_peer(target, msg.source, 0)) {
+            peer = vt_peer_of(msg.source);
+        }
+        int32_t previous = target->writer_ep;
+        int status = vt_slot_register_writer(target, msg.source, &peer);
+        if (status != WASMOS_OK) {
+            (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
+            break;
+        }
+        if (previous >= 0 && previous != msg.source) {
+            /* The earlier writer is replaced, not refused: its process may
+             * have ended without unregistering, and a restarted shell must
+             * still get its slot (vt_slot_register_writer). */
             vt_trace_mark(VT_TRACE_WRITER_CONFLICT,
                           (uint16_t)(idx & 0x0FFFu),
                           (uint16_t)((uint32_t)msg.source & 0x0FFFu));
-            /* Replace stale/previous writer ownership instead of rejecting
-             * new registrations. This keeps CLI recovery robust when a
-             * prior writer process exited without an explicit unregister. */
         }
-        target->writer_ep = msg.source;
         vt_trace_mark(VT_TRACE_WRITER_OK,
                       (uint16_t)(idx & 0x0FFFu),
                       (uint16_t)((uint32_t)msg.source & 0x0FFFu));
@@ -1996,11 +2018,13 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
                 msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_BAD_TTY_ID, 0);
             break;
         }
-        if (target->reader_ep < 0) {
-            target->reader_ep = msg.source;
-        } else if (target->reader_ep != msg.source) {
-            (void)vt_ipc_reply_retry(
-                msg.source, VT_IPC_ERROR, msg.request_id, WASMOS_ERR_VT_READER_BUSY, 0);
+        vt_peer_t peer = {0u, 0u};
+        if (vt_slot_needs_peer(target, msg.source, 1)) {
+            peer = vt_peer_of(msg.source);
+        }
+        int status = vt_slot_claim_reader(target, msg.source, &peer);
+        if (status != WASMOS_OK) {
+            (void)vt_ipc_reply_retry(msg.source, VT_IPC_ERROR, msg.request_id, status, 0);
             break;
         }
         uint8_t ch = 0;

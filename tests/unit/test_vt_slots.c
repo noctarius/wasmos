@@ -29,7 +29,9 @@
  * exist, is not a pseudo slot, or belongs to another context is refused with
  * its own code. Closing a pseudo slot frees it and hangs up its reader and
  * writer, each endpoint once; a master's end closes every pseudo slot it holds
- * and nothing else.
+ * and nothing else. Only a process the pseudo slot controls (its ctty is the
+ * slot) may become its reader or writer; a fixed slot keeps its first-come
+ * reader and replaceable writer.
  *
  * A VT_PTY_INPUT_REQ descriptor is accepted only when its header and the bytes
  * it announces lie within the size the request was sent with, at an offset
@@ -631,6 +633,59 @@ static void test_a_masters_end_closes_only_its_pseudo_slots(void) {
     vt_slots_destroy(&slots);
 }
 
+static void test_only_a_process_the_slot_controls_reads_or_writes_it(void) {
+    /* Regression: #403. Any process could send VT_IPC_READ_REQ for a pseudo
+     * slot and so become its reader before the shell did, taking the master's
+     * input and leaving the shell with READER_BUSY, or register as its writer
+     * and change its input mode. The spawn-pin check guarded spawns only. */
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* pty = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(pty != NULL, "open");
+    if (!pty) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    vt_peer_t stranger = {1u, 1u}; /* a shell on vt-1 */
+    vt_peer_t unknown = {0u, 0u};
+    vt_peer_t shell = {1u, pty->number};
+    CHECK(vt_slot_needs_peer(pty, 50, 1) && vt_slot_needs_peer(pty, 50, 0),
+          "a pseudo slot asks who the requester is");
+    CHECK(vt_slot_claim_reader(pty, 50, &stranger) == WASMOS_ERR_VT_PTY_NOT_CTTY &&
+              pty->reader_ep < 0,
+          "another slot's process cannot become the reader");
+    CHECK(vt_slot_claim_reader(pty, 50, &unknown) == WASMOS_ERR_VT_PTY_NOT_CTTY &&
+              pty->reader_ep < 0,
+          "nor one the vt could not place");
+    CHECK(vt_slot_register_writer(pty, 50, &stranger) == WASMOS_ERR_VT_PTY_NOT_CTTY &&
+              pty->writer_ep < 0,
+          "nor the writer");
+    CHECK(vt_slot_claim_reader(pty, 60, &shell) == WASMOS_OK && pty->reader_ep == 60,
+          "the shell becomes the reader");
+    CHECK(!vt_slot_needs_peer(pty, 60, 1), "and is not asked again on every read");
+    CHECK(vt_slot_claim_reader(pty, 60, &unknown) == WASMOS_OK, "its later reads are served");
+    CHECK(vt_slot_register_writer(pty, 60, &shell) == WASMOS_OK && pty->writer_ep == 60,
+          "and becomes the writer");
+    CHECK(vt_slot_register_writer(pty, 50, &stranger) == WASMOS_ERR_VT_PTY_NOT_CTTY &&
+              pty->writer_ep == 60,
+          "which a stranger cannot take over");
+
+    /* A fixed slot keeps its first-come reader and replaceable writer. */
+    vt_slot_t* text = vt_slots_get(&slots, 1u);
+    CHECK(text != NULL && !vt_slot_needs_peer(text, 50, 1) && !vt_slot_needs_peer(text, 50, 0),
+          "a fixed slot asks nothing");
+    if (text) {
+        CHECK(vt_slot_claim_reader(text, 50, &unknown) == WASMOS_OK && text->reader_ep == 50,
+              "a fixed slot's first reader");
+        CHECK(vt_slot_claim_reader(text, 51, &unknown) == WASMOS_ERR_VT_READER_BUSY,
+              "a second is busy");
+        CHECK(vt_slot_register_writer(text, 52, &unknown) == WASMOS_OK &&
+                  vt_slot_register_writer(text, 53, &unknown) == WASMOS_OK && text->writer_ep == 53,
+              "a fixed slot's writer is replaced");
+    }
+    vt_slots_destroy(&slots);
+}
+
 static void test_an_input_descriptor_must_fit_its_size(void) {
     vt_pty_input_t hdr = {5u, 3u};
     const int32_t h = (int32_t)sizeof(vt_pty_input_t);
@@ -1079,6 +1134,7 @@ int main(void) {
     test_closing_frees_the_slot_and_hangs_up_reader_and_writer();
     test_a_shell_that_reads_and_writes_is_hung_up_once();
     test_a_masters_end_closes_only_its_pseudo_slots();
+    test_only_a_process_the_slot_controls_reads_or_writes_it();
     test_an_input_descriptor_must_fit_its_size();
     test_pseudo_input_goes_through_the_line_discipline();
     test_a_request_whose_read_fails_feeds_nothing();

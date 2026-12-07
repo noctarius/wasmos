@@ -207,7 +207,8 @@ pub const WASMOS_ERR_VT_PTY_NOT_PSEUDO: i32 = -0x0008000E; // the slot exists bu
 pub const WASMOS_ERR_VT_PTY_BAD_GRID: i32 = -0x0008000F; // the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry
 pub const WASMOS_ERR_VT_PTY_NOT_ATTACHED: i32 = -0x00080010; // the pseudo slot has no grid buffer attached
 pub const WASMOS_ERR_VT_PTY_BAD_INPUT: i32 = -0x00080011; // the input descriptor cannot be read or does not fit the size it was sent with
-pub const WASMOS_ERR_VT_PTY_NOT_LENT: i32 = -0x00080012; // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
+pub const WASMOS_ERR_VT_PTY_NOT_CTTY: i32 = -0x00080012; // the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer
+pub const WASMOS_ERR_VT_PTY_NOT_LENT: i32 = -0x00080013; // the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs
 pub const WASMOS_ERR_CHARDEV_NO_DATA: i32 = -0x00090001; // no byte is buffered yet (retryable)
 pub const WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: i32 = -0x00090002; // unknown or unsupported request type
 pub const WASMOS_ERR_HRNG_INVALID: i32 = -0x000E0001; // invalid request arguments (byte count or buffer)
@@ -604,6 +605,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_VT_PTY_BAD_GRID => "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry",
         WASMOS_ERR_VT_PTY_NOT_ATTACHED => "the pseudo slot has no grid buffer attached",
         WASMOS_ERR_VT_PTY_BAD_INPUT => "the input descriptor cannot be read or does not fit the size it was sent with",
+        WASMOS_ERR_VT_PTY_NOT_CTTY => "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer",
         WASMOS_ERR_VT_PTY_NOT_LENT => "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs",
         WASMOS_ERR_CHARDEV_NO_DATA => "no byte is buffered yet (retryable)",
         WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => "unknown or unsupported request type",

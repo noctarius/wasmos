@@ -856,8 +856,8 @@ carry only identities:
 
 Failures answer `VT_IPC_ERROR` with a vt-domain code: `PTY_NO_SLOT`,
 `PTY_NOT_OWNER`, `PTY_NOT_PSEUDO`, `PTY_BAD_GRID`, `PTY_NOT_ATTACHED`,
-`PTY_BAD_INPUT`, `PTY_NOT_LENT`, or `BAD_TTY_ID` for a slot that does not
-exist. The vt serves every `VT_PTY_*` request and raises `VT_PTY_DIRTY`, with
+`PTY_BAD_INPUT`, `PTY_NOT_LENT`, `PTY_NOT_CTTY`, or `BAD_TTY_ID` for a slot
+that does not exist. The vt serves every `VT_PTY_*` request and raises `VT_PTY_DIRTY`, with
 ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
 `vt_slots_pty_lookup`, `vt_slots_close_pseudo`, `vt_slots_release_owner`,
 `vt_slots_pty_input`, `vt_slots_pty_attach`, `vt_slots_pty_fetch`,
@@ -874,6 +874,17 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   09, "Peer Hangup") -- owed to the master because the vt replied to its
   `VT_PTY_OPEN` -- and closes every pseudo slot that context owns, as
   `VT_PTY_CLOSE` does.
+- **Reader and writer.** A pseudo slot's reader takes the master's input, and
+  its writer may change the slot's input mode and attributes, so only a
+  process the slot controls -- one whose kernel-recorded controlling slot
+  (`process_t.ctty`, set at spawn) is that slot -- may claim either role. The
+  vt asks the kernel (`console_ctty_of`, which only the console ring's owner
+  may call) when a process first claims the reader, and at every writer
+  registration; any other process is refused with `PTY_NOT_CTTY`. A shell the
+  master spawned pinned to the slot passes, as do the programs it starts,
+  which inherit its slot. The fixed slots keep a first-come reader and a
+  writer any process may replace (`vt_slot_claim_reader`,
+  `vt_slot_register_writer`).
 - **Whose buffer.** The vt holds a grant on every master's buffers, so being
   able to read or write a buffer says nothing about who named it. Before it
   touches a buffer a request names, the vt asks the kernel whether that

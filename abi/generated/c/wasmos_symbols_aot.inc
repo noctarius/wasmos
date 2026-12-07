@@ -143,4 +143,5 @@
     LINK("wasmos", "ipc_endpoint_next", stub_i3) , \
     LINK("wasmos", "ipc_endpoint_contacts", stub_i4) , \
     LINK("wasmos", "console_pty_owner_set", stub_i2) , \
-    LINK("wasmos", "xfer_buffer_lent_by", stub_i3)
+    LINK("wasmos", "xfer_buffer_lent_by", stub_i3) , \
+    LINK("wasmos", "console_ctty_of", stub_i2)

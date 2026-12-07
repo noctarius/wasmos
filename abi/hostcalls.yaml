@@ -1679,6 +1679,21 @@ hostcalls:
       - { name: buffer_id, kind: handle }
       - { name: lender_context, kind: scalar }
       - { name: flags, kind: scalar }
+  - name: console_ctty_of
+    returns: status
+    doc: |
+      Write the controlling vt slot of the process with context `context`
+      (process_t.ctty: the slot its console output goes to, set at spawn) to
+      `out`. The vt asks it before letting a process become a pseudo slot's
+      reader or writer, which only a process controlled by that slot may.
+      Only the caller that registered the console ring (the vt) may ask.
+      Returns 0; WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller;
+      WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when no live process has that
+      context; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear
+      memory.
+    params:
+      - { name: context, kind: scalar }
+      - { name: out, kind: out, c_type: "uint32_t*" }
 
 # Extra links outside the ring-3/AOT id space (no `id`).
 extra:

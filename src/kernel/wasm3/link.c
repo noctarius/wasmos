@@ -2583,6 +2583,24 @@ m3ApiRawFunction(wasmos_xfer_buffer_lent_by) {
     m3ApiReturn(xfer_buffer_check_lent(buffer_id, context_id, lender_context, flags));
 }
 
+/* hostcalls.yaml `console_ctty_of`: a process's controlling vt slot, for the
+ * vt only (console_ctty_of); an `out` outside linear memory traps the module
+ * via m3ApiCheckMem. */
+m3ApiRawFunction(wasmos_console_ctty_of) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(uint32_t, context) m3ApiGetArgMem(uint32_t*, out)
+        m3ApiCheckMem(out, sizeof(uint32_t));
+    uint32_t context_id = 0;
+    if (current_process_context(&context_id) != 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    uint32_t ctty = 0;
+    int32_t rc = console_ctty_of(context_id, context, &ctty);
+    if (rc == 0) {
+        memcpy(out, &ctty, sizeof(ctty));
+    }
+    m3ApiReturn(rc);
+}
+
 /* Route hardware IRQ line `irq_line` to the caller's context, delivering each interrupt as an
  * IPC message to `msg_endpoint`.  Requires POLICY_ACTION_IRQ_CONTROL.  Returns irq_register's
  * result (0 on success), WASMOS_ERR_IRQ_BAD_LINE, WASMOS_ERR_IRQ_BAD_ENDPOINT, or

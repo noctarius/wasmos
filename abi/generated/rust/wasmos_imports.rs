@@ -966,4 +966,14 @@ unsafe extern "C" {
     /// (another context granted it), INSUFFICIENT_RIGHTS, NO_ACCESS (no borrow),
     /// NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
     pub fn xfer_buffer_lent_by(a0: i32, a1: i32, a2: i32) -> i32;
+    /// Write the controlling vt slot of the process with context `context`
+    /// (process_t.ctty: the slot its console output goes to, set at spawn) to
+    /// `out`. The vt asks it before letting a process become a pseudo slot's
+    /// reader or writer, which only a process controlled by that slot may.
+    /// Only the caller that registered the console ring (the vt) may ask.
+    /// Returns 0; WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller;
+    /// WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when no live process has that
+    /// context; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear
+    /// memory.
+    pub fn console_ctty_of(a0: i32, a1: i32) -> i32;
 }

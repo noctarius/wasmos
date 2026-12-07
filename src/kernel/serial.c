@@ -739,6 +739,20 @@ int32_t console_pty_owner_set(uint32_t context_id, uint32_t slot, uint32_t owner
     return pty_registry_set(context_id, slot, owner_context);
 }
 
+int32_t console_ctty_of(uint32_t context_id, uint32_t target_context, uint32_t* out_ctty) {
+    if (klog_ring_phys() == 0 || context_id == 0 || context_id != *serial_klog_ring_owner_slot()) {
+        return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;
+    }
+    /* ctty is written once at spawn, before the process first runs, and never
+     * changes, so one unlocked read of a live process's field is exact. */
+    process_t* process = process_find_by_context(target_context);
+    if (!process) {
+        return WASMOS_ERR_KERNEL_NO_SUCH_PROCESS;
+    }
+    *out_ctty = process->ctty;
+    return 0;
+}
+
 int32_t console_ring_consumed(uint32_t context_id) {
     if (klog_ring_phys() == 0 || context_id == 0 || context_id != *serial_klog_ring_owner_slot()) {
         return WASMOS_ERR_KERNEL_NOT_AUTHORIZED;

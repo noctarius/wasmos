@@ -1091,5 +1091,16 @@ extern int32_t wasmos_console_pty_owner_set(int32_t slot, int32_t owner_context)
  * NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
  */
 extern int32_t wasmos_xfer_buffer_lent_by(int32_t buffer_id, int32_t lender_context, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_lent_by");
+/* Write the controlling vt slot of the process with context `context`
+ * (process_t.ctty: the slot its console output goes to, set at spawn) to
+ * `out`. The vt asks it before letting a process become a pseudo slot's
+ * reader or writer, which only a process controlled by that slot may.
+ * Only the caller that registered the console ring (the vt) may ask.
+ * Returns 0; WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller;
+ * WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when no live process has that
+ * context; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear
+ * memory.
+ */
+extern int32_t wasmos_console_ctty_of(int32_t context, uint32_t* out) WASMOS_WASM_IMPORT("wasmos", "console_ctty_of");
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

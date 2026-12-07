@@ -298,6 +298,44 @@ uint32_t vt_slots_release_owner(vt_slots_t* slots, uint32_t owner_context_id,
     return closed;
 }
 
+/* Whether the requester `peer` may become `slot`'s reader or writer: anyone
+ * for a fixed slot, only a process the slot controls for a pseudo slot. */
+static int vt_slot_admits(const vt_slot_t* slot, const vt_peer_t* peer) {
+    if (slot->kind != VT_SLOT_PSEUDO) {
+        return 1;
+    }
+    return peer && peer->known && peer->ctty == slot->number;
+}
+
+int vt_slot_claim_reader(vt_slot_t* slot, int32_t endpoint, const vt_peer_t* peer) {
+    if (slot->reader_ep == endpoint) {
+        return WASMOS_OK;
+    }
+    if (slot->reader_ep >= 0) {
+        return WASMOS_ERR_VT_READER_BUSY;
+    }
+    if (!vt_slot_admits(slot, peer)) {
+        return WASMOS_ERR_VT_PTY_NOT_CTTY;
+    }
+    slot->reader_ep = endpoint;
+    return WASMOS_OK;
+}
+
+int vt_slot_register_writer(vt_slot_t* slot, int32_t endpoint, const vt_peer_t* peer) {
+    if (!vt_slot_admits(slot, peer)) {
+        return WASMOS_ERR_VT_PTY_NOT_CTTY;
+    }
+    slot->writer_ep = endpoint;
+    return WASMOS_OK;
+}
+
+int vt_slot_needs_peer(const vt_slot_t* slot, int32_t endpoint, int for_reader) {
+    if (slot->kind != VT_SLOT_PSEUDO) {
+        return 0;
+    }
+    return !for_reader || slot->reader_ep != endpoint;
+}
+
 int vt_pty_input_check(int32_t offset, int32_t size, const vt_pty_input_t* hdr) {
     const int64_t header = (int64_t)sizeof(vt_pty_input_t);
     if (offset < 0 || (int64_t)size < header || (int64_t)offset + (int64_t)size > INT32_MAX) {

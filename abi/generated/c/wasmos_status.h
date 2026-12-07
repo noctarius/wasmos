@@ -228,7 +228,8 @@ enum {
     WASMOS_ERR_VT_PTY_BAD_GRID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 15), /* the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry */
     WASMOS_ERR_VT_PTY_NOT_ATTACHED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 16), /* the pseudo slot has no grid buffer attached */
     WASMOS_ERR_VT_PTY_BAD_INPUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 17), /* the input descriptor cannot be read or does not fit the size it was sent with */
-    WASMOS_ERR_VT_PTY_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 18), /* the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs */
+    WASMOS_ERR_VT_PTY_NOT_CTTY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 18), /* the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer */
+    WASMOS_ERR_VT_PTY_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_VT, 19), /* the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs */
     WASMOS_ERR_CHARDEV_NO_DATA = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 1), /* no byte is buffered yet (retryable) */
     WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_CHARDEV, 2), /* unknown or unsupported request type */
     WASMOS_ERR_HRNG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_HRNG, 1), /* invalid request arguments (byte count or buffer) */
@@ -637,6 +638,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_PTY_BAD_GRID: return "vt.PTY_BAD_GRID";
     case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "vt.PTY_NOT_ATTACHED";
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "vt.PTY_BAD_INPUT";
+    case WASMOS_ERR_VT_PTY_NOT_CTTY: return "vt.PTY_NOT_CTTY";
     case WASMOS_ERR_VT_PTY_NOT_LENT: return "vt.PTY_NOT_LENT";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "chardev.NO_DATA";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "chardev.UNSUPPORTED_REQUEST";
@@ -977,6 +979,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_VT_PTY_BAD_GRID: return "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry";
     case WASMOS_ERR_VT_PTY_NOT_ATTACHED: return "the pseudo slot has no grid buffer attached";
     case WASMOS_ERR_VT_PTY_BAD_INPUT: return "the input descriptor cannot be read or does not fit the size it was sent with";
+    case WASMOS_ERR_VT_PTY_NOT_CTTY: return "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer";
     case WASMOS_ERR_VT_PTY_NOT_LENT: return "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs";
     case WASMOS_ERR_CHARDEV_NO_DATA: return "no byte is buffered yet (retryable)";
     case WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST: return "unknown or unsupported request type";

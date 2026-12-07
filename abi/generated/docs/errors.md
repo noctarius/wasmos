@@ -221,7 +221,8 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_VT_PTY_BAD_GRID` | -0x0008000F | the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry |
 | `WASMOS_ERR_VT_PTY_NOT_ATTACHED` | -0x00080010 | the pseudo slot has no grid buffer attached |
 | `WASMOS_ERR_VT_PTY_BAD_INPUT` | -0x00080011 | the input descriptor cannot be read or does not fit the size it was sent with |
-| `WASMOS_ERR_VT_PTY_NOT_LENT` | -0x00080012 | the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs |
+| `WASMOS_ERR_VT_PTY_NOT_CTTY` | -0x00080012 | the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer |
+| `WASMOS_ERR_VT_PTY_NOT_LENT` | -0x00080013 | the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs |
 
 ### `chardev` (domain 9) — character-device sample driver failures
 

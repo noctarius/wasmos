@@ -249,6 +249,7 @@ domains:
       - { name: PTY_BAD_GRID,        description: "the grid buffer cannot be read or written, its header is invalid, or it is too small for its geometry" }
       - { name: PTY_NOT_ATTACHED,    description: "the pseudo slot has no grid buffer attached" }
       - { name: PTY_BAD_INPUT,       description: "the input descriptor cannot be read or does not fit the size it was sent with" }
+      - { name: PTY_NOT_CTTY,        description: "the sender's controlling slot is not this pseudo slot, so it may not become the slot's reader or writer" }
       - { name: PTY_NOT_LENT,        description: "the buffer the request names was not lent to the vt by the requesting master, or not with the rights the request needs" }
 
   chardev:

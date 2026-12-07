@@ -1235,3 +1235,15 @@ func ConsolePtyOwnerSet(a0 int32, a1 int32) int32
 // NOT_FOUND, INVALID_FLAGS or INVALID_CONTEXT.
 //go:wasmimport wasmos xfer_buffer_lent_by
 func XferBufferLentBy(a0 int32, a1 int32, a2 int32) int32
+
+// Write the controlling vt slot of the process with context `context`
+// (process_t.ctty: the slot its console output goes to, set at spawn) to
+// `out`. The vt asks it before letting a process become a pseudo slot's
+// reader or writer, which only a process controlled by that slot may.
+// Only the caller that registered the console ring (the vt) may ask.
+// Returns 0; WASMOS_ERR_KERNEL_NOT_AUTHORIZED for any other caller;
+// WASMOS_ERR_KERNEL_NO_SUCH_PROCESS when no live process has that
+// context; WASMOS_ERR_KERNEL_BAD_POINTER for an `out` outside linear
+// memory.
+//go:wasmimport wasmos console_ctty_of
+func ConsoleCttyOf(a0 int32, a1 int32) int32

@@ -97,6 +97,13 @@ int32_t console_ring_consumed(uint32_t context_id);
  * (klog_release_ring). */
 int32_t console_pty_owner_set(uint32_t context_id, uint32_t slot, uint32_t owner_context);
 
+/* The controlling vt slot (process_t.ctty) of the live process with context
+ * `target_context`, into *out_ctty, for `context_id`. Only the console ring's
+ * owner, the vt, may ask: it decides with it who may become a pseudo slot's
+ * reader or writer. Returns 0, WASMOS_ERR_KERNEL_NOT_AUTHORIZED, or
+ * WASMOS_ERR_KERNEL_NO_SUCH_PROCESS. */
+int32_t console_ctty_of(uint32_t context_id, uint32_t target_context, uint32_t* out_ctty);
+
 /* Enable the kernel-log port: the platform's second UART (COM2 on x86_64) that receives
  * every kernel-log write (and only those) directly from the kernel, starting with a
  * replay of the kmsg ring.  Returns 0, or WASMOS_NOENT when no UART answers.

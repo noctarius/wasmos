@@ -96,18 +96,22 @@ static void warp_log_throw(void* obj, const void* type_info) {
     klog_printf("[warp] throw %s\n", mangled);
 }
 
-/* Deliver a thrown exception.  The exception is logged (warp_log_throw), then its object,
- * type_info and destructor are otherwise ignored: if the calling thread has an armed
- * checkpoint it is disarmed and control longjmps there, otherwise the kernel panics.
- * Consequences a caller must plan for — no type matching, so the nearest armed checkpoint
- * catches everything; no unwinding, so destructors between the throw and the checkpoint DO
- * NOT RUN and anything they would have released (locks, page-table roots, allocations)
- * leaks; and the exception object is never freed. */
+/* Deliver a thrown exception.  The exception is logged (warp_log_throw); if the calling
+ * thread has an armed checkpoint, the object is destroyed and returned to the slab -- no
+ * catch reads it, so it is garbage from here -- and the checkpoint is disarmed and
+ * control longjmps there; otherwise the kernel panics.  Consequences a caller must plan
+ * for — no type matching, so the nearest armed checkpoint catches everything; and no
+ * unwinding, so destructors between the throw and the checkpoint DO NOT RUN and anything
+ * they would have released (locks, page-table roots, allocations) leaks. */
 extern "C" __attribute__((noreturn)) void __cxa_throw(void* obj, void* type_info,
-                                                      void (* /*dtor*/)(void*)) {
+                                                      void (*dtor)(void*)) {
     warp_log_throw(obj, type_info);
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
     if (ckpt->active) {
+        if (dtor) {
+            dtor(obj);
+        }
+        __cxa_free_exception(obj);
         warp_exception_abandon(ckpt);
         warp_longjmp(ckpt->jbuf);
     }

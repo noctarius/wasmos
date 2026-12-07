@@ -49,6 +49,7 @@ extern "C" {
 #include "memory.h"
 #include "physmem.h"
 #include "thread.h"
+#include "warp_exception.h"
 #include "futex.h"
 #include "klog.h"
 #include "arch/arch_io.h"
@@ -155,6 +156,32 @@ static WarpCallContext* ctx_find(uint32_t pid) {
     return static_cast<WarpCallContext*>(pid_map_get(&g_ctx_map, pid));
 }
 
+/* ctx->module->getLinearMemoryRegion(offset, size) for a non-zero size, with
+ * WARP's refusal as nullptr. WARP refuses a range it cannot commit (past the
+ * module's maximum memory, past 4 GiB) by THROWING, and a host call reached
+ * from a ring-3 guest runs with no exception checkpoint armed, where a throw
+ * panics the kernel (warp/cxx_abi.cpp). So the probe runs under a checkpoint
+ * armed for this one call, starting with no guards and an empty SJLJ stack,
+ * and the checkpoint the thread had before -- armed by a ring-0 WARP call, or
+ * not armed -- is restored afterwards either way. The refusal happens after
+ * WARP's memory manager has returned, so the jump skips no lock or
+ * allocation. */
+static uint8_t* warp_linmem_probe(WarpCallContext* ctx, uint32_t offset, uint32_t size) {
+    warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
+    const warp_exception_checkpoint_t outer = *ckpt;
+    /* volatile: assigned after the setjmp and read after a possible jump
+     * (arch/warp_jmp.h). */
+    uint8_t* volatile ptr = nullptr;
+    ckpt->guard_count = 0;
+    ckpt->sjlj_top = nullptr;
+    ckpt->active = 1;
+    if (warp_setjmp(ckpt->jbuf) == 0) {
+        ptr = ctx->module->getLinearMemoryRegion(offset, size);
+    }
+    *ckpt = outer;
+    return ptr;
+}
+
 /* Kernel-side pointer for the guest linear-memory range [offset, offset+size).
  * `offset` is a wasm32 offset, never a host address; the returned pointer is a KERNEL
  * alias of those bytes, while a ring-3 guest reaches the same bytes at
@@ -183,14 +210,16 @@ static inline uint8_t* warp_mem(WarpCallContext* ctx, uint32_t offset, uint32_t 
     if (!ctx || !ctx->module)
         return nullptr;
 #ifdef WASMOS_WASM_RUNTIME_WARP
-    uint8_t* ptr = ctx->module->getLinearMemoryRegion(offset, size);
+    uint8_t* ptr = size ? warp_linmem_probe(ctx, offset, size)
+                        : ctx->module->getLinearMemoryRegion(offset, size);
     uint8_t* base = ptr ? ctx->module->getLinearMemoryRegion(0, 0) : nullptr;
     if (base && warp_ring3_sync_linmem_user_window(base) != 0) {
         return nullptr;
     }
     return ptr;
 #else
-    return ctx->module->getLinearMemoryRegion(offset, size);
+    return size ? warp_linmem_probe(ctx, offset, size)
+                : ctx->module->getLinearMemoryRegion(offset, size);
 #endif
 }
 
@@ -2178,7 +2207,12 @@ static int64_t warp_linmem_place_phys(WarpCallContext* ctx, uint64_t phys_base, 
      * ensureLinearSize() zero-initialises newly committed WASM pages.  If the
      * probe fires AFTER paging_map_4k, the memset writes zeros to the remapped
      * physical pages — corrupting the shared/region buffer. */
-    ctx->module->getLinearMemoryRegion(found_off + window_size - 1, 1);
+    if (!warp_linmem_probe(ctx, found_off + window_size - 1, 1)) {
+        /* The range fits the reservation but not the module's maximum memory:
+         * WARP will not commit it. */
+        warp_set_formal_pages(base, formal_pages);
+        return (int64_t)WASMOS_ERR_LINMEM_NO_WINDOW;
+    }
     /* Re-fetch lmem after potential syncBasedataStart from ensureLinearSize. */
     uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
     if (!linmem_base) {

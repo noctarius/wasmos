@@ -387,6 +387,10 @@ TESTS = [
     (RUN, 'test_pci_intx', []),
     (CC, 'test_serror_aarch64', [*C11, '-iquote', R('src/kernel'), '-iquote', R('tests/unit'), R('tests/unit/test_serror_aarch64.c'), R('src/kernel/arch/aarch64/serror_aarch64.c')]),
     (RUN, 'test_serror_aarch64', []),
+    # cxx_abi.cpp defines the kernel's C++ runtime entry points; the host's
+    # crt defines __dso_handle too, so the kernel's is renamed here.
+    (CXX, 'test_warp_cxx_abi', [*HOST_ARCH_DEFS, '-std=c++17', '-Wall', '-Wno-unused-parameter', '-D__dso_handle=wasmos_test_dso_handle', '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-I', R('libs/warp'), R('tests/unit/test_warp_cxx_abi.cpp'), R('src/kernel/warp/cxx_abi.cpp'), *HOST_WARP_JMP]),
+    (RUN, 'test_warp_cxx_abi', []),
     (CC, 'test_warp_exception_checkpoint', [*C11, '-Wno-unused-parameter', *HOST_ARCH_DEFS, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SMP=1', '-DWASMOS_WASM_RUNTIME_WARP', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('tests/unit'), '-iquote', R('src/kernel'), R('tests/unit/test_warp_exception_checkpoint.c'), R('src/kernel/warp/exception_checkpoint.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_warp_exception_checkpoint', []),
     (CC, 'test_warp_driver_ring3_call_policy', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_warp_driver_ring3_call_policy.c'), R('src/kernel/warp_driver_ring3_call_policy.c')]),

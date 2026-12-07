@@ -12,6 +12,7 @@
  * the core skips the generic one. */
 static inline void ui_render_dropdown(ui_context_t* ctx, const ui_component_t* c,
                                       ui_rect_t draw_bounds, ui_rect_t clip, int32_t offset_y) {
+    const ui_font_face_t* face = ui_component_face(ctx, c);
     (void)offset_y;
     ui_dropdown_data_t* d = (ui_dropdown_data_t*)c->component_data;
     const int32_t active = (ctx->focused_component_id == c->id);
@@ -37,18 +38,20 @@ static inline void ui_render_dropdown(ui_context_t* ctx, const ui_component_t* c
             selected = d->text.text;
         }
     }
-    ui_draw_text_clip(ctx,
-                      draw_bounds.x + c->padding_px,
-                      draw_bounds.y + (draw_bounds.h - ctx->font_px) / 2,
-                      selected,
-                      0xFFFFFFFFu,
-                      clip);
-    ui_draw_text_clip(ctx,
-                      draw_bounds.x + draw_bounds.w - 12,
-                      draw_bounds.y + (draw_bounds.h - ctx->font_px) / 2,
-                      (d && d->dropdown_open) ? "^" : "v",
-                      0xFF9CB6CEu,
-                      clip);
+    ui_draw_text_in(ctx,
+                    face,
+                    draw_bounds.x + c->padding_px,
+                    draw_bounds.y + (draw_bounds.h - ui_face_px(ctx, face)) / 2,
+                    selected,
+                    0xFFFFFFFFu,
+                    clip);
+    ui_draw_text_in(ctx,
+                    face,
+                    draw_bounds.x + draw_bounds.w - 12,
+                    draw_bounds.y + (draw_bounds.h - ui_face_px(ctx, face)) / 2,
+                    (d && d->dropdown_open) ? "^" : "v",
+                    0xFF9CB6CEu,
+                    clip);
 
     if (d && d->dropdown_open && d->list.count > 0) {
         const int32_t item_h = 20;
@@ -85,12 +88,13 @@ static inline void ui_render_dropdown(ui_context_t* ctx, const ui_component_t* c
                               item_h,
                               row_bg,
                               popup_clip);
-            ui_draw_text_clip(ctx,
-                              popup.x + 6,
-                              row_y + (item_h - ctx->font_px) / 2,
-                              d->list.items[i] ? d->list.items[i] : "",
-                              0xFFFFFFFFu,
-                              popup_clip);
+            ui_draw_text_in(ctx,
+                            face,
+                            popup.x + 6,
+                            row_y + (item_h - ui_face_px(ctx, face)) / 2,
+                            d->list.items[i] ? d->list.items[i] : "",
+                            0xFFFFFFFFu,
+                            popup_clip);
         }
     }
 }

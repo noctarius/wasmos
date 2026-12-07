@@ -1,0 +1,377 @@
+/* Host unit test for the faces a libui window draws text in.
+ *
+ * A window has its own font (Roboto at 14 px) and draws in any number of other
+ * faces besides: each component may name a FONT_ID_* and a size, each part
+ * inherited from its parent when unset, so a monospaced grid and a
+ * proportional tab strip share one window. A component that ends up at the
+ * window's own font draws in it without a second face. One face record exists
+ * per (font, size); it is opened only once the window's own font is open,
+ * then its metrics are fetched, and only then is text drawn in it -- until
+ * then a draw counts a missing run. Text in two faces is two runs in the
+ * cache. A face the font service refuses draws in the window's own font.
+ *
+ * libui is header-only and compiled straight into this binary. The transport
+ * is faked: every send is recorded and none is answered, so the window never
+ * advances on its own and a case drives the step it checks. */
+#include <stdio.h>
+#include <string.h>
+
+#include "test_shuffle.h"
+
+#include "wasmos/libui.h"
+
+static int g_failures;
+static int g_checks;
+
+static void expect(int cond, const char* what) {
+    g_checks++;
+    if (!cond) {
+        g_failures++;
+        printf("[fail] %s\n", what);
+    }
+}
+
+/* ---- the faked transport --------------------------------------------------- */
+
+typedef struct {
+    int32_t dest;
+    int32_t type;
+    int32_t a0;
+    int32_t a1;
+} sent_t;
+
+#define SENT_MAX 32
+static sent_t g_sent[SENT_MAX];
+static int g_sent_count;
+
+int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t a0,
+                        int32_t a1, int32_t a2, int32_t a3) {
+    (void)src;
+    (void)request_id;
+    (void)a2;
+    (void)a3;
+    if (g_sent_count < SENT_MAX) {
+        g_sent[g_sent_count].dest = dest;
+        g_sent[g_sent_count].type = type;
+        g_sent[g_sent_count].a0 = a0;
+        g_sent[g_sent_count].a1 = a1;
+        g_sent_count++;
+    }
+    return 0;
+}
+int32_t wasmos_ipc_create_endpoint(void) {
+    return 7;
+}
+int32_t wasmos_ipc_drain(int32_t endpoint) {
+    (void)endpoint;
+    return 0;
+}
+int32_t wasmos_ipc_last_field(int32_t field) {
+    (void)field;
+    return -1;
+}
+int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
+    (void)waiter;
+    (void)awaited;
+    return 0;
+}
+int32_t wasmos_ipc_select_create(void) {
+    return -1;
+}
+int32_t wasmos_ipc_select_add(int32_t s, int32_t e) {
+    (void)s;
+    (void)e;
+    return -1;
+}
+int32_t wasmos_ipc_select_destroy(int32_t s) {
+    (void)s;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_acquire(int32_t n) {
+    (void)n;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_borrow(int32_t e, int32_t b, int32_t f) {
+    (void)e;
+    (void)b;
+    (void)f;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_map(int32_t b) {
+    (void)b;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_unmap(int32_t b) {
+    (void)b;
+    return -1;
+}
+int32_t wasmos_xfer_buffer_release(int32_t b) {
+    (void)b;
+    return -1;
+}
+/* The service watches ui_open() starts; none ever binds here. */
+int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
+                                      wasmos_sys_event_loop_t* loop, int32_t proc_endpoint) {
+    (void)set;
+    (void)loop;
+    (void)proc_endpoint;
+    return 0;
+}
+int32_t wasmos_sys_svc_watch_start(wasmos_sys_svc_watch_set_t* set, wasmos_sys_svc_watch_t* watch,
+                                   const char* name, int32_t timeout_ms,
+                                   wasmos_sys_svc_bind_fn on_bind, wasmos_sys_svc_fail_fn on_fail,
+                                   void* user) {
+    (void)set;
+    (void)watch;
+    (void)name;
+    (void)timeout_ms;
+    (void)on_bind;
+    (void)on_fail;
+    (void)user;
+    return 0;
+}
+void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
+    (void)watch;
+}
+/* A window announces its process ready only once it is READY (after the
+ * font's metrics); counted so the cases can tell no step before that does. */
+static int g_notify_ready_calls;
+int32_t wasmos_proc_notify_ready(void) {
+    g_notify_ready_calls++;
+    return 0;
+}
+
+/* ---- the window under test ------------------------------------------------- */
+
+#define PROC_EP 3
+#define FONT_EP 11
+#define WINDOW_FONT 40
+static ui_context_t g_ctx;
+
+/* A window whose own font is open: what ui_open() reaches before READY. */
+static void open_window(void) {
+    memset(g_sent, 0, sizeof(g_sent));
+    g_sent_count = 0;
+    g_notify_ready_calls = 0;
+    expect(ui_open(&g_ctx, PROC_EP, 320, 200, NULL, NULL) == 0, "the window starts opening");
+    g_ctx.font_endpoint = FONT_EP;
+    g_ctx.font_handle = WINDOW_FONT;
+    g_ctx.font_ascent = 11;
+}
+
+static int count_sent(int32_t type) {
+    int n = 0;
+    for (int i = 0; i < g_sent_count; ++i) {
+        n += g_sent[i].type == type;
+    }
+    return n;
+}
+
+static const sent_t* last_sent(int32_t type) {
+    for (int i = g_sent_count - 1; i >= 0; --i) {
+        if (g_sent[i].type == type) {
+            return &g_sent[i];
+        }
+    }
+    return NULL;
+}
+
+static wasmos_ipc_message_t reply(int32_t arg0, int32_t arg1) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = FONT_IPC_RESP;
+    m.arg0 = arg0;
+    m.arg1 = arg1;
+    return m;
+}
+
+/* Answer `face`'s OPEN_FONT with `handle` and its GET_METRICS with `ascent`. */
+static void open_face(ui_font_face_t* face, int32_t handle, int32_t ascent) {
+    wasmos_ipc_message_t opened = reply(WASMOS_ERR_NONE, handle);
+    ui_font_face_on_open(face, &opened);
+    wasmos_ipc_message_t metrics = reply(WASMOS_ERR_NONE, ascent);
+    ui_font_face_on_metrics(face, &metrics);
+}
+
+static int32_t make_child(int32_t parent) {
+    const int32_t id = ui_component_create_label(&g_ctx);
+    expect(id > 0 && ui_component_append_child(&g_ctx, parent, id) == 0, "a child is added");
+    return id;
+}
+
+static const ui_font_face_t* face_of(int32_t id) {
+    return ui_component_face(&g_ctx, ui_component_by_id(&g_ctx, id));
+}
+
+/* How many cached runs hold `text`, and whether one of them is at `handle`. */
+static int runs_of(const char* text, int32_t handle, int* at_handle) {
+    int n = 0;
+    *at_handle = 0;
+    for (int32_t b = 0; b < UI_TEXT_BUCKETS; ++b) {
+        for (ui_text_run_t* r = g_ctx.text.buckets[b]; r; r = r->hash_next) {
+            if (strcmp(r->text, text) == 0) {
+                n++;
+                *at_handle |= r->handle == handle;
+            }
+        }
+    }
+    return n;
+}
+
+/* ---- cases ----------------------------------------------------------------- */
+
+static void test_text_without_a_face_uses_the_window_font(void) {
+    open_window();
+    const int32_t label = make_child(g_ctx.root_id);
+    expect(face_of(label) == NULL, "a component with no face is in the window's own font");
+    expect(ui_face_px(&g_ctx, NULL) == 14 && ui_face_ascent(&g_ctx, NULL) == 11,
+           "at its size and ascent");
+    expect(ui_component_set_font(&g_ctx, label, FONT_ID_ROBOTO, 14) == 0 && face_of(label) == NULL,
+           "naming the window's own font opens no second face");
+    expect(count_sent(FONT_IPC_OPEN_FONT_REQ) == 0, "nothing is opened");
+    ui_destroy(&g_ctx);
+}
+
+static void test_a_face_opens_after_the_window_font_then_fetches_its_metrics(void) {
+    open_window();
+    g_ctx.font_handle = 0;
+    const int32_t grid = make_child(g_ctx.root_id);
+    expect(ui_component_set_font(&g_ctx, grid, FONT_ID_ROBOTO_MONO, 16) == 0, "a mono face");
+    ui_font_face_t* face = (ui_font_face_t*)face_of(grid);
+    expect(face && face->font_id == FONT_ID_ROBOTO_MONO && face->px == 16, "is resolved");
+    expect(count_sent(FONT_IPC_OPEN_FONT_REQ) == 0, "but not opened before the window's font");
+    g_ctx.font_handle = WINDOW_FONT;
+    ui_font_faces_open(&g_ctx);
+    const sent_t* req = last_sent(FONT_IPC_OPEN_FONT_REQ);
+    expect(req && req->dest == FONT_EP && req->a0 == FONT_ID_ROBOTO_MONO && req->a1 == 16,
+           "then it is opened, naming its font and size");
+    if (!face) {
+        ui_destroy(&g_ctx);
+        return;
+    }
+    wasmos_ipc_message_t opened = reply(WASMOS_ERR_NONE, 77);
+    ui_font_face_on_open(face, &opened);
+    const sent_t* metrics = last_sent(FONT_IPC_GET_METRICS_REQ);
+    expect(metrics && metrics->a0 == 77, "its metrics are asked for with its handle");
+    expect(face->state != UI_FACE_READY, "and it is not drawn in before they arrive");
+    g_ctx.dirty = 0;
+    wasmos_ipc_message_t m = reply(WASMOS_ERR_NONE, 13);
+    ui_font_face_on_metrics(face, &m);
+    expect(face->state == UI_FACE_READY && ui_face_ascent(&g_ctx, face) == 13 &&
+               ui_face_px(&g_ctx, face) == 16,
+           "then it is ready, with its own ascent and line height");
+    expect(g_ctx.dirty == 1, "and the window repaints");
+    expect(g_notify_ready_calls == 0, "a face does not announce the process ready");
+    ui_destroy(&g_ctx);
+}
+
+static void test_a_face_is_inherited_part_by_part(void) {
+    open_window();
+    const int32_t panel = make_child(g_ctx.root_id);
+    const int32_t inherits = make_child(panel);
+    const int32_t bigger = make_child(panel);
+    const int32_t serif = make_child(bigger);
+    expect(ui_component_set_font(&g_ctx, panel, FONT_ID_ROBOTO_MONO, 16) == 0, "a mono panel");
+    expect(face_of(inherits) == face_of(panel) && face_of(panel) != NULL,
+           "a child without a face of its own uses its parent's, the same record");
+    expect(ui_component_set_font(&g_ctx, bigger, 0, 24) == 0, "a child changes only the size");
+    const ui_font_face_t* f = face_of(bigger);
+    expect(f && f->font_id == FONT_ID_ROBOTO_MONO && f->px == 24, "keeping the parent's font");
+    expect(ui_component_set_font(&g_ctx, serif, FONT_ID_NOTO_SERIF, 0) == 0,
+           "a grandchild changes only the font");
+    f = face_of(serif);
+    expect(f && f->font_id == FONT_ID_NOTO_SERIF && f->px == 24, "keeping its parent's size");
+    expect(face_of(g_ctx.root_id) == NULL, "the rest of the window is unchanged");
+    expect(ui_component_set_font(&g_ctx, g_ctx.root_id, FONT_ID_ROBOTO_MONO, 0) == 0,
+           "a face on the root");
+    f = face_of(make_child(g_ctx.root_id));
+    expect(f && f->font_id == FONT_ID_ROBOTO_MONO && f->px == 14, "is the whole window's");
+    ui_destroy(&g_ctx);
+}
+
+static void test_one_face_per_font_and_size(void) {
+    open_window();
+    const int32_t a = make_child(g_ctx.root_id);
+    const int32_t b = make_child(g_ctx.root_id);
+    (void)ui_component_set_font(&g_ctx, a, FONT_ID_ROBOTO_MONO, 16);
+    (void)ui_component_set_font(&g_ctx, b, FONT_ID_ROBOTO_MONO, 16);
+    expect(face_of(a) == face_of(b) && face_of(a) == ui_font_face(&g_ctx, FONT_ID_ROBOTO_MONO, 16),
+           "components naming the same face share one record");
+    expect(count_sent(FONT_IPC_OPEN_FONT_REQ) == 1, "opened once");
+    expect(ui_font_face(&g_ctx, 0, 16) == NULL &&
+               ui_font_face(&g_ctx, FONT_ID_ROBOTO_MONO, 0) == NULL,
+           "a face needs a font and a size");
+    ui_destroy(&g_ctx);
+}
+
+static void test_text_in_two_faces_is_two_runs(void) {
+    open_window();
+    ui_font_face_t* mono = ui_font_face(&g_ctx, FONT_ID_ROBOTO_MONO, 14);
+    expect(mono != NULL, "a mono face beside the window's font");
+    if (!mono) {
+        ui_destroy(&g_ctx);
+        return;
+    }
+    g_ctx.text_misses = 0;
+    expect(ui_text_ready_in(&g_ctx, mono, "ls") == NULL && g_ctx.text_misses == 1,
+           "text in a face that is not open yet is a missing run");
+    int at = 0;
+    expect(runs_of("ls", 78, &at) == 0, "and nothing is queued for it");
+    open_face(mono, 78, 11);
+    (void)ui_text_ready_in(&g_ctx, mono, "ls");
+    (void)ui_text_ready_in(&g_ctx, NULL, "ls");
+    expect(runs_of("ls", 78, &at) == 2 && at, "the same text in two faces is two runs");
+    expect(runs_of("ls", WINDOW_FONT, &at) == 2 && at, "one of them in the window's font");
+    ui_destroy(&g_ctx);
+}
+
+static void test_a_refused_face_draws_in_the_window_font(void) {
+    open_window();
+    const int32_t grid = make_child(g_ctx.root_id);
+    (void)ui_component_set_font(&g_ctx, grid, FONT_ID_ROBOTO_MONO, 16);
+    ui_font_face_t* face = (ui_font_face_t*)face_of(grid);
+    expect(face != NULL, "a mono face");
+    if (!face) {
+        ui_destroy(&g_ctx);
+        return;
+    }
+    wasmos_ipc_message_t refused = reply(WASMOS_ERR_FONT_INVALID, 0);
+    ui_font_face_on_open(face, &refused);
+    expect(face->state == WASMOS_ERR_FONT_INVALID, "the service refused it");
+    expect(ui_face_px(&g_ctx, face) == 14 && ui_face_ascent(&g_ctx, face) == 11,
+           "its text is laid out in the window's font");
+    (void)ui_text_ready_in(&g_ctx, face, "pwd");
+    int at = 0;
+    expect(runs_of("pwd", WINDOW_FONT, &at) == 1 && at, "and drawn in it");
+    expect(count_sent(FONT_IPC_OPEN_FONT_REQ) == 1, "the face is not asked for again");
+    ui_destroy(&g_ctx);
+}
+
+static void test_a_bad_face_is_refused(void) {
+    open_window();
+    const int32_t label = make_child(g_ctx.root_id);
+    expect(ui_component_set_font(&g_ctx, 999, FONT_ID_ROBOTO_MONO, 16) == -1, "an unknown id");
+    expect(ui_component_set_font(&g_ctx, label, -1, 16) == -1, "a negative font");
+    expect(ui_component_set_font(&g_ctx, label, FONT_ID_ROBOTO_MONO, -1) == -1, "a negative size");
+    expect(face_of(label) == NULL, "the component is unchanged");
+    ui_destroy(&g_ctx);
+}
+
+int main(void) {
+    static const wasmos_test_void_case_t cases[] = {
+        {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
+        {"a face opens after the window font, then fetches its metrics",
+         test_a_face_opens_after_the_window_font_then_fetches_its_metrics},
+        {"a face is inherited part by part", test_a_face_is_inherited_part_by_part},
+        {"one face per font and size", test_one_face_per_font_and_size},
+        {"text in two faces is two runs", test_text_in_two_faces_is_two_runs},
+        {"a refused face draws in the window font", test_a_refused_face_draws_in_the_window_font},
+        {"a bad face is refused", test_a_bad_face_is_refused},
+    };
+    const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
+    printf("test_libui_window: %d checks, %d failures\n", g_checks, g_failures);
+    if (g_failures) {
+        wasmos_test_report_seed(seed);
+    }
+    return g_failures == 0 ? 0 : 1;
+}

@@ -164,8 +164,13 @@ typedef struct {
     int32_t radius;
     int32_t padding_px; /* inset applied on all four sides by layout and render */
     int32_t gap_px;     /* spacing a container leaves between children */
-    int32_t clickable;  /* non-zero makes the component answer hit-tests for clicks */
-    int32_t pressed;    /* 1 between button-down and button-up over this component */
+    /* The face the component's text is drawn in: a FONT_ID_* and a pixel size,
+     * each 0 to take it from the parent, and at the root from the window's own
+     * font (ui_component_face, ui_component_set_font). */
+    int32_t font_id;
+    int32_t font_px;
+    int32_t clickable; /* non-zero makes the component answer hit-tests for clicks */
+    int32_t pressed;   /* 1 between button-down and button-up over this component */
 
     ui_button_click_cb_t on_click;
     void* on_click_user;
@@ -491,19 +496,28 @@ typedef struct {
     uint32_t generation;
 } ui_text_cache_t;
 
-/* The icon font opened at one pixel size (ui_draw_icon). One heap record per
- * size a window has drawn icons at, linked from ui_context_t.icon_faces; the
- * font service hands out one handle per (font, size), so each size is its own
- * OPEN_FONT. `handle` is > 0 once open, 0 while the open is pending or not yet
- * sent (the window's font is not open yet), and the service's negative packed
- * code once it refused. */
-typedef struct ui_icon_face {
-    struct ui_icon_face* next;
+/* One font face a window draws in besides its own font: a FONT_ID_* at one
+ * pixel size (font_ipc.h). The font service hands out one handle per (font,
+ * size), so each pair is its own OPEN_FONT. Faces are created on first use
+ * (ui_font_face, a component's face, an icon size), opened once the window's
+ * own font is open, and live until ui_destroy(): one heap record each, linked
+ * from ui_context_t.faces, so a pointer to one stays valid for the window's
+ * life and an app may keep it.
+ *
+ * `state` is 0 before its OPEN_FONT is sent, UI_FACE_OPENING / UI_FACE_METRICS
+ * while that or its GET_METRICS is in flight, UI_FACE_READY once `handle` and
+ * `ascent` are known, and the service's negative packed code once it refused
+ * the face. */
+enum { UI_FACE_OPENING = 1, UI_FACE_METRICS = 2, UI_FACE_READY = 3 };
+typedef struct ui_font_face {
+    struct ui_font_face* next;
     struct ui_context* ctx;
+    int32_t font_id;
     int32_t px;
-    int32_t handle;
-    int32_t opening; /* its OPEN_FONT is in flight */
-} ui_icon_face_t;
+    int32_t handle; /* > 0 once opened */
+    int32_t ascent; /* pixels from a line's top to its baseline, once READY */
+    int32_t state;
+} ui_font_face_t;
 
 struct ui_context;
 /* Called once ui_open() has finished: status is WASMOS_ERR_NONE when the
@@ -597,6 +611,8 @@ typedef struct ui_context {
     int32_t focused_component_id; /* keyboard target; TEXT_INPUT / DROPDOWN only, 0 for none */
     int32_t active_scroll_component_id; /* scroll target for the current drag, 0 when none */
     int32_t font_endpoint;
+    /* The window's own font, opened by ui_open(): FONT_ID_ROBOTO at font_px.
+     * Text in no other face (ui_component_face) is drawn in it. */
     int32_t font_handle; /* open font handle; > 0 once ui_open() has opened the font */
     int32_t font_px;     /* requested pixel size, also used as the text line height */
     /* Pixels from the top of a text line to its baseline: the font's ascent at
@@ -649,11 +665,11 @@ typedef struct ui_context {
     int32_t title_buffer_id;
     int32_t close_step; /* ui_run's close chain: 0 none, 1 destroying, 2 done */
     ui_text_cache_t text;
-    int32_t hover_rows_id;      /* LIST_VIEW / TREE_VIEW showing a hover, 0 for none */
-    int32_t hover_button_id;    /* BUTTON under the pointer that draws a hover, 0 for none */
-    ui_icon_face_t* icon_faces; /* icon font handles by pixel size */
-    int32_t text_misses;        /* runs the frame being rendered could not draw */
-    uint32_t text_hold_since;   /* sched tick a frame was first held for text, 0 if none */
+    int32_t hover_rows_id;    /* LIST_VIEW / TREE_VIEW showing a hover, 0 for none */
+    int32_t hover_button_id;  /* BUTTON under the pointer that draws a hover, 0 for none */
+    ui_font_face_t* faces;    /* every other face the window draws in, icons included */
+    int32_t text_misses;      /* runs the frame being rendered could not draw */
+    uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
 
     int32_t next_component_id;  /* id handed to the next allocated component */
     ui_component_t* components; /* pool; reallocation invalidates every element pointer */
@@ -1077,6 +1093,10 @@ static inline void ui_fill_component_bg(ui_context_t* ctx, const ui_component_t*
                             clip);
 }
 
+/* Defined with the component setters below; the text and row code included
+ * here resolves a component's face through it. */
+static inline const ui_font_face_t* ui_component_face(ui_context_t* ctx, const ui_component_t* c);
+
 #include "wasmos/libui_text.h"
 #include "wasmos/libui_rows.h"
 
@@ -1346,6 +1366,52 @@ static inline void ui_component_set_text(ui_context_t* ctx, int32_t id, const ch
     if (!c)
         return;
     (void)ui_component_set_text_owned(c, text ? text : "");
+}
+
+/* Draw component `id`'s text, and that of every descendant that sets no face of
+ * its own, in `font_id` (FONT_ID_*, font_ipc.h) at `font_px` pixels. Either may
+ * be 0 to take that part from the parent, so a subtree can change only its
+ * size. On the root it sets the face of the whole window. The face is opened on
+ * first use (ui_font_face); until it is, text in it is a missing run like any
+ * other, and a face the font service refuses falls back to the window's own
+ * font. Returns 0, or -1 for an unknown id or a negative argument. Does not
+ * mark the context dirty. */
+static inline int32_t ui_component_set_font(ui_context_t* ctx, int32_t id, int32_t font_id,
+                                            int32_t font_px) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || font_id < 0 || font_px < 0)
+        return -1;
+    c->font_id = font_id;
+    c->font_px = font_px;
+    return 0;
+}
+
+/* The face component `c`'s text is drawn in: its own font_id and font_px, each
+ * taken from the nearest ancestor that sets it when 0, and from the window's
+ * own font (FONT_ID_ROBOTO at ctx->font_px) past the root. NULL means the
+ * window's own font, which is also what an unresolvable face (no memory for
+ * its record) draws in. Text helpers take the result as is
+ * (ui_draw_text_in, ui_measure_text_in, ui_face_px, ui_face_ascent). */
+static inline const ui_font_face_t* ui_component_face(ui_context_t* ctx, const ui_component_t* c) {
+    int32_t font_id = 0;
+    int32_t font_px = 0;
+    /* ui_component_append_child refuses only a self-append, so a misused tree
+     * can hold a cycle: the walk stops after as many steps as there are
+     * components. */
+    for (int32_t depth = 0; c && depth < ctx->component_count && (!font_id || !font_px); ++depth) {
+        if (!font_id)
+            font_id = c->font_id;
+        if (!font_px)
+            font_px = c->font_px;
+        c = c->parent_id > 0 ? ui_component_by_id(ctx, c->parent_id) : NULL;
+    }
+    if (!font_id)
+        font_id = FONT_ID_ROBOTO;
+    if (!font_px)
+        font_px = ctx->font_px;
+    if (font_id == FONT_ID_ROBOTO && font_px == ctx->font_px)
+        return NULL;
+    return ui_font_face(ctx, font_id, font_px);
 }
 
 /* Create a child MENU_ITEM under parent_id with the given text.
@@ -1847,7 +1913,7 @@ static inline void ui_on_font_metrics(void* user, const wasmos_ipc_message_t* re
     (void)wasmos_proc_notify_ready();
     ui_surface_end(ctx);
     ui_title_pump(ctx);
-    ui_icon_faces_open(ctx);
+    ui_font_faces_open(ctx);
     ui_text_pump(ctx);
     if (ctx->on_ready)
         ctx->on_ready(ctx, WASMOS_ERR_NONE, ctx->on_ready_user);
@@ -2551,7 +2617,7 @@ static inline void ui_destroy(ui_context_t* ctx) {
     ui_surface_release(ctx->font_text_buffer_id);
     ui_surface_release(ctx->font_mask_buffer_id);
     ui_text_cache_clear(ctx);
-    ui_icon_faces_free(ctx);
+    ui_font_faces_free(ctx);
     wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
     wasmos_sys_svc_watch_stop(&ctx->font_watch);
     if (ctx->loop.select_id > 0)

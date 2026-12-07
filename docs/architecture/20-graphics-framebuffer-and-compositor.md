@@ -740,18 +740,36 @@ Ready runs are evicted least-recently-drawn first beyond
 `UI_TEXT_CACHE_BYTES` (256 KiB); a refused run is kept as failed and not
 retried. A frame that drew missing text is held back for up to
 `UI_TEXT_HOLD_TICKS` (100 ms) so labels do not flash in, then presented with
-what it has. Text is placed on a baseline: `ui_draw_text_clip(x, y)` takes the
-top-left of a line `font_px` tall, the pen starts at x on the baseline
-`font_ascent` below y (the font's ascent, asked for with `GET_METRICS` while
-the window opens), and each run's mask goes at its own bearing from there, so
-runs drawn at one y line up whatever their letters.
+what it has. Text is placed on a baseline: `ui_draw_text_in(face, x, y)` takes
+the top-left of a line as tall as the face's size, the pen starts at x on the
+baseline the face's ascent below y (asked for with `GET_METRICS`; for the
+window's own font while the window opens), and each run's mask goes at its own
+bearing from there, so runs drawn at one y in one face line up whatever their
+letters.
+
+**Faces.** A window draws in its own font (Roboto at `font_px`, 14 or 13 on
+the menu bar) and in any number of other faces: one `ui_font_face_t` per
+`(FONT_ID_*, size)`, which is one handle at the font service and one key in
+the run cache, so text in several faces shares the cache. A face is created on
+first use (`ui_font_face`) and opened with `OPEN_FONT` and then `GET_METRICS`
+(its own ascent) as intents, once the window's own font is open; text in it
+counts as missing until both are answered. A face the service refuses draws
+in the window's own font. Face records live until `ui_destroy`, so an app may
+keep the pointer. Each component may name a face, `ui_component_set_font(ctx,
+id, font_id, px)`, either part 0 to take it from its parent and past the root
+from the window's font (`ui_component_face`); on the root it sets the face of
+the whole window. Every kind draws, measures and centres its text in its
+component's face (`ui_draw_text_in`, `ui_measure_text_in`, `ui_face_px`,
+`ui_face_ascent`), so a monospaced grid, a proportional tab strip and
+monospaced code in a list can share one window. `ui_draw_text_clip` and
+`ui_measure_text_width` are the window's own font.
 
 **Icons.** `ui_draw_icon(ctx, icon, x, y, size_px, color, clip)` draws a
 `UI_ICON_*` codepoint (`libui_icons.h`) as a run of the icon font through the
-same cache. Each size is its own icon face (`FONT_ID_ICONS` opened at that
-size), opened on first use with an `OPEN_FONT` intent once the window's font
-is open; until the face and the glyph are in, the frame counts a miss like
-missing text. The glyph's ink box is centred in the `size_px` square. Values
+same cache, in the face `FONT_ID_ICONS` at that size. An icon face needs no
+metrics (an icon is centred by its ink box) and does not fall back to the
+window's font; until the face and the glyph are in, the frame counts a miss
+like missing text. The glyph's ink box is centred in the `size_px` square. Values
 with `UI_ICON_SVG_BIT` set are reserved for vector icons from a separate
 backend and return `WASMOS_UNSUPPORTED` until one exists.
 

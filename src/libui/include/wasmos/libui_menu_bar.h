@@ -10,6 +10,7 @@
  * and child pass. */
 static inline void ui_render_menu_bar(ui_context_t* ctx, const ui_component_t* c,
                                       ui_rect_t draw_bounds, ui_rect_t clip, int32_t offset_y) {
+    const ui_font_face_t* face = ui_component_face(ctx, c);
     ui_fill_rect_clip(ctx->mapped_base,
                       ctx->width,
                       ctx->height,
@@ -30,11 +31,11 @@ static inline void ui_render_menu_bar(ui_context_t* ctx, const ui_component_t* c
 
     const ui_menu_bar_data_t* d = (const ui_menu_bar_data_t*)c->component_data;
     if (d && d->clock_text[0]) {
-        const int32_t tw = ui_measure_text_width(ctx, d->clock_text);
+        const int32_t tw = ui_measure_text_in(ctx, face, d->clock_text);
         const int32_t tx = draw_bounds.x + draw_bounds.w - tw - 10;
-        const int32_t ty = draw_bounds.y + (draw_bounds.h - ctx->font_px) / 2;
+        const int32_t ty = draw_bounds.y + (draw_bounds.h - ui_face_px(ctx, face)) / 2;
         if (tx > 0) {
-            ui_draw_text_clip(ctx, tx, ty, d->clock_text, 0xFF99B8D0u, clip);
+            ui_draw_text_in(ctx, face, tx, ty, d->clock_text, 0xFF99B8D0u, clip);
         }
     }
 }

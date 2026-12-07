@@ -225,10 +225,12 @@ static inline void ui_rows_column_widths(const ui_rows_ref_t* r, int32_t content
     }
 }
 
-/* Draw `len` bytes of `text` as one cell inside [x, x + w) on a row whose top is
- * `row_y`, left- or right-aligned, clipped to the cell and to `clip`. */
-static inline void ui_rows_draw_cell(ui_context_t* ctx, const char* text, int32_t len, int32_t x,
-                                     int32_t w, int32_t row_y, int32_t row_h, int32_t align_right,
+/* Draw `len` bytes of `text` in `face` as one cell inside [x, x + w) on a row
+ * whose top is `row_y`, left- or right-aligned, clipped to the cell and to
+ * `clip`. */
+static inline void ui_rows_draw_cell(ui_context_t* ctx, const ui_font_face_t* face,
+                                     const char* text, int32_t len, int32_t x, int32_t w,
+                                     int32_t row_y, int32_t row_h, int32_t align_right,
                                      uint32_t color, ui_rect_t clip) {
     if (len <= 0 || w <= 0)
         return;
@@ -245,12 +247,13 @@ static inline void ui_rows_draw_cell(ui_context_t* ctx, const char* text, int32_
     const ui_rect_t cell_clip = ui_rect_intersect(clip, cell_rect);
     int32_t tx = x;
     if (align_right) {
-        const int32_t tw = ui_measure_text_width(ctx, cell);
+        const int32_t tw = ui_measure_text_in(ctx, face, cell);
         tx = x + w - tw;
         if (tx < x)
             tx = x;
     }
-    ui_draw_text_clip(ctx, tx, row_y + (row_h - ctx->font_px) / 2, cell, color, cell_clip);
+    ui_draw_text_in(
+        ctx, face, tx, row_y + (row_h - ui_face_px(ctx, face)) / 2, cell, color, cell_clip);
     if (cell != stack)
         free(cell);
 }
@@ -286,6 +289,7 @@ static inline void ui_rows_highlight(ui_context_t* ctx, const ui_row_style_t* s,
  * a long list fetches text only for what is visible. */
 static inline void ui_rows_render(ui_context_t* ctx, const ui_component_t* c, ui_rect_t draw_bounds,
                                   ui_rect_t clip) {
+    const ui_font_face_t* face = ui_component_face(ctx, c);
     ui_rows_ref_t r;
     if (ui_rows_ref(c, &r) != 0)
         return;
@@ -348,6 +352,7 @@ static inline void ui_rows_render(ui_context_t* ctx, const ui_component_t* c, ui
             const char* title = r.columns[col].title ? r.columns[col].title : "";
             const int32_t indent = (col == 0) ? icon_w : 0;
             ui_rows_draw_cell(ctx,
+                              face,
                               title,
                               (int32_t)strlen(title),
                               cx + indent,
@@ -429,6 +434,7 @@ static inline void ui_rows_render(ui_context_t* ctx, const ui_component_t* c, ui
         const char* text = r.list->items[i] ? r.list->items[i] : "";
         if (r.column_count <= 0) {
             ui_rows_draw_cell(ctx,
+                              face,
                               text,
                               (int32_t)strlen(text),
                               x,
@@ -449,6 +455,7 @@ static inline void ui_rows_render(ui_context_t* ctx, const ui_component_t* c, ui
             const int32_t len = tab ? (int32_t)(tab - cell) : (int32_t)strlen(cell);
             const int32_t start = (col == 0) ? x : cx;
             ui_rows_draw_cell(ctx,
+                              face,
                               cell,
                               len,
                               start,

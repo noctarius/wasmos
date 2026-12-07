@@ -54,9 +54,9 @@ Implementation path:
    transmits it on COM1 itself. When the ring is too full to take it, a process
    writing to its own slot WAITS until the vt has drained room
    (`wasmos_console_ring_consumed` wakes it), so its output reaches the slot
-   whole and in order; only kernel log, and a writer whose vt has consumed
-   nothing for a second, go to COM1 directly
-   (doc 19, "Backpressure").
+   whole and in order; kernel log, which may not wait, is queued in the kmsg
+   ring and published as the vt makes room. The vt is COM1's only writer
+   (doc 19, "One writer of COM1").
 
 ---
 

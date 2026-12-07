@@ -5,9 +5,12 @@
  * user-space readers, and kernel log is appended to the kernel log ring (kmsg.h)
  * that dmesg, the boot replays and the kernel-log port read.
  * Once the vt registers its console ring, kernel log and console output are
- * published there INSTEAD of being transmitted: the vt owns COM1 from then on
- * and writes the serial-bound slot through serial_owner_write.  Text the ring
- * cannot take, and every unlocked (panic/NMI) write, still goes straight to COM1.
+ * published there INSTEAD of being transmitted: the vt is COM1's only writer from
+ * then on and writes the serial-bound slot through serial_owner_write.  Kernel
+ * log the ring cannot take waits in the kmsg ring (klog_backlog.h), a process
+ * writing to its slot waits for room.  Only unlocked writes (panic, NMI, stall
+ * diagnostics, which run where the vt may never drain again) still go straight
+ * to COM1, and once the vt releases the ring the kernel writes COM1 again.
  * The state on the logging path (lock, console ring, klog ring, kmsg ring) is
  * reached through *_slot() accessors that add the kernel higher-half offset once
  * serial_enable_high_alias(1) is set, so logging works under a root with no low
@@ -16,6 +19,7 @@
 #include "console_ring.h"
 #include "ipc.h"
 #include "capability.h"
+#include "klog_backlog.h"
 #include "kmsg.h"
 #include "memory.h"
 #include "physmem.h"
@@ -217,6 +221,18 @@ static inline kmsg_t* serial_kmsg(void) {
         addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
     }
     return (kmsg_t*)(void*)addr;
+}
+
+/* Kernel log not yet published into the vt's console ring (klog_backlog.h).
+ * Touched only under g_serial_lock. */
+static klog_backlog_t g_klog_backlog;
+
+static inline klog_backlog_t* serial_klog_backlog(void) {
+    uintptr_t addr = (uintptr_t)&g_klog_backlog;
+    if (g_serial_high_alias_enabled && (uint64_t)addr < KERNEL_HIGHER_HALF_BASE) {
+        addr = (uintptr_t)((uint64_t)addr + KERNEL_HIGHER_HALF_BASE);
+    }
+    return (klog_backlog_t*)(void*)addr;
 }
 
 static inline kmsg_notify_t* serial_kmsg_notify(void) {
@@ -629,6 +645,10 @@ void klog_poll(void) {
     (void)ipc_send_from(IPC_CONTEXT_KERNEL, endpoint, &msg);
 }
 
+/* Defined with the kernel-log publishing below. */
+static void klog_backlog_pump_locked(void);
+static int klog_publish_to_com1(void* user, const char* text, uint32_t len);
+
 /* Adopts an already-initialised ringbuf, owned by owner_context_id as
  * xfer-buffer `id`, as the console ring: from then on kernel log and console
  * output are published there as records and not transmitted, and
@@ -698,13 +718,21 @@ int klog_register_ring(uint32_t owner_context_id, uint32_t id, uint32_t notify_e
         sched_event_init(serial_console_space(), SCHED_EVENT_TYPE_IPC);
         *serial_console_space_ready_slot() = 1;
     }
+    /* Under the serial lock, so no kernel log is appended between the backlog's
+     * start and the ring taking over COM1: what came before was transmitted by
+     * the kernel itself, everything after goes through the ring, none twice. */
+    ksync_spinlock_lock(serial_lock_ptr());
+    preempt_disable();
     *serial_klog_ring_bytes_slot() = region_bytes;
     *serial_klog_notify_endpoint_slot() = notify_endpoint;
     *serial_klog_ring_owner_slot() = owner_context_id;
+    klog_backlog_start(serial_klog_backlog(), serial_kmsg());
     /* Publish phys last, with release: every reader loads phys first with
      * acquire (klog_ring_phys), so a non-zero phys implies the bytes, doorbell
      * endpoint and owner stored above are visible on any CPU. */
     __atomic_store_n(serial_klog_ring_phys_slot(), base, __ATOMIC_RELEASE);
+    preempt_enable();
+    ksync_spinlock_unlock(serial_lock_ptr());
     return 0;
 }
 
@@ -720,6 +748,13 @@ void klog_release_ring(uint32_t owner_context_id) {
     __atomic_store_n(serial_klog_ring_phys_slot(), 0, __ATOMIC_RELAXED);
     *serial_klog_notify_endpoint_slot() = 0;
     *serial_klog_ring_owner_slot() = 0;
+    /* COM1 is the kernel's again: kernel log the vt never took goes out now,
+     * in order, ahead of anything written from here on. */
+    (void)klog_backlog_drain(serial_klog_backlog(),
+                             serial_kmsg(),
+                             VT_CONSOLE_RECORD_TEXT_MAX,
+                             klog_publish_to_com1,
+                             NULL);
     preempt_enable();
     ksync_spinlock_unlock(serial_lock_ptr());
     /* The pseudo slots the vt recorded end with it; a successor records its own. */
@@ -760,6 +795,12 @@ int32_t console_ring_consumed(uint32_t context_id) {
     ksync_spinlock_lock(&serial_console_space()->lock);
     (void)sched_event_wake_all(serial_console_space(), 0, SCHED_PEND_OK);
     ksync_spinlock_unlock(&serial_console_space()->lock);
+    /* The drain made room: kernel log that waited for it goes in now. */
+    ksync_spinlock_lock(serial_lock_ptr());
+    preempt_disable();
+    klog_backlog_pump_locked();
+    preempt_enable();
+    ksync_spinlock_unlock(serial_lock_ptr());
     return 0;
 }
 
@@ -772,6 +813,59 @@ static void serial_transmit(char c) {
      * The framebuffer driver consumes a shared-memory console ring instead of
      * per-character IPC forwarding from serial_write. */
     serial_put_internal(c);
+}
+
+/* --- Kernel log into the vt's console ring (klog_backlog.h) ----------------- */
+
+typedef struct {
+    wasmos_ringbuf_t rb;
+    uint32_t published;
+} klog_publish_ctx_t;
+
+/* klog_backlog_publish_fn: one kernel-log record into the console ring. */
+static int klog_publish_to_ring(void* user, const char* text, uint32_t len) {
+    klog_publish_ctx_t* ctx = (klog_publish_ctx_t*)user;
+    uint8_t record[VT_CONSOLE_RECORD_MAX];
+    uint32_t record_len = vt_console_record_encode(record, VT_CONSOLE_SLOT_KLOG, text, len);
+    if (wasmos_ringbuf_write_record(&ctx->rb, record, record_len) < 0) {
+        return -1;
+    }
+    ctx->published++;
+    return 0;
+}
+
+/* klog_backlog_publish_fn: transmit on COM1, for a backlog the kernel writes
+ * itself once no vt owns the line. Always takes the text. */
+static int klog_publish_to_com1(void* user, const char* text, uint32_t len) {
+    (void)user;
+    for (uint32_t i = 0; i < len; ++i) {
+        if (text[i] == '\n') {
+            serial_transmit('\r');
+        }
+        serial_transmit(text[i]);
+    }
+    return 0;
+}
+
+/* Publish the kernel-log backlog into the console ring as far as it has room,
+ * and ring the vt's doorbell when anything went in. The rest stays queued in
+ * the kmsg ring for the vt's next drain (console_ring_consumed): kernel log
+ * never reaches COM1 around the vt that owns it. Caller holds g_serial_lock. */
+static void klog_backlog_pump_locked(void) {
+    klog_publish_ctx_t ctx;
+    if (console_ring_attach_locked(&ctx.rb) != 0) {
+        return;
+    }
+    ctx.published = 0;
+    (void)klog_backlog_drain(serial_klog_backlog(),
+                             serial_kmsg(),
+                             VT_CONSOLE_RECORD_TEXT_MAX,
+                             klog_publish_to_ring,
+                             &ctx);
+    if (ctx.published != 0) {
+        /* As console_ring_publish: klog_poll sends the doorbell. */
+        __atomic_store_n(serial_klog_doorbell_slot(), 1u, __ATOMIC_RELEASE);
+    }
 }
 
 /* Programs the UART through the installed driver's init hook and creates the
@@ -833,17 +927,35 @@ static const char* serial_emit_ex(uint32_t slot, const char* s, int route, int s
             arch_log_uart_write((uint8_t)*p);
         }
     }
-    /* Text the ring cannot take goes to COM1 here when `spill` is set: kernel log,
-     * and writers that may not wait for the ring to drain. It overtakes what is
-     * still queued in the ring and never reaches a slot's screen, which is why a
-     * process writing to its own slot waits instead (console_write_slot). */
-    const char* rest = route ? s + console_ring_publish(slot, s) : s;
-    if (spill) {
-        for (const char* p = rest; *p; ++p) {
-            if (*p == '\n') {
-                serial_transmit('\r');
+    /* Once the vt has registered its console ring it is COM1's only writer:
+     * routed text reaches the line through the ring or not at all. Kernel log,
+     * which may not wait, is published from its backlog in the kmsg ring as
+     * far as the ring has room, and the rest goes in at the vt's next drain
+     * (klog_backlog.h). A process writing to its own slot waits for room
+     * instead (console_write_slot). What a writer that may not wait leaves
+     * over (`spill`) is kept as kernel log and reaches COM1 that way. Only
+     * without a registered ring, and for unrouted (unlocked: panic, NMI,
+     * stall diagnostics) text, does the kernel transmit on COM1 itself. */
+    const int vt_owns_com1 = route && klog_ring_phys() != 0;
+    const char* rest;
+    if (vt_owns_com1 && slot == VT_CONSOLE_SLOT_KLOG) {
+        klog_backlog_pump_locked();
+        rest = "";
+    } else {
+        rest = route ? s + console_ring_publish(slot, s) : s;
+    }
+    if (spill && *rest) {
+        if (vt_owns_com1) {
+            kmsg_append(serial_kmsg(), rest);
+            kmsg_notify_mark(serial_kmsg_notify());
+            klog_backlog_pump_locked();
+        } else {
+            for (const char* p = rest; *p; ++p) {
+                if (*p == '\n') {
+                    serial_transmit('\r');
+                }
+                serial_transmit(*p);
             }
-            serial_transmit(*p);
         }
         rest = "";
     }
@@ -883,20 +995,6 @@ void console_write_tty(uint32_t tty, const char* s) {
     ksync_spinlock_unlock(serial_lock_ptr());
 }
 
-/* The registered console ring's read index (free-running), or 0 when none is
- * registered. It moves only when the vt consumes records. Takes g_serial_lock
- * (console_ring_attach_locked). */
-static uint32_t console_ring_read_index(void) {
-    wasmos_ringbuf_t rb;
-    uint32_t read = 0;
-    ksync_spinlock_lock(serial_lock_ptr());
-    if (console_ring_attach_locked(&rb) == 0) {
-        read = __atomic_load_n(&rb.hdr->read, __ATOMIC_ACQUIRE);
-    }
-    ksync_spinlock_unlock(serial_lock_ptr());
-    return read;
-}
-
 /* Free bytes in the registered console ring, or 0 when none is registered.
  * Takes g_serial_lock (console_ring_attach_locked); called under the
  * console-space event's lock, so the order is that event's lock, then the
@@ -913,18 +1011,19 @@ static uint32_t console_ring_free_bytes(void) {
 }
 
 /* Park the calling thread until the console ring has room for a record of
- * `text_len` text bytes. Returns 1 to retry the publish, 0 when the ring is gone
- * or the vt has consumed nothing for CONSOLE_SPACE_WAIT_MS: a slow vt is waited
- * for, a stuck one is not. The free-space test runs under the event's lock, and
- * console_ring_consumed wakes under it after the vt has advanced the ring's
- * read index, so a drain between the test and the park is not lost. */
+ * `text_len` text bytes. Returns 1 to retry the publish, 0 only when the ring is
+ * gone (the vt released it, and the kernel owns COM1 again). A slow or stuck vt
+ * is waited for: the vt is COM1's only writer, so there is nowhere else for the
+ * text to go. The free-space test runs under the event's lock, and
+ * console_ring_consumed wakes under it after the vt has advanced the ring's read
+ * index, so a drain between the test and the park is not lost; the wait is
+ * still bounded by CONSOLE_SPACE_RECHECK_MS so the room is looked at again
+ * even then. */
 static int console_wait_for_space(uint32_t text_len) {
     sched_event_t* ev = serial_console_space();
     /* The ring's 4-byte length prefix plus the record (wasmos_driver_abi.h). */
     uint32_t need = 4u + VT_CONSOLE_RECORD_SLOT_BYTES +
                     (text_len < VT_CONSOLE_RECORD_TEXT_MAX ? text_len : VT_CONSOLE_RECORD_TEXT_MAX);
-    uint32_t read_before = console_ring_read_index();
-
     for (;;) {
         ksync_spinlock_lock(&ev->lock);
         if (klog_ring_phys() == 0) {
@@ -935,15 +1034,7 @@ static int console_wait_for_space(uint32_t text_len) {
             ksync_spinlock_unlock(&ev->lock);
             return 1;
         }
-        sched_event_wait(ev, CONSOLE_SPACE_WAIT_MS);
-        thread_t* t = thread_get(thread_current_tid());
-        if (t && t->pend_state == SCHED_PEND_TIMEOUT) {
-            uint32_t read_now = console_ring_read_index();
-            if (read_now == read_before) {
-                return 0;
-            }
-            read_before = read_now;
-        }
+        sched_event_wait(ev, CONSOLE_SPACE_RECHECK_MS);
     }
 }
 
@@ -958,9 +1049,10 @@ void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
     uint32_t done = 0;
     uint32_t slot = tty;
     process_t* proc = process_get(process_current_pid());
-    /* Kernel log keeps the COM1 fallback, and so does the ring's owner: the vt
-     * writing to its own console would wait on itself. So does a caller with
-     * no thread to park. The preempt depth is not consulted: it gates IRQ
+    /* Kernel log may not wait, nor may the ring's owner (the vt writing to its
+     * own console would wait on itself), nor a caller with no thread to park:
+     * what the ring cannot take of their text is kept as kernel log
+     * (serial_emit_ex). The preempt depth is not consulted: it gates IRQ
      * preemption only, and a wasm3 host call runs with it raised for the whole
      * guest call yet parks in a blocking receive the same way. */
     int may_wait = slot != VT_CONSOLE_SLOT_KLOG && *serial_console_space_ready_slot() && proc &&
@@ -996,10 +1088,8 @@ void console_write_slot(uint32_t tty, const char* p, uint32_t len) {
             if (retry) {
                 rest += console_ring_publish(slot, rest);
             } else {
-                /* The vt has not drained for CONSOLE_SPACE_WAIT_MS, or is gone:
-                 * fall back to COM1 rather than stall the writer behind it, and
-                 * for the rest of this write too -- every later chunk would
-                 * find the same full ring and stall another wait. */
+                /* The vt released the ring: COM1 is the kernel's again, for
+                 * the rest of this write too. */
                 may_wait = 0;
                 for (; *rest; ++rest) {
                     if (*rest == '\n') {

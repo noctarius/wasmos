@@ -135,6 +135,7 @@ CORE = [
     "phys_map.c",
     "kenv.c",
     "kmsg.c",
+    "klog_backlog.c",
     "hostcall_buffer.c",
     "process.c",
     "thread.c",

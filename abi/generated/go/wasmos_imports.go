@@ -76,11 +76,12 @@ func ConsoleRead(a0 int32, a1 int32) int32
 
 // Write len bytes from guest memory at buf_offset to the caller's controlling
 // text slot -- the vt slot of the shell that started it -- or, for a process
-// with none, to the kernel log; emitted in NUL-terminated 127-byte chunks.
-// While the vt's console ring is full, a write to the caller's own slot waits
-// for the vt to drain it (console_ring_consumed), so the slot receives the
-// text whole and in order; only once the vt has consumed nothing for a
-// second does the rest go to COM1.
+// with none, to the kernel log; emitted in chunks of at most one console
+// record (255 bytes) cut at line ends, so a line of up to 255 bytes is never
+// cut by other output. While the vt's console ring is full, a write to the
+// caller's own slot waits for the vt to drain it (console_ring_consumed),
+// so the slot receives the text whole and in order; the vt is COM1's only
+// writer, and kernel log waits for it too.
 // The vt puts a slot on serial only while that slot is serial-bound. Returns 0
 // on success -- including for len==0,
 // which is a no-op rather than a failure -- WASMOS_INVAL if `len` is negative,

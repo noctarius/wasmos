@@ -309,6 +309,8 @@ TESTS = [
     (RUN, 'test_kenv', []),
     (CC, 'test_kmsg', [*C11, '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_kmsg.c'), R('src/kernel/kmsg.c')]),
     (RUN, 'test_kmsg', []),
+    (CC, 'test_klog_backlog', [*C11, '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_klog_backlog.c'), R('src/kernel/klog_backlog.c'), R('src/kernel/kmsg.c')]),
+    (RUN, 'test_klog_backlog', []),
     (CC, 'test_mm_regions', [*C11, '-D_POSIX_C_SOURCE=200809L', '-Wno-unused-parameter', '-pthread', *HOST_ARCH_DEFS, '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_SMP=1', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), R('tests/unit/test_mm_regions.c'), R('src/kernel/memory.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_mm_regions', []),
     (CC, 'test_warp_r3_hostcall_args', [*C11, '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-I', R('tests/unit/include'), R('tests/unit/test_warp_r3_hostcall_args.c')]),

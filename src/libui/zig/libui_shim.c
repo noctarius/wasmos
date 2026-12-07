@@ -624,3 +624,111 @@ void libui_zig_set_clickable(void* ctx, int32_t id, int32_t val) {
     if (c)
         c->clickable = val;
 }
+
+/* Event-driven lifecycle (ui_open + on_ready, ui_run, ui_pump) and the window's
+ * loop. The callback types are libui's own; libui.zig declares the context
+ * argument as an opaque pointer, which has the same representation. */
+
+/* ui_open: start opening a `w` x `h` window and return at once. `on_ready`
+ * (may be NULL) runs from the loop once with the open's status. Returns 0, or
+ * -1 when the context could not be set up (on_ready then never runs). */
+int32_t libui_zig_open(void* ctx, int32_t proc_ep, int32_t w, int32_t h, ui_ready_cb_t on_ready,
+                       void* user) {
+    return ui_open((ui_context_t*)ctx, proc_ep, w, h, on_ready, user);
+}
+
+/* ui_run: run the window until it closes. 0 after a close, WASMOS_PEER_GONE
+ * when the compositor or the font service ended, -1 when a present failed. */
+int32_t libui_zig_run(void* ctx) {
+    return ui_run((ui_context_t*)ctx);
+}
+
+/* ui_pump: handle what is queued on the window's loop, then repaint; never
+ * parks. Returns ui_loop_drain()'s result. */
+int32_t libui_zig_pump(void* ctx) {
+    return ui_pump((ui_context_t*)ctx);
+}
+
+/* The window's wasmos_sys_event_loop_t, for the app's own handlers and
+ * intents. */
+void* libui_zig_loop(void* ctx) {
+    return ui_loop((ui_context_t*)ctx);
+}
+
+/* The window's endpoint: the loop receives on it, so it is the source of every
+ * intent sent from that loop. */
+int32_t libui_zig_event_endpoint(const void* ctx) {
+    return ((const ui_context_t*)ctx)->event_endpoint;
+}
+
+/* Install the hook for WASMOS_IPC_HANGUP naming an endpoint other than the
+ * compositor or the font service. ui_open zeroes the context, so this is set
+ * after the open call. */
+void libui_zig_set_hangup(void* ctx,
+                          void (*cb)(struct ui_context* ctx, const wasmos_ipc_message_t* msg)) {
+    ((ui_context_t*)ctx)->on_hangup = cb;
+}
+
+/* Fonts: ui_component_set_font, ui_font_face and the face metrics. A face
+ * pointer is libui's ui_font_face_t, opaque to Zig; NULL means the window's own
+ * font. */
+int32_t libui_zig_set_font(void* ctx, int32_t id, int32_t font_id, int32_t font_px) {
+    return ui_component_set_font((ui_context_t*)ctx, id, font_id, font_px);
+}
+
+void* libui_zig_font_face(void* ctx, int32_t font_id, int32_t px) {
+    return ui_font_face((ui_context_t*)ctx, font_id, px);
+}
+
+int32_t libui_zig_face_px(const void* ctx, const void* face) {
+    return ui_face_px((const ui_context_t*)ctx, (const ui_font_face_t*)face);
+}
+
+int32_t libui_zig_face_ascent(const void* ctx, const void* face) {
+    return ui_face_ascent((const ui_context_t*)ctx, (const ui_font_face_t*)face);
+}
+
+/* Canvas: creation, its callbacks, keyboard focus, and the draw calls a paint
+ * callback uses (libui_canvas.h, libui_text.h). */
+int32_t libui_zig_create_canvas(void* ctx) {
+    return ui_component_create_canvas((ui_context_t*)ctx);
+}
+
+int32_t libui_zig_set_canvas(void* ctx, int32_t id, ui_canvas_paint_cb_t paint,
+                             ui_canvas_key_cb_t key, void* user) {
+    return ui_component_set_canvas((ui_context_t*)ctx, id, paint, key, user);
+}
+
+int32_t libui_zig_focus(void* ctx, int32_t id) {
+    return ui_component_focus((ui_context_t*)ctx, id);
+}
+
+void libui_zig_fill(void* ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color,
+                    ui_rect_t clip) {
+    ui_canvas_fill((ui_context_t*)ctx, x, y, w, h, color, clip);
+}
+
+void libui_zig_draw_text(void* ctx, const void* face, int32_t x, int32_t y, const char* text,
+                         uint32_t color, ui_rect_t clip) {
+    ui_draw_text_in((ui_context_t*)ctx, (const ui_font_face_t*)face, x, y, text, color, clip);
+}
+
+int32_t libui_zig_measure_text(void* ctx, const void* face, const char* text) {
+    return ui_measure_text_in((ui_context_t*)ctx, (const ui_font_face_t*)face, text);
+}
+
+#ifdef WASMOS_LIBUI_SHIM_TEST_SEAMS
+/* Test seams: run canvas `id`'s render and key operations as a frame and a
+ * focused key press would, without a compositor. Not compiled into a guest. */
+void libui_shim_canvas_paint(void* ctx, int32_t id, ui_rect_t bounds, ui_rect_t clip) {
+    ui_component_t* c = comp(ctx, id);
+    if (c && c->type == UI_COMPONENT_CANVAS)
+        ui_render_canvas((ui_context_t*)ctx, c, bounds, clip, 0);
+}
+
+void libui_shim_canvas_key(void* ctx, int32_t id, uint32_t key) {
+    ui_component_t* c = comp(ctx, id);
+    if (c && c->type == UI_COMPONENT_CANVAS)
+        ui_canvas_handle_key((ui_context_t*)ctx, c, key);
+}
+#endif

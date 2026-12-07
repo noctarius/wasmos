@@ -806,6 +806,41 @@ def build(b):
                 deps=["coroutine"],
             )
         )
+        # libui.zig imports coroutine.zig by bare name, as the SDK stages them.
+        ui_stage = "zig_libui_test_src"
+        steps += [
+            ["mkdir", "-p", ui_stage],
+            [
+                "cp",
+                ROOT / "src/libui/zig/libui.zig",
+                libc / "zig/coroutine.zig",
+                f"{ui_stage}/",
+            ],
+        ]
+        steps.append(
+            zig_test(
+                b,
+                "libui",
+                {"libui": f"{ui_stage}/libui.zig"},
+                unit / "test_libui_zig.zig",
+                c_sources=[
+                    ROOT / "src/libui/zig/libui_shim.c",
+                    libsys_wasm / "coroutine_wasm.c",
+                    libsys_wasm / "ipc_future_wasm.c",
+                    unit / "stubs_wasm_loop_ipc.c",
+                    unit / "stubs_libui_zig.c",
+                ],
+                c_flags=[
+                    "-fno-builtin",
+                    "-DWASMOS_LIBUI_SHIM_TEST_SEAMS=1",
+                    f"-I{ROOT / 'src/libui/include'}",
+                    f"-I{libsys_wasm / 'include'}",
+                    f"-I{libc / 'include'}",
+                    f"-I{drivers / 'include'}",
+                ],
+                deps=["libui"],
+            )
+        )
         steps.append(
             zig_test(
                 b,

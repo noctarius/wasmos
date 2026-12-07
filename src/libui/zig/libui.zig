@@ -6,19 +6,29 @@
 /// ui_context_t allocated by the shim's arena allocator.
 ///
 /// Usage:
-///   var ui = try libui.Context.init(proc_ep, 280, 350);
+///   var ui = try libui.Context.open(proc_ep, 280, 350, onReady, null);
 ///   defer ui.deinit();
-///   try ui.setTitle("Calculator");
+///   ui.setTitle("Calculator");
 ///   const panel = try ui.createPanel();
 ///   ui.style(panel, .{ .bg = 0xFF1E1E2E, .pad = 4, .gap = 2 });
-///   ui.markDirty();
-///   while (!ui.closeRequested()) {
-///       ui.pollAndDrain();
-///   }
+///   ui.appendChild(ui.rootId(), panel);
+///   return ui.run();
+///
+/// Callbacks are C function pointers and receive the raw context pointer;
+/// `Context.fromHandle` wraps it again. Application requests go out as intents
+/// on the window's own loop (`eventLoop`), so one park serves the compositor,
+/// the font service and the app's peers.
 /// InitFailed covers both the arena allocation of the context and the window
 /// bring-up itself; CreateFailed means a component could not be allocated.
 /// Neither carries a status code — the underlying C API only reports -1.
 const Error = error{ InitFailed, CreateFailed };
+
+const coroutine = @import("coroutine.zig");
+
+/// The window's loop type and the message its handlers receive
+/// (coroutine.zig), re-exported so an app needs only this import.
+pub const EventLoop = coroutine.EventLoop;
+pub const IpcMessage = coroutine.IpcMessage;
 
 // ---------------------------------------------------------------------------
 // Shim extern declarations
@@ -34,6 +44,25 @@ extern fn libui_zig_mark_dirty(ctx: *anyopaque) callconv(.c) void;
 extern fn libui_zig_drain(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_poll_and_drain(ctx: *anyopaque) callconv(.c) void;
 extern fn libui_zig_root_id(ctx: *const anyopaque) callconv(.c) i32;
+
+extern fn libui_zig_open(ctx: *anyopaque, proc_ep: i32, w: i32, h: i32, on_ready: ?ReadyCallback, user: ?*anyopaque) callconv(.c) i32;
+extern fn libui_zig_run(ctx: *anyopaque) callconv(.c) i32;
+extern fn libui_zig_pump(ctx: *anyopaque) callconv(.c) i32;
+extern fn libui_zig_loop(ctx: *anyopaque) callconv(.c) *EventLoop;
+extern fn libui_zig_event_endpoint(ctx: *const anyopaque) callconv(.c) i32;
+extern fn libui_zig_set_hangup(ctx: *anyopaque, cb: ?HangupCallback) callconv(.c) void;
+
+extern fn libui_zig_set_font(ctx: *anyopaque, id: i32, font_id: i32, font_px: i32) callconv(.c) i32;
+extern fn libui_zig_font_face(ctx: *anyopaque, font_id: i32, px: i32) callconv(.c) ?*Face;
+extern fn libui_zig_face_px(ctx: *const anyopaque, face: ?*const Face) callconv(.c) i32;
+extern fn libui_zig_face_ascent(ctx: *const anyopaque, face: ?*const Face) callconv(.c) i32;
+
+extern fn libui_zig_create_canvas(ctx: *anyopaque) callconv(.c) i32;
+extern fn libui_zig_set_canvas(ctx: *anyopaque, id: i32, paint: ?PaintCallback, key: ?KeyCallback, user: ?*anyopaque) callconv(.c) i32;
+extern fn libui_zig_focus(ctx: *anyopaque, id: i32) callconv(.c) i32;
+extern fn libui_zig_fill(ctx: *anyopaque, x: i32, y: i32, w: i32, h: i32, color: u32, clip: Rect) callconv(.c) void;
+extern fn libui_zig_draw_text(ctx: *anyopaque, face: ?*const Face, x: i32, y: i32, text: [*:0]const u8, color: u32, clip: Rect) callconv(.c) void;
+extern fn libui_zig_measure_text(ctx: *anyopaque, face: ?*const Face, text: [*:0]const u8) callconv(.c) i32;
 
 extern fn libui_zig_create_panel(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_create_label(ctx: *anyopaque) callconv(.c) i32;
@@ -61,8 +90,45 @@ extern fn libui_zig_set_clickable(ctx: *anyopaque, id: i32, val: i32) callconv(.
 /// pointer the Context wraps, so a callback can drive the shim's extern
 /// functions directly (see calculator.zig). `id` is the component that fired
 /// and `user` the pointer registered with it, which libui never dereferences.
-/// The callback runs inside pollAndDrain, on the app's own thread.
+/// The callback runs from the window's loop (run, pump), on the app's own
+/// thread.
 pub const ClickCallback = *const fn (ctx: *anyopaque, id: i32, user: ?*anyopaque) callconv(.c) void;
+
+/// Runs once from the window's loop when an `open` finishes: `status` is
+/// WASMOS_ERR_NONE when the window can be drawn, otherwise the packed code of
+/// the step that failed, and close has been requested.
+pub const ReadyCallback = *const fn (ctx: *anyopaque, status: i32, user: ?*anyopaque) callconv(.c) void;
+
+/// A WASMOS_IPC_HANGUP naming an endpoint other than the compositor or the
+/// font service (the app's own peers); `msg.arg0` is the endpoint that ended.
+pub const HangupCallback = *const fn (ctx: *anyopaque, msg: *const IpcMessage) callconv(.c) void;
+
+/// A rectangle in window pixels (libui's ui_rect_t).
+pub const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
+
+/// A canvas's paint callback: `bounds` is the canvas in window coordinates and
+/// `clip` the part of it being repainted; draw with fill, drawText and
+/// measureText, passing `clip` on.
+pub const PaintCallback = *const fn (ctx: *anyopaque, id: i32, bounds: Rect, clip: Rect, user: ?*anyopaque) callconv(.c) void;
+
+/// A key pressed while the canvas has keyboard focus. `key` is the packed
+/// GFX_EVENT_KEY code; decode it with keyChar and keyScancode.
+pub const KeyCallback = *const fn (ctx: *anyopaque, id: i32, key: u32, user: ?*anyopaque) callconv(.c) void;
+
+/// A (font id, pixel size) face of the window (libui's ui_font_face_t), owned
+/// by the context. A null face means the window's own font.
+pub const Face = opaque {};
+
+/// The character the vt decoded for a packed key code, 0 for keys without one
+/// (arrows, function keys). Never use the packed code itself as a character.
+pub fn keyChar(key: u32) u32 {
+    return key & 0xFF;
+}
+
+/// The raw set-1 scancode of a packed key code.
+pub fn keyScancode(key: u32) u32 {
+    return (key >> 8) & 0xFF;
+}
 
 /// Style parameters passed to Context.style(). Colours are 0xAARRGGBB.
 /// `preferred_h` is a height under a panel and a WIDTH under a row; `pad` is
@@ -102,6 +168,104 @@ pub const Context = struct {
         return Context{ .handle = h };
     }
 
+    /// Allocate a libui window of `width` x `height` pixels and start opening
+    /// it; returns at once with the root panel created, so the app builds its
+    /// tree right away. `proc_ep` is the process-manager endpoint (startup
+    /// argument 0). The open runs on the window's loop (`run` or `pump`):
+    /// `on_ready` (may be null) runs once with its status. InitFailed when the
+    /// context could not be set up; on_ready never runs then.
+    pub fn open(proc_ep: i32, width: i32, height: i32, on_ready: ?ReadyCallback, user: ?*anyopaque) Error!Context {
+        const h = libui_zig_alloc_ctx() orelse return Error.InitFailed;
+        if (libui_zig_open(h, proc_ep, width, height, on_ready, user) != 0) {
+            libui_zig_ui_destroy(h);
+            return Error.InitFailed;
+        }
+        return Context{ .handle = h };
+    }
+
+    /// The Context for the raw pointer a libui callback receives.
+    pub fn fromHandle(handle: *anyopaque) Context {
+        return Context{ .handle = handle };
+    }
+
+    /// Run the window until it closes: repaint when dirty, park on the loop
+    /// between messages. Returns 0 after a close, WASMOS_PEER_GONE when the
+    /// compositor or the font service ended, or -1 when a present failed.
+    /// `deinit` frees the context afterwards.
+    pub fn run(self: *Context) i32 {
+        return libui_zig_run(self.handle);
+    }
+
+    /// Handle every message already queued on the window's loop, then repaint;
+    /// never parks. For an app that owns its outer wait, with `eventEndpoint`
+    /// among what it waits on.
+    pub fn pump(self: *Context) i32 {
+        return libui_zig_pump(self.handle);
+    }
+
+    /// The window's event loop. Register the app's own message handlers on it
+    /// and send the app's requests from it as intents, with `eventEndpoint` as
+    /// their source. libui owns the handlers for GFX_IPC_PUSH_EVENT,
+    /// WASMOS_IPC_HANGUP and the service-name events.
+    pub fn eventLoop(self: *Context) *EventLoop {
+        return libui_zig_loop(self.handle);
+    }
+
+    /// The endpoint the window's loop receives on.
+    pub fn eventEndpoint(self: *const Context) i32 {
+        return libui_zig_event_endpoint(self.handle);
+    }
+
+    /// Install (or clear, with null) the hook for a hangup of one of the app's
+    /// own peers. Set it after `open`, which zeroes the context.
+    pub fn setHangupCallback(self: *Context, cb: ?HangupCallback) void {
+        libui_zig_set_hangup(self.handle, cb);
+    }
+
+    /// Draw component `id`'s text, and that of every descendant that sets no
+    /// face of its own, in `font_id` (FONT_ID_*) at `font_px` pixels; 0 takes
+    /// that part from the parent. False for an unknown id. Does not repaint.
+    pub fn setFont(self: *Context, id: i32, font_id: i32, font_px: i32) bool {
+        return libui_zig_set_font(self.handle, id, font_id, font_px) == 0;
+    }
+
+    /// The window's face for `font_id` at `px`, opened on first use. Null for a
+    /// non-positive argument or when memory runs out; a null face draws in the
+    /// window's own font, as does a face the font service refused.
+    pub fn fontFace(self: *Context, font_id: i32, px: i32) ?*Face {
+        return libui_zig_font_face(self.handle, font_id, px);
+    }
+
+    /// The pixel size text in `face` is drawn at, which is also its line height.
+    pub fn facePx(self: *const Context, face: ?*const Face) i32 {
+        return libui_zig_face_px(self.handle, face);
+    }
+
+    /// Pixels from the top of a line of `face` to its baseline; an estimate
+    /// until the face is open.
+    pub fn faceAscent(self: *const Context, face: ?*const Face) i32 {
+        return libui_zig_face_ascent(self.handle, face);
+    }
+
+    /// Fill (x, y, w, h), in window pixels, with `color` (0xAARRGGBB, written
+    /// as is) inside `clip`. For a paint callback.
+    pub fn fill(self: *Context, x: i32, y: i32, w: i32, h: i32, color: u32, clip: Rect) void {
+        libui_zig_fill(self.handle, x, y, w, h, color, clip);
+    }
+
+    /// Draw `text` in `face` with its line top at (x, y), blended in `color`
+    /// and clipped to `clip`. A run the text cache does not hold yet draws
+    /// nothing this frame; libui repaints once it arrives.
+    pub fn drawText(self: *Context, face: ?*const Face, x: i32, y: i32, text: [*:0]const u8, color: u32, clip: Rect) void {
+        libui_zig_draw_text(self.handle, face, x, y, text, color, clip);
+    }
+
+    /// Advance width of `text` in `face`, in pixels; 0 while the run is not
+    /// cached yet.
+    pub fn measureText(self: *Context, face: ?*const Face, text: [*:0]const u8) i32 {
+        return libui_zig_measure_text(self.handle, face, text);
+    }
+
     /// Destroy the window and free the component tree, leaving the underlying
     /// context zeroed. Safe to call twice; the handle itself stays valid but
     /// must not be used for anything else afterwards.
@@ -117,7 +281,8 @@ pub const Context = struct {
     }
 
     /// True once the compositor has asked this window to close. The flag is
-    /// only updated by event dispatch, so it changes across pollAndDrain.
+    /// only updated by event dispatch, so it changes across run, pump and
+    /// pollAndDrain.
     pub fn closeRequested(self: *const Context) bool {
         return libui_zig_close_requested(self.handle) != 0;
     }
@@ -180,6 +345,25 @@ pub const Context = struct {
     pub fn createButton(self: *Context) Error!i32 {
         const id = libui_zig_create_button(self.handle);
         return if (id > 0) id else Error.CreateFailed;
+    }
+
+    /// A component whose content the app paints: `setCanvas` installs its
+    /// paint and key callbacks. No border, padding or children unless set.
+    pub fn createCanvas(self: *Context) Error!i32 {
+        const id = libui_zig_create_canvas(self.handle);
+        return if (id > 0) id else Error.CreateFailed;
+    }
+
+    /// Install `paint` and `key` (either may be null) and `user` on canvas
+    /// `id`; `user` must outlive the context. False when `id` is not a canvas.
+    pub fn setCanvas(self: *Context, id: i32, paint: ?PaintCallback, key: ?KeyCallback, user: ?*anyopaque) bool {
+        return libui_zig_set_canvas(self.handle, id, paint, key, user) == 0;
+    }
+
+    /// Give component `id` keyboard focus, or clear focus with 0. False for an
+    /// unknown id or a kind that takes no keys. Marks the window dirty.
+    pub fn focus(self: *Context, id: i32) bool {
+        return libui_zig_focus(self.handle, id) == 0;
     }
 
     /// A menu-bar component uses horizontal layout: children are placed side

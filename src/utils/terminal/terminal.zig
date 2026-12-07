@@ -32,9 +32,13 @@
 /// leaves the rest queued for the next one. The queue holds INPUT_QUEUE bytes;
 /// a key that does not fit is dropped, as the vt drops input into a full queue.
 ///
-/// The window closes when the shell exits, when the vt ends (the slot ends
-/// with it), or when a step fails. Closing the window ends this process, and
-/// the vt closes the slot then, which hangs up the shell.
+/// The session ends when the shell exits, when the window is closed, when the
+/// vt ends (the slot ends with it), or when a step fails. The terminal then
+/// closes the slot (VT_PTY_CLOSE), which hangs up the shell if it still runs,
+/// and the window. Processes the shell started keep running; what they print
+/// names a slot the vt no longer has and is dropped (doc 19, "Close"). The
+/// vt also closes the slot when this process ends, so the explicit close only
+/// makes it immediate.
 ///
 /// The terminal owns both transfer buffers it uses, as the client of every
 /// exchange (docs/architecture/12-dma-transfers.md): the grid buffer is lent to
@@ -328,6 +332,7 @@ fn onDirty(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
 /// Ask the vt to copy the grid into its buffer, or, with a fetch already in
 /// flight, to fetch again once it is answered.
 fn fetch() void {
+    if (g_slot < 0) return;
     if (g_fetching) {
         g_refetch = true;
         return;
@@ -427,7 +432,18 @@ fn onChildExited(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) v
     _ = user;
     if (msg.arg0 != g_shell_pid) return;
     log("shell exited: {d}", .{msg.arg1});
+    g_shell_pid = 0;
+    closeSlot();
     g_ui.requestClose();
+}
+
+/// Close the slot, once. Sent without waiting for the answer: the session is
+/// over either way, and the vt closes the slot by itself when this process
+/// ends.
+fn closeSlot() void {
+    if (g_slot < 0 or g_vt_ep < 0) return;
+    _ = imp.ipc_send(g_vt_ep, g_ui.eventEndpoint(), op.VT_PTY_CLOSE_REQ, 0, g_slot, 0, 0, 0);
+    g_slot = -1;
 }
 
 /// A hangup of the vt: the slot ended with it.
@@ -511,6 +527,7 @@ pub fn main() u8 {
         g_ui.eventLoop().register(op.VT_PTY_DIRTY, onDirty, null) != 0) return 1;
 
     const status = g_ui.run();
+    closeSlot();
     if (g_input_bid > 0) _ = imp.xfer_buffer_release(g_input_bid);
     if (g_grid_bid > 0) _ = imp.xfer_buffer_release(g_grid_bid);
     g_ui.deinit();

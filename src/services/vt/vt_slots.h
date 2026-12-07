@@ -231,9 +231,9 @@ typedef struct {
 /* Serve VT_PTY_INPUT_REQ for `requester_context_id`: the vt_pty_input_t at
  * `offset` of `buffer`, sent with `size`, names the slot, and only its owner
  * may type into it. Its bytes go through the slot's line discipline as serial
- * input does, at most VT_PTY_INPUT_MAX of them; a read that fails part-way
- * leaves the bytes before it fed. Returns WASMOS_OK with *out_taken bytes fed,
- * or the vt code to answer with. */
+ * input does, at most VT_PTY_INPUT_MAX of them, all or none: the bytes are
+ * read whole before any is fed, so a refused request typed nothing. Returns WASMOS_OK with
+ * *out_taken bytes fed, or the vt code to answer with. */
 int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfer_t* xfer,
                        uint32_t requester_context_id, int32_t buffer, int32_t offset, int32_t size,
                        uint32_t* out_taken);

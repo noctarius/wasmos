@@ -35,7 +35,9 @@
  * it announces lie within the size the request was sent with, at an offset
  * the buffer calls can address. Its bytes go through the slot's line
  * discipline like serial input: a typed line is echoed into the slot and wakes
- * its reader when Enter queues it.
+ * its reader when Enter queues it. A request is fed whole, up to
+ * VT_PTY_INPUT_MAX bytes, or not at all: one whose bytes cannot all be read
+ * types nothing.
  *
  * A grid buffer is attached only with a header of the right magic and
  * version, a header_size that holds the header, and a geometry within the
@@ -692,6 +694,116 @@ static void test_pseudo_input_goes_through_the_line_discipline(void) {
     vt_slots_destroy(&slots);
 }
 
+/* A master's transfer buffers as the vt sees them through vt_pty_xfer_t. A
+ * buffer answers reads and writes within its size. */
+#define FAKE_BUFFERS 3
+#define FAKE_BUFFER_BYTES 65536u
+
+typedef struct {
+    uint8_t bytes[FAKE_BUFFER_BYTES];
+    uint32_t size;
+} fake_buffer_t;
+
+static fake_buffer_t g_fake[FAKE_BUFFERS];
+
+static fake_buffer_t* fake_get(int32_t buffer) {
+    if (buffer < 1 || buffer > FAKE_BUFFERS || g_fake[buffer - 1].size == 0u) {
+        return NULL;
+    }
+    return &g_fake[buffer - 1];
+}
+
+static int fake_read(void* user, int32_t buffer, void* dst, uint32_t len, int32_t offset) {
+    (void)user;
+    fake_buffer_t* b = fake_get(buffer);
+    if (!b || offset < 0 || (uint64_t)offset + len > b->size) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    memcpy(dst, b->bytes + offset, len);
+    return 0;
+}
+
+static int fake_write(void* user, int32_t buffer, const void* src, uint32_t len, int32_t offset) {
+    (void)user;
+    fake_buffer_t* b = fake_get(buffer);
+    if (!b || offset < 0 || (uint64_t)offset + len > b->size) {
+        return WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    }
+    memcpy(b->bytes + offset, src, len);
+    return 0;
+}
+
+static const vt_pty_xfer_t g_fake_xfer = {fake_read, fake_write, NULL};
+
+static fake_buffer_t* fake_reset(int32_t buffer, uint32_t size) {
+    fake_buffer_t* b = &g_fake[buffer - 1];
+    memset(b, 0, sizeof(*b));
+    b->size = size;
+    return b;
+}
+
+/* Put an input descriptor for `slot` with `len` bytes of `fill` at offset 0
+ * of `buffer`; returns the size to send it with. */
+static int32_t fake_put_input(int32_t buffer, uint32_t slot, uint32_t len, uint8_t fill) {
+    fake_buffer_t* b = fake_reset(buffer, 4096u);
+    vt_pty_input_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.slot = slot;
+    hdr.len = len;
+    memcpy(b->bytes, &hdr, sizeof(hdr));
+    memset(b->bytes + sizeof(hdr), fill, len);
+    return (int32_t)(sizeof(hdr) + len);
+}
+
+static uint32_t queued_bytes(vt_slot_t* slot) {
+    uint32_t n = 0;
+    uint8_t ch = 0;
+    while (vt_ldisc_pop(&slot->tty, &ch) == 0) {
+        n++;
+    }
+    return n;
+}
+
+static void test_a_request_whose_read_fails_feeds_nothing(void) {
+    /* Regression: #404. The vt read a master's input in 64-byte chunks and fed
+     * each to the line discipline before reading the next; a read that failed
+     * after the first chunk answered PTY_BAD_INPUT without the count already
+     * fed, so the master could not know a prefix -- possibly a whole command
+     * line -- had been typed, and a retry typed it twice. */
+    vt_slots_t slots;
+    init_fixed(&slots);
+    vt_slot_t* slot = vt_slots_open_pseudo(&slots, VT_TEST_MASTER, NULL);
+    CHECK(slot != NULL, "open");
+    if (!slot) {
+        vt_slots_destroy(&slots);
+        return;
+    }
+    vt_ldisc_t ld = {NULL, NULL, NULL};
+    int32_t size = fake_put_input(1, slot->number, 200u, (uint8_t)'a');
+    /* The buffer ends 100 bytes into the 200 the descriptor announces. */
+    g_fake[0].size = (uint32_t)sizeof(vt_pty_input_t) + 100u;
+    uint32_t taken = 99u;
+    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_MASTER, 1, 0, size, &taken) ==
+              WASMOS_ERR_VT_PTY_BAD_INPUT,
+          "a failed read refuses the request");
+    CHECK(taken == 0u, "and takes nothing");
+    CHECK(queued_bytes(slot) == 0u, "no byte reached the slot");
+
+    size = fake_put_input(1, slot->number, 200u, (uint8_t)'b');
+    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_MASTER, 1, 0, size, &taken) ==
+                  WASMOS_OK &&
+              taken == 200u,
+          "a readable request is taken whole");
+    CHECK(queued_bytes(slot) == 200u, "and fed");
+
+    size = fake_put_input(1, slot->number, VT_PTY_INPUT_MAX + 50u, (uint8_t)'c');
+    CHECK(vt_slots_pty_input(&slots, &ld, &g_fake_xfer, VT_TEST_MASTER, 1, 0, size, &taken) ==
+                  WASMOS_OK &&
+              taken == VT_PTY_INPUT_MAX,
+          "a longer one is taken up to the bound");
+    vt_slots_destroy(&slots);
+}
+
 static vt_pty_grid_header_t grid_header(uint16_t cols, uint16_t rows) {
     vt_pty_grid_header_t h;
     memset(&h, 0, sizeof(h));
@@ -852,6 +964,7 @@ int main(void) {
     test_a_masters_end_closes_only_its_pseudo_slots();
     test_an_input_descriptor_must_fit_its_size();
     test_pseudo_input_goes_through_the_line_discipline();
+    test_a_request_whose_read_fails_feeds_nothing();
     test_a_grid_header_is_checked();
     test_attaching_re_lays_the_slot();
     test_output_asks_for_one_dirty_until_the_fetch();

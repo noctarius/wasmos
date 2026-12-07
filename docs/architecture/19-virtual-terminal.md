@@ -901,8 +901,11 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   `src/services/vt/vt_ldisc.c`. The slot is named in the descriptor, not in an
   argument. One request feeds at most 256 bytes (one input queue), so a master
   cannot hold the vt; the reply's `arg0` says how many were taken and the
-  master sends the rest again. A descriptor whose bytes do not fit the size it
-  was sent with, or a buffer the vt cannot read, fails with `PTY_BAD_INPUT`.
+  master sends the rest again. A request is taken whole or not at all: the vt
+  reads the bytes it takes before feeding any of them, so a request that fails
+  typed nothing and is safe to resend. A descriptor whose bytes do not fit the
+  size it was sent with, or a buffer the vt cannot read, fails with
+  `PTY_BAD_INPUT`.
 - **Spawning.** The master starts the shell with `PROC_IPC_SPAWN_WATCHED`
   (doc 09, "Watched Spawn"): the descriptor's `tty` pins the shell to slot N and
   the master learns of its end from `PROC_IPC_CHILD_EXITED`. The process manager

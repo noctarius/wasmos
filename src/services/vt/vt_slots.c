@@ -368,9 +368,6 @@ void vt_slot_pty_fill_header(const vt_slot_t* slot, vt_pty_grid_header_t* hdr) {
     hdr->generation = slot->pty_generation;
 }
 
-/* Bytes per read of a master's input buffer. */
-#define VT_PTY_INPUT_CHUNK 64u
-
 int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfer_t* xfer,
                        uint32_t requester_context_id, int32_t buffer, int32_t offset, int32_t size,
                        uint32_t* out_taken) {
@@ -391,25 +388,17 @@ int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfe
     if (!slot) {
         return status;
     }
-    /* vt_pty_input_check bounded offset + size by INT32_MAX, so every offset
-     * below fits the buffer call's int32. */
-    int32_t bytes_at = offset + (int32_t)sizeof(hdr);
-    uint8_t chunk[VT_PTY_INPUT_CHUNK];
+    /* The bytes are read whole before any is fed, so a request either types
+     * all it is answered for or nothing. vt_pty_input_check bounded
+     * offset + size by INT32_MAX, so the offset fits the buffer call's int32. */
+    uint8_t bytes[VT_PTY_INPUT_MAX];
     uint32_t want = hdr.len < VT_PTY_INPUT_MAX ? hdr.len : VT_PTY_INPUT_MAX;
-    uint32_t done = 0;
-    while (done < want) {
-        uint32_t n = want - done;
-        if (n > VT_PTY_INPUT_CHUNK) {
-            n = VT_PTY_INPUT_CHUNK;
-        }
-        if (xfer->read(xfer->user, buffer, chunk, n, bytes_at + (int32_t)done) != 0) {
-            *out_taken = done;
-            return WASMOS_ERR_VT_PTY_BAD_INPUT;
-        }
-        vt_slot_input(ld, slot, chunk, n);
-        done += n;
+    if (want != 0u &&
+        xfer->read(xfer->user, buffer, bytes, want, offset + (int32_t)sizeof(hdr)) != 0) {
+        return WASMOS_ERR_VT_PTY_BAD_INPUT;
     }
-    *out_taken = done;
+    vt_slot_input(ld, slot, bytes, want);
+    *out_taken = want;
     return WASMOS_OK;
 }
 

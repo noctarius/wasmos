@@ -199,7 +199,7 @@ endpoint-scoped and may repeat across subsystems.
 |---|---|---|---|
 | `MOUSE_IPC_SUBSCRIBE_REQ` | 0x810 | req |  |
 | `MOUSE_IPC_SUBSCRIBE_RESP` | 0x890 | resp |  |
-| `MOUSE_IPC_MOVE_NOTIFY` | 0x811 | notify | arg0=dx (signed 8-bit in low byte), arg1=dy (signed 8-bit in low byte), arg2=buttons (bit0=left bit1=right bit2=middle), arg3=flags reserved.  |
+| `MOUSE_IPC_MOVE_NOTIFY` | 0x811 | notify | arg0=dx (signed 8-bit in low byte), arg1=dy (signed 8-bit in low byte), arg2=buttons (bit0=left bit1=right bit2=middle), arg3=wheel (signed 8-bit in low byte, notches; positive = rotated away from the user, evdev REL_WHEEL's sense; 0 for a mouse without one).  |
 
 ## rtc (0x820–0x8FF)
 

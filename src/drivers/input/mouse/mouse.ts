@@ -84,6 +84,12 @@ let g_mouse_ep: i32 = -1;
 let g_packet_state: i32 = 0;
 let g_packet0: i32 = 0;
 let g_packet1: i32 = 0;
+let g_packet2: i32 = 0;
+/* Bytes per movement packet: 3, or 4 once the device answered the
+ * IntelliMouse handshake (initMouseDevice) and reports its wheel in the 4th. */
+let g_packet_size: i32 = 3;
+/* PS/2 device ID of a mouse in IntelliMouse (wheel) mode. */
+const MOUSE_ID_INTELLIMOUSE: i32 = 3;
 const g_subscribers: StaticArray<i32> = new StaticArray<i32>(MAX_SUBSCRIBERS);
 
 // --------------------------------------------------------------- suspensions
@@ -128,11 +134,11 @@ function addSubscriber(ep: i32): i32 {
 
 /* One-way notifications: no reply is expected, so they carry no request id and
  * need no intent. */
-function notifySubscribers(dx: i32, dy: i32, buttons: i32): void {
+function notifySubscribers(dx: i32, dy: i32, buttons: i32, wheel: i32): void {
     for (let i = 0; i < MAX_SUBSCRIBERS; ++i) {
         const ep = unchecked(g_subscribers[i]);
         if (ep >= 0) {
-            ipc_send(ep, g_mouse_ep, MOUSE_IPC_MOVE_NOTIFY, 0, dx, dy, buttons, 0);
+            ipc_send(ep, g_mouse_ep, MOUSE_IPC_MOVE_NOTIFY, 0, dx, dy, buttons, wheel);
         }
     }
 }
@@ -272,11 +278,35 @@ function initMouseDevice(): void {
      * delay their ACKs, and mouse support must never block system bootstrap. */
     sendMouseCommand(0xf6);
     readAuxAck(4096);
+
+    /* IntelliMouse handshake: setting the sample rate to 200, 100, 80 in turn
+     * makes a wheel mouse switch to 4-byte packets and answer Get Device ID
+     * (0xF2) with 3; any other mouse keeps answering 0 and 3-byte packets.
+     * Fail-open like the rest: without the answer the packets stay 3 bytes. */
+    setSampleRate(200);
+    setSampleRate(100);
+    setSampleRate(80);
+    sendMouseCommand(0xf2);
+    if (readAuxAck(4096) == 0xfa && readAuxAck(4096) == MOUSE_ID_INTELLIMOUSE) {
+        g_packet_size = 4;
+    }
+    /* The rate the handshake left set; streaming starts from here. */
+    setSampleRate(100);
+
     sendMouseCommand(0xf4);
     readAuxAck(4096);
 }
 
-/** Accumulates the three-byte PS/2 packet and publishes a completed one. */
+/* Set Sample Rate (0xF3): the command and its argument each get an ACK. */
+function setSampleRate(rate: i32): void {
+    sendMouseCommand(0xf3);
+    readAuxAck(4096);
+    sendMouseCommand(rate);
+    readAuxAck(4096);
+}
+
+/** Accumulates a PS/2 packet (g_packet_size bytes) and publishes a completed
+ * one. */
 function handleAuxByte(byte: i32): void {
     if (g_packet_state == 0) {
         /* Packet sync: bit 3 must be set on the first byte. */
@@ -292,11 +322,19 @@ function handleAuxByte(byte: i32): void {
         g_packet_state = 2;
         return;
     }
+    if (g_packet_state == 2 && g_packet_size == 4) {
+        g_packet2 = byte;
+        g_packet_state = 3;
+        return;
+    }
 
     g_packet_state = 0;
     const p0 = g_packet0;
     const p1 = g_packet1;
-    const p2 = byte;
+    const p2 = g_packet_size == 4 ? g_packet2 : byte;
+    /* IntelliMouse's 4th byte is the wheel, two's complement, positive toward
+     * the user; the notify counts away from the user (evdev REL_WHEEL). */
+    const wheel: i32 = g_packet_size == 4 ? -((byte << 24) >> 24) : 0;
 
     if ((p0 & 0xc0) != 0) {
         /* Overflow bits set: drop the packet. */
@@ -308,7 +346,7 @@ function handleAuxByte(byte: i32): void {
     const dx: i32 = (p1 << 24) >> 24;
     const dy: i32 = -((p2 << 24) >> 24);
     const buttons: i32 = p0 & 0x07;
-    notifySubscribers(dx, dy, buttons);
+    notifySubscribers(dx, dy, buttons, wheel);
 }
 
 /** The registry's reply is only useful if it reports success. */

@@ -978,7 +978,9 @@ subsystems:
         kind: notify
         doc: |
           arg0=dx (signed 8-bit in low byte), arg1=dy (signed 8-bit in low byte),
-          arg2=buttons (bit0=left bit1=right bit2=middle), arg3=flags reserved.
+          arg2=buttons (bit0=left bit1=right bit2=middle), arg3=wheel (signed
+          8-bit in low byte, notches; positive = rotated away from the user,
+          evdev REL_WHEEL's sense; 0 for a mouse without one).
 
   - name: rtc
     id: 12

@@ -722,7 +722,9 @@ const KBD_IPC_KEY_NOTIFY int32 = 0x801
 const MOUSE_IPC_SUBSCRIBE_REQ int32 = 0x810
 const MOUSE_IPC_SUBSCRIBE_RESP int32 = 0x890
 // arg0=dx (signed 8-bit in low byte), arg1=dy (signed 8-bit in low byte),
-// arg2=buttons (bit0=left bit1=right bit2=middle), arg3=flags reserved.
+// arg2=buttons (bit0=left bit1=right bit2=middle), arg3=wheel (signed
+// 8-bit in low byte, notches; positive = rotated away from the user,
+// evdev REL_WHEEL's sense; 0 for a mouse without one).
 const MOUSE_IPC_MOVE_NOTIFY int32 = 0x811
 
 // rtc (0x820..0x8FF)

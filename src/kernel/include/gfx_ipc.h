@@ -97,7 +97,8 @@ enum {
     GFX_EVENT_POINTER = 4,
     GFX_EVENT_CLOSE_REQUEST = 5,
     GFX_EVENT_RESIZE = 6,
-    GFX_EVENT_POINTER_GESTURE = 7
+    GFX_EVENT_POINTER_GESTURE = 7,
+    GFX_EVENT_WHEEL = 8
 };
 
 /* Pointer button identifiers.  Numbered from 1 so 0 stays available as "no button", which

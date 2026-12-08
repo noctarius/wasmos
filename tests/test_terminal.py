@@ -208,6 +208,35 @@ class TerminalTest(unittest.TestCase):
             f"--- tail ---\n{self.session.tail()}\n",
         )
 
+    def test_the_wheel_moves_the_view(self):
+        """The mouse wheel over the window views earlier output: a notch up
+        moves the view three lines back, a notch down returns. The pointer
+        starts at the screen's centre, inside the terminal's content.
+
+        Sorted after the paging case, whose `ps` filled the history."""
+        self._require_session()
+        mon = self.session.monitor
+        self.assertIsNotNone(mon, "the monitor is not connected")
+        mark = self.session.mark()
+        # The monitor's dz > 0 is the wheel turned up (away from the user).
+        mon.hmp("mouse_move 0 0 1")
+        self.assertTrue(
+            self.session.expect_from(
+                mark, re.compile(rb"\[terminal\] view 3\r?\n"), timeout_s=20
+            ),
+            f"a wheel notch up did not view three lines back\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        mark = self.session.mark()
+        mon.hmp("mouse_move 0 0 -1")
+        self.assertTrue(
+            self.session.expect_from(
+                mark, re.compile(rb"\[terminal\] view 0\r?\n"), timeout_s=20
+            ),
+            f"a wheel notch down did not return to the live screen\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
     def test_typing_exit_ends_the_session(self):
         """`exit` ends the window's shell and the session with it; the serial
         console's shell, on a fixed slot, refuses it and keeps running.

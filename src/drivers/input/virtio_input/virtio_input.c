@@ -5,9 +5,11 @@
  *
  *   - a device that reports relative axes (EV_REL) is a MOUSE. The instance
  *     registers "mouse" and speaks the PS/2 mouse driver's protocol: each
- *     SYN_REPORT becomes MOUSE_IPC_MOVE_NOTIFY (dx, dy, buttons), split into
- *     steps of at most 127 per axis because the notify carries signed 8-bit
- *     deltas. evdev's REL_Y grows downwards, which is the protocol's direction.
+ *     SYN_REPORT becomes MOUSE_IPC_MOVE_NOTIFY (dx, dy, buttons, wheel), split
+ *     into steps of at most 127 per axis because the notify carries signed
+ *     8-bit deltas. evdev's REL_Y grows downwards, which is the protocol's
+ *     direction, and REL_WHEEL is positive away from the user, which is the
+ *     protocol's sense too.
  *   - a device that reports keys (EV_KEY) and no relative axes is a KEYBOARD.
  *     The instance registers "kbd" and speaks the PS/2 keyboard driver's
  *     protocol: each key event becomes KBD_IPC_KEY_NOTIFY carrying the PS/2
@@ -313,9 +315,9 @@ failed:
 // ------------------------------------------------------------------ clients
 
 static int32_t vin_send_notify(void* user, int32_t ep, int32_t type, int32_t a0, int32_t a1,
-                               int32_t a2) {
+                               int32_t a2, int32_t a3) {
     (void)user;
-    return wasmos_ipc_send(ep, g_ep, type, 0, a0, a1, a2, 0);
+    return wasmos_ipc_send(ep, g_ep, type, 0, a0, a1, a2, a3);
 }
 
 /* KBD_IPC_SUBSCRIBE_REQ / MOUSE_IPC_SUBSCRIBE_REQ: arg0 of the reply is 0 when

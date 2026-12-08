@@ -141,7 +141,12 @@ enum {
      * GFX_POINTER_BUTTON_*, and gesture is one of GFX_POINTER_GESTURE_*.
      * This is the higher-level app-facing pointer contract for click/down/up
      * and drag lifecycle events. */
-    GFX_EVENT_POINTER_GESTURE = 7
+    GFX_EVENT_POINTER_GESTURE = 7,
+    /* arg2=window_id, arg3=gfx_wheel_event_pack(x, y, notches) where x/y are
+     * the content-local coordinates of the pointer and notches is the signed
+     * wheel travel, positive rotated away from the user (scroll up). Sent to
+     * the window whose content is under the pointer. */
+    GFX_EVENT_WHEEL = 8
 };
 
 /* Which button a GFX_EVENT_POINTER_GESTURE is about; 0 is reserved for "no
@@ -230,6 +235,23 @@ static inline uint32_t gfx_pointer_gesture_button(uint32_t packed) {
 }
 static inline uint32_t gfx_pointer_gesture_kind(uint32_t packed) {
     return (packed >> 28) & 0xFu;
+}
+
+/* Pack/unpack the GFX_EVENT_WHEEL arg3 word: x in bits 0..11, y in bits
+ * 12..23, the signed notch count in bits 24..31 (two's complement, -128..127).
+ * Same 12-bit coordinate wrapping. */
+static inline uint32_t gfx_wheel_event_pack(uint32_t x, uint32_t y, int32_t notches) {
+    return (x & 0xFFFu) | ((y & 0xFFFu) << 12) | (((uint32_t)notches & 0xFFu) << 24);
+}
+
+static inline uint32_t gfx_wheel_event_x(uint32_t packed) {
+    return packed & 0xFFFu;
+}
+static inline uint32_t gfx_wheel_event_y(uint32_t packed) {
+    return (packed >> 12) & 0xFFFu;
+}
+static inline int32_t gfx_wheel_event_notches(uint32_t packed) {
+    return (int32_t)(int8_t)(uint8_t)(packed >> 24);
 }
 
 #endif

@@ -14,8 +14,9 @@
  *
  * A canvas takes keyboard focus like a text input: when it is clicked, or when
  * the application gives it focus (ui_component_focus). Keys then go to its key
- * callback. A canvas repaints when the window does; an application whose
- * content changed calls ui_mark_dirty().
+ * callback. The mouse wheel turned over a canvas goes to its wheel callback
+ * (ui_component_set_canvas_wheel), focused or not. A canvas repaints when the window does; an
+ * application whose content changed calls ui_mark_dirty().
  *
  * Included by libui.h after the core and the text helpers. */
 
@@ -31,6 +32,17 @@ static inline int32_t ui_component_set_canvas(ui_context_t* ctx, int32_t id,
     d->paint = paint;
     d->key = key;
     d->user = user;
+    return 0;
+}
+
+/* Install `wheel` (NULL removes it) on canvas `id`; it gets the canvas's
+ * `user`. Returns 0, or -1 when `id` is not a canvas. */
+static inline int32_t ui_component_set_canvas_wheel(ui_context_t* ctx, int32_t id,
+                                                    ui_canvas_wheel_cb_t wheel) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_CANVAS || !c->component_data)
+        return -1;
+    ((ui_canvas_data_t*)c->component_data)->wheel = wheel;
     return 0;
 }
 
@@ -82,6 +94,23 @@ static inline void ui_canvas_handle_key(ui_context_t* ctx, ui_component_t* c, ui
     const ui_canvas_data_t* d = (const ui_canvas_data_t*)c->component_data;
     if (d && d->key)
         d->key(ctx, c->id, key, ctx->key_flags, d->user);
+}
+
+/* libui.h defines it after including this header. */
+static inline int32_t ui_find_component_at(ui_context_t* ctx, int32_t id, int32_t x, int32_t y);
+
+/* GFX_EVENT_WHEEL at window coordinates (x, y): the wheel callback of the
+ * canvas there, if it has one. */
+static inline void ui_canvas_handle_wheel(ui_context_t* ctx, int32_t x, int32_t y,
+                                          int32_t notches) {
+    if (notches == 0)
+        return;
+    ui_component_t* c = ui_component_by_id(ctx, ui_find_component_at(ctx, ctx->root_id, x, y));
+    if (!c || c->type != UI_COMPONENT_CANVAS)
+        return;
+    const ui_canvas_data_t* d = (const ui_canvas_data_t*)c->component_data;
+    if (d && d->wheel)
+        d->wheel(ctx, c->id, notches, d->user);
 }
 
 #endif /* WASMOS_LIBUI_CANVAS_H */

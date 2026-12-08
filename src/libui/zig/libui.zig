@@ -61,6 +61,7 @@ extern fn libui_zig_face_ascent(ctx: *const anyopaque, face: ?*const Face) callc
 
 extern fn libui_zig_create_canvas(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_set_canvas(ctx: *anyopaque, id: i32, paint: ?PaintCallback, key: ?KeyCallback, user: ?*anyopaque) callconv(.c) i32;
+extern fn libui_zig_set_canvas_wheel(ctx: *anyopaque, id: i32, wheel: ?WheelCallback) callconv(.c) i32;
 extern fn libui_zig_focus(ctx: *anyopaque, id: i32) callconv(.c) i32;
 extern fn libui_zig_fill(ctx: *anyopaque, x: i32, y: i32, w: i32, h: i32, color: u32, clip: Rect) callconv(.c) void;
 extern fn libui_zig_draw_text(ctx: *anyopaque, face: ?*const Face, x: i32, y: i32, text: [*:0]const u8, color: u32, clip: Rect) callconv(.c) void;
@@ -124,6 +125,10 @@ pub const PaintCallback = *const fn (ctx: *anyopaque, id: i32, bounds: Rect, cli
 /// GFX_EVENT_KEY code; decode it with keyChar and keyScancode. `flags` is the
 /// event's KeyFlag word.
 pub const KeyCallback = *const fn (ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) callconv(.c) void;
+
+/// The mouse wheel turned with the pointer over the canvas. `notches` is
+/// signed, positive rotated away from the user (scroll up).
+pub const WheelCallback = *const fn (ctx: *anyopaque, id: i32, notches: i32, user: ?*anyopaque) callconv(.c) void;
 
 /// The flags word of a key event (libui's UI_KEY_FLAG_*). The character in
 /// the key code is decoded without regard to Ctrl, so Ctrl+C arrives as 'c'
@@ -371,6 +376,12 @@ pub const Context = struct {
     /// `id`; `user` must outlive the context. False when `id` is not a canvas.
     pub fn setCanvas(self: *Context, id: i32, paint: ?PaintCallback, key: ?KeyCallback, user: ?*anyopaque) bool {
         return libui_zig_set_canvas(self.handle, id, paint, key, user) == 0;
+    }
+
+    /// Install `wheel` (null removes it) on canvas `id`; it gets the `user`
+    /// setCanvas installed. False when `id` is not a canvas.
+    pub fn setCanvasWheel(self: *Context, id: i32, wheel: ?WheelCallback) bool {
+        return libui_zig_set_canvas_wheel(self.handle, id, wheel) == 0;
     }
 
     /// Give component `id` keyboard focus, or clear focus with 0. False for an

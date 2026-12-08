@@ -36,7 +36,8 @@
 /// character rather than one per distinct line.
 ///
 /// Shift+Page Up and Shift+Page Down page through the output that scrolled off
-/// the screen, which the vt keeps per pseudo slot: every fetch names a view,
+/// the screen, and the mouse wheel moves through it WHEEL_LINES lines a notch;
+/// the vt keeps it per pseudo slot: every fetch names a view,
 /// the number of lines back from the live screen, and the vt answers with the
 /// view it applied (it stops at the oldest line it kept). The view counts from
 /// the live screen, so output arriving while it is paged back moves what it
@@ -147,6 +148,9 @@ const WINDOW_H: i32 = CANVAS_H + 2 * ROOT_PAD;
 /// tallest grid's and clipped by the window; the rows that fit are counted
 /// from the window's height.
 const CANVAS_LAYOUT_H: i32 = @as(i32, grid.MAX_ROWS) * FONT_PX;
+
+/// Lines one wheel notch moves the view.
+const WHEEL_LINES: i32 = 3;
 
 const COLOR_BG: u32 = grid.palette[0];
 /// The block cursor; the glyph under it is drawn in the cell's background.
@@ -390,6 +394,16 @@ fn onKey(ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) call
     @memcpy(g_input_queue[g_input_len .. g_input_len + bytes.len], bytes);
     g_input_len += bytes.len;
     sendInput();
+}
+
+/// The wheel over the canvas: a notch away from the user views WHEEL_LINES
+/// lines further back, one toward the user that many forward.
+fn onWheel(ctx: *anyopaque, id: i32, notches: i32, user: ?*anyopaque) callconv(.c) void {
+    _ = ctx;
+    _ = id;
+    _ = user;
+    g_view = @max(g_view + notches * WHEEL_LINES, 0);
+    fetch();
 }
 
 /// Feed the queued bytes to the slot, unless a request is already in flight
@@ -659,6 +673,7 @@ pub fn main() u8 {
     const canvas = g_ui.createCanvas() catch return 1;
     g_ui.style(canvas, .{ .bg = COLOR_BG, .preferred_h = CANVAS_LAYOUT_H });
     _ = g_ui.setCanvas(canvas, onPaint, onKey, null);
+    _ = g_ui.setCanvasWheel(canvas, onWheel);
     g_ui.appendChild(root, canvas);
     _ = g_ui.focus(canvas);
 

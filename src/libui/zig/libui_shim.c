@@ -706,6 +706,10 @@ int32_t libui_zig_set_canvas(void* ctx, int32_t id, ui_canvas_paint_cb_t paint,
     return ui_component_set_canvas((ui_context_t*)ctx, id, paint, key, user);
 }
 
+int32_t libui_zig_set_canvas_wheel(void* ctx, int32_t id, ui_canvas_wheel_cb_t wheel) {
+    return ui_component_set_canvas_wheel((ui_context_t*)ctx, id, wheel);
+}
+
 int32_t libui_zig_focus(void* ctx, int32_t id) {
     return ui_component_focus((ui_context_t*)ctx, id);
 }

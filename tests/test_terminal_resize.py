@@ -1,4 +1,5 @@
-"""Resizing the terminal window again and again leaves the system running.
+"""Resizing the terminal window again and again leaves the system running, and
+closing it ends the session.
 
 Each resize hands libui a surface of the new size: it maps a fresh transfer
 buffer into the terminal's linear memory as a window and unmaps the old one.
@@ -37,6 +38,13 @@ surface higher. After a handful of drags the reservation ran out: the log
 flooded with "[warp] xfer unmap: slot page re-commit failed" and "Could not
 extend linear memory", and the churn took down the critical fs-tmpfs unit,
 which halted the whole system.
+
+Closing: a click on the close button in the title bar's right end asks the
+terminal to close (GFX_EVENT_CLOSE_REQUEST). The terminal logs it ("[terminal]
+window closed: run 0, close requested"), closes its slot and ends. The vt
+frees the slot and hangs up its reader, which is the only thing that ends the
+shell, so the shell leaving `ps` shows the slot was closed (doc 19, "Close").
+A process the shell started outlives the session.
 
 Why this test needs a DISPLAY: the terminal opens a compositor window, and
 without a framebuffer the compositor has none to give it. `display = "none"`
@@ -79,6 +87,13 @@ MOUSE_STEP = 16
 AIM_ROUNDS = 8
 # Drags allowed for one resize whose input the guest may have dropped.
 DRAG_ATTEMPTS = 3
+CLOSE_REQUESTED = re.compile(
+    rb"\[terminal\] window closed: run 0, close requested\r?\n"
+)
+# gfx_compositor window_close_rect: a 14-pixel square 3 pixels inside the
+# outer right edge, centred in the 24-pixel title bar; aim at its middle.
+CLOSE_FROM_RIGHT = 9
+CLOSE_FROM_TOP = 12
 # Where a failure leaves its screendump (CI uploads it); unset keeps none.
 EVIDENCE = os.environ.get("WASMOS_TEST_EVIDENCE", "")
 # gfx_compositor draw_cursor_overlay: a triangle with its tip at the pointer,
@@ -100,6 +115,23 @@ FAILURES = (
 def ps_row(pid: int, name: str) -> "re.Pattern[bytes]":
     """A `ps` table row for `pid` named `name`: the pid first, the name last."""
     return re.compile(rb"(?m)^\s*%d\s+\d+\s.*\s%s\r?$" % (pid, name.encode()))
+
+
+def ps_child(ppid: int, name: str) -> "re.Pattern[bytes]":
+    """A `ps` table row for a process named `name` whose parent is `ppid`."""
+    return re.compile(rb"(?m)^\s*\d+\s+%d\s.*\s%s\r?$" % (ppid, name.encode()))
+
+
+def ps_named(name: str) -> "re.Pattern[bytes]":
+    """A `ps` table row for any process named `name`."""
+    return re.compile(rb"(?m)^\s*\d+\s+\d+\s.*\s%s\r?$" % name.encode())
+
+
+def sendkey_names(text: str) -> list:
+    """The monitor's sendkey names that type `text` (lower case, space, '_'
+    and newline)."""
+    special = {" ": "spc", "\n": "ret", "_": "shift-minus"}
+    return [special.get(ch, ch) for ch in text]
 
 
 def read_ppm(path: str):
@@ -373,6 +405,91 @@ class TerminalResizeTest(unittest.TestCase):
             ),
             f"the terminal's shell (pid {self.shell_pid}) is gone\n"
             f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def _ps(self) -> bytes:
+        """One `ps` listing, read up to the next prompt."""
+        listed = self.session.send_command("ps", timeout_s=20)
+        self.session.expect_from(listed, b"wamos> ", timeout_s=20)
+        return bytes(self.session.buf[listed:])
+
+    def test_the_close_button_ends_the_session(self):
+        """A click on the close button ends the terminal and its shell; a
+        process the shell started keeps running.
+
+        Sorted after the resize case, whose window it closes: the command is
+        typed after the drags.
+
+        Regression: #430 -- the compositor delivered the press on the resize
+        handle to the window's content as well. It landed on the terminal's
+        root panel beside the grid, which takes no keys, so libui cleared
+        keyboard focus: after a resize, nothing typed reached the shell."""
+        self.assertGreater(
+            self.shell_pid,
+            0,
+            f"the terminal never reported its session\n--- tail ---\n{self.session.tail()}\n",
+        )
+        mon = self.session.monitor
+        self.assertIsNotNone(mon, "the monitor is not connected")
+
+        for name in sendkey_names("spawn linmem_hold\n"):
+            mon.hmp(f"sendkey {name}")
+            self.session._pump(0.1)
+        child = ps_child(self.shell_pid, "linmem-hold")
+        started = False
+        for _ in range(10):
+            if child.search(self._ps()):
+                started = True
+                break
+        self.assertTrue(
+            started,
+            f"ps shows no linmem-hold started by the shell (pid {self.shell_pid})\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+        self.trace = []
+        rect = self._window()
+        self.assertIsNotNone(rect, "no focused window on screen")
+        button = (rect[2] - CLOSE_FROM_RIGHT, rect[1] + CLOSE_FROM_TOP)
+        at = self._aim(*button)
+        self.assertEqual(
+            at,
+            button,
+            f"the pointer did not reach the close button of {rect}\n"
+            f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
+        )
+        mark = self.session.mark()
+        mon.hmp("mouse_button 1")
+        self.session._pump(0.1)
+        mon.hmp("mouse_button 0")
+        self.assertTrue(
+            self.session.expect_from(mark, CLOSE_REQUESTED, timeout_s=30),
+            f"the click did not close the window\n"
+            f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
+        )
+
+        listing = b""
+        for _ in range(10):
+            listing = self._ps()
+            if not ps_row(self.shell_pid, "cli").search(listing) and not ps_named(
+                "terminal"
+            ).search(listing):
+                break
+            self.session._pump(1.0)
+        self.assertIsNone(
+            ps_row(self.shell_pid, "cli").search(listing),
+            f"the shell (pid {self.shell_pid}) outlived its slot\n"
+            f"--- ps ---\n{listing.decode(errors='replace')}\n",
+        )
+        self.assertIsNone(
+            ps_named("terminal").search(listing),
+            f"the terminal outlived its window\n"
+            f"--- ps ---\n{listing.decode(errors='replace')}\n",
+        )
+        self.assertIsNotNone(
+            ps_named("linmem-hold").search(listing),
+            f"the shell's linmem-hold ended with the session\n"
+            f"--- ps ---\n{listing.decode(errors='replace')}\n",
         )
 
 

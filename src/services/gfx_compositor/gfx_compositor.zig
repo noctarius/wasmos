@@ -208,6 +208,13 @@ var g_next_z: u32 = 1;
 var g_focused_window_id: u32 = 0;
 var g_drag_window_id: u32 = 0;
 var g_resize_window_id: u32 = 0;
+// True from a left press the chrome takes (close, maximize, resize handle,
+// title bar) until that button is released. The resize handle lies inside the
+// content rect, so without it the press that starts a resize would also reach
+// the window as a content press. The left button's press and release belong
+// to the chrome: the window's pointer and gesture streams see the left button
+// up throughout, while other buttons and plain moves still reach it.
+var g_chrome_press: bool = false;
 var g_pointer_x: i32 = 0;
 var g_pointer_y: i32 = 0;
 var g_pointer_buttons: u32 = 0;
@@ -1566,6 +1573,7 @@ fn handle_mouse_press_transition(left_down_now: bool, left_down_prev: bool) void
             const hit_max = point_in_rect(g_pointer_x, g_pointer_y, window_max_hit_rect(g_windows[idx]));
             const hit_resize = point_in_rect(g_pointer_x, g_pointer_y, window_resize_rect(g_windows[idx]));
             const hit_title = point_in_rect(g_pointer_x, g_pointer_y, window_title_rect(g_windows[idx]));
+            g_chrome_press = hit_close or hit_max or hit_resize or hit_title;
             if (hit_close) {
                 const win = g_windows[idx];
                 g_drag_window_id = 0;
@@ -1772,8 +1780,12 @@ fn handle_mouse_notify(msg: *const c.nd_ipc_message_t) void {
     handle_mouse_drag(dx, dy, left_down_now);
     handle_mouse_press_transition(left_down_now, left_down_prev);
     g_pointer_buttons = buttons;
-    maybe_emit_pointer_event(dx, dy, buttons, prev_buttons);
-    maybe_emit_pointer_gestures(dx, dy, buttons, prev_buttons);
+    // The left button of a chrome press is hidden from the window; the other
+    // buttons keep their transitions, so a gesture they began still ends.
+    const window_mask: u32 = if (g_chrome_press) ~@as(u32, 0x1) else ~@as(u32, 0);
+    maybe_emit_pointer_event(dx, dy, buttons & window_mask, prev_buttons & window_mask);
+    maybe_emit_pointer_gestures(dx, dy, buttons & window_mask, prev_buttons & window_mask);
+    if (g_chrome_press and !left_down_now) g_chrome_press = false;
     maybe_emit_wheel(@bitCast(@as(u8, @truncate(msg.arg3))));
 }
 

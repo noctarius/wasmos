@@ -497,25 +497,42 @@ static int vt_pty_write_live(const vt_pty_xfer_t* xfer, const vt_slot_t* slot, u
                        (int32_t)(slot->pty_header_size + at * cols * (uint32_t)sizeof(vt_cell_t)));
 }
 
+/* A row of blank cells to pad history lines with. Static, not on the stack:
+ * the vt's shadow stack is 4 KiB (its link-time default), and a row of the
+ * widest grid is a third of it. */
+static vt_cell_t s_blank_row[VT_MAX_COLS];
+static int s_blank_row_ready;
+
 /* Write history line `back` (vt_history_line) cut or blank-padded to the
- * slot's width at view row `at`. Returns 0 or the xfer status. */
+ * slot's width at view row `at`. Returns 0, or -1 when a write failed. */
 static int vt_pty_write_history(const vt_pty_xfer_t* xfer, const vt_slot_t* slot, uint32_t back,
                                 uint32_t at) {
-    vt_cell_t row[VT_MAX_COLS];
+    if (!s_blank_row_ready) {
+        for (uint32_t c = 0; c < VT_MAX_COLS; ++c) {
+            s_blank_row[c] = (vt_cell_t){.ch = 0u, .fg = 15u, .bg = 0u, .attr = 0u, ._pad = 0u};
+        }
+        s_blank_row_ready = 1;
+    }
     const uint32_t cols = slot->tty.cols;
     const vt_history_line_t* line = vt_history_line(&slot->history, back);
     const uint32_t keep = line ? (line->cols < cols ? line->cols : cols) : 0u;
-    if (keep) {
-        memcpy(row, line->cells, keep * (uint32_t)sizeof(vt_cell_t));
+    const int32_t row_at =
+        (int32_t)(slot->pty_header_size + at * cols * (uint32_t)sizeof(vt_cell_t));
+    if (keep && xfer->write(xfer->user,
+                            slot->pty_grid_buffer,
+                            line->cells,
+                            keep * (uint32_t)sizeof(vt_cell_t),
+                            row_at) != 0) {
+        return -1;
     }
-    for (uint32_t c = keep; c < cols; ++c) {
-        row[c] = (vt_cell_t){.ch = 0u, .fg = 15u, .bg = 0u, .attr = 0u, ._pad = 0u};
+    if (keep < cols && xfer->write(xfer->user,
+                                   slot->pty_grid_buffer,
+                                   s_blank_row,
+                                   (cols - keep) * (uint32_t)sizeof(vt_cell_t),
+                                   row_at + (int32_t)(keep * (uint32_t)sizeof(vt_cell_t))) != 0) {
+        return -1;
     }
-    return xfer->write(xfer->user,
-                       slot->pty_grid_buffer,
-                       row,
-                       cols * (uint32_t)sizeof(vt_cell_t),
-                       (int32_t)(slot->pty_header_size + at * cols * (uint32_t)sizeof(vt_cell_t)));
+    return 0;
 }
 
 int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,

@@ -135,6 +135,7 @@ enum {
     WASMOS_ERR_LINMEM_NO_BASE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 3), /* the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it */
     WASMOS_ERR_LINMEM_MISALIGNED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 4), /* the window offset that was placed is not 4 KiB aligned, so it cannot be mapped by page. An invariant violation rather than a shortage -- the placement search only yields aligned offsets, so reaching this means the linear-memory base itself is unaligned */
     WASMOS_ERR_LINMEM_USER_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 5), /* the ring-3 USER-VA window over linear memory could not be synced or installed, so the guest would see a mapping the kernel's own alias does not agree with. Distinct from MAP, which is the kernel-side paging step: this one is the second, user-visible half that only ring-3 guests have */
+    WASMOS_ERR_LINMEM_UNTRACKED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 6), /* the kernel has no room left to record another window for this process. A window it could not record would be invisible to the overlap check, so a later placement could land on it; none is placed. Distinct from NO_WINDOW, which is a linear memory with no free range: this is a free range the kernel cannot account for */
     WASMOS_ERR_FS_BAD_ARGS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 1), /* invalid flags/args (len 0, bad access mode, reserved arg set) */
     WASMOS_ERR_FS_PATH_TOO_LONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 2), /* path length exceeds the path or xfer buffer */
     WASMOS_ERR_FS_BUFFER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 3), /* xfer-buffer read/write/size call failed */
@@ -547,6 +548,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_LINMEM_NO_BASE: return "linmem.NO_BASE";
     case WASMOS_ERR_LINMEM_MISALIGNED: return "linmem.MISALIGNED";
     case WASMOS_ERR_LINMEM_USER_WINDOW: return "linmem.USER_WINDOW";
+    case WASMOS_ERR_LINMEM_UNTRACKED: return "linmem.UNTRACKED";
     case WASMOS_ERR_FS_BAD_ARGS: return "fs.BAD_ARGS";
     case WASMOS_ERR_FS_PATH_TOO_LONG: return "fs.PATH_TOO_LONG";
     case WASMOS_ERR_FS_BUFFER: return "fs.BUFFER";
@@ -890,6 +892,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";
     case WASMOS_ERR_LINMEM_MISALIGNED: return "the window offset that was placed is not 4 KiB aligned, so it cannot be mapped by page. An invariant violation rather than a shortage -- the placement search only yields aligned offsets, so reaching this means the linear-memory base itself is unaligned";
     case WASMOS_ERR_LINMEM_USER_WINDOW: return "the ring-3 USER-VA window over linear memory could not be synced or installed, so the guest would see a mapping the kernel's own alias does not agree with. Distinct from MAP, which is the kernel-side paging step: this one is the second, user-visible half that only ring-3 guests have";
+    case WASMOS_ERR_LINMEM_UNTRACKED: return "the kernel has no room left to record another window for this process. A window it could not record would be invisible to the overlap check, so a later placement could land on it; none is placed. Distinct from NO_WINDOW, which is a linear memory with no free range: this is a free range the kernel cannot account for";
     case WASMOS_ERR_FS_BAD_ARGS: return "invalid flags/args (len 0, bad access mode, reserved arg set)";
     case WASMOS_ERR_FS_PATH_TOO_LONG: return "path length exceeds the path or xfer buffer";
     case WASMOS_ERR_FS_BUFFER: return "xfer-buffer read/write/size call failed";

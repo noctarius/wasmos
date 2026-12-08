@@ -103,6 +103,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_LINMEM_NO_BASE` | -0x00030003 | the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it |
 | `WASMOS_ERR_LINMEM_MISALIGNED` | -0x00030004 | the window offset that was placed is not 4 KiB aligned, so it cannot be mapped by page. An invariant violation rather than a shortage -- the placement search only yields aligned offsets, so reaching this means the linear-memory base itself is unaligned |
 | `WASMOS_ERR_LINMEM_USER_WINDOW` | -0x00030005 | the ring-3 USER-VA window over linear memory could not be synced or installed, so the guest would see a mapping the kernel's own alias does not agree with. Distinct from MAP, which is the kernel-side paging step: this one is the second, user-visible half that only ring-3 guests have |
+| `WASMOS_ERR_LINMEM_UNTRACKED` | -0x00030006 | the kernel has no room left to record another window for this process. A window it could not record would be invisible to the overlap check, so a later placement could land on it; none is placed. Distinct from NO_WINDOW, which is a linear memory with no free range: this is a free range the kernel cannot account for |
 
 ### `fs` (domain 4) — filesystem backend/VFS failures (was FS_ERR_*)
 

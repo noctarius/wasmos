@@ -39,6 +39,7 @@
 #include "wasm3/link_ipc.h"
 #include "sync/spinlock.h"
 #include "linmem_slots.h"
+#include "linmem_window_arena.h"
 
 #include "futex.h"
 
@@ -255,29 +256,63 @@ static void wasm_ipc_slots_init(void) {
     }
 }
 
-static void wasm_overlay_map_track(uint32_t pid, uint32_t overlay_id, uint32_t offset,
-                                   uint32_t size) {
+/* The overlay and DMA-region tables are fixed arrays (TODO(#272): growable storage).
+ * A window that is not recorded is invisible to wasm_linear_window_overlaps, so a later
+ * placement -- above all one reusing the window arena -- could land on it while it is
+ * live. Every placement therefore claims its entry BEFORE it places and is refused
+ * (WASMOS_ERR_LINMEM_UNTRACKED) when the table is full; the claimed entry has size 0,
+ * which the overlap checks ignore, until the placement records itself in it, and is
+ * given back on every path that does not.
+ *
+ * *_reserve: claim an entry for `pid`; 0 when the table is full.
+ * *_set: record the placed window in the claimed entry, or update an existing entry for
+ *   the same window and give the claimed one back.
+ * *_cancel: give back a claimed entry whose placement failed. */
+
+/* The overlay id of a claimed entry; every tracking-id namespace leaves it unused. */
+#define WASM_OVERLAY_PENDING_ID 0xFFFFFFFFu
+
+static wasm_overlay_map_t* wasm_overlay_map_reserve(uint32_t pid) {
+    wasm_overlay_map_t* claimed = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
-    wasm_overlay_map_t* empty = 0;
     for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
         wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
-        if (slot->valid && slot->pid == pid && slot->overlay_id == overlay_id &&
-            slot->offset == offset) {
+        if (!slot->valid) {
+            slot->pid = pid;
+            slot->overlay_id = WASM_OVERLAY_PENDING_ID;
+            slot->offset = 0;
+            slot->size = 0;
+            slot->valid = 1;
+            claimed = slot;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+    return claimed;
+}
+
+static void wasm_overlay_map_set(wasm_overlay_map_t* claimed, uint32_t overlay_id, uint32_t offset,
+                                 uint32_t size) {
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
+        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+        if (slot != claimed && slot->valid && slot->pid == claimed->pid &&
+            slot->overlay_id == overlay_id && slot->offset == offset) {
             slot->size = size;
+            claimed->valid = 0;
             ksync_spinlock_unlock(&g_wasm_window_lock);
             return;
         }
-        if (!empty && !slot->valid) {
-            empty = slot;
-        }
     }
-    if (empty) {
-        empty->pid = pid;
-        empty->overlay_id = overlay_id;
-        empty->offset = offset;
-        empty->size = size;
-        empty->valid = 1;
-    }
+    claimed->overlay_id = overlay_id;
+    claimed->offset = offset;
+    claimed->size = size;
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+}
+
+static void wasm_overlay_map_cancel(wasm_overlay_map_t* claimed) {
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    claimed->valid = 0;
     ksync_spinlock_unlock(&g_wasm_window_lock);
 }
 
@@ -311,31 +346,53 @@ static uint8_t wasm_overlay_map_overlaps_locked(uint32_t pid, uint32_t offset, u
     return 0;
 }
 
-static void wasm_dma_region_map_track(uint32_t pid, uint32_t offset, uint32_t size,
-                                      uint64_t phys_base, uint32_t pages) {
+/* A claimed entry has size 0 and no pages, so neither the overlap check nor the reap
+ * path's page release acts on it. */
+static wasm_dma_region_map_t* wasm_dma_region_map_reserve(uint32_t pid) {
+    wasm_dma_region_map_t* claimed = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
-    wasm_dma_region_map_t* empty = 0;
     for (uint32_t i = 0; i < WASM_DMA_REGION_MAP_SLOTS; ++i) {
         wasm_dma_region_map_t* slot = &g_wasm_dma_region_maps[i];
-        if (slot->valid && slot->pid == pid && slot->offset == offset) {
+        if (!slot->valid) {
+            slot->pid = pid;
+            slot->offset = 0;
+            slot->size = 0;
+            slot->pages = 0;
+            slot->phys_base = 0;
+            slot->valid = 1;
+            claimed = slot;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+    return claimed;
+}
+
+static void wasm_dma_region_map_set(wasm_dma_region_map_t* claimed, uint32_t offset, uint32_t size,
+                                    uint64_t phys_base, uint32_t pages) {
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    for (uint32_t i = 0; i < WASM_DMA_REGION_MAP_SLOTS; ++i) {
+        wasm_dma_region_map_t* slot = &g_wasm_dma_region_maps[i];
+        if (slot != claimed && slot->valid && slot->pid == claimed->pid && slot->offset == offset &&
+            slot->size != 0) {
             slot->size = size;
             slot->pages = pages;
             slot->phys_base = phys_base;
+            claimed->valid = 0;
             ksync_spinlock_unlock(&g_wasm_window_lock);
             return;
         }
-        if (!empty && !slot->valid) {
-            empty = slot;
-        }
     }
-    if (empty) {
-        empty->pid = pid;
-        empty->offset = offset;
-        empty->size = size;
-        empty->pages = pages;
-        empty->phys_base = phys_base;
-        empty->valid = 1;
-    }
+    claimed->offset = offset;
+    claimed->size = size;
+    claimed->pages = pages;
+    claimed->phys_base = phys_base;
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+}
+
+static void wasm_dma_region_map_cancel(wasm_dma_region_map_t* claimed) {
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    claimed->valid = 0;
     ksync_spinlock_unlock(&g_wasm_window_lock);
 }
 
@@ -379,6 +436,7 @@ void wasm3_release_pid(uint32_t pid) {
     if (pid == 0) {
         return;
     }
+    linmem_arena_release_pid(pid);
     /* phys_map windows live only in the process's own address space, which is
      * torn down with it; the records are all that is left to drop. */
     phys_map_window_release_pid(pid, 0);
@@ -1066,8 +1124,35 @@ m3ApiRawFunction(wasmos_block_buffer_write) {
     m3ApiReturn(0);
 }
 
-/* Choose a linear-memory offset for an overlay window: one page past everything
- * the module already has, growing linear memory to cover it.
+/* Accept callback of the window-arena lookup (linmem_window_arena.h): the
+ * window fits at `offset` when no window of the process overlaps it and its
+ * user range is page-aligned and writable. */
+typedef struct {
+    process_t* proc;
+    uint32_t size;
+} wasm_arena_probe_t;
+
+static int wasm_arena_accept(void* user, uint32_t offset) {
+    const wasm_arena_probe_t* probe = (const wasm_arena_probe_t*)user;
+    uint64_t virt = 0;
+    if (wasm_linear_window_overlaps(probe->proc->pid, offset, probe->size) ||
+        wasm_user_va_from_offset(probe->proc->context_id, offset, probe->size, &virt) != 0 ||
+        (virt & 0xFFFULL) != 0) {
+        return 0;
+    }
+    return mm_user_range_permitted(
+               probe->proc->context_id, virt, probe->size, MEM_REGION_FLAG_WRITE) == 0;
+}
+
+/* Choose a linear-memory offset for an overlay window: a free part of the
+ * process's window arena when one fits, else one page past everything the
+ * module already has, growing linear memory to cover it.
+ *
+ * The range a placement grew linear memory over is the window arena
+ * (linmem_window_arena.h): memory.grow never hands it to the guest, so a window
+ * unmapped there leaves room only windows use. Without it every window would
+ * land above all earlier ones, and a window remapped as it resizes would climb
+ * linear memory until a map failed (#418).
  *
  * Neither available check can see app data. wasm_linear_window_overlaps knows
  * only previously mapped windows, and mm_user_range_permitted(WRITE) PASSES
@@ -1095,6 +1180,23 @@ static wasmos_error_code_t wasm_linmem_place_overlay(IM3Runtime runtime, process
         return WASMOS_INVAL;
     }
     uint64_t mem_size = (uint64_t)m3_GetMemorySize(runtime);
+    if (region_bytes <= 0xFFFFFFFFULL) {
+        wasm_arena_probe_t probe = {proc, (uint32_t)region_bytes};
+        uint64_t va0 = 0;
+        const uint32_t bias = wasm_user_va_from_offset(proc->context_id, 0, 1, &va0) == 0
+                                  ? (uint32_t)(va0 & 0xFFFULL)
+                                  : 0u;
+        if (linmem_arena_find(proc->pid,
+                              (uint32_t)region_bytes,
+                              0x1000u,
+                              bias,
+                              wasm_arena_accept,
+                              &probe,
+                              out_off) == 0) {
+            return WASMOS_OK;
+        }
+    }
+    const uint64_t grown_from = mem_size;
     for (uint32_t attempt = 0; attempt < 16u; ++attempt) {
         uint64_t candidate = ((mem_size + 0xFFFULL) & ~0xFFFULL) + (uint64_t)attempt * 0x1000ULL;
         uint64_t required = candidate + region_bytes;
@@ -1127,6 +1229,10 @@ static wasmos_error_code_t wasm_linmem_place_overlay(IM3Runtime runtime, process
         if (mm_user_range_permitted(
                 proc->context_id, probe_virt, region_bytes, MEM_REGION_FLAG_WRITE) != 0) {
             continue;
+        }
+        if (mem_size > grown_from && mem_size <= 0xFFFFFFFFULL) {
+            /* A failed record only forgoes reuse of this range later. */
+            (void)linmem_arena_add(proc->pid, (uint32_t)grown_from, (uint32_t)mem_size);
         }
         *out_off = (uint32_t)candidate;
         return WASMOS_OK;
@@ -1179,9 +1285,14 @@ m3ApiRawFunction(wasmos_block_buffer_map) {
     }
 
     const uint64_t region_bytes = (uint64_t)WASM_BLOCK_BUFFER_SIZE_BYTES;
+    wasm_dma_region_map_t* tracked = wasm_dma_region_map_reserve(proc->pid);
+    if (!tracked) {
+        m3ApiReturn(WASMOS_ERR_LINMEM_UNTRACKED);
+    }
     uint64_t off64 = 0;
     uint32_t placed_off = 0;
     if (wasm_linmem_place_overlay(runtime, proc, region_bytes, &placed_off) != WASMOS_OK) {
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_KERNEL_NO_WINDOW);
     }
     off64 = (uint64_t)placed_off;
@@ -1191,6 +1302,7 @@ m3ApiRawFunction(wasmos_block_buffer_map) {
     if (wasm_user_va_from_offset(proc->context_id, off32, (uint32_t)region_bytes, &virt) != 0 ||
         mm_user_range_permitted(proc->context_id, virt, region_bytes, MEM_REGION_FLAG_WRITE) != 0 ||
         (virt & 0xFFFULL) != 0) {
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_KERNEL_NO_WINDOW);
     }
     if (mm_context_map_physical(proc->context_id,
@@ -1199,10 +1311,11 @@ m3ApiRawFunction(wasmos_block_buffer_map) {
                                 region_bytes,
                                 MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
                                     MEM_REGION_FLAG_USER) != 0) {
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_KERNEL_MAP_FAILED);
     }
 
-    wasm_dma_region_map_track(proc->pid, off32, (uint32_t)region_bytes, 0, 0);
+    wasm_dma_region_map_set(tracked, off32, (uint32_t)region_bytes, 0, 0);
     slot->map_offset = off32;
     m3ApiReturn((int32_t)off32);
 }
@@ -1259,9 +1372,14 @@ m3ApiRawFunction(wasmos_xfer_buffer_map) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NO_BACKING);
     }
     const uint64_t region_bytes = ((uint64_t)desc.size_bytes + 0xFFFULL) & ~0xFFFULL;
+    wasm_overlay_map_t* tracked = wasm_overlay_map_reserve(proc->pid);
+    if (!tracked) {
+        m3ApiReturn(WASMOS_ERR_LINMEM_UNTRACKED);
+    }
     uint64_t off64 = 0;
     uint32_t placed_off = 0;
     if (wasm_linmem_place_overlay(runtime, proc, region_bytes, &placed_off) != WASMOS_OK) {
+        wasm_overlay_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_CAPACITY_EXCEEDED);
     }
     off64 = (uint64_t)placed_off;
@@ -1271,6 +1389,7 @@ m3ApiRawFunction(wasmos_xfer_buffer_map) {
     if (wasm_user_va_from_offset(proc->context_id, off32, (uint32_t)region_bytes, &virt) != 0 ||
         mm_user_range_permitted(proc->context_id, virt, region_bytes, MEM_REGION_FLAG_WRITE) != 0 ||
         (virt & 0xFFFULL) != 0) {
+        wasm_overlay_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INTERNAL);
     }
     if (mm_context_map_physical(proc->context_id,
@@ -1279,9 +1398,10 @@ m3ApiRawFunction(wasmos_xfer_buffer_map) {
                                 region_bytes,
                                 MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
                                     MEM_REGION_FLAG_USER) != 0) {
+        wasm_overlay_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INTERNAL);
     }
-    wasm_overlay_map_track(proc->pid, track_id, off32, (uint32_t)region_bytes);
+    wasm_overlay_map_set(tracked, track_id, off32, (uint32_t)region_bytes);
     m3ApiReturn((int32_t)off32);
 }
 
@@ -2380,9 +2500,14 @@ m3ApiRawFunction(wasmos_region_alloc) {
     }
 
     uint64_t region_bytes = (uint64_t)(uint32_t)pages * 0x1000ULL;
+    wasm_dma_region_map_t* tracked = wasm_dma_region_map_reserve(proc->pid);
+    if (!tracked) {
+        m3ApiReturn(WASMOS_ERR_LINMEM_UNTRACKED);
+    }
     uint64_t phys_base = 0;
     int32_t reserve_rc = dma_region_reserve(proc->context_id, (uint32_t)pages, &phys_base);
     if (reserve_rc != WASMOS_ERR_NONE) {
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(reserve_rc);
     }
 
@@ -2396,6 +2521,7 @@ m3ApiRawFunction(wasmos_region_alloc) {
 
     if (!found) {
         dma_region_unreserve(proc->context_id, phys_base, (uint32_t)pages);
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_DMA_UNAVAILABLE);
     }
     /* Placement may have grown linear memory, so re-read the base and size
@@ -2404,6 +2530,7 @@ m3ApiRawFunction(wasmos_region_alloc) {
     mem_base = m3_GetMemory(runtime, &mem_size, 0);
     if (!mem_base || mem_size == 0) {
         dma_region_unreserve(proc->context_id, phys_base, (uint32_t)pages);
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_DMA_UNAVAILABLE);
     }
 
@@ -2413,6 +2540,7 @@ m3ApiRawFunction(wasmos_region_alloc) {
         mm_user_range_permitted(proc->context_id, virt, region_bytes, MEM_REGION_FLAG_WRITE) != 0 ||
         (virt & 0xFFFULL) != 0) {
         dma_region_unreserve(proc->context_id, phys_base, (uint32_t)pages);
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_DMA_INVALID);
     }
     if (mm_context_map_physical(proc->context_id,
@@ -2422,13 +2550,14 @@ m3ApiRawFunction(wasmos_region_alloc) {
                                 MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
                                     MEM_REGION_FLAG_USER) != 0) {
         dma_region_unreserve(proc->context_id, phys_base, (uint32_t)pages);
+        wasm_dma_region_map_cancel(tracked);
         m3ApiReturn(WASMOS_ERR_DMA_UNAVAILABLE);
     }
 
     /* The pages are already exclusively allocated from the PFA, so unlike
      * shared mappings they remain stable for the process lifetime without an
      * extra pin reference; wasm3_release_pid() returns them on reap. */
-    wasm_dma_region_map_track(proc->pid, off32, (uint32_t)region_bytes, phys_base, (uint32_t)pages);
+    wasm_dma_region_map_set(tracked, off32, (uint32_t)region_bytes, phys_base, (uint32_t)pages);
     __builtin_memcpy(mem_base + (uint32_t)out_phys_off, &phys_base, sizeof(uint64_t));
     m3ApiReturn(off32);
 }
@@ -2471,14 +2600,20 @@ m3ApiRawFunction(wasmos_phys_map) {
 
     uint32_t held = 0;
     if (!phys_map_window_find(proc->pid, phys, (uint64_t)(uint32_t)size, &held)) {
+        wasm_dma_region_map_t* tracked = wasm_dma_region_map_reserve(proc->pid);
+        if (!tracked) {
+            m3ApiReturn(WASMOS_ERR_LINMEM_UNTRACKED);
+        }
         uint32_t placed_off = 0;
         if (wasm_linmem_place_overlay(runtime, proc, region_bytes, &placed_off) != WASMOS_OK) {
+            wasm_dma_region_map_cancel(tracked);
             m3ApiReturn(WASMOS_ERR_KERNEL_NO_WINDOW);
         }
         uint64_t virt = 0;
         if (wasm_user_va_from_offset(proc->context_id, placed_off, (uint32_t)region_bytes, &virt) !=
                 0 ||
             (virt & 0xFFFULL) != 0) {
+            wasm_dma_region_map_cancel(tracked);
             m3ApiReturn(WASMOS_ERR_KERNEL_NO_WINDOW);
         }
         if (mm_context_map_physical(proc->context_id,
@@ -2487,9 +2622,10 @@ m3ApiRawFunction(wasmos_phys_map) {
                                     region_bytes,
                                     MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
                                         MEM_REGION_FLAG_USER) != 0) {
+            wasm_dma_region_map_cancel(tracked);
             m3ApiReturn(WASMOS_ERR_KERNEL_MAP_FAILED);
         }
-        wasm_dma_region_map_track(proc->pid, placed_off, (uint32_t)region_bytes, 0, 0);
+        wasm_dma_region_map_set(tracked, placed_off, (uint32_t)region_bytes, 0, 0);
         phys_map_window_t window = {
             .pid = proc->pid, .offset = placed_off, .phys = page, .pages = pages, .slot_va = 0};
         if (phys_map_window_record(&window) != 0) {

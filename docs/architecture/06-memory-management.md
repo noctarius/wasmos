@@ -366,17 +366,28 @@ reference the same physical pages for the whole lifetime of the mapping**: a
 one-shot copy tolerates a mapping that moves between calls; a persistent shared
 mapping does not. This invariant makes that safe:
 
-> Any pinned mapping exposed to a WASM process is placed **above the process's
-> formal linear-memory size** (what `memory.size` reports) at the moment it is
-> mapped, and the mapper then extends the formal size over it. It is backed by
-> dedicated physical pages, with PTEs **established once and owned solely by the
-> transfer-buffer mapper** — never touched by the linear-memory grow/relocation
-> path. Nothing below the formal size is ever a window, because every page there
-> is the guest's whether or not it has touched it; and the guest's allocator
-> never hands out a window's pages, because its next `memory.grow` returns pages
-> above the window and it resumes there (`src/libc/src/stdlib.c`). Both runtimes
-> place this way: `warp_linmem_place_phys` (`src/kernel/warp/link.cpp`) and
-> `wasm_linmem_place_overlay` (`src/kernel/wasm3/link.c`).
+> Any pinned mapping exposed to a WASM process is placed in memory the guest's
+> own allocator can never be handed: **above the process's formal linear-memory
+> size** (what `memory.size` reports), after which the mapper extends the
+> formal size over it, or in a free part of the process's **window arena**. It
+> is backed by dedicated physical pages, with PTEs **established once and owned
+> solely by the transfer-buffer mapper** — never touched by the linear-memory
+> grow/relocation path. Nothing `memory.grow` handed to the guest is ever a
+> window: the guest's allocator gets memory only from `memory.grow`, which
+> returns pages above the formal size at that moment
+> (`src/libc/src/stdlib.c`), so every page the guest ever received lies below
+> the formal size as it stood before any window placed above it.
+>
+> The **window arena** is the linear memory a placement extended the formal
+> size over (`linmem_window_arena.h`, recorded per process). No `memory.grow`
+> ever returns it, so a window unmapped there leaves a gap only windows use,
+> and a placement takes the lowest free spot in the arena before it extends
+> the formal size again. A window remapped as it resizes (a libui surface: the
+> new one is mapped before the old one is unmapped) therefore alternates
+> between two spots instead of climbing the reservation until a map fails
+> (#418). Both runtimes place this way: `warp_linmem_place_phys`
+> (`src/kernel/warp/link.cpp`) and `wasm_linmem_place_overlay`
+> (`src/kernel/wasm3/link.c`); `tests/test_xfer_map_churn.py` pins it.
 
 Three failure modes this rules out, each a consequence of a mapping that changes
 underneath a holder while the physical pages it referenced stay live elsewhere:

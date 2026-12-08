@@ -35,6 +35,7 @@ SIMPLE = [
     "sv_probe",
     "wfs_write_smoke",
     "xfer_map_alias",
+    "xfer_map_churn",
 ]
 
 

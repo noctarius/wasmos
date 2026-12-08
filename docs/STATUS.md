@@ -245,6 +245,14 @@ linked feature documents for rationale and rollout plans.
   buffer's own frames in linear memory on BOTH runtimes
   (`tests/test_xfer_map_alias.py` pins it), which is what made the old
   per-present full-window self-copy removable.
+- A window unmapped from linear memory is reused: each process keeps a window
+  arena (the linear memory placements extended the formal size over,
+  `linmem_window_arena.c`), and both runtimes place a new window in a free part
+  of it before extending the formal size again. A resizing libui window no
+  longer climbs its linear memory, leaving re-committed frames behind each
+  surface it gave up, until physical memory runs out and other processes fail
+  to grow (#418; `tests/test_xfer_map_churn.py`,
+  `tests/test_terminal_resize.py`, `tests/unit/test_linmem_window_arena.c`).
 - Host-call ids are no longer written in `abi/hostcalls.yaml`. The id IS the
   position (ring-3 syscall number and AOT rebind index), so the generator
   assigns it from list order; order is therefore the ABI, and removing a call is

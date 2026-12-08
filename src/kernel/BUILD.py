@@ -124,6 +124,7 @@ CORE = [
     "service_name_watch.c",
     "wasmos_exec_format.c",
     "linmem_slots.c",
+    "linmem_window_arena.c",
     "physmem.c",
     "runtime_context.c",
     "ipc.c",

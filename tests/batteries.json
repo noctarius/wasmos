@@ -112,6 +112,7 @@
         "test_tlb_shootdown.py",
         "test_work_stealing.py",
         "test_xfer_map_alias.py",
+        "test_xfer_map_churn.py",
         "test_hostcall_refused.py"
       ]
     },
@@ -150,6 +151,7 @@
         "test_doom.py",
         "test_explorer.py",
         "test_terminal.py",
+        "test_terminal_resize.py",
         "test_font_handle_reclaim.py",
         "test_font_service_large_font.py",
         "test_gfx_surface_recycle.py",

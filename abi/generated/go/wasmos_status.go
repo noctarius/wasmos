@@ -122,6 +122,7 @@ const (
 	WASMOS_ERR_LINMEM_NO_BASE int32 = -0x00030003 // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
 	WASMOS_ERR_LINMEM_MISALIGNED int32 = -0x00030004 // the window offset that was placed is not 4 KiB aligned, so it cannot be mapped by page. An invariant violation rather than a shortage -- the placement search only yields aligned offsets, so reaching this means the linear-memory base itself is unaligned
 	WASMOS_ERR_LINMEM_USER_WINDOW int32 = -0x00030005 // the ring-3 USER-VA window over linear memory could not be synced or installed, so the guest would see a mapping the kernel's own alias does not agree with. Distinct from MAP, which is the kernel-side paging step: this one is the second, user-visible half that only ring-3 guests have
+	WASMOS_ERR_LINMEM_UNTRACKED int32 = -0x00030006 // the kernel has no room left to record another window for this process. A window it could not record would be invisible to the overlap check, so a later placement could land on it; none is placed. Distinct from NO_WINDOW, which is a linear memory with no free range: this is a free range the kernel cannot account for
 	WASMOS_ERR_FS_BAD_ARGS int32 = -0x00040001 // invalid flags/args (len 0, bad access mode, reserved arg set)
 	WASMOS_ERR_FS_PATH_TOO_LONG int32 = -0x00040002 // path length exceeds the path or xfer buffer
 	WASMOS_ERR_FS_BUFFER int32 = -0x00040003 // xfer-buffer read/write/size call failed
@@ -632,6 +633,8 @@ func WasmosStrerror(c int32) string {
 		return "the window offset that was placed is not 4 KiB aligned, so it cannot be mapped by page. An invariant violation rather than a shortage -- the placement search only yields aligned offsets, so reaching this means the linear-memory base itself is unaligned"
 	case WASMOS_ERR_LINMEM_USER_WINDOW:
 		return "the ring-3 USER-VA window over linear memory could not be synced or installed, so the guest would see a mapping the kernel's own alias does not agree with. Distinct from MAP, which is the kernel-side paging step: this one is the second, user-visible half that only ring-3 guests have"
+	case WASMOS_ERR_LINMEM_UNTRACKED:
+		return "the kernel has no room left to record another window for this process. A window it could not record would be invisible to the overlap check, so a later placement could land on it; none is placed. Distinct from NO_WINDOW, which is a linear memory with no free range: this is a free range the kernel cannot account for"
 	case WASMOS_ERR_FS_BAD_ARGS:
 		return "invalid flags/args (len 0, bad access mode, reserved arg set)"
 	case WASMOS_ERR_FS_PATH_TOO_LONG:

@@ -94,6 +94,12 @@ CLOSE_REQUESTED = re.compile(
 # outer right edge, centred in the 24-pixel title bar; aim at its middle.
 CLOSE_FROM_RIGHT = 9
 CLOSE_FROM_TOP = 12
+# The terminal's root panel pads the grid by ROOT_PAD (8) pixels inside the
+# 1-pixel window border; aim at the middle of the left margin.
+MARGIN_FROM_LEFT = 5
+# Distance from the screen's edges of the desktop spot that takes window
+# focus away.
+DESKTOP_INSET = 20
 # Where a failure leaves its screendump (CI uploads it); unset keeps none.
 EVIDENCE = os.environ.get("WASMOS_TEST_EVIDENCE", "")
 # gfx_compositor draw_cursor_overlay: a triangle with its tip at the pointer,
@@ -413,6 +419,105 @@ class TerminalResizeTest(unittest.TestCase):
         self.session.expect_from(listed, b"wamos> ", timeout_s=20)
         return bytes(self.session.buf[listed:])
 
+    def _typed_command_runs(self) -> bool:
+        """Type `spawn linmem_hold` into the window; True once `ps` lists one
+        more linmem-hold started by the shell than before."""
+        child = ps_child(self.shell_pid, "linmem-hold")
+        before = len(child.findall(self._ps()))
+        for name in sendkey_names("spawn linmem_hold\n"):
+            self.session.monitor.hmp(f"sendkey {name}")
+            self.session._pump(0.1)
+        for _ in range(10):
+            if len(child.findall(self._ps())) > before:
+                return True
+            self.session._pump(1.0)
+        return False
+
+    def _click(self):
+        """Press and release the left button where the pointer is, and let
+        the frame it causes reach the screen."""
+        self.session.monitor.hmp("mouse_button 1")
+        self.session._pump(0.1)
+        self.session.monitor.hmp("mouse_button 0")
+        self.session._pump(0.5)
+
+    def _click_on_desktop(self, rect) -> bool:
+        """Click below the window `rect`, near the screen's bottom corners,
+        until no window is focused; False when no spot did that."""
+        width, height, _ = self._screen()
+        spots = [
+            (DESKTOP_INSET, height - DESKTOP_INSET),
+            (width - DESKTOP_INSET, height - DESKTOP_INSET),
+        ]
+        for spot in spots:
+            if rect[1] <= spot[1] <= rect[3] and rect[0] <= spot[0] <= rect[2]:
+                continue
+            for _ in range(DRAG_ATTEMPTS):
+                if self._aim(*spot) != spot:
+                    break
+                self._click()
+                if self._window() is None:
+                    return True
+        return False
+
+    def test_a_click_in_the_margin_keeps_the_keys(self):
+        """A click on the window's margin, beside the grid, leaves the grid
+        with the keyboard: a command typed next runs in the shell.
+
+        Sorted before the resize case, so the window has its opening size.
+
+        Regression: #431 -- the margin is the root panel, which takes no keys,
+        and a press there cleared libui's keyboard focus: nothing typed after
+        it reached the shell until the grid itself was clicked."""
+        self.assertGreater(
+            self.shell_pid,
+            0,
+            f"the terminal never reported its session\n--- tail ---\n{self.session.tail()}\n",
+        )
+        mon = self.session.monitor
+        self.assertIsNotNone(mon, "the monitor is not connected")
+        self.trace = []
+        rect = self._window()
+        self.assertIsNotNone(rect, "no focused window on screen")
+
+        # Every press must be seen to arrive: the terminal opens with its
+        # grid focused, so a margin press the guest dropped would leave
+        # typing working and prove nothing. A press on the desktop takes
+        # window focus away (no FOCUS_BORDER left on screen); the margin
+        # press then gives it back, and the border's return shows the
+        # compositor took that press -- the same notify that hands it to
+        # the terminal.
+        blurred = self._click_on_desktop(rect)
+        self.assertTrue(
+            blurred,
+            f"no click on the desktop took the focus away from {rect}\n"
+            f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
+        )
+        margin = (rect[0] + MARGIN_FROM_LEFT, (rect[1] + rect[3]) // 2)
+        refocused = False
+        for _ in range(DRAG_ATTEMPTS):
+            at = self._aim(*margin)
+            self.assertEqual(
+                at,
+                margin,
+                f"the pointer did not reach the margin of {rect}\n"
+                f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
+            )
+            self._click()
+            if self._window() == rect:
+                refocused = True
+                break
+        self.assertTrue(
+            refocused,
+            f"no click on the margin of {rect} reached the compositor\n"
+            f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
+        )
+        self.assertTrue(
+            self._typed_command_runs(),
+            f"typing after a click in the margin started no linmem-hold in the "
+            f"shell (pid {self.shell_pid})\n--- tail ---\n{self.session.tail()}\n",
+        )
+
     def test_the_close_button_ends_the_session(self):
         """A click on the close button ends the terminal and its shell; a
         process the shell started keeps running.
@@ -432,19 +537,10 @@ class TerminalResizeTest(unittest.TestCase):
         mon = self.session.monitor
         self.assertIsNotNone(mon, "the monitor is not connected")
 
-        for name in sendkey_names("spawn linmem_hold\n"):
-            mon.hmp(f"sendkey {name}")
-            self.session._pump(0.1)
-        child = ps_child(self.shell_pid, "linmem-hold")
-        started = False
-        for _ in range(10):
-            if child.search(self._ps()):
-                started = True
-                break
         self.assertTrue(
-            started,
-            f"ps shows no linmem-hold started by the shell (pid {self.shell_pid})\n"
-            f"--- tail ---\n{self.session.tail()}\n",
+            self._typed_command_runs(),
+            f"typing after the drags started no linmem-hold in the shell "
+            f"(pid {self.shell_pid})\n--- tail ---\n{self.session.tail()}\n",
         )
 
         self.trace = []

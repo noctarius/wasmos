@@ -690,6 +690,9 @@ pub fn main() u8 {
     _ = g_ui.setCanvasWheel(canvas, onWheel);
     g_ui.appendChild(root, canvas);
     _ = g_ui.focus(canvas);
+    // The canvas is the only keyboard target: a click on the padding around
+    // it keeps the keyboard there.
+    _ = g_ui.setDefaultFocus(canvas);
 
     if (g_ui.eventLoop().register(op.PROC_IPC_CHILD_EXITED, onChildExited, null) != 0 or
         g_ui.eventLoop().register(op.VT_PTY_DIRTY, onDirty, null) != 0) return 1;

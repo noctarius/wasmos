@@ -810,7 +810,11 @@ the text helpers, in any of the window's faces. A canvas has no border or
 padding by default and lays out no children. Keyboard focus goes to any kind
 that takes keys (CANVAS, TEXT_INPUT, DROPDOWN), on a click or through
 `ui_component_focus(ctx, id)` (0 clears it); a focused canvas's `key` callback
-receives each pressed key, packed as the compositor sent it.
+receives each pressed key, packed as the compositor sent it. A click on a kind
+that takes no keys clears focus, unless the window named a default with
+`ui_component_set_default_focus(ctx, id)`: that component takes focus instead,
+so a window with one keyboard target (the terminal's grid) keeps the keyboard
+wherever it is clicked.
 
 **Frame accounting.** `presented_frames` counts frames the compositor
 accepted; `frames_sent` numbers every frame sent and `complete_frame` is the

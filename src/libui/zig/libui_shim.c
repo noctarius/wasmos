@@ -714,6 +714,10 @@ int32_t libui_zig_focus(void* ctx, int32_t id) {
     return ui_component_focus((ui_context_t*)ctx, id);
 }
 
+int32_t libui_zig_set_default_focus(void* ctx, int32_t id) {
+    return ui_component_set_default_focus((ui_context_t*)ctx, id);
+}
+
 void libui_zig_fill(void* ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color,
                     ui_rect_t clip) {
     ui_canvas_fill((ui_context_t*)ctx, x, y, w, h, color, clip);

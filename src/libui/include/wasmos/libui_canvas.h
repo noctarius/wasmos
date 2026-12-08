@@ -64,6 +64,25 @@ static inline int32_t ui_component_focus(ui_context_t* ctx, int32_t id) {
     return 0;
 }
 
+/* Name component `id` the window's default keyboard target, or name none
+ * with 0. A left press on a component that takes no keys then gives `id`
+ * focus instead of clearing it, so a window whose one keyboard target is
+ * surrounded by padding or labels keeps the keyboard wherever it is clicked.
+ * A press on another kind that takes keys still focuses that one. Returns 0,
+ * or -1 for an unknown id or a kind that takes no keys (the default is then
+ * unchanged). Focus itself is not moved; see ui_component_focus. */
+static inline int32_t ui_component_set_default_focus(ui_context_t* ctx, int32_t id) {
+    if (!ctx)
+        return -1;
+    if (id != 0) {
+        ui_component_t* c = ui_component_by_id(ctx, id);
+        if (!c || !ui_component_ops[c->type].handle_key)
+            return -1;
+    }
+    ctx->default_focus_id = id;
+    return 0;
+}
+
 /* Fill the rectangle (x, y, w, h), in window coordinates, with `color`
  * (0xAARRGGBB, written as is), inside `clip` only. For a paint callback; does
  * nothing without a mapped surface. */

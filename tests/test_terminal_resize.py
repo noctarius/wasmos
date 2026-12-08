@@ -11,14 +11,16 @@ compositor paints in FOCUS_BORDER, so the bounding box of that colour in a
 screendump is the terminal's outer rectangle (the newest window has focus).
 The handle is the 12-pixel square in its lower right corner.
 
-Reaching the handle: the monitor's moves are relative, and the guest's input
-driver is not guaranteed to see each one -- QEMU drops an input event when the
-virtio-input event queue has no free buffer, which a slow guest under load
-reaches. Dead reckoning from the pointer's start then presses beside the
-handle. The compositor draws the pointer into the framebuffer, so the test
-finds it in a screendump and corrects until it sits on the handle. Once the
-button is down, lost moves no longer matter: the compositor resizes by the
-moves it received, so pointer and window edge stay together.
+Reaching the handle: the monitor's moves and clicks are relative events, and
+the guest is not guaranteed to see each one -- QEMU drops a batch of input
+events when the virtio-input event queue has no free buffer, which a slow
+guest under load reaches. A lost move puts the pointer beside the handle; a
+lost press leaves the window behind while the pointer moves on, and the next
+press lands on the desktop, which takes focus from every window. So no drag
+trusts the previous one: each reads the window's outline, finds the pointer
+in a screendump (the compositor draws it into the framebuffer) and corrects
+until it sits on the handle, drags, and checks that the outline changed,
+dragging again if it did not.
 
 The VACUITY GUARD is the window's outline after a final shrink: if the drags
 never reached the handle, the window keeps its size, and the absence of the
@@ -62,6 +64,8 @@ DRAG_Y = 80
 MOUSE_STEP = 16
 # Screendump-and-correct rounds allowed for bringing the pointer to the handle.
 AIM_ROUNDS = 8
+# Drags allowed for one resize whose input the guest may have dropped.
+DRAG_ATTEMPTS = 3
 # gfx_compositor draw_cursor_overlay: a triangle with its tip at the pointer,
 # black on its left column and diagonal, white inside. Rows 2..8 below the tip
 # read black, (row - 1) white, black.
@@ -233,6 +237,31 @@ class TerminalResizeTest(unittest.TestCase):
         self.session._pump(0.5)
         return not self._failed()
 
+    def _window(self):
+        """The focused window's outline, or None."""
+        return focused_window(*self._screen())
+
+    def _resize(self, dx: int, dy: int) -> str:
+        """Drag the focused window's resize handle by (dx, dy) until its
+        outline changes; "" once it did, otherwise what went wrong."""
+        for _ in range(DRAG_ATTEMPTS):
+            rect = self._window()
+            if rect is None:
+                return "no focused window on screen"
+            handle = (rect[2] - HANDLE_INSET, rect[3] - HANDLE_INSET)
+            at = self._aim(*handle)
+            if self._failed():
+                return "a failure is on the console"
+            if at != handle:
+                return (
+                    f"the pointer did not reach the resize handle of {rect} (at {at})"
+                )
+            if not self._drag(dx, dy):
+                return "a failure is on the console"
+            if self._window() != rect:
+                return ""
+        return f"the window kept its outline {rect} over {DRAG_ATTEMPTS} drags"
+
     def test_repeated_resizes_keep_the_system_running(self):
         """Many press-drag-release resizes: no mapping failure, no dead
         unit, and the shell is still there."""
@@ -243,33 +272,24 @@ class TerminalResizeTest(unittest.TestCase):
         )
         self.assertIsNotNone(self.session.monitor, "the monitor is not connected")
 
-        width, height, pixels = self._screen()
-        before = focused_window(width, height, pixels)
+        before = self._window()
         self.assertIsNotNone(before, "no focused window on screen")
-        _, _, right, bottom = before
-        handle_x = right - HANDLE_INSET
-        handle_y = bottom - HANDLE_INSET
 
         self.mark = self.session.mark()
-        at = self._aim(handle_x, handle_y)
+        problem = ""
+        for _ in range(ROUNDS):
+            problem = self._resize(-DRAG_X, -DRAG_Y) or self._resize(DRAG_X, DRAG_Y)
+            if problem:
+                break
+        problem = problem or self._resize(-DRAG_X, -DRAG_Y)
         self.assertEqual(
-            at,
-            (handle_x, handle_y),
-            f"the pointer did not reach the resize handle of {before}\n"
+            problem,
+            "",
+            f"resizing failed: {problem}; console: {self._failed()!r}\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
-        ok = True
-        for _ in range(ROUNDS):
-            ok = ok and self._drag(-DRAG_X, -DRAG_Y) and self._drag(DRAG_X, DRAG_Y)
-            if not ok:
-                break
-        self.assertTrue(
-            ok and self._drag(-DRAG_X, -DRAG_Y),
-            f"resizing failed: {self._failed()!r}\n--- tail ---\n{self.session.tail()}\n",
-        )
 
-        width, height, pixels = self._screen()
-        after = focused_window(width, height, pixels)
+        after = self._window()
         self.assertIsNotNone(
             after,
             f"no focused window on screen after the drags (before: {before})\n"

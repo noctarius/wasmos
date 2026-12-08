@@ -2544,9 +2544,15 @@ static uint32_t warp_xfer_buffer_unmap(uint32_t buffer_id, void* ctx_) {
         }
     }
 #ifdef WASMOS_WASM_RUNTIME_WARP
-    uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
-    if (linmem_base) {
-        (void)warp_ring3_sync_linmem_user_window(linmem_base);
+    /* The ring-3 alias of the window still points at the buffer's frames:
+     * whole-window publication is incremental and only maps pages past the
+     * last published count, so it never revisits this range. Republish the
+     * range itself; the remap replaces each PTE in place and invalidates it on
+     * every CPU, so the guest stops reaching the buffer before the pin below
+     * is dropped. */
+    if (base && warp_ring3_sync_user_range(ctx, slot->offset, slot->size) != 0) {
+        klog_write("[warp] xfer unmap: ring-3 window republish failed\n");
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
     }
 #endif
     /* Release the map-time pin. Re-resolve the object's phys from the still-owned
@@ -2593,9 +2599,11 @@ static void warp_phys_map_unplace(WarpCallContext* ctx, const phys_map_window_t*
             klog_write("[warp] phys_map unplace: slot page re-commit failed\n");
     }
 #ifdef WASMOS_WASM_RUNTIME_WARP
-    uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
-    if (linmem_base)
-        (void)warp_ring3_sync_linmem_user_window(linmem_base);
+    /* Range republish, not the whole-window sync: that one is incremental and
+     * never revisits pages it already published, so the ring-3 alias would keep
+     * the firmware frames. */
+    if (warp_ring3_sync_user_range(ctx, window->offset, window->pages * 0x1000u) != 0)
+        klog_write("[warp] phys_map unplace: ring-3 window republish failed\n");
 #endif
     warp_overlay_map_untrack(ctx->pid, WARP_REGION_TRACK_ID(window->offset));
 }

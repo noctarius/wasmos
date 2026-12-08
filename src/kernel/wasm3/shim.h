@@ -54,4 +54,12 @@ int wasm3_heap_probe_growth(size_t size);
  * contiguous only because it lies within one chunk.  No in-tree caller. */
 int wasm3_heap_query_phys(uint32_t pid, const void* ptr, uint64_t size, uint64_t* out_phys_base);
 
+/* Point user-window pages [from_page, to_page) of `pid`'s linear memory back at the
+ * linmem slot frames that back them, undoing an overlay mapped over that range.
+ * Page 0 is the header page: guest offset `off` lies on page (off >> 12) + 1.  The
+ * overlay's frames are unreachable through the window on every CPU on return.
+ * Returns 0, or -1 for an unknown pid, a pid without a slot, or a range beyond the
+ * committed pages. */
+int wasm3_linmem_restore_window(uint32_t pid, uint64_t from_page, uint64_t to_page);
+
 #endif

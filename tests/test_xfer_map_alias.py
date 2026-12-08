@@ -175,6 +175,33 @@ class XferMapAliasTest(unittest.TestCase):
             f"{self.session.tail()}\n",
         )
 
+    def test_d_an_unmapped_window_no_longer_reaches_the_buffer(self):
+        """A write through an unmapped window stays in the guest's own memory.
+
+        Regression: #141 -- xfer_buffer_unmap left the window mapped on both
+        runtimes: wasm3 only dropped its tracking entry, and WARP restored its
+        kernel alias but never the ring-3 alias the guest runs against. A guest
+        kept writing into a buffer it had unmapped, and after a release into
+        frames the allocator had handed to someone else.
+        """
+        assert self.session is not None
+        mark = self.session.mark()
+        self.session.send("spawn /boot/apps/xfer_map_alias")
+        if not self.session.expect_from(
+            mark, b"[test] xfer map alias done", timeout_s=60
+        ):
+            self.fail(
+                "the probe never finished.\n--- tail ---\n" f"{self.session.tail()}\n"
+            )
+        self.assertTrue(
+            self.session.expect_from(
+                mark, b"[test] xfer unmap detaches ok", timeout_s=5
+            ),
+            "a write through the unmapped window reached the buffer's frames, "
+            "so xfer_buffer_unmap left the overlay mapped.\n--- tail ---\n"
+            f"{self.session.tail()}\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1405,10 +1405,13 @@ m3ApiRawFunction(wasmos_xfer_buffer_map) {
     m3ApiReturn((int32_t)off32);
 }
 
-/* Untrack an xfer-buffer overlay window. This does not
- * yet restore the previous linear-memory page mappings (same FIXME); the object
- * backing is reclaimed on process reap. Callers must therefore keep the buffer
- * alive (do not release it) until process exit. Returns 0. */
+/* Tear an xfer-buffer overlay window down: the window's user-VA pages point at
+ * the guest's own linmem slot frames again (wasm3_linmem_restore_window), with
+ * their contents as they were before the map, and the tracking entry is
+ * dropped so the range is free for the next window. On return no CPU reaches
+ * the buffer through this window. Returns 0, also when nothing was mapped;
+ * WASMOS_ERR_XFER_BUFFER_INTERNAL when the window could not be restored, in
+ * which case it stays mapped and tracked. */
 m3ApiRawFunction(wasmos_xfer_buffer_unmap) {
     m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, buffer_id)
 
@@ -1416,9 +1419,33 @@ m3ApiRawFunction(wasmos_xfer_buffer_unmap) {
     if (buffer_id <= 0 || !proc || proc->context_id == 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
     }
-    /* FIXME(xfer-unmap): restore the prior PTEs rather than leaving the
-     * overlay mapped. */
-    wasm_overlay_map_untrack(proc->pid, WASM_XFER_TRACK_ID((uint32_t)buffer_id));
+    const uint32_t track_id = WASM_XFER_TRACK_ID((uint32_t)buffer_id);
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    uint8_t found = 0;
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
+        if (g_wasm_overlay_maps[i].valid && g_wasm_overlay_maps[i].pid == proc->pid &&
+            g_wasm_overlay_maps[i].overlay_id == track_id) {
+            offset = g_wasm_overlay_maps[i].offset;
+            size = g_wasm_overlay_maps[i].size;
+            found = 1;
+            break;
+        }
+    }
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+    if (!found) {
+        m3ApiReturn(0);
+    }
+    if (size != 0) {
+        /* Region page 0 is the M3MemoryHeader page: guest offset 0 is page 1. */
+        const uint64_t from_page = ((uint64_t)offset >> 12) + 1u;
+        const uint64_t to_page = from_page + (((uint64_t)size + 0xFFFULL) >> 12);
+        if (wasm3_linmem_restore_window(proc->pid, from_page, to_page) != 0) {
+            m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INTERNAL);
+        }
+    }
+    wasm_overlay_map_untrack(proc->pid, track_id);
     m3ApiReturn(0);
 }
 

@@ -657,9 +657,14 @@ unsafe extern "C" {
     /// buffer so the linmem window never outlives its backing. Negative on failure.
     pub fn xfer_buffer_map(a0: i32) -> i32;
     /// Tears down the owner's zero-copy overlay of transfer buffer `buffer_id` from
-    /// linear memory: clears the overlay PTEs and releases the phys refcount taken at
-    /// map time. Returns 0 (also 0 when nothing was mapped); returns -1 on an invalid
-    /// buffer_id or context.
+    /// linear memory. On return the window is ordinary linear memory again on every
+    /// CPU and in every view of it the runtime keeps (the interpreter's, the ring-3
+    /// alias): a write through the old offset never reaches the buffer. wasm3 gives
+    /// the window its previous contents back; WARP backs it with zeroed pages. Any
+    /// phys refcount taken at map time is released. Returns 0, also when nothing was
+    /// mapped; a negative WASMOS_ERR_XFER_BUFFER_* code on an invalid buffer_id or
+    /// context, or when the window could not be restored, in which case it stays
+    /// mapped.
     pub fn xfer_buffer_unmap(a0: i32) -> i32;
     /// Console ring (VT I/O multiplexer): register a BUFFER_KIND_TRANSFER
     /// xfer-buffer the caller acquired + mapped + wasmos_ringbuf_init'd as the

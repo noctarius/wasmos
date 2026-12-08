@@ -56,6 +56,13 @@ linked feature documents for rationale and rollout plans.
   and length as passed, the end computed in 64 bits, checked after the buffer
   lookup and access right, so a bad call gets the same code from either
   runtime and no offset wraps the bound (`tests/test_xfer_map_alias.py`).
+- `xfer_buffer_unmap` detaches the window on both runtimes: a write through the
+  old offset stays in the guest's own memory (`tests/test_xfer_map_alias.py`,
+  `test_d`). wasm3 rebinds the window's user-VA pages to the linmem slot frames
+  underneath (`wasm3_linmem_restore_window`), so the guest gets its previous
+  contents back; WARP republishes the window's range into the ring-3 root
+  (`warp_ring3_sync_user_range`), because whole-window publication is
+  incremental and never revisits pages it already mapped.
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

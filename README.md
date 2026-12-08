@@ -37,7 +37,7 @@ For contributors and coding agents: read `AGENTS.md` before making changes.
 It defines repository workflow and documentation/update conventions.
 
 ## Current Highlights
-- **Everything is WebAssembly.** Apps, services, even device drivers, written in C, Zig, Rust, Go or AssemblyScript and compiled to native code by the WARP JIT.
+- **WebAssembly first.** Apps, services, even device drivers, written in C, Zig, Rust, Go or AssemblyScript and compiled to native code by the WARP JIT.
 - **Two architectures, one OS.** The same system boots on `x86_64` and `aarch64`, and runs natively on Apple Silicon through Hypervisor.framework.
 - **It heals itself.** Kill a driver or a service and the supervisor brings it back while the system keeps running.
 - **A real desktop.** Windows, a menu bar, TrueType fonts, a widget toolkit and a graphical terminal for the shell.

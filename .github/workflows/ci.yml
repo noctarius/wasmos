@@ -411,10 +411,22 @@ jobs:
       - name: Run battery (${{ matrix.battery }}, ${{ matrix.runtime }})
         env:
           WASMOS_TEST_BATTERY: ${{ matrix.battery }}
+          WASMOS_TEST_EVIDENCE: ${{ runner.temp }}/evidence
         run: |
           set -o pipefail
           ulimit -c unlimited
           ninja -C out/build run-qemu-cli-test 2>&1 | tee "$RUNNER_TEMP/battery.log"
+
+      # A test that fails on something only a picture shows (a screendump of
+      # the desktop) leaves it in WASMOS_TEST_EVIDENCE.
+      - name: Upload test evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence-${{ matrix.battery }}-${{ matrix.runtime }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: ignore
+          retention-days: 14
 
       # Symbols come from Ubuntu's debuginfod, so the backtrace names QEMU's own
       # functions without a debug build. Only QEMU's cores are reported as QEMU

@@ -66,6 +66,8 @@ MOUSE_STEP = 16
 AIM_ROUNDS = 8
 # Drags allowed for one resize whose input the guest may have dropped.
 DRAG_ATTEMPTS = 3
+# Where a failure leaves its screendump (CI uploads it); unset keeps none.
+EVIDENCE = os.environ.get("WASMOS_TEST_EVIDENCE", "")
 # gfx_compositor draw_cursor_overlay: a triangle with its tip at the pointer,
 # black on its left column and diagonal, white inside. Rows 2..8 below the tip
 # read black, (row - 1) white, black.
@@ -152,6 +154,9 @@ class TerminalResizeTest(unittest.TestCase):
     session: QemuSession
     shell_pid: int = 0
     mark: int = 0
+    # One line per drag: what the test saw before it, where the pointer was,
+    # and what it saw after.
+    trace: list
 
     @classmethod
     def setUpClass(cls):
@@ -244,7 +249,7 @@ class TerminalResizeTest(unittest.TestCase):
     def _resize(self, dx: int, dy: int) -> str:
         """Drag the focused window's resize handle by (dx, dy) until its
         outline changes; "" once it did, otherwise what went wrong."""
-        for _ in range(DRAG_ATTEMPTS):
+        for attempt in range(DRAG_ATTEMPTS):
             rect = self._window()
             if rect is None:
                 return "no focused window on screen"
@@ -258,9 +263,30 @@ class TerminalResizeTest(unittest.TestCase):
                 )
             if not self._drag(dx, dy):
                 return "a failure is on the console"
-            if self._window() != rect:
+            after = self._window()
+            self.trace.append(
+                f"drag ({dx:+d},{dy:+d}) try {attempt}: {rect} pointer {at} -> {after}"
+            )
+            if after != rect:
                 return ""
         return f"the window kept its outline {rect} over {DRAG_ATTEMPTS} drags"
+
+    def _evidence(self) -> str:
+        """What a failed resize leaves behind: the last drags, the process
+        list, and where the screendump went."""
+        lines = ["--- last drags ---", *self.trace[-6:]]
+        if EVIDENCE:
+            os.makedirs(EVIDENCE, exist_ok=True)
+            path = os.path.join(EVIDENCE, "terminal_resize.ppm")
+            self.session.monitor.hmp(f"screendump {path}")
+            lines.append(f"screendump: {path}")
+        listed = self.session.send_command("ps", timeout_s=20)
+        self.session._pump(3.0)
+        lines += [
+            "--- ps ---",
+            bytes(self.session.buf[listed:]).decode(errors="replace"),
+        ]
+        return "\n".join(lines)
 
     def test_repeated_resizes_keep_the_system_running(self):
         """Many press-drag-release resizes: no mapping failure, no dead
@@ -276,6 +302,7 @@ class TerminalResizeTest(unittest.TestCase):
         self.assertIsNotNone(before, "no focused window on screen")
 
         self.mark = self.session.mark()
+        self.trace = []
         problem = ""
         for _ in range(ROUNDS):
             problem = self._resize(-DRAG_X, -DRAG_Y) or self._resize(DRAG_X, DRAG_Y)
@@ -286,7 +313,7 @@ class TerminalResizeTest(unittest.TestCase):
             problem,
             "",
             f"resizing failed: {problem}; console: {self._failed()!r}\n"
-            f"--- tail ---\n{self.session.tail()}\n",
+            f"--- tail ---\n{self.session.tail()}\n{self._evidence() if problem else ''}\n",
         )
 
         after = self._window()

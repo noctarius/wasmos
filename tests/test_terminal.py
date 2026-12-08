@@ -43,7 +43,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import (
+    QemuSession,
+    await_desktop_apps,
+    default_config,
+    requires_driver,
+)
 
 # Anchored on the line end, so a read that stops inside the pid cannot match a
 # prefix of it.
@@ -107,6 +112,8 @@ class TerminalTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=240, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=200)
+        # A demo window presenting after the terminal's would take its focus.
+        await_desktop_apps(cls.session)
         start = cls.session.send_command("spawn terminal")
         if cls.session.expect_from(start, SESSION, timeout_s=90):
             match = SESSION.search(bytes(cls.session.buf[start:]))

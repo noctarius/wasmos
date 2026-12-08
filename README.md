@@ -36,7 +36,7 @@ It is designed for experimentation, not production use.
 For contributors and coding agents: read `AGENTS.md` before making changes.
 It defines repository workflow and documentation/update conventions.
 
-## Current Highlights
+## What Makes WASMOS Fun
 - **A true microkernel.** Filesystems, networking, the desktop and the device drivers live outside the kernel, as separate user-space services that talk over IPC and hold only the capabilities they were granted.
 - **WebAssembly first.** Apps, services, even device drivers, written in C, Zig, Rust, Go or AssemblyScript and compiled to native code by the WARP JIT.
 - **Two architectures, one OS.** The same system boots on `x86_64` and `aarch64`, and runs natively on Apple Silicon through Hypervisor.framework.

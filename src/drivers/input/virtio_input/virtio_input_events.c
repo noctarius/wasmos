@@ -51,6 +51,7 @@ void vin_events_init(vin_events_t* ev, vin_notify_fn notify, void* user) {
     }
     ev->dx = 0;
     ev->dy = 0;
+    ev->wheel = 0;
     ev->buttons = 0;
     ev->published_buttons = 0;
     ev->dirty = 0;
@@ -94,10 +95,11 @@ void vin_events_unclaimed(vin_events_t* ev, int32_t type, int32_t arg0) {
  * button release leaves that client seeing the key held. The PS/2 drivers
  * share the gap; closing it means a bounded per-subscriber backlog retried
  * from the loop (#377). */
-static void vin_notify_all(vin_events_t* ev, int32_t type, int32_t a0, int32_t a1, int32_t a2) {
+static void vin_notify_all(vin_events_t* ev, int32_t type, int32_t a0, int32_t a1, int32_t a2,
+                           int32_t a3) {
     for (int i = 0; i < VIN_MAX_SUBSCRIBERS; ++i) {
         if (ev->subscribers[i] >= 0) {
-            (void)ev->notify(ev->user, ev->subscribers[i], type, a0, a1, a2);
+            (void)ev->notify(ev->user, ev->subscribers[i], type, a0, a1, a2, a3);
         }
     }
 }
@@ -113,7 +115,7 @@ void vin_events_key(vin_events_t* ev, uint32_t code, uint32_t value) {
     }
     int32_t keyup = (value == 0u) ? 1 : 0;
     int32_t extended = (sc & 0x100u) ? 1 : 0;
-    vin_notify_all(ev, KBD_IPC_KEY_NOTIFY, (int32_t)(sc & 0x7Fu), keyup, extended);
+    vin_notify_all(ev, KBD_IPC_KEY_NOTIFY, (int32_t)(sc & 0x7Fu), keyup, extended, 0);
 }
 
 static int32_t vin_clamp_step(int32_t v) {
@@ -127,10 +129,11 @@ static int32_t vin_clamp_step(int32_t v) {
 }
 
 /* Publishes the report accumulated since the last SYN_REPORT. A move larger
- * than one step is split, and the report's button change belongs to where the
- * move ENDS: the compositor hit-tests a press at the pointer position of the
- * notify that carries it, so every step but the last repeats the buttons
- * already published. */
+ * than one step is split, and the report's button change and wheel travel
+ * belong to where the move ENDS: the compositor hit-tests a press, and sends
+ * the wheel to the window under the pointer, at the position of the notify
+ * that carries it, so every step but the last repeats the buttons already
+ * published and carries no wheel. */
 static void vin_mouse_flush(vin_events_t* ev) {
     if (!ev->dirty) {
         return;
@@ -145,9 +148,11 @@ static void vin_mouse_flush(vin_events_t* ev) {
                        MOUSE_IPC_MOVE_NOTIFY,
                        sx & 0xFF,
                        sy & 0xFF,
-                       last ? ev->buttons : ev->published_buttons);
+                       last ? ev->buttons : ev->published_buttons,
+                       last ? vin_clamp_step(ev->wheel) & 0xFF : 0);
     } while (ev->dx != 0 || ev->dy != 0);
     ev->published_buttons = ev->buttons;
+    ev->wheel = 0;
     ev->dirty = 0;
 }
 
@@ -158,6 +163,9 @@ void vin_events_mouse(vin_events_t* ev, uint32_t type, uint32_t code, uint32_t v
             ev->dirty = 1;
         } else if (code == VIN_REL_Y) {
             ev->dy += (int32_t)value;
+            ev->dirty = 1;
+        } else if (code == VIN_REL_WHEEL) {
+            ev->wheel += (int32_t)value;
             ev->dirty = 1;
         }
     } else if (type == VIN_EV_KEY) {

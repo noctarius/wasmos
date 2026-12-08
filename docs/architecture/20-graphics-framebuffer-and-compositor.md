@@ -281,6 +281,7 @@ GFX_EVENT_POINTER       = 4   // arg2=window_id, arg3=packed local x/y/buttons
 GFX_EVENT_CLOSE_REQUEST = 5   // arg2=window_id
 GFX_EVENT_RESIZE        = 6   // arg2=window_id, arg3=width/height packed u16 low16=w high16=h
 GFX_EVENT_POINTER_GESTURE = 7 // arg2=window_id, arg3=packed local x/y/button/gesture
+GFX_EVENT_WHEEL         = 8   // arg2=window_id, arg3=packed local x/y/signed notches
 ```
 
 Window geometry note:
@@ -291,6 +292,7 @@ Pointer input note:
 - `GFX_EVENT_POINTER` remains the continuous hover/state stream (`x`, `y`, full button mask) used for cursor tracking and compatibility with existing widgets.
 - `GFX_EVENT_POINTER_GESTURE` is the higher-level contract for shared interactions that should not be rebuilt in every app: button `DOWN`, `UP`, `CLICK`, `DOUBLE_CLICK`, and drag `START`/`MOVE`/`END`.
 - Gesture payloads encode a semantic button id (`LEFT`, `RIGHT`, `MIDDLE`) and a gesture kind, while still using content-local coordinates.
+- `GFX_EVENT_WHEEL` carries wheel travel to the window whose content is under the pointer: signed notches, positive rotated away from the user (scroll up), with the pointer's content-local position. The mouse drivers report the wheel in `MOUSE_IPC_MOVE_NOTIFY` arg3 (the PS/2 driver in IntelliMouse mode, virtio-input from `REL_WHEEL`). In libui a canvas hears it through its wheel callback (`ui_component_set_canvas_wheel`).
 
 ---
 

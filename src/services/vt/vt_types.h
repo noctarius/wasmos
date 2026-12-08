@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "wasmos/vt_pty.h"
+
 /* VT100/ANSI escape-sequence parser state. */
 typedef enum {
     ESC_NORMAL = 0,
@@ -63,6 +65,9 @@ typedef struct {
     uint8_t csi_have_current;
     uint8_t csi_private; /* non-zero if CSI had a '?' prefix */
     vt_cell_t* cells;    /* pointer into the flat cell arena */
+    /* The lines that scrolled off the screen (vt_history.h): a pseudo slot's,
+     * owned by the slot; NULL for the fixed slots, which keep none. */
+    struct vt_history* history;
 } vt_tty_t;
 
 /* The tty slot model.
@@ -110,9 +115,13 @@ typedef struct {
 #define VT_ROWS_DEFAULT 25u
 /* Hard ceiling on a queried geometry.  Every slot's grid is allocated at this
  * size (VT_MAX_COLS * VT_MAX_ROWS * sizeof(vt_cell_t) per slot), so raising
- * them raises the memory every slot costs. */
-#define VT_MAX_COLS 160u
-#define VT_MAX_ROWS 64u
+ * them raises the memory every slot costs. A pseudo slot's master sizes its
+ * grid by the same limit, published as VT_PTY_MAX_COLS / VT_PTY_MAX_ROWS. */
+#define VT_MAX_COLS VT_PTY_MAX_COLS
+#define VT_MAX_ROWS VT_PTY_MAX_ROWS
+/* Lines a pseudo slot keeps after they scroll off its screen, for its master's
+ * view offset (VT_PTY_FETCH_REQ). Each costs its width in cells. */
+#define VT_PTY_HISTORY_LINES 500u
 
 /* Keep in sync with kernel ipc.h */
 #define IPC_ERR_FULL (-3)

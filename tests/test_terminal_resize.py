@@ -6,6 +6,11 @@ The test drags the window's resize handle with the monitor's mouse, the way a
 user does: press on the handle, drag, release, a number of times, shrinking
 and growing the window by turns.
 
+The shell's grid follows the window: the terminal lays its slot out to the
+cells the canvas holds after each resize and logs the geometry the vt
+accepted ("[terminal] grid <cols>x<rows>"). The last shrink must leave a grid
+with fewer columns and rows than before it.
+
 Locating the handle: the focused window's border is the only place the
 compositor paints in FOCUS_BORDER, so the bounding box of that colour in a
 screendump is the terminal's outer rectangle (the newest window has focus).
@@ -51,9 +56,17 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import (
+    QemuSession,
+    await_desktop_apps,
+    default_config,
+    requires_driver,
+)
 
 SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)\r?\n")
+GRID = re.compile(rb"\[terminal\] grid (\d+)x(\d+)")
+# The grid the terminal opens with, until it logs another.
+OPENING_GRID = (80, 24)
 # gfx_compositor's border colour for the focused window.
 FOCUS_BORDER = bytes((0x7E, 0xC8, 0xFF))
 # gfx_compositor CHROME_RESIZE_HANDLE_SZ is 12; aim at its middle.
@@ -169,6 +182,8 @@ class TerminalResizeTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=200)
+        # A demo window presenting after the terminal's would take its focus.
+        await_desktop_apps(cls.session)
         start = cls.session.send_command("spawn terminal")
         if cls.session.expect_from(start, SESSION, timeout_s=90):
             match = SESSION.search(bytes(cls.session.buf[start:]))
@@ -242,6 +257,12 @@ class TerminalResizeTest(unittest.TestCase):
         self.session._pump(0.5)
         return not self._failed()
 
+    def _grid_since(self, start: int):
+        """(cols, rows) of the last grid the terminal logged after `start`,
+        or None."""
+        found = list(GRID.finditer(bytes(self.session.buf[start:])))
+        return (int(found[-1].group(1)), int(found[-1].group(2))) if found else None
+
     def _window(self):
         """The focused window's outline, or None."""
         return focused_window(*self._screen())
@@ -308,6 +329,8 @@ class TerminalResizeTest(unittest.TestCase):
             problem = self._resize(-DRAG_X, -DRAG_Y) or self._resize(DRAG_X, DRAG_Y)
             if problem:
                 break
+        prior = self._grid_since(0) or OPENING_GRID
+        last_shrink = self.session.mark()
         problem = problem or self._resize(-DRAG_X, -DRAG_Y)
         self.assertEqual(
             problem,
@@ -333,6 +356,14 @@ class TerminalResizeTest(unittest.TestCase):
             self._failed(),
             b"",
             f"resizing failed\n--- tail ---\n{self.session.tail()}\n",
+        )
+
+        self.session.expect_from(last_shrink, GRID, timeout_s=20)
+        shrunk = self._grid_since(last_shrink)
+        self.assertTrue(
+            shrunk is not None and shrunk[0] < prior[0] and shrunk[1] < prior[1],
+            f"the grid did not follow the shrunk window: {prior} -> {shrunk}\n"
+            f"--- tail ---\n{self.session.tail()}\n",
         )
 
         listed = self.session.send_command("ps", timeout_s=20)

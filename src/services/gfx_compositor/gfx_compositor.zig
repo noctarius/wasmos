@@ -67,7 +67,9 @@
 //! bit3=ctrl, bit4=altgr), so key *releases* arrive too.  Events reach clients
 //! as GFX_IPC_PUSH_EVENT with arg1=event_type, arg2 and arg3 = the event's two
 //! payload words; see gfx_ipc.h for the per-event-type meaning.  Pointer input
-//! comes straight from the mouse driver instead, since it needs no decoding.
+//! comes straight from the mouse driver instead, since it needs no decoding;
+//! its wheel travel (MOUSE_IPC_MOVE_NOTIFY arg3) becomes a GFX_EVENT_WHEEL for
+//! the window whose content is under the pointer.
 //!
 //! Framebuffer ownership is arbitrated by the vt as well: the compositor owns
 //! the framebuffer only while vt-0 is the visible slot.  The vt announces every
@@ -1291,6 +1293,12 @@ fn pack_pointer_event(x: u32, y: u32, buttons: u32) u32 {
     return (x & 0xFFF) | ((y & 0xFFF) << 12) | ((buttons & 0xFF) << 24);
 }
 
+/// gfx_wheel_event_pack: x in bits 0..11, y in 12..23, the signed notch count
+/// in 24..31.
+fn pack_wheel_event(x: u32, y: u32, notches: i8) u32 {
+    return (x & 0xFFF) | ((y & 0xFFF) << 12) | (@as(u32, @as(u8, @bitCast(notches))) << 24);
+}
+
 fn pack_pointer_gesture(x: u32, y: u32, button: u32, gesture: u32) u32 {
     return (x & 0xFFF) | ((y & 0xFFF) << 12) | ((button & 0xF) << 24) | ((gesture & 0xF) << 28);
 }
@@ -1766,6 +1774,21 @@ fn handle_mouse_notify(msg: *const c.nd_ipc_message_t) void {
     g_pointer_buttons = buttons;
     maybe_emit_pointer_event(dx, dy, buttons, prev_buttons);
     maybe_emit_pointer_gestures(dx, dy, buttons, prev_buttons);
+    maybe_emit_wheel(@bitCast(@as(u8, @truncate(msg.arg3))));
+}
+
+/// Wheel travel goes to the window whose content is under the pointer, with
+/// the pointer's content-local position; over chrome or the desktop it goes
+/// nowhere, as a wheel over no scrollable thing does.
+fn maybe_emit_wheel(notches: i8) void {
+    if (notches == 0) return;
+    const idx = window_topmost_at(g_pointer_x, g_pointer_y) orelse return;
+    const win = g_windows[idx];
+    const cr = window_content_rect(win);
+    if (cr.w <= 0 or cr.h <= 0 or !point_in_rect(g_pointer_x, g_pointer_y, cr)) return;
+    const rel_x: u32 = @intCast(g_pointer_x - cr.x);
+    const rel_y: u32 = @intCast(g_pointer_y - cr.y);
+    event_push(win.owner_endpoint, c.GFX_EVENT_WHEEL, win.window_id, pack_wheel_event(rel_x, rel_y, notches), 0);
 }
 
 fn fb_set_overlay_lock(lock: bool) void {

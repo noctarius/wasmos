@@ -732,9 +732,13 @@ enum {
      * arg0=slot.
      */
     VT_PTY_ATTACH_REQ = 0x70A,
-    /* Copy the slot's cells, cursor and a new generation into its attached
-     * grid buffer and clear its dirty state: arg0=slot.  RESP arg0=the
-     * generation written.
+    /* Copy the slot's view, cursor and a new generation into its attached
+     * grid buffer and clear its dirty state: arg0=slot, arg1=view (lines
+     * back from the live screen, 0 for the screen itself; capped at the
+     * lines the slot's history keeps).  The top `view` rows are history
+     * lines, oldest first; the live screen's top rows follow, and the
+     * cursor is hidden once it falls below the view.  RESP arg0=the
+     * generation written, arg1=the view applied.
      */
     VT_PTY_FETCH_REQ = 0x70B,
     /* Feed bytes into the slot's line discipline, as serial input would be:
@@ -802,7 +806,9 @@ enum {
     MOUSE_IPC_SUBSCRIBE_REQ = 0x810,
     MOUSE_IPC_SUBSCRIBE_RESP = 0x890,
     /* arg0=dx (signed 8-bit in low byte), arg1=dy (signed 8-bit in low byte),
-     * arg2=buttons (bit0=left bit1=right bit2=middle), arg3=flags reserved.
+     * arg2=buttons (bit0=left bit1=right bit2=middle), arg3=wheel (signed
+     * 8-bit in low byte, notches; positive = rotated away from the user,
+     * evdev REL_WHEEL's sense; 0 for a mouse without one).
      */
     MOUSE_IPC_MOVE_NOTIFY = 0x811,
 };

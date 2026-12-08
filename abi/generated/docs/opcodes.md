@@ -163,7 +163,7 @@ endpoint-scoped and may repeat across subsystems.
 | `VT_IPC_BIND_SERIAL_REQ` | 0x708 | req | Bind the serial console to a slot: arg0=slot.  Serial RX is injected into that slot's line discipline from then on, whichever slot is visible, and it is independent of VT_IPC_SWITCH_TTY.  Slot 0 is the GUI slot and is refused (WASMOS_ERR_VT_SERIAL_SLOT_GUI); an out-of-range slot answers WASMOS_ERR_VT_BAD_TTY_ID.  RESP arg0=the bound slot.  |
 | `VT_PTY_OPEN_REQ` | 0x709 | req | Allocate a pseudo slot owned by the sender.  No arguments.  RESP arg0=the slot number (32-bit, carried as the argument word's bits).  |
 | `VT_PTY_ATTACH_REQ` | 0x70A | req | Lend the slot its grid buffer: arg0=slot, arg1=buffer_id of a buffer the master owns and has lent the vt READ\|WRITE.  The buffer starts with a vt_pty_grid_header_t whose cols/rows the master has set; the vt re-lays the slot to that geometry.  Re-attach with a new buffer to resize.  RESP arg0=slot.  |
-| `VT_PTY_FETCH_REQ` | 0x70B | req | Copy the slot's cells, cursor and a new generation into its attached grid buffer and clear its dirty state: arg0=slot.  RESP arg0=the generation written.  |
+| `VT_PTY_FETCH_REQ` | 0x70B | req | Copy the slot's view, cursor and a new generation into its attached grid buffer and clear its dirty state: arg0=slot, arg1=view (lines back from the live screen, 0 for the screen itself; capped at the lines the slot's history keeps).  The top `view` rows are history lines, oldest first; the live screen's top rows follow, and the cursor is hidden once it falls below the view.  RESP arg0=the generation written, arg1=the view applied.  |
 | `VT_PTY_INPUT_REQ` | 0x70C | req | Feed bytes into the slot's line discipline, as serial input would be: a vt_pty_input_t descriptor followed by its bytes, arg0=buffer_id, arg1=byte offset, arg2=size, in a buffer the master owns and has lent the vt READ.  RESP arg0=bytes taken.  |
 | `VT_PTY_CLOSE_REQ` | 0x70D | req | Close the slot: arg0=slot.  The vt hangs up the slot's reader and writer and frees it.  A master's end is handled the same way.  RESP arg0=slot.  |
 | `VT_IPC_RESP` | 0x780 | resp |  |
@@ -199,7 +199,7 @@ endpoint-scoped and may repeat across subsystems.
 |---|---|---|---|
 | `MOUSE_IPC_SUBSCRIBE_REQ` | 0x810 | req |  |
 | `MOUSE_IPC_SUBSCRIBE_RESP` | 0x890 | resp |  |
-| `MOUSE_IPC_MOVE_NOTIFY` | 0x811 | notify | arg0=dx (signed 8-bit in low byte), arg1=dy (signed 8-bit in low byte), arg2=buttons (bit0=left bit1=right bit2=middle), arg3=flags reserved.  |
+| `MOUSE_IPC_MOVE_NOTIFY` | 0x811 | notify | arg0=dx (signed 8-bit in low byte), arg1=dy (signed 8-bit in low byte), arg2=buttons (bit0=left bit1=right bit2=middle), arg3=wheel (signed 8-bit in low byte, notches; positive = rotated away from the user, evdev REL_WHEEL's sense; 0 for a mouse without one).  |
 
 ## rtc (0x820–0x8FF)
 

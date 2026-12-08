@@ -152,6 +152,11 @@ typedef void (*ui_canvas_paint_cb_t)(struct ui_context* ctx, int32_t component_i
  * like a click callback. */
 typedef void (*ui_canvas_key_cb_t)(struct ui_context* ctx, int32_t component_id, uint32_t key,
                                    uint32_t flags, void* user);
+/* CANVAS wheel callback: the mouse wheel turned with the pointer over the
+ * canvas. `notches` is signed, positive rotated away from the user (scroll
+ * up). Runs inside event dispatch, like a click callback. */
+typedef void (*ui_canvas_wheel_cb_t)(struct ui_context* ctx, int32_t component_id, int32_t notches,
+                                     void* user);
 
 /* Pure base component. All type-specific state lives in component_data.
  * This keeps the core struct small and stable across added widget kinds. */
@@ -454,11 +459,12 @@ typedef struct {
     char clock_text[24]; /* "YYYY-MM-DD HH:MM:SS\0" or empty */
 } ui_menu_bar_data_t;
 
-/* A CANVAS: what the application draws and how it hears keys (libui_canvas.h).
- * Either callback may be NULL. */
+/* A CANVAS: what the application draws and how it hears keys and the wheel
+ * (libui_canvas.h). Any callback may be NULL. */
 typedef struct {
     ui_canvas_paint_cb_t paint;
     ui_canvas_key_cb_t key;
+    ui_canvas_wheel_cb_t wheel;
     void* user;
 } ui_canvas_data_t;
 
@@ -3090,6 +3096,17 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
 
     if (msg->arg1 == GFX_EVENT_CLOSE_REQUEST && msg->arg2 == ctx->window_id) {
         ctx->close_requested = 1;
+        return UI_MSG_CONSUMED;
+    }
+
+    if (msg->arg1 == GFX_EVENT_WHEEL) {
+        if ((int32_t)msg->arg2 == ctx->window_id) {
+            const uint32_t packed = (uint32_t)msg->arg3;
+            ui_canvas_handle_wheel(ctx,
+                                   (int32_t)gfx_wheel_event_x(packed),
+                                   (int32_t)gfx_wheel_event_y(packed),
+                                   gfx_wheel_event_notches(packed));
+        }
         return UI_MSG_CONSUMED;
     }
 

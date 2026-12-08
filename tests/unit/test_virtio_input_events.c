@@ -1,6 +1,7 @@
 /* test_virtio_input_events.c -- the device-independent half of the virtio-input
  * driver (src/drivers/input/virtio_input/virtio_input_events.c): subscriber slots,
- * evdev-to-PS/2 Set 1 translation and mouse report publishing. Notifications
+ * evdev-to-PS/2 Set 1 translation and mouse report publishing, the wheel
+ * included. Notifications
  * are recorded by a fake notify callback, so every case asserts what the
  * subscribers would have received.
  *
@@ -17,16 +18,17 @@
 #include "wasmos_driver_abi.h"
 
 typedef struct {
-    int32_t ep, type, a0, a1, a2;
+    int32_t ep, type, a0, a1, a2, a3;
 } sent_t;
 
 static sent_t g_sent[64];
 static int g_nsent;
 
-static int32_t record(void* user, int32_t ep, int32_t type, int32_t a0, int32_t a1, int32_t a2) {
+static int32_t record(void* user, int32_t ep, int32_t type, int32_t a0, int32_t a1, int32_t a2,
+                      int32_t a3) {
     (void)user;
     assert(g_nsent < (int)(sizeof(g_sent) / sizeof(g_sent[0])));
-    g_sent[g_nsent++] = (sent_t){ep, type, a0, a1, a2};
+    g_sent[g_nsent++] = (sent_t){ep, type, a0, a1, a2, a3};
     return 0;
 }
 
@@ -111,6 +113,26 @@ static void test_split_motion_publishes_buttons_on_the_last_step(void) {
     assert(s8(g_sent[1].a1) == -73 && g_sent[1].a2 == 0);
 }
 
+static void test_the_wheel_rides_the_last_step(void) {
+    vin_events_t ev;
+    reset(&ev);
+    assert(vin_events_subscribe(&ev, 7) == 0);
+    vin_events_mouse(&ev, VIN_EV_REL, VIN_REL_WHEEL, 1u);
+    vin_events_mouse(&ev, VIN_EV_SYN, VIN_SYN_REPORT, 0u);
+    assert(g_nsent == 1 && g_sent[0].type == MOUSE_IPC_MOVE_NOTIFY);
+    assert(s8(g_sent[0].a0) == 0 && s8(g_sent[0].a1) == 0 && s8(g_sent[0].a3) == 1);
+    g_nsent = 0;
+    vin_events_mouse(&ev, VIN_EV_REL, VIN_REL_X, 200u);
+    vin_events_mouse(&ev, VIN_EV_REL, VIN_REL_WHEEL, (uint32_t)-2);
+    vin_events_mouse(&ev, VIN_EV_SYN, VIN_SYN_REPORT, 0u);
+    assert(g_nsent == 2);
+    assert(g_sent[0].a3 == 0 && s8(g_sent[1].a3) == -2);
+    g_nsent = 0;
+    vin_events_mouse(&ev, VIN_EV_REL, VIN_REL_X, 3u);
+    vin_events_mouse(&ev, VIN_EV_SYN, VIN_SYN_REPORT, 0u);
+    assert(g_nsent == 1 && g_sent[0].a3 == 0);
+}
+
 static void test_button_only_report(void) {
     vin_events_t ev;
     reset(&ev);
@@ -130,6 +152,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_hangup_frees_the_subscriber_slot),
         WASMOS_TEST_CASE(test_split_motion_publishes_buttons_on_the_last_step),
         WASMOS_TEST_CASE(test_button_only_report),
+        WASMOS_TEST_CASE(test_the_wheel_rides_the_last_step),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("ok\n");

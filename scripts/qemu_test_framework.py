@@ -477,6 +477,29 @@ def requires_driver(symbol: str, on: tuple = ()):
     return requires_option(symbol, on)
 
 
+# What the demo apps sysinit starts print once their windows are open:
+# calculator's, and gfx_smoke's last one.
+DEMO_APPS_READY = (b"[calculator] ready", b"[test] libui demo ready")
+
+
+def await_desktop_apps(session, timeout_s: int = 120) -> None:
+    """Wait until the demo apps sysinit starts beside the shell have opened
+    their windows, in a tree built with them (WASMOS_DEMO_APPS).
+
+    The compositor focuses a window on its first frame. A demo window whose
+    first frame lands after a window a test opened takes the keyboard focus
+    from it, and keys the test types go to the demo app. A test that types
+    into, or reads the focus of, a window it opens calls this before opening
+    it. The ready lines precede the first frame, so a short settle follows.
+    A missing line is not an error here: the test's own checks report the
+    window it could not drive."""
+    if build_config_disabled("WASMOS_DEMO_APPS"):
+        return
+    for marker in DEMO_APPS_READY:
+        session.expect_from(0, marker, timeout_s=timeout_s)
+    session._pump(2.0)
+
+
 def default_host_tool_path(name: str, build_dir: str = "out/default") -> str:
     """Path to a host tool built by the tree under test.
 

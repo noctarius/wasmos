@@ -3,6 +3,8 @@
 //! cell arithmetic the canvas paints with. No host calls, so the host unit
 //! suite tests it directly (tests/unit/test_terminal_grid.zig).
 
+const std = @import("std");
+
 /// vt_pty_grid_header_t: the master writes magic..rows before VT_PTY_ATTACH;
 /// the vt writes the rest during each VT_PTY_FETCH.
 pub const Header = extern struct {
@@ -30,6 +32,10 @@ pub const MAGIC: u32 = 0x59545056; // "VPTY"
 pub const VERSION: u32 = 1;
 /// Header.flags: the vt shows the cursor.
 pub const CURSOR_VISIBLE: u32 = 0x1;
+/// VT_PTY_MAX_COLS / VT_PTY_MAX_ROWS: the largest grid the vt lays a slot out
+/// to; an attach past either is refused.
+pub const MAX_COLS: u16 = 160;
+pub const MAX_ROWS: u16 = 64;
 /// Cell.attr: bold.
 pub const ATTR_BOLD: u8 = 0x1;
 
@@ -103,4 +109,34 @@ pub fn bgRun(row: []const Cell, start: usize) usize {
     var end = start + 1;
     while (end < row.len and (row[end].bg & 0xF) == bg) end += 1;
     return end - start;
+}
+
+/// A grid's size in cells.
+pub const Geometry = struct {
+    cols: u16,
+    rows: u16,
+
+    pub fn eql(a: Geometry, b: Geometry) bool {
+        return a.cols == b.cols and a.rows == b.rows;
+    }
+
+    pub fn cells(g: Geometry) usize {
+        return @as(usize, g.cols) * g.rows;
+    }
+
+    /// Bytes of a grid buffer for this geometry: the header, then the cells.
+    pub fn bufferSize(g: Geometry) i32 {
+        return @intCast(@sizeOf(Header) + g.cells() * @sizeOf(Cell));
+    }
+};
+
+/// The grid that fills `w` x `h` pixels with cells of `cell_w` x `cell_h`:
+/// whole cells only, at least one each way, at most MAX_COLS x MAX_ROWS.
+pub fn fit(w: i32, h: i32, cell_w: i32, cell_h: i32) Geometry {
+    const cols = if (cell_w > 0) @divTrunc(@max(w, 0), cell_w) else 1;
+    const rows = if (cell_h > 0) @divTrunc(@max(h, 0), cell_h) else 1;
+    return .{
+        .cols = @intCast(std.math.clamp(cols, 1, MAX_COLS)),
+        .rows = @intCast(std.math.clamp(rows, 1, MAX_ROWS)),
+    };
 }

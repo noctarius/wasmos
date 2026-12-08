@@ -1768,7 +1768,7 @@ static int cli_handle_line(void) {
     if (line_eq_ci("help")) {
         console_write("commands: help, kmaps [all], ls, cd <path>, script <file>, source "
                       "<file>, spawn <cmd>, export VAR=<value>, set VAR=<value>, echo [-n] [-e|-E] "
-                      "[--] [text|${VAR}...], tty <0-3>, tty -s <1-3>, halt, reboot\n");
+                      "[--] [text|${VAR}...], tty <0-3>, tty -s <1-3>, exit, halt, reboot\n");
         return 0;
     }
     /* The dump itself goes to the KERNEL LOG, never to this console, so the reply
@@ -1935,6 +1935,19 @@ static int cli_handle_line(void) {
         if (cli_echo_env_expr(&g_line[5]) != 0) {
             console_write("echo usage: echo [-n] [-e|-E] [--] [text|${VAR}...]\n");
         }
+        return 0;
+    }
+    if (line_eq_ci("exit")) {
+        /* A fixed slot's console is not a session to end: the vt spawns a
+         * text slot's shell once (vt_spawn_cli_for_slot keeps cli_spawned
+         * set), so on vt-2/vt-3 exiting would leave the console without a
+         * shell. A pseudo slot's shell ends its session; its master closes
+         * the slot when it hears the exit (doc 19, "Pseudo Slots"). */
+        if (g_home_tty < VT_CONSOLE_FIXED_SLOTS) {
+            console_write("exit: this console has no other shell; use halt or reboot\n");
+            return 0;
+        }
+        (void)wasmos_proc_exit(0);
         return 0;
     }
     if (line_eq_ci("halt")) {
@@ -2267,8 +2280,8 @@ static void cli_phase_await_peers_step(void) {
      * invisible until it happens to be asked something. */
     console_write("WAMOS CLI\ncommands: help, kmaps [all], ls, cd <path>, script "
                   "<file>, source <file>, spawn <cmd>, export VAR=<value>, set VAR=<value>, "
-                  "echo [-n] [-e|-E] [--] [text|${VAR}...], tty <0-3>, tty -s <1-3>, halt, "
-                  "reboot\n");
+                  "echo [-n] [-e|-E] [--] [text|${VAR}...], tty <0-3>, tty -s <1-3>, exit, "
+                  "halt, reboot\n");
     g_phase = CLI_PHASE_PROMPT;
 }
 

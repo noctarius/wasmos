@@ -47,13 +47,18 @@
 /* vt_pty_grid_header_t.flags */
 #define VT_PTY_GRID_CURSOR_VISIBLE 0x1u
 
+/* The largest grid the vt lays a slot out to; VT_PTY_ATTACH_REQ refuses a
+ * header past either with WASMOS_ERR_VT_PTY_BAD_GRID. */
+#define VT_PTY_MAX_COLS 160u
+#define VT_PTY_MAX_ROWS 64u
+
 typedef struct {
     /* Written by the master before VT_PTY_ATTACH_REQ. */
     uint32_t magic;       /* VT_PTY_GRID_MAGIC */
     uint32_t version;     /* VT_PTY_GRID_VERSION */
     uint32_t header_size; /* bytes before the first cell; >= sizeof(this) */
-    uint16_t cols;        /* 1..the vt's maximum columns */
-    uint16_t rows;        /* 1..the vt's maximum rows */
+    uint16_t cols;        /* 1..VT_PTY_MAX_COLS */
+    uint16_t rows;        /* 1..VT_PTY_MAX_ROWS */
     /* Written by the vt during VT_PTY_FETCH_REQ. */
     uint16_t cursor_col;
     uint16_t cursor_row;

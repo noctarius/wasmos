@@ -483,6 +483,16 @@ void libui_zig_mark_dirty(void* ctx) {
     ui_mark_dirty((ui_context_t*)ctx);
 }
 
+/* The window's content size in pixels: the size it opened with, then the
+ * size of the last surface a resize installed. The root panel spans it. */
+int32_t libui_zig_width(const void* ctx) {
+    return ((const ui_context_t*)ctx)->width;
+}
+
+int32_t libui_zig_height(const void* ctx) {
+    return ((const ui_context_t*)ctx)->height;
+}
+
 /* Component id of the tree root, created by init: a PANEL with vertical
  * layout, sized to the window. */
 int32_t libui_zig_root_id(const void* ctx) {
@@ -694,6 +704,10 @@ int32_t libui_zig_create_canvas(void* ctx) {
 int32_t libui_zig_set_canvas(void* ctx, int32_t id, ui_canvas_paint_cb_t paint,
                              ui_canvas_key_cb_t key, void* user) {
     return ui_component_set_canvas((ui_context_t*)ctx, id, paint, key, user);
+}
+
+int32_t libui_zig_set_canvas_wheel(void* ctx, int32_t id, ui_canvas_wheel_cb_t wheel) {
+    return ui_component_set_canvas_wheel((ui_context_t*)ctx, id, wheel);
 }
 
 int32_t libui_zig_focus(void* ctx, int32_t id) {

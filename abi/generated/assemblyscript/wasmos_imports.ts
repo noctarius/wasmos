@@ -759,8 +759,10 @@ export declare function xfer_buffer_map(a0: i32): i32;
 // the window its previous contents back; WARP backs it with zeroed pages. Any
 // phys refcount taken at map time is released. Returns 0, also when nothing was
 // mapped; a negative WASMOS_ERR_XFER_BUFFER_* code on an invalid buffer_id or
-// context, or when the window could not be restored, in which case it stays
-// mapped.
+// context, or when the window could not be fully restored. WARP then completes
+// the teardown anyway and leaves a page it had no frame for unmapped (a guest
+// access to it traps); wasm3 leaves the window mapped and tracked, and the call
+// may be retried.
 @external("wasmos", "xfer_buffer_unmap")
 export declare function xfer_buffer_unmap(a0: i32): i32;
 // Console ring (VT I/O multiplexer): register a BUFFER_KIND_TRANSFER

@@ -756,8 +756,10 @@ extern int32_t wasmos_xfer_buffer_map(int32_t buffer_id) WASMOS_WASM_IMPORT("was
  * the window its previous contents back; WARP backs it with zeroed pages. Any
  * phys refcount taken at map time is released. Returns 0, also when nothing was
  * mapped; a negative WASMOS_ERR_XFER_BUFFER_* code on an invalid buffer_id or
- * context, or when the window could not be restored, in which case it stays
- * mapped.
+ * context, or when the window could not be fully restored. WARP then completes
+ * the teardown anyway and leaves a page it had no frame for unmapped (a guest
+ * access to it traps); wasm3 leaves the window mapped and tracked, and the call
+ * may be retried.
  */
 extern int32_t wasmos_xfer_buffer_unmap(int32_t buffer_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_unmap");
 /* Console ring (VT I/O multiplexer): register a BUFFER_KIND_TRANSFER

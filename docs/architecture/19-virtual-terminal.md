@@ -204,8 +204,8 @@ typedef struct {
 | `VT_FIXED_SLOTS`            | 4     | Fixed slots created at init (vt-0..vt-3)   |
 | `VT_COLS_DEFAULT`           | 80    | Default columns (used when FB unavailable) |
 | `VT_ROWS_DEFAULT`           | 25    | Default rows                               |
-| `VT_MAX_COLS`               | 160   | Maximum columns after geometry clamp       |
-| `VT_MAX_ROWS`               | 64    | Maximum rows after geometry clamp          |
+| `VT_MAX_COLS`               | 160   | Maximum columns after geometry clamp; `VT_PTY_MAX_COLS` publishes it to masters |
+| `VT_MAX_ROWS`               | 64    | Maximum rows after geometry clamp; `VT_PTY_MAX_ROWS` publishes it to masters |
 | `VT_FB_SEND_RETRIES`        | 1024  | IPC retry limit for normal cell writes     |
 | `VT_FB_SWITCH_CTRL_RETRIES` | 8192  | IPC retry limit for switch control ops     |
 | `VT_FB_SWITCH_CELL_RETRIES` | 4096  | IPC retry limit for switch cell replay     |
@@ -918,7 +918,7 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   geometry is in the buffer, `VT_PTY_ATTACH` carries only the slot and the
   buffer id. At attach the vt reads the header, checks it (`PTY_BAD_GRID` for a
   wrong magic or version, a short `header_size`, or a geometry of 0 or past
-  `VT_MAX_COLS` x `VT_MAX_ROWS`) and reads the grid's last byte, so a buffer too
+  `VT_PTY_MAX_COLS` x `VT_PTY_MAX_ROWS`, `vt_pty.h`) and reads the grid's last byte, so a buffer too
   small for its geometry is refused then rather than at a fetch. A refused
   attach, a grid lent without WRITE among them, leaves the slot's earlier grid
   and geometry in place. It reads and
@@ -932,6 +932,11 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
 - **Resize.** The master acquires a buffer for the new geometry and sends
   `VT_PTY_ATTACH` again; the vt re-lays slot N alone and the master releases the
   old buffer after the reply. An attached buffer is never resized in place.
+  The re-lay keeps the top-left cells that still fit and clamps the cursor
+  into the new grid. Only the master learns the new geometry: no program on
+  the slot is told and none can ask (#425), which costs nothing while the
+  shell is the only reader, since the CLI edits with backspaces and the vt
+  wraps at the slot's width.
 - **Input.** `VT_PTY_INPUT` feeds slot N's input queue through the path serial
   input takes, so canonical mode, echo and history behave as on a text slot:
   every slot's input goes through one line discipline,
@@ -964,6 +969,9 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
 The first master is the graphical terminal, a libui application that draws the
 grid in the monospaced font (`FONT_ID_ROBOTO_MONO`, doc 20) inside a compositor
 window and turns `GFX_EVENT_KEY` into the bytes the line discipline expects.
+Its grid fills the window with whole cells: after a window resize, and once
+the face's measured advance replaces the estimate the window opened with, it
+re-attaches the slot with a grid of the cells the canvas holds.
 
 ---
 

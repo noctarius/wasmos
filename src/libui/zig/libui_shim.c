@@ -483,6 +483,16 @@ void libui_zig_mark_dirty(void* ctx) {
     ui_mark_dirty((ui_context_t*)ctx);
 }
 
+/* The window's content size in pixels: the size it opened with, then the
+ * size of the last surface a resize installed. The root panel spans it. */
+int32_t libui_zig_width(const void* ctx) {
+    return ((const ui_context_t*)ctx)->width;
+}
+
+int32_t libui_zig_height(const void* ctx) {
+    return ((const ui_context_t*)ctx)->height;
+}
+
 /* Component id of the tree root, created by init: a PANEL with vertical
  * layout, sized to the window. */
 int32_t libui_zig_root_id(const void* ctx) {

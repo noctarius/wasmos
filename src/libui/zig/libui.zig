@@ -41,6 +41,8 @@ extern fn libui_zig_set_title(ctx: *anyopaque, title: [*:0]const u8) callconv(.c
 extern fn libui_zig_close_requested(ctx: *const anyopaque) callconv(.c) i32;
 extern fn libui_zig_peer_gone(ctx: *const anyopaque) callconv(.c) i32;
 extern fn libui_zig_mark_dirty(ctx: *anyopaque) callconv(.c) void;
+extern fn libui_zig_width(ctx: *const anyopaque) callconv(.c) i32;
+extern fn libui_zig_height(ctx: *const anyopaque) callconv(.c) i32;
 extern fn libui_zig_root_id(ctx: *const anyopaque) callconv(.c) i32;
 
 extern fn libui_zig_open(ctx: *anyopaque, proc_ep: i32, w: i32, h: i32, on_ready: ?ReadyCallback, user: ?*anyopaque) callconv(.c) i32;
@@ -315,6 +317,17 @@ pub const Context = struct {
     /// setText or style change made outside libui's own event handling.
     pub fn markDirty(self: *Context) void {
         libui_zig_mark_dirty(self.handle);
+    }
+
+    /// The window's content width and height in pixels: the size it opened
+    /// with, then the size of the last surface a resize installed. A paint
+    /// after a resize sees the new size; the root panel spans it.
+    pub fn windowWidth(self: *const Context) i32 {
+        return libui_zig_width(self.handle);
+    }
+
+    pub fn windowHeight(self: *const Context) i32 {
+        return libui_zig_height(self.handle);
     }
 
     /// Component id of the root panel, which init sized to the window. Parent

@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "wasmos/vt_pty.h"
+
 /* VT100/ANSI escape-sequence parser state. */
 typedef enum {
     ESC_NORMAL = 0,
@@ -110,9 +112,10 @@ typedef struct {
 #define VT_ROWS_DEFAULT 25u
 /* Hard ceiling on a queried geometry.  Every slot's grid is allocated at this
  * size (VT_MAX_COLS * VT_MAX_ROWS * sizeof(vt_cell_t) per slot), so raising
- * them raises the memory every slot costs. */
-#define VT_MAX_COLS 160u
-#define VT_MAX_ROWS 64u
+ * them raises the memory every slot costs. A pseudo slot's master sizes its
+ * grid by the same limit, published as VT_PTY_MAX_COLS / VT_PTY_MAX_ROWS. */
+#define VT_MAX_COLS VT_PTY_MAX_COLS
+#define VT_MAX_ROWS VT_PTY_MAX_ROWS
 
 /* Keep in sync with kernel ipc.h */
 #define IPC_ERR_FULL (-3)

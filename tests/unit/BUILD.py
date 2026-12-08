@@ -195,7 +195,7 @@ TESTS = [
     (RUN, 'test_vt_outmux', []),
     (CC, 'test_vt_slots', [*C11, '-DWASMOS_IDTABLE_TEST_SEAMS=1', "-I" + R('src/services/vt'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libc/include'), '-iquote', R('src/drivers/include'), R('tests/unit/test_vt_slots.c'), R('src/services/vt/vt_slots.c'), R('src/services/vt/vt_ldisc.c'), R('src/services/vt/vt_outmux.c'), R('src/shared/idtable.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/shared/container_alloc_libc.c')]),
     (RUN, 'test_vt_slots', []),
-    (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
+    (CC, 'test_vt_ldisc', [*C11, "-I" + R('src/services/vt'), '-iquote', R('src/drivers/include'), '-iquote', R('src/libc/include'), R('tests/unit/test_vt_ldisc.c'), R('src/services/vt/vt_ldisc.c')]),
     (RUN, 'test_vt_ldisc', []),
     (CC, 'test_logger_stage', [*C11, "-I" + R('src/services/logger'), R('tests/unit/test_logger_stage.c'), R('src/services/logger/logger_stage.c')]),
     (RUN, 'test_logger_stage', []),

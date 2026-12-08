@@ -21,6 +21,16 @@
 /// arrives, and repaints. One fetch is in flight at a time, and a DIRTY that
 /// arrives during one is served by another fetch after it.
 ///
+/// The grid fills the canvas with whole cells. A paint that finds the canvas
+/// holding a different grid (the window was resized, or the face's measured
+/// advance replaced the estimate the window was sized by) lays the slot out
+/// again: a new grid buffer for the new geometry, lent and attached with
+/// VT_PTY_ATTACH; the vt re-lays the slot, and the old buffer is released
+/// after the reply (doc 19, "Resize"). A fetch and an attach are never in
+/// flight together, so a fetch always fills the buffer it is read from. A
+/// geometry the vt refuses keeps the current grid and is not asked for again
+/// until the canvas changes.
+///
 /// Every cell is drawn in the monospaced face (FONT_ID_ROBOTO_MONO), one glyph
 /// per cell, so the window's text cache holds one small run per distinct
 /// character rather than one per distinct line.
@@ -109,7 +119,7 @@ const BUFFER_GRANT_WRITE: i32 = 0x2;
 /// The shell the terminal hosts.
 const SHELL_PATH = "/boot/system/services/cli.wap";
 
-/// Grid geometry the slot is laid out to.
+/// Grid geometry the window opens with; the canvas decides it from then on.
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 
@@ -120,12 +130,16 @@ const FONT_PX: i32 = 16;
 /// The root panel's inset around the canvas (libui's default padding).
 const ROOT_PAD: i32 = 8;
 
-/// The window is sized for the grid at the estimated cell width; the face's
+/// The window opens sized for the grid at the estimated cell width; the face's
 /// measured advance replaces the estimate once it is open.
 const CANVAS_W: i32 = @as(i32, COLS) * grid.cellWidth(0, FONT_PX);
 const CANVAS_H: i32 = @as(i32, ROWS) * FONT_PX;
 const WINDOW_W: i32 = CANVAS_W + 2 * ROOT_PAD;
 const WINDOW_H: i32 = CANVAS_H + 2 * ROOT_PAD;
+/// The root panel stacks the canvas at a fixed height, so it is given the
+/// tallest grid's and clipped by the window; the rows that fit are counted
+/// from the window's height.
+const CANVAS_LAYOUT_H: i32 = @as(i32, grid.MAX_ROWS) * FONT_PX;
 
 const COLOR_BG: u32 = grid.palette[0];
 /// The block cursor; the glyph under it is drawn in the cell's background.
@@ -145,18 +159,31 @@ var g_vt_ep: i32 = -1;
 /// The pseudo slot: a 32-bit id carried in an argument word's bits.
 var g_slot: i32 = -1;
 var g_grid_bid: i32 = 0;
+/// The geometry the slot is laid out to: g_grid_bid's.
+var g_geom: grid.Geometry = .{ .cols = COLS, .rows = ROWS };
 var g_spawn_bid: i32 = 0;
 var g_shell_pid: i32 = 0;
 /// Set when the session ended because something failed rather than because
 /// the shell exited or the window was closed; the exit status reports it.
 var g_failed = false;
 
-/// The last fetched grid, read out of the grid buffer after each FETCH reply.
+/// The last fetched grid, read out of the grid buffer after each FETCH reply,
+/// and its geometry: what the canvas paints.
 var g_header: grid.Header = undefined;
-var g_cells: [@as(usize, COLS) * ROWS]grid.Cell = [_]grid.Cell{.{}} ** (@as(usize, COLS) * ROWS);
+var g_cells: [@as(usize, grid.MAX_COLS) * grid.MAX_ROWS]grid.Cell = undefined;
+var g_shown: grid.Geometry = .{ .cols = COLS, .rows = ROWS };
 var g_have_grid = false;
 var g_fetching = false;
 var g_refetch = false;
+
+/// The grid the canvas holds, once a paint found it different from g_geom.
+var g_want: ?grid.Geometry = null;
+/// A re-attach in flight: its buffer and geometry.
+var g_attaching = false;
+var g_new_grid_bid: i32 = 0;
+var g_new_geom: grid.Geometry = undefined;
+/// The last geometry the vt refused.
+var g_refused: ?grid.Geometry = null;
 
 var g_input_bid: i32 = 0;
 var g_input_queue: [INPUT_QUEUE]u8 = undefined;
@@ -227,31 +254,86 @@ fn onPtyOpened(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) voi
         return;
     }
     g_slot = msg.arg0;
-    const size: i32 = @sizeOf(grid.Header) + @as(i32, COLS) * @as(i32, ROWS) * @sizeOf(grid.Cell);
-    g_grid_bid = imp.xfer_buffer_acquire(size);
-    if (g_grid_bid <= 0) {
-        fail("grid buffer acquire", g_grid_bid);
+    g_grid_bid = lendGrid(g_geom) catch {
+        fail("grid buffer", 0);
         return;
+    };
+    if (!send(g_vt_ep, op.VT_PTY_ATTACH_REQ, .{ g_slot, g_grid_bid, 0, 0 }, onPtyAttached))
+        fail("VT_PTY_ATTACH send", -1);
+}
+
+/// A grid buffer for `geom`, its header written and lent to the vt READ|WRITE;
+/// the failing call's status otherwise, with nothing left acquired.
+fn lendGrid(geom: grid.Geometry) error{Grid}!i32 {
+    const bid = imp.xfer_buffer_acquire(geom.bufferSize());
+    if (bid <= 0) {
+        log("grid buffer acquire failed: {d}", .{bid});
+        return error.Grid;
     }
     const header = grid.Header{
         .magic = grid.MAGIC,
         .version = grid.VERSION,
         .header_size = @sizeOf(grid.Header),
-        .cols = COLS,
-        .rows = ROWS,
+        .cols = geom.cols,
+        .rows = geom.rows,
     };
-    const wrote = imp.xfer_buffer_write(g_grid_bid, @intCast(@intFromPtr(&header)), @sizeOf(grid.Header), 0);
-    if (wrote < 0) {
-        fail("grid header write", wrote);
-        return;
-    }
-    const lent = imp.xfer_buffer_borrow(g_vt_ep, g_grid_bid, BUFFER_GRANT_READ | BUFFER_GRANT_WRITE);
+    const wrote = imp.xfer_buffer_write(bid, @intCast(@intFromPtr(&header)), @sizeOf(grid.Header), 0);
+    const lent = if (wrote < 0) wrote else imp.xfer_buffer_borrow(g_vt_ep, bid, BUFFER_GRANT_READ | BUFFER_GRANT_WRITE);
     if (lent < 0) {
-        fail("grid buffer lend", lent);
+        log("grid buffer lend failed: {d}", .{lent});
+        _ = imp.xfer_buffer_release(bid);
+        return error.Grid;
+    }
+    return bid;
+}
+
+/// Lay the slot out to the grid the canvas holds, unless an exchange with the
+/// grid buffer is in flight (its reply calls here again) or the slot already
+/// has that geometry.
+fn regrid() void {
+    const want = g_want orelse return;
+    if (g_slot < 0 or g_attaching or g_fetching) return;
+    if (want.eql(g_geom)) {
+        g_want = null;
         return;
     }
-    if (!send(g_vt_ep, op.VT_PTY_ATTACH_REQ, .{ g_slot, g_grid_bid, 0, 0 }, onPtyAttached))
+    const bid = lendGrid(want) catch {
+        g_refused = want;
+        g_want = null;
+        return;
+    };
+    if (!send(g_vt_ep, op.VT_PTY_ATTACH_REQ, .{ g_slot, bid, 0, 0 }, onRegridded)) {
+        _ = imp.xfer_buffer_release(bid);
         fail("VT_PTY_ATTACH send", -1);
+        return;
+    }
+    g_attaching = true;
+    g_new_grid_bid = bid;
+    g_new_geom = want;
+    g_want = null;
+}
+
+/// The re-attach's reply. Accepted: the slot is laid out to the new grid, so
+/// the old buffer goes and the new one is fetched. Refused: the slot keeps
+/// the old grid and buffer, and the new buffer goes.
+fn onRegridded(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
+    _ = user;
+    g_attaching = false;
+    if (msg.type != op.VT_IPC_RESP) {
+        log("VT_PTY_ATTACH {d}x{d} refused: {d}", .{ g_new_geom.cols, g_new_geom.rows, msg.arg0 });
+        _ = imp.xfer_buffer_release(g_new_grid_bid);
+        g_new_grid_bid = 0;
+        g_refused = g_new_geom;
+    } else {
+        _ = imp.xfer_buffer_release(g_grid_bid);
+        g_grid_bid = g_new_grid_bid;
+        g_new_grid_bid = 0;
+        g_geom = g_new_geom;
+        g_refetch = false;
+        log("grid {d}x{d}", .{ g_geom.cols, g_geom.rows });
+    }
+    fetch();
+    regrid();
 }
 
 fn onPtyAttached(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
@@ -338,7 +420,7 @@ fn onDirty(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
 /// flight, to fetch again once it is answered.
 fn fetch() void {
     if (g_slot < 0) return;
-    if (g_fetching) {
+    if (g_fetching or g_attaching) {
         g_refetch = true;
         return;
     }
@@ -362,18 +444,21 @@ fn onFetched(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void 
     const read_cells = imp.xfer_buffer_read(
         g_grid_bid,
         @intCast(@intFromPtr(&g_cells)),
-        @intCast(@sizeOf(@TypeOf(g_cells))),
+        @intCast(g_geom.cells() * @sizeOf(grid.Cell)),
         @sizeOf(grid.Header),
     );
     if (read_header < 0 or read_cells < 0) {
         fail("grid read", if (read_header < 0) read_header else read_cells);
         return;
     }
+    g_shown = g_geom;
     g_have_grid = true;
     g_ui.markDirty();
     if (g_refetch) {
         g_refetch = false;
         fetch();
+    } else {
+        regrid();
     }
 }
 
@@ -479,12 +564,23 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
     const cw = grid.cellWidth(g_cell_w, FONT_PX);
     const ch = ui.facePx(face);
 
+    // The canvas reaches past the window's bottom (CANVAS_LAYOUT_H); the
+    // rows that fit end at the root panel's bottom padding.
+    const fits = grid.fit(bounds.w, ui.windowHeight() - bounds.y - ROOT_PAD, cw, ch);
+    const refused = if (g_refused) |r| r.eql(fits) else false;
+    if (!fits.eql(g_geom) and !refused) {
+        g_refused = null;
+        g_want = fits;
+        regrid();
+    }
+
+    const cols: usize = g_shown.cols;
     var glyph: [5]u8 = undefined;
-    for (0..ROWS) |r| {
-        const row = g_cells[r * COLS .. (r + 1) * COLS];
+    for (0..g_shown.rows) |r| {
+        const row = g_cells[r * cols .. (r + 1) * cols];
         const y = bounds.y + @as(i32, @intCast(r)) * ch;
         var c: usize = 0;
-        while (c < COLS) {
+        while (c < cols) {
             const n = grid.bgRun(row, c);
             if ((row[c].bg & 0xF) != 0) {
                 ui.fill(bounds.x + @as(i32, @intCast(c)) * cw, y, @as(i32, @intCast(n)) * cw, ch, grid.color(row[c].bg), clip);
@@ -501,11 +597,11 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
         }
     }
 
-    if ((g_header.flags & grid.CURSOR_VISIBLE) != 0 and g_header.cursor_col < COLS and g_header.cursor_row < ROWS) {
+    if ((g_header.flags & grid.CURSOR_VISIBLE) != 0 and g_header.cursor_col < g_shown.cols and g_header.cursor_row < g_shown.rows) {
         const x = bounds.x + @as(i32, g_header.cursor_col) * cw;
         const y = bounds.y + @as(i32, g_header.cursor_row) * ch;
         ui.fill(x, y, cw, ch, COLOR_CURSOR, clip);
-        const cell = g_cells[@as(usize, g_header.cursor_row) * COLS + g_header.cursor_col];
+        const cell = g_cells[@as(usize, g_header.cursor_row) * cols + g_header.cursor_col];
         if (!grid.isBlank(cell.ch)) {
             const text = grid.encodeUtf8(cell.ch, &glyph);
             if (text.len != 0) ui.drawText(face, x, y, text.ptr, grid.color(cell.bg), clip);
@@ -530,7 +626,7 @@ pub fn main() u8 {
     const root = g_ui.rootId();
     g_ui.style(root, .{ .bg = COLOR_BG });
     const canvas = g_ui.createCanvas() catch return 1;
-    g_ui.style(canvas, .{ .bg = COLOR_BG, .preferred_h = CANVAS_H });
+    g_ui.style(canvas, .{ .bg = COLOR_BG, .preferred_h = CANVAS_LAYOUT_H });
     _ = g_ui.setCanvas(canvas, onPaint, onKey, null);
     g_ui.appendChild(root, canvas);
     _ = g_ui.focus(canvas);
@@ -542,6 +638,7 @@ pub fn main() u8 {
     closeSlot();
     if (g_input_bid > 0) _ = imp.xfer_buffer_release(g_input_bid);
     if (g_grid_bid > 0) _ = imp.xfer_buffer_release(g_grid_bid);
+    if (g_new_grid_bid > 0) _ = imp.xfer_buffer_release(g_new_grid_bid);
     g_ui.deinit();
     return if (status == 0 and !g_failed) 0 else 1;
 }

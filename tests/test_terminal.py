@@ -8,7 +8,8 @@ instead:
   is open, it opens a pseudo slot, lends the vt its grid, spawns cli.wap pinned
   to the slot and reports "[terminal] session on slot <n>, shell pid <p>". A
   failed step reports "[terminal] <step> failed: <status>" and closes the
-  window.
+  window. It also logs the view it shows when that changes ("[terminal] view
+  <lines back>"), 0 being the live screen.
 - `ps` on the serial console, which lists every process with its parent. The
   shell is a process; so is whatever the shell starts for a command typed into
   the window, with the shell as its parent.
@@ -49,6 +50,9 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)\r?\n")
 STEP_FAILED = re.compile(rb"\[terminal\] [^\r\n]* failed: -?\d+")
 SHELL_EXITED = b"[terminal] shell exited"
+# The view the terminal shows, logged when it changes: lines back from the
+# live screen.
+VIEW = re.compile(rb"\[terminal\] view (\d+)\r?\n")
 SHELL_EXITED_CLEANLY = re.compile(rb"\[terminal\] shell exited: 0\r?\n")
 # What the shell on a fixed console answers `exit` with.
 EXIT_REFUSED = b"exit: this console has no other shell"
@@ -170,6 +174,37 @@ class TerminalTest(unittest.TestCase):
         self.assertTrue(
             found,
             f"ps shows no linmem-hold started by the shell (pid {self.shell_pid})\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+    def test_paging_back_shows_earlier_output(self):
+        """`ps` typed into the window prints more lines than the window
+        holds; Shift+Page Up then views the lines that scrolled off, and
+        Shift+Page Down returns to the live screen."""
+        self._require_session()
+        mon = self.session.monitor
+        self.assertIsNotNone(mon, "the monitor is not connected")
+        for name in sendkey_names("ps\n"):
+            mon.hmp(f"sendkey {name}")
+            self.session._pump(0.1)
+        # The listing has to scroll through the window before there is
+        # anything to page back to.
+        self.session._pump(3.0)
+        mark = self.session.mark()
+        mon.hmp("sendkey shift-pgup")
+        self.assertTrue(
+            self.session.expect_from(mark, VIEW, timeout_s=20),
+            f"Shift+Page Up changed no view\n--- tail ---\n{self.session.tail()}\n",
+        )
+        back = int(VIEW.search(bytes(self.session.buf[mark:])).group(1))
+        self.assertGreater(back, 0, "the view did not move back")
+        mark = self.session.mark()
+        mon.hmp("sendkey shift-pgdn")
+        self.assertTrue(
+            self.session.expect_from(
+                mark, re.compile(rb"\[terminal\] view 0\r?\n"), timeout_s=20
+            ),
+            f"Shift+Page Down did not return to the live screen\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
 

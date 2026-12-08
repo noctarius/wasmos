@@ -611,6 +611,12 @@ static void vt_scroll_up(vt_tty_t* tty, uint8_t render_now) {
     if (!tty || !tty->cells) {
         return;
     }
+    /* The top row leaves the screen; a pseudo slot keeps it for its master's
+     * view. A line the history has no memory for is lost, as it was before
+     * there was a history. */
+    if (tty->history) {
+        (void)vt_history_push(tty->history, tty->cells, tty->cols);
+    }
 
     for (uint16_t row = 1; row < tty->rows; ++row) {
         for (uint16_t col = 0; col < tty->cols; ++col) {
@@ -2102,13 +2108,20 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
             break;
         }
         uint32_t generation = 0;
-        int status = vt_slots_pty_fetch(
-            &g_slots, &g_pty_xfer, vt_context_of(msg.source), msg.arg0, &generation);
+        uint32_t view = 0;
+        /* A negative view word is a view of 0 lines back, not a huge one. */
+        int status = vt_slots_pty_fetch(&g_slots,
+                                        &g_pty_xfer,
+                                        vt_context_of(msg.source),
+                                        msg.arg0,
+                                        msg.arg1 > 0 ? (uint32_t)msg.arg1 : 0u,
+                                        &generation,
+                                        &view);
         (void)vt_ipc_reply_retry(msg.source,
                                  status == WASMOS_OK ? VT_IPC_RESP : VT_IPC_ERROR,
                                  msg.request_id,
                                  status == WASMOS_OK ? (int32_t)generation : status,
-                                 0);
+                                 status == WASMOS_OK ? (int32_t)view : 0);
         break;
     }
 

@@ -15,11 +15,16 @@ void vt_slot_reset(vt_slot_t* slot) {
     vt_cell_t* cells = slot->tty.cells;
     uint16_t cols = slot->tty.cols;
     uint16_t rows = slot->tty.rows;
+    struct vt_history* history = slot->tty.history;
     memset(&slot->tty, 0, sizeof(slot->tty));
     slot->tty.slot = slot->number;
     slot->tty.cols = cols;
     slot->tty.rows = rows;
     slot->tty.cells = cells;
+    slot->tty.history = history;
+    if (history) {
+        vt_history_clear(history);
+    }
     slot->tty.fg = 15;
     slot->tty.cursor_visible = 1;
     slot->tty.input_history_nav = -1;
@@ -53,6 +58,8 @@ vt_slot_t* vt_slots_alloc(vt_slots_t* slots, uint32_t owner_context_id, vt_slot_
     slot->number = slot->header.id - 1u;
     slot->kind = kind;
     slot->tty.cells = cells;
+    vt_history_init(&slot->history, kind == VT_SLOT_PSEUDO ? VT_PTY_HISTORY_LINES : 0u);
+    slot->tty.history = kind == VT_SLOT_PSEUDO ? &slot->history : NULL;
     slot->tty.cols = VT_COLS_DEFAULT;
     slot->tty.rows = VT_ROWS_DEFAULT;
     slot->reader_ep = -1;
@@ -95,6 +102,7 @@ void vt_slots_destroy(vt_slots_t* slots) {
     for (vt_slot_t* slot = vt_slots_first(slots, &it); slot; slot = vt_slots_next(&it)) {
         free(slot->tty.cells);
         slot->tty.cells = NULL;
+        vt_history_clear(&slot->history);
     }
     idtable_destroy(&slots->table);
 }
@@ -115,6 +123,7 @@ int vt_slots_free(vt_slots_t* slots, uint32_t number) {
     }
     free(slot->tty.cells);
     slot->tty.cells = NULL;
+    vt_history_clear(&slot->history);
     return idtable_free(&slots->table, slot->header.id);
 }
 
@@ -471,8 +480,47 @@ int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t r
     return vt_slot_pty_attach(slot, buffer, master_ep, &hdr);
 }
 
+/* Write `rows` screen rows starting at screen row `first` of the slot's view
+ * into its grid buffer, at view row `at`. Returns 0 or the xfer status. */
+static int vt_pty_write_live(const vt_pty_xfer_t* xfer, const vt_slot_t* slot, uint32_t first,
+                             uint32_t at, uint32_t rows) {
+    const uint32_t cols = slot->tty.cols;
+    if (rows == 0u) {
+        return 0;
+    }
+    /* The grid's row stride is its width (vt_cell_index), so screen rows are
+     * contiguous in the buffer's layout. */
+    return xfer->write(xfer->user,
+                       slot->pty_grid_buffer,
+                       slot->tty.cells + first * cols,
+                       rows * cols * (uint32_t)sizeof(vt_cell_t),
+                       (int32_t)(slot->pty_header_size + at * cols * (uint32_t)sizeof(vt_cell_t)));
+}
+
+/* Write history line `back` (vt_history_line) cut or blank-padded to the
+ * slot's width at view row `at`. Returns 0 or the xfer status. */
+static int vt_pty_write_history(const vt_pty_xfer_t* xfer, const vt_slot_t* slot, uint32_t back,
+                                uint32_t at) {
+    vt_cell_t row[VT_MAX_COLS];
+    const uint32_t cols = slot->tty.cols;
+    const vt_history_line_t* line = vt_history_line(&slot->history, back);
+    const uint32_t keep = line ? (line->cols < cols ? line->cols : cols) : 0u;
+    if (keep) {
+        memcpy(row, line->cells, keep * (uint32_t)sizeof(vt_cell_t));
+    }
+    for (uint32_t c = keep; c < cols; ++c) {
+        row[c] = (vt_cell_t){.ch = 0u, .fg = 15u, .bg = 0u, .attr = 0u, ._pad = 0u};
+    }
+    return xfer->write(xfer->user,
+                       slot->pty_grid_buffer,
+                       row,
+                       cols * (uint32_t)sizeof(vt_cell_t),
+                       (int32_t)(slot->pty_header_size + at * cols * (uint32_t)sizeof(vt_cell_t)));
+}
+
 int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
-                       int32_t slot_word, uint32_t* out_generation) {
+                       int32_t slot_word, uint32_t view, uint32_t* out_generation,
+                       uint32_t* out_view) {
     int status = WASMOS_OK;
     vt_slot_t* slot = vt_slots_pty_lookup(slots, slot_word, requester_context_id, &status);
     if (!slot) {
@@ -486,25 +534,35 @@ int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t re
         0) {
         return WASMOS_ERR_VT_PTY_NOT_LENT;
     }
-    /* The grid's row stride is its width (vt_cell_index), so the first
-     * cols * rows cells are the screen in the buffer's layout. */
-    uint32_t cells = (uint32_t)slot->tty.cols * slot->tty.rows;
+    const uint32_t rows = slot->tty.rows;
+    if (view > slot->history.count) {
+        view = slot->history.count;
+    }
+    const uint32_t from_history = view < rows ? view : rows;
     uint32_t generation = vt_slot_pty_fetched(slot);
     vt_pty_grid_header_t hdr;
     vt_slot_pty_fill_header(slot, &hdr);
+    if ((uint32_t)hdr.cursor_row + view < rows) {
+        hdr.cursor_row = (uint16_t)(hdr.cursor_row + view);
+    } else {
+        hdr.flags &= ~VT_PTY_GRID_CURSOR_VISIBLE;
+    }
+    int failed = 0;
+    for (uint32_t r = 0; r < from_history && !failed; ++r) {
+        failed = vt_pty_write_history(xfer, slot, view - r, r) != 0;
+    }
+    if (!failed) {
+        failed = vt_pty_write_live(xfer, slot, 0u, from_history, rows - from_history) != 0;
+    }
     const uint32_t vt_fields = (uint32_t)offsetof(vt_pty_grid_header_t, cursor_col);
-    if (xfer->write(xfer->user,
-                    slot->pty_grid_buffer,
-                    slot->tty.cells,
-                    cells * (uint32_t)sizeof(vt_cell_t),
-                    (int32_t)slot->pty_header_size) != 0 ||
-        xfer->write(xfer->user,
-                    slot->pty_grid_buffer,
-                    (const uint8_t*)&hdr + vt_fields,
-                    (uint32_t)sizeof(hdr) - vt_fields,
-                    (int32_t)vt_fields) != 0) {
+    if (failed || xfer->write(xfer->user,
+                              slot->pty_grid_buffer,
+                              (const uint8_t*)&hdr + vt_fields,
+                              (uint32_t)sizeof(hdr) - vt_fields,
+                              (int32_t)vt_fields) != 0) {
         return WASMOS_ERR_VT_PTY_BAD_GRID;
     }
     *out_generation = generation;
+    *out_view = view;
     return WASMOS_OK;
 }

@@ -12,7 +12,20 @@
 
 /// Key-event flag bits (libui's UI_KEY_FLAG_*, as libui.zig KeyFlag).
 pub const FLAG_EXTENDED: u32 = 0x02;
+pub const FLAG_SHIFT: u32 = 0x04;
 pub const FLAG_CTRL: u32 = 0x08;
+
+/// What a key does to the view of earlier output instead of typing: Shift+
+/// Page Up pages back (+1), Shift+Page Down pages forward (-1), as on a
+/// Linux console. 0 for any other key, which types as usual.
+pub fn pageFor(key: u32, flags: u32) i32 {
+    if ((flags & FLAG_EXTENDED) == 0 or (flags & FLAG_SHIFT) == 0) return 0;
+    return switch ((key >> 8) & 0xFF) {
+        0x49 => 1,
+        0x51 => -1,
+        else => 0,
+    };
+}
 
 /// Write the bytes for the packed key `key` (character in the low byte, set-1
 /// scancode in the next) with `flags` into `out` and return them; empty for a

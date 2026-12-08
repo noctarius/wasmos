@@ -40,6 +40,7 @@
 #include "idtable.h"
 #include "vt_ldisc.h"
 #include "vt_outmux.h"
+#include "vt_history.h"
 #include "vt_types.h"
 #include "wasmos/vt_pty.h"
 
@@ -72,6 +73,9 @@ typedef struct {
     uint32_t pty_generation;
     /* Non-zero while a VT_PTY_DIRTY has been sent and not yet fetched. */
     uint8_t pty_dirty_sent;
+    /* Pseudo slots only: the lines that scrolled off (tty.history points
+     * here), VT_PTY_HISTORY_LINES of them at most. */
+    vt_history_t history;
 } vt_slot_t;
 
 typedef struct {
@@ -279,13 +283,21 @@ int vt_slots_pty_input(vt_slots_t* slots, const vt_ldisc_t* ld, const vt_pty_xfe
 int vt_slots_pty_attach(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
                         int32_t slot_word, int32_t buffer, int32_t master_ep);
 
-/* Serve VT_PTY_FETCH_REQ for `requester_context_id`: copy the slot's cells,
+/* Serve VT_PTY_FETCH_REQ for `requester_context_id`: copy the slot's view,
  * cursor and next generation into its attached grid buffer; the master reads
  * it only after the reply, so the two never touch it at once. The grant
  * must still be the requester's, with WRITE (else WASMOS_ERR_VT_PTY_NOT_LENT).
- * Returns WASMOS_OK with *out_generation set, or the vt code to answer with. */
+ *
+ * `view` is how many lines back from the live screen the view starts, capped
+ * at the lines the slot's history holds: the top `view` rows are history
+ * lines, oldest first, each cut or blank-padded to the slot's width, and the
+ * live screen's top rows follow. The cursor moves down with the screen and is
+ * hidden once it falls below the view. Returns WASMOS_OK with
+ * *out_generation and *out_view (the view applied) set, or the vt code to
+ * answer with. */
 int vt_slots_pty_fetch(vt_slots_t* slots, const vt_pty_xfer_t* xfer, uint32_t requester_context_id,
-                       int32_t slot_word, uint32_t* out_generation);
+                       int32_t slot_word, uint32_t view, uint32_t* out_generation,
+                       uint32_t* out_view);
 
 /* Reset a slot's tty to its initial state (white on black, cursor visible,
  * cooked mode off, empty queues and history) and blank its grid, keeping the

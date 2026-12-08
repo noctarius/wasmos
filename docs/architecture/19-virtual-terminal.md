@@ -865,7 +865,7 @@ carry only identities:
 |---|---|---|---|
 | `VT_PTY_OPEN_REQ` | 0x709 | — | `arg0` = slot |
 | `VT_PTY_ATTACH_REQ` | 0x70A | `arg0` = slot, `arg1` = grid buffer (lent READ\|WRITE) | `arg0` = slot |
-| `VT_PTY_FETCH_REQ` | 0x70B | `arg0` = slot | `arg0` = generation |
+| `VT_PTY_FETCH_REQ` | 0x70B | `arg0` = slot, `arg1` = view (lines back) | `arg0` = generation, `arg1` = view applied |
 | `VT_PTY_INPUT_REQ` | 0x70C | `arg0` = buffer, `arg1` = offset, `arg2` = size of a `vt_pty_input_t` + its bytes (lent READ) | `arg0` = bytes taken |
 | `VT_PTY_CLOSE_REQ` | 0x70D | `arg0` = slot | `arg0` = slot |
 | `VT_PTY_DIRTY` | 0x785 | notify, `arg0` = slot | — |
@@ -929,6 +929,17 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   `VT_PTY_FETCH`, which copies the grid into the lent buffer and replies. The
   master never reads while the vt writes, updates coalesce, and no per-cell
   traffic reaches the master (the failure *Bulk grid blit* describes).
+- **Scrollback.** A pseudo slot keeps the last `VT_PTY_HISTORY_LINES` (500)
+  lines that scrolled off its screen, each at the width it had then
+  (`src/services/vt/vt_history.c`); a fixed slot keeps none, and a reset
+  empties it. A fetch names a view, the number of lines back from the live
+  screen: the top rows of the grid it writes are history lines, oldest first,
+  cut or blank-padded to the slot's width, and the screen's top rows follow.
+  The vt caps the view at the lines it holds and answers with the view it
+  applied; the cursor moves down with the screen and is hidden once it falls
+  below the view. The view is relative to the live screen, so output that
+  arrives while a master views history moves what it shows. The graphical
+  terminal pages it with Shift+Page Up and Shift+Page Down.
 - **Resize.** The master acquires a buffer for the new geometry and sends
   `VT_PTY_ATTACH` again; the vt re-lays slot N alone and the master releases the
   old buffer after the reply. An attached buffer is never resized in place.

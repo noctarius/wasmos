@@ -35,6 +35,13 @@
 /// per cell, so the window's text cache holds one small run per distinct
 /// character rather than one per distinct line.
 ///
+/// Shift+Page Up and Shift+Page Down page through the output that scrolled off
+/// the screen, which the vt keeps per pseudo slot: every fetch names a view,
+/// the number of lines back from the live screen, and the vt answers with the
+/// view it applied (it stops at the oldest line it kept). The view counts from
+/// the live screen, so output arriving while it is paged back moves what it
+/// shows. A key that types anything returns it to the live screen first.
+///
 /// A key pressed in the window becomes the bytes a serial terminal would send
 /// (keys.zig), queued here and fed to the slot with VT_PTY_INPUT, one request
 /// at a time: the vt reads the request's bytes before it replies, so the input
@@ -175,6 +182,10 @@ var g_shown: grid.Geometry = .{ .cols = COLS, .rows = ROWS };
 var g_have_grid = false;
 var g_fetching = false;
 var g_refetch = false;
+/// Lines back from the live screen the view starts: 0 is the live screen.
+var g_view: i32 = 0;
+/// The view last shown, logged when it changes.
+var g_shown_view: i32 = 0;
 
 /// The grid the canvas holds, once a paint found it different from g_geom.
 var g_want: ?grid.Geometry = null;
@@ -361,9 +372,21 @@ fn onKey(ctx: *anyopaque, id: i32, key: u32, flags: u32, user: ?*anyopaque) call
     _ = ctx;
     _ = id;
     _ = user;
+    const page = keys.pageFor(key, flags);
+    if (page != 0) {
+        // A page keeps one line of the last for context.
+        const step: i32 = @max(@as(i32, g_shown.rows) - 1, 1);
+        g_view = @max(g_view + page * step, 0);
+        fetch();
+        return;
+    }
     var buf: [4]u8 = undefined;
     const bytes = keys.bytesFor(key, flags, &buf);
     if (bytes.len == 0 or g_input_len + bytes.len > INPUT_QUEUE) return;
+    if (g_view != 0) {
+        g_view = 0;
+        fetch();
+    }
     @memcpy(g_input_queue[g_input_len .. g_input_len + bytes.len], bytes);
     g_input_len += bytes.len;
     sendInput();
@@ -424,7 +447,7 @@ fn fetch() void {
         g_refetch = true;
         return;
     }
-    if (!send(g_vt_ep, op.VT_PTY_FETCH_REQ, .{ g_slot, 0, 0, 0 }, onFetched)) {
+    if (!send(g_vt_ep, op.VT_PTY_FETCH_REQ, .{ g_slot, g_view, 0, 0 }, onFetched)) {
         fail("VT_PTY_FETCH send", -1);
         return;
     }
@@ -453,6 +476,14 @@ fn onFetched(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void 
     }
     g_shown = g_geom;
     g_have_grid = true;
+    // A view asked for while this fetch was in flight is the one that stands;
+    // otherwise the vt's answer caps it at the oldest line it kept.
+    if (!g_refetch) g_view = @min(g_view, @max(msg.arg1, 0));
+    const shown_view = @max(msg.arg1, 0);
+    if (shown_view != g_shown_view) {
+        g_shown_view = shown_view;
+        log("view {d}", .{shown_view});
+    }
     g_ui.markDirty();
     if (g_refetch) {
         g_refetch = false;

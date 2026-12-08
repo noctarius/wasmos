@@ -1,7 +1,8 @@
 //! The graphical terminal's key mapping (src/utils/terminal/keys.zig): a key
 //! sends what the vt's keyboard path queues for a raw-mode slot -- cursor and
 //! editing keys as ANSI escape sequences, Ctrl+letter as its control byte,
-//! anything else as the decoded character, and a key without one nothing.
+//! anything else as the decoded character, and a key without one nothing;
+//! Shift+Page Up/Down page the view of earlier output instead of typing.
 const std = @import("std");
 const keys = @import("keys");
 
@@ -48,4 +49,13 @@ test "a key without a character or a sequence sends nothing" {
     try std.testing.expectEqual(@as(usize, 0), send(0x3B00, 0).len);
     try std.testing.expectEqual(@as(usize, 0), send(0x4800, 0).len);
     try std.testing.expectEqual(@as(usize, 0), send(0x1D00, keys.FLAG_EXTENDED).len);
+}
+
+test "Shift+Page Up and Shift+Page Down page the view instead of typing" {
+    const shifted = keys.FLAG_EXTENDED | keys.FLAG_SHIFT;
+    try std.testing.expectEqual(@as(i32, 1), keys.pageFor(0x4900, shifted));
+    try std.testing.expectEqual(@as(i32, -1), keys.pageFor(0x5100, shifted));
+    try std.testing.expectEqual(@as(i32, 0), keys.pageFor(0x4900, keys.FLAG_EXTENDED));
+    try std.testing.expectEqual(@as(i32, 0), keys.pageFor(0x4800, shifted));
+    try std.testing.expectEqual(@as(i32, 0), keys.pageFor(0x4900, keys.FLAG_SHIFT));
 }

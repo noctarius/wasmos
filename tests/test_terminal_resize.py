@@ -97,6 +97,9 @@ CLOSE_FROM_TOP = 12
 # The terminal's root panel pads the grid by ROOT_PAD (8) pixels inside the
 # 1-pixel window border; aim at the middle of the left margin.
 MARGIN_FROM_LEFT = 5
+# Distance from the screen's edges of the desktop spot that takes window
+# focus away.
+DESKTOP_INSET = 20
 # Where a failure leaves its screendump (CI uploads it); unset keeps none.
 EVIDENCE = os.environ.get("WASMOS_TEST_EVIDENCE", "")
 # gfx_compositor draw_cursor_overlay: a triangle with its tip at the pointer,
@@ -430,6 +433,33 @@ class TerminalResizeTest(unittest.TestCase):
             self.session._pump(1.0)
         return False
 
+    def _click(self):
+        """Press and release the left button where the pointer is, and let
+        the frame it causes reach the screen."""
+        self.session.monitor.hmp("mouse_button 1")
+        self.session._pump(0.1)
+        self.session.monitor.hmp("mouse_button 0")
+        self.session._pump(0.5)
+
+    def _click_on_desktop(self, rect) -> bool:
+        """Click below the window `rect`, near the screen's bottom corners,
+        until no window is focused; False when no spot did that."""
+        width, height, _ = self._screen()
+        spots = [
+            (DESKTOP_INSET, height - DESKTOP_INSET),
+            (width - DESKTOP_INSET, height - DESKTOP_INSET),
+        ]
+        for spot in spots:
+            if rect[1] <= spot[1] <= rect[3] and rect[0] <= spot[0] <= rect[2]:
+                continue
+            for _ in range(DRAG_ATTEMPTS):
+                if self._aim(*spot) != spot:
+                    break
+                self._click()
+                if self._window() is None:
+                    return True
+        return False
+
     def test_a_click_in_the_margin_keeps_the_keys(self):
         """A click on the window's margin, beside the grid, leaves the grid
         with the keyboard: a command typed next runs in the shell.
@@ -449,18 +479,39 @@ class TerminalResizeTest(unittest.TestCase):
         self.trace = []
         rect = self._window()
         self.assertIsNotNone(rect, "no focused window on screen")
-        margin = (rect[0] + MARGIN_FROM_LEFT, (rect[1] + rect[3]) // 2)
-        at = self._aim(*margin)
-        self.assertEqual(
-            at,
-            margin,
-            f"the pointer did not reach the margin of {rect}\n"
+
+        # Every press must be seen to arrive: the terminal opens with its
+        # grid focused, so a margin press the guest dropped would leave
+        # typing working and prove nothing. A press on the desktop takes
+        # window focus away (no FOCUS_BORDER left on screen); the margin
+        # press then gives it back, and the border's return shows the
+        # compositor took that press -- the same notify that hands it to
+        # the terminal.
+        blurred = self._click_on_desktop(rect)
+        self.assertTrue(
+            blurred,
+            f"no click on the desktop took the focus away from {rect}\n"
             f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
         )
-        mon.hmp("mouse_button 1")
-        self.session._pump(0.1)
-        mon.hmp("mouse_button 0")
-        self.session._pump(0.5)
+        margin = (rect[0] + MARGIN_FROM_LEFT, (rect[1] + rect[3]) // 2)
+        refocused = False
+        for _ in range(DRAG_ATTEMPTS):
+            at = self._aim(*margin)
+            self.assertEqual(
+                at,
+                margin,
+                f"the pointer did not reach the margin of {rect}\n"
+                f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
+            )
+            self._click()
+            if self._window() == rect:
+                refocused = True
+                break
+        self.assertTrue(
+            refocused,
+            f"no click on the margin of {rect} reached the compositor\n"
+            f"--- tail ---\n{self.session.tail()}\n{self._evidence()}\n",
+        )
         self.assertTrue(
             self._typed_command_runs(),
             f"typing after a click in the margin started no linmem-hold in the "

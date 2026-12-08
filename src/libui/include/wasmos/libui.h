@@ -638,7 +638,10 @@ typedef struct ui_context {
     int32_t peer_gone;
     int32_t root_id;              /* component id of the tree root (PANEL, or MENU_BAR for a bar) */
     int32_t focused_component_id; /* keyboard target: a kind with handle_key, 0 for none */
-    uint32_t key_flags;           /* UI_KEY_FLAG_* of the GFX_EVENT_KEY being dispatched */
+    /* Takes focus when a press lands where nothing takes keys; 0 clears focus
+     * there instead (ui_component_set_default_focus). */
+    int32_t default_focus_id;
+    uint32_t key_flags;                 /* UI_KEY_FLAG_* of the GFX_EVENT_KEY being dispatched */
     int32_t active_scroll_component_id; /* scroll target for the current drag, 0 when none */
     int32_t font_endpoint;
     /* The window's own font, opened by ui_open(): FONT_ID_ROBOTO at font_px.
@@ -3236,7 +3239,9 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
             if (focus && ui_component_ops[focus->type].handle_key) {
                 ctx->focused_component_id = focus->id;
             } else {
-                ctx->focused_component_id = 0;
+                const ui_component_t* fallback = ui_component_by_id(ctx, ctx->default_focus_id);
+                ctx->focused_component_id =
+                    (fallback && ui_component_ops[fallback->type].handle_key) ? fallback->id : 0;
             }
 
             const int32_t hit_id =

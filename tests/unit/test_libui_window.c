@@ -14,7 +14,9 @@
  * canvas's bounds and a clip narrowed to them, so nothing it draws lands
  * outside the canvas. A canvas has keyboard focus when it is clicked or given
  * focus, and then receives keys with the modifiers held; a kind that takes no
- * keys cannot be given focus, and focus can be cleared.
+ * keys cannot be given focus, and focus can be cleared. A click where nothing
+ * takes keys clears focus, or gives it to the window's default focus when one
+ * is named.
  *
  * libui is header-only and compiled straight into this binary. The transport
  * is faked: every send is recorded and none is answered, so the window never
@@ -510,6 +512,39 @@ static void test_a_click_focuses_a_canvas(void) {
     close_drawable_window();
 }
 
+static void click_at(int32_t x, int32_t y) {
+    wasmos_ipc_message_t press =
+        push_event(GFX_EVENT_POINTER, g_ctx.window_id, x | (y << 12) | (1 << 24));
+    (void)ui_loop_handle_ipc(&g_ctx, &press);
+    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, g_ctx.window_id, x | (y << 12));
+    (void)ui_loop_handle_ipc(&g_ctx, &release);
+}
+
+/* Regression: #431 -- a click on the terminal's padding, the root panel,
+ * cleared keyboard focus, so nothing typed reached the shell until the grid
+ * itself was clicked. */
+static void test_a_click_beside_the_default_focus_keeps_it(void) {
+    canvas_probe_t probe;
+    memset(&probe, 0, sizeof(probe));
+    open_drawable_window();
+    const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
+    const int32_t label = make_child(g_ctx.root_id);
+    expect(ui_component_set_default_focus(&g_ctx, label) == -1 && g_ctx.default_focus_id == 0,
+           "a label takes no keys, so it cannot be the default");
+    expect(ui_component_set_default_focus(&g_ctx, canvas) == 0, "a canvas can be the default");
+    expect(g_ctx.focused_component_id == 0, "naming the default does not move focus");
+    click_at(50, 40);
+    expect(g_ctx.focused_component_id == canvas,
+           "a click where nothing takes keys focuses the default");
+    wasmos_ipc_message_t key = push_event(GFX_EVENT_KEY, 0x1E61, 1);
+    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    expect(probe.keys == 1 && probe.last_id == canvas, "and keys then go to it");
+    expect(ui_component_set_default_focus(&g_ctx, 0) == 0, "the default can be cleared");
+    click_at(50, 40);
+    expect(g_ctx.focused_component_id == 0, "then such a click takes focus away again");
+    close_drawable_window();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
@@ -523,6 +558,8 @@ int main(void) {
         {"a canvas paints only inside itself", test_a_canvas_paints_only_inside_itself},
         {"keys go to the focused canvas", test_keys_go_to_the_focused_canvas},
         {"a click focuses a canvas", test_a_click_focuses_a_canvas},
+        {"a click beside the default focus keeps it",
+         test_a_click_beside_the_default_focus_keeps_it},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_window: %d checks, %d failures\n", g_checks, g_failures);

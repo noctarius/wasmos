@@ -261,6 +261,12 @@ linked feature documents for rationale and rollout plans.
   keyboard focus after every resize (#430; `tests/test_terminal_resize.py`,
   which also closes the terminal with its close button and checks the shell
   ends with the slot).
+- A libui window can name a default keyboard target
+  (`ui_component_set_default_focus`, Zig `setDefaultFocus`): a click on a
+  component that takes no keys gives it focus instead of clearing focus. The
+  terminal names its grid, so a click on its padding no longer leaves typing
+  with nowhere to go (#431; `tests/unit/test_libui_window.c`,
+  `tests/test_terminal_resize.py`).
 - Host-call ids are no longer written in `abi/hostcalls.yaml`. The id IS the
   position (ring-3 syscall number and AOT rebind index), so the generator
   assigns it from list order; order is therefore the ABI, and removing a call is

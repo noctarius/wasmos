@@ -63,6 +63,7 @@ extern fn libui_zig_create_canvas(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_set_canvas(ctx: *anyopaque, id: i32, paint: ?PaintCallback, key: ?KeyCallback, user: ?*anyopaque) callconv(.c) i32;
 extern fn libui_zig_set_canvas_wheel(ctx: *anyopaque, id: i32, wheel: ?WheelCallback) callconv(.c) i32;
 extern fn libui_zig_focus(ctx: *anyopaque, id: i32) callconv(.c) i32;
+extern fn libui_zig_set_default_focus(ctx: *anyopaque, id: i32) callconv(.c) i32;
 extern fn libui_zig_fill(ctx: *anyopaque, x: i32, y: i32, w: i32, h: i32, color: u32, clip: Rect) callconv(.c) void;
 extern fn libui_zig_draw_text(ctx: *anyopaque, face: ?*const Face, x: i32, y: i32, text: [*:0]const u8, color: u32, clip: Rect) callconv(.c) void;
 extern fn libui_zig_measure_text(ctx: *anyopaque, face: ?*const Face, text: [*:0]const u8) callconv(.c) i32;
@@ -388,6 +389,13 @@ pub const Context = struct {
     /// unknown id or a kind that takes no keys. Marks the window dirty.
     pub fn focus(self: *Context, id: i32) bool {
         return libui_zig_focus(self.handle, id) == 0;
+    }
+
+    /// Name component `id` the window's default keyboard target, or none with
+    /// 0: a press on a component that takes no keys focuses it instead of
+    /// clearing focus. False for an unknown id or a kind that takes no keys.
+    pub fn setDefaultFocus(self: *Context, id: i32) bool {
+        return libui_zig_set_default_focus(self.handle, id) == 0;
     }
 
     /// A menu-bar component uses horizontal layout: children are placed side

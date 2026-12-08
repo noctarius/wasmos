@@ -253,6 +253,13 @@ linked feature documents for rationale and rollout plans.
   surface it gave up, until physical memory runs out and other processes fail
   to grow (#418; `tests/test_xfer_map_churn.py`,
   `tests/test_terminal_resize.py`, `tests/unit/test_linmem_window_arena.c`).
+- A left press on window chrome (close, maximize, title bar, resize handle)
+  belongs to the compositor: the window sees none of it, release included. The
+  resize handle overlaps the content's lower-right corner, and its press used
+  to reach the window as a content press as well, which cleared the terminal's
+  keyboard focus after every resize (#430; `tests/test_terminal_resize.py`,
+  which also closes the terminal with its close button and checks the shell
+  ends with the slot).
 - Host-call ids are no longer written in `abi/hostcalls.yaml`. The id IS the
   position (ring-3 syscall number and AOT rebind index), so the generator
   assigns it from list order; order is therefore the ABI, and removing a call is

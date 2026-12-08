@@ -254,7 +254,8 @@ linked feature documents for rationale and rollout plans.
   to grow (#418; `tests/test_xfer_map_churn.py`,
   `tests/test_terminal_resize.py`, `tests/unit/test_linmem_window_arena.c`).
 - A left press on window chrome (close, maximize, title bar, resize handle)
-  belongs to the compositor: the window sees none of it, release included. The
+  belongs to the compositor: the window sees the left button up until it is
+  released, press and release included; other buttons still reach it. The
   resize handle overlaps the content's lower-right corner, and its press used
   to reach the window as a content press as well, which cleared the terminal's
   keyboard focus after every resize (#430; `tests/test_terminal_resize.py`,

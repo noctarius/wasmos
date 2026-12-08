@@ -292,7 +292,7 @@ Pointer input note:
 - `GFX_EVENT_POINTER` remains the continuous hover/state stream (`x`, `y`, full button mask) used for cursor tracking and compatibility with existing widgets.
 - `GFX_EVENT_POINTER_GESTURE` is the higher-level contract for shared interactions that should not be rebuilt in every app: button `DOWN`, `UP`, `CLICK`, `DOUBLE_CLICK`, and drag `START`/`MOVE`/`END`.
 - Gesture payloads encode a semantic button id (`LEFT`, `RIGHT`, `MIDDLE`) and a gesture kind, while still using content-local coordinates.
-- A left press on the chrome -- close, maximize, title bar, or the resize handle, which overlaps the content's lower-right corner -- belongs to the chrome: neither stream carries it, nor any move or release, until that button is released.
+- A left press on the chrome -- close, maximize, title bar, or the resize handle, which overlaps the content's lower-right corner -- belongs to the chrome: until it is released, both streams report the left button up, so the window sees neither the press nor the release; other buttons keep their transitions.
 - `GFX_EVENT_WHEEL` carries wheel travel to the window whose content is under the pointer: signed notches, positive rotated away from the user (scroll up), with the pointer's content-local position. The mouse drivers report the wheel in `MOUSE_IPC_MOVE_NOTIFY` arg3 (the PS/2 driver in IntelliMouse mode, virtio-input from `REL_WHEEL`). In libui a canvas hears it through its wheel callback (`ui_component_set_canvas_wheel`).
 
 ---

@@ -9,9 +9,16 @@ and growing the window by turns.
 Locating the handle: the focused window's border is the only place the
 compositor paints in FOCUS_BORDER, so the bounding box of that colour in a
 screendump is the terminal's outer rectangle (the newest window has focus).
-The handle is the 12-pixel square in its lower right corner. The pointer starts
-at the framebuffer's centre, and the monitor's relative moves reach the handle
-from there; moves are 1:1 in pixels.
+The handle is the 12-pixel square in its lower right corner.
+
+Reaching the handle: the monitor's moves are relative, and the guest's input
+driver is not guaranteed to see each one -- QEMU drops an input event when the
+virtio-input event queue has no free buffer, which a slow guest under load
+reaches. Dead reckoning from the pointer's start then presses beside the
+handle. The compositor draws the pointer into the framebuffer, so the test
+finds it in a screendump and corrects until it sits on the handle. Once the
+button is down, lost moves no longer matter: the compositor resizes by the
+moves it received, so pointer and window edge stay together.
 
 The VACUITY GUARD is the window's outline after a final shrink: if the drags
 never reached the handle, the window keeps its size, and the absence of the
@@ -53,6 +60,14 @@ ROUNDS = 16
 DRAG_X = 160
 DRAG_Y = 80
 MOUSE_STEP = 16
+# Screendump-and-correct rounds allowed for bringing the pointer to the handle.
+AIM_ROUNDS = 8
+# gfx_compositor draw_cursor_overlay: a triangle with its tip at the pointer,
+# black on its left column and diagonal, white inside. Rows 2..8 below the tip
+# read black, (row - 1) white, black.
+BLACK = b"\x00\x00\x00"
+WHITE = b"\xff\xff\xff"
+CURSOR_ROWS = tuple(BLACK + WHITE * (k - 1) + BLACK for k in range(2, 9))
 
 FAILURES = (
     b"slot page re-commit failed",
@@ -101,6 +116,29 @@ def focused_window(width: int, height: int, pixels: bytes):
     if left is None:
         return None
     return left, top, right, bottom
+
+
+def find_cursor(width: int, height: int, pixels: bytes):
+    """(x, y) of the pointer's tip, or None when no cursor is drawn.
+
+    TODO(#423): ask the compositor for the pointer position instead; this
+    depends on draw_cursor_overlay's shape and colours."""
+    stride = width * 3
+    first = CURSOR_ROWS[0]
+    for y in range(2, height - len(CURSOR_ROWS)):
+        row = pixels[y * stride : (y + 1) * stride]
+        at = row.find(first)
+        while at != -1:
+            if at % 3 == 0:
+                x = at // 3
+                tip = (y - 2) * stride + at
+                if pixels[tip : tip + 3] == BLACK and all(
+                    pixels[(y + i) * stride + at :].startswith(CURSOR_ROWS[i])
+                    for i in range(1, len(CURSOR_ROWS))
+                ):
+                    return x, y - 2
+            at = row.find(first, at + 1)
+    return None
 
 
 @requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
@@ -167,6 +205,19 @@ class TerminalResizeTest(unittest.TestCase):
             self.session._pump(0.03)
         return not self._failed()
 
+    def _aim(self, x: int, y: int):
+        """Bring the pointer to (x, y), reading back where it went; returns
+        where it ended (None when no cursor was found)."""
+        at = None
+        for _ in range(AIM_ROUNDS):
+            at = find_cursor(*self._screen())
+            if at is None or at == (x, y):
+                return at
+            if not self._move(x - at[0], y - at[1]):
+                return at
+            self.session._pump(0.3)
+        return find_cursor(*self._screen())
+
     def _drag(self, dx: int, dy: int) -> bool:
         """Press on the pointer's spot, move by (dx, dy), release; False once
         a failure is on the console."""
@@ -200,7 +251,14 @@ class TerminalResizeTest(unittest.TestCase):
         handle_y = bottom - HANDLE_INSET
 
         self.mark = self.session.mark()
-        ok = self._move(handle_x - width // 2, handle_y - height // 2)
+        at = self._aim(handle_x, handle_y)
+        self.assertEqual(
+            at,
+            (handle_x, handle_y),
+            f"the pointer did not reach the resize handle of {before}\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        ok = True
         for _ in range(ROUNDS):
             ok = ok and self._drag(-DRAG_X, -DRAG_Y) and self._drag(DRAG_X, DRAG_Y)
             if not ok:
@@ -212,7 +270,11 @@ class TerminalResizeTest(unittest.TestCase):
 
         width, height, pixels = self._screen()
         after = focused_window(width, height, pixels)
-        self.assertIsNotNone(after, "no focused window on screen after the drags")
+        self.assertIsNotNone(
+            after,
+            f"no focused window on screen after the drags (before: {before})\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
         self.assertLess(
             after[2],
             before[2] - DRAG_X // 2,

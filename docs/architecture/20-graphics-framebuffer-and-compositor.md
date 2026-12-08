@@ -838,6 +838,49 @@ Font buffers are released and re-acquired on growth, so no id is stranded.
 
 ---
 
+### Graphical Terminal (`src/utils/terminal/`)
+
+`terminal` is an ordinary libui client whose window hosts a shell. The shell
+does not run in the window: it stays on a vt **pseudo slot** whose master is
+the terminal, and the vt keeps the session's emulation (escape parsing, line
+discipline, the cell grid). The slot protocol is doc 19, "Pseudo Slots"; this
+section covers the terminal as a gfx client.
+
+- **Window.** One libui window: a root panel padded by 8 pixels around a
+  canvas. The canvas is the window's only keyboard target and its default
+  focus (`setDefaultFocus`), so a click on the padding keeps the keyboard on
+  the grid.
+- **One loop.** Every exchange -- compositor, font service, vt, process
+  manager -- is an intent on the window's own endpoint; nothing waits for a
+  reply. The session starts from the window's first `ready`: open the slot,
+  lend and attach the grid buffer, spawn `cli.wap` pinned to the slot.
+- **Paint.** `VT_PTY_DIRTY` leads to one `VT_PTY_FETCH` at a time, which
+  copies the grid out of the lent buffer and marks the window dirty. The paint
+  callback draws, per row, the background in runs of one colour, then one
+  glyph per non-blank cell in the monospaced face (`FONT_ID_ROBOTO_MONO` at
+  16 px; bold struck twice), then a block cursor. One glyph per cell keeps the
+  window's text cache at one small run per distinct character.
+- **Geometry.** The grid is the whole cells the canvas holds. A paint that
+  finds a different fit -- after a resize, or once the face's measured advance
+  replaces the estimate the window opened with -- lends a buffer for the new
+  geometry and re-attaches the slot (`VT_PTY_ATTACH`). A geometry the vt
+  refuses (past `VT_PTY_MAX_COLS` x `VT_PTY_MAX_ROWS`) keeps the current grid
+  until the canvas changes again. The program in the slot is not told
+  (#425).
+- **Keys.** A `GFX_EVENT_KEY` becomes the bytes a serial terminal sends
+  (`keys.zig`): cursor and editing keys as ANSI sequences, Ctrl+key as its
+  control byte, anything else as the decoded character. They are queued and
+  fed to the slot with `VT_PTY_INPUT`, one request in flight.
+- **Scrollback.** Shift+Page Up/Down page the view into the slot's history,
+  and `GFX_EVENT_WHEEL` moves it three lines a notch; every fetch names the
+  view (lines back). A key that types returns to the live screen.
+- **End.** The session ends when the shell exits (`PROC_IPC_CHILD_EXITED`),
+  when the compositor sends `GFX_EVENT_CLOSE_REQUEST`, or when the compositor,
+  the font service or the vt goes away. The terminal logs the cause, sends
+  `VT_PTY_CLOSE` -- which hangs up the shell -- and closes the window.
+
+---
+
 ### Security Invariants
 
 All window and buffer operations check `owner_endpoint == msg.source`

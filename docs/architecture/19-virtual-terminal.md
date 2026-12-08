@@ -777,12 +777,12 @@ without buffering or editing. Echo still applies if `input_echo = 1`.
 
 ---
 
-### Pseudo Slots *(Proposed — phase 6)*
+### Pseudo Slots *(Shipped — phase 6)*
 
 A **pseudo slot** is a vt slot whose screen is a peer process rather than the
 framebuffer or the serial line. It exists so that a program which is not the
-vt — a terminal window in the compositor, later a remote shell over the
-network — can host an ordinary `cli.wap` with no change to the shell or to
+vt — a terminal window in the compositor, or a remote shell over the
+network (#436) — can host an ordinary `cli.wap` with no change to the shell or to
 anything the shell starts. That peer is the slot's **master**. The protocol
 names no compositor concept: a master is any IPC peer.
 
@@ -977,12 +977,18 @@ ownership, the per-master quota and the master's end (`vt_slots_open_pseudo`,
   session started keeps running; its output names a slot the table no longer
   holds and is dropped.
 
-The first master is the graphical terminal, a libui application that draws the
-grid in the monospaced font (`FONT_ID_ROBOTO_MONO`, doc 20) inside a compositor
-window and turns `GFX_EVENT_KEY` into the bytes the line discipline expects.
-Its grid fills the window with whole cells: after a window resize, and once
-the face's measured advance replaces the estimate the window opened with, it
-re-attaches the slot with a grid of the cells the canvas holds.
+The first master is the graphical terminal (`terminal`, `src/utils/terminal/`;
+doc 20, "Graphical terminal"), a libui application that draws the grid in the
+monospaced font (`FONT_ID_ROBOTO_MONO`) inside a compositor window and turns
+`GFX_EVENT_KEY` into the bytes a serial terminal sends. Its grid fills the
+window with whole cells: after a window resize, and once the face's measured
+advance replaces the estimate the window opened with, it re-attaches the slot
+with a grid of the cells the canvas holds. Shift+Page Up/Down and the mouse
+wheel move its view into the slot's history; typing returns it to the live
+screen. The session ends when the shell exits (`exit` is accepted on a pseudo
+slot only, doc 23) or the window is closed, and either way the terminal sends
+`VT_PTY_CLOSE`. The program in the slot is not told its geometry; the
+notification is deferred until one needs it (#425).
 
 ---
 
@@ -1026,7 +1032,7 @@ re-attaches the slot with a grid of the cells the canvas holds.
 | 5c    | Serial-bound selector (`VT_IPC_BIND_SERIAL_REQ`, `tty -s N`) | Shipped  |
 | 5d    | Lazy per-slot CLI spawn, pinned to its slot (console slot still from `sysinit.rc`) | Shipped  |
 | 5e    | Per-process controlling slot; all console output through the slot-tagged console ring; vt owns COM1 (`serial_owner_write`); line merge; `VT_IPC_WRITE_REQ` and vt-1's log-mirror rules retired | Shipped  |
-| 6     | Pseudo slots: growable slot table, slot kinds, per-slot geometry, 32-bit `ctty`, `VT_PTY_*` master protocol, graphical terminal | Proposed |
+| 6     | Pseudo slots: growable slot table, slot kinds, per-slot geometry, 32-bit `ctty`, `VT_PTY_*` master protocol, per-slot history, graphical terminal | Shipped  |
 
 Keymap layouts are data files under `system/keymaps/` (`us-qwerty.kmap`,
 `de-nodeadkeys.kmap`), loaded by the VT at init (built-in US fallback).  The VT

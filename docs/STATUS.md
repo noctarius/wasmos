@@ -2574,6 +2574,28 @@ linked feature documents for rationale and rollout plans.
   rasterises, so a string's length no longer limits what is drawn. A glyph the
   arena cannot hold is left blank and reported once per boot in the kernel log
   as `[font] raster arena exhausted`.
+- The graphical terminal (`terminal`, `src/utils/terminal/`, Zig over libui)
+  hosts an unmodified `cli.wap` on a vt pseudo slot (doc 19, "Pseudo Slots";
+  doc 20, "Graphical Terminal"). The vt keeps the slot's emulation and a grid
+  per slot; the terminal is the slot's master: `VT_PTY_OPEN`, a lent grid
+  buffer (`VT_PTY_ATTACH`), `cli.wap` spawned pinned to the slot, and one
+  `VT_PTY_FETCH` per `VT_PTY_DIRTY` edge. Shipped with it:
+  - **Session:** the PM refuses a pin to a slot the spawner does not own
+    (kernel pty owner registry); `exit` ends a shell on a pseudo slot only;
+    closing the window or the shell's exit closes the slot, and the vt's
+    hangup ends the shell while its children keep running.
+  - **Geometry:** the grid follows the window (re-attach on resize, up to
+    `VT_PTY_MAX_COLS` x `VT_PTY_MAX_ROWS` = 160x64); the program is not told
+    (#425).
+  - **Scrollback:** 500 lines per pseudo slot, viewed with Shift+Page Up/Down
+    or the mouse wheel (`GFX_EVENT_WHEEL`; PS/2 IntelliMouse and virtio-input
+    `REL_WHEEL`).
+  - **Tests:** `tests/test_terminal.py` (typed command, paging, wheel, exit),
+    `tests/test_terminal_resize.py` (resizes, margin click, close button), and
+    host suites for the slot table, history, keys and grid fit.
+  - **Open:** selection and clipboard (#434), tabs and font size (#435), a
+    remote-shell master (#436); tests steer the pointer from screendumps
+    until absolute pointer events exist (#423).
 
 ## Applications and Language Support
 

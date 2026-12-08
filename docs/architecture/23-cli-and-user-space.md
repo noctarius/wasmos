@@ -36,8 +36,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void)
 }
 ```
 
-`home_tty_arg` is the VT TTY number the CLI attaches to (allocated by PM because
-`wants_tty` is set; normally 1).
+`home_tty_arg` is the vt slot the CLI attaches to: the slot its spawner pinned
+it to, or the one the PM allocated because `wants_tty` is set. It is any slot
+number the vt holds -- a fixed console `vt-1..vt-3` or a pseudo slot past them
+(see "On a Pseudo Slot" below); 0 means none and falls back to vt-1.
 
 The entry function never returns; it drives an infinite dispatch loop over the
 phase state machine.
@@ -446,6 +448,23 @@ graphics transitions (the compositor may temporarily own TTY 0).
 The PROMPT phase only emits the prompt when foreground. The READ phase only
 reads input when foreground. When background, the CLI yields each cycle without
 consuming characters.
+
+#### On a Pseudo Slot
+
+A shell needs nothing special to run in a terminal window: the graphical
+terminal opens a vt pseudo slot and spawns `cli.wap` pinned to it
+(`PROC_IPC_SPAWN_WATCHED`, doc 19 "Pseudo Slots"). The CLI reads, writes and
+registers on that slot exactly as on a fixed console, and the vt's line
+discipline and echo serve it unchanged. Two things differ:
+
+- **`exit`** ends the shell (`wasmos_proc_exit(0)`) only on a pseudo slot; the
+  master hears the exit and closes the slot and its window. On a fixed console
+  (`g_home_tty < VT_CONSOLE_FIXED_SLOTS`) it is refused with "exit: this
+  console has no other shell; use halt or reboot", because the vt starts a
+  fixed slot's shell once and the console would be left without one.
+- **Hangup.** When the master closes the slot (or ends), the CLI's next
+  `VT_IPC_READ_REQ` fails with `vt.BAD_TTY_ID` and the CLI exits (see "Input
+  Sources"). Processes it started keep running; their output is dropped.
 
 ---
 

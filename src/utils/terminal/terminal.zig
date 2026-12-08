@@ -308,7 +308,8 @@ fn lendGrid(geom: grid.Geometry) error{Grid}!i32 {
 fn regrid() void {
     const want = g_want orelse return;
     if (g_slot < 0 or g_attaching or g_fetching) return;
-    if (want.eql(g_geom)) {
+    const refused = if (g_refused) |r| r.eql(want) else false;
+    if (want.eql(g_geom) or refused) {
         g_want = null;
         return;
     }
@@ -339,6 +340,10 @@ fn onRegridded(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) voi
         _ = imp.xfer_buffer_release(g_new_grid_bid);
         g_new_grid_bid = 0;
         g_refused = g_new_geom;
+        // A paint during the attach may have asked for the same grid again.
+        if (g_want) |w| {
+            if (w.eql(g_new_geom)) g_want = null;
+        }
     } else {
         _ = imp.xfer_buffer_release(g_grid_bid);
         g_grid_bid = g_new_grid_bid;
@@ -499,11 +504,12 @@ fn onFetched(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void 
         log("view {d}", .{shown_view});
     }
     g_ui.markDirty();
+    // A pending grid goes first: the attach's reply fetches anyway, so output
+    // that keeps the slot dirty cannot hold a resize back.
+    regrid();
     if (g_refetch) {
         g_refetch = false;
         fetch();
-    } else {
-        regrid();
     }
 }
 
@@ -612,9 +618,17 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
     // The canvas reaches past the window's bottom (CANVAS_LAYOUT_H); the
     // rows that fit end at the root panel's bottom padding.
     const fits = grid.fit(bounds.w, ui.windowHeight() - bounds.y - ROOT_PAD, cw, ch);
-    const refused = if (g_refused) |r| r.eql(fits) else false;
-    if (!fits.eql(g_geom) and !refused) {
-        g_refused = null;
+    // Every paint reconciles: the grid the canvas holds now replaces any
+    // earlier pending one, measured against the grid being attached while an
+    // attach is in flight, so a window resized back gets its old grid back.
+    // A refusal stands only while the canvas keeps asking for it.
+    if (g_refused) |r| {
+        if (!r.eql(fits)) g_refused = null;
+    }
+    const target = if (g_attaching) g_new_geom else g_geom;
+    if (g_refused != null or fits.eql(target)) {
+        g_want = null;
+    } else {
         g_want = fits;
         regrid();
     }
@@ -681,6 +695,12 @@ pub fn main() u8 {
         g_ui.eventLoop().register(op.VT_PTY_DIRTY, onDirty, null) != 0) return 1;
 
     const status = g_ui.run();
+    // Every other way the session ends has logged its cause by now; a close
+    // request from the compositor and the end of the compositor or the font
+    // service have not.
+    if (!g_failed and g_shell_pid != 0) {
+        log("window closed: run {d}{s}", .{ status, if (g_ui.peerGone()) ", compositor or font service gone" else ", close requested" });
+    }
     closeSlot();
     if (g_input_bid > 0) _ = imp.xfer_buffer_release(g_input_bid);
     if (g_grid_bid > 0) _ = imp.xfer_buffer_release(g_grid_bid);

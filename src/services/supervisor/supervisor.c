@@ -174,15 +174,20 @@ static sv_unit_t* sv_unit_by_pid(uint32_t pid) {
     return 0;
 }
 
-static void sv_log_end(const sv_unit_t* u, const char* what) {
-    char line[160];
+/* Logs how a unit ended -- "[supervisor] <unit> <what> (<reason>, status N)"
+ * followed by `tail` -- as ONE write: the kernel log interleaves writers at
+ * write granularity, so a report written in pieces can come out with another
+ * process's line inside it. */
+static void sv_log_end(const sv_unit_t* u, const char* what, const char* tail) {
+    char line[256];
     (void)snprintf(line,
                    sizeof(line),
-                   "[supervisor] %s %s (%s, status %d)",
+                   "[supervisor] %s %s (%s, status %d)%s",
                    u->name,
                    what,
                    sv_reason_name(u->last_reason),
-                   (int)u->last_status);
+                   (int)u->last_status,
+                   tail);
     sv_log(line);
 }
 
@@ -319,9 +324,8 @@ static int sv_act(sv_unit_t* u, sv_verdict_t verdict) {
         sv_kill(u);
         break;
     case SV_VERDICT_FOLLOW:
-        sv_log_end(u, "ended for its parent");
         (void)snprintf(line, sizeof(line), "; restart %u now\n", u->restart_count);
-        sv_log(line);
+        sv_log_end(u, "ended for its parent", line);
         break;
     case SV_VERDICT_DEGRADED:
         (void)snprintf(line,
@@ -341,22 +345,19 @@ static int sv_act(sv_unit_t* u, sv_verdict_t verdict) {
         sv_units_release(&g_units, u);
         return 1;
     case SV_VERDICT_RESTART:
-        sv_log_end(u, "ended");
         (void)snprintf(line,
                        sizeof(line),
                        "; restart %u in %u ms\n",
                        u->restart_count,
                        u->deadline - sv_now());
-        sv_log(line);
+        sv_log_end(u, "ended", line);
         break;
     case SV_VERDICT_STOPPED:
-        sv_log_end(u, "stopped");
-        sv_log("\n");
+        sv_log_end(u, "stopped", "\n");
         break;
     case SV_VERDICT_FAILED:
-        sv_log_end(u, "failed");
         (void)snprintf(line, sizeof(line), " after %u restarts; giving up\n", u->restart_count);
-        sv_log(line);
+        sv_log_end(u, "failed", line);
         break;
     case SV_VERDICT_CRITICAL:
         sv_critical(u);

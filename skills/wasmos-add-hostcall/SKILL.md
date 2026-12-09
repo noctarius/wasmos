@@ -90,7 +90,16 @@ Param `kind`:
 - `handle` — an id (endpoint, buffer_id, pid, …).
 - `ptr` — a linear-memory offset used as a mapping window; `len` names its bound.
 - `buf` — a `(ptr, len)` the call READS; `len` names the length param.
-- `out` — a `(ptr, len)` the call WRITES; `len` names the bound.
+- `out` — a `(ptr, len)` the call WRITES; `len` names the bound. An `out` with
+  no length param gives a fixed size instead: `bytes: N`. One of the two is
+  required (the generator refuses neither). The extent is load-bearing: the
+  generated dispatch of both runtimes refuses the call with
+  `WASMOS_ERR_KERNEL_BAD_POINTER` when it overlaps one of the caller's read-only
+  borrow windows, before your body runs (docs/architecture/12, "Read-only
+  windows"). A body that writes more than the declared extent writes past the
+  check -- into a read-only window that is a kernel fault. For a struct
+  `c_type`, `bytes:` must be its wasm32 size; the generated C header asserts it.
+  Never write guest memory a param does not declare as `out`.
 
 Notes:
 - `doc:` is expected on every host call — it is the single source for the
@@ -153,7 +162,11 @@ m3ApiRawFunction(wasmos_my_call) {
 }
 ```
 
-Do NOT touch the link tables/dispatch by hand — they are regenerated. The
+Do NOT touch the link tables/dispatch by hand — they are regenerated. Every
+wasm3 "wasmos" host call is linked through `wasm3_hostcall_trampoline`
+(`m3_LinkRawFunctionEx`, the table entry as userdata), which checks the `out`
+ranges and marks the thread as inside a host call (`wasm3_trap.h`); a body must
+not depend on `_ctx->userdata`. The
 `ctx`/register placement in the ring-3 dispatch is computed by the generator.
 
 ## Step 4: (Optional) add an ergonomic wrapper

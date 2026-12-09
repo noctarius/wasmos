@@ -111,6 +111,7 @@
         "test_timer_tick.py",
         "test_tlb_shootdown.py",
         "test_work_stealing.py",
+        "test_xfer_borrow.py",
         "test_xfer_map_alias.py",
         "test_xfer_map_churn.py",
         "test_hostcall_refused.py"

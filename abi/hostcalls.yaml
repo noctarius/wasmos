@@ -32,6 +32,14 @@
 # Param `kind`: scalar (plain value) | handle (an id: endpoint/buffer/pid/...) |
 #   ptr (a linmem offset used as a mapping window) | buf (linmem read, `len`
 #   names the length param) | out (linmem write, `len` names the bound).
+#   Every `out` param states its extent: `len:` names the param holding its size
+#   in bytes, or `bytes:` gives a fixed size (the generator refuses an `out`
+#   with neither). The generated dispatch of both runtimes refuses a call whose
+#   `out` range overlaps one of the caller's read-only windows with
+#   WASMOS_ERR_KERNEL_BAD_POINTER before the body runs (docs/architecture/12,
+#   "Read-only windows"), so an extent that is too small lets a body write a
+#   window the check did not see. A `bytes:` that sizes a guest struct must
+#   match the struct's wasm32 size.
 # `returns`: status (0/named-negative rc) | value (meaningful datum, -1 err) | void.
 # `module` defaults to "wasmos" (omit); `runtimes` defaults to [warp, wasm3].
 # `c_type` (per-param, optional): the C type the generated C client stub uses for
@@ -418,7 +426,7 @@ hostcalls:
       which check refused it. Requires the io.port capability for that port.
     params:
       - { name: port, kind: scalar }
-      - { name: out, kind: out, c_type: "uint8_t*" }
+      - { name: out, kind: out, bytes: 1, c_type: "uint8_t*" }
   - name: io_in16
     returns: status
     doc: |
@@ -436,7 +444,7 @@ hostcalls:
       which check refused it. Requires the io.port capability for that port.
     params:
       - { name: port, kind: scalar }
-      - { name: out, kind: out, c_type: "uint16_t*" }
+      - { name: out, kind: out, bytes: 2, c_type: "uint16_t*" }
   - name: io_in32
     returns: status
     doc: |
@@ -455,7 +463,7 @@ hostcalls:
       which check refused it. Requires the io.port capability for that port.
     params:
       - { name: port, kind: scalar }
-      - { name: out, kind: out, c_type: "uint32_t*" }
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
   - name: io_out8
     returns: status
     doc: |
@@ -514,7 +522,7 @@ hostcalls:
       into user memory fails after the range was accepted.
     params:
       - { name: out, kind: out, len: max_len }
-      - { name: out_len, kind: out }
+      - { name: out_len, kind: out, bytes: 4 }
       - { name: max_len, kind: scalar }
   - name: boot_module_name
     returns: value
@@ -582,7 +590,7 @@ hostcalls:
       (total and free bytes as seen by the kernel page-frame allocator). Returns 0
       on success, -1 if the buffer offset is invalid.
     params:
-      - { name: out, kind: out, c_type: "wasmos_physmem_stats_t*" }
+      - { name: out, kind: out, bytes: 16, c_type: "wasmos_physmem_stats_t*" }
   - name: kernel_runtime
     returns: value
     doc: |
@@ -769,7 +777,7 @@ hostcalls:
       - { name: index, kind: scalar }
       - { name: buf, kind: out, len: buf_len }
       - { name: buf_len, kind: scalar }
-      - { name: parent, kind: out }
+      - { name: parent, kind: out, bytes: 4 }
   - name: proc_info_stats
     returns: value
     doc: |
@@ -784,8 +792,8 @@ hostcalls:
       - { name: index, kind: scalar }
       - { name: buf, kind: out, len: buf_len }
       - { name: buf_len, kind: scalar }
-      - { name: parent, kind: out }
-      - { name: stats, kind: out }
+      - { name: parent, kind: out, bytes: 4 }
+      - { name: stats, kind: out, bytes: 80 }
 
   - name: xfer_buffer_borrow
     returns: value
@@ -815,7 +823,7 @@ hostcalls:
       is invalid.
     params:
       - { name: cpu_id, kind: scalar }
-      - { name: out, kind: out }
+      - { name: out, kind: out, bytes: 20 }
 
   # --- threads --------------------------------------------------------------
   - name: thread_yield
@@ -1064,7 +1072,7 @@ hostcalls:
     params:
       - { name: pages, kind: scalar }
       - { name: cache_policy, kind: scalar }
-      - { name: out_phys, kind: out, wasm3: i32, c_type: "uint64_t*" }
+      - { name: out_phys, kind: out, bytes: 8, wasm3: i32, c_type: "uint64_t*" }
   - name: irq_configure
     returns: status
     doc: |
@@ -1261,7 +1269,7 @@ hostcalls:
       Returns 0, or a negative WASMOS_ERR_MSI_* code. Requires irq.route.
     params:
       - { name: endpoint, kind: handle }
-      - { name: out, kind: out, c_type: "wasmos_msi_desc_t*" }
+      - { name: out, kind: out, bytes: 16, c_type: "wasmos_msi_desc_t*" }
   - name: msi_free
     returns: status
     doc: |
@@ -1306,7 +1314,7 @@ hostcalls:
     params:
       - { name: region, kind: scalar }
       - { name: offset, kind: scalar }
-      - { name: out, kind: out, c_type: "uint32_t*" }
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
   - name: io_region_in16
     returns: status
     doc: |
@@ -1328,7 +1336,7 @@ hostcalls:
     params:
       - { name: region, kind: scalar }
       - { name: offset, kind: scalar }
-      - { name: out, kind: out, c_type: "uint32_t*" }
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
   - name: io_region_in32
     returns: status
     doc: |
@@ -1350,7 +1358,7 @@ hostcalls:
     params:
       - { name: region, kind: scalar }
       - { name: offset, kind: scalar }
-      - { name: out, kind: out, c_type: "uint32_t*" }
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
   - name: io_region_out8
     returns: status
     doc: |
@@ -1426,7 +1434,7 @@ hostcalls:
     params:
       - { name: buf, kind: out, len: len, c_type: "void*" }
       - { name: len, kind: scalar }
-      - { name: seq, kind: out, c_type: "uint64_t*" }
+      - { name: seq, kind: out, bytes: 8, c_type: "uint64_t*" }
   - name: kmsg_subscribe
     returns: status
     doc: |
@@ -1451,7 +1459,7 @@ hostcalls:
       module. A snapshot: another process can take or free a slot at once. Returns
       0, or WASMOS_ERR_KERNEL_BAD_POINTER when `out` is outside linear memory.
     params:
-      - { name: out, kind: out, c_type: "wasmos_linmem_slot_stats_t*" }
+      - { name: out, kind: out, bytes: 12, c_type: "wasmos_linmem_slot_stats_t*" }
   - name: ipc_endpoint_has_cap
     returns: value
     doc: |
@@ -1484,7 +1492,7 @@ hostcalls:
     params:
       - { name: bdf, kind: scalar }
       - { name: reg, kind: scalar }
-      - { name: out, kind: out, c_type: "uint32_t*" }
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
   - name: pci_config_write
     returns: status
     doc: |
@@ -1653,7 +1661,7 @@ hostcalls:
     params:
       - { name: after, kind: handle }
       - { name: pid, kind: handle }
-      - { name: out, kind: out, c_type: "wasmos_ipc_endpoint_info_t*" }
+      - { name: out, kind: out, bytes: 40, c_type: "wasmos_ipc_endpoint_info_t*" }
   - name: ipc_endpoint_contacts
     returns: value
     doc: |
@@ -1711,7 +1719,7 @@ hostcalls:
       memory.
     params:
       - { name: context, kind: scalar }
-      - { name: out, kind: out, c_type: "uint32_t*" }
+      - { name: out, kind: out, bytes: 4, c_type: "uint32_t*" }
   - name: xfer_buffer_lent_borrow
     returns: value
     doc: |
@@ -1726,6 +1734,42 @@ hostcalls:
       - { name: buffer_id, kind: handle }
       - { name: lender_context, kind: scalar }
       - { name: flags, kind: scalar }
+  - name: xfer_buffer_map_borrow
+    returns: value
+    doc: |
+      BORROWER maps the transfer buffer behind its borrow `borrow_id` into its
+      own linear memory, zero-copy, and returns the window's byte offset (>= 0).
+      `flags` is the access the window grants: WASMOS_BUFFER_GRANT_READ for a
+      read-only window, or READ|WRITE (WRITE alone means the same; a writable
+      page is always readable). The borrow must grant READ, and WRITE too for a
+      writable window. A
+      guest store into a read-only window traps the guest, and a host call that
+      would write into one (any `out` range overlapping it) is refused with
+      WASMOS_ERR_KERNEL_BAD_POINTER. Idempotent per borrow: a second call with
+      the same access returns the same offset. The window lives as long as the
+      borrow: an unborrow by its lender, the owner's release, the owner's exit
+      and the borrower's exit each detach it, on every CPU, before the frames
+      can be reused; xfer_buffer_unmap_borrow detaches it early. Returns a
+      negative WASMOS_ERR_XFER_BUFFER_* code (INACTIVE_BORROW when the caller
+      does not hold the borrow, INVALID_FLAGS for an empty or unknown `flags`
+      or a different access than an existing window's, INSUFFICIENT_RIGHTS for
+      access the borrow does not grant, NO_BACKING, CAPACITY_EXCEEDED when no
+      window fits) or a WASMOS_ERR_LINMEM_* code from placing the window.
+    params:
+      - { name: borrow_id, kind: handle }
+      - { name: flags, kind: scalar }
+  - name: xfer_buffer_unmap_borrow
+    returns: status
+    doc: |
+      BORROWER detaches the window xfer_buffer_map_borrow placed for
+      `borrow_id`, exactly as xfer_buffer_unmap does for an owner's window: on
+      return the range is ordinary linear memory again on every CPU and the
+      borrow is untouched (still usable, and its lender still unborrows it).
+      Returns 0, also when nothing was mapped or the borrow is already gone,
+      or a negative WASMOS_ERR_XFER_BUFFER_* code (INVALID_CONTEXT, INTERNAL
+      when the window could not be fully restored, as for xfer_buffer_unmap).
+    params:
+      - { name: borrow_id, kind: handle }
 
 # Extra links outside the ring-3/AOT id space (no `id`).
 extra:

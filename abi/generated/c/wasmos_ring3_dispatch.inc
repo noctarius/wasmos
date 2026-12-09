@@ -10,7 +10,9 @@
  * Arguments past the registers come from the guest's stack, so the stack
  * pointer is checked first against the widest call, WASMOS_RING3_HOSTCALL_MAX_ARGS
  * arguments: a guest that traps with it outside its ring-3 stack is refused
- * rather than having the kernel read wherever it points. */
+ * rather than having the kernel read wherever it points. A call that writes
+ * guest memory (`out` params) is refused with BAD_POINTER when a range it
+ * would write overlaps a read-only window (warp_guest_out_writable). */
 #define WASMOS_RING3_HOSTCALL_MAX_ARGS 9u
 static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         const syscall_frame_t* frame) {
@@ -40,6 +42,9 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_IPC_LAST_FIELD:
         return warp_ipc_last_field((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_CONSOLE_READ:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(0), (uint32_t)arg(1))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_console_read((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_CONSOLE_WRITE:
         return warp_console_write((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
@@ -78,6 +83,9 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_FS_ENDPOINT:
         return warp_fs_endpoint(reinterpret_cast<void*>(arg(0)));
     case HC_XFER_BUFFER_READ:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(4)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_xfer_buffer_read((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_XFER_BUFFER_WRITE:
         return warp_xfer_buffer_write((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
@@ -88,14 +96,26 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_BLOCK_BUFFER_PHYS:
         return warp_block_buffer_phys(reinterpret_cast<void*>(arg(0)));
     case HC_BLOCK_BUFFER_COPY:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(4)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_block_buffer_copy((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_BLOCK_BUFFER_WRITE:
         return warp_block_buffer_write((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_IO_IN8:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(1), 1u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_io_in8((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_IO_IN16:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(1), 2u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_io_in16((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_IO_IN32:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(1), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_io_in32((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_IO_OUT8:
         return warp_io_out8((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
@@ -106,8 +126,17 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_IO_WAIT:
         return warp_io_wait(reinterpret_cast<void*>(arg(0)));
     case HC_ACPI_RSDP_INFO:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(0), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(1), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_acpi_rsdp_info((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_BOOT_MODULE_NAME:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_boot_module_name((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_SYNC_USER_READ:
         return warp_sync_user_read((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
@@ -124,6 +153,9 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_SCHED_CPU_COUNT:
         return warp_sched_cpu_count(reinterpret_cast<void*>(arg(0)));
     case HC_PHYSMEM_STATS:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(1)), (uint32_t)arg(0), 16u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_physmem_stats((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_KERNEL_RUNTIME:
         return warp_kernel_runtime(reinterpret_cast<void*>(arg(0)));
@@ -136,10 +168,16 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_INITFS_ENTRY_COUNT:
         return warp_initfs_entry_count(reinterpret_cast<void*>(arg(0)));
     case HC_INITFS_ENTRY_NAME:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_initfs_entry_name((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_INITFS_ENTRY_SIZE:
         return warp_initfs_entry_size((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_INITFS_ENTRY_COPY:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(4)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_initfs_entry_copy((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_DMA_MAP_BORROW:
         return warp_dma_map_borrow((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
@@ -150,16 +188,37 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_PHYS_MAP:
         return warp_phys_map((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_PROC_INFO:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_proc_info((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_PROC_INFO_EX:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(4)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(4)), (uint32_t)arg(3), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_proc_info_ex((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_PROC_INFO_STATS:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(5)), (uint32_t)arg(1), (uint32_t)arg(2))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(5)), (uint32_t)arg(3), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(5)), (uint32_t)arg(4), 80u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_proc_info_stats((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), (uint32_t)arg(4), reinterpret_cast<void*>(arg(5)));
     case HC_XFER_BUFFER_BORROW:
         return warp_xfer_buffer_borrow((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_XFER_BUFFER_RELEASE:
         return warp_xfer_buffer_release((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_SCHED_CPU_STATS:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(1), 20u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_sched_cpu_stats((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_THREAD_YIELD:
         return warp_thread_yield(reinterpret_cast<void*>(arg(0)));
@@ -176,6 +235,9 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_INPUT_READ:
         return warp_input_read(reinterpret_cast<void*>(arg(0)));
     case HC_FRAMEBUFFER_INFO:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(0), (uint32_t)arg(1))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_framebuffer_info((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_FRAMEBUFFER_MAP:
         return warp_framebuffer_map((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
@@ -184,14 +246,23 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_BOOT_CONFIG_SIZE:
         return warp_boot_config_size(reinterpret_cast<void*>(arg(0)));
     case HC_BOOT_CONFIG_COPY:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(0), (uint32_t)arg(1))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_boot_config_copy((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_INITFS_FIND_PATH:
         return warp_initfs_find_path((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_EARLY_LOG_SIZE:
         return warp_early_log_size(reinterpret_cast<void*>(arg(0)));
     case HC_EARLY_LOG_COPY:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(0), (uint32_t)arg(1))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_early_log_copy((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_ENV_GET:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(4)), (uint32_t)arg(2), (uint32_t)arg(3))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_env_get((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_ENV_SET:
         return warp_env_set((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
@@ -201,6 +272,9 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         warp_env_abort((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
         return 0;
     case HC_REGION_ALLOC:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(2), 8u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_region_alloc((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_IRQ_CONFIGURE:
         return warp_irq_configure((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
@@ -224,6 +298,9 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         warp_wasi_proc_exit((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
         return 0;
     case HC_WASI_RANDOM_GET:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(0), (uint32_t)arg(1))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_wasi_random_get((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_BLOCK_BUFFER_MAP:
         return warp_block_buffer_map(reinterpret_cast<void*>(arg(0)));
@@ -234,16 +311,28 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_KLOG_REGISTER_RING:
         return warp_klog_register_ring((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_MSI_ALLOC:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(1), 16u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_msi_alloc((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_MSI_FREE:
         return warp_msi_free((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_MMIO_WRITE32:
         return warp_mmio_write32((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_IO_REGION_IN8:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(2), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_io_region_in8((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_IO_REGION_IN16:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(2), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_io_region_in16((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_IO_REGION_IN32:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(2), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_io_region_in32((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_IO_REGION_OUT8:
         return warp_io_region_out8((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
@@ -254,14 +343,26 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_SERIAL_OWNER_WRITE:
         return warp_serial_owner_write((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_KMSG_READ:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(0), (uint32_t)arg(1))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(2), 8u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_kmsg_read((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_KMSG_SUBSCRIBE:
         return warp_kmsg_subscribe((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_LINMEM_SLOTS:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(1)), (uint32_t)arg(0), 12u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_linmem_slots((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     case HC_IPC_ENDPOINT_HAS_CAP:
         return warp_ipc_endpoint_has_cap((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_PCI_CONFIG_READ:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(2), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_pci_config_read((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_PCI_CONFIG_WRITE:
         return warp_pci_config_write((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
@@ -272,6 +373,9 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_IPC_PEER_AWAIT:
         return warp_ipc_peer_await((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_RTC_EFI_GET:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(0), (uint32_t)arg(1))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_rtc_efi_get((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_RTC_EFI_SET:
         return warp_rtc_efi_set((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
@@ -286,17 +390,30 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
     case HC_CONSOLE_RING_CONSUMED:
         return warp_console_ring_consumed(reinterpret_cast<void*>(arg(0)));
     case HC_IPC_ENDPOINT_NEXT:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(3)), (uint32_t)arg(2), 40u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_ipc_endpoint_next((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_IPC_ENDPOINT_CONTACTS:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(4)), (uint32_t)arg(2), (uint32_t)arg(3))) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_ipc_endpoint_contacts((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     case HC_CONSOLE_PTY_OWNER_SET:
         return warp_console_pty_owner_set((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_XFER_BUFFER_LENT_BY:
         return warp_xfer_buffer_lent_by((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
     case HC_CONSOLE_CTTY_OF:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(2)), (uint32_t)arg(1), 4u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
         return warp_console_ctty_of((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_XFER_BUFFER_LENT_BORROW:
         return warp_xfer_buffer_lent_borrow((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), reinterpret_cast<void*>(arg(3)));
+    case HC_XFER_BUFFER_MAP_BORROW:
+        return warp_xfer_buffer_map_borrow((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
+    case HC_XFER_BUFFER_UNMAP_BORROW:
+        return warp_xfer_buffer_unmap_borrow((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

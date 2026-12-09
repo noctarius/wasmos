@@ -1,0 +1,17 @@
+version = 1
+
+[package]
+name = "xfer-borrow"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = "all"
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Borrow windows are placed above the 2 MiB floor, like xfer_map_alias's.
+[link]
+initial_memory = 4194304
+max_memory = 16777216

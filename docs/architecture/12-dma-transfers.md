@@ -143,14 +143,28 @@ exactly one edge; owning the object is not holding a borrow on it.
 
 ### CPU windows
 
-`xfer_buffer_map` places an object's frames into the caller's linear memory: a
-CPU window, the CPU counterpart of a DMA mapping. Unlike a DMA mapping, a window
-is not left to its mapper to tear down. It lives only as long as the authority it
-was mapped under, and the kernel detaches it the moment that authority ends:
+A CPU window places an object's frames into the caller's linear memory, zero
+copy: the CPU counterpart of a DMA mapping. Who touches the pages decides the
+call, not who owns the object:
 
-- the mapper unmaps it (`xfer_buffer_unmap`);
+| | CPU (a guest's own loads and stores) | device |
+|---|---|---|
+| owner | `xfer_buffer_map(buffer_id)` | (owner-side DMA) |
+| borrower | `xfer_buffer_map_borrow(borrow_id, flags)` | `dma_map_borrow` |
+
+An owner window is always read/write. A borrow window grants what `flags` asks
+for, within the borrow's rights: READ for a read-only window, READ|WRITE for a
+writable one. A mapped page is always readable, so even a read-only window needs
+the READ right; write-only does not exist.
+
+Unlike a DMA mapping, a window is not left to its mapper to tear down. It lives
+only as long as the authority it was mapped under, and the kernel detaches it the
+moment that authority ends:
+
+- the mapper unmaps it (`xfer_buffer_unmap`, `xfer_buffer_unmap_borrow`);
 - the owner releases the object, or transfers its ownership away;
-- the owner (for an owner window) dies.
+- the lender unborrows the borrow (or one upstream of it);
+- the owner dies, or (for a borrow window) the lender or the borrower does.
 
 Detaching makes the window ordinary linear memory again in every view the runtime
 keeps of it: the wasm3 user window (the pages get their slot frames and previous
@@ -174,6 +188,32 @@ that races a revoke records its window first and runs the same re-check before
 it returns, so it cannot keep a window that was revoked while it was being
 placed. A dying process's own windows are forgotten before its address space
 goes; they die with the address space.
+
+An owner window's authority is the object's ownership in one ownership epoch:
+every transfer starts a new one, so a window mapped before ownership went away
+and came back is no longer authorized.
+
+#### Read-only windows
+
+A read-only window is read-only to everything that writes guest memory:
+
+- **Guest stores.** Under WARP the guest runs in ring 3 against a read-only user
+  page; a store faults and ends the process. Under wasm3 the interpreter runs in
+  ring 0 and stores through the guest's user window, so the store is a
+  kernel-mode fault. Every `m3_Call` runs under a checkpoint
+  (`include/wasm3_trap.h`), and the fault handlers (x86_64 `#PF`, aarch64 EL1
+  data abort) resume a write fault on a read-only window of the current process
+  at a stub that unwinds to it. The call fails like a wasm3 trap and the guest
+  ends. A fault inside a host call, or with an interrupt-masking spinlock held,
+  is never recovered: it stays the kernel fault it was.
+- **Host calls.** Host-call bodies write through the interpreter's window
+  (wasm3) or the kernel alias (WARP, which a read-only window leaves read-only
+  too). Every range a host call writes is declared in `abi/hostcalls.yaml` (an
+  `out` param, with `len:` or a fixed `bytes:`), and the generated dispatch
+  checks it before the body runs: the WARP ring-3 dispatch per call, the wasm3
+  host-call trampoline from a generated range table. A call whose `out` range
+  overlaps a read-only window of the caller is answered with
+  `WASMOS_ERR_KERNEL_BAD_POINTER`.
 
 ### Usage examples
 

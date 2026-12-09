@@ -156,6 +156,7 @@
         "test_font_handle_reclaim.py",
         "test_font_service_large_font.py",
         "test_gfx_surface_recycle.py",
+        "test_native_borrow_revoke.py",
         "test_irq_input.py",
         "test_virtio_input.py",
         "test_irq_route_capability.py",

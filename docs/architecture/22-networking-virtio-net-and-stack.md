@@ -543,6 +543,13 @@ of relative rate.
   (the *client* owns the buffers; the *server* is a grantee). It also means a
   dead app cascade-revokes net-stack's borrows automatically — net-stack leaks
   nothing.
+- **Ring lifetime.** The rings live exactly as long as the app's borrows. When
+  the app exits, closes the rings' buffers or unborrows them, the kernel
+  detaches net-stack's mappings at once (docs/architecture/12, "CPU windows"):
+  net-stack then reads zeros, never the frames the app gave back. TX payload
+  net-stack has not drained yet goes with the ring. An app that must have its
+  last bytes sent waits until the TX ring's `read` reaches its `write` before
+  it exits; drained bytes are lwIP's to deliver.
 - **Push, both directions, no polling.** Producer writes payload into its ring
   and rings a doorbell only on an empty→non-empty edge:
   - TX ring: app is producer → doorbell `app → net-stack`.

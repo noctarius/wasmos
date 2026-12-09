@@ -32,4 +32,10 @@ void native_driver_heap_release(uint32_t pid);
  * teardown alongside the other per-context release hooks. */
 void native_driver_release_owner(uint32_t owner_context_id);
 
+/* The native half of the xfer_buffer revoke hook (xfer_buffer.h): detach every
+ * borrowed mapping a native service holds over `buffer_id` (every object for
+ * 0) whose borrow ended, by swapping zeroed frames in under it, and drop its
+ * reference on the object's frames. */
+void native_driver_xfer_windows_revoked(uint32_t buffer_id);
+
 #endif

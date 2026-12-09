@@ -85,6 +85,12 @@ linked feature documents for rationale and rollout plans.
     declares its extent in `abi/hostcalls.yaml`, and the generated dispatch
     refuses an overlapping one before the body runs.
   - With either guard disabled, the test panics the kernel.
+- Native services' borrowed mappings (`xfer_buffer_map_borrowed`, every surface
+  gfx_compositor composites) pin the buffer's frames and are detached by the
+  same revoke hook. A revoke swaps zeroed frames in under the mapping, because a
+  ring-0 service must not fault on a pointer it still holds. A surface an app
+  releases without detaching no longer stays on screen
+  (`tests/test_native_borrow_revoke.py`, `examples/c/surface_revoke`, #446).
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

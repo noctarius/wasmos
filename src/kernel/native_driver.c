@@ -245,6 +245,12 @@ typedef struct {
     xfer_buffer_borrow_t borrow;
     uint64_t virt;
     uint64_t pages;
+    /* A borrowed slot only (owner_local 0). pinned_phys: the object's frames
+     * the mapping holds a reference on (xfer_buffer_cpu_pin), 0 once detached.
+     * zero_phys: the zeroed frames a revoke swapped in under the mapping, which
+     * the slot owns until the service unmaps it, 0 while not detached. */
+    uint64_t pinned_phys;
+    uint64_t zero_phys;
 } nd_borrow_slot_t;
 
 static idtable_t g_nd_borrows;
@@ -449,13 +455,22 @@ static void* nd_xfer_buffer_acquire(uint32_t kind, uint32_t size, uint32_t* out_
 
 /* Map a transfer-buffer grant owned by a peer into the calling native
  * service. The wire carries both buffer_id and borrow_id, so validate their
- * association rather than accepting a borrow for an unrelated object. */
+ * association rather than accepting a borrow for an unrelated object.
+ *
+ * The mapping holds a frame reference on the object's pages, taken together
+ * with the authority check (xfer_buffer_cpu_pin), and lives as long as the
+ * borrow: when the borrow ends -- unborrow, the owner's release or exit -- the
+ * revoke hook swaps zeroed frames in under it (native_driver_xfer_windows_revoked)
+ * before that reference is dropped, so the service's pointer stays mapped but
+ * never reaches frames the allocator may hand out again. A revoke that lands
+ * while this call is mapping is caught by the re-check after the slot is
+ * recorded. */
 static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint32_t borrow_id) {
     process_t* proc = process_get(process_current_pid());
     xfer_buffer_borrow_t borrow = {0};
+    xfer_buffer_cpu_window_t win = {0};
     mm_context_t* ctx;
     nd_borrow_slot_t* slot;
-    uint64_t phys_base;
     uint64_t pages;
     uint64_t virt;
 
@@ -466,26 +481,26 @@ static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint
     ctx = mm_context_get(proc->context_id);
     if (!ctx || ctx->root_table == 0u ||
         xfer_buffer_get_borrowed(borrow_id, proc->context_id, &borrow, 0) != WASMOS_ERR_NONE ||
-        borrow.buffer.kind != kind || borrow.buffer.buffer_id != buffer_id ||
-        borrow.buffer.size_bytes == 0u) {
+        borrow.buffer.kind != kind || borrow.buffer.buffer_id != buffer_id) {
         return (void*)0;
     }
-    phys_base = xfer_buffer_object_phys(&borrow.buffer);
-    pages = ((uint64_t)borrow.buffer.size_bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
-    if (phys_base == 0u || pages == 0u) {
+    if (xfer_buffer_cpu_pin(buffer_id, borrow_id, proc->context_id, &win) != WASMOS_ERR_NONE) {
         return (void*)0;
     }
+    pages = ((uint64_t)win.size_bytes + PAGE_SIZE - 1u) / PAGE_SIZE;
 
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
     slot = nd_borrow_alloc(proc->context_id);
     if (!slot) {
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+        pfa_free_pages(win.phys_base, pages);
         return (void*)0;
     }
     virt = nd_borrow_pick_virt(proc->context_id, slot);
     if (virt == 0u) {
         nd_borrow_slot_clear(slot);
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+        pfa_free_pages(win.phys_base, pages);
         return (void*)0;
     }
     /* Published before the mapping so a concurrent allocation for this context
@@ -494,10 +509,11 @@ static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint
     slot->virt = virt;
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
 
-    if (nd_map_pages(ctx, virt, phys_base, pages, borrow.flags) != 0) {
+    if (nd_map_pages(ctx, virt, win.phys_base, pages, win.rights) != 0) {
         ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
         nd_borrow_slot_clear(slot);
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+        pfa_free_pages(win.phys_base, pages);
         return (void*)0;
     }
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
@@ -505,9 +521,117 @@ static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint
     slot->key_buffer_id = buffer_id;
     slot->owner_local = 0;
     slot->borrow = borrow;
+    slot->borrow.flags = win.rights;
     slot->pages = pages;
+    slot->pinned_phys = win.phys_base;
+    slot->zero_phys = 0;
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+    /* A revoke that ran while the slot was being filled found nothing to
+     * detach; it is recorded now, so the re-check detaches it if needed. */
+    native_driver_xfer_windows_revoked(buffer_id);
     return ptr_cast(void, virt);
+}
+
+/* Drop what a borrowed slot holds once no page table names it any more: the
+ * pinned object frames, or the zeroed frames a revoke swapped in. */
+static void nd_borrow_release_frames(uint64_t pinned_phys, uint64_t zero_phys, uint64_t pages) {
+    if (pinned_phys != 0u) {
+        pfa_free_pages(pinned_phys, pages);
+    }
+    if (zero_phys != 0u) {
+        pfa_free_pages(zero_phys, pages);
+    }
+}
+
+/* Take a borrowed slot off the object's frames without unmapping it: a native
+ * service runs in ring 0, so a page it may still read must stay mapped. Fresh
+ * zeroed frames are mapped in place of every page (paging_map_4k_in_root
+ * replaces a present entry and invalidates it on every CPU), then the object's
+ * reference is dropped. Returns 0, or -1 when no zeroed frames could be had; the
+ * slot then keeps the object's frames and its reference, so it is still
+ * memory-safe, and the next revoke of that object tries again. Caller holds
+ * g_nd_borrow_lock. */
+static int nd_borrow_detach_locked(nd_borrow_slot_t* slot) {
+    mm_context_t* ctx = mm_context_get(slot->driver_ctx);
+    if (!ctx || ctx->root_table == 0u) {
+        return -1;
+    }
+    /* Below the higher-half window, so the kernel can zero them through it. */
+    uint64_t zero = pfa_alloc_pages_between(slot->pages, 0u, KERNEL_HIGHER_HALF_WINDOW_BYTES);
+    if (zero == 0u) {
+        return -1;
+    }
+    memset(ptr_cast(void, zero | KERNEL_HIGHER_HALF_BASE), 0, (size_t)(slot->pages * PAGE_SIZE));
+    uint32_t map_flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_USER;
+    if (slot->borrow.flags & BUFFER_BORROW_WRITE) {
+        map_flags |= MEM_REGION_FLAG_WRITE;
+    }
+    for (uint64_t i = 0; i < slot->pages; ++i) {
+        if (paging_map_4k_in_root(
+                ctx->root_table, slot->virt + i * PAGE_SIZE, zero + i * PAGE_SIZE, map_flags) < 0) {
+            /* Unmapped rather than left on the object: a fault in the service
+             * is a defect it reports, a read of recycled frames is not. */
+            (void)paging_unmap_4k_in_root(ctx->root_table, slot->virt + i * PAGE_SIZE);
+        }
+    }
+    pfa_free_pages(slot->pinned_phys, slot->pages);
+    slot->pinned_phys = 0u;
+    slot->zero_phys = zero;
+    return 0;
+}
+
+/* The next borrowed slot after table id `after` that holds the object's frames
+ * and maps `buffer_id` (any object for 0), copied out; 0 when there is none.
+ * Call with g_nd_borrow_lock held. */
+static uint32_t nd_borrow_next_pinned_locked(uint32_t buffer_id, uint32_t after,
+                                             nd_borrow_slot_t* out) {
+    list_iter_t it;
+    uint32_t best = 0u;
+    nd_borrow_slot_t* e = (nd_borrow_slot_t*)list_first(&g_nd_borrows.store, &it);
+    while (e) {
+        if (e->header.in_use && !e->owner_local && e->pinned_phys != 0u && e->header.id > after &&
+            (best == 0u || e->header.id < best) &&
+            (buffer_id == 0u || e->key_buffer_id == buffer_id)) {
+            best = e->header.id;
+            *out = *e;
+        }
+        e = (nd_borrow_slot_t*)list_next(&it);
+    }
+    return best;
+}
+
+/* The registry is asked about each slot with g_nd_borrow_lock DROPPED: its lock
+ * masks interrupts and its release re-enables preemption, which must not
+ * happen while this lock -- which native services spin on -- is held. A slot
+ * that lost its authority is detached only if it is still the same mapping
+ * when the lock is taken again. */
+void native_driver_xfer_windows_revoked(uint32_t buffer_id) {
+    uint32_t after = 0u;
+    for (;;) {
+        nd_borrow_slot_t seen;
+        ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
+        uint32_t id =
+            g_nd_borrows_ready ? nd_borrow_next_pinned_locked(buffer_id, after, &seen) : 0u;
+        ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+        if (id == 0u) {
+            return;
+        }
+        after = id;
+        if (xfer_buffer_cpu_authorized(
+                seen.key_buffer_id, seen.borrow.borrow_id, 0u, seen.driver_ctx)) {
+            continue;
+        }
+        ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
+        nd_borrow_slot_t* e = (nd_borrow_slot_t*)idtable_get(&g_nd_borrows, id);
+        if (e && e->header.in_use && !e->owner_local && e->pinned_phys == seen.pinned_phys &&
+            e->borrow.borrow_id == seen.borrow.borrow_id && e->driver_ctx == seen.driver_ctx &&
+            nd_borrow_detach_locked(e) != 0) {
+            klog_printf("[native-driver] borrow %u of buffer %u kept: no zeroed frames\n",
+                        (unsigned)seen.borrow.borrow_id,
+                        (unsigned)seen.key_buffer_id);
+        }
+        ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+    }
 }
 
 static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
@@ -525,6 +649,8 @@ static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
     }
     const uint64_t virt = slot->virt;
     const uint64_t pages = slot->pages;
+    const uint64_t pinned_phys = slot->pinned_phys;
+    const uint64_t zero_phys = slot->zero_phys;
     nd_borrow_slot_clear(slot);
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
 
@@ -532,6 +658,7 @@ static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
     if (ctx && ctx->root_table != 0u) {
         nd_unmap_pages(ctx, virt, pages);
     }
+    nd_borrow_release_frames(pinned_phys, zero_phys, pages);
     return 0;
 }
 
@@ -618,19 +745,46 @@ static int nd_xfer_buffer_release(uint32_t buffer_id) {
  * The address space is torn down separately by mm_context_destroy, so the page
  * mappings need no unmapping here; what has to be undone is the xfer-buffer
  * object each owner-local slot still holds. */
+/* A borrowed slot's frames go with the dying service; its address space, and
+ * with it the mapping, is torn down by mm_context_destroy. Owner-local slots
+ * are gone before this runs (native_driver_release_owner). */
 static void nd_borrow_teardown(void* elem, void* user) {
     nd_borrow_slot_t* slot = (nd_borrow_slot_t*)elem;
     (void)user;
-    if (!slot || !slot->owner_local) {
-        return;
+    if (slot && !slot->owner_local) {
+        nd_borrow_release_frames(slot->pinned_phys, slot->zero_phys, slot->pages);
     }
-    xfer_buffer_owner_t releasing = slot->owner;
-    (void)xfer_buffer_release_owned(&releasing);
 }
 
 void native_driver_release_owner(uint32_t owner_context_id) {
     if (owner_context_id == 0u) {
         return;
+    }
+    /* Each owned object is released outside g_nd_borrow_lock: a release runs
+     * the revoke hook, which takes that lock to detach the borrowed mappings of
+     * the object. */
+    for (;;) {
+        xfer_buffer_owner_t releasing;
+        int found = 0;
+        ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
+        if (g_nd_borrows_ready) {
+            list_iter_t it;
+            nd_borrow_slot_t* e = (nd_borrow_slot_t*)list_first(&g_nd_borrows.store, &it);
+            while (e) {
+                if (e->header.in_use && e->driver_ctx == owner_context_id && e->owner_local) {
+                    releasing = e->owner;
+                    nd_borrow_slot_clear(e);
+                    found = 1;
+                    break;
+                }
+                e = (nd_borrow_slot_t*)list_next(&it);
+            }
+        }
+        ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+        if (!found) {
+            break;
+        }
+        (void)xfer_buffer_release_owned(&releasing);
     }
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
     if (g_nd_borrows_ready) {

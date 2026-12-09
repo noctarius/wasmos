@@ -2142,6 +2142,13 @@ linked feature documents for rationale and rollout plans.
   negotiates the legacy PCI device, and serves `BLOCK_IPC_IDENTIFY_REQ`,
   `BLOCK_IPC_READ_REQ`, `BLOCK_IPC_WRITE_REQ`, `BLOCK_IPC_READ_ZC_REQ` and
   `BLOCK_IPC_FLUSH_REQ` over a single requestq.
+- `virtio-blk`, `virtio-snd` and `ac97` bring themselves up without a
+  synchronous request: `prepare` does the local work (probe, feature
+  negotiation or controller reset, which stops a previous instance's DMA) and
+  sends the `pci` lookup; MSI-X query and bind, or the pin routed and INTx
+  armed, then the queues, the device-manager inventory lookup, the class
+  registration and READY follow as loop requests, each matched by sender and
+  request id. A driver registers its class only once its device can move data.
 - One endpoint carries everything `virtio-blk` waits on. The event loop drains a
   single receiver and demultiplexes, so the block service is registered ON the
   runner's endpoint and the interrupt is routed TO it; the driver owns no select

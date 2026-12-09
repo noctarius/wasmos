@@ -13,8 +13,10 @@
 //!     while (root is alive) { runtime.runBudget(1); if (root waiting) loop.poll(1); }
 //!
 //! So this file supplies two things and no loop of its own: `prepare`, which
-//! brings the device up before the runtime starts, and `rootTask`, a stackless
-//! coroutine that parks on a future whenever it has nothing to do. `poll` parks
+//! does the local part of bring-up before the runtime starts and sends its
+//! first request -- the rest (interrupt setup through pci-bus, the queue,
+//! registration) runs as loop requests, `Bringup` -- and `rootTask`, a
+//! stackless coroutine that parks on a future whenever it has nothing to do. `poll` parks
 //! on the loop's select set, so an idle driver sleeps rather than spins.
 //!
 //! ONE endpoint carries everything. The loop drains a single receiver endpoint
@@ -113,8 +115,6 @@ const IPC_MSI_EVENT_TYPE: i32 = 0xFF01;
 
 /// Request id of PCI_IPC_INTX_ENABLE_REQ, which this driver sends once and whose
 /// answer arrives on the loop's endpoint.
-const INTX_ENABLE_REQ_ID: i32 = 0x7B10;
-
 /// 0x1AF4 is the Red Hat / virtio vendor id. Both device ids below identify a
 /// block device and are accepted interchangeably: 0x1001 is the transitional
 /// (legacy) id, 0x1042 is 0x1040 + virtio device type 2.
@@ -399,14 +399,33 @@ const Slot = struct {
 };
 
 var g_dev: Device = .{};
+var g_proc_endpoint: i32 = -1;
 var g_pci_endpoint: i32 = -1;
+var g_devmgr_endpoint: i32 = -1;
 var g_queue: vring.Queue = undefined;
 var g_queue_ready: bool = false;
-/// False while PCI_IPC_INTX_ENABLE_REQ is unanswered. On the INTx path the
-/// function may still be quiesced from a previous driver's end -- bus mastering
-/// off and INTx disabled -- so no chain is put on the queue until pci-bus has
-/// armed it; requests stay pending, and age toward their deadline, meanwhile.
-var g_function_armed: bool = true;
+
+/// Bring-up after `prepare`, one loop request at a time: find pci-bus, bind an
+/// MSI-X vector through it (or route the pin and have it arm INTx), set the
+/// queue up on that interrupt, find the device-manager inventory, register
+/// class "block", publish the disk, announce readiness. Each answer is matched
+/// by its sender and request id. The disk is registered only once the
+/// function can move data.
+const Bringup = enum { lookup_pci, msi_query, msi_bind, intx, lookup_devmgr, register, done, failed };
+var g_bringup: Bringup = .lookup_pci;
+const REQ_LOOKUP_PCI: i32 = 0x7C01;
+const REQ_MSI_QUERY: i32 = 0x7C02;
+const REQ_MSI_BIND: i32 = 0x7C03;
+const REQ_INTX: i32 = 0x7C04;
+const REQ_LOOKUP_DEVMGR: i32 = 0x7C05;
+const REQ_REGISTER: i32 = 0x7C06;
+var g_msi: driver.MsiDesc = undefined;
+var g_register: driver.ClassRegister = .{};
+/// Device status once features are negotiated; FAILED is added to it when a
+/// later step cannot finish.
+const STATUS_NEGOTIATED: u8 = virtio.STATUS_ACKNOWLEDGE | virtio.STATUS_DRIVER | virtio.STATUS_FEATURES_OK;
+/// Features the device offered, for the ready line.
+var g_features_offered: u64 = 0;
 /// Non-zero once the driver must end, with this status: pci-bus refused to arm
 /// the function, or the request could not be sent. The function cannot be
 /// armed, and the supervisor's restart is the retry. The root task answers
@@ -543,70 +562,148 @@ fn probeFromStartupArgs() bool {
 
 // --- bring-up --------------------------------------------------------------
 
-/// Take one kernel MSI vector for the completion interrupt and have `pci-bus`
-/// program it into the device's MSI-X table.
-///
-/// The work is split three ways on purpose: the kernel owns the vector
-/// namespace but never touches the device, `pci-bus` owns config space but
-/// allocates no vectors, and this driver owns neither and only carries the
-/// opaque address/data pair between them.
-///
-/// Returns true when the vector is bound. Every failure is non-fatal -- the
-/// caller falls back to INTx.
-fn setupMsix() bool {
-    if (g_pci_endpoint < 0) return false;
-    const reply_ep = driver.privateReplyEndpoint();
-    if (reply_ep < 0) return false;
-
-    const bdf: i32 = @intCast((g_dev.bus << 8) | (g_dev.slot << 3) | g_dev.function);
-    const query = driver.call(g_pci_endpoint, reply_ep, op.PCI_IPC_MSI_QUERY, 1, bdf, 0, 0, 0) orelse return false;
-    if (query.type != op.PCI_IPC_RESP or query.arg0 != PCI_MSI_KIND_MSIX or query.arg1 < 1) return false;
-
-    // The vector is bound to the loop's endpoint, so a completion arrives as an
-    // ordinary message the loop dispatches to onMessage.
-    const desc = driver.msiAlloc(endpoint()) orelse return false;
-    const entry: i32 = @intCast((@as(u32, @intCast(bdf)) << 8) | MSIX_ENTRY_QUEUE);
-    const bind = driver.call(
-        g_pci_endpoint,
-        reply_ep,
-        op.PCI_IPC_MSI_BIND,
-        2,
-        entry,
-        @bitCast(desc.address_lo),
-        @bitCast(desc.address_hi),
-        @bitCast(desc.data),
-    );
-    if (bind == null or bind.?.type != op.PCI_IPC_RESP) {
-        driver.msiFree(desc.vector);
-        return false;
-    }
-    g_dev.msix_vector = desc.vector;
-    g_dev.msix_enabled = true;
-    return true;
+fn bdfOf() u32 {
+    return (g_dev.bus << 8) | (g_dev.slot << 3) | g_dev.function;
 }
 
-/// Ask pci-bus to arm the function for INTx (PCI_IPC_INTX_ENABLE_REQ), without
-/// waiting: the answer arrives on the loop's endpoint and lets transfers onto
-/// the queue (`g_function_armed`). The kernel quiesced the function when a
-/// previous driver of it ended -- bus mastering off, INTx disabled -- and only
-/// an MSI bind or this request undoes that. The device was reset by
-/// `initializeDevice` before this is sent, so it names none of the previous
-/// driver's frames once it can master again. Without a pci service nothing can
-/// be asked, and the function keeps the firmware's state; a request that cannot
-/// be sent ends the driver (`g_end_status`) and returns false.
-fn requestIntxEnable() bool {
+fn bringupFailed(what: []const u8) void {
+    g_bringup = .failed;
+    var line = driver.Line{};
+    _ = line.str("[virtio-blk] ").str(what);
+    line.end();
+}
+
+fn sendLookup(name: []const u8, request_id: i32) bool {
+    const packed_name = driver.packName16(name);
+    return driver.send(g_proc_endpoint, endpoint(), op.SVC_IPC_LOOKUP_REQ, request_id, packed_name[0], packed_name[1], packed_name[2], packed_name[3]) == 0;
+}
+
+/// A name the process manager resolved, or -1 for one nobody registered.
+fn lookedUp(msg: *const co.IpcMessage) i32 {
+    return if (@as(u32, @bitCast(msg.arg0)) == 0xFFFFFFFF) -1 else msg.arg0;
+}
+
+/// "pci" resolved. Its absence is not fatal: the pin is used as the firmware
+/// left it.
+fn onPciLookedUp(msg: *const co.IpcMessage) void {
+    g_pci_endpoint = lookedUp(msg);
+    if (g_pci_endpoint < 0) {
+        driver.log("[virtio-blk] pci service unavailable; msi-x disabled");
+        return fallbackToIntx();
+    }
+    g_bringup = .msi_query;
+    if (driver.send(g_pci_endpoint, endpoint(), op.PCI_IPC_MSI_QUERY, REQ_MSI_QUERY, @intCast(bdfOf()), 0, 0, 0) != 0) {
+        fallbackToIntx();
+    }
+}
+
+/// One kernel MSI vector for the completion interrupt, programmed by pci-bus
+/// into the device's MSI-X table. The kernel owns the vector namespace but
+/// never touches the device, pci-bus owns config space but allocates no
+/// vectors, and this driver only carries the opaque address/data pair between
+/// them. Anything short of a bound vector falls back to the pin.
+fn onMsiQueried(msg: *const co.IpcMessage) void {
+    if (msg.type != op.PCI_IPC_RESP or msg.arg0 != PCI_MSI_KIND_MSIX or msg.arg1 < 1) return fallbackToIntx();
+    // Bound to the loop's endpoint, so a completion arrives as an ordinary
+    // message the loop dispatches to onMessage.
+    g_msi = driver.msiAlloc(endpoint()) orelse return fallbackToIntx();
+    g_bringup = .msi_bind;
+    const entry: i32 = @intCast((bdfOf() << 8) | MSIX_ENTRY_QUEUE);
+    if (driver.send(
+        g_pci_endpoint,
+        endpoint(),
+        op.PCI_IPC_MSI_BIND,
+        REQ_MSI_BIND,
+        entry,
+        @bitCast(g_msi.address_lo),
+        @bitCast(g_msi.address_hi),
+        @bitCast(g_msi.data),
+    ) != 0) {
+        driver.msiFree(g_msi.vector);
+        fallbackToIntx();
+    }
+}
+
+fn onMsiBound(msg: *const co.IpcMessage) void {
+    if (msg.type != op.PCI_IPC_RESP) {
+        driver.msiFree(g_msi.vector);
+        return fallbackToIntx();
+    }
+    g_dev.msix_vector = g_msi.vector;
+    g_dev.msix_enabled = true;
+    var line = driver.Line{};
+    _ = line.str("[virtio-blk] msix enabled vector=").dec(g_dev.msix_vector);
+    line.end();
+    finishDevice();
+}
+
+/// The pin. Routing it is what keeps the line from re-firing forever: the
+/// device asserts on every completion and nothing else clears it; it is routed
+/// to the loop's endpoint like everything else this driver waits on. Then
+/// pci-bus arms the function: the kernel quiesced it when a previous driver of
+/// it ended -- bus mastering off, INTx disabled -- and the device was reset by
+/// feature negotiation in `prepare`, so it names none of the previous driver's
+/// frames once it can master again. Without a pci service the function keeps
+/// the firmware's state.
+fn fallbackToIntx() void {
+    driver.log("[virtio-blk] msix unavailable; falling back to intx");
+    if (g_dev.irq != driver.pci_irq_not_routed and driver.irqRoute(g_dev.irq, endpoint())) {
+        g_dev.irq_routed = true;
+        var line = driver.Line{};
+        _ = line.str("[virtio-blk] irq routed line=").dec(g_dev.irq);
+        line.end();
+    } else {
+        // No vector and no line: completions have no signal at all, and the
+        // idle timer is the only thing that will move a request -- straight to
+        // its deadline. Say so rather than appear healthy.
+        driver.log("[virtio-blk] irq route failed; completions have no signal");
+    }
     if (g_pci_endpoint < 0) {
         driver.log("[virtio-blk] no pci service; intx left as the firmware set it");
-        return true;
+        return finishDevice();
     }
-    const bdf: i32 = @intCast((g_dev.bus << 8) | (g_dev.slot << 3) | g_dev.function);
-    if (driver.send(g_pci_endpoint, endpoint(), op.PCI_IPC_INTX_ENABLE_REQ, INTX_ENABLE_REQ_ID, bdf, 0, 0, 0) != 0) {
-        quiesce("intx enable request could not be sent");
-        g_end_status = status.WASMOS_ERR_DRIVER_DEVICE_INIT;
-        return false;
+    g_bringup = .intx;
+    if (driver.send(g_pci_endpoint, endpoint(), op.PCI_IPC_INTX_ENABLE_REQ, REQ_INTX, @intCast(bdfOf()), 0, 0, 0) != 0) {
+        endDriver("intx enable request could not be sent");
     }
-    g_function_armed = false;
-    return true;
+}
+
+/// pci-bus refused to arm the function, or could not be asked: it cannot move
+/// data, and the supervisor's restart is the retry.
+fn endDriver(why: []const u8) void {
+    g_bringup = .failed;
+    quiesce(why);
+    g_end_status = status.WASMOS_ERR_DRIVER_DEVICE_INIT;
+    wakeRoot();
+}
+
+fn onIntxEnabled(msg: *const co.IpcMessage) void {
+    if (msg.type != op.PCI_IPC_RESP) {
+        var line = driver.Line{};
+        _ = line.str("[virtio-blk] pci-bus refused intx enable status=0x").hex(@as(u32, @bitCast(msg.arg1)), 8);
+        line.end();
+        return endDriver("pci-bus refused intx enable");
+    }
+    driver.log("[virtio-blk] function armed for intx");
+    finishDevice();
+}
+
+/// A pci-bus answer for the bring-up step it belongs to.
+fn onPciAnswer(msg: *const co.IpcMessage) void {
+    if (msg.source != g_pci_endpoint) return;
+    switch (g_bringup) {
+        .msi_query => if (msg.request_id == REQ_MSI_QUERY) onMsiQueried(msg),
+        .msi_bind => if (msg.request_id == REQ_MSI_BIND) onMsiBound(msg),
+        .intx => if (msg.request_id == REQ_INTX) onIntxEnabled(msg),
+        else => {},
+    }
+}
+
+/// A process-manager lookup answer for the bring-up step it belongs to.
+fn onLookup(msg: *const co.IpcMessage) void {
+    if (msg.source != g_proc_endpoint) return;
+    if (g_bringup == .lookup_pci and msg.request_id == REQ_LOOKUP_PCI) return onPciLookedUp(msg);
+    if (g_bringup == .lookup_devmgr and msg.request_id == REQ_LOOKUP_DEVMGR) return onDevmgrLookedUp(msg);
 }
 
 /// Configure the request virtqueue over a pinned DMA region and hand it to the
@@ -634,14 +731,12 @@ fn setupQueue() ?u16 {
     return qsize;
 }
 
-/// Bring the device up: locate its structures, negotiate features, set the
-/// queue up, read the capacity, and only then declare DRIVER_OK. Returns false
-/// with the device left in the FAILED state when any step fails.
-fn initializeDevice() bool {
+/// The local part of bring-up, in `prepare`: locate the device's structures and
+/// negotiate features, which resets the device first -- so a previous
+/// instance's DMA is stopped before pci-bus turns bus mastering back on.
+fn negotiateDevice() bool {
     if (!g_dev.present) return false;
-
-    const bdf: u32 = (g_dev.bus << 8) | (g_dev.slot << 3) | g_dev.function;
-    if (!virtio.probe(bdf, VIRTIO_BAR, VIRTIO_REGION)) {
+    if (!virtio.probe(bdfOf(), VIRTIO_BAR, VIRTIO_REGION)) {
         driver.log("[virtio-blk] no virtio-modern structures in BAR 4");
         return false;
     }
@@ -658,39 +753,25 @@ fn initializeDevice() bool {
         driver.log("[virtio-blk] feature negotiation failed");
         return false;
     };
+    g_features_offered = features.offered;
     g_dev.read_only = (features.accepted & FEATURE_RO) != 0;
     g_dev.flush_supported = (features.accepted & FEATURE_FLUSH) != 0;
     if ((features.accepted & FEATURE_SIZE_MAX) != 0) {
         g_dev.max_segment_sectors = readU32(CFG_SIZE_MAX) / SECTOR_BYTES;
         if (g_dev.max_segment_sectors == 0) g_dev.max_segment_sectors = 1;
     }
-    const state: u8 = virtio.STATUS_ACKNOWLEDGE | virtio.STATUS_DRIVER | virtio.STATUS_FEATURES_OK;
+    return true;
+}
 
-    // Before queue setup, which binds the queue to its MSI-X entry.
-    if (setupMsix()) {
-        var line = driver.Line{};
-        _ = line.str("[virtio-blk] msix enabled vector=").dec(g_dev.msix_vector);
-        line.end();
-    } else {
-        driver.log("[virtio-blk] msix unavailable; falling back to intx");
-    }
-
-    const qsize = setupQueue() orelse {
-        setStatusBit(state | virtio.STATUS_FAILED);
-        return false;
-    };
-
+/// The interrupt is settled: set the queue up on it, read the capacity, and
+/// only then declare DRIVER_OK. A failure leaves the device in the FAILED state
+/// and not-ready; the root task still answers every request, with NOT_READY.
+/// On success the bring-up goes on to registration.
+fn finishDevice() void {
+    const qsize = setupQueue() orelse return deviceFailed("queue setup failed");
     // One page of pinned scratch, carved into MAX_INFLIGHT slots.
-    g_scratch = driver.regionAlloc(1, driver.REGION_CACHE_WB) orelse {
-        setStatusBit(state | virtio.STATUS_FAILED);
-        return false;
-    };
-
-    const capacity = readCapacity() orelse {
-        driver.log("[virtio-blk] device configuration unreadable");
-        setStatusBit(state | virtio.STATUS_FAILED);
-        return false;
-    };
+    g_scratch = driver.regionAlloc(1, driver.REGION_CACHE_WB) orelse return deviceFailed("no memory for the scratch page");
+    const capacity = readCapacity() orelse return deviceFailed("device configuration unreadable");
     if (capacity > 0xFFFFFFFF) {
         g_dev.capacity_sectors = 0xFFFFFFFF;
         g_dev.capacity_truncated = true;
@@ -698,7 +779,7 @@ fn initializeDevice() bool {
         g_dev.capacity_sectors = @intCast(capacity);
     }
 
-    setStatusBit(state | virtio.STATUS_DRIVER_OK);
+    setStatusBit(STATUS_NEGOTIATED | virtio.STATUS_DRIVER_OK);
     g_dev.ready = true;
 
     var line = driver.Line{};
@@ -706,14 +787,60 @@ fn initializeDevice() bool {
     _ = line.str(" capacity=").dec(g_dev.capacity_sectors).str(" sectors");
     _ = line.str(" inflight=").dec(MAX_INFLIGHT);
     if (g_dev.read_only) _ = line.str(" read-only");
-    if ((features.offered & FEATURE_BLK_SIZE) != 0) {
+    if ((g_features_offered & FEATURE_BLK_SIZE) != 0) {
         _ = line.str(" blk_size=").dec(readBlkSize());
     }
     line.end();
     if (g_dev.capacity_truncated) {
         driver.log("[virtio-blk] capacity exceeds 32 bits; reporting the addressable prefix");
     }
-    return true;
+
+    // Stage the descriptor first: the class instance is a fingerprint of the
+    // canonical id it holds, so registering before it exists would claim the
+    // instance of the empty string.
+    if (!buildDescriptor()) return bringupFailed("descriptor staging failed; disk not registered");
+    // The device-manager inventory is resolved BEFORE the class registration.
+    // The registration makes partition-manager and volume-manager probe this
+    // disk at once, and the process manager may meanwhile be reading a module
+    // through fs-manager, whose backend waits on partition-manager: nothing
+    // after the registration may wait on the process manager.
+    g_bringup = .lookup_devmgr;
+    if (!sendLookup("devmgr.inv", REQ_LOOKUP_DEVMGR)) {
+        g_devmgr_endpoint = -1;
+        register();
+    }
+}
+
+fn deviceFailed(what: []const u8) void {
+    setStatusBit(STATUS_NEGOTIATED | virtio.STATUS_FAILED);
+    bringupFailed(what);
+}
+
+fn onDevmgrLookedUp(msg: *const co.IpcMessage) void {
+    g_devmgr_endpoint = lookedUp(msg);
+    register();
+}
+
+/// Register the disk ON the loop's endpoint, so client requests, interrupts and
+/// replies all arrive at the one place the loop drains. The concrete name is
+/// the canonical id, unique per device (see the file header); the class is what
+/// a client looks up, so it finds whichever block backend is present without
+/// naming this driver.
+fn register() void {
+    g_bringup = .register;
+    if (!g_register.start(g_proc_endpoint, endpoint(), endpoint(), canonicalIdSlice(), "block", blockClassInstance(), REQ_REGISTER)) {
+        bringupFailed("service registration could not be sent");
+    }
+}
+
+/// Registered: publish the disk and announce readiness, neither waiting on an
+/// answer.
+fn onRegistered(msg: *const co.IpcMessage) void {
+    g_register.release();
+    if (msg.type != op.SVC_IPC_REGISTER_RESP) return bringupFailed("service registration failed");
+    g_bringup = .done;
+    publishBlockDevice(g_devmgr_endpoint);
+    if (driver.notifyReadyNowait(g_proc_endpoint) != 0) driver.log("[virtio-blk] ready notification failed");
 }
 
 /// Abandon the device after its queue state can no longer be trusted, and
@@ -1060,20 +1187,14 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.BLOCK_IPC_READ_REQ, op.BLOCK_IPC_WRITE_REQ => acceptTransfer(msg),
         op.BLOCK_IPC_FLUSH_REQ => acceptFlush(msg),
         IPC_IRQ_EVENT_TYPE, IPC_MSI_EVENT_TYPE => serviceCompletions(),
-        op.PCI_IPC_RESP, op.PCI_IPC_ERROR => {
-            if (msg.request_id != INTX_ENABLE_REQ_ID or msg.source != g_pci_endpoint) return;
-            if (msg.type == op.PCI_IPC_RESP) {
-                driver.log("[virtio-blk] function armed for intx");
-                g_function_armed = true;
-            } else {
-                var line = driver.Line{};
-                _ = line.str("[virtio-blk] pci-bus refused intx enable status=0x").hex(@as(u32, @bitCast(msg.arg1)), 8);
-                line.end();
-                quiesce("pci-bus refused intx enable");
-                g_end_status = status.WASMOS_ERR_DRIVER_DEVICE_INIT;
-            }
-        },
+        op.SVC_IPC_LOOKUP_RESP => onLookup(msg),
+        op.PCI_IPC_RESP, op.PCI_IPC_ERROR => onPciAnswer(msg),
         else => {
+            // The process manager's answer to the class registration, which
+            // may be a refusal of any type.
+            if (g_bringup == .register and msg.source == g_proc_endpoint and msg.request_id == REQ_REGISTER) {
+                return onRegistered(msg);
+            }
             // A message with no reply address is a stray notification, not a
             // request to refuse.
             if (msg.source >= 0) {
@@ -1210,7 +1331,7 @@ fn rootTask(user: ?*anyopaque, out_value: *usize) callconv(.c) i32 {
             .pending => {
                 if (slot.idle_ticks >= slotDeadline(slot)) {
                     expired = true;
-                } else if (g_queue_ready and g_function_armed and submit(i)) {
+                } else if (g_queue_ready and submit(i)) {
                     published = true;
                     progressed = true;
                 }
@@ -1259,16 +1380,6 @@ fn rootTask(user: ?*anyopaque, out_value: *usize) callconv(.c) i32 {
 
 // --- entry -----------------------------------------------------------------
 
-/// Bring the driver up before the coroutine runtime starts.
-///
-/// The runner has already created the endpoint and initialised the event loop,
-/// and calls this once; the runtime does not exist yet, so everything here is
-/// necessarily synchronous. That is the contract, not a shortcut -- there is no
-/// future to await on before there is a runtime to await in.
-///
-/// A failure leaves the device not-ready. The root task then still runs and
-/// answers every request with NOT_READY, which is what a client needs: a driver
-/// that exited would leave its class instance registered to a dead process.
 /// Announce this disk to the device-manager inventory, which is the registry a
 /// block rule matches against -- so without this the disk exists as a service
 /// but no filesystem can be mounted on it.
@@ -1280,8 +1391,8 @@ fn rootTask(user: ?*anyopaque, out_value: *usize) callconv(.c) i32 {
 ///
 /// Fire-and-forget, matching the ATA publisher: the inventory is a notification
 /// and the device manager owns what it does with it. `devmgr` was resolved
-/// before the class registration (see prepare); -1 means it could not be, and
-/// the disk is not published.
+/// before the class registration (see finishDevice); -1 means it could not be,
+/// and the disk is not published.
 fn publishBlockDevice(devmgr: i32) void {
     if (!g_dev.ready or g_publish_bid < 0) return;
     if (devmgr < 0) {
@@ -1322,86 +1433,16 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     loop().on_timeout = @ptrCast(&onTimeout);
     armIdleTimer(false);
 
-    const proc_endpoint = driver.procEndpoint();
-    if (proc_endpoint < 0 or endpoint() < 0) {
-        driver.log("[virtio-blk] no process-manager endpoint");
-        return;
-    }
-
-    // Resolved before device bring-up, because that is where the MSI-X vector is
-    // bound. Its absence is not fatal: bring-up falls back to INTx.
-    g_pci_endpoint = driver.lookupService(proc_endpoint, "pci", 16, 1024) orelse blk: {
-        driver.log("[virtio-blk] pci service unavailable; msi-x disabled");
-        break :blk -1;
-    };
-
-    if (!probeFromStartupArgs()) {
-        driver.log("[virtio-blk] startup args name no virtio-blk device");
-        return;
-    }
+    g_proc_endpoint = driver.procEndpoint();
+    if (g_proc_endpoint < 0 or endpoint() < 0) return bringupFailed("no process-manager endpoint");
+    if (!probeFromStartupArgs()) return bringupFailed("startup args name no virtio-blk device");
     var probe = driver.Line{};
     _ = probe.str("[virtio-blk] probe ok bus=").dec(g_dev.bus).str(" slot=").dec(g_dev.slot);
     _ = probe.str(" dev=0x").hex(g_dev.device_id, 4).str(" modern");
     probe.end();
-
-    if (!initializeDevice()) {
-        driver.log("[virtio-blk] device init failed");
-        return;
-    }
-
-    // INTx fallback only. With MSI-X bound the device's INTx is disabled, so
-    // routing the shared line would merely subscribe this driver to other
-    // devices' interrupts, which is exactly what MSI-X exists to avoid.
-    //
-    // Without it, routing is what keeps the line from re-firing forever: the
-    // device asserts on every completion and nothing else clears it. The line
-    // is routed to the loop's endpoint so an interrupt arrives as a message the
-    // loop dispatches, like everything else this driver waits on.
-    if (!g_dev.msix_enabled and !requestIntxEnable()) return;
-    if (!g_dev.msix_enabled and g_dev.irq != driver.pci_irq_not_routed) {
-        if (driver.irqRoute(g_dev.irq, endpoint())) {
-            g_dev.irq_routed = true;
-            var line = driver.Line{};
-            _ = line.str("[virtio-blk] irq routed line=").dec(g_dev.irq);
-            line.end();
-        } else {
-            // No vector and no line: completions have no signal at all, and the
-            // idle timer is the only thing that will move a request -- straight
-            // to its deadline. Say so rather than appear healthy.
-            driver.log("[virtio-blk] irq route failed; completions have no signal");
-        }
-    }
-
-    // The service is registered ON the loop's endpoint, so client requests,
-    // interrupts and replies all arrive at the one place the loop drains.
-    //
-    // The concrete name is the canonical id, unique per device (see the file
-    // header); the class is what a client looks up, so it finds whichever block
-    // backend is present without naming this driver.
-    // Stage the descriptor first: the class instance is a fingerprint of the
-    // canonical id it holds, so registering before it exists would claim the
-    // instance of the empty string.
-    if (!buildDescriptor()) {
-        driver.log("[virtio-blk] descriptor staging failed; disk not registered");
-        return;
-    }
-    // Nothing after the class registration may wait on the process manager.
-    // The registration makes partition-manager and volume-manager probe this
-    // disk synchronously, and this driver answers only once prepare returns to
-    // the loop -- while the process manager may be reading a module through
-    // fs-manager, whose backend waits on partition-manager. A wait on the
-    // process manager past this point closes that cycle until the module
-    // read times out. So the device-manager inventory is resolved first, and
-    // READY is sent without waiting for its acknowledgement.
-    // TODO: the pci, devmgr.inv and registration calls are still synchronous;
-    // an async prepare would make them loop intents.
-    const devmgr = driver.lookupService(proc_endpoint, "devmgr.inv", 32, 256) orelse -1;
-    if (driver.registerService(proc_endpoint, endpoint(), canonicalIdSlice(), "block", blockClassInstance(), 1) == null) {
-        driver.log("[virtio-blk] service registration failed");
-        return;
-    }
-    publishBlockDevice(devmgr);
-    if (driver.notifyReadyNowait(proc_endpoint) != 0) {
-        driver.log("[virtio-blk] ready notification failed");
+    if (!negotiateDevice()) return bringupFailed("device init failed");
+    if (!sendLookup("pci", REQ_LOOKUP_PCI)) {
+        driver.log("[virtio-blk] pci lookup could not be sent; msi-x disabled");
+        fallbackToIntx();
     }
 }

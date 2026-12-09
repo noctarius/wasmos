@@ -717,6 +717,40 @@ void* wasm3_linmem_grow(void* blockp, size_t new_total_bytes) {
     return blockp;
 }
 
+/* Point user-window pages [from_page, to_page) of pid's linear memory back at the
+ * slot frames that back them (region page P -> slot frame P), replacing whatever
+ * an overlay mapped there.  An overlay only rewrites the user window; the slot
+ * frames underneath stay committed, so the guest gets its own memory back with
+ * its contents intact.  Page 0 is the header page, so a guest offset `off` lies
+ * on region page (off >> 12) + 1.  Every CPU has stopped reaching the overlay's
+ * frames through this window on return (paging_unmap_4k_in_root shoots the
+ * TLBs down), so the caller may then free or unpin them.
+ * Returns 0, or -1 for an unknown pid, a pid without a slot, or a range past
+ * the committed pages. */
+int wasm3_linmem_restore_window(uint32_t pid, uint64_t from_page, uint64_t to_page) {
+    if (pid == 0 || to_page <= from_page) {
+        return -1;
+    }
+    ksync_spinlock_lock(&g_wasm3_heap_lock);
+    wasm3_heap_slot_t* slot = 0;
+    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
+        if (g_wasm3_heaps[i].pid == pid) {
+            slot = &g_wasm3_heaps[i];
+            break;
+        }
+    }
+    if (!slot || slot->linmem_slot == LINMEM_SLOT_NONE || to_page > slot->linmem_committed_pages) {
+        ksync_spinlock_unlock(&g_wasm3_heap_lock);
+        return -1;
+    }
+    uint32_t context_id = wasm3_slot_context_id(slot);
+    int rc = context_id == 0 ? -1
+                             : mm_context_bind_wasm_linear_scattered(
+                                   context_id, slot->linmem_va_base, from_page, to_page);
+    ksync_spinlock_unlock(&g_wasm3_heap_lock);
+    return rc;
+}
+
 void* realloc(void* ptr, size_t size) {
     if (!ptr) {
         return malloc(size);

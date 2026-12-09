@@ -1823,6 +1823,51 @@ static int warp_ring3_sync_user_range(WarpCallContext* ctx, uint32_t wasm_off, u
     return 0;
 }
 
+/* Take a torn-down window out of the ring-3 view: every page of guest range
+ * [wasm_off, wasm_off+size) is republished into the active user root from the
+ * frame its kernel alias now holds, and a page whose kernel alias has no frame
+ * (a re-commit that ran out of frames) is unmapped from the user root instead.
+ * Either way the user PTE stops naming the window's previous frames, and the
+ * change is invalidated on every CPU before return, so the caller may then drop
+ * its reference on those frames. A page left unmapped faults when the guest
+ * touches it; it never aliases a frame the window no longer owns.
+ * Returns 0 when every page was backed (including the ring-0 no-op case), else
+ * -1, after visiting every page. */
+static int warp_ring3_detach_user_range(WarpCallContext* ctx, uint32_t wasm_off, uint32_t size) {
+    if (!ctx || !ctx->module || size == 0) {
+        return -1;
+    }
+    uint64_t current_root = paging_get_current_root_table();
+    if (current_root == 0 || current_root == paging_get_root_table()) {
+        return 0;
+    }
+    uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
+    uint8_t* range_base = warp_linear_mem_window(ctx, wasm_off, size);
+    if (!linmem_base || !range_base) {
+        return -1;
+    }
+    uint64_t user_range_base =
+        WARP_R3_LINMEM_BASE + (addr_cast(uint64_t, linmem_base) & 0xFFFULL) + wasm_off;
+    uint64_t user_page_base = user_range_base & ~0xFFFULL;
+    uint64_t kernel_page_base = (addr_cast(uint64_t, range_base)) & ~0xFFFULL;
+    uint64_t page_count = ((user_range_base & 0xFFFULL) + (uint64_t)size + 0xFFFULL) >> 12;
+    int rc = 0;
+    for (uint64_t i = 0; i < page_count; ++i) {
+        uint64_t user_page = user_page_base + i * 0x1000ULL;
+        uint64_t phys_page = warp_mem_alias_phys(kernel_page_base + i * 0x1000ULL) & ~0xFFFULL;
+        if (phys_page != 0 && paging_map_4k_in_root(current_root,
+                                                    user_page,
+                                                    phys_page,
+                                                    MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
+                                                        MEM_REGION_FLAG_USER) == 0) {
+            continue;
+        }
+        (void)paging_unmap_4k_in_root(current_root, user_page);
+        rc = -1;
+    }
+    return rc;
+}
+
 /* Publish `pages` frames starting at `phys_base` into the active user root at the guest
  * address corresponding to `wasm_off`, i.e. mirror a kernel-side window remap into
  * ring 3.  `linmem_base` supplies only the sub-page offset of the linear-memory base.
@@ -2519,6 +2564,12 @@ static uint32_t warp_xfer_buffer_unmap(uint32_t buffer_id, void* ctx_) {
     const WarpOverlayMap* slot = &found;
     uint64_t pages = ((uint64_t)slot->size + 0xFFFULL) / 0x1000ULL;
     uint8_t* base = warp_linear_mem_window(ctx, slot->offset, slot->size);
+    /* Teardown is not retried: every step below runs to the end whatever fails,
+     * and the window is untracked afterwards. A retry would unmap the frames
+     * re-committed here without freeing them, and a pin kept after the buffer's
+     * frames left the slot would outlive the process, since the slot decommit
+     * at exit no longer finds them. */
+    uint32_t status = 0;
     if (base) {
         uint64_t virt = addr_cast(uint64_t, base);
         for (uint64_t i = 0; i < pages; ++i) {
@@ -2540,13 +2591,19 @@ static uint32_t warp_xfer_buffer_unmap(uint32_t buffer_id, void* ctx_) {
              * committing over it would replace live guest memory. */
             if (linmem_slot_contains(page_virt) && linmem_slot_commit(page_virt, 0, 1) != 0) {
                 klog_write("[warp] xfer unmap: slot page re-commit failed\n");
+                status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
             }
         }
     }
 #ifdef WASMOS_WASM_RUNTIME_WARP
-    uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
-    if (linmem_base) {
-        (void)warp_ring3_sync_linmem_user_window(linmem_base);
+    /* The ring-3 alias of the window still points at the buffer's frames:
+     * whole-window publication is incremental and only maps pages past the
+     * last published count, so it never revisits this range. Detach the range
+     * itself, which replaces or removes each user PTE on every CPU, so the
+     * guest stops reaching the buffer before the pin below is dropped. */
+    if (base && warp_ring3_detach_user_range(ctx, slot->offset, slot->size) != 0) {
+        klog_write("[warp] xfer unmap: ring-3 window page left unmapped\n");
+        status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
     }
 #endif
     /* Release the map-time pin. Re-resolve the object's phys from the still-owned
@@ -2563,7 +2620,7 @@ static uint32_t warp_xfer_buffer_unmap(uint32_t buffer_id, void* ctx_) {
         }
     }
     warp_overlay_map_untrack(ctx->pid, track_id);
-    return 0;
+    return status;
 }
 
 // ---------------------------------------------------------------------------
@@ -2593,9 +2650,11 @@ static void warp_phys_map_unplace(WarpCallContext* ctx, const phys_map_window_t*
             klog_write("[warp] phys_map unplace: slot page re-commit failed\n");
     }
 #ifdef WASMOS_WASM_RUNTIME_WARP
-    uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
-    if (linmem_base)
-        (void)warp_ring3_sync_linmem_user_window(linmem_base);
+    /* Range detach, not the whole-window sync: that one is incremental and never
+     * revisits pages it already published, so the ring-3 alias would keep the
+     * firmware frames. */
+    if (warp_ring3_detach_user_range(ctx, window->offset, window->pages * 0x1000u) != 0)
+        klog_write("[warp] phys_map unplace: ring-3 window page left unmapped\n");
 #endif
     warp_overlay_map_untrack(ctx->pid, WARP_REGION_TRACK_ID(window->offset));
 }

@@ -99,6 +99,36 @@ static void check_heap_skips_mapping(uint8_t* mapped, int32_t off) {
     printf("[test] xfer map heap never passed the mapping\n");
 }
 
+/* After an unmap the window is ordinary linear memory again: a write through
+ * the old pointer lands in the guest's own pages and never reaches the
+ * buffer's frames. Expects the buffer to hold PATTERN_GUEST on entry.
+ *
+ * Regression: #141 -- xfer_buffer_unmap left the window mapped on both
+ * runtimes (wasm3 only dropped its tracking entry; WARP restored its kernel
+ * alias but not the ring-3 alias the guest runs against), so the guest kept
+ * writing into a buffer it had unmapped; after a release those frames are
+ * recycled, and the write lands in whatever owns them next. */
+#define PATTERN_AFTER_UNMAP 0x77
+
+static void check_unmap_detaches(int32_t bid, uint8_t* mapped) {
+    uint8_t seen[PROBE_BYTES];
+    int32_t rc = wasmos_xfer_buffer_unmap(bid);
+    if (rc != 0) {
+        printf("[test] xfer unmap failed rc=%d\n", (int)rc);
+        return;
+    }
+    fill(mapped, PATTERN_AFTER_UNMAP, PROBE_BYTES);
+    fill(seen, 0, PROBE_BYTES);
+    rc = wasmos_xfer_buffer_read(bid, seen, PROBE_BYTES, 0);
+    if (rc != 0) {
+        printf("[test] xfer unmap read failed rc=%d\n", (int)rc);
+    } else if (all_equal(seen, PATTERN_GUEST, PROBE_BYTES)) {
+        putsn("[test] xfer unmap detaches ok\n", 30);
+    } else {
+        printf("[test] xfer unmap LEAKS first=%02x\n", (unsigned)seen[0]);
+    }
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -180,7 +210,8 @@ int main(int argc, char** argv) {
 
     check_heap_skips_mapping(mapped, off);
 
-    (void)wasmos_xfer_buffer_unmap(bid);
+    check_unmap_detaches(bid, mapped);
+
     (void)wasmos_xfer_buffer_release(bid);
     putsn("[test] xfer map alias done\n", 27);
     return 0;

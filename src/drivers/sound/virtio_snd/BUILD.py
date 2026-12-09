@@ -9,6 +9,7 @@ def build(b):
         "virtio_snd",
         [
             b.src("virtio_snd.zig"),
+            b.src("../pcm_server.zig"),
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/vring.zig",
             b.root / "src/libc/zig/vring_shim.c",

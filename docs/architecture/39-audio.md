@@ -1,0 +1,310 @@
+## Audio: PCM Playback Service and Sound Drivers
+
+> **Documentation status: Proposal.** Nothing described here is implemented
+> yet. The kernel prerequisite is: a WASM process maps a buffer it was lent
+> with `xfer_buffer_map_borrow`, and the kernel detaches that window when the
+> borrow ends ([DMA and Transfers](12-dma-transfers.md), "CPU windows").
+> Implementation is tracked by the issues labelled `area:audio`.
+
+**Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, class
+discovery), [DMA and Transfers](12-dma-transfers.md) (transfer buffers,
+borrows, CPU windows, DMA regions), [Drivers and Services](15-drivers-and-services.md),
+[Device Manager](16-device-manager-and-bus-enumeration.md),
+[Networking](22-networking-virtio-net-and-stack.md) (the ring data plane this
+reuses), [Coroutines and Futures](32-coroutines-futures-promises.md),
+[ABI IDL and Error Model](34-abi-idl-and-error-model.md).
+
+---
+
+### Goal
+
+Applications play PCM audio through one system **audio service**. The service
+hides which sound card is present, converts every stream to one canonical
+format and mixes them. Each card has a **driver** that plays that canonical
+stream and nothing else.
+
+Cards, in implementation order:
+
+| Card | QEMU device | Transport | Interrupt | Architectures |
+|------|-------------|-----------|-----------|---------------|
+| virtio-snd | `virtio-sound-pci` | virtio 1.2 §5.14 (controlq, eventq, txq, rxq) | MSI-X | x86_64, aarch64 |
+| AC'97 | `AC97` | PCI bus master, I/O BARs (NAM, NABM), 32-entry BDL | INTx | x86_64 |
+| Intel HDA | `intel-hda` / `ich9-intel-hda` + `hda-output` | MMIO, CORB/RIRB verbs, per-stream BDL | MSI | x86_64 |
+
+### Scope and Non-Goals
+
+- **In scope:** PCM playback, several concurrent client streams, software
+  mixing and format conversion, a software master volume, card hot-restart
+  (a driver that ends and is restarted by its supervisor).
+- **Later:** capture (the same shape with the data direction reversed),
+  per-stream volume, latency and position queries, more than one output
+  device at once.
+- **Not in scope:** compressed formats, hardware mixing, ISA sound cards
+  (SB16 needs an 8237 ISA-DMA mediator and boundary-constrained buffers below
+  16 MiB; it is not planned).
+
+---
+
+### Topology
+
+```
+ app ── libsys audio client (C header, Zig binding)
+  │  control: AUDIO_IPC_* on the "audio" class endpoint
+  │  data:    stream ring in an APP-owned transfer buffer
+  ▼
+ audio service (src/services/audio, Zig)
+  │  converts, mixes, applies volume; one device stream per card
+  │  control: PCM_IPC_* on the "pcm" class endpoint
+  │  data:    device ring in a SERVICE-owned transfer buffer
+  ▼
+ pcm driver: virtio_snd | ac97 | hda (src/drivers/sound, Zig)
+  │  copies each period from the device ring into its own DMA region
+  ▼
+ sound card
+```
+
+The service and the drivers are WASM processes. Neither is a native service:
+both map the ring they are lent with `xfer_buffer_map_borrow`.
+
+### Canonical Format
+
+Every device stream is **S16LE, stereo, 48 000 Hz**: 4 bytes per frame,
+interleaved left then right. All three cards play it natively (AC'97 without
+VRA is fixed at 48 kHz). Drivers never convert; they reject any other format.
+
+The service accepts client streams in U8 or S16LE, mono or stereo, at
+8 000-48 000 Hz, and converts each to the canonical format before mixing:
+widening, channel duplication, then linear resampling. Mixing sums samples in
+32 bits and saturates to 16; the master volume scales the mix.
+
+---
+
+### Data Plane: Two Hops, Two Rings
+
+Every byte of PCM moves through a `wasmos/ringbuf.h` single-producer
+single-consumer byte ring. That header is the authority on the ring layout,
+the free-running `write`/`read` indices and the acquire/release ordering.
+IPC carries only control requests and doorbells, never samples.
+
+| Hop | Ring owner | Producer | Consumer | Consumer maps it with |
+|-----|-----------|----------|----------|-----------------------|
+| app → service | the app (the client of the hop) | app | service | `xfer_buffer_map_borrow(borrow, READ\|WRITE)` |
+| service → driver | the service (the client of the hop) | service | driver | `xfer_buffer_map_borrow(borrow, READ\|WRITE)` |
+
+- **The client of each hop owns its ring**
+  ([DMA and Transfers](12-dma-transfers.md), "The object / owner / borrow
+  model"). The app acquires its stream ring and lends it to the service; the
+  service acquires the device ring and lends it to the driver. A server never
+  owns a ring it hands to a client.
+- **The consumer maps READ|WRITE.** It writes the ring's `read` index, so a
+  read-only window is not enough. The owner maps its own ring with
+  `xfer_buffer_map`.
+- **Whole frames only.** A producer writes only multiples of the stream's
+  frame size; a consumer reads only multiples of it.
+- **Ring lifetime.** A ring lives exactly as long as its owner's borrow. When
+  the owner exits, releases the ring or unborrows it, the kernel detaches the
+  consumer's window at once: the consumer reads zeros, never frames the owner
+  gave back. Samples the consumer has not taken yet are lost. An app that
+  needs its last samples played waits until `read` reaches `write` before it
+  closes the stream or exits (the same rule as
+  [Networking](22-networking-virtio-net-and-stack.md), "Ring lifetime").
+- **The driver owns DMA memory.** The device never reads the device ring. The
+  driver copies each period into its own DMA region (`region_alloc`, doc 12
+  "Driver-Owned DMA Regions"), which the card reads. At 192 KB/s, one copy per
+  period costs nothing that matters, and the ring stays independent of each
+  card's descriptor format (virtio buffers, AC'97 BDL, HDA BDL).
+
+The ring is reached through a small interface in the service, so moving a hop
+to another transport stays local to that interface.
+
+---
+
+### Control Plane
+
+All requests follow the system IPC rules:
+
+- A request with more than a handle and a value carries a **descriptor** in a
+  transfer buffer the client owns: `arg0 = buffer_id`, `arg1 = offset`,
+  `arg2 = size` ([skills/wasmos-add-opcode](../../skills/wasmos-add-opcode/SKILL.md),
+  Step 0).
+- No synchronous request/reply. The service answers an `OPEN` with a deferred
+  reply once the device stream is ready. Drivers come up through
+  `async_initialize`.
+- Every failure that leaves a process is a packed code from the `audio` error
+  domain (below).
+
+#### The `audio` protocol (app ↔ service)
+
+| Opcode | Direction | Arguments | Answer |
+|--------|-----------|-----------|--------|
+| `AUDIO_IPC_OPEN_REQ` | app → service | descriptor `audio_stream_open_v1_t` | `RESP`: `arg1` stream id, `arg2` period bytes in the stream's format |
+| `AUDIO_IPC_START_REQ` | app → service | `arg0` stream id | `RESP` |
+| `AUDIO_IPC_STOP_REQ` | app → service | `arg0` stream id | `RESP` |
+| `AUDIO_IPC_CLOSE_REQ` | app → service | `arg0` stream id | `RESP` |
+| `AUDIO_IPC_SET_VOLUME_REQ` | app → service | `arg0` master volume, 0..65536 (Q16) | `RESP` |
+| `AUDIO_IPC_SPACE` | service → app | `arg0` stream id | notification, no answer |
+
+```c
+typedef struct __attribute__((packed)) {
+    uint16_t version;          /* AUDIO_STREAM_OPEN_VERSION (1) */
+    uint16_t bytes;            /* sizeof(audio_stream_open_v1_t) */
+    uint32_t direction;        /* AUDIO_DIR_PLAYBACK */
+    uint32_t sample_format;    /* AUDIO_FMT_U8 | AUDIO_FMT_S16LE */
+    uint32_t channels;         /* 1 or 2 */
+    uint32_t rate;             /* 8000..48000 Hz */
+    uint32_t ring_buffer_id;   /* the app-owned stream ring */
+    uint32_t ring_borrow_id;   /* the app's grant of it to the service */
+    uint32_t ring_bytes;       /* the ring region, header included */
+} audio_stream_open_v1_t;
+```
+
+A stream belongs to the endpoint that opened it; any other caller is refused.
+The service closes every stream of an endpoint whose owner ends.
+
+#### The `pcm` protocol (service ↔ driver)
+
+| Opcode | Direction | Arguments | Answer |
+|--------|-----------|-----------|--------|
+| `PCM_IPC_OPEN_REQ` | service → driver | descriptor `pcm_stream_open_v1_t` | `RESP`: `arg1` stream id, `arg2` period bytes the device uses |
+| `PCM_IPC_START_REQ` | service → driver | `arg0` stream id | `RESP` |
+| `PCM_IPC_STOP_REQ` | service → driver | `arg0` stream id | `RESP` |
+| `PCM_IPC_CLOSE_REQ` | service → driver | `arg0` stream id | `RESP` |
+| `PCM_IPC_PERIOD` | driver → service | `arg0` stream id, `arg1` periods played, `arg2` underruns (both free-running) | notification, no answer |
+
+```c
+typedef struct __attribute__((packed)) {
+    uint16_t version;          /* PCM_STREAM_OPEN_VERSION (1) */
+    uint16_t bytes;            /* sizeof(pcm_stream_open_v1_t) */
+    uint32_t rate;             /* 48000: the canonical format is the only one */
+    uint32_t channels;         /* 2 */
+    uint32_t sample_format;    /* AUDIO_FMT_S16LE */
+    uint32_t period_bytes;     /* requested; the RESP names the one in force */
+    uint32_t periods;          /* periods the driver keeps queued on the device */
+    uint32_t ring_buffer_id;   /* the service-owned device ring */
+    uint32_t ring_borrow_id;   /* the service's grant of it to the driver */
+    uint32_t ring_bytes;       /* the ring region, header included */
+} pcm_stream_open_v1_t;
+```
+
+One device stream per card is enough for the service: it mixes before the
+driver. A driver refuses a second concurrent open on the same output.
+
+---
+
+### Clocking, Doorbells and Underrun
+
+**The card is the clock.** Nothing in the chain counts time on its own.
+
+1. Each completed period is an event in the driver's loop: a used tx buffer
+   (virtio-snd), an IOC interrupt (AC'97), a BCIS interrupt (HDA). The driver
+   refills that period's DMA slot from the device ring and sends
+   `PCM_IPC_PERIOD`.
+2. On `PCM_IPC_PERIOD` the service mixes ahead. It keeps the device ring at a
+   target fill of two periods, pulling each client stream's share from its
+   ring, converted and resampled.
+3. Whenever the service took data from a client ring that its producer had
+   filled, it sends `AUDIO_IPC_SPACE`. The app writes more on that event,
+   never by polling.
+
+Doorbells use the edge discipline of [Networking](22-networking-virtio-net-and-stack.md)
+("Doorbells and wakeups"): the side that publishes an index checks the edge
+after publishing; the side that waits re-checks the index after arming its
+wait.
+
+**Underrun.** A driver that finds less than a period in the device ring plays
+silence for it and counts an underrun. That count rides every
+`PCM_IPC_PERIOD`. A client stream that runs dry contributes silence to the mix
+and does not hold up any other stream. Underruns are visible, never fatal.
+
+**Latency** is the device ring fill plus the periods queued on the card: with
+10 ms periods, two periods of fill and two queued on the device, about 40 ms.
+
+---
+
+### Discovery, Devices and Restart
+
+- Drivers are spawned by device-manager rules on the card's PCI identity
+  ([Device Manager](16-device-manager-and-bus-enumeration.md)) and register
+  class `pcm`. The supervisor restarts them on failure
+  ([Drivers and Services](15-drivers-and-services.md)).
+- The service registers class `audio`, starts whether or not a card exists,
+  and subscribes to class `pcm`. The first `pcm` instance becomes the output.
+  With no card, `AUDIO_IPC_OPEN_REQ` fails with `AUDIO.NO_DEVICE`.
+- **Driver restart.** When the output's driver ends, the service keeps every
+  client stream open, discards the device ring and opens a fresh device
+  stream on the next `pcm` instance. Clients see a gap (underruns), not an
+  error. The old driver's window on the device ring is detached by the kernel
+  when its borrow is revoked.
+
+---
+
+### Errors
+
+One error domain, `audio`, serves both protocols:
+
+| Code | Meaning |
+|------|---------|
+| `NO_DEVICE` | no `pcm` device is present |
+| `BAD_DESCRIPTOR` | a descriptor's version, size or field is invalid |
+| `UNSUPPORTED_FORMAT` | the sample format, channel count or rate is not supported |
+| `BAD_RING` | the ring region is too small or its header does not attach |
+| `NO_STREAM` | no stream with that id |
+| `NOT_OWNER` | the stream belongs to another endpoint |
+| `BAD_STATE` | the request is not valid in the stream's state |
+| `BUSY` | the device already has an open stream |
+| `DEVICE_ERROR` | the card refused or failed the operation |
+
+### Opcode Allocation
+
+| Subsystem | Range | Endpoint |
+|-----------|-------|----------|
+| `audio` | `0x1300`-`0x13FF` | the audio service's class endpoint |
+| `pcm` | `0x1400`-`0x14FF` | a driver's class endpoint |
+
+Both follow the `REQ = base`, `RESP = base + 0x80`, `ERROR = base + 0xFF`
+convention, with notifications at `base + 0x40` (`AUDIO_IPC_SPACE`,
+`PCM_IPC_PERIOD`). A `RESP` carries `arg0 = 0`; an `ERROR` carries the packed
+`WASMOS_ERR_AUDIO_*` code in `arg0`. `abi/opcodes.yaml` is the authority on the
+values.
+
+---
+
+### Drivers
+
+All three are Zig WASM drivers in `src/drivers/sound/`, on the virtio-blk
+template: entry `async_initialize`, capabilities from `linker.metadata`
+(`dma.buffer`, `irq.route`, `svc.class`, and `mmio.map` or `io.port`), BARs
+from `[[regions]]`.
+
+- **virtio-snd** reuses the virtio-modern transport (`virtio_modern.zig`,
+  `vring.zig`). Control requests (`PCM_INFO`, `PCM_SET_PARAMS`,
+  `PCM_PREPARE`, `PCM_START`, `PCM_STOP`, `PCM_RELEASE`) go on the controlq.
+  Each period is a txq chain: an xfer header naming the stream, the PCM data,
+  then a device-writable status. A used chain is the period event.
+- **AC'97** programs the PCM-out bus master (NABM + 0x10: BDBAR, CIV, LVI, SR,
+  PICB, CR) with a 32-entry BDL over its DMA region. Every entry sets IOC, and
+  LVI advances one entry ahead of CIV. Reset and unmute go through NAM.
+- **Intel HDA** resets the controller (GCTL.CRST), finds codecs in STATESTS,
+  and drives CORB/RIRB to walk from the audio function group to a DAC and an
+  output pin. It programs one output stream descriptor with its own BDL, and
+  the stream's BCIS interrupt is the period event.
+
+A driver sets the card's own mixer to unity gain; volume is the service's.
+
+### Testing
+
+QEMU records what the guest plays: `-audiodev wav,id=snd0,path=<file>` writes
+a host WAV file. That file is the test oracle. A test plays a known tone
+through `play --tone <hz> --ms <n>` and checks the recording's frequency,
+length and level. Host unit tests cover conversion, resampling and mixing.
+`-audiodev none` serves tests that need only the device's presence.
+
+### Guardrails
+
+- The client of each hop owns that hop's ring; the server maps it borrowed.
+- Samples travel in rings, never in IPC messages.
+- Drivers see only the canonical format; conversion and mixing are the
+  service's.
+- The card's period events drive everything; nothing busy-waits or polls.
+- A ring dies with its owner; a producer that needs its tail played waits for
+  `read == write`.

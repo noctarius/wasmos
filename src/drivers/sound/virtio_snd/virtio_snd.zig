@@ -8,12 +8,14 @@
 //!
 //! Shape
 //! -----
-//! An async WASM driver on the virtio-blk template: `prepare` brings the device
-//! up before the coroutine runtime starts, and the root task only parks. ONE
-//! endpoint carries client requests, the device's interrupt and the hangup of
-//! the stream's owner, and `onMessage` does every step on it without waiting:
-//! a control request goes on the controlq and the next step runs when the
-//! device hands it back.
+//! An async WASM driver: `prepare` does the local part of bring-up (probe,
+//! feature negotiation, which resets the device) and sends the first request;
+//! the rest -- interrupt setup through pci-bus, the queues, registration --
+//! runs as loop requests (`Bringup`). The root task only parks. ONE endpoint
+//! carries client requests, the device's interrupt, pci-bus and process-
+//! manager answers and the hangup of the stream's owner, and `onMessage` does
+//! every step on it without waiting: a control request goes on the controlq and
+//! the next step runs when the device hands it back.
 //!
 //! Data
 //! ----
@@ -62,7 +64,6 @@ const VIRTIO_REGION: i32 = 0;
 const PCI_MSI_KIND_MSIX: i32 = 2;
 const IPC_IRQ_EVENT_TYPE: i32 = 0xFF00;
 const IPC_MSI_EVENT_TYPE: i32 = 0xFF01;
-const INTX_ENABLE_REQ_ID: i32 = 0x7B10;
 /// Every queue signals on the same MSI-X table entry: one vector, one handler.
 const MSIX_ENTRY: u16 = 0;
 
@@ -131,8 +132,25 @@ const TxSlot = struct {
 };
 
 var g_dev: Device = .{};
+var g_proc_endpoint: i32 = -1;
 var g_pci_endpoint: i32 = -1;
-var g_function_armed: bool = true;
+
+/// Bring-up after `prepare`, one loop request at a time: find pci-bus, bind an
+/// MSI-X vector through it (or route the pin and have it arm INTx), create the
+/// queues for that vector, register class "pcm", announce readiness. Each
+/// answer is matched by its sender and request id.
+const Bringup = enum { lookup_pci, msi_query, msi_bind, intx, register, done, failed };
+var g_bringup: Bringup = .lookup_pci;
+const REQ_LOOKUP_PCI: i32 = 0x7B01;
+const REQ_MSI_QUERY: i32 = 0x7B02;
+const REQ_MSI_BIND: i32 = 0x7B03;
+const REQ_INTX: i32 = 0x7B04;
+const REQ_REGISTER: i32 = 0x7B05;
+var g_msi: driver.MsiDesc = undefined;
+var g_register: driver.ClassRegister = .{};
+/// Device status once features are negotiated; FAILED is added to it when a
+/// later step cannot finish.
+const STATUS_NEGOTIATED: u8 = virtio.STATUS_ACKNOWLEDGE | virtio.STATUS_DRIVER | virtio.STATUS_FEATURES_OK;
 var g_ctlq: vring.Queue = undefined;
 var g_txq: vring.Queue = undefined;
 var g_queues_ready: bool = false;
@@ -236,51 +254,88 @@ fn bdf() u32 {
     return (g_dev.bus << 8) | (g_dev.slot << 3) | g_dev.function;
 }
 
-/// One kernel MSI vector, programmed into MSI-X entry 0 by `pci-bus`; both
-/// queues signal on it. Non-fatal: the caller falls back to INTx.
-// TODO(#139): MSI_QUERY and MSI_BIND are synchronous requests to pci-bus during
-// bring-up (driver.call), as is the "pci" lookup and the class registration in
-// `prepare`; a pci-bus or process manager that never answers stalls the
-// driver's start. Making them loop requests means creating the queues after
-// the MSI-X answer, since queueEnable takes the vector entry.
-fn setupMsix() bool {
-    if (g_pci_endpoint < 0) return false;
-    const reply_ep = driver.privateReplyEndpoint();
-    if (reply_ep < 0) return false;
-    const id: i32 = @intCast(bdf());
-    const query = driver.call(g_pci_endpoint, reply_ep, op.PCI_IPC_MSI_QUERY, 1, id, 0, 0, 0) orelse return false;
-    if (query.type != op.PCI_IPC_RESP or query.arg0 != PCI_MSI_KIND_MSIX or query.arg1 < 1) return false;
-    const desc = driver.msiAlloc(endpoint()) orelse return false;
-    const entry: i32 = @intCast((bdf() << 8) | MSIX_ENTRY);
-    const bind = driver.call(
-        g_pci_endpoint,
-        reply_ep,
-        op.PCI_IPC_MSI_BIND,
-        2,
-        entry,
-        @bitCast(desc.address_lo),
-        @bitCast(desc.address_hi),
-        @bitCast(desc.data),
-    );
-    if (bind == null or bind.?.type != op.PCI_IPC_RESP) {
-        driver.msiFree(desc.vector);
-        return false;
-    }
-    g_dev.msix_vector = desc.vector;
-    g_dev.msix_enabled = true;
-    return true;
+fn bringupFailed(what: []const u8) void {
+    g_bringup = .failed;
+    var line = driver.Line{};
+    _ = line.str("[virtio-snd] ").str(what);
+    line.end();
 }
 
-/// Ask pci-bus to arm the function for INTx without waiting; the answer lets
-/// requests through (`g_function_armed`).
-fn requestIntxEnable() bool {
-    if (g_pci_endpoint < 0) return true;
-    const id: i32 = @intCast(bdf());
-    if (driver.send(g_pci_endpoint, endpoint(), op.PCI_IPC_INTX_ENABLE_REQ, INTX_ENABLE_REQ_ID, id, 0, 0, 0) != 0) {
-        return false;
+/// "pci" resolved: ask what interrupt capability the function has.
+fn onPciLookedUp(msg: *const co.IpcMessage) void {
+    if (g_bringup != .lookup_pci or msg.source != g_proc_endpoint or msg.request_id != REQ_LOOKUP_PCI) return;
+    if (@as(u32, @bitCast(msg.arg0)) == 0xFFFFFFFF) return bringupFailed("pci-bus is not registered");
+    g_pci_endpoint = msg.arg0;
+    g_bringup = .msi_query;
+    if (driver.send(g_pci_endpoint, endpoint(), op.PCI_IPC_MSI_QUERY, REQ_MSI_QUERY, @intCast(bdf()), 0, 0, 0) != 0) {
+        fallbackToIntx();
     }
-    g_function_armed = false;
-    return true;
+}
+
+/// One kernel MSI vector for this endpoint, programmed by pci-bus into MSI-X
+/// entry 0; both queues signal on it. Anything short of that falls back to the
+/// pin.
+fn onMsiQueried(msg: *const co.IpcMessage) void {
+    if (msg.type != op.PCI_IPC_RESP or msg.arg0 != PCI_MSI_KIND_MSIX or msg.arg1 < 1) return fallbackToIntx();
+    g_msi = driver.msiAlloc(endpoint()) orelse return fallbackToIntx();
+    g_bringup = .msi_bind;
+    const entry: i32 = @intCast((bdf() << 8) | MSIX_ENTRY);
+    if (driver.send(
+        g_pci_endpoint,
+        endpoint(),
+        op.PCI_IPC_MSI_BIND,
+        REQ_MSI_BIND,
+        entry,
+        @bitCast(g_msi.address_lo),
+        @bitCast(g_msi.address_hi),
+        @bitCast(g_msi.data),
+    ) != 0) {
+        driver.msiFree(g_msi.vector);
+        fallbackToIntx();
+    }
+}
+
+fn onMsiBound(msg: *const co.IpcMessage) void {
+    if (msg.type != op.PCI_IPC_RESP) {
+        driver.msiFree(g_msi.vector);
+        return fallbackToIntx();
+    }
+    g_dev.msix_vector = g_msi.vector;
+    g_dev.msix_enabled = true;
+    var line = driver.Line{};
+    _ = line.str("[virtio-snd] msix enabled vector=").dec(g_dev.msix_vector);
+    line.end();
+    finishDevice();
+}
+
+/// The pin: route it first, then have pci-bus turn bus mastering on and
+/// unmask INTx.
+fn fallbackToIntx() void {
+    driver.log("[virtio-snd] msix unavailable; falling back to intx");
+    if (g_dev.irq == driver.pci_irq_not_routed or !driver.irqRoute(g_dev.irq, endpoint())) {
+        return bringupFailed("interrupt line not routed");
+    }
+    g_dev.irq_routed = true;
+    g_bringup = .intx;
+    if (driver.send(g_pci_endpoint, endpoint(), op.PCI_IPC_INTX_ENABLE_REQ, REQ_INTX, @intCast(bdf()), 0, 0, 0) != 0) {
+        bringupFailed("intx request could not be sent");
+    }
+}
+
+fn onIntxEnabled(msg: *const co.IpcMessage) void {
+    if (msg.type != op.PCI_IPC_RESP) return bringupFailed("pci-bus refused bus mastering and INTx");
+    finishDevice();
+}
+
+/// A pci-bus answer for the bring-up step it belongs to.
+fn onPciAnswer(msg: *const co.IpcMessage) void {
+    if (msg.source != g_pci_endpoint) return;
+    switch (g_bringup) {
+        .msi_query => if (msg.request_id == REQ_MSI_QUERY) onMsiQueried(msg),
+        .msi_bind => if (msg.request_id == REQ_MSI_BIND) onMsiBound(msg),
+        .intx => if (msg.request_id == REQ_INTX) onIntxEnabled(msg),
+        else => {},
+    }
 }
 
 fn setupQueue(index: u16, notify: *const fn (?*anyopaque) callconv(.c) void) ?struct { q: vring.Queue, off: u32 } {
@@ -298,56 +353,44 @@ fn setupQueue(index: u16, notify: *const fn (?*anyopaque) callconv(.c) void) ?st
     return .{ .q = queue, .off = off };
 }
 
-/// Locate the device's structures, negotiate (no optional features), set up the
-/// controlq and the txq, allocate the control page and the period memory, and
-/// declare DRIVER_OK. The eventq and rxq stay disabled: playback needs neither.
-fn initializeDevice() bool {
-    if (!virtio.probe(bdf(), VIRTIO_BAR, VIRTIO_REGION)) {
-        driver.log("[virtio-snd] no virtio-modern structures in BAR 4");
-        return false;
-    }
-    _ = virtio.negotiate(0) orelse {
-        driver.log("[virtio-snd] feature negotiation failed");
-        return false;
-    };
-    const state: u8 = virtio.STATUS_ACKNOWLEDGE | virtio.STATUS_DRIVER | virtio.STATUS_FEATURES_OK;
-    if (setupMsix()) {
-        var line = driver.Line{};
-        _ = line.str("[virtio-snd] msix enabled vector=").dec(g_dev.msix_vector);
-        line.end();
-    } else {
-        driver.log("[virtio-snd] msix unavailable; falling back to intx");
-    }
-    const ctl = setupQueue(CONTROLQ, notifyCtl) orelse {
-        virtio.setStatus(state | virtio.STATUS_FAILED);
-        return false;
-    };
-    const tx = setupQueue(TXQ, notifyTx) orelse {
-        virtio.setStatus(state | virtio.STATUS_FAILED);
-        return false;
-    };
+/// The interrupt is settled: set up the controlq and the txq on it, allocate
+/// the control page and the period memory, declare DRIVER_OK, and register.
+/// The eventq and rxq stay disabled: playback needs neither.
+fn finishDevice() void {
+    const ctl = setupQueue(CONTROLQ, notifyCtl) orelse return deviceFailed("controlq setup failed");
+    const tx = setupQueue(TXQ, notifyTx) orelse return deviceFailed("txq setup failed");
     g_ctlq = ctl.q;
     g_dev.ctl_notify_off = ctl.off;
     g_txq = tx.q;
     g_dev.tx_notify_off = tx.off;
-
-    g_ctl = driver.regionAlloc(1, driver.REGION_CACHE_WB) orelse {
-        virtio.setStatus(state | virtio.STATUS_FAILED);
-        return false;
-    };
+    g_ctl = driver.regionAlloc(1, driver.REGION_CACHE_WB) orelse return deviceFailed("no memory for the control page");
     const data_pages: u32 = (pcm.MAX_PERIODS * pcm.MAX_PERIOD_BYTES + 0xFFF) / 0x1000;
-    g_data = driver.regionAlloc(data_pages, driver.REGION_CACHE_WB) orelse {
-        virtio.setStatus(state | virtio.STATUS_FAILED);
-        return false;
-    };
+    g_data = driver.regionAlloc(data_pages, driver.REGION_CACHE_WB) orelse return deviceFailed("no memory for the periods");
     g_dev.streams = readU32(CFG_STREAMS);
-    virtio.setStatus(state | virtio.STATUS_DRIVER_OK);
+    virtio.setStatus(STATUS_NEGOTIATED | virtio.STATUS_DRIVER_OK);
     g_queues_ready = true;
     g_dev.ready = true;
+    g_bringup = .register;
+    const name = serviceName();
+    if (!g_register.start(g_proc_endpoint, endpoint(), endpoint(), name, driver.PCM_CLASS, driver.fingerprint(name), REQ_REGISTER)) {
+        bringupFailed("service registration could not be sent");
+    }
+}
+
+fn deviceFailed(what: []const u8) void {
+    virtio.setStatus(STATUS_NEGOTIATED | virtio.STATUS_FAILED);
+    bringupFailed(what);
+}
+
+fn onRegistered(msg: *const co.IpcMessage) void {
+    if (g_bringup != .register or msg.source != g_proc_endpoint) return;
+    g_register.release();
+    if (msg.type != op.SVC_IPC_REGISTER_RESP) return bringupFailed("service registration refused");
+    g_bringup = .done;
     var line = driver.Line{};
     _ = line.str("[virtio-snd] ready streams=").dec(g_dev.streams);
     line.end();
-    return true;
+    if (driver.notifyReadyNowait(g_proc_endpoint) != 0) driver.log("[virtio-snd] ready notification failed");
 }
 
 // --- control queue ----------------------------------------------------------------
@@ -520,7 +563,7 @@ fn pending(submitted: bool) pcm.Result {
 }
 
 fn backendReady() bool {
-    return g_dev.ready and g_queues_ready and g_function_armed;
+    return g_dev.ready and g_queues_ready;
 }
 
 /// PCM_INFO (once, to find the output stream), PCM_SET_PARAMS, PCM_PREPARE.
@@ -583,18 +626,11 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     if (pcm.handle(msg)) return;
     switch (msg.type) {
         IPC_IRQ_EVENT_TYPE, IPC_MSI_EVENT_TYPE => serviceQueues(),
-        op.PCI_IPC_RESP, op.PCI_IPC_ERROR => {
-            if (msg.request_id != INTX_ENABLE_REQ_ID or msg.source != g_pci_endpoint) return;
-            if (msg.type == op.PCI_IPC_RESP) {
-                g_function_armed = true;
-            } else {
-                driver.log("[virtio-snd] pci-bus refused intx enable");
-                g_dev.ready = false;
-            }
-        },
+        op.SVC_IPC_LOOKUP_RESP => onPciLookedUp(msg),
+        op.PCI_IPC_RESP, op.PCI_IPC_ERROR => onPciAnswer(msg),
         // Unsolicited or unserved types get no answer: replying to them is how
         // two services end up exchanging errors forever.
-        else => {},
+        else => if (msg.request_id == REQ_REGISTER) onRegistered(msg),
     }
 }
 
@@ -635,43 +671,18 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     loop().default_on_message = @ptrCast(&onMessage);
     pcm.init(&BACKEND, endpoint);
 
-    const proc_endpoint = driver.procEndpoint();
-    if (proc_endpoint < 0 or endpoint() < 0) {
-        driver.log("[virtio-snd] no process-manager endpoint");
-        return;
-    }
-    // TODO(#139): synchronous lookup; see setupMsix.
-    g_pci_endpoint = driver.lookupService(proc_endpoint, "pci", 16, 1024) orelse -1;
-    if (!probeFromStartupArgs()) {
-        driver.log("[virtio-snd] startup args name no virtio-snd device");
-        return;
-    }
+    g_proc_endpoint = driver.procEndpoint();
+    if (g_proc_endpoint < 0 or endpoint() < 0) return bringupFailed("no process-manager endpoint");
+    if (!probeFromStartupArgs()) return bringupFailed("startup args name no virtio-snd device");
     var probe = driver.Line{};
     _ = probe.str("[virtio-snd] probe ok bus=").dec(g_dev.bus).str(" slot=").dec(g_dev.slot);
     probe.end();
-    if (!initializeDevice()) {
-        driver.log("[virtio-snd] device init failed");
-        return;
-    }
-    if (!g_dev.msix_enabled) {
-        if (!requestIntxEnable()) {
-            driver.log("[virtio-snd] intx enable request could not be sent");
-            g_dev.ready = false;
-            return;
-        }
-        if (g_dev.irq != driver.pci_irq_not_routed and driver.irqRoute(g_dev.irq, endpoint())) {
-            g_dev.irq_routed = true;
-        } else {
-            driver.log("[virtio-snd] irq route failed; completions have no signal");
-        }
-    }
-    const name = serviceName();
-    // TODO(#139): synchronous registration; see setupMsix.
-    if (driver.registerService(proc_endpoint, endpoint(), name, driver.PCM_CLASS, driver.fingerprint(name), 1) == null) {
-        driver.log("[virtio-snd] service registration failed");
-        return;
-    }
-    if (driver.notifyReadyNowait(proc_endpoint) != 0) {
-        driver.log("[virtio-snd] ready notification failed");
+    if (!virtio.probe(bdf(), VIRTIO_BAR, VIRTIO_REGION)) return bringupFailed("no virtio-modern structures in BAR 4");
+    // Negotiation resets the device first, so a previous instance's DMA is
+    // stopped before pci-bus turns bus mastering back on.
+    _ = virtio.negotiate(0) orelse return bringupFailed("feature negotiation failed");
+    const name = driver.packName16("pci");
+    if (driver.send(g_proc_endpoint, endpoint(), op.SVC_IPC_LOOKUP_REQ, REQ_LOOKUP_PCI, name[0], name[1], name[2], name[3]) != 0) {
+        bringupFailed("pci lookup could not be sent");
     }
 }

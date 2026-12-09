@@ -304,6 +304,14 @@ class VirtioSndPlaybackTest(_PlaybackCases, unittest.TestCase):
     CARD = "virtio-sound-pci"
 
 
+@requires_driver("WASMOS_DRV_VIRTIO_SND")
+class VirtioSndIntxPlaybackTest(_PlaybackCases, unittest.TestCase):
+    """virtio-snd without MSI-X (vectors=0): the driver falls back to the PCI
+    pin, routed before pci-bus arms INTx."""
+
+    CARD = "virtio-sound-pci,vectors=0"
+
+
 @unittest.skipUnless(guest_arch() == "x86_64", "AC'97 is x86_64 only")
 @requires_driver("WASMOS_DRV_AC97")
 class Ac97PlaybackTest(_PlaybackCases, unittest.TestCase):

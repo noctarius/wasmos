@@ -16,6 +16,7 @@ import re
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import wave
 
@@ -29,6 +30,8 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config, requires_driver
 
 PLAY = "/boot/system/utils/play.wap"
+# What the audio service logs once it has adopted a card.
+DEVICE_READY = b"[audio] device stream open"
 
 
 # A run of exact zeros this long inside a tone is underrun silence the driver
@@ -144,6 +147,27 @@ class AudioPlaybackTest(unittest.TestCase):
         cls.session = QemuSession(cfg, timeout_s=180, echo=True)
         cls.session.start()
         cls.session.require_prompt()
+        cls._await_device_stream()
+
+    @classmethod
+    def _await_device_stream(cls):
+        """Wait until the audio service has adopted the card.
+
+        The prompt does not wait for it: the driver is spawned by a
+        device-manager rule and registers on its own schedule, and until the
+        service has opened its device stream it rightly refuses a stream with
+        AUDIO.NO_DEVICE. Kernel-log lines can be missing from the serial
+        console, so the syslog is consulted too."""
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            if cls.session.expect_from(0, DEVICE_READY, timeout_s=3):
+                return
+            if DEVICE_READY.decode() in cls.session.syslog_tail(65536):
+                return
+        raise AssertionError(
+            f"the audio service never opened its device stream.\n"
+            f"--- tail ---\n{cls.session.tail()}\n"
+        )
 
     @classmethod
     def tearDownClass(cls):

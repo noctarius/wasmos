@@ -238,6 +238,11 @@ fn bdf() u32 {
 
 /// One kernel MSI vector, programmed into MSI-X entry 0 by `pci-bus`; both
 /// queues signal on it. Non-fatal: the caller falls back to INTx.
+// TODO(#139): MSI_QUERY and MSI_BIND are synchronous requests to pci-bus during
+// bring-up (driver.call), as is the "pci" lookup and the class registration in
+// `prepare`; a pci-bus or process manager that never answers stalls the
+// driver's start. Making them loop requests means creating the queues after
+// the MSI-X answer, since queueEnable takes the vector entry.
 fn setupMsix() bool {
     if (g_pci_endpoint < 0) return false;
     const reply_ep = driver.privateReplyEndpoint();
@@ -535,10 +540,8 @@ fn backendStop() pcm.Result {
     return pending(ctlStream(.stop, R_PCM_STOP));
 }
 
-/// PCM_RELEASE; a release the controlq cannot take leaves nothing to undo on
-/// this side, so the stream closes anyway.
 fn backendRelease() pcm.Result {
-    return if (ctlStream(.release, R_PCM_RELEASE)) .pending else .done;
+    return pending(ctlStream(.release, R_PCM_RELEASE));
 }
 
 const BACKEND = pcm.Backend{
@@ -637,6 +640,7 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         driver.log("[virtio-snd] no process-manager endpoint");
         return;
     }
+    // TODO(#139): synchronous lookup; see setupMsix.
     g_pci_endpoint = driver.lookupService(proc_endpoint, "pci", 16, 1024) orelse -1;
     if (!probeFromStartupArgs()) {
         driver.log("[virtio-snd] startup args name no virtio-snd device");
@@ -662,6 +666,7 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         }
     }
     const name = serviceName();
+    // TODO(#139): synchronous registration; see setupMsix.
     if (driver.registerService(proc_endpoint, endpoint(), name, driver.PCM_CLASS, driver.fingerprint(name), 1) == null) {
         driver.log("[virtio-snd] service registration failed");
         return;

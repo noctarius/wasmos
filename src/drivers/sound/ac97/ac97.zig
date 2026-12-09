@@ -87,7 +87,18 @@ const Device = struct {
 };
 
 var g_dev: Device = .{};
+var g_proc_endpoint: i32 = -1;
 var g_pci_endpoint: i32 = -1;
+
+/// Bring-up after `prepare`, one loop request at a time: find pci-bus, have it
+/// arm bus mastering and the pin, register class "pcm", announce readiness.
+/// Each answer is matched by its sender and request id.
+const Bringup = enum { lookup_pci, intx, register, done, failed };
+var g_bringup: Bringup = .lookup_pci;
+const REQ_LOOKUP_PCI: i32 = 0x7A01;
+const REQ_INTX: i32 = 0x7A02;
+const REQ_REGISTER: i32 = 0x7A03;
+var g_register: driver.ClassRegister = .{};
 var g_bdl: driver.Region = undefined;
 var g_data: driver.Region = undefined;
 /// The entry the controller was on at the last completion handled.
@@ -247,7 +258,12 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     if (pcm.handle(msg)) return;
     // Unsolicited or unserved types get no answer: replying to them is how two
     // services end up exchanging errors forever.
-    if (msg.type == IPC_IRQ_EVENT_TYPE) onInterrupt();
+    switch (msg.type) {
+        IPC_IRQ_EVENT_TYPE => onInterrupt(),
+        op.SVC_IPC_LOOKUP_RESP => onPciLookedUp(msg),
+        op.PCI_IPC_RESP, op.PCI_IPC_ERROR => onIntxEnabled(msg),
+        else => if (msg.request_id == REQ_REGISTER) onRegistered(msg),
+    }
 }
 
 // --- probe and bring-up -------------------------------------------------------
@@ -273,15 +289,47 @@ fn bdf() u32 {
     return (g_dev.bus << 8) | (g_dev.slot << 3) | g_dev.function;
 }
 
-/// Bus mastering on and INTx unmasked, which the kernel's quiesce of the
-/// function cleared. Asked during bring-up, before the driver registers, so
-/// no client reaches a card that cannot yet move data.
-fn enableIntx() bool {
-    if (g_pci_endpoint < 0) return false;
-    const reply_ep = driver.privateReplyEndpoint();
-    if (reply_ep < 0) return false;
-    const reply = driver.call(g_pci_endpoint, reply_ep, op.PCI_IPC_INTX_ENABLE_REQ, 3, @intCast(bdf()), 0, 0, 0) orelse return false;
-    return reply.type == op.PCI_IPC_RESP;
+fn bringupFailed(what: []const u8) void {
+    g_bringup = .failed;
+    fail(what);
+}
+
+/// "pci" resolved: ask pci-bus to turn bus mastering on and unmask INTx,
+/// which the kernel's quiesce of the function cleared. The controller was
+/// reset in `prepare`, so a restarted driver never lets a dead instance's
+/// playback resume.
+fn onPciLookedUp(msg: *const co.IpcMessage) void {
+    if (g_bringup != .lookup_pci or msg.source != g_proc_endpoint or msg.request_id != REQ_LOOKUP_PCI) return;
+    if (@as(u32, @bitCast(msg.arg0)) == 0xFFFFFFFF) return bringupFailed("pci-bus is not registered");
+    g_pci_endpoint = msg.arg0;
+    g_bringup = .intx;
+    if (driver.send(g_pci_endpoint, endpoint(), op.PCI_IPC_INTX_ENABLE_REQ, REQ_INTX, @intCast(bdf()), 0, 0, 0) != 0) {
+        bringupFailed("intx request could not be sent");
+    }
+}
+
+/// The card can move data: only now register, so no client opens a card that
+/// cannot.
+fn onIntxEnabled(msg: *const co.IpcMessage) void {
+    if (g_bringup != .intx or msg.source != g_pci_endpoint or msg.request_id != REQ_INTX) return;
+    if (msg.type != op.PCI_IPC_RESP) return bringupFailed("pci-bus refused bus mastering and INTx");
+    g_dev.ready = true;
+    g_bringup = .register;
+    const name = serviceName();
+    if (!g_register.start(g_proc_endpoint, endpoint(), endpoint(), name, driver.PCM_CLASS, driver.fingerprint(name), REQ_REGISTER)) {
+        bringupFailed("service registration could not be sent");
+    }
+}
+
+fn onRegistered(msg: *const co.IpcMessage) void {
+    if (g_bringup != .register or msg.source != g_proc_endpoint) return;
+    g_register.release();
+    if (msg.type != op.SVC_IPC_REGISTER_RESP) return bringupFailed("service registration refused");
+    g_bringup = .done;
+    var line = driver.Line{};
+    _ = line.str("[ac97] ready irq=").dec(g_dev.irq);
+    line.end();
+    if (driver.notifyReadyNowait(g_proc_endpoint) != 0) fail("ready notification failed");
 }
 
 /// Release the AC-link reset, wait for the primary codec, reset the codec and
@@ -336,28 +384,23 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     loop().default_on_message = @ptrCast(&onMessage);
     pcm.init(&BACKEND, endpoint);
 
-    const proc_endpoint = driver.procEndpoint();
-    if (proc_endpoint < 0 or endpoint() < 0) return fail("no process-manager endpoint");
-    g_pci_endpoint = driver.lookupService(proc_endpoint, "pci", 16, 1024) orelse -1;
-    if (!probeFromStartupArgs()) return fail("startup args name no AC'97 controller");
-    g_bdl = driver.regionAlloc(1, driver.REGION_CACHE_WB) orelse return fail("no memory for the BDL");
+    g_proc_endpoint = driver.procEndpoint();
+    if (g_proc_endpoint < 0 or endpoint() < 0) return bringupFailed("no process-manager endpoint");
+    if (!probeFromStartupArgs()) return bringupFailed("startup args name no AC'97 controller");
+    g_bdl = driver.regionAlloc(1, driver.REGION_CACHE_WB) orelse return bringupFailed("no memory for the BDL");
     const data_pages: u32 = (pcm.MAX_PERIODS * pcm.MAX_PERIOD_BYTES + 0xFFF) / 0x1000;
-    g_data = driver.regionAlloc(data_pages, driver.REGION_CACHE_WB) orelse return fail("no memory for the periods");
+    g_data = driver.regionAlloc(data_pages, driver.REGION_CACHE_WB) orelse return bringupFailed("no memory for the periods");
     if (g_bdl.phys + 0x1000 > 0x1_0000_0000 or g_data.phys + g_data.bytes > 0x1_0000_0000) {
-        return fail("DMA memory above 4 GiB");
+        return bringupFailed("DMA memory above 4 GiB");
     }
-    if (!enableIntx()) return fail("pci-bus refused bus mastering and INTx");
+    // Before bus mastering returns: the controller and codec reset (which
+    // stops a previous instance's DMA engine) and the interrupt routed.
+    if (!initializeCodec()) return bringupFailed("codec never became ready");
     if (g_dev.irq == driver.pci_irq_not_routed or !driver.irqRoute(g_dev.irq, endpoint())) {
-        return fail("interrupt line not routed");
+        return bringupFailed("interrupt line not routed");
     }
-    if (!initializeCodec()) return fail("codec never became ready");
-    g_dev.ready = true;
-    var line = driver.Line{};
-    _ = line.str("[ac97] ready irq=").dec(g_dev.irq);
-    line.end();
-    const name = serviceName();
-    if (driver.registerService(proc_endpoint, endpoint(), name, driver.PCM_CLASS, driver.fingerprint(name), 1) == null) {
-        return fail("service registration failed");
+    const name = driver.packName16("pci");
+    if (driver.send(g_proc_endpoint, endpoint(), op.SVC_IPC_LOOKUP_REQ, REQ_LOOKUP_PCI, name[0], name[1], name[2], name[3]) != 0) {
+        bringupFailed("pci lookup could not be sent");
     }
-    if (driver.notifyReadyNowait(proc_endpoint) != 0) fail("ready notification failed");
 }

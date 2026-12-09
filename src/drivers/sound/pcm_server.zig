@@ -138,8 +138,10 @@ pub fn periodPlayed() void {
 }
 
 /// A step the backend reported `pending` has ended: 0, or a packed
-/// WASMOS_ERR_AUDIO_* code.
+/// WASMOS_ERR_AUDIO_* code. Whatever the outcome, the stream of an owner that
+/// ended during the step is closed once the steps settle.
 pub fn complete(code: i32) void {
+    defer settleOwnerGone();
     switch (g_stream.state) {
         .opening => {
             if (code != 0) {
@@ -165,18 +167,43 @@ pub fn complete(code: i32) void {
             finish(0, 0, 0);
         },
         .stopping => {
+            if (code != 0) {
+                // The card may still be playing: the stream stays running, so
+                // its completions are still serviced and a STOP can be retried.
+                g_stream.state = .running;
+                g_closing = false;
+                if (g_pending.silent) return abandon(code);
+                return finish(code, 0, 0);
+            }
             g_stream.state = .prepared;
             if (g_closing) return beginRelease();
-            finish(code, 0, 0);
+            finish(0, 0, 0);
         },
         .releasing => {
             g_closing = false;
+            if (code != 0) {
+                // The card still holds the stream; CLOSE may be retried.
+                g_stream.state = .prepared;
+                if (g_pending.silent) return abandon(code);
+                return finish(code, 0, 0);
+            }
             dropStream();
             finish(0, 0, 0);
         },
         else => {},
     }
-    settleOwnerGone();
+}
+
+/// A close for an owner that ended failed at the card, and nobody is left to
+/// retry it. The stream is forgotten -- its ring is already revoked -- so a new
+/// owner can open; the card stays as the failed step left it, and the next
+/// OPEN's configuration step reports a card that cannot recover.
+fn abandon(code: i32) void {
+    var line = driver.Line{};
+    _ = line.str(g_backend.tag).str(" closing for an ended owner failed, code=").dec(@as(u32, @bitCast(code)));
+    line.end();
+    dropStream();
+    finish(code, 0, 0);
 }
 
 // --- protocol -------------------------------------------------------------------

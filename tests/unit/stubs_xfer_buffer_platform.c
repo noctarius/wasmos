@@ -46,6 +46,16 @@ void pfa_free_pages(uint64_t base, uint64_t pages) {
     (void)pages;
 }
 
+/* Pages pinned so far, summed over every call; a suite reads it to tell
+ * whether an entry point took a frame reference, and how many pages it
+ * covered. Nothing is ever unpinned here. */
+uint64_t g_stub_pinned_pages;
+
+void pfa_pin_pages(uint64_t base, uint64_t pages) {
+    (void)base;
+    g_stub_pinned_pages += pages;
+}
+
 /* Fills *out with the fixed geometry above and returns WASMOS_OK (0), or
  * WASMOS_INVAL (-1) for a NULL out. A framebuffer is always reported, so the
  * real function's WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT arm -- and any caller

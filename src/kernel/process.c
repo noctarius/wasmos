@@ -1379,6 +1379,9 @@ static void process_reap(process_t* proc) {
         /* Before the buffers go: the kernel writes into the console ring by
          * physical address, and the ring is one of them. */
         klog_release_ring(proc->context_id);
+        /* The process's own buffer windows go with its address space; forget
+         * them first, so the revoke below edits only other processes. */
+        wasm_xfer_windows_release_pid(proc->pid);
         xfer_buffer_drop_context(proc->context_id);
         capability_release_context(proc->context_id);
         (void)mm_context_destroy(proc->context_id);

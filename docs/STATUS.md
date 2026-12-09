@@ -63,6 +63,16 @@ linked feature documents for rationale and rollout plans.
   contents back; WARP republishes the window's range into the ring-3 root
   (`warp_ring3_sync_user_range`), because whole-window publication is
   incremental and never revisits pages it already mapped.
+- A buffer window lives only as long as the authority it was mapped under
+  (docs/architecture/12, "CPU windows"). Every window holds a frame reference
+  (`xfer_buffer_cpu_pin`) on both runtimes, and release, ownership transfer,
+  unborrow and context teardown call the runtime's revoke hook
+  (`wasm_xfer_windows_revoked`). The hook detaches every window that lost its
+  authority, in any process, before that reference is dropped. Releasing a
+  still-mapped buffer used to leave the wasm3 window on frames the allocator
+  handed to the next acquirer (`tests/test_xfer_map_alias.py`, `test_e`, #440).
+  WARP records each window's kernel slot VA, ring-3 VA and user root at map
+  time, so another process can detach it.
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

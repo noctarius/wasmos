@@ -171,7 +171,8 @@ extern int32_t wasmos_xfer_buffer_write(int32_t buffer_id, const void* src, int3
 extern int32_t wasmos_buffer_borrow(int32_t kind, int32_t grantee, int32_t buffer_id, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "buffer_borrow");
 /* OWNER releases buffer `buffer_id` of `kind` (only BUFFER_KIND_TRANSFER
  * supported), dropping its acquisition and backing; caller must be the owning
- * context. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
+ * context. A window the caller still has mapped (xfer_buffer_map) is detached
+ * as by xfer_buffer_unmap before the backing can be reused. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
  * WASMOS_ERR_XFER_BUFFER_* code (INVALID_KIND, NOT_FOUND, INVALID_CONTEXT, NO_ACCESS).
  */
 extern int32_t wasmos_buffer_release(int32_t kind, int32_t buffer_id) WASMOS_WASM_IMPORT("wasmos", "buffer_release");
@@ -490,8 +491,10 @@ extern int32_t wasmos_proc_info_stats(int32_t index, int32_t buf, int32_t buf_le
  */
 extern int32_t wasmos_xfer_buffer_borrow(int32_t grantee, int32_t buffer_id, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_borrow");
 /* Owner-only release of transfer buffer `buffer_id`, dropping the owner's
- * acquisition and its backing. Returns WASMOS_ERR_NONE (0) on success, otherwise
- * a negative WASMOS_ERR_XFER_BUFFER_* code.
+ * acquisition and its backing. A window the caller still has mapped
+ * (xfer_buffer_map) is detached as by xfer_buffer_unmap before the backing can
+ * be reused. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
+ * WASMOS_ERR_XFER_BUFFER_* code.
  */
 extern int32_t wasmos_xfer_buffer_release(int32_t buffer_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_release");
 /* Fill the caller's buffer at `out_off` with a per-CPU stats record for CPU
@@ -745,8 +748,10 @@ extern int32_t wasmos_block_buffer_map(void) WASMOS_WASM_IMPORT("wasmos", "block
  * (zero-copy, same pinned-window baseline as block_buffer_map). Returns the
  * linmem byte offset (>= 0) of the mapping; the buffer's bytes are then directly
  * addressable at that offset for the socket-ring fast path. Idempotent per
- * buffer_id. unmap tears the window down; always unmap before releasing the
- * buffer so the linmem window never outlives its backing. Negative on failure.
+ * buffer_id. unmap tears the window down. The window never outlives the
+ * caller's ownership: a release, an ownership transfer or the process's exit
+ * detaches it first, on every CPU, exactly as unmap does, and the buffer's
+ * frames are freed only after that. Negative on failure.
  */
 extern int32_t wasmos_xfer_buffer_map(int32_t buffer_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_map");
 /* Tears down the owner's zero-copy overlay of transfer buffer `buffer_id` from

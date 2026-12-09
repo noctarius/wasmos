@@ -202,6 +202,33 @@ class XferMapAliasTest(unittest.TestCase):
             f"{self.session.tail()}\n",
         )
 
+    def test_e_releasing_a_mapped_buffer_detaches_its_window(self):
+        """A release detaches the owner's window before the frames can be reused.
+
+        Regression: #440 -- release tore the object down but not the window.
+        wasm3 holds no frame reference for a mapping, so the guest kept reading
+        and writing frames the allocator had handed to the next acquirer; WARP
+        kept the window on the released buffer until the process exited.
+        """
+        assert self.session is not None
+        mark = self.session.mark()
+        self.session.send("spawn /boot/apps/xfer_map_alias")
+        if not self.session.expect_from(
+            mark, b"[test] xfer map alias done", timeout_s=60
+        ):
+            self.fail(
+                "the probe never finished.\n--- tail ---\n" f"{self.session.tail()}\n"
+            )
+        self.assertTrue(
+            self.session.expect_from(
+                mark, b"[test] xfer release detaches ok", timeout_s=5
+            ),
+            "the window of a released buffer still reached its frames, so a "
+            "guest can read and write memory the allocator has given to "
+            "someone else.\n--- tail ---\n"
+            f"{self.session.tail()}\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

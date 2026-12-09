@@ -276,6 +276,9 @@ void warp_release_pid(uint32_t pid) {
 void wasm3_release_pid(uint32_t pid) {
     (void)pid;
 }
+void wasm_xfer_windows_release_pid(uint32_t pid) {
+    (void)pid;
+}
 void native_driver_heap_release(uint32_t pid) {
     (void)pid;
 }

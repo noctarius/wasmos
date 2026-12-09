@@ -44,6 +44,19 @@
 void warp_release_pid(uint32_t pid);
 void wasm3_release_pid(uint32_t pid);
 
+/* CPU windows a guest holds on transfer buffers (xfer_buffer_map), implemented
+ * by whichever WASM runtime the kernel is built with.
+ *
+ * wasm_xfer_windows_revoked is the xfer_buffer revoke hook (xfer_buffer.h):
+ * it detaches every window over `buffer_id` (every object for 0), in any
+ * process, that lost its authority, and drops its frame reference once no CPU
+ * reaches the frames through it.
+ *
+ * wasm_xfer_windows_release_pid forgets a dying process's windows before its
+ * address space goes, so the revoke its own teardown triggers never edits it. */
+void wasm_xfer_windows_revoked(uint32_t buffer_id);
+void wasm_xfer_windows_release_pid(uint32_t pid);
+
 /* Process-slot lifecycle. Every write to process_t::state goes through the CAS
  * in process.c's process_transit, which rejects any edge not listed here:
  *

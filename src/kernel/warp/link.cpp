@@ -1580,17 +1580,37 @@ static int warp_require_system_control_capability(uint32_t context_id) {
 
 #define WARP_OVERLAY_MAP_SLOTS (PROCESS_MAX_COUNT * 32)
 
+/* One linear-memory window. An xfer-buffer window (WARP_XFER_TRACK_ID) also
+ * records the authority it was mapped under -- (buffer_id, borrow_id,
+ * context_id), borrow_id 0 for the owner -- and everything a detach needs from
+ * another process: the window's kernel slot VA, its ring-3 VA and the user
+ * root the guest runs against (0 for a ring-0 guest). phys_base != 0 marks a
+ * window whose pages hold the frame references warp_linmem_place_phys took,
+ * which only xfer windows track here. */
 struct WarpOverlayMap {
     uint32_t pid;
     uint32_t overlay_id;
     uint32_t offset;
     uint32_t size;
+    uint32_t context_id;
+    uint32_t buffer_id;
+    uint32_t borrow_id;
+    uint32_t owner_epoch;
+    uint32_t pages;
+    uint64_t phys_base;
+    uint64_t slot_va;
+    uint64_t user_va;
+    uint64_t user_root;
     uint8_t valid;
 };
 
 static WarpOverlayMap g_warp_overlay_maps[WARP_OVERLAY_MAP_SLOTS];
 /* Guards g_warp_overlay_maps, which every process shares and tracks, untracks and
- * tests from any CPU. Leaf lock. */
+ * tests from any CPU. An xfer window is detached entirely under it, so a revoke
+ * on one CPU and the owner's own unmap on another cannot both detach it, and a
+ * stopping module forgets its windows under it before its slot and ring-3 root
+ * go. Taken before the linmem slot, paging and xfer registry locks and the frame
+ * allocator; none of them calls back here. */
 static ksync_spinlock_t g_overlay_lock;
 
 /* Registry of the linear-memory windows a process has had something mapped into, used
@@ -1621,10 +1641,9 @@ static WarpOverlayMap* warp_overlay_map_reserve(uint32_t pid) {
     for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
         WarpOverlayMap* s = &g_warp_overlay_maps[i];
         if (!s->valid) {
+            *s = WarpOverlayMap{};
             s->pid = pid;
             s->overlay_id = WARP_OVERLAY_PENDING_ID;
-            s->offset = 0;
-            s->size = 0;
             s->valid = 1;
             claimed = s;
             break;
@@ -1825,14 +1844,33 @@ static int warp_ring3_sync_user_range(WarpCallContext* ctx, uint32_t wasm_off, u
 
 /* Take a torn-down window out of the ring-3 view: every page of guest range
  * [wasm_off, wasm_off+size) is republished into the active user root from the
- * frame its kernel alias now holds, and a page whose kernel alias has no frame
- * (a re-commit that ran out of frames) is unmapped from the user root instead.
- * Either way the user PTE stops naming the window's previous frames, and the
- * change is invalidated on every CPU before return, so the caller may then drop
- * its reference on those frames. A page left unmapped faults when the guest
- * touches it; it never aliases a frame the window no longer owns.
+ * frame its kernel alias now holds (warp_ring3_detach_pages does the same for
+ * `page_count` pages at explicit addresses in an explicit root), and a page whose kernel alias has
+ * no frame (a re-commit that ran out of frames) is unmapped from the user root instead. Either way
+ * the user PTE stops naming the window's previous frames, and the change is invalidated on every
+ * CPU before return, so the caller may then drop its reference on those frames. A page left
+ * unmapped faults when the guest touches it; it never aliases a frame the window no longer owns.
  * Returns 0 when every page was backed (including the ring-0 no-op case), else
  * -1, after visiting every page. */
+static int warp_ring3_detach_pages(uint64_t user_root, uint64_t user_page_base,
+                                   uint64_t kernel_page_base, uint64_t page_count) {
+    int rc = 0;
+    for (uint64_t i = 0; i < page_count; ++i) {
+        uint64_t user_page = user_page_base + i * 0x1000ULL;
+        uint64_t phys_page = warp_mem_alias_phys(kernel_page_base + i * 0x1000ULL) & ~0xFFFULL;
+        if (phys_page != 0 && paging_map_4k_in_root(user_root,
+                                                    user_page,
+                                                    phys_page,
+                                                    MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
+                                                        MEM_REGION_FLAG_USER) == 0) {
+            continue;
+        }
+        (void)paging_unmap_4k_in_root(user_root, user_page);
+        rc = -1;
+    }
+    return rc;
+}
+
 static int warp_ring3_detach_user_range(WarpCallContext* ctx, uint32_t wasm_off, uint32_t size) {
     if (!ctx || !ctx->module || size == 0) {
         return -1;
@@ -1848,24 +1886,11 @@ static int warp_ring3_detach_user_range(WarpCallContext* ctx, uint32_t wasm_off,
     }
     uint64_t user_range_base =
         WARP_R3_LINMEM_BASE + (addr_cast(uint64_t, linmem_base) & 0xFFFULL) + wasm_off;
-    uint64_t user_page_base = user_range_base & ~0xFFFULL;
-    uint64_t kernel_page_base = (addr_cast(uint64_t, range_base)) & ~0xFFFULL;
     uint64_t page_count = ((user_range_base & 0xFFFULL) + (uint64_t)size + 0xFFFULL) >> 12;
-    int rc = 0;
-    for (uint64_t i = 0; i < page_count; ++i) {
-        uint64_t user_page = user_page_base + i * 0x1000ULL;
-        uint64_t phys_page = warp_mem_alias_phys(kernel_page_base + i * 0x1000ULL) & ~0xFFFULL;
-        if (phys_page != 0 && paging_map_4k_in_root(current_root,
-                                                    user_page,
-                                                    phys_page,
-                                                    MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
-                                                        MEM_REGION_FLAG_USER) == 0) {
-            continue;
-        }
-        (void)paging_unmap_4k_in_root(current_root, user_page);
-        rc = -1;
-    }
-    return rc;
+    return warp_ring3_detach_pages(current_root,
+                                   user_range_base & ~0xFFFULL,
+                                   addr_cast(uint64_t, range_base) & ~0xFFFULL,
+                                   page_count);
 }
 
 /* Publish `pages` frames starting at `phys_base` into the active user root at the guest
@@ -2493,20 +2518,94 @@ static uint32_t warp_block_buffer_map(void* ctx_) {
  * namespace (bit 31), so all three participate in overlap checks collision-free. */
 #define WARP_XFER_TRACK_ID(id) ((uint32_t)(id) | 0x40000000u)
 
-/* Overlay the caller's OWNED xfer-buffer into its linear memory so the socket
- * rings are driven by pointer (ringbuf.h) rather than copy hostcalls — the
- * zero-copy data plane of docs/architecture/22. Mirrors the overlay mapper but
- * resolves the phys backing from the xfer-buffer object; owner-only, so no DMA
- * capability is required. Idempotent per buffer_id.
+/* Take an xfer window out of its process, from any process: the window's slot
+ * pages get fresh zeroed frames (warp_linmem_place_phys freed the slot's own
+ * frames when it installed the buffer's, so their contents are gone), the
+ * ring-3 view is republished from them in the guest's user root, and only then
+ * -- every CPU has stopped reaching the buffer through either alias -- are the
+ * frame references the placement took dropped and the entry freed. A page whose
+ * re-commit fails is left unmapped and faults when the guest touches it.
+ * Returns 0, or -1 when a page was left unmapped; the teardown completes either
+ * way. Direct-mapped linmem keeps its frame -- the VA IS the frame -- so
+ * committing over it would replace live guest memory; it is only unmapped.
+ * Caller holds g_overlay_lock. */
+static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
+    int rc = 0;
+    for (uint32_t i = 0; i < slot->pages; ++i) {
+        uint64_t page_virt = slot->slot_va + (uint64_t)i * 0x1000ULL;
+        (void)paging_unmap_4k(page_virt);
+        if (linmem_slot_contains(page_virt) && linmem_slot_commit(page_virt, 0, 1) != 0) {
+            rc = -1;
+        }
+    }
+#ifdef WASMOS_WASM_RUNTIME_WARP
+    if (slot->user_root != 0 &&
+        warp_ring3_detach_pages(slot->user_root, slot->user_va, slot->slot_va, slot->pages) != 0) {
+        rc = -1;
+    }
+#endif
+    pfa_free_pages(slot->phys_base, slot->pages);
+    slot->phys_base = 0;
+    slot->valid = 0;
+    return rc;
+}
+
+/* xfer_buffer_revoke_hook_t for WARP (installed in kmain): detach every xfer
+ * window over `buffer_id` (every object for 0), in any process, whose authority
+ * xfer_buffer_cpu_authorized no longer confirms. */
+extern "C" void wasm_xfer_windows_revoked(uint32_t buffer_id) {
+    ksync_spinlock_lock(&g_overlay_lock);
+    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
+        WarpOverlayMap* slot = &g_warp_overlay_maps[i];
+        if (!slot->valid || slot->phys_base == 0 ||
+            (buffer_id != 0 && slot->buffer_id != buffer_id)) {
+            continue;
+        }
+        if (xfer_buffer_cpu_authorized(
+                slot->buffer_id, slot->borrow_id, slot->owner_epoch, slot->context_id)) {
+            continue;
+        }
+        if (warp_xfer_window_detach_locked(slot) != 0) {
+            klog_printf("[warp] xfer window of pid %u over buffer %u left a page unmapped\n",
+                        (unsigned)slot->pid,
+                        (unsigned)slot->buffer_id);
+        }
+    }
+    ksync_spinlock_unlock(&g_overlay_lock);
+}
+
+/* Forget a stopping process's xfer windows before its linear memory and ring-3
+ * root go, so no revoke touches either afterwards. The frame references stay
+ * with the pages still mapped in the slot: its decommit drops them. Called from
+ * wasm_driver_stop and from process_reap; idempotent. */
+extern "C" void wasm_xfer_windows_release_pid(uint32_t pid) {
+    if (pid == 0) {
+        return;
+    }
+    ksync_spinlock_lock(&g_overlay_lock);
+    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
+        WarpOverlayMap* slot = &g_warp_overlay_maps[i];
+        if (slot->valid && slot->pid == pid && slot->phys_base != 0) {
+            slot->phys_base = 0;
+            slot->valid = 0;
+        }
+    }
+    ksync_spinlock_unlock(&g_overlay_lock);
+}
+
+/* xfer_buffer_map: overlay an OWNED buffer's object pages into the caller's linear
+ * memory and return the offset.  Owner-only (the overlay is the owner's private
+ * in-place view); no capability is required. Idempotent per buffer_id.
  *
- * The overlay holds a phys refcount (taken by warp_linmem_place_phys) for the
- * lifetime of the mapping, released in warp_xfer_buffer_unmap. This mirrors the region overlay
- * path and is required for correctness: linmem_slot_decommit frees the phys of
- * every page still mapped in the slot at teardown, so if the process exits or
- * TRAPS before unmapping, decommit would free these object-owned pages and the
- * xfer-buffer owner would then double-free them on release/reap. The pin makes
- * decommit's free a harmless refcount decrement, leaving the single real free to
- * the object's owner. */
+ * Every page of the window holds a frame reference (taken by
+ * warp_linmem_place_phys) for as long as either alias names it: linmem_slot_decommit
+ * frees the phys of every page still mapped in the slot at teardown, so without it a
+ * process that exits or traps before unmapping would free object-owned pages the
+ * owner frees again on release. The window is detached as soon as it loses its
+ * authority -- a release, an ownership transfer -- by the revoke hook
+ * (wasm_xfer_windows_revoked); xfer_buffer_cpu_pin holds the frames from the
+ * authority check until the placement has its own references, and a revoke that
+ * lands before the window is recorded is caught by the re-check after it. */
 static uint32_t warp_xfer_buffer_map(uint32_t buffer_id, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     if (!ctx || (int32_t)buffer_id <= 0)
@@ -2514,112 +2613,90 @@ static uint32_t warp_xfer_buffer_map(uint32_t buffer_id, void* ctx_) {
     uint32_t context_id = 0;
     if (warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
-    xfer_buffer_t buf;
-    if (xfer_buffer_describe(buffer_id, BUFFER_KIND_TRANSFER, context_id, &buf) != WASMOS_ERR_NONE)
-        return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_KIND;
-    xfer_buffer_owner_t owner;
-    if (xfer_buffer_get_owned(&buf, context_id, &owner) != WASMOS_ERR_NONE)
-        /* the overlay is the owner's private in-place view */
-        return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
-    uint64_t phys_base = xfer_buffer_object_phys(&buf);
-    if (phys_base == 0 || (phys_base & 0xFFFULL) != 0 || buf.size_bytes == 0)
-        return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_BACKING;
     uint32_t track_id = WARP_XFER_TRACK_ID(buffer_id);
     WarpOverlayMap existing;
     if (warp_overlay_map_find(ctx->pid, track_id, &existing))
         return existing.offset; /* idempotent */
-    uint64_t pages = ((uint64_t)buf.size_bytes + 0xFFFULL) >> 12;
+    xfer_buffer_cpu_window_t win = {};
+    int pin_rc = xfer_buffer_cpu_pin(buffer_id, 0u, context_id, &win);
+    if (pin_rc == WASMOS_ERR_XFER_BUFFER_NO_BACKING)
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_BACKING;
+    if (pin_rc == WASMOS_ERR_XFER_BUFFER_NOT_OWNER)
+        /* the overlay is the owner's private in-place view */
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    if (pin_rc != WASMOS_ERR_NONE)
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_KIND;
+    uint64_t pages = ((uint64_t)win.size_bytes + 0xFFFULL) >> 12;
     uint32_t window = (uint32_t)(pages << 12);
     WarpOverlayMap* tracked = warp_overlay_map_reserve(ctx->pid);
-    if (!tracked)
+    if (!tracked) {
+        pfa_free_pages(win.phys_base, pages);
         return (uint32_t)WASMOS_ERR_LINMEM_UNTRACKED;
-    int64_t placed = warp_linmem_place_phys(ctx, phys_base, pages, window, true);
+    }
+    int64_t placed = warp_linmem_place_phys(ctx, win.phys_base, pages, window, true);
     if (placed < 0) {
         warp_overlay_map_cancel(tracked);
+        pfa_free_pages(win.phys_base, pages);
         return (uint32_t)placed;
     }
-    /* warp_linmem_place_phys took the mapping's reference on the object pages,
-     * so a slot decommit at teardown (exit/trap without an unmap) cannot free
-     * them out from under the xfer-buffer owner. Released in
-     * warp_xfer_buffer_unmap. */
-    warp_overlay_map_set(tracked, track_id, (uint32_t)placed, window);
+    uint8_t* linmem_base = ctx->module->getLinearMemoryRegion(0, 0);
+    uint64_t user_root = paging_get_current_root_table();
+    if (user_root == paging_get_root_table())
+        user_root = 0;
+    ksync_spinlock_lock(&g_overlay_lock);
+    tracked->overlay_id = track_id;
+    tracked->offset = (uint32_t)placed;
+    tracked->size = window;
+    tracked->context_id = context_id;
+    tracked->buffer_id = buffer_id;
+    tracked->borrow_id = 0;
+    tracked->owner_epoch = win.owner_epoch;
+    tracked->pages = (uint32_t)pages;
+    tracked->phys_base = win.phys_base;
+    tracked->slot_va = addr_cast(uint64_t, linmem_base) + (uint64_t)placed;
+    tracked->user_va =
+        WARP_R3_LINMEM_BASE + (addr_cast(uint64_t, linmem_base) & 0xFFFULL) + (uint64_t)placed;
+    tracked->user_root = user_root;
+    ksync_spinlock_unlock(&g_overlay_lock);
+    /* The placement holds its own references now; drop the one that covered
+     * the gap between the authority check and the placement. */
+    pfa_free_pages(win.phys_base, pages);
+    /* A release that ran while the window was being placed found nothing to
+     * detach; it is recorded now, so the re-check below sees it. */
+    wasm_xfer_windows_revoked(buffer_id);
+    WarpOverlayMap still;
+    if (!warp_overlay_map_find(ctx->pid, track_id, &still))
+        return (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
     return (uint32_t)placed;
 }
 
-/* Tear an xfer-buffer overlay window down. This is a MAPPING teardown: it clears
- * the overlay PTEs and drops the phys refcount that warp_xfer_buffer_map took
- * (pfa_free_pages here is that pin release, NOT the object's owning free — the
- * object's backing is freed by its owner on release/reap). Clearing the PTEs
- * means a later slot decommit (paging_virt_to_phys) sees nothing to free; the pin
- * release balances the map-time pin so the object refcount returns to just the
- * owner's. Returns 0 when there was nothing mapped. */
+/* Tear an xfer-buffer overlay window down (warp_xfer_window_detach_locked): the
+ * guest's range is ordinary zeroed linear memory again in both aliases, and the
+ * window's frame references are dropped -- a mapping teardown, not the object's
+ * owning free, which its owner does on release/reap. Returns 0, also when
+ * nothing was mapped; WASMOS_ERR_XFER_BUFFER_INTERNAL when a page could not be
+ * re-committed and was left unmapped, in which case the teardown still
+ * completed and a retry finds nothing to do. */
 static uint32_t warp_xfer_buffer_unmap(uint32_t buffer_id, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     if (!ctx || (int32_t)buffer_id <= 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     uint32_t track_id = WARP_XFER_TRACK_ID(buffer_id);
-    WarpOverlayMap found;
-    if (!warp_overlay_map_find(ctx->pid, track_id, &found))
-        return 0;
-    const WarpOverlayMap* slot = &found;
-    uint64_t pages = ((uint64_t)slot->size + 0xFFFULL) / 0x1000ULL;
-    uint8_t* base = warp_linear_mem_window(ctx, slot->offset, slot->size);
-    /* Teardown is not retried: every step below runs to the end whatever fails,
-     * and the window is untracked afterwards. A retry would unmap the frames
-     * re-committed here without freeing them, and a pin kept after the buffer's
-     * frames left the slot would outlive the process, since the slot decommit
-     * at exit no longer finds them. */
     uint32_t status = 0;
-    if (base) {
-        uint64_t virt = addr_cast(uint64_t, base);
-        for (uint64_t i = 0; i < pages; ++i) {
-            uint64_t page_virt = virt + i * 0x1000ULL;
-            (void)paging_unmap_4k(page_virt);
-            /* Slot-backed linmem: warp_linmem_place_phys FREED this page's own
-             * frame when it installed the shared one, so unmapping without
-             * putting a frame back leaves a page that linear memory still counts
-             * as COMMITTED with nothing behind it. Every later walk of the
-             * committed range then fails -- warp_mem_ring3_map_linmem reports
-             * "committed page has no frame" and refuses to publish the ring-3
-             * window, which breaks the next overlay map and every sync after it.
-             *
-             * The page's former contents are gone either way (place_phys freed
-             * the frame), so a fresh zeroed frame is the only thing that can be
-             * restored, and it is what a freshly committed page reads as anyway.
-             *
-             * Direct-mapped linmem keeps its frame -- the VA IS the frame -- so
-             * committing over it would replace live guest memory. */
-            if (linmem_slot_contains(page_virt) && linmem_slot_commit(page_virt, 0, 1) != 0) {
-                klog_write("[warp] xfer unmap: slot page re-commit failed\n");
+    ksync_spinlock_lock(&g_overlay_lock);
+    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
+        WarpOverlayMap* slot = &g_warp_overlay_maps[i];
+        if (slot->valid && slot->pid == ctx->pid && slot->overlay_id == track_id) {
+            if (slot->phys_base != 0 && warp_xfer_window_detach_locked(slot) != 0) {
                 status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
             }
+            slot->valid = 0;
+            break;
         }
     }
-#ifdef WASMOS_WASM_RUNTIME_WARP
-    /* The ring-3 alias of the window still points at the buffer's frames:
-     * whole-window publication is incremental and only maps pages past the
-     * last published count, so it never revisits this range. Detach the range
-     * itself, which replaces or removes each user PTE on every CPU, so the
-     * guest stops reaching the buffer before the pin below is dropped. */
-    if (base && warp_ring3_detach_user_range(ctx, slot->offset, slot->size) != 0) {
-        klog_write("[warp] xfer unmap: ring-3 window page left unmapped\n");
-        status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
-    }
-#endif
-    /* Release the map-time pin. Re-resolve the object's phys from the still-owned
-     * buffer; if it cannot be resolved (already released), skip — the object free
-     * path already balanced the refcount. */
-    uint32_t context_id = 0;
-    xfer_buffer_t buf;
-    if (warp_current_context_id(&context_id) == 0 &&
-        xfer_buffer_describe(buffer_id, BUFFER_KIND_TRANSFER, context_id, &buf) ==
-            WASMOS_ERR_NONE) {
-        uint64_t phys_base = xfer_buffer_object_phys(&buf);
-        if (phys_base != 0 && (phys_base & 0xFFFULL) == 0) {
-            pfa_free_pages(phys_base, pages);
-        }
-    }
-    warp_overlay_map_untrack(ctx->pid, track_id);
+    ksync_spinlock_unlock(&g_overlay_lock);
+    if (status != 0)
+        klog_write("[warp] xfer unmap: a window page was left unmapped\n");
     return status;
 }
 

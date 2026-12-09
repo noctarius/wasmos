@@ -1995,6 +1995,136 @@ static void test_check_lent(test_stats_t* stats) {
           "check_lent: a released or never-issued buffer");
 }
 
+/* Pages the platform stub has pinned so far (stubs_xfer_buffer_platform.c). */
+extern uint64_t g_stub_pinned_pages;
+
+/* Every buffer id the revoke hook was handed, in order. */
+static uint32_t g_revoked[8];
+static uint32_t g_revoked_count;
+
+static void record_revoked(uint32_t buffer_id) {
+    if (g_revoked_count < sizeof(g_revoked) / sizeof(g_revoked[0])) {
+        g_revoked[g_revoked_count] = buffer_id;
+    }
+    g_revoked_count++;
+}
+
+/* A CPU mapping is authorized and pinned in one step, and every way it can lose
+ * its authority -- release, ownership transfer, unborrow, context teardown --
+ * tells the revoke hook which object to re-check, after which the authority
+ * check answers 0 for good.
+ * Regression: #440 -- a release left the owner's mapping on frames the
+ * allocator handed to the next acquirer; nothing told the runtime to detach. */
+static void test_cpu_mapping_authority_and_revoke_hook(test_stats_t* stats) {
+    xfer_buffer_owner_t owner = {0};
+    xfer_buffer_borrow_t borrow = {0};
+    xfer_buffer_cpu_window_t win = {0};
+
+    xfer_buffer_set_revoke_hook(record_revoked);
+    g_revoked_count = 0;
+
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 90u, 5000u, &owner) == 0,
+          "cpu: setup owner object");
+    const uint32_t id = owner.buffer.buffer_id;
+    uint64_t pinned = g_stub_pinned_pages;
+    check(stats,
+          xfer_buffer_cpu_pin(id, 0u, 90u, &win) == WASMOS_ERR_NONE &&
+              win.phys_base == xfer_buffer_object_phys(&owner.buffer) &&
+              win.rights == (BUFFER_BORROW_READ | BUFFER_BORROW_WRITE),
+          "cpu: the owner pins its object with read/write rights");
+    const uint32_t epoch = win.owner_epoch;
+    check(
+        stats, g_stub_pinned_pages - pinned == 2u, "cpu: the pin covers every page of the object");
+    pinned = g_stub_pinned_pages;
+    check(stats,
+          xfer_buffer_cpu_pin(id, 0u, 91u, &win) == WASMOS_ERR_XFER_BUFFER_NOT_OWNER &&
+              g_stub_pinned_pages == pinned,
+          "cpu: a non-owner cannot pin as owner, and nothing is pinned");
+    check(stats,
+          xfer_buffer_cpu_pin(id, 0u, 90u, NULL) == WASMOS_ERR_XFER_BUFFER_NULL_ARG,
+          "cpu: a NULL out is refused");
+
+    check(stats,
+          xfer_buffer_borrow(&owner, 91u, BUFFER_BORROW_READ, &borrow) == 0,
+          "cpu: setup read borrow");
+    check(stats,
+          xfer_buffer_cpu_pin(id, borrow.borrow_id, 91u, &win) == WASMOS_ERR_NONE &&
+              win.rights == BUFFER_BORROW_READ,
+          "cpu: the borrower pins through its borrow with the borrow's rights");
+    check(stats,
+          xfer_buffer_cpu_pin(id, borrow.borrow_id, 92u, &win) ==
+              WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW,
+          "cpu: a context that does not hold the borrow cannot use it");
+    check(stats,
+          xfer_buffer_cpu_authorized(id, borrow.borrow_id, 0u, 91u) == 1,
+          "cpu: the borrow mapping is authorized while the borrow is active");
+
+    check(stats, xfer_buffer_unborrow(&borrow) == 0, "cpu: the lender unborrows");
+    check(stats,
+          g_revoked_count == 1u && g_revoked[0] == id,
+          "cpu: unborrow tells the hook which object to re-check");
+    check(stats,
+          xfer_buffer_cpu_authorized(id, borrow.borrow_id, 0u, 91u) == 0 &&
+              xfer_buffer_cpu_authorized(id, 0u, epoch, 90u) == 1,
+          "cpu: unborrow ends the borrow mapping's authority, not the owner's");
+
+    check(stats,
+          xfer_buffer_transfer_ownership(&owner, 93u) == 0,
+          "cpu: ownership moves to another context");
+    check(stats,
+          g_revoked_count == 2u && g_revoked[1] == id &&
+              xfer_buffer_cpu_authorized(id, 0u, epoch, 90u) == 0 &&
+              xfer_buffer_cpu_authorized(id, 0u, epoch + 1u, 93u) == 1,
+          "cpu: a transfer ends the previous owner's authority and tells the hook");
+
+    xfer_buffer_owner_t moved = {owner.buffer, 93u};
+    check(stats, xfer_buffer_release_owned(&moved) == 0, "cpu: the new owner releases");
+    check(stats,
+          g_revoked_count == 3u && g_revoked[2] == id &&
+              xfer_buffer_cpu_authorized(id, 0u, epoch + 1u, 93u) == 0,
+          "cpu: a release ends the owner mapping's authority and tells the hook");
+    check(stats,
+          xfer_buffer_cpu_pin(id, 0u, 93u, &win) == WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
+          "cpu: a released object can no longer be pinned");
+
+    check(stats,
+          xfer_buffer_release_owned(&moved) != 0 && g_revoked_count == 3u,
+          "cpu: a refused release does not call the hook");
+
+    /* Regression: an owner window outlived a transfer away and back when both
+     * transfers completed before the first revoke hook ran: the owner check
+     * alone saw the original owner again. */
+    xfer_buffer_owner_t a = {0};
+    xfer_buffer_cpu_window_t a_win = {0};
+    check(stats,
+          xfer_buffer_acquire(BUFFER_KIND_TRANSFER, 95u, 64u, &a) == 0 &&
+              xfer_buffer_cpu_pin(a.buffer.buffer_id, 0u, 95u, &a_win) == WASMOS_ERR_NONE,
+          "cpu: setup an owner window for the round trip");
+    xfer_buffer_owner_t b = {a.buffer, 96u};
+    check(stats,
+          xfer_buffer_transfer_ownership(&a, 96u) == 0 &&
+              xfer_buffer_transfer_ownership(&b, 95u) == 0,
+          "cpu: ownership goes away and comes back");
+    check(stats,
+          xfer_buffer_cpu_authorized(a.buffer.buffer_id, 0u, a_win.owner_epoch, 95u) == 0,
+          "cpu: a window from before the round trip is not the owner's any more");
+    xfer_buffer_cpu_window_t again = {0};
+    check(stats,
+          xfer_buffer_cpu_pin(a.buffer.buffer_id, 0u, 95u, &again) == WASMOS_ERR_NONE &&
+              xfer_buffer_cpu_authorized(a.buffer.buffer_id, 0u, again.owner_epoch, 95u) == 1,
+          "cpu: a window mapped after the round trip is");
+    check(stats, xfer_buffer_release_owned(&a) == 0, "cpu: release the round-trip object");
+
+    g_revoked_count = 0;
+    xfer_buffer_drop_context(94u);
+    check(stats,
+          g_revoked_count == 1u && g_revoked[0] == 0u,
+          "cpu: a context teardown asks the hook to re-check every object");
+
+    xfer_buffer_set_revoke_hook(NULL);
+}
+
 int main(void) {
     test_stats_t stats = {0};
 
@@ -2033,6 +2163,7 @@ int main(void) {
     test_negative_handle_and_zero_context_cases(&stats);
     test_stale_handle_and_identity_cases(&stats);
     test_copy_range_contract(&stats);
+    test_cpu_mapping_authority_and_revoke_hook(&stats);
 
     printf("test_xfer_buffer_object: %u passed, %u failed\n", stats.passed, stats.failed);
     return stats.failed == 0 ? 0 : 1;

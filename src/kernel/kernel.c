@@ -5,6 +5,7 @@
 #include "memory.h"
 #include "memory_service.h"
 #include "process.h"
+#include "xfer_buffer.h"
 #include "process_manager.h"
 #include "serial.h"
 #include "klog.h"
@@ -311,6 +312,9 @@ void kmain(boot_info_t* boot_info) {
     wasm3_link_init(boot_info);
     klog_write("[kernel] wasm3 init on-demand\n");
 #endif
+    /* Before any process can map a transfer buffer: a release, unborrow or
+     * teardown must reach the runtime that holds the guest windows. */
+    xfer_buffer_set_revoke_hook(wasm_xfer_windows_revoked);
     klog_write("[kernel] boot_info shadow active\n");
     kernel_publish_boot_partition(boot_info);
 

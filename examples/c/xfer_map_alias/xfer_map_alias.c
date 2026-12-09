@@ -129,6 +129,54 @@ static void check_unmap_detaches(int32_t bid, uint8_t* mapped) {
     }
 }
 
+/* Releasing a buffer that is still mapped detaches the window first: afterwards
+ * the window shows neither the released buffer's bytes nor those of the next
+ * buffer acquired, which may be handed the same frames.
+ *
+ * Regression: #440 -- release tore the object down but not the window. On
+ * wasm3 the map holds no frame reference, so the frames went back to the
+ * allocator while the guest still reached them; on WARP the window kept
+ * aliasing the released buffer until the process exited. */
+#define PATTERN_RELEASED 0x3C
+#define PATTERN_NEXT_OWNER 0xE1
+
+static void check_release_detaches(void) {
+    int32_t bid = wasmos_xfer_buffer_acquire(PROBE_BYTES);
+    if (bid <= 0) {
+        printf("[test] xfer release acquire failed rc=%d\n", (int)bid);
+        return;
+    }
+    int32_t off = wasmos_xfer_buffer_map(bid);
+    if (off < 0) {
+        printf("[test] xfer release map failed rc=%d\n", (int)off);
+        (void)wasmos_xfer_buffer_release(bid);
+        return;
+    }
+    uint8_t* mapped = addr_cast(uint8_t*, off);
+    fill(mapped, PATTERN_RELEASED, PROBE_BYTES);
+    int32_t rc = wasmos_xfer_buffer_release(bid);
+    if (rc != 0) {
+        printf("[test] xfer release failed rc=%d\n", (int)rc);
+        return;
+    }
+    int32_t next = wasmos_xfer_buffer_acquire(PROBE_BYTES);
+    if (next > 0) {
+        uint8_t src[PROBE_BYTES];
+        fill(src, PATTERN_NEXT_OWNER, PROBE_BYTES);
+        (void)wasmos_xfer_buffer_write(next, src, PROBE_BYTES, 0);
+    }
+    if (all_equal(mapped, PATTERN_RELEASED, PROBE_BYTES)) {
+        printf("[test] xfer release LEAVES window on the released buffer\n");
+    } else if (all_equal(mapped, PATTERN_NEXT_OWNER, PROBE_BYTES)) {
+        printf("[test] xfer release LEAVES window on the next owner's frames\n");
+    } else {
+        putsn("[test] xfer release detaches ok\n", 32);
+    }
+    if (next > 0) {
+        (void)wasmos_xfer_buffer_release(next);
+    }
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -213,6 +261,9 @@ int main(int argc, char** argv) {
     check_unmap_detaches(bid, mapped);
 
     (void)wasmos_xfer_buffer_release(bid);
+
+    check_release_detaches();
+
     putsn("[test] xfer map alias done\n", 27);
     return 0;
 }

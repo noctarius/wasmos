@@ -209,7 +209,8 @@ func BufferBorrow(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
 // OWNER releases buffer `buffer_id` of `kind` (only BUFFER_KIND_TRANSFER
 // supported), dropping its acquisition and backing; caller must be the owning
-// context. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
+// context. A window the caller still has mapped (xfer_buffer_map) is detached
+// as by xfer_buffer_unmap before the backing can be reused. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
 // WASMOS_ERR_XFER_BUFFER_* code (INVALID_KIND, NOT_FOUND, INVALID_CONTEXT, NO_ACCESS).
 //go:wasmimport wasmos buffer_release
 func BufferRelease(a0 int32, a1 int32) int32
@@ -568,8 +569,10 @@ func ProcInfoStats(a0 int32, a1 int32, a2 int32, a3 int32, a4 int32) int32
 func XferBufferBorrow(a0 int32, a1 int32, a2 int32) int32
 
 // Owner-only release of transfer buffer `buffer_id`, dropping the owner's
-// acquisition and its backing. Returns WASMOS_ERR_NONE (0) on success, otherwise
-// a negative WASMOS_ERR_XFER_BUFFER_* code.
+// acquisition and its backing. A window the caller still has mapped
+// (xfer_buffer_map) is detached as by xfer_buffer_unmap before the backing can
+// be reused. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
+// WASMOS_ERR_XFER_BUFFER_* code.
 //go:wasmimport wasmos xfer_buffer_release
 func XferBufferRelease(a0 int32) int32
 
@@ -857,8 +860,10 @@ func BlockBufferMap() int32
 // (zero-copy, same pinned-window baseline as block_buffer_map). Returns the
 // linmem byte offset (>= 0) of the mapping; the buffer's bytes are then directly
 // addressable at that offset for the socket-ring fast path. Idempotent per
-// buffer_id. unmap tears the window down; always unmap before releasing the
-// buffer so the linmem window never outlives its backing. Negative on failure.
+// buffer_id. unmap tears the window down. The window never outlives the
+// caller's ownership: a release, an ownership transfer or the process's exit
+// detaches it first, on every CPU, exactly as unmap does, and the buffer's
+// frames are freed only after that. Negative on failure.
 //go:wasmimport wasmos xfer_buffer_map
 func XferBufferMap(a0 int32) int32
 

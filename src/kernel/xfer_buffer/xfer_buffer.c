@@ -33,6 +33,9 @@ typedef struct {
     uint32_t buffer_id;
     uint32_t size_bytes;
     uint32_t owner_context_id;
+    /* Bumped by every ownership transfer, so an owner window mapped before a
+     * transfer away and back does not pass as the current owner's. */
+    uint32_t owner_epoch;
     uint64_t phys_base;
     uint8_t dma_active;
     uint32_t dma_offset;
@@ -69,6 +72,17 @@ static uint32_t g_next_borrow_id = 1u;
  * *_locked cores and helpers assume it is already held. Zero-initialized state
  * (== unlocked) is a valid starting value, so no explicit init is required. */
 static ksync_spinlock_t g_xfer_lock;
+
+/* Detaches CPU mappings that lost their authority (xfer_buffer_set_revoke_hook).
+ * Read without the lock: it is set once during bring-up, before any mapping. */
+static xfer_buffer_revoke_hook_t g_revoke_hook;
+
+static void notify_revoked(uint32_t buffer_id) {
+    xfer_buffer_revoke_hook_t hook = __atomic_load_n(&g_revoke_hook, __ATOMIC_ACQUIRE);
+    if (hook) {
+        hook(buffer_id);
+    }
+}
 
 static int registry_init_once(void) {
     if (g_initialized) {
@@ -490,6 +504,7 @@ static int xfer_buffer_acquire_locked(uint32_t kind, uint32_t owner_context_id,
     slot->buffer_id = g_next_buffer_id++;
     slot->size_bytes = size;
     slot->owner_context_id = owner_context_id;
+    slot->owner_epoch = 0u;
     slot->phys_base = phys_base;
     slot->dma_active = 0u;
     slot->dma_offset = 0u;
@@ -581,6 +596,7 @@ static int xfer_buffer_transfer_ownership_locked(const xfer_buffer_owner_t* curr
         return WASMOS_ERR_XFER_BUFFER_ACTIVE_BORROWS;
     }
     slot->owner_context_id = new_owner_context_id;
+    slot->owner_epoch++;
     return WASMOS_ERR_NONE;
 }
 
@@ -1002,10 +1018,16 @@ int xfer_buffer_get_owned(const xfer_buffer_t* buffer, uint32_t context_id,
     return rc;
 }
 
+/* Release, transfer, unborrow and drop_context notify the revoke hook after
+ * dropping the lock: the hook edits page tables and shoots TLBs down, and a
+ * mapping's own frame reference keeps the frames alive until it has. */
 int xfer_buffer_release_owned(const xfer_buffer_owner_t* owner) {
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = xfer_buffer_release_owned_locked(owner);
     ksync_spinlock_unlock(&g_xfer_lock);
+    if (rc == WASMOS_ERR_NONE) {
+        notify_revoked(owner->buffer.buffer_id);
+    }
     return rc;
 }
 
@@ -1014,6 +1036,9 @@ int xfer_buffer_transfer_ownership(const xfer_buffer_owner_t* current_owner,
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = xfer_buffer_transfer_ownership_locked(current_owner, new_owner_context_id);
     ksync_spinlock_unlock(&g_xfer_lock);
+    if (rc == WASMOS_ERR_NONE) {
+        notify_revoked(current_owner->buffer.buffer_id);
+    }
     return rc;
 }
 
@@ -1037,6 +1062,9 @@ int xfer_buffer_unborrow(const xfer_buffer_borrow_t* borrow) {
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = xfer_buffer_unborrow_locked(borrow);
     ksync_spinlock_unlock(&g_xfer_lock);
+    if (rc == WASMOS_ERR_NONE) {
+        notify_revoked(borrow->buffer.buffer_id);
+    }
     return rc;
 }
 
@@ -1125,6 +1153,87 @@ void xfer_buffer_drop_context(uint32_t context_id) {
     ksync_spinlock_lock(&g_xfer_lock);
     xfer_buffer_drop_context_locked(context_id);
     ksync_spinlock_unlock(&g_xfer_lock);
+    if (context_id != 0u) {
+        notify_revoked(0u);
+    }
+}
+
+/* The authority a CPU mapping was taken under, re-checked: the object alive and
+ * owned by the context (borrow_id 0) in the ownership epoch the mapping
+ * recorded, or the borrow active, held by the context and over that object.
+ * check_epoch is 0 when the mapping is being taken and has no epoch yet.
+ * Reports the object; NULL when the authority is gone. */
+static object_slot_t* cpu_authority_locked(uint32_t buffer_id, uint32_t borrow_id,
+                                           uint32_t context_id, int check_epoch,
+                                           uint32_t owner_epoch, uint32_t* out_rights,
+                                           int* out_rc) {
+    object_slot_t* object = object_find_by_id(buffer_id);
+    if (!object) {
+        *out_rc = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+        return 0;
+    }
+    if (borrow_id == 0u) {
+        if (object->owner_context_id != context_id ||
+            (check_epoch && object->owner_epoch != owner_epoch)) {
+            *out_rc = WASMOS_ERR_XFER_BUFFER_NOT_OWNER;
+            return 0;
+        }
+        *out_rights = BUFFER_BORROW_READ | BUFFER_BORROW_WRITE;
+        return object;
+    }
+    borrow_slot_t* borrow = borrow_find(borrow_id);
+    if (!borrow || borrow->buffer_id != buffer_id || borrow->borrower_context_id != context_id) {
+        *out_rc = WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
+        return 0;
+    }
+    *out_rights = borrow->flags;
+    return object;
+}
+
+int xfer_buffer_cpu_pin(uint32_t buffer_id, uint32_t borrow_id, uint32_t context_id,
+                        xfer_buffer_cpu_window_t* out) {
+    if (!out) {
+        return WASMOS_ERR_XFER_BUFFER_NULL_ARG;
+    }
+    ksync_spinlock_lock(&g_xfer_lock);
+    int rc = WASMOS_ERR_NONE;
+    uint32_t rights = 0u;
+    object_slot_t* object =
+        cpu_authority_locked(buffer_id, borrow_id, context_id, 0, 0u, &rights, &rc);
+    if (object && object->kind != BUFFER_KIND_TRANSFER) {
+        rc = WASMOS_ERR_XFER_BUFFER_INVALID_KIND;
+        object = 0;
+    }
+    if (object && (object->phys_base == 0u || (object->phys_base & (XFER_PAGE_SIZE - 1u)) != 0u ||
+                   object->size_bytes == 0u)) {
+        rc = WASMOS_ERR_XFER_BUFFER_NO_BACKING;
+        object = 0;
+    }
+    if (object) {
+        uint64_t pages = ((uint64_t)object->size_bytes + XFER_PAGE_SIZE - 1u) / XFER_PAGE_SIZE;
+        pfa_pin_pages(object->phys_base, pages);
+        out->phys_base = object->phys_base;
+        out->size_bytes = object->size_bytes;
+        out->rights = rights;
+        out->owner_epoch = object->owner_epoch;
+    }
+    ksync_spinlock_unlock(&g_xfer_lock);
+    return rc;
+}
+
+int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t owner_epoch,
+                               uint32_t context_id) {
+    ksync_spinlock_lock(&g_xfer_lock);
+    int rc = WASMOS_ERR_NONE;
+    uint32_t rights = 0u;
+    int authorized =
+        cpu_authority_locked(buffer_id, borrow_id, context_id, 1, owner_epoch, &rights, &rc) != 0;
+    ksync_spinlock_unlock(&g_xfer_lock);
+    return authorized;
+}
+
+void xfer_buffer_set_revoke_hook(xfer_buffer_revoke_hook_t hook) {
+    __atomic_store_n(&g_revoke_hook, hook, __ATOMIC_RELEASE);
 }
 
 uint64_t xfer_buffer_object_phys(const xfer_buffer_t* buffer) {

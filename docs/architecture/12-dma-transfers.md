@@ -192,8 +192,10 @@ goes; they die with the address space.
 
 A native service's borrowed mapping follows the same rule with one difference:
 the service runs in ring 0, so a page it may still read is never left unmapped.
-Its detach maps freshly zeroed frames in place of the object's (the slot owns
-them until the service unmaps), then drops the object's reference. The service
+Its detach maps zeroed frames in place of the object's -- frames reserved
+when the mapping was made for a writable mapping, a shared zero page mapped
+read-only for a read-only one -- so a revoke allocates nothing and cannot fail,
+then drops the object's reference. The service
 keeps a valid pointer that reads zeros, never frames the allocator handed out
 again.
 

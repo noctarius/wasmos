@@ -243,6 +243,10 @@ int main(int argc, char** argv) {
                     break;
                 }
                 (void)wasmos_ipc_select_wait_timeout(wait_set, DRAIN_POLL_MS);
+                /* A notification still queued (RX, EOF) would make every wait
+                 * return at once; nothing here needs it, so drop it. */
+                while (wasmos_ipc_drain(reply_ep) > 0) {
+                }
             }
         }
         return 0;

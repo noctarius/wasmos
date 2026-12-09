@@ -903,6 +903,13 @@ uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
 }
 
 /* paging_virt_to_phys_in_root against the executing CPU's live CR3. */
+/* x86_64 replaces a present entry in place (paging_map_4k_in_root), so a remap
+ * never leaves a translation gap to wait out. */
+int paging_fault_retry_after_remap(uint64_t virt) {
+    (void)virt;
+    return 0;
+}
+
 uint64_t paging_virt_to_phys(uint64_t virt) {
     return paging_virt_to_phys_in_root(0, virt);
 }

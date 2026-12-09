@@ -42,6 +42,9 @@
  * paging. Lookups (paging_virt_to_phys*) read without it: tables are only ever
  * installed under it, never freed while shared. */
 static ksync_spinlock_t g_paging_lock;
+/* Odd while a live leaf entry is between its break and its make; written only
+ * under g_paging_lock, read locklessly by paging_fault_retry_after_remap. */
+static uint32_t g_bbm_seq;
 
 #define ENTRIES_PER_TABLE 512u
 #define PAGE_SIZE_4K 0x1000ULL
@@ -735,13 +738,34 @@ static int paging_map_4k_in_root_locked(uint64_t root_table, uint64_t virt, uint
     uint64_t attrs = virt_is_lower(virt) ? ttbr0_leaf_attrs(flags) : leaf_attrs(flags);
     uint64_t desc = (phys & DESC_OA_MASK) | attrs | DESC_PAGE;
     if (*pte & DESC_VALID) {
-        /* Remap of a live page: break before make. */
+        /* Remap of a live page: break before make (ARM ARM D8.16.1). Another
+         * CPU that touches the page between the two takes a translation fault;
+         * g_bbm_seq is odd for exactly that span, so the fault handler can wait
+         * it out and retry (paging_fault_retry_after_remap). */
+        __atomic_fetch_add(&g_bbm_seq, 1u, __ATOMIC_ACQ_REL);
         *pte = 0;
         tlb_invalidate_page(virt);
+        *pte = desc;
+        table_store_barrier();
+        __atomic_fetch_add(&g_bbm_seq, 1u, __ATOMIC_RELEASE);
+        return 0;
     }
     *pte = desc;
     table_store_barrier();
     return 0;
+}
+
+/* A remap that has not finished after this many polls is not a remap: the
+ * writer holds g_paging_lock with interrupts off for a few stores. */
+#define BBM_WAIT_POLLS (1u << 24)
+
+int paging_fault_retry_after_remap(uint64_t virt) {
+    for (uint32_t polls = 0; (__atomic_load_n(&g_bbm_seq, __ATOMIC_ACQUIRE) & 1u) != 0u; ++polls) {
+        if (polls >= BBM_WAIT_POLLS) {
+            return 0;
+        }
+    }
+    return paging_virt_to_phys(virt) != 0u;
 }
 
 int paging_map_4k_in_root(uint64_t root_table, uint64_t virt, uint64_t phys, uint64_t flags) {

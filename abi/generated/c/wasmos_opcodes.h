@@ -1602,6 +1602,55 @@ enum {
     KEYRING_IPC_ERROR = 0x12FF,
 };
 
+/* audio (0x1300..0x13FF) */
+enum {
+    /* Open a playback stream. The caller owns a transfer buffer holding an
+     * audio_stream_open_v1_t and has lent READ to the service:
+     * arg0=buffer_id arg1=offset arg2=size. The descriptor names the
+     * stream's format and the caller-owned stream ring, lent READ|WRITE.
+     * The answer is AUDIO_IPC_RESP with arg1 = stream id and arg2 = period
+     * bytes in the stream's format; it may come after other requests.
+     */
+    AUDIO_IPC_OPEN_REQ = 0x1300,
+    /* Start playing stream arg0 from its ring. */
+    AUDIO_IPC_START_REQ = 0x1301,
+    /* Stop playing stream arg0; its ring keeps what was not played. */
+    AUDIO_IPC_STOP_REQ = 0x1302,
+    /* Close stream arg0; the service stops reading its ring. */
+    AUDIO_IPC_CLOSE_REQ = 0x1303,
+    /* Set the master volume to arg0, 0..65536 (Q16, 65536 = unity). */
+    AUDIO_IPC_SET_VOLUME_REQ = 0x1304,
+    /* Service -> app: stream arg0's ring has room again; the producer writes more. */
+    AUDIO_IPC_SPACE = 0x1340,
+    /* arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. */
+    AUDIO_IPC_RESP = 0x1380,
+    /* arg0 = packed WASMOS_ERR_AUDIO_* code. */
+    AUDIO_IPC_ERROR = 0x13FF,
+};
+
+/* pcm (0x1400..0x14FF) */
+enum {
+    /* Open the device's output stream. The caller owns a transfer buffer
+     * holding a pcm_stream_open_v1_t and has lent READ to the driver:
+     * arg0=buffer_id arg1=offset arg2=size. The descriptor names the
+     * caller-owned device ring, lent READ|WRITE. The answer is PCM_IPC_RESP
+     * with arg1 = stream id and arg2 = the period bytes in force.
+     */
+    PCM_IPC_OPEN_REQ = 0x1400,
+    /* Start the device playing stream arg0. */
+    PCM_IPC_START_REQ = 0x1401,
+    /* Stop the device playing stream arg0. */
+    PCM_IPC_STOP_REQ = 0x1402,
+    /* Close stream arg0; the driver stops reading the device ring. */
+    PCM_IPC_CLOSE_REQ = 0x1403,
+    /* Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running. */
+    PCM_IPC_PERIOD = 0x1440,
+    /* arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. */
+    PCM_IPC_RESP = 0x1480,
+    /* arg0 = packed WASMOS_ERR_AUDIO_* code. */
+    PCM_IPC_ERROR = 0x14FF,
+};
+
 /* Subsystem ids for wasmos_opcode_name(). */
 enum {
     WASMOS_OPCODE_SUBSYS_CHARDEV = 0,
@@ -1632,6 +1681,8 @@ enum {
     WASMOS_OPCODE_SUBSYS_SUPERVISOR = 25,
     WASMOS_OPCODE_SUBSYS_DISPLAY = 26,
     WASMOS_OPCODE_SUBSYS_KEYRING = 27,
+    WASMOS_OPCODE_SUBSYS_AUDIO = 28,
+    WASMOS_OPCODE_SUBSYS_PCM = 29,
 };
 
 /* Opcode -> symbol name within a subsystem (diagnostics/logging). Pass the
@@ -2017,6 +2068,29 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1204: return "KEYRING_IPC_DISALLOW_REQ";
         case 0x1280: return "KEYRING_IPC_RESP";
         case 0x12FF: return "KEYRING_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_AUDIO:
+        switch (type) {
+        case 0x1300: return "AUDIO_IPC_OPEN_REQ";
+        case 0x1301: return "AUDIO_IPC_START_REQ";
+        case 0x1302: return "AUDIO_IPC_STOP_REQ";
+        case 0x1303: return "AUDIO_IPC_CLOSE_REQ";
+        case 0x1304: return "AUDIO_IPC_SET_VOLUME_REQ";
+        case 0x1340: return "AUDIO_IPC_SPACE";
+        case 0x1380: return "AUDIO_IPC_RESP";
+        case 0x13FF: return "AUDIO_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_PCM:
+        switch (type) {
+        case 0x1400: return "PCM_IPC_OPEN_REQ";
+        case 0x1401: return "PCM_IPC_START_REQ";
+        case 0x1402: return "PCM_IPC_STOP_REQ";
+        case 0x1403: return "PCM_IPC_CLOSE_REQ";
+        case 0x1440: return "PCM_IPC_PERIOD";
+        case 0x1480: return "PCM_IPC_RESP";
+        case 0x14FF: return "PCM_IPC_ERROR";
         default: return "UNKNOWN";
         }
     default: return "UNKNOWN";

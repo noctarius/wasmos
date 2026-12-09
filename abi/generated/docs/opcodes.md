@@ -411,3 +411,28 @@ endpoint-scoped and may repeat across subsystems.
 | `KEYRING_IPC_DISALLOW_REQ` | 0x1204 | req | Withdraw an allowed package: the payload is hex digits (8 to 128) starting its digest, carried as for KEYRING_IPC_REMOVE_KEY_REQ. Requires keyring.admin. The digest is withdrawn from the kernel and allow.lst rewritten before the answer.  |
 | `KEYRING_IPC_RESP` | 0x1280 | resp | arg0 = 0: the change is in force and recorded; the payload buffer is the caller's again. |
 | `KEYRING_IPC_ERROR` | 0x12FF | error | arg0 = packed WASMOS_ERR_KEYRING_* code, or the kernel's WASMOS_ERR_KERNEL_* refusal; the payload buffer is the caller's again. |
+
+## audio (0x1300–0x13FF)
+
+| Opcode | Value | Kind | Description |
+|---|---|---|---|
+| `AUDIO_IPC_OPEN_REQ` | 0x1300 | req | Open a playback stream. The caller owns a transfer buffer holding an audio_stream_open_v1_t and has lent READ to the service: arg0=buffer_id arg1=offset arg2=size. The descriptor names the stream's format and the caller-owned stream ring, lent READ\|WRITE. The answer is AUDIO_IPC_RESP with arg1 = stream id and arg2 = period bytes in the stream's format; it may come after other requests.  |
+| `AUDIO_IPC_START_REQ` | 0x1301 | req | Start playing stream arg0 from its ring. |
+| `AUDIO_IPC_STOP_REQ` | 0x1302 | req | Stop playing stream arg0; its ring keeps what was not played. |
+| `AUDIO_IPC_CLOSE_REQ` | 0x1303 | req | Close stream arg0; the service stops reading its ring. |
+| `AUDIO_IPC_SET_VOLUME_REQ` | 0x1304 | req | Set the master volume to arg0, 0..65536 (Q16, 65536 = unity). |
+| `AUDIO_IPC_SPACE` | 0x1340 | notify | Service -> app: stream arg0's ring has room again; the producer writes more. |
+| `AUDIO_IPC_RESP` | 0x1380 | resp | arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. |
+| `AUDIO_IPC_ERROR` | 0x13FF | error | arg0 = packed WASMOS_ERR_AUDIO_* code. |
+
+## pcm (0x1400–0x14FF)
+
+| Opcode | Value | Kind | Description |
+|---|---|---|---|
+| `PCM_IPC_OPEN_REQ` | 0x1400 | req | Open the device's output stream. The caller owns a transfer buffer holding a pcm_stream_open_v1_t and has lent READ to the driver: arg0=buffer_id arg1=offset arg2=size. The descriptor names the caller-owned device ring, lent READ\|WRITE. The answer is PCM_IPC_RESP with arg1 = stream id and arg2 = the period bytes in force.  |
+| `PCM_IPC_START_REQ` | 0x1401 | req | Start the device playing stream arg0. |
+| `PCM_IPC_STOP_REQ` | 0x1402 | req | Stop the device playing stream arg0. |
+| `PCM_IPC_CLOSE_REQ` | 0x1403 | req | Close stream arg0; the driver stops reading the device ring. |
+| `PCM_IPC_PERIOD` | 0x1440 | notify | Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running. |
+| `PCM_IPC_RESP` | 0x1480 | resp | arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. |
+| `PCM_IPC_ERROR` | 0x14FF | error | arg0 = packed WASMOS_ERR_AUDIO_* code. |

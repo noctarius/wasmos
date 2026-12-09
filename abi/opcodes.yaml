@@ -1918,3 +1918,51 @@ subsystems:
           allow.lst rewritten before the answer.
       - { symbol: KEYRING_IPC_RESP, value: 0x1280, kind: resp, doc: "arg0 = 0: the change is in force and recorded; the payload buffer is the caller's again." }
       - { symbol: KEYRING_IPC_ERROR, value: 0x12ff, kind: error, doc: "arg0 = packed WASMOS_ERR_KEYRING_* code, or the kernel's WASMOS_ERR_KERNEL_* refusal; the payload buffer is the caller's again." }
+
+  # Audio (docs/architecture/39-audio.md): the app <-> audio service protocol, on
+  # the endpoint of the "audio" class. Samples travel in the app-owned stream
+  # ring, never in these messages.
+  - name: audio
+    id: 28
+    range: [0x1300, 0x13ff]
+    opcodes:
+      - symbol: AUDIO_IPC_OPEN_REQ
+        value: 0x1300
+        kind: req
+        doc: |
+          Open a playback stream. The caller owns a transfer buffer holding an
+          audio_stream_open_v1_t and has lent READ to the service:
+          arg0=buffer_id arg1=offset arg2=size. The descriptor names the
+          stream's format and the caller-owned stream ring, lent READ|WRITE.
+          The answer is AUDIO_IPC_RESP with arg1 = stream id and arg2 = period
+          bytes in the stream's format; it may come after other requests.
+      - { symbol: AUDIO_IPC_START_REQ, value: 0x1301, kind: req, doc: "Start playing stream arg0 from its ring." }
+      - { symbol: AUDIO_IPC_STOP_REQ, value: 0x1302, kind: req, doc: "Stop playing stream arg0; its ring keeps what was not played." }
+      - { symbol: AUDIO_IPC_CLOSE_REQ, value: 0x1303, kind: req, doc: "Close stream arg0; the service stops reading its ring." }
+      - { symbol: AUDIO_IPC_SET_VOLUME_REQ, value: 0x1304, kind: req, doc: "Set the master volume to arg0, 0..65536 (Q16, 65536 = unity)." }
+      - { symbol: AUDIO_IPC_SPACE, value: 0x1340, kind: notify, doc: "Service -> app: stream arg0's ring has room again; the producer writes more." }
+      - { symbol: AUDIO_IPC_RESP, value: 0x1380, kind: resp, doc: "arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes." }
+      - { symbol: AUDIO_IPC_ERROR, value: 0x13ff, kind: error, doc: "arg0 = packed WASMOS_ERR_AUDIO_* code." }
+
+  # PCM drivers (docs/architecture/39-audio.md): the audio service <-> sound
+  # driver protocol, on the endpoint of a "pcm" class instance. Only the
+  # canonical format (S16LE, stereo, 48 kHz) crosses it.
+  - name: pcm
+    id: 29
+    range: [0x1400, 0x14ff]
+    opcodes:
+      - symbol: PCM_IPC_OPEN_REQ
+        value: 0x1400
+        kind: req
+        doc: |
+          Open the device's output stream. The caller owns a transfer buffer
+          holding a pcm_stream_open_v1_t and has lent READ to the driver:
+          arg0=buffer_id arg1=offset arg2=size. The descriptor names the
+          caller-owned device ring, lent READ|WRITE. The answer is PCM_IPC_RESP
+          with arg1 = stream id and arg2 = the period bytes in force.
+      - { symbol: PCM_IPC_START_REQ, value: 0x1401, kind: req, doc: "Start the device playing stream arg0." }
+      - { symbol: PCM_IPC_STOP_REQ, value: 0x1402, kind: req, doc: "Stop the device playing stream arg0." }
+      - { symbol: PCM_IPC_CLOSE_REQ, value: 0x1403, kind: req, doc: "Close stream arg0; the driver stops reading the device ring." }
+      - { symbol: PCM_IPC_PERIOD, value: 0x1440, kind: notify, doc: "Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running." }
+      - { symbol: PCM_IPC_RESP, value: 0x1480, kind: resp, doc: "arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes." }
+      - { symbol: PCM_IPC_ERROR, value: 0x14ff, kind: error, doc: "arg0 = packed WASMOS_ERR_AUDIO_* code." }

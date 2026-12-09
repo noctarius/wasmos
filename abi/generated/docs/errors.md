@@ -501,3 +501,17 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_KEYRING_NOT_RUNNING` | -0x001C000D | no keyring service is registered: the trust utility found nothing to ask |
 | `WASMOS_ERR_KEYRING_NO_REPLY` | -0x001C000E | no answer of the keyring's kind arrived for the request |
 | `WASMOS_ERR_KEYRING_CLIENT_START` | -0x001C000F | the trust utility could not start the task that makes its request |
+
+### `audio` (domain 29) — audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_AUDIO_NO_DEVICE` | -0x001D0001 | no pcm device is present |
+| `WASMOS_ERR_AUDIO_BAD_DESCRIPTOR` | -0x001D0002 | a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer |
+| `WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT` | -0x001D0003 | the sample format, channel count or rate is not supported |
+| `WASMOS_ERR_AUDIO_BAD_RING` | -0x001D0004 | the stream ring is too small, cannot be mapped, or its header does not attach |
+| `WASMOS_ERR_AUDIO_NO_STREAM` | -0x001D0005 | no stream has that id |
+| `WASMOS_ERR_AUDIO_NOT_OWNER` | -0x001D0006 | the stream belongs to another endpoint |
+| `WASMOS_ERR_AUDIO_BAD_STATE` | -0x001D0007 | the request is not valid in the stream's current state |
+| `WASMOS_ERR_AUDIO_BUSY` | -0x001D0008 | the device already has an open stream |
+| `WASMOS_ERR_AUDIO_DEVICE_ERROR` | -0x001D0009 | the sound card refused or failed the operation |

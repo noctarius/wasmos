@@ -59,6 +59,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_SUPERVISOR = 26, /* Supervisor refusals of a request, as a SUPERVISOR_IPC_ERROR reply's arg0. A refused submission recorded no unit and spawned nothing; a refused kill killed nothing. */
     WASMOS_ERR_DOMAIN_DISPLAY = 27, /* display presenter (DISPLAY_IPC_*) failures: the virtio-gpu scanout and its flush protocol */
     WASMOS_ERR_DOMAIN_KEYRING = 28, /* keyring service failures: reading the trusted keys, offering the service, and changing the trusted keys and the package allowlist (KEYRING_IPC_*) */
+    WASMOS_ERR_DOMAIN_AUDIO = 29, /* audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -407,6 +408,15 @@ enum {
     WASMOS_ERR_KEYRING_NOT_RUNNING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 13), /* no keyring service is registered: the trust utility found nothing to ask */
     WASMOS_ERR_KEYRING_NO_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 14), /* no answer of the keyring's kind arrived for the request */
     WASMOS_ERR_KEYRING_CLIENT_START = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_KEYRING, 15), /* the trust utility could not start the task that makes its request */
+    WASMOS_ERR_AUDIO_NO_DEVICE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 1), /* no pcm device is present */
+    WASMOS_ERR_AUDIO_BAD_DESCRIPTOR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 2), /* a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer */
+    WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 3), /* the sample format, channel count or rate is not supported */
+    WASMOS_ERR_AUDIO_BAD_RING = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 4), /* the stream ring is too small, cannot be mapped, or its header does not attach */
+    WASMOS_ERR_AUDIO_NO_STREAM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 5), /* no stream has that id */
+    WASMOS_ERR_AUDIO_NOT_OWNER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 6), /* the stream belongs to another endpoint */
+    WASMOS_ERR_AUDIO_BAD_STATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 7), /* the request is not valid in the stream's current state */
+    WASMOS_ERR_AUDIO_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 8), /* the device already has an open stream */
+    WASMOS_ERR_AUDIO_DEVICE_ERROR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 9), /* the sound card refused or failed the operation */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -476,6 +486,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_SUPERVISOR: return "supervisor";
     case WASMOS_ERR_DOMAIN_DISPLAY: return "display";
     case WASMOS_ERR_DOMAIN_KEYRING: return "keyring";
+    case WASMOS_ERR_DOMAIN_AUDIO: return "audio";
     default: return "unknown";
     }
 }
@@ -820,6 +831,15 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_NOT_RUNNING: return "keyring.NOT_RUNNING";
     case WASMOS_ERR_KEYRING_NO_REPLY: return "keyring.NO_REPLY";
     case WASMOS_ERR_KEYRING_CLIENT_START: return "keyring.CLIENT_START";
+    case WASMOS_ERR_AUDIO_NO_DEVICE: return "audio.NO_DEVICE";
+    case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: return "audio.BAD_DESCRIPTOR";
+    case WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: return "audio.UNSUPPORTED_FORMAT";
+    case WASMOS_ERR_AUDIO_BAD_RING: return "audio.BAD_RING";
+    case WASMOS_ERR_AUDIO_NO_STREAM: return "audio.NO_STREAM";
+    case WASMOS_ERR_AUDIO_NOT_OWNER: return "audio.NOT_OWNER";
+    case WASMOS_ERR_AUDIO_BAD_STATE: return "audio.BAD_STATE";
+    case WASMOS_ERR_AUDIO_BUSY: return "audio.BUSY";
+    case WASMOS_ERR_AUDIO_DEVICE_ERROR: return "audio.DEVICE_ERROR";
     default: return "unknown";
     }
 }
@@ -1164,6 +1184,15 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_KEYRING_NOT_RUNNING: return "no keyring service is registered: the trust utility found nothing to ask";
     case WASMOS_ERR_KEYRING_NO_REPLY: return "no answer of the keyring's kind arrived for the request";
     case WASMOS_ERR_KEYRING_CLIENT_START: return "the trust utility could not start the task that makes its request";
+    case WASMOS_ERR_AUDIO_NO_DEVICE: return "no pcm device is present";
+    case WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: return "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer";
+    case WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: return "the sample format, channel count or rate is not supported";
+    case WASMOS_ERR_AUDIO_BAD_RING: return "the stream ring is too small, cannot be mapped, or its header does not attach";
+    case WASMOS_ERR_AUDIO_NO_STREAM: return "no stream has that id";
+    case WASMOS_ERR_AUDIO_NOT_OWNER: return "the stream belongs to another endpoint";
+    case WASMOS_ERR_AUDIO_BAD_STATE: return "the request is not valid in the stream's current state";
+    case WASMOS_ERR_AUDIO_BUSY: return "the device already has an open stream";
+    case WASMOS_ERR_AUDIO_DEVICE_ERROR: return "the sound card refused or failed the operation";
     default: return "unknown error";
     }
 }

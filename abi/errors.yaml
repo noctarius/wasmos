@@ -560,3 +560,17 @@ domains:
       - { name: NOT_RUNNING,    description: "no keyring service is registered: the trust utility found nothing to ask" }
       - { name: NO_REPLY,       description: "no answer of the keyring's kind arrived for the request" }
       - { name: CLIENT_START,   description: "the trust utility could not start the task that makes its request" }
+
+  audio:
+    id: 29
+    description: "audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md)"
+    codes:
+      - { name: NO_DEVICE,          description: "no pcm device is present" }
+      - { name: BAD_DESCRIPTOR,     description: "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer" }
+      - { name: UNSUPPORTED_FORMAT, description: "the sample format, channel count or rate is not supported" }
+      - { name: BAD_RING,           description: "the stream ring is too small, cannot be mapped, or its header does not attach" }
+      - { name: NO_STREAM,          description: "no stream has that id" }
+      - { name: NOT_OWNER,          description: "the stream belongs to another endpoint" }
+      - { name: BAD_STATE,          description: "the request is not valid in the stream's current state" }
+      - { name: BUSY,               description: "the device already has an open stream" }
+      - { name: DEVICE_ERROR,       description: "the sound card refused or failed the operation" }

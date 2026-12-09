@@ -1437,3 +1437,46 @@ const KEYRING_IPC_DISALLOW_REQ int32 = 0x1204
 const KEYRING_IPC_RESP int32 = 0x1280
 // arg0 = packed WASMOS_ERR_KEYRING_* code, or the kernel's WASMOS_ERR_KERNEL_* refusal; the payload buffer is the caller's again.
 const KEYRING_IPC_ERROR int32 = 0x12FF
+
+// audio (0x1300..0x13FF)
+// Open a playback stream. The caller owns a transfer buffer holding an
+// audio_stream_open_v1_t and has lent READ to the service:
+// arg0=buffer_id arg1=offset arg2=size. The descriptor names the
+// stream's format and the caller-owned stream ring, lent READ|WRITE.
+// The answer is AUDIO_IPC_RESP with arg1 = stream id and arg2 = period
+// bytes in the stream's format; it may come after other requests.
+const AUDIO_IPC_OPEN_REQ int32 = 0x1300
+// Start playing stream arg0 from its ring.
+const AUDIO_IPC_START_REQ int32 = 0x1301
+// Stop playing stream arg0; its ring keeps what was not played.
+const AUDIO_IPC_STOP_REQ int32 = 0x1302
+// Close stream arg0; the service stops reading its ring.
+const AUDIO_IPC_CLOSE_REQ int32 = 0x1303
+// Set the master volume to arg0, 0..65536 (Q16, 65536 = unity).
+const AUDIO_IPC_SET_VOLUME_REQ int32 = 0x1304
+// Service -> app: stream arg0's ring has room again; the producer writes more.
+const AUDIO_IPC_SPACE int32 = 0x1340
+// arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes.
+const AUDIO_IPC_RESP int32 = 0x1380
+// arg0 = packed WASMOS_ERR_AUDIO_* code.
+const AUDIO_IPC_ERROR int32 = 0x13FF
+
+// pcm (0x1400..0x14FF)
+// Open the device's output stream. The caller owns a transfer buffer
+// holding a pcm_stream_open_v1_t and has lent READ to the driver:
+// arg0=buffer_id arg1=offset arg2=size. The descriptor names the
+// caller-owned device ring, lent READ|WRITE. The answer is PCM_IPC_RESP
+// with arg1 = stream id and arg2 = the period bytes in force.
+const PCM_IPC_OPEN_REQ int32 = 0x1400
+// Start the device playing stream arg0.
+const PCM_IPC_START_REQ int32 = 0x1401
+// Stop the device playing stream arg0.
+const PCM_IPC_STOP_REQ int32 = 0x1402
+// Close stream arg0; the driver stops reading the device ring.
+const PCM_IPC_CLOSE_REQ int32 = 0x1403
+// Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running.
+const PCM_IPC_PERIOD int32 = 0x1440
+// arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes.
+const PCM_IPC_RESP int32 = 0x1480
+// arg0 = packed WASMOS_ERR_AUDIO_* code.
+const PCM_IPC_ERROR int32 = 0x14FF

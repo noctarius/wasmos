@@ -204,10 +204,13 @@ typedef struct wasmos_driver_api {
      * `borrow_id` must describe the same active grant; access permissions come
      * from that grant. Unmap it with xfer_buffer_unmap_borrowed when finished.
      * Returns the mapped pointer, or NULL when the pair does not name a live
-     * grant to this context. The mapping survives until unmap_borrowed, or until
-     * the grantor unborrows / the owner releases the object -- after either the
-     * pointer is stale, so a driver holding a long-lived mapping must not assume
-     * it outlives the peer that granted it.
+     * grant to this context. The pointer stays mapped until unmap_borrowed. Its
+     * CONTENTS are the buffer's only while the borrow lasts: when the grantor
+     * unborrows, or the owner releases the object or exits, the kernel swaps
+     * zeroed pages in under the mapping before the buffer's frames can be
+     * reused, so the driver reads zeros from then on and never another
+     * process's memory (docs/architecture/12, "CPU windows"). A driver still
+     * unmaps it when finished; that is what frees those pages.
      *
      * The mapping slots are a fixed GLOBAL pool shared by all native services,
      * so a driver that maps without unmapping starves every other one. Each of

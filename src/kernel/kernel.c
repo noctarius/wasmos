@@ -6,6 +6,7 @@
 #include "memory_service.h"
 #include "process.h"
 #include "xfer_buffer.h"
+#include "native_driver.h"
 #include "process_manager.h"
 #include "serial.h"
 #include "klog.h"
@@ -261,6 +262,13 @@ static process_run_result_t idle_entry(process_t* process, void* arg) {
  *
  * Any failure in the bring-up chain panics rather than degrading — there is no
  * caller left to report to. */
+/* The xfer_buffer revoke hook: CPU windows that lost their authority are
+ * detached wherever they live -- in WASM guests and in native services. */
+static void kernel_xfer_windows_revoked(uint32_t buffer_id) {
+    wasm_xfer_windows_revoked(buffer_id);
+    native_driver_xfer_windows_revoked(buffer_id);
+}
+
 void kmain(boot_info_t* boot_info) {
     uint32_t mem_service_pid = 0;
     process_t* mem_service_proc = 0;
@@ -314,7 +322,7 @@ void kmain(boot_info_t* boot_info) {
 #endif
     /* Before any process can map a transfer buffer: a release, unborrow or
      * teardown must reach the runtime that holds the guest windows. */
-    xfer_buffer_set_revoke_hook(wasm_xfer_windows_revoked);
+    xfer_buffer_set_revoke_hook(kernel_xfer_windows_revoked);
     klog_write("[kernel] boot_info shadow active\n");
     kernel_publish_boot_partition(boot_info);
 

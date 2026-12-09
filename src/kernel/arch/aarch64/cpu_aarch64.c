@@ -17,6 +17,7 @@
 #include "serror_aarch64.h"
 #include "syscall.h"
 #include "string.h"
+#include "paging.h"
 #include "wasm3_trap.h"
 
 void aarch64_irq(irq_frame_t* frame);
@@ -124,6 +125,8 @@ static void aarch64_fiq(irq_frame_t* frame) {
  * translation existed. 0b0001LL (translation) means none did. */
 #define FSC_IS_ACCESS_FLAG(fsc) (((fsc) & 0x3Cu) == 0x08u)
 #define FSC_IS_PERMISSION(fsc) (((fsc) & 0x3Cu) == 0x0Cu)
+/* 0b0001LL: no valid translation at that level. */
+#define FSC_IS_TRANSLATION(fsc) (((fsc) & 0x3Cu) == 0x04u)
 
 /* An instruction or data abort as an MM_FAULT_* mask. */
 static uint32_t abort_access(uint64_t esr) {
@@ -148,8 +151,15 @@ static uint32_t abort_access(uint64_t esr) {
  * neutral fault path (memory.h MM_FAULT_*). Returns 0 when the fault was
  * resolved, -1 when it was not; the caller decides what an unresolved abort
  * costs (terminate_el0 for EL0, a panic for EL1). Unlike x86_64 there is no
- * stale-TLB retry: every invalidation here is broadcast (paging.c). */
+ * stale-TLB retry: every invalidation here is broadcast (paging.c). The one
+ * retry is for a remap's break-before-make window. */
 static int handle_abort(uint64_t esr, uint64_t far) {
+    /* A translation fault on a page another CPU is remapping right now: the
+     * entry is invalid only between its break and its make, and the access
+     * succeeds once retried (paging_fault_retry_after_remap). */
+    if (FSC_IS_TRANSLATION((uint32_t)ESR_ISS_FSC(esr)) && paging_fault_retry_after_remap(far)) {
+        return 0;
+    }
     process_t* proc = process_get(process_current_pid());
     if (!proc) {
         return -1;

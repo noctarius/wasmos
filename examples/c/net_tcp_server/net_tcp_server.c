@@ -20,6 +20,12 @@
 #define RING_HEADER_BYTES 64u
 #define RING_MAGIC 0x474E5257u /* 'WRNG' */
 #define RING_OFF_WRITE 16u
+#define RING_OFF_READ 48u
+
+/* How long the server waits for net-stack to take the echo out of its TX ring
+ * before it exits anyway, in polls of DRAIN_POLL_MS. */
+#define DRAIN_POLLS 200
+#define DRAIN_POLL_MS 10
 #define LISTEN_PORT 5571u
 
 typedef struct {
@@ -223,6 +229,26 @@ int main(int argc, char** argv) {
             break;
         }
         puts("[net-tcp-srv] echoed");
+        /* The echo sits in the TX ring this app owns until net-stack drains it
+         * (advancing the ring's `read`). Exiting first ends the ring's borrow,
+         * the kernel takes the ring away from net-stack, and the echo with it
+         * (docs/architecture/22, "Ring lifetime"). */
+        int32_t wait_set = wasmos_ipc_select_create();
+        if (wait_set >= 0 && wasmos_ipc_select_add(wait_set, reply_ep) == 0) {
+            for (int32_t polls = 0; polls < DRAIN_POLLS; ++polls) {
+                uint32_t tx_read = 0u;
+                if (wasmos_xfer_buffer_read(
+                        accept_bufs.tx_bid, &tx_read, sizeof(tx_read), RING_OFF_READ) != 0 ||
+                    tx_read == rx_write) {
+                    break;
+                }
+                (void)wasmos_ipc_select_wait_timeout(wait_set, DRAIN_POLL_MS);
+                /* A notification still queued (RX, EOF) would make every wait
+                 * return at once; nothing here needs it, so drop it. */
+                while (wasmos_ipc_drain(reply_ep) > 0) {
+                }
+            }
+        }
         return 0;
     }
     puts("[net-tcp-srv] no data");

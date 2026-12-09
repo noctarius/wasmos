@@ -32,6 +32,7 @@ SIMPLE = [
     "priv_deputy",
     "priv_probe",
     "surface_attach",
+    "surface_revoke",
     "sv_probe",
     "wfs_write_smoke",
     "xfer_borrow",

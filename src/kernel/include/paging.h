@@ -148,6 +148,13 @@ uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt);
  * is indistinguishable from a legitimate mapping of physical frame 0. */
 uint64_t paging_virt_to_phys(uint64_t virt);
 
+/* After a translation fault at `virt` on this CPU's live root: wait out a remap
+ * of a live page that another CPU has in progress -- aarch64 replaces a valid
+ * leaf entry break-before-make, so it is invalid for a moment -- and answer 1
+ * when `virt` is mapped now, in which case the faulting access is simply
+ * retried; 0 otherwise. x86_64 replaces a live entry in place and answers 0. */
+int paging_fault_retry_after_remap(uint64_t virt);
+
 /* Check that a user root still has the shape paging_create_address_space produced:
  * PML4[511] identical to the kernel root's, no present PML4 slot other than 0, 1 and
  * 511, exactly the kernel and MMIO slots present in the shared higher-half PDPT (the

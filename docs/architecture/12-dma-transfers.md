@@ -151,6 +151,7 @@ call, not who owns the object:
 |---|---|---|
 | owner | `xfer_buffer_map(buffer_id)` | (owner-side DMA) |
 | borrower | `xfer_buffer_map_borrow(borrow_id, flags)` | `dma_map_borrow` |
+| borrower, native service | `xfer_buffer_map_borrowed` (driver API) | `dma_map_borrow` |
 
 An owner window is always read/write. A borrow window grants what `flags` asks
 for, within the borrow's rights: READ for a read-only window, READ|WRITE for a
@@ -188,6 +189,15 @@ that races a revoke records its window first and runs the same re-check before
 it returns, so it cannot keep a window that was revoked while it was being
 placed. A dying process's own windows are forgotten before its address space
 goes; they die with the address space.
+
+A native service's borrowed mapping follows the same rule with one difference:
+the service runs in ring 0, so a page it may still read is never left unmapped.
+Its detach maps zeroed frames in place of the object's -- frames reserved
+when the mapping was made for a writable mapping, a shared zero page mapped
+read-only for a read-only one -- so a revoke allocates nothing and cannot fail,
+then drops the object's reference. The service
+keeps a valid pointer that reads zeros, never frames the allocator handed out
+again.
 
 An owner window's authority is the object's ownership in one ownership epoch:
 every transfer starts a new one, so a window mapped before ownership went away

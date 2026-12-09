@@ -2125,7 +2125,10 @@ linked feature documents for rationale and rollout plans.
   `src/libc/zig/audio.zig`. `tests/test_audio_playback.py` (battery `audio`)
   measures QEMU's WAV recording of the card: a tone, the converted sample WAV
   and both mixed play with every frame once, on wasm3 and WARP, x86_64 and
-  aarch64. AC'97, Intel HDA and capture are open (#451, #452, #454).
+  aarch64. The AC'97 driver (`src/drivers/sound/ac97`, `8086:2415`, x86_64,
+  INTx) is the second provider; both drivers serve the protocol through
+  `pcm_server.zig`, and the same recording test runs over each card. Intel HDA
+  and capture are open (#452, #454).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

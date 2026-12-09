@@ -27,7 +27,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import QemuSession, default_config, guest_arch, requires_driver
 
 PLAY = "/boot/system/utils/play.wap"
 # What the audio service logs once it has adopted a card.
@@ -122,8 +122,16 @@ def tone_level(samples, hz, rate):
     return 2.0 * math.sqrt(max(power, 0.0)) / len(samples)
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
-class AudioPlaybackTest(unittest.TestCase):
+class _PlaybackCases:
+    """The playback cases, run once per sound card: CARD names the QEMU
+    device. Every card plays the same canonical stream, so the recording is
+    measured the same way whichever card produced it."""
+
+    CARD = ""
+    # What a half-scale (16384) tone reads as in the recording: the card's own
+    # mixer is set to unity gain, but a card QEMU models with a different gain
+    # law records at a different level.
+    LEVEL = 16384
     session = None
     wav_path = None
 
@@ -142,7 +150,7 @@ class AudioPlaybackTest(unittest.TestCase):
             "-audiodev",
             f"wav,id=snd0,path={cls.wav_path},out.frequency=48000",
             "-device",
-            "virtio-sound-pci,audiodev=snd0",
+            f"{cls.CARD},audiodev=snd0",
         )
         cls.session = QemuSession(cfg, timeout_s=180, echo=True)
         cls.session.start()
@@ -266,11 +274,13 @@ class AudioPlaybackTest(unittest.TestCase):
                 abs(freq - want_hz), want_hz * 0.01, f"measured {freq:.1f} Hz"
             )
             self.assertLess(
-                abs(peak - 16384), 1700, f"{want_hz} Hz tone peaks at {peak}"
+                abs(peak - self.LEVEL),
+                self.LEVEL // 10,
+                f"{want_hz} Hz tone peaks at {peak}",
             )
 
         # 50 ms windows hold whole periods of both tones (22 and 44). A window
-        # of the mix carries each at its own level, 16384; a window of one
+        # of the mix carries each at its own level, LEVEL; a window of one
         # alone carries the other at none. Underrun silence is cut first, as
         # for the lengths above.
         left = left_channel(self.wav_path)
@@ -280,11 +290,31 @@ class AudioPlaybackTest(unittest.TestCase):
         for at in range(0, len(mixed) - window, window):
             chunk = mixed[at : at + window]
             low, high = tone_level(chunk, 440, rate), tone_level(chunk, 880, rate)
-            if low > 14000 and high > 14000:
+            if low > self.LEVEL * 0.85 and high > self.LEVEL * 0.85:
                 both += 1
         self.assertGreaterEqual(
             both, 6, f"{both} windows of the mix carried both tones at full level"
         )
+
+
+@requires_driver("WASMOS_DRV_VIRTIO_SND")
+class VirtioSndPlaybackTest(_PlaybackCases, unittest.TestCase):
+    """virtio-snd, on both architectures."""
+
+    CARD = "virtio-sound-pci"
+
+
+@unittest.skipUnless(guest_arch() == "x86_64", "AC'97 is x86_64 only")
+@requires_driver("WASMOS_DRV_AC97")
+class Ac97PlaybackTest(_PlaybackCases, unittest.TestCase):
+    """Intel AC'97 on its PCI interrupt pin, x86_64 only."""
+
+    CARD = "AC97"
+    # The driver sets PCM-out gain to 0x0808, 0 dB per AC'97 2.3. QEMU reads
+    # the 5-bit field as linear attenuation instead (hw/audio/ac97.c,
+    # get_volume: 255 * (31 - 8) / 31 of full scale), so the recording is
+    # 0.74 of the stream; 0x00 would be unity there but +12 dB on hardware.
+    LEVEL = 16384 * 189 // 255
 
 
 # abi/errors.yaml: audio is domain 29 and NO_DEVICE its code 1; a packed code

@@ -97,6 +97,9 @@ SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1044", ENV{RESTART}="
 # Supervised as virtio_snd@pci:<function>; its client (the audio service) holds a
 # stream with it and reopens one when the "pcm" class reports the provider anew.
 SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1059", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_snd.wap"
+# The Intel ICH AC'97 controller (QEMU's AC97), class 0x04 / subclass 0x01.
+# Supervised as ac97@pci:<function>, like virtio-snd.
+SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0x2415", ENV{RESTART}="on-failure", RUN+="system/drivers/ac97.wap"
 # virtio-blk presents PCI class 0x01 / subclass 0x00, which the ATA rule's
 # 0x01/0x01 does not match; the vendor/device pair is matched anyway so a
 # non-virtio SCSI controller is not handed to this driver (transitional 0x1001,

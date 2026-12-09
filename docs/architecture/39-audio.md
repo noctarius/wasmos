@@ -1,8 +1,8 @@
 ## Audio: PCM Playback Service and Sound Drivers
 
 > **Documentation status: Implemented in part.** The audio service, the
-> client binding, `play` and the virtio-snd driver are implemented; the AC'97
-> and Intel HDA drivers and capture are proposed. Work is tracked by the issues
+> client binding, `play` and the virtio-snd and AC'97 drivers are
+> implemented; the Intel HDA driver and capture are proposed. Work is tracked by the issues
 > labelled `area:audio`.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, class
@@ -285,8 +285,15 @@ from `[[regions]]`.
   Each period is a txq chain: an xfer header naming the stream, the PCM data,
   then a device-writable status. A used chain is the period event.
 - **AC'97** programs the PCM-out bus master (NABM + 0x10: BDBAR, CIV, LVI, SR,
-  PICB, CR) with a 32-entry BDL over its DMA region. Every entry sets IOC, and
-  LVI advances one entry ahead of CIV. Reset and unmute go through NAM.
+  PICB, CR) with a 32-entry BDL over its DMA region. It keeps a power-of-two
+  number of period buffers and points entry `e` at buffer `e % periods`, so the
+  list never changes: LVI runs `periods - 1` entries ahead of CIV, and each
+  completion (IOC) refills the buffer just played, which is the one the next
+  entry to queue points at. A box reset clears BDBAR, so every start programs
+  it again. INTx is armed before the driver registers, so no client reaches a
+  card that cannot move data. Reset and unmute go through NAM; PCM-out gain
+  `0x0808` is 0 dB (QEMU models that field as linear attenuation and records
+  the stream at 0.74 of its level).
 - **Intel HDA** resets the controller (GCTL.CRST), finds codecs in STATESTS,
   and drives CORB/RIRB to walk from the audio function group to a DAC and an
   output pin. It programs one output stream descriptor with its own BDL, and
@@ -301,7 +308,9 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | Audio service | `src/services/audio/audio_service.zig`; conversion, resampling and mixing in `mix.zig` |
 | Client binding (Zig) | `src/libc/zig/audio.zig`; the ring through `ringbuf.zig` over the `wasmos/ringbuf.h` core |
 | Descriptors and constants | `src/drivers/include/wasmos_driver_abi.h` (mirrored in `driver.zig`) |
+| `pcm` protocol, driver side | `src/drivers/sound/pcm_server.zig`: descriptor and ring authentication, ownership, the open/start/stop/close sequence, closing for an ended owner; each driver is a `Backend` of it |
 | virtio-snd driver | `src/drivers/sound/virtio_snd/`, spawned by the device-manager rule for `1AF4:1059` |
+| AC'97 driver | `src/drivers/sound/ac97/`, spawned by the x86_64 rule for `8086:2415` |
 | `play` | `src/utils/play/`; ships `/boot/system/sounds/tone880.wav` |
 
 - **Whole periods only reach the card.** A driver takes only whole frames

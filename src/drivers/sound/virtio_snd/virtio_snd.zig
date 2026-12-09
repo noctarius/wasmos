@@ -39,14 +39,14 @@
 //! STOP  -> PCM_STOP -> answer
 //! CLOSE -> PCM_STOP, PCM_RELEASE -> answer, unmap the ring
 //!
-//! One control request is on the controlq at a time; a client request that
-//! arrives meanwhile is refused with AUDIO.BAD_STATE. When the stream's owner
-//! ends, the kernel's WASMOS_IPC_HANGUP (owed to every endpoint the owner sent
-//! to) closes the stream for it.
+//! The protocol itself -- descriptor and ring authentication, ownership, the
+//! deferred answers, closing for an owner that ended -- is pcm_server.zig; this
+//! file is its virtio backend. One control request is on the controlq at a
+//! time, and pcm_server refuses a request that arrives meanwhile.
 const driver = @import("driver.zig");
 const vring = @import("vring.zig");
 const virtio = @import("virtio_modern.zig");
-const ringbuf = @import("ringbuf.zig");
+const pcm = @import("pcm_server.zig");
 const co = @import("coroutine.zig");
 const op = @import("wasmos_opcodes.zig");
 const status = @import("wasmos_status.zig");
@@ -96,13 +96,6 @@ const MAX_STREAMS_QUERIED: u32 = 8;
 
 // --- this driver's memory ---------------------------------------------------
 
-/// Default period: 10 ms of the canonical stream.
-const DEFAULT_PERIOD_BYTES: u32 = 480 * driver.PCM_FRAME_BYTES;
-const MIN_PERIOD_BYTES: u32 = 64 * driver.PCM_FRAME_BYTES;
-const MAX_PERIOD_BYTES: u32 = 4096 * driver.PCM_FRAME_BYTES;
-const DEFAULT_PERIODS: u32 = 4;
-const MAX_PERIODS: u32 = 8;
-
 /// Control page layout: the request, then the response, then a header and a
 /// status per tx slot.
 const CTL_REQ_OFF: u32 = 0;
@@ -129,35 +122,12 @@ const Device = struct {
     out_stream: ?u32 = null,
 };
 
-const StreamState = enum { closed, prepared, running };
-
 /// What the control request on the queue is for, and what follows it.
 const CtlStep = enum { none, info, set_params, prepare, start, stop, release };
-
-const Stream = struct {
-    state: StreamState = .closed,
-    owner: i32 = -1,
-    ring: ringbuf.Ring = .{},
-    ring_borrow: i32 = -1,
-    period_bytes: u32 = DEFAULT_PERIOD_BYTES,
-    periods: u32 = DEFAULT_PERIODS,
-    played: u32 = 0,
-    underruns: u32 = 0,
-    /// Reported in the log when the stream closes.
-    peak_underruns: u32 = 0,
-};
 
 const TxSlot = struct {
     queued: bool = false,
     head: u16 = 0,
-};
-
-/// The client request a control sequence answers once it ends.
-const Pending = struct {
-    reply_to: i32 = -1,
-    request_id: i32 = 0,
-    /// Closing for an owner that ended: nobody is waiting for the answer.
-    silent: bool = false,
 };
 
 var g_dev: Device = .{};
@@ -168,17 +138,9 @@ var g_txq: vring.Queue = undefined;
 var g_queues_ready: bool = false;
 var g_ctl: driver.Region = undefined;
 var g_data: driver.Region = undefined;
-var g_stream: Stream = .{};
-var g_slots: [MAX_PERIODS]TxSlot = [_]TxSlot{.{}} ** MAX_PERIODS;
+var g_slots: [pcm.MAX_PERIODS]TxSlot = [_]TxSlot{.{}} ** pcm.MAX_PERIODS;
 var g_step: CtlStep = .none;
 var g_ctl_head: u16 = 0;
-var g_pending: Pending = .{};
-/// The step after a STOP: RELEASE when closing, nothing when only stopping.
-var g_closing: bool = false;
-/// The stream's owner ended while a control step was on the controlq; the
-/// stream is closed for it once that step (and any it chains) completes.
-var g_owner_gone: bool = false;
-
 var g_wake_future: co.Future = .{};
 var g_wake_promise: co.Promise = .{};
 
@@ -276,6 +238,11 @@ fn bdf() u32 {
 
 /// One kernel MSI vector, programmed into MSI-X entry 0 by `pci-bus`; both
 /// queues signal on it. Non-fatal: the caller falls back to INTx.
+// TODO(#139): MSI_QUERY and MSI_BIND are synchronous requests to pci-bus during
+// bring-up (driver.call), as is the "pci" lookup and the class registration in
+// `prepare`; a pci-bus or process manager that never answers stalls the
+// driver's start. Making them loop requests means creating the queues after
+// the MSI-X answer, since queueEnable takes the vector entry.
 fn setupMsix() bool {
     if (g_pci_endpoint < 0) return false;
     const reply_ep = driver.privateReplyEndpoint();
@@ -368,7 +335,7 @@ fn initializeDevice() bool {
         virtio.setStatus(state | virtio.STATUS_FAILED);
         return false;
     };
-    const data_pages: u32 = (MAX_PERIODS * MAX_PERIOD_BYTES + 0xFFF) / 0x1000;
+    const data_pages: u32 = (pcm.MAX_PERIODS * pcm.MAX_PERIOD_BYTES + 0xFFF) / 0x1000;
     g_data = driver.regionAlloc(data_pages, driver.REGION_CACHE_WB) orelse {
         virtio.setStatus(state | virtio.STATUS_FAILED);
         return false;
@@ -431,8 +398,8 @@ fn ctlSetParams() bool {
     const req = ctlReq();
     put32(req, 0, R_PCM_SET_PARAMS);
     put32(req, 4, g_dev.out_stream orelse 0);
-    put32(req, 8, g_stream.period_bytes * g_stream.periods); // buffer_bytes
-    put32(req, 12, g_stream.period_bytes);
+    put32(req, 8, pcm.periodBytes() * pcm.periods()); // buffer_bytes
+    put32(req, 12, pcm.periodBytes());
     put32(req, 16, 0); // features
     req[20] = @intCast(driver.PCM_CHANNELS);
     req[21] = PCM_FMT_S16;
@@ -474,35 +441,25 @@ fn slotStatusPhys(i: usize) u64 {
     return slotHeaderPhys(i) + SLOT_STATUS_OFF;
 }
 
-fn slotData(i: usize) [*]u8 {
-    return g_data.base + i * g_stream.period_bytes;
+fn slotData(i: usize) []u8 {
+    const period = pcm.periodBytes();
+    return (g_data.base + i * period)[0..period];
 }
 
 fn slotDataPhys(i: usize) u64 {
-    return g_data.phys + @as(u64, i) * g_stream.period_bytes;
+    return g_data.phys + @as(u64, i) * pcm.periodBytes();
 }
 
-/// Copy the next period out of the device ring into slot `i`, in whole frames,
-/// and fill the rest with silence -- an underrun when there was not a whole
-/// period to play.
+/// Fill slot `i` with the next period from the client's ring.
 fn fillSlot(i: usize) void {
-    const period = g_stream.period_bytes;
-    const dst = slotData(i);
-    var have = g_stream.ring.used();
-    if (have > period) have = period;
-    have -= have % driver.PCM_FRAME_BYTES;
-    const got = if (have > 0) g_stream.ring.read(dst[0..have]) else 0;
-    if (got < period) {
-        @memset(dst[got..period], 0);
-        g_stream.underruns +%= 1;
-    }
+    pcm.fillPeriod(slotData(i));
 }
 
 fn queueSlot(i: usize) bool {
     put32(g_ctl.base, SLOT_BASE_OFF + @as(u32, @intCast(i)) * SLOT_STRIDE, g_dev.out_stream orelse 0);
     const bufs = [_]vring.Buf{
         .{ .addr = slotHeaderPhys(i), .len = 4, .flags = 0 },
-        .{ .addr = slotDataPhys(i), .len = g_stream.period_bytes, .flags = 0 },
+        .{ .addr = slotDataPhys(i), .len = pcm.periodBytes(), .flags = 0 },
         .{ .addr = slotStatusPhys(i), .len = 8, .flags = vring.DESC_F_WRITE },
     };
     const head = g_txq.allocChain(&bufs) orelse return false;
@@ -515,7 +472,7 @@ fn queueSlot(i: usize) bool {
 fn queueAllSlots() void {
     var any = false;
     var i: usize = 0;
-    while (i < g_stream.periods) : (i += 1) {
+    while (i < pcm.periods()) : (i += 1) {
         if (g_slots[i].queued) continue;
         fillSlot(i);
         if (queueSlot(i)) any = true;
@@ -525,251 +482,76 @@ fn queueAllSlots() void {
 
 fn slotForHead(head: u16) ?usize {
     var i: usize = 0;
-    while (i < MAX_PERIODS) : (i += 1) {
+    while (i < pcm.MAX_PERIODS) : (i += 1) {
         if (g_slots[i].queued and g_slots[i].head == head) return i;
     }
     return null;
 }
 
-// --- answers ----------------------------------------------------------------------
+// --- the pcm backend --------------------------------------------------------------
 
-fn sendError(dest: i32, request_id: i32, code: i32) void {
-    if (dest < 0) return;
-    _ = driver.send(dest, endpoint(), op.PCM_IPC_ERROR, request_id, code, 0, 0, 0);
-}
-
-fn finishPending(code: i32, arg1: i32, arg2: i32) void {
-    const p = g_pending;
-    g_pending = .{};
-    if (p.silent or p.reply_to < 0) return;
-    if (code != 0) {
-        sendError(p.reply_to, p.request_id, code);
-    } else {
-        _ = driver.send(p.reply_to, endpoint(), op.PCM_IPC_RESP, p.request_id, 0, arg1, arg2, 0);
-    }
-}
-
-/// Forget the stream: unmap the ring (the borrow is the owner's to end) and
-/// return to `closed`.
-fn dropStream() void {
-    if (g_stream.ring_borrow > 0) driver.bufferUnmapBorrow(g_stream.ring_borrow);
-    var line = driver.Line{};
-    _ = line.str("[virtio-snd] stream closed periods=").dec(g_stream.played);
-    _ = line.str(" underruns=").dec(g_stream.underruns);
-    line.end();
-    g_stream = .{};
-    g_owner_gone = false;
-}
-
-/// A control step failed: answer the request it served, and fall back to a
-/// closed stream when it was opening one.
+/// A control step failed: pcm_server answers the request it served.
 fn ctlFailed(code: i32) void {
-    const opening = g_step == .info or g_step == .set_params or g_step == .prepare;
     g_step = .none;
-    if (opening) dropStream();
-    finishPending(code, 0, 0);
+    pcm.complete(code);
 }
 
-/// The device handed back the control request: run the step that follows it.
+/// The device handed back the control request: run the step that follows it,
+/// or report the request's end to pcm_server.
 fn ctlCompleted() void {
     const step = g_step;
     g_step = .none;
-    const ok = get32(ctlResp(), 0) == S_OK;
-    if (!ok) {
-        g_step = step;
-        ctlFailed(status.WASMOS_ERR_AUDIO_DEVICE_ERROR);
-        return;
-    }
+    if (get32(ctlResp(), 0) != S_OK) return ctlFailed(status.WASMOS_ERR_AUDIO_DEVICE_ERROR);
     switch (step) {
         .info => {
-            g_dev.out_stream = pickOutputStream() orelse {
-                g_step = .info;
-                ctlFailed(status.WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT);
-                return;
-            };
+            g_dev.out_stream = pickOutputStream() orelse return ctlFailed(status.WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT);
             if (!ctlSetParams()) ctlFailed(status.WASMOS_ERR_AUDIO_DEVICE_ERROR);
         },
         .set_params => {
             if (!ctlStream(.prepare, R_PCM_PREPARE)) ctlFailed(status.WASMOS_ERR_AUDIO_DEVICE_ERROR);
         },
-        .prepare => {
-            g_stream.state = .prepared;
-            var line = driver.Line{};
-            _ = line.str("[virtio-snd] stream open period=").dec(g_stream.period_bytes);
-            _ = line.str(" periods=").dec(g_stream.periods);
-            line.end();
-            finishPending(0, 1, @intCast(g_stream.period_bytes));
-        },
-        .start => {
-            g_stream.state = .running;
-            driver.log("[virtio-snd] stream started");
-            finishPending(0, 0, 0);
-        },
-        .stop => {
-            g_stream.state = .prepared;
-            if (g_closing) {
-                if (!ctlStream(.release, R_PCM_RELEASE)) {
-                    g_closing = false;
-                    dropStream();
-                    finishPending(0, 0, 0);
-                }
-                return;
-            }
-            finishPending(0, 0, 0);
-        },
-        .release => {
-            g_closing = false;
-            dropStream();
-            finishPending(0, 0, 0);
-        },
+        .prepare, .start, .stop, .release => pcm.complete(0),
         .none => {},
     }
 }
 
-// --- client requests ----------------------------------------------------------------
-
-/// A request the driver can take now: the device up, no control step on the
-/// queue. Answers the refusal itself and returns false otherwise.
-fn admit(msg: *const co.IpcMessage) bool {
-    if (!g_dev.ready or !g_queues_ready or !g_function_armed) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_NO_DEVICE);
-        return false;
-    }
-    if (g_step != .none) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_STATE);
-        return false;
-    }
-    return true;
+fn pending(submitted: bool) pcm.Result {
+    return if (submitted) .pending else .{ .failed = status.WASMOS_ERR_AUDIO_DEVICE_ERROR };
 }
 
-/// The stream named by a START/STOP/CLOSE, owned by the sender.
-fn ownStream(msg: *const co.IpcMessage) bool {
-    if (g_stream.state == .closed or msg.arg0 != 1) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_NO_STREAM);
-        return false;
-    }
-    if (msg.source != g_stream.owner) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_NOT_OWNER);
-        return false;
-    }
-    return true;
+fn backendReady() bool {
+    return g_dev.ready and g_queues_ready and g_function_armed;
 }
 
-fn handleOpen(msg: *const co.IpcMessage) void {
-    if (!admit(msg)) return;
-    if (g_stream.state != .closed) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BUSY);
-        return;
-    }
-    var desc = driver.PcmStreamOpen{};
-    // The descriptor must be the requester's own, lent to this driver.
-    if (msg.arg2 != @sizeOf(driver.PcmStreamOpen) or
-        !driver.bufferLentBy(msg.arg0, msg.source, driver.BUFFER_GRANT_READ) or
-        !driver.bufferRead(msg.arg0, &desc, msg.arg1) or
-        desc.version != driver.PCM_STREAM_OPEN_VERSION or desc.bytes != @sizeOf(driver.PcmStreamOpen))
-    {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_DESCRIPTOR);
-        return;
-    }
-    if (desc.rate != driver.PCM_RATE or desc.channels != driver.PCM_CHANNELS or
-        desc.sample_format != driver.AUDIO_FMT_S16LE)
-    {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT);
-        return;
-    }
-    var period = if (desc.period_bytes == 0) DEFAULT_PERIOD_BYTES else desc.period_bytes;
-    period -= period % driver.PCM_FRAME_BYTES;
-    var periods = if (desc.periods == 0) DEFAULT_PERIODS else desc.periods;
-    if (period < MIN_PERIOD_BYTES or period > MAX_PERIOD_BYTES or periods < 2) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_DESCRIPTOR);
-        return;
-    }
-    if (periods > MAX_PERIODS) periods = MAX_PERIODS;
-
-    // The ring is the requester's buffer, under the borrow the kernel says it
-    // granted, and only as far as its real extent reaches.
-    const window = driver.mapLentBuffer(msg.source, @bitCast(desc.ring_buffer_id), desc.ring_bytes) orelse {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_RING);
-        return;
-    };
-    var ring = ringbuf.Ring{};
-    if (!ring.attach(window.base, desc.ring_bytes) or ring.capacity() < period) {
-        driver.bufferUnmapBorrow(window.borrow);
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_RING);
-        return;
-    }
-    g_stream = .{
-        .state = .closed,
-        .owner = msg.source,
-        .ring = ring,
-        .ring_borrow = window.borrow,
-        .period_bytes = period,
-        .periods = periods,
-    };
-    g_pending = .{ .reply_to = msg.source, .request_id = msg.request_id };
-    const started = if (g_dev.out_stream == null) ctlInfo() else ctlSetParams();
-    if (!started) ctlFailed(status.WASMOS_ERR_AUDIO_DEVICE_ERROR);
+/// PCM_INFO (once, to find the output stream), PCM_SET_PARAMS, PCM_PREPARE.
+fn backendOpen(period_bytes: u32, periods: u32) pcm.Result {
+    _ = period_bytes;
+    _ = periods;
+    return pending(if (g_dev.out_stream == null) ctlInfo() else ctlSetParams());
 }
 
-fn handleStart(msg: *const co.IpcMessage) void {
-    if (!admit(msg) or !ownStream(msg)) return;
-    if (g_stream.state != .prepared) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_STATE);
-        return;
-    }
+/// Every slot queued, then PCM_START.
+fn backendStart() pcm.Result {
     queueAllSlots();
-    g_pending = .{ .reply_to = msg.source, .request_id = msg.request_id };
-    if (!ctlStream(.start, R_PCM_START)) ctlFailed(status.WASMOS_ERR_AUDIO_DEVICE_ERROR);
+    return pending(ctlStream(.start, R_PCM_START));
 }
 
-fn beginStop(reply_to: i32, request_id: i32, closing: bool, silent: bool) void {
-    g_closing = closing;
-    g_pending = .{ .reply_to = reply_to, .request_id = request_id, .silent = silent };
-    const ok = if (g_stream.state == .running)
-        ctlStream(.stop, R_PCM_STOP)
-    else if (closing)
-        ctlStream(.release, R_PCM_RELEASE)
-    else blk: {
-        finishPending(0, 0, 0);
-        break :blk true;
-    };
-    if (!ok) {
-        g_closing = false;
-        if (closing) dropStream();
-        finishPending(if (closing) 0 else status.WASMOS_ERR_AUDIO_DEVICE_ERROR, 0, 0);
-    }
+fn backendStop() pcm.Result {
+    return pending(ctlStream(.stop, R_PCM_STOP));
 }
 
-fn handleStop(msg: *const co.IpcMessage) void {
-    if (!admit(msg) or !ownStream(msg)) return;
-    beginStop(msg.source, msg.request_id, false, false);
+fn backendRelease() pcm.Result {
+    return pending(ctlStream(.release, R_PCM_RELEASE));
 }
 
-fn handleClose(msg: *const co.IpcMessage) void {
-    if (!admit(msg) or !ownStream(msg)) return;
-    beginStop(msg.source, msg.request_id, true, false);
-}
-
-/// The stream's owner ended: close the stream for it. Its ring is already
-/// detached (the kernel revoked the borrow), so nothing more is played from it.
-/// A control step on the controlq -- the stream still opening, starting or
-/// stopping -- is let finish first; `settleOwnerGone` closes after it.
-fn handleHangup(msg: *const co.IpcMessage) void {
-    if (g_stream.owner < 0 or msg.arg0 != g_stream.owner) return;
-    if (g_step != .none) {
-        g_owner_gone = true;
-        return;
-    }
-    if (g_stream.state != .closed) beginStop(-1, 0, true, true);
-}
-
-/// Close the stream of an owner that ended during a control step, once the
-/// controlq is idle again. An open that failed meanwhile left nothing to close.
-fn settleOwnerGone() void {
-    if (!g_owner_gone or g_step != .none) return;
-    g_owner_gone = false;
-    if (g_stream.owner >= 0 and g_stream.state != .closed) beginStop(-1, 0, true, true);
-}
+const BACKEND = pcm.Backend{
+    .tag = "[virtio-snd]",
+    .ready = backendReady,
+    .open = backendOpen,
+    .start = backendStart,
+    .stop = backendStop,
+    .release = backendRelease,
+};
 
 // --- interrupts -------------------------------------------------------------------
 
@@ -783,38 +565,23 @@ fn serviceQueues() void {
         g_ctlq.freeChain(head);
         if (head == g_ctl_head and g_step != .none) ctlCompleted();
     }
-    settleOwnerGone();
     var requeued = false;
     while (g_txq.getUsed(null)) |head| {
         g_txq.freeChain(head);
         const i = slotForHead(head) orelse continue;
         g_slots[i].queued = false;
-        if (g_stream.state != .running) continue;
-        g_stream.played +%= 1;
+        if (!pcm.running()) continue;
         fillSlot(i);
         if (queueSlot(i)) requeued = true;
-        _ = driver.send(
-            g_stream.owner,
-            endpoint(),
-            op.PCM_IPC_PERIOD,
-            0,
-            1,
-            @bitCast(g_stream.played),
-            @bitCast(g_stream.underruns),
-            0,
-        );
+        pcm.periodPlayed();
     }
     if (requeued) g_txq.kick();
 }
 
 fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     _ = user;
+    if (pcm.handle(msg)) return;
     switch (msg.type) {
-        op.PCM_IPC_OPEN_REQ => handleOpen(msg),
-        op.PCM_IPC_START_REQ => handleStart(msg),
-        op.PCM_IPC_STOP_REQ => handleStop(msg),
-        op.PCM_IPC_CLOSE_REQ => handleClose(msg),
-        op.WASMOS_IPC_HANGUP => handleHangup(msg),
         IPC_IRQ_EVENT_TYPE, IPC_MSI_EVENT_TYPE => serviceQueues(),
         op.PCI_IPC_RESP, op.PCI_IPC_ERROR => {
             if (msg.request_id != INTX_ENABLE_REQ_ID or msg.source != g_pci_endpoint) return;
@@ -866,12 +633,14 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     _ = arg2;
     _ = arg3;
     loop().default_on_message = @ptrCast(&onMessage);
+    pcm.init(&BACKEND, endpoint);
 
     const proc_endpoint = driver.procEndpoint();
     if (proc_endpoint < 0 or endpoint() < 0) {
         driver.log("[virtio-snd] no process-manager endpoint");
         return;
     }
+    // TODO(#139): synchronous lookup; see setupMsix.
     g_pci_endpoint = driver.lookupService(proc_endpoint, "pci", 16, 1024) orelse -1;
     if (!probeFromStartupArgs()) {
         driver.log("[virtio-snd] startup args name no virtio-snd device");
@@ -897,6 +666,7 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         }
     }
     const name = serviceName();
+    // TODO(#139): synchronous registration; see setupMsix.
     if (driver.registerService(proc_endpoint, endpoint(), name, driver.PCM_CLASS, driver.fingerprint(name), 1) == null) {
         driver.log("[virtio-snd] service registration failed");
         return;

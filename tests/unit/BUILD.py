@@ -385,6 +385,8 @@ TESTS = [
     (RUN, 'test_warp_jmp', []),
     (CC, 'test_acpi_tables_aarch64', [*C11, '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('tests/unit'), R('tests/unit/test_acpi_tables_aarch64.c'), R('src/kernel/arch/aarch64/acpi_tables_aarch64.c')]),
     (RUN, 'test_acpi_tables_aarch64', []),
+    (CC, 'test_msi_bindings', [*C11, '-iquote', R('src/services/pci_bus'), '-iquote', R('tests/unit'), R('tests/unit/test_msi_bindings.c'), R('src/services/pci_bus/msi_bindings.c')]),
+    (RUN, 'test_msi_bindings', []),
     (CC, 'test_pci_intx', [*C11, '-iquote', R('src/kernel/include'), '-iquote', R('tests/unit'), R('tests/unit/test_pci_intx.c')]),
     (RUN, 'test_pci_intx', []),
     (CC, 'test_serror_aarch64', [*C11, '-iquote', R('src/kernel'), '-iquote', R('tests/unit'), R('tests/unit/test_serror_aarch64.c'), R('src/kernel/arch/aarch64/serror_aarch64.c')]),

@@ -217,6 +217,10 @@ linked feature documents for rationale and rollout plans.
   a vector only to an endpoint the caller owns; pci-bus owns configuration space
   and programs the device; the driver maps its own queues onto the entries. No
   "route on behalf of" path exists, so the endpoint-ownership check is intact.
+- pci-bus keeps one record per function it programmed
+  (`src/services/pci_bus/msi_bindings.c`) in a table that grows on demand; the
+  only refusal is `MSI.NO_MEMORY`. The default aarch64 boot binds nine
+  MSI-capable functions once a sound card is attached (#456).
 - `pci-bus` is now a resident service (name `"pci"`, opcodes `0xd00`–`0xdff`)
   rather than a one-shot scanner, because it is the only holder of the
   0xCF8/0xCFC window. Its request loop blocks on `wasmos_ipc_select_one`; moving

@@ -263,6 +263,7 @@ enum {
     WASMOS_ERR_MSI_NOT_DEVICE_OWNER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MSI, 11), /* another endpoint already programmed interrupts for this device */
     WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MSI, 12), /* the requesting endpoint's process does not drive this PCI function: another process's spawn profile names it, or its driver ended and the kernel retired it at the reap until a new driver names it */
     WASMOS_ERR_MSI_NO_FUNCTION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MSI, 13), /* the caller drives no PCI function, so the interrupt controller has no device identity to deliver a message for (an aarch64 GICv3 ITS keys every message by the device's requester id) */
+    WASMOS_ERR_MSI_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MSI, 14), /* pci-bus could not allocate the record of the function it is to program */
     WASMOS_ERR_IO_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_IO, 1), /* caller has no spawn profile granting register windows */
     WASMOS_ERR_IO_BAD_REGION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_IO, 2), /* region index names no window this context was granted */
     WASMOS_ERR_IO_OUT_OF_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_IO, 3), /* offset falls outside the granted window's bounds */
@@ -686,6 +687,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_MSI_NOT_DEVICE_OWNER: return "msi.NOT_DEVICE_OWNER";
     case WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER: return "msi.NOT_FUNCTION_DRIVER";
     case WASMOS_ERR_MSI_NO_FUNCTION: return "msi.NO_FUNCTION";
+    case WASMOS_ERR_MSI_NO_MEMORY: return "msi.NO_MEMORY";
     case WASMOS_ERR_IO_NOT_AUTHORIZED: return "io.NOT_AUTHORIZED";
     case WASMOS_ERR_IO_BAD_REGION: return "io.BAD_REGION";
     case WASMOS_ERR_IO_OUT_OF_WINDOW: return "io.OUT_OF_WINDOW";
@@ -1039,6 +1041,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_MSI_NOT_DEVICE_OWNER: return "another endpoint already programmed interrupts for this device";
     case WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER: return "the requesting endpoint's process does not drive this PCI function: another process's spawn profile names it, or its driver ended and the kernel retired it at the reap until a new driver names it";
     case WASMOS_ERR_MSI_NO_FUNCTION: return "the caller drives no PCI function, so the interrupt controller has no device identity to deliver a message for (an aarch64 GICv3 ITS keys every message by the device's requester id)";
+    case WASMOS_ERR_MSI_NO_MEMORY: return "pci-bus could not allocate the record of the function it is to program";
     case WASMOS_ERR_IO_NOT_AUTHORIZED: return "caller has no spawn profile granting register windows";
     case WASMOS_ERR_IO_BAD_REGION: return "region index names no window this context was granted";
     case WASMOS_ERR_IO_OUT_OF_WINDOW: return "offset falls outside the granted window's bounds";

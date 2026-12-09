@@ -35,6 +35,7 @@
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
 #include "pci_bus_types.h"
+#include "msi_bindings.h"
 
 /* Capability IDs in the PCI capability list (PCI 3.0 §6.7). */
 #define PCI_CAP_ID_MSI 0x05u
@@ -71,21 +72,6 @@
 #define MSI_CTRL_MULTI_MSG_ENABLE_MASK (7u << 4)
 #define MSI_CTRL_64BIT (1u << 7)
 #define MSI_REG_ADDRESS_LO 0x04u
-
-/* Devices whose interrupts this service has programmed. Small: only bus-master
- * devices with a real driver ever appear here. */
-#define MSI_BINDING_MAX 8u
-
-typedef struct {
-    uint8_t in_use;
-    uint8_t kind; /* WASMOS_PCI_MSI_KIND_* */
-    uint16_t bdf;
-    uint8_t cap_offset;
-    int32_t owner_endpoint; /* the driver that claimed this function */
-    uint32_t bound_mask;    /* entries currently unmasked */
-} msi_binding_t;
-
-static msi_binding_t g_msi_bindings[MSI_BINDING_MAX];
 
 /* Log one function, including where its registers live and which interrupt
  * capabilities it has -- the facts a driver author needs and cannot obtain
@@ -244,32 +230,6 @@ static int32_t mmio_write32(uint64_t phys, uint32_t value) {
         (int32_t)(uint32_t)phys, (int32_t)(uint32_t)(phys >> 32), (int32_t)value);
 }
 
-/* ------------------------------------------------------------------ bindings */
-
-static msi_binding_t* binding_find(uint16_t bdf) {
-    for (uint32_t i = 0; i < MSI_BINDING_MAX; ++i) {
-        if (g_msi_bindings[i].in_use && g_msi_bindings[i].bdf == bdf) {
-            return &g_msi_bindings[i];
-        }
-    }
-    return 0;
-}
-
-static msi_binding_t* binding_claim(uint16_t bdf, uint8_t kind, uint8_t cap, int32_t owner) {
-    for (uint32_t i = 0; i < MSI_BINDING_MAX; ++i) {
-        if (!g_msi_bindings[i].in_use) {
-            g_msi_bindings[i].in_use = 1;
-            g_msi_bindings[i].bdf = bdf;
-            g_msi_bindings[i].kind = kind;
-            g_msi_bindings[i].cap_offset = cap;
-            g_msi_bindings[i].owner_endpoint = owner;
-            g_msi_bindings[i].bound_mask = 0;
-            return &g_msi_bindings[i];
-        }
-    }
-    return 0;
-}
-
 /* ------------------------------------------------------------------ MSI query */
 
 /* Report what the function supports, preferring MSI-X: it has per-vector
@@ -374,7 +334,7 @@ static int32_t msi_bind(uint16_t bdf, uint32_t entry, uint32_t address_lo, uint3
     if (entitled != 0) {
         return entitled;
     }
-    msi_binding_t* b = binding_find(bdf);
+    msi_binding_t* b = msi_binding_find(bdf);
     if (b && b->owner_endpoint != requester) {
         /* One driver per function. Without this a driver could redirect another
          * device's interrupts to its own endpoint. A binding whose owner is gone
@@ -399,9 +359,9 @@ static int32_t msi_bind(uint16_t bdf, uint32_t entry, uint32_t address_lo, uint3
         }
         uint8_t cap = pci_cap_find(
             bdf, (kind == WASMOS_PCI_MSI_KIND_MSIX) ? PCI_CAP_ID_MSIX : PCI_CAP_ID_MSI);
-        b = binding_claim(bdf, (uint8_t)kind, cap, requester);
+        b = msi_binding_claim(bdf, (uint8_t)kind, cap, requester);
         if (!b) {
-            return WASMOS_ERR_MSI_NO_CAPABILITY;
+            return WASMOS_ERR_MSI_NO_MEMORY;
         }
     }
     if (entry >= 32u) {
@@ -451,7 +411,7 @@ static int32_t intx_enable(uint16_t bdf, int32_t requester) {
 }
 
 static int32_t msi_unbind(uint16_t bdf, uint32_t entry, int32_t requester) {
-    msi_binding_t* b = binding_find(bdf);
+    msi_binding_t* b = msi_binding_find(bdf);
     if (!b) {
         return WASMOS_ERR_MSI_BAD_DEVICE;
     }
@@ -477,7 +437,7 @@ static int32_t msi_unbind(uint16_t bdf, uint32_t entry, int32_t requester) {
                              ~(uint16_t)((b->kind == WASMOS_PCI_MSI_KIND_MSIX) ? MSIX_CTRL_ENABLE
                                                                                : MSI_CTRL_ENABLE));
         cap_control_write(b->bdf, b->cap_offset, control);
-        b->in_use = 0;
+        msi_binding_release(b);
     }
     return 0;
 }

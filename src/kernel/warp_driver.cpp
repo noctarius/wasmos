@@ -829,6 +829,9 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     if (!driver || !driver->active)
         return;
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
+    /* Before the slot and the ring-3 root go: a revoke must not detach a
+     * window from either once they are released. */
+    wasm_xfer_windows_release_pid(driver->owner_pid);
     /* Before the delete: the module's linear memory is the slot whose decommit
      * frees every frame mapped in it, firmware tables included. */
     warp_phys_map_release_pid(driver->owner_pid);

@@ -38,6 +38,7 @@
 #include "wasm3/link_dma.h"
 #include "wasm3/link_ipc.h"
 #include "sync/spinlock.h"
+#include "xfer_buffer.h"
 #include "linmem_slots.h"
 #include "linmem_window_arena.h"
 
@@ -61,11 +62,21 @@ typedef struct {
 #define WASM_BLOCK_BUFFER_PAGES 2u
 #define WASM_BLOCK_BUFFER_SIZE_BYTES (WASM_BLOCK_BUFFER_PAGES * 4096u)
 
+/* One linear-memory window. An xfer-buffer window (WASM_XFER_TRACK_ID) also
+ * records the authority it was mapped under -- (buffer_id, borrow_id,
+ * context_id), borrow_id 0 for the owner -- and the frame reference it holds
+ * on the object's pages: phys_base != 0 marks a window that holds one, which
+ * only xfer windows do. */
 typedef struct {
     uint32_t pid;
     uint32_t overlay_id;
     uint32_t offset;
     uint32_t size;
+    uint32_t context_id;
+    uint32_t buffer_id;
+    uint32_t borrow_id;
+    uint32_t pages;
+    uint64_t phys_base;
     uint8_t valid;
 } wasm_overlay_map_t;
 
@@ -92,8 +103,11 @@ static wasm_dma_region_map_t g_wasm_dma_region_maps[WASM_DMA_REGION_MAP_SLOTS];
 /* Guards g_wasm_overlay_maps and g_wasm_dma_region_maps. Both tables are shared
  * by every process, and processes track, untrack, test and release their windows
  * from any CPU: an unlocked find-empty-then-fill let two processes claim the
- * same slot. Leaf lock apart from the physical frame allocator, which the reap
- * path calls under it and which never calls back here. */
+ * same slot. An xfer window is detached entirely under it, so a revoke on one
+ * CPU and the owner's own unmap on another cannot both restore and unpin it.
+ * Taken before g_wasm3_heap_lock, the mm context's regions lock, the paging
+ * locks, the xfer registry lock (xfer_buffer_cpu_authorized) and the frame
+ * allocator; none of them calls back here. */
 static ksync_spinlock_t g_wasm_window_lock;
 static const boot_info_t* g_wasm_boot_info;
 
@@ -265,8 +279,10 @@ static void wasm_ipc_slots_init(void) {
  * given back on every path that does not.
  *
  * *_reserve: claim an entry for `pid`; 0 when the table is full.
- * *_set: record the placed window in the claimed entry, or update an existing entry for
- *   the same window and give the claimed one back.
+ * wasm_dma_region_map_set: record the placed region in the claimed entry, or update an
+ *   existing entry for the same window and give the claimed one back.
+ * wasm_overlay_map_set_xfer: record a placed xfer-buffer window, with its authority and
+ *   frame reference, in the claimed entry.
  * *_cancel: give back a claimed entry whose placement failed. */
 
 /* The overlay id of a claimed entry; every tracking-id namespace leaves it unused. */
@@ -282,6 +298,11 @@ static wasm_overlay_map_t* wasm_overlay_map_reserve(uint32_t pid) {
             slot->overlay_id = WASM_OVERLAY_PENDING_ID;
             slot->offset = 0;
             slot->size = 0;
+            slot->context_id = 0;
+            slot->buffer_id = 0;
+            slot->borrow_id = 0;
+            slot->pages = 0;
+            slot->phys_base = 0;
             slot->valid = 1;
             claimed = slot;
             break;
@@ -291,41 +312,27 @@ static wasm_overlay_map_t* wasm_overlay_map_reserve(uint32_t pid) {
     return claimed;
 }
 
-static void wasm_overlay_map_set(wasm_overlay_map_t* claimed, uint32_t overlay_id, uint32_t offset,
-                                 uint32_t size) {
+/* Record a placed xfer-buffer window in its claimed entry, with the authority it
+ * was mapped under and the frame reference it now holds. */
+static void wasm_overlay_map_set_xfer(wasm_overlay_map_t* claimed, uint32_t overlay_id,
+                                      uint32_t offset, uint32_t size, uint32_t context_id,
+                                      uint32_t buffer_id, uint32_t borrow_id, uint64_t phys_base,
+                                      uint32_t pages) {
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
-        if (slot != claimed && slot->valid && slot->pid == claimed->pid &&
-            slot->overlay_id == overlay_id && slot->offset == offset) {
-            slot->size = size;
-            claimed->valid = 0;
-            ksync_spinlock_unlock(&g_wasm_window_lock);
-            return;
-        }
-    }
     claimed->overlay_id = overlay_id;
     claimed->offset = offset;
     claimed->size = size;
+    claimed->context_id = context_id;
+    claimed->buffer_id = buffer_id;
+    claimed->borrow_id = borrow_id;
+    claimed->pages = pages;
+    claimed->phys_base = phys_base;
     ksync_spinlock_unlock(&g_wasm_window_lock);
 }
 
 static void wasm_overlay_map_cancel(wasm_overlay_map_t* claimed) {
     ksync_spinlock_lock(&g_wasm_window_lock);
     claimed->valid = 0;
-    ksync_spinlock_unlock(&g_wasm_window_lock);
-}
-
-static void wasm_overlay_map_untrack(uint32_t pid, uint32_t overlay_id) {
-    ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
-        if (!slot->valid)
-            continue;
-        if (slot->pid == pid && slot->overlay_id == overlay_id) {
-            slot->valid = 0;
-        }
-    }
     ksync_spinlock_unlock(&g_wasm_window_lock);
 }
 
@@ -421,6 +428,75 @@ static uint8_t wasm_linear_window_overlaps(uint32_t pid, uint32_t offset, uint32
     return overlaps;
 }
 
+/* Take an xfer window out of its process: the user-window pages point at the
+ * guest's own slot frames again, with the contents they had before the map
+ * (wasm3_linmem_restore_window, which shoots the TLBs down on every CPU), then
+ * the window's frame reference is dropped and its entry freed. Works for any
+ * process, not only the caller. Returns 0, or -1 when the pages could not be
+ * restored; the window then stays mapped, pinned and tracked, because dropping
+ * the reference would leave live PTEs on frames the allocator may reuse.
+ * Caller holds g_wasm_window_lock. */
+static int wasm_xfer_window_detach_locked(wasm_overlay_map_t* slot) {
+    if (slot->size != 0) {
+        /* Region page 0 is the M3MemoryHeader page: guest offset 0 is page 1. */
+        const uint64_t from_page = ((uint64_t)slot->offset >> 12) + 1u;
+        const uint64_t to_page = from_page + (((uint64_t)slot->size + 0xFFFULL) >> 12);
+        if (wasm3_linmem_restore_window(slot->pid, from_page, to_page) != 0) {
+            return -1;
+        }
+    }
+    if (slot->phys_base != 0) {
+        pfa_free_pages(slot->phys_base, slot->pages);
+    }
+    slot->phys_base = 0;
+    slot->valid = 0;
+    return 0;
+}
+
+/* xfer_buffer_revoke_hook_t for wasm3 (installed by kernel_init_runtime):
+ * detach every xfer window over `buffer_id` (every object for 0), in any
+ * process, whose authority xfer_buffer_cpu_authorized no longer confirms. */
+void wasm_xfer_windows_revoked(uint32_t buffer_id) {
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
+        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+        if (!slot->valid || slot->phys_base == 0 ||
+            (buffer_id != 0 && slot->buffer_id != buffer_id)) {
+            continue;
+        }
+        if (xfer_buffer_cpu_authorized(slot->buffer_id, slot->borrow_id, slot->context_id)) {
+            continue;
+        }
+        if (wasm_xfer_window_detach_locked(slot) != 0) {
+            klog_printf("[wasm3] xfer window of pid %u over buffer %u not detached\n",
+                        (unsigned)slot->pid,
+                        (unsigned)slot->buffer_id);
+        }
+    }
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+}
+
+/* Forget the xfer windows of a process whose address space is going away and
+ * drop their frame references; the page tables that name the frames are
+ * destroyed with the context, so nothing is restored. Runs from process_reap
+ * before xfer_buffer_drop_context, so the revoke that teardown triggers never
+ * edits the dying context. */
+void wasm_xfer_windows_release_pid(uint32_t pid) {
+    if (pid == 0) {
+        return;
+    }
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
+        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+        if (slot->valid && slot->pid == pid && slot->phys_base != 0) {
+            pfa_free_pages(slot->phys_base, slot->pages);
+            slot->phys_base = 0;
+            slot->valid = 0;
+        }
+    }
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+}
+
 /* Reclaim every per-pid side-table resource of a reaped process: the phys_map window
  * records, the driver DMA regions (whose pages are returned to the PFA), the xfer-buffer
  * overlay tracking entries, the
@@ -458,6 +534,10 @@ void wasm3_release_pid(uint32_t pid) {
     }
     for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
         if (g_wasm_overlay_maps[i].pid == pid) {
+            if (g_wasm_overlay_maps[i].valid && g_wasm_overlay_maps[i].phys_base != 0) {
+                pfa_free_pages(g_wasm_overlay_maps[i].phys_base, g_wasm_overlay_maps[i].pages);
+                g_wasm_overlay_maps[i].phys_base = 0;
+            }
             g_wasm_overlay_maps[i].pid = 0;
             g_wasm_overlay_maps[i].overlay_id = 0;
             g_wasm_overlay_maps[i].offset = 0;
@@ -1329,27 +1409,20 @@ m3ApiRawFunction(wasmos_block_buffer_map) {
  * mirroring wasmos_block_buffer_map but resolving the phys/size from the
  * xfer-buffer object. Zero-copy socket-ring data plane (docs/architecture/22):
  * the app drives its TX/RX rings with ringbuf.h at the returned offset instead
- * of copy hostcalls. Owner-only; idempotent per buffer_id. The pages are owned
- * by the object (freed on release/reap) so they are NOT pinned here. */
+ * of copy hostcalls. Owner-only; idempotent per buffer_id.
+ *
+ * The window holds a frame reference on the object's pages for as long as any
+ * page table names them (xfer_buffer_cpu_pin), and is detached as soon as it
+ * loses its authority -- a release, an ownership transfer -- by the revoke hook
+ * (wasm_xfer_windows_revoked), before that reference is dropped. A revoke that
+ * lands while this call is still placing the window cannot see it yet, so the
+ * window is re-checked once it is recorded. */
 m3ApiRawFunction(wasmos_xfer_buffer_map) {
     m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, buffer_id)
 
         process_t* proc = process_get(process_current_pid());
-    xfer_buffer_t desc = {0};
-    xfer_buffer_owner_t owner = {0};
-    uint64_t phys = 0;
     if (buffer_id <= 0 || !proc || proc->context_id == 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
-    }
-    if (xfer_buffer_describe((uint32_t)buffer_id, BUFFER_KIND_TRANSFER, proc->context_id, &desc) !=
-            WASMOS_ERR_NONE ||
-        xfer_buffer_get_owned(&desc, proc->context_id, &owner) != WASMOS_ERR_NONE) {
-        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_KIND); /* owner-only: the overlay is the owner's
-                                                             private view */
-    }
-    phys = xfer_buffer_object_phys(&desc);
-    if (phys == 0 || (phys & 0xFFFULL) != 0 || desc.size_bytes == 0) {
-        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NO_BACKING);
     }
     uint32_t track_id = WASM_XFER_TRACK_ID((uint32_t)buffer_id);
     int32_t existing = -1;
@@ -1366,52 +1439,84 @@ m3ApiRawFunction(wasmos_xfer_buffer_map) {
         m3ApiReturn(existing); /* idempotent */
     }
 
+    xfer_buffer_cpu_window_t win = {0};
+    int pin_rc = xfer_buffer_cpu_pin((uint32_t)buffer_id, 0u, proc->context_id, &win);
+    if (pin_rc == WASMOS_ERR_XFER_BUFFER_NO_BACKING) {
+        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NO_BACKING);
+    }
+    if (pin_rc != WASMOS_ERR_NONE) {
+        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_KIND); /* owner-only: the overlay is the owner's
+                                                             private view */
+    }
+    const uint64_t region_bytes = ((uint64_t)win.size_bytes + 0xFFFULL) & ~0xFFFULL;
+    const uint32_t pages = (uint32_t)(region_bytes >> 12);
+
     uint32_t mem_size = 0;
     uint8_t* mem_base = m3_GetMemory(runtime, &mem_size, 0);
     if (!mem_base || mem_size == 0) {
+        pfa_free_pages(win.phys_base, pages);
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_NO_BACKING);
     }
-    const uint64_t region_bytes = ((uint64_t)desc.size_bytes + 0xFFFULL) & ~0xFFFULL;
     wasm_overlay_map_t* tracked = wasm_overlay_map_reserve(proc->pid);
     if (!tracked) {
+        pfa_free_pages(win.phys_base, pages);
         m3ApiReturn(WASMOS_ERR_LINMEM_UNTRACKED);
     }
-    uint64_t off64 = 0;
     uint32_t placed_off = 0;
     if (wasm_linmem_place_overlay(runtime, proc, region_bytes, &placed_off) != WASMOS_OK) {
         wasm_overlay_map_cancel(tracked);
+        pfa_free_pages(win.phys_base, pages);
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_CAPACITY_EXCEEDED);
     }
-    off64 = (uint64_t)placed_off;
 
-    uint32_t off32 = (uint32_t)off64;
     uint64_t virt = 0;
-    if (wasm_user_va_from_offset(proc->context_id, off32, (uint32_t)region_bytes, &virt) != 0 ||
+    if (wasm_user_va_from_offset(proc->context_id, placed_off, (uint32_t)region_bytes, &virt) !=
+            0 ||
         mm_user_range_permitted(proc->context_id, virt, region_bytes, MEM_REGION_FLAG_WRITE) != 0 ||
         (virt & 0xFFFULL) != 0) {
         wasm_overlay_map_cancel(tracked);
+        pfa_free_pages(win.phys_base, pages);
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INTERNAL);
     }
     if (mm_context_map_physical(proc->context_id,
                                 virt,
-                                phys,
+                                win.phys_base,
                                 region_bytes,
                                 MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE |
                                     MEM_REGION_FLAG_USER) != 0) {
         wasm_overlay_map_cancel(tracked);
+        pfa_free_pages(win.phys_base, pages);
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INTERNAL);
     }
-    wasm_overlay_map_set(tracked, track_id, off32, (uint32_t)region_bytes);
-    m3ApiReturn((int32_t)off32);
+    wasm_overlay_map_set_xfer(tracked,
+                              track_id,
+                              placed_off,
+                              (uint32_t)region_bytes,
+                              proc->context_id,
+                              (uint32_t)buffer_id,
+                              0u,
+                              win.phys_base,
+                              pages);
+    /* A release that ran while the window was being placed found nothing to
+     * detach; it is recorded now, so the re-check below sees it. */
+    wasm_xfer_windows_revoked((uint32_t)buffer_id);
+    uint8_t still_mapped = 0;
+    ksync_spinlock_lock(&g_wasm_window_lock);
+    still_mapped = tracked->valid && tracked->pid == proc->pid && tracked->overlay_id == track_id;
+    ksync_spinlock_unlock(&g_wasm_window_lock);
+    if (!still_mapped) {
+        m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_KIND);
+    }
+    m3ApiReturn((int32_t)placed_off);
 }
 
 /* Tear an xfer-buffer overlay window down: the window's user-VA pages point at
  * the guest's own linmem slot frames again (wasm3_linmem_restore_window), with
- * their contents as they were before the map, and the tracking entry is
- * dropped so the range is free for the next window. On return no CPU reaches
- * the buffer through this window. Returns 0, also when nothing was mapped;
- * WASMOS_ERR_XFER_BUFFER_INTERNAL when the window could not be restored, in
- * which case it stays mapped and tracked. */
+ * their contents as they were before the map, the window's frame reference is
+ * dropped and its tracking entry freed, so the range is free for the next
+ * window. On return no CPU reaches the buffer through this window. Returns 0,
+ * also when nothing was mapped; WASMOS_ERR_XFER_BUFFER_INTERNAL when the window
+ * could not be restored, in which case it stays mapped, pinned and tracked. */
 m3ApiRawFunction(wasmos_xfer_buffer_unmap) {
     m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, buffer_id)
 
@@ -1420,33 +1525,19 @@ m3ApiRawFunction(wasmos_xfer_buffer_unmap) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
     }
     const uint32_t track_id = WASM_XFER_TRACK_ID((uint32_t)buffer_id);
-    uint32_t offset = 0;
-    uint32_t size = 0;
-    uint8_t found = 0;
+    int32_t rc = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
     for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        if (g_wasm_overlay_maps[i].valid && g_wasm_overlay_maps[i].pid == proc->pid &&
-            g_wasm_overlay_maps[i].overlay_id == track_id) {
-            offset = g_wasm_overlay_maps[i].offset;
-            size = g_wasm_overlay_maps[i].size;
-            found = 1;
+        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+        if (slot->valid && slot->pid == proc->pid && slot->overlay_id == track_id) {
+            if (wasm_xfer_window_detach_locked(slot) != 0) {
+                rc = WASMOS_ERR_XFER_BUFFER_INTERNAL;
+            }
             break;
         }
     }
     ksync_spinlock_unlock(&g_wasm_window_lock);
-    if (!found) {
-        m3ApiReturn(0);
-    }
-    if (size != 0) {
-        /* Region page 0 is the M3MemoryHeader page: guest offset 0 is page 1. */
-        const uint64_t from_page = ((uint64_t)offset >> 12) + 1u;
-        const uint64_t to_page = from_page + (((uint64_t)size + 0xFFFULL) >> 12);
-        if (wasm3_linmem_restore_window(proc->pid, from_page, to_page) != 0) {
-            m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INTERNAL);
-        }
-    }
-    wasm_overlay_map_untrack(proc->pid, track_id);
-    m3ApiReturn(0);
+    m3ApiReturn(rc);
 }
 
 /* Return the fixed capacity in bytes of BUFFER_KIND_TRANSFER: the size an acquire yields and

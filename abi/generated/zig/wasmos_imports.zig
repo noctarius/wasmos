@@ -137,7 +137,8 @@ pub extern "wasmos" fn xfer_buffer_write(a0: i32, a1: i32, a2: i32, a3: i32) cal
 pub extern "wasmos" fn buffer_borrow(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;
 /// OWNER releases buffer `buffer_id` of `kind` (only BUFFER_KIND_TRANSFER
 /// supported), dropping its acquisition and backing; caller must be the owning
-/// context. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
+/// context. A window the caller still has mapped (xfer_buffer_map) is detached
+/// as by xfer_buffer_unmap before the backing can be reused. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
 /// WASMOS_ERR_XFER_BUFFER_* code (INVALID_KIND, NOT_FOUND, INVALID_CONTEXT, NO_ACCESS).
 pub extern "wasmos" fn buffer_release(a0: i32, a1: i32) callconv(.c) i32;
 /// Returns the physical address of the calling process's per-process 8 KiB
@@ -422,8 +423,10 @@ pub extern "wasmos" fn proc_info_stats(a0: i32, a1: i32, a2: i32, a3: i32, a4: i
 /// `grantee_endpoint`; returns the grantee's borrow_id.
 pub extern "wasmos" fn xfer_buffer_borrow(a0: i32, a1: i32, a2: i32) callconv(.c) i32;
 /// Owner-only release of transfer buffer `buffer_id`, dropping the owner's
-/// acquisition and its backing. Returns WASMOS_ERR_NONE (0) on success, otherwise
-/// a negative WASMOS_ERR_XFER_BUFFER_* code.
+/// acquisition and its backing. A window the caller still has mapped
+/// (xfer_buffer_map) is detached as by xfer_buffer_unmap before the backing can
+/// be reused. Returns WASMOS_ERR_NONE (0) on success, otherwise a negative
+/// WASMOS_ERR_XFER_BUFFER_* code.
 pub extern "wasmos" fn xfer_buffer_release(a0: i32) callconv(.c) i32;
 /// Fill the caller's buffer at `out_off` with a per-CPU stats record for CPU
 /// `cpu_id` (ready_count, running_pid, steal_count, dispatch_count, last_pid).
@@ -649,8 +652,10 @@ pub extern "wasmos" fn block_buffer_map() callconv(.c) i32;
 /// (zero-copy, same pinned-window baseline as block_buffer_map). Returns the
 /// linmem byte offset (>= 0) of the mapping; the buffer's bytes are then directly
 /// addressable at that offset for the socket-ring fast path. Idempotent per
-/// buffer_id. unmap tears the window down; always unmap before releasing the
-/// buffer so the linmem window never outlives its backing. Negative on failure.
+/// buffer_id. unmap tears the window down. The window never outlives the
+/// caller's ownership: a release, an ownership transfer or the process's exit
+/// detaches it first, on every CPU, exactly as unmap does, and the buffer's
+/// frames are freed only after that. Negative on failure.
 pub extern "wasmos" fn xfer_buffer_map(a0: i32) callconv(.c) i32;
 /// Tears down the owner's zero-copy overlay of transfer buffer `buffer_id` from
 /// linear memory. On return the window is ordinary linear memory again on every

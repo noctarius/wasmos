@@ -484,6 +484,64 @@ int xfer_buffer_dma_unmap(xfer_buffer_dma_mapping_t* mapping);
 void xfer_buffer_drop_context(uint32_t context_id);
 
 /**
+ * Backing of an object a CPU mapping covers, as reported by
+ * {@code xfer_buffer_cpu_pin}.
+ */
+typedef struct {
+    uint64_t phys_base;  /* physical base of the object's contiguous backing */
+    uint32_t size_bytes; /* the object's size; the pin covers its whole pages */
+    uint32_t rights;     /* BUFFER_BORROW_READ|WRITE the mapping may exercise */
+} xfer_buffer_cpu_window_t;
+
+/**
+ * Authorize a CPU mapping of a TRANSFER object for {@code context_id} and take
+ * one frame reference on every page of its backing, in one step under the
+ * registry lock, so the frames cannot be freed between the check and the
+ * mapping. {@code borrow_id} 0 maps as the OWNER (the context must own the
+ * object; rights are READ|WRITE); otherwise it names a borrow the context
+ * holds as BORROWER on that object, and the borrow's rights are reported.
+ *
+ * <p>The caller drops the reference with {@code pfa_free_pages(phys_base,
+ * pages)} once no page table names the frames any more. A mapping must also
+ * be detached when it loses its authority: see
+ * {@code xfer_buffer_set_revoke_hook}.
+ *
+ * @return {@code WASMOS_ERR_NONE} and {@code *out} filled. On failure, one of
+ *     {@code NULL_ARG}, {@code NOT_FOUND} (no such object), {@code INVALID_KIND}
+ *     (not TRANSFER), {@code NO_BACKING}, {@code NOT_OWNER} (owner mapping by a
+ *     non-owner) or {@code INACTIVE_BORROW} (the borrow is not active, is not
+ *     held by the context, or is over another object).
+ */
+int xfer_buffer_cpu_pin(uint32_t buffer_id, uint32_t borrow_id, uint32_t context_id,
+                        xfer_buffer_cpu_window_t* out);
+
+/**
+ * Whether a CPU mapping taken by {@code xfer_buffer_cpu_pin} with the same
+ * arguments is still authorized: 1 if the object is alive and still owned by
+ * the context (owner mapping), or the borrow is still active and held by it
+ * (borrow mapping); 0 otherwise. Ids are never reused, so 0 is permanent.
+ */
+int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t context_id);
+
+/**
+ * Called after a CPU mapping may have lost its authority: after a release
+ * (its {@code buffer_id}), an ownership transfer ({@code buffer_id}), an
+ * unborrow (the borrow's {@code buffer_id}) and a context teardown (0, which
+ * stands for every object). It runs after the registry lock is dropped, from
+ * the context that made the call, and must detach every CPU mapping of the
+ * object for which {@code xfer_buffer_cpu_authorized} now answers 0 before it
+ * returns. The frames stay valid until then because each mapping holds its
+ * own reference.
+ */
+typedef void (*xfer_buffer_revoke_hook_t)(uint32_t buffer_id);
+
+/**
+ * Install the revoke hook. One hook; a later call replaces it, NULL removes it.
+ * Set once during kernel bring-up, before any process maps a buffer.
+ */
+void xfer_buffer_set_revoke_hook(xfer_buffer_revoke_hook_t hook);
+
+/**
  * Physical base address of a buffer object's backing, or 0 if the object does
  * not exist. Used by kernel code that must map or DMA the backing directly.
  */

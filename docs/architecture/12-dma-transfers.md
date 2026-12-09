@@ -141,6 +141,40 @@ is not the client's. It asks `xfer_buffer_lent_by(buffer_id, client_context,
 rights)` first. A borrower holds one borrow per object, so the answer names
 exactly one edge; owning the object is not holding a borrow on it.
 
+### CPU windows
+
+`xfer_buffer_map` places an object's frames into the caller's linear memory: a
+CPU window, the CPU counterpart of a DMA mapping. Unlike a DMA mapping, a window
+is not left to its mapper to tear down. It lives only as long as the authority it
+was mapped under, and the kernel detaches it the moment that authority ends:
+
+- the mapper unmaps it (`xfer_buffer_unmap`);
+- the owner releases the object, or transfers its ownership away;
+- the owner (for an owner window) dies.
+
+Detaching makes the window ordinary linear memory again in every view the runtime
+keeps of it: the wasm3 user window (the pages get their slot frames and previous
+contents back), and the WARP kernel alias and ring-3 alias (zeroed frames).
+Every CPU's TLB is shot down before the detach returns, so no CPU reaches the
+object through the window afterwards.
+
+The object's frames are never freed while a window names them. Each window holds
+its own frame reference (`xfer_buffer_cpu_pin`, taken together with the authority
+check under the registry lock) and drops it only after the detach. A release
+therefore frees the object's backing in two steps: the owner's reference goes at
+once, and each window's goes when the window is detached.
+
+Detach is driven from the registry. Every operation that can end a window's
+authority -- release, ownership transfer, unborrow, context teardown -- calls the
+revoke hook (`xfer_buffer_set_revoke_hook`) with the object's id, after dropping
+the registry lock. The hook belongs to the WASM runtime the kernel is built with.
+It re-checks every window over that object, in any process, with
+`xfer_buffer_cpu_authorized`, and detaches the ones that fail the check. A map
+that races a revoke records its window first and runs the same re-check before
+it returns, so it cannot keep a window that was revoked while it was being
+placed. A dying process's own windows are forgotten before its address space
+goes; they die with the address space.
+
 ### Usage examples
 
 **FS read/write relay (app → fs-manager → backend).** The app owns and holds the

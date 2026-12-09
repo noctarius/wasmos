@@ -12,11 +12,13 @@ stack_pages = 16
 heap_pages = 16
 
 # Link-time memory in bytes (docs/toolchain.md); omitted keys take the defaults.
-# FAT directory and cluster-chain scratch on top of the 8 KiB block buffer.
+# FAT directory and cluster-chain scratch on top of the 8 KiB block buffer, and
+# the op contexts: the client pool plus one quiesce context per shutdown kind
+# (fs_fat.c, g_quiesce), each a full fat_op_ctx_t.
 [link]
 stack_size = 8192
-initial_memory = 262144
-max_memory = 262144
+initial_memory = 327680
+max_memory = 327680
 
 # Which disk this instance serves is not known at build time: it is resolved at
 # run time from the `block` (or `volume`) service CLASS, at the instance encoding

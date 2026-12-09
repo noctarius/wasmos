@@ -20,6 +20,7 @@
 #include "wasmos_driver_abi.h"
 
 #include "fat_block.h"
+#include "fat_co.h"
 #include "fat_dir.h"
 #include "fat_file.h"
 #include "fat_geom.h"
@@ -83,9 +84,29 @@ static int32_t g_reply_endpoint = -1;
  * nothing is in flight. */
 static int32_t g_volmgr_endpoint = -1;
 
-/* In-flight op pool + FIFO of queued (not-yet-active) op indices. */
+/* The quiesce ops, one per kind of WASMOS_IPC_SHUTDOWN_REQ that ends in work:
+ * [FAT_QUIESCE_MACHINE] a halt or reboot from the process manager's sequence,
+ * [FAT_QUIESCE_UNMOUNT] an unmount from the mount's owner. Held outside the
+ * client pool so a pool full of client requests can never refuse one: the
+ * sequence has no failure reply, and an unanswered request costs the halt this
+ * participant's whole deadline. Each kind arrives once per mount, so a slot
+ * per kind is what the protocol can deliver, not a capacity. `in_use` marks a
+ * slot queued or active. */
+#define FAT_QUIESCE_MACHINE 0u
+#define FAT_QUIESCE_UNMOUNT 1u
+#define FAT_QUIESCE_KINDS 2u
+static fat_op_ctx_t g_quiesce[FAT_QUIESCE_KINDS];
+
+/* Set once an unmount quiesce has been answered, so the reactor leaves its loop
+ * and this process ends. Read only by the reactor loop in initialize. */
+static uint8_t g_unmounted = 0;
+
+/* In-flight op pool + FIFO of queued (not-yet-active) ops. The FIFO holds
+ * client ops and quiesce ops alike, which is what drains a quiesce: it runs
+ * after every request that arrived before it. */
+#define FAT_FIFO_CAP (FAT_MAX_INFLIGHT + FAT_QUIESCE_KINDS)
 static fat_op_ctx_t g_ops[FAT_MAX_INFLIGHT];
-static uint32_t g_fifo[FAT_MAX_INFLIGHT];
+static fat_op_ctx_t* g_fifo[FAT_FIFO_CAP];
 static uint32_t g_fifo_head = 0;
 static uint32_t g_fifo_tail = 0;
 static uint32_t g_fifo_len = 0;
@@ -468,8 +489,8 @@ static void fat_op_free(fat_op_ctx_t* op) {
 }
 
 static void fat_fifo_push(fat_op_ctx_t* op) {
-    g_fifo[g_fifo_tail] = (uint32_t)(op - g_ops);
-    g_fifo_tail = (g_fifo_tail + 1u) % FAT_MAX_INFLIGHT;
+    g_fifo[g_fifo_tail] = op;
+    g_fifo_tail = (g_fifo_tail + 1u) % FAT_FIFO_CAP;
     g_fifo_len++;
 }
 
@@ -478,8 +499,8 @@ static fat_op_ctx_t* fat_fifo_pop(void) {
     if (g_fifo_len == 0) {
         return 0;
     }
-    op = &g_ops[g_fifo[g_fifo_head]];
-    g_fifo_head = (g_fifo_head + 1u) % FAT_MAX_INFLIGHT;
+    op = g_fifo[g_fifo_head];
+    g_fifo_head = (g_fifo_head + 1u) % FAT_FIFO_CAP;
     g_fifo_len--;
     return op;
 }
@@ -515,9 +536,21 @@ static fat_op_t fat_op_for_type(int32_t type) {
     }
 }
 
+/* The quiesce step. Every write this driver issues is complete when its reply
+ * lands, and the FIFO has already run every request that arrived before this
+ * one, so the only thing left between the volume and its media is the device's
+ * volatile write cache. */
+static fat_r_t fat_op_quiesce(fat_op_ctx_t* op, fat_block_t* blk) {
+    FAT_CO_BEGIN(op);
+    FAT_CO_FLUSH(op, blk);
+    FAT_CO_END(op);
+}
+
 /* Advance the active op one step (dispatch to its coroutine). */
 static fat_r_t fat_op_dispatch(fat_op_ctx_t* op) {
     switch (op->op) {
+    case FAT_OP_QUIESCE:
+        return fat_op_quiesce(op, &g_blk);
     case FAT_OP_OPEN:
         return fat_op_open(op, &g_blk, &g_mnt, &g_pool);
     case FAT_OP_READ:
@@ -546,7 +579,48 @@ static fat_r_t fat_op_dispatch(fat_op_ctx_t* op) {
     }
 }
 
+/* Answer a quiesce once its flush has completed or failed.
+ *
+ * DONE is sent either way. The sequence has no failure reply, and a volume
+ * whose cache did not commit is in the state a missed shutdown leaves it in:
+ * FAT carries no clean mark, so the next mount cannot tell the difference and
+ * fsck is what repairs it.
+ *
+ * The volume claim is released before DONE goes out, because once this driver
+ * answers it may be torn down at any moment and a claim that outlives its holder
+ * makes the volume permanently unformattable and its partition permanently
+ * unretirable. Only a quiesce that ends this mount reaches here -- an unmount
+ * from anything but the owner is answered on arrival -- so releasing is always
+ * right.
+ *
+ * An unmount ends this process, a machine shutdown does not. After an unmount
+ * the machine keeps running and the path may be mounted again, but this process
+ * still holds the registrations derived from that mount -- its `fs.backend`
+ * class instance and its service name -- so a surviving backend blocks its own
+ * replacement. The reactor leaves its loop on g_unmounted, after this returns,
+ * so DONE is out first. A machine shutdown leaves the reactor serving: the
+ * sequence is sequential and the process manager decides when each participant
+ * goes. */
+static void fat_quiesce_done(fat_op_ctx_t* op, fat_r_t r) {
+    if (r == FAT_R_DONE) {
+        (void)printf("[fat] flushed mount=%s\n", g_mount_name);
+    } else {
+        (void)printf("[fat] flush failed mount=%s err=%d\n", g_mount_name, (int)op->err);
+    }
+    fat_volume_claim(0);
+    (void)fat_send_reply(
+        op->source, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)op->request_id, 0, 0, 0, 0);
+    if (op->arg0 == WASMOS_SHUTDOWN_REASON_UNMOUNT) {
+        fat_log("unmounted\n");
+        g_unmounted = 1;
+    }
+}
+
 static void fat_send_response(fat_op_ctx_t* op, fat_r_t r) {
+    if (op->op == FAT_OP_QUIESCE) {
+        fat_quiesce_done(op, r);
+        return;
+    }
     if (r == FAT_R_DONE && op->op == FAT_OP_READDIR) {
         /* The listing went into the client's buffer; the answer says how much,
          * and where the next chunk starts (wasmos/fs_listing.h). */
@@ -628,6 +702,42 @@ static void fat_settle_block(fat_op_ctx_t* o, int ok) {
     fat_send_response(g_active, FAT_R_ERR);
     fat_op_free(g_active);
     g_active = 0;
+}
+
+/* WASMOS_IPC_SHUTDOWN_REQ (arg0 = WASMOS_SHUTDOWN_REASON_*): queue a quiesce
+ * behind every request already accepted, answered by fat_quiesce_done.
+ *
+ * Only the mount's OWNER may unmount it. IPC checks that a message came from the
+ * endpoint it claims, not that its sender is entitled to what it asks, so an
+ * ordinary client that found this backend through the `fs.backend` class could
+ * otherwise unmount it by naming reason 2 -- bypassing fs-manager's busy and
+ * bootstrap rules, `/boot` included. Such a request is answered at once and
+ * changes nothing: no flush, no claim release, no exit. A machine shutdown is
+ * not gated, since it does not end this process.
+ *
+ * A repeat of a kind already queued is answered at once as well: the queued
+ * quiesce commits everything the repeat could ask for. */
+static void fat_accept_shutdown(int32_t src, int32_t request_id, int32_t reason) {
+    const int unmount = reason == WASMOS_SHUTDOWN_REASON_UNMOUNT;
+    fat_op_ctx_t* op = &g_quiesce[unmount ? FAT_QUIESCE_UNMOUNT : FAT_QUIESCE_MACHINE];
+
+    if (unmount && (g_mount_owner < 0 || src != g_mount_owner)) {
+        fat_log("ignoring an unmount from something that does not own this mount\n");
+        (void)fat_send_reply(src, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)request_id, 0, 0, 0, 0);
+        return;
+    }
+    if (op->in_use) {
+        (void)fat_send_reply(src, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)request_id, 0, 0, 0, 0);
+        return;
+    }
+    memset(op, 0, sizeof(*op));
+    op->in_use = 1;
+    op->op = FAT_OP_QUIESCE;
+    op->type = WASMOS_IPC_SHUTDOWN_REQ;
+    op->source = src;
+    op->request_id = request_id;
+    op->arg0 = reason;
+    fat_fifo_push(op);
 }
 
 /* Pull the next queued op into the active slot and drive it, repeating while ops
@@ -802,12 +912,16 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * one disk derived the same instance and the second registration was refused
      * with its mount never appearing. fs_wfs and fs_tmpfs derive theirs the same
      * way. */
-    if (wasmos_svc_register_class(g_proc_endpoint,
-                                  g_fs_endpoint,
-                                  service_name,
-                                  FSMGR_BACKEND_CLASS,
-                                  wasmos_class_instance_fingerprint(mount_alias),
-                                  1) != 0) {
+    /* WANTS_SHUTDOWN: a halt must not cut power while the device's write cache
+     * still holds this volume's last writes, or while a client write is
+     * half-way through its FAT and directory updates. */
+    if (wasmos_svc_register_class_flags(g_proc_endpoint,
+                                        g_fs_endpoint,
+                                        service_name,
+                                        FSMGR_BACKEND_CLASS,
+                                        wasmos_class_instance_fingerprint(mount_alias),
+                                        WASMOS_SVC_FLAG_WANTS_SHUTDOWN,
+                                        1) != 0) {
         fat_log("fs.backend register failed\n");
         fat_stall();
     }
@@ -855,6 +969,13 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     for (;;) {
         int32_t ready;
+        /* Checked before the next op is activated, so nothing is started on
+         * a volume whose unmount has been answered. Returning ends the process,
+         * which is what releases its class instance and service name for
+         * whatever mounts at the path next. */
+        if (g_unmounted) {
+            break;
+        }
         fat_activate_next();
         /* A held transfer has a deadline (fat_block_expire), so the wait is
          * bounded while one is held and checked after every wake: traffic on
@@ -891,57 +1012,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 continue;
             }
             if (type == WASMOS_IPC_SHUTDOWN_REQ) {
-                /* Quiesce. There is nothing to flush: this driver buffers no
-                 * write -- every one is issued to the block layer as it arrives
-                 * and is complete when its reply lands -- so a volume is exactly
-                 * as durable here as it was one request ago. DONE is owed all the
-                 * same: fs-manager waits for it before dropping the mount, and
-                 * the machine shutdown sequence is sequential, so a participant
-                 * that never answers stalls everyone behind it.
-                 *
-                 * An UNMOUNT quiesce ends this process, a machine shutdown does
-                 * not. After an unmount the machine keeps running and the path
-                 * may be mounted again, but this process still holds the
-                 * registrations derived from that mount -- its `fs.backend` class
-                 * instance and its service name, both keyed on the owner context
-                 * -- so a surviving backend blocks its own replacement. Leaving
-                 * the reactor releases them by ending the process. */
-                int32_t sd_src = wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE);
-                int32_t sd_req = wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID);
-                int32_t sd_reason = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0);
-                /* Released before DONE goes out, because once this driver
-                 * answers DONE it may be torn down at any moment and a claim
-                 * that outlives its holder makes the volume permanently
-                 * unformattable and its partition permanently unretirable.
-                 *
-                 * Released only when this mount is actually ending, which is the
-                 * same test that decides whether to leave the reactor below.
-                 * IPC checks that a message came from the endpoint it claims,
-                 * not that its sender is entitled to what it asks, so an
-                 * ordinary client that found this backend through the
-                 * `fs.backend` class can send an UNMOUNT this driver refuses --
-                 * and clearing the claim for a refused unmount would leave a
-                 * live mount looking unheld to everything that consults it. */
-                if (sd_reason != WASMOS_SHUTDOWN_REASON_UNMOUNT ||
-                    (g_mount_owner >= 0 && sd_src == g_mount_owner)) {
-                    fat_volume_claim(0);
-                }
-                (void)fat_send_reply(
-                    sd_src, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)sd_req, 0, 0, 0, 0);
-                /* Only the mount's OWNER may end this process. IPC checks that a
-                 * message came from the endpoint it claims, not that its sender
-                 * is entitled to what it asks, so an ordinary client that found
-                 * this backend through the `fs.backend` class could otherwise
-                 * unmount it by naming reason 2 -- bypassing fs-manager's busy
-                 * and bootstrap rules, `/boot` included. A machine shutdown is
-                 * not gated: it does not end this process here. */
-                if (sd_reason == WASMOS_SHUTDOWN_REASON_UNMOUNT) {
-                    if (g_mount_owner >= 0 && sd_src == g_mount_owner) {
-                        fat_log("unmounted\n");
-                        return 0;
-                    }
-                    fat_log("ignoring an unmount from something that does not own this mount\n");
-                }
+                fat_accept_shutdown(wasmos_ipc_last_field(WASMOS_IPC_FIELD_SOURCE),
+                                    wasmos_ipc_last_field(WASMOS_IPC_FIELD_REQUEST_ID),
+                                    wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG0));
                 continue;
             }
             if (type == FS_IPC_READY_REQ) {

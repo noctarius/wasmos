@@ -47,6 +47,8 @@
  *   - FAT_CO_READ      stages `lba` and tags the buffer with it.
  *   - FAT_CO_WRITE     pushes the buffer to `lba` and tags it with that lba, so
  *                      the contents remain valid for the sector just written.
+ *   - FAT_CO_FLUSH     moves nothing: the tag and contents are left as they
+ *                      were.
  *   - FAT_CO_READ_DIRECT lands nothing here: the cache tag and contents are left
  *                      exactly as they were, which is why it is safe to issue
  *                      one in the middle of a sequence that is using the buffer.
@@ -109,6 +111,18 @@
         (c)->cont = __LINE__;                                                                      \
     case __LINE__: {                                                                               \
         fat_r_t _cr = fat_block_write((blk), (lba));                                               \
+        if (_cr != FAT_R_DONE)                                                                     \
+            return _cr;                                                                            \
+    }                                                                                              \
+    } while (0)
+
+/* Commit everything already written to durable media (BLOCK_IPC_FLUSH_REQ);
+ * yield until it completes, resuming here. Nothing is staged or retagged. */
+#define FAT_CO_FLUSH(c, blk)                                                                       \
+    do {                                                                                           \
+        (c)->cont = __LINE__;                                                                      \
+    case __LINE__: {                                                                               \
+        fat_r_t _cr = fat_block_flush((blk));                                                      \
         if (_cr != FAT_R_DONE)                                                                     \
             return _cr;                                                                            \
     }                                                                                              \

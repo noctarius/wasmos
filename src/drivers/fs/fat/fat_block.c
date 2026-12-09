@@ -37,6 +37,7 @@ void fat_block_configure(fat_block_t* blk, int32_t block_endpoint, int32_t reply
     blk->direct_pending = 0;
     blk->direct_sectors = 0;
     blk->write_pending = 0;
+    blk->flush_pending = 0;
     blk->loaded_lba = FAT_BLOCK_NO_LBA;
     blk->cur_req_type = 0;
     memset(&blk->cur_req, 0, sizeof(blk->cur_req));
@@ -506,6 +507,42 @@ fat_r_t fat_block_write(fat_block_t* blk, uint32_t lba) {
     return FAT_R_WAIT;
 }
 
+fat_r_t fat_block_flush(fat_block_t* blk) {
+    int32_t rc;
+
+    if (blk->flush_pending) {
+        blk->flush_pending = 0; /* resumed: the flush completed */
+        return FAT_R_DONE;
+    }
+    if (blk->reply_endpoint < 0) {
+        fat_block_set_err(blk, WASMOS_ERR_FS_IO);
+        return FAT_R_ERR;
+    }
+    rc = fat_block_server_ready(blk);
+    if (rc < 0) {
+        fat_block_set_err(blk, rc);
+        return FAT_R_ERR;
+    }
+    blk->cur_req_id = fat_block_next_id(blk);
+    blk->wait_lba = 0u;
+    blk->wait_resp_type = BLOCK_IPC_FLUSH_RESP;
+    blk->copy_into_sector = 0u;
+    blk->cur_req_type = BLOCK_IPC_FLUSH_REQ;
+
+    /* A flush carries a descriptor for one field, `target`: a server may serve
+     * several disks on one endpoint and infers nothing from the sender. The
+     * zeroed remainder names no sectors and no destination. */
+    memset(&blk->cur_req, 0, sizeof(blk->cur_req));
+    blk->cur_req.version = BLOCK_REQUEST_VERSION;
+    blk->cur_req.target = blk->target;
+    if (fat_block_dispatch(blk, rc) != 0) {
+        fat_block_set_err(blk, WASMOS_ERR_FS_IO);
+        return FAT_R_ERR;
+    }
+    blk->flush_pending = 1;
+    return FAT_R_WAIT;
+}
+
 void fat_block_release(fat_block_t* blk, fat_op_ctx_t* ctx) {
     if (blk->owner == ctx) {
         blk->owner = 0;
@@ -515,6 +552,7 @@ void fat_block_release(fat_block_t* blk, fat_op_ctx_t* ctx) {
         blk->direct_pending = 0u;
         blk->direct_read = 0u;
         blk->write_pending = 0u;
+        blk->flush_pending = 0u;
     }
 }
 
@@ -566,6 +604,13 @@ fat_op_ctx_t* fat_block_complete(fat_block_t* blk, int* out_ok) {
     if (rtype == BLOCK_IPC_ERROR || rstatus != 0 || rtype != blk->wait_resp_type) {
         blk->loaded_lba = FAT_BLOCK_NO_LBA;
         return owner; /* out_ok stays 0 */
+    }
+    /* A flush moved nothing, so the staged sector still holds what it held. */
+    if (blk->cur_req_type == BLOCK_IPC_FLUSH_REQ) {
+        if (out_ok) {
+            *out_ok = 1;
+        }
+        return owner;
     }
     if (blk->copy_into_sector &&
         wasmos_block_buffer_copy(

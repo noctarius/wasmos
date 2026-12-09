@@ -1516,7 +1516,14 @@ fn handleIdentify(msg: *const co.IpcMessage) void {
 /// the destination and a write needs READ, and granting only that keeps a
 /// backing device from touching a client buffer in the direction its request
 /// never asked for.
+///
+/// A flush (BLOCK_IPC_FLUSH_REQ) travels the same path with `target` as its
+/// only edit: it names no sectors and no destination, so there is no window to
+/// rebase or clamp and nothing to reborrow. It commits the whole disk's write
+/// cache, which covers every partition on it -- a superset of what the client
+/// asked for, and the only form of the guarantee a disk offers.
 fn handleTransfer(msg: *const co.IpcMessage) void {
+    const is_flush = msg.type == op.BLOCK_IPC_FLUSH_REQ;
     var req = driver.BlockRequest{};
     if (msg.arg0 <= 0 or msg.arg1 < 0 or
         msg.arg2 < @as(i32, @intCast(@sizeOf(driver.BlockRequest))) or
@@ -1537,12 +1544,14 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     // The bounds clamp. A request starting past the window addresses another
     // volume's sectors, so it is refused rather than truncated; one that merely
     // runs off the end is shortened, and the reply reports what was moved.
-    if (req.lba >= part.lba_count or req.sector_count == 0) {
-        sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
-        return;
+    if (!is_flush) {
+        if (req.lba >= part.lba_count or req.sector_count == 0) {
+            sendError(msg.source, msg.request_id, status.WASMOS_ERR_BLOCK_DEV_BAD_REQUEST);
+            return;
+        }
+        const room = part.lba_count - req.lba;
+        if (req.sector_count > room) req.sector_count = @intCast(room);
     }
-    const room = part.lba_count - req.lba;
-    if (req.sector_count > room) req.sector_count = @intCast(room);
 
     const disk = &g_disks[part.disk];
     const live = diskLive(part.disk);
@@ -1557,7 +1566,13 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     };
 
     req.target = disk.instance;
-    req.lba += part.lba_start;
+    if (is_flush) {
+        req.lba = 0;
+        req.sector_count = 0;
+        req.dst_kind = driver.BLOCK_DST_BLOCK_BUFFER;
+    } else {
+        req.lba += part.lba_start;
+    }
 
     var up_borrow: i32 = -1;
     if (req.dst_kind == driver.BLOCK_DST_XFER_BUFFER) {
@@ -1587,10 +1602,11 @@ fn handleTransfer(msg: *const co.IpcMessage) void {
     slot.req_type = msg.type;
     slot.up_borrow_id = up_borrow;
     slot.sectors = req.sector_count;
-    slot.resp_type = if (msg.type == op.BLOCK_IPC_WRITE_REQ)
-        op.BLOCK_IPC_WRITE_RESP
-    else
-        op.BLOCK_IPC_READ_RESP;
+    slot.resp_type = switch (msg.type) {
+        op.BLOCK_IPC_WRITE_REQ => op.BLOCK_IPC_WRITE_RESP,
+        op.BLOCK_IPC_FLUSH_REQ => op.BLOCK_IPC_FLUSH_RESP,
+        else => op.BLOCK_IPC_READ_RESP,
+    };
 
     if (!live) {
         slot.in_use = true;
@@ -1912,8 +1928,12 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     _ = user;
     switch (msg.type) {
         op.BLOCK_IPC_IDENTIFY_REQ => handleIdentify(msg),
-        op.BLOCK_IPC_READ_REQ, op.BLOCK_IPC_WRITE_REQ => handleTransfer(msg),
-        op.BLOCK_IPC_READ_RESP, op.BLOCK_IPC_WRITE_RESP, op.BLOCK_IPC_ERROR => handleDownstreamReply(msg),
+        op.BLOCK_IPC_READ_REQ, op.BLOCK_IPC_WRITE_REQ, op.BLOCK_IPC_FLUSH_REQ => handleTransfer(msg),
+        op.BLOCK_IPC_READ_RESP,
+        op.BLOCK_IPC_WRITE_RESP,
+        op.BLOCK_IPC_FLUSH_RESP,
+        op.BLOCK_IPC_ERROR,
+        => handleDownstreamReply(msg),
         op.SVC_IPC_CLASS_EVENT => handleClassEvent(msg),
         op.WASMOS_IPC_HANGUP => handleHangup(msg),
         op.PARTITION_IPC_RESCAN_REQ => handleRescan(msg),

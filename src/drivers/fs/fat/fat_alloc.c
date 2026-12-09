@@ -201,7 +201,9 @@ fat_r_t fat_fatent_write(fat_fatent_ctx_t* e, fat_block_t* blk, const fat_mount_
      * scan, which is not worth doing on a metadata write.
      *
      * TODO: one FSInfo sector write per allocation change. Batching it behind a
-     * dirty flag needs a flush point the reactor does not have today. */
+     * dirty flag would write it back from the shutdown quiesce (fs_fat.c,
+     * fat_op_quiesce), at the cost of a count fsck reports stale after a
+     * crash. */
     if (mnt->fat_type == FAT_TYPE_32 && mnt->fsinfo_lba != 0 && blk->free_count_valid &&
         (e->old_value == 0) != (e->write_value == 0)) {
         if (e->write_value == 0) {

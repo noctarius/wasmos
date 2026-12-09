@@ -206,7 +206,20 @@ class AudioPlaybackTest(unittest.TestCase):
             "/boot/system/sounds/tone880.wav", b"play: 22050 Hz, 1 channel(s), 16-bit"
         )
 
-    def test_c_two_streams_play_at_once(self):
+    def test_c_a_split_frame_does_not_stall_play(self):
+        """A stereo S16 file at 44100 Hz whose 18-byte "fmt " chunk puts the
+        data at byte 46, so play's first 4096-byte read ends 2 bytes into a
+        frame.
+
+        Regression: Copilot review on #457 -- play kept the partial frame but
+        read on only once nothing was pending, so it waited for space the
+        service would never announce and never finished.
+        """
+        self._play(
+            "/boot/system/sounds/tone660.wav", b"play: 44100 Hz, 2 channel(s), 16-bit"
+        )
+
+    def test_d_two_streams_play_at_once(self):
         """A tone started in the background and the sample sound played over
         it are two client streams the service mixes into one device stream."""
         assert self.session is not None
@@ -221,10 +234,10 @@ class AudioPlaybackTest(unittest.TestCase):
             f"the background tone never finished.\n--- tail ---\n{self.session.tail()}\n",
         )
 
-    def test_d_the_card_played_every_stream_unchanged(self):
-        """The recording holds the tone, then the file, each at its frequency,
-        length and level -- every frame played once, none lost or repeated --
-        then the two played together: windows of the mix carry both tones at
+    def test_e_the_card_played_every_stream_unchanged(self):
+        """The recording holds the tone, then the two files, each at its
+        frequency, length and level -- every frame played once, none lost or
+        repeated -- then a tone and a file played together: windows of the mix carry both tones at
         full level.
 
         The recording is the canonical stream (S16LE stereo 48 kHz; the
@@ -240,9 +253,9 @@ class AudioPlaybackTest(unittest.TestCase):
 
         rate, channels, spans = segments(self.wav_path)
         self.assertEqual((rate, channels), (48000, 2))
-        self.assertEqual(len(spans), 3, f"audible stretches: {spans}")
+        self.assertEqual(len(spans), 4, f"audible stretches: {spans}")
         for (seconds, freq, peak, _gaps, _first, _last), (want_s, want_hz) in zip(
-            spans, ((1.0, 440.0), (0.5, 880.0))
+            spans, ((1.0, 440.0), (0.5, 880.0), (0.5, 660.0))
         ):
             self.assertLess(
                 abs(seconds - want_s),
@@ -261,7 +274,7 @@ class AudioPlaybackTest(unittest.TestCase):
         # alone carries the other at none. Underrun silence is cut first, as
         # for the lengths above.
         left = left_channel(self.wav_path)
-        mixed, _gaps = cut_underruns(left[spans[2][4] : spans[2][5] + 1])
+        mixed, _gaps = cut_underruns(left[spans[3][4] : spans[3][5] + 1])
         window = rate // 20
         both = 0
         for at in range(0, len(mixed) - window, window):

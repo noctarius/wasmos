@@ -34,3 +34,13 @@ def build(b):
         description="WAV tone880.wav",
     )
     install(b, "system/sounds/tone880.wav", "tone880.wav")
+    # 660 Hz for 500 ms, 16-bit stereo at 44100 Hz with the 18-byte "fmt "
+    # chunk: its data starts at byte 46, so `play`'s first 4096-byte read ends
+    # inside a frame.
+    b.command(
+        ["tone660.wav"],
+        [b.tools["python"], gen, "tone660.wav", "660", "500", "44100", "2", "16", "18"],
+        inputs=[gen],
+        description="WAV tone660.wav",
+    )
+    install(b, "system/sounds/tone660.wav", "tone660.wav")

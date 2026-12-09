@@ -33,6 +33,8 @@ pub fn supported(format: u32, channels: u32, rate: u32) bool {
 /// (`prev`, `cur`) and the output position between them in Q16 (`frac`); it
 /// reads one frame ahead of what it has played, so a stream's last input frame
 /// is heard only once a further frame follows it.
+pub const Flush = struct { produced: usize, done: bool };
+
 pub const Converter = struct {
     format: u32 = FMT_S16LE,
     channels: u32 = 2,
@@ -43,6 +45,8 @@ pub const Converter = struct {
     cur: [2]i32 = .{ 0, 0 },
     /// Input frames held: 0, 1 (prev) or 2 (prev and cur).
     have: u8 = 0,
+    /// `flush` has moved the last input frame into `prev`.
+    tail: bool = false,
 
     pub fn init(format: u32, channels: u32, rate: u32) Converter {
         return .{
@@ -103,6 +107,43 @@ pub const Converter = struct {
         }
         consumed.* = pos;
         return o;
+    }
+
+    /// End of stream: emit what the converter holds, ADDED into `acc` like
+    /// `mix`, up to `out_frames`. The last input frame plays for its own duration
+    /// at the stream's rate, so a stream's output totals its input frames times
+    /// 48000 / rate. Returns the frames produced and whether the converter is
+    /// empty; call again with fresh room until it is.
+    pub fn flush(self: *Converter, acc: []i32, out_frames: usize) Flush {
+        if (self.have == 0) return .{ .produced = 0, .done = true };
+        if (self.have == 1) {
+            self.cur = self.prev;
+            self.have = 2;
+            self.tail = true;
+            self.frac = 0;
+        }
+        var o: usize = 0;
+        while (o < out_frames) {
+            if (self.frac >= UNITY) {
+                if (self.tail) {
+                    self.* = .{ .format = self.format, .channels = self.channels, .step = self.step };
+                    return .{ .produced = o, .done = true };
+                }
+                self.prev = self.cur;
+                self.frac -= UNITY;
+                self.tail = true;
+            }
+            const t: i64 = self.frac;
+            var c: usize = 0;
+            while (c < 2) : (c += 1) {
+                const a: i64 = self.prev[c];
+                const b: i64 = self.cur[c];
+                acc[2 * o + c] += @intCast(a + @divFloor((b - a) * t, UNITY));
+            }
+            self.frac += self.step;
+            o += 1;
+        }
+        return .{ .produced = o, .done = false };
     }
 };
 

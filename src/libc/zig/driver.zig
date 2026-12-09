@@ -918,6 +918,43 @@ pub fn bufferUnmapBorrow(borrow_id: i32) void {
     _ = abi.xfer_buffer_unmap_borrow(borrow_id);
 }
 
+/// Whether the process owning `requester_endpoint` lent this process
+/// `buffer_id` with at least `flags`. A server asks before acting on a buffer a
+/// request names, so one client cannot have it read another client's buffer.
+pub fn bufferLentBy(buffer_id: i32, requester_endpoint: i32, flags: i32) bool {
+    const ctx = endpointOwner(requester_endpoint);
+    if (ctx <= 0) return false;
+    return abi.xfer_buffer_lent_by(buffer_id, ctx, flags) == 0;
+}
+
+/// A READ|WRITE window on a buffer a requester lent this process.
+pub const LentWindow = struct {
+    /// The borrow the kernel resolved (`xfer_buffer_lent_borrow`), never an id
+    /// the requester named: unmap the window by it.
+    borrow: i32,
+    base: [*]u8,
+};
+
+/// Map the buffer `buffer_id` that the owner of `requester_endpoint` lent this
+/// process READ|WRITE, when its first `bytes` lie inside it. The borrow is the
+/// one the kernel says that requester granted, so a client cannot name another
+/// client's grant; the extent is proven by reading the buffer's byte at
+/// `bytes - 1` (xfer_buffer_read refuses a range past the real end), so a
+/// window can be trusted to `bytes` and no further.
+pub fn mapLentBuffer(requester_endpoint: i32, buffer_id: i32, bytes: u32) ?LentWindow {
+    // A transfer buffer holds at most 16 MiB (XFER_TRANSFER_MAX_SIZE).
+    if (bytes == 0 or bytes > (16 << 20)) return null;
+    const ctx = endpointOwner(requester_endpoint);
+    if (ctx <= 0) return null;
+    const flags = BUFFER_GRANT_READ | BUFFER_GRANT_WRITE;
+    const borrow = abi.xfer_buffer_lent_borrow(buffer_id, ctx, flags);
+    if (borrow <= 0) return null;
+    var last: [1]u8 = undefined;
+    if (!bufferReadBytes(buffer_id, &last, @intCast(bytes - 1))) return null;
+    const base = bufferMapBorrow(borrow, flags) orelse return null;
+    return .{ .borrow = borrow, .base = base };
+}
+
 // --- service registry ------------------------------------------------------
 
 /// Reply endpoint for the registry handshakes below, created once and reused.

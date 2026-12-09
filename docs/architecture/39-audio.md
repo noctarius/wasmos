@@ -306,10 +306,27 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 
 - **Whole periods only reach the card.** A driver takes only whole frames
   from the device ring and fills the rest of a short period with silence.
+- **A server trusts no id a client names.** The descriptor must be lent by
+  the requester (`xfer_buffer_lent_by`). The ring is mapped under the borrow
+  the kernel resolves for that requester (`xfer_buffer_lent_borrow`), never the
+  `ring_borrow_id` in the descriptor, and its claimed `ring_bytes` is proven by
+  reading the buffer's byte at `ring_bytes - 1` (`xfer_buffer_read` refuses a
+  range past the real end). Both hops do this (`driver.zig`, `mapLentBuffer`).
+  Class events and lookup answers are accepted only from the process
+  manager's endpoint.
 - **What the service takes, it plays.** It reads from a client ring only the
-  input the frames it is mixing consume (plus the resampler's one frame of
-  lookahead), never a read-ahead, so a client that closes once `read` reaches
-  `write` loses nothing.
+  input the frames it is mixing consume, never a read-ahead. CLOSE is answered
+  at once and the ring window goes with it, but the stream stays in the mix
+  until its stage and the resampler's held frame are played out
+  (`Converter.flush`), so a client that closes once `read` reaches `write`
+  loses nothing.
+- **OPEN waits for the device stream.** An OPEN that arrives while the
+  service is still finding or opening its device stream is answered when the
+  stream is open, or refused with `NO_DEVICE` when it cannot be had.
+- **No loop intents on the shared endpoint.** Driver and process-manager
+  answers are matched by sender and request id in the message handler: an
+  intent matches by request id alone, and a client request on the same
+  endpoint could carry that id.
 - **Start refill.** Starting a device stream queues every period the device
   ring held; the service refills the ring as soon as the start is answered,
   before the first period comes back.

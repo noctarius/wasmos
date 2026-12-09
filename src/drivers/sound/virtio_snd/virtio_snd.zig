@@ -175,6 +175,9 @@ var g_ctl_head: u16 = 0;
 var g_pending: Pending = .{};
 /// The step after a STOP: RELEASE when closing, nothing when only stopping.
 var g_closing: bool = false;
+/// The stream's owner ended while a control step was on the controlq; the
+/// stream is closed for it once that step (and any it chains) completes.
+var g_owner_gone: bool = false;
 
 var g_wake_future: co.Future = .{};
 var g_wake_promise: co.Promise = .{};
@@ -555,6 +558,7 @@ fn dropStream() void {
     _ = line.str(" underruns=").dec(g_stream.underruns);
     line.end();
     g_stream = .{};
+    g_owner_gone = false;
 }
 
 /// A control step failed: answer the request it served, and fall back to a
@@ -658,7 +662,9 @@ fn handleOpen(msg: *const co.IpcMessage) void {
         return;
     }
     var desc = driver.PcmStreamOpen{};
+    // The descriptor must be the requester's own, lent to this driver.
     if (msg.arg2 != @sizeOf(driver.PcmStreamOpen) or
+        !driver.bufferLentBy(msg.arg0, msg.source, driver.BUFFER_GRANT_READ) or
         !driver.bufferRead(msg.arg0, &desc, msg.arg1) or
         desc.version != driver.PCM_STREAM_OPEN_VERSION or desc.bytes != @sizeOf(driver.PcmStreamOpen))
     {
@@ -680,16 +686,15 @@ fn handleOpen(msg: *const co.IpcMessage) void {
     }
     if (periods > MAX_PERIODS) periods = MAX_PERIODS;
 
-    const base = driver.bufferMapBorrow(
-        @bitCast(desc.ring_borrow_id),
-        driver.BUFFER_GRANT_READ | driver.BUFFER_GRANT_WRITE,
-    ) orelse {
+    // The ring is the requester's buffer, under the borrow the kernel says it
+    // granted, and only as far as its real extent reaches.
+    const window = driver.mapLentBuffer(msg.source, @bitCast(desc.ring_buffer_id), desc.ring_bytes) orelse {
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_RING);
         return;
     };
     var ring = ringbuf.Ring{};
-    if (!ring.attach(base, desc.ring_bytes) or ring.capacity() < period) {
-        driver.bufferUnmapBorrow(@bitCast(desc.ring_borrow_id));
+    if (!ring.attach(window.base, desc.ring_bytes) or ring.capacity() < period) {
+        driver.bufferUnmapBorrow(window.borrow);
         sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_RING);
         return;
     }
@@ -697,7 +702,7 @@ fn handleOpen(msg: *const co.IpcMessage) void {
         .state = .closed,
         .owner = msg.source,
         .ring = ring,
-        .ring_borrow = @bitCast(desc.ring_borrow_id),
+        .ring_borrow = window.borrow,
         .period_bytes = period,
         .periods = periods,
     };
@@ -747,10 +752,23 @@ fn handleClose(msg: *const co.IpcMessage) void {
 
 /// The stream's owner ended: close the stream for it. Its ring is already
 /// detached (the kernel revoked the borrow), so nothing more is played from it.
+/// A control step on the controlq -- the stream still opening, starting or
+/// stopping -- is let finish first; `settleOwnerGone` closes after it.
 fn handleHangup(msg: *const co.IpcMessage) void {
-    if (g_stream.state == .closed or msg.arg0 != g_stream.owner) return;
-    if (g_step != .none) return; // the running step's end finds the stream
-    beginStop(-1, 0, true, true);
+    if (g_stream.owner < 0 or msg.arg0 != g_stream.owner) return;
+    if (g_step != .none) {
+        g_owner_gone = true;
+        return;
+    }
+    if (g_stream.state != .closed) beginStop(-1, 0, true, true);
+}
+
+/// Close the stream of an owner that ended during a control step, once the
+/// controlq is idle again. An open that failed meanwhile left nothing to close.
+fn settleOwnerGone() void {
+    if (!g_owner_gone or g_step != .none) return;
+    g_owner_gone = false;
+    if (g_stream.owner >= 0 and g_stream.state != .closed) beginStop(-1, 0, true, true);
 }
 
 // --- interrupts -------------------------------------------------------------------
@@ -765,6 +783,7 @@ fn serviceQueues() void {
         g_ctlq.freeChain(head);
         if (head == g_ctl_head and g_step != .none) ctlCompleted();
     }
+    settleOwnerGone();
     var requeued = false;
     while (g_txq.getUsed(null)) |head| {
         g_txq.freeChain(head);
@@ -806,9 +825,9 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
                 g_dev.ready = false;
             }
         },
-        else => {
-            if (msg.source >= 0) sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_STATE);
-        },
+        // Unsolicited or unserved types get no answer: replying to them is how
+        // two services end up exchanging errors forever.
+        else => {},
     }
 }
 

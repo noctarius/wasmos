@@ -22,7 +22,9 @@
 //! client, so an idle system takes no period interrupts.
 //!
 //! Every request is answered without waiting: client requests from state the
-//! service holds, device requests through the event loop's intents.
+//! service holds (an OPEN that arrives while the device stream is being found
+//! or opened is answered when it is), driver and process-manager requests as
+//! ordinary messages matched by their sender and request id.
 const driver = @import("driver.zig");
 const ringbuf = @import("ringbuf.zig");
 const co = @import("coroutine.zig");
@@ -90,12 +92,21 @@ const Client = struct {
     next: ?*Client = null,
     id: i32 = 0,
     owner: i32 = -1,
+    /// The kernel-resolved borrow the ring window was mapped by; -1 once the
+    /// window is gone.
     ring_borrow: i32 = -1,
     ring: ringbuf.Ring = .{},
     conv: mix.Converter = .{},
     frame_bytes: u32 = 0,
     rate: u32 = 0,
     started: bool = false,
+    /// OPEN arrived before the device stream existed; its answer waits for the
+    /// device stream (or the failure to get one).
+    open_pending: bool = false,
+    open_request: i32 = 0,
+    /// CLOSE answered, ring gone; mixed until the converter's tail is played.
+    closing: bool = false,
+    drained: bool = false,
     /// Input taken from the ring, not yet converted (whole frames).
     stage: [STAGE_BYTES]u8 = undefined,
     stage_pos: usize = 0,
@@ -126,12 +137,19 @@ fn allocClient() ?*Client {
     return @ptrFromInt(at);
 }
 
+/// A stream the owner can address: answered OPEN, not closed.
 fn findClient(id: i32) ?*Client {
     var it = g_clients;
     while (it) |c| : (it = c.next) {
-        if (c.id == id) return c;
+        if (c.id == id and !c.open_pending and !c.closing) return c;
     }
     return null;
+}
+
+fn unmapRing(c: *Client) void {
+    if (c.ring_borrow > 0) driver.bufferUnmapBorrow(c.ring_borrow);
+    c.ring_borrow = -1;
+    c.ring = .{};
 }
 
 /// Unlink and recycle `victim`, detaching its ring window.
@@ -144,7 +162,7 @@ fn dropClient(victim: *Client) void {
         }
         link = &c.next;
     }
-    driver.bufferUnmapBorrow(victim.ring_borrow);
+    unmapRing(victim);
     victim.* = .{};
     victim.next = g_free;
     g_free = victim;
@@ -156,6 +174,34 @@ fn anyStarted() bool {
         if (c.started) return true;
     }
     return false;
+}
+
+/// The client's share of one device period, in its own format.
+fn periodShare(c: *const Client) i32 {
+    const dev_frames = g_dev.period_bytes / driver.PCM_FRAME_BYTES;
+    const frames = (dev_frames * c.rate + mix.OUT_RATE - 1) / mix.OUT_RATE;
+    return @intCast(frames * c.frame_bytes);
+}
+
+/// Answer every OPEN that waited for the device stream.
+fn answerPendingOpens() void {
+    var it = g_clients;
+    while (it) |c| : (it = c.next) {
+        if (!c.open_pending) continue;
+        c.open_pending = false;
+        _ = driver.send(c.owner, endpoint(), op.AUDIO_IPC_RESP, c.open_request, 0, c.id, periodShare(c), 0);
+    }
+}
+
+/// Refuse every OPEN that waited for a device stream that will not come.
+fn refusePendingOpens(code: i32) void {
+    var it = g_clients;
+    while (it) |c| {
+        it = c.next;
+        if (!c.open_pending) continue;
+        _ = driver.send(c.owner, endpoint(), op.AUDIO_IPC_ERROR, c.open_request, code, 0, 0, 0);
+        dropClient(c);
+    }
 }
 
 // --- the device stream ------------------------------------------------------------
@@ -179,12 +225,37 @@ const Device = struct {
 
 var g_dev: Device = .{};
 
+/// The one request on the driver, if any. Its answer is matched in onMessage
+/// by the driver's endpoint and this id -- not through a loop intent, which
+/// matches by request id alone, so a client's request that happened to carry
+/// the same id on this shared endpoint would be taken for the driver's answer.
+const DevRequest = enum { none, open, start, stop };
+var g_dev_req: DevRequest = .none;
+var g_dev_req_id: i32 = 0;
+
+fn deviceRequest(kind: DevRequest, msg_type: i32, a0: i32, a1: i32, a2: i32) bool {
+    const id = nextRequestId();
+    if (driver.send(g_dev.endpoint, endpoint(), msg_type, id, a0, a1, a2, 0) != 0) return false;
+    g_dev_req = kind;
+    g_dev_req_id = id;
+    return true;
+}
+
 /// Forget the device stream and give its buffers back, which revokes the
-/// driver's borrows (and with them its window on the device ring).
+/// driver's borrows (and with them its window on the device ring). OPENs that
+/// waited for it are refused; streams that were draining are dropped, since
+/// nothing will play their tail.
 fn dropDevice() void {
     if (g_dev.desc_bid > 0) driver.bufferRelease(g_dev.desc_bid);
     if (g_dev.ring_bid > 0) driver.bufferRelease(g_dev.ring_bid);
     g_dev = .{};
+    g_dev_req = .none;
+    refusePendingOpens(status.WASMOS_ERR_AUDIO_NO_DEVICE);
+    var it = g_clients;
+    while (it) |c| {
+        it = c.next;
+        if (c.closing) dropClient(c);
+    }
 }
 
 fn log2(s: []const u8, a: []const u8, v: u64) void {
@@ -218,7 +289,7 @@ fn openDevice(pcm_endpoint: i32, instance: u32) void {
         return deviceFailed("descriptor lend");
     }
     g_dev.state = .opening;
-    if (loop().intentSend(pcm_endpoint, endpoint(), op.PCM_IPC_OPEN_REQ, .{ g_dev.desc_bid, 0, @sizeOf(driver.PcmStreamOpen), 0 }, onDeviceOpened, null, null) != 0) {
+    if (!deviceRequest(.open, op.PCM_IPC_OPEN_REQ, g_dev.desc_bid, 0, @sizeOf(driver.PcmStreamOpen))) {
         deviceFailed("open send");
     }
 }
@@ -230,8 +301,7 @@ fn deviceFailed(what: []const u8) void {
     dropDevice();
 }
 
-fn onDeviceOpened(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
-    _ = user;
+fn onDeviceOpened(msg: *const co.IpcMessage) void {
     if (g_dev.state != .opening) return;
     if (msg.type != op.PCM_IPC_RESP) {
         log2("[audio] pcm open refused", " code=", @as(u32, @bitCast(msg.arg0)));
@@ -245,6 +315,7 @@ fn onDeviceOpened(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) voi
     if (msg.arg2 > 0) g_dev.period_bytes = @bitCast(msg.arg2);
     g_dev.state = .prepared;
     log2("[audio] device stream open", " period=", g_dev.period_bytes);
+    answerPendingOpens();
     if (anyStarted()) startDevice();
 }
 
@@ -254,13 +325,10 @@ fn startDevice() void {
     mixAhead();
     g_dev.state = .starting;
     g_dev.idle_periods = 0;
-    if (loop().intentSend(g_dev.endpoint, endpoint(), op.PCM_IPC_START_REQ, .{ g_dev.stream_id, 0, 0, 0 }, onDeviceStarted, null, null) != 0) {
-        g_dev.state = .prepared;
-    }
+    if (!deviceRequest(.start, op.PCM_IPC_START_REQ, g_dev.stream_id, 0, 0)) g_dev.state = .prepared;
 }
 
-fn onDeviceStarted(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
-    _ = user;
+fn onDeviceStarted(msg: *const co.IpcMessage) void {
     if (g_dev.state != .starting) return;
     if (msg.type != op.PCM_IPC_RESP) {
         log2("[audio] pcm start refused", " code=", @as(u32, @bitCast(msg.arg0)));
@@ -277,26 +345,64 @@ fn onDeviceStarted(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) vo
 fn stopDevice() void {
     if (g_dev.state != .running) return;
     g_dev.state = .stopping;
-    if (loop().intentSend(g_dev.endpoint, endpoint(), op.PCM_IPC_STOP_REQ, .{ g_dev.stream_id, 0, 0, 0 }, onDeviceStopped, null, null) != 0) {
-        g_dev.state = .running;
-    }
+    if (!deviceRequest(.stop, op.PCM_IPC_STOP_REQ, g_dev.stream_id, 0, 0)) g_dev.state = .running;
 }
 
-fn onDeviceStopped(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
-    _ = user;
+fn onDeviceStopped(msg: *const co.IpcMessage) void {
     _ = msg;
     if (g_dev.state != .stopping) return;
     g_dev.state = .prepared;
     if (anyStarted()) startDevice();
 }
 
+/// The driver answered: route it to the step that asked, if it is the answer
+/// to the one request on the driver.
+fn onDeviceAnswer(msg: *const co.IpcMessage) void {
+    if (g_dev.state == .none or msg.source != g_dev.endpoint) return;
+    if (g_dev_req == .none or msg.request_id != g_dev_req_id) return;
+    const kind = g_dev_req;
+    g_dev_req = .none;
+    switch (kind) {
+        .open => onDeviceOpened(msg),
+        .start => onDeviceStarted(msg),
+        .stop => onDeviceStopped(msg),
+        .none => {},
+    }
+}
+
+// --- finding a device ---------------------------------------------------------------
+
+/// The class lookup is an ordinary request on this loop, answered from the
+/// process manager's endpoint into a buffer acquired once: a synchronous
+/// lookup would park the service's only worker inside a hangup or a class
+/// event.
+const LOOKUP_ENTRIES: usize = 4;
+var g_lookup_bid: i32 = -1;
+var g_lookup_id: i32 = 0;
+
+fn lookupPending() bool {
+    return g_lookup_id != 0;
+}
+
 /// Adopt the first "pcm" provider as the output when there is none.
 fn findDevice() void {
+    if (g_dev.state != .none or lookupPending() or g_lookup_bid < 0) return;
+    var name = [_]u8{0} ** 16;
+    @memcpy(name[0..driver.PCM_CLASS.len], driver.PCM_CLASS);
+    if (!driver.bufferWrite(g_lookup_bid, name[0..], 0)) return;
+    const id = nextRequestId();
+    if (driver.send(g_proc_endpoint, endpoint(), op.SVC_IPC_LOOKUP_CLASS_REQ, id, g_lookup_bid, @intCast(LOOKUP_ENTRIES), 0, 0) != 0) return;
+    g_lookup_id = id;
+}
+
+fn onLookup(msg: *const co.IpcMessage) void {
+    if (msg.source != g_proc_endpoint or !lookupPending() or msg.request_id != g_lookup_id) return;
+    g_lookup_id = 0;
     if (g_dev.state != .none) return;
-    var providers: [4]driver.ClassEntry = undefined;
-    const total = driver.lookupClass(g_proc_endpoint, driver.PCM_CLASS, providers[0..], nextRequestId()) orelse return;
-    if (total < 1) return;
-    openDevice(@bitCast(providers[0].endpoint), providers[0].instance);
+    if (msg.arg0 < 1) return refusePendingOpens(status.WASMOS_ERR_AUDIO_NO_DEVICE);
+    var entries: [LOOKUP_ENTRIES]driver.ClassEntry = undefined;
+    if (!driver.bufferRead(g_lookup_bid, &entries, 0)) return refusePendingOpens(status.WASMOS_ERR_AUDIO_NO_DEVICE);
+    openDevice(@bitCast(entries[0].endpoint), entries[0].instance);
 }
 
 // --- the mixer ---------------------------------------------------------------------
@@ -304,13 +410,15 @@ fn findDevice() void {
 var g_acc: [MIX_FRAMES * 2]i32 = undefined;
 var g_out: [MIX_FRAMES * driver.PCM_FRAME_BYTES]u8 = undefined;
 
-/// Mix `frames` output frames of client `c` into g_acc.
+/// Mix up to `frames` output frames of client `c` into g_acc; returns how many.
 ///
 /// A byte taken from a client ring is one the client may consider played:
 /// a client closes once `read` reaches `write`, and its stream goes with it.
 /// So the stage takes only the input these output frames consume -- their
 /// span at the stream's rate, plus the resampler's one frame of lookahead --
-/// never a read-ahead that a close would throw away.
+/// never a read-ahead that a close would throw away. A closing stream has no
+/// ring left; its stage and the converter's held frame are played out, then
+/// it is marked drained.
 fn pull(c: *Client, frames: usize) void {
     var done: usize = 0;
     while (done < frames) {
@@ -322,21 +430,24 @@ fn pull(c: *Client, frames: usize) void {
             if (want > need) want = @intCast(need);
             if (want > STAGE_BYTES) want = STAGE_BYTES;
             want -= want % c.frame_bytes;
-            if (want == 0) return;
-            const got = c.ring.read(c.stage[0..want]);
+            const got = if (want > 0) c.ring.read(c.stage[0..want]) else 0;
             c.took += got;
             c.stage_pos = 0;
             c.stage_len = got;
-            if (got == 0) return;
+            if (got == 0) break;
         }
         var consumed: usize = 0;
         done += c.conv.mix(c.stage[c.stage_pos..c.stage_len], &consumed, g_acc[2 * done ..], frames - done);
         c.stage_pos += consumed;
     }
+    if (c.closing and done < frames) {
+        const r = c.conv.flush(g_acc[2 * done ..], frames - done);
+        if (r.done) c.drained = true;
+    }
 }
 
 /// Fill the device ring up to TARGET_PERIODS periods from every started
-/// client, then tell each client that gave data.
+/// client, then tell each client that gave data and retire drained ones.
 fn mixAhead() void {
     if (g_dev.state == .none or g_dev.state == .opening) return;
     const target = TARGET_PERIODS * g_dev.period_bytes;
@@ -353,24 +464,27 @@ fn mixAhead() void {
         @memset(g_acc[0 .. 2 * frames], 0);
         it = g_clients;
         while (it) |c| : (it = c.next) {
-            if (c.started) pull(c, frames);
+            if (c.started and !c.drained) pull(c, frames);
         }
         mix.finish(g_acc[0 .. 2 * frames], &g_out, frames, g_volume);
         _ = g_dev.ring.write(g_out[0 .. frames * driver.PCM_FRAME_BYTES]);
     }
     it = g_clients;
-    while (it) |c| : (it = c.next) {
-        if (c.took > 0) _ = driver.send(c.owner, endpoint(), op.AUDIO_IPC_SPACE, 0, c.id, 0, 0, 0);
+    while (it) |c| {
+        it = c.next;
+        if (c.drained) {
+            dropClient(c);
+        } else if (c.took > 0) {
+            _ = driver.send(c.owner, endpoint(), op.AUDIO_IPC_SPACE, 0, c.id, 0, 0, 0);
+        }
     }
 }
 
 fn onPeriod(msg: *const co.IpcMessage) void {
     if (msg.source != g_dev.endpoint or g_dev.state != .running) return;
-    const underruns: u32 = @bitCast(msg.arg2);
-    if (underruns != g_dev.underruns and anyStarted()) {
-        // Counted, never fatal: the card played silence for that period.
-        g_dev.underruns = underruns;
-    }
+    // Underruns are counted by the driver, never fatal: the card played
+    // silence for a period the ring could not fill.
+    g_dev.underruns = @bitCast(msg.arg2);
     g_dev.played = @bitCast(msg.arg1);
     mixAhead();
     if (anyStarted()) {
@@ -392,10 +506,15 @@ fn refuse(msg: *const co.IpcMessage, code: i32) void {
     _ = driver.send(msg.source, endpoint(), op.AUDIO_IPC_ERROR, msg.request_id, code, 0, 0, 0);
 }
 
+/// OPEN: answered at once when the device stream exists, deferred while it is
+/// being found or opened, refused when there is no device to find.
 fn handleOpen(msg: *const co.IpcMessage) void {
-    if (g_dev.state == .none) return refuse(msg, status.WASMOS_ERR_AUDIO_NO_DEVICE);
+    const deferred = g_dev.state == .opening or (g_dev.state == .none and lookupPending());
+    if (g_dev.state == .none and !deferred) return refuse(msg, status.WASMOS_ERR_AUDIO_NO_DEVICE);
     var desc = driver.AudioStreamOpen{};
+    // The descriptor must be the requester's own, lent to this service.
     if (msg.arg2 != @sizeOf(driver.AudioStreamOpen) or
+        !driver.bufferLentBy(msg.arg0, msg.source, driver.BUFFER_GRANT_READ) or
         !driver.bufferRead(msg.arg0, &desc, msg.arg1) or
         desc.version != driver.AUDIO_STREAM_OPEN_VERSION or desc.bytes != @sizeOf(driver.AudioStreamOpen) or
         desc.direction != driver.AUDIO_DIR_PLAYBACK)
@@ -405,35 +524,35 @@ fn handleOpen(msg: *const co.IpcMessage) void {
     if (!mix.supported(desc.sample_format, desc.channels, desc.rate)) {
         return refuse(msg, status.WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT);
     }
-    const borrow: i32 = @bitCast(desc.ring_borrow_id);
-    const base = driver.bufferMapBorrow(borrow, driver.BUFFER_GRANT_READ | driver.BUFFER_GRANT_WRITE) orelse
+    // The ring is the requester's buffer, under the borrow the kernel says it
+    // granted, and only as far as its real extent reaches.
+    const window = driver.mapLentBuffer(msg.source, @bitCast(desc.ring_buffer_id), desc.ring_bytes) orelse
         return refuse(msg, status.WASMOS_ERR_AUDIO_BAD_RING);
     var ring = ringbuf.Ring{};
-    if (!ring.attach(base, desc.ring_bytes) or ring.capacity() < MIN_CLIENT_RING) {
-        driver.bufferUnmapBorrow(borrow);
+    if (!ring.attach(window.base, desc.ring_bytes) or ring.capacity() < MIN_CLIENT_RING) {
+        driver.bufferUnmapBorrow(window.borrow);
         return refuse(msg, status.WASMOS_ERR_AUDIO_BAD_RING);
     }
     const c = allocClient() orelse {
-        driver.bufferUnmapBorrow(borrow);
+        driver.bufferUnmapBorrow(window.borrow);
         return refuse(msg, status.WASMOS_ERR_AUDIO_BUSY);
     };
     c.* = .{
         .id = g_next_id,
         .owner = msg.source,
-        .ring_borrow = borrow,
+        .ring_borrow = window.borrow,
         .ring = ring,
         .conv = mix.Converter.init(desc.sample_format, desc.channels, desc.rate),
         .frame_bytes = mix.frameBytes(desc.sample_format, desc.channels),
         .rate = desc.rate,
+        .open_pending = deferred,
+        .open_request = msg.request_id,
     };
     g_next_id +%= 1;
     if (g_next_id <= 0) g_next_id = 1;
     c.next = g_clients;
     g_clients = c;
-    // The client's share of one device period, in its own format.
-    const dev_frames = g_dev.period_bytes / driver.PCM_FRAME_BYTES;
-    const frames = (dev_frames * desc.rate + mix.OUT_RATE - 1) / mix.OUT_RATE;
-    reply(msg, c.id, @intCast(frames * c.frame_bytes));
+    if (!deferred) reply(msg, c.id, periodShare(c));
 }
 
 /// The stream a START/STOP/CLOSE names, if the sender owns it; refuses
@@ -467,10 +586,19 @@ fn handleStop(msg: *const co.IpcMessage) void {
     reply(msg, 0, 0);
 }
 
+/// CLOSE: answered at once, and the ring window goes with it. What the stream
+/// already gave -- its stage and the converter's held frame -- still plays
+/// while the device runs, so a client that closed at `read == write` loses
+/// nothing; the record is retired once that tail is out.
 fn handleClose(msg: *const co.IpcMessage) void {
     const c = ownStream(msg) orelse return;
-    dropClient(c);
     reply(msg, 0, 0);
+    if (c.started and (g_dev.state == .running or g_dev.state == .starting)) {
+        c.closing = true;
+        unmapRing(c);
+    } else {
+        dropClient(c);
+    }
 }
 
 fn handleSetVolume(msg: *const co.IpcMessage) void {
@@ -495,8 +623,10 @@ fn handleHangup(msg: *const co.IpcMessage) void {
 }
 
 /// A "pcm" provider arrived or left: arg0 the kind, arg1 the instance, arg2
-/// its endpoint.
+/// its endpoint. Only the process manager sends these; the type is not
+/// kernel-restricted, so the source is checked.
 fn handleClassEvent(msg: *const co.IpcMessage) void {
+    if (msg.source != g_proc_endpoint) return;
     if (msg.arg0 == @as(i32, @intCast(abi.SVC_CLASS_EVENT_REMOVE))) {
         if (g_dev.state != .none and msg.arg2 == g_dev.endpoint) {
             dropDevice();
@@ -508,6 +638,9 @@ fn handleClassEvent(msg: *const co.IpcMessage) void {
     if (g_dev.state == .none) openDevice(msg.arg2, @bitCast(msg.arg1));
 }
 
+/// Messages nobody asked for, or of a type this service does not serve, get no
+/// answer: replying to the unsolicited is how two services end up exchanging
+/// errors forever.
 fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     _ = user;
     switch (msg.type) {
@@ -517,11 +650,11 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.AUDIO_IPC_CLOSE_REQ => handleClose(msg),
         op.AUDIO_IPC_SET_VOLUME_REQ => handleSetVolume(msg),
         op.PCM_IPC_PERIOD => onPeriod(msg),
+        op.PCM_IPC_RESP, op.PCM_IPC_ERROR => onDeviceAnswer(msg),
+        op.SVC_IPC_LOOKUP_CLASS_RESP => onLookup(msg),
         op.WASMOS_IPC_HANGUP => handleHangup(msg),
         op.SVC_IPC_CLASS_EVENT => handleClassEvent(msg),
-        // A driver's late answer to an intent this service no longer tracks.
-        op.PCM_IPC_RESP, op.PCM_IPC_ERROR => {},
-        else => refuse(msg, status.WASMOS_ERR_AUDIO_BAD_STATE),
+        else => {},
     }
 }
 
@@ -554,6 +687,7 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     if (!driver.subscribeClass(g_proc_endpoint, endpoint(), driver.PCM_CLASS, nextRequestId())) {
         driver.log("[audio] pcm class subscription failed");
     }
+    g_lookup_bid = driver.bufferAcquire(LOOKUP_ENTRIES * @sizeOf(driver.ClassEntry)) orelse -1;
     findDevice();
     if (driver.registerService(g_proc_endpoint, endpoint(), "audio", driver.AUDIO_CLASS, 0, nextRequestId()) == null) {
         driver.log("[audio] service registration failed");

@@ -99,3 +99,50 @@ test "mixing adds streams and the volume saturates" {
     try std.testing.expectEqual(@as(i16, 15000), outSample(&out, 0));
     try std.testing.expectEqual(@as(i16, -10000), outSample(&out, 3));
 }
+
+test "flush plays out the frame the resampler held back" {
+    // Regression: Copilot review on #457 -- the converter reads one frame
+    // ahead, and a stream closed once its ring was empty lost that last
+    // frame; a one-frame stream played nothing.
+    var conv = mix.Converter.init(mix.FMT_S16LE, 1, 48000);
+    var in: [8]u8 = undefined;
+    for ([_]i16{ 100, 200, 300, 400 }, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
+    var acc = [_]i32{0} ** 16;
+    var consumed: usize = 0;
+    var n = conv.mix(&in, &consumed, &acc, 8);
+    while (true) {
+        const r = conv.flush(acc[2 * n ..], 8 - n);
+        n += r.produced;
+        if (r.done) break;
+    }
+    try std.testing.expectEqual(@as(usize, 4), n);
+    try std.testing.expectEqualSlices(i32, &.{ 100, 100, 200, 200, 300, 300, 400, 400 }, acc[0..8]);
+
+    var one = mix.Converter.init(mix.FMT_S16LE, 2, 48000);
+    var frame: [4]u8 = undefined;
+    @memcpy(frame[0..2], &s16(-7));
+    @memcpy(frame[2..4], &s16(7));
+    var acc1 = [_]i32{0} ** 4;
+    try std.testing.expectEqual(@as(usize, 0), one.mix(&frame, &consumed, &acc1, 2));
+    const r1 = one.flush(&acc1, 2);
+    try std.testing.expect(r1.done);
+    try std.testing.expectEqual(@as(usize, 1), r1.produced);
+    try std.testing.expectEqualSlices(i32, &.{ -7, 7 }, acc1[0..2]);
+}
+
+test "flush of a resampled stream ends on its last input frame" {
+    var conv = mix.Converter.init(mix.FMT_S16LE, 1, 24000);
+    var in: [6]u8 = undefined;
+    for ([_]i16{ 0, 1000, 2000 }, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
+    var acc = [_]i32{0} ** 32;
+    var consumed: usize = 0;
+    var n = conv.mix(&in, &consumed, &acc, 16);
+    const r = conv.flush(acc[2 * n ..], 16 - n);
+    try std.testing.expect(r.done);
+    n += r.produced;
+    // 0, 500, 1000, 1500, then the last input held for its own duration:
+    // three inputs at 24 kHz are six outputs at 48 kHz.
+    try std.testing.expectEqual(@as(usize, 6), n);
+    try std.testing.expectEqual(@as(i32, 2000), acc[2 * 4]);
+    try std.testing.expectEqual(@as(i32, 2000), acc[2 * 5]);
+}

@@ -52,6 +52,8 @@ var g_path: [128:0]u8 = [_:0]u8{0} ** 128;
 
 var g_buf: [READ_CHUNK]u8 = undefined;
 var g_pending: []const u8 = &.{};
+/// Bytes of a partial frame kept at the front of g_buf for the next read.
+var g_carry: usize = 0;
 
 var g_format: u32 = audio.FMT_S16LE;
 var g_channels: u32 = 2;
@@ -224,8 +226,15 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             if (sourceDone() and g_stream.queued() == 0) {
                 return waitFor(g_stream.closeStart(), .stream_closed);
             }
-            if (g_tone_hz == 0 and g_pending.len == 0 and !g_file_eof and g_data_left > 0) {
-                const want: usize = @intCast(@min(@as(u64, g_buf.len), g_data_left));
+            // Read on once what is left cannot make a whole frame. A read may
+            // split a frame, so that partial frame moves to the front of the
+            // buffer and the next read lands behind it.
+            if (g_tone_hz == 0 and g_pending.len < g_stream.frame_bytes and !g_file_eof and g_data_left > 0) {
+                g_carry = g_pending.len;
+                std.mem.copyForwards(u8, g_buf[0..g_carry], g_pending);
+                g_pending = &.{};
+                const room = g_buf.len - g_carry;
+                const want: usize = @intCast(@min(@as(u64, room), g_data_left));
                 return waitFor(co.fsReadStart(&g_fs, g_fd, want), .data_read);
             }
             // Arm first, then look again: space the service made before the
@@ -236,14 +245,15 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             return waitFor(space, .produce);
         },
         .data_read => {
-            const n = co.fsFinish(&g_fs, g_buf[0..]);
+            const n = co.fsFinish(&g_fs, g_buf[g_carry..]);
             if (n <= 0) {
                 g_file_eof = true;
             } else {
                 const got: usize = @intCast(n);
-                g_pending = g_buf[0..got];
+                g_pending = g_buf[0 .. g_carry + got];
                 g_data_left -|= got;
             }
+            g_carry = 0;
             g_state = .produce;
         },
         .stream_closed => {

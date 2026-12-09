@@ -1515,6 +1515,45 @@ pub const Ports = struct {
     }
 };
 
+/// A register window the spawn profile granted, by its index in the
+/// manifest's `[[regions]]` order (io_region_* host calls): I/O ports or
+/// device memory. The kernel adds the base and bounds-checks every offset, so
+/// a driver never names an absolute port. Reads return all ones when refused,
+/// which is what an absent device reads as.
+pub const IoRegion = struct {
+    index: i32,
+
+    pub fn in8(self: IoRegion, offset: u32) u8 {
+        var value: u32 = 0xFF;
+        if (abi.io_region_in8(self.index, @intCast(offset), @intCast(@intFromPtr(&value))) != 0) return 0xFF;
+        return @truncate(value);
+    }
+
+    pub fn in16(self: IoRegion, offset: u32) u16 {
+        var value: u32 = 0xFFFF;
+        if (abi.io_region_in16(self.index, @intCast(offset), @intCast(@intFromPtr(&value))) != 0) return 0xFFFF;
+        return @truncate(value);
+    }
+
+    pub fn in32(self: IoRegion, offset: u32) u32 {
+        var value: u32 = 0xFFFFFFFF;
+        if (abi.io_region_in32(self.index, @intCast(offset), @intCast(@intFromPtr(&value))) != 0) return 0xFFFFFFFF;
+        return value;
+    }
+
+    pub fn out8(self: IoRegion, offset: u32, value: u8) void {
+        _ = abi.io_region_out8(self.index, @intCast(offset), value);
+    }
+
+    pub fn out16(self: IoRegion, offset: u32, value: u16) void {
+        _ = abi.io_region_out16(self.index, @intCast(offset), value);
+    }
+
+    pub fn out32(self: IoRegion, offset: u32, value: u32) void {
+        _ = abi.io_region_out32(self.index, @intCast(offset), @bitCast(value));
+    }
+};
+
 /// The irq=XX startup argument of a PCI function whose interrupt pin is wired
 /// to nothing the platform knows (WASMOS_PCI_IRQ_NOT_ROUTED in
 /// wasmos_driver_abi.h). Any other value is an interrupt identifier: an ISA line

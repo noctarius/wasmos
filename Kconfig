@@ -211,6 +211,13 @@ config WASMOS_DRV_VIRTIO_SND
       (docs/architecture/39-audio.md). Without it the system has no
       playback device unless another sound driver is built.
 
+config WASMOS_DRV_AC97
+    bool "Intel AC'97 sound (ac97)" if WASMOS_ARCH_X86_64
+    default y if WASMOS_ARCH_X86_64
+    help
+      Plays the audio service's mix on an Intel ICH AC'97 controller
+      (8086:2415, QEMU's AC97), through its PCI interrupt pin. x86_64 only.
+
 choice
     prompt "Real-time clock (aarch64)"
     default WASMOS_RTC_PL031
@@ -629,6 +636,12 @@ config WASMOS_QEMU_SOUND_VIRTIO
     bool "virtio sound (virtio-sound-pci)"
     help
       Driven by virtio_snd, on both architectures.
+
+config WASMOS_QEMU_SOUND_AC97
+    bool "Intel AC'97 (AC97)"
+    depends on WASMOS_ARCH_X86_64
+    help
+      Driven by ac97, through the card's PCI interrupt pin. x86_64 only.
 
 config WASMOS_QEMU_SOUND_NONE
     bool "No sound card"

@@ -394,6 +394,16 @@ Plays one output stream in the canonical format (S16LE stereo 48 kHz) for one
 client, the audio service. The `pcm` protocol, the ring it consumes and the
 period clock are described in [Audio](39-audio.md).
 
+#### `ac97` — Intel AC'97 Sound Driver
+
+- **Kind:** WASM driver (Zig), entry `async_initialize`; x86_64 only
+- **PCI match:** vendor `0x8086`, device `0x2415`; supervised, restart on failure
+- **Capabilities:** `io.port` (BAR 0 mixer, BAR 1 bus master), `irq.route` (INTx), `dma.buffer` (34 pages), `svc.class`
+- **Registers:** class `pcm`
+
+The same `pcm` service as `virtio_snd`; both serve it through
+`src/drivers/sound/pcm_server.zig`.
+
 ---
 
 ### Implemented Services

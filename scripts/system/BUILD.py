@@ -89,7 +89,11 @@ def interactive_sound(cfg, out):
     """The sound card and host audio backend of the interactive run targets,
     from the "Sound card" and "Sound output on the host" choices in Kconfig.
     Returns [] for no sound card."""
-    if not cfg.WASMOS_QEMU_SOUND_VIRTIO:
+    if cfg.WASMOS_QEMU_SOUND_VIRTIO:
+        card = "virtio-sound-pci"
+    elif cfg.WASMOS_QEMU_SOUND_AC97:
+        card = "AC97"
+    else:
         return []
     if cfg.WASMOS_QEMU_AUDIO_COREAUDIO:
         backend = "coreaudio,id=snd0"
@@ -104,7 +108,7 @@ def interactive_sound(cfg, out):
         backend = "none,id=snd0"
     else:
         backend = "pa,id=snd0"
-    return ["-audiodev", backend, "-device", "virtio-sound-pci,audiodev=snd0"]
+    return ["-audiodev", backend, "-device", f"{card},audiodev=snd0"]
 
 
 def interactive_disks(machine, out, images):
@@ -378,6 +382,7 @@ DRIVER_RULES = {
     "WASMOS_DRV_VIRTIO_RNG": ["virtio_rng.wap"],
     "WASMOS_DRV_VIRTIO_BLK": ["virtio_blk.wap"],
     "WASMOS_DRV_VIRTIO_SND": ["virtio_snd.wap"],
+    "WASMOS_DRV_AC97": ["ac97.wap"],
 }
 
 

@@ -695,73 +695,30 @@ Design notes:
 
 ### ATA Storage Integration
 
-> **Currently deferred/aspirational.** The borrow-based DMA fast-path below is
-> disabled pending the owner-push migration: `ata_dma_prepare()` returns
-> `WASMOS_ERR_DMA_DENY` unconditionally (`src/drivers/block/ata/ata.c`), so every
-> ATA read and write is presently PIO (matching invariant 5, "PIO fallback is
-> unconditional"). The lifecycle described here is the intended shape once the
-> block IPC protocol carries the buffer grant.
+The ATA driver (`src/drivers/block/ata/ata.c`) reads by bus-master DMA where
+the controller and the request allow it, and by PIO otherwise. Writes and
+IDENTIFY always use PIO (the driver issues no WRITE DMA).
 
-The ATA driver (`src/drivers/block/ata/ata.c`) is written around the full DMA
-lifecycle on every read and write request.
+- **Bring-up** (`ata_dma_setup`). The bus-master register window must have
+  been granted, and the driver's per-process block buffer
+  (`block_buffer_phys`, a pinned low-physical page) holds the PRD table. If
+  either is missing, the driver stays on PIO and logs `[ata] no bus-master
+  window; PIO only` or `[ata] no prd table backing; PIO only`.
+- **Zero-copy read** (`ata_read_zc_dma`). A request that carries the client's
+  borrow (`dst_borrow_id`) is read straight into the client's pages:
+  `dma_map_borrow(borrow, dst_offset, bytes, FROM_DEVICE)` yields the device
+  address, `ata_build_prd` describes it (splitting at 64 KiB), READ DMA runs,
+  and then `dma_sync_borrow(FROM_DEVICE)` and `dma_unmap_borrow` follow. They
+  run on the failure path too, because the controller may have written part
+  of the range. The CPU never touches the sectors. This is the borrower-side
+  DMA lifecycle above, scoped to one request: the mapper maps right before
+  programming the device and unmaps right after.
+- **Fallback.** A request without a borrow, a controller without bus mastering,
+  and a refused mapping each fall back to the copying path. That path is a DMA
+  read into a physical destination the request names, or PIO.
 
-#### Helper Functions
-
-**`ata_dma_prepare(source_endpoint, offset, length, direction_flags, *out_device_addr)`**
-
-```
-wasmos_buffer_borrow(WASMOS_BUFFER_KIND_XFER, source_endpoint,
-    direction == FROM_DEVICE ? GRANT_WRITE : GRANT_READ)
-→ wasmos_dma_map_borrow(WASMOS_BUFFER_KIND_XFER, source_endpoint,
-    offset, length, direction_flags)
-→ [if TO_DEVICE] wasmos_dma_sync_borrow(WASMOS_BUFFER_KIND_XFER,
-    offset, length, WASMOS_DMA_SYNC_TO_DEVICE)
-```
-
-Returns `WASMOS_ERR_NONE` on success. On any failure, releases
-the buffer borrow before returning the error code.
-
-**`ata_dma_finish(source_endpoint, offset, length, direction_flags)`**
-
-```
-[if FROM_DEVICE] wasmos_dma_sync_borrow(WASMOS_BUFFER_KIND_XFER,
-    offset, length, WASMOS_DMA_SYNC_FROM_DEVICE)
-→ wasmos_dma_unmap_borrow(WASMOS_BUFFER_KIND_XFER, source_endpoint)
-→ wasmos_buffer_release(WASMOS_BUFFER_KIND_XFER)
-```
-
-#### Read Path (`BLOCK_IPC_READ_REQ`)
-
-```
-ata_dma_prepare(source, 0, sector_count * 512, WASMOS_DMA_DIR_FROM_DEVICE, &addr)
-  → on success: ata_read_lba28()
-               ata_dma_finish(..., FROM_DEVICE)
-  → on failure: ata_read_lba28()   // PIO fallback, no DMA lifecycle
-```
-
-#### Write Path (`BLOCK_IPC_WRITE_REQ`)
-
-```
-ata_dma_prepare(source, 0, sector_count * 512, WASMOS_DMA_DIR_TO_DEVICE, &addr)
-  → on success: ata_write_lba28()
-               ata_dma_finish(..., TO_DEVICE)
-  → on failure: ata_write_lba28()  // PIO fallback, no DMA lifecycle
-```
-
-#### Observability Markers
-
-One-shot markers are logged at most once per direction per process lifetime:
-
-| Marker                            | Meaning                                        |
-|-----------------------------------|------------------------------------------------|
-| `[ata] dma read path active`      | First successful DMA lifecycle on a read       |
-| `[ata] dma write path active`     | First successful DMA lifecycle on a write      |
-| `[ata] dma read fallback rc=<n>`  | First failed DMA prep on a read; PIO proceeds  |
-| `[ata] dma write fallback rc=<n>` | First failed DMA prep on a write; PIO proceeds |
-
-The one-shot flags (`g_dma_read_ok_logged`, etc.) prevent log storms on
-repeated operations. The `rc` value is the `WASMOS_ERR_DMA_*` code
-from `ata_dma_prepare`.
+Markers: `[ata] bus-master DMA active` (first DMA transfer), `[ata] zero-copy
+reads: direct DMA into client buffer` (first zero-copy read).
 
 ---
 
@@ -787,12 +744,10 @@ from `ata_dma_prepare`.
    need explicit clean/invalidate here.
    TODO: add explicit flush hooks when targeting a non-coherent platform.
 
-5. **PIO fallback is unconditional.** ATA read/write proceeds via PIO
-   whether or not DMA setup succeeded. The DMA lifecycle only adds
-   borrow-ownership semantics and observability markers; it does not
-   change the actual data-transfer path (hardware still uses PIO registers).
-   TODO: integrate real bus-master DMA (PRDT/descriptor) once IOMMU
-   or IOVA support is added.
+5. **PIO is the fallback, not the path.** ATA reads use bus-master DMA, into
+   the client's borrowed pages when the request carries a borrow, and fall
+   back to PIO only where DMA cannot be used (see "ATA Storage Integration").
+   Writes are PIO.
 
 6. **No framebuffer DMA integration.** The framebuffer buffer kind
    (`FRAMEBUFFER_BUFFER_KIND = 2`) has PM-layer DMA map/unmap support

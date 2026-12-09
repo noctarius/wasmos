@@ -530,9 +530,20 @@ config WASMOS_QEMU_SMP_CPUS
       -smp for every QEMU target when WASMOS_SMP is set; the harness reads it
       as WASMOS_QEMU_SMP_COUNT. 16 is the kernel's WASMOS_MAX_CPUS.
 
+menu "Devices of the interactive run targets"
+
+# What run-qemu, run-qemu-ui, run-qemu-3d and run-qemu-debug attach beyond the
+# machine itself. The test targets ignore this menu: every test sets up the
+# devices it needs (scripts/qemu_test_framework.py), so a choice here never
+# changes what CI boots. The console and kernel-log ports are not here; the
+# boot and the kernel log depend on them. A device whose driver is switched
+# off (menu "Drivers") defaults to absent here; attaching it anyway boots a
+# device nothing drives.
+
 choice
-    prompt "Network backend of the interactive run targets"
-    default WASMOS_QEMU_NET_USER
+    prompt "Network card"
+    default WASMOS_QEMU_NET_USER if WASMOS_DRV_VIRTIO_NET
+    default WASMOS_QEMU_NET_NONE
     help
       What the guest's virtio-net NIC is attached to in run-qemu, run-qemu-ui
       and run-qemu-debug. The test targets always use user-mode NAT: the
@@ -590,6 +601,83 @@ config WASMOS_QEMU_NET_IFNAME
       The host network interface vmnet bridges onto (en0 is a Mac's
       built-in Ethernet or Wi-Fi), or the Linux bridge QEMU attaches a tap
       to.
+
+config WASMOS_QEMU_RUN_RNG
+    bool "Entropy source (virtio-rng)"
+    default WASMOS_DRV_VIRTIO_RNG
+    help
+      The virtio entropy device the virtio_rng driver serves as "hrng",
+      which seeds net-stack's TLS.
+
+config WASMOS_QEMU_RUN_DISKS
+    bool "Extra disks (WFS test volumes, games disk)"
+    default y
+    help
+      The disks beside the boot ESP and user.img: the WFS volume on the ATA
+      driver's unit (x86_64), the WFS volume on virtio-blk mounted at /vwfs,
+      and the games disk when one is built. Without them those mounts are
+      absent.
+
+choice
+    prompt "Sound card"
+    default WASMOS_QEMU_SOUND_VIRTIO if WASMOS_DRV_VIRTIO_SND
+    default WASMOS_QEMU_SOUND_NONE
+    help
+      The sound card the guest plays through (docs/architecture/39-audio.md).
+
+config WASMOS_QEMU_SOUND_VIRTIO
+    bool "virtio sound (virtio-sound-pci)"
+    help
+      Driven by virtio_snd, on both architectures.
+
+config WASMOS_QEMU_SOUND_NONE
+    bool "No sound card"
+    help
+      The audio service runs with no output; play is refused with
+      AUDIO.NO_DEVICE.
+
+endchoice
+
+choice
+    prompt "Sound output on the host"
+    depends on !WASMOS_QEMU_SOUND_NONE
+    default WASMOS_QEMU_AUDIO_COREAUDIO if WASMOS_HOST_MACOS
+    default WASMOS_QEMU_AUDIO_PA
+    help
+      Where QEMU sends what the guest's sound card plays (-audiodev). The
+      host's own audio system needs a QEMU built with that backend
+      (qemu-system-* -audiodev help lists them).
+
+config WASMOS_QEMU_AUDIO_COREAUDIO
+    bool "Core Audio (macOS)"
+    depends on WASMOS_HOST_MACOS
+
+config WASMOS_QEMU_AUDIO_PA
+    bool "PulseAudio (Linux)"
+    depends on !WASMOS_HOST_MACOS
+
+config WASMOS_QEMU_AUDIO_PIPEWIRE
+    bool "PipeWire (Linux)"
+    depends on !WASMOS_HOST_MACOS
+
+config WASMOS_QEMU_AUDIO_ALSA
+    bool "ALSA (Linux)"
+    depends on !WASMOS_HOST_MACOS
+
+config WASMOS_QEMU_AUDIO_WAV
+    bool "Record to a WAV file"
+    help
+      Writes everything the card plays to <build dir>/run/audio.wav, at
+      48 kHz, the canonical rate. QEMU completes the file when it exits.
+
+config WASMOS_QEMU_AUDIO_NONE
+    bool "Silent"
+    help
+      The card is present and plays into nothing (-audiodev none).
+
+endchoice
+
+endmenu
 
 config QEMU_GDB_PORT
     int "QEMU gdb port for run-qemu-debug"

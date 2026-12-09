@@ -264,33 +264,21 @@ To build and run with WARP:
 ninja -C out/warp-smp run-qemu-test
 ```
 
-## Running with Real Networking
+## Devices of the Run Targets
 
-When running with real networking, QEMU needs to be configured accordingly. The
-`run-qemu*` targets take the `-netdev` backend from `WASMOS_QEMU_NETDEV` (default
-`user,id=net0`), e.g. `WASMOS_QEMU_NETDEV=vmnet-shared,id=net0 ninja -C out/warp-smp run-qemu`. On macOS, you need to use the vmnet adapter
-and specify the network interface name for the `-netdev vmnet-bridged` option. The interface name depends on your system
-configuration.
+What `run-qemu`, `run-qemu-ui` and `run-qemu-debug` attach is chosen in
+menuconfig, under *Emulation (QEMU) → Devices of the interactive run targets*:
 
-On Linux, you need to use the `tap` adapter and specify the network interface name for the `-netdev tap` option. The
-interface name depends on your system configuration.
+- **Network card**: user-mode NAT (default), macOS vmnet shared or bridged
+  (QEMU needs root or the vmnet entitlement), a Linux bridge, or none. Every
+  backend but user-mode needs DHCP in the guest (`WASMOS_NET_DHCP`).
+- **Sound card**: virtio sound, played through Core Audio on macOS or
+  PulseAudio, PipeWire or ALSA on Linux, recorded to `<build dir>/run/audio.wav`,
+  or silent. Try it with `/boot/system/utils/play.wap --tone 440`.
+- **Entropy source** and the **extra disks** (the WFS test volumes, the games disk).
 
-| Goal                                                             | Value                                           | Notes                                              |
-|------------------------------------------------------------------|-------------------------------------------------|----------------------------------------------------|
-| Bridged networking on macOS (DHCP via router)                    | vmnet-bridged,id=net0,ifname=en0                | `en0`=Wi‑Fi, `en1`/`en5`=Ethernet — check ifconfig |
-| macOS-managed NAT + its own DHCP (isolated subnet, has internet) | vmnet-shared,id=net0                            | no interface specification required                |
-| Linux                                                            | tap,id=net0,ifname=tap0,script=no,downscript=no | `tap0` needs to be configured upfront              |
- 
-```sh
-sudo qemu-system-x86_64 -m 512M -serial mon:stdio \
-  -drive if=pflash,format=raw,readonly=on,file=/opt/homebrew/share/qemu/edk2-x86_64-code.fd \
-  -nographic \
-  -drive format=raw,file=fat:rw:out/warp-smp/esp \
-  -drive format=raw,file=out/warp-smp/user.img \
-  -netdev vmnet-bridged,id=net0,ifname=en0 \ # depends on your operating system
-  -device virtio-net-pci,netdev=net0,id=nic0 \
-  -device virtio-rng-pci
-```
+A device whose driver is switched off under *Drivers* defaults to absent. The
+test targets ignore this menu: each test attaches the devices it needs.
 
 ## Runtime Model (Brief)
 - Process manager loads WASMOS-APP payloads

@@ -85,6 +85,54 @@ def interactive_netdev(cfg):
     return ["-netdev", backend, "-device", "virtio-net-pci,netdev=net0" + rom]
 
 
+def interactive_sound(cfg, out):
+    """The sound card and host audio backend of the interactive run targets,
+    from the "Sound card" and "Sound output on the host" choices in Kconfig.
+    Returns [] for no sound card."""
+    if not cfg.WASMOS_QEMU_SOUND_VIRTIO:
+        return []
+    if cfg.WASMOS_QEMU_AUDIO_COREAUDIO:
+        backend = "coreaudio,id=snd0"
+    elif cfg.WASMOS_QEMU_AUDIO_PIPEWIRE:
+        backend = "pipewire,id=snd0"
+    elif cfg.WASMOS_QEMU_AUDIO_ALSA:
+        backend = "alsa,id=snd0"
+    elif cfg.WASMOS_QEMU_AUDIO_WAV:
+        # 48 kHz is the card's own rate, so the file holds what was played.
+        backend = f"wav,id=snd0,path={out / 'run/audio.wav'},out.frequency=48000"
+    elif cfg.WASMOS_QEMU_AUDIO_NONE:
+        backend = "none,id=snd0"
+    else:
+        backend = "pa,id=snd0"
+    return ["-audiodev", backend, "-device", "virtio-sound-pci,audiodev=snd0"]
+
+
+def interactive_disks(machine, out, images):
+    """The disks beside the boot ESP and user.img ("Extra disks" in Kconfig):
+    the WFS volumes and, when built, the games disk."""
+    disks = []
+    # The ata driver's WFS unit; a machine without IDE has no such unit.
+    if machine.qemu_ide:
+        disks += [
+            "-drive",
+            f"if=ide,index=2,media=disk,format=raw,file={out / 'run/wfs.img'}",
+        ]
+    disks += [
+        "-drive",
+        f"if=none,format=raw,file={out / 'run/wfs_virtio.img'},id=vwfs0",
+        "-device",
+        "virtio-blk-pci,drive=vwfs0,id=vwfs,addr=0x6.0",
+    ]
+    if "games.img" in images:
+        disks += [
+            "-drive",
+            f"if=none,format=raw,file={out / 'run/games.img'},id=games0",
+            "-device",
+            f"virtio-blk-pci,drive=games0,id=games,addr={GAMES_VIRTIO_ADDR}",
+        ]
+    return disks
+
+
 def interactive_cpu_accel(machine, host_os):
     """CPU model and accelerators for the interactive run targets. An aarch64
     guest on an aarch64 host runs under the host's hypervisor: HVF on macOS
@@ -733,8 +781,7 @@ def run_targets(b, esp_stamp, images):
         "-device",
         "virtconsole,bus=klogbus.0,chardev=klog",
         *interactive_netdev(b.cfg),
-        "-device",
-        "virtio-rng-pci",
+        *(["-device", "virtio-rng-pci"] if b.cfg.WASMOS_QEMU_RUN_RNG else []),
         "-drive",
         f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
         *(["-drive", f"if=pflash,format=raw,file={ovmf_vars}"] if ovmf_vars else []),
@@ -742,29 +789,15 @@ def run_targets(b, esp_stamp, images):
         f"format=raw,file=fat:rw:{out / 'esp'}",
         "-drive",
         f"format=raw,file={out / 'run/user.img'}",
-        # The ata driver's WFS unit; a machine without IDE has no such unit.
         *(
-            [
-                "-drive",
-                f"if=ide,index=2,media=disk,format=raw,file={out / 'run/wfs.img'}",
-            ]
-            if machine.qemu_ide
+            interactive_disks(machine, out, images)
+            if b.cfg.WASMOS_QEMU_RUN_DISKS
             else []
         ),
-        "-drive",
-        f"if=none,format=raw,file={out / 'run/wfs_virtio.img'},id=vwfs0",
-        "-device",
-        "virtio-blk-pci,drive=vwfs0,id=vwfs,addr=0x6.0",
-        *(
-            [
-                "-drive",
-                f"if=none,format=raw,file={out / 'run/games.img'},id=games0",
-                "-device",
-                f"virtio-blk-pci,drive=games0,id=games,addr={GAMES_VIRTIO_ADDR}",
-            ]
-            if "games.img" in images
-            else []
-        ),
+        # Last: a device placed before the drives would take the PCI slot QEMU
+        # assigns the next of them, and a virtio-blk disk's identity is derived
+        # from its slot.
+        *interactive_sound(b.cfg, out),
     ]
     b.run_target("run-qemu", qemu, deps=[esp_stamp, *run_images], description="QEMU")
     display = [a for a in qemu if a != "-nographic"]

@@ -589,9 +589,9 @@ static fat_r_t fat_op_dispatch(fat_op_ctx_t* op) {
  * The volume claim is released before DONE goes out, because once this driver
  * answers it may be torn down at any moment and a claim that outlives its holder
  * makes the volume permanently unformattable and its partition permanently
- * unretirable. Only a quiesce that ends this mount reaches here -- an unmount
- * from anything but the owner is answered on arrival -- so releasing is always
- * right.
+ * unretirable. Only a quiesce that ends this mount reaches here -- a request
+ * from a sender not entitled to it is answered on arrival (fat_accept_shutdown)
+ * -- so releasing is always right.
  *
  * An unmount ends this process, a machine shutdown does not. After an unmount
  * the machine keeps running and the path may be mounted again, but this process
@@ -707,13 +707,17 @@ static void fat_settle_block(fat_op_ctx_t* o, int ok) {
 /* WASMOS_IPC_SHUTDOWN_REQ (arg0 = WASMOS_SHUTDOWN_REASON_*): queue a quiesce
  * behind every request already accepted, answered by fat_quiesce_done.
  *
- * Only the mount's OWNER may unmount it. IPC checks that a message came from the
- * endpoint it claims, not that its sender is entitled to what it asks, so an
- * ordinary client that found this backend through the `fs.backend` class could
- * otherwise unmount it by naming reason 2 -- bypassing fs-manager's busy and
- * bootstrap rules, `/boot` included. Such a request is answered at once and
- * changes nothing: no flush, no claim release, no exit. A machine shutdown is
- * not gated, since it does not end this process.
+ * Each kind is accepted from the one sender entitled to it: an unmount from the
+ * mount's OWNER (fs-manager), a halt or reboot from the process manager. IPC
+ * checks that a message came from the endpoint it claims, not that its sender is
+ * entitled to what it asks, and any client that found this backend through the
+ * `fs.backend` class can send this opcode. An unmount from anyone else would
+ * bypass fs-manager's busy and bootstrap rules, `/boot` included; a machine
+ * shutdown from anyone else would take the slot the process manager's own
+ * request needs, so that request would be answered as a repeat while the
+ * impostor's flush was still queued and the power cut before it ran. A request
+ * from the wrong sender is answered at once and changes nothing: no flush, no
+ * claim release, no exit.
  *
  * A repeat of a kind already queued is answered at once as well: the queued
  * quiesce commits everything the repeat could ask for. */
@@ -721,8 +725,11 @@ static void fat_accept_shutdown(int32_t src, int32_t request_id, int32_t reason)
     const int unmount = reason == WASMOS_SHUTDOWN_REASON_UNMOUNT;
     fat_op_ctx_t* op = &g_quiesce[unmount ? FAT_QUIESCE_UNMOUNT : FAT_QUIESCE_MACHINE];
 
-    if (unmount && (g_mount_owner < 0 || src != g_mount_owner)) {
-        fat_log("ignoring an unmount from something that does not own this mount\n");
+    const int32_t entitled = unmount ? g_mount_owner : g_proc_endpoint;
+
+    if (entitled < 0 || src != entitled) {
+        fat_log(unmount ? "ignoring an unmount from something that does not own this mount\n"
+                        : "ignoring a shutdown that did not come from the process manager\n");
         (void)fat_send_reply(src, WASMOS_IPC_SHUTDOWN_DONE, (uint32_t)request_id, 0, 0, 0, 0);
         return;
     }
@@ -743,7 +750,10 @@ static void fat_accept_shutdown(int32_t src, int32_t request_id, int32_t reason)
 /* Pull the next queued op into the active slot and drive it, repeating while ops
  * complete synchronously (no I/O) so the FIFO drains promptly. */
 static void fat_activate_next(void) {
-    while (!g_active && g_fifo_len > 0) {
+    /* Stops at an answered unmount, which may complete synchronously here -- a
+     * flush refused at submission (no live disk) fails without a reply to wait
+     * for -- so no op queued behind it is started on an unmounted volume. */
+    while (!g_active && g_fifo_len > 0 && !g_unmounted) {
         g_active = fat_fifo_pop();
         fat_drive_active();
     }
@@ -977,6 +987,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             break;
         }
         fat_activate_next();
+        /* Again after activation: an unmount answered inside it must end the
+         * process now, not after the next message wakes the wait below. */
+        if (g_unmounted) {
+            break;
+        }
         /* A held transfer has a deadline (fat_block_expire), so the wait is
          * bounded while one is held and checked after every wake: traffic on
          * the service endpoint must not keep a held op past its window. */

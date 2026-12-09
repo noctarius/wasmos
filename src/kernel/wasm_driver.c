@@ -18,6 +18,7 @@
 #include "wasm3/link.h"
 #include "wasm3/shim.h"
 #include "thread.h"
+#include "wasm3_trap.h"
 #include "string.h"
 
 typedef struct {
@@ -42,6 +43,25 @@ void wasm_driver_init(void) {
  * unconditionally.  The real implementation is in warp/link.cpp. */
 void warp_release_pid(uint32_t pid) {
     (void)pid;
+}
+
+/* m3_Call under a trap checkpoint (wasm3_trap.h): a guest store into a
+ * read-only window faults in the interpreter, and the fault handler resumes
+ * here instead of panicking. The call then fails like any wasm3 trap, so every
+ * caller's existing trap path tears the guest down. */
+static M3Result wasm_driver_m3_call(IM3Function func, uint32_t argc, const void** args) {
+    wasm3_trap_ckpt_t ckpt;
+    M3Result res;
+    wasm3_trap_push(&ckpt);
+    if (warp_setjmp(ckpt.jbuf) == 0) {
+        res = m3_Call(func, argc, args);
+    } else {
+        klog_printf("[wasm3] trap: guest store into a read-only window at %llx\n",
+                    (unsigned long long)ckpt.fault_addr);
+        res = "guest store into a read-only window";
+    }
+    wasm3_trap_pop(&ckpt);
+    return res;
 }
 
 static void log_wasm3_error(const char* prefix, const char* error, IM3Runtime runtime) {
@@ -336,7 +356,7 @@ int wasm_driver_call_entry(wasm_driver_t* driver) {
         return -1;
     }
     const void* args[4] = {&argv[0], &argv[1], &argv[2], &argv[3]};
-    res = m3_Call(func, argc, args);
+    res = wasm_driver_m3_call(func, argc, args);
     if (res) {
         log_wasm3_error("[wasm-driver] entry failed: ", res, driver->runtime);
         wasm_driver_leave_runtime(previous_pid);
@@ -375,7 +395,7 @@ int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t ar
         log_wasm3_error("[wasm-driver] lookup failed: ", res, driver->runtime);
     } else {
         const void* args[4] = {&argv[0], &argv[1], &argv[2], &argv[3]};
-        res = m3_Call(func, argc, args);
+        res = wasm_driver_m3_call(func, argc, args);
         ok = res ? -1 : 0;
         if (res) {
             log_wasm3_error("[wasm-driver] call failed: ", res, driver->runtime);
@@ -406,7 +426,7 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, ui
         return -1;
     }
     const void* args[4] = {&argv[0], &argv[1], &argv[2], &argv[3]};
-    res = m3_Call(func, argc, args);
+    res = wasm_driver_m3_call(func, argc, args);
     if (res) {
         log_wasm3_error("[wasm-driver] call failed: ", res, driver->runtime);
         wasm_driver_leave_runtime(previous_pid);

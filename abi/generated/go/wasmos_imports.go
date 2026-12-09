@@ -1275,3 +1275,34 @@ func ConsoleCttyOf(a0 int32, a1 int32) int32
 // codes.
 //go:wasmimport wasmos xfer_buffer_lent_borrow
 func XferBufferLentBorrow(a0 int32, a1 int32, a2 int32) int32
+
+// BORROWER maps the transfer buffer behind its borrow `borrow_id` into its
+// own linear memory, zero-copy, and returns the window's byte offset (>= 0).
+// `flags` is the access the window grants: WASMOS_BUFFER_GRANT_READ for a
+// read-only window, or READ|WRITE (WRITE alone means the same; a writable
+// page is always readable). The borrow must grant READ, and WRITE too for a
+// writable window. A
+// guest store into a read-only window traps the guest, and a host call that
+// would write into one (any `out` range overlapping it) is refused with
+// WASMOS_ERR_KERNEL_BAD_POINTER. Idempotent per borrow: a second call with
+// the same access returns the same offset. The window lives as long as the
+// borrow: an unborrow by its lender, the owner's release, the owner's exit
+// and the borrower's exit each detach it, on every CPU, before the frames
+// can be reused; xfer_buffer_unmap_borrow detaches it early. Returns a
+// negative WASMOS_ERR_XFER_BUFFER_* code (INACTIVE_BORROW when the caller
+// does not hold the borrow, INVALID_FLAGS for an empty or unknown `flags`
+// or a different access than an existing window's, INSUFFICIENT_RIGHTS for
+// access the borrow does not grant, NO_BACKING, CAPACITY_EXCEEDED when no
+// window fits) or a WASMOS_ERR_LINMEM_* code from placing the window.
+//go:wasmimport wasmos xfer_buffer_map_borrow
+func XferBufferMapBorrow(a0 int32, a1 int32) int32
+
+// BORROWER detaches the window xfer_buffer_map_borrow placed for
+// `borrow_id`, exactly as xfer_buffer_unmap does for an owner's window: on
+// return the range is ordinary linear memory again on every CPU and the
+// borrow is untouched (still usable, and its lender still unborrows it).
+// Returns 0, also when nothing was mapped or the borrow is already gone,
+// or a negative WASMOS_ERR_XFER_BUFFER_* code (INVALID_CONTEXT, INTERNAL
+// when the window could not be fully restored, as for xfer_buffer_unmap).
+//go:wasmimport wasmos xfer_buffer_unmap_borrow
+func XferBufferUnmapBorrow(a0 int32) int32

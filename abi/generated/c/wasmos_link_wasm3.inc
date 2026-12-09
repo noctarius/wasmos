@@ -4,141 +4,184 @@
  */
 /* wasm3 host-call links for module "wasmos", as an X-macro so the linking
  * mechanism (rc accumulation, error check) stays in the hand-written caller:
- *   #define X(mod, name, sig, fn) rc |= wasm3_link_raw(module, mod, name, sig, fn);
+ *   #define X(mod, name, sig, fn, outs, nouts) ...
  *   WASMOS_WASM3_LINKS(X)  #undef X
- * m3 sig: `*` = m3-translated guest pointer, `i` = raw i32 (incl. wasm3:i32). */
+ * m3 sig: `*` = m3-translated guest pointer, `i` = raw i32 (incl. wasm3:i32).
+ * outs/nouts: the guest ranges the call writes (`out` params), which the
+ * caller checks before the body runs; NULL/0 for a call that writes none.
+ * Argument i of a raw call is _sp[i + 1] when it returns a value, _sp[i]
+ * when it returns void (sig[0] == 'v'). */
+typedef struct {
+    unsigned char ptr_arg; /* index of the guest offset argument */
+    unsigned char len_arg; /* index of its byte length, or WASMOS_W3_FIXED_LEN */
+    unsigned int bytes;    /* the length when len_arg is WASMOS_W3_FIXED_LEN */
+} wasmos_w3_out_range_t;
+#define WASMOS_W3_FIXED_LEN 0xFFu
+static const wasmos_w3_out_range_t wasmos_w3_outs_console_read[] = {{0u, 1u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_xfer_buffer_read[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_block_buffer_copy[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_io_in8[] = {{1u, WASMOS_W3_FIXED_LEN, 1u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_io_in16[] = {{1u, WASMOS_W3_FIXED_LEN, 2u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_io_in32[] = {{1u, WASMOS_W3_FIXED_LEN, 4u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_acpi_rsdp_info[] = {{0u, 2u, 0u}, {1u, WASMOS_W3_FIXED_LEN, 4u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_boot_module_name[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_physmem_stats[] = {{0u, WASMOS_W3_FIXED_LEN, 16u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_initfs_entry_name[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_initfs_entry_copy[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_proc_info[] = {{1u, 2u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_proc_info_ex[] = {{1u, 2u, 0u}, {3u, WASMOS_W3_FIXED_LEN, 4u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_proc_info_stats[] = {{1u, 2u, 0u}, {3u, WASMOS_W3_FIXED_LEN, 4u}, {4u, WASMOS_W3_FIXED_LEN, 80u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_sched_cpu_stats[] = {{1u, WASMOS_W3_FIXED_LEN, 20u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_framebuffer_info[] = {{0u, 1u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_boot_config_copy[] = {{0u, 1u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_early_log_copy[] = {{0u, 1u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_env_get[] = {{2u, 3u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_region_alloc[] = {{2u, WASMOS_W3_FIXED_LEN, 8u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_msi_alloc[] = {{1u, WASMOS_W3_FIXED_LEN, 16u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_io_region_in8[] = {{2u, WASMOS_W3_FIXED_LEN, 4u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_io_region_in16[] = {{2u, WASMOS_W3_FIXED_LEN, 4u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_io_region_in32[] = {{2u, WASMOS_W3_FIXED_LEN, 4u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_kmsg_read[] = {{0u, 1u, 0u}, {2u, WASMOS_W3_FIXED_LEN, 8u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_linmem_slots[] = {{0u, WASMOS_W3_FIXED_LEN, 12u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_pci_config_read[] = {{2u, WASMOS_W3_FIXED_LEN, 4u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_rtc_efi_get[] = {{0u, 1u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_endpoint_next[] = {{2u, WASMOS_W3_FIXED_LEN, 40u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_endpoint_contacts[] = {{2u, 3u, 0u}};
+static const wasmos_w3_out_range_t wasmos_w3_outs_console_ctty_of[] = {{1u, WASMOS_W3_FIXED_LEN, 4u}};
 #define WASMOS_WASM3_LINKS(X) \
-    X("wasmos", "ipc_create_endpoint", "i()", wasmos_ipc_create_endpoint) \
-    X("wasmos", "ipc_endpoint_owner", "i(i)", wasmos_ipc_endpoint_owner) \
-    X("wasmos", "ipc_send", "i(iiiiiiii)", wasmos_ipc_send) \
-    X("wasmos", "ipc_select_one", "i(i)", wasmos_ipc_select_one) \
-    X("wasmos", "ipc_recv", "i(i)", wasmos_ipc_select_one) \
-    X("wasmos", "ipc_drain", "i(i)", wasmos_ipc_drain) \
-    X("wasmos", "ipc_try_recv", "i(i)", wasmos_ipc_drain) \
-    X("wasmos", "ipc_notify", "i(i)", wasmos_ipc_notify) \
-    X("wasmos", "ipc_last_field", "i(i)", wasmos_ipc_last_field) \
-    X("wasmos", "console_read", "i(*i)", wasmos_console_read) \
-    X("wasmos", "console_write", "i(*i)", wasmos_console_write) \
-    X("wasmos", "proc_exit", "i(i)", wasmos_proc_exit) \
-    X("wasmos", "proc_notify_ready", "i()", wasmos_proc_notify_ready) \
-    X("wasmos", "sched_yield", "i()", wasmos_sched_yield) \
-    X("wasmos", "sched_current_pid", "i()", wasmos_sched_current_pid) \
-    X("wasmos", "thread_gettid", "i()", wasmos_thread_gettid) \
-    X("wasmos", "futex_wait", "i(iii)", wasmos_futex_wait) \
-    X("wasmos", "futex_wake", "i(ii)", wasmos_futex_wake) \
-    X("wasmos", "ipc_select_create", "i()", wasmos_sys_select_create) \
-    X("wasmos", "ipc_select_add", "i(ii)", wasmos_sys_select_add) \
-    X("wasmos", "ipc_select_wait", "i(i)", wasmos_sys_select_wait) \
-    X("wasmos", "ipc_select_destroy", "i(i)", wasmos_sys_select_destroy) \
-    X("wasmos", "sys_select_create", "i()", wasmos_sys_select_create) \
-    X("wasmos", "sys_select_add", "i(ii)", wasmos_sys_select_add) \
-    X("wasmos", "sys_select_wait", "i(i)", wasmos_sys_select_wait) \
-    X("wasmos", "sys_select_destroy", "i(i)", wasmos_sys_select_destroy) \
-    X("wasmos", "xfer_buffer_size", "i()", wasmos_xfer_buffer_size) \
-    X("wasmos", "fs_endpoint", "i()", wasmos_fs_endpoint) \
-    X("wasmos", "xfer_buffer_read", "i(i*ii)", wasmos_xfer_buffer_read) \
-    X("wasmos", "xfer_buffer_write", "i(i*ii)", wasmos_xfer_buffer_write) \
-    X("wasmos", "buffer_borrow", "i(iiii)", wasmos_buffer_borrow) \
-    X("wasmos", "buffer_release", "i(ii)", wasmos_buffer_release) \
-    X("wasmos", "block_buffer_phys", "i()", wasmos_block_buffer_phys) \
-    X("wasmos", "block_buffer_copy", "i(i*ii)", wasmos_block_buffer_copy) \
-    X("wasmos", "block_buffer_write", "i(i*ii)", wasmos_block_buffer_write) \
-    X("wasmos", "io_in8", "i(i*)", wasmos_io_in8) \
-    X("wasmos", "io_in16", "i(i*)", wasmos_io_in16) \
-    X("wasmos", "io_in32", "i(i*)", wasmos_io_in32) \
-    X("wasmos", "io_out8", "i(ii)", wasmos_io_out8) \
-    X("wasmos", "io_out16", "i(ii)", wasmos_io_out16) \
-    X("wasmos", "io_out32", "i(ii)", wasmos_io_out32) \
-    X("wasmos", "io_wait", "i()", wasmos_io_wait) \
-    X("wasmos", "acpi_rsdp_info", "i(**i)", wasmos_acpi_rsdp_info) \
-    X("wasmos", "boot_module_name", "i(i*i)", wasmos_boot_module_name) \
-    X("wasmos", "sync_user_read", "i(*i)", wasmos_sync_user_read) \
-    X("wasmos", "system_halt", "i()", wasmos_system_halt) \
-    X("wasmos", "system_reboot", "i()", wasmos_system_reboot) \
-    X("wasmos", "sched_ticks", "i()", wasmos_sched_ticks) \
-    X("wasmos", "proc_count", "i()", wasmos_proc_count) \
-    X("wasmos", "sched_ready_count", "i()", wasmos_sched_ready_count) \
-    X("wasmos", "sched_cpu_count", "i()", wasmos_sched_cpu_count) \
-    X("wasmos", "physmem_stats", "i(*)", wasmos_physmem_stats) \
-    X("wasmos", "kernel_runtime", "i()", wasmos_kernel_runtime) \
-    X("wasmos", "debug_mark", "i(i)", wasmos_debug_mark) \
-    X("wasmos", "kmap_dump", "i()", wasmos_kmap_dump) \
-    X("wasmos", "kmap_dump_all", "i()", wasmos_kmap_dump_all) \
-    X("wasmos", "initfs_entry_count", "i()", wasmos_initfs_entry_count) \
-    X("wasmos", "initfs_entry_name", "i(i*i)", wasmos_initfs_entry_name) \
-    X("wasmos", "initfs_entry_size", "i(i)", wasmos_initfs_entry_size) \
-    X("wasmos", "initfs_entry_copy", "i(i*ii)", wasmos_initfs_entry_copy) \
-    X("wasmos", "dma_map_borrow", "i(iiii)", wasmos_dma_map_borrow) \
-    X("wasmos", "dma_sync_borrow", "i(iiii)", wasmos_dma_sync_borrow) \
-    X("wasmos", "dma_unmap_borrow", "i(i)", wasmos_dma_unmap_borrow) \
-    X("wasmos", "phys_map", "i(iii)", wasmos_phys_map) \
-    X("wasmos", "proc_info", "i(i*i)", wasmos_proc_info) \
-    X("wasmos", "proc_info_ex", "i(i*i*)", wasmos_proc_info_ex) \
-    X("wasmos", "proc_info_stats", "i(i*i**)", wasmos_proc_info_stats) \
-    X("wasmos", "xfer_buffer_borrow", "i(iii)", wasmos_xfer_buffer_borrow) \
-    X("wasmos", "xfer_buffer_release", "i(i)", wasmos_xfer_buffer_release) \
-    X("wasmos", "sched_cpu_stats", "i(i*)", wasmos_sched_cpu_stats) \
-    X("wasmos", "thread_yield", "i()", wasmos_thread_yield) \
-    X("wasmos", "irq_route_ipc", "i(ii)", wasmos_irq_route_ipc) \
-    X("wasmos", "irq_ack", "i(i)", wasmos_irq_ack) \
-    X("wasmos", "irq_unroute", "i(i)", wasmos_irq_unroute) \
-    X("wasmos", "serial_register", "i(i)", wasmos_serial_register) \
-    X("wasmos", "input_push", "i(i)", wasmos_input_push) \
-    X("wasmos", "input_read", "i()", wasmos_input_read) \
-    X("wasmos", "framebuffer_info", "i(ii)", wasmos_framebuffer_info) \
-    X("wasmos", "framebuffer_map", "i(ii)", wasmos_framebuffer_map) \
-    X("wasmos", "framebuffer_pixel", "i(iii)", wasmos_framebuffer_pixel) \
-    X("wasmos", "boot_config_size", "i()", wasmos_boot_config_size) \
-    X("wasmos", "boot_config_copy", "i(*ii)", wasmos_boot_config_copy) \
-    X("wasmos", "initfs_find_path", "i(*i)", wasmos_initfs_find_path) \
-    X("wasmos", "early_log_size", "i()", wasmos_early_log_size) \
-    X("wasmos", "early_log_copy", "i(*ii)", wasmos_early_log_copy) \
-    X("wasmos", "env_get", "i(*i*i)", wasmos_env_get) \
-    X("wasmos", "env_set", "i(*i*i)", wasmos_env_set) \
-    X("wasmos", "env_unset", "i(*i)", wasmos_env_unset) \
-    X("wasmos", "region_alloc", "i(iii)", wasmos_region_alloc) \
-    X("wasmos", "irq_configure", "i(ii)", wasmos_irq_configure) \
-    X("wasmos", "ipc_select_wait_timeout", "i(ii)", wasmos_sys_select_wait_timeout) \
-    X("wasmos", "xfer_buffer_acquire", "i(i)", wasmos_xfer_buffer_acquire) \
-    X("wasmos", "xfer_buffer_unborrow", "i(i)", wasmos_xfer_buffer_unborrow) \
-    X("wasmos", "buffer_acquire", "i(ii)", wasmos_buffer_acquire) \
-    X("wasmos", "buffer_unborrow", "i(i)", wasmos_buffer_unborrow) \
-    X("wasmos", "xfer_buffer_reborrow", "i(iii)", wasmos_xfer_buffer_reborrow) \
-    X("wasmos", "buffer_reborrow", "i(iiii)", wasmos_buffer_reborrow) \
-    X("wasmos", "spawn_info_buffer", "i()", wasmos_spawn_info_buffer) \
-    X("wasmos", "block_buffer_map", "i()", wasmos_block_buffer_map) \
-    X("wasmos", "xfer_buffer_map", "i(i)", wasmos_xfer_buffer_map) \
-    X("wasmos", "xfer_buffer_unmap", "i(i)", wasmos_xfer_buffer_unmap) \
-    X("wasmos", "klog_register_ring", "i(ii)", wasmos_klog_register_ring) \
-    X("wasmos", "msi_alloc", "i(i*)", wasmos_msi_alloc) \
-    X("wasmos", "msi_free", "i(i)", wasmos_msi_free) \
-    X("wasmos", "mmio_write32", "i(iii)", wasmos_mmio_write32) \
-    X("wasmos", "io_region_in8", "i(ii*)", wasmos_io_region_in8) \
-    X("wasmos", "io_region_in16", "i(ii*)", wasmos_io_region_in16) \
-    X("wasmos", "io_region_in32", "i(ii*)", wasmos_io_region_in32) \
-    X("wasmos", "io_region_out8", "i(iii)", wasmos_io_region_out8) \
-    X("wasmos", "io_region_out16", "i(iii)", wasmos_io_region_out16) \
-    X("wasmos", "io_region_out32", "i(iii)", wasmos_io_region_out32) \
-    X("wasmos", "serial_owner_write", "i(*i)", wasmos_serial_owner_write) \
-    X("wasmos", "kmsg_read", "i(*i*)", wasmos_kmsg_read) \
-    X("wasmos", "kmsg_subscribe", "i(i)", wasmos_kmsg_subscribe) \
-    X("wasmos", "linmem_slots", "i(*)", wasmos_linmem_slots) \
-    X("wasmos", "ipc_endpoint_has_cap", "i(ii)", wasmos_ipc_endpoint_has_cap) \
-    X("wasmos", "pci_config_read", "i(ii*)", wasmos_pci_config_read) \
-    X("wasmos", "pci_config_write", "i(iii)", wasmos_pci_config_write) \
-    X("wasmos", "pci_function_check", "i(ii)", wasmos_pci_function_check) \
-    X("wasmos", "pci_config_write_for", "i(iiii)", wasmos_pci_config_write_for) \
-    X("wasmos", "ipc_peer_await", "i(ii)", wasmos_ipc_peer_await) \
-    X("wasmos", "rtc_efi_get", "i(*i)", wasmos_rtc_efi_get) \
-    X("wasmos", "rtc_efi_set", "i(*i)", wasmos_rtc_efi_set) \
-    X("wasmos", "keyring_register_key", "i(*i)", wasmos_keyring_register_key) \
-    X("wasmos", "keyring_allow_package", "i(*i)", wasmos_keyring_allow_package) \
-    X("wasmos", "keyring_unregister_key", "i(*i)", wasmos_keyring_unregister_key) \
-    X("wasmos", "keyring_disallow_package", "i(*i)", wasmos_keyring_disallow_package) \
-    X("wasmos", "console_ring_consumed", "i()", wasmos_console_ring_consumed) \
-    X("wasmos", "ipc_endpoint_next", "i(ii*)", wasmos_ipc_endpoint_next) \
-    X("wasmos", "ipc_endpoint_contacts", "i(ii*i)", wasmos_ipc_endpoint_contacts) \
-    X("wasmos", "console_pty_owner_set", "i(ii)", wasmos_console_pty_owner_set) \
-    X("wasmos", "xfer_buffer_lent_by", "i(iii)", wasmos_xfer_buffer_lent_by) \
-    X("wasmos", "console_ctty_of", "i(i*)", wasmos_console_ctty_of) \
-    X("wasmos", "xfer_buffer_lent_borrow", "i(iii)", wasmos_xfer_buffer_lent_borrow)
+    X("wasmos", "ipc_create_endpoint", "i()", wasmos_ipc_create_endpoint, 0, 0u) \
+    X("wasmos", "ipc_endpoint_owner", "i(i)", wasmos_ipc_endpoint_owner, 0, 0u) \
+    X("wasmos", "ipc_send", "i(iiiiiiii)", wasmos_ipc_send, 0, 0u) \
+    X("wasmos", "ipc_select_one", "i(i)", wasmos_ipc_select_one, 0, 0u) \
+    X("wasmos", "ipc_recv", "i(i)", wasmos_ipc_select_one, 0, 0u) \
+    X("wasmos", "ipc_drain", "i(i)", wasmos_ipc_drain, 0, 0u) \
+    X("wasmos", "ipc_try_recv", "i(i)", wasmos_ipc_drain, 0, 0u) \
+    X("wasmos", "ipc_notify", "i(i)", wasmos_ipc_notify, 0, 0u) \
+    X("wasmos", "ipc_last_field", "i(i)", wasmos_ipc_last_field, 0, 0u) \
+    X("wasmos", "console_read", "i(*i)", wasmos_console_read, wasmos_w3_outs_console_read, 1u) \
+    X("wasmos", "console_write", "i(*i)", wasmos_console_write, 0, 0u) \
+    X("wasmos", "proc_exit", "i(i)", wasmos_proc_exit, 0, 0u) \
+    X("wasmos", "proc_notify_ready", "i()", wasmos_proc_notify_ready, 0, 0u) \
+    X("wasmos", "sched_yield", "i()", wasmos_sched_yield, 0, 0u) \
+    X("wasmos", "sched_current_pid", "i()", wasmos_sched_current_pid, 0, 0u) \
+    X("wasmos", "thread_gettid", "i()", wasmos_thread_gettid, 0, 0u) \
+    X("wasmos", "futex_wait", "i(iii)", wasmos_futex_wait, 0, 0u) \
+    X("wasmos", "futex_wake", "i(ii)", wasmos_futex_wake, 0, 0u) \
+    X("wasmos", "ipc_select_create", "i()", wasmos_sys_select_create, 0, 0u) \
+    X("wasmos", "ipc_select_add", "i(ii)", wasmos_sys_select_add, 0, 0u) \
+    X("wasmos", "ipc_select_wait", "i(i)", wasmos_sys_select_wait, 0, 0u) \
+    X("wasmos", "ipc_select_destroy", "i(i)", wasmos_sys_select_destroy, 0, 0u) \
+    X("wasmos", "sys_select_create", "i()", wasmos_sys_select_create, 0, 0u) \
+    X("wasmos", "sys_select_add", "i(ii)", wasmos_sys_select_add, 0, 0u) \
+    X("wasmos", "sys_select_wait", "i(i)", wasmos_sys_select_wait, 0, 0u) \
+    X("wasmos", "sys_select_destroy", "i(i)", wasmos_sys_select_destroy, 0, 0u) \
+    X("wasmos", "xfer_buffer_size", "i()", wasmos_xfer_buffer_size, 0, 0u) \
+    X("wasmos", "fs_endpoint", "i()", wasmos_fs_endpoint, 0, 0u) \
+    X("wasmos", "xfer_buffer_read", "i(i*ii)", wasmos_xfer_buffer_read, wasmos_w3_outs_xfer_buffer_read, 1u) \
+    X("wasmos", "xfer_buffer_write", "i(i*ii)", wasmos_xfer_buffer_write, 0, 0u) \
+    X("wasmos", "buffer_borrow", "i(iiii)", wasmos_buffer_borrow, 0, 0u) \
+    X("wasmos", "buffer_release", "i(ii)", wasmos_buffer_release, 0, 0u) \
+    X("wasmos", "block_buffer_phys", "i()", wasmos_block_buffer_phys, 0, 0u) \
+    X("wasmos", "block_buffer_copy", "i(i*ii)", wasmos_block_buffer_copy, wasmos_w3_outs_block_buffer_copy, 1u) \
+    X("wasmos", "block_buffer_write", "i(i*ii)", wasmos_block_buffer_write, 0, 0u) \
+    X("wasmos", "io_in8", "i(i*)", wasmos_io_in8, wasmos_w3_outs_io_in8, 1u) \
+    X("wasmos", "io_in16", "i(i*)", wasmos_io_in16, wasmos_w3_outs_io_in16, 1u) \
+    X("wasmos", "io_in32", "i(i*)", wasmos_io_in32, wasmos_w3_outs_io_in32, 1u) \
+    X("wasmos", "io_out8", "i(ii)", wasmos_io_out8, 0, 0u) \
+    X("wasmos", "io_out16", "i(ii)", wasmos_io_out16, 0, 0u) \
+    X("wasmos", "io_out32", "i(ii)", wasmos_io_out32, 0, 0u) \
+    X("wasmos", "io_wait", "i()", wasmos_io_wait, 0, 0u) \
+    X("wasmos", "acpi_rsdp_info", "i(**i)", wasmos_acpi_rsdp_info, wasmos_w3_outs_acpi_rsdp_info, 2u) \
+    X("wasmos", "boot_module_name", "i(i*i)", wasmos_boot_module_name, wasmos_w3_outs_boot_module_name, 1u) \
+    X("wasmos", "sync_user_read", "i(*i)", wasmos_sync_user_read, 0, 0u) \
+    X("wasmos", "system_halt", "i()", wasmos_system_halt, 0, 0u) \
+    X("wasmos", "system_reboot", "i()", wasmos_system_reboot, 0, 0u) \
+    X("wasmos", "sched_ticks", "i()", wasmos_sched_ticks, 0, 0u) \
+    X("wasmos", "proc_count", "i()", wasmos_proc_count, 0, 0u) \
+    X("wasmos", "sched_ready_count", "i()", wasmos_sched_ready_count, 0, 0u) \
+    X("wasmos", "sched_cpu_count", "i()", wasmos_sched_cpu_count, 0, 0u) \
+    X("wasmos", "physmem_stats", "i(*)", wasmos_physmem_stats, wasmos_w3_outs_physmem_stats, 1u) \
+    X("wasmos", "kernel_runtime", "i()", wasmos_kernel_runtime, 0, 0u) \
+    X("wasmos", "debug_mark", "i(i)", wasmos_debug_mark, 0, 0u) \
+    X("wasmos", "kmap_dump", "i()", wasmos_kmap_dump, 0, 0u) \
+    X("wasmos", "kmap_dump_all", "i()", wasmos_kmap_dump_all, 0, 0u) \
+    X("wasmos", "initfs_entry_count", "i()", wasmos_initfs_entry_count, 0, 0u) \
+    X("wasmos", "initfs_entry_name", "i(i*i)", wasmos_initfs_entry_name, wasmos_w3_outs_initfs_entry_name, 1u) \
+    X("wasmos", "initfs_entry_size", "i(i)", wasmos_initfs_entry_size, 0, 0u) \
+    X("wasmos", "initfs_entry_copy", "i(i*ii)", wasmos_initfs_entry_copy, wasmos_w3_outs_initfs_entry_copy, 1u) \
+    X("wasmos", "dma_map_borrow", "i(iiii)", wasmos_dma_map_borrow, 0, 0u) \
+    X("wasmos", "dma_sync_borrow", "i(iiii)", wasmos_dma_sync_borrow, 0, 0u) \
+    X("wasmos", "dma_unmap_borrow", "i(i)", wasmos_dma_unmap_borrow, 0, 0u) \
+    X("wasmos", "phys_map", "i(iii)", wasmos_phys_map, 0, 0u) \
+    X("wasmos", "proc_info", "i(i*i)", wasmos_proc_info, wasmos_w3_outs_proc_info, 1u) \
+    X("wasmos", "proc_info_ex", "i(i*i*)", wasmos_proc_info_ex, wasmos_w3_outs_proc_info_ex, 2u) \
+    X("wasmos", "proc_info_stats", "i(i*i**)", wasmos_proc_info_stats, wasmos_w3_outs_proc_info_stats, 3u) \
+    X("wasmos", "xfer_buffer_borrow", "i(iii)", wasmos_xfer_buffer_borrow, 0, 0u) \
+    X("wasmos", "xfer_buffer_release", "i(i)", wasmos_xfer_buffer_release, 0, 0u) \
+    X("wasmos", "sched_cpu_stats", "i(i*)", wasmos_sched_cpu_stats, wasmos_w3_outs_sched_cpu_stats, 1u) \
+    X("wasmos", "thread_yield", "i()", wasmos_thread_yield, 0, 0u) \
+    X("wasmos", "irq_route_ipc", "i(ii)", wasmos_irq_route_ipc, 0, 0u) \
+    X("wasmos", "irq_ack", "i(i)", wasmos_irq_ack, 0, 0u) \
+    X("wasmos", "irq_unroute", "i(i)", wasmos_irq_unroute, 0, 0u) \
+    X("wasmos", "serial_register", "i(i)", wasmos_serial_register, 0, 0u) \
+    X("wasmos", "input_push", "i(i)", wasmos_input_push, 0, 0u) \
+    X("wasmos", "input_read", "i()", wasmos_input_read, 0, 0u) \
+    X("wasmos", "framebuffer_info", "i(ii)", wasmos_framebuffer_info, wasmos_w3_outs_framebuffer_info, 1u) \
+    X("wasmos", "framebuffer_map", "i(ii)", wasmos_framebuffer_map, 0, 0u) \
+    X("wasmos", "framebuffer_pixel", "i(iii)", wasmos_framebuffer_pixel, 0, 0u) \
+    X("wasmos", "boot_config_size", "i()", wasmos_boot_config_size, 0, 0u) \
+    X("wasmos", "boot_config_copy", "i(*ii)", wasmos_boot_config_copy, wasmos_w3_outs_boot_config_copy, 1u) \
+    X("wasmos", "initfs_find_path", "i(*i)", wasmos_initfs_find_path, 0, 0u) \
+    X("wasmos", "early_log_size", "i()", wasmos_early_log_size, 0, 0u) \
+    X("wasmos", "early_log_copy", "i(*ii)", wasmos_early_log_copy, wasmos_w3_outs_early_log_copy, 1u) \
+    X("wasmos", "env_get", "i(*i*i)", wasmos_env_get, wasmos_w3_outs_env_get, 1u) \
+    X("wasmos", "env_set", "i(*i*i)", wasmos_env_set, 0, 0u) \
+    X("wasmos", "env_unset", "i(*i)", wasmos_env_unset, 0, 0u) \
+    X("wasmos", "region_alloc", "i(iii)", wasmos_region_alloc, wasmos_w3_outs_region_alloc, 1u) \
+    X("wasmos", "irq_configure", "i(ii)", wasmos_irq_configure, 0, 0u) \
+    X("wasmos", "ipc_select_wait_timeout", "i(ii)", wasmos_sys_select_wait_timeout, 0, 0u) \
+    X("wasmos", "xfer_buffer_acquire", "i(i)", wasmos_xfer_buffer_acquire, 0, 0u) \
+    X("wasmos", "xfer_buffer_unborrow", "i(i)", wasmos_xfer_buffer_unborrow, 0, 0u) \
+    X("wasmos", "buffer_acquire", "i(ii)", wasmos_buffer_acquire, 0, 0u) \
+    X("wasmos", "buffer_unborrow", "i(i)", wasmos_buffer_unborrow, 0, 0u) \
+    X("wasmos", "xfer_buffer_reborrow", "i(iii)", wasmos_xfer_buffer_reborrow, 0, 0u) \
+    X("wasmos", "buffer_reborrow", "i(iiii)", wasmos_buffer_reborrow, 0, 0u) \
+    X("wasmos", "spawn_info_buffer", "i()", wasmos_spawn_info_buffer, 0, 0u) \
+    X("wasmos", "block_buffer_map", "i()", wasmos_block_buffer_map, 0, 0u) \
+    X("wasmos", "xfer_buffer_map", "i(i)", wasmos_xfer_buffer_map, 0, 0u) \
+    X("wasmos", "xfer_buffer_unmap", "i(i)", wasmos_xfer_buffer_unmap, 0, 0u) \
+    X("wasmos", "klog_register_ring", "i(ii)", wasmos_klog_register_ring, 0, 0u) \
+    X("wasmos", "msi_alloc", "i(i*)", wasmos_msi_alloc, wasmos_w3_outs_msi_alloc, 1u) \
+    X("wasmos", "msi_free", "i(i)", wasmos_msi_free, 0, 0u) \
+    X("wasmos", "mmio_write32", "i(iii)", wasmos_mmio_write32, 0, 0u) \
+    X("wasmos", "io_region_in8", "i(ii*)", wasmos_io_region_in8, wasmos_w3_outs_io_region_in8, 1u) \
+    X("wasmos", "io_region_in16", "i(ii*)", wasmos_io_region_in16, wasmos_w3_outs_io_region_in16, 1u) \
+    X("wasmos", "io_region_in32", "i(ii*)", wasmos_io_region_in32, wasmos_w3_outs_io_region_in32, 1u) \
+    X("wasmos", "io_region_out8", "i(iii)", wasmos_io_region_out8, 0, 0u) \
+    X("wasmos", "io_region_out16", "i(iii)", wasmos_io_region_out16, 0, 0u) \
+    X("wasmos", "io_region_out32", "i(iii)", wasmos_io_region_out32, 0, 0u) \
+    X("wasmos", "serial_owner_write", "i(*i)", wasmos_serial_owner_write, 0, 0u) \
+    X("wasmos", "kmsg_read", "i(*i*)", wasmos_kmsg_read, wasmos_w3_outs_kmsg_read, 2u) \
+    X("wasmos", "kmsg_subscribe", "i(i)", wasmos_kmsg_subscribe, 0, 0u) \
+    X("wasmos", "linmem_slots", "i(*)", wasmos_linmem_slots, wasmos_w3_outs_linmem_slots, 1u) \
+    X("wasmos", "ipc_endpoint_has_cap", "i(ii)", wasmos_ipc_endpoint_has_cap, 0, 0u) \
+    X("wasmos", "pci_config_read", "i(ii*)", wasmos_pci_config_read, wasmos_w3_outs_pci_config_read, 1u) \
+    X("wasmos", "pci_config_write", "i(iii)", wasmos_pci_config_write, 0, 0u) \
+    X("wasmos", "pci_function_check", "i(ii)", wasmos_pci_function_check, 0, 0u) \
+    X("wasmos", "pci_config_write_for", "i(iiii)", wasmos_pci_config_write_for, 0, 0u) \
+    X("wasmos", "ipc_peer_await", "i(ii)", wasmos_ipc_peer_await, 0, 0u) \
+    X("wasmos", "rtc_efi_get", "i(*i)", wasmos_rtc_efi_get, wasmos_w3_outs_rtc_efi_get, 1u) \
+    X("wasmos", "rtc_efi_set", "i(*i)", wasmos_rtc_efi_set, 0, 0u) \
+    X("wasmos", "keyring_register_key", "i(*i)", wasmos_keyring_register_key, 0, 0u) \
+    X("wasmos", "keyring_allow_package", "i(*i)", wasmos_keyring_allow_package, 0, 0u) \
+    X("wasmos", "keyring_unregister_key", "i(*i)", wasmos_keyring_unregister_key, 0, 0u) \
+    X("wasmos", "keyring_disallow_package", "i(*i)", wasmos_keyring_disallow_package, 0, 0u) \
+    X("wasmos", "console_ring_consumed", "i()", wasmos_console_ring_consumed, 0, 0u) \
+    X("wasmos", "ipc_endpoint_next", "i(ii*)", wasmos_ipc_endpoint_next, wasmos_w3_outs_ipc_endpoint_next, 1u) \
+    X("wasmos", "ipc_endpoint_contacts", "i(ii*i)", wasmos_ipc_endpoint_contacts, wasmos_w3_outs_ipc_endpoint_contacts, 1u) \
+    X("wasmos", "console_pty_owner_set", "i(ii)", wasmos_console_pty_owner_set, 0, 0u) \
+    X("wasmos", "xfer_buffer_lent_by", "i(iii)", wasmos_xfer_buffer_lent_by, 0, 0u) \
+    X("wasmos", "console_ctty_of", "i(i*)", wasmos_console_ctty_of, wasmos_w3_outs_console_ctty_of, 1u) \
+    X("wasmos", "xfer_buffer_lent_borrow", "i(iii)", wasmos_xfer_buffer_lent_borrow, 0, 0u) \
+    X("wasmos", "xfer_buffer_map_borrow", "i(ii)", wasmos_xfer_buffer_map_borrow, 0, 0u) \
+    X("wasmos", "xfer_buffer_unmap_borrow", "i(i)", wasmos_xfer_buffer_unmap_borrow, 0, 0u)

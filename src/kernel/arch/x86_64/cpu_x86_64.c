@@ -18,6 +18,7 @@
 #include "linmem_slots.h"
 #include "paging.h"
 #include "tlb_shootdown.h"
+#include "wasm3_trap.h"
 #include "stdio.h"
 #include "string.h"
 #include <stdint.h>
@@ -759,6 +760,17 @@ int x86_page_fault_handler(uint64_t error_code, const uint64_t* frame) {
          * linmem_slot_decommit invalidates it on every CPU. */
         paging_invalidate(cr2);
         return 0;
+    }
+
+    if (!from_user && (error_code & (1ULL << 1))) {
+        /* A wasm3 guest store into a read-only window faults here, in the
+         * ring-0 interpreter; resume at the recovery stub, which unwinds to the
+         * call's checkpoint and traps the guest (wasm3_trap.h). */
+        uintptr_t resume = wasm3_trap_fault(cr2, 1);
+        if (resume != 0 && frame) {
+            ((uint64_t*)frame)[1] = (uint64_t)resume;
+            return 0;
+        }
     }
 
     if (memory_service_handle_fault_ipc(proc->context_id, cr2, x86_pf_access(error_code)) != 0) {

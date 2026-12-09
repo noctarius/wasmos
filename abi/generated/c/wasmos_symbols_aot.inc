@@ -145,4 +145,6 @@
     LINK("wasmos", "console_pty_owner_set", stub_i2) , \
     LINK("wasmos", "xfer_buffer_lent_by", stub_i3) , \
     LINK("wasmos", "console_ctty_of", stub_i2) , \
-    LINK("wasmos", "xfer_buffer_lent_borrow", stub_i3)
+    LINK("wasmos", "xfer_buffer_lent_borrow", stub_i3) , \
+    LINK("wasmos", "xfer_buffer_map_borrow", stub_i2) , \
+    LINK("wasmos", "xfer_buffer_unmap_borrow", stub_i1)

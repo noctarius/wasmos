@@ -111,6 +111,11 @@ typedef struct thread {
     /* Saved per-CPU wasm3 heap binding, carried across a block so a thread that
      * resumes on a DIFFERENT CPU does not inherit that CPU's stale binding. */
     uint32_t wasm3_heap_bound_pid;
+    /* The wasm3 trap checkpoint of the m3_Call this thread is in (NULL outside
+     * one) and how many host calls it is inside of (wasm3_trap.h). Thread
+     * state, because a host call can park and resume on another CPU. */
+    struct wasm3_trap_ckpt* wasm3_trap_ckpt;
+    uint32_t wasm3_hostcall_depth;
 #ifdef WASMOS_WASM_RUNTIME_WARP
     /* Per-thread WARP ring-3 call state.  A ring-3 export call can block in a
      * hostcall (e.g. blocking IPC), yield, and later resume/migrate to a

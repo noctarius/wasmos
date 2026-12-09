@@ -141,4 +141,6 @@
     LINK("wasmos", "console_pty_owner_set", warp_console_pty_owner_set) , \
     LINK("wasmos", "xfer_buffer_lent_by", warp_xfer_buffer_lent_by) , \
     LINK("wasmos", "console_ctty_of", warp_console_ctty_of) , \
-    LINK("wasmos", "xfer_buffer_lent_borrow", warp_xfer_buffer_lent_borrow)
+    LINK("wasmos", "xfer_buffer_lent_borrow", warp_xfer_buffer_lent_borrow) , \
+    LINK("wasmos", "xfer_buffer_map_borrow", warp_xfer_buffer_map_borrow) , \
+    LINK("wasmos", "xfer_buffer_unmap_borrow", warp_xfer_buffer_unmap_borrow)

@@ -1129,5 +1129,59 @@ extern int32_t wasmos_console_ctty_of(int32_t context, uint32_t* out) WASMOS_WAS
  * codes.
  */
 extern int32_t wasmos_xfer_buffer_lent_borrow(int32_t buffer_id, int32_t lender_context, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_lent_borrow");
+/* BORROWER maps the transfer buffer behind its borrow `borrow_id` into its
+ * own linear memory, zero-copy, and returns the window's byte offset (>= 0).
+ * `flags` is the access the window grants: WASMOS_BUFFER_GRANT_READ for a
+ * read-only window, or READ|WRITE (WRITE alone means the same; a writable
+ * page is always readable). The borrow must grant READ, and WRITE too for a
+ * writable window. A
+ * guest store into a read-only window traps the guest, and a host call that
+ * would write into one (any `out` range overlapping it) is refused with
+ * WASMOS_ERR_KERNEL_BAD_POINTER. Idempotent per borrow: a second call with
+ * the same access returns the same offset. The window lives as long as the
+ * borrow: an unborrow by its lender, the owner's release, the owner's exit
+ * and the borrower's exit each detach it, on every CPU, before the frames
+ * can be reused; xfer_buffer_unmap_borrow detaches it early. Returns a
+ * negative WASMOS_ERR_XFER_BUFFER_* code (INACTIVE_BORROW when the caller
+ * does not hold the borrow, INVALID_FLAGS for an empty or unknown `flags`
+ * or a different access than an existing window's, INSUFFICIENT_RIGHTS for
+ * access the borrow does not grant, NO_BACKING, CAPACITY_EXCEEDED when no
+ * window fits) or a WASMOS_ERR_LINMEM_* code from placing the window.
+ */
+extern int32_t wasmos_xfer_buffer_map_borrow(int32_t borrow_id, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_map_borrow");
+/* BORROWER detaches the window xfer_buffer_map_borrow placed for
+ * `borrow_id`, exactly as xfer_buffer_unmap does for an owner's window: on
+ * return the range is ordinary linear memory again on every CPU and the
+ * borrow is untouched (still usable, and its lender still unborrows it).
+ * Returns 0, also when nothing was mapped or the borrow is already gone,
+ * or a negative WASMOS_ERR_XFER_BUFFER_* code (INVALID_CONTEXT, INTERNAL
+ * when the window could not be fully restored, as for xfer_buffer_unmap).
+ */
+extern int32_t wasmos_xfer_buffer_unmap_borrow(int32_t borrow_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_unmap_borrow");
+
+/* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
+ * the type the call writes (the read-only window check relies on it). */
+#if defined(__wasm32__)
+#ifdef __cplusplus
+#define WASMOS_IMPORT_EXTENT(c, m) static_assert(c, m)
+#else
+#define WASMOS_IMPORT_EXTENT(c, m) _Static_assert(c, m)
+#endif
+WASMOS_IMPORT_EXTENT(sizeof(uint8_t) == 1, "hostcalls.yaml io_in8.out bytes: 1");
+WASMOS_IMPORT_EXTENT(sizeof(uint16_t) == 2, "hostcalls.yaml io_in16.out bytes: 2");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml io_in32.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(wasmos_physmem_stats_t) == 16, "hostcalls.yaml physmem_stats.out bytes: 16");
+WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml region_alloc.out_phys bytes: 8");
+WASMOS_IMPORT_EXTENT(sizeof(wasmos_msi_desc_t) == 16, "hostcalls.yaml msi_alloc.out bytes: 16");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml io_region_in8.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml io_region_in16.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml io_region_in32.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml kmsg_read.seq bytes: 8");
+WASMOS_IMPORT_EXTENT(sizeof(wasmos_linmem_slot_stats_t) == 12, "hostcalls.yaml linmem_slots.out bytes: 12");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml pci_config_read.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_endpoint_info_t) == 40, "hostcalls.yaml ipc_endpoint_next.out bytes: 40");
+WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml console_ctty_of.out bytes: 4");
+#undef WASMOS_IMPORT_EXTENT
+#endif
 
 #endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */

@@ -70,8 +70,8 @@ ARCH = {
             "arch/aarch64/ring3_probes_aarch64.S",
         ],
         "warp": ["arch/aarch64/warp_ring3_aarch64.c"],
-        # WARP's assembly, compiled with the kernel profile: kernel-warp carries
-        # C/C++ flags only.
+        # The non-local jump (arch/warp_jmp.h) both runtimes' checkpoints use,
+        # compiled with the kernel profile: kernel-warp carries C/C++ flags only.
         "warp_asm": ["arch/aarch64/warp_jmp_aarch64.S"],
         "warp_backend": [
             f"src/core/compiler/backend/aarch64/aarch64_{s}.cpp"
@@ -213,7 +213,7 @@ WARP_LIB = [
 ]
 
 # Kernel-side wasm3 glue, compiled with the plain kernel flags.
-WASM3_GLUE_KERNEL = ["wasm_driver.c"]
+WASM3_GLUE_KERNEL = ["wasm_driver.c", "wasm3/trap.c"]
 WASM3_GLUE = ["wasm3/link.c", "wasm3/link_dma.c", "wasm3/link_ipc.c"]
 WASM3_SHIM = ["wasm3/shim.c"]
 
@@ -309,6 +309,9 @@ def build(b):
             flags=wasm3_inc + b.exports["monocypher"]["include"] + mbedtls_flags,
         )
         objs += kernel.compile(b.srcs(*WASM3_GLUE_KERNEL), flags=wasm3_inc)
+        # The non-local jump wasm3_trap.h checkpoints with; WARP builds compile
+        # it above for their own checkpoints.
+        objs += kernel.compile(b.srcs(*target.get("warp_asm", [])))
         objs += kernel.compile(b.srcs(*WASM3_GLUE), flags=wasm3_inc + wasm3_lib)
         objs += kernel.compile(b.srcs(*WASM3_SHIM), flags=wasm3_inc)
         objs += kernel.compile(

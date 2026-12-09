@@ -146,6 +146,30 @@ class Model:
             syms[s] = e["id"]
         self.symbols = syms
 
+        # Every guest range a host call WRITES must have a known extent, so the
+        # kernel can refuse one that overlaps a read-only window before the body
+        # runs (docs/architecture/12, "CPU windows"): `len` names the scalar
+        # param holding its size in bytes, or `bytes` gives a fixed size.
+        for e in self.hostcalls:
+            names = [p["name"] for p in (e.get("params") or [])]
+            for p in e.get("params") or []:
+                if p.get("kind") != "out":
+                    continue
+                has_len, has_bytes = "len" in p, "bytes" in p
+                if has_len == has_bytes:
+                    die(
+                        f"host call '{e['name']}' out param '{p['name']}' needs exactly "
+                        f"one of len: (a param name) or bytes: (a fixed size)"
+                    )
+                if has_len and p["len"] not in names:
+                    die(
+                        f"host call '{e['name']}' out param '{p['name']}': no param '{p['len']}'"
+                    )
+                if has_bytes and (not isinstance(p["bytes"], int) or p["bytes"] <= 0):
+                    die(
+                        f"host call '{e['name']}' out param '{p['name']}': bytes must be > 0"
+                    )
+
         # alias resolution is by name within the wasmos module
         self.by_name = {
             e["name"]: e
@@ -187,6 +211,22 @@ class Model:
 
     def returns(self, e):
         return self._target(e).get("returns")
+
+    def out_ranges(self, e):
+        """(ptr_index, len_index or None, bytes) for every `out` param, in
+        param order. Indices are wasm param positions (ctx excluded)."""
+        params = self._target(e).get("params") or []
+        index = {p["name"]: i for i, p in enumerate(params)}
+        out = []
+        for i, p in enumerate(params):
+            if p.get("kind") == "out":
+                out.append(
+                    (i, index[p["len"]] if "len" in p else None, p.get("bytes", 0))
+                )
+        return out
+
+    def wasm3_outs_name(self, e):
+        return "wasmos_w3_outs_" + self._target(e)["name"]
 
     def ring3_call(self, e):
         """C++ call expr for a ring-3 dispatch case. The wrapper takes N u32
@@ -312,20 +352,49 @@ def emit_wasm3_links(m):
     w = o.append
     w('/* wasm3 host-call links for module "wasmos", as an X-macro so the linking')
     w(" * mechanism (rc accumulation, error check) stays in the hand-written caller:")
-    w(
-        " *   #define X(mod, name, sig, fn) rc |= wasm3_link_raw(module, mod, name, sig, fn);"
-    )
+    w(" *   #define X(mod, name, sig, fn, outs, nouts) ...")
     w(" *   WASMOS_WASM3_LINKS(X)  #undef X")
+    w(" * m3 sig: `*` = m3-translated guest pointer, `i` = raw i32 (incl. wasm3:i32).")
+    w(" * outs/nouts: the guest ranges the call writes (`out` params), which the")
+    w(" * caller checks before the body runs; NULL/0 for a call that writes none.")
+    w(" * Argument i of a raw call is _sp[i + 1] when it returns a value, _sp[i]")
+    w(" * when it returns void (sig[0] == 'v'). */")
+    w("typedef struct {")
+    w("    unsigned char ptr_arg; /* index of the guest offset argument */")
     w(
-        " * m3 sig: `*` = m3-translated guest pointer, `i` = raw i32 (incl. wasm3:i32). */"
+        "    unsigned char len_arg; /* index of its byte length, or WASMOS_W3_FIXED_LEN */"
     )
+    w("    unsigned int bytes;    /* the length when len_arg is WASMOS_W3_FIXED_LEN */")
+    w("} wasmos_w3_out_range_t;")
+    w("#define WASMOS_W3_FIXED_LEN 0xFFu")
+    selected = [
+        e for e in m.ordered if m.module(e) == "wasmos" and "wasm3" in m.runtimes(e)
+    ]
+    emitted = set()
+    for e in selected:
+        name = m.wasm3_outs_name(e)
+        ranges = m.out_ranges(e)
+        if not ranges or name in emitted:
+            continue
+        emitted.add(name)
+        body = ", ".join(
+            "{%du, %s, %du}"
+            % (
+                ptr_arg,
+                f"{len_arg}u" if len_arg is not None else "WASMOS_W3_FIXED_LEN",
+                fixed,
+            )
+            for ptr_arg, len_arg, fixed in ranges
+        )
+        w(f"static const wasmos_w3_out_range_t {name}[] = {{{body}}};")
     w("#define WASMOS_WASM3_LINKS(X) \\")
     lines = []
-    for e in m.ordered:
-        if m.module(e) != "wasmos" or "wasm3" not in m.runtimes(e):
-            continue
+    for e in selected:
+        ranges = m.out_ranges(e)
+        outs = m.wasm3_outs_name(e) if ranges else "0"
         lines.append(
-            f'    X("wasmos", "{e["name"]}", "{m.wasm3_sig(e)}", {m.wasm3_fn(e)})'
+            f'    X("wasmos", "{e["name"]}", "{m.wasm3_sig(e)}", {m.wasm3_fn(e)}, '
+            f"{outs}, {len(ranges)}u)"
         )
     w(" \\\n".join(lines))
     w("")
@@ -380,7 +449,9 @@ def emit_ring3_dispatch(m):
         " * pointer is checked first against the widest call, WASMOS_RING3_HOSTCALL_MAX_ARGS"
     )
     w(" * arguments: a guest that traps with it outside its ring-3 stack is refused")
-    w(" * rather than having the kernel read wherever it points. */")
+    w(" * rather than having the kernel read wherever it points. A call that writes")
+    w(" * guest memory (`out` params) is refused with BAD_POINTER when a range it")
+    w(" * would write overlaps a read-only window (warp_guest_out_writable). */")
     w(f"#define WASMOS_RING3_HOSTCALL_MAX_ARGS {max_args}u")
     w("static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,")
     w("        const syscall_frame_t* frame) {")
@@ -395,6 +466,15 @@ def emit_ring3_dispatch(m):
     w("    switch (hc_id) {")
     for e in m.ordered:
         w(f"    case {hc_symbol(e)}:")
+        n = m.arity(e)
+        for ptr_arg, len_arg, fixed in m.out_ranges(e):
+            length = f"(uint32_t)arg({len_arg})" if len_arg is not None else f"{fixed}u"
+            w(
+                f"        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg({n})), "
+                f"(uint32_t)arg({ptr_arg}), {length})) {{"
+            )
+            w("            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;")
+            w("        }")
         call = m.ring3_call(e)
         if m.returns(e) == "void":
             w(f"        {call};")
@@ -474,6 +554,35 @@ def emit_c_client(m):
             f'extern {ret} wasmos_{e["name"]}({params}) '
             f'WASMOS_WASM_IMPORT("wasmos", "{e["name"]}");'
         )
+    # A fixed `bytes:` extent the kernel checks must be the size of what the
+    # call writes: tie it to the guest type, so changing a struct without the
+    # IDL fails the guest build instead of shrinking the read-only check.
+    sized = []
+    for e in m.client_hostcalls():
+        if "alias_of" in e:
+            continue
+        for p in m._target(e).get("params") or []:
+            ctype = p.get("c_type", "")
+            if p.get("kind") == "out" and "bytes" in p and ctype.endswith("*"):
+                base = ctype[:-1].strip()
+                sized.append((e["name"], p["name"], base, p["bytes"]))
+    if sized:
+        w("")
+        w("/* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of")
+        w(" * the type the call writes (the read-only window check relies on it). */")
+        w("#if defined(__wasm32__)")
+        w("#ifdef __cplusplus")
+        w("#define WASMOS_IMPORT_EXTENT(c, m) static_assert(c, m)")
+        w("#else")
+        w("#define WASMOS_IMPORT_EXTENT(c, m) _Static_assert(c, m)")
+        w("#endif")
+        for name, param, base, n in sized:
+            w(
+                f"WASMOS_IMPORT_EXTENT(sizeof({base}) == {n}, "
+                f'"hostcalls.yaml {name}.{param} bytes: {n}");'
+            )
+        w("#undef WASMOS_IMPORT_EXTENT")
+        w("#endif")
     w("")
     w("#endif /* WASMOS_GENERATED_CLIENT_IMPORTS_H */")
     w("")

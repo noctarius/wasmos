@@ -73,6 +73,18 @@ linked feature documents for rationale and rollout plans.
   handed to the next acquirer (`tests/test_xfer_map_alias.py`, `test_e`, #440).
   WARP records each window's kernel slot VA, ring-3 VA and user root at map
   time, so another process can detach it.
+- A borrower maps the buffer behind its borrow with `xfer_buffer_map_borrow`
+  (read-only, or read/write within the borrow's rights) on both runtimes, and
+  the same revoke hook detaches it on unborrow, release, and the owner's exit
+  (`tests/test_xfer_borrow.py`, two instances of `examples/c/xfer_borrow`).
+  A read-only window stays read-only without costing the kernel:
+  - Under wasm3 a guest store into it is a ring-0 fault in the interpreter.
+    Every `m3_Call` runs under a checkpoint (`wasm3_trap.h`), and the x86_64 and
+    aarch64 fault handlers turn that fault into a guest trap.
+  - Host calls cannot write into it on either runtime. Every `out` range
+    declares its extent in `abi/hostcalls.yaml`, and the generated dispatch
+    refuses an overlapping one before the body runs.
+  - With either guard disabled, the test panics the kernel.
 - The socket TX/RX rings are now the zero-copy data plane the design intended
   (docs/architecture/22): a WASM app overlays its own ring xfer-buffers into
   linear memory with the new `xfer_buffer_map`/`xfer_buffer_unmap` hostcalls

@@ -30,7 +30,9 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config
 
-_PEER_EP = re.compile(rb"\[xfer-borrow\] peer ep=(\d+)")
+# The line end is part of the pattern: matched against output that is still
+# arriving, `ep=16` of a peer printing `ep=164` would otherwise already match.
+_PEER_EP = re.compile(rb"\[xfer-borrow\] peer ep=(\d+)\r?\n")
 
 
 class XferBorrowTest(unittest.TestCase):

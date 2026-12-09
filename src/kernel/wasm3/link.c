@@ -75,6 +75,7 @@ typedef struct {
     uint32_t context_id;
     uint32_t buffer_id;
     uint32_t borrow_id;
+    uint32_t owner_epoch;
     uint32_t pages;
     uint64_t phys_base;
     uint8_t valid;
@@ -301,6 +302,7 @@ static wasm_overlay_map_t* wasm_overlay_map_reserve(uint32_t pid) {
             slot->context_id = 0;
             slot->buffer_id = 0;
             slot->borrow_id = 0;
+            slot->owner_epoch = 0;
             slot->pages = 0;
             slot->phys_base = 0;
             slot->valid = 1;
@@ -316,8 +318,8 @@ static wasm_overlay_map_t* wasm_overlay_map_reserve(uint32_t pid) {
  * was mapped under and the frame reference it now holds. */
 static void wasm_overlay_map_set_xfer(wasm_overlay_map_t* claimed, uint32_t overlay_id,
                                       uint32_t offset, uint32_t size, uint32_t context_id,
-                                      uint32_t buffer_id, uint32_t borrow_id, uint64_t phys_base,
-                                      uint32_t pages) {
+                                      uint32_t buffer_id, uint32_t borrow_id, uint32_t owner_epoch,
+                                      uint64_t phys_base, uint32_t pages) {
     ksync_spinlock_lock(&g_wasm_window_lock);
     claimed->overlay_id = overlay_id;
     claimed->offset = offset;
@@ -325,6 +327,7 @@ static void wasm_overlay_map_set_xfer(wasm_overlay_map_t* claimed, uint32_t over
     claimed->context_id = context_id;
     claimed->buffer_id = buffer_id;
     claimed->borrow_id = borrow_id;
+    claimed->owner_epoch = owner_epoch;
     claimed->pages = pages;
     claimed->phys_base = phys_base;
     ksync_spinlock_unlock(&g_wasm_window_lock);
@@ -464,7 +467,8 @@ void wasm_xfer_windows_revoked(uint32_t buffer_id) {
             (buffer_id != 0 && slot->buffer_id != buffer_id)) {
             continue;
         }
-        if (xfer_buffer_cpu_authorized(slot->buffer_id, slot->borrow_id, slot->context_id)) {
+        if (xfer_buffer_cpu_authorized(
+                slot->buffer_id, slot->borrow_id, slot->owner_epoch, slot->context_id)) {
             continue;
         }
         if (wasm_xfer_window_detach_locked(slot) != 0) {
@@ -1495,6 +1499,7 @@ m3ApiRawFunction(wasmos_xfer_buffer_map) {
                               proc->context_id,
                               (uint32_t)buffer_id,
                               0u,
+                              win.owner_epoch,
                               win.phys_base,
                               pages);
     /* A release that ran while the window was being placed found nothing to

@@ -1595,6 +1595,7 @@ struct WarpOverlayMap {
     uint32_t context_id;
     uint32_t buffer_id;
     uint32_t borrow_id;
+    uint32_t owner_epoch;
     uint32_t pages;
     uint64_t phys_base;
     uint64_t slot_va;
@@ -2560,7 +2561,8 @@ extern "C" void wasm_xfer_windows_revoked(uint32_t buffer_id) {
             (buffer_id != 0 && slot->buffer_id != buffer_id)) {
             continue;
         }
-        if (xfer_buffer_cpu_authorized(slot->buffer_id, slot->borrow_id, slot->context_id)) {
+        if (xfer_buffer_cpu_authorized(
+                slot->buffer_id, slot->borrow_id, slot->owner_epoch, slot->context_id)) {
             continue;
         }
         if (warp_xfer_window_detach_locked(slot) != 0) {
@@ -2648,6 +2650,7 @@ static uint32_t warp_xfer_buffer_map(uint32_t buffer_id, void* ctx_) {
     tracked->context_id = context_id;
     tracked->buffer_id = buffer_id;
     tracked->borrow_id = 0;
+    tracked->owner_epoch = win.owner_epoch;
     tracked->pages = (uint32_t)pages;
     tracked->phys_base = win.phys_base;
     tracked->slot_va = addr_cast(uint64_t, linmem_base) + (uint64_t)placed;

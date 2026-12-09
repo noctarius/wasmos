@@ -33,6 +33,9 @@ typedef struct {
     uint32_t buffer_id;
     uint32_t size_bytes;
     uint32_t owner_context_id;
+    /* Bumped by every ownership transfer, so an owner window mapped before a
+     * transfer away and back does not pass as the current owner's. */
+    uint32_t owner_epoch;
     uint64_t phys_base;
     uint8_t dma_active;
     uint32_t dma_offset;
@@ -501,6 +504,7 @@ static int xfer_buffer_acquire_locked(uint32_t kind, uint32_t owner_context_id,
     slot->buffer_id = g_next_buffer_id++;
     slot->size_bytes = size;
     slot->owner_context_id = owner_context_id;
+    slot->owner_epoch = 0u;
     slot->phys_base = phys_base;
     slot->dma_active = 0u;
     slot->dma_offset = 0u;
@@ -592,6 +596,7 @@ static int xfer_buffer_transfer_ownership_locked(const xfer_buffer_owner_t* curr
         return WASMOS_ERR_XFER_BUFFER_ACTIVE_BORROWS;
     }
     slot->owner_context_id = new_owner_context_id;
+    slot->owner_epoch++;
     return WASMOS_ERR_NONE;
 }
 
@@ -1154,17 +1159,22 @@ void xfer_buffer_drop_context(uint32_t context_id) {
 }
 
 /* The authority a CPU mapping was taken under, re-checked: the object alive and
- * owned by the context (borrow_id 0), or the borrow active, held by the context
- * and over that object. Reports the object; NULL when the authority is gone. */
+ * owned by the context (borrow_id 0) in the ownership epoch the mapping
+ * recorded, or the borrow active, held by the context and over that object.
+ * check_epoch is 0 when the mapping is being taken and has no epoch yet.
+ * Reports the object; NULL when the authority is gone. */
 static object_slot_t* cpu_authority_locked(uint32_t buffer_id, uint32_t borrow_id,
-                                           uint32_t context_id, uint32_t* out_rights, int* out_rc) {
+                                           uint32_t context_id, int check_epoch,
+                                           uint32_t owner_epoch, uint32_t* out_rights,
+                                           int* out_rc) {
     object_slot_t* object = object_find_by_id(buffer_id);
     if (!object) {
         *out_rc = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
         return 0;
     }
     if (borrow_id == 0u) {
-        if (object->owner_context_id != context_id) {
+        if (object->owner_context_id != context_id ||
+            (check_epoch && object->owner_epoch != owner_epoch)) {
             *out_rc = WASMOS_ERR_XFER_BUFFER_NOT_OWNER;
             return 0;
         }
@@ -1188,7 +1198,8 @@ int xfer_buffer_cpu_pin(uint32_t buffer_id, uint32_t borrow_id, uint32_t context
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = WASMOS_ERR_NONE;
     uint32_t rights = 0u;
-    object_slot_t* object = cpu_authority_locked(buffer_id, borrow_id, context_id, &rights, &rc);
+    object_slot_t* object =
+        cpu_authority_locked(buffer_id, borrow_id, context_id, 0, 0u, &rights, &rc);
     if (object && object->kind != BUFFER_KIND_TRANSFER) {
         rc = WASMOS_ERR_XFER_BUFFER_INVALID_KIND;
         object = 0;
@@ -1204,16 +1215,19 @@ int xfer_buffer_cpu_pin(uint32_t buffer_id, uint32_t borrow_id, uint32_t context
         out->phys_base = object->phys_base;
         out->size_bytes = object->size_bytes;
         out->rights = rights;
+        out->owner_epoch = object->owner_epoch;
     }
     ksync_spinlock_unlock(&g_xfer_lock);
     return rc;
 }
 
-int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t context_id) {
+int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t owner_epoch,
+                               uint32_t context_id) {
     ksync_spinlock_lock(&g_xfer_lock);
     int rc = WASMOS_ERR_NONE;
     uint32_t rights = 0u;
-    int authorized = cpu_authority_locked(buffer_id, borrow_id, context_id, &rights, &rc) != 0;
+    int authorized =
+        cpu_authority_locked(buffer_id, borrow_id, context_id, 1, owner_epoch, &rights, &rc) != 0;
     ksync_spinlock_unlock(&g_xfer_lock);
     return authorized;
 }

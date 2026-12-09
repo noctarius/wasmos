@@ -491,6 +491,9 @@ typedef struct {
     uint64_t phys_base;  /* physical base of the object's contiguous backing */
     uint32_t size_bytes; /* the object's size; the pin covers its whole pages */
     uint32_t rights;     /* BUFFER_BORROW_READ|WRITE the mapping may exercise */
+    /* Ownership epoch the mapping was authorized in; an owner mapping passes it
+     * back to xfer_buffer_cpu_authorized. A transfer away and back ends it. */
+    uint32_t owner_epoch;
 } xfer_buffer_cpu_window_t;
 
 /**
@@ -517,11 +520,14 @@ int xfer_buffer_cpu_pin(uint32_t buffer_id, uint32_t borrow_id, uint32_t context
 
 /**
  * Whether a CPU mapping taken by {@code xfer_buffer_cpu_pin} with the same
- * arguments is still authorized: 1 if the object is alive and still owned by
- * the context (owner mapping), or the borrow is still active and held by it
- * (borrow mapping); 0 otherwise. Ids are never reused, so 0 is permanent.
+ * arguments is still authorized: 1 if the object is alive and owned by the
+ * context in the ownership epoch the pin reported (owner mapping;
+ * {@code owner_epoch} is ignored for a borrow mapping), or the borrow is still
+ * active and held by it (borrow mapping); 0 otherwise. Ids are never reused and
+ * epochs only grow, so 0 is permanent.
  */
-int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t context_id);
+int xfer_buffer_cpu_authorized(uint32_t buffer_id, uint32_t borrow_id, uint32_t owner_epoch,
+                               uint32_t context_id);
 
 /**
  * Called after a CPU mapping may have lost its authority: after a release

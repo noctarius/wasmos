@@ -8,7 +8,11 @@
  * Everything goes through plain libc calls, so the ABI under test is the one an
  * application actually uses.
  *
- * Preconditions: /wfs must be mounted with the volume mkfs_wfs built --
+ * Usage: wfs_write_smoke [ROOT], where ROOT is the mount the steps run under
+ * (default /wfs). Any mount of a volume mkfs_wfs built from scripts/wfs works:
+ * /vwfs is the same content on a GPT partition of a virtio-blk disk.
+ *
+ * Preconditions: ROOT must be mounted with the volume mkfs_wfs built --
  * hello.txt stored INLINE (small enough to live in its object record) and
  * docs/big.txt spanning blocks. Both are rewritten, so the app is not idempotent
  * against a volume something else is also checking.
@@ -26,6 +30,19 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* The mount every step runs under, from argv[1]. */
+static const char* g_root = "/wfs";
+
+/* `rel` under g_root. Two buffers alternate, so the two paths of one rename are
+ * both valid at once; a result is valid until the call after next. */
+static const char* at(const char* rel) {
+    static char paths[2][128];
+    static unsigned int next;
+    char* out = paths[next++ & 1u];
+    (void)snprintf(out, sizeof(paths[0]), "%s/%s", g_root, rel);
+    return out;
+}
+
 /* Position-dependent, so a write that lands shifted or short fails rather than
  * matching. */
 static unsigned char pattern(unsigned int i) {
@@ -38,8 +55,9 @@ static int fail(const char* what) {
 }
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    if (argc > 1 && argv[1] && argv[1][0] == '/') {
+        g_root = argv[1];
+    }
 
     unsigned char buf[512];
     unsigned char want[512];
@@ -54,7 +72,7 @@ int main(int argc, char** argv) {
     for (i = 0; i < 16u; ++i) {
         want[i] = pattern(i);
     }
-    fd = open("/wfs/hello.txt", O_WRONLY);
+    fd = open(at("hello.txt"), O_WRONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: inline open failed");
     }
@@ -67,7 +85,7 @@ int main(int argc, char** argv) {
         return fail("wfs-write-smoke: inline close failed");
     }
 
-    fd = open("/wfs/hello.txt", O_RDONLY);
+    fd = open(at("hello.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: inline reopen failed");
     }
@@ -84,7 +102,7 @@ int main(int argc, char** argv) {
     for (i = 0; i < 64u; ++i) {
         want[i] = pattern(i + 100u);
     }
-    fd = open("/wfs/docs/big.txt", O_WRONLY);
+    fd = open(at("docs/big.txt"), O_WRONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: extent open failed");
     }
@@ -99,7 +117,7 @@ int main(int argc, char** argv) {
     }
     (void)close(fd);
 
-    fd = open("/wfs/docs/big.txt", O_RDONLY);
+    fd = open(at("docs/big.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: extent reopen failed");
     }
@@ -117,7 +135,7 @@ int main(int argc, char** argv) {
     /* 3. A read-only fd must refuse a write. This is an fd-MODE violation, and it
      *    is the check that stops a client writing through a descriptor it only
      *    asked to read. */
-    fd = open("/wfs/hello.txt", O_RDONLY);
+    fd = open(at("hello.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: mode open failed");
     }
@@ -130,7 +148,7 @@ int main(int argc, char** argv) {
     /* 4. O_CREAT makes a new file, and O_CREAT on one that already exists OPENS it
      *    rather than failing -- which is what O_CREAT without O_EXCL means, and a
      *    choice worth pinning because the driver could plausibly have refused. */
-    fd = open("/wfs/created.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open(at("created.txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         return fail("wfs-write-smoke: O_CREAT failed");
     }
@@ -139,25 +157,25 @@ int main(int argc, char** argv) {
     if (n != 7) {
         return fail("wfs-write-smoke: write to a created file short");
     }
-    if (stat("/wfs/created.txt", &st) != 0 || st.st_size != 7) {
+    if (stat(at("created.txt"), &st) != 0 || st.st_size != 7) {
         return fail("wfs-write-smoke: a created file has the wrong size");
     }
-    fd = open("/wfs/created.txt", O_WRONLY | O_CREAT, 0644);
+    fd = open(at("created.txt"), O_WRONLY | O_CREAT, 0644);
     if (fd < 0) {
         return fail("wfs-write-smoke: O_CREAT on an existing file failed");
     }
     (void)close(fd);
     /* And O_CREAT|O_TRUNC on the existing file empties it, which is the create
      *    path and the truncate path meeting. */
-    fd = open("/wfs/created.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open(at("created.txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         return fail("wfs-write-smoke: O_CREAT|O_TRUNC on an existing file failed");
     }
     (void)close(fd);
-    if (stat("/wfs/created.txt", &st) != 0 || st.st_size != 0) {
+    if (stat(at("created.txt"), &st) != 0 || st.st_size != 0) {
         return fail("wfs-write-smoke: O_TRUNC did not empty the created file");
     }
-    if (unlink("/wfs/created.txt") != 0) {
+    if (unlink(at("created.txt")) != 0) {
         return fail("wfs-write-smoke: unlink of the created file failed");
     }
 
@@ -166,12 +184,12 @@ int main(int argc, char** argv) {
      *    that already existed. */
     /* The file's size is READ, not assumed: hardcoding it ties this app to one
      * fixture, and the number that mattered here came from a different one. */
-    if (stat("/wfs/docs/big.txt", &st) != 0 || st.st_size <= 0) {
+    if (stat(at("docs/big.txt"), &st) != 0 || st.st_size <= 0) {
         return fail("wfs-write-smoke: stat before append failed");
     }
     before = st.st_size;
 
-    fd = open("/wfs/docs/big.txt", O_WRONLY | O_APPEND);
+    fd = open(at("docs/big.txt"), O_WRONLY | O_APPEND);
     if (fd < 0) {
         return fail("wfs-write-smoke: append open failed");
     }
@@ -183,10 +201,10 @@ int main(int argc, char** argv) {
     if (n != 64) {
         return fail("wfs-write-smoke: append short");
     }
-    if (stat("/wfs/docs/big.txt", &st) != 0 || st.st_size != before + 64) {
+    if (stat(at("docs/big.txt"), &st) != 0 || st.st_size != before + 64) {
         return fail("wfs-write-smoke: append did not grow the file");
     }
-    fd = open("/wfs/docs/big.txt", O_RDONLY);
+    fd = open(at("docs/big.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: append reopen failed");
     }
@@ -204,21 +222,21 @@ int main(int argc, char** argv) {
     /* 6. O_TRUNC, which is how a guest reaches TRUNCATION. The file must come back
      *    at zero length, and the blocks it held must have been released -- which
      *    the create in step 8 depends on if the volume is tight. */
-    fd = open("/wfs/etc/wfs.conf", O_WRONLY | O_TRUNC);
+    fd = open(at("etc/wfs.conf"), O_WRONLY | O_TRUNC);
     if (fd < 0) {
         return fail("wfs-write-smoke: trunc open failed");
     }
     (void)close(fd);
-    if (stat("/wfs/etc/wfs.conf", &st) != 0 || st.st_size != 0) {
+    if (stat(at("etc/wfs.conf"), &st) != 0 || st.st_size != 0) {
         return fail("wfs-write-smoke: O_TRUNC did not empty the file");
     }
 
     /* 7. mkdir, and a file created inside it: a directory that cannot be written
      *    into is not usable, so the nested create is the real check. */
-    if (mkdir("/wfs/made", 0755) != 0) {
+    if (mkdir(at("made"), 0755) != 0) {
         return fail("wfs-write-smoke: mkdir failed");
     }
-    fd = open("/wfs/made/inner.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fd = open(at("made/inner.txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         return fail("wfs-write-smoke: nested create failed");
     }
@@ -227,7 +245,7 @@ int main(int argc, char** argv) {
     if (n != 6) {
         return fail("wfs-write-smoke: nested write short");
     }
-    fd = open("/wfs/made/inner.txt", O_RDONLY);
+    fd = open(at("made/inner.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: nested reopen failed");
     }
@@ -240,28 +258,28 @@ int main(int argc, char** argv) {
 
     /* 8. rename, then unlink and rmdir, which must leave the tree as it was. An
      *    rmdir of a directory that still holds an entry has to be REFUSED. */
-    if (rename("/wfs/made/inner.txt", "/wfs/made/moved.txt") != 0) {
+    if (rename(at("made/inner.txt"), at("made/moved.txt")) != 0) {
         return fail("wfs-write-smoke: rename failed");
     }
-    if (open("/wfs/made/inner.txt", O_RDONLY) >= 0) {
+    if (open(at("made/inner.txt"), O_RDONLY) >= 0) {
         return fail("wfs-write-smoke: the old name still opens");
     }
-    fd = open("/wfs/made/moved.txt", O_RDONLY);
+    fd = open(at("made/moved.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: the new name does not open");
     }
     (void)close(fd);
 
-    if (rmdir("/wfs/made") == 0) {
+    if (rmdir(at("made")) == 0) {
         return fail("wfs-write-smoke: rmdir accepted a populated directory");
     }
-    if (unlink("/wfs/made/moved.txt") != 0) {
+    if (unlink(at("made/moved.txt")) != 0) {
         return fail("wfs-write-smoke: unlink failed");
     }
-    if (open("/wfs/made/moved.txt", O_RDONLY) >= 0) {
+    if (open(at("made/moved.txt"), O_RDONLY) >= 0) {
         return fail("wfs-write-smoke: an unlinked file still opens");
     }
-    if (rmdir("/wfs/made") != 0) {
+    if (rmdir(at("made")) != 0) {
         return fail("wfs-write-smoke: rmdir of an empty directory failed");
     }
     /* 9. A file that OUTGROWS its inline area and then its inline extent map, in
@@ -274,7 +292,7 @@ int main(int argc, char** argv) {
      *    Unlinking it at the end is the other half: releasing a tree walks its
      *    leaf, and without that the file would be undeletable and its blocks
      *    unreclaimable. */
-    fd = open("/wfs/grown.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    fd = open(at("grown.txt"), O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         return fail("wfs-write-smoke: grown open failed");
     }
@@ -304,7 +322,7 @@ int main(int argc, char** argv) {
 
     /* Every run reads back through the map it ended up with, and the ranges
      * between them are holes that read as zeroes. */
-    fd = open("/wfs/grown.txt", O_RDONLY);
+    fd = open(at("grown.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: grown reopen failed");
     }
@@ -345,15 +363,15 @@ int main(int argc, char** argv) {
     }
     (void)close(fd);
 
-    if (unlink("/wfs/grown.txt") != 0) {
+    if (unlink(at("grown.txt")) != 0) {
         return fail("wfs-write-smoke: unlinking a tree-mapped file failed");
     }
-    if (open("/wfs/grown.txt", O_RDONLY) >= 0) {
+    if (open(at("grown.txt"), O_RDONLY) >= 0) {
         return fail("wfs-write-smoke: the unlinked grown file still opens");
     }
 
     /* And the volume is back to what it was, with the untouched entries intact. */
-    fd = open("/wfs/hello.txt", O_RDONLY);
+    fd = open(at("hello.txt"), O_RDONLY);
     if (fd < 0) {
         return fail("wfs-write-smoke: an untouched file stopped opening");
     }

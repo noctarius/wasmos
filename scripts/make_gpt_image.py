@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build a raw disk image carrying a GPT and one FAT16 volume.
+"""Build a raw disk image carrying a GPT and one partition: a FAT16 volume, or a
+filesystem image built elsewhere.
 
 Written because a GPT disk is the thing the partition manager exists to read,
 and QEMU cannot present one: `-drive file=fat:rw:<dir>` synthesises a classic
@@ -17,16 +18,21 @@ Layout, all LBAs at 512 bytes (UEFI 2.10 section 5.3):
     0             protective MBR, one 0xEE entry spanning the disk
     1             GPT header
     2..33         partition entry array, 128 entries of 128 bytes
-    34..          the FAT16 volume
+    2048..        the volume, at the first 1 MiB boundary
     last-33..-1   backup entry array
     last          backup GPT header
 
 Usage:
     make_gpt_image.py --output user.img --label user [--source DIR] [--size-mib N]
+    make_gpt_image.py --output disk.img --label vwfs --volume wfs.img
 
 Files in --source are copied into the volume's root directory. Only the root is
 populated and only 8.3 short names are written: this exists to put a couple of
 files on a test volume, not to be a filesystem writer.
+
+--volume places an existing image (mkfs_wfs's, say) in the partition verbatim,
+with the disk sized to fit it, so a filesystem other than FAT can be tested on a
+partition rather than only on a whole disk.
 """
 
 import argparse
@@ -266,26 +272,43 @@ def gpt_header(
     return bytes(header).ljust(SECTOR, b"\0")
 
 
+def _aligned_start(first_usable: int) -> int:
+    """The partition's first LBA: the first 1 MiB boundary at or after
+    `first_usable`, the alignment every partitioner has used since 4 KiB-sector
+    disks arrived. Nothing here requires it; an image that looks unlike every
+    other GPT disk invites the reader to wonder why."""
+    mib = 1024 * 1024
+    return ((first_usable * SECTOR + mib - 1) // mib) * mib // SECTOR
+
+
 def build_image(
-    size_mib: int, label: str, files: list, type_guid: str = BASIC_DATA_GUID
+    size_mib: int,
+    label: str,
+    files: list,
+    type_guid: str = BASIC_DATA_GUID,
+    volume: bytes = b"",
 ) -> bytes:
-    total_lbas = (size_mib * 1024 * 1024) // SECTOR
+    """A GPT disk with one partition. The partition holds a FAT16 volume built
+    from `files`, or, when `volume` is given, those bytes verbatim -- any
+    filesystem image -- with the partition and the disk sized to fit it and
+    `size_mib` ignored."""
     # 1 header + 32 entry LBAs at each end, plus LBA 0 for the protective MBR.
     first_usable = 2 + GPT_ENTRY_LBAS
+    if volume:
+        if len(volume) % SECTOR:
+            raise ValueError("a volume image must be a whole number of sectors")
+        total_lbas = _aligned_start(first_usable) + len(volume) // SECTOR
+        total_lbas += GPT_ENTRY_LBAS + 1
+    else:
+        total_lbas = (size_mib * 1024 * 1024) // SECTOR
     last_usable = total_lbas - 1 - GPT_ENTRY_LBAS - 1
 
-    # Align the volume to 1 MiB, the alignment every partitioner has used since
-    # 4 KiB-sector disks arrived. Nothing here requires it; an image that looks
-    # unlike every other GPT disk invites the reader to wonder why.
-    part_first = (
-        ((first_usable * SECTOR + 1024 * 1024 - 1) // (1024 * 1024))
-        * (1024 * 1024)
-        // SECTOR
-    )
+    part_first = _aligned_start(first_usable)
     part_last = last_usable
     part_sectors = part_last - part_first + 1
 
-    volume = build_fat16(part_sectors, label, files)
+    if not volume:
+        volume = build_fat16(part_sectors, label, files)
 
     entry = bytearray(GPT_ENTRY_SIZE)
     entry[0:16] = guid_to_bytes(type_guid)
@@ -343,7 +366,7 @@ def build_image(
     return bytes(image)
 
 
-def verify(image: bytes) -> None:
+def verify(image: bytes, fat: bool = True) -> None:
     """Re-read what was just written, as an independent reader would.
 
     A builder that only checks its own intermediate values proves nothing about
@@ -366,13 +389,15 @@ def verify(image: bytes) -> None:
     if zlib.crc32(image[start : start + count * size]) != entries_crc:
         raise ValueError("GPT entry array CRC does not verify")
     first, last = struct.unpack_from("<QQ", image, start + 32)
+    if last <= first:
+        raise ValueError("partition ends before it starts")
+    if not fat:
+        return
     boot = image[first * SECTOR : first * SECTOR + SECTOR]
     if boot[510:512] != b"\x55\xaa":
         raise ValueError("no boot signature at the partition start")
     if struct.unpack_from("<H", boot, 11)[0] != SECTOR:
         raise ValueError("partition does not start with a 512-byte BPB")
-    if last <= first:
-        raise ValueError("partition ends before it starts")
 
 
 def main(argv):
@@ -388,6 +413,12 @@ def main(argv):
         action="store_true",
         help="type the partition as an EFI System Partition instead of basic data",
     )
+    ap.add_argument(
+        "--volume",
+        default="",
+        help="place this filesystem image in the partition instead of building "
+        "a FAT16 volume; the disk is sized to fit it and --size-mib is ignored",
+    )
     args = ap.parse_args(argv)
 
     files = []
@@ -399,13 +430,18 @@ def main(argv):
             with open(path, "rb") as handle:
                 files.append((name, handle.read()))
 
+    volume = b""
+    if args.volume:
+        with open(args.volume, "rb") as handle:
+            volume = handle.read()
     image = build_image(
         args.size_mib,
         args.label,
         files,
         ESP_GUID if args.esp else BASIC_DATA_GUID,
+        volume,
     )
-    verify(image)
+    verify(image, fat=not volume)
 
     # Written via a temporary and renamed, so a build interrupted mid-write
     # leaves the previous image intact instead of a truncated one QEMU would
@@ -415,9 +451,13 @@ def main(argv):
     with open(tmp, "wb") as handle:
         handle.write(image)
     os.replace(tmp, args.output)
+    if volume:
+        what = f"{os.path.basename(args.volume)} as partition {args.label!r}"
+    else:
+        what = f"FAT16 labelled {args.label!r}, {len(files)} file(s)"
     print(
         f"make_gpt_image: {args.output} "
-        f"({args.size_mib} MiB, GPT, FAT16 labelled {args.label!r}, {len(files)} file(s))"
+        f"({len(image) // (1024 * 1024)} MiB, GPT, {what})"
     )
     return 0
 

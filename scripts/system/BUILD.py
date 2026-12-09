@@ -329,6 +329,7 @@ DRIVER_RULES = {
     "WASMOS_DRV_VIRTIO_NET": ["virtio_net.wap"],
     "WASMOS_DRV_VIRTIO_RNG": ["virtio_rng.wap"],
     "WASMOS_DRV_VIRTIO_BLK": ["virtio_blk.wap"],
+    "WASMOS_DRV_VIRTIO_SND": ["virtio_snd.wap"],
 }
 
 

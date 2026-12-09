@@ -8,7 +8,7 @@ device inventory.
 
 **Sources**: `src/services/device_manager/device_manager.c`,
 `src/services/device_manager/device_manager_rules.c`,
-`src/services/pci_bus/pci_bus.c`,
+`src/services/pci_bus/pci_bus.c`, `src/services/pci_bus/msi_bindings.c`,
 `src/services/acpi_bus/acpi_bus.c`,
 `scripts/system/devmgr/rules/default.<arch>.rules`
 

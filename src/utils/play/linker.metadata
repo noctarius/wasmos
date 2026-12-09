@@ -1,0 +1,22 @@
+version = 1
+
+[package]
+name = "play"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# The stream ring (32 KiB) is mapped above live data, so the declared linear
+# memory leaves room for that window.
+[link]
+initial_memory = 4194304
+max_memory = 4194304
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

@@ -1,0 +1,36 @@
+version = 1
+
+[package]
+aot = true
+name = "audio"
+# The libsys async-service entry: it creates the reply endpoint, the event loop
+# and the coroutine runtime, then pumps the root task this service supplies.
+entry = "async_initialize"
+kind = "service"
+native = false
+
+[resources]
+stack_pages = 16
+# The client-stream records are carved from the first MiB of this reserve
+# (audio_service.zig, allocClient); the ring windows xfer_buffer_map and
+# xfer_buffer_map_borrow place go above it.
+heap_pages = 512
+
+# Link-time memory in bytes (docs/toolchain.md): the device ring and every
+# client's stream ring are mapped above the 2 MiB low guard, 16-64 KiB each.
+[link]
+initial_memory = 8388608
+max_memory = 8388608
+
+[deps]
+wants = ["class:pcm"]
+provides = ["class:audio"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+# Claims class "audio" and subscribes to class "pcm".
+[[capabilities]]
+name = "svc.class"
+flags = 0

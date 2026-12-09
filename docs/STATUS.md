@@ -217,6 +217,10 @@ linked feature documents for rationale and rollout plans.
   a vector only to an endpoint the caller owns; pci-bus owns configuration space
   and programs the device; the driver maps its own queues onto the entries. No
   "route on behalf of" path exists, so the endpoint-ownership check is intact.
+- pci-bus keeps one record per function it programmed
+  (`src/services/pci_bus/msi_bindings.c`) in a table that grows on demand; the
+  only refusal is `MSI.NO_MEMORY`. The default aarch64 boot binds nine
+  MSI-capable functions once a sound card is attached (#456).
 - `pci-bus` is now a resident service (name `"pci"`, opcodes `0xd00`–`0xdff`)
   rather than a one-shot scanner, because it is the only holder of the
   0xCF8/0xCFC window. Its request loop blocks on `wasmos_ipc_select_one`; moving
@@ -2109,6 +2113,19 @@ linked feature documents for rationale and rollout plans.
 - PCI and ACPI bus services enumerate devices for policy-driven startup. Active
   device coverage includes ATA, FAT, framebuffer, PS/2 keyboard/mouse, serial,
   RTC, `virtio-serial`, `virtio-rng`, `virtio-net`, and `virtio-blk`.
+- Audio (doc 39, Phase 1): the `audio` service (Zig, class `audio`) mixes any
+  number of client streams -- U8 or S16LE, mono or stereo, 8-48 kHz, converted
+  and linearly resampled to S16LE stereo 48 kHz, summed in 32 bits under a Q16
+  master volume -- into one device stream on the first `pcm` provider. The
+  virtio-snd driver (`src/drivers/sound/virtio_snd`, `1AF4:1059`, both
+  architectures, MSI-X) is that provider: it maps the service's device ring
+  with `xfer_buffer_map_borrow`, copies each 10 ms period into its own DMA
+  region, and reports every played period. `play <file.wav>` and
+  `play --tone <hz> [--ms <n>]` are the first client, through the Zig binding
+  `src/libc/zig/audio.zig`. `tests/test_audio_playback.py` (battery `audio`)
+  measures QEMU's WAV recording of the card: a tone, the converted sample WAV
+  and both mixed play with every frame once, on wasm3 and WARP, x86_64 and
+  aarch64. AC'97, Intel HDA and capture are open (#451, #452, #454).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

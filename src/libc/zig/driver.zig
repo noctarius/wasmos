@@ -252,6 +252,51 @@ comptime {
 /// provider and the registry REFUSES a second claim on a live one, so a provider
 /// that hashes its own identity string needs nothing to allocate one for it and
 /// two providers cannot disagree about which is which.
+/// Audio (docs/architecture/39-audio.md); mirrors wasmos_driver_abi.h, which is
+/// the authority.
+pub const AUDIO_CLASS = "audio";
+pub const PCM_CLASS = "pcm";
+pub const AUDIO_FMT_U8: u32 = 1;
+pub const AUDIO_FMT_S16LE: u32 = 2;
+pub const AUDIO_DIR_PLAYBACK: u32 = 1;
+pub const PCM_RATE: u32 = 48000;
+pub const PCM_CHANNELS: u32 = 2;
+pub const PCM_FRAME_BYTES: u32 = 4;
+pub const AUDIO_STREAM_OPEN_VERSION: u16 = 1;
+pub const PCM_STREAM_OPEN_VERSION: u16 = 1;
+
+/// AUDIO_IPC_OPEN_REQ's descriptor (wasmos_audio_stream_open_t).
+pub const AudioStreamOpen = extern struct {
+    version: u16 align(1) = AUDIO_STREAM_OPEN_VERSION,
+    bytes: u16 align(1) = @sizeOf(AudioStreamOpen),
+    direction: u32 align(1) = AUDIO_DIR_PLAYBACK,
+    sample_format: u32 align(1) = 0,
+    channels: u32 align(1) = 0,
+    rate: u32 align(1) = 0,
+    ring_buffer_id: u32 align(1) = 0,
+    ring_borrow_id: u32 align(1) = 0,
+    ring_bytes: u32 align(1) = 0,
+};
+
+/// PCM_IPC_OPEN_REQ's descriptor (wasmos_pcm_stream_open_t).
+pub const PcmStreamOpen = extern struct {
+    version: u16 align(1) = PCM_STREAM_OPEN_VERSION,
+    bytes: u16 align(1) = @sizeOf(PcmStreamOpen),
+    rate: u32 align(1) = PCM_RATE,
+    channels: u32 align(1) = PCM_CHANNELS,
+    sample_format: u32 align(1) = AUDIO_FMT_S16LE,
+    period_bytes: u32 align(1) = 0,
+    periods: u32 align(1) = 0,
+    ring_buffer_id: u32 align(1) = 0,
+    ring_borrow_id: u32 align(1) = 0,
+    ring_bytes: u32 align(1) = 0,
+};
+
+comptime {
+    if (@sizeOf(AudioStreamOpen) != 32) @compileError("AudioStreamOpen must match wasmos_audio_stream_open_t");
+    if (@sizeOf(PcmStreamOpen) != 36) @compileError("PcmStreamOpen must match wasmos_pcm_stream_open_t");
+}
+
 pub fn fingerprint(bytes: []const u8) u32 {
     if (bytes.len == 0) return 0;
     var hash: u32 = 2166136261; // FNV offset basis
@@ -843,6 +888,71 @@ pub fn bufferReborrow(grantee_endpoint: i32, borrow_id: i32, flags: i32) ?i32 {
 /// from it.
 pub fn bufferUnborrow(borrow_id: i32) void {
     _ = abi.xfer_buffer_unborrow(borrow_id);
+}
+
+/// Map a buffer this process OWNS into its linear memory and return the window.
+/// Idempotent per buffer; the window detaches on `bufferUnmap`, a release, or
+/// an ownership transfer (docs/architecture/12-dma-transfers.md, "CPU
+/// windows").
+pub fn bufferMap(buffer_id: i32) ?[*]u8 {
+    const offset = abi.xfer_buffer_map(buffer_id);
+    if (offset < 0) return null;
+    return @ptrFromInt(@as(usize, @intCast(offset)));
+}
+
+pub fn bufferUnmap(buffer_id: i32) void {
+    _ = abi.xfer_buffer_unmap(buffer_id);
+}
+
+/// Map the buffer behind a borrow this process HOLDS, with `flags` access
+/// (BUFFER_GRANT_READ, or READ|WRITE) within the borrow's rights. The window
+/// lives as long as the borrow: when the lender unborrows, or the owner
+/// releases the buffer or exits, the kernel detaches it and it reads zeros.
+pub fn bufferMapBorrow(borrow_id: i32, flags: i32) ?[*]u8 {
+    const offset = abi.xfer_buffer_map_borrow(borrow_id, flags);
+    if (offset < 0) return null;
+    return @ptrFromInt(@as(usize, @intCast(offset)));
+}
+
+pub fn bufferUnmapBorrow(borrow_id: i32) void {
+    _ = abi.xfer_buffer_unmap_borrow(borrow_id);
+}
+
+/// Whether the process owning `requester_endpoint` lent this process
+/// `buffer_id` with at least `flags`. A server asks before acting on a buffer a
+/// request names, so one client cannot have it read another client's buffer.
+pub fn bufferLentBy(buffer_id: i32, requester_endpoint: i32, flags: i32) bool {
+    const ctx = endpointOwner(requester_endpoint);
+    if (ctx <= 0) return false;
+    return abi.xfer_buffer_lent_by(buffer_id, ctx, flags) == 0;
+}
+
+/// A READ|WRITE window on a buffer a requester lent this process.
+pub const LentWindow = struct {
+    /// The borrow the kernel resolved (`xfer_buffer_lent_borrow`), never an id
+    /// the requester named: unmap the window by it.
+    borrow: i32,
+    base: [*]u8,
+};
+
+/// Map the buffer `buffer_id` that the owner of `requester_endpoint` lent this
+/// process READ|WRITE, when its first `bytes` lie inside it. The borrow is the
+/// one the kernel says that requester granted, so a client cannot name another
+/// client's grant; the extent is proven by reading the buffer's byte at
+/// `bytes - 1` (xfer_buffer_read refuses a range past the real end), so a
+/// window can be trusted to `bytes` and no further.
+pub fn mapLentBuffer(requester_endpoint: i32, buffer_id: i32, bytes: u32) ?LentWindow {
+    // A transfer buffer holds at most 16 MiB (XFER_TRANSFER_MAX_SIZE).
+    if (bytes == 0 or bytes > (16 << 20)) return null;
+    const ctx = endpointOwner(requester_endpoint);
+    if (ctx <= 0) return null;
+    const flags = BUFFER_GRANT_READ | BUFFER_GRANT_WRITE;
+    const borrow = abi.xfer_buffer_lent_borrow(buffer_id, ctx, flags);
+    if (borrow <= 0) return null;
+    var last: [1]u8 = undefined;
+    if (!bufferReadBytes(buffer_id, &last, @intCast(bytes - 1))) return null;
+    const base = bufferMapBorrow(borrow, flags) orelse return null;
+    return .{ .borrow = borrow, .base = base };
 }
 
 // --- service registry ------------------------------------------------------

@@ -47,6 +47,7 @@ pub const WASMOS_ERR_DOMAIN_BLOCK_DEV: u16 = 25;
 pub const WASMOS_ERR_DOMAIN_SUPERVISOR: u16 = 26;
 pub const WASMOS_ERR_DOMAIN_DISPLAY: u16 = 27;
 pub const WASMOS_ERR_DOMAIN_KEYRING: u16 = 28;
+pub const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -241,6 +242,7 @@ pub const WASMOS_ERR_MSI_MAP_FAILED: i32 = -0x0011000A; // the MSI-X table BAR c
 pub const WASMOS_ERR_MSI_NOT_DEVICE_OWNER: i32 = -0x0011000B; // another endpoint already programmed interrupts for this device
 pub const WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER: i32 = -0x0011000C; // the requesting endpoint's process does not drive this PCI function: another process's spawn profile names it, or its driver ended and the kernel retired it at the reap until a new driver names it
 pub const WASMOS_ERR_MSI_NO_FUNCTION: i32 = -0x0011000D; // the caller drives no PCI function, so the interrupt controller has no device identity to deliver a message for (an aarch64 GICv3 ITS keys every message by the device's requester id)
+pub const WASMOS_ERR_MSI_NO_MEMORY: i32 = -0x0011000E; // pci-bus could not allocate the record of the function it is to program
 pub const WASMOS_ERR_IO_NOT_AUTHORIZED: i32 = -0x00120001; // caller has no spawn profile granting register windows
 pub const WASMOS_ERR_IO_BAD_REGION: i32 = -0x00120002; // region index names no window this context was granted
 pub const WASMOS_ERR_IO_OUT_OF_WINDOW: i32 = -0x00120003; // offset falls outside the granted window's bounds
@@ -386,6 +388,15 @@ pub const WASMOS_ERR_KEYRING_FULL: i32 = -0x001C000C; // the keyring tracks as m
 pub const WASMOS_ERR_KEYRING_NOT_RUNNING: i32 = -0x001C000D; // no keyring service is registered: the trust utility found nothing to ask
 pub const WASMOS_ERR_KEYRING_NO_REPLY: i32 = -0x001C000E; // no answer of the keyring's kind arrived for the request
 pub const WASMOS_ERR_KEYRING_CLIENT_START: i32 = -0x001C000F; // the trust utility could not start the task that makes its request
+pub const WASMOS_ERR_AUDIO_NO_DEVICE: i32 = -0x001D0001; // no pcm device is present
+pub const WASMOS_ERR_AUDIO_BAD_DESCRIPTOR: i32 = -0x001D0002; // a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer
+pub const WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT: i32 = -0x001D0003; // the sample format, channel count or rate is not supported
+pub const WASMOS_ERR_AUDIO_BAD_RING: i32 = -0x001D0004; // the stream ring is too small, cannot be mapped, or its header does not attach
+pub const WASMOS_ERR_AUDIO_NO_STREAM: i32 = -0x001D0005; // no stream has that id
+pub const WASMOS_ERR_AUDIO_NOT_OWNER: i32 = -0x001D0006; // the stream belongs to another endpoint
+pub const WASMOS_ERR_AUDIO_BAD_STATE: i32 = -0x001D0007; // the request is not valid in the stream's current state
+pub const WASMOS_ERR_AUDIO_BUSY: i32 = -0x001D0008; // the device already has an open stream
+pub const WASMOS_ERR_AUDIO_DEVICE_ERROR: i32 = -0x001D0009; // the sound card refused or failed the operation
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -444,6 +455,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_SUPERVISOR => "supervisor",
         WASMOS_ERR_DOMAIN_DISPLAY => "display",
         WASMOS_ERR_DOMAIN_KEYRING => "keyring",
+        WASMOS_ERR_DOMAIN_AUDIO => "audio",
         else => "unknown",
     };
 }
@@ -642,6 +654,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_MSI_NOT_DEVICE_OWNER => "another endpoint already programmed interrupts for this device",
         WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER => "the requesting endpoint's process does not drive this PCI function: another process's spawn profile names it, or its driver ended and the kernel retired it at the reap until a new driver names it",
         WASMOS_ERR_MSI_NO_FUNCTION => "the caller drives no PCI function, so the interrupt controller has no device identity to deliver a message for (an aarch64 GICv3 ITS keys every message by the device's requester id)",
+        WASMOS_ERR_MSI_NO_MEMORY => "pci-bus could not allocate the record of the function it is to program",
         WASMOS_ERR_IO_NOT_AUTHORIZED => "caller has no spawn profile granting register windows",
         WASMOS_ERR_IO_BAD_REGION => "region index names no window this context was granted",
         WASMOS_ERR_IO_OUT_OF_WINDOW => "offset falls outside the granted window's bounds",
@@ -787,6 +800,15 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_KEYRING_NOT_RUNNING => "no keyring service is registered: the trust utility found nothing to ask",
         WASMOS_ERR_KEYRING_NO_REPLY => "no answer of the keyring's kind arrived for the request",
         WASMOS_ERR_KEYRING_CLIENT_START => "the trust utility could not start the task that makes its request",
+        WASMOS_ERR_AUDIO_NO_DEVICE => "no pcm device is present",
+        WASMOS_ERR_AUDIO_BAD_DESCRIPTOR => "a stream descriptor's version, size or a field is invalid, or it cannot be read from the caller's buffer",
+        WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT => "the sample format, channel count or rate is not supported",
+        WASMOS_ERR_AUDIO_BAD_RING => "the stream ring is too small, cannot be mapped, or its header does not attach",
+        WASMOS_ERR_AUDIO_NO_STREAM => "no stream has that id",
+        WASMOS_ERR_AUDIO_NOT_OWNER => "the stream belongs to another endpoint",
+        WASMOS_ERR_AUDIO_BAD_STATE => "the request is not valid in the stream's current state",
+        WASMOS_ERR_AUDIO_BUSY => "the device already has an open stream",
+        WASMOS_ERR_AUDIO_DEVICE_ERROR => "the sound card refused or failed the operation",
         else => "unknown error",
     };
 }

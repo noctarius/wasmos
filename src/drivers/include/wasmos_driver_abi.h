@@ -994,6 +994,59 @@ typedef struct __attribute__((packed)) {
     uint32_t dst_offset;
 } wasmos_block_request_t;
 
+/* Audio (docs/architecture/39-audio.md). The audio service is a client of a pcm
+ * driver, and an app a client of the audio service; each request descriptor and
+ * each stream ring lives in a transfer buffer that hop's CLIENT owns. */
+
+/* The class names: the service registers "audio", every sound driver "pcm". */
+#define WASMOS_AUDIO_CLASS "audio"
+#define WASMOS_PCM_CLASS "pcm"
+
+/* Sample formats a stream descriptor names. Little-endian, interleaved. */
+#define WASMOS_AUDIO_FMT_U8 1u
+#define WASMOS_AUDIO_FMT_S16LE 2u
+
+#define WASMOS_AUDIO_DIR_PLAYBACK 1u
+
+/* The one format a pcm driver plays: S16LE, stereo, 48 kHz (4 bytes a frame). */
+#define WASMOS_PCM_RATE 48000u
+#define WASMOS_PCM_CHANNELS 2u
+#define WASMOS_PCM_FRAME_BYTES 4u
+
+#define WASMOS_AUDIO_STREAM_OPEN_VERSION 1u
+#define WASMOS_PCM_STREAM_OPEN_VERSION 1u
+
+/* AUDIO_IPC_OPEN_REQ's descriptor (arg0 = buffer_id, arg1 = offset, arg2 = size,
+ * the buffer lent READ to the service). The stream ring is a wasmos/ringbuf.h
+ * ring in its own caller-owned buffer, lent READ|WRITE: the service maps it and
+ * writes its `read` index. */
+typedef struct __attribute__((packed)) {
+    uint16_t version;        /* WASMOS_AUDIO_STREAM_OPEN_VERSION */
+    uint16_t bytes;          /* sizeof(wasmos_audio_stream_open_t) */
+    uint32_t direction;      /* WASMOS_AUDIO_DIR_PLAYBACK */
+    uint32_t sample_format;  /* WASMOS_AUDIO_FMT_* */
+    uint32_t channels;       /* 1 or 2 */
+    uint32_t rate;           /* 8000..48000 Hz */
+    uint32_t ring_buffer_id; /* the stream ring's buffer */
+    uint32_t ring_borrow_id; /* the caller's grant of it to the service */
+    uint32_t ring_bytes;     /* the ring region, header included */
+} wasmos_audio_stream_open_t;
+
+/* PCM_IPC_OPEN_REQ's descriptor, carried like the one above, from the audio
+ * service to a pcm driver. Only the canonical format crosses this hop. */
+typedef struct __attribute__((packed)) {
+    uint16_t version;        /* WASMOS_PCM_STREAM_OPEN_VERSION */
+    uint16_t bytes;          /* sizeof(wasmos_pcm_stream_open_t) */
+    uint32_t rate;           /* WASMOS_PCM_RATE */
+    uint32_t channels;       /* WASMOS_PCM_CHANNELS */
+    uint32_t sample_format;  /* WASMOS_AUDIO_FMT_S16LE */
+    uint32_t period_bytes;   /* requested; PCM_IPC_RESP arg2 names the one in force */
+    uint32_t periods;        /* periods the driver keeps queued on the device */
+    uint32_t ring_buffer_id; /* the device ring's buffer (the caller's) */
+    uint32_t ring_borrow_id; /* the caller's grant of it to the driver */
+    uint32_t ring_bytes;     /* the ring region, header included */
+} wasmos_pcm_stream_open_t;
+
 /* Pins the size for the Zig mirror in src/libc/zig/driver.zig, on the same terms
  * as wasmos_block_descriptor_t above: every field sits at its natural alignment
  * and the total is a multiple of 8, so the packed layout here and the

@@ -14,6 +14,7 @@ OPTIONAL = {
     "net/virtio_net": "WASMOS_DRV_VIRTIO_NET",
     "char/virtio_rng": "WASMOS_DRV_VIRTIO_RNG",
     "block/virtio_blk": "WASMOS_DRV_VIRTIO_BLK",
+    "sound/virtio_snd": "WASMOS_DRV_VIRTIO_SND",
 }
 
 
@@ -39,6 +40,7 @@ def build(b):
         "input/virtio_input",
         "gpu/virtio_gpu",
         "block/virtio_blk",
+        "sound/virtio_snd",
         "block/partition",
         "gpu/framebuffer",
         "gpu/bochs",

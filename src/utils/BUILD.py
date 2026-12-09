@@ -26,4 +26,5 @@ def build(b):
         "lsipc",
         "lsof",
         "terminal",
+        "play",
     )

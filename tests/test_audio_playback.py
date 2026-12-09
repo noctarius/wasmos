@@ -37,6 +37,23 @@ PLAY = "/boot/system/utils/play.wap"
 UNDERRUN_RUN = 16
 
 
+def cut_underruns(samples):
+    """`samples` without its runs of UNDERRUN_RUN or more exact zeros, and how
+    many such runs there were."""
+    kept, run, gaps = [], [], 0
+    for v in samples:
+        if v == 0:
+            run.append(v)
+            continue
+        if len(run) >= UNDERRUN_RUN:
+            gaps += 1
+        else:
+            kept.extend(run)
+        run = []
+        kept.append(v)
+    return kept, gaps
+
+
 def segments(path):
     """Split a 16-bit WAV recording into its audible stretches, separated by at
     least 50 ms of silence, and measure each.
@@ -65,18 +82,7 @@ def segments(path):
             spans.append([i, i])
     out = []
     for first, last in spans:
-        span = left[first : last + 1]
-        kept, run, gaps = [], [], 0
-        for v in span:
-            if v == 0:
-                run.append(v)
-                continue
-            if len(run) >= UNDERRUN_RUN:
-                gaps += 1
-            else:
-                kept.extend(run)
-            run = []
-            kept.append(v)
+        kept, gaps = cut_underruns(left[first : last + 1])
         crossings = sum(
             1 for a, b in zip(kept, kept[1:]) if (a < 0 <= b) or (a >= 0 > b)
         )
@@ -226,20 +232,21 @@ class AudioPlaybackTest(unittest.TestCase):
                 abs(peak - 16384), 1700, f"{want_hz} Hz tone peaks at {peak}"
             )
 
-        # 100 ms windows hold whole periods of both tones. A window of the mix
-        # carries each at its own level, 16384; a window of one alone carries
-        # the other at none.
+        # 50 ms windows hold whole periods of both tones (22 and 44). A window
+        # of the mix carries each at its own level, 16384; a window of one
+        # alone carries the other at none. Underrun silence is cut first, as
+        # for the lengths above.
         left = left_channel(self.wav_path)
-        first, last = spans[2][4], spans[2][5]
-        window = rate // 10
+        mixed, _gaps = cut_underruns(left[spans[2][4] : spans[2][5] + 1])
+        window = rate // 20
         both = 0
-        for at in range(first, last - window, window):
-            chunk = left[at : at + window]
+        for at in range(0, len(mixed) - window, window):
+            chunk = mixed[at : at + window]
             low, high = tone_level(chunk, 440, rate), tone_level(chunk, 880, rate)
             if low > 14000 and high > 14000:
                 both += 1
         self.assertGreaterEqual(
-            both, 3, f"{both} windows of the mix carried both tones at full level"
+            both, 6, f"{both} windows of the mix carried both tones at full level"
         )
 
 

@@ -71,7 +71,8 @@ Three pieces, each independently landable.
    arguments and a class-instance integer.
 2. **A partition manager service** parses partition tables and publishes each
    partition as a block device in its own right, proxying block I/O with an LBA
-   offset and a bounds clamp.
+   offset and a bounds clamp. A cache flush is proxied too, with no offset: it
+   commits the whole disk's cache, which covers the partition.
 3. **Mount policy reads the descriptor.** Rules match partition attributes;
    a GPT partition supplies its own mount path.
 

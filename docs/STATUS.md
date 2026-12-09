@@ -443,8 +443,10 @@ linked feature documents for rationale and rollout plans.
   fs-wfs follows its disk's `block` instance across a driver restart: a hangup
   or class REMOVE unbinds it, the class ADD of the new instance rebinds it and
   moves its request-buffer grant, and the mount, open files and the fs-wfs
-  process carry over (`tests/test_wfs_virtio_blk.py`, `svc kill` of the driver
-  under `/vwfs`). virtio-blk registers its
+  process carry over (host: `test_wfs_read.c`; QEMU: `tests/test_ata_restart.py`
+  on x86_64's whole-disk `/wfs`). Under `/vwfs`, a partition, the partition
+  manager is the layer that follows the driver and holds its transfers
+  (`tests/test_wfs_virtio_blk.py`, `svc kill` of the driver). virtio-blk registers its
   class only after resolving device-manager and sends READY without waiting
   for the acknowledgement (`notifyReadyNowait` in the Zig driver shim), since a
   wait on the PM after the registration closed a cycle through
@@ -2259,7 +2261,10 @@ linked feature documents for rationale and rollout plans.
   filesystem is reachable over both transports from the CLI. The virtio volume is
   a SECOND image (`<build-dir>/wfs_virtio.img`, its own UUID) rather than the same file
   attached twice: both mounts are writable in an interactive run, and two writers
-  on one backing file corrupt it. The test targets are unchanged and keep their
+  on one backing file corrupt it. `wfs_virtio.img` carries its volume in a GPT
+  partition (`make_gpt_image.py --volume`) where `wfs.img` is a bare volume, so
+  WFS runs on both shapes; `tests/test_wfs_virtio_blk.py` writes through the
+  partition (`wfs_write_smoke /vwfs`), journal barriers included. The test targets are unchanged and keep their
   single ATA volume; `tests/test_wfs_virtio_blk.py` covers the virtio path there
   with per-drive snapshot overlays instead.
 - WFS has a METADATA JOURNAL (`wfs_journal.c`, spec §14) and CRASH RECOVERY
@@ -2307,11 +2312,17 @@ linked feature documents for rationale and rollout plans.
   runs against `snapshot=on`, where a flush returns instantly. Two classes, four
   boots -- a clean halt must leave the volume CLEAN, and a killed machine must
   not -- because the clean assertion means nothing without the second.
-- `halt` and `reboot` run an orderly shutdown before the machine goes down, and
-  `fs-wfs` is its one participant: it reconciles the superblock's free counters
-  and records `WFS_STATE_CLEAN`, which is the only thing that tells the next
-  mount its log holds nothing to replay (§15). Without it every volume ever
-  written stayed DIRTY for life and walked an empty log on every later mount.
+- `halt` and `reboot` run an orderly shutdown before the machine goes down.
+  `fs-wfs` reconciles the superblock's free counters and records
+  `WFS_STATE_CLEAN`, which is the only thing that tells the next mount its log
+  holds nothing to replay (§15). Without it every volume ever written stayed
+  DIRTY for life and walked an empty log on every later mount. `fs-fat` takes
+  part as well: its quiesce is an op queued behind every request it has already
+  accepted, and it flushes the device's write cache (`BLOCK_IPC_FLUSH_REQ`)
+  before answering, printing `[fat] flushed mount=<path>`. FAT writes are issued
+  as they arrive, so the cache is the only thing left to commit. An unmount from
+  fs-manager runs the same quiesce. `tests/test_fat_shutdown.py` checks every FAT
+  mount of a boot.
   The mechanism is `WASMOS_IPC_SHUTDOWN_REQ` / `_DONE` and a process-manager
   sequence that tells each participant before everything it NEEDS by its
   manifest's `[deps]` -- resolved through the name and class registries, and

@@ -525,6 +525,70 @@ static void test_a_hold_with_no_successor_ends_gone(void) {
     expect((int32_t)g_sent[g_sent_count - 1].destination == SUCCESSOR_EP, "...to it");
 }
 
+/* A flush is the quiesce's barrier: it names the disk and nothing else, and
+ * completes on FLUSH_RESP without disturbing the staged sector. */
+static void test_a_flush_names_the_disk_and_keeps_the_cached_sector(void) {
+    int ok = 0;
+    fixture();
+    expect(fat_need_sector(&g_blk, 5u) == FAT_R_WAIT, "a read is submitted");
+    answer_last(BLOCK_IPC_READ_RESP, SERVER_EP);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "...and completes");
+
+    expect(fat_block_flush(&g_blk) == FAT_R_WAIT, "a flush is submitted");
+    expect(g_sent_count == 2 && g_sent[1].type == BLOCK_IPC_FLUSH_REQ &&
+               (int32_t)g_sent[1].destination == SERVER_EP,
+           "...as BLOCK_IPC_FLUSH_REQ to the server");
+    expect(g_desc.version == BLOCK_REQUEST_VERSION && g_desc.target == TARGET &&
+               g_desc.sector_count == 0u && g_desc.lba == 0u,
+           "...naming the disk and no sectors");
+    answer_last(BLOCK_IPC_FLUSH_RESP, SERVER_EP);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "its reply completes the op");
+    expect(fat_block_flush(&g_blk) == FAT_R_DONE, "the op's resume sees one completed flush");
+    expect(g_sent_count == 2, "...without sending another");
+    expect(fat_need_sector(&g_blk, 5u) == FAT_R_DONE, "the staged sector is still cached");
+}
+
+/* A refused flush fails the op with the server's code, and releasing the op
+ * leaves the next flush to be sent rather than reported complete. */
+static void test_a_failed_flush_leaves_the_next_flush_to_be_sent(void) {
+    int ok = 1;
+    fat_op_ctx_t next;
+    fixture();
+    expect(fat_block_flush(&g_blk) == FAT_R_WAIT, "a flush is submitted");
+    queue(REPLY_EP,
+          BLOCK_IPC_ERROR,
+          (int32_t)g_sent[0].request_id,
+          SERVER_EP,
+          WASMOS_ERR_BLOCK_DEV_WRITE_FAILED,
+          0,
+          0);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 0, "the flush fails");
+    fat_block_release(&g_blk, &g_op);
+
+    memset(&next, 0, sizeof(next));
+    fat_block_set_owner(&g_blk, &next);
+    expect(fat_block_flush(&g_blk) == FAT_R_WAIT, "the next op's flush is submitted");
+    expect(g_sent_count == 2, "...and sent");
+}
+
+/* A flush the ended server never answered is held and resent to its successor,
+ * like any transfer. */
+static void test_a_held_flush_is_resent_to_the_successor(void) {
+    int ok = 0;
+    following_fixture();
+    expect(fat_block_flush(&g_blk) == FAT_R_WAIT, "a flush is submitted");
+    server_ends(1);
+    expect(fat_block_complete(&g_blk, &ok) == 0, "the hangup holds it");
+    expect(fat_block_event(&g_blk, &ok) == 0, "the REMOVE behind it fails nothing");
+    successor_registers();
+    expect(fat_block_event(&g_blk, &ok) == 0, "the successor's ADD fails nothing");
+    expect(g_sent_count == 2 && g_sent[1].type == BLOCK_IPC_FLUSH_REQ &&
+               (int32_t)g_sent[1].destination == SUCCESSOR_EP && g_desc.target == TARGET,
+           "the flush is resent to the successor");
+    answer_last(BLOCK_IPC_FLUSH_RESP, SUCCESSOR_EP);
+    expect(fat_block_complete(&g_blk, &ok) == &g_op && ok == 1, "its reply completes the op");
+}
+
 int main(void) {
     test_a_read_is_sent_to_the_server_and_completes();
     test_a_read_in_flight_when_its_server_ends_fails_gone();
@@ -540,6 +604,9 @@ int main(void) {
     test_a_held_direct_read_is_resent_with_a_grant_to_the_successor();
     test_a_held_write_is_resent_and_completes_once();
     test_a_hold_with_no_successor_ends_gone();
+    test_a_flush_names_the_disk_and_keeps_the_cached_sector();
+    test_a_failed_flush_leaves_the_next_flush_to_be_sent();
+    test_a_held_flush_is_resent_to_the_successor();
     printf("test_fat_block: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

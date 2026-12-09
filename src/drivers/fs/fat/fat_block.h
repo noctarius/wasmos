@@ -86,6 +86,7 @@ typedef struct {
     uint8_t direct_pending;   /* a FAT_CO_READ_DIRECT is mid-flight (yield-once flag) */
     uint32_t direct_sectors;  /* sectors the server reported for the last direct read */
     uint8_t write_pending;    /* a FAT_CO_WRITE is mid-flight (yield-once flag) */
+    uint8_t flush_pending;    /* a FAT_CO_FLUSH is mid-flight (yield-once flag) */
     uint32_t loaded_lba;      /* lba currently staged, or FAT_BLOCK_NO_LBA */
 
     /* Bytes transferred per request.  Defaults to FAT_SECTOR_SIZE and is raised
@@ -171,6 +172,14 @@ void fat_block_set_err(fat_block_t* blk, int32_t err);
  *    FAT_R_DONE on the resume call the coroutine macro makes after completion. */
 fat_r_t fat_need_sector(fat_block_t* blk, uint32_t lba);
 fat_r_t fat_block_write(fat_block_t* blk, uint32_t lba);
+
+/* Submit BLOCK_IPC_FLUSH_REQ: the server commits everything already written to
+ * durable media. Every earlier write has completed by the time a flush can be
+ * issued, because the layer keeps one request in flight, so the flush covers
+ * all of them. It moves no data: the staged sector and its cache tag are left
+ * as they were. Same yield-once contract and failure codes as fat_block_write;
+ * a hold across a server restart resends it like any transfer. */
+fat_r_t fat_block_flush(fat_block_t* blk);
 
 /* Submit a zero-copy read of `count` whole sectors from `lba` straight into the
  * client's transfer buffer at `dst_offset`. Nothing is staged here, so the

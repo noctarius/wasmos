@@ -164,7 +164,12 @@ def disk_images(b):
     root = b.root
     mkfs = b.exports["mkfs_wfs"]
     content = b.glob("**/*", root=root / "scripts/wfs")
-    for image, uuid in (("wfs.img", WFS_UUID), ("wfs_virtio.img", WFS_VIRTIO_UUID)):
+    # wfs.img is a bare volume on a whole disk. wfs_virtio.img carries the same
+    # content inside a GPT partition, so the WFS suites cover both shapes: a
+    # partition puts the partition manager between fs-wfs and the disk, and
+    # every transfer and journal flush is relayed through it.
+    gpt = root / "scripts/make_gpt_image.py"
+    for image, uuid in (("wfs.img", WFS_UUID), ("wfs_virtio.vol", WFS_VIRTIO_UUID)):
         b.command(
             [image],
             [
@@ -180,12 +185,27 @@ def disk_images(b):
             implicit=[mkfs, *content],
             description=f"MKFS {image}",
         )
+    b.command(
+        ["wfs_virtio.img"],
+        [
+            b.tools["python"],
+            gpt,
+            "--output",
+            "wfs_virtio.img",
+            "--label",
+            "vwfs",
+            "--volume",
+            "wfs_virtio.vol",
+        ],
+        inputs=["wfs_virtio.vol"],
+        implicit=[gpt],
+        description="GPT wfs_virtio.img",
+    )
     images = []
     if b.cfg.get("WASMOS_GAMES_IMAGE", False):
         games = games_image(b, mkfs)
         if games:
             images.append(games)
-    gpt = root / "scripts/make_gpt_image.py"
     userfs = root / "userfs"
     userfs.mkdir(exist_ok=True)
     b.command(

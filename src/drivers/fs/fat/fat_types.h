@@ -75,7 +75,8 @@ typedef enum {
     FAT_OP_MKDIR,
     FAT_OP_RMDIR,
     FAT_OP_READDIR, /* directory enumeration (fat_dir.c) */
-    FAT_OP_RENAME   /* rename/move an entry  (fat_dir.c) */
+    FAT_OP_RENAME,  /* rename/move an entry  (fat_dir.c) */
+    FAT_OP_QUIESCE  /* WASMOS_IPC_SHUTDOWN_REQ: commit the volume (fs_fat.c) */
 } fat_op_t;
 
 /* Result of advancing an op's state machine one step. */

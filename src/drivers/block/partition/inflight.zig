@@ -34,7 +34,8 @@ pub const Inflight = struct {
     /// The disk the transfer is for, as an index into the driver's disk table.
     /// A held transfer is resent to whatever serves this disk next.
     disk: usize = 0,
-    /// BLOCK_IPC_READ_REQ or BLOCK_IPC_WRITE_REQ, as the client sent it.
+    /// BLOCK_IPC_READ_REQ, BLOCK_IPC_WRITE_REQ or BLOCK_IPC_FLUSH_REQ, as the
+    /// client sent it.
     req_type: i32 = 0,
     /// The client's grant of a zero-copy destination to this driver, or -1 for
     /// a block-buffer destination. Each forward reborrows it to the disk's

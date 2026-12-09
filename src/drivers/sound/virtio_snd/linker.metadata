@@ -1,0 +1,55 @@
+version = 1
+
+[package]
+aot = true
+name = "virtio-snd"
+# The libsys async-service entry: it creates the reply endpoint, the event loop
+# and the coroutine runtime, then pumps the root task this driver supplies.
+entry = "async_initialize"
+kind = "driver"
+native = false
+
+[resources]
+stack_pages = 16
+# region_alloc maps the two virtqueue rings, the control page and the period
+# memory into a window above live data, and xfer_buffer_map_borrow places the
+# client's device ring there too; the 512-page (2 MiB) reserve clears
+# map_auto's 2 MiB low guard, as for every other DMA-capable driver.
+heap_pages = 512
+
+# Link-time memory in bytes (docs/toolchain.md). The DMA regions and the ring
+# window are mapped above the 2 MiB floor, so the declared linear memory must
+# contain them.
+[link]
+initial_memory = 4194304
+max_memory = 4194304
+
+[deps]
+needs = ["devmgr.inv", "pci"]
+provides = ["class:pcm"]
+
+# The virtio-modern registers are device memory (BAR 4, region 0 below).
+[[capabilities]]
+name = "mmio.map"
+flags = 0
+
+[[capabilities]]
+name = "irq.route"
+flags = 0
+
+# flags = DMA budget in pages: the controlq and txq rings (one or two pages
+# each), the control page (requests, responses, the per-period xfer headers and
+# statuses) and the period memory, MAX_PERIODS x MAX_PERIOD_BYTES = 32 pages.
+[[capabilities]]
+name = "dma.buffer"
+flags = 40
+
+# Required to claim the virtual service class "pcm" at registration time.
+[[capabilities]]
+name = "svc.class"
+flags = 0
+
+# Region 0: BAR 4, where the device places its virtio-modern structures.
+[[regions]]
+kind = "bar"
+index = 4

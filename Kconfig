@@ -203,6 +203,14 @@ config WASMOS_DRV_VIRTIO_BLK
       /vwfs test volume and the games disk. aarch64 boots from virtio-blk,
       so there it is always built.
 
+config WASMOS_DRV_VIRTIO_SND
+    bool "virtio sound card (virtio_snd)"
+    default y
+    help
+      Plays the audio service's mix on a virtio-snd device
+      (docs/architecture/39-audio.md). Without it the system has no
+      playback device unless another sound driver is built.
+
 choice
     prompt "Real-time clock (aarch64)"
     default WASMOS_RTC_PL031

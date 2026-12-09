@@ -301,6 +301,7 @@ TESTS = [
     (CC, 'test_process_lifecycle_warp', [*C11, '-pthread', '-D_POSIX_C_SOURCE=200809L', '-DWASMOS_HOST_TEST_SMP=1', '-DWASMOS_PROCESS_TEST_SEAMS=1', '-DWASMOS_WASM_RUNTIME_WARP', '-DWASMOS_TEST_NCPU=2', '-include', R('src/libc/include/wasmos_cast.h'), '-iquote', R('src/kernel'), '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('libs/wasm3/source'), '-iquote', R('abi/generated/c'), '-iquote', R('src/drivers/include'), '-iquote', R('tests/unit'), R('tests/unit/test_process_lifecycle.c'), R('tests/unit/stubs_process_platform.c'), R('src/kernel/process.c'), R('src/kernel/thread.c'), R('src/kernel/sched_thread.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('src/shared/idtable.c'), R('src/kernel/sched_event.c'), R('src/kernel/futex.c'), R('tests/unit/stubs_spinlock.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_kpanic.c')]),
     (RUN, 'test_process_lifecycle_warp', []),
     (CHECK, None, ['--target=wasm32', '-nostdlib', '-fsyntax-only', "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_go_abi_sizes.c')]),
+    (CHECK, None, ['--target=wasm32', '-nostdlib', '-fsyntax-only', "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_audio_client_abi.c')]),
     (CC, 'test_block_buffer', [*C11, '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_block_buffer.c'), R('src/kernel/block_buffer.c')]),
     (RUN, 'test_block_buffer', []),
     (CC, 'test_hostcall_value', [*C11, '-iquote', R('src/kernel/include'), '-iquote', R('src/shared'), '-iquote', R('abi/generated/c'), R('tests/unit/test_hostcall_value.c'), R('src/kernel/hostcall_value.c')]),
@@ -812,6 +813,15 @@ def build(b):
                     f"-I{drivers / 'include'}",
                 ],
                 deps=["coroutine"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
+                "audio-mix",
+                {"mix": ROOT / "src/services/audio/mix.zig"},
+                unit / "test_audio_mix.zig",
+                deps=["mix"],
             )
         )
         steps.append(

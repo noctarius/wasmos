@@ -27,6 +27,8 @@ subsystem; opcodes within a range are not scattered into other ranges.
 | `0x800–0x8FF` | input (keyboard, mouse, RTC, virtio-serial)        |
 | `0x900–0x9FF` | device-manager                                     |
 | `0xC00–0xCFF` | hrng (hardware entropy)                            |
+| `0x1300–0x13FF` | audio service ([Audio](39-audio.md))             |
+| `0x1400–0x14FF` | pcm sound drivers ([Audio](39-audio.md))         |
 
 ---
 
@@ -380,6 +382,17 @@ buffer, and replies asynchronously.
 
 `HRNG_MAX_BYTES_PER_REQ` is 4096. `libsys` splits larger byte-array requests
 through its event-loop intent mechanism.
+
+#### `virtio_snd` — virtio Sound Driver
+
+- **Kind:** WASM driver (Zig), entry `async_initialize`
+- **PCI match:** vendor `0x1AF4`, device `0x1059`; supervised, restart on failure
+- **Capabilities:** `mmio.map` (BAR 4), `irq.route`, `dma.buffer` (40 pages), `svc.class`
+- **Registers:** class `pcm`
+
+Plays one output stream in the canonical format (S16LE stereo 48 kHz) for one
+client, the audio service. The `pcm` protocol, the ring it consumes and the
+period clock are described in [Audio](39-audio.md).
 
 ---
 
@@ -884,6 +897,15 @@ Kernel log the ring overwrote before it was read is replaced by a
 logger instance and then truncated, with a line saying so. A write that fails
 ends the service with one kernel-log line rather than a retry, because its own
 message would wake it into the same failure.
+
+#### `audio` — Audio Service
+
+- **Kind:** WASM service (Zig), entry `async_initialize`; a supervisor unit
+  started by `sysinit.rc`, restart on failure
+- **Registers:** class `audio`; subscribes to class `pcm`
+
+Converts and mixes every client stream into one device stream on the first
+`pcm` provider ([Audio](39-audio.md)).
 
 #### `cli` — Interactive Shell
 

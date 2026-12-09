@@ -1,0 +1,78 @@
+//! ringbuf.zig — Zig face of wasmos/ringbuf.h, the single-producer
+//! single-consumer byte ring (header + power-of-two data region) that carries
+//! socket and audio payload between processes. The ring itself is the C core,
+//! compiled in by ringbuf_shim.c; this file only gives it a Zig type. The
+//! header is the authority on layout, index ordering and full/empty rules.
+
+extern fn ringbuf_zig_handle_bytes() u32;
+extern fn ringbuf_zig_init(handle: *anyopaque, base: [*]u8, region_bytes: u32, capacity: u32) i32;
+extern fn ringbuf_zig_attach(handle: *anyopaque, base: [*]u8, region_bytes: u32) i32;
+extern fn ringbuf_zig_used(handle: *const anyopaque) u32;
+extern fn ringbuf_zig_free(handle: *const anyopaque) u32;
+extern fn ringbuf_zig_capacity(handle: *const anyopaque) u32;
+extern fn ringbuf_zig_write(handle: *anyopaque, src: [*]const u8, len: u32) u32;
+extern fn ringbuf_zig_read(handle: *anyopaque, dst: [*]u8, len: u32) u32;
+
+/// Bytes of the region's fixed header; the data region follows it.
+pub const HDR_BYTES: u32 = 64;
+
+/// Region bytes a ring with `capacity` data bytes needs.
+pub fn bytesFor(capacity: u32) u32 {
+    return HDR_BYTES + capacity;
+}
+
+/// One party's private handle onto a shared ring region. Room for the C
+/// handle (five pointer-sized words on wasm32), checked against the C side on
+/// first use.
+pub const Ring = struct {
+    storage: [8]u32 align(8) = [_]u32{0} ** 8,
+    live: bool = false,
+
+    fn handle(self: *Ring) *anyopaque {
+        return @ptrCast(&self.storage);
+    }
+
+    fn fits() bool {
+        return ringbuf_zig_handle_bytes() <= @sizeOf([8]u32);
+    }
+
+    /// Format a fresh ring in [base, base + region_bytes) -- the owner's job,
+    /// done once before the peer attaches. The data capacity must be a power of two
+    /// that fits after the header (`data_bytes`).
+    pub fn init(self: *Ring, base: [*]u8, region_bytes: u32, data_bytes: u32) bool {
+        self.live = fits() and ringbuf_zig_init(self.handle(), base, region_bytes, data_bytes) == 0;
+        return self.live;
+    }
+
+    /// Attach to a ring its owner formatted; validates the header.
+    pub fn attach(self: *Ring, base: [*]u8, region_bytes: u32) bool {
+        self.live = fits() and ringbuf_zig_attach(self.handle(), base, region_bytes) == 0;
+        return self.live;
+    }
+
+    /// Bytes queued (a bound: the peer may move its own index meanwhile).
+    pub fn used(self: *Ring) u32 {
+        return if (self.live) ringbuf_zig_used(self.handle()) else 0;
+    }
+
+    /// Bytes of room (a bound, as for `used`).
+    pub fn free(self: *Ring) u32 {
+        return if (self.live) ringbuf_zig_free(self.handle()) else 0;
+    }
+
+    pub fn capacity(self: *Ring) u32 {
+        return if (self.live) ringbuf_zig_capacity(self.handle()) else 0;
+    }
+
+    /// Producer: copy up to `src.len` bytes in; returns how many went in.
+    pub fn write(self: *Ring, src: []const u8) u32 {
+        if (!self.live) return 0;
+        return ringbuf_zig_write(self.handle(), src.ptr, @intCast(src.len));
+    }
+
+    /// Consumer: copy up to `dst.len` bytes out; returns how many came out.
+    pub fn read(self: *Ring, dst: []u8) u32 {
+        if (!self.live) return 0;
+        return ringbuf_zig_read(self.handle(), dst.ptr, @intCast(dst.len));
+    }
+};

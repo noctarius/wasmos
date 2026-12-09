@@ -198,6 +198,14 @@
       ]
     },
     {
+      "name": "audio",
+      "description": "Sound: the audio service, the pcm drivers and play, measured from QEMU's WAV recording of the card.",
+      "needs_qemu": true,
+      "files": [
+        "test_audio_playback.py"
+      ]
+    },
+    {
       "name": "language-runtimes",
       "description": "One guest per supported source language boots and runs, plus the guest the staged SDK builds from plain C.",
       "needs_qemu": true,

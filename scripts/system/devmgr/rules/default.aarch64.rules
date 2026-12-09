@@ -99,6 +99,10 @@ SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1043", RUN+="system/d
 # anew.
 SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1005", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_rng.wap"
 SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1044", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_rng.wap"
+# virtio-snd is modern-only (0x1059) and presents PCI class 0x04 (multimedia).
+# Supervised as virtio_snd@pci:<function>; its client (the audio service) holds a
+# stream with it and reopens one when the "pcm" class reports the provider anew.
+SUBSYSTEM=="pci", ATTR{vendor}=="0x1AF4", ATTR{device}=="0x1059", ENV{RESTART}="on-failure", RUN+="system/drivers/virtio_snd.wap"
 
 # Two tmpfs instances placed by rule, which is what ENV{MOUNT} on a boot rule is
 # for: a filesystem with no backing device names no device, so nothing about it

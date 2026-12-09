@@ -28,6 +28,12 @@ if -f /boot/system/services/logger.wap then
     service logger /boot/system/services/logger.wap
 endif
 
+# The audio service: class "audio" for apps, a client of whichever "pcm"
+# driver device-manager started (docs/architecture/39-audio.md).
+if -f /boot/system/services/audio.wap then
+    service audio /boot/system/services/audio.wap restart=on-failure
+endif
+
 # The gfx apps still resolve "gfx" with a one-shot retry loop of their own,
 # hence the wait before them.
 if -f /boot/system/services/fontsvc.wap then

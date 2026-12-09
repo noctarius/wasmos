@@ -94,7 +94,7 @@ in-kernel scheduler rather than an optional mode.
 - [Graphics, Framebuffer, and Compositor](architecture/20-graphics-framebuffer-and-compositor.md)
 - [Virtual Input Testing via Virtio-Serial](architecture/21-virtual-input-testing-via-virtio-serial.md)
 - [Networking via Virtio-Net and User-Space Stack](architecture/22-networking-virtio-net-and-stack.md)
-- [Audio: PCM Playback Service and Sound Drivers](architecture/39-audio.md) - proposed audio service and `pcm` driver class (virtio-snd, AC'97, Intel HDA): one canonical stream format, client-owned rings on both hops mapped by the consumer with `xfer_buffer_map_borrow`, the card as the clock, and driver restart without dropping client streams
+- [Audio: PCM Playback Service and Sound Drivers](architecture/39-audio.md) - audio service and `pcm` driver class (virtio-snd implemented; AC'97, Intel HDA proposed): one canonical stream format, client-owned rings on both hops mapped by the consumer with `xfer_buffer_map_borrow`, the card as the clock, and driver restart without dropping client streams
 
 ### User Space
 - [CLI and User-Space Baseline](architecture/23-cli-and-user-space.md)

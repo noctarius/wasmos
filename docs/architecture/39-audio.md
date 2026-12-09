@@ -1,10 +1,9 @@
 ## Audio: PCM Playback Service and Sound Drivers
 
-> **Documentation status: Proposal.** Nothing described here is implemented
-> yet. The kernel prerequisite is: a WASM process maps a buffer it was lent
-> with `xfer_buffer_map_borrow`, and the kernel detaches that window when the
-> borrow ends ([DMA and Transfers](12-dma-transfers.md), "CPU windows").
-> Implementation is tracked by the issues labelled `area:audio`.
+> **Documentation status: Implemented in part.** The audio service, the
+> client binding, `play` and the virtio-snd driver are implemented; the AC'97
+> and Intel HDA drivers and capture are proposed. Work is tracked by the issues
+> labelled `area:audio`.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, class
 discovery), [DMA and Transfers](12-dma-transfers.md) (transfer buffers,
@@ -237,6 +236,10 @@ and does not hold up any other stream. Underruns are visible, never fatal.
   when its borrow is revoked.
 
 ---
+- **Device stream lifecycle.** The service opens the device stream (ring,
+  `PCM_IPC_OPEN_REQ`) as soon as it adopts a `pcm` provider, starts it when a
+  client starts a stream, and stops it after 16 periods with no started client,
+  so an idle system takes no period events.
 
 ### Errors
 
@@ -291,13 +294,37 @@ from `[[regions]]`.
 
 A driver sets the card's own mixer to unity gain; volume is the service's.
 
+### Implementation
+
+| Piece | Source |
+|-------|--------|
+| Audio service | `src/services/audio/audio_service.zig`; conversion, resampling and mixing in `mix.zig` |
+| Client binding (Zig) | `src/libc/zig/audio.zig`; the ring through `ringbuf.zig` over the `wasmos/ringbuf.h` core |
+| Descriptors and constants | `src/drivers/include/wasmos_driver_abi.h` (mirrored in `driver.zig`) |
+| virtio-snd driver | `src/drivers/sound/virtio_snd/`, spawned by the device-manager rule for `1AF4:1059` |
+| `play` | `src/utils/play/`; ships `/boot/system/sounds/tone880.wav` |
+
+- **Whole periods only reach the card.** A driver takes only whole frames
+  from the device ring and fills the rest of a short period with silence.
+- **What the service takes, it plays.** It reads from a client ring only the
+  input the frames it is mixing consume (plus the resampler's one frame of
+  lookahead), never a read-ahead, so a client that closes once `read` reaches
+  `write` loses nothing.
+- **Start refill.** Starting a device stream queues every period the device
+  ring held; the service refills the ring as soon as the start is answered,
+  before the first period comes back.
+
 ### Testing
 
-QEMU records what the guest plays: `-audiodev wav,id=snd0,path=<file>` writes
-a host WAV file. That file is the test oracle. A test plays a known tone
-through `play --tone <hz> --ms <n>` and checks the recording's frequency,
-length and level. Host unit tests cover conversion, resampling and mixing.
-`-audiodev none` serves tests that need only the device's presence.
+QEMU records what the guest plays: `-audiodev wav,id=snd0,path=<file>,out.frequency=48000`
+writes a host WAV file at the canonical rate. That file is the test oracle
+(`tests/test_audio_playback.py`, battery `audio`). The test plays a tone with
+`play --tone`, the shipped sample WAV (mono 22 050 Hz, so it is converted), and
+both at once, then measures each stretch's length, frequency and level and the
+mix's two components. Underrun silence is cut out before measuring: under
+emulation a period can run dry, which is a timing matter, while a lost or
+repeated frame is a content error the length check catches. Host unit tests
+(`tests/unit/test_audio_mix.zig`) cover conversion, resampling and mixing.
 
 ### Guardrails
 

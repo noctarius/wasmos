@@ -1,0 +1,101 @@
+//! Host unit suite for the audio service's sample path (src/services/audio/
+//! mix.zig): format widening, channel duplication, linear resampling, 32-bit
+//! mixing and the saturating volume.
+const std = @import("std");
+const mix = @import("mix");
+
+fn s16(v: i16) [2]u8 {
+    const u: u16 = @bitCast(v);
+    return .{ @truncate(u), @truncate(u >> 8) };
+}
+
+fn outSample(out: []const u8, i: usize) i16 {
+    return @bitCast(@as(u16, out[2 * i]) | (@as(u16, out[2 * i + 1]) << 8));
+}
+
+test "frame sizes and the supported set" {
+    try std.testing.expectEqual(@as(u32, 1), mix.frameBytes(mix.FMT_U8, 1));
+    try std.testing.expectEqual(@as(u32, 4), mix.frameBytes(mix.FMT_S16LE, 2));
+    try std.testing.expectEqual(@as(u32, 0), mix.frameBytes(mix.FMT_S16LE, 3));
+    try std.testing.expectEqual(@as(u32, 0), mix.frameBytes(99, 2));
+    try std.testing.expect(mix.supported(mix.FMT_U8, 1, 8000));
+    try std.testing.expect(!mix.supported(mix.FMT_U8, 1, 7999));
+    try std.testing.expect(!mix.supported(mix.FMT_S16LE, 2, 48001));
+}
+
+test "48 kHz stereo S16 passes through unchanged, one frame behind" {
+    var conv = mix.Converter.init(mix.FMT_S16LE, 2, 48000);
+    var in: [16]u8 = undefined;
+    const vals = [_]i16{ 100, -100, 200, -200, 300, -300, 400, -400 };
+    for (vals, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
+    var acc = [_]i32{0} ** 8;
+    var consumed: usize = 0;
+    const n = conv.mix(&in, &consumed, &acc, 4);
+    // Four input frames give three output frames: the last waits for a fifth.
+    try std.testing.expectEqual(@as(usize, 3), n);
+    try std.testing.expectEqual(@as(usize, 16), consumed);
+    try std.testing.expectEqualSlices(i32, &.{ 100, -100, 200, -200, 300, -300 }, acc[0..6]);
+}
+
+test "U8 mono widens and duplicates to both channels" {
+    var conv = mix.Converter.init(mix.FMT_U8, 1, 48000);
+    const in = [_]u8{ 128, 255, 0, 128 };
+    var acc = [_]i32{0} ** 8;
+    var consumed: usize = 0;
+    const n = conv.mix(&in, &consumed, &acc, 4);
+    try std.testing.expectEqual(@as(usize, 3), n);
+    try std.testing.expectEqualSlices(i32, &.{ 0, 0, 127 << 8, 127 << 8, -128 << 8, -128 << 8 }, acc[0..6]);
+}
+
+test "24 kHz resamples to twice the frames, interpolating between inputs" {
+    var conv = mix.Converter.init(mix.FMT_S16LE, 1, 24000);
+    var in: [6]u8 = undefined;
+    @memcpy(in[0..2], &s16(0));
+    @memcpy(in[2..4], &s16(1000));
+    @memcpy(in[4..6], &s16(2000));
+    var acc = [_]i32{0} ** 16;
+    var consumed: usize = 0;
+    const n = conv.mix(&in, &consumed, &acc, 8);
+    try std.testing.expectEqual(@as(usize, 4), n);
+    try std.testing.expectEqualSlices(i32, &.{ 0, 0, 500, 500, 1000, 1000, 1500, 1500 }, acc[0..8]);
+}
+
+test "a conversion split across calls matches one call" {
+    var whole = mix.Converter.init(mix.FMT_S16LE, 2, 44100);
+    var split = mix.Converter.init(mix.FMT_S16LE, 2, 44100);
+    var in: [400]u8 = undefined;
+    for (0..100) |i| {
+        const v: i16 = @intCast(@as(i32, @intCast(i * 37 % 2000)) - 1000);
+        @memcpy(in[4 * i .. 4 * i + 2], &s16(v));
+        @memcpy(in[4 * i + 2 .. 4 * i + 4], &s16(-v));
+    }
+    var a = [_]i32{0} ** 400;
+    var b = [_]i32{0} ** 400;
+    var used: usize = 0;
+    const na = whole.mix(&in, &used, &a, 200);
+    var pos: usize = 0;
+    var nb: usize = 0;
+    while (pos < in.len) {
+        const end = @min(in.len, pos + 52);
+        var c: usize = 0;
+        nb += split.mix(in[pos..end], &c, b[2 * nb ..], 200 - nb);
+        pos += c;
+        if (c == 0) break;
+    }
+    try std.testing.expectEqual(na, nb);
+    try std.testing.expectEqualSlices(i32, a[0 .. 2 * na], b[0 .. 2 * nb]);
+}
+
+test "mixing adds streams and the volume saturates" {
+    const acc = [_]i32{ 30000, -30000, 20000, -20000 };
+    var out: [8]u8 = undefined;
+    var sum = [_]i32{ 0, 0, 0, 0 };
+    for (0..4) |i| sum[i] = acc[i] * 2;
+    mix.finish(&sum, &out, 2, mix.UNITY);
+    try std.testing.expectEqual(@as(i16, 32767), outSample(&out, 0));
+    try std.testing.expectEqual(@as(i16, -32768), outSample(&out, 1));
+    try std.testing.expectEqual(@as(i16, 32767), outSample(&out, 2));
+    mix.finish(&acc, &out, 2, mix.UNITY / 2);
+    try std.testing.expectEqual(@as(i16, 15000), outSample(&out, 0));
+    try std.testing.expectEqual(@as(i16, -10000), outSample(&out, 3));
+}

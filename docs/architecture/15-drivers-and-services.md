@@ -1130,7 +1130,8 @@ costs its deadline, so a participant with nothing to persist would spend one
 saying so. Of the registered services exactly one (`virtio_blk`) runs on the
 shared async runner that could answer for free, so notifying all of them would
 add roughly a minute to every halt. A service declares the flag when something it
-holds must reach a device before power is cut. That is `fs-wfs` today.
+holds must reach a device before power is cut. That is `fs-wfs` and `fs-fat`
+today.
 
 **The sequence is bounded and best-effort.** Each participant has a deadline
 (`WASMOS_PM_SHUTDOWN_DEADLINE_MS`); one that does not answer is passed over and
@@ -1161,10 +1162,10 @@ Per-participant obligations:
 | participant | on `SHUTDOWN_REQ` |
 |---|---|
 | `fs-wfs` | write the superblock with `state = WFS_STATE_CLEAN` and the free counters reconciled against the bitmaps |
-| `fs-fat` | flush any dirty sector and the FSInfo free count -- not declared yet, tracked in #357 |
+| `fs-fat` | finish every request already accepted, then flush the device's write cache (`BLOCK_IPC_FLUSH_REQ`); it buffers no sector itself, and the FSInfo free count is written with each allocation change |
 | everything else | does not declare the flag, and is not notified |
 
-The block drivers beneath `fs-wfs` need no obligation: the filesystem goes
+The block drivers beneath the filesystems need no obligation: the filesystem goes
 down first, and its last write has completed before it answers, so
 there is nothing in flight by the time the drivers would be asked.
 

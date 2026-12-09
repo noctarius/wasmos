@@ -1580,7 +1580,8 @@ static int warp_require_system_control_capability(uint32_t context_id) {
 
 #define WARP_OVERLAY_MAP_SLOTS (PROCESS_MAX_COUNT * 32)
 
-/* One linear-memory window. An xfer-buffer window (WARP_XFER_TRACK_ID) also
+/* One linear-memory window. An xfer-buffer window (WARP_XFER_OWNER_TAG /
+ * WARP_XFER_BORROW_TAG) also
  * records the authority it was mapped under -- (buffer_id, borrow_id,
  * context_id), borrow_id 0 for the owner -- and everything a detach needs from
  * another process: the window's kernel slot VA, its ring-3 VA and the user
@@ -1615,14 +1616,14 @@ static WarpOverlayMap g_warp_overlay_maps[WARP_OVERLAY_MAP_SLOTS];
 static ksync_spinlock_t g_overlay_lock;
 
 /* Registry of the linear-memory windows a process has had something mapped into, used
- * only to keep a later placement from overlapping an earlier one.  Three id namespaces
- * share it: bit 31 marks a region/block window
- * and bit 30 an xfer-buffer overlay.  The table is a fixed PROCESS_MAX_COUNT*32 array
- * (TODO(#272): growable storage).  A window that is not recorded is invisible to the
- * overlap check, so a later placement -- above all one reusing the window arena -- could
- * land on it while it is live.  Every placement therefore claims its entry BEFORE it
- * places and is refused (WASMOS_ERR_LINMEM_UNTRACKED) when the table is full.  Every
- * access holds g_overlay_lock.
+ * to keep a later placement from overlapping an earlier one and, for xfer-buffer
+ * windows, to detach them.  Bit 31 of the id marks a region/block window; an
+ * xfer-buffer window carries WARP_XFER_OWNER_TAG or WARP_XFER_BORROW_TAG.  The table is a fixed
+ * PROCESS_MAX_COUNT*32 array (TODO(#272): growable storage).  A window that is not recorded is
+ * invisible to the overlap check, so a later placement -- above all one reusing the window arena --
+ * could land on it while it is live.  Every placement therefore claims its entry BEFORE it places
+ * and is refused (WASMOS_ERR_LINMEM_UNTRACKED) when the table is full.  Every access holds
+ * g_overlay_lock.
  *
  * warp_overlay_map_reserve: claim an entry for a window `pid` is about to place; nullptr
  *   when the table is full.  The entry has size 0, which the overlap check ignores, and
@@ -2519,14 +2520,38 @@ static uint32_t warp_block_buffer_map(void* ctx_) {
     return off;
 }
 
-/* Synthetic tracking-id namespace for xfer-buffer linmem overlays: bit 30 set
- * keeps them out of the low id space AND the region-window
- * namespace (bit 31), so all three participate in overlap checks collision-free. */
-#define WARP_XFER_TRACK_ID(id) ((uint32_t)(id) | 0x40000000u)
-/* A borrow window (xfer_buffer_map_borrow) is keyed by its borrow id in its own
- * namespace (bits 30 and 29): buffer and borrow ids come from separate counters
- * and stay below bit 29. */
-#define WARP_XFER_BORROW_TRACK_ID(id) ((uint32_t)(id) | 0x60000000u)
+/* An xfer window's overlay_id is the tag of its kind, disjoint from the region
+ * ids (bit 31) and from WARP_OVERLAY_PENDING_ID; which buffer or borrow it is
+ * lives in its own buffer_id / borrow_id field. Folding the id into the tag
+ * would make two windows collide once an id counter passes the tag bits. */
+#define WARP_XFER_OWNER_TAG 0x40000000u
+#define WARP_XFER_BORROW_TAG 0x60000000u
+
+/* Whether `slot` is pid's window over buffer_id (borrow_id 0) or over
+ * borrow_id. Caller holds g_overlay_lock. */
+static bool warp_xfer_window_is(const WarpOverlayMap* slot, uint32_t pid, uint32_t buffer_id,
+                                uint32_t borrow_id) {
+    if (!slot->valid || slot->pid != pid)
+        return false;
+    if (borrow_id != 0)
+        return slot->overlay_id == WARP_XFER_BORROW_TAG && slot->borrow_id == borrow_id;
+    return slot->overlay_id == WARP_XFER_OWNER_TAG && slot->buffer_id == buffer_id;
+}
+
+/* Copy of pid's window over buffer_id / borrow_id into *out; false if none. */
+static bool warp_xfer_window_find(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id,
+                                  WarpOverlayMap* out) {
+    bool found = false;
+    ksync_spinlock_lock(&g_overlay_lock);
+    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS && !found; ++i) {
+        if (warp_xfer_window_is(&g_warp_overlay_maps[i], pid, buffer_id, borrow_id)) {
+            *out = g_warp_overlay_maps[i];
+            found = true;
+        }
+    }
+    ksync_spinlock_unlock(&g_overlay_lock);
+    return found;
+}
 
 /* Take an xfer window out of its process, from any process: the window's slot
  * pages get fresh zeroed frames (warp_linmem_place_phys freed the slot's own
@@ -2606,7 +2631,7 @@ extern "C" void wasm_xfer_windows_release_pid(uint32_t pid) {
 /* xfer_buffer_map / xfer_buffer_map_borrow: place a CPU window over a transfer
  * buffer in the caller's linear memory and return its offset -- the owner's
  * (borrow_id 0, always writable) or a borrower's (read-only unless `writable`).
- * No capability is required. Idempotent per track_id; a borrow window asked
+ * No capability is required. Idempotent per window; a borrow window asked
  * again with different access is refused (INVALID_FLAGS).
  *
  * Every page of the window holds a frame reference (taken by
@@ -2624,9 +2649,9 @@ extern "C" void wasm_xfer_windows_release_pid(uint32_t pid) {
  * (warp_guest_out_writable). Owner errors keep xfer_buffer_map's codes; borrow errors
  * are the registry's. */
 static uint32_t warp_xfer_window_map(WarpCallContext* ctx, uint32_t context_id, uint32_t buffer_id,
-                                     uint32_t borrow_id, uint32_t track_id, bool writable) {
+                                     uint32_t borrow_id, bool writable) {
     WarpOverlayMap existing;
-    if (warp_overlay_map_find(ctx->pid, track_id, &existing)) {
+    if (warp_xfer_window_find(ctx->pid, buffer_id, borrow_id, &existing)) {
         if (borrow_id != 0 && (existing.writable != 0) != writable)
             return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS;
         return existing.offset; /* idempotent */
@@ -2665,7 +2690,7 @@ static uint32_t warp_xfer_window_map(WarpCallContext* ctx, uint32_t context_id, 
     if (user_root == paging_get_root_table())
         user_root = 0;
     ksync_spinlock_lock(&g_overlay_lock);
-    tracked->overlay_id = track_id;
+    tracked->overlay_id = borrow_id != 0 ? WARP_XFER_BORROW_TAG : WARP_XFER_OWNER_TAG;
     tracked->offset = (uint32_t)placed;
     tracked->size = window;
     tracked->context_id = context_id;
@@ -2687,25 +2712,26 @@ static uint32_t warp_xfer_window_map(WarpCallContext* ctx, uint32_t context_id, 
      * detach; it is recorded now, so the re-check below sees it. */
     wasm_xfer_windows_revoked(buffer_id);
     WarpOverlayMap still;
-    if (!warp_overlay_map_find(ctx->pid, track_id, &still))
+    if (!warp_xfer_window_find(ctx->pid, buffer_id, borrow_id, &still))
         return borrow_id != 0 ? (uint32_t)WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW
                               : (uint32_t)WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
     return (uint32_t)placed;
 }
 
-/* Tear the caller's window `track_id` down (warp_xfer_window_detach_locked): the
+/* Tear pid's window over buffer_id (borrow_id 0) or over borrow_id down
+ * (warp_xfer_window_detach_locked): the
  * guest's range is ordinary zeroed linear memory again in both aliases, and the
  * window's frame references are dropped -- a mapping teardown, not the object's
  * owning free, which its owner does on release/reap. Returns 0, also when
  * nothing was mapped; WASMOS_ERR_XFER_BUFFER_INTERNAL when a page could not be
  * re-committed and was left unmapped, in which case the teardown still
  * completed and a retry finds nothing to do. */
-static uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t track_id) {
+static uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id) {
     uint32_t status = 0;
     ksync_spinlock_lock(&g_overlay_lock);
     for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
         WarpOverlayMap* slot = &g_warp_overlay_maps[i];
-        if (slot->valid && slot->pid == pid && slot->overlay_id == track_id) {
+        if (warp_xfer_window_is(slot, pid, buffer_id, borrow_id)) {
             if (slot->phys_base != 0 && warp_xfer_window_detach_locked(slot) != 0) {
                 status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
             }
@@ -2725,8 +2751,7 @@ static uint32_t warp_xfer_buffer_map(uint32_t buffer_id, void* ctx_) {
     uint32_t context_id = 0;
     if (!ctx || (int32_t)buffer_id <= 0 || warp_current_context_id(&context_id) != 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
-    return warp_xfer_window_map(
-        ctx, context_id, buffer_id, 0u, WARP_XFER_TRACK_ID(buffer_id), true);
+    return warp_xfer_window_map(ctx, context_id, buffer_id, 0u, true);
 }
 
 /* hostcalls.yaml `xfer_buffer_unmap`: detach the owner's window. */
@@ -2734,7 +2759,7 @@ static uint32_t warp_xfer_buffer_unmap(uint32_t buffer_id, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     if (!ctx || (int32_t)buffer_id <= 0)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
-    return warp_xfer_window_unmap(ctx->pid, WARP_XFER_TRACK_ID(buffer_id));
+    return warp_xfer_window_unmap(ctx->pid, buffer_id, 0u);
 }
 
 /* hostcalls.yaml `xfer_buffer_map_borrow`: a BORROWER's window over the buffer
@@ -2752,12 +2777,8 @@ static uint32_t warp_xfer_buffer_map_borrow(uint32_t borrow_id, uint32_t flags, 
     xfer_buffer_borrow_t borrow;
     if (xfer_buffer_get_borrowed(borrow_id, context_id, &borrow, nullptr) != WASMOS_ERR_NONE)
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW;
-    return warp_xfer_window_map(ctx,
-                                context_id,
-                                borrow.buffer.buffer_id,
-                                borrow_id,
-                                WARP_XFER_BORROW_TRACK_ID(borrow_id),
-                                (flags & BUFFER_BORROW_WRITE) != 0);
+    return warp_xfer_window_map(
+        ctx, context_id, borrow.buffer.buffer_id, borrow_id, (flags & BUFFER_BORROW_WRITE) != 0);
 }
 
 /* hostcalls.yaml `xfer_buffer_unmap_borrow`: detach the caller's window over
@@ -2768,7 +2789,7 @@ static uint32_t warp_xfer_buffer_unmap_borrow(uint32_t borrow_id, void* ctx_) {
         return (uint32_t)WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
     if ((int32_t)borrow_id <= 0)
         return 0;
-    return warp_xfer_window_unmap(ctx->pid, WARP_XFER_BORROW_TRACK_ID(borrow_id));
+    return warp_xfer_window_unmap(ctx->pid, 0u, borrow_id);
 }
 
 /* Whether a host call may write `len` bytes at guest offset `off` of the calling

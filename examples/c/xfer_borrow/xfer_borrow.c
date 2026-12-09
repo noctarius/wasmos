@@ -78,10 +78,12 @@ static int32_t field(int32_t f) {
 /* ---------------------------------------------------------------- peer */
 
 static uint8_t* g_window[5];
-static volatile int32_t g_sleep_word;
+/* A select set over the peer's own endpoint, used as a timed wait: nothing
+ * else is sent to the peer once its owner has exited. */
+static int32_t g_wait_set = -1;
 
 static void sleep_ms(int32_t ms) {
-    (void)wasmos_futex_wait(addr_cast(int32_t, &g_sleep_word), 0, ms);
+    (void)wasmos_ipc_select_wait_timeout(g_wait_set, ms);
 }
 
 static void peer_map(int32_t ep, int32_t owner_ep, int32_t scenario, int32_t borrow,
@@ -147,6 +149,7 @@ static void peer_check(int32_t ep, int32_t owner_ep, int32_t scenario) {
 static void peer_owner_exited(void) {
     const uint8_t* w = g_window[3];
     int32_t waited = 0;
+    say("[xfer-borrow] peer heard the owner exit\n");
     while (w && all_equal(w, XB_FILL_EXIT, XB_BYTES) && waited < XB_EXIT_WAIT_MS) {
         sleep_ms(XB_EXIT_POLL_MS);
         waited += XB_EXIT_POLL_MS;
@@ -162,6 +165,11 @@ static int run_peer(void) {
     int32_t ep = wasmos_ipc_create_endpoint();
     if (ep < 0) {
         say("[xfer-borrow] peer has no endpoint\n");
+        return 1;
+    }
+    g_wait_set = wasmos_ipc_select_create();
+    if (g_wait_set < 0 || wasmos_ipc_select_add(g_wait_set, ep) != 0) {
+        say("[xfer-borrow] peer has no select set\n");
         return 1;
     }
     printf("[xfer-borrow] peer ep=%d\n", (int)ep);

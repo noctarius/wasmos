@@ -134,10 +134,11 @@ class XferBorrowTest(unittest.TestCase):
             self.session.buf[mark:],
             "the store into the read-only window went through",
         )
-        probe = self.session.mark()
-        self.session.send("echo still-alive")
+        # send_command returns the offset past the CLI's echo, so the match is
+        # the command's output, not the echo of what was typed.
+        output = self.session.send_command("echo still-alive")
         self._expect(
-            probe,
+            output,
             b"still-alive",
             "the system stopped answering after the guest's store",
         )

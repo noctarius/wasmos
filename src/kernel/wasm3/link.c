@@ -63,7 +63,8 @@ typedef struct {
 #define WASM_BLOCK_BUFFER_PAGES 2u
 #define WASM_BLOCK_BUFFER_SIZE_BYTES (WASM_BLOCK_BUFFER_PAGES * 4096u)
 
-/* One linear-memory window. An xfer-buffer window (WASM_XFER_TRACK_ID) also
+/* One linear-memory window. An xfer-buffer window (WASM_XFER_OWNER_TAG /
+ * WASM_XFER_BORROW_TAG) also
  * records the authority it was mapped under -- (buffer_id, borrow_id,
  * context_id), borrow_id 0 for the owner -- and the frame reference it holds
  * on the object's pages: phys_base != 0 marks a window that holds one, which
@@ -1446,17 +1447,30 @@ int wasm3_addr_in_readonly_window(uint32_t pid, uint32_t context_id, uint64_t ad
     return hit;
 }
 
-/* Synthetic tracking-id namespaces for xfer-buffer windows, disjoint from the
- * region/DMA windows (bit 31) so they share the overlap-tracking table without
- * colliding: an owner window is keyed by its buffer id (bit 30), a borrow
- * window by its borrow id (bits 30 and 29); buffer and borrow ids come from
- * separate counters and stay below bit 29. Mirrors WARP_XFER_TRACK_ID. */
-#define WASM_XFER_TRACK_ID(id) ((uint32_t)(id) | 0x40000000u)
-#define WASM_XFER_BORROW_TRACK_ID(id) ((uint32_t)(id) | 0x60000000u)
+/* An xfer window's overlay_id is the tag of its kind, disjoint from the
+ * region/DMA ids (bit 31) and from WASM_OVERLAY_PENDING_ID; which buffer or
+ * borrow it is lives in its own buffer_id / borrow_id field. Folding the id
+ * into the tag would make two windows collide once an id counter passes the
+ * tag bits. */
+#define WASM_XFER_OWNER_TAG 0x40000000u
+#define WASM_XFER_BORROW_TAG 0x60000000u
+
+/* Whether `slot` is pid's window over buffer_id (borrow_id 0) or over
+ * borrow_id. Caller holds g_wasm_window_lock. */
+static int wasm_xfer_window_is(const wasm_overlay_map_t* slot, uint32_t pid, uint32_t buffer_id,
+                               uint32_t borrow_id) {
+    if (!slot->valid || slot->pid != pid) {
+        return 0;
+    }
+    if (borrow_id != 0) {
+        return slot->overlay_id == WASM_XFER_BORROW_TAG && slot->borrow_id == borrow_id;
+    }
+    return slot->overlay_id == WASM_XFER_OWNER_TAG && slot->buffer_id == buffer_id;
+}
 
 /* Place a CPU window over a transfer buffer in the caller's linear memory and
  * return its offset: the owner's (borrow_id 0, always writable) or a
- * borrower's (read-only unless `writable`). Idempotent per track_id; a borrow
+ * borrower's (read-only unless `writable`). Idempotent per window; a borrow
  * window asked again with different access is refused (INVALID_FLAGS).
  *
  * The window holds a frame reference on the object's pages for as long as any
@@ -1468,13 +1482,12 @@ int wasm3_addr_in_readonly_window(uint32_t pid, uint32_t context_id, uint64_t ad
  * recorded. Owner errors keep xfer_buffer_map's codes; borrow errors are the
  * registry's. */
 static int32_t wasm_xfer_window_map(IM3Runtime runtime, process_t* proc, uint32_t buffer_id,
-                                    uint32_t borrow_id, uint32_t track_id, uint8_t writable) {
+                                    uint32_t borrow_id, uint8_t writable) {
     int32_t existing = -1;
     uint8_t existing_writable = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
     for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        if (g_wasm_overlay_maps[i].valid && g_wasm_overlay_maps[i].pid == proc->pid &&
-            g_wasm_overlay_maps[i].overlay_id == track_id) {
+        if (wasm_xfer_window_is(&g_wasm_overlay_maps[i], proc->pid, buffer_id, borrow_id)) {
             existing = (int32_t)g_wasm_overlay_maps[i].offset;
             existing_writable = g_wasm_overlay_maps[i].writable;
             break;
@@ -1546,7 +1559,7 @@ static int32_t wasm_xfer_window_map(IM3Runtime runtime, process_t* proc, uint32_
         return WASMOS_ERR_XFER_BUFFER_INTERNAL;
     }
     wasm_overlay_map_set_xfer(tracked,
-                              track_id,
+                              borrow_id != 0 ? WASM_XFER_BORROW_TAG : WASM_XFER_OWNER_TAG,
                               placed_off,
                               (uint32_t)region_bytes,
                               proc->context_id,
@@ -1561,7 +1574,7 @@ static int32_t wasm_xfer_window_map(IM3Runtime runtime, process_t* proc, uint32_
     wasm_xfer_windows_revoked(buffer_id);
     uint8_t still_mapped = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
-    still_mapped = tracked->valid && tracked->pid == proc->pid && tracked->overlay_id == track_id;
+    still_mapped = wasm_xfer_window_is(tracked, proc->pid, buffer_id, borrow_id);
     ksync_spinlock_unlock(&g_wasm_window_lock);
     if (!still_mapped) {
         return borrow_id != 0 ? WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW
@@ -1570,19 +1583,20 @@ static int32_t wasm_xfer_window_map(IM3Runtime runtime, process_t* proc, uint32_
     return (int32_t)placed_off;
 }
 
-/* Tear the caller's window `track_id` down: the user-VA pages point at the
+/* Tear pid's window over buffer_id (borrow_id 0) or over borrow_id down: the
+ * user-VA pages point at the
  * guest's own linmem slot frames again (wasm3_linmem_restore_window), with
  * their contents as they were before the map, the window's frame reference is
  * dropped and its tracking entry freed, so the range is free for the next
  * window. On return no CPU reaches the buffer through this window. Returns 0,
  * also when nothing was mapped; WASMOS_ERR_XFER_BUFFER_INTERNAL when the window
  * could not be restored, in which case it stays mapped, pinned and tracked. */
-static int32_t wasm_xfer_window_unmap(uint32_t pid, uint32_t track_id) {
+static int32_t wasm_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id) {
     int32_t rc = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
     for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
         wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
-        if (slot->valid && slot->pid == pid && slot->overlay_id == track_id) {
+        if (wasm_xfer_window_is(slot, pid, buffer_id, borrow_id)) {
             if (wasm_xfer_window_detach_locked(slot) != 0) {
                 rc = WASMOS_ERR_XFER_BUFFER_INTERNAL;
             }
@@ -1605,8 +1619,7 @@ m3ApiRawFunction(wasmos_xfer_buffer_map) {
     if (buffer_id <= 0 || !proc || proc->context_id == 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
     }
-    m3ApiReturn(wasm_xfer_window_map(
-        runtime, proc, (uint32_t)buffer_id, 0u, WASM_XFER_TRACK_ID((uint32_t)buffer_id), 1u));
+    m3ApiReturn(wasm_xfer_window_map(runtime, proc, (uint32_t)buffer_id, 0u, 1u));
 }
 
 /* Detach the owner's window over `buffer_id` (wasm_xfer_window_unmap). */
@@ -1617,7 +1630,7 @@ m3ApiRawFunction(wasmos_xfer_buffer_unmap) {
     if (buffer_id <= 0 || !proc || proc->context_id == 0) {
         m3ApiReturn(WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT);
     }
-    m3ApiReturn(wasm_xfer_window_unmap(proc->pid, WASM_XFER_TRACK_ID((uint32_t)buffer_id)));
+    m3ApiReturn(wasm_xfer_window_unmap(proc->pid, (uint32_t)buffer_id, 0u));
 }
 
 /* hostcalls.yaml `xfer_buffer_map_borrow`: a BORROWER's window over the buffer
@@ -1645,7 +1658,6 @@ m3ApiRawFunction(wasmos_xfer_buffer_map_borrow) {
                                      proc,
                                      borrow.buffer.buffer_id,
                                      (uint32_t)borrow_id,
-                                     WASM_XFER_BORROW_TRACK_ID((uint32_t)borrow_id),
                                      ((uint32_t)flags & BUFFER_BORROW_WRITE) ? 1u : 0u));
 }
 
@@ -1661,7 +1673,7 @@ m3ApiRawFunction(wasmos_xfer_buffer_unmap_borrow) {
     if (borrow_id <= 0) {
         m3ApiReturn(0);
     }
-    m3ApiReturn(wasm_xfer_window_unmap(proc->pid, WASM_XFER_BORROW_TRACK_ID((uint32_t)borrow_id)));
+    m3ApiReturn(wasm_xfer_window_unmap(proc->pid, 0u, (uint32_t)borrow_id));
 }
 
 /* Return the fixed capacity in bytes of BUFFER_KIND_TRANSFER: the size an acquire yields and

@@ -704,7 +704,8 @@ def bochs_targets(b, machine, esp_stamp, smp, memory_mb):
     memory are the tree's, as for run-qemu. Bochs interprets every instruction
     on one host thread, so a boot to the CLI takes minutes; run-bochs-test is a
     manual portability check and belongs to no battery. x86_64 WARP trees only:
-    a wasm3 tree's boot outlasts init's /boot deadline under Bochs (#476)."""
+    a wasm3 guest is not preempted, so acpi-bus's AML evaluation outlasts
+    init's /boot deadline under Bochs."""
     targets = (
         ("run-bochs", "serial", "Bochs"),
         ("run-bochs-ui", "ui", "Bochs (display)"),
@@ -714,14 +715,13 @@ def bochs_targets(b, machine, esp_stamp, smp, memory_mb):
     if machine.name != "x86_64":
         refusal = "Bochs emulates x86 only"
     elif not b.cfg.WASMOS_WASM_RUNTIME_WARP:
-        # Under wasm3, acpi-bus's uACPI is interpreted inside an interpreted
-        # machine, and device-manager waits for its scan before storage: /boot
-        # is mounted after init's deadline and the boot panics.
-        # TODO(#476): accept wasm3 trees once storage no longer waits for the
-        # ACPI scan.
+        # wasm3 never preempts a guest (docs/architecture/11): acpi-bus's AML
+        # evaluation holds its CPU until it ends, and under Bochs that is
+        # longer than init waits for /boot.
         refusal = (
-            "a wasm3 tree cannot boot under Bochs (#476); use a WARP tree, "
-            "e.g. configs/x86_64_warp_single_defconfig"
+            "a wasm3 tree cannot boot under Bochs (a wasm3 guest is not "
+            "preempted, so acpi-bus's AML evaluation outlasts init's /boot "
+            "deadline); use a WARP tree, e.g. configs/x86_64_warp_single_defconfig"
         )
     if refusal:
         for name, _, description in targets:

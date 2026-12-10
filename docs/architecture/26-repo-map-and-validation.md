@@ -374,10 +374,10 @@ served on a loopback socket that the script connects the terminal to: Ctrl-C
 and Ctrl-Z reach the guest, and Ctrl-] ends the session, as does a guest
 poweroff (Bochs exits on an ACPI soft-off). The targets
 run on x86_64 WARP trees only: on aarch64 they report that Bochs emulates x86
-only, and on a wasm3 tree that it cannot boot there -- acpi-bus's AML
-evaluation is interpreted inside an interpreted machine, and device-manager
-waits for it before storage, so `/boot` is mounted after init's deadline
-(#476).
+only, and on a wasm3 tree that it cannot boot there. wasm3 never preempts a
+guest ([Ring-3 Isolation](11-ring3-isolation-and-separation.md)), so
+acpi-bus's AML evaluation holds its CPU until it ends, and interpreted inside
+an interpreted machine that is longer than init waits for `/boot`.
 
 Bochs is not vendored. On first use the script fetches the commit named by
 `WASMOS_BOCHS_COMMIT` from `WASMOS_BOCHS_REPO` (Kconfig, menu "Emulation

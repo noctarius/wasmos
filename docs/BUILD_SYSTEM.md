@@ -336,7 +336,7 @@ targets share the tree's `esp/`; never run two at once.
 | `strict-ring3` | `run-qemu-test` then `run-qemu-ring3-test` |
 | `run-kernel-unit-tests` | every host unit suite (`tests/unit/BUILD.py`), in order, from the build directory |
 | `run-fat-image-tests` | `scripts/run_fat_image_test.sh` against formatter-built FAT images (skips without a formatter) |
-| `run-bochs` / `run-bochs-ui` / `run-bochs-test` | the ESP under Bochs (`scripts/run_bochs.sh`): interactive with COM1 on the terminal / with an SDL2 display / boot to the CLI and stop. Fetches and builds `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use; x86_64 WARP trees only (a wasm3 tree's boot outlasts init's `/boot` deadline under Bochs, #476); a manual check, in no battery (`docs/architecture/26-repo-map-and-validation.md`) |
+| `run-bochs` / `run-bochs-ui` / `run-bochs-test` | the ESP under Bochs (`scripts/run_bochs.sh`): interactive with COM1 on the terminal / with an SDL2 display / boot to the CLI and stop. Fetches and builds `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use; x86_64 WARP trees only (a wasm3 guest is not preempted, so acpi-bus's AML evaluation outlasts init's `/boot` deadline under Bochs); a manual check, in no battery (`docs/architecture/26-repo-map-and-validation.md`) |
 
 Host unit tests: C/C++ test binaries are build edges (`unit-test-binaries`),
 so they compile in parallel and rebuild only when an input changes; the run

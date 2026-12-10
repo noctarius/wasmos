@@ -479,6 +479,7 @@ class DoomSoundTest(unittest.TestCase):
         audible_left = sum(1 for v in left if abs(v) > 512)
         audible_right = sum(1 for v in right if abs(v) > 512)
         clipped = sum(1 for v in samples if v in (32767, -32768))
+        audible = audible_left + audible_right
         # Half a second of audible sound per channel is well under what one
         # shotgun blast and a door give; a silent card gives none.
         self.assertGreater(
@@ -487,7 +488,11 @@ class DoomSoundTest(unittest.TestCase):
         self.assertGreater(
             audible_right, rate // 2, f"right audible frames: {audible_right}"
         )
-        self.assertLess(clipped, len(samples) // 100, f"clipped samples: {clipped}")
+        # Against the audible samples: start-up silence (minutes under TCG)
+        # and underruns must not dilute a clipped mix into a passing ratio.
+        self.assertLess(
+            clipped, audible // 100, f"clipped samples: {clipped} of {audible} audible"
+        )
 
 
 if __name__ == "__main__":

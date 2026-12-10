@@ -215,7 +215,9 @@ static void mix_channel(doom_channel_t* ch, uint32_t frames) {
             ch->sfx = NULL;
             return;
         }
-        int32_t sample = ((int32_t)sfx->samples[index] - 128) << 8;
+        /* Unsigned 8-bit to signed 16-bit; a multiply, since shifting a
+         * negative value is undefined in C. */
+        int32_t sample = ((int32_t)sfx->samples[index] - 128) * 256;
         g_acc[2 * i] += (sample * ch->left) >> 8;
         g_acc[2 * i + 1] += (sample * ch->right) >> 8;
         ch->pos += ch->step;
@@ -328,6 +330,12 @@ static int snd_get_sfx_lump_num(sfxinfo_t* sfx) {
 }
 
 static void snd_update(void) {
+    if (g_state == SND_WATCH) {
+        /* The engine's frames are the only regular call this module gets: the
+         * watch's deadline (AUDIO_AWAIT_MS) is checked here, so a system without
+         * an audio service gives up and drops the subscription. */
+        wasmos_sys_svc_watch_set_expire(doom_port_watches());
+    }
     if (g_state == SND_RUNNING) {
         mix_into_ring();
     }

@@ -249,6 +249,40 @@ void fat_lfn_collect(fat_lfn_t* lfn, const uint8_t* ent) {
     lfn->seen++;
 }
 
+/* Byte 12 of a short entry (NTRes): lowercase flags for the base and the
+ * extension, which carry the case of a name stored without an LFN. */
+#define FAT_NT_LOWER_BASE 0x08u
+#define FAT_NT_LOWER_EXT 0x10u
+
+static char fat_ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+uint32_t fat_short_name_from_dirent(const uint8_t* ent, char out[13]) {
+    uint32_t name_len = 8;
+    uint32_t ext_len = 3;
+    uint32_t pos = 0;
+    int lower_base = (ent[12] & FAT_NT_LOWER_BASE) != 0u;
+    int lower_ext = (ent[12] & FAT_NT_LOWER_EXT) != 0u;
+    while (name_len > 0 && ent[name_len - 1] == ' ') {
+        name_len--;
+    }
+    while (ext_len > 0 && ent[8 + ext_len - 1] == ' ') {
+        ext_len--;
+    }
+    for (uint32_t i = 0; i < name_len; ++i) {
+        out[pos++] = lower_base ? fat_ascii_lower((char)ent[i]) : (char)ent[i];
+    }
+    if (ext_len > 0) {
+        out[pos++] = '.';
+        for (uint32_t i = 0; i < ext_len; ++i) {
+            out[pos++] = lower_ext ? fat_ascii_lower((char)ent[8 + i]) : (char)ent[8 + i];
+        }
+    }
+    out[pos] = '\0';
+    return pos;
+}
+
 int fat_entry_name_from_dirent(fat_lfn_t* lfn, const uint8_t* ent, char* out, uint32_t out_len) {
     uint32_t pos = 0;
 
@@ -272,22 +306,10 @@ int fat_entry_name_from_dirent(fat_lfn_t* lfn, const uint8_t* ent, char* out, ui
         return 0;
     }
 
-    /* TODO(#471): the NT case bits in byte 12 (0x08 base, 0x10 extension
-     * lowercase) are not applied, so a lowercase 8.3 name written by Windows,
-     * macOS or Linux without an LFN reads back uppercase ("apps.pem" as
-     * "APPS.PEM"), and case-sensitive callers such as the keyring miss it. */
-    for (uint32_t i = 0; i < 8 && pos + 1 < out_len; ++i) {
-        if (ent[i] != ' ') {
-            out[pos++] = (char)ent[i];
-        }
-    }
-    if (ent[8] != ' ' && pos + 1 < out_len) {
-        out[pos++] = '.';
-        for (uint32_t i = 0; i < 3 && pos + 1 < out_len; ++i) {
-            if (ent[8 + i] != ' ') {
-                out[pos++] = (char)ent[8 + i];
-            }
-        }
+    char short_name[13];
+    uint32_t short_len = fat_short_name_from_dirent(ent, short_name);
+    for (uint32_t i = 0; i < short_len && pos + 1 < out_len; ++i) {
+        out[pos++] = short_name[i];
     }
     out[pos] = '\0';
     return 0;
@@ -344,6 +366,9 @@ int fat_validate_lfn_name(const char* name, uint32_t* out_len) {
     return fat_utf8_to_utf16(name, NULL, FAT_LFN_MAX, out_len);
 }
 
+/* TODO(#498): a lowercase or mixed-case 8.3 name is stored uppercase with no
+ * LFN and byte 12 left 0, so it lists uppercase afterwards; the keyring's
+ * lowercase <hex>.pem key files are among the names that lose their case. */
 int fat_encode_short_name(const char* name, uint8_t out[11]) {
     uint32_t base_len = 0;
     uint32_t ext_len = 0;

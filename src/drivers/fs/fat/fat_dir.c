@@ -1425,7 +1425,6 @@ fat_r_t fat_op_readdir(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mn
     fat_readdir_ctx_t* s = &op->readdir;
     uint8_t* ent;
     uint32_t entries_per_sector;
-    uint32_t j;
 
     FAT_CO_BEGIN(s);
 
@@ -1504,26 +1503,7 @@ fat_r_t fat_op_readdir(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mn
                 }
                 char short_name[13];
                 if (!entry_name) {
-                    /* The 8.3 name, its padding trimmed: NAME or NAME.EXT. */
-                    uint32_t name_len = 8;
-                    uint32_t ext_len = 3;
-                    uint32_t out = 0;
-                    while (name_len > 0 && ent[name_len - 1] == ' ') {
-                        name_len--;
-                    }
-                    while (ext_len > 0 && ent[8 + ext_len - 1] == ' ') {
-                        ext_len--;
-                    }
-                    for (j = 0; j < name_len; ++j) {
-                        short_name[out++] = (char)ent[j];
-                    }
-                    if (ext_len > 0) {
-                        short_name[out++] = '.';
-                        for (j = 0; j < ext_len; ++j) {
-                            short_name[out++] = (char)ent[8 + j];
-                        }
-                    }
-                    short_name[out] = '\0';
+                    (void)fat_short_name_from_dirent(ent, short_name);
                     entry_name = short_name;
                 }
                 /* entry_name may point into the LFN accumulator, so it is

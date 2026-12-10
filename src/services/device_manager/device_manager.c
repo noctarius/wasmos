@@ -2456,11 +2456,10 @@ static void dm_handle_inventory_message(void* user, const wasmos_ipc_message_t* 
     }
     if (msg->type == DEVMGR_ACPI_SCAN_DONE) {
         /* The scan ends whenever acpi-bus finishes evaluating the AML, which
-         * bring-up does not wait for: the devices it published are matched
-         * against the ACPI rules now, if they are loaded (otherwise loading
-         * them queues the spawns). */
+         * bring-up does not wait for. Each record was matched against the
+         * rules as it arrived (registry_add_from_acpi_desc); the end of the
+         * scan changes nothing but the log. */
         console_write("[device-manager] acpi-bus scan complete\n");
-        queue_acpi_match_rule_spawns();
         return;
     }
     if (msg->type == DEVMGR_QUERY_MOUNT_REQ) {
@@ -3707,6 +3706,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             queue_block_fs_rule_spawns();
         }
         if (g_dm.phase == HW_PHASE_SPAWN) {
+            /* acpi-bus publishes while bring-up spawns, and so do the storage
+             * drivers: drained here as in the idle phase, the inventory
+             * endpoint's queue cannot fill behind a run of synchronous
+             * spawns and refuse a record. */
+            consume_inventory_events_nonblocking();
             hw_spawn_target_t target = next_spawn_target();
             if (target == HW_SPAWN_NONE) {
                 g_dm.idle_logged = 1;

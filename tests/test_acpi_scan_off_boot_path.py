@@ -26,13 +26,20 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, guest_arch
 
-DELAY_MS = 15000
+# Long enough that /boot comes up inside it on a slow runner: the assertion is
+# about order, and the delay is what makes "storage did not wait" observable.
+DELAY_MS = 30000
 BOOT_MOUNTED = b"[init] /boot is mounted"
 SCAN_DELAYED = b"[acpi-bus] debug: scan delayed"
 SCAN_COMPLETE = b"[device-manager] acpi-bus scan complete"
-SERIAL_READY = b"[serial] driver ready io=0x3f8"
+# The console UART each architecture's ACPI rules match: the 16550 at COM1 on
+# x86_64, the PL011 (ARMH0011) on aarch64.
+SERIAL_READY = {
+    "x86_64": b"[serial] driver ready io=0x3f8",
+    "aarch64": b"[serial] driver ready pl011",
+}[guest_arch()]
 
 
 class AcpiScanOffBootPathTest(unittest.TestCase):

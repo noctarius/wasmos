@@ -359,10 +359,13 @@ The scan is off the boot path. acpi-bus signals ready once it is started,
 before it evaluates anything, and device-manager's bring-up goes on to storage
 without waiting for the scan: the storage drivers are PCI devices, and AML
 evaluation takes as long as the firmware's methods and the machine make it.
-The records and `DEVMGR_ACPI_SCAN_DONE` arrive through the idle loop's
-inventory drain whenever the scan ends, and the scan's end matches the
-published devices against the ACPI rules (when those are loaded; loading them
-does the same).
+The records and `DEVMGR_ACPI_SCAN_DONE` arrive through the inventory drain,
+which runs on every pass of the bring-up and the idle loop alike, so the
+endpoint's queue never fills behind bring-up; each record is matched against
+the ACPI rules as it arrives (and again when the rules load). Because the AML
+now runs alongside live storage drivers, a SystemIO region over a port one of
+them holds is refused by the `acpi.opregion` deny-list, and the method that
+reads it fails ([Capability and Policy](10-capability-and-policy.md)).
 
 Device-manager records an ACPI device with `bus = 0xFF`, its windows in
 `bars[]` and its first I/O window's base in `io_port_base` (what `ATTR{io}`

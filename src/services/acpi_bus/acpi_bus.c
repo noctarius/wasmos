@@ -195,14 +195,19 @@ static int platform_publish(void* ctx, const wasmos_acpi_device_desc_t* desc) {
         (void)printf("[acpi-bus] descriptor write failed\n");
         return -1;
     }
-    (void)wasmos_ipc_send(st->devmgr_ep,
-                          st->src_ep,
-                          DEVMGR_PUBLISH_ACPI_DEVICE_DESC,
-                          st->req_id++,
-                          st->buffer_id,
-                          (int32_t)offset,
-                          (int32_t)sizeof(*desc),
-                          0);
+    int32_t rc = wasmos_ipc_send(st->devmgr_ep,
+                                 st->src_ep,
+                                 DEVMGR_PUBLISH_ACPI_DEVICE_DESC,
+                                 st->req_id++,
+                                 st->buffer_id,
+                                 (int32_t)offset,
+                                 (int32_t)sizeof(*desc),
+                                 0);
+    if (rc != 0) {
+        (void)printf(
+            "[acpi-bus] %s not published: inventory send refused (%d)\n", desc->hid, (int)rc);
+        return -1;
+    }
     st->published++;
     return 0;
 }
@@ -307,7 +312,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         (void)acpi_enumerate(&platform);
     }
 
-    (void)wasmos_ipc_send(st.devmgr_ep, st.src_ep, DEVMGR_ACPI_SCAN_DONE, st.req_id, 0, 0, 0, 0);
+    int32_t done_rc =
+        wasmos_ipc_send(st.devmgr_ep, st.src_ep, DEVMGR_ACPI_SCAN_DONE, st.req_id, 0, 0, 0, 0);
+    if (done_rc != 0) {
+        (void)printf("[acpi-bus] scan end not sent: inventory send refused (%d)\n", (int)done_rc);
+    }
     /* Resident from here on: nothing is served, and the process stays only so
      * the descriptor buffer outlives device-manager's reads of it. */
     for (;;) {

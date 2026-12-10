@@ -827,6 +827,15 @@ def build(b):
         steps.append(
             zig_test(
                 b,
+                "gfx-blit",
+                {"blit": ROOT / "src/services/gfx_compositor/blit.zig"},
+                unit / "test_gfx_blit.zig",
+                deps=["blit"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
                 "terminal-grid",
                 {"grid": ROOT / "src/utils/terminal/grid.zig"},
                 unit / "test_terminal_grid.zig",

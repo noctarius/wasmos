@@ -17,6 +17,8 @@
  * the config file and the savegames resolve there: fs-manager keeps one
  * working directory per process, so libc's own file requests see it too.
  *
+ * Sound effects are doom_sound.c, on the same loop (doom_port.h).
+ *
  * Doom's loop is synchronous: doomgeneric_Tick() runs game tics and draws a
  * frame, and while it waits for the next tic it calls DG_SleepMs. The loop is
  * pumped from both places. Its select set is taken away from it at init, which
@@ -46,6 +48,7 @@
  */
 #include <stdint.h>
 
+#include "doom_port.h"
 #include "doomgeneric.h"
 #include "doomkeys.h"
 #include "g_game.h"
@@ -1085,6 +1088,18 @@ static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
 static void on_other(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     (void)msg;
+}
+
+wasmos_sys_event_loop_t* doom_port_loop(void) {
+    return &g_app.loop;
+}
+
+int32_t doom_port_endpoint(void) {
+    return g_app.endpoint;
+}
+
+wasmos_sys_svc_watch_set_t* doom_port_watches(void) {
+    return &g_app.watches;
 }
 
 /* ------------------------------------------------------------- doomgeneric API */

@@ -31,6 +31,7 @@
 #include "fat_dir.h"
 #include "fat_file.h"
 #include "fat_geom.h"
+#include "fat_name.h"
 #include "fat_types.h"
 
 /* The FAT headers bring wasmos/api.h (through wasmos/fs_listing.h), so the
@@ -645,6 +646,61 @@ static void test_readdir_lists_entries_in_second_cluster(void) {
     CHECK(strstr(g_stream, "TARGET.TXT") != NULL, "listing includes the SECOND cluster's entry");
 
     free_volume();
+}
+
+/* Short-name-only entries whose NT case bits (byte 12: 0x08 base, 0x10
+ * extension lowercase) say how the name was written, as Windows, macOS's
+ * msdosfs, Linux vfat and mtools store an all-lowercase 8.3 name. */
+static void put_cased_dirent(uint8_t* base, uint32_t index, const char* name, uint8_t ntres) {
+    put_dirent(base, index, name, 0x20, (uint16_t)(0x0200u + index), 1u);
+    dirent_slot(base, index)[12] = ntres;
+}
+
+/* Regression: #471 -- the NT case bits were ignored, so a lowercase 8.3 name a
+ * host OS wrote read back uppercase: a host-written ESP's system/keys/apps.pem
+ * listed as APPS.PEM, the keyring's case-sensitive ".pem" match missed every
+ * key, and every signed package was refused. */
+static void test_readdir_applies_the_nt_case_bits(void) {
+    fat_mount_t mnt;
+    fat_block_t blk;
+    fat_op_ctx_t op;
+
+    build_volume(0);
+    uint8_t* root = image_sector(T_ROOT_LBA);
+    put_cased_dirent(root, 2, "APPS    PEM", 0x18);
+    put_cased_dirent(root, 3, "README  TXT", 0x08);
+    put_cased_dirent(root, 4, "MAKEFILE   ", 0x08);
+    mount_volume(&mnt, &blk);
+
+    start_listing(&op, NULL);
+    CHECK(fat_op_readdir(&op, &blk, &mnt) == FAT_R_DONE, "readdir completed");
+    CHECK(strstr(g_stream, "apps.pem") != NULL, "base and extension lowercase per 0x18");
+    CHECK(strstr(g_stream, "APPS.PEM") == NULL, "the uppercase form is not listed");
+    CHECK(strstr(g_stream, "readme.TXT") != NULL, "only the base lowercase per 0x08");
+    CHECK(strstr(g_stream, "makefile") != NULL, "a name without extension per 0x08");
+    CHECK(strstr(g_stream, "INROOT.TXT") != NULL, "no bits: the name as stored");
+
+    free_volume();
+}
+
+/* The lookup path decodes the same entry the same way. */
+static void test_entry_name_applies_the_nt_case_bits(void) {
+    uint8_t ent[32];
+    fat_lfn_t lfn;
+    char name[32];
+
+    memset(ent, 0, sizeof(ent));
+    memcpy(ent, "APPS    PEM", 11);
+    ent[11] = 0x20;
+    ent[12] = 0x18;
+    fat_lfn_reset(&lfn);
+    CHECK(fat_entry_name_from_dirent(&lfn, ent, name, sizeof(name)) == 0, "decoded");
+    CHECK(strcmp(name, "apps.pem") == 0, "lowercase per the NT case bits");
+
+    ent[12] = 0x10;
+    fat_lfn_reset(&lfn);
+    CHECK(fat_entry_name_from_dirent(&lfn, ent, name, sizeof(name)) == 0, "decoded");
+    CHECK(strcmp(name, "APPS.pem") == 0, "only the extension lowercase per 0x10");
 }
 
 /* --- FAT32 ---------------------------------------------------------------
@@ -2072,6 +2128,8 @@ static void test_dotdot_validation_requires_the_directory_attribute(void) {
 
 static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_finds_entry_in_second_cluster),
+    WASMOS_TEST_CASE(test_readdir_applies_the_nt_case_bits),
+    WASMOS_TEST_CASE(test_entry_name_applies_the_nt_case_bits),
     WASMOS_TEST_CASE(test_still_finds_entry_in_first_cluster),
     WASMOS_TEST_CASE(test_absent_name_terminates_with_a_miss),
     WASMOS_TEST_CASE(test_cyclic_chain_terminates),

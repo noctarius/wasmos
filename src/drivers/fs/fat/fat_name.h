@@ -28,6 +28,13 @@ void fat_lfn_collect(fat_lfn_t* lfn, const uint8_t* ent);
  * success, -1 on bad arguments. */
 int fat_entry_name_from_dirent(fat_lfn_t* lfn, const uint8_t* ent, char* out, uint32_t out_len);
 
+/* The 8.3 name of a 32-byte short entry as NAME or NAME.EXT, its space padding
+ * trimmed, NUL-terminated in out[13]. The NT case bits in byte 12 are applied:
+ * 0x08 lowers the base, 0x10 the extension -- how NT-era drivers (Windows,
+ * macOS msdosfs, Linux vfat, mtools) store an all-lowercase name that fits 8.3
+ * without an LFN. Returns the name's length. */
+uint32_t fat_short_name_from_dirent(const uint8_t* ent, char out[13]);
+
 /* Validate a candidate long file name (ASCII, no reserved chars, <= FAT_LFN_MAX)
  * and report its length; returns 0 on success. */
 /* Convert a UTF-8 name to UTF-16 code units, refusing malformed input and the

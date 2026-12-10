@@ -1054,10 +1054,10 @@ linked feature documents for rationale and rollout plans.
   `.cache/bochs` and builds it there per commit and CPU count. The ESP boots
   from an MBR-partitioned FAT16 image, because `/boot` is matched against the
   firmware's boot partition and a whole-disk FAT reports none. Baseline on
-  wasm3 single-CPU: the prompt after ~160 s; `run-bochs-test` is red on #471
-  (fs_fat ignores the NTRes lowercase bits, so the host-written image's
-  `system/keys/*.pem` read back as `*.PEM`, the keyring registers no key and
-  the signed `gfx_smoke` and `calculator` are refused). On the WARP tree,
+  wasm3 single-CPU: the prompt after ~160 s. fs_fat applies the NT case bits
+  (byte 12: 0x08 base, 0x10 extension lowercase, #471), so the host-written
+  image's `system/keys/*.pem` list as written instead of `*.PEM`; the keyring
+  matches them and the signed `gfx_smoke` and `calculator` are accepted. On the WARP tree,
   COM1 input reaches the CLI (acpi-bus evaluates Bochs' DSDT with uACPI, so the
   serial driver starts). The targets refuse wasm3 trees: a wasm3 guest is not
   preempted, so acpi-bus's AML evaluation holds the CPU and init misses its

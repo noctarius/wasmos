@@ -47,6 +47,49 @@ static void samef(const char* what, float got, float want) {
 
 static const double INF = 1.0 / 0.0;
 
+static double from_bits(uint64_t u) {
+    double d;
+    memcpy(&d, &u, sizeof(d));
+    return d;
+}
+
+static float from_bitsf(uint32_t u) {
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+/* A NaN's quiet bit: WebAssembly's float operators turn a signaling NaN into a
+ * quiet (arithmetic) one, as the hardware rounding instructions do. */
+static void quiet(const char* what, double got) {
+    if (!isnan(got) || !(bits(got) & (1ull << 51))) {
+        printf("FAIL %s: 0x%016llx is not a quiet NaN\n", what, (unsigned long long)bits(got));
+        ++g_failures;
+    }
+}
+
+static void quietf(const char* what, float got) {
+    if (!isnanf(got) || !(bitsf(got) & (1u << 22))) {
+        printf("FAIL %s: 0x%08x is not a quiet NaN\n", what, bitsf(got));
+        ++g_failures;
+    }
+}
+
+static void test_signaling_nans_come_back_quiet(void) {
+    const double snan = from_bits(0x7ff4000000000000ull);
+    const float snanf = from_bitsf(0x7fa00000u);
+    quiet("floor(snan)", floor(snan));
+    quiet("ceil(snan)", ceil(snan));
+    quiet("trunc(snan)", trunc(snan));
+    quiet("rint(snan)", rint(snan));
+    quiet("nearbyint(snan)", nearbyint(snan));
+    quietf("floorf(snan)", floorf(snanf));
+    quietf("ceilf(snan)", ceilf(snanf));
+    quietf("truncf(snan)", truncf(snanf));
+    quietf("rintf(snan)", rintf(snanf));
+    quietf("nearbyintf(snan)", nearbyintf(snanf));
+}
+
 static void test_sqrt(void) {
     same("sqrt(4)", sqrt(4.0), 2.0);
     same("sqrt(2)", sqrt(2.0), 1.4142135623730951);
@@ -98,12 +141,21 @@ static void test_rounding_to_nearest_even(void) {
     samef("rintf(-3.5)", rintf(-3.5f), -4.0f);
     samef("nearbyintf(2.5)", nearbyintf(2.5f), 2.0f);
     samef("nearbyintf(-0.75)", nearbyintf(-0.75f), -1.0f);
+    /* The last values with a fraction: one below the shift that rounds. */
+    same("rint(2^52-0.5)", rint(4503599627370495.5), 4503599627370496.0);
+    samef("rintf(2^23-0.5)", rintf(8388607.5f), 8388608.0f);
+    /* Subnormals round to a signed zero, or away from it by floor/ceil. */
+    same("rint(denormal)", rint(4.9406564584124654e-324), 0.0);
+    same("floor(-denormal)", floor(-4.9406564584124654e-324), -1.0);
+    samef("ceilf(denormal)", ceilf(1.40129846e-45f), 1.0f);
+    samef("truncf(-denormal)", truncf(-1.40129846e-45f), -0.0f);
 }
 
 int main(void) {
     test_sqrt();
     test_floor_ceil_trunc();
     test_rounding_to_nearest_even();
+    test_signaling_nans_come_back_quiet();
     if (g_failures) {
         printf("test_kernel_math: %d failure(s)\n", g_failures);
         return 1;

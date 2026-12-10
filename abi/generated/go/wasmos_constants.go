@@ -553,7 +553,7 @@ const WASMOS_CAP_CONSOLE_OWNER int32 = 7
 const WASMOS_CAP_SPAWN_GRANT int32 = 8
 // svc.control: submit, kill and declare the boot set at the supervisor.
 const WASMOS_CAP_SVC_CONTROL int32 = 9
-// pci.config: read and write PCI configuration space (pci_config_read/pci_config_write).
+// pci.config: read and write PCI configuration space (pci_config_read/pci_config_write/pci_config_write_width).
 const WASMOS_CAP_PCI_CONFIG int32 = 10
 // rtc.efi: read and set the clock through UEFI runtime services (rtc_efi_get/rtc_efi_set).
 const WASMOS_CAP_RTC_EFI int32 = 11

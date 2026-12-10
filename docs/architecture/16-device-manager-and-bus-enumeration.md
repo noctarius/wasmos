@@ -312,10 +312,10 @@ the kernel decides each access against the `acpi.opregion` deny-list
 ([Capability and Policy](10-capability-and-policy.md)), so AML cannot reach the
 PCI configuration mechanism, the interrupt and timer hardware, or a port a
 running driver has been granted. A PCI_Config region resolves its function from
-the device's `_ADR` and its root bus's `_SEG`/`_BBN`. `pci_config_read` and
-`pci_config_write` move whole dwords. A narrower read is sliced out of the
-enclosing dword; a byte or word write goes out as one access of that width
-(`pci_config_write_width`), never as a rewrite of the enclosing dword, which
+the device's `_ADR` and its root bus's `_SEG`/`_BBN`. `pci_config_read` moves
+whole dwords, and a narrower read is sliced out of the enclosing dword; every
+write goes out as one access of its own width (`pci_config_write_width`),
+never as a rewrite of the enclosing dword, which
 would replay its other bytes and clear any write-one-to-clear bit among them.
 Regions in any other space (EmbeddedControl, SMBus, GeneralPurposeIO, ...) have
 no handler, and a method that touches one fails.

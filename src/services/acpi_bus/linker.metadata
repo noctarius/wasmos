@@ -31,7 +31,7 @@ needs = ["devmgr.inv"]
 name = "mmio.map"
 flags = 0
 
-# AML PCI_Config operation regions (pci_config_read / pci_config_write).
+# AML PCI_Config operation regions (pci_config_read / pci_config_write_width).
 [[capabilities]]
 name = "pci.config"
 flags = 0

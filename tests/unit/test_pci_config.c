@@ -366,6 +366,30 @@ static int test_a_narrow_write_touches_only_its_bytes(void) {
     return 0;
 }
 
+/* Every byte lane of the data port reaches its own byte: an implementation
+ * that wrote every byte through lane 0, or rounded to the word, would land a
+ * write to 0x3D on 0x3C (Interrupt Line beside Interrupt Pin) and one to
+ * 0x3F on 0x3E. A width-4 write is the whole dword. */
+static int test_each_byte_lane_reaches_its_own_byte(void) {
+    reset_devices();
+    const uint8_t* dev = cfg_of(BDF_DEV);
+    const uint8_t* touched = touched_of(BDF_DEV);
+    if (pci_config_write_width(BDF_DEV, 0x3D, 1u, 0xA1u) != 0 ||
+        pci_config_write_width(BDF_DEV, 0x3F, 1u, 0xA3u) != 0) {
+        return __LINE__;
+    }
+    if (dev[0x3D] != 0xA1u || dev[0x3F] != 0xA3u || touched[0x3C] || touched[0x3E] ||
+        !touched[0x3D] || !touched[0x3F]) {
+        return __LINE__;
+    }
+    memset(g_touched, 0, sizeof(g_touched));
+    if (pci_config_write_width(BDF_DEV, 0x3C, 4u, 0x11223344u) != 0 ||
+        get32(dev, 0x3C) != 0x11223344u || !touched[0x3C] || !touched[0x3F]) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* Widths other than 1, 2 and 4, and a register not aligned to its width, are
  * refused without an access. */
 static int test_a_misaligned_or_odd_width_write_is_refused(void) {
@@ -395,6 +419,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_pci_config_reads_any_function_and_bad_requests_fail),
         WASMOS_TEST_CASE(test_a_narrow_write_touches_only_its_bytes),
         WASMOS_TEST_CASE(test_a_misaligned_or_odd_width_write_is_refused),
+        WASMOS_TEST_CASE(test_each_byte_lane_reaches_its_own_byte),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

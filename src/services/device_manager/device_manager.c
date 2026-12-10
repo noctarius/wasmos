@@ -95,7 +95,6 @@ static int32_t g_dm_idle_select_id = -1;
 #define DM_SPAWN_SYNC_POLL_MAX 0x7FFFFFFF
 #define DM_RULE_SPAWN_ARGS_MAX 192u
 static uint8_t g_dm_pci_scan_done = 0;
-static uint8_t g_dm_acpi_scan_done = 0;
 
 typedef struct {
     uint8_t pending;
@@ -2456,7 +2455,12 @@ static void dm_handle_inventory_message(void* user, const wasmos_ipc_message_t* 
         return;
     }
     if (msg->type == DEVMGR_ACPI_SCAN_DONE) {
-        g_dm_acpi_scan_done = 1;
+        /* The scan ends whenever acpi-bus finishes evaluating the AML, which
+         * bring-up does not wait for: the devices it published are matched
+         * against the ACPI rules now, if they are loaded (otherwise loading
+         * them queues the spawns). */
+        console_write("[device-manager] acpi-bus scan complete\n");
+        queue_acpi_match_rule_spawns();
         return;
     }
     if (msg->type == DEVMGR_QUERY_MOUNT_REQ) {
@@ -2791,33 +2795,6 @@ static void consume_pci_inventory(void) {
     }
     load_pci_rule_metadata();
     queue_block_fs_rule_spawns();
-}
-
-/* TODO(#476): the HW phase blocks here until acpi-bus finishes evaluating the
- * namespace, though storage needs nothing from the ACPI inventory; on a slow
- * machine the AML evaluation pushes the /boot mount past init's deadline. */
-static void consume_acpi_inventory(void) {
-    if (g_dm.inventory_endpoint < 0) {
-        return;
-    }
-    g_dm_acpi_scan_done = 0;
-    console_write("[device-manager] waiting for acpi-bus inventory\n");
-    while (!g_dm_acpi_scan_done) {
-        int32_t handled = wasmos_sys_event_loop_poll(&g_dm_inventory_loop, 16);
-        if (handled < 0) {
-            console_write("[device-manager] acpi inventory recv failed\n");
-            break;
-        }
-        if (handled == 0) {
-            (void)wasmos_sched_yield();
-        }
-    }
-    if (g_dm_acpi_scan_done) {
-        console_write("[device-manager] acpi-bus scan complete\n");
-    }
-    /* ACPI device matching is handled by acpi_match_rules loaded from the
-     * boot rules file.  queue_acpi_match_rule_spawns() is called after
-     * boot_mount_ready so drivers on /boot can be found by the FS. */
 }
 
 /* Retire the rule action that just finished, and re-drive the queue.
@@ -3770,10 +3747,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 if (hw_spawn_driver_index_caps(g_dm.acpi_bus_index, &acpi_caps) != 0) {
                     console_write("[device-manager] acpi-bus spawn failed; continuing\n");
                 }
-                /* acpi-bus is ready, which means started: its inventory
-                 * arrives over the scan, ended by DEVMGR_ACPI_SCAN_DONE. */
+                /* acpi-bus is ready, which means started. Bring-up goes on to
+                 * storage, which needs nothing from the ACPI inventory: the
+                 * records and DEVMGR_ACPI_SCAN_DONE arrive whenever the AML
+                 * evaluation ends, through the idle loop's inventory drain. */
                 g_dm.need_acpi_bus = 0;
-                consume_acpi_inventory();
                 g_dm.phase = HW_PHASE_SPAWN;
                 continue;
             }

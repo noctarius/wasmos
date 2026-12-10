@@ -1,0 +1,97 @@
+"""Storage bring-up does not wait for the ACPI scan.
+
+acpi-bus evaluates the firmware's AML with uACPI, which takes as long as the
+firmware's methods and the machine make it. Nothing on the path to /boot needs
+the ACPI inventory -- the storage drivers are PCI devices -- so device-manager
+must go on to storage while the scan runs, and spawn the ACPI-matched drivers
+whenever the inventory arrives.
+
+The boot option debug.acpi_bus_delay_ms holds acpi-bus's scan after it signals
+ready, standing in for slow firmware.
+
+Regression: #476 -- device-manager blocked its bring-up until
+DEVMGR_ACPI_SCAN_DONE, so a slow ACPI scan delayed the /boot mount; under Bochs
+with the wasm3 runtime the mount came after init's 60 s deadline and the boot
+panicked with init_no_boot_mount.
+"""
+
+import os
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, default_config
+
+DELAY_MS = 15000
+BOOT_MOUNTED = b"[init] /boot is mounted"
+SCAN_DELAYED = b"[acpi-bus] debug: scan delayed"
+SCAN_COMPLETE = b"[device-manager] acpi-bus scan complete"
+SERIAL_READY = b"[serial] driver ready io=0x3f8"
+
+
+class AcpiScanOffBootPathTest(unittest.TestCase):
+    """/boot is mounted while a slow ACPI scan is still running, and the scan's
+    devices are driven once it completes."""
+
+    session: QemuSession | None = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cfg = default_config()
+        cfg.kernel_options = (f"debug.acpi_bus_delay_ms={DELAY_MS}",)
+        cls.session = QemuSession(cfg, timeout_s=240)
+        cls.session.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls.session:
+            cls.session.force_stop()
+            cls.session.close()
+            cls.session = None
+
+    def test_boot_mounts_before_the_scan_completes_and_its_devices_follow(self) -> None:
+        s = self.session
+        assert s is not None
+        self.assertTrue(
+            s.expect(SCAN_DELAYED, timeout_s=90),
+            "acpi-bus did not take the debug.acpi_bus_delay_ms option; the test proves nothing",
+        )
+        self.assertTrue(
+            s.expect(BOOT_MOUNTED, timeout_s=120),
+            "/boot was never mounted while the ACPI scan was delayed",
+        )
+        self.assertTrue(
+            s.expect(SCAN_COMPLETE, timeout_s=120),
+            "device-manager never saw the ACPI scan complete",
+        )
+        buf = bytes(s.buf)
+        mounted_at = buf.find(BOOT_MOUNTED)
+        complete_at = buf.find(SCAN_COMPLETE)
+        self.assertLess(
+            mounted_at,
+            complete_at,
+            "/boot was mounted only after the ACPI scan completed: storage bring-up "
+            "waited for the scan",
+        )
+        # The inventory that arrived after bring-up still drives its devices:
+        # the COM1 serial driver is ACPI-matched, and the console's input runs
+        # through it.
+        self.assertTrue(
+            s.expect(SERIAL_READY, timeout_s=90),
+            "the ACPI-matched serial driver was never spawned after the late scan",
+        )
+        start = s.send_command("echo acpi-late-ok", timeout_s=30)
+        self.assertTrue(
+            s.expect_from(start, b"acpi-late-ok", timeout_s=30),
+            "the shell did not answer over COM1 after the late ACPI scan",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

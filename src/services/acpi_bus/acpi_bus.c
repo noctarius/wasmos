@@ -227,6 +227,28 @@ static int load_rsdp(acpi_bus_state_t* st) {
     return 0;
 }
 
+/* With the boot option debug.acpi_bus_delay_ms=<ms>, hold the scan that long
+ * after signalling ready, standing in for firmware whose AML takes that long to
+ * evaluate (tests/test_acpi_scan_off_boot_path.py). Absent or malformed: no
+ * delay. */
+static void debug_delay_scan(acpi_bus_state_t* st) {
+    static const char key[] = "debug.acpi_bus_delay_ms";
+    char value[16];
+    int32_t n = wasmos_env_get(key, (int32_t)(sizeof(key) - 1u), value, (int32_t)sizeof(value));
+    if (n <= 0) {
+        return;
+    }
+    uint64_t ms = 0;
+    for (int32_t i = 0; i < n && value[i] >= '0' && value[i] <= '9'; i++) {
+        ms = ms * 10u + (uint64_t)(value[i] - '0');
+    }
+    if (ms == 0) {
+        return;
+    }
+    (void)printf("[acpi-bus] debug: scan delayed %u ms\n", (unsigned)ms);
+    platform_sleep_ms(st, ms);
+}
+
 /* ---- Main entry point ---------------------------------------------------- */
 
 /* Service entry point called by PM. Signals readiness to PM, enumerates the
@@ -258,6 +280,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * long as the firmware's methods and the machine make it, so it must not
      * stand between the spawn and its deadline. */
     wasmos_sys_notify_ready(proc_endpoint, st.src_ep);
+    debug_delay_scan(&st);
 
     /* One buffer, one slot per device, lent to device-manager for reading. */
     st.buffer_id = wasmos_xfer_buffer_acquire(

@@ -355,6 +355,15 @@ it to device-manager for reading, one slot per device; it therefore stays
 resident after `DEVMGR_ACPI_SCAN_DONE (0x905)`, because its exit would destroy
 the buffer while device-manager may still be reading descriptors from it.
 
+The scan is off the boot path. acpi-bus signals ready once it is started,
+before it evaluates anything, and device-manager's bring-up goes on to storage
+without waiting for the scan: the storage drivers are PCI devices, and AML
+evaluation takes as long as the firmware's methods and the machine make it.
+The records and `DEVMGR_ACPI_SCAN_DONE` arrive through the idle loop's
+inventory drain whenever the scan ends, and the scan's end matches the
+published devices against the ACPI rules (when those are loaded; loading them
+does the same).
+
 Device-manager records an ACPI device with `bus = 0xFF`, its windows in
 `bars[]` and its first I/O window's base in `io_port_base` (what `ATTR{io}`
 matches). An ACPI-matched driver is granted those windows as region grants in

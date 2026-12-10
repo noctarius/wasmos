@@ -70,6 +70,7 @@
       "needs_qemu": true,
       "files": [
         "test_aarch64_firmware_discovery.py",
+        "test_acpi_scan_off_boot_path.py",
         "test_boot_smoke.py",
         "test_cli.py",
         "test_decode_kernel_panic.py",

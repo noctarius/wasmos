@@ -425,6 +425,10 @@ TESTS = [
     (RUN, 'test_libc_stdlib', []),
     (CC, 'test_midi_synth', [*C11, "-I" + R('src/services/midi'), '-DMIDI_TEST_FONT="' + R('libs/tinysoundfont/examples/florestan-subset.sf2') + '"', R('tests/unit/test_midi_synth.c'), R('src/services/midi/midi_synth.c'), '-lm']),
     (RUN, 'test_midi_synth', []),
+    # The kernel's own float flags: freestanding, no builtins, no optimization,
+    # and C's errno semantics, which *-elf targets default to and Darwin does not.
+    (CC, 'test_kernel_math', [*C11, '-O0', '-ffreestanding', '-fno-builtin', '-fmath-errno', '-iquote', R('src/kernel/include'), R('tests/unit/test_kernel_math.c')]),
+    (RUN, 'test_kernel_math', []),
     (CC, 'test_vring', [*C11, "-I" + R('src/libsys/wasm/include'), R('tests/unit/test_vring.c')]),
     (RUN, 'test_vring', []),
     (CC, 'test_virtio_pci_caps', [*C11, "-I" + R('src/libsys/wasm/include'), '-iquote', R('tests/unit'), R('tests/unit/test_virtio_pci_caps.c')]),

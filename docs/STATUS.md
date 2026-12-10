@@ -1100,6 +1100,14 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- wasm3's float operators run on the kernel's own libm
+  (`src/kernel/include/math.h`), which calls no libm function: `sqrt` is the
+  instruction (`__builtin_elementwise_sqrt`), and `floor`, `ceil`, `trunc` and
+  `rint` are exact operations on the encoding that return NaNs quiet. Under the
+  kernel's flags the plain builtins lowered to calls to themselves, so a
+  guest's `f32.sqrt` (and on x86_64 its rounding operators) overflowed the
+  kernel stack (#490). `tests/unit/test_kernel_math.c` checks them under those
+  flags.
 - Guests have cross-CPU memory ordering. wasm3 and WARP execute the threads
   proposal's `atomic.fence` and 32-bit-result atomic loads and stores. Both are
   local, sanctioned patches to `libs/wasm3` and `libs/warp`; WARP supports them

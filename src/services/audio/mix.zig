@@ -1,7 +1,8 @@
 //! mix.zig — the audio service's sample path: conversion of a client stream to
 //! the canonical format (S16LE, stereo, 48 kHz), linear resampling, mixing in
-//! 32 bits and the saturating master volume (docs/architecture/39-audio.md,
-//! "Canonical Format"). Pure functions over caller memory, so the host unit
+//! 32 bits, the per-stream and master volumes, and the accounting that turns
+//! mixed frames into a played position (docs/architecture/39-audio.md,
+//! "Canonical Format", "Position and Latency"). Pure functions over caller memory, so the host unit
 //! suite runs exactly the code the service runs.
 
 pub const FMT_U8: u32 = 1;
@@ -11,7 +12,7 @@ pub const OUT_RATE: u32 = 48000;
 pub const MIN_RATE: u32 = 8000;
 pub const MAX_RATE: u32 = 48000;
 
-/// Q16 unity for the master volume.
+/// Q16 unity for the per-stream and master volumes.
 pub const UNITY: u32 = 65536;
 
 /// Bytes of one input frame, or 0 for a format or channel count the service
@@ -47,6 +48,8 @@ pub const Converter = struct {
     have: u8 = 0,
     /// `flush` has moved the last input frame into `prev`.
     tail: bool = false,
+    /// The stream's own volume, Q16, applied to every frame it adds.
+    gain: u32 = UNITY,
 
     pub fn init(format: u32, channels: u32, rate: u32) Converter {
         return .{
@@ -54,6 +57,12 @@ pub const Converter = struct {
             .channels = channels,
             .step = @intCast((@as(u64, rate) << 16) / OUT_RATE),
         };
+    }
+
+    /// An interpolated sample at the stream's own volume.
+    fn scaled(self: *const Converter, v: i64) i32 {
+        if (self.gain == UNITY) return @intCast(v);
+        return @intCast((v * self.gain) >> 16);
     }
 
     fn decode(self: *const Converter, in: []const u8) [2]i32 {
@@ -100,7 +109,7 @@ pub const Converter = struct {
             while (c < 2) : (c += 1) {
                 const a: i64 = self.prev[c];
                 const b: i64 = self.cur[c];
-                acc[2 * o + c] += @intCast(a + @divFloor((b - a) * t, UNITY));
+                acc[2 * o + c] += self.scaled(a + @divFloor((b - a) * t, UNITY));
             }
             self.frac += self.step;
             o += 1;
@@ -126,7 +135,7 @@ pub const Converter = struct {
         while (o < out_frames) {
             if (self.frac >= UNITY) {
                 if (self.tail) {
-                    self.* = .{ .format = self.format, .channels = self.channels, .step = self.step };
+                    self.* = .{ .format = self.format, .channels = self.channels, .step = self.step, .gain = self.gain };
                     return .{ .produced = o, .done = true };
                 }
                 self.prev = self.cur;
@@ -138,7 +147,7 @@ pub const Converter = struct {
             while (c < 2) : (c += 1) {
                 const a: i64 = self.prev[c];
                 const b: i64 = self.cur[c];
-                acc[2 * o + c] += @intCast(a + @divFloor((b - a) * t, UNITY));
+                acc[2 * o + c] += self.scaled(a + @divFloor((b - a) * t, UNITY));
             }
             self.frac += self.step;
             o += 1;
@@ -160,3 +169,63 @@ pub fn finish(acc: []const i32, out: []u8, frames: usize, volume: u32) void {
         out[2 * i + 1] = @truncate(u >> 8);
     }
 }
+
+/// Output frames (48 kHz) expressed in a stream's own frames: the input the
+/// converter consumes for them at `step` (Converter.step).
+pub fn streamFrames(out_frames: u64, step: u32) u64 {
+    return (out_frames * step) >> 16;
+}
+
+/// How much of one stream the card has played.
+///
+/// Positions are device frames: the count of output frames written to the
+/// device stream since the service started. A mix pass writes `n` device
+/// frames from device position `start`, and a stream contributes the first
+/// `k <= n` of them (it adds from the pass's start until its ring runs dry).
+/// The stream's frames form contiguous runs; the last run and the end of the
+/// one before it are kept. Frames in the last run are played as the card
+/// passes them, and every frame before it once the card passes the previous
+/// run's end. That is exact while at most one gap lies ahead of the card;
+/// with more, older frames are counted as the card reaches the previous run's
+/// end. The count never moves back.
+pub const Position = struct {
+    /// Output frames of the stream mixed into the device stream.
+    mixed: u64 = 0,
+    /// The device position just after the stream's last mixed frame.
+    end: u64 = 0,
+    /// The last contiguous run: its first device frame, and the stream's
+    /// frames mixed before it.
+    run_start: u64 = 0,
+    run_base: u64 = 0,
+    /// The device position just after the run before the last one.
+    prev_end: u64 = 0,
+    /// The highest count reported.
+    reported: u64 = 0,
+
+    /// A pass starting at device position `start` took `frames` of the stream.
+    pub fn record(self: *Position, start: u64, frames: u64) void {
+        if (frames == 0) return;
+        if (self.mixed == 0 or start != self.end) {
+            self.prev_end = self.end;
+            self.run_start = start;
+            self.run_base = self.mixed;
+        }
+        self.mixed += frames;
+        self.end = start + frames;
+    }
+
+    /// Output frames of the stream played once the card has played up to
+    /// device position `device_played`.
+    pub fn played(self: *Position, device_played: u64) u64 {
+        const now: u64 = if (device_played >= self.end)
+            self.mixed
+        else if (device_played >= self.run_start)
+            self.run_base + (device_played - self.run_start)
+        else if (device_played >= self.prev_end)
+            self.run_base
+        else
+            self.run_base -| (self.prev_end - device_played);
+        if (now > self.reported) self.reported = now;
+        return self.reported;
+    }
+};

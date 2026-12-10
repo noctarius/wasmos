@@ -418,6 +418,7 @@ enum {
     WASMOS_ERR_AUDIO_BAD_STATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 7), /* the request is not valid in the stream's current state */
     WASMOS_ERR_AUDIO_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 8), /* the device already has an open stream */
     WASMOS_ERR_AUDIO_DEVICE_ERROR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 9), /* the sound card refused or failed the operation */
+    WASMOS_ERR_AUDIO_BAD_VOLUME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 10), /* a volume is outside 0..65536 (Q16) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -842,6 +843,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_BAD_STATE: return "audio.BAD_STATE";
     case WASMOS_ERR_AUDIO_BUSY: return "audio.BUSY";
     case WASMOS_ERR_AUDIO_DEVICE_ERROR: return "audio.DEVICE_ERROR";
+    case WASMOS_ERR_AUDIO_BAD_VOLUME: return "audio.BAD_VOLUME";
     default: return "unknown";
     }
 }
@@ -1196,6 +1198,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_BAD_STATE: return "the request is not valid in the stream's current state";
     case WASMOS_ERR_AUDIO_BUSY: return "the device already has an open stream";
     case WASMOS_ERR_AUDIO_DEVICE_ERROR: return "the sound card refused or failed the operation";
+    case WASMOS_ERR_AUDIO_BAD_VOLUME: return "a volume is outside 0..65536 (Q16)";
     default: return "unknown error";
     }
 }

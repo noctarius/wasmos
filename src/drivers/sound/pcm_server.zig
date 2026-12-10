@@ -13,7 +13,10 @@
 //! Data: the backend copies each period out of the client's ring with
 //! `fillPeriod` into its own DMA memory, and calls `periodPlayed` when the
 //! card has played one; that sends PCM_IPC_PERIOD, the clock the client mixes
-//! by.
+//! by. Periods complete in the order they were filled, so the ring frames in
+//! each queued period are kept in fill order and the one played is counted:
+//! PCM_IPC_PERIOD carries the ring frames the card has played, which excludes
+//! the silence a short period was padded with.
 const driver = @import("driver.zig");
 const ringbuf = @import("ringbuf.zig");
 const co = @import("coroutine.zig");
@@ -61,6 +64,14 @@ const Stream = struct {
     periods: u32 = DEFAULT_PERIODS,
     played: u32 = 0,
     underruns: u32 = 0,
+    /// Ring frames the card has played, free-running.
+    frames_played: u32 = 0,
+    /// Ring frames of each filled, not yet played period, oldest first. A
+    /// backend refills a period before reporting the one played, so the card's
+    /// queue plus one bounds it.
+    queued: [MAX_PERIODS + 1]u32 = [_]u32{0} ** (MAX_PERIODS + 1),
+    queued_head: u32 = 0,
+    queued_len: u32 = 0,
 };
 
 /// The client request the running step answers once it ends.
@@ -116,15 +127,26 @@ pub fn fillPeriod(dst: []u8) void {
     if (have > period) have = period;
     have -= have % driver.PCM_FRAME_BYTES;
     const got = if (have > 0) g_stream.ring.read(dst[0..have]) else 0;
+    if (g_stream.queued_len < g_stream.queued.len) {
+        const at = (g_stream.queued_head + g_stream.queued_len) % g_stream.queued.len;
+        g_stream.queued[at] = @intCast(got / driver.PCM_FRAME_BYTES);
+        g_stream.queued_len += 1;
+    }
     if (got < period) {
         @memset(dst[got..period], 0);
         g_stream.underruns +%= 1;
     }
 }
 
-/// The card played one period: tell the client (PCM_IPC_PERIOD).
+/// The card played one period, the oldest one filled: tell the client
+/// (PCM_IPC_PERIOD).
 pub fn periodPlayed() void {
     g_stream.played +%= 1;
+    if (g_stream.queued_len > 0) {
+        g_stream.frames_played +%= g_stream.queued[g_stream.queued_head];
+        g_stream.queued_head = (g_stream.queued_head + 1) % g_stream.queued.len;
+        g_stream.queued_len -= 1;
+    }
     _ = driver.send(
         g_stream.owner,
         g_endpoint(),
@@ -133,7 +155,7 @@ pub fn periodPlayed() void {
         1,
         @bitCast(g_stream.played),
         @bitCast(g_stream.underruns),
-        0,
+        @bitCast(g_stream.frames_played),
     );
 }
 
@@ -349,6 +371,9 @@ fn handleStart(msg: *const co.IpcMessage) void {
     if (g_stream.state != .prepared) return sendError(msg.source, msg.request_id, status.WASMOS_ERR_AUDIO_BAD_STATE);
     g_pending = .{ .reply_to = msg.source, .request_id = msg.request_id };
     g_stream.state = .starting;
+    // A start queues freshly filled periods; what a stop left queued is gone.
+    g_stream.queued_head = 0;
+    g_stream.queued_len = 0;
     run(g_backend.start());
 }
 

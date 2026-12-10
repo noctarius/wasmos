@@ -516,3 +516,4 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_AUDIO_BAD_STATE` | -0x001D0007 | the request is not valid in the stream's current state |
 | `WASMOS_ERR_AUDIO_BUSY` | -0x001D0008 | the device already has an open stream |
 | `WASMOS_ERR_AUDIO_DEVICE_ERROR` | -0x001D0009 | the sound card refused or failed the operation |
+| `WASMOS_ERR_AUDIO_BAD_VOLUME` | -0x001D000A | a volume is outside 0..65536 (Q16) |

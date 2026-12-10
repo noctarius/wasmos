@@ -222,8 +222,24 @@ class _PlaybackCases:
             self.assertIn(expect, out)
 
     def test_a_tone_plays(self):
-        """`play --tone 440 --ms 1000`: a 48 kHz stereo S16 stream."""
+        """`play --tone 440 --ms 1000`: a 48 kHz stereo S16 stream.
+
+        Once the service has taken every frame, play asks for the stream's
+        position: the card cannot have played more than was written, and what
+        it has not played yet is in flight below the service. The converter
+        holds back one frame until the stream closes, so the two together
+        cover every frame but that one."""
+        start = self.session.mark()
         self._play("--tone 440 --ms 1000")
+        m = re.search(
+            rb"play: wrote (\d+) frames, played (\d+), in flight (\d+)",
+            self.session.buf[start:],
+        )
+        self.assertIsNotNone(m, f"no position report.\n{self.session.tail()}")
+        wrote, played, in_flight = (int(g) for g in m.groups())
+        self.assertEqual(wrote, 48000)
+        self.assertLessEqual(played, wrote)
+        self.assertGreaterEqual(played + in_flight, wrote - 1)
 
     def test_b_a_wav_file_plays(self):
         """The sample sound: 880 Hz for 500 ms, mono S16 at 22050 Hz, which the
@@ -231,6 +247,11 @@ class _PlaybackCases:
         self._play(
             "/boot/system/sounds/tone880.wav", b"play: 22050 Hz, 1 channel(s), 16-bit"
         )
+
+    def test_b_quieter_stream_plays_at_its_own_volume(self):
+        """`--volume 50` sets the stream's own volume: a 550 Hz tone at half
+        the level of the others (measured in test_e)."""
+        self._play("--volume 50 --tone 550 --ms 500")
 
     def test_c_a_split_frame_does_not_stall_play(self):
         """A stereo S16 file at 44100 Hz whose 18-byte "fmt " chunk puts the
@@ -279,12 +300,22 @@ class _PlaybackCases:
 
         rate, channels, spans = segments(self.wav_path)
         self.assertEqual((rate, channels), (48000, 2))
-        # The three single tones, then the mix: the last thing played, whose
+        # The four single tones (the third at half volume), then the mix: the last thing played, whose
         # stretches (its streams overlap and stop overlapping, so its frequency
         # shifts, and an underrun can split it) all belong to it.
-        self.assertGreaterEqual(len(spans), 4, f"audible stretches: {spans}")
-        for (seconds, freq, peak, _gaps, _first, _last), (want_s, want_hz) in zip(
-            spans, ((1.0, 440.0), (0.5, 880.0), (0.5, 660.0))
+        self.assertGreaterEqual(len(spans), 5, f"audible stretches: {spans}")
+        for (seconds, freq, peak, _gaps, _first, _last), (
+            want_s,
+            want_hz,
+            level,
+        ) in zip(
+            spans,
+            (
+                (1.0, 440.0, self.LEVEL),
+                (0.5, 880.0, self.LEVEL),
+                (0.5, 550.0, self.LEVEL // 2),
+                (0.5, 660.0, self.LEVEL),
+            ),
         ):
             self.assertLess(
                 abs(seconds - want_s),
@@ -295,9 +326,9 @@ class _PlaybackCases:
                 abs(freq - want_hz), want_hz * 0.01, f"measured {freq:.1f} Hz"
             )
             self.assertLess(
-                abs(peak - self.LEVEL),
-                self.LEVEL // 10,
-                f"{want_hz} Hz tone peaks at {peak}",
+                abs(peak - level),
+                level // 10,
+                f"{want_hz} Hz tone peaks at {peak}, expected {level}",
             )
 
         # 50 ms windows hold whole periods of both tones (22 and 44). A window
@@ -305,7 +336,7 @@ class _PlaybackCases:
         # alone carries the other at none. Underrun silence is cut first, as
         # for the lengths above.
         left = left_channel(self.wav_path)
-        mixed, _gaps = cut_underruns(left[spans[3][4] : spans[-1][5] + 1])
+        mixed, _gaps = cut_underruns(left[spans[4][4] : spans[-1][5] + 1])
         window = rate // 20
         both = 0
         for at in range(0, len(mixed) - window, window):

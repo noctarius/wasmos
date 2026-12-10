@@ -146,3 +146,78 @@ test "flush of a resampled stream ends on its last input frame" {
     try std.testing.expectEqual(@as(i32, 2000), acc[2 * 4]);
     try std.testing.expectEqual(@as(i32, 2000), acc[2 * 5]);
 }
+
+test "a stream's own volume scales what it adds, the held frame included" {
+    var conv = mix.Converter.init(mix.FMT_S16LE, 1, 48000);
+    conv.gain = mix.UNITY / 4;
+    var in: [6]u8 = undefined;
+    for ([_]i16{ 4000, -8000, 12000 }, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
+    var acc = [_]i32{1} ** 16;
+    var consumed: usize = 0;
+    var n = conv.mix(&in, &consumed, &acc, 3);
+    try std.testing.expectEqual(@as(usize, 2), n);
+    while (true) {
+        const r = conv.flush(acc[2 * n ..], 8 - n);
+        n += r.produced;
+        if (r.done) break;
+    }
+    try std.testing.expectEqual(@as(usize, 3), n);
+    // Added on top of what the accumulator held: another stream's samples.
+    try std.testing.expectEqualSlices(i32, &.{ 1001, 1001, -1999, -1999, 3001, 3001 }, acc[0..6]);
+    // Silence at volume 0; flush keeps the stream's volume.
+    conv.gain = 0;
+    var z = [_]i32{0} ** 4;
+    _ = conv.mix(&in, &consumed, &z, 2);
+    try std.testing.expectEqualSlices(i32, &.{ 0, 0, 0, 0 }, z[0..4]);
+}
+
+test "position counts what the card played, not what was mixed" {
+    var pos = mix.Position{};
+    // Two passes of 480 device frames, the stream in all of both.
+    pos.record(0, 480);
+    pos.record(480, 480);
+    try std.testing.expectEqual(@as(u64, 0), pos.played(0));
+    try std.testing.expectEqual(@as(u64, 480), pos.played(480));
+    // The stream runs dry 100 frames into the third pass; the card plays on.
+    pos.record(960, 100);
+    try std.testing.expectEqual(@as(u64, 1000), pos.played(1000));
+    try std.testing.expectEqual(@as(u64, 1060), pos.played(1060));
+    // Past its last frame, every frame mixed has been played.
+    try std.testing.expectEqual(@as(u64, 1060), pos.played(5000));
+    // A pass it gave nothing to does not move it.
+    pos.record(5000, 0);
+    try std.testing.expectEqual(@as(u64, 1060), pos.played(5000));
+}
+
+test "a stream that joins late starts at zero" {
+    var pos = mix.Position{};
+    pos.record(96000, 240);
+    try std.testing.expectEqual(@as(u64, 0), pos.played(95000));
+    try std.testing.expectEqual(@as(u64, 120), pos.played(96120));
+    try std.testing.expectEqual(@as(u64, 240), pos.played(96240));
+}
+
+test "output frames convert to the stream's own frames" {
+    const c = mix.Converter.init(mix.FMT_S16LE, 2, 24000);
+    try std.testing.expectEqual(@as(u64, 24000), mix.streamFrames(48000, c.step));
+    const d = mix.Converter.init(mix.FMT_S16LE, 2, 48000);
+    try std.testing.expectEqual(@as(u64, 480), mix.streamFrames(480, d.step));
+}
+
+test "position never moves back when a stream resumes after running dry" {
+    // Regression: Copilot review on #477 -- the stream's end jumped across
+    // the gap, so the card advancing read as the stream rewinding: 240
+    // played, then 0.
+    var pos = mix.Position{};
+    pos.record(0, 480);
+    try std.testing.expectEqual(@as(u64, 240), pos.played(240));
+    // Dry for one pass, then back for 240 frames.
+    pos.record(960, 240);
+    try std.testing.expectEqual(@as(u64, 480), pos.played(480));
+    // Inside the gap the card plays nothing of the stream.
+    try std.testing.expectEqual(@as(u64, 480), pos.played(900));
+    // Into the resumed run, and past it.
+    try std.testing.expectEqual(@as(u64, 580), pos.played(1060));
+    try std.testing.expectEqual(@as(u64, 720), pos.played(1200));
+    try std.testing.expectEqual(@as(u64, 720), pos.played(4000));
+}

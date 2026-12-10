@@ -405,6 +405,7 @@ const (
 	WASMOS_ERR_AUDIO_BAD_STATE int32 = -0x001D0007 // the request is not valid in the stream's current state
 	WASMOS_ERR_AUDIO_BUSY int32 = -0x001D0008 // the device already has an open stream
 	WASMOS_ERR_AUDIO_DEVICE_ERROR int32 = -0x001D0009 // the sound card refused or failed the operation
+	WASMOS_ERR_AUDIO_BAD_VOLUME int32 = -0x001D000A // a volume is outside 0..65536 (Q16)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1210,6 +1211,8 @@ func WasmosStrerror(c int32) string {
 		return "the device already has an open stream"
 	case WASMOS_ERR_AUDIO_DEVICE_ERROR:
 		return "the sound card refused or failed the operation"
+	case WASMOS_ERR_AUDIO_BAD_VOLUME:
+		return "a volume is outside 0..65536 (Q16)"
 	default:
 		return "unknown error"
 	}

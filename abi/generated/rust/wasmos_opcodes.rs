@@ -1454,9 +1454,17 @@ pub const AUDIO_IPC_STOP_REQ: i32 = 0x1302;
 pub const AUDIO_IPC_CLOSE_REQ: i32 = 0x1303;
 /// Set the master volume to arg0, 0..65536 (Q16, 65536 = unity).
 pub const AUDIO_IPC_SET_VOLUME_REQ: i32 = 0x1304;
+/// Set stream arg0's own volume to arg1, 0..65536 (Q16, 65536 = unity), applied before the master volume.
+pub const AUDIO_IPC_SET_STREAM_VOLUME_REQ: i32 = 0x1305;
+/// Ask how far stream arg0 has played. The answer is AUDIO_IPC_RESP with
+/// arg1 = frames of the stream the card has played and arg2 = frames
+/// between the service and the speaker (device ring fill plus the
+/// periods queued on the card), both at the stream's own rate; arg1 is
+/// free-running and wraps at 2^32.
+pub const AUDIO_IPC_POSITION_REQ: i32 = 0x1306;
 /// Service -> app: stream arg0's ring has room again; the producer writes more.
 pub const AUDIO_IPC_SPACE: i32 = 0x1340;
-/// arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes.
+/// arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes; POSITION adds arg1 = frames played, arg2 = latency frames.
 pub const AUDIO_IPC_RESP: i32 = 0x1380;
 /// arg0 = packed WASMOS_ERR_AUDIO_* code.
 pub const AUDIO_IPC_ERROR: i32 = 0x13FF;
@@ -1474,7 +1482,7 @@ pub const PCM_IPC_START_REQ: i32 = 0x1401;
 pub const PCM_IPC_STOP_REQ: i32 = 0x1402;
 /// Close stream arg0; the driver stops reading the device ring.
 pub const PCM_IPC_CLOSE_REQ: i32 = 0x1403;
-/// Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running.
+/// Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, arg3 = frames of the stream's ring played (padding silence excluded), all free-running.
 pub const PCM_IPC_PERIOD: i32 = 0x1440;
 /// arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes.
 pub const PCM_IPC_RESP: i32 = 0x1480;

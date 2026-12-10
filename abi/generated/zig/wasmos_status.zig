@@ -397,6 +397,7 @@ pub const WASMOS_ERR_AUDIO_NOT_OWNER: i32 = -0x001D0006; // the stream belongs t
 pub const WASMOS_ERR_AUDIO_BAD_STATE: i32 = -0x001D0007; // the request is not valid in the stream's current state
 pub const WASMOS_ERR_AUDIO_BUSY: i32 = -0x001D0008; // the device already has an open stream
 pub const WASMOS_ERR_AUDIO_DEVICE_ERROR: i32 = -0x001D0009; // the sound card refused or failed the operation
+pub const WASMOS_ERR_AUDIO_BAD_VOLUME: i32 = -0x001D000A; // a volume is outside 0..65536 (Q16)
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -809,6 +810,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_AUDIO_BAD_STATE => "the request is not valid in the stream's current state",
         WASMOS_ERR_AUDIO_BUSY => "the device already has an open stream",
         WASMOS_ERR_AUDIO_DEVICE_ERROR => "the sound card refused or failed the operation",
+        WASMOS_ERR_AUDIO_BAD_VOLUME => "a volume is outside 0..65536 (Q16)",
         else => "unknown error",
     };
 }

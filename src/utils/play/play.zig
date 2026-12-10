@@ -1,11 +1,15 @@
 //! play — play a WAV file or a test tone through the audio service.
 //!
-//!     play <file.wav>
-//!     play --tone <hz> [--ms <duration>]
+//!     play [--volume <percent>] <file.wav>
+//!     play [--volume <percent>] --tone <hz> [--ms <duration>]
 //!
 //! A WAV file must be PCM (format tag 1), 8- or 16-bit, mono or stereo, at
 //! 8000-48000 Hz; the audio service converts it. The tone is a sine at half
-//! scale, S16LE stereo at 48 kHz, 1000 ms unless `--ms` says otherwise.
+//! scale, S16LE stereo at 48 kHz, 1000 ms unless `--ms` says otherwise. It is
+//! rendered on the service's space announcements (audio.Renderer). `--volume`
+//! sets the stream's own volume, 0-100 % of the stream's level. Once every
+//! byte is taken, play reports the stream's position: the frames the card has
+//! played and the frames still in flight.
 //!
 //! The whole utility is one stackless task under the async app wrapper: each
 //! request is sent, its future awaited, and the task resumes at the next
@@ -16,7 +20,6 @@ const std = @import("std");
 const wasmos = @import("wasmos.zig");
 const co = @import("coroutine.zig");
 const audio = @import("audio.zig");
-const op = @import("wasmos_opcodes.zig");
 
 const RING_CAPACITY: u32 = 32768;
 const READ_CHUNK: usize = 4096;
@@ -28,9 +31,11 @@ const State = enum {
     file_opened,
     header_read,
     stream_opened,
+    volume_set,
     stream_started,
     produce,
     data_read,
+    position_read,
     stream_closed,
     file_closed,
 };
@@ -38,6 +43,11 @@ const State = enum {
 var g_state: State = .begin;
 var g_wait: ?*co.Future = null;
 var g_stream: audio.Stream = .{};
+var g_renderer: audio.Renderer = .{};
+/// The stream's own volume, Q16; unity unless `--volume` says otherwise.
+var g_volume: u32 = 65536;
+/// Frames written to the stream, in its own format.
+var g_frames_written: u64 = 0;
 var g_fs: co.FsOperation = .{};
 var g_fd: i32 = -1;
 var g_status: i32 = 0;
@@ -64,7 +74,7 @@ fn say(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn usage() u8 {
-    say("usage: play <file.wav> | play --tone <hz> [--ms <duration>]", .{});
+    say("usage: play [--volume <percent>] <file.wav> | play [--volume <percent>] --tone <hz> [--ms <duration>]", .{});
     return 2;
 }
 
@@ -130,35 +140,37 @@ const SINE = blk: {
     break :blk t;
 };
 
-/// Produce tone frames into the ring until it is full or the tone is done.
-fn fillTone() void {
+/// How much tone the ring holds ahead of the card: all of it (about 170 ms),
+/// so a utility that is scheduled late under emulation still has frames queued.
+const TONE_FILL_FRAMES: u32 = RING_CAPACITY / 4;
+
+/// The tone's fill function: `want` frames, or what is left of the tone.
+fn fillTone(user: ?*anyopaque, stream: *audio.Stream, want: u32) callconv(.c) void {
+    _ = user;
     var frames: [256][2]i16 = undefined;
     // Phase per frame, a full turn being 2^32.
     const step: u32 = @intCast((@as(u64, g_tone_hz) << 32) / TONE_RATE);
-    while (g_tone_frames_left > 0) {
-        const room = g_stream.free() / 4;
-        if (room == 0) return;
+    var left: u32 = want;
+    while (g_tone_frames_left > 0 and left > 0) {
         var n: usize = @min(@as(u64, frames.len), g_tone_frames_left);
-        if (n > room) n = room;
+        if (n > left) n = left;
         for (frames[0..n]) |*f| {
             const v = SINE[g_tone_phase >> (32 - SINE_BITS)];
             f.* = .{ v, v };
             g_tone_phase +%= step;
         }
         const bytes: [*]const u8 = @ptrCast(&frames);
-        _ = g_stream.write(bytes[0 .. n * 4]);
-        g_tone_frames_left -= n;
+        const wrote = stream.write(bytes[0 .. n * 4]) / 4;
+        g_frames_written += wrote;
+        g_tone_frames_left -= wrote;
+        left -= @intCast(wrote);
+        if (wrote < n) return;
     }
 }
 
 fn sourceDone() bool {
     if (g_tone_hz != 0) return g_tone_frames_left == 0;
     return g_pending.len == 0 and (g_file_eof or g_data_left == 0);
-}
-
-fn onSpace(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
-    _ = user;
-    g_stream.onSpace(msg);
 }
 
 /// Park on `f` and resume in `next`.
@@ -191,7 +203,7 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         .begin => {
             const service = audio.lookup(wasmos.startup.procEndpoint()) orelse return fail("no audio service", -1);
             const loop = co.asyncEventLoop() orelse return fail("no event loop", -1);
-            if (loop.register(op.AUDIO_IPC_SPACE, onSpace, null) != 0) return fail("handler table full", -1);
+            if (g_renderer.register(loop) != 0) return fail("handler table full", -1);
             g_stream.service = service;
             if (g_tone_hz == 0) return waitFor(co.fsOpenStart(&g_fs, &g_path, 0), .file_opened);
             g_state = .stream_opened;
@@ -211,6 +223,19 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         .stream_opened => {
             const rc = g_stream.result();
             if (rc != 0) return fail("the audio service refused the stream", rc);
+            if (g_tone_hz != 0) {
+                g_renderer.add(&g_stream, fillTone, null, TONE_FILL_FRAMES);
+            } else {
+                g_renderer.add(&g_stream, fillFile, null, RING_CAPACITY / g_stream.frame_bytes);
+            }
+            if (g_volume != 65536) return waitFor(g_stream.setVolumeStart(g_volume), .volume_set);
+            g_state = .volume_set;
+        },
+        .volume_set => {
+            if (g_volume != 65536) {
+                const rc = g_stream.result();
+                if (rc != 0) return fail("the audio service refused the volume", rc);
+            }
             g_state = .produce;
             produce();
             return waitFor(g_stream.startStart(), .stream_started);
@@ -223,7 +248,7 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         .produce => {
             produce();
             if (sourceDone() and g_stream.queued() == 0) {
-                return waitFor(g_stream.closeStart(), .stream_closed);
+                return waitFor(g_stream.positionStart(), .position_read);
             }
             // Read on once what is left cannot make a whole frame. A read may
             // split a frame, so that partial frame moves to the front of the
@@ -255,6 +280,12 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             g_carry = 0;
             g_state = .produce;
         },
+        .position_read => {
+            const rc = g_stream.result();
+            if (rc != 0) return fail("the audio service refused the position", rc);
+            say("play: wrote {d} frames, played {d}, in flight {d}", .{ g_frames_written, g_stream.played, g_stream.latency });
+            return waitFor(g_stream.closeStart(), .stream_closed);
+        },
         .stream_closed => {
             g_stream.release();
             if (g_fd >= 0) return waitFor(co.fsCloseStart(&g_fs, g_fd), .file_closed);
@@ -274,16 +305,20 @@ fn openStream(service: i32) i32 {
     return waitFor(g_stream.openStart(), .stream_opened);
 }
 
+/// The file's fill function: up to `want` frames of what has been read.
+fn fillFile(user: ?*anyopaque, stream: *audio.Stream, want: u32) callconv(.c) void {
+    _ = user;
+    const limit: usize = @as(usize, want) * stream.frame_bytes;
+    const n = stream.write(g_pending[0..@min(g_pending.len, limit)]);
+    g_frames_written += n / stream.frame_bytes;
+    g_pending = g_pending[n..];
+}
+
 /// Move whatever the source has into the ring.
 fn produce() void {
-    if (g_tone_hz != 0) return fillTone();
-    while (g_pending.len > 0) {
-        const n = g_stream.write(g_pending);
-        if (n == 0) break;
-        g_pending = g_pending[n..];
-    }
+    g_stream.render();
     // A trailing partial frame can never be played.
-    if (g_pending.len < g_stream.frame_bytes and (g_file_eof or g_data_left == 0)) g_pending = &.{};
+    if (g_tone_hz == 0 and g_pending.len < g_stream.frame_bytes and (g_file_eof or g_data_left == 0)) g_pending = &.{};
 }
 
 pub fn main() u8 {
@@ -296,6 +331,11 @@ pub fn main() u8 {
         if (std.mem.eql(u8, args[i], "--tone") and i + 1 < args.len) {
             i += 1;
             g_tone_hz = parseU32(args[i]) orelse return usage();
+        } else if (std.mem.eql(u8, args[i], "--volume") and i + 1 < args.len) {
+            i += 1;
+            const percent = parseU32(args[i]) orelse return usage();
+            if (percent > 100) return usage();
+            g_volume = percent * 65536 / 100;
         } else if (std.mem.eql(u8, args[i], "--ms") and i + 1 < args.len) {
             i += 1;
             ms = parseU32(args[i]) orelse return usage();

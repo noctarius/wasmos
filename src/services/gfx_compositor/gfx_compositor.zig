@@ -78,6 +78,7 @@
 //! left console content behind.  The compositor requests the switch to vt-0 once,
 //! when its first window appears, and never auto-switches again — moving between
 //! slots afterwards is a user action.
+const blit = @import("blit.zig");
 const c = @cImport({
     @cInclude("gfx_compositor_imports.h");
 });
@@ -2571,7 +2572,7 @@ fn draw_window_title_text(win: window_slot_t, clip: c.gfx_rect_t) void {
 }
 
 fn draw_window_buffer(win: window_slot_t, buf: buffer_slot_t, clip: c.gfx_rect_t) bool {
-    if (g_backbuffer_pixels == null) return false;
+    const backbuffer = g_backbuffer_pixels orelse return false;
     // Use the permanently-cached mapping set at buffer allocation.
     const src_pixels = buf.mapped_pixels orelse {
         if (GFX_TRACE) {
@@ -2579,62 +2580,25 @@ fn draw_window_buffer(win: window_slot_t, buf: buffer_slot_t, clip: c.gfx_rect_t
         }
         return false;
     };
-    const dst_pixels = g_backbuffer_pixels.?;
-    const dst_stride: usize = @intCast(g_fb_info.framebuffer_stride);
+    const buf_w: usize = @intCast(buf.width);
+    const buf_h: usize = @intCast(buf.height);
+    const cr = window_content_rect(win);
     // Some no-chrome overlay windows may intentionally leave pixels at zero.
     // When the caller opts in, treat those pixels as transparent passthrough
-    // instead of compositing opaque black.
-    const passthrough_zero = window_uses_zero_passthrough(win);
-    const cr = window_content_rect(win);
-    if (cr.w <= 0 or cr.h <= 0 or !rect_intersects(clip, cr)) return true;
-    const x0 = if (clip.x > cr.x) clip.x else cr.x;
-    const y0 = if (clip.y > cr.y) clip.y else cr.y;
-    const x1 = if (clip.x + clip.w < cr.x + cr.w) clip.x + clip.w else cr.x + cr.w;
-    const y1 = if (clip.y + clip.h < cr.y + cr.h) clip.y + clip.h else cr.y + cr.h;
-    if (x0 >= x1 or y0 >= y1) return true;
-
-    const sx0: usize = @intCast(x0 - cr.x);
-    const sy0: usize = @intCast(y0 - cr.y);
-    const w: usize = @intCast(x1 - x0);
-    const h: usize = @intCast(y1 - y0);
-    const buf_w: usize = @intCast(buf.width);
-    const fmt = g_fb_info.framebuffer_gop_pixel_format & 0xF;
-
-    if (fmt == 1) {
-        // Framebuffer is BGRX (format 1).  Client pixels are stored as
-        // 0xAARRGGBB — same byte layout as the framebuffer expects (BGRA).
-        var row: usize = 0;
-        while (row < h) : (row += 1) {
-            const sy = sy0 + row;
-            if (sy >= @as(usize, @intCast(buf.height))) break;
-            const src_row = src_pixels + sy * buf_w + sx0;
-            const dst_row = dst_pixels + (@as(usize, @intCast(y0)) + row) * dst_stride + @as(usize, @intCast(x0));
-            var col: usize = 0;
-            while (col < w) : (col += 1) {
-                const px = src_row[col];
-                if (passthrough_zero and px == 0) continue;
-                dst_row[col] = px | 0xFF000000;
-            }
-        }
-    } else {
-        // Format 0 (RGBX) or unknown: need R↔B swap.
-        var row: usize = 0;
-        while (row < h) : (row += 1) {
-            const sy = sy0 + row;
-            if (sy >= @as(usize, @intCast(buf.height))) break;
-            const src_row = src_pixels + sy * buf_w + sx0;
-            const dst_row = dst_pixels + (@as(usize, @intCast(y0)) + row) * dst_stride + @as(usize, @intCast(x0));
-            var col: usize = 0;
-            while (col < w) : (col += 1) {
-                const px = src_row[col];
-                if (passthrough_zero and px == 0) continue;
-                const b: u32 = px & 0xFF;
-                const g_ch: u32 = (px >> 8) & 0xFF;
-                const r: u32 = (px >> 16) & 0xFF;
-                dst_row[col] = 0xFF000000 | (b << 16) | (g_ch << 8) | r;
-            }
-        }
-    }
+    // instead of compositing opaque black. Framebuffer format 1 is BGRX, the
+    // byte layout of the clients' 0xAARRGGBB pixels; any other needs R<->B
+    // swapped.
+    blit.drawSurface(
+        src_pixels[0 .. buf_w * buf_h],
+        buf_w,
+        buf_h,
+        backbuffer[0 .. g_backbuffer_capacity_bytes / 4],
+        @intCast(g_fb_info.framebuffer_stride),
+        .{ .x = cr.x, .y = cr.y, .w = cr.w, .h = cr.h },
+        .{ .x = clip.x, .y = clip.y, .w = clip.w, .h = clip.h },
+        (g_fb_info.framebuffer_gop_pixel_format & 0xF) != 1,
+        window_uses_zero_passthrough(win),
+    );
     return true;
 }
 
@@ -2843,6 +2807,9 @@ fn handle_get_surface_spec(msg: *const c.nd_ipc_message_t) void {
     const width = g_windows[window_idx].width;
     const height = g_windows[window_idx].height;
     const stride_u64 = @as(u64, width) * 4;
+    // TODO(#481): the lent buffer is trusted to hold width x height pixels;
+    // the native API reports no borrowed buffer's size, so a smaller buffer
+    // is read past its mapping on the next composite.
     const bytes_u64 = stride_u64 * @as(u64, height);
     if (stride_u64 == 0 or bytes_u64 == 0 or bytes_u64 > 0xFFFF_FFFF) {
         reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
@@ -2905,6 +2872,9 @@ fn handle_attach_surface(msg: *const c.nd_ipc_message_t) void {
     const width = g_windows[window_idx].width;
     const height = g_windows[window_idx].height;
     const stride_u64 = @as(u64, width) * 4;
+    // TODO(#481): the lent buffer is trusted to hold width x height pixels;
+    // the native API reports no borrowed buffer's size, so a smaller buffer
+    // is read past its mapping on the next composite.
     const ptr_raw = api().xfer_buffer_map_borrowed.?(c.ND_BUFFER_KIND_XFER, buffer_id, borrow_id) orelse {
         reply_with_status(msg, c.WASMOS_ERR_GFX_IO, 0, 0, 0);
         return;

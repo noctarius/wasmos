@@ -210,3 +210,20 @@ void arch_pci_cfg_write32(uint16_t bdf, uint8_t reg, uint32_t value) {
         arch_mmio_write32(addr, value);
     }
 }
+
+/* ECAM maps every configuration byte, so a narrow store reaches exactly its
+ * bytes (ecam_address names the dword; the low bits are added here). */
+void arch_pci_cfg_write(uint16_t bdf, uint8_t reg, uint32_t width, uint32_t value) {
+    uintptr_t addr = ecam_address(bdf, reg);
+    if (!addr) {
+        return;
+    }
+    addr += reg & 3u;
+    if (width == 1u) {
+        arch_mmio_write8(addr, (uint8_t)value);
+    } else if (width == 2u) {
+        arch_mmio_write16(addr, (uint16_t)value);
+    } else {
+        arch_mmio_write32(addr, value);
+    }
+}

@@ -297,7 +297,7 @@ never waits on another process.
 | the RSDP | `acpi_rsdp_info` |
 | `map` / `unmap` of firmware memory | `phys_map`; mappings last for the life of the service and `unmap` is empty |
 | port I/O (`io_map`, `io_read*`, `io_write*`) | `io_in*` / `io_out*`, under `acpi.opregion` |
-| PCI configuration (`pci_device_open`, `pci_read*`, `pci_write*`) | `pci_config_read` / `pci_config_write`, under `pci.config` |
+| PCI configuration (`pci_device_open`, `pci_read*`, `pci_write*`) | `pci_config_read` / `pci_config_write_width`, under `pci.config` |
 | time (`get_nanoseconds_since_boot`, `stall`, `sleep`) | the scheduler tick (`sched_ticks`, 4 ms resolution); `io_wait` per microsecond, or a sleep where there is no port 0x80 (aarch64); a timed wait on a select set watching an endpoint nothing sends to, its deadline one tick longer than asked so the delay is never short |
 | allocation, logging | the service heap, `printf` |
 | locks, semaphores, thread id, interrupt masking | trivial implementations: uACPI runs on acpi-bus's one thread; a semaphore wait that finds no unit fails rather than blocks, since nothing else could signal it |
@@ -312,12 +312,11 @@ the kernel decides each access against the `acpi.opregion` deny-list
 ([Capability and Policy](10-capability-and-policy.md)), so AML cannot reach the
 PCI configuration mechanism, the interrupt and timer hardware, or a port a
 running driver has been granted. A PCI_Config region resolves its function from
-the device's `_ADR` and its root bus's `_SEG`/`_BBN`. `pci_config_read` and
-`pci_config_write` move whole dwords. A narrower read is sliced out of the
-enclosing dword; a byte or word write is refused, failing the method, because
-rewriting the enclosing dword would replay its other bytes and clear any
-write-one-to-clear bit among them (TODO(#483): native byte and word
-configuration writes).
+the device's `_ADR` and its root bus's `_SEG`/`_BBN`. `pci_config_read` moves
+whole dwords, and a narrower read is sliced out of the enclosing dword; every
+write goes out as one access of its own width (`pci_config_write_width`),
+never as a rewrite of the enclosing dword, which
+would replay its other bytes and clear any write-one-to-clear bit among them.
 Regions in any other space (EmbeddedControl, SMBus, GeneralPurposeIO, ...) have
 no handler, and a method that touches one fails.
 
@@ -354,6 +353,18 @@ its windows is the SPCR console's. acpi-bus owns the descriptor buffer and lends
 it to device-manager for reading, one slot per device; it therefore stays
 resident after `DEVMGR_ACPI_SCAN_DONE (0x905)`, because its exit would destroy
 the buffer while device-manager may still be reading descriptors from it.
+
+The scan is off the boot path. acpi-bus signals ready once it is started,
+before it evaluates anything, and device-manager's bring-up goes on to storage
+without waiting for the scan: the storage drivers are PCI devices, and AML
+evaluation takes as long as the firmware's methods and the machine make it.
+The records and `DEVMGR_ACPI_SCAN_DONE` arrive through the inventory drain,
+which runs on every pass of the bring-up and the idle loop alike, so the
+endpoint's queue never fills behind bring-up; each record is matched against
+the ACPI rules as it arrives (and again when the rules load). Because the AML
+now runs alongside live storage drivers, a SystemIO region over a port one of
+them holds is refused by the `acpi.opregion` deny-list, and the method that
+reads it fails ([Capability and Policy](10-capability-and-policy.md)).
 
 Device-manager records an ACPI device with `bus = 0xFF`, its windows in
 `bars[]` and its first I/O window's base in `io_port_base` (what `ATTR{io}`

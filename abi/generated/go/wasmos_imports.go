@@ -1318,3 +1318,15 @@ func XferBufferUnmapBorrow(a0 int32) int32
 // linear memory.
 //go:wasmimport wasmos acpi_rsdp_phys
 func AcpiRsdpPhys(a0 int32) int32
+
+// Write the low `width` bytes (1, 2 or 4) of `value` at register `reg` of
+// PCI function `bdf` as one access of that width, under the same
+// serialisation as pci_config_write. The other bytes of the dword are not
+// written, so a byte or word write leaves write-1-to-clear bits beside it
+// (a status register next to a control register) untouched, which a
+// read-modify-write of the dword would clear. Requires the pci.config
+// capability. Returns 0, WASMOS_ERR_KERNEL_NOT_AUTHORIZED, or WASMOS_INVAL
+// for a bdf above 0xFFFF, a width other than 1, 2 or 4, or a register above
+// 0xFF or not aligned to `width`.
+//go:wasmimport wasmos pci_config_write_width
+func PciConfigWriteWidth(a0 int32, a1 int32, a2 int32, a3 int32) int32

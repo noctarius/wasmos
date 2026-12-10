@@ -26,6 +26,17 @@ static uint8_t g_cfg[CFG_FUNCTIONS][256];
 static uint16_t g_bdfs[CFG_FUNCTIONS] = {BDF_DEV, BDF_BARE};
 static uint32_t g_address;
 static uint32_t g_writes;
+/* Which bytes of each function's space a data-port write reached. */
+static uint8_t g_touched[CFG_FUNCTIONS][256];
+
+static uint8_t* touched_of(uint16_t bdf) {
+    for (uint32_t i = 0; i < CFG_FUNCTIONS; ++i) {
+        if (g_bdfs[i] == bdf) {
+            return g_touched[i];
+        }
+    }
+    return 0;
+}
 
 static uint8_t* cfg_of(uint16_t bdf) {
     for (uint32_t i = 0; i < CFG_FUNCTIONS; ++i) {
@@ -44,8 +55,31 @@ void outl(uint16_t port, uint32_t value) {
     uint8_t* cfg = cfg_of((uint16_t)((g_address >> 8) & 0xFFFFu));
     if (port == 0xCFCu && (g_address & 0x80000000u) != 0u && cfg) {
         memcpy(&cfg[g_address & 0xFCu], &value, 4);
+        memset(&touched_of((uint16_t)((g_address >> 8) & 0xFFFFu))[g_address & 0xFCu], 1, 4);
         g_writes++;
     }
+}
+
+/* The data port's byte lanes: 0xCFC + n reaches byte n of the latched dword
+ * (PCI Local Bus 3.0 §3.2.2.3.2). */
+static void data_store(uint16_t port, const void* value, uint32_t width) {
+    uint16_t bdf = (uint16_t)((g_address >> 8) & 0xFFFFu);
+    uint8_t* cfg = cfg_of(bdf);
+    uint32_t lane = (uint32_t)port - 0xCFCu;
+    if (port < 0xCFCu || lane + width > 4u || (g_address & 0x80000000u) == 0u || !cfg) {
+        return;
+    }
+    memcpy(&cfg[(g_address & 0xFCu) + lane], value, width);
+    memset(&touched_of(bdf)[(g_address & 0xFCu) + lane], 1, width);
+    g_writes++;
+}
+
+void outb(uint16_t port, uint8_t value) {
+    data_store(port, &value, 1);
+}
+
+void outw(uint16_t port, uint16_t value) {
+    data_store(port, &value, 2);
 }
 
 uint32_t inl(uint16_t port) {
@@ -71,6 +105,7 @@ static uint32_t get32(const uint8_t* cfg, uint8_t reg) {
  * status register carrying a write-1-to-clear error bit. */
 static void reset_devices(void) {
     memset(g_cfg, 0, sizeof(g_cfg));
+    memset(g_touched, 0, sizeof(g_touched));
     g_writes = 0;
     uint8_t* dev = cfg_of(BDF_DEV);
     put32(dev, 0x00, 0x10051AF4u);               /* vendor 1AF4, device 1005 */
@@ -303,6 +338,70 @@ static int test_pci_config_reads_any_function_and_bad_requests_fail(void) {
     return 0;
 }
 
+/* A byte or word write reaches only its own bytes. The command register's
+ * status half carries write-1-to-clear bits (here the error bit at 0x2000), so
+ * a narrow write emulated as a dword read-modify-write would replay them and
+ * clear state nobody addressed (#483). */
+static int test_a_narrow_write_touches_only_its_bytes(void) {
+    reset_devices();
+    if (pci_config_write_width(BDF_DEV, 0x04, 1u, 0x05u) != 0) {
+        return __LINE__;
+    }
+    const uint8_t* dev = cfg_of(BDF_DEV);
+    const uint8_t* touched = touched_of(BDF_DEV);
+    if (dev[0x04] != 0x05u || touched[0x04] != 1u) {
+        return __LINE__; /* the byte write landed */
+    }
+    if (touched[0x05] || touched[0x06] || touched[0x07] || (get32(dev, 0x04) >> 16) != 0x2010u) {
+        return __LINE__; /* and nothing beside it, the status error bit included */
+    }
+    memset(g_touched, 0, sizeof(g_touched));
+    if (pci_config_write_width(BDF_DEV, 0x06, 2u, 0x2000u) != 0) {
+        return __LINE__;
+    }
+    if (touched[0x04] || touched[0x05] || !touched[0x06] || !touched[0x07] ||
+        (get32(dev, 0x04) & 0xFFFFu) != 0x0005u) {
+        return __LINE__; /* a word write at 0x06 reaches 0x06-0x07 only */
+    }
+    return 0;
+}
+
+/* Every byte lane of the data port reaches its own byte: an implementation
+ * that wrote every byte through lane 0, or rounded to the word, would land a
+ * write to 0x3D on 0x3C (Interrupt Line beside Interrupt Pin) and one to
+ * 0x3F on 0x3E. A width-4 write is the whole dword. */
+static int test_each_byte_lane_reaches_its_own_byte(void) {
+    reset_devices();
+    const uint8_t* dev = cfg_of(BDF_DEV);
+    const uint8_t* touched = touched_of(BDF_DEV);
+    if (pci_config_write_width(BDF_DEV, 0x3D, 1u, 0xA1u) != 0 ||
+        pci_config_write_width(BDF_DEV, 0x3F, 1u, 0xA3u) != 0) {
+        return __LINE__;
+    }
+    if (dev[0x3D] != 0xA1u || dev[0x3F] != 0xA3u || touched[0x3C] || touched[0x3E] ||
+        !touched[0x3D] || !touched[0x3F]) {
+        return __LINE__;
+    }
+    memset(g_touched, 0, sizeof(g_touched));
+    if (pci_config_write_width(BDF_DEV, 0x3C, 4u, 0x11223344u) != 0 ||
+        get32(dev, 0x3C) != 0x11223344u || !touched[0x3C] || !touched[0x3F]) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* Widths other than 1, 2 and 4, and a register not aligned to its width, are
+ * refused without an access. */
+static int test_a_misaligned_or_odd_width_write_is_refused(void) {
+    reset_devices();
+    if (pci_config_write_width(BDF_DEV, 0x05, 2u, 0u) == 0 ||
+        pci_config_write_width(BDF_DEV, 0x06, 4u, 0u) == 0 ||
+        pci_config_write_width(BDF_DEV, 0x04, 3u, 0u) == 0) {
+        return __LINE__;
+    }
+    return g_writes == 0u ? 0 : __LINE__;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_an_access_reaches_its_functions_register),
@@ -318,6 +417,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_driver_reads_its_own_function),
         WASMOS_TEST_CASE(test_a_driver_reads_no_other_function),
         WASMOS_TEST_CASE(test_pci_config_reads_any_function_and_bad_requests_fail),
+        WASMOS_TEST_CASE(test_a_narrow_write_touches_only_its_bytes),
+        WASMOS_TEST_CASE(test_a_misaligned_or_odd_width_write_is_refused),
+        WASMOS_TEST_CASE(test_each_byte_lane_reaches_its_own_byte),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

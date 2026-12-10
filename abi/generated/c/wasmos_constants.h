@@ -632,7 +632,7 @@ enum {
     WASMOS_CAP_SPAWN_GRANT = 8,
     /* svc.control: submit, kill and declare the boot set at the supervisor. */
     WASMOS_CAP_SVC_CONTROL = 9,
-    /* pci.config: read and write PCI configuration space (pci_config_read/pci_config_write). */
+    /* pci.config: read and write PCI configuration space (pci_config_read/pci_config_write/pci_config_write_width). */
     WASMOS_CAP_PCI_CONFIG = 10,
     /* rtc.efi: read and set the clock through UEFI runtime services (rtc_efi_get/rtc_efi_set). */
     WASMOS_CAP_RTC_EFI = 11,

@@ -1169,6 +1169,17 @@ extern int32_t wasmos_xfer_buffer_unmap_borrow(int32_t borrow_id) WASMOS_WASM_IM
  * linear memory.
  */
 extern int32_t wasmos_acpi_rsdp_phys(uint64_t* out) WASMOS_WASM_IMPORT("wasmos", "acpi_rsdp_phys");
+/* Write the low `width` bytes (1, 2 or 4) of `value` at register `reg` of
+ * PCI function `bdf` as one access of that width, under the same
+ * serialisation as pci_config_write. The other bytes of the dword are not
+ * written, so a byte or word write leaves write-1-to-clear bits beside it
+ * (a status register next to a control register) untouched, which a
+ * read-modify-write of the dword would clear. Requires the pci.config
+ * capability. Returns 0, WASMOS_ERR_KERNEL_NOT_AUTHORIZED, or WASMOS_INVAL
+ * for a bdf above 0xFFFF, a width other than 1, 2 or 4, or a register above
+ * 0xFF or not aligned to `width`.
+ */
+extern int32_t wasmos_pci_config_write_width(int32_t bdf, int32_t reg, int32_t value, int32_t width) WASMOS_WASM_IMPORT("wasmos", "pci_config_write_width");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */

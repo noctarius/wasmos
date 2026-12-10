@@ -1059,9 +1059,9 @@ linked feature documents for rationale and rollout plans.
   `system/keys/*.pem` read back as `*.PEM`, the keyring registers no key and
   the signed `gfx_smoke` and `calculator` are refused). On the WARP tree,
   COM1 input reaches the CLI (acpi-bus evaluates Bochs' DSDT with uACPI, so the
-  serial driver starts). The targets refuse wasm3 trees: there init misses
-  its 60 s `/boot` deadline, because device-manager waits for the interpreted
-  ACPI scan before storage (#476). Interactive sessions end with Ctrl-]. The macOS virgl QEMU
+  serial driver starts). The targets refuse wasm3 trees: a wasm3 guest is not
+  preempted, so acpi-bus's AML evaluation holds the CPU and init misses its
+  60 s `/boot` deadline. Interactive sessions end with Ctrl-]. The macOS virgl QEMU
   `fetch-qemu-gl` downloads is pinned in Kconfig the same way
   (`WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`).
 
@@ -2141,14 +2141,18 @@ linked feature documents for rationale and rollout plans.
   each present device (`_STA`) under its `_HID`/`_CID` with the resources its
   own `_CRS` returns; the byte scanner that took the first static `_CRS` within
   512 bytes of a `_HID` is gone. Operation regions: PCI_Config through
-  `pci_config_*` (acpi-bus declares `pci.config`), SystemIO under the new
+  `pci_config_read` and `pci_config_write_width`, which writes a byte or word
+  as one access of that width, so write-1-to-clear bits beside it survive
+  (#483; acpi-bus declares `pci.config`), SystemIO under the new
   `acpi.opregion` capability (kind 17; a kernel deny-list keeps AML off the PCI
   configuration ports, the PICs, PIT and ELCR, and every port another process
   holds), SystemMemory through `phys_map` (firmware ACPI memory only). The RSDP
   is named by the new `acpi_rsdp_phys` host call and read from the kernel's
-  preserved copy. acpi-bus signals ready before it enumerates; device-manager
-  still waits for the scan before storage (#476). The raw port host calls now
-  authorise every byte of a wide access. Baseline: QEMU x86_64 publishes the
+  preserved copy. acpi-bus signals ready before it enumerates, and
+  device-manager's bring-up goes on to storage without waiting for the scan;
+  the scan's end re-drives the ACPI rules (#476, tested by
+  `test_acpi_scan_off_boot_path`). Port accesses under `acpi.opregion` are
+  authorised byte by byte; `io.port` decides by the addressed port. Baseline: QEMU x86_64 publishes the
   same devices as before (COM1 only, per `_STA`); Bochs publishes the PS/2
   keyboard at 0x60/0x64 IRQ 1, the mouse IRQ 12, COM1 0x3F8 IRQ 4 and COM2
   0x2F8 IRQ 3; `test_acpi_enum` (method `_CRS`, `_STA` over PCI_Config, a

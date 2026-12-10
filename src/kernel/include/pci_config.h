@@ -20,6 +20,12 @@ uint32_t pci_config_read32(uint16_t bdf, uint8_t reg);
 /* Writes the dword at `reg`. */
 void pci_config_write32(uint16_t bdf, uint8_t reg, uint32_t value);
 
+/* Writes the low `width` bytes (1, 2 or 4) of `value` at `reg` as one access
+ * of that width, leaving the dword's other bytes unwritten (a status register
+ * beside a control register holds write-1-to-clear bits). Returns 0, or -1
+ * without an access for another width or a `reg` not aligned to `width`. */
+int pci_config_write_width(uint16_t bdf, uint8_t reg, uint32_t width, uint32_t value);
+
 /* Stops a function from reaching memory or raising interrupts on its own:
  * clears Bus Master Enable, sets INTx Disable, and clears the enable bit of its
  * MSI and MSI-X capabilities, then reads the command register back so the

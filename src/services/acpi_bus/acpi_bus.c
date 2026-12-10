@@ -4,7 +4,7 @@
  *
  * This file is the platform acpi_enum.c runs on: firmware memory through
  * phys_map, the RSDP through acpi_rsdp_phys / acpi_rsdp_info, PCI configuration
- * through pci_config_read / pci_config_write (pci.config), ports through
+ * through pci_config_read / pci_config_write_width (pci.config), ports through
  * io_in* / io_out* (acpi.opregion), and time through the scheduler tick.
  *
  * acpi-bus is the CLIENT of the inventory exchange, so it owns the descriptor
@@ -76,17 +76,20 @@ static int platform_pci_read32(void* ctx, uint32_t seg, uint32_t bdf, uint32_t r
     return wasmos_pci_config_read((int32_t)bdf, (int32_t)reg, out) == 0 ? 0 : -1;
 }
 
-/* pci_config_write moves whole dwords; a byte or word write is refused rather
- * than emulated, so the AML method issuing it fails instead of clearing
- * write-one-to-clear bits beside it.
- * TODO(#483): native byte and word configuration writes. */
+/* One access of the requested width (pci_config_write_width), so a byte or
+ * word write leaves the write-one-to-clear bits beside it untouched.
+ * TODO(#489): no ownership check, so AML can write a function a driver owns
+ * or one the reap retired, re-enabling what the quiesce disabled. */
 static int platform_pci_write(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t width,
                               uint32_t value) {
     (void)ctx;
-    if (seg != 0 || width != 4u) {
+    if (seg != 0) {
         return -1;
     }
-    return wasmos_pci_config_write((int32_t)bdf, (int32_t)reg, (int32_t)value) == 0 ? 0 : -1;
+    return wasmos_pci_config_write_width(
+               (int32_t)bdf, (int32_t)reg, (int32_t)value, (int32_t)width) == 0
+               ? 0
+               : -1;
 }
 
 static int platform_io_read(void* ctx, uint32_t port, uint32_t width, uint32_t* out) {
@@ -195,14 +198,19 @@ static int platform_publish(void* ctx, const wasmos_acpi_device_desc_t* desc) {
         (void)printf("[acpi-bus] descriptor write failed\n");
         return -1;
     }
-    (void)wasmos_ipc_send(st->devmgr_ep,
-                          st->src_ep,
-                          DEVMGR_PUBLISH_ACPI_DEVICE_DESC,
-                          st->req_id++,
-                          st->buffer_id,
-                          (int32_t)offset,
-                          (int32_t)sizeof(*desc),
-                          0);
+    int32_t rc = wasmos_ipc_send(st->devmgr_ep,
+                                 st->src_ep,
+                                 DEVMGR_PUBLISH_ACPI_DEVICE_DESC,
+                                 st->req_id++,
+                                 st->buffer_id,
+                                 (int32_t)offset,
+                                 (int32_t)sizeof(*desc),
+                                 0);
+    if (rc != 0) {
+        (void)printf(
+            "[acpi-bus] %s not published: inventory send refused (%d)\n", desc->hid, (int)rc);
+        return -1;
+    }
     st->published++;
     return 0;
 }
@@ -225,6 +233,28 @@ static int load_rsdp(acpi_bus_state_t* st) {
     }
     st->rsdp_len = len;
     return 0;
+}
+
+/* With the boot option debug.acpi_bus_delay_ms=<ms>, hold the scan that long
+ * after signalling ready, standing in for firmware whose AML takes that long to
+ * evaluate (tests/test_acpi_scan_off_boot_path.py). Absent or malformed: no
+ * delay. */
+static void debug_delay_scan(acpi_bus_state_t* st) {
+    static const char key[] = "debug.acpi_bus_delay_ms";
+    char value[16];
+    int32_t n = wasmos_env_get(key, (int32_t)(sizeof(key) - 1u), value, (int32_t)sizeof(value));
+    if (n <= 0) {
+        return;
+    }
+    uint64_t ms = 0;
+    for (int32_t i = 0; i < n && value[i] >= '0' && value[i] <= '9'; i++) {
+        ms = ms * 10u + (uint64_t)(value[i] - '0');
+    }
+    if (ms == 0) {
+        return;
+    }
+    (void)printf("[acpi-bus] debug: scan delayed %u ms\n", (unsigned)ms);
+    platform_sleep_ms(st, ms);
 }
 
 /* ---- Main entry point ---------------------------------------------------- */
@@ -258,6 +288,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
      * long as the firmware's methods and the machine make it, so it must not
      * stand between the spawn and its deadline. */
     wasmos_sys_notify_ready(proc_endpoint, st.src_ep);
+    debug_delay_scan(&st);
 
     /* One buffer, one slot per device, lent to device-manager for reading. */
     st.buffer_id = wasmos_xfer_buffer_acquire(
@@ -284,7 +315,11 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         (void)acpi_enumerate(&platform);
     }
 
-    (void)wasmos_ipc_send(st.devmgr_ep, st.src_ep, DEVMGR_ACPI_SCAN_DONE, st.req_id, 0, 0, 0, 0);
+    int32_t done_rc =
+        wasmos_ipc_send(st.devmgr_ep, st.src_ep, DEVMGR_ACPI_SCAN_DONE, st.req_id, 0, 0, 0, 0);
+    if (done_rc != 0) {
+        (void)printf("[acpi-bus] scan end not sent: inventory send refused (%d)\n", (int)done_rc);
+    }
     /* Resident from here on: nothing is served, and the process stays only so
      * the descriptor buffer outlives device-manager's reads of it. */
     for (;;) {

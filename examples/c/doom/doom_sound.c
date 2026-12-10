@@ -13,11 +13,14 @@
  * loop (doom_port.h), each sent from the previous one's answer. Until the
  * stream runs, sounds are tracked but nothing is mixed.
  *
- * Mixing: the engine calls Update once per frame; each call tops the ring up to
- * FILL_FRAMES (about three tics) from every active channel. The service takes
- * the ring at the card's pace, so how far ahead the ring is filled is the
- * latency, and a frame that arrives late plays silence (an underrun the service
- * counts), never a stall.
+ * Mixing is card-clocked: the stream is rendered through a renderer
+ * (wasmos_audio_renderer_t) on every AUDIO_IPC_SPACE the service sends, which
+ * the port's loop handles between frames and while it sleeps, and once more on
+ * each engine Update so a new sound starts without waiting for one. Each
+ * render tops the ring up to FILL_FRAMES (about three tics) from every active
+ * channel, so how far ahead the ring is filled is the latency, and a stream
+ * that runs dry plays silence (an underrun the service counts), never a
+ * stall.
  *
  * Sounds are mixed nearest-sample, as the original DMX library did, with
  * Doom's volume (0..127) and separation (0 left .. 254 right) per channel; the
@@ -84,6 +87,7 @@ static boolean g_use_sfx_prefix;
 static doom_channel_t g_channels[SOUND_CHANNELS];
 static wasmos_sys_svc_watch_t g_watch;
 static wasmos_audio_stream_t g_stream;
+static wasmos_audio_renderer_t g_renderer;
 static boolean g_first_effect_logged;
 static int32_t g_acc[MIX_CHUNK * 2];
 static int16_t g_out[MIX_CHUNK * 2];
@@ -106,6 +110,7 @@ static void sound_log(const char* what, int32_t code) {
 
 static void stream_failed(const char* what, int32_t code) {
     sound_log(what, code);
+    wasmos_audio_render_remove(&g_renderer, &g_stream);
     wasmos_audio_release(&g_stream);
     g_state = SND_OFF;
 }
@@ -129,6 +134,7 @@ static void on_started(void* user, const wasmos_ipc_message_t* msg) {
     }
     g_state = SND_RUNNING;
     printf("[doom] sound stream running\n");
+    wasmos_audio_render(&g_stream);
 }
 
 static void on_opened(void* user, const wasmos_ipc_message_t* msg) {
@@ -159,6 +165,8 @@ static void on_opened(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
+static void mix_into_ring(void* user, wasmos_audio_stream_t* stream, uint32_t want);
+
 /* "audio" is registered: lend it a ring and open the stream. */
 static void on_audio_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
     int32_t rc;
@@ -178,6 +186,11 @@ static void on_audio_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t en
         stream_failed("cannot set up the stream ring", rc);
         return;
     }
+    if (wasmos_audio_renderer_register(&g_renderer, doom_port_loop()) != 0) {
+        stream_failed("cannot take the space announcements", -1);
+        return;
+    }
+    wasmos_audio_render_add(&g_renderer, &g_stream, mix_into_ring, NULL, FILL_FRAMES);
     g_state = SND_OPENING;
     if (wasmos_sys_intent_send(doom_port_loop(),
                                endpoint,
@@ -224,13 +237,10 @@ static void mix_channel(doom_channel_t* ch, uint32_t frames) {
     }
 }
 
-static void mix_into_ring(void) {
-    uint32_t queued = wasmos_audio_queued(&g_stream) / FRAME_BYTES;
-    uint32_t room = wasmos_ringbuf_free(&g_stream.ring) / FRAME_BYTES;
-    uint32_t want = queued >= FILL_FRAMES ? 0u : FILL_FRAMES - queued;
-    if (want > room) {
-        want = room;
-    }
+/* The stream's fill function: `want` frames of every active channel, silence
+ * where none plays. */
+static void mix_into_ring(void* user, wasmos_audio_stream_t* stream, uint32_t want) {
+    (void)user;
     while (want > 0) {
         uint32_t frames = want < MIX_CHUNK ? want : MIX_CHUNK;
         memset(g_acc, 0, frames * 2u * sizeof(g_acc[0]));
@@ -243,7 +253,7 @@ static void mix_into_ring(void) {
             int32_t v = g_acc[i];
             g_out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
         }
-        (void)wasmos_audio_write(&g_stream, g_out, frames * FRAME_BYTES);
+        (void)wasmos_audio_write(stream, g_out, frames * FRAME_BYTES);
         want -= frames;
     }
 }
@@ -296,6 +306,7 @@ static boolean snd_init(boolean use_sfx_prefix) {
     memset(g_channels, 0, sizeof(g_channels));
     memset(&g_watch, 0, sizeof(g_watch));
     memset(&g_stream, 0, sizeof(g_stream));
+    memset(&g_renderer, 0, sizeof(g_renderer));
     g_stream.ring_bid = -1;
     g_stream.desc_bid = -1;
     g_state = SND_WATCH;
@@ -319,6 +330,7 @@ static void snd_shutdown(void) {
     if (g_state == SND_WATCH) {
         wasmos_sys_svc_watch_stop(&g_watch);
     }
+    wasmos_audio_render_remove(&g_renderer, &g_stream);
     wasmos_audio_release(&g_stream);
     g_state = SND_OFF;
 }
@@ -337,7 +349,7 @@ static void snd_update(void) {
         wasmos_sys_svc_watch_set_expire(doom_port_watches());
     }
     if (g_state == SND_RUNNING) {
-        mix_into_ring();
+        wasmos_audio_render(&g_stream);
     }
 }
 

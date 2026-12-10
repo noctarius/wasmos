@@ -575,3 +575,4 @@ domains:
       - { name: BAD_STATE,          description: "the request is not valid in the stream's current state" }
       - { name: BUSY,               description: "the device already has an open stream" }
       - { name: DEVICE_ERROR,       description: "the sound card refused or failed the operation" }
+      - { name: BAD_VOLUME,         description: "a volume is outside 0..65536 (Q16)" }

@@ -33,12 +33,13 @@ Cards, in implementation order:
 ### Scope and Non-Goals
 
 - **In scope:** PCM playback, several concurrent client streams, software
-  mixing and format conversion, a software master volume, card hot-restart
-  (a driver that ends and is restarted by its supervisor).
-- **Later:** capture (the same shape with the data direction reversed),
-  per-stream volume, latency and position queries, more than one output
-  device at once.
-- **Not in scope:** compressed formats, hardware mixing, ISA sound cards
+  mixing and format conversion, per-stream and master software volumes,
+  position and latency queries, card hot-restart (a driver that ends and is
+  restarted by its supervisor).
+- **Later:** capture (the same shape with the data direction reversed), more
+  than one output device at once.
+- **Not in scope:** compressed formats and synthesis in the service (both
+  happen above it, see "Music"), hardware mixing, ISA sound cards
   (SB16 needs an 8237 ISA-DMA mediator and boundary-constrained buffers below
   16 MiB; it is not planned).
 
@@ -74,7 +75,8 @@ VRA is fixed at 48 kHz). Drivers never convert; they reject any other format.
 The service accepts client streams in U8 or S16LE, mono or stereo, at
 8 000-48 000 Hz, and converts each to the canonical format before mixing:
 widening, channel duplication, then linear resampling. Mixing sums samples in
-32 bits and saturates to 16; the master volume scales the mix.
+32 bits and saturates to 16. Each stream's own volume scales its samples as
+they are added; the master volume scales the mix.
 
 ---
 
@@ -141,6 +143,8 @@ All requests follow the system IPC rules:
 | `AUDIO_IPC_STOP_REQ` | app → service | `arg0` stream id | `RESP` |
 | `AUDIO_IPC_CLOSE_REQ` | app → service | `arg0` stream id | `RESP` |
 | `AUDIO_IPC_SET_VOLUME_REQ` | app → service | `arg0` master volume, 0..65536 (Q16) | `RESP` |
+| `AUDIO_IPC_SET_STREAM_VOLUME_REQ` | app → service | `arg0` stream id, `arg1` volume, 0..65536 (Q16) | `RESP` |
+| `AUDIO_IPC_POSITION_REQ` | app → service | `arg0` stream id | `RESP`: `arg1` frames played, `arg2` latency frames (see "Position and Latency") |
 | `AUDIO_IPC_SPACE` | service → app | `arg0` stream id | notification, no answer |
 
 ```c
@@ -157,7 +161,8 @@ typedef struct __attribute__((packed)) {
 } audio_stream_open_v1_t;
 ```
 
-A stream belongs to the endpoint that opened it; any other caller is refused.
+A stream belongs to the endpoint that opened it; any other caller is refused,
+including for its volume and position.
 The service closes every stream of an endpoint whose owner ends.
 
 #### The `pcm` protocol (service ↔ driver)
@@ -218,6 +223,44 @@ and does not hold up any other stream. Underruns are visible, never fatal.
 **Latency** is the device ring fill plus the periods queued on the card: with
 10 ms periods, two periods of fill and two queued on the device, about 40 ms.
 
+#### Position and Latency
+
+The service counts **device frames**, every output frame it has written to a
+device stream since it started. Each mix pass writes a run of device frames,
+and a client stream fills a prefix of that run (it contributes until its ring
+runs dry). The service records, per stream, the frames it mixed and the device
+frame just after its last one.
+
+- The card's **played position** is the device frames written less those in
+  flight: the device ring's fill plus the periods queued on the card while the
+  device stream is started. It never moves back. A device stream that is
+  dropped takes its in-flight frames with it; they count as played.
+- A stream's **frames played** are its mixed frames less those after the
+  played position, converted to the stream's own rate by the resampler's step.
+  The count is exact while the stream contributes without a gap; one that ran
+  dry and resumed within the in-flight window reads short by the gap until the
+  card has played past it. It is free-running and wraps at 2^32.
+- **Latency frames** are the in-flight frames at the stream's rate: how long a
+  frame the service takes now waits before the card plays it. The client adds
+  what its own ring still holds.
+
+A media player's clock is `played`; a producer that needs to know when a
+frame it writes now will be heard adds `latency` and its ring's fill.
+
+#### Card-clocked Rendering
+
+Both client bindings carry a **renderer** (`audio.Renderer` in Zig,
+`wasmos_audio_renderer_t` in C): it owns the app loop's `AUDIO_IPC_SPACE`
+handler and, on each announcement, asks the stream's fill function for exactly
+the frames that fit below the stream's fill target (and in its ring). Anything
+with its own timeline -- a synthesizer, a decoder, a game's mixer -- renders
+this way, so its production follows the frames the card has played rather than
+the app's frame rate, which under emulation is far slower than real time. The
+service announces space only after taking data, so the producer renders once
+itself after `START`, and again whenever it has data after rendering none. A
+loop has one handler per message type: an app with several streams on one loop
+adds them all to one renderer.
+
 ---
 
 ### Discovery, Devices and Restart
@@ -256,6 +299,7 @@ One error domain, `audio`, serves both protocols:
 | `BAD_STATE` | the request is not valid in the stream's state |
 | `BUSY` | the device already has an open stream |
 | `DEVICE_ERROR` | the card refused or failed the operation |
+| `BAD_VOLUME` | a volume is outside 0..65536 (Q16) |
 
 ### Opcode Allocation
 
@@ -321,8 +365,9 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | `pcm` protocol, driver side | `src/drivers/sound/pcm_server.zig`: descriptor and ring authentication, ownership, the open/start/stop/close sequence, closing for an ended owner; each driver is a `Backend` of it |
 | virtio-snd driver | `src/drivers/sound/virtio_snd/`, spawned by the device-manager rule for `1AF4:1059` |
 | AC'97 driver | `src/drivers/sound/ac97/`, spawned by the x86_64 rule for `8086:2415` |
-| `play` | `src/utils/play/`; ships `/boot/system/sounds/tone880.wav` |
-| Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`; music is not played |
+| Renderer and requests (C) | `src/libsys/wasm/include/wasmos/audio_client.h`, the C face of `audio.zig` |
+| `play` | `src/utils/play/`; `--volume` sets the stream's own volume, the tone is rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
+| Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`, rendered on space; music is not played |
 
 - **Whole periods only reach the card.** A driver takes only whole frames
   from the device ring and fills the rest of a short period with silence.
@@ -366,6 +411,34 @@ repeated frame is a content error the length check catches. Host unit tests
 heard: audible sound in both channels of the recording once the port logs its
 first effect.
 
+### Music
+
+Compressed audio and scores become PCM above the audio service; the service
+only ever sees PCM streams. Two kinds of source exist:
+
+- **Decoders** turn a compressed file (Ogg Vorbis, MP3, FLAC) into PCM. They
+  run in the app that plays the file, which streams the decoded frames through
+  its own audio stream, rendered on space.
+- **Sequencing and synthesis** turn a score into PCM. General MIDI goes to the
+  **`midi` service** (class `midi`): a SoundFont synthesizer and a MIDI file
+  sequencer, itself an audio-service client with one stream per song. Its
+  sequencer advances by the frames it renders, never by wall time, so the
+  score keeps time with the card. An app hands it a song in a buffer it owns
+  and controls playback (play, stop, pause, resume, loop, volume) by request.
+  An app that synthesizes its own way -- Doom's OPL emulation -- renders into
+  its own stream like a decoder.
+
+```
+ app (decoder, or its own synthesizer) ──── PCM stream ───┐
+ app ── song + control ──▶ midi service ── PCM stream ──┤
+                                                         ▼
+                                                 audio service ──▶ pcm driver
+```
+
+Every music source is an ordinary audio-service client: it renders on
+`AUDIO_IPC_SPACE`, sets its stream's own volume, and reads `played` for a
+position.
+
 ### Guardrails
 
 - The client of each hop owns that hop's ring; the server maps it borrowed.
@@ -373,5 +446,7 @@ first effect.
 - Drivers see only the canonical format; conversion and mixing are the
   service's.
 - The card's period events drive everything; nothing busy-waits or polls.
+- Sources with a timeline render on `AUDIO_IPC_SPACE`, never per app frame or
+  by a timer.
 - A ring dies with its owner; a producer that needs its tail played waits for
   `read == write`.

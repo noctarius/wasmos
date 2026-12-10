@@ -21,6 +21,14 @@
 //! client starts and stops after IDLE_STOP_PERIODS periods with no started
 //! client, so an idle system takes no period interrupts.
 //!
+//! Position
+//! --------
+//! Device frames are counted from the service's start (`g_written`). Each
+//! stream records which of them it filled (mix.Position); the card's played
+//! position is what was written less what is still in flight -- the device
+//! ring's fill plus the periods queued on the card -- and that in-flight span
+//! is also the latency a POSITION answer reports.
+//!
 //! Every request is answered without waiting: client requests from state the
 //! service holds (an OPEN that arrives while the device stream is being found
 //! or opened is answered when it is), driver and process-manager requests as
@@ -113,6 +121,8 @@ const Client = struct {
     stage_len: usize = 0,
     /// Bytes taken from the ring during the current mix pass.
     took: u32 = 0,
+    /// Which device frames this stream filled.
+    position: mix.Position = .{},
 };
 
 /// Client records live in the module heap: a bump region above live data,
@@ -224,6 +234,32 @@ const Device = struct {
 };
 
 var g_dev: Device = .{};
+
+/// Device frames mixed since the service started, across every device stream.
+var g_written: u64 = 0;
+/// The card's played position, never moving back.
+var g_played_max: u64 = 0;
+
+/// Device frames written but not yet heard: the device ring's fill, plus the
+/// periods queued on the card while it is started. A device stream that is
+/// dropped takes what it held with it, and those frames count as played.
+fn inFlight() u64 {
+    var frames: u64 = switch (g_dev.state) {
+        .none, .opening => 0,
+        else => g_dev.ring.used() / driver.PCM_FRAME_BYTES,
+    };
+    if (g_dev.state == .starting or g_dev.state == .running or g_dev.state == .stopping) {
+        frames += DEVICE_PERIODS * (g_dev.period_bytes / driver.PCM_FRAME_BYTES);
+    }
+    return @min(frames, g_written);
+}
+
+/// The device position the card has played up to.
+fn devicePlayed() u64 {
+    const at = g_written - inFlight();
+    if (at > g_played_max) g_played_max = at;
+    return g_played_max;
+}
 
 /// The one request on the driver, if any. Its answer is matched in onMessage
 /// by the driver's endpoint and this id -- not through a loop intent, which
@@ -410,7 +446,8 @@ fn onLookup(msg: *const co.IpcMessage) void {
 var g_acc: [MIX_FRAMES * 2]i32 = undefined;
 var g_out: [MIX_FRAMES * driver.PCM_FRAME_BYTES]u8 = undefined;
 
-/// Mix up to `frames` output frames of client `c` into g_acc; returns how many.
+/// Mix up to `frames` output frames of client `c` into g_acc, from the start
+/// of the pass; returns how many.
 ///
 /// A byte taken from a client ring is one the client may consider played:
 /// a client closes once `read` reaches `write`, and its stream goes with it.
@@ -419,7 +456,7 @@ var g_out: [MIX_FRAMES * driver.PCM_FRAME_BYTES]u8 = undefined;
 /// never a read-ahead that a close would throw away. A closing stream has no
 /// ring left; its stage and the converter's held frame are played out, then
 /// it is marked drained.
-fn pull(c: *Client, frames: usize) void {
+fn pull(c: *Client, frames: usize) usize {
     var done: usize = 0;
     while (done < frames) {
         if (c.stage_pos == c.stage_len) {
@@ -442,8 +479,10 @@ fn pull(c: *Client, frames: usize) void {
     }
     if (c.closing and done < frames) {
         const r = c.conv.flush(g_acc[2 * done ..], frames - done);
+        done += r.produced;
         if (r.done) c.drained = true;
     }
+    return done;
 }
 
 /// Fill the device ring up to TARGET_PERIODS periods from every started
@@ -464,10 +503,11 @@ fn mixAhead() void {
         @memset(g_acc[0 .. 2 * frames], 0);
         it = g_clients;
         while (it) |c| : (it = c.next) {
-            if (c.started and !c.drained) pull(c, frames);
+            if (c.started and !c.drained) c.position.record(g_written, pull(c, frames));
         }
         mix.finish(g_acc[0 .. 2 * frames], &g_out, frames, g_volume);
         _ = g_dev.ring.write(g_out[0 .. frames * driver.PCM_FRAME_BYTES]);
+        g_written += frames;
     }
     it = g_clients;
     while (it) |c| {
@@ -601,10 +641,34 @@ fn handleClose(msg: *const co.IpcMessage) void {
     }
 }
 
+fn validVolume(v: i32) bool {
+    return v >= 0 and v <= @as(i32, @intCast(mix.UNITY));
+}
+
 fn handleSetVolume(msg: *const co.IpcMessage) void {
-    if (msg.arg0 < 0 or msg.arg0 > @as(i32, @intCast(mix.UNITY))) return refuse(msg, status.WASMOS_ERR_AUDIO_BAD_DESCRIPTOR);
+    if (!validVolume(msg.arg0)) return refuse(msg, status.WASMOS_ERR_AUDIO_BAD_VOLUME);
     g_volume = @intCast(msg.arg0);
     reply(msg, 0, 0);
+}
+
+/// SET_STREAM_VOLUME: the stream's own volume, applied as it is mixed, so it
+/// is heard from the next frames the service takes; frames already in the
+/// device ring keep the volume they were mixed at.
+fn handleSetStreamVolume(msg: *const co.IpcMessage) void {
+    const c = ownStream(msg) orelse return;
+    if (!validVolume(msg.arg1)) return refuse(msg, status.WASMOS_ERR_AUDIO_BAD_VOLUME);
+    c.conv.gain = @intCast(msg.arg1);
+    reply(msg, 0, 0);
+}
+
+/// POSITION: the stream's frames the card has played and the frames in flight
+/// between the service and the card, both at the stream's rate. The client's
+/// own ring is not counted: the client knows what it still holds.
+fn handlePosition(msg: *const co.IpcMessage) void {
+    const c = ownStream(msg) orelse return;
+    const played = mix.streamFrames(c.position.played(devicePlayed()), c.conv.step);
+    const latency = mix.streamFrames(inFlight(), c.conv.step);
+    reply(msg, @bitCast(@as(u32, @truncate(played))), @intCast(@min(latency, 0x7fff_ffff)));
 }
 
 /// A peer ended: `arg0` names its endpoint. Close the streams it owned; if it
@@ -649,6 +713,8 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.AUDIO_IPC_STOP_REQ => handleStop(msg),
         op.AUDIO_IPC_CLOSE_REQ => handleClose(msg),
         op.AUDIO_IPC_SET_VOLUME_REQ => handleSetVolume(msg),
+        op.AUDIO_IPC_SET_STREAM_VOLUME_REQ => handleSetStreamVolume(msg),
+        op.AUDIO_IPC_POSITION_REQ => handlePosition(msg),
         op.PCM_IPC_PERIOD => onPeriod(msg),
         op.PCM_IPC_RESP, op.PCM_IPC_ERROR => onDeviceAnswer(msg),
         op.SVC_IPC_LOOKUP_CLASS_RESP => onLookup(msg),

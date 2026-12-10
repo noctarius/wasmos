@@ -1620,9 +1620,18 @@ enum {
     AUDIO_IPC_CLOSE_REQ = 0x1303,
     /* Set the master volume to arg0, 0..65536 (Q16, 65536 = unity). */
     AUDIO_IPC_SET_VOLUME_REQ = 0x1304,
+    /* Set stream arg0's own volume to arg1, 0..65536 (Q16, 65536 = unity), applied before the master volume. */
+    AUDIO_IPC_SET_STREAM_VOLUME_REQ = 0x1305,
+    /* Ask how far stream arg0 has played. The answer is AUDIO_IPC_RESP with
+     * arg1 = frames of the stream the card has played and arg2 = frames
+     * between the service and the speaker (device ring fill plus the
+     * periods queued on the card), both at the stream's own rate; arg1 is
+     * free-running and wraps at 2^32.
+     */
+    AUDIO_IPC_POSITION_REQ = 0x1306,
     /* Service -> app: stream arg0's ring has room again; the producer writes more. */
     AUDIO_IPC_SPACE = 0x1340,
-    /* arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. */
+    /* arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes; POSITION adds arg1 = frames played, arg2 = latency frames. */
     AUDIO_IPC_RESP = 0x1380,
     /* arg0 = packed WASMOS_ERR_AUDIO_* code. */
     AUDIO_IPC_ERROR = 0x13FF,
@@ -2077,6 +2086,8 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1302: return "AUDIO_IPC_STOP_REQ";
         case 0x1303: return "AUDIO_IPC_CLOSE_REQ";
         case 0x1304: return "AUDIO_IPC_SET_VOLUME_REQ";
+        case 0x1305: return "AUDIO_IPC_SET_STREAM_VOLUME_REQ";
+        case 0x1306: return "AUDIO_IPC_POSITION_REQ";
         case 0x1340: return "AUDIO_IPC_SPACE";
         case 0x1380: return "AUDIO_IPC_RESP";
         case 0x13FF: return "AUDIO_IPC_ERROR";

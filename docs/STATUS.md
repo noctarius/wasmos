@@ -2130,7 +2130,13 @@ linked feature documents for rationale and rollout plans.
   `pcm_server.zig`, and the same recording test runs over each card. Doom plays
   its sound effects through the service (`examples/c/doom/doom_sound.c`,
   doomgeneric's `DG_sound_module`, the first user of the C client header);
-  music is not played. Intel HDA and capture are open (#452, #454).
+  music is not played. Streams carry their own Q16 volume
+  (`AUDIO_IPC_SET_STREAM_VOLUME_REQ`) and answer a position query
+  (`AUDIO_IPC_POSITION_REQ`: frames the card played, frames in flight); both
+  client bindings render on `AUDIO_IPC_SPACE` through a renderer, which `play
+  --tone` and Doom's effects use. `play --volume <percent>` and the position
+  report before close are covered by the recording test. Intel HDA and capture
+  are open (#452, #454); music is planned (#463-#467).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

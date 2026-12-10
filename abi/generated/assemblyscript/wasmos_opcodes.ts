@@ -1453,9 +1453,17 @@ export const AUDIO_IPC_STOP_REQ: i32 = 0x1302;
 export const AUDIO_IPC_CLOSE_REQ: i32 = 0x1303;
 // Set the master volume to arg0, 0..65536 (Q16, 65536 = unity).
 export const AUDIO_IPC_SET_VOLUME_REQ: i32 = 0x1304;
+// Set stream arg0's own volume to arg1, 0..65536 (Q16, 65536 = unity), applied before the master volume.
+export const AUDIO_IPC_SET_STREAM_VOLUME_REQ: i32 = 0x1305;
+// Ask how far stream arg0 has played. The answer is AUDIO_IPC_RESP with
+// arg1 = frames of the stream the card has played and arg2 = frames
+// between the service and the speaker (device ring fill plus the
+// periods queued on the card), both at the stream's own rate; arg1 is
+// free-running and wraps at 2^32.
+export const AUDIO_IPC_POSITION_REQ: i32 = 0x1306;
 // Service -> app: stream arg0's ring has room again; the producer writes more.
 export const AUDIO_IPC_SPACE: i32 = 0x1340;
-// arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes.
+// arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes; POSITION adds arg1 = frames played, arg2 = latency frames.
 export const AUDIO_IPC_RESP: i32 = 0x1380;
 // arg0 = packed WASMOS_ERR_AUDIO_* code.
 export const AUDIO_IPC_ERROR: i32 = 0x13FF;

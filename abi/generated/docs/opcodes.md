@@ -421,8 +421,10 @@ endpoint-scoped and may repeat across subsystems.
 | `AUDIO_IPC_STOP_REQ` | 0x1302 | req | Stop playing stream arg0; its ring keeps what was not played. |
 | `AUDIO_IPC_CLOSE_REQ` | 0x1303 | req | Close stream arg0; the service stops reading its ring. |
 | `AUDIO_IPC_SET_VOLUME_REQ` | 0x1304 | req | Set the master volume to arg0, 0..65536 (Q16, 65536 = unity). |
+| `AUDIO_IPC_SET_STREAM_VOLUME_REQ` | 0x1305 | req | Set stream arg0's own volume to arg1, 0..65536 (Q16, 65536 = unity), applied before the master volume. |
+| `AUDIO_IPC_POSITION_REQ` | 0x1306 | req | Ask how far stream arg0 has played. The answer is AUDIO_IPC_RESP with arg1 = frames of the stream the card has played and arg2 = frames between the service and the speaker (device ring fill plus the periods queued on the card), both at the stream's own rate; arg1 is free-running and wraps at 2^32.  |
 | `AUDIO_IPC_SPACE` | 0x1340 | notify | Service -> app: stream arg0's ring has room again; the producer writes more. |
-| `AUDIO_IPC_RESP` | 0x1380 | resp | arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. |
+| `AUDIO_IPC_RESP` | 0x1380 | resp | arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes; POSITION adds arg1 = frames played, arg2 = latency frames. |
 | `AUDIO_IPC_ERROR` | 0x13FF | error | arg0 = packed WASMOS_ERR_AUDIO_* code. |
 
 ## pcm (0x1400–0x14FF)

@@ -838,16 +838,17 @@ static int nd_framebuffer_pixel(uint32_t x, uint32_t y, uint32_t color) {
     return framebuffer_put_pixel(x, y, color);
 }
 
-/* WASMOS_ERR_NONE when the caller may touch the port, otherwise the code naming
- * which check refused it. The two failures are distinct -- there being no
+/* WASMOS_ERR_NONE when the caller may touch every byte of a `width`-byte access
+ * at `port`, otherwise the code naming which check refused it. The two failures
+ * are distinct -- there being no
  * current process is not a policy decision -- and the wasm shims separate them,
  * so this side does too. */
-static wasmos_error_code_t nd_io_check(uint16_t port) {
+static wasmos_error_code_t nd_io_check(uint16_t port, uint32_t width) {
     process_t* proc = process_get(process_current_pid());
     if (!proc) {
         return WASMOS_ERR_KERNEL_NO_CALLER;
     }
-    if (policy_authorize(proc->context_id, POLICY_ACTION_IO_PORT, port) != 0) {
+    if (policy_authorize_io(proc->context_id, port, width) != 0) {
         return WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     return WASMOS_ERR_NONE;
@@ -860,7 +861,7 @@ static int nd_io_in8(uint16_t port, uint8_t* out) {
     if (!out) {
         return WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-    wasmos_error_code_t rc = nd_io_check(port);
+    wasmos_error_code_t rc = nd_io_check(port, 1u);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -871,7 +872,7 @@ static int nd_io_in16(uint16_t port, uint16_t* out) {
     if (!out) {
         return WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-    wasmos_error_code_t rc = nd_io_check(port);
+    wasmos_error_code_t rc = nd_io_check(port, 2u);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -879,7 +880,7 @@ static int nd_io_in16(uint16_t port, uint16_t* out) {
 }
 
 static int nd_io_out8(uint16_t port, uint8_t val) {
-    wasmos_error_code_t rc = nd_io_check(port);
+    wasmos_error_code_t rc = nd_io_check(port, 1u);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -887,7 +888,7 @@ static int nd_io_out8(uint16_t port, uint8_t val) {
 }
 
 static int nd_io_out16(uint16_t port, uint16_t val) {
-    wasmos_error_code_t rc = nd_io_check(port);
+    wasmos_error_code_t rc = nd_io_check(port, 2u);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }

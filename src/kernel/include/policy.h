@@ -25,6 +25,13 @@ typedef enum {
  * IRQ_ROUTE additionally consults the kernel's own line policy. */
 int policy_authorize(uint32_t context_id, policy_action_t action, uint32_t arg0);
 
+/* POLICY_ACTION_IO_PORT for an access of `width` bytes (1, 2 or 4) at `port`:
+ * 0 only when every byte it touches is allowed, -1 otherwise, also for another
+ * width or an access past port 0xFFFF.  Every port host call authorizes
+ * through this, so a wide access cannot reach past a window's last byte or
+ * into a denied port. */
+int policy_authorize_io(uint32_t context_id, uint32_t port, uint32_t width);
+
 /* Like policy_authorize but terminates the calling process on denial.
  * Use at all capability-gated syscall entry points (both WASM and native).
  * Only returns to the caller if the process could not be killed for some reason,

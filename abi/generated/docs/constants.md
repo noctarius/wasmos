@@ -537,3 +537,4 @@ the kernel's capability_kind_t takes the same values.
 | `WASMOS_CAP_KEYRING_REGISTER` | 14 | keyring.register: register a trusted package-signing key with the kernel (the keyring service). |
 | `WASMOS_CAP_KEYRING_ADMIN` | 15 | keyring.admin: change what the keyring trusts -- add a publisher key, allow a package to start anyway (the trust utility, the console shell). |
 | `WASMOS_CAP_FS_INSPECT` | 16 | fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell). |
+| `WASMOS_CAP_ACPI_OPREGION` | 17 | acpi.opregion: port I/O for AML SystemIO operation regions, on any port outside the kernel's deny-list (acpi-bus; docs/architecture/10). |

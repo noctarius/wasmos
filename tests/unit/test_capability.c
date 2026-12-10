@@ -426,8 +426,102 @@ static int test_the_requester_mask_is_what_the_context_holds(void) {
     return 0;
 }
 
+#define ACPI 9u
+
+/* The acpi-bus context: acpi.opregion, and the spawn profile device-manager
+ * gives it, which grants no usable window. */
+static int install_acpi_context(void) {
+    const capability_region_t none[1] = {{WASMOS_REGION_GRANT_IO, 1, 0x0000, 0}};
+    if (grant(ACPI, "acpi.opregion") != 0) {
+        return -1;
+    }
+    return capability_set_spawn_profile(ACPI, DEVMGR_CAP_IO_PORT, 1, none, 0, 0, 0, 0, 0, 0);
+}
+
+/* acpi.opregion reaches the ports AML operation regions name, outside any
+ * window granted ahead of evaluation: the PM control block, a Super-I/O
+ * index port. */
+static int test_acpi_opregion_reaches_ports_outside_the_deny_list(void) {
+    capability_init();
+    if (install_acpi_context() != 0) {
+        return __LINE__;
+    }
+    if (!capability_has(ACPI, CAP_ACPI_OPREGION)) {
+        return __LINE__;
+    }
+    if (!capability_acpi_opregion_port_allowed(ACPI, 0xB004) ||
+        !capability_acpi_opregion_port_allowed(ACPI, 0x2E) ||
+        !capability_acpi_opregion_port_allowed(ACPI, 0x2F)) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* The deny-list (docs/architecture/10, "CAP_ACPI_OPREGION"): the PCI
+ * configuration mechanism, the PICs, the PIT and the ELCR, each to its last
+ * byte and not one port beyond. */
+static int test_acpi_opregion_never_reaches_the_kernels_hardware(void) {
+    static const uint16_t denied[] = {
+        0xCF8, 0xCFB, 0xCFC, 0xCFF, 0x20, 0x21, 0xA0, 0xA1, 0x40, 0x43, 0x4D0, 0x4D1};
+    static const uint16_t allowed[] = {
+        0xCF7, 0xD00, 0x1F, 0x22, 0x9F, 0xA2, 0x3F, 0x44, 0x4CF, 0x4D2};
+    capability_init();
+    if (install_acpi_context() != 0) {
+        return __LINE__;
+    }
+    for (uint32_t i = 0; i < sizeof(denied) / sizeof(denied[0]); ++i) {
+        if (capability_acpi_opregion_port_allowed(ACPI, denied[i])) {
+            return __LINE__;
+        }
+    }
+    for (uint32_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i) {
+        if (!capability_acpi_opregion_port_allowed(ACPI, allowed[i])) {
+            return __LINE__;
+        }
+    }
+    return 0;
+}
+
+/* A port inside a window another process has been granted is out of reach
+ * while that process holds it, and back in reach once it is released: AML
+ * cannot reach behind a running driver. */
+static int test_acpi_opregion_never_reaches_a_drivers_window(void) {
+    const capability_region_t com1[1] = {{WASMOS_REGION_GRANT_IO, 8, 0x3F8, 0}};
+    capability_init();
+    if (install_acpi_context() != 0 ||
+        capability_set_spawn_profile(DRIVER, DEVMGR_CAP_IO_PORT, 1, com1, 0, 0, 0, 0, 0, 0) != 0) {
+        return __LINE__;
+    }
+    if (capability_acpi_opregion_port_allowed(ACPI, 0x3F8) ||
+        capability_acpi_opregion_port_allowed(ACPI, 0x3FF)) {
+        return __LINE__;
+    }
+    if (!capability_acpi_opregion_port_allowed(ACPI, 0x3F7) ||
+        !capability_acpi_opregion_port_allowed(ACPI, 0x400)) {
+        return __LINE__;
+    }
+    capability_release_context(DRIVER);
+    if (!capability_acpi_opregion_port_allowed(ACPI, 0x3F8)) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* Without the capability, no port is reachable this way, however unclaimed. */
+static int test_acpi_opregion_needs_the_capability(void) {
+    capability_init();
+    if (capability_acpi_opregion_port_allowed(DRIVER, 0xB004)) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_acpi_opregion_reaches_ports_outside_the_deny_list),
+        WASMOS_TEST_CASE(test_acpi_opregion_never_reaches_the_kernels_hardware),
+        WASMOS_TEST_CASE(test_acpi_opregion_never_reaches_a_drivers_window),
+        WASMOS_TEST_CASE(test_acpi_opregion_needs_the_capability),
         WASMOS_TEST_CASE(test_the_image_policy_decides_each_kind),
         WASMOS_TEST_CASE(test_a_publisher_image_gets_the_app_kinds_only),
         WASMOS_TEST_CASE(test_the_requester_mask_is_what_the_context_holds),

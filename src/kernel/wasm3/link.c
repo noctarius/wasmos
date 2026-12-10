@@ -755,8 +755,8 @@ static int wasm_user_va_from_host_ptr(uint32_t context_id, const uint8_t* mem_ba
  * general capability but be denied a specific port/line.  Denial is an expected
  * normal outcome (probe-and-skip), not a security violation, so policy_authorize
  * is used (returns -1, caller decides how to handle). */
-static int require_io_capability(uint32_t context_id, uint16_t port) {
-    return policy_authorize(context_id, POLICY_ACTION_IO_PORT, port);
+static int require_io_capability(uint32_t context_id, uint16_t port, uint32_t width) {
+    return policy_authorize_io(context_id, port, width);
 }
 
 static int require_mmio_capability(uint32_t context_id) {
@@ -2318,7 +2318,7 @@ m3ApiRawFunction(wasmos_io_in8) {
         m3ApiReturn(WASMOS_ERR_IO_BAD_PORT);
     }
     if (current_process_context(&context_id) != 0 ||
-        require_io_capability(context_id, (uint16_t)port) != 0) {
+        require_io_capability(context_id, (uint16_t)port, 1u) != 0) {
         m3ApiReturn(WASMOS_ERR_IO_NOT_AUTHORIZED);
     }
     if (arch_port_in8((uint16_t)port, out) != 0) {
@@ -2335,7 +2335,7 @@ m3ApiRawFunction(wasmos_io_in16) {
         m3ApiReturn(WASMOS_ERR_IO_BAD_PORT);
     }
     if (current_process_context(&context_id) != 0 ||
-        require_io_capability(context_id, (uint16_t)port) != 0) {
+        require_io_capability(context_id, (uint16_t)port, 2u) != 0) {
         m3ApiReturn(WASMOS_ERR_IO_NOT_AUTHORIZED);
     }
     if (arch_port_in16((uint16_t)port, out) != 0) {
@@ -2352,7 +2352,7 @@ m3ApiRawFunction(wasmos_io_in32) {
         m3ApiReturn(WASMOS_ERR_IO_BAD_PORT);
     }
     if (current_process_context(&context_id) != 0 ||
-        require_io_capability(context_id, (uint16_t)port) != 0) {
+        require_io_capability(context_id, (uint16_t)port, 4u) != 0) {
         m3ApiReturn(WASMOS_ERR_IO_NOT_AUTHORIZED);
     }
     if (arch_port_in32((uint16_t)port, out) != 0) {
@@ -2518,7 +2518,7 @@ m3ApiRawFunction(wasmos_io_out8) {
         m3ApiReturn(WASMOS_ERR_IO_BAD_PORT);
     }
     if (current_process_context(&context_id) != 0 ||
-        require_io_capability(context_id, (uint16_t)port) != 0) {
+        require_io_capability(context_id, (uint16_t)port, 1u) != 0) {
         m3ApiReturn(WASMOS_ERR_IO_NOT_AUTHORIZED);
     }
     if (arch_port_out8((uint16_t)port, (uint8_t)value) != 0) {
@@ -2534,7 +2534,7 @@ m3ApiRawFunction(wasmos_io_out16) {
         m3ApiReturn(WASMOS_ERR_IO_BAD_PORT);
     }
     if (current_process_context(&context_id) != 0 ||
-        require_io_capability(context_id, (uint16_t)port) != 0) {
+        require_io_capability(context_id, (uint16_t)port, 2u) != 0) {
         m3ApiReturn(WASMOS_ERR_IO_NOT_AUTHORIZED);
     }
     if (arch_port_out16((uint16_t)port, (uint16_t)value) != 0) {
@@ -2550,7 +2550,7 @@ m3ApiRawFunction(wasmos_io_out32) {
         m3ApiReturn(WASMOS_ERR_IO_BAD_PORT);
     }
     if (current_process_context(&context_id) != 0 ||
-        require_io_capability(context_id, (uint16_t)port) != 0) {
+        require_io_capability(context_id, (uint16_t)port, 4u) != 0) {
         m3ApiReturn(WASMOS_ERR_IO_NOT_AUTHORIZED);
     }
     if (arch_port_out32((uint16_t)port, (uint32_t)value) != 0) {
@@ -2564,7 +2564,8 @@ m3ApiRawFunction(wasmos_io_out32) {
  * WASMOS_ERR_IO_NO_PORT_SPACE. */
 m3ApiRawFunction(wasmos_io_wait) {
     m3ApiReturnType(int32_t) uint32_t context_id = 0;
-    if (current_process_context(&context_id) != 0 || require_io_capability(context_id, 0x80) != 0) {
+    if (current_process_context(&context_id) != 0 ||
+        require_io_capability(context_id, 0x80, 1u) != 0) {
         m3ApiReturn(WASMOS_ERR_IO_NOT_AUTHORIZED);
     }
     if (arch_port_out8(0x80u, 0u) != 0) {

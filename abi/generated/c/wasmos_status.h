@@ -60,6 +60,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_DISPLAY = 27, /* display presenter (DISPLAY_IPC_*) failures: the virtio-gpu scanout and its flush protocol */
     WASMOS_ERR_DOMAIN_KEYRING = 28, /* keyring service failures: reading the trusted keys, offering the service, and changing the trusted keys and the package allowlist (KEYRING_IPC_*) */
     WASMOS_ERR_DOMAIN_AUDIO = 29, /* audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md) */
+    WASMOS_ERR_DOMAIN_MIDI = 30, /* midi service failures (MIDI_IPC_*; docs/architecture/39-audio.md, Music) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -419,6 +420,15 @@ enum {
     WASMOS_ERR_AUDIO_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 8), /* the device already has an open stream */
     WASMOS_ERR_AUDIO_DEVICE_ERROR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 9), /* the sound card refused or failed the operation */
     WASMOS_ERR_AUDIO_BAD_VOLUME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO, 10), /* a volume is outside 0..65536 (Q16) */
+    WASMOS_ERR_MIDI_NO_SOUNDFONT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 1), /* no General MIDI SoundFont is installed, or it could not be loaded */
+    WASMOS_ERR_MIDI_BAD_BUFFER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 2), /* the song buffer is not lent to the service by the caller, or the range given is not inside it */
+    WASMOS_ERR_MIDI_BAD_SONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 3), /* the data is not a Standard MIDI File the service can play */
+    WASMOS_ERR_MIDI_NO_SONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 4), /* no song has that id */
+    WASMOS_ERR_MIDI_NOT_OWNER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 5), /* the song belongs to another endpoint */
+    WASMOS_ERR_MIDI_BAD_STATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 6), /* the request is not valid in the song's current state */
+    WASMOS_ERR_MIDI_BAD_VOLUME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 7), /* a volume is outside 0..65536 (Q16) */
+    WASMOS_ERR_MIDI_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 8), /* the service has no memory left for the song */
+    WASMOS_ERR_MIDI_NO_AUDIO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 9), /* the audio service is missing or refused the song's stream */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -489,6 +499,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_DISPLAY: return "display";
     case WASMOS_ERR_DOMAIN_KEYRING: return "keyring";
     case WASMOS_ERR_DOMAIN_AUDIO: return "audio";
+    case WASMOS_ERR_DOMAIN_MIDI: return "midi";
     default: return "unknown";
     }
 }
@@ -844,6 +855,15 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_BUSY: return "audio.BUSY";
     case WASMOS_ERR_AUDIO_DEVICE_ERROR: return "audio.DEVICE_ERROR";
     case WASMOS_ERR_AUDIO_BAD_VOLUME: return "audio.BAD_VOLUME";
+    case WASMOS_ERR_MIDI_NO_SOUNDFONT: return "midi.NO_SOUNDFONT";
+    case WASMOS_ERR_MIDI_BAD_BUFFER: return "midi.BAD_BUFFER";
+    case WASMOS_ERR_MIDI_BAD_SONG: return "midi.BAD_SONG";
+    case WASMOS_ERR_MIDI_NO_SONG: return "midi.NO_SONG";
+    case WASMOS_ERR_MIDI_NOT_OWNER: return "midi.NOT_OWNER";
+    case WASMOS_ERR_MIDI_BAD_STATE: return "midi.BAD_STATE";
+    case WASMOS_ERR_MIDI_BAD_VOLUME: return "midi.BAD_VOLUME";
+    case WASMOS_ERR_MIDI_NO_MEMORY: return "midi.NO_MEMORY";
+    case WASMOS_ERR_MIDI_NO_AUDIO: return "midi.NO_AUDIO";
     default: return "unknown";
     }
 }
@@ -1199,6 +1219,15 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_BUSY: return "the device already has an open stream";
     case WASMOS_ERR_AUDIO_DEVICE_ERROR: return "the sound card refused or failed the operation";
     case WASMOS_ERR_AUDIO_BAD_VOLUME: return "a volume is outside 0..65536 (Q16)";
+    case WASMOS_ERR_MIDI_NO_SOUNDFONT: return "no General MIDI SoundFont is installed, or it could not be loaded";
+    case WASMOS_ERR_MIDI_BAD_BUFFER: return "the song buffer is not lent to the service by the caller, or the range given is not inside it";
+    case WASMOS_ERR_MIDI_BAD_SONG: return "the data is not a Standard MIDI File the service can play";
+    case WASMOS_ERR_MIDI_NO_SONG: return "no song has that id";
+    case WASMOS_ERR_MIDI_NOT_OWNER: return "the song belongs to another endpoint";
+    case WASMOS_ERR_MIDI_BAD_STATE: return "the request is not valid in the song's current state";
+    case WASMOS_ERR_MIDI_BAD_VOLUME: return "a volume is outside 0..65536 (Q16)";
+    case WASMOS_ERR_MIDI_NO_MEMORY: return "the service has no memory left for the song";
+    case WASMOS_ERR_MIDI_NO_AUDIO: return "the audio service is missing or refused the song's stream";
     default: return "unknown error";
     }
 }

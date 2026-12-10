@@ -423,6 +423,8 @@ TESTS = [
     (RUN, 'test_libc_startup_argv', []),
     (CC, 'test_libc_stdlib', [*C11, '-Wno-error=implicit-function-declaration', '-Wno-sign-compare', '-D__builtin_wasm_memory_size(x)=((int)(0))', '-D__builtin_wasm_memory_grow(x,y)=((int)(-1))', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stdlib.c'), R('tests/unit/stubs_wasm_stdlib.c'), R('src/libc/src/stdlib.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_stdlib', []),
+    (CC, 'test_midi_synth', [*C11, "-I" + R('src/services/midi'), '-DMIDI_TEST_FONT="' + R('libs/tinysoundfont/examples/florestan-subset.sf2') + '"', R('tests/unit/test_midi_synth.c'), R('src/services/midi/midi_synth.c'), '-lm']),
+    (RUN, 'test_midi_synth', []),
     # The kernel's own float flags: freestanding, no builtins, no optimization,
     # and C's errno semantics, which *-elf targets default to and Darwin does not.
     (CC, 'test_kernel_math', [*C11, '-O0', '-ffreestanding', '-fno-builtin', '-fmath-errno', '-iquote', R('src/kernel/include'), R('tests/unit/test_kernel_math.c')]),

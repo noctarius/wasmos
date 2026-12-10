@@ -2205,7 +2205,12 @@ linked feature documents for rationale and rollout plans.
   client bindings render on `AUDIO_IPC_SPACE` through a renderer, which `play
   --tone` and Doom's effects use. `play --volume <percent>` and the position
   report before close are covered by the recording test. Intel HDA and capture
-  are open (#452, #454); music is planned (#463-#467).
+  are open (#452, #454). The midi service (`src/services/midi`, class `midi`,
+  TinySoundFont) plays Standard MIDI Files with the General MIDI SoundFont the
+  build downloads pinned (GeneralUser GS by default, a Kconfig choice), one
+  audio stream per song rendered on space, its clock the frames rendered;
+  `play file.mid` uses it and `tests/test_midi_playback.py` measures it. Doom
+  music, OPL, decoders and the player are planned (#464-#467).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

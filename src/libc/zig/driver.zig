@@ -256,6 +256,7 @@ comptime {
 /// the authority.
 pub const AUDIO_CLASS = "audio";
 pub const PCM_CLASS = "pcm";
+pub const MIDI_CLASS = "midi";
 pub const AUDIO_FMT_U8: u32 = 1;
 pub const AUDIO_FMT_S16LE: u32 = 2;
 pub const AUDIO_DIR_PLAYBACK: u32 = 1;

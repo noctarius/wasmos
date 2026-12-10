@@ -517,3 +517,17 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_AUDIO_BUSY` | -0x001D0008 | the device already has an open stream |
 | `WASMOS_ERR_AUDIO_DEVICE_ERROR` | -0x001D0009 | the sound card refused or failed the operation |
 | `WASMOS_ERR_AUDIO_BAD_VOLUME` | -0x001D000A | a volume is outside 0..65536 (Q16) |
+
+### `midi` (domain 30) — midi service failures (MIDI_IPC_*; docs/architecture/39-audio.md, Music)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_MIDI_NO_SOUNDFONT` | -0x001E0001 | no General MIDI SoundFont is installed, or it could not be loaded |
+| `WASMOS_ERR_MIDI_BAD_BUFFER` | -0x001E0002 | the song buffer is not lent to the service by the caller, or the range given is not inside it |
+| `WASMOS_ERR_MIDI_BAD_SONG` | -0x001E0003 | the data is not a Standard MIDI File the service can play |
+| `WASMOS_ERR_MIDI_NO_SONG` | -0x001E0004 | no song has that id |
+| `WASMOS_ERR_MIDI_NOT_OWNER` | -0x001E0005 | the song belongs to another endpoint |
+| `WASMOS_ERR_MIDI_BAD_STATE` | -0x001E0006 | the request is not valid in the song's current state |
+| `WASMOS_ERR_MIDI_BAD_VOLUME` | -0x001E0007 | a volume is outside 0..65536 (Q16) |
+| `WASMOS_ERR_MIDI_NO_MEMORY` | -0x001E0008 | the service has no memory left for the song |
+| `WASMOS_ERR_MIDI_NO_AUDIO` | -0x001E0009 | the audio service is missing or refused the song's stream |

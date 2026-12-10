@@ -1,7 +1,11 @@
-//! play — play a WAV file or a test tone through the audio service.
+//! play — play a WAV or MIDI file or a test tone through the audio service.
 //!
-//!     play [--volume <percent>] <file.wav>
+//!     play [--volume <percent>] <file.wav | file.mid>
 //!     play [--volume <percent>] --tone <hz> [--ms <duration>]
+//!
+//! A Standard MIDI File (it starts "MThd") is read whole and handed to the midi
+//! service, which plays it with the system's General MIDI SoundFont; play
+//! waits for the song's end (MIDI_IPC_END), closes it and exits.
 //!
 //! A WAV file must be PCM (format tag 1), 8- or 16-bit, mono or stereo, at
 //! 8000-48000 Hz; the audio service converts it. The tone is a sine at half
@@ -20,6 +24,8 @@ const std = @import("std");
 const wasmos = @import("wasmos.zig");
 const co = @import("coroutine.zig");
 const audio = @import("audio.zig");
+const midi = @import("midi.zig");
+const op = @import("wasmos_opcodes.zig");
 
 const RING_CAPACITY: u32 = 32768;
 const READ_CHUNK: usize = 4096;
@@ -38,6 +44,13 @@ const State = enum {
     position_read,
     stream_closed,
     file_closed,
+    midi_read,
+    midi_found,
+    midi_opened,
+    midi_volume_set,
+    midi_playing,
+    midi_ended,
+    midi_closed,
 };
 
 var g_state: State = .begin;
@@ -65,6 +78,11 @@ var g_pending: []const u8 = &.{};
 /// Bytes of a partial frame kept at the front of g_buf for the next read.
 var g_carry: usize = 0;
 
+/// A MIDI file, read whole before it goes to the midi service.
+var g_midi_file: std.ArrayListUnmanaged(u8) = .empty;
+var g_midi_lookup: midi.Lookup = .{};
+var g_song: midi.Song = .{};
+
 var g_format: u32 = audio.FMT_S16LE;
 var g_channels: u32 = 2;
 var g_rate: u32 = TONE_RATE;
@@ -74,7 +92,7 @@ fn say(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn usage() u8 {
-    say("usage: play [--volume <percent>] <file.wav> | play [--volume <percent>] --tone <hz> [--ms <duration>]", .{});
+    say("usage: play [--volume <percent>] <file.wav|file.mid> | play [--volume <percent>] --tone <hz> [--ms <duration>]", .{});
     return 2;
 }
 
@@ -216,7 +234,11 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         },
         .header_read => {
             const n = co.fsFinish(&g_fs, g_buf[0..]);
-            if (n <= 0 or !parseWav(g_buf[0..@intCast(n)])) return fail("not a playable PCM WAV file", n);
+            if (n >= 4 and std.mem.eql(u8, g_buf[0..4], "MThd")) {
+                g_midi_file.appendSlice(std.heap.wasm_allocator, g_buf[0..@intCast(n)]) catch return fail("out of memory", -1);
+                return waitFor(co.fsReadStart(&g_fs, g_fd, g_buf.len), .midi_read);
+            }
+            if (n <= 0 or !parseWav(g_buf[0..@intCast(n)])) return fail("not a playable WAV or MIDI file", n);
             say("play: {d} Hz, {d} channel(s), {d}-bit", .{ g_rate, g_channels, if (g_format == audio.FMT_U8) @as(u32, 8) else 16 });
             return openStream(g_stream.service);
         },
@@ -295,7 +317,54 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             _ = co.fsFinish(&g_fs, null);
             return co.TaskResult.complete;
         },
+        .midi_read => {
+            const n = co.fsFinish(&g_fs, g_buf[0..]);
+            if (n > 0) {
+                g_midi_file.appendSlice(std.heap.wasm_allocator, g_buf[0..@intCast(n)]) catch return fail("out of memory", -1);
+                return waitFor(co.fsReadStart(&g_fs, g_fd, g_buf.len), .midi_read);
+            }
+            say("play: MIDI file, {d} bytes", .{g_midi_file.items.len});
+            const loop = co.asyncEventLoop() orelse return fail("no event loop", -1);
+            if (loop.register(op.MIDI_IPC_END, onMidiEnd, null) != 0) return fail("handler table full", -1);
+            return waitFor(g_midi_lookup.start(wasmos.startup.procEndpoint(), co.asyncReplyEndpoint()), .midi_found);
+        },
+        .midi_found => {
+            const service = g_midi_lookup.result() orelse return fail("no midi service", -1);
+            return waitFor(g_song.openStart(service, co.asyncReplyEndpoint(), g_midi_file.items), .midi_opened);
+        },
+        .midi_opened => {
+            const rc = g_song.result();
+            if (rc != 0) return fail("the midi service refused the song", rc);
+            if (g_volume != 65536) return waitFor(g_song.volumeStart(g_volume), .midi_volume_set);
+            g_state = .midi_volume_set;
+        },
+        .midi_volume_set => {
+            if (g_volume != 65536) {
+                const rc = g_song.result();
+                if (rc != 0) return fail("the midi service refused the volume", rc);
+            }
+            // Armed before PLAY: a short song may end before PLAY's answer is
+            // read.
+            _ = g_song.endFuture();
+            return waitFor(g_song.playStart(), .midi_playing);
+        },
+        .midi_playing => {
+            const rc = g_song.result();
+            if (rc != 0) return fail("the midi service refused to play", rc);
+            return waitFor(&g_song.end_future, .midi_ended);
+        },
+        .midi_ended => return waitFor(g_song.closeStart(), .midi_closed),
+        .midi_closed => {
+            const rc = g_song.result();
+            if (rc != 0) return fail("the midi service refused to close the song", rc);
+            return waitFor(co.fsCloseStart(&g_fs, g_fd), .file_closed);
+        },
     };
+}
+
+fn onMidiEnd(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
+    _ = user;
+    g_song.onEnd(msg);
 }
 
 fn openStream(service: i32) i32 {

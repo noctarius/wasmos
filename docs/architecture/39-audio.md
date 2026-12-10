@@ -1,8 +1,9 @@
 ## Audio: PCM Playback Service and Sound Drivers
 
 > **Documentation status: Implemented in part.** The audio service, the
-> client binding, `play` and the virtio-snd and AC'97 drivers are
-> implemented; the Intel HDA driver and capture are proposed. Work is tracked by the issues
+> client bindings, `play`, the virtio-snd and AC'97 drivers and the midi
+> service are implemented; the Intel HDA driver, capture and the decoders are
+> proposed. Work is tracked by the issues
 > labelled `area:audio`.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, class
@@ -308,6 +309,7 @@ One error domain, `audio`, serves both protocols:
 |-----------|-------|----------|
 | `audio` | `0x1300`-`0x13FF` | the audio service's class endpoint |
 | `pcm` | `0x1400`-`0x14FF` | a driver's class endpoint |
+| `midi` | `0x1500`-`0x15FF` | the midi service's class endpoint |
 
 Both follow the `REQ = base`, `RESP = base + 0x80`, `ERROR = base + 0xFF`
 convention, with notifications at `base + 0x40` (`AUDIO_IPC_SPACE`,
@@ -368,6 +370,8 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | AC'97 driver | `src/drivers/sound/ac97/`, spawned by the x86_64 rule for `8086:2415` |
 | Renderer and requests (C) | `src/libsys/wasm/include/wasmos/audio_client.h`, the C face of `audio.zig` |
 | `play` | `src/utils/play/`; `--volume` sets the stream's own volume, the tone is rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
+| midi service | `src/services/midi/midi_service.zig`; synthesis and sequencing `midi_synth.c` over `libs/tinysoundfont`; allocation and math `cmem.zig` |
+| MIDI clients | `src/libc/zig/midi.zig`, `src/libsys/wasm/include/wasmos/midi_client.h` |
 | Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`, rendered on space; music is not played |
 
 - **Whole periods only reach the card.** A driver takes only whole frames
@@ -408,6 +412,11 @@ mix's two components. Underrun silence is cut out before measuring: under
 emulation a period can run dry, which is a timing matter, while a lost or
 repeated frame is a content error the length check catches. Host unit tests
 (`tests/unit/test_audio_mix.zig`) cover conversion, resampling and mixing.
+`tests/test_midi_playback.py` plays `notes.mid` (flute, A4 then A5, half a
+second each) through the midi service and checks the recording: 880 Hz takes
+over from 440 Hz 500 ms after the song's first sound, each note in tune. Host
+unit tests (`tests/unit/test_midi_synth.c`, on TinySoundFont's own test font)
+pin event frames, pitch, block-grid determinism, looping and rewinding.
 `tests/test_doom.py` (`DoomSoundTest`) checks that Doom's attract-mode demo is
 heard: audible sound in both channels of the recording once the port logs its
 first effect.
@@ -439,6 +448,73 @@ only ever sees PCM streams. Two kinds of source exist:
 Every music source is an ordinary audio-service client: it renders on
 `AUDIO_IPC_SPACE`, sets its stream's own volume, and reads `played` for a
 position.
+
+#### The midi service
+
+`src/services/midi` (Zig, class `midi`) plays Standard MIDI Files with the
+General MIDI SoundFont at `/boot/system/sounds/gm.sf2`. Synthesis and
+sequencing are TinySoundFont and TinyMidiLoader (`libs/tinysoundfont`),
+wrapped by `midi_synth.c`.
+
+| Opcode | Arguments | Answer |
+|--------|-----------|--------|
+| `MIDI_IPC_OPEN_REQ` | the file in a client-owned buffer lent READ: `arg0` buffer, `arg1` offset, `arg2` size | `RESP`: `arg1` song id |
+| `MIDI_IPC_PLAY_REQ` | `arg0` song | `RESP` once the song's stream runs |
+| `MIDI_IPC_STOP_REQ` | `arg0` song | `RESP`; the song is silenced and rewound |
+| `MIDI_IPC_PAUSE_REQ` / `MIDI_IPC_RESUME_REQ` | `arg0` song | `RESP` (RESUME once the stream runs again) |
+| `MIDI_IPC_LOOP_REQ` | `arg0` song, `arg1` 0 or 1 | `RESP` |
+| `MIDI_IPC_VOLUME_REQ` | `arg0` song, `arg1` 0..65536 (Q16) | `RESP` |
+| `MIDI_IPC_CLOSE_REQ` | `arg0` song | `RESP` |
+| `MIDI_IPC_END` | service → app, `arg0` song | notification: the song played out and is rewound |
+
+- **The client's buffer is the client's.** OPEN copies the file out of the
+  buffer the requester lent (`xfer_buffer_lent_by`) and parses it before it
+  answers; nothing of the buffer outlives the request.
+- **One stream per song.** PLAY opens an audio stream of the song's own
+  (S16LE stereo at 48 kHz, so the audio service never resamples it), primes
+  it and starts it. VOLUME is that stream's volume. PAUSE stops the stream
+  where it stands, so RESUME continues exactly there, sounding notes
+  included. STOP and CLOSE close it; a song whose last voice has ended and
+  whose ring the audio service has emptied closes it too and is announced
+  with `MIDI_IPC_END`.
+- **Time is frames rendered.** A song is rendered on `AUDIO_IPC_SPACE`, and an
+  event plays on the frame its time names. The synthesizer always runs in
+  64-frame blocks on the song's own grid, cut short at an event, whatever the
+  request sizes: TinySoundFont advances envelopes per block from the start of
+  each render call, so rendering by request size would make the sound depend
+  on how it was asked for. Every song shares the font's samples
+  (`tsf_copy`) and has its own voices and channels.
+- **The SoundFont loads on the first OPEN**, not at boot. TinySoundFont keeps
+  every sample as float, so the font costs twice its sample data in memory
+  (about 64 MiB for GeneralUser GS); a system that plays no music does not
+  pay it. The file is read with STAT, OPEN and 1 MiB READs into one buffer
+  lent to fs-manager once. OPENs that arrive meanwhile are answered when it
+  has loaded, or refused with `MIDI.NO_SOUNDFONT`.
+- **Answers are matched by sender.** The file-system, class-lookup and
+  audio-service requests leave from the endpoint that also takes client
+  requests, so their answers are matched by sender and request id, never by
+  a loop intent.
+- **Memory.** `cmem.zig` gives TinySoundFont `malloc` and friends over Zig's
+  wasm allocator, which grows linear memory with `memory.grow` only, never
+  into the window arena (Memory Management, "Pinned VA Arena"). It rounds a
+  large block up to a power of two, and the font file and its float copy are
+  live together while the font loads, so the manifest lets the module grow to
+  1.5 GiB of address space; only touched pages are committed (about 450 MiB
+  for FluidR3_GM).
+
+The SoundFont is a build choice (menu "Audio"): GeneralUser GS (default, about
+30 MB), TimGM6mb (6 MB, GPL-2.0), FluidR3_GM (148 MB, MIT; guest RAM then
+defaults to 1 GiB) or none. `scripts/fetch_soundfont.py` downloads it pinned by
+URL and SHA-256, caches it in `.cache/soundfonts`, and the build installs it
+with its license as `gm.sf2.license`.
+
+Errors are the `midi` domain: `NO_SOUNDFONT`, `BAD_BUFFER`, `BAD_SONG`,
+`NO_SONG`, `NOT_OWNER`, `BAD_STATE` (a lifecycle request while the song's
+stream is opening or starting), `BAD_VOLUME`, `NO_MEMORY`, `NO_AUDIO`.
+
+Clients: `src/libc/zig/midi.zig` (which also looks up the class as a request on
+the caller's loop) and `wasmos/midi_client.h`. `play file.mid` hands a file
+that starts `MThd` to the service and exits at its end.
 
 ### Guardrails
 

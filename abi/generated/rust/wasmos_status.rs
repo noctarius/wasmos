@@ -48,6 +48,7 @@ pub const WASMOS_ERR_DOMAIN_SUPERVISOR: u16 = 26;
 pub const WASMOS_ERR_DOMAIN_DISPLAY: u16 = 27;
 pub const WASMOS_ERR_DOMAIN_KEYRING: u16 = 28;
 pub const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
+pub const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -398,6 +399,15 @@ pub const WASMOS_ERR_AUDIO_BAD_STATE: i32 = -0x001D0007; // the request is not v
 pub const WASMOS_ERR_AUDIO_BUSY: i32 = -0x001D0008; // the device already has an open stream
 pub const WASMOS_ERR_AUDIO_DEVICE_ERROR: i32 = -0x001D0009; // the sound card refused or failed the operation
 pub const WASMOS_ERR_AUDIO_BAD_VOLUME: i32 = -0x001D000A; // a volume is outside 0..65536 (Q16)
+pub const WASMOS_ERR_MIDI_NO_SOUNDFONT: i32 = -0x001E0001; // no General MIDI SoundFont is installed, or it could not be loaded
+pub const WASMOS_ERR_MIDI_BAD_BUFFER: i32 = -0x001E0002; // the song buffer is not lent to the service by the caller, or the range given is not inside it
+pub const WASMOS_ERR_MIDI_BAD_SONG: i32 = -0x001E0003; // the data is not a Standard MIDI File the service can play
+pub const WASMOS_ERR_MIDI_NO_SONG: i32 = -0x001E0004; // no song has that id
+pub const WASMOS_ERR_MIDI_NOT_OWNER: i32 = -0x001E0005; // the song belongs to another endpoint
+pub const WASMOS_ERR_MIDI_BAD_STATE: i32 = -0x001E0006; // the request is not valid in the song's current state
+pub const WASMOS_ERR_MIDI_BAD_VOLUME: i32 = -0x001E0007; // a volume is outside 0..65536 (Q16)
+pub const WASMOS_ERR_MIDI_NO_MEMORY: i32 = -0x001E0008; // the service has no memory left for the song
+pub const WASMOS_ERR_MIDI_NO_AUDIO: i32 = -0x001E0009; // the audio service is missing or refused the song's stream
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -460,6 +470,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_DISPLAY => "display",
         WASMOS_ERR_DOMAIN_KEYRING => "keyring",
         WASMOS_ERR_DOMAIN_AUDIO => "audio",
+        WASMOS_ERR_DOMAIN_MIDI => "midi",
         _ => "unknown",
     }
 }
@@ -814,6 +825,15 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_AUDIO_BUSY => "the device already has an open stream",
         WASMOS_ERR_AUDIO_DEVICE_ERROR => "the sound card refused or failed the operation",
         WASMOS_ERR_AUDIO_BAD_VOLUME => "a volume is outside 0..65536 (Q16)",
+        WASMOS_ERR_MIDI_NO_SOUNDFONT => "no General MIDI SoundFont is installed, or it could not be loaded",
+        WASMOS_ERR_MIDI_BAD_BUFFER => "the song buffer is not lent to the service by the caller, or the range given is not inside it",
+        WASMOS_ERR_MIDI_BAD_SONG => "the data is not a Standard MIDI File the service can play",
+        WASMOS_ERR_MIDI_NO_SONG => "no song has that id",
+        WASMOS_ERR_MIDI_NOT_OWNER => "the song belongs to another endpoint",
+        WASMOS_ERR_MIDI_BAD_STATE => "the request is not valid in the song's current state",
+        WASMOS_ERR_MIDI_BAD_VOLUME => "a volume is outside 0..65536 (Q16)",
+        WASMOS_ERR_MIDI_NO_MEMORY => "the service has no memory left for the song",
+        WASMOS_ERR_MIDI_NO_AUDIO => "the audio service is missing or refused the song's stream",
         _ => "unknown error",
     }
 }

@@ -34,6 +34,12 @@ if -f /boot/system/services/audio.wap then
     service audio /boot/system/services/audio.wap restart=on-failure
 endif
 
+# The midi service: class "midi", General MIDI songs played through an audio
+# stream each (docs/architecture/39-audio.md, "Music").
+if -f /boot/system/services/midi.wap then
+    service midi /boot/system/services/midi.wap restart=on-failure
+endif
+
 # The gfx apps still resolve "gfx" with a one-shot retry loop of their own,
 # hence the wait before them.
 if -f /boot/system/services/fontsvc.wap then

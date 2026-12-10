@@ -438,3 +438,19 @@ endpoint-scoped and may repeat across subsystems.
 | `PCM_IPC_PERIOD` | 0x1440 | notify | Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, arg3 = frames of the stream's ring played (padding silence excluded), all free-running. |
 | `PCM_IPC_RESP` | 0x1480 | resp | arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. |
 | `PCM_IPC_ERROR` | 0x14FF | error | arg0 = packed WASMOS_ERR_AUDIO_* code. |
+
+## midi (0x1500–0x15FF)
+
+| Opcode | Value | Kind | Description |
+|---|---|---|---|
+| `MIDI_IPC_OPEN_REQ` | 0x1500 | req | Load a song. The caller owns a transfer buffer holding a Standard MIDI File and has lent READ to the service: arg0=buffer_id arg1=offset arg2=size. The service parses it before answering and keeps nothing of the buffer, which is the caller's again once the answer arrives. The answer is MIDI_IPC_RESP with arg1 = song id.  |
+| `MIDI_IPC_PLAY_REQ` | 0x1501 | req | Play song arg0 from where it stands (its start after OPEN or STOP). Answered once its audio stream is running. |
+| `MIDI_IPC_STOP_REQ` | 0x1502 | req | Stop song arg0, silence it and rewind it to its start. |
+| `MIDI_IPC_PAUSE_REQ` | 0x1503 | req | Pause song arg0 where it stands: its sound stops and RESUME continues it exactly there, sounding notes included. |
+| `MIDI_IPC_RESUME_REQ` | 0x1504 | req | Resume paused song arg0 where it stopped. Answered once its audio stream is running again. |
+| `MIDI_IPC_LOOP_REQ` | 0x1505 | req | Song arg0 loops to its start at its end when arg1 = 1, ends when arg1 = 0 (the default). |
+| `MIDI_IPC_VOLUME_REQ` | 0x1506 | req | Set song arg0's volume to arg1, 0..65536 (Q16, 65536 = unity). |
+| `MIDI_IPC_CLOSE_REQ` | 0x1507 | req | Close song arg0: it stops and its id is no longer valid. |
+| `MIDI_IPC_END` | 0x1540 | notify | Service -> app: song arg0 played to its end and stopped (it is rewound, as after STOP). Not sent for a looping song. |
+| `MIDI_IPC_RESP` | 0x1580 | resp | arg0 = 0; OPEN adds arg1 = song id. |
+| `MIDI_IPC_ERROR` | 0x15FF | error | arg0 = packed WASMOS_ERR_MIDI_* code. |

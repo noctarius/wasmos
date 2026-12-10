@@ -98,9 +98,8 @@ static inline wasmos_future_t* wasmos_midi_loop_start(wasmos_midi_song_t* s,
 }
 
 /* The song's volume, 0..65536 (Q16, 65536 = unity). */
-static inline wasmos_future_t* wasmos_midi_volume_start(wasmos_midi_song_t* s,
-                                                        wasmos_sys_event_loop_t* loop,
-                                                        uint32_t volume) {
+static inline wasmos_future_t*
+wasmos_midi_volume_start(wasmos_midi_song_t* s, wasmos_sys_event_loop_t* loop, uint32_t volume) {
     return wasmos_midi__send(s, loop, MIDI_IPC_VOLUME_REQ, s->id, (int32_t)volume, 0);
 }
 

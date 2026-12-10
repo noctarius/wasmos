@@ -543,7 +543,10 @@ def soundfont(b):
         implicit=[fetch],
         description=f"SOUNDFONT {name} -> {out}",
     )
-    return [("system/sounds/gm.sf2", out), ("system/sounds/gm.sf2.license", license_out)]
+    return [
+        ("system/sounds/gm.sf2", out),
+        ("system/sounds/gm.sf2.license", license_out),
+    ]
 
 
 def esp(b, initfs_img):

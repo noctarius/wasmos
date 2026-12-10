@@ -31,7 +31,6 @@ together.
 
 import argparse
 import hashlib
-import io
 import os
 import sys
 import tarfile
@@ -71,7 +70,10 @@ FONTS = {
                 "993893c5b6265a3f7972a38d055d450d08873d097a2a2c41b010bd1858cc068c",
             ),
         },
-        "font": ("timgm6mb-soundfont_1.3.orig.tar.gz", "timgm6mb-soundfont_1.3/TimGM6mb.sf2"),
+        "font": (
+            "timgm6mb-soundfont_1.3.orig.tar.gz",
+            "timgm6mb-soundfont_1.3/TimGM6mb.sf2",
+        ),
         "license": ("timgm6mb-soundfont_1.3-5.debian.tar.xz", "debian/copyright"),
     },
     "fluidr3": {
@@ -81,7 +83,10 @@ FONTS = {
                 "2621acaa1c78e4abdb24bdd163230cc577e61276936d6aa6e3180582142f0343",
             ),
         },
-        "font": ("fluid-soundfont_3.1.orig.tar.gz", "fluid-soundfont-3.1/FluidR3_GM.sf2"),
+        "font": (
+            "fluid-soundfont_3.1.orig.tar.gz",
+            "fluid-soundfont-3.1/FluidR3_GM.sf2",
+        ),
         "license": ("fluid-soundfont_3.1.orig.tar.gz", "fluid-soundfont-3.1/COPYING"),
     },
 }
@@ -119,7 +124,10 @@ def cached_artifact(cache_dir: str, name: str, url: str, want: str) -> str:
     if os.path.isfile(cached):
         if sha256_file(cached) == want:
             return cached
-        print(f"fetch_soundfont: cached {cached} fails its checksum, refetching", file=sys.stderr)
+        print(
+            f"fetch_soundfont: cached {cached} fails its checksum, refetching",
+            file=sys.stderr,
+        )
     print(f"fetch_soundfont: downloading {url}", file=sys.stderr)
     try:
         with urllib.request.urlopen(url, timeout=300) as response:
@@ -167,7 +175,9 @@ def main() -> int:
     if data[:4] != b"RIFF" or data[8:12] != b"sfbk":
         raise SystemExit(f"fetch_soundfont: {args.font} is not a SoundFont 2 file")
     write_atomic(args.out, data)
-    write_atomic(args.license_out, extract(paths[font["license"][0]], font["license"][1]))
+    write_atomic(
+        args.license_out, extract(paths[font["license"][0]], font["license"][1])
+    )
     return 0
 
 

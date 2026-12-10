@@ -51,14 +51,14 @@ float midi_sqrtf(float x) {
 
 static int g_failures;
 
-#define CHECK(cond, ...)                                                   \
-    do {                                                                   \
-        if (!(cond)) {                                                     \
-            fprintf(stderr, "FAIL %s:%d: ", __func__, __LINE__);           \
-            fprintf(stderr, __VA_ARGS__);                                  \
-            fprintf(stderr, "\n");                                         \
-            ++g_failures;                                                  \
-        }                                                                  \
+#define CHECK(cond, ...)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "FAIL %s:%d: ", __func__, __LINE__);                                   \
+            fprintf(stderr, __VA_ARGS__);                                                          \
+            fprintf(stderr, "\n");                                                                 \
+            ++g_failures;                                                                          \
+        }                                                                                          \
     } while (0)
 
 /* A format-0 file: one track of (delta ticks, status, data1, data2) events. */
@@ -190,11 +190,11 @@ static void test_notes_play_on_their_frames_at_their_pitch(void) {
     /* The first note sounds from frame 0; it has died away before the
      * second, which starts exactly at frame 48000. */
     CHECK(peak(pcm, 0, 2400) > 1000, "first note silent (peak %d)", peak(pcm, 0, 2400));
-    CHECK(peak(pcm, 47000, 48000) < 50, "silence before the second note holds %d",
+    CHECK(peak(pcm, 47000, 48000) < 50,
+          "silence before the second note holds %d",
           peak(pcm, 47000, 48000));
     CHECK(pcm[2 * 47999] == 0 && pcm[2 * 47999 + 1] == 0, "frame 47999 is not silent");
-    CHECK(peak(pcm, 48000, 48480) > 1000, "second note silent (peak %d)",
-          peak(pcm, 48000, 48480));
+    CHECK(peak(pcm, 48000, 48480) > 1000, "second note silent (peak %d)", peak(pcm, 48000, 48480));
     /* A4 = 440 Hz, then A5 = 880 Hz. */
     CHECK(in_tune(pcm, 480, 4320, 440.0), "first note is not A4");
     CHECK(in_tune(pcm, 48480, 52320, 880.0), "second note is not A5");

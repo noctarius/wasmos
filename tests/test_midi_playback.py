@@ -57,7 +57,8 @@ WINDOW_S = 0.02
 
 @requires_driver("WASMOS_DRV_VIRTIO_SND")
 @unittest.skipIf(
-    build_config_enabled("WASMOS_MIDI_SOUNDFONT_NONE"), "the build installs no SoundFont"
+    build_config_enabled("WASMOS_MIDI_SOUNDFONT_NONE"),
+    "the build installs no SoundFont",
 )
 class MidiPlaybackTest(unittest.TestCase):
     session = None
@@ -149,11 +150,18 @@ class MidiPlaybackTest(unittest.TestCase):
         )
 
         semitone = 2 ** (1 / 12)
-        for hz, centre in ((440, first + int(0.25 * rate)), (880, takeover + int(0.2 * rate))):
+        for hz, centre in (
+            (440, first + int(0.25 * rate)),
+            (880, takeover + int(0.2 * rate)),
+        ):
             chunk = audio[centre : centre + int(0.1 * rate)]
             at_note = tone_level(chunk, hz, rate)
-            self.assertGreater(at_note, 2 * tone_level(chunk, hz * semitone, rate), f"{hz} Hz is sharp")
-            self.assertGreater(at_note, 2 * tone_level(chunk, hz / semitone, rate), f"{hz} Hz is flat")
+            self.assertGreater(
+                at_note, 2 * tone_level(chunk, hz * semitone, rate), f"{hz} Hz is sharp"
+            )
+            self.assertGreater(
+                at_note, 2 * tone_level(chunk, hz / semitone, rate), f"{hz} Hz is flat"
+            )
 
 
 if __name__ == "__main__":

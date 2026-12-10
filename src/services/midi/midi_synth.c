@@ -73,9 +73,9 @@ struct midi_song {
     unsigned long long synth_frame; /* frames the synthesizer has rendered */
     unsigned int rate;
     int loop;
-    int finished;              /* past the last event, every voice ended */
-    int block_frames;          /* frames in `block` */
-    int block_taken;           /* of those, handed out */
+    int finished;     /* past the last event, every voice ended */
+    int block_frames; /* frames in `block` */
+    int block_taken;  /* of those, handed out */
     float block[MIDI_RENDER_BLOCK * 2];
 };
 
@@ -149,8 +149,8 @@ static unsigned long long event_frame(const struct midi_song* s, const tml_messa
 static void apply(struct midi_song* s, const tml_message* m) {
     switch (m->type) {
     case TML_PROGRAM_CHANGE:
-        tsf_channel_set_presetnumber(s->synth, m->channel, m->program,
-                                     m->channel == MIDI_DRUM_CHANNEL);
+        tsf_channel_set_presetnumber(
+            s->synth, m->channel, m->program, m->channel == MIDI_DRUM_CHANNEL);
         break;
     case TML_NOTE_ON:
         /* A note-on at velocity 0 is a note-off (MIDI 1.0, running status). */

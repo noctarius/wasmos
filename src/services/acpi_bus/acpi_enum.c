@@ -103,9 +103,13 @@ static const acpi_board_device_t acpi_board_devices[] = {
 /* ---- Platform state for the uACPI callbacks ------------------------------ */
 
 static const acpi_platform_t* g_platform;
+/* The RSDP as uACPI reads it: always the full revision-2 layout (36 bytes),
+ * which it maps whatever the revision. An ACPI 1.0 RSDP is 20 bytes; the rest
+ * of the copy is zero, which leaves the XSDT address empty, so uACPI takes
+ * the RSDT. */
+#define ACPI_RSDP_LAYOUT_LEN 36u
 static uint64_t g_rsdp_phys;
-static const uint8_t* g_rsdp_bytes;
-static uint32_t g_rsdp_len;
+static uint8_t g_rsdp[ACPI_RSDP_LAYOUT_LEN];
 
 /* A work item uACPI scheduled and has not seen run. Work runs from
  * drain_work(), never inside the AML that scheduled it. */
@@ -148,10 +152,13 @@ uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr* out_rsdp_address) {
  * `acpi_rsdp_phys`). Everything else is firmware table memory. uACPI writes
  * through a mapping only for a SystemMemory operation region. */
 void* uacpi_kernel_map(uacpi_phys_addr addr, uacpi_size len) {
-    if (addr >= g_rsdp_phys && addr - g_rsdp_phys + len <= g_rsdp_len) {
-        return (void*)(uintptr_t)(g_rsdp_bytes + (addr - g_rsdp_phys));
+    if (addr >= g_rsdp_phys && addr - g_rsdp_phys + len <= sizeof(g_rsdp)) {
+        return g_rsdp + (addr - g_rsdp_phys);
     }
-    return (void*)(uintptr_t)g_platform->map(g_platform->ctx, (uint64_t)addr, (uint32_t)len);
+    const uint8_t* mapped = g_platform->map(g_platform->ctx, (uint64_t)addr, (uint32_t)len);
+    /* uACPI tests for UACPI_MAP_FAILED, not NULL: a NULL passed through would
+     * be taken for a mapping at address 0. */
+    return mapped ? (void*)(uintptr_t)mapped : UACPI_MAP_FAILED;
 }
 
 /* Mappings last for the life of the platform. */
@@ -200,25 +207,14 @@ static uacpi_status pci_read(uacpi_handle handle, uacpi_size offset, uint32_t wi
     return UACPI_STATUS_OK;
 }
 
-/* A narrower write is a read and a write of the enclosing dword: each access
- * is serialised by the kernel, the pair is not (docs/architecture/16). */
+/* A write keeps its width: rewriting the enclosing dword would replay the
+ * other bytes, and a write-one-to-clear bit among them would be cleared. */
 static uacpi_status pci_write(uacpi_handle handle, uacpi_size offset, uint32_t width,
                               uint32_t value) {
     const uacpi_pci_address* dev = (const uacpi_pci_address*)handle;
-    uint32_t reg = (uint32_t)offset & ~3u;
-    if (offset > 0xFFu || (offset & (width - 1u)) != 0u) {
-        return UACPI_STATUS_HARDWARE_TIMEOUT;
-    }
-    uint32_t dword = value;
-    if (width != 4u) {
-        if (g_platform->pci_read32(g_platform->ctx, dev->segment, pci_bdf(dev), reg, &dword) != 0) {
-            return UACPI_STATUS_HARDWARE_TIMEOUT;
-        }
-        uint32_t shift = ((uint32_t)offset & 3u) * 8u;
-        uint32_t mask = ((1u << (width * 8u)) - 1u) << shift;
-        dword = (dword & ~mask) | ((value << shift) & mask);
-    }
-    if (g_platform->pci_write32(g_platform->ctx, dev->segment, pci_bdf(dev), reg, dword) != 0) {
+    if (offset > 0xFFu || (offset & (width - 1u)) != 0u ||
+        g_platform->pci_write(
+            g_platform->ctx, dev->segment, pci_bdf(dev), (uint32_t)offset, width, value) != 0) {
         return UACPI_STATUS_HARDWARE_TIMEOUT;
     }
     return UACPI_STATUS_OK;
@@ -679,10 +675,15 @@ uint32_t acpi_enumerate(const acpi_platform_t* platform) {
     g_work_head = NULL;
     g_work_tail = &g_work_head;
     g_platform = platform;
-    if (platform->rsdp(platform->ctx, &g_rsdp_phys, &g_rsdp_bytes, &g_rsdp_len) != 0) {
+    const uint8_t* rsdp_bytes = NULL;
+    uint32_t rsdp_len = 0;
+    if (platform->rsdp(platform->ctx, &g_rsdp_phys, &rsdp_bytes, &rsdp_len) != 0 ||
+        rsdp_len < 20u) {
         (void)printf("[acpi-bus] RSDP not found\n");
         return 0;
     }
+    memset(g_rsdp, 0, sizeof(g_rsdp));
+    memcpy(g_rsdp, rsdp_bytes, rsdp_len < sizeof(g_rsdp) ? rsdp_len : sizeof(g_rsdp));
 
     uacpi_context_set_log_level(UACPI_LOG_WARN);
     uacpi_status st = uacpi_initialize(0);

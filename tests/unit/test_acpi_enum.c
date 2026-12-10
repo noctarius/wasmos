@@ -271,11 +271,25 @@ static void put_drsc_sta(aml_t* a, uint32_t bit) {
 #define COM1_ENABLE 0x08000000u
 #define COM2_ENABLE 0x80000000u
 
+/* The same function's register at 0x44 is laid out like a power-management
+ * control/status register: a byte of control bits, then a byte whose bit 15
+ * is write-one-to-clear status (PME_Status in PMCSR). */
+#define PX13_PM_REG 0x44u
+#define PM_STATUS_W1C 0x00008000u
+
+/* A SystemMemory operation region at an address the fixture's map refuses. */
+#define SMEM_UNMAPPABLE 0xFED00000u
+
+/* Fixture variants; the base fixture is 0. */
+#define FX_PM_WRITE 0x1u  /* FPU_'s _STA writes the PM register's low byte */
+#define FX_SMEM 0x2u      /* SMEM's _STA reads an unmappable SystemMemory region */
+#define FX_RSDP_REV0 0x4u /* an ACPI 1.0 RSDP (20 bytes) pointing at an RSDT */
+
 /* The DSDT's AML. ISA devices sit under a PCI root bridge whose function
  * 00:01.3 carries the serial-port enables, as on a PIIX4. KBD_ comes directly
  * before FDC0 on purpose: a reader that does not respect Device boundaries
  * takes FDC0's resources for KBD_. */
-static void build_dsdt_aml(aml_t* out) {
+static void build_dsdt_aml(aml_t* out, uint32_t variant) {
     aml_t px13 = {0};
     put_name_int(&px13, "_ADR", 0x00010003u);
     /* OperationRegion (P13C, PCI_Config, 0x90, 4) */
@@ -291,6 +305,20 @@ static void build_dsdt_aml(aml_t* out) {
     put_pkglen(&field, 32u - 1u); /* a NamedField's PkgLength is its bit count */
     static const uint8_t field_op[] = {0x5B, 0x81};
     put_pkg(&px13, field_op, sizeof(field_op), &field);
+    /* OperationRegion (PMRG, PCI_Config, 0x44, 4)
+     * Field (PMRG, ByteAcc, NoLock, Preserve) { PMLO, 8, PMHI, 8 } */
+    static const uint8_t pm_region[] = {0x5B, 0x80, 'P', 'M', 'R', 'G', 0x02};
+    put(&px13, pm_region, sizeof(pm_region));
+    put_int(&px13, PX13_PM_REG);
+    put_int(&px13, 4);
+    aml_t pm_field = {0};
+    put_nameseg(&pm_field, "PMRG");
+    put8(&pm_field, 0x01);
+    put_nameseg(&pm_field, "PMLO");
+    put_pkglen(&pm_field, 8u - 1u);
+    put_nameseg(&pm_field, "PMHI");
+    put_pkglen(&pm_field, 8u - 1u);
+    put_pkg(&px13, field_op, sizeof(field_op), &pm_field);
 
     aml_t kbd = {0};
     put_name_eisaid(&kbd, "_HID", "PNP0303");
@@ -333,6 +361,62 @@ static void build_dsdt_aml(aml_t* out) {
     put_irq_desc(&rtc_res, 8);
     put_static_crs(&rtc, &rtc_res);
 
+    /* FPU_: _STA stores 0x03 into the PM register's low byte, a byte-wide
+     * write into a dword-wide PCI register. */
+    aml_t fpu = {0};
+    put_name_eisaid(&fpu, "_HID", "PNP0C04");
+    aml_t fpu_sta = {0};
+    static const uint8_t pmlo_path[] = {0x5C,
+                                        0x2F,
+                                        0x04,
+                                        '_',
+                                        'S',
+                                        'B',
+                                        '_',
+                                        'P',
+                                        'C',
+                                        'I',
+                                        '0',
+                                        'P',
+                                        'X',
+                                        '1',
+                                        '3',
+                                        'P',
+                                        'M',
+                                        'L',
+                                        'O'};
+    put8(&fpu_sta, 0x70); /* Store (0x03, \_SB.PCI0.PX13.PMLO) */
+    put_int(&fpu_sta, 0x03);
+    put(&fpu_sta, pmlo_path, sizeof(pmlo_path));
+    put8(&fpu_sta, 0xA4); /* Return (0x0F) */
+    put_int(&fpu_sta, 0x0F);
+    put_method(&fpu, "_STA", &fpu_sta);
+    aml_t fpu_res = {0};
+    put_io_desc(&fpu_res, 0xF0, 1);
+    put_static_crs(&fpu, &fpu_res);
+
+    /* SMEM: _STA reads a field of a SystemMemory region the platform cannot
+     * map, so the method must fail. */
+    aml_t smem = {0};
+    put_name_eisaid(&smem, "_HID", "PNP0C02");
+    static const uint8_t sm_region[] = {0x5B, 0x80, 'S', 'M', 'R', 'G', 0x00};
+    put(&smem, sm_region, sizeof(sm_region));
+    put_int(&smem, SMEM_UNMAPPABLE);
+    put_int(&smem, 4);
+    aml_t sm_field = {0};
+    put_nameseg(&sm_field, "SMRG");
+    put8(&sm_field, 0x03);
+    put_nameseg(&sm_field, "SVAL");
+    put_pkglen(&sm_field, 32u - 1u);
+    put_pkg(&smem, field_op, sizeof(field_op), &sm_field);
+    aml_t smem_sta = {0};
+    put8(&smem_sta, 0xA4); /* Return (SVAL) */
+    put_nameseg(&smem_sta, "SVAL");
+    put_method(&smem, "_STA", &smem_sta);
+    aml_t smem_res = {0};
+    put_io_desc(&smem_res, 0x80, 1);
+    put_static_crs(&smem, &smem_res);
+
     aml_t isa = {0};
     put_name_int(&isa, "_ADR", 0x00010000u);
     put_device(&isa, "KBD_", &kbd);
@@ -340,6 +424,12 @@ static void build_dsdt_aml(aml_t* out) {
     put_device(&isa, "COM1", &com1);
     put_device(&isa, "COM2", &com2);
     put_device(&isa, "RTC_", &rtc);
+    if (variant & FX_PM_WRITE) {
+        put_device(&isa, "FPU_", &fpu);
+    }
+    if (variant & FX_SMEM) {
+        put_device(&isa, "SMEM", &smem);
+    }
 
     aml_t pci0 = {0};
     put_name_eisaid(&pci0, "_HID", "PNP0A03");
@@ -361,6 +451,7 @@ static void build_dsdt_aml(aml_t* out) {
 #define FW_BASE 0x7FE00000u
 #define FW_SIZE 0x4000u
 #define XSDT_PHYS (FW_BASE + 0x000u)
+#define RSDT_PHYS (FW_BASE + 0x080u)
 #define FADT_PHYS (FW_BASE + 0x100u)
 #define DSDT_PHYS (FW_BASE + 0x400u)
 #define RSDP_PHYS 0x000F0000u
@@ -368,7 +459,9 @@ static void build_dsdt_aml(aml_t* out) {
 typedef struct {
     uint8_t mem[FW_SIZE];
     uint8_t rsdp[36];
+    uint32_t rsdp_len;
     uint32_t pci_px13_reg;
+    uint32_t pci_pm_reg;
     wasmos_acpi_device_desc_t published[16];
     uint32_t published_count;
 } fixture_t;
@@ -404,12 +497,13 @@ static void sdt_header(uint8_t* t, const char* sig, uint32_t len, uint8_t rev) {
     put_le32(t + 32, 1);
 }
 
-static void build_firmware(fixture_t* fx, uint32_t pci_px13_reg) {
+static void build_firmware(fixture_t* fx, uint32_t pci_px13_reg, uint32_t variant) {
     memset(fx, 0, sizeof(*fx));
     fx->pci_px13_reg = pci_px13_reg;
+    fx->pci_pm_reg = PM_STATUS_W1C;
 
     aml_t aml = {0};
-    build_dsdt_aml(&aml);
+    build_dsdt_aml(&aml, variant);
     uint8_t* dsdt = fx->mem + (DSDT_PHYS - FW_BASE);
     uint32_t dsdt_len = 36u + aml.n;
     CHECK(DSDT_PHYS - FW_BASE + dsdt_len <= FW_SIZE, "DSDT does not fit the fixture");
@@ -437,21 +531,36 @@ static void build_firmware(fixture_t* fx, uint32_t pci_px13_reg) {
     put_le64(xsdt + 36, FADT_PHYS);
     xsdt[9] = checksum_fix(xsdt, 36 + 8);
 
+    uint8_t* rsdt = fx->mem + (RSDT_PHYS - FW_BASE);
+    sdt_header(rsdt, "RSDT", 36 + 4, 1);
+    put_le32(rsdt + 36, FADT_PHYS);
+    rsdt[9] = checksum_fix(rsdt, 36 + 4);
+
     uint8_t* r = fx->rsdp;
     memcpy(r, "RSD PTR ", 8);
     memcpy(r + 9, "WASMOS", 6);
-    r[15] = 2;            /* revision */
-    put_le32(r + 20, 36); /* length */
-    put_le64(r + 24, XSDT_PHYS);
-    r[8] = checksum_fix(r, 20);
-    r[32] = checksum_fix(r, 36);
+    if (variant & FX_RSDP_REV0) {
+        /* ACPI 1.0: revision 0, 20 bytes, an RSDT and no XSDT. */
+        r[15] = 0;
+        put_le32(r + 16, RSDT_PHYS);
+        r[8] = checksum_fix(r, 20);
+        fx->rsdp_len = 20;
+    } else {
+        r[15] = 2; /* revision */
+        put_le32(r + 16, RSDT_PHYS);
+        put_le32(r + 20, 36); /* length */
+        put_le64(r + 24, XSDT_PHYS);
+        r[8] = checksum_fix(r, 20);
+        r[32] = checksum_fix(r, 36);
+        fx->rsdp_len = 36;
+    }
 }
 
 static int fx_rsdp(void* ctx, uint64_t* phys, const uint8_t** bytes, uint32_t* len) {
     fixture_t* fx = (fixture_t*)ctx;
     *phys = RSDP_PHYS;
     *bytes = fx->rsdp;
-    *len = sizeof(fx->rsdp);
+    *len = fx->rsdp_len;
     return 0;
 }
 
@@ -467,17 +576,36 @@ static int fx_pci_read32(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, ui
     fixture_t* fx = (fixture_t*)ctx;
     if (seg == 0 && bdf == PX13_BDF && reg == PX13_REG) {
         *out = fx->pci_px13_reg;
+    } else if (seg == 0 && bdf == PX13_BDF && reg == PX13_PM_REG) {
+        *out = fx->pci_pm_reg;
     } else {
         *out = 0xFFFFFFFFu;
     }
     return 0;
 }
 
-static int fx_pci_write32(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t value) {
+/* A native-width write: only the addressed bytes change. A 1 written to the
+ * status bit clears it, a 0 leaves it, and an access that does not cover the
+ * bit does not touch it. */
+static int fx_pci_write(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t width,
+                        uint32_t value) {
     fixture_t* fx = (fixture_t*)ctx;
-    if (seg == 0 && bdf == PX13_BDF && reg == PX13_REG) {
-        fx->pci_px13_reg = value;
+    uint32_t* target = NULL;
+    if (seg == 0 && bdf == PX13_BDF && (reg & ~3u) == PX13_REG) {
+        target = &fx->pci_px13_reg;
+    } else if (seg == 0 && bdf == PX13_BDF && (reg & ~3u) == PX13_PM_REG) {
+        target = &fx->pci_pm_reg;
     }
+    if (!target) {
+        return 0;
+    }
+    uint32_t shift = (reg & 3u) * 8u;
+    uint32_t mask = (width == 4u ? 0xFFFFFFFFu : ((1u << (width * 8u)) - 1u)) << shift;
+    uint32_t bits = (value << shift) & mask;
+    uint32_t w1c = target == &fx->pci_pm_reg ? PM_STATUS_W1C : 0u;
+    /* Untouched bytes keep their bits; written ordinary bits take the value;
+     * a covered status bit stays set where a 0 was written. */
+    *target = (*target & ~mask) | (bits & ~w1c) | (*target & mask & w1c & ~bits);
     return 0;
 }
 
@@ -530,7 +658,7 @@ static uint32_t enumerate(fixture_t* fx) {
         .rsdp = fx_rsdp,
         .map = fx_map,
         .pci_read32 = fx_pci_read32,
-        .pci_write32 = fx_pci_write32,
+        .pci_write = fx_pci_write,
         .io_read = fx_io_read,
         .io_write = fx_io_write,
         .now_ns = fx_now_ns,
@@ -599,7 +727,7 @@ static void expect_irq(const fixture_t* fx, const wasmos_acpi_device_desc_t* d, 
  * uses, yields the template's windows and interrupt. */
 static void test_static_crs_device_is_published_with_its_resources(void) {
     static fixture_t fx;
-    build_firmware(&fx, COM1_ENABLE);
+    build_firmware(&fx, COM1_ENABLE, 0);
     (void)enumerate(&fx);
     const wasmos_acpi_device_desc_t* rtc = NULL;
     if (count_hid(&fx, "PNP0B00", &rtc) != 1u) {
@@ -617,7 +745,7 @@ static void test_static_crs_device_is_published_with_its_resources(void) {
  * routing failed, and the mouse driver restart-looped. */
 static void test_method_crs_yields_the_devices_own_resources(void) {
     static fixture_t fx;
-    build_firmware(&fx, COM1_ENABLE);
+    build_firmware(&fx, COM1_ENABLE, 0);
     (void)enumerate(&fx);
     const wasmos_acpi_device_desc_t* kbd = NULL;
     if (count_hid(&fx, "PNP0303", &kbd) != 1u) {
@@ -636,7 +764,7 @@ static void test_method_crs_yields_the_devices_own_resources(void) {
  * the disabled one's _STA reports it absent. */
 static void test_serial_port_present_per_sta_is_published(void) {
     static fixture_t fx;
-    build_firmware(&fx, COM1_ENABLE);
+    build_firmware(&fx, COM1_ENABLE, 0);
     (void)enumerate(&fx);
     const wasmos_acpi_device_desc_t* com = NULL;
     uint32_t n = count_hid(&fx, "PNP0501", &com);
@@ -652,7 +780,7 @@ static void test_serial_port_present_per_sta_is_published(void) {
  * COM2 is the port published and COM1 is absent. */
 static void test_sta_follows_the_hardware_register(void) {
     static fixture_t fx;
-    build_firmware(&fx, COM2_ENABLE);
+    build_firmware(&fx, COM2_ENABLE, 0);
     (void)enumerate(&fx);
     const wasmos_acpi_device_desc_t* com = NULL;
     uint32_t n = count_hid(&fx, "PNP0501", &com);
@@ -664,6 +792,59 @@ static void test_sta_follows_the_hardware_register(void) {
     expect_irq(&fx, com, 3);
 }
 
+/* Regression: #480 (Copilot review) -- a byte write into a dword-wide PCI
+ * register was emulated by rewriting the whole dword, which replayed a set
+ * write-one-to-clear status bit in the neighbouring byte and cleared it,
+ * although the AML never addressed that byte. */
+static void test_a_byte_pci_write_leaves_neighbouring_status_bits(void) {
+    static fixture_t fx;
+    build_firmware(&fx, COM1_ENABLE, FX_PM_WRITE);
+    (void)enumerate(&fx);
+    CHECK((fx.pci_pm_reg & PM_STATUS_W1C) != 0u,
+          "the write-one-to-clear status bit was cleared by a byte write to the low byte "
+          "(register now 0x%08X)",
+          (unsigned)fx.pci_pm_reg);
+    CHECK((fx.pci_pm_reg & 0xFFu) == 0x03u,
+          "the byte write did not reach the low byte (register now 0x%08X)",
+          (unsigned)fx.pci_pm_reg);
+}
+
+/* Regression: #480 (Copilot review) -- a SystemMemory region the platform
+ * refused to map was taken for a mapping at address 0, since uACPI tests for
+ * UACPI_MAP_FAILED rather than NULL: AML read and wrote unrelated memory
+ * instead of failing. The device whose _STA reads it must not be published,
+ * and enumeration must go on. */
+static void test_an_unmappable_system_memory_region_fails_its_method(void) {
+    static fixture_t fx;
+    build_firmware(&fx, COM1_ENABLE, FX_SMEM);
+    (void)enumerate(&fx);
+    const wasmos_acpi_device_desc_t* d = NULL;
+    if (count_hid(&fx, "PNP0C02", &d) != 0u) {
+        dump_published(&fx);
+        CHECK(0, "a device whose _STA read an unmappable region was published");
+    }
+    if (count_hid(&fx, "PNP0B00", &d) != 1u) {
+        dump_published(&fx);
+        CHECK(0, "enumeration did not continue past the failed method");
+    }
+}
+
+/* Regression: #480 (Copilot review) -- an ACPI 1.0 RSDP is 20 bytes, but
+ * uACPI maps 36; the request fell outside the preserved copy and went to the
+ * firmware address, which may have been reclaimed, so RSDT-based firmware
+ * enumerated nothing. */
+static void test_an_acpi_1_rsdp_enumerates_through_the_rsdt(void) {
+    static fixture_t fx;
+    build_firmware(&fx, COM1_ENABLE, FX_RSDP_REV0);
+    (void)enumerate(&fx);
+    const wasmos_acpi_device_desc_t* rtc = NULL;
+    if (count_hid(&fx, "PNP0B00", &rtc) != 1u) {
+        dump_published(&fx);
+        CHECK(0, "nothing was enumerated from a revision-0 RSDP and its RSDT");
+    }
+    expect_io_window(&fx, rtc, 0, 0x70, 2);
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -672,6 +853,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_method_crs_yields_the_devices_own_resources),
         WASMOS_TEST_CASE(test_serial_port_present_per_sta_is_published),
         WASMOS_TEST_CASE(test_sta_follows_the_hardware_register),
+        WASMOS_TEST_CASE(test_a_byte_pci_write_leaves_neighbouring_status_bits),
+        WASMOS_TEST_CASE(test_an_unmappable_system_memory_region_fails_its_method),
+        WASMOS_TEST_CASE(test_an_acpi_1_rsdp_enumerates_through_the_rsdt),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_acpi_enum: ok\n");

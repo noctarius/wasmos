@@ -26,7 +26,13 @@ typedef struct acpi_platform {
      * `bdf` (bus << 8 | device << 3 | function) in segment `seg`. Return 0, or
      * nonzero when the access is refused. */
     int (*pci_read32)(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t* out);
-    int (*pci_write32)(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t value);
+    /* Write the low `width` bytes (1, 2 or 4) of `value` at byte offset `reg`
+     * (aligned to `width`) as one access of that width. Never emulated by
+     * rewriting the enclosing dword: its other bytes may hold
+     * write-one-to-clear bits. Return 0, or nonzero when the access is
+     * refused. */
+    int (*pci_write)(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t width,
+                     uint32_t value);
     /* `width` bytes (1, 2 or 4) at I/O port `port`. Return 0, or nonzero when
      * the access is refused. */
     int (*io_read)(void* ctx, uint32_t port, uint32_t width, uint32_t* out);

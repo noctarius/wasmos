@@ -76,10 +76,14 @@ static int platform_pci_read32(void* ctx, uint32_t seg, uint32_t bdf, uint32_t r
     return wasmos_pci_config_read((int32_t)bdf, (int32_t)reg, out) == 0 ? 0 : -1;
 }
 
-static int platform_pci_write32(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg,
-                                uint32_t value) {
+/* pci_config_write moves whole dwords; a byte or word write is refused rather
+ * than emulated, so the AML method issuing it fails instead of clearing
+ * write-one-to-clear bits beside it.
+ * TODO(#483): native byte and word configuration writes. */
+static int platform_pci_write(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t width,
+                              uint32_t value) {
     (void)ctx;
-    if (seg != 0) {
+    if (seg != 0 || width != 4u) {
         return -1;
     }
     return wasmos_pci_config_write((int32_t)bdf, (int32_t)reg, (int32_t)value) == 0 ? 0 : -1;
@@ -130,14 +134,23 @@ static uint64_t platform_now_ns(void* ctx) {
     return (uint64_t)(uint32_t)wasmos_sched_ticks() * (1000000000ull / WASMOS_SCHED_TICK_HZ);
 }
 
-/* Each io_wait is a write to port 0x80, about a microsecond on real hardware. */
+static void platform_sleep_ms(void* ctx, uint64_t ms);
+
+/* Each io_wait is a write to port 0x80, about a microsecond on real hardware.
+ * Where there is no such port (aarch64) or it is refused, the remainder is
+ * slept instead, which guarantees the delay at the tick's resolution. */
 static void platform_stall_us(void* ctx, uint32_t us) {
-    (void)ctx;
-    for (uint32_t i = 0; i < us; i++) {
-        (void)wasmos_io_wait();
+    uint32_t done = 0;
+    while (done < us && wasmos_io_wait() == 0) {
+        done++;
+    }
+    if (done < us) {
+        platform_sleep_ms(ctx, ((uint64_t)(us - done) + 999u) / 1000u);
     }
 }
 
+/* At least `ms` milliseconds. The clock reads in whole ticks and can lag real
+ * time by up to one, so the deadline carries one tick more than asked. */
 static void platform_sleep_ms(void* ctx, uint64_t ms) {
     acpi_bus_state_t* st = (acpi_bus_state_t*)ctx;
     if (!st->sleep_ready) {
@@ -150,7 +163,7 @@ static void platform_sleep_ms(void* ctx, uint64_t ms) {
         st->sleep_sel = sel;
         st->sleep_ready = 1;
     }
-    uint64_t end = platform_now_ns(ctx) + ms * 1000000ull;
+    uint64_t end = platform_now_ns(ctx) + ms * 1000000ull + 1000000000ull / WASMOS_SCHED_TICK_HZ;
     for (uint64_t now = platform_now_ns(ctx); now < end; now = platform_now_ns(ctx)) {
         uint64_t left_ms = (end - now + 999999ull) / 1000000ull;
         /* A timeout of 0 would wait forever. */
@@ -260,7 +273,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             .rsdp = platform_rsdp,
             .map = platform_map,
             .pci_read32 = platform_pci_read32,
-            .pci_write32 = platform_pci_write32,
+            .pci_write = platform_pci_write,
             .io_read = platform_io_read,
             .io_write = platform_io_write,
             .now_ns = platform_now_ns,

@@ -26,10 +26,11 @@ typedef enum {
 int policy_authorize(uint32_t context_id, policy_action_t action, uint32_t arg0);
 
 /* POLICY_ACTION_IO_PORT for an access of `width` bytes (1, 2 or 4) at `port`:
- * 0 only when every byte it touches is allowed, -1 otherwise, also for another
- * width or an access past port 0xFFFF.  Every port host call authorizes
- * through this, so a wide access cannot reach past a window's last byte or
- * into a denied port. */
+ * 0 when io.port allows `port` (the register the access is addressed to, as
+ * io.port has always decided), or when acpi.opregion allows every byte the
+ * access touches; -1 otherwise, also for another width or an access past port
+ * 0xFFFF.  Every port host call authorizes through this, so a wide access
+ * under acpi.opregion cannot reach a denied port. */
 int policy_authorize_io(uint32_t context_id, uint32_t port, uint32_t width);
 
 /* Like policy_authorize but terminates the calling process on denial.

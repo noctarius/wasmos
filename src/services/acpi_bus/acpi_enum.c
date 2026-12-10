@@ -629,6 +629,19 @@ static void find_console(acpi_console_t* console) {
     (void)uacpi_table_unref(&tbl);
 }
 
+/* The DSDT uACPI mapped (through the platform's map, phys_map in acpi-bus),
+ * by size: tests/test_phys_map.py reads this line as the evidence that
+ * acpi-bus mapped a firmware table at boot. */
+static void log_dsdt(void) {
+    uacpi_table dsdt;
+    if (uacpi_table_find_by_signature("DSDT", &dsdt) != UACPI_STATUS_OK) {
+        (void)printf("[acpi-bus] no DSDT\n");
+        return;
+    }
+    (void)printf("[acpi-bus] DSDT %u bytes\n", (unsigned)dsdt.hdr->length);
+    (void)uacpi_table_unref(&dsdt);
+}
+
 /* Publish every board device whose board the tables identify. */
 static void publish_board_devices(enum_state_t* es) {
     uacpi_table dsdt;
@@ -678,6 +691,7 @@ uint32_t acpi_enumerate(const acpi_platform_t* platform) {
         return 0;
     }
     find_console(&es.console);
+    log_dsdt();
 
     st = uacpi_namespace_load();
     if (st != UACPI_STATUS_OK) {

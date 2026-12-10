@@ -153,8 +153,18 @@ int policy_authorize_io(uint32_t context_id, uint32_t port, uint32_t width) {
         port + width - 1u > 0xFFFFu) {
         return -1;
     }
+    /* io.port answers for the port an access is addressed to: a device
+     * register is named by its port, as the Bochs VBE data register at 0x1CF
+     * is written 16 bits wide inside a two-port window. */
+    if (capability_has(context_id, CAP_IO_PORT) &&
+        (!capability_spawn_profile_configured(context_id) ||
+         capability_io_port_allowed(context_id, (uint16_t)port))) {
+        return 0;
+    }
+    /* acpi.opregion answers per byte: AML may address any port, and a wide
+     * access must not reach a denied one (a dword at 0xCFB covers 0xCFC). */
     for (uint32_t i = 0; i < width; ++i) {
-        if (policy_authorize(context_id, POLICY_ACTION_IO_PORT, port + i) != 0) {
+        if (!capability_acpi_opregion_port_allowed(context_id, (uint16_t)(port + i))) {
             return -1;
         }
     }

@@ -73,6 +73,7 @@
         "test_acpi_scan_off_boot_path.py",
         "test_boot_smoke.py",
         "test_cli.py",
+        "test_ps_lists_every_process.py",
         "test_decode_kernel_panic.py",
         "test_device_manager.py",
         "test_devmgr_declined_spawn.py",

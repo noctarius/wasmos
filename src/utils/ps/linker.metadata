@@ -11,6 +11,13 @@ native = false
 stack_pages = 8
 heap_pages = 8
 
+# Link-time memory in bytes (docs/toolchain.md). The process tables are sized
+# from proc_count() when ps runs, about 120 bytes a process, so the module
+# grows past its initial memory with the system's process count.
+[link]
+initial_memory = 262144
+max_memory = 1048576
+
 [[capabilities]]
 name = "ipc.basic"
 flags = 0

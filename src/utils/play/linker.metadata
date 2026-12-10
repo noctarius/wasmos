@@ -13,9 +13,11 @@ heap_pages = 16
 
 # The stream ring (32 KiB) is mapped above live data, so the declared linear
 # memory leaves room for that window.
+# A MIDI file is read whole before it is handed to the midi service, so the
+# module grows with it, up to the service's 16 MiB limit on a song.
 [link]
 initial_memory = 4194304
-max_memory = 4194304
+max_memory = 20971520
 
 [[capabilities]]
 name = "ipc.basic"

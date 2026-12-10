@@ -10,6 +10,7 @@ def build(b):
         [
             b.src("play.zig"),
             b.root / "src/libc/zig/audio.zig",
+            b.root / "src/libc/zig/midi.zig",
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/ringbuf.zig",
             b.root / "src/libc/zig/ringbuf_shim.c",
@@ -44,3 +45,13 @@ def build(b):
         description="WAV tone660.wav",
     )
     install(b, "system/sounds/tone660.wav", "tone660.wav")
+    # Two adjoining flute notes, A4 then A5, half a second each: the midi
+    # service's recording test.
+    mid = b.src("make_notes_mid.py")
+    b.command(
+        ["notes.mid"],
+        [b.tools["python"], mid, "notes.mid"],
+        inputs=[mid],
+        description="MIDI notes.mid",
+    )
+    install(b, "system/sounds/notes.mid", "notes.mid")

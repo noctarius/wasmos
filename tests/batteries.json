@@ -202,7 +202,8 @@
       "description": "Sound: the audio service, the pcm drivers and play, measured from QEMU's WAV recording of the card.",
       "needs_qemu": true,
       "files": [
-        "test_audio_playback.py"
+        "test_audio_playback.py",
+        "test_midi_playback.py"
       ]
     },
     {

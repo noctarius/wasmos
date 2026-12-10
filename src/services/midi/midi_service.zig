@@ -395,12 +395,16 @@ fn startFontLoad() void {
     g_fs_bid = driver.bufferAcquire(FS_CHUNK) orelse return fontFailed("buffer acquire");
     g_fs_borrow = driver.bufferBorrow(g_fs_endpoint, g_fs_bid, driver.BUFFER_GRANT_READ | driver.BUFFER_GRANT_WRITE) orelse
         return fontFailed("buffer lend");
+    if (!fsPathRequest(.stat, op.FS_IPC_STAT_REQ)) return fontFailed("stat");
+}
+
+/// A path request on the font. fs-manager rewrites the path in the buffer to
+/// the routed backend's own (docs/architecture/18-filesystem-stack.md), so it
+/// is written afresh for every request.
+fn fsPathRequest(step: FsStep, msg_type: i32) bool {
     const path = FONT_PATH ++ "\x00";
-    if (!driver.bufferWrite(g_fs_bid, path, 0) or
-        !fsRequest(.stat, op.FS_IPC_STAT_REQ, FONT_PATH.len, 0, g_fs_bid, g_fs_borrow))
-    {
-        return fontFailed("stat");
-    }
+    return driver.bufferWrite(g_fs_bid, path, 0) and
+        fsRequest(step, msg_type, FONT_PATH.len, 0, g_fs_bid, g_fs_borrow);
 }
 
 fn releaseFsBuffer() void {
@@ -438,7 +442,11 @@ fn onFs(msg: *const co.IpcMessage) void {
     g_fs_step = .none;
     if (step == .close) return;
     if (msg.type != op.FS_IPC_RESP) {
-        logCode("file system refused the font", msg.arg0);
+        logCode(switch (step) {
+            .stat => "font stat refused",
+            .open => "font open refused",
+            else => "font read refused",
+        }, msg.arg0);
         return fontFailed(FONT_PATH);
     }
     switch (step) {
@@ -447,7 +455,7 @@ fn onFs(msg: *const co.IpcMessage) void {
             g_font_size = @intCast(msg.arg0);
             g_font_data = @ptrCast(midi_malloc(g_font_size) orelse return fontFailed("out of memory"));
             g_font_read = 0;
-            if (!fsRequest(.open, op.FS_IPC_OPEN_REQ, FONT_PATH.len, 0, g_fs_bid, g_fs_borrow)) fontFailed("open");
+            if (!fsPathRequest(.open, op.FS_IPC_OPEN_REQ)) fontFailed("open");
         },
         .open => {
             g_fs_fd = msg.arg0;

@@ -31,6 +31,12 @@ typedef struct acpi_platform {
      * the access is refused. */
     int (*io_read)(void* ctx, uint32_t port, uint32_t width, uint32_t* out);
     int (*io_write)(void* ctx, uint32_t port, uint32_t width, uint32_t value);
+    /* Monotonic time since boot, in nanoseconds; its resolution may be coarse. */
+    uint64_t (*now_ns)(void* ctx);
+    /* Delay at least `us` microseconds (AML Stall) and at least `ms`
+     * milliseconds (AML Sleep). */
+    void (*stall_us)(void* ctx, uint32_t us);
+    void (*sleep_ms)(void* ctx, uint64_t ms);
     /* Publish one device. Called in enumeration order; returns 0 when the device
      * was published, nonzero when it was not (it is then not counted). */
     int (*publish)(void* ctx, const wasmos_acpi_device_desc_t* desc);

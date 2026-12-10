@@ -4,8 +4,8 @@
  *
  * This file is the platform acpi_enum.c runs on: firmware memory through
  * phys_map, the RSDP through acpi_rsdp_phys / acpi_rsdp_info, PCI configuration
- * through pci_config_read / pci_config_write, and ports through io_in* /
- * io_out*.
+ * through pci_config_read / pci_config_write (pci.config), ports through
+ * io_in* / io_out* (acpi.opregion), and time through the scheduler tick.
  *
  * acpi-bus is the CLIENT of the inventory exchange, so it owns the descriptor
  * buffer and lends it to device-manager (docs/architecture/12-dma-transfers.md).
@@ -36,6 +36,10 @@ typedef struct {
     uint64_t rsdp_phys;
     uint8_t rsdp[ACPI_RSDP_MAX_LEN];
     uint32_t rsdp_len;
+    /* AML Sleep blocks on a select set watching an endpoint nothing sends to,
+     * so only its timeout ends the wait. Created on the first Sleep. */
+    int sleep_ready;
+    int32_t sleep_sel;
 } acpi_bus_state_t;
 
 /* Map the firmware table bytes [phys, phys+size) and return a pointer to the byte at phys,
@@ -119,6 +123,42 @@ static int platform_io_write(void* ctx, uint32_t port, uint32_t width, uint32_t 
     return -1;
 }
 
+/* Scheduler ticks are the only monotonic clock a guest reads
+ * (WASMOS_SCHED_TICK_HZ), so time has their resolution. */
+static uint64_t platform_now_ns(void* ctx) {
+    (void)ctx;
+    return (uint64_t)(uint32_t)wasmos_sched_ticks() * (1000000000ull / WASMOS_SCHED_TICK_HZ);
+}
+
+/* Each io_wait is a write to port 0x80, about a microsecond on real hardware. */
+static void platform_stall_us(void* ctx, uint32_t us) {
+    (void)ctx;
+    for (uint32_t i = 0; i < us; i++) {
+        (void)wasmos_io_wait();
+    }
+}
+
+static void platform_sleep_ms(void* ctx, uint64_t ms) {
+    acpi_bus_state_t* st = (acpi_bus_state_t*)ctx;
+    if (!st->sleep_ready) {
+        int32_t ep = wasmos_ipc_create_endpoint();
+        int32_t sel = ep >= 0 ? wasmos_ipc_select_create() : -1;
+        if (sel < 0 || wasmos_ipc_select_add(sel, ep) != 0) {
+            (void)printf("[acpi-bus] AML Sleep unavailable: no select set\n");
+            return;
+        }
+        st->sleep_sel = sel;
+        st->sleep_ready = 1;
+    }
+    uint64_t end = platform_now_ns(ctx) + ms * 1000000ull;
+    for (uint64_t now = platform_now_ns(ctx); now < end; now = platform_now_ns(ctx)) {
+        uint64_t left_ms = (end - now + 999999ull) / 1000000ull;
+        /* A timeout of 0 would wait forever. */
+        (void)wasmos_ipc_select_wait_timeout(
+            st->sleep_sel, (int32_t)(left_ms > 0x7FFFFFFFull ? 0x7FFFFFFF : left_ms));
+    }
+}
+
 /* Write `desc` into the next descriptor slot of the buffer lent to
  * device-manager and announce it. Returns 0, or -1 when the slots are full or
  * the write fails (the device is then not published). */
@@ -176,10 +216,10 @@ static int load_rsdp(acpi_bus_state_t* st) {
 
 /* ---- Main entry point ---------------------------------------------------- */
 
-/* Service entry point called by PM. Enumerates the ACPI devices (acpi_enum.c)
- * and publishes each to device-manager, then sends DEVMGR_ACPI_SCAN_DONE
- * (success or failure, so device-manager never stalls waiting for the scan),
- * signals readiness to PM, and stays parked on its endpoint (see the file
+/* Service entry point called by PM. Signals readiness to PM, enumerates the
+ * ACPI devices (acpi_enum.c) and publishes each to device-manager, then sends
+ * DEVMGR_ACPI_SCAN_DONE (success or failure, so device-manager never stalls
+ * waiting for the scan) and stays parked on its endpoint (see the file
  * header). */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     /* The proc endpoint comes from the spawn-info contract; the entry args carry
@@ -199,6 +239,12 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         return WASMOS_NOENT;
     }
     st.req_id = 1;
+    /* Ready means started, not enumerated: device-manager spawns acpi-bus with
+     * a ready deadline (DM_SPAWN_TIMEOUT_MS) and then waits, without one, for
+     * DEVMGR_ACPI_SCAN_DONE. Evaluating the namespace runs AML and takes as
+     * long as the firmware's methods and the machine make it, so it must not
+     * stand between the spawn and its deadline. */
+    wasmos_sys_notify_ready(proc_endpoint, st.src_ep);
 
     /* One buffer, one slot per device, lent to device-manager for reading. */
     st.buffer_id = wasmos_xfer_buffer_acquire(
@@ -217,13 +263,15 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             .pci_write32 = platform_pci_write32,
             .io_read = platform_io_read,
             .io_write = platform_io_write,
+            .now_ns = platform_now_ns,
+            .stall_us = platform_stall_us,
+            .sleep_ms = platform_sleep_ms,
             .publish = platform_publish,
         };
         (void)acpi_enumerate(&platform);
     }
 
     (void)wasmos_ipc_send(st.devmgr_ep, st.src_ep, DEVMGR_ACPI_SCAN_DONE, st.req_id, 0, 0, 0, 0);
-    wasmos_sys_notify_ready(proc_endpoint, st.src_ep);
     /* Resident from here on: nothing is served, and the process stays only so
      * the descriptor buffer outlives device-manager's reads of it. */
     for (;;) {

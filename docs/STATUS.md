@@ -1057,11 +1057,11 @@ linked feature documents for rationale and rollout plans.
   wasm3 single-CPU: the prompt after ~160 s; `run-bochs-test` is red on #471
   (fs_fat ignores the NTRes lowercase bits, so the host-written image's
   `system/keys/*.pem` read back as `*.PEM`, the keyring registers no key and
-  the signed `gfx_smoke` and `calculator` are refused). COM1 input does not
-  reach the CLI under Bochs (#474): Bochs' DSDT gives COM1 a method `_CRS`,
-  which acpi-bus's byte scanner cannot read, so no serial driver starts, and
-  the PS/2 devices are granted another device's resources. Interactive
-  sessions end with Ctrl-]. The macOS virgl QEMU
+  the signed `gfx_smoke` and `calculator` are refused). On the WARP tree,
+  COM1 input reaches the CLI (acpi-bus evaluates Bochs' DSDT with uACPI, so the
+  serial driver starts); the wasm3 tree misses init's 60 s `/boot` deadline,
+  because device-manager waits for the interpreted ACPI scan before storage
+  (#476). Interactive sessions end with Ctrl-]. The macOS virgl QEMU
   `fetch-qemu-gl` downloads is pinned in Kconfig the same way
   (`WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`).
 
@@ -2126,6 +2126,27 @@ linked feature documents for rationale and rollout plans.
   `.cache/warp_aot`.
 
 ## Drivers and Hardware
+
+- **ACPI enumeration evaluates the namespace** (#474). acpi-bus loads the DSDT
+  and every SSDT with uACPI (`libs/uacpi`, vendored unmodified at c0edecef62bc,
+  built with `UACPI_REDUCED_HARDWARE` and `UACPI_OVERRIDE_ATOMIC`) and publishes
+  each present device (`_STA`) under its `_HID`/`_CID` with the resources its
+  own `_CRS` returns; the byte scanner that took the first static `_CRS` within
+  512 bytes of a `_HID` is gone. Operation regions: PCI_Config through
+  `pci_config_*` (acpi-bus declares `pci.config`), SystemIO under the new
+  `acpi.opregion` capability (kind 17; a kernel deny-list keeps AML off the PCI
+  configuration ports, the PICs, PIT and ELCR, and every port another process
+  holds), SystemMemory through `phys_map` (firmware ACPI memory only). The RSDP
+  is named by the new `acpi_rsdp_phys` host call and read from the kernel's
+  preserved copy. acpi-bus signals ready before it enumerates; device-manager
+  still waits for the scan before storage (#476). The raw port host calls now
+  authorise every byte of a wide access. Baseline: QEMU x86_64 publishes the
+  same devices as before (COM1 only, per `_STA`); Bochs publishes the PS/2
+  keyboard at 0x60/0x64 IRQ 1, the mouse IRQ 12, COM1 0x3F8 IRQ 4 and COM2
+  0x2F8 IRQ 3; `test_acpi_enum` (method `_CRS`, `_STA` over PCI_Config, a
+  static `_CRS` control) and the `acpi.opregion` cases of `test_capability`.
+  Not yet: SCI/GPE/Notify (no ACPI events), SystemMemory over MMIO, and
+  EmbeddedControl/SMBus/GPIO regions.
 
 - PCI and ACPI bus services enumerate devices for policy-driven startup. Active
   device coverage includes ATA, FAT, framebuffer, PS/2 keyboard/mouse, serial,

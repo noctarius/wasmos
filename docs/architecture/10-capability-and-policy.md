@@ -50,10 +50,14 @@ typedef enum {
     CAP_RTC_EFI           = 11,  // mask bit 11: the UEFI clock (rtc_efi_get/rtc_efi_set)
     CAP_INVENTORY_DEVICE  = 12,  // mask bit 12: publish PCI/ACPI records to device-manager
     CAP_INVENTORY_STORAGE = 13,  // mask bit 13: publish/retire block and volume records
+    CAP_KEYRING_REGISTER  = 14,  // mask bit 14: register a trusted package-signing key
+    CAP_KEYRING_ADMIN     = 15,  // mask bit 15: change what the keyring trusts
+    CAP_FS_INSPECT        = 16,  // mask bit 16: list other processes' open files
+    CAP_ACPI_OPREGION     = 17,  // mask bit 17: AML SystemIO ports outside the deny-list
 } capability_kind_t;
 
-#define CAPABILITY_KIND_COUNT 12u
-#define CAP_ALL_MASK  ((1u << 12) - 1u)   // every kind
+#define CAPABILITY_KIND_COUNT 18u
+#define CAP_ALL_MASK  ((1u << CAPABILITY_KIND_COUNT) - 1u)   // every kind
 #define CAPABILITY_DMA_WINDOW_LIMIT 16u
 ```
 

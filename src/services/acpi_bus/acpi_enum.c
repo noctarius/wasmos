@@ -1,58 +1,38 @@
 /* acpi_enum.c - see acpi_enum.h.
  *
- * Walks RSDP -> RSDT/XSDT -> FACP -> DSDT through the platform's map, notes the
- * SPCR console on the way, publishes the devices scan_devices finds in the
- * AML, then the board devices the tables omit. */
+ * The ACPI namespace is loaded from the DSDT and every SSDT and evaluated with
+ * uACPI (libs/uacpi, compiled with UACPI_REDUCED_HARDWARE): each device's _STA,
+ * then _HID/_CID against the device table, then _CRS
+ * (docs/architecture/16-device-manager-and-bus-enumeration.md, "AML Namespace
+ * Evaluation"). The uacpi_kernel_* callbacks uACPI calls are implemented here
+ * over the acpi_platform_t the caller supplies.
+ *
+ * uACPI's kernel API carries no context argument, so the platform of the
+ * enumeration in progress lives in g_platform. acpi_enumerate() is not
+ * reentrant and runs on one thread: that is what makes the lock, semaphore and
+ * interrupt callbacks below sound as trivial implementations. */
 #include "acpi_enum.h"
 
 #include <stdint.h>
 #include "stdio.h"
+#include "stdlib.h"
 #include "string.h"
 
-/* ACPI SDT header layout (first 36 bytes of every table). */
-typedef struct __attribute__((packed)) {
-    char signature[4];
-    uint32_t length;
-    uint8_t revision;
-    uint8_t checksum;
-    uint8_t oem_id[6];
-    uint8_t oem_table_id[8];
-    uint32_t oem_revision;
-    uint32_t creator_id;
-    uint32_t creator_revision;
-} acpi_sdt_hdr_t;
-
-/* ACPI RSDP (v2) layout. */
-typedef struct __attribute__((packed)) {
-    char signature[8];
-    uint8_t checksum;
-    char oem_id[6];
-    uint8_t revision;
-    uint32_t rsdt_address;
-    uint32_t length;
-    uint64_t xsdt_address;
-    uint8_t ext_checksum;
-    uint8_t reserved[3];
-} acpi_rsdp_t;
-
-/* Map a whole ACPI table: its header, then its full declared length. NULL when either map
- * is refused or the length is shorter than the header. */
-static const acpi_sdt_hdr_t* map_table(const acpi_platform_t* platform, uint64_t phys) {
-    const acpi_sdt_hdr_t* hdr =
-        (const acpi_sdt_hdr_t*)platform->map(platform->ctx, phys, (uint32_t)sizeof(acpi_sdt_hdr_t));
-    if (!hdr || hdr->length < sizeof(acpi_sdt_hdr_t)) {
-        return 0;
-    }
-    return (const acpi_sdt_hdr_t*)platform->map(platform->ctx, phys, hdr->length);
-}
+#include <uacpi/acpi.h>
+#include <uacpi/context.h>
+#include <uacpi/kernel_api.h>
+#include <uacpi/namespace.h>
+#include <uacpi/resources.h>
+#include <uacpi/tables.h>
+#include <uacpi/uacpi.h>
+#include <uacpi/utilities.h>
 
 /* ---- Recognised device table -------------------------------------------- */
 
-/* Maps a _HID onto the PCI-like class/subclass/prog_if the device-manager rules
- * match on. An EISAID _HID is matched in its string form ("PNP0501").
- * default_io: I/O window (DEFAULT_IO_PORTS ports) to report when _CRS names
- * none (0 = none); the PS/2 mouse shares the i8042 with the keyboard and lists
- * no ports of its own. */
+/* Maps a _HID or _CID onto the PCI-like class/subclass/prog_if the
+ * device-manager rules match on. default_io: I/O window (DEFAULT_IO_PORTS
+ * ports) to report when _CRS names none (0 = none); the PS/2 mouse shares the
+ * i8042 with the keyboard and lists no ports of its own. */
 typedef struct {
     const char* hid;
     uint8_t class_code;
@@ -81,18 +61,23 @@ static const acpi_id_entry_t acpi_id_table[] = {
  * (0x64) registers both fall inside it. */
 #define DEFAULT_IO_PORTS 8u
 
-/* RSDT/XSDT entries walked; firmware tables list a few dozen at most. Each one
- * mapped holds a kernel phys_map window for the life of this service. */
-#define ACPI_MAX_SDT_ENTRIES 64u
+static const acpi_id_entry_t* acpi_lookup(const char* hid) {
+    for (uint32_t k = 0; k < ACPI_ID_TABLE_LEN; k++) {
+        if (strcmp(acpi_id_table[k].hid, hid) == 0) {
+            return &acpi_id_table[k];
+        }
+    }
+    return NULL;
+}
 
 /* ---- Board devices the tables omit -------------------------------------- */
 
 /* A device a known board has at a fixed address that its ACPI tables do not
- * describe. One is published, like a namespace device, when every table's OEM
- * ID is `oem_id` and the XSDT lists a table with signature `table` -- the pair
- * that tells the board apart from others by the same vendor. `hid` is not an
- * ACPI _HID: no _HID exists for the device, and the name is this table's, for
- * device-manager rules to match. */
+ * describe. One is published, like a namespace device, when the DSDT's OEM ID
+ * is `oem_id` and the firmware provides a table with signature `table` -- the
+ * pair that tells the board apart from others by the same vendor. `hid` is not
+ * an ACPI _HID: no _HID exists for the device, and the name is this table's,
+ * for device-manager rules to match. */
 typedef struct {
     const char* oem_id; /* 6 bytes, space-padded as in the SDT header */
     const char* table;  /* 4-byte signature that must also be present */
@@ -115,127 +100,360 @@ static const acpi_board_device_t acpi_board_devices[] = {
 };
 #define ACPI_BOARD_DEVICES_LEN (sizeof(acpi_board_devices) / sizeof(acpi_board_devices[0]))
 
-static const acpi_id_entry_t* acpi_lookup(const char* hid) {
-    for (uint32_t k = 0; k < ACPI_ID_TABLE_LEN; k++) {
-        if (strcmp(acpi_id_table[k].hid, hid) == 0) {
-            return &acpi_id_table[k];
+/* ---- Platform state for the uACPI callbacks ------------------------------ */
+
+static const acpi_platform_t* g_platform;
+static uint64_t g_rsdp_phys;
+static const uint8_t* g_rsdp_bytes;
+static uint32_t g_rsdp_len;
+
+/* A work item uACPI scheduled and has not seen run. Work runs from
+ * drain_work(), never inside the AML that scheduled it. */
+typedef struct work_item {
+    struct work_item* next;
+    uacpi_work_handler handler;
+    uacpi_handle ctx;
+    int pending;
+} work_item_t;
+
+static work_item_t* g_work_head;
+static work_item_t** g_work_tail = &g_work_head;
+
+static void drain_work(void) {
+    while (g_work_head) {
+        work_item_t* w = g_work_head;
+        g_work_head = w->next;
+        if (!g_work_head) {
+            g_work_tail = &g_work_head;
         }
+        /* The handler may schedule this item again or free it, so everything
+         * needed is taken out of it first (kernel_api.h). */
+        uacpi_work_handler handler = w->handler;
+        uacpi_handle ctx = w->ctx;
+        w->pending = 0;
+        w->next = NULL;
+        handler(ctx);
     }
-    return NULL;
 }
 
-/* ---- AML helper functions ------------------------------------------------ */
+/* ---- uACPI kernel API ----------------------------------------------------- */
 
-/* Decode an AML package-length field; returns bytes consumed in *consumed. */
-static int aml_pkglen(const uint8_t* buf, uint32_t avail, uint32_t* out_len, uint32_t* consumed) {
-    if (avail < 1) {
-        return -1;
+uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr* out_rsdp_address) {
+    *out_rsdp_address = (uacpi_phys_addr)g_rsdp_phys;
+    return UACPI_STATUS_OK;
+}
+
+/* The RSDP is served from the bytes the kernel preserved: the memory at its
+ * physical address may have been reclaimed (abi/hostcalls.yaml
+ * `acpi_rsdp_phys`). Everything else is firmware table memory. uACPI writes
+ * through a mapping only for a SystemMemory operation region. */
+void* uacpi_kernel_map(uacpi_phys_addr addr, uacpi_size len) {
+    if (addr >= g_rsdp_phys && addr - g_rsdp_phys + len <= g_rsdp_len) {
+        return (void*)(uintptr_t)(g_rsdp_bytes + (addr - g_rsdp_phys));
     }
-    uint8_t b0 = buf[0];
-    uint32_t follow = (uint32_t)(b0 >> 6) & 0x3u;
-    if (avail < follow + 1u) {
-        return -1;
+    return (void*)(uintptr_t)g_platform->map(g_platform->ctx, (uint64_t)addr, (uint32_t)len);
+}
+
+/* Mappings last for the life of the platform. */
+void uacpi_kernel_unmap(void* addr, uacpi_size len) {
+    (void)addr;
+    (void)len;
+}
+
+void uacpi_kernel_log(uacpi_log_level level, const uacpi_char* msg) {
+    (void)level;
+    /* uACPI terminates every message with UACPI_END_OF_LOG_MSG ("\n"). */
+    (void)printf("[acpi-bus] uacpi: %s", msg);
+}
+
+uacpi_status uacpi_kernel_pci_device_open(uacpi_pci_address address, uacpi_handle* out_handle) {
+    uacpi_pci_address* dev = (uacpi_pci_address*)malloc(sizeof(*dev));
+    if (!dev) {
+        return UACPI_STATUS_OUT_OF_MEMORY;
     }
-    uint32_t len = (uint32_t)(b0 & (follow ? 0x0Fu : 0x3Fu));
-    for (uint32_t i = 0; i < follow; i++) {
-        len |= (uint32_t)buf[1u + i] << (4u + i * 8u);
+    *dev = address;
+    *out_handle = dev;
+    return UACPI_STATUS_OK;
+}
+
+void uacpi_kernel_pci_device_close(uacpi_handle handle) {
+    free(handle);
+}
+
+static uint32_t pci_bdf(const uacpi_pci_address* dev) {
+    return ((uint32_t)dev->bus << 8) | ((uint32_t)dev->device << 3) | dev->function;
+}
+
+/* The platform moves whole dwords; a narrower read is sliced out of the
+ * enclosing one. */
+static uacpi_status pci_read(uacpi_handle handle, uacpi_size offset, uint32_t width,
+                             uint32_t* out) {
+    const uacpi_pci_address* dev = (const uacpi_pci_address*)handle;
+    uint32_t dword = 0;
+    if (offset > 0xFFu || (offset & (width - 1u)) != 0u ||
+        g_platform->pci_read32(
+            g_platform->ctx, dev->segment, pci_bdf(dev), (uint32_t)offset & ~3u, &dword) != 0) {
+        return UACPI_STATUS_HARDWARE_TIMEOUT;
     }
-    *out_len = len;
-    *consumed = follow + 1u;
+    uint32_t shift = ((uint32_t)offset & 3u) * 8u;
+    *out = width == 4u ? dword : (dword >> shift) & ((1u << (width * 8u)) - 1u);
+    return UACPI_STATUS_OK;
+}
+
+/* A narrower write is a read and a write of the enclosing dword: each access
+ * is serialised by the kernel, the pair is not (docs/architecture/16). */
+static uacpi_status pci_write(uacpi_handle handle, uacpi_size offset, uint32_t width,
+                              uint32_t value) {
+    const uacpi_pci_address* dev = (const uacpi_pci_address*)handle;
+    uint32_t reg = (uint32_t)offset & ~3u;
+    if (offset > 0xFFu || (offset & (width - 1u)) != 0u) {
+        return UACPI_STATUS_HARDWARE_TIMEOUT;
+    }
+    uint32_t dword = value;
+    if (width != 4u) {
+        if (g_platform->pci_read32(g_platform->ctx, dev->segment, pci_bdf(dev), reg, &dword) != 0) {
+            return UACPI_STATUS_HARDWARE_TIMEOUT;
+        }
+        uint32_t shift = ((uint32_t)offset & 3u) * 8u;
+        uint32_t mask = ((1u << (width * 8u)) - 1u) << shift;
+        dword = (dword & ~mask) | ((value << shift) & mask);
+    }
+    if (g_platform->pci_write32(g_platform->ctx, dev->segment, pci_bdf(dev), reg, dword) != 0) {
+        return UACPI_STATUS_HARDWARE_TIMEOUT;
+    }
+    return UACPI_STATUS_OK;
+}
+
+uacpi_status uacpi_kernel_pci_read8(uacpi_handle device, uacpi_size offset, uacpi_u8* value) {
+    uint32_t v = 0;
+    uacpi_status st = pci_read(device, offset, 1u, &v);
+    *value = (uacpi_u8)v;
+    return st;
+}
+
+uacpi_status uacpi_kernel_pci_read16(uacpi_handle device, uacpi_size offset, uacpi_u16* value) {
+    uint32_t v = 0;
+    uacpi_status st = pci_read(device, offset, 2u, &v);
+    *value = (uacpi_u16)v;
+    return st;
+}
+
+uacpi_status uacpi_kernel_pci_read32(uacpi_handle device, uacpi_size offset, uacpi_u32* value) {
+    return pci_read(device, offset, 4u, value);
+}
+
+uacpi_status uacpi_kernel_pci_write8(uacpi_handle device, uacpi_size offset, uacpi_u8 value) {
+    return pci_write(device, offset, 1u, value);
+}
+
+uacpi_status uacpi_kernel_pci_write16(uacpi_handle device, uacpi_size offset, uacpi_u16 value) {
+    return pci_write(device, offset, 2u, value);
+}
+
+uacpi_status uacpi_kernel_pci_write32(uacpi_handle device, uacpi_size offset, uacpi_u32 value) {
+    return pci_write(device, offset, 4u, value);
+}
+
+/* An I/O "mapping" is its base port: the platform authorises every access as
+ * it is made (acpi.opregion, docs/architecture/10). */
+uacpi_status uacpi_kernel_io_map(uacpi_io_addr base, uacpi_size len, uacpi_handle* out_handle) {
+    if (base > 0xFFFFu || len > 0x10000u - base) {
+        return UACPI_STATUS_INVALID_ARGUMENT;
+    }
+    *out_handle = (uacpi_handle)(uintptr_t)(base + 1u); /* never UACPI_NULL */
+    return UACPI_STATUS_OK;
+}
+
+void uacpi_kernel_io_unmap(uacpi_handle handle) {
+    (void)handle;
+}
+
+static uint32_t io_port(uacpi_handle handle, uacpi_size offset) {
+    return (uint32_t)((uintptr_t)handle - 1u + offset);
+}
+
+static uacpi_status io_read(uacpi_handle handle, uacpi_size offset, uint32_t width, uint32_t* out) {
+    if (g_platform->io_read(g_platform->ctx, io_port(handle, offset), width, out) != 0) {
+        return UACPI_STATUS_HARDWARE_TIMEOUT;
+    }
+    return UACPI_STATUS_OK;
+}
+
+static uacpi_status io_write(uacpi_handle handle, uacpi_size offset, uint32_t width,
+                             uint32_t value) {
+    if (g_platform->io_write(g_platform->ctx, io_port(handle, offset), width, value) != 0) {
+        return UACPI_STATUS_HARDWARE_TIMEOUT;
+    }
+    return UACPI_STATUS_OK;
+}
+
+uacpi_status uacpi_kernel_io_read8(uacpi_handle h, uacpi_size offset, uacpi_u8* out_value) {
+    uint32_t v = 0;
+    uacpi_status st = io_read(h, offset, 1u, &v);
+    *out_value = (uacpi_u8)v;
+    return st;
+}
+
+uacpi_status uacpi_kernel_io_read16(uacpi_handle h, uacpi_size offset, uacpi_u16* out_value) {
+    uint32_t v = 0;
+    uacpi_status st = io_read(h, offset, 2u, &v);
+    *out_value = (uacpi_u16)v;
+    return st;
+}
+
+uacpi_status uacpi_kernel_io_read32(uacpi_handle h, uacpi_size offset, uacpi_u32* out_value) {
+    return io_read(h, offset, 4u, out_value);
+}
+
+uacpi_status uacpi_kernel_io_write8(uacpi_handle h, uacpi_size offset, uacpi_u8 in_value) {
+    return io_write(h, offset, 1u, in_value);
+}
+
+uacpi_status uacpi_kernel_io_write16(uacpi_handle h, uacpi_size offset, uacpi_u16 in_value) {
+    return io_write(h, offset, 2u, in_value);
+}
+
+uacpi_status uacpi_kernel_io_write32(uacpi_handle h, uacpi_size offset, uacpi_u32 in_value) {
+    return io_write(h, offset, 4u, in_value);
+}
+
+void* uacpi_kernel_alloc(uacpi_size size) {
+    return malloc(size);
+}
+
+void uacpi_kernel_free(void* mem) {
+    free(mem);
+}
+
+uacpi_u64 uacpi_kernel_get_nanoseconds_since_boot(void) {
+    return g_platform->now_ns(g_platform->ctx);
+}
+
+void uacpi_kernel_stall(uacpi_u8 usec) {
+    g_platform->stall_us(g_platform->ctx, usec);
+}
+
+void uacpi_kernel_sleep(uacpi_u64 msec) {
+    g_platform->sleep_ms(g_platform->ctx, msec);
+}
+
+/* A semaphore is its count of units. With one thread, a wait that finds no
+ * unit can never be satisfied: nothing else runs to signal it. */
+uacpi_handle uacpi_kernel_create_semaphore(uacpi_u32 initial_units) {
+    uint32_t* units = (uint32_t*)malloc(sizeof(*units));
+    if (units) {
+        *units = initial_units;
+    }
+    return units;
+}
+
+void uacpi_kernel_free_semaphore(uacpi_handle handle) {
+    free(handle);
+}
+
+uacpi_status uacpi_kernel_wait_for_semaphore(uacpi_handle handle, uacpi_u16 timeout) {
+    uint32_t* units = (uint32_t*)handle;
+    if (*units > 0u) {
+        (*units)--;
+        return UACPI_STATUS_OK;
+    }
+    /* 0xFFFF waits forever, which here would never end. */
+    return timeout == 0xFFFFu ? UACPI_STATUS_INTERNAL_ERROR : UACPI_STATUS_TIMEOUT;
+}
+
+void uacpi_kernel_signal_semaphore(uacpi_handle handle) {
+    uint32_t* units = (uint32_t*)handle;
+    (*units)++;
+}
+
+uacpi_thread_id uacpi_kernel_get_thread_id(void) {
+    return (uacpi_thread_id)1;
+}
+
+/* Nothing interrupts acpi-bus's thread inside uACPI: no SCI is installed. */
+uacpi_interrupt_state uacpi_kernel_disable_interrupts(void) {
     return 0;
 }
 
-/* Read one AML integer operand (ZeroOp, OneOp, Byte/Word/DWordConst) into
- * *value; returns bytes consumed or -1. */
-static int aml_read_int(const uint8_t* buf, uint32_t avail, uint32_t* value) {
-    if (avail < 1) {
-        return -1;
-    }
-    switch (buf[0]) {
-    case 0x00: /* ZeroOp */
-        *value = 0;
-        return 1;
-    case 0x01: /* OneOp */
-        *value = 1;
-        return 1;
-    case 0x0A: /* ByteConst */
-        if (avail < 2) {
-            return -1;
-        }
-        *value = buf[1];
-        return 2;
-    case 0x0B: /* WordConst */
-        if (avail < 3) {
-            return -1;
-        }
-        *value = (uint32_t)buf[1] | ((uint32_t)buf[2] << 8);
-        return 3;
-    case 0x0C: /* DWordConst */
-        if (avail < 5) {
-            return -1;
-        }
-        *value = (uint32_t)buf[1] | ((uint32_t)buf[2] << 8) | ((uint32_t)buf[3] << 16) |
-                 ((uint32_t)buf[4] << 24);
-        return 5;
-    default:
-        return -1;
-    }
+void uacpi_kernel_restore_interrupts(uacpi_interrupt_state state) {
+    (void)state;
 }
 
-static uint32_t read_le16(const uint8_t* p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
+uacpi_handle uacpi_kernel_create_spinlock(void) {
+    static uint8_t lock;
+    return &lock; /* any non-NULL handle: a spinlock no other thread contends */
 }
 
-static uint32_t read_le32(const uint8_t* p) {
-    return read_le16(p) | (read_le16(p + 2) << 16);
+void uacpi_kernel_free_spinlock(uacpi_handle handle) {
+    (void)handle;
 }
 
-/* Write the string form of an EISAID (ACPI 6.5 §19.6.35): three compressed
- * vendor letters in the first two bytes, four hex digits in the last two. */
-static void eisaid_to_hid(const uint8_t* id, char* out) {
-    static const char hex[] = "0123456789ABCDEF";
-    uint32_t vendor = ((uint32_t)id[0] << 8) | id[1];
-    out[0] = (char)('@' + ((vendor >> 10) & 0x1Fu));
-    out[1] = (char)('@' + ((vendor >> 5) & 0x1Fu));
-    out[2] = (char)('@' + (vendor & 0x1Fu));
-    out[3] = hex[id[2] >> 4];
-    out[4] = hex[id[2] & 0xFu];
-    out[5] = hex[id[3] >> 4];
-    out[6] = hex[id[3] & 0xFu];
-    out[7] = '\0';
-}
-
-/* The value of a `Name (_HID, ...)` whose NameOp starts at aml[i], as a string:
- * an EISAID (DWordConst) is converted, a string is copied. Returns the bytes
- * the object occupies, or 0 when aml[i] does not start a usable _HID. */
-static uint32_t read_hid(const uint8_t* aml, uint32_t aml_len, uint32_t i, char* hid) {
-    if (i + 6u > aml_len || aml[i] != 0x08 || aml[i + 1] != '_' || aml[i + 2] != 'H' ||
-        aml[i + 3] != 'I' || aml[i + 4] != 'D') {
-        return 0;
-    }
-    uint32_t pos = i + 5u;
-    if (aml[pos] == 0x0C) {
-        if (pos + 5u > aml_len) {
-            return 0;
-        }
-        eisaid_to_hid(aml + pos + 1u, hid);
-        return 10u;
-    }
-    if (aml[pos] == 0x0D) {
-        uint32_t n = 0;
-        pos++;
-        while (pos + n < aml_len && aml[pos + n] != 0 && n + 1u < WASMOS_ACPI_HID_MAX) {
-            hid[n] = (char)aml[pos + n];
-            n++;
-        }
-        if (pos + n >= aml_len || aml[pos + n] != 0) {
-            return 0;
-        }
-        hid[n] = '\0';
-        return 7u + n;
-    }
+uacpi_cpu_flags uacpi_kernel_lock_spinlock(uacpi_handle handle) {
+    (void)handle;
     return 0;
 }
+
+void uacpi_kernel_unlock_spinlock(uacpi_handle handle, uacpi_cpu_flags flags) {
+    (void)handle;
+    (void)flags;
+}
+
+uacpi_status uacpi_kernel_handle_firmware_request(uacpi_firmware_request* request) {
+    if (request->type == UACPI_FIRMWARE_REQUEST_TYPE_FATAL) {
+        (void)printf("[acpi-bus] firmware AML raised Fatal type=%u code=0x%X arg=0x%llX\n",
+                     (unsigned)request->fatal.type,
+                     (unsigned)request->fatal.code,
+                     (unsigned long long)request->fatal.arg);
+    }
+    return UACPI_STATUS_OK;
+}
+
+uacpi_handle uacpi_kernel_create_work_item(void) {
+    work_item_t* w = (work_item_t*)malloc(sizeof(*w));
+    if (w) {
+        memset(w, 0, sizeof(*w));
+    }
+    return w;
+}
+
+void uacpi_kernel_free_work_item(uacpi_handle handle) {
+    free(handle);
+}
+
+void uacpi_kernel_schedule_work(uacpi_work_type type, uacpi_handle work_item,
+                                uacpi_work_handler handler, uacpi_handle ctx) {
+    (void)type;
+    work_item_t* w = (work_item_t*)work_item;
+    w->handler = handler;
+    w->ctx = ctx;
+    w->pending = 1;
+    w->next = NULL;
+    *g_work_tail = w;
+    g_work_tail = &w->next;
+}
+
+uacpi_status uacpi_kernel_wait_for_work_completion(void) {
+    drain_work();
+    return UACPI_STATUS_OK;
+}
+
+/* ---- Enumeration ---------------------------------------------------------- */
+
+/* The console UART the firmware names in its SPCR table: the address space
+ * (0 = memory, 1 = I/O) and base address of its register window. */
+typedef struct {
+    int present;
+    uint8_t space;
+    uint64_t address;
+} acpi_console_t;
+
+typedef struct {
+    acpi_console_t console;
+    uint32_t published;
+    /* QEMU's virt lists 32 virtio-mmio slots under one _HID; an unknown _HID
+     * is reported once, not once per device. */
+    char last_unknown[WASMOS_ACPI_HID_MAX];
+} enum_state_t;
 
 /* Append one register window to the descriptor; windows past
  * WASMOS_REGION_LIMIT are dropped. */
@@ -250,188 +468,181 @@ static void add_window(wasmos_acpi_device_desc_t* desc, uint32_t kind, uint64_t 
     w->base = base;
 }
 
-/* Fill the descriptor's windows and interrupt from the resource template of a
- * `Name (_CRS, Buffer (...) {...})` found within `window` bytes after aml[from].
- * Every I/O and fixed memory window is kept, in template order, and the first
- * interrupt. Descriptors are walked by their encoded lengths (ACPI 6.5 §6.4),
- * small and large alike. Returns 0, or -1 when no such _CRS is found. */
-static int read_crs(const uint8_t* aml, uint32_t aml_len, uint32_t from, uint32_t window,
-                    wasmos_acpi_device_desc_t* desc) {
-    uint32_t limit = aml_len - from < window ? aml_len - from : window;
-    uint32_t i = from;
-    for (; i + 6u <= from + limit; i++) {
-        if (aml[i] == 0x08 && aml[i + 1] == '_' && aml[i + 2] == 'C' && aml[i + 3] == 'R' &&
-            aml[i + 4] == 'S' && aml[i + 5] == 0x11) {
-            break;
+/* Every I/O Port, Fixed I/O Port and 32-bit (Fixed) Memory Range becomes a
+ * register window, in resource order; the first IRQ or Extended Interrupt is
+ * the device's interrupt. */
+static uacpi_iteration_decision collect_resource(void* user, uacpi_resource* res) {
+    wasmos_acpi_device_desc_t* desc = (wasmos_acpi_device_desc_t*)user;
+    switch (res->type) {
+    case UACPI_RESOURCE_TYPE_IO:
+        add_window(desc, WASMOS_REGION_GRANT_IO, res->io.minimum, res->io.length);
+        break;
+    case UACPI_RESOURCE_TYPE_FIXED_IO:
+        add_window(desc, WASMOS_REGION_GRANT_IO, res->fixed_io.address, res->fixed_io.length);
+        break;
+    case UACPI_RESOURCE_TYPE_MEMORY32:
+        add_window(desc, WASMOS_REGION_GRANT_MMIO, res->memory32.minimum, res->memory32.length);
+        break;
+    case UACPI_RESOURCE_TYPE_FIXED_MEMORY32:
+        add_window(desc,
+                   WASMOS_REGION_GRANT_MMIO,
+                   res->fixed_memory32.address,
+                   res->fixed_memory32.length);
+        break;
+    case UACPI_RESOURCE_TYPE_IRQ:
+        if (desc->irq == WASMOS_ACPI_NO_IRQ && res->irq.num_irqs > 0) {
+            desc->irq = res->irq.irqs[0];
         }
-    }
-    if (i + 6u > from + limit) {
-        return -1;
-    }
-    uint32_t pos = i + 6u;
-    uint32_t pkg_len = 0;
-    uint32_t consumed = 0;
-    if (aml_pkglen(aml + pos, aml_len - pos, &pkg_len, &consumed) != 0) {
-        return -1;
-    }
-    pos += consumed;
-    uint32_t buf_len = 0;
-    int n = aml_read_int(aml + pos, aml_len - pos, &buf_len);
-    if (n < 0) {
-        return -1;
-    }
-    pos += (uint32_t)n;
-    uint32_t end = pos + buf_len;
-    if (end > aml_len) {
-        return -1;
-    }
-    while (pos < end) {
-        uint8_t tag = aml[pos];
-        uint32_t len;
-        uint32_t body;
-        if (tag & 0x80u) {
-            if (pos + 3u > end) {
-                return 0;
-            }
-            len = read_le16(aml + pos + 1u);
-            body = pos + 3u;
-        } else {
-            len = tag & 0x07u;
-            body = pos + 1u;
+        break;
+    case UACPI_RESOURCE_TYPE_EXTENDED_IRQ:
+        if (desc->irq == WASMOS_ACPI_NO_IRQ && res->extended_irq.num_irqs > 0) {
+            desc->irq = res->extended_irq.irqs[0];
         }
-        if (body + len > end) {
-            return 0;
-        }
-        if (!(tag & 0x80u)) {
-            uint32_t type = (uint32_t)(tag >> 3) & 0x0Fu;
-            if (type == 0x0Fu) {
-                return 0; /* End Tag */
-            }
-            if (type == 0x04u && len >= 2u && desc->irq == WASMOS_ACPI_NO_IRQ) {
-                /* IRQ: a 16-bit mask of ISA lines; the lowest set one. */
-                uint32_t mask = read_le16(aml + body);
-                for (uint32_t line = 0; line < 16u; line++) {
-                    if (mask & (1u << line)) {
-                        desc->irq = line;
-                        break;
-                    }
+        break;
+    default:
+        break;
+    }
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
+static void log_node(const char* what, uacpi_namespace_node* node, uacpi_status st) {
+    const uacpi_char* path = uacpi_namespace_node_generate_absolute_path(node);
+    (void)printf("[acpi-bus] %s %s: %s\n", path ? path : "?", what, uacpi_status_to_string(st));
+    uacpi_free_absolute_path(path);
+}
+
+/* The device-table entry for the device's _HID, else its first _CID that has
+ * one; *hid receives the id that matched. NULL when none does, after logging
+ * the _HID once per run of identical ids. */
+static const acpi_id_entry_t* identify(uacpi_namespace_node* node, enum_state_t* es,
+                                       char hid[WASMOS_ACPI_HID_MAX]) {
+    const acpi_id_entry_t* entry = NULL;
+    uacpi_id_string* id = NULL;
+    char unknown[WASMOS_ACPI_HID_MAX] = {0};
+    if (uacpi_eval_hid(node, &id) == UACPI_STATUS_OK && id) {
+        entry = acpi_lookup(id->value);
+        str_copy(entry ? hid : unknown, WASMOS_ACPI_HID_MAX, id->value);
+        uacpi_free_id_string(id);
+    }
+    if (!entry) {
+        uacpi_pnp_id_list* cids = NULL;
+        if (uacpi_eval_cid(node, &cids) == UACPI_STATUS_OK && cids) {
+            for (uint32_t i = 0; i < cids->num_ids && !entry; i++) {
+                entry = acpi_lookup(cids->ids[i].value);
+                if (entry) {
+                    str_copy(hid, WASMOS_ACPI_HID_MAX, cids->ids[i].value);
                 }
-            } else if (type == 0x08u && len >= 7u) {
-                /* I/O Port: minimum base at +1, length at +6. */
-                add_window(
-                    desc, WASMOS_REGION_GRANT_IO, read_le16(aml + body + 1u), aml[body + 6u]);
-            } else if (type == 0x09u && len >= 3u) {
-                /* Fixed I/O Port: 10-bit base at +0, length at +2. */
-                add_window(
-                    desc, WASMOS_REGION_GRANT_IO, read_le16(aml + body) & 0x3FFu, aml[body + 2u]);
             }
-        } else if (tag == 0x86u && len >= 9u) {
-            /* 32-bit Fixed Memory Range: base at +1, length at +5. */
-            add_window(desc,
-                       WASMOS_REGION_GRANT_MMIO,
-                       read_le32(aml + body + 1u),
-                       read_le32(aml + body + 5u));
-        } else if (tag == 0x89u && len >= 6u && desc->irq == WASMOS_ACPI_NO_IRQ) {
-            /* Extended Interrupt: count at +1, the interrupts from +2. */
-            if (aml[body + 1u] > 0) {
-                desc->irq = read_le32(aml + body + 2u);
-            }
-        }
-        pos = body + len;
-    }
-    return 0;
-}
-
-/* ---- Device scan ---------------------------------------------------------- */
-
-/* The console UART the firmware names in its SPCR table: the address space
- * (0 = memory, 1 = I/O) and base address of its register window. */
-typedef struct {
-    int present;
-    uint8_t space;
-    uint64_t address;
-} acpi_console_t;
-
-/* Scan the AML for `Name (_HID, ...)` objects with a resource template and
- * publish each recognised device through the platform. A device whose register
- * window is the SPCR console's is flagged WASMOS_ACPI_DEVICE_CONSOLE. Returns
- * the number of devices published. */
-static uint32_t scan_devices(const acpi_platform_t* platform, const uint8_t* aml, uint32_t aml_len,
-                             const acpi_console_t* console) {
-    uint32_t published = 0;
-    /* QEMU's virt lists 32 virtio-mmio slots under one _HID; an unknown _HID is
-     * reported once, not once per device. */
-    char last_unknown[WASMOS_ACPI_HID_MAX] = {0};
-    for (uint32_t i = 0; i + 6u <= aml_len; i++) {
-        char hid[WASMOS_ACPI_HID_MAX];
-        uint32_t hid_len = read_hid(aml, aml_len, i, hid);
-        if (hid_len == 0) {
-            continue;
-        }
-        const acpi_id_entry_t* entry = acpi_lookup(hid);
-        if (!entry) {
-            if (strcmp(hid, last_unknown) != 0) {
-                (void)printf("[acpi-bus] unknown %s, skipping\n", hid);
-                str_copy(last_unknown, sizeof(last_unknown), hid);
-            }
-            continue;
-        }
-        wasmos_acpi_device_desc_t desc;
-        memset(&desc, 0, sizeof(desc));
-        desc.version = WASMOS_ACPI_DEVICE_DESC_VERSION;
-        desc.class_code = entry->class_code;
-        desc.subclass = entry->subclass;
-        desc.prog_if = entry->prog_if;
-        desc.irq = WASMOS_ACPI_NO_IRQ;
-        str_copy(desc.hid, sizeof(desc.hid), hid);
-        if (read_crs(aml, aml_len, i + hid_len, 512u, &desc) != 0) {
-            continue;
-        }
-        if (desc.window_count == 0 && entry->default_io != 0) {
-            add_window(&desc, WASMOS_REGION_GRANT_IO, entry->default_io, DEFAULT_IO_PORTS);
-        }
-        if (desc.window_count == 0) {
-            continue;
-        }
-        if (console->present) {
-            desc.flags |= WASMOS_ACPI_DEVICE_CONSOLE_KNOWN;
-        }
-        for (uint32_t w = 0; console->present && w < desc.window_count; w++) {
-            uint32_t want = console->space == 0 ? WASMOS_REGION_GRANT_MMIO : WASMOS_REGION_GRANT_IO;
-            if (desc.windows[w].kind == want && desc.windows[w].base == console->address) {
-                desc.flags |= WASMOS_ACPI_DEVICE_CONSOLE;
-            }
-        }
-        if (platform->publish(platform->ctx, &desc) == 0) {
-            published++;
+            uacpi_free_pnp_id_list(cids);
         }
     }
-    return published;
+    if (!entry && unknown[0] && strcmp(unknown, es->last_unknown) != 0) {
+        (void)printf("[acpi-bus] unknown %s, skipping\n", unknown);
+        str_copy(es->last_unknown, sizeof(es->last_unknown), unknown);
+    }
+    return entry;
 }
 
-/* Signatures of the tables the RSDT/XSDT lists, recorded by the walk in
- * acpi_enumerate(). */
-static char g_table_sigs[ACPI_MAX_SDT_ENTRIES][4];
-static uint32_t g_table_count;
+static void publish(enum_state_t* es, const wasmos_acpi_device_desc_t* desc) {
+    if (g_platform->publish(g_platform->ctx, desc) == 0) {
+        es->published++;
+    }
+}
 
-static int acpi_table_listed(const char* signature) {
-    for (uint32_t i = 0; i < g_table_count; i++) {
-        if (memcmp(g_table_sigs[i], signature, 4u) == 0) {
-            return 1;
+/* _STA bits (ACPI 6.5 §6.3.7). */
+#define ACPI_STA_PRESENT 0x01u
+#define ACPI_STA_FUNCTIONING 0x08u
+
+static uacpi_iteration_decision visit_device(void* user, uacpi_namespace_node* node,
+                                             uacpi_u32 depth) {
+    (void)depth;
+    enum_state_t* es = (enum_state_t*)user;
+    uacpi_u32 sta = 0;
+    uacpi_status st = uacpi_eval_sta(node, &sta);
+    if (st != UACPI_STATUS_OK) {
+        log_node("_STA", node, st);
+        return UACPI_ITERATION_DECISION_NEXT_PEER;
+    }
+    if ((sta & (ACPI_STA_PRESENT | ACPI_STA_FUNCTIONING)) == 0u) {
+        return UACPI_ITERATION_DECISION_NEXT_PEER;
+    }
+    if ((sta & ACPI_STA_PRESENT) == 0u) {
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+
+    char hid[WASMOS_ACPI_HID_MAX] = {0};
+    const acpi_id_entry_t* entry = identify(node, es, hid);
+    if (!entry) {
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+
+    wasmos_acpi_device_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = WASMOS_ACPI_DEVICE_DESC_VERSION;
+    desc.class_code = entry->class_code;
+    desc.subclass = entry->subclass;
+    desc.prog_if = entry->prog_if;
+    desc.irq = WASMOS_ACPI_NO_IRQ;
+    str_copy(desc.hid, sizeof(desc.hid), hid);
+
+    uacpi_resources* res = NULL;
+    st = uacpi_get_current_resources(node, &res);
+    if (st == UACPI_STATUS_OK) {
+        (void)uacpi_for_each_resource(res, collect_resource, &desc);
+        uacpi_free_resources(res);
+    } else if (st != UACPI_STATUS_NOT_FOUND) {
+        log_node("_CRS", node, st);
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+    if (desc.window_count == 0 && entry->default_io != 0) {
+        add_window(&desc, WASMOS_REGION_GRANT_IO, entry->default_io, DEFAULT_IO_PORTS);
+    }
+    if (desc.window_count == 0) {
+        return UACPI_ITERATION_DECISION_CONTINUE;
+    }
+    if (es->console.present) {
+        desc.flags |= WASMOS_ACPI_DEVICE_CONSOLE_KNOWN;
+    }
+    for (uint32_t w = 0; es->console.present && w < desc.window_count; w++) {
+        uint32_t want = es->console.space == 0 ? WASMOS_REGION_GRANT_MMIO : WASMOS_REGION_GRANT_IO;
+        if (desc.windows[w].kind == want && desc.windows[w].base == es->console.address) {
+            desc.flags |= WASMOS_ACPI_DEVICE_CONSOLE;
         }
     }
-    return 0;
+    publish(es, &desc);
+    return UACPI_ITERATION_DECISION_CONTINUE;
 }
 
-/* Publish every board device whose board the tables identify. `oem_id` is
- * the DSDT's. Returns the number published. */
-static uint32_t publish_board_devices(const acpi_platform_t* platform, const uint8_t* oem_id) {
-    uint32_t added = 0;
+/* SPCR: the console's Generic Address Structure at offset 40 -- address space
+ * at +0, 64-bit address at +4. */
+static void find_console(acpi_console_t* console) {
+    uacpi_table tbl;
+    if (uacpi_table_find_by_signature("SPCR", &tbl) != UACPI_STATUS_OK) {
+        return;
+    }
+    if (tbl.hdr->length >= 52u) {
+        const uint8_t* gas = (const uint8_t*)tbl.ptr + 40u;
+        console->present = 1;
+        console->space = gas[0];
+        __builtin_memcpy(&console->address, gas + 4, 8u);
+    }
+    (void)uacpi_table_unref(&tbl);
+}
+
+/* Publish every board device whose board the tables identify. */
+static void publish_board_devices(enum_state_t* es) {
+    uacpi_table dsdt;
+    if (uacpi_table_find_by_signature("DSDT", &dsdt) != UACPI_STATUS_OK) {
+        return;
+    }
     for (uint32_t i = 0; i < ACPI_BOARD_DEVICES_LEN; i++) {
         const acpi_board_device_t* board = &acpi_board_devices[i];
-        if (memcmp(oem_id, board->oem_id, 6u) != 0 || !acpi_table_listed(board->table)) {
+        uacpi_table marker;
+        if (memcmp(dsdt.hdr->oemid, board->oem_id, 6u) != 0 ||
+            uacpi_table_find_by_signature(board->table, &marker) != UACPI_STATUS_OK) {
             continue;
         }
+        (void)uacpi_table_unref(&marker);
         wasmos_acpi_device_desc_t desc;
         memset(&desc, 0, sizeof(desc));
         desc.version = WASMOS_ACPI_DEVICE_DESC_VERSION;
@@ -441,118 +652,53 @@ static uint32_t publish_board_devices(const acpi_platform_t* platform, const uin
         desc.irq = board->irq;
         str_copy(desc.hid, sizeof(desc.hid), board->hid);
         add_window(&desc, WASMOS_REGION_GRANT_MMIO, board->mmio, board->length);
-        if (platform->publish(platform->ctx, &desc) == 0) {
-            added++;
-        }
+        publish(es, &desc);
     }
-    return added;
+    (void)uacpi_table_unref(&dsdt);
 }
 
-/* ---- Enumeration ---------------------------------------------------------- */
-
 uint32_t acpi_enumerate(const acpi_platform_t* platform) {
-    acpi_console_t console = {0};
-    uint64_t rsdp_phys = 0;
-    const uint8_t* rsdp_bytes = 0;
-    uint32_t rsdp_len = 0;
-    g_table_count = 0;
-    /* The scanner reads the RSDP's bytes only; its physical address names it
-     * for an implementation that addresses tables physically. */
-    if (platform->rsdp(platform->ctx, &rsdp_phys, &rsdp_bytes, &rsdp_len) != 0 ||
-        rsdp_len < sizeof(acpi_rsdp_t)) {
+    enum_state_t es;
+    memset(&es, 0, sizeof(es));
+    /* A previous enumeration's namespace and tables are dropped first; acpi-bus
+     * enumerates once, the host tests once per case. */
+    uacpi_state_reset();
+    g_work_head = NULL;
+    g_work_tail = &g_work_head;
+    g_platform = platform;
+    if (platform->rsdp(platform->ctx, &g_rsdp_phys, &g_rsdp_bytes, &g_rsdp_len) != 0) {
         (void)printf("[acpi-bus] RSDP not found\n");
         return 0;
     }
-    acpi_rsdp_t rsdp;
-    __builtin_memcpy(&rsdp, rsdp_bytes, sizeof(rsdp));
 
-    /* Locate the DSDT via RSDT/XSDT -> FACP. */
-    int use_xsdt = (rsdp.revision >= 2 && rsdp.xsdt_address != 0);
-    uint64_t sdt_phys = use_xsdt ? rsdp.xsdt_address : (uint64_t)rsdp.rsdt_address;
-
-    const acpi_sdt_hdr_t* sdt_hdr = map_table(platform, sdt_phys);
-    if (!sdt_hdr) {
-        (void)printf("[acpi-bus] RSDT/XSDT map failed\n");
+    uacpi_context_set_log_level(UACPI_LOG_WARN);
+    uacpi_status st = uacpi_initialize(0);
+    if (st != UACPI_STATUS_OK) {
+        (void)printf("[acpi-bus] uACPI initialisation failed: %s\n", uacpi_status_to_string(st));
         return 0;
     }
+    find_console(&es.console);
 
-    /* Walk RSDT/XSDT entries for FACP and SPCR. */
-    uint32_t entry_size = use_xsdt ? 8u : 4u;
-    uint32_t n_entries = (sdt_hdr->length - 36u) / entry_size;
-    const uint8_t* entries = (const uint8_t*)sdt_hdr + 36u;
-    if (n_entries > ACPI_MAX_SDT_ENTRIES) {
-        n_entries = ACPI_MAX_SDT_ENTRIES;
-    }
-    uint64_t facp_phys = 0;
-    for (uint32_t i = 0; i < n_entries; i++) {
-        uint64_t ep = 0;
-        if (use_xsdt) {
-            __builtin_memcpy(&ep, entries + i * 8u, 8u);
-        } else {
-            uint32_t ep32 = 0;
-            __builtin_memcpy(&ep32, entries + i * 4u, 4u);
-            ep = (uint64_t)ep32;
-        }
-        const acpi_sdt_hdr_t* hdr = map_table(platform, ep);
-        if (!hdr) {
-            continue;
-        }
-        __builtin_memcpy(g_table_sigs[g_table_count++], hdr->signature, 4u);
-        if (hdr->signature[0] == 'F' && hdr->signature[1] == 'A' && hdr->signature[2] == 'C' &&
-            hdr->signature[3] == 'P') {
-            facp_phys = ep;
-        } else if (hdr->signature[0] == 'S' && hdr->signature[1] == 'P' &&
-                   hdr->signature[2] == 'C' && hdr->signature[3] == 'R' && hdr->length >= 52u) {
-            /* SPCR: the console's Generic Address Structure at offset 40 --
-             * address space at +0, 64-bit address at +4. */
-            const uint8_t* gas = (const uint8_t*)hdr + 40u;
-            console.present = 1;
-            console.space = gas[0];
-            __builtin_memcpy(&console.address, gas + 4, 8u);
-        }
-    }
-    if (facp_phys == 0) {
-        (void)printf("[acpi-bus] FACP not found\n");
+    st = uacpi_namespace_load();
+    if (st != UACPI_STATUS_OK) {
+        (void)printf("[acpi-bus] namespace load failed: %s\n", uacpi_status_to_string(st));
         return 0;
     }
+    st = uacpi_namespace_initialize();
+    if (st != UACPI_STATUS_OK) {
+        /* _INI/_REG failures are logged by uACPI per method; the namespace is
+         * still walked, and each device stands or falls by its own methods. */
+        (void)printf("[acpi-bus] namespace initialisation: %s\n", uacpi_status_to_string(st));
+    }
+    drain_work();
 
-    /* FACP holds the DSDT pointer: X_DSDT at 140 when present, else DSDT at 40. */
-    const acpi_sdt_hdr_t* facp_hdr = map_table(platform, facp_phys);
-    if (!facp_hdr) {
-        (void)printf("[acpi-bus] FACP map failed\n");
-        return 0;
-    }
-    const uint8_t* facp = (const uint8_t*)facp_hdr;
-    uint64_t dsdt_phys = 0;
-    if (facp_hdr->length >= 148u) {
-        __builtin_memcpy(&dsdt_phys, facp + 140u, 8u);
-    }
-    if (dsdt_phys == 0 && facp_hdr->length >= 44u) {
-        uint32_t dp32 = 0;
-        __builtin_memcpy(&dp32, facp + 40u, 4u);
-        dsdt_phys = (uint64_t)dp32;
-    }
-    if (dsdt_phys == 0) {
-        (void)printf("[acpi-bus] DSDT pointer missing in FACP\n");
-        return 0;
-    }
-
-    const acpi_sdt_hdr_t* dsdt_hdr = map_table(platform, dsdt_phys);
-    if (!dsdt_hdr) {
-        (void)printf("[acpi-bus] DSDT map failed\n");
-        return 0;
-    }
-    if (dsdt_hdr->signature[0] != 'D' || dsdt_hdr->signature[1] != 'S' ||
-        dsdt_hdr->signature[2] != 'D' || dsdt_hdr->signature[3] != 'T') {
-        (void)printf("[acpi-bus] DSDT signature mismatch\n");
-        return 0;
-    }
-    uint32_t dsdt_len = dsdt_hdr->length;
-    (void)printf("[acpi-bus] DSDT %u bytes\n", (unsigned)dsdt_len);
-
-    /* AML starts after the 36-byte ACPI header. */
-    const uint8_t* aml = (const uint8_t*)dsdt_hdr + 36u;
-    uint32_t aml_len = dsdt_len - 36u;
-    uint32_t published = scan_devices(platform, aml, aml_len, &console);
-    return published + publish_board_devices(platform, dsdt_hdr->oem_id);
+    (void)uacpi_namespace_for_each_child(uacpi_namespace_root(),
+                                         visit_device,
+                                         UACPI_NULL,
+                                         UACPI_OBJECT_DEVICE_BIT,
+                                         UACPI_MAX_DEPTH_ANY,
+                                         &es);
+    drain_work();
+    publish_board_devices(&es);
+    return es.published;
 }

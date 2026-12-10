@@ -167,6 +167,8 @@ TESTS = [
     (RUN, 'test_wasmos_app_allow', []),
     (CC, 'test_device_manager_rules', [*C11, "-I" + R('src/services/device_manager'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_device_manager_rules.c'), R('src/services/device_manager/device_manager_rules.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_device_manager_rules', []),
+    (CC, 'test_acpi_enum', [*C11, '-iquote', R('src/services/acpi_bus'), '-iquote', R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-I' + R('libs/uacpi/include'), '-DUACPI_REDUCED_HARDWARE', '-DUACPI_OVERRIDE_ATOMIC', R('tests/unit/test_acpi_enum.c'), R('src/services/acpi_bus/acpi_enum.c'), R('src/libc/src/string.c'), *(str(s) for s in sorted((ROOT / 'libs/uacpi/source').glob('*.c')))]),
+    (RUN, 'test_acpi_enum', []),
     (CC, 'test_device_manager_unit', [*C11, "-I" + R('src/services/device_manager'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('tests/unit'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_device_manager_unit.c'), R('src/services/device_manager/device_manager_unit.c')]),
     (RUN, 'test_device_manager_unit', []),
     (CC, 'test_virtio_input_events', [*C11, "-I" + R('tests/unit'), "-I" + R('src/drivers/input/virtio_input'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_virtio_input_events.c'), R('src/drivers/input/virtio_input/virtio_input_events.c')]),

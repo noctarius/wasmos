@@ -248,7 +248,13 @@ returns a resource buffer, an `_STA` that reads a chipset register to decide
 whether a port exists -- so the answer to "which devices, at which resources"
 exists only once those methods have executed. acpi-bus loads the DSDT and every
 SSDT into an ACPI namespace and evaluates it with uACPI (`libs/uacpi`, MIT,
-vendored unmodified, compiled to wasm32 into acpi-bus).
+vendored unmodified, compiled to wasm32 into acpi-bus). Two compile-time
+switches configure it (`src/services/acpi_bus/BUILD.py`):
+`UACPI_REDUCED_HARDWARE` leaves out the event subsystem, which would install
+the SCI as part of loading the namespace, and `UACPI_OVERRIDE_ATOMIC` takes the
+atomic helpers from `uacpi_atomic.h`, because uACPI's own use read-modify-write
+atomics that neither guest runtime implements; uACPI runs on acpi-bus's one
+thread, so plain accesses are exact.
 
 Sequence, once per boot:
 
@@ -277,7 +283,8 @@ resource set it does not know.
 The namespace is evaluated, not enabled: acpi-bus does not switch the machine
 into ACPI mode, install the SCI, or arm GPEs, fixed events or sleep states.
 TODO: SCI, GPE and Notify handling, which power buttons, hotplug and thermal
-events need.
+events need; it means building uACPI without `UACPI_REDUCED_HARDWARE` and
+routing the SCI to acpi-bus with `irq.route`.
 
 #### Platform Callbacks and Operation Regions
 
@@ -291,13 +298,16 @@ never waits on another process.
 | `map` / `unmap` of firmware memory | `phys_map`; mappings last for the life of the service and `unmap` is empty |
 | port I/O (`io_map`, `io_read*`, `io_write*`) | `io_in*` / `io_out*`, under `acpi.opregion` |
 | PCI configuration (`pci_device_open`, `pci_read*`, `pci_write*`) | `pci_config_read` / `pci_config_write`, under `pci.config` |
-| time (`stall`, `sleep`, `get_nanoseconds_since_boot`) | the timer host calls |
+| time (`get_nanoseconds_since_boot`, `stall`, `sleep`) | the scheduler tick (`sched_ticks`, 4 ms resolution); `io_wait` per microsecond; a timed wait on a select set watching an endpoint nothing sends to |
 | allocation, logging | the service heap, `printf` |
-| locks, semaphores, thread id, interrupt masking | trivial implementations: uACPI runs on acpi-bus's one thread |
-| interrupt handlers, work items | refused (`UACPI_STATUS_UNIMPLEMENTED`): no SCI is installed |
+| locks, semaphores, thread id, interrupt masking | trivial implementations: uACPI runs on acpi-bus's one thread; a semaphore wait that finds no unit fails rather than blocks, since nothing else could signal it |
+| work items (Notify dispatch) | queued, and run after namespace initialisation and after the walk, never inside the AML that scheduled them |
 
 Operation regions follow from the table. A SystemMemory region is mapped with
-`phys_map` and accessed in place. A SystemIO region is accessed port by port;
+`phys_map` and accessed in place, which reaches firmware ACPI memory only; a
+region over device memory fails its access (TODO: a SystemMemory region over
+MMIO, which chipset registers on real boards use, needs a device-memory
+mapping). A SystemIO region is accessed port by port;
 the kernel decides each access against the `acpi.opregion` deny-list
 ([Capability and Policy](10-capability-and-policy.md)), so AML cannot reach the
 PCI configuration mechanism, the interrupt and timer hardware, or a port a

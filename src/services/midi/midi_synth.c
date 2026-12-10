@@ -71,6 +71,7 @@ struct midi_song {
     tml_message* first;
     tml_message* next;
     unsigned long long synth_frame; /* frames the synthesizer has rendered */
+    unsigned long long length;      /* the frame of the last event */
     unsigned int rate;
     int loop;
     int finished;     /* past the last event, every voice ended */
@@ -98,6 +99,11 @@ static void song_channels(struct midi_song* s) {
     tsf_channel_set_bank_preset(s->synth, MIDI_DRUM_CHANNEL, MIDI_DRUM_BANK, 0);
 }
 
+/* The frame an event plays at: its time in milliseconds at the song's rate. */
+static unsigned long long event_frame(const struct midi_song* s, const tml_message* m) {
+    return (unsigned long long)m->time * s->rate / 1000u;
+}
+
 struct midi_song* midi_song_open(const void* data, int bytes, unsigned int rate) {
     struct midi_song* s;
     tml_message* first;
@@ -123,6 +129,9 @@ struct midi_song* midi_song_open(const void* data, int bytes, unsigned int rate)
     s->first = first;
     s->next = first;
     s->rate = rate;
+    for (const tml_message* m = first; m != 0; m = m->next) {
+        s->length = event_frame(s, m);
+    }
     tsf_set_output(s->synth, TSF_STEREO_INTERLEAVED, (int)rate, 0.0f);
     song_channels(s);
     return s;
@@ -139,11 +148,6 @@ void midi_song_close(struct midi_song* s) {
 
 void midi_song_set_loop(struct midi_song* s, int loop) {
     s->loop = loop != 0;
-}
-
-/* The frame an event plays at: its time in milliseconds at the song's rate. */
-static unsigned long long event_frame(const struct midi_song* s, const tml_message* m) {
-    return (unsigned long long)m->time * s->rate / 1000u;
 }
 
 static void apply(struct midi_song* s, const tml_message* m) {
@@ -221,10 +225,11 @@ static int next_block(struct midi_song* s) {
             if (until < n) {
                 n = until;
             }
-        } else if (s->loop && s->synth_frame > 0) {
+        } else if (s->loop && s->length > 0) {
             /* The last event is out: start over at once, letting what still
              * sounds ring into the repeat. A song whose every event is at its
-             * start has no length to repeat, and finishes instead. */
+             * start has no length to repeat: it plays on like one that does
+             * not loop. */
             s->next = s->first;
             s->synth_frame = 0;
             continue;

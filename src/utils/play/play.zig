@@ -79,7 +79,7 @@ var g_pending: []const u8 = &.{};
 var g_carry: usize = 0;
 
 /// A MIDI file, read whole before it goes to the midi service.
-var g_midi_file: std.ArrayList(u8) = .empty;
+var g_midi_file: std.ArrayListUnmanaged(u8) = .empty;
 var g_midi_lookup: midi.Lookup = .{};
 var g_song: midi.Song = .{};
 

@@ -113,6 +113,22 @@ class MidiPlaybackTest(unittest.TestCase):
         )
         self.assertIn(b"play: MIDI file", out)
 
+    def test_a_z_a_song_with_nothing_to_play_ends(self):
+        """A song with a program change and no notes renders no frame, so the
+        audio service never announces space for it; it must end all the same.
+
+        Regression: #494 review -- the end of a song was noticed only on a
+        space announcement, so a song that rendered nothing never ended and
+        `play` waited for it forever.
+        """
+        start = self.session.send_command(f"{PLAY} /boot/system/sounds/empty.mid")
+        done = re.compile(rb"play: (done|.*\(-?\d+\))")
+        ok = self.session.expect_from(start, done, timeout_s=120)
+        self.assertTrue(
+            ok and b"play: done" in self.session.buf[start:],
+            f"play never saw the empty song end.\n--- tail ---\n{self.session.tail()}\n",
+        )
+
     def test_b_the_card_played_the_notes_in_time(self):
         """A4, then A5 500 ms after the song's first sound, each in tune: more
         energy at its own pitch than a semitone to either side."""

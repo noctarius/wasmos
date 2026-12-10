@@ -55,3 +55,11 @@ def build(b):
         description="MIDI notes.mid",
     )
     install(b, "system/sounds/notes.mid", "notes.mid")
+    # A song with nothing to play, which must still end.
+    b.command(
+        ["empty.mid"],
+        [b.tools["python"], mid, "empty.mid", "empty"],
+        inputs=[mid],
+        description="MIDI empty.mid",
+    )
+    install(b, "system/sounds/empty.mid", "empty.mid")

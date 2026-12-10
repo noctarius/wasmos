@@ -278,7 +278,8 @@ config WASMOS_MIDI_SOUNDFONT_FLUIDR3
     bool "FluidR3_GM (about 140 MB, MIT)"
     help
       Frank Wen's FluidR3 General MIDI bank. The richest choice; the midi
-      service needs about 300 MB for it, so guest RAM defaults to 1 GiB.
+      service needs about 450 MB while it loads it, so guest RAM defaults to
+      1 GiB.
 
 config WASMOS_MIDI_SOUNDFONT_NONE
     bool "None (offline build)"

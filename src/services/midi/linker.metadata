@@ -15,13 +15,16 @@ heap_pages = 512
 
 # Link-time memory in bytes (docs/toolchain.md). The module grows: the General
 # MIDI SoundFont is read whole into memory and then held as float samples,
-# twice its sample data (about 100 MiB for GeneralUser GS, 450 MiB for
-# FluidR3_GM), and every song adds its parsed events. Pages are committed as
-# memory.grow reaches them, so the limit costs nothing until it is used; the
-# song rings are mapped above whatever the module has grown to.
+# twice its sample data, and every song adds its parsed events. Zig's wasm
+# allocator rounds a large block up to a power of two, and the file and its
+# float copy are live together while the font loads: for FluidR3_GM that is a
+# 256 MiB and a 512 MiB block. Pages are committed only as they are touched
+# (about 450 MiB for FluidR3_GM, 100 MiB for GeneralUser GS), so the limit
+# reserves address space, not memory; the song rings are mapped above whatever
+# the module has grown to.
 [link]
 initial_memory = 8388608
-max_memory = 805306368
+max_memory = 1610612736
 
 [deps]
 wants = ["class:audio"]

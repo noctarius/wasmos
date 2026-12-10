@@ -108,6 +108,13 @@ static inline wasmos_future_t* wasmos_midi_close_start(wasmos_midi_song_t* s,
     return wasmos_midi__send(s, loop, MIDI_IPC_CLOSE_REQ, s->id, 0, 0);
 }
 
+/* Whether `msg` is MIDI_IPC_END for this song, from its service: the song
+ * played out and is rewound. */
+static inline int wasmos_midi_is_end(const wasmos_midi_song_t* s, const wasmos_ipc_message_t* msg) {
+    return msg->type == MIDI_IPC_END && (int32_t)msg->arg0 == s->id &&
+           (int32_t)msg->source == s->service;
+}
+
 /* The settled request's outcome: 0, or the packed WASMOS_ERR_MIDI_* code. An
  * OPEN answer records the song id and gives the file buffer back. */
 static inline int32_t wasmos_midi_result(wasmos_midi_song_t* s) {

@@ -496,8 +496,11 @@ wrapped by `midi_synth.c`.
   a loop intent.
 - **Memory.** `cmem.zig` gives TinySoundFont `malloc` and friends over Zig's
   wasm allocator, which grows linear memory with `memory.grow` only, never
-  into the window arena (Memory Management, "Pinned VA Arena"). The manifest
-  lets the module grow to 768 MiB, enough for FluidR3_GM.
+  into the window arena (Memory Management, "Pinned VA Arena"). It rounds a
+  large block up to a power of two, and the font file and its float copy are
+  live together while the font loads, so the manifest lets the module grow to
+  1.5 GiB of address space; only touched pages are committed (about 450 MiB
+  for FluidR3_GM).
 
 The SoundFont is a build choice (menu "Audio"): GeneralUser GS (default, about
 30 MB), TimGM6mb (6 MB, GPL-2.0), FluidR3_GM (148 MB, MIT; guest RAM then

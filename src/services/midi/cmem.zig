@@ -5,34 +5,46 @@
 //! The allocator is Zig's wasm allocator, which takes memory only through
 //! `memory.grow`: every page it hands out lies below the formal size, never in
 //! the window arena the kernel maps transfer buffers into
-//! (docs/architecture/06-memory-management.md, "Pinned VA Arena"). Each block
-//! carries its size in a 16-byte header, which keeps the C-visible pointer
-//! 16-byte aligned.
+//! (docs/architecture/06-memory-management.md, "Pinned VA Arena"). Memory is
+//! allocated as 16-byte, 16-aligned units, so the alignment comes from the
+//! type and not from an allocator option whose form differs between Zig
+//! releases; each allocation's first unit holds its size, which keeps the
+//! C-visible pointer 16-byte aligned.
 const std = @import("std");
 
 const allocator = std.heap.wasm_allocator;
-const HEADER: usize = 16;
 
-fn block(ptr: *anyopaque) []align(16) u8 {
-    const base: [*]align(16) u8 = @ptrFromInt(@intFromPtr(ptr) - HEADER);
+const Unit = extern struct {
+    bytes: [16]u8 align(16),
+};
+const HEADER: usize = @sizeOf(Unit);
+
+fn unitsFor(size: usize) usize {
+    return (size + HEADER + HEADER - 1) / HEADER;
+}
+
+/// The units of the allocation `ptr` (a pointer midi_malloc returned) and the
+/// size it was asked for.
+fn units(ptr: *anyopaque) struct { mem: []Unit, size: usize } {
+    const base: [*]Unit = @ptrFromInt(@intFromPtr(ptr) - HEADER);
     const size = @as(*const usize, @ptrCast(base)).*;
-    return base[0 .. size + HEADER];
+    return .{ .mem = base[0..unitsFor(size)], .size = size };
 }
 
 pub export fn midi_malloc(size: usize) callconv(.c) ?*anyopaque {
-    const mem = allocator.alignedAlloc(u8, .@"16", size + HEADER) catch return null;
+    const mem = allocator.alloc(Unit, unitsFor(size)) catch return null;
     @as(*usize, @ptrCast(mem.ptr)).* = size;
-    return @ptrCast(mem.ptr + HEADER);
+    return @ptrCast(mem.ptr + 1);
 }
 
 pub export fn midi_free(ptr: ?*anyopaque) callconv(.c) void {
-    allocator.free(block(ptr orelse return));
+    allocator.free(units(ptr orelse return).mem);
 }
 
 pub export fn midi_realloc(ptr: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
     const old = ptr orelse return midi_malloc(size);
     const fresh = midi_malloc(size) orelse return null;
-    const old_size = block(old).len - HEADER;
+    const old_size = units(old).size;
     const dst: [*]u8 = @ptrCast(fresh);
     const src: [*]const u8 = @ptrCast(old);
     @memcpy(dst[0..@min(old_size, size)], src[0..@min(old_size, size)]);

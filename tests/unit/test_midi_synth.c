@@ -261,6 +261,38 @@ static void test_a_song_finishes_unless_it_loops(void) {
     midi_song_close(s);
 }
 
+/* A held note at the very start and nothing after it: the song has no length
+ * to repeat.
+ *
+ * Regression: #494 review -- a looping song whose every event is at its start
+ * restarted after every 64-frame block and applied its note-on again each
+ * time: thousands of voices within a second, in the one service every client
+ * shares. */
+static const event_t ONE_HELD_NOTE[] = {
+    {0, 0xc0, PAN_FLUTE, 0},
+    {0, 0x90, 69, 100},
+};
+
+static void test_a_song_with_no_length_does_not_loop(void) {
+    uint8_t song[256];
+    size_t bytes =
+        build_song(song, ONE_HELD_NOTE, sizeof(ONE_HELD_NOTE) / sizeof(ONE_HELD_NOTE[0]));
+    struct midi_song* s = midi_song_open(song, (int)bytes, RATE);
+    CHECK(s != NULL, "song did not open");
+    if (!s) {
+        return;
+    }
+    midi_song_set_loop(s, 1);
+    short* pcm = calloc(8192 * 2, sizeof(short));
+    int got = midi_song_render(s, pcm, 8192);
+    /* The note sounds on, held, and the song plays forward: its position
+     * counts every frame rather than starting over each block. */
+    CHECK(got == 8192, "rendered %d of 8192 frames", got);
+    CHECK(midi_song_frame(s) == 8192, "the song restarted: at frame %llu", midi_song_frame(s));
+    free(pcm);
+    midi_song_close(s);
+}
+
 static void test_not_a_midi_file_is_refused(void) {
     static const uint8_t junk[] = "RIFF....WAVEfmt ";
     CHECK(midi_song_open(junk, (int)sizeof(junk), RATE) == NULL, "junk opened as a song");
@@ -275,6 +307,7 @@ int main(void) {
     test_notes_play_on_their_frames_at_their_pitch();
     test_rendering_in_pieces_matches_rendering_at_once();
     test_a_song_finishes_unless_it_loops();
+    test_a_song_with_no_length_does_not_loop();
     test_not_a_midi_file_is_refused();
     if (g_failures) {
         fprintf(stderr, "test_midi_synth: %d failure(s)\n", g_failures);

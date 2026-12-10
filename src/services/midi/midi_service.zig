@@ -168,12 +168,47 @@ fn answerPending(s: *Song, code: i32) void {
     s.answer_to = -1;
 }
 
+/// An audio OPEN whose song went away before it was answered: the stream it
+/// opens is closed when the answer comes.
+const OrphanOpen = struct {
+    next: ?*OrphanOpen = null,
+    request_id: i32,
+};
+var g_orphans: ?*OrphanOpen = null;
+
+/// The answer to an orphaned OPEN: close the stream it opened. True when the
+/// answer was one.
+fn closeOrphan(msg: *const co.IpcMessage) bool {
+    var link: *?*OrphanOpen = &g_orphans;
+    while (link.*) |o| {
+        if (o.request_id == msg.request_id) {
+            link.* = o.next;
+            allocator.destroy(o);
+            if (msg.type == op.AUDIO_IPC_RESP) {
+                _ = driver.send(g_audio_endpoint, endpoint(), op.AUDIO_IPC_CLOSE_REQ, nextRequestId(), msg.arg1, 0, 0, 0);
+            }
+            return true;
+        }
+        link = &o.next;
+    }
+    return false;
+}
+
 /// Close the song's stream and give its buffers back, which detaches the audio
-/// service's window on the ring. Frames still queued are not played.
+/// service's window on the ring. Frames still queued are not played. A stream
+/// whose OPEN is still unanswered is closed when the answer comes.
 fn closeStream(s: *Song) void {
     if (!s.has_stream) return;
     if (s.stream.id >= 0 and g_audio_endpoint >= 0) {
         _ = driver.send(g_audio_endpoint, endpoint(), op.AUDIO_IPC_CLOSE_REQ, nextRequestId(), s.stream.id, 0, 0, 0);
+    } else if (s.request == .open and g_audio_endpoint >= 0) {
+        if (allocator.create(OrphanOpen)) |o| {
+            o.* = .{ .request_id = s.request_id, .next = g_orphans };
+            g_orphans = o;
+        } else |_| {
+            // TODO(#463): with no memory for the record, the stream the
+            // audio service opens stays open until this service ends.
+        }
     }
     s.stream.release();
     s.stream = .{};
@@ -273,6 +308,7 @@ fn lookupFailed() void {
 fn onLookup(msg: *const co.IpcMessage) void {
     if (msg.source != g_proc_endpoint or g_lookup_id == 0 or msg.request_id != g_lookup_id) return;
     g_lookup_id = 0;
+    if (msg.type != op.SVC_IPC_LOOKUP_CLASS_RESP) return lookupFailed();
     var entries: [LOOKUP_ENTRIES]driver.ClassEntry = undefined;
     if (msg.arg0 < 1 or !driver.bufferRead(g_lookup_bid, &entries, 0)) return lookupFailed();
     g_audio_endpoint = @bitCast(entries[0].endpoint);
@@ -323,6 +359,7 @@ fn sendVolume(s: *Song) void {
 /// song and are dropped.
 fn onAudioAnswer(msg: *const co.IpcMessage) void {
     if (g_audio_endpoint < 0 or msg.source != g_audio_endpoint) return;
+    if (closeOrphan(msg)) return;
     var it = g_songs;
     while (it) |s| : (it = s.next) {
         if (s.request == .none or s.request_id != msg.request_id) continue;
@@ -343,6 +380,10 @@ fn onAudioAnswer(msg: *const co.IpcMessage) void {
                 s.state = .playing;
                 answerPending(s, 0);
                 s.stream.render();
+                // A song with nothing left to render (an empty one, or one
+                // that ran out while paused) gives the audio service no data
+                // to take, so no space announcement would ever end it.
+                checkEnd(s);
             },
             .none => {},
         }
@@ -352,7 +393,10 @@ fn onAudioAnswer(msg: *const co.IpcMessage) void {
 
 // --- the SoundFont ------------------------------------------------------------------------
 
-const FontState = enum { unloaded, loading, ready, missing };
+/// A load that fails returns to `unloaded`: the OPENs waiting for it are
+/// refused, and the next OPEN tries again (the font may have been installed
+/// or the file system restarted meanwhile).
+const FontState = enum { unloaded, loading, ready };
 var g_font: FontState = .unloaded;
 
 /// The font file read: STAT for its size, OPEN, READs of FS_CHUNK into one
@@ -427,7 +471,7 @@ fn fontFailed(what: []const u8) void {
     g_fs_step = .none;
     releaseFsBuffer();
     freeFontData();
-    g_font = .missing;
+    g_font = .unloaded;
     settlePending();
 }
 
@@ -482,7 +526,7 @@ fn loadFont() void {
     const rc = midi_font_load(g_font_data.?, @intCast(g_font_size));
     freeFontData();
     if (rc != 0) {
-        g_font = .missing;
+        g_font = .unloaded;
         driver.log("[midi] no SoundFont: " ++ FONT_PATH ++ " is not a SoundFont");
     } else {
         g_font = .ready;
@@ -533,7 +577,6 @@ fn handleOpen(msg: *const co.IpcMessage) void {
     {
         return refuse(msg.source, msg.request_id, status.WASMOS_ERR_MIDI_BAD_BUFFER);
     }
-    if (g_font == .missing) return refuse(msg.source, msg.request_id, status.WASMOS_ERR_MIDI_NO_SOUNDFONT);
     const raw = midi_malloc(@intCast(size)) orelse return refuse(msg.source, msg.request_id, status.WASMOS_ERR_MIDI_NO_MEMORY);
     const data: [*]u8 = @ptrCast(raw);
     if (!driver.bufferReadBytes(msg.arg0, data[0..@intCast(size)], msg.arg1)) {
@@ -638,6 +681,11 @@ fn handleClose(msg: *const co.IpcMessage) void {
 /// A peer ended: `arg0` names its endpoint. Its songs close; if it was the
 /// audio service, every stream is gone and its songs stop.
 fn handleHangup(msg: *const co.IpcMessage) void {
+    if (g_font == .loading and g_fs_endpoint >= 0 and msg.arg0 == g_fs_endpoint) {
+        // The file system ended mid-load: its answer will never come.
+        g_fs_fd = -1;
+        fontFailed("the file system ended");
+    }
     var it = g_songs;
     while (it) |s| {
         it = s.next;
@@ -687,7 +735,7 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.MIDI_IPC_CLOSE_REQ => handleClose(msg),
         op.FS_IPC_RESP, op.FS_IPC_ERROR => onFs(msg),
         op.AUDIO_IPC_RESP, op.AUDIO_IPC_ERROR => onAudioAnswer(msg),
-        op.SVC_IPC_LOOKUP_CLASS_RESP => onLookup(msg),
+        op.SVC_IPC_LOOKUP_CLASS_RESP, op.SVC_IPC_ERROR => onLookup(msg),
         op.WASMOS_IPC_HANGUP => handleHangup(msg),
         else => {},
     }
@@ -723,6 +771,9 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         driver.log("[midi] no process-manager endpoint");
         return;
     }
+    // TODO(#139): registration is a synchronous call to the process manager,
+    // made before the loop runs (as every Zig service's is); no asynchronous
+    // registration exists for Zig yet.
     if (driver.registerService(g_proc_endpoint, endpoint(), "midi", driver.MIDI_CLASS, 0, nextRequestId()) == null) {
         driver.log("[midi] service registration failed");
         return;

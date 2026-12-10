@@ -361,14 +361,30 @@ Exits 77 and is treated as a pass when no formatter is installed.
 #### Bochs Portability Check (manual, not a gate)
 
 ```
-scripts/run_bochs.sh [--smp N] [--timeout SECONDS] [--quiet]
+ninja -C out/<dir> run-bochs-test    # boot to the CLI prompt, then stop
+ninja -C out/<dir> run-bochs         # interactive, COM1 on the terminal
+ninja -C out/<dir> run-bochs-ui      # interactive, SDL2 display window
 ```
 
-Boots an existing ESP tree (`WASMOS_ESP_DIR=out/<dir>/esp`) under the vendored Bochs (`libs/bochs`)
-instead of QEMU, exiting 0 once `WAMOS CLI` appears on the serial console.
-Bochs builds from a copy of the subtree, because SMP is a compile-time option
-there and a cached binary is only valid for the CPU count it was configured
-with.
+Boots the tree's ESP under Bochs instead of QEMU, with the tree's CPU count and
+memory. `scripts/run_bochs.sh` does the work and
+can be run directly (`--help`). `run-bochs-test` exits 0 once `WAMOS CLI`
+appears on the serial console. In `run-bochs` and `run-bochs-ui`, COM1 is
+served on a loopback socket that the script connects the terminal to: Ctrl-C
+and Ctrl-Z reach the guest, and Ctrl-] ends the session, as does a guest
+poweroff (Bochs exits on an ACPI soft-off). The targets
+exist on x86_64 trees only; on aarch64 they report that Bochs emulates x86 only.
+
+Bochs is not vendored. On first use the script fetches the commit named by
+`WASMOS_BOCHS_COMMIT` from `WASMOS_BOCHS_REPO` (Kconfig, menu "Emulation
+(Bochs)") into `.cache/bochs`, and builds it there, shared by every build
+directory; the OVMF and VGA BIOS images it boots come from the same checkout.
+The commit hash names the content, so a pin needs no checksum, and overriding
+it (`./configure out/<dir> --set WASMOS_BOCHS_COMMIT=<sha>`) builds that commit
+beside the others. SMP is a compile-time option in Bochs, so each commit and
+CPU count is its own build; a build is redone when the configure flags or the
+presence of SDL2 change. `run-bochs-ui` needs SDL2 on the host when Bochs is
+built.
 
 It is a second x86 implementation, not a faster or more deterministic one:
 every CPU is interpreted round-robin on a single host thread, so more CPUs
@@ -376,11 +392,15 @@ divide one interpreter's throughput. One CPU reaches the prompt in roughly
 130 s and four in roughly 300 s. Run it to find assumptions that hold only on
 QEMU; do not run it in a loop.
 
-Unlike QEMU's synthesized FAT, the ESP here is a real FAT16 image, which is
-what makes on-disk filesystem geometry observable — `WASMOS_BOCHS_IMG_MB` and
-`WASMOS_BOCHS_CLUSTER_SECTORS` vary it deliberately. FAT16 is required because
-`fs_fat` detects FAT32 but serves no FAT-table access on it
-(`fat_geom.c`).
+Unlike QEMU's synthesized FAT, the ESP here is a real FAT16 volume in an MBR
+partition (`<dir>/bochs/esp.img`), which is what makes on-disk filesystem
+geometry observable — `WASMOS_BOCHS_IMG_MB` and `WASMOS_BOCHS_CLUSTER_SECTORS`
+vary it deliberately. The partition is required: `/boot` is the volume on the
+partition the firmware booted from (`37-volume-manager.md`), and a whole-disk
+FAT gives the firmware no partition to report. FAT16 is required because
+`fs_fat` detects FAT32 but serves no FAT-table access on it (`fat_geom.c`).
+The image is rebuilt from the ESP tree on every run, so guest writes to it
+last one session.
 
 ---
 

@@ -1047,6 +1047,23 @@ linked feature documents for rationale and rollout plans.
   builds without `-DWASMOS_WASM_RUNTIME_WARP`, so `ProcessManager::init` sized
   `pm_app_state_t` 24 bytes short of what the WARP driver writes into each app
   node; every kernel translation unit now sees the runtime define.
+- **Bochs** runs as `run-bochs` (COM1 on the terminal), `run-bochs-ui` (SDL2
+  display) and `run-bochs-test` (boot to the CLI prompt) on x86_64 trees, through
+  `scripts/run_bochs.sh`. Bochs is not vendored: the script fetches the commit
+  Kconfig pins (`WASMOS_BOCHS_COMMIT`, upstream `6433960d02be`) into
+  `.cache/bochs` and builds it there per commit and CPU count. The ESP boots
+  from an MBR-partitioned FAT16 image, because `/boot` is matched against the
+  firmware's boot partition and a whole-disk FAT reports none. Baseline on
+  wasm3 single-CPU: the prompt after ~160 s; `run-bochs-test` is red on #471
+  (fs_fat ignores the NTRes lowercase bits, so the host-written image's
+  `system/keys/*.pem` read back as `*.PEM`, the keyring registers no key and
+  the signed `gfx_smoke` and `calculator` are refused). COM1 input does not
+  reach the CLI under Bochs (#474): Bochs' DSDT gives COM1 a method `_CRS`,
+  which acpi-bus's byte scanner cannot read, so no serial driver starts, and
+  the PS/2 devices are granted another device's resources. Interactive
+  sessions end with Ctrl-]. The macOS virgl QEMU
+  `fetch-qemu-gl` downloads is pinned in Kconfig the same way
+  (`WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`).
 
 ## Boot and Kernel
 

@@ -2686,8 +2686,9 @@ linked feature documents for rationale and rollout plans.
   (`src/libc/src/stream.c`): reads, `fgetc`/`fgets`/`fscanf` and seeks inside
   the buffered window cost no FS request, small writes leave in one, and
   `exit()` flushes what is pending; the standard streams stay unbuffered, and
-  `ungetc`, `fputc`/`putc` and `rewind` exist. Guests compile with `-mno-nontrapping-fptoint`: WARP does not
-  implement the saturating float-to-int conversions clang otherwise emits.
+  `ungetc`, `fputc`/`putc` and `rewind` exist. C guests compile with `-mno-nontrapping-fptoint`, so an out-of-range
+  float-to-int conversion traps; both runtimes also execute the saturating
+  conversions (WARP through a sanctioned patch, `tests/test_trunc_sat.py`).
 - A transfer-buffer overlay window is placed above the module's formal
   linear-memory size, which the mapper extends over it, under both runtimes;
   libc's `malloc` resumes above any window `memory.grow` reports past its limit.

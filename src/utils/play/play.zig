@@ -117,9 +117,8 @@ fn parseWav(bytes: []const u8) bool {
     return false;
 }
 
-/// One turn of a sine at half scale, built at compile time. The tone is an
-/// integer phase accumulator indexing it: a runtime float-to-int conversion
-/// compiles to an opcode WARP does not implement (non-trapping fptoint).
+/// One turn of a sine at half scale, built at compile time; the tone is an
+/// integer phase accumulator indexing it, so a sample costs a table read.
 const SINE_BITS = 10;
 const SINE = blk: {
     @setEvalBranchQuota(20000);

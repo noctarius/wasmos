@@ -57,15 +57,33 @@ def cut_underruns(samples):
     return kept, gaps
 
 
-def segments(path):
-    """Split a 16-bit WAV recording into its audible stretches, separated by at
-    least 50 ms of silence, and measure each.
+def measure(left, first, last, rate):
+    """(seconds, frequency_hz, peak, underrun_runs, first, last) of the
+    stretch left[first..last], with its underrun runs cut out."""
+    kept, gaps = cut_underruns(left[first : last + 1])
+    crossings = sum(1 for a, b in zip(kept, kept[1:]) if (a < 0 <= b) or (a >= 0 > b))
+    seconds = len(kept) / rate
+    return (
+        seconds,
+        crossings / 2 / seconds,
+        max(abs(v) for v in kept),
+        gaps,
+        first,
+        last,
+    )
 
-    Underruns are a timing matter, not a content one -- the card plays silence
-    for a period the ring could not fill, and under emulation that happens --
-    so runs of exact zeros are cut out first. What is measured is the content
-    the card played: (seconds, frequency_hz, peak, underrun_runs) per stretch,
-    with the recording's rate and channel count. The left channel is measured.
+
+def segments(path):
+    """Split a 16-bit WAV recording into its audible stretches and measure each.
+
+    Stretches are first split on at least 50 ms of silence. Underruns are a
+    timing matter, not a content one -- the card plays silence for a period
+    the ring could not fill -- and under emulation one can last longer than
+    that, splitting one sound in two. So neighbouring stretches with the same
+    frequency (same_sound) are merged back: the sounds played in sequence
+    differ in frequency. Each stretch is measured with its runs of exact zeros
+    cut out: (seconds, frequency_hz, peak, underrun_runs, first, last), with
+    the recording's rate and channel count. The left channel is measured.
     """
     with wave.open(path, "rb") as w:
         rate = w.getframerate()
@@ -85,22 +103,22 @@ def segments(path):
             spans.append([i, i])
     out = []
     for first, last in spans:
-        kept, gaps = cut_underruns(left[first : last + 1])
-        crossings = sum(
-            1 for a, b in zip(kept, kept[1:]) if (a < 0 <= b) or (a >= 0 > b)
-        )
-        seconds = len(kept) / rate
-        out.append(
-            (
-                seconds,
-                crossings / 2 / seconds,
-                max(abs(v) for v in kept),
-                gaps,
-                first,
-                last,
-            )
-        )
+        stretch = measure(left, first, last, rate)
+        if out and same_sound(out[-1], stretch):
+            out[-1] = measure(left, out[-1][4], last, rate)
+        else:
+            out.append(stretch)
     return rate, channels, out
+
+
+def same_sound(a, b):
+    """Whether two neighbouring stretches carry the same frequency, within what
+    a zero-crossing count can tell apart: 2 %, plus up to one crossing too
+    many or too few in each, which over a stretch of s seconds is 1/(2s) Hz --
+    so a fragment of a few milliseconds left before an underrun still joins
+    the tone it belongs to."""
+    tolerance = 0.02 * max(a[1], b[1]) + 1.0 / (2.0 * a[0]) + 1.0 / (2.0 * b[0])
+    return abs(a[1] - b[1]) <= tolerance
 
 
 def left_channel(path):
@@ -261,7 +279,10 @@ class _PlaybackCases:
 
         rate, channels, spans = segments(self.wav_path)
         self.assertEqual((rate, channels), (48000, 2))
-        self.assertEqual(len(spans), 4, f"audible stretches: {spans}")
+        # The three single tones, then the mix: the last thing played, whose
+        # stretches (its streams overlap and stop overlapping, so its frequency
+        # shifts, and an underrun can split it) all belong to it.
+        self.assertGreaterEqual(len(spans), 4, f"audible stretches: {spans}")
         for (seconds, freq, peak, _gaps, _first, _last), (want_s, want_hz) in zip(
             spans, ((1.0, 440.0), (0.5, 880.0), (0.5, 660.0))
         ):
@@ -284,7 +305,7 @@ class _PlaybackCases:
         # alone carries the other at none. Underrun silence is cut first, as
         # for the lengths above.
         left = left_channel(self.wav_path)
-        mixed, _gaps = cut_underruns(left[spans[3][4] : spans[3][5] + 1])
+        mixed, _gaps = cut_underruns(left[spans[3][4] : spans[-1][5] + 1])
         window = rate // 20
         both = 0
         for at in range(0, len(mixed) - window, window):

@@ -223,7 +223,8 @@
         "test_sdk_abi.py",
         "test_sdk_arithmetic.py",
         "test_wasm_atomics.py",
-        "test_sdk_monocypher.py"
+        "test_sdk_monocypher.py",
+        "test_trunc_sat.py"
       ]
     },
     {
@@ -237,7 +238,8 @@
         "test_display_probe_binary.py",
         "test_make_wasmos_app_capabilities.py",
         "test_manifest_aot.py",
-        "test_qemu_gl.py"
+        "test_qemu_gl.py",
+        "test_audio_segments.py"
       ]
     }
   ]

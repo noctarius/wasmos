@@ -770,6 +770,20 @@ private:
                                          bool const dstIs64);
 
   ///
+  /// @brief Emit instruction sequence for saturating float to int Wasm instructions (trunc_sat)
+  ///
+  /// @details NaN gives 0, values at or above the destination's range give its maximum, values at or below give its minimum;
+  /// in-range values are truncated toward zero. Never traps.
+  /// @param argPtr Argument
+  /// @param targetHint Target hint
+  /// @param isSigned Whether the target int is signed
+  /// @param srcIs64 Whether the source float is 64-bit
+  /// @param dstIs64 Whether the target int is 64-bit
+  /// @return StackElement that contains the result
+  StackElement emitInstrsTruncSatFloatToInt(StackElement *const argPtr, StackElement const *const targetHint, bool const isSigned, bool const srcIs64,
+                                            bool const dstIs64);
+
+  ///
   /// @brief Emit instruction sequence for converting U64 to Float
   ///
   /// @param argPtr Input element

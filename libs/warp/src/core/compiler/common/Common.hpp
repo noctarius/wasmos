@@ -93,6 +93,33 @@ constexpr std::array<bool, 128> opcodeMightTrap {{
 static_assert(arithArgs.size() == (static_cast<uint32_t>(OPCode::I64_EXTEND32_S) - static_cast<uint32_t>(OPCode::I32_EQZ) + 1U),
               "ArithArgs array wrong size");
 
+/// @brief The opcode whose operand and result types an instruction shares
+/// @details A saturating float-to-int conversion (0xFC 0x00..0x07) has the types of its trapping sibling and lies outside the
+/// range the arithmetic tables cover; every other opcode is its own.
+/// @param instruction Instruction to map
+inline constexpr OPCode arithTypeOpcode(OPCode const instruction) VB_NOEXCEPT {
+  switch (instruction) {
+  case OPCode::I32_TRUNC_SAT_F32_S:
+    return OPCode::I32_TRUNC_F32_S;
+  case OPCode::I32_TRUNC_SAT_F32_U:
+    return OPCode::I32_TRUNC_F32_U;
+  case OPCode::I32_TRUNC_SAT_F64_S:
+    return OPCode::I32_TRUNC_F64_S;
+  case OPCode::I32_TRUNC_SAT_F64_U:
+    return OPCode::I32_TRUNC_F64_U;
+  case OPCode::I64_TRUNC_SAT_F32_S:
+    return OPCode::I64_TRUNC_F32_S;
+  case OPCode::I64_TRUNC_SAT_F32_U:
+    return OPCode::I64_TRUNC_F32_U;
+  case OPCode::I64_TRUNC_SAT_F64_S:
+    return OPCode::I64_TRUNC_F64_S;
+  case OPCode::I64_TRUNC_SAT_F64_U:
+    return OPCode::I64_TRUNC_F64_U;
+  default:
+    return instruction;
+  }
+}
+
 /// @brief Get the ArithArg structure for a given instruction
 /// @param instruction Instruction for which to get the ArithArg structure
 inline constexpr ArithArg const &getArithArgs(OPCode const instruction) VB_NOEXCEPT {

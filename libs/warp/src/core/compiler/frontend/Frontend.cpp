@@ -2593,7 +2593,26 @@ void Frontend::parseCodeSection() {
       case OPCode::I64_TRUNC_SAT_F32_U:
       case OPCode::I64_TRUNC_SAT_F64_S:
       case OPCode::I64_TRUNC_SAT_F64_U: {
-        throw FeatureNotSupportedException(ErrorCode::Non_trapping_float_to_int_conversions_not_implemented);
+        // Saturating conversions: the types of their trapping sibling, never a trap, and no constant folding (the trapping
+        // sibling's folding would trap where these saturate). The backend emits the saturating form for the opcode itself.
+        validationStack_.validateArithmeticElement(arithTypeOpcode(instruction));
+
+        if (currentFrameIsUnreachable()) {
+          break;
+        }
+
+        StackElement const action{StackElement::action(instruction, 0U, 0U)};
+        Stack::iterator const iterator{common_.pushDeferredAction(action)};
+        static_cast<void>(iterator);
+#if ENABLE_EXTENSIONS
+        if (compiler_.dwarfGenerator_ != nullptr) {
+          compiler_.dwarfGenerator_->registerPendingDeferAction(iterator.unwrap(), static_cast<uint32_t>(bytecodePosition));
+        }
+#endif
+        if (compiler_.getDebugMode()) {
+          static_cast<void>(common_.condenseValentBlockBelow(stack_.end()));
+        }
+        break;
       }
       case OPCode::REF_NULL:
       case OPCode::REF_IS_NULL:

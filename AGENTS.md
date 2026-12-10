@@ -86,8 +86,14 @@ This repository uses Codex CLI to assist with development. Follow these conventi
   fence in both runtimes, and in WARP's aarch64 backend the alignment trap and
   the `DMB ISH` barriers that make them sequentially consistent (the
   `executeAtomicBarrierAfterLoad` / `executeAtomicBarrierBeforeStore` backend
-  hooks, implemented by every WARP backend). Anything outside that needs its
-  own sanction, recorded here.
+  hooks, implemented by every WARP backend). The second (user, 2026-12-10) is
+  WebAssembly 2.0's saturating float-to-int conversions (`0xFC 0x00..0x07`,
+  `i32/i64.trunc_sat_f32/f64_s/u`), which WARP decoded but refused: the
+  frontend lowering (`arithTypeOpcode` in `Common.hpp`), the x86_64 and AArch64
+  backend emission (`emitInstrsTruncSatFloatToInt`, the `saturating` path of
+  AArch64's `emitInstrsTruncFloatToInt`), and TriCore keeping its refusal.
+  wasm3 implements them upstream. Anything outside these needs its own
+  sanction, recorded here.
 - NEVER return a bare `-1` as an error code on a subsystem boundary. Any value
   that leaves a subsystem — a host-call return, an IPC reply's code argument, or a
   status a peer decodes — must be a generated packed code from `abi/errors.yaml`

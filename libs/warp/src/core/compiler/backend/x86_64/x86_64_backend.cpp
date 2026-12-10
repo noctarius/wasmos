@@ -3441,6 +3441,22 @@ StackElement Backend::emitDeferredAction(OPCode const opcode, StackElement *cons
                                        srcIs64[static_cast<uint32_t>(opcode) - static_cast<uint32_t>(OPCode::I64_TRUNC_F32_S)], true);
     }
 
+    case OPCode::I32_TRUNC_SAT_F32_S:
+    case OPCode::I32_TRUNC_SAT_F32_U:
+    case OPCode::I32_TRUNC_SAT_F64_S:
+    case OPCode::I32_TRUNC_SAT_F64_U:
+    case OPCode::I64_TRUNC_SAT_F32_S:
+    case OPCode::I64_TRUNC_SAT_F32_U:
+    case OPCode::I64_TRUNC_SAT_F64_S:
+    case OPCode::I64_TRUNC_SAT_F64_U: {
+      uint32_t const index{static_cast<uint32_t>(opcode) - static_cast<uint32_t>(OPCode::I32_TRUNC_SAT_F32_S)};
+      // coverity[autosar_cpp14_a8_5_2_violation]
+      constexpr auto isSigned = make_array(true, false, true, false, true, false, true, false);
+      // coverity[autosar_cpp14_a8_5_2_violation]
+      constexpr auto srcIs64 = make_array(false, false, true, true, false, false, true, true);
+      return emitInstrsTruncSatFloatToInt(arg0Ptr, targetHint, isSigned[index], srcIs64[index], index >= 4U);
+    }
+
     case OPCode::F32_CONVERT_I32_S: {
       return as_.selectInstr(make_array(CVTSI2SS_rf_rm32), nullptr, arg0Ptr, targetHint, RegMask::none(), false).element;
     }
@@ -3639,6 +3655,92 @@ StackElement Backend::emitInstrsTruncFloatToInt(StackElement *const argPtr, Stac
       return targetRegElem;
     }
   }
+}
+
+StackElement Backend::emitInstrsTruncSatFloatToInt(StackElement *const argPtr, StackElement const *const targetHint, bool const isSigned,
+                                                   bool const srcIs64, bool const dstIs64) {
+  uint8_t const srcSize{srcIs64 ? static_cast<uint8_t>(8U) : static_cast<uint8_t>(4U)};
+  AbstrInstr const ucomis_rf_rmf{srcIs64 ? UCOMISD_rf_rmf : UCOMISS_rf_rmf};
+  AbstrInstr const rounds_rf_rmf_omit_imm8{srcIs64 ? ROUNDSD_rf_rmf_omit_imm8 : ROUNDSS_rf_rmf_omit_imm8};
+  AbstrInstr const sub_rf_rmf{srcIs64 ? SUBSD_rf_rmf : SUBSS_rf_rmf};
+  AbstrInstr const cvts2si_r64_rmf{srcIs64 ? CVTSD2SI_r64_rmf : CVTSS2SI_r64_rmf};
+  AbstrInstr const cvts2si_r32_rmf{srcIs64 ? CVTSD2SI_r32_rmf : CVTSS2SI_r32_rmf};
+
+  // The saturation values: the destination's limits (an unsigned minimum is 0, loaded by XOR below).
+  uint64_t const maxValue{isSigned ? (dstIs64 ? static_cast<uint64_t>(INT64_MAX) : static_cast<uint64_t>(INT32_MAX))
+                                   : (dstIs64 ? UINT64_MAX : static_cast<uint64_t>(UINT32_MAX))};
+  uint64_t const minValue{dstIs64 ? static_cast<uint64_t>(INT64_MIN) : static_cast<uint64_t>(static_cast<uint32_t>(INT32_MIN))};
+
+  // Constants for compare: the exclusive limits of the trapping form, and 2^63 for the unsigned 64-bit split
+  FloatTruncLimitsExcl::RawLimits const rawLimits{FloatTruncLimitsExcl::getRawLimits(isSigned, srcIs64, dstIs64)};
+  RelPatchObj const skipConstants{as_.prepareJMP(true)};
+  uint32_t const signedLimit{output_.size()};
+  if ((!isSigned) && dstIs64) {
+    if (!srcIs64) {
+      output_.writeBytesLE(static_cast<uint64_t>(bit_cast<uint32_t>(static_cast<float>(INT64_MAX))), 4U);
+    } else {
+      output_.writeBytesLE(bit_cast<uint64_t>(static_cast<double>(INT64_MAX)), 8U);
+    }
+  }
+  uint32_t const maxLimit{output_.size()};
+  output_.writeBytesLE(rawLimits.max, srcSize);
+  uint32_t const minLimit{output_.size()};
+  output_.writeBytesLE(rawLimits.min, srcSize);
+  skipConstants.linkToHere();
+
+  RegAllocTracker regAllocTracker{};
+  REG const argReg{common_.liftToRegInPlaceProt(*argPtr, true, targetHint, regAllocTracker).reg};
+  RegElement const gpOutputRegElem{common_.reqScratchRegProt(dstIs64 ? MachineType::I64 : MachineType::I32, targetHint, regAllocTracker, false)};
+
+  // UCOMIS against the exclusive maximum: AE (CF = 0) is taken for x >= max; an unordered compare (NaN) sets ZF, PF and CF,
+  // so it falls through to the parity check. Against the exclusive minimum, A (CF = 0 and ZF = 0) is taken for x > min.
+  as_.INSTR(ucomis_rf_rmf).setR(argReg).setMIP4RMabs(maxLimit)();
+  RelPatchObj const aboveEqualMax{as_.prepareJMP(true, CC::AE)};
+  RelPatchObj const isNan{as_.prepareJMP(true, CC::P)};
+  as_.INSTR(ucomis_rf_rmf).setR(argReg).setMIP4RMabs(minLimit)();
+  RelPatchObj const aboveMin{as_.prepareJMP(true, CC::A)};
+
+  // At or below the minimum
+  if (isSigned) {
+    as_.MOVimm64(gpOutputRegElem.reg, minValue);
+  } else {
+    as_.INSTR(XOR_r32_rm32).setR(gpOutputRegElem.reg).setR4RM(gpOutputRegElem.reg)();
+  }
+  RelPatchObj const doneMin{as_.prepareJMP(true)};
+
+  aboveEqualMax.linkToHere();
+  as_.MOVimm64(gpOutputRegElem.reg, maxValue);
+  RelPatchObj const doneMax{as_.prepareJMP(true)};
+
+  isNan.linkToHere();
+  as_.INSTR(XOR_r32_rm32).setR(gpOutputRegElem.reg).setR4RM(gpOutputRegElem.reg)();
+  RelPatchObj const doneNan{as_.prepareJMP(true)};
+
+  // In range: truncate toward zero, then convert (exact after the rounding)
+  aboveMin.linkToHere();
+  as_.INSTR(rounds_rf_rmf_omit_imm8).setR(argReg).setR4RM(argReg).setImm8(0x3U)();
+  if (isSigned) {
+    as_.INSTR(dstIs64 ? cvts2si_r64_rmf : cvts2si_r32_rmf).setR(gpOutputRegElem.reg).setR4RM(argReg)();
+  } else if (dstIs64) {
+    // [2^63, 2^64): convert x - 2^63 and set bit 63
+    as_.INSTR(ucomis_rf_rmf).setR(argReg).setMIP4RMabs(signedLimit)();
+    RelPatchObj const inSignedRange{as_.prepareJMP(true, CC::B)};
+    as_.INSTR(sub_rf_rmf).setR(argReg).setMIP4RMabs(signedLimit)();
+    as_.INSTR(cvts2si_r64_rmf).setR(gpOutputRegElem.reg).setR4RM(argReg)();
+    as_.INSTR(BTC_rm64_imm8_t).setR4RM(gpOutputRegElem.reg).setImm8(63U)();
+    RelPatchObj const toEnd{as_.prepareJMP(true)};
+    inSignedRange.linkToHere();
+    as_.INSTR(cvts2si_r64_rmf).setR(gpOutputRegElem.reg).setR4RM(argReg)();
+    toEnd.linkToHere();
+  } else {
+    // [0, 2^32) converts exactly as a 64-bit signed value, whose upper half is then zero
+    as_.INSTR(cvts2si_r64_rmf).setR(gpOutputRegElem.reg).setR4RM(argReg)();
+  }
+
+  doneMin.linkToHere();
+  doneMax.linkToHere();
+  doneNan.linkToHere();
+  return gpOutputRegElem.elem;
 }
 
 StackElement Backend::emitInstrsConvU64ToFloat(StackElement *const argPtr, StackElement const *const targetHint, bool const dstIs64) const {

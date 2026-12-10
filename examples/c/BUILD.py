@@ -438,6 +438,17 @@ def build(b):
     )
     install(b, "apps/trust_noadmin.wap", wap)
 
+    # The saturating conversions, emitted as their own opcodes: the SDK builds
+    # with -mno-nontrapping-fptoint, and this module turns them back on.
+    wap = guest(
+        b,
+        "trunc_sat",
+        [b.src("trunc_sat/trunc_sat.c")],
+        manifest=b.src("trunc_sat/linker.metadata"),
+        flags=["-mnontrapping-fptoint"],
+    )
+    install(b, "apps/trunc_sat.wap", wap)
+
     for name in SIMPLE:
         if name == "gfx_smoke" and not b.cfg.WASMOS_DEMO_APPS:
             continue

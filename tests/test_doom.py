@@ -45,6 +45,12 @@ libc's stdio. What each stage pins:
                       (doom_sound.c) opens a stream on the audio service and the
                       attract-mode demo's effects reach the card: QEMU's WAV
                       recording of it holds audible sound in both channels
+  music               the title screen's song, converted from MUS and played
+                      by the midi service, is in the recording BEFORE the
+                      demo's first effect: the music module (doom_sound.c)
+                      found the service, opened the song and played it. A
+                      build without a SoundFont plays the effects without
+                      music, and the port says why
   focus loss          keys held when the window loses focus are released in
                       Doom (Regression: 2026-12-03-doom-stuck-keys-on-focus-
                       loss: releases go to the focused window, so a held W kept
@@ -77,7 +83,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import (
+    QemuSession,
+    build_config_enabled,
+    default_config,
+    requires_driver,
+)
+from tests.test_audio_playback import PLAY
 
 # GAMES_VIRTIO_ADDR in scripts/system/BUILD.py: the slot the run targets give
 # the games disk. The /games rule matches the volume's uuid, not the slot, so
@@ -383,16 +395,24 @@ class DoomTest(unittest.TestCase):
             self.fail(f"{what}\n--- tail ---\n{self.session.tail()}")
 
 
-# What the audio service logs once it has adopted a card, and the port once its
-# stream runs.
+# What the audio service logs once it has adopted a card, the port once its
+# stream runs, once the midi service plays its first song, and at the demo's
+# first sound effect.
 AUDIO_DEVICE_READY = b"[audio] device stream open"
 DOOM_SOUND_RUNNING = b"[doom] sound stream running"
+# Songs are numbered in the order Doom registers them; the title's is the first.
+DOOM_TITLE_MUSIC = b"[doom] music: playing song 1 "
+DOOM_NO_SOUNDFONT = b"[doom] music: the midi service has no SoundFont"
+DOOM_FIRST_EFFECT = b"[doom] sound: first effect"
+# QEMU's wav backend writes a 44-byte RIFF header, then S16LE stereo frames.
+WAV_HEADER_BYTES = 44
+WAV_FRAME_BYTES = 4
 
 
 @requires_driver("WASMOS_DRV_VIRTIO_SND")
 @requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
 class DoomSoundTest(unittest.TestCase):
-    """Doom's sound effects reach the sound card.
+    """Doom's music and sound effects reach the sound card.
 
     The attract-mode demo starts on its own after the title screen and fires,
     opens doors and kills monsters within seconds, so no key is needed. The
@@ -401,6 +421,17 @@ class DoomSoundTest(unittest.TestCase):
     audible, in both channels, at a level that is neither a trickle nor
     clipping noise -- not its exact content, which depends on the demo's
     timing under emulation.
+
+    Music comes first: the title screen's song plays for seconds before the
+    demo starts, and no effect plays before the demo. When the port logs its
+    first effect, the recording so far -- QEMU appends to the WAV file as the
+    card plays -- can hold nothing but music, so the length of the file at that
+    moment cuts the recording into a music-only head and the rest.
+
+    The midi service loads its SoundFont on the first song it is given, which
+    under TCG takes far longer than the title screen shows. The test plays an
+    empty song before starting Doom so the font is loaded, and the title song
+    starts while the title is up.
     """
 
     session = None
@@ -449,6 +480,15 @@ class DoomSoundTest(unittest.TestCase):
                 self.fail(
                     f"the audio service never opened its device stream\n{self.session.tail()}"
                 )
+        has_soundfont = not build_config_enabled("WASMOS_MIDI_SOUNDFONT_NONE")
+        if has_soundfont:
+            loaded = self.session.send_command(f"{PLAY} /boot/system/sounds/empty.mid")
+            done = re.compile(rb"play: (done|.*\(-?\d+\))")
+            self.assertTrue(
+                self.session.expect_from(loaded, done, timeout_s=600)
+                and b"play: done" in self.session.buf[loaded:],
+                f"the midi service did not play the empty song\n{self.session.tail()}",
+            )
         start = self.session.send_command("spawn /boot/apps/doom", timeout_s=60)
         self.assertTrue(
             self.session.expect_from(start, DOOM_SOUND_RUNNING, timeout_s=600),
@@ -459,11 +499,24 @@ class DoomSoundTest(unittest.TestCase):
         # screen. The port logs that effect; the mixer then needs the game to
         # keep running to put it, and what follows, into the ring.
         self.assertTrue(
-            self.session.expect_from(
-                start, b"[doom] sound: first effect", timeout_s=900
-            ),
+            self.session.expect_from(start, DOOM_FIRST_EFFECT, timeout_s=900),
             f"Doom never started a sound effect\n--- tail ---\n{self.session.tail()}",
         )
+        # Taken at once: what the card played before the first effect was
+        # mixed. The effect is still in the port's ring then, so the file can
+        # only be shorter than the music-only head, never longer.
+        head_bytes = os.path.getsize(self.wav_path)
+        log = bytes(self.session.buf[start:])
+        effect_at = log.find(DOOM_FIRST_EFFECT)
+        if has_soundfont:
+            music_at = log.find(DOOM_TITLE_MUSIC)
+            self.assertTrue(
+                0 <= music_at < effect_at,
+                f"the title music did not play before the first effect\n"
+                f"--- tail ---\n{self.session.tail()}",
+            )
+        else:
+            self.assertIn(DOOM_NO_SOUNDFONT, log)
         time.sleep(15)
         why = self.session.halt()
         self.assertIsNone(why, why)
@@ -475,6 +528,21 @@ class DoomSoundTest(unittest.TestCase):
             raw = w.readframes(w.getnframes())
         self.assertEqual((rate, channels), (48000, 2))
         samples = struct.unpack_from(f"<{len(raw) // 2}h", raw)
+        head_frames = max(0, head_bytes - WAV_HEADER_BYTES) // WAV_FRAME_BYTES
+        head = samples[: 2 * head_frames]
+        music_frames = sum(
+            1
+            for i in range(0, len(head), 2)
+            if abs(head[i]) > 512 or abs(head[i + 1]) > 512
+        )
+        if has_soundfont:
+            # Half a second of the title song, of the seconds it plays; the
+            # rest of the head is start-up silence.
+            self.assertGreater(
+                music_frames,
+                rate // 2,
+                f"audible frames before the first effect: {music_frames} of {head_frames}",
+            )
         left, right = samples[0::2], samples[1::2]
         audible_left = sum(1 for v in left if abs(v) > 512)
         audible_right = sum(1 for v in right if abs(v) > 512)

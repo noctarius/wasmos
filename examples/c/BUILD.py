@@ -133,6 +133,7 @@ DOOM_ENGINE = [
     "i_system",
     "i_timer",
     "memio",
+    "mus2mid",
     "m_argv",
     "m_bbox",
     "m_cheat",

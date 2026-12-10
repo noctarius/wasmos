@@ -2198,8 +2198,8 @@ linked feature documents for rationale and rollout plans.
   INTx) is the second provider; both drivers serve the protocol through
   `pcm_server.zig`, and the same recording test runs over each card. Doom plays
   its sound effects through the service (`examples/c/doom/doom_sound.c`,
-  doomgeneric's `DG_sound_module`, the first user of the C client header);
-  music is not played. Streams carry their own Q16 volume
+  doomgeneric's `DG_sound_module`, the first user of the C client header).
+  Streams carry their own Q16 volume
   (`AUDIO_IPC_SET_STREAM_VOLUME_REQ`) and answer a position query
   (`AUDIO_IPC_POSITION_REQ`: frames the card played, frames in flight); both
   client bindings render on `AUDIO_IPC_SPACE` through a renderer, which `play
@@ -2210,7 +2210,12 @@ linked feature documents for rationale and rollout plans.
   build downloads pinned (GeneralUser GS by default, a Kconfig choice), one
   audio stream per song rendered on space, its clock the frames rendered;
   `play file.mid` uses it and `tests/test_midi_playback.py` measures it. Doom
-  music, OPL, decoders and the player are planned (#464-#467).
+  plays its music through it (`DG_music_module` in `doom_sound.c`, MUS
+  converted by the engine's `mus2mid.c`); `DoomSoundTest` checks that the
+  title song is in the recording before the demo's first effect. Under TCG the
+  midi service renders slower than real time and the audio service's space
+  announcements keep its queue full, so Doom's song changes are refused until
+  that changes (#502). OPL, decoders and the player are planned (#465-#467).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

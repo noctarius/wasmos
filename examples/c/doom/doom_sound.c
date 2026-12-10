@@ -26,8 +26,8 @@
  * Doom's volume (0..127) and separation (0 left .. 254 right) per channel; the
  * sum saturates to 16 bits.
  *
- * Music (MUS for an OPL synthesizer) is not played: the music module accepts
- * every call and plays nothing.
+ * Music is the "midi" service's: the music module converts Doom's MUS songs to
+ * Standard MIDI Files and has the service play them (see "music" below).
  */
 
 #include <stdint.h>
@@ -37,10 +37,13 @@
 #include "doomtype.h"
 #include "i_sound.h"
 #include "m_misc.h"
+#include "memio.h"
+#include "mus2mid.h"
 #include "stdio.h"
 #include "string.h"
 #include "w_wad.h"
 #include "wasmos/audio_client.h"
+#include "wasmos/midi_client.h"
 #include "z_zone.h"
 
 /* The engine never uses more than snd_channels (8 by default); SDL's module
@@ -102,6 +105,10 @@ unsigned int gus_ram_kb = 1024;
 
 void I_InitTimidityConfig(void) {}
 
+/* The music module (below) plays only alongside a running effects stream. */
+static void mus_advance(void);
+static void mus_give_up(const char* what, int32_t code);
+
 /* ----------------------------------------------------------------- the stream */
 
 static void sound_log(const char* what, int32_t code) {
@@ -113,6 +120,7 @@ static void stream_failed(const char* what, int32_t code) {
     wasmos_audio_render_remove(&g_renderer, &g_stream);
     wasmos_audio_release(&g_stream);
     g_state = SND_OFF;
+    mus_give_up("no sound stream", code);
 }
 
 static int32_t answer_code(const wasmos_ipc_message_t* msg) {
@@ -135,6 +143,7 @@ static void on_started(void* user, const wasmos_ipc_message_t* msg) {
     g_state = SND_RUNNING;
     printf("[doom] sound stream running\n");
     wasmos_audio_render(&g_stream);
+    mus_advance();
 }
 
 static void on_opened(void* user, const wasmos_ipc_message_t* msg) {
@@ -213,6 +222,7 @@ static void on_audio_missing(void* user, wasmos_sys_svc_watch_t* watch, int32_t 
     if (g_state == SND_WATCH) {
         g_state = SND_OFF;
         sound_log("no audio service; playing without sound", status);
+        mus_give_up("no sound stream", status);
     }
 }
 
@@ -427,33 +437,443 @@ sound_module_t DG_sound_module = {
 
 /* ------------------------------------------------------------------ music */
 
-static boolean mus_init(void) {
+/* Music plays through the "midi" service (docs/architecture/39-audio.md,
+ * "Music"): the port converts each song to a Standard MIDI File and the service
+ * synthesizes it into a stream of its own.
+ *
+ * The engine's calls only record what it wants -- which song, playing or not,
+ * looping, paused, at what volume. mus_advance() compares that with what the
+ * service holds and sends the one request that brings them closer, as an
+ * intent on the port's loop; the request's answer calls it again. So at most
+ * one music request is in flight, nothing waits for an answer, and a burst of
+ * engine calls (stop, unregister, register, play on every level change)
+ * collapses into the requests its end state needs.
+ *
+ * Without a running effects stream (no audio service or no sound card), a midi
+ * service or a SoundFont, the first refusal is logged and music stays off; the
+ * game runs on in silence. */
+
+/* How long to wait for the midi service before giving up on music. */
+#define MIDI_AWAIT_MS 10000
+/* MIDI_IPC_VOLUME_REQ's unity gain (Q16). */
+#define MIDI_UNITY_VOLUME 65536u
+
+/* One registered song: a Standard MIDI File, followed in the same zone block by
+ * its bytes. `serial` numbers songs in the order the engine registers them,
+ * from 1 (the title screen's), and tells apart songs that reuse a freed song's
+ * address. */
+typedef struct {
+    uint32_t serial;
+    uint32_t len;
+    boolean refused; /* the service refused it; it is not offered again */
+    uint8_t midi[];
+} doom_song_t;
+
+typedef enum {
+    MUS_OFF,   /* not initialised, no midi service, or music refused for good */
+    MUS_WATCH, /* waiting for "midi" */
+    MUS_READY, /* the service is known; requests flow */
+} doom_music_state_t;
+
+static doom_music_state_t g_mus_state = MUS_OFF;
+static wasmos_sys_svc_watch_t g_mus_watch;
+static int32_t g_midi = -1;
+static uint32_t g_mus_next_serial = 1;
+static boolean g_mus_busy;          /* a request is in flight */
+static int32_t g_mus_sent;          /* its opcode */
+static boolean g_mus_give_up;       /* close what is open, then stop */
+static int32_t g_mus_file_bid = -1; /* OPEN's lent file buffer, held until the answer */
+
+/* What the engine asked for. A PlaySong bumps want_play_seq, so playing the
+ * same song again restarts it. */
+static doom_song_t* g_want_song;
+static boolean g_want_play;
+static boolean g_want_loop;
+static boolean g_want_paused;
+static uint32_t g_want_play_seq;
+static uint32_t g_want_volume = MIDI_UNITY_VOLUME;
+
+/* What the service holds: the open song (serial 0 when none) and its state. */
+static uint32_t g_have_serial;
+static int32_t g_have_id = -1;
+static uint32_t g_have_len;
+static boolean g_have_play;
+static boolean g_have_loop;
+static boolean g_have_paused;
+static uint32_t g_have_play_seq;
+static uint32_t g_have_volume = MIDI_UNITY_VOLUME;
+
+static void mus_advance(void);
+
+static void mus_release_file(void) {
+    if (g_mus_file_bid > 0) {
+        (void)wasmos_xfer_buffer_release(g_mus_file_bid);
+    }
+    g_mus_file_bid = -1;
+}
+
+static void mus_forget_song(void) {
+    g_have_serial = 0;
+    g_have_id = -1;
+    g_have_play = false;
+    g_have_loop = false;
+    g_have_paused = false;
+    g_have_volume = MIDI_UNITY_VOLUME;
+}
+
+/* Music is off for the rest of the game: what is open in the service is closed
+ * first, then no request is sent again. */
+static void mus_give_up(const char* what, int32_t code) {
+    if (!g_mus_give_up) {
+        printf("[doom] music: %s (%d); playing without music\n", what, (int)code);
+    }
+    g_mus_give_up = true;
+}
+
+static int32_t mus_answer_code(const wasmos_ipc_message_t* msg) {
+    if (msg->type == MIDI_IPC_RESP) {
+        return 0;
+    }
+    if (msg->type == MIDI_IPC_ERROR && msg->arg0 < 0) {
+        return (int32_t)msg->arg0;
+    }
+    return WASMOS_ERR_MIDI_BAD_STATE;
+}
+
+static void mus_on_answer(void* user, const wasmos_ipc_message_t* msg) {
+    int32_t code = mus_answer_code(msg);
+    int32_t sent = g_mus_sent;
+    (void)user;
+    g_mus_busy = false;
+    if (sent == MIDI_IPC_OPEN_REQ) {
+        /* The service copied the file before answering. */
+        mus_release_file();
+    }
+    if (sent == MIDI_IPC_CLOSE_REQ) {
+        /* Closed, or already gone (NO_SONG): either way nothing is open. */
+        mus_forget_song();
+    } else if (code == WASMOS_ERR_MIDI_NO_SOUNDFONT) {
+        mus_give_up("the midi service has no SoundFont", code);
+    } else if (code == WASMOS_ERR_MIDI_NO_AUDIO) {
+        mus_give_up("the midi service has no audio stream", code);
+    } else if (code != 0) {
+        /* A refusal of this song: it is closed and not offered again. */
+        printf("[doom] music: request 0x%x refused (%d)\n", (unsigned)sent, (int)code);
+        if (g_want_song != NULL && g_want_song->serial == g_have_serial) {
+            g_want_song->refused = true;
+        }
+        if (sent == MIDI_IPC_OPEN_REQ) {
+            mus_forget_song();
+        }
+    } else if (sent == MIDI_IPC_OPEN_REQ) {
+        g_have_id = (int32_t)msg->arg1;
+    } else if (sent == MIDI_IPC_PLAY_REQ) {
+        g_have_play = true;
+        g_have_paused = false;
+        printf("[doom] music: playing song %u (%u bytes)\n",
+               (unsigned)g_have_serial,
+               (unsigned)g_have_len);
+    } else if (sent == MIDI_IPC_STOP_REQ) {
+        g_have_play = false;
+        g_have_paused = false;
+    } else if (sent == MIDI_IPC_PAUSE_REQ) {
+        g_have_paused = true;
+    } else if (sent == MIDI_IPC_RESUME_REQ) {
+        g_have_paused = false;
+    }
+    mus_advance();
+}
+
+/* MIDI_IPC_END: the song played out, the service closed its stream and rewound
+ * it. A song the engine asked to play once is then no longer playing. */
+static void mus_on_end(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if ((int32_t)msg->source != g_midi || g_have_serial == 0 || (int32_t)msg->arg0 != g_have_id) {
+        return;
+    }
+    g_have_play = false;
+    g_have_paused = false;
+    if (g_want_song != NULL && g_want_song->serial == g_have_serial &&
+        g_want_play_seq == g_have_play_seq) {
+        g_want_play = false;
+    }
+    mus_advance();
+}
+
+/* Send one request as an intent; false when it could not be sent. A full
+ * queue at the service (IPC_ERR_FULL, docs/architecture/09-process-and-ipc.md)
+ * is transient: the caller leaves its state as it was, and the next
+ * mus_advance() -- at the latest from the next engine frame's mus_poll() --
+ * derives the same request again.
+ * TODO(#502): the audio service announces space every period, so a midi service
+ * that renders slower than real time keeps its queue full and these retries
+ * keep failing; the song in play then never changes. */
+static boolean mus_send(int32_t type, int32_t arg0, int32_t arg1, int32_t arg2) {
+    if (wasmos_sys_intent_send(doom_port_loop(),
+                               g_midi,
+                               doom_port_endpoint(),
+                               type,
+                               arg0,
+                               arg1,
+                               arg2,
+                               0,
+                               mus_on_answer,
+                               NULL,
+                               NULL) != 0) {
+        return false;
+    }
+    g_mus_sent = type;
+    g_mus_busy = true;
     return true;
 }
 
-static void mus_noop(void) {}
-
-static void mus_set_volume(int volume) {
-    (void)volume;
+/* Lend the service a buffer holding a song and OPEN it. The buffer is this
+ * client's; it is released when the answer comes, whatever it says. */
+static void mus_open(const doom_song_t* song) {
+    int32_t bid = wasmos_xfer_buffer_acquire((int32_t)song->len);
+    if (bid < 0) {
+        mus_give_up("no transfer buffer for a song", bid);
+        return;
+    }
+    g_mus_file_bid = bid;
+    int32_t rc = wasmos_xfer_buffer_write(bid, song->midi, (int32_t)song->len, 0);
+    if (rc == 0) {
+        rc = wasmos_xfer_buffer_borrow(g_midi, bid, WASMOS_BUFFER_GRANT_READ);
+    }
+    if (rc < 0) {
+        mus_release_file();
+        mus_give_up("cannot lend a song to the midi service", rc);
+        return;
+    }
+    if (!mus_send(MIDI_IPC_OPEN_REQ, bid, 0, (int32_t)song->len)) {
+        mus_release_file();
+        return;
+    }
+    g_have_serial = song->serial;
+    g_have_len = song->len;
+    g_have_id = -1;
 }
 
+/* Send the next request that brings the service's state to the engine's. */
+static void mus_advance(void) {
+    if (g_mus_state != MUS_READY || g_mus_busy) {
+        return;
+    }
+    doom_song_t* want = g_want_song;
+    if (g_mus_give_up || (want != NULL && want->refused)) {
+        want = NULL;
+    }
+    if (g_have_serial != 0 && (want == NULL || want->serial != g_have_serial)) {
+        if (g_have_id < 0) {
+            mus_forget_song();
+        } else {
+            (void)mus_send(MIDI_IPC_CLOSE_REQ, g_have_id, 0, 0);
+            return;
+        }
+    }
+    if (g_mus_give_up) {
+        g_mus_state = MUS_OFF;
+        return;
+    }
+    if (want == NULL) {
+        return;
+    }
+    if (g_have_serial == 0) {
+        /* A song is opened only to be played, and only once the effects stream
+         * runs: the service loads its SoundFont (about 100 MiB) on the first
+         * OPEN, and a machine without a sound card would pay that for a song
+         * it can never hear. */
+        if (g_want_play && g_state == SND_RUNNING) {
+            mus_open(want);
+        }
+        return;
+    }
+    /* LOOP, VOLUME and PLAY record what they asked for when sent: a refusal
+     * marks the song refused, so the record never has to be taken back. */
+    if (g_have_loop != g_want_loop) {
+        if (mus_send(MIDI_IPC_LOOP_REQ, g_have_id, g_want_loop ? 1 : 0, 0)) {
+            g_have_loop = g_want_loop;
+        }
+        return;
+    }
+    if (g_have_volume != g_want_volume) {
+        if (mus_send(MIDI_IPC_VOLUME_REQ, g_have_id, (int32_t)g_want_volume, 0)) {
+            g_have_volume = g_want_volume;
+        }
+        return;
+    }
+    if (g_have_play && (!g_want_play || g_have_play_seq != g_want_play_seq)) {
+        (void)mus_send(MIDI_IPC_STOP_REQ, g_have_id, 0, 0);
+        return;
+    }
+    if (g_want_play && !g_have_play) {
+        if (mus_send(MIDI_IPC_PLAY_REQ, g_have_id, 0, 0)) {
+            g_have_play_seq = g_want_play_seq;
+        }
+        return;
+    }
+    if (g_have_play && g_have_paused != g_want_paused) {
+        (void)mus_send(g_want_paused ? MIDI_IPC_PAUSE_REQ : MIDI_IPC_RESUME_REQ, g_have_id, 0, 0);
+    }
+}
+
+/* "midi" is registered: requests can flow. */
+static void on_midi_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
+    (void)user;
+    wasmos_sys_svc_watch_stop(watch);
+    if (g_mus_state != MUS_WATCH) {
+        return;
+    }
+    g_midi = endpoint;
+    g_mus_state = MUS_READY;
+    mus_advance();
+}
+
+static void on_midi_missing(void* user, wasmos_sys_svc_watch_t* watch, int32_t status) {
+    (void)user;
+    (void)watch;
+    if (g_mus_state == MUS_WATCH) {
+        g_mus_state = MUS_OFF;
+        printf("[doom] music: no midi service (%d); playing without music\n", (int)status);
+    }
+}
+
+static boolean mus_init(void) {
+    memset(&g_mus_watch, 0, sizeof(g_mus_watch));
+    g_mus_state = MUS_WATCH;
+    if (wasmos_sys_event_register(doom_port_loop(), MIDI_IPC_END, mus_on_end, NULL) != 0 ||
+        wasmos_sys_svc_watch_start(doom_port_watches(),
+                                   &g_mus_watch,
+                                   WASMOS_MIDI_CLASS,
+                                   MIDI_AWAIT_MS,
+                                   on_midi_bound,
+                                   on_midi_missing,
+                                   NULL) != 0) {
+        g_mus_state = MUS_OFF;
+        printf("[doom] music: cannot watch for the midi service; playing without music\n");
+    }
+    /* Accepted either way: without the service, music is silence. */
+    return true;
+}
+
+/* The process is about to end: the open song is closed (the service would also
+ * close it when this endpoint goes away), and the file buffer is released. */
+static void mus_shutdown(void) {
+    if (g_mus_state == MUS_WATCH) {
+        wasmos_sys_svc_watch_stop(&g_mus_watch);
+    }
+    if (g_mus_state == MUS_READY && g_have_id >= 0) {
+        (void)wasmos_ipc_send(
+            g_midi, doom_port_endpoint(), MIDI_IPC_CLOSE_REQ, 0, g_have_id, 0, 0, 0);
+    }
+    mus_release_file();
+    mus_forget_song();
+    g_mus_state = MUS_OFF;
+}
+
+/* The engine's frames are the only regular call this module gets: the watch's
+ * deadline (MIDI_AWAIT_MS) is checked here, as snd_update does for "audio",
+ * and a request that could not be sent is sent again. */
+static void mus_poll(void) {
+    if (g_mus_state == MUS_WATCH) {
+        wasmos_sys_svc_watch_set_expire(doom_port_watches());
+    }
+    mus_advance();
+}
+
+/* volume 0..127. */
+static void mus_set_volume(int volume) {
+    if (volume < 0) {
+        volume = 0;
+    } else if (volume > 127) {
+        volume = 127;
+    }
+    g_want_volume = (uint32_t)(((uint64_t)MIDI_UNITY_VOLUME * (uint32_t)volume) / 127u);
+    mus_advance();
+}
+
+static void mus_pause(void) {
+    g_want_paused = true;
+    mus_advance();
+}
+
+static void mus_resume(void) {
+    g_want_paused = false;
+    mus_advance();
+}
+
+/* A Doom song is a MUS lump; mus2mid (from the engine) converts it to a
+ * Standard MIDI File. A lump that already is one is kept as it is. The engine
+ * releases its lump after unregistering, so the song keeps its own copy. */
 static void* mus_register(void* data, int len) {
-    (void)data;
-    (void)len;
-    return NULL;
+    static const uint8_t mus_magic[4] = {'M', 'U', 'S', 0x1a};
+    static const uint8_t midi_magic[4] = {'M', 'T', 'h', 'd'};
+    const uint8_t* midi = data;
+    size_t midi_len = len > 0 ? (size_t)len : 0;
+    MEMFILE* out = NULL;
+    doom_song_t* song;
+
+    if (data == NULL || midi_len < 4) {
+        return NULL;
+    }
+    if (memcmp(data, mus_magic, 4) == 0) {
+        MEMFILE* in = mem_fopen_read(data, midi_len);
+        void* buf = NULL;
+        out = mem_fopen_write();
+        /* mus2mid returns true on failure. */
+        if (mus2mid(in, out)) {
+            mem_fclose(in);
+            mem_fclose(out);
+            printf("[doom] music: a MUS lump could not be converted\n");
+            return NULL;
+        }
+        mem_fclose(in);
+        mem_get_buf(out, &buf, &midi_len);
+        midi = buf;
+    } else if (memcmp(data, midi_magic, 4) != 0) {
+        printf("[doom] music: a song lump is neither MUS nor MIDI\n");
+        return NULL;
+    }
+    song = Z_Malloc((int)(sizeof(*song) + midi_len), PU_STATIC, NULL);
+    song->serial = g_mus_next_serial++;
+    song->len = (uint32_t)midi_len;
+    song->refused = false;
+    memcpy(song->midi, midi, midi_len);
+    if (out != NULL) {
+        mem_fclose(out);
+    }
+    return song;
 }
 
 static void mus_unregister(void* handle) {
-    (void)handle;
+    doom_song_t* song = handle;
+    if (song == NULL) {
+        return;
+    }
+    if (g_want_song == song) {
+        g_want_song = NULL;
+        g_want_play = false;
+    }
+    Z_Free(song);
+    mus_advance();
 }
 
 static void mus_play(void* handle, boolean looping) {
-    (void)handle;
-    (void)looping;
+    g_want_song = handle;
+    g_want_play = handle != NULL;
+    g_want_loop = looping;
+    g_want_paused = false;
+    g_want_play_seq++;
+    mus_advance();
+}
+
+static void mus_stop(void) {
+    g_want_play = false;
+    mus_advance();
 }
 
 static boolean mus_is_playing(void) {
-    return false;
+    return g_want_song != NULL && g_want_play;
 }
 
 static snddevice_t g_music_devices[] = {
@@ -469,14 +889,14 @@ music_module_t DG_music_module = {
     g_music_devices,
     (int)(sizeof(g_music_devices) / sizeof(g_music_devices[0])),
     mus_init,
-    mus_noop,
+    mus_shutdown,
     mus_set_volume,
-    mus_noop,
-    mus_noop,
+    mus_pause,
+    mus_resume,
     mus_register,
     mus_unregister,
     mus_play,
-    mus_noop,
+    mus_stop,
     mus_is_playing,
-    NULL,
+    mus_poll,
 };

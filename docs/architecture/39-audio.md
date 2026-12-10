@@ -372,7 +372,8 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | `play` | `src/utils/play/`; `--volume` sets the stream's own volume, the tone is rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
 | midi service | `src/services/midi/midi_service.zig`; synthesis and sequencing `midi_synth.c` over `libs/tinysoundfont`; allocation and math `cmem.zig` |
 | MIDI clients | `src/libc/zig/midi.zig`, `src/libsys/wasm/include/wasmos/midi_client.h` |
-| Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`, rendered on space; music is not played |
+| Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`, rendered on space |
+| Doom's music | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_music_module` over the midi service; MUS songs become Standard MIDI Files through the engine's `mus2mid.c` |
 
 - **Whole periods only reach the card.** A driver takes only whole frames
   from the device ring and fills the rest of a short period with silence.
@@ -418,8 +419,9 @@ over from 440 Hz 500 ms after the song's first sound, each note in tune. Host
 unit tests (`tests/unit/test_midi_synth.c`, on TinySoundFont's own test font)
 pin event frames, pitch, block-grid determinism, looping and rewinding.
 `tests/test_doom.py` (`DoomSoundTest`) checks that Doom's attract-mode demo is
-heard: audible sound in both channels of the recording once the port logs its
-first effect.
+heard: the title song plays before the demo's first effect -- the recording up
+to the moment the port logs that effect is music only and must be audible --
+and the whole recording holds sound in both channels.
 
 ### Music
 
@@ -515,6 +517,19 @@ stream is opening or starting), `BAD_VOLUME`, `NO_MEMORY`, `NO_AUDIO`.
 Clients: `src/libc/zig/midi.zig` (which also looks up the class as a request on
 the caller's loop) and `wasmos/midi_client.h`. `play file.mid` hands a file
 that starts `MThd` to the service and exits at its end.
+
+**Doom** (`examples/c/doom/doom_sound.c`) is a client whose engine calls do not
+map one to one onto requests: it registers, plays, stops and unregisters songs
+in bursts, and nothing may wait. Its music module records what the engine
+wants (song, playing, looping, paused, volume) and sends the one request that
+brings the service's state closer, as an intent on the port's loop, the next
+from that request's answer; a burst collapses into the requests its end state
+needs. A MUS song becomes a Standard MIDI File through the engine's own
+`mus2mid.c`. A song is opened only once Doom's own effects stream runs, so a
+machine without a sound card never makes the service load its SoundFont. A
+request the service's queue refuses (`IPC_ERR_FULL`) is derived again on the
+next engine frame. Without an effects stream, the service or a SoundFont, the
+first refusal is logged and the game plays on without music.
 
 ### Guardrails
 

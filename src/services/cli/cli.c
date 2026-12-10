@@ -1,8 +1,5 @@
 /* cli.c - interactive shell service; dispatches IPC via a phase state machine
- * and routes console output to the VT service or serial depending on TTY focus
- *
- * TODO(#492): helper and entry failures return bare -1 throughout this file;
- * the ones that leave the process need packed codes. */
+ * and routes console output to the VT service or serial depending on TTY focus */
 #include <stdint.h>
 #include "ctype.h"
 #include "cli_ls_order.h"
@@ -116,8 +113,8 @@ static wasmos_future_t* g_await_devmgr_future;
  * the killed vt's dead endpoint, and only a watch reports the successor's
  * binding when it arrives (docs/architecture/09, "Service Registry"). */
 static wasmos_sys_svc_watch_t g_vt_watch;
-static int32_t g_vt_bound = -1;     /* the latest endpoint the watch reported */
-static int32_t g_vt_stale = -1;     /* a reported endpoint registration found dead */
+static int32_t g_vt_bound = -1;     /* the latest endpoint reported, not yet found dead */
+static int32_t g_vt_dead = -1;      /* the last binding found dead, reported once a vt is live */
 static uint8_t g_vt_watch_failed;   /* the watch ended without a usable binding */
 static uint32_t g_vt_deadline_tick; /* sched_ticks by which a live vt must be bound */
 /* Set by the INPUT_NOTIFY handler; the read path consumes it. */
@@ -2288,10 +2285,10 @@ static int32_t cli_peer_endpoint(const wasmos_future_t* future, const char* name
     return -1;
 }
 
-/* A live vt binding is known, the watch ended, or the deadline passed. A
- * binding found dead does not settle it: its successor is awaited. */
+/* A vt binding is known, the watch ended, or the deadline passed. A binding
+ * found dead is cleared, so it does not settle this: its successor is awaited. */
 static int cli_vt_settled(void) {
-    if (g_vt_watch_failed || (g_vt_bound >= 0 && g_vt_bound != g_vt_stale)) {
+    if (g_vt_watch_failed || g_vt_bound >= 0) {
         return 1;
     }
     return (int32_t)((uint32_t)wasmos_sched_ticks() - g_vt_deadline_tick) >= 0;
@@ -2313,13 +2310,21 @@ static void cli_phase_await_peers_step(void) {
         wasmos_sys_svc_watch_set_expire(&g_watch_set);
         return;
     }
-    if (!g_vt_watch_failed && g_vt_bound >= 0 && g_vt_bound != g_vt_stale) {
+    if (!g_vt_watch_failed && g_vt_bound >= 0) {
         g_vt_endpoint = g_vt_bound;
+        /* TODO(#139): the writer registration and the mode set below are
+         * synchronous request/replies on g_vt_select; they belong on the
+         * event loop as intents. */
         int rc = cli_register_vt_writer();
         if (rc == CLI_VT_PEER_GONE) {
-            /* The name still named the killed vt: wait for the watch to
-             * report the vt that registers it next. */
-            g_vt_stale = g_vt_endpoint;
+            /* The name still names a dead vt. Forgetting it makes the watch
+             * report the next binding even if the successor reuses the
+             * endpoint id (wasmos_sys_svc_watch_forget). Nothing is printed
+             * here: this shell's console output goes to its slot through the
+             * vt that just proved dead. */
+            g_vt_dead = g_vt_endpoint;
+            wasmos_sys_svc_watch_forget(&g_vt_watch);
+            g_vt_bound = -1;
             g_vt_endpoint = -1;
             return;
         }
@@ -2348,6 +2353,11 @@ static void cli_phase_await_peers_step(void) {
     /* Every shell announces itself, whichever slot it was spawned for: a shell
      * created for a slot the user just switched or bound to is otherwise
      * invisible until it happens to be asked something. */
+    if (g_vt_dead >= 0 && g_vt_endpoint >= 0) {
+        printf("[cli] vt endpoint %d was gone; registered with its successor %d\n",
+               (int)g_vt_dead,
+               (int)g_vt_endpoint);
+    }
     console_write("WAMOS CLI\ncommands: help, kmaps [all], ls, cd <path>, script "
                   "<file>, source <file>, spawn <cmd>, export VAR=<value>, set VAR=<value>, "
                   "echo [-n] [-e|-E] [--] [text|${VAR}...], tty <0-3>, tty -s <1-3>, exit, "

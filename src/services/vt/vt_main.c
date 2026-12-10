@@ -1801,7 +1801,9 @@ static void vt_on_registered(void* user, const wasmos_ipc_message_t* msg) {
  * registering "vt". After a restart the name is still bound to the killed vt's
  * endpoint until then, so a client that looks it up in the meantime sees the
  * stale binding (tests/test_vt_restart_shell_input.py). The wait blocks on a
- * select set whose one endpoint nothing sends to. Absent or malformed: none. */
+ * select set whose one endpoint nothing sends to; that endpoint lives as long
+ * as the vt, since endpoints are released only at exit. Absent or malformed:
+ * no wait and no endpoint. */
 static void vt_debug_delay_register(void) {
     static const char key[] = "debug.vt_register_delay_ms";
     char value[16];
@@ -1814,13 +1816,17 @@ static void vt_debug_delay_register(void) {
         return;
     }
     int32_t ep = wasmos_ipc_create_endpoint();
-    int32_t sel = ep >= 0 ? wasmos_ipc_select_create() : -1;
-    if (sel < 0 || wasmos_ipc_select_add(sel, ep) != 0) {
+    if (ep < 0) {
         return;
     }
-    printf("[vt] debug: registration delayed %u ms\n", (unsigned)ms);
-    (void)wasmos_ipc_select_wait_timeout(sel, (int32_t)ms);
-    (void)wasmos_ipc_select_destroy(sel);
+    int32_t sel = wasmos_ipc_select_create();
+    if (sel >= 0 && wasmos_ipc_select_add(sel, ep) == 0) {
+        printf("[vt] debug: registration delayed %u ms\n", (unsigned)ms);
+        (void)wasmos_ipc_select_wait_timeout(sel, (int32_t)ms);
+    }
+    if (sel >= 0) {
+        (void)wasmos_ipc_select_destroy(sel);
+    }
 }
 
 /* Register g_vt_ep as "vt". The descriptor travels in a buffer the vt owns,
@@ -2236,13 +2242,13 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
  * whose request_id carries a stale generation are dropped. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     /* The proc endpoint comes from the spawn-info contract; the entry args are
-     * unused and the parameter is overwritten.
-     * TODO(#492): the failure returns below are bare -1, not packed codes. */
+     * unused and the parameter is overwritten. A failure returns its packed
+     * code from abi/errors.yaml as the vt's exit status. */
     int32_t proc_endpoint = wasmos_startup_proc_endpoint();
 
     g_vt_ep = wasmos_ipc_create_endpoint();
     if (g_vt_ep < 0) {
-        return -1;
+        return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     }
     wasmos_sys_event_loop_init(&g_loop, g_vt_ep, VT_LOOP_REQ_BASE);
     (void)wasmos_sys_event_set_default(&g_loop, vt_on_message, 0);
@@ -2252,18 +2258,18 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     int32_t slots_rc = vt_slots_init(&g_slots, VT_FIXED_SLOTS, 0u);
     if (slots_rc != WASMOS_OK) {
         printf("[vt] cannot allocate the slot table: %d\n", (int)slots_rc);
-        return -1;
+        return slots_rc;
     }
     vt_init_ttys();
 
     vt_debug_delay_register();
     if (vt_register(proc_endpoint) != 0) {
         printf("[vt] cannot register \"vt\"\n");
-        return -1;
+        return WASMOS_ERR_DRIVER_REGISTER;
     }
     if (wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint) != 0) {
         printf("[vt] cannot set up service watches\n");
-        return -1;
+        return WASMOS_ERR_DRIVER_EVENT_LOOP;
     }
     vt_start_watch(&g_watch_fb, "fb", vt_on_fb_bound);
     vt_start_watch(&g_watch_kbd, "kbd", vt_on_kbd_bound);

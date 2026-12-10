@@ -1660,6 +1660,37 @@ enum {
     PCM_IPC_ERROR = 0x14FF,
 };
 
+/* midi (0x1500..0x15FF) */
+enum {
+    /* Load a song. The caller owns a transfer buffer holding a Standard MIDI
+     * File and has lent READ to the service: arg0=buffer_id arg1=offset
+     * arg2=size. The service parses it before answering and keeps nothing
+     * of the buffer, which is the caller's again once the answer arrives.
+     * The answer is MIDI_IPC_RESP with arg1 = song id.
+     */
+    MIDI_IPC_OPEN_REQ = 0x1500,
+    /* Play song arg0 from where it stands (its start after OPEN or STOP). Answered once its audio stream is running. */
+    MIDI_IPC_PLAY_REQ = 0x1501,
+    /* Stop song arg0, silence it and rewind it to its start. */
+    MIDI_IPC_STOP_REQ = 0x1502,
+    /* Pause song arg0 where it stands; held notes are released. */
+    MIDI_IPC_PAUSE_REQ = 0x1503,
+    /* Resume paused song arg0 where it stopped. */
+    MIDI_IPC_RESUME_REQ = 0x1504,
+    /* Song arg0 loops to its start at its end when arg1 = 1, ends when arg1 = 0 (the default). */
+    MIDI_IPC_LOOP_REQ = 0x1505,
+    /* Set song arg0's volume to arg1, 0..65536 (Q16, 65536 = unity). */
+    MIDI_IPC_VOLUME_REQ = 0x1506,
+    /* Close song arg0: it stops and its id is no longer valid. */
+    MIDI_IPC_CLOSE_REQ = 0x1507,
+    /* Service -> app: song arg0 played to its end and stopped (it is rewound, as after STOP). Not sent for a looping song. */
+    MIDI_IPC_END = 0x1540,
+    /* arg0 = 0; OPEN adds arg1 = song id. */
+    MIDI_IPC_RESP = 0x1580,
+    /* arg0 = packed WASMOS_ERR_MIDI_* code. */
+    MIDI_IPC_ERROR = 0x15FF,
+};
+
 /* Subsystem ids for wasmos_opcode_name(). */
 enum {
     WASMOS_OPCODE_SUBSYS_CHARDEV = 0,
@@ -1692,6 +1723,7 @@ enum {
     WASMOS_OPCODE_SUBSYS_KEYRING = 27,
     WASMOS_OPCODE_SUBSYS_AUDIO = 28,
     WASMOS_OPCODE_SUBSYS_PCM = 29,
+    WASMOS_OPCODE_SUBSYS_MIDI = 30,
 };
 
 /* Opcode -> symbol name within a subsystem (diagnostics/logging). Pass the
@@ -2102,6 +2134,21 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1440: return "PCM_IPC_PERIOD";
         case 0x1480: return "PCM_IPC_RESP";
         case 0x14FF: return "PCM_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_MIDI:
+        switch (type) {
+        case 0x1500: return "MIDI_IPC_OPEN_REQ";
+        case 0x1501: return "MIDI_IPC_PLAY_REQ";
+        case 0x1502: return "MIDI_IPC_STOP_REQ";
+        case 0x1503: return "MIDI_IPC_PAUSE_REQ";
+        case 0x1504: return "MIDI_IPC_RESUME_REQ";
+        case 0x1505: return "MIDI_IPC_LOOP_REQ";
+        case 0x1506: return "MIDI_IPC_VOLUME_REQ";
+        case 0x1507: return "MIDI_IPC_CLOSE_REQ";
+        case 0x1540: return "MIDI_IPC_END";
+        case 0x1580: return "MIDI_IPC_RESP";
+        case 0x15FF: return "MIDI_IPC_ERROR";
         default: return "UNKNOWN";
         }
     default: return "UNKNOWN";

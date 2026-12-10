@@ -53,6 +53,7 @@ const (
 	WASMOS_ERR_DOMAIN_DISPLAY uint16 = 27
 	WASMOS_ERR_DOMAIN_KEYRING uint16 = 28
 	WASMOS_ERR_DOMAIN_AUDIO uint16 = 29
+	WASMOS_ERR_DOMAIN_MIDI uint16 = 30
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -406,6 +407,15 @@ const (
 	WASMOS_ERR_AUDIO_BUSY int32 = -0x001D0008 // the device already has an open stream
 	WASMOS_ERR_AUDIO_DEVICE_ERROR int32 = -0x001D0009 // the sound card refused or failed the operation
 	WASMOS_ERR_AUDIO_BAD_VOLUME int32 = -0x001D000A // a volume is outside 0..65536 (Q16)
+	WASMOS_ERR_MIDI_NO_SOUNDFONT int32 = -0x001E0001 // no General MIDI SoundFont is installed, or it could not be loaded
+	WASMOS_ERR_MIDI_BAD_BUFFER int32 = -0x001E0002 // the song buffer is not lent to the service by the caller, or the range given is not inside it
+	WASMOS_ERR_MIDI_BAD_SONG int32 = -0x001E0003 // the data is not a Standard MIDI File the service can play
+	WASMOS_ERR_MIDI_NO_SONG int32 = -0x001E0004 // no song has that id
+	WASMOS_ERR_MIDI_NOT_OWNER int32 = -0x001E0005 // the song belongs to another endpoint
+	WASMOS_ERR_MIDI_BAD_STATE int32 = -0x001E0006 // the request is not valid in the song's current state
+	WASMOS_ERR_MIDI_BAD_VOLUME int32 = -0x001E0007 // a volume is outside 0..65536 (Q16)
+	WASMOS_ERR_MIDI_NO_MEMORY int32 = -0x001E0008 // the service has no memory left for the song
+	WASMOS_ERR_MIDI_NO_AUDIO int32 = -0x001E0009 // the audio service is missing or refused the song's stream
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -510,6 +520,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "keyring"
 	case WASMOS_ERR_DOMAIN_AUDIO:
 		return "audio"
+	case WASMOS_ERR_DOMAIN_MIDI:
+		return "midi"
 	default:
 		return "unknown"
 	}
@@ -1213,6 +1225,24 @@ func WasmosStrerror(c int32) string {
 		return "the sound card refused or failed the operation"
 	case WASMOS_ERR_AUDIO_BAD_VOLUME:
 		return "a volume is outside 0..65536 (Q16)"
+	case WASMOS_ERR_MIDI_NO_SOUNDFONT:
+		return "no General MIDI SoundFont is installed, or it could not be loaded"
+	case WASMOS_ERR_MIDI_BAD_BUFFER:
+		return "the song buffer is not lent to the service by the caller, or the range given is not inside it"
+	case WASMOS_ERR_MIDI_BAD_SONG:
+		return "the data is not a Standard MIDI File the service can play"
+	case WASMOS_ERR_MIDI_NO_SONG:
+		return "no song has that id"
+	case WASMOS_ERR_MIDI_NOT_OWNER:
+		return "the song belongs to another endpoint"
+	case WASMOS_ERR_MIDI_BAD_STATE:
+		return "the request is not valid in the song's current state"
+	case WASMOS_ERR_MIDI_BAD_VOLUME:
+		return "a volume is outside 0..65536 (Q16)"
+	case WASMOS_ERR_MIDI_NO_MEMORY:
+		return "the service has no memory left for the song"
+	case WASMOS_ERR_MIDI_NO_AUDIO:
+		return "the audio service is missing or refused the song's stream"
 	default:
 		return "unknown error"
 	}

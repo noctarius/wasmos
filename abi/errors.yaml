@@ -576,3 +576,17 @@ domains:
       - { name: BUSY,               description: "the device already has an open stream" }
       - { name: DEVICE_ERROR,       description: "the sound card refused or failed the operation" }
       - { name: BAD_VOLUME,         description: "a volume is outside 0..65536 (Q16)" }
+
+  midi:
+    id: 30
+    description: "midi service failures (MIDI_IPC_*; docs/architecture/39-audio.md, Music)"
+    codes:
+      - { name: NO_SOUNDFONT, description: "no General MIDI SoundFont is installed, or it could not be loaded" }
+      - { name: BAD_BUFFER,   description: "the song buffer is not lent to the service by the caller, or the range given is not inside it" }
+      - { name: BAD_SONG,     description: "the data is not a Standard MIDI File the service can play" }
+      - { name: NO_SONG,      description: "no song has that id" }
+      - { name: NOT_OWNER,    description: "the song belongs to another endpoint" }
+      - { name: BAD_STATE,    description: "the request is not valid in the song's current state" }
+      - { name: BAD_VOLUME,   description: "a volume is outside 0..65536 (Q16)" }
+      - { name: NO_MEMORY,    description: "the service has no memory left for the song" }
+      - { name: NO_AUDIO,     description: "the audio service is missing or refused the song's stream" }

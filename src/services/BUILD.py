@@ -20,4 +20,5 @@ def build(b):
         "wasmos_script_broker",
         "volume_manager",
         "audio",
+        "midi",
     )

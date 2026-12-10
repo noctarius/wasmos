@@ -1499,9 +1499,9 @@ export const MIDI_IPC_OPEN_REQ: i32 = 0x1500;
 export const MIDI_IPC_PLAY_REQ: i32 = 0x1501;
 // Stop song arg0, silence it and rewind it to its start.
 export const MIDI_IPC_STOP_REQ: i32 = 0x1502;
-// Pause song arg0 where it stands; held notes are released.
+// Pause song arg0 where it stands: its sound stops and RESUME continues it exactly there, sounding notes included.
 export const MIDI_IPC_PAUSE_REQ: i32 = 0x1503;
-// Resume paused song arg0 where it stopped.
+// Resume paused song arg0 where it stopped. Answered once its audio stream is running again.
 export const MIDI_IPC_RESUME_REQ: i32 = 0x1504;
 // Song arg0 loops to its start at its end when arg1 = 1, ends when arg1 = 0 (the default).
 export const MIDI_IPC_LOOP_REQ: i32 = 0x1505;

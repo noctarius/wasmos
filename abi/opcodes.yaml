@@ -1996,8 +1996,8 @@ subsystems:
           The answer is MIDI_IPC_RESP with arg1 = song id.
       - { symbol: MIDI_IPC_PLAY_REQ, value: 0x1501, kind: req, doc: "Play song arg0 from where it stands (its start after OPEN or STOP). Answered once its audio stream is running." }
       - { symbol: MIDI_IPC_STOP_REQ, value: 0x1502, kind: req, doc: "Stop song arg0, silence it and rewind it to its start." }
-      - { symbol: MIDI_IPC_PAUSE_REQ, value: 0x1503, kind: req, doc: "Pause song arg0 where it stands; held notes are released." }
-      - { symbol: MIDI_IPC_RESUME_REQ, value: 0x1504, kind: req, doc: "Resume paused song arg0 where it stopped." }
+      - { symbol: MIDI_IPC_PAUSE_REQ, value: 0x1503, kind: req, doc: "Pause song arg0 where it stands: its sound stops and RESUME continues it exactly there, sounding notes included." }
+      - { symbol: MIDI_IPC_RESUME_REQ, value: 0x1504, kind: req, doc: "Resume paused song arg0 where it stopped. Answered once its audio stream is running again." }
       - { symbol: MIDI_IPC_LOOP_REQ, value: 0x1505, kind: req, doc: "Song arg0 loops to its start at its end when arg1 = 1, ends when arg1 = 0 (the default)." }
       - { symbol: MIDI_IPC_VOLUME_REQ, value: 0x1506, kind: req, doc: "Set song arg0's volume to arg1, 0..65536 (Q16, 65536 = unity)." }
       - { symbol: MIDI_IPC_CLOSE_REQ, value: 0x1507, kind: req, doc: "Close song arg0: it stops and its id is no longer valid." }

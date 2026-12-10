@@ -1001,6 +1001,7 @@ typedef struct __attribute__((packed)) {
 /* The class names: the service registers "audio", every sound driver "pcm". */
 #define WASMOS_AUDIO_CLASS "audio"
 #define WASMOS_PCM_CLASS "pcm"
+#define WASMOS_MIDI_CLASS "midi"
 
 /* Sample formats a stream descriptor names. Little-endian, interleaved. */
 #define WASMOS_AUDIO_FMT_U8 1u

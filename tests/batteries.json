@@ -92,7 +92,8 @@
         "test_supervisor.py",
         "test_syslog_port.py",
         "test_teardown_leaks.py",
-        "test_trust.py"
+        "test_trust.py",
+        "test_vt_restart_shell_input.py"
       ]
     },
     {

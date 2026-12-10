@@ -32,6 +32,7 @@
 #include "efi_rtc.h"
 #include "io_region.h"
 #include "system_control.h"
+#include "kernel_boot_runtime.h"
 #include "thread.h"
 #include "wasm_driver.h"
 #include "wasm3/shim.h"
@@ -3231,6 +3232,39 @@ m3ApiRawFunction(wasmos_acpi_rsdp_info) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     if (wasm_copy_to_user_bytes(proc->context_id, out_len_user, &len, sizeof(len)) != 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
+    }
+    m3ApiReturn(0);
+}
+
+/* hostcalls.yaml `acpi_rsdp_phys`: store the RSDP's firmware physical address
+ * (kernel_boot_rsdp_phys) at out_ptr.  Returns 0, WASMOS_NOENT when no RSDP was handed
+ * over, WASMOS_ERR_KERNEL_BAD_POINTER, WASMOS_ERR_KERNEL_NO_CALLER, or
+ * WASMOS_ERR_KERNEL_COPY_FAILED. */
+m3ApiRawFunction(wasmos_acpi_rsdp_phys) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArgMem(uint64_t*, out_ptr);
+    uint64_t phys = kernel_boot_rsdp_phys();
+    if (phys == 0) {
+        m3ApiReturn(WASMOS_NOENT);
+    }
+    m3ApiCheckMem(out_ptr, sizeof(uint64_t));
+    process_t* proc = process_get(process_current_pid());
+    if (!proc || proc->context_id == 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_NO_CALLER);
+    }
+    uint64_t out_user = 0;
+    if (wasm_user_va_from_host_ptr(proc->context_id,
+                                   (const uint8_t*)_mem,
+                                   (uint64_t)m3_GetMemorySize(runtime),
+                                   out_ptr,
+                                   sizeof(uint64_t),
+                                   &out_user) != 0 ||
+        mm_user_range_permitted(
+            proc->context_id, out_user, sizeof(uint64_t), MEM_REGION_FLAG_WRITE) != 0) {
+        m3ApiReturn(WASMOS_ERR_KERNEL_BAD_POINTER);
+    }
+    if (wasm_copy_to_user_bytes(proc->context_id, out_user, &phys, sizeof(phys)) != 0) {
         m3ApiReturn(WASMOS_ERR_KERNEL_COPY_FAILED);
     }
     m3ApiReturn(0);

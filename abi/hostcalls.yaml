@@ -1770,6 +1770,20 @@ hostcalls:
       when the window could not be fully restored, as for xfer_buffer_unmap).
     params:
       - { name: borrow_id, kind: handle }
+  - name: acpi_rsdp_phys
+    returns: status
+    doc: |
+      Store at `out` the physical address at which the firmware placed the
+      ACPI RSDP that acpi_rsdp_info returns. The address names the RSDP and
+      nothing more: the memory behind it may since have been reclaimed, so a
+      caller reads the RSDP's bytes through acpi_rsdp_info, never by mapping
+      this address. An ACPI implementation that addresses tables physically
+      (uACPI's uacpi_kernel_get_rsdp) uses it as the RSDP's identity. Returns
+      0, WASMOS_NOENT when no RSDP was handed over at boot, or
+      WASMOS_ERR_KERNEL_BAD_POINTER when `out` lies outside the caller's
+      linear memory.
+    params:
+      - { name: out, kind: out, bytes: 8, c_type: "uint64_t*" }
 
 # Extra links outside the ring-3/AOT id space (no `id`).
 extra:

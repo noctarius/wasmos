@@ -147,4 +147,5 @@
     LINK("wasmos", "console_ctty_of", stub_i2) , \
     LINK("wasmos", "xfer_buffer_lent_borrow", stub_i3) , \
     LINK("wasmos", "xfer_buffer_map_borrow", stub_i2) , \
-    LINK("wasmos", "xfer_buffer_unmap_borrow", stub_i1)
+    LINK("wasmos", "xfer_buffer_unmap_borrow", stub_i1) , \
+    LINK("wasmos", "acpi_rsdp_phys", stub_i1)

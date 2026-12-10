@@ -10,8 +10,15 @@
  * freshly allocated frames and the initfs pointer rebased onto its alias (no copy — the
  * shared higher-half window already covers it, provided the firmware placed it inside
  * that window).  Returns 0 on success, -1 on a NULL argument or a failed allocation, in
- * which case *dst may hold a partially rebuilt copy. */
+ * which case *dst may hold a partially rebuilt copy.  Records the RSDP's firmware
+ * physical address for kernel_boot_rsdp_phys. */
 int kernel_boot_build_bootinfo_shadow(const boot_info_t* src, boot_info_t* dst);
+
+/* The physical address at which the firmware placed the RSDP, as the loader handed it
+ * over, recorded by kernel_boot_build_bootinfo_shadow; 0 when no RSDP was handed over.
+ * It names the RSDP and nothing more: the frames behind it may have been reclaimed
+ * since, and its bytes live in the shadow's copy (boot_info->rsdp). */
+uint64_t kernel_boot_rsdp_phys(void);
 
 /* Strip PML4[0] from every live, non-idle process root and verify the result, so no user
  * address space keeps an identity window into physical memory.  Failures are logged, not

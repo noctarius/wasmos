@@ -1158,6 +1158,17 @@ extern int32_t wasmos_xfer_buffer_map_borrow(int32_t borrow_id, int32_t flags) W
  * when the window could not be fully restored, as for xfer_buffer_unmap).
  */
 extern int32_t wasmos_xfer_buffer_unmap_borrow(int32_t borrow_id) WASMOS_WASM_IMPORT("wasmos", "xfer_buffer_unmap_borrow");
+/* Store at `out` the physical address at which the firmware placed the
+ * ACPI RSDP that acpi_rsdp_info returns. The address names the RSDP and
+ * nothing more: the memory behind it may since have been reclaimed, so a
+ * caller reads the RSDP's bytes through acpi_rsdp_info, never by mapping
+ * this address. An ACPI implementation that addresses tables physically
+ * (uACPI's uacpi_kernel_get_rsdp) uses it as the RSDP's identity. Returns
+ * 0, WASMOS_NOENT when no RSDP was handed over at boot, or
+ * WASMOS_ERR_KERNEL_BAD_POINTER when `out` lies outside the caller's
+ * linear memory.
+ */
+extern int32_t wasmos_acpi_rsdp_phys(uint64_t* out) WASMOS_WASM_IMPORT("wasmos", "acpi_rsdp_phys");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */
@@ -1181,6 +1192,7 @@ WASMOS_IMPORT_EXTENT(sizeof(wasmos_linmem_slot_stats_t) == 12, "hostcalls.yaml l
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml pci_config_read.out bytes: 4");
 WASMOS_IMPORT_EXTENT(sizeof(wasmos_ipc_endpoint_info_t) == 40, "hostcalls.yaml ipc_endpoint_next.out bytes: 40");
 WASMOS_IMPORT_EXTENT(sizeof(uint32_t) == 4, "hostcalls.yaml console_ctty_of.out bytes: 4");
+WASMOS_IMPORT_EXTENT(sizeof(uint64_t) == 8, "hostcalls.yaml acpi_rsdp_phys.out bytes: 8");
 #undef WASMOS_IMPORT_EXTENT
 #endif
 

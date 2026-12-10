@@ -61,6 +61,7 @@ extern "C" {
 #include "capability.h"
 #include "efi_rtc.h"
 #include "wasmos_app.h"
+#include "kernel_boot_runtime.h"
 #include "io_region.h"
 #include "timer.h"
 #include "policy.h"
@@ -1242,6 +1243,21 @@ static uint32_t warp_acpi_rsdp_info(uint32_t out_off, uint32_t out_len_off, uint
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     __builtin_memcpy(out, g_warp_boot_info->rsdp, len);
     *out_len = len;
+    return 0;
+}
+
+/* hostcalls.yaml `acpi_rsdp_phys`: store the RSDP's firmware physical address
+ * (kernel_boot_rsdp_phys) at `out_off`.  Returns 0, WASMOS_NOENT when no RSDP was handed
+ * over, or WASMOS_ERR_KERNEL_BAD_POINTER for an output range outside linear memory. */
+static uint32_t warp_acpi_rsdp_phys(uint32_t out_off, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    uint64_t phys = kernel_boot_rsdp_phys();
+    if (phys == 0)
+        return (uint32_t)WASMOS_NOENT;
+    uint8_t* out = warp_mem(ctx, out_off, sizeof(uint64_t));
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    __builtin_memcpy(out, &phys, sizeof(phys));
     return 0;
 }
 

@@ -315,11 +315,22 @@ static int boot_shadow_copy_blob(void** dst_ptr, const void* src_ptr, uint64_t s
  * FIXME(boot-ram-above-window): on x86_64 a guest with more than about 512 MiB of RAM
  * faults in the memcpy here, reading boot data the firmware placed outside the 512 MiB
  * higher-half window (seen with -m 2G at 0x7db23000; #170). */
+/* Written once, by kernel_boot_build_bootinfo_shadow on the boot CPU before any other
+ * CPU or process runs; read-only afterwards. */
+static uint64_t g_boot_rsdp_phys;
+
+uint64_t kernel_boot_rsdp_phys(void) {
+    return g_boot_rsdp_phys;
+}
+
 int kernel_boot_build_bootinfo_shadow(const boot_info_t* src, boot_info_t* dst) {
     if (!src || !dst) {
         return -1;
     }
     memcpy(dst, src, sizeof(*dst));
+    /* The loader hands the RSDP over by its firmware address, which the low identity
+     * map makes a physical one. */
+    g_boot_rsdp_phys = src->rsdp && src->rsdp_length ? (uint64_t)(uintptr_t)src->rsdp : 0;
     if (boot_shadow_copy_blob(&dst->rsdp, src->rsdp, (uint64_t)src->rsdp_length) != 0) {
         return -1;
     }

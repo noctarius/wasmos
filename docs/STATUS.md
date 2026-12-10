@@ -2133,7 +2133,9 @@ linked feature documents for rationale and rollout plans.
   each present device (`_STA`) under its `_HID`/`_CID` with the resources its
   own `_CRS` returns; the byte scanner that took the first static `_CRS` within
   512 bytes of a `_HID` is gone. Operation regions: PCI_Config through
-  `pci_config_*` (acpi-bus declares `pci.config`), SystemIO under the new
+  `pci_config_read` and `pci_config_write_width`, which writes a byte or word
+  as one access of that width, so write-1-to-clear bits beside it survive
+  (#483; acpi-bus declares `pci.config`), SystemIO under the new
   `acpi.opregion` capability (kind 17; a kernel deny-list keeps AML off the PCI
   configuration ports, the PICs, PIT and ELCR, and every port another process
   holds), SystemMemory through `phys_map` (firmware ACPI memory only). The RSDP

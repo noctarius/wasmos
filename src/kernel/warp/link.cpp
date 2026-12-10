@@ -1146,6 +1146,20 @@ static uint32_t warp_pci_config_write(uint32_t bdf, uint32_t reg, uint32_t value
     return 0;
 }
 
+/* hostcalls.yaml `pci_config_write_width`: pci_config_write's checks on the
+ * dword holding `reg`, then the width and its alignment. */
+static uint32_t warp_pci_config_write_width(uint32_t bdf, uint32_t reg, uint32_t value,
+                                            uint32_t width, void* ctx_) {
+    (void)ctx_;
+    if (reg > 0xFFu || (width != 1u && width != 2u && width != 4u) || (reg & (width - 1u)) != 0u)
+        return (uint32_t)WASMOS_INVAL;
+    uint32_t rc = warp_pci_config_check(bdf, reg & 0xFCu);
+    if (rc != 0)
+        return rc;
+    (void)pci_config_write_width((uint16_t)bdf, (uint8_t)reg, width, value);
+    return 0;
+}
+
 static uint32_t warp_io_out8(uint32_t port, uint32_t val, void* ctx_) {
     (void)ctx_;
     uint32_t context_id = 0;

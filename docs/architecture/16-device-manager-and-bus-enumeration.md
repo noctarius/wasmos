@@ -297,7 +297,7 @@ never waits on another process.
 | the RSDP | `acpi_rsdp_info` |
 | `map` / `unmap` of firmware memory | `phys_map`; mappings last for the life of the service and `unmap` is empty |
 | port I/O (`io_map`, `io_read*`, `io_write*`) | `io_in*` / `io_out*`, under `acpi.opregion` |
-| PCI configuration (`pci_device_open`, `pci_read*`, `pci_write*`) | `pci_config_read` / `pci_config_write`, under `pci.config` |
+| PCI configuration (`pci_device_open`, `pci_read*`, `pci_write*`) | `pci_config_read` / `pci_config_write_width`, under `pci.config` |
 | time (`get_nanoseconds_since_boot`, `stall`, `sleep`) | the scheduler tick (`sched_ticks`, 4 ms resolution); `io_wait` per microsecond, or a sleep where there is no port 0x80 (aarch64); a timed wait on a select set watching an endpoint nothing sends to, its deadline one tick longer than asked so the delay is never short |
 | allocation, logging | the service heap, `printf` |
 | locks, semaphores, thread id, interrupt masking | trivial implementations: uACPI runs on acpi-bus's one thread; a semaphore wait that finds no unit fails rather than blocks, since nothing else could signal it |
@@ -314,10 +314,9 @@ PCI configuration mechanism, the interrupt and timer hardware, or a port a
 running driver has been granted. A PCI_Config region resolves its function from
 the device's `_ADR` and its root bus's `_SEG`/`_BBN`. `pci_config_read` and
 `pci_config_write` move whole dwords. A narrower read is sliced out of the
-enclosing dword; a byte or word write is refused, failing the method, because
-rewriting the enclosing dword would replay its other bytes and clear any
-write-one-to-clear bit among them (TODO(#483): native byte and word
-configuration writes).
+enclosing dword; a byte or word write goes out as one access of that width
+(`pci_config_write_width`), never as a rewrite of the enclosing dword, which
+would replay its other bytes and clear any write-one-to-clear bit among them.
 Regions in any other space (EmbeddedControl, SMBus, GeneralPurposeIO, ...) have
 no handler, and a method that touches one fails.
 

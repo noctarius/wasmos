@@ -76,17 +76,18 @@ static int platform_pci_read32(void* ctx, uint32_t seg, uint32_t bdf, uint32_t r
     return wasmos_pci_config_read((int32_t)bdf, (int32_t)reg, out) == 0 ? 0 : -1;
 }
 
-/* pci_config_write moves whole dwords; a byte or word write is refused rather
- * than emulated, so the AML method issuing it fails instead of clearing
- * write-one-to-clear bits beside it.
- * TODO(#483): native byte and word configuration writes. */
+/* One access of the requested width (pci_config_write_width), so a byte or
+ * word write leaves the write-one-to-clear bits beside it untouched. */
 static int platform_pci_write(void* ctx, uint32_t seg, uint32_t bdf, uint32_t reg, uint32_t width,
                               uint32_t value) {
     (void)ctx;
-    if (seg != 0 || width != 4u) {
+    if (seg != 0) {
         return -1;
     }
-    return wasmos_pci_config_write((int32_t)bdf, (int32_t)reg, (int32_t)value) == 0 ? 0 : -1;
+    return wasmos_pci_config_write_width(
+               (int32_t)bdf, (int32_t)reg, (int32_t)value, (int32_t)width) == 0
+               ? 0
+               : -1;
 }
 
 static int platform_io_read(void* ctx, uint32_t port, uint32_t width, uint32_t* out) {

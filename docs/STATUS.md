@@ -2049,6 +2049,15 @@ linked feature documents for rationale and rollout plans.
 
 ## Services and System Startup
 
+- **A restarted console shell finds its restarted vt** (#486). Service names
+  are never removed, so a shell restarted together with its vt can look up
+  "vt" while the name still names the killed vt's dead endpoint. The shell
+  follows "vt" with a watch rather than a one-shot await; when its writer
+  registration's send fails `WASMOS_NOENT` it waits for the watch to report the
+  successor's binding and registers there, falling back to serial only at its
+  30 s deadline. `test_vt_restart_shell_input` holds the vt's registration with
+  `debug.vt_register_delay_ms`, which makes the stale window certain.
+
 - `PROCESS_MAX_COUNT` is 64. It was 48, and the ring3 boot tree was sitting
   exactly on that ceiling -- it runs the ring3 probe processes on top of a full
   desktop boot -- so adding one long-lived driver exhausted the table and

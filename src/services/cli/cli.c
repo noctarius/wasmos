@@ -1,5 +1,8 @@
 /* cli.c - interactive shell service; dispatches IPC via a phase state machine
- * and routes console output to the VT service or serial depending on TTY focus */
+ * and routes console output to the VT service or serial depending on TTY focus
+ *
+ * TODO(#492): helper and entry failures return bare -1 throughout this file;
+ * the ones that leave the process need packed codes. */
 #include <stdint.h>
 #include "ctype.h"
 #include "cli_ls_order.h"
@@ -106,10 +109,17 @@ static wasmos_sys_event_loop_t g_loop;
 static wasmos_sys_svc_watch_set_t g_watch_set;
 static wasmos_sys_svc_await_t g_await_fs;
 static wasmos_sys_svc_await_t g_await_devmgr;
-static wasmos_sys_svc_await_t g_await_vt;
 static wasmos_future_t* g_await_fs_future;
 static wasmos_future_t* g_await_devmgr_future;
-static wasmos_future_t* g_await_vt_future;
+/* "vt" is followed with a watch, not awaited once: service names are never
+ * removed, so a shell restarted with its vt can find the name still bound to
+ * the killed vt's dead endpoint, and only a watch reports the successor's
+ * binding when it arrives (docs/architecture/09, "Service Registry"). */
+static wasmos_sys_svc_watch_t g_vt_watch;
+static int32_t g_vt_bound = -1;     /* the latest endpoint the watch reported */
+static int32_t g_vt_stale = -1;     /* a reported endpoint registration found dead */
+static uint8_t g_vt_watch_failed;   /* the watch ended without a usable binding */
+static uint32_t g_vt_deadline_tick; /* sched_ticks by which a live vt must be bound */
 /* Set by the INPUT_NOTIFY handler; the read path consumes it. */
 static int32_t g_input_notified = 0;
 static int32_t g_pending_req = -1;
@@ -868,6 +878,13 @@ static int cli_switch_tty(int32_t tty, int wait_resp, int32_t* out_error) {
     return -1;
 }
 
+/* cli_register_vt_writer's result when the vt endpoint no longer exists: a
+ * stale binding of the name, whose successor the vt watch reports. */
+#define CLI_VT_PEER_GONE 1
+
+/* Register as the home tty's writer with the vt at g_vt_endpoint. Returns 0,
+ * CLI_VT_PEER_GONE when the endpoint is dead (the send fails WASMOS_NOENT, how
+ * a stale service binding is learned of), or -1 for any other failure. */
 static int cli_register_vt_writer(void) {
     if (g_vt_endpoint < 0 || g_vt_client_endpoint < 0) {
         return -1;
@@ -882,6 +899,9 @@ static int cli_register_vt_writer(void) {
                                                 0,
                                                 0,
                                                 CLI_VT_SEND_RETRIES);
+    if (send_rc == WASMOS_NOENT) {
+        return CLI_VT_PEER_GONE;
+    }
     if (send_rc != 0) {
         return -1;
     }
@@ -2153,6 +2173,23 @@ static void cli_fail_and_stall(const char* msg) {
     wasmos_sys_ipc_recv_loop();
 }
 
+/* The vt watch's bind: "vt" now names `endpoint`, which may still be a dead
+ * vt's until its successor registers. */
+static void cli_on_vt_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
+    (void)user;
+    (void)watch;
+    g_vt_bound = endpoint;
+}
+
+/* The vt watch ended before any binding: its deadline passed or a request to
+ * the process manager failed. */
+static void cli_on_vt_watch_failed(void* user, wasmos_sys_svc_watch_t* watch, int32_t status) {
+    (void)user;
+    (void)watch;
+    printf("[cli] vt watch ended (%d)\n", (int)status);
+    g_vt_watch_failed = 1;
+}
+
 static void cli_phase_init_step(int32_t proc_endpoint, int32_t home_tty_arg) {
     cli_env_init_defaults();
     set_cwd_root();
@@ -2224,8 +2261,18 @@ static void cli_phase_init_step(int32_t proc_endpoint, int32_t home_tty_arg) {
         wasmos_sys_svc_await_start(&g_watch_set, &g_await_fs, "fs.vfs", CLI_PEER_AWAIT_MS);
     g_await_devmgr_future = wasmos_sys_svc_await_start(
         &g_watch_set, &g_await_devmgr, "devmgr.query", CLI_PEER_AWAIT_MS);
-    g_await_vt_future =
-        wasmos_sys_svc_await_start(&g_watch_set, &g_await_vt, "vt", CLI_PEER_AWAIT_MS);
+    g_vt_deadline_tick =
+        (uint32_t)wasmos_sched_ticks() + (CLI_PEER_AWAIT_MS * WASMOS_SCHED_TICK_HZ) / 1000u;
+    memset(&g_vt_watch, 0, sizeof(g_vt_watch));
+    if (wasmos_sys_svc_watch_start(&g_watch_set,
+                                   &g_vt_watch,
+                                   "vt",
+                                   CLI_PEER_AWAIT_MS,
+                                   cli_on_vt_bound,
+                                   cli_on_vt_watch_failed,
+                                   0) != 0) {
+        g_vt_watch_failed = 1;
+    }
     g_phase = CLI_PHASE_AWAIT_PEERS;
 }
 
@@ -2241,6 +2288,15 @@ static int32_t cli_peer_endpoint(const wasmos_future_t* future, const char* name
     return -1;
 }
 
+/* A live vt binding is known, the watch ended, or the deadline passed. A
+ * binding found dead does not settle it: its successor is awaited. */
+static int cli_vt_settled(void) {
+    if (g_vt_watch_failed || (g_vt_bound >= 0 && g_vt_bound != g_vt_stale)) {
+        return 1;
+    }
+    return (int32_t)((uint32_t)wasmos_sched_ticks() - g_vt_deadline_tick) >= 0;
+}
+
 static int cli_peer_settled(const wasmos_future_t* future) {
     int32_t status = 0;
     uintptr_t value = 0;
@@ -2252,20 +2308,34 @@ static int cli_peer_settled(const wasmos_future_t* future) {
  * CLI_PEER_WAIT_MS on an empty queue) and expires awaits past their deadline. */
 static void cli_phase_await_peers_step(void) {
     if (!cli_peer_settled(g_await_fs_future) || !cli_peer_settled(g_await_devmgr_future) ||
-        !cli_peer_settled(g_await_vt_future)) {
+        !cli_vt_settled()) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 4);
         wasmos_sys_svc_watch_set_expire(&g_watch_set);
         return;
     }
+    if (!g_vt_watch_failed && g_vt_bound >= 0 && g_vt_bound != g_vt_stale) {
+        g_vt_endpoint = g_vt_bound;
+        int rc = cli_register_vt_writer();
+        if (rc == CLI_VT_PEER_GONE) {
+            /* The name still named the killed vt: wait for the watch to
+             * report the vt that registers it next. */
+            g_vt_stale = g_vt_endpoint;
+            g_vt_endpoint = -1;
+            return;
+        }
+        if (rc != 0) {
+            console_write("[cli] vt writer register failed; serial fallback\n");
+            g_vt_endpoint = -1;
+            g_vt_client_endpoint = -1;
+        }
+    } else {
+        printf("[cli] vt unavailable\n");
+        g_vt_endpoint = -1;
+    }
+    wasmos_sys_svc_watch_stop(&g_vt_watch);
     g_loop.poll_timeout_ms = 0;
     g_fs_endpoint = cli_peer_endpoint(g_await_fs_future, "fs.vfs");
     g_devmgr_endpoint = cli_peer_endpoint(g_await_devmgr_future, "devmgr.query");
-    g_vt_endpoint = cli_peer_endpoint(g_await_vt_future, "vt");
-    if (g_vt_endpoint >= 0 && cli_register_vt_writer() != 0) {
-        console_write("[cli] vt writer register failed; serial fallback\n");
-        g_vt_endpoint = -1;
-        g_vt_client_endpoint = -1;
-    }
     if (g_vt_endpoint >= 0 && cli_set_vt_mode((uint32_t)VT_INPUT_MODE_RAW) != 0) {
         console_write("[cli] vt mode set failed; serial fallback\n");
         g_vt_endpoint = -1;

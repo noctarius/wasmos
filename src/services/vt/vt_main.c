@@ -1797,6 +1797,32 @@ static void vt_on_registered(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
+/* With the boot option debug.vt_register_delay_ms=<ms>, wait that long before
+ * registering "vt". After a restart the name is still bound to the killed vt's
+ * endpoint until then, so a client that looks it up in the meantime sees the
+ * stale binding (tests/test_vt_restart_shell_input.py). The wait blocks on a
+ * select set whose one endpoint nothing sends to. Absent or malformed: none. */
+static void vt_debug_delay_register(void) {
+    static const char key[] = "debug.vt_register_delay_ms";
+    char value[16];
+    int32_t n = wasmos_env_get(key, (int32_t)(sizeof(key) - 1u), value, (int32_t)sizeof(value));
+    uint32_t ms = 0;
+    for (int32_t i = 0; i < n && value[i] >= '0' && value[i] <= '9'; i++) {
+        ms = ms * 10u + (uint32_t)(value[i] - '0');
+    }
+    if (n <= 0 || ms == 0) {
+        return;
+    }
+    int32_t ep = wasmos_ipc_create_endpoint();
+    int32_t sel = ep >= 0 ? wasmos_ipc_select_create() : -1;
+    if (sel < 0 || wasmos_ipc_select_add(sel, ep) != 0) {
+        return;
+    }
+    printf("[vt] debug: registration delayed %u ms\n", (unsigned)ms);
+    (void)wasmos_ipc_select_wait_timeout(sel, (int32_t)ms);
+    (void)wasmos_ipc_select_destroy(sel);
+}
+
 /* Register g_vt_ep as "vt". The descriptor travels in a buffer the vt owns,
  * released on the reply, which the loop matches by request id on the service
  * endpoint itself. */
@@ -2210,7 +2236,8 @@ static void vt_on_message(void* user, const wasmos_ipc_message_t* message) {
  * whose request_id carries a stale generation are dropped. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     /* The proc endpoint comes from the spawn-info contract; the entry args are
-     * unused and the parameter is overwritten. */
+     * unused and the parameter is overwritten.
+     * TODO(#492): the failure returns below are bare -1, not packed codes. */
     int32_t proc_endpoint = wasmos_startup_proc_endpoint();
 
     g_vt_ep = wasmos_ipc_create_endpoint();
@@ -2229,6 +2256,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     vt_init_ttys();
 
+    vt_debug_delay_register();
     if (vt_register(proc_endpoint) != 0) {
         printf("[vt] cannot register \"vt\"\n");
         return -1;

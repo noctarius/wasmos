@@ -80,7 +80,7 @@ def segments(path):
     timing matter, not a content one -- the card plays silence for a period
     the ring could not fill -- and under emulation one can last longer than
     that, splitting one sound in two. So neighbouring stretches with the same
-    frequency (within 2 %) are merged back: the sounds played in sequence
+    frequency (same_sound) are merged back: the sounds played in sequence
     differ in frequency. Each stretch is measured with its runs of exact zeros
     cut out: (seconds, frequency_hz, peak, underrun_runs, first, last), with
     the recording's rate and channel count. The left channel is measured.
@@ -104,12 +104,21 @@ def segments(path):
     out = []
     for first, last in spans:
         stretch = measure(left, first, last, rate)
-        if out and abs(stretch[1] - out[-1][1]) < out[-1][1] * 0.02:
-            stretch = measure(left, out[-1][4], last, rate)
-            out[-1] = stretch
+        if out and same_sound(out[-1], stretch):
+            out[-1] = measure(left, out[-1][4], last, rate)
         else:
             out.append(stretch)
     return rate, channels, out
+
+
+def same_sound(a, b):
+    """Whether two neighbouring stretches carry the same frequency, within what
+    a zero-crossing count can tell apart: 2 %, plus up to one crossing too
+    many or too few in each, which over a stretch of s seconds is 1/(2s) Hz --
+    so a fragment of a few milliseconds left before an underrun still joins
+    the tone it belongs to."""
+    tolerance = 0.02 * max(a[1], b[1]) + 1.0 / (2.0 * a[0]) + 1.0 / (2.0 * b[0])
+    return abs(a[1] - b[1]) <= tolerance
 
 
 def left_channel(path):

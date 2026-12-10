@@ -196,23 +196,29 @@ def tree_arch(dotconfig: Path) -> str:
     return "aarch64" if "CONFIG_WASMOS_ARCH_AARCH64=y" in text else "x86_64"
 
 
-def configure_3d(tools: dict, overrides: dict, arch: str, builddir: Path) -> None:
+def configure_3d(
+    tools: dict, overrides: dict, arch: str, builddir: Path, dotconfig: Path
+) -> None:
     """Record the 3D-capable QEMU run-qemu-3d uses (tools["qemu-gl"] for x86_64,
     tools["qemu-gl-aarch64"]), and report it. A path given with --qemu-gl /
     --qemu-gl-aarch64 is taken as given; otherwise the tree's QEMU is used when
     it offers virtio-gpu-gl-pci, else the build fetched into .cache/qemu-gl.
     When neither does, the hint names what to install; on macOS, in an
-    interactive terminal, configure offers to fetch the pinned build
-    (scripts/qemu_gl.py) and detects again."""
+    interactive terminal, configure offers to fetch the build Kconfig pins
+    (WASMOS_QEMU_GL_*, scripts/qemu_gl.py) and detects again."""
     import platform
 
     import qemu_gl
+
+    pin = qemu_gl.pin_from_config(buildgen.Config(SRCDIR / "Kconfig", dotconfig))
 
     for a, key, base in (
         ("x86_64", "qemu-gl", "qemu"),
         ("aarch64", "qemu-gl-aarch64", "qemu-aarch64"),
     ):
-        tools[key] = overrides.get(key) or qemu_gl.detect_3d(tools.get(base, ""), a)
+        tools[key] = overrides.get(key) or qemu_gl.detect_3d(
+            tools.get(base, ""), a, pin
+        )
     key = "qemu-gl-aarch64" if arch == "aarch64" else "qemu-gl"
     if tools[key]:
         print(f"configure: 3D (virgl) QEMU for run-qemu-3d: {tools[key]}")
@@ -220,7 +226,7 @@ def configure_3d(tools: dict, overrides: dict, arch: str, builddir: Path) -> Non
     base = tools.get("qemu-aarch64" if arch == "aarch64" else "qemu", "")
     print(
         "configure: "
-        + qemu_gl.hint(arch, base, str(builddir)).replace("\n", "\nconfigure:   ")
+        + qemu_gl.hint(arch, base, pin, str(builddir)).replace("\n", "\nconfigure:   ")
     )
     if (
         platform.system() != "Darwin"
@@ -231,18 +237,18 @@ def configure_3d(tools: dict, overrides: dict, arch: str, builddir: Path) -> Non
         return
     try:
         answer = input(
-            f"configure: fetch {qemu_gl.RELEASE} into .cache/qemu-gl now? [y/N] "
+            f"configure: fetch {pin.release} into .cache/qemu-gl now? [y/N] "
         )
     except EOFError:
         return
     if answer.strip().lower() not in ("y", "yes"):
         return
     try:
-        qemu_gl.fetch()
+        qemu_gl.fetch(pin)
     except (RuntimeError, OSError) as exc:
         print(f"configure: fetch failed: {exc}")
         return
-    tools[key] = qemu_gl.detect_3d(base, arch)
+    tools[key] = qemu_gl.detect_3d(base, arch, pin)
     if tools[key]:
         print(f"configure: 3D (virgl) QEMU for run-qemu-3d: {tools[key]}")
 
@@ -286,7 +292,7 @@ def main() -> int:
         )
         tools = toolchains.discover(overrides, SRCDIR)
         tools["python"] = sys.executable
-        configure_3d(tools, overrides, tree_arch(dotconfig), args.builddir)
+        configure_3d(tools, overrides, tree_arch(dotconfig), args.builddir, dotconfig)
         tools_file.write_text(json.dumps(tools, indent=1, sort_keys=True) + "\n")
 
     regen_argv = [tools["python"], str(SRCDIR / "configure"), "--regen", str(outdir)]

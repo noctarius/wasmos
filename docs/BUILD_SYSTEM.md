@@ -91,6 +91,7 @@ directory keeps the toolchain it was configured with.
 | `qemu-system-x86_64`, OVMF firmware | x86_64 run and test targets | `--qemu=`, `--ovmf-code=`, `--ovmf-vars=` |
 | `qemu-system-aarch64`, edk2 aarch64 firmware | aarch64 run and test targets | `--qemu-aarch64=`, `--aavmf-code=`, `--aavmf-vars=` |
 | a QEMU offering `virtio-gpu-gl-pci` (virgl) | `run-qemu-3d` only | `--qemu-gl=`, `--qemu-gl-aarch64=` |
+| `git`, a C++ compiler + `make`; SDL2 for the display | `run-bochs*` (fetches and builds Bochs `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use) | `--set WASMOS_BOCHS_COMMIT=`, `WASMOS_BOCHS_REPO=`; `sdl2-config` on `PATH` |
 | `clang-format`, `clang-tidy`, `llvm-config`, `black`, `ruff`, `gofmt`, `go`, `rustfmt` | quality gates | `CLANG_FORMAT` pins the formatter |
 
 AppleClang is rejected. On macOS: `brew install llvm lld qemu ninja` and
@@ -108,8 +109,10 @@ them.
 Stock QEMU on macOS has no OpenGL display; there the hint names the virgl build
 at github.com/Samu-K/macos-qemu-ql, and in an interactive terminal configure
 offers to fetch the pinned release (`WASMOS_NO_PROMPT=1` skips the question).
-The fetched archive is checked against the SHA-256 pinned in
-`scripts/qemu_gl.py` and never replaces the QEMU the test targets use.
+The release is pinned in Kconfig (`WASMOS_QEMU_GL_REPOSITORY`,
+`WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`, menu "Emulation (QEMU)"); the
+fetched archive is kept only when its SHA-256 matches, each release unpacks into
+its own directory, and the build never replaces the QEMU the test targets use.
 
 ---
 
@@ -321,7 +324,7 @@ targets share the tree's `esp/`; never run two at once.
 |--------|--------------|
 | `run-qemu` / `run-qemu-ui` | interactive boot, serial / display, on the `run/` image copies; COM2 to `syslog.log` |
 | `run-qemu-3d` | as `run-qemu-ui` on the 3D-capable QEMU (`virtio-gpu-gl-pci`, `-display cocoa,gl=es` on macOS, `gtk,gl=on` on Linux); on macOS the ESP is packed into `run/esp-3d.img` (that build has no vvfat). Without such a QEMU it prints what to install |
-| `fetch-qemu-gl` | download the pinned macOS virgl QEMU into `<repo>/.cache/qemu-gl` and re-run configure |
+| `fetch-qemu-gl` | download the macOS virgl QEMU `WASMOS_QEMU_GL_RELEASE` pins into `<repo>/.cache/qemu-gl` and re-run configure |
 | `run-qemu-debug` | as `run-qemu`, paused with a gdb stub on `QEMU_GDB_PORT` |
 | `run-qemu-test` | `scripts/qemu_halt_test.py`: boot to the CLI and halt (the pre-commit gate); `WASMOS_QEMU_TEST_TIMEOUT` sets its budget (default 120 s) |
 | `run-qemu-bringup-test` | `scripts/qemu_bringup_test.py`: boot until `[test] preempt ok` appears (MMU, scheduler, timer interrupt and preemption all working), tolerating a later panic; the gate for an architecture that cannot reach the CLI yet (valid on any tree) |
@@ -333,6 +336,7 @@ targets share the tree's `esp/`; never run two at once.
 | `strict-ring3` | `run-qemu-test` then `run-qemu-ring3-test` |
 | `run-kernel-unit-tests` | every host unit suite (`tests/unit/BUILD.py`), in order, from the build directory |
 | `run-fat-image-tests` | `scripts/run_fat_image_test.sh` against formatter-built FAT images (skips without a formatter) |
+| `run-bochs` / `run-bochs-ui` / `run-bochs-test` | the ESP under Bochs (`scripts/run_bochs.sh`): interactive with COM1 on the terminal / with an SDL2 display / boot to the CLI and stop. Fetches and builds `WASMOS_BOCHS_COMMIT` into `.cache/bochs` on first use; x86_64 trees only; a manual check, in no battery (`docs/architecture/26-repo-map-and-validation.md`) |
 
 Host unit tests: C/C++ test binaries are build edges (`unit-test-binaries`),
 so they compile in parallel and rebuild only when an input changes; the run

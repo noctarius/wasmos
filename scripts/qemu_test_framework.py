@@ -472,6 +472,24 @@ def requires_option(symbol: str, on: tuple = ()):
     )
 
 
+def flaky(issue: int):
+    """Mark a test method or class as a known flaky one, tracked by `issue`.
+
+    The marker changes nothing about how the test runs: it fails as any test
+    does. scripts/unittest_results.py records it beside the outcome, and
+    scripts/ci_test_report.py reports the failure of a marked test as a
+    warning on that issue instead of failing the CI job. A marker names an
+    open issue; it goes when the issue is fixed."""
+    if not isinstance(issue, int) or issue <= 0:
+        raise ValueError("flaky() needs the number of the issue that tracks it")
+
+    def mark(target):
+        target.wasmos_flaky_issue = issue
+        return target
+
+    return mark
+
+
 def requires_driver(symbol: str, on: tuple = ()):
     """requires_option for a WASMOS_DRV_* driver switch."""
     return requires_option(symbol, on)

@@ -24,7 +24,9 @@ It boots nothing, so the quality gate can run it.
 
 WASMOS_TEST_BATTERY selects a battery when --battery is not passed, so the
 existing ninja targets can be driven per battery from the environment without
-threading a new argument through them.
+threading a new argument through them. WASMOS_TEST_RESULTS names a JSON file
+that receives every test's outcome (scripts/unittest_results.py), the input of
+scripts/ci_test_report.py.
 """
 
 import argparse
@@ -145,7 +147,19 @@ def main() -> int:
     if args.verify_batteries:
         return verify(args.start_dir)
 
-    cmd = [sys.executable, "-m", "unittest"]
+    # With WASMOS_TEST_RESULTS set, the tests run through unittest_results.py,
+    # which behaves as `python -m unittest` and also writes every outcome to
+    # that file for scripts/ci_test_report.py.
+    results = os.environ.get("WASMOS_TEST_RESULTS", "")
+    if results:
+        cmd = [
+            sys.executable,
+            os.path.join(REPO_ROOT, "scripts", "unittest_results.py"),
+            "--results",
+            results,
+        ]
+    else:
+        cmd = [sys.executable, "-m", "unittest"]
     label = "cli suite"
     if args.battery:
         names = [b["name"] for b in load_batteries()]

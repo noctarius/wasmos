@@ -235,6 +235,34 @@ WASMOS_TEST_BATTERY=<its battery> ninja -C out/<dir> run-qemu-cli-test
 ninja -C out/<dir> run-qemu-test   # boot gate, always
 ```
 
+## Known flaky tests
+
+A test that fails intermittently for a tracked reason is marked with its issue:
+
+```python
+from qemu_test_framework import flaky
+
+@flaky(issue=424)           # on a test method, or on the whole class
+def test_the_close_button_ends_the_session(self): ...
+```
+
+The marker changes nothing about how the test runs -- no retry, no skip; it
+fails as any test does. CI reads it afterwards:
+
+- The battery step runs the tests through `scripts/unittest_results.py`
+  (selected by `WASMOS_TEST_RESULTS=<file>`), which records every test's
+  outcome and marker as JSON beside unittest's usual output.
+- `scripts/ci_test_report.py` reads that file and decides the job: a marked
+  test's failure is a yellow warning annotation naming its issue and does not
+  fail the job; any other failure is a red error that does; a missing results
+  file, or a failed test step with no failing test recorded (a build or
+  harness breakage), is red too. The job summary lists both kinds.
+
+A marker names an OPEN issue, and goes in the change that fixes that issue.
+It is never a way to quiet a test you have not filed: a new failure gets its
+issue first. Marked failures stay visible on every run, so they are evidence
+for the issue, not noise to ignore.
+
 ## Diagnosing a failure
 
 - Serial output is not always clean; `grep -a` rather than `grep`.
@@ -276,7 +304,9 @@ ninja -C out/<dir> run-qemu-test   # boot gate, always
 
 - `tests/batteries.json` — the manifest; single source for runner and CI
 - `scripts/run_unittest_suite.py` — `--battery`, `--list-batteries`, `--matrix`,
-  `--verify-batteries`
-- `scripts/qemu_test_framework.py` — `QemuSession`, `default_config`
+  `--verify-batteries`; `WASMOS_TEST_RESULTS` for a results file
+- `scripts/unittest_results.py` — the recording runner (JSON results)
+- `scripts/ci_test_report.py` — annotations and the job verdict from results
+- `scripts/qemu_test_framework.py` — `QemuSession`, `default_config`, `flaky`
 - `.github/workflows/ci.yml` — `batteries` job resolves the matrix; `host-tests`
   and `integration-tests` consume it

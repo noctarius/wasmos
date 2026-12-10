@@ -2506,6 +2506,23 @@ m3ApiRawFunction(wasmos_pci_config_write) {
     m3ApiReturn(0);
 }
 
+/* hostcalls.yaml `pci_config_write_width`: pci_config_write's checks on the
+ * dword holding `reg`, then the width and its alignment. */
+m3ApiRawFunction(wasmos_pci_config_write_width) {
+    m3ApiReturnType(int32_t) m3ApiGetArg(int32_t, bdf) m3ApiGetArg(int32_t, reg)
+        m3ApiGetArg(int32_t, value) m3ApiGetArg(int32_t, width);
+    if (reg < 0 || reg > 0xFF || (width != 1 && width != 2 && width != 4) ||
+        (reg & (width - 1)) != 0) {
+        m3ApiReturn(WASMOS_INVAL);
+    }
+    int32_t rc = pci_config_guest_check(bdf, reg & 0xFC);
+    if (rc != 0) {
+        m3ApiReturn(rc);
+    }
+    (void)pci_config_write_width((uint16_t)bdf, (uint8_t)reg, (uint32_t)width, (uint32_t)value);
+    m3ApiReturn(0);
+}
+
 /* Write to an absolute x86 I/O port.  `port` must be 0..0xFFFF and the caller must hold the
  * io.port capability for that exact port (allowlist, so a probe-and-skip denial is normal).
  * out8/out16 also reject a `value` that does not fit the width; out32 does not range-check

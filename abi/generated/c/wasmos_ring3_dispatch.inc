@@ -419,6 +419,8 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
             return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
         }
         return warp_acpi_rsdp_phys((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_PCI_CONFIG_WRITE_WIDTH:
+        return warp_pci_config_write_width((uint32_t)arg(0), (uint32_t)arg(1), (uint32_t)arg(2), (uint32_t)arg(3), reinterpret_cast<void*>(arg(4)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

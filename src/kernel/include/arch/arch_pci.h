@@ -13,3 +13,10 @@
  * or write the wrong register. */
 uint32_t arch_pci_cfg_read32(uint16_t bdf, uint8_t reg);
 void arch_pci_cfg_write32(uint16_t bdf, uint8_t reg, uint32_t value);
+
+/* Write the low `width` bytes (1, 2 or 4) of `value` at `reg`, which the
+ * caller has aligned to `width`, as ONE access of that width, so the other
+ * bytes of the dword are not written: a status register beside a control
+ * register holds write-1-to-clear bits a rewrite would clear. Serialised by
+ * the caller like the 32-bit pair. */
+void arch_pci_cfg_write(uint16_t bdf, uint8_t reg, uint32_t width, uint32_t value);

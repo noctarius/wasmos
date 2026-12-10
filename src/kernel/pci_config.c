@@ -73,6 +73,16 @@ void pci_config_write32(uint16_t bdf, uint8_t reg, uint32_t value) {
     ksync_spinlock_unlock(&g_pci_config_lock);
 }
 
+int pci_config_write_width(uint16_t bdf, uint8_t reg, uint32_t width, uint32_t value) {
+    if ((width != 1u && width != 2u && width != 4u) || (reg & (width - 1u)) != 0u) {
+        return -1;
+    }
+    ksync_spinlock_lock(&g_pci_config_lock);
+    arch_pci_cfg_write(bdf, reg, width, value);
+    ksync_spinlock_unlock(&g_pci_config_lock);
+    return 0;
+}
+
 /* Clears `enable` in the 16-bit message control word at cap + 2, keeping the
  * capability header in the low half. */
 static void pci_cap_control_clear(uint16_t bdf, uint8_t cap, uint32_t enable) {

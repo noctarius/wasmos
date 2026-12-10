@@ -513,8 +513,9 @@ int capability_io_port_allowed(uint32_t context_id, uint16_t port) {
 
 /* Ports AML can never reach through acpi.opregion: the interrupt and timer
  * hardware the kernel drives -- the 8259 PICs, the PIT, the ELCR -- and the PCI
- * configuration mechanism, whose address/data pair only pci_config_read and
- * pci_config_write may drive, serialised (docs/architecture/10,
+ * configuration mechanism, whose address/data pair only pci_config_read,
+ * pci_config_write and pci_config_write_width may drive, serialised
+ * (docs/architecture/10,
  * "CAP_ACPI_OPREGION"). Inclusive ranges. */
 static const struct {
     uint16_t first;

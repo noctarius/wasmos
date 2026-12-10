@@ -1035,3 +1035,13 @@ pub extern "wasmos" fn xfer_buffer_unmap_borrow(a0: i32) callconv(.c) i32;
 /// WASMOS_ERR_KERNEL_BAD_POINTER when `out` lies outside the caller's
 /// linear memory.
 pub extern "wasmos" fn acpi_rsdp_phys(a0: i32) callconv(.c) i32;
+/// Write the low `width` bytes (1, 2 or 4) of `value` at register `reg` of
+/// PCI function `bdf` as one access of that width, under the same
+/// serialisation as pci_config_write. The other bytes of the dword are not
+/// written, so a byte or word write leaves write-1-to-clear bits beside it
+/// (a status register next to a control register) untouched, which a
+/// read-modify-write of the dword would clear. Requires the pci.config
+/// capability. Returns 0, WASMOS_ERR_KERNEL_NOT_AUTHORIZED, or WASMOS_INVAL
+/// for a bdf above 0xFFFF, a width other than 1, 2 or 4, or a register above
+/// 0xFF or not aligned to `width`.
+pub extern "wasmos" fn pci_config_write_width(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;

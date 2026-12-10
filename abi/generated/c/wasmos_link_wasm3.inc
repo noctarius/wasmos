@@ -186,4 +186,5 @@ static const wasmos_w3_out_range_t wasmos_w3_outs_acpi_rsdp_phys[] = {{0u, WASMO
     X("wasmos", "xfer_buffer_lent_borrow", "i(iii)", wasmos_xfer_buffer_lent_borrow, 0, 0u) \
     X("wasmos", "xfer_buffer_map_borrow", "i(ii)", wasmos_xfer_buffer_map_borrow, 0, 0u) \
     X("wasmos", "xfer_buffer_unmap_borrow", "i(i)", wasmos_xfer_buffer_unmap_borrow, 0, 0u) \
-    X("wasmos", "acpi_rsdp_phys", "i(*)", wasmos_acpi_rsdp_phys, wasmos_w3_outs_acpi_rsdp_phys, 1u)
+    X("wasmos", "acpi_rsdp_phys", "i(*)", wasmos_acpi_rsdp_phys, wasmos_w3_outs_acpi_rsdp_phys, 1u) \
+    X("wasmos", "pci_config_write_width", "i(iiii)", wasmos_pci_config_write_width, 0, 0u)

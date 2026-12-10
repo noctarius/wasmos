@@ -22,3 +22,17 @@ void arch_pci_cfg_write32(uint16_t bdf, uint8_t reg, uint32_t value) {
     outl((uint16_t)PCI_CFG_ADDR_PORT, pci_cfg_address(bdf, reg));
     outl((uint16_t)PCI_CFG_DATA_PORT, value);
 }
+
+/* The data port has a byte lane per byte of the latched dword: 0xCFC + n
+ * reaches byte n, so a narrow access there writes exactly its bytes. */
+void arch_pci_cfg_write(uint16_t bdf, uint8_t reg, uint32_t width, uint32_t value) {
+    uint16_t lane = (uint16_t)(PCI_CFG_DATA_PORT + (reg & 3u));
+    outl((uint16_t)PCI_CFG_ADDR_PORT, pci_cfg_address(bdf, reg));
+    if (width == 1u) {
+        outb(lane, (uint8_t)value);
+    } else if (width == 2u) {
+        outw(lane, (uint16_t)value);
+    } else {
+        outl((uint16_t)PCI_CFG_DATA_PORT, value);
+    }
+}

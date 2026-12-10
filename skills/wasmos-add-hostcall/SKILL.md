@@ -59,11 +59,12 @@ still hand-written under `src/libc`/`src/libsys` against IDL drift.
 
 ## Step 1: Add the entry to `abi/hostcalls.yaml`
 
-Append the entry with the **next free id** — the id space is append-only and must
-stay dense (`0..N-1`). It is the ring-3 syscall number (`RAX = 0x100 + id`) **and**
-the AOT rebind index (position == id in both WARP tables), so you must never
-reorder or renumber existing ids or leave a gap. To retire a host call, replace
-its entry with `{ id: N, reserved: true }` (keeps the slot; never delete it).
+Append the entry at the **end of the list**. Ids are not written in the IDL: the
+generator numbers entries by position, which is the ring-3 syscall number
+(`RAX = 0x100 + id`) **and** the AOT rebind index in both WARP tables. Never
+insert in the middle or reorder -- that renumbers every later call. Removing an
+entry shifts everything after it, a whole-world change (see the header of
+`abi/hostcalls.yaml` for the rules).
 
 Any change to the table -- an added, retired or re-signatured entry -- changes
 `WASMOS_HOSTCALL_ABI_TAG` (`wasmos_hostcall_ids.h`, a hash of the AOT table).
@@ -73,8 +74,7 @@ bytecode instead (`AOT binary compiled against another host-call table`). That
 is the intended outcome, not a regression to work around.
 
 ```yaml
-  - name: my_call
-    id: 117            # HC_COUNT was 117 → next free id
+  - name: my_call       # appended last; its id is its position
     returns: status    # status (0/named-negative rc) | value (datum, -1 err) | void
     doc: |             # emitted as a comment into every language stub — REQUIRED
       One-line-or-more description: what it does, the params' roles, and the
@@ -106,7 +106,7 @@ Notes:
   documentation emitted into all five language stubs; do not duplicate it in api.h.
 - `module` defaults to `wasmos`; set `env` or `wasi_snapshot_preview1` for those.
 - `runtimes` defaults to `[warp, wasm3]`; set `[warp]` for a WARP-only call.
-- Alias of an existing call: `{ name: my_alias, id: 118, alias_of: my_call }`.
+- Alias of an existing call: `{ name: my_alias, alias_of: my_call }` (it takes a position like any entry).
 - `c_type:` on a param overrides the C client stub's type (default `int32_t`);
   use it to keep an ergonomic typed signature — `const char*`, `uint64_t*`, or a
   struct pointer whose typedef `api.h` declares before the generated `#include`
@@ -197,7 +197,7 @@ markers and commit the IDL + regenerated files + wrapper bodies together.
 ## Guardrails
 
 - Never hand-edit `abi/generated/c/*` — regenerate from `abi/hostcalls.yaml`.
-- Never reorder/renumber/gap the id space; append only, `reserved: true` to retire.
+- Never reorder the list: ids are positions. Append new calls; a removal renumbers everything after it.
 - Never modify `libs/warp` or `libs/wasm3`.
 - The error/status vocabulary has its own IDL (`abi/errors.yaml`,
   `scripts/gen_abi_errors.py`); use `wasmos_status_t` / packed domain codes for

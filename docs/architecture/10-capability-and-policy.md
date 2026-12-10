@@ -96,7 +96,8 @@ receives every tty's output and the kernel log, and its registrant owns the cons
 
 `CAP_SPAWN_GRANT` and `CAP_SVC_CONTROL` gate requests rather than hardware;
 see "Requester Checks" below. `CAP_PCI_CONFIG` gates the
-`pci_config_read` / `pci_config_write` host calls; pci-bus declares it, and
+`pci_config_read` / `pci_config_write` / `pci_config_write_width` host calls;
+pci-bus declares it, and
 acpi-bus, whose AML evaluation reads and writes PCI_Config operation regions
 ([Device Manager](16-device-manager-and-bus-enumeration.md)).
 Without it, a process may still READ the config space of the one function it
@@ -124,7 +125,8 @@ evaluation can cover it. Its holder may use `io_in*` / `io_out*` on any port
 except the deny-list, which the kernel evaluates on every access:
 
 - `0xCF8`-`0xCFF`, the PCI configuration mechanism; configuration access goes
-  through `pci_config_read` / `pci_config_write`, which serialise it;
+  through `pci_config_read` / `pci_config_write` / `pci_config_write_width`,
+  which serialise it;
 - `0x20`-`0x21` and `0xA0`-`0xA1` (the 8259 PICs), `0x40`-`0x43` (the PIT),
   `0x4D0`-`0x4D1` (the ELCR): interrupt and timer hardware the kernel drives;
 - every port inside an I/O region currently granted to another process, so AML
@@ -430,8 +432,10 @@ sent, ends the driver after it resets the device: the function cannot be
 armed, and the supervisor's restart is the retry.
 
 Config space is reached through the kernel only: `pci_config_read` /
-`pci_config_write` (`pci.config`) hold the same lock as the quiesce across the
-0xCF8/0xCFC address/data pair.
+`pci_config_write` / `pci_config_write_width` (`pci.config`) hold the same lock
+as the quiesce across the 0xCF8/0xCFC address/data pair. They do not apply the
+ownership rule below, so a holder of `pci.config` -- acpi-bus running AML --
+can write a function a driver owns or one the reap retired (TODO(#489)).
 
 A function is *unmanaged* until a spawn profile names it, *owned* by that
 process while it lives, and *retired* once its reap has quiesced it, until a

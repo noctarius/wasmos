@@ -48,6 +48,8 @@ float midi_sqrtf(float x) {
 #define RATE 48000u
 #define PAN_FLUTE 75
 #define FRAMES_PER_TICK 50u
+/* Not M_PI: strict C11 (glibc) does not declare it. */
+#define PI 3.14159265358979323846
 
 static int g_failures;
 
@@ -158,7 +160,7 @@ static int peak(const short* pcm, size_t from, size_t to) {
 
 /* The left channel's energy at `hz` over [from, to) (Goertzel). */
 static double energy_at(const short* pcm, size_t from, size_t to, double hz) {
-    double k = 2.0 * cos(2.0 * M_PI * hz / RATE), s1 = 0, s2 = 0;
+    double k = 2.0 * cos(2.0 * PI * hz / RATE), s1 = 0, s2 = 0;
     for (size_t i = from; i < to; ++i) {
         double s0 = pcm[2 * i] + k * s1 - s2;
         s2 = s1;

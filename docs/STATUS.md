@@ -920,6 +920,14 @@ linked feature documents for rationale and rollout plans.
   a defect WARP cannot show: a driver whose entry export declares parameters
   starts under WARP and dies under wasm3, which validates entry arity — see the
   entry-arity rule in `architecture/13` *Language ABI*.
+- CI tells a broken test from a known flaky one. Each battery job runs its tests
+  through `scripts/unittest_results.py` (`WASMOS_TEST_RESULTS`), which writes
+  every outcome as JSON, and `scripts/ci_test_report.py` decides the job from
+  it: a failure of a test marked `@flaky(issue=N)` (`qemu_test_framework`) is a
+  yellow warning naming its issue and does not fail the job; any other failure,
+  a missing results file, or a failed run with nothing recorded is red. The
+  marker changes nothing about how a test runs; see
+  `skills/wasmos-integration-test`, "Known flaky tests".
 - Target architecture is a Kconfig choice (`WASMOS_ARCH_X86_64` /
   `WASMOS_ARCH_AARCH64`); `ARCHES` in `scripts/buildgen/toolchains.py` holds
   every per-architecture build and QEMU value. aarch64

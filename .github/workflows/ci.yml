@@ -261,8 +261,21 @@ jobs:
             libs/monocypher/src/monocypher.c \
             libs/monocypher/src/optional/monocypher-ed25519.c \
             $(python3 scripts/buildgen/mbedtls_modules.py packer)
+      # The step's outcome is not the job's: the report below decides, from
+      # the results file, whether a failure is a broken test (red) or a known
+      # flaky one (a warning on its issue).
       - name: Run battery (${{ matrix.battery }})
+        id: battery
+        continue-on-error: true
+        env:
+          WASMOS_TEST_RESULTS: ${{ runner.temp }}/results.json
         run: python3 scripts/run_unittest_suite.py --battery "${{ matrix.battery }}"
+
+      - name: Report tests (${{ matrix.battery }})
+        if: ${{ !cancelled() && steps.battery.outcome != 'skipped' }}
+        run: |
+          python3 scripts/ci_test_report.py --results "$RUNNER_TEMP/results.json" \
+            --step-outcome "${{ steps.battery.outcome }}" --label "${{ matrix.battery }} (host)"
 
   # Every battery runs under EVERY wasm runtime. The two are different enough to
   # break independently -- wasm3 interprets and runs in-kernel, WARP JITs to
@@ -405,22 +418,35 @@ jobs:
       # WASMOS_TEST_BATTERY selects the battery inside the existing target, so
       # the ESP staging and QEMU wiring stay in one place rather than being
       # duplicated per battery.
-      # Teed so the next step can assert what actually booted. pipefail is set
+      # Teed so a later step can assert what actually booted. pipefail is set
       # explicitly because the default shell here is `bash -e` without it, and
-      # tee would otherwise swallow a battery failure.
+      # tee would otherwise swallow a battery failure. The step's outcome is
+      # not the job's: "Report tests" decides, from the results file, whether
+      # a failure is a broken test (red) or a known flaky one (a warning on its
+      # issue).
       - name: Run battery (${{ matrix.battery }}, ${{ matrix.runtime }})
+        id: battery
+        continue-on-error: true
         env:
           WASMOS_TEST_BATTERY: ${{ matrix.battery }}
           WASMOS_TEST_EVIDENCE: ${{ runner.temp }}/evidence
+          WASMOS_TEST_RESULTS: ${{ runner.temp }}/results.json
         run: |
           set -o pipefail
           ulimit -c unlimited
           ninja -C out/build run-qemu-cli-test 2>&1 | tee "$RUNNER_TEMP/battery.log"
 
+      - name: Report tests (${{ matrix.battery }}, ${{ matrix.runtime }})
+        if: ${{ !cancelled() && steps.battery.outcome != 'skipped' }}
+        run: |
+          python3 scripts/ci_test_report.py --results "$RUNNER_TEMP/results.json" \
+            --step-outcome "${{ steps.battery.outcome }}" \
+            --label "${{ matrix.battery }} (${{ matrix.runtime }})"
+
       # A test that fails on something only a picture shows (a screendump of
       # the desktop) leaves it in WASMOS_TEST_EVIDENCE.
       - name: Upload test evidence
-        if: failure()
+        if: always() && steps.battery.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: test-evidence-${{ matrix.battery }}-${{ matrix.runtime }}
@@ -455,6 +481,9 @@ jobs:
               "$(command -v "$QEMU_BIN")" "$core" 2>&1 | tee "$core.bt.txt"
             zstd -q -T0 --rm "$core"
           done
+          # A crash of the emulator fails the job whatever the tests' verdict:
+          # it is never a test's known flake.
+          exit 1
 
       - name: Upload QEMU crash evidence
         if: always()

@@ -64,8 +64,9 @@ uint32_t Common::getArithArity(OPCode const opcode) VB_NOEXCEPT {
              (static_cast<uint32_t>(opcode) <= static_cast<uint32_t>(OPCode::I64_LOAD32_U))) {
     return 1_U32;
   } else {
-    assert(opcode >= OPCode::I32_EQZ && opcode <= OPCode::I64_EXTEND32_S);
-    return (getArithArgs(opcode).arg1Type == MachineType::INVALID) ? 1_U32 : 2_U32;
+    OPCode const typeOpcode{arithTypeOpcode(opcode)};
+    assert(typeOpcode >= OPCode::I32_EQZ && typeOpcode <= OPCode::I64_EXTEND32_S);
+    return (getArithArgs(typeOpcode).arg1Type == MachineType::INVALID) ? 1_U32 : 2_U32;
   }
 }
 

@@ -387,13 +387,15 @@ the packed `(domain, code)` values single-sourced in `abi/errors.yaml` (see
 exactly the ambiguity that model removes. `wasmos/abi/wasmos_status.h` is the
 header that answers "what went wrong".
 
-Every guest is compiled with `-mno-nontrapping-fptoint`: clang's default wasm CPU
-turns on the saturating float-to-int conversions (`0xFC 0x00..0x07`), which WARP
-does not implement, so a module containing one would not compile when spawned.
-Without the feature clang emits the trapping `i32/i64.trunc` forms both runtimes
-execute; C leaves an out-of-range conversion undefined, and a trap is one of its
-permitted outcomes. The flag is set in both `scripts/sdk/wasmos-clang` and the
-wasm32 profile of `scripts/buildgen/toolchains.py`.
+Every C guest is compiled with `-mno-nontrapping-fptoint`, so a float-to-int
+conversion is the trapping `i32/i64.trunc` form rather than the saturating
+`0xFC 0x00..0x07` one clang's default wasm CPU emits. Both runtimes execute both
+forms (WARP's saturating forms are a sanctioned patch, AGENTS.md); the trapping
+one is chosen because C leaves an out-of-range conversion undefined, and a trap
+surfaces that bug where saturation would hide it. The flag is set in both
+`scripts/sdk/wasmos-clang` and the wasm32 profile of
+`scripts/buildgen/toolchains.py`. Zig, Rust and TinyGo guests keep their
+toolchains' default, the saturating forms.
 
 There is also no `libclang_rt.builtins-wasm32.a`, and the gap is narrower than a
 freestanding target usually implies. WebAssembly has native i64 divide, remainder

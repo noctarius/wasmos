@@ -502,12 +502,11 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         # ordered CPU. Atomic read-modify-write ops are NOT executed by either
         # runtime; a module that emits one fails to compile when spawned.
         "-matomics",
-        # The saturating float-to-int conversions (0xFC 0x00..0x07) are on in
-        # clang's default wasm CPU but WARP does not implement them, so a guest
-        # that converts a float to an integer would not compile when spawned.
-        # Without the feature clang emits the trapping i32/i64.trunc forms,
-        # which both runtimes execute; C leaves an out-of-range conversion
-        # undefined, so trapping on one is a permitted outcome.
+        # Without the saturating float-to-int conversions (0xFC 0x00..0x07,
+        # on in clang's default wasm CPU) clang emits the trapping
+        # i32/i64.trunc forms. Both runtimes execute both; the trapping form
+        # is chosen because C leaves an out-of-range conversion undefined, and
+        # a trap surfaces that bug where saturation would hide it.
         "-mno-nontrapping-fptoint",
         "-nostdlib",
         "-ffreestanding",

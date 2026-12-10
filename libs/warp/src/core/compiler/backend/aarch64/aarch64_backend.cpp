@@ -3889,6 +3889,23 @@ StackElement Backend::emitDeferredAction(OPCode const opcode, StackElement *cons
       return result;
     }
 
+    case OPCode::I32_TRUNC_SAT_F32_S:
+    case OPCode::I32_TRUNC_SAT_F32_U:
+    case OPCode::I32_TRUNC_SAT_F64_S:
+    case OPCode::I32_TRUNC_SAT_F64_U:
+    case OPCode::I64_TRUNC_SAT_F32_S:
+    case OPCode::I64_TRUNC_SAT_F32_U:
+    case OPCode::I64_TRUNC_SAT_F64_S:
+    case OPCode::I64_TRUNC_SAT_F64_U: {
+      uint32_t const index{static_cast<uint32_t>(opcode) - static_cast<uint32_t>(OPCode::I32_TRUNC_SAT_F32_S)};
+      // coverity[autosar_cpp14_a8_5_2_violation]
+      constexpr auto isSigned = make_array(true, false, true, false, true, false, true, false);
+      // coverity[autosar_cpp14_a8_5_2_violation]
+      constexpr auto srcIs64 = make_array(false, false, true, true, false, false, true, true);
+      StackElement const result{emitInstrsTruncFloatToInt(arg0Ptr, targetHint, isSigned[index], srcIs64[index], index >= 4U, true)};
+      return result;
+    }
+
     case OPCode::F32_CONVERT_I32_S:
     case OPCode::F32_CONVERT_I32_U:
     case OPCode::F32_CONVERT_I64_S:
@@ -3979,13 +3996,30 @@ StackElement Backend::emitDeferredAction(OPCode const opcode, StackElement *cons
 }
 
 StackElement Backend::emitInstrsTruncFloatToInt(StackElement *const argPtr, StackElement const *const targetHint, bool const isSigned,
-                                                bool const srcIs64, bool const dstIs64) {
+                                                bool const srcIs64, bool const dstIs64, bool const saturating) {
   MachineType const srcType{srcIs64 ? MachineType::F64 : MachineType::F32};
   MachineType const dstType{dstIs64 ? MachineType::I64 : MachineType::I32};
+
+  // coverity[autosar_cpp14_a8_5_2_violation]
+  constexpr auto ops = make_array(make_array(make_array(FCVTZS_xD_dN /* dst64 */, FCVTZS_wD_dN /* dst32 */), // signed, src64
+                                             make_array(FCVTZS_xD_sN /* dst64 */, FCVTZS_wD_sN /* dst32 */)  // signed, src32
+                                             ),
+                                  make_array(make_array(FCVTZU_xD_dN /* dst64 */, FCVTZU_wD_dN /* dst32 */), // unsigned, src64
+                                             make_array(FCVTZU_xD_sN /* dst64 */, FCVTZU_wD_sN /* dst32 */)  // unsigned, src32
+                                             ));
+  const AbstrInstr &op{ops[isSigned ? 0 : 1][srcIs64 ? 0 : 1][dstIs64 ? 0 : 1]};
 
   RegAllocTracker regAllocTracker{};
   REG const argReg{common_.liftToRegInPlaceProt(*argPtr, false, regAllocTracker).reg};
   RegElement const gpOutRegElem{common_.reqScratchRegProt(dstType, targetHint, regAllocTracker, false)};
+
+  if (saturating) {
+    // FCVTZS/FCVTZU round toward zero, saturate out-of-range values to the destination's limits and convert NaN to 0
+    // (Arm ARM, FPToFixed), which is exactly trunc_sat; no range check is needed.
+    as_.INSTR(op).setD(gpOutRegElem.reg).setN(argReg)();
+    return gpOutRegElem.elem;
+  }
+
   REG const fHelperReg{common_.reqScratchRegProt(srcType, targetHint, regAllocTracker, false).reg};
 
   FloatTruncLimitsExcl::RawLimits const rawLimits{FloatTruncLimitsExcl::getRawLimits(isSigned, srcIs64, dstIs64)};
@@ -4002,15 +4036,6 @@ StackElement Backend::emitInstrsTruncFloatToInt(StackElement *const argPtr, Stac
   as_.TRAP(TrapCode::TRUNC_OVERFLOW); //   TRAP
   minRelPatchObj.linkToHere();
 
-  // coverity[autosar_cpp14_a8_5_2_violation]
-  constexpr auto ops = make_array(make_array(make_array(FCVTZS_xD_dN /* dst64 */, FCVTZS_wD_dN /* dst32 */), // signed, src64
-                                             make_array(FCVTZS_xD_sN /* dst64 */, FCVTZS_wD_sN /* dst32 */)  // signed, src32
-                                             ),
-                                  make_array(make_array(FCVTZU_xD_dN /* dst64 */, FCVTZU_wD_dN /* dst32 */), // unsigned, src64
-                                             make_array(FCVTZU_xD_sN /* dst64 */, FCVTZU_wD_sN /* dst32 */)  // unsigned, src32
-                                             ));
-
-  const AbstrInstr &op{ops[isSigned ? 0 : 1][srcIs64 ? 0 : 1][dstIs64 ? 0 : 1]};
   as_.INSTR(op).setD(gpOutRegElem.reg).setN(argReg)();
   return gpOutRegElem.elem;
 }

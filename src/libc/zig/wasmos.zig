@@ -898,10 +898,8 @@ pub const fs = struct {
 // arithmetic — no allocator.
 // ---------------------------------------------------------------------------
 pub const strconv = struct {
-    /// Convert a f64 value in [0.0, 9.0] to a u8 digit using only f64
-    /// comparisons.  @intFromFloat generates i32.trunc_sat_f64_u which is
-    /// NOT implemented in WARP's JIT (FeatureNotSupportedException).  The
-    /// comparison chain uses only f64.lt (WASM MVP) and no trunc_sat.
+    /// Convert a f64 value in [0.0, 9.0] to a u8 digit with f64 comparisons
+    /// alone: a chain of f64.lt, no float-to-int conversion.
     inline fn f64Digit(v: f64) u8 {
         if (v < 1.0) return 0;
         if (v < 2.0) return 1;
@@ -977,7 +975,7 @@ pub const strconv = struct {
         while (d < 8 and pos < buf.len) : (d += 1) {
             frac *= 10.0;
             const t = @trunc(frac);
-            const dv = f64Digit(t); // f64Digit avoids trunc_sat
+            const dv = f64Digit(t);
             buf[pos] = '0' + dv;
             pos += 1;
             frac = frac - t; // manual subtraction avoids @mod / fmod

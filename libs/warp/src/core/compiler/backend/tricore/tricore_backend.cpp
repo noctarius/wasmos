@@ -3952,6 +3952,18 @@ StackElement Backend::emitDeferredAction(OPCode const opcode, StackElement *cons
       return prep.dest.elem;
     }
 
+    case OPCode::I32_TRUNC_SAT_F32_S:
+    case OPCode::I32_TRUNC_SAT_F32_U:
+    case OPCode::I32_TRUNC_SAT_F64_S:
+    case OPCode::I32_TRUNC_SAT_F64_U:
+    case OPCode::I64_TRUNC_SAT_F32_S:
+    case OPCode::I64_TRUNC_SAT_F32_U:
+    case OPCode::I64_TRUNC_SAT_F64_S:
+    case OPCode::I64_TRUNC_SAT_F64_U: {
+      // Saturating conversions are implemented by the x86_64 and AArch64 backends only.
+      throw FeatureNotSupportedException(ErrorCode::Non_trapping_float_to_int_conversions_not_implemented);
+    }
+
     case OPCode::I32_TRUNC_F32_S:
     case OPCode::I32_TRUNC_F32_U: {
       Assembler::PreparedArgs const prep{as_.loadArgsToRegsAndPrepDest(MachineType::I32, arg0Ptr, nullptr, targetHint)};

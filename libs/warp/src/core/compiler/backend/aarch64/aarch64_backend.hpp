@@ -855,9 +855,10 @@ private:
   /// @param isSigned Whether the target int is signed
   /// @param srcIs64 Whether the source float is 64-bit
   /// @param dstIs64 Whether the target int is 64-bit
+  /// @param saturating Whether out-of-range values saturate and NaN gives 0 (trunc_sat) instead of trapping (trunc)
   /// @return StackElement that contains the result
   StackElement emitInstrsTruncFloatToInt(StackElement *const argPtr, StackElement const *const targetHint, bool const isSigned, bool const srcIs64,
-                                         bool const dstIs64);
+                                         bool const dstIs64, bool const saturating = false);
 
   ///
   /// @brief Emit instruction sequence for copysign Wasm instructions

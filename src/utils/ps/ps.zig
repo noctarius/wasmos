@@ -53,6 +53,10 @@ var g_names: [][32]u8 = &.{};
 var g_stats: []ProcStats = &.{};
 var g_visited: []bool = &.{};
 var g_out_buf: [4096]u8 = undefined;
+// One formatted line. Global, not a local of print: print inlines into the
+// recursive printTreeNode, and a 512-byte local per frame would overflow the
+// 8 KiB shadow stack on a deep process tree.
+var g_line: [512]u8 = undefined;
 
 /// Output assembled in a fixed buffer and written out whenever the next piece
 /// does not fit, so a listing of any length is written whole.
@@ -71,8 +75,7 @@ const OutBuf = struct {
     }
 
     fn print(self: *OutBuf, comptime fmt: []const u8, args: anytype) void {
-        var line: [512]u8 = undefined;
-        const text = std.fmt.bufPrint(&line, fmt, args) catch line[0..];
+        const text = std.fmt.bufPrint(&g_line, fmt, args) catch g_line[0..];
         self.append(text);
     }
 
@@ -187,10 +190,8 @@ pub fn main() u8 {
     });
 
     for (0..count) |i| {
-        // g_parents[i] is a global array entry (low linear address, within user VA range).
-        // Using a local variable here would place it on the Zig shadow stack at ~1MB,
-        // which is outside the kernel's 32KB user VA region and would cause proc_info_stats
-        // to fail the mm_user_range_permitted check.
+        // proc_info_stats writes into the allocator-owned tables, which lie in
+        // committed linear memory the kernel accepts as a user destination.
         g_parents[i] = 0;
         const pid = proc_info_stats(
             @intCast(i),

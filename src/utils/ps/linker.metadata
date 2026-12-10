@@ -11,11 +11,12 @@ native = false
 stack_pages = 8
 heap_pages = 8
 
-# Link-time memory in bytes (docs/toolchain.md). The process tables are sized
-# from proc_count() when ps runs, about 120 bytes a process, so the module
-# grows past its initial memory with the system's process count.
+# Link-time memory in bytes (docs/toolchain.md). The initial page holds the
+# 8 KiB shadow stack and the output buffers; the process tables, sized from
+# proc_count() when ps runs, come from the wasm allocator, which grows memory by
+# one 64 KiB page per size class (about four), whatever the process count.
 [link]
-initial_memory = 262144
+initial_memory = 65536
 max_memory = 1048576
 
 [[capabilities]]

@@ -203,3 +203,21 @@ test "output frames convert to the stream's own frames" {
     const d = mix.Converter.init(mix.FMT_S16LE, 2, 48000);
     try std.testing.expectEqual(@as(u64, 480), mix.streamFrames(480, d.step));
 }
+
+test "position never moves back when a stream resumes after running dry" {
+    // Regression: Copilot review on #477 -- the stream's end jumped across
+    // the gap, so the card advancing read as the stream rewinding: 240
+    // played, then 0.
+    var pos = mix.Position{};
+    pos.record(0, 480);
+    try std.testing.expectEqual(@as(u64, 240), pos.played(240));
+    // Dry for one pass, then back for 240 frames.
+    pos.record(960, 240);
+    try std.testing.expectEqual(@as(u64, 480), pos.played(480));
+    // Inside the gap the card plays nothing of the stream.
+    try std.testing.expectEqual(@as(u64, 480), pos.played(900));
+    // Into the resumed run, and past it.
+    try std.testing.expectEqual(@as(u64, 580), pos.played(1060));
+    try std.testing.expectEqual(@as(u64, 720), pos.played(1200));
+    try std.testing.expectEqual(@as(u64, 720), pos.played(4000));
+}

@@ -173,7 +173,7 @@ The service closes every stream of an endpoint whose owner ends.
 | `PCM_IPC_START_REQ` | service → driver | `arg0` stream id | `RESP` |
 | `PCM_IPC_STOP_REQ` | service → driver | `arg0` stream id | `RESP` |
 | `PCM_IPC_CLOSE_REQ` | service → driver | `arg0` stream id | `RESP` |
-| `PCM_IPC_PERIOD` | driver → service | `arg0` stream id, `arg1` periods played, `arg2` underruns (both free-running) | notification, no answer |
+| `PCM_IPC_PERIOD` | driver → service | `arg0` stream id, `arg1` periods played, `arg2` underruns, `arg3` ring frames played (all free-running) | notification, no answer |
 
 ```c
 typedef struct __attribute__((packed)) {
@@ -228,21 +228,22 @@ and does not hold up any other stream. Underruns are visible, never fatal.
 The service counts **device frames**, every output frame it has written to a
 device stream since it started. Each mix pass writes a run of device frames,
 and a client stream fills a prefix of that run (it contributes until its ring
-runs dry). The service records, per stream, the frames it mixed and the device
-frame just after its last one.
+runs dry). The service records, per stream, its last contiguous run of device
+frames and where the run before it ended.
 
-- The card's **played position** is the device frames written less those in
-  flight: the device ring's fill plus the periods queued on the card while the
-  device stream is started. It never moves back. A device stream that is
-  dropped takes its in-flight frames with it; they count as played.
-- A stream's **frames played** are its mixed frames less those after the
-  played position, converted to the stream's own rate by the resampler's step.
-  The count is exact while the stream contributes without a gap; one that ran
-  dry and resumed within the in-flight window reads short by the gap until the
-  card has played past it. It is free-running and wraps at 2^32.
-- **Latency frames** are the in-flight frames at the stream's rate: how long a
-  frame the service takes now waits before the card plays it. The client adds
-  what its own ring still holds.
+- The card's **played position** advances by the ring frames each
+  `PCM_IPC_PERIOD` reports played. A driver keeps the ring frames of every
+  period it queued, in fill order, and counts a period's frames when the card
+  completes it, so the silence that pads a short period is not counted. Frames
+  that can no longer be played -- taken by a card that was then stopped, or
+  held by a device stream that was dropped -- count as played.
+- A stream's **frames played** are its frames before the played position,
+  converted to the stream's own rate by the resampler's step. The count is
+  exact while at most one gap (the stream ran dry and resumed) lies ahead of
+  the card; it never moves back. It is free-running and wraps at 2^32.
+- **Latency frames** are the frames written but not yet played, at the
+  stream's rate: how long a frame the service takes now waits before the card
+  plays it. The client adds what its own ring still holds.
 
 A media player's clock is `played`; a producer that needs to know when a
 frame it writes now will be heard adds `latency` and its ring's fill.

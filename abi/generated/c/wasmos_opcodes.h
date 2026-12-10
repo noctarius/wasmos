@@ -1652,7 +1652,7 @@ enum {
     PCM_IPC_STOP_REQ = 0x1402,
     /* Close stream arg0; the driver stops reading the device ring. */
     PCM_IPC_CLOSE_REQ = 0x1403,
-    /* Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running. */
+    /* Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, arg3 = frames of the stream's ring played (padding silence excluded), all free-running. */
     PCM_IPC_PERIOD = 0x1440,
     /* arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. */
     PCM_IPC_RESP = 0x1480,

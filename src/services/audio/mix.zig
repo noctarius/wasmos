@@ -182,27 +182,50 @@ pub fn streamFrames(out_frames: u64, step: u32) u64 {
 /// device stream since the service started. A mix pass writes `n` device
 /// frames from device position `start`, and a stream contributes the first
 /// `k <= n` of them (it adds from the pass's start until its ring runs dry).
-/// The stream's frames still unplayed are those after the device's played
-/// position, up to its last contributed frame. That is exact while the stream
-/// contributes without a gap; a stream that ran dry and resumed inside the
-/// in-flight window reads short by the gap until the card has played past it.
+/// The stream's frames form contiguous runs; the last run and the end of the
+/// one before it are kept. Frames in the last run are played as the card
+/// passes them, and every frame before it once the card passes the previous
+/// run's end. That is exact while at most one gap lies ahead of the card;
+/// with more, older frames are counted as the card reaches the previous run's
+/// end. The count never moves back.
 pub const Position = struct {
     /// Output frames of the stream mixed into the device stream.
     mixed: u64 = 0,
     /// The device position just after the stream's last mixed frame.
     end: u64 = 0,
+    /// The last contiguous run: its first device frame, and the stream's
+    /// frames mixed before it.
+    run_start: u64 = 0,
+    run_base: u64 = 0,
+    /// The device position just after the run before the last one.
+    prev_end: u64 = 0,
+    /// The highest count reported.
+    reported: u64 = 0,
 
     /// A pass starting at device position `start` took `frames` of the stream.
     pub fn record(self: *Position, start: u64, frames: u64) void {
         if (frames == 0) return;
+        if (self.mixed == 0 or start != self.end) {
+            self.prev_end = self.end;
+            self.run_start = start;
+            self.run_base = self.mixed;
+        }
         self.mixed += frames;
         self.end = start + frames;
     }
 
     /// Output frames of the stream played once the card has played up to
-    /// device position `played`.
-    pub fn played(self: *const Position, device_played: u64) u64 {
-        if (self.end <= device_played) return self.mixed;
-        return self.mixed -| (self.end - device_played);
+    /// device position `device_played`.
+    pub fn played(self: *Position, device_played: u64) u64 {
+        const now: u64 = if (device_played >= self.end)
+            self.mixed
+        else if (device_played >= self.run_start)
+            self.run_base + (device_played - self.run_start)
+        else if (device_played >= self.prev_end)
+            self.run_base
+        else
+            self.run_base -| (self.prev_end - device_played);
+        if (now > self.reported) self.reported = now;
+        return self.reported;
     }
 };

@@ -435,6 +435,6 @@ endpoint-scoped and may repeat across subsystems.
 | `PCM_IPC_START_REQ` | 0x1401 | req | Start the device playing stream arg0. |
 | `PCM_IPC_STOP_REQ` | 0x1402 | req | Stop the device playing stream arg0. |
 | `PCM_IPC_CLOSE_REQ` | 0x1403 | req | Close stream arg0; the driver stops reading the device ring. |
-| `PCM_IPC_PERIOD` | 0x1440 | notify | Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running. |
+| `PCM_IPC_PERIOD` | 0x1440 | notify | Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, arg3 = frames of the stream's ring played (padding silence excluded), all free-running. |
 | `PCM_IPC_RESP` | 0x1480 | resp | arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes. |
 | `PCM_IPC_ERROR` | 0x14FF | error | arg0 = packed WASMOS_ERR_AUDIO_* code. |

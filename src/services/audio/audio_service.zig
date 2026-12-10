@@ -24,10 +24,11 @@
 //! Position
 //! --------
 //! Device frames are counted from the service's start (`g_written`). Each
-//! stream records which of them it filled (mix.Position); the card's played
-//! position is what was written less what is still in flight -- the device
-//! ring's fill plus the periods queued on the card -- and that in-flight span
-//! is also the latency a POSITION answer reports.
+//! stream records which of them it filled (mix.Position). The card's played
+//! position (`g_card_played`) advances by the ring frames each PCM_IPC_PERIOD
+//! reports played, which leaves out the silence a driver padded a short period
+//! with; the frames between the two are in flight, the latency a POSITION
+//! answer reports.
 //!
 //! Every request is answered without waiting: client requests from state the
 //! service holds (an OPEN that arrives while the device stream is being found
@@ -231,34 +232,43 @@ const Device = struct {
     idle_periods: u32 = 0,
     played: u32 = 0,
     underruns: u32 = 0,
+    /// The driver's free-running count of ring frames played, as last reported.
+    frames_played: u32 = 0,
 };
 
 var g_dev: Device = .{};
 
 /// Device frames mixed since the service started, across every device stream.
 var g_written: u64 = 0;
-/// The card's played position, never moving back.
-var g_played_max: u64 = 0;
+/// Device frames the card has played. Frames that can no longer be played --
+/// taken by a card that was stopped, or held by a device stream that was
+/// dropped -- count as played, so the position moves on past them.
+var g_card_played: u64 = 0;
 
-/// Device frames written but not yet heard: the device ring's fill, plus the
-/// periods queued on the card while it is started. A device stream that is
-/// dropped takes what it held with it, and those frames count as played.
+/// Device frames written but not yet heard.
 fn inFlight() u64 {
-    var frames: u64 = switch (g_dev.state) {
+    return g_written - g_card_played;
+}
+
+/// Device frames the driver has taken from the device ring.
+fn cardTaken() u64 {
+    const in_ring: u64 = switch (g_dev.state) {
         .none, .opening => 0,
         else => g_dev.ring.used() / driver.PCM_FRAME_BYTES,
     };
-    if (g_dev.state == .starting or g_dev.state == .running or g_dev.state == .stopping) {
-        frames += DEVICE_PERIODS * (g_dev.period_bytes / driver.PCM_FRAME_BYTES);
-    }
-    return @min(frames, g_written);
+    return g_written - @min(in_ring, g_written);
 }
 
-/// The device position the card has played up to.
-fn devicePlayed() u64 {
-    const at = g_written - inFlight();
-    if (at > g_played_max) g_played_max = at;
-    return g_played_max;
+/// The card played `frames` more device frames; it cannot have played more
+/// than the driver took.
+fn cardPlayed(frames: u64) void {
+    g_card_played = @min(g_card_played + frames, cardTaken());
+}
+
+/// Everything already taken from the device ring is either played or lost.
+fn cardTookAll() void {
+    const taken = cardTaken();
+    if (taken > g_card_played) g_card_played = taken;
 }
 
 /// The one request on the driver, if any. Its answer is matched in onMessage
@@ -282,6 +292,7 @@ fn deviceRequest(kind: DevRequest, msg_type: i32, a0: i32, a1: i32, a2: i32) boo
 /// waited for it are refused; streams that were draining are dropped, since
 /// nothing will play their tail.
 fn dropDevice() void {
+    g_card_played = g_written;
     if (g_dev.desc_bid > 0) driver.bufferRelease(g_dev.desc_bid);
     if (g_dev.ring_bid > 0) driver.bufferRelease(g_dev.ring_bid);
     g_dev = .{};
@@ -387,6 +398,7 @@ fn stopDevice() void {
 fn onDeviceStopped(msg: *const co.IpcMessage) void {
     _ = msg;
     if (g_dev.state != .stopping) return;
+    cardTookAll();
     g_dev.state = .prepared;
     if (anyStarted()) startDevice();
 }
@@ -521,7 +533,13 @@ fn mixAhead() void {
 }
 
 fn onPeriod(msg: *const co.IpcMessage) void {
-    if (msg.source != g_dev.endpoint or g_dev.state != .running) return;
+    if (msg.source != g_dev.endpoint) return;
+    if (g_dev.state == .starting or g_dev.state == .running or g_dev.state == .stopping) {
+        const count: u32 = @bitCast(msg.arg3);
+        cardPlayed(count -% g_dev.frames_played);
+        g_dev.frames_played = count;
+    }
+    if (g_dev.state != .running) return;
     // Underruns are counted by the driver, never fatal: the card played
     // silence for a period the ring could not fill.
     g_dev.underruns = @bitCast(msg.arg2);
@@ -666,7 +684,7 @@ fn handleSetStreamVolume(msg: *const co.IpcMessage) void {
 /// own ring is not counted: the client knows what it still holds.
 fn handlePosition(msg: *const co.IpcMessage) void {
     const c = ownStream(msg) orelse return;
-    const played = mix.streamFrames(c.position.played(devicePlayed()), c.conv.step);
+    const played = mix.streamFrames(c.position.played(g_card_played), c.conv.step);
     const latency = mix.streamFrames(inFlight(), c.conv.step);
     reply(msg, @bitCast(@as(u32, @truncate(played))), @intCast(@min(latency, 0x7fff_ffff)));
 }

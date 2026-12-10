@@ -1973,6 +1973,6 @@ subsystems:
       - { symbol: PCM_IPC_START_REQ, value: 0x1401, kind: req, doc: "Start the device playing stream arg0." }
       - { symbol: PCM_IPC_STOP_REQ, value: 0x1402, kind: req, doc: "Stop the device playing stream arg0." }
       - { symbol: PCM_IPC_CLOSE_REQ, value: 0x1403, kind: req, doc: "Close stream arg0; the driver stops reading the device ring." }
-      - { symbol: PCM_IPC_PERIOD, value: 0x1440, kind: notify, doc: "Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, both free-running." }
+      - { symbol: PCM_IPC_PERIOD, value: 0x1440, kind: notify, doc: "Driver -> service: the device finished a period of stream arg0. arg1 = periods played, arg2 = underruns, arg3 = frames of the stream's ring played (padding silence excluded), all free-running." }
       - { symbol: PCM_IPC_RESP, value: 0x1480, kind: resp, doc: "arg0 = 0; OPEN adds arg1 = stream id, arg2 = period bytes." }
       - { symbol: PCM_IPC_ERROR, value: 0x14ff, kind: error, doc: "arg0 = packed WASMOS_ERR_AUDIO_* code." }

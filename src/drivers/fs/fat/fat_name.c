@@ -366,6 +366,9 @@ int fat_validate_lfn_name(const char* name, uint32_t* out_len) {
     return fat_utf8_to_utf16(name, NULL, FAT_LFN_MAX, out_len);
 }
 
+/* TODO(#498): a lowercase or mixed-case 8.3 name is stored uppercase with no
+ * LFN and byte 12 left 0, so it lists uppercase afterwards; the keyring's
+ * lowercase <hex>.pem key files are among the names that lose their case. */
 int fat_encode_short_name(const char* name, uint8_t out[11]) {
     uint32_t base_len = 0;
     uint32_t ext_len = 0;

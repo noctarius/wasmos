@@ -272,6 +272,10 @@ int fat_entry_name_from_dirent(fat_lfn_t* lfn, const uint8_t* ent, char* out, ui
         return 0;
     }
 
+    /* TODO(#471): the NT case bits in byte 12 (0x08 base, 0x10 extension
+     * lowercase) are not applied, so a lowercase 8.3 name written by Windows,
+     * macOS or Linux without an LFN reads back uppercase ("apps.pem" as
+     * "APPS.PEM"), and case-sensitive callers such as the keyring miss it. */
     for (uint32_t i = 0; i < 8 && pos + 1 < out_len; ++i) {
         if (ent[i] != ' ') {
             out[pos++] = (char)ent[i];

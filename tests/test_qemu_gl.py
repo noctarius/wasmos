@@ -16,12 +16,14 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from scripts import qemu_gl
 
 _WITH_GL = 'name "virtio-gpu-pci", bus PCI\nname "virtio-gpu-gl-pci", bus PCI, alias "virtio-gpu-gl"\n'
 _WITHOUT_GL = 'name "virtio-gpu-pci", bus PCI, alias "virtio-gpu"\n'
+
+# A pin of the tests' own, so they follow no particular release.
+_PIN = qemu_gl.Pin("https://example.invalid/qemu-gl", "v1.2.3-4", "0" * 64)
 
 
 def _fake_qemu(directory: Path, name: str, device_list: str, rc: int = 0) -> Path:
@@ -45,7 +47,7 @@ class Qemu3dDetectionTest(unittest.TestCase):
 
     def _fetched(self, device_list: str) -> Path:
         """Place a fake build where fetch() unpacks the pinned release."""
-        binary = qemu_gl.local_binary("aarch64", self.cache)
+        binary = qemu_gl.local_binary("aarch64", _PIN, self.cache)
         binary.parent.mkdir(parents=True)
         return _fake_qemu(binary.parent, binary.name, device_list)
 
@@ -67,26 +69,28 @@ class Qemu3dDetectionTest(unittest.TestCase):
     def test_the_trees_qemu_wins_when_it_offers_gl(self) -> None:
         own = str(_fake_qemu(self.tmp, "own", _WITH_GL))
         self._fetched(_WITH_GL)
-        self.assertEqual(qemu_gl.detect_3d(own, "aarch64", self.cache), own)
+        self.assertEqual(qemu_gl.detect_3d(own, "aarch64", _PIN, self.cache), own)
 
     def test_the_fetched_build_stands_in_for_a_qemu_without_gl(self) -> None:
         own = str(_fake_qemu(self.tmp, "own", _WITHOUT_GL))
         fetched = self._fetched(_WITH_GL)
-        self.assertEqual(qemu_gl.detect_3d(own, "aarch64", self.cache), str(fetched))
+        self.assertEqual(
+            qemu_gl.detect_3d(own, "aarch64", _PIN, self.cache), str(fetched)
+        )
 
     def test_nothing_is_found_without_a_gl_qemu(self) -> None:
         own = str(_fake_qemu(self.tmp, "own", _WITHOUT_GL))
-        self.assertEqual(qemu_gl.detect_3d(own, "aarch64", self.cache), "")
+        self.assertEqual(qemu_gl.detect_3d(own, "aarch64", _PIN, self.cache), "")
         self._fetched(_WITHOUT_GL)
-        self.assertEqual(qemu_gl.detect_3d(own, "aarch64", self.cache), "")
+        self.assertEqual(qemu_gl.detect_3d(own, "aarch64", _PIN, self.cache), "")
 
     def test_the_macos_hint_names_the_repository_and_the_fetch_target(self) -> None:
-        text = qemu_gl.hint("aarch64", "/opt/q", "out/a64", host_os="Darwin")
-        self.assertIn(qemu_gl.REPOSITORY, text)
-        self.assertIn(qemu_gl.RELEASE, text)
+        text = qemu_gl.hint("aarch64", "/opt/q", _PIN, "out/a64", host_os="Darwin")
+        self.assertIn(_PIN.repository, text)
+        self.assertIn(_PIN.release, text)
         self.assertIn("ninja -C out/a64 fetch-qemu-gl", text)
         self.assertNotIn(
-            "fetch-qemu-gl", qemu_gl.hint("aarch64", "/opt/q", host_os="Linux")
+            "fetch-qemu-gl", qemu_gl.hint("aarch64", "/opt/q", _PIN, host_os="Linux")
         )
 
 
@@ -112,26 +116,28 @@ class QemuGlFetchTest(unittest.TestCase):
         return buf.getvalue()
 
     def _fetch(self, data: bytes, pinned: str) -> Path:
-        served = self.tmp / "served.tar.xz"
-        served.write_bytes(data)
-        with mock.patch.object(qemu_gl, "URL", served.as_uri()), mock.patch.object(
-            qemu_gl, "SHA256", pinned
-        ):
-            return qemu_gl.fetch(self.cache)
+        """Fetch `data` as the release of a pin whose checksum is `pinned`,
+        served from a directory laid out as the repository's release URLs."""
+        served = self.tmp / "served"
+        pin = qemu_gl.Pin(served.as_uri(), _PIN.release, pinned)
+        asset = served / "releases" / "download" / pin.release / pin.archive
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_bytes(data)
+        return qemu_gl.fetch(pin, self.cache)
 
     def test_an_archive_with_the_pinned_checksum_is_unpacked(self) -> None:
         data = self._archive(
-            {f"{qemu_gl.ARCHIVE_DIR}/bin/qemu-system-aarch64": b"#!/bin/sh\n"}
+            {f"{_PIN.archive_dir}/bin/qemu-system-aarch64": b"#!/bin/sh\n"}
         )
         target = self._fetch(data, hashlib.sha256(data).hexdigest())
         self.assertTrue((target / "bin" / "qemu-system-aarch64").is_file())
 
     def test_an_archive_with_another_checksum_is_refused_and_not_kept(self) -> None:
-        data = self._archive({f"{qemu_gl.ARCHIVE_DIR}/bin/qemu-system-aarch64": b"x"})
+        data = self._archive({f"{_PIN.archive_dir}/bin/qemu-system-aarch64": b"x"})
         with self.assertRaises(RuntimeError):
             self._fetch(data, "0" * 64)
-        self.assertFalse((self.cache / qemu_gl.ARCHIVE).exists())
-        self.assertFalse((self.cache / qemu_gl.ARCHIVE_DIR).exists())
+        self.assertFalse((self.cache / _PIN.archive).exists())
+        self.assertFalse((self.cache / _PIN.archive_dir).exists())
         self.assertEqual(os.listdir(self.cache), [])
 
     # Regression: 2026-12-06-qemu-gl-partial-unpack (Copilot review, #134) -- an
@@ -140,20 +146,20 @@ class QemuGlFetchTest(unittest.TestCase):
     # repair it.
     def test_an_interrupted_unpack_is_redone_by_the_next_fetch(self) -> None:
         data = self._archive(
-            {f"{qemu_gl.ARCHIVE_DIR}/bin/qemu-system-aarch64": b"#!/bin/sh\n"}
+            {f"{_PIN.archive_dir}/bin/qemu-system-aarch64": b"#!/bin/sh\n"}
         )
         pinned = hashlib.sha256(data).hexdigest()
         self._fetch(data, pinned)
-        binary = self.cache / qemu_gl.ARCHIVE_DIR / "bin" / "qemu-system-aarch64"
+        binary = self.cache / _PIN.archive_dir / "bin" / "qemu-system-aarch64"
         # What an interrupted extraction leaves: the directories, not the files.
         binary.unlink()
-        for marker in (self.cache / qemu_gl.ARCHIVE_DIR).glob(".complete*"):
+        for marker in (self.cache / _PIN.archive_dir).glob(".complete*"):
             marker.unlink()
         self._fetch(data, pinned)
         self.assertTrue(binary.is_file(), "a partial unpack was reported ready")
 
     def test_a_member_leaving_the_cache_directory_is_refused(self) -> None:
-        data = self._archive({"../escaped": b"x", f"{qemu_gl.ARCHIVE_DIR}/bin/q": b"x"})
+        data = self._archive({"../escaped": b"x", f"{_PIN.archive_dir}/bin/q": b"x"})
         with self.assertRaises(RuntimeError):
             self._fetch(data, hashlib.sha256(data).hexdigest())
         self.assertFalse((self.tmp / "escaped").exists())

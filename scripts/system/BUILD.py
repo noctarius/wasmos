@@ -611,9 +611,23 @@ def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
     py = tools["python"]
     helper = root / "scripts/qemu_gl.py"
     host_os = tools.get("host-os", "")
+    pin = qemu_gl.pin_from_config(b.cfg)
     b.run_target(
         "fetch-qemu-gl",
-        [[py, helper, "fetch"], [py, root / "configure", out]],
+        [
+            [
+                py,
+                helper,
+                "fetch",
+                "--repository",
+                pin.repository,
+                "--release",
+                pin.release,
+                "--sha256",
+                pin.sha256,
+            ],
+            [py, root / "configure", out],
+        ],
         description="fetch the 3D (virgl) QEMU",
     )
     gl_qemu = tools.get(
@@ -624,7 +638,20 @@ def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
     if not gl_qemu or not gl_display:
         b.run_target(
             "run-qemu-3d",
-            [py, helper, "hint", machine.name, "--qemu", qemu_bin, "--builddir", out],
+            [
+                py,
+                helper,
+                "hint",
+                machine.name,
+                "--qemu",
+                qemu_bin,
+                "--builddir",
+                out,
+                "--repository",
+                pin.repository,
+                "--release",
+                pin.release,
+            ],
             description="QEMU (3D)",
         )
         return
@@ -660,6 +687,55 @@ def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
         # run-qemu's fat:rw: directory does.
         deps.append(image)
     b.run_target("run-qemu-3d", cmd, deps=deps, description="QEMU (3D)")
+
+
+def bochs_targets(b, machine, esp_stamp, smp, memory_mb):
+    """run-bochs, run-bochs-ui and run-bochs-test: the ESP under Bochs, a second
+    x86 implementation. scripts/run_bochs.sh fetches WASMOS_BOCHS_COMMIT from
+    WASMOS_BOCHS_REPO into .cache/bochs on first use, builds it there per commit
+    and CPU count (and again when its configure flags or SDL2's presence
+    change), packs the ESP into an MBR-partitioned FAT16 image under
+    <builddir>/bochs, and boots it. The CPU count and
+    memory are the tree's, as for run-qemu. Bochs interprets every instruction
+    on one host thread, so a boot to the CLI takes minutes; run-bochs-test is a
+    manual portability check and belongs to no battery."""
+    targets = (
+        ("run-bochs", "serial", "Bochs"),
+        ("run-bochs-ui", "ui", "Bochs (display)"),
+        ("run-bochs-test", "test", "Bochs boot test"),
+    )
+    if machine.name != "x86_64":
+        for name, _, description in targets:
+            b.run_target(
+                name,
+                ["sh", "-c", f"echo '{name}: Bochs emulates x86 only' >&2; exit 1"],
+                description=description,
+            )
+        return
+    script = b.root / "scripts/run_bochs.sh"
+    for name, mode, description in targets:
+        b.run_target(
+            name,
+            [
+                script,
+                "--repo",
+                b.cfg.WASMOS_BOCHS_REPO,
+                "--commit",
+                b.cfg.WASMOS_BOCHS_COMMIT,
+                "--mode",
+                mode,
+                "--smp",
+                smp,
+                "--memory",
+                memory_mb,
+                "--esp",
+                b.out / "esp",
+                "--work",
+                b.out / "bochs",
+            ],
+            deps=[esp_stamp],
+            description=description,
+        )
 
 
 def run_targets(b, esp_stamp, images):
@@ -812,6 +888,7 @@ def run_targets(b, esp_stamp, images):
     )
 
     run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images)
+    bochs_targets(b, machine, esp_stamp, smp, b.cfg.WASMOS_QEMU_MEMORY_MB)
 
     # Marker tests a ring-3 test configuration answers (WASMOS_RING3_SMOKE,
     # WASMOS_PM_TEST_HOOKS); run them in such a tree, or through the

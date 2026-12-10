@@ -705,6 +705,59 @@ config WASMOS_QEMU_FULL_GRAB
       x86_64), so the window still takes the pointer only once clicked; an
       absolute pointer needs virtio-tablet support (docs/TASKS.md).
 
+menu "3D QEMU build (run-qemu-3d)"
+
+# The macOS virgl QEMU that fetch-qemu-gl downloads into <repo>/.cache/qemu-gl
+# (scripts/qemu_gl.py) when the tree's QEMU offers no virtio-gpu-gl-pci. Each
+# release unpacks into its own directory, so changing the pin keeps the builds
+# already fetched; configure picks up the one pinned here.
+
+config WASMOS_QEMU_GL_REPOSITORY
+    string "Repository publishing the build"
+    default "https://github.com/Samu-K/macos-qemu-ql"
+    help
+      A GitHub repository whose release vX carries the asset
+      macos-qemu-gl-X-macos-arm64.tar.xz, unpacking to macos-qemu-gl-X/.
+
+config WASMOS_QEMU_GL_RELEASE
+    string "Release tag"
+    default "v11.1.3-1"
+
+config WASMOS_QEMU_GL_SHA256
+    string "SHA-256 of the release archive"
+    default "1ee147f680bacb01a3e251138fc5885b18a688d413d774a12b444bf16d9e429f"
+    help
+      The archive is kept only when its SHA-256 is this value. Take it from
+      the release's .tar.xz.sha256 asset and check it against the downloaded
+      file; change it together with WASMOS_QEMU_GL_RELEASE.
+
+endmenu
+
+endmenu
+
+menu "Emulation (Bochs)"
+    depends on WASMOS_ARCH_X86_64
+
+# run-bochs, run-bochs-ui and run-bochs-test (scripts/run_bochs.sh). Bochs is
+# not vendored: the script fetches this commit into <repo>/.cache/bochs on first
+# use and builds it there. The CPU count and memory are the QEMU ones above.
+
+config WASMOS_BOCHS_REPO
+    string "Bochs git repository"
+    default "https://github.com/bochs-emu/Bochs.git"
+    help
+      Where run_bochs.sh fetches Bochs from. Any repository that holds
+      WASMOS_BOCHS_COMMIT works, a fork included.
+
+config WASMOS_BOCHS_COMMIT
+    string "Bochs commit"
+    default "6433960d02bedd9717c6db8fbf008ca92b1915b8"
+    help
+      The full 40-digit hash of the Bochs commit to build. The hash names the
+      commit's content, so the fetched tree needs no further check; a fetched
+      HEAD that differs is refused. Each commit is fetched and built once and
+      kept in the cache beside the others.
+
 endmenu
 
 menu "Debugging and testing"

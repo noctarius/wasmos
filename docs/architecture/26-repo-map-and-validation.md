@@ -373,7 +373,11 @@ appears on the serial console. In `run-bochs` and `run-bochs-ui`, COM1 is
 served on a loopback socket that the script connects the terminal to: Ctrl-C
 and Ctrl-Z reach the guest, and Ctrl-] ends the session, as does a guest
 poweroff (Bochs exits on an ACPI soft-off). The targets
-exist on x86_64 trees only; on aarch64 they report that Bochs emulates x86 only.
+run on x86_64 WARP trees only: on aarch64 they report that Bochs emulates x86
+only, and on a wasm3 tree that it cannot boot there -- acpi-bus's AML
+evaluation is interpreted inside an interpreted machine, and device-manager
+waits for it before storage, so `/boot` is mounted after init's deadline
+(#476).
 
 Bochs is not vendored. On first use the script fetches the commit named by
 `WASMOS_BOCHS_COMMIT` from `WASMOS_BOCHS_REPO` (Kconfig, menu "Emulation

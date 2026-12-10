@@ -1059,9 +1059,9 @@ linked feature documents for rationale and rollout plans.
   `system/keys/*.pem` read back as `*.PEM`, the keyring registers no key and
   the signed `gfx_smoke` and `calculator` are refused). On the WARP tree,
   COM1 input reaches the CLI (acpi-bus evaluates Bochs' DSDT with uACPI, so the
-  serial driver starts); the wasm3 tree misses init's 60 s `/boot` deadline,
-  because device-manager waits for the interpreted ACPI scan before storage
-  (#476). Interactive sessions end with Ctrl-]. The macOS virgl QEMU
+  serial driver starts). The targets refuse wasm3 trees: there init misses
+  its 60 s `/boot` deadline, because device-manager waits for the interpreted
+  ACPI scan before storage (#476). Interactive sessions end with Ctrl-]. The macOS virgl QEMU
   `fetch-qemu-gl` downloads is pinned in Kconfig the same way
   (`WASMOS_QEMU_GL_RELEASE`, `WASMOS_QEMU_GL_SHA256`).
 

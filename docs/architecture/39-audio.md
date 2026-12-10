@@ -279,11 +279,21 @@ template: entry `async_initialize`, capabilities from `linker.metadata`
 (`dma.buffer`, `irq.route`, `svc.class`, and `mmio.map` or `io.port`), BARs
 from `[[regions]]`.
 
+**Bring-up makes no synchronous request.** `prepare` does only local work --
+probe the startup arguments, allocate DMA memory, reset the card (which stops
+a previous instance's DMA engine, since the kernel's quiesce leaves the card's
+own registers as the dead driver left them) -- and sends the `pci` lookup.
+Each answer drives the next step from the message loop: interrupt setup
+through pci-bus (an MSI-X vector, or the pin routed before pci-bus arms bus
+mastering and INTx), the queues, the class registration, readiness. A driver
+registers `pcm` only once its card can move data.
+
 - **virtio-snd** reuses the virtio-modern transport (`virtio_modern.zig`,
   `vring.zig`). Control requests (`PCM_INFO`, `PCM_SET_PARAMS`,
   `PCM_PREPARE`, `PCM_START`, `PCM_STOP`, `PCM_RELEASE`) go on the controlq.
   Each period is a txq chain: an xfer header naming the stream, the PCM data,
-  then a device-writable status. A used chain is the period event.
+  then a device-writable status. A used chain is the period event. One MSI-X
+  vector serves both queues; without MSI-X the driver takes the pin.
 - **AC'97** programs the PCM-out bus master (NABM + 0x10: BDBAR, CIV, LVI, SR,
   PICB, CR) with a 32-entry BDL over its DMA region. It keeps a power-of-two
   number of period buffers and points entry `e` at buffer `e % periods`, so the

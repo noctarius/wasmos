@@ -43,6 +43,25 @@ class Plain(unittest.TestCase):
         self.fail("lost a key")
 
 
+class Sub(unittest.TestCase):
+    @flaky(issue=424)
+    def test_marked_subtests(self):
+        for i in range(2):
+            with self.subTest(i=i):
+                self.assertEqual(i, 0)
+
+
+@flaky(issue=7)
+class MarkedBase(unittest.TestCase):
+    def test_base_flake(self):
+        self.fail("the base's own flake")
+
+
+class UnmarkedChild(MarkedBase):
+    def test_real_regression(self):
+        self.fail("a real regression")
+
+
 @flaky(issue=460)
 class FlakyClass(unittest.TestCase):
     @classmethod
@@ -105,7 +124,7 @@ class ResultsAndReport(unittest.TestCase):
             }
 
     def test_every_outcome_is_recorded_with_its_marker(self):
-        ran = self.record("test_sample")
+        ran = self.record("test_sample.Plain", "test_sample.FlakyClass")
         self.assertEqual(ran.returncode, 1, ran.stderr)
         # The runner's text output is unittest's own.
         self.assertIn("FAILED", ran.stderr)
@@ -117,7 +136,7 @@ class ResultsAndReport(unittest.TestCase):
         self.assertEqual(got["setUpClass (test_sample.FlakyClass)"], ("error", 460))
 
     def test_a_broken_test_fails_the_run_and_flaky_ones_warn(self):
-        self.record("test_sample")
+        self.record("test_sample.Plain", "test_sample.FlakyClass")
         rep = self.report()
         self.assertEqual(rep.returncode, 1)
         errors = [
@@ -161,6 +180,55 @@ class ResultsAndReport(unittest.TestCase):
         rep = self.report(outcome="failure")
         self.assertEqual(rep.returncode, 1)
         self.assertIn("no failing test recorded", rep.stdout)
+
+    def test_a_class_marker_is_not_inherited(self):
+        """Regression: #499 review -- a class marker was read through the MRO,
+        so an unmarked subclass's real failure was reported as flaky (green)."""
+        self.record("test_sample.MarkedBase", "test_sample.UnmarkedChild")
+        got = self.outcomes()
+        self.assertEqual(got["test_sample.MarkedBase.test_base_flake"], ("failure", 7))
+        self.assertEqual(
+            got["test_sample.UnmarkedChild.test_real_regression"], ("failure", None)
+        )
+        rep = self.report()
+        self.assertEqual(rep.returncode, 1, rep.stdout)
+
+    def test_a_subtest_of_a_marked_test_is_marked(self):
+        """Regression: #499 review -- a subtest failure was looked up on the
+        subtest object, which never carries the marker, so it was always red."""
+        self.record("test_sample.Sub")
+        failed = [
+            (i, issue)
+            for i, (outcome, issue) in self.outcomes().items()
+            if outcome == "failure"
+        ]
+        self.assertEqual(len(failed), 1, failed)
+        self.assertEqual(failed[0][1], 424)
+        self.assertIn("test_marked_subtests", failed[0][0])
+        rep = self.report()
+        self.assertEqual(rep.returncode, 0, rep.stdout)
+        self.assertIn("file=test_sample.py", rep.stdout)
+
+    def test_a_run_of_no_tests_fails_as_unittest_does(self):
+        """Regression: #499 review -- `python -m unittest` exits 5 when no
+        test ran; the recording runner exited 0, so an empty battery was
+        green."""
+        os.mkdir(os.path.join(self.dir, "empty"))
+        ran = run(
+            [
+                sys.executable,
+                RESULTS_SCRIPT,
+                "--results",
+                self.results,
+                "discover",
+                "-s",
+                "empty",
+            ],
+            cwd=self.dir,
+        )
+        self.assertEqual(ran.returncode, 5, ran.stderr)
+        rep = self.report(outcome="failure")
+        self.assertEqual(rep.returncode, 1, rep.stdout)
 
     def test_missing_results_fail(self):
         rep = self.report(

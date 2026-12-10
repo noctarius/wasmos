@@ -31,8 +31,12 @@ FAILED = ("failure", "error", "unexpected_success")
 def test_file(test_id):
     """The source file of a test id ("tests.test_x.Case.method" -> tests/test_x.py),
     or None for an id that names no module of ours."""
-    if " (" in test_id:  # "setUpClass (tests.test_x.Case)"
+    if test_id.startswith(
+        ("setUpClass (", "tearDownClass (", "setUpModule (", "tearDownModule (")
+    ):
         test_id = test_id[test_id.index("(") + 1 : -1]
+    elif " (" in test_id:  # a subtest: "tests.test_x.Case.method (i=1)"
+        test_id = test_id[: test_id.index(" (")]
     parts = test_id.split(".")
     for n in range(len(parts), 0, -1):
         path = os.path.join(*parts[:n]) + ".py"
@@ -48,13 +52,21 @@ def first_line(message):
 
 
 def escape(text):
-    """A workflow-command value: %, CR and LF escaped as the runner expects."""
+    """A workflow-command message: %, CR and LF escaped as the runner expects."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def escape_property(text):
+    """A workflow-command property value (file=, title=): also : and , which
+    would end it."""
+    return escape(text).replace(":", "%3A").replace(",", "%2C")
 
 
 def annotate(level, record, title):
     where = test_file(record["id"])
-    props = f"file={where},title={escape(title)}" if where else f"title={escape(title)}"
+    props = f"title={escape_property(title)}"
+    if where:
+        props = f"file={escape_property(where)}," + props
     body = f"{record['id']}: {first_line(record.get('message', ''))}"
     print(f"::{level} {props}::{escape(body)}")
 
@@ -83,7 +95,7 @@ def report(results_path, step_outcome, label):
         records = results["tests"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(
-            f"::error title={escape('no test results')}::{escape(f'{label}: {results_path}: {exc}')}"
+            f"::error title={escape_property('no test results')}::{escape(f'{label}: {results_path}: {exc}')}"
         )
         return 1
     failed = [r for r in records if r.get("outcome") in FAILED]
@@ -96,11 +108,14 @@ def report(results_path, step_outcome, label):
     summarize(label, flaky, broken, len(records))
     if broken:
         return 1
-    if step_outcome == "failure" and not failed:
+    # The run failed with nothing to show for it: the build, the harness or the
+    # runner broke, or no test ran. The results' own verdict is checked too,
+    # so this does not rest on --step-outcome alone.
+    if (step_outcome == "failure" or results.get("successful") is False) and not failed:
         print(
-            f"::error title={escape('run failed')}::"
+            f"::error title={escape_property('run failed')}::"
             + escape(
-                f"{label}: the test step failed with no failing test recorded (build, harness or runner)"
+                f"{label}: the test step failed with no failing test recorded (build, harness or runner, or no test ran)"
             )
         )
         return 1

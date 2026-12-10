@@ -480,7 +480,7 @@ def flaky(issue: int):
     scripts/ci_test_report.py reports the failure of a marked test as a
     warning on that issue instead of failing the CI job. A marker names an
     open issue; it goes when the issue is fixed."""
-    if not isinstance(issue, int) or issue <= 0:
+    if isinstance(issue, bool) or not isinstance(issue, int) or issue <= 0:
         raise ValueError("flaky() needs the number of the issue that tracks it")
 
     def mark(target):

@@ -272,7 +272,7 @@ jobs:
         run: python3 scripts/run_unittest_suite.py --battery "${{ matrix.battery }}"
 
       - name: Report tests (${{ matrix.battery }})
-        if: always()
+        if: ${{ !cancelled() && steps.battery.outcome != 'skipped' }}
         run: |
           python3 scripts/ci_test_report.py --results "$RUNNER_TEMP/results.json" \
             --step-outcome "${{ steps.battery.outcome }}" --label "${{ matrix.battery }} (host)"
@@ -437,7 +437,7 @@ jobs:
           ninja -C out/build run-qemu-cli-test 2>&1 | tee "$RUNNER_TEMP/battery.log"
 
       - name: Report tests (${{ matrix.battery }}, ${{ matrix.runtime }})
-        if: always()
+        if: ${{ !cancelled() && steps.battery.outcome != 'skipped' }}
         run: |
           python3 scripts/ci_test_report.py --results "$RUNNER_TEMP/results.json" \
             --step-outcome "${{ steps.battery.outcome }}" \
@@ -481,6 +481,9 @@ jobs:
               "$(command -v "$QEMU_BIN")" "$core" 2>&1 | tee "$core.bt.txt"
             zstd -q -T0 --rm "$core"
           done
+          # A crash of the emulator fails the job whatever the tests' verdict:
+          # it is never a test's known flake.
+          exit 1
 
       - name: Upload QEMU crash evidence
         if: always()

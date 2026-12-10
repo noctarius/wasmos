@@ -46,16 +46,24 @@ def _class_of_holder(test):
     return getattr(module, class_name, None) if module else None
 
 
+def _class_marker(cls):
+    """The marker the class itself carries. A subclass does not inherit its
+    base's marker: the subclass's tests are other tests, and an unmarked one
+    that fails is broken, not flaky."""
+    return vars(cls).get(FLAKY_ATTR) if isinstance(cls, type) else None
+
+
 def flaky_issue(test):
-    """The issue number `test` (or its class) is marked flaky with, or None."""
+    """The issue number `test` (or its own class) is marked flaky with, or
+    None. A subtest carries its test's marker."""
+    test = getattr(test, "test_case", test)
     if isinstance(test, unittest.TestCase):
         method = getattr(test, test._testMethodName, None)
         issue = getattr(method, FLAKY_ATTR, None)
         if issue is None:
-            issue = getattr(type(test), FLAKY_ATTR, None)
+            issue = _class_marker(type(test))
         return issue
-    cls = _class_of_holder(test)
-    return getattr(cls, FLAKY_ATTR, None) if cls is not None else None
+    return _class_marker(_class_of_holder(test))
 
 
 class RecordingResult(unittest.TextTestResult):
@@ -66,12 +74,17 @@ class RecordingResult(unittest.TextTestResult):
         self.records = []
         self._started = {}
 
+    def stopTest(self, test):
+        self._started.pop(test.id(), None)
+        super().stopTest(test)
+
     def startTest(self, test):
         self._started[test.id()] = time.monotonic()
         super().startTest(test)
 
     def _record(self, test, outcome, err=None, reason=None):
-        started = self._started.pop(test.id(), None)
+        # A subtest is timed with the test it belongs to.
+        started = self._started.get(getattr(test, "test_case", test).id())
         message = reason or ""
         if err is not None:
             message = "".join(traceback.format_exception(*err))[-MESSAGE_LIMIT:]
@@ -158,6 +171,9 @@ def main(argv=None):
     runner = unittest.TextTestRunner(resultclass=RecordingResult)
     result = runner.run(suite)
     write_results(args.results, result)
+    # As unittest.main: 5 when no test ran at all (and none was skipped).
+    if result.testsRun == 0 and not result.skipped:
+        return 5
     return 0 if result.wasSuccessful() else 1
 
 

@@ -258,6 +258,12 @@ fails as any test does. CI reads it afterwards:
   file, or a failed test step with no failing test recorded (a build or
   harness breakage), is red too. The job summary lists both kinds.
 
+A marker turns ANY failure of that test yellow -- an assertion, an error, a
+failing `setUpClass` that takes the whole class down -- so a real regression in
+a marked test shows as a warning. A class marker covers that class only, not
+its subclasses; a subtest carries its test's marker. A QEMU crash fails the job
+whatever the marker says.
+
 A marker names an OPEN issue, and goes in the change that fixes that issue.
 It is never a way to quiet a test you have not filed: a new failure gets its
 issue first. Marked failures stay visible on every run, so they are evidence

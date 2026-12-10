@@ -195,7 +195,11 @@ def _doom(b):
     wap = guest(
         b,
         "doom",
-        [b.src("doom/doom_wasmos.c"), *(engine / f"{name}.c" for name in DOOM_ENGINE)],
+        [
+            b.src("doom/doom_wasmos.c"),
+            b.src("doom/doom_sound.c"),
+            *(engine / f"{name}.c" for name in DOOM_ENGINE),
+        ],
         manifest=b.src("doom/linker.metadata"),
         # -O2 over the SDK's -Oz: the renderer is the hot path. The engine is
         # 1990s C and is compiled as it is, so its warnings are not this
@@ -203,6 +207,10 @@ def _doom(b):
         flags=[
             f"-I{b.src('doom/compat')}",
             f"-I{engine}",
+            # Sound effects through the audio service (doom_sound.c supplies
+            # DG_sound_module and DG_music_module); the engine's i_sound.c
+            # includes <SDL_mixer.h> under it, which compat/ answers.
+            "-DFEATURE_SOUND",
             "-O2",
             "-w",
             f'-DDOOM_DEFAULT_IWAD="{doom_default_iwad(b.cfg)}"',

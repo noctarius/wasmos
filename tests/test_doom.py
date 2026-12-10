@@ -41,6 +41,10 @@ libc's stdio. What each stage pins:
                       leaves the retired surface the window's current buffer,
                       so its immediate DETACH was refused BUSY and the surface
                       leaked, with a slot of the shared native mapping pool)
+  sound effects       with a sound card attached, the port's sound module
+                      (doom_sound.c) opens a stream on the audio service and the
+                      attract-mode demo's effects reach the card: QEMU's WAV
+                      recording of it holds audible sound in both channels
   focus loss          keys held when the window loses focus are released in
                       Doom (Regression: 2026-12-03-doom-stuck-keys-on-focus-
                       loss: releases go to the focused window, so a held W kept
@@ -59,8 +63,11 @@ configured with WASMOS_GAMES_IMAGE, the default.
 import os
 import re
 import sys
+import struct
+import tempfile
 import time
 import unittest
+import wave
 from dataclasses import replace
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -374,6 +381,113 @@ class DoomTest(unittest.TestCase):
     def _expect_from(self, mark: int, needle: bytes, timeout_s: float, what: str):
         if not self.session.expect_from(mark, needle, timeout_s=timeout_s):
             self.fail(f"{what}\n--- tail ---\n{self.session.tail()}")
+
+
+# What the audio service logs once it has adopted a card, and the port once its
+# stream runs.
+AUDIO_DEVICE_READY = b"[audio] device stream open"
+DOOM_SOUND_RUNNING = b"[doom] sound stream running"
+
+
+@requires_driver("WASMOS_DRV_VIRTIO_SND")
+@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
+class DoomSoundTest(unittest.TestCase):
+    """Doom's sound effects reach the sound card.
+
+    The attract-mode demo starts on its own after the title screen and fires,
+    opens doors and kills monsters within seconds, so no key is needed. The
+    effects are mixed by the port and played through the audio service; QEMU
+    records the card to a WAV file. What is pinned is that sound arrives --
+    audible, in both channels, at a level that is neither a trickle nor
+    clipping noise -- not its exact content, which depends on the demo's
+    timing under emulation.
+    """
+
+    session = None
+    wav_path = None
+
+    @classmethod
+    def setUpClass(cls):
+        games_image = os.environ.get("WASMOS_GAMES_IMAGE", "")
+        if not games_image or not os.path.exists(games_image):
+            raise unittest.SkipTest(
+                f"no games image at {games_image!r}; the tree was configured "
+                "without WASMOS_GAMES_IMAGE"
+            )
+        fd, cls.wav_path = tempfile.mkstemp(prefix="wasmos-doom-", suffix=".wav")
+        os.close(fd)
+        cfg = _games_config(games_image)
+        cfg = replace(
+            cfg,
+            extra_args=cfg.extra_args
+            + (
+                "-audiodev",
+                f"wav,id=snd0,path={cls.wav_path},out.frequency=48000",
+                "-device",
+                "virtio-sound-pci,audiodev=snd0",
+            ),
+        )
+        cls.session = QemuSession(cfg, timeout_s=900, echo=True)
+        cls.session.start()
+        cls.session.require_prompt(timeout_s=180)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.close()
+        if cls.wav_path and os.path.exists(cls.wav_path):
+            os.unlink(cls.wav_path)
+
+    def test_the_demo_is_heard(self):
+        assert self.session is not None
+        deadline = time.time() + 90
+        while not (
+            self.session.expect_from(0, AUDIO_DEVICE_READY, timeout_s=3)
+            or AUDIO_DEVICE_READY.decode() in self.session.syslog_tail(65536)
+        ):
+            if time.time() > deadline:
+                self.fail(
+                    f"the audio service never opened its device stream\n{self.session.tail()}"
+                )
+        start = self.session.send_command("spawn /boot/apps/doom", timeout_s=60)
+        self.assertTrue(
+            self.session.expect_from(start, DOOM_SOUND_RUNNING, timeout_s=600),
+            f"Doom's sound stream never ran\n--- tail ---\n{self.session.tail()}",
+        )
+        # The stream opens early in start-up, minutes before the first frame
+        # under TCG (R_Init), and the demo's first effect follows the title
+        # screen. The port logs that effect; the mixer then needs the game to
+        # keep running to put it, and what follows, into the ring.
+        self.assertTrue(
+            self.session.expect_from(
+                start, b"[doom] sound: first effect", timeout_s=900
+            ),
+            f"Doom never started a sound effect\n--- tail ---\n{self.session.tail()}",
+        )
+        time.sleep(15)
+        why = self.session.halt()
+        self.assertIsNone(why, why)
+        self.session.close()
+        type(self).session = None
+
+        with wave.open(self.wav_path, "rb") as w:
+            rate, channels = w.getframerate(), w.getnchannels()
+            raw = w.readframes(w.getnframes())
+        self.assertEqual((rate, channels), (48000, 2))
+        samples = struct.unpack_from(f"<{len(raw) // 2}h", raw)
+        left, right = samples[0::2], samples[1::2]
+        audible_left = sum(1 for v in left if abs(v) > 512)
+        audible_right = sum(1 for v in right if abs(v) > 512)
+        clipped = sum(1 for v in samples if v in (32767, -32768))
+        # Half a second of audible sound per channel is well under what one
+        # shotgun blast and a door give; a silent card gives none.
+        self.assertGreater(
+            audible_left, rate // 2, f"left audible frames: {audible_left}"
+        )
+        self.assertGreater(
+            audible_right, rate // 2, f"right audible frames: {audible_right}"
+        )
+        self.assertLess(clipped, len(samples) // 100, f"clipped samples: {clipped}")
 
 
 if __name__ == "__main__":

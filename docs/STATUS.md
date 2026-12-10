@@ -2127,8 +2127,10 @@ linked feature documents for rationale and rollout plans.
   and both mixed play with every frame once, on wasm3 and WARP, x86_64 and
   aarch64. The AC'97 driver (`src/drivers/sound/ac97`, `8086:2415`, x86_64,
   INTx) is the second provider; both drivers serve the protocol through
-  `pcm_server.zig`, and the same recording test runs over each card. Intel HDA
-  and capture are open (#452, #454).
+  `pcm_server.zig`, and the same recording test runs over each card. Doom plays
+  its sound effects through the service (`examples/c/doom/doom_sound.c`,
+  doomgeneric's `DG_sound_module`, the first user of the C client header);
+  music is not played. Intel HDA and capture are open (#452, #454).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

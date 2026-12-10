@@ -322,6 +322,7 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | virtio-snd driver | `src/drivers/sound/virtio_snd/`, spawned by the device-manager rule for `1AF4:1059` |
 | AC'97 driver | `src/drivers/sound/ac97/`, spawned by the x86_64 rule for `8086:2415` |
 | `play` | `src/utils/play/`; ships `/boot/system/sounds/tone880.wav` |
+| Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`; music is not played |
 
 - **Whole periods only reach the card.** A driver takes only whole frames
   from the device ring and fills the rest of a short period with silence.
@@ -361,6 +362,9 @@ mix's two components. Underrun silence is cut out before measuring: under
 emulation a period can run dry, which is a timing matter, while a lost or
 repeated frame is a content error the length check catches. Host unit tests
 (`tests/unit/test_audio_mix.zig`) cover conversion, resampling and mixing.
+`tests/test_doom.py` (`DoomSoundTest`) checks that Doom's attract-mode demo is
+heard: audible sound in both channels of the recording once the port logs its
+first effect.
 
 ### Guardrails
 

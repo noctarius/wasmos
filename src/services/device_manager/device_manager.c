@@ -2793,6 +2793,9 @@ static void consume_pci_inventory(void) {
     queue_block_fs_rule_spawns();
 }
 
+/* TODO(#476): the HW phase blocks here until acpi-bus finishes evaluating the
+ * namespace, though storage needs nothing from the ACPI inventory; on a slow
+ * machine the AML evaluation pushes the /boot mount past init's deadline. */
 static void consume_acpi_inventory(void) {
     if (g_dm.inventory_endpoint < 0) {
         return;
@@ -3767,7 +3770,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                 if (hw_spawn_driver_index_caps(g_dm.acpi_bus_index, &acpi_caps) != 0) {
                     console_write("[device-manager] acpi-bus spawn failed; continuing\n");
                 }
-                /* acpi-bus is ready; its inventory is already queued. */
+                /* acpi-bus is ready, which means started: its inventory
+                 * arrives over the scan, ended by DEVMGR_ACPI_SCAN_DONE. */
                 g_dm.need_acpi_bus = 0;
                 consume_acpi_inventory();
                 g_dm.phase = HW_PHASE_SPAWN;

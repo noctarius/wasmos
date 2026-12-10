@@ -143,4 +143,5 @@
     LINK("wasmos", "console_ctty_of", warp_console_ctty_of) , \
     LINK("wasmos", "xfer_buffer_lent_borrow", warp_xfer_buffer_lent_borrow) , \
     LINK("wasmos", "xfer_buffer_map_borrow", warp_xfer_buffer_map_borrow) , \
-    LINK("wasmos", "xfer_buffer_unmap_borrow", warp_xfer_buffer_unmap_borrow)
+    LINK("wasmos", "xfer_buffer_unmap_borrow", warp_xfer_buffer_unmap_borrow) , \
+    LINK("wasmos", "acpi_rsdp_phys", warp_acpi_rsdp_phys)

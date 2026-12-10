@@ -61,6 +61,7 @@ extern "C" {
 #include "capability.h"
 #include "efi_rtc.h"
 #include "wasmos_app.h"
+#include "kernel_boot_runtime.h"
 #include "io_region.h"
 #include "timer.h"
 #include "policy.h"
@@ -267,7 +268,7 @@ static inline WarpCallContext* warp_call_ctx(void* ctx_) {
     return static_cast<WarpCallContext*>(module->getContext());
 }
 
-static int warp_require_io_capability(uint32_t context_id, uint16_t port);
+static int warp_require_io_capability(uint32_t context_id, uint16_t port, uint32_t width);
 
 // ---------------------------------------------------------------------------
 // Per-PID IPC last-message slots (mirrors wasm3/link.c state)
@@ -955,7 +956,7 @@ static uint32_t warp_io_in8(uint32_t port, uint32_t out_off, void* ctx_) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
     if (warp_current_context_id(&context_id) != 0 ||
-        warp_require_io_capability(context_id, (uint16_t)port) != 0) {
+        warp_require_io_capability(context_id, (uint16_t)port, 1u) != 0) {
         return (uint32_t)WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     uint8_t* out = reinterpret_cast<uint8_t*>(warp_mem(ctx, out_off, sizeof(uint8_t)));
@@ -976,7 +977,7 @@ static uint32_t warp_io_in16(uint32_t port, uint32_t out_off, void* ctx_) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
     if (warp_current_context_id(&context_id) != 0 ||
-        warp_require_io_capability(context_id, (uint16_t)port) != 0) {
+        warp_require_io_capability(context_id, (uint16_t)port, 2u) != 0) {
         return (uint32_t)WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     uint16_t* out = reinterpret_cast<uint16_t*>(warp_mem(ctx, out_off, sizeof(uint16_t)));
@@ -997,7 +998,7 @@ static uint32_t warp_io_in32(uint32_t port, uint32_t out_off, void* ctx_) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
     if (warp_current_context_id(&context_id) != 0 ||
-        warp_require_io_capability(context_id, (uint16_t)port) != 0) {
+        warp_require_io_capability(context_id, (uint16_t)port, 4u) != 0) {
         return (uint32_t)WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     uint32_t* out = reinterpret_cast<uint32_t*>(warp_mem(ctx, out_off, sizeof(uint32_t)));
@@ -1154,7 +1155,7 @@ static uint32_t warp_io_out8(uint32_t port, uint32_t val, void* ctx_) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
     if (warp_current_context_id(&context_id) != 0 ||
-        warp_require_io_capability(context_id, (uint16_t)port) != 0) {
+        warp_require_io_capability(context_id, (uint16_t)port, 1u) != 0) {
         return (uint32_t)WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     if (arch_port_out8((uint16_t)port, (uint8_t)val) != 0) {
@@ -1171,7 +1172,7 @@ static uint32_t warp_io_out16(uint32_t port, uint32_t val, void* ctx_) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
     if (warp_current_context_id(&context_id) != 0 ||
-        warp_require_io_capability(context_id, (uint16_t)port) != 0) {
+        warp_require_io_capability(context_id, (uint16_t)port, 2u) != 0) {
         return (uint32_t)WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     if (arch_port_out16((uint16_t)port, (uint16_t)val) != 0) {
@@ -1188,7 +1189,7 @@ static uint32_t warp_io_out32(uint32_t port, uint32_t val, void* ctx_) {
         return (uint32_t)WASMOS_ERR_IO_BAD_PORT;
     }
     if (warp_current_context_id(&context_id) != 0 ||
-        warp_require_io_capability(context_id, (uint16_t)port) != 0) {
+        warp_require_io_capability(context_id, (uint16_t)port, 4u) != 0) {
         return (uint32_t)WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     if (arch_port_out32((uint16_t)port, (uint32_t)val) != 0) {
@@ -1203,7 +1204,7 @@ static uint32_t warp_io_wait(void* ctx_) {
     (void)ctx_;
     uint32_t context_id = 0;
     if (warp_current_context_id(&context_id) != 0 ||
-        warp_require_io_capability(context_id, 0x80u) != 0) {
+        warp_require_io_capability(context_id, 0x80u, 1u) != 0) {
         return (uint32_t)WASMOS_ERR_IO_NOT_AUTHORIZED;
     }
     if (arch_port_out8(0x80u, 0u) != 0) {
@@ -1242,6 +1243,21 @@ static uint32_t warp_acpi_rsdp_info(uint32_t out_off, uint32_t out_len_off, uint
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     __builtin_memcpy(out, g_warp_boot_info->rsdp, len);
     *out_len = len;
+    return 0;
+}
+
+/* hostcalls.yaml `acpi_rsdp_phys`: store the RSDP's firmware physical address
+ * (kernel_boot_rsdp_phys) at `out_off`.  Returns 0, WASMOS_NOENT when no RSDP was handed
+ * over, or WASMOS_ERR_KERNEL_BAD_POINTER for an output range outside linear memory. */
+static uint32_t warp_acpi_rsdp_phys(uint32_t out_off, void* ctx_) {
+    auto* ctx = warp_call_ctx(ctx_);
+    uint64_t phys = kernel_boot_rsdp_phys();
+    if (phys == 0)
+        return (uint32_t)WASMOS_NOENT;
+    uint8_t* out = warp_mem(ctx, out_off, sizeof(uint64_t));
+    if (!out)
+        return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+    __builtin_memcpy(out, &phys, sizeof(phys));
     return 0;
 }
 
@@ -1561,8 +1577,8 @@ static int warp_require_dma_capability(uint32_t context_id) {
  * their own domain.  policy_authorize consults the context's granted capabilities;
  * policy_require additionally refuses a context that has no policy at all, which is why
  * system control uses it. */
-static int warp_require_io_capability(uint32_t context_id, uint16_t port) {
-    return policy_authorize(context_id, POLICY_ACTION_IO_PORT, port);
+static int warp_require_io_capability(uint32_t context_id, uint16_t port, uint32_t width) {
+    return policy_authorize_io(context_id, port, width);
 }
 static int warp_require_mmio_capability(uint32_t context_id) {
     return policy_authorize(context_id, POLICY_ACTION_MMIO_MAP, 0);

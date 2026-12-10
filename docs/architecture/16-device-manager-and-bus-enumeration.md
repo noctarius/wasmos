@@ -223,46 +223,111 @@ GPE/SCI path that does not exist yet.
 
 ### ACPI Bus Scanner
 
-**Source**: `src/services/acpi_bus/acpi_bus.c`
+**Source**: `src/services/acpi_bus/` -- `acpi_bus.c` (the service: host
+calls, the inventory exchange) and `acpi_enum.c` (enumeration behind a platform
+interface, which the host unit tests drive with fake firmware memory and fake
+hardware).
 
 #### Table Navigation
 
-```c
-typedef struct __attribute__((packed)) {
-    char     signature[4];
-    uint32_t length;
-    ...
-} acpi_sdt_hdr_t;
+uACPI finds the tables itself, starting from the RSDP the kernel reports
+(`acpi_rsdp_info`): RSDT or XSDT, the FADT, the DSDT and every SSDT. Each table
+is mapped with `phys_map`, which maps the firmware memory holding it into
+acpi-bus's linear memory; the windows stay mapped for the life of the service.
 
-typedef struct __attribute__((packed)) {
-    char     signature[8];
-    uint8_t  checksum;
-    ...
-    uint32_t rsdt_address;
-    ...
-    uint64_t xsdt_address;
-} acpi_rsdp_t;
-```
-
-Navigation path: `RSDP → RSDT/XSDT → FACP (FADT) → DSDT`.
-
-Each table is mapped with `wasmos_phys_map(phys_lo, phys_hi, size)`, which
-maps the firmware ACPI memory holding it into acpi-bus's linear memory and
-returns a pointer to the table: first its header, then its declared length,
-which resolves to the same window when the header's page already covers it.
-The windows stay mapped for the life of the service, one or two per table.
-
-Navigation also notes the SPCR (Serial Port Console Redirection) table when the
-firmware provides one: its Generic Address Structure names the console UART's
-address space and base, which the scanner compares against each device's
+acpi-bus also looks up the SPCR (Serial Port Console Redirection) table when
+the firmware provides one: its Generic Address Structure names the console
+UART's address space and base, which acpi-bus compares against each device's
 register windows.
 
-#### AML Scanner and Device Table
+#### AML Namespace Evaluation
 
-The scanner walks the DSDT bytecode for `Name (_HID, ...)` objects in either
-encoding: an EISAID (`DWordPrefix`), converted to its string form ("PNP0501"),
-or a string (`StringPrefix`, "ARMH0011"). A recognised `_HID` maps onto the PCI
-class a rule matches:
+acpi-bus does not read device information out of the AML bytes; it runs the
+AML. ACPI tables describe devices largely in code -- a `_CRS` that builds and
+returns a resource buffer, an `_STA` that reads a chipset register to decide
+whether a port exists -- so the answer to "which devices, at which resources"
+exists only once those methods have executed. acpi-bus loads the DSDT and every
+SSDT into an ACPI namespace and evaluates it with uACPI (`libs/uacpi`, MIT,
+vendored unmodified, compiled to wasm32 into acpi-bus). Two compile-time
+switches configure it (`src/services/acpi_bus/BUILD.py`):
+`UACPI_REDUCED_HARDWARE` leaves out the event subsystem, which would install
+the SCI as part of loading the namespace, and `UACPI_OVERRIDE_ATOMIC` takes the
+atomic helpers from `uacpi_atomic.h`, because uACPI's own use read-modify-write
+atomics that neither guest runtime implements; uACPI runs on acpi-bus's one
+thread, so plain accesses are exact.
+
+Sequence, once per boot:
+
+1. `uacpi_initialize`, then `uacpi_namespace_load` over the DSDT and every SSDT
+   the RSDT/XSDT lists, then `uacpi_namespace_initialize`, which runs `_REG`
+   and the `_INI` methods as the specification requires (ACPI 6.5 §6.5.1).
+2. Every `Device` in the namespace, depth first: `_STA` (ACPI 6.5 §6.3.7; a
+   device without one is present and functioning). A device that is neither
+   present nor functioning is not published and its children are not visited;
+   one that is functioning but not present is not published, its children are.
+3. Identification: `_HID`, then each `_CID`, against the device table below;
+   the first match decides the class. A device none of them matches is logged
+   once per id and not published.
+4. Resources: `_CRS`, decoded into resources (ACPI 6.5 §6.4). Every I/O Port,
+   Fixed I/O Port and 32-bit (Fixed) Memory Range becomes a register window, in
+   resource order, and the first IRQ or Extended Interrupt is the device's
+   interrupt (an ISA line, or a GIC GSIV on aarch64). A device that lists no
+   window of its own (the PS/2 mouse behind the i8042) takes the table's
+   default I/O window.
+
+A device whose `_STA`, identification or `_CRS` evaluation fails is logged with
+its namespace path and uACPI status and is not published. There is no fallback
+to reading bytes: a resource set acpi-bus did not obtain by evaluation is a
+resource set it does not know.
+
+The namespace is evaluated, not enabled: acpi-bus does not switch the machine
+into ACPI mode, install the SCI, or arm GPEs, fixed events or sleep states.
+TODO: SCI, GPE and Notify handling, which power buttons, hotplug and thermal
+events need; it means building uACPI without `UACPI_REDUCED_HARDWARE` and
+routing the SCI to acpi-bus with `irq.route`.
+
+#### Platform Callbacks and Operation Regions
+
+uACPI reaches the machine only through the `uacpi_kernel_*` callbacks, which
+acpi-bus implements over host calls; none is an IPC request, so evaluation
+never waits on another process.
+
+| uACPI needs | acpi-bus provides it with |
+|-------------|---------------------------|
+| the RSDP | `acpi_rsdp_info` |
+| `map` / `unmap` of firmware memory | `phys_map`; mappings last for the life of the service and `unmap` is empty |
+| port I/O (`io_map`, `io_read*`, `io_write*`) | `io_in*` / `io_out*`, under `acpi.opregion` |
+| PCI configuration (`pci_device_open`, `pci_read*`, `pci_write*`) | `pci_config_read` / `pci_config_write`, under `pci.config` |
+| time (`get_nanoseconds_since_boot`, `stall`, `sleep`) | the scheduler tick (`sched_ticks`, 4 ms resolution); `io_wait` per microsecond, or a sleep where there is no port 0x80 (aarch64); a timed wait on a select set watching an endpoint nothing sends to, its deadline one tick longer than asked so the delay is never short |
+| allocation, logging | the service heap, `printf` |
+| locks, semaphores, thread id, interrupt masking | trivial implementations: uACPI runs on acpi-bus's one thread; a semaphore wait that finds no unit fails rather than blocks, since nothing else could signal it |
+| work items (Notify dispatch) | queued, and run after namespace initialisation and after the walk, never inside the AML that scheduled them |
+
+Operation regions follow from the table. A SystemMemory region is mapped with
+`phys_map` and accessed in place, which reaches firmware ACPI memory only; a
+region over device memory fails its access (TODO: a SystemMemory region over
+MMIO, which chipset registers on real boards use, needs a device-memory
+mapping). A SystemIO region is accessed port by port;
+the kernel decides each access against the `acpi.opregion` deny-list
+([Capability and Policy](10-capability-and-policy.md)), so AML cannot reach the
+PCI configuration mechanism, the interrupt and timer hardware, or a port a
+running driver has been granted. A PCI_Config region resolves its function from
+the device's `_ADR` and its root bus's `_SEG`/`_BBN`. `pci_config_read` and
+`pci_config_write` move whole dwords. A narrower read is sliced out of the
+enclosing dword; a byte or word write is refused, failing the method, because
+rewriting the enclosing dword would replay its other bytes and clear any
+write-one-to-clear bit among them (TODO(#483): native byte and word
+configuration writes).
+Regions in any other space (EmbeddedControl, SMBus, GeneralPurposeIO, ...) have
+no handler, and a method that touches one fails.
+
+The interpreter state lives in acpi-bus's heap, which bounds the namespace a
+firmware can describe; a namespace that does not fit fails initialisation and
+publishes no device.
+
+#### Device Table
+
+A recognised `_HID` or `_CID` maps onto the PCI class a rule matches:
 
 | `_HID`   | Device                    | Class | Subclass | prog_if |
 |----------|---------------------------|-------|----------|---------|
@@ -278,13 +343,6 @@ class a rule matches:
 | PNP0C04  | FPU/coprocessor           | 0x0B  | 0x80     | 0x00    |
 | PNP0C02  | Motherboard resources     | 0x08  | 0x80     | 0x00    |
 
-The `_CRS` resource template after the `_HID` is walked by each descriptor's
-encoded length (ACPI 6.5 §6.4): every I/O Port and Fixed I/O Port descriptor
-and every 32-bit Fixed Memory Range becomes a register window, in template
-order, and the first IRQ or Extended Interrupt descriptor is the device's
-interrupt (an ISA line, or a GIC GSIV on aarch64). A device that lists no
-window of its own (the PS/2 mouse behind the i8042) takes the table's default
-I/O window.
 
 #### Publication
 

@@ -1161,3 +1161,14 @@ export declare function xfer_buffer_map_borrow(a0: i32, a1: i32): i32;
 // when the window could not be fully restored, as for xfer_buffer_unmap).
 @external("wasmos", "xfer_buffer_unmap_borrow")
 export declare function xfer_buffer_unmap_borrow(a0: i32): i32;
+// Store at `out` the physical address at which the firmware placed the
+// ACPI RSDP that acpi_rsdp_info returns. The address names the RSDP and
+// nothing more: the memory behind it may since have been reclaimed, so a
+// caller reads the RSDP's bytes through acpi_rsdp_info, never by mapping
+// this address. An ACPI implementation that addresses tables physically
+// (uACPI's uacpi_kernel_get_rsdp) uses it as the RSDP's identity. Returns
+// 0, WASMOS_NOENT when no RSDP was handed over at boot, or
+// WASMOS_ERR_KERNEL_BAD_POINTER when `out` lies outside the caller's
+// linear memory.
+@external("wasmos", "acpi_rsdp_phys")
+export declare function acpi_rsdp_phys(a0: i32): i32;

@@ -107,7 +107,9 @@ int policy_require(uint32_t context_id, policy_action_t action, uint32_t arg0) {
  * POLICY_ACTION_IO_PORT and POLICY_ACTION_MMIO_MAP a context WITHOUT a spawn
  * profile is then allowed outright — the capability alone carries it — while a
  * context with one is narrowed further by that profile's port window or MMIO
- * permission.  POLICY_ACTION_IRQ_ROUTE additionally requires
+ * permission.  A port io.port does not allow is still allowed to a holder of
+ * acpi.opregion when it lies outside that capability's deny-list
+ * (capability_acpi_opregion_port_allowed).  POLICY_ACTION_IRQ_ROUTE additionally requires
  * POLICY_ACTION_IRQ_CONTROL and then a per-line check.  DMA_BUFFER,
  * IRQ_CONTROL and SYSTEM_CONTROL are capability-only.
  *
@@ -116,13 +118,12 @@ int policy_require(uint32_t context_id, policy_action_t action, uint32_t arg0) {
 int policy_authorize(uint32_t context_id, policy_action_t action, uint32_t arg0) {
     switch (action) {
     case POLICY_ACTION_IO_PORT:
-        if (!capability_has(context_id, CAP_IO_PORT)) {
-            return -1;
-        }
-        if (!capability_spawn_profile_configured(context_id)) {
+        if (capability_has(context_id, CAP_IO_PORT) &&
+            (!capability_spawn_profile_configured(context_id) ||
+             capability_io_port_allowed(context_id, (uint16_t)arg0))) {
             return 0;
         }
-        return capability_io_port_allowed(context_id, (uint16_t)arg0) ? 0 : -1;
+        return capability_acpi_opregion_port_allowed(context_id, (uint16_t)arg0) ? 0 : -1;
     case POLICY_ACTION_MMIO_MAP:
         if (!capability_has(context_id, CAP_MMIO_MAP)) {
             return -1;
@@ -145,4 +146,27 @@ int policy_authorize(uint32_t context_id, policy_action_t action, uint32_t arg0)
     default:
         return -1;
     }
+}
+
+int policy_authorize_io(uint32_t context_id, uint32_t port, uint32_t width) {
+    if ((width != 1u && width != 2u && width != 4u) || port > 0xFFFFu ||
+        port + width - 1u > 0xFFFFu) {
+        return -1;
+    }
+    /* io.port answers for the port an access is addressed to: a device
+     * register is named by its port, as the Bochs VBE data register at 0x1CF
+     * is written 16 bits wide inside a two-port window. */
+    if (capability_has(context_id, CAP_IO_PORT) &&
+        (!capability_spawn_profile_configured(context_id) ||
+         capability_io_port_allowed(context_id, (uint16_t)port))) {
+        return 0;
+    }
+    /* acpi.opregion answers per byte: AML may address any port, and a wide
+     * access must not reach a denied one (a dword at 0xCFB covers 0xCFC). */
+    for (uint32_t i = 0; i < width; ++i) {
+        if (!capability_acpi_opregion_port_allowed(context_id, (uint16_t)(port + i))) {
+            return -1;
+        }
+    }
+    return 0;
 }

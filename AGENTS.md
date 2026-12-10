@@ -7,7 +7,9 @@ This repository uses Codex CLI to assist with development. Follow these conventi
 - The project is a minimal x86_64 UEFI boot + kernel scaffold intended to host a WASM runtime.
   Two backends are available: **wasm3** (default interpreter, `libs/wasm3`), **WARP**
   (single-pass JIT compiler, `libs/warp`, enabled with `-DWASMOS_WASM_RUNTIME_WARP=ON`), and
-  **stb** (`libs/stb`).
+  **stb** (`libs/stb`). acpi-bus evaluates the ACPI namespace with **uACPI**
+  (`libs/uacpi`), configured through compile-time switches and its override
+  headers, never by editing it.
 
 ## Skills
 - `skills/` holds task-specific playbooks (each a `SKILL.md`). Consult the

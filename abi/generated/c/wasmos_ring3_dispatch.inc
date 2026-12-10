@@ -414,6 +414,11 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
         return warp_xfer_buffer_map_borrow((uint32_t)arg(0), (uint32_t)arg(1), reinterpret_cast<void*>(arg(2)));
     case HC_XFER_BUFFER_UNMAP_BORROW:
         return warp_xfer_buffer_unmap_borrow((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_ACPI_RSDP_PHYS:
+        if (!warp_guest_out_writable(reinterpret_cast<void*>(arg(1)), (uint32_t)arg(0), 8u)) {
+            return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
+        }
+        return warp_acpi_rsdp_phys((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

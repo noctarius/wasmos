@@ -73,6 +73,8 @@ static uint32_t kind_to_mask(capability_kind_t kind) {
         return 1u << 15;
     case CAP_FS_INSPECT:
         return 1u << 16;
+    case CAP_ACPI_OPREGION:
+        return 1u << 17;
     default:
         return 0;
     }
@@ -162,6 +164,7 @@ static const struct {
     {"keyring.register", CAP_KEYRING_REGISTER},
     {"keyring.admin", CAP_KEYRING_ADMIN},
     {"fs.inspect", CAP_FS_INSPECT},
+    {"acpi.opregion", CAP_ACPI_OPREGION},
 };
 
 int capability_kind_from_name(const uint8_t* name, uint32_t name_len, capability_kind_t* out_kind) {
@@ -506,6 +509,55 @@ int capability_io_port_allowed(uint32_t context_id, uint16_t port) {
         }
     }
     return 0;
+}
+
+/* Ports AML can never reach through acpi.opregion: the interrupt and timer
+ * hardware the kernel drives -- the 8259 PICs, the PIT, the ELCR -- and the PCI
+ * configuration mechanism, whose address/data pair only pci_config_read and
+ * pci_config_write may drive, serialised (docs/architecture/10,
+ * "CAP_ACPI_OPREGION"). Inclusive ranges. */
+static const struct {
+    uint16_t first;
+    uint16_t last;
+} k_acpi_opregion_denied[] = {
+    {0x0020, 0x0021},
+    {0x0040, 0x0043},
+    {0x00A0, 0x00A1},
+    {0x04D0, 0x04D1},
+    {0x0CF8, 0x0CFF},
+};
+
+int capability_acpi_opregion_port_allowed(uint32_t context_id, uint16_t port) {
+    for (uint32_t i = 0; i < sizeof(k_acpi_opregion_denied) / sizeof(k_acpi_opregion_denied[0]);
+         ++i) {
+        if (port >= k_acpi_opregion_denied[i].first && port <= k_acpi_opregion_denied[i].last) {
+            return 0;
+        }
+    }
+    int allowed = 0;
+    ksync_spinlock_lock(&g_cap_lock);
+    const capability_context_state_t* self = capability_state_for_context(context_id, 0);
+    if (self && (self->mask & kind_to_mask(CAP_ACPI_OPREGION)) != 0u) {
+        allowed = 1;
+        list_iter_t it;
+        const capability_context_state_t* other =
+            (const capability_context_state_t*)list_first(&g_cap_ctx, &it);
+        while (other && allowed) {
+            if (other->context_id != context_id && other->spawn_profile_configured) {
+                for (uint32_t i = 0; i < other->region_count; ++i) {
+                    const capability_region_t* r = &other->regions[i];
+                    if (r->kind == WASMOS_REGION_GRANT_IO && port >= r->base &&
+                        port - r->base < r->length) {
+                        allowed = 0;
+                        break;
+                    }
+                }
+            }
+            other = (const capability_context_state_t*)list_next(&it);
+        }
+    }
+    ksync_spinlock_unlock(&g_cap_lock);
+    return allowed;
 }
 
 /* Resolves a driver's (region index, offset) pair into where the access lands,

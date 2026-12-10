@@ -16,17 +16,30 @@ heap_pages = 128
 # places them in the pinned arena above the module's data
 # (docs/architecture/06-memory-management.md), under WARP no lower than 2 MiB and
 # only inside the module's current wasm size, so initial_memory must reach past
-# that and not only max_memory.
+# that and not only max_memory. max_memory leaves room above it for the uACPI
+# namespace, which lives in the heap and grows with the firmware's tables, and
+# the uACPI interpreter's C frames need the larger shadow stack.
 [link]
-stack_size = 16384
+stack_size = 65536
 initial_memory = 4194304
-max_memory = 4194304
+max_memory = 33554432
 
 [deps]
 needs = ["devmgr.inv"]
 
 [[capabilities]]
 name = "mmio.map"
+flags = 0
+
+# AML PCI_Config operation regions (pci_config_read / pci_config_write).
+[[capabilities]]
+name = "pci.config"
+flags = 0
+
+# AML SystemIO operation regions: any port outside the kernel's deny-list
+# (docs/architecture/10, "CAP_ACPI_OPREGION").
+[[capabilities]]
+name = "acpi.opregion"
 flags = 0
 
 # Publishes every ACPI device it finds to device-manager's inventory.

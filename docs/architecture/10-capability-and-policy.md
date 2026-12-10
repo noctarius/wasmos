@@ -50,10 +50,14 @@ typedef enum {
     CAP_RTC_EFI           = 11,  // mask bit 11: the UEFI clock (rtc_efi_get/rtc_efi_set)
     CAP_INVENTORY_DEVICE  = 12,  // mask bit 12: publish PCI/ACPI records to device-manager
     CAP_INVENTORY_STORAGE = 13,  // mask bit 13: publish/retire block and volume records
+    CAP_KEYRING_REGISTER  = 14,  // mask bit 14: register a trusted package-signing key
+    CAP_KEYRING_ADMIN     = 15,  // mask bit 15: change what the keyring trusts
+    CAP_FS_INSPECT        = 16,  // mask bit 16: list other processes' open files
+    CAP_ACPI_OPREGION     = 17,  // mask bit 17: AML SystemIO ports outside the deny-list
 } capability_kind_t;
 
-#define CAPABILITY_KIND_COUNT 12u
-#define CAP_ALL_MASK  ((1u << 12) - 1u)   // every kind
+#define CAPABILITY_KIND_COUNT 18u
+#define CAP_ALL_MASK  ((1u << CAPABILITY_KIND_COUNT) - 1u)   // every kind
 #define CAPABILITY_DMA_WINDOW_LIMIT 16u
 ```
 
@@ -79,6 +83,7 @@ these kinds via `capability_grant_name`:
 | `"keyring.register"`   | `CAP_KEYRING_REGISTER`   |
 | `"keyring.admin"`      | `CAP_KEYRING_ADMIN`      |
 | `"fs.inspect"`         | `CAP_FS_INSPECT`         |
+| `"acpi.opregion"`      | `CAP_ACPI_OPREGION`      |
 
 The kind values are ABI: `abi/constants.yaml` publishes them as `WASMOS_CAP_*`,
 and `capability.h` asserts that the enum matches. Any unrecognized name returns
@@ -91,7 +96,9 @@ receives every tty's output and the kernel log, and its registrant owns the cons
 
 `CAP_SPAWN_GRANT` and `CAP_SVC_CONTROL` gate requests rather than hardware;
 see "Requester Checks" below. `CAP_PCI_CONFIG` gates the
-`pci_config_read` / `pci_config_write` host calls; only pci-bus declares it.
+`pci_config_read` / `pci_config_write` host calls; pci-bus declares it, and
+acpi-bus, whose AML evaluation reads and writes PCI_Config operation regions
+([Device Manager](16-device-manager-and-bus-enumeration.md)).
 Without it, a process may still READ the config space of the one function it
 owns -- the one its spawn profile names, until its reap retires it -- which is
 how a virtio-modern driver finds its register blocks; writing stays
@@ -109,6 +116,24 @@ virtio-blk, the partition manager, the volume manager). The inventory decides
 which drivers device-manager spawns and what it grants them, so a record from
 anyone else would be a request for hardware
 ([Device Manager](16-device-manager-and-bus-enumeration.md)).
+
+`CAP_ACPI_OPREGION` gates the port I/O of AML SystemIO operation regions:
+firmware AML reads and writes whatever ports its `OperationRegion`s declare,
+including bases it computes at run time, so no range granted ahead of
+evaluation can cover it. Its holder may use `io_in*` / `io_out*` on any port
+except the deny-list, which the kernel evaluates on every access:
+
+- `0xCF8`-`0xCFF`, the PCI configuration mechanism; configuration access goes
+  through `pci_config_read` / `pci_config_write`, which serialise it;
+- `0x20`-`0x21` and `0xA0`-`0xA1` (the 8259 PICs), `0x40`-`0x43` (the PIT),
+  `0x4D0`-`0x4D1` (the ELCR): interrupt and timer hardware the kernel drives;
+- every port inside an I/O region currently granted to another process, so AML
+  cannot reach behind a running driver.
+
+A denied access fails with `WASMOS_ERR_IO_NOT_AUTHORIZED`, which uACPI reports
+as a failed operation region access and which fails the method that made it.
+Only acpi-bus declares the capability. It is its own kind, not `io.port`,
+because `io.port` authorises exactly the windows device-manager granted.
 
 ---
 

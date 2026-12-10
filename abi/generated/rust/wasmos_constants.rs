@@ -567,3 +567,5 @@ pub const WASMOS_CAP_KEYRING_REGISTER: i32 = 14;
 pub const WASMOS_CAP_KEYRING_ADMIN: i32 = 15;
 /// fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell).
 pub const WASMOS_CAP_FS_INSPECT: i32 = 16;
+/// acpi.opregion: port I/O for AML SystemIO operation regions, on any port outside the kernel's deny-list (acpi-bus; docs/architecture/10).
+pub const WASMOS_CAP_ACPI_OPREGION: i32 = 17;

@@ -740,6 +740,15 @@ def build(b):
         )
         steps += as_test(
             b,
+            "test_as_ps2_packet",
+            [
+                drivers / "input/mouse/ps2_packet.ts",
+                shuffle,
+                unit / "test_as_ps2_packet.ts",
+            ],
+        )
+        steps += as_test(
+            b,
             "test_as_rtc_time",
             [drivers / "rtc/core/rtc_time.ts", shuffle, unit / "test_as_rtc_time.ts"],
         )

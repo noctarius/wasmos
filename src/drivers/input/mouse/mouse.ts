@@ -19,6 +19,7 @@
  */
 
 import {io, std, startup} from "./wasmos";
+import {notifyStep, ps2DeltaX, ps2DeltaY} from "./ps2_packet";
 import {defaultLoop, EventLoop, IpcFuture, IpcMessage, OnIdle, ReplyStatus} from "./eventloop";
 import {AWAIT_PENDING, Box} from "./coroutine";
 import {WASMOS_ERR_DRIVER_ENDPOINT_CREATE, WASMOS_ERR_DRIVER_REGISTER} from "./wasmos_status";
@@ -82,6 +83,8 @@ const POLL_INTERVAL_MS: i32 = 10;
 const g_loop: EventLoop = defaultLoop;
 let g_mouse_ep: i32 = -1;
 let g_packet_state: i32 = 0;
+/* The buttons the last notify published. */
+let g_buttons: i32 = 0;
 let g_packet0: i32 = 0;
 let g_packet1: i32 = 0;
 let g_packet2: i32 = 0;
@@ -341,12 +344,23 @@ function handleAuxByte(byte: i32): void {
         return;
     }
 
-    /* Movement bytes are two's complement. PS/2 counts Y upwards, screen
-     * coordinates downwards, so the Y delta is negated. */
-    const dx: i32 = (p1 << 24) >> 24;
-    const dy: i32 = -((p2 << 24) >> 24);
+    /* A packet moves up to 255 counts each way; MOUSE_IPC_MOVE_NOTIFY carries
+     * at most 127, so a larger move goes out as several notifies. Buttons and
+     * wheel belong to where the move ENDS: the compositor hit-tests a press at
+     * the notify that carries it, so every step but the last repeats the
+     * buttons already published and carries no wheel (as virtio-input does). */
+    let dx: i32 = ps2DeltaX(p0, p1);
+    let dy: i32 = ps2DeltaY(p0, p2);
     const buttons: i32 = p0 & 0x07;
-    notifySubscribers(dx, dy, buttons, wheel);
+    do {
+        const sx = notifyStep(dx);
+        const sy = notifyStep(dy);
+        dx -= sx;
+        dy -= sy;
+        const last = dx == 0 && dy == 0;
+        notifySubscribers(sx, sy, last ? buttons : g_buttons, last ? wheel : 0);
+    } while (dx != 0 || dy != 0);
+    g_buttons = buttons;
 }
 
 /** The registry's reply is only useful if it reports success. */

@@ -509,6 +509,43 @@ def ca_bundle(b):
     return out
 
 
+SOUNDFONTS = {
+    "WASMOS_MIDI_SOUNDFONT_GENERALUSER": "generaluser",
+    "WASMOS_MIDI_SOUNDFONT_TIMGM6MB": "timgm6mb",
+    "WASMOS_MIDI_SOUNDFONT_FLUIDR3": "fluidr3",
+}
+
+
+def soundfont(b):
+    """The General MIDI SoundFont the configuration selects and its license,
+    downloaded by scripts/fetch_soundfont.py from the URLs and SHA-256s it pins
+    and cached in <repo>/.cache/soundfonts, once per checkout. Returns the ESP
+    entries, none for WASMOS_MIDI_SOUNDFONT_NONE."""
+    name = next((font for sym, font in SOUNDFONTS.items() if b.cfg.get(sym)), None)
+    if name is None:
+        return []
+    fetch = b.root / "scripts/fetch_soundfont.py"
+    out, license_out = "sounds/gm.sf2", "sounds/gm.sf2.license"
+    b.command(
+        [out, license_out],
+        [
+            b.tools["python"],
+            fetch,
+            "--font",
+            name,
+            "--cache-dir",
+            b.root / ".cache/soundfonts",
+            "--out",
+            out,
+            "--license-out",
+            license_out,
+        ],
+        implicit=[fetch],
+        description=f"SOUNDFONT {name} -> {out}",
+    )
+    return [("system/sounds/gm.sf2", out), ("system/sounds/gm.sf2.license", license_out)]
+
+
 def esp(b, initfs_img):
     root, system = b.root, b.dir
     files = [
@@ -523,6 +560,7 @@ def esp(b, initfs_img):
         ("system/devmgr/rules/default.rules", boot_rules(b)),
         ("system/net/interfaces", net_interfaces(b)),
         *fonts(b),
+        *soundfont(b),
         ("startup.nsh", root / "scripts/startup.nsh"),
         ("large_read.txt", root / "scripts/large_read.txt"),
         ("write_smoke.txt", root / "scripts/write_smoke.txt"),
@@ -1003,6 +1041,8 @@ def run_targets(b, esp_stamp, images):
             f"WASMOS_ARCH_{machine.name.upper()}=y",
             f"WASMOS_TRACE={trace}",
             f"WASMOS_TLS_CA_BUNDLE_FETCH={ca_fetch}",
+            # The gates play no music: no SoundFont to download.
+            "WASMOS_MIDI_SOUNDFONT_NONE=y",
             *extra,
         ]
         b.run_target(

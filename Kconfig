@@ -248,6 +248,48 @@ endchoice
 
 endmenu
 
+menu "Audio"
+
+choice
+    prompt "General MIDI SoundFont"
+    default WASMOS_MIDI_SOUNDFONT_GENERALUSER
+    help
+      The instrument bank the midi service plays General MIDI with,
+      installed as /boot/system/sounds/gm.sf2 with its license beside it
+      (docs/architecture/39-audio.md, "Music"). Each is downloaded once per
+      checkout, pinned by URL and SHA-256 in scripts/fetch_soundfont.py, and
+      cached in .cache/soundfonts. The midi service holds the whole bank in
+      memory at twice the file's sample size (TinySoundFont converts every
+      sample to float).
+
+config WASMOS_MIDI_SOUNDFONT_GENERALUSER
+    bool "GeneralUser GS (about 30 MB, permissive license)"
+    help
+      GeneralUser GS 2.0.3 by S. Christian Collins: a balanced General MIDI
+      and GS bank. Its license allows use in any software.
+
+config WASMOS_MIDI_SOUNDFONT_TIMGM6MB
+    bool "TimGM6mb (about 6 MB, GPL-2.0)"
+    help
+      Tim Brechbill's small General MIDI bank, as MuseScore shipped it. The
+      lightest choice for memory and download.
+
+config WASMOS_MIDI_SOUNDFONT_FLUIDR3
+    bool "FluidR3_GM (about 140 MB, MIT)"
+    help
+      Frank Wen's FluidR3 General MIDI bank. The richest choice; the midi
+      service needs about 300 MB for it, so guest RAM defaults to 1 GiB.
+
+config WASMOS_MIDI_SOUNDFONT_NONE
+    bool "None (offline build)"
+    help
+      No SoundFont is downloaded or installed. The midi service still runs
+      and refuses every song with MIDI.NO_SOUNDFONT.
+
+endchoice
+
+endmenu
+
 menu "User interface"
 
 choice
@@ -523,6 +565,7 @@ config WASMOS_HOST_MACOS
 config WASMOS_QEMU_MEMORY_MB
     int "Guest RAM in MiB"
     range 256 16384
+    default 1024 if WASMOS_MIDI_SOUNDFONT_FLUIDR3
     default 512
     help
       The machine size every QEMU target boots with (-m), the interactive

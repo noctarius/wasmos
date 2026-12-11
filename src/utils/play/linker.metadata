@@ -13,13 +13,17 @@ heap_pages = 16
 
 # The stream ring (32 KiB) is mapped above live data, so the declared linear
 # memory leaves room for that window.
-# A MIDI file is read whole before it is handed to the midi service, so the
-# module grows with it. Growing a buffer keeps its old and new block live at
-# once, in power-of-two sizes, so files of a few MiB fit; MIDI files are
-# kilobytes.
+# A MIDI or compressed audio file is read whole (the midi service takes the
+# song in one buffer; the decoders read the file in place), so the module
+# grows with it. The buffer grows through every power-of-two size class and
+# Zig's wasm allocator keeps each freed class for reuse at that size only, so
+# the module ends up holding about twice the file's final class: a file of up
+# to about 30 MiB fits below the maximum. MIDI files are kilobytes, a few
+# minutes of MP3 or Ogg Vorbis a few MiB, and FLAC around 5 MiB per minute.
+# Decoder state adds up to a few hundred KiB.
 [link]
 initial_memory = 4194304
-max_memory = 20971520
+max_memory = 134217728
 
 [[capabilities]]
 name = "ipc.basic"

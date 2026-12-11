@@ -591,8 +591,17 @@ domains:
       - { name: NO_MEMORY,    description: "the service has no memory left for the song" }
       - { name: NO_AUDIO,     description: "the audio service is missing or refused the song's stream" }
 
-  package:
+  audio_codec:
     id: 31
+    description: "compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music)"
+    codes:
+      - { name: UNKNOWN_FORMAT, description: "the data does not start like an Ogg Vorbis, MP3 or FLAC stream" }
+      - { name: BAD_STREAM,     description: "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant" }
+      - { name: NO_MEMORY,      description: "the decoder could not allocate its state" }
+      - { name: UNSUPPORTED,    description: "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)" }
+
+  package:
+    id: 32
     description: "reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md)"
     codes:
       - { name: BAD_HEADER,      description: "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header" }

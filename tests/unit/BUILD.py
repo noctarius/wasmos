@@ -433,6 +433,10 @@ TESTS = [
     (RUN, 'test_libc_stdlib', []),
     (CC, 'test_midi_synth', [*C11, "-I" + R('src/services/midi'), '-DMIDI_TEST_FONT="' + R('libs/tinysoundfont/examples/florestan-subset.sf2') + '"', R('tests/unit/test_midi_synth.c'), R('src/services/midi/midi_synth.c'), '-lm']),
     (RUN, 'test_midi_synth', []),
+    # libaudiocodec's decoders, compiled unmodified from libs/stb and libs/dr_libs
+    # (warnings are theirs to fix upstream). Its run step is in build(): the FLAC
+    # tones are written there first.
+    (CC, 'test_audiocodec', [*C11, '-Wno-unused-function', '-Wno-sign-compare', '-Wno-unused-parameter', '-Wno-unused-variable', '-Wno-unused-but-set-variable', "-I" + R('src/libaudiocodec'), "-I" + R('abi/generated/c'), R('tests/unit/test_audiocodec.c'), R('src/libaudiocodec/audiocodec.c'), '-lm']),
     # The kernel's own float flags: freestanding, no builtins, no optimization,
     # and C's errno semantics, which *-elf targets default to and Darwin does not.
     (CC, 'test_kernel_math', [*C11, '-O0', '-ffreestanding', '-fno-builtin', '-fmath-errno', '-iquote', R('src/kernel/include'), R('tests/unit/test_kernel_math.c')]),
@@ -703,6 +707,28 @@ def build(b):
         elif kind == CHECK:
             steps.append([clang, *args])
             _index_sources(b, [clang], args)
+
+    # libaudiocodec on the tones play ships (see test_audiocodec.c): the FLAC
+    # ones written by play's own generator, the Ogg and MP3 ones committed.
+    if "test_audiocodec" in built:
+        play = ROOT / "src/utils/play"
+        flac_tone = play / "make_tone_flac.py"
+        for out, args in (
+            ("audiocodec_tone698.flac", ["698", "1000", "32000", "1"]),
+            ("audiocodec_3ch.flac", ["698", "100", "32000", "3"]),
+            ("audiocodec_96k.flac", ["698", "100", "96000", "2"]),
+        ):
+            steps.append([b.tools["python"], flac_tone, out, *args])
+        steps.append(
+            [
+                "./test_audiocodec",
+                play / "tone523.ogg",
+                play / "tone587.mp3",
+                "audiocodec_tone698.flac",
+                "audiocodec_3ch.flac",
+                "audiocodec_96k.flac",
+            ]
+        )
 
     libc, libsys_wasm = ROOT / "src/libc", ROOT / "src/libsys/wasm"
     libsys_native, drivers = ROOT / "src/libsys/native", ROOT / "src/drivers"

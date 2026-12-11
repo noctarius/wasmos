@@ -1,14 +1,23 @@
-//! play — play a WAV or MIDI file or a test tone through the audio service.
+//! play — play a sound file or a test tone through the audio service.
 //!
-//!     play [--volume <percent>] <file.wav | file.mid>
+//!     play [--volume <percent>] <file>
 //!     play [--volume <percent>] --tone <hz> [--ms <duration>]
 //!
-//! A Standard MIDI File (it starts "MThd") is read whole and handed to the midi
-//! service, which plays it with the system's General MIDI SoundFont; play
-//! waits for the song's end (MIDI_IPC_END), closes it and exits.
+//! The file's first bytes pick how it is played, never its name:
 //!
-//! A WAV file must be PCM (format tag 1), 8- or 16-bit, mono or stereo, at
-//! 8000-48000 Hz; the audio service converts it. The tone is a sine at half
+//! - "RIFF....WAVE": a WAV file, streamed from the file as it is read. It must
+//!   be PCM (format tag 1), 8- or 16-bit, mono or stereo, at 8000-48000 Hz;
+//!   the audio service converts it.
+//! - "MThd": a Standard MIDI File, read whole and handed to the midi service,
+//!   which plays it with the system's General MIDI SoundFont; play waits for
+//!   the song's end (MIDI_IPC_END), closes it and exits.
+//! - "OggS" (Ogg Vorbis), "fLaC" (FLAC), an "ID3" tag or an MPEG audio frame
+//!   sync (MP3): read whole, then decoded by libaudiocodec
+//!   (src/libaudiocodec) into 16-bit frames at the file's own rate, mono or
+//!   stereo, which the audio service converts. The decoders read the file in
+//!   place, so it stays in memory while it plays.
+//!
+//! The tone is a sine at half
 //! scale, S16LE stereo at 48 kHz, 1000 ms unless `--ms` says otherwise. It is
 //! rendered on the service's space announcements (audio.Renderer). `--volume`
 //! sets the stream's own volume, 0-100 % of the stream's level. Once every
@@ -20,15 +29,28 @@
 //! state. The stream is produced on AUDIO_IPC_SPACE, never by polling, and the
 //! stream is closed only once the service has taken every byte (the ring dies
 //! with this process; docs/architecture/39-audio.md, "Ring lifetime").
+//!
+//! A decoder renders through the same renderer as the tone: each announcement
+//! decodes only the frames that refill the ring to its target, about one
+//! device period, so a decoder slower than real time (TCG, wasm3) still
+//! returns to the loop after every announcement instead of chasing a ring
+//! that never fills.
 const std = @import("std");
 const wasmos = @import("wasmos.zig");
 const co = @import("coroutine.zig");
 const audio = @import("audio.zig");
 const midi = @import("midi.zig");
+const codec = @import("audiocodec.zig");
 const op = @import("wasmos_opcodes.zig");
+const status = @import("wasmos_status.zig");
 
 const RING_CAPACITY: u32 = 32768;
 const READ_CHUNK: usize = 4096;
+/// The read size while a file is read whole (MIDI, compressed audio): one
+/// block request's worth for fs-fat (docs/architecture/18-filesystem-stack.md).
+const WHOLE_READ_CHUNK: usize = 65536;
+/// Frames decoded per libaudiocodec call, through `g_pcm`.
+const DECODE_FRAMES: usize = 1024;
 const TONE_RATE: u32 = 48000;
 const TONE_AMPLITUDE: f64 = 16384.0;
 
@@ -44,7 +66,7 @@ const State = enum {
     position_read,
     stream_closed,
     file_closed,
-    midi_read,
+    whole_read,
     midi_found,
     midi_opened,
     midi_volume_set,
@@ -78,8 +100,17 @@ var g_pending: []const u8 = &.{};
 /// Bytes of a partial frame kept at the front of g_buf for the next read.
 var g_carry: usize = 0;
 
-/// A MIDI file, read whole before it goes to the midi service.
-var g_midi_file: std.ArrayListUnmanaged(u8) = .empty;
+/// What a file read whole is for.
+const Whole = enum { midi, coded };
+var g_whole: Whole = .midi;
+/// A file read whole: a MIDI file before it goes to the midi service, or a
+/// compressed file the decoder reads in place while it plays.
+var g_file: std.ArrayListUnmanaged(u8) = .empty;
+/// The decoder of a compressed file, whether it has reached the stream's end,
+/// and the frames it decodes into before they go to the ring.
+var g_codec: ?*codec.Codec = null;
+var g_codec_done: bool = false;
+var g_pcm: [DECODE_FRAMES * 2]i16 = undefined;
 var g_midi_lookup: midi.Lookup = .{};
 var g_song: midi.Song = .{};
 
@@ -92,7 +123,7 @@ fn say(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn usage() u8 {
-    say("usage: play [--volume <percent>] <file.wav|file.mid> | play [--volume <percent>] --tone <hz> [--ms <duration>]", .{});
+    say("usage: play [--volume <percent>] <file.wav|.mid|.ogg|.mp3|.flac> | play [--volume <percent>] --tone <hz> [--ms <duration>]", .{});
     return 2;
 }
 
@@ -188,12 +219,49 @@ fn fillTone(user: ?*anyopaque, stream: *audio.Stream, want: u32) callconv(.c) vo
 
 fn sourceDone() bool {
     if (g_tone_hz != 0) return g_tone_frames_left == 0;
+    if (g_codec != null) return g_codec_done;
     return g_pending.len == 0 and (g_file_eof or g_data_left == 0);
+}
+
+/// The decoder's fill function: decode at most `want` frames into the ring.
+/// The ring has room for all of them (Stream.render asks for no more), so the
+/// work per call is bounded by `want`.
+fn fillCodec(user: ?*anyopaque, stream: *audio.Stream, want: u32) callconv(.c) void {
+    _ = user;
+    const c = g_codec orelse return;
+    var left: usize = want;
+    while (!g_codec_done and left > 0) {
+        const ask = @min(left, DECODE_FRAMES);
+        const n = codec.read(c, g_pcm[0 .. ask * g_channels]);
+        if (n == 0) {
+            g_codec_done = true;
+            return;
+        }
+        const bytes: [*]const u8 = @ptrCast(&g_pcm);
+        const wrote = stream.write(bytes[0 .. n * stream.frame_bytes]) / stream.frame_bytes;
+        g_frames_written += wrote;
+        left -= n;
+    }
+}
+
+fn codecName(kind: c_int) []const u8 {
+    return switch (kind) {
+        codec.VORBIS => "Ogg Vorbis",
+        codec.MP3 => "MP3",
+        codec.FLAC => "FLAC",
+        else => "?",
+    };
+}
+
+/// Read the rest of the file into g_file, WHOLE_READ_CHUNK at a time.
+fn readWhole() i32 {
+    g_file.ensureUnusedCapacity(std.heap.wasm_allocator, WHOLE_READ_CHUNK) catch return fail("out of memory", status.WASMOS_NOMEM);
+    return waitFor(co.fsReadStart(&g_fs, g_fd, WHOLE_READ_CHUNK), .whole_read);
 }
 
 /// Park on `f` and resume in `next`.
 fn waitFor(f: ?*co.Future, next: State) i32 {
-    g_wait = f orelse return fail("request could not be sent", -1);
+    g_wait = f orelse return fail("request could not be sent", status.WASMOS_AGAIN);
     g_state = next;
     return co.TaskResult.yielded;
 }
@@ -202,6 +270,8 @@ fn fail(what: []const u8, code: i32) i32 {
     say("play: {s} ({d})", .{ what, code });
     g_status = 1;
     g_stream.release();
+    codec.close(g_codec);
+    g_codec = null;
     return co.TaskResult.complete;
 }
 
@@ -211,7 +281,7 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
     if (g_wait) |f| {
         switch (f.awaitValue()) {
             .pending => return co.TaskResult.yielded,
-            .invalid => return fail("await refused", -1),
+            .invalid => return fail("await refused", status.WASMOS_INVAL),
             .failed => |s| if (g_state != .produce) return fail("request failed", s),
             .ready => {},
         }
@@ -219,9 +289,9 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
     }
     while (true) switch (g_state) {
         .begin => {
-            const service = audio.lookup(wasmos.startup.procEndpoint()) orelse return fail("no audio service", -1);
-            const loop = co.asyncEventLoop() orelse return fail("no event loop", -1);
-            if (g_renderer.register(loop) != 0) return fail("handler table full", -1);
+            const service = audio.lookup(wasmos.startup.procEndpoint()) orelse return fail("no audio service", status.WASMOS_NOENT);
+            const loop = co.asyncEventLoop() orelse return fail("no event loop", status.WASMOS_NOENT);
+            if (g_renderer.register(loop) != 0) return fail("handler table full", status.WASMOS_FULL);
             g_stream.service = service;
             if (g_tone_hz == 0) return waitFor(co.fsOpenStart(&g_fs, &g_path, 0), .file_opened);
             g_state = .stream_opened;
@@ -234,19 +304,47 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         },
         .header_read => {
             const n = co.fsFinish(&g_fs, g_buf[0..]);
-            if (n >= 4 and std.mem.eql(u8, g_buf[0..4], "MThd")) {
-                g_midi_file.appendSlice(std.heap.wasm_allocator, g_buf[0..@intCast(n)]) catch return fail("out of memory", -1);
-                return waitFor(co.fsReadStart(&g_fs, g_fd, g_buf.len), .midi_read);
+            if (n < 0) return fail("cannot read file", n);
+            const head = g_buf[0..@intCast(n)];
+            if (head.len >= 4 and std.mem.eql(u8, head[0..4], "MThd")) {
+                g_whole = .midi;
+            } else if (codec.probe(head) != codec.NONE) {
+                g_whole = .coded;
+            } else if (!parseWav(head)) {
+                // A WAV file play cannot stream (not PCM, not 8- or 16-bit, or
+                // a header past the first read) is refused for its format;
+                // anything else is no format play knows.
+                if (head.len >= 12 and std.mem.eql(u8, head[0..4], "RIFF") and std.mem.eql(u8, head[8..12], "WAVE")) {
+                    return fail("not a playable WAV file", status.WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT);
+                }
+                return fail("not a playable WAV, MIDI, Ogg Vorbis, MP3 or FLAC file", status.WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT);
+            } else {
+                say("play: {d} Hz, {d} channel(s), {d}-bit", .{ g_rate, g_channels, if (g_format == audio.FMT_U8) @as(u32, 8) else 16 });
+                return openStream(g_stream.service);
             }
-            if (n <= 0 or !parseWav(g_buf[0..@intCast(n)])) return fail("not a playable WAV or MIDI file", n);
-            say("play: {d} Hz, {d} channel(s), {d}-bit", .{ g_rate, g_channels, if (g_format == audio.FMT_U8) @as(u32, 8) else 16 });
-            return openStream(g_stream.service);
+            g_file.appendSlice(std.heap.wasm_allocator, head) catch return fail("out of memory", status.WASMOS_NOMEM);
+            return readWhole();
+        },
+        .whole_read => {
+            const n = co.fsFinish(&g_fs, g_file.unusedCapacitySlice()[0..WHOLE_READ_CHUNK]);
+            if (n < 0) return fail("cannot read file", n);
+            if (n > 0) {
+                g_file.items.len += @intCast(n);
+                return readWhole();
+            }
+            if (g_whole == .coded) return openCodec();
+            say("play: MIDI file, {d} bytes", .{g_file.items.len});
+            const loop = co.asyncEventLoop() orelse return fail("no event loop", status.WASMOS_NOENT);
+            if (loop.register(op.MIDI_IPC_END, onMidiEnd, null) != 0) return fail("handler table full", status.WASMOS_FULL);
+            return waitFor(g_midi_lookup.start(wasmos.startup.procEndpoint(), co.asyncReplyEndpoint()), .midi_found);
         },
         .stream_opened => {
             const rc = g_stream.result();
             if (rc != 0) return fail("the audio service refused the stream", rc);
             if (g_tone_hz != 0) {
                 g_renderer.add(&g_stream, fillTone, null, TONE_FILL_FRAMES);
+            } else if (g_codec != null) {
+                g_renderer.add(&g_stream, fillCodec, null, RING_CAPACITY / g_stream.frame_bytes);
             } else {
                 g_renderer.add(&g_stream, fillFile, null, RING_CAPACITY / g_stream.frame_bytes);
             }
@@ -310,6 +408,8 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         },
         .stream_closed => {
             g_stream.release();
+            codec.close(g_codec);
+            g_codec = null;
             if (g_fd >= 0) return waitFor(co.fsCloseStart(&g_fs, g_fd), .file_closed);
             return co.TaskResult.complete;
         },
@@ -317,20 +417,9 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             _ = co.fsFinish(&g_fs, null);
             return co.TaskResult.complete;
         },
-        .midi_read => {
-            const n = co.fsFinish(&g_fs, g_buf[0..]);
-            if (n > 0) {
-                g_midi_file.appendSlice(std.heap.wasm_allocator, g_buf[0..@intCast(n)]) catch return fail("out of memory", -1);
-                return waitFor(co.fsReadStart(&g_fs, g_fd, g_buf.len), .midi_read);
-            }
-            say("play: MIDI file, {d} bytes", .{g_midi_file.items.len});
-            const loop = co.asyncEventLoop() orelse return fail("no event loop", -1);
-            if (loop.register(op.MIDI_IPC_END, onMidiEnd, null) != 0) return fail("handler table full", -1);
-            return waitFor(g_midi_lookup.start(wasmos.startup.procEndpoint(), co.asyncReplyEndpoint()), .midi_found);
-        },
         .midi_found => {
-            const service = g_midi_lookup.result() orelse return fail("no midi service", -1);
-            return waitFor(g_song.openStart(service, co.asyncReplyEndpoint(), g_midi_file.items), .midi_opened);
+            const service = g_midi_lookup.result() orelse return fail("no midi service", status.WASMOS_NOENT);
+            return waitFor(g_song.openStart(service, co.asyncReplyEndpoint(), g_file.items), .midi_opened);
         },
         .midi_opened => {
             const rc = g_song.result();
@@ -367,9 +456,23 @@ fn onMidiEnd(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     g_song.onEnd(msg);
 }
 
+/// Open the decoder on the file read whole and the stream in its format.
+fn openCodec() i32 {
+    switch (codec.open(g_file.items)) {
+        .err => |rc| return fail("cannot decode the file", rc),
+        .ok => |c| g_codec = c,
+    }
+    const c = g_codec.?;
+    g_format = audio.FMT_S16LE;
+    g_channels = codec.channels(c);
+    g_rate = codec.rate(c);
+    say("play: {s}, {d} Hz, {d} channel(s)", .{ codecName(codec.kind(c)), g_rate, g_channels });
+    return openStream(g_stream.service);
+}
+
 fn openStream(service: i32) i32 {
     if (!g_stream.prepare(service, co.asyncReplyEndpoint(), g_format, g_channels, g_rate, RING_CAPACITY)) {
-        return fail("cannot set up the stream ring", -1);
+        return fail("cannot set up the stream ring", status.WASMOS_ERR_AUDIO_BAD_RING);
     }
     return waitFor(g_stream.openStart(), .stream_opened);
 }

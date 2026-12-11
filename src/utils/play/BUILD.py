@@ -1,4 +1,5 @@
-"""play: play a WAV file or a test tone through the audio service."""
+"""play: play a sound file (WAV, MIDI, Ogg Vorbis, MP3, FLAC) or a test tone
+through the audio service."""
 
 from wasmos_rules import guest, install
 
@@ -11,6 +12,8 @@ def build(b):
             b.src("play.zig"),
             b.root / "src/libc/zig/audio.zig",
             b.root / "src/libc/zig/midi.zig",
+            b.root / "src/libaudiocodec/zig/audiocodec.zig",
+            b.root / "src/libaudiocodec/audiocodec.c",
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/ringbuf.zig",
             b.root / "src/libc/zig/ringbuf_shim.c",
@@ -63,3 +66,19 @@ def build(b):
         description="MIDI empty.mid",
     )
     install(b, "system/sounds/empty.mid", "empty.mid")
+    # The decoders' test tones (libaudiocodec): one second each, a sine at half
+    # scale. FLAC is written here (698 Hz, mono at 32000 Hz, so the service
+    # duplicates and resamples it). No Ogg Vorbis or MP3 encoder can be
+    # assumed on a build host, so those two are committed: 523 Hz and 587 Hz,
+    # stereo at 44100 Hz, made by make_tone_lossy.py with libvorbis and LAME;
+    # generated tones, no third-party content (CC0).
+    flac = b.src("make_tone_flac.py")
+    b.command(
+        ["tone698.flac"],
+        [b.tools["python"], flac, "tone698.flac", "698", "1000", "32000", "1"],
+        inputs=[flac],
+        description="FLAC tone698.flac",
+    )
+    install(b, "system/sounds/tone698.flac", "tone698.flac")
+    install(b, "system/sounds/tone523.ogg", b.src("tone523.ogg"))
+    install(b, "system/sounds/tone587.mp3", b.src("tone587.mp3"))

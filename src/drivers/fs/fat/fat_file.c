@@ -594,20 +594,21 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
         file->offset += op->io_chunk;
         op->done += op->io_chunk;
 
-        if (file->offset >= file->size ||
-            op->io_sector_offset + op->io_chunk < mnt->bytes_per_sector) {
+        if (op->io_sector_offset + op->io_chunk < mnt->bytes_per_sector) {
             continue;
         }
         file->current_sector += op->io_run_sectors;
         /* Clusters the run covered follow one another on disk: step through
-         * them without a lookup. Only the run's last cluster needs the chain. */
+         * them without a lookup. Only the run's last cluster needs the chain,
+         * and not at the end of the file, where the chain ends: the cursor then
+         * rests past the last sector of the file's last cluster. */
         while (file->current_sector >= mnt->sectors_per_cluster &&
                file->current_cluster != op->run_last_cluster) {
             file->current_sector -= mnt->sectors_per_cluster;
             file->current_cluster += 1u;
             file->file_lba = fat_lba_for_cluster(mnt, file->current_cluster);
         }
-        if (file->current_sector < mnt->sectors_per_cluster) {
+        if (file->offset >= file->size || file->current_sector < mnt->sectors_per_cluster) {
             continue;
         }
         op->chain.cont = 0;

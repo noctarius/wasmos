@@ -431,6 +431,15 @@ static void test_contiguous_clusters_are_one_run(void) {
     CHECK(g_requests[0].lba == T_FIRST_DATA_LBA + (T_CONTIG_FIRST - 2u) * T_SECTORS_PER_CLUSTER &&
               g_requests[0].count == WASMOS_BLOCK_ZC_MAX_SECTORS,
           "the first request starts at the file and is a full one");
+    /* The read ended at the end of the file, on a cluster boundary: the cursor
+     * is in the file's last cluster, past its last sector, like any read that
+     * ends a cluster -- not left in a cluster the run passed through. */
+    fat_open_file_t* file = fat_open_file_for_fd(&g_pool, -1, fd);
+    CHECK(file != NULL && file->current_cluster == T_CONTIG_FIRST + T_CONTIG_CLUSTERS - 1u &&
+              file->current_sector == T_SECTORS_PER_CLUSTER &&
+              file->file_lba == T_FIRST_DATA_LBA + (T_CONTIG_FIRST + T_CONTIG_CLUSTERS - 3u) *
+                                                       T_SECTORS_PER_CLUSTER,
+          "the cursor follows a read that ends the file");
     close_file(fd);
 }
 
@@ -459,17 +468,21 @@ static void test_a_jump_in_the_chain_ends_the_run(void) {
 static void test_a_short_transfer_continues_inside_the_run(void) {
     const uint32_t bytes = T_CONTIG_CLUSTERS * T_CLUSTER_BYTES;
     const uint32_t sectors = bytes / T_SECTOR;
-    const uint32_t cap = 6u * T_SECTORS_PER_CLUSTER; /* six clusters a request */
-    int32_t fd = open_file("/CONTIG.BIN");
+    /* Six clusters a request, then five sectors: a transfer that stops in the
+     * middle of a cluster, so the next request starts inside it. */
+    const uint32_t caps[] = {6u * T_SECTORS_PER_CLUSTER, 5u};
 
-    CHECK(fd >= 0, "CONTIG.BIN opens");
-    reset_requests(cap);
-    CHECK(read_op(fd, bytes) == (int32_t)bytes, "the whole file is read");
-    CHECK(content_matches(1, 0, bytes), "every byte lands although each request moved less");
-    printf("    short transfers: %u requests\n", g_request_count);
-    CHECK(g_request_count == (sectors + cap - 1u) / cap,
-          "each request starts where the last one's transfer ended");
-    close_file(fd);
+    for (uint32_t c = 0; c < sizeof(caps) / sizeof(caps[0]); ++c) {
+        int32_t fd = open_file("/CONTIG.BIN");
+        CHECK(fd >= 0, "CONTIG.BIN opens");
+        reset_requests(caps[c]);
+        CHECK(read_op(fd, bytes) == (int32_t)bytes, "the whole file is read");
+        CHECK(content_matches(1, 0, bytes), "every byte lands although each request moved less");
+        printf("    short transfers of %u sectors: %u requests\n", caps[c], g_request_count);
+        CHECK(g_request_count == (sectors + caps[c] - 1u) / caps[c],
+              "each request starts where the last one's transfer ended");
+        close_file(fd);
+    }
 }
 
 /* A read that starts inside a sector stages that sector, then runs whole
@@ -482,8 +495,13 @@ static void test_partial_sectors_at_either_end(void) {
     reset_requests(WASMOS_BLOCK_ZC_MAX_SECTORS);
     CHECK(read_op(fd, 100u) == 100, "a 100-byte read");
     CHECK(content_matches(2, 0, 100u), "its bytes are right");
+    reset_requests(WASMOS_BLOCK_ZC_MAX_SECTORS);
     CHECK(read_op(fd, 20000u) == 20000, "the read after it");
     CHECK(content_matches(2, 100u, 20000u), "continues at byte 100 with the right bytes");
+    /* Bytes 100..20099: the rest of sector 0 and the partial sector 39 are
+     * staged; sectors 1..38 lie in the first 16-cluster run, so one request. */
+    printf("    after a mid-sector start: %u requests\n", g_request_count);
+    CHECK(g_request_count == 1u, "the whole sectors after a partial one are one request");
     close_file(fd);
 
     tail_fd = open_file("/TAIL.BIN");

@@ -124,10 +124,14 @@ typedef struct {
  *
  * The cursor is split across four fields that must stay consistent: `offset` is
  * the authoritative byte position, and current_cluster / current_sector /
- * file_lba are its derived location on disk. Only the reposition coroutine may
- * move `offset` across a cluster boundary, because doing so requires walking the
- * chain; fat_set_open_file_offset covers the cheap in-first-cluster case and
- * refuses the rest.
+ * file_lba are its derived location on disk. Moving `offset` across a cluster
+ * boundary needs the chain: read and write step it as they pass each boundary,
+ * the reposition coroutine walks it from first_cluster for a seek, and
+ * fat_set_open_file_offset covers the cheap in-first-cluster case and refuses
+ * the rest. A read that ends the file at the end of a cluster leaves the
+ * cursor past that cluster's last sector (current_sector ==
+ * sectors_per_cluster): there is no next cluster to step to, and a seek
+ * repositions from first_cluster.
  *
  * `size` is the file's length as recorded in its directory entry, while
  * `capacity` is the space its cluster chain already covers, which is always >=

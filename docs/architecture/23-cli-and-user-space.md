@@ -52,7 +52,6 @@ All sizing constants live in `cli_types.h`:
 
 | Constant               | Value | Meaning                                      |
 |------------------------|-------|----------------------------------------------|
-| `CLI_MAX_PROCS`        | 48    | Maximum process slots in `ps` output         |
 | `CLI_HISTORY_MAX`      | 8     | History ring size (entries)                  |
 | `CLI_ENV_NAME_MAX`     | 24    | Maximum env var name length including NUL    |
 | `CLI_ENV_VALUE_MAX`    | 96    | Maximum env var value length including NUL   |

@@ -1,11 +1,9 @@
 // ps - list processes. `ps` and `ps all` print the table; `ps tree` and `ps all`
 // print the parent/child tree. Any other argument prints the table.
-// At most MAX_PROCS processes are reported; output is assembled in one buffer
-// and truncated silently if it does not fit.
+// Every process the kernel counts is reported: the tables are sized from
+// proc_count() at run time, and output goes out in buffer-sized chunks.
 const std = @import("std");
 const wasmos = @import("wasmos.zig");
-
-const MAX_PROCS = 48;
 
 extern "wasmos" fn proc_count() callconv(.c) i32;
 extern "wasmos" fn proc_info_stats(
@@ -46,23 +44,30 @@ comptime {
     if (@sizeOf(ProcStats) != 80) @compileError("ProcStats layout mismatch: total size");
 }
 
-var g_pids: [MAX_PROCS]u32 = [_]u32{0} ** MAX_PROCS;
-var g_parents: [MAX_PROCS]u32 = [_]u32{0} ** MAX_PROCS;
-var g_names: [MAX_PROCS][32]u8 = undefined;
-var g_stats: [MAX_PROCS]ProcStats = undefined;
-var g_visited: [MAX_PROCS]bool = [_]bool{false} ** MAX_PROCS;
-var g_out_buf: [8192]u8 = undefined;
+// Per-process tables, sized from proc_count() in main. They live in linear
+// memory the allocator grows (never on the shadow stack), which the kernel's
+// proc_info_stats accepts as a destination.
+var g_pids: []u32 = &.{};
+var g_parents: []u32 = &.{};
+var g_names: [][32]u8 = &.{};
+var g_stats: []ProcStats = &.{};
+var g_visited: []bool = &.{};
+var g_out_buf: [4096]u8 = undefined;
+// One formatted line. Global, not a local of print: print inlines into the
+// recursive printTreeNode, and a 512-byte local per frame would overflow the
+// 8 KiB shadow stack on a deep process tree.
+var g_line: [512]u8 = undefined;
 
+/// Output assembled in a fixed buffer and written out whenever the next piece
+/// does not fit, so a listing of any length is written whole.
 const OutBuf = struct {
     buf: []u8,
     len: usize = 0,
-    truncated: bool = false,
 
     fn append(self: *OutBuf, bytes: []const u8) void {
-        if (self.truncated or bytes.len == 0) return;
-        const remaining = self.buf.len - self.len;
-        if (bytes.len > remaining) {
-            self.truncated = true;
+        if (bytes.len > self.buf.len - self.len) self.flush();
+        if (bytes.len > self.buf.len) {
+            wasmos.stdlib.write(bytes) catch {};
             return;
         }
         @memcpy(self.buf[self.len .. self.len + bytes.len], bytes);
@@ -70,17 +75,14 @@ const OutBuf = struct {
     }
 
     fn print(self: *OutBuf, comptime fmt: []const u8, args: anytype) void {
-        if (self.truncated) return;
-        const written = std.fmt.bufPrint(self.buf[self.len..], fmt, args) catch {
-            self.truncated = true;
-            return;
-        };
-        self.len += written.len;
+        const text = std.fmt.bufPrint(&g_line, fmt, args) catch g_line[0..];
+        self.append(text);
     }
 
     fn flush(self: *OutBuf) void {
         if (self.len == 0) return;
         wasmos.stdlib.write(self.buf[0..self.len]) catch {};
+        self.len = 0;
     }
 };
 
@@ -118,7 +120,6 @@ fn printTable(out: *OutBuf, count: usize) void {
                 std.mem.sliceTo(&g_names[i], 0),
             },
         );
-        if (out.truncated) return;
     }
 }
 
@@ -136,7 +137,6 @@ fn printTreeNode(out: *OutBuf, index: usize, count: usize, depth: u32) void {
     var d: u32 = 0;
     while (d < depth) : (d += 1) {
         out.append("  ");
-        if (out.truncated) return;
     }
 
     const runtime_str = std.mem.sliceTo(&g_stats[index].runtime_tag, 0);
@@ -146,19 +146,16 @@ fn printTreeNode(out: *OutBuf, index: usize, count: usize, depth: u32) void {
         runtime_str,
         g_stats[index].last_cpu,
     });
-    if (out.truncated) return;
 
     const pid = g_pids[index];
     for (0..count) |i| {
         if (g_parents[i] == pid and i != index) {
             printTreeNode(out, i, count, depth + 1);
-            if (out.truncated) return;
         }
     }
 }
 
-/// Program entry point; returns 0 normally, or 1 if the output buffer overflowed
-/// before the process rows were assembled.
+/// Program entry point; returns 0, or 1 when the tables cannot be allocated.
 pub fn main() u8 {
     const args = wasmos.cliArgs();
     const show_tree = args.len > 0 and
@@ -177,7 +174,13 @@ pub fn main() u8 {
         wasmos.stdlib.write("no processes\n") catch {};
         return 0;
     }
-    const count: usize = @intCast(@min(count_raw, MAX_PROCS));
+    const count: usize = @intCast(count_raw);
+    const a = std.heap.wasm_allocator;
+    g_pids = a.alloc(u32, count) catch return outOfMemory();
+    g_parents = a.alloc(u32, count) catch return outOfMemory();
+    g_names = a.alloc([32]u8, count) catch return outOfMemory();
+    g_stats = a.alloc(ProcStats, count) catch return outOfMemory();
+    g_visited = a.alloc(bool, count) catch return outOfMemory();
 
     out.print("processes: {d}\n", .{count});
     out.print("sched: ticks {d} ready {d} running {d}\n", .{
@@ -185,13 +188,10 @@ pub fn main() u8 {
         sched_ready_count(),
         sched_current_pid(),
     });
-    if (out.truncated) return 1;
 
     for (0..count) |i| {
-        // g_parents[i] is a global array entry (low linear address, within user VA range).
-        // Using a local variable here would place it on the Zig shadow stack at ~1MB,
-        // which is outside the kernel's 32KB user VA region and would cause proc_info_stats
-        // to fail the mm_user_range_permitted check.
+        // proc_info_stats writes into the allocator-owned tables, which lie in
+        // committed linear memory the kernel accepts as a user destination.
         g_parents[i] = 0;
         const pid = proc_info_stats(
             @intCast(i),
@@ -238,4 +238,9 @@ pub fn main() u8 {
     out.flush();
 
     return 0;
+}
+
+fn outOfMemory() u8 {
+    wasmos.stdlib.write("ps: out of memory for the process table\n") catch {};
+    return 1;
 }

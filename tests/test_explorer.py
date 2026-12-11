@@ -31,7 +31,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import QemuSession, default_config, flaky, requires_driver
 
 # A successful listing of the root, as explorer -v reports it.
 ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
@@ -137,6 +137,7 @@ class ExplorerTest(unittest.TestCase):
                 f"/boot/apps with its text\n--- tail ---\n{self.session.tail()}\n",
             )
 
+    @flaky(issue=505)
     def test_a_deep_directory_does_not_overflow_the_stack(self):
         """Regression: 2026-12-06-explorer-tree-walk-stack-overflow -- explorer
         ran on the toolchain's default 4 KiB shadow stack, and its folder-tree

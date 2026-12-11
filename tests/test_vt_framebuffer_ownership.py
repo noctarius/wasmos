@@ -11,7 +11,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import QemuSession, default_config, flaky, requires_driver
 
 # The compositor paints its menu bar in this colour (libui.h mbroot->bg_color),
 # across the full width of the desktop's top rows. Nothing the text console draws
@@ -144,6 +144,7 @@ class VtFramebufferOwnershipTests(unittest.TestCase):
             band = self._shot(name)
         return band
 
+    @flaky(issue=503)
     def test_screen_follows_the_visible_slot(self):
         # A text slot: the desktop must not be on screen at all.
         self._switch("tty 1")

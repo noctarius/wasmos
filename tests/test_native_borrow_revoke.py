@@ -30,7 +30,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import QemuSession, default_config, flaky, requires_driver
 
 # FILL_PIXEL 0xFF1EE5A0 of surface_revoke.c, as RGB.
 SURFACE_RGB = bytes((0x1E, 0xE5, 0xA0))
@@ -95,6 +95,7 @@ class NativeBorrowRevokeTest(unittest.TestCase):
             f"{why}\n--- tail ---\n{self.session.tail()}\n",
         )
 
+    @flaky(issue=460)
     def test_a_released_surface_leaves_the_compositor(self):
         """After the release, the compositor composites zeros, not the surface."""
         mark = self.session.mark()

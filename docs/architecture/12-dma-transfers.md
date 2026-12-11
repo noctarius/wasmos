@@ -258,7 +258,9 @@ backend       unborrow(b3)                                      // at the READ's
 
 A transfer buffer is one physically contiguous allocation, so a run is one DMA
 range; a run carries at most `WASMOS_BLOCK_ZC_MAX_SECTORS` (64 KiB), and a
-server may move fewer and report the count. A mapping is also bounded by the
+server may move fewer and report the count. A backend makes each run as long as
+the disk holds the file contiguously: fs-wfs a whole extent, fs-fat every
+cluster the chain continues with the next one on disk. A mapping is also bounded by the
 server's `dma.buffer` budget, which `capability_dma_max_bytes` treats as its
 largest single transfer, so a block driver declares at least 16 pages. fs-fat
 (`fat_read_direct_arm`) and fs-wfs (`wfs_block_direct_arm`) both extend the

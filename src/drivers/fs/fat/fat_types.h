@@ -124,10 +124,14 @@ typedef struct {
  *
  * The cursor is split across four fields that must stay consistent: `offset` is
  * the authoritative byte position, and current_cluster / current_sector /
- * file_lba are its derived location on disk. Only the reposition coroutine may
- * move `offset` across a cluster boundary, because doing so requires walking the
- * chain; fat_set_open_file_offset covers the cheap in-first-cluster case and
- * refuses the rest.
+ * file_lba are its derived location on disk. Moving `offset` across a cluster
+ * boundary needs the chain: read and write step it as they pass each boundary,
+ * the reposition coroutine walks it from first_cluster for a seek, and
+ * fat_set_open_file_offset covers the cheap in-first-cluster case and refuses
+ * the rest. A read that ends the file at the end of a cluster leaves the
+ * cursor past that cluster's last sector (current_sector ==
+ * sectors_per_cluster): there is no next cluster to step to, and a seek
+ * repositions from first_cluster.
  *
  * `size` is the file's length as recorded in its directory entry, while
  * `capacity` is the space its cluster chain already covers, which is always >=
@@ -752,7 +756,14 @@ typedef struct fat_op_ctx {
      * treating -1 as "none" would be harmless, but treating it as live would
      * unborrow a handle that was never taken. */
     int32_t zc_borrow;
-    uint32_t io_run_sectors;         /* whole sectors in the current direct run */
+    uint32_t io_run_sectors; /* whole sectors in the current direct run */
+    /* The clusters a direct run may span: from the file's current cluster up
+     * to run_last_cluster, each the previous one + 1 on disk (fat_op_read
+     * proves it in the FAT before the run is sent), so the read advances
+     * through them without another chain lookup. run_sectors counts the
+     * sectors from the file's current sector to the end of run_last_cluster. */
+    uint32_t run_last_cluster;
+    uint32_t run_sectors;
     fat_dir_entry_info_t open_entry; /* resolved entry for OPEN */
 
     /* Open-file I/O sub-machines (fat_file.c).

@@ -485,22 +485,17 @@ static int fat_read_direct_arm(fat_op_ctx_t* op, fat_block_t* blk) {
     return 1;
 }
 
-/* Whole sectors one direct request may cover. Three bounds: what is left of the
- * request, the tail of the current cluster (the next cluster can be anywhere on
- * disk, so a run may not cross the boundary), and what one block request carries.
- * Batching is what makes the direct path worth its per-op grant — the IPC round
- * trip dominates a single 512-byte transfer. */
-static uint32_t fat_read_direct_run(const fat_op_ctx_t* op, const fat_open_file_t* file,
-                                    const fat_mount_t* mnt) {
-    uint32_t run = (op->requested - op->done) / mnt->bytes_per_sector;
-    uint32_t to_cluster_end = mnt->sectors_per_cluster - file->current_sector;
-    if (run > to_cluster_end) {
-        run = to_cluster_end;
+/* Whole sectors the next direct request wants: what is left of the read, and
+ * no more than one block request carries. fat_op_read then cuts it to the
+ * sectors the disk holds contiguously from the file's position (op->run_sectors).
+ * Every request costs the same IPC round trip through the block stack, so the
+ * fewer and larger the requests, the faster the read (#512). */
+static uint32_t fat_read_direct_want(const fat_op_ctx_t* op, const fat_mount_t* mnt) {
+    uint32_t want = (op->requested - op->done) / mnt->bytes_per_sector;
+    if (want > WASMOS_BLOCK_ZC_MAX_SECTORS) {
+        want = WASMOS_BLOCK_ZC_MAX_SECTORS;
     }
-    if (run > WASMOS_BLOCK_ZC_MAX_SECTORS) {
-        run = WASMOS_BLOCK_ZC_MAX_SECTORS;
-    }
-    return run;
+    return want;
 }
 
 fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
@@ -544,9 +539,28 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
          * side of the range actually asked for. Those edges keep bouncing
          * through the staged sector. */
         op->io_run_sectors = 1u;
+        op->run_last_cluster = file->current_cluster;
         if (op->io_sector_offset == 0u && op->io_chunk == mnt->bytes_per_sector &&
             fat_read_direct_arm(op, blk)) {
-            op->io_run_sectors = fat_read_direct_run(op, file, mnt);
+            /* A run may cross into the next cluster only where the chain says
+             * that cluster is the next one on disk; the FAT entries come from
+             * the cached FAT sector. The walk stops at what the request wants,
+             * so it never looks past the clusters this read covers. */
+            op->io_run_sectors = fat_read_direct_want(op, mnt);
+            op->run_sectors = mnt->sectors_per_cluster - file->current_sector;
+            while (op->run_sectors < op->io_run_sectors) {
+                op->chain.cont = 0;
+                op->chain.cluster = op->run_last_cluster;
+                FAT_CO_AWAIT(op, fat_chain_next(&op->chain, blk, mnt));
+                if (op->chain.next != op->run_last_cluster + 1u) {
+                    break;
+                }
+                op->run_last_cluster = op->chain.next;
+                op->run_sectors += mnt->sectors_per_cluster;
+            }
+            if (op->io_run_sectors > op->run_sectors) {
+                op->io_run_sectors = op->run_sectors;
+            }
             if (op->io_run_sectors == 0u) {
                 op->io_run_sectors = 1u;
             }
@@ -580,12 +594,21 @@ fat_r_t fat_op_read(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
         file->offset += op->io_chunk;
         op->done += op->io_chunk;
 
-        if (file->offset >= file->size ||
-            op->io_sector_offset + op->io_chunk < mnt->bytes_per_sector) {
+        if (op->io_sector_offset + op->io_chunk < mnt->bytes_per_sector) {
             continue;
         }
         file->current_sector += op->io_run_sectors;
-        if (file->current_sector < mnt->sectors_per_cluster) {
+        /* Clusters the run covered follow one another on disk: step through
+         * them without a lookup. Only the run's last cluster needs the chain,
+         * and not at the end of the file, where the chain ends: the cursor then
+         * rests past the last sector of the file's last cluster. */
+        while (file->current_sector >= mnt->sectors_per_cluster &&
+               file->current_cluster != op->run_last_cluster) {
+            file->current_sector -= mnt->sectors_per_cluster;
+            file->current_cluster += 1u;
+            file->file_lba = fat_lba_for_cluster(mnt, file->current_cluster);
+        }
+        if (file->offset >= file->size || file->current_sector < mnt->sectors_per_cluster) {
             continue;
         }
         op->chain.cont = 0;

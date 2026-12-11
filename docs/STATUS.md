@@ -1773,6 +1773,14 @@ linked feature documents for rationale and rollout plans.
   arguments. `mount=` in those arguments is where the volume goes; the descriptor
   says whether the device is a partition, and therefore whether its first sector
   is a boot sector or may be a partition table.
+- A file read lands whole sectors in the client's buffer in runs that cross
+  cluster boundaries wherever the chain continues on disk (the next cluster is
+  the current one + 1), up to `WASMOS_BLOCK_ZC_MAX_SECTORS` per block request;
+  only a jump in the chain, the cap or a partial sector ends a run (#512).
+  Baseline: the 32 MB SoundFont on the test ESP reads in ~0.45-0.7 s on
+  aarch64 HVF (~1.9 s with one request per cluster).
+  `tests/unit/test_fat_read.c` pins the request count over contiguous,
+  fragmented and capped files, short transfers and partial sectors.
 - Long file names are UTF-8 at the API and UTF-16 on disk, in both directions.
   Reading gathers UTF-16 units positionally (LFN entries arrive highest-ordinal
   first, each carrying a fixed slice, which variable-length UTF-8 cannot do) and

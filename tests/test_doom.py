@@ -502,9 +502,11 @@ class DoomSoundTest(unittest.TestCase):
             self.session.expect_from(start, DOOM_FIRST_EFFECT, timeout_s=900),
             f"Doom never started a sound effect\n--- tail ---\n{self.session.tail()}",
         )
-        # Taken at once: what the card played before the first effect was
-        # mixed. The effect is still in the port's ring then, so the file can
-        # only be shorter than the music-only head, never longer.
+        # Taken as soon as the harness sees the marker. The port logs the
+        # effect before mixing it, so the head holds music only, apart from
+        # what the card plays during the harness's read latency (a fraction of
+        # a second, against the half second of music required below); the
+        # marker order checked next is what pins music before effects.
         head_bytes = os.path.getsize(self.wav_path)
         log = bytes(self.session.buf[start:])
         effect_at = log.find(DOOM_FIRST_EFFECT)

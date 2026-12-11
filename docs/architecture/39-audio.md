@@ -527,8 +527,8 @@ from that request's answer; a burst collapses into the requests its end state
 needs. A MUS song becomes a Standard MIDI File through the engine's own
 `mus2mid.c`. A song is opened only once Doom's own effects stream runs, so a
 machine without a sound card never makes the service load its SoundFont. A
-request the service's queue refuses (`IPC_ERR_FULL`) is derived again on the
-next engine frame. Without an effects stream, the service or a SoundFont, the
+request that cannot be sent -- usually because the service's queue is full
+(`IPC_ERR_FULL`) -- is derived again on the next engine frame. Without an effects stream, the service or a SoundFont, the
 first refusal is logged and the game plays on without music.
 
 ### Guardrails

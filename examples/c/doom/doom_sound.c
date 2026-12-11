@@ -1,4 +1,5 @@
-/* doom_sound.c - Doom's sound effects through the WASMOS audio service.
+/* doom_sound.c - Doom's sound effects and music through the WASMOS audio and
+ * midi services.
  *
  * doomgeneric leaves sound to the port: with FEATURE_SOUND, i_sound.c drives a
  * `DG_sound_module` and a `DG_music_module` the port supplies. This file is
@@ -503,8 +504,6 @@ static boolean g_have_paused;
 static uint32_t g_have_play_seq;
 static uint32_t g_have_volume = MIDI_UNITY_VOLUME;
 
-static void mus_advance(void);
-
 static void mus_release_file(void) {
     if (g_mus_file_bid > 0) {
         (void)wasmos_xfer_buffer_release(g_mus_file_bid);
@@ -556,6 +555,12 @@ static void mus_on_answer(void* user, const wasmos_ipc_message_t* msg) {
         mus_give_up("the midi service has no SoundFont", code);
     } else if (code == WASMOS_ERR_MIDI_NO_AUDIO) {
         mus_give_up("the midi service has no audio stream", code);
+    } else if (code == WASMOS_ERR_MIDI_BAD_STATE &&
+               (sent == MIDI_IPC_PAUSE_REQ || sent == MIDI_IPC_RESUME_REQ)) {
+        /* The song ended (MIDI_IPC_END is on its way) or stopped while the
+         * request travelled: it is not playing, which is no fault of the song. */
+        g_have_play = false;
+        g_have_paused = false;
     } else if (code != 0) {
         /* A refusal of this song: it is closed and not offered again. */
         printf("[doom] music: request 0x%x refused (%d)\n", (unsigned)sent, (int)code);
@@ -600,11 +605,15 @@ static void mus_on_end(void* user, const wasmos_ipc_message_t* msg) {
     mus_advance();
 }
 
-/* Send one request as an intent; false when it could not be sent. A full
- * queue at the service (IPC_ERR_FULL, docs/architecture/09-process-and-ipc.md)
- * is transient: the caller leaves its state as it was, and the next
- * mus_advance() -- at the latest from the next engine frame's mus_poll() --
- * derives the same request again.
+/* Send one request as an intent; false when it could not be sent. The intent
+ * layer does not say why, and the usual reason, a full queue at the service
+ * (IPC_ERR_FULL, docs/architecture/09-process-and-ipc.md), is transient: the
+ * caller leaves its state as it was, and the next mus_advance() -- at the
+ * latest from the next engine frame's mus_poll() -- derives the same request
+ * again. Every failed send is retried that way, a dead service's too.
+ * TODO: a midi service that ends (or is restarted) with a request in flight
+ * never answers it; g_mus_busy then stays set and music stays silent for the
+ * rest of the game. Following the service's hangup would end that.
  * TODO(#502): the audio service announces space every period, so a midi service
  * that renders slower than real time keeps its queue full and these retries
  * keep failing; the song in play then never changes. */

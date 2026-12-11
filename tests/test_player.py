@@ -124,8 +124,10 @@ class PlayerTest(unittest.TestCase):
         self._expect(start, "player: playlist finished")
 
     def test_b_keys_pause_resume_seek_and_stop(self):
-        """The newest window has the keyboard: this player."""
+        """The newest window has the keyboard once its first frame is on
+        screen: this player."""
         start = self.session.send_command(f"spawn {PLAYER} long440.flac")
+        self._expect(start, "player: shown")
         at = self._expect(start, "player: playing long440.flac")
         self._key("spc")
         at = self._expect(at, "player: paused")
@@ -141,11 +143,12 @@ class PlayerTest(unittest.TestCase):
         """O opens the system file chooser over the player; the path typed
         there comes back, is added, and plays (the player is idle)."""
         start = self.session.send_command(f"spawn {PLAYER}")
-        self._expect(start, "player: ready")
+        # A new window takes the keyboard with its first frame on screen;
+        # keys sent before that reach the window focused until then, and the
+        # first frame would then take the keyboard from the dialog.
+        self._expect(start, "player: shown")
         # The chooser can be asked only once the player has heard its
-        # endpoint, and keys reach the player once its first frame has taken
-        # the focus: ask until the chooser shows the dialog. Whichever idle
-        # player hears the key plays what is chosen.
+        # endpoint: ask until the chooser shows the dialog.
         deadline = time.time() + 90
         while time.time() < deadline:
             self._key("o")

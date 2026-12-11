@@ -88,6 +88,7 @@ extern fn libui_zig_set_border_px(ctx: *anyopaque, id: i32, px: i32) callconv(.c
 extern fn libui_zig_set_clickable(ctx: *anyopaque, id: i32, val: i32) callconv(.c) void;
 extern fn libui_zig_set_radius(ctx: *anyopaque, id: i32, radius: i32) callconv(.c) void;
 extern fn libui_zig_window_id(ctx: *const anyopaque) callconv(.c) i32;
+extern fn libui_zig_presented_frames(ctx: *const anyopaque) callconv(.c) u32;
 extern fn libui_zig_set_button_icon(ctx: *anyopaque, id: i32, icon: u32, size_px: i32, hover_bg: u32) callconv(.c) i32;
 
 extern fn libui_zig_create_list_view(ctx: *anyopaque) callconv(.c) i32;
@@ -462,6 +463,12 @@ pub const Context = struct {
     /// parent_window).
     pub fn windowId(self: *const Context) i32 {
         return libui_zig_window_id(self.handle);
+    }
+
+    /// Frames the compositor accepted. The first one on screen is what gives
+    /// a new window the keyboard.
+    pub fn presentedFrames(self: *const Context) u32 {
+        return libui_zig_presented_frames(self.handle);
     }
 
     /// A list of rows (LIST_VIEW): `listAppend` adds rows, `listStyleModern`

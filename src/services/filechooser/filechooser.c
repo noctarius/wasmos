@@ -33,8 +33,8 @@
  * this process owns.
  *
  * What the dialog does is logged ("[filechooser] ..."): a request shown, a
- * directory listed, a path chosen, a request cancelled. Tests observe those
- * lines. */
+ * directory listed, a typed path taken and whether it was found, a path
+ * chosen, a request cancelled. Tests observe those lines. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -531,6 +531,7 @@ static void fc_submit(void) {
         return;
     }
     fc_join(path, sizeof(path), g_cwd, text);
+    FC_LOG("[filechooser] taking %s\n", path);
     /* A directory opens, in either mode; what CHDIR refuses is tried as a
      * file. */
     fc_fs_start(FS_TRY_CHDIR, path);
@@ -610,6 +611,7 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
             fc_answer(0, path);
             break;
         }
+        FC_LOG("[filechooser] %s %s\n", code == 0 ? "not a folder:" : "not found:", g_step_path);
         fc_set_status(code == 0 ? "Choose a folder" : "No such file or folder");
         break;
     case FS_RESTORE:

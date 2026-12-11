@@ -742,6 +742,12 @@ int32_t libui_zig_window_id(const void* ctx) {
     return ((const ui_context_t*)ctx)->window_id;
 }
 
+/* Frames the compositor accepted: the first one on screen is what gives a new
+ * window the focus. */
+uint32_t libui_zig_presented_frames(const void* ctx) {
+    return ((const ui_context_t*)ctx)->presented_frames;
+}
+
 /* Corner radius of a component's background and border (0: square). */
 void libui_zig_set_radius(void* ctx, int32_t id, int32_t radius) {
     ui_component_t* c = comp(ctx, id);

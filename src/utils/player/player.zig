@@ -736,6 +736,7 @@ fn fmtTime(buf: []u8, ms: u32) []const u8 {
 /// Bring the slider, the time and the play button up to date and repaint.
 fn refresh() void {
     g_last_refresh_ms = ticksMs();
+    reportShown();
     const len = lengthMs();
     const at = elapsedMs();
     _ = g_ui.sliderSetRange(g_seek_id, @intCast(len), 5000);
@@ -922,6 +923,7 @@ fn onHangup(ctx: *anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
 /// the midi service's to tell, so it is asked here.
 fn onTick(user: ?*anyopaque) callconv(.c) void {
     _ = user;
+    reportShown();
     if (g_kind == .midi and g_state == .playing) askMidiPosition();
     // Levels fall back while nothing renders.
     var any = false;
@@ -933,6 +935,15 @@ fn onTick(user: ?*anyopaque) callconv(.c) void {
 }
 
 var g_args_started = false;
+var g_shown = false;
+
+/// Say once that the window is on screen: its first frame is what gives it
+/// the keyboard, so keys typed after this reach it.
+fn reportShown() void {
+    if (g_shown or g_ui.presentedFrames() == 0) return;
+    g_shown = true;
+    say("shown", .{});
+}
 
 /// Play the command line's files once the audio service is known.
 fn startArgs() void {

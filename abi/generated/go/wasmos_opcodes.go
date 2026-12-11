@@ -996,6 +996,13 @@ const GFX_IPC_ATTACH_SURFACE int32 = 0x211
 // acknowledged detach is that missing handshake. This replaced a call
 // that asked the compositor to free a buffer the compositor owned.
 const GFX_IPC_DETACH_SURFACE int32 = 0x212
+// Make window arg0 (the caller's) transient for window arg1 (anyone's;
+// 0 clears the link): it is centred over the parent now, kept above the
+// parent whenever the parent is raised, and while it is visible a focus
+// the parent would take goes to it instead. A dialog of one process for
+// a window of another (a file chooser for an app) names the app's window
+// this way. The link ends with the parent window.
+const GFX_IPC_SET_WINDOW_PARENT int32 = 0x213
 const GFX_IPC_RESP int32 = 0x280
 const GFX_IPC_ERROR int32 = 0x2FF
 

@@ -7,6 +7,7 @@ def build(b):
     if b.cfg.WASMOS_DEMO_APPS:
         _calculator(b)
     _hello(b)
+    _window_parent(b)
 
 
 def _calculator(b):
@@ -25,6 +26,27 @@ def _calculator(b):
         lang="zig",
     )
     install(b, "apps/calculator.wap", wap)
+
+
+def _window_parent(b):
+    wap = guest(
+        b,
+        "window_parent",
+        [
+            b.src("window_parent/window_parent.zig"),
+            b.root / "src/libc/zig/driver.zig",
+            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/libsys/wasm/ipc_future_wasm.c",
+            b.root / "src/libsys/wasm/service_runtime_wasm.c",
+            b.root / "abi/generated/zig/wasmos_imports.zig",
+            b.root / "abi/generated/zig/wasmos_opcodes.zig",
+            b.root / "abi/generated/zig/wasmos_status.zig",
+            b.root / "abi/generated/zig/wasmos_constants.zig",
+        ],
+        manifest=b.src("window_parent/linker.metadata"),
+        lang="zig",
+    )
+    install(b, "apps/window_parent.wap", wap)
 
 
 def _hello(b):

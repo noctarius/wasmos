@@ -1116,6 +1116,14 @@ enum {
      * that asked the compositor to free a buffer the compositor owned.
      */
     GFX_IPC_DETACH_SURFACE = 0x212,
+    /* Make window arg0 (the caller's) transient for window arg1 (anyone's;
+     * 0 clears the link): it is centred over the parent now, kept above the
+     * parent whenever the parent is raised, and while it is visible a focus
+     * the parent would take goes to it instead. A dialog of one process for
+     * a window of another (a file chooser for an app) names the app's window
+     * this way. The link ends with the parent window.
+     */
+    GFX_IPC_SET_WINDOW_PARENT = 0x213,
     GFX_IPC_RESP = 0x280,
     GFX_IPC_ERROR = 0x2FF,
 };
@@ -2048,6 +2056,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x210: return "GFX_IPC_GET_SURFACE_SPEC";
         case 0x211: return "GFX_IPC_ATTACH_SURFACE";
         case 0x212: return "GFX_IPC_DETACH_SURFACE";
+        case 0x213: return "GFX_IPC_SET_WINDOW_PARENT";
         case 0x280: return "GFX_IPC_RESP";
         case 0x2FF: return "GFX_IPC_ERROR";
         default: return "UNKNOWN";

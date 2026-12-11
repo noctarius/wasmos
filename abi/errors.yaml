@@ -604,3 +604,5 @@ domains:
       - { name: CBOR_TOO_DEEP,   description: "the app manifest nests arrays and maps deeper than the reader's limit (8)" }
       - { name: CBOR_TYPE,       description: "the item is not of the type asked for (text, integer, boolean, array or map)" }
       - { name: CBOR_NO_KEY,     description: "the map has no entry under that key, or the array no element at that index" }
+      - { name: MANIFEST_TOO_LARGE, description: "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)" }
+      - { name: MANIFEST_NOT_CBOR,  description: "the app.manifest asset's format is not CBOR" }

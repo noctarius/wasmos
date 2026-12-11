@@ -363,8 +363,11 @@ CBOR is TinyCBOR (`libs/tinycbor`, a subtree, built without floating point
 everywhere): the packer encodes with it and checks its own output with
 TinyCBOR's canonical-form validator; guests read through libsys's
 `wasmos/wap_meta.h` (`wasmos_wap_read_header`, `wasmos_wap_asset_find`,
-`wasmos_cbor_validate` and the `wasmos_cbor_*` accessors), which validates
-with TinyCBOR and refuses the item types its validator lets through. A module
+`wasmos_wap_manifest`, which also enforces the 16 KiB bound, and the
+`wasmos_cbor_*` accessors), which validates with TinyCBOR -- built with its
+recursion bounded to the subset's depth, so a deeply nested manifest is refused
+before it can exhaust a guest's stack -- and refuses the item types its
+validator lets through. A module
 using it links `-ltinycbor`, which the SDK ships with `cbor.h`. Failures are
 codes of the `package` error domain (`abi/errors.yaml`).
 

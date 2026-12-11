@@ -258,6 +258,7 @@ jobs:
           cc -O2 -Ilibs/monocypher/src -Ilibs/monocypher/src/optional \
             -Ilibs/mbedtls/include -Iscripts -Isrc/drivers/include \
             -Ilibs/tinycbor/src -Isrc/shared/tinycbor -DCBOR_NO_FLOATING_POINT \
+            -DCBOR_PARSER_MAX_RECURSIONS=9 \
             '-DMBEDTLS_CONFIG_FILE="packer_mbedtls_config.h"' \
             -o out/default/make_wasmos_app scripts/make_wasmos_app.c \
             scripts/make_wasmos_app_manifest.c scripts/make_wasmos_app_rsa.c \

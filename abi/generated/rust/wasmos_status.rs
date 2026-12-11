@@ -418,6 +418,8 @@ pub const WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC: i32 = -0x001F0006; // the a
 pub const WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: i32 = -0x001F0007; // the app manifest nests arrays and maps deeper than the reader's limit (8)
 pub const WASMOS_ERR_PACKAGE_CBOR_TYPE: i32 = -0x001F0008; // the item is not of the type asked for (text, integer, boolean, array or map)
 pub const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x001F0009; // the map has no entry under that key, or the array no element at that index
+pub const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x001F000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
+pub const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x001F000B; // the app.manifest asset's format is not CBOR
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -854,6 +856,8 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP => "the app manifest nests arrays and maps deeper than the reader's limit (8)",
         WASMOS_ERR_PACKAGE_CBOR_TYPE => "the item is not of the type asked for (text, integer, boolean, array or map)",
         WASMOS_ERR_PACKAGE_CBOR_NO_KEY => "the map has no entry under that key, or the array no element at that index",
+        WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE => "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)",
+        WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "the app.manifest asset's format is not CBOR",
         _ => "unknown error",
     }
 }

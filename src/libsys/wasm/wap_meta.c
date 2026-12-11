@@ -6,6 +6,18 @@
 
 #include "cbor.h"
 
+/* TinyCBOR validates before subset_walk sees the input, recursing once per
+ * nested container up to CBOR_PARSER_MAX_RECURSIONS (1024 by default). The build
+ * bounds that to the subset's depth -- WASMOS_CBOR_MAX_DEPTH containers, plus the
+ * top level TinyCBOR counts -- so a deeply nested manifest is refused before it
+ * can exhaust a guest's stack. */
+#if !defined(CBOR_PARSER_MAX_RECURSIONS) || CBOR_PARSER_MAX_RECURSIONS != 9
+#error                                                                                             \
+    "build TinyCBOR for wap_meta.c with -DCBOR_PARSER_MAX_RECURSIONS=9 (BUILD.py's tinycbor flags)"
+#endif
+_Static_assert(WASMOS_CBOR_MAX_DEPTH + 1u == 9u,
+               "CBOR_PARSER_MAX_RECURSIONS tracks WASMOS_CBOR_MAX_DEPTH");
+
 /* ---- header and assets ------------------------------------------------------------ */
 
 int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_info_t* out) {
@@ -19,7 +31,8 @@ int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_inf
         hdr.asset_count > WASMOS_APP_MAX_ASSETS || hdr.asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
         (hdr.asset_count == 0u) != (hdr.asset_size == 0u) ||
         (hdr.asset_count == 0u && hdr.asset_offset != 0u) ||
-        (hdr.asset_count != 0u && hdr.asset_offset < sizeof(hdr))) {
+        (hdr.asset_count != 0u && hdr.asset_offset < sizeof(hdr)) ||
+        hdr.asset_size > UINT32_MAX - hdr.asset_offset) {
         return WASMOS_ERR_PACKAGE_BAD_HEADER;
     }
     out->flags = hdr.flags;
@@ -121,6 +134,22 @@ int32_t wasmos_wap_asset_find(const uint8_t* table, uint32_t size, uint32_t coun
         return WASMOS_ERR_PACKAGE_BAD_ASSETS;
     }
     return found ? WASMOS_ERR_NONE : WASMOS_ERR_PACKAGE_NO_ASSET;
+}
+
+int32_t wasmos_wap_manifest(const uint8_t* table, uint32_t size, uint32_t count,
+                            wasmos_cbor_item_t* root) {
+    wasmos_wap_asset_t a;
+    int32_t rc = wasmos_wap_asset_find(table, size, count, WASMOS_APP_MANIFEST_ASSET, &a);
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+    if (a.format != WASMOS_APP_ASSET_FORMAT_CBOR) {
+        return WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR;
+    }
+    if (a.size > WASMOS_APP_MANIFEST_MAX) {
+        return WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE;
+    }
+    return wasmos_cbor_validate(a.data, a.size, root);
 }
 
 /* ---- CBOR ----------------------------------------------------------------------------

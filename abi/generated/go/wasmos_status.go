@@ -426,6 +426,8 @@ const (
 	WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP int32 = -0x001F0007 // the app manifest nests arrays and maps deeper than the reader's limit (8)
 	WASMOS_ERR_PACKAGE_CBOR_TYPE int32 = -0x001F0008 // the item is not of the type asked for (text, integer, boolean, array or map)
 	WASMOS_ERR_PACKAGE_CBOR_NO_KEY int32 = -0x001F0009 // the map has no entry under that key, or the array no element at that index
+	WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE int32 = -0x001F000A // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
+	WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR int32 = -0x001F000B // the app.manifest asset's format is not CBOR
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1273,6 +1275,10 @@ func WasmosStrerror(c int32) string {
 		return "the item is not of the type asked for (text, integer, boolean, array or map)"
 	case WASMOS_ERR_PACKAGE_CBOR_NO_KEY:
 		return "the map has no entry under that key, or the array no element at that index"
+	case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE:
+		return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)"
+	case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR:
+		return "the app.manifest asset's format is not CBOR"
 	default:
 		return "unknown error"
 	}

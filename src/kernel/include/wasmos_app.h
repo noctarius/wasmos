@@ -355,7 +355,8 @@ typedef struct {
 
 /* Validate a .wap blob and fill *out_desc with zero-copy views into it.  The parser walks
  * the blob strictly in packer order — header, name, entry, dependency table, capability
- * table, region table, memory hints, raw payload bytes, then the AOT table and binaries —
+ * table, region table, memory hints, asset table, raw payload bytes, then the AOT table
+ * and binaries —
  * bounds-checking each step with overflow-
  * safe 32-bit arithmetic.  Every header count is walked even when this build ignores the
  * section, because skipping one desynchronises the running offset and misreads
@@ -365,7 +366,10 @@ typedef struct {
  * unknown strength or kind or a name that is empty or over its kind's limit, a
  * NATIVE package that is neither driver nor service, an invalid subsystem tag, an
  * inverted I/O window, a BAR index >= 6, an AOT entry with a zero machine or size
- * or a machine already listed, or any section that runs past blob_size.
+ * or a machine already listed, an asset table whose count or size is over its bound,
+ * whose count and size disagree on being zero, whose asset_offset is not where the
+ * memory hints end, or whose records do not fill it exactly or carry a zero format or
+ * a malformed or repeated name, or any section that runs past blob_size.
  * `blob` is borrowed: the descriptor's pointers dangle once the blob is freed or moved. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc);
 

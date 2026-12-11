@@ -281,6 +281,20 @@ static int test_nesting_is_bounded(void) {
     return 0;
 }
 
+/* Far past the bound: TinyCBOR's validator stops at the subset's depth
+ * (CBOR_PARSER_MAX_RECURSIONS) instead of recursing a thousand levels into a
+ * guest's stack first. */
+static int test_very_deep_nesting_is_refused(void) {
+    static uint8_t deep[2001];
+    wasmos_cbor_item_t root;
+    memset(deep, 0x81, 2000);
+    deep[2000] = 0x00;
+    if (wasmos_cbor_validate(deep, sizeof(deep), &root) != WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 static int test_accessors_check_the_type(void) {
     wasmos_cbor_item_t root;
     wasmos_cbor_item_t it;
@@ -477,6 +491,70 @@ static int test_broken_asset_framing_is_refused(void) {
     return 0;
 }
 
+/* One asset named app.manifest of `size` bytes and `format` in t[]; returns the
+ * table's length. */
+static uint32_t manifest_table(uint8_t* t, uint16_t format, uint32_t size) {
+    wasmos_app_asset_record_t rec = {format, 12u, size};
+    memcpy(t, &rec, sizeof(rec));
+    memcpy(t + sizeof(rec), WASMOS_APP_MANIFEST_ASSET, 12);
+    uint8_t* data = t + sizeof(rec) + 12u;
+    /* A text string of size - 3 bytes behind a two-byte length head. */
+    data[0] = 0x79;
+    data[1] = (uint8_t)((size - 3u) >> 8);
+    data[2] = (uint8_t)(size - 3u);
+    memset(data + 3, 'a', size - 3u);
+    return (uint32_t)sizeof(rec) + 12u + size;
+}
+
+static int test_the_manifest_is_found_bounded_and_validated(void) {
+    static uint8_t t[WASMOS_APP_MANIFEST_MAX + 64];
+    wasmos_cbor_item_t root;
+    uint32_t n = manifest_table(t, WASMOS_APP_ASSET_FORMAT_CBOR, WASMOS_APP_MANIFEST_MAX);
+    if (wasmos_wap_manifest(t, n, 1, &root) != WASMOS_ERR_NONE ||
+        root.len != WASMOS_APP_MANIFEST_MAX) {
+        return __LINE__;
+    }
+    n = manifest_table(t, WASMOS_APP_ASSET_FORMAT_CBOR, WASMOS_APP_MANIFEST_MAX + 1u);
+    if (wasmos_wap_manifest(t, n, 1, &root) != WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE) {
+        return __LINE__;
+    }
+    n = manifest_table(t, WASMOS_APP_ASSET_FORMAT_SVG, 16u);
+    if (wasmos_wap_manifest(t, n, 1, &root) != WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR) {
+        return __LINE__;
+    }
+    uint32_t size;
+    uint32_t count;
+    const uint8_t* pkg = &g_pkg[build_pkg(&size, &count)];
+    /* build_pkg's manifest is {} -- valid -- so drop it to test absence. */
+    wasmos_wap_asset_t icon;
+    if (wasmos_wap_asset_at(pkg, size, count, 1, &icon) != WASMOS_ERR_NONE) {
+        return __LINE__;
+    }
+    uint32_t icon_rec =
+        (uint32_t)(icon.name - (const char*)pkg) - (uint32_t)sizeof(wasmos_app_asset_record_t);
+    if (wasmos_wap_manifest(pkg + icon_rec, size - icon_rec, 1, &root) !=
+        WASMOS_ERR_PACKAGE_NO_ASSET) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+static int test_an_asset_range_past_4_gib_is_refused(void) {
+    uint32_t size;
+    uint32_t count;
+    build_pkg(&size, &count);
+    wasmos_app_header_t hdr;
+    memcpy(&hdr, g_pkg, sizeof(hdr));
+    hdr.asset_offset = 0xFFFFFF00u;
+    hdr.asset_size = 0x200u;
+    memcpy(g_pkg, &hdr, sizeof(hdr));
+    wasmos_wap_info_t info;
+    if (wasmos_wap_read_header(g_pkg, sizeof(hdr), &info) != WASMOS_ERR_PACKAGE_BAD_HEADER) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 static int test_a_repeated_asset_name_is_refused(void) {
     uint8_t t[64];
     uint32_t off = 0;
@@ -504,7 +582,10 @@ int main(void) {
         WASMOS_TEST_CASE(test_non_deterministic_encodings_are_refused),
         WASMOS_TEST_CASE(test_malformed_input_is_refused),
         WASMOS_TEST_CASE(test_nesting_is_bounded),
+        WASMOS_TEST_CASE(test_very_deep_nesting_is_refused),
         WASMOS_TEST_CASE(test_accessors_check_the_type),
+        WASMOS_TEST_CASE(test_the_manifest_is_found_bounded_and_validated),
+        WASMOS_TEST_CASE(test_an_asset_range_past_4_gib_is_refused),
         WASMOS_TEST_CASE(test_the_packers_manifest_reads_back),
         WASMOS_TEST_CASE(test_the_header_locates_the_assets),
         WASMOS_TEST_CASE(test_assets_are_found_by_name_and_index),

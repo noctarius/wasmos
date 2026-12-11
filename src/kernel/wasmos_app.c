@@ -298,8 +298,6 @@ static int wasmos_app_find_subsystem_handler(const char* request_tag,
     return wasmos_subsystem_registry_find(request_tag, out);
 }
 
-/* A dependency record's fixed fields: a known strength and kind, and a name that
- * is non-empty and within the registry limit for its kind. Returns 0 or -1. */
 /* Whether an asset name is 1..WASMOS_APP_ASSET_NAME_MAX bytes of [A-Za-z0-9._-]
  * not starting with '.' (wasmos_wap_format.h). */
 static int asset_name_valid(const uint8_t* name, uint32_t len) {
@@ -356,6 +354,8 @@ static int asset_table_valid(const uint8_t* table, uint32_t size, uint32_t count
     return off == size ? 0 : -1;
 }
 
+/* A dependency record's fixed fields: a known strength and kind, and a name that
+ * is non-empty and within the registry limit for its kind. Returns 0 or -1. */
 static int dep_record_valid(const wasmos_app_dep_record_t* dep) {
     uint32_t max_len;
     if (dep->strength != WASMOS_APP_DEP_NEEDS && dep->strength != WASMOS_APP_DEP_WANTS &&
@@ -373,7 +373,8 @@ static int dep_record_valid(const wasmos_app_dep_record_t* dep) {
 }
 
 /* Parses a WASMOS-APP container header into *out_desc.  Only the current version
- * is accepted; see wasmos_app_header_t for why no older layout is.
+ * is accepted: every package is repacked from source on each build, so a
+ * container at any other version is one this kernel cannot have produced.
  *
  * NOTHING IS COPIED: the descriptor's name, entry export, capability names,
  * payload and compiled-code pointers all point INTO `blob`, which is borrowed.

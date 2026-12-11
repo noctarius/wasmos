@@ -545,3 +545,5 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP` | -0x001F0007 | the app manifest nests arrays and maps deeper than the reader's limit (8) |
 | `WASMOS_ERR_PACKAGE_CBOR_TYPE` | -0x001F0008 | the item is not of the type asked for (text, integer, boolean, array or map) |
 | `WASMOS_ERR_PACKAGE_CBOR_NO_KEY` | -0x001F0009 | the map has no entry under that key, or the array no element at that index |
+| `WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE` | -0x001F000A | the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) |
+| `WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR` | -0x001F000B | the app.manifest asset's format is not CBOR |

@@ -13,7 +13,11 @@
  * Every function returns WASMOS_ERR_NONE (0) or a negative packed code of the
  * `package` domain (abi/errors.yaml). The bytes are untrusted: every function
  * bounds-checks what it reads, and a pointer it hands back points into the
- * caller's buffer and is valid as long as that buffer is. */
+ * caller's buffer and is valid as long as that buffer is.
+ *
+ * Guest-side only: the native libsys has no counterpart, because nothing native
+ * reads packages (the kernel frames the asset table itself and never decodes a
+ * manifest). */
 #ifndef WASMOS_WAP_META_H
 #define WASMOS_WAP_META_H
 
@@ -30,7 +34,8 @@ typedef struct {
 } wasmos_wap_info_t;
 
 /* Validates the package header in the first `len` bytes of `head` (magic,
- * version, header size, asset bounds) and fills *out.
+ * version, header size, asset bounds, an asset range that ends within 32 bits)
+ * and fills *out.
  * WASMOS_ERR_PACKAGE_BAD_HEADER when it is not a header of this version. */
 int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_info_t* out);
 
@@ -57,6 +62,16 @@ int32_t wasmos_wap_asset_at(const uint8_t* table, uint32_t size, uint32_t count,
 int32_t wasmos_wap_asset_find(const uint8_t* table, uint32_t size, uint32_t count, const char* name,
                               wasmos_wap_asset_t* out);
 
+/* The package's app manifest: the asset WASMOS_APP_MANIFEST_ASSET, which must be
+ * CBOR, at most WASMOS_APP_MANIFEST_MAX bytes, and valid in the subset below
+ * (wasmos_cbor_validate). *root is the manifest's top-level item.
+ * WASMOS_ERR_PACKAGE_NO_ASSET when the package has none (it is not an app the
+ * desktop lists), _MANIFEST_NOT_CBOR / _MANIFEST_TOO_LARGE, or what
+ * wasmos_wap_asset_find and wasmos_cbor_validate return. */
+struct wasmos_cbor_item;
+int32_t wasmos_wap_manifest(const uint8_t* table, uint32_t size, uint32_t count,
+                            struct wasmos_cbor_item* root);
+
 /* ---- the app manifest's CBOR ----------------------------------------------------
  * A restricted, deterministic subset of RFC 8949: maps with text keys, text
  * strings (UTF-8), unsigned and negative integers, false/true, arrays; heads in
@@ -68,7 +83,7 @@ int32_t wasmos_wap_asset_find(const uint8_t* table, uint32_t size, uint32_t coun
 #define WASMOS_CBOR_MAX_DEPTH 8u
 
 /* One encoded item: its first byte and its whole encoded length. */
-typedef struct {
+typedef struct wasmos_cbor_item {
     const uint8_t* p;
     uint32_t len;
 } wasmos_cbor_item_t;

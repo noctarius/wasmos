@@ -439,6 +439,8 @@ enum {
     WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 7), /* the app manifest nests arrays and maps deeper than the reader's limit (8) */
     WASMOS_ERR_PACKAGE_CBOR_TYPE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 8), /* the item is not of the type asked for (text, integer, boolean, array or map) */
     WASMOS_ERR_PACKAGE_CBOR_NO_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 9), /* the map has no entry under that key, or the array no element at that index */
+    WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 10), /* the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) */
+    WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 11), /* the app.manifest asset's format is not CBOR */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -884,6 +886,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: return "package.CBOR_TOO_DEEP";
     case WASMOS_ERR_PACKAGE_CBOR_TYPE: return "package.CBOR_TYPE";
     case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "package.CBOR_NO_KEY";
+    case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "package.MANIFEST_TOO_LARGE";
+    case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "package.MANIFEST_NOT_CBOR";
     default: return "unknown";
     }
 }
@@ -1257,6 +1261,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: return "the app manifest nests arrays and maps deeper than the reader's limit (8)";
     case WASMOS_ERR_PACKAGE_CBOR_TYPE: return "the item is not of the type asked for (text, integer, boolean, array or map)";
     case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "the map has no entry under that key, or the array no element at that index";
+    case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)";
+    case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "the app.manifest asset's format is not CBOR";
     default: return "unknown error";
     }
 }

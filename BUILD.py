@@ -34,6 +34,12 @@ def build(b):
             f"-I{cbor}",
             f"-I{b.root / 'src/shared/tinycbor'}",
             "-DCBOR_NO_FLOATING_POINT",
+            # TinyCBOR's validator recurses once per nested container before
+            # anything else looks at the input; bounded here to the manifest
+            # subset's depth (WASMOS_CBOR_MAX_DEPTH + 1, as TinyCBOR counts the
+            # top level), so a deeply nested manifest cannot exhaust a guest's
+            # stack. wap_meta.c refuses to build without it.
+            "-DCBOR_PARSER_MAX_RECURSIONS=9",
         ],
     }
     mono = b.root / "libs/monocypher/src"

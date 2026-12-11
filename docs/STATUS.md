@@ -2238,12 +2238,21 @@ linked feature documents for rationale and rollout plans.
   build downloads pinned (GeneralUser GS by default, a Kconfig choice), one
   audio stream per song rendered on space, its clock the frames rendered;
   `play file.mid` uses it and `tests/test_midi_playback.py` measures it. Doom
-  plays its music through it (`DG_music_module` in `doom_sound.c`, MUS
-  converted by the engine's `mus2mid.c`); `DoomSoundTest` checks that the
-  title song is in the recording before the demo's first effect. Under TCG the
-  midi service renders slower than real time and the audio service's space
-  announcements keep its queue full, so Doom's song changes are refused until
-  that changes (#502). OPL, decoders and the player are planned (#465-#467).
+  chooses its music by its music device: by default (the Sound Blaster) it
+  plays OPL music, chocolate-doom's OPL driver (`libs/chocolate-doom`) on a
+  Nuked-OPL3 emulator (`libs/nuked-opl3`) rendering into Doom's own 48 kHz
+  stream on space (`examples/c/doom/doom_opl.c`), about 70 ms of CPU per
+  second of music on WARP under HVF and slower than real time under TCG;
+  `-music midi` plays through the midi service instead (`DG_music_module` in
+  `doom_sound.c`, MUS converted by the engine's `mus2mid.c`). A wasm3 kernel
+  (over four seconds of CPU per second of OPL) plays the OPL device through
+  the midi service and logs it. `sysinit.rc` creates `/tmp`, where the OPL
+  driver hands each song to its MIDI reader. `DoomOplSoundTest` and
+  `DoomSoundTest` check that the title song is in the recording before the
+  demo's first effect, one per backend. Under TCG the midi service renders
+  slower than real time and the audio service's space announcements keep its
+  queue full, so Doom's song changes through it are refused until that
+  changes (#502). Decoders and the player are planned (#466, #467).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

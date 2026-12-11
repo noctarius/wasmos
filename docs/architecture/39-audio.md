@@ -418,10 +418,11 @@ second each) through the midi service and checks the recording: 880 Hz takes
 over from 440 Hz 500 ms after the song's first sound, each note in tune. Host
 unit tests (`tests/unit/test_midi_synth.c`, on TinySoundFont's own test font)
 pin event frames, pitch, block-grid determinism, looping and rewinding.
-`tests/test_doom.py` (`DoomSoundTest`) checks that Doom's attract-mode demo is
-heard: the title song plays before the demo's first effect -- the recording up
-to the moment the port logs that effect is music only and must be audible --
-and the whole recording holds sound in both channels.
+`tests/test_doom.py` checks that Doom's attract-mode demo is heard, once per
+music backend (`DoomOplSoundTest` with Doom's default device, `DoomSoundTest`
+with `-music midi`): the title song plays before the demo's first effect -- the
+recording up to the moment the port logs that effect is music only and must be
+audible -- and the whole recording holds sound in both channels.
 
 ### Music
 
@@ -518,18 +519,48 @@ Clients: `src/libc/zig/midi.zig` (which also looks up the class as a request on
 the caller's loop) and `wasmos/midi_client.h`. `play file.mid` hands a file
 that starts `MThd` to the service and exits at its end.
 
-**Doom** (`examples/c/doom/doom_sound.c`) is a client whose engine calls do not
-map one to one onto requests: it registers, plays, stops and unregisters songs
-in bursts, and nothing may wait. Its music module records what the engine
-wants (song, playing, looping, paused, volume) and sends the one request that
-brings the service's state closer, as an intent on the port's loop, the next
-from that request's answer; a burst collapses into the requests its end state
-needs. A MUS song becomes a Standard MIDI File through the engine's own
-`mus2mid.c`. A song is opened only once Doom's own effects stream runs, so a
-machine without a sound card never makes the service load its SoundFont. A
-request that cannot be sent -- usually because the service's queue is full
-(`IPC_ERR_FULL`) -- is derived again on the next engine frame. Without an effects stream, the service or a SoundFont, the
-first refusal is logged and the game plays on without music.
+**Doom** chooses its music backend by its music device, as chocolate-doom
+does: the Sound Blaster and AdLib play through **OPL emulation**, the General
+MIDI devices through the midi service, and any other device plays no music.
+doomgeneric compiles the engine's config load out, so the device is
+`snd_musicdevice`'s default, the Sound Blaster, unless the port's argument
+`-music opl` or `-music midi` names one for the run. Both backends play only
+while Doom's own effects stream runs.
+
+- **OPL.** chocolate-doom's OPL music driver (`i_oplmusic.c`, with its MIDI
+  file reader and OPL callback queue, `libs/chocolate-doom`) plays each song
+  with the WAD's GENMIDI instruments, as DMX did on the card, by writing OPL
+  registers on a clock of scheduled callbacks. `examples/c/doom/doom_opl.c` is
+  the OPL library beneath it: a Nuked-OPL3 emulator (`libs/nuked-opl3`)
+  rendering into a stream of its own (S16LE stereo at 48 kHz), opened on the
+  audio service once the effects stream runs. **Time is frames rendered**: each
+  render on `AUDIO_IPC_SPACE` generates samples up to the next callback,
+  advances the clock by the frames generated and runs what came due, so the
+  music keeps time with the card and stands still until the stream runs.
+  Callbacks run on the port's loop like the engine's own calls, so the
+  library's locks exclude nothing. Rendering is bounded per engine frame (200 ms of music,
+  renewed by the music module's per-frame poll): where the emulator runs
+  slower than real time, space announcements would otherwise arrive faster
+  than their renders finish, and the port's loop, which drains its queue
+  before the game runs again, would never return to the game. Past the
+  budget an announcement renders nothing and the card plays silence. The driver hands each song to its MIDI
+  reader through a file in `/tmp` (created at boot by `sysinit.rc`).
+  Nuked-OPL3 costs about 70 ms of CPU per second of music on WARP (Apple
+  M-series, HVF) and over four seconds on wasm3, so a wasm3 kernel plays the
+  OPL device through the midi service, and says so.
+- **The midi service.** The port's music module is a client whose engine calls
+  do not map one to one onto requests: Doom registers, plays, stops and
+  unregisters songs in bursts, and nothing may wait. It records what the
+  engine wants (song, playing, looping, paused, volume) and sends the one
+  request that brings the service's state closer, as an intent on the port's
+  loop, the next from that request's answer; a burst collapses into the
+  requests its end state needs. A MUS song becomes a Standard MIDI File through
+  the engine's own `mus2mid.c`. A song is opened only once the effects stream
+  runs, so a machine without a sound card never makes the service load its
+  SoundFont. A request that cannot be sent -- usually because the service's
+  queue is full (`IPC_ERR_FULL`) -- is derived again on the next engine frame.
+  Without the service or a SoundFont, the first refusal is logged and the game
+  plays on without music.
 
 ### Guardrails
 

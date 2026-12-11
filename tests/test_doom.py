@@ -396,22 +396,26 @@ class DoomTest(unittest.TestCase):
 
 
 # What the audio service logs once it has adopted a card, the port once its
-# stream runs, once the midi service plays its first song, and at the demo's
-# first sound effect.
+# effects stream runs, once the midi service plays its first song, once the OPL
+# music stream runs, and at the demo's first sound effect.
 AUDIO_DEVICE_READY = b"[audio] device stream open"
 DOOM_SOUND_RUNNING = b"[doom] sound stream running"
 # Songs are numbered in the order Doom registers them; the title's is the first.
 DOOM_TITLE_MUSIC = b"[doom] music: playing song 1 "
 DOOM_NO_SOUNDFONT = b"[doom] music: the midi service has no SoundFont"
+DOOM_MUSIC_OPL = b"[doom] music: playing through the OPL emulation"
+DOOM_OPL_RUNNING = b"[doom] music: OPL stream running"
 DOOM_FIRST_EFFECT = b"[doom] sound: first effect"
 # QEMU's wav backend writes a 44-byte RIFF header, then S16LE stereo frames.
 WAV_HEADER_BYTES = 44
 WAV_FRAME_BYTES = 4
+WAV_RATE = 48000
+# What the card must have played after the first effect before the recording
+# is measured: the demo's opening seconds, its shots and doors.
+AFTER_EFFECT_SECONDS = 10
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
-@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
-class DoomSoundTest(unittest.TestCase):
+class _DoomSound:
     """Doom's music and sound effects reach the sound card.
 
     The attract-mode demo starts on its own after the title screen and fires,
@@ -428,14 +432,16 @@ class DoomSoundTest(unittest.TestCase):
     card plays -- can hold nothing but music, so the length of the file at that
     moment cuts the recording into a music-only head and the rest.
 
-    The midi service loads its SoundFont on the first song it is given, which
-    under TCG takes far longer than the title screen shows. The test plays an
-    empty song before starting Doom so the font is loaded, and the title song
-    starts while the title is up.
+    A variant names the music backend: `DOOM_ARGS` for Doom's command line,
+    `_prepare_music` for what the backend needs before Doom starts, and
+    `_check_music_log` for what the port must have logged by the first
+    effect; `_head_has_music` says whether the head must be audible.
     """
 
+    DOOM_ARGS = ""
     session = None
     wav_path = None
+    keep = False
 
     @classmethod
     def setUpClass(cls):
@@ -445,15 +451,19 @@ class DoomSoundTest(unittest.TestCase):
                 f"no games image at {games_image!r}; the tree was configured "
                 "without WASMOS_GAMES_IMAGE"
             )
-        fd, cls.wav_path = tempfile.mkstemp(prefix="wasmos-doom-", suffix=".wav")
-        os.close(fd)
+        # WASMOS_AUDIO_RECORDING names a path to keep the recording at.
+        cls.wav_path = os.environ.get("WASMOS_AUDIO_RECORDING", "")
+        cls.keep = bool(cls.wav_path)
+        if not cls.keep:
+            fd, cls.wav_path = tempfile.mkstemp(prefix="wasmos-doom-", suffix=".wav")
+            os.close(fd)
         cfg = _games_config(games_image)
         cfg = replace(
             cfg,
             extra_args=cfg.extra_args
             + (
                 "-audiodev",
-                f"wav,id=snd0,path={cls.wav_path},out.frequency=48000",
+                f"wav,id=snd0,path={cls.wav_path},out.frequency={WAV_RATE}",
                 "-device",
                 "virtio-sound-pci,audiodev=snd0",
             ),
@@ -466,8 +476,31 @@ class DoomSoundTest(unittest.TestCase):
     def tearDownClass(cls):
         if cls.session:
             cls.session.close()
-        if cls.wav_path and os.path.exists(cls.wav_path):
+        if not cls.keep and cls.wav_path and os.path.exists(cls.wav_path):
             os.unlink(cls.wav_path)
+
+    def _prepare_music(self):
+        pass
+
+    def _check_music_log(self, log, effect_at):
+        raise NotImplementedError
+
+    def _head_has_music(self):
+        return True
+
+    def _await_recorded(self, frames, timeout_s):
+        """Wait until the recording holds `frames` frames: the card has played
+        them. A recording that stops growing fails the test at `timeout_s`."""
+        want = WAV_HEADER_BYTES + frames * WAV_FRAME_BYTES
+        deadline = time.time() + timeout_s
+        while os.path.getsize(self.wav_path) < want:
+            if time.time() > deadline:
+                self.fail(
+                    f"the card played {os.path.getsize(self.wav_path)} bytes, "
+                    f"not {want}\n--- tail ---\n{self.session.tail()}"
+                )
+            # Keep reading the console while the card plays.
+            self.session._pump(0.5)
 
     def test_the_demo_is_heard(self):
         assert self.session is not None
@@ -480,16 +513,10 @@ class DoomSoundTest(unittest.TestCase):
                 self.fail(
                     f"the audio service never opened its device stream\n{self.session.tail()}"
                 )
-        has_soundfont = not build_config_enabled("WASMOS_MIDI_SOUNDFONT_NONE")
-        if has_soundfont:
-            loaded = self.session.send_command(f"{PLAY} /boot/system/sounds/empty.mid")
-            done = re.compile(rb"play: (done|.*\(-?\d+\))")
-            self.assertTrue(
-                self.session.expect_from(loaded, done, timeout_s=600)
-                and b"play: done" in self.session.buf[loaded:],
-                f"the midi service did not play the empty song\n{self.session.tail()}",
-            )
-        start = self.session.send_command("spawn /boot/apps/doom", timeout_s=60)
+        self._prepare_music()
+        start = self.session.send_command(
+            f"spawn /boot/apps/doom {self.DOOM_ARGS}".strip(), timeout_s=60
+        )
         self.assertTrue(
             self.session.expect_from(start, DOOM_SOUND_RUNNING, timeout_s=600),
             f"Doom's sound stream never ran\n--- tail ---\n{self.session.tail()}",
@@ -510,16 +537,11 @@ class DoomSoundTest(unittest.TestCase):
         head_bytes = os.path.getsize(self.wav_path)
         log = bytes(self.session.buf[start:])
         effect_at = log.find(DOOM_FIRST_EFFECT)
-        if has_soundfont:
-            music_at = log.find(DOOM_TITLE_MUSIC)
-            self.assertTrue(
-                0 <= music_at < effect_at,
-                f"the title music did not play before the first effect\n"
-                f"--- tail ---\n{self.session.tail()}",
-            )
-        else:
-            self.assertIn(DOOM_NO_SOUNDFONT, log)
-        time.sleep(15)
+        self._check_music_log(log, effect_at)
+        head_frames = max(0, head_bytes - WAV_HEADER_BYTES) // WAV_FRAME_BYTES
+        self._await_recorded(
+            head_frames + AFTER_EFFECT_SECONDS * WAV_RATE, timeout_s=600
+        )
         why = self.session.halt()
         self.assertIsNone(why, why)
         self.session.close()
@@ -528,16 +550,15 @@ class DoomSoundTest(unittest.TestCase):
         with wave.open(self.wav_path, "rb") as w:
             rate, channels = w.getframerate(), w.getnchannels()
             raw = w.readframes(w.getnframes())
-        self.assertEqual((rate, channels), (48000, 2))
+        self.assertEqual((rate, channels), (WAV_RATE, 2))
         samples = struct.unpack_from(f"<{len(raw) // 2}h", raw)
-        head_frames = max(0, head_bytes - WAV_HEADER_BYTES) // WAV_FRAME_BYTES
         head = samples[: 2 * head_frames]
         music_frames = sum(
             1
             for i in range(0, len(head), 2)
             if abs(head[i]) > 512 or abs(head[i + 1]) > 512
         )
-        if has_soundfont:
+        if self._head_has_music():
             # Half a second of the title song, of the seconds it plays; the
             # rest of the head is start-up silence.
             self.assertGreater(
@@ -562,6 +583,78 @@ class DoomSoundTest(unittest.TestCase):
         # and underruns must not dilute a clipped mix into a passing ratio.
         self.assertLess(
             clipped, audible // 100, f"clipped samples: {clipped} of {audible} audible"
+        )
+
+
+@requires_driver("WASMOS_DRV_VIRTIO_SND")
+@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
+class DoomSoundTest(_DoomSound, unittest.TestCase):
+    """Music through the midi service (`-music midi`).
+
+    The midi service loads its SoundFont on the first song it is given, which
+    under TCG takes far longer than the title screen shows. The test plays an
+    empty song before starting Doom so the font is loaded, and the title song
+    starts while the title is up.
+    """
+
+    DOOM_ARGS = "-music midi"
+
+    def _has_soundfont(self):
+        return not build_config_enabled("WASMOS_MIDI_SOUNDFONT_NONE")
+
+    def _prepare_music(self):
+        if not self._has_soundfont():
+            return
+        loaded = self.session.send_command(f"{PLAY} /boot/system/sounds/empty.mid")
+        done = re.compile(rb"play: (done|.*\(-?\d+\))")
+        self.assertTrue(
+            self.session.expect_from(loaded, done, timeout_s=600)
+            and b"play: done" in self.session.buf[loaded:],
+            f"the midi service did not play the empty song\n{self.session.tail()}",
+        )
+
+    def _check_music_log(self, log, effect_at):
+        if self._has_soundfont():
+            music_at = log.find(DOOM_TITLE_MUSIC)
+            self.assertTrue(
+                0 <= music_at < effect_at,
+                f"the title music did not play before the first effect\n"
+                f"--- tail ---\n{self.session.tail()}",
+            )
+        else:
+            self.assertIn(DOOM_NO_SOUNDFONT, log)
+
+    def _head_has_music(self):
+        return self._has_soundfont()
+
+
+@requires_driver("WASMOS_DRV_VIRTIO_SND")
+@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
+class DoomOplSoundTest(_DoomSound, unittest.TestCase):
+    """Music through the OPL emulation, Doom's default: its music device is the
+    Sound Blaster unless configured otherwise, so Doom starts with no argument.
+    chocolate-doom's OPL driver plays the WAD's GENMIDI instruments on
+    Nuked-OPL3 into the port's own music stream (examples/c/doom/doom_opl.c).
+    No SoundFont is involved, so nothing is loaded before Doom starts.
+
+    OPL music renders in real time only under WARP; a wasm3 kernel plays the
+    OPL device through the midi service, so the test needs a WARP tree."""
+
+    def setUp(self):
+        if build_config_enabled("WASMOS_WASM_RUNTIME_WASM3"):
+            self.skipTest(
+                "OPL music needs WARP; wasm3 plays it through the midi service"
+            )
+
+    def _check_music_log(self, log, effect_at):
+        self.assertIn(
+            DOOM_MUSIC_OPL, log, f"Doom did not choose OPL music\n{self.session.tail()}"
+        )
+        running_at = log.find(DOOM_OPL_RUNNING)
+        self.assertTrue(
+            0 <= running_at < effect_at,
+            f"the OPL music stream did not run before the first effect\n"
+            f"--- tail ---\n{self.session.tail()}",
         )
 
 

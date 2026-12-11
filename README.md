@@ -45,7 +45,7 @@ It defines repository workflow and documentation/update conventions.
 - **A real desktop.** Windows, a menu bar, TrueType fonts, a widget toolkit and a graphical terminal for the shell.
 - **It's online.** TCP/IP, DNS and verified TLS, enough for `curl` to fetch a page over HTTPS.
 - **It makes noise.** An audio service mixes every app's stream onto the sound card; `play` plays WAV files, test tones and General MIDI songs, synthesized by a midi service from a SoundFont.
-- **It runs Doom.**
+- **It runs Doom**, with its music played the way a Sound Blaster played it: on an emulated OPL3.
 
 <p align="center">
   <img src="wasmos-ui.png" alt="WASMOS graphical desktop and compositor" width="600">

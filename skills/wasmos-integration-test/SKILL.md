@@ -18,29 +18,43 @@ nothing.
 
 ## The battery system
 
-The suite is partitioned by subsystem into **batteries**, and every QEMU battery
-runs once PER WASM RUNTIME — so a CI runner is a (battery, runtime) cell, not a
-battery:
+The suite is partitioned by subsystem into **batteries**, and a QEMU battery
+runs once PER WASM RUNTIME whose tier runs it — so a CI runner is a (battery,
+runtime) cell, not a battery:
 
-| Battery | What it covers |
-| --- | --- |
-| `boot-and-init` | Boot chain, init, CLI, panic decoding, device manager |
-| `scheduler-and-ipc` | Scheduler, preemption, threading, IPC wakeup, buffer borrows |
-| `networking` | virtio-net, net-stack, sockets, DNS, TLS |
-| `graphics-and-vt` | Graphics, virtual terminals, hardware input |
-| `filesystem` | Filesystem reads and writes |
-| `language-runtimes` | One guest per supported source language |
-| `host-tools` | Host tools only — boots nothing, needs no emulation |
+| Battery | What it covers | Runtimes |
+| --- | --- | --- |
+| `boot-and-init` | Boot chain, init, CLI, panic decoding, device manager | WARP, wasm3 |
+| `scheduler-and-ipc` | Scheduler, preemption, threading, IPC wakeup, buffer borrows | WARP, wasm3 |
+| `networking` | virtio-net, net-stack, sockets, DNS, TLS | WARP |
+| `graphics-and-vt` | Graphics, virtual terminals, hardware input | WARP |
+| `filesystem` | Filesystem reads and writes | WARP, wasm3 |
+| `audio` | Audio service, pcm drivers, play | WARP |
+| `language-runtimes` | One guest per supported source language | WARP, wasm3 |
+| `host-tools` | Host tools only — boots nothing, needs no emulation | (host) |
 
 `tests/batteries.json` is the single source for EVERY axis — the `batteries`
-list and the `arches` list, where each architecture names the `runtimes`
-(defconfigs) its QEMU batteries run under. Two consumers read it
+list and the `arches` list, where each architecture names the `runtimes` its
+QEMU batteries run under, each a `{"defconfig", "tier"}`. Two consumers read it
 and neither enumerates any axis itself:
 
 - `scripts/run_unittest_suite.py` selects which files to run; its `--matrix`
-  mode emits the cross product (one cell per QEMU battery per (arch, runtime),
-  one per host battery).
+  mode emits the cells (one per QEMU battery per (arch, runtime) whose tier
+  runs it, one per host battery).
 - `.github/workflows/ci.yml` consumes exactly those outputs.
+
+**Runtime tiers.** A `full` runtime runs every QEMU battery; WARP, the primary
+runtime, is `full` on every architecture. A `compat` runtime runs only the
+batteries marked `"compat_tier": true` — the core correctness set wasm3, the
+compatibility runtime, must keep passing. Heavy workloads may degrade on wasm3
+and are validated on WARP. A new QEMU battery runs on WARP only unless it sets
+`compat_tier`; set it only for core correctness, not for a workload whose cost
+the interpreter makes slow or flaky. `--verify-batteries` refuses an unknown
+tier, a runtime without its `configs/<defconfig>_defconfig`, an architecture
+without a `full` runtime, and `compat_tier` on a battery that boots nothing
+(`tests/test_battery_matrix.py` pins these rules). Locally, any battery still
+runs on any tree: `WASMOS_TEST_BATTERY=graphics-and-vt` on a wasm3 tree is how
+to see what degrades there.
 
 A third list, `hosts`, names the machines builds and host tests run ON
 (x86_64-linux, aarch64-linux, aarch64-darwin) and the CI runner of each that

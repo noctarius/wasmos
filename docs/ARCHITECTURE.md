@@ -64,7 +64,7 @@ in-kernel scheduler rather than an optional mode.
   kernel's `WASMOS_ARCH_<ARCH>` define; neutral code never includes an arch
   directory. Per-architecture build and QEMU values live in `ARCHES`
   (`scripts/buildgen/toolchains.py`). Targets: x86_64, and aarch64 on QEMU
-  `virt` (single core, wasm3), which runs every QEMU battery; its open work carries
+  `virt` (single core or SMP, both runtimes), which runs the same QEMU batteries; its open work carries
   the `arch:aarch64` issue label.
 - [Memory Management](architecture/06-memory-management.md)
 - [Scheduling and Preemption](architecture/07-scheduling-and-preemption.md)
@@ -78,7 +78,8 @@ in-kernel scheduler rather than an optional mode.
 - [DMA Transfers](architecture/12-dma-transfers.md) - transient borrow-based DMA plus the planned driver-owned pinned DMA region primitive for virtqueue rings and other persistent device memory
 
 ### WASM Runtime
-- [Runtime and Packaging](architecture/13-runtime-and-packaging.md) (wasm3 + WARP JIT)
+- [Runtime and Packaging](architecture/13-runtime-and-packaging.md) (WARP JIT/AOT, the
+  primary runtime; wasm3, a compatibility tier that must pass the core batteries)
 - [libsys and IPC Service Runtime](architecture/14-libsys-and-service-runtime.md)
 - [Toolchain and SDK](toolchain.md) - the staged `wasmos-clang` SDK: sysroot, crt1/libc/libsys archives, the linker and packaging defaults an application never has to state, and the ABI a compiled module must satisfy
 

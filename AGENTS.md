@@ -5,8 +5,9 @@ This repository uses Codex CLI to assist with development. Follow these conventi
 ## Scope
 - You are operating inside `/Volumes/git/wasmos`.
 - The project is a minimal x86_64 UEFI boot + kernel scaffold intended to host a WASM runtime.
-  Two backends are available: **wasm3** (default interpreter, `libs/wasm3`), **WARP**
-  (single-pass JIT compiler, `libs/warp`, enabled with `-DWASMOS_WASM_RUNTIME_WARP=ON`), and
+  Two backends are available: **WARP** (single-pass JIT/AOT compiler, `libs/warp`, the
+  default and primary runtime on every architecture), **wasm3** (interpreter,
+  `libs/wasm3`, a compatibility tier selected by a `*_wasm3_*` defconfig), and
   **stb** (`libs/stb`). acpi-bus evaluates the ACPI namespace with **uACPI**
   (`libs/uacpi`), configured through compile-time switches and its override
   headers, never by editing it.

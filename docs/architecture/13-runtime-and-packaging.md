@@ -16,16 +16,22 @@ build directory's `.config` (seeded from a defconfig, e.g.
 
 | Backend             | Kconfig symbol                    | Character                                           |
 |---------------------|-----------------------------------|-----------------------------------------------------|
-| **wasm3** (default) | `WASMOS_WASM_RUNTIME_WASM3=y`     | Tree-walking interpreter; pure C; minimal footprint |
-| **WARP**            | `WASMOS_WASM_RUNTIME_WARP=y`      | Single-pass x86_64 JIT compiler; near-native speed (x86_64 only: aarch64 builds use wasm3) |
+| **WARP** (default)  | `WASMOS_WASM_RUNTIME_WARP=y`      | Single-pass JIT/AOT compiler (x86_64, aarch64); near-native speed; primary runtime |
+| **wasm3**           | `WASMOS_WASM_RUNTIME_WASM3=y`     | Tree-walking interpreter; pure C; minimal footprint; compatibility tier |
 
 Both backends implement the same `wasm_driver_t` API and pass `run-qemu-test`.
+WARP is the default on every architecture and runs every integration battery.
+wasm3 is a compatibility tier: it must boot and pass the core batteries (boot,
+scheduler and IPC, filesystem, language runtimes; `compat_tier` in
+`tests/batteries.json`); heavy workloads may degrade on it, preferably with a
+logged message rather than a failure. Performance-sensitive features are
+validated on WARP.
 
 ---
 
 ### wasm3 Runtime Integration
 
-The default runtime is wasm3. The kernel hosts it directly in
+The kernel hosts wasm3 directly in
 `src/kernel/wasm_driver.c` and `src/kernel/wasm3_shim.c`. There is no shared
 runtime state between processes; every process that runs WASM gets its own
 `IM3Environment`, `IM3Runtime`, and `IM3Module`.

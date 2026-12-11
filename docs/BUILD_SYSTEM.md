@@ -27,13 +27,13 @@ run and test targets, and how to add a component.
 ## 1. Quick Reference
 
 ```sh
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig   # once per build directory
-ninja -C out/wasm3-smp                    # everything: kernel, loader, modules, ESP, images
-ninja -C out/wasm3-smp kernel             # one piece (bootloader, modules, esp, wasmos-sdk, ...)
-ninja -C out/wasm3-smp run-qemu-test      # boot + halt gate
-ninja -C out/wasm3-smp run-kernel-unit-tests
-ninja -C out/wasm3-smp fmt-check lint     # quality gates
-ninja -C out/wasm3-smp menuconfig         # edit out/wasm3-smp/.config
+./configure out/warp-smp configs/x86_64_warp_smp_defconfig   # once per build directory
+ninja -C out/warp-smp                     # everything: kernel, loader, modules, ESP, images
+ninja -C out/warp-smp kernel              # one piece (bootloader, modules, esp, wasmos-sdk, ...)
+ninja -C out/warp-smp run-qemu-test       # boot + halt gate
+ninja -C out/warp-smp run-kernel-unit-tests
+ninja -C out/warp-smp fmt-check lint      # quality gates
+ninja -C out/warp-smp menuconfig          # edit out/warp-smp/.config
 ```
 
 Without a directory, `configure` uses `out/default` (`./configure
@@ -127,7 +127,7 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Menu | Symbol | Default | Effect |
 |------|--------|---------|--------|
 | Target | `WASMOS_ARCH_X86_64` / `_AARCH64` | `X86_64` | target architecture: compiler triples, code model, boot file name, QEMU machine and firmware (`ARCHES` in `toolchains.py`). aarch64 runs wasm3 and WARP; the IRQ-mode choice is x86_64-only |
-| Kernel | `WASMOS_WASM_RUNTIME_WASM3` / `_WARP` | choice | kernel runtime; WARP adds the WARP sources, `warp_aot` and AOT packing |
+| Kernel | `WASMOS_WASM_RUNTIME_WASM3` / `_WARP` | `WARP` | kernel runtime; WARP adds the WARP sources, `warp_aot` and AOT packing. wasm3 is a compatibility tier |
 | Kernel | `WASMOS_WARP_RUNTIME_LOAD_AOT` | `y` | load bundled AOT binaries at runtime |
 | Kernel | `WASMOS_IRQ_PIC` / `_LAPIC` / `_IOAPIC` | `IOAPIC` | `-DWASMOS_IRQ_MODE=0/1/2` |
 | Kernel | `WASMOS_SMP` | `n` (depends on `IOAPIC`) | `-DWASMOS_SMP`; QEMU runs with 4 CPUs |

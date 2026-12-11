@@ -857,21 +857,29 @@ linked feature documents for rationale and rollout plans.
 
 ### Build, Configuration, and Validation
 
-- Default configuration: **WARP** runtime, single CPU. WARP is the default
+- Default configuration: **WARP** runtime, single CPU, on every architecture
+  (`Kconfig` has no per-architecture runtime default). WARP is the default
   because a WARP guest runs at CPL=3 and is preempted like any other thread,
   while the wasm3 interpreter -- the only runtime component at CPL=0 -- executes
   its guest as a kernel-mode frame, so a guest loop with no host call in it holds
   its CPU until it returns (architecture/11, *Which Workloads Reach Ring 3*) --
-  one heavy app stalls the desktop. wasm3
-  remains fully supported and is the reference implementation the two runtimes
-  are read against. Pin a runtime by seeding the build directory from
-  `configs/{wasm3,warp}_{single,smp}_defconfig`
+  one heavy app stalls the desktop. Pin a runtime by seeding the build directory from
+  `configs/<arch>_{warp,wasm3}_{single,smp}_defconfig`
   (`./configure out/<dir> configs/<name>_defconfig`); a bare
   `./configure out/<dir>` seeds from `configs/wasmos_defconfig`, whose runtime
-  choice falls to the Kconfig default (wasm3). The build directory's own
+  choice falls to the Kconfig default (WARP). The build directory's own
   `.config` is authoritative after the first configure — see
   `skills/wasmos-build-and-run`. SMP is separately gated by `WASMOS_SMP`, which
   `depends on WASMOS_IRQ_IOAPIC` in `Kconfig`.
+- **Runtime tiers.** WARP is the primary runtime: CI runs every QEMU battery
+  under `x86_64_warp_smp` and `aarch64_warp_smp`. wasm3 is a compatibility
+  tier: CI builds and boots every wasm3 defconfig and runs only the core
+  batteries under `x86_64_wasm3_smp` and `aarch64_wasm3_smp` (boot-and-init,
+  scheduler-and-ipc, filesystem, language-runtimes; `compat_tier` in
+  `tests/batteries.json`, tiers on its `arches[].runtimes`). networking,
+  graphics-and-vt and audio run on WARP only. wasm3 must boot and pass the core
+  batteries; heavy workloads may degrade on it, preferably with a logged message
+  rather than a failure. Whether to remove wasm3 entirely is tracked in #516.
 - **There is no "ring-3 isolation" configuration.** The only ring-3 Kconfig
   options are `WASMOS_RING3_SMOKE` and `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE`,
   both test probes and both `=n` in the shipped defconfigs. Ring 3 is entered
@@ -1245,9 +1253,9 @@ linked feature documents for rationale and rollout plans.
   batched asynchronous completions for the future/promise runtime, beginning
   with high-rate networking operations.
 
-- wasm3 is the default interpreter. WARP is the optional JIT/AOT backend and
-  follows the ring-3 execution model; internal modules can fall back to JIT if
-  an embedded AOT payload cannot load.
+- WARP is the default and primary JIT/AOT backend and follows the ring-3
+  execution model; internal modules can fall back to JIT if an embedded AOT
+  payload cannot load. wasm3 is the compatibility-tier interpreter.
 - WARP compiler allocations no longer consume the fixed global kernel slab:
   its small-allocation pool grows from physical pages on demand and releases a
   completely unused page. This keeps JIT compilation independent of service

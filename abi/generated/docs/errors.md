@@ -531,6 +531,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_MIDI_BAD_VOLUME` | -0x001E0007 | a volume is outside 0..65536 (Q16) |
 | `WASMOS_ERR_MIDI_NO_MEMORY` | -0x001E0008 | the service has no memory left for the song |
 | `WASMOS_ERR_MIDI_NO_AUDIO` | -0x001E0009 | the audio service is missing or refused the song's stream |
+| `WASMOS_ERR_MIDI_BAD_POSITION` | -0x001E000A | a seek position is negative |
 
 ### `audio_codec` (domain 31) — compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music)
 

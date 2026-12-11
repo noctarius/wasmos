@@ -590,6 +590,7 @@ domains:
       - { name: BAD_VOLUME,   description: "a volume is outside 0..65536 (Q16)" }
       - { name: NO_MEMORY,    description: "the service has no memory left for the song" }
       - { name: NO_AUDIO,     description: "the audio service is missing or refused the song's stream" }
+      - { name: BAD_POSITION, description: "a seek position is negative" }
 
   audio_codec:
     id: 31

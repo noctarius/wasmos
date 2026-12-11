@@ -1509,9 +1509,18 @@ export const MIDI_IPC_LOOP_REQ: i32 = 0x1505;
 export const MIDI_IPC_VOLUME_REQ: i32 = 0x1506;
 // Close song arg0: it stops and its id is no longer valid.
 export const MIDI_IPC_CLOSE_REQ: i32 = 0x1507;
+// Continue song arg0 at arg1 milliseconds from its start (0 or more): the
+// events before it apply again without their notes, so a note that started
+// earlier does not sound. A playing song plays what its stream already
+// holds first. A position at or past the end leaves the song finished.
+export const MIDI_IPC_SEEK_REQ: i32 = 0x1508;
+// Where song arg0 stands. The answer is MIDI_IPC_RESP with arg1 = position
+// in milliseconds (rendered, less what its stream still holds) and arg2 =
+// length in milliseconds (its last event).
+export const MIDI_IPC_POSITION_REQ: i32 = 0x1509;
 // Service -> app: song arg0 played to its end and stopped (it is rewound, as after STOP). Not sent for a looping song.
 export const MIDI_IPC_END: i32 = 0x1540;
-// arg0 = 0; OPEN adds arg1 = song id.
+// arg0 = 0; OPEN adds arg1 = song id; POSITION adds arg1 = position ms, arg2 = length ms.
 export const MIDI_IPC_RESP: i32 = 0x1580;
 // arg0 = packed WASMOS_ERR_MIDI_* code.
 export const MIDI_IPC_ERROR: i32 = 0x15FF;

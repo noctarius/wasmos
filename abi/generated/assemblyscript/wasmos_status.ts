@@ -409,6 +409,7 @@ export const WASMOS_ERR_MIDI_BAD_STATE: i32 = -0x001E0006; // the request is not
 export const WASMOS_ERR_MIDI_BAD_VOLUME: i32 = -0x001E0007; // a volume is outside 0..65536 (Q16)
 export const WASMOS_ERR_MIDI_NO_MEMORY: i32 = -0x001E0008; // the service has no memory left for the song
 export const WASMOS_ERR_MIDI_NO_AUDIO: i32 = -0x001E0009; // the audio service is missing or refused the song's stream
+export const WASMOS_ERR_MIDI_BAD_POSITION: i32 = -0x001E000A; // a seek position is negative
 export const WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: i32 = -0x001F0001; // the data does not start like an Ogg Vorbis, MP3 or FLAC stream
 export const WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: i32 = -0x001F0002; // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 export const WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: i32 = -0x001F0003; // the decoder could not allocate its state
@@ -833,6 +834,7 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_MIDI_BAD_VOLUME: return "a volume is outside 0..65536 (Q16)";
     case WASMOS_ERR_MIDI_NO_MEMORY: return "the service has no memory left for the song";
     case WASMOS_ERR_MIDI_NO_AUDIO: return "the audio service is missing or refused the song's stream";
+    case WASMOS_ERR_MIDI_BAD_POSITION: return "a seek position is negative";
     case WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: return "the data does not start like an Ogg Vorbis, MP3 or FLAC stream";
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "the decoder could not allocate its state";

@@ -430,6 +430,7 @@ enum {
     WASMOS_ERR_MIDI_BAD_VOLUME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 7), /* a volume is outside 0..65536 (Q16) */
     WASMOS_ERR_MIDI_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 8), /* the service has no memory left for the song */
     WASMOS_ERR_MIDI_NO_AUDIO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 9), /* the audio service is missing or refused the song's stream */
+    WASMOS_ERR_MIDI_BAD_POSITION = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 10), /* a seek position is negative */
     WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 1), /* the data does not start like an Ogg Vorbis, MP3 or FLAC stream */
     WASMOS_ERR_AUDIO_CODEC_BAD_STREAM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 2), /* the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant */
     WASMOS_ERR_AUDIO_CODEC_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 3), /* the decoder could not allocate its state */
@@ -870,6 +871,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_MIDI_BAD_VOLUME: return "midi.BAD_VOLUME";
     case WASMOS_ERR_MIDI_NO_MEMORY: return "midi.NO_MEMORY";
     case WASMOS_ERR_MIDI_NO_AUDIO: return "midi.NO_AUDIO";
+    case WASMOS_ERR_MIDI_BAD_POSITION: return "midi.BAD_POSITION";
     case WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: return "audio_codec.UNKNOWN_FORMAT";
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "audio_codec.BAD_STREAM";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "audio_codec.NO_MEMORY";
@@ -1238,6 +1240,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_MIDI_BAD_VOLUME: return "a volume is outside 0..65536 (Q16)";
     case WASMOS_ERR_MIDI_NO_MEMORY: return "the service has no memory left for the song";
     case WASMOS_ERR_MIDI_NO_AUDIO: return "the audio service is missing or refused the song's stream";
+    case WASMOS_ERR_MIDI_BAD_POSITION: return "a seek position is negative";
     case WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: return "the data does not start like an Ogg Vorbis, MP3 or FLAC stream";
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "the decoder could not allocate its state";

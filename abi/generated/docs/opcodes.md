@@ -451,6 +451,8 @@ endpoint-scoped and may repeat across subsystems.
 | `MIDI_IPC_LOOP_REQ` | 0x1505 | req | Song arg0 loops to its start at its end when arg1 = 1, ends when arg1 = 0 (the default). |
 | `MIDI_IPC_VOLUME_REQ` | 0x1506 | req | Set song arg0's volume to arg1, 0..65536 (Q16, 65536 = unity). |
 | `MIDI_IPC_CLOSE_REQ` | 0x1507 | req | Close song arg0: it stops and its id is no longer valid. |
+| `MIDI_IPC_SEEK_REQ` | 0x1508 | req | Continue song arg0 at arg1 milliseconds from its start (0 or more): the events before it apply again without their notes, so a note that started earlier does not sound. A playing song plays what its stream already holds first. A position at or past the end leaves the song finished.  |
+| `MIDI_IPC_POSITION_REQ` | 0x1509 | req | Where song arg0 stands. The answer is MIDI_IPC_RESP with arg1 = position in milliseconds (rendered, less what its stream still holds) and arg2 = length in milliseconds (its last event).  |
 | `MIDI_IPC_END` | 0x1540 | notify | Service -> app: song arg0 played to its end and stopped (it is rewound, as after STOP). Not sent for a looping song. |
-| `MIDI_IPC_RESP` | 0x1580 | resp | arg0 = 0; OPEN adds arg1 = song id. |
+| `MIDI_IPC_RESP` | 0x1580 | resp | arg0 = 0; OPEN adds arg1 = song id; POSITION adds arg1 = position ms, arg2 = length ms. |
 | `MIDI_IPC_ERROR` | 0x15FF | error | arg0 = packed WASMOS_ERR_MIDI_* code. |

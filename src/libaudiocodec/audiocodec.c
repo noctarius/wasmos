@@ -35,6 +35,10 @@
 #define VORBIS_ARENA_MIN (256u * 1024u)
 #define VORBIS_ARENA_MAX (4u * 1024u * 1024u)
 
+/* Seek table entries for an MP3 stream (dr_mp3 spreads them evenly): with
+ * 256, a seek decodes from at most 1/256 of the stream before its target. */
+#define MP3_SEEK_POINTS 256u
+
 /* The rates and channel counts an audio-service client stream takes
  * (src/services/audio/mix.zig). */
 #define CODEC_MIN_RATE 8000u
@@ -163,7 +167,11 @@ struct audiocodec {
     stb_vorbis* vorbis;
     char* vorbis_arena;
     drmp3 mp3;
+    drmp3_seek_point* mp3_seek_points;
     drflac* flac;
+    uint64_t length;
+    int length_known;
+    int ended; /* a seek put the stream at its end; reads return 0 */
 };
 
 /* The bytes an ID3v2 tag at `b` occupies (its 10-byte header, the size its
@@ -291,7 +299,7 @@ uint32_t audiocodec_channels(const audiocodec_t* codec) {
 }
 
 size_t audiocodec_read(audiocodec_t* codec, int16_t* out, size_t frames) {
-    if (frames == 0)
+    if (frames == 0 || codec->ended)
         return 0;
     switch (codec->kind) {
     case AUDIOCODEC_VORBIS: {
@@ -310,6 +318,65 @@ size_t audiocodec_read(audiocodec_t* codec, int16_t* out, size_t frames) {
     }
 }
 
+uint64_t audiocodec_length(audiocodec_t* codec) {
+    if (codec->length_known)
+        return codec->length;
+    switch (codec->kind) {
+    case AUDIOCODEC_VORBIS:
+        codec->length = stb_vorbis_stream_length_in_samples(codec->vorbis);
+        break;
+    case AUDIOCODEC_MP3:
+        codec->length = drmp3_get_pcm_frame_count(&codec->mp3);
+        break;
+    case AUDIOCODEC_FLAC:
+        codec->length = codec->flac->totalPCMFrameCount;
+        break;
+    default:
+        codec->length = 0;
+        break;
+    }
+    codec->length_known = 1;
+    return codec->length;
+}
+
+static int32_t seek_mp3(audiocodec_t* codec, uint64_t frame) {
+    if (!codec->mp3_seek_points) {
+        drmp3_uint32 count = MP3_SEEK_POINTS;
+        g_alloc_failed = 0;
+        codec->mp3_seek_points =
+            (drmp3_seek_point*)codec_malloc(MP3_SEEK_POINTS * sizeof(drmp3_seek_point));
+        if (!codec->mp3_seek_points)
+            return WASMOS_ERR_AUDIO_CODEC_NO_MEMORY;
+        /* The scan leaves the decoder at the start; the seek below moves it. */
+        if (!drmp3_calculate_seek_points(&codec->mp3, &count, codec->mp3_seek_points) ||
+            !drmp3_bind_seek_table(&codec->mp3, count, codec->mp3_seek_points))
+            return g_alloc_failed ? WASMOS_ERR_AUDIO_CODEC_NO_MEMORY
+                                  : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+    }
+    return drmp3_seek_to_pcm_frame(&codec->mp3, frame) ? 0 : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+}
+
+int32_t audiocodec_seek(audiocodec_t* codec, uint64_t frame) {
+    uint64_t length = audiocodec_length(codec);
+    codec->ended = length && frame >= length;
+    if (codec->ended)
+        return 0;
+    switch (codec->kind) {
+    case AUDIOCODEC_VORBIS:
+        if (frame > UINT32_MAX)
+            return WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+        return stb_vorbis_seek(codec->vorbis, (unsigned int)frame)
+                   ? 0
+                   : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+    case AUDIOCODEC_MP3:
+        return seek_mp3(codec, frame);
+    case AUDIOCODEC_FLAC:
+        return drflac_seek_to_pcm_frame(codec->flac, frame) ? 0 : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+    default:
+        return WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+    }
+}
+
 void audiocodec_close(audiocodec_t* codec) {
     if (!codec)
         return;
@@ -319,6 +386,8 @@ void audiocodec_close(audiocodec_t* codec) {
         audiocodec_free(codec->vorbis_arena);
     if (codec->kind == AUDIOCODEC_MP3)
         drmp3_uninit(&codec->mp3);
+    if (codec->mp3_seek_points)
+        audiocodec_free(codec->mp3_seek_points);
     if (codec->flac)
         drflac_close(codec->flac);
     audiocodec_free(codec);

@@ -1,6 +1,6 @@
 //! play — play a sound file or a test tone through the audio service.
 //!
-//!     play [--volume <percent>] <file>
+//!     play [--volume <percent>] [--start <ms>] <file>
 //!     play [--volume <percent>] --tone <hz> [--ms <duration>]
 //!
 //! The file's first bytes pick how it is played, never its name:
@@ -16,6 +16,10 @@
 //!   (src/libaudiocodec) into 16-bit frames at the file's own rate, mono or
 //!   stereo, which the audio service converts. The decoders read the file in
 //!   place, so it stays in memory while it plays.
+//!
+//! `--start` begins a compressed or MIDI file that many milliseconds in (a
+//! decoder seek, or MIDI_IPC_SEEK_REQ before PLAY); a WAV file plays from its
+//! start.
 //!
 //! The tone is a sine at half
 //! scale, S16LE stereo at 48 kHz, 1000 ms unless `--ms` says otherwise. It is
@@ -70,6 +74,7 @@ const State = enum {
     midi_found,
     midi_opened,
     midi_volume_set,
+    midi_sought,
     midi_playing,
     midi_ended,
     midi_closed,
@@ -79,6 +84,8 @@ var g_state: State = .begin;
 var g_wait: ?*co.Future = null;
 var g_stream: audio.Stream = .{};
 var g_renderer: audio.Renderer = .{};
+/// Where a compressed or MIDI file starts, in milliseconds (`--start`).
+var g_start_ms: u32 = 0;
 /// The stream's own volume, Q16; unity unless `--volume` says otherwise.
 var g_volume: u32 = 65536;
 /// Frames written to the stream, in its own format.
@@ -123,7 +130,7 @@ fn say(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn usage() u8 {
-    say("usage: play [--volume <percent>] <file.wav|.mid|.ogg|.mp3|.flac> | play [--volume <percent>] --tone <hz> [--ms <duration>]", .{});
+    say("usage: play [--volume <percent>] [--start <ms>] <file.wav|.mid|.ogg|.mp3|.flac> | play [--volume <percent>] --tone <hz> [--ms <duration>]", .{});
     return 2;
 }
 
@@ -432,6 +439,14 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
                 const rc = g_song.result();
                 if (rc != 0) return fail("the midi service refused the volume", rc);
             }
+            if (g_start_ms != 0) return waitFor(g_song.seekStart(g_start_ms), .midi_sought);
+            g_state = .midi_sought;
+        },
+        .midi_sought => {
+            if (g_start_ms != 0) {
+                const rc = g_song.result();
+                if (rc != 0) return fail("the midi service refused the start position", rc);
+            }
             // Armed before PLAY: a short song may end before PLAY's answer is
             // read.
             _ = g_song.endFuture();
@@ -467,6 +482,10 @@ fn openCodec() i32 {
     g_channels = codec.channels(c);
     g_rate = codec.rate(c);
     say("play: {s}, {d} Hz, {d} channel(s)", .{ codecName(codec.kind(c)), g_rate, g_channels });
+    if (g_start_ms != 0) {
+        const rc = codec.seek(c, @as(u64, g_start_ms) * g_rate / 1000);
+        if (rc != 0) return fail("cannot start the file there", rc);
+    }
     return openStream(g_stream.service);
 }
 
@@ -508,6 +527,9 @@ pub fn main() u8 {
             const percent = parseU32(args[i]) orelse return usage();
             if (percent > 100) return usage();
             g_volume = percent * 65536 / 100;
+        } else if (std.mem.eql(u8, args[i], "--start") and i + 1 < args.len) {
+            i += 1;
+            g_start_ms = parseU32(args[i]) orelse return usage();
         } else if (std.mem.eql(u8, args[i], "--ms") and i + 1 < args.len) {
             i += 1;
             ms = parseU32(args[i]) orelse return usage();

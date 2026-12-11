@@ -417,6 +417,7 @@ const (
 	WASMOS_ERR_MIDI_BAD_VOLUME int32 = -0x001E0007 // a volume is outside 0..65536 (Q16)
 	WASMOS_ERR_MIDI_NO_MEMORY int32 = -0x001E0008 // the service has no memory left for the song
 	WASMOS_ERR_MIDI_NO_AUDIO int32 = -0x001E0009 // the audio service is missing or refused the song's stream
+	WASMOS_ERR_MIDI_BAD_POSITION int32 = -0x001E000A // a seek position is negative
 	WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT int32 = -0x001F0001 // the data does not start like an Ogg Vorbis, MP3 or FLAC stream
 	WASMOS_ERR_AUDIO_CODEC_BAD_STREAM int32 = -0x001F0002 // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 	WASMOS_ERR_AUDIO_CODEC_NO_MEMORY int32 = -0x001F0003 // the decoder could not allocate its state
@@ -1250,6 +1251,8 @@ func WasmosStrerror(c int32) string {
 		return "the service has no memory left for the song"
 	case WASMOS_ERR_MIDI_NO_AUDIO:
 		return "the audio service is missing or refused the song's stream"
+	case WASMOS_ERR_MIDI_BAD_POSITION:
+		return "a seek position is negative"
 	case WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT:
 		return "the data does not start like an Ogg Vorbis, MP3 or FLAC stream"
 	case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM:

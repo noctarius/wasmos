@@ -1683,9 +1683,20 @@ enum {
     MIDI_IPC_VOLUME_REQ = 0x1506,
     /* Close song arg0: it stops and its id is no longer valid. */
     MIDI_IPC_CLOSE_REQ = 0x1507,
+    /* Continue song arg0 at arg1 milliseconds from its start (0 or more): the
+     * events before it apply again without their notes, so a note that started
+     * earlier does not sound. A playing song plays what its stream already
+     * holds first. A position at or past the end leaves the song finished.
+     */
+    MIDI_IPC_SEEK_REQ = 0x1508,
+    /* Where song arg0 stands. The answer is MIDI_IPC_RESP with arg1 = position
+     * in milliseconds (rendered, less what its stream still holds) and arg2 =
+     * length in milliseconds (its last event).
+     */
+    MIDI_IPC_POSITION_REQ = 0x1509,
     /* Service -> app: song arg0 played to its end and stopped (it is rewound, as after STOP). Not sent for a looping song. */
     MIDI_IPC_END = 0x1540,
-    /* arg0 = 0; OPEN adds arg1 = song id. */
+    /* arg0 = 0; OPEN adds arg1 = song id; POSITION adds arg1 = position ms, arg2 = length ms. */
     MIDI_IPC_RESP = 0x1580,
     /* arg0 = packed WASMOS_ERR_MIDI_* code. */
     MIDI_IPC_ERROR = 0x15FF,
@@ -2146,6 +2157,8 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1505: return "MIDI_IPC_LOOP_REQ";
         case 0x1506: return "MIDI_IPC_VOLUME_REQ";
         case 0x1507: return "MIDI_IPC_CLOSE_REQ";
+        case 0x1508: return "MIDI_IPC_SEEK_REQ";
+        case 0x1509: return "MIDI_IPC_POSITION_REQ";
         case 0x1540: return "MIDI_IPC_END";
         case 0x1580: return "MIDI_IPC_RESP";
         case 0x15FF: return "MIDI_IPC_ERROR";

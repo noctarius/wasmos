@@ -300,6 +300,48 @@ static void test_not_a_midi_file_is_refused(void) {
     CHECK(midi_song_open(junk, (int)sizeof(junk), RATE) == NULL, "junk opened as a song");
 }
 
+/* A seek replays the events before its frame without their notes: the song
+ * continues as it would have, so after seeking to frame 24000 (between the
+ * two notes) the second note plays exactly as in a render from the start --
+ * which needs the pan-flute program change at frame 0 to have been applied.
+ * The position is the frame sought; a seek past the end finishes the song. */
+static void test_a_seek_plays_on_as_from_the_start(void) {
+    struct midi_song* whole = midi_song_open(g_song, (int)g_song_bytes, RATE);
+    struct midi_song* sought = midi_song_open(g_song, (int)g_song_bytes, RATE);
+    CHECK(whole && sought, "songs did not open");
+    if (!whole || !sought) {
+        return;
+    }
+    CHECK(
+        midi_song_length(whole) == 1056u * FRAMES_PER_TICK, "length %llu", midi_song_length(whole));
+    short* a = calloc(SONG_FRAMES * 2, sizeof(short));
+    short* b = calloc(SONG_FRAMES * 2, sizeof(short));
+    int na = midi_song_render(whole, a, (int)SONG_FRAMES);
+    midi_song_seek(sought, 24000);
+    CHECK(
+        midi_song_frame(sought) == 24000, "position %llu after the seek", midi_song_frame(sought));
+    int nb = midi_song_render(sought, b, (int)SONG_FRAMES - 24000);
+    CHECK(nb == na - 24000, "after the seek %d frames, from the start %d", nb, na);
+    CHECK(peak(b, 0, 24000) == 0,
+          "the first note sounds after seeking past its start (peak %d)",
+          peak(b, 0, 24000));
+    CHECK(nb > 24000 &&
+              memcmp(a + 2 * 48000, b + 2 * 24000, (size_t)(nb - 24000) * 2 * sizeof(short)) == 0,
+          "the second note differs from a render from the start");
+
+    midi_song_seek(sought, midi_song_length(sought) + 1);
+    CHECK(midi_song_render(sought, b, 64) == 0 && midi_song_finished(sought),
+          "a seek past the end left something to play");
+    midi_song_seek(sought, 0);
+    CHECK(midi_song_render(sought, b, (int)SONG_FRAMES) == na,
+          "a seek to the start did not replay");
+    CHECK(memcmp(a, b, (size_t)na * 2 * sizeof(short)) == 0, "the replay differs");
+    free(a);
+    free(b);
+    midi_song_close(whole);
+    midi_song_close(sought);
+}
+
 int main(void) {
     g_song_bytes = build_song(g_song, TWO_NOTES, sizeof(TWO_NOTES) / sizeof(TWO_NOTES[0]));
     if (load_font() != 0 || !midi_font_loaded()) {
@@ -311,6 +353,7 @@ int main(void) {
     test_a_song_finishes_unless_it_loops();
     test_a_song_with_no_length_does_not_loop();
     test_not_a_midi_file_is_refused();
+    test_a_seek_plays_on_as_from_the_start();
     if (g_failures) {
         fprintf(stderr, "test_midi_synth: %d failure(s)\n", g_failures);
         return 1;

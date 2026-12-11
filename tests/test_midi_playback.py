@@ -129,6 +129,18 @@ class MidiPlaybackTest(unittest.TestCase):
             f"play never saw the empty song end.\n--- tail ---\n{self.session.tail()}\n",
         )
 
+    def test_a_z_z_a_song_started_part_way_plays_from_there(self):
+        """`play --start 500` seeks the song before playing it
+        (MIDI_IPC_SEEK_REQ): A5's note starts exactly there, A4's before it,
+        so only A5 is heard (measured in test_b)."""
+        start = self.session.send_command(f"{PLAY} --start 500 {SONG}")
+        done = re.compile(rb"play: (done|.*\(-?\d+\))")
+        ok = self.session.expect_from(start, done, timeout_s=PLAY_TIMEOUT_S)
+        self.assertTrue(
+            ok and b"play: done" in self.session.buf[start:],
+            f"play did not finish the song from 500 ms.\n--- tail ---\n{self.session.tail()}\n",
+        )
+
     def test_b_the_card_played_the_notes_in_time(self):
         """A4, then A5 500 ms after the song's first sound, each in tune: more
         energy at its own pitch than a semitone to either side."""
@@ -178,6 +190,27 @@ class MidiPlaybackTest(unittest.TestCase):
             self.assertGreater(
                 at_note, 2 * tone_level(chunk, hz / semitone, rate), f"{hz} Hz is flat"
             )
+
+        # The song played from 500 ms is the recording's last sound, after
+        # the silence between the commands. That silence is exact zeros, which
+        # cut_underruns removes, so it is found in the uncut recording: A5
+        # from the song's first frame, no A4 in it.
+        raw = left_channel(self.wav_path)
+        raw_loud = [i for i, v in enumerate(raw) if abs(v) > 300]
+        gap = rate // 5
+        begin = raw_loud[-1]
+        for i in reversed(raw_loud):
+            if begin - i > gap:
+                break
+            begin = i
+        self.assertGreater(
+            begin, raw_loud[0] + rate, "no second song after the full one"
+        )
+        chunk = raw[begin : begin + int(0.1 * rate)]
+        a5, a4 = tone_level(chunk, 880, rate), tone_level(chunk, 440, rate)
+        self.assertGreater(
+            a5, 4 * a4, f"the song from 500 ms starts with A5 {a5:.0f} vs A4 {a4:.0f}"
+        )
 
 
 if __name__ == "__main__":

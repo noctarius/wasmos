@@ -291,7 +291,10 @@ linked feature documents for rationale and rollout plans.
   longer climbs its linear memory, leaving re-committed frames behind each
   surface it gave up, until physical memory runs out and other processes fail
   to grow (#418; `tests/test_xfer_map_churn.py`,
-  `tests/test_terminal_resize.py`, `tests/unit/test_linmem_window_arena.c`).
+  `tests/test_window_resize_churn.py` -- a libui window resizing itself 32
+  times through `GFX_IPC_RESIZE_WINDOW`, no pointer; red without the arena on
+  both runtimes, a 34 MB span against 3.9 MB --
+  `tests/unit/test_linmem_window_arena.c`).
 - A left press on window chrome (close, maximize, title bar, resize handle)
   belongs to the compositor: the window sees the left button up until it is
   released, press and release included; other buttons still reach it. The
@@ -2751,7 +2754,8 @@ linked feature documents for rationale and rollout plans.
     or the mouse wheel (`GFX_EVENT_WHEEL`; PS/2 IntelliMouse and virtio-input
     `REL_WHEEL`).
   - **Tests:** `tests/test_terminal.py` (typed command, paging, wheel, exit),
-    `tests/test_terminal_resize.py` (resizes, margin click, close button), and
+    `tests/test_terminal_resize.py` (one grip drag, margin click, close
+    button), `tests/test_window_resize_churn.py` (repeated resizes), and
     host suites for the slot table, history, keys and grid fit.
   - **Open:** selection and clipboard (#434), tabs and font size (#435), a
     remote-shell master (#436); tests steer the pointer from screendumps

@@ -1,0 +1,21 @@
+version = 1
+
+[package]
+name = "window-resize-churn"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# Link-time memory in bytes (docs/toolchain.md): the terminal's, so the window
+# arena above linear memory is as large as the one its resizes exhausted.
+[link]
+initial_memory = 4194304
+max_memory = 4194304
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

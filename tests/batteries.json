@@ -156,6 +156,7 @@
         "test_explorer.py",
         "test_terminal.py",
         "test_terminal_resize.py",
+        "test_window_resize_churn.py",
         "test_font_handle_reclaim.py",
         "test_font_service_large_font.py",
         "test_gfx_surface_recycle.py",

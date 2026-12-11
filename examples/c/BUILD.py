@@ -37,6 +37,7 @@ SIMPLE = [
     "wfs_write_smoke",
     "xfer_borrow",
     "xfer_map_alias",
+    "window_resize_churn",
     "xfer_map_churn",
 ]
 

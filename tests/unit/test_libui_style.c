@@ -512,6 +512,29 @@ static void test_selecting_from_code_scrolls_the_row_into_view(void) {
     teardown();
 }
 
+static int32_t g_submits;
+static void on_submit(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_submits++;
+}
+
+static void test_enter_submits_a_text_input(void) {
+    setup();
+    const int32_t id = ui_component_create_text_input(&g_ctx);
+    expect(ui_component_set_submit_action(&g_ctx, id, on_submit, NULL) == 0,
+           "a text input takes a submit action");
+    ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    expect(!c->clickable, "and stays unclickable");
+    g_submits = 0;
+    ui_text_input_handle_key(&g_ctx, c, 0x1E00u | 'a');
+    ui_text_input_handle_key(&g_ctx, c, 0x1C00u | 13u);
+    expect(g_submits == 1, "Enter fires the submit action");
+    expect(strcmp(ui_component_get_text(&g_ctx, id), "a") == 0, "and leaves the text as typed");
+    teardown();
+}
+
 /* ---- slider ----------------------------------------------------------------- */
 
 static int32_t g_slider_value = -1, g_slider_final = -1, g_slider_calls;
@@ -662,6 +685,7 @@ int main(void) {
         {"rows appended after an icon have none", test_rows_appended_after_an_icon_have_none},
         {"the deepest segment stays visible when little fits",
          test_the_deepest_segment_stays_visible_when_little_fits},
+        {"enter submits a text input", test_enter_submits_a_text_input},
         {"selecting from code scrolls the row into view",
          test_selecting_from_code_scrolls_the_row_into_view},
         {"a slider follows a drag and reports its end",

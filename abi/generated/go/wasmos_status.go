@@ -55,6 +55,7 @@ const (
 	WASMOS_ERR_DOMAIN_AUDIO uint16 = 29
 	WASMOS_ERR_DOMAIN_MIDI uint16 = 30
 	WASMOS_ERR_DOMAIN_AUDIO_CODEC uint16 = 31
+	WASMOS_ERR_DOMAIN_FILECHOOSER uint16 = 32
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -422,6 +423,10 @@ const (
 	WASMOS_ERR_AUDIO_CODEC_BAD_STREAM int32 = -0x001F0002 // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 	WASMOS_ERR_AUDIO_CODEC_NO_MEMORY int32 = -0x001F0003 // the decoder could not allocate its state
 	WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED int32 = -0x001F0004 // the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)
+	WASMOS_ERR_FILECHOOSER_CANCELLED int32 = -0x00200001 // the user closed the dialog without choosing
+	WASMOS_ERR_FILECHOOSER_BAD_REQUEST int32 = -0x00200002 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
+	WASMOS_ERR_FILECHOOSER_NO_ROOM int32 = -0x00200003 // the chosen paths do not fit the request's result region
+	WASMOS_ERR_FILECHOOSER_NO_WINDOW int32 = -0x00200004 // the chooser could not open its window (no compositor or font service)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -530,6 +535,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "midi"
 	case WASMOS_ERR_DOMAIN_AUDIO_CODEC:
 		return "audio_codec"
+	case WASMOS_ERR_DOMAIN_FILECHOOSER:
+		return "filechooser"
 	default:
 		return "unknown"
 	}
@@ -1261,6 +1268,14 @@ func WasmosStrerror(c int32) string {
 		return "the decoder could not allocate its state"
 	case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED:
 		return "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)"
+	case WASMOS_ERR_FILECHOOSER_CANCELLED:
+		return "the user closed the dialog without choosing"
+	case WASMOS_ERR_FILECHOOSER_BAD_REQUEST:
+		return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it"
+	case WASMOS_ERR_FILECHOOSER_NO_ROOM:
+		return "the chosen paths do not fit the request's result region"
+	case WASMOS_ERR_FILECHOOSER_NO_WINDOW:
+		return "the chooser could not open its window (no compositor or font service)"
 	default:
 		return "unknown error"
 	}

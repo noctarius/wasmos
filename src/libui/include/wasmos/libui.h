@@ -703,7 +703,8 @@ typedef struct ui_context {
     wasmos_sys_svc_watch_t gfx_watch;
     wasmos_sys_svc_watch_t font_watch;
     ui_open_step_t open_step;
-    int32_t open_menu_bar; /* ui_open_menu_bar: the menu-bar steps apply */
+    int32_t open_menu_bar;      /* ui_open_menu_bar: the menu-bar steps apply */
+    uint32_t open_window_flags; /* ui_open_with_flags: GFX_WINDOW_FLAG_* set at creation */
     ui_ready_cb_t on_ready;
     void* on_ready_user;
     /* Optional hook for WASMOS_IPC_HANGUP messages naming an endpoint that is
@@ -1962,6 +1963,31 @@ static inline int32_t ui_component_text_len(const ui_component_t* c) {
     return td->text_len;
 }
 
+/* The text of a TEXT_INPUT or LABEL ("" when it has none), or NULL for
+ * another kind or an unknown id. The string belongs to the component and is
+ * valid until its text next changes. */
+static inline const char* ui_component_get_text(ui_context_t* ctx, int32_t id) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || !c->component_data ||
+        (c->type != UI_COMPONENT_TEXT_INPUT && c->type != UI_COMPONENT_LABEL))
+        return NULL;
+    const ui_text_data_t* td = (const ui_text_data_t*)c->component_data;
+    return td->text ? td->text : "";
+}
+
+/* Install a TEXT_INPUT's submit action, fired by Enter (libui_text_input.h).
+ * Unlike ui_component_set_button_action this leaves the field unclickable, so
+ * a click only focuses it. Returns 0, or -1 for another kind. */
+static inline int32_t ui_component_set_submit_action(ui_context_t* ctx, int32_t id,
+                                                     ui_button_click_cb_t cb, void* user) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_TEXT_INPUT)
+        return -1;
+    c->on_click = cb;
+    c->on_click_user = user;
+    return 0;
+}
+
 /* --- Requests ------------------------------------------------------------- */
 
 /* Send `opcode` to the compositor from the event endpoint as an intent on the
@@ -2386,6 +2412,17 @@ static inline void ui_on_window_flags(void* user, const wasmos_ipc_message_t* re
         ui_open_fail(ctx, rc);
 }
 
+static inline void ui_on_open_flags(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE) {
+        ui_open_fail(ctx, status);
+        return;
+    }
+    ctx->open_step = UI_OPEN_SURFACE;
+    ui_surface_start(ctx, ctx->surface_w, ctx->surface_h);
+}
+
 static inline void ui_on_window_create(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
     const int32_t status = ui_gfx_status(reply);
@@ -2394,6 +2431,20 @@ static inline void ui_on_window_create(void* user, const wasmos_ipc_message_t* r
         return;
     }
     ctx->window_id = reply->arg1;
+    if (!ctx->open_menu_bar && ctx->open_window_flags != 0) {
+        /* Before the first present, so an INVISIBLE window is never seen. */
+        ctx->open_step = UI_OPEN_FLAGS;
+        const int32_t rc = ui_gfx_request(ctx,
+                                          GFX_IPC_SET_WINDOW_FLAGS,
+                                          ctx->window_id,
+                                          (int32_t)ctx->open_window_flags,
+                                          0,
+                                          0,
+                                          ui_on_open_flags);
+        if (rc != 0)
+            ui_open_fail(ctx, rc);
+        return;
+    }
     if (ctx->open_menu_bar) {
         /* The bar is pinned to the top-left and is not itself a manageable
          * window. */
@@ -2561,6 +2612,41 @@ static inline int32_t ui_window_set_title(ui_context_t* ctx, const char* title) 
     return WASMOS_ERR_NONE;
 }
 
+/* --- Window requests ---------------------------------------------------------- */
+
+static inline void ui_on_window_request(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    (void)reply;
+}
+
+/* Send a request about the open window to the compositor; the compositor
+ * handles one endpoint's requests in order, so several sent in a row apply in
+ * that order. Returns 0, WASMOS_ERR_GFX_INVALID before the window exists, or
+ * WASMOS_ERR_GFX_NO_REPLY when it could not be sent. The answer is not
+ * reported: these only fail for a window that is gone. */
+static inline int32_t ui_window_request(ui_context_t* ctx, int32_t opcode, int32_t arg1) {
+    if (!ctx || ctx->window_id <= 0 || ctx->gfx_endpoint < 0)
+        return WASMOS_ERR_GFX_INVALID;
+    return ui_gfx_request(ctx, opcode, ctx->window_id, arg1, 0, 0, ui_on_window_request);
+}
+
+/* Replace the window's GFX_WINDOW_FLAG_* flags (INVISIBLE hides it). */
+static inline int32_t ui_window_set_flags(ui_context_t* ctx, uint32_t flags) {
+    return ui_window_request(ctx, GFX_IPC_SET_WINDOW_FLAGS, (int32_t)flags);
+}
+
+/* Make the window transient for compositor window `parent_window_id` (any
+ * process's; 0 clears): centred over it, kept above it, and taking its focus
+ * while visible (GFX_IPC_SET_WINDOW_PARENT). */
+static inline int32_t ui_window_set_parent(ui_context_t* ctx, int32_t parent_window_id) {
+    return ui_window_request(ctx, GFX_IPC_SET_WINDOW_PARENT, parent_window_id);
+}
+
+/* Raise the window and give it the keyboard. */
+static inline int32_t ui_window_focus(ui_context_t* ctx) {
+    return ui_window_request(ctx, GFX_IPC_FOCUS_WINDOW, 0);
+}
+
 /* --- Events ------------------------------------------------------------------ */
 
 static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_message_t* msg);
@@ -2585,10 +2671,11 @@ static inline void ui_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
 /* --- ui_open ------------------------------------------------------------------- */
 
 static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
-                                     int32_t height, int32_t menu_bar, ui_ready_cb_t on_ready,
-                                     void* user) {
+                                     int32_t height, int32_t menu_bar, uint32_t window_flags,
+                                     ui_ready_cb_t on_ready, void* user) {
     memset(ctx, 0, sizeof(*ctx));
     ctx->proc_endpoint = proc_endpoint;
+    ctx->open_window_flags = window_flags;
     ctx->gfx_endpoint = -1;
     ctx->font_endpoint = -1;
     ctx->on_ready = on_ready;
@@ -2658,7 +2745,18 @@ static inline int32_t ui_open(ui_context_t* ctx, int32_t proc_endpoint, int32_t 
                               int32_t height, ui_ready_cb_t on_ready, void* user) {
     if (!ctx || proc_endpoint <= 0 || width <= 0 || height <= 0)
         return -1;
-    return ui_open_common(ctx, proc_endpoint, width, height, 0, on_ready, user);
+    return ui_open_common(ctx, proc_endpoint, width, height, 0, 0, on_ready, user);
+}
+
+/* ui_open() for a window created with GFX_WINDOW_FLAG_* `flags` set before
+ * anything of it is shown: a window opened INVISIBLE (a dialog that waits for
+ * its first request) is never seen until ui_window_set_flags clears it. */
+static inline int32_t ui_open_with_flags(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
+                                         int32_t height, uint32_t flags, ui_ready_cb_t on_ready,
+                                         void* user) {
+    if (!ctx || proc_endpoint <= 0 || width <= 0 || height <= 0)
+        return -1;
+    return ui_open_common(ctx, proc_endpoint, width, height, 0, flags, on_ready, user);
 }
 
 /* ui_open() for the system menu bar: a window the full display width by 28 px,
@@ -2670,7 +2768,7 @@ static inline int32_t ui_open_menu_bar(ui_context_t* ctx, int32_t proc_endpoint,
                                        ui_ready_cb_t on_ready, void* user) {
     if (!ctx || proc_endpoint <= 0)
         return -1;
-    return ui_open_common(ctx, proc_endpoint, 0, 28, 1, on_ready, user);
+    return ui_open_common(ctx, proc_endpoint, 0, 28, 1, 0, on_ready, user);
 }
 
 /* The window's event loop: register an app's own message handlers on it and

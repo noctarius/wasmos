@@ -1710,6 +1710,24 @@ enum {
     MIDI_IPC_ERROR = 0x15FF,
 };
 
+/* filechooser (0x1600..0x16FF) */
+enum {
+    /* Ask the user for a file (or a directory). The caller owns a transfer
+     * buffer holding a wasmos_filechooser_request_t followed by its strings
+     * and has lent it READ|WRITE: arg0=buffer_id arg1=offset arg2=size. The
+     * answer comes when the user has chosen or cancelled, as a deferred
+     * reply: FILECHOOSER_IPC_RESP with arg1 = paths chosen and arg2 = bytes
+     * of the path list written at the descriptor's result_off, or
+     * FILECHOOSER_IPC_ERROR. One dialog is shown at a time; later requests
+     * wait their turn. A requester that ends withdraws its requests.
+     */
+    FILECHOOSER_IPC_OPEN_REQ = 0x1600,
+    /* arg0 = 0, arg1 = paths, arg2 = path-list bytes. */
+    FILECHOOSER_IPC_RESP = 0x1680,
+    /* arg0 = packed WASMOS_ERR_FILECHOOSER_* code. */
+    FILECHOOSER_IPC_ERROR = 0x16FF,
+};
+
 /* Subsystem ids for wasmos_opcode_name(). */
 enum {
     WASMOS_OPCODE_SUBSYS_CHARDEV = 0,
@@ -1743,6 +1761,7 @@ enum {
     WASMOS_OPCODE_SUBSYS_AUDIO = 28,
     WASMOS_OPCODE_SUBSYS_PCM = 29,
     WASMOS_OPCODE_SUBSYS_MIDI = 30,
+    WASMOS_OPCODE_SUBSYS_FILECHOOSER = 31,
 };
 
 /* Opcode -> symbol name within a subsystem (diagnostics/logging). Pass the
@@ -2171,6 +2190,13 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1540: return "MIDI_IPC_END";
         case 0x1580: return "MIDI_IPC_RESP";
         case 0x15FF: return "MIDI_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_FILECHOOSER:
+        switch (type) {
+        case 0x1600: return "FILECHOOSER_IPC_OPEN_REQ";
+        case 0x1680: return "FILECHOOSER_IPC_RESP";
+        case 0x16FF: return "FILECHOOSER_IPC_ERROR";
         default: return "UNKNOWN";
         }
     default: return "UNKNOWN";

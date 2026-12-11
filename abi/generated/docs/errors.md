@@ -541,3 +541,12 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_AUDIO_CODEC_BAD_STREAM` | -0x001F0002 | the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant |
 | `WASMOS_ERR_AUDIO_CODEC_NO_MEMORY` | -0x001F0003 | the decoder could not allocate its state |
 | `WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED` | -0x001F0004 | the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz) |
+
+### `filechooser` (domain 32) — file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_FILECHOOSER_CANCELLED` | -0x00200001 | the user closed the dialog without choosing |
+| `WASMOS_ERR_FILECHOOSER_BAD_REQUEST` | -0x00200002 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a string or result region outside it |
+| `WASMOS_ERR_FILECHOOSER_NO_ROOM` | -0x00200003 | the chosen paths do not fit the request's result region |
+| `WASMOS_ERR_FILECHOOSER_NO_WINDOW` | -0x00200004 | the chooser could not open its window (no compositor or font service) |

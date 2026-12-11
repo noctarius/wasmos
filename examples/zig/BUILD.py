@@ -8,6 +8,7 @@ def build(b):
         _calculator(b)
     _hello(b)
     _window_parent(b)
+    _filechooser_probe(b)
 
 
 def _calculator(b):
@@ -47,6 +48,28 @@ def _window_parent(b):
         lang="zig",
     )
     install(b, "apps/window_parent.wap", wap)
+
+
+def _filechooser_probe(b):
+    wap = guest(
+        b,
+        "filechooser_probe",
+        [
+            b.src("filechooser_probe/filechooser_probe.zig"),
+            b.root / "src/libc/zig/driver.zig",
+            b.root / "src/libc/zig/filechooser.zig",
+            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/libsys/wasm/ipc_future_wasm.c",
+            b.root / "src/libsys/wasm/service_runtime_wasm.c",
+            b.root / "abi/generated/zig/wasmos_imports.zig",
+            b.root / "abi/generated/zig/wasmos_opcodes.zig",
+            b.root / "abi/generated/zig/wasmos_status.zig",
+            b.root / "abi/generated/zig/wasmos_constants.zig",
+        ],
+        manifest=b.src("filechooser_probe/linker.metadata"),
+        lang="zig",
+    )
+    install(b, "apps/filechooser_probe.wap", wap)
 
 
 def _hello(b):

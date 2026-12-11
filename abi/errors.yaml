@@ -600,3 +600,12 @@ domains:
       - { name: BAD_STREAM,     description: "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant" }
       - { name: NO_MEMORY,      description: "the decoder could not allocate its state" }
       - { name: UNSUPPORTED,    description: "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)" }
+
+  filechooser:
+    id: 32
+    description: "file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)"
+    codes:
+      - { name: CANCELLED,   description: "the user closed the dialog without choosing" }
+      - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it" }
+      - { name: NO_ROOM,     description: "the chosen paths do not fit the request's result region" }
+      - { name: NO_WINDOW,   description: "the chooser could not open its window (no compositor or font service)" }

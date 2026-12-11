@@ -1531,3 +1531,18 @@ pub const MIDI_IPC_END: i32 = 0x1540;
 pub const MIDI_IPC_RESP: i32 = 0x1580;
 /// arg0 = packed WASMOS_ERR_MIDI_* code.
 pub const MIDI_IPC_ERROR: i32 = 0x15FF;
+
+// filechooser (0x1600..0x16FF)
+/// Ask the user for a file (or a directory). The caller owns a transfer
+/// buffer holding a wasmos_filechooser_request_t followed by its strings
+/// and has lent it READ|WRITE: arg0=buffer_id arg1=offset arg2=size. The
+/// answer comes when the user has chosen or cancelled, as a deferred
+/// reply: FILECHOOSER_IPC_RESP with arg1 = paths chosen and arg2 = bytes
+/// of the path list written at the descriptor's result_off, or
+/// FILECHOOSER_IPC_ERROR. One dialog is shown at a time; later requests
+/// wait their turn. A requester that ends withdraws its requests.
+pub const FILECHOOSER_IPC_OPEN_REQ: i32 = 0x1600;
+/// arg0 = 0, arg1 = paths, arg2 = path-list bytes.
+pub const FILECHOOSER_IPC_RESP: i32 = 0x1680;
+/// arg0 = packed WASMOS_ERR_FILECHOOSER_* code.
+pub const FILECHOOSER_IPC_ERROR: i32 = 0x16FF;

@@ -50,6 +50,7 @@ export const WASMOS_ERR_DOMAIN_KEYRING: u16 = 28;
 export const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
 export const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
 export const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
+export const WASMOS_ERR_DOMAIN_FILECHOOSER: u16 = 32;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -414,6 +415,10 @@ export const WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: i32 = -0x001F0001; // the da
 export const WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: i32 = -0x001F0002; // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 export const WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: i32 = -0x001F0003; // the decoder could not allocate its state
 export const WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: i32 = -0x001F0004; // the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)
+export const WASMOS_ERR_FILECHOOSER_CANCELLED: i32 = -0x00200001; // the user closed the dialog without choosing
+export const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00200002; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
+export const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00200003; // the chosen paths do not fit the request's result region
+export const WASMOS_ERR_FILECHOOSER_NO_WINDOW: i32 = -0x00200004; // the chooser could not open its window (no compositor or font service)
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -471,6 +476,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_AUDIO: return "audio";
     case WASMOS_ERR_DOMAIN_MIDI: return "midi";
     case WASMOS_ERR_DOMAIN_AUDIO_CODEC: return "audio_codec";
+    case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
     default: return "unknown";
   }
 }
@@ -839,6 +845,10 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "the decoder could not allocate its state";
     case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: return "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)";
+    case WASMOS_ERR_FILECHOOSER_CANCELLED: return "the user closed the dialog without choosing";
+    case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it";
+    case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";
+    case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "the chooser could not open its window (no compositor or font service)";
     default: return "unknown error";
   }
 }

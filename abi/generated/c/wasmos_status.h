@@ -62,6 +62,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_AUDIO = 29, /* audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md) */
     WASMOS_ERR_DOMAIN_MIDI = 30, /* midi service failures (MIDI_IPC_*; docs/architecture/39-audio.md, Music) */
     WASMOS_ERR_DOMAIN_AUDIO_CODEC = 31, /* compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music) */
+    WASMOS_ERR_DOMAIN_FILECHOOSER = 32, /* file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -435,6 +436,10 @@ enum {
     WASMOS_ERR_AUDIO_CODEC_BAD_STREAM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 2), /* the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant */
     WASMOS_ERR_AUDIO_CODEC_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 3), /* the decoder could not allocate its state */
     WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 4), /* the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz) */
+    WASMOS_ERR_FILECHOOSER_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 1), /* the user closed the dialog without choosing */
+    WASMOS_ERR_FILECHOOSER_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 2), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it */
+    WASMOS_ERR_FILECHOOSER_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 3), /* the chosen paths do not fit the request's result region */
+    WASMOS_ERR_FILECHOOSER_NO_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 4), /* the chooser could not open its window (no compositor or font service) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -507,6 +512,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_AUDIO: return "audio";
     case WASMOS_ERR_DOMAIN_MIDI: return "midi";
     case WASMOS_ERR_DOMAIN_AUDIO_CODEC: return "audio_codec";
+    case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
     default: return "unknown";
     }
 }
@@ -876,6 +882,10 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "audio_codec.BAD_STREAM";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "audio_codec.NO_MEMORY";
     case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: return "audio_codec.UNSUPPORTED";
+    case WASMOS_ERR_FILECHOOSER_CANCELLED: return "filechooser.CANCELLED";
+    case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "filechooser.BAD_REQUEST";
+    case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "filechooser.NO_ROOM";
+    case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "filechooser.NO_WINDOW";
     default: return "unknown";
     }
 }
@@ -1245,6 +1255,10 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "the decoder could not allocate its state";
     case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: return "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)";
+    case WASMOS_ERR_FILECHOOSER_CANCELLED: return "the user closed the dialog without choosing";
+    case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it";
+    case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";
+    case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "the chooser could not open its window (no compositor or font service)";
     default: return "unknown error";
     }
 }

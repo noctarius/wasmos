@@ -545,6 +545,46 @@ static void test_a_click_beside_the_default_focus_keeps_it(void) {
     close_drawable_window();
 }
 
+static wasmos_ipc_message_t gfx_reply(int32_t status, int32_t arg1) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GFX_IPC_RESP;
+    m.arg0 = status;
+    m.arg1 = arg1;
+    return m;
+}
+
+static void test_a_window_opened_invisible_is_flagged_before_its_surface(void) {
+    memset(g_sent, 0, sizeof(g_sent));
+    g_sent_count = 0;
+    expect(ui_open_with_flags(&g_ctx, PROC_EP, 320, 200, GFX_WINDOW_FLAG_INVISIBLE, NULL, NULL) ==
+               0,
+           "the window starts opening");
+    expect(ui_window_set_flags(&g_ctx, 0) == WASMOS_ERR_GFX_INVALID,
+           "a window request before the window exists is refused");
+    g_ctx.gfx_endpoint = 9;
+    ui_open_create(&g_ctx);
+    wasmos_ipc_message_t created = gfx_reply(WASMOS_ERR_NONE, 42);
+    ui_on_window_create(&g_ctx, &created);
+    const sent_t* flags = last_sent(GFX_IPC_SET_WINDOW_FLAGS);
+    expect(flags && flags->a0 == 42 && flags->a1 == (int32_t)GFX_WINDOW_FLAG_INVISIBLE,
+           "the flags are set on the new window");
+    expect(count_sent(GFX_IPC_GET_SURFACE_SPEC) == 0, "before any surface is asked for");
+    wasmos_ipc_message_t flagged = gfx_reply(WASMOS_ERR_NONE, 0);
+    ui_on_open_flags(&g_ctx, &flagged);
+    expect(count_sent(GFX_IPC_GET_SURFACE_SPEC) == 1, "then the surface exchange starts");
+
+    expect(ui_window_set_parent(&g_ctx, 5) == 0, "the window is made transient");
+    const sent_t* parent = last_sent(GFX_IPC_SET_WINDOW_PARENT);
+    expect(parent && parent->dest == 9 && parent->a0 == 42 && parent->a1 == 5,
+           "for the window named, to the compositor");
+    expect(ui_window_set_flags(&g_ctx, 0) == 0 && last_sent(GFX_IPC_SET_WINDOW_FLAGS)->a1 == 0,
+           "and shown");
+    expect(ui_window_focus(&g_ctx) == 0 && last_sent(GFX_IPC_FOCUS_WINDOW)->a0 == 42,
+           "and focused");
+    ui_destroy(&g_ctx);
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
@@ -560,6 +600,8 @@ int main(void) {
         {"a click focuses a canvas", test_a_click_focuses_a_canvas},
         {"a click beside the default focus keeps it",
          test_a_click_beside_the_default_focus_keeps_it},
+        {"a window opened invisible is flagged before its surface",
+         test_a_window_opened_invisible_is_flagged_before_its_surface},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_window: %d checks, %d failures\n", g_checks, g_failures);

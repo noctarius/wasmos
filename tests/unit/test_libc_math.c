@@ -1,12 +1,14 @@
 /* test_libc_math.c - unit tests for the wasmos libc math library: openlibm
- * (libs/openlibm) as src/libc/BUILD.py builds it, and libc's powf over pow,
- * compiled for the host with openlibm's own flags.
+ * (libs/openlibm, openlibm_sources.ALL) and libc's powf over pow, compiled for
+ * the host with openlibm's own flags. wasm_fp.c, the instruction-backed
+ * functions wasm32 uses in their place, is IEEE-exact by the wasm spec and is
+ * not compiled here: on the host its builtins could lower to calls.
  *
  * These are checks that libc links the functions guests call and that they
  * behave like a real libm, not a re-verification of openlibm: values at quadrant
  * boundaries and in every octant against references, tolerances near float and
- * double epsilon, and the IEEE special cases (NaN, infinities, signed zero) that
- * the hand-written approximations this library replaced got wrong.
+ * double epsilon, and the IEEE special cases (NaN, infinities, signed zero) a
+ * C99 Annex F libm guarantees.
  *
  * sqrtf keeps its convergence-across-the-exponent-range cases: accuracy there is
  * checked against the DEFINING PROPERTY, got*got == x, evaluated in double. */
@@ -80,10 +82,8 @@ static int test_sqrtf_exact_squares(void) {
     return 0;
 }
 
-/* Domain edges. Zero, negatives and NaN all answer 0 rather than trapping or
- * looping: this libc has no errno and its callers cannot handle a trap. */
 /* Annex F: the root of a negative number or a NaN is NaN, and -0 is its own
- * root. (The hand-written sqrtf this library replaced answered 0 for all three.) */
+ * root. */
 static int test_sqrtf_domain_edges(void) {
     if (sqrtf(0.0f) != 0.0f || !signbit(sqrtf(-0.0f))) {
         return __LINE__;

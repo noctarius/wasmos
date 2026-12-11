@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import mbedtls_modules
+import openlibm_sources
 from wasmos_rules import lang_available
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
@@ -419,9 +420,9 @@ TESTS = [
     (CC, 'test_libc_stream_impl.o', [*C11, '-Dopen=fake_open', '-Dclose=fake_close', '-Dread=fake_read', '-Dwrite=fake_write', '-Dlseek=fake_lseek', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), '-c', R('src/libc/src/stream.c')]),
     (CC, 'test_libc_stream', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stream.c'), 'test_libc_stream_impl.o', R('src/libc/src/stdio.c'), R('src/libc/src/scanf.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_stream', []),
-    # libc's math is openlibm (src/libc/BUILD.py OPENLIBM), compiled here for the
+    # libc's math is openlibm (scripts/buildgen/openlibm_sources.py), compiled for the
     # host with openlibm's own flags, plus libc's powf over pow.
-    (CC, 'test_libc_math', [*C11, '-fno-builtin', '-fno-strict-aliasing', '-D__BSD_VISIBLE', '-DASSEMBLER', "-I" + R('src/libc/include'), "-I" + R('libs/openlibm'), "-I" + R('libs/openlibm/include'), "-I" + R('libs/openlibm/src'), '-Wno-implicit-function-declaration', '-Wno-unused-but-set-variable', '-Wno-unknown-pragmas', '-Wno-sign-compare', '-Wno-unused-variable', '-Wno-error', R('tests/unit/test_libc_math.c'), R('src/libc/src/powf.c'), *(R('libs/openlibm/src/' + n + '.c') for n in ('s_sin', 's_cos', 's_tan', 'k_sin', 'k_cos', 'k_tan', 'e_rem_pio2', 'k_rem_pio2', 's_sinf', 's_cosf', 's_tanf', 'k_sinf', 'k_cosf', 'k_tanf', 'e_rem_pio2f', 'e_atan2', 's_atan', 'e_atan2f', 's_atanf', 'e_acosf', 'e_pow', 'e_sqrt', 'e_sqrtf', 'e_expf', 'e_logf', 's_floor', 's_floorf', 's_ceilf', 's_roundf', 's_fabs', 's_fabsf', 'e_fmodf', 's_scalbn', 's_scalbnf', 's_copysign', 's_isfinite'))]),
+    (CC, 'test_libc_math', [*C11, "-I" + R('src/libc/include'), *openlibm_sources.flags(ROOT), R('tests/unit/test_libc_math.c'), R('src/libc/src/powf.c'), *(str(p) for p in openlibm_sources.sources(ROOT, openlibm_sources.ALL))]),
     (RUN, 'test_libc_math', []),
     (CC, 'test_libui_shim_alloc', [*C11, '-fno-builtin', '-DWASMOS_LIBUI_SHIM_TEST_SEAMS=1', "-I" + R('src/libc/include'), "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_libui_shim_alloc.c'), R('src/libui/zig/libui_shim.c')]),
     (RUN, 'test_libui_shim_alloc', []),

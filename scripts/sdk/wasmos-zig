@@ -61,8 +61,10 @@ source=
 extra=
 # -l<name>: an SDK archive (sysroot lib<name>.a) handed to the linker, as
 # wasmos-clang does; archive semantics pull only the objects the module
-# references -- the libm functions and qsort in libc.a are each an object of
-# their own, so -lc brings in neither the C allocator nor stdio.
+# references. The libm functions and qsort in libc.a are each an object of
+# their own, so -lc for those brings in neither the C allocator nor stdio --
+# but a call into stdlib.c (strtol, atoi, ...) pulls that whole object, malloc
+# included, which collides with a Zig module's own allocator shim.
 libs=
 
 for arg in "$@"; do

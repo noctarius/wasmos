@@ -8,7 +8,8 @@
  * the wasm instructions leave (wasm has none).
  *
  * This header declares exactly the functions src/libc/BUILD.py builds
- * (OPENLIBM); a function missing here is missing from libc.a. */
+ * (scripts/buildgen/openlibm_sources.py, plus src/libc/src/wasm_fp.c and powf.c);
+ * a function missing here is missing from libc.a. */
 #ifndef WASMOS_LIBC_MATH_H
 #define WASMOS_LIBC_MATH_H
 

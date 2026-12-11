@@ -1,5 +1,6 @@
 """font_service: native ring-3 Zig TTF service (static ELF for the target architecture)."""
 
+import openlibm_sources
 from wasmos_rules import install, native, zig_object
 
 CFLAGS = [
@@ -59,14 +60,17 @@ def build(b):
         flags=CFLAGS + [f"-I{libc_inc}"],
         subdir="obj/font_service",
     )
-    # stb_truetype's math: libc's libm (openlibm, src/libc/BUILD.py) built for
-    # this native target, as an archive so only the functions it calls link.
-    olm = b.exports["openlibm"]
+    # stb_truetype's math: libc's libm (openlibm, openlibm_sources.ALL --
+    # including the functions wasm32 takes from instructions) built for this
+    # native target, as an archive so only the functions it calls link.
     libm = tc.archive(
         "obj/font_service/libm.a",
         tc.compile(
-            [*olm["sources"], root / "src/libc/src/powf.c"],
-            flags=CFLAGS + [f"-I{libc_inc}", *olm["flags"]],
+            [
+                *openlibm_sources.sources(root, openlibm_sources.ALL),
+                root / "src/libc/src/powf.c",
+            ],
+            flags=CFLAGS + [f"-I{libc_inc}", *openlibm_sources.flags(root)],
             subdir="obj/font_service/libm",
         ),
     )

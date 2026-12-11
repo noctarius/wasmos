@@ -291,10 +291,10 @@ linked feature documents for rationale and rollout plans.
   longer climbs its linear memory, leaving re-committed frames behind each
   surface it gave up, until physical memory runs out and other processes fail
   to grow (#418; `tests/test_xfer_map_churn.py`,
-  `tests/test_window_resize_churn.py` -- a libui window resizing itself 32
-  times through `GFX_IPC_RESIZE_WINDOW`, no pointer; red without the arena on
-  both runtimes, a 34 MB span against 3.9 MB --
-  `tests/unit/test_linmem_window_arena.c`).
+  `tests/test_window_resize_churn.py`, `tests/unit/test_linmem_window_arena.c`).
+  The window test resizes a libui window 32 times through
+  `GFX_IPC_RESIZE_WINDOW`, with no pointer, overlapping exchanges as a grip
+  drag does.
 - A left press on window chrome (close, maximize, title bar, resize handle)
   belongs to the compositor: the window sees the left button up until it is
   released, press and release included; other buttons still reach it. The

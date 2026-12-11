@@ -2,20 +2,23 @@
 
 The guest (examples/c/window_resize_churn) resizes its own window ROUNDS times
 with GFX_IPC_RESIZE_WINDOW, alternating between two sizes. The compositor
-answers each with GFX_EVENT_RESIZE -- the event a drag of the resize grip ends
-in -- and libui runs the exchange it runs for every resize: a new pair of
-surfaces mapped into the app's linear memory and attached, a repaint, and the
-old pair detached, unmapped and released. The guest logs each completed round
-and, at the end, the lowest window offset and the highest window end it saw.
+answers each with GFX_EVENT_RESIZE -- the event a drag of the resize grip
+delivers -- and libui runs the exchange it runs for every resize: a new pair
+of surfaces mapped into the app's linear memory and attached, a repaint, and
+the old pair detached, unmapped and released. Like a drag, rounds overlap: some
+place the next pair while the one before is still retiring, some ask twice so
+a resize arrives during an exchange. The guest logs each completed round and,
+at the end, the lowest window offset and the highest window end it saw.
 
 So the resize path of every libui app (the graphical terminal's included) is
 driven with no pointer, no screendump and no timing: each step waits on the
 message that answers the one before it, and the test waits on the guest's
 markers.
 
-What must hold: all ROUNDS rounds complete, the windows stay within the two
-surface pairs live during an exchange plus alignment, and none of the failures
-the regression produced is logged. The VACUITY GUARD is the round count: a
+What must hold: all ROUNDS rounds complete, the windows stay within the three
+surface pairs live at most plus alignment, and none of the failures the
+regression produced is logged. A failed exchange ends the guest with a line of
+its own, which the test reports at once. The VACUITY GUARD is the round count: a
 window that never resized would leave the span small and prove nothing.
 
 Regression: #418 -- placement never reused an unmapped window's range, so each
@@ -46,13 +49,16 @@ from qemu_test_framework import QemuSession, default_config
 READY = b"[test] resize churn window ready"
 ROUND = re.compile(rb"\[test\] resize churn round (\d+) ")
 SPAN = re.compile(rb"\[test\] resize churn span (\d+) (\d+) rounds (\d+)\r?\n")
+STOPPED = re.compile(rb"\[test\] resize churn [a-z ]+ at round (\d+)\r?\n")
+ENDED = re.compile(SPAN.pattern + rb"|" + STOPPED.pattern)
 # ROUNDS in window_resize_churn.c.
 ROUNDS = 32
-# The larger of the guest's two sizes, 480x320 BGRA32, rounded up to whole
-# 64 KiB placement steps; four such surfaces are live while an exchange runs
-# (the old pair and the new), and two more cover row padding and alignment.
+# The larger of the guest's two sizes, 480x320 BGRA32 plus libui's 4 KiB
+# damage list, rounded up to whole 64 KiB placement steps. At most three pairs
+# are live (one retiring, one current, one being placed); two more surfaces
+# cover row padding and alignment.
 SURFACE_LIMIT = 10 * 64 * 1024
-SPAN_LIMIT = 6 * SURFACE_LIMIT
+SPAN_LIMIT = 8 * SURFACE_LIMIT
 
 FAILURES = (
     b"slot page re-commit failed",
@@ -90,19 +96,21 @@ class WindowResizeChurnTest(unittest.TestCase):
             self.session.expect_from(mark, READY, timeout_s=120),
             f"the guest's window never came up\n--- tail ---\n{self.session.tail()}\n",
         )
-        reported = self.session.expect_from(mark, SPAN, timeout_s=300)
+        ended = self.session.expect_from(mark, ENDED, timeout_s=300)
         out = bytes(self.session.buf[mark:])
         rounds_seen = len(ROUND.findall(out))
+        for failure in FAILURES:
+            self.assertNotIn(failure, out, f"{failure!r} after the resizes")
+        stopped = STOPPED.search(out)
         self.assertTrue(
-            reported,
-            f"the guest stopped after {rounds_seen} of {ROUNDS} resizes\n"
+            ended and stopped is None,
+            f"the guest stopped after {rounds_seen} of {ROUNDS} resizes: "
+            f"{stopped.group(0).decode(errors='replace').strip() if stopped else 'no report'}\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
         match = SPAN.search(out)
         lowest, highest_end, rounds = (int(match.group(i)) for i in (1, 2, 3))
         self.assertEqual(rounds, ROUNDS)
-        for failure in FAILURES:
-            self.assertNotIn(failure, out, f"{failure!r} after the resizes")
         self.assertLessEqual(
             highest_end - lowest,
             SPAN_LIMIT,

@@ -387,7 +387,8 @@ mapping does not. This invariant makes that safe:
 > between two spots instead of climbing the reservation until a map fails
 > (#418). Both runtimes place this way: `warp_linmem_place_phys`
 > (`src/kernel/warp/link.cpp`) and `wasm_linmem_place_overlay`
-> (`src/kernel/wasm3/link.c`); `tests/test_xfer_map_churn.py` pins it.
+> (`src/kernel/wasm3/link.c`); `tests/test_xfer_map_churn.py` pins it for bare
+maps and `tests/test_window_resize_churn.py` for a resizing libui window.
 
 Three failure modes this rules out, each a consequence of a mapping that changes
 underneath a holder while the physical pages it referenced stay live elsewhere:

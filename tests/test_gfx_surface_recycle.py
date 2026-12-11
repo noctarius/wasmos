@@ -93,7 +93,7 @@ class GfxSurfaceRecycleTest(unittest.TestCase):
         cls.settled = cls.session.expect(
             b"gfx smoke waiting close-request", timeout_s=120
         )
-        # The apps that resize on their own schedule (calculator, menu-bar, the
+        # The apps that resize on their own schedule (calculator, workbench, the
         # libui demo) are still painting; give them a moment so their map/unmap
         # cycles are inside the captured log too.
         time.sleep(4)

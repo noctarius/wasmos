@@ -578,6 +578,8 @@ int main(int argc, char** argv) {
     (void)argv;
     const int32_t proc_ep = (int32_t)(uint32_t)wasmos_startup_arg(0);
 
+    /* TODO(#533): ui_open_menu_bar reports every failure as a bare -1, so the
+     * supervisor sees an undecodable exit status here. */
     if (ui_open_menu_bar(&g_ctx, proc_ep, workbench_on_ready, NULL) != 0)
         return 1;
 
@@ -634,6 +636,7 @@ int main(int argc, char** argv) {
     int32_t sel = wasmos_ipc_select_create();
     if (sel < 0 || wasmos_ipc_select_add(sel, g_ctx.event_endpoint) != 0) {
         ui_destroy(&g_ctx);
+        /* TODO(#533): a bare status, like the ui_open_menu_bar failure above. */
         return 1;
     }
     (void)rtc_watch_start(proc_ep, sel);

@@ -19,7 +19,6 @@ shows the directory -- an event, never a delay.
 """
 
 import os
-import re
 import sys
 import time
 import unittest

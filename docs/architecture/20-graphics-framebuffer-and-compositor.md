@@ -253,6 +253,7 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_GET_SURFACE_SPEC`      | 0x0210 | arg0=window_id; replies the constraints a surface must meet and allocates nothing | arg1=stride arg2=byte_size arg3=(width<<16)\|height |
 | `GFX_IPC_ATTACH_SURFACE`        | 0x0211 | arg0=window_id arg1=buffer_id arg2=borrow_id; the CLIENT owns the surface and lends it READ | arg1=buffer_id arg2=stride |
 | `GFX_IPC_DETACH_SURFACE`        | 0x0212 | arg0=window_id arg1=buffer_id; withdraw before releasing, refused BUSY while presented | — |
+| `GFX_IPC_SET_WINDOW_PARENT`     | 0x0213 | arg0=window_id (the caller's) arg1=parent window_id (anyone's; 0 clears); see "Transient Windows" | — |
 | `GFX_IPC_RESP`                  | 0x0280 | success reply; arg0=WASMOS_ERR_GFX_*                                                               | —                                                     |
 | `GFX_IPC_ERROR`                 | 0x02FF | error reply                                                                                    | —                                                     |
 
@@ -294,6 +295,83 @@ Pointer input note:
 - Gesture payloads encode a semantic button id (`LEFT`, `RIGHT`, `MIDDLE`) and a gesture kind, while still using content-local coordinates.
 - A left press on the chrome -- close, maximize, title bar, or the resize handle, which overlaps the content's lower-right corner -- belongs to the chrome: until it is released, both streams report the left button up, so the window sees neither the press nor the release; other buttons keep their transitions.
 - `GFX_EVENT_WHEEL` carries wheel travel to the window whose content is under the pointer: signed notches, positive rotated away from the user (scroll up), with the pointer's content-local position. The mouse drivers report the wheel in `MOUSE_IPC_MOVE_NOTIFY` arg3 (the PS/2 driver in IntelliMouse mode, virtio-input from `REL_WHEEL`). In libui a canvas hears it through its wheel callback (`ui_component_set_canvas_wheel`).
+
+#### Transient Windows
+
+A window can be made **transient for** another (`GFX_IPC_SET_WINDOW_PARENT`):
+the shape of a dialog that belongs to a window, possibly of another process
+(the file chooser over the app that asked for it).
+
+- **Placement.** It is centred over the parent when the link is made.
+- **Stacking.** Raising the parent raises its transient windows after it, so
+  they stay above it.
+- **Focus.** While visible, it takes any focus the parent would take; when it
+  hides or goes while focused, the focus returns to the parent.
+- **Lifetime.** The link is the parent's window id, which is never reused, so
+  a link to a window that has gone simply finds nothing. Self-parenting and
+  cycles are refused `GFX.INVALID`. The caller must own the transient window;
+  the parent is only looked up, never changed.
+
+---
+
+### File Chooser (`src/services/filechooser/`)
+
+The system's open dialog: one process shows it for any app that asks, so no
+app builds its own and the dialog is the same in every language. A
+supervised unit started by `sysinit.rc`, a libui app (explorer's look) whose
+window is opened INVISIBLE (`ui_open_with_flags`) and lives as long as the
+process.
+
+**Protocol** (`abi/opcodes.yaml`, subsystem `filechooser`, 0x1600; errors
+domain `filechooser`). The service registers the name `filechooser` for its
+window's own endpoint, so requests arrive on the window's loop beside the
+compositor's events.
+
+| Opcode | Arguments | Answer |
+|--------|-----------|--------|
+| `FILECHOOSER_IPC_OPEN_REQ` | a request in a client-owned buffer lent READ\|WRITE: `arg0` buffer, `arg1` offset, `arg2` size | deferred, once the user acts: `RESP` with `arg1` paths and `arg2` path-list bytes at `result_off`; or `ERROR` `CANCELLED`, `BAD_REQUEST`, `NO_ROOM`, `NO_WINDOW` |
+
+```c
+typedef struct __attribute__((packed)) {
+    uint16_t version;       /* WASMOS_FILECHOOSER_VERSION (1) */
+    uint16_t bytes;         /* sizeof(wasmos_filechooser_request_t) */
+    uint32_t flags;         /* WASMOS_FILECHOOSER_FLAG_DIRECTORY: choose a folder */
+    uint32_t parent_window; /* the requester's window, 0 for none */
+    uint32_t title_off, title_len;   /* strings in the same region, */
+    uint32_t filter_off, filter_len; /* offsets from its start: */
+    uint32_t start_off, start_len;   /* ';'-separated suffixes, start dir */
+    uint32_t result_off, result_cap; /* where the path list goes */
+} wasmos_filechooser_request_t;
+```
+
+- **The client owns the request** and the answer's room: the chooser copies
+  the descriptor and strings out when the request arrives (after
+  `xfer_buffer_lent_by` proves the requester lent it) and writes the answer
+  into the same region before replying. The client releases the buffer after
+  the answer, which revokes the grant.
+- **A path list** is absolute paths, each NUL-terminated, back to back -- the
+  payload a future drag-and-drop event is to carry, so an app handles paths
+  the same way whether they come from its arguments, the dialog or a drop.
+- **One dialog at a time.** Requests are served in arrival order; the dialog
+  shows for the first, made transient for the request's `parent_window`, and
+  focused. A requester that ends (the chooser awaits its endpoint) withdraws
+  its requests, and the dialog hides if it showed for it.
+- **The dialog.** Up and the current directory; the entries (folders first,
+  then the files the filters allow); a name field; Cancel and Open. A double
+  click opens a folder or chooses a file; Enter or Open takes the field -- a
+  directory opens, anything else is chosen if the listing has it or `STAT`
+  finds it; in directory mode an empty field chooses the folder shown. The
+  close button cancels; the window hides and the process stays.
+- **Browsing** is fs-manager's per-connection working directory: `CHDIR`
+  (answering the canonical path) and chunked `READDIR` into a buffer the
+  chooser owns. Nothing blocks: every request is an intent on the window's
+  loop, the registry's registration included.
+- **What it does is logged** (`[filechooser] open`, `showing <dir> (<n>
+  entries)`, `chose <path>`, `cancelled`, `withdrawn`), which tests observe.
+
+Clients: `src/libc/zig/filechooser.zig` and `wasmos/filechooser_client.h`
+(prepare the request, its message arguments, read the answer, release). The
+media player's Add uses it.
 
 ---
 
@@ -664,7 +742,10 @@ typedef enum {
     UI_COMPONENT_TREE_VIEW   = 9,
     UI_COMPONENT_DROPDOWN    = 10,
     UI_COMPONENT_MENU_BAR    = 11,
-    UI_COMPONENT_MENU_ITEM   = 12
+    UI_COMPONENT_MENU_ITEM   = 12,
+    UI_COMPONENT_BREADCRUMB  = 13,
+    UI_COMPONENT_CANVAS      = 14,
+    UI_COMPONENT_SLIDER      = 15
 } ui_component_type_t;
 ```
 
@@ -796,7 +877,8 @@ pointer leaving the window, so losing focus clears it. A row view may report a
 single click (`ui_component_set_list_view_select_action`, activation stays the
 double click), keep no selection (`style.keep_unselected`), and have one row's
 text replaced without losing its selection, scroll or icon
-(`ui_component_list_set_item`). A BREADCRUMB (`libui_breadcrumb.h`) draws an
+(`ui_component_list_set_item`), and an app selects a row itself with
+`ui_component_list_select`, which scrolls it into view and fires nothing. A BREADCRUMB (`libui_breadcrumb.h`) draws an
 absolute path as clickable segments -- the root as an icon, each component as
 its name, chevrons between -- reports the clicked segment's level, and keeps
 the root and the deepest segments, with an ellipsis, when the path is wider
@@ -821,6 +903,25 @@ accepted; `frames_sent` numbers every frame sent and `complete_frame` is the
 number of the latest accepted frame that drew all its text, so a change made
 before frame N is on screen with its text once `complete_frame >= N` (explorer
 `-v` reports on that).
+
+**Slider** (`libui_slider.h`). A SLIDER is a horizontal value in 0..max
+(`ui_slider_set_range`). A press moves the knob to the pointer and captures
+the pointer until the release -- a kind with a `handle_pointer_drag` op
+receives every move while the button is down, wherever the pointer is --
+and Left, Right, Home and End step it when focused. Its change callback
+reports `final = 0` while dragging and 1 on the release or a key, so an app
+can follow the knob and act once. `ui_slider_set_value` is the app's own
+setter: it reports nothing and is ignored while the user drags, so a value
+the app keeps updating (a playback position) never fights the pointer.
+
+**Text input** fires its submit action (`ui_component_set_submit_action`) on
+Enter; the field stays unclickable, so a click only focuses it.
+`ui_component_get_text` reads it.
+
+**Window requests.** `ui_open_with_flags` sets window flags before anything
+is shown (a dialog opened INVISIBLE); once the window exists,
+`ui_window_set_flags`, `ui_window_set_parent` (see "Transient Windows") and
+`ui_window_focus` send the request as an intent, in order.
 
 #### Other API functions
 

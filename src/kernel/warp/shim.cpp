@@ -61,6 +61,16 @@ static void warp_kfree(void*);
  * warp_linmem_slot_free_pid: idempotent free (walk-unmap + pfa_free + release
  *   the slot), routed from BOTH warp_kfree(is_pages==2) and the reap hook. */
 static void* warp_linmem_move(uint32_t pid, void* old_ptr, size_t old_bytes, size_t size);
+/* Per-pid accounting of the allocator's blocks (defined after the per-pid config
+ * table).  warp_charge records the pid bound to this CPU as the block's owner and
+ * adds the block's footprint to that pid's total; warp_discharge takes it off
+ * again.  A block allocated with no pid bound, or for a pid with no config, is
+ * charged to nobody (owner_pid 0). */
+namespace {
+struct AllocHeader;
+}
+static void warp_charge(AllocHeader* hdr);
+static void warp_discharge(AllocHeader* hdr);
 static void* warp_linmem_grow(void* ptr, size_t size);
 static void warp_linmem_slot_free_pid(uint32_t pid);
 /* The VA-slot pool itself (reserve/commit/decommit) lives in the shared
@@ -107,14 +117,14 @@ namespace {
  * how many are COMMITTED so far and `capacity` is the whole reserved slot), 3 = a
  * 256-byte block from the WARP small pool.  `size` is the last requested byte count and
  * `capacity` the usable bytes; a realloc within `capacity` only rewrites `size`.
- * `owner_pid` is meaningful for is_pages == 2 only, and is what routes a free to the
- * right slot. */
+ * `owner_pid` is the pid the block is charged to (warp_charge), 0 for none; for
+ * is_pages == 2 it is also what routes a free to the right slot. */
 struct AllocHeader {
     size_t size;        /* requested byte count */
     size_t capacity;    /* usable byte capacity */
     size_t pages;       /* page count for page-backed allocations */
     uint32_t is_pages;  /* 1 = contiguous page-alloc, 2 = linmem VA slot, 3 = WARP small pool */
-    uint32_t owner_pid; /* is_pages==2 only: owning pid, for slot free/dispatch */
+    uint32_t owner_pid; /* charged pid (0 = none); is_pages==2: the slot's owner */
 };
 
 /* kLargeThreshold: header + payload at or below this goes to the small pool; above it
@@ -260,7 +270,7 @@ static void* warp_kmalloc(size_t const size) {
         hdr->capacity = kWarpSmallBlockSize - sizeof(AllocHeader);
         hdr->pages = 0;
         hdr->is_pages = 3;
-        hdr->owner_pid = 0;
+        warp_charge(hdr);
         return hdr + 1;
     } else {
         /* Large path: physical page allocator */
@@ -282,6 +292,7 @@ static void* warp_kmalloc(size_t const size) {
         hdr->capacity = pages * kPageSize - sizeof(AllocHeader);
         hdr->pages = pages;
         hdr->is_pages = 1;
+        warp_charge(hdr);
         return hdr + 1;
     }
 }
@@ -310,6 +321,7 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
 
     if (!size) {
         /* Free only (contiguous page block or slab). */
+        warp_discharge(old_hdr);
         if (old_hdr->is_pages == 3) {
             warp_small_free(old_hdr);
         } else if (old_hdr->is_pages == 1) {
@@ -377,6 +389,7 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
     size_t copy = old_bytes < size ? old_bytes : size;
     __builtin_memcpy(n, ptr, copy);
 
+    warp_discharge(old_hdr);
     if (old_hdr->is_pages == 1) {
 #ifdef WASMOS_WASM_RUNTIME_WARP
         warp_mem_kmalloc_unregister(phys_of_pages_ptr(old_hdr));
@@ -398,6 +411,7 @@ static void warp_kfree(void* const ptr) {
         warp_linmem_slot_free_pid(hdr->owner_pid);
         return;
     }
+    warp_discharge(hdr);
     if (hdr->is_pages == 3) {
         warp_small_free(hdr);
     } else if (hdr->is_pages == 1) {
@@ -471,6 +485,10 @@ struct WarpPidConfig {
     /* Armed reservation (bytes) for the block's first grow, 0 when not armed;
      * written by warp_linmem_reserve_hint, taken by warp_linmem_reserve_claim. */
     uint64_t linmem_reserve_pending;
+    /* Bytes of allocator blocks charged to the pid (warp_charge): page-backed
+     * blocks at whole pages, small-pool blocks at their 256-byte stride.  Updated
+     * atomically -- a block is freed on whichever CPU drops it. */
+    uint64_t charged_bytes;
     uint8_t configured;
 };
 
@@ -500,6 +518,53 @@ static WarpPidConfig* pid_config_get(uint32_t pid) {
 }
 
 } // namespace
+
+/* Footprint of an allocator block: what it takes out of physical memory. */
+static uint64_t warp_block_bytes(const AllocHeader* hdr) {
+    if (hdr->is_pages == 1) {
+        return static_cast<uint64_t>(hdr->pages) * kPageSize;
+    }
+    if (hdr->is_pages == 3) {
+        return kWarpSmallBlockSize;
+    }
+    return 0;
+}
+
+static void warp_charge(AllocHeader* hdr) {
+    hdr->owner_pid = 0;
+    uint32_t pid = cpu_local()->wasm3_heap_bound_pid;
+    if (pid == 0) {
+        return;
+    }
+    WarpPidConfig* cfg = pid_config_get(pid);
+    if (!cfg) {
+        return;
+    }
+    __atomic_fetch_add(&cfg->charged_bytes, warp_block_bytes(hdr), __ATOMIC_RELAXED);
+    hdr->owner_pid = pid;
+}
+
+/* A block that outlives its pid's config (freed after warp_heap_release) finds no
+ * config and is dropped from the books with it. */
+static void warp_discharge(AllocHeader* hdr) {
+    if (hdr->is_pages == 2 || hdr->owner_pid == 0) {
+        return;
+    }
+    WarpPidConfig* cfg = pid_config_get(hdr->owner_pid);
+    hdr->owner_pid = 0;
+    if (!cfg) {
+        return;
+    }
+    /* Saturating: warp_heap_configure zeroes the total, so a block charged before
+     * a re-configure of the same pid must not wrap it below zero. */
+    uint64_t bytes = warp_block_bytes(hdr);
+    uint64_t cur = __atomic_load_n(&cfg->charged_bytes, __ATOMIC_RELAXED);
+    uint64_t next = 0;
+    do {
+        next = cur > bytes ? cur - bytes : 0;
+    } while (!__atomic_compare_exchange_n(
+        &cfg->charged_bytes, &cur, next, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
 
 /* ---- Dedicated-VA linmem slots ------------------------------------------- *
  * Each app's WARP linmem block lives in a VA slot from the shared linmem_slots
@@ -558,8 +623,10 @@ static void* warp_linmem_move(uint32_t pid, void* old_ptr, size_t old_bytes, siz
                 (unsigned long long)cfg->heap_size);
 #endif
 
-    /* Free the old contiguous direct-map block. */
+    /* Free the old contiguous direct-map block; from here the linear memory is
+     * counted through linmem_committed_pages instead. */
     AllocHeader* old_hdr = header_of(old_ptr);
+    warp_discharge(old_hdr);
 #ifdef WASMOS_WASM_RUNTIME_WARP
     warp_mem_kmalloc_unregister(phys_of_pages_ptr(old_hdr));
 #endif
@@ -633,6 +700,7 @@ void warp_heap_configure(uint32_t pid, uint64_t initial_size, uint64_t max_size)
     cfg->linmem_va_base = 0;
     cfg->linmem_committed_pages = 0;
     cfg->linmem_reserve_pending = 0;
+    cfg->charged_bytes = 0;
     cfg->configured = 1;
 }
 
@@ -681,6 +749,25 @@ void warp_heap_release(uint32_t pid) {
     ksync_spinlock_lock(&g_pid_config_lock);
     (void)hashmap_remove(&g_pid_config_map, pid);
     ksync_spinlock_unlock(&g_pid_config_lock);
+}
+
+/* process.h: the WARP answer is the pages committed into the pid's linear-memory
+ * slot, and every allocator block charged to the pid -- compiled code, module and
+ * instance state, compiler scratch, and the linear memory itself while it is
+ * still a contiguous block (before its first grow moves it into the slot, or for
+ * good when the module runs without one). */
+void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* out_runtime_bytes) {
+    uint64_t linmem = 0;
+    uint64_t runtime = 0;
+    WarpPidConfig* cfg = pid != 0 ? pid_config_get(pid) : nullptr;
+    if (cfg && cfg->configured) {
+        if (cfg->linmem_slot != LINMEM_SLOT_NONE) {
+            linmem = __atomic_load_n(&cfg->linmem_committed_pages, __ATOMIC_RELAXED) * kPageSize;
+        }
+        runtime = __atomic_load_n(&cfg->charged_bytes, __ATOMIC_RELAXED);
+    }
+    *out_linmem_bytes = linmem;
+    *out_runtime_bytes = runtime;
 }
 
 uint64_t warp_linmem_reserved_bytes(uint32_t pid) {

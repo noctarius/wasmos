@@ -2107,6 +2107,101 @@ static void s_a_reaped_process_releases_its_app(void) {
     CHECK(g_stub_last_released_app_pid == pid && pid != 0, "and released the app of that pid");
 }
 
+/* The process_info_at_stats row for `pid`: 0 with *out filled, -1 when no
+ * enumerable process has that pid. */
+static int stats_for_pid(uint32_t pid, process_stats_t* out) {
+    for (uint32_t i = 0;; ++i) {
+        uint32_t row_pid = 0;
+        uint32_t row_parent = 0;
+        const char* row_name = 0;
+        if (process_info_at_stats(i, &row_pid, &row_parent, &row_name, out) != 0) {
+            return -1;
+        }
+        if (row_pid == pid) {
+            return 0;
+        }
+    }
+}
+
+/* Regression: #508 -- `ps` listed every process as running. An IPC receive, a
+ * select or a futex parks the THREAD (sched_event_wait sets THREAD_STATE_BLOCKED
+ * with THREAD_BLOCK_EVENT) and leaves the process-level state at RUNNING from its
+ * last dispatch, and process_info_at_stats reported that process-level word. A
+ * system of 49 services idling in their receive loops therefore read as 49
+ * running processes, and a process stuck in a wait was indistinguishable from one
+ * spinning. The reported state has to describe what the process's threads are
+ * doing. */
+static void s_stats_report_a_process_parked_in_a_wait_as_blocked(void) {
+    uint32_t pid = 0;
+    process_stats_t stats;
+
+    be_cpu(0);
+    if (process_spawn("ps-parked", idle_main, 0, &pid) != 0) {
+        CHECK(0, "spawned a target");
+        return;
+    }
+    process_t* proc = process_get(pid);
+    thread_t* main_thread = proc ? thread_get(proc->main_tid) : 0;
+    if (!main_thread) {
+        CHECK(0, "the target has a main thread");
+        drop_transition_target(pid);
+        return;
+    }
+    cpu_sched_remove_thread(main_thread);
+    CHECK(process_test_set_running(proc, main_thread) == 1, "the target was dispatched");
+
+    /* What sched_event_wait publishes for a thread parked in a receive. */
+    thread_set_state(main_thread->tid, THREAD_STATE_BLOCKED, THREAD_BLOCK_EVENT);
+    CHECK(stats_for_pid(pid, &stats) == 0, "the parked process is enumerated");
+    CHECK(stats.state == PROCESS_STATE_BLOCKED,
+          "a process whose only thread waits on an event is reported blocked");
+
+    /* Woken, not yet dispatched. */
+    thread_set_state(main_thread->tid, THREAD_STATE_READY, THREAD_BLOCK_NONE);
+    CHECK(stats_for_pid(pid, &stats) == 0, "the woken process is enumerated");
+    CHECK(stats.state == PROCESS_STATE_READY,
+          "a process whose only thread is runnable is reported ready");
+
+    thread_set_state(main_thread->tid, THREAD_STATE_BLOCKED, THREAD_BLOCK_NONE);
+    drop_transition_target(pid);
+}
+
+/* Regression: #508 -- `ps` reported no memory for a WARP process. The figures
+ * came from the mm context's placeholder regions (the same 88 KiB for every
+ * process) and from wasm3's arena, which a WARP build stubs to 0, so the midi
+ * service loading a 32 MB SoundFont into its linear memory moved no column at
+ * all, and WARP's kernel allocations for a module (compiled code, module state)
+ * were charged to nobody. The record has to carry what the linked runtime holds
+ * for the pid -- committed linear memory and its kernel allocations -- and a total
+ * that adds the kernel stacks. */
+static void s_stats_report_what_the_runtime_holds_for_the_process(void) {
+    uint32_t pid = 0;
+    process_stats_t stats;
+    const uint64_t linmem = 3ull * 1024ull * 1024ull;
+    const uint64_t runtime = 1ull * 1024ull * 1024ull + 4096ull;
+
+    be_cpu(0);
+    if (process_spawn("ps-memory", idle_main, 0, &pid) != 0) {
+        CHECK(0, "spawned a target");
+        return;
+    }
+    g_stub_runtime_mem_pid = pid;
+    g_stub_runtime_linmem_bytes = linmem;
+    g_stub_runtime_kernel_bytes = runtime;
+
+    CHECK(stats_for_pid(pid, &stats) == 0, "the target is enumerated");
+    CHECK(stats.linmem_bytes == linmem,
+          "the linear-memory figure is what the runtime committed for the pid");
+    CHECK(stats.runtime_bytes == runtime,
+          "the runtime figure is what the runtime allocated for the pid");
+    CHECK(stats.thread_kstack_total_bytes != 0, "the kernel stacks are counted");
+    CHECK(stats.mem_total_bytes == linmem + runtime + stats.thread_kstack_total_bytes,
+          "the total is linear memory, runtime allocations and kernel stacks");
+
+    g_stub_runtime_mem_pid = 0;
+    drop_transition_target(pid);
+}
+
 int main(void) {
     harness_init();
 
@@ -2138,6 +2233,8 @@ int main(void) {
     s_a_failed_spawn_gives_its_slot_back();
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
     s_a_reaped_process_releases_its_app();
+    s_stats_report_a_process_parked_in_a_wait_as_blocked();
+    s_stats_report_what_the_runtime_holds_for_the_process();
 
     s_healthy_owner_still_runs_and_requeues();
     s_kill_races_the_lifecycle_transitions();

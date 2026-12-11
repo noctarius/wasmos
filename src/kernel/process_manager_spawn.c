@@ -335,6 +335,25 @@ void pm_app_release_pid(uint32_t pid) {
     }
 }
 
+uint64_t pm_app_image_bytes(uint32_t pid) {
+    uint64_t bytes = 0;
+    list_iter_t it;
+    if (pid == 0) {
+        return 0;
+    }
+    ksync_spinlock_lock(&g_pm_apps_lock);
+    pm_app_state_t* slot = (pm_app_state_t*)list_first(&g_pm.apps, &it);
+    while (slot) {
+        if (slot->in_use && slot->pid == pid) {
+            bytes = (uint64_t)slot->owned_blob_storage_pages * 4096u;
+            break;
+        }
+        slot = (pm_app_state_t*)list_next(&it);
+    }
+    ksync_spinlock_unlock(&g_pm_apps_lock);
+    return bytes;
+}
+
 /* Startup values reach the child through the spawn-info contract (see
  * wasmos_spawn_info.h and the buffer pm_app_entry builds), and service endpoints
  * through svc_lookup -- not through entry arguments.  Guest entry points

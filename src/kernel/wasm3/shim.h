@@ -34,11 +34,6 @@ void wasm3_runtime_leave(uint32_t previous_pid);
  * allocator, and clears the slot for reuse.  A pid of 0 is ignored. */
 void wasm3_heap_release(uint32_t pid);
 
-/* Bytes of arena actually committed for `pid` (the sum of its chunk sizes), or 0 for a
- * pid with no slot.  This is a measurement, not the configured ceiling; it excludes
- * the dedicated-VA linear-memory slot, which is not an arena chunk. */
-uint64_t wasm3_heap_committed_bytes(uint32_t pid);
-
 /* Test whether the arena can currently satisfy a `size`-byte allocation: allocates,
  * writes and re-reads the first and last byte, then frees.  Returns 0 when it can, -1
  * for a zero `size`, an allocation failure, or a read-back mismatch.  Charged to

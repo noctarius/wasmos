@@ -3638,23 +3638,63 @@ static uint64_t process_sum_thread_ticks(const process_t* proc) {
     return total;
 }
 
-static uint64_t process_context_mem_bytes(const process_t* proc) {
-    if (!proc || proc->context_id == 0) {
-        return 0;
+/* The state `ps` reports for `proc`, with its block reason in *out_reason.
+ * NEW and ZOMBIE are the process's own; for a live process the threads decide:
+ * RUNNING if one is dispatched, READY if one is runnable, otherwise BLOCKED with
+ * the reason of the first blocked thread.  The process-level word cannot answer
+ * this alone because an event wait parks only the thread. */
+static uint32_t process_reported_state(const process_t* proc, uint32_t* out_reason) {
+    uint32_t state = (uint32_t)proc->state;
+    *out_reason = PROCESS_BLOCK_NONE;
+    if (proc->state != PROCESS_STATE_READY && proc->state != PROCESS_STATE_RUNNING &&
+        proc->state != PROCESS_STATE_BLOCKED) {
+        return state;
     }
-    mm_context_t* ctx = mm_context_get(proc->context_id);
-    if (!ctx) {
-        return 0;
-    }
-    uint64_t bytes = 0;
-    for (uint32_t i = 0; i < ctx->region_count; ++i) {
-        mem_region_t region = {0};
-        if (mm_context_region_at(ctx, i, &region) != 0) {
+    int any_ready = 0;
+    int any_blocked = 0;
+    uint32_t reason = PROCESS_BLOCK_NONE;
+    for (uint32_t i = 0;; ++i) {
+        uint32_t tid = 0;
+        if (thread_owner_tid_at(proc->pid, i, &tid) != 0) {
+            break;
+        }
+        thread_t* thread = thread_get(tid);
+        if (!thread || thread->owner_pid != proc->pid) {
             continue;
         }
-        bytes += region.size;
+        thread_state_t ts = __atomic_load_n(&thread->state, __ATOMIC_ACQUIRE);
+        if (ts == THREAD_STATE_RUNNING) {
+            return PROCESS_STATE_RUNNING;
+        }
+        if (ts == THREAD_STATE_READY) {
+            any_ready = 1;
+        } else if (ts == THREAD_STATE_BLOCKED && !any_blocked) {
+            any_blocked = 1;
+            switch (thread->block_reason) {
+            case THREAD_BLOCK_IPC:
+                reason = PROCESS_BLOCK_IPC;
+                break;
+            case THREAD_BLOCK_WAIT_PROCESS:
+            case THREAD_BLOCK_WAIT_THREAD:
+                reason = PROCESS_BLOCK_WAIT;
+                break;
+            case THREAD_BLOCK_EVENT:
+                reason = PROCESS_BLOCK_EVENT;
+                break;
+            default:
+                reason = PROCESS_BLOCK_NONE;
+                break;
+            }
+        }
     }
-    return bytes;
+    if (any_ready) {
+        return PROCESS_STATE_READY;
+    }
+    if (any_blocked) {
+        *out_reason = reason;
+        return PROCESS_STATE_BLOCKED;
+    }
+    return state;
 }
 
 static uint64_t process_thread_kstack_total_bytes(const process_t* proc) {
@@ -3686,8 +3726,9 @@ static uint64_t process_thread_kstack_total_bytes(const process_t* proc) {
  * This is the enumeration process_count_active() sizes — ZOMBIE included, only
  * free and in-reap slots skipped — so the two agree, unlike process_info_at.
  * *out_stats is filled wholesale; current_tid is 0 unless that process happens
- * to be running on the CALLING CPU at this instant, and rss_est_bytes is
- * currently the VM total rather than a resident measurement.  Every figure is a
+ * to be running on the CALLING CPU at this instant, and state is derived from
+ * the threads (process_reported_state).  The memory figures are committed
+ * memory, not resident pages: every committed page is backed.  Every figure is a
  * lock-free snapshot assembled field by field, so the row can be internally
  * inconsistent if the process changes mid-read. */
 int process_info_at_stats(uint32_t index, uint32_t* out_pid, uint32_t* out_parent_pid,
@@ -3709,8 +3750,7 @@ int process_info_at_stats(uint32_t index, uint32_t* out_pid, uint32_t* out_paren
             *out_pid = proc->pid;
             *out_parent_pid = proc->parent_pid;
             *out_name = proc->name ? proc->name : "";
-            out_stats->state = (uint32_t)proc->state;
-            out_stats->block_reason = (uint32_t)proc->block_reason;
+            out_stats->state = process_reported_state(proc, &out_stats->block_reason);
             for (uint32_t j = 0; j < WASMOS_APP_SUBSYSTEM_TAG_LEN; ++j) {
                 out_stats->runtime_tag[j] = proc->runtime_tag[j];
             }
@@ -3724,14 +3764,19 @@ int process_info_at_stats(uint32_t index, uint32_t* out_pid, uint32_t* out_paren
                     : 0;
             out_stats->context_id = proc->context_id;
             out_stats->cpu_ticks = process_sum_thread_ticks(proc);
-            out_stats->vm_total_bytes = process_context_mem_bytes(proc);
+            uint64_t linmem = 0;
+            uint64_t runtime = 0;
+            wasm_runtime_mem_usage(proc->pid, &linmem, &runtime);
+            out_stats->linmem_bytes = linmem;
             out_stats->thread_kstack_total_bytes = process_thread_kstack_total_bytes(proc);
-            out_stats->heap_committed_bytes = wasm3_heap_committed_bytes(proc->pid) +
-                                              native_driver_heap_committed_bytes(proc->pid);
-            /* TODO(memory-rss): Replace this estimate with real resident-page
-             * accounting once per-context page presence tracking is available.
-             */
-            out_stats->rss_est_bytes = out_stats->vm_total_bytes;
+            /* TODO: the page-table frames of the process's address spaces and
+             * WARP's ring-3 entry pages are not counted; nothing tracks them per
+             * process. */
+            out_stats->runtime_bytes = runtime + native_driver_heap_committed_bytes(proc->pid) +
+                                       pm_app_image_bytes(proc->pid);
+            out_stats->mem_total_bytes = out_stats->linmem_bytes +
+                                         out_stats->thread_kstack_total_bytes +
+                                         out_stats->runtime_bytes;
 
             thread_t* mt = thread_get(proc->main_tid);
             out_stats->last_cpu = mt ? mt->last_cpu : 0;

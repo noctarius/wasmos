@@ -862,6 +862,15 @@ def build(b):
         steps.append(
             zig_test(
                 b,
+                "ps-human",
+                {"human": ROOT / "src/utils/ps/human.zig"},
+                unit / "test_ps_human.zig",
+                deps=["human"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
                 "terminal-keys",
                 {"keys": ROOT / "src/utils/terminal/keys.zig"},
                 unit / "test_terminal_keys.zig",

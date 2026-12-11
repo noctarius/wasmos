@@ -503,21 +503,28 @@ void wasm3_heap_release(uint32_t pid) {
     ksync_spinlock_unlock(&g_wasm3_heap_lock);
 }
 
-uint64_t wasm3_heap_committed_bytes(uint32_t pid) {
-    uint64_t committed = 0;
-    if (pid == 0) {
-        return 0;
-    }
-    ksync_spinlock_lock(&g_wasm3_heap_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm3_heaps[i].pid != pid) {
-            continue;
+/* process.h: the wasm3 answer is the pid's arena (every chunk it committed,
+ * which holds the module, runtime and interpreter state wasm3 allocates while
+ * bound to the pid) and the pages committed into its linear-memory slot. */
+void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* out_runtime_bytes) {
+    uint64_t linmem = 0;
+    uint64_t runtime = 0;
+    if (pid != 0) {
+        ksync_spinlock_lock(&g_wasm3_heap_lock);
+        for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
+            if (g_wasm3_heaps[i].pid != pid) {
+                continue;
+            }
+            runtime = (uint64_t)g_wasm3_heaps[i].committed_size;
+            if (g_wasm3_heaps[i].linmem_slot != LINMEM_SLOT_NONE) {
+                linmem = g_wasm3_heaps[i].linmem_committed_pages * 4096ULL;
+            }
+            break;
         }
-        committed = (uint64_t)g_wasm3_heaps[i].committed_size;
-        break;
+        ksync_spinlock_unlock(&g_wasm3_heap_lock);
     }
-    ksync_spinlock_unlock(&g_wasm3_heap_lock);
-    return committed;
+    *out_linmem_bytes = linmem;
+    *out_runtime_bytes = runtime;
 }
 
 int wasm3_heap_query_phys(uint32_t pid, const void* ptr, uint64_t size, uint64_t* out_phys_base) {

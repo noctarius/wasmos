@@ -557,8 +557,8 @@ func ProcInfoEx(a0 int32, a1 int32, a2 int32, a3 int32) int32
 // `buf_off`/`buf_len` (truncated), the parent PID (u32) into `parent_off`, and a
 // full stats record into `stats_off` (state, block_reason, runtime_tag[8],
 // thread_count, live_thread_count, current_tid, context_id, cpu_ticks,
-// vm_total_bytes, thread_kstack_total_bytes, heap_committed_bytes,
-// rss_est_bytes, last_cpu). Returns the process PID, or -1 if `index` is out of
+// linmem_bytes, thread_kstack_total_bytes, runtime_bytes, mem_total_bytes,
+// last_cpu). Returns the process PID, or -1 if `index` is out of
 // range or any buffer is invalid.
 //go:wasmimport wasmos proc_info_stats
 func ProcInfoStats(a0 int32, a1 int32, a2 int32, a3 int32, a4 int32) int32

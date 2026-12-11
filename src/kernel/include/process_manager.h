@@ -74,6 +74,12 @@ void process_manager_on_child_ready(uint32_t pid);
  * released, is a no-op. */
 void pm_app_release_pid(uint32_t pid);
 
+/* Bytes of the package image the process manager copied for `pid`'s app (the
+ * module bytecode and any AOT code its runtime runs from), at whole pages; 0 for
+ * a pid without an app or whose image was not copied (it runs from boot-module
+ * memory).  A snapshot for `ps`; stale on return. */
+uint64_t pm_app_image_bytes(uint32_t pid);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1228,7 +1228,10 @@ static void explorer_proc_on_message(const wasmos_ipc_message_t* msg) {
 
 /* --- UI actions ---------------------------------------------------------- */
 
-/* A file the media player plays, by its name. */
+/* A file the media player plays, by its name.
+ * TODO: the player declares these as its documents in its app manifest
+ * (src/utils/player/linker.metadata, [[app.document]]); the association
+ * comes from there once something serves that lookup. */
 static int explorer_is_sound(const char* name) {
     static const char* const k_suffixes[] = {".wav", ".ogg", ".mp3", ".flac", ".mid", ".midi"};
     for (size_t i = 0; i < sizeof(k_suffixes) / sizeof(k_suffixes[0]); ++i) {

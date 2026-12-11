@@ -6,6 +6,7 @@ entry = "wasmos_main"
 kind = "app"
 native = false
 aot = true
+wants_gui = true
 
 [resources]
 stack_pages = 16
@@ -22,3 +23,19 @@ max_memory = 134217728
 [[capabilities]]
 name = "ipc.basic"
 flags = 0
+
+# The app manifest (docs/architecture/13-runtime-and-packaging.md, "App
+# Manifest"): how the desktop names and lists this app, and the files it
+# plays.
+[app]
+display_name = "Media Player"
+category = "Multimedia"
+description = "Play sound files and playlists"
+
+[[app.document]]
+name = "Sound"
+extensions = ["wav", "ogg", "mp3", "flac", "mid", "midi"]
+role = "viewer"
+
+[[app.launcher]]
+args = []

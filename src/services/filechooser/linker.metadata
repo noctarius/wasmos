@@ -8,6 +8,7 @@ name = "filechooser"
 entry = "wasmos_main"
 kind = "app"
 native = false
+wants_gui = true
 
 [resources]
 stack_pages = 16

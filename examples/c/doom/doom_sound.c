@@ -27,16 +27,21 @@
  * Doom's volume (0..127) and separation (0 left .. 254 right) per channel; the
  * sum saturates to 16 bits.
  *
- * Music is the "midi" service's: the music module converts Doom's MUS songs to
- * Standard MIDI Files and has the service play them (see "music" below).
+ * Music has two backends, chosen by Doom's music device (see "the music
+ * device" at the end): the "midi" service, to which the port hands each song
+ * as a Standard MIDI File (see "music through the midi service" below), and
+ * chocolate-doom's OPL music driver (i_oplmusic.c) playing the WAD's GENMIDI
+ * instruments on an emulated OPL3 into a stream of its own (doom_opl.c).
  */
 
 #include <stdint.h>
 
 #include "deh_str.h"
 #include "doom_port.h"
+#include "doom_sound.h"
 #include "doomtype.h"
 #include "i_sound.h"
+#include "m_argv.h"
 #include "m_misc.h"
 #include "memio.h"
 #include "mus2mid.h"
@@ -78,20 +83,15 @@ typedef struct {
     int32_t right;
 } doom_channel_t;
 
-typedef enum {
-    SND_OFF,      /* not initialised, or no audio service */
-    SND_WATCH,    /* waiting for "audio" */
-    SND_OPENING,  /* OPEN sent */
-    SND_STARTING, /* START sent */
-    SND_RUNNING,
-} doom_sound_state_t;
-
-static doom_sound_state_t g_state = SND_OFF;
+/* The effects stream: g_watching while the "audio" service is awaited, then
+ * the stream's own states (doom_sound.h). */
+static boolean g_watching;
 static boolean g_use_sfx_prefix;
 static doom_channel_t g_channels[SOUND_CHANNELS];
 static wasmos_sys_svc_watch_t g_watch;
-static wasmos_audio_stream_t g_stream;
+static doom_stream_t g_fx;
 static wasmos_audio_renderer_t g_renderer;
+static boolean g_renderer_registered;
 static boolean g_first_effect_logged;
 static int32_t g_acc[MIX_CHUNK * 2];
 static int16_t g_out[MIX_CHUNK * 2];
@@ -106,22 +106,15 @@ unsigned int gus_ram_kb = 1024;
 
 void I_InitTimidityConfig(void) {}
 
-/* The music module (below) plays only alongside a running effects stream. */
-static void mus_advance(void);
-static void mus_give_up(const char* what, int32_t code);
+/* The music module (below) follows the effects stream: it plays only while
+ * that stream runs. */
+static void music_sound_running(void);
+static void music_no_sound(const char* what, int32_t code);
 
-/* ----------------------------------------------------------------- the stream */
+/* ---------------------------------------------------------------- the streams */
 
 static void sound_log(const char* what, int32_t code) {
     printf("[doom] sound: %s (%d)\n", what, (int)code);
-}
-
-static void stream_failed(const char* what, int32_t code) {
-    sound_log(what, code);
-    wasmos_audio_render_remove(&g_renderer, &g_stream);
-    wasmos_audio_release(&g_stream);
-    g_state = SND_OFF;
-    mus_give_up("no sound stream", code);
 }
 
 static int32_t answer_code(const wasmos_ipc_message_t* msg) {
@@ -131,99 +124,133 @@ static int32_t answer_code(const wasmos_ipc_message_t* msg) {
     return msg->arg0 < 0 ? (int32_t)msg->arg0 : WASMOS_ERR_AUDIO_BAD_STATE;
 }
 
-static void on_started(void* user, const wasmos_ipc_message_t* msg) {
-    int32_t code = answer_code(msg);
-    (void)user;
-    if (g_state != SND_STARTING) {
-        return;
-    }
-    if (code != 0) {
-        stream_failed("the audio service refused to start", code);
-        return;
-    }
-    g_state = SND_RUNNING;
-    printf("[doom] sound stream running\n");
-    wasmos_audio_render(&g_stream);
-    mus_advance();
+/* `code` is a packed code where the failing call gave one, -1 where it gives no
+ * reason (the intent layer, the loop's handler table); it reaches only a log
+ * line. */
+static void stream_failed(doom_stream_t* s, const char* what, int32_t code) {
+    doom_stream_close(s);
+    s->on_failed(s, what, code);
 }
 
-static void on_opened(void* user, const wasmos_ipc_message_t* msg) {
+static void on_stream_started(void* user, const wasmos_ipc_message_t* msg) {
+    doom_stream_t* s = user;
     int32_t code = answer_code(msg);
-    (void)user;
-    if (g_state != SND_OPENING) {
+    if (s->state != DOOM_STREAM_STARTING) {
         return;
     }
     if (code != 0) {
-        stream_failed("the audio service refused the stream", code);
+        stream_failed(s, "the audio service refused to start", code);
         return;
     }
-    g_stream.id = (int32_t)msg->arg1;
-    g_stream.period_bytes = (uint32_t)msg->arg2;
-    g_state = SND_STARTING;
+    s->state = DOOM_STREAM_RUNNING;
+    wasmos_audio_render(&s->audio);
+    s->on_running(s);
+}
+
+static void on_stream_opened(void* user, const wasmos_ipc_message_t* msg) {
+    doom_stream_t* s = user;
+    int32_t code = answer_code(msg);
+    if (s->state != DOOM_STREAM_OPENING) {
+        return;
+    }
+    if (code != 0) {
+        stream_failed(s, "the audio service refused the stream", code);
+        return;
+    }
+    s->audio.id = (int32_t)msg->arg1;
+    s->audio.period_bytes = (uint32_t)msg->arg2;
+    s->state = DOOM_STREAM_STARTING;
     if (wasmos_sys_intent_send(doom_port_loop(),
-                               g_stream.service,
+                               s->audio.service,
                                doom_port_endpoint(),
                                AUDIO_IPC_START_REQ,
-                               g_stream.id,
+                               s->audio.id,
                                0,
                                0,
                                0,
-                               on_started,
-                               NULL,
+                               on_stream_started,
+                               s,
                                NULL) != 0) {
-        stream_failed("start request could not be sent", -1);
+        stream_failed(s, "start request could not be sent", -1);
     }
+}
+
+void doom_stream_open(doom_stream_t* s, int32_t service, uint32_t rate, uint32_t capacity,
+                      wasmos_audio_fill_fn fill, uint32_t fill_frames) {
+    int32_t rc;
+    memset(&s->audio, 0, sizeof(s->audio));
+    s->audio.ring_bid = -1;
+    s->audio.desc_bid = -1;
+    s->state = DOOM_STREAM_OPENING;
+    rc = wasmos_audio_prepare(
+        &s->audio, service, doom_port_endpoint(), WASMOS_AUDIO_FMT_S16LE, 2, rate, capacity);
+    if (rc != 0) {
+        stream_failed(s, "cannot set up the stream ring", rc);
+        return;
+    }
+    /* One loop has one AUDIO_IPC_SPACE handler: every stream of the port is
+     * rendered by this one renderer. */
+    if (!g_renderer_registered) {
+        if (wasmos_audio_renderer_register(&g_renderer, doom_port_loop()) != 0) {
+            stream_failed(s, "cannot take the space announcements", -1);
+            return;
+        }
+        g_renderer_registered = true;
+    }
+    wasmos_audio_render_add(&g_renderer, &s->audio, fill, NULL, fill_frames);
+    if (wasmos_sys_intent_send(doom_port_loop(),
+                               service,
+                               doom_port_endpoint(),
+                               AUDIO_IPC_OPEN_REQ,
+                               s->audio.desc_bid,
+                               0,
+                               (int32_t)sizeof(wasmos_audio_stream_open_t),
+                               0,
+                               on_stream_opened,
+                               s,
+                               NULL) != 0) {
+        stream_failed(s, "open request could not be sent", -1);
+    }
+}
+
+void doom_stream_close(doom_stream_t* s) {
+    wasmos_audio_render_remove(&g_renderer, &s->audio);
+    wasmos_audio_release(&s->audio);
+    s->state = DOOM_STREAM_OFF;
+}
+
+static void fx_running(doom_stream_t* s) {
+    (void)s;
+    printf("[doom] sound stream running\n");
+    music_sound_running();
+}
+
+static void fx_failed(doom_stream_t* s, const char* what, int32_t code) {
+    (void)s;
+    sound_log(what, code);
+    music_no_sound("no sound stream", code);
 }
 
 static void mix_into_ring(void* user, wasmos_audio_stream_t* stream, uint32_t want);
 
-/* "audio" is registered: lend it a ring and open the stream. */
+/* "audio" is registered: open the effects stream on it. */
 static void on_audio_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
-    int32_t rc;
     (void)user;
     wasmos_sys_svc_watch_stop(watch);
-    if (g_state != SND_WATCH) {
+    if (!g_watching) {
         return;
     }
-    rc = wasmos_audio_prepare(&g_stream,
-                              endpoint,
-                              doom_port_endpoint(),
-                              WASMOS_AUDIO_FMT_S16LE,
-                              2,
-                              MIX_RATE,
-                              RING_CAPACITY);
-    if (rc != 0) {
-        stream_failed("cannot set up the stream ring", rc);
-        return;
-    }
-    if (wasmos_audio_renderer_register(&g_renderer, doom_port_loop()) != 0) {
-        stream_failed("cannot take the space announcements", -1);
-        return;
-    }
-    wasmos_audio_render_add(&g_renderer, &g_stream, mix_into_ring, NULL, FILL_FRAMES);
-    g_state = SND_OPENING;
-    if (wasmos_sys_intent_send(doom_port_loop(),
-                               endpoint,
-                               doom_port_endpoint(),
-                               AUDIO_IPC_OPEN_REQ,
-                               g_stream.desc_bid,
-                               0,
-                               (int32_t)sizeof(wasmos_audio_stream_open_t),
-                               0,
-                               on_opened,
-                               NULL,
-                               NULL) != 0) {
-        stream_failed("open request could not be sent", -1);
-    }
+    g_watching = false;
+    doom_stream_open(&g_fx, endpoint, MIX_RATE, RING_CAPACITY, mix_into_ring, FILL_FRAMES);
 }
 
 static void on_audio_missing(void* user, wasmos_sys_svc_watch_t* watch, int32_t status) {
     (void)user;
     (void)watch;
-    if (g_state == SND_WATCH) {
-        g_state = SND_OFF;
+    if (g_watching) {
+        g_watching = false;
         sound_log("no audio service; playing without sound", status);
-        mus_give_up("no sound stream", status);
+        music_no_sound("no sound stream", status);
     }
 }
 
@@ -316,20 +343,23 @@ static boolean snd_init(boolean use_sfx_prefix) {
     g_use_sfx_prefix = use_sfx_prefix;
     memset(g_channels, 0, sizeof(g_channels));
     memset(&g_watch, 0, sizeof(g_watch));
-    memset(&g_stream, 0, sizeof(g_stream));
+    memset(&g_fx, 0, sizeof(g_fx));
     memset(&g_renderer, 0, sizeof(g_renderer));
-    g_stream.ring_bid = -1;
-    g_stream.desc_bid = -1;
-    g_state = SND_WATCH;
-    if (wasmos_sys_svc_watch_start(doom_port_watches(),
-                                   &g_watch,
-                                   "audio",
-                                   AUDIO_AWAIT_MS,
-                                   on_audio_bound,
-                                   on_audio_missing,
-                                   NULL) != 0) {
-        g_state = SND_OFF;
-        sound_log("audio service watch failed", -1);
+    g_renderer_registered = false;
+    g_fx.on_running = fx_running;
+    g_fx.on_failed = fx_failed;
+    g_watching = true;
+    int32_t rc = wasmos_sys_svc_watch_start(doom_port_watches(),
+                                            &g_watch,
+                                            "audio",
+                                            AUDIO_AWAIT_MS,
+                                            on_audio_bound,
+                                            on_audio_missing,
+                                            NULL);
+    if (rc != 0) {
+        g_watching = false;
+        sound_log("audio service watch failed", rc);
+        music_no_sound("no sound stream", rc);
     }
     /* Accepted either way: without a service, sounds are silence. */
     return true;
@@ -338,12 +368,11 @@ static boolean snd_init(boolean use_sfx_prefix) {
 /* Giving the ring back revokes the service's borrow: the stream ends with the
  * game, and what was not yet played is not. */
 static void snd_shutdown(void) {
-    if (g_state == SND_WATCH) {
+    if (g_watching) {
         wasmos_sys_svc_watch_stop(&g_watch);
+        g_watching = false;
     }
-    wasmos_audio_render_remove(&g_renderer, &g_stream);
-    wasmos_audio_release(&g_stream);
-    g_state = SND_OFF;
+    doom_stream_close(&g_fx);
 }
 
 static int snd_get_sfx_lump_num(sfxinfo_t* sfx) {
@@ -353,14 +382,14 @@ static int snd_get_sfx_lump_num(sfxinfo_t* sfx) {
 }
 
 static void snd_update(void) {
-    if (g_state == SND_WATCH) {
+    if (g_watching) {
         /* The engine's frames are the only regular call this module gets: the
          * watch's deadline (AUDIO_AWAIT_MS) is checked here, so a system without
          * an audio service gives up and drops the subscription. */
         wasmos_sys_svc_watch_set_expire(doom_port_watches());
     }
-    if (g_state == SND_RUNNING) {
-        wasmos_audio_render(&g_stream);
+    if (g_fx.state == DOOM_STREAM_RUNNING) {
+        wasmos_audio_render(&g_fx.audio);
     }
 }
 
@@ -436,7 +465,7 @@ sound_module_t DG_sound_module = {
     snd_cache,
 };
 
-/* ------------------------------------------------------------------ music */
+/* ------------------------------------------ music through the midi service */
 
 /* Music plays through the "midi" service (docs/architecture/39-audio.md,
  * "Music"): the port converts each song to a Standard MIDI File and the service
@@ -503,6 +532,8 @@ static boolean g_have_loop;
 static boolean g_have_paused;
 static uint32_t g_have_play_seq;
 static uint32_t g_have_volume = MIDI_UNITY_VOLUME;
+
+static void mus_advance(void);
 
 static void mus_release_file(void) {
     if (g_mus_file_bid > 0) {
@@ -692,7 +723,7 @@ static void mus_advance(void) {
          * runs: the service loads its SoundFont (about 100 MiB) on the first
          * OPEN, and a machine without a sound card would pay that for a song
          * it can never hear. */
-        if (g_want_play && g_state == SND_RUNNING) {
+        if (g_want_play && g_fx.state == DOOM_STREAM_RUNNING) {
             mus_open(want);
         }
         return;
@@ -894,7 +925,7 @@ static snddevice_t g_music_devices[] = {
     SNDDEVICE_AWE32,
 };
 
-music_module_t DG_music_module = {
+static music_module_t g_midi_music = {
     g_music_devices,
     (int)(sizeof(g_music_devices) / sizeof(g_music_devices[0])),
     mus_init,
@@ -908,4 +939,194 @@ music_module_t DG_music_module = {
     mus_stop,
     mus_is_playing,
     mus_poll,
+};
+
+/* ------------------------------------------------------------ the music device */
+
+/* Doom's music device picks the backend, as chocolate-doom's i_sound.c does with
+ * its modules' device lists: SB and AdLib play through the OPL emulation, the
+ * General MIDI devices through the midi service, and any other device (none,
+ * PC speaker, CD) plays no music. doomgeneric compiles the engine's config load
+ * out, so the device is snd_musicdevice's default, the SB, unless the port's
+ * argument "-music opl" or "-music midi" names one for the run.
+ *
+ * OPL emulation renders in real time only under WARP: Nuked-OPL3 costs about
+ * 70 ms of CPU per second of music on WARP (Apple M-series, HVF) and over four
+ * seconds on wasm3. A wasm3 kernel therefore plays an OPL device through the
+ * midi service, and says so. The OPL driver needs the WAD's GENMIDI lump;
+ * every IWAD has one, and a WAD without it ends the game in W_CacheLumpName
+ * (I_Error) when the driver starts.
+ *
+ * The engine ignores Init's answer and calls this module whatever happened, so
+ * every call checks that a backend was chosen. Both backends follow the effects
+ * stream: music plays only while it runs. */
+
+static const music_module_t* g_music;
+static boolean g_sound_lost;
+static int32_t g_sound_lost_code;
+static const char* g_sound_lost_what;
+
+static boolean device_in(const music_module_t* m, int device) {
+    for (int i = 0; i < m->num_sound_devices; ++i) {
+        if ((int)m->sound_devices[i] == device) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void music_sound_running(void) {
+    if (g_music == &g_midi_music) {
+        mus_advance();
+    } else if (g_music == &music_opl_module) {
+        doom_opl_sound_running(g_fx.audio.service);
+    }
+}
+
+static void music_no_sound(const char* what, int32_t code) {
+    g_sound_lost = true;
+    g_sound_lost_what = what;
+    g_sound_lost_code = code;
+    if (g_music == &g_midi_music) {
+        mus_give_up(what, code);
+    } else if (g_music == &music_opl_module) {
+        doom_opl_no_sound(code);
+    }
+}
+
+/* snd_musicdevice, or the device "-music" names. */
+static int music_device(void) {
+    int p = M_CheckParmWithArgs("-music", 1);
+    if (p > 0) {
+        const char* name = myargv[p + 1];
+        if (strcasecmp(name, "opl") == 0) {
+            return SNDDEVICE_SB;
+        }
+        if (strcasecmp(name, "midi") == 0) {
+            return SNDDEVICE_GENMIDI;
+        }
+        printf("[doom] music: -music takes opl or midi, not %s\n", name);
+    }
+    return snd_musicdevice;
+}
+
+static boolean music_init(void) {
+    int device = music_device();
+    g_music = NULL;
+    if (device_in(&music_opl_module, device)) {
+        if (wasmos_kernel_runtime() == 0) {
+            printf("[doom] music: OPL needs WARP (wasm3 renders it slower than real time); "
+                   "playing through the midi service\n");
+        } else if (music_opl_module.Init()) {
+            g_music = &music_opl_module;
+            printf("[doom] music: playing through the OPL emulation\n");
+        } else {
+            printf("[doom] music: the OPL driver did not start; "
+                   "playing through the midi service\n");
+        }
+        if (g_music == NULL) {
+            device = SNDDEVICE_GENMIDI;
+        }
+    }
+    if (g_music == NULL && device_in(&g_midi_music, device)) {
+        g_music = &g_midi_music;
+        printf("[doom] music: playing through the midi service\n");
+        (void)g_midi_music.Init();
+    }
+    if (g_music == NULL) {
+        printf("[doom] music: device %d plays no music\n", device);
+        return false;
+    }
+    if (g_sound_lost) {
+        music_no_sound(g_sound_lost_what, g_sound_lost_code);
+    } else if (g_fx.state == DOOM_STREAM_RUNNING) {
+        music_sound_running();
+    }
+    return true;
+}
+
+static void music_shutdown(void) {
+    if (g_music != NULL) {
+        g_music->Shutdown();
+    }
+}
+
+static void music_set_volume(int volume) {
+    if (g_music != NULL) {
+        g_music->SetMusicVolume(volume);
+    }
+}
+
+static void music_pause(void) {
+    if (g_music != NULL) {
+        g_music->PauseMusic();
+    }
+}
+
+static void music_resume(void) {
+    if (g_music != NULL) {
+        g_music->ResumeMusic();
+    }
+}
+
+static void* music_register(void* data, int len) {
+    return g_music != NULL ? g_music->RegisterSong(data, len) : NULL;
+}
+
+static void music_unregister(void* handle) {
+    if (g_music != NULL) {
+        g_music->UnRegisterSong(handle);
+    }
+}
+
+static void music_play(void* handle, boolean looping) {
+    if (g_music != NULL) {
+        g_music->PlaySong(handle, looping);
+    }
+}
+
+static void music_stop(void) {
+    if (g_music != NULL) {
+        g_music->StopSong();
+    }
+}
+
+static boolean music_is_playing(void) {
+    return g_music != NULL && g_music->MusicIsPlaying();
+}
+
+/* The engine's frames are the only regular call; the midi backend retries what
+ * it could not send. The OPL backend has no poll: it renders on space within a
+ * budget the port's loop renews (doom_opl_turn). */
+static void music_poll(void) {
+    if (g_music != NULL && g_music->Poll != NULL) {
+        g_music->Poll();
+    }
+}
+
+static snddevice_t g_all_music_devices[] = {
+    SNDDEVICE_ADLIB,
+    SNDDEVICE_SB,
+    SNDDEVICE_PAS,
+    SNDDEVICE_GUS,
+    SNDDEVICE_WAVEBLASTER,
+    SNDDEVICE_SOUNDCANVAS,
+    SNDDEVICE_GENMIDI,
+    SNDDEVICE_AWE32,
+};
+
+music_module_t DG_music_module = {
+    g_all_music_devices,
+    (int)(sizeof(g_all_music_devices) / sizeof(g_all_music_devices[0])),
+    music_init,
+    music_shutdown,
+    music_set_volume,
+    music_pause,
+    music_resume,
+    music_register,
+    music_unregister,
+    music_play,
+    music_stop,
+    music_is_playing,
+    music_poll,
 };

@@ -34,8 +34,9 @@ LAYOUT = storage_layout()
 
 # Top-level directories the boot creates in the tmpfs root itself, as opposed to
 # the ancestors fs-manager creates for mount points: scripts/system/sysinit.rc
-# runs `mkdir -p /var/log` for the logger service.
-BOOT_CREATED_ROOT_DIRS = {b"var"}
+# runs `mkdir -p /var/log /tmp`, for the logger service and for programs that
+# hand data on through a file.
+BOOT_CREATED_ROOT_DIRS = {b"var", b"tmp"}
 
 
 class VfsSession:
@@ -204,7 +205,7 @@ class VfsRootMountTest(VfsSession, unittest.TestCase):
         views must agree in BOTH directions -- every mount contributes its first
         segment, and nothing is listed that neither a mount nor the boot accounts
         for. The boot's own directories are real tmpfs entries, not invented
-        ones: sysinit.rc creates /var/log for the logger.
+        ones: sysinit.rc creates /var/log for the logger, and /tmp.
 
         The tmpfs write path itself is covered on the host
         (tests/unit/test_fs_tmpfs_store.zig).

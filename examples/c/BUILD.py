@@ -194,13 +194,25 @@ DOOM_ENGINE = [
 
 def _doom(b):
     engine = b.root / "libs/doomgeneric/doomgeneric"
+    # OPL music: chocolate-doom's OPL music driver and MIDI file reader, its
+    # OPL callback queue, and the Nuked-OPL3 emulator, all unmodified. Their
+    # own headers are found beside them, so they compile against
+    # chocolate-doom's declarations and link with doomgeneric's engine
+    # (doom_opl.c supplies the OPL library and the helpers the engine lacks).
+    chocolate = b.root / "libs/chocolate-doom"
+    nuked = b.root / "libs/nuked-opl3"
     wap = guest(
         b,
         "doom",
         [
             b.src("doom/doom_wasmos.c"),
             b.src("doom/doom_sound.c"),
+            b.src("doom/doom_opl.c"),
             *(engine / f"{name}.c" for name in DOOM_ENGINE),
+            chocolate / "src/i_oplmusic.c",
+            chocolate / "src/midifile.c",
+            chocolate / "opl/opl_queue.c",
+            nuked / "opl3.c",
         ],
         manifest=b.src("doom/linker.metadata"),
         # -O2 over the SDK's -Oz: the renderer is the hot path. The engine is
@@ -209,6 +221,8 @@ def _doom(b):
         flags=[
             f"-I{b.src('doom/compat')}",
             f"-I{engine}",
+            f"-I{chocolate / 'opl'}",
+            f"-I{nuked}",
             # Sound effects through the audio service (doom_sound.c supplies
             # DG_sound_module and DG_music_module); the engine's i_sound.c
             # includes <SDL_mixer.h> under it, which compat/ answers.

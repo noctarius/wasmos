@@ -22,8 +22,10 @@ service keyring /boot/system/services/keyring.wap class=required
 wait-svc keyring
 
 # The kernel log, appended to /var/log/messages on the tmpfs root from the first
-# boot line on (the logger reads the kernel's ring from its oldest byte).
-exec /boot/system/utils/mkdir.wap -p /var/log
+# boot line on (the logger reads the kernel's ring from its oldest byte). /tmp is
+# scratch space on the same root for programs that hand data on through a file:
+# Doom's OPL music writes each song there for its MIDI file reader.
+exec /boot/system/utils/mkdir.wap -p /var/log /tmp
 if -f /boot/system/services/logger.wap then
     service logger /boot/system/services/logger.wap
 endif

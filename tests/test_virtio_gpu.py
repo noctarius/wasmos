@@ -97,7 +97,9 @@ class VirtioGpuBootTest(unittest.TestCase):
         it started after the last window had opened, nothing repainted the
         desktop and the scanout showed the early log on black (~4% of samples
         lit). Red only when the framebuffer driver starts after gfx_smoke's
-        windows, as on CI's x86_64 wasm3 SMP runner.
+        windows, which the x86_64 wasm3 SMP runner's start-up order produced;
+        CI runs this battery under WARP only (#516), so the order this case
+        needs is no longer guaranteed there.
         """
         self._await_writers()
         path = os.path.join(self.tmpdir, "scanout.ppm")

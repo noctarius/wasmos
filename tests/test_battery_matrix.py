@@ -93,6 +93,27 @@ class VerifyAxes(unittest.TestCase):
         found = self.problems(manifest([bad], [CORE]))
         self.assertTrue(any("x86_64_nope_smp_defconfig" in p for p in found), found)
 
+    def test_misspelled_battery_key_is_refused(self):
+        """A key the manifest does not know -- "compatTier" for compat_tier --
+        would silently drop the battery from every compat runtime."""
+        typo = {"name": "core", "needs_qemu": True, "compatTier": True, "files": []}
+        self.assertTrue(self.problems(manifest([FULL, COMPAT], [typo, HEAVY])))
+
+    def test_compat_runtime_without_battery_is_refused(self):
+        """A compat runtime no battery runs on would make its CI jobs vanish
+        instead of fail."""
+        self.assertTrue(self.problems(manifest([FULL, COMPAT], [HEAVY, HOST])))
+
+    def test_defconfig_of_another_arch_is_refused(self):
+        with open(os.path.join(self.tmp.name, "aarch64_warp_smp_defconfig"), "w"):
+            pass
+        other = {"defconfig": "aarch64_warp_smp", "tier": "full"}
+        self.assertTrue(self.problems(manifest([other], [CORE, HEAVY])))
+
+    def test_non_boolean_compat_tier_is_refused(self):
+        odd = {"name": "core", "needs_qemu": True, "compat_tier": "yes", "files": []}
+        self.assertTrue(self.problems(manifest([FULL, COMPAT], [odd, HEAVY])))
+
     def test_compat_tier_on_host_battery_is_refused(self):
         host = dict(HOST, compat_tier=True)
         found = self.problems(manifest([FULL], [host]))

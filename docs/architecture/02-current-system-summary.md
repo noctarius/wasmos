@@ -4,7 +4,7 @@
 > the runtime baseline. Deferred work appears only in the final section.
 
 WASMOS is a minimal UEFI-booting microkernel OS for x86_64 and aarch64 (QEMU
-`virt`), hosting the wasm3 and WARP runtimes (WARP on x86_64 only). The
+`virt`), hosting the WARP runtime (primary) and wasm3 (compatibility tier) on both. The
 aarch64 port is described in [38-aarch64-platform.md](38-aarch64-platform.md);
 the kernel subsections below describe x86_64 and name aarch64's counterpart
 where it differs. The system boots into a working user-space stack with an interactive

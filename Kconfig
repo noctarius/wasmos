@@ -22,7 +22,8 @@ config WASMOS_ARCH_AARCH64
     bool "aarch64 (QEMU virt, edk2)"
     help
       arm64 port, booting to the CLI and gated by run-qemu-test and the
-      QEMU batteries under both runtimes, on one core or (WASMOS_SMP)
+      QEMU batteries (every one under WARP, the compatibility-tier ones
+      under wasm3), on one core or (WASMOS_SMP)
       several brought up through PSCI CPU_ON. WARP runs on aarch64,
       AOT and JIT. The interrupt controller choice (PIC/LAPIC/IOAPIC) is
       x86_64's.

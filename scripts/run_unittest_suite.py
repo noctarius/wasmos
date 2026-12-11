@@ -108,13 +108,34 @@ def matrix_cells(manifest):
     return cells
 
 
+# The keys a battery may carry; anything else is a typo that would change the
+# matrix silently ("compatTier" would drop the battery from compat runtimes).
+BATTERY_KEYS = ("name", "description", "needs_qemu", "compat_tier", "files")
+
+
 def verify_axes(manifest, configs_dir):
-    """Problems with the runtime axis: unknown tiers, missing defconfigs, an
-    architecture without a full-tier runtime (its non-compat batteries would
-    run nowhere), and compat_tier on a battery that boots nothing."""
+    """Problems with the runtime axis: unknown tiers, missing defconfigs or
+    ones of another architecture, an architecture without a full-tier runtime
+    (its non-compat batteries would run nowhere), a compat runtime no battery
+    runs on (its CI jobs would vanish instead of fail), unknown battery keys,
+    and compat_tier on a battery that boots nothing."""
     problems = []
+    has_compat_battery = any(
+        b.get("compat_tier") is True and b.get("needs_qemu")
+        for b in manifest["batteries"]
+    )
     for a in load_arches(manifest):
         for r in a["runtimes"]:
+            if not str(r.get("defconfig")).startswith(f"{a['name']}_"):
+                problems.append(
+                    f"runtime '{r.get('defconfig')}' is listed under {a['name']} "
+                    f"but is not a {a['name']}_* defconfig"
+                )
+            if r.get("tier") == "compat" and not has_compat_battery:
+                problems.append(
+                    f"runtime '{r.get('defconfig')}' on {a['name']} is compat tier, "
+                    "but no QEMU battery has compat_tier: its jobs would run nothing"
+                )
             if r.get("tier") not in TIERS:
                 problems.append(
                     f"runtime '{r.get('defconfig')}' on {a['name']} has tier "
@@ -132,6 +153,11 @@ def verify_axes(manifest, configs_dir):
                 "compat_tier would never run there"
             )
     for b in manifest["batteries"]:
+        unknown = sorted(set(b) - set(BATTERY_KEYS))
+        if unknown:
+            problems.append(
+                f"battery '{b.get('name')}' has unknown keys {', '.join(unknown)}"
+            )
         flag = b.get("compat_tier", False)
         if not isinstance(flag, bool):
             problems.append(f"battery '{b['name']}' has a non-boolean compat_tier")

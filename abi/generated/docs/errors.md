@@ -531,3 +531,12 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_MIDI_BAD_VOLUME` | -0x001E0007 | a volume is outside 0..65536 (Q16) |
 | `WASMOS_ERR_MIDI_NO_MEMORY` | -0x001E0008 | the service has no memory left for the song |
 | `WASMOS_ERR_MIDI_NO_AUDIO` | -0x001E0009 | the audio service is missing or refused the song's stream |
+
+### `audio_codec` (domain 31) — compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT` | -0x001F0001 | the data does not start like an Ogg Vorbis, MP3 or FLAC stream |
+| `WASMOS_ERR_AUDIO_CODEC_BAD_STREAM` | -0x001F0002 | the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant |
+| `WASMOS_ERR_AUDIO_CODEC_NO_MEMORY` | -0x001F0003 | the decoder could not allocate its state |
+| `WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED` | -0x001F0004 | the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz) |

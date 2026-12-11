@@ -54,6 +54,7 @@ const (
 	WASMOS_ERR_DOMAIN_KEYRING uint16 = 28
 	WASMOS_ERR_DOMAIN_AUDIO uint16 = 29
 	WASMOS_ERR_DOMAIN_MIDI uint16 = 30
+	WASMOS_ERR_DOMAIN_AUDIO_CODEC uint16 = 31
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -416,6 +417,10 @@ const (
 	WASMOS_ERR_MIDI_BAD_VOLUME int32 = -0x001E0007 // a volume is outside 0..65536 (Q16)
 	WASMOS_ERR_MIDI_NO_MEMORY int32 = -0x001E0008 // the service has no memory left for the song
 	WASMOS_ERR_MIDI_NO_AUDIO int32 = -0x001E0009 // the audio service is missing or refused the song's stream
+	WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT int32 = -0x001F0001 // the data does not start like an Ogg Vorbis, MP3 or FLAC stream
+	WASMOS_ERR_AUDIO_CODEC_BAD_STREAM int32 = -0x001F0002 // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
+	WASMOS_ERR_AUDIO_CODEC_NO_MEMORY int32 = -0x001F0003 // the decoder could not allocate its state
+	WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED int32 = -0x001F0004 // the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -522,6 +527,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "audio"
 	case WASMOS_ERR_DOMAIN_MIDI:
 		return "midi"
+	case WASMOS_ERR_DOMAIN_AUDIO_CODEC:
+		return "audio_codec"
 	default:
 		return "unknown"
 	}
@@ -1243,6 +1250,14 @@ func WasmosStrerror(c int32) string {
 		return "the service has no memory left for the song"
 	case WASMOS_ERR_MIDI_NO_AUDIO:
 		return "the audio service is missing or refused the song's stream"
+	case WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT:
+		return "the data does not start like an Ogg Vorbis, MP3 or FLAC stream"
+	case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM:
+		return "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant"
+	case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY:
+		return "the decoder could not allocate its state"
+	case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED:
+		return "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)"
 	default:
 		return "unknown error"
 	}

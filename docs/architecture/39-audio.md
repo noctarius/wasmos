@@ -369,7 +369,8 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | virtio-snd driver | `src/drivers/sound/virtio_snd/`, spawned by the device-manager rule for `1AF4:1059` |
 | AC'97 driver | `src/drivers/sound/ac97/`, spawned by the x86_64 rule for `8086:2415` |
 | Renderer and requests (C) | `src/libsys/wasm/include/wasmos/audio_client.h`, the C face of `audio.zig` |
-| `play` | `src/utils/play/`; `--volume` sets the stream's own volume, the tone is rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
+| `play` | `src/utils/play/`; picks WAV, MIDI or a decoder by the file's first bytes; `--volume` sets the stream's own volume, the tone and decoded files are rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
+| Decoders | `src/libaudiocodec/audiocodec.c` over `libs/stb/stb_vorbis.c` and `libs/dr_libs`; the Zig embedder and binding `zig/audiocodec.zig` |
 | midi service | `src/services/midi/midi_service.zig`; synthesis and sequencing `midi_synth.c` over `libs/tinysoundfont`; allocation and math `cmem.zig` |
 | MIDI clients | `src/libc/zig/midi.zig`, `src/libsys/wasm/include/wasmos/midi_client.h` |
 | Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`, rendered on space |
@@ -418,6 +419,13 @@ second each) through the midi service and checks the recording: 880 Hz takes
 over from 440 Hz 500 ms after the song's first sound, each note in tune. Host
 unit tests (`tests/unit/test_midi_synth.c`, on TinySoundFont's own test font)
 pin event frames, pitch, block-grid determinism, looping and rewinding.
+`tests/test_audio_decoders.py` plays one tone per compressed format (Ogg
+Vorbis and MP3 committed, 44.1 kHz stereo; FLAC written at build time by
+`make_tone_flac.py`, 32 kHz mono) and measures each the same way, and checks
+that a file of no known format is refused with `AUDIO_CODEC.UNKNOWN_FORMAT`.
+Host unit tests (`tests/unit/test_audiocodec.c`) decode the same tones --
+exact length, frequency and level, reads never past what was asked -- and
+pin the probe and every refusal.
 `tests/test_doom.py` checks that Doom's attract-mode demo is heard, once per
 music backend (`DoomOplSoundTest` with Doom's default device, `DoomSoundTest`
 with `-music midi`): the title song plays before the demo's first effect -- the
@@ -451,6 +459,44 @@ only ever sees PCM streams. Two kinds of source exist:
 Every music source is an ordinary audio-service client: it renders on
 `AUDIO_IPC_SPACE`, sets its stream's own volume, and reads `played` for a
 position.
+
+#### Decoders
+
+**libaudiocodec** (`src/libaudiocodec`) is the one decoding library every
+player links: Ogg Vorbis through stb_vorbis (`libs/stb`), MP3 through dr_mp3
+and FLAC through dr_flac (`libs/dr_libs`), all compiled unmodified behind one
+interface -- probe, open, rate and channels, read frames, close
+(`audiocodec.h`). It decodes into interleaved signed 16-bit frames at the
+file's own rate and channel count; the audio service converts them like any
+client stream, so a stream outside what a client stream takes (more than two
+channels, a rate outside 8000-48000 Hz) is refused at open with
+`AUDIO_CODEC.UNSUPPORTED`.
+
+- **The format is the content's, never the name's.** `audiocodec_probe` reads
+  a file's first four bytes: `OggS` is Ogg Vorbis, `fLaC` is FLAC, an `ID3`
+  tag or an MPEG audio frame sync is MP3. A player checks the formats it
+  handles elsewhere first (`RIFF`/`WAVE`, `MThd`).
+- **The file is held whole, in place.** The decoders read the compressed data
+  from memory and never copy it; the player reads the file with ordinary
+  asynchronous reads first and keeps it until the stream is closed. Their
+  pull-style read callbacks would otherwise have to block on the filesystem.
+- **The library owns no memory and does no I/O.** Allocation and the few libm
+  functions the decoders call are supplied by the embedder under
+  `audiocodec_*` names (`zig/audiocodec.zig` for a Zig module). A decoder's
+  state is tens of KiB (MP3 about 32 KiB, FLAC about 40 KiB at common block sizes) to a few hundred
+  (Vorbis: one arena of 256 KiB, doubled while a stream's setup needs more,
+  which also keeps its per-packet scratch off a small guest stack).
+- **Decoding is bounded per announcement.** A player decodes in its fill
+  function, so each `AUDIO_IPC_SPACE` decodes only the frames that refill its
+  ring -- about one device period -- plus at most one compressed packet.
+  A decoder slower than real time therefore falls behind the card (underruns)
+  but still returns to its loop after every announcement. On WARP under HVF a
+  second of 44.1 kHz stereo costs about 7 ms of CPU (Vorbis), 5 ms (MP3) and
+  2 ms (FLAC); under TCG 50-150 ms; on wasm3 130-300 ms.
+- **Errors are `AUDIO_CODEC.*`** (`abi/errors.yaml`): `UNKNOWN_FORMAT`,
+  `BAD_STREAM` (headers refused: damaged, truncated or an unsupported variant
+  such as Ogg Opus), `NO_MEMORY`, `UNSUPPORTED`. Damage past the headers ends
+  the stream early; a decoder cannot tell it from the end.
 
 #### The midi service
 

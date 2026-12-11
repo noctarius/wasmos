@@ -1151,7 +1151,7 @@ static void explorer_spawn_now(const char* path, const char* arg) {
     }
     /* The argument text follows the path's NUL (abi/opcodes.yaml,
      * PROC_IPC_SPAWN_PATH).
-     * TODO: the child splits it at whitespace with no quoting
+     * TODO(#537): the child splits it at whitespace with no quoting
      * (wasmos_startup_argv), so a path with a space arrives as several
      * arguments. */
     g_spawn_buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len + 1));

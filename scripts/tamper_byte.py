@@ -13,7 +13,7 @@ import struct
 import sys
 
 # Offset of the header's signature_size: the length of the signature record that
-# ends a signed package (wasmos_app_header_t, src/kernel/wasmos_app.c).
+# ends a signed package (wasmos_app_header_t, src/drivers/include/wasmos_wap_format.h).
 SIGNATURE_SIZE_OFFSET = 56
 
 

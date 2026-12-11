@@ -159,6 +159,12 @@ TESTS = [
     (RUN, 'test_wasmos_app_deps', []),
     (CC, 'test_wasmos_app_aot', [R('tests/unit/test_wasmos_app_aot.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_aot', []),
+    (CC, 'test_wasmos_app_assets', [R('tests/unit/test_wasmos_app_assets.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasmos_app_assets', []),
+    # The libsys package reader on TinyCBOR, built as guests build it
+    # (CBOR_NO_FLOATING_POINT; BUILD.py's tinycbor export).
+    (CC, 'test_wap_meta', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_wap_meta.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
+    (RUN, 'test_wap_meta', []),
     (CC, 'test_wasm_imports', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasm_imports', []),
     (CC, 'test_wasmos_app_rsa', [R('tests/unit/test_wasmos_app_rsa.c'), *WASMOS_APP_PARSER]),

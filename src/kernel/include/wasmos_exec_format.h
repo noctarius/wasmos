@@ -5,20 +5,17 @@
 
 #include <stdint.h>
 #include "wasmos_driver_abi.h"
+#include "wasmos_wap_format.h"
 #include "subsystem_registry.h"
 
 /* The .wap container version the built-in probe recognises, and the byte length
- * of that version's header.  Both MUST equal what wasmos_app.h and
- * wasmos_app_header_t define; wasmos_app.c static-asserts both, because the two
- * live in different translation units and nothing else couples them.
- *
- * The failure mode when they drift is quiet: the probe only answers "is this a
- * WAP", so a version the parser accepts but the probe does not know is reported
- * as NOT a WAP.  That downgrades the classify() in pm_resolve_spawn_target from
- * WAP to NONE and fails broker-delegated spawns with
- * WASMOS_ERR_PROC_SPAWN_BROKER_PLAN, rather than rejecting the package. */
-#define WASMOS_EXEC_APP_VERSION 13u
-#define WASMOS_EXEC_APP_HEADER_SIZE 60u
+ * of that version's header: the parser's own, from the shared layout
+ * (wasmos_wap_format.h).  A version the parser accepts but the probe did not
+ * know would be reported as NOT a WAP, downgrading the classify() in
+ * pm_resolve_spawn_target from WAP to NONE and failing broker-delegated spawns
+ * with WASMOS_ERR_PROC_SPAWN_BROKER_PLAN rather than rejecting the package. */
+#define WASMOS_EXEC_APP_VERSION WASMOS_APP_VERSION
+#define WASMOS_EXEC_APP_HEADER_SIZE ((uint32_t)sizeof(wasmos_app_header_t))
 
 typedef enum {
     WASMOS_EXEC_FORMAT_NONE = 0,   /* nothing claimed it; not spawnable */

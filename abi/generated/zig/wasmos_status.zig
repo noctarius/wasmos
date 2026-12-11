@@ -50,6 +50,7 @@ pub const WASMOS_ERR_DOMAIN_KEYRING: u16 = 28;
 pub const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
 pub const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
 pub const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
+pub const WASMOS_ERR_DOMAIN_PACKAGE: u16 = 32;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -413,6 +414,17 @@ pub const WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: i32 = -0x001F0001; // the data 
 pub const WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: i32 = -0x001F0002; // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 pub const WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: i32 = -0x001F0003; // the decoder could not allocate its state
 pub const WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: i32 = -0x001F0004; // the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)
+pub const WASMOS_ERR_PACKAGE_BAD_HEADER: i32 = -0x00200001; // the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header
+pub const WASMOS_ERR_PACKAGE_BAD_ASSETS: i32 = -0x00200002; // the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly
+pub const WASMOS_ERR_PACKAGE_NO_ASSET: i32 = -0x00200003; // the package carries no asset by that name (or no asset at that index)
+pub const WASMOS_ERR_PACKAGE_CBOR_MALFORMED: i32 = -0x00200004; // the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item
+pub const WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED: i32 = -0x00200005; // the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text
+pub const WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC: i32 = -0x00200006; // the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated
+pub const WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: i32 = -0x00200007; // the app manifest nests arrays and maps deeper than the reader's limit (8)
+pub const WASMOS_ERR_PACKAGE_CBOR_TYPE: i32 = -0x00200008; // the item is not of the type asked for (text, integer, boolean, array or map)
+pub const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x00200009; // the map has no entry under that key, or the array no element at that index
+pub const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
+pub const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -474,6 +486,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_AUDIO => "audio",
         WASMOS_ERR_DOMAIN_MIDI => "midi",
         WASMOS_ERR_DOMAIN_AUDIO_CODEC => "audio_codec",
+        WASMOS_ERR_DOMAIN_PACKAGE => "package",
         else => "unknown",
     };
 }
@@ -841,6 +854,17 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_AUDIO_CODEC_BAD_STREAM => "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant",
         WASMOS_ERR_AUDIO_CODEC_NO_MEMORY => "the decoder could not allocate its state",
         WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED => "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)",
+        WASMOS_ERR_PACKAGE_BAD_HEADER => "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header",
+        WASMOS_ERR_PACKAGE_BAD_ASSETS => "the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly",
+        WASMOS_ERR_PACKAGE_NO_ASSET => "the package carries no asset by that name (or no asset at that index)",
+        WASMOS_ERR_PACKAGE_CBOR_MALFORMED => "the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item",
+        WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED => "the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text",
+        WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC => "the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated",
+        WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP => "the app manifest nests arrays and maps deeper than the reader's limit (8)",
+        WASMOS_ERR_PACKAGE_CBOR_TYPE => "the item is not of the type asked for (text, integer, boolean, array or map)",
+        WASMOS_ERR_PACKAGE_CBOR_NO_KEY => "the map has no entry under that key, or the array no element at that index",
+        WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE => "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)",
+        WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "the app.manifest asset's format is not CBOR",
         else => "unknown error",
     };
 }

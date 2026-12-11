@@ -896,11 +896,22 @@ linked feature documents for rationale and rollout plans.
   guard, so the default `qemu64` model faults them with `#UD`.
 - Recent baseline: wasm3 and WARP+SMP boot through `init` to the CLI/halt path;
   the WARP build uses AOT payloads for internal non-native modules (the tree's
-  architecture) and for the AOT examples, which ship fat (`.wap` v13: one
+  architecture) and for the AOT examples, which ship fat (`.wap` v14: one
   binary per architecture, `aot = "all"`, each tagged with its ELF machine and
   the host-call table it was compiled against, `WASMOS_HOSTCALL_ABI_TAG`), and
   JIT for the rest; a package without a binary for the running architecture,
   or whose binary names another host-call table, starts from bytecode.
+- Packages are `.wap` v14 (#523): an asset table after the mem hints carries
+  an app's `app.manifest` (deterministic CBOR, TinyCBOR in `libs/tinycbor`)
+  and its icons, signature-covered and never interpreted by the kernel; the
+  GUI apps (explorer, terminal, calculator, doom, tetris, minesweeper,
+  workbench, gfx_smoke) set `WANTS_GUI` (`1 << 7`), which nothing enforces yet
+  (#535). The layout has one definition, `src/drivers/include/wasmos_wap_format.h`;
+  guests read assets and manifests through libsys `wasmos/wap_meta.h`
+  (`-ltinycbor`). `tests/unit/test_wasmos_app_assets.c`,
+  `tests/unit/test_wap_meta.c` (RFC 8949 Appendix A vectors) and
+  `tests/test_make_wasmos_app_manifest.py` cover the parser, the reader and the
+  packer.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

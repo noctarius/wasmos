@@ -4,6 +4,8 @@ version = 1
 name = "workbench"
 entry = "wasmos_main"
 kind = "app"
+# Draws through the compositor (WASMOS_APP_FLAG_WANTS_GUI).
+wants_gui = true
 native = false
 
 [resources]
@@ -27,3 +29,10 @@ flags = 0
 [[capabilities]]
 name = "system.control"
 flags = 0
+
+# The app manifest (docs/architecture/13-runtime-and-packaging.md, "App
+# Manifest"): how the desktop names and lists this app.
+[app]
+display_name = "Workbench"
+category = "System"
+description = "The desktop shell: menu bar and start menu"

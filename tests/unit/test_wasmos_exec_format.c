@@ -24,37 +24,16 @@
 
 #include "test_shuffle.h"
 
-/* The on-disk .wap header, and a retired layout kept only to prove it is
- * refused.
+/* The on-disk .wap header (the shared layout, wasmos_wap_format.h), and a
+ * retired layout kept only to prove it is refused.
  *
- * wasmos_exec_format.c accepts a blob only when its version is the current one
- * AND its header_size equals WASMOS_EXEC_APP_HEADER_SIZE, so the current fixture
- * fills that field with sizeof() and must stay byte-identical to the packer's
- * layout; a field added to one and not the other turns every fixture here into a
- * non-WAP blob.
- *
- * test_wap_header_retired_t is the immediately preceding layout, which carried a
- * driver-match table. Nothing in the tree produces it -- every package is
- * repacked from source on each build -- and it exists here so one case can assert
- * that a container from a superseded version classifies as NONE rather than being
+ * test_wap_header_retired_t is the layout of v8, which carried a driver-match
+ * table. Nothing in the tree produces it -- every package is repacked from
+ * source on each build -- and it exists here so one case can assert that a
+ * container from a superseded version classifies as NONE rather than being
  * reinterpreted under the current layout, which would misread every field after
  * the first removed one. */
-typedef struct __attribute__((packed)) {
-    char magic[8];
-    uint16_t version;
-    uint16_t header_size;
-    uint32_t flags;
-    uint32_t name_len;
-    uint32_t entry_len;
-    uint32_t wasm_size;
-    uint32_t dep_count;
-    uint32_t cap_count;
-    uint32_t mem_hint_count;
-    uint32_t compiled_count;
-    char subsystem_tag[8];
-    uint32_t region_count;
-    uint32_t signature_size;
-} test_wap_header_t;
+typedef wasmos_app_header_t test_wap_header_t;
 
 typedef struct __attribute__((packed)) {
     char magic[8];

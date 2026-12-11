@@ -1,0 +1,229 @@
+"""make_wasmos_app's app manifest and asset table (.wap v14).
+
+The packer turns a linker manifest's [app] tables into the package's
+app.manifest asset -- deterministic CBOR written with TinyCBOR -- and packs each
+icon the manifest names as an asset of its own, in a table placed where the mem
+hints end. docs/architecture/13-runtime-and-packaging.md ("App Manifest") is the
+contract; src/drivers/include/wasmos_wap_format.h the layout.
+
+GOLDEN_MANIFEST is also the fixture of the libsys reader's host test
+(tests/unit/test_wap_meta.c), so the writer and the reader are pinned to the
+same bytes.
+"""
+
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.qemu_test_framework import default_host_tool_path
+
+GOLDEN_TOML = """\
+version = 1
+[package]
+name = "editor"
+entry = "main"
+kind = "app"
+wants_gui = true
+
+[app]
+display_name = "Text Editor"
+version = "0.3.0"
+category = "Utilities"
+description = "Edit plain text"
+icon = "ic/edit.svg"
+
+[[app.document]]
+name = "Plain text"
+extensions = ["txt", "md"]
+role = "editor"
+
+[[app.launcher]]
+args = []
+
+[[app.launcher]]
+name = "New Window"
+args = ["--new"]
+"""
+
+GOLDEN_MANIFEST = bytes.fromhex(
+    "a76469636f6e68656469742e7376676776657273696f6e65302e332e306863617465676f7279695574696c69"
+    "7469657369646f63756d656e747381a3646e616d656a506c61696e207465787464726f6c6566656469746f72"
+    "6a657874656e73696f6e738263747874626d64696c61756e636865727382a1646172677380a2646172677381"
+    "652d2d6e6577646e616d656a4e65772057696e646f776b6465736372697074696f6e6f4564697420706c6169"
+    "6e20746578746c646973706c61795f6e616d656b5465787420456469746f72"
+)
+
+ICON = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+
+# wasmos_app_header_t: magic, version, header_size, flags, name_len, entry_len,
+# wasm_size, dep_count, cap_count, mem_hint_count, compiled_count, subsystem_tag,
+# region_count, signature_size, asset_count, asset_offset, asset_size.
+HEADER = "<8sHHIIIIIIII8sIIIII"
+FLAG_WANTS_GUI = 1 << 7
+FORMAT_CBOR = 1
+FORMAT_SVG = 2
+
+
+def header(wap: bytes) -> dict:
+    fields = struct.unpack_from(HEADER, wap, 0)
+    names = (
+        "magic version header_size flags name_len entry_len wasm_size dep_count "
+        "cap_count mem_hint_count compiled_count tag region_count signature_size "
+        "asset_count asset_offset asset_size"
+    ).split()
+    return dict(zip(names, fields))
+
+
+def assets(wap: bytes, hdr: dict) -> list:
+    out = []
+    off = hdr["asset_offset"]
+    for _ in range(hdr["asset_count"]):
+        fmt, nlen, size = struct.unpack_from("<HHI", wap, off)
+        off += 8
+        name = wap[off : off + nlen].decode()
+        off += nlen
+        out.append((fmt, name, wap[off : off + size]))
+        off += size
+    return out
+
+
+class AppManifestTest(unittest.TestCase):
+    def setUp(self):
+        self.packer = Path(default_host_tool_path("make_wasmos_app"))
+        self.assertTrue(self.packer.exists(), f"{self.packer} must exist")
+        self._td = tempfile.TemporaryDirectory()
+        self.td = Path(self._td.name)
+        (self.td / "ic").mkdir()
+        (self.td / "ic" / "edit.svg").write_bytes(ICON)
+        self.wasm = self.td / "dummy.wasm"
+        self.wasm.write_bytes(b"\x00asm\x01\x00\x00\x00")
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def write(self, text: str) -> Path:
+        manifest = self.td / "linker.metadata"
+        manifest.write_text(text, encoding="utf-8")
+        return manifest
+
+    def pack(self, text: str):
+        out = self.td / "out.wap"
+        result = subprocess.run(
+            [
+                str(self.packer),
+                "--manifest",
+                str(self.write(text)),
+                "--in",
+                str(self.wasm),
+                "--out",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        return result, (out.read_bytes() if result.returncode == 0 else None)
+
+    def test_the_manifest_encodes_to_the_golden_bytes(self):
+        out = self.td / "m.cbor"
+        result = subprocess.run(
+            [
+                str(self.packer),
+                "--print-app-manifest",
+                str(self.write(GOLDEN_TOML)),
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out.read_bytes().hex(), GOLDEN_MANIFEST.hex())
+
+    def test_assets_sit_where_the_header_says(self):
+        result, wap = self.pack(GOLDEN_TOML)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hdr = header(wap)
+        self.assertEqual(hdr["version"], 14)
+        self.assertEqual(hdr["header_size"], struct.calcsize(HEADER))
+        self.assertTrue(hdr["flags"] & FLAG_WANTS_GUI)
+        # Header, name, entry, no deps/caps/regions, two 12-byte mem hints.
+        self.assertEqual(
+            hdr["asset_offset"],
+            hdr["header_size"] + hdr["name_len"] + hdr["entry_len"] + 24,
+        )
+        table = assets(wap, hdr)
+        self.assertEqual(
+            table,
+            [
+                (FORMAT_CBOR, "app.manifest", GOLDEN_MANIFEST),
+                (FORMAT_SVG, "edit.svg", ICON),
+            ],
+        )
+        # The payload follows the table directly.
+        payload = hdr["asset_offset"] + hdr["asset_size"]
+        self.assertEqual(
+            wap[payload : payload + hdr["wasm_size"]], self.wasm.read_bytes()
+        )
+
+    def test_a_package_without_an_app_table_has_no_assets(self):
+        result, wap = self.pack(
+            'version = 1\n[package]\nname = "svc"\nentry = "main"\nkind = "service"\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hdr = header(wap)
+        self.assertEqual(
+            (hdr["asset_count"], hdr["asset_offset"], hdr["asset_size"]), (0, 0, 0)
+        )
+        self.assertFalse(hdr["flags"] & FLAG_WANTS_GUI)
+
+    def test_app_keys_do_not_leak_into_the_package_table(self):
+        # [[app.document]] has a `name` key, as [package] does.
+        result, wap = self.pack(GOLDEN_TOML)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hdr = header(wap)
+        name = wap[hdr["header_size"] : hdr["header_size"] + hdr["name_len"]]
+        self.assertEqual(name, b"editor")
+
+    def test_a_hash_inside_a_string_is_not_a_comment(self):
+        text = GOLDEN_TOML.replace(
+            'description = "Edit plain text"', 'description = "Edit # text"  # comment'
+        )
+        out = self.td / "m.cbor"
+        result = subprocess.run(
+            [str(self.packer), "--print-app-manifest", str(self.write(text)), str(out)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Edit # text", out.read_bytes())
+        self.assertNotIn(b"comment", out.read_bytes())
+
+    def test_invalid_app_tables_fail_the_build(self):
+        base = 'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'
+        cases = {
+            "unknown key": '[app]\ndisplay_name = "A"\ncolour = "red"\n',
+            "no display_name": '[app]\nversion = "1"\n',
+            "launcher without [app]": "[[app.launcher]]\nargs = []\n",
+            "a role that is neither editor nor viewer": '[app]\ndisplay_name = "A"\n'
+            '[[app.document]]\nname = "T"\nextensions = ["txt"]\nrole = "owner"\n',
+            "an extension with a dot": '[app]\ndisplay_name = "A"\n'
+            '[[app.document]]\nname = "T"\nextensions = [".txt"]\n',
+            "a document without extensions": '[app]\ndisplay_name = "A"\n'
+            '[[app.document]]\nname = "T"\n',
+            "an icon that is neither svg nor tvg": '[app]\ndisplay_name = "A"\n'
+            'icon = "ic/edit.png"\n',
+            "a missing icon": '[app]\ndisplay_name = "A"\nicon = "ic/none.svg"\n',
+            "a key given twice": '[app]\ndisplay_name = "A"\ndisplay_name = "B"\n',
+            "an unknown app table": '[app]\ndisplay_name = "A"\n[[app.widget]]\n',
+            "a value that is not a string": "[app]\ndisplay_name = 3\n",
+        }
+        for why, app in cases.items():
+            with self.subTest(why):
+                result, _ = self.pack(base + app)
+                self.assertNotEqual(result.returncode, 0, f"packed despite {why}")
+                self.assertTrue(result.stderr.strip(), f"no message for {why}")
+
+
+if __name__ == "__main__":
+    unittest.main()

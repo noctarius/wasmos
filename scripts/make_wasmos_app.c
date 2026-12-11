@@ -9,172 +9,29 @@
 
 #include "make_wasmos_app_rsa.h"
 
-/* Container identity. MAGIC is the 8-byte magic, compared byte-for-byte and
- * NOT NUL-terminated in the file. VERSION selects which header layout the parser
- * applies; this packer emits 12, and src/kernel/wasmos_app.c accepts only 12. */
-#define MAGIC "WASMOSAP"
-#define VERSION 13u
-/* Most WARP AOT binaries one package carries (WASMOS_APP_MAX_COMPILED), and the
- * ELF e_machine values that tag them. */
-#define MAX_COMPILED 4u
+/* The container layout -- magic, version, header, every record, flags and
+ * bounds -- is wasmos_wap_format.h, shared with the kernel parser
+ * (src/kernel/wasmos_app.c) and the guest-side reader. A package is written in
+ * exactly the order that header lists; nothing is padded or aligned between
+ * sections, and the parser advances by the header's counts alone. All fields are
+ * little-endian (the format is not byte-order portable). */
+#include "wasmos_wap_format.h"
+#include "make_wasmos_app_manifest.h"
+
+/* ELF e_machine values that tag the WARP AOT binaries. */
 #define EM_X86_64 62u
 #define EM_AARCH64 183u
-/* An Ed25519 signature (RFC 8032), and the seed and public key it is made from. */
-#define SIGNATURE_LEN 64u
-/* The signature record that ends a signed package (WASMOS_APP_SIG_* in
- * src/kernel/include/wasmos_app.h): u16 algorithm, u16 signature length, the
- * 16-byte key id, then the signature over every byte before the record. This
- * packer signs with Ed25519 only. */
-#define SIG_HEAD_LEN 20u
-#define SIG_KEY_ID_LEN 16u
-#define SIG_ALG_ED25519 1u
-#define SIG_RECORD_ED25519_LEN (SIG_HEAD_LEN + SIGNATURE_LEN)
+/* An Ed25519 signature (RFC 8032), and the seed and public key it is made from.
+ * This packer signs with Ed25519 or RSA-PSS (make_wasmos_app_rsa.c). */
+#define SIGNATURE_LEN WASMOS_APP_SIG_ED25519_LEN
+#define SIG_RECORD_ED25519_LEN (WASMOS_APP_SIG_HEAD_LEN + SIGNATURE_LEN)
 #define SEED_LEN 32u
 #define PUBKEY_LEN 32u
 
-/* Header flags, mirroring WASMOS_APP_FLAG_* in src/kernel/include/wasmos_app.h.
- * DRIVER/SERVICE/APP are the package kind and exactly one is set, derived from
- * the manifest's `kind`. NEEDS_PRIV (1<<3) is defined for parity with the kernel
- * but never set by this tool. Three further bits have no name here and are
- * written as literals in main(): 1<<4 NATIVE (the payload is an ELF, not WASM;
- * the parser rejects it unless DRIVER or SERVICE is also set), 1<<5
- * STORAGE_BOOTSTRAP, 1<<6 WANTS_TTY. */
-#define FLAG_DRIVER (1u << 0)
-#define FLAG_SERVICE (1u << 1)
-#define FLAG_APP (1u << 2)
-#define FLAG_NEEDS_PRIV (1u << 3)
-
-/* Capacity of the header's subsystem_tag field, in bytes. A tag shorter than
- * this is NUL-padded; one of exactly this length is not terminated. */
-#define SUBSYSTEM_TAG_LEN 8u
-
-/* wasmos_mem_hint_t.kind values, a subset of WASMOS_APP_MEM_HINT_* in
- * src/kernel/include/wasmos_app.h. Only these two are emitted, always as a pair
- * and always in this order. */
-#define MEM_HINT_STACK 1u
-#define MEM_HINT_HEAP 2u
-/* Region kinds mirror src/drivers/include/wasmos_driver_abi.h and the bound
- * mirrors src/kernel/include/wasmos_app.h. The packer builds for the host and
- * cannot include either, so a change on those sides has to be repeated here or
- * the kernel parser rejects the package. */
+/* Region kinds, as src/drivers/include/wasmos_driver_abi.h defines them (an
+ * enum there, which the packer does not include). */
 #define WASMOS_APP_REGION_IO 0u
 #define WASMOS_APP_REGION_BAR 1u
-#define WASMOS_APP_MAX_REGIONS 4u
-/* Dependency records, mirroring WASMOS_APP_DEP_* and WASMOS_APP_MAX_DEPS in
- * src/kernel/include/wasmos_app.h (see the [deps] contract there). The name
- * limits are the registry's: WASMOS_SVC_NAME_MAX / WASMOS_SVC_CLASS_MAX minus the
- * terminator. */
-#define DEP_NEEDS 1u
-#define DEP_WANTS 2u
-#define DEP_PROVIDES 3u
-#define DEP_KIND_NAME 1u
-#define DEP_KIND_CLASS 2u
-#define DEP_NAME_MAX 35u
-#define DEP_CLASS_MAX 15u
-#define MAX_DEPS 16u
-
-/* Fixed head of a .wap package. It must stay byte-identical to
- * wasmos_app_header_t in src/kernel/wasmos_app.c, which rejects the package
- * unless header_size equals its own sizeof.
- *
- * A package is this header followed by variable-length sections in exactly the
- * order wasmos_app_parse() walks them:
- *   header, name, entry, dep_count x (wasmos_dep_record_t + name bytes),
- *   cap_count x (wasmos_cap_request_t + name bytes),
- *   region_count x wasmos_region_entry_t,
- *   mem_hint_count x wasmos_mem_hint_t (stack then heap),
- *   wasm_size raw payload bytes, then compiled_count x wasmos_compiled_record_t,
- *   then the compiled_count WARP AOT binaries in table order,
- *   then signature_size signature bytes if non-zero.
- * Nothing is padded or aligned between sections; the parser advances by the
- * counts in this header alone.
- *
- * Fields, all little-endian (the format is not byte-order portable):
- *   magic[8]                 "WASMOSAP", not NUL-terminated.
- *   version                  VERSION (13) from this packer.
- *   header_size              sizeof(this struct); the parser compares it against
- *                            its own and also uses it as the offset of the first
- *                            section, so name bytes start exactly here.
- *   flags                    FLAG_* bitmask; see the flag definitions above.
- *   name_len / entry_len     Byte lengths of the name and entry-symbol strings
- *                            that follow the header, in that order. Neither is
- *                            NUL-terminated and neither length includes a
- *                            terminator. Both must be non-zero.
- *   wasm_size                Byte length of the payload, which is WASM bytecode
- *                            unless the NATIVE flag is set, in which case it is
- *                            an ELF image.
- *   dep_count                Number of dependency records (max MAX_DEPS), from
- *                            the manifest's [deps] table; 0 without one.
- *   cap_count                Number of capability-request records (max 8).
- *   mem_hint_count           Number of memory-hint records; always 2.
- *   compiled_count           Number of WARP AOT binaries (max MAX_COMPILED),
- *                            each for a different architecture; 0 when none.
- *   subsystem_tag            Up-to-8-byte tag, NUL-padded, from [A-Z0-9+_-];
- *                            defaults to "NATIVE" or "WASM".
- *   region_count             Number of wasmos_region_entry_t records, written
- *                            after the capability table and before the mem hints.
- *   signature_size           0 for an unsigned package, else the length of the
- *                            signature record (SIG_HEAD_LEN + signature) that
- *                            ends the package: Ed25519 over every byte before
- *                            the record (this header included), or RSASSA-PSS
- *                            over the SHA-512 digest of those bytes.
- */
-typedef struct __attribute__((packed)) {
-    char magic[8];
-    uint16_t version;
-    uint16_t header_size;
-    uint32_t flags;
-    uint32_t name_len;
-    uint32_t entry_len;
-    uint32_t wasm_size;
-    uint32_t dep_count;
-    uint32_t cap_count;
-    uint32_t mem_hint_count;
-    uint32_t compiled_count; /* WARP AOT binaries after the payload; 0 if none */
-    char subsystem_tag[SUBSYSTEM_TAG_LEN];
-    uint32_t region_count;   /* declared register windows */
-    uint32_t signature_size; /* 0, or the length of the signature record ending the package */
-} wasmos_app_header_t;
-
-/* One declared register window, carrying no trailing name. Its position in the
- * region section IS the region index the driver addresses at runtime.
- *   kind       WASMOS_APP_REGION_IO or _BAR.
- *   bar_index  BAR number 0..5, read only when kind is _BAR.
- *   first/last Inclusive I/O port range, read only when kind is _IO. The parser
- *              rejects first > last; a single port is expressed as first==last. */
-typedef struct __attribute__((packed)) {
-    uint8_t kind;
-    uint8_t bar_index;
-    uint16_t first;
-    uint16_t last;
-} wasmos_region_entry_t;
-
-/* Dependency record, followed immediately by name_len raw name bytes with no
- * terminator. */
-typedef struct __attribute__((packed)) {
-    uint8_t strength; /* DEP_NEEDS / DEP_WANTS / DEP_PROVIDES */
-    uint8_t kind;     /* DEP_KIND_NAME / DEP_KIND_CLASS */
-    uint16_t name_len;
-} wasmos_dep_record_t;
-
-/* Capability-request record, followed immediately by name_len raw name bytes
- * with no terminator. The name must be one capability_name_supported() accepts,
- * and flags is required to be 0 on the positional command line. */
-typedef struct __attribute__((packed)) {
-    uint32_t name_len;
-    uint32_t flags;
-} wasmos_cap_request_t;
-
-/* Memory-hint record. kind is a MEM_HINT_* value and min_pages a count of 4 KiB
- * pages, which the launcher multiplies out into a byte size. The parser reads
- * min_pages only; max_pages is written as 0 and ignored. A hint of 0 pages means
- * "unspecified" and the launcher substitutes its own 64 KiB default, so it does
- * not request a zero-sized stack or heap. */
-typedef struct __attribute__((packed)) {
-    uint32_t kind;
-    uint32_t min_pages;
-    uint32_t max_pages;
-} wasmos_mem_hint_t;
 
 static int capability_name_supported(const char* name) {
     if (!name) {
@@ -203,19 +60,19 @@ static int subsystem_tag_valid(const char* tag) {
         return 0;
     }
     for (; tag[len] != '\0'; ++len) {
-        if (len >= SUBSYSTEM_TAG_LEN || !subsystem_tag_has_valid_char(tag[len])) {
+        if (len >= WASMOS_APP_SUBSYSTEM_TAG_LEN || !subsystem_tag_has_valid_char(tag[len])) {
             return 0;
         }
     }
-    return len > 0 && len <= SUBSYSTEM_TAG_LEN;
+    return len > 0 && len <= WASMOS_APP_SUBSYSTEM_TAG_LEN;
 }
 
-static void subsystem_tag_copy(char dst[SUBSYSTEM_TAG_LEN], const char* src) {
-    memset(dst, 0, SUBSYSTEM_TAG_LEN);
+static void subsystem_tag_copy(char dst[WASMOS_APP_SUBSYSTEM_TAG_LEN], const char* src) {
+    memset(dst, 0, WASMOS_APP_SUBSYSTEM_TAG_LEN);
     if (!src) {
         return;
     }
-    for (size_t i = 0; i < SUBSYSTEM_TAG_LEN && src[i] != '\0'; ++i) {
+    for (size_t i = 0; i < WASMOS_APP_SUBSYSTEM_TAG_LEN && src[i] != '\0'; ++i) {
         dst[i] = src[i];
     }
 }
@@ -241,7 +98,7 @@ typedef struct {
 typedef struct {
     uint8_t strength; /* DEP_* */
     uint8_t kind;     /* DEP_KIND_* */
-    char name[DEP_NAME_MAX + 1];
+    char name[WASMOS_APP_DEP_NAME_MAX + 1];
 } manifest_dep_t;
 
 /* Parsed form of a linker manifest: the packer's whole input apart from the
@@ -254,13 +111,14 @@ typedef struct {
     char name[64];
     char entry[64];
     char kind[16];
-    char subsystem[SUBSYSTEM_TAG_LEN + 1];
+    char subsystem[WASMOS_APP_SUBSYSTEM_TAG_LEN + 1];
     uint8_t native;
     uint8_t storage_bootstrap;
     uint8_t wants_tty;
+    uint8_t wants_gui;
     uint32_t stack_pages;
     uint32_t heap_pages;
-    manifest_dep_t deps[MAX_DEPS];
+    manifest_dep_t deps[WASMOS_APP_MAX_DEPS];
     uint32_t dep_count;
     manifest_cap_t caps[8];
     uint32_t cap_count;
@@ -332,9 +190,9 @@ static void strip_quotes(char* s) {
 /* Parse one [deps] value, a single-line array of double-quoted strings such as
  * ["fs.vfs", "class:block"], appending each entry to out->deps with `strength`.
  * A "class:" prefix makes the entry a class; anything else is a service name.
- * Names use [a-z0-9._-] and must fit their kind's limit (DEP_NAME_MAX /
- * DEP_CLASS_MAX). Returns 0, or -1 with a message on stderr for a malformed
- * array, an invalid or duplicate entry, or more than MAX_DEPS entries in total. */
+ * Names use [a-z0-9._-] and must fit their kind's limit (WASMOS_APP_DEP_NAME_MAX /
+ * WASMOS_APP_DEP_CLASS_MAX). Returns 0, or -1 with a message on stderr for a malformed
+ * array, an invalid or duplicate entry, or more than WASMOS_APP_MAX_DEPS entries in total. */
 static int parse_dep_list(const char* path, const char* val, uint8_t strength,
                           linker_manifest_t* out) {
     const char* p = val;
@@ -368,11 +226,11 @@ static int parse_dep_list(const char* path, const char* val, uint8_t strength,
         }
         size_t len = (size_t)(p - start);
         p++;
-        uint8_t kind = DEP_KIND_NAME;
-        size_t max_len = DEP_NAME_MAX;
+        uint8_t kind = WASMOS_APP_DEP_KIND_NAME;
+        size_t max_len = WASMOS_APP_DEP_NAME_MAX;
         if (len > 6 && strncmp(start, "class:", 6) == 0) {
-            kind = DEP_KIND_CLASS;
-            max_len = DEP_CLASS_MAX;
+            kind = WASMOS_APP_DEP_KIND_CLASS;
+            max_len = WASMOS_APP_DEP_CLASS_MAX;
             start += 6;
             len -= 6;
         }
@@ -405,8 +263,8 @@ static int parse_dep_list(const char* path, const char* val, uint8_t strength,
                 return -1;
             }
         }
-        if (out->dep_count >= MAX_DEPS) {
-            fprintf(stderr, "%s: more than %u [deps] entries\n", path, MAX_DEPS);
+        if (out->dep_count >= WASMOS_APP_MAX_DEPS) {
+            fprintf(stderr, "%s: more than %u [deps] entries\n", path, WASMOS_APP_MAX_DEPS);
             return -1;
         }
         manifest_dep_t* d = &out->deps[out->dep_count++];
@@ -444,7 +302,7 @@ static int parse_dep_list(const char* path, const char* val, uint8_t strength,
  *
  * Returns 0 on success, -1 on any failure: unreadable file, a malformed numeric
  * or boolean value, an unknown region kind, a table exceeding its capacity (8
- * capabilities, WASMOS_APP_MAX_REGIONS regions, MAX_DEPS dependencies), an
+ * capabilities, WASMOS_APP_MAX_REGIONS regions, WASMOS_APP_MAX_DEPS dependencies), an
  * invalid [deps] entry, an [ipc] table, a missing name or entry, or an
  * invalid subsystem tag. *out is fully overwritten either way and holds partial data on
  * failure. */
@@ -465,7 +323,8 @@ static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
         SEC_DEPS,
         SEC_LINK,
         SEC_CAP,
-        SEC_REGION
+        SEC_REGION,
+        SEC_APP
     } sec = SEC_NONE;
     int region_idx = -1;
     int cap_idx = -1;
@@ -511,6 +370,14 @@ static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
             sec = SEC_LINK;
             continue;
         }
+        /* The app tables ([app], [[app.document]], [[app.launcher]]) are the
+         * app manifest, read by wap_assets_build (make_wasmos_app_manifest.c);
+         * their keys are skipped here. */
+        if (strcmp(s, "[app]") == 0 || strncmp(s, "[app.", 5) == 0 ||
+            strncmp(s, "[[app.", 6) == 0) {
+            sec = SEC_APP;
+            continue;
+        }
         if (strcmp(s, "[[capabilities]]") == 0) {
             sec = SEC_CAP;
             if (out->cap_count >= 8) {
@@ -534,6 +401,9 @@ static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
             out->regions[region_idx].last = 0;
             continue;
         }
+        if (sec == SEC_APP) {
+            continue;
+        }
         char* eq = strchr(s, '=');
         if (!eq) {
             continue;
@@ -544,11 +414,11 @@ static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
         if (sec == SEC_DEPS) {
             uint8_t strength = 0;
             if (strcmp(key, "needs") == 0) {
-                strength = DEP_NEEDS;
+                strength = WASMOS_APP_DEP_NEEDS;
             } else if (strcmp(key, "wants") == 0) {
-                strength = DEP_WANTS;
+                strength = WASMOS_APP_DEP_WANTS;
             } else if (strcmp(key, "provides") == 0) {
-                strength = DEP_PROVIDES;
+                strength = WASMOS_APP_DEP_PROVIDES;
             } else {
                 fprintf(stderr, "%s: unknown [deps] key '%s'\n", path, key);
                 fclose(f);
@@ -583,6 +453,11 @@ static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
                 }
             } else if (strcmp(key, "wants_tty") == 0) {
                 if (manifest_parse_bool(val, &out->wants_tty) != 0) {
+                    fclose(f);
+                    return -1;
+                }
+            } else if (strcmp(key, "wants_gui") == 0) {
+                if (manifest_parse_bool(val, &out->wants_gui) != 0) {
                     fclose(f);
                     return -1;
                 }
@@ -669,7 +544,7 @@ typedef struct {
 static int dep_provides(const linker_manifest_t* m, const manifest_dep_t* need) {
     for (uint32_t i = 0; i < m->dep_count; ++i) {
         const manifest_dep_t* d = &m->deps[i];
-        if (d->strength == DEP_PROVIDES && d->kind == need->kind &&
+        if (d->strength == WASMOS_APP_DEP_PROVIDES && d->kind == need->kind &&
             strcmp(d->name, need->name) == 0) {
             return 1;
         }
@@ -686,7 +561,7 @@ static int dep_walk(dep_unit_t* units, size_t count, size_t u, size_t* path, siz
     const linker_manifest_t* m = &units[u].manifest;
     for (uint32_t i = 0; i < m->dep_count; ++i) {
         const manifest_dep_t* need = &m->deps[i];
-        if (need->strength != DEP_NEEDS) {
+        if (need->strength != WASMOS_APP_DEP_NEEDS) {
             continue;
         }
         for (size_t v = 0; v < count; ++v) {
@@ -705,7 +580,7 @@ static int dep_walk(dep_unit_t* units, size_t count, size_t u, size_t* path, siz
                 fprintf(stderr,
                         " %s (closed by '%s%s' in %s)\n",
                         units[v].manifest.name,
-                        need->kind == DEP_KIND_CLASS ? "class:" : "",
+                        need->kind == WASMOS_APP_DEP_KIND_CLASS ? "class:" : "",
                         need->name,
                         units[u].path);
                 return 1;
@@ -750,7 +625,7 @@ static int check_deps(int count, char** paths) {
     for (int i = 0; rc == 0 && i < count; ++i) {
         const linker_manifest_t* m = &units[i].manifest;
         for (uint32_t d = 0; d < m->dep_count; ++d) {
-            if (m->deps[d].strength != DEP_NEEDS) {
+            if (m->deps[d].strength != WASMOS_APP_DEP_NEEDS) {
                 continue;
             }
             int found = 0;
@@ -761,7 +636,7 @@ static int check_deps(int count, char** paths) {
                 fprintf(stderr,
                         "note: %s needs '%s%s', which no checked manifest provides\n",
                         m->name,
-                        m->deps[d].kind == DEP_KIND_CLASS ? "class:" : "",
+                        m->deps[d].kind == WASMOS_APP_DEP_KIND_CLASS ? "class:" : "",
                         m->deps[d].name);
             }
         }
@@ -776,25 +651,6 @@ static int check_deps(int count, char** paths) {
     return rc;
 }
 
-/* One AOT table record, byte-identical to wasmos_app_compiled_record_t in
- * src/kernel/wasmos_app.c: the ELF e_machine of the binary's code, its byte
- * length, and the host-call table it was compiled against. The kernel uses a
- * binary only on the architecture its tag names, so a package can carry one per
- * architecture and stay runnable on each, and only when the table tag is its
- * own: an AOT binary rebinds imports by position in that table. The tag is the
- * one warp_aot recorded beside the binary (`<path>.abi`, read_abi_sidecar) --
- * the table it was compiled against, whichever tree's tool compiled it. */
-typedef struct __attribute__((packed)) {
-    uint16_t machine;
-    uint16_t reserved;
-    uint32_t size;
-    uint32_t hostcall_abi;
-} wasmos_compiled_record_t;
-
-/* Load one `--compiled <arch>=<path>` argument: `arch` is x86_64 or aarch64.
- * Fills *rec and hands the bytes to *data (malloc'd, the caller frees). Returns
- * 0, or -1 after a message for an unknown architecture, an unreadable or empty
- * file, or a file over 4 GiB. */
 /* Read the host-call table tag warp_aot wrote next to a .warpbin, `<path>.abi`:
  * one non-zero 32-bit value (C syntax, "0x..." as warp_aot writes it). The tag
  * is the compiler's, never this packer's: a .warpbin compiled by another tree's
@@ -829,7 +685,11 @@ static int read_abi_sidecar(const char* path, uint32_t* out) {
     return 0;
 }
 
-static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t** data) {
+/* Load one `--compiled <arch>=<path>` argument: `arch` is x86_64 or aarch64.
+ * Fills *rec and hands the bytes to *data (malloc'd, the caller frees). Returns
+ * 0, or -1 after a message for an unknown architecture, an unreadable or empty
+ * file, or a file over 4 GiB. */
+static int load_compiled(const char* arg, wasmos_app_compiled_record_t* rec, uint8_t** data) {
     const char* eq = strchr(arg, '=');
     if (!eq) {
         fprintf(stderr, "--compiled wants <arch>=<path>: %s\n", arg);
@@ -846,9 +706,11 @@ static int load_compiled(const char* arg, wasmos_compiled_record_t* rec, uint8_t
     }
     rec->reserved = 0;
     const char* path = eq + 1;
-    if (read_abi_sidecar(path, &rec->hostcall_abi) != 0) {
+    uint32_t hostcall_abi = 0;
+    if (read_abi_sidecar(path, &hostcall_abi) != 0) {
         return -1;
     }
+    rec->hostcall_abi = hostcall_abi;
     FILE* cf = fopen(path, "rb");
     if (!cf) {
         perror(path);
@@ -937,15 +799,15 @@ static void ed25519_spki(const uint8_t pub[PUBKEY_LEN], uint8_t der[44]) {
     memcpy(der + sizeof(ED25519_SPKI_PREFIX), pub, PUBKEY_LEN);
 }
 
-/* A key's id: the first SIG_KEY_ID_LEN bytes of BLAKE2b-256 over its DER
+/* A key's id: the first WASMOS_APP_SIG_KEY_ID_LEN bytes of BLAKE2b-256 over its DER
  * SubjectPublicKeyInfo, the form the keyring reads it in from PEM. */
-static void der_key_id(const uint8_t* der, uint32_t len, uint8_t id[SIG_KEY_ID_LEN]) {
+static void der_key_id(const uint8_t* der, uint32_t len, uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
     uint8_t hash[32];
     crypto_blake2b(hash, sizeof(hash), der, len);
-    memcpy(id, hash, SIG_KEY_ID_LEN);
+    memcpy(id, hash, WASMOS_APP_SIG_KEY_ID_LEN);
 }
 
-static void ed25519_key_id(const uint8_t pub[PUBKEY_LEN], uint8_t id[SIG_KEY_ID_LEN]) {
+static void ed25519_key_id(const uint8_t pub[PUBKEY_LEN], uint8_t id[WASMOS_APP_SIG_KEY_ID_LEN]) {
     uint8_t der[44];
     ed25519_spki(pub, der);
     der_key_id(der, sizeof(der), id);
@@ -987,9 +849,9 @@ static int sign_package(const char* path, const char* seed_path) {
         return -1;
     }
     uint8_t record[SIG_RECORD_ED25519_LEN];
-    put_sig_head(record, SIG_ALG_ED25519, SIGNATURE_LEN);
+    put_sig_head(record, WASMOS_APP_SIG_ALG_ED25519, SIGNATURE_LEN);
     ed25519_key_id(pub, record + 4);
-    crypto_ed25519_sign(record + SIG_HEAD_LEN, secret, data, (size_t)size);
+    crypto_ed25519_sign(record + WASMOS_APP_SIG_HEAD_LEN, secret, data, (size_t)size);
     crypto_wipe(secret, sizeof(secret));
     free(data);
     f = fopen(path, "ab");
@@ -1114,6 +976,24 @@ int main(int argc, char** argv) {
     if (argc == 4 && strcmp(argv[1], "--rsa-pubkey-pem") == 0) {
         return rsa_pubkey_pem(argv[2], argv[3]) == 0 ? 0 : 1;
     }
+    if (argc == 4 && strcmp(argv[1], "--print-app-manifest") == 0) {
+        /* The app.manifest CBOR a package built from this manifest carries,
+         * for tests and inspection. */
+        uint8_t* cbor = NULL;
+        size_t len = 0;
+        int rc = wap_app_manifest_encode(argv[2], &cbor, &len);
+        if (rc != 0) {
+            if (rc == 1) {
+                fprintf(stderr, "%s: no [app] table\n", argv[2]);
+            }
+            return 1;
+        }
+        FILE* f = fopen(argv[3], "wb");
+        int ok = f && fwrite(cbor, 1, len, f) == len;
+        ok &= f && fclose(f) == 0;
+        free(cbor);
+        return ok ? 0 : 1;
+    }
     if (argc >= 2 && strcmp(argv[1], "--check-deps") == 0) {
         return check_deps(argc - 2, argv + 2);
     }
@@ -1121,7 +1001,7 @@ int main(int argc, char** argv) {
         const char* manifest_path = argv[2];
         const char* in_path = NULL;
         const char* out_path = NULL;
-        const char* compiled_arg[MAX_COMPILED];
+        const char* compiled_arg[WASMOS_APP_MAX_COMPILED];
         uint32_t compiled_count = 0;
         const char* sign_seed_path = NULL;
         const char* sign_rsa_path = NULL;
@@ -1135,8 +1015,8 @@ int main(int argc, char** argv) {
             } else if (strcmp(argv[i], "--out") == 0) {
                 out_path = argv[i + 1];
             } else if (strcmp(argv[i], "--compiled") == 0) {
-                if (compiled_count >= MAX_COMPILED) {
-                    fprintf(stderr, "more than %u --compiled binaries\n", MAX_COMPILED);
+                if (compiled_count >= WASMOS_APP_MAX_COMPILED) {
+                    fprintf(stderr, "more than %u --compiled binaries\n", WASMOS_APP_MAX_COMPILED);
                     return 1;
                 }
                 compiled_arg[compiled_count++] = argv[i + 1];
@@ -1173,17 +1053,19 @@ int main(int argc, char** argv) {
         }
         uint32_t flags = 0;
         if (strcmp(lm.kind, "driver") == 0)
-            flags |= FLAG_DRIVER;
+            flags |= WASMOS_APP_FLAG_DRIVER;
         else if (strcmp(lm.kind, "service") == 0)
-            flags |= FLAG_SERVICE;
+            flags |= WASMOS_APP_FLAG_SERVICE;
         else
-            flags |= FLAG_APP;
+            flags |= WASMOS_APP_FLAG_APP;
         if (lm.native)
-            flags |= (1u << 4);
+            flags |= WASMOS_APP_FLAG_NATIVE;
         if (lm.storage_bootstrap)
-            flags |= (1u << 5);
+            flags |= WASMOS_APP_FLAG_STORAGE_BOOTSTRAP;
         if (lm.wants_tty)
-            flags |= (1u << 6);
+            flags |= WASMOS_APP_FLAG_WANTS_TTY;
+        if (lm.wants_gui)
+            flags |= WASMOS_APP_FLAG_WANTS_GUI;
 
         uint32_t cap_count = lm.cap_count;
         const char* cap_names[8];
@@ -1233,8 +1115,8 @@ int main(int argc, char** argv) {
         fclose(in);
 
         /* The WARP AOT binaries, one per architecture. */
-        uint8_t* compiled_data[MAX_COMPILED] = {0};
-        wasmos_compiled_record_t compiled_rec[MAX_COMPILED];
+        uint8_t* compiled_data[WASMOS_APP_MAX_COMPILED] = {0};
+        wasmos_app_compiled_record_t compiled_rec[WASMOS_APP_MAX_COMPILED];
         for (uint32_t i = 0; i < compiled_count; ++i) {
             if (load_compiled(compiled_arg[i], &compiled_rec[i], &compiled_data[i]) != 0) {
                 free_compiled(compiled_data, compiled_count);
@@ -1256,9 +1138,17 @@ int main(int argc, char** argv) {
             }
         }
 
+        wap_assets_t assets;
+        if (wap_assets_build(manifest_path, &assets) != 0) {
+            free_compiled(compiled_data, compiled_count);
+            free(wasm);
+            return 1;
+        }
+
         FILE* outf = fopen(out_path, "wb");
         if (!outf) {
             perror("open output");
+            wap_assets_free(&assets);
             free_compiled(compiled_data, compiled_count);
             free(wasm);
             return 1;
@@ -1267,8 +1157,8 @@ int main(int argc, char** argv) {
         /* Zero-initialised so a header field added later cannot reach the package
          * as stack garbage on a path that forgets to assign it. */
         wasmos_app_header_t hdr = {0};
-        memcpy(hdr.magic, MAGIC, 8);
-        hdr.version = VERSION;
+        memcpy(hdr.magic, WASMOS_APP_MAGIC, 8);
+        hdr.version = WASMOS_APP_VERSION;
         hdr.header_size = sizeof(hdr);
         hdr.flags = flags;
         hdr.name_len = (uint32_t)strlen(lm.name);
@@ -1280,28 +1170,44 @@ int main(int argc, char** argv) {
         hdr.compiled_count = compiled_count;
         subsystem_tag_copy(hdr.subsystem_tag, lm.subsystem);
         hdr.region_count = lm.region_count;
+        hdr.asset_count = assets.count;
+        hdr.asset_size = assets.size;
+        if (assets.count != 0u) {
+            /* Where the mem hints end: every section before the asset table. */
+            uint32_t at = (uint32_t)sizeof(hdr) + hdr.name_len + hdr.entry_len;
+            for (uint32_t i = 0; i < lm.dep_count; ++i) {
+                at += (uint32_t)sizeof(wasmos_app_dep_record_t) + (uint32_t)strlen(lm.deps[i].name);
+            }
+            for (uint32_t i = 0; i < cap_count; ++i) {
+                at += (uint32_t)sizeof(wasmos_cap_request_t) + caps[i].name_len;
+            }
+            at += lm.region_count * (uint32_t)sizeof(wasmos_app_region_t);
+            at += hdr.mem_hint_count * (uint32_t)sizeof(wasmos_mem_hint_t);
+            hdr.asset_offset = at;
+        }
         hdr.signature_size = sign_seed_path ? SIG_RECORD_ED25519_LEN : 0u;
         if (sign_rsa_path) {
             int rsa_len = rsa_signature_len(sign_rsa_path);
             if (rsa_len < 0) {
                 fclose(outf);
                 (void)remove(out_path);
+                wap_assets_free(&assets);
                 free_compiled(compiled_data, compiled_count);
                 free(wasm);
                 return 1;
             }
-            hdr.signature_size = SIG_HEAD_LEN + (uint32_t)rsa_len;
+            hdr.signature_size = WASMOS_APP_SIG_HEAD_LEN + (uint32_t)rsa_len;
         }
 
-        wasmos_mem_hint_t stack_hint = {MEM_HINT_STACK, lm.stack_pages, 0};
-        wasmos_mem_hint_t heap_hint = {MEM_HINT_HEAP, lm.heap_pages, 0};
+        wasmos_mem_hint_t stack_hint = {WASMOS_APP_MEM_HINT_STACK, lm.stack_pages, 0};
+        wasmos_mem_hint_t heap_hint = {WASMOS_APP_MEM_HINT_HEAP, lm.heap_pages, 0};
 
         int ok = 1;
         ok &= fwrite(&hdr, sizeof(hdr), 1, outf) == 1;
         ok &= fwrite(lm.name, 1, hdr.name_len, outf) == hdr.name_len;
         ok &= fwrite(lm.entry, 1, hdr.entry_len, outf) == hdr.entry_len;
         for (uint32_t i = 0; i < lm.dep_count; ++i) {
-            wasmos_dep_record_t rec;
+            wasmos_app_dep_record_t rec;
             rec.strength = lm.deps[i].strength;
             rec.kind = lm.deps[i].kind;
             rec.name_len = (uint16_t)strlen(lm.deps[i].name);
@@ -1313,7 +1219,7 @@ int main(int argc, char** argv) {
             ok &= fwrite(cap_names[i], 1, caps[i].name_len, outf) == caps[i].name_len;
         }
         for (uint32_t i = 0; i < lm.region_count; ++i) {
-            wasmos_region_entry_t region_entry;
+            wasmos_app_region_t region_entry;
             region_entry.kind = lm.regions[i].kind;
             region_entry.bar_index = lm.regions[i].bar_index;
             region_entry.first = lm.regions[i].first;
@@ -1322,6 +1228,11 @@ int main(int argc, char** argv) {
         }
         ok &= fwrite(&stack_hint, sizeof(stack_hint), 1, outf) == 1;
         ok &= fwrite(&heap_hint, sizeof(heap_hint), 1, outf) == 1;
+        if (assets.count != 0u) {
+            ok &= ftell(outf) == (long)hdr.asset_offset;
+            ok &= fwrite(assets.bytes, 1, assets.size, outf) == assets.size;
+        }
+        wap_assets_free(&assets);
         ok &= fwrite(wasm, 1, (size_t)in_size, outf) == (size_t)in_size;
         for (uint32_t i = 0; i < compiled_count; ++i) {
             ok &= fwrite(&compiled_rec[i], sizeof(compiled_rec[i]), 1, outf) == 1;
@@ -1354,7 +1265,9 @@ int main(int argc, char** argv) {
                 "       %s --pubkey-pem <seed.hex> <out.pem>\n"
                 "       %s --genkey-rsa <bits> <out.pem>\n"
                 "       %s --rsa-pubkey-pem <key.pem> <out.pem>\n"
-                "       %s --check-deps <manifest>...\n",
+                "       %s --check-deps <manifest>...\n"
+                "       %s --print-app-manifest <manifest> <out.cbor>\n",
+                argv[0],
                 argv[0],
                 argv[0],
                 argv[0],
@@ -1468,8 +1381,8 @@ int main(int argc, char** argv) {
 
     /* Zero-initialised: see the manifest path's note. */
     wasmos_app_header_t hdr = {0};
-    memcpy(hdr.magic, MAGIC, 8);
-    hdr.version = VERSION;
+    memcpy(hdr.magic, WASMOS_APP_MAGIC, 8);
+    hdr.version = WASMOS_APP_VERSION;
     hdr.header_size = sizeof(hdr);
     hdr.flags = flags;
     hdr.name_len = (uint32_t)strlen(name);
@@ -1479,7 +1392,8 @@ int main(int argc, char** argv) {
     hdr.cap_count = cap_count;
     hdr.mem_hint_count = 2;
     hdr.compiled_count = 0; /* positional path emits no AOT binary; use --manifest --compiled */
-    subsystem_tag_copy(hdr.subsystem_tag, (flags & (1u << 4)) != 0 ? "NATIVE" : "WASM");
+    subsystem_tag_copy(hdr.subsystem_tag,
+                       (flags & WASMOS_APP_FLAG_NATIVE) != 0 ? "NATIVE" : "WASM");
     /* No regions without a manifest: declaring a register window needs the
      * [[regions]] table, so this path emits none.  The count must still be
      * written, because the parser consumes exactly this many region entries
@@ -1487,8 +1401,8 @@ int main(int argc, char** argv) {
      * the wrong offset. */
     hdr.region_count = 0;
 
-    wasmos_mem_hint_t stack_hint = {MEM_HINT_STACK, stack_pages, 0};
-    wasmos_mem_hint_t heap_hint = {MEM_HINT_HEAP, heap_pages, 0};
+    wasmos_mem_hint_t stack_hint = {WASMOS_APP_MEM_HINT_STACK, stack_pages, 0};
+    wasmos_mem_hint_t heap_hint = {WASMOS_APP_MEM_HINT_HEAP, heap_pages, 0};
 
     int ok = 1;
     ok &= fwrite(&hdr, sizeof(hdr), 1, out) == 1;

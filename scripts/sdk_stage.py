@@ -114,6 +114,11 @@ def main() -> int:
     # Monocypher's headers, for apps linking -lmonocypher.
     copy(src / "libs/monocypher/src/monocypher.h", inc)
     copy(src / "libs/monocypher/src/optional/monocypher-ed25519.h", inc)
+    # TinyCBOR's public headers, for libsys's manifest reader and apps linking
+    # -ltinycbor, with the two its CMake would generate (src/shared/tinycbor).
+    copy(src / "libs/tinycbor/src/cbor.h", inc)
+    copy(src / "src/shared/tinycbor/tinycbor-export.h", inc)
+    copy(src / "src/shared/tinycbor/tinycbor-version.h", inc)
 
     for h in inc.rglob("*.h"):
         text = h.read_text()

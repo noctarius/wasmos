@@ -300,9 +300,11 @@ typedef struct {
 
 /* Memory the linked WASM runtime holds for `pid`, implemented by whichever
  * runtime the kernel is built with (wasm3/shim.c or warp/shim.cpp).
- * *out_linmem_bytes is the committed guest linear memory; *out_runtime_bytes is
- * every other kernel allocation the runtime made while bound to the pid (code,
- * module and instance state, compiler scratch).  Both are 0 for a pid the
+ * *out_linmem_bytes is the committed guest linear memory in its slot;
+ * *out_runtime_bytes is every other kernel allocation the runtime made while
+ * bound to the pid (executable code, module and instance state, compiler
+ * scratch -- and, for a WARP module running without a linmem slot, its linear
+ * memory).  Both are 0 for a pid the
  * runtime does not know.  Lock-free snapshot; may be stale on return. */
 void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* out_runtime_bytes);
 

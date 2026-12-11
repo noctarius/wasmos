@@ -2155,12 +2155,36 @@ static void s_stats_report_a_process_parked_in_a_wait_as_blocked(void) {
     CHECK(stats_for_pid(pid, &stats) == 0, "the parked process is enumerated");
     CHECK(stats.state == PROCESS_STATE_BLOCKED,
           "a process whose only thread waits on an event is reported blocked");
+    CHECK(stats.block_reason == PROCESS_BLOCK_EVENT, "with the event wait as its reason");
 
     /* Woken, not yet dispatched. */
     thread_set_state(main_thread->tid, THREAD_STATE_READY, THREAD_BLOCK_NONE);
     CHECK(stats_for_pid(pid, &stats) == 0, "the woken process is enumerated");
     CHECK(stats.state == PROCESS_STATE_READY,
           "a process whose only thread is runnable is reported ready");
+    CHECK(stats.block_reason == PROCESS_BLOCK_NONE, "and carries no block reason");
+
+    /* Several threads: one runnable beside a blocked one is ready, one
+     * dispatched beside either is running. */
+    uint32_t worker_tid = 0;
+    if (process_thread_spawn_worker_internal(pid, "ps-worker", sibling_worker, 0, &worker_tid) !=
+        0) {
+        CHECK(0, "spawned a second thread");
+    } else {
+        thread_t* worker = thread_get(worker_tid);
+        cpu_sched_remove_thread(worker);
+        thread_set_state(main_thread->tid, THREAD_STATE_BLOCKED, THREAD_BLOCK_EVENT);
+        thread_set_state(worker_tid, THREAD_STATE_READY, THREAD_BLOCK_NONE);
+        CHECK(stats_for_pid(pid, &stats) == 0 && stats.state == PROCESS_STATE_READY,
+              "a runnable thread beside a blocked one makes the process ready");
+        thread_set_state(worker_tid, THREAD_STATE_RUNNING, THREAD_BLOCK_NONE);
+        CHECK(stats_for_pid(pid, &stats) == 0 && stats.state == PROCESS_STATE_RUNNING,
+              "a dispatched thread makes the process running");
+        thread_set_state(main_thread->tid, THREAD_STATE_READY, THREAD_BLOCK_NONE);
+        CHECK(stats_for_pid(pid, &stats) == 0 && stats.state == PROCESS_STATE_RUNNING,
+              "running wins over a runnable sibling");
+        thread_set_state(worker_tid, THREAD_STATE_BLOCKED, THREAD_BLOCK_NONE);
+    }
 
     thread_set_state(main_thread->tid, THREAD_STATE_BLOCKED, THREAD_BLOCK_NONE);
     drop_transition_target(pid);

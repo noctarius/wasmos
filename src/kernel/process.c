@@ -3769,9 +3769,9 @@ int process_info_at_stats(uint32_t index, uint32_t* out_pid, uint32_t* out_paren
             wasm_runtime_mem_usage(proc->pid, &linmem, &runtime);
             out_stats->linmem_bytes = linmem;
             out_stats->thread_kstack_total_bytes = process_thread_kstack_total_bytes(proc);
-            /* TODO: the page-table frames of the process's address spaces and
-             * WARP's ring-3 entry pages are not counted; nothing tracks them per
-             * process. */
+            /* TODO(#511): the page-table frames of the process's address spaces
+             * and WARP's ring-3 entry pages are not counted; nothing tracks them
+             * per process. */
             out_stats->runtime_bytes = runtime + native_driver_heap_committed_bytes(proc->pid) +
                                        pm_app_image_bytes(proc->pid);
             out_stats->mem_total_bytes = out_stats->linmem_bytes +

@@ -376,10 +376,10 @@ linked feature documents for rationale and rollout plans.
   is derived from the threads, so a service parked in its receive loop reads
   `blk` rather than `run`. Memory is committed, per pid, on both runtimes:
   `linmem` (wasm3 slot pages, WARP slot pages -- committed on first access, not
-  on `memory.grow`), `kstack`, `kmem` (WARP allocator blocks charged to the pid
-  bound at allocation, the wasm3 arena, the package image PM copied, a native
-  image) and their sum `mem`; `ps --human` prints binary units. Page tables are
-  not counted. Pinned by `test_process_lifecycle` (state, plumbing) and
+  on `memory.grow`), `kstack`, `kmem` (WARP allocator blocks and paged memory
+  -- executable code included -- charged to the pid bound at allocation, the
+  wasm3 arena, the package image PM copied, a native image) and their sum
+  `mem`; `ps --human` prints binary units. Page tables are not counted (#511). Pinned by `test_process_lifecycle` (state, plumbing) and
   `tests/test_cli.py` (`linmem_hold` reads `blk` with its committed MiB).
 - A package is read for a spawn by a deferred path job, not a blocking read:
   `PROC_IPC_SPAWN_PATH`, `_PATH_SYNC`, a path-named `_WATCHED` and

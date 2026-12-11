@@ -78,8 +78,18 @@ extern "C" void container_free(void* ptr) {
     std::free(ptr);
 }
 
+/* A second, non-wrapping range above the window, for a case that frees by address
+ * and must not meet an entry an earlier case left at a wrapped-around address (the
+ * kernel's allocator never hands out a range that is still tracked). */
+constexpr uint64_t kFreshBase = kPhysBase + kPhysWindow;
+std::atomic<bool> g_fresh_range{false};
+std::atomic<uint64_t> g_next_fresh{0};
+
 extern "C" uint64_t pfa_alloc_pages_above(uint64_t pages, uint64_t min_addr) {
     t_last_floor = min_addr;
+    if (g_fresh_range.load()) {
+        return kFreshBase + g_next_fresh.fetch_add(pages * kPage);
+    }
     return kPhysBase + (g_next_phys.fetch_add(pages * kPage) % kPhysWindow);
 }
 
@@ -126,6 +136,26 @@ extern "C" void klog_write(const char* s) {
     }
     if (s && std::strstr(s, "kmalloc not tracked")) {
         g_untracked_registers.fetch_add(1);
+    }
+}
+
+/* The per-pid books of warp/shim.cpp: a thread stands in for a CPU bound to
+ * pid t_bound_pid (0 = none), and each pid's charged bytes are a counter. */
+constexpr uint32_t kPids = kThreads + 1;
+thread_local uint32_t t_bound_pid = 0;
+std::atomic<int64_t> g_charged[kPids];
+
+extern "C" uint32_t warp_mem_charge_bound(uint64_t bytes) {
+    if (t_bound_pid == 0) {
+        return 0;
+    }
+    g_charged[t_bound_pid].fetch_add((int64_t)bytes);
+    return t_bound_pid;
+}
+
+extern "C" void warp_mem_discharge(uint32_t pid, uint64_t bytes) {
+    if (pid != 0) {
+        g_charged[pid].fetch_sub((int64_t)bytes);
     }
 }
 
@@ -492,6 +522,57 @@ static void test_every_live_root_keeps_its_own_state(void) {
     }
 }
 
+static void charging_allocator(int index, std::atomic<int>* failures) {
+    const uint32_t pid = (uint32_t)index + 1u;
+    t_bound_pid = pid;
+    for (int i = 0; i < kIterations / 8; ++i) {
+        const uint64_t pages = 1u + (uint64_t)(i % 3);
+        uint8_t* code = vb::MemUtils::mapRXMemory(pages * kPage - 100u, -1);
+        void* data = vb::MemUtils::allocVirtualMemory(kPage);
+        /* Only this thread charges its pid, so the books are exact mid-life. */
+        if (g_charged[pid].load() != (int64_t)((pages + 1u) * kPage)) {
+            failures->fetch_add(1);
+        }
+        t_bound_pid = 0; /* freed while bound to nobody: still the owner's */
+        vb::MemUtils::freePagedMemory(code, pages * kPage);
+        vb::MemUtils::freeVirtualMemory(data, kPage);
+        t_bound_pid = pid;
+    }
+    t_bound_pid = 0;
+}
+
+/* Regression: #508 (review of #510) -- WARP's executable code is copied into
+ * memory from alloc_paged_in_zone, which never passed the allocator that charges
+ * a pid, so `ps` left a module's code -- often its largest allocation -- off its
+ * books. Every paged allocation must be charged to the pid bound when it was made,
+ * at whole pages, and its free must discharge that same pid whichever CPU, bound
+ * to whatever, frees it; otherwise the totals drift with every alloc/free. */
+static void test_paged_memory_is_charged_to_the_bound_pid(void) {
+    std::atomic<int> failures{0};
+    for (auto& c : g_charged) {
+        c.store(0);
+    }
+    g_fresh_range.store(true);
+    run_threads(charging_allocator, &failures);
+    g_fresh_range.store(false);
+    for (uint32_t pid = 0; pid < kPids; ++pid) {
+        if (g_charged[pid].load() != 0) {
+            std::fprintf(stderr,
+                         "paged charge: pid %u left %lld bytes on its books\n",
+                         (unsigned)pid,
+                         (long long)g_charged[pid].load());
+            std::abort();
+        }
+    }
+    if (failures.load() != 0) {
+        std::fprintf(stderr,
+                     "paged charge: %d of %d live checks saw the wrong total\n",
+                     failures.load(),
+                     kThreads * (kIterations / 8));
+        std::abort();
+    }
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         WASMOS_TEST_CASE(test_concurrent_allocations_stay_resolvable),
@@ -503,6 +584,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_reused_root_value_is_published_in_full),
         WASMOS_TEST_CASE(test_a_released_slot_is_published_in_full),
         WASMOS_TEST_CASE(test_every_live_root_keeps_its_own_state),
+        WASMOS_TEST_CASE(test_paged_memory_is_charged_to_the_bound_pid),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     std::printf("test_warp_mem_tracking: ok\n");

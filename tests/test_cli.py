@@ -169,14 +169,15 @@ class CliIntegrationTests(unittest.TestCase):
         )
 
     def _spawn_holder(self) -> None:
-        if getattr(type(self), "_holder_started", False):
+        """One linmem_hold per QEMU session, whichever case asks first."""
+        if getattr(self.session, "ps_holder_started", False):
             return
         start = self.session.send_command("spawn linmem_hold", timeout_s=20)
         if not self.session.expect_from(start, b"linmem-hold: holding", timeout_s=20):
             self.fail(
                 f"linmem_hold did not start.\n--- tail ---\n{self.session.tail()}\n"
             )
-        type(self)._holder_started = True
+        self.session.ps_holder_started = True
 
     def test_ps_reports_a_waiting_holders_memory(self):
         """Regression: #508 -- ps reported every process as running and no

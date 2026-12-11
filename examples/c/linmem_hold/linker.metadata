@@ -7,8 +7,7 @@ kind = "app"
 native = false
 
 [link]
-# One page to start, room for the 1 MiB (16 pages) the fixture grows by.
-initial_memory = 65536
+# Room for the 1 MiB (16 pages) the fixture grows by, above the default one page.
 max_memory = 2097152
 
 [resources]

@@ -6,7 +6,8 @@
 // Memory columns: linmem is the guest linear memory the runtime committed,
 // kstack the kernel stacks of the process's threads, kmem every other kernel
 // allocation held for it (the runtime's code and module state, its package
-// image, a native driver's image), and mem the sum of the three.
+// image, a native driver's image; for a WARP module running without a
+// linear-memory slot, its linear memory too), and mem the sum of the three.
 // Every process the kernel counts is reported: the tables are sized from
 // proc_count() at run time, and output goes out in buffer-sized chunks.
 const std = @import("std");

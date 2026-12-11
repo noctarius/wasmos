@@ -62,15 +62,16 @@ static void warp_kfree(void*);
  *   the slot), routed from BOTH warp_kfree(is_pages==2) and the reap hook. */
 static void* warp_linmem_move(uint32_t pid, void* old_ptr, size_t old_bytes, size_t size);
 /* Per-pid accounting of the allocator's blocks (defined after the per-pid config
- * table).  warp_charge records the pid bound to this CPU as the block's owner and
- * adds the block's footprint to that pid's total; warp_discharge takes it off
- * again.  A block allocated with no pid bound, or for a pid with no config, is
- * charged to nobody (owner_pid 0). */
+ * table).  warp_charge records `pid` as the block's owner and adds the block's
+ * footprint to that pid's total; warp_discharge takes it off again.  A block
+ * charged to pid 0, or to a pid with no config, is charged to nobody
+ * (owner_pid 0). */
 namespace {
 struct AllocHeader;
 }
-static void warp_charge(AllocHeader* hdr);
+static void warp_charge(AllocHeader* hdr, uint32_t pid);
 static void warp_discharge(AllocHeader* hdr);
+static void* warp_kmalloc_for(size_t size, uint32_t pid);
 static void* warp_linmem_grow(void* ptr, size_t size);
 static void warp_linmem_slot_free_pid(uint32_t pid);
 /* The VA-slot pool itself (reserve/commit/decommit) lives in the shared
@@ -253,7 +254,12 @@ static void warp_small_free(void* raw) {
 
 } // namespace
 
+/* A block charged to the pid bound to this CPU (warp_runtime_enter). */
 static void* warp_kmalloc(size_t const size) {
+    return warp_kmalloc_for(size, cpu_local()->wasm3_heap_bound_pid);
+}
+
+static void* warp_kmalloc_for(size_t const size, uint32_t const pid) {
     size_t total = sizeof(AllocHeader) + size;
 
     if (total <= kLargeThreshold) {
@@ -270,7 +276,7 @@ static void* warp_kmalloc(size_t const size) {
         hdr->capacity = kWarpSmallBlockSize - sizeof(AllocHeader);
         hdr->pages = 0;
         hdr->is_pages = 3;
-        warp_charge(hdr);
+        warp_charge(hdr, pid);
         return hdr + 1;
     } else {
         /* Large path: physical page allocator */
@@ -292,7 +298,7 @@ static void* warp_kmalloc(size_t const size) {
         hdr->capacity = pages * kPageSize - sizeof(AllocHeader);
         hdr->pages = pages;
         hdr->is_pages = 1;
-        warp_charge(hdr);
+        warp_charge(hdr, pid);
         return hdr + 1;
     }
 }
@@ -381,7 +387,10 @@ static void* warp_krealloc(void* const ptr, size_t const size) {
         }
     }
 
-    void* n = warp_kmalloc(target);
+    /* The grown block stays on the books of the pid the old one was charged to,
+     * whichever pid this CPU is bound to now. */
+    void* n = warp_kmalloc_for(
+        target, old_hdr->owner_pid != 0 ? old_hdr->owner_pid : cpu_local()->wasm3_heap_bound_pid);
     if (!n) {
         return nullptr;
     }
@@ -485,9 +494,10 @@ struct WarpPidConfig {
     /* Armed reservation (bytes) for the block's first grow, 0 when not armed;
      * written by warp_linmem_reserve_hint, taken by warp_linmem_reserve_claim. */
     uint64_t linmem_reserve_pending;
-    /* Bytes of allocator blocks charged to the pid (warp_charge): page-backed
-     * blocks at whole pages, small-pool blocks at their 256-byte stride.  Updated
-     * atomically -- a block is freed on whichever CPU drops it. */
+    /* Bytes charged to the pid: allocator blocks (warp_charge; page-backed blocks
+     * at whole pages, small-pool blocks at their 256-byte stride) and paged
+     * runtime memory such as executable code (warp_mem_charge_bound).  Read and
+     * written only under g_pid_config_lock. */
     uint64_t charged_bytes;
     uint8_t configured;
 };
@@ -530,40 +540,53 @@ static uint64_t warp_block_bytes(const AllocHeader* hdr) {
     return 0;
 }
 
-static void warp_charge(AllocHeader* hdr) {
-    hdr->owner_pid = 0;
-    uint32_t pid = cpu_local()->wasm3_heap_bound_pid;
+/* Add `bytes` to `pid`'s charged total; returns `pid`, or 0 when the pid has no
+ * config (the bytes are then charged to nobody).  The lookup and the update are
+ * one g_pid_config_lock section: the config node is freed by the pid's reap
+ * (warp_heap_release), which may run on another CPU while this one charges. */
+static uint32_t warp_charge_pid(uint32_t pid, uint64_t bytes) {
+    if (pid == 0) {
+        return 0;
+    }
+    ksync_spinlock_lock(&g_pid_config_lock);
+    WarpPidConfig* cfg = g_pid_config_map.bucket_count != 0
+                             ? static_cast<WarpPidConfig*>(hashmap_get(&g_pid_config_map, pid))
+                             : nullptr;
+    if (cfg) {
+        cfg->charged_bytes += bytes;
+    }
+    ksync_spinlock_unlock(&g_pid_config_lock);
+    return cfg ? pid : 0;
+}
+
+/* Take `bytes` off `pid`'s charged total, under the same lock.  A pid whose config
+ * is gone (the block outlived its process) is ignored.  Saturating:
+ * warp_heap_configure zeroes the total, so a block charged before a re-configure
+ * of the same pid must not wrap it below zero. */
+static void warp_discharge_pid(uint32_t pid, uint64_t bytes) {
     if (pid == 0) {
         return;
     }
-    WarpPidConfig* cfg = pid_config_get(pid);
-    if (!cfg) {
-        return;
+    ksync_spinlock_lock(&g_pid_config_lock);
+    WarpPidConfig* cfg = g_pid_config_map.bucket_count != 0
+                             ? static_cast<WarpPidConfig*>(hashmap_get(&g_pid_config_map, pid))
+                             : nullptr;
+    if (cfg) {
+        cfg->charged_bytes = cfg->charged_bytes > bytes ? cfg->charged_bytes - bytes : 0;
     }
-    __atomic_fetch_add(&cfg->charged_bytes, warp_block_bytes(hdr), __ATOMIC_RELAXED);
-    hdr->owner_pid = pid;
+    ksync_spinlock_unlock(&g_pid_config_lock);
 }
 
-/* A block that outlives its pid's config (freed after warp_heap_release) finds no
- * config and is dropped from the books with it. */
+static void warp_charge(AllocHeader* hdr, uint32_t pid) {
+    hdr->owner_pid = warp_charge_pid(pid, warp_block_bytes(hdr));
+}
+
 static void warp_discharge(AllocHeader* hdr) {
     if (hdr->is_pages == 2 || hdr->owner_pid == 0) {
         return;
     }
-    WarpPidConfig* cfg = pid_config_get(hdr->owner_pid);
+    warp_discharge_pid(hdr->owner_pid, warp_block_bytes(hdr));
     hdr->owner_pid = 0;
-    if (!cfg) {
-        return;
-    }
-    /* Saturating: warp_heap_configure zeroes the total, so a block charged before
-     * a re-configure of the same pid must not wrap it below zero. */
-    uint64_t bytes = warp_block_bytes(hdr);
-    uint64_t cur = __atomic_load_n(&cfg->charged_bytes, __ATOMIC_RELAXED);
-    uint64_t next = 0;
-    do {
-        next = cur > bytes ? cur - bytes : 0;
-    } while (!__atomic_compare_exchange_n(
-        &cfg->charged_bytes, &cur, next, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
 }
 
 /* ---- Dedicated-VA linmem slots ------------------------------------------- *
@@ -759,15 +782,34 @@ void warp_heap_release(uint32_t pid) {
 void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* out_runtime_bytes) {
     uint64_t linmem = 0;
     uint64_t runtime = 0;
-    WarpPidConfig* cfg = pid != 0 ? pid_config_get(pid) : nullptr;
+    /* Under the lock: `ps` asks about any pid, and that pid's reap frees its
+     * config node (warp_heap_release) on whichever CPU reaps it. */
+    ksync_spinlock_lock(&g_pid_config_lock);
+    WarpPidConfig* cfg = (pid != 0 && g_pid_config_map.bucket_count != 0)
+                             ? static_cast<WarpPidConfig*>(hashmap_get(&g_pid_config_map, pid))
+                             : nullptr;
     if (cfg && cfg->configured) {
         if (cfg->linmem_slot != LINMEM_SLOT_NONE) {
-            linmem = __atomic_load_n(&cfg->linmem_committed_pages, __ATOMIC_RELAXED) * kPageSize;
+            linmem = cfg->linmem_committed_pages * kPageSize;
         }
-        runtime = __atomic_load_n(&cfg->charged_bytes, __ATOMIC_RELAXED);
+        runtime = cfg->charged_bytes;
     }
+    ksync_spinlock_unlock(&g_pid_config_lock);
     *out_linmem_bytes = linmem;
     *out_runtime_bytes = runtime;
+}
+
+/* Charge `bytes` of paged runtime memory (warp/mem_utils_kernel.cpp: executable
+ * code, aligned and paged allocations) to the pid bound to this CPU.  Returns the
+ * pid charged, 0 for none; the caller records it and hands it back to
+ * warp_mem_discharge with the same byte count when the memory is freed.  Declared
+ * locally by warp/mem_utils_kernel.cpp; there is no shared header. */
+uint32_t warp_mem_charge_bound(uint64_t bytes) {
+    return warp_charge_pid(cpu_local()->wasm3_heap_bound_pid, bytes);
+}
+
+void warp_mem_discharge(uint32_t pid, uint64_t bytes) {
+    warp_discharge_pid(pid, bytes);
 }
 
 uint64_t warp_linmem_reserved_bytes(uint32_t pid) {

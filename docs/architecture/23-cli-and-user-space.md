@@ -195,8 +195,10 @@ no swap): `linmem` the guest linear memory the WASM runtime committed -- under
 WARP grown pages are committed on first access, so a `memory.grow` alone does
 not move it; `kstack` the kernel stacks of the process's threads; `kmem` every
 other kernel allocation held for it (the runtime's allocations made while bound
-to the pid, its package image, a native driver's image); `mem` the sum. Page
-tables are not counted.
+to the pid -- executable code, module state, compiler scratch -- its package
+image, a native driver's image; a WARP module running without a linear-memory
+slot shows its linear memory here); `mem` the sum. Page tables are not counted
+(#511).
 
 The `ps tree` view prints a DFS-ordered hierarchy with 2-space indentation per
 depth level; maximum depth is 16.

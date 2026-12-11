@@ -234,6 +234,7 @@
       "files": [
         "test_audio_decoders.py",
         "test_audio_playback.py",
+        "test_player.py",
         "test_midi_playback.py"
       ]
     },

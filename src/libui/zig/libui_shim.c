@@ -516,6 +516,10 @@ int32_t libui_zig_create_button(void* ctx) {
 /* A MENU_BAR outside a menu bar window is simply the toolkit's horizontal
  * container: children are placed left to right and their preferred_h is read as
  * a preferred WIDTH.  libui.zig exposes it under the name createRow. */
+int32_t libui_zig_create_row(void* ctx) {
+    return ui_component_create_row((ui_context_t*)ctx);
+}
+
 int32_t libui_zig_create_menu_bar(void* ctx) {
     return ui_component_create_menu_bar((ui_context_t*)ctx);
 }
@@ -730,6 +734,12 @@ void libui_zig_draw_text(void* ctx, const void* face, int32_t x, int32_t y, cons
 
 int32_t libui_zig_measure_text(void* ctx, const void* face, const char* text) {
     return ui_measure_text_in((ui_context_t*)ctx, (const ui_font_face_t*)face, text);
+}
+
+/* The compositor's id of the window, 0 until it exists: what a dialog of
+ * another process is made transient for (the file chooser's parent_window). */
+int32_t libui_zig_window_id(const void* ctx) {
+    return ((const ui_context_t*)ctx)->window_id;
 }
 
 /* Corner radius of a component's background and border (0: square). */

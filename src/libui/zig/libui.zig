@@ -72,6 +72,7 @@ extern fn libui_zig_create_panel(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_create_label(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_create_button(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_create_menu_bar(ctx: *anyopaque) callconv(.c) i32;
+extern fn libui_zig_create_row(ctx: *anyopaque) callconv(.c) i32;
 
 extern fn libui_zig_append_child(ctx: *anyopaque, parent_id: i32, child_id: i32) callconv(.c) void;
 extern fn libui_zig_set_text(ctx: *anyopaque, id: i32, text: [*:0]const u8) callconv(.c) void;
@@ -86,6 +87,7 @@ extern fn libui_zig_set_gap_px(ctx: *anyopaque, id: i32, px: i32) callconv(.c) v
 extern fn libui_zig_set_border_px(ctx: *anyopaque, id: i32, px: i32) callconv(.c) void;
 extern fn libui_zig_set_clickable(ctx: *anyopaque, id: i32, val: i32) callconv(.c) void;
 extern fn libui_zig_set_radius(ctx: *anyopaque, id: i32, radius: i32) callconv(.c) void;
+extern fn libui_zig_window_id(ctx: *const anyopaque) callconv(.c) i32;
 extern fn libui_zig_set_button_icon(ctx: *anyopaque, id: i32, icon: u32, size_px: i32, hover_bg: u32) callconv(.c) i32;
 
 extern fn libui_zig_create_list_view(ctx: *anyopaque) callconv(.c) i32;
@@ -442,6 +444,26 @@ pub const Context = struct {
         return libui_zig_set_default_focus(self.handle, id) == 0;
     }
 
+    /// Set component `id`'s preferred size, 0 included, which `style` cannot
+    /// write: the height in a panel, the WIDTH in a row, where 0 takes the
+    /// room the other children leave.
+    pub fn setPreferredSize(self: *Context, id: i32, size: i32) void {
+        libui_zig_set_preferred_h(self.handle, id, size);
+    }
+
+    /// Set component `id`'s border width, 0 included (`style` writes only a
+    /// non-zero one).
+    pub fn setBorderWidth(self: *Context, id: i32, px: i32) void {
+        libui_zig_set_border_px(self.handle, id, px);
+    }
+
+    /// The compositor's id of the window, 0 until it exists: what a dialog of
+    /// another process is made transient for (the file chooser's
+    /// parent_window).
+    pub fn windowId(self: *const Context) i32 {
+        return libui_zig_window_id(self.handle);
+    }
+
     /// A list of rows (LIST_VIEW): `listAppend` adds rows, `listStyleModern`
     /// gives it explorer's look, the select and activate callbacks report
     /// clicks.
@@ -517,6 +539,13 @@ pub const Context = struct {
     /// A button's icon (`Icon.*`) at `size_px` and its hover fill (0: none).
     pub fn setButtonIcon(self: *Context, id: i32, icon: u32, size_px: i32, hover_bg: u32) bool {
         return libui_zig_set_button_icon(self.handle, id, icon, size_px, hover_bg) == 0;
+    }
+
+    /// A ROW: children side by side at their preferred_h read as a WIDTH, the
+    /// last one taking what is left (libui_row.h).
+    pub fn createLayoutRow(self: *Context) Error!i32 {
+        const id = libui_zig_create_row(self.handle);
+        return if (id > 0) id else Error.CreateFailed;
     }
 
     /// A menu-bar component uses horizontal layout: children are placed side

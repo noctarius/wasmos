@@ -3,8 +3,8 @@
 //!
 //! Opens two windows of its own, A and B, and makes B transient for A: a
 //! window cannot be its own parent, and A cannot then be made transient for B
-//! (a cycle). While B is visible, focusing A gives the focus to B; once B is
-//! invisible, focusing A focuses A. Each step prints a `[test] window parent`
+//! (a cycle). While B is visible, focusing A gives the focus to B; hiding the
+//! focused B gives the focus back to A. Each step prints a `[test] window parent`
 //! marker; the last is `[test] window parent done`, or a `failed` line naming
 //! the step. Every request is a future awaited by one task; the focus events
 //! are heard by a handler on the same loop.
@@ -31,7 +31,6 @@ const State = enum {
     focus_child,
     child_focused,
     hidden,
-    focus_parent,
     parent_focused,
 };
 
@@ -156,22 +155,18 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         .child_focused => {
             if (g_focused != g_b) return fail("focusing A did not focus its child B", g_focused);
             say("[test] window parent child takes focus", .{});
+            armFocus();
             return gfx(op.GFX_IPC_SET_WINDOW_FLAGS, .{ g_b, GFX_WINDOW_FLAG_INVISIBLE, 0, 0 }, .hidden);
         },
         .hidden => {
             if (answer() != 0) return fail("hide B", answer());
-            armFocus();
-            return gfx(op.GFX_IPC_FOCUS_WINDOW, .{ g_a, 0, 0, 0 }, .focus_parent);
-        },
-        .focus_parent => {
-            if (answer() != 0) return fail("focus A again", answer());
             g_wait = &g_focus_future;
             g_state = .parent_focused;
             return co.TaskResult.yielded;
         },
         .parent_focused => {
-            if (g_focused != g_a) return fail("with B hidden, focusing A did not focus A", g_focused);
-            say("[test] window parent hidden child leaves focus", .{});
+            if (g_focused != g_a) return fail("hiding the focused B did not focus A", g_focused);
+            say("[test] window parent hidden child returns focus", .{});
             say("[test] window parent done", .{});
             return co.TaskResult.complete;
         },

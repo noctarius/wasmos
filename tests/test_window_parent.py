@@ -12,8 +12,9 @@ stage prints a marker:
   child takes focus
                   focusing A gives the focus to its visible child B, so a
                   dialog stays in front of what it belongs to
-  hidden child leaves focus
-                  with B invisible, focusing A focuses A
+  hidden child returns focus
+                  hiding the focused B gives the focus back to A, so an app
+                  keeps the keyboard once its dialog is done
 """
 
 import os
@@ -33,7 +34,12 @@ from qemu_test_framework import QemuSession, default_config
 class WindowParentTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.session = QemuSession(default_config(), timeout_s=200, echo=True)
+        cfg = default_config()
+        # Windows need the compositor to own a framebuffer: -nographic would
+        # remove the display device.
+        cfg.nographic = False
+        cfg.display = "none"
+        cls.session = QemuSession(cfg, timeout_s=200, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
 
@@ -52,7 +58,7 @@ class WindowParentTest(unittest.TestCase):
             b"[test] window parent linked",
             b"[test] window parent cycle refused",
             b"[test] window parent child takes focus",
-            b"[test] window parent hidden child leaves focus",
+            b"[test] window parent hidden child returns focus",
             b"[test] window parent done",
         ):
             if not self.session.expect_from(start, needle, timeout_s=60):

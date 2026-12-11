@@ -1301,6 +1301,24 @@ fn raise_window(window_idx: usize) void {
     }
 }
 
+/// A focused window that hides or goes: a transient one gives the focus back
+/// to its parent, if that is still there and visible; any other loses it.
+fn focus_parent_or_blur(window_idx: usize) void {
+    const parent_id = g_windows[window_idx].parent_window_id;
+    if (parent_id != 0) {
+        if (window_find_by_id(parent_id)) |p| {
+            if ((g_windows[p].flags & GFX_WINDOW_FLAG_INVISIBLE) == 0) {
+                // The child no longer counts: it is hiding or going.
+                g_windows[window_idx].parent_window_id = 0;
+                focus_window(p);
+                g_windows[window_idx].parent_window_id = parent_id;
+                return;
+            }
+        }
+    }
+    _ = blur_focused_window();
+}
+
 /// A visible window transient for `window_idx`, which takes the focus the
 /// parent would take.
 fn visible_child_of(window_idx: usize) ?usize {
@@ -2778,7 +2796,8 @@ fn handle_destroy_window(msg: *const c.nd_ipc_message_t) void {
         return;
     }
     if (g_focused_window_id == window_id) {
-        g_focused_window_id = 0;
+        focus_parent_or_blur(slot_idx);
+        if (g_focused_window_id == window_id) g_focused_window_id = 0;
     }
     g_windows[slot_idx] = .{};
     sync_console_mode_for_windows();
@@ -3231,7 +3250,7 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
         raise_window(slot_idx);
     }
     if ((flags & GFX_WINDOW_FLAG_INVISIBLE) != 0 and g_focused_window_id == window_id) {
-        _ = blur_focused_window();
+        focus_parent_or_blur(slot_idx);
     }
     if ((flags & GFX_WINDOW_FLAG_NO_ACTIVATE) != 0 and g_focused_window_id == window_id) {
         _ = blur_focused_window();

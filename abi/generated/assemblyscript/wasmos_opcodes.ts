@@ -998,7 +998,8 @@ export const GFX_IPC_DETACH_SURFACE: i32 = 0x212;
 // Make window arg0 (the caller's) transient for window arg1 (anyone's;
 // 0 clears the link): it is centred over the parent now, kept above the
 // parent whenever the parent is raised, and while it is visible a focus
-// the parent would take goes to it instead. A dialog of one process for
+// the parent would take goes to it instead; when it hides or goes while
+// focused, the focus returns to the parent. A dialog of one process for
 // a window of another (a file chooser for an app) names the app's window
 // this way. The link ends with the parent window.
 export const GFX_IPC_SET_WINDOW_PARENT: i32 = 0x213;

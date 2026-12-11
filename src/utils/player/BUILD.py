@@ -1,0 +1,41 @@
+"""player: the media player, a libui window over the audio and midi services."""
+
+from wasmos_rules import guest, install
+
+
+def build(b):
+    wap = guest(
+        b,
+        "player",
+        [
+            b.src("player.zig"),
+            b.root / "src/libui/zig/libui.zig",
+            b.root / "src/libui/zig/libui_shim.c",
+            b.root / "src/libc/zig/audio.zig",
+            b.root / "src/libc/zig/driver.zig",
+            b.root / "src/libc/zig/ringbuf.zig",
+            b.root / "src/libc/zig/ringbuf_shim.c",
+            b.root / "src/libc/zig/filechooser.zig",
+            b.root / "src/libaudiocodec/zig/audiocodec.zig",
+            b.root / "src/libaudiocodec/audiocodec.c",
+            b.root / "src/libsys/wasm/coroutine_wasm.c",
+            b.root / "src/libsys/wasm/ipc_future_wasm.c",
+            b.root / "src/libsys/wasm/svc_watch_wasm.c",
+            b.root / "abi/generated/zig/wasmos_imports.zig",
+            b.root / "abi/generated/zig/wasmos_opcodes.zig",
+            b.root / "abi/generated/zig/wasmos_status.zig",
+            b.root / "abi/generated/zig/wasmos_constants.zig",
+        ],
+        lang="zig",
+    )
+    install(b, "system/utils/player.wap", wap)
+    # A tone long enough to pause, seek and stop by key while it plays
+    # (tests/test_player.py): 440 Hz for 8 s, FLAC mono at 32000 Hz.
+    flac = b.root / "src/utils/play/make_tone_flac.py"
+    b.command(
+        ["long440.flac"],
+        [b.tools["python"], flac, "long440.flac", "440", "8000", "32000", "1"],
+        inputs=[flac],
+        description="FLAC long440.flac",
+    )
+    install(b, "system/sounds/long440.flac", "long440.flac")

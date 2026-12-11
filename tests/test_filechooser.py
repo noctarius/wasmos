@@ -43,6 +43,10 @@ class FileChooserTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cfg = default_config()
+        # -nographic removes the display device, and without a framebuffer
+        # the compositor gives the chooser no window.
+        cfg.nographic = False
+        cfg.display = "none"
         cls.session = QemuSession(cfg, timeout_s=300, echo=True)
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)

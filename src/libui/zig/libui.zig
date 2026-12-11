@@ -89,6 +89,7 @@ extern fn libui_zig_set_clickable(ctx: *anyopaque, id: i32, val: i32) callconv(.
 extern fn libui_zig_set_radius(ctx: *anyopaque, id: i32, radius: i32) callconv(.c) void;
 extern fn libui_zig_window_id(ctx: *const anyopaque) callconv(.c) i32;
 extern fn libui_zig_presented_frames(ctx: *const anyopaque) callconv(.c) u32;
+extern fn libui_zig_allow_transient(ctx: *anyopaque, endpoint: i32) callconv(.c) i32;
 extern fn libui_zig_set_button_icon(ctx: *anyopaque, id: i32, icon: u32, size_px: i32, hover_bg: u32) callconv(.c) i32;
 
 extern fn libui_zig_create_list_view(ctx: *anyopaque) callconv(.c) i32;
@@ -463,6 +464,14 @@ pub const Context = struct {
     /// parent_window).
     pub fn windowId(self: *const Context) i32 {
         return libui_zig_window_id(self.handle);
+    }
+
+    /// Let the process owning `endpoint` make its windows transient for this
+    /// one (GFX_IPC_ALLOW_TRANSIENT; 0 withdraws) -- granted to a dialog
+    /// service, such as the file chooser, before asking it for a dialog.
+    /// False before the window exists.
+    pub fn allowTransient(self: *Context, endpoint: i32) bool {
+        return libui_zig_allow_transient(self.handle, endpoint) == 0;
     }
 
     /// Frames the compositor accepted. The first one on screen is what gives

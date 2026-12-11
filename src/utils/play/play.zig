@@ -45,6 +45,7 @@ const co = @import("coroutine.zig");
 const audio = @import("audio.zig");
 const midi = @import("midi.zig");
 const codec = @import("audiocodec.zig");
+const wav = @import("wav.zig");
 const op = @import("wasmos_opcodes.zig");
 const status = @import("wasmos_status.zig");
 
@@ -138,49 +139,17 @@ fn parseU32(s: []const u8) ?u32 {
     return std.fmt.parseInt(u32, s, 10) catch null;
 }
 
-fn le16(b: []const u8) u16 {
-    return @as(u16, b[0]) | (@as(u16, b[1]) << 8);
-}
-
-fn le32(b: []const u8) u32 {
-    return @as(u32, b[0]) | (@as(u32, b[1]) << 8) | (@as(u32, b[2]) << 16) | (@as(u32, b[3]) << 24);
-}
-
-/// Parse a RIFF/WAVE header held in `bytes`: the "fmt " chunk sets the format
-/// and the "data" chunk's payload starts the pending data. False when the file
-/// is not a playable PCM WAV or its header does not fit the first read.
+/// A RIFF/WAVE header held in `bytes` (wav.zig): the format, and the data
+/// chunk's payload in this read starting the pending data. False when the
+/// file is not a playable PCM WAV or its header does not fit the first read.
 fn parseWav(bytes: []const u8) bool {
-    if (bytes.len < 12 or !std.mem.eql(u8, bytes[0..4], "RIFF") or !std.mem.eql(u8, bytes[8..12], "WAVE")) return false;
-    var pos: usize = 12;
-    var have_fmt = false;
-    while (pos + 8 <= bytes.len) {
-        const id = bytes[pos .. pos + 4];
-        const size = le32(bytes[pos + 4 .. pos + 8]);
-        const body = pos + 8;
-        if (std.mem.eql(u8, id, "fmt ")) {
-            if (size < 16 or body + 16 > bytes.len) return false;
-            const tag = le16(bytes[body .. body + 2]);
-            const bits = le16(bytes[body + 14 .. body + 16]);
-            if (tag != 1) return false;
-            g_channels = le16(bytes[body + 2 .. body + 4]);
-            g_rate = le32(bytes[body + 4 .. body + 8]);
-            g_format = switch (bits) {
-                8 => audio.FMT_U8,
-                16 => audio.FMT_S16LE,
-                else => return false,
-            };
-            have_fmt = true;
-        } else if (std.mem.eql(u8, id, "data")) {
-            if (!have_fmt) return false;
-            g_data_left = size;
-            const end = @min(bytes.len, body + size);
-            g_pending = bytes[body..end];
-            g_data_left -= g_pending.len;
-            return true;
-        }
-        pos = body + size + (size & 1);
-    }
-    return false;
+    const w = wav.parse(bytes) orelse return false;
+    g_channels = w.channels;
+    g_rate = w.rate;
+    g_format = if (w.format == .u8) audio.FMT_U8 else audio.FMT_S16LE;
+    g_pending = w.data;
+    g_data_left = w.data_size - w.data.len;
+    return true;
 }
 
 /// One turn of a sine at half scale, built at compile time; the tone is an

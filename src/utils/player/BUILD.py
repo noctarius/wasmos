@@ -17,6 +17,7 @@ def build(b):
             b.root / "src/libc/zig/ringbuf_shim.c",
             b.root / "src/libc/zig/filechooser.zig",
             b.root / "src/libaudiocodec/zig/audiocodec.zig",
+            b.root / "src/libc/zig/wav.zig",
             b.root / "src/libaudiocodec/audiocodec.c",
             b.root / "src/libsys/wasm/coroutine_wasm.c",
             b.root / "src/libsys/wasm/ipc_future_wasm.c",

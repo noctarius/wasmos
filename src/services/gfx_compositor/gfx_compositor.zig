@@ -290,6 +290,9 @@ const window_slot_t = struct {
     /// for none. Window ids are never reused, so a link to a window that has
     /// gone simply finds nothing.
     parent_window_id: u32 = 0,
+    /// An endpoint whose process may make its windows transient for this one
+    /// (GFX_IPC_ALLOW_TRANSIENT), IPC_ENDPOINT_NONE for none.
+    transient_grantee: u32 = IPC_ENDPOINT_NONE,
 };
 
 const buffer_state_t = enum(u8) {
@@ -903,7 +906,9 @@ fn cleanup_orphaned_state() void {
         if (!g_windows[i].in_use) continue;
         if (endpoint_alive(g_windows[i].owner_endpoint)) continue;
         if (g_focused_window_id == g_windows[i].window_id) {
-            g_focused_window_id = 0;
+            // A transient window whose process ended gives the focus back.
+            focus_parent_or_blur(i);
+            if (g_focused_window_id == g_windows[i].window_id) g_focused_window_id = 0;
         }
         g_windows[i] = .{};
         changed = true;
@@ -3296,6 +3301,16 @@ fn handle_set_window_parent(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
         return;
     };
+    // A transient window takes the parent's focus, and with it the keys
+    // typed into the parent: another process's window takes one only with
+    // its owner's leave.
+    const grantee = g_windows[parent_idx].transient_grantee;
+    if (!same_owner(g_windows[parent_idx].owner_endpoint, msg.source) and
+        !(grantee != IPC_ENDPOINT_NONE and same_owner(grantee, msg.source)))
+    {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
     var up: u32 = parent_id;
     var depth: usize = 0;
     while (up != 0 and depth < g_windows.len) : (depth += 1) {
@@ -3314,6 +3329,22 @@ fn handle_set_window_parent(msg: *const c.nd_ipc_message_t) void {
     resize_window_and_notify(slot_idx, @max(x, 0), @max(y, 0), w.width, w.height);
     if (!window_is_topmost(g_windows[slot_idx]) and g_windows[slot_idx].z <= p.z) raise_one(slot_idx);
     request_repaint_full();
+    reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
+}
+
+/// GFX_IPC_ALLOW_TRANSIENT: the owner of window arg0 lets the process of
+/// endpoint arg1 make its windows transient for it (0 withdraws).
+fn handle_allow_transient(msg: *const c.nd_ipc_message_t) void {
+    const window_id: u32 = @bitCast(msg.arg0);
+    const slot_idx = window_find_by_id(window_id) orelse {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    };
+    if (!same_owner(g_windows[slot_idx].owner_endpoint, msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    g_windows[slot_idx].transient_grantee = if (msg.arg1 > 0) @bitCast(msg.arg1) else IPC_ENDPOINT_NONE;
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
 }
 
@@ -3462,6 +3493,7 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
         c.GFX_IPC_GET_DISPLAY_INFO => handle_get_display_info(msg),
         c.GFX_IPC_MOVE_WINDOW => handle_move_window(msg),
         c.GFX_IPC_SET_WINDOW_PARENT => handle_set_window_parent(msg),
+        c.GFX_IPC_ALLOW_TRANSIENT => handle_allow_transient(msg),
         c.GFX_IPC_SET_WINDOW_TITLE => handle_set_window_title(msg),
         c.GFX_IPC_GET_WINDOW_TITLE => handle_get_window_title(msg),
         else => reply_unsupported(msg),
@@ -3497,6 +3529,7 @@ fn register_ipc_handlers() i32 {
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_GET_DISPLAY_INFO, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_MOVE_WINDOW, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_PARENT, cb, null) != 0) return -1;
+    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_ALLOW_TRANSIENT, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_TITLE, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_GET_WINDOW_TITLE, cb, null) != 0) return -1;
     const hangup = struct {

@@ -4,7 +4,8 @@
 //! Opens two windows of its own, A and B, and makes B transient for A: a
 //! window cannot be its own parent, and A cannot then be made transient for B
 //! (a cycle). While B is visible, focusing A gives the focus to B; hiding the
-//! focused B gives the focus back to A. Each step prints a `[test] window parent`
+//! focused B gives the focus back to A. B cannot be made transient for a
+//! window of another process that has not allowed it. Each step prints a `[test] window parent`
 //! marker; the last is `[test] window parent done`, or a `failed` line naming
 //! the step. Every request is a future awaited by one task; the focus events
 //! are heard by a handler on the same loop.
@@ -32,6 +33,8 @@ const State = enum {
     child_focused,
     hidden,
     parent_focused,
+    listed,
+    foreign_refused,
 };
 
 var g_state: State = .begin;
@@ -40,6 +43,7 @@ var g_request: co.IpcFuture = .{};
 var g_gfx: i32 = -1;
 var g_a: i32 = 0;
 var g_b: i32 = 0;
+var g_list_index: i32 = 0;
 var g_status: u8 = 0;
 
 /// The window the last FOCUS_GAINED named, and the future the task parks on
@@ -167,6 +171,22 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         .parent_focused => {
             if (g_focused != g_a) return fail("hiding the focused B did not focus A", g_focused);
             say("[test] window parent hidden child returns focus", .{});
+            return gfx(op.GFX_IPC_LIST_WINDOWS, .{ 0, 0, 0, 0 }, .listed);
+        },
+        .listed => {
+            // Look for a window of another process (the file chooser's is
+            // always there).
+            const r = g_request.reply();
+            if (answer() != 0 or r.arg1 == 0) return fail("no window of another process", answer());
+            if (r.arg1 != g_a and r.arg1 != g_b and r.arg2 != co.asyncReplyEndpoint()) {
+                return gfx(op.GFX_IPC_SET_WINDOW_PARENT, .{ g_b, r.arg1, 0, 0 }, .foreign_refused);
+            }
+            g_list_index += 1;
+            return gfx(op.GFX_IPC_LIST_WINDOWS, .{ g_list_index, 0, 0, 0 }, .listed);
+        },
+        .foreign_refused => {
+            if (answer() != status.WASMOS_ERR_GFX_PERMISSION) return fail("B was made transient for a window of another process that never allowed it", answer());
+            say("[test] window parent foreign refused", .{});
             say("[test] window parent done", .{});
             return co.TaskResult.complete;
         },

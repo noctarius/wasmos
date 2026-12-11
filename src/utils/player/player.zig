@@ -35,6 +35,7 @@ const audio = @import("audio.zig");
 const driver = @import("driver.zig");
 const codec = @import("audiocodec.zig");
 const fc = @import("filechooser.zig");
+const wav = @import("wav.zig");
 const op = @import("wasmos_opcodes.zig");
 const status = @import("wasmos_status.zig");
 
@@ -130,7 +131,10 @@ fn addTrack(path: []const u8) void {
 
 fn removeTrack(index: i32) void {
     if (index < 0 or index >= @as(i32, @intCast(g_tracks.items.len))) return;
-    if (index == g_current) stop();
+    if (index == g_current) {
+        if (busy()) return say("wait for the track to start", .{});
+        stop();
+    }
     const t = g_tracks.orderedRemove(@intCast(index));
     alloc.free(t.path);
     alloc.free(t.name);
@@ -169,6 +173,7 @@ fn loadFailed(what: []const u8, code: i32) void {
     g_fd = -1;
     say("cannot read {s}: {s} ({d})", .{ trackName(), what, code });
     g_state = .stopped;
+    if (runDeferred()) return;
     refresh();
 }
 
@@ -188,7 +193,7 @@ fn loadStart() void {
     // writes, lent READ|WRITE once.
     g_load_bid = driver.bufferAcquire(LOAD_CHUNK) orelse return loadFailed("no buffer", status.WASMOS_NOMEM);
     g_load_grant = driver.bufferBorrow(fs_endpoint(), g_load_bid, driver.BUFFER_GRANT_READ | driver.BUFFER_GRANT_WRITE) orelse
-        return loadFailed("cannot lend the buffer", status.WASMOS_ERR_XFER_BUFFER_NOT_OWNER);
+        return loadFailed("cannot lend the buffer", status.WASMOS_DENIED);
     if (!driver.bufferWrite(g_load_bid, path, 0)) return loadFailed("cannot write the path", status.WASMOS_INVAL);
     g_state = .loading;
     refresh();
@@ -200,7 +205,17 @@ fn onOpened(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     if (genOf(user) != g_load_gen) return;
     if (msg.type != op.FS_IPC_RESP or msg.arg0 < 0) return loadFailed("open", if (msg.arg0 < 0) msg.arg0 else status.WASMOS_ERR_FS_BACKEND_IPC);
     g_fd = msg.arg0;
+    if (g_deferred != .none) return abandonLoad();
     readNext();
+}
+
+/// The load is no longer wanted: close the file, then do what was asked.
+fn abandonLoad() void {
+    loadRelease();
+    if (g_fd >= 0) _ = intent(fs_endpoint(), op.FS_IPC_CLOSE_REQ, .{ g_fd, 0, 0, 0 }, onIgnored, null);
+    g_fd = -1;
+    g_state = .stopped;
+    _ = runDeferred();
 }
 
 fn readNext() void {
@@ -211,6 +226,7 @@ fn readNext() void {
 fn onRead(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     if (genOf(user) != g_load_gen) return;
     if (msg.type != op.FS_IPC_RESP or msg.arg0 < 0) return loadFailed("read", if (msg.arg0 < 0) msg.arg0 else status.WASMOS_ERR_FS_BACKEND_IPC);
+    if (g_deferred != .none) return abandonLoad();
     const n: usize = @intCast(msg.arg0);
     if (n > 0) {
         g_file.ensureUnusedCapacity(alloc, n) catch return loadFailed("out of memory", status.WASMOS_NOMEM);
@@ -230,6 +246,32 @@ const State = enum { stopped, loading, opening, playing, paused };
 const Kind = enum { none, pcm, decoded, midi };
 
 var g_state: State = .stopped;
+/// What the user asked for while a file was loading or its stream or song
+/// opening: done when that step's answer arrives, so the file, stream or
+/// song it opens is closed rather than left behind.
+const Deferred = union(enum) { none, stop, play: i32 };
+var g_deferred: Deferred = .none;
+
+fn busy() bool {
+    return g_state == .loading or g_state == .opening;
+}
+
+/// Run what was deferred, after the step in flight has been closed down.
+fn runDeferred() bool {
+    const d = g_deferred;
+    if (d == .none) return false;
+    g_deferred = .none;
+    teardown();
+    switch (d) {
+        .stop => {
+            say("stopped", .{});
+            refresh();
+        },
+        .play => |i| playIndex(i),
+        .none => {},
+    }
+    return true;
+}
 var g_kind: Kind = .none;
 /// Bumped whenever playback is torn down, so a late answer for a stream or
 /// song that is gone is ignored.
@@ -278,38 +320,14 @@ fn le16(b: []const u8) u16 {
     return @as(u16, b[0]) | (@as(u16, b[1]) << 8);
 }
 
-fn le32(b: []const u8) u32 {
-    return @as(u32, b[0]) | (@as(u32, b[1]) << 8) | (@as(u32, b[2]) << 16) | (@as(u32, b[3]) << 24);
-}
-
-/// A PCM WAV (8- or 16-bit, mono or stereo): its format and data, or false.
+/// A PCM WAV (wav.zig): its format and data, or false.
 fn parseWav(bytes: []const u8) bool {
-    if (bytes.len < 12 or !std.mem.eql(u8, bytes[0..4], "RIFF") or !std.mem.eql(u8, bytes[8..12], "WAVE")) return false;
-    var pos: usize = 12;
-    var have_fmt = false;
-    while (pos + 8 <= bytes.len) {
-        const id = bytes[pos .. pos + 4];
-        const size = le32(bytes[pos + 4 .. pos + 8]);
-        const body = pos + 8;
-        if (std.mem.eql(u8, id, "fmt ")) {
-            if (size < 16 or body + 16 > bytes.len or le16(bytes[body .. body + 2]) != 1) return false;
-            g_channels = le16(bytes[body + 2 .. body + 4]);
-            g_rate = le32(bytes[body + 4 .. body + 8]);
-            g_format = switch (le16(bytes[body + 14 .. body + 16])) {
-                8 => audio.FMT_U8,
-                16 => audio.FMT_S16LE,
-                else => return false,
-            };
-            have_fmt = true;
-        } else if (std.mem.eql(u8, id, "data")) {
-            if (!have_fmt or g_channels < 1 or g_channels > 2) return false;
-            const end = @min(bytes.len, body + size);
-            g_wav = bytes[body..end];
-            return true;
-        }
-        pos = body + size + (size & 1);
-    }
-    return false;
+    const w = wav.parse(bytes) orelse return false;
+    g_channels = w.channels;
+    g_rate = w.rate;
+    g_format = if (w.format == .u8) audio.FMT_U8 else audio.FMT_S16LE;
+    g_wav = w.data;
+    return true;
 }
 
 /// The file is in g_file: start it by what its first bytes say.
@@ -328,12 +346,7 @@ fn begin() void {
         return openStream();
     }
     switch (codec.open(data)) {
-        .err => |rc| {
-            say("cannot play {s} ({d})", .{ trackName(), rc });
-            g_state = .stopped;
-            refresh();
-            return;
-        },
+        .err => |rc| return playFailed("cannot decode it", rc),
         .ok => |c| g_codec = c,
     }
     const c = g_codec.?;
@@ -381,6 +394,7 @@ fn onStreamOpened(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) voi
     if (rc != 0) return playFailed("the audio service refused the stream", rc);
     g_stream.id = msg.arg1;
     g_stream.period_bytes = @bitCast(msg.arg2);
+    if (runDeferred()) return;
     if (g_volume != 65536) _ = intent(g_audio_ep, op.AUDIO_IPC_SET_STREAM_VOLUME_REQ, .{ g_stream.id, @bitCast(g_volume), 0, 0 }, onIgnored, null);
     // The service announces space only after taking data: render once first.
     g_stream.render();
@@ -392,6 +406,7 @@ fn onStarted(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
     if (genOf(user) != g_play_gen) return;
     const rc = audioCode(msg);
     if (rc != 0) return playFailed("the audio service refused to start", rc);
+    if (runDeferred()) return;
     if (g_state == .opening) {
         g_state = .playing;
         say("playing {s} ({s})", .{ trackName(), std.mem.sliceTo(&g_format_text, 0) });
@@ -399,12 +414,16 @@ fn onStarted(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         say("resumed", .{});
         g_state = .playing;
     }
+    // A track with no frames at all never hears a space announcement: it
+    // ends here.
+    if (g_source_done and g_stream.queued() == 0) return trackEnded();
     refresh();
 }
 
 fn playFailed(what: []const u8, code: i32) void {
     say("cannot play {s}: {s} ({d})", .{ trackName(), what, code });
     teardown();
+    if (runDeferred()) return;
     refresh();
 }
 
@@ -530,7 +549,7 @@ fn beginMidi() void {
     // copies it before answering OPEN.
     g_song_bid = driver.bufferAcquire(g_file.items.len) orelse return playFailed("no buffer", status.WASMOS_NOMEM);
     if (!driver.bufferWrite(g_song_bid, g_file.items, 0)) return playFailed("cannot write the song", status.WASMOS_INVAL);
-    _ = driver.bufferBorrow(g_midi_ep, g_song_bid, driver.BUFFER_GRANT_READ) orelse return playFailed("cannot lend the song", status.WASMOS_ERR_XFER_BUFFER_NOT_OWNER);
+    _ = driver.bufferBorrow(g_midi_ep, g_song_bid, driver.BUFFER_GRANT_READ) orelse return playFailed("cannot lend the song", status.WASMOS_DENIED);
     g_state = .opening;
     refresh();
     if (!intent(g_midi_ep, op.MIDI_IPC_OPEN_REQ, .{ g_song_bid, 0, @intCast(g_file.items.len), 0 }, onSongOpened, @ptrFromInt(g_play_gen)))
@@ -544,6 +563,7 @@ fn onSongOpened(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void 
     const rc = midiCode(msg);
     if (rc != 0) return playFailed("the midi service refused the song", rc);
     g_song = msg.arg1;
+    if (runDeferred()) return;
     if (g_volume != 65536) _ = intent(g_midi_ep, op.MIDI_IPC_VOLUME_REQ, .{ g_song, @bitCast(g_volume), 0, 0 }, onIgnored, null);
     if (!intent(g_midi_ep, op.MIDI_IPC_PLAY_REQ, .{ g_song, 0, 0, 0 }, onSongPlaying, @ptrFromInt(g_play_gen)))
         playFailed("play not sent", status.WASMOS_AGAIN);
@@ -553,6 +573,7 @@ fn onSongPlaying(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void
     if (genOf(user) != g_play_gen) return;
     const rc = midiCode(msg);
     if (rc != 0) return playFailed("the midi service refused to play", rc);
+    if (runDeferred()) return;
     say("{s} {s} ({s})", .{ if (g_state == .opening) "playing" else "resumed", if (g_state == .opening) trackName() else "", std.mem.sliceTo(&g_format_text, 0) });
     g_state = .playing;
     askMidiPosition();
@@ -581,6 +602,10 @@ fn onMidiPosition(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) voi
 // --- Transport -------------------------------------------------------------------------------
 
 fn playIndex(index: i32) void {
+    if (busy()) {
+        g_deferred = .{ .play = index };
+        return;
+    }
     teardown();
     if (index < 0 or index >= @as(i32, @intCast(g_tracks.items.len))) {
         g_current = -1;
@@ -603,6 +628,10 @@ fn previous() void {
 
 fn stop() void {
     if (g_state == .stopped) return;
+    if (busy()) {
+        g_deferred = .stop;
+        return;
+    }
     teardown();
     say("stopped", .{});
     refresh();
@@ -695,6 +724,11 @@ var g_chosen: [1024]u8 = undefined;
 fn addFromChooser() void {
     if (g_choosing) return;
     if (g_fc_ep < 0) return say("no file chooser", .{});
+    // The chooser shows its dialog as a transient window of this one, which
+    // the compositor allows only with this window's leave. Granted with each
+    // request, ahead of it: the compositor hears the grant before the
+    // chooser, having heard the request, asks to be made transient.
+    if (!g_ui.allowTransient(g_fc_ep)) say("the dialog will not sit over this window", .{});
     if (!g_chooser.prepare(g_fc_ep, "Add to playlist", ".wav;.ogg;.mp3;.flac;.mid;.midi", "", 0, g_ui.windowId(), g_chosen.len)) {
         g_chooser.release();
         return say("cannot ask the file chooser", .{});
@@ -833,7 +867,10 @@ fn onButton(ctx: *anyopaque, id: i32, user: ?*anyopaque) callconv(.c) void {
         3 => stop(),
         4 => next(),
         5 => addFromChooser(),
-        6 => removeTrack(g_selected),
+        6 => {
+            removeTrack(g_selected);
+            g_selected = -1;
+        },
         7 => toggleMute(),
         else => {},
     }
@@ -891,6 +928,7 @@ fn onChooser(user: ?*anyopaque, watch: *anyopaque, endpoint: i32) callconv(.c) v
     _ = user;
     _ = watch;
     g_fc_ep = endpoint;
+    say("chooser ready", .{});
 }
 
 /// A service the player uses ended: what it served stops. watchService

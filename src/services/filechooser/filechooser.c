@@ -22,8 +22,8 @@
  * entries (folders first, then the files the request's filters allow), a
  * name field, and Cancel / Open. A double click opens a folder or chooses a
  * file; a single click on a file puts its name in the field. Enter or Open
- * takes the field: a path naming a directory opens it, anything else is
- * chosen as a file -- a file the directory listing has, or that STAT finds.
+ * takes the field: a path naming a directory opens it (CHDIR), anything else
+ * is chosen as a file if STAT finds it.
  * With WASMOS_FILECHOOSER_FLAG_DIRECTORY, Open with an empty field chooses
  * the directory shown. Cancel or the window's close button answers
  * FILECHOOSER.CANCELLED; the window hides and the process stays.
@@ -60,6 +60,8 @@
 #define FC_BUTTON_W 90
 #define FC_LIST_H (FC_H - FC_BAR_H - FC_FIELD_H - FC_BUTTONS_H - 4 * 8)
 #define FC_FS_BUSY_RETRIES 8
+/* Requests one client may have waiting at a time. */
+#define FC_REQUESTS_PER_CLIENT 4
 
 /* Explorer's palette (src/utils/explorer/explorer.c). */
 #define COLOR_WINDOW 0xFF121821u
@@ -144,14 +146,18 @@ static int fc_read_string(const fc_request_t* r, uint32_t off, uint32_t len, cha
 
 /* Take FILECHOOSER_IPC_OPEN_REQ apart: the buffer must be lent READ|WRITE by
  * the requester, and every region the descriptor names must lie inside it. */
-static fc_request_t* fc_parse(const wasmos_ipc_message_t* msg) {
+static fc_request_t* fc_parse(const wasmos_ipc_message_t* msg, int32_t* code) {
     wasmos_filechooser_request_t d;
     fc_request_t* r;
     const int32_t buffer = msg->arg0;
     const int32_t offset = msg->arg1;
     const int32_t size = msg->arg2;
     const int32_t owner = wasmos_ipc_endpoint_owner(msg->source);
-    if (offset < 0 || size < (int32_t)sizeof(d) || owner <= 0 ||
+    *code = WASMOS_ERR_FILECHOOSER_BAD_REQUEST;
+    /* The region must be addressable as offsets from 0 in 32 bits, so that
+     * every offset inside it is too. */
+    if (offset < 0 || size < (int32_t)sizeof(d) || (int64_t)offset + size > INT32_MAX ||
+        owner <= 0 ||
         wasmos_xfer_buffer_lent_by(
             buffer, owner, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) != 0)
         return NULL;
@@ -161,8 +167,10 @@ static fc_request_t* fc_parse(const wasmos_ipc_message_t* msg) {
         d.result_off > (uint32_t)size || d.result_cap > (uint32_t)size - d.result_off)
         return NULL;
     r = (fc_request_t*)calloc(1, sizeof(*r));
-    if (!r)
+    if (!r) {
+        *code = WASMOS_NOMEM;
         return NULL;
+    }
     r->source = msg->source;
     r->request_id = msg->request_id;
     r->buffer = buffer;
@@ -565,7 +573,8 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
                 g_step_path[r1] = '\0';
             fc_fs_release();
             ui_component_set_text(&g_ctx, g_name_id, "");
-            fc_fs_start(FS_NAV_LIST, g_step_path);
+            str_copy(path, sizeof(path), g_step_path);
+            fc_fs_start(FS_NAV_LIST, path);
             break;
         }
         fc_fs_release();
@@ -656,7 +665,10 @@ static int fc_list_take(int32_t bytes, int32_t next) {
 
 static void fc_on_fs(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    if (g_step == FS_IDLE || msg->request_id != g_fs_inflight)
+    /* The window's endpoint is public (the service's name): an answer counts
+     * only from fs-manager. */
+    if (g_step == FS_IDLE || msg->request_id != g_fs_inflight ||
+        (int32_t)msg->source != g_fs_endpoint)
         return;
     if (g_step == FS_NAV_LIST && msg->type == FS_IPC_RESP && msg->arg0 == 0 &&
         fc_list_take(msg->arg1, msg->arg3))
@@ -701,19 +713,32 @@ static void fc_finish(void) {
         free(r);
     }
     g_showing = 0;
-    (void)ui_window_set_parent(&g_ctx, 0);
+    /* Hidden while still transient, so the compositor hands the focus back
+     * to the requester's window; then the link goes. */
     (void)ui_window_set_flags(&g_ctx, GFX_WINDOW_FLAG_INVISIBLE);
+    (void)ui_window_set_parent(&g_ctx, 0);
     fc_show_next();
 }
 
 static void fc_on_open(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    fc_request_t* r = fc_parse(msg);
-    if (!r) {
-        fc_refuse(msg, WASMOS_ERR_FILECHOOSER_BAD_REQUEST);
+    int32_t code;
+    int32_t waiting = 0;
+    for (const fc_request_t* q = g_queue; q; q = q->next)
+        waiting += q->source == msg->source;
+    /* One client cannot fill the service's memory, or the user's screen,
+     * with dialogs. */
+    if (waiting >= FC_REQUESTS_PER_CLIENT) {
+        fc_refuse(msg, WASMOS_ERR_FILECHOOSER_BUSY);
         return;
     }
-    /* Hear the requester end, so its requests are withdrawn. */
+    fc_request_t* r = fc_parse(msg, &code);
+    if (!r) {
+        fc_refuse(msg, code);
+        return;
+    }
+    /* The requester's end arrives as a hangup on this endpoint (doc 09,
+     * "Peer Hangup"), which withdraws its requests. */
     (void)wasmos_ipc_peer_await(g_ctx.event_endpoint, msg->source);
     fc_request_t** tail = &g_queue;
     while (*tail)
@@ -730,6 +755,7 @@ static void fc_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* msg) {
     if (g_fs_endpoint >= 0 && gone == g_fs_endpoint) {
         g_step = FS_IDLE;
         g_fs_inflight = 0;
+        g_nav_pending[0] = '\0';
         fc_fs_release();
         g_fs_endpoint = wasmos_fs_endpoint();
         return;

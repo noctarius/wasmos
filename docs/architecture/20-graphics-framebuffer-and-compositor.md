@@ -253,7 +253,8 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_GET_SURFACE_SPEC`      | 0x0210 | arg0=window_id; replies the constraints a surface must meet and allocates nothing | arg1=stride arg2=byte_size arg3=(width<<16)\|height |
 | `GFX_IPC_ATTACH_SURFACE`        | 0x0211 | arg0=window_id arg1=buffer_id arg2=borrow_id; the CLIENT owns the surface and lends it READ | arg1=buffer_id arg2=stride |
 | `GFX_IPC_DETACH_SURFACE`        | 0x0212 | arg0=window_id arg1=buffer_id; withdraw before releasing, refused BUSY while presented | — |
-| `GFX_IPC_SET_WINDOW_PARENT`     | 0x0213 | arg0=window_id (the caller's) arg1=parent window_id (anyone's; 0 clears); see "Transient Windows" | — |
+| `GFX_IPC_SET_WINDOW_PARENT`     | 0x0213 | arg0=window_id (the caller's) arg1=parent window_id (the caller's, or one whose owner allowed it; 0 clears); see "Transient Windows" | — |
+| `GFX_IPC_ALLOW_TRANSIENT`       | 0x0217 | arg0=window_id (the caller's) arg1=endpoint whose process may make its windows transient for it (0 withdraws) | — |
 | `GFX_IPC_RESP`                  | 0x0280 | success reply; arg0=WASMOS_ERR_GFX_*                                                               | —                                                     |
 | `GFX_IPC_ERROR`                 | 0x02FF | error reply                                                                                    | —                                                     |
 
@@ -310,7 +311,18 @@ the shape of a dialog that belongs to a window, possibly of another process
 - **Lifetime.** The link is the parent's window id, which is never reused, so
   a link to a window that has gone simply finds nothing. Self-parenting and
   cycles are refused `GFX.INVALID`. The caller must own the transient window;
-  the parent is only looked up, never changed.
+  the parent is only looked up, never changed. A transient window whose
+  process ends gives the focus back like one that hides.
+- **Consent.** A transient window takes its parent's focus, and so the keys
+  typed into it: a window of another process can be a parent only if its
+  owner allowed the caller's process (`GFX_IPC_ALLOW_TRANSIENT`, one process
+  per window, a later allowance replacing the earlier); otherwise
+  `GFX.PERMISSION`. An app grants the dialog service before each request (the
+  compositor hears the grant before the service, having heard the request,
+  asks for the link).
+- **One level.** Focus redirection follows a parent's visible transient
+  window, not that window's own transients: a dialog over a dialog is not
+  modelled.
 
 ---
 
@@ -329,7 +341,7 @@ compositor's events.
 
 | Opcode | Arguments | Answer |
 |--------|-----------|--------|
-| `FILECHOOSER_IPC_OPEN_REQ` | a request in a client-owned buffer lent READ\|WRITE: `arg0` buffer, `arg1` offset, `arg2` size | deferred, once the user acts: `RESP` with `arg1` paths and `arg2` path-list bytes at `result_off`; or `ERROR` `CANCELLED`, `BAD_REQUEST`, `NO_ROOM`, `NO_WINDOW` |
+| `FILECHOOSER_IPC_OPEN_REQ` | a request in a client-owned buffer lent READ\|WRITE: `arg0` buffer, `arg1` offset, `arg2` size | deferred, once the user acts: `RESP` with `arg1` paths and `arg2` path-list bytes at `result_off`; or `ERROR` `CANCELLED`, `BAD_REQUEST`, `NO_ROOM`, `NO_WINDOW`, `BUSY` (or `NOMEM`) |
 
 ```c
 typedef struct __attribute__((packed)) {
@@ -353,19 +365,21 @@ typedef struct __attribute__((packed)) {
   payload a future drag-and-drop event is to carry, so an app handles paths
   the same way whether they come from its arguments, the dialog or a drop.
 - **One dialog at a time.** Requests are served in arrival order; the dialog
-  shows for the first, made transient for the request's `parent_window`, and
-  focused. A requester that ends (the chooser awaits its endpoint) withdraws
+  shows for the first, made transient for the request's `parent_window` (which the requester allowed, see
+  "Transient Windows"), and focused. A requester has at most four requests
+  waiting; more are refused `BUSY`. A requester that ends (the chooser hears its hangup) withdraws
   its requests, and the dialog hides if it showed for it.
 - **The dialog.** Up and the current directory; the entries (folders first,
   then the files the filters allow); a name field; Cancel and Open. A double
   click opens a folder or chooses a file; Enter or Open takes the field -- a
-  directory opens, anything else is chosen if the listing has it or `STAT`
-  finds it; in directory mode an empty field chooses the folder shown. The
+  directory opens (`CHDIR`), anything else is chosen if `STAT` finds it; in directory mode an empty field chooses the folder shown. The
   close button cancels; the window hides and the process stays.
 - **Browsing** is fs-manager's per-connection working directory: `CHDIR`
   (answering the canonical path) and chunked `READDIR` into a buffer the
-  chooser owns. Nothing blocks: every request is an intent on the window's
-  loop, the registry's registration included.
+  chooser owns. Nothing blocks: one fs request is in flight at a time and
+  its answer arrives on the window's loop (an `FS_IPC_RESP` handler that
+  accepts only fs-manager's answer to it); the registry's registration is an
+  intent.
 - **What it does is logged** (`[filechooser] open`, `showing <dir> (<n>
   entries)`, `chose <path>`, `cancelled`, `withdrawn`), which tests observe.
 

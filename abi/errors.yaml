@@ -625,3 +625,4 @@ domains:
       - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it" }
       - { name: NO_ROOM,     description: "the chosen paths do not fit the request's result region" }
       - { name: NO_WINDOW,   description: "the chooser could not open its window (no compositor or font service)" }
+      - { name: BUSY,        description: "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)" }

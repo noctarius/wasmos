@@ -431,6 +431,7 @@ pub const WASMOS_ERR_FILECHOOSER_CANCELLED: i32 = -0x00210001; // the user close
 pub const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00210002; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
 pub const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00210003; // the chosen paths do not fit the request's result region
 pub const WASMOS_ERR_FILECHOOSER_NO_WINDOW: i32 = -0x00210004; // the chooser could not open its window (no compositor or font service)
+pub const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -877,6 +878,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_FILECHOOSER_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it",
         WASMOS_ERR_FILECHOOSER_NO_ROOM => "the chosen paths do not fit the request's result region",
         WASMOS_ERR_FILECHOOSER_NO_WINDOW => "the chooser could not open its window (no compositor or font service)",
+        WASMOS_ERR_FILECHOOSER_BUSY => "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)",
         else => "unknown error",
     };
 }

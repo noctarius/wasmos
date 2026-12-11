@@ -452,6 +452,7 @@ enum {
     WASMOS_ERR_FILECHOOSER_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 2), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it */
     WASMOS_ERR_FILECHOOSER_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 3), /* the chosen paths do not fit the request's result region */
     WASMOS_ERR_FILECHOOSER_NO_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 4), /* the chooser could not open its window (no compositor or font service) */
+    WASMOS_ERR_FILECHOOSER_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 5), /* the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -910,6 +911,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "filechooser.BAD_REQUEST";
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "filechooser.NO_ROOM";
     case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "filechooser.NO_WINDOW";
+    case WASMOS_ERR_FILECHOOSER_BUSY: return "filechooser.BUSY";
     default: return "unknown";
     }
 }
@@ -1294,6 +1296,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it";
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";
     case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "the chooser could not open its window (no compositor or font service)";
+    case WASMOS_ERR_FILECHOOSER_BUSY: return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)";
     default: return "unknown error";
     }
 }

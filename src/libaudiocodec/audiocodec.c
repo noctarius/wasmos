@@ -349,9 +349,15 @@ static int32_t seek_mp3(audiocodec_t* codec, uint64_t frame) {
             return WASMOS_ERR_AUDIO_CODEC_NO_MEMORY;
         /* The scan leaves the decoder at the start; the seek below moves it. */
         if (!drmp3_calculate_seek_points(&codec->mp3, &count, codec->mp3_seek_points) ||
-            !drmp3_bind_seek_table(&codec->mp3, count, codec->mp3_seek_points))
+            !drmp3_bind_seek_table(&codec->mp3, count, codec->mp3_seek_points)) {
+            /* No table: the next seek builds one again rather than falling
+             * back to dr_mp3's decode from the start. */
+            (void)drmp3_bind_seek_table(&codec->mp3, 0, NULL);
+            audiocodec_free(codec->mp3_seek_points);
+            codec->mp3_seek_points = NULL;
             return g_alloc_failed ? WASMOS_ERR_AUDIO_CODEC_NO_MEMORY
                                   : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+        }
     }
     return drmp3_seek_to_pcm_frame(&codec->mp3, frame) ? 0 : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
 }

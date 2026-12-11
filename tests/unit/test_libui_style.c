@@ -547,6 +547,9 @@ static void on_slider(ui_context_t* ctx, int32_t id, int32_t value, int32_t fina
     g_slider_calls++;
 }
 
+/* The compositor's endpoint: pushed events come from it. */
+#define GFX_EP 9
+
 /* A window (id 7) whose root holds one slider at x 4..59, y 20..39, over
  * 0..1000, with the change callback recording into g_slider_*. The knob's
  * centre travels from x 9 (value 0) to x 54 (value 1000). */
@@ -556,6 +559,7 @@ static int32_t make_slider(void) {
     expect(root > 0 && sl > 0, "a slider is created");
     g_ctx.root_id = root;
     g_ctx.window_id = 7;
+    g_ctx.gfx_endpoint = GFX_EP;
     ui_component_by_id(&g_ctx, root)->bounds = (ui_rect_t){0, 0, FB_W, FB_H};
     ui_component_append_child(&g_ctx, root, sl);
     ui_component_by_id(&g_ctx, sl)->bounds = (ui_rect_t){4, 20, 56, 20};
@@ -566,15 +570,31 @@ static int32_t make_slider(void) {
     return sl;
 }
 
-/* A compositor pointer event: the window's content-local position and the
+/* A pointer event from `source`: the window's content-local position and the
  * buttons held. */
-static void pointer(int32_t x, int32_t y, uint32_t buttons) {
+static void pointer_from(int32_t source, int32_t x, int32_t y, uint32_t buttons) {
     wasmos_ipc_message_t m;
     memset(&m, 0, sizeof(m));
     m.type = GFX_IPC_PUSH_EVENT;
+    m.source = (uint32_t)source;
     m.arg1 = GFX_EVENT_POINTER;
     m.arg2 = 7;
     m.arg3 = (int32_t)((uint32_t)x | ((uint32_t)y << 12) | (buttons << 24));
+    (void)ui_loop_handle_ipc(&g_ctx, &m);
+}
+
+/* A compositor pointer event. */
+static void pointer(int32_t x, int32_t y, uint32_t buttons) {
+    pointer_from(GFX_EP, x, y, buttons);
+}
+
+static void focus_lost(void) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GFX_IPC_PUSH_EVENT;
+    m.source = GFX_EP;
+    m.arg1 = GFX_EVENT_FOCUS_LOST;
+    m.arg2 = 7;
     (void)ui_loop_handle_ipc(&g_ctx, &m);
 }
 
@@ -582,6 +602,7 @@ static void key(uint32_t scancode) {
     wasmos_ipc_message_t m;
     memset(&m, 0, sizeof(m));
     m.type = GFX_IPC_PUSH_EVENT;
+    m.source = GFX_EP;
     m.arg1 = GFX_EVENT_KEY;
     m.arg2 = (int32_t)(scancode << 8);
     m.arg3 = (int32_t)(UI_KEY_FLAG_DOWN | UI_KEY_FLAG_EXTENDED);
@@ -609,6 +630,40 @@ static void test_a_slider_follows_a_drag_and_reports_its_end(void) {
     pointer(50, 30, 0);
     expect(g_slider_final == 1 && g_slider_value == 0, "moves without the button do nothing");
     expect(ui_slider_get_value(&g_ctx, sl) == 0, "the value is kept");
+    teardown();
+}
+
+/* Only the compositor pushes a window's events.
+ *
+ * Regression: review of #541 -- libui took GFX_IPC_PUSH_EVENT from any sender,
+ * and the file chooser publishes its window's endpoint as its service
+ * endpoint, so any process could type into the dialog or close it. */
+static void test_an_event_pushed_by_another_endpoint_is_ignored(void) {
+    setup();
+    (void)make_slider();
+    pointer_from(GFX_EP + 1, 31, 30, 1);
+    expect(g_slider_calls == 0 && g_ctx.drag_component_id == 0,
+           "a press from another endpoint does nothing");
+    pointer(31, 30, 1);
+    expect(g_slider_calls == 1, "the compositor's does");
+    teardown();
+}
+
+/* A release outside the window never arrives: losing the focus ends a drag.
+ *
+ * Regression: review of #541 -- a seek released outside the player's window
+ * left the slider dragging; the next click anywhere moved the knob there and
+ * its release sought to that unrelated position. */
+static void test_losing_the_focus_ends_a_drag(void) {
+    setup();
+    const int32_t sl = make_slider();
+    pointer(31, 30, 1);
+    focus_lost();
+    expect(g_slider_final == 1 && g_slider_value == 489 && g_ctx.drag_component_id == 0,
+           "the drag ends with its last value, final");
+    pointer(54, 5, 1);
+    pointer(54, 5, 0);
+    expect(ui_slider_get_value(&g_ctx, sl) == 489, "a later click elsewhere moves nothing");
     teardown();
 }
 
@@ -690,6 +745,9 @@ int main(void) {
          test_selecting_from_code_scrolls_the_row_into_view},
         {"a slider follows a drag and reports its end",
          test_a_slider_follows_a_drag_and_reports_its_end},
+        {"an event pushed by another endpoint is ignored",
+         test_an_event_pushed_by_another_endpoint_is_ignored},
+        {"losing the focus ends a drag", test_losing_the_focus_ends_a_drag},
         {"the application cannot move a knob being dragged",
          test_the_application_cannot_move_a_knob_being_dragged},
         {"a focused slider steps with the keys", test_a_focused_slider_steps_with_the_keys},

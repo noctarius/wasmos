@@ -15,6 +15,13 @@ stage prints a marker:
   hidden child returns focus
                   hiding the focused B gives the focus back to A, so an app
                   keeps the keyboard once its dialog is done
+  foreign refused a window of another process that never allowed it
+                  (GFX_IPC_ALLOW_TRANSIENT) cannot be made a parent: a
+                  process could otherwise take that window's focus, and the
+                  keys typed into it, for good
+
+Regression: review of #541 -- any process could make its window transient
+for any other's, and every focus of the victim's window then went to it.
 """
 
 import os
@@ -59,6 +66,7 @@ class WindowParentTest(unittest.TestCase):
             b"[test] window parent cycle refused",
             b"[test] window parent child takes focus",
             b"[test] window parent hidden child returns focus",
+            b"[test] window parent foreign refused",
             b"[test] window parent done",
         ):
             if not self.session.expect_from(start, needle, timeout_s=60):

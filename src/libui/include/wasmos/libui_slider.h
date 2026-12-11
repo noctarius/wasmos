@@ -5,8 +5,10 @@
  *
  * The knob is dragged with the left button: the press moves it to the
  * pointer and captures the pointer (ui_find_draggable_at), every move while
- * the button stays down moves it again, wherever the pointer is, and the
- * release ends the drag. With keyboard focus, Left and Right step the value
+ * the button stays down moves it again, also beyond the slider's bounds, and
+ * the release ends the drag. Nothing follows the pointer out of the window:
+ * a window that loses the focus mid-drag ends the drag there, with its last
+ * value. With keyboard focus, Left and Right step the value
  * by `step` and Home and End jump to 0 and max. The application hears every
  * change through on_change: with final = 0 for each move of a drag, 1 for its
  * release and for each key. ui_slider_set_value, the application's own

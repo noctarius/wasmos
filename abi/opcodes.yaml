@@ -1316,6 +1316,9 @@ subsystems:
 
   - name: gfx
     id: 20
+    # The range overlaps proc's 0x210-0x216. The kernel refuses a guest send of
+    # 0x214 or 0x215 (PROC_IPC_CHILD_READY/EXITED) to any destination.
+    # TODO(#542): the generator does not reject an opcode on a reserved value.
     range: [0x200, 0x2FF]
     opcodes:
       - { symbol: GFX_IPC_CREATE_WINDOW, value: 0x200, kind: req }
@@ -1382,13 +1385,26 @@ subsystems:
         value: 0x213
         kind: req
         doc: |
-          Make window arg0 (the caller's) transient for window arg1 (anyone's;
-          0 clears the link): it is centred over the parent now, kept above the
+          Make window arg0 (the caller's) transient for window arg1 (0 clears
+          the link): it is centred over the parent now, kept above the
           parent whenever the parent is raised, and while it is visible a focus
           the parent would take goes to it instead; when it hides or goes while
           focused, the focus returns to the parent. A dialog of one process for
           a window of another (a file chooser for an app) names the app's window
-          this way. The link ends with the parent window.
+          this way. A window of another process can be named only if its owner
+          allowed the caller (GFX_IPC_ALLOW_TRANSIENT); otherwise
+          WASMOS_ERR_GFX_PERMISSION, since a transient window takes the
+          parent's focus and so the keys typed into it. The link ends with the
+          parent window.
+      - symbol: GFX_IPC_ALLOW_TRANSIENT
+        value: 0x217
+        kind: req
+        doc: |
+          Allow the process owning endpoint arg1 to make its windows transient
+          for window arg0 (the caller's) with GFX_IPC_SET_WINDOW_PARENT; 0
+          withdraws it. One process at a time per window: a later allowance
+          replaces the earlier. An app grants the dialog service it is about to
+          ask (the file chooser) before it asks.
       - { symbol: GFX_IPC_RESP, value: 0x280, kind: resp }
       - { symbol: GFX_IPC_ERROR, value: 0x2FF, kind: error }
 

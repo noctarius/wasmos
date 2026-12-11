@@ -2638,11 +2638,19 @@ static inline int32_t ui_window_set_flags(ui_context_t* ctx, uint32_t flags) {
     return ui_window_request(ctx, GFX_IPC_SET_WINDOW_FLAGS, (int32_t)flags);
 }
 
-/* Make the window transient for compositor window `parent_window_id` (any
- * process's; 0 clears): centred over it, kept above it, and taking its focus
- * while visible (GFX_IPC_SET_WINDOW_PARENT). */
+/* Make the window transient for compositor window `parent_window_id` (0
+ * clears): centred over it, kept above it, and taking its focus while visible
+ * (GFX_IPC_SET_WINDOW_PARENT). Another process's window must have allowed this
+ * process (ui_window_allow_transient). */
 static inline int32_t ui_window_set_parent(ui_context_t* ctx, int32_t parent_window_id) {
     return ui_window_request(ctx, GFX_IPC_SET_WINDOW_PARENT, parent_window_id);
+}
+
+/* Let the process owning `endpoint` make its windows transient for this one
+ * (GFX_IPC_ALLOW_TRANSIENT; 0 withdraws): what an app grants a dialog
+ * service before it asks it for a dialog. */
+static inline int32_t ui_window_allow_transient(ui_context_t* ctx, int32_t endpoint) {
+    return ui_window_request(ctx, GFX_IPC_ALLOW_TRANSIENT, endpoint);
 }
 
 /* Raise the window and give it the keyboard. */
@@ -3279,13 +3287,21 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
     /* Events arrive as compositor-pushed GFX_IPC_PUSH_EVENT: arg1=event_type,
      * arg2=window_id, arg3=packed payload (decoded by the ui_ptr_evt_* /
      * ui_u16_* helpers per event type). */
-    /* Only the compositor sends to the event endpoint, so the kernel's hangup
-     * there means the compositor ended, and the window with it. */
+    /* A hangup naming the compositor's endpoint means the window went with
+     * it; the endpoint can hear other peers' hangups too (an app's own
+     * requests leave from it). */
     if (msg->type == WASMOS_IPC_HANGUP) {
+        if (ctx->gfx_endpoint >= 0 && msg->arg0 != ctx->gfx_endpoint)
+            return UI_MSG_IGNORED;
         ui_peer_gone(ctx);
         return UI_MSG_CONSUMED;
     }
     if (msg->type != GFX_IPC_PUSH_EVENT)
+        return UI_MSG_IGNORED;
+    /* Only the compositor pushes this window's events. The endpoint can be
+     * known to others (a service may publish it as its own), so an event from
+     * anyone else is not one. */
+    if ((int32_t)msg->source != ctx->gfx_endpoint)
         return UI_MSG_IGNORED;
     if (msg->arg1 == GFX_EVENT_NONE)
         return UI_MSG_CONSUMED;
@@ -3609,6 +3625,19 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         return UI_MSG_CONSUMED;
     }
 
+    if (msg->arg1 == GFX_EVENT_FOCUS_LOST && (int32_t)msg->arg2 == ctx->window_id) {
+        /* No pointer event follows the pointer out of the window, so a
+         * release there never arrives: a drag the window loses the focus in
+         * ends here, with its last value, and the button counts as up. */
+        if (ctx->drag_component_id > 0) {
+            ui_component_t* dc = ui_component_by_id(ctx, ctx->drag_component_id);
+            ctx->drag_component_id = 0;
+            if (dc && ui_component_ops[dc->type].handle_pointer_release)
+                ui_component_ops[dc->type].handle_pointer_release(ctx, dc);
+        }
+        ctx->pointer_buttons &= ~1u;
+        return UI_MSG_CONSUMED;
+    }
     if (msg->arg1 == GFX_EVENT_FOCUS_GAINED || msg->arg1 == GFX_EVENT_FOCUS_LOST) {
         return UI_MSG_CONSUMED;
     }

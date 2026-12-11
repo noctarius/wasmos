@@ -748,6 +748,11 @@ uint32_t libui_zig_presented_frames(const void* ctx) {
     return ((const ui_context_t*)ctx)->presented_frames;
 }
 
+/* Let the process of `endpoint` make its windows transient for this one. */
+int32_t libui_zig_allow_transient(void* ctx, int32_t endpoint) {
+    return ui_window_allow_transient((ui_context_t*)ctx, endpoint);
+}
+
 /* Corner radius of a component's background and border (0: square). */
 void libui_zig_set_radius(void* ctx, int32_t id, int32_t radius) {
     ui_component_t* c = comp(ctx, id);

@@ -438,6 +438,7 @@ static wasmos_ipc_message_t push_event(int32_t kind, int32_t a2, int32_t a3) {
     wasmos_ipc_message_t m;
     memset(&m, 0, sizeof(m));
     m.type = GFX_IPC_PUSH_EVENT;
+    m.source = (uint32_t)g_ctx.gfx_endpoint; /* only the compositor pushes events */
     m.arg1 = kind;
     m.arg2 = a2;
     m.arg3 = a3;

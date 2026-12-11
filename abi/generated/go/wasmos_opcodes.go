@@ -996,14 +996,24 @@ const GFX_IPC_ATTACH_SURFACE int32 = 0x211
 // acknowledged detach is that missing handshake. This replaced a call
 // that asked the compositor to free a buffer the compositor owned.
 const GFX_IPC_DETACH_SURFACE int32 = 0x212
-// Make window arg0 (the caller's) transient for window arg1 (anyone's;
-// 0 clears the link): it is centred over the parent now, kept above the
+// Make window arg0 (the caller's) transient for window arg1 (0 clears
+// the link): it is centred over the parent now, kept above the
 // parent whenever the parent is raised, and while it is visible a focus
 // the parent would take goes to it instead; when it hides or goes while
 // focused, the focus returns to the parent. A dialog of one process for
 // a window of another (a file chooser for an app) names the app's window
-// this way. The link ends with the parent window.
+// this way. A window of another process can be named only if its owner
+// allowed the caller (GFX_IPC_ALLOW_TRANSIENT); otherwise
+// WASMOS_ERR_GFX_PERMISSION, since a transient window takes the
+// parent's focus and so the keys typed into it. The link ends with the
+// parent window.
 const GFX_IPC_SET_WINDOW_PARENT int32 = 0x213
+// Allow the process owning endpoint arg1 to make its windows transient
+// for window arg0 (the caller's) with GFX_IPC_SET_WINDOW_PARENT; 0
+// withdraws it. One process at a time per window: a later allowance
+// replaces the earlier. An app grants the dialog service it is about to
+// ask (the file chooser) before it asks.
+const GFX_IPC_ALLOW_TRANSIENT int32 = 0x217
 const GFX_IPC_RESP int32 = 0x280
 const GFX_IPC_ERROR int32 = 0x2FF
 

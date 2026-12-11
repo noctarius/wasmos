@@ -566,3 +566,4 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_FILECHOOSER_BAD_REQUEST` | -0x00210002 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a string or result region outside it |
 | `WASMOS_ERR_FILECHOOSER_NO_ROOM` | -0x00210003 | the chosen paths do not fit the request's result region |
 | `WASMOS_ERR_FILECHOOSER_NO_WINDOW` | -0x00210004 | the chooser could not open its window (no compositor or font service) |
+| `WASMOS_ERR_FILECHOOSER_BUSY` | -0x00210005 | the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) |

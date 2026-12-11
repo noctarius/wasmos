@@ -10,7 +10,8 @@ never delays -- and keys reach it as they reach any focused window.
                   end, then the playlist ends
   keys            Space pauses and resumes, Right seeks, S stops a long tone
   the chooser     O asks the system file chooser; the path typed there is
-                  added and, the player being idle, played
+                  added and, the player being idle, played, and the keyboard
+                  is the player's again once the dialog hides
   MIDI            a Standard MIDI File plays through the midi service to its
                   end (skipped when the build installs no SoundFont)
   the recording   the playlist's two tones are in the recording in order,
@@ -110,6 +111,18 @@ class PlayerTest(unittest.TestCase):
         )
         return needle.search(self.session.buf, start).end()
 
+    def _await_chooser(self, start):
+        """The chooser logs its lines on the serial console or, as a service,
+        in the system log."""
+        needle = "[filechooser] open Add to playlist"
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            if self.session.expect_from(start, needle.encode(), timeout_s=3):
+                return
+            if needle in self.session.syslog_tail(65536):
+                return
+        self.fail(f"the chooser never opened.\n--- tail ---\n{self.session.tail()}\n")
+
     def _key(self, qcode):
         self.session.monitor.key_press(qcode)
 
@@ -147,24 +160,22 @@ class PlayerTest(unittest.TestCase):
         # keys sent before that reach the window focused until then, and the
         # first frame would then take the keyboard from the dialog.
         self._expect(start, "player: shown")
-        # The chooser can be asked only once the player has heard its
-        # endpoint: ask until the chooser shows the dialog.
-        deadline = time.time() + 90
-        while time.time() < deadline:
-            self._key("o")
-            if self.session.expect_from(
-                start, b"[filechooser] open Add to playlist", timeout_s=5
-            ):
-                break
-            if "[filechooser] open Add to playlist" in self.session.syslog_tail(65536):
-                break
-        else:
-            self.fail(
-                f"the chooser never opened.\n--- tail ---\n{self.session.tail()}\n"
-            )
+        # The chooser can be asked once the player knows its endpoint.
+        self._expect(start, "player: chooser ready")
+        self._key("o")
+        self._await_chooser(start)
         self.session.monitor.type_text(f"{SOUNDS}/tone587.mp3\n", delay_s=0.03)
         at = self._expect(start, f"player: added {SOUNDS}/tone587.mp3")
         at = self._expect(at, "player: playing tone587.mp3 (MP3  44100 Hz  stereo)")
+        # The dialog gave the keyboard back to the player when it hid.
+        #
+        # Regression: review of #541 -- the chooser unlinked its window from
+        # the player's before hiding it, so the compositor had no parent to
+        # give the focus back to, and the player heard no key until clicked.
+        self._key("spc")
+        at = self._expect(at, "player: paused")
+        self._key("spc")
+        at = self._expect(at, "player: resumed")
         self._expect(at, "player: finished tone587.mp3")
 
     @unittest.skipIf(

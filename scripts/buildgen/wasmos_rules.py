@@ -201,8 +201,9 @@ def guest(
     [link] section sizes the module, so it is an input. C sources compile one
     object each with an exact header depfile and link in source order (the
     order is part of the image); other languages are a single driver call
-    whose inputs are the listed sources. `libs` are link inputs for C modules
-    (e.g. "-lmonocypher" for an SDK library), placed after the objects.
+    whose inputs are the listed sources. `libs` are link inputs (e.g.
+    "-lmonocypher" for an SDK library), placed after the objects or sources;
+    the Zig driver accepts -l<name> for SDK archives too.
     Returns the .wap path, or None when the language is disabled or its
     toolchain is missing."""
     if not lang_available(b, lang):
@@ -266,6 +267,7 @@ def guest(
                 f"--wasmos-manifest={manifest}",
                 *flags,
                 *sources,
+                *libs,
                 "-o",
                 wasm,
             ],

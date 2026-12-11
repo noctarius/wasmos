@@ -251,6 +251,22 @@ static int test_fixed(void) {
 }
 
 /* ---- sscanf ---- */
+/* The color forms nanosvg (libs/nanosvg) parses through sscanf: fixed-width
+ * hex fields and a literal rgb() template with %u. */
+static int test_sscanf_svg_colors(void) {
+    unsigned r = 0, g = 0, b = 0;
+    if (sscanf("#1a2b3c", "#%2x%2x%2x", &r, &g, &b) != 3 || r != 0x1a || g != 0x2b || b != 0x3c)
+        return __LINE__;
+    if (sscanf("#abc", "#%1x%1x%1x", &r, &g, &b) != 3 || r != 0xa || g != 0xb || b != 0xc)
+        return __LINE__;
+    if (sscanf("rgb(255, 128, 0)", "rgb(%u, %u, %u)", &r, &g, &b) != 3 || r != 255 || g != 128 ||
+        b != 0)
+        return __LINE__;
+    if (sscanf("rgb(10%, 20%, 30%)", "rgb(%u, %u, %u)", &r, &g, &b) == 3)
+        return __LINE__;
+    return 0;
+}
+
 static int test_sscanf_integers(void) {
     int a = 0;
     int b = 0;
@@ -315,6 +331,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_flags),
         WASMOS_TEST_CASE(test_octal_and_short),
         WASMOS_TEST_CASE(test_fixed),
+        WASMOS_TEST_CASE(test_sscanf_svg_colors),
         WASMOS_TEST_CASE(test_sscanf_integers),
         WASMOS_TEST_CASE(test_sscanf_strings),
     };

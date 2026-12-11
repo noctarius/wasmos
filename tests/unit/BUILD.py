@@ -419,7 +419,9 @@ TESTS = [
     (CC, 'test_libc_stream_impl.o', [*C11, '-Dopen=fake_open', '-Dclose=fake_close', '-Dread=fake_read', '-Dwrite=fake_write', '-Dlseek=fake_lseek', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), '-c', R('src/libc/src/stream.c')]),
     (CC, 'test_libc_stream', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stream.c'), 'test_libc_stream_impl.o', R('src/libc/src/stdio.c'), R('src/libc/src/scanf.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_stream', []),
-    (CC, 'test_libc_math', [*C11, '-fno-builtin', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_math.c'), R('src/libc/src/math.c')]),
+    # libc's math is openlibm (src/libc/BUILD.py OPENLIBM), compiled here for the
+    # host with openlibm's own flags, plus libc's powf over pow.
+    (CC, 'test_libc_math', [*C11, '-fno-builtin', '-fno-strict-aliasing', '-D__BSD_VISIBLE', '-DASSEMBLER', "-I" + R('src/libc/include'), "-I" + R('libs/openlibm'), "-I" + R('libs/openlibm/include'), "-I" + R('libs/openlibm/src'), '-Wno-implicit-function-declaration', '-Wno-unused-but-set-variable', '-Wno-unknown-pragmas', '-Wno-sign-compare', '-Wno-unused-variable', '-Wno-error', R('tests/unit/test_libc_math.c'), R('src/libc/src/powf.c'), *(R('libs/openlibm/src/' + n + '.c') for n in ('s_sin', 's_cos', 's_tan', 'k_sin', 'k_cos', 'k_tan', 'e_rem_pio2', 'k_rem_pio2', 's_sinf', 's_cosf', 's_tanf', 'k_sinf', 'k_cosf', 'k_tanf', 'e_rem_pio2f', 'e_atan2', 's_atan', 'e_atan2f', 's_atanf', 'e_acosf', 'e_pow', 'e_sqrt', 'e_sqrtf', 'e_expf', 'e_logf', 's_floor', 's_floorf', 's_ceilf', 's_roundf', 's_fabs', 's_fabsf', 'e_fmodf', 's_scalbn', 's_scalbnf', 's_copysign', 's_isfinite'))]),
     (RUN, 'test_libc_math', []),
     (CC, 'test_libui_shim_alloc', [*C11, '-fno-builtin', '-DWASMOS_LIBUI_SHIM_TEST_SEAMS=1', "-I" + R('src/libc/include'), "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_libui_shim_alloc.c'), R('src/libui/zig/libui_shim.c')]),
     (RUN, 'test_libui_shim_alloc', []),
@@ -429,7 +431,7 @@ TESTS = [
     (RUN, 'test_libc_string', []),
     (CC, 'test_libc_startup_argv', [*C11, "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), "-I" + R('src/drivers/include'), "-I" + R('tests/unit'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_startup_argv.c'), R('src/libc/src/spawn_info.c')]),
     (RUN, 'test_libc_startup_argv', []),
-    (CC, 'test_libc_stdlib', [*C11, '-Wno-error=implicit-function-declaration', '-Wno-sign-compare', '-D__builtin_wasm_memory_size(x)=((int)(0))', '-D__builtin_wasm_memory_grow(x,y)=((int)(-1))', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stdlib.c'), R('tests/unit/stubs_wasm_stdlib.c'), R('src/libc/src/stdlib.c'), R('src/libc/src/string.c')]),
+    (CC, 'test_libc_stdlib', [*C11, '-Wno-error=implicit-function-declaration', '-Wno-sign-compare', '-D__builtin_wasm_memory_size(x)=((int)(0))', '-D__builtin_wasm_memory_grow(x,y)=((int)(-1))', "-I" + R('src/libc/include'), "-I" + R('src/libc/src'), '-include', R('src/libc/include/wasmos_cast.h'), R('tests/unit/test_libc_stdlib.c'), R('tests/unit/stubs_wasm_stdlib.c'), R('src/libc/src/stdlib.c'), R('src/libc/src/qsort.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_libc_stdlib', []),
     (CC, 'test_midi_synth', [*C11, "-I" + R('src/services/midi'), '-DMIDI_TEST_FONT="' + R('libs/tinysoundfont/examples/florestan-subset.sf2') + '"', R('tests/unit/test_midi_synth.c'), R('src/services/midi/midi_synth.c'), '-lm']),
     (RUN, 'test_midi_synth', []),

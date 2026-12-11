@@ -55,10 +55,21 @@ def build(b):
         [
             root / "src/libc/src/ctype.c",
             root / "src/libc/src/string.c",
-            root / "src/libc/src/math.c",
         ],
         flags=CFLAGS + [f"-I{libc_inc}"],
         subdir="obj/font_service",
     )
+    # stb_truetype's math: libc's libm (openlibm, src/libc/BUILD.py) built for
+    # this native target, as an archive so only the functions it calls link.
+    olm = b.exports["openlibm"]
+    libm = tc.archive(
+        "obj/font_service/libm.a",
+        tc.compile(
+            [*olm["sources"], root / "src/libc/src/powf.c"],
+            flags=CFLAGS + [f"-I{libc_inc}", *olm["flags"]],
+            subdir="obj/font_service/libm",
+        ),
+    )
+    objs.append(libm)
     wap = native(b, "font_service", objs, entry="initialize")
     install(b, "system/services/fontsvc.wap", wap)

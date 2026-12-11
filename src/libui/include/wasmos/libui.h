@@ -734,6 +734,9 @@ typedef struct ui_context {
     ui_font_face_t* faces;    /* every other face the window draws in, icons included */
     int32_t text_misses;      /* runs the frame being rendered could not draw */
     uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
+    /* The loop's poll_timeout_ms the app had set when a frame began to be held
+     * for text (its own clock); restored when the hold ends. */
+    int32_t app_poll_timeout_ms;
 
     int32_t next_component_id;  /* id handed to the next allocated component */
     ui_component_t* components; /* pool; reallocation invalidates every element pointer */
@@ -3659,7 +3662,9 @@ static inline void ui_on_present(void* user, const wasmos_ipc_message_t* reply) 
  * up to UI_TEXT_HOLD_TICKS, so a window does not flash its labels in: the
  * missing runs are being fetched, each arrival marks the window dirty, and the
  * loop wakes at least every 20 ms (poll_timeout_ms) to check the deadline.
- * After it, the frame is presented with what it has. Returns 0, or -1 when the
+ * After it, the frame is presented with what it has. An app's own clock on
+ * the loop (poll_timeout_ms and on_timeout, libsys.h) stays as the app set
+ * it: the hold only shortens the wait while it lasts, and restores it. Returns 0, or -1 when the
  * present could not be sent. */
 static inline int32_t ui_loop_drain(ui_context_t* ctx) {
     if (!ctx)
@@ -3683,15 +3688,23 @@ static inline int32_t ui_loop_drain(ui_context_t* ctx) {
     ui_render_component(ctx, root->id);
     if (ctx->text_misses > 0) {
         const uint32_t now = (uint32_t)wasmos_sched_ticks();
-        if (ctx->text_hold_since == 0)
+        if (ctx->text_hold_since == 0) {
             ctx->text_hold_since = now ? now : 1u;
+            ctx->app_poll_timeout_ms = ctx->loop.poll_timeout_ms;
+        }
         if (now - ctx->text_hold_since < (uint32_t)UI_TEXT_HOLD_TICKS) {
-            ctx->loop.poll_timeout_ms = 20;
+            /* Wake often enough to see the deadline, and no later than the
+             * app's own clock would. */
+            const int32_t app = ctx->app_poll_timeout_ms;
+            ctx->loop.poll_timeout_ms = (app > 0 && app < 20) ? app : 20;
             return 0;
         }
     }
-    ctx->text_hold_since = 0;
-    ctx->loop.poll_timeout_ms = 0;
+    if (ctx->text_hold_since != 0) {
+        /* The hold is over: the loop's clock is the app's again. */
+        ctx->loop.poll_timeout_ms = ctx->app_poll_timeout_ms;
+        ctx->text_hold_since = 0;
+    }
 
     /* No write-back before the present: xfer_buffer_map places the surface's own
      * frames in this app's linear memory, so the pixels just rendered ARE what

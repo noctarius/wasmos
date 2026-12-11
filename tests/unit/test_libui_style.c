@@ -44,6 +44,14 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
 int32_t wasmos_ipc_create_endpoint(void) {
     return -1;
 }
+int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
+    (void)waiter;
+    (void)awaited;
+    return -1;
+}
+int32_t wasmos_proc_notify_ready(void) {
+    return 0;
+}
 int32_t wasmos_ipc_drain(int32_t endpoint) {
     (void)endpoint;
     return 0;
@@ -485,6 +493,151 @@ static void test_the_deepest_segment_stays_visible_when_little_fits(void) {
     teardown();
 }
 
+static void test_selecting_from_code_scrolls_the_row_into_view(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 10, 0, 0, 64, 64);
+    ui_rows_layout(c);
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    g_selected = -1;
+    expect(ui_component_list_select(&g_ctx, c->id, 8) == 0 && d->list.selected == 8,
+           "row 8 is selected");
+    expect(g_selected == -1, "without the select callback firing");
+    expect(d->scroll_y == 9 * 20 - 64, "and scrolled just far enough to show it whole");
+    expect(ui_component_list_select(&g_ctx, c->id, 1) == 0 && d->scroll_y == 20,
+           "a row above the view scrolls up to its top");
+    expect(ui_component_list_select(&g_ctx, c->id, 2) == 0 && d->scroll_y == 20,
+           "a row already shown does not scroll");
+    expect(ui_component_list_select(&g_ctx, c->id, 10) == -1 && d->list.selected == 2,
+           "an index past the rows is refused");
+    teardown();
+}
+
+/* ---- slider ----------------------------------------------------------------- */
+
+static int32_t g_slider_value = -1, g_slider_final = -1, g_slider_calls;
+static void on_slider(ui_context_t* ctx, int32_t id, int32_t value, int32_t final, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_slider_value = value;
+    g_slider_final = final;
+    g_slider_calls++;
+}
+
+/* A window (id 7) whose root holds one slider at x 4..59, y 20..39, over
+ * 0..1000, with the change callback recording into g_slider_*. The knob's
+ * centre travels from x 9 (value 0) to x 54 (value 1000). */
+static int32_t make_slider(void) {
+    const int32_t root = ui_component_create_panel(&g_ctx);
+    const int32_t sl = ui_component_create_slider(&g_ctx);
+    expect(root > 0 && sl > 0, "a slider is created");
+    g_ctx.root_id = root;
+    g_ctx.window_id = 7;
+    ui_component_by_id(&g_ctx, root)->bounds = (ui_rect_t){0, 0, FB_W, FB_H};
+    ui_component_append_child(&g_ctx, root, sl);
+    ui_component_by_id(&g_ctx, sl)->bounds = (ui_rect_t){4, 20, 56, 20};
+    expect(ui_slider_set_range(&g_ctx, sl, 1000, 0) == 0, "its range is set");
+    expect(ui_slider_set_action(&g_ctx, sl, on_slider, NULL) == 0, "its action is set");
+    g_slider_value = g_slider_final = -1;
+    g_slider_calls = 0;
+    return sl;
+}
+
+/* A compositor pointer event: the window's content-local position and the
+ * buttons held. */
+static void pointer(int32_t x, int32_t y, uint32_t buttons) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GFX_IPC_PUSH_EVENT;
+    m.arg1 = GFX_EVENT_POINTER;
+    m.arg2 = 7;
+    m.arg3 = (int32_t)((uint32_t)x | ((uint32_t)y << 12) | (buttons << 24));
+    (void)ui_loop_handle_ipc(&g_ctx, &m);
+}
+
+static void key(uint32_t scancode) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GFX_IPC_PUSH_EVENT;
+    m.arg1 = GFX_EVENT_KEY;
+    m.arg2 = (int32_t)(scancode << 8);
+    m.arg3 = (int32_t)(UI_KEY_FLAG_DOWN | UI_KEY_FLAG_EXTENDED);
+    (void)ui_loop_handle_ipc(&g_ctx, &m);
+}
+
+static void test_a_slider_follows_a_drag_and_reports_its_end(void) {
+    setup();
+    const int32_t sl = make_slider();
+    pointer(31, 30, 1);
+    expect(g_slider_calls == 1 && g_slider_final == 0 && g_slider_value == 489,
+           "a press moves the knob to the pointer, not yet final");
+    expect(g_ctx.drag_component_id == sl, "and captures the pointer");
+    pointer(200, 90, 1);
+    expect(g_slider_value == 1000 && g_slider_final == 0,
+           "a drag past the end, outside the slider, clamps to max");
+    pointer(0, 0, 1);
+    expect(g_slider_value == 0, "and before its start to 0");
+    const int32_t calls = g_slider_calls;
+    pointer(1, 1, 1);
+    expect(g_slider_calls == calls, "a move that does not change the value reports nothing");
+    pointer(37, 5, 0);
+    expect(g_slider_final == 1 && g_slider_value == 0 && g_ctx.drag_component_id == 0,
+           "the release reports the value as final and ends the capture");
+    pointer(50, 30, 0);
+    expect(g_slider_final == 1 && g_slider_value == 0, "moves without the button do nothing");
+    expect(ui_slider_get_value(&g_ctx, sl) == 0, "the value is kept");
+    teardown();
+}
+
+static void test_the_application_cannot_move_a_knob_being_dragged(void) {
+    setup();
+    const int32_t sl = make_slider();
+    expect(ui_slider_set_value(&g_ctx, sl, 250) == 0 && g_slider_calls == 0,
+           "the application's own value is not reported back");
+    expect(ui_slider_get_value(&g_ctx, sl) == 250, "and is stored");
+    pointer(54, 30, 1);
+    expect(ui_slider_set_value(&g_ctx, sl, 10) == 1 && ui_slider_get_value(&g_ctx, sl) == 1000,
+           "while the user drags, the application's value is ignored");
+    pointer(54, 30, 0);
+    expect(ui_slider_set_value(&g_ctx, sl, 5000) == 0 && ui_slider_get_value(&g_ctx, sl) == 1000,
+           "after the release it applies again, clamped to max");
+    expect(ui_slider_set_value(&g_ctx, g_ctx.root_id, 1) == -1, "only a slider takes a value");
+    teardown();
+}
+
+static void test_a_focused_slider_steps_with_the_keys(void) {
+    setup();
+    const int32_t sl = make_slider();
+    pointer(9, 30, 1);
+    pointer(9, 30, 0);
+    expect(g_ctx.focused_component_id == sl, "a press gives the slider the keyboard");
+    key(UI_SLIDER_SC_RIGHT);
+    expect(g_slider_value == 50 && g_slider_final == 1, "Right steps by max / 20, final");
+    key(UI_SLIDER_SC_END);
+    expect(g_slider_value == 1000, "End jumps to max");
+    key(UI_SLIDER_SC_RIGHT);
+    expect(g_slider_value == 1000, "and Right stays there");
+    expect(ui_slider_set_range(&g_ctx, sl, 1000, 300) == 0, "a step can be set");
+    key(UI_SLIDER_SC_LEFT);
+    expect(g_slider_value == 700, "Left steps back by it");
+    key(UI_SLIDER_SC_HOME);
+    expect(g_slider_value == 0, "Home jumps to 0");
+    teardown();
+}
+
+static void test_a_slider_draws_its_fill_up_to_the_knob(void) {
+    setup();
+    const int32_t sl = make_slider();
+    expect(ui_slider_set_value(&g_ctx, sl, 500) == 0, "the value is set");
+    ui_render_component(&g_ctx, g_ctx.root_id);
+    /* Value 500 puts the knob's centre at x 31. */
+    expect(px(12, 30) == UI_SLIDER_DEFAULT_FILL, "left of the knob is the fill");
+    expect(px(50, 30) == UI_SLIDER_DEFAULT_TRACK, "right of it the track");
+    expect(px(31, 30) == UI_SLIDER_DEFAULT_KNOB, "the knob sits at the value");
+    expect(px(12, 23) != UI_SLIDER_DEFAULT_FILL, "the track is thinner than the slider");
+    teardown();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a zeroed style is the classic look", test_a_zeroed_style_is_the_classic_look},
@@ -509,6 +662,14 @@ int main(void) {
         {"rows appended after an icon have none", test_rows_appended_after_an_icon_have_none},
         {"the deepest segment stays visible when little fits",
          test_the_deepest_segment_stays_visible_when_little_fits},
+        {"selecting from code scrolls the row into view",
+         test_selecting_from_code_scrolls_the_row_into_view},
+        {"a slider follows a drag and reports its end",
+         test_a_slider_follows_a_drag_and_reports_its_end},
+        {"the application cannot move a knob being dragged",
+         test_the_application_cannot_move_a_knob_being_dragged},
+        {"a focused slider steps with the keys", test_a_focused_slider_steps_with_the_keys},
+        {"a slider draws its fill up to the knob", test_a_slider_draws_its_fill_up_to_the_knob},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_style: %d checks, %d failures\n", g_checks, g_failures);

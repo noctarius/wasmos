@@ -21,6 +21,7 @@ const libui = @import("libui");
 extern fn libui_shim_arena_reset() void;
 extern fn libui_shim_canvas_paint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect) void;
 extern fn libui_shim_canvas_key(ctx: *anyopaque, id: i32, key: u32, flags: u32) void;
+extern fn libui_shim_slider_key(ctx: *anyopaque, id: i32, key: u32) void;
 extern fn stub_ipc_queue(msg_type: i32, request_id: i32, arg0: i32) void;
 extern fn stub_ui_endpoint() i32;
 extern fn stub_hangup_type() i32;
@@ -73,6 +74,14 @@ fn onHangup(ctx: *anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
     g_hangup_endpoint = msg.arg0;
 }
 
+const SliderSeen = struct { id: i32 = 0, value: i32 = -1, final: i32 = -1 };
+
+fn onSlider(ctx: *anyopaque, id: i32, value: i32, final: i32, user: ?*anyopaque) callconv(.c) void {
+    _ = ctx;
+    const s: *SliderSeen = @ptrCast(@alignCast(user.?));
+    s.* = .{ .id = id, .value = value, .final = final };
+}
+
 fn openWindow() !libui.Context {
     libui_shim_arena_reset();
     return libui.Context.open(5, 320, 200, null, null);
@@ -109,6 +118,42 @@ test "a canvas's key callback gets the packed key and its flags" {
     try std.testing.expectEqual(@as(u32, 'c'), libui.keyChar(seen.key));
     try std.testing.expectEqual(@as(u32, 0x2E), libui.keyScancode(seen.key));
     try std.testing.expect((seen.key_flags & libui.KeyFlag.ctrl) != 0);
+}
+
+test "a slider keeps its range and value and reports a key with its id" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    var seen: SliderSeen = .{};
+    const slider = try ui.createSlider();
+    try std.testing.expect(ui.sliderSetRange(slider, 1000, 100));
+    try std.testing.expect(ui.setSliderAction(slider, onSlider, &seen));
+    try std.testing.expect(ui.sliderSetValue(slider, 2000));
+    try std.testing.expectEqual(@as(i32, 1000), ui.sliderValue(slider));
+    try std.testing.expectEqual(@as(i32, -1), seen.value);
+    // Left (set-1 0x4B) steps down by the step.
+    libui_shim_slider_key(ui.handle, slider, 0x4B00);
+    try std.testing.expectEqual(SliderSeen{ .id = slider, .value = 900, .final = 1 }, seen);
+    const label = try ui.createLabel();
+    try std.testing.expect(!ui.sliderSetRange(label, 10, 0));
+    try std.testing.expect(!ui.setSliderAction(label, onSlider, &seen));
+}
+
+test "a list view appends, replaces and selects rows from code" {
+    var ui = try openWindow();
+    defer ui.deinit();
+    const list = try ui.createListView();
+    try std.testing.expect(ui.listStyleModern(list, 24, true));
+    try std.testing.expectEqual(@as(?i32, 0), ui.listAppend(list, "one"));
+    try std.testing.expectEqual(@as(?i32, 1), ui.listAppend(list, "two"));
+    try std.testing.expect(ui.listSetItem(list, 1, "zwei"));
+    try std.testing.expect(ui.listSelect(list, 1));
+    try std.testing.expect(ui.listSelect(list, -1));
+    try std.testing.expect(!ui.listSelect(list, 2));
+    ui.listClear(list);
+    try std.testing.expect(!ui.listSelect(list, 0));
+    const label = try ui.createLabel();
+    try std.testing.expect(!ui.listStyleModern(label, 0, false));
+    try std.testing.expectEqual(@as(?i32, null), ui.listAppend(label, "x"));
 }
 
 test "setCanvas refuses a component that is not a canvas" {

@@ -732,6 +732,86 @@ int32_t libui_zig_measure_text(void* ctx, const void* face, const char* text) {
     return ui_measure_text_in((ui_context_t*)ctx, (const ui_font_face_t*)face, text);
 }
 
+/* Corner radius of a component's background and border (0: square). */
+void libui_zig_set_radius(void* ctx, int32_t id, int32_t radius) {
+    ui_component_t* c = comp(ctx, id);
+    if (c)
+        c->radius = radius > 0 ? radius : 0;
+}
+
+/* A button's icon (UI_ICON_*) at `size_px` and its hover fill (0: none). */
+int32_t libui_zig_set_button_icon(void* ctx, int32_t id, uint32_t icon, int32_t size_px,
+                                  uint32_t hover_bg) {
+    return ui_component_set_button_icon((ui_context_t*)ctx, id, icon, size_px, hover_bg);
+}
+
+/* List view (libui_list_view.h, libui_rows.h). */
+int32_t libui_zig_create_list_view(void* ctx) {
+    return ui_component_create_list_view((ui_context_t*)ctx);
+}
+
+/* The modern row style explorer uses, `row_h` tall (0: its default); with
+ * `keep_unselected` the view may show no selection. */
+int32_t libui_zig_list_style_modern(void* ctx, int32_t id, int32_t row_h, int32_t keep_unselected) {
+    ui_row_style_t s = ui_row_style_modern();
+    if (row_h > 0)
+        s.row_h = row_h;
+    s.keep_unselected = keep_unselected ? 1 : 0;
+    return ui_component_set_row_style((ui_context_t*)ctx, id, &s);
+}
+
+int32_t libui_zig_list_append(void* ctx, int32_t id, const char* text) {
+    return ui_component_list_append((ui_context_t*)ctx, id, text);
+}
+
+int32_t libui_zig_list_set_item(void* ctx, int32_t id, int32_t index, const char* text) {
+    return ui_component_list_set_item((ui_context_t*)ctx, id, index, text);
+}
+
+void libui_zig_list_clear(void* ctx, int32_t id) {
+    ui_component_collection_clear((ui_context_t*)ctx, id);
+}
+
+int32_t libui_zig_list_select(void* ctx, int32_t id, int32_t index) {
+    return ui_component_list_select((ui_context_t*)ctx, id, index);
+}
+
+void libui_zig_set_list_select_action(void* ctx, int32_t id, ui_list_view_item_cb_t cb,
+                                      void* user) {
+    ui_component_set_list_view_select_action((ui_context_t*)ctx, id, cb, user);
+}
+
+void libui_zig_set_list_activate_action(void* ctx, int32_t id, ui_list_view_item_cb_t cb,
+                                        void* user) {
+    ui_component_set_list_view_activate_action((ui_context_t*)ctx, id, cb, user);
+}
+
+/* Slider (libui_slider.h). */
+int32_t libui_zig_create_slider(void* ctx) {
+    return ui_component_create_slider((ui_context_t*)ctx);
+}
+
+int32_t libui_zig_slider_set_range(void* ctx, int32_t id, int32_t max, int32_t step) {
+    return ui_slider_set_range((ui_context_t*)ctx, id, max, step);
+}
+
+int32_t libui_zig_slider_set_value(void* ctx, int32_t id, int32_t value) {
+    return ui_slider_set_value((ui_context_t*)ctx, id, value);
+}
+
+int32_t libui_zig_slider_get_value(void* ctx, int32_t id) {
+    return ui_slider_get_value((ui_context_t*)ctx, id);
+}
+
+int32_t libui_zig_slider_set_action(void* ctx, int32_t id, ui_slider_cb_t cb, void* user) {
+    return ui_slider_set_action((ui_context_t*)ctx, id, cb, user);
+}
+
+int32_t libui_zig_slider_set_colors(void* ctx, int32_t id, uint32_t track, uint32_t fill,
+                                    uint32_t knob) {
+    return ui_slider_set_colors((ui_context_t*)ctx, id, track, fill, knob);
+}
+
 #ifdef WASMOS_LIBUI_SHIM_TEST_SEAMS
 /* Test seams: run canvas `id`'s render and key operations as a frame and a
  * focused key press would, without a compositor. Not compiled into a guest. */
@@ -739,6 +819,13 @@ void libui_shim_canvas_paint(void* ctx, int32_t id, ui_rect_t bounds, ui_rect_t 
     ui_component_t* c = comp(ctx, id);
     if (c && c->type == UI_COMPONENT_CANVAS)
         ui_render_canvas((ui_context_t*)ctx, c, bounds, clip, 0);
+}
+
+/* Run slider `id`'s key operation as a focused key press would. */
+void libui_shim_slider_key(void* ctx, int32_t id, uint32_t key) {
+    ui_component_t* c = comp(ctx, id);
+    if (c && c->type == UI_COMPONENT_SLIDER)
+        ui_slider_handle_key((ui_context_t*)ctx, c, key);
 }
 
 void libui_shim_canvas_key(void* ctx, int32_t id, uint32_t key, uint32_t flags) {

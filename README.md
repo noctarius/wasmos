@@ -22,12 +22,13 @@ architectures run under QEMU; on Apple Silicon the aarch64 build runs natively
 through Hypervisor.framework.
 
 Two WASM runtime backends are available (select at build time):
-- **WARP** (default) — single-pass JIT compiler (BMW AG, Apache-2.0),
-  near-native execution speed; x86_64 only for now. Its guests execute in ring 3 and are
-  preempted like any other thread.
+- **WARP** (default) — single-pass JIT/AOT compiler (BMW AG, Apache-2.0),
+  near-native execution speed, on x86_64 and aarch64. Its guests execute in ring 3 and are
+  preempted like any other thread. It is the primary runtime: every test runs on it.
 - **wasm3** — tree-walking interpreter, pure C, minimal footprint. Runs in the
-  kernel, so a guest loop that makes no host call is not preempted; useful as a
-  compact reference backend rather than for interactive workloads.
+  kernel, so a guest loop that makes no host call is not preempted. A
+  compatibility tier: it must boot and pass the core test batteries, while heavy
+  workloads (graphics, networking, audio) may degrade on it.
   WARP-loaded services, drivers, and utilities execute through the ring-3
   isolation path, with kernel-managed hostcall and linear-memory trampolines.
 
@@ -255,8 +256,8 @@ Two backends are available, selected per build directory:
 
 | Backend        | Pin with                             | Character                                          |
 |----------------|--------------------------------------|----------------------------------------------------|
-| WARP (default) | `configs/x86_64_warp_smp_defconfig`  | Single-pass JIT (x86_64 only), ring-3 guests, preemptible |
-| wasm3          | `configs/x86_64_wasm3_smp_defconfig` | Tree-walking interpreter, in-kernel, not preempted |
+| WARP (default) | `configs/x86_64_warp_smp_defconfig`  | Single-pass JIT/AOT, ring-3 guests, preemptible; primary |
+| wasm3          | `configs/x86_64_wasm3_smp_defconfig` | Tree-walking interpreter, in-kernel, not preempted; compatibility tier |
 
 To build and run with WARP:
 ```sh

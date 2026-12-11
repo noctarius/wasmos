@@ -9,29 +9,39 @@ description: Configure, build and run WASMOS QEMU/test targets with the right ru
 
 The WASM runtime (wasm3 interpreter vs WARP JIT/AOT) is a Kconfig choice
 (`WASMOS_WASM_RUNTIME_WASM3` / `WASMOS_WASM_RUNTIME_WARP`) baked into a build
-directory's `.config`. WARP is the Kconfig default because its guests run at
-CPL=3 and are preempted like any other thread, while the wasm3 interpreter --
-the only runtime component at CPL=0 -- executes its guest in a kernel-mode
-frame, so a wasm3 guest is never timer-preempted (see `docs/architecture/11`).
+directory's `.config`. WARP is the Kconfig default on every architecture and
+the primary runtime: its guests run at CPL=3 and are preempted like any other
+thread, while the wasm3 interpreter -- the only runtime component at CPL=0 --
+executes its guest in a kernel-mode frame, so a wasm3 guest is never
+timer-preempted (see `docs/architecture/11`), and it is much slower.
+
+wasm3 is a **compatibility tier**: it must boot and pass the core integration
+batteries (`compat_tier` in `tests/batteries.json`: boot-and-init,
+scheduler-and-ipc, filesystem, language-runtimes). Heavy workloads (graphics,
+networking, audio) may degrade on it, preferably with a logged message rather
+than a failure, and CI does not run their batteries on wasm3. Validate
+performance-sensitive features on WARP; do day-to-day work in a WARP tree.
 
 `./configure <dir> <defconfig>` copies the defconfig to `<dir>/.config` once.
 After that the directory's `.config` is the only input: re-running `configure`
 with a different defconfig keeps the existing file (it says so) unless
-`--reseed` is given. The tracked defconfigs `configs/{wasm3,warp}_{single,smp}_defconfig`
-are the source-of-truth configurations CI's matrix uses.
+`--reseed` is given. The tracked defconfigs
+`configs/<arch>_{warp,wasm3}_{single,smp}_defconfig` are the source-of-truth
+configurations CI's matrix uses; `x86_64_warp_smp` (or `aarch64_warp_smp` on an
+arm64 host) is the one for day-to-day work.
 
 ## The rule: one build dir per configuration
 
 Give each configuration its own directory, mirroring CI:
 
 ```sh
-# wasm3 (interpreter)
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig
-ninja -C out/wasm3-smp run-qemu-test
-
-# WARP (JIT/AOT)
+# WARP (JIT/AOT): the primary runtime
 ./configure out/warp-smp configs/x86_64_warp_smp_defconfig
 ninja -C out/warp-smp run-qemu-test
+
+# wasm3 (interpreter): the compatibility tier
+./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig
+ninja -C out/wasm3-smp run-qemu-test
 ```
 
 `*_single` vs `*_smp` selects UP vs SMP (SMP is where scheduler/IPC races
@@ -71,11 +81,12 @@ The architecture is a Kconfig choice like the runtime. It selects the compiler
 triples, `BOOTX64.EFI` vs `BOOTAA64.EFI`, and the QEMU machine every run target
 and the harness boot (`qemu-system-aarch64 -M virt` + edk2 aarch64 firmware).
 All of it comes from `ARCHES` in `scripts/buildgen/toolchains.py`.
-`configs/aarch64_wasm3_single_defconfig` is the arm64 tree: one core, wasm3,
-gated by `run-qemu-test` and the QEMU batteries like an x86_64 tree (tests that
-need x86 hardware or topology skip with `requires_arch`).
-`configs/aarch64_warp_{single,smp}_defconfig` run WARP on aarch64, AOT and JIT
-(`warp_aot` compiles for the tree's architecture). Batteries run on the SMP tree.
+`configs/aarch64_warp_smp_defconfig` is the arm64 tree for day-to-day work:
+WARP, AOT and JIT (`warp_aot` compiles for the tree's architecture), gated by
+`run-qemu-test` and the QEMU batteries like an x86_64 tree (tests that need x86
+hardware or topology skip with `requires_arch`).
+`configs/aarch64_wasm3_{single,smp}_defconfig` are its compatibility-tier
+wasm3 trees. Batteries run on the SMP trees.
 `run-qemu-bringup-test` (boot to `[test] preempt ok`) is the gate for an
 architecture whose kernel cannot reach the CLI yet. An aarch64 guest runs under HVF on Apple Silicon, KVM on
 an aarch64 Linux host that has it, TCG elsewhere. aarch64 has no COM2:
@@ -121,10 +132,11 @@ QEMU (need OVMF; **never run two in parallel** — they share `<dir>/esp/`):
 
 ## Pre-commit checklist for a runtime-affecting change
 
-Mirror the CI matrix — boot **both** runtimes, then the unit tests:
+Mirror the CI matrix — boot **both** runtimes (wasm3 must still boot), then
+the unit tests:
 ```sh
-./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig && ninja -C out/wasm3-smp run-qemu-test
 ./configure out/warp-smp  configs/x86_64_warp_smp_defconfig  && ninja -C out/warp-smp  run-qemu-test
+./configure out/wasm3-smp configs/x86_64_wasm3_smp_defconfig && ninja -C out/wasm3-smp run-qemu-test
 ninja -C out/warp-smp run-kernel-unit-tests
 ```
 A client-side or docs-only change that cannot differ per runtime can be gated on

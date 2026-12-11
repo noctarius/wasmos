@@ -277,11 +277,13 @@ jobs:
           python3 scripts/ci_test_report.py --results "$RUNNER_TEMP/results.json" \
             --step-outcome "${{ steps.battery.outcome }}" --label "${{ matrix.battery }} (host)"
 
-  # Every battery runs under EVERY wasm runtime. The two are different enough to
-  # break independently -- wasm3 interprets and runs in-kernel, WARP JITs to
-  # ring 3 -- so a green on one says nothing about the other. Running only WARP
-  # is what let a wasm3-only breakage sit unnoticed: a guest mapping that
-  # aliases under WARP but not under wasm3 looks identical in a WARP-only run.
+  # Every battery runs under WARP, the primary runtime; the core correctness
+  # batteries (compat_tier in tests/batteries.json) also run under wasm3, the
+  # compatibility runtime. The two are different enough to break independently
+  # -- wasm3 interprets and runs in-kernel, WARP JITs to ring 3 -- so a green on
+  # one says nothing about the other. Running only WARP is what let a wasm3-only
+  # breakage sit unnoticed: a guest mapping that aliases under WARP but not
+  # under wasm3 looks identical in a WARP-only run.
   # An aarch64 cell runs on an arm64 runner, so the guest is native to the
   # host's ISA (TCG still, see below); its toolchain is the arm64 build of each
   # tool, and its firmware is QEMU's own AAVMF, which configure finds itself.

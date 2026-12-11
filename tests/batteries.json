@@ -20,11 +20,20 @@
     "so CI can schedule it on a cheap fast job instead of paying for OVMF/QEMU.",
     "",
     "arches lists the target architectures. Each one's runtimes are the wasm",
-    "runtimes every QEMU battery runs under on it. The two are different enough",
-    "to break independently \u2014 wasm3 interprets in-kernel, WARP JITs to ring 3",
-    "\u2014 so a green under one says nothing about the other, and a single-runtime",
-    "matrix hides breakage in the other for as long as nobody runs it by hand.",
-    "Each runtime names a configs/<name>_defconfig.",
+    "runtimes its QEMU batteries run under, each a configs/<defconfig>_defconfig",
+    "with a tier. The two runtimes are different enough to break independently",
+    "\u2014 wasm3 interprets in-kernel, WARP JITs to ring 3 \u2014 so a green under",
+    "one says nothing about the other, and a single-runtime matrix hides breakage",
+    "in the other for as long as nobody runs it by hand.",
+    "",
+    "tier 'full' runs every QEMU battery; WARP, the primary runtime, is full on",
+    "every architecture. tier 'compat' runs only the batteries marked",
+    "compat_tier=true: the core correctness set that wasm3, the compatibility",
+    "runtime, must keep passing (boot, scheduler and IPC, filesystem, language",
+    "runtimes). Heavy workloads (graphics, networking, audio) may degrade on a",
+    "compat runtime and are validated on the full one. Every architecture needs a",
+    "full-tier runtime, or its heavy batteries would run nowhere;",
+    "--verify-batteries enforces that.",
     "",
     "hosts lists the machines a developer or CI builds and tests ON. A host with",
     "a runner gets CI's kernel unit tests on that GitHub runner; they compile",
@@ -51,15 +60,27 @@
     {
       "name": "x86_64",
       "runtimes": [
-        "x86_64_warp_smp",
-        "x86_64_wasm3_smp"
+        {
+          "defconfig": "x86_64_warp_smp",
+          "tier": "full"
+        },
+        {
+          "defconfig": "x86_64_wasm3_smp",
+          "tier": "compat"
+        }
       ]
     },
     {
       "name": "aarch64",
       "runtimes": [
-        "aarch64_warp_smp",
-        "aarch64_wasm3_smp"
+        {
+          "defconfig": "aarch64_warp_smp",
+          "tier": "full"
+        },
+        {
+          "defconfig": "aarch64_wasm3_smp",
+          "tier": "compat"
+        }
       ]
     }
   ],
@@ -68,6 +89,7 @@
       "name": "boot-and-init",
       "description": "Boot chain, init, CLI and panic decoding: the system comes up and is usable.",
       "needs_qemu": true,
+      "compat_tier": true,
       "files": [
         "test_aarch64_firmware_discovery.py",
         "test_acpi_scan_off_boot_path.py",
@@ -101,6 +123,7 @@
       "name": "scheduler-and-ipc",
       "description": "Scheduler, preemption, threading, IPC wakeup and shared-memory grants.",
       "needs_qemu": true,
+      "compat_tier": true,
       "files": [
         "test_app_churn.py",
         "test_linmem_slots.py",
@@ -179,6 +202,7 @@
       "name": "filesystem",
       "description": "Filesystem reads and writes through the FAT and WFS backends, and the block devices underneath them.",
       "needs_qemu": true,
+      "compat_tier": true,
       "files": [
         "test_ata_restart.py",
         "test_fs_backend_supervision.py",
@@ -214,6 +238,7 @@
       "name": "language-runtimes",
       "description": "One guest per supported source language boots and runs, plus the guest the staged SDK builds from plain C.",
       "needs_qemu": true,
+      "compat_tier": true,
       "files": [
         "test_warp_aot.py",
         "test_unknown_hostcall.py",
@@ -245,7 +270,8 @@
         "test_manifest_aot.py",
         "test_qemu_gl.py",
         "test_audio_segments.py",
-        "test_ci_test_report.py"
+        "test_ci_test_report.py",
+        "test_battery_matrix.py"
       ]
     }
   ]

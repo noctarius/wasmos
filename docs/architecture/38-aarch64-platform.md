@@ -250,12 +250,13 @@ firmware's entry level implies when the FADT declares none.
 ### Building and Testing
 
 ```sh
-./configure out/aarch64_wasm3_single configs/aarch64_wasm3_single_defconfig
-ninja -C out/aarch64_wasm3_single run-qemu-test
+./configure out/aarch64_warp_smp configs/aarch64_warp_smp_defconfig
+ninja -C out/aarch64_warp_smp run-qemu-test
 ```
 
-Every QEMU battery runs on aarch64 (`aarch64_wasm3_smp` in
-`tests/batteries.json`, four CPUs), in CI on an aarch64-linux runner under TCG. A test
+Every QEMU battery runs on aarch64 under WARP (`aarch64_warp_smp` in
+`tests/batteries.json`, four CPUs), and the compatibility-tier batteries under
+wasm3 (`aarch64_wasm3_smp`), in CI on an aarch64-linux runner under TCG. A test
 whose subject aarch64 lacks -- ATA drives, the PS/2 controller, a second UART
 -- is skipped there with `requires_arch` (`scripts/qemu_test_framework.py`),
 whose reason names what is missing. The storage suites run on both: with no

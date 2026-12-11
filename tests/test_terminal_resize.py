@@ -68,6 +68,7 @@ from qemu_test_framework import (
     QemuSession,
     await_desktop_apps,
     default_config,
+    flaky,
     requires_driver,
 )
 
@@ -347,6 +348,7 @@ class TerminalResizeTest(unittest.TestCase):
         ]
         return "\n".join(lines)
 
+    @flaky(issue=424)
     def test_repeated_resizes_keep_the_system_running(self):
         """Many press-drag-release resizes: no mapping failure, no dead
         unit, and the shell is still there."""

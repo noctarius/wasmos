@@ -61,6 +61,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_KEYRING = 28, /* keyring service failures: reading the trusted keys, offering the service, and changing the trusted keys and the package allowlist (KEYRING_IPC_*) */
     WASMOS_ERR_DOMAIN_AUDIO = 29, /* audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md) */
     WASMOS_ERR_DOMAIN_MIDI = 30, /* midi service failures (MIDI_IPC_*; docs/architecture/39-audio.md, Music) */
+    WASMOS_ERR_DOMAIN_PACKAGE = 31, /* reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -429,6 +430,15 @@ enum {
     WASMOS_ERR_MIDI_BAD_VOLUME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 7), /* a volume is outside 0..65536 (Q16) */
     WASMOS_ERR_MIDI_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 8), /* the service has no memory left for the song */
     WASMOS_ERR_MIDI_NO_AUDIO = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_MIDI, 9), /* the audio service is missing or refused the song's stream */
+    WASMOS_ERR_PACKAGE_BAD_HEADER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 1), /* the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header */
+    WASMOS_ERR_PACKAGE_BAD_ASSETS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 2), /* the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly */
+    WASMOS_ERR_PACKAGE_NO_ASSET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 3), /* the package carries no asset by that name (or no asset at that index) */
+    WASMOS_ERR_PACKAGE_CBOR_MALFORMED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 4), /* the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item */
+    WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 5), /* the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text */
+    WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 6), /* the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated */
+    WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 7), /* the app manifest nests arrays and maps deeper than the reader's limit (8) */
+    WASMOS_ERR_PACKAGE_CBOR_TYPE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 8), /* the item is not of the type asked for (text, integer, boolean, array or map) */
+    WASMOS_ERR_PACKAGE_CBOR_NO_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 9), /* the map has no entry under that key, or the array no element at that index */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -500,6 +510,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_KEYRING: return "keyring";
     case WASMOS_ERR_DOMAIN_AUDIO: return "audio";
     case WASMOS_ERR_DOMAIN_MIDI: return "midi";
+    case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
     default: return "unknown";
     }
 }
@@ -864,6 +875,15 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_MIDI_BAD_VOLUME: return "midi.BAD_VOLUME";
     case WASMOS_ERR_MIDI_NO_MEMORY: return "midi.NO_MEMORY";
     case WASMOS_ERR_MIDI_NO_AUDIO: return "midi.NO_AUDIO";
+    case WASMOS_ERR_PACKAGE_BAD_HEADER: return "package.BAD_HEADER";
+    case WASMOS_ERR_PACKAGE_BAD_ASSETS: return "package.BAD_ASSETS";
+    case WASMOS_ERR_PACKAGE_NO_ASSET: return "package.NO_ASSET";
+    case WASMOS_ERR_PACKAGE_CBOR_MALFORMED: return "package.CBOR_MALFORMED";
+    case WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED: return "package.CBOR_UNSUPPORTED";
+    case WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC: return "package.CBOR_NOT_DETERMINISTIC";
+    case WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: return "package.CBOR_TOO_DEEP";
+    case WASMOS_ERR_PACKAGE_CBOR_TYPE: return "package.CBOR_TYPE";
+    case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "package.CBOR_NO_KEY";
     default: return "unknown";
     }
 }
@@ -1228,6 +1248,15 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_MIDI_BAD_VOLUME: return "a volume is outside 0..65536 (Q16)";
     case WASMOS_ERR_MIDI_NO_MEMORY: return "the service has no memory left for the song";
     case WASMOS_ERR_MIDI_NO_AUDIO: return "the audio service is missing or refused the song's stream";
+    case WASMOS_ERR_PACKAGE_BAD_HEADER: return "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header";
+    case WASMOS_ERR_PACKAGE_BAD_ASSETS: return "the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly";
+    case WASMOS_ERR_PACKAGE_NO_ASSET: return "the package carries no asset by that name (or no asset at that index)";
+    case WASMOS_ERR_PACKAGE_CBOR_MALFORMED: return "the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item";
+    case WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED: return "the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text";
+    case WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC: return "the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated";
+    case WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: return "the app manifest nests arrays and maps deeper than the reader's limit (8)";
+    case WASMOS_ERR_PACKAGE_CBOR_TYPE: return "the item is not of the type asked for (text, integer, boolean, array or map)";
+    case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "the map has no entry under that key, or the array no element at that index";
     default: return "unknown error";
     }
 }

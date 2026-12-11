@@ -6,6 +6,7 @@ SOURCES = [
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",
     "svc_watch_wasm.c",
+    "wap_meta.c",
 ]
 
 
@@ -16,9 +17,21 @@ def build(b):
     for src in b.glob("wasm/*.c"):
         if src.name not in SOURCES:
             b.index(src, [wasm32.tc.cc, *wasm32.tc.cflags])
-    objs = wasm32.compile([b.src("wasm/" + s) for s in SOURCES])
+    objs = wasm32.compile(
+        [b.src("wasm/" + s) for s in SOURCES], flags=b.exports["tinycbor"]["include"]
+    )
     b.exports["sdk.archives"].append(
         wasm32.archive(f"{b.exports['sdk.libdir']}/libsys.a", objs)
+    )
+
+    # TinyCBOR (libs/tinycbor) for guests, as libtinycbor.a: the app-manifest
+    # reader in libsys (wasmos/wap_meta.h) is built on it, and an app may use
+    # cbor.h directly. A module calling wasmos_wap_* / wasmos_cbor_* links
+    # -ltinycbor.
+    cbor = b.exports["tinycbor"]
+    cbor_objs = wasm32.compile(cbor["sources"], flags=cbor["include"])
+    b.exports["sdk.archives"].append(
+        wasm32.archive(f"{b.exports['sdk.libdir']}/libtinycbor.a", cbor_objs)
     )
 
     # Monocypher (libs/monocypher) for guests: Ed25519, X25519, BLAKE2b,

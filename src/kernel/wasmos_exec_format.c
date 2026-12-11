@@ -1,8 +1,6 @@
 #include "wasmos_exec_format.h"
 #include <string.h>
 
-#define WASMOS_EXEC_APP_MAGIC "WASMOSAP"
-
 typedef struct __attribute__((packed)) {
     char magic[8];
     uint16_t version;
@@ -13,11 +11,7 @@ typedef struct __attribute__((packed)) {
  * current version, and exactly that version's header size.
  *
  * Only one version exists, so the size is a constant rather than a table lookup.
- * Getting either constant wrong does not reject the package -- it reports "not a
- * WAP", which downgrades the classify() in pm_resolve_spawn_target from WAP to
- * NONE and fails broker-delegated spawns with
- * WASMOS_ERR_PROC_SPAWN_BROKER_PLAN.  wasmos_app.c static-asserts both against
- * the parser's own definitions. */
+ * Both come from the shared layout the parser uses (wasmos_wap_format.h). */
 static int wasmos_exec_is_wap_blob(const uint8_t* blob, uint32_t blob_size) {
     const wasmos_exec_wap_header_prefix_t* hdr = 0;
     uint16_t version = 0u;
@@ -27,7 +21,7 @@ static int wasmos_exec_is_wap_blob(const uint8_t* blob, uint32_t blob_size) {
         return 0;
     }
     hdr = (const wasmos_exec_wap_header_prefix_t*)blob;
-    if (memcmp(hdr->magic, WASMOS_EXEC_APP_MAGIC, sizeof(hdr->magic)) != 0) {
+    if (memcmp(hdr->magic, WASMOS_APP_MAGIC, sizeof(hdr->magic)) != 0) {
         return 0;
     }
     version = hdr->version;

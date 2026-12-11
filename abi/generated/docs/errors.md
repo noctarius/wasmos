@@ -531,3 +531,17 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_MIDI_BAD_VOLUME` | -0x001E0007 | a volume is outside 0..65536 (Q16) |
 | `WASMOS_ERR_MIDI_NO_MEMORY` | -0x001E0008 | the service has no memory left for the song |
 | `WASMOS_ERR_MIDI_NO_AUDIO` | -0x001E0009 | the audio service is missing or refused the song's stream |
+
+### `package` (domain 31) — reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_PACKAGE_BAD_HEADER` | -0x001F0001 | the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header |
+| `WASMOS_ERR_PACKAGE_BAD_ASSETS` | -0x001F0002 | the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly |
+| `WASMOS_ERR_PACKAGE_NO_ASSET` | -0x001F0003 | the package carries no asset by that name (or no asset at that index) |
+| `WASMOS_ERR_PACKAGE_CBOR_MALFORMED` | -0x001F0004 | the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item |
+| `WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED` | -0x001F0005 | the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text |
+| `WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC` | -0x001F0006 | the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated |
+| `WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP` | -0x001F0007 | the app manifest nests arrays and maps deeper than the reader's limit (8) |
+| `WASMOS_ERR_PACKAGE_CBOR_TYPE` | -0x001F0008 | the item is not of the type asked for (text, integer, boolean, array or map) |
+| `WASMOS_ERR_PACKAGE_CBOR_NO_KEY` | -0x001F0009 | the map has no entry under that key, or the array no element at that index |

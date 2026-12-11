@@ -54,6 +54,7 @@ const (
 	WASMOS_ERR_DOMAIN_KEYRING uint16 = 28
 	WASMOS_ERR_DOMAIN_AUDIO uint16 = 29
 	WASMOS_ERR_DOMAIN_MIDI uint16 = 30
+	WASMOS_ERR_DOMAIN_PACKAGE uint16 = 31
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -416,6 +417,15 @@ const (
 	WASMOS_ERR_MIDI_BAD_VOLUME int32 = -0x001E0007 // a volume is outside 0..65536 (Q16)
 	WASMOS_ERR_MIDI_NO_MEMORY int32 = -0x001E0008 // the service has no memory left for the song
 	WASMOS_ERR_MIDI_NO_AUDIO int32 = -0x001E0009 // the audio service is missing or refused the song's stream
+	WASMOS_ERR_PACKAGE_BAD_HEADER int32 = -0x001F0001 // the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header
+	WASMOS_ERR_PACKAGE_BAD_ASSETS int32 = -0x001F0002 // the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly
+	WASMOS_ERR_PACKAGE_NO_ASSET int32 = -0x001F0003 // the package carries no asset by that name (or no asset at that index)
+	WASMOS_ERR_PACKAGE_CBOR_MALFORMED int32 = -0x001F0004 // the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item
+	WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED int32 = -0x001F0005 // the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text
+	WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC int32 = -0x001F0006 // the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated
+	WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP int32 = -0x001F0007 // the app manifest nests arrays and maps deeper than the reader's limit (8)
+	WASMOS_ERR_PACKAGE_CBOR_TYPE int32 = -0x001F0008 // the item is not of the type asked for (text, integer, boolean, array or map)
+	WASMOS_ERR_PACKAGE_CBOR_NO_KEY int32 = -0x001F0009 // the map has no entry under that key, or the array no element at that index
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -522,6 +532,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "audio"
 	case WASMOS_ERR_DOMAIN_MIDI:
 		return "midi"
+	case WASMOS_ERR_DOMAIN_PACKAGE:
+		return "package"
 	default:
 		return "unknown"
 	}
@@ -1243,6 +1255,24 @@ func WasmosStrerror(c int32) string {
 		return "the service has no memory left for the song"
 	case WASMOS_ERR_MIDI_NO_AUDIO:
 		return "the audio service is missing or refused the song's stream"
+	case WASMOS_ERR_PACKAGE_BAD_HEADER:
+		return "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header"
+	case WASMOS_ERR_PACKAGE_BAD_ASSETS:
+		return "the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly"
+	case WASMOS_ERR_PACKAGE_NO_ASSET:
+		return "the package carries no asset by that name (or no asset at that index)"
+	case WASMOS_ERR_PACKAGE_CBOR_MALFORMED:
+		return "the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item"
+	case WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED:
+		return "the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text"
+	case WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC:
+		return "the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated"
+	case WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP:
+		return "the app manifest nests arrays and maps deeper than the reader's limit (8)"
+	case WASMOS_ERR_PACKAGE_CBOR_TYPE:
+		return "the item is not of the type asked for (text, integer, boolean, array or map)"
+	case WASMOS_ERR_PACKAGE_CBOR_NO_KEY:
+		return "the map has no entry under that key, or the array no element at that index"
 	default:
 		return "unknown error"
 	}

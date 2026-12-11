@@ -19,19 +19,9 @@
 #include "subsystem_registry.h"
 #include "wasm_driver.h"
 
-/* First 8 bytes of every .wap blob, compared byte for byte (not NUL-terminated on the
- * wire). */
-#define WASMOS_APP_MAGIC "WASMOSAP"
-/* Container version the packer (scripts/make_wasmos_app.c) emits, and the only one
- * the parser accepts.  The version is bound to an exact header_size, so a blob whose
- * header_size disagrees is rejected rather than reinterpreted. */
-#define WASMOS_APP_VERSION 13u
-/* Most WARP AOT binaries one package carries: one per architecture it ships
- * compiled code for (v12; each tagged with its host-call table since v13). */
-#define WASMOS_APP_MAX_COMPILED 4u
-/* On-wire width of the subsystem tag field (v5+).  Struct fields that hold a parsed tag
- * are this + 1 so the tag is always NUL-terminated in memory. */
-#define WASMOS_APP_SUBSYSTEM_TAG_LEN 8u
+/* The on-wire layout -- magic, version, header and record structs, flags, asset
+ * bounds -- is shared with the packer and the guest-side reader. */
+#include "../../drivers/include/wasmos_wap_format.h"
 
 /* Subsystem tags.  A package requests a tag; the registry maps that request to the
  * runtime tag this build actually provides — "WASM" resolves to "WARP" in a WARP build
@@ -42,72 +32,12 @@
 #define WASMOS_SUBSYSTEM_TAG_WARP "WARP"
 #define WASMOS_SUBSYSTEM_TAG_NATIVE "NATIVE"
 
-/* Package type flags stored in the .wap header. */
-#define WASMOS_APP_FLAG_DRIVER (1u << 0)
-#define WASMOS_APP_FLAG_SERVICE (1u << 1)
-#define WASMOS_APP_FLAG_APP (1u << 2)
-#define WASMOS_APP_FLAG_NEEDS_PRIV (1u << 3)
-/* Native ELF payload; valid for privileged service/driver payloads. */
-#define WASMOS_APP_FLAG_NATIVE (1u << 4)
-#define WASMOS_APP_FLAG_STORAGE_BOOTSTRAP (1u << 5)
-/* Process wants a controlling TTY allocated at spawn; PM fills spawn_info.tty. */
-#define WASMOS_APP_FLAG_WANTS_TTY (1u << 6)
-
-/* `kind` values of a memory-hint record in the blob.  Only STACK and HEAP are consumed
- * by the parser (as min_pages); the others are parsed for section walking and ignored. */
-#define WASMOS_APP_MEM_HINT_LINEAR 0u
-#define WASMOS_APP_MEM_HINT_STACK 1u
-#define WASMOS_APP_MEM_HINT_HEAP 2u
-#define WASMOS_APP_MEM_HINT_IPC 3u
-#define WASMOS_APP_MEM_HINT_DEVICE 4u
-
-/* The signature record that ends a signed package: a 20-byte head -- u16
- * algorithm, u16 signature length, the 16-byte id of the signing key -- then the
- * signature, over every byte of the package before the record.  The header's
- * signature_size is the record's whole length.  The head is not signed: the
- * algorithm and key id only say where to look, and naming the wrong ones makes
- * verification fail.  A key's id is the first 16 bytes of the BLAKE2b-256 hash of
- * its DER SubjectPublicKeyInfo, so the keyring and the packer derive it alike. */
-#define WASMOS_APP_SIG_HEAD_LEN 20u
-#define WASMOS_APP_SIG_KEY_ID_LEN 16u
-/* Ed25519 (RFC 8032), over the signed bytes themselves. */
-#define WASMOS_APP_SIG_ALG_ED25519 1u
-#define WASMOS_APP_SIG_ED25519_LEN 64u
-/* RSA-PSS with SHA-512, over the SHA-512 digest of the signed bytes. */
-#define WASMOS_APP_SIG_ALG_RSA_PSS_SHA512 2u
-#define WASMOS_APP_SIG_RSA_MIN_LEN 256u
-#define WASMOS_APP_SIG_RSA_MAX_LEN 512u
 /* Longest DER SubjectPublicKeyInfo the kernel keeps: a 4096-bit RSA key is 550
  * bytes. */
 #define WASMOS_APP_MAX_KEY_DER 600u
 
 /* How far a package is trusted (wasmos_app_trust): WASMOS_APP_TRUST_*. */
 #include "image_trust.h"
-
-/* Capacities of the fixed-size tables in wasmos_app_desc_t.  A header count above any of
- * these makes wasmos_app_parse reject the whole package rather than truncate — a
- * truncated table would desynchronise the section walk. */
-#define WASMOS_APP_MAX_DEPS 16u
-#define WASMOS_APP_MAX_CAP_REQUESTS 8u
-
-/* Dependency declarations (the manifest's [deps] table, v10+).  A record names a
- * service by NAME (as registered with the process manager) or a service CLASS, never a
- * binary.  `strength` says what the package does with it:
- *   NEEDS     it cannot do its job without one; a supervisor orders shutdown and
- *             restarts by it, and the build rejects a cycle of NEEDS edges;
- *   WANTS     it uses one when present and degrades without it;
- *   PROVIDES  it registers that name or joins that class itself.
- * The records are data only: neither the parser nor the process manager gates a
- * start on them -- a package follows its peers at run time (service-name watches).
- * Name lengths are bounded by the registry's limits: WASMOS_APP_DEP_NAME_MAX for a
- * name, WASMOS_APP_DEP_CLASS_MAX for a class (both excluding a terminator). */
-#define WASMOS_APP_DEP_NEEDS 1u
-#define WASMOS_APP_DEP_WANTS 2u
-#define WASMOS_APP_DEP_PROVIDES 3u
-#define WASMOS_APP_DEP_KIND_NAME 1u
-#define WASMOS_APP_DEP_KIND_CLASS 2u
-#define WASMOS_APP_DEP_NAME_MAX 35u  /* WASMOS_SVC_NAME_MAX - 1 */
-#define WASMOS_APP_DEP_CLASS_MAX 15u /* WASMOS_SVC_CLASS_MAX - 1 */
 
 /* One parsed dependency record.  `name` is not NUL-terminated and points into the
  * parsed blob; `name_len` bounds it. */
@@ -134,21 +64,6 @@ typedef struct {
 /* WASMOS_APP_REGION_IO / _BAR come from wasmos_driver_abi.h, which the kernel
  * also includes: the same two values name the same concept on both sides of the
  * boundary, so there is one definition rather than two that can drift. */
-
-/* Capacity of the region table; a header region_count above this rejects the package. */
-#define WASMOS_APP_MAX_REGIONS 4u
-
-/* One declared register window, and also the on-wire record — the parser copies it
- * verbatim out of the blob.  For WASMOS_APP_REGION_IO, [first, last] is an inclusive
- * legacy I/O port range and bar_index is unused; first > last is rejected.  For
- * WASMOS_APP_REGION_BAR, bar_index selects one of the matched device's 6 BARs (>= 6 is
- * rejected) and first/last are unused. */
-typedef struct {
-    uint8_t kind; /* WASMOS_APP_REGION_* */
-    uint8_t bar_index;
-    uint16_t first;
-    uint16_t last;
-} wasmos_app_region_t;
 
 /* Parsed view of a .wap package.  Every pointer field aliases into the `blob` the
  * descriptor was parsed from and is valid only while that blob is live; the fixed-size
@@ -198,6 +113,14 @@ typedef struct {
     wasmos_app_dep_t deps[WASMOS_APP_MAX_DEPS];
     uint32_t cap_count;
     wasmos_app_cap_request_t caps[WASMOS_APP_MAX_CAP_REQUESTS];
+    /* The asset table (v14): asset_count records in asset_size bytes at
+     * `assets`, every record's framing validated -- in bounds, a non-zero format,
+     * a well-formed unique name.  The kernel never interprets an asset's bytes;
+     * the table is kept only so it can be handed on verbatim.  NULL and 0 for a
+     * package without assets. */
+    const uint8_t* assets;
+    uint32_t asset_count;
+    uint32_t asset_size;
     /* Reserved for future header information.  The .wap format still carries an
      * entry-argument binding section, and the parser still walks it so every
      * following section lands at the right offset, but nothing projects it here:

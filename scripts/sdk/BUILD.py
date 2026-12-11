@@ -59,6 +59,8 @@ def build(b):
         "src/libc/zig/compat/*.h",
         "libs/monocypher/src/monocypher.h",
         "libs/monocypher/src/optional/monocypher-ed25519.h",
+        "libs/tinycbor/src/cbor.h",
+        "src/shared/tinycbor/*.h",
     ):
         inputs += b.glob(pattern, root=root)
     inputs += b.glob("wasmos-*") + b.glob("Platform/*.cmake")

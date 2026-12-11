@@ -4,6 +4,8 @@ version = 1
 name = "gfx-smoke"
 entry = "wasmos_main"
 kind = "app"
+# Draws through the compositor (WASMOS_APP_FLAG_WANTS_GUI).
+wants_gui = true
 native = false
 
 [resources]

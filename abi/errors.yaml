@@ -590,3 +590,17 @@ domains:
       - { name: BAD_VOLUME,   description: "a volume is outside 0..65536 (Q16)" }
       - { name: NO_MEMORY,    description: "the service has no memory left for the song" }
       - { name: NO_AUDIO,     description: "the audio service is missing or refused the song's stream" }
+
+  package:
+    id: 31
+    description: "reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md)"
+    codes:
+      - { name: BAD_HEADER,      description: "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header" }
+      - { name: BAD_ASSETS,      description: "the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly" }
+      - { name: NO_ASSET,        description: "the package carries no asset by that name (or no asset at that index)" }
+      - { name: CBOR_MALFORMED,  description: "the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item" }
+      - { name: CBOR_UNSUPPORTED, description: "the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text" }
+      - { name: CBOR_NOT_DETERMINISTIC, description: "the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated" }
+      - { name: CBOR_TOO_DEEP,   description: "the app manifest nests arrays and maps deeper than the reader's limit (8)" }
+      - { name: CBOR_TYPE,       description: "the item is not of the type asked for (text, integer, boolean, array or map)" }
+      - { name: CBOR_NO_KEY,     description: "the map has no entry under that key, or the array no element at that index" }

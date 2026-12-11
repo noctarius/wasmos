@@ -5,15 +5,17 @@ import struct
 WASM_MAGIC = b"\0asm"
 WASM_VERSION = 1
 WASMOS_MAGIC = b"WASMOSAP"
-WASMOS_APP_VERSION = 13
+WASMOS_APP_VERSION = 14
 # ELF e_machine values that tag a package's WARP AOT binaries.
 AOT_MACHINES = {62: "x86_64", 183: "aarch64"}
 # Signature algorithms of the record that ends a signed package.
 SIG_ALGS = {1: "Ed25519", 2: "RSA-PSS-SHA512"}
 SUBSYSTEM_TAG_LEN = 8
-# Fixed-size record with no trailing name: wasmos_region_entry_t in
-# scripts/make_wasmos_app.c.
+# Fixed-size record with no trailing name: wasmos_app_region_t in
+# src/drivers/include/wasmos_wap_format.h, which owns the whole layout.
 REGION_RECORD_LEN = 6
+# Asset formats (WASMOS_APP_ASSET_FORMAT_*).
+ASSET_FORMATS = {1: "cbor", 2: "svg", 3: "tvg"}
 
 
 class ReadError(Exception):
@@ -81,6 +83,9 @@ def parse_wasmos_app(data):
     off += SUBSYSTEM_TAG_LEN
     region_count, off = read_u32_le(data, off)
     signature_size, off = read_u32_le(data, off)
+    asset_count, off = read_u32_le(data, off)
+    asset_offset, off = read_u32_le(data, off)
+    asset_size, off = read_u32_le(data, off)
     if version != WASMOS_APP_VERSION or header_size != off:
         raise ReadError(
             f"unsupported WASMOS-APP version {version} (header_size {header_size}); "
@@ -106,6 +111,27 @@ def parse_wasmos_app(data):
         _, off = read_u32_le(data, off)
         _, off = read_u32_le(data, off)
         _, off = read_u32_le(data, off)
+    # The asset table: u16 format, u16 name_len, u32 size, name, data.
+    assets = []
+    if asset_count:
+        if asset_offset != off:
+            raise ReadError("asset table is not where the mem hints end")
+        end = off + asset_size
+        for _ in range(asset_count):
+            fmt, off = read_u16_le(data, off)
+            nlen, off = read_u16_le(data, off)
+            size, off = read_u32_le(data, off)
+            name, off = read_bytes(data, off, nlen)
+            _, off = read_bytes(data, off, size)
+            assets.append(
+                (
+                    name.decode("utf-8", errors="replace"),
+                    ASSET_FORMATS.get(fmt, f"format {fmt}"),
+                    size,
+                )
+            )
+        if off != end:
+            raise ReadError("asset records do not fill the asset table")
     wasm_off = off
     if wasm_off + wasm_size > len(data):
         raise ReadError("wasm payload exceeds file size")
@@ -142,6 +168,7 @@ def parse_wasmos_app(data):
         "signed": signature_size != 0,
         "signature": signature,
         "aot": aot,
+        "assets": assets,
     }
 
 
@@ -444,6 +471,11 @@ def main():
                 print("signed: no")
             aot = ", ".join(f"{arch} ({size} bytes)" for arch, size in app_info["aot"])
             print(f"aot: {aot or 'none'}")
+            assets = ", ".join(
+                f"{name} ({fmt}, {size} bytes)"
+                for name, fmt, size in app_info["assets"]
+            )
+            print(f"assets: {assets or 'none'}")
             print("")
         print("WASM")
         if info["type_count"] is not None:

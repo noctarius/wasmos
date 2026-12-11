@@ -31,77 +31,11 @@ extern const uint8_t wasmos_image_signing_pubkey[32];
  * exposes parsed descriptors, and translates metadata into runtime startup.
  */
 
-/* Fixed head of a .wap container, and the only layout this build accepts.
- *
- * Versions 1 through 7 are gone: each was superseded before any container
- * outlived the tree that produced it, since every package is repacked from
- * source on every build and none is distributed or persisted across a rebuild.
- * Keeping their layouts meant keeping seven parse branches and eight fields that
- * only the v2 branch read.  A container at any other version is now rejected by
- * the version check rather than parsed, which is the correct answer for a
- * package this kernel cannot have produced.
- *
- * Must stay byte-identical to wasmos_app_header_t in scripts/make_wasmos_app.c,
- * which cannot include this file because it builds for the host. */
-typedef struct __attribute__((packed)) {
-    char magic[8];
-    uint16_t version;
-    uint16_t header_size;
-    uint32_t flags;
-    uint32_t name_len;
-    uint32_t entry_len;
-    uint32_t wasm_size;
-    uint32_t dep_count;
-    uint32_t cap_count;
-    uint32_t mem_hint_count;
-    /* Number of WARP AOT binaries (v12+): a table of compiled_count
-     * wasmos_app_compiled_record_t follows the payload, then the binaries in
-     * table order. */
-    uint32_t compiled_count;
-    char subsystem_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN];
-    /* Declared register windows, written after the driver matches. */
-    uint32_t region_count;
-    /* 0 for an unsigned package, else the length of the signature record that
-     * ends the package, over every byte before it, this header included. */
-    uint32_t signature_size;
-} wasmos_app_header_t;
-
-/* One AOT table record: the ELF e_machine of the binary's code, its byte length,
- * and the host-call table it was compiled against (WASMOS_HOSTCALL_ABI_TAG of the
- * building tree, v13).  `reserved` is written as 0 and not read. */
-typedef struct __attribute__((packed)) {
-    uint16_t machine;
-    uint16_t reserved;
-    uint32_t size;
-    uint32_t hostcall_abi;
-} wasmos_app_compiled_record_t;
-
-/* Dependency record, followed by name_len raw name bytes with no terminator. */
-typedef struct __attribute__((packed)) {
-    uint8_t strength; /* WASMOS_APP_DEP_NEEDS / _WANTS / _PROVIDES */
-    uint8_t kind;     /* WASMOS_APP_DEP_KIND_NAME / _CLASS */
-    uint16_t name_len;
-} wasmos_app_dep_record_t;
-
-typedef struct __attribute__((packed)) {
-    uint32_t name_len;
-    uint32_t flags;
-} wasmos_cap_request_t;
-
-typedef struct __attribute__((packed)) {
-    uint32_t kind;
-    uint32_t min_pages;
-    uint32_t max_pages;
-} wasmos_mem_hint_t;
-
-/* The exec-format probe carries its own copy of the container version because it
- * is compiled without wasmos_app.h.  Keep them equal: a probe that does not know
- * the current version reports every package as "not a WAP" instead of rejecting
- * it, which fails broker-delegated spawns rather than the package. */
-_Static_assert(WASMOS_EXEC_APP_VERSION == WASMOS_APP_VERSION,
-               "wasmos_exec_format.h's WASMOS_EXEC_APP_VERSION must track WASMOS_APP_VERSION");
-_Static_assert(WASMOS_EXEC_APP_HEADER_SIZE == sizeof(wasmos_app_header_t),
-               "wasmos_exec_format.h's WASMOS_EXEC_APP_HEADER_SIZE must track the header layout");
+/* The container layout (wasmos_app_header_t and every record) is
+ * wasmos_wap_format.h, shared with the packer and the guest-side reader.  Only
+ * the current version is accepted: every package is repacked from source on
+ * each build, so a container at any other version is rejected by the version
+ * check rather than reinterpreted. */
 
 static wasmos_app_capability_granter_t g_capability_granter;
 static uint8_t g_subsystems_initialized;
@@ -366,6 +300,62 @@ static int wasmos_app_find_subsystem_handler(const char* request_tag,
 
 /* A dependency record's fixed fields: a known strength and kind, and a name that
  * is non-empty and within the registry limit for its kind. Returns 0 or -1. */
+/* Whether an asset name is 1..WASMOS_APP_ASSET_NAME_MAX bytes of [A-Za-z0-9._-]
+ * not starting with '.' (wasmos_wap_format.h). */
+static int asset_name_valid(const uint8_t* name, uint32_t len) {
+    if (len == 0u || len > WASMOS_APP_ASSET_NAME_MAX || name[0] == '.') {
+        return 0;
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        uint8_t c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '.' || c == '_' || c == '-')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Validates the asset table: `count` records filling exactly `size` bytes at
+ * `table`, each with a non-zero format, a valid name no earlier record carries,
+ * and its data inside the table.  The bytes of an asset are not read.  Returns 0
+ * when the table is well-formed. */
+static int asset_table_valid(const uint8_t* table, uint32_t size, uint32_t count) {
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        wasmos_app_asset_record_t rec;
+        if (check_bounds(off, sizeof(rec), size) != 0) {
+            return -1;
+        }
+        memcpy(&rec, table + off, sizeof(rec));
+        off += (uint32_t)sizeof(rec);
+        if (rec.format == 0u || check_bounds(off, rec.name_len, size) != 0) {
+            return -1;
+        }
+        const uint8_t* name = table + off;
+        if (!asset_name_valid(name, rec.name_len)) {
+            return -1;
+        }
+        off += rec.name_len;
+        if (check_bounds(off, rec.size, size) != 0) {
+            return -1;
+        }
+        off += rec.size;
+        /* Unique names: walk the records before this one again. */
+        uint32_t prev = 0;
+        for (uint32_t j = 0; j < i; ++j) {
+            wasmos_app_asset_record_t p;
+            memcpy(&p, table + prev, sizeof(p));
+            const uint8_t* pname = table + prev + sizeof(p);
+            if (p.name_len == rec.name_len && memcmp(pname, name, rec.name_len) == 0) {
+                return -1;
+            }
+            prev += (uint32_t)sizeof(p) + p.name_len + p.size;
+        }
+    }
+    return off == size ? 0 : -1;
+}
+
 static int dep_record_valid(const wasmos_app_dep_record_t* dep) {
     uint32_t max_len;
     if (dep->strength != WASMOS_APP_DEP_NEEDS && dep->strength != WASMOS_APP_DEP_WANTS &&
@@ -449,6 +439,10 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     if (dep_count > WASMOS_APP_MAX_DEPS || cap_count > WASMOS_APP_MAX_CAP_REQUESTS) {
         return -1;
     }
+    if (hdr->asset_count > WASMOS_APP_MAX_ASSETS || hdr->asset_size > WASMOS_APP_MAX_ASSET_BYTES ||
+        (hdr->asset_count == 0u) != (hdr->asset_size == 0u)) {
+        return -1;
+    }
     /* Native payloads are privileged and valid for driver/service kinds. */
     if ((flags & WASMOS_APP_FLAG_NATIVE) &&
         !(flags & (WASMOS_APP_FLAG_DRIVER | WASMOS_APP_FLAG_SERVICE))) {
@@ -467,7 +461,7 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
 
     /* The parser walks the blob linearly in the same order the packer writes it:
      * fixed header, name, entry, dependency table, capability table, region table,
-     * mem hints, then raw WASM bytes.  The dependency and
+     * mem hints, asset table, then raw WASM bytes.  The dependency and
      * capability records each carry a variable-length name, so every count in the
      * header has to be walked or `off` desynchronises and every later section is
      * misread. */
@@ -547,6 +541,21 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
         } else if (hint->kind == WASMOS_APP_MEM_HINT_HEAP) {
             heap_pages_hint = hint->min_pages;
         }
+    }
+
+    /* The asset table starts exactly where the mem hints end: the header's
+     * offset is what lets a reader skip the walk above, so it must agree with
+     * the walk. */
+    const uint8_t* assets = 0;
+    if (hdr->asset_count != 0u) {
+        if (hdr->asset_offset != off || check_bounds(off, hdr->asset_size, blob_size) != 0 ||
+            asset_table_valid(&blob[off], hdr->asset_size, hdr->asset_count) != 0) {
+            return -1;
+        }
+        assets = &blob[off];
+        off += hdr->asset_size;
+    } else if (hdr->asset_offset != 0u) {
+        return -1;
     }
 
     if (check_bounds(off, wasm_size, blob_size) != 0) {
@@ -636,6 +645,9 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
     out_desc->signed_size = signed_size;
     out_desc->stack_pages_hint = stack_pages_hint;
     out_desc->heap_pages_hint = heap_pages_hint;
+    out_desc->assets = assets;
+    out_desc->asset_count = hdr->asset_count;
+    out_desc->asset_size = hdr->asset_size;
     return 0;
 }
 

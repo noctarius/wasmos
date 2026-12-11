@@ -124,7 +124,7 @@ application is packed into this format by `make_wasmos_app`.
 #### Format Version
 
 The parser in `wasmos_app.c` accepts exactly one version, `WASMOS_APP_VERSION`
-(currently **13**), with exactly one `header_size`. Every package is repacked from
+(currently **14**), with exactly one `header_size`. Every package is repacked from
 source on each build, so an older container is rejected, never reinterpreted:
 v10 reuses v9's header size and changes what one count means, which only the
 version tells apart. Out-of-tree packages have to be repacked after a bump.
@@ -135,7 +135,8 @@ version tells apart. Out-of-tree packages have to be repacked after a bump.
 | 10           | Dependency table (`[deps]`) replaces the required-endpoint table        |
 | 11           | `signature_size`: an optional Ed25519 signature ends the package        |
 | 12           | AOT table: `compiled_count` binaries, each tagged with its ELF machine  |
-| 13 (current) | Each AOT record names the host-call table it was compiled against       |
+| 13           | Each AOT record names the host-call table it was compiled against       |
+| 14 (current) | Asset table (app manifest, icons) after the mem hints; `WANTS_GUI` flag |
 
 #### Header Layout
 
@@ -154,13 +155,18 @@ typedef struct __attribute__((packed)) {
     uint32_t compiled_count;    /* WARP AOT binaries, up to WASMOS_APP_MAX_COMPILED (4) */
     char     subsystem_tag[8];  /* ASCII, NUL-padded runtime tag */
     uint32_t region_count;      /* up to WASMOS_APP_MAX_REGIONS (4) */
-    uint32_t signature_size;    /* 0 (unsigned) or WASMOS_APP_SIGNATURE_LEN (64) */
+    uint32_t signature_size;    /* 0 (unsigned), else the signature record's length */
+    uint32_t asset_count;       /* up to WASMOS_APP_MAX_ASSETS (32); 0 = no assets */
+    uint32_t asset_offset;      /* absolute offset of the asset table, 0 without one */
+    uint32_t asset_size;        /* bytes the asset records fill, at most 1 MiB */
 } wasmos_app_header_t;
 ```
 
-The packer (`scripts/make_wasmos_app.c`) and the exec-format probe
-(`wasmos_exec_format.h`) each carry a copy; `wasmos_app.c` static-asserts the
-probe's version and size against it.
+The layout -- this header, every record, the flags and the bounds -- has one
+definition, `src/drivers/include/wasmos_wap_format.h`, which depends on
+`<stdint.h>` only. The packer, the kernel parser, the exec-format probe, the
+libsys reader (`wasmos/wap_meta.h`), the host tests and the SDK all include it;
+none keeps a copy.
 
 #### Payload Layout (after header)
 
@@ -174,6 +180,7 @@ The parser walks the blob in this fixed order, same as the packer writes it:
 [cap_count × (wasmos_cap_request_t + name bytes)]
 [region_count × wasmos_app_region_t]
 [mem_hint_count × wasmos_mem_hint_t]
+[asset_count × (wasmos_app_asset_record_t + name bytes + data bytes)]
 [raw WASM or ELF bytes]
 [compiled_count × {u16 e_machine, u16 reserved, u32 size, u32 hostcall_abi}]
 [the compiled_count WARP AOT binaries, in table order]
@@ -289,8 +296,80 @@ accepts a salt of any length.
 | `WASMOS_APP_FLAG_NEEDS_PRIV`        | `1 << 3` | Requests privileged spawn path                                 |
 | `WASMOS_APP_FLAG_NATIVE`            | `1 << 4` | ELF payload; valid only with DRIVER or SERVICE                 |
 | `WASMOS_APP_FLAG_STORAGE_BOOTSTRAP` | `1 << 5` | Must be initfs-resident; cannot be overridden by runtime rules |
+| `WASMOS_APP_FLAG_WANTS_TTY`         | `1 << 6` | Wants a controlling TTY; PM fills `spawn_info.tty`             |
+| `WASMOS_APP_FLAG_WANTS_GUI`         | `1 << 7` | Draws through the compositor; has no use for a terminal        |
 
 `WASMOS_APP_FLAG_NATIVE` without `DRIVER` or `SERVICE` is a parse error.
+`WANTS_TTY` and `WANTS_GUI` are independent requests of the spawner; both may
+be set. `WANTS_GUI` is carried and readable from the header; no spawner acts on
+it yet (TODO(#535): the process manager refuses a `WANTS_GUI` spawn while no
+display provider is registered).
+
+The rule that separates the header from the assets: what the kernel or the
+process manager ENFORCES is a header field or flag; what only DESCRIBES the
+package -- its display name, icon, document types -- is an asset, which the
+kernel never interprets.
+
+#### Asset Table
+
+```c
+typedef struct __attribute__((packed)) {
+    uint16_t format;    /* WASMOS_APP_ASSET_FORMAT_*: CBOR=1, SVG=2, TVG=3; never 0 */
+    uint16_t name_len;
+    uint32_t size;
+} wasmos_app_asset_record_t;  /* followed by name_len name bytes, then size data bytes */
+```
+
+An asset is a named blob the package carries for whoever presents it. The table
+starts exactly where the mem hints end, and the header's `asset_offset` must
+say so: the absolute offset is what lets a reader fetch header and table with
+two reads and no walk. The parser checks the framing only -- the records fill
+`asset_size` exactly, every format is non-zero, every name is 1..63 bytes of
+`[A-Za-z0-9._-]` not starting with `.` and unique in the package -- and keeps a
+pointer to the table in `wasmos_app_desc_t.assets`. It never reads an asset's
+bytes, and accepts a format it does not know, so a new format needs no kernel
+change. The signature covers the table like every other byte: an icon or a
+display name changed after signing makes the package `INVALID`.
+
+#### App Manifest
+
+The asset `app.manifest` (format CBOR, at most 16 KiB) describes an app to the
+desktop. The packer writes it from the linker manifest's `[app]` tables; a
+package without `[app]` has no assets. Keys (text unless noted; `?` optional):
+
+| Key            | Value                                                                        |
+|----------------|------------------------------------------------------------------------------|
+| `display_name` | the name shown to a user                                                     |
+| `version`?     | the app's version                                                            |
+| `category`?    | the start-menu group                                                         |
+| `description`? | one line                                                                     |
+| `icon`?        | the NAME of the icon asset (SVG or TinyVG)                                   |
+| `documents`?   | array of maps: `name`, `extensions` (array of text, no dot), `role` (`editor` or `viewer`) |
+| `launchers`?   | array of maps, one start-menu entry each: `args` (array of text), `name`?, `category`?, `icon`? |
+
+A package without `launchers` is not listed in the start menu. The encoding is
+a restricted, deterministic subset of RFC 8949, which the packer and every
+reader enforce:
+
+- items: maps with text keys, text (UTF-8), unsigned and negative integers,
+  `false`/`true`, arrays -- no tags, floats, byte strings, `null`, undefined
+  or other simple values;
+- deterministic encoding (§4.2.1): every head in its shortest form, no
+  indefinite lengths, map keys strictly ascending by encoded bytes (so none is
+  repeated);
+- nesting at most 8 deep.
+
+CBOR is TinyCBOR (`libs/tinycbor`, a subtree, built without floating point
+everywhere): the packer encodes with it and checks its own output with
+TinyCBOR's canonical-form validator; guests read through libsys's
+`wasmos/wap_meta.h` (`wasmos_wap_read_header`, `wasmos_wap_asset_find`,
+`wasmos_cbor_validate` and the `wasmos_cbor_*` accessors), which validates
+with TinyCBOR and refuses the item types its validator lets through. A module
+using it links `-ltinycbor`, which the SDK ships with `cbor.h`. Failures are
+codes of the `package` error domain (`abi/errors.yaml`).
+
+The kernel and the process manager never decode a manifest: the process
+manager runs in ring 0, and a manifest may come from an unsigned package.
 
 #### Dependency Records
 
@@ -404,6 +483,8 @@ kind     = "driver"        # "driver" | "service" | "app"
 subsystem = "WASM"         # optional; defaults to WASM or NATIVE
 native   = false           # true for ELF native payloads
 storage_bootstrap = true   # sets FLAG_STORAGE_BOOTSTRAP
+wants_tty = false          # sets FLAG_WANTS_TTY
+wants_gui = false          # sets FLAG_WANTS_GUI
 
 [resources]
 stack_pages = 16
@@ -426,6 +507,30 @@ last  = 0x03F7
 [[regions]]
 kind  = "bar"              # a BAR of the device the driver is bound to
 index = 4
+```
+
+An app adds its app manifest ("App Manifest" above); every key below is
+checked at pack time, and an unknown key, a missing `display_name`, a bad
+`role` or extension, or an icon that is not a readable `.svg`/`.tvg` fails the
+build. `make_wasmos_app --print-app-manifest <manifest> <out.cbor>` writes the
+CBOR alone.
+
+```toml
+[app]
+display_name = "Text Editor"
+version      = "0.3.0"
+category     = "Utilities"
+description  = "Edit plain text files"
+icon         = "icons/edit.svg"   # relative to linker.metadata; packed as asset "edit.svg"
+
+[[app.document]]                  # zero or more
+name       = "Plain text"
+extensions = ["txt", "md"]
+role       = "editor"             # editor | viewer (default viewer)
+
+[[app.launcher]]                  # zero or more start-menu entries
+args = []
+name = "New Window"               # optional overrides: name, category, icon
 ```
 
 A `"bar"` region is resolved by device-manager against the device the driver is

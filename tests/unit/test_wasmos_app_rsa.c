@@ -137,23 +137,8 @@ static const unsigned char t1024_pub_der[] = {
     0x86, 0xec, 0x29, 0xbd, 0xd2, 0xee, 0xe1, 0x02, 0x03, 0x01, 0x00, 0x01};
 static const unsigned int t1024_pub_der_len = 162;
 
-/* Mirrors wasmos_app_header_t in wasmos_app.c and scripts/make_wasmos_app.c. */
-typedef struct __attribute__((packed)) {
-    char magic[8];
-    uint16_t version;
-    uint16_t header_size;
-    uint32_t flags;
-    uint32_t name_len;
-    uint32_t entry_len;
-    uint32_t wasm_size;
-    uint32_t dep_count;
-    uint32_t cap_count;
-    uint32_t mem_hint_count;
-    uint32_t compiled_count;
-    char subsystem_tag[8];
-    uint32_t region_count;
-    uint32_t signature_size;
-} test_header_t;
+/* The package header (wasmos_wap_format.h), shared with the packer. */
+typedef wasmos_app_header_t test_header_t;
 
 static uint8_t g_blob[2048];
 

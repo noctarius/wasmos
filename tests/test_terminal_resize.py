@@ -520,6 +520,9 @@ class TerminalResizeTest(unittest.TestCase):
             f"shell (pid {self.shell_pid})\n--- tail ---\n{self.session.tail()}\n",
         )
 
+    # Shares the session the resize drags leave behind: when those lose the
+    # window's focus (#424), the typing this case starts goes nowhere.
+    @flaky(issue=424)
     def test_the_close_button_ends_the_session(self):
         """A click on the close button ends the terminal and its shell; a
         process the shell started keeps running.

@@ -35,6 +35,7 @@ SIMPLE = [
     "surface_revoke",
     "sv_probe",
     "wfs_write_smoke",
+    "window_resize_churn",
     "xfer_borrow",
     "xfer_map_alias",
     "xfer_map_churn",

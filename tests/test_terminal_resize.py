@@ -1,16 +1,17 @@
-"""Resizing the terminal window again and again leaves the system running, and
-closing it ends the session.
+"""Resizing the terminal window by its grip reaches the grid, and closing it
+ends the session.
 
 Each resize hands libui a surface of the new size: it maps a fresh transfer
 buffer into the terminal's linear memory as a window and unmaps the old one.
-The test drags the window's resize handle with the monitor's mouse, the way a
-user does: press on the handle, drag, release, a number of times, shrinking
-and growing the window by turns.
+The test drags the window's resize handle once with the monitor's mouse, the
+way a user does: press on the handle, drag, release, shrinking the window.
+That the resize path keeps linear memory over many resizes is
+tests/test_window_resize_churn.py's case, driven without a pointer.
 
 The shell's grid follows the window: the terminal lays its slot out to the
 cells the canvas holds after each resize and logs the geometry the vt
-accepted ("[terminal] grid <cols>x<rows>"). The last shrink must leave a grid
-with fewer columns and rows than before it.
+accepted ("[terminal] grid <cols>x<rows>"). The shrink must leave a grid with
+fewer columns and rows than before it.
 
 Locating the handle: the focused window's border is the only place the
 compositor paints in FOCUS_BORDER, so the bounding box of that colour in a
@@ -22,22 +23,15 @@ the guest is not guaranteed to see each one -- QEMU drops a batch of input
 events when the virtio-input event queue has no free buffer, which a slow
 guest under load reaches. A lost move puts the pointer beside the handle; a
 lost press leaves the window behind while the pointer moves on, and the next
-press lands on the desktop, which takes focus from every window. So no drag
-trusts the previous one: each reads the window's outline, finds the pointer
+press lands on the desktop, which takes focus from every window. So the drag
+does not trust the pointer: it reads the window's outline, finds the pointer
 in a screendump (the compositor draws it into the framebuffer) and corrects
 until it sits on the handle, drags, and checks that the outline changed,
 dragging again if it did not.
 
-The VACUITY GUARD is the window's outline after a final shrink: if the drags
-never reached the handle, the window keeps its size, and the absence of the
-failure would prove nothing.
-
-Regression: #418 -- a window was placed above linear memory's formal size and
-unmapping it never gave that range back, so every resize placed the next
-surface higher. After a handful of drags the reservation ran out: the log
-flooded with "[warp] xfer unmap: slot page re-commit failed" and "Could not
-extend linear memory", and the churn took down the critical fs-tmpfs unit,
-which halted the whole system.
+The VACUITY GUARD is the window's outline after the shrink: if the drag never
+reached the handle, the window keeps its size, and the absence of the failure
+would prove nothing.
 
 Closing: a click on the close button in the title bar's right end asks the
 terminal to close (GFX_EVENT_CLOSE_REQUEST). The terminal logs it ("[terminal]
@@ -80,7 +74,6 @@ OPENING_GRID = (80, 24)
 FOCUS_BORDER = bytes((0x7E, 0xC8, 0xFF))
 # gfx_compositor CHROME_RESIZE_HANDLE_SZ is 12; aim at its middle.
 HANDLE_INSET = 6
-ROUNDS = 16
 DRAG_X = 160
 DRAG_Y = 80
 MOUSE_STEP = 16
@@ -349,9 +342,9 @@ class TerminalResizeTest(unittest.TestCase):
         return "\n".join(lines)
 
     @flaky(issue=424)
-    def test_repeated_resizes_keep_the_system_running(self):
-        """Many press-drag-release resizes: no mapping failure, no dead
-        unit, and the shell is still there."""
+    def test_one_resize_reaches_the_grid(self):
+        """One press-drag-release on the resize handle shrinks the window,
+        the grid follows, nothing fails, and the shell is still there."""
         self.assertGreater(
             self.shell_pid,
             0,
@@ -364,14 +357,9 @@ class TerminalResizeTest(unittest.TestCase):
 
         self.mark = self.session.mark()
         self.trace = []
-        problem = ""
-        for _ in range(ROUNDS):
-            problem = self._resize(-DRAG_X, -DRAG_Y) or self._resize(DRAG_X, DRAG_Y)
-            if problem:
-                break
         prior = self._grid_since(0) or OPENING_GRID
         last_shrink = self.session.mark()
-        problem = problem or self._resize(-DRAG_X, -DRAG_Y)
+        problem = self._resize(-DRAG_X, -DRAG_Y)
         self.assertEqual(
             problem,
             "",
@@ -382,13 +370,13 @@ class TerminalResizeTest(unittest.TestCase):
         after = self._window()
         self.assertIsNotNone(
             after,
-            f"no focused window on screen after the drags (before: {before})\n"
+            f"no focused window on screen after the drag (before: {before})\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
         self.assertLess(
             after[2],
             before[2] - DRAG_X // 2,
-            f"the window did not shrink ({before} -> {after}): the drags never "
+            f"the window did not shrink ({before} -> {after}): the drag never "
             "reached the resize handle, so nothing was tested",
         )
 
@@ -520,7 +508,7 @@ class TerminalResizeTest(unittest.TestCase):
             f"shell (pid {self.shell_pid})\n--- tail ---\n{self.session.tail()}\n",
         )
 
-    # Shares the session the resize drags leave behind: when those lose the
+    # Shares the session the resize drag leaves behind: when that loses the
     # window's focus (#424), the typing this case starts goes nowhere.
     @flaky(issue=424)
     def test_the_close_button_ends_the_session(self):
@@ -528,7 +516,7 @@ class TerminalResizeTest(unittest.TestCase):
         process the shell started keeps running.
 
         Sorted after the resize case, whose window it closes: the command is
-        typed after the drags.
+        typed after the drag.
 
         Regression: #430 -- the compositor delivered the press on the resize
         handle to the window's content as well. It landed on the terminal's
@@ -544,7 +532,7 @@ class TerminalResizeTest(unittest.TestCase):
 
         self.assertTrue(
             self._typed_command_runs(),
-            f"typing after the drags started no linmem-hold in the shell "
+            f"typing after the drag started no linmem-hold in the shell "
             f"(pid {self.shell_pid})\n--- tail ---\n{self.session.tail()}\n",
         )
 

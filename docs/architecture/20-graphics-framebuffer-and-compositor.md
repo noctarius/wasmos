@@ -714,7 +714,7 @@ Destroying a menu item cancels the requests still in flight for its popup.
 - `ui_run(ctx)` — repaint when dirty and park on the loop until the window
   closes, then destroy it through the loop.
 - `ui_pump(ctx)` — handle what is queued and repaint without parking, for an
-  app with its own outer wait (menu_bar's clock tick, gfx_smoke's raw windows).
+  app with its own outer wait (workbench's clock tick, gfx_smoke's raw windows).
 - `ui_loop_drain(ctx)` — lay out, render and send `PRESENT_WINDOW` as an
   intent; at most one present is in flight.
 - `ui_window_set_title(ctx, title)` — records the title; it is sent once the

@@ -847,29 +847,29 @@ class SupervisorClientTests(unittest.TestCase):
             out.count(line), 1, "the restarted logger wrote the backlog again"
         )
 
-    def test_2_the_menu_bar_follows_a_restarted_compositor(self):
-        # The menu bar's window goes with the compositor. It ends with
+    def test_2_workbench_follows_a_restarted_compositor(self):
+        # workbench's window goes with the compositor. It ends with
         # WASMOS_PEER_GONE on the compositor's hangup and, restart=always,
-        # comes back against the new one; it used to run on windowless.
-        bar = _list_rows(self, self.session).get("menu_bar", [])
-        self.assertTrue(bar, "menu_bar is not a supervised unit")
+        # comes back against the new one.
+        bar = _list_rows(self, self.session).get("workbench", [])
+        self.assertTrue(bar, "workbench is not a supervised unit")
         old_gfx = self._kill("gfxcomp")
         _await_new_instance(self, self.session, "gfxcomp", old_gfx)
-        row = _await_new_instance(self, self.session, "menu_bar", bar[1])
+        row = _await_new_instance(self, self.session, "workbench", bar[1])
         self.assertGreaterEqual(int(row[2]), 1)
-        out = _svc(self, self.session, "status menu_bar")
+        out = _svc(self, self.session, "status workbench")
         self.assertIn("last end: exited (status -8)", out)
 
-    def test_3_the_menu_bar_follows_a_restarted_font_service(self):
+    def test_3_workbench_follows_a_restarted_font_service(self):
         # Text is rastered by the font service through an open font handle
-        # that ends with it. The menu bar's next raster fails with
+        # that ends with it. workbench's next raster fails with
         # WASMOS_PEER_GONE (a call to a server that hung up no longer waits
         # forever) and it comes back against the new font service.
-        bar = _list_rows(self, self.session).get("menu_bar", [])
-        self.assertTrue(bar, "menu_bar is not a supervised unit")
+        bar = _list_rows(self, self.session).get("workbench", [])
+        self.assertTrue(bar, "workbench is not a supervised unit")
         old_font = self._kill("fontsvc")
         _await_new_instance(self, self.session, "fontsvc", old_font)
-        _await_new_instance(self, self.session, "menu_bar", bar[1])
+        _await_new_instance(self, self.session, "workbench", bar[1])
 
 
 @requires_arch(

@@ -833,9 +833,9 @@ What each client of a supervised provider does when it restarts:
 | `fontsvc` | gfxcomp | rebinds through a name watch on `font` |
 | `fontsvc` | libui apps | the next text call fails `WASMOS_PEER_GONE`; the window closes (`ui_context_t.peer_gone`) and the app exits |
 | `gfxcomp` | libui apps | the hangup on the event endpoint closes the window; the app exits `WASMOS_PEER_GONE` |
-| `gfxcomp`, `fontsvc` | `menu_bar` | exits as above; a unit with `restart=always`, so it comes back |
+| `gfxcomp`, `fontsvc` | `workbench` | exits as above; a unit with `restart=always`, so it comes back |
 | `rtc` | `date` | looks it up per run |
-| `rtc` | `menu_bar` | follows `rtc` by name watch; a failed read drops the endpoint until the next binding |
+| `rtc` | `workbench` | follows `rtc` by name watch; a failed read drops the endpoint until the next binding |
 | `virtio_rng@pci:*` | entropy users | look up `virtio-rng` / `hrng` per request |
 | `virtio_blk@pci:*` | fs-wfs on a whole disk | follows the disk's `block` instance through class events and moves its request grant to the new instance; the mount, open files and fs-wfs itself carry over, and I/O in flight or asked for while the driver is down is held and resent to the new instance (`WASMOS_ERR_BLOCK_DEV_GONE` only once `WASMOS_BLOCK_HOLD_MS` pass without one) |
 | `virtio_blk@pci:*` | fs-fat on a whole disk | as fs-wfs: follows the `block` instance and holds I/O across the restart (`fat_block.h`); the mount, open files and fs-fat itself carry over |
@@ -1042,7 +1042,7 @@ kernel init
 kernel init (once fs-manager answers FSMGR_IPC_MOUNT_WAIT_REQ for /boot)
   └─ sysinit                    from /boot
        └─ /boot/system/sysinit.rc
-            ├─ service vt, logger, fontsvc, gfxcomp, menu_bar, cli@tty1  -> supervisor
+            ├─ service vt, logger, fontsvc, gfxcomp, workbench, cli@tty1  -> supervisor
             ├─ spawn chardevc, gfx_smoke, calculator; exec mkdir -p /var/log
             └─ SUPERVISOR_IPC_BOOT_SUBMITTED_REQ  -> "[supervisor] boot complete"
 ```

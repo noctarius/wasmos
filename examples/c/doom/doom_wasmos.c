@@ -49,6 +49,7 @@
 #include <stdint.h>
 
 #include "doom_port.h"
+#include "doom_sound.h"
 #include "doomgeneric.h"
 #include "doomkeys.h"
 #include "g_game.h"
@@ -374,7 +375,10 @@ static const char* doom_key_action(int key) {
 
 /* ----------------------------------------------------------- the event loop */
 
+/* Each drain is a turn the game hands the loop: the OPL music renews its
+ * render budget first (doom_sound.h), so a drain always returns to the game. */
 static void doom_drain(void) {
+    doom_opl_turn();
     while (wasmos_sys_event_loop_poll(&g_app.loop, DOOM_DRAIN_BUDGET) == DOOM_DRAIN_BUDGET) {
     }
 }

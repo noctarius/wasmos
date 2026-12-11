@@ -451,10 +451,14 @@ class _DoomSound:
                 f"no games image at {games_image!r}; the tree was configured "
                 "without WASMOS_GAMES_IMAGE"
             )
-        # WASMOS_AUDIO_RECORDING names a path to keep the recording at.
-        cls.wav_path = os.environ.get("WASMOS_AUDIO_RECORDING", "")
-        cls.keep = bool(cls.wav_path)
-        if not cls.keep:
+        # WASMOS_AUDIO_RECORDING names a path to keep the recordings at; each
+        # variant inserts its class name before the extension.
+        keep_at = os.environ.get("WASMOS_AUDIO_RECORDING", "")
+        cls.keep = bool(keep_at)
+        if cls.keep:
+            stem, ext = os.path.splitext(keep_at)
+            cls.wav_path = f"{stem}-{cls.__name__}{ext or '.wav'}"
+        else:
             fd, cls.wav_path = tempfile.mkstemp(prefix="wasmos-doom-", suffix=".wav")
             os.close(fd)
         cfg = _games_config(games_image)
@@ -640,11 +644,13 @@ class DoomOplSoundTest(_DoomSound, unittest.TestCase):
     OPL music renders in real time only under WARP; a wasm3 kernel plays the
     OPL device through the midi service, so the test needs a WARP tree."""
 
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
         if build_config_enabled("WASMOS_WASM_RUNTIME_WASM3"):
-            self.skipTest(
+            raise unittest.SkipTest(
                 "OPL music needs WARP; wasm3 plays it through the midi service"
             )
+        super().setUpClass()
 
     def _check_music_log(self, log, effect_at):
         self.assertIn(

@@ -538,13 +538,15 @@ while Doom's own effects stream runs.
   advances the clock by the frames generated and runs what came due, so the
   music keeps time with the card and stands still until the stream runs.
   Callbacks run on the port's loop like the engine's own calls, so the
-  library's locks exclude nothing. Rendering is bounded per engine frame (200 ms of music,
-  renewed by the music module's per-frame poll): where the emulator runs
+  library's locks exclude nothing. Rendering is bounded per turn of the port's loop (200 ms
+  of music, renewed each time the game hands the loop a turn: every tick and
+  every sleep, including those inside a screen wipe): where the emulator runs
   slower than real time, space announcements would otherwise arrive faster
-  than their renders finish, and the port's loop, which drains its queue
-  before the game runs again, would never return to the game. Past the
-  budget an announcement renders nothing and the card plays silence. The driver hands each song to its MIDI
-  reader through a file in `/tmp` (created at boot by `sysinit.rc`).
+  than their renders finish, and the loop, which drains its queue before the
+  game runs again, would never return to the game. Past the budget an
+  announcement renders nothing and the card plays silence until the next
+  turn. The driver hands each song to its MIDI reader through a file in
+  `/tmp` (created at boot by `sysinit.rc`), with stdio on the game loop.
   Nuked-OPL3 costs about 70 ms of CPU per second of music on WARP (Apple
   M-series, HVF) and over four seconds on wasm3, so a wasm3 kernel plays the
   OPL device through the midi service, and says so.

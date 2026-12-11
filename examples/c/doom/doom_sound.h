@@ -52,8 +52,9 @@ void doom_stream_close(doom_stream_t* s);
  * stream there, if OPL music was initialised. */
 void doom_opl_sound_running(int32_t service);
 
-/* An engine frame passed: renew the OPL render budget and render. */
-void doom_opl_frame(void);
+/* The game hands the port's loop a turn (doom_wasmos.c, before each drain):
+ * renew the OPL render budget and render. */
+void doom_opl_turn(void);
 
 /* There is no effects stream and there will be none: OPL music gives up. */
 void doom_opl_no_sound(int32_t code);

@@ -953,8 +953,9 @@ static music_module_t g_midi_music = {
  * OPL emulation renders in real time only under WARP: Nuked-OPL3 costs about
  * 70 ms of CPU per second of music on WARP (Apple M-series, HVF) and over four
  * seconds on wasm3. A wasm3 kernel therefore plays an OPL device through the
- * midi service, and says so. So does a WAD without a GENMIDI lump, which the
- * OPL driver refuses.
+ * midi service, and says so. The OPL driver needs the WAD's GENMIDI lump;
+ * every IWAD has one, and a WAD without it ends the game in W_CacheLumpName
+ * (I_Error) when the driver starts.
  *
  * The engine ignores Init's answer and calls this module whatever happened, so
  * every call checks that a backend was chosen. Both backends follow the effects
@@ -1020,7 +1021,7 @@ static boolean music_init(void) {
             g_music = &music_opl_module;
             printf("[doom] music: playing through the OPL emulation\n");
         } else {
-            printf("[doom] music: OPL refused (no GENMIDI lump?); "
+            printf("[doom] music: the OPL driver did not start; "
                    "playing through the midi service\n");
         }
         if (g_music == NULL) {
@@ -1094,13 +1095,11 @@ static boolean music_is_playing(void) {
     return g_music != NULL && g_music->MusicIsPlaying();
 }
 
-/* The engine's frames are the only regular call: the OPL backend renews its
- * render budget on each (doom_opl.c), the midi backend retries what it could
- * not send. */
+/* The engine's frames are the only regular call; the midi backend retries what
+ * it could not send. The OPL backend has no poll: it renders on space within a
+ * budget the port's loop renews (doom_opl_turn). */
 static void music_poll(void) {
-    if (g_music == &music_opl_module) {
-        doom_opl_frame();
-    } else if (g_music != NULL && g_music->Poll != NULL) {
+    if (g_music != NULL && g_music->Poll != NULL) {
         g_music->Poll();
     }
 }

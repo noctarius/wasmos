@@ -17,15 +17,23 @@
  *   runs.
  * - Callbacks run on the port's loop, between engine frames, as the engine's
  *   own calls do: OPL_Lock and OPL_Unlock have nothing to exclude.
- * - Rendering is bounded per engine frame (OPL_FRAME_BUDGET). The port's loop
- *   drains its queue before the game runs again, and every space announcement
+ * - Rendering is bounded per turn of the port's loop (OPL_TURN_BUDGET). The
+ *   loop drains its queue each time the game hands it a turn -- every engine
+ *   tick and every sleep, including the sleeps inside a screen wipe, which
+ *   runs for about a second within one tick -- and every space announcement
  *   asks for the frames the card played since the last one. Where the
- *   emulator is slower than real time (wasm3, or WARP under TCG emulation, at
- *   about 1.1 s of CPU per second of music) those announcements would arrive
- *   faster than their renders finish and the drain would never return to the
- *   game. Bounded, an announcement past the budget renders nothing, the ring
- *   runs dry and the card plays silence (an underrun), and the music module's
- *   per-frame poll (doom_opl_frame) renews the budget and renders again.
+ *   emulator is slower than real time (WARP under TCG emulation, at about
+ *   1.1 s of CPU per second of music) those announcements would arrive faster
+ *   than their renders finish and the drain would never return to the game.
+ *   Bounded, an announcement past the budget renders nothing, the drain ends,
+ *   and the next turn (doom_opl_turn) renews the budget and renders again;
+ *   meanwhile the ring may run dry and the card plays silence (an underrun).
+ * - Each song reaches chocolate-doom's MIDI reader through a file:
+ *   I_OPL_RegisterSong writes it to /tmp/doom.mid (M_TempFile), loads it and
+ *   removes it, with stdio on the game loop. That is a few fs-manager round
+ *   trips per song change, and fs-manager depends on nothing of Doom's.
+ *   TODO: the name is fixed, so two Doom processes changing songs at the same
+ *   moment can load each other's song; i_oplmusic.c takes no other name.
  * - Register writes go straight to the emulator (buffered, as opl_sdl.c writes
  *   them, so a burst of writes is spread over the next samples). The chip's
  *   timers exist only for the detection sequence a real card needs; the
@@ -57,9 +65,10 @@
 #define OPL_RING_CAPACITY 32768u
 /* How far ahead the ring is filled: 100 ms. */
 #define OPL_FILL_FRAMES (OPL_RATE / 10u)
-/* The most rendered between two engine frames: 200 ms, twice the fill, so a
- * game running at 5 frames per second still keeps the ring full. */
-#define OPL_FRAME_BUDGET (OPL_RATE / 5u)
+/* The most rendered in one turn of the port's loop: 200 ms, twice the fill.
+ * The game hands the loop a turn at least once per tick, so even a game
+ * running at 5 ticks per second keeps the ring full. */
+#define OPL_TURN_BUDGET (OPL_RATE / 5u)
 #define OPL_CHUNK 512u
 
 typedef enum {
@@ -73,7 +82,7 @@ static opl3_chip g_chip;
 static opl_callback_queue_t* g_queue;
 static doom_stream_t g_opl_stream;
 static int16_t g_opl_out[OPL_CHUNK * 2];
-/* Frames this engine frame may still render (see doom_opl_frame). */
+/* Frames this turn of the loop may still render (see doom_opl_turn). */
 static uint32_t g_budget;
 
 /* The clock: frames generated since OPL_Init, and the time they make. Time is
@@ -163,8 +172,8 @@ void doom_opl_sound_running(int32_t service) {
         &g_opl_stream, service, OPL_RATE, OPL_RING_CAPACITY, opl_fill, OPL_FILL_FRAMES);
 }
 
-void doom_opl_frame(void) {
-    g_budget = OPL_FRAME_BUDGET;
+void doom_opl_turn(void) {
+    g_budget = OPL_TURN_BUDGET;
     if (g_opl_stream.state == DOOM_STREAM_RUNNING) {
         wasmos_audio_render(&g_opl_stream.audio);
     }
@@ -262,7 +271,11 @@ void OPL_ClearCallbacks(void) {
 }
 
 void OPL_AdjustCallbacks(float factor) {
-    OPL_Queue_AdjustCallbacks(g_queue, g_now_us, factor);
+    /* Queued times are on the unpaused timebase (OPL_SetCallback), so they are
+     * rescaled around the present on that timebase. opl_sdl.c passes the
+     * paused-inclusive time, which after a pause puts the present past every
+     * entry and converts a negative offset to an unsigned one. */
+    OPL_Queue_AdjustCallbacks(g_queue, g_now_us - g_pause_offset, factor);
 }
 
 void OPL_SetPaused(int paused) {

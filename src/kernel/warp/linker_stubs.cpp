@@ -59,13 +59,9 @@ void* memchr(const void* s, int c, size_t n) {
 // ---------------------------------------------------------------------------
 
 struct boot_info;
-/* wasm3 heap entry points referenced unconditionally by kernel_init_runtime.c and
- * process.c.  In a WARP build no wasm3 process exists, so these are never reached;
- * release does nothing and committed_bytes reports 0. */
+/* wasm3 heap entry point referenced unconditionally by kernel_init_runtime.c and
+ * process.c.  In a WARP build no wasm3 process exists, so release does nothing. */
 void wasm3_heap_release(unsigned int) {}
-unsigned long long wasm3_heap_committed_bytes(unsigned int) {
-    return 0;
-}
 
 } // extern "C"
 

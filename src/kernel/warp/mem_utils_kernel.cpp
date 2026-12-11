@@ -47,6 +47,12 @@ inline uint64_t round_up_page(uint64_t n) {
     return (n + kPageSize - 1) & ~(kPageSize - 1);
 }
 
+/* Per-pid accounting of paged runtime memory (warp/shim.cpp): the charge goes to
+ * the pid bound to this CPU and returns it (0 = charged to nobody); the discharge
+ * takes the same bytes off that pid. */
+extern "C" uint32_t warp_mem_charge_bound(uint64_t bytes);
+extern "C" void warp_mem_discharge(uint32_t pid, uint64_t bytes);
+
 #ifdef WASMOS_WASM_RUNTIME_WARP
 extern "C" int warp_linmem_kernel_window_query(const uint8_t* linmem_kernel_ptr,
                                                uint64_t* out_slot_va_base,
@@ -101,6 +107,9 @@ struct MmapEntry {
     uint64_t pages;
     MmapType type;
     uint64_t data_offset;
+    /* Pid an alloc_paged_in_zone allocation is charged to (warp_mem_charge_bound),
+     * 0 for none; warp_kmalloc's registered entries are charged by the shim. */
+    uint32_t owner_pid;
 };
 /* The tracking table: one entry per live allocation, in a list that grows by a chunk
  * whenever every entry is taken and has no capacity.  An allocation whose entry cannot
@@ -642,6 +651,9 @@ uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
         return nullptr;
 
     uint8_t* virt = reinterpret_cast<uint8_t*>(phys | kHalfBase);
+    /* Charged before g_mmap_lock is taken: the charge takes the shim's config lock,
+     * and no path nests the two. */
+    uint32_t owner = warp_mem_charge_bound(pages * kPageSize);
     ksync_spinlock_lock_noirq(&g_mmap_lock);
     auto* slot = alloc_entry();
     if (slot) {
@@ -650,9 +662,11 @@ uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
         slot->pages = pages;
         slot->type = type;
         slot->data_offset = 0;
+        slot->owner_pid = owner;
     }
     ksync_spinlock_unlock_noirq(&g_mmap_lock);
     if (!slot) {
+        warp_mem_discharge(owner, pages * kPageSize);
         pfa_free_pages(phys, pages);
         return nullptr;
     }
@@ -662,6 +676,7 @@ uint8_t* alloc_paged_in_zone(size_t size, MmapType type) {
         ksync_spinlock_lock_noirq(&g_mmap_lock);
         clear_entry(slot);
         ksync_spinlock_unlock_noirq(&g_mmap_lock);
+        warp_mem_discharge(owner, pages * kPageSize);
         pfa_free_pages(phys, pages);
         return nullptr;
     }
@@ -702,16 +717,20 @@ void freePagedMemory(uint8_t* ptr, size_t) noexcept {
         return;
     uint64_t phys = 0;
     uint64_t pages = 0;
+    uint32_t owner = 0;
     ksync_spinlock_lock_noirq(&g_mmap_lock);
     auto* e = find_entry(ptr);
     if (e) {
         phys = e->phys;
         pages = e->pages;
+        owner = e->owner_pid;
         clear_entry(e);
     }
     ksync_spinlock_unlock_noirq(&g_mmap_lock);
-    if (pages != 0)
+    if (pages != 0) {
+        warp_mem_discharge(owner, pages * kPageSize);
         pfa_free_pages(phys, pages);
+    }
 }
 
 /* setPermissionRWX / setPermissionRX / setPermissionRW are not defined: every page

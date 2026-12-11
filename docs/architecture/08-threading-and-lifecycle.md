@@ -374,18 +374,17 @@ Source: `src/kernel/include/process.h` (`process_stats_t`)
 
 | Field                       | Meaning                                                        |
 |-----------------------------|----------------------------------------------------------------|
-| `state`                     | Current process state                                          |
-| `block_reason`              | Legacy field; always NONE in new scheduler                     |
-| `needs_runtime_lock`        | 1 if process entry must hold the per-process runtime lock      |
+| `state`                     | Derived from the threads: RUNNING if one is dispatched, READY if one is runnable, else BLOCKED |
+| `block_reason`              | When BLOCKED: IPC, wait/join, or event wait (receive, select, futex, sleep) |
 | `thread_count`              | Total threads spawned for this process                         |
 | `live_thread_count`         | Non-zombie threads                                             |
-| `current_tid`               | TID of last dispatched thread                                  |
+| `current_tid`               | TID running on the reporting CPU, else 0                       |
 | `context_id`                | MM context ID                                                  |
 | `cpu_ticks`                 | Cumulative ticks from all threads                              |
-| `vm_total_bytes`            | Virtual memory total                                           |
+| `linmem_bytes`              | Committed guest linear memory (`wasm_runtime_mem_usage`)       |
 | `thread_kstack_total_bytes` | Sum of all thread kernel stack bytes                           |
-| `heap_committed_bytes`      | Committed wasm3 heap across all process chunks                 |
-| `rss_est_bytes`             | RSS estimate                                                   |
+| `runtime_bytes`             | Runtime allocations for the pid, package image, native image   |
+| `mem_total_bytes`           | `linmem_bytes + thread_kstack_total_bytes + runtime_bytes`     |
 
 ---
 

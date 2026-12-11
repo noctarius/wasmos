@@ -289,9 +289,17 @@ uint64_t native_driver_heap_committed_bytes(uint32_t pid) {
 void wasm3_heap_release(uint32_t pid) {
     (void)pid;
 }
-uint64_t wasm3_heap_committed_bytes(uint32_t pid) {
+uint64_t pm_app_image_bytes(uint32_t pid) {
     (void)pid;
     return 0;
+}
+uint32_t g_stub_runtime_mem_pid;
+uint64_t g_stub_runtime_linmem_bytes;
+uint64_t g_stub_runtime_kernel_bytes;
+void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* out_runtime_bytes) {
+    int match = pid != 0 && pid == g_stub_runtime_mem_pid;
+    *out_linmem_bytes = match ? g_stub_runtime_linmem_bytes : 0;
+    *out_runtime_bytes = match ? g_stub_runtime_kernel_bytes : 0;
 }
 
 /* Kernel image bounds, used only by the alias/range checks. A range that

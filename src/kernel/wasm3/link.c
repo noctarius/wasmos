@@ -4121,8 +4121,9 @@ m3ApiRawFunction(wasmos_proc_info_ex) {
 
 /* wasmos_proc_info_ex plus a full per-process statistics record at `stats_ptr` (state,
  * block_reason, an 8-byte runtime tag, thread counts, current tid, context id, cpu ticks, and
- * the VM/kstack/heap/rss byte totals).  Same enumeration semantics, same truncation, same
- * trap-on-out-of-range for all three offsets, and the same return value and code set. */
+ * the linear-memory/kstack/runtime/total byte figures).  Same enumeration semantics, same
+ * truncation, same trap-on-out-of-range for all three offsets, and the same return value and code
+ * set. */
 m3ApiRawFunction(wasmos_proc_info_stats) {
     typedef struct {
         uint32_t state;
@@ -4133,10 +4134,10 @@ m3ApiRawFunction(wasmos_proc_info_stats) {
         uint32_t current_tid;
         uint32_t context_id;
         uint64_t cpu_ticks;
-        uint64_t vm_total_bytes;
+        uint64_t linmem_bytes;
         uint64_t thread_kstack_total_bytes;
-        uint64_t heap_committed_bytes;
-        uint64_t rss_est_bytes;
+        uint64_t runtime_bytes;
+        uint64_t mem_total_bytes;
         uint32_t last_cpu;
     } wasm_proc_stats_t;
 
@@ -4198,10 +4199,10 @@ m3ApiRawFunction(wasmos_proc_info_stats) {
                                    .current_tid = stats.current_tid,
                                    .context_id = stats.context_id,
                                    .cpu_ticks = stats.cpu_ticks,
-                                   .vm_total_bytes = stats.vm_total_bytes,
+                                   .linmem_bytes = stats.linmem_bytes,
                                    .thread_kstack_total_bytes = stats.thread_kstack_total_bytes,
-                                   .heap_committed_bytes = stats.heap_committed_bytes,
-                                   .rss_est_bytes = stats.rss_est_bytes,
+                                   .runtime_bytes = stats.runtime_bytes,
+                                   .mem_total_bytes = stats.mem_total_bytes,
                                    .last_cpu = stats.last_cpu};
     for (uint32_t i = 0; i < sizeof(out_stats.runtime_tag); ++i) {
         out_stats.runtime_tag[i] = stats.runtime_tag[i];

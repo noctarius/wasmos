@@ -12,6 +12,8 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config, guest_arch, requires_option
 
+PS_HEADER = b"linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name"
+
 
 class CliIntegrationTests(unittest.TestCase):
     @classmethod
@@ -118,8 +120,13 @@ class CliIntegrationTests(unittest.TestCase):
         )
 
     def test_ps_lists_processes(self):
+        self._cmd_expect("ps", PS_HEADER)
+        # ps itself runs while it reads the table; the services idle in a wait.
         self._cmd_expect(
-            "ps", b"vm(bytes) kstack(bytes) heap(bytes) rss_est(bytes) cpu(ticks) name"
+            "ps",
+            re.compile(
+                rb"processes: \d+ \(run [1-9]\d*, ready \d+, blk [1-9]\d*, zmb \d+\)"
+            ),
         )
         self._cmd_expect("ps", b"cli")
         self._cmd_expect("ps", b"fs-manager")
@@ -130,14 +137,76 @@ class CliIntegrationTests(unittest.TestCase):
         self._cmd_expect("ps tree", b"fs-manager (pid")
 
     def test_ps_all_lists_table_and_tree(self):
-        self._cmd_expect(
-            "ps all",
-            b"vm(bytes) kstack(bytes) heap(bytes) rss_est(bytes) cpu(ticks) name",
-        )
+        self._cmd_expect("ps all", PS_HEADER)
         self._cmd_expect("ps all", b"cli")
         self._cmd_expect("ps all", b"fs-manager")
         self._cmd_expect("ps all", b"tree:")
         self._cmd_expect("ps all", b"cli (pid")
+
+    def _ps_row(self, args: str, name: str) -> dict:
+        """The `ps` row of the process named `name`, keyed by header column."""
+        start = self.session.send_command(f"ps {args}".strip(), timeout_s=20)
+        if not self.session.expect_from(start, b"wamos> ", timeout_s=30):
+            self.fail(f"ps did not finish.\n--- tail ---\n{self.session.tail()}\n")
+        lines = (
+            bytes(self.session.buf[start:])
+            .decode("utf-8", errors="replace")
+            .splitlines()
+        )
+        header = next(
+            (line.split() for line in lines if line.split()[:2] == ["pid", "ppid"]),
+            None,
+        )
+        if header is None:
+            self.fail(f"ps printed no header.\n--- tail ---\n{self.session.tail()}\n")
+        # "thr/live" is one column; every other header word is one column too.
+        for line in lines:
+            fields = line.split()
+            if len(fields) == len(header) and fields[-1] == name:
+                return dict(zip(header, fields))
+        self.fail(
+            f"ps printed no row for {name}.\n--- tail ---\n{self.session.tail()}\n"
+        )
+
+    def _spawn_holder(self) -> None:
+        """One linmem_hold per QEMU session, whichever case asks first."""
+        if getattr(self.session, "ps_holder_started", False):
+            return
+        start = self.session.send_command("spawn linmem_hold", timeout_s=20)
+        if not self.session.expect_from(start, b"linmem-hold: holding", timeout_s=20):
+            self.fail(
+                f"linmem_hold did not start.\n--- tail ---\n{self.session.tail()}\n"
+            )
+        self.session.ps_holder_started = True
+
+    def test_ps_reports_a_waiting_holders_memory(self):
+        """Regression: #508 -- ps reported every process as running and no
+        memory for a WARP process: the state came from the process-level word,
+        which an event wait never changes, and the memory from placeholder
+        regions identical for every process plus a wasm3 arena stubbed to 0
+        under WARP. The midi service loading a 32 MB SoundFont moved nothing.
+
+        linmem_hold grows its linear memory by 1 MiB, writes every page of it
+        and parks in a receive for good, so its row has to read blocked, show at
+        least that committed MiB of linear memory, and a total that is the sum
+        of its parts."""
+        self._spawn_holder()
+        row = self._ps_row("", "linmem-hold")
+        self.assertEqual(row["state"], "blk", f"a process parked in a receive: {row}")
+        linmem = int(row["linmem(bytes)"])
+        kstack = int(row["kstack(bytes)"])
+        kmem = int(row["kmem(bytes)"])
+        self.assertGreaterEqual(linmem, 1 << 20, f"the 1 MiB it grew is counted: {row}")
+        self.assertGreater(
+            kmem, 0, f"the runtime's allocations for it are counted: {row}"
+        )
+        self.assertEqual(int(row["mem(bytes)"]), linmem + kstack + kmem, f"{row}")
+
+    def test_ps_human_prints_binary_units(self):
+        self._spawn_holder()
+        row = self._ps_row("--human", "linmem-hold")
+        self.assertRegex(row["linmem"], r"^\d+(\.\d)?[MG]$", f"{row}")
+        self.assertRegex(row["kstack"], r"^\d+(\.\d)?[KM]$", f"{row}")
 
     def test_ls_lists_root(self):
         self._cmd_expect("ls", b"boot")

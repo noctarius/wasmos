@@ -62,4 +62,10 @@ extern void (*g_stub_switch_hook)(process_context_t* in);
 extern uint32_t g_stub_released_apps;
 extern uint32_t g_stub_last_released_app_pid;
 
+/* What the linked WASM runtime reports holding for one pid: wasm_runtime_mem_usage
+ * answers these for g_stub_runtime_mem_pid and zero for every other pid. */
+extern uint32_t g_stub_runtime_mem_pid;
+extern uint64_t g_stub_runtime_linmem_bytes;
+extern uint64_t g_stub_runtime_kernel_bytes;
+
 #endif

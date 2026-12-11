@@ -6,6 +6,10 @@ entry = "wasmos_main"
 kind = "app"
 native = false
 
+[link]
+# Room for the 1 MiB (16 pages) the fixture grows by, above the default one page.
+max_memory = 2097152
+
 [resources]
 stack_pages = 16
 heap_pages = 16

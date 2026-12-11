@@ -625,10 +625,10 @@ Deliverable: kernel can operate on arbitrary physical pages without any
   no global cap.
 - **Region sizing at context create**: whether WASMOS-APP metadata should
   control initial region pages rather than the fixed defaults (16/2/4).
-- **RSS tracking**: `process_stats_t` currently returns `vm_total_bytes` as
-  the RSS estimate. Real per-page presence tracking requires per-context page
-  walk or dirty-bit accounting, deferred until the paging model stabilizes.
-  This becomes **mandatory** with the WARP 4 GiB reserve-and-commit linear
-  memory ([WARP Ring3 → §15.4](architecture/31-warp-ring3-implementation.md#154--accounting-impact-ps)):
-  reserved VA (4 GiB) diverges from committed/resident pages, so `ps` must
-  report committed pages or every WARP process appears to use 4 GiB.
+- **Resident vs. committed**: `process_stats_t` reports committed memory --
+  linear-memory pages each runtime committed (`wasm_runtime_mem_usage`), kernel
+  stacks, and the runtime's per-pid allocations plus the package image -- never
+  reserved VA, so the WARP 4 GiB reserve-and-commit linear memory
+  ([WARP Ring3 → §15.4](architecture/31-warp-ring3-implementation.md#154--accounting-impact-ps))
+  does not inflate it. Every committed page is backed, so committed equals
+  resident until something is paged out. Page-table frames are not counted.

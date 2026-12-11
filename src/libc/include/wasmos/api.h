@@ -63,19 +63,25 @@ typedef struct {
  * is walked and is stale the moment it lands in guest memory.
  *
  * state: kernel process_state_t (1=READY, 2=RUNNING, 3=BLOCKED, 4=ZOMBIE,
- *     7=NEW); enumeration skips free and mid-reap slots, so those never appear.
- * block_reason: kernel process_block_reason_t (0=none, 1=IPC, 2=wait).
+ *     7=NEW), derived for a live process from its threads: RUNNING if one is
+ *     dispatched, READY if one is runnable, otherwise BLOCKED. Enumeration skips
+ *     free and mid-reap slots, so those never appear.
+ * block_reason: kernel process_block_reason_t when state is BLOCKED (1=IPC,
+ *     2=wait/join, 3=event wait: receive, select, futex, sleep), else 0.
  * runtime_tag: subsystem/runtime label ("WARP", "KERNEL", …), NUL-padded but
  *     NOT NUL-terminated when the tag uses all 8 bytes.
  * current_tid: the TID this process is running on the reporting CPU right now,
  *     or 0 when it is not the CPU's current process.
  * cpu_ticks: scheduler ticks summed over the process's threads.
- * vm_total_bytes: mapped context memory (linear memory + code + stacks).
+ * linmem_bytes: guest linear memory the WASM runtime has committed; 0 for a
+ *     kernel or native process.
  * thread_kstack_total_bytes: kernel stacks of all live threads.
- * heap_committed_bytes: runtime heap committed for this pid (wasm3 plus native
- *     driver heaps).
- * rss_est_bytes: resident-set estimate; currently equal to vm_total_bytes,
- *     since per-page presence is not tracked yet.
+ * runtime_bytes: other kernel memory held for the process -- the WASM runtime's
+ *     allocations for it (code, module/instance state, compiler scratch), the
+ *     package image the process manager copied for it, or a native driver's
+ *     loaded image.
+ * mem_total_bytes: linmem_bytes + thread_kstack_total_bytes + runtime_bytes.
+ *     Committed memory, not resident pages: every committed page is backed.
  * last_cpu: CPU id the main thread last ran on. */
 typedef struct {
     uint32_t state;
@@ -86,10 +92,10 @@ typedef struct {
     uint32_t current_tid;
     uint32_t context_id;
     uint64_t cpu_ticks;
-    uint64_t vm_total_bytes;
+    uint64_t linmem_bytes;
     uint64_t thread_kstack_total_bytes;
-    uint64_t heap_committed_bytes;
-    uint64_t rss_est_bytes;
+    uint64_t runtime_bytes;
+    uint64_t mem_total_bytes;
     uint32_t last_cpu;
 } wasmos_proc_stats_t;
 

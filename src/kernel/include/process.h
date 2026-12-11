@@ -122,7 +122,10 @@ typedef enum {
 typedef enum {
     PROCESS_BLOCK_NONE = 0,
     PROCESS_BLOCK_IPC = 1,
-    PROCESS_BLOCK_WAIT = 2 /* in process_wait or process_thread_join */
+    PROCESS_BLOCK_WAIT = 2, /* in process_wait or process_thread_join */
+    /* A sched_event_t wait: an IPC receive or select, a futex, a timed sleep.
+     * Reported by process_info_at_stats only; nothing stores it in a process. */
+    PROCESS_BLOCK_EVENT = 3
 } process_block_reason_t;
 
 struct process;
@@ -264,8 +267,12 @@ typedef struct process {
  * field is sampled without a lock and can be stale by the time the caller reads
  * it; none of it is load-bearing for scheduling decisions. */
 typedef struct {
-    uint32_t state;        /* process_state_t as a plain word */
-    uint32_t block_reason; /* process_block_reason_t as a plain word */
+    /* process_state_t as a plain word.  For a live process it is derived from
+     * the process's threads -- RUNNING if one is dispatched, else READY if one is
+     * runnable, else BLOCKED -- because an event wait parks only the thread and
+     * leaves the process-level state as it was at the last dispatch. */
+    uint32_t state;
+    uint32_t block_reason; /* process_block_reason_t; set only when state is BLOCKED */
     /* NOT NUL-terminated: exactly WASMOS_APP_SUBSYSTEM_TAG_LEN bytes copied out
      * of the process's runtime_tag, which is one byte longer. */
     char runtime_tag[WASMOS_APP_SUBSYSTEM_TAG_LEN];
@@ -275,15 +282,31 @@ typedef struct {
      * so a process running on another CPU reports 0 rather than its tid. */
     uint32_t current_tid;
     uint32_t context_id;
-    uint64_t cpu_ticks;                 /* summed ticks_total over owner threads */
-    uint64_t vm_total_bytes;            /* sum of the mm context's declared regions */
+    uint64_t cpu_ticks; /* summed ticks_total over owner threads */
+    /* Guest linear memory the WASM runtime has committed for the process
+     * (wasm_runtime_mem_usage); 0 for a kernel or native process. */
+    uint64_t linmem_bytes;
     uint64_t thread_kstack_total_bytes; /* main stack plus every worker kstack */
-    uint64_t heap_committed_bytes;      /* wasm3 plus native-driver heaps */
-    /* Currently a copy of vm_total_bytes; there is no resident-page accounting
-     * yet (see the TODO in process_info_at_stats). */
-    uint64_t rss_est_bytes;
+    /* Kernel memory held on the process's behalf besides its linear memory and
+     * kernel stacks: the WASM runtime's allocations for it (wasm_runtime_mem_usage),
+     * the package image the process manager copied for it (pm_app_image_bytes),
+     * and a native driver's loaded image. */
+    uint64_t runtime_bytes;
+    /* linmem_bytes + thread_kstack_total_bytes + runtime_bytes: everything the
+     * process costs in committed memory, as far as it is accounted. */
+    uint64_t mem_total_bytes;
     uint32_t last_cpu; /* CPU the MAIN thread last ran on; 0 if it is gone */
 } process_stats_t;
+
+/* Memory the linked WASM runtime holds for `pid`, implemented by whichever
+ * runtime the kernel is built with (wasm3/shim.c or warp/shim.cpp).
+ * *out_linmem_bytes is the committed guest linear memory in its slot;
+ * *out_runtime_bytes is every other kernel allocation the runtime made while
+ * bound to the pid (executable code, module and instance state, compiler
+ * scratch -- and, for a WARP module running without a linmem slot, its linear
+ * memory).  Both are 0 for a pid the
+ * runtime does not know.  Lock-free snapshot; may be stale on return. */
+void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* out_runtime_bytes);
 
 /*
  * sched_enqueue_thread — enqueue a READY thread on the scheduler.

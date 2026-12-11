@@ -1,9 +1,18 @@
 // ps - list processes. `ps` and `ps all` print the table; `ps tree` and `ps all`
 // print the parent/child tree. Any other argument prints the table.
+// `--human` (or `-h`), anywhere on the line, prints the memory columns in
+// binary units (K, M, G) instead of bytes.
+//
+// Memory columns: linmem is the guest linear memory the runtime committed,
+// kstack the kernel stacks of the process's threads, kmem every other kernel
+// allocation held for it (the runtime's code and module state, its package
+// image, a native driver's image; for a WARP module running without a
+// linear-memory slot, its linear memory too), and mem the sum of the three.
 // Every process the kernel counts is reported: the tables are sized from
 // proc_count() at run time, and output goes out in buffer-sized chunks.
 const std = @import("std");
 const wasmos = @import("wasmos.zig");
+const human_bytes = @import("human.zig");
 
 extern "wasmos" fn proc_count() callconv(.c) i32;
 extern "wasmos" fn proc_info_stats(
@@ -15,8 +24,6 @@ extern "wasmos" fn proc_info_stats(
 ) callconv(.c) i32;
 extern "wasmos" fn sync_user_read(ptr: i32, len: i32) callconv(.c) i32;
 extern "wasmos" fn sched_ticks() callconv(.c) i32;
-extern "wasmos" fn sched_ready_count() callconv(.c) i32;
-extern "wasmos" fn sched_current_pid() callconv(.c) i32;
 
 // Must match wasmos_proc_stats_t layout in src/libc/include/wasmos/api.h.
 // The leading fields occupy exactly 32 bytes (six u32 plus the 8-byte
@@ -32,10 +39,10 @@ const ProcStats = extern struct {
     current_tid: u32,
     context_id: u32,
     cpu_ticks: u64,
-    vm_total_bytes: u64,
+    linmem_bytes: u64,
     thread_kstack_total_bytes: u64,
-    heap_committed_bytes: u64,
-    rss_est_bytes: u64,
+    runtime_bytes: u64,
+    mem_total_bytes: u64,
     last_cpu: u32,
 };
 
@@ -96,30 +103,49 @@ fn stateName(state: u32) []const u8 {
     };
 }
 
-fn printTable(out: *OutBuf, count: usize) void {
-    out.append(" pid ppid state runtime  thr/live  cpu vm(bytes) kstack(bytes) heap(bytes) rss_est(bytes) cpu(ticks) name\n");
+// One formatted figure per memory column.
+var g_figures: [4][24]u8 = undefined;
+
+fn figure(slot: usize, bytes: u64, human: bool) []const u8 {
+    if (human) return human_bytes.format(&g_figures[slot], bytes);
+    return std.fmt.bufPrint(&g_figures[slot], "{d}", .{bytes}) catch g_figures[slot][0..0];
+}
+
+fn printTable(out: *OutBuf, count: usize, human: bool) void {
+    if (human) {
+        out.append(" pid ppid state runtime  thr/live  cpu linmem kstack   kmem    mem cpu(ticks) name\n");
+    } else {
+        out.append(" pid ppid state runtime  thr/live  cpu linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name\n");
+    }
     for (0..count) |i| {
         if (g_pids[i] == 0) continue;
         const s = &g_stats[i];
         const runtime_str = std.mem.sliceTo(&s.runtime_tag, 0);
-        out.print(
-            "{d:>4} {d:>4} {s:<5} {s:<8} {d}/{d:>1}  {d:>4} {d:>10} {d:>13} {d:>11} {d:>14} {d:>10} {s}\n",
-            .{
-                g_pids[i],
-                g_parents[i],
-                stateName(s.state),
-                runtime_str,
-                s.thread_count,
-                s.live_thread_count,
-                s.last_cpu,
-                s.vm_total_bytes,
-                s.thread_kstack_total_bytes,
-                s.heap_committed_bytes,
-                s.rss_est_bytes,
-                s.cpu_ticks,
-                std.mem.sliceTo(&g_names[i], 0),
-            },
-        );
+        const linmem = figure(0, s.linmem_bytes, human);
+        const kstack = figure(1, s.thread_kstack_total_bytes, human);
+        const kmem = figure(2, s.runtime_bytes, human);
+        const mem = figure(3, s.mem_total_bytes, human);
+        if (human) {
+            out.print(
+                "{d:>4} {d:>4} {s:<5} {s:<8} {d}/{d:>1}  {d:>4} {s:>6} {s:>6} {s:>6} {s:>6} {d:>10} {s}\n",
+                .{
+                    g_pids[i],                       g_parents[i],        stateName(s.state), runtime_str,
+                    s.thread_count,                  s.live_thread_count, s.last_cpu,         linmem,
+                    kstack,                          kmem,                mem,                s.cpu_ticks,
+                    std.mem.sliceTo(&g_names[i], 0),
+                },
+            );
+        } else {
+            out.print(
+                "{d:>4} {d:>4} {s:<5} {s:<8} {d}/{d:>1}  {d:>4} {s:>13} {s:>13} {s:>11} {s:>11} {d:>10} {s}\n",
+                .{
+                    g_pids[i],                       g_parents[i],        stateName(s.state), runtime_str,
+                    s.thread_count,                  s.live_thread_count, s.last_cpu,         linmem,
+                    kstack,                          kmem,                mem,                s.cpu_ticks,
+                    std.mem.sliceTo(&g_names[i], 0),
+                },
+            );
+        }
     }
 }
 
@@ -158,15 +184,24 @@ fn printTreeNode(out: *OutBuf, index: usize, count: usize, depth: u32) void {
 /// Program entry point; returns 0, or 1 when the tables cannot be allocated.
 pub fn main() u8 {
     const args = wasmos.cliArgs();
-    const show_tree = args.len > 0 and
-        (std.mem.eql(u8, args[0], "tree") or std.mem.eql(u8, args[0], "all"));
+    // The first argument that is not a flag selects the listing.
+    var human = false;
+    var mode: []const u8 = "";
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--human") or std.mem.eql(u8, arg, "-h")) {
+            human = true;
+        } else if (mode.len == 0) {
+            mode = arg;
+        }
+    }
+    const show_tree = std.mem.eql(u8, mode, "tree") or std.mem.eql(u8, mode, "all");
     // Show the table for anything that isn't the explicit "tree" subcommand.
     // This keeps ps robust to stale/garbage CLI args (the per-context xfer
     // buffer is not zeroed on alloc, so a no-arg spawn can parse recycled
     // bytes as args). The consumer tolerates it because zeroing the buffer
     // kernel-side triggers the unresolved WARP ring3-entry fault.
     // TODO: zero the per-context xfer buffer on alloc once that fault is fixed.
-    const show_table = args.len == 0 or !std.mem.eql(u8, args[0], "tree");
+    const show_table = !std.mem.eql(u8, mode, "tree");
     var out = OutBuf{ .buf = g_out_buf[0..] };
 
     const count_raw = proc_count();
@@ -181,13 +216,6 @@ pub fn main() u8 {
     g_names = a.alloc([32]u8, count) catch return outOfMemory();
     g_stats = a.alloc(ProcStats, count) catch return outOfMemory();
     g_visited = a.alloc(bool, count) catch return outOfMemory();
-
-    out.print("processes: {d}\n", .{count});
-    out.print("sched: ticks {d} ready {d} running {d}\n", .{
-        sched_ticks(),
-        sched_ready_count(),
-        sched_current_pid(),
-    });
 
     for (0..count) |i| {
         // proc_info_stats writes into the allocator-owned tables, which lie in
@@ -215,8 +243,21 @@ pub fn main() u8 {
         g_visited[i] = false;
     }
 
+    // The total is the kernel's count (proc_count); the per-state figures are
+    // counted from the rows just read, so they describe the table's snapshot.
+    var by_state = [_]usize{0} ** 6;
+    for (0..count) |i| {
+        if (g_pids[i] == 0) continue;
+        const st = g_stats[i].state;
+        by_state[if (st >= 1 and st <= 4) st else 5] += 1;
+    }
+    out.print("processes: {d} (run {d}, ready {d}, blk {d}, zmb {d})\n", .{
+        count, by_state[2], by_state[1], by_state[3], by_state[4],
+    });
+    out.print("sched: ticks {d}\n", .{sched_ticks()});
+
     if (show_table) {
-        printTable(&out, count);
+        printTable(&out, count, human);
     }
 
     if (show_tree) {

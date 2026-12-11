@@ -174,31 +174,54 @@ the default `PATH`. Their behavior is documented below.
 #### `ps` Output Format (standalone `ps` tool)
 
 ```
-processes: <count>
-sched: ticks <n> ready <n> running <pid>
- pid ppid state runtime thr/live vm(bytes) kstack(bytes) heap(bytes) rss_est(bytes) cpu(ticks) name
+processes: <count> (run <n>, ready <n>, blk <n>, zmb <n>)
+sched: ticks <n>
+ pid ppid state runtime  thr/live  cpu linmem(bytes) kstack(bytes) kmem(bytes)  mem(bytes) cpu(ticks) name
 ...
 ```
 
-State values: `ready` (1), `run` (2), `blk` (3), `zmb` (4), `unk` (else).
+`ps [--human|-h] [tree|all]`: the flag may appear anywhere and prints the
+memory columns in binary units (`ls -h` style: `88K`, `1.5M`, header without
+`(bytes)`); the first non-flag argument selects the listing.
+
+The total is the kernel's process count; the per-state figures count the
+listed rows (`unk` rows are in the total only). State values: `ready` (1), `run` (2), `blk` (3), `zmb` (4), `unk` (else). For a
+live process the state describes its threads: `run` if one is dispatched,
+`ready` if one is runnable, otherwise `blk` -- a service parked in its receive
+loop reads `blk`.
+
+Memory columns are committed memory (every committed page is backed; there is
+no swap): `linmem` the guest linear memory the WASM runtime committed -- under
+WARP grown pages are committed on first access, so a `memory.grow` alone does
+not move it; `kstack` the kernel stacks of the process's threads; `kmem` every
+other kernel allocation held for it (the runtime's allocations made while bound
+to the pid -- executable code, module state, compiler scratch -- its package
+image, a native driver's image; a WARP module running without a linear-memory
+slot shows its linear memory here); `mem` the sum. Page tables are not counted
+(#511).
 
 The `ps tree` view prints a DFS-ordered hierarchy with 2-space indentation per
 depth level; maximum depth is 16.
 
 Per-process data is collected via `wasmos_proc_info_stats(index, name_ptr,
-name_size, parent_ptr, stats_ptr)` which fills `wasmos_proc_stats_t`:
+name_size, parent_ptr, stats_ptr)`, which fills `wasmos_proc_stats_t`
+(`src/libc/include/wasmos/api.h`, 80 bytes):
 
 ```c
 typedef struct {
     uint32_t state;
+    uint32_t block_reason;
     char runtime_tag[8];
     uint32_t thread_count;
     uint32_t live_thread_count;
-    uint64_t vm_total_bytes;
-    uint64_t thread_kstack_total_bytes;
-    uint64_t heap_committed_bytes;
-    uint64_t rss_est_bytes;
+    uint32_t current_tid;
+    uint32_t context_id;
     uint64_t cpu_ticks;
+    uint64_t linmem_bytes;
+    uint64_t thread_kstack_total_bytes;
+    uint64_t runtime_bytes;
+    uint64_t mem_total_bytes;
+    uint32_t last_cpu;
 } wasmos_proc_stats_t;
 ```
 

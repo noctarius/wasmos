@@ -2099,10 +2099,10 @@ static uint32_t warp_proc_info_stats(uint32_t index, uint32_t buf_off, uint32_t 
         uint32_t current_tid;
         uint32_t context_id;
         uint64_t cpu_ticks;
-        uint64_t vm_total_bytes;
+        uint64_t linmem_bytes;
         uint64_t thread_kstack_total_bytes;
-        uint64_t heap_committed_bytes;
-        uint64_t rss_est_bytes;
+        uint64_t runtime_bytes;
+        uint64_t mem_total_bytes;
         uint32_t last_cpu;
     } wasm_proc_stats_t;
     auto* ctx = warp_call_ctx(ctx_);
@@ -2128,10 +2128,10 @@ static uint32_t warp_proc_info_stats(uint32_t index, uint32_t buf_off, uint32_t 
     out->current_tid = stats.current_tid;
     out->context_id = stats.context_id;
     out->cpu_ticks = stats.cpu_ticks;
-    out->vm_total_bytes = stats.vm_total_bytes;
+    out->linmem_bytes = stats.linmem_bytes;
     out->thread_kstack_total_bytes = stats.thread_kstack_total_bytes;
-    out->heap_committed_bytes = stats.heap_committed_bytes;
-    out->rss_est_bytes = stats.rss_est_bytes;
+    out->runtime_bytes = stats.runtime_bytes;
+    out->mem_total_bytes = stats.mem_total_bytes;
     out->last_cpu = stats.last_cpu;
     uint32_t nlen = 0;
     if (name)

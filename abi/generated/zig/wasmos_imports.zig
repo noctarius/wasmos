@@ -415,8 +415,8 @@ pub extern "wasmos" fn proc_info_ex(a0: i32, a1: i32, a2: i32, a3: i32) callconv
 /// `buf_off`/`buf_len` (truncated), the parent PID (u32) into `parent_off`, and a
 /// full stats record into `stats_off` (state, block_reason, runtime_tag[8],
 /// thread_count, live_thread_count, current_tid, context_id, cpu_ticks,
-/// vm_total_bytes, thread_kstack_total_bytes, heap_committed_bytes,
-/// rss_est_bytes, last_cpu). Returns the process PID, or -1 if `index` is out of
+/// linmem_bytes, thread_kstack_total_bytes, runtime_bytes, mem_total_bytes,
+/// last_cpu). Returns the process PID, or -1 if `index` is out of
 /// range or any buffer is invalid.
 pub extern "wasmos" fn proc_info_stats(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) callconv(.c) i32;
 /// OWNER assigns `flags` rights over `buffer_id` to the context that owns

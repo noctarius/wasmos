@@ -2252,7 +2252,13 @@ linked feature documents for rationale and rollout plans.
   demo's first effect, one per backend. Under TCG the midi service renders
   slower than real time and the audio service's space announcements keep its
   queue full, so Doom's song changes through it are refused until that
-  changes (#502). Decoders and the player are planned (#466, #467).
+  changes (#502). `play` decodes Ogg Vorbis, MP3 and FLAC through
+  libaudiocodec (`src/libaudiocodec`: stb_vorbis, dr_mp3 and dr_flac from the
+  `libs/dr_libs` subtree), chosen by the file's first bytes; the file is read
+  whole and decoded on space, bounded per announcement.
+  `tests/test_audio_decoders.py` measures one tone per format in the
+  recording and `tests/unit/test_audiocodec.c` pins the decoders on the host.
+  The graphical player is planned (#467).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

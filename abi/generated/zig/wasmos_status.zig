@@ -49,6 +49,7 @@ pub const WASMOS_ERR_DOMAIN_DISPLAY: u16 = 27;
 pub const WASMOS_ERR_DOMAIN_KEYRING: u16 = 28;
 pub const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
 pub const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
+pub const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -408,6 +409,10 @@ pub const WASMOS_ERR_MIDI_BAD_STATE: i32 = -0x001E0006; // the request is not va
 pub const WASMOS_ERR_MIDI_BAD_VOLUME: i32 = -0x001E0007; // a volume is outside 0..65536 (Q16)
 pub const WASMOS_ERR_MIDI_NO_MEMORY: i32 = -0x001E0008; // the service has no memory left for the song
 pub const WASMOS_ERR_MIDI_NO_AUDIO: i32 = -0x001E0009; // the audio service is missing or refused the song's stream
+pub const WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: i32 = -0x001F0001; // the data does not start like an Ogg Vorbis, MP3 or FLAC stream
+pub const WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: i32 = -0x001F0002; // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
+pub const WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: i32 = -0x001F0003; // the decoder could not allocate its state
+pub const WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: i32 = -0x001F0004; // the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -468,6 +473,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_KEYRING => "keyring",
         WASMOS_ERR_DOMAIN_AUDIO => "audio",
         WASMOS_ERR_DOMAIN_MIDI => "midi",
+        WASMOS_ERR_DOMAIN_AUDIO_CODEC => "audio_codec",
         else => "unknown",
     };
 }
@@ -831,6 +837,10 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_MIDI_BAD_VOLUME => "a volume is outside 0..65536 (Q16)",
         WASMOS_ERR_MIDI_NO_MEMORY => "the service has no memory left for the song",
         WASMOS_ERR_MIDI_NO_AUDIO => "the audio service is missing or refused the song's stream",
+        WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT => "the data does not start like an Ogg Vorbis, MP3 or FLAC stream",
+        WASMOS_ERR_AUDIO_CODEC_BAD_STREAM => "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant",
+        WASMOS_ERR_AUDIO_CODEC_NO_MEMORY => "the decoder could not allocate its state",
+        WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED => "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)",
         else => "unknown error",
     };
 }

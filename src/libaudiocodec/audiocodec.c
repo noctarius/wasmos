@@ -12,7 +12,12 @@
  * mode): setup tables and per-packet scratch both come from it, so it never
  * uses alloca, whose memory would come from the guest's small shadow stack
  * (8 KiB in a Zig module). The buffer starts at VORBIS_ARENA_MIN and doubles
- * while setup reports VORBIS_outofmem, up to VORBIS_ARENA_MAX. */
+ * while setup reports VORBIS_outofmem, up to VORBIS_ARENA_MAX.
+ *
+ * Every allocation the decoders make goes through codec_malloc and
+ * codec_realloc, which record a failure for the open in progress: dr_flac
+ * answers NULL both for a stream it refuses and for memory it could not get,
+ * and the record tells the two apart. */
 
 #include "audiocodec.h"
 
@@ -23,6 +28,10 @@
 
 #include "../../abi/generated/c/wasmos_status.h"
 
+/* Arena sizes sit VORBIS_ARENA_SLACK below a power of two, so an embedder
+ * that adds a small header and rounds up to power-of-two classes (Zig's wasm
+ * allocator) keeps each one in its class instead of doubling it. */
+#define VORBIS_ARENA_SLACK 256u
 #define VORBIS_ARENA_MIN (256u * 1024u)
 #define VORBIS_ARENA_MAX (4u * 1024u * 1024u)
 
@@ -76,8 +85,26 @@ static int audiocodec_abs(int x) {
     return x < 0 ? -x : x;
 }
 
-#define malloc(n) audiocodec_malloc(n)
-#define realloc(p, n) audiocodec_realloc(p, n)
+/* Set when an allocation failed during the open in progress. Opening and
+ * decoding are single-threaded (audiocodec.h). */
+static int g_alloc_failed;
+
+static void* codec_malloc(size_t bytes) {
+    void* p = audiocodec_malloc(bytes);
+    if (!p)
+        g_alloc_failed = 1;
+    return p;
+}
+
+static void* codec_realloc(void* ptr, size_t bytes) {
+    void* p = audiocodec_realloc(ptr, bytes);
+    if (!p && bytes)
+        g_alloc_failed = 1;
+    return p;
+}
+
+#define malloc(n) codec_malloc(n)
+#define realloc(p, n) codec_realloc(p, n)
 #define free(p) audiocodec_free(p)
 #define qsort audiocodec_qsort
 #define abs audiocodec_abs
@@ -111,16 +138,16 @@ static int audiocodec_abs(int x) {
 #pragma clang diagnostic pop
 #endif
 
-#define DRMP3_MALLOC(n) audiocodec_malloc(n)
-#define DRMP3_REALLOC(p, n) audiocodec_realloc(p, n)
+#define DRMP3_MALLOC(n) codec_malloc(n)
+#define DRMP3_REALLOC(p, n) codec_realloc(p, n)
 #define DRMP3_FREE(p) audiocodec_free(p)
 #define DR_MP3_IMPLEMENTATION
 #define DR_MP3_NO_STDIO
 #define DR_MP3_NO_SIMD
 #include "../../libs/dr_libs/dr_mp3.h"
 
-#define DRFLAC_MALLOC(n) audiocodec_malloc(n)
-#define DRFLAC_REALLOC(p, n) audiocodec_realloc(p, n)
+#define DRFLAC_MALLOC(n) codec_malloc(n)
+#define DRFLAC_REALLOC(p, n) codec_realloc(p, n)
 #define DRFLAC_FREE(p) audiocodec_free(p)
 #define DR_FLAC_IMPLEMENTATION
 #define DR_FLAC_NO_STDIO
@@ -139,14 +166,38 @@ struct audiocodec {
     drflac* flac;
 };
 
+/* The bytes an ID3v2 tag at `b` occupies (its 10-byte header, the size its
+ * syncsafe field gives, and a 10-byte footer when flagged), or 0 when `b`
+ * does not start with one. ID3v2.4 section 3.1. */
+static size_t id3_tag_bytes(const unsigned char* b, size_t len) {
+    size_t size;
+    if (len < 10 || b[0] != 'I' || b[1] != 'D' || b[2] != '3')
+        return 0;
+    if ((b[6] | b[7] | b[8] | b[9]) & 0x80)
+        return 0;
+    size = ((size_t)b[6] << 21) | ((size_t)b[7] << 14) | ((size_t)b[8] << 7) | b[9];
+    return 10 + size + ((b[5] & 0x10) ? 10 : 0);
+}
+
 int audiocodec_probe(const void* data, size_t len) {
     const unsigned char* b = (const unsigned char*)data;
+    size_t tag;
     if (len < AUDIOCODEC_PROBE_BYTES)
         return AUDIOCODEC_NONE;
     if (b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S')
         return AUDIOCODEC_VORBIS;
     if (b[0] == 'f' && b[1] == 'L' && b[2] == 'a' && b[3] == 'C')
         return AUDIOCODEC_FLAC;
+    /* A tag precedes MP3 audio, and some taggers put one before FLAC (which
+     * dr_flac skips). What follows decides when it is in reach; otherwise
+     * the tag is a claim of MP3. */
+    tag = id3_tag_bytes(b, len);
+    if (tag && len >= tag + 4) {
+        const unsigned char* a = b + tag;
+        if (a[0] == 'f' && a[1] == 'L' && a[2] == 'a' && a[3] == 'C')
+            return AUDIOCODEC_FLAC;
+        return AUDIOCODEC_MP3;
+    }
     if (b[0] == 'I' && b[1] == 'D' && b[2] == '3')
         return AUDIOCODEC_MP3;
     /* An MPEG audio frame header: 11 sync bits, a version other than the
@@ -162,11 +213,11 @@ static int32_t open_vorbis(audiocodec_t* c, const void* data, size_t len) {
     for (unsigned size = VORBIS_ARENA_MIN; size <= VORBIS_ARENA_MAX; size *= 2) {
         stb_vorbis_alloc arena;
         int error = 0;
-        c->vorbis_arena = (char*)audiocodec_malloc(size);
+        c->vorbis_arena = (char*)codec_malloc(size - VORBIS_ARENA_SLACK);
         if (!c->vorbis_arena)
             return WASMOS_ERR_AUDIO_CODEC_NO_MEMORY;
         arena.alloc_buffer = c->vorbis_arena;
-        arena.alloc_buffer_length_in_bytes = (int)size;
+        arena.alloc_buffer_length_in_bytes = (int)(size - VORBIS_ARENA_SLACK);
         c->vorbis = stb_vorbis_open_memory((const unsigned char*)data, (int)len, &error, &arena);
         if (c->vorbis) {
             stb_vorbis_info info = stb_vorbis_get_info(c->vorbis);
@@ -189,7 +240,8 @@ int32_t audiocodec_open(const void* data, size_t len, audiocodec_t** out) {
     *out = NULL;
     if (kind == AUDIOCODEC_NONE)
         return WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT;
-    c = (audiocodec_t*)audiocodec_malloc(sizeof(*c));
+    g_alloc_failed = 0;
+    c = (audiocodec_t*)codec_malloc(sizeof(*c));
     if (!c)
         return WASMOS_ERR_AUDIO_CODEC_NO_MEMORY;
     memset(c, 0, sizeof(*c));
@@ -201,7 +253,8 @@ int32_t audiocodec_open(const void* data, size_t len, audiocodec_t** out) {
             c->rate = c->mp3.sampleRate;
             c->channels = c->mp3.channels;
         } else {
-            rc = WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+            rc = g_alloc_failed ? WASMOS_ERR_AUDIO_CODEC_NO_MEMORY
+                                : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
             c->kind = AUDIOCODEC_NONE;
         }
     } else {
@@ -210,7 +263,8 @@ int32_t audiocodec_open(const void* data, size_t len, audiocodec_t** out) {
             c->rate = c->flac->sampleRate;
             c->channels = c->flac->channels;
         } else {
-            rc = WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
+            rc = g_alloc_failed ? WASMOS_ERR_AUDIO_CODEC_NO_MEMORY
+                                : WASMOS_ERR_AUDIO_CODEC_BAD_STREAM;
         }
     }
     if (rc == 0 && (c->channels == 0 || c->channels > CODEC_MAX_CHANNELS ||

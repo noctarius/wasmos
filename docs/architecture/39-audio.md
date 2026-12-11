@@ -484,18 +484,25 @@ channels, a rate outside 8000-48000 Hz) is refused at open with
   functions the decoders call are supplied by the embedder under
   `audiocodec_*` names (`zig/audiocodec.zig` for a Zig module). A decoder's
   state is tens of KiB (MP3 about 32 KiB, FLAC about 40 KiB at common block sizes) to a few hundred
-  (Vorbis: one arena of 256 KiB, doubled while a stream's setup needs more,
-  which also keeps its per-packet scratch off a small guest stack).
+  (Vorbis: one arena of just under 256 KiB, doubled while a stream's setup
+  needs more, which also keeps its per-packet scratch off a small guest
+  stack; its sizes stay below a power of two so an allocator that adds a
+  header and rounds up does not double them).
+- **An ID3v2 tag is looked past.** It precedes MP3 audio, and some taggers
+  put one before FLAC; the probe classifies what follows the tag when it can
+  see it, and open always can.
 - **Decoding is bounded per announcement.** A player decodes in its fill
   function, so each `AUDIO_IPC_SPACE` decodes only the frames that refill its
   ring -- about one device period -- plus at most one compressed packet.
   A decoder slower than real time therefore falls behind the card (underruns)
   but still returns to its loop after every announcement. On WARP under HVF a
   second of 44.1 kHz stereo costs about 7 ms of CPU (Vorbis), 5 ms (MP3) and
-  2 ms (FLAC); under TCG 50-150 ms; on wasm3 130-300 ms.
+  2 ms (FLAC); under TCG 50-150 ms; on wasm3 under HVF 130-300 ms.
 - **Errors are `AUDIO_CODEC.*`** (`abi/errors.yaml`): `UNKNOWN_FORMAT`,
   `BAD_STREAM` (headers refused: damaged, truncated or an unsupported variant
-  such as Ogg Opus), `NO_MEMORY`, `UNSUPPORTED`. Damage past the headers ends
+  such as Ogg Opus), `NO_MEMORY` (any allocation during open failed, told
+  apart from a refusal even where a decoder answers both with NULL),
+  `UNSUPPORTED`. Damage past the headers ends
   the stream early; a decoder cannot tell it from the end.
 
 #### The midi service

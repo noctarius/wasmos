@@ -37,9 +37,11 @@ extern "C" {
 
 typedef struct audiocodec audiocodec_t;
 
-/* The format `data` starts with, or AUDIOCODEC_NONE. Looks at the first
- * AUDIOCODEC_PROBE_BYTES bytes only; a match is a claim the decoder checks
- * when the stream is opened. */
+/* The format `data` starts with, or AUDIOCODEC_NONE. Needs the first
+ * AUDIOCODEC_PROBE_BYTES bytes; past an ID3v2 tag (MP3, or FLAC some taggers
+ * tag), it looks at what follows when `len` covers it, and otherwise takes
+ * the tag for MP3. A match is a claim the decoder checks when the stream is
+ * opened. */
 int audiocodec_probe(const void* data, size_t len);
 
 /* Open a decoder on `len` bytes at `data`. 0 and *out set, or

@@ -23,8 +23,10 @@ const Unit = extern struct {
 };
 const HEADER: usize = @sizeOf(Unit);
 
-fn unitsFor(size: usize) usize {
-    return (size + HEADER + HEADER - 1) / HEADER;
+/// Units for `size` bytes plus the header, or null when that overflows.
+fn unitsFor(size: usize) ?usize {
+    const total = std.math.add(usize, size, HEADER + HEADER - 1) catch return null;
+    return total / HEADER;
 }
 
 /// The units of the allocation `ptr` (a pointer audiocodec_malloc returned)
@@ -32,11 +34,11 @@ fn unitsFor(size: usize) usize {
 fn units(ptr: *anyopaque) struct { mem: []Unit, size: usize } {
     const base: [*]Unit = @ptrFromInt(@intFromPtr(ptr) - HEADER);
     const size = @as(*const usize, @ptrCast(base)).*;
-    return .{ .mem = base[0..unitsFor(size)], .size = size };
+    return .{ .mem = base[0..unitsFor(size).?], .size = size };
 }
 
 pub export fn audiocodec_malloc(size: usize) callconv(.c) ?*anyopaque {
-    const mem = allocator.alloc(Unit, unitsFor(size)) catch return null;
+    const mem = allocator.alloc(Unit, unitsFor(size) orelse return null) catch return null;
     @as(*usize, @ptrCast(mem.ptr)).* = size;
     return @ptrCast(mem.ptr + 1);
 }

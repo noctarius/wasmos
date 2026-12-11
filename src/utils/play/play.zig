@@ -311,6 +311,12 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             } else if (codec.probe(head) != codec.NONE) {
                 g_whole = .coded;
             } else if (!parseWav(head)) {
+                // A WAV file play cannot stream (not PCM, not 8- or 16-bit, or
+                // a header past the first read) is refused for its format;
+                // anything else is no format play knows.
+                if (head.len >= 12 and std.mem.eql(u8, head[0..4], "RIFF") and std.mem.eql(u8, head[8..12], "WAVE")) {
+                    return fail("not a playable WAV file", status.WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT);
+                }
                 return fail("not a playable WAV, MIDI, Ogg Vorbis, MP3 or FLAC file", status.WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT);
             } else {
                 say("play: {d} Hz, {d} channel(s), {d}-bit", .{ g_rate, g_channels, if (g_format == audio.FMT_U8) @as(u32, 8) else 16 });

@@ -16,14 +16,23 @@
 #include "audiocodec.h"
 #include "wasmos_status.h"
 
-/* The embedder: libc, with a switch that makes allocation fail. */
-static int g_fail_alloc;
+/* The embedder: libc, with a budget of allocations that succeed before every
+ * further one fails (-1: no limit). */
+static int g_alloc_budget = -1;
 
+static int alloc_allowed(void) {
+    if (g_alloc_budget < 0)
+        return 1;
+    if (g_alloc_budget == 0)
+        return 0;
+    g_alloc_budget--;
+    return 1;
+}
 void* audiocodec_malloc(size_t bytes) {
-    return g_fail_alloc ? NULL : malloc(bytes);
+    return alloc_allowed() ? malloc(bytes) : NULL;
 }
 void* audiocodec_realloc(void* ptr, size_t bytes) {
-    return g_fail_alloc ? NULL : realloc(ptr, bytes);
+    return alloc_allowed() ? realloc(ptr, bytes) : NULL;
 }
 void audiocodec_free(void* ptr) {
     free(ptr);
@@ -199,15 +208,65 @@ static void test_refusals(const file_t* ogg, const file_t* flac, const file_t* f
     rc = audiocodec_open(flac96->data, flac96->len, &c);
     CHECK(rc == WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED && c == NULL, "96 kHz: %d", rc);
 
-    /* No memory for the decoder's state, whichever format. */
-    g_fail_alloc = 1;
-    rc = audiocodec_open(ogg->data, ogg->len, &c);
-    CHECK(rc == WASMOS_ERR_AUDIO_CODEC_NO_MEMORY && c == NULL, "Ogg, no memory: %d", rc);
-    rc = audiocodec_open(flac->data, flac->len, &c);
-    CHECK(rc == WASMOS_ERR_AUDIO_CODEC_NO_MEMORY && c == NULL, "FLAC, no memory: %d", rc);
-    g_fail_alloc = 0;
-
     audiocodec_close(NULL);
+}
+
+/* Whichever allocation fails while a valid stream opens, the open reports
+ * NO_MEMORY, never a damaged stream; with enough allocations it succeeds.
+ *
+ * Regression: review of #521 -- dr_flac returns NULL both for a refused
+ * stream and for a failed allocation, and every NULL was reported as
+ * BAD_STREAM, so a valid FLAC file opened short of memory read as damaged.
+ * The test then failed only the first allocation, which is the library's
+ * own, so it could not see which code a decoder's failure produced. */
+static void test_no_memory(const char* name, const file_t* f) {
+    for (int budget = 0;; budget++) {
+        audiocodec_t* c = NULL;
+        int32_t rc;
+        g_alloc_budget = budget;
+        rc = audiocodec_open(f->data, f->len, &c);
+        g_alloc_budget = -1;
+        if (rc == 0) {
+            CHECK(c != NULL, "%s: open succeeded with no decoder", name);
+            audiocodec_close(c);
+            return;
+        }
+        CHECK(rc == WASMOS_ERR_AUDIO_CODEC_NO_MEMORY && c == NULL,
+              "%s: allocation %d failed, open returned %d",
+              name,
+              budget + 1,
+              rc);
+        if (budget > 64) {
+            CHECK(0, "%s: still failing after %d allocations", name, budget);
+            return;
+        }
+    }
+}
+
+/* An ID3v2 tag in front of FLAC (some taggers write one) leaves it FLAC:
+ * the probe looks past a tag it can see whole, and open always does.
+ *
+ * Regression: review of #521 -- every "ID3" prefix was taken for MP3, so
+ * such a FLAC file went to dr_mp3 and was refused as a damaged stream. */
+static void test_id3_before_flac(const file_t* flac) {
+    /* "ID3", version 4.0, no flags, 20 bytes of padding as a syncsafe size. */
+    static const unsigned char tag[10] = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 20};
+    size_t len = sizeof(tag) + 20 + flac->len;
+    unsigned char* data = calloc(1, len);
+    audiocodec_t* c = NULL;
+    int32_t rc;
+    memcpy(data, tag, sizeof(tag));
+    memcpy(data + sizeof(tag) + 20, flac->data, flac->len);
+    CHECK(audiocodec_probe(data, len) == AUDIOCODEC_FLAC,
+          "probe past the tag: %d",
+          audiocodec_probe(data, len));
+    CHECK(audiocodec_probe(data, 16) == AUDIOCODEC_MP3, "a tag not seen whole is an MP3 claim");
+    rc = audiocodec_open(data, len, &c);
+    CHECK(rc == 0 && c && audiocodec_kind(c) == AUDIOCODEC_FLAC && audiocodec_rate(c) == 32000,
+          "tagged FLAC: open returned %d",
+          rc);
+    audiocodec_close(c);
+    free(data);
 }
 
 int main(int argc, char** argv) {
@@ -230,6 +289,10 @@ int main(int argc, char** argv) {
     check_tone("mp3", &mp3, AUDIOCODEC_MP3, 44100, 2, 587.0, 44100, 0);
     check_tone("flac", &flac, AUDIOCODEC_FLAC, 32000, 1, 698.0, 32000, 0);
     test_refusals(&ogg, &flac, &flac3, &flac96);
+    test_no_memory("ogg", &ogg);
+    test_no_memory("mp3", &mp3);
+    test_no_memory("flac", &flac);
+    test_id3_before_flac(&flac);
 
     free(ogg.data);
     free(mp3.data);

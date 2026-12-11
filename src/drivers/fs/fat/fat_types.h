@@ -752,7 +752,14 @@ typedef struct fat_op_ctx {
      * treating -1 as "none" would be harmless, but treating it as live would
      * unborrow a handle that was never taken. */
     int32_t zc_borrow;
-    uint32_t io_run_sectors;         /* whole sectors in the current direct run */
+    uint32_t io_run_sectors; /* whole sectors in the current direct run */
+    /* The clusters a direct run may span: from the file's current cluster up
+     * to run_last_cluster, each the previous one + 1 on disk (fat_op_read
+     * proves it in the FAT before the run is sent), so the read advances
+     * through them without another chain lookup. run_sectors counts the
+     * sectors from the file's current sector to the end of run_last_cluster. */
+    uint32_t run_last_cluster;
+    uint32_t run_sectors;
     fat_dir_entry_info_t open_entry; /* resolved entry for OPEN */
 
     /* Open-file I/O sub-machines (fat_file.c).

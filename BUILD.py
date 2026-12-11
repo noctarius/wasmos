@@ -13,6 +13,35 @@ from wasmos_rules import install
 def build(b):
     host = b.toolchain("host")
     # Monocypher (libs/monocypher, a subtree): Ed25519 for signing packages.
+    # TinyCBOR (libs/tinycbor, a subtree): the app manifest's CBOR, encoded by
+    # the packer and read by guests through libsys (wasmos/wap_meta.h). Only the
+    # parser, encoder and validator are built; src/shared/tinycbor holds the two
+    # headers its own CMake build would generate.
+    cbor = b.root / "libs/tinycbor/src"
+    b.exports["tinycbor"] = {
+        "sources": [
+            cbor / "cborparser.c",
+            cbor / "cborencoder.c",
+            cbor / "cborencoder_close_container_checked.c",
+            cbor / "cborvalidation.c",
+            cbor / "cborerrorstrings.c",
+        ],
+        # The manifest subset has no floats, so TinyCBOR is built without
+        # floating point everywhere (it then reports a float as an unsupported
+        # type): the packer, the host tests and guests decode alike, and guests
+        # need no libm.
+        "include": [
+            f"-I{cbor}",
+            f"-I{b.root / 'src/shared/tinycbor'}",
+            "-DCBOR_NO_FLOATING_POINT",
+            # TinyCBOR's validator recurses once per nested container before
+            # anything else looks at the input; bounded here to the manifest
+            # subset's depth (WASMOS_CBOR_MAX_DEPTH + 1, as TinyCBOR counts the
+            # top level), so a deeply nested manifest cannot exhaust a guest's
+            # stack. wap_meta.c refuses to build without it.
+            "-DCBOR_PARSER_MAX_RECURSIONS=9",
+        ],
+    }
     mono = b.root / "libs/monocypher/src"
     b.exports["monocypher"] = {
         "sources": [mono / "monocypher.c", mono / "optional/monocypher-ed25519.c"],
@@ -32,10 +61,16 @@ def build(b):
         host.compile(
             [
                 b.src("scripts/make_wasmos_app.c"),
+                b.src("scripts/make_wasmos_app_manifest.c"),
                 b.src("scripts/make_wasmos_app_rsa.c"),
                 *b.exports["monocypher"]["sources"],
+                *b.exports["tinycbor"]["sources"],
             ],
-            flags=b.exports["monocypher"]["include"] + packer_mbedtls_flags,
+            # The .wap layout (wasmos_wap_format.h) is shared with the kernel.
+            flags=b.exports["monocypher"]["include"]
+            + b.exports["tinycbor"]["include"]
+            + packer_mbedtls_flags
+            + [f"-I{b.root / 'src/drivers/include'}"],
         )
         + host.compile(packer_mbedtls, flags=packer_mbedtls_flags, subdir="obj/packer_mbedtls"),
     )

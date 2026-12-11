@@ -542,11 +542,27 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_AUDIO_CODEC_NO_MEMORY` | -0x001F0003 | the decoder could not allocate its state |
 | `WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED` | -0x001F0004 | the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz) |
 
-### `filechooser` (domain 32) — file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)
+### `package` (domain 32) — reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md)
 
 | Code | Value | Description |
 |---|---|---|
-| `WASMOS_ERR_FILECHOOSER_CANCELLED` | -0x00200001 | the user closed the dialog without choosing |
-| `WASMOS_ERR_FILECHOOSER_BAD_REQUEST` | -0x00200002 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a string or result region outside it |
-| `WASMOS_ERR_FILECHOOSER_NO_ROOM` | -0x00200003 | the chosen paths do not fit the request's result region |
-| `WASMOS_ERR_FILECHOOSER_NO_WINDOW` | -0x00200004 | the chooser could not open its window (no compositor or font service) |
+| `WASMOS_ERR_PACKAGE_BAD_HEADER` | -0x00200001 | the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header |
+| `WASMOS_ERR_PACKAGE_BAD_ASSETS` | -0x00200002 | the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly |
+| `WASMOS_ERR_PACKAGE_NO_ASSET` | -0x00200003 | the package carries no asset by that name (or no asset at that index) |
+| `WASMOS_ERR_PACKAGE_CBOR_MALFORMED` | -0x00200004 | the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item |
+| `WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED` | -0x00200005 | the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text |
+| `WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC` | -0x00200006 | the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated |
+| `WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP` | -0x00200007 | the app manifest nests arrays and maps deeper than the reader's limit (8) |
+| `WASMOS_ERR_PACKAGE_CBOR_TYPE` | -0x00200008 | the item is not of the type asked for (text, integer, boolean, array or map) |
+| `WASMOS_ERR_PACKAGE_CBOR_NO_KEY` | -0x00200009 | the map has no entry under that key, or the array no element at that index |
+| `WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE` | -0x0020000A | the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) |
+| `WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR` | -0x0020000B | the app.manifest asset's format is not CBOR |
+
+### `filechooser` (domain 33) — file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_FILECHOOSER_CANCELLED` | -0x00210001 | the user closed the dialog without choosing |
+| `WASMOS_ERR_FILECHOOSER_BAD_REQUEST` | -0x00210002 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a string or result region outside it |
+| `WASMOS_ERR_FILECHOOSER_NO_ROOM` | -0x00210003 | the chosen paths do not fit the request's result region |
+| `WASMOS_ERR_FILECHOOSER_NO_WINDOW` | -0x00210004 | the chooser could not open its window (no compositor or font service) |

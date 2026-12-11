@@ -62,7 +62,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_AUDIO = 29, /* audio service and pcm driver failures (AUDIO_IPC_*, PCM_IPC_*; docs/architecture/39-audio.md) */
     WASMOS_ERR_DOMAIN_MIDI = 30, /* midi service failures (MIDI_IPC_*; docs/architecture/39-audio.md, Music) */
     WASMOS_ERR_DOMAIN_AUDIO_CODEC = 31, /* compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music) */
-    WASMOS_ERR_DOMAIN_FILECHOOSER = 32, /* file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser) */
+    WASMOS_ERR_DOMAIN_PACKAGE = 32, /* reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md) */
+    WASMOS_ERR_DOMAIN_FILECHOOSER = 33, /* file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -436,6 +437,17 @@ enum {
     WASMOS_ERR_AUDIO_CODEC_BAD_STREAM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 2), /* the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant */
     WASMOS_ERR_AUDIO_CODEC_NO_MEMORY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 3), /* the decoder could not allocate its state */
     WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_AUDIO_CODEC, 4), /* the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz) */
+    WASMOS_ERR_PACKAGE_BAD_HEADER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 1), /* the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header */
+    WASMOS_ERR_PACKAGE_BAD_ASSETS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 2), /* the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly */
+    WASMOS_ERR_PACKAGE_NO_ASSET = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 3), /* the package carries no asset by that name (or no asset at that index) */
+    WASMOS_ERR_PACKAGE_CBOR_MALFORMED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 4), /* the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item */
+    WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 5), /* the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text */
+    WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 6), /* the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated */
+    WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 7), /* the app manifest nests arrays and maps deeper than the reader's limit (8) */
+    WASMOS_ERR_PACKAGE_CBOR_TYPE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 8), /* the item is not of the type asked for (text, integer, boolean, array or map) */
+    WASMOS_ERR_PACKAGE_CBOR_NO_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 9), /* the map has no entry under that key, or the array no element at that index */
+    WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 10), /* the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) */
+    WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 11), /* the app.manifest asset's format is not CBOR */
     WASMOS_ERR_FILECHOOSER_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 1), /* the user closed the dialog without choosing */
     WASMOS_ERR_FILECHOOSER_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 2), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it */
     WASMOS_ERR_FILECHOOSER_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 3), /* the chosen paths do not fit the request's result region */
@@ -512,6 +524,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_AUDIO: return "audio";
     case WASMOS_ERR_DOMAIN_MIDI: return "midi";
     case WASMOS_ERR_DOMAIN_AUDIO_CODEC: return "audio_codec";
+    case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
     case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
     default: return "unknown";
     }
@@ -882,6 +895,17 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "audio_codec.BAD_STREAM";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "audio_codec.NO_MEMORY";
     case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: return "audio_codec.UNSUPPORTED";
+    case WASMOS_ERR_PACKAGE_BAD_HEADER: return "package.BAD_HEADER";
+    case WASMOS_ERR_PACKAGE_BAD_ASSETS: return "package.BAD_ASSETS";
+    case WASMOS_ERR_PACKAGE_NO_ASSET: return "package.NO_ASSET";
+    case WASMOS_ERR_PACKAGE_CBOR_MALFORMED: return "package.CBOR_MALFORMED";
+    case WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED: return "package.CBOR_UNSUPPORTED";
+    case WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC: return "package.CBOR_NOT_DETERMINISTIC";
+    case WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: return "package.CBOR_TOO_DEEP";
+    case WASMOS_ERR_PACKAGE_CBOR_TYPE: return "package.CBOR_TYPE";
+    case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "package.CBOR_NO_KEY";
+    case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "package.MANIFEST_TOO_LARGE";
+    case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "package.MANIFEST_NOT_CBOR";
     case WASMOS_ERR_FILECHOOSER_CANCELLED: return "filechooser.CANCELLED";
     case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "filechooser.BAD_REQUEST";
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "filechooser.NO_ROOM";
@@ -1255,6 +1279,17 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: return "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant";
     case WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: return "the decoder could not allocate its state";
     case WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED: return "the stream decodes, but its channel count or rate is outside what a client stream takes (1-2 channels, 8000-48000 Hz)";
+    case WASMOS_ERR_PACKAGE_BAD_HEADER: return "the bytes are not a package header of the version this reader knows: wrong magic, version or header size, or fewer bytes than a header";
+    case WASMOS_ERR_PACKAGE_BAD_ASSETS: return "the asset table's framing is invalid: a record runs past the table, a name is malformed or repeated, a format is 0, or the records do not fill the table exactly";
+    case WASMOS_ERR_PACKAGE_NO_ASSET: return "the package carries no asset by that name (or no asset at that index)";
+    case WASMOS_ERR_PACKAGE_CBOR_MALFORMED: return "the app manifest is not well-formed CBOR: an item runs past the buffer, text is not UTF-8, or bytes follow the top-level item";
+    case WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED: return "the app manifest uses an item outside the restricted subset: a tag, a float, a byte string, null or another simple value, an indefinite length, or a map key that is not text";
+    case WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC: return "the app manifest is not in deterministic encoding: a head not in its shortest form, or map keys out of order or repeated";
+    case WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP: return "the app manifest nests arrays and maps deeper than the reader's limit (8)";
+    case WASMOS_ERR_PACKAGE_CBOR_TYPE: return "the item is not of the type asked for (text, integer, boolean, array or map)";
+    case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "the map has no entry under that key, or the array no element at that index";
+    case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)";
+    case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "the app.manifest asset's format is not CBOR";
     case WASMOS_ERR_FILECHOOSER_CANCELLED: return "the user closed the dialog without choosing";
     case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it";
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";

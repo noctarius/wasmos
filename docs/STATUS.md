@@ -582,7 +582,7 @@ linked feature documents for rationale and rollout plans.
   return `WASMOS_PEER_GONE` when the server hangs up before answering, instead
   of waiting forever. libui (C, Zig, AssemblyScript) closes the window on the
   compositor's hangup or the font service's end (`peer_gone`), and the app
-  exits with `WASMOS_PEER_GONE`. menu_bar is a supervised unit
+  exits with `WASMOS_PEER_GONE`. workbench is a supervised unit
   (`restart=always`) that comes back after a gfxcomp or fontsvc restart, and
   follows rtc by name watch. The logger keeps its kernel-log position in kenv
   `logger.seq`, so a restarted logger does not append the ring again.
@@ -2658,14 +2658,15 @@ linked feature documents for rationale and rollout plans.
   `NO_TASK_LIST`, and related flags).
 - `libui` has one canonical tree at `src/libui/`. Its component base owns common
   tree state; component vtables own type-specific layout, render, event, popup,
-  and destruction behavior. Existing consumers are `gfx_smoke` and `menu_bar`.
+  and destruction behavior. Existing consumers include `gfx_smoke` and `workbench`.
   `GFX_EVENT_KEY` carries `ascii | (scancode << 8)`, so key handlers decode it
   with `ui_key_char()` / `ui_key_scancode()` rather than using the packed code
   as a character; `tests/unit/test_libui_key_decode.c` pins that contract.
 - `gfx_smoke` exercises multiple windows, close-event teardown, and libui;
-  `menu_bar` exercises popup/window interactions. Both start after the
-  compositor is ready when present in `sysinit`: gfx_smoke spawned, menu_bar
-  as a supervised unit.
+  `workbench` (`src/services/workbench`), the desktop shell that owns the
+  menu bar, exercises popup/window interactions. Both start after the
+  compositor is ready when present in `sysinit`: gfx_smoke spawned, workbench
+  as a supervised unit (`/boot/system/services/workbench.wap`).
 
 - `doom` (`examples/c/doom`) runs doomgeneric (`libs/doomgeneric`, an unmodified
   subtree): the platform layer drives the compositor entirely through

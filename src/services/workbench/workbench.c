@@ -1,14 +1,19 @@
-/* menu_bar - the system menu bar, and the reference for libui's menu system.
+/* workbench - the desktop shell, and the reference for libui's menu system.
  *
- * A full application rather than a smoke test: it owns the top-of-screen bar
- * with a "WasmOS" system menu (Reboot, Shutdown) and an "Apps" menu that lists
- * the running applications, grouped by owning process, with one entry per
- * window that focuses it.
+ * It owns the top-of-screen menu bar with a "WasmOS" system menu (Reboot,
+ * Shutdown) and an "Apps" menu that lists the running applications, grouped by
+ * owning process, with one entry per window that focuses it.
+ *
+ * The package kind is "app", not "service", although it lives with the
+ * services and runs as a supervised unit (scripts/system/sysinit.rc): the
+ * service kind would raise it into the service scheduling band
+ * (pm_sched_prio_for_flags), which is meant for services that block at idle,
+ * and a GUI shell belongs in the band of the apps it serves.
  *
  * What it demonstrates:
  *   - ui_open_menu_bar, which opens a topmost, chrome-less, task-list-less
  *     window spanning the display, roots the tree in a MENU_BAR at once, and
- *     reports through menu_bar_on_ready when the window can be drawn (what
+ *     reports through workbench_on_ready when the window can be drawn (what
  *     needs the compositor's endpoint is set up there);
  *   - building menus as a component tree: ui_component_create_menu_item for a
  *     bar item, ui_menu_item_add_item for each entry, and a leaf's on_click for
@@ -35,7 +40,7 @@
  * destroy the popup windows and drop focus.
  *
  * Preconditions: the "gfx" and "font" services must be running; when either
- * ends, the window goes with it and the menu bar exits with WASMOS_PEER_GONE
+ * ends, the window goes with it and workbench exits with WASMOS_PEER_GONE
  * for its supervisor to start it again. The "rtc" service is optional and
  * followed by name: without it the clock is not drawn, and a restarted rtc is
  * picked up when it registers. */
@@ -268,10 +273,10 @@ static int32_t title_from_reply(const wasmos_ipc_message_t* reply, char* out, in
      * failure this catches is silent: GFX_IPC_GET_WINDOW_TITLE replies
      * WASMOS_ERR_NONE with a length when the buffer or borrow id is rejected,
      * so a broken exchange renders an empty menu on a healthy-looking desktop.
-     * tests/test_menu_bar_title.py asserts it. */
+     * tests/test_workbench_title.py asserts it. */
     if (!g_title_fetch_logged) {
         g_title_fetch_logged = 1;
-        printf("[test] menu bar title bytes=%d first=%c\n", (int)tlen, (char)g_title_ptr[0]);
+        printf("[test] workbench title bytes=%d first=%c\n", (int)tlen, (char)g_title_ptr[0]);
     }
     for (int32_t k = 0; k < tlen && k < cap - 1; ++k)
         out[k] = (char)g_title_ptr[k];
@@ -543,7 +548,7 @@ static void refresh_build(void) {
 
 /* The bar's window is open (or failed to open): set up what needs the
  * compositor's endpoint, then fill the app list and the clock. */
-static void menu_bar_on_ready(ui_context_t* ctx, int32_t status, void* user) {
+static void workbench_on_ready(ui_context_t* ctx, int32_t status, void* user) {
     (void)user;
     if (status != WASMOS_ERR_NONE) {
         return; /* close_requested is set; main returns */
@@ -573,7 +578,7 @@ int main(int argc, char** argv) {
     (void)argv;
     const int32_t proc_ep = (int32_t)(uint32_t)wasmos_startup_arg(0);
 
-    if (ui_open_menu_bar(&g_ctx, proc_ep, menu_bar_on_ready, NULL) != 0)
+    if (ui_open_menu_bar(&g_ctx, proc_ep, workbench_on_ready, NULL) != 0)
         return 1;
 
     /* "WasmOS" system menu */
@@ -623,7 +628,7 @@ int main(int argc, char** argv) {
     /* Block on pushed events with a periodic timeout so the clock/app-list
      * still update at idle, instead of busy-polling the compositor. Events wake
      * the wait immediately; the timeout (~1/4 s) only bounds the idle sleep. */
-    const int32_t MENU_BAR_TICK_MS = 250;
+    const int32_t WORKBENCH_TICK_MS = 250;
     const int32_t CLOCK_WAKES = 4;    /* ~1 s clock refresh */
     const int32_t REFRESH_WAKES = 40; /* ~10 s app-list refresh */
     int32_t sel = wasmos_ipc_select_create();
@@ -634,7 +639,7 @@ int main(int argc, char** argv) {
     (void)rtc_watch_start(proc_ep, sel);
 
     while (!g_ctx.close_requested) {
-        (void)wasmos_ipc_select_wait_timeout(sel, MENU_BAR_TICK_MS);
+        (void)wasmos_ipc_select_wait_timeout(sel, WORKBENCH_TICK_MS);
         /* The bar's own loop: compositor events and libui's replies. */
         (void)wasmos_sys_event_loop_drain(ui_loop(&g_ctx), 64);
 
@@ -654,7 +659,7 @@ int main(int argc, char** argv) {
         ui_loop_drain(&g_ctx);
     }
 
-    /* The compositor or the font service ended under the menu bar: its
+    /* The compositor or the font service ended under workbench: its
      * supervisor (sysinit.rc, restart=always) starts it again. */
     const int32_t status = g_ctx.peer_gone ? WASMOS_PEER_GONE : 0;
     ui_destroy(&g_ctx);

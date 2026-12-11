@@ -21,4 +21,5 @@ def build(b):
         "volume_manager",
         "audio",
         "midi",
+        "workbench",
     )

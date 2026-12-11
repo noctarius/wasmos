@@ -69,7 +69,7 @@ registry.  Polls with CPU yields between attempts (up to 256 retries).
 ```
 spawn /boot/system/services/gfxcomp.wap
 wait-svc gfx
-spawn /boot/apps/menu_bar.wap
+spawn /boot/system/services/workbench.wap
 ```
 
 Use `wait-svc` after a `spawn` when the next command needs the service to be
@@ -236,8 +236,8 @@ endif
 spawn /boot/system/services/gfxcomp.wap
 wait-svc gfx
 
-if -f /boot/apps/menu_bar.wap then
-    spawn /boot/apps/menu_bar.wap
+if -f /boot/system/services/workbench.wap then
+    spawn /boot/system/services/workbench.wap
 endif
 
 if -f /boot/apps/gfx_smoke.wap then

@@ -381,8 +381,8 @@ endif
 spawn /boot/system/services/gfxcomp.wap
 wait-svc gfx
 
-if -f /boot/apps/menu_bar.wap then
-    spawn /boot/apps/menu_bar.wap
+if -f /boot/system/services/workbench.wap then
+    spawn /boot/system/services/workbench.wap
 endif
 
 if -f /boot/apps/gfx_smoke.wap then

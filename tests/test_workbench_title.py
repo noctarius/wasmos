@@ -1,6 +1,6 @@
 """GFX_IPC_GET_WINDOW_TITLE round-trips through an app-owned transfer buffer.
 
-menu_bar is spawned by scripts/system/sysinit.rc on every boot and is the only
+workbench is spawned by scripts/system/sysinit.rc on every boot and is the only
 caller of GFX_IPC_GET_WINDOW_TITLE in the tree. It owns the destination buffer,
 borrows it WRITE to the compositor, and reads the reply straight out of its own
 mapping -- the ownership shape docs/architecture/12-dma-transfers.md requires,
@@ -12,7 +12,7 @@ WASMOS_ERR_NONE with a length whenever the buffer id or borrow id is rejected,
 so a broken exchange produces a perfectly healthy boot with an empty menu: no
 panic, no error line, and a screenshot that still shows a desktop because the
 compositor draws window title bars itself. Only the fetched byte count
-distinguishes the two, which is what menu_bar reports once per boot and this
+distinguishes the two, which is what workbench reports once per boot and this
 asserts.
 
 Serial-only on purpose. A mouse-driven variant that opens the Apps menu and
@@ -36,7 +36,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, default_config
 
 
-class MenuBarTitleTest(unittest.TestCase):
+class WorkbenchTitleTest(unittest.TestCase):
     session = None
 
     @classmethod
@@ -53,7 +53,7 @@ class MenuBarTitleTest(unittest.TestCase):
             cls.session.close()
 
     def test_a_window_title_reaches_the_client_through_its_own_mapping(self):
-        # menu_bar fetches lazily, on the layout pass that lists windows, so the
+        # workbench fetches lazily, on the layout pass that lists windows, so the
         # marker can arrive after the prompt. The windows sysinit starts (gfx
         # smoke, the libui demo) are what give it a title to ask for.
         # A non-zero count in one pattern: bytes=0 would mean the exchange
@@ -63,7 +63,7 @@ class MenuBarTitleTest(unittest.TestCase):
         # every healthy run.
         self.assertTrue(
             self.session.expect(
-                re.compile(rb"\[test\] menu bar title bytes=[1-9][0-9]* first=."),
+                re.compile(rb"\[test\] workbench title bytes=[1-9][0-9]* first=."),
                 timeout_s=60,
             ),
             "no window title round-tripped with a non-zero length. The "

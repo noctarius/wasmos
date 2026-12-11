@@ -1,7 +1,7 @@
 version = 1
 
 [package]
-name = "menu-bar"
+name = "workbench"
 entry = "wasmos_main"
 kind = "app"
 native = false

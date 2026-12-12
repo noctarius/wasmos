@@ -241,6 +241,7 @@ config WASMOS_DISPLAY_HEIGHT
 config WASMOS_FONTS_ALL_WEIGHTS
     bool "Install every Roboto weight and style"
     default n
+    depends on WASMOS_SVC_FONTSVC
     help
       The font service loads Roboto, Roboto Mono and Roboto Serif Regular
       (/boot/system/fonts/roboto*.ttf) and the Lucide icon font
@@ -282,6 +283,8 @@ config WASMOS_APP_SIGNING_KEY
 config WASMOS_TEST_SIGNING_KEYS
     bool "Trust the build's RSA test key"
     default y
+    # The key signs priv_probe's RSA fixtures (examples/c/BUILD.py).
+    depends on WASMOS_PROBE_PRIV_PROBE
     help
       Generates two RSA test keys in the build directory (signing/), installs
       the first one's public half as /boot/system/keys/rsa-test.pem, and packs
@@ -294,20 +297,30 @@ endmenu
 
 menu "Applications"
 
+# Guest languages other than C. Zig and AssemblyScript carry core components
+# (Zig: tmpfs, partition-manager, volume-manager, virtio-blk; AssemblyScript:
+# the UARTs and clock drivers), so WASMOS_CORE_LANGUAGES keeps them on and
+# configure fails without their tools. Rust and Go carry only examples, which
+# depend on them; without the tool those are not built.
+config WASMOS_CORE_LANGUAGES
+    def_bool y
+    select AS_ENABLE
+    select ZIG_ENABLE
+
 config AS_ENABLE
-    bool "Enable AssemblyScript example builds"
+    bool "AssemblyScript components"
     default y
 
 config RUST_ENABLE
-    bool "Enable Rust example builds"
+    bool "Rust examples"
     default y
 
 config GO_ENABLE
-    bool "Enable Go (TinyGo) example builds"
+    bool "Go (TinyGo) examples"
     default y
 
 config ZIG_ENABLE
-    bool "Enable Zig example builds"
+    bool "Zig components"
     default y
 
 rsource "examples/Kconfig"

@@ -570,11 +570,10 @@ def esp(b, initfs_img):
         # reads.
         ("system/devmgr/rules/default.rules", boot_rules(b)),
         ("system/net/interfaces", net_interfaces(b)),
-        *fonts(b),
+        # Read only by the font service.
+        *(fonts(b) if b.cfg.WASMOS_SVC_FONTSVC else []),
         *soundfont(b),
         ("startup.nsh", root / "scripts/startup.nsh"),
-        ("large_read.txt", root / "scripts/large_read.txt"),
-        ("write_smoke.txt", root / "scripts/write_smoke.txt"),
         *b.exports.get("esp.files", []),
     ]
     trees = [
@@ -582,7 +581,9 @@ def esp(b, initfs_img):
     ]
     # Trees an option adds, removed from an existing ESP when it is off.
     remove = []
-    if not b.cfg.WASMOS_FONTS_ALL_WEIGHTS:
+    if not b.cfg.WASMOS_SVC_FONTSVC:
+        remove.append("system/fonts")
+    elif not b.cfg.WASMOS_FONTS_ALL_WEIGHTS:
         remove.append("system/fonts/roboto")
     # The packages of switched-off components (buildgen load_manifest).
     remove += b.exports.get("esp.files.off", [])

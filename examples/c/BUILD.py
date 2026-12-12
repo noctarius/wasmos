@@ -53,6 +53,14 @@ UNSWITCHED = {
     "surface_attach",
 }
 
+# Files an example reads from the boot volume, installed with it.
+DATA = {
+    # 6858 bytes, read across several transfer-buffer chunks.
+    "fs_open_smoke": [("large_read.txt", "scripts/large_read.txt")],
+    # Rewritten in place by the probe.
+    "fs_write_smoke": [("write_smoke.txt", "scripts/write_smoke.txt")],
+}
+
 # The Kconfig switch of each other example (examples/Kconfig): an application,
 # a basic example, or a test probe named after its directory.
 SWITCH = {"doom": "WASMOS_APP_DOOM", "gfx_smoke": "WASMOS_APP_GFX_SMOKE"}
@@ -334,6 +342,8 @@ def build(b):
         elif name != "priv_probe":
             with b.component(switch(name)) as c:
                 _simple(c, name)
+                for dest, source in DATA.get(name, ()):
+                    install(c, dest, c.root / source)
 
 
 def _simple(b, name, source=None, manifest=None, flags=(), libs=()):

@@ -24,15 +24,18 @@ DRIVERS = {
 }
 
 
-# Kconfig switch and required tools per optional guest language. C is always
-# available; a language whose switch is off or whose tool is missing builds
-# nothing.
+# Kconfig switch and required tools per guest language other than C. Zig and
+# AssemblyScript carry core components, so Kconfig keeps their switches on
+# (WASMOS_CORE_LANGUAGES) and a missing tool is a configure error. Rust and Go
+# carry only examples: without the switch or the tool their modules are not
+# built, and install() reports their packages as switched off.
 LANG_GATES = {
     "zig": ("ZIG_ENABLE", ["zig"]),
     "as": ("AS_ENABLE", ["asc"]),
     "rust": ("RUST_ENABLE", ["rustc"]),
     "go": ("GO_ENABLE", ["tinygo", "wasm-opt"]),
 }
+REQUIRED_LANGS = {"zig", "as"}
 
 
 def lang_available(b, lang: str) -> bool:
@@ -40,7 +43,13 @@ def lang_available(b, lang: str) -> bool:
     if gate is None:
         return True
     symbol, tools = gate
-    return bool(b.cfg.get(symbol, True)) and all(b.tools.get(t) for t in tools)
+    missing = [t for t in tools if not b.tools.get(t)]
+    if lang in REQUIRED_LANGS and missing:
+        raise SystemExit(
+            f"buildgen: {b.dir}/BUILD.py needs {', '.join(missing)}: core "
+            f"components are written in {lang} (configure finds the tools)"
+        )
+    return bool(b.cfg.get(symbol, True)) and not missing
 
 
 def _run(tool: str) -> str:
@@ -429,8 +438,10 @@ def asc_tool(b, name, source, wasm, manifest=None):
 def install(b, dest, path):
     """Stage a build output or source file at `dest` on the ESP (a path relative
     to the ESP root, e.g. "system/drivers/ata.wap"). A None path (a module whose
-    language is unavailable) stages nothing."""
+    language is switched off or has no tool) stages nothing and reports `dest`
+    in the export "esp.files.off", as a switched-off component's would be."""
     if path is None:
+        b.exports.setdefault("esp.files.off", []).append(dest)
         return
     b.exports.setdefault("esp.files", []).append((dest, str(path)))
 

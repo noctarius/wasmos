@@ -148,9 +148,10 @@ def build(b):
     # Switched by WASMOS_EXAMPLE_SDK_HELLO (examples/Kconfig).
     with b.component("WASMOS_EXAMPLE_SDK_HELLO") as c:
         for lang, driver, source, name in hellos:
-            if not lang_available(c, lang):
-                continue
             wap = f"{name}.wap"
+            if not lang_available(c, lang):
+                install(c, f"apps/{wap}", None)
+                continue
             c.command(
                 [wap],
                 [f"{sdk_dir}/bin/{driver}", root / source, "-o", wap],

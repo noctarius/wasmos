@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/buildgen"))
 
 import buildgen  # noqa: E402
+import wasmos_rules  # noqa: E402
 import qemu_test_framework as qtf  # noqa: E402
 
 
@@ -123,6 +124,32 @@ class LoadManifestSwitchTest(unittest.TestCase):
         g = self.graph({"WASMOS_DRV_A": True})
         with self.assertRaisesRegex(SystemExit, "WASMOS_DRV_TYPO"):
             buildgen.load_manifest(g, self.src / "drv")
+
+
+class LanguageGateTest(unittest.TestCase):
+    """wasmos_rules.lang_available and install for a module whose language
+    cannot be built."""
+
+    def builder(self, cfg, tools):
+        b = mock.Mock()
+        b.cfg, b.tools, b.exports, b.dir = FakeConfig(cfg), tools, {}, Path("x")
+        return b
+
+    def test_missing_rust_tool_reports_the_package_switched_off(self):
+        b = self.builder({"RUST_ENABLE": True}, {})
+        self.assertFalse(wasmos_rules.lang_available(b, "rust"))
+        wasmos_rules.install(b, "apps/hello_rust.wap", None)
+        self.assertEqual(b.exports["esp.files.off"], ["apps/hello_rust.wap"])
+        self.assertNotIn("esp.files", b.exports)
+
+    def test_missing_tool_of_a_core_language_fails_configure(self):
+        b = self.builder({"ZIG_ENABLE": True}, {})
+        with self.assertRaisesRegex(SystemExit, "zig"):
+            wasmos_rules.lang_available(b, "zig")
+
+    def test_available_language_builds(self):
+        b = self.builder({"ZIG_ENABLE": True}, {"zig": "/usr/bin/zig"})
+        self.assertTrue(wasmos_rules.lang_available(b, "zig"))
 
 
 class FakeBuilder:

@@ -31,11 +31,12 @@ from qemu_test_framework import QemuSession, default_config
 
 
 def requires_rsa_test_key(test):
-    """Skip a case the build has no RSA test key for (WASMOS_TEST_SIGNING_KEYS
-    off): it installs /boot/system/keys/rsa-test.pem only when that is on."""
+    """Skip a case the build has no RSA test key for: it installs
+    /boot/system/keys/rsa-test.pem only with WASMOS_TEST_SIGNING_KEYS, which
+    needs the priv_probe fixtures (WASMOS_PROBE_PRIV_PROBE)."""
     esp = default_config().esp_dir
     have = os.path.exists(os.path.join(esp, "system", "keys", "rsa-test.pem"))
-    return unittest.skipUnless(have, "WASMOS_TEST_SIGNING_KEYS is off")(test)
+    return unittest.skipUnless(have, "the tree installs no RSA test key")(test)
 
 
 TRUSTED = re.compile(r"\[keyring\] trusted (Ed25519|RSA) key ([0-9a-f]{32}): (\S+)")

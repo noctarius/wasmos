@@ -1000,6 +1000,11 @@ def build(b):
                     f"-I{libsys_wasm / 'include'}",
                     f"-I{libc / 'include'}",
                     f"-I{drivers / 'include'}",
+                    # libui_shim.c defines its string primitives for wasm32
+                    # only; on the host they come from the host libc, which a
+                    # Linux `zig test` links only when asked (macOS always
+                    # links libSystem, see zig_test).
+                    *([] if platform.system() == "Darwin" else ["-lc"]),
                 ],
                 deps=["libui"],
             )

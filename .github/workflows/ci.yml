@@ -11,9 +11,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Zig is needed even by the unit-tests configure (native gfx-compositor /
-  # font-service services require it). The version only matters where Zig code is
-  # actually compiled (the defconfig builds), not for the unit-tests configure.
+  # Zig is needed by every configure, the unit-tests one included: configure
+  # refuses a Zig outside the 0.17 series (ZIG_SERIES in
+  # scripts/buildgen/toolchains.py), and the unit-tests build compiles Zig suites
+  # and translates C headers with `zig translate-c`. Keep this in that series.
   ZIG_VERSION: "0.17.1"
   # TinyGo >= 0.36 supports Go 1.24 (the runner's preinstalled Go); 0.34 rejected it.
   TINYGO_VERSION: "0.41.1"

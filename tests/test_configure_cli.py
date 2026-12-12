@@ -7,7 +7,9 @@ built.
 
 import importlib.machinery
 import importlib.util
+import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +83,51 @@ class ConfigurePositionalsTest(unittest.TestCase):
             _, args = configure.parse_args(["--regen", str(builddir)])
         self.assertEqual(args.builddir, builddir)
         self.assertIsNone(args.defconfig)
+
+
+class ZigVersionTest(unittest.TestCase):
+    """configure refuses a Zig outside the series the tree is written against,
+    on a fresh configure and on build.ninja's own regeneration alike."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name).resolve()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def fake_zig(self, version):
+        zig = self.dir / f"zig-{version}"
+        zig.write_text(f"#!/bin/sh\necho {version}\n")
+        zig.chmod(0o755)
+        return str(zig)
+
+    def test_series_is_accepted_and_others_refused(self):
+        configure.toolchains.check_zig_version(self.fake_zig("0.17.1"))
+        with self.assertRaises(SystemExit) as refused:
+            configure.toolchains.check_zig_version(self.fake_zig("0.15.2"))
+        self.assertIn("0.15.2", str(refused.exception))
+
+    def test_regeneration_refuses_a_recorded_zig_of_another_series(self):
+        # Regression: #562
+        # A build directory configured against Zig 0.15 kept regenerating after
+        # the tree moved to 0.17: build.ninja's `configure --regen` reads the
+        # recorded tools and never ran the version check, so the tree failed
+        # later, deep inside the Zig compile, with parser errors instead of
+        # configure's message naming the version and --zig.
+        builddir = self.dir / "out"
+        builddir.mkdir()
+        (builddir / "buildgen-tools.json").write_text(
+            json.dumps({"zig": self.fake_zig("0.15.2"), "python": sys.executable})
+        )
+        argv = sys.argv
+        sys.argv = ["configure", "--regen", str(builddir)]
+        try:
+            with self.assertRaises(SystemExit) as refused:
+                configure.main()
+        finally:
+            sys.argv = argv
+        self.assertIn("0.15.2", str(refused.exception))
 
 
 class IdeLinkTest(unittest.TestCase):

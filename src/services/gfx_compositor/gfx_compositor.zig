@@ -1275,6 +1275,12 @@ fn event_drop_for(endpoint: u32) void {
 }
 
 fn focus_window(parent_or_window_idx: usize) void {
+    // The modal window takes the focus itself: a transient window of its is
+    // neither painted nor hit while it is up.
+    if (g_modal_window_id != 0 and g_windows[parent_or_window_idx].window_id == g_modal_window_id) {
+        focus_window_exact(parent_or_window_idx);
+        return;
+    }
     const window_idx = visible_child_of(parent_or_window_idx) orelse parent_or_window_idx;
     const win = g_windows[window_idx];
     if (!win.in_use) return;
@@ -1569,14 +1575,19 @@ fn flush_repaint_if_pending() void {
             logMsg("[gfx-t] repaint rect\n");
         }
     }
-    if (g_dirty_full) {
-        _ = compose_full();
-    } else {
-        _ = compose_region(g_dirty_rect);
-    }
+    // Taken and cleared before composing: composing can dispatch other
+    // messages (the title font calls wait in a nested poll), and a repaint one
+    // of them asks for must survive to the next flush.
+    const full = g_dirty_full;
+    const rect = g_dirty_rect;
     g_dirty_pending = false;
     g_dirty_full = false;
     g_dirty_rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+    if (full) {
+        _ = compose_full();
+    } else {
+        _ = compose_region(rect);
+    }
 }
 
 fn pointer_update_position(dx: i32, dy: i32) void {
@@ -2848,7 +2859,8 @@ fn backdrop_ensure() void {
 
     // Painting can dispatch other messages (the title font calls wait in a
     // nested poll), and one of them can lift the modal window or change the
-    // display: paint first, and keep the result only if neither happened.
+    // display: paint first, and make no backdrop from a scene either changed
+    // (compose_region then sees the change and repaints).
     paint_scene(.{ .x = 0, .y = 0, .w = @intCast(w), .h = @intCast(h) }, modal_id);
     if (g_modal_window_id != modal_id or !g_fb_info_valid or g_backbuffer_pixels == null or
         g_fb_info.framebuffer_width != w or g_fb_info.framebuffer_height != h or
@@ -2974,7 +2986,15 @@ fn compose_region(region: c.gfx_rect_t) i32 {
     if (!g_overlay_locked) return c.WASMOS_ERR_NONE;
 
     if (window_find_by_id(g_modal_window_id)) |m| {
+        const modal_id = g_modal_window_id;
         backdrop_ensure();
+        // Making the backdrop can dispatch other messages; if one lifted the
+        // modal window, this pass composes a scene that is gone, and the lift
+        // has asked for the full repaint that shows the new one.
+        if (g_modal_window_id != modal_id or window_find_by_id(modal_id) != m) {
+            request_repaint_full();
+            return c.WASMOS_ERR_NONE;
+        }
         if (!backdrop_copy(region)) fill_rect(region.x, region.y, region.w, region.h, 0x080C10);
         paint_window(g_windows[m], region);
     } else {
@@ -3664,13 +3684,19 @@ fn handle_move_window(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
         return;
     }
-    resize_window_and_notify(slot_idx, x, y, g_windows[slot_idx].width, g_windows[slot_idx].height);
+    var nx = x;
+    var ny = y;
     // A system-modal window off screen would leave a blocked screen with
-    // nothing to answer.
-    if (g_windows[slot_idx].window_id == g_modal_window_id) {
-        clamp_window_to_framebuffer(slot_idx);
-        request_repaint_full();
+    // nothing to answer: it stays inside the framebuffer.
+    if (g_windows[slot_idx].window_id == g_modal_window_id and g_fb_info_valid) {
+        const fb_w: i32 = @intCast(g_fb_info.framebuffer_width);
+        const fb_h: i32 = @intCast(g_fb_info.framebuffer_height);
+        const ow = window_outer_width(g_windows[slot_idx]);
+        const oh = window_outer_height(g_windows[slot_idx]);
+        nx = clamp(nx, 0, if (fb_w > ow) fb_w - ow else 0);
+        ny = clamp(ny, 0, if (fb_h > oh) fb_h - oh else 0);
     }
+    resize_window_and_notify(slot_idx, nx, ny, g_windows[slot_idx].width, g_windows[slot_idx].height);
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
 }
 
@@ -3947,8 +3973,10 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
         // A system-modal window blocks the whole screen, so its owner's end is
         // looked for on every pass, not only at the idle housekeeping, which a
         // busy loop (pointer motion, presents) can put off indefinitely.
-        if (window_find_by_id(g_modal_window_id)) |m| {
-            if (!endpoint_alive(g_windows[m].owner_endpoint)) cleanup_orphaned_state();
+        if (g_modal_window_id != 0) {
+            if (window_find_by_id(g_modal_window_id)) |m| {
+                if (!endpoint_alive(g_windows[m].owner_endpoint)) cleanup_orphaned_state();
+            }
         }
         if (handled == 0) {
             if (GFX_TITLE_TEXT_ENABLED) {

@@ -50,11 +50,14 @@ struct app_scan {
     int32_t grant;  /* fs-manager's READ|WRITE borrow of it */
     int32_t cap;    /* its size */
 
-    char* path;     /* the search path */
-    size_t path_at; /* where the next directory starts in it */
-    char dir[256];  /* the directory being scanned */
-    int32_t cursor; /* READDIR cursor in it, 0 once listed */
-    char** names;   /* its packages, listed but not yet read */
+    uint32_t what;     /* APP_SCAN_* */
+    char* path;        /* the search path, empty when the apps are not asked for */
+    size_t path_at;    /* where the next directory starts in it */
+    char* desktop_dir; /* the desktop directory, NULL when not asked for */
+    int in_desktop;    /* the directory being scanned is the desktop */
+    char dir[256];     /* the directory being scanned */
+    int32_t cursor;    /* READDIR cursor in it, 0 once listed */
+    char** names;      /* its packages, listed but not yet read */
     uint32_t names_count, names_cap, names_at;
 
     char file[512];  /* the package being read */
@@ -66,6 +69,7 @@ struct app_scan {
     int header_read;
 
     app_catalog_t catalog;
+    desktop_listing_t desktop;
 };
 
 app_scan_t* app_scan_create(void) {
@@ -117,16 +121,36 @@ static void finish(app_scan_t* s, int32_t status) {
     s->prefix_cap = s->prefix_len = 0;
     free(s->path);
     s->path = NULL;
+    free(s->desktop_dir);
+    s->desktop_dir = NULL;
+    s->in_desktop = 0;
     s->step = SCAN_IDLE;
     s->request_id = 0;
     s->retry_at = 0;
-    app_catalog_t out = s->catalog;
+    app_scan_result_t out;
+    out.what = s->what;
+    out.catalog = s->catalog;
+    out.desktop = s->desktop;
     memset(&s->catalog, 0, sizeof(s->catalog));
-    if (status != WASMOS_ERR_NONE)
-        app_catalog_clear(&out);
-    else
-        app_catalog_sort(&out);
+    memset(&s->desktop, 0, sizeof(s->desktop));
+    if (status != WASMOS_ERR_NONE) {
+        app_catalog_clear(&out.catalog);
+        desktop_listing_clear(&out.desktop);
+    } else {
+        app_catalog_sort(&out.catalog);
+        app_catalog_sort(&out.desktop.packages);
+    }
     s->done(s->user, &out, status);
+}
+
+void desktop_listing_clear(desktop_listing_t* listing) {
+    if (!listing)
+        return;
+    for (uint32_t i = 0; i < listing->count; ++i)
+        free(listing->items[i].name);
+    free(listing->items);
+    app_catalog_clear(&listing->packages);
+    memset(listing, 0, sizeof(*listing));
 }
 
 /* Send `type` with the step's arguments; the reply comes back to on_reply.
@@ -220,8 +244,34 @@ static int ends_with_wap(const char* name, size_t len) {
     return len > 4 && memcmp(name + len - 4, ".wap", 4) == 0;
 }
 
+/* Record one desktop entry: `len` bytes of `line`, a trailing '/' marking a
+ * directory. Names starting with '.' are not shown. */
+static int32_t desktop_add(app_scan_t* s, const char* line, size_t len) {
+    const uint8_t is_dir = len > 0 && line[len - 1] == '/';
+    if (is_dir)
+        --len;
+    if (len == 0 || line[0] == '.')
+        return WASMOS_ERR_NONE;
+    desktop_listing_t* d = &s->desktop;
+    if (d->count == d->capacity) {
+        const uint32_t cap = d->capacity ? d->capacity * 2u : 16u;
+        desktop_entry_t* grown = (desktop_entry_t*)realloc(d->items, cap * sizeof(*grown));
+        if (!grown)
+            return WASMOS_NOMEM;
+        d->items = grown;
+        d->capacity = cap;
+    }
+    char* name = (char*)malloc(len + 1u);
+    if (!name)
+        return WASMOS_NOMEM;
+    memcpy(name, line, len);
+    name[len] = '\0';
+    d->items[d->count++] = (desktop_entry_t){name, is_dir};
+    return WASMOS_ERR_NONE;
+}
+
 /* Keep the `*.wap` files of a READDIR chunk (`bytes` of lines: a name, a '/'
- * for a directory, a '\n'). */
+ * for a directory, a '\n'), and in the desktop directory every entry. */
 static int32_t take_listing(app_scan_t* s, int32_t bytes) {
     char* text = (char*)malloc((size_t)bytes + 1u);
     if (!text)
@@ -234,6 +284,13 @@ static int32_t take_listing(app_scan_t* s, int32_t bytes) {
     for (char* line = text; *line;) {
         char* end = strchr(line, '\n');
         const size_t len = end ? (size_t)(end - line) : strlen(line);
+        if (s->in_desktop) {
+            const int32_t rc = desktop_add(s, line, len);
+            if (rc != WASMOS_ERR_NONE) {
+                free(text);
+                return rc;
+            }
+        }
         if (ends_with_wap(line, len)) {
             if (s->names_count == s->names_cap) {
                 const uint32_t cap = s->names_cap ? s->names_cap * 2u : 32u;
@@ -316,18 +373,19 @@ static void package_read(app_scan_t* s) {
     wasmos_wap_info_t info;
     if (wasmos_wap_read_header(s->prefix, s->prefix_len, &info) == WASMOS_ERR_NONE &&
         info.asset_count > 0 && s->prefix_len >= info.asset_offset + info.asset_size) {
-        const uint32_t first = s->catalog.count;
+        app_catalog_t* catalog = s->in_desktop ? &s->desktop.packages : &s->catalog;
+        const uint32_t first = catalog->count;
         /* A malformed package is skipped like an unreadable one. */
         (void)app_catalog_add_package(
-            &s->catalog, s->file, s->prefix + info.asset_offset, info.asset_size, info.asset_count);
+            catalog, s->file, s->prefix + info.asset_offset, info.asset_size, info.asset_count);
         /* The capability records precede the asset table, so the prefix holds
          * them: what the workbench decides a launch by (#557). */
         uint32_t mask = 0;
         const int known =
             wasmos_wap_cap_mask(s->prefix, s->prefix_len, &mask, NULL) == WASMOS_ERR_NONE;
-        for (uint32_t i = first; i < s->catalog.count; ++i) {
-            s->catalog.items[i].cap_mask = mask;
-            s->catalog.items[i].caps_known = (uint8_t)known;
+        for (uint32_t i = first; i < catalog->count; ++i) {
+            catalog->items[i].cap_mask = mask;
+            catalog->items[i].caps_known = (uint8_t)known;
         }
     }
     close_package(s);
@@ -357,6 +415,23 @@ static void next_directory(app_scan_t* s) {
         if (rc != WASMOS_ERR_FS_PATH_TOO_LONG) {
             fail(s, rc);
             return;
+        }
+    }
+    /* The search path is done: the desktop directory last, when asked for. */
+    if (s->desktop_dir && !s->in_desktop) {
+        const size_t len = strlen(s->desktop_dir);
+        s->in_desktop = 1;
+        if (len > 0 && s->desktop_dir[0] == '/' && len < sizeof(s->dir)) {
+            memcpy(s->dir, s->desktop_dir, len + 1u);
+            s->cursor = 0;
+            s->busy_retries = 0;
+            const int32_t rc = send_path(s, SCAN_CHDIR, FS_IPC_CHDIR_REQ, s->dir);
+            if (rc == WASMOS_ERR_NONE)
+                return;
+            if (rc != WASMOS_ERR_FS_PATH_TOO_LONG) {
+                fail(s, rc);
+                return;
+            }
         }
     }
     /* Every directory is done: leave the VFS root as the working directory. */
@@ -393,6 +468,8 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
             return;
         }
         s->moved = 1;
+        if (s->in_desktop)
+            s->desktop.found = 1;
         if (send_list(s) != WASMOS_ERR_NONE)
             fail(s, WASMOS_PEER_GONE);
         return;
@@ -477,9 +554,11 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
 /* ---- control ----------------------------------------------------------------------- */
 
 int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
-                       int32_t fs_endpoint, const char* app_path, app_scan_done_fn done,
-                       void* user) {
-    if (!scan || !loop || !done || !app_path || fs_endpoint < 0)
+                       int32_t fs_endpoint, uint32_t what, const char* app_path,
+                       const char* desktop_dir, app_scan_done_fn done, void* user) {
+    if (!scan || !loop || !done || fs_endpoint < 0 ||
+        (what & (APP_SCAN_APPS | APP_SCAN_DESKTOP)) == 0 || ((what & APP_SCAN_APPS) && !app_path) ||
+        ((what & APP_SCAN_DESKTOP) && !desktop_dir))
         return WASMOS_INVAL;
     if (scan->step != SCAN_IDLE)
         return WASMOS_AGAIN;
@@ -488,19 +567,29 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
     scan->fs_endpoint = fs_endpoint;
     scan->done = done;
     scan->user = user;
-    scan->path = strdup(app_path);
+    scan->what = what;
+    scan->path = strdup((what & APP_SCAN_APPS) ? app_path : "");
     scan->path_at = 0;
+    scan->desktop_dir = (what & APP_SCAN_DESKTOP) ? strdup(desktop_dir) : NULL;
+    scan->in_desktop = 0;
     scan->fd = -1;
     scan->status = WASMOS_ERR_NONE;
-    if (!scan->path)
+    if (!scan->path || ((what & APP_SCAN_DESKTOP) && !scan->desktop_dir)) {
+        free(scan->path);
+        free(scan->desktop_dir);
+        scan->path = NULL;
+        scan->desktop_dir = NULL;
         return WASMOS_NOMEM;
+    }
     scan->cap = wasmos_xfer_buffer_size();
     scan->buffer = scan->cap > 0 ? wasmos_xfer_buffer_acquire(scan->cap) : WASMOS_NOMEM;
     if (scan->buffer < 0) {
         const int32_t rc = scan->buffer;
         scan->buffer = -1;
         free(scan->path);
+        free(scan->desktop_dir);
         scan->path = NULL;
+        scan->desktop_dir = NULL;
         return rc;
     }
     scan->grant = wasmos_xfer_buffer_borrow(
@@ -510,7 +599,9 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
         (void)wasmos_xfer_buffer_release(scan->buffer);
         scan->buffer = -1;
         free(scan->path);
+        free(scan->desktop_dir);
         scan->path = NULL;
+        scan->desktop_dir = NULL;
         return rc;
     }
     /* From here every outcome is reported through `done`. */

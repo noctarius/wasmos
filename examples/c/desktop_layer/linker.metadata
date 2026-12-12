@@ -1,0 +1,25 @@
+version = 1
+
+[package]
+name = "desktop-layer"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# Link-time memory in bytes (docs/toolchain.md): two small windows' surfaces,
+# whose overlays are placed above live data.
+[link]
+initial_memory = 4194304
+max_memory = 4194304
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "dma.buffer"
+flags = 0

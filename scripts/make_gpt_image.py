@@ -26,9 +26,9 @@ Usage:
     make_gpt_image.py --output user.img --label user [--source DIR] [--size-mib N]
     make_gpt_image.py --output disk.img --label vwfs --volume wfs.img
 
-Files in --source are copied into the volume's root directory. Only the root is
-populated and only 8.3 short names are written: this exists to put a couple of
-files on a test volume, not to be a filesystem writer.
+Files and directories in --source are copied into the volume's root directory,
+names starting with '.' left out. Only 8.3 short names are written: this exists
+to put a couple of files on a test volume, not to be a filesystem writer.
 
 --volume places an existing image (mkfs_wfs's, say) in the partition verbatim,
 with the disk sized to fit it, so a filesystem other than FAT can be tested on a
@@ -144,10 +144,12 @@ def dir_entry(name11: bytes, attr: int, first_cluster: int, size: int) -> bytes:
 def build_fat16(total_sectors: int, label: str, files: list) -> bytes:
     """A FAT16 volume of `total_sectors`, holding `files` in its root.
 
-    `files` is a list of (name, bytes). Every file gets a contiguous run of
-    clusters: there is no fragmentation to model when the volume is written once
-    from empty, and a contiguous allocator is a page of code instead of a
-    filesystem.
+    `files` is a list of (name, bytes) for a file and (name, list) for a
+    directory holding such a list. Every file and directory gets a contiguous
+    run of clusters: there is no fragmentation to model when the volume is
+    written once from empty, and a contiguous allocator is a page of code
+    instead of a filesystem. A directory's clusters start with its "." and ".."
+    entries (".." naming cluster 0 for the root, FAT spec).
     """
     cluster_sectors = SECTORS_PER_CLUSTER
     root_sectors = (ROOT_ENTRIES * 32 + SECTOR - 1) // SECTOR
@@ -223,10 +225,10 @@ def build_fat16(total_sectors: int, label: str, files: list) -> bytes:
     next_cluster = 2
     cluster_bytes = cluster_sectors * SECTOR
 
-    for name, content in files:
-        if entry_at + 32 > len(root):
-            raise ValueError(f"root directory full at {name!r}")
-        span = max(1, (len(content) + cluster_bytes - 1) // cluster_bytes)
+    def allocate(name: str, size: int) -> int:
+        """A chained run of clusters holding `size` bytes; its first cluster."""
+        nonlocal next_cluster
+        span = max(1, (size + cluster_bytes - 1) // cluster_bytes)
         if next_cluster + span - 1 > clusters + 1:
             raise ValueError(f"{name!r} does not fit in the volume")
         first = next_cluster
@@ -234,13 +236,34 @@ def build_fat16(total_sectors: int, label: str, files: list) -> bytes:
             here = first + i
             link = 0xFFFF if i == span - 1 else here + 1
             struct.pack_into("<H", fat, here * 2, link)
-        offset = (first - 2) * cluster_bytes
-        data[offset : offset + len(content)] = content
-        root[entry_at : entry_at + 32] = dir_entry(
-            short_name(name), 0x20, first, len(content)
-        )
-        entry_at += 32
         next_cluster += span
+        return first
+
+    def place(entries: list, parent: int) -> bytes:
+        """The directory entries of `entries`, their contents written to the
+        data area; `parent` is the directory's own first cluster (0: root)."""
+        out = bytearray()
+        for name, content in entries:
+            if isinstance(content, list):
+                size = (len(content) + 2) * 32
+                first = allocate(name, size)
+                body = dir_entry(b".          ", 0x10, first, 0)
+                body += dir_entry(b"..         ", 0x10, parent, 0)
+                body += place(content, first)
+                offset = (first - 2) * cluster_bytes
+                data[offset : offset + len(body)] = body
+                out += dir_entry(short_name(name), 0x10, first, 0)
+            else:
+                first = allocate(name, len(content))
+                offset = (first - 2) * cluster_bytes
+                data[offset : offset + len(content)] = content
+                out += dir_entry(short_name(name), 0x20, first, len(content))
+        return bytes(out)
+
+    entries = place(files, 0)
+    if entry_at + len(entries) > len(root):
+        raise ValueError("root directory full")
+    root[entry_at : entry_at + len(entries)] = entries
 
     return bytes(boot) + bytes(fat) * FAT_COUNT + bytes(root) + bytes(data)
 
@@ -406,7 +429,9 @@ def main(argv):
     ap.add_argument("--label", default="user")
     ap.add_argument("--size-mib", type=int, default=64)
     ap.add_argument(
-        "--source", default="", help="directory whose files land in the volume root"
+        "--source",
+        default="",
+        help="directory whose files and directories land in the volume root",
     )
     ap.add_argument(
         "--esp",
@@ -421,14 +446,23 @@ def main(argv):
     )
     args = ap.parse_args(argv)
 
-    files = []
-    if args.source and os.path.isdir(args.source):
-        for name in sorted(os.listdir(args.source)):
-            path = os.path.join(args.source, name)
-            if not os.path.isfile(path) or name.startswith("."):
+    def tree(directory: str) -> list:
+        """The files and directories under `directory`, by name; names
+        starting with '.' (a .gitkeep keeping a directory in git) are left
+        out."""
+        out = []
+        for name in sorted(os.listdir(directory)):
+            path = os.path.join(directory, name)
+            if name.startswith("."):
                 continue
-            with open(path, "rb") as handle:
-                files.append((name, handle.read()))
+            if os.path.isdir(path):
+                out.append((name, tree(path)))
+            elif os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    out.append((name, handle.read()))
+        return out
+
+    files = tree(args.source) if args.source and os.path.isdir(args.source) else []
 
     volume = b""
     if args.volume:

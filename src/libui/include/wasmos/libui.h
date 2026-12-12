@@ -158,6 +158,13 @@ typedef void (*ui_canvas_key_cb_t)(struct ui_context* ctx, int32_t component_id,
  * up). Runs inside event dispatch, like a click callback. */
 typedef void (*ui_canvas_wheel_cb_t)(struct ui_context* ctx, int32_t component_id, int32_t notches,
                                      void* user);
+/* CANVAS pointer callback: a GFX_EVENT_POINTER_GESTURE with the pointer over
+ * the canvas. `x`/`y` are relative to the canvas's top-left corner; `button`
+ * is a GFX_POINTER_BUTTON_* and `gesture` a GFX_POINTER_GESTURE_* (DOWN, UP,
+ * CLICK, DOUBLE_CLICK, DRAG_*). Runs inside event dispatch, like a click
+ * callback, before libui's own handling of the gesture. */
+typedef void (*ui_canvas_pointer_cb_t)(struct ui_context* ctx, int32_t component_id, int32_t x,
+                                       int32_t y, uint32_t button, uint32_t gesture, void* user);
 /* SLIDER change callback (libui_slider.h): the value the user set, 0..max.
  * `final` is 0 while the pointer is still dragging and 1 when the change is
  * complete (the button came up, or a key stepped it), so an application can
@@ -477,12 +484,13 @@ typedef struct {
     char clock_text[24]; /* "YYYY-MM-DD HH:MM:SS\0" or empty */
 } ui_menu_bar_data_t;
 
-/* A CANVAS: what the application draws and how it hears keys and the wheel
- * (libui_canvas.h). Any callback may be NULL. */
+/* A CANVAS: what the application draws and how it hears keys, the wheel and
+ * pointer gestures (libui_canvas.h). Any callback may be NULL. */
 typedef struct {
     ui_canvas_paint_cb_t paint;
     ui_canvas_key_cb_t key;
     ui_canvas_wheel_cb_t wheel;
+    ui_canvas_pointer_cb_t pointer;
     void* user;
 } ui_canvas_data_t;
 
@@ -586,6 +594,14 @@ struct ui_context;
  * window can be drawn, else the packed code of the step that failed (the
  * window is then unusable and the app should close). */
 typedef void (*ui_ready_cb_t)(struct ui_context* ctx, int32_t status, void* user);
+
+/* What a window is opened as: an ordinary window, the system menu bar
+ * (ui_open_menu_bar), or the desktop (ui_app_open_desktop). */
+enum {
+    UI_OPEN_KIND_WINDOW = 0,
+    UI_OPEN_KIND_MENU_BAR = 1,
+    UI_OPEN_KIND_DESKTOP = 2,
+};
 
 /* Where ui_open() / ui_open_menu_bar() stand. */
 typedef enum {
@@ -715,6 +731,7 @@ typedef struct ui_context {
     struct ui_context* app_next;
     ui_open_step_t open_step;
     int32_t open_menu_bar;      /* ui_open_menu_bar: the menu-bar steps apply */
+    int32_t open_desktop;       /* ui_app_open_desktop: the desktop steps apply */
     uint32_t open_window_flags; /* ui_open_with_flags: GFX_WINDOW_FLAG_* set at creation */
     ui_ready_cb_t on_ready;
     void* on_ready_user;
@@ -2545,19 +2562,20 @@ static inline void ui_on_window_create(void* user, const wasmos_ipc_message_t* r
             ui_open_fail(ctx, rc);
         return;
     }
-    if (ctx->open_menu_bar) {
-        /* The bar is pinned to the top-left and is not itself a manageable
-         * window. */
+    if (ctx->open_menu_bar || ctx->open_desktop) {
+        /* The bar and the desktop are pinned to the top-left, each in its
+         * layer, and neither is itself a manageable window. */
+        const uint32_t layer =
+            ctx->open_menu_bar ? GFX_WINDOW_FLAG_TOPMOST : GFX_WINDOW_FLAG_BOTTOM;
         ctx->open_step = UI_OPEN_FLAGS;
-        const int32_t rc =
-            ui_gfx_request(ctx,
-                           GFX_IPC_SET_WINDOW_FLAGS,
-                           ctx->window_id,
-                           (int32_t)(GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
-                                     GFX_WINDOW_FLAG_NO_TASK_LIST),
-                           0,
-                           0,
-                           ui_on_window_flags);
+        const int32_t rc = ui_gfx_request(
+            ctx,
+            GFX_IPC_SET_WINDOW_FLAGS,
+            ctx->window_id,
+            (int32_t)(layer | GFX_WINDOW_FLAG_NO_CHROME | GFX_WINDOW_FLAG_NO_TASK_LIST),
+            0,
+            0,
+            ui_on_window_flags);
         if (rc != 0)
             ui_open_fail(ctx, rc);
         return;
@@ -2590,6 +2608,13 @@ static inline void ui_on_display_info(void* user, const wasmos_ipc_message_t* re
         return;
     }
     ctx->surface_w = reply->arg1; /* the full display width */
+    if (ctx->open_desktop) {
+        if (reply->arg2 <= 0) {
+            ui_open_fail(ctx, WASMOS_ERR_GFX_IO);
+            return;
+        }
+        ctx->surface_h = reply->arg2; /* and height */
+    }
     ui_open_create(ctx);
 }
 
@@ -2605,7 +2630,7 @@ static inline void ui_open_services_bound(ui_context_t* ctx) {
     /* A compositor that ends before it first answers owes this endpoint no
      * hangup; ask to hear of its end (doc 09, "Peer Hangup"). */
     (void)wasmos_ipc_peer_await(ctx->event_endpoint, ctx->gfx_endpoint);
-    if (ctx->open_menu_bar) {
+    if (ctx->open_menu_bar || ctx->open_desktop) {
         ctx->open_step = UI_OPEN_DISPLAY_INFO;
         const int32_t rc =
             ui_gfx_request(ctx, GFX_IPC_GET_DISPLAY_INFO, 0, 0, 0, 0, ui_on_display_info);
@@ -2782,8 +2807,9 @@ static inline void ui_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
  * zero the context, fill in what ui_open*() asked for and create the root
  * component, so the app can build its tree at once. */
 static inline int32_t ui_ctx_setup(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
-                                   int32_t height, int32_t menu_bar, uint32_t window_flags,
+                                   int32_t height, int32_t kind, uint32_t window_flags,
                                    ui_ready_cb_t on_ready, void* user) {
+    const int32_t menu_bar = kind == UI_OPEN_KIND_MENU_BAR;
     memset(ctx, 0, sizeof(*ctx));
     ctx->proc_endpoint = proc_endpoint;
     ctx->open_window_flags = window_flags;
@@ -2792,6 +2818,7 @@ static inline int32_t ui_ctx_setup(ui_context_t* ctx, int32_t proc_endpoint, int
     ctx->on_ready = on_ready;
     ctx->on_ready_user = user;
     ctx->open_menu_bar = menu_bar;
+    ctx->open_desktop = kind == UI_OPEN_KIND_DESKTOP;
     ctx->req_id = UI_REQ_BASE;
     ctx->font_px = menu_bar ? 13 : 14;
     ctx->next_component_id = 1;
@@ -2813,6 +2840,10 @@ static inline int32_t ui_ctx_setup(ui_context_t* ctx, int32_t proc_endpoint, int
         root->padding_px = 2;
         root->gap_px = 0;
         root->bg_color = 0xFF1A2233u;
+    } else if (ctx->open_desktop) {
+        root->padding_px = 0;
+        root->gap_px = 0;
+        root->bg_color = 0xFF101820u;
     } else {
         root->padding_px = 8;
         root->gap_px = 8;
@@ -2825,10 +2856,9 @@ static inline int32_t ui_ctx_setup(ui_context_t* ctx, int32_t proc_endpoint, int
 /* A window of its own: its own endpoint and loop, and its own lookups of the
  * gfx and font services. */
 static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
-                                     int32_t height, int32_t menu_bar, uint32_t window_flags,
+                                     int32_t height, int32_t kind, uint32_t window_flags,
                                      ui_ready_cb_t on_ready, void* user) {
-    if (ui_ctx_setup(ctx, proc_endpoint, width, height, menu_bar, window_flags, on_ready, user) !=
-        0)
+    if (ui_ctx_setup(ctx, proc_endpoint, width, height, kind, window_flags, on_ready, user) != 0)
         return -1;
     ctx->event_endpoint = wasmos_ipc_create_endpoint();
     if (ctx->event_endpoint < 0)
@@ -2868,7 +2898,8 @@ static inline int32_t ui_open(ui_context_t* ctx, int32_t proc_endpoint, int32_t 
                               int32_t height, ui_ready_cb_t on_ready, void* user) {
     if (!ctx || proc_endpoint <= 0 || width <= 0 || height <= 0)
         return -1;
-    return ui_open_common(ctx, proc_endpoint, width, height, 0, 0, on_ready, user);
+    return ui_open_common(
+        ctx, proc_endpoint, width, height, UI_OPEN_KIND_WINDOW, 0, on_ready, user);
 }
 
 /* ui_open() for a window created with GFX_WINDOW_FLAG_* `flags` set before
@@ -2879,7 +2910,8 @@ static inline int32_t ui_open_with_flags(ui_context_t* ctx, int32_t proc_endpoin
                                          void* user) {
     if (!ctx || proc_endpoint <= 0 || width <= 0 || height <= 0)
         return -1;
-    return ui_open_common(ctx, proc_endpoint, width, height, 0, flags, on_ready, user);
+    return ui_open_common(
+        ctx, proc_endpoint, width, height, UI_OPEN_KIND_WINDOW, flags, on_ready, user);
 }
 
 /* ui_open() for the system menu bar: a window the full display width by 28 px,
@@ -2891,7 +2923,7 @@ static inline int32_t ui_open_menu_bar(ui_context_t* ctx, int32_t proc_endpoint,
                                        ui_ready_cb_t on_ready, void* user) {
     if (!ctx || proc_endpoint <= 0)
         return -1;
-    return ui_open_common(ctx, proc_endpoint, 0, 28, 1, 0, on_ready, user);
+    return ui_open_common(ctx, proc_endpoint, 0, 28, UI_OPEN_KIND_MENU_BAR, 0, on_ready, user);
 }
 
 /* The window's event loop: register an app's own message handlers on it and
@@ -3020,9 +3052,9 @@ static inline int32_t ui_app_init(ui_app_t* app, int32_t proc_endpoint) {
  * font services rather than making its own. Close it with ui_destroy(); the
  * app goes on. Returns 0, or -1 when the context could not be set up. */
 static inline int32_t ui_app_open_common(ui_app_t* app, ui_context_t* ctx, int32_t width,
-                                         int32_t height, int32_t menu_bar, uint32_t flags,
+                                         int32_t height, int32_t kind, uint32_t flags,
                                          ui_ready_cb_t on_ready, void* user) {
-    if (ui_ctx_setup(ctx, app->proc_endpoint, width, height, menu_bar, flags, on_ready, user) != 0)
+    if (ui_ctx_setup(ctx, app->proc_endpoint, width, height, kind, flags, on_ready, user) != 0)
         return -1;
     ctx->app = app;
     ctx->event_endpoint = app->endpoint;
@@ -3038,7 +3070,7 @@ static inline int32_t ui_app_open(ui_app_t* app, ui_context_t* ctx, int32_t widt
                                   uint32_t flags, ui_ready_cb_t on_ready, void* user) {
     if (!app || !ctx || width <= 0 || height <= 0 || app->endpoint < 0)
         return -1;
-    return ui_app_open_common(app, ctx, width, height, 0, flags, on_ready, user);
+    return ui_app_open_common(app, ctx, width, height, UI_OPEN_KIND_WINDOW, flags, on_ready, user);
 }
 
 /* ui_open_menu_bar() for a window of `app`: the system menu bar beside the
@@ -3047,7 +3079,20 @@ static inline int32_t ui_app_open_menu_bar(ui_app_t* app, ui_context_t* ctx, ui_
                                            void* user) {
     if (!app || !ctx || app->endpoint < 0)
         return -1;
-    return ui_app_open_common(app, ctx, 0, 28, 1, 0, on_ready, user);
+    return ui_app_open_common(app, ctx, 0, 28, UI_OPEN_KIND_MENU_BAR, 0, on_ready, user);
+}
+
+/* A desktop window of `app`: the size of the display, pinned to the top-left
+ * and marked BOTTOM | NO_CHROME | NO_TASK_LIST, so it lies below every other
+ * window and is not itself a manageable one (docs/architecture/20-graphics-
+ * framebuffer-and-compositor.md, "Workbench"). The root is a PANEL without
+ * padding in the compositor's background color. The size is the display's
+ * when the window opens. */
+static inline int32_t ui_app_open_desktop(ui_app_t* app, ui_context_t* ctx, ui_ready_cb_t on_ready,
+                                          void* user) {
+    if (!app || !ctx || app->endpoint < 0)
+        return -1;
+    return ui_app_open_common(app, ctx, 1, 1, UI_OPEN_KIND_DESKTOP, 0, on_ready, user);
 }
 
 /* The app's loop: where an app registers its own handlers and sends its own
@@ -3836,6 +3881,7 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
 
         ctx->pointer_x = x;
         ctx->pointer_y = y;
+        ui_canvas_handle_gesture(ctx, x, y, button, kind);
 
         if (kind == GFX_POINTER_GESTURE_DOUBLE_CLICK && button == GFX_POINTER_BUTTON_LEFT) {
             const int32_t list_id = ui_find_list_view_at(ctx, ctx->root_id, x, y);

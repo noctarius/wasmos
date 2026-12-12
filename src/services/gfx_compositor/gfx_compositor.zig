@@ -2859,9 +2859,6 @@ fn handle_get_surface_spec(msg: *const c.nd_ipc_message_t) void {
     const width = g_windows[window_idx].width;
     const height = g_windows[window_idx].height;
     const stride_u64 = @as(u64, width) * 4;
-    // TODO(#481): the lent buffer is trusted to hold width x height pixels;
-    // the native API reports no borrowed buffer's size, so a smaller buffer
-    // is read past its mapping on the next composite.
     const bytes_u64 = stride_u64 * @as(u64, height);
     if (stride_u64 == 0 or bytes_u64 == 0 or bytes_u64 > 0xFFFF_FFFF) {
         reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
@@ -2924,13 +2921,17 @@ fn handle_attach_surface(msg: *const c.nd_ipc_message_t) void {
     const width = g_windows[window_idx].width;
     const height = g_windows[window_idx].height;
     const stride_u64 = @as(u64, width) * 4;
-    // TODO(#481): the lent buffer is trusted to hold width x height pixels;
-    // the native API reports no borrowed buffer's size, so a smaller buffer
-    // is read past its mapping on the next composite.
     const ptr_raw = api().xfer_buffer_map_borrowed.?(c.ND_BUFFER_KIND_XFER, buffer_id, borrow_id) orelse {
         reply_with_status(msg, c.WASMOS_ERR_GFX_IO, 0, 0, 0);
         return;
     };
+    // Every composite reads stride x height bytes of the surface, in ring 0:
+    // a buffer that does not hold them is refused here, never read past.
+    if (@as(u64, api().xfer_buffer_borrowed_size.?(borrow_id)) < stride_u64 * @as(u64, height)) {
+        _ = api().xfer_buffer_unmap_borrowed.?(borrow_id);
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    }
 
     g_buffers[idx] = .{
         .in_use = true,
@@ -3396,7 +3397,9 @@ fn handle_set_window_title(msg: *const c.nd_ipc_message_t) void {
     // service (wasmos_native_driver.h), so this must not leak on any path.
     defer _ = api().xfer_buffer_unmap_borrowed.?(borrow_id);
     const src: [*]const u8 = @ptrCast(@alignCast(ptr_raw));
-    const n = @min(@as(usize, title_len), GFX_WINDOW_TITLE_MAX);
+    // Never past what the client lent.
+    const lent: usize = api().xfer_buffer_borrowed_size.?(borrow_id);
+    const n = @min(@min(@as(usize, title_len), GFX_WINDOW_TITLE_MAX), lent);
     @memcpy(g_windows[slot_idx].title[0..n], src[0..n]);
     g_windows[slot_idx].title[n] = 0;
     g_windows[slot_idx].title_len = @intCast(n);
@@ -3434,7 +3437,9 @@ fn handle_get_window_title(msg: *const c.nd_ipc_message_t) void {
     // service (wasmos_native_driver.h), so this must not leak on any path.
     defer _ = api().xfer_buffer_unmap_borrowed.?(borrow_id);
     const dst: [*]u8 = @ptrCast(@alignCast(ptr_raw));
-    const n = @min(@as(usize, tlen), GFX_WINDOW_TITLE_MAX);
+    // Never past what the client lent.
+    const lent: usize = api().xfer_buffer_borrowed_size.?(borrow_id);
+    const n = @min(@min(@as(usize, tlen), GFX_WINDOW_TITLE_MAX), lent);
     @memcpy(dst[0..n], g_windows[slot_idx].title[0..n]);
     dst[n] = 0;
     reply_with_status(msg, c.WASMOS_ERR_NONE, @as(u32, @intCast(n)), 0, 0);

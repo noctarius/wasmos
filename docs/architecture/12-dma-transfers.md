@@ -199,6 +199,12 @@ then drops the object's reference. The service
 keeps a valid pointer that reads zeros, never frames the allocator handed out
 again.
 
+A native service also learns how large what it mapped is:
+`xfer_buffer_borrowed_size(borrow_id)` answers the object's size for a live
+mapping (native ABI 17). A borrowed buffer is the client's, sized by the
+client, so a server reads only as far as that answer: a read past the mapping is
+a ring-0 fault, not a wrong value.
+
 An owner window's authority is the object's ownership in one ownership epoch:
 every transfer starts a new one, so a window mapped before ownership went away
 and came back is no longer authorized.

@@ -84,10 +84,11 @@ static int test_a_completed_root_returns_its_value(void) {
     return wasmos_sys_wasm_async_run(&g_config, 0, 0, 0, 0) == 0 ? 0 : __LINE__;
 }
 
-static int test_a_config_without_a_task_is_invalid(void) {
+/* A runtime that cannot run its task says so with a packed code, not -1. */
+static int test_a_config_without_a_task_is_an_event_loop_failure(void) {
     memset(&g_config, 0, sizeof(g_config));
-    if (wasmos_sys_wasm_async_run(NULL, 0, 0, 0, 0) != WASMOS_INVAL ||
-        wasmos_sys_wasm_async_run(&g_config, 0, 0, 0, 0) != WASMOS_INVAL) {
+    if (wasmos_sys_wasm_async_run(NULL, 0, 0, 0, 0) != WASMOS_ERR_DRIVER_EVENT_LOOP ||
+        wasmos_sys_wasm_async_run(&g_config, 0, 0, 0, 0) != WASMOS_ERR_DRIVER_EVENT_LOOP) {
         return __LINE__;
     }
     return 0;
@@ -97,7 +98,7 @@ int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_rejected_root_returns_its_code),
         WASMOS_TEST_CASE(test_a_completed_root_returns_its_value),
-        WASMOS_TEST_CASE(test_a_config_without_a_task_is_invalid),
+        WASMOS_TEST_CASE(test_a_config_without_a_task_is_an_event_loop_failure),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

@@ -244,10 +244,10 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
  * JIT wrapper is called directly in ring 0 under an exception checkpoint.  `argc` above
  * 4 is NOT rejected: the extra arguments are dropped and only argv[0..3] are passed, so
  * `argv` must have at least 4 readable elements whenever argc >= 4.  Returns 0 when the
- * call completed, -1 when WARP threw or the guest trapped. */
-/* Call export `name` with up to four i32 arguments. Returns 0 when the call
- * completed, -1 when WARP threw or the guest trapped; `out_result` (optional)
- * then receives the export's i32 result, 0 for an export without one. */
+ * call completed, -1 when WARP threw or the guest trapped; on completion `out_result`
+ * (optional) receives the export's i32 result. The ring-0 call is typed for one
+ * result, so an export without one is refused there (-1); the ring-3 frame's
+ * zeroed results slot reads 0 for it. */
 static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
                            const uint32_t* argv, uint64_t user_root = 0, uint64_t stack_phys = 0,
                            int32_t* out_result = nullptr) {

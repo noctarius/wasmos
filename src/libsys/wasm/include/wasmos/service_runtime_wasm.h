@@ -27,9 +27,10 @@ typedef struct {
  * select-set, so the pump sleeps rather than spins). Returns the root task's
  * result, or the status its completion was rejected with (the module's own
  * packed failure code). The guest entry returns this, and it becomes the
- * process's exit status (#556). Otherwise a packed code: WASMOS_INVAL for a
- * config with no resume function, a root task that could not start or a
- * runtime error, or the reply endpoint's creation failure. Publishes `config` as the active
+ * process's exit status (#556). Otherwise a packed code:
+ * WASMOS_ERR_DRIVER_ENDPOINT_CREATE when the reply endpoint cannot be created,
+ * and WASMOS_ERR_DRIVER_EVENT_LOOP for a config with no resume function, a root
+ * task that could not start, or a runtime error. Publishes `config` as the active
  * one for the accessors below for as long as it runs; it is not reentrant. */
 int32_t wasmos_sys_wasm_async_run(wasmos_sys_wasm_async_config_t* config, int32_t arg0,
                                   int32_t arg1, int32_t arg2, int32_t arg3);

@@ -1183,8 +1183,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     if (wasmos_framebuffer_info(&g_fb, (int32_t)sizeof(g_fb)) != 0 || g_fb.framebuffer_base == 0u ||
         g_fb.framebuffer_width == 0u || g_fb.framebuffer_height == 0u ||
         g_fb.framebuffer_stride != g_fb.framebuffer_width) {
+        /* Declined, not failed: exit 0 before READY, which device-manager
+         * reads as "declined the device" (doc 16, rule 7). */
         vgpu_log("[virtio-gpu] no linear framebuffer to present\n");
-        return WASMOS_ERR_DRIVER_DEVICE_UNSUPPORTED;
+        return 0;
     }
     if (virtio_modern_probe(&g_dev.vm, vgpu_bdf(), VIRTIO_GPU_BAR, VIRTIO_GPU_REGION) != 0) {
         vgpu_log("[virtio-gpu] no virtio-modern structures in BAR 4\n");

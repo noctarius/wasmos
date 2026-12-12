@@ -636,8 +636,9 @@ with what it returned, reason `EXITED`: its i32 result on both runtimes (0 for
 an entry without one). A driver whose `initialize()` fails returns its packed
 failure code -- the async service runtime (`wasmos_sys_wasm_async_run`) and the
 AssemblyScript `coroutineMain` pass a rejected root task's code through, and
-report a coroutine that can never be woken as `WASMOS_ERR_DRIVER_EVENT_LOOP` --
-so the failure is the exit status, not a clean 0 (#556).
+`coroutineMain` reports a coroutine it can never wake as
+`WASMOS_ERR_DRIVER_EVENT_LOOP` -- so the failure is the exit status, not a clean
+0 (#556). A driver that declines its device returns 0 (doc 16, rule 7).
 
 A process stages its status and reason (`process_set_exit`) before it yields
 `EXITED`; a kill that lands before that yield replaces them, and a kill of an

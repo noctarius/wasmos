@@ -445,6 +445,8 @@ export const WASMOS_ERR_ARGS_TOO_LONG: i32 = -0x00230002; // the argument list d
 export const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00240001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
 export const WASMOS_ERR_WORKBENCH_UNKNOWN_APP: i32 = -0x00240002; // no Applications menu entry has that name
 export const WASMOS_ERR_WORKBENCH_NOT_READY: i32 = -0x00240003; // the search path has not been scanned yet; retry once it has (retryable)
+export const WASMOS_ERR_WORKBENCH_CANCELLED: i32 = -0x00240004; // the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started
+export const WASMOS_ERR_WORKBENCH_BAD_PACKAGE: i32 = -0x00240005; // the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -901,6 +903,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
     case WASMOS_ERR_WORKBENCH_UNKNOWN_APP: return "no Applications menu entry has that name";
     case WASMOS_ERR_WORKBENCH_NOT_READY: return "the search path has not been scanned yet; retry once it has (retryable)";
+    case WASMOS_ERR_WORKBENCH_CANCELLED: return "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started";
+    case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse";
     default: return "unknown error";
   }
 }

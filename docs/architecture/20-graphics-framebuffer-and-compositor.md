@@ -444,11 +444,31 @@ no desktop policy; the workbench is an app like any other.
   category, one entry per launcher of every package whose app manifest has
   launchers (doc 13, "App Manifest"), each with its icon (the launcher's
   `icon`, else the app's, as a vector icon; else `UI_ICON_APP_WINDOW`).
-  Selecting an entry starts the package detached (`PROC_IPC_SPAWN_PATH`)
-  with the launcher's `args`, and closes the whole menu. A process may start
-  a package only with capabilities it holds itself, so the workbench holds the
-  shell's (`svc.control`, `keyring.admin`, `fs.inspect`, `system.control`) to
-  start the terminal (doc 10).
+  Selecting an entry starts the package with the launcher's `args`, and
+  closes the whole menu. A process may start a package only with capabilities
+  it holds itself, so the workbench holds the shell's (`svc.control`,
+  `keyring.admin`, `fs.inspect`, `system.control`) to start the terminal
+  (doc 10).
+- **Launching for someone else** (#557). Holding the shell's capabilities,
+  the workbench would lend them to any process that asked it to start a
+  package. So a launch asked for by another process (`WORKBENCH_IPC_LAUNCH_REQ`)
+  starts at once only when the package declares nothing beyond `ipc.basic` and
+  `dma.buffer`, or the requester (the request's source endpoint,
+  `ipc_endpoint_has_cap`) holds `spawn.grant` or every kind the package
+  declares -- it could have started it itself. Otherwise the workbench asks
+  the user in a second window of its own, opened `GFX_WINDOW_FLAG_SYSTEM_MODAL`
+  ("System-Modal Windows"): `<requester> wants to start <package>. It gets:
+  <capabilities>`, Start (Enter) and Cancel (Esc); closing it is a Cancel. One
+  question is shown at a time, the others wait. A click in the menu is the
+  user's own action and is not asked about. What a package declares is read
+  with the scan for menu entries and by a one-package probe (`pkg_probe.c`) for
+  a launch by path (`wasmos_wap_cap_mask`). Every start is a watched spawn
+  (`PROC_IPC_SPAWN_WATCHED`) bounded by those capabilities
+  (`SPAWN_WATCH_FLAG_CAP_LIMIT`), so a package put in its place afterwards
+  cannot start with more; the child's lifecycle events come to the service
+  endpoint and are dropped. Logged as `[workbench] asking: ...`, `confirmed
+  <name>`, `cancelled <name>`. The bar and the question are two windows on one
+  endpoint and loop (`ui_app_t`, "Event model").
 - **The search path** is `APP_PATH` from the kenv store (doc 24), exported by
   `sysinit.rc` as `/boot/apps:/boot/system/utils`; the same is the default
   when it is unset. Only absolute directories are searched.
@@ -483,13 +503,17 @@ buffer, `arg1` offset, `arg2` size; `xfer_buffer_lent_by` proves the lender.
 | Opcode | Request | Answer |
 |--------|---------|--------|
 | `WORKBENCH_IPC_LIST_REQ` | `cursor`, `result_off`, `result_cap` | `RESP` `arg1` entries, `arg2` bytes of `<category>\t<name>\t<path>\n` lines at `result_off` (whole lines; a tab or newline inside a field becomes a space; names of 128 bytes or more are left out), `arg3` next cursor (0: complete); `BAD_REQUEST` when not even the next line fits |
-| `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name | deferred until the process manager answers: `RESP` `arg1` pid, or `ERROR` with its code |
+| `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name; or with `flags` `WASMOS_WORKBENCH_LAUNCH_PATH`, a package's absolute path and an argument list at `args_off`/`args_len` | deferred until the package started -- after the user's answer when one is asked (above): `RESP` `arg1` pid, or `ERROR` `CANCELLED` (declined), `BAD_PACKAGE`, or the process manager's code |
 
 Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a scan
 has succeeded; LAUNCH also `UNKNOWN_APP`. The cursor is an index into the
 newest catalog, so a rescan landing between two LIST requests may repeat or
 skip an entry. The `apps` utility
-(`src/utils/apps`) is the client: `apps` lists, `apps run NAME` starts.
+(`src/utils/apps`) is a client: `apps` lists, `apps run NAME` starts; it
+declares the shell's capabilities, which it holds when the shell starts it, so
+`apps run` from the shell is not asked about. The explorer is the other: it
+hands every package it opens to the workbench by path, holding no authority to
+give one itself.
 
 ---
 

@@ -995,6 +995,17 @@ linked feature documents for rationale and rollout plans.
   wait for #529. libui: activating an entry in a submenu closes the whole
   menu (#549), and losing focus with only a previewed submenu open dismisses
   the menu (#550).
+- Workbench launches for other processes (#557): a package declaring more than
+  `ipc.basic`/`dma.buffer` is started for a requester that holds neither
+  `spawn.grant` nor every kind it declares only after the user's Start in a
+  system-modal question window (a second libui window on the workbench's one
+  loop, `ui_app_t`); every start is a watched spawn bounded by the declared
+  kinds (`SPAWN_WATCH_FLAG_CAP_LIMIT`). LAUNCH takes a path
+  (`WASMOS_WORKBENCH_LAUNCH_PATH`, request v2); the explorer hands every
+  package it opens to the workbench; `apps` declares the shell's kinds.
+  `tests/test_workbench_launch_confirm.py` (`examples/c/launch_request`).
+  TODO: the question window opens where the compositor places a new window,
+  not centred on the display.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

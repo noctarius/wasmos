@@ -6,8 +6,11 @@
  * that lists the running applications, grouped by owning process, with one
  * entry per window that focuses it, and a clock. It also serves the catalog as
  * the "workbench" service (WORKBENCH_IPC_LIST_REQ / LAUNCH_REQ), which the
- * `apps` utility uses. docs/architecture/20-graphics-framebuffer-and-
- * compositor.md, "Workbench", is the contract.
+ * `apps` utility and the explorer use. It holds the shell's capabilities, so a
+ * package that declares more than any app gets is started for a process that
+ * could not start it itself only once the user says so, in a system-modal
+ * window (#557; "launching" below). docs/architecture/20-graphics-framebuffer-
+ * and-compositor.md, "Workbench", is the contract.
  *
  * The package kind is "app", not "service", although it lives with the
  * services and runs as a supervised unit (scripts/system/sysinit.rc): the
@@ -16,10 +19,11 @@
  * and a GUI shell belongs in the band of the apps it serves.
  *
  * What it demonstrates:
- *   - ui_open_menu_bar, which opens a topmost, chrome-less, task-list-less
- *     window spanning the display, roots the tree in a MENU_BAR at once, and
- *     reports through workbench_on_ready when the window can be drawn (what
- *     needs the compositor's endpoint is set up there);
+ *   - two windows on one endpoint and one loop (ui_app_t): the bar, opened
+ *     with ui_app_open_menu_bar -- a topmost, chrome-less, task-list-less
+ *     window spanning the display, rooted in a MENU_BAR at once, reporting
+ *     through workbench_on_ready when it can be drawn -- and the launch
+ *     confirmation, a system-modal window opened while a question is asked;
  *   - building menus as a component tree: ui_component_create_menu_item for a
  *     bar item, ui_menu_item_add_item for each entry, and a leaf's on_click for
  *     the action. Popups are separate compositor windows managed by libui;
@@ -64,8 +68,10 @@
 #include "wasmos_driver_abi.h"
 #include "wasmos_wap_format.h"
 
+#include "wasmos_cap_names.h"
 #include "app_catalog.h"
 #include "app_scan.h"
+#include "pkg_probe.h"
 
 #define MENU_REFRESH_TICKS 200
 #define CLOCK_REFRESH_TICKS 50
@@ -566,6 +572,8 @@ static void refresh_build(void) {
 #define SCAN_STALL_TICKS 3000
 /* The longest entry name LAUNCH takes, NUL included; LIST leaves out longer. */
 #define WORKBENCH_NAME_MAX 128
+/* The longest package path a LAUNCH by path takes, NUL included. */
+#define WORKBENCH_PATH_MAX (SPAWN_WATCH_PATH_MAX + 1)
 /* How long after a failed first scan the next one starts (scheduler ticks). */
 #define SCAN_RETRY_TICKS 1000
 
@@ -629,29 +637,68 @@ static uint32_t entry_icon(const app_entry_t* e) {
     return icon;
 }
 
-/* Starting `e` detached, with its launcher's arguments: the process manager
- * answers once the process exists and reaps it when it ends; nobody waits for
- * it. A process starts in its starter's working directory, which a scan moves
- * (app_scan.c), so a launch asked for while a scan runs waits for it to end
- * and leave the root behind. A launch copies what it needs, since the catalog
- * may be replaced meanwhile. */
+/* ---- launching ---- */
+
+/* A launch, from a menu click (requester -1: the user's own action) or from a
+ * WORKBENCH_IPC_LAUNCH_REQ (requester: the endpoint that asked). It copies what
+ * it needs, since the catalog may be replaced meanwhile.
+ *
+ * The decision (#557, docs/architecture/20-graphics-framebuffer-and-
+ * compositor.md, "Workbench"): the workbench holds the shell's capabilities,
+ * so starting a package for another process would lend that process its
+ * authority. A package starts at once when the user asked from the menu, when
+ * it declares nothing beyond what any app gets (ipc.basic, dma.buffer), or
+ * when the requester holds spawn.grant or every kind it declares -- it could
+ * have started the package itself. Otherwise the user is asked in a
+ * system-modal window first, and only Start there starts it. Every start is a
+ * watched spawn bounded by the capabilities that were read and shown
+ * (SPAWN_WATCH_FLAG_CAP_LIMIT), so a package swapped in afterwards cannot
+ * start with more.
+ *
+ * A process starts in its starter's working directory, which a scan moves
+ * (app_scan.c), so a start asked for while a scan runs waits for it to end
+ * and leave the root behind. */
 typedef struct launch {
-    struct launch* next; /* queued behind a scan */
-    int32_t buffer;      /* the path and arguments, while the request is out */
+    struct launch* next; /* queued behind a scan or a prompt */
+    int32_t buffer;      /* the spawn descriptor, while the spawn is out */
     char* path;
     char* args; /* a spawn argument list, args_len bytes */
     uint32_t args_len;
     char name[64];
+    uint32_t cap_mask; /* 1 << WASMOS_CAP_*, meaningful iff caps_known */
+    int caps_known;
+    int32_t requester; /* the endpoint that asked, -1 for the user's click */
+    char requester_name[48];
     void (*answer)(void* user, int32_t pid_or_status);
     void* user;
 } launch_t;
 
-static launch_t* g_launch_queue = NULL;
+/* The spawn descriptor's layout in its buffer: the descriptor, then the path,
+ * then the argument list. */
+#define SPAWN_PATH_OFF ((uint32_t)sizeof(wasmos_spawn_watch_desc_t))
+
+static launch_t* g_launch_queue = NULL; /* waiting for a scan to end */
+static launch_t* g_prompt_queue = NULL; /* waiting for the user, first shown */
+static ui_app_t g_app;
+static ui_context_t g_confirm; /* the prompt's window, while one is shown */
+static int g_confirm_open;
+/* The answer given in the prompt, handled by the main loop once the prompt's
+ * own dispatch has returned: 1 Start, 2 Cancel. */
+static int g_confirm_answer;
+static int32_t g_svc_endpoint = -1;
+static wasmos_sys_event_loop_t g_svc_loop;
 
 static void launch_free(launch_t* l) {
     free(l->path);
     free(l->args);
     free(l);
+}
+
+static void launch_end(launch_t* l, int32_t result) {
+    printf("[workbench] launch %s: %d\n", l->name, (int)result);
+    if (l->answer)
+        l->answer(l->user, result);
+    launch_free(l);
 }
 
 static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
@@ -661,36 +708,50 @@ static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
                            : msg->type == PROC_IPC_ERROR && msg->arg1 < 0
                                ? msg->arg1
                                : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
-    printf("[workbench] launch %s: %d\n", l->name, (int)result);
-    if (l->answer)
-        l->answer(l->user, result);
-    launch_free(l);
+    launch_end(l, result);
 }
 
-/* Send `l`'s spawn request. WASMOS_ERR_NONE when it is on its way (on_launch_reply
- * then owns `l`), else the code it failed with (`l` is still the caller's). */
+/* Send `l`'s watched spawn from the service endpoint, which is also where the
+ * child's lifecycle events go (and are dropped: nobody waits for an app the
+ * workbench started; the process manager reaps it). WASMOS_ERR_NONE when it is
+ * on its way (on_launch_reply then owns `l`), else the code it failed with. */
 static int32_t launch_send(launch_t* l) {
-    const size_t len = strlen(l->path);
-    const size_t arg_len = l->args_len;
-    /* PROC_IPC_SPAWN_PATH packs the buffer id and the path length into arg1 as
-     * (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path is limited
-     * to 0xFFF bytes; the argument list follows the path's NUL. */
-    if (len == 0 || len > 0xFFFu)
+    const uint32_t path_len = (uint32_t)strlen(l->path);
+    if (g_svc_endpoint < 0)
+        return WASMOS_ERR_WORKBENCH_NOT_READY;
+    if (path_len == 0 || path_len > SPAWN_WATCH_PATH_MAX || l->args_len > SPAWN_WATCH_ARGS_MAX)
         return WASMOS_ERR_FS_PATH_TOO_LONG;
-    l->buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len + 1));
+    wasmos_spawn_watch_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = SPAWN_WATCH_DESC_VERSION;
+    desc.notify_endpoint = (uint32_t)g_svc_endpoint;
+    desc.path_off = SPAWN_PATH_OFF;
+    desc.path_len = path_len;
+    desc.args_off = SPAWN_PATH_OFF + path_len;
+    desc.args_len = l->args_len;
+    if (l->caps_known) {
+        desc.flags = SPAWN_WATCH_FLAG_CAP_LIMIT;
+        desc.cap_limit = l->cap_mask;
+    }
+    const uint32_t total = SPAWN_PATH_OFF + path_len + l->args_len;
+    l->buffer = wasmos_xfer_buffer_acquire((int32_t)total);
     if (l->buffer < 0)
         return l->buffer;
-    int32_t rc = wasmos_xfer_buffer_write(l->buffer, l->path, (int32_t)len + 1, 0);
-    if (rc == 0 && arg_len > 0)
-        rc = wasmos_xfer_buffer_write(l->buffer, l->args, (int32_t)arg_len, (int32_t)len + 1);
+    int32_t rc = wasmos_xfer_buffer_write(l->buffer, &desc, (int32_t)sizeof(desc), 0);
     if (rc == 0)
-        rc = wasmos_sys_intent_send(ui_loop(&g_ctx),
+        rc = wasmos_xfer_buffer_write(
+            l->buffer, l->path, (int32_t)path_len, (int32_t)SPAWN_PATH_OFF);
+    if (rc == 0 && l->args_len > 0)
+        rc = wasmos_xfer_buffer_write(
+            l->buffer, l->args, (int32_t)l->args_len, (int32_t)(SPAWN_PATH_OFF + path_len));
+    if (rc == 0)
+        rc = wasmos_sys_intent_send(&g_svc_loop,
                                     g_proc_endpoint,
-                                    g_ctx.event_endpoint,
-                                    PROC_IPC_SPAWN_PATH,
-                                    (int32_t)PROC_SPAWN_PATH_FLAG_DETACH,
-                                    (int32_t)(((uint32_t)l->buffer << 12) | (uint32_t)len),
-                                    (int32_t)arg_len,
+                                    g_svc_endpoint,
+                                    PROC_IPC_SPAWN_WATCHED,
+                                    l->buffer,
+                                    0,
+                                    (int32_t)total,
                                     0,
                                     on_launch_reply,
                                     l,
@@ -702,38 +763,19 @@ static int32_t launch_send(launch_t* l) {
     return rc;
 }
 
-/* Launch `e`; `answer` (optional) gets the pid or the packed failure. Returns
- * WASMOS_ERR_NONE when the launch is under way or queued behind a scan (and
- * `answer` will be called), else the code it failed with. */
-static int32_t launch_entry(const app_entry_t* e, void (*answer)(void* user, int32_t result),
-                            void* user) {
-    launch_t* l = (launch_t*)calloc(1, sizeof(*l));
-    if (!l)
-        return WASMOS_NOMEM;
-    l->path = strdup(e->path);
-    l->args = (char*)malloc(e->args_len + 1u);
-    if (l->args) {
-        memcpy(l->args, e->args, e->args_len);
-        l->args_len = e->args_len;
-    }
-    l->answer = answer;
-    l->user = user;
-    snprintf(l->name, sizeof(l->name), "%s", e->name);
-    if (!l->path || !l->args) {
-        launch_free(l);
-        return WASMOS_NOMEM;
-    }
+/* Start `l` now, or once the scan in flight has ended. */
+static void launch_go(launch_t* l) {
     if (app_scan_busy(g_scan)) {
         launch_t** tail = &g_launch_queue;
         while (*tail)
             tail = &(*tail)->next;
+        l->next = NULL;
         *tail = l;
-        return WASMOS_ERR_NONE;
+        return;
     }
     const int32_t rc = launch_send(l);
     if (rc != WASMOS_ERR_NONE)
-        launch_free(l);
-    return rc;
+        launch_end(l, rc);
 }
 
 /* The scan ended: send the launches that waited for it, in order. */
@@ -743,13 +785,250 @@ static void launch_queued(void) {
         g_launch_queue = l->next;
         l->next = NULL;
         const int32_t rc = launch_send(l);
-        if (rc != WASMOS_ERR_NONE) {
-            printf("[workbench] launch %s: %d\n", l->name, (int)rc);
-            if (l->answer)
-                l->answer(l->user, rc);
-            launch_free(l);
-        }
+        if (rc != WASMOS_ERR_NONE)
+            launch_end(l, rc);
     }
+}
+
+/* The capability names of `mask`, comma-separated, into `out`. */
+static void caps_text(uint32_t mask, char* out, size_t cap) {
+    size_t at = 0;
+    out[0] = '\0';
+    for (uint32_t kind = 0; kind < 32u; ++kind) {
+        if (!(mask & (1u << kind)))
+            continue;
+        const char* name = wasmos_cap_name_of(kind);
+        if (!name)
+            continue;
+        const int n = snprintf(out + at, cap - at, "%s%s", at ? ", " : "", name);
+        if (n < 0 || (size_t)n >= cap - at)
+            break;
+        at += (size_t)n;
+    }
+}
+
+static void prompt_next(void);
+
+/* Whether the requester could have started `l` itself: the package declares
+ * nothing beyond what any app gets, or the requester holds spawn.grant, or
+ * every kind it declares (wasmos_ipc_endpoint_has_cap on the request's source
+ * endpoint, which the transport has verified the sender owns). */
+static int requester_may_start(const launch_t* l) {
+    if (l->requester < 0)
+        return 1; /* the user's own click */
+    if (!l->caps_known)
+        return 0;
+    const uint32_t beyond = l->cap_mask & ~(1u << WASMOS_CAP_DMA_BUFFER);
+    if (beyond == 0u)
+        return 1;
+    if (wasmos_ipc_endpoint_has_cap(l->requester, WASMOS_CAP_SPAWN_GRANT) == 1)
+        return 1;
+    for (uint32_t kind = 0; kind < 32u; ++kind) {
+        if ((beyond & (1u << kind)) &&
+            wasmos_ipc_endpoint_has_cap(l->requester, (int32_t)kind) != 1)
+            return 0;
+    }
+    return 1;
+}
+
+static void launch_decide(launch_t* l) {
+    if (requester_may_start(l)) {
+        launch_go(l);
+        return;
+    }
+    const int32_t owner = wasmos_ipc_endpoint_owner(l->requester);
+    if (owner <= 0 ||
+        context_to_name(owner, l->requester_name, (int32_t)sizeof(l->requester_name)) <= 0)
+        snprintf(l->requester_name, sizeof(l->requester_name), "A program");
+    launch_t** tail = &g_prompt_queue;
+    while (*tail)
+        tail = &(*tail)->next;
+    l->next = NULL;
+    *tail = l;
+    if (!g_confirm_open)
+        prompt_next();
+}
+
+static launch_t* launch_new(const char* name, const char* path, const char* args, uint32_t args_len,
+                            int32_t requester, void (*answer)(void* user, int32_t result),
+                            void* user) {
+    launch_t* l = (launch_t*)calloc(1, sizeof(*l));
+    if (!l)
+        return NULL;
+    l->path = strdup(path);
+    l->args = (char*)malloc(args_len + 1u);
+    if (!l->path || !l->args) {
+        launch_free(l);
+        return NULL;
+    }
+    if (args_len > 0)
+        memcpy(l->args, args, args_len);
+    l->args_len = args_len;
+    l->requester = requester;
+    l->answer = answer;
+    l->user = user;
+    snprintf(l->name, sizeof(l->name), "%s", name);
+    return l;
+}
+
+/* Launch `e` for `requester` (-1: the user's click); `answer` (optional) gets
+ * the pid or the packed failure. Returns WASMOS_ERR_NONE when the launch is
+ * under way, queued or being asked about (and `answer` will be called), else
+ * the code it failed with. */
+static int32_t launch_entry(const app_entry_t* e, int32_t requester,
+                            void (*answer)(void* user, int32_t result), void* user) {
+    launch_t* l = launch_new(e->name, e->path, e->args, e->args_len, requester, answer, user);
+    if (!l)
+        return WASMOS_NOMEM;
+    l->cap_mask = e->cap_mask;
+    l->caps_known = e->caps_known;
+    launch_decide(l);
+    return WASMOS_ERR_NONE;
+}
+
+static void on_probed(void* user, int32_t status, uint32_t cap_mask) {
+    launch_t* l = (launch_t*)user;
+    if (status != WASMOS_ERR_NONE) {
+        launch_end(l, status);
+        return;
+    }
+    l->cap_mask = cap_mask;
+    l->caps_known = 1;
+    launch_decide(l);
+}
+
+/* Launch the package at absolute `path` with argument list `args` for
+ * `requester`: what it declares is read first (pkg_probe.c). Same answer
+ * contract as launch_entry. */
+static int32_t launch_path(const char* path, const char* args, uint32_t args_len, int32_t requester,
+                           void (*answer)(void* user, int32_t result), void* user) {
+    const char* slash = strrchr(path, '/');
+    launch_t* l =
+        launch_new(slash ? slash + 1 : path, path, args, args_len, requester, answer, user);
+    if (!l)
+        return WASMOS_NOMEM;
+    const int32_t fs = wasmos_fs_endpoint();
+    const int32_t rc = fs < 0
+                           ? WASMOS_ERR_WORKBENCH_NOT_READY
+                           : pkg_probe_start(&g_svc_loop, g_svc_endpoint, fs, path, on_probed, l);
+    if (rc != WASMOS_ERR_NONE) {
+        launch_free(l);
+        return rc;
+    }
+    return WASMOS_ERR_NONE;
+}
+
+/* ---- the prompt ---- */
+
+/* Enter starts, Esc cancels: the prompt's one canvas has the focus, and takes
+ * the keys (set-1 scancodes 0x1C and 0x01). */
+static void prompt_key(ui_context_t* ctx, int32_t id, uint32_t key, uint32_t flags, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    if (!(flags & UI_KEY_FLAG_DOWN))
+        return;
+    const uint32_t sc = ui_key_scancode(key);
+    if (sc == 0x1Cu)
+        g_confirm_answer = 1;
+    else if (sc == 0x01u)
+        g_confirm_answer = 2;
+}
+
+static void prompt_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_rect_t clip,
+                         void* user) {
+    (void)ctx;
+    (void)id;
+    (void)bounds;
+    (void)clip;
+    (void)user;
+}
+
+static void prompt_start(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_confirm_answer = 1;
+}
+
+static void prompt_cancel(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_confirm_answer = 2;
+}
+
+/* Show the first queued launch's question in a system-modal window: the
+ * screen beneath is blurred and nothing else takes input until it is
+ * answered (GFX_WINDOW_FLAG_SYSTEM_MODAL, which takes system.control). */
+static void prompt_next(void) {
+    launch_t* l = g_prompt_queue;
+    if (!l || g_confirm_open)
+        return;
+    char caps[192], line[256];
+    caps_text(l->cap_mask, caps, sizeof(caps));
+    printf("[workbench] asking: %s wants to start %s (%s)\n", l->requester_name, l->name, caps);
+    if (ui_app_open(&g_app, &g_confirm, 520, 190, GFX_WINDOW_FLAG_SYSTEM_MODAL, NULL, NULL) != 0) {
+        g_prompt_queue = l->next;
+        ui_destroy(&g_confirm);
+        launch_end(l, WASMOS_NOMEM);
+        prompt_next();
+        return;
+    }
+    g_confirm_open = 1;
+    g_confirm_answer = 0;
+    (void)ui_window_set_title(&g_confirm, "Start a program?");
+    const int32_t ask = ui_component_create_label(&g_confirm);
+    const int32_t gets = ui_component_create_label(&g_confirm);
+    const int32_t keys = ui_component_create_canvas(&g_confirm);
+    const int32_t start = ui_component_create_button(&g_confirm);
+    const int32_t cancel = ui_component_create_button(&g_confirm);
+    snprintf(line, sizeof(line), "%s wants to start %s.", l->requester_name, l->name);
+    ui_component_set_text(&g_confirm, ask, line);
+    snprintf(line, sizeof(line), "It gets: %s", caps);
+    ui_component_set_text(&g_confirm, gets, line);
+    ui_component_set_text(&g_confirm, start, "Start (Enter)");
+    ui_component_set_text(&g_confirm, cancel, "Cancel (Esc)");
+    ui_component_set_button_action(&g_confirm, start, prompt_start, NULL);
+    ui_component_set_button_action(&g_confirm, cancel, prompt_cancel, NULL);
+    (void)ui_component_set_canvas(&g_confirm, keys, prompt_paint, prompt_key, NULL);
+    const int32_t ids[5] = {ask, gets, keys, start, cancel};
+    const int32_t heights[5] = {24, 24, 2, 32, 32};
+    for (int i = 0; i < 5; ++i) {
+        ui_component_t* c = ui_component_by_id(&g_confirm, ids[i]);
+        if (c)
+            c->preferred_h = heights[i];
+        (void)ui_component_append_child(&g_confirm, g_confirm.root_id, ids[i]);
+    }
+    (void)ui_component_focus(&g_confirm, keys);
+    ui_component_set_default_focus(&g_confirm, keys);
+    ui_mark_dirty(&g_confirm);
+}
+
+/* Per pass of the main loop: act on the prompt's answer -- or on its window
+ * closing, which is a Cancel -- once its own dispatch has returned, close it,
+ * and show the next question. */
+static void prompt_tick(void) {
+    if (!g_confirm_open)
+        return;
+    int answer = g_confirm_answer;
+    if (!answer && (g_confirm.close_requested || g_confirm.peer_gone))
+        answer = 2;
+    if (!answer)
+        return;
+    launch_t* l = g_prompt_queue;
+    g_prompt_queue = l->next;
+    ui_destroy(&g_confirm);
+    g_confirm_open = 0;
+    g_confirm_answer = 0;
+    if (answer == 1) {
+        printf("[workbench] confirmed %s\n", l->name);
+        launch_go(l);
+    } else {
+        printf("[workbench] cancelled %s\n", l->name);
+        launch_end(l, WASMOS_ERR_WORKBENCH_CANCELLED);
+    }
+    prompt_next();
 }
 
 /* A click on an Applications entry: `user` is the entry's index in g_catalog,
@@ -759,7 +1038,7 @@ static void on_application(ui_context_t* ctx, int32_t id, void* user) {
     (void)id;
     const uint32_t index = (uint32_t)(uintptr_t)user;
     if (index < g_catalog.count)
-        (void)launch_entry(&g_catalog.items[index], NULL, NULL);
+        (void)launch_entry(&g_catalog.items[index], -1, NULL, NULL);
 }
 
 /* Rebuild the Applications menu from g_catalog: one submenu per category (the
@@ -822,8 +1101,6 @@ static void on_scan_done(void* user, app_catalog_t* catalog, int32_t status) {
 /* Requests arrive on an endpoint of their own, registered as "workbench", with
  * a loop that the main loop pumps. A client lends the request descriptor's
  * buffer READ|WRITE (wasmos_driver_abi.h, wasmos_workbench_request_t). */
-static int32_t g_svc_endpoint = -1;
-static wasmos_sys_event_loop_t g_svc_loop;
 static int32_t g_register_buffer = -1;
 
 /* The newest catalog: one waiting for the menu to close, else the shown one. */
@@ -937,22 +1214,40 @@ static void on_svc_launched(void* user, int32_t result) {
     free(l);
 }
 
+/* Read the `len` bytes at `off` of the request's region into `out` (cap
+ * bytes, NUL-terminated); BAD_REQUEST when they lie outside it or do not fit. */
+static int32_t svc_read_field(const wasmos_ipc_message_t* msg, uint32_t off, uint32_t len,
+                              char* out, uint32_t cap) {
+    if (len >= cap || off > (uint32_t)msg->arg2 || len > (uint32_t)msg->arg2 - off ||
+        (len > 0 &&
+         wasmos_xfer_buffer_read(msg->arg0, out, (int32_t)len, msg->arg1 + (int32_t)off) != 0))
+        return WASMOS_ERR_WORKBENCH_BAD_REQUEST;
+    out[len] = '\0';
+    return WASMOS_ERR_NONE;
+}
+
 static void on_svc_launch(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     wasmos_workbench_request_t d;
-    char name[WORKBENCH_NAME_MAX];
+    char name[WORKBENCH_PATH_MAX];
+    char args[SPAWN_WATCH_ARGS_MAX + 1];
     int32_t rc = svc_parse(msg, &d);
+    const int by_path = rc == WASMOS_ERR_NONE && (d.flags & WASMOS_WORKBENCH_LAUNCH_PATH) != 0;
     if (rc == WASMOS_ERR_NONE &&
-        (d.name_len == 0 || d.name_len >= sizeof(name) || d.name_off > (uint32_t)msg->arg2 ||
-         d.name_len > (uint32_t)msg->arg2 - d.name_off ||
-         wasmos_xfer_buffer_read(
-             msg->arg0, name, (int32_t)d.name_len, msg->arg1 + (int32_t)d.name_off) != 0))
+        ((d.flags & ~(uint32_t)WASMOS_WORKBENCH_LAUNCH_PATH) != 0 || d.name_len == 0 ||
+         d.name_len >= (by_path ? sizeof(name) : WORKBENCH_NAME_MAX) ||
+         (!by_path && d.args_len != 0)))
         rc = WASMOS_ERR_WORKBENCH_BAD_REQUEST;
-    if (rc == WASMOS_ERR_NONE && !g_catalog_known)
+    if (rc == WASMOS_ERR_NONE)
+        rc = svc_read_field(msg, d.name_off, d.name_len, name, sizeof(name));
+    if (rc == WASMOS_ERR_NONE && by_path)
+        rc = svc_read_field(msg, d.args_off, d.args_len, args, sizeof(args));
+    if (rc == WASMOS_ERR_NONE && by_path && name[0] != '/')
+        rc = WASMOS_ERR_WORKBENCH_BAD_REQUEST;
+    if (rc == WASMOS_ERR_NONE && !by_path && !g_catalog_known)
         rc = WASMOS_ERR_WORKBENCH_NOT_READY;
     const app_entry_t* e = NULL;
-    if (rc == WASMOS_ERR_NONE) {
-        name[d.name_len] = '\0';
+    if (rc == WASMOS_ERR_NONE && !by_path) {
         e = app_catalog_find(newest_catalog(), name);
         if (!e)
             rc = WASMOS_ERR_WORKBENCH_UNKNOWN_APP;
@@ -962,12 +1257,21 @@ static void on_svc_launch(void* user, const wasmos_ipc_message_t* msg) {
         rc = WASMOS_NOMEM;
     if (rc == WASMOS_ERR_NONE) {
         l->request = *msg;
-        rc = launch_entry(e, on_svc_launched, l);
+        rc = by_path ? launch_path(name, args, d.args_len, msg->source, on_svc_launched, l)
+                     : launch_entry(e, msg->source, on_svc_launched, l);
         if (rc != WASMOS_ERR_NONE)
             free(l);
     }
     if (rc != WASMOS_ERR_NONE)
         svc_reply(msg, WORKBENCH_IPC_ERROR, rc, 0, 0);
+}
+
+/* A child the workbench started became ready or ended: nothing to do -- the
+ * process manager reaps it -- but the events are claimed here rather than left
+ * for the default handler. */
+static void on_child_event(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)msg;
 }
 
 static void on_registered(void* user, const wasmos_ipc_message_t* msg) {
@@ -995,7 +1299,10 @@ static void svc_start(int32_t proc_endpoint, int32_t sel) {
     }
     if (wasmos_ipc_select_add(sel, g_svc_endpoint) != 0 ||
         wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LIST_REQ, on_svc_list, NULL) != 0 ||
-        wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LAUNCH_REQ, on_svc_launch, NULL) != 0)
+        wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LAUNCH_REQ, on_svc_launch, NULL) !=
+            0 ||
+        wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_READY, on_child_event, NULL) != 0 ||
+        wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_EXITED, on_child_event, NULL) != 0)
         return;
     memset(&desc, 0, sizeof(desc));
     desc.version = WASMOS_SVC_REGISTER_DESC_VERSION;
@@ -1099,7 +1406,8 @@ int main(int argc, char** argv) {
 
     /* TODO(#533): ui_open_menu_bar reports every failure as a bare -1, so the
      * supervisor sees an undecodable exit status here. */
-    if (ui_open_menu_bar(&g_ctx, proc_ep, workbench_on_ready, NULL) != 0)
+    if (ui_app_init(&g_app, proc_ep) != 0 ||
+        ui_app_open_menu_bar(&g_app, &g_ctx, workbench_on_ready, NULL) != 0)
         return 1;
 
     /* "WasmOS" system menu */
@@ -1165,7 +1473,7 @@ int main(int argc, char** argv) {
     const int32_t CLOCK_WAKES = 4;    /* ~1 s clock refresh */
     const int32_t REFRESH_WAKES = 40; /* ~10 s app-list refresh */
     int32_t sel = wasmos_ipc_select_create();
-    if (sel < 0 || wasmos_ipc_select_add(sel, g_ctx.event_endpoint) != 0) {
+    if (sel < 0 || wasmos_ipc_select_add(sel, g_app.endpoint) != 0) {
         ui_destroy(&g_ctx);
         /* TODO(#533): a bare status, like the ui_open_menu_bar failure above. */
         return 1;
@@ -1175,8 +1483,8 @@ int main(int argc, char** argv) {
 
     while (!g_ctx.close_requested) {
         (void)wasmos_ipc_select_wait_timeout(sel, WORKBENCH_TICK_MS);
-        /* The bar's own loop: compositor events and libui's replies. */
-        (void)wasmos_sys_event_loop_drain(ui_loop(&g_ctx), 64);
+        /* The app's loop: both windows' compositor events and libui's replies. */
+        (void)wasmos_sys_event_loop_drain(ui_app_loop(&g_app), 64);
 
         (void)wasmos_sys_event_loop_poll(&g_rtc_loop, 4);
         if (g_svc_endpoint >= 0)
@@ -1194,7 +1502,8 @@ int main(int argc, char** argv) {
         }
 
         applications_tick();
-        ui_loop_drain(&g_ctx);
+        prompt_tick();
+        (void)ui_app_pump(&g_app);
     }
 
     /* The compositor or the font service ended under workbench: its

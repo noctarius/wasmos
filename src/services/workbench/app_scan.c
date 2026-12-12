@@ -315,10 +315,21 @@ static void close_package(app_scan_t* s) {
 static void package_read(app_scan_t* s) {
     wasmos_wap_info_t info;
     if (wasmos_wap_read_header(s->prefix, s->prefix_len, &info) == WASMOS_ERR_NONE &&
-        info.asset_count > 0 && s->prefix_len >= info.asset_offset + info.asset_size)
+        info.asset_count > 0 && s->prefix_len >= info.asset_offset + info.asset_size) {
+        const uint32_t first = s->catalog.count;
         /* A malformed package is skipped like an unreadable one. */
         (void)app_catalog_add_package(
             &s->catalog, s->file, s->prefix + info.asset_offset, info.asset_size, info.asset_count);
+        /* The capability records precede the asset table, so the prefix holds
+         * them: what the workbench decides a launch by (#557). */
+        uint32_t mask = 0;
+        const int known =
+            wasmos_wap_cap_mask(s->prefix, s->prefix_len, &mask, NULL) == WASMOS_ERR_NONE;
+        for (uint32_t i = first; i < s->catalog.count; ++i) {
+            s->catalog.items[i].cap_mask = mask;
+            s->catalog.items[i].caps_known = (uint8_t)known;
+        }
+    }
     close_package(s);
 }
 

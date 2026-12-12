@@ -3014,16 +3014,15 @@ static inline int32_t ui_app_init(ui_app_t* app, int32_t proc_endpoint) {
     return 0;
 }
 
-/* ui_open_with_flags() for a window of `app`: it runs on the app's loop and
- * endpoint, its events are told from the app's other windows by the window id
- * each names, and it waits for the app's lookups of the gfx and font services
- * rather than making its own. Close it with ui_destroy(); the app goes on.
- * Returns 0, or -1 when the context could not be set up. */
-static inline int32_t ui_app_open(ui_app_t* app, ui_context_t* ctx, int32_t width, int32_t height,
-                                  uint32_t flags, ui_ready_cb_t on_ready, void* user) {
-    if (!app || !ctx || width <= 0 || height <= 0 || app->endpoint < 0)
-        return -1;
-    if (ui_ctx_setup(ctx, app->proc_endpoint, width, height, 0, flags, on_ready, user) != 0)
+/* Open a window of `app` (ui_app_open, ui_app_open_menu_bar): it runs on the
+ * app's loop and endpoint, its events are told from the app's other windows by
+ * the window id each names, and it waits for the app's lookups of the gfx and
+ * font services rather than making its own. Close it with ui_destroy(); the
+ * app goes on. Returns 0, or -1 when the context could not be set up. */
+static inline int32_t ui_app_open_common(ui_app_t* app, ui_context_t* ctx, int32_t width,
+                                         int32_t height, int32_t menu_bar, uint32_t flags,
+                                         ui_ready_cb_t on_ready, void* user) {
+    if (ui_ctx_setup(ctx, app->proc_endpoint, width, height, menu_bar, flags, on_ready, user) != 0)
         return -1;
     ctx->app = app;
     ctx->event_endpoint = app->endpoint;
@@ -3033,6 +3032,22 @@ static inline int32_t ui_app_open(ui_app_t* app, ui_context_t* ctx, int32_t widt
     app->windows = ctx;
     ui_app_services_ready(app);
     return 0;
+}
+
+static inline int32_t ui_app_open(ui_app_t* app, ui_context_t* ctx, int32_t width, int32_t height,
+                                  uint32_t flags, ui_ready_cb_t on_ready, void* user) {
+    if (!app || !ctx || width <= 0 || height <= 0 || app->endpoint < 0)
+        return -1;
+    return ui_app_open_common(app, ctx, width, height, 0, flags, on_ready, user);
+}
+
+/* ui_open_menu_bar() for a window of `app`: the system menu bar beside the
+ * app's other windows (the workbench's bar and its launch confirmation). */
+static inline int32_t ui_app_open_menu_bar(ui_app_t* app, ui_context_t* ctx, ui_ready_cb_t on_ready,
+                                           void* user) {
+    if (!app || !ctx || app->endpoint < 0)
+        return -1;
+    return ui_app_open_common(app, ctx, 0, 28, 1, 0, on_ready, user);
 }
 
 /* The app's loop: where an app registers its own handlers and sends its own

@@ -466,6 +466,8 @@ enum {
     WASMOS_ERR_WORKBENCH_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 1), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it */
     WASMOS_ERR_WORKBENCH_UNKNOWN_APP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 2), /* no Applications menu entry has that name */
     WASMOS_ERR_WORKBENCH_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 3), /* the search path has not been scanned yet; retry once it has (retryable) */
+    WASMOS_ERR_WORKBENCH_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 4), /* the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started */
+    WASMOS_ERR_WORKBENCH_BAD_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 5), /* the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -938,6 +940,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "workbench.BAD_REQUEST";
     case WASMOS_ERR_WORKBENCH_UNKNOWN_APP: return "workbench.UNKNOWN_APP";
     case WASMOS_ERR_WORKBENCH_NOT_READY: return "workbench.NOT_READY";
+    case WASMOS_ERR_WORKBENCH_CANCELLED: return "workbench.CANCELLED";
+    case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "workbench.BAD_PACKAGE";
     default: return "unknown";
     }
 }
@@ -1333,6 +1337,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
     case WASMOS_ERR_WORKBENCH_UNKNOWN_APP: return "no Applications menu entry has that name";
     case WASMOS_ERR_WORKBENCH_NOT_READY: return "the search path has not been scanned yet; retry once it has (retryable)";
+    case WASMOS_ERR_WORKBENCH_CANCELLED: return "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started";
+    case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse";
     default: return "unknown error";
     }
 }

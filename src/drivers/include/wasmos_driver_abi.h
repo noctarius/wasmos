@@ -1041,16 +1041,23 @@ typedef struct __attribute__((packed)) {
  * wasmos_workbench_request_t in a region of a transfer buffer the CLIENT owns
  * and lends READ|WRITE; every offset counts from the region's start. */
 #define WASMOS_WORKBENCH_NAME "workbench"
-#define WASMOS_WORKBENCH_VERSION 1u
+#define WASMOS_WORKBENCH_VERSION 2u
+
+/* LAUNCH: name_off/name_len is the absolute path of a package rather than the
+ * name of a menu entry. */
+#define WASMOS_WORKBENCH_LAUNCH_PATH 0x1u
 
 typedef struct __attribute__((packed)) {
     uint16_t version;    /* WASMOS_WORKBENCH_VERSION */
     uint16_t bytes;      /* sizeof(wasmos_workbench_request_t) */
-    uint32_t name_off;   /* LAUNCH: the entry's name, UTF-8, not NUL-terminated */
-    uint32_t name_len;   /* LIST: 0 */
+    uint32_t name_off;   /* LAUNCH: the entry's name, or with WASMOS_WORKBENCH_LAUNCH_PATH */
+    uint32_t name_len;   /*   the package's absolute path; UTF-8, not NUL-terminated. LIST: 0 */
     uint32_t cursor;     /* LIST: the first entry to write, 0 to start */
     uint32_t result_off; /* LIST: where the lines go */
     uint32_t result_cap; /* LIST: how many bytes they may take */
+    uint32_t flags;      /* LAUNCH: WASMOS_WORKBENCH_LAUNCH_*; LIST: 0 */
+    uint32_t args_off;   /* LAUNCH by path: an argument list (each argument NUL- */
+    uint32_t args_len;   /*   terminated, args_len bytes in all; 0 for none) */
 } wasmos_workbench_request_t;
 
 /* Sample formats a stream descriptor names. Little-endian, interleaved. */

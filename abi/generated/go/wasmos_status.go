@@ -453,6 +453,8 @@ const (
 	WASMOS_ERR_WORKBENCH_BAD_REQUEST int32 = -0x00240001 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
 	WASMOS_ERR_WORKBENCH_UNKNOWN_APP int32 = -0x00240002 // no Applications menu entry has that name
 	WASMOS_ERR_WORKBENCH_NOT_READY int32 = -0x00240003 // the search path has not been scanned yet; retry once it has (retryable)
+	WASMOS_ERR_WORKBENCH_CANCELLED int32 = -0x00240004 // the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started
+	WASMOS_ERR_WORKBENCH_BAD_PACKAGE int32 = -0x00240005 // the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1354,6 +1356,10 @@ func WasmosStrerror(c int32) string {
 		return "no Applications menu entry has that name"
 	case WASMOS_ERR_WORKBENCH_NOT_READY:
 		return "the search path has not been scanned yet; retry once it has (retryable)"
+	case WASMOS_ERR_WORKBENCH_CANCELLED:
+		return "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started"
+	case WASMOS_ERR_WORKBENCH_BAD_PACKAGE:
+		return "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse"
 	default:
 		return "unknown error"
 	}

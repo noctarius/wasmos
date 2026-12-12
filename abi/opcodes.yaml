@@ -2115,10 +2115,15 @@ subsystems:
         kind: req
         doc: |
           Start the application whose menu entry is named by the descriptor's
-          name_off/name_len, as selecting it in the menu does, with its
-          launcher's arguments. Same buffer shape as WORKBENCH_IPC_LIST_REQ. A
-          deferred reply once the process manager has answered:
-          WORKBENCH_IPC_RESP with arg1 = the new process's pid, or
-          WORKBENCH_IPC_ERROR with the process manager's code.
+          name_off/name_len, with its launcher's arguments, or with
+          WASMOS_WORKBENCH_LAUNCH_PATH in flags the package at that absolute
+          path, with the descriptor's argument list. Same buffer shape as
+          WORKBENCH_IPC_LIST_REQ. The workbench starts it at once when the
+          package declares nothing beyond ipc.basic and dma.buffer, or the
+          requester holds spawn.grant or every capability it declares;
+          otherwise it asks the user in a system-modal window first. A
+          deferred reply: WORKBENCH_IPC_RESP with arg1 = the new process's pid,
+          or WORKBENCH_IPC_ERROR with WASMOS_ERR_WORKBENCH_CANCELLED (the user
+          declined), _BAD_PACKAGE, or the process manager's code.
       - { symbol: WORKBENCH_IPC_RESP, value: 0x1780, kind: resp, doc: "arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; LAUNCH: arg1 = pid." }
       - { symbol: WORKBENCH_IPC_ERROR, value: 0x17ff, kind: error, doc: "arg0 = packed code (WASMOS_ERR_WORKBENCH_* or the process manager's)." }

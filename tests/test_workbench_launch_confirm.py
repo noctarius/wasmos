@@ -1,0 +1,134 @@
+"""The workbench starts a privileged package for another process only once the
+user says so (#557).
+
+The workbench holds the console user's capabilities (svc.control,
+keyring.admin, fs.inspect, system.control) so it can start the terminal from
+its menu. A process asking it to start a package (WORKBENCH_IPC_LAUNCH_REQ)
+could otherwise borrow that authority: /boot/apps/launch_request
+(examples/c/launch_request) holds ipc.basic only, and asks for
+
+  launch_probe.wap  declares nothing beyond ipc.basic: started at once, no
+                    question asked;
+  terminal.wap      declares the shell's capabilities, which the requester
+                    does not hold: the workbench asks in a system-modal window
+                    ("[workbench] asking: ..."), and nothing starts until the
+                    answer. Esc cancels: nothing started, the requester is
+                    answered WORKBENCH.CANCELLED, the modal state lifts. Enter
+                    starts it, and the requester gets the pid.
+
+Regression: #557 -- any process could have the workbench start the terminal,
+with the console user's authority, without the user's say.
+"""
+
+import os
+import sys
+import time
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, await_desktop_apps, default_config
+
+TERMINAL = "/boot/system/utils/terminal.wap"
+
+
+class WorkbenchLaunchConfirmTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cfg = default_config()
+        # Windows need the compositor to own a framebuffer: -nographic would
+        # remove the display device.
+        cfg.nographic = False
+        cfg.display = "none"
+        cfg.enable_monitor = True
+        cls.session = QemuSession(cfg, timeout_s=240, echo=True)
+        cls.session.start()
+        cls.session.require_prompt(timeout_s=180)
+        await_desktop_apps(cls.session)
+        if not cls.session.await_output(b"[workbench] applications:", timeout_s=120):
+            raise RuntimeError(f"the workbench never scanned\n{cls.session.tail()}")
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def expect(self, start, needle, what):
+        if not self.session.expect_from(start, needle, timeout_s=60):
+            self.fail(
+                f"{what}: {needle!r} never arrived\n--- tail ---\n{self.session.tail()}\n"
+            )
+
+    def ask_for_terminal(self):
+        start = self.session.send_command(f"spawn /boot/apps/launch_request {TERMINAL}")
+        self.expect(
+            start,
+            b"[workbench] asking: launch-request wants to start terminal.wap",
+            "the workbench did not ask",
+        )
+        self.expect(
+            start, b"[gfx] system modal window", "the question is not system-modal"
+        )
+        # The window's first frame: the keys reach it once it is up.
+        time.sleep(2)
+        return start
+
+    def test_1_an_unprivileged_package_starts_at_once(self):
+        start = self.session.send_command(
+            "spawn /boot/apps/launch_request /boot/apps/launch_probe.wap"
+        )
+        self.expect(
+            start, b"[test] launch_request pid=", "launch_probe was not started"
+        )
+        self.expect(start, b"[test] launch_probe argv=", "launch_probe never ran")
+        self.assertNotIn(
+            b"[workbench] asking",
+            bytes(self.session.buf[start:]),
+            "a package declaring nothing beyond ipc.basic was asked about",
+        )
+
+    def test_2_the_user_declines(self):
+        start = self.ask_for_terminal()
+        self.assertNotIn(
+            b"[workbench] launch terminal.wap",
+            bytes(self.session.buf[start:]),
+            "the terminal was started before the user answered",
+        )
+        self.session.monitor.hmp("sendkey esc")
+        self.expect(start, b"[workbench] cancelled terminal.wap", "Esc did not cancel")
+        self.expect(
+            start, b"[test] launch_request status=", "the requester got no answer"
+        )
+        self.expect(
+            start, b"[gfx] system modal lifted", "the modal state outlived the question"
+        )
+        tail = bytes(self.session.buf[start:])
+        self.assertNotIn(
+            b"[test] launch_request pid=", tail, "a declined launch started"
+        )
+        self.assertNotIn(
+            b"[workbench] launch terminal.wap: ",
+            tail.replace(b"[workbench] launch terminal.wap: -", b""),
+            "a declined launch started",
+        )
+
+    def test_3_the_user_starts_it(self):
+        start = self.ask_for_terminal()
+        self.session.monitor.hmp("sendkey ret")
+        self.expect(
+            start, b"[workbench] confirmed terminal.wap", "Enter did not start it"
+        )
+        self.expect(start, b"[test] launch_request pid=", "the requester got no pid")
+        self.expect(
+            start, b"[gfx] system modal lifted", "the modal state outlived the question"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

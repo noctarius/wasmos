@@ -18,6 +18,7 @@ SIMPLE = [
     "inv_forge",
     "irq_route_allow",
     "irq_route_deny",
+    "launch_request",
     "linmem_hold",
     "linmem_host_write",
     "native_call_min",

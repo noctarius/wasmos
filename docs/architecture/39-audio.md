@@ -1,9 +1,9 @@
 ## Audio: PCM Playback Service and Sound Drivers
 
 > **Documentation status: Implemented in part.** The audio service, the
-> client bindings, `play`, the virtio-snd and AC'97 drivers and the midi
-> service are implemented; the Intel HDA driver, capture and the decoders are
-> proposed. Work is tracked by the issues
+> client bindings, `play` and its decoders, the virtio-snd and AC'97 drivers,
+> the midi service and the media player are implemented; the Intel HDA driver
+> (#452) and capture (#454) are proposed. Work is tracked by the issues
 > labelled `area:audio`.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, class
@@ -37,8 +37,8 @@ Cards, in implementation order:
   mixing and format conversion, per-stream and master software volumes,
   position and latency queries, card hot-restart (a driver that ends and is
   restarted by its supervisor).
-- **Later:** capture (the same shape with the data direction reversed), more
-  than one output device at once.
+- **Later:** capture (the same shape with the data direction reversed, #454),
+  choosing among several output devices (#570), a mixer CLI (#568).
 - **Not in scope:** compressed formats and synthesis in the service (both
   happen above it, see "Music"), hardware mixing, ISA sound cards
   (SB16 needs an 8237 ISA-DMA mediator and boundary-constrained buffers below
@@ -278,7 +278,7 @@ adds them all to one renderer.
   client stream open, discards the device ring and opens a fresh device
   stream on the next `pcm` instance. Clients see a gap (underruns), not an
   error. The old driver's window on the device ring is detached by the kernel
-  when its borrow is revoked.
+  when its borrow is revoked. (No test covers this yet: #569.)
 
 ---
 - **Device stream lifecycle.** The service opens the device stream (ring,
@@ -351,10 +351,11 @@ registers `pcm` only once its card can move data.
   card that cannot move data. Reset and unmute go through NAM; PCM-out gain
   `0x0808` is 0 dB (QEMU models that field as linear attenuation and records
   the stream at 0.74 of its level).
-- **Intel HDA** resets the controller (GCTL.CRST), finds codecs in STATESTS,
-  and drives CORB/RIRB to walk from the audio function group to a DAC and an
-  output pin. It programs one output stream descriptor with its own BDL, and
-  the stream's BCIS interrupt is the period event.
+- **Intel HDA** (planned, #452; not in the tree yet) is to reset the controller
+  (GCTL.CRST), find codecs in STATESTS, and drive CORB/RIRB to walk from the
+  audio function group to a DAC and an output pin. It programs one output
+  stream descriptor with its own BDL, and the stream's BCIS interrupt is the
+  period event.
 
 A driver sets the card's own mixer to unity gain; volume is the service's.
 

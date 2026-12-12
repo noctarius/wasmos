@@ -527,6 +527,9 @@ fn mixAhead() void {
         if (c.drained) {
             dropClient(c);
         } else if (c.took > 0) {
+            // TODO(#502): sent every period the client's ring was drawn from,
+            // so a client slower than real time keeps its endpoint full and
+            // its own requests are refused IPC_ERR_FULL.
             _ = driver.send(c.owner, endpoint(), op.AUDIO_IPC_SPACE, 0, c.id, 0, 0, 0);
         }
     }

@@ -136,7 +136,7 @@ stage=${wasm%.wasm}.zigstage
 rm -rf "$stage"
 mkdir -p "$stage"
 cp "$source" "$stage/$name.zig"
-cp "$zigdir/wasmos.zig" "$zigdir/coroutine.zig" "$stage/"
+cp "$zigdir/wasmos.zig" "$zigdir/coroutine.zig" "$zigdir/wasmos_io.zig" "$stage/"
 # Extra .zig files are staged flat like the shims; extra .c files are handed to
 # zig build-exe after a -cflags block, which is how Zig compiles C alongside Zig.
 # The include path is the sysroot: a Zig app that links the coroutine or libui shims

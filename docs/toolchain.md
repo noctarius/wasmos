@@ -219,12 +219,29 @@ conveniences:
   a size guard* below for what that check does and does not mean.
 - **The runtime shims are staged, not passed.** Zig resolves
   `@import("wasmos.zig")` beside the importing file, so the driver copies the app
-  and `share/wasmos/zig/{wasmos,coroutine}.zig` into one directory and compiles
-  there. That is why the shims live under `share/` rather than in the sysroot:
+  and `share/wasmos/zig/{wasmos,coroutine,wasmos_io}.zig` into one directory and
+  compiles there. That is why the shims live under `share/` rather than in the sysroot:
   they are source compiled with the app, not headers or archives.
 
 A Zig guest's `main` returns `u8`, not `void` — the shim's `wasmos_main` export
 casts it to the process exit status.
+
+`std.log`, `std.debug.print` and panic messages need an OS layer, which std does
+not have on `*-freestanding`. `wasmos_io.zig` is WASMOS's `std.Io`, and std reads
+it only from declarations in the ROOT source file:
+
+```zig
+const wasmos_io = @import("wasmos_io.zig");
+pub const std_options = wasmos_io.guest.std_options;
+pub const std_options_debug_io = wasmos_io.guest.io;
+pub const panic = wasmos_io.guest.panic;
+```
+
+Without them, `std.log` has nowhere to write and a panic traps without a message.
+`std.log.scoped(.name).info(...)` prints `[name] text` as one console write, so
+a line of up to 255 bytes is never cut by another process's output. The other
+levels add `warning:`, `error:` or `debug:`. The console is the only file; every
+other `std.Io` operation returns that operation's `std.Io.failing` error.
 
 Additional `.zig` files passed on the command line are staged alongside. Extra C
 sources (the coroutine and libui shims that `examples/zig/calculator` links) are

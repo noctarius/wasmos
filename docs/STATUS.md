@@ -925,8 +925,14 @@ linked feature documents for rationale and rollout plans.
   build-time `zig translate-c` step (`translate_c` / `native_libsys_modules` in
   `scripts/buildgen/wasmos_rules.py`) that translates one umbrella header per
   module for that module's own target, so host tests and guest objects each get
-  layouts for the target they run on. Zig guests still see no OS layer in std
-  (`*-freestanding`); a WASMOS `std.Io` implementation is #563.
+  layouts for the target they run on. Zig guests build for `*-freestanding`,
+  where std has no OS layer; `src/libc/zig/wasmos_io.zig` is WASMOS's `std.Io`
+  (#563). A guest that declares its `std_options`, `std_options_debug_io` and
+  `panic` from it gets `std.log` (one line per console write, `[scope] text`),
+  `std.debug.print`, a console `std.Io.Writer` and a panic that prints
+  `panic: <msg>` before it traps. Everything else is `std.Io.failing`'s error,
+  never a trap. volume-manager is the first user; the other `driver.Line` users
+  are #573, native ring-3 services #574, and clock and files are still #563.
 - **There is no "ring-3 isolation" configuration.** The only ring-3 Kconfig
   options are `WASMOS_RING3_SMOKE` and `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE`,
   both test probes and both `=n` in the shipped defconfigs. Ring 3 is entered

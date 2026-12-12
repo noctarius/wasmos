@@ -15,8 +15,11 @@ static wasmos_ipc_message_t g_sent;
 static wasmos_ipc_message_t g_queued;
 static int g_armed;
 
+/* The armed message comes from the endpoint the last request went to, as a
+ * real reply does: a loop resolves an intent only from that endpoint. */
 void stub_ipc_queue(int32_t type, int32_t request_id, int32_t arg0) {
-    g_queued = (wasmos_ipc_message_t){.type = type, .request_id = request_id, .arg0 = arg0};
+    g_queued = (wasmos_ipc_message_t){
+        .type = type, .request_id = request_id, .arg0 = arg0, .source = g_sent.destination};
     g_armed = 1;
 }
 int32_t stub_ipc_sent_type(void) {

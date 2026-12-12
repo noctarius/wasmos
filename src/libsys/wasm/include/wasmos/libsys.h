@@ -51,8 +51,13 @@ typedef struct {
 } wasmos_sys_handler_t;
 
 /* Caller-owned reactor state for one receive endpoint. A delivered message is
- * matched against the intent table by request_id first, then against the
- * handler table by type, and otherwise goes to the default handler.
+ * matched against the intent table first -- by request_id AND by its source
+ * being the endpoint that intent's request was sent to -- then against the
+ * handler table by type, and otherwise goes to the default handler. Matching
+ * the source matters because request ids are only unique per sender: another
+ * peer's request that happens to carry the same id (its own counter, a fixed
+ * id) is a message for a handler, never the answer this loop is waiting for
+ * (#554).
  * next_request_id is a per-loop counter handed out by intent_send().
  *
  * poll_timeout_ms and on_timeout are how a reactor gets a clock. Without them a
@@ -85,6 +90,10 @@ typedef struct {
     int32_t poll_timeout_ms; /* 0 = park until a message arrives */
     void (*on_timeout)(void* user);
     void* timeout_user;
+    /* The endpoint each intent's request was sent to, which its reply must come
+     * from; parallel to `intents` and appended after the fields above so the
+     * mirrored layouts only grow at the end. */
+    int32_t intent_destination[WASMOS_SYS_INTENT_MAX];
 } wasmos_sys_event_loop_t;
 
 /* Caller-owned bridge between one non-blocking IPC intent and a local future.
@@ -255,6 +264,7 @@ static inline void wasmos_sys_event_loop_init(wasmos_sys_event_loop_t* loop,
         loop->intents[i].request_id = 0;
         loop->intents[i].on_resolve = 0;
         loop->intents[i].user = 0;
+        loop->intent_destination[i] = -1;
     }
     for (int32_t i = 0; i < WASMOS_SYS_HANDLER_MAX; ++i) {
         loop->handlers[i].in_use = 0;
@@ -310,7 +320,8 @@ static inline int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, i
 }
 
 /* Send a request and register `on_resolve` for the reply that carries the
- * allocated request_id, which is reported through out_request_id (optional).
+ * allocated request_id and comes from `destination_endpoint`; the id is
+ * reported through out_request_id (optional).
  * Non-blocking: the reply is delivered from wasmos_sys_event_loop_poll().
  * Returns 0 on success, or -1 for a NULL loop/callback, an exhausted intent
  * table, or a failed send - in which case the slot is released and no callback
@@ -332,6 +343,7 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
             loop->intents[i].request_id = request_id;
             loop->intents[i].on_resolve = on_resolve;
             loop->intents[i].user = user;
+            loop->intent_destination[i] = destination_endpoint;
             if (wasmos_ipc_send(destination_endpoint,
                                 source_endpoint,
                                 type,
@@ -379,6 +391,7 @@ static inline int32_t wasmos_sys_intent_send_with_request_id(
             loop->intents[i].request_id = request_id;
             loop->intents[i].on_resolve = on_resolve;
             loop->intents[i].user = user;
+            loop->intent_destination[i] = destination_endpoint;
             if (wasmos_ipc_send(destination_endpoint,
                                 source_endpoint,
                                 type,
@@ -660,9 +673,9 @@ int32_t wasmos_sys_wasm_fs_operation_finish(wasmos_sys_wasm_fs_operation_t* oper
 /* Deliver one received message: a WASMOS_IPC_HEALTH_REQ liveness probe is
  * answered here, with WASMOS_IPC_HEALTH_RESP from the loop's endpoint, and
  * reaches no intent or handler (the answer means this loop is turning). Every
- * other message goes to the intent waiting for its request_id, else the handler
- * for its type, else the default handler; a message matching none of those is
- * dropped. */
+ * other message goes to the intent waiting for its request_id from its source,
+ * else the handler for its type, else the default handler; a message matching
+ * none of those is dropped. */
 static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
                                                   const wasmos_ipc_message_t* msg) {
     /* Before the intents: a probe's request_id is the prober's and may equal
@@ -679,7 +692,8 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
         return;
     }
     for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
-        if (loop->intents[j].in_use && loop->intents[j].request_id == msg->request_id) {
+        if (loop->intents[j].in_use && loop->intents[j].request_id == msg->request_id &&
+            (int32_t)msg->source == loop->intent_destination[j]) {
             void (*cb)(void* user, const wasmos_ipc_message_t* msg) = loop->intents[j].on_resolve;
             void* cb_user = loop->intents[j].user;
             loop->intents[j].in_use = 0;

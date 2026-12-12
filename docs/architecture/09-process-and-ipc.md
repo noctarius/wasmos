@@ -901,8 +901,12 @@ typedef struct {
 and calls `wasmos_ipc_select_add(select_id, receiver_endpoint)`.
 
 **Intent** (`wasmos_sys_intent_t`): a pending outgoing request tracked by
-`request_id`.  When a reply arrives with a matching `request_id`, the intent's
-`on_resolve` callback fires.
+`request_id` and by the endpoint it was sent to. When a reply arrives with a
+matching `request_id` FROM that endpoint, the intent's `on_resolve` callback
+fires. Request ids are unique per sender only, so a message from another peer
+with the same id goes to the handlers (#554). The rule assumes a peer does not
+send its own request to the requester's loop endpoint with an id that collides
+with an answer it owes; no service in the tree does.
 
 **Handler** (`wasmos_sys_handler_t`): a registered callback for a specific
 incoming `msg_type`.
@@ -914,7 +918,7 @@ incoming `msg_type`.
 1. `wasmos_ipc_drain(receiver_endpoint)` — non-blocking drain attempt.
 2. If empty and `budget > 0`: `wasmos_ipc_select_wait(select_id)` — blocks
    until the endpoint has a message (no busy-polling).
-3. Check intents by `request_id` first (reply correlation).
+3. Check intents by `request_id` and source first (reply correlation).
 4. If no intent matches, check handlers by `msg_type`.
 5. If no handler matches, call the default handler.
 

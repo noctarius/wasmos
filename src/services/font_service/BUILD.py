@@ -1,7 +1,8 @@
 """font_service: native ring-3 Zig TTF service (static ELF for the target architecture)."""
 
 import openlibm_sources
-from wasmos_rules import install, native, zig_object
+from toolchains import arch
+from wasmos_rules import install, native, native_libsys_modules, translate_c, zig_object
 
 CFLAGS = [
     "-ffreestanding",
@@ -19,25 +20,34 @@ def build(b):
     drivers_inc, libc_inc = root / "src/drivers/include", root / "src/libc/include"
     libsys = root / "src/libsys/native"
     stb = root / "libs/stb"
+    target = arch(b.cfg).zig_target
+    font_c = translate_c(
+        b,
+        "font_service_c.zig",
+        b.src("font_service_imports.h"),
+        [root, stb, b.dir, drivers_inc, libc_inc, libsys / "include"],
+        target,
+        implicit=[
+            *b.glob("*.h"),
+            *b.glob("*.h", root=drivers_inc),
+            *b.glob("wasmos/*.h", root=libc_inc),
+            libc_inc / "fcntl.h",
+            # Reached through wasmos_driver_abi.h.
+            *b.glob("*.h", root=root / "abi/generated/c"),
+            stb / "stb_truetype.h",
+        ],
+    )
     zig = zig_object(
         b,
         "font_service_zig.o",
         b.src("font_service.zig"),
-        includes=[root, stb, b.dir, drivers_inc, libc_inc, libsys / "include"],
+        includes=[],
         modules={
-            "libsys": (libsys / "zig/libsys.zig", [drivers_inc, libsys / "include"])
+            **native_libsys_modules(b, "font_service", target),
+            "font_c": (font_c, []),
         },
-        implicit=[
-            *b.glob("*.zig"),
-            *b.glob("*.h"),
-            *b.glob("zig/*.zig", root=libsys),
-            *b.glob("*.h", root=drivers_inc),
-            *b.glob("wasmos/*.h", root=libc_inc),
-            # Reached through wasmos_driver_abi.h and libsys/zig/c_abi.zig.
-            *b.glob("*.h", root=root / "abi/generated/c"),
-            *b.glob("include/wasmos/*.h", root=libsys),
-            stb / "stb_truetype.h",
-        ],
+        root_deps=["libsys", "font_c"],
+        implicit=[*b.glob("*.zig"), *b.glob("zig/*.zig", root=libsys)],
     )
     tc = b.toolchain("native")
     objs = [zig]

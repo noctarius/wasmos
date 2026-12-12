@@ -2590,6 +2590,13 @@ static void cli_phase_wait_ipc_step(void) {
              * the user typed. */
             reason = "imports a host call this kernel does not provide";
             break;
+        case WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE:
+            /* The kernel log names the capability and why it was refused. */
+            reason = "declares a capability it cannot be given here (see the kernel log)";
+            break;
+        case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED:
+            reason = "pinned to a terminal slot this shell does not own";
+            break;
         default:
             break;
         }

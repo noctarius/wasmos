@@ -55,7 +55,9 @@ static int fake_ipc_send(uint32_t sender_context_id, uint32_t endpoint,
 }
 
 /* driver_api ipc_recv convention: 0 delivered a message, 1 means the endpoint is
- * empty, and any other value is an error the poll loop reports as -1. */
+ * empty, and any other value is an error the poll loop reports as -1. A scripted
+ * message that names no source comes from the endpoint the last request went
+ * to, as a real reply does (a loop resolves an intent only from there). */
 static int fake_ipc_recv(uint32_t receiver_context_id, uint32_t endpoint,
                          nd_ipc_message_t* out_message) {
     (void)receiver_context_id;
@@ -64,6 +66,9 @@ static int fake_ipc_recv(uint32_t receiver_context_id, uint32_t endpoint,
         return empty_is_error ? -5 : 1;
     }
     *out_message = queued_reply;
+    if (out_message->source == 0u) {
+        out_message->source = sent_message.destination;
+    }
     reply_queued = 0u;
     return 0;
 }
@@ -286,6 +291,60 @@ static int test_a_call_whose_server_hangs_up_ends(void) {
     return rc == WASMOS_PEER_GONE ? 0 : __LINE__;
 }
 
+static int g_foreign_handled;
+static void on_foreign(void* user, const nd_ipc_message_t* msg) {
+    (void)user;
+    if (msg->arg0 == 0x55u)
+        g_foreign_handled++;
+}
+
+/* Regression: #554 -- a reply was matched by request id alone, so another
+ * peer's message that happened to carry the same id resolved the pending
+ * request (in the guest loops, the vt's SUBSCRIBE was taken as a serial
+ * driver's registration reply). The native loop is its own implementation of
+ * the same match and must hold the same rule. */
+static int test_another_peers_id_is_not_the_reply(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    wasmos_sys_native_ipc_future_t operation;
+    wasmos_future_t* future;
+    uint32_t request_id = 0u;
+    int32_t status = -1;
+    uintptr_t value = 0u;
+
+    reset_transport();
+    g_foreign_handled = 0;
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = fake_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    if (wasmos_sys_native_event_register(&loop, 0x502u, on_foreign, NULL) != 0) {
+        return __LINE__;
+    }
+    wasmos_sys_native_ipc_future_init(&operation, NULL, NULL);
+    future = wasmos_sys_native_ipc_future_send(
+        &loop, &operation, 44u, 55u, 0x123u, 0u, 0u, 0u, 0u, &request_id);
+    if (!future || request_id != 1u) {
+        return __LINE__;
+    }
+    /* A third endpoint's request with the same id arrives first. */
+    queued_reply = (nd_ipc_message_t){
+        .type = 0x502u, .source = 66u, .destination = 55u, .request_id = request_id, .arg0 = 0x55u};
+    reply_queued = 1u;
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 || g_foreign_handled != 1 ||
+        !operation.active || wasmos_future_poll(future, &status, &value)) {
+        return __LINE__; /* it went to its type's handler; the request is still pending */
+    }
+    queued_reply = (nd_ipc_message_t){
+        .type = 0x280u, .source = 44u, .destination = 55u, .request_id = request_id, .arg0 = 7u};
+    reply_queued = 1u;
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 || operation.active ||
+        !wasmos_future_poll(future, &status, &value) || status != 0 || operation.reply.arg0 != 7u) {
+        return __LINE__; /* the real reply resolves it */
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -295,6 +354,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_service_root_runtime),
         WASMOS_TEST_CASE(test_a_health_probe_is_answered_by_the_loop),
         WASMOS_TEST_CASE(test_a_call_whose_server_hangs_up_ends),
+        WASMOS_TEST_CASE(test_another_peers_id_is_not_the_reply),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

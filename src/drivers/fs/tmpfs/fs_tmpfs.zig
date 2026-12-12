@@ -233,19 +233,19 @@ fn wasmChunk() ?*store.BlockChunk {
 
 /// Path scratch, static rather than stack: a Zig WASM module here runs on an
 /// 8 KiB shadow stack, so a per-request buffer of this size belongs in .bss.
-var g_path: [PATH_MAX]u8 = [_]u8{0} ** PATH_MAX;
-var g_path2: [PATH_MAX]u8 = [_]u8{0} ** PATH_MAX;
+var g_path: [PATH_MAX]u8 = @splat(0);
+var g_path2: [PATH_MAX]u8 = @splat(0);
 /// One block's worth of staging for a read or a write, for the same reason.
-var g_stage: [BLOCK]u8 = [_]u8{0} ** BLOCK;
+var g_stage: [BLOCK]u8 = @splat(0);
 
 var g_proc_endpoint: i32 = -1;
 
 /// This instance's mount path, and the concrete service name derived from it.
 /// Both are settled in `prepare` and never change: a mount is decided by whoever
 /// spawned this process, not by anything it can observe later.
-var g_mount: [MOUNT_MAX]u8 = [_]u8{0} ** MOUNT_MAX;
+var g_mount: [MOUNT_MAX]u8 = @splat(0);
 var g_mount_len: usize = 0;
-var g_service_name: [SVC_NAME_MAX]u8 = [_]u8{0} ** SVC_NAME_MAX;
+var g_service_name: [SVC_NAME_MAX]u8 = @splat(0);
 var g_service_name_len: usize = 0;
 
 fn mountPath() []const u8 {

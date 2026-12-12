@@ -305,14 +305,63 @@ def native(b, name, objs, entry, manifest=None, image_base=None, elf=None):
     return pack(b, name, elf, manifest, aot=False)
 
 
-def zig_object(b, out, root, includes, modules, implicit=()):
+def translate_c(b, out, header, includes, target, implicit=()):
+    """Translate a C header into a Zig module with `zig translate-c`.
+
+    This is the build-time form of what `@cImport` did inside the compiler
+    (removed in Zig 0.17): declarations come from the real header, so a struct
+    layout cannot drift from the C side. The output depends on `target` (type
+    sizes, alignment), so a host test and a guest object each translate their
+    own copy. Zig emits no depfile, so `implicit` lists the headers the
+    translation reads beyond `header`."""
+    argv = [b.tools["zig"], "translate-c", "-target", target]
+    argv += [x for d in includes for x in ("-I", str(d))] + [str(header)]
+    b.command(
+        [out],
+        argv,
+        inputs=[header],
+        implicit=implicit,
+        description=f"TRANSLATE-C {out}",
+        stdout=out,
+    )
+    return out
+
+
+def native_libsys_modules(b, stem, target):
+    """The `libsys` module of a native Zig service and the `libsys_c` module it
+    imports (src/libsys/native/zig/c_abi.h translated for `target`), as entries
+    for `zig_object`'s `modules`. `stem` names the translated file."""
+    root = b.root
+    libsys = root / "src/libsys/native"
+    drivers_inc = root / "src/drivers/include"
+    includes = [drivers_inc, libsys / "include"]
+    c_zig = translate_c(
+        b,
+        f"{stem}_libsys_c.zig",
+        libsys / "zig/c_abi.h",
+        includes,
+        target,
+        implicit=[
+            *b.glob("*.h", root=drivers_inc),
+            *b.glob("include/wasmos/*.h", root=libsys),
+            *b.glob("*.h", root=root / "abi/generated/c"),
+        ],
+    )
+    return {
+        "libsys": (libsys / "zig/libsys.zig", includes, ["libsys_c"]),
+        "libsys_c": (c_zig, []),
+    }
+
+
+def zig_object(b, out, root, includes, modules, implicit=(), root_deps=None):
     """Compile a native Zig root module to an object for the target architecture.
 
     `includes` are the root module's -I directories. `modules` maps each
-    dependency module name to (root file, its -I directories); each is passed as
-    `--dep <name>` and defined with `-M<name>=<file>` after its own includes.
-    Zig emits no depfile, so `implicit` lists the files the object depends on
-    beyond the module roots."""
+    dependency module name to (root file, its -I directories) or (root file, its
+    -I directories, the modules it imports); each is defined with
+    `-M<name>=<file>` after its own includes and `--dep` flags. The root module
+    imports `root_deps`, by default every module. Zig emits no depfile, so
+    `implicit` lists the files the object depends on beyond the module roots."""
     argv = [
         b.tools["zig"],
         "build-obj",
@@ -322,13 +371,16 @@ def zig_object(b, out, root, includes, modules, implicit=()):
         "ReleaseSmall",
         "-fstrip",
     ]
-    for dep in modules:
+    for dep in modules if root_deps is None else root_deps:
         argv += ["--dep", dep]
     argv += [x for d in includes for x in ("-I", str(d))] + [f"-Mroot={root}"]
-    for dep, (path, dep_includes) in modules.items():
-        argv += [x for d in dep_includes for x in ("-I", str(d))] + [f"-M{dep}={path}"]
+    for dep, (path, dep_includes, *rest) in modules.items():
+        argv += [x for d in dep_includes for x in ("-I", str(d))]
+        for sub in rest[0] if rest else ():
+            argv += ["--dep", sub]
+        argv.append(f"-M{dep}={path}")
     argv.append(f"-femit-bin={out}")
-    roots = [path for path, _ in modules.values()]
+    roots = [spec[0] for spec in modules.values()]
     b.command(
         [out],
         argv,

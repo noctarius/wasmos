@@ -260,12 +260,16 @@ class Builder:
         depfile=None,
         implicit_outputs=(),
         restat=False,
+        stdout=None,
     ):
         """A custom build step. `cmd` is an argv list or a list of argv lists
         (run in sequence, stopping at the first failure). `cwd` defaults to the
-        build directory."""
+        build directory. `stdout` names a file the last command's standard
+        output is redirected to, for tools that write their result there."""
         argvs = cmd if cmd and isinstance(cmd[0], (list, tuple)) else [cmd]
         text = " && ".join(shell_join(a) for a in argvs)
+        if stdout is not None:
+            text = f"{text} > {shlex.quote(str(stdout))}"
         if cwd is not None:
             text = f"cd {shlex.quote(str(cwd))} && {text}"
         outs = [self._g.rel(o) for o in outputs]

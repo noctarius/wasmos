@@ -65,7 +65,7 @@ const Volume = struct {
     in_use: bool = false,
 };
 
-var g_volumes: [MAX_VOLUMES]Volume = [_]Volume{.{}} ** MAX_VOLUMES;
+var g_volumes: [MAX_VOLUMES]Volume = @splat(.{});
 var g_volume_count: usize = 0;
 
 var g_proc_endpoint: i32 = -1;
@@ -101,7 +101,7 @@ const Arrival = struct {
     reply_to: i32 = -1,
     reply_id: i32 = 0,
 };
-var g_pending: [MAX_VOLUMES]Arrival = [_]Arrival{.{}} ** MAX_VOLUMES;
+var g_pending: [MAX_VOLUMES]Arrival = @splat(.{});
 
 /// The root task parks on this and a handler settles it. Returning `yielded`
 /// WITHOUT awaiting is not parking: the coroutine stays runnable, the runner
@@ -134,7 +134,7 @@ var g_block_phys: u32 = 0;
 /// a stack local: the Zig shadow stack is 8 KiB (see scripts/sdk/BUILD.py)
 /// and 4 KiB of it would leave no room for the descriptors beside it. Probing is
 /// single-threaded and non-reentrant, so one copy is enough.
-var g_prefix: [rec.PREFIX_BYTES]u8 = [_]u8{0} ** rec.PREFIX_BYTES;
+var g_prefix: [rec.PREFIX_BYTES]u8 = @splat(0);
 
 fn nextRequestId() i32 {
     g_next_request_id += 1;

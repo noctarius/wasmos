@@ -10,7 +10,7 @@
 
 /* Note: this header does NOT include wasmos_cast.h and uses raw integer<->pointer
  * double-casts (with NOLINT below) rather than ptr_cast/addr_cast. It is consumed
- * by the native libsys Zig module (c_abi.zig @cImport), whose translate-c build
+ * by the native libsys Zig module (c_abi.h through `zig translate-c`), whose build
  * does not carry the libc include path, so wasmos_cast.h is unreachable there. */
 
 #ifdef __cplusplus
@@ -53,7 +53,8 @@ void wasmos_sys_ipc_recv_loop_native(wasmos_driver_api_t* api, uint32_t receiver
 /* Random-helper statuses are the packed hrng domain in abi/errors.yaml:
  * WASMOS_ERR_NONE (0) on success, else a negative WASMOS_ERR_HRNG_*. */
 
-/* Pending request awaiting a reply matched by request_id. The slot is freed
+/* Pending request awaiting the reply that carries its request_id from
+ * `destination`, the endpoint it was sent to. The slot is freed
  * and cleared before on_resolve runs, so the callback may issue a new intent
  * through the same table. */
 typedef struct {
@@ -61,6 +62,9 @@ typedef struct {
     uint32_t request_id;
     void (*on_resolve)(void* user, const nd_ipc_message_t* msg);
     void* user;
+    /* The endpoint the request was sent to; only a reply from it resolves the
+     * intent (request ids are unique per sender only, #554). */
+    uint32_t destination;
 } wasmos_sys_native_intent_t;
 
 /* Registered handler for a specific IPC message type; unlike an intent it

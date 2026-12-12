@@ -290,6 +290,16 @@ linked feature documents for rationale and rollout plans.
   (`$?` of a fixture whose `initialize` returns `DRIVER.DEVICE_INIT`),
   `tests/unit/test_service_runtime_wasm.c`, and the stranded-coroutine case of
   `test_as_eventloop.ts`.
+- Event-loop intents resolve only on a reply from the endpoint their request
+  went to (#554): the C loop (`intent_destination`), the AssemblyScript
+  `EventLoop` and the native loop match the sender as well as the request id;
+  the Rust, Zig and Go mirrors of the C loop grew to match. Request ids are
+  unique per sender only, and the vt's SUBSCRIBE to a newly bound serial driver
+  carried the id of that driver's pending registration, which it took as a
+  refused registration: under a late ACPI scan the serial driver gave up and
+  was reported as declining its device. `tests/unit/test_libsys_event_loop.c`
+  and `test_as_eventloop.ts` plant another peer's message with the same id
+  ahead of the reply.
 - A manifest capability the requester cannot give is refused in the spawn
   reply (#552): both spawn paths check every declared capability
   (`capability_manifest_name_check`, the decision the start's grant also
@@ -908,6 +918,15 @@ linked feature documents for rationale and rollout plans.
   graphics-and-vt and audio run on WARP only. wasm3 must boot and pass the core
   batteries; heavy workloads may degrade on it, preferably with a logged message
   rather than a failure. Whether to remove wasm3 entirely is tracked in #516.
+- **Zig toolchain: 0.17.x** (#562), the release CI pins (`ZIG_VERSION`, 0.17.1).
+  `configure` refuses another series (`ZIG_SERIES` in
+  `scripts/buildgen/toolchains.py`); `--zig <path>` selects an installation.
+  Zig 0.17 has no `@cImport`: a native Zig service's C declarations come from a
+  build-time `zig translate-c` step (`translate_c` / `native_libsys_modules` in
+  `scripts/buildgen/wasmos_rules.py`) that translates one umbrella header per
+  module for that module's own target, so host tests and guest objects each get
+  layouts for the target they run on. Zig guests still see no OS layer in std
+  (`*-freestanding`); a WASMOS `std.Io` implementation is #563.
 - **There is no "ring-3 isolation" configuration.** The only ring-3 Kconfig
   options are `WASMOS_RING3_SMOKE` and `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE`,
   both test probes and both `=n` in the shipped defconfigs. Ring 3 is entered

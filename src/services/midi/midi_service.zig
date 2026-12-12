@@ -19,8 +19,8 @@
 //! Every request is answered without waiting. The file-system reads, the class
 //! lookup and the audio-service requests are sent from this endpoint, which
 //! also takes client requests, so their answers are matched by sender and
-//! request id here -- never through a loop intent, which matches by request id
-//! alone and could take a client's request for an answer.
+//! request id here -- the rule a loop intent also applies (#554) -- and a
+//! client's request with the same id is never taken for an answer.
 const std = @import("std");
 const driver = @import("driver.zig");
 const audio = @import("audio.zig");
@@ -291,7 +291,7 @@ fn findAudio() void {
     if (g_lookup_bid < 0) {
         g_lookup_bid = driver.bufferAcquire(LOOKUP_ENTRIES * @sizeOf(driver.ClassEntry)) orelse return lookupFailed();
     }
-    var name = [_]u8{0} ** 16;
+    var name: [16]u8 = @splat(0);
     @memcpy(name[0..driver.AUDIO_CLASS.len], driver.AUDIO_CLASS);
     if (!driver.bufferWrite(g_lookup_bid, name[0..], 0)) return lookupFailed();
     const id = nextRequestId();

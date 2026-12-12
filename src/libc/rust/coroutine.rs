@@ -199,8 +199,9 @@ struct LoopRecord {
 }
 
 /// The IPC demultiplexer: one receive endpoint, a table of in-flight requests
-/// keyed by request id, and a table of per-message-type handlers. Caller-owned
-/// storage matching `wasmos_sys_event_loop_t` on any pointer width.
+/// keyed by request id and the endpoint each went to, and a table of
+/// per-message-type handlers. Caller-owned storage
+/// matching `wasmos_sys_event_loop_t` on any pointer width.
 #[repr(C)]
 pub struct EventLoop {
     receiver_endpoint: i32,
@@ -218,6 +219,9 @@ pub struct EventLoop {
     /// poller's stack, so it must not block.
     on_timeout: Option<unsafe extern "C" fn(*mut c_void)>,
     timeout_user: *mut c_void,
+    /// The endpoint each intent's request was sent to, which its reply must
+    /// come from (`intent_destination`, parallel to `intents`).
+    intent_destination: [i32; 16],
 }
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`
@@ -611,10 +615,10 @@ impl EventLoop {
         unsafe { wasmos_sys_event_loop_init(self, receiver_endpoint, request_id_base) }
     }
     /// Dispatches up to `budget` messages (0 means 1) and returns how many were
-    /// handled. A message matching an in-flight request id resolves that intent,
-    /// otherwise a type handler runs, otherwise the default handler; anything
-    /// unclaimed is dropped. With nothing queued the first iteration parks on
-    /// the select set instead of spinning.
+    /// handled. A message carrying an in-flight request id from the endpoint that
+    /// request went to resolves that intent, otherwise a type handler runs,
+    /// otherwise the default handler; anything unclaimed is dropped. With nothing
+    /// queued the first iteration parks on the select set instead of spinning.
     pub fn poll(&mut self, budget: i32) -> i32 {
         unsafe { wasmos_sys_event_loop_poll(self, budget) }
     }

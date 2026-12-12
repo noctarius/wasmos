@@ -53,6 +53,8 @@ static int g_acquire_fail;
 
 static uint32_t g_ticks;
 
+/* Queues a message from the process manager, which sends every reply and name
+ * event a watch receives from its endpoint, PROC_EP. */
 static void push(int32_t type, int32_t request_id, int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
     if (g_inbox_count >= INBOX_MAX) {
         return;
@@ -65,6 +67,7 @@ static void push(int32_t type, int32_t request_id, int32_t a0, int32_t a1, int32
     g_inbox[idx].arg1 = a1;
     g_inbox[idx].arg2 = a2;
     g_inbox[idx].arg3 = a3;
+    g_inbox[idx].source = PROC_EP;
     g_inbox_count++;
 }
 

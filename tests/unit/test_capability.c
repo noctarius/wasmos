@@ -516,8 +516,37 @@ static int test_acpi_opregion_needs_the_capability(void) {
     return 0;
 }
 
+/* A manifest names its capabilities; the spawn (before any child exists) and the
+ * start (when it grants) both decide them by name through one function, so the
+ * two cannot disagree (#552). ipc.basic is everyone's, a name that is no
+ * capability is refused, and a known name is decided as its kind is. */
+static int test_a_manifest_name_is_decided_like_its_kind(void) {
+    static const uint8_t basic[] = "ipc.basic";
+    static const uint8_t svc[] = "svc.control";
+    static const uint8_t bogus[] = "no.such.capability";
+    const uint32_t svc_control = 1u << CAP_SVC_CONTROL;
+    if (capability_manifest_name_check(basic, sizeof(basic) - 1u, WASMOS_APP_TRUST_UNSIGNED, 0u) !=
+        CAPABILITY_GRANT_OK) {
+        return __LINE__; /* ipc.basic needs no signature and no requester */
+    }
+    if (capability_manifest_name_check(bogus, sizeof(bogus) - 1u, WASMOS_APP_TRUST_SYSTEM, ~0u) !=
+        CAPABILITY_GRANT_UNKNOWN) {
+        return __LINE__; /* a name that is no capability is refused, whoever asks */
+    }
+    if (capability_manifest_name_check(svc, sizeof(svc) - 1u, WASMOS_APP_TRUST_SYSTEM, 0u) !=
+            capability_manifest_grant_check(CAP_SVC_CONTROL, WASMOS_APP_TRUST_SYSTEM, 0u) ||
+        capability_manifest_name_check(
+            svc, sizeof(svc) - 1u, WASMOS_APP_TRUST_SYSTEM, svc_control) != CAPABILITY_GRANT_OK ||
+        capability_manifest_name_check(svc, sizeof(svc) - 1u, WASMOS_APP_TRUST_PUBLISHER, ~0u) !=
+            CAPABILITY_GRANT_SYSTEM_ONLY) {
+        return __LINE__; /* a known name is decided exactly as its kind */
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_a_manifest_name_is_decided_like_its_kind),
         WASMOS_TEST_CASE(test_acpi_opregion_reaches_ports_outside_the_deny_list),
         WASMOS_TEST_CASE(test_acpi_opregion_never_reaches_the_kernels_hardware),
         WASMOS_TEST_CASE(test_acpi_opregion_never_reaches_a_drivers_window),

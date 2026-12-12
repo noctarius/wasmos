@@ -528,8 +528,9 @@ static void pm_mark_from_image(uint32_t pid) {
 
 /* What the process asking for a spawn holds. Each spawn handler captures it on
  * entry, before any filesystem read, and the child's manifest capabilities are
- * decided against that value (capability_manifest_grant_check) when the child
- * starts, by which time the requester may have exited.
+ * decided against that value (capability_manifest_name_check) when the spawn
+ * admits the package, before any child exists, and again when the child starts,
+ * by which time the requester may have exited.
  *
  * A process this manager created from an image (process_t.from_image, set at
  * creation and kept until the slot is reused) holds what its manifest was
@@ -557,9 +558,11 @@ static uint32_t pm_requester_cap_mask(uint32_t parent_pid) {
     return capability_mask_of(requester->context_id);
 }
 
-/* The packed code a refused spawn answers its requester with: SPAWN_UNTRUSTED for
- * a package no trusted key verifies and SPAWN_UNKNOWN_HOSTCALL for one importing a
- * host call its runtime does not provide, whichever path spawned it, else
+/* The packed code a refused spawn answers its requester with, whichever path
+ * spawned it: SPAWN_UNTRUSTED for a package no trusted key verifies,
+ * SPAWN_UNKNOWN_HOSTCALL for one importing a host call its runtime does not
+ * provide, SPAWN_TTY_NOT_OWNED for a pin to a slot the requester does not own,
+ * SPAWN_CAP_NOT_GRANTABLE for a capability the requester cannot give, else
  * `otherwise`, the path's own code for its other failures. */
 static int32_t pm_spawn_refusal(int internal_rc, int32_t otherwise) {
     if (internal_rc == PM_SPAWN_INTERNAL_ERR_UNTRUSTED) {

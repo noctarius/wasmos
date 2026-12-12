@@ -397,9 +397,10 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
   service is still finding or opening its device stream is answered when the
   stream is open, or refused with `NO_DEVICE` when it cannot be had.
 - **No loop intents on the shared endpoint.** Driver and process-manager
-  answers are matched by sender and request id in the message handler: an
-  intent matches by request id alone, and a client request on the same
-  endpoint could carry that id.
+  answers are matched by sender and request id in the message handler, which
+  predates loop intents matching on the sender too (#554); either keeps a
+  client request on the same endpoint that carries the same id from being
+  taken as an answer.
 - **Start refill.** Starting a device stream queues every period the device
   ring held; the service refills the ring as soon as the start is answered,
   before the first period comes back.

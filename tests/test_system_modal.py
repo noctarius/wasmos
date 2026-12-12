@@ -3,7 +3,10 @@
 /boot/apps/system_modal (examples/zig/system_modal, holding system.control)
 opens window A and focuses it, then window M, and makes M system-modal:
 
-  takes focus    M gets the focus the moment it becomes modal
+  takes focus    M itself gets the focus the moment it becomes modal, though
+                 it has a visible transient window C (which would otherwise
+                 take M's focus, and which is neither painted nor hit while M
+                 is modal; the focus stayed on A, keys and all)
   holds focus    focusing A is refused GFX.BUSY while M is modal
   is alone       a second modal window is refused GFX.BUSY
   lifted         clearing the flag gives the focus back to A
@@ -11,6 +14,11 @@ opens window A and focuses it, then window M, and makes M system-modal:
 It then makes M modal again and ends with it up; the compositor must lift the
 modal state when the process goes ("[gfx] system modal lifted" a second time),
 or every window would stay unreachable.
+
+While `system_modal hold <ms>` keeps a modal window up, another process
+(`system_modal_unprivileged outside`) cannot focus a window of its own: the
+modal window is in charge of every process, not only the one that raised it.
+The holder then ends with its window up, and the modal state is lifted.
 
 /boot/apps/system_modal_unprivileged (the same source, no system.control)
 opens a window -- which it can focus, so nothing was left modal -- and asking
@@ -80,6 +88,25 @@ class SystemModalTest(unittest.TestCase):
         ):
             self.fail(
                 "the modal window outlived its process: the screen stayed blocked\n"
+                f"--- tail ---\n{self.session.tail()}\n"
+            )
+
+        # Another process, while a modal window of someone else's is up.
+        # The hold outlasts starting the second probe, which under TCG takes
+        # seconds; the holder then ends with its window up.
+        start = self.session.send_command(
+            "spawn /boot/apps/system_modal hold 30000", timeout_s=60
+        )
+        self.expect_all(start, (b"[test] system modal holding",))
+        start = self.session.send_command(
+            "spawn /boot/apps/system_modal_unprivileged outside", timeout_s=60
+        )
+        self.expect_all(start, (b"[test] system modal outside refused",))
+        if not self.session.await_output(
+            b"[gfx] system modal lifted", timeout_s=120, count=3
+        ):
+            self.fail(
+                "the held modal window outlived its process\n"
                 f"--- tail ---\n{self.session.tail()}\n"
             )
 

@@ -515,7 +515,14 @@ index = 4
 An app adds its app manifest ("App Manifest" above); every key below is
 checked at pack time, and an unknown key, a missing `display_name`, a bad
 `role` or extension, or an icon that is not a readable `.svg`/`.tvg` fails the
-build. `make_wasmos_app --print-app-manifest <manifest> <out.cbor>` writes the
+build. An SVG icon must also be one libui can draw (doc 20, "Vector icons"):
+nanosvg must parse it into an image with a size and at least one shape, and it
+may use only the elements nanosvg draws (`svg`, `g`, `defs`, `path`, `rect`,
+`circle`, `ellipse`, `line`, `polyline`, `polygon`, `linearGradient`,
+`radialGradient`, `stop`) or that draw nothing (`title`, `desc`, `metadata`,
+and any namespaced element, such as an editor's own); `<text>`, `<use>`,
+`<style>` and the like fail the build rather than draw partly or blank.
+`make_wasmos_app --print-app-manifest <manifest> <out.cbor>` writes the
 CBOR alone.
 
 ```toml

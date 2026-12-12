@@ -615,3 +615,10 @@ domains:
       - { name: CBOR_NO_KEY,     description: "the map has no entry under that key, or the array no element at that index" }
       - { name: MANIFEST_TOO_LARGE, description: "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)" }
       - { name: MANIFEST_NOT_CBOR,  description: "the app.manifest asset's format is not CBOR" }
+
+  ui:
+    id: 33
+    description: "libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md)"
+    codes:
+      - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
+      - { name: ICON_UNKNOWN, description: "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)" }

@@ -56,6 +56,7 @@ const (
 	WASMOS_ERR_DOMAIN_MIDI uint16 = 30
 	WASMOS_ERR_DOMAIN_AUDIO_CODEC uint16 = 31
 	WASMOS_ERR_DOMAIN_PACKAGE uint16 = 32
+	WASMOS_ERR_DOMAIN_UI uint16 = 33
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -433,6 +434,8 @@ const (
 	WASMOS_ERR_PACKAGE_CBOR_NO_KEY int32 = -0x00200009 // the map has no entry under that key, or the array no element at that index
 	WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE int32 = -0x0020000A // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 	WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR int32 = -0x0020000B // the app.manifest asset's format is not CBOR
+	WASMOS_ERR_UI_SVG_INVALID int32 = -0x00210001 // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+	WASMOS_ERR_UI_ICON_UNKNOWN int32 = -0x00210002 // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -543,6 +546,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "audio_codec"
 	case WASMOS_ERR_DOMAIN_PACKAGE:
 		return "package"
+	case WASMOS_ERR_DOMAIN_UI:
+		return "ui"
 	default:
 		return "unknown"
 	}
@@ -1294,6 +1299,10 @@ func WasmosStrerror(c int32) string {
 		return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)"
 	case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR:
 		return "the app.manifest asset's format is not CBOR"
+	case WASMOS_ERR_UI_SVG_INVALID:
+		return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size"
+	case WASMOS_ERR_UI_ICON_UNKNOWN:
+		return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)"
 	default:
 		return "unknown error"
 	}

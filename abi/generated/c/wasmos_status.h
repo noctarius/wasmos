@@ -63,6 +63,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_MIDI = 30, /* midi service failures (MIDI_IPC_*; docs/architecture/39-audio.md, Music) */
     WASMOS_ERR_DOMAIN_AUDIO_CODEC = 31, /* compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music) */
     WASMOS_ERR_DOMAIN_PACKAGE = 32, /* reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md) */
+    WASMOS_ERR_DOMAIN_UI = 33, /* libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -446,6 +447,8 @@ enum {
     WASMOS_ERR_PACKAGE_CBOR_NO_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 9), /* the map has no entry under that key, or the array no element at that index */
     WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 10), /* the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) */
     WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 11), /* the app.manifest asset's format is not CBOR */
+    WASMOS_ERR_UI_SVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 1), /* the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size */
+    WASMOS_ERR_UI_ICON_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 2), /* the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -519,6 +522,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_MIDI: return "midi";
     case WASMOS_ERR_DOMAIN_AUDIO_CODEC: return "audio_codec";
     case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
+    case WASMOS_ERR_DOMAIN_UI: return "ui";
     default: return "unknown";
     }
 }
@@ -898,6 +902,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "package.CBOR_NO_KEY";
     case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "package.MANIFEST_TOO_LARGE";
     case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "package.MANIFEST_NOT_CBOR";
+    case WASMOS_ERR_UI_SVG_INVALID: return "ui.SVG_INVALID";
+    case WASMOS_ERR_UI_ICON_UNKNOWN: return "ui.ICON_UNKNOWN";
     default: return "unknown";
     }
 }
@@ -1277,6 +1283,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "the map has no entry under that key, or the array no element at that index";
     case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)";
     case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "the app.manifest asset's format is not CBOR";
+    case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
+    case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
     default: return "unknown error";
     }
 }

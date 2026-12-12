@@ -55,7 +55,10 @@ GOLDEN_MANIFEST = bytes.fromhex(
     "6e20746578746c646973706c61795f6e616d656b5465787420456469746f72"
 )
 
-ICON = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+ICON = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">'
+    b'<path d="M4 4h16v16H4z" fill="#000"/></svg>'
+)
 
 # wasmos_app_header_t: magic, version, header_size, flags, name_len, entry_len,
 # wasm_size, dep_count, cap_count, mem_hint_count, compiled_count, subsystem_tag,
@@ -198,6 +201,46 @@ class AppManifestTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"Edit # text", out.read_bytes())
         self.assertNotIn(b"comment", out.read_bytes())
+
+    def test_svg_icons_the_renderer_cannot_draw_fail_the_build(self):
+        app = '[app]\ndisplay_name = "A"\nicon = "ic/bad.svg"\n'
+        base = 'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">{}</svg>'
+        cases = {
+            "text": svg.format(
+                '<text x="1" y="9">A</text><rect width="4" height="4"/>'
+            ),
+            "a <use> reference": svg.format(
+                '<defs><path id="p" d="M0 0h4v4z"/></defs><use href="#p"/>'
+            ),
+            "a stylesheet": svg.format(
+                '<style>.a{fill:red}</style><rect class="a" width="4" height="4"/>'
+            ),
+            "no shape": svg.format(""),
+            "no size": '<svg xmlns="http://www.w3.org/2000/svg">'
+            '<path d="M0 0z"/></svg>',
+            "not svg at all": "hello",
+        }
+        for why, body in cases.items():
+            with self.subTest(why):
+                (self.td / "ic" / "bad.svg").write_text(body)
+                result, _ = self.pack(base + app)
+                self.assertNotEqual(result.returncode, 0, f"packed despite {why}")
+                self.assertIn("bad.svg", result.stderr)
+
+    def test_editor_markup_in_an_svg_icon_is_accepted(self):
+        (self.td / "ic" / "ok.svg").write_text(
+            '<?xml version="1.0"?>\n<!-- drawn by hand -->\n'
+            '<svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" '
+            'width="24" height="24"><title>ok</title><sodipodi:namedview/>'
+            '<g><circle cx="12" cy="12" r="8" fill="none" stroke="#000"/></g></svg>'
+        )
+        result, _ = self.pack(
+            'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'
+            '[app]\ndisplay_name = "A"\nicon = "ic/ok.svg"\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_invalid_app_tables_fail_the_build(self):
         base = 'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'

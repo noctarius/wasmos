@@ -556,3 +556,10 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_PACKAGE_CBOR_NO_KEY` | -0x00200009 | the map has no entry under that key, or the array no element at that index |
 | `WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE` | -0x0020000A | the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) |
 | `WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR` | -0x0020000B | the app.manifest asset's format is not CBOR |
+
+### `ui` (domain 33) — libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_UI_SVG_INVALID` | -0x00210001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
+| `WASMOS_ERR_UI_ICON_UNKNOWN` | -0x00210002 | the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) |

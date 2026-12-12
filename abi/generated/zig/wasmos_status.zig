@@ -51,6 +51,7 @@ pub const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
 pub const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
 pub const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
 pub const WASMOS_ERR_DOMAIN_PACKAGE: u16 = 32;
+pub const WASMOS_ERR_DOMAIN_UI: u16 = 33;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -425,6 +426,8 @@ pub const WASMOS_ERR_PACKAGE_CBOR_TYPE: i32 = -0x00200008; // the item is not of
 pub const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x00200009; // the map has no entry under that key, or the array no element at that index
 pub const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 pub const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
+pub const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00210001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+pub const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00210002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -487,6 +490,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_MIDI => "midi",
         WASMOS_ERR_DOMAIN_AUDIO_CODEC => "audio_codec",
         WASMOS_ERR_DOMAIN_PACKAGE => "package",
+        WASMOS_ERR_DOMAIN_UI => "ui",
         else => "unknown",
     };
 }
@@ -865,6 +869,8 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PACKAGE_CBOR_NO_KEY => "the map has no entry under that key, or the array no element at that index",
         WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE => "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)",
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "the app.manifest asset's format is not CBOR",
+        WASMOS_ERR_UI_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
+        WASMOS_ERR_UI_ICON_UNKNOWN => "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)",
         else => "unknown error",
     };
 }

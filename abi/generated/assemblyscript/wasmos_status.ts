@@ -51,6 +51,7 @@ export const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
 export const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
 export const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
 export const WASMOS_ERR_DOMAIN_PACKAGE: u16 = 32;
+export const WASMOS_ERR_DOMAIN_UI: u16 = 33;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -425,6 +426,8 @@ export const WASMOS_ERR_PACKAGE_CBOR_TYPE: i32 = -0x00200008; // the item is not
 export const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x00200009; // the map has no entry under that key, or the array no element at that index
 export const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 export const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
+export const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00210001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+export const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00210002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -483,6 +486,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_MIDI: return "midi";
     case WASMOS_ERR_DOMAIN_AUDIO_CODEC: return "audio_codec";
     case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
+    case WASMOS_ERR_DOMAIN_UI: return "ui";
     default: return "unknown";
   }
 }
@@ -861,6 +865,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "the map has no entry under that key, or the array no element at that index";
     case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)";
     case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "the app.manifest asset's format is not CBOR";
+    case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
+    case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
     default: return "unknown error";
   }
 }

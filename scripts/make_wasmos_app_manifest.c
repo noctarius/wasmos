@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "cbor.h"
+#include "nanosvg.h"
 #include "wasmos_wap_format.h"
 
 /* ---- growable byte buffer ---------------------------------------------------- */
@@ -415,6 +416,118 @@ static void icons_free(icons_t* ic) {
     ic->n = 0;
 }
 
+/* ---- SVG icons -------------------------------------------------------------------
+ * libui draws SVG icons with nanosvg (wasmos/libui_svg.h), which skips every
+ * element it does not know without a word, so an icon using one would ship
+ * drawing partly or blank. An icon must use only the elements below, all of
+ * which nanosvg draws or which draw nothing anyway; namespaced elements
+ * (an editor's sodipodi:namedview, say) are another tool's metadata and draw
+ * nothing either. */
+
+static const char* const SVG_ELEMENTS[] = {
+    "svg",
+    "g",
+    "defs",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "stop",
+    "linearGradient",
+    "radialGradient",
+    "title",
+    "desc",
+    "metadata",
+};
+
+/* Skips `p` past the first `end` at or after it; NULL when there is none. */
+static const char* skip_past(const char* p, const char* end) {
+    const char* at = strstr(p, end);
+    return at ? at + strlen(end) : NULL;
+}
+
+/* 0 when every element of the NUL-terminated document `text` is one nanosvg
+ * draws (SVG_ELEMENTS); otherwise reports the first other one and returns -1. */
+static int svg_elements_ok(const char* manifest, const char* rel, const char* text) {
+    for (const char* p = strchr(text, '<'); p; p = strchr(p, '<')) {
+        ++p;
+        if (*p == '?') {
+            p = skip_past(p, "?>");
+        } else if (strncmp(p, "!--", 3) == 0) {
+            p = skip_past(p + 3, "-->");
+        } else if (strncmp(p, "![CDATA[", 8) == 0) {
+            p = skip_past(p + 8, "]]>");
+        } else if (*p == '!' || *p == '/') {
+            p = skip_past(p, ">");
+        } else {
+            size_t len = strcspn(p, " \t\r\n/>");
+            if (memchr(p, ':', len)) {
+                continue;
+            }
+            int known = 0;
+            for (size_t i = 0; i < sizeof(SVG_ELEMENTS) / sizeof(SVG_ELEMENTS[0]); ++i) {
+                if (strlen(SVG_ELEMENTS[i]) == len && strncmp(p, SVG_ELEMENTS[i], len) == 0) {
+                    known = 1;
+                    break;
+                }
+            }
+            if (!known) {
+                fprintf(stderr,
+                        "%s: icon %s uses <%.*s>, which the icon renderer (nanosvg) does not "
+                        "draw\n",
+                        manifest,
+                        rel,
+                        (int)len,
+                        p);
+                return -1;
+            }
+        }
+        if (!p) {
+            fprintf(stderr, "%s: icon %s has an unterminated markup section\n", manifest, rel);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* 0 when the `n` bytes at `data` are an SVG icon libui can draw: only elements
+ * nanosvg draws, and an image nanosvg parses into at least one shape with a
+ * size. Reports the problem and returns -1 otherwise. */
+static int svg_icon_ok(const char* manifest, const char* rel, const uint8_t* data, size_t n) {
+    char* text = (char*)malloc(n + 1u);
+    if (!text) {
+        return -1;
+    }
+    memcpy(text, data, n);
+    text[n] = '\0';
+    if (strlen(text) != n) {
+        fprintf(stderr, "%s: icon %s contains a NUL byte\n", manifest, rel);
+        free(text);
+        return -1;
+    }
+    if (svg_elements_ok(manifest, rel, text) != 0) {
+        free(text);
+        return -1;
+    }
+    /* nsvgParse parses in place; `text` is not used afterwards. */
+    NSVGimage* image = nsvgParse(text, "px", 96.0f);
+    free(text);
+    int ok = image && image->shapes && image->width > 0.0f && image->height > 0.0f;
+    if (!ok) {
+        fprintf(stderr,
+                "%s: icon %s is not an SVG image with a size and at least one shape\n",
+                manifest,
+                rel);
+    }
+    if (image) {
+        nsvgDelete(image);
+    }
+    return ok ? 0 : -1;
+}
+
 static int asset_name_ok(const char* s) {
     size_t n = strlen(s);
     if (n == 0 || n > WASMOS_APP_ASSET_NAME_MAX || s[0] == '.') {
@@ -493,8 +606,10 @@ static int icon_add(icons_t* ic, const char* manifest, const char* rel, const ch
         fprintf(stderr, "%s: icon %s is empty\n", manifest, rel);
         return -1;
     }
-    /* TODO(#524): validate an SVG icon with nanosvg here, so an icon the
-     * renderer cannot draw fails the build instead of showing blank. */
+    if (format == WASMOS_APP_ASSET_FORMAT_SVG && svg_icon_ok(manifest, rel, b.p, b.n) != 0) {
+        buf_free(&b);
+        return -1;
+    }
     icon_t* icon = &ic->icon[ic->n++];
     icon->path = strdup(rel);
     snprintf(icon->name, sizeof(icon->name), "%s", base);

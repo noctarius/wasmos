@@ -547,11 +547,13 @@ static inline void ui_draw_text_clip(ui_context_t* ctx, int32_t x, int32_t y, co
  * through the run cache like any text run, in the face of that font at the
  * size asked for (ui_font_face). The frame that needed the face counts a miss
  * until it is open; an icon face the service refused does not fall back to
- * the window's font, whose glyphs are not icons. Icon values with UI_ICON_SVG_BIT set name vector
- * icons drawn by a separate backend, which libui does not have yet. */
+ * the window's font, whose glyphs are not icons. Icon values with
+ * UI_ICON_SVG_BIT set name vector icons registered with the window
+ * (wasmos/libui_svg.h) and are drawn by that backend through
+ * ui_context_t.svg_draw. */
 
-/* Icon values with this bit set are reserved for registered vector (SVG)
- * icons; font codepoints never have it. */
+/* Icon values with this bit set name registered vector (SVG) icons, the low
+ * bits their registration index; font codepoints never have it. */
 #define UI_ICON_SVG_BIT 0x80000000u
 
 /* Draw `icon` (a UI_ICON_* codepoint) centred in the `size_px` square whose
@@ -561,15 +563,18 @@ static inline void ui_draw_text_clip(ui_context_t* ctx, int32_t x, int32_t y, co
  *
  * Returns WASMOS_ERR_NONE when the icon was drawn or will be drawn by a later
  * frame (its face or glyph is still being fetched, counted in
- * ctx->text_misses). Returns WASMOS_UNSUPPORTED for a UI_ICON_SVG_BIT value,
- * the font service's packed code when it refused the face or the glyph, and
- * WASMOS_INVAL for UI_ICON_NONE or a size below 1. */
+ * ctx->text_misses). A UI_ICON_SVG_BIT value is drawn by the vector backend,
+ * which answers as ui_svg_draw() does; in a window that registered no vector
+ * icon it is WASMOS_ERR_UI_ICON_UNKNOWN. Otherwise the font service's packed
+ * code when it refused the face or the glyph, and WASMOS_INVAL for
+ * UI_ICON_NONE or a size below 1. */
 static inline int32_t ui_draw_icon(ui_context_t* ctx, uint32_t icon, int32_t x, int32_t y,
                                    int32_t size_px, uint32_t color, ui_rect_t clip) {
     if (!ctx || icon == UI_ICON_NONE || size_px <= 0)
         return WASMOS_INVAL;
     if (icon & UI_ICON_SVG_BIT)
-        return WASMOS_UNSUPPORTED;
+        return ctx->svg_draw ? ctx->svg_draw(ctx, icon, x, y, size_px, color, clip)
+                             : WASMOS_ERR_UI_ICON_UNKNOWN;
     ui_font_face_t* face = ui_font_face(ctx, FONT_ID_ICONS, size_px);
     if (!face)
         return WASMOS_NOMEM;

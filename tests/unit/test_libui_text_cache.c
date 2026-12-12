@@ -405,8 +405,8 @@ static void test_a_refused_face_is_not_retried(void) {
 static void test_vector_icon_values_are_reserved(void) {
     setup();
     expect(ui_draw_icon(&g_ctx, UI_ICON_SVG_BIT | 1u, 0, 0, 16, 0xFFFFFFFFu, fb_clip()) ==
-               WASMOS_UNSUPPORTED,
-           "an SVG icon value is refused until a vector backend exists");
+               WASMOS_ERR_UI_ICON_UNKNOWN,
+           "an SVG icon value names no icon in a window that registered none");
     expect(ui_draw_icon(&g_ctx, UI_ICON_NONE, 0, 0, 16, 0xFFFFFFFFu, fb_clip()) == WASMOS_INVAL,
            "UI_ICON_NONE draws nothing");
     expect(g_sent_count == 0, "neither reaches the font service");

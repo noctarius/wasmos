@@ -912,6 +912,14 @@ linked feature documents for rationale and rollout plans.
   `tests/unit/test_wap_meta.c` (RFC 8949 Appendix A vectors) and
   `tests/test_make_wasmos_app_manifest.py` cover the parser, the reader and the
   packer.
+- SVG icons (#524): libui draws `UI_ICON_SVG_BIT` icons through the opt-in
+  `wasmos/libui_svg.h` (nanosvg, `libs/nanosvg` subtree, SDK `-lnanosvg`):
+  `ui_icon_register_svg` parses once, each size is rasterized once, tinted
+  (`UI_SVG_TINT`) or in the SVG's own colors; errors are the `ui` domain
+  (`SVG_INVALID`, `ICON_UNKNOWN`). The packer parses every SVG icon with
+  nanosvg and refuses one using an element nanosvg does not draw.
+  `tests/unit/test_libui_svg.c` covers registration and drawing. No app ships
+  an icon yet; the Applications menu (#525) is the first consumer.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

@@ -698,9 +698,19 @@ typedef struct ui_context {
     int32_t title_buffer_id;
     int32_t close_step; /* ui_run's close chain: 0 none, 1 destroying, 2 done */
     ui_text_cache_t text;
-    int32_t hover_rows_id;    /* LIST_VIEW / TREE_VIEW showing a hover, 0 for none */
-    int32_t hover_button_id;  /* BUTTON under the pointer that draws a hover, 0 for none */
-    ui_font_face_t* faces;    /* every other face the window draws in, icons included */
+    int32_t hover_rows_id;   /* LIST_VIEW / TREE_VIEW showing a hover, 0 for none */
+    int32_t hover_button_id; /* BUTTON under the pointer that draws a hover, 0 for none */
+    ui_font_face_t* faces;   /* every other face the window draws in, icons included */
+    /* Vector icons (UI_ICON_SVG_BIT values), installed by the first
+     * ui_icon_register_svg() of wasmos/libui_svg.h: `svg` is that backend's
+     * state, `svg_draw` draws one of its icons for ui_draw_icon(), and
+     * `svg_free` releases the state in ui_destroy(). All NULL in a window that
+     * registered none, so libui itself never references nanosvg and only an
+     * app that includes libui_svg.h links -lnanosvg. */
+    struct ui_svg_icons* svg;
+    int32_t (*svg_draw)(struct ui_context* ctx, uint32_t icon, int32_t x, int32_t y,
+                        int32_t size_px, uint32_t color, ui_rect_t clip);
+    void (*svg_free)(struct ui_context* ctx);
     int32_t text_misses;      /* runs the frame being rendered could not draw */
     uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
 
@@ -2619,13 +2629,12 @@ static inline wasmos_sys_event_loop_t* ui_loop(ui_context_t* ctx) {
 
 /* Tear the context down without waiting for anyone: detach and release the
  * surfaces (current and retiring, release one still being prepared), the title buffer and the
- * font scratch buffers, empty the text cache, forget the icon faces, stop the service watches, free
- * every component's data through its destroy_data (or plain free() when it has
- * none), free the pool, and zero the context. A window that ui_run() has not
- * already destroyed (its close chain) is sent DESTROY_WINDOW without waiting
- * for the answer. Safe on a NULL pointer, on a partially opened context and
- * when called twice. Menu-item popups still open are destroyed with their
- * component (ui_menu_item_destroy_data()). */
+ * font scratch buffers, empty the text cache, forget the icon faces and the vector icons, stop the
+ * service watches, free every component's data through its destroy_data (or plain free() when it
+ * has none), free the pool, and zero the context. A window that ui_run() has not already destroyed
+ * (its close chain) is sent DESTROY_WINDOW without waiting for the answer. Safe on a NULL pointer,
+ * on a partially opened context and when called twice. Menu-item popups still open are destroyed
+ * with their component (ui_menu_item_destroy_data()). */
 static inline void ui_destroy(ui_context_t* ctx) {
     if (!ctx)
         return;
@@ -2672,6 +2681,8 @@ static inline void ui_destroy(ui_context_t* ctx) {
     ui_surface_release(ctx->font_mask_buffer_id);
     ui_text_cache_clear(ctx);
     ui_font_faces_free(ctx);
+    if (ctx->svg_free)
+        ctx->svg_free(ctx);
     wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
     wasmos_sys_svc_watch_stop(&ctx->font_watch);
     if (ctx->loop.select_id > 0)

@@ -1,6 +1,6 @@
 ---
 name: wasmos-shared-primitives
-description: Read the ownership/lifetime contract of a shared WASMOS primitive BEFORE calling it. Triggers on the SYMBOL you are about to type, not on the kind of task you are doing. Transfer buffers and DMA borrows - wasmos_xfer_buffer_acquire/borrow/reborrow/unborrow/release/read/write, wasmos_buffer_borrow, wasmos_block_buffer_phys/copy/write, wasmos_dma_map_borrow, the bare xfer_buffer_* / buffer_* / dma_*_borrow externs the generated Zig and Rust bindings use, and the Zig wrappers bufferAcquire / bufferBorrow / bufferRead / bufferWrite / bufferRelease / blockBufferPhys. IPC endpoints and select sets - wasmos_ipc_create_endpoint, wasmos_ipc_select_one/add/wait, wasmos_ipc_send/recv/call, and the bare ipc_create_endpoint / ipc_select_* externs. Service classes - wasmos_svc_register_class, wasmos_svc_lookup_class, wasmos_svc_subscribe_class, and the Zig lookupClass / subscribeClass / registerService. Coroutines and futures - wasmos_future_*, wasmos_wasm_coroutine_*, async_initialize, wasmos_sys_wasm_async_run. Kernel object tables - idtable_*. Maps each to the architecture document that OWNS its contract, states the invariants that decide a design, and names the signals that mean you are using one the wrong way round. Use before the first call to any of them, and whenever you are about to add bookkeeping because a primitive keeps returning an error.
+description: Read the ownership/lifetime contract of a shared WASMOS primitive BEFORE the first call to it — triggered by the SYMBOL being typed, not the task. Transfer buffers and DMA borrows (wasmos_xfer_buffer_*, xfer_buffer_*, wasmos_buffer_borrow, wasmos_block_buffer_*, dma_*_borrow, Zig buffer*), IPC endpoints/select sets and synchronous calls (wasmos_ipc_*, ipc_*), service classes (wasmos_svc_*_class, lookupClass/subscribeClass/registerService), coroutines and futures (wasmos_future_*, wasmos_wasm_coroutine_*, async_initialize), idtable_*. Also use when about to add bookkeeping because a primitive keeps returning an error.
 ---
 
 # WASMOS: Shared Primitive Contracts
@@ -123,6 +123,27 @@ solve; they are the primitive telling you the design is inverted.
 - **You are tracking peers by endpoint** where the kernel tracks them by
   context. Several endpoints belong to one process; a table keyed on the wrong
   one disagrees with the kernel for any client holding more than one.
+
+## Synchronous request/reply is not available to new code
+
+A call that sends and then blocks until its answer arrives —
+`wasmos_ipc_call`, `wasmos_ipc_call_retry`, a hand-rolled
+send-then-`select_one`, `wasmos_sys_ipc_await_reply` — is not used in new code
+in a service, a driver, an app or the kernel. Use a future, a coroutine await,
+or a DEFERRED reply: record what the answer belongs to, return to the loop, and
+answer when it arrives (`docs/architecture/32-coroutines-futures-promises.md`).
+
+A service that blocks on a reply cannot serve the request its peer needs in
+order to produce that reply, and the graph closes more often than it looks: the
+process manager reads every module it spawns THROUGH fs-manager, so an
+fs-manager that waits on a spawn is waiting on itself. That shipped twice in one
+change — once as a mount request that deadlocked instantly, once as a subscribe
+during bring-up that hung the boot before fs-manager finished starting.
+
+No lint gate enforces this: existing code still calls synchronously, so a check
+would flag the tree rather than the change. Review enforces it. The existing
+call sites are a tracked removal in #139; convert the ones in files you touch
+and add none.
 
 ## Checklist before the first call
 

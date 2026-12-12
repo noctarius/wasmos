@@ -65,7 +65,8 @@ typedef enum {
     PM_SPAWN_INTERNAL_ERR_EMPTY_PATH = -1013,
     PM_SPAWN_INTERNAL_ERR_UNTRUSTED = -1014,
     PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL = -1015,
-    PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED = -1016
+    PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED = -1016,
+    PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE = -1017
 } pm_spawn_internal_error_t;
 
 /* --- PM's per-operation transfer buffers ----------------------------------
@@ -565,7 +566,47 @@ static int32_t pm_spawn_refusal(int internal_rc, int32_t otherwise) {
     if (internal_rc == PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED) {
         return WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED;
     }
+    if (internal_rc == PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE) {
+        return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
+    }
     return otherwise;
+}
+
+void pm_log_capability_refusal(const uint8_t* name, uint32_t name_len, const uint8_t* image,
+                               uint32_t image_len, int check) {
+    char cap[32] = "?";
+    char img[64] = "?";
+    (void)str_copy_bytes(cap, sizeof(cap), name, name_len);
+    (void)str_copy_bytes(img, sizeof(img), image, image_len);
+    klog_printf("[pm] refused %s to %s: %s\n",
+                cap,
+                img,
+                check == CAPABILITY_GRANT_UNKNOWN ? "it names no capability"
+                : check == CAPABILITY_GRANT_UNSIGNED
+                    ? "the image is not signed with this build's key"
+                : check == CAPABILITY_GRANT_SYSTEM_ONLY
+                    ? "only the system key grants it, and the image is a publisher's"
+                    : "the requester holds neither it nor spawn.grant");
+}
+
+/* Whether every capability `desc` declares can be granted to it, as admitted
+ * with `trust`, at the request of a process holding `requester_cap_mask` --
+ * the decision the start makes when it grants them (wasmos_capability_grant,
+ * capability_manifest_name_check). Made before the child exists, so a spawn
+ * that would only die at its start is refused in the reply instead of
+ * answered with a pid. Logs the first refusal. */
+static int pm_spawn_caps_grantable(const wasmos_app_desc_t* desc, uint32_t trust,
+                                   uint32_t requester_cap_mask) {
+    for (uint32_t i = 0; i < desc->cap_count; ++i) {
+        const int check = capability_manifest_name_check(
+            desc->caps[i].name, desc->caps[i].name_len, trust, requester_cap_mask);
+        if (check != CAPABILITY_GRANT_OK) {
+            pm_log_capability_refusal(
+                desc->caps[i].name, desc->caps[i].name_len, desc->name, desc->name_len, check);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uint32_t module_index,
@@ -594,6 +635,9 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     /* Boot-module memory is immutable, so this decision holds for the start. */
     if (wasmos_app_admit(&desc, &slot->trust) != 0) {
         return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
+    }
+    if (!pm_spawn_caps_grantable(&desc, slot->trust, requester_cap_mask)) {
+        return PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE;
     }
     if (wasmos_app_check_imports(&desc) != 0) {
         return PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL;
@@ -784,6 +828,10 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
     if (wasmos_app_admit(&owned, &slot->trust) != 0) {
         pm_slot_reset(slot);
         return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
+    }
+    if (!pm_spawn_caps_grantable(&owned, slot->trust, requester_cap_mask)) {
+        pm_slot_reset(slot);
+        return PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE;
     }
     if (wasmos_app_check_imports(&owned) != 0) {
         pm_slot_reset(slot);

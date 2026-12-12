@@ -667,10 +667,6 @@ static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
     launch_free(l);
 }
 
-/* TODO(#552): a detached spawn is answered once the process exists, before its
- * capabilities are granted, so a package whose grant the process manager then
- * refuses is reported here (and to `apps run`) as started with a pid. */
-
 /* Send `l`'s spawn request. WASMOS_ERR_NONE when it is on its way (on_launch_reply
  * then owns `l`), else the code it failed with (`l` is still the caller's). */
 static int32_t launch_send(launch_t* l) {

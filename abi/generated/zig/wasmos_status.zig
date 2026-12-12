@@ -79,6 +79,7 @@ pub const WASMOS_ERR_PROC_SPAWN_NO_MODULE: i32 = -0x00010012; // the watched spa
 pub const WASMOS_ERR_PROC_SPAWN_UNTRUSTED: i32 = -0x00010013; // the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused
 pub const WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL: i32 = -0x00010014; // the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created
 pub const WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED: i32 = -0x00010015; // the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created
+pub const WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE: i32 = -0x00010016; // the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created
 pub const WASMOS_ERR_PROC_PM_BUSY: i32 = -0x00020001; // PM already has an incompatible in-flight operation
 pub const WASMOS_ERR_PROC_PM_BAD_ENDPOINT: i32 = -0x00020002; // source endpoint owner lookup failed
 pub const WASMOS_ERR_PROC_PM_NO_CALLER: i32 = -0x00020003; // source endpoint owner has no live process
@@ -536,6 +537,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PROC_SPAWN_UNTRUSTED => "the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused",
         WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL => "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created",
         WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED => "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created",
+        WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE => "the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created",
         WASMOS_ERR_PROC_PM_BUSY => "PM already has an incompatible in-flight operation",
         WASMOS_ERR_PROC_PM_BAD_ENDPOINT => "source endpoint owner lookup failed",
         WASMOS_ERR_PROC_PM_NO_CALLER => "source endpoint owner has no live process",

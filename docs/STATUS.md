@@ -288,6 +288,15 @@ linked feature documents for rationale and rollout plans.
   was reported as declining its device. `tests/unit/test_libsys_event_loop.c`
   and `test_as_eventloop.ts` plant another peer's message with the same id
   ahead of the reply.
+- A manifest capability the requester cannot give is refused in the spawn
+  reply (#552): both spawn paths check every declared capability
+  (`capability_manifest_name_check`, the decision the start's grant also
+  makes) once the package is admitted and before any child exists, and answer
+  `WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE`. A detached spawn used to be
+  answered with a pid and the child then failed its start, so the workbench and
+  explorer reported a started app that never ran.
+  `tests/test_signed_packages.py` checks the requester's answer and that no
+  child is created.
 - Shared memory is GONE. The eight `shmem_*` host calls, both runtime
   implementations, the native-driver `shmem_*` hooks, the kernel `mm_shared_*`
   registry and `MEM_REGION_SHARED` are all removed; sharing is the

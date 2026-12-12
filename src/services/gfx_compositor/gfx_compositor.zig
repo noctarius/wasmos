@@ -148,6 +148,15 @@ const GFX_WINDOW_FLAG_PASSTHROUGH_ZERO: u32 = 1 << 3;
 const GFX_WINDOW_FLAG_NO_ACTIVATE: u32 = 1 << 4;
 const GFX_WINDOW_FLAG_NO_CONTENT: u32 = 1 << 5;
 const GFX_WINDOW_FLAG_NO_TASK_LIST: u32 = 1 << 6;
+const GFX_WINDOW_FLAG_SYSTEM_MODAL: u32 = 1 << 7;
+// Backdrop under a system-modal window: the scene below it, box-blurred
+// (BLUR_RADIUS pixels, BLUR_PASSES times, which approaches a Gaussian) and
+// darkened to BACKDROP_SHADE/256 of its brightness.
+const BLUR_RADIUS: usize = 6;
+const BLUR_PASSES: usize = 3;
+const BACKDROP_SHADE: u32 = 150;
+// Longest row or column the blur handles; a larger display gets the shade only.
+const BLUR_LINE_MAX: usize = 8192;
 // Z value assigned to a GFX_WINDOW_FLAG_TOPMOST window so it sorts above every
 // normally stacked window, which are numbered upward from 1 as they are raised.
 // One below u32 max, leaving headroom above it.
@@ -262,6 +271,23 @@ var g_fb_buffer_id: u32 = 0;
 var g_backbuffer_pixels: ?[*]u32 = null;
 var g_backbuffer_buffer_id: u32 = 0;
 var g_backbuffer_capacity_bytes: u32 = 0;
+
+/// The system-modal window (GFX_WINDOW_FLAG_SYSTEM_MODAL, visible), 0 for
+/// none. While there is one it holds the focus and every pointer event, and the
+/// rest of the screen is the frozen, blurred backdrop beneath it.
+var g_modal_window_id: u32 = 0;
+/// The window that had the focus when the modal window came up; it gets the
+/// focus back when the modal window goes, if it is still there.
+var g_modal_prev_focus_id: u32 = 0;
+/// The backdrop: a private transfer buffer holding the scene as it was when
+/// the modal window came up, blurred, at the geometry it was made for.
+var g_backdrop_pixels: ?[*]u32 = null;
+var g_backdrop_buffer_id: u32 = 0;
+var g_backdrop_width: u32 = 0;
+var g_backdrop_height: u32 = 0;
+var g_backdrop_stride: u32 = 0;
+var g_blur_in: [BLUR_LINE_MAX]u32 = undefined;
+var g_blur_out: [BLUR_LINE_MAX]u32 = undefined;
 
 const GFX_WINDOW_TITLE_MAX: usize = 47;
 
@@ -928,6 +954,7 @@ fn cleanup_orphaned_state() void {
 
     prune_events_for_dead_endpoints();
     if (changed) {
+        modal_sync();
         sync_console_mode_for_windows();
         request_repaint_full();
     }
@@ -1246,6 +1273,8 @@ fn focus_window(parent_or_window_idx: usize) void {
     const win = g_windows[window_idx];
     if (!win.in_use) return;
     if (g_focused_window_id == win.window_id) return;
+    // A system-modal window keeps the focus until it goes.
+    if (g_modal_window_id != 0 and win.window_id != g_modal_window_id) return;
 
     if (g_focused_window_id != 0) {
         if (window_find_by_id(g_focused_window_id)) |old_idx| {
@@ -1269,6 +1298,13 @@ fn blur_focused_window() bool {
 }
 
 fn window_topmost_at(x: i32, y: i32) ?usize {
+    // Under a system-modal window nothing else is there to hit.
+    if (g_modal_window_id != 0) {
+        const m = window_find_by_id(g_modal_window_id) orelse return null;
+        const mw = g_windows[m];
+        if (x < mw.x or y < mw.y or x >= mw.x + window_outer_width(mw) or y >= mw.y + window_outer_height(mw)) return null;
+        return m;
+    }
     var best: ?usize = null;
     var best_z: u32 = 0;
     var i: usize = 0;
@@ -1644,7 +1680,9 @@ fn handle_mouse_press_transition(left_down_now: bool, left_down_prev: bool) void
         }
         request_repaint_full();
     } else {
-        if (blur_focused_window()) {
+        // A press outside a system-modal window changes nothing: the modal
+        // window keeps the focus.
+        if (g_modal_window_id == 0 and blur_focused_window()) {
             request_repaint_full();
         }
         g_drag_window_id = 0;
@@ -2651,13 +2689,9 @@ fn draw_window_buffer(win: window_slot_t, buf: buffer_slot_t, clip: c.gfx_rect_t
     return true;
 }
 
-fn compose_region(region: c.gfx_rect_t) i32 {
-    if (!g_fb_info_valid or g_fb_pixels == null or region.w <= 0 or region.h <= 0) return c.WASMOS_ERR_NONE;
-    // The framebuffer belongs to the vt's text render whenever vt-0 is not the
-    // visible slot; do not paint over it.  Window state still updates; a full
-    // repaint is issued when vt-0 becomes visible again (VT_IPC_VIS_NOTIFY).
-    if (!g_overlay_locked) return c.WASMOS_ERR_NONE;
-
+/// Paint every visible window that meets `region` into the backbuffer, bottom
+/// to top, over the desktop colour -- leaving out window `skip_id` (0: none).
+fn paint_scene(region: c.gfx_rect_t, skip_id: u32) void {
     fill_rect(region.x, region.y, region.w, region.h, 0x101820);
 
     var order: [GFX_MAX_WINDOWS]usize = undefined;
@@ -2683,30 +2717,238 @@ fn compose_region(region: c.gfx_rect_t) i32 {
     var k: usize = 0;
     while (k < count) : (k += 1) {
         const win = g_windows[order[k]];
-        if (window_is_invisible(win)) continue;
-        var clip = region;
-        const wr = rect_from_window(win);
-        if (!rect_intersects(clip, wr)) continue;
-        const x0 = if (clip.x > wr.x) clip.x else wr.x;
-        const y0 = if (clip.y > wr.y) clip.y else wr.y;
-        const x1 = if (clip.x + clip.w < wr.x + wr.w) clip.x + clip.w else wr.x + wr.w;
-        const y1 = if (clip.y + clip.h < wr.y + wr.h) clip.y + clip.h else wr.y + wr.h;
-        if (x0 >= x1 or y0 >= y1) continue;
-        clip = .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+        if (win.window_id == skip_id) continue;
+        paint_window(win, region);
+    }
+}
 
-        var rendered = false;
-        if (!window_has_no_content(win) and win.current_buffer_id != 0) {
-            if (buffer_find_by_id(win.current_buffer_id)) |buf_idx| {
-                const buf = g_buffers[buf_idx];
-                rendered = draw_window_buffer(win, buf, clip);
+/// Paint one window's content and chrome where it meets `region`.
+fn paint_window(win: window_slot_t, region: c.gfx_rect_t) void {
+    if (window_is_invisible(win)) return;
+    var clip = region;
+    const wr = rect_from_window(win);
+    if (!rect_intersects(clip, wr)) return;
+    const x0 = if (clip.x > wr.x) clip.x else wr.x;
+    const y0 = if (clip.y > wr.y) clip.y else wr.y;
+    const x1 = if (clip.x + clip.w < wr.x + wr.w) clip.x + clip.w else wr.x + wr.w;
+    const y1 = if (clip.y + clip.h < wr.y + wr.h) clip.y + clip.h else wr.y + wr.h;
+    if (x0 >= x1 or y0 >= y1) return;
+    clip = .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+
+    var rendered = false;
+    if (!window_has_no_content(win) and win.current_buffer_id != 0) {
+        if (buffer_find_by_id(win.current_buffer_id)) |buf_idx| {
+            const buf = g_buffers[buf_idx];
+            rendered = draw_window_buffer(win, buf, clip);
+        }
+    }
+    if (!window_has_no_content(win) and !rendered) {
+        draw_window_placeholder(win, clip);
+    }
+    if (!window_has_no_chrome(win)) {
+        draw_window_chrome(win, clip, g_focused_window_id == win.window_id);
+    }
+}
+
+/// The visible window carrying GFX_WINDOW_FLAG_SYSTEM_MODAL, if any (the flag
+/// is granted to one window at a time, handle_set_window_flags).
+fn modal_window_idx() ?usize {
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        const win = g_windows[i];
+        if (win.in_use and (win.flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) != 0 and !window_is_invisible(win)) return i;
+    }
+    return null;
+}
+
+/// Bring the modal state in line with the windows after anything that can
+/// change it: a flag change, a window going, its process ending. A window
+/// becoming modal takes the focus and freezes the scene beneath it; when it
+/// goes (hidden, flag cleared, destroyed, its process gone) the backdrop is
+/// dropped and the focus returns to the window that had it before.
+fn modal_sync() void {
+    const current: u32 = if (modal_window_idx()) |i| g_windows[i].window_id else 0;
+    if (current == g_modal_window_id) return;
+    if (current != 0) {
+        if (g_modal_window_id == 0) {
+            g_modal_prev_focus_id = g_focused_window_id;
+        }
+        g_modal_window_id = current;
+        g_drag_window_id = 0;
+        g_resize_window_id = 0;
+        g_chrome_press = false;
+        backdrop_release();
+        if (window_find_by_id(current)) |m| {
+            raise_one(m);
+            focus_window(m);
+        }
+        logHex32("[gfx] system modal window ", current);
+    } else {
+        g_modal_window_id = 0;
+        backdrop_release();
+        const prev = g_modal_prev_focus_id;
+        g_modal_prev_focus_id = 0;
+        if (window_find_by_id(prev)) |p| {
+            if (!window_is_invisible(g_windows[p]) and !window_does_not_activate(g_windows[p])) {
+                focus_window(p);
             }
         }
-        if (!window_has_no_content(win) and !rendered) {
-            draw_window_placeholder(win, clip);
+        logMsg("[gfx] system modal lifted\n");
+    }
+    request_repaint_full();
+}
+
+fn backdrop_release() void {
+    if (g_backdrop_buffer_id != 0) {
+        _ = api().xfer_buffer_release.?(g_backdrop_buffer_id);
+    }
+    g_backdrop_buffer_id = 0;
+    g_backdrop_pixels = null;
+    g_backdrop_width = 0;
+    g_backdrop_height = 0;
+    g_backdrop_stride = 0;
+}
+
+/// Make the backdrop for the current geometry if there is none: paint the
+/// scene without the modal window into the backbuffer, copy it out, blur and
+/// shade it. It is not updated afterwards -- windows beneath a modal window
+/// are not shown changing -- except that a display mode change makes it anew.
+/// Without memory for it, compose_region falls back to a flat shade.
+fn backdrop_ensure() void {
+    if (!g_fb_info_valid or g_backbuffer_pixels == null) return;
+    const w: u32 = @intCast(g_fb_info.framebuffer_width);
+    const h: u32 = @intCast(g_fb_info.framebuffer_height);
+    const stride: u32 = @intCast(g_fb_info.framebuffer_stride);
+    if (g_backdrop_pixels != null and g_backdrop_width == w and g_backdrop_height == h and g_backdrop_stride == stride) return;
+    backdrop_release();
+    const bytes: u32 = stride * h * 4;
+    if (bytes == 0) return;
+    var buffer_id: u32 = 0;
+    const raw = api().xfer_buffer_acquire.?(c.ND_BUFFER_KIND_XFER, bytes, &buffer_id);
+    if (raw == null or buffer_id == 0) {
+        logMsg("[gfx] system modal backdrop acquire failed\n");
+        return;
+    }
+    g_backdrop_buffer_id = buffer_id;
+    g_backdrop_pixels = @ptrCast(@alignCast(raw.?));
+    g_backdrop_width = w;
+    g_backdrop_height = h;
+    g_backdrop_stride = stride;
+
+    paint_scene(.{ .x = 0, .y = 0, .w = @intCast(w), .h = @intCast(h) }, g_modal_window_id);
+    const dst = g_backdrop_pixels.?;
+    const src = g_backbuffer_pixels.?;
+    const total: usize = @as(usize, stride) * @as(usize, h);
+    @memcpy(dst[0..total], src[0..total]);
+    if (w <= BLUR_LINE_MAX and h <= BLUR_LINE_MAX) {
+        var pass: usize = 0;
+        while (pass < BLUR_PASSES) : (pass += 1) {
+            blur_rows(dst, w, h, stride);
+            blur_columns(dst, w, h, stride);
         }
-        if (!window_has_no_chrome(win)) {
-            draw_window_chrome(win, clip, g_focused_window_id == win.window_id);
+    }
+    shade(dst, w, h, stride);
+}
+
+/// Copy the backdrop over `region` of the backbuffer; false without one.
+fn backdrop_copy(region: c.gfx_rect_t) bool {
+    const bd = g_backdrop_pixels orelse return false;
+    const bb = g_backbuffer_pixels orelse return false;
+    var sx = region.x;
+    var sy = region.y;
+    var ex = region.x + region.w;
+    var ey = region.y + region.h;
+    if (sx < 0) sx = 0;
+    if (sy < 0) sy = 0;
+    if (ex > @as(i32, @intCast(g_backdrop_width))) ex = @intCast(g_backdrop_width);
+    if (ey > @as(i32, @intCast(g_backdrop_height))) ey = @intCast(g_backdrop_height);
+    if (sx >= ex or sy >= ey) return true;
+    const stride: usize = g_backdrop_stride;
+    const cols: usize = @intCast(ex - sx);
+    var y = sy;
+    while (y < ey) : (y += 1) {
+        const off = @as(usize, @intCast(y)) * stride + @as(usize, @intCast(sx));
+        @memcpy(bb[off .. off + cols], bd[off .. off + cols]);
+    }
+    return true;
+}
+
+/// One box-blur pass of radius BLUR_RADIUS along a line of `n` pixels, edges
+/// replicated; channels are summed separately (the X/alpha byte is dropped).
+fn blur_line(n: usize) void {
+    const r = BLUR_RADIUS;
+    const width: u32 = @intCast(2 * r + 1);
+    var sr: u32 = 0;
+    var sg: u32 = 0;
+    var sb: u32 = 0;
+    var k: usize = 0;
+    while (k < 2 * r + 1) : (k += 1) {
+        const idx = if (k < r) 0 else @min(k - r, n - 1);
+        const p = g_blur_in[idx];
+        sr += (p >> 16) & 0xFF;
+        sg += (p >> 8) & 0xFF;
+        sb += p & 0xFF;
+    }
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        g_blur_out[i] = ((sr / width) << 16) | ((sg / width) << 8) | (sb / width);
+        const add = g_blur_in[@min(i + r + 1, n - 1)];
+        const sub = g_blur_in[if (i >= r) i - r else 0];
+        sr = sr + ((add >> 16) & 0xFF) - ((sub >> 16) & 0xFF);
+        sg = sg + ((add >> 8) & 0xFF) - ((sub >> 8) & 0xFF);
+        sb = sb + (add & 0xFF) - (sub & 0xFF);
+    }
+}
+
+fn blur_rows(px: [*]u32, w: u32, h: u32, stride: u32) void {
+    var y: usize = 0;
+    while (y < h) : (y += 1) {
+        const row = px + y * @as(usize, stride);
+        @memcpy(g_blur_in[0..w], row[0..w]);
+        blur_line(w);
+        @memcpy(row[0..w], g_blur_out[0..w]);
+    }
+}
+
+fn blur_columns(px: [*]u32, w: u32, h: u32, stride: u32) void {
+    var x: usize = 0;
+    while (x < w) : (x += 1) {
+        var y: usize = 0;
+        while (y < h) : (y += 1) g_blur_in[y] = px[y * @as(usize, stride) + x];
+        blur_line(h);
+        y = 0;
+        while (y < h) : (y += 1) px[y * @as(usize, stride) + x] = g_blur_out[y];
+    }
+}
+
+fn shade(px: [*]u32, w: u32, h: u32, stride: u32) void {
+    var y: usize = 0;
+    while (y < h) : (y += 1) {
+        const row = px + y * @as(usize, stride);
+        var x: usize = 0;
+        while (x < w) : (x += 1) {
+            const p = row[x];
+            const r = (((p >> 16) & 0xFF) * BACKDROP_SHADE) >> 8;
+            const g = (((p >> 8) & 0xFF) * BACKDROP_SHADE) >> 8;
+            const b = ((p & 0xFF) * BACKDROP_SHADE) >> 8;
+            row[x] = (r << 16) | (g << 8) | b;
         }
+    }
+}
+
+fn compose_region(region: c.gfx_rect_t) i32 {
+    if (!g_fb_info_valid or g_fb_pixels == null or region.w <= 0 or region.h <= 0) return c.WASMOS_ERR_NONE;
+    // The framebuffer belongs to the vt's text render whenever vt-0 is not the
+    // visible slot; do not paint over it.  Window state still updates; a full
+    // repaint is issued when vt-0 becomes visible again (VT_IPC_VIS_NOTIFY).
+    if (!g_overlay_locked) return c.WASMOS_ERR_NONE;
+
+    if (window_find_by_id(g_modal_window_id)) |m| {
+        backdrop_ensure();
+        if (!backdrop_copy(region)) fill_rect(region.x, region.y, region.w, region.h, 0x080C10);
+        paint_window(g_windows[m], region);
+    } else {
+        paint_scene(region, 0);
     }
 
     if (g_overlay_locked) {
@@ -2803,6 +3045,7 @@ fn handle_destroy_window(msg: *const c.nd_ipc_message_t) void {
         if (g_focused_window_id == window_id) g_focused_window_id = 0;
     }
     g_windows[slot_idx] = .{};
+    modal_sync();
     sync_console_mode_for_windows();
     request_repaint_full();
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
@@ -3220,6 +3463,11 @@ fn handle_focus_window(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
         return;
     };
+    // A system-modal window holds the focus until it goes.
+    if (g_modal_window_id != 0 and window_id != g_modal_window_id) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_BUSY, 0, 0, 0);
+        return;
+    }
     if (!window_is_topmost(g_windows[slot_idx])) {
         raise_window(slot_idx);
     }
@@ -3238,6 +3486,25 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
     if (!same_owner(g_windows[slot_idx].owner_endpoint, msg.source)) {
         reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
         return;
+    }
+    if ((flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) != 0 and (g_windows[slot_idx].flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) == 0) {
+        // Taking every input and blanking the screen is the system's to do:
+        // only a holder of system.control may, and one window at a time.
+        const has_cap = api().ipc_endpoint_has_cap orelse {
+            reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+            return;
+        };
+        if (has_cap(msg.source, c.WASMOS_CAP_SYSTEM_CONTROL) != 1) {
+            reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+            return;
+        }
+        var i: usize = 0;
+        while (i < g_windows.len) : (i += 1) {
+            if (i != slot_idx and g_windows[i].in_use and (g_windows[i].flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) != 0) {
+                reply_with_status(msg, c.WASMOS_ERR_GFX_BUSY, 0, 0, 0);
+                return;
+            }
+        }
     }
     const old_no_content = window_has_no_content(g_windows[slot_idx]);
     g_windows[slot_idx].flags = flags;
@@ -3264,6 +3531,7 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
         g_windows[slot_idx].current_buffer_id = 0;
         sync_console_mode_for_windows();
     }
+    modal_sync();
     request_repaint_full();
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
 }

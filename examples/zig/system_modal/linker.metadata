@@ -1,0 +1,20 @@
+version = 1
+
+[package]
+name = "system-modal"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 2
+heap_pages = 2
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+# GFX_WINDOW_FLAG_SYSTEM_MODAL requires system.control.
+[[capabilities]]
+name = "system.control"
+flags = 0

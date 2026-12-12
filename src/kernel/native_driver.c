@@ -1094,6 +1094,18 @@ static void nd_vm_unmap(void* addr, uint32_t size) {
 static int nd_ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id) {
     return ipc_endpoint_owner(endpoint, out_owner_context_id);
 }
+/* A kernel-owned endpoint answers NOENT, as for ipc_endpoint_owner, rather than
+ * "holds all" (the ipc_endpoint_has_cap host call's rule). */
+static int nd_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
+    uint32_t owner = 0;
+    if (cap >= CAPABILITY_KIND_COUNT) {
+        return WASMOS_INVAL;
+    }
+    if (ipc_endpoint_owner(endpoint, &owner) != IPC_OK || owner == 0u) {
+        return WASMOS_NOENT;
+    }
+    return capability_has(owner, (capability_kind_t)cap) ? 1 : 0;
+}
 static int nd_console_register_fb(uint32_t context_id, uint32_t endpoint) {
     (void)context_id;
     if (endpoint == IPC_ENDPOINT_NONE) {
@@ -1464,6 +1476,7 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     api.dma_region_alloc = nd_dma_region_alloc;
     api.framebuffer_set_geometry = nd_framebuffer_set_geometry;
     api.xfer_buffer_borrowed_size = nd_xfer_buffer_borrowed_size;
+    api.ipc_endpoint_has_cap = nd_ipc_endpoint_has_cap;
 
     klog_write("[native-driver] calling initialize\n");
     /* The ELF is mapped only in the driver's address space (low VA, e.g.

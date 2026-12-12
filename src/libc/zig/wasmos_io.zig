@@ -7,12 +7,16 @@
 //! plugs into, and this file is WASMOS's implementation of it.
 //!
 //! What it implements: one console file (`console_file`, which is also what
-//! `std.debug.lockStderr` hands out), written through streaming writes;
-//! `std.Io.Batch` over those writes; and cancel protection as a no-op, since
-//! nothing here is a cancelation point. Every other operation is
-//! `std.Io.failing`'s: it returns that operation's error (an empty, full
-//! filesystem; no clock; no network) and never traps. Clocks and files are
-//! tracked in #563.
+//! `std.debug.lockStderr` hands out), written through streaming writes, which
+//! is not a terminal and whose close does nothing; `std.Io.Batch` over those
+//! writes; and cancel protection as a no-op, since nothing here is a
+//! cancelation point. Every other operation is `std.Io.failing`'s: an
+//! operation that opens, creates, looks up or spawns something returns that
+//! operation's error (an empty, full filesystem; no clock; no network). The
+//! `failing` entries that remain `unreachable` act on an object only such an
+//! operation produces (an open directory, a socket, a child, a mapping, a
+//! future from `concurrent`), so no caller can reach them. Clocks and files
+//! are tracked in #563.
 //!
 //! The core is generic over one function, the console write, so a WASM guest
 //! (the `console_write` host call, `guest` below) and a native ring-3 service
@@ -31,18 +35,21 @@
 //! Threading: a WASMOS process runs one thread per instance (WASM guests have
 //! no thread host calls; native services run one cooperative worker, see
 //! docs/architecture/32-coroutines-futures-promises.md §50 and §52.2), so
-//! locking stderr excludes nobody and is a no-op. It is re-entrant as std
-//! requires: the panic handler can lock while a log line holds the lock.
+//! locking stderr excludes nobody, and a nested lock is harmless. `logFn` and
+//! the panic handler do not take it: they write whole lines directly. A panic
+//! raised while a `std.debug.print` holds the lock therefore loses the
+//! holder's unflushed bytes (at most its buffer, 64 bytes for print).
 
 const std = @import("std");
 const Io = std.Io;
 
 /// Bytes of one formatted log or panic line, newline included. Equal to one
-/// console record's 255 bytes plus the newline: `console_write` emits at most
-/// one record per line, so a line of this size reaches the console uncut by
-/// other processes' output (abi/hostcalls.yaml, `console_write`). Content
-/// beyond it is dropped.
-pub const LINE_MAX = 256;
+/// console record (VT_CONSOLE_RECORD_TEXT_MAX in wasmos_driver_abi.h), which
+/// counts the newline: `console_write` cuts its input into records of at most
+/// this size at line ends, so a line this long reaches the console as one
+/// record, uncut by other processes' output (abi/hostcalls.yaml,
+/// `console_write`). Content beyond it is dropped.
+pub const LINE_MAX = 255;
 
 /// The `std.Io` implementation whose console writes go to `consoleWrite`.
 ///
@@ -103,6 +110,10 @@ pub fn ConsoleIo(comptime consoleWrite: fn (bytes: []const u8) bool) type {
         /// Panic handler: prints `panic: <message>` as one line, then traps,
         /// so the process ends as a fault exactly as it did without a
         /// handler. A panic raised while printing a panic traps at once.
+        /// Under ReleaseSmall, the mode guests build in, std compiles its
+        /// safety checks out, so this handles `@panic` and
+        /// `std.debug.panic`; an overflow or out-of-bounds access is
+        /// undefined behaviour there, not a panic.
         pub fn panicFn(msg: []const u8, first_trace_addr: ?usize) noreturn {
             @branchHint(.cold);
             _ = first_trace_addr;
@@ -138,6 +149,11 @@ pub fn ConsoleIo(comptime consoleWrite: fn (bytes: []const u8) bool) type {
             vt.batchAwaitAsync = batchAwaitAsync;
             vt.batchAwaitConcurrent = batchAwaitConcurrent;
             vt.batchCancel = batchCancel;
+            vt.fileClose = fileClose;
+            vt.fileIsTty = notTerminal;
+            vt.fileSupportsAnsiEscapeCodes = notTerminal;
+            vt.fileEnableAnsiEscapeCodes = fileEnableAnsiEscapeCodes;
+            vt.fileUnlock = fileUnlock;
             vt.lockStderr = lockStderr;
             vt.tryLockStderr = tryLockStderr;
             vt.unlockStderr = unlockStderr;
@@ -162,6 +178,9 @@ pub fn ConsoleIo(comptime consoleWrite: fn (bytes: []const u8) bool) type {
         fn perform(operation: Io.Operation) Io.Operation.Result {
             return switch (operation) {
                 .file_write_streaming => |o| .{ .file_write_streaming = writeStreaming(o) },
+                // No file is a device: the negative-errno result std defines
+                // for this operation, ENOTTY (25).
+                .device_io_control => .{ .device_io_control = -25 },
                 // Io.failingOperate cannot return Canceled either.
                 else => Io.failingOperate(null, operation) catch unreachable,
             };
@@ -205,10 +224,34 @@ pub fn ConsoleIo(comptime consoleWrite: fn (bytes: []const u8) bool) type {
             return error.ConcurrencyUnavailable;
         }
 
-        /// No operation is ever pending, so there is nothing to interrupt:
-        /// submitted operations complete as they would have.
+        /// std's `Batch.cancel` discards submitted operations before this
+        /// runs, and no operation is ever pending, so there is nothing to
+        /// interrupt or wait for.
         fn batchCancel(_: ?*anyopaque, b: *Io.Batch) void {
-            drainSubmitted(b);
+            _ = b;
+        }
+
+        /// The console is the only file a caller can hold, and it is never
+        /// opened, so closing it releases nothing.
+        fn fileClose(_: ?*anyopaque, files: []const Io.File) void {
+            _ = files;
+        }
+
+        /// The console is a record stream to the vt, not a terminal std can
+        /// drive with escape codes or a tty query.
+        fn notTerminal(_: ?*anyopaque, file: Io.File) Io.Cancelable!bool {
+            _ = file;
+            return false;
+        }
+
+        fn fileEnableAnsiEscapeCodes(_: ?*anyopaque, file: Io.File) Io.File.EnableAnsiEscapeCodesError!void {
+            _ = file;
+            return error.NotTerminalDevice;
+        }
+
+        /// `fileLock` fails, so no lock is ever held; unlocking is a no-op.
+        fn fileUnlock(_: ?*anyopaque, file: Io.File) void {
+            _ = file;
         }
 
         fn drainSubmitted(b: *Io.Batch) void {

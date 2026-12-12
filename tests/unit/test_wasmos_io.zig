@@ -134,3 +134,13 @@ test "operations without a WASMOS implementation fail with an error" {
         Console.console_file.readStreaming(io, &.{read_buf[0..]}),
     );
 }
+
+test "the console answers terminal, close and device queries without trapping" {
+    try std.testing.expect(!try Console.console_file.isTty(io));
+    try std.testing.expectError(error.NotTerminalDevice, Console.console_file.enableAnsiEscapeCodes(io));
+    const mode = try std.Io.Terminal.Mode.detect(io, Console.console_file, false, false);
+    try std.testing.expect(mode == .no_color);
+    Console.console_file.close(io);
+    const result = try io.operate(.{ .device_io_control = .{ .file = Console.console_file, .code = 0, .arg = null } });
+    try std.testing.expectEqual(@as(i32, -25), result.device_io_control);
+}

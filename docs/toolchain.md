@@ -239,9 +239,13 @@ pub const panic = wasmos_io.guest.panic;
 
 Without them, `std.log` has nowhere to write and a panic traps without a message.
 `std.log.scoped(.name).info(...)` prints `[name] text` as one console write, so
-a line of up to 255 bytes is never cut by another process's output. The other
-levels add `warning:`, `error:` or `debug:`. The console is the only file; every
-other `std.Io` operation returns that operation's `std.Io.failing` error.
+a line of up to 255 bytes, newline included (one console record), is never cut
+by another process's output. Longer lines are truncated to that. The other
+levels add `warning:`, `error:` or `debug:`. The console is the only file and is
+not a terminal; an operation that opens, looks up or spawns anything returns
+that operation's `std.Io.failing` error. Guests build ReleaseSmall, where std's
+safety checks are compiled out, so the panic handler sees `@panic` and
+`std.debug.panic`, not overflow or bounds failures.
 
 Additional `.zig` files passed on the command line are staged alongside. Extra C
 sources (the coroutine and libui shims that `examples/zig/calculator` links) are

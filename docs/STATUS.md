@@ -930,8 +930,10 @@ linked feature documents for rationale and rollout plans.
   (#563). A guest that declares its `std_options`, `std_options_debug_io` and
   `panic` from it gets `std.log` (one line per console write, `[scope] text`),
   `std.debug.print`, a console `std.Io.Writer` and a panic that prints
-  `panic: <msg>` before it traps. Everything else is `std.Io.failing`'s error,
-  never a trap. volume-manager is the first user; the other `driver.Line` users
+  `panic: <msg>` before it traps (`@panic` and `std.debug.panic`: ReleaseSmall
+  compiles std's safety checks out). The console is not a terminal; any
+  operation that opens, looks up or spawns something returns
+  `std.Io.failing`'s error. volume-manager is the first user; the other `driver.Line` users
   are #573, native ring-3 services #574, and clock and files are still #563.
 - **There is no "ring-3 isolation" configuration.** The only ring-3 Kconfig
   options are `WASMOS_RING3_SMOKE` and `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE`,

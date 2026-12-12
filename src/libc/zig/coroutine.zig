@@ -306,7 +306,7 @@ pub const EventLoop = extern struct {
     timeout_user: ?*anyopaque = null,
     /// The endpoint each intent's request was sent to, which its reply must
     /// come from (intent_destination, parallel to `intents`).
-    intent_destination: [16]i32 = [_]i32{-1} ** 16,
+    intent_destination: [16]i32 = @splat(-1),
 
     /// Binds the loop to `receiver_endpoint` and seeds its request ids at
     /// `request_id_base`, clearing both tables. Also creates a select set over

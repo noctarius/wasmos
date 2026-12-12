@@ -68,7 +68,7 @@ static void warp_r3_patch_basedata(uint8_t* linmem_kernel_ptr, uint64_t basedata
                                    uint64_t runtime_ptr);
 static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t argc,
                                const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
-                               uint64_t r3_linmem_base);
+                               uint64_t r3_linmem_base, int32_t* out_result);
 #endif
 
 // ---------------------------------------------------------------------------
@@ -245,8 +245,12 @@ static int warp_driver_ensure_started(wasm_driver_t* driver, uint64_t user_root,
  * 4 is NOT rejected: the extra arguments are dropped and only argv[0..3] are passed, so
  * `argv` must have at least 4 readable elements whenever argc >= 4.  Returns 0 when the
  * call completed, -1 when WARP threw or the guest trapped. */
+/* Call export `name` with up to four i32 arguments. Returns 0 when the call
+ * completed, -1 when WARP threw or the guest trapped; `out_result` (optional)
+ * then receives the export's i32 result, 0 for an export without one. */
 static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
-                           const uint32_t* argv, uint64_t user_root = 0, uint64_t stack_phys = 0) {
+                           const uint32_t* argv, uint64_t user_root = 0, uint64_t stack_phys = 0,
+                           int32_t* out_result = nullptr) {
 #ifdef WASMOS_WASM_RUNTIME_WARP
     if (user_root)
         return warp_r3_call_export(
@@ -257,7 +261,8 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
             user_root,
             stack_phys,
             WARP_R3_LINMEM_BASE +
-                (reinterpret_cast<uint64_t>(mod->getLinearMemoryRegion(0, 0)) & 0xFFFULL));
+                (reinterpret_cast<uint64_t>(mod->getLinearMemoryRegion(0, 0)) & 0xFFFULL),
+            out_result);
 #else
     (void)user_root;
     (void)stack_phys;
@@ -269,25 +274,30 @@ static int call_export_mod(vb::WasmModule* mod, const char* name, uint32_t argc,
         ckpt->active = 0;
         return -1;
     }
+    std::array<vb::WasmValue, 1> results{};
     switch (argc) {
     case 0:
-        mod->callExportedFunctionWithName<1>(k_stack_fence, name);
+        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name);
         break;
     case 1:
-        mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0]);
+        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0]);
         break;
     case 2:
-        mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1]);
+        results = mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1]);
         break;
     case 3:
-        mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1], argv[2]);
+        results =
+            mod->callExportedFunctionWithName<1>(k_stack_fence, name, argv[0], argv[1], argv[2]);
         break;
     default:
-        mod->callExportedFunctionWithName<1>(
+        results = mod->callExportedFunctionWithName<1>(
             k_stack_fence, name, argv[0], argv[1], argv[2], argv[3]);
         break;
     }
     ckpt->active = 0;
+    if (out_result) {
+        *out_result = results[0].i32;
+    }
     return 0;
 }
 
@@ -440,7 +450,7 @@ static uint64_t warp_r3_resolve_export(vb::WasmModule* mod, const char* name) {
  * guest's trap code read out of the ring-3 stack through its kernel alias. */
 static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t argc,
                                const uint32_t* argv, uint64_t user_root, uint64_t stack_phys,
-                               uint64_t r3_linmem_base) {
+                               uint64_t r3_linmem_base, int32_t* out_result) {
     uint64_t r3_fn_va = warp_r3_resolve_export(mod, name);
     if (r3_fn_va == 0) {
         klog_write("[warp-r3] failed to resolve export\n");
@@ -526,6 +536,12 @@ static int warp_r3_call_export(vb::WasmModule* mod, const char* name, uint32_t a
         arch_irq_restore(irq_state);
         uint64_t tc = *reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_TRAP_CODE);
         if (tc == 0) {
+            /* The wrapper stores an i32 result in the zeroed results slot; an
+             * export without one leaves it 0. */
+            if (out_result) {
+                *out_result = static_cast<int32_t>(
+                    *reinterpret_cast<uint64_t*>(kstack + WARP_R3_FRAME_RESULTS));
+            }
             return 0;
         }
         /* A guest trap never reaches __cxa_throw: the JIT returns its code here. The
@@ -1019,7 +1035,7 @@ int wasm_driver_call(wasm_driver_t* driver, const char* name, uint32_t argc, uin
 }
 
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t argc,
-                              uint32_t* argv) {
+                              uint32_t* argv, int32_t* out_result) {
     if (!driver || !driver->active || !driver->wasm_module)
         return -1;
     uint32_t prev = warp_runtime_enter(driver->owner_pid);
@@ -1046,7 +1062,7 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* name, uint32_t 
         warp_runtime_leave(prev);
         return -1;
     }
-    int rc = call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack);
+    int rc = call_export_mod(module_of(driver), name, argc, argv, r3_root, r3_stack, out_result);
     warp_runtime_leave(prev);
     return rc;
 }

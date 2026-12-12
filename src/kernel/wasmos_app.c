@@ -71,11 +71,12 @@ static int wasmos_wasm_subsystem_start(wasmos_app_runtime_state_t* state,
 
 static int wasmos_wasm_subsystem_call_entry(wasmos_app_runtime_state_t* state,
                                             const char* entry_export, uint32_t entry_argc,
-                                            uint32_t* entry_argv) {
+                                            uint32_t* entry_argv, int32_t* out_status) {
     if (!state) {
         return -1;
     }
-    return wasm_driver_call_unlocked(&state->wasm, entry_export, entry_argc, entry_argv);
+    return wasm_driver_call_unlocked(
+        &state->wasm, entry_export, entry_argc, entry_argv, out_status);
 }
 
 static void wasmos_wasm_subsystem_stop(wasmos_app_runtime_state_t* state) {
@@ -104,12 +105,17 @@ static int wasmos_native_subsystem_start(wasmos_app_runtime_state_t* state,
     return rc == 0 ? 0 : -1;
 }
 
+/* A native module runs its whole entry inside the start hook; its status is
+ * the start's (see the TODO at the process manager's start). */
 static int wasmos_native_subsystem_call_entry(wasmos_app_runtime_state_t* state,
                                               const char* entry_export, uint32_t entry_argc,
-                                              uint32_t* entry_argv) {
+                                              uint32_t* entry_argv, int32_t* out_status) {
     (void)entry_export;
     (void)entry_argc;
     (void)entry_argv;
+    if (out_status) {
+        *out_status = 0;
+    }
     if (!state || !state->native.started) {
         return -1;
     }
@@ -769,7 +775,10 @@ int wasmos_app_requires_explicit_ready(const wasmos_app_desc_t* desc) {
  * usually its entire run.  Returns the subsystem's own status — 0 on success —
  * or -1 without calling anything when the instance is inactive, has no vtable,
  * or its vtable has no call_entry. */
-int wasmos_app_call_entry(wasmos_app_instance_t* instance) {
+int wasmos_app_call_entry(wasmos_app_instance_t* instance, int32_t* out_status) {
+    if (out_status) {
+        *out_status = 0;
+    }
     if (!instance || !instance->active || !instance->ops || !instance->ops->call_entry) {
         trace_write("[wasmos-app] entry skipped (inactive)\n");
         return -1;
@@ -778,8 +787,11 @@ int wasmos_app_call_entry(wasmos_app_instance_t* instance) {
         klog_printf("[wasmos-app] entry start %s export=%s\n", instance->name, instance->entry));
     /* Entry dispatch is centralized here so drivers, services, and applications
      * all produce the same diagnostic framing around their actual export call. */
-    int rc = instance->ops->call_entry(
-        &instance->runtime, instance->entry, instance->entry_argc, instance->entry_argv);
+    int rc = instance->ops->call_entry(&instance->runtime,
+                                       instance->entry,
+                                       instance->entry_argc,
+                                       instance->entry_argv,
+                                       out_status);
     trace_do(klog_printf("[wasmos-app] entry rc=%016llx\n[wasmos-app] entry %s %s\n",
                          (unsigned long long)(uint32_t)rc,
                          rc == 0 ? "ok" : "failed",

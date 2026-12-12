@@ -460,6 +460,9 @@ without blocking either path.
    is given up on ("gave up on <path>"). An exit with status 0 before READY
    means the driver looked and found nothing to drive -- the ramfb driver on a
    machine with fw_cfg but no ramfb -- so the device is retired at once
-   ("<path> declined the device") instead of retried. A driver that ends after
+   ("<path> declined the device") instead of retried. A driver's entry that
+   returns ends the process with what it returned (doc 09, "Exit Status and
+   Exit Reason"), so only a driver that deliberately returns 0 declines; one
+   whose bring-up failed returns its packed code and is retried. A driver that ends after
    READY is not the device manager's to restart; a supervised unit
    (`ENV{RESTART}`) is.

@@ -57,7 +57,15 @@
  * non-zero one, which the harness prints.
  */
 
-import {EventLoop, IpcFuture, IpcMessage, OnMessage, ReplyStatus} from "./eventloop";
+import {
+    coroutineMain,
+    defaultLoop,
+    EventLoop,
+    IpcFuture,
+    IpcMessage,
+    OnMessage,
+    ReplyStatus,
+} from "./eventloop";
 import {Box, Coroutine, FutureState, Runtime, Task, TASK_COMPLETE, TASK_YIELDED} from "./coroutine";
 import {runShuffled, TestCase} from "./shuffle";
 
@@ -923,6 +931,36 @@ function testHealthProbeIsAnswered(): i32 {
     return 0;
 }
 
+// ---------------------------------------------------------------- case 21
+
+/** A task that waits for a message to the process loop, which never comes. */
+class StrandedTask extends Task {
+    resume(out: Box): i32 {
+        if (defaultLoop.nextMessage().await(out) == 1 /* AWAIT_PENDING */) return TASK_YIELDED;
+        return TASK_COMPLETE;
+    }
+}
+
+/* abi/errors.yaml, driver.EVENT_LOOP. */
+const DRIVER_EVENT_LOOP: i32 = -0x00070009;
+
+/** Regression: #556 -- coroutineMain, which a driver's generated
+ * `initialize` returns, gave up on a coroutine the loop could never wake and
+ * then returned 0: the unsettled completion wrote nothing, so the result was
+ * its default. The process exit status was 0, read as a driver that declined
+ * its device, for a driver that had in fact stalled. */
+function testAStrandedCoroutineIsAFailure(): i32 {
+    reset();
+    /* The process loop is bound but could not get a select set, so it has
+     * nothing to park on: coroutineMain gives the coroutine up. */
+    breakSelect(1);
+    defaultLoop.init(SELF, 1);
+    const rc = coroutineMain(new StrandedTask());
+    breakSelect(0);
+    if (rc != DRIVER_EVENT_LOOP) return 2101;
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -946,6 +984,7 @@ export function runTests(): i32 {
         testArmingTwiceKeepsTheWaiter,
         testBurstServesEveryMessageOnce,
         testHealthProbeIsAnswered,
+        testAStrandedCoroutineIsAFailure,
     ];
     return runShuffled(cases);
 }

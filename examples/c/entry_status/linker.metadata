@@ -1,0 +1,17 @@
+version = 1
+
+# An app the shell waits for, with a driver-style entry that returns its
+# status (tests/test_entry_status.py).
+[package]
+name = "entry_status"
+entry = "initialize"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

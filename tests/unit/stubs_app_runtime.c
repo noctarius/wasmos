@@ -46,11 +46,12 @@ void wasm_driver_stop(wasm_driver_t* driver) {
 }
 
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, uint32_t argc,
-                              uint32_t* argv) {
+                              uint32_t* argv, int32_t* out_result) {
     (void)driver;
     (void)export_name;
     (void)argc;
     (void)argv;
+    (void)out_result;
     return -1;
 }
 

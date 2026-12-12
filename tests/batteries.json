@@ -112,6 +112,7 @@
         "test_rtc_range.py",
         "test_serial_second_uart.py",
         "test_signed_packages.py",
+        "test_entry_status.py",
         "test_supervisor.py",
         "test_syslog_port.py",
         "test_teardown_leaks.py",

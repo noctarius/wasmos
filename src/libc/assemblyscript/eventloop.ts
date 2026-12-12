@@ -37,6 +37,9 @@ import {Box, Coroutine, Future, FutureState, Promise, Runtime, Task} from "./cor
  * no generated opcode file. */
 const WASMOS_IPC_HEALTH_REQ: i32 = 0xff05;
 const WASMOS_IPC_HEALTH_RESP: i32 = 0xff85;
+/* abi/errors.yaml, driver.EVENT_LOOP, spelled out for the same reason: the
+ * driver's event loop could not be set up, or failed while serving. */
+const WASMOS_ERR_DRIVER_EVENT_LOOP: i32 = -0x00070009;
 
 const IPC_FIELD_TYPE: i32 = 0;
 const IPC_FIELD_REQUEST_ID: i32 = 1;
@@ -689,8 +692,11 @@ export const defaultLoop: EventLoop = new EventLoop();
 
 /**
  * Runs `task` as the process's coroutine, pumping until it finishes, and
- * returns its status -- or the error code it returned, or a failure if the
- * loop ran out of anything to wait on.
+ * returns its status -- or the error code it returned -- or
+ * WASMOS_ERR_DRIVER_EVENT_LOOP when it cannot start or the loop runs out of
+ * anything to wait on before it finishes. The generated entry returns this,
+ * and it becomes the process's exit status (#556), so a coroutine that never
+ * finished must not read as a clean 0.
  *
  * This is the entry point the @coroutine transform generates a call to for an
  * exported coroutine, so a driver written as one coroutine needs no pump of its
@@ -702,7 +708,7 @@ export function coroutineMain(task: Task): i32 {
     const coroutine = new Coroutine();
     const completion = runtime.asyncStart(coroutine, task);
     if (completion === null) {
-        return -1;
+        return WASMOS_ERR_DRIVER_EVENT_LOOP;
     }
 
     while (!completion.poll(null, null)) {
@@ -723,7 +729,9 @@ export function coroutineMain(task: Task): i32 {
 
     const status = new Box();
     const value = new Box();
-    completion.poll(status, value);
+    if (!completion.poll(status, value)) {
+        return WASMOS_ERR_DRIVER_EVENT_LOOP; /* the loop gave up before it finished */
+    }
     /* A rejection arrives as the status; a coroutine that returned an error
      * code arrives as the value. */
     let result = <i32>status.value;

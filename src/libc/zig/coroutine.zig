@@ -681,16 +681,19 @@ const AppState = struct {
 var app_state: AppState = .{};
 var app_config: AsyncAppConfig = .{};
 
+/// abi/errors.yaml driver.EVENT_LOOP (WASMOS_ERR_DRIVER_EVENT_LOOP). This file
+/// is compiled on its own, without the generated status module.
+const driver_event_loop_failed: i32 = -0x00070009;
+
 fn appResume(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
     _ = user;
     if (!app_state.started) {
         app_state.started = true;
         app_state.completion = if (app_state.start) |s| s() else null;
     }
-    // TODO: a null `start` result and an invalid await answer a bare -1, which
-    // becomes the app's exit status; they want a packed code (as in the C
-    // runtime, WASMOS_ERR_DRIVER_EVENT_LOOP).
-    const completion = app_state.completion orelse return -1;
+    // No chain to wait for, or one that cannot be awaited, is the runtime
+    // failing the app: the same code the C runtime answers.
+    const completion = app_state.completion orelse return driver_event_loop_failed;
     return switch (completion.awaitValue()) {
         .pending => TaskResult.yielded,
         .ready => |value| ret: {
@@ -698,7 +701,7 @@ fn appResume(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             break :ret TaskResult.complete;
         },
         .failed => |status| status,
-        .invalid => -1,
+        .invalid => driver_event_loop_failed,
     };
 }
 
@@ -711,7 +714,8 @@ fn appResume(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
 /// task is waiting, so it never spins. Returns the chain's resolved value
 /// truncated to i32, or the status a rejected chain failed with, or the
 /// runtime's packed code for a reply endpoint or root coroutine that could not
-/// be created (wasmos_sys_wasm_async_run). A null return from `start` is -1.
+/// be created (wasmos_sys_wasm_async_run). A null return from `start` and a
+/// chain that cannot be awaited are WASMOS_ERR_DRIVER_EVENT_LOOP.
 /// The wrapper state is module-static, so one call is live at a time.
 pub fn runAsyncApp(start: *const fn () ?*Future) i32 {
     app_state = .{ .start = start, .completion = null, .started = false };

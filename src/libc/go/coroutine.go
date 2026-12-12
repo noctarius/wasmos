@@ -330,6 +330,9 @@ func (c *Coroutine) StartTask(runtime *Runtime, taskID uint32) *Future {
 // state is package-level and is never cleared, so RunAsyncApp succeeds once per
 // process).
 func RunAsyncApp(start func() *Future) int32 {
+	// TODO(#577): this -1, and the resume's for a nil chain or an await that
+	// fails, become the app's exit status; they want a packed code (as in the
+	// C runtime, WASMOS_ERR_DRIVER_EVENT_LOOP).
 	if start == nil || goAsyncAppStart != nil {
 		return -1
 	}

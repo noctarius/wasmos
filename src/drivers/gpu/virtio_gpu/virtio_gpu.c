@@ -1165,8 +1165,9 @@ static void vgpu_on_tick(void* user) {
     }
 }
 
-/* Driver entry point. Returns only on a bring-up failure, with a packed
- * WASMOS_ERR_DRIVER_* code; once the loop runs, a fatal failure exits from
+/* Driver entry point. Returns 0 when it declines the device (no linear
+ * framebuffer to present; doc 16, rule 7), or a packed WASMOS_ERR_DRIVER_* code
+ * on a bring-up failure; once the loop runs, a fatal failure exits from
  * vgpu_fatal with the same kind of code. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     g_proc_ep = wasmos_startup_proc_endpoint();
@@ -1179,12 +1180,16 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     /* The scanout must be the loader's linear BGRX framebuffer with rows of
      * exactly `width` pixels: the resource's rows are width x 4 bytes, and
-     * TRANSFER_TO_HOST_2D reads the backing with that pitch. */
-    if (wasmos_framebuffer_info(&g_fb, (int32_t)sizeof(g_fb)) != 0 || g_fb.framebuffer_base == 0u ||
-        g_fb.framebuffer_width == 0u || g_fb.framebuffer_height == 0u ||
-        g_fb.framebuffer_stride != g_fb.framebuffer_width) {
-        /* Declined, not failed: exit 0 before READY, which device-manager
-         * reads as "declined the device" (doc 16, rule 7). */
+     * TRANSFER_TO_HOST_2D reads the backing with that pitch. A machine without
+     * one is declined (exit 0 before READY, doc 16 rule 7); a call that fails
+     * for any other reason is a bring-up failure. */
+    int32_t fb_rc = wasmos_framebuffer_info(&g_fb, (int32_t)sizeof(g_fb));
+    if (fb_rc != 0 && fb_rc != WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT) {
+        vgpu_log("[virtio-gpu] cannot read the framebuffer description\n");
+        return WASMOS_ERR_DRIVER_DEVICE_INIT;
+    }
+    if (fb_rc != 0 || g_fb.framebuffer_base == 0u || g_fb.framebuffer_width == 0u ||
+        g_fb.framebuffer_height == 0u || g_fb.framebuffer_stride != g_fb.framebuffer_width) {
         vgpu_log("[virtio-gpu] no linear framebuffer to present\n");
         return 0;
     }

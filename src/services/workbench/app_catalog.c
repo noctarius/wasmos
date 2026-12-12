@@ -35,20 +35,23 @@ static void entry_free(app_entry_t* e) {
     memset(e, 0, sizeof(*e));
 }
 
-/* `args` (an array of text) joined by single spaces, as a new string. */
-static char* join_args(const wasmos_cbor_item_t* launcher) {
+/* `args` (an array of text) as a spawn argument list, each argument followed
+ * by a NUL, into a new buffer; *len gets its size. A launcher without
+ * arguments gets an empty buffer and 0. */
+static char* arg_list(const wasmos_cbor_item_t* launcher, uint32_t* len) {
     wasmos_cbor_item_t args, arg;
     uint32_t n = 0, total = 0;
+    *len = 0;
     if (wasmos_cbor_map_get(launcher, "args", &args) != WASMOS_ERR_NONE ||
         wasmos_cbor_array_len(&args, &n) != WASMOS_ERR_NONE)
-        return dup_n("", 0);
+        n = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const char* s;
-        uint32_t len;
+        uint32_t l;
         if (wasmos_cbor_array_at(&args, i, &arg) != WASMOS_ERR_NONE ||
-            wasmos_cbor_text(&arg, &s, &len) != WASMOS_ERR_NONE)
+            wasmos_cbor_text(&arg, &s, &l) != WASMOS_ERR_NONE)
             return NULL;
-        total += len + 1u;
+        total += l + 1u;
     }
     char* out = (char*)malloc((size_t)total + 1u);
     if (!out)
@@ -56,15 +59,15 @@ static char* join_args(const wasmos_cbor_item_t* launcher) {
     uint32_t at = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const char* s;
-        uint32_t len;
+        uint32_t l;
         (void)wasmos_cbor_array_at(&args, i, &arg);
-        (void)wasmos_cbor_text(&arg, &s, &len);
-        if (i > 0)
-            out[at++] = ' ';
-        memcpy(out + at, s, len);
-        at += len;
+        (void)wasmos_cbor_text(&arg, &s, &l);
+        memcpy(out + at, s, l);
+        at += l;
+        out[at++] = '\0';
     }
     out[at] = '\0';
+    *len = at;
     return out;
 }
 
@@ -133,7 +136,7 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
         e->name = dup_n(name, name_len);
         e->category = dup_n(cat, cat_len);
         e->path = dup_n(path, (uint32_t)strlen(path));
-        e->args = join_args(&launcher);
+        e->args = arg_list(&launcher, &e->args_len);
         int icon_lost = 0; /* the icon is there but could not be copied */
         if (icon) {
             char asset_name[WASMOS_APP_ASSET_NAME_MAX + 1];

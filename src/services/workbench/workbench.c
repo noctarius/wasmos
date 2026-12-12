@@ -639,7 +639,8 @@ typedef struct launch {
     struct launch* next; /* queued behind a scan */
     int32_t buffer;      /* the path and arguments, while the request is out */
     char* path;
-    char* args;
+    char* args; /* a spawn argument list, args_len bytes */
+    uint32_t args_len;
     char name[64];
     void (*answer)(void* user, int32_t pid_or_status);
     void* user;
@@ -674,10 +675,10 @@ static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
  * then owns `l`), else the code it failed with (`l` is still the caller's). */
 static int32_t launch_send(launch_t* l) {
     const size_t len = strlen(l->path);
-    const size_t arg_len = strlen(l->args);
+    const size_t arg_len = l->args_len;
     /* PROC_IPC_SPAWN_PATH packs the buffer id and the path length into arg1 as
      * (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path is limited
-     * to 0xFFF bytes; the argument text follows the path's NUL. */
+     * to 0xFFF bytes; the argument list follows the path's NUL. */
     if (len == 0 || len > 0xFFFu)
         return WASMOS_ERR_FS_PATH_TOO_LONG;
     l->buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len + 1));
@@ -714,7 +715,11 @@ static int32_t launch_entry(const app_entry_t* e, void (*answer)(void* user, int
     if (!l)
         return WASMOS_NOMEM;
     l->path = strdup(e->path);
-    l->args = strdup(e->args);
+    l->args = (char*)malloc(e->args_len + 1u);
+    if (l->args) {
+        memcpy(l->args, e->args, e->args_len);
+        l->args_len = e->args_len;
+    }
     l->answer = answer;
     l->user = user;
     snprintf(l->name, sizeof(l->name), "%s", e->name);

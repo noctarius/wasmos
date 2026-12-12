@@ -138,7 +138,7 @@ static void test_each_launcher_is_an_entry(void) {
     const app_entry_t* plain = &c.items[0];
     expect(strcmp(plain->name, "Editor") == 0 && strcmp(plain->category, "Utilities") == 0,
            "a launcher without name or category takes the app's");
-    expect(strcmp(plain->path, "/boot/apps/editor.wap") == 0 && strcmp(plain->args, "") == 0,
+    expect(strcmp(plain->path, "/boot/apps/editor.wap") == 0 && plain->args_len == 0,
            "its path is the package's and it has no arguments");
     expect(plain->icon_size == sizeof(ICON_A) - 1 &&
                memcmp(plain->icon, ICON_A, plain->icon_size) == 0 &&
@@ -147,7 +147,8 @@ static void test_each_launcher_is_an_entry(void) {
     const app_entry_t* extra = &c.items[1];
     expect(strcmp(extra->name, "New Window") == 0 && strcmp(extra->category, "Tools") == 0,
            "a launcher's own name and category win");
-    expect(strcmp(extra->args, "--new --big") == 0, "its arguments are joined by spaces");
+    expect(extra->args_len == 12 && memcmp(extra->args, "--new\0--big\0", 12) == 0,
+           "its arguments are a spawn argument list, each followed by a NUL");
     expect(extra->icon_size == sizeof(ICON_B) - 1 && memcmp(extra->icon, ICON_B, 8) == 0,
            "and its own icon wins");
     memset(t.bytes, 0, sizeof(t.bytes));

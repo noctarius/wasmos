@@ -70,7 +70,7 @@ class WorkbenchAppsTest(unittest.TestCase):
         self.assertRegex(out, rb"started Launch Probe \(pid \d+\)", f"output: {out!r}")
         self.assertTrue(
             self.session.expect_from(
-                mark, b"[test] launch_probe args=--from catalog", timeout_s=30
+                mark, b"[test] launch_probe argv=[--from][the catalog]", timeout_s=30
             ),
             f"launch_probe never ran\n--- tail ---\n{self.session.tail()}",
         )

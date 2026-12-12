@@ -3,17 +3,16 @@
  *
  * Its manifest's [app] table gives it one launcher, in the "Tests" category,
  * with fixed arguments, so the workbench lists it and starting it from the
- * catalog passes those arguments. It prints them and exits:
- *   [test] launch_probe args=<the argument text>
+ * catalog passes those arguments. It prints each one bracketed, so where one
+ * ends shows, and exits:
+ *   [test] launch_probe argv=[<first>][<second>]...
  * No preconditions. */
 #include <stdio.h>
 
-#include "wasmos/startup.h"
-
-int main(void) {
-    char args[128];
-    args[0] = '\0';
-    (void)wasmos_startup_args(args, sizeof(args));
-    printf("[test] launch_probe args=%s\n", args);
+int main(int argc, char** argv) {
+    printf("[test] launch_probe argv=");
+    for (int i = 1; i < argc; ++i)
+        printf("[%s]", argv[i]);
+    printf("\n");
     return 0;
 }

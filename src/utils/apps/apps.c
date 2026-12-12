@@ -152,28 +152,30 @@ static void on_unbound(void* user, wasmos_sys_svc_watch_t* watch, int32_t status
     finish(status < 0 ? status : WASMOS_TIMEOUT);
 }
 
-int main(void) {
-    char args[160];
-    args[0] = '\0';
-    (void)wasmos_startup_args(args, sizeof(args));
-    const char* a = args;
-    while (*a == ' ')
-        a++;
-    if (strncmp(a, "run", 3) == 0 && (a[3] == ' ' || a[3] == '\0')) {
-        a += 3;
-        while (*a == ' ')
-            a++;
-        size_t len = strlen(a);
-        while (len > 0 && a[len - 1] == ' ')
-            len--;
-        if (len == 0 || len >= sizeof(g_name)) {
+int main(int argc, char** argv) {
+    if (argc >= 2 && strcmp(argv[1], "run") == 0) {
+        /* The name is the rest of the arguments, joined by single spaces, so
+         * `apps run Launch Probe` and `apps run "Launch Probe"` name the same
+         * entry. */
+        size_t len = 0;
+        for (int i = 2; i < argc; ++i) {
+            const size_t n = strlen(argv[i]);
+            if (len + (len ? 1u : 0u) + n >= sizeof(g_name)) {
+                puts("apps: the name is too long");
+                return WASMOS_INVAL;
+            }
+            if (len)
+                g_name[len++] = ' ';
+            memcpy(g_name + len, argv[i], n);
+            len += n;
+        }
+        g_name[len] = '\0';
+        if (len == 0) {
             puts("usage: apps [run NAME]");
             return WASMOS_INVAL;
         }
-        memcpy(g_name, a, len);
-        g_name[len] = '\0';
         g_launch = 1;
-    } else if (*a != '\0') {
+    } else if (argc >= 2) {
         puts("usage: apps [run NAME]");
         return WASMOS_INVAL;
     }

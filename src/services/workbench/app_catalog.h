@@ -17,10 +17,11 @@ typedef struct {
     char* name;     /* the launcher's `name`, else the app's `display_name` */
     char* category; /* the launcher's `category`, else the app's, else "Other" */
     char* path;     /* the package's path */
-    /* The launcher's `args` joined by single spaces, "" for none. The process
-     * splits them at whitespace again (wasmos_startup_argv); an argument with
-     * a space in it does not survive (TODO(#537)). */
+    /* The launcher's `args` as a spawn argument list: each argument followed
+     * by a NUL, `args_len` bytes in all, 0 for none (PROC_IPC_SPAWN_PATH,
+     * abi/opcodes.yaml). The process gets them unchanged as its argv. */
     char* args;
+    uint32_t args_len;
     /* The icon asset's bytes (the launcher's `icon`, else the app's), NULL
      * when there is none or the package does not carry the asset it names. */
     uint8_t* icon;

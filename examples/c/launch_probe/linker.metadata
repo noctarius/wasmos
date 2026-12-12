@@ -22,4 +22,5 @@ description = "Prints the arguments it was started with"
 icon = "icons/launch_probe.svg"
 
 [[app.launcher]]
-args = ["--from", "catalog"]
+# Two arguments, the second with a space in it: each arrives whole.
+args = ["--from", "the catalog"]

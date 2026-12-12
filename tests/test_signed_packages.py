@@ -45,6 +45,7 @@ STARTED = b"[priv-probe] started"
 UNSIGNED = b"[pm] refused svc.control to priv-probe: the image is not signed"
 REQUESTER = b"[pm] refused svc.control to priv-probe: the requester holds neither"
 APP_START_FAILED = b"[pm] app start failed"
+DEPUTY_REFUSED = b"[priv-deputy] spawn refused proc_spawn.CAP_NOT_GRANTABLE"
 INVALID = b"[wasmos-app] refused, signed but verified by no trusted key: priv-probe"
 SYSTEM_ONLY = (
     b"[pm] refused svc.control to priv-probe: only the system key grants it, "
@@ -88,22 +89,20 @@ class SignedPackagesTest(unittest.TestCase):
         log = self._wait_for(start, syslog_start, expect)
         tail = f"--- tail ---\n{self.session.tail()}\n"
         self.assertTrue(expect in log, f"`{command}`: no {expect!r}.\n{tail}")
-        if refused:
-            # The refused start's own failure is the child's terminal result;
-            # only after it may the probe's absence be read as "never ran".
-            log = self._wait_for(start, syslog_start, APP_START_FAILED)
-            self.assertTrue(
-                APP_START_FAILED in log,
-                f"`{command}`: the refused child did not fail its start.\n{tail}",
-            )
         self.assertTrue(
             self.session.expect_from(start, b"wamos> ", timeout_s=20),
             f"no prompt after `{command}`.\n{tail}",
         )
         if refused:
+            # The refusal is the spawn's answer (#552): no child is created,
+            # so none starts and none fails its start.
             log = self._log_since(start, syslog_start)
             self.assertFalse(
                 STARTED in log, f"`{command}`: {STARTED!r} appeared.\n{tail}"
+            )
+            self.assertFalse(
+                APP_START_FAILED in log,
+                f"`{command}`: a child was created and failed its start.\n{tail}",
             )
 
     def test_a_signed_package_from_an_entitled_requester_starts(self):
@@ -160,6 +159,14 @@ class SignedPackagesTest(unittest.TestCase):
     def test_a_requester_cannot_hand_out_what_it_does_not_hold(self):
         self._run("priv_deputy", REQUESTER, refused=True)
 
+    def test_the_requester_is_told_its_spawn_was_refused(self):
+        """Regression: #552 -- a package's capabilities were granted when its
+        process first ran, after the spawn had been answered with a pid, so a
+        requester whose grant was refused was told the child started. The
+        workbench's Applications menu reported a started terminal that never
+        ran."""
+        self._run("priv_deputy", DEPUTY_REFUSED, refused=True)
+
     def test_a_requester_that_exits_at_once_hands_out_nothing(self):
         # Regression: PR #88 review -- the requester's capabilities were read
         # when the child was created, after the process manager's filesystem
@@ -180,17 +187,16 @@ class SignedPackagesTest(unittest.TestCase):
         )
         deadline = time.time() + 10
         log = self._log_since(start, syslog_start)
-        while time.time() < deadline and APP_START_FAILED not in log:
+        while time.time() < deadline and REQUESTER not in log:
             log = self._log_since(start, syslog_start)
         tail = f"--- tail ---\n{self.session.tail()}\n"
         self.assertFalse(
             STARTED in log, f"the exited requester's child started.\n{tail}"
         )
-        if APP_START_FAILED in log:
-            self.assertTrue(
-                REQUESTER in log,
-                f"the exited requester's child failed for another reason.\n{tail}",
-            )
+        self.assertFalse(
+            APP_START_FAILED in log,
+            f"the exited requester's spawn created a child.\n{tail}",
+        )
 
 
 if __name__ == "__main__":

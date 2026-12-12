@@ -54,6 +54,7 @@ export const WASMOS_ERR_DOMAIN_PACKAGE: u16 = 32;
 export const WASMOS_ERR_DOMAIN_FILECHOOSER: u16 = 33;
 export const WASMOS_ERR_DOMAIN_UI: u16 = 34;
 export const WASMOS_ERR_DOMAIN_ARGS: u16 = 35;
+export const WASMOS_ERR_DOMAIN_WORKBENCH: u16 = 36;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -438,6 +439,9 @@ export const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not 
 export const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 export const WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: i32 = -0x00230001; // a quote opened in the text is never closed
 export const WASMOS_ERR_ARGS_TOO_LONG: i32 = -0x00230002; // the argument list does not fit the space given for it
+export const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00240001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
+export const WASMOS_ERR_WORKBENCH_UNKNOWN_APP: i32 = -0x00240002; // no Applications menu entry has that name
+export const WASMOS_ERR_WORKBENCH_NOT_READY: i32 = -0x00240003; // the search path has not been scanned yet; retry once it has (retryable)
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -499,6 +503,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
     case WASMOS_ERR_DOMAIN_UI: return "ui";
     case WASMOS_ERR_DOMAIN_ARGS: return "args";
+    case WASMOS_ERR_DOMAIN_WORKBENCH: return "workbench";
     default: return "unknown";
   }
 }
@@ -887,6 +892,9 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
     case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "a quote opened in the text is never closed";
     case WASMOS_ERR_ARGS_TOO_LONG: return "the argument list does not fit the space given for it";
+    case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
+    case WASMOS_ERR_WORKBENCH_UNKNOWN_APP: return "no Applications menu entry has that name";
+    case WASMOS_ERR_WORKBENCH_NOT_READY: return "the search path has not been scanned yet; retry once it has (retryable)";
     default: return "unknown error";
   }
 }

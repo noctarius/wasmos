@@ -470,3 +470,12 @@ every subsystem.
 | `FILECHOOSER_IPC_OPEN_REQ` | 0x1600 | req | Ask the user for a file (or a directory). The caller owns a transfer buffer holding a wasmos_filechooser_request_t followed by its strings and has lent it READ\|WRITE: arg0=buffer_id arg1=offset arg2=size. The answer comes when the user has chosen or cancelled, as a deferred reply: FILECHOOSER_IPC_RESP with arg1 = paths chosen and arg2 = bytes of the path list written at the descriptor's result_off, or FILECHOOSER_IPC_ERROR. One dialog is shown at a time; later requests wait their turn. A requester that ends withdraws its requests.  |
 | `FILECHOOSER_IPC_RESP` | 0x1680 | resp | arg0 = 0, arg1 = paths, arg2 = path-list bytes. |
 | `FILECHOOSER_IPC_ERROR` | 0x16FF | error | arg0 = packed WASMOS_ERR_FILECHOOSER_* code. |
+
+## workbench (0x1700–0x17FF)
+
+| Opcode | Value | Kind | Description |
+|---|---|---|---|
+| `WORKBENCH_IPC_LIST_REQ` | 0x1700 | req | List the installed applications the workbench's Applications menu shows. The caller owns a transfer buffer holding a wasmos_workbench_request_t and has lent it READ\|WRITE: arg0=buffer_id arg1=offset arg2=size. Entries from the descriptor's `cursor` on are written at result_off, one line each ("<category>\t<name>\t<path>\n"), whole lines only, at most result_cap bytes: WORKBENCH_IPC_RESP with arg1 = entries, arg2 = bytes, arg3 = the cursor to continue from, 0 once the list is complete; BAD_REQUEST when not even the next line fits. WORKBENCH_IPC_ERROR NOT_READY until a scan of the search path has succeeded. Each LIST also starts a rescan, which the next one sees.  |
+| `WORKBENCH_IPC_LAUNCH_REQ` | 0x1701 | req | Start the application whose menu entry is named by the descriptor's name_off/name_len, as selecting it in the menu does, with its launcher's arguments. Same buffer shape as WORKBENCH_IPC_LIST_REQ. A deferred reply once the process manager has answered: WORKBENCH_IPC_RESP with arg1 = the new process's pid, or WORKBENCH_IPC_ERROR with the process manager's code.  |
+| `WORKBENCH_IPC_RESP` | 0x1780 | resp | arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; LAUNCH: arg1 = pid. |
+| `WORKBENCH_IPC_ERROR` | 0x17FF | error | arg0 = packed code (WASMOS_ERR_WORKBENCH_* or the process manager's). |

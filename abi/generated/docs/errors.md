@@ -581,3 +581,11 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 |---|---|---|
 | `WASMOS_ERR_ARGS_UNTERMINATED_QUOTE` | -0x00230001 | a quote opened in the text is never closed |
 | `WASMOS_ERR_ARGS_TOO_LONG` | -0x00230002 | the argument list does not fit the space given for it |
+
+### `workbench` (domain 36) — workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_WORKBENCH_BAD_REQUEST` | -0x00240001 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a region outside it |
+| `WASMOS_ERR_WORKBENCH_UNKNOWN_APP` | -0x00240002 | no Applications menu entry has that name |
+| `WASMOS_ERR_WORKBENCH_NOT_READY` | -0x00240003 | the search path has not been scanned yet; retry once it has (retryable) |

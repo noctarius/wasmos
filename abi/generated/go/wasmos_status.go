@@ -59,6 +59,7 @@ const (
 	WASMOS_ERR_DOMAIN_FILECHOOSER uint16 = 33
 	WASMOS_ERR_DOMAIN_UI uint16 = 34
 	WASMOS_ERR_DOMAIN_ARGS uint16 = 35
+	WASMOS_ERR_DOMAIN_WORKBENCH uint16 = 36
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -446,6 +447,9 @@ const (
 	WASMOS_ERR_UI_ICON_UNKNOWN int32 = -0x00220002 // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 	WASMOS_ERR_ARGS_UNTERMINATED_QUOTE int32 = -0x00230001 // a quote opened in the text is never closed
 	WASMOS_ERR_ARGS_TOO_LONG int32 = -0x00230002 // the argument list does not fit the space given for it
+	WASMOS_ERR_WORKBENCH_BAD_REQUEST int32 = -0x00240001 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
+	WASMOS_ERR_WORKBENCH_UNKNOWN_APP int32 = -0x00240002 // no Applications menu entry has that name
+	WASMOS_ERR_WORKBENCH_NOT_READY int32 = -0x00240003 // the search path has not been scanned yet; retry once it has (retryable)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -562,6 +566,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "ui"
 	case WASMOS_ERR_DOMAIN_ARGS:
 		return "args"
+	case WASMOS_ERR_DOMAIN_WORKBENCH:
+		return "workbench"
 	default:
 		return "unknown"
 	}
@@ -1333,6 +1339,12 @@ func WasmosStrerror(c int32) string {
 		return "a quote opened in the text is never closed"
 	case WASMOS_ERR_ARGS_TOO_LONG:
 		return "the argument list does not fit the space given for it"
+	case WASMOS_ERR_WORKBENCH_BAD_REQUEST:
+		return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it"
+	case WASMOS_ERR_WORKBENCH_UNKNOWN_APP:
+		return "no Applications menu entry has that name"
+	case WASMOS_ERR_WORKBENCH_NOT_READY:
+		return "the search path has not been scanned yet; retry once it has (retryable)"
 	default:
 		return "unknown error"
 	}

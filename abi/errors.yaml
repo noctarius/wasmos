@@ -639,3 +639,11 @@ domains:
     codes:
       - { name: UNTERMINATED_QUOTE, description: "a quote opened in the text is never closed" }
       - { name: TOO_LONG,           description: "the argument list does not fit the space given for it" }
+
+  workbench:
+    id: 36
+    description: "workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench)"
+    codes:
+      - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it" }
+      - { name: UNKNOWN_APP, description: "no Applications menu entry has that name" }
+      - { name: NOT_READY,   description: "the search path has not been scanned yet; retry once it has (retryable)" }

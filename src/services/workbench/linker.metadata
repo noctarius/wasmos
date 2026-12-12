@@ -13,10 +13,15 @@ stack_pages = 16
 heap_pages = 512
 
 # Link-time memory in bytes (docs/toolchain.md); omitted keys take the defaults.
-# A libui menu tree and its shared framebuffer window.
+# A libui menu tree and its shared framebuffer window, the app catalog, and
+# while it is scanned the asset table of one package (at most 1 MiB, .wap v14).
 [link]
 initial_memory = 4194304
-max_memory = 4194304
+max_memory = 16777216
+
+[deps]
+# The Applications menu's launch-by-name service (WORKBENCH_IPC_*).
+provides = ["workbench"]
 
 [[capabilities]]
 name = "ipc.basic"
@@ -28,6 +33,24 @@ flags = 0
 
 [[capabilities]]
 name = "system.control"
+flags = 0
+
+# The Applications menu starts the terminal, which holds the shell's
+# capabilities to start the shell (src/utils/terminal/linker.metadata), and a
+# process may start a package holding a capability only if it holds that
+# capability itself (or spawn.grant). So the workbench, the graphical
+# session's shell, holds the console user's authority as the vt does
+# (docs/architecture/10-capability-and-policy.md, "Signed Packages").
+[[capabilities]]
+name = "svc.control"
+flags = 0
+
+[[capabilities]]
+name = "keyring.admin"
+flags = 0
+
+[[capabilities]]
+name = "fs.inspect"
 flags = 0
 
 # The app manifest (docs/architecture/13-runtime-and-packaging.md, "App

@@ -16,10 +16,16 @@
  * coordinates by ui_menu_item_popup_render() so a sub-popup can be positioned
  * against them.
  *
- * Rows are a fixed 22 px tall and popups are at least 160 px wide.
+ * Rows are a fixed 22 px tall and popups are at least 160 px wide. A row may
+ * carry an icon (ui_menu_item_set_icon), drawn UI_MENU_ICON_PX square at the
+ * row's left; the labels of a popup with any icon start past that column.
  */
 
+#define UI_MENU_ICON_PX 16
+#define UI_MENU_ICON_COLOR 0xFFAABBCCu
+
 static inline void ui_menu_item_popup_close(ui_context_t* ctx, ui_component_t* mi);
+static inline void ui_menu_item_dismiss_popup(ui_context_t* ctx, ui_component_t* mi);
 static inline void ui_menu_item_popup_open(ui_context_t* ctx, ui_component_t* mi);
 static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* mi,
                                              int32_t hovered_row);
@@ -186,6 +192,20 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
     const int32_t nc = ui_menu_item_child_count(ctx, mi);
     ui_menu_item_popup_position(ctx, mi, nc, &popup_screen_x, &popup_screen_y, &pw2, &ph2);
 
+    /* Labels start past the icon column when any row has an icon. */
+    int32_t label_x = 8;
+    for (int32_t id = mi->first_child_id; id > 0;) {
+        const ui_component_t* child = ui_component_by_id(ctx, id);
+        if (!child)
+            break;
+        const ui_menu_item_data_t* cd = (const ui_menu_item_data_t*)child->component_data;
+        if (cd && cd->icon != UI_ICON_NONE) {
+            label_x = 8 + UI_MENU_ICON_PX + 6;
+            break;
+        }
+        id = child->next_sibling_id;
+    }
+
     int32_t row = 0;
     int32_t cid = mi->first_child_id;
     while (cid > 0) {
@@ -216,7 +236,15 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
         /* Each row is a child component and draws in that child's face. */
         const ui_font_face_t* face = ui_component_face(ctx, child);
         const int32_t text_y = row_y + (item_h - ui_face_px(ctx, face)) / 2;
-        ui_draw_text_in(ctx, face, 8, text_y, label, 0xFFFFFFFFu, full);
+        if (cd && cd->icon != UI_ICON_NONE)
+            (void)ui_draw_icon(ctx,
+                               cd->icon,
+                               8,
+                               row_y + (item_h - UI_MENU_ICON_PX) / 2,
+                               UI_MENU_ICON_PX,
+                               UI_MENU_ICON_COLOR,
+                               full);
+        ui_draw_text_in(ctx, face, label_x, text_y, label, 0xFFFFFFFFu, full);
 
         if (child->first_child_id > 0) {
             ui_draw_text_in(ctx, face, d->popup_w - 14, text_y, ">", 0xFFAABBCCu, full);
@@ -743,15 +771,13 @@ static inline void ui_menu_item_handle_popup_event(ui_context_t* ctx, ui_compone
             ui_component_t* child = ui_menu_item_child_at_row(ctx, mi, hovered);
             if (child) {
                 if (child->first_child_id == 0) {
-                    /* Leaf: dismiss the popup first so the callback runs with
+                    /* Leaf: dismiss the whole menu first -- every popup up to
+                     * the bar, not just this one -- so the callback runs with
                      * the menu already closed, from values cached beforehand. */
-                    d->dropdown_open = 0;
-                    const int32_t mi_id = mi->id;
-                    (void)mi_id;
                     ui_button_click_cb_t cb = child->on_click;
                     void* user_data = child->on_click_user;
                     const int32_t child_id = child->id;
-                    ui_menu_item_popup_close(ctx, mi);
+                    ui_menu_item_dismiss_popup(ctx, mi);
                     if (cb)
                         cb(ctx, child_id, user_data);
                     ui_mark_dirty(ctx);

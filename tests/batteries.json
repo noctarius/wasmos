@@ -189,6 +189,7 @@
         "test_irq_route_capability.py",
         "test_libui_click.py",
         "test_workbench_title.py",
+        "test_workbench_apps.py",
         "test_surface_attach.py",
         "test_window_parent.py",
         "test_filechooser.py",

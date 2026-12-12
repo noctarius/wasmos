@@ -389,6 +389,68 @@ media player's Add uses it.
 
 ---
 
+### Workbench (`src/services/workbench/`)
+
+The desktop shell: a supervised libui app (`sysinit.rc`, `restart=always`)
+whose topmost, chrome-less bar spans the display: `WasmOS` (Reboot,
+Shutdown), **Applications**, **Windows**, and a clock. The compositor holds
+no desktop policy; the workbench is an app like any other.
+
+- **Windows** lists the running applications' windows, grouped by owning
+  process; an entry focuses its window. Refreshed every ~10 s while closed.
+- **Applications** lists the installed applications, one submenu per
+  category, one entry per launcher of every package whose app manifest has
+  launchers (doc 13, "App Manifest"), each with its icon (the launcher's
+  `icon`, else the app's, as a vector icon; else `UI_ICON_APP_WINDOW`).
+  Selecting an entry starts the package detached (`PROC_IPC_SPAWN_PATH`)
+  with the launcher's `args`, and closes the whole menu. A process may start
+  a package only with capabilities it holds itself, so the workbench holds the
+  shell's (`svc.control`, `keyring.admin`, `fs.inspect`, `system.control`) to
+  start the terminal (doc 10).
+- **The search path** is `APP_PATH` from the kenv store (doc 24), exported by
+  `sysinit.rc` as `/boot/apps:/boot/system/utils`; the same is the default
+  when it is unset. Only absolute directories are searched.
+- **The scan** (`app_scan.c`) runs on the window's loop without blocking:
+  per directory `CHDIR` and chunked `READDIR`, per `*.wap` `OPEN`, `READ` of
+  the header and then up to the end of the asset table (no `SEEK`; a header
+  placing the table beyond `WASMOS_APP_MAX_ASSET_BYTES` is skipped), `CLOSE`;
+  then `CHDIR` back to the root. One request is in flight at a time, through
+  one transfer buffer the workbench owns and lends fs-manager once. A
+  directory that is not there and a package that cannot be read or parsed are
+  skipped; a request refused `FS_BUSY` is sent again after a pause, at most
+  eight times, after which the scan fails. A failing scan still moves the
+  working directory back to the root, unless the filesystem stopped answering
+  (a request unanswered for 3000 ticks abandons the scan). The manifest is read
+  with libsys `wasmos/wap_meta.h` (`app_catalog.c`).
+- **When it scans:** at start, whenever the menu is opened, after every LIST,
+  and on a timer until a scan has succeeded. A new catalog replaces the menu
+  once it is closed, since rebuilding under an open popup would close it.
+- **Launching during a scan:** a process starts in its starter's working
+  directory, which the scan moves, so a launch asked for while a scan runs is
+  sent once the scan has ended (and left the root behind). Logged as
+  `[workbench] applications: <n> (status <code>)` and `[workbench] launch
+  <name>: <pid or code>`.
+
+**Protocol** (`abi/opcodes.yaml`, subsystem `workbench`, 0x1700; errors
+domain `workbench`). The workbench registers the name `workbench` for an
+endpoint of its own, which serves the same catalog the menu shows (the newest
+scan's). A request is a `wasmos_workbench_request_t`
+(`wasmos_driver_abi.h`) in a client-owned buffer lent READ|WRITE: `arg0`
+buffer, `arg1` offset, `arg2` size; `xfer_buffer_lent_by` proves the lender.
+
+| Opcode | Request | Answer |
+|--------|---------|--------|
+| `WORKBENCH_IPC_LIST_REQ` | `cursor`, `result_off`, `result_cap` | `RESP` `arg1` entries, `arg2` bytes of `<category>\t<name>\t<path>\n` lines at `result_off` (whole lines; a tab or newline inside a field becomes a space; names of 128 bytes or more are left out), `arg3` next cursor (0: complete); `BAD_REQUEST` when not even the next line fits |
+| `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name | deferred until the process manager answers: `RESP` `arg1` pid, or `ERROR` with its code |
+
+Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a scan
+has succeeded; LAUNCH also `UNKNOWN_APP`. The cursor is an index into the
+newest catalog, so a rescan landing between two LIST requests may repeat or
+skip an entry. The `apps` utility
+(`src/utils/apps`) is the client: `apps` lists, `apps run NAME` starts.
+
+---
+
 ### FONT IPC (0xA00–0xAFF)
 
 Font service interface. Defined in `src/libc/include/wasmos/font_ipc.h`.
@@ -798,6 +860,9 @@ menu, focuses it. A close hands the popup's window and surface to a teardown
 record (DESTROY_WINDOW, DETACH_SURFACE, release) and the item can open again at
 once; a close while the popup is still opening takes effect at its next reply.
 Destroying a menu item cancels the requests still in flight for its popup.
+A row may carry an icon (`ui_menu_item_set_icon`: a `UI_ICON_*` value or a
+vector icon), drawn 16 px square at the row's left; the labels of a popup
+with any icon start past that column.
 
 - `ui_open(ctx, proc_endpoint, w, h, on_ready, user)` /
   `ui_open_menu_bar(ctx, proc_endpoint, on_ready, user)` — zero the context,

@@ -930,7 +930,23 @@ linked feature documents for rationale and rollout plans.
   manifest: player, explorer, terminal, workbench, calculator, minesweeper,
   tetris, doom), one full-color set drawn for nanosvg; an icon a manifest
   names is an input of its `.wap`, so editing it repacks the
-  app. The Applications menu (#525) is the first consumer.
+  app.
+- Workbench Applications menu (#525): the bar is `WasmOS | Applications |
+  Windows | clock` ("Apps", the running windows, is now "Windows"). The
+  workbench scans `APP_PATH` (exported by `sysinit.rc`) asynchronously for
+  packages with launchers and lists them by category with their icons
+  (`ui_menu_item_set_icon`); selecting one starts it detached with its
+  launcher's arguments. It serves the same catalog as the `workbench` service
+  (`WORKBENCH_IPC_LIST_REQ` / `LAUNCH_REQ`, error domain `workbench`), which
+  the `apps` utility uses (`apps`, `apps run NAME`). Tests:
+  `tests/unit/test_workbench_catalog.c`, the menu-icon case of
+  `test_libui_svg.c`, and `tests/test_workbench_apps.py` (lists the
+  `launch_probe` fixture, not `hello_c`; starts it with its launcher's
+  arguments; starts the terminal, for which the workbench now holds the
+  shell's capabilities, #551; refuses an unknown name). Windows-menu icons
+  wait for #529. libui: activating an entry in a submenu closes the whole
+  menu (#549), and losing focus with only a previewed submenu open dismisses
+  the menu (#550).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

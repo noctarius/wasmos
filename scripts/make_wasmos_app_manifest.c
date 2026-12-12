@@ -590,6 +590,9 @@ static int icon_add(icons_t* ic, const char* manifest, const char* rel, const ch
     if (ext && strcmp(ext, ".svg") == 0) {
         format = WASMOS_APP_ASSET_FORMAT_SVG;
     } else if (ext && strcmp(ext, ".tvg") == 0) {
+        /* TODO(#528): a .tvg icon is packed unchecked and nothing draws it
+         * (libui has no TinyVG backend), so it shows the launcher's
+         * fallback icon. Validate it here once the backend exists. */
         format = WASMOS_APP_ASSET_FORMAT_TVG;
     } else {
         fprintf(stderr, "%s: icon '%s' is neither .svg nor .tvg\n", manifest, rel);

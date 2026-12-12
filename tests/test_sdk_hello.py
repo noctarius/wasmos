@@ -29,7 +29,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_build_dir, default_config
+from qemu_test_framework import (
+    QemuSession,
+    default_build_dir,
+    default_config,
+    requires_package,
+)
 
 # A language whose toolchain is missing builds no SDK smoke app
 # (wasmos_rules.lang_available), and then the app never reaches the ESP. Skip rather than fail: the
@@ -44,6 +49,7 @@ SDK_RUST_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkrust.wap")
 SDK_GO_WAP = os.path.join(BUILD_DIR, "esp", "apps", "sdkgo.wap")
 
 
+@requires_package("apps/sdkhello.wap")
 @unittest.skipUnless(
     os.path.isfile(SDK_HELLO_WAP),
     "SDK smoke app not staged on the ESP (needs llvm-ar and the wasmos-sdk target)",

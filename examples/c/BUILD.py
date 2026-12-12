@@ -40,6 +40,29 @@ SIMPLE = [
     "xfer_map_churn",
 ]
 
+# The examples the initfs image or the kernel image carries
+# (scripts/initfs.<arch>.toml, chardev_client's blob): built whatever the
+# configuration, since those images name them.
+UNSWITCHED = {
+    "chardev_client",
+    "init_smoke",
+    "native_call_min",
+    "native_call_smoke",
+    "net_smoke",
+    "net_udp_echo",
+    "surface_attach",
+}
+
+# The Kconfig switch of each other example (examples/Kconfig): an application,
+# a basic example, or a test probe named after its directory.
+SWITCH = {"doom": "WASMOS_APP_DOOM", "gfx_smoke": "WASMOS_APP_GFX_SMOKE"}
+SWITCH["hello"] = "WASMOS_EXAMPLE_HELLO_C"
+
+
+def switch(name):
+    """The Kconfig bool that builds example `name`."""
+    return SWITCH.get(name, f"WASMOS_PROBE_{name.upper()}")
+
 
 def _rsa_test_fixtures(b, probe_wasm):
     """Two RSA test keys, generated once per build directory: the trusted one's
@@ -239,7 +262,8 @@ def _doom(b):
 
 
 def build(b):
-    _doom(b)
+    with b.component(switch("doom")) as c:
+        _doom(c)
     # chardev_client ships as apps/chardevc.wap and is also embedded in the
     # kernel image as a blob of its bytecode.
     wap = guest(
@@ -252,7 +276,81 @@ def build(b):
     b.exports.setdefault("kernel.blobs", []).append(
         kernel_blob(b, "chardev_client.wasm")
     )
+    with b.component(switch("aot_probe")) as c:
+        _aot_probe(c)
+    with b.component(switch("unknown_hostcall")) as c:
+        _unknown_hostcall(c)
+    with b.component(switch("builtin_probe")) as c:
+        _builtin_probe(c)
+    with b.component(switch("big_probe")) as c:
+        _big_probe(c)
+    with b.component(switch("hello")) as c:
+        _simple(c, "hello_c", "hello/hello_c.c", "hello/linker.metadata")
+    with b.component(switch("launch_probe")) as c:
+        # An app with an [app] launcher, listed and started through the
+        # workbench's catalog (tests/test_workbench_apps.py).
+        _simple(c, "launch_probe")
+    with b.component(switch("entry_status")) as c:
+        # A module whose `initialize` entry returns a failure code instead of
+        # calling proc_exit; the code is its exit status
+        # (tests/test_entry_status.py).
+        _simple(c, "entry_status")
+    with b.component(switch("net_tcp_echo")) as c:
+        wap = guest(
+            c,
+            "net_tcp_echo",
+            [
+                c.src("net_tcp_echo/net_tcp_echo.c"),
+                c.root / "src/libsys/wasm/ipc_future_wasm.c",
+            ],
+            manifest=c.src("net_tcp_echo/linker.metadata"),
+        )
+        install(c, "apps/net_tcp_echo.wap", wap)
+    with b.component(switch("atomics_smoke")) as c:
+        # Built with the WebAssembly atomics feature: the module exists to run
+        # the 0xFE atomic loads and stores (8, 16 and 32 bit) on both runtimes.
+        _simple(c, "atomics_smoke", flags=["-matomics"])
+    with b.component(switch("crypto_smoke")) as c:
+        # An app using the SDK's Monocypher library.
+        _simple(
+            c,
+            "crypto_smoke",
+            flags=c.exports["monocypher"]["include"],
+            libs=["-lmonocypher"],
+        )
+    with b.component(switch("priv_probe")) as c:
+        _simple(c, "priv_probe")
+        _priv_fixtures(c)
+    with b.component(switch("trust_fixtures")) as c:
+        _trust_fixtures(c)
+    with b.component(switch("trunc_sat")) as c:
+        # The saturating conversions, emitted as their own opcodes: the SDK
+        # builds with -mno-nontrapping-fptoint, and this module turns them
+        # back on.
+        _simple(c, "trunc_sat", flags=["-mnontrapping-fptoint"])
+    for name in SIMPLE:
+        if name in UNSWITCHED:
+            _simple(b, name)
+        elif name != "priv_probe":
+            with b.component(switch(name)) as c:
+                _simple(c, name)
 
+
+def _simple(b, name, source=None, manifest=None, flags=(), libs=()):
+    """Example `name` from <name>/<name>.c and <name>/linker.metadata, staged
+    as apps/<name>.wap."""
+    wap = guest(
+        b,
+        name,
+        [b.src(source or f"{name}/{name}.c")],
+        manifest=b.src(manifest or f"{name}/linker.metadata"),
+        flags=list(flags),
+        libs=list(libs),
+    )
+    install(b, f"apps/{name}.wap", wap)
+
+
+def _aot_probe(b):
     # One module packed four ways for tests/test_warp_aot.py: signed with an
     # AOT binary for every architecture; signed with binaries only for the
     # architectures other than the tree's; unsigned, with the tree's own; and
@@ -264,45 +362,48 @@ def build(b):
         manifest=b.src("aot_probe/linker.metadata"),
     )
     install(b, "apps/aotfat.wap", wap)
-    if wap is not None:
-        probe = "aot_fat.wasm"
-        wap = pack(
-            b, "aot_foreign", probe, b.src("aot_probe/foreign.metadata"), aot="foreign"
-        )
-        install(b, "apps/aotforgn.wap", wap)
-        wap = pack(
-            b,
-            "aot_unsigned",
-            probe,
-            b.src("aot_probe/unsigned.metadata"),
-            aot=True,
-            sign=False,
-        )
-        install(b, "apps/aotunsig.wap", wap)
-        # Signed by the build's key, but its AOT record names a host-call table
-        # this kernel does not have: the kernel must run it from the bytecode.
-        wap = pack(
-            b,
-            "aot_stale",
-            probe,
-            b.src("aot_probe/stale.metadata"),
-            aot=True,
-            hostcall_abi=0x0BADAB10,
-        )
-        install(b, "apps/aotstale.wap", wap)
-        # Signed, but with a key this kernel does not trust: a fixed test seed,
-        # not a secret. The kernel must refuse to start it.
-        b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
-        wap = pack(
-            b,
-            "aot_untrusted",
-            probe,
-            b.src("aot_probe/untrusted.metadata"),
-            aot=True,
-            sign=b.out / "signing/untrusted-test-seed.hex",
-        )
-        install(b, "apps/aotuntru.wap", wap)
+    if wap is None:
+        return
+    probe = "aot_fat.wasm"
+    wap = pack(
+        b, "aot_foreign", probe, b.src("aot_probe/foreign.metadata"), aot="foreign"
+    )
+    install(b, "apps/aotforgn.wap", wap)
+    wap = pack(
+        b,
+        "aot_unsigned",
+        probe,
+        b.src("aot_probe/unsigned.metadata"),
+        aot=True,
+        sign=False,
+    )
+    install(b, "apps/aotunsig.wap", wap)
+    # Signed by the build's key, but its AOT record names a host-call table
+    # this kernel does not have: the kernel must run it from the bytecode.
+    wap = pack(
+        b,
+        "aot_stale",
+        probe,
+        b.src("aot_probe/stale.metadata"),
+        aot=True,
+        hostcall_abi=0x0BADAB10,
+    )
+    install(b, "apps/aotstale.wap", wap)
+    # Signed, but with a key this kernel does not trust: a fixed test seed,
+    # not a secret. The kernel must refuse to start it.
+    b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
+    wap = pack(
+        b,
+        "aot_untrusted",
+        probe,
+        b.src("aot_probe/untrusted.metadata"),
+        aot=True,
+        sign=b.out / "signing/untrusted-test-seed.hex",
+    )
+    install(b, "apps/aotuntru.wap", wap)
 
+
+def _unknown_hostcall(b):
     # A package importing a host call no kernel provides, for
     # tests/test_unknown_hostcall.py: the kernel refuses it at spawn. Never
     # AOT-compiled -- warp_aot refuses the unknown import at build time.
@@ -314,8 +415,11 @@ def build(b):
         aot=False,
     )
     install(b, "apps/badimprt.wap", wap)
-    # WARP's own "builtin" imports: one it provides (admitted on WARP, refused on
-    # wasm3, which has none) and one no runtime provides.
+
+
+def _builtin_probe(b):
+    # WARP's own "builtin" imports: one it provides (admitted on WARP, refused
+    # on wasm3, which has none) and one no runtime provides.
     for variant, image in (("ok", "bltinok"), ("bad", "bltinbad")):
         wap = guest(
             b,
@@ -326,6 +430,8 @@ def build(b):
         )
         install(b, f"apps/{image}.wap", wap)
 
+
+def _big_probe(b):
     # A package larger than one transfer buffer for
     # tests/test_spawn_large_module.py: the probe's wasm padded with a 4.5 MiB
     # custom section, which the loader has to read in several chunks.
@@ -335,79 +441,21 @@ def build(b):
         [b.src("big_probe/big_probe.c")],
         manifest=b.src("big_probe/linker.metadata"),
     )
-    if core is not None:
-        pad = b.root / "scripts/wasm_custom_pad.py"
-        b.command(
-            ["big_probe.wasm"],
-            [b.tools["python"], pad, "big_probe_core.wasm", "big_probe.wasm", 4718592],
-            inputs=["big_probe_core.wasm"],
-            implicit=[pad],
-            description="PAD big_probe.wasm",
-        )
-        wap = pack(b, "big_probe", "big_probe.wasm", b.src("big_probe/linker.metadata"))
-        install(b, "apps/bigprobe.wap", wap)
-
-    wap = guest(
-        b,
-        "hello_c",
-        [b.src("hello/hello_c.c")],
-        manifest=b.src("hello/linker.metadata"),
+    if core is None:
+        return
+    pad = b.root / "scripts/wasm_custom_pad.py"
+    b.command(
+        ["big_probe.wasm"],
+        [b.tools["python"], pad, "big_probe_core.wasm", "big_probe.wasm", 4718592],
+        inputs=["big_probe_core.wasm"],
+        implicit=[pad],
+        description="PAD big_probe.wasm",
     )
-    install(b, "apps/hello_c.wap", wap)
+    wap = pack(b, "big_probe", "big_probe.wasm", b.src("big_probe/linker.metadata"))
+    install(b, "apps/bigprobe.wap", wap)
 
-    # An app with an [app] launcher, listed and started through the workbench's
-    # catalog (tests/test_workbench_apps.py).
-    wap = guest(
-        b,
-        "launch_probe",
-        [b.src("launch_probe/launch_probe.c")],
-        manifest=b.src("launch_probe/linker.metadata"),
-    )
-    install(b, "apps/launch_probe.wap", wap)
 
-    # A module whose `initialize` entry returns a failure code instead of
-    # calling proc_exit; the code is its exit status (tests/test_entry_status.py).
-    wap = guest(
-        b,
-        "entry_status",
-        [b.src("entry_status/entry_status.c")],
-        manifest=b.src("entry_status/linker.metadata"),
-    )
-    install(b, "apps/entry_status.wap", wap)
-
-    wap = guest(
-        b,
-        "net_tcp_echo",
-        [
-            b.src("net_tcp_echo/net_tcp_echo.c"),
-            b.root / "src/libsys/wasm/ipc_future_wasm.c",
-        ],
-        manifest=b.src("net_tcp_echo/linker.metadata"),
-    )
-    install(b, "apps/net_tcp_echo.wap", wap)
-
-    # Built with the WebAssembly atomics feature: the module exists to run the
-    # 0xFE atomic loads and stores (8, 16 and 32 bit) on both runtimes.
-    wap = guest(
-        b,
-        "atomics_smoke",
-        [b.src("atomics_smoke/atomics_smoke.c")],
-        manifest=b.src("atomics_smoke/linker.metadata"),
-        flags=["-matomics"],
-    )
-    install(b, "apps/atomics_smoke.wap", wap)
-
-    # An app using the SDK's Monocypher library.
-    wap = guest(
-        b,
-        "crypto_smoke",
-        [b.src("crypto_smoke/crypto_smoke.c")],
-        manifest=b.src("crypto_smoke/linker.metadata"),
-        flags=b.exports["monocypher"]["include"],
-        libs=["-lmonocypher"],
-    )
-    install(b, "apps/crypto_smoke.wap", wap)
-
+def _priv_fixtures(b):
     # priv_probe's bytecode packed three more ways for the signature policy
     # (tests/test_signed_packages.py): without a signature; signed and then
     # altered by one byte in its payload, so the signature no longer matches;
@@ -445,15 +493,16 @@ def build(b):
         sign=b.exports["signing.app_seed"],
     )
     install(b, "apps/priv_publisher.wap", publisher)
-
     if b.cfg.get("WASMOS_TEST_SIGNING_KEYS", True):
         _rsa_test_fixtures(b, probe_wasm)
 
-    # The "start anyway" fixtures (tests/test_trust.py): hello_c signed with the
-    # untrusted Ed25519 test seed, which `trust allow` lets start, and the trust
-    # utility without keyring.admin, whose requests the keyring refuses. The
-    # untrusted RSA key's public half, which `trust add-key` adds, comes with the
-    # RSA test keys (_rsa_test_fixtures).
+
+def _trust_fixtures(b):
+    # The "start anyway" fixtures (tests/test_trust.py): hello_c signed with
+    # the untrusted Ed25519 test seed, which `trust allow` lets start, and the
+    # trust utility without keyring.admin, whose requests the keyring refuses.
+    # The untrusted RSA key's public half, which `trust add-key` adds, comes
+    # with the RSA test keys (_rsa_test_fixtures).
     b.write_file("signing/untrusted-test-seed.hex", "5a" * 32 + "\n")
     wap = pack(
         b,
@@ -475,25 +524,3 @@ def build(b):
             aot=False,
         )
         install(b, "apps/trust_noadmin.wap", wap)
-
-    # The saturating conversions, emitted as their own opcodes: the SDK builds
-    # with -mno-nontrapping-fptoint, and this module turns them back on.
-    wap = guest(
-        b,
-        "trunc_sat",
-        [b.src("trunc_sat/trunc_sat.c")],
-        manifest=b.src("trunc_sat/linker.metadata"),
-        flags=["-mnontrapping-fptoint"],
-    )
-    install(b, "apps/trunc_sat.wap", wap)
-
-    for name in SIMPLE:
-        if name == "gfx_smoke" and not b.cfg.WASMOS_DEMO_APPS:
-            continue
-        wap = guest(
-            b,
-            name,
-            [b.src(f"{name}/{name}.c")],
-            manifest=b.src(f"{name}/linker.metadata"),
-        )
-        install(b, f"apps/{name}.wap", wap)

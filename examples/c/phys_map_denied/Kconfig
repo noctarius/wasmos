@@ -1,0 +1,3 @@
+config WASMOS_PROBE_PHYS_MAP_DENIED
+    bool "phys_map_denied"
+    default y

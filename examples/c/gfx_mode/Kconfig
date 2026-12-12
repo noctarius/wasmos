@@ -1,0 +1,3 @@
+config WASMOS_PROBE_GFX_MODE
+    bool "gfx_mode"
+    default y

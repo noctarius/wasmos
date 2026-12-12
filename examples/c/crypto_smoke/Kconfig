@@ -1,0 +1,3 @@
+config WASMOS_PROBE_CRYPTO_SMOKE
+    bool "crypto_smoke"
+    default y

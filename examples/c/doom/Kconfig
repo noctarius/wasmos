@@ -1,0 +1,5 @@
+config WASMOS_APP_DOOM
+    bool "Doom (doomgeneric)"
+    default y
+    help
+      The doomgeneric port; its game data is the games image (menu "Games").

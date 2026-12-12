@@ -1,0 +1,3 @@
+config WASMOS_PROBE_WINDOW_RESIZE_CHURN
+    bool "window_resize_churn"
+    default y

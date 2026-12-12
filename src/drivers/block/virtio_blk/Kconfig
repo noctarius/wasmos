@@ -1,7 +1,7 @@
 config WASMOS_DRV_VIRTIO_BLK
-    bool "virtio block devices (virtio_blk)" if WASMOS_ARCH_X86_64
+    bool "virtio block devices (virtio_blk)"
     default y
     help
       Disks attached as virtio-blk, beside x86_64's ATA boot disk: the
       /vwfs test volume and the games disk. aarch64 boots from virtio-blk,
-      so there it is always built.
+      which makes it required there.

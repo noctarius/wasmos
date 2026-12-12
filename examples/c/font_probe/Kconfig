@@ -1,0 +1,3 @@
+config WASMOS_PROBE_FONT_PROBE
+    bool "font_probe"
+    default y

@@ -1,0 +1,6 @@
+config WASMOS_DRV_FS_WFS
+    bool "WFS file system (fs_wfs)"
+    default y
+    help
+      WFS volumes: the /wfs and /vwfs volumes the boot rules mount and
+      the games image.

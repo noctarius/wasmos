@@ -15,6 +15,7 @@ architecture is a new profile there rather than an edit to every manifest.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import glob as globmod
 import json
@@ -234,6 +235,15 @@ class Builder:
         for d in dirs:
             load_manifest(self._g, (self.dir / d).resolve())
 
+    @contextlib.contextmanager
+    def component(self, symbol: str):
+        """A Builder for one switchable part of this manifest: itself when
+        Kconfig bool `symbol` is on, else one over a scratch graph, whose
+        installs go to the export "esp.files.off" (load_manifest's CONFIG,
+        for a manifest that builds several components)."""
+        with _switched(self._g, symbol, self.dir / "BUILD.py") as target:
+            yield self if target is self._g else Builder(target, self.dir)
+
     # toolchains
     def toolchain(self, name: str, overrides: dict | None = None) -> "ToolchainHandle":
         """A toolchain profile; `overrides` evaluates the profiles as if those
@@ -449,6 +459,24 @@ def _scratch_graph(graph: Graph) -> Graph:
     return scratch
 
 
+@contextlib.contextmanager
+def _switched(graph: Graph, symbol: str, where):
+    """Yield the graph a component switched by Kconfig bool `symbol` builds
+    into: `graph` when the symbol is on, else a scratch graph, whose installs
+    are appended to graph's export "esp.files.off" when the block ends. An
+    undefined symbol is a configure error naming `where`."""
+    if graph.cfg.get(symbol, False):
+        yield graph
+        return
+    if graph.cfg.get(symbol) is None:
+        raise SystemExit(f"buildgen: {where}: no Kconfig bool {symbol!r}")
+    scratch = _scratch_graph(graph)
+    yield scratch
+    off = graph.exports.setdefault("esp.files.off", [])
+    off += [dest for dest, _ in scratch.exports["esp.files"]]
+    off += scratch.exports["esp.files.off"]
+
+
 def load_manifest(graph: Graph, mdir: Path):
     """Run mdir/BUILD.py's build(b) against `graph`.
 
@@ -456,7 +484,8 @@ def load_manifest(graph: Graph, mdir: Path):
     switches its component on. Switched off, the manifest runs against a
     scratch graph: nothing is built, and the ESP paths it would install are
     appended to the export "esp.files.off", from which the system image drops
-    them (scripts/system/BUILD.py) and leaves out the boot rules that run them."""
+    them (scripts/system/BUILD.py) and leaves out the boot rules that run them.
+    Builder.component does the same for one part of a manifest."""
     path = mdir / "BUILD.py"
     if not path.is_file():
         raise SystemExit(f"buildgen: {path} not found")
@@ -465,16 +494,11 @@ def load_manifest(graph: Graph, mdir: Path):
     if "build" not in mod:
         raise SystemExit(f"buildgen: {path} defines no build(b)")
     symbol = mod.get("CONFIG")
-    if symbol is None or graph.cfg.get(symbol, False):
+    if symbol is None:
         mod["build"](Builder(graph, mdir))
         return
-    if graph.cfg.get(symbol) is None:
-        raise SystemExit(f"buildgen: {path}: CONFIG names no Kconfig bool {symbol!r}")
-    scratch = _scratch_graph(graph)
-    mod["build"](Builder(scratch, mdir))
-    off = graph.exports.setdefault("esp.files.off", [])
-    off += [dest for dest, _ in scratch.exports["esp.files"]]
-    off += scratch.exports["esp.files.off"]
+    with _switched(graph, symbol, f"{path}: CONFIG") as target:
+        mod["build"](Builder(target, mdir))
 
 
 RULES = """\

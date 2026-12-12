@@ -1,0 +1,4 @@
+config WASMOS_PROBE_WINDOW_PARENT
+    bool "window_parent"
+    default y
+    depends on ZIG_ENABLE

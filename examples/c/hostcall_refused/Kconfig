@@ -1,0 +1,3 @@
+config WASMOS_PROBE_HOSTCALL_REFUSED
+    bool "hostcall_refused"
+    default y

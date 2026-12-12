@@ -1,0 +1,3 @@
+config WASMOS_PROBE_BUILTIN_PROBE
+    bool "builtin_probe"
+    default y

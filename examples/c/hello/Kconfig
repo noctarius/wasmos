@@ -1,0 +1,3 @@
+config WASMOS_EXAMPLE_HELLO_C
+    bool "hello_c (C)"
+    default y

@@ -2,6 +2,10 @@
 
 from wasmos_rules import guest
 
+# The Kconfig switch that builds this driver (defined in the Kconfig beside
+# this file).
+CONFIG = "WASMOS_DRV_PARTITION"
+
 
 def build(b):
     guest(

@@ -1,0 +1,4 @@
+config WASMOS_EXAMPLE_HELLO_RUST
+    bool "hello_rust (Rust)"
+    default y
+    depends on RUST_ENABLE

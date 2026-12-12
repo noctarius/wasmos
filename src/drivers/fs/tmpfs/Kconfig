@@ -1,0 +1,5 @@
+config WASMOS_DRV_FS_TMPFS
+    bool "tmpfs (fs_tmpfs)"
+    default y
+    help
+      The root file system; on the initfs.

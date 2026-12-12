@@ -1,0 +1,3 @@
+config WASMOS_PROBE_BIG_PROBE
+    bool "big_probe"
+    default y

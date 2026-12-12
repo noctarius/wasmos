@@ -510,14 +510,21 @@ COMMAND_DIRS = ("apps", "system/services", "system/drivers", "system/utils")
 
 def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
     """Raise unittest.SkipTest when the command `line` runs a package the tree
-    under test switched off: its first word names one through the CLI's
-    command lookup (COMMAND_DIRS), or a word names one by its /boot path."""
+    under test switched off: its command word (the first, or the one after the
+    CLI's `spawn`/`exec`) names one through the CLI's command lookup
+    (COMMAND_DIRS), or any word names one by its /boot path, with or without
+    the .wap suffix."""
     off = switched_off_packages(build_dir)
     if not off:
         return
     words = line.split()
-    named = {w[len("/boot/") :] for w in words if w.startswith("/boot/")}
-    if words:
+    named = set()
+    for w in words:
+        if w.startswith("/boot/"):
+            named |= {w[len("/boot/") :], w[len("/boot/") :] + ".wap"}
+    if words and words[0] in ("spawn", "exec"):
+        words = words[1:]
+    if words and "/" not in words[0]:
         named |= {f"{d}/{words[0]}.wap" for d in COMMAND_DIRS}
     hit = sorted(named & off)
     if hit:
@@ -539,16 +546,19 @@ def requires_package(*dests: str, on: tuple = ()):
     )
 
 
-# What the demo apps sysinit starts print once their windows are open:
-# calculator's, and gfx_smoke's last one.
-DEMO_APPS_READY = (b"[calculator] ready", b"[test] libui demo ready")
-# Their packages (WASMOS_DEMO_APPS, which needs the font service).
-DEMO_APPS = ("apps/calculator.wap", "apps/gfx_smoke.wap")
+# The demo apps sysinit starts on the desktop when they are installed
+# (WASMOS_APP_CALCULATOR, WASMOS_APP_GFX_SMOKE), and what each prints once its
+# windows are open: calculator's line, and gfx_smoke's last one.
+DEMO_APPS_READY = {
+    "apps/calculator.wap": b"[calculator] ready",
+    "apps/gfx_smoke.wap": b"[test] libui demo ready",
+}
+DEMO_APPS = tuple(DEMO_APPS_READY)
 
 
 def await_desktop_apps(session, timeout_s: int = 120) -> None:
     """Wait until the demo apps sysinit starts beside the shell have opened
-    their windows, in a tree that installs them (WASMOS_DEMO_APPS).
+    their windows, those of them the tree installs (DEMO_APPS_READY).
 
     The compositor focuses a window on its first frame. A demo window whose
     first frame lands after a window a test opened takes the keyboard focus
@@ -557,9 +567,11 @@ def await_desktop_apps(session, timeout_s: int = 120) -> None:
     it. The ready lines precede the first frame, so a short settle follows.
     A missing line is not an error here: the test's own checks report the
     window it could not drive."""
-    if switched_off_packages() & set(DEMO_APPS):
+    off = switched_off_packages()
+    markers = [m for pkg, m in DEMO_APPS_READY.items() if pkg not in off]
+    if not markers:
         return
-    for marker in DEMO_APPS_READY:
+    for marker in markers:
         session.expect_from(0, marker, timeout_s=timeout_s)
     session._pump(2.0)
 

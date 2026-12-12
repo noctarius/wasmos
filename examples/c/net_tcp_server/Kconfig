@@ -1,0 +1,3 @@
+config WASMOS_PROBE_NET_TCP_SERVER
+    bool "net_tcp_server"
+    default y

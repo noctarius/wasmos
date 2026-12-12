@@ -586,8 +586,6 @@ def esp(b, initfs_img):
         remove.append("system/fonts/roboto")
     # The packages of switched-off components (buildgen load_manifest).
     remove += b.exports.get("esp.files.off", [])
-    if not b.cfg.WASMOS_DEMO_APPS:
-        remove += ["apps/gfx_smoke.wap", "apps/calculator.wap"]
     if not any(b.cfg.get(sym) for sym in SOUNDFONTS):
         remove += ["system/sounds/gm.sf2", "system/sounds/gm.sf2.license"]
     # The TLS trust store: the downloaded bundle, or, in an offline build, a

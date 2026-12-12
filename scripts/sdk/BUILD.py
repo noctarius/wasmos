@@ -145,16 +145,18 @@ def build(b):
     ]
     wasm32 = b.toolchain("wasm32").tc
     b.index(root / "examples/c/sdk_hello/hello.c", [wasm32.cc, *wasm32.cflags])
-    for lang, driver, source, name in hellos:
-        if not lang_available(b, lang):
-            continue
-        wap = f"{name}.wap"
-        b.command(
-            [wap],
-            [f"{sdk_dir}/bin/{driver}", root / source, "-o", wap],
-            inputs=[root / source],
-            implicit=deps,
-            description=f"SDK {wap}",
-        )
-        install(b, f"apps/{wap}", wap)
-        b.alias("modules", wap)
+    # Switched by WASMOS_EXAMPLE_SDK_HELLO (examples/Kconfig).
+    with b.component("WASMOS_EXAMPLE_SDK_HELLO") as c:
+        for lang, driver, source, name in hellos:
+            if not lang_available(c, lang):
+                continue
+            wap = f"{name}.wap"
+            c.command(
+                [wap],
+                [f"{sdk_dir}/bin/{driver}", root / source, "-o", wap],
+                inputs=[root / source],
+                implicit=deps,
+                description=f"SDK {wap}",
+            )
+            install(c, f"apps/{wap}", wap)
+            c.alias("modules", wap)

@@ -3,6 +3,9 @@ the shared RTC core (src/drivers/rtc/core)."""
 
 from wasmos_rules import guest, install
 
+# The aarch64 "Real-time clock" choice builds this driver (src/drivers/Kconfig).
+CONFIG = "WASMOS_RTC_PL031"
+
 
 def build(b):
     core = b.root / "src/drivers/rtc/core"

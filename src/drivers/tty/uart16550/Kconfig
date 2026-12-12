@@ -1,0 +1,6 @@
+config WASMOS_DRV_UART16550
+    bool "16550 UART (uart16550)"
+    depends on WASMOS_ARCH_X86_64
+    default y
+    help
+      x86_64's serial console (COM1) and further UARTs.

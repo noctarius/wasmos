@@ -1,0 +1,3 @@
+config WASMOS_PROBE_TRUNC_SAT
+    bool "trunc_sat"
+    default y

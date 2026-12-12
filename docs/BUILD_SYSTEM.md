@@ -134,8 +134,8 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Kernel | `WASMOS_SCHED_CALLER_CPU_BIAS` | `y` | `-DWASMOS_SCHED_CALLER_CPU_BIAS` |
 | Kernel | `WASMOS_PM_LIST_LINKED` / `_ARRAY_CHUNK`, `WASMOS_PM_LIST_ARRAY_CHUNK_CAP` | linked, 16 | PM list backend |
 | Kernel > Boot command line | `WASMOS_CMDLINE_LOG_UART`, `WASMOS_CMDLINE_LINMEM_SLOTS`, `WASMOS_CMDLINE_EXTRA` | off, 0, `""` | generate `\kernel.cmdline`: `log.serial=com2`, `linmem.slots=N`, extra options verbatim (all land in kenv); the harness appends a session's own options |
-| Drivers | `WASMOS_RTC_PL031` / `_EFI` | `PL031` | aarch64 clock driver (x86_64 always uses CMOS) |
-| Drivers | `WASMOS_DRV_VIRTIO_GPU`, `_RAMFB`, `_VIRTIO_INPUT`, `_PS2`, `_VIRTIO_NET`, `_VIRTIO_RNG`, `_VIRTIO_BLK`, `_VIRTIO_SND`, `_AC97` | `y` | component switches (Section 7): a driver switched off is not built, its package leaves the ESP and the boot rules that run it are dropped; boot-critical drivers and the console/kernel-log ports have no switch. The menu is `src/drivers/Kconfig`; each switch is defined beside its driver |
+| Drivers | `WASMOS_RTC_PL031` / `_EFI` | `PL031` | aarch64 clock driver, the only one of the two built (x86_64 always uses CMOS) |
+| Drivers | `WASMOS_DRV_<NAME>` for every driver, grouped by device class; `WASMOS_REQUIRED_DRIVERS` (no prompt) | `y` | component switches (Section 7). A driver for one architecture's hardware depends on it and is neither shown nor built for the other; the drivers the boot needs (the initfs set and boot disk, console and kernel-log ports, firmware framebuffer, x86_64 clock, WFS) are selected by `WASMOS_REQUIRED_DRIVERS` and show as fixed. The menu is `src/drivers/Kconfig`; each switch is defined beside its driver |
 | System services | `WASMOS_SVC_LOGGER`, `_AUDIO` (needs a sound driver), `_MIDI` (needs `_AUDIO`), `_FONTSVC`, `_WORKBENCH`, `_FILECHOOSER` (both need `_FONTSVC`) | `y` | component switches (Section 7) for the services sysinit starts only when installed; the initfs services and sysinit's `class=required` units have none. The menu is `src/services/Kconfig` |
 | Utilities | `WASMOS_UTIL_<NAME>` for every tool under `src/utils/` but `mkdir` | `y` | component switches (Section 7); the graphical ones depend on `_FONTSVC`, `play` and `player` on `_AUDIO` (`player` also on `_FILECHOOSER`). `play` carries the sample sounds. The menu is `src/utils/Kconfig` |
 | User interface | `WASMOS_KEYMAP_US` / `_DE_NODEADKEYS` | US | the vt's layout file (`-DVT_KEYMAP_PATH`) |
@@ -144,8 +144,8 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Package signing | `WASMOS_SIGNING_KEY`, `WASMOS_APP_SIGNING_KEY` | `""` | Ed25519 seeds for system and app packages; empty creates development seeds in `signing/` |
 | Package signing | `WASMOS_TEST_SIGNING_KEYS` | `y` | generate and trust the RSA test key and pack the RSA-signed fixtures |
 | Applications | `AS_ENABLE`, `RUST_ENABLE`, `GO_ENABLE`, `ZIG_ENABLE` | `y` | build that language's modules (also needs the tool) |
-| Applications | `WASMOS_DEMO_APPS` | `y` | install gfx_smoke and the calculator, which sysinit starts when present |
-| Applications > Games | `WASMOS_GAMES_IMAGE`, the `WASMOS_GAMES_WAD_*` choice, `WASMOS_GAMES_EXTRA_WAD_DIR`, `WASMOS_DOOM_IWAD` | `y`, Freedoom | `games.img` at `/games`: the downloaded WAD pack, extra WADs, Doom's default IWAD |
+| Applications | `WASMOS_EXAMPLE_APPS` (`WASMOS_APP_DOOM`, `_TETRIS`, `_MINESWEEPER`, `_CALCULATOR`, `_GFX_SMOKE`), `WASMOS_EXAMPLE_BASIC` (`WASMOS_EXAMPLE_HELLO_{C,ZIG,RUST,GO,AS}`, `_SDK_HELLO`), `WASMOS_TEST_PROBES` (`WASMOS_PROBE_<NAME>` per probe directory) | `y` | three groups, each switching off its items, and a component switch per item (Section 7, `examples/Kconfig`); sysinit starts the calculator and gfx_smoke when installed; the initfs and kernel-image examples have no switch |
+| Applications > Games | `WASMOS_GAMES_IMAGE` (needs `WASMOS_APP_DOOM`), the `WASMOS_GAMES_WAD_*` choice, `WASMOS_GAMES_EXTRA_WAD_DIR`, `WASMOS_DOOM_IWAD` | `y`, Freedoom | `games.img` at `/games`: the downloaded WAD pack, extra WADs, Doom's default IWAD |
 | Networking | `WASMOS_NET_STATIC` / `_DHCP`, `WASMOS_NET_ADDRESS`, `_NETMASK`, `_GATEWAY`, `_DNS` | static 10.0.2.15/24 via 10.0.2.2, DNS 10.0.2.3 | generate `/boot/system/net/interfaces` for net-stack |
 | Networking | `WASMOS_TLS_CA_BUNDLE_FETCH` | `y` | download the pinned CA bundle (`scripts/fetch_ca_certs.py`) and install it as `/boot/system/net/certificates/ca-certs.pem`; off keeps the build offline and leaves net-stack without a trust store unless one is placed in the source tree |
 | Emulation (QEMU) | `WASMOS_QEMU_MEMORY_MB`, `WASMOS_QEMU_SMP_CPUS` | 512, 4 | `-m` and `-smp` for every QEMU target, the harness included (`WASMOS_QEMU_MEMORY`, `WASMOS_QEMU_SMP_COUNT`) |
@@ -246,6 +246,11 @@ nothing; the ESP paths it would have installed go to the export
 from an existing ESP and drops the boot rules (`RUN+=`) that run them; a rule
 naming a package that neither the ESP, the initfs nor a switched-off component
 provides fails configure. A `CONFIG` naming no Kconfig bool fails configure.
+A manifest that builds several components (`examples/<language>/BUILD.py`)
+wraps each in `with b.component("WASMOS_...") as c:` and builds it through `c`,
+which is the manifest's own builder when the symbol is on and a scratch one
+when it is off.
+
 Integration tests skip a switched-off subject (`scripts/qemu_test_framework.py`):
 a command that runs one skips its test, and a test that needs one otherwise
 declares `requires_package("<esp path>", ...)`. Both skip only when the build's

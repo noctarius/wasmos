@@ -1,0 +1,3 @@
+config WASMOS_PROBE_CONSOLE_CLAIM_DENY
+    bool "console_claim_deny"
+    default y

@@ -3,6 +3,10 @@ serial core (src/drivers/tty/serial)."""
 
 from wasmos_rules import guest, install
 
+# The Kconfig switch that builds this driver (defined in the Kconfig beside
+# this file).
+CONFIG = "WASMOS_DRV_UART16550"
+
 
 def build(b):
     core = b.root / "src/drivers/tty/serial"

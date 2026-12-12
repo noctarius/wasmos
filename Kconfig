@@ -310,21 +310,14 @@ config ZIG_ENABLE
     bool "Enable Zig example builds"
     default y
 
-config WASMOS_DEMO_APPS
-    bool "Install the demo apps (gfx_smoke, calculator)"
-    default y
-    # libui apps: without the font service they never finish opening.
-    depends on WASMOS_SVC_FONTSVC
-    help
-      gfx_smoke (the libui demo windows) and the Zig calculator, which
-      sysinit starts on the desktop when they are installed. The graphics
-      tests drive them and skip without them.
+rsource "examples/Kconfig"
 
 menu "Games"
 
 config WASMOS_GAMES_IMAGE
     bool "Build the games disk image (doom game data)"
     default y
+    depends on WASMOS_APP_DOOM
     help
       Builds games.img, a WFS volume mounted at /games that carries the game
       data of the doom example under doom/. The selected WAD pack is fetched

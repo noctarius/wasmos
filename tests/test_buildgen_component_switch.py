@@ -270,8 +270,13 @@ class SwitchedOffSkipTest(unittest.TestCase):
         with self.assertRaisesRegex(unittest.SkipTest, "system/services/audio.wap"):
             qtf.skip_if_switched_off("spawn /boot/system/services/audio.wap")
 
+    def test_spawned_switched_off_package_skips(self):
+        for line in ("spawn curl http://x/", "spawn /boot/system/utils/curl -s x"):
+            with self.assertRaisesRegex(unittest.SkipTest, "system/utils/curl.wap"):
+                qtf.skip_if_switched_off(line)
+
     def test_commands_of_present_packages_run(self):
-        for line in ("cat /boot/hello.txt", "echo curl", "", "ps"):
+        for line in ("cat /boot/hello.txt", "echo curl", "", "ps", "spawn cat /x"):
             qtf.skip_if_switched_off(line)
 
     def test_requires_package_skips_only_switched_off_packages(self):

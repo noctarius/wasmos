@@ -4,12 +4,16 @@ from wasmos_rules import guest, install
 
 
 def build(b):
-    if b.cfg.WASMOS_DEMO_APPS:
-        _calculator(b)
-    _hello(b)
-    _window_parent(b)
-    _system_modal(b)
-    _filechooser_probe(b)
+    # Each item's Kconfig switch is beside it (examples/Kconfig).
+    for symbol, item in (
+        ("WASMOS_APP_CALCULATOR", _calculator),
+        ("WASMOS_EXAMPLE_HELLO_ZIG", _hello),
+        ("WASMOS_PROBE_WINDOW_PARENT", _window_parent),
+        ("WASMOS_PROBE_SYSTEM_MODAL", _system_modal),
+        ("WASMOS_PROBE_FILECHOOSER_PROBE", _filechooser_probe),
+    ):
+        with b.component(symbol) as c:
+            item(c)
 
 
 def _calculator(b):

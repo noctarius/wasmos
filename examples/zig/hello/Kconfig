@@ -1,0 +1,4 @@
+config WASMOS_EXAMPLE_HELLO_ZIG
+    bool "hello_zig (Zig)"
+    default y
+    depends on ZIG_ENABLE

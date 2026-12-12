@@ -1,0 +1,3 @@
+config WASMOS_PROBE_FS_LEAVE_OPEN
+    bool "fs_leave_open"
+    default y

@@ -1,0 +1,3 @@
+config WASMOS_PROBE_NET_TCP_ECHO
+    bool "net_tcp_echo"
+    default y

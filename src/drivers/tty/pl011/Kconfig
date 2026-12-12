@@ -1,0 +1,6 @@
+config WASMOS_DRV_PL011
+    bool "PL011 UART (pl011)"
+    depends on WASMOS_ARCH_AARCH64
+    default y
+    help
+      aarch64's serial console.

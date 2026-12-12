@@ -1,0 +1,5 @@
+config WASMOS_DRV_FB_PCI
+    bool "PCI framebuffer (fbpci)"
+    default y
+    help
+      The Bochs/QEMU std-VGA linear framebuffer; on the initfs.

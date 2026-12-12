@@ -46,6 +46,7 @@ UNSIGNED = b"[pm] refused svc.control to priv-probe: the image is not signed"
 REQUESTER = b"[pm] refused svc.control to priv-probe: the requester holds neither"
 APP_START_FAILED = b"[pm] app start failed"
 DEPUTY_REFUSED = b"[priv-deputy] spawn refused proc_spawn.CAP_NOT_GRANTABLE"
+EXEC_REFUSED = b"exec failed: declares a capability it cannot be given here"
 INVALID = b"[wasmos-app] refused, signed but verified by no trusted key: priv-probe"
 SYSTEM_ONLY = (
     b"[pm] refused svc.control to priv-probe: only the system key grants it, "
@@ -83,7 +84,9 @@ class SignedPackagesTest(unittest.TestCase):
             log = self._log_since(start, syslog_start)
         return log
 
-    def _run(self, command: str, expect: bytes, refused: bool = False) -> None:
+    def _run(
+        self, command: str, expect: bytes, refused: bool = False, by_shell: bool = False
+    ) -> None:
         syslog_start = len(self.session.syslog_tail(1 << 20))
         start = self.session.send_command(command, timeout_s=20)
         log = self._wait_for(start, syslog_start, expect)
@@ -104,12 +107,19 @@ class SignedPackagesTest(unittest.TestCase):
                 APP_START_FAILED in log,
                 f"`{command}`: a child was created and failed its start.\n{tail}",
             )
+        if by_shell:
+            # The shell itself was the requester: it was answered with the
+            # refusal and says why.
+            self.assertTrue(
+                self.session.expect_from(start, EXEC_REFUSED, timeout_s=5),
+                f"`{command}`: the shell did not report the refusal.\n{tail}",
+            )
 
     def test_a_signed_package_from_an_entitled_requester_starts(self):
         self._run("priv_probe", STARTED)
 
     def test_an_unsigned_package_gets_no_privilege(self):
-        self._run("priv_unsigned", UNSIGNED, refused=True)
+        self._run("priv_unsigned", UNSIGNED, refused=True, by_shell=True)
 
     def test_an_altered_package_does_not_start(self):
         # Regression: 2026-11-28-signed-invalid-starts -- an altered signed
@@ -131,7 +141,7 @@ class SignedPackagesTest(unittest.TestCase):
         # granted every capability the manifest declared. priv_publisher is
         # priv_probe signed with the build's app key, which the keyring
         # registered: it is trusted, and its svc.control is refused.
-        self._run("priv_publisher", SYSTEM_ONLY, refused=True)
+        self._run("priv_publisher", SYSTEM_ONLY, refused=True, by_shell=True)
 
     @requires_rsa_test_key
     def test_an_rsa_signed_package_is_a_publishers(self):
@@ -139,7 +149,7 @@ class SignedPackagesTest(unittest.TestCase):
         # verified by no key, so the package was refused outright. Signed with
         # the trusted RSA test key, the probe starts as a publisher's: its
         # svc.control is refused for that reason and no other.
-        self._run("priv_rsa", SYSTEM_ONLY, refused=True)
+        self._run("priv_rsa", SYSTEM_ONLY, refused=True, by_shell=True)
 
     @requires_rsa_test_key
     def test_an_rsa_signature_from_an_untrusted_key_does_not_start(self):

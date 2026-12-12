@@ -286,6 +286,9 @@ var g_backdrop_buffer_id: u32 = 0;
 var g_backdrop_width: u32 = 0;
 var g_backdrop_height: u32 = 0;
 var g_backdrop_stride: u32 = 0;
+/// No memory for a backdrop at the recorded geometry: not asked again until
+/// the geometry changes or the next modal window.
+var g_backdrop_failed: bool = false;
 var g_blur_in: [BLUR_LINE_MAX]u32 = undefined;
 var g_blur_out: [BLUR_LINE_MAX]u32 = undefined;
 
@@ -929,6 +932,9 @@ fn cleanup_orphaned_state() void {
     while (i < g_windows.len) : (i += 1) {
         if (!g_windows[i].in_use) continue;
         if (endpoint_alive(g_windows[i].owner_endpoint)) continue;
+        // A modal window whose process ended is lifted first, as on destroy.
+        g_windows[i].flags &= ~GFX_WINDOW_FLAG_SYSTEM_MODAL;
+        modal_sync();
         if (g_focused_window_id == g_windows[i].window_id) {
             // A transient window whose process ended gives the focus back.
             focus_parent_or_blur(i);
@@ -1272,9 +1278,16 @@ fn focus_window(parent_or_window_idx: usize) void {
     const window_idx = visible_child_of(parent_or_window_idx) orelse parent_or_window_idx;
     const win = g_windows[window_idx];
     if (!win.in_use) return;
-    if (g_focused_window_id == win.window_id) return;
     // A system-modal window keeps the focus until it goes.
     if (g_modal_window_id != 0 and win.window_id != g_modal_window_id) return;
+    focus_window_exact(window_idx);
+}
+
+/// Give window `window_idx` itself the focus, not a transient window of its.
+fn focus_window_exact(window_idx: usize) void {
+    const win = g_windows[window_idx];
+    if (!win.in_use) return;
+    if (g_focused_window_id == win.window_id) return;
 
     if (g_focused_window_id != 0) {
         if (window_find_by_id(g_focused_window_id)) |old_idx| {
@@ -2774,13 +2787,19 @@ fn modal_sync() void {
             g_modal_prev_focus_id = g_focused_window_id;
         }
         g_modal_window_id = current;
+        // Nothing the pointer started before stays live: a press, drag or
+        // resize in progress would keep reporting to the window beneath.
         g_drag_window_id = 0;
         g_resize_window_id = 0;
         g_chrome_press = false;
+        g_pointer_left_state = .{};
+        g_pointer_right_state = .{};
         backdrop_release();
         if (window_find_by_id(current)) |m| {
             raise_one(m);
-            focus_window(m);
+            // The modal window itself, never a transient window of its, which
+            // is neither painted nor hit while it is up.
+            focus_window_exact(m);
         }
         logHex32("[gfx] system modal window ", current);
     } else {
@@ -2802,6 +2821,7 @@ fn backdrop_release() void {
     if (g_backdrop_buffer_id != 0) {
         _ = api().xfer_buffer_release.?(g_backdrop_buffer_id);
     }
+    g_backdrop_failed = false;
     g_backdrop_buffer_id = 0;
     g_backdrop_pixels = null;
     g_backdrop_width = 0;
@@ -2819,24 +2839,34 @@ fn backdrop_ensure() void {
     const w: u32 = @intCast(g_fb_info.framebuffer_width);
     const h: u32 = @intCast(g_fb_info.framebuffer_height);
     const stride: u32 = @intCast(g_fb_info.framebuffer_stride);
-    if (g_backdrop_pixels != null and g_backdrop_width == w and g_backdrop_height == h and g_backdrop_stride == stride) return;
+    const same_geometry = g_backdrop_width == w and g_backdrop_height == h and g_backdrop_stride == stride;
+    if (same_geometry and (g_backdrop_pixels != null or g_backdrop_failed)) return;
     backdrop_release();
     const bytes: u32 = stride * h * 4;
     if (bytes == 0) return;
+    const modal_id = g_modal_window_id;
+
+    // Painting can dispatch other messages (the title font calls wait in a
+    // nested poll), and one of them can lift the modal window or change the
+    // display: paint first, and keep the result only if neither happened.
+    paint_scene(.{ .x = 0, .y = 0, .w = @intCast(w), .h = @intCast(h) }, modal_id);
+    if (g_modal_window_id != modal_id or !g_fb_info_valid or g_backbuffer_pixels == null or
+        g_fb_info.framebuffer_width != w or g_fb_info.framebuffer_height != h or
+        g_fb_info.framebuffer_stride != stride) return;
+
+    g_backdrop_width = w;
+    g_backdrop_height = h;
+    g_backdrop_stride = stride;
     var buffer_id: u32 = 0;
     const raw = api().xfer_buffer_acquire.?(c.ND_BUFFER_KIND_XFER, bytes, &buffer_id);
     if (raw == null or buffer_id == 0) {
+        g_backdrop_failed = true;
         logMsg("[gfx] system modal backdrop acquire failed\n");
         return;
     }
     g_backdrop_buffer_id = buffer_id;
-    g_backdrop_pixels = @ptrCast(@alignCast(raw.?));
-    g_backdrop_width = w;
-    g_backdrop_height = h;
-    g_backdrop_stride = stride;
-
-    paint_scene(.{ .x = 0, .y = 0, .w = @intCast(w), .h = @intCast(h) }, g_modal_window_id);
-    const dst = g_backdrop_pixels.?;
+    const dst: [*]u32 = @ptrCast(@alignCast(raw.?));
+    g_backdrop_pixels = dst;
     const src = g_backbuffer_pixels.?;
     const total: usize = @as(usize, stride) * @as(usize, h);
     @memcpy(dst[0..total], src[0..total]);
@@ -3040,12 +3070,15 @@ fn handle_destroy_window(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
         return;
     }
+    // A modal window going is lifted first (the focus returns to the window
+    // that had it), so the handoff below is not refused on its behalf.
+    g_windows[slot_idx].flags &= ~GFX_WINDOW_FLAG_SYSTEM_MODAL;
+    modal_sync();
     if (g_focused_window_id == window_id) {
         focus_parent_or_blur(slot_idx);
         if (g_focused_window_id == window_id) g_focused_window_id = 0;
     }
     g_windows[slot_idx] = .{};
-    modal_sync();
     sync_console_mode_for_windows();
     request_repaint_full();
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
@@ -3508,6 +3541,9 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
     }
     const old_no_content = window_has_no_content(g_windows[slot_idx]);
     g_windows[slot_idx].flags = flags;
+    // A modal window that hides or drops the flag is lifted before the focus
+    // moves below, so the handoff is not refused on its behalf.
+    modal_sync();
     if (g_windows[slot_idx].is_maximized and g_fb_info_valid) {
         g_windows[slot_idx].x = 0;
         g_windows[slot_idx].y = 0;
@@ -3629,6 +3665,12 @@ fn handle_move_window(msg: *const c.nd_ipc_message_t) void {
         return;
     }
     resize_window_and_notify(slot_idx, x, y, g_windows[slot_idx].width, g_windows[slot_idx].height);
+    // A system-modal window off screen would leave a blocked screen with
+    // nothing to answer.
+    if (g_windows[slot_idx].window_id == g_modal_window_id) {
+        clamp_window_to_framebuffer(slot_idx);
+        request_repaint_full();
+    }
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
 }
 
@@ -3902,6 +3944,12 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
         // Deliver any events the dispatched messages queued (input, focus,
         // resize, close) to their owner endpoints as GFX_IPC_PUSH_EVENT.
         flush_events();
+        // A system-modal window blocks the whole screen, so its owner's end is
+        // looked for on every pass, not only at the idle housekeeping, which a
+        // busy loop (pointer motion, presents) can put off indefinitely.
+        if (window_find_by_id(g_modal_window_id)) |m| {
+            if (!endpoint_alive(g_windows[m].owner_endpoint)) cleanup_orphaned_state();
+        }
         if (handled == 0) {
             if (GFX_TITLE_TEXT_ENABLED) {
                 ensure_font_title_ready_lazy();

@@ -332,7 +332,7 @@ static inline void ui_popup_teardown(ui_context_t* ctx, int32_t win_id, int32_t 
         t->ctx = ctx;
         t->win_id = win_id;
         t->buf_id = buf_id;
-        if (win_id > 0 && wasmos_sys_intent_send(&ctx->loop,
+        if (win_id > 0 && wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                                  ctx->gfx_endpoint,
                                                  ctx->event_endpoint,
                                                  GFX_IPC_DESTROY_WINDOW,
@@ -359,7 +359,7 @@ static inline int32_t ui_popup_request(ui_menu_item_data_t* d, int32_t opcode, i
                                        int32_t a1, int32_t a2, int32_t a3,
                                        void (*on_reply)(void* user, const wasmos_ipc_message_t*)) {
     ui_context_t* ctx = d->ctx;
-    return wasmos_sys_intent_send(&ctx->loop,
+    return wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                   ctx->gfx_endpoint,
                                   ctx->event_endpoint,
                                   opcode,
@@ -376,8 +376,8 @@ static inline int32_t ui_popup_request(ui_menu_item_data_t* d, int32_t opcode, i
  * then match no intent and are dropped. */
 static inline void ui_popup_cancel_requests(ui_context_t* ctx, ui_menu_item_data_t* d) {
     for (int32_t j = 0; j < WASMOS_SYS_INTENT_MAX; ++j) {
-        if (ctx->loop.intents[j].in_use && ctx->loop.intents[j].user == d)
-            wasmos_sys_intent_cancel(&ctx->loop, ctx->loop.intents[j].request_id);
+        if (ui_ctx_loop(ctx)->intents[j].in_use && ui_ctx_loop(ctx)->intents[j].user == d)
+            wasmos_sys_intent_cancel(ui_ctx_loop(ctx), ui_ctx_loop(ctx)->intents[j].request_id);
     }
 }
 

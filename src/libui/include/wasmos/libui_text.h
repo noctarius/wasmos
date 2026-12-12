@@ -194,7 +194,7 @@ static inline void ui_text_on_measure(void* user, const wasmos_ipc_message_t* re
     desc->mask_buffer_id = ctx->font_mask_buffer_id;
     desc->mask_borrow_id = ctx->font_mask_borrow_id;
     const int32_t text_off = (int32_t)sizeof(font_raster_request_t);
-    if (wasmos_sys_intent_send(&ctx->loop,
+    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                ctx->font_endpoint,
                                ctx->event_endpoint,
                                FONT_IPC_RASTER_GLYPH_INTO_REQ,
@@ -243,7 +243,7 @@ static inline void ui_text_pump(ui_context_t* ctx) {
     desc->text_len = run->len;
     desc->mask_buffer_id = 0;
     desc->mask_borrow_id = 0;
-    if (wasmos_sys_intent_send(&ctx->loop,
+    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                ctx->font_endpoint,
                                ctx->event_endpoint,
                                FONT_IPC_MEASURE_GLYPH_REQ,
@@ -339,7 +339,7 @@ static inline void ui_font_face_on_open(void* user, const wasmos_ipc_message_t* 
         return;
     }
     face->state = UI_FACE_METRICS;
-    if (wasmos_sys_intent_send(&ctx->loop,
+    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                ctx->font_endpoint,
                                ctx->event_endpoint,
                                FONT_IPC_GET_METRICS_REQ,
@@ -361,7 +361,7 @@ static inline void ui_font_face_on_open(void* user, const wasmos_ipc_message_t* 
 static inline void ui_font_face_open(ui_context_t* ctx, ui_font_face_t* face) {
     if (face->state != 0 || ctx->font_endpoint < 0 || ctx->font_handle <= 0)
         return;
-    if (wasmos_sys_intent_send(&ctx->loop,
+    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                ctx->font_endpoint,
                                ctx->event_endpoint,
                                FONT_IPC_OPEN_FONT_REQ,

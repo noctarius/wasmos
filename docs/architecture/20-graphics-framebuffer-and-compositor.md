@@ -896,6 +896,19 @@ handler. An app registers its own handlers and sends its own requests on the
 same loop (`ui_loop(ctx)`); the explorer's filesystem and process-manager
 traffic and the menu bar's window list run there.
 
+**Several windows** share one endpoint and one loop through a `ui_app_t`
+(`ui_app_init(app, proc_endpoint)`, then `ui_app_open(app, ctx, w, h, flags,
+on_ready, user)` per window): the app finds the `gfx` and `font` services once
+and announces the process ready once, every window's requests go out from the
+app's endpoint, and the app's `GFX_IPC_PUSH_EVENT` handler hands each event to
+the window it names in `arg0` ("Event Routing"), or to the window owning the
+menu popup it names; a hangup reaches every window. `ui_app_pump(app)` handles
+what the app's loop has queued and repaints every window without parking, the
+caller owning the wait; `ui_app_loop(app)` is where the app adds its own
+handlers. `ui_destroy` closes one window, which leaves the app's list. A window
+opened with `ui_open` keeps its own endpoint and loop, as before. The Zig and
+AssemblyScript bindings expose the one-window form only.
+
 **Menu popups** (`libui_menu_item.h`) are compositor windows of their own, each
 a small state machine on the same loop: CREATE_WINDOW (from the event
 endpoint, so the popup's events reach the loop), SET_WINDOW_FLAGS with

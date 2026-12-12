@@ -619,6 +619,8 @@ typedef struct ui_retired_surface {
     int32_t detaching;
 } ui_retired_surface_t;
 
+typedef struct ui_app ui_app_t;
+
 typedef struct ui_context {
     int32_t proc_endpoint; /* process-manager endpoint, used for service lookups */
     /* The window's one endpoint: the compositor pushes GFX_IPC_PUSH_EVENT to it
@@ -706,6 +708,11 @@ typedef struct ui_context {
     wasmos_sys_svc_watch_set_t watches;
     wasmos_sys_svc_watch_t gfx_watch;
     wasmos_sys_svc_watch_t font_watch;
+    /* Set when the window was opened through ui_app_open: it then runs on the
+     * app's loop and endpoint (ui_ctx_loop), not on `loop` above, and
+     * app_next links the app's windows. NULL for a window of its own. */
+    ui_app_t* app;
+    struct ui_context* app_next;
     ui_open_step_t open_step;
     int32_t open_menu_bar;      /* ui_open_menu_bar: the menu-bar steps apply */
     uint32_t open_window_flags; /* ui_open_with_flags: GFX_WINDOW_FLAG_* set at creation */
@@ -764,6 +771,31 @@ typedef struct ui_context {
     int32_t component_count;    /* slots in use, including retired (in_use == 0) ones */
     int32_t component_capacity;
 } ui_context_t;
+
+/* Several windows, one loop (ui_app_open): the process-level part of libui.
+ * One endpoint receives every window's events -- each names its window in
+ * arg0 (docs/architecture/20-graphics-framebuffer-and-compositor.md, "Event
+ * Routing") -- and every window's requests go out from it as intents on one
+ * loop; the gfx and font services are found once, and the process is
+ * announced ready once. Caller-owned; ui_app_init sets it up. */
+struct ui_app {
+    int32_t proc_endpoint;
+    int32_t endpoint;
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_svc_watch_set_t watches;
+    wasmos_sys_svc_watch_t gfx_watch;
+    wasmos_sys_svc_watch_t font_watch;
+    int32_t gfx_endpoint;  /* -1 until bound */
+    int32_t font_endpoint; /* -1 until bound */
+    int32_t ready_announced;
+    ui_context_t* windows; /* linked by app_next */
+};
+
+/* The loop a window runs on: its app's when it was opened through
+ * ui_app_open, else its own. */
+static inline wasmos_sys_event_loop_t* ui_ctx_loop(ui_context_t* ctx) {
+    return ctx->app ? &ctx->app->loop : &ctx->loop;
+}
 
 /* Whether a font call's status says the font service ended: its hangup ended
  * the call (WASMOS_PEER_GONE), or it had ended before the call and its endpoint
@@ -2034,7 +2066,7 @@ static inline int32_t ui_component_set_submit_action(ui_context_t* ctx, int32_t 
 static inline int32_t
 ui_gfx_request(ui_context_t* ctx, int32_t opcode, int32_t arg0, int32_t arg1, int32_t arg2,
                int32_t arg3, void (*on_reply)(void* user, const wasmos_ipc_message_t* msg)) {
-    if (wasmos_sys_intent_send(&ctx->loop,
+    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                ctx->gfx_endpoint,
                                ctx->event_endpoint,
                                opcode,
@@ -2092,7 +2124,11 @@ static inline void ui_on_font_metrics(void* user, const wasmos_ipc_message_t* re
      * the kernel's implicit READY comes only from a blocking receive, which a
      * libui app no longer makes, and a supervised one (the menu bar) would
      * otherwise be killed for never becoming ready. */
-    (void)wasmos_proc_notify_ready();
+    if (!ctx->app || !ctx->app->ready_announced) {
+        (void)wasmos_proc_notify_ready();
+        if (ctx->app)
+            ctx->app->ready_announced = 1;
+    }
     ui_surface_end(ctx);
     ui_title_pump(ctx);
     ui_font_faces_open(ctx);
@@ -2109,7 +2145,7 @@ static inline void ui_on_font_open(void* user, const wasmos_ipc_message_t* reply
     }
     ctx->font_handle = reply->arg1;
     ctx->open_step = UI_OPEN_METRICS;
-    if (wasmos_sys_intent_send(&ctx->loop,
+    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                ctx->font_endpoint,
                                ctx->event_endpoint,
                                FONT_IPC_GET_METRICS_REQ,
@@ -2131,7 +2167,7 @@ static inline void ui_open_font(ui_context_t* ctx) {
     /* A font service that ends before it first answers owes this endpoint no
      * hangup, so ask to hear of its end (doc 09, "Peer Hangup"). */
     (void)wasmos_ipc_peer_await(ctx->event_endpoint, ctx->font_endpoint);
-    if (wasmos_sys_intent_send(&ctx->loop,
+    if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                ctx->font_endpoint,
                                ctx->event_endpoint,
                                FONT_IPC_OPEN_FONT_REQ,
@@ -2221,7 +2257,7 @@ static inline void ui_surface_detach_retired(ui_context_t* ctx) {
         ui_retired_surface_t* next = r->next;
         if (!r->detaching) {
             r->detaching = 1;
-            if (wasmos_sys_intent_send(&ctx->loop,
+            if (wasmos_sys_intent_send(ui_ctx_loop(ctx),
                                        ctx->gfx_endpoint,
                                        ctx->event_endpoint,
                                        GFX_IPC_DETACH_SURFACE,
@@ -2742,9 +2778,12 @@ static inline void ui_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
 
 /* --- ui_open ------------------------------------------------------------------- */
 
-static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
-                                     int32_t height, int32_t menu_bar, uint32_t window_flags,
-                                     ui_ready_cb_t on_ready, void* user) {
+/* The part of opening a window that has nothing to do with where it runs:
+ * zero the context, fill in what ui_open*() asked for and create the root
+ * component, so the app can build its tree at once. */
+static inline int32_t ui_ctx_setup(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
+                                   int32_t height, int32_t menu_bar, uint32_t window_flags,
+                                   ui_ready_cb_t on_ready, void* user) {
     memset(ctx, 0, sizeof(*ctx));
     ctx->proc_endpoint = proc_endpoint;
     ctx->open_window_flags = window_flags;
@@ -2758,15 +2797,8 @@ static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, i
     ctx->next_component_id = 1;
     ctx->surface_w = width;
     ctx->surface_h = height;
-    ctx->event_endpoint = wasmos_ipc_create_endpoint();
-    if (ctx->event_endpoint < 0)
-        return -1;
+    ctx->event_endpoint = -1;
     if (ui_components_reserve(ctx, UI_COMPONENTS_INITIAL_CAP) != 0)
-        return -1;
-    wasmos_sys_event_loop_init(&ctx->loop, ctx->event_endpoint, UI_REQ_BASE);
-    if (wasmos_sys_event_register(&ctx->loop, GFX_IPC_PUSH_EVENT, ui_on_push_event, ctx) != 0 ||
-        wasmos_sys_event_register(&ctx->loop, WASMOS_IPC_HANGUP, ui_on_hangup, ctx) != 0 ||
-        wasmos_sys_svc_watch_set_init(&ctx->watches, &ctx->loop, proc_endpoint) != 0)
         return -1;
     ui_init_component_ops();
     ctx->root_id = menu_bar ? ui_component_create_menu_bar(ctx) : ui_component_create_panel(ctx);
@@ -2787,6 +2819,25 @@ static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, i
         root->bg_color = 0xFF202833u;
     }
     ctx->open_step = UI_OPEN_WAIT_SERVICES;
+    return 0;
+}
+
+/* A window of its own: its own endpoint and loop, and its own lookups of the
+ * gfx and font services. */
+static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
+                                     int32_t height, int32_t menu_bar, uint32_t window_flags,
+                                     ui_ready_cb_t on_ready, void* user) {
+    if (ui_ctx_setup(ctx, proc_endpoint, width, height, menu_bar, window_flags, on_ready, user) !=
+        0)
+        return -1;
+    ctx->event_endpoint = wasmos_ipc_create_endpoint();
+    if (ctx->event_endpoint < 0)
+        return -1;
+    wasmos_sys_event_loop_init(&ctx->loop, ctx->event_endpoint, UI_REQ_BASE);
+    if (wasmos_sys_event_register(&ctx->loop, GFX_IPC_PUSH_EVENT, ui_on_push_event, ctx) != 0 ||
+        wasmos_sys_event_register(&ctx->loop, WASMOS_IPC_HANGUP, ui_on_hangup, ctx) != 0 ||
+        wasmos_sys_svc_watch_set_init(&ctx->watches, &ctx->loop, proc_endpoint) != 0)
+        return -1;
     if (wasmos_sys_svc_watch_start(
             &ctx->watches, &ctx->gfx_watch, "gfx", 0, ui_on_gfx_bound, ui_on_watch_failed, ctx) !=
             0 ||
@@ -2848,7 +2899,147 @@ static inline int32_t ui_open_menu_bar(ui_context_t* ctx, int32_t proc_endpoint,
  * ctx->event_endpoint). libui owns the handlers for GFX_IPC_PUSH_EVENT,
  * WASMOS_IPC_HANGUP (see ctx->on_hangup) and the service-name events. */
 static inline wasmos_sys_event_loop_t* ui_loop(ui_context_t* ctx) {
-    return ctx ? &ctx->loop : NULL;
+    return ctx ? ui_ctx_loop(ctx) : NULL;
+}
+
+/* --- Several windows on one loop (ui_app_t) ------------------------------------ */
+
+/* The app window an event is for: the one whose window id it names (arg0), or
+ * the one owning the menu popup it names. NULL when none does. */
+static inline ui_context_t* ui_app_window_for(ui_app_t* app, int32_t window_id) {
+    for (ui_context_t* w = app->windows; w; w = w->app_next) {
+        if (w->window_id > 0 && w->window_id == window_id)
+            return w;
+    }
+    for (ui_context_t* w = app->windows; w; w = w->app_next) {
+        for (int32_t i = 0; i < w->component_count; ++i) {
+            const ui_component_t* c = &w->components[i];
+            if (c->type != UI_COMPONENT_MENU_ITEM || !c->component_data)
+                continue;
+            const ui_menu_item_data_t* d = (const ui_menu_item_data_t*)c->component_data;
+            if (d->popup_win_id > 0 && d->popup_win_id == window_id)
+                return w;
+        }
+    }
+    return NULL;
+}
+
+static inline void ui_app_on_push_event(void* user, const wasmos_ipc_message_t* msg) {
+    ui_context_t* w = ui_app_window_for((ui_app_t*)user, (int32_t)msg->arg0);
+    if (w)
+        (void)ui_loop_handle_ipc(w, msg);
+}
+
+/* A hangup concerns every window: the compositor or the font service ending
+ * takes them all; any other endpoint reaches each window's on_hangup. */
+static inline void ui_app_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    ui_app_t* app = (ui_app_t*)user;
+    for (ui_context_t* w = app->windows; w; w = w->app_next)
+        ui_on_hangup(w, msg);
+}
+
+/* Both services are bound: every window still waiting for them goes on. */
+static inline void ui_app_services_ready(ui_app_t* app) {
+    if (app->gfx_endpoint < 0 || app->font_endpoint < 0)
+        return;
+    for (ui_context_t* w = app->windows; w; w = w->app_next) {
+        if (w->open_step != UI_OPEN_WAIT_SERVICES || w->gfx_endpoint >= 0)
+            continue;
+        w->gfx_endpoint = app->gfx_endpoint;
+        w->font_endpoint = app->font_endpoint;
+        ui_open_services_bound(w);
+    }
+}
+
+static inline void ui_app_on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch,
+                                       int32_t endpoint) {
+    ui_app_t* app = (ui_app_t*)user;
+    wasmos_sys_svc_watch_stop(watch);
+    app->gfx_endpoint = endpoint;
+    ui_app_services_ready(app);
+}
+
+static inline void ui_app_on_font_bound(void* user, wasmos_sys_svc_watch_t* watch,
+                                        int32_t endpoint) {
+    ui_app_t* app = (ui_app_t*)user;
+    wasmos_sys_svc_watch_stop(watch);
+    app->font_endpoint = endpoint;
+    ui_app_services_ready(app);
+}
+
+static inline void ui_app_on_watch_failed(void* user, wasmos_sys_svc_watch_t* watch,
+                                          int32_t status) {
+    (void)watch;
+    ui_app_t* app = (ui_app_t*)user;
+    for (ui_context_t* w = app->windows; w; w = w->app_next) {
+        if (w->open_step == UI_OPEN_WAIT_SERVICES)
+            ui_open_fail(w, status);
+    }
+}
+
+/* Set up an app for several windows on one loop: an endpoint of its own, the
+ * loop on it with libui's PUSH_EVENT and HANGUP handlers, and the watches that
+ * find the gfx and font services. `proc_endpoint` is the process-manager
+ * endpoint from startup arg 0. Returns 0, or -1 when the endpoint, a handler
+ * slot or a watch could not be had. */
+static inline int32_t ui_app_init(ui_app_t* app, int32_t proc_endpoint) {
+    if (!app || proc_endpoint <= 0)
+        return -1;
+    memset(app, 0, sizeof(*app));
+    app->proc_endpoint = proc_endpoint;
+    app->gfx_endpoint = -1;
+    app->font_endpoint = -1;
+    app->endpoint = wasmos_ipc_create_endpoint();
+    if (app->endpoint < 0)
+        return -1;
+    wasmos_sys_event_loop_init(&app->loop, app->endpoint, UI_REQ_BASE);
+    if (wasmos_sys_event_register(&app->loop, GFX_IPC_PUSH_EVENT, ui_app_on_push_event, app) != 0 ||
+        wasmos_sys_event_register(&app->loop, WASMOS_IPC_HANGUP, ui_app_on_hangup, app) != 0 ||
+        wasmos_sys_svc_watch_set_init(&app->watches, &app->loop, proc_endpoint) != 0 ||
+        wasmos_sys_svc_watch_start(&app->watches,
+                                   &app->gfx_watch,
+                                   "gfx",
+                                   0,
+                                   ui_app_on_gfx_bound,
+                                   ui_app_on_watch_failed,
+                                   app) != 0 ||
+        wasmos_sys_svc_watch_start(&app->watches,
+                                   &app->font_watch,
+                                   "font",
+                                   0,
+                                   ui_app_on_font_bound,
+                                   ui_app_on_watch_failed,
+                                   app) != 0)
+        return -1;
+    return 0;
+}
+
+/* ui_open_with_flags() for a window of `app`: it runs on the app's loop and
+ * endpoint, its events are told from the app's other windows by the window id
+ * each names, and it waits for the app's lookups of the gfx and font services
+ * rather than making its own. Close it with ui_destroy(); the app goes on.
+ * Returns 0, or -1 when the context could not be set up. */
+static inline int32_t ui_app_open(ui_app_t* app, ui_context_t* ctx, int32_t width, int32_t height,
+                                  uint32_t flags, ui_ready_cb_t on_ready, void* user) {
+    if (!app || !ctx || width <= 0 || height <= 0 || app->endpoint < 0)
+        return -1;
+    if (ui_ctx_setup(ctx, app->proc_endpoint, width, height, 0, flags, on_ready, user) != 0)
+        return -1;
+    ctx->app = app;
+    ctx->event_endpoint = app->endpoint;
+    ctx->gfx_endpoint = -1;
+    ctx->font_endpoint = -1;
+    ctx->app_next = app->windows;
+    app->windows = ctx;
+    ui_app_services_ready(app);
+    return 0;
+}
+
+/* The app's loop: where an app registers its own handlers and sends its own
+ * requests (from app->endpoint). libui owns PUSH_EVENT, HANGUP and the
+ * service-name events on it. */
+static inline wasmos_sys_event_loop_t* ui_app_loop(ui_app_t* app) {
+    return app ? &app->loop : NULL;
 }
 
 /* Tear the context down without waiting for anyone: detach and release the
@@ -2906,10 +3097,20 @@ static inline void ui_destroy(ui_context_t* ctx) {
     ui_font_faces_free(ctx);
     if (ctx->svg_free)
         ctx->svg_free(ctx);
-    wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
-    wasmos_sys_svc_watch_stop(&ctx->font_watch);
-    if (ctx->loop.select_id > 0)
-        (void)wasmos_ipc_select_destroy(ctx->loop.select_id);
+    if (ctx->app) {
+        /* The loop, endpoint and service watches are the app's: the window
+         * only leaves its list. */
+        ui_context_t** link = &ctx->app->windows;
+        while (*link && *link != ctx)
+            link = &(*link)->app_next;
+        if (*link)
+            *link = ctx->app_next;
+    } else {
+        wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
+        wasmos_sys_svc_watch_stop(&ctx->font_watch);
+        if (ctx->loop.select_id > 0)
+            (void)wasmos_ipc_select_destroy(ctx->loop.select_id);
+    }
 
     for (int32_t i = 0; i < ctx->component_count; ++i) {
         ui_component_t* c = &ctx->components[i];
@@ -3785,19 +3986,19 @@ static inline int32_t ui_loop_drain(ui_context_t* ctx) {
         const uint32_t now = (uint32_t)wasmos_sched_ticks();
         if (ctx->text_hold_since == 0) {
             ctx->text_hold_since = now ? now : 1u;
-            ctx->app_poll_timeout_ms = ctx->loop.poll_timeout_ms;
+            ctx->app_poll_timeout_ms = ui_ctx_loop(ctx)->poll_timeout_ms;
         }
         if (now - ctx->text_hold_since < (uint32_t)UI_TEXT_HOLD_TICKS) {
             /* Wake often enough to see the deadline, and no later than the
              * app's own clock would. */
             const int32_t app = ctx->app_poll_timeout_ms;
-            ctx->loop.poll_timeout_ms = (app > 0 && app < 20) ? app : 20;
+            ui_ctx_loop(ctx)->poll_timeout_ms = (app > 0 && app < 20) ? app : 20;
             return 0;
         }
     }
     if (ctx->text_hold_since != 0) {
         /* The hold is over: the loop's clock is the app's again. */
-        ctx->loop.poll_timeout_ms = ctx->app_poll_timeout_ms;
+        ui_ctx_loop(ctx)->poll_timeout_ms = ctx->app_poll_timeout_ms;
         ctx->text_hold_since = 0;
     }
 
@@ -3819,12 +4020,30 @@ static inline int32_t ui_loop_drain(ui_context_t* ctx) {
  * (ui_loop_drain); never parks. For an app that owns its own outer wait (a
  * select set over several endpoints, a periodic tick) with ctx->event_endpoint
  * among what it waits on. Returns ui_loop_drain()'s result. While a frame is
- * held for text, such an app should wake within ctx->loop.poll_timeout_ms. */
+ * held for text, such an app should wake within ui_ctx_loop(ctx)->poll_timeout_ms. */
 static inline int32_t ui_pump(ui_context_t* ctx) {
     if (!ctx)
         return -1;
-    (void)wasmos_sys_event_loop_drain(&ctx->loop, 64);
+    (void)wasmos_sys_event_loop_drain(ui_ctx_loop(ctx), 64);
     return ui_loop_drain(ctx);
+}
+
+/* ui_pump() for every window of `app`: handle what the app's loop has queued,
+ * then repaint each window, without parking -- the caller owns the wait (the
+ * app's loop select set, app->loop.select_id, holds the app endpoint and
+ * whatever the caller added). A window whose close was requested stays until
+ * the caller ui_destroy()s it. Returns 0, or -1 when a window's repaint
+ * failed. */
+static inline int32_t ui_app_pump(ui_app_t* app) {
+    if (!app)
+        return -1;
+    (void)wasmos_sys_event_loop_drain(&app->loop, 64);
+    int32_t rc = 0;
+    for (ui_context_t* w = app->windows; w; w = w->app_next) {
+        if (ui_loop_drain(w) != 0)
+            rc = -1;
+    }
+    return rc;
 }
 
 static inline void ui_on_window_destroyed(void* user, const wasmos_ipc_message_t* reply) {
@@ -3848,7 +4067,7 @@ static inline int32_t ui_run(ui_context_t* ctx) {
             return -1;
         if (ctx->close_requested)
             break;
-        (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);
+        (void)wasmos_sys_event_loop_poll(ui_ctx_loop(ctx), 64);
     }
     if (ctx->peer_gone)
         return WASMOS_PEER_GONE;
@@ -3856,9 +4075,9 @@ static inline int32_t ui_run(ui_context_t* ctx) {
         ui_gfx_request(
             ctx, GFX_IPC_DESTROY_WINDOW, ctx->window_id, 0, 0, 0, ui_on_window_destroyed) == 0) {
         ctx->close_step = 1;
-        ctx->loop.poll_timeout_ms = 100;
+        ui_ctx_loop(ctx)->poll_timeout_ms = 100;
         for (int32_t waits = 0; ctx->close_step != 2 && !ctx->peer_gone && waits < 20; ++waits)
-            (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);
+            (void)wasmos_sys_event_loop_poll(ui_ctx_loop(ctx), 64);
         /* With the window gone no surface is current, so every attached one is
          * withdrawn and released as its DETACH is answered. */
         if (ctx->close_step == 2 && !ctx->peer_gone) {
@@ -3870,7 +4089,7 @@ static inline int32_t ui_run(ui_context_t* ctx) {
             ctx->front_mapped = NULL;
             ui_surface_detach_retired(ctx);
             for (int32_t waits = 0; ctx->retiring && !ctx->peer_gone && waits < 20; ++waits)
-                (void)wasmos_sys_event_loop_poll(&ctx->loop, 64);
+                (void)wasmos_sys_event_loop_poll(ui_ctx_loop(ctx), 64);
         }
     }
     return 0;

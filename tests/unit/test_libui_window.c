@@ -810,8 +810,69 @@ static void test_a_refused_first_surface_asks_for_the_spec_again(void) {
     g_xfer_ok = 0;
 }
 
+/* One app, two windows, one endpoint: each pushed event names its window in
+ * arg0 (doc 20, "Event Routing"), and the app hands it to that window only --
+ * a key to the focused canvas of the window it names, a close request to that
+ * window -- and drops one naming no window of its. A window that closes
+ * leaves the app's list; the app goes on. */
+static void test_an_app_routes_each_event_to_its_window(void) {
+    enum { GFX_EP = 21, WIN_A = 31, WIN_B = 32 };
+    ui_app_t app;
+    ui_context_t a, b;
+    canvas_probe_t probe_a, probe_b;
+    memset(&probe_a, 0, sizeof(probe_a));
+    memset(&probe_b, 0, sizeof(probe_b));
+    expect(ui_app_init(&app, PROC_EP) == 0, "the app is set up");
+    expect(ui_app_open(&app, &a, 200, 100, 0, NULL, NULL) == 0 &&
+               ui_app_open(&app, &b, 200, 100, 0, NULL, NULL) == 0,
+           "two windows open through it");
+    expect(a.event_endpoint == app.endpoint && b.event_endpoint == app.endpoint &&
+               ui_loop(&a) == ui_app_loop(&app) && ui_loop(&b) == ui_app_loop(&app),
+           "both run on the app's endpoint and loop");
+    ui_context_t* wins[2] = {&a, &b};
+    canvas_probe_t* probes[2] = {&probe_a, &probe_b};
+    const int32_t ids[2] = {WIN_A, WIN_B};
+    for (int i = 0; i < 2; ++i) {
+        wins[i]->gfx_endpoint = GFX_EP;
+        wins[i]->window_id = ids[i];
+        const int32_t canvas = ui_component_create_canvas(wins[i]);
+        expect(canvas > 0 && ui_component_append_child(wins[i], wins[i]->root_id, canvas) == 0 &&
+                   ui_component_set_canvas(wins[i], canvas, probe_paint, probe_key, probes[i]) ==
+                       0 &&
+                   ui_component_focus(wins[i], canvas) == 0,
+               "each window has a focused canvas");
+    }
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GFX_IPC_PUSH_EVENT;
+    m.source = GFX_EP;
+    m.arg0 = WIN_B;
+    m.arg1 = GFX_EVENT_KEY;
+    m.arg2 = 0x1E61;
+    m.arg3 = 1;
+    ui_app_on_push_event(&app, &m);
+    expect(probe_b.keys == 1 && probe_a.keys == 0, "a key for B reaches B's canvas only");
+    m.arg0 = WIN_A;
+    ui_app_on_push_event(&app, &m);
+    expect(probe_a.keys == 1 && probe_b.keys == 1, "and one for A reaches A's");
+    m.arg0 = 99;
+    ui_app_on_push_event(&app, &m);
+    expect(probe_a.keys == 1 && probe_b.keys == 1, "a key naming no window of the app is dropped");
+    m.arg0 = WIN_B;
+    m.arg1 = GFX_EVENT_CLOSE_REQUEST;
+    m.arg2 = WIN_B;
+    m.arg3 = 0;
+    ui_app_on_push_event(&app, &m);
+    expect(b.close_requested && !a.close_requested, "a close request closes its window only");
+    ui_destroy(&b);
+    expect(app.windows == &a && a.app_next == NULL, "B leaves the app's windows");
+    ui_destroy(&a);
+    expect(app.windows == NULL, "and so does A");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
+        {"an app routes each event to its window", test_an_app_routes_each_event_to_its_window},
         {"activating a nested entry closes the whole menu",
          test_activating_a_nested_entry_closes_the_whole_menu},
         {"a click outside closes a menu with a previewed submenu",

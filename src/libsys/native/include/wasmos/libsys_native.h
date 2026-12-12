@@ -61,6 +61,9 @@ typedef struct {
     uint32_t request_id;
     void (*on_resolve)(void* user, const nd_ipc_message_t* msg);
     void* user;
+    /* The endpoint the request was sent to; only a reply from it resolves the
+     * intent (request ids are unique per sender only, #554). */
+    uint32_t destination;
 } wasmos_sys_native_intent_t;
 
 /* Registered handler for a specific IPC message type; unlike an intent it

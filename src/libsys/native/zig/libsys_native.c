@@ -230,6 +230,7 @@ void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
         loop->intents[i].request_id = 0;
         loop->intents[i].on_resolve = 0;
         loop->intents[i].user = 0;
+        loop->intents[i].destination = 0;
     }
     for (i = 0; i < WASMOS_SYS_NATIVE_HANDLER_MAX; ++i) {
         loop->handlers[i].in_use = 0;
@@ -313,6 +314,7 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
     slot->request_id = req.request_id;
     slot->on_resolve = on_resolve;
     slot->user = user;
+    slot->destination = destination_endpoint;
     if (out_request_id) {
         *out_request_id = req.request_id;
     }
@@ -355,6 +357,7 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
     slot->request_id = req.request_id;
     slot->on_resolve = on_resolve;
     slot->user = user;
+    slot->destination = destination_endpoint;
     return 0;
 }
 
@@ -569,8 +572,10 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
             native_answer_health(loop, ctx_id, &msg);
             continue;
         }
+        /* A reply resolves its intent only when it comes from the endpoint the
+         * request went to: another peer's message may carry the same id. */
         wasmos_sys_native_intent_t* intent = native_intent_find(loop, msg.request_id);
-        if (intent) {
+        if (intent && intent->destination == msg.source) {
             void (*cb)(void*, const nd_ipc_message_t*) = intent->on_resolve;
             void* user = intent->user;
             intent->in_use = 0;

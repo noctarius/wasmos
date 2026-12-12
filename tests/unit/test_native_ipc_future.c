@@ -55,7 +55,9 @@ static int fake_ipc_send(uint32_t sender_context_id, uint32_t endpoint,
 }
 
 /* driver_api ipc_recv convention: 0 delivered a message, 1 means the endpoint is
- * empty, and any other value is an error the poll loop reports as -1. */
+ * empty, and any other value is an error the poll loop reports as -1. A scripted
+ * message that names no source comes from the endpoint the last request went
+ * to, as a real reply does (a loop resolves an intent only from there). */
 static int fake_ipc_recv(uint32_t receiver_context_id, uint32_t endpoint,
                          nd_ipc_message_t* out_message) {
     (void)receiver_context_id;
@@ -64,6 +66,9 @@ static int fake_ipc_recv(uint32_t receiver_context_id, uint32_t endpoint,
         return empty_is_error ? -5 : 1;
     }
     *out_message = queued_reply;
+    if (out_message->source == 0u) {
+        out_message->source = sent_message.destination;
+    }
     reply_queued = 0u;
     return 0;
 }

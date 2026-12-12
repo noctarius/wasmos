@@ -218,6 +218,9 @@ pub struct EventLoop {
     /// poller's stack, so it must not block.
     on_timeout: Option<unsafe extern "C" fn(*mut c_void)>,
     timeout_user: *mut c_void,
+    /// The endpoint each intent's request was sent to, which its reply must
+    /// come from (`intent_destination`, parallel to `intents`).
+    intent_destination: [i32; 16],
 }
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`

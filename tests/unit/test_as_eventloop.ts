@@ -120,6 +120,8 @@ declare function peek(endpoint: i32, index: i32, field: i32): i32;
  * differ for a request and its reply to travel opposite ways. */
 const SELF: i32 = 10;
 const PEER: i32 = 20;
+/* A third endpoint, neither this loop's nor the one it sends requests to. */
+const OTHER_PEER: i32 = 30;
 
 /* Message types, picked for these cases rather than mirroring a real opcode.
  * TYPE_RESP carries no meaning for the loop: a reply is claimed by matching
@@ -923,6 +925,33 @@ function testHealthProbeIsAnswered(): i32 {
     return 0;
 }
 
+// ---------------------------------------------------------------- case 20
+
+/** Regression: #554 -- a reply was matched by request id alone, so another
+ * peer's request that happened to carry the same id (the vt subscribes to a
+ * new serial driver with id 1, which is also that driver's first request id)
+ * was taken as the awaited registration reply. The driver read it as a
+ * refused registration and gave up, which device-manager reported as
+ * "declined the device"; the serial console never came up on that boot. */
+function testAnotherPeersIdIsNotTheReply(): i32 {
+    const loop = freshLoop();
+    const typed = new Recorder();
+    loop.register(TYPE_NOTIFY, typed);
+    const reply = new Recorder();
+    const requestId = loop.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, reply);
+    if (requestId != 1) return 2001;
+    /* A third endpoint's request with the same id, ahead of the reply. */
+    plant(SELF, TYPE_NOTIFY, requestId, OTHER_PEER, 5, 0, 0, 0);
+    if (loop.poll(2) != 1) return 2002;
+    if (reply.calls != 0) return 2003;
+    if (typed.calls != 1 || typed.lastArg0 != 5) return 2004;
+    /* The real reply, from the endpoint asked, still resolves the intent. */
+    plant(SELF, TYPE_RESP, requestId, PEER, 6, 0, 0, 0);
+    if (loop.poll(2) != 1) return 2005;
+    if (reply.calls != 1 || reply.lastArg0 != 6 || reply.lastSource != PEER) return 2006;
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -946,6 +975,7 @@ export function runTests(): i32 {
         testArmingTwiceKeepsTheWaiter,
         testBurstServesEveryMessageOnce,
         testHealthProbeIsAnswered,
+        testAnotherPeersIdIsNotTheReply,
     ];
     return runShuffled(cases);
 }

@@ -278,6 +278,16 @@ linked feature documents for rationale and rollout plans.
 
 ### Host Calls and Capabilities
 
+- Event-loop intents resolve only on a reply from the endpoint their request
+  went to (#554): the C loop (`intent_destination`), the AssemblyScript
+  `EventLoop` and the native loop match the sender as well as the request id;
+  the Rust, Zig and Go mirrors of the C loop grew to match. Request ids are
+  unique per sender only, and the vt's SUBSCRIBE to a newly bound serial driver
+  carried the id of that driver's pending registration, which it took as a
+  refused registration: under a late ACPI scan the serial driver gave up and
+  was reported as declining its device. `tests/unit/test_libsys_event_loop.c`
+  and `test_as_eventloop.ts` plant another peer's message with the same id
+  ahead of the reply.
 - Shared memory is GONE. The eight `shmem_*` host calls, both runtime
   implementations, the native-driver `shmem_*` hooks, the kernel `mm_shared_*`
   registry and `MEM_REGION_SHARED` are all removed; sharing is the

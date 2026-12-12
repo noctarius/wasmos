@@ -116,6 +116,9 @@ export abstract class ReplyStatus {
 class Intent {
     inUse: bool = false;
     requestId: i32 = 0;
+    /* The endpoint the request was sent to; only a reply from it resolves the
+     * intent, since request ids are unique per sender only (#554). */
+    destination: i32 = -1;
     onResolve: OnMessage | null = null;
 }
 
@@ -133,7 +136,7 @@ function bridgeStatus(status: i32): i32 {
 
 /**
  * The IPC demultiplexer: one receive endpoint, a table of in-flight requests
- * keyed by request id, a table of per-message-type handlers, and a small ring of
+ * keyed by request id and peer, a table of per-message-type handlers, and a small ring of
  * messages nothing claimed. Bind it with init, drive it with poll or receive.
  */
 export class EventLoop {
@@ -244,12 +247,13 @@ export class EventLoop {
         return -1;
     }
 
-    private claimIntent(requestId: i32, onResolve: OnMessage): i32 {
+    private claimIntent(requestId: i32, destination: i32, onResolve: OnMessage): i32 {
         for (let i = 0; i < INTENT_MAX; ++i) {
             const intent = unchecked(this.intents[i]);
             if (!intent.inUse) {
                 intent.inUse = true;
                 intent.requestId = requestId;
+                intent.destination = destination;
                 intent.onResolve = onResolve;
                 return i;
             }
@@ -261,11 +265,13 @@ export class EventLoop {
         const intent = unchecked(this.intents[index]);
         intent.inUse = false;
         intent.requestId = 0;
+        intent.destination = -1;
         intent.onResolve = null;
     }
 
     /**
-     * Send a request and route its reply to `onResolve`. Returns the allocated
+     * Send a request and route its reply -- the message carrying its request
+     * id from `destinationEndpoint` -- to `onResolve`. Returns the allocated
      * request id, or -1 when the intent table is full or the send fails.
      */
     intentSend(
@@ -279,7 +285,7 @@ export class EventLoop {
         onResolve: OnMessage,
     ): i32 {
         const requestId = this.nextRequestId++;
-        const index = this.claimIntent(requestId, onResolve);
+        const index = this.claimIntent(requestId, destinationEndpoint, onResolve);
         if (index < 0) return -1;
         if (
             ipc_send(
@@ -320,7 +326,7 @@ export class EventLoop {
             const intent = unchecked(this.intents[i]);
             if (intent.inUse && intent.requestId == requestId) return -1;
         }
-        const index = this.claimIntent(requestId, onResolve);
+        const index = this.claimIntent(requestId, destinationEndpoint, onResolve);
         if (index < 0) return -1;
         if (
             ipc_send(
@@ -374,7 +380,13 @@ export class EventLoop {
         }
         for (let i = 0; i < INTENT_MAX; ++i) {
             const intent = unchecked(this.intents[i]);
-            if (intent.inUse && intent.requestId == msg.requestId) {
+            /* Matched on the sender too: another peer's request that carries
+             * the same id is a message for a handler, not this reply. */
+            if (
+                intent.inUse &&
+                intent.requestId == msg.requestId &&
+                intent.destination == msg.source
+            ) {
                 const callback = intent.onResolve;
                 /* Released BEFORE the callback runs, so the callback may start
                  * the next request on this slot. */

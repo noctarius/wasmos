@@ -79,7 +79,11 @@ static int g_deliver_on_wait;
 /* Appends one message to the single scripted inbox. Fields other than
  * type/request_id/arg0 are zeroed. A push past INBOX_MAX is dropped silently,
  * so a case that queues more than that is measuring the ring, not the loop. */
-static void inbox_push(int32_t type, int32_t request_id, int32_t arg0) {
+/* The endpoint every case sends its requests to; a reply comes from it. */
+#define PEER_EP 9
+
+/* Queues a message from `source`. */
+static void inbox_push_from(int32_t source, int32_t type, int32_t request_id, int32_t arg0) {
     if (g_inbox_count >= INBOX_MAX) {
         return;
     }
@@ -88,7 +92,13 @@ static void inbox_push(int32_t type, int32_t request_id, int32_t arg0) {
     g_inbox[idx].type = type;
     g_inbox[idx].request_id = request_id;
     g_inbox[idx].arg0 = arg0;
+    g_inbox[idx].source = (uint32_t)source;
     g_inbox_count++;
+}
+
+/* Queues a message from PEER_EP, the endpoint the cases' requests go to. */
+static void inbox_push(int32_t type, int32_t request_id, int32_t arg0) {
+    inbox_push_from(PEER_EP, type, request_id, arg0);
 }
 
 /* Dequeues the oldest scripted message into g_last: 1 when one was taken, 0
@@ -366,6 +376,35 @@ static void test_an_intent_wins_over_a_type_handler(void) {
     CHECK(wasmos_sys_event_loop_poll(&loop, 4) == 1, "a repeat of the same reply is consumed");
     CHECK(traced("intent") == 0, "but the resolved intent does not fire again");
     CHECK(traced("handler") == 1, "it falls through to the type handler instead");
+}
+
+/* Regression: #554 -- a reply was matched by request id alone, so another
+ * peer's request that happened to carry the same id (the vt subscribes to a
+ * new serial driver with id 1, which is also that driver's first request id)
+ * was taken as the awaited registration reply. The driver read it as a refused
+ * registration and gave up, which device-manager reported as "declined the
+ * device"; the serial console never came up on that boot. */
+static void test_another_peers_id_is_not_the_reply(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1);
+    wasmos_sys_event_register(&loop, 0x502, on_handler, (void*)"handler");
+
+    int32_t rid = 0;
+    CHECK(wasmos_sys_intent_send(
+              &loop, PEER_EP, 1, 0x4242, 0, 0, 0, 0, on_intent, (void*)"intent", &rid) == 0 &&
+              rid == 1,
+          "the request goes out as id 1");
+    /* A third endpoint's request with the same id arrives first. */
+    inbox_push_from(17, 0x502, rid, 0x55);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 4) == 1, "it is delivered");
+    CHECK(traced("intent") == 0, "but not as the reply");
+    CHECK(traced("handler") == 1 && g_trace[0].arg0 == 0x55, "its type's handler gets it");
+    reset();
+    inbox_push(0x4243, rid, 0x66);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 4) == 1, "the real reply is delivered");
+    CHECK(traced("intent") == 1 && g_trace[0].arg0 == 0x66,
+          "and resolves the intent, which was still pending");
 }
 
 static void test_unmatched_replies_fall_through_to_handler_then_default(void) {
@@ -734,6 +773,7 @@ int main(void) {
         {"L21 a failed wait is not a park", test_a_failed_wait_is_not_a_park},
         {"L1 init builds a select set", test_init_builds_a_select_set},
         {"L2 an intent wins over a type handler", test_an_intent_wins_over_a_type_handler},
+        {"L2b another peer's id is not the reply", test_another_peers_id_is_not_the_reply},
         {"L3 unmatched replies fall through",
          test_unmatched_replies_fall_through_to_handler_then_default},
         {"L4 the budget bounds the work", test_the_budget_bounds_the_work_per_poll},

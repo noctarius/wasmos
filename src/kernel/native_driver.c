@@ -181,8 +181,9 @@ static int nd_console_write(const char* ptr, int len) {
  * nd_borrows_ensure_ready, nd_map_pages, nd_xfer_buffer_unmap_borrowed,
  * nd_xfer_buffer_borrow, nd_xfer_buffer_unborrow, nd_xfer_buffer_release,
  * nd_mutex_try_lock, nd_mutex_unlock, nd_console_register_fb and nd_spawn_info
- * answer native modules with a bare -1, so a caller cannot tell their failures
- * apart; they want packed abi/errors.yaml codes and an ABI version bump. */
+ * answer native modules with a bare -1: a caller cannot tell one failure from
+ * another, so none can be reported or handled by cause. Packed abi/errors.yaml
+ * codes need a WASMOS_NATIVE_ABI_VERSION bump and every native caller updated. */
 static int nd_console_read(char* ptr, int len) {
     if (!ptr || len <= 0) {
         return -1;

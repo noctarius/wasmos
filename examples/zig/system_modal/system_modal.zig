@@ -6,8 +6,8 @@
 //!
 //! With system.control: opens window A and focuses it, then window M with a
 //! visible transient window C, and makes M system-modal. M itself takes the
-//! focus (C, which is neither painted nor hit under the modal state, does not); focusing A is refused BUSY, and so
-//! is a second modal window. Clearing the flag gives the focus back to A.
+//! focus (C, which is neither painted nor hit under the modal state, does
+//! not); focusing A is refused BUSY, and so is a second modal window. Clearing the flag gives the focus back to A.
 //! Then M is made modal again and the process ends with it up, which must
 //! lift it as well (the compositor logs "[gfx] system modal lifted").
 //!
@@ -15,8 +15,11 @@
 //! modal window left behind), and making it modal is refused PERMISSION.
 //!
 //! With argument `hold`: stops once M is modal and keeps it up until the
-//! process is killed, for looking at the screen beneath it; `hold <ms>` keeps
-//! it up that long and then ends with it up.
+//! process is killed, for looking at the screen beneath it.
+//!
+//! With argument `pair`: once M is modal, starts
+//! `system_modal_unprivileged outside` itself and waits for it to exit
+//! (PROC_IPC_SPAWN_PATH, PROC_IPC_WAIT), then ends with M still up.
 //!
 //! Without system.control and argument `outside`, while another process holds
 //! a modal window: opens a window, and focusing it is refused BUSY -- the
@@ -30,6 +33,7 @@ const co = @import("coroutine.zig");
 const driver = @import("driver.zig");
 const op = @import("wasmos_opcodes.zig");
 const status = @import("wasmos_status.zig");
+const imports = @import("wasmos_imports.zig");
 
 // Copies of gfx_ipc.h's event type and window flag (C macros and enums are
 // not in the generated Zig constants).
@@ -58,6 +62,9 @@ const State = enum {
     w_refused,
     o_created,
     o_refused,
+    // pair
+    partner_spawned,
+    partner_exited,
 };
 
 var g_state: State = .begin;
@@ -69,9 +76,12 @@ var g_m: i32 = 0;
 var g_c: i32 = 0;
 var g_refused_mode = false;
 var g_hold = false;
-var g_hold_ms: i32 = 0;
+var g_pair = false;
 var g_outside_mode = false;
-const imports = @import("wasmos_imports.zig");
+var g_partner_buffer: i32 = -1;
+
+const PARTNER_PATH = "/boot/apps/system_modal_unprivileged.wap";
+const PARTNER_ARGS = "outside\x00";
 var g_status: u8 = 0;
 
 /// The window the last FOCUS_GAINED named, and the future the task parks on
@@ -197,16 +207,24 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         .modal_focused => {
             if (g_focused != g_m) return fail("the modal window did not take the focus", g_focused);
             say("[test] system modal takes focus", .{});
+            if (g_pair) {
+                // The path, its NUL, then the argument list, in a buffer this
+                // process owns (PROC_IPC_SPAWN_PATH, abi/opcodes.yaml).
+                say("[test] system modal holding", .{});
+                const total: i32 = PARTNER_PATH.len + 1 + PARTNER_ARGS.len;
+                g_partner_buffer = imports.xfer_buffer_acquire(total);
+                if (g_partner_buffer <= 0) return fail("stage the partner's path", g_partner_buffer);
+                var staged: [PARTNER_PATH.len + 1 + PARTNER_ARGS.len]u8 = undefined;
+                @memcpy(staged[0..PARTNER_PATH.len], PARTNER_PATH);
+                staged[PARTNER_PATH.len] = 0;
+                @memcpy(staged[PARTNER_PATH.len + 1 ..], PARTNER_ARGS);
+                const wrc = imports.xfer_buffer_write(g_partner_buffer, @intCast(@intFromPtr(&staged)), total, 0);
+                if (wrc != 0) return fail("write the partner's path", wrc);
+                const packed_path: i32 = @bitCast((@as(u32, @bitCast(g_partner_buffer)) << 12) | @as(u32, PARTNER_PATH.len));
+                return send(wasmos.startup.procEndpoint(), op.PROC_IPC_SPAWN_PATH, .{ 0, packed_path, PARTNER_ARGS.len, 0 }, .partner_spawned);
+            }
             if (g_hold) {
                 say("[test] system modal holding", .{});
-                if (g_hold_ms > 0) {
-                    // Block the whole process for the time asked (a futex
-                    // nobody wakes), then end with M still modal.
-                    var word: i32 = 0;
-                    _ = imports.futex_wait(@intCast(@intFromPtr(&word)), 0, g_hold_ms);
-                    say("[test] system modal done", .{});
-                    return co.TaskResult.complete;
-                }
                 // Never resolved: the task parks until the process is killed.
                 armFocus();
                 g_focus_armed = false;
@@ -236,6 +254,20 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         },
         .left_up => {
             if (answer() != 0) return fail("make M system-modal again", answer());
+            // Ending now, with M up: the compositor must lift it.
+            say("[test] system modal done", .{});
+            return co.TaskResult.complete;
+        },
+        // ---- pair: the partner runs while M is modal
+        .partner_spawned => {
+            _ = imports.xfer_buffer_release(g_partner_buffer);
+            const r = g_request.reply();
+            if (r.type != op.PROC_IPC_RESP or r.arg0 <= 0) return fail("start the partner", r.arg1);
+            return send(wasmos.startup.procEndpoint(), op.PROC_IPC_WAIT, .{ r.arg0, 0, 0, 0 }, .partner_exited);
+        },
+        .partner_exited => {
+            const r = g_request.reply();
+            if (r.type != op.PROC_IPC_RESP or r.arg1 != 0) return fail("the partner failed", r.arg1);
             // Ending now, with M up: the compositor must lift it.
             say("[test] system modal done", .{});
             return co.TaskResult.complete;
@@ -273,13 +305,11 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
 
 pub fn main() u8 {
     const args = wasmos.cliArgs();
-    for (args, 0..) |a, i| {
+    for (args) |a| {
         if (std.mem.eql(u8, a, "refused")) g_refused_mode = true;
         if (std.mem.eql(u8, a, "outside")) g_outside_mode = true;
-        if (std.mem.eql(u8, a, "hold")) {
-            g_hold = true;
-            if (i + 1 < args.len) g_hold_ms = std.fmt.parseInt(i32, args[i + 1], 10) catch 0;
-        }
+        if (std.mem.eql(u8, a, "hold")) g_hold = true;
+        if (std.mem.eql(u8, a, "pair")) g_pair = true;
     }
     const rc = co.runAsyncTask(task);
     if (rc < 0) g_status = 1;

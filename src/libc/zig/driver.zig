@@ -514,10 +514,13 @@ pub fn parseHex(s: []const u8, digits: usize) ?u32 {
 
 /// One line of driver log output, built in place and written by `end`.
 ///
-/// A driver's only diagnostic channel is the serial console, and it has no
-/// allocator and no formatter. This is the whole of both: append pieces, then
-/// `end`. Content past the buffer is dropped rather than growing it or
-/// splitting the line, so a log call can never fail or block.
+/// Append pieces, then `end`. Content past the buffer is dropped rather than
+/// growing it or splitting the line, so a log call can never fail or block.
+/// `std.log` through `wasmos_io.zig` is the formatter for new code; it writes
+/// each line in one console write the same way.
+///
+/// TODO(#573): the remaining drivers and services still format with Line and
+/// `log`; once they use std.log, both are deleted.
 pub const Line = struct {
     buf: [192]u8 = undefined,
     n: usize = 0,

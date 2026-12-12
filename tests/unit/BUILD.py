@@ -904,6 +904,15 @@ def build(b):
         steps.append(
             zig_test(
                 b,
+                "wasmos-io",
+                {"wasmos_io": libc / "zig/wasmos_io.zig"},
+                unit / "test_wasmos_io.zig",
+                deps=["wasmos_io"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
                 "audio-mix",
                 {"mix": ROOT / "src/services/audio/mix.zig"},
                 unit / "test_audio_mix.zig",

@@ -41,6 +41,8 @@
 //! copied from the partition manager along with the two arrivals it drops: our
 //! own endpoint, and an instance already known. See
 //! docs/architecture/36-partition-manager-and-block-identity.md §2.
+const std = @import("std");
+const wasmos_io = @import("wasmos_io.zig");
 const driver = @import("driver.zig");
 const co = @import("coroutine.zig");
 const op = @import("wasmos_opcodes.zig");
@@ -48,6 +50,12 @@ const status = @import("wasmos_status.zig");
 const abi = @import("wasmos_constants.zig");
 const rec = @import("recognise.zig");
 const be = @import("backends.zig");
+
+// std.log, std.debug.print and panics print to the console (wasmos_io.zig).
+pub const std_options = wasmos_io.guest.std_options;
+pub const std_options_debug_io = wasmos_io.guest.io;
+pub const panic = wasmos_io.guest.panic;
+const log = std.log.scoped(.@"volume-manager");
 
 /// Volumes published. One per mountable device; the bound is this service's own
 /// state, not a property of the system.
@@ -238,10 +246,7 @@ fn publishVolume(vol: *Volume, slot: usize) void {
         vol.instance,
         nextRequestId(),
     ) == null) {
-        var line = driver.Line{};
-        _ = line.str("[volume-manager] class register failed id=");
-        _ = line.str(idSlice(&vol.desc.canonical_id));
-        line.end();
+        log.err("class register failed id={s}", .{idSlice(&vol.desc.canonical_id)});
         return;
     }
 
@@ -262,38 +267,43 @@ fn publishVolume(vol: *Volume, slot: usize) void {
         }
     }
 
-    var line = driver.Line{};
-    _ = line.str("[volume-manager] volume id=").str(idSlice(&vol.desc.canonical_id));
-    _ = line.str(" fstype=").str(fsTypeName(vol.desc.fs_type));
-    if ((vol.desc.flags & @as(u32, @intCast(abi.VOLUME_DESCRIPTOR_FLAG_HAS_LABEL))) != 0) {
-        _ = line.str(" label=").str(idSlice(&vol.desc.label));
-    }
-    // Reported in the spelling ATTR{uuid} takes, hyphenated at the canonical
-    // GUID groups when the format's identity is that wide. A rule selects a
-    // volume by this value, and nothing else on the system prints it: a FAT
-    // serial otherwise has to be read out of the boot sector by hand, and a WFS
-    // uuid recovered from whatever mkfs_wfs printed at format time.
-    if ((vol.desc.flags & @as(u32, @intCast(abi.VOLUME_DESCRIPTOR_FLAG_HAS_UUID))) != 0) {
-        _ = line.str(" uuid=");
-        var i: usize = 0;
-        while (i < vol.desc.uuid_len and i < vol.desc.uuid.len) : (i += 1) {
-            if (vol.desc.uuid_len == 16 and (i == 4 or i == 6 or i == 8 or i == 10)) {
-                _ = line.str("-");
-            }
-            const b = vol.desc.uuid[i];
-            _ = line.str(HEX_LOWER[b >> 4 ..][0..1]).str(HEX_LOWER[b & 0x0f ..][0..1]);
-        }
-    }
-    _ = line.str(" sectors=").dec(vol.desc.lba_count);
-    _ = line.str(" instance=").dec(vol.instance);
-    line.end();
+    const has_label = (vol.desc.flags & @as(u32, @intCast(abi.VOLUME_DESCRIPTOR_FLAG_HAS_LABEL))) != 0;
+    const has_uuid = (vol.desc.flags & @as(u32, @intCast(abi.VOLUME_DESCRIPTOR_FLAG_HAS_UUID))) != 0;
+    log.info("volume id={s} fstype={s}{s}{s}{s}{f} sectors={d} instance={d}", .{
+        idSlice(&vol.desc.canonical_id),
+        fsTypeName(vol.desc.fs_type),
+        if (has_label) " label=" else "",
+        if (has_label) idSlice(&vol.desc.label) else "",
+        if (has_uuid) " uuid=" else "",
+        UuidText{ .desc = &vol.desc, .present = has_uuid },
+        vol.desc.lba_count,
+        vol.instance,
+    });
 }
 
-/// Lower case deliberately: mkfs_wfs prints a uuid in lower case, and a rule's
-/// value gets pasted from one report or the other. The rule parser accepts
-/// either case, so this is about the two reports agreeing on sight, not about
-/// what parses.
-const HEX_LOWER = "0123456789abcdef";
+/// A volume's uuid in the spelling ATTR{uuid} takes: lower-case hex,
+/// hyphenated at the canonical GUID groups when the format's identity is that
+/// wide. A rule selects a volume by this value, and nothing else on the system
+/// prints it: a FAT serial otherwise has to be read out of the boot sector by
+/// hand, and a WFS uuid recovered from whatever mkfs_wfs printed at format
+/// time. Lower case deliberately: mkfs_wfs prints a uuid in lower case, and a
+/// rule's value gets pasted from one report or the other. The rule parser
+/// accepts either case, so this is about the two reports agreeing on sight,
+/// not about what parses. Formats as nothing when `present` is false.
+const UuidText = struct {
+    desc: *const driver.VolumeDescriptor,
+    present: bool,
+
+    pub fn format(self: UuidText, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (!self.present) return;
+        const d = self.desc;
+        var i: usize = 0;
+        while (i < d.uuid_len and i < d.uuid.len) : (i += 1) {
+            if (d.uuid_len == 16 and (i == 4 or i == 6 or i == 8 or i == 10)) try w.writeByte('-');
+            try w.print("{x:0>2}", .{d.uuid[i]});
+        }
+    }
+};
 
 fn fsTypeName(fs_type: u32) []const u8 {
     if (fs_type == @as(u32, @intCast(abi.FS_TYPE_FAT))) return "fat";
@@ -325,7 +335,7 @@ fn grantBackend(ep: i32) void {
         .lend => {},
         .known => return,
         .full => {
-            driver.log("[volume-manager] backend table full; a block driver was not lent our buffers");
+            log.warn("backend table full; a block driver was not lent our buffers", .{});
             return;
         },
     }
@@ -343,7 +353,7 @@ fn grantBackend(ep: i32) void {
 fn probeDevice(instance: u32, provider_endpoint: i32) bool {
     const existing = volumeSlotFor(instance);
     if (existing == null and g_volume_count >= MAX_VOLUMES) {
-        driver.log("[volume-manager] volume table full; a device went unprobed");
+        log.warn("volume table full; a device went unprobed", .{});
         return false;
     }
     grantBackend(provider_endpoint);
@@ -352,9 +362,7 @@ fn probeDevice(instance: u32, provider_endpoint: i32) bool {
     if (!identifyDevice(provider_endpoint, instance, &dev)) return false;
     if (dev.version != driver.BLOCK_DESCRIPTOR_VERSION) return false;
     if (!readPrefix(provider_endpoint, instance, dev.lba_count)) {
-        var line = driver.Line{};
-        _ = line.str("[volume-manager] prefix read failed on ").str(idSlice(&dev.canonical_id));
-        line.end();
+        log.warn("prefix read failed on {s}", .{idSlice(&dev.canonical_id)});
         return false;
     }
 
@@ -363,11 +371,11 @@ fn probeDevice(instance: u32, provider_endpoint: i32) bool {
     // on it two mountable things over the same sectors.
     const scheme = rec.detectScheme(g_prefix[0..]);
     if (scheme != .none) {
-        var line = driver.Line{};
-        _ = line.str("[volume-manager] device probed id=").str(idSlice(&dev.canonical_id));
-        _ = line.str(" holds a ").str(if (scheme == .gpt) "gpt" else "mbr");
-        _ = line.str("; its partitions are the volumes, volumes=").dec(g_volume_count);
-        line.end();
+        log.info("device probed id={s} holds a {s}; its partitions are the volumes, volumes={d}", .{
+            idSlice(&dev.canonical_id),
+            if (scheme == .gpt) "gpt" else "mbr",
+            g_volume_count,
+        });
         // TODO: a device that GAINED a table still advertises the volume it had
         // before, because retiring one means unregistering it from the class and
         // telling the device manager, and neither has an unregister path. Until
@@ -430,13 +438,12 @@ fn probeDevice(instance: u32, provider_endpoint: i32) bool {
     // `ready volumes=` carries no total: this service starts from the initfs,
     // ahead of every disk driver, so its startup sweep finds nothing and each
     // device is probed as it registers.
-    var done = driver.Line{};
-    _ = done.str("[volume-manager] device ");
-    _ = done.str(if (existing != null) "re-probed id=" else "probed id=");
-    _ = done.str(idSlice(&dev.canonical_id));
-    _ = done.str(" fs=").str(fsTypeName(desc.fs_type));
-    _ = done.str(" volumes=").dec(g_volume_count);
-    done.end();
+    log.info("device {s} id={s} fs={s} volumes={d}", .{
+        if (existing != null) "re-probed" else "probed",
+        idSlice(&dev.canonical_id),
+        fsTypeName(desc.fs_type),
+        g_volume_count,
+    });
     return true;
 }
 
@@ -496,7 +503,7 @@ fn queueArrival(instance: u32, provider_endpoint: i32, force: bool, reply_to: i3
         }
         return;
     }
-    driver.log("[volume-manager] arrival queue full; a device went unprobed");
+    log.warn("arrival queue full; a device went unprobed", .{});
     if (reply_to >= 0) sendError(reply_to, reply_id, status.WASMOS_ERR_BLOCK_DEV_QUEUE_FULL);
 }
 
@@ -555,13 +562,13 @@ fn drainArrivals() void {
 /// of the process.
 fn resolveDevmgr() void {
     const ep = driver.lookupService(g_proc_endpoint, "devmgr.inv", nextRequestId(), 64) orelse {
-        driver.log("[volume-manager] devmgr inventory unavailable; volumes unpublished to it");
+        log.warn("devmgr inventory unavailable; volumes unpublished to it", .{});
         return;
     };
     if (g_publish_bid < 0 or
         driver.bufferBorrow(ep, g_publish_bid, driver.BUFFER_GRANT_READ) == null)
     {
-        driver.log("[volume-manager] publish buffer grant failed; volumes unpublished to devmgr");
+        log.warn("publish buffer grant failed; volumes unpublished to devmgr", .{});
         return;
     }
     g_devmgr = ep;
@@ -571,21 +578,18 @@ fn discoverVolumes() void {
     resolveDevmgr();
 
     if (!driver.subscribeClass(g_proc_endpoint, endpoint(), "block", nextRequestId())) {
-        driver.log("[volume-manager] block class subscribe failed; later devices go unprobed");
+        log.warn("block class subscribe failed; later devices go unprobed", .{});
     }
 
     var providers: [MAX_VOLUMES]driver.ClassEntry = undefined;
     const total = driver.lookupClass(g_proc_endpoint, "block", providers[0..], nextRequestId()) orelse {
-        driver.log("[volume-manager] block class lookup failed; no devices probed");
+        log.warn("block class lookup failed; no devices probed", .{});
         return;
     };
     const found: usize = @intCast(total);
     const seen: usize = if (found < providers.len) found else providers.len;
     if (found > providers.len) {
-        var line = driver.Line{};
-        _ = line.str("[volume-manager] ").dec(found);
-        _ = line.str(" block providers present, probing the first ").dec(providers.len);
-        line.end();
+        log.warn("{d} block providers present, probing the first {d}", .{ found, providers.len });
     }
 
     var i: usize = 0;
@@ -759,29 +763,27 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     g_proc_endpoint = driver.procEndpoint();
 
     g_block_phys = driver.blockBufferPhys() orelse {
-        driver.log("[volume-manager] no block buffer; cannot read a superblock");
+        log.err("no block buffer; cannot read a superblock", .{});
         return;
     };
     g_ident_bid = driver.bufferAcquire(@sizeOf(driver.BlockDescriptor)) orelse {
-        driver.log("[volume-manager] descriptor buffer unavailable");
+        log.err("descriptor buffer unavailable", .{});
         return;
     };
     g_req_bid = driver.bufferAcquire(@sizeOf(driver.BlockRequest)) orelse {
-        driver.log("[volume-manager] request buffer unavailable");
+        log.err("request buffer unavailable", .{});
         return;
     };
     g_publish_bid = driver.bufferAcquire(
         MAX_VOLUMES * @sizeOf(driver.VolumeDescriptor),
     ) orelse {
-        driver.log("[volume-manager] publish buffer unavailable");
+        log.err("publish buffer unavailable", .{});
         return;
     };
 
     discoverVolumes();
 
-    var line = driver.Line{};
-    _ = line.str("[volume-manager] ready volumes=").dec(g_volume_count);
-    line.end();
+    log.info("ready volumes={d}", .{g_volume_count});
 
     driver.notifyReady(g_proc_endpoint);
 }

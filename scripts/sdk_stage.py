@@ -158,7 +158,7 @@ def main() -> int:
 
     # --- share/ --------------------------------------------------------------
     share = sdk / "share/wasmos"
-    for z in ("wasmos.zig", "coroutine.zig"):
+    for z in ("wasmos.zig", "coroutine.zig", "wasmos_io.zig"):
         copy(libc / "zig" / z, share / "zig")
     for h in libc.glob("zig/compat/*.h"):
         copy(h, share / "zig/compat")

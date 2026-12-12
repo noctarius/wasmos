@@ -27,6 +27,11 @@ typedef struct {
     uint8_t* icon;
     uint32_t icon_size;
     uint16_t icon_format; /* WASMOS_APP_ASSET_FORMAT_* */
+    /* The capability kinds the package declares (wasmos_wap_cap_mask; 1 <<
+     * WASMOS_CAP_*), meaningful iff caps_known: set by the scan, which reads
+     * the capability records with the rest of the header. */
+    uint32_t cap_mask;
+    uint8_t caps_known;
 } app_entry_t;
 
 typedef struct {

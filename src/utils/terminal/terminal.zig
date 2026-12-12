@@ -104,10 +104,10 @@ const SpawnDesc = extern struct {
     caps_off: u32 = 0,
     caps_len: u32 = 0,
     flags: u32 = 0,
+    cap_limit: u32 = 0,
     pid: u32 = 0,
     app_flags: u32 = 0,
     dep_count: u32 = 0,
-    reserved1: u32 = 0,
     deps: [abi.SPAWN_WATCH_DEPS_MAX]SpawnDep = undefined,
 };
 

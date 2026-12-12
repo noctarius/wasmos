@@ -236,6 +236,11 @@ void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
     loop->api = api;
     loop->receiver_endpoint = receiver_endpoint;
     loop->next_request_id = request_id_base;
+    for (i = 0; i < WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS; ++i) {
+        loop->extra_endpoints[i] = (uint32_t)-1;
+    }
+    loop->extra_count = 0;
+    loop->take_cursor = 0;
     loop->default_on_message = 0;
     loop->default_user = 0;
     for (i = 0; i < WASMOS_SYS_NATIVE_INTENT_MAX; ++i) {
@@ -548,7 +553,8 @@ static void native_answer_health(wasmos_sys_native_event_loop_t* loop, uint32_t 
         return;
     }
     resp.type = WASMOS_IPC_HEALTH_RESP;
-    resp.source = loop->receiver_endpoint;
+    /* From the endpoint that was probed: any of the loop's endpoints. */
+    resp.source = probe->destination;
     resp.destination = probe->source;
     resp.request_id = probe->request_id;
     resp.arg0 = 0;
@@ -556,6 +562,47 @@ static void native_answer_health(wasmos_sys_native_event_loop_t* loop, uint32_t 
     resp.arg2 = 0;
     resp.arg3 = 0;
     (void)loop->api->ipc_send(ctx_id, probe->source, &resp);
+}
+
+int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t* loop,
+                                                  uint32_t endpoint) {
+    if (!loop || endpoint == (uint32_t)-1 || endpoint == loop->receiver_endpoint) {
+        return WASMOS_INVAL;
+    }
+    for (uint32_t i = 0; i < loop->extra_count; ++i) {
+        if (loop->extra_endpoints[i] == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
+    if (loop->extra_count >= WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS) {
+        return WASMOS_FULL;
+    }
+    loop->extra_endpoints[loop->extra_count++] = endpoint;
+    return WASMOS_ERR_NONE;
+}
+
+/* Receive the next queued message from one of the loop's endpoints, starting
+ * after the endpoint the previous take used: 0 with *out filled, 1 when every
+ * endpoint is empty. An added endpoint whose receive fails (destroyed, or no
+ * longer this service's) is skipped like an empty one, so it cannot starve the
+ * others; a failure of the receiver endpoint itself is returned. */
+static int32_t native_take(wasmos_sys_native_event_loop_t* loop, uint32_t ctx_id,
+                           nd_ipc_message_t* out) {
+    const uint32_t count = 1u + loop->extra_count;
+    for (uint32_t k = 0; k < count; ++k) {
+        const uint32_t slot = (loop->take_cursor + k) % count;
+        const uint32_t endpoint =
+            slot == 0u ? loop->receiver_endpoint : loop->extra_endpoints[slot - 1u];
+        const int32_t rc = loop->api->ipc_recv(ctx_id, endpoint, out);
+        if (rc == 0) {
+            loop->take_cursor = (slot + 1u) % count;
+            return 0;
+        }
+        if (rc != 1 && slot == 0u) {
+            return rc;
+        }
+    }
+    return 1;
 }
 
 int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, uint32_t budget) {
@@ -571,7 +618,7 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
     ctx_id = loop->api->sched_current_pid();
     for (i = 0; i < budget; ++i) {
         nd_ipc_message_t msg;
-        int32_t rc = loop->api->ipc_recv(ctx_id, loop->receiver_endpoint, &msg);
+        int32_t rc = native_take(loop, ctx_id, &msg);
         if (rc == 1) {
             break;
         }

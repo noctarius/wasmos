@@ -1591,11 +1591,16 @@ const FILECHOOSER_IPC_ERROR int32 = 0x16FF
 // sees.
 const WORKBENCH_IPC_LIST_REQ int32 = 0x1700
 // Start the application whose menu entry is named by the descriptor's
-// name_off/name_len, as selecting it in the menu does, with its
-// launcher's arguments. Same buffer shape as WORKBENCH_IPC_LIST_REQ. A
-// deferred reply once the process manager has answered:
-// WORKBENCH_IPC_RESP with arg1 = the new process's pid, or
-// WORKBENCH_IPC_ERROR with the process manager's code.
+// name_off/name_len, with its launcher's arguments, or with
+// WASMOS_WORKBENCH_LAUNCH_PATH in flags the package at that absolute
+// path, with the descriptor's argument list. Same buffer shape as
+// WORKBENCH_IPC_LIST_REQ. The workbench starts it at once when the
+// package declares nothing beyond ipc.basic and dma.buffer, or the
+// requester holds spawn.grant or every capability it declares;
+// otherwise it asks the user in a system-modal window first. A
+// deferred reply: WORKBENCH_IPC_RESP with arg1 = the new process's pid,
+// or WORKBENCH_IPC_ERROR with WASMOS_ERR_WORKBENCH_CANCELLED (the user
+// declined), _BAD_PACKAGE, or the process manager's code.
 const WORKBENCH_IPC_LAUNCH_REQ int32 = 0x1701
 // arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; LAUNCH: arg1 = pid.
 const WORKBENCH_IPC_RESP int32 = 0x1780

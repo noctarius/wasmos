@@ -431,6 +431,8 @@ pub const WASMOS_ERR_PACKAGE_CBOR_TYPE: i32 = -0x00200008; // the item is not of
 pub const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x00200009; // the map has no entry under that key, or the array no element at that index
 pub const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 pub const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
+pub const WASMOS_ERR_PACKAGE_SHORT: i32 = -0x0020000C; // the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again
+pub const WASMOS_ERR_PACKAGE_BAD_CAPS: i32 = -0x0020000D; // a dependency or capability record runs past the header's bounds, or a capability record names no capability
 pub const WASMOS_ERR_FILECHOOSER_CANCELLED: i32 = -0x00210001; // the user closed the dialog without choosing
 pub const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00210002; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
 pub const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00210003; // the chosen paths do not fit the request's result region
@@ -443,6 +445,9 @@ pub const WASMOS_ERR_ARGS_TOO_LONG: i32 = -0x00230002; // the argument list does
 pub const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00240001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
 pub const WASMOS_ERR_WORKBENCH_UNKNOWN_APP: i32 = -0x00240002; // no Applications menu entry has that name
 pub const WASMOS_ERR_WORKBENCH_NOT_READY: i32 = -0x00240003; // the search path has not been scanned yet; retry once it has (retryable)
+pub const WASMOS_ERR_WORKBENCH_CANCELLED: i32 = -0x00240004; // the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started
+pub const WASMOS_ERR_WORKBENCH_BAD_PACKAGE: i32 = -0x00240005; // the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse
+pub const WASMOS_ERR_WORKBENCH_BUSY: i32 = -0x00240006; // a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -892,6 +897,8 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_PACKAGE_CBOR_NO_KEY => "the map has no entry under that key, or the array no element at that index",
         WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE => "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)",
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "the app.manifest asset's format is not CBOR",
+        WASMOS_ERR_PACKAGE_SHORT => "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again",
+        WASMOS_ERR_PACKAGE_BAD_CAPS => "a dependency or capability record runs past the header's bounds, or a capability record names no capability",
         WASMOS_ERR_FILECHOOSER_CANCELLED => "the user closed the dialog without choosing",
         WASMOS_ERR_FILECHOOSER_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it",
         WASMOS_ERR_FILECHOOSER_NO_ROOM => "the chosen paths do not fit the request's result region",
@@ -904,6 +911,9 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_WORKBENCH_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it",
         WASMOS_ERR_WORKBENCH_UNKNOWN_APP => "no Applications menu entry has that name",
         WASMOS_ERR_WORKBENCH_NOT_READY => "the search path has not been scanned yet; retry once it has (retryable)",
+        WASMOS_ERR_WORKBENCH_CANCELLED => "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started",
+        WASMOS_ERR_WORKBENCH_BAD_PACKAGE => "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse",
+        WASMOS_ERR_WORKBENCH_BUSY => "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once",
         _ => "unknown error",
     }
 }

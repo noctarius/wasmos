@@ -682,7 +682,11 @@ typedef struct {
  * does not parse is WASMOS_ERR_PROC_SPAWN_BAD_CAPS and no child.
  *
  * flags is SPAWN_WATCH_FLAG_*. With SPAWN_WATCH_FLAG_MODULE the path is a boot
- * module's app name, and args_len and tty must be 0. */
+ * module's app name, and args_len and tty must be 0. With
+ * SPAWN_WATCH_FLAG_CAP_LIMIT, cap_limit is a mask of capability kinds
+ * (1 << WASMOS_CAP_*) the child's manifest may name; a package naming any
+ * other (ipc.basic aside) is refused CAP_NOT_GRANTABLE. Without it cap_limit
+ * must be 0. */
 typedef struct {
     /* request */
     uint32_t version; /* = SPAWN_WATCH_DESC_VERSION */
@@ -695,11 +699,11 @@ typedef struct {
     uint32_t caps_off;
     uint32_t caps_len;
     uint32_t flags;
+    uint32_t cap_limit;
     /* reply */
     uint32_t pid;
     uint32_t app_flags;
     uint32_t dep_count;
-    uint32_t reserved1;
     wasmos_spawn_watch_dep_t deps[SPAWN_WATCH_DEPS_MAX];
 } wasmos_spawn_watch_desc_t;
 _Static_assert(sizeof(wasmos_spawn_watch_dep_t) == 4u + SPAWN_WATCH_DEP_NAME_MAX,
@@ -1037,16 +1041,23 @@ typedef struct __attribute__((packed)) {
  * wasmos_workbench_request_t in a region of a transfer buffer the CLIENT owns
  * and lends READ|WRITE; every offset counts from the region's start. */
 #define WASMOS_WORKBENCH_NAME "workbench"
-#define WASMOS_WORKBENCH_VERSION 1u
+#define WASMOS_WORKBENCH_VERSION 2u
+
+/* LAUNCH: name_off/name_len is the absolute path of a package rather than the
+ * name of a menu entry. */
+#define WASMOS_WORKBENCH_LAUNCH_PATH 0x1u
 
 typedef struct __attribute__((packed)) {
     uint16_t version;    /* WASMOS_WORKBENCH_VERSION */
     uint16_t bytes;      /* sizeof(wasmos_workbench_request_t) */
-    uint32_t name_off;   /* LAUNCH: the entry's name, UTF-8, not NUL-terminated */
-    uint32_t name_len;   /* LIST: 0 */
+    uint32_t name_off;   /* LAUNCH: the entry's name, or with WASMOS_WORKBENCH_LAUNCH_PATH */
+    uint32_t name_len;   /*   the package's absolute path; UTF-8, not NUL-terminated. LIST: 0 */
     uint32_t cursor;     /* LIST: the first entry to write, 0 to start */
     uint32_t result_off; /* LIST: where the lines go */
     uint32_t result_cap; /* LIST: how many bytes they may take */
+    uint32_t flags;      /* LAUNCH: WASMOS_WORKBENCH_LAUNCH_*; LIST: 0 */
+    uint32_t args_off;   /* LAUNCH by path: an argument list (each argument NUL- */
+    uint32_t args_len;   /*   terminated, args_len bytes in all; 0 for none) */
 } wasmos_workbench_request_t;
 
 /* Sample formats a stream descriptor names. Little-endian, interleaved. */

@@ -345,6 +345,80 @@ static int test_another_peers_id_is_not_the_reply(void) {
     return 0;
 }
 
+/* Per-endpoint queues for the multi-endpoint case: each endpoint holds at most
+ * one scripted message, received with the endpoint as its destination, as the
+ * kernel reports it. */
+static nd_ipc_message_t g_ep_queue[2];
+static uint8_t g_ep_queued[2];
+static const uint32_t g_ep_ids[2] = {55u, 56u};
+static int multi_ipc_recv(uint32_t receiver_context_id, uint32_t endpoint,
+                          nd_ipc_message_t* out_message) {
+    (void)receiver_context_id;
+    for (int i = 0; i < 2; ++i) {
+        if (g_ep_ids[i] == endpoint && g_ep_queued[i]) {
+            *out_message = g_ep_queue[i];
+            out_message->destination = endpoint;
+            g_ep_queued[i] = 0u;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static uint32_t g_multi_seen;
+static void on_multi(void* user, const nd_ipc_message_t* msg) {
+    (void)user;
+    if (msg->destination == 55u && msg->arg0 == 0xA5u)
+        g_multi_seen |= 1u;
+    if (msg->destination == 56u && msg->arg0 == 0xA6u)
+        g_multi_seen |= 2u;
+}
+
+/* A native loop takes messages from every endpoint added to it, a handler sees
+ * which one each came in on, and a probe of an added endpoint is answered from
+ * it. add_endpoint refuses the receiver, a repeat and a full table. */
+static int test_a_loop_takes_from_its_added_endpoints(void) {
+    wasmos_driver_api_t api = {0};
+    wasmos_sys_native_event_loop_t loop;
+    reset_transport();
+    api.ipc_send = fake_ipc_send;
+    api.ipc_recv = multi_ipc_recv;
+    api.sched_current_pid = fake_current_pid;
+    wasmos_sys_native_event_loop_init(&loop, &api, 55u, 1u);
+    if (wasmos_sys_native_event_loop_add_endpoint(&loop, 55u) != WASMOS_INVAL ||
+        wasmos_sys_native_event_loop_add_endpoint(&loop, 56u) != WASMOS_ERR_NONE ||
+        wasmos_sys_native_event_loop_add_endpoint(&loop, 56u) != WASMOS_INVAL) {
+        return __LINE__;
+    }
+    if (wasmos_sys_native_event_register(&loop, 0x503u, on_multi, NULL) != 0) {
+        return __LINE__;
+    }
+    g_multi_seen = 0u;
+    g_ep_queue[0] = (nd_ipc_message_t){.type = 0x503u, .source = 70u, .arg0 = 0xA5u};
+    g_ep_queue[1] = (nd_ipc_message_t){.type = 0x503u, .source = 70u, .arg0 = 0xA6u};
+    g_ep_queued[0] = g_ep_queued[1] = 1u;
+    if (wasmos_sys_native_event_loop_poll(&loop, 4u) != 2 || g_multi_seen != 3u) {
+        return __LINE__; /* both endpoints delivered, each naming itself */
+    }
+    g_ep_queue[1] =
+        (nd_ipc_message_t){.type = WASMOS_IPC_HEALTH_REQ, .source = 71u, .request_id = 9u};
+    g_ep_queued[1] = 1u;
+    if (wasmos_sys_native_event_loop_poll(&loop, 1u) != 1 ||
+        sent_message.type != WASMOS_IPC_HEALTH_RESP || sent_message.source != 56u ||
+        sent_message.destination != 71u) {
+        return __LINE__; /* answered from the probed endpoint */
+    }
+    for (uint32_t ep = 57u; ep < 57u + WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS - 1u; ++ep) {
+        if (wasmos_sys_native_event_loop_add_endpoint(&loop, ep) != WASMOS_ERR_NONE) {
+            return __LINE__;
+        }
+    }
+    if (wasmos_sys_native_event_loop_add_endpoint(&loop, 99u) != WASMOS_FULL) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -355,6 +429,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_health_probe_is_answered_by_the_loop),
         WASMOS_TEST_CASE(test_a_call_whose_server_hangs_up_ends),
         WASMOS_TEST_CASE(test_another_peers_id_is_not_the_reply),
+        WASMOS_TEST_CASE(test_a_loop_takes_from_its_added_endpoints),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

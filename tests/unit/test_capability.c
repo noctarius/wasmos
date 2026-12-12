@@ -516,6 +516,37 @@ static int test_acpi_opregion_needs_the_capability(void) {
     return 0;
 }
 
+/* A spawner that has seen what a package declares can bound the child to it
+ * (cap_limit): a package that names a kind outside the limit -- one put in its
+ * place after the spawner read it -- is refused rather than granted the
+ * spawner's own authority (#557). */
+static int test_a_spawner_limit_caps_what_a_manifest_may_name(void) {
+    static const uint8_t basic[] = "ipc.basic";
+    static const uint8_t svc[] = "svc.control";
+    static const uint8_t dma[] = "dma.buffer";
+    static const uint8_t bogus[] = "no.such.capability";
+    const uint32_t dma_only = 1u << CAP_DMA_BUFFER;
+    if (capability_manifest_name_limit_check(basic, sizeof(basic) - 1u, 0u) !=
+        CAPABILITY_GRANT_OK) {
+        return __LINE__; /* ipc.basic is within every limit, even an empty one */
+    }
+    if (capability_manifest_name_limit_check(dma, sizeof(dma) - 1u, dma_only) !=
+        CAPABILITY_GRANT_OK) {
+        return __LINE__; /* a kind inside the limit passes */
+    }
+    if (capability_manifest_name_limit_check(svc, sizeof(svc) - 1u, dma_only) !=
+            CAPABILITY_GRANT_OVER_LIMIT ||
+        capability_manifest_name_limit_check(svc, sizeof(svc) - 1u, 0u) !=
+            CAPABILITY_GRANT_OVER_LIMIT) {
+        return __LINE__; /* a kind outside it is refused, a hardware-free one too */
+    }
+    if (capability_manifest_name_limit_check(bogus, sizeof(bogus) - 1u, ~0u) !=
+        CAPABILITY_GRANT_UNKNOWN) {
+        return __LINE__; /* a name that is no capability is no kind of any limit */
+    }
+    return 0;
+}
+
 /* A manifest names its capabilities; the spawn (before any child exists) and the
  * start (when it grants) both decide them by name through one function, so the
  * two cannot disagree (#552). ipc.basic is everyone's, a name that is no
@@ -547,6 +578,7 @@ static int test_a_manifest_name_is_decided_like_its_kind(void) {
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_manifest_name_is_decided_like_its_kind),
+        WASMOS_TEST_CASE(test_a_spawner_limit_caps_what_a_manifest_may_name),
         WASMOS_TEST_CASE(test_acpi_opregion_reaches_ports_outside_the_deny_list),
         WASMOS_TEST_CASE(test_acpi_opregion_never_reaches_the_kernels_hardware),
         WASMOS_TEST_CASE(test_acpi_opregion_never_reaches_a_drivers_window),

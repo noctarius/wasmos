@@ -125,6 +125,7 @@ typedef enum {
     CAPABILITY_GRANT_UNSIGNED = 2,    /* the package is not signed with the build's key */
     CAPABILITY_GRANT_REQUESTER = 3,   /* the requester holds neither the kind nor spawn.grant */
     CAPABILITY_GRANT_SYSTEM_ONLY = 4, /* a critical kind, and the image is a publisher's */
+    CAPABILITY_GRANT_OVER_LIMIT = 5,  /* outside the limit the spawner set (cap_limit) */
 } capability_grant_check_t;
 
 /* `image_trust` is how far the package asking for a capability is trusted,
@@ -140,6 +141,15 @@ int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust
  * cannot disagree. */
 int capability_manifest_name_check(const uint8_t* name, uint32_t name_len, uint32_t image_trust,
                                    uint32_t requester_mask);
+
+/* Whether a capability a package manifest names lies within `limit`, a mask of
+ * kinds (1 << capability_kind_t) the spawner allows the child
+ * (wasmos_spawn_watch_desc_t.cap_limit with SPAWN_WATCH_FLAG_CAP_LIMIT):
+ * CAPABILITY_GRANT_OK for one inside it and for ipc.basic, which every process
+ * holds; CAPABILITY_GRANT_UNKNOWN for a name that is no kind;
+ * CAPABILITY_GRANT_OVER_LIMIT otherwise. A limit only narrows: what is inside
+ * it is still decided by capability_manifest_name_check. */
+int capability_manifest_name_limit_check(const uint8_t* name, uint32_t name_len, uint32_t limit);
 
 /* Drops context_id's record -- grants and spawn profile -- when its process is
  * reaped, so records do not outlive their processes and every later lookup

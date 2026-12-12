@@ -43,6 +43,9 @@ typedef struct {
     wasmos_sys_handler_t handlers[WASMOS_SYS_HANDLER_MAX];  // persistent type callbacks
     /* ... poll timeout fields ... */
     int32_t intent_destination[WASMOS_SYS_INTENT_MAX];      // where each intent's request went
+    int32_t extra_endpoints[WASMOS_SYS_LOOP_EXTRA_ENDPOINTS]; // add_endpoint, up to 7
+    int32_t extra_count;
+    int32_t take_cursor;                                     // round robin over the endpoints
 } wasmos_sys_event_loop_t;
 ```
 
@@ -51,6 +54,26 @@ typedef struct {
 `wasmos_sys_event_loop_init(loop, receiver_endpoint, request_id_base)`:
 - Sets `loop->receiver_endpoint` and `loop->next_request_id`.
 - Zeroes all intent and handler slots.
+
+#### Several Endpoints
+
+A loop owns one select set, and a select set watches several endpoints:
+`wasmos_sys_event_loop_add_endpoint(loop, endpoint)` adds one to it, beside the
+receiver endpoint, up to `WASMOS_SYS_LOOP_EXTRA_ENDPOINTS` (7: a select set
+watches eight). `poll` parks until any of them has a message and takes from them
+in turn, starting after the one it took from last, so one busy endpoint cannot
+starve the others; `drain` does the same without parking. A handler tells them
+apart by `msg->destination`, the endpoint the message arrived on; a health probe
+is answered from that endpoint; an intent's reply is matched as always, whichever
+of the loop's endpoints sent its request. A select set has no removal, so an
+endpoint stays with the loop for its life. It returns `WASMOS_INVAL` (a negative
+endpoint, the receiver, or one already added), `WASMOS_FULL`, or `WASMOS_NOENT`
+for a loop without a select set. This is how one loop serves several windows of
+an app, each on its own endpoint, or an app's own endpoints beside its window's.
+The native loop (`wasmos_sys_native_event_loop_add_endpoint`, no select set: its
+poll receives from each in turn) and the AssemblyScript `EventLoop.addEndpoint`
+behave the same; Zig (`EventLoop.addEndpoint`), Rust (`EventLoop::add_endpoint`)
+and Go (`EventLoop.AddEndpoint`) bind it.
 
 #### Handler Registration
 
@@ -92,7 +115,7 @@ its answer (#554).
 - Calls `wasmos_ipc_try_recv` (non-blocking) up to `budget` times.
 - For each received message:
   0. A `WASMOS_IPC_HEALTH_REQ` liveness probe is answered with
-     `WASMOS_IPC_HEALTH_RESP` (same `request_id`, from the loop's endpoint) and
+     `WASMOS_IPC_HEALTH_RESP` (same `request_id`, from the endpoint probed) and
      goes no further. The native loop and the AssemblyScript `EventLoop` do the
      same, so the answer means "this loop is turning" for every service on
      one; a supervisor probes the endpoint a unit names in its READY

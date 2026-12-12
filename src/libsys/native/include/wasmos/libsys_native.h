@@ -76,11 +76,18 @@ typedef struct {
     void* user;
 } wasmos_sys_native_handler_t;
 
+/* Endpoints a native loop takes messages from besides its receiver endpoint
+ * (wasmos_sys_native_event_loop_add_endpoint), as in the WASM variant. */
+#define WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS 7u
+
 /* Event loop state for native drivers: intent table for request/reply matching
  * and handler table for unsolicited message dispatch. Caller-owned; `api` is
  * the borrowed driver table every operation goes through, and next_request_id
  * is the per-loop counter intent_send() draws from, so concurrent loops in one
- * service need disjoint ranges. Owns no select-set: poll() never blocks. */
+ * service need disjoint ranges. Owns no select-set: poll() never blocks. It
+ * takes messages from its receiver endpoint and from every endpoint added with
+ * wasmos_sys_native_event_loop_add_endpoint, in turn; msg->destination says
+ * which. */
 typedef struct {
     wasmos_driver_api_t* api;
     uint32_t receiver_endpoint;
@@ -89,6 +96,9 @@ typedef struct {
     void* default_user;
     wasmos_sys_native_intent_t intents[WASMOS_SYS_NATIVE_INTENT_MAX];
     wasmos_sys_native_handler_t handlers[WASMOS_SYS_NATIVE_HANDLER_MAX];
+    uint32_t extra_endpoints[WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS];
+    uint32_t extra_count;
+    uint32_t take_cursor; /* where the next take starts (round robin) */
 } wasmos_sys_native_event_loop_t;
 
 typedef struct wasmos_sys_native_random_request wasmos_sys_native_random_request_t;
@@ -376,6 +386,14 @@ void wasmos_sys_native_intent_cancel(wasmos_sys_native_event_loop_t* loop, uint3
  * mid-drain also returns -1, discarding the count of what was already
  * dispatched, so the return is a progress hint and not an exact tally. */
 int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, uint32_t budget);
+/* Take messages from `endpoint` as well as from the receiver endpoint: poll()
+ * receives from each in turn, and a handler tells them apart by
+ * msg->destination; an intent's reply is matched as always. An endpoint stays
+ * with the loop for its life. Returns WASMOS_ERR_NONE; WASMOS_INVAL for a NULL
+ * loop, IPC_ENDPOINT_NONE, or an endpoint the loop already takes from;
+ * WASMOS_FULL past WASMOS_SYS_NATIVE_LOOP_EXTRA_ENDPOINTS. */
+int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t* loop,
+                                                  uint32_t endpoint);
 
 /* ---------------------------------------------------- service-name watches
  *

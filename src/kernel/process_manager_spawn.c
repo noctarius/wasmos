@@ -586,15 +586,16 @@ void pm_log_capability_refusal(const uint8_t* name, uint32_t name_len, const uin
     char img[64] = "?";
     (void)str_copy_bytes(cap, sizeof(cap), name, name_len);
     (void)str_copy_bytes(img, sizeof(img), image, image_len);
-    klog_printf("[pm] refused %s to %s: %s\n",
-                cap,
-                img,
-                check == CAPABILITY_GRANT_UNKNOWN ? "it names no capability"
-                : check == CAPABILITY_GRANT_UNSIGNED
-                    ? "the image is not signed with this build's key"
-                : check == CAPABILITY_GRANT_SYSTEM_ONLY
-                    ? "only the system key grants it, and the image is a publisher's"
-                    : "the requester holds neither it nor spawn.grant");
+    klog_printf(
+        "[pm] refused %s to %s: %s\n",
+        cap,
+        img,
+        check == CAPABILITY_GRANT_UNKNOWN    ? "it names no capability"
+        : check == CAPABILITY_GRANT_UNSIGNED ? "the image is not signed with this build's key"
+        : check == CAPABILITY_GRANT_SYSTEM_ONLY
+            ? "only the system key grants it, and the image is a publisher's"
+        : check == CAPABILITY_GRANT_OVER_LIMIT ? "it is outside the limit the spawner set"
+                                               : "the requester holds neither it nor spawn.grant");
 }
 
 /* Whether every capability `desc` declares can be granted to it, as admitted
@@ -608,6 +609,28 @@ static int pm_spawn_caps_grantable(const wasmos_app_desc_t* desc, uint32_t trust
     for (uint32_t i = 0; i < desc->cap_count; ++i) {
         const int check = capability_manifest_name_check(
             desc->caps[i].name, desc->caps[i].name_len, trust, requester_cap_mask);
+        if (check != CAPABILITY_GRANT_OK) {
+            pm_log_capability_refusal(
+                desc->caps[i].name, desc->caps[i].name_len, desc->name, desc->name_len, check);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Whether every capability `desc` declares lies within the limit a watched
+ * spawn set (SPAWN_WATCH_FLAG_CAP_LIMIT; a request without the flag sets none).
+ * Decided on the package as read, so a package replaced after its spawner
+ * looked at it cannot start with more than the spawner allowed. Logs the first
+ * refusal. */
+static int pm_spawn_caps_within_limit(const wasmos_app_desc_t* desc,
+                                      const wasmos_spawn_watch_desc_t* req) {
+    if ((req->flags & SPAWN_WATCH_FLAG_CAP_LIMIT) == 0u) {
+        return 1;
+    }
+    for (uint32_t i = 0; i < desc->cap_count; ++i) {
+        const int check = capability_manifest_name_limit_check(
+            desc->caps[i].name, desc->caps[i].name_len, req->cap_limit);
         if (check != CAPABILITY_GRANT_OK) {
             pm_log_capability_refusal(
                 desc->caps[i].name, desc->caps[i].name_len, desc->name, desc->name_len, check);
@@ -2325,7 +2348,6 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
     /* The reply fields, while desc still points into the package. */
     req->pid = pid;
     req->app_flags = desc->flags;
-    req->reserved1 = 0;
     pm_watch_desc_fill_deps(req, desc);
 
     if (process_set_watch(pid, on_ready, on_exit) != 0) {
@@ -2422,7 +2444,8 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
         (uint64_t)req.path_off + req.path_len > region_size ||
         (uint64_t)req.args_off + req.args_len > region_size || req.caps_len > sizeof(caps_bytes) ||
         (uint64_t)req.caps_off + req.caps_len > region_size ||
-        (req.flags & ~(uint32_t)SPAWN_WATCH_FLAG_MODULE) != 0u) {
+        (req.flags & ~(uint32_t)(SPAWN_WATCH_FLAG_MODULE | SPAWN_WATCH_FLAG_CAP_LIMIT)) != 0u ||
+        ((req.flags & SPAWN_WATCH_FLAG_CAP_LIMIT) == 0u && req.cap_limit != 0u)) {
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
     /* A boot module is spawned from its in-memory image, so it needs no
@@ -2475,6 +2498,11 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
             ipc_owed_cancel(on_ready);
             ipc_owed_cancel(on_exit);
             return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        }
+        if (!pm_spawn_caps_within_limit(&desc, &req)) {
+            ipc_owed_cancel(on_ready);
+            ipc_owed_cancel(on_exit);
+            return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
         }
         int spawn_rc = pm_spawn_module(caller->pid, requester_cap_mask, index, &pid);
         if (spawn_rc != 0) {
@@ -2529,6 +2557,11 @@ static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job)
     job->on_ready = 0;
     job->on_exit = 0;
     if (wasmos_app_parse(job->data, job->size, &desc) == 0) {
+        sfb_rc = pm_spawn_caps_within_limit(&desc, &job->watch)
+                     ? 0
+                     : PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE;
+    }
+    if (sfb_rc == 0) {
         sfb_rc = pm_spawn_from_buffer(job->parent_pid,
                                       job->requester_cap_mask,
                                       job->data,

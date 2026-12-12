@@ -241,7 +241,7 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_RESIZE_WINDOW`         | 0x0202 | arg0=window_id arg1=content_width arg2=content_height                                          | arg1=content_width arg2=content_height                |
 | `GFX_IPC_SUBMIT_COMMANDS`       | 0x0204 | (not yet dispatched)                                                                           | —                                                     |
 | `GFX_IPC_PRESENT_WINDOW`        | 0x0205 | arg0=window_id arg1=buffer_id arg2=damage_count arg3=damage byte offset in the surface                           | —                                                     |
-| `GFX_IPC_PUSH_EVENT`            | 0x0206 | server→client push; arg1=event_type arg2=window_id arg3=payload                                | arg1=event_type arg2=event_arg1 arg3=event_arg2       |
+| `GFX_IPC_PUSH_EVENT`            | 0x0206 | server→client push; arg0=window_id (every event, keys included) arg1=event_type arg2=window_id arg3=payload | arg1=event_type arg2=event_arg1 arg3=event_arg2       |
 | `GFX_IPC_SET_DISPLAY_MODE`      | 0x0208 | arg0=width arg1=height                                                                         | arg1=width arg2=height                                |
 | `GFX_IPC_LIST_WINDOWS`          | 0x0209 | arg0=index (0-based)                                                                           | arg1=window_id(0=end) arg2=owner_endpoint arg3=total  |
 | `GFX_IPC_FOCUS_WINDOW`          | 0x020A | arg0=window_id                                                                                 | —                                                     |
@@ -269,6 +269,15 @@ WASMOS_ERR_GFX_BUSY        // resource in use; retryable
 WASMOS_ERR_GFX_IO          // device or buffer-mapping failure
 // Values are generated from the gfx domain in abi/errors.yaml.
 ```
+
+#### Event Routing
+
+Events go to the window's owner endpoint, the one its `CREATE_WINDOW` came
+from. One endpoint may own several windows: every `GFX_IPC_PUSH_EVENT` names
+its window in `arg0` -- `GFX_EVENT_KEY` too, whose `arg2`/`arg3` are the key --
+so a client with several windows on one endpoint and one loop routes by it
+(`examples/c/gfx_smoke`). A click on a window's close button drops only that
+window's queued events, not the endpoint's.
 
 #### Event Types (`GFX_IPC_PUSH_EVENT` payloads)
 
@@ -435,11 +444,31 @@ no desktop policy; the workbench is an app like any other.
   category, one entry per launcher of every package whose app manifest has
   launchers (doc 13, "App Manifest"), each with its icon (the launcher's
   `icon`, else the app's, as a vector icon; else `UI_ICON_APP_WINDOW`).
-  Selecting an entry starts the package detached (`PROC_IPC_SPAWN_PATH`)
-  with the launcher's `args`, and closes the whole menu. A process may start
-  a package only with capabilities it holds itself, so the workbench holds the
-  shell's (`svc.control`, `keyring.admin`, `fs.inspect`, `system.control`) to
-  start the terminal (doc 10).
+  Selecting an entry starts the package with the launcher's `args`, and
+  closes the whole menu. A process may start a package only with capabilities
+  it holds itself, so the workbench holds the shell's (`svc.control`,
+  `keyring.admin`, `fs.inspect`, `system.control`) to start the terminal
+  (doc 10).
+- **Launching for someone else** (#557). Holding the shell's capabilities,
+  the workbench would lend them to any process that asked it to start a
+  package. So a launch asked for by another process (`WORKBENCH_IPC_LAUNCH_REQ`)
+  starts at once only when the package declares nothing beyond `ipc.basic` and
+  `dma.buffer`, or the requester (the request's source endpoint,
+  `ipc_endpoint_has_cap`) holds `spawn.grant` or every kind the package
+  declares -- it could have started it itself. Otherwise the workbench asks
+  the user in a second window of its own, opened `GFX_WINDOW_FLAG_SYSTEM_MODAL`
+  ("System-Modal Windows"): `<requester> wants to start <package>. It gets:
+  <capabilities>`, Start (Enter) and Cancel (Esc); closing it is a Cancel. One
+  question is shown at a time, the others wait. A click in the menu is the
+  user's own action and is not asked about. What a package declares is read
+  with the scan for menu entries and by a one-package probe (`pkg_probe.c`) for
+  a launch by path (`wasmos_wap_cap_mask`). Every start is a watched spawn
+  (`PROC_IPC_SPAWN_WATCHED`) bounded by those capabilities
+  (`SPAWN_WATCH_FLAG_CAP_LIMIT`), so a package put in its place afterwards
+  cannot start with more; the child's lifecycle events come to the service
+  endpoint and are dropped. Logged as `[workbench] asking: ...`, `confirmed
+  <name>`, `cancelled <name>`. The bar and the question are two windows on one
+  endpoint and loop (`ui_app_t`, "Event model").
 - **The search path** is `APP_PATH` from the kenv store (doc 24), exported by
   `sysinit.rc` as `/boot/apps:/boot/system/utils`; the same is the default
   when it is unset. Only absolute directories are searched.
@@ -474,13 +503,17 @@ buffer, `arg1` offset, `arg2` size; `xfer_buffer_lent_by` proves the lender.
 | Opcode | Request | Answer |
 |--------|---------|--------|
 | `WORKBENCH_IPC_LIST_REQ` | `cursor`, `result_off`, `result_cap` | `RESP` `arg1` entries, `arg2` bytes of `<category>\t<name>\t<path>\n` lines at `result_off` (whole lines; a tab or newline inside a field becomes a space; names of 128 bytes or more are left out), `arg3` next cursor (0: complete); `BAD_REQUEST` when not even the next line fits |
-| `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name | deferred until the process manager answers: `RESP` `arg1` pid, or `ERROR` with its code |
+| `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name; or with `flags` `WASMOS_WORKBENCH_LAUNCH_PATH`, a package's absolute path and an argument list at `args_off`/`args_len` | deferred until the package started -- after the user's answer when one is asked (above): `RESP` `arg1` pid, or `ERROR` `CANCELLED` (declined), `BAD_PACKAGE`, or the process manager's code |
 
 Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a scan
 has succeeded; LAUNCH also `UNKNOWN_APP`. The cursor is an index into the
 newest catalog, so a rescan landing between two LIST requests may repeat or
 skip an entry. The `apps` utility
-(`src/utils/apps`) is the client: `apps` lists, `apps run NAME` starts.
+(`src/utils/apps`) is a client: `apps` lists, `apps run NAME` starts; it
+declares the shell's capabilities, which it holds when the shell starts it, so
+`apps run` from the shell is not asked about. The explorer is the other: it
+hands every package it opens to the workbench by path, holding no authority to
+give one itself.
 
 ---
 
@@ -886,6 +919,19 @@ its continuation by request id and events reach the `GFX_IPC_PUSH_EVENT`
 handler. An app registers its own handlers and sends its own requests on the
 same loop (`ui_loop(ctx)`); the explorer's filesystem and process-manager
 traffic and the menu bar's window list run there.
+
+**Several windows** share one endpoint and one loop through a `ui_app_t`
+(`ui_app_init(app, proc_endpoint)`, then `ui_app_open(app, ctx, w, h, flags,
+on_ready, user)` per window): the app finds the `gfx` and `font` services once
+and announces the process ready once, every window's requests go out from the
+app's endpoint, and the app's `GFX_IPC_PUSH_EVENT` handler hands each event to
+the window it names in `arg0` ("Event Routing"), or to the window owning the
+menu popup it names; a hangup reaches every window. `ui_app_pump(app)` handles
+what the app's loop has queued and repaints every window without parking, the
+caller owning the wait; `ui_app_loop(app)` is where the app adds its own
+handlers. `ui_destroy` closes one window, which leaves the app's list. A window
+opened with `ui_open` keeps its own endpoint and loop, as before. The Zig and
+AssemblyScript bindings expose the one-window form only.
 
 **Menu popups** (`libui_menu_item.h`) are compositor windows of their own, each
 a small state machine on the same loop: CREATE_WINDOW (from the event

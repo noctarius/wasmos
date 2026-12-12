@@ -39,6 +39,24 @@ typedef struct {
  * WASMOS_ERR_PACKAGE_BAD_HEADER when it is not a header of this version. */
 int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_info_t* out);
 
+/* The capability kinds the package whose first `len` bytes are `head` declares,
+ * as a mask of 1 << WASMOS_CAP_* (ipc.basic, which every process holds, has
+ * no bit). The capability records follow the header, the name, the entry and
+ * the dependency records (wasmos_wap_format.h): WASMOS_ERR_PACKAGE_SHORT with
+ * *needed set to how many bytes they end at when `len` stops short of that --
+ * read that far and ask again. WASMOS_ERR_PACKAGE_BAD_HEADER for a header this
+ * reader does not know, WASMOS_ERR_PACKAGE_BAD_CAPS for a record running past
+ * the header's bounds or a name that is no capability (wasmos_cap_names.h).
+ * `needed` may be NULL. */
+/* Bounds the capability walk keeps to: more capability records, or a longer
+ * package name, entry or capability name, is not a package the packer makes. */
+#define WASMOS_APP_MAX_CAP_RECORDS 32u
+#define WASMOS_APP_MAX_HEAD_NAME 255u
+/* How far past a cut-short record a SHORT answer asks to read. */
+#define WASMOS_APP_CAPS_READ_SLACK 512u
+int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mask,
+                            uint32_t* needed);
+
 /* One asset, pointing into the table it was found in. `name` is not
  * NUL-terminated. */
 typedef struct {

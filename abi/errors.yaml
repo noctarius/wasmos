@@ -617,6 +617,8 @@ domains:
       - { name: CBOR_NO_KEY,     description: "the map has no entry under that key, or the array no element at that index" }
       - { name: MANIFEST_TOO_LARGE, description: "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)" }
       - { name: MANIFEST_NOT_CBOR,  description: "the app.manifest asset's format is not CBOR" }
+      - { name: SHORT,           description: "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again" }
+      - { name: BAD_CAPS,        description: "a dependency or capability record runs past the header's bounds, or a capability record names no capability" }
 
   filechooser:
     id: 33
@@ -648,3 +650,6 @@ domains:
       - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it" }
       - { name: UNKNOWN_APP, description: "no Applications menu entry has that name" }
       - { name: NOT_READY,   description: "the search path has not been scanned yet; retry once it has (retryable)" }
+      - { name: CANCELLED,   description: "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started" }
+      - { name: BAD_PACKAGE, description: "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse" }
+      - { name: BUSY,        description: "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once" }

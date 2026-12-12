@@ -14,3 +14,26 @@ heap_pages = 16
 [[capabilities]]
 name = "ipc.basic"
 flags = 0
+
+# `apps run NAME` asks the workbench to start an entry, and the workbench
+# starts a package that declares more than any app gets only for a requester
+# that could have started it itself, or once the user says so (#557). These are
+# the console shell's, which starts `apps` and so lends them to it: `apps run
+# Terminal` from the shell starts the terminal without a prompt, as typing it
+# would. They follow the requester: a process holding none of them cannot start
+# `apps` (CAP_NOT_GRANTABLE; docs/architecture/10-capability-and-policy.md).
+[[capabilities]]
+name = "system.control"
+flags = 0
+
+[[capabilities]]
+name = "svc.control"
+flags = 0
+
+[[capabilities]]
+name = "keyring.admin"
+flags = 0
+
+[[capabilities]]
+name = "fs.inspect"
+flags = 0

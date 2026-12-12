@@ -20,6 +20,9 @@ int32_t wasmos_sys_wasm_event_loop_poll(wasmos_sys_event_loop_t* loop, int32_t b
 int32_t wasmos_sys_wasm_event_loop_drain(wasmos_sys_event_loop_t* loop, int32_t budget) {
     return wasmos_sys_event_loop_drain(loop, budget);
 }
+int32_t wasmos_sys_wasm_event_loop_add_endpoint(wasmos_sys_event_loop_t* loop, int32_t endpoint) {
+    return wasmos_sys_event_loop_add_endpoint(loop, endpoint);
+}
 int32_t wasmos_sys_wasm_event_register(wasmos_sys_event_loop_t* loop, int32_t msg_type,
                                        void (*on_message)(void* user,
                                                           const wasmos_ipc_message_t* msg),

@@ -2,6 +2,7 @@
  * Stores one capability record per driver context_id.  The process manager
  * sets the spawn profile once at driver start; hardware hostcalls then call
  * capability_region_resolve / capability_irq_line_allowed / etc. before acting. */
+#include "wasmos_cap_names.h"
 #include "capability.h"
 #include "device_window.h"
 #include "list.h"
@@ -141,43 +142,18 @@ void capability_init(void) {
     ksync_spinlock_unlock(&g_cap_lock);
 }
 
-/* The manifest name of every capability kind; the match is exact, so a prefix
- * or a differently-cased name is unrecognised. */
-static const struct {
-    const char* name;
-    capability_kind_t kind;
-} k_capability_names[] = {
-    {"io.port", CAP_IO_PORT},
-    {"irq.route", CAP_IRQ_ROUTE},
-    {"mmio.map", CAP_MMIO_MAP},
-    {"dma.buffer", CAP_DMA_BUFFER},
-    {"system.control", CAP_SYSTEM_CONTROL},
-    {"subsystem.register", CAP_SUBSYSTEM_REGISTER},
-    {"svc.class", CAP_SVC_CLASS_REGISTER},
-    {"console.owner", CAP_CONSOLE_OWNER},
-    {"spawn.grant", CAP_SPAWN_GRANT},
-    {"svc.control", CAP_SVC_CONTROL},
-    {"pci.config", CAP_PCI_CONFIG},
-    {"rtc.efi", CAP_RTC_EFI},
-    {"inventory.device", CAP_INVENTORY_DEVICE},
-    {"inventory.storage", CAP_INVENTORY_STORAGE},
-    {"keyring.register", CAP_KEYRING_REGISTER},
-    {"keyring.admin", CAP_KEYRING_ADMIN},
-    {"fs.inspect", CAP_FS_INSPECT},
-    {"acpi.opregion", CAP_ACPI_OPREGION},
-};
-
 int capability_kind_from_name(const uint8_t* name, uint32_t name_len, capability_kind_t* out_kind) {
     if (!name || name_len == 0 || !out_kind) {
         return -1;
     }
-    for (uint32_t i = 0; i < sizeof(k_capability_names) / sizeof(k_capability_names[0]); ++i) {
-        if (str_eq_bytes(name, name_len, k_capability_names[i].name)) {
-            *out_kind = k_capability_names[i].kind;
-            return 0;
-        }
+    /* The one table of manifest names (wasmos_cap_names.h); the match is
+     * exact, so a prefix or a differently-cased name is unrecognised. */
+    const int32_t kind = wasmos_cap_kind_from_name((const char*)name, name_len);
+    if (kind < 0) {
+        return -1;
     }
-    return -1;
+    *out_kind = (capability_kind_t)kind;
+    return 0;
 }
 
 /* Grants one capability named by an unterminated byte string, creating the
@@ -316,6 +292,18 @@ int capability_manifest_name_check(const uint8_t* name, uint32_t name_len, uint3
         return CAPABILITY_GRANT_UNKNOWN;
     }
     return capability_manifest_grant_check(kind, image_trust, requester_mask);
+}
+
+int capability_manifest_name_limit_check(const uint8_t* name, uint32_t name_len, uint32_t limit) {
+    static const char basic[] = "ipc.basic";
+    if (name_len == sizeof(basic) - 1u && memcmp(name, basic, name_len) == 0) {
+        return CAPABILITY_GRANT_OK;
+    }
+    capability_kind_t kind;
+    if (capability_kind_from_name(name, name_len, &kind) != 0) {
+        return CAPABILITY_GRANT_UNKNOWN;
+    }
+    return (limit & kind_to_mask(kind)) != 0u ? CAPABILITY_GRANT_OK : CAPABILITY_GRANT_OVER_LIMIT;
 }
 
 /* 1 once the context has received at least one grant (or is the kernel context),

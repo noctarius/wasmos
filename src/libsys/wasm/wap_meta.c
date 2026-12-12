@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cbor.h"
+#include "wasmos_cap_names.h"
 
 /* TinyCBOR validates before subset_walk sees the input, recursing once per
  * nested container up to CBOR_PARSER_MAX_RECURSIONS (1024 by default). The build
@@ -19,6 +20,77 @@ _Static_assert(WASMOS_CBOR_MAX_DEPTH + 1u == 9u,
                "CBOR_PARSER_MAX_RECURSIONS tracks WASMOS_CBOR_MAX_DEPTH");
 
 /* ---- header and assets ------------------------------------------------------------ */
+
+int32_t wasmos_wap_cap_mask(const uint8_t* head, uint32_t len, uint32_t* out_mask,
+                            uint32_t* needed) {
+    wasmos_wap_info_t info;
+    wasmos_app_header_t hdr;
+    if (!out_mask) {
+        return WASMOS_ERR_PACKAGE_BAD_HEADER;
+    }
+    if (head && len < sizeof(hdr)) {
+        if (needed) {
+            *needed = sizeof(hdr);
+        }
+        return WASMOS_ERR_PACKAGE_SHORT;
+    }
+    const int32_t rc = wasmos_wap_read_header(head, len, &info);
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+    memcpy(&hdr, head, sizeof(hdr));
+    if (hdr.dep_count > WASMOS_APP_MAX_DEPS || hdr.cap_count > WASMOS_APP_MAX_CAP_RECORDS ||
+        hdr.name_len > WASMOS_APP_MAX_HEAD_NAME || hdr.entry_len > WASMOS_APP_MAX_HEAD_NAME) {
+        return WASMOS_ERR_PACKAGE_BAD_CAPS;
+    }
+    /* Walk to the records' end, asking for more bytes whenever the next fixed
+     * part or name is not there yet. Every count and length is bounded above,
+     * so the offset cannot wrap. */
+    uint32_t at = sizeof(hdr) + hdr.name_len + hdr.entry_len;
+    uint32_t mask = 0u;
+    for (uint32_t i = 0; i < hdr.dep_count; ++i) {
+        wasmos_app_dep_record_t dep;
+        if (len < at + sizeof(dep)) {
+            goto short_read;
+        }
+        memcpy(&dep, head + at, sizeof(dep));
+        at += sizeof(dep) + dep.name_len;
+    }
+    for (uint32_t i = 0; i < hdr.cap_count; ++i) {
+        wasmos_cap_request_t cap;
+        if (len < at + sizeof(cap)) {
+            goto short_read;
+        }
+        memcpy(&cap, head + at, sizeof(cap));
+        if (cap.name_len == 0u || cap.name_len > WASMOS_APP_MAX_HEAD_NAME) {
+            return WASMOS_ERR_PACKAGE_BAD_CAPS;
+        }
+        at += sizeof(cap);
+        if (len < at + cap.name_len) {
+            at += cap.name_len;
+            goto short_read;
+        }
+        const char* name = (const char*)(head + at);
+        at += cap.name_len;
+        static const char basic[] = "ipc.basic";
+        if (cap.name_len == sizeof(basic) - 1u && memcmp(name, basic, cap.name_len) == 0) {
+            continue;
+        }
+        const int32_t kind = wasmos_cap_kind_from_name(name, cap.name_len);
+        if (kind < 0) {
+            return WASMOS_ERR_PACKAGE_BAD_CAPS;
+        }
+        mask |= 1u << (uint32_t)kind;
+    }
+    *out_mask = mask;
+    return WASMOS_ERR_NONE;
+short_read:
+    /* Past the record cut short, and room for the ones after it. */
+    if (needed) {
+        *needed = at + WASMOS_APP_CAPS_READ_SLACK;
+    }
+    return WASMOS_ERR_PACKAGE_SHORT;
+}
 
 int32_t wasmos_wap_read_header(const uint8_t* head, uint32_t len, wasmos_wap_info_t* out) {
     wasmos_app_header_t hdr;

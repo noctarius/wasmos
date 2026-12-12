@@ -44,7 +44,7 @@ type Promise struct{ storage [1]uint32 }
 type Coroutine struct{ storage [14]uint32 }
 type Continuation struct{ storage [15]uint32 }
 type FutureGroup struct{ storage [14]uint32 }
-type EventLoop struct{ storage [152]uint32 }
+type EventLoop struct{ storage [161]uint32 }
 type IPCFuture struct{ storage [20]uint32 }
 type FSRequest struct{ storage [20]uint32 }
 type FSOperation struct{ storage [24]uint32 }
@@ -183,6 +183,10 @@ func wasmEventLoopPoll(*EventLoop, int32) int32
 //go:extern wasmos_sys_wasm_event_loop_drain
 //go:linkname wasmEventLoopDrain wasmos_sys_wasm_event_loop_drain
 func wasmEventLoopDrain(*EventLoop, int32) int32
+
+//go:extern wasmos_sys_wasm_event_loop_add_endpoint
+//go:linkname wasmEventLoopAddEndpoint wasmos_sys_wasm_event_loop_add_endpoint
+func wasmEventLoopAddEndpoint(*EventLoop, int32) int32
 
 //go:extern wasmos_sys_wasm_ipc_future_init
 //go:linkname wasmIPCFutureInit wasmos_sys_wasm_ipc_future_init
@@ -584,6 +588,20 @@ func (loop *EventLoop) Drain(budget int32) int32 {
 		return 0
 	}
 	return wasmEventLoopDrain(loop, budget)
+}
+
+// AddEndpoint makes the loop take messages from endpoint as well: it joins the
+// loop's select set, Poll parks until any of the loop's endpoints has a
+// message, and a handler tells them apart by the message's destination. At
+// most seven besides the receiver (a select set watches eight). Returns 0, or
+// WASMOS_INVAL, WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add
+// failure; a nil loop is WASMOS_INVAL (-1, the transport value: this package
+// cannot name the generated constants yet, #577).
+func (loop *EventLoop) AddEndpoint(endpoint int32) int32 {
+	if loop == nil {
+		return -1
+	}
+	return wasmEventLoopAddEndpoint(loop, endpoint)
 }
 
 // Init connects this caller-owned operation to a reply-status callback. The

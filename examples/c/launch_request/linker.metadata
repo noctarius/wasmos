@@ -1,0 +1,17 @@
+version = 1
+
+[package]
+name = "launch-request"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 4
+heap_pages = 4
+
+# Nothing beyond ipc.basic: the workbench must ask the user before it starts a
+# privileged package for this process.
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

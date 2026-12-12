@@ -10,12 +10,12 @@
  * directory's entries with an icon, a kind derived from the name and the
  * size, which arrives after the listing (one STAT per file, while nothing
  * else needs the filesystem). Activating (double-clicking) a folder opens it,
- * activating a `.wap` package starts it detached, and activating any other
- * file shows its kind and size. -v also writes the status line to the console as
- * "explorer: <path>: <status>" once the frame showing it has been presented;
- * without it explorer produces no console output.
- * The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once the window
- * is closed, 1 if the endpoints or the UI could not be created.
+ * activating a `.wap` package starts it detached, activating a sound file
+ * (.wav, .ogg, .mp3, .flac, .mid) starts the media player on it, and
+ * activating any other file shows its kind and size. -v also writes the status line to the console
+ * as "explorer: <path>: <status>" once the frame showing it has been presented; without it explorer
+ * produces no console output. The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once
+ * the window is closed, 1 if the endpoints or the UI could not be created.
  *
  * Event model. explorer never blocks on a reply. It runs on the window's own
  * event loop (ui_loop): the compositor's events, libui's own replies, and the
@@ -236,6 +236,8 @@ static int32_t g_stat_queued = 0;
 static char g_stat_queued_path[EXPLORER_PATH_MAX];
 static int32_t g_spawn_queued = 0;
 static char g_spawn_queued_path[EXPLORER_PATH_MAX];
+/* The argument of the queued spawn ("" for none). */
+static char g_spawn_queued_arg[EXPLORER_PATH_MAX];
 /* Set when a listing could not be stored whole; it then fails rather than
  * showing a truncated one. */
 static int32_t g_stream_failed = 0;
@@ -1127,12 +1129,17 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
 
 /* --- Spawning ------------------------------------------------------------ */
 
-/* Start the package at `path` detached: the process manager answers once the
- * process exists, reaps it when it exits, and nobody waits for it. The fs
- * session must be idle (see g_spawn_queued). */
-static void explorer_spawn_now(const char* path) {
+/* The media player, which sound files open in. */
+#define EXPLORER_PLAYER "/boot/system/utils/player.wap"
+
+/* Start the package at `path` detached, with `arg` ("" for none) as its
+ * command argument text: the process manager answers once the process
+ * exists, reaps it when it exits, and nobody waits for it. The fs session
+ * must be idle (see g_spawn_queued). */
+static void explorer_spawn_now(const char* path, const char* arg) {
     char line[EXPLORER_PATH_MAX + 32];
     size_t len = strlen(path);
+    const size_t arg_len = strlen(arg);
     int32_t rc;
     /* PROC_IPC_SPAWN_PATH takes the buffer id and the path length packed into
      * arg1 as (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path
@@ -1142,13 +1149,21 @@ static void explorer_spawn_now(const char* path) {
         explorer_set_statusf_error("Cannot start", path, WASMOS_ERR_FS_PATH_TOO_LONG);
         return;
     }
-    g_spawn_buffer = wasmos_xfer_buffer_acquire((int32_t)len + 1);
+    /* The argument text follows the path's NUL (abi/opcodes.yaml,
+     * PROC_IPC_SPAWN_PATH).
+     * TODO(#537): the child splits it at whitespace with no quoting
+     * (wasmos_startup_argv), so a path with a space arrives as several
+     * arguments. */
+    g_spawn_buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len + 1));
     if (g_spawn_buffer < 0) {
         explorer_set_statusf_error("Cannot start", path, g_spawn_buffer);
         g_spawn_buffer = -1;
         return;
     }
-    rc = wasmos_xfer_buffer_write(g_spawn_buffer, path, (int32_t)len, 0);
+    rc = wasmos_xfer_buffer_write(g_spawn_buffer, path, (int32_t)len + 1, 0);
+    if (rc == 0 && arg_len > 0) {
+        rc = wasmos_xfer_buffer_write(g_spawn_buffer, arg, (int32_t)arg_len, (int32_t)len + 1);
+    }
     if (rc == 0) {
         rc = wasmos_ipc_send(g_proc_endpoint,
                              g_ctx.event_endpoint,
@@ -1156,7 +1171,7 @@ static void explorer_spawn_now(const char* path) {
                              g_spawn_request_id,
                              (int32_t)PROC_SPAWN_PATH_FLAG_DETACH,
                              (int32_t)(((uint32_t)g_spawn_buffer << 12) | (uint32_t)len),
-                             0,
+                             (int32_t)arg_len,
                              0);
     }
     if (rc != 0) {
@@ -1172,8 +1187,9 @@ static void explorer_spawn_now(const char* path) {
     ui_mark_dirty(&g_ctx);
 }
 
-/* Start the package at `path` now, or once the fs request in flight is done. */
-static void explorer_spawn(const char* path) {
+/* Start the package at `path` with `arg` now, or once the fs request in
+ * flight is done. */
+static void explorer_spawn(const char* path, const char* arg) {
     char line[EXPLORER_PATH_MAX + 32];
     if (g_spawn_inflight_id != 0 || g_spawn_queued) {
         snprintf(line, sizeof(line), "Still starting %s ...", g_spawn_name);
@@ -1182,11 +1198,12 @@ static void explorer_spawn(const char* path) {
     }
     if (g_step != STEP_IDLE) {
         str_copy(g_spawn_queued_path, sizeof(g_spawn_queued_path), path);
+        str_copy(g_spawn_queued_arg, sizeof(g_spawn_queued_arg), arg);
         str_copy(g_spawn_name, sizeof(g_spawn_name), strrchr(path, '/') + 1);
         g_spawn_queued = 1;
         return;
     }
-    explorer_spawn_now(path);
+    explorer_spawn_now(path, arg);
 }
 
 static void explorer_proc_on_message(const wasmos_ipc_message_t* msg) {
@@ -1211,6 +1228,19 @@ static void explorer_proc_on_message(const wasmos_ipc_message_t* msg) {
 
 /* --- UI actions ---------------------------------------------------------- */
 
+/* A file the media player plays, by its name.
+ * TODO: the player declares these as its documents in its app manifest
+ * (src/utils/player/linker.metadata, [[app.document]]); the association
+ * comes from there once something serves that lookup. */
+static int explorer_is_sound(const char* name) {
+    static const char* const k_suffixes[] = {".wav", ".ogg", ".mp3", ".flac", ".mid", ".midi"};
+    for (size_t i = 0; i < sizeof(k_suffixes) / sizeof(k_suffixes[0]); ++i) {
+        if (explorer_ends_with_nocase(name, k_suffixes[i]))
+            return 1;
+    }
+    return 0;
+}
+
 static void explorer_activate(int32_t index) {
     char path[EXPLORER_PATH_MAX];
     const explorer_entry_t* entry;
@@ -1226,7 +1256,9 @@ static void explorer_activate(int32_t index) {
     if (entry->is_dir) {
         explorer_navigate(path);
     } else if (explorer_ends_with(entry->name, ".wap")) {
-        explorer_spawn(path);
+        explorer_spawn(path, "");
+    } else if (explorer_is_sound(entry->name)) {
+        explorer_spawn(EXPLORER_PLAYER, path);
     } else if (entry->size_known) {
         char line[EXPLORER_PATH_MAX + 64];
         char size[24];
@@ -1552,8 +1584,10 @@ static void explorer_run_queued(void) {
     }
     if (g_spawn_queued && g_spawn_inflight_id == 0) {
         g_spawn_queued = 0;
+        char arg[EXPLORER_PATH_MAX];
         str_copy(path, sizeof(path), g_spawn_queued_path);
-        explorer_spawn_now(path);
+        str_copy(arg, sizeof(arg), g_spawn_queued_arg);
+        explorer_spawn_now(path, arg);
     }
     if (g_nav_queued && g_spawn_inflight_id == 0 && !g_spawn_queued) {
         g_nav_queued = 0;

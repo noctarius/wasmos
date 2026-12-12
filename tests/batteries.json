@@ -190,6 +190,8 @@
         "test_libui_click.py",
         "test_workbench_title.py",
         "test_surface_attach.py",
+        "test_window_parent.py",
+        "test_filechooser.py",
         "test_vt_cli_lockup.py",
         "test_vt_framebuffer_ownership.py",
         "test_vt_mode_regrid.py",
@@ -232,6 +234,7 @@
       "files": [
         "test_audio_decoders.py",
         "test_audio_playback.py",
+        "test_player.py",
         "test_midi_playback.py"
       ]
     },

@@ -108,7 +108,8 @@ typedef enum {
     UI_COMPONENT_MENU_BAR = 11,
     UI_COMPONENT_MENU_ITEM = 12,
     UI_COMPONENT_BREADCRUMB = 13,
-    UI_COMPONENT_CANVAS = 14
+    UI_COMPONENT_CANVAS = 14,
+    UI_COMPONENT_SLIDER = 15
 } ui_component_type_t;
 
 /* Axis-aligned rectangle in pixels. Coordinates are relative to the window the
@@ -157,6 +158,13 @@ typedef void (*ui_canvas_key_cb_t)(struct ui_context* ctx, int32_t component_id,
  * up). Runs inside event dispatch, like a click callback. */
 typedef void (*ui_canvas_wheel_cb_t)(struct ui_context* ctx, int32_t component_id, int32_t notches,
                                      void* user);
+/* SLIDER change callback (libui_slider.h): the value the user set, 0..max.
+ * `final` is 0 while the pointer is still dragging and 1 when the change is
+ * complete (the button came up, or a key stepped it), so an application can
+ * follow the knob live and act once at the end. Runs inside event dispatch,
+ * like a click callback. */
+typedef void (*ui_slider_cb_t)(struct ui_context* ctx, int32_t component_id, int32_t value,
+                               int32_t final, void* user);
 
 /* Pure base component. All type-specific state lives in component_data.
  * This keeps the core struct small and stable across added widget kinds. */
@@ -230,6 +238,12 @@ typedef struct {
      * active scroll target. `dy` is thumb travel, not content travel — convert
      * with ui_scroll_drag_delta(). */
     void (*handle_scroll_drag)(struct ui_context* ctx, ui_component_t* c, int32_t dy);
+    /* The pointer moved to (x, y), window coordinates, with the left button
+     * still down after a press on this component (its kind's finder:
+     * ui_find_draggable_at). A kind with this op captures the pointer from
+     * press to release: handle_pointer_press starts the drag and
+     * handle_pointer_release ends it, wherever the pointer then is. */
+    void (*handle_pointer_drag)(struct ui_context* ctx, ui_component_t* c, int32_t x, int32_t y);
 
     /* Optional: for hit-testing popups/overlays owned by the component.
      * (x, y) are in the coordinates of the window the core is walking, so a
@@ -246,7 +260,7 @@ typedef struct {
 
 /* Indexed by ui_component_type_t; filled by ui_init_component_ops(), which is
  * defined once the component headers below have been included. */
-static ui_component_ops_t ui_component_ops[UI_COMPONENT_CANVAS + 1];
+static ui_component_ops_t ui_component_ops[UI_COMPONENT_SLIDER + 1];
 
 /* Prototype so it can be called from ui_open / ui_open_menu_bar (defined after the component
  * includes). */
@@ -468,6 +482,21 @@ typedef struct {
     void* user;
 } ui_canvas_data_t;
 
+/* A SLIDER: a value in 0..max set by dragging its knob or with the arrow keys
+ * (libui_slider.h). `step` is the keyboard step (0: max / 20, at least 1). A
+ * zero color takes the default. */
+typedef struct {
+    int32_t value;
+    int32_t max;
+    int32_t step;
+    int32_t dragging; /* 1 between a press on the slider and the release */
+    ui_slider_cb_t on_change;
+    void* user;
+    uint32_t track_color;
+    uint32_t fill_color;
+    uint32_t knob_color;
+} ui_slider_data_t;
+
 /* One rendered text run: the coverage mask and metrics the font service
  * produced for a UTF-8 string at one font handle. Runs live in the context's
  * run cache (libui_text.h): a hash chain for lookup, and either the fetch queue
@@ -643,6 +672,7 @@ typedef struct ui_context {
     int32_t default_focus_id;
     uint32_t key_flags;                 /* UI_KEY_FLAG_* of the GFX_EVENT_KEY being dispatched */
     int32_t active_scroll_component_id; /* scroll target for the current drag, 0 when none */
+    int32_t drag_component_id; /* the component that captured the pointer (SLIDER), 0 when none */
     int32_t font_endpoint;
     /* The window's own font, opened by ui_open(): FONT_ID_ROBOTO at font_px.
      * Text in no other face (ui_component_face) is drawn in it. */
@@ -673,7 +703,8 @@ typedef struct ui_context {
     wasmos_sys_svc_watch_t gfx_watch;
     wasmos_sys_svc_watch_t font_watch;
     ui_open_step_t open_step;
-    int32_t open_menu_bar; /* ui_open_menu_bar: the menu-bar steps apply */
+    int32_t open_menu_bar;      /* ui_open_menu_bar: the menu-bar steps apply */
+    uint32_t open_window_flags; /* ui_open_with_flags: GFX_WINDOW_FLAG_* set at creation */
     ui_ready_cb_t on_ready;
     void* on_ready_user;
     /* Optional hook for WASMOS_IPC_HANGUP messages naming an endpoint that is
@@ -713,6 +744,9 @@ typedef struct ui_context {
     void (*svg_free)(struct ui_context* ctx);
     int32_t text_misses;      /* runs the frame being rendered could not draw */
     uint32_t text_hold_since; /* sched tick a frame was first held for text, 0 if none */
+    /* The loop's poll_timeout_ms the app had set when a frame began to be held
+     * for text (its own clock); restored when the hold ends. */
+    int32_t app_poll_timeout_ms;
 
     int32_t next_component_id;  /* id handed to the next allocated component */
     ui_component_t* components; /* pool; reallocation invalidates every element pointer */
@@ -1305,6 +1339,12 @@ static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t 
         c->padding_px = 0;
         c->gap_px = 0;
         break;
+    case UI_COMPONENT_SLIDER:
+        UI_ALLOC_DATA(ui_slider_data_t);
+        c->border_px = 0;
+        c->padding_px = 0;
+        c->gap_px = 0;
+        break;
     case UI_COMPONENT_SCROLL_VIEW:
         UI_ALLOC_DATA(ui_scroll_view_data_t);
         break;
@@ -1415,6 +1455,10 @@ static inline int32_t ui_component_create_menu_item(ui_context_t* ctx) {
 /* A CANVAS, whose content the application paints (ui_component_set_canvas). */
 static inline int32_t ui_component_create_canvas(ui_context_t* ctx) {
     return ui_component_alloc(ctx, UI_COMPONENT_CANVAS);
+}
+/* A SLIDER over 0..0 until ui_slider_set_range gives it a range. */
+static inline int32_t ui_component_create_slider(ui_context_t* ctx) {
+    return ui_component_alloc(ctx, UI_COMPONENT_SLIDER);
 }
 
 /* Set the label of a text-bearing component (LABEL, BUTTON, TEXT_INPUT,
@@ -1736,6 +1780,30 @@ static inline int32_t ui_component_tree_append(ui_context_t* ctx, int32_t id, co
  * kinds (including MENU_ITEM, whose entries are child components) and unknown
  * ids are ignored. A TREE_VIEW's depth array is not cleared — stale depths are
  * overwritten as rows are appended again. */
+/* Select row `index` of a LIST_VIEW or TREE_VIEW from code (no callback
+ * fires) and scroll the least that shows it whole, against the bounds of the
+ * last layout. -1 clears the selection where the style keeps none
+ * (keep_unselected; the next layout selects row 0 otherwise). Returns 0, or -1
+ * for another kind, an unknown id or an index outside the rows. */
+static inline int32_t ui_component_list_select(ui_context_t* ctx, int32_t id, int32_t index) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    ui_rows_ref_t r;
+    if (!c || ui_rows_ref(c, &r) != 0 || index < -1 || index >= r.list->count)
+        return -1;
+    r.list->selected = index;
+    if (index >= 0) {
+        const int32_t row_h = ui_rows_row_h(r.style);
+        const int32_t viewport_h = c->bounds.h - (c->padding_px * 2) - ui_rows_header_h(&r);
+        const int32_t top = index * row_h;
+        if (top < *r.scroll_y)
+            *r.scroll_y = top;
+        else if (viewport_h > 0 && top + row_h > *r.scroll_y + viewport_h)
+            *r.scroll_y = top + row_h - viewport_h;
+    }
+    ui_mark_dirty(ctx);
+    return 0;
+}
+
 static inline void ui_component_collection_clear(ui_context_t* ctx, int32_t id) {
     ui_component_t* c = ui_component_by_id(ctx, id);
     ui_list_data_t* ld = NULL;
@@ -1906,6 +1974,31 @@ static inline int32_t ui_component_text_len(const ui_component_t* c) {
     /* For components that use ui_text_data_t as (or starting as) their data. */
     ui_text_data_t* td = (ui_text_data_t*)c->component_data;
     return td->text_len;
+}
+
+/* The text of a TEXT_INPUT or LABEL ("" when it has none), or NULL for
+ * another kind or an unknown id. The string belongs to the component and is
+ * valid until its text next changes. */
+static inline const char* ui_component_get_text(ui_context_t* ctx, int32_t id) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || !c->component_data ||
+        (c->type != UI_COMPONENT_TEXT_INPUT && c->type != UI_COMPONENT_LABEL))
+        return NULL;
+    const ui_text_data_t* td = (const ui_text_data_t*)c->component_data;
+    return td->text ? td->text : "";
+}
+
+/* Install a TEXT_INPUT's submit action, fired by Enter (libui_text_input.h).
+ * Unlike ui_component_set_button_action this leaves the field unclickable, so
+ * a click only focuses it. Returns 0, or -1 for another kind. */
+static inline int32_t ui_component_set_submit_action(ui_context_t* ctx, int32_t id,
+                                                     ui_button_click_cb_t cb, void* user) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_TEXT_INPUT)
+        return -1;
+    c->on_click = cb;
+    c->on_click_user = user;
+    return 0;
 }
 
 /* --- Requests ------------------------------------------------------------- */
@@ -2332,6 +2425,17 @@ static inline void ui_on_window_flags(void* user, const wasmos_ipc_message_t* re
         ui_open_fail(ctx, rc);
 }
 
+static inline void ui_on_open_flags(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    const int32_t status = ui_gfx_status(reply);
+    if (status != WASMOS_ERR_NONE) {
+        ui_open_fail(ctx, status);
+        return;
+    }
+    ctx->open_step = UI_OPEN_SURFACE;
+    ui_surface_start(ctx, ctx->surface_w, ctx->surface_h);
+}
+
 static inline void ui_on_window_create(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
     const int32_t status = ui_gfx_status(reply);
@@ -2340,6 +2444,20 @@ static inline void ui_on_window_create(void* user, const wasmos_ipc_message_t* r
         return;
     }
     ctx->window_id = reply->arg1;
+    if (!ctx->open_menu_bar && ctx->open_window_flags != 0) {
+        /* Before the first present, so an INVISIBLE window is never seen. */
+        ctx->open_step = UI_OPEN_FLAGS;
+        const int32_t rc = ui_gfx_request(ctx,
+                                          GFX_IPC_SET_WINDOW_FLAGS,
+                                          ctx->window_id,
+                                          (int32_t)ctx->open_window_flags,
+                                          0,
+                                          0,
+                                          ui_on_open_flags);
+        if (rc != 0)
+            ui_open_fail(ctx, rc);
+        return;
+    }
     if (ctx->open_menu_bar) {
         /* The bar is pinned to the top-left and is not itself a manageable
          * window. */
@@ -2507,6 +2625,49 @@ static inline int32_t ui_window_set_title(ui_context_t* ctx, const char* title) 
     return WASMOS_ERR_NONE;
 }
 
+/* --- Window requests ---------------------------------------------------------- */
+
+static inline void ui_on_window_request(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    (void)reply;
+}
+
+/* Send a request about the open window to the compositor; the compositor
+ * handles one endpoint's requests in order, so several sent in a row apply in
+ * that order. Returns 0, WASMOS_ERR_GFX_INVALID before the window exists, or
+ * WASMOS_ERR_GFX_NO_REPLY when it could not be sent. The answer is not
+ * reported: these only fail for a window that is gone. */
+static inline int32_t ui_window_request(ui_context_t* ctx, int32_t opcode, int32_t arg1) {
+    if (!ctx || ctx->window_id <= 0 || ctx->gfx_endpoint < 0)
+        return WASMOS_ERR_GFX_INVALID;
+    return ui_gfx_request(ctx, opcode, ctx->window_id, arg1, 0, 0, ui_on_window_request);
+}
+
+/* Replace the window's GFX_WINDOW_FLAG_* flags (INVISIBLE hides it). */
+static inline int32_t ui_window_set_flags(ui_context_t* ctx, uint32_t flags) {
+    return ui_window_request(ctx, GFX_IPC_SET_WINDOW_FLAGS, (int32_t)flags);
+}
+
+/* Make the window transient for compositor window `parent_window_id` (0
+ * clears): centred over it, kept above it, and taking its focus while visible
+ * (GFX_IPC_SET_WINDOW_PARENT). Another process's window must have allowed this
+ * process (ui_window_allow_transient). */
+static inline int32_t ui_window_set_parent(ui_context_t* ctx, int32_t parent_window_id) {
+    return ui_window_request(ctx, GFX_IPC_SET_WINDOW_PARENT, parent_window_id);
+}
+
+/* Let the process owning `endpoint` make its windows transient for this one
+ * (GFX_IPC_ALLOW_TRANSIENT; 0 withdraws): what an app grants a dialog
+ * service before it asks it for a dialog. */
+static inline int32_t ui_window_allow_transient(ui_context_t* ctx, int32_t endpoint) {
+    return ui_window_request(ctx, GFX_IPC_ALLOW_TRANSIENT, endpoint);
+}
+
+/* Raise the window and give it the keyboard. */
+static inline int32_t ui_window_focus(ui_context_t* ctx) {
+    return ui_window_request(ctx, GFX_IPC_FOCUS_WINDOW, 0);
+}
+
 /* --- Events ------------------------------------------------------------------ */
 
 static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_message_t* msg);
@@ -2531,10 +2692,11 @@ static inline void ui_on_hangup(void* user, const wasmos_ipc_message_t* msg) {
 /* --- ui_open ------------------------------------------------------------------- */
 
 static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
-                                     int32_t height, int32_t menu_bar, ui_ready_cb_t on_ready,
-                                     void* user) {
+                                     int32_t height, int32_t menu_bar, uint32_t window_flags,
+                                     ui_ready_cb_t on_ready, void* user) {
     memset(ctx, 0, sizeof(*ctx));
     ctx->proc_endpoint = proc_endpoint;
+    ctx->open_window_flags = window_flags;
     ctx->gfx_endpoint = -1;
     ctx->font_endpoint = -1;
     ctx->on_ready = on_ready;
@@ -2604,7 +2766,18 @@ static inline int32_t ui_open(ui_context_t* ctx, int32_t proc_endpoint, int32_t 
                               int32_t height, ui_ready_cb_t on_ready, void* user) {
     if (!ctx || proc_endpoint <= 0 || width <= 0 || height <= 0)
         return -1;
-    return ui_open_common(ctx, proc_endpoint, width, height, 0, on_ready, user);
+    return ui_open_common(ctx, proc_endpoint, width, height, 0, 0, on_ready, user);
+}
+
+/* ui_open() for a window created with GFX_WINDOW_FLAG_* `flags` set before
+ * anything of it is shown: a window opened INVISIBLE (a dialog that waits for
+ * its first request) is never seen until ui_window_set_flags clears it. */
+static inline int32_t ui_open_with_flags(ui_context_t* ctx, int32_t proc_endpoint, int32_t width,
+                                         int32_t height, uint32_t flags, ui_ready_cb_t on_ready,
+                                         void* user) {
+    if (!ctx || proc_endpoint <= 0 || width <= 0 || height <= 0)
+        return -1;
+    return ui_open_common(ctx, proc_endpoint, width, height, 0, flags, on_ready, user);
 }
 
 /* ui_open() for the system menu bar: a window the full display width by 28 px,
@@ -2616,7 +2789,7 @@ static inline int32_t ui_open_menu_bar(ui_context_t* ctx, int32_t proc_endpoint,
                                        ui_ready_cb_t on_ready, void* user) {
     if (!ctx || proc_endpoint <= 0)
         return -1;
-    return ui_open_common(ctx, proc_endpoint, 0, 28, 1, on_ready, user);
+    return ui_open_common(ctx, proc_endpoint, 0, 28, 1, 0, on_ready, user);
 }
 
 /* The window's event loop: register an app's own message handlers on it and
@@ -2734,6 +2907,7 @@ static inline void ui_render_component(ui_context_t* ctx, int32_t id);
 #include "wasmos/libui_menu_item.h"
 #include "wasmos/libui_breadcrumb.h"
 #include "wasmos/libui_canvas.h"
+#include "wasmos/libui_slider.h"
 
 /* Register the vtable implementations owned by the component headers. Called
  * from ui_open / ui_open_menu_bar before any component is created; an unset
@@ -2798,6 +2972,12 @@ static inline void ui_init_component_ops(void) {
 
     ui_component_ops[UI_COMPONENT_CANVAS].render = ui_render_canvas;
     ui_component_ops[UI_COMPONENT_CANVAS].handle_key = ui_canvas_handle_key;
+
+    ui_component_ops[UI_COMPONENT_SLIDER].render = ui_render_slider;
+    ui_component_ops[UI_COMPONENT_SLIDER].handle_key = ui_slider_handle_key;
+    ui_component_ops[UI_COMPONENT_SLIDER].handle_pointer_press = ui_slider_handle_pointer_press;
+    ui_component_ops[UI_COMPONENT_SLIDER].handle_pointer_drag = ui_slider_handle_pointer_drag;
+    ui_component_ops[UI_COMPONENT_SLIDER].handle_pointer_release = ui_slider_handle_pointer_release;
 }
 
 /* Lay out `parent_id`'s children and recurse into theirs. When the parent's
@@ -2992,6 +3172,27 @@ static inline int32_t ui_find_list_view_at(ui_context_t* ctx, int32_t id, int32_
     return -1;
 }
 
+/* The deepest component at (x, y) whose kind captures the pointer (its ops
+ * have handle_pointer_drag: SLIDER), or -1. */
+static inline int32_t ui_find_draggable_at(ui_context_t* ctx, int32_t id, int32_t x, int32_t y) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c)
+        return -1;
+    int32_t child_id = c->first_child_id;
+    while (child_id > 0) {
+        const int32_t hit = ui_find_draggable_at(ctx, child_id, x, y);
+        if (hit > 0)
+            return hit;
+        ui_component_t* child = ui_component_by_id(ctx, child_id);
+        if (!child)
+            break;
+        child_id = child->next_sibling_id;
+    }
+    if (ui_component_ops[c->type].handle_pointer_drag && ui_point_in_bounds(x, y, c->bounds))
+        return c->id;
+    return -1;
+}
+
 /* Move the row hover to the LIST_VIEW / TREE_VIEW under the pointer, or clear
  * it when `inside` is 0 (the pointer left the window's reach). Only views whose
  * style has a hover_bg track it; a change marks the window dirty. */
@@ -3097,13 +3298,21 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
     /* Events arrive as compositor-pushed GFX_IPC_PUSH_EVENT: arg1=event_type,
      * arg2=window_id, arg3=packed payload (decoded by the ui_ptr_evt_* /
      * ui_u16_* helpers per event type). */
-    /* Only the compositor sends to the event endpoint, so the kernel's hangup
-     * there means the compositor ended, and the window with it. */
+    /* A hangup naming the compositor's endpoint means the window went with
+     * it; the endpoint can hear other peers' hangups too (an app's own
+     * requests leave from it). */
     if (msg->type == WASMOS_IPC_HANGUP) {
+        if (ctx->gfx_endpoint >= 0 && msg->arg0 != ctx->gfx_endpoint)
+            return UI_MSG_IGNORED;
         ui_peer_gone(ctx);
         return UI_MSG_CONSUMED;
     }
     if (msg->type != GFX_IPC_PUSH_EVENT)
+        return UI_MSG_IGNORED;
+    /* Only the compositor pushes this window's events. The endpoint can be
+     * known to others (a service may publish it as its own), so an event from
+     * anyone else is not one. */
+    if ((int32_t)msg->source != ctx->gfx_endpoint)
         return UI_MSG_IGNORED;
     if (msg->arg1 == GFX_EVENT_NONE)
         return UI_MSG_CONSUMED;
@@ -3275,7 +3484,30 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
                     ops->handle_pointer_press(ctx, lv, ctx->pointer_x, ctx->pointer_y);
                 }
             }
+
+            /* A kind that captures the pointer hears every move until the
+             * release, wherever the pointer goes. */
+            ui_component_t* dc = ui_component_by_id(
+                ctx, ui_find_draggable_at(ctx, ctx->root_id, ctx->pointer_x, ctx->pointer_y));
+            ctx->drag_component_id = 0;
+            if (dc) {
+                ctx->drag_component_id = dc->id;
+                if (ui_component_ops[dc->type].handle_pointer_press)
+                    ui_component_ops[dc->type].handle_pointer_press(
+                        ctx, dc, ctx->pointer_x, ctx->pointer_y);
+            }
+        } else if (left_now && left_prev && ctx->drag_component_id > 0) {
+            ui_component_t* dc = ui_component_by_id(ctx, ctx->drag_component_id);
+            if (dc && ui_component_ops[dc->type].handle_pointer_drag)
+                ui_component_ops[dc->type].handle_pointer_drag(
+                    ctx, dc, ctx->pointer_x, ctx->pointer_y);
         } else if (!left_now && left_prev) {
+            if (ctx->drag_component_id > 0) {
+                ui_component_t* dc = ui_component_by_id(ctx, ctx->drag_component_id);
+                ctx->drag_component_id = 0;
+                if (dc && ui_component_ops[dc->type].handle_pointer_release)
+                    ui_component_ops[dc->type].handle_pointer_release(ctx, dc);
+            }
             const int32_t hit_id =
                 ui_find_clickable_at(ctx, ctx->root_id, ctx->pointer_x, ctx->pointer_y);
             ui_component_t* hit = ui_component_by_id(ctx, hit_id);
@@ -3404,6 +3636,19 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         return UI_MSG_CONSUMED;
     }
 
+    if (msg->arg1 == GFX_EVENT_FOCUS_LOST && (int32_t)msg->arg2 == ctx->window_id) {
+        /* No pointer event follows the pointer out of the window, so a
+         * release there never arrives: a drag the window loses the focus in
+         * ends here, with its last value, and the button counts as up. */
+        if (ctx->drag_component_id > 0) {
+            ui_component_t* dc = ui_component_by_id(ctx, ctx->drag_component_id);
+            ctx->drag_component_id = 0;
+            if (dc && ui_component_ops[dc->type].handle_pointer_release)
+                ui_component_ops[dc->type].handle_pointer_release(ctx, dc);
+        }
+        ctx->pointer_buttons &= ~1u;
+        return UI_MSG_CONSUMED;
+    }
     if (msg->arg1 == GFX_EVENT_FOCUS_GAINED || msg->arg1 == GFX_EVENT_FOCUS_LOST) {
         return UI_MSG_CONSUMED;
     }
@@ -3457,7 +3702,9 @@ static inline void ui_on_present(void* user, const wasmos_ipc_message_t* reply) 
  * up to UI_TEXT_HOLD_TICKS, so a window does not flash its labels in: the
  * missing runs are being fetched, each arrival marks the window dirty, and the
  * loop wakes at least every 20 ms (poll_timeout_ms) to check the deadline.
- * After it, the frame is presented with what it has. Returns 0, or -1 when the
+ * After it, the frame is presented with what it has. An app's own clock on
+ * the loop (poll_timeout_ms and on_timeout, libsys.h) stays as the app set
+ * it: the hold only shortens the wait while it lasts, and restores it. Returns 0, or -1 when the
  * present could not be sent. */
 static inline int32_t ui_loop_drain(ui_context_t* ctx) {
     if (!ctx)
@@ -3481,15 +3728,23 @@ static inline int32_t ui_loop_drain(ui_context_t* ctx) {
     ui_render_component(ctx, root->id);
     if (ctx->text_misses > 0) {
         const uint32_t now = (uint32_t)wasmos_sched_ticks();
-        if (ctx->text_hold_since == 0)
+        if (ctx->text_hold_since == 0) {
             ctx->text_hold_since = now ? now : 1u;
+            ctx->app_poll_timeout_ms = ctx->loop.poll_timeout_ms;
+        }
         if (now - ctx->text_hold_since < (uint32_t)UI_TEXT_HOLD_TICKS) {
-            ctx->loop.poll_timeout_ms = 20;
+            /* Wake often enough to see the deadline, and no later than the
+             * app's own clock would. */
+            const int32_t app = ctx->app_poll_timeout_ms;
+            ctx->loop.poll_timeout_ms = (app > 0 && app < 20) ? app : 20;
             return 0;
         }
     }
-    ctx->text_hold_since = 0;
-    ctx->loop.poll_timeout_ms = 0;
+    if (ctx->text_hold_since != 0) {
+        /* The hold is over: the loop's clock is the app's again. */
+        ctx->loop.poll_timeout_ms = ctx->app_poll_timeout_ms;
+        ctx->text_hold_since = 0;
+    }
 
     /* No write-back before the present: xfer_buffer_map places the surface's own
      * frames in this app's linear memory, so the pixels just rendered ARE what

@@ -590,6 +590,7 @@ domains:
       - { name: BAD_VOLUME,   description: "a volume is outside 0..65536 (Q16)" }
       - { name: NO_MEMORY,    description: "the service has no memory left for the song" }
       - { name: NO_AUDIO,     description: "the audio service is missing or refused the song's stream" }
+      - { name: BAD_POSITION, description: "a seek position is negative" }
 
   audio_codec:
     id: 31
@@ -616,8 +617,18 @@ domains:
       - { name: MANIFEST_TOO_LARGE, description: "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)" }
       - { name: MANIFEST_NOT_CBOR,  description: "the app.manifest asset's format is not CBOR" }
 
-  ui:
+  filechooser:
     id: 33
+    description: "file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)"
+    codes:
+      - { name: CANCELLED,   description: "the user closed the dialog without choosing" }
+      - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it" }
+      - { name: NO_ROOM,     description: "the chosen paths do not fit the request's result region" }
+      - { name: NO_WINDOW,   description: "the chooser could not open its window (no compositor or font service)" }
+      - { name: BUSY,        description: "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)" }
+
+  ui:
+    id: 34
     description: "libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md)"
     codes:
       - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }

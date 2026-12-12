@@ -72,6 +72,7 @@ extern fn libui_zig_create_panel(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_create_label(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_create_button(ctx: *anyopaque) callconv(.c) i32;
 extern fn libui_zig_create_menu_bar(ctx: *anyopaque) callconv(.c) i32;
+extern fn libui_zig_create_row(ctx: *anyopaque) callconv(.c) i32;
 
 extern fn libui_zig_append_child(ctx: *anyopaque, parent_id: i32, child_id: i32) callconv(.c) void;
 extern fn libui_zig_set_text(ctx: *anyopaque, id: i32, text: [*:0]const u8) callconv(.c) void;
@@ -85,6 +86,27 @@ extern fn libui_zig_set_padding_px(ctx: *anyopaque, id: i32, px: i32) callconv(.
 extern fn libui_zig_set_gap_px(ctx: *anyopaque, id: i32, px: i32) callconv(.c) void;
 extern fn libui_zig_set_border_px(ctx: *anyopaque, id: i32, px: i32) callconv(.c) void;
 extern fn libui_zig_set_clickable(ctx: *anyopaque, id: i32, val: i32) callconv(.c) void;
+extern fn libui_zig_set_radius(ctx: *anyopaque, id: i32, radius: i32) callconv(.c) void;
+extern fn libui_zig_window_id(ctx: *const anyopaque) callconv(.c) i32;
+extern fn libui_zig_presented_frames(ctx: *const anyopaque) callconv(.c) u32;
+extern fn libui_zig_allow_transient(ctx: *anyopaque, endpoint: i32) callconv(.c) i32;
+extern fn libui_zig_set_button_icon(ctx: *anyopaque, id: i32, icon: u32, size_px: i32, hover_bg: u32) callconv(.c) i32;
+
+extern fn libui_zig_create_list_view(ctx: *anyopaque) callconv(.c) i32;
+extern fn libui_zig_list_style_modern(ctx: *anyopaque, id: i32, row_h: i32, keep_unselected: i32) callconv(.c) i32;
+extern fn libui_zig_list_append(ctx: *anyopaque, id: i32, text: [*:0]const u8) callconv(.c) i32;
+extern fn libui_zig_list_set_item(ctx: *anyopaque, id: i32, index: i32, text: [*:0]const u8) callconv(.c) i32;
+extern fn libui_zig_list_clear(ctx: *anyopaque, id: i32) callconv(.c) void;
+extern fn libui_zig_list_select(ctx: *anyopaque, id: i32, index: i32) callconv(.c) i32;
+extern fn libui_zig_set_list_select_action(ctx: *anyopaque, id: i32, cb: ?ListCallback, user: ?*anyopaque) callconv(.c) void;
+extern fn libui_zig_set_list_activate_action(ctx: *anyopaque, id: i32, cb: ?ListCallback, user: ?*anyopaque) callconv(.c) void;
+
+extern fn libui_zig_create_slider(ctx: *anyopaque) callconv(.c) i32;
+extern fn libui_zig_slider_set_range(ctx: *anyopaque, id: i32, max: i32, step: i32) callconv(.c) i32;
+extern fn libui_zig_slider_set_value(ctx: *anyopaque, id: i32, value: i32) callconv(.c) i32;
+extern fn libui_zig_slider_get_value(ctx: *anyopaque, id: i32) callconv(.c) i32;
+extern fn libui_zig_slider_set_action(ctx: *anyopaque, id: i32, cb: ?SliderCallback, user: ?*anyopaque) callconv(.c) i32;
+extern fn libui_zig_slider_set_colors(ctx: *anyopaque, id: i32, track: u32, fill: u32, knob: u32) callconv(.c) i32;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -113,6 +135,30 @@ pub const ServiceBound = *const fn (user: ?*anyopaque, watch: *anyopaque, endpoi
 
 /// A service watch ended on its own with `status` (wasmos_sys_svc_fail_fn).
 pub const ServiceFailed = *const fn (user: ?*anyopaque, watch: *anyopaque, status: i32) callconv(.c) void;
+
+/// A list view's row callback (select: a single click, after the row became
+/// the selection; activate: a double click). `index` is the zero-based row.
+pub const ListCallback = *const fn (ctx: *anyopaque, id: i32, index: i32, user: ?*anyopaque) callconv(.c) void;
+
+/// A slider's change callback: `value` in 0..max; `final` is 0 while the
+/// pointer still drags and 1 when the change is complete (release or a key).
+pub const SliderCallback = *const fn (ctx: *anyopaque, id: i32, value: i32, final: i32, user: ?*anyopaque) callconv(.c) void;
+
+/// Icons of the built-in set (libui_icons.h), for setButtonIcon.
+pub const Icon = struct {
+    pub const FOLDER: u32 = 0xE0D7;
+    pub const FOLDER_OPEN: u32 = 0xE247;
+    pub const PLAY: u32 = 0xE13C;
+    pub const PAUSE: u32 = 0xE12E;
+    pub const STOP: u32 = 0xE167;
+    pub const SKIP_BACK: u32 = 0xE15F;
+    pub const SKIP_FORWARD: u32 = 0xE160;
+    pub const VOLUME: u32 = 0xE1AB;
+    pub const VOLUME_MUTE: u32 = 0xE1AC;
+    pub const FILE_MUSIC: u32 = 0xE55E;
+    pub const PLUS: u32 = 0xE13D;
+    pub const TRASH: u32 = 0xE18E;
+};
 
 /// A rectangle in window pixels (libui's ui_rect_t).
 pub const Rect = extern struct { x: i32, y: i32, w: i32, h: i32 };
@@ -171,6 +217,8 @@ pub const Style = struct {
     gap: i32 = 0,
     border_px: i32 = 0,
     clickable: bool = false,
+    /// Corner radius of the background and border; written when non-zero.
+    radius: i32 = 0,
 };
 
 /// Wraps the opaque C ui_context_t*. The pointer is arena-allocated and lives
@@ -398,6 +446,124 @@ pub const Context = struct {
         return libui_zig_set_default_focus(self.handle, id) == 0;
     }
 
+    /// Set component `id`'s preferred size, 0 included, which `style` cannot
+    /// write: the height in a panel, the WIDTH in a row, where 0 takes the
+    /// room the other children leave.
+    pub fn setPreferredSize(self: *Context, id: i32, size: i32) void {
+        libui_zig_set_preferred_h(self.handle, id, size);
+    }
+
+    /// Set component `id`'s border width, 0 included (`style` writes only a
+    /// non-zero one).
+    pub fn setBorderWidth(self: *Context, id: i32, px: i32) void {
+        libui_zig_set_border_px(self.handle, id, px);
+    }
+
+    /// The compositor's id of the window, 0 until it exists: what a dialog of
+    /// another process is made transient for (the file chooser's
+    /// parent_window).
+    pub fn windowId(self: *const Context) i32 {
+        return libui_zig_window_id(self.handle);
+    }
+
+    /// Let the process owning `endpoint` make its windows transient for this
+    /// one (GFX_IPC_ALLOW_TRANSIENT; 0 withdraws) -- granted to a dialog
+    /// service, such as the file chooser, before asking it for a dialog.
+    /// False before the window exists.
+    pub fn allowTransient(self: *Context, endpoint: i32) bool {
+        return libui_zig_allow_transient(self.handle, endpoint) == 0;
+    }
+
+    /// Frames the compositor accepted. The first one on screen is what gives
+    /// a new window the keyboard.
+    pub fn presentedFrames(self: *const Context) u32 {
+        return libui_zig_presented_frames(self.handle);
+    }
+
+    /// A list of rows (LIST_VIEW): `listAppend` adds rows, `listStyleModern`
+    /// gives it explorer's look, the select and activate callbacks report
+    /// clicks.
+    pub fn createListView(self: *Context) Error!i32 {
+        const id = libui_zig_create_list_view(self.handle);
+        return if (id > 0) id else Error.CreateFailed;
+    }
+
+    /// Explorer's modern row style, rows `row_h` tall (0: default); with
+    /// `keep_unselected` the list may show no selection. False for another kind.
+    pub fn listStyleModern(self: *Context, id: i32, row_h: i32, keep_unselected: bool) bool {
+        return libui_zig_list_style_modern(self.handle, id, row_h, @intFromBool(keep_unselected)) == 0;
+    }
+
+    /// Append a row (libui copies `text`); its index, or null on failure.
+    pub fn listAppend(self: *Context, id: i32, text: [*:0]const u8) ?i32 {
+        const i = libui_zig_list_append(self.handle, id, text);
+        return if (i >= 0) i else null;
+    }
+
+    /// Replace row `index`'s text, keeping selection and scroll.
+    pub fn listSetItem(self: *Context, id: i32, index: i32, text: [*:0]const u8) bool {
+        return libui_zig_list_set_item(self.handle, id, index, text) == 0;
+    }
+
+    pub fn listClear(self: *Context, id: i32) void {
+        libui_zig_list_clear(self.handle, id);
+    }
+
+    /// Select row `index` from code (no callback) and scroll it into view; -1
+    /// clears the selection of a list that keeps none.
+    pub fn listSelect(self: *Context, id: i32, index: i32) bool {
+        return libui_zig_list_select(self.handle, id, index) == 0;
+    }
+
+    pub fn setListSelectAction(self: *Context, id: i32, cb: ?ListCallback, user: ?*anyopaque) void {
+        libui_zig_set_list_select_action(self.handle, id, cb, user);
+    }
+
+    pub fn setListActivateAction(self: *Context, id: i32, cb: ?ListCallback, user: ?*anyopaque) void {
+        libui_zig_set_list_activate_action(self.handle, id, cb, user);
+    }
+
+    /// A horizontal slider over 0..0 until `sliderSetRange`.
+    pub fn createSlider(self: *Context) Error!i32 {
+        const id = libui_zig_create_slider(self.handle);
+        return if (id > 0) id else Error.CreateFailed;
+    }
+
+    /// Range 0..max and keyboard step (0: max / 20).
+    pub fn sliderSetRange(self: *Context, id: i32, max: i32, step: i32) bool {
+        return libui_zig_slider_set_range(self.handle, id, max, step) == 0;
+    }
+
+    /// Move the knob without reporting it; ignored (false) while the user drags.
+    pub fn sliderSetValue(self: *Context, id: i32, value: i32) bool {
+        return libui_zig_slider_set_value(self.handle, id, value) == 0;
+    }
+
+    pub fn sliderValue(self: *Context, id: i32) i32 {
+        return libui_zig_slider_get_value(self.handle, id);
+    }
+
+    pub fn setSliderAction(self: *Context, id: i32, cb: ?SliderCallback, user: ?*anyopaque) bool {
+        return libui_zig_slider_set_action(self.handle, id, cb, user) == 0;
+    }
+
+    /// Track, fill and knob colors; 0 keeps the default (explorer's palette).
+    pub fn sliderSetColors(self: *Context, id: i32, track: u32, fill_color: u32, knob: u32) bool {
+        return libui_zig_slider_set_colors(self.handle, id, track, fill_color, knob) == 0;
+    }
+
+    /// A button's icon (`Icon.*`) at `size_px` and its hover fill (0: none).
+    pub fn setButtonIcon(self: *Context, id: i32, icon: u32, size_px: i32, hover_bg: u32) bool {
+        return libui_zig_set_button_icon(self.handle, id, icon, size_px, hover_bg) == 0;
+    }
+
+    /// A ROW: children side by side at their preferred_h read as a WIDTH, the
+    /// last one taking what is left (libui_row.h).
+    pub fn createLayoutRow(self: *Context) Error!i32 {
+        const id = libui_zig_create_row(self.handle);
+        return if (id > 0) id else Error.CreateFailed;
+    }
+
     /// A menu-bar component uses horizontal layout: children are placed side
     /// by side and their preferred_h is interpreted as preferred WIDTH.
     pub fn createRow(self: *Context) Error!i32 {
@@ -443,5 +609,6 @@ pub const Context = struct {
         if (s.gap != 0) libui_zig_set_gap_px(self.handle, id, s.gap);
         if (s.border_px != 0) libui_zig_set_border_px(self.handle, id, s.border_px);
         if (s.clickable) libui_zig_set_clickable(self.handle, id, 1);
+        if (s.radius != 0) libui_zig_set_radius(self.handle, id, s.radius);
     }
 };

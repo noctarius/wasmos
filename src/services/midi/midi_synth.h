@@ -31,6 +31,15 @@ void midi_song_set_loop(struct midi_song* s, int loop);
 /* Back to the start: every voice stops at once, channels reset. */
 void midi_song_rewind(struct midi_song* s);
 
+/* Continue at song frame `frame`: every voice stops, channels reset, and the
+ * events before `frame` are applied again without their notes -- program,
+ * controller and pitch-bend changes take effect, a note that started earlier
+ * does not sound -- so the song plays on from there as it would have. A
+ * frame at or past the song's length leaves it finished. */
+void midi_song_seek(struct midi_song* s, unsigned long long frame);
+/* The frame of the song's last event: its length without the release of its
+ * last notes. */
+unsigned long long midi_song_length(const struct midi_song* s);
 /* Release every sounding note (they fade by their envelopes). */
 void midi_song_release_notes(struct midi_song* s);
 

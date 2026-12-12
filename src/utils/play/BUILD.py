@@ -13,6 +13,7 @@ def build(b):
             b.root / "src/libc/zig/audio.zig",
             b.root / "src/libc/zig/midi.zig",
             b.root / "src/libaudiocodec/zig/audiocodec.zig",
+            b.root / "src/libc/zig/wav.zig",
             b.root / "src/libaudiocodec/audiocodec.c",
             b.root / "src/libc/zig/driver.zig",
             b.root / "src/libc/zig/ringbuf.zig",

@@ -12,6 +12,7 @@
 //! file; the service copies it before answering, and `result` gives the buffer
 //! back. The service announces a song that played out with MIDI_IPC_END;
 //! `onEnd` (registered on the caller's event loop) settles `endFuture`.
+const std = @import("std");
 const driver = @import("driver.zig");
 const co = @import("coroutine.zig");
 const op = @import("wasmos_opcodes.zig");
@@ -64,6 +65,10 @@ pub const Song = struct {
     end_future: co.Future = .{},
     end_promise: co.Promise = .{},
     end_armed: bool = false,
+    /// From the last POSITION answer: where the song stands and its length,
+    /// in milliseconds.
+    position_ms: u32 = 0,
+    length_ms: u32 = 0,
 
     fn send(self: *Song, msg_type: i32, args: [4]i32) ?*co.Future {
         const loop = co.asyncEventLoop() orelse return null;
@@ -112,19 +117,34 @@ pub const Song = struct {
         return self.send(op.MIDI_IPC_VOLUME_REQ, .{ self.id, @bitCast(volume), 0, 0 });
     }
 
+    /// MIDI_IPC_SEEK_REQ: continue at `ms` milliseconds from the start.
+    pub fn seekStart(self: *Song, ms: u32) ?*co.Future {
+        return self.send(op.MIDI_IPC_SEEK_REQ, .{ self.id, @intCast(@min(ms, @as(u32, std.math.maxInt(i32)))), 0, 0 });
+    }
+
+    /// MIDI_IPC_POSITION_REQ; `result` then fills `position_ms` and `length_ms`.
+    pub fn positionStart(self: *Song) ?*co.Future {
+        return self.send(op.MIDI_IPC_POSITION_REQ, .{ self.id, 0, 0, 0 });
+    }
+
     pub fn closeStart(self: *Song) ?*co.Future {
         return self.send(op.MIDI_IPC_CLOSE_REQ, .{ self.id, 0, 0, 0 });
     }
 
     /// The settled request's outcome: 0, or the packed WASMOS_ERR_MIDI_* code
     /// (WASMOS_ERR_MIDI_BAD_STATE for an answer of the wrong type). An OPEN
-    /// answer records the song id and gives the file buffer back.
+    /// answer records the song id and gives the file buffer back; a POSITION
+    /// answer records `position_ms` and `length_ms`.
     pub fn result(self: *Song) i32 {
         const reply = self.request.reply();
         if (self.request_type == op.MIDI_IPC_OPEN_REQ) self.release();
         if (reply.type == op.MIDI_IPC_ERROR) return if (reply.arg0 < 0) reply.arg0 else status.WASMOS_ERR_MIDI_BAD_STATE;
         if (reply.type != op.MIDI_IPC_RESP) return status.WASMOS_ERR_MIDI_BAD_STATE;
         if (self.request_type == op.MIDI_IPC_OPEN_REQ) self.id = reply.arg1;
+        if (self.request_type == op.MIDI_IPC_POSITION_REQ) {
+            self.position_ms = @bitCast(reply.arg1);
+            self.length_ms = @bitCast(reply.arg2);
+        }
         return 0;
     }
 

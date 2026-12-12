@@ -9,6 +9,7 @@ run target. See skills/wasmos-regression-test for how to add one.
 """
 
 import platform
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -882,6 +883,31 @@ def build(b):
                 deps=["mix"],
             )
         )
+        # wav.zig on the guest's own target: its usize is 32 bits there, which
+        # is where a chunk size can wrap a position (run under node's WASI,
+        # as the AssemblyScript suites are).
+        if shutil.which("node"):
+            steps.append(
+                [
+                    b.tools["zig"],
+                    "test",
+                    "-target",
+                    "wasm32-wasi",
+                    "--test-cmd",
+                    "node",
+                    "--test-cmd",
+                    unit / "run_wasi.mjs",
+                    "--test-cmd-bin",
+                    "--cache-dir",
+                    "zig-wav-cache",
+                    "--global-cache-dir",
+                    "zig-global-cache",
+                    "--dep",
+                    "wav",
+                    f"-Mroot={unit / 'test_wav.zig'}",
+                    f"-Mwav={ROOT / 'src/libc/zig/wav.zig'}",
+                ]
+            )
         steps.append(
             zig_test(
                 b,

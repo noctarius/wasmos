@@ -180,6 +180,24 @@ void midi_song_rewind(struct midi_song* s) {
     s->block_taken = 0;
 }
 
+void midi_song_seek(struct midi_song* s, unsigned long long frame) {
+    midi_song_rewind(s);
+    while (s->next != 0 && event_frame(s, s->next) < frame) {
+        const tml_message* m = s->next;
+        if (m->type != TML_NOTE_ON && m->type != TML_NOTE_OFF) {
+            apply(s, m);
+        }
+        s->next = m->next;
+    }
+    s->synth_frame = frame;
+    /* Past the last event nothing is left to play, looping or not. */
+    s->finished = frame >= s->length && s->next == 0;
+}
+
+unsigned long long midi_song_length(const struct midi_song* s) {
+    return s->length;
+}
+
 void midi_song_release_notes(struct midi_song* s) {
     tsf_note_off_all(s->synth);
 }

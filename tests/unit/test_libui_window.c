@@ -70,6 +70,11 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
 int32_t wasmos_ipc_create_endpoint(void) {
     return 7;
 }
+/* The scheduler's tick, which a frame held for missing text is timed by. */
+static int32_t g_ticks = 1000;
+int32_t wasmos_sched_ticks(void) {
+    return g_ticks;
+}
 int32_t wasmos_ipc_drain(int32_t endpoint) {
     (void)endpoint;
     return 0;
@@ -433,6 +438,7 @@ static wasmos_ipc_message_t push_event(int32_t kind, int32_t a2, int32_t a3) {
     wasmos_ipc_message_t m;
     memset(&m, 0, sizeof(m));
     m.type = GFX_IPC_PUSH_EVENT;
+    m.source = (uint32_t)g_ctx.gfx_endpoint; /* only the compositor pushes events */
     m.arg1 = kind;
     m.arg2 = a2;
     m.arg3 = a3;
@@ -545,6 +551,98 @@ static void test_a_click_beside_the_default_focus_keeps_it(void) {
     close_drawable_window();
 }
 
+/* A paint that drew text the run cache does not hold yet, as a frame does
+ * before its runs arrive. */
+static void paint_missing_text(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_rect_t clip,
+                               void* user) {
+    (void)id;
+    (void)bounds;
+    (void)clip;
+    (void)user;
+    ctx->text_misses++;
+}
+
+static void on_app_tick(void* user) {
+    (void)user;
+}
+
+/* An app arms its own clock on the window's loop (poll_timeout_ms and
+ * on_timeout, libsys.h); presenting a frame leaves it armed.
+ *
+ * Regression: #467 review loop -- ui_loop_drain wrote poll_timeout_ms = 0
+ * after every frame it presented, so an app's idle tick (the media player's,
+ * which asks the midi service where a song stands) stopped after the window's
+ * first frame. */
+static void test_a_frame_leaves_the_apps_tick_armed(void) {
+    open_drawable_window();
+    g_ctx.open_step = UI_OPEN_READY;
+    g_ctx.gfx_endpoint = 9;
+    g_ctx.loop.poll_timeout_ms = 250;
+    g_ctx.loop.on_timeout = on_app_tick;
+    g_ctx.dirty = 1;
+    expect(ui_loop_drain(&g_ctx) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 1,
+           "a frame is presented");
+    expect(g_ctx.loop.poll_timeout_ms == 250 && g_ctx.loop.on_timeout == on_app_tick,
+           "and the app's tick stays armed");
+
+    /* A frame whose text is not fetched yet is held: the loop wakes within
+     * 20 ms to see the hold's deadline, then the app's clock is back. */
+    const int32_t canvas = ui_component_create_canvas(&g_ctx);
+    (void)ui_component_set_canvas(&g_ctx, canvas, paint_missing_text, NULL, NULL);
+    ui_component_append_child(&g_ctx, g_ctx.root_id, canvas);
+    g_ctx.present_inflight = 0;
+    g_ctx.dirty = 1;
+    expect(ui_loop_drain(&g_ctx) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 1,
+           "a frame with missing text is held");
+    expect(g_ctx.loop.poll_timeout_ms == 20, "and the loop wakes within 20 ms meanwhile");
+    g_ticks += UI_TEXT_HOLD_TICKS;
+    expect(ui_loop_drain(&g_ctx) == 0 && count_sent(GFX_IPC_PRESENT_WINDOW) == 2,
+           "past the hold it is presented");
+    expect(g_ctx.loop.poll_timeout_ms == 250 && g_ctx.loop.on_timeout == on_app_tick,
+           "and the app's tick is back");
+    close_drawable_window();
+}
+
+static wasmos_ipc_message_t gfx_reply(int32_t status, int32_t arg1) {
+    wasmos_ipc_message_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = GFX_IPC_RESP;
+    m.arg0 = status;
+    m.arg1 = arg1;
+    return m;
+}
+
+static void test_a_window_opened_invisible_is_flagged_before_its_surface(void) {
+    memset(g_sent, 0, sizeof(g_sent));
+    g_sent_count = 0;
+    expect(ui_open_with_flags(&g_ctx, PROC_EP, 320, 200, GFX_WINDOW_FLAG_INVISIBLE, NULL, NULL) ==
+               0,
+           "the window starts opening");
+    expect(ui_window_set_flags(&g_ctx, 0) == WASMOS_ERR_GFX_INVALID,
+           "a window request before the window exists is refused");
+    g_ctx.gfx_endpoint = 9;
+    ui_open_create(&g_ctx);
+    wasmos_ipc_message_t created = gfx_reply(WASMOS_ERR_NONE, 42);
+    ui_on_window_create(&g_ctx, &created);
+    const sent_t* flags = last_sent(GFX_IPC_SET_WINDOW_FLAGS);
+    expect(flags && flags->a0 == 42 && flags->a1 == (int32_t)GFX_WINDOW_FLAG_INVISIBLE,
+           "the flags are set on the new window");
+    expect(count_sent(GFX_IPC_GET_SURFACE_SPEC) == 0, "before any surface is asked for");
+    wasmos_ipc_message_t flagged = gfx_reply(WASMOS_ERR_NONE, 0);
+    ui_on_open_flags(&g_ctx, &flagged);
+    expect(count_sent(GFX_IPC_GET_SURFACE_SPEC) == 1, "then the surface exchange starts");
+
+    expect(ui_window_set_parent(&g_ctx, 5) == 0, "the window is made transient");
+    const sent_t* parent = last_sent(GFX_IPC_SET_WINDOW_PARENT);
+    expect(parent && parent->dest == 9 && parent->a0 == 42 && parent->a1 == 5,
+           "for the window named, to the compositor");
+    expect(ui_window_set_flags(&g_ctx, 0) == 0 && last_sent(GFX_IPC_SET_WINDOW_FLAGS)->a1 == 0,
+           "and shown");
+    expect(ui_window_focus(&g_ctx) == 0 && last_sent(GFX_IPC_FOCUS_WINDOW)->a0 == 42,
+           "and focused");
+    ui_destroy(&g_ctx);
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
@@ -560,6 +658,9 @@ int main(void) {
         {"a click focuses a canvas", test_a_click_focuses_a_canvas},
         {"a click beside the default focus keeps it",
          test_a_click_beside_the_default_focus_keeps_it},
+        {"a frame leaves the app's tick armed", test_a_frame_leaves_the_apps_tick_armed},
+        {"a window opened invisible is flagged before its surface",
+         test_a_window_opened_invisible_is_flagged_before_its_surface},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_window: %d checks, %d failures\n", g_checks, g_failures);

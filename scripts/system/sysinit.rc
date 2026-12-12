@@ -57,6 +57,9 @@ wait-svc gfx
 if -f /boot/system/services/workbench.wap then
     service workbench /boot/system/services/workbench.wap restart=always
 endif
+if -f /boot/system/services/filechooser.wap then
+    service filechooser /boot/system/services/filechooser.wap restart=on-failure
+endif
 
 if -f /boot/apps/gfx_smoke.wap then
     spawn /boot/apps/gfx_smoke.wap

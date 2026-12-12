@@ -1,0 +1,41 @@
+version = 1
+
+[package]
+name = "player"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = true
+wants_gui = true
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# A sound file is read whole (the decoders read it in place, the midi service
+# takes a song in one buffer), so the module grows with it, as `play` does: a
+# file of up to about 30 MiB fits below the maximum. The window's surfaces and
+# the stream ring are mapped above live data.
+[link]
+initial_memory = 4194304
+max_memory = 134217728
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+# The app manifest (docs/architecture/13-runtime-and-packaging.md, "App
+# Manifest"): how the desktop names and lists this app, and the files it
+# plays.
+[app]
+display_name = "Media Player"
+category = "Multimedia"
+description = "Play sound files and playlists"
+
+[[app.document]]
+name = "Sound"
+extensions = ["wav", "ogg", "mp3", "flac", "mid", "midi"]
+role = "viewer"
+
+[[app.launcher]]
+args = []

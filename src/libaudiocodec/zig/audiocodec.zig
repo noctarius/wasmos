@@ -73,6 +73,8 @@ extern fn audiocodec_rate(codec: *const Codec) callconv(.c) u32;
 extern fn audiocodec_channels(codec: *const Codec) callconv(.c) u32;
 extern fn audiocodec_read(codec: *Codec, out: [*]i16, frames: usize) callconv(.c) usize;
 extern fn audiocodec_close(codec: ?*Codec) callconv(.c) void;
+extern fn audiocodec_length(codec: *Codec) callconv(.c) u64;
+extern fn audiocodec_seek(codec: *Codec, frame: u64) callconv(.c) i32;
 
 /// The format `data` starts with (VORBIS, MP3, FLAC), or NONE.
 pub fn probe(data: []const u8) c_int {
@@ -105,6 +107,16 @@ pub fn channels(codec: *const Codec) u32 {
 pub fn read(codec: *Codec, out: []i16) usize {
     const ch = audiocodec_channels(codec);
     return audiocodec_read(codec, out.ptr, out.len / ch);
+}
+
+/// The stream's length in frames, 0 when it cannot be known.
+pub fn length(codec: *Codec) u64 {
+    return audiocodec_length(codec);
+}
+
+/// Continue decoding at `frame`; 0, or a packed WASMOS_ERR_AUDIO_CODEC_* code.
+pub fn seek(codec: *Codec, frame: u64) i32 {
+    return audiocodec_seek(codec, frame);
 }
 
 pub fn close(codec: ?*Codec) void {

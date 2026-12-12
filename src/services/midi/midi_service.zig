@@ -96,6 +96,9 @@ extern fn midi_song_set_loop(s: *CSong, loop: i32) void;
 extern fn midi_song_rewind(s: *CSong) void;
 extern fn midi_song_render(s: *CSong, out: [*]i16, frames: i32) i32;
 extern fn midi_song_finished(s: *const CSong) i32;
+extern fn midi_song_seek(s: *CSong, frame: u64) void;
+extern fn midi_song_length(s: *const CSong) u64;
+extern fn midi_song_frame(s: *const CSong) u64;
 
 const allocator = std.heap.wasm_allocator;
 
@@ -672,6 +675,38 @@ fn handleVolume(msg: *const co.IpcMessage) void {
     reply(msg.source, msg.request_id, 0);
 }
 
+/// SEEK moves the synthesizer only: what the song's ring already holds plays
+/// first, at most its fill target. A paused or stopped song plays from the
+/// new position when it resumes or plays.
+fn handleSeek(msg: *const co.IpcMessage) void {
+    const s = ownSong(msg) orelse return;
+    if (!settled(s, msg)) return;
+    if (msg.arg1 < 0) return refuse(msg.source, msg.request_id, status.WASMOS_ERR_MIDI_BAD_POSITION);
+    const frame = @as(u64, @intCast(msg.arg1)) * RATE / 1000;
+    midi_song_seek(s.synth, frame);
+    reply(msg.source, msg.request_id, 0);
+    // A playing song that had rendered its end may hear no further space
+    // announcement (its ring may be empty): it renders from its new position
+    // at once, and one sought past its end ends.
+    if (s.state == .playing) {
+        s.stream.render();
+        checkEnd(s);
+    }
+}
+
+fn msOf(frames: u64) i32 {
+    return @intCast(@min(frames * 1000 / RATE, @as(u64, std.math.maxInt(i32))));
+}
+
+/// POSITION: the song's frame less what its ring holds, which the card has
+/// yet to play; the audio service's own latency is not counted.
+fn handlePosition(msg: *const co.IpcMessage) void {
+    const s = ownSong(msg) orelse return;
+    var frame = midi_song_frame(s.synth);
+    if (s.has_stream and s.stream.frame_bytes > 0) frame -|= s.stream.queued() / s.stream.frame_bytes;
+    _ = driver.send(msg.source, endpoint(), op.MIDI_IPC_RESP, msg.request_id, 0, msOf(frame), msOf(midi_song_length(s.synth)), 0);
+}
+
 fn handleClose(msg: *const co.IpcMessage) void {
     const s = ownSong(msg) orelse return;
     closeSong(s);
@@ -733,6 +768,8 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.MIDI_IPC_LOOP_REQ => handleLoop(msg),
         op.MIDI_IPC_VOLUME_REQ => handleVolume(msg),
         op.MIDI_IPC_CLOSE_REQ => handleClose(msg),
+        op.MIDI_IPC_SEEK_REQ => handleSeek(msg),
+        op.MIDI_IPC_POSITION_REQ => handlePosition(msg),
         op.FS_IPC_RESP, op.FS_IPC_ERROR => onFs(msg),
         op.AUDIO_IPC_RESP, op.AUDIO_IPC_ERROR => onAudioAnswer(msg),
         op.SVC_IPC_LOOKUP_CLASS_RESP, op.SVC_IPC_ERROR => onLookup(msg),

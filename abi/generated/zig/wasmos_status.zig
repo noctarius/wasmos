@@ -51,7 +51,8 @@ pub const WASMOS_ERR_DOMAIN_AUDIO: u16 = 29;
 pub const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
 pub const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
 pub const WASMOS_ERR_DOMAIN_PACKAGE: u16 = 32;
-pub const WASMOS_ERR_DOMAIN_UI: u16 = 33;
+pub const WASMOS_ERR_DOMAIN_FILECHOOSER: u16 = 33;
+pub const WASMOS_ERR_DOMAIN_UI: u16 = 34;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -411,6 +412,7 @@ pub const WASMOS_ERR_MIDI_BAD_STATE: i32 = -0x001E0006; // the request is not va
 pub const WASMOS_ERR_MIDI_BAD_VOLUME: i32 = -0x001E0007; // a volume is outside 0..65536 (Q16)
 pub const WASMOS_ERR_MIDI_NO_MEMORY: i32 = -0x001E0008; // the service has no memory left for the song
 pub const WASMOS_ERR_MIDI_NO_AUDIO: i32 = -0x001E0009; // the audio service is missing or refused the song's stream
+pub const WASMOS_ERR_MIDI_BAD_POSITION: i32 = -0x001E000A; // a seek position is negative
 pub const WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT: i32 = -0x001F0001; // the data does not start like an Ogg Vorbis, MP3 or FLAC stream
 pub const WASMOS_ERR_AUDIO_CODEC_BAD_STREAM: i32 = -0x001F0002; // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 pub const WASMOS_ERR_AUDIO_CODEC_NO_MEMORY: i32 = -0x001F0003; // the decoder could not allocate its state
@@ -426,8 +428,13 @@ pub const WASMOS_ERR_PACKAGE_CBOR_TYPE: i32 = -0x00200008; // the item is not of
 pub const WASMOS_ERR_PACKAGE_CBOR_NO_KEY: i32 = -0x00200009; // the map has no entry under that key, or the array no element at that index
 pub const WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: i32 = -0x0020000A; // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 pub const WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: i32 = -0x0020000B; // the app.manifest asset's format is not CBOR
-pub const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00210001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
-pub const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00210002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
+pub const WASMOS_ERR_FILECHOOSER_CANCELLED: i32 = -0x00210001; // the user closed the dialog without choosing
+pub const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00210002; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
+pub const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00210003; // the chosen paths do not fit the request's result region
+pub const WASMOS_ERR_FILECHOOSER_NO_WINDOW: i32 = -0x00210004; // the chooser could not open its window (no compositor or font service)
+pub const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
+pub const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+pub const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -490,6 +497,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_MIDI => "midi",
         WASMOS_ERR_DOMAIN_AUDIO_CODEC => "audio_codec",
         WASMOS_ERR_DOMAIN_PACKAGE => "package",
+        WASMOS_ERR_DOMAIN_FILECHOOSER => "filechooser",
         WASMOS_ERR_DOMAIN_UI => "ui",
         else => "unknown",
     };
@@ -854,6 +862,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_MIDI_BAD_VOLUME => "a volume is outside 0..65536 (Q16)",
         WASMOS_ERR_MIDI_NO_MEMORY => "the service has no memory left for the song",
         WASMOS_ERR_MIDI_NO_AUDIO => "the audio service is missing or refused the song's stream",
+        WASMOS_ERR_MIDI_BAD_POSITION => "a seek position is negative",
         WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT => "the data does not start like an Ogg Vorbis, MP3 or FLAC stream",
         WASMOS_ERR_AUDIO_CODEC_BAD_STREAM => "the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant",
         WASMOS_ERR_AUDIO_CODEC_NO_MEMORY => "the decoder could not allocate its state",
@@ -869,6 +878,11 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_PACKAGE_CBOR_NO_KEY => "the map has no entry under that key, or the array no element at that index",
         WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE => "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)",
         WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => "the app.manifest asset's format is not CBOR",
+        WASMOS_ERR_FILECHOOSER_CANCELLED => "the user closed the dialog without choosing",
+        WASMOS_ERR_FILECHOOSER_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it",
+        WASMOS_ERR_FILECHOOSER_NO_ROOM => "the chosen paths do not fit the request's result region",
+        WASMOS_ERR_FILECHOOSER_NO_WINDOW => "the chooser could not open its window (no compositor or font service)",
+        WASMOS_ERR_FILECHOOSER_BUSY => "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)",
         WASMOS_ERR_UI_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
         WASMOS_ERR_UI_ICON_UNKNOWN => "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)",
         else => "unknown error",

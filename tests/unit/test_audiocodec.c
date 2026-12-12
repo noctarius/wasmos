@@ -248,6 +248,77 @@ static void test_id3_before_flac(const file_t* flac) {
     free(data);
 }
 
+/* Decode the whole stream from where it stands into *out (interleaved,
+ * caller frees); the frames decoded. */
+static size_t decode_rest(audiocodec_t* c, int16_t** out) {
+    uint32_t ch = audiocodec_channels(c);
+    size_t cap = 1 << 16, total = 0, n;
+    *out = malloc(cap * ch * sizeof(int16_t));
+    for (;;) {
+        if (total + 4096 > cap) {
+            cap *= 2;
+            *out = realloc(*out, cap * ch * sizeof(int16_t));
+        }
+        n = audiocodec_read(c, *out + total * ch, 4096);
+        if (n == 0)
+            return total;
+        total += n;
+    }
+}
+
+/* audiocodec_length reports the decoded length; a seek continues decoding at
+ * the frame asked for -- the rest of the stream is exactly the frames after
+ * it, and they are the frames a decode from the start produces there (within
+ * a lossy decoder's restart error) -- a seek past the end leaves nothing,
+ * and a seek back to the start replays everything. */
+static void test_seek(const char* name, const file_t* f, size_t frames, int tolerance) {
+    audiocodec_t* c = NULL;
+    int16_t *whole = NULL, *rest = NULL;
+    uint32_t ch;
+    size_t total, after, at = frames / 2 + 123, worst = 0;
+    int32_t rc = audiocodec_open(f->data, f->len, &c);
+    CHECK(rc == 0 && c, "%s: open returned %d", name, rc);
+    if (!c)
+        return;
+    ch = audiocodec_channels(c);
+    CHECK(audiocodec_length(c) == frames,
+          "%s: length %llu, expected %zu",
+          name,
+          (unsigned long long)audiocodec_length(c),
+          frames);
+    total = decode_rest(c, &whole);
+    CHECK(total == frames, "%s: %zu frames before seeking", name, total);
+
+    rc = audiocodec_seek(c, at);
+    CHECK(rc == 0, "%s: seek to %zu returned %d", name, at, rc);
+    after = decode_rest(c, &rest);
+    CHECK(after == frames - at,
+          "%s: %zu frames after seeking to %zu, expected %zu",
+          name,
+          after,
+          at,
+          frames - at);
+    for (size_t i = 0; i < after * ch && i < (frames - at) * ch; i++) {
+        size_t d = (size_t)abs(rest[i] - whole[at * ch + i]);
+        if (d > worst)
+            worst = d;
+    }
+    CHECK(worst <= (size_t)tolerance,
+          "%s: after the seek a sample is %zu off the full decode",
+          name,
+          worst);
+    free(rest);
+
+    rc = audiocodec_seek(c, frames + 1000);
+    CHECK(rc == 0 && audiocodec_read(c, whole, 16) == 0, "%s: past the end: rc %d", name, rc);
+    rc = audiocodec_seek(c, 0);
+    after = decode_rest(c, &rest);
+    CHECK(rc == 0 && after == frames, "%s: back at the start: rc %d, %zu frames", name, rc, after);
+    free(rest);
+    free(whole);
+    audiocodec_close(c);
+}
+
 int main(int argc, char** argv) {
     file_t ogg, mp3, flac, flac3, flac96;
     if (argc != 6) {
@@ -272,6 +343,11 @@ int main(int argc, char** argv) {
     test_no_memory("mp3", &mp3);
     test_no_memory("flac", &flac);
     test_id3_before_flac(&flac);
+    /* FLAC is lossless and restarts exactly. A lossy decoder restarts from
+     * an earlier packet or frame and need not match bit for bit. */
+    test_seek("ogg", &ogg, 44100, 64);
+    test_seek("mp3", &mp3, 44100, 64);
+    test_seek("flac", &flac, 32000, 0);
 
     free(ogg.data);
     free(mp3.data);

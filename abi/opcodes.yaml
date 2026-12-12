@@ -1316,6 +1316,9 @@ subsystems:
 
   - name: gfx
     id: 20
+    # The range overlaps proc's 0x210-0x216. The kernel refuses a guest send of
+    # 0x214 or 0x215 (PROC_IPC_CHILD_READY/EXITED) to any destination.
+    # TODO(#542): the generator does not reject an opcode on a reserved value.
     range: [0x200, 0x2FF]
     opcodes:
       - { symbol: GFX_IPC_CREATE_WINDOW, value: 0x200, kind: req }
@@ -1378,6 +1381,30 @@ subsystems:
           the borrow leaves it reading a revoked borrow mid-composite; the
           acknowledged detach is that missing handshake. This replaced a call
           that asked the compositor to free a buffer the compositor owned.
+      - symbol: GFX_IPC_SET_WINDOW_PARENT
+        value: 0x213
+        kind: req
+        doc: |
+          Make window arg0 (the caller's) transient for window arg1 (0 clears
+          the link): it is centred over the parent now, kept above the
+          parent whenever the parent is raised, and while it is visible a focus
+          the parent would take goes to it instead; when it hides or goes while
+          focused, the focus returns to the parent. A dialog of one process for
+          a window of another (a file chooser for an app) names the app's window
+          this way. A window of another process can be named only if its owner
+          allowed the caller (GFX_IPC_ALLOW_TRANSIENT); otherwise
+          WASMOS_ERR_GFX_PERMISSION, since a transient window takes the
+          parent's focus and so the keys typed into it. The link ends with the
+          parent window.
+      - symbol: GFX_IPC_ALLOW_TRANSIENT
+        value: 0x217
+        kind: req
+        doc: |
+          Allow the process owning endpoint arg1 to make its windows transient
+          for window arg0 (the caller's) with GFX_IPC_SET_WINDOW_PARENT; 0
+          withdraws it. One process at a time per window: a later allowance
+          replaces the earlier. An app grants the dialog service it is about to
+          ask (the file chooser) before it asks.
       - { symbol: GFX_IPC_RESP, value: 0x280, kind: resp }
       - { symbol: GFX_IPC_ERROR, value: 0x2FF, kind: error }
 
@@ -2001,6 +2028,40 @@ subsystems:
       - { symbol: MIDI_IPC_LOOP_REQ, value: 0x1505, kind: req, doc: "Song arg0 loops to its start at its end when arg1 = 1, ends when arg1 = 0 (the default)." }
       - { symbol: MIDI_IPC_VOLUME_REQ, value: 0x1506, kind: req, doc: "Set song arg0's volume to arg1, 0..65536 (Q16, 65536 = unity)." }
       - { symbol: MIDI_IPC_CLOSE_REQ, value: 0x1507, kind: req, doc: "Close song arg0: it stops and its id is no longer valid." }
+      - symbol: MIDI_IPC_SEEK_REQ
+        value: 0x1508
+        kind: req
+        doc: |
+          Continue song arg0 at arg1 milliseconds from its start (0 or more): the
+          events before it apply again without their notes, so a note that started
+          earlier does not sound. A playing song plays what its stream already
+          holds first. A position at or past the end leaves the song finished.
+      - symbol: MIDI_IPC_POSITION_REQ
+        value: 0x1509
+        kind: req
+        doc: |
+          Where song arg0 stands. The answer is MIDI_IPC_RESP with arg1 = position
+          in milliseconds (rendered, less what its stream still holds) and arg2 =
+          length in milliseconds (its last event).
       - { symbol: MIDI_IPC_END, value: 0x1540, kind: notify, doc: "Service -> app: song arg0 played to its end and stopped (it is rewound, as after STOP). Not sent for a looping song." }
-      - { symbol: MIDI_IPC_RESP, value: 0x1580, kind: resp, doc: "arg0 = 0; OPEN adds arg1 = song id." }
+      - { symbol: MIDI_IPC_RESP, value: 0x1580, kind: resp, doc: "arg0 = 0; OPEN adds arg1 = song id; POSITION adds arg1 = position ms, arg2 = length ms." }
       - { symbol: MIDI_IPC_ERROR, value: 0x15ff, kind: error, doc: "arg0 = packed WASMOS_ERR_MIDI_* code." }
+
+  - name: filechooser
+    id: 31
+    range: [0x1600, 0x16ff]
+    opcodes:
+      - symbol: FILECHOOSER_IPC_OPEN_REQ
+        value: 0x1600
+        kind: req
+        doc: |
+          Ask the user for a file (or a directory). The caller owns a transfer
+          buffer holding a wasmos_filechooser_request_t followed by its strings
+          and has lent it READ|WRITE: arg0=buffer_id arg1=offset arg2=size. The
+          answer comes when the user has chosen or cancelled, as a deferred
+          reply: FILECHOOSER_IPC_RESP with arg1 = paths chosen and arg2 = bytes
+          of the path list written at the descriptor's result_off, or
+          FILECHOOSER_IPC_ERROR. One dialog is shown at a time; later requests
+          wait their turn. A requester that ends withdraws its requests.
+      - { symbol: FILECHOOSER_IPC_RESP, value: 0x1680, kind: resp, doc: "arg0 = 0, arg1 = paths, arg2 = path-list bytes." }
+      - { symbol: FILECHOOSER_IPC_ERROR, value: 0x16ff, kind: error, doc: "arg0 = packed WASMOS_ERR_FILECHOOSER_* code." }

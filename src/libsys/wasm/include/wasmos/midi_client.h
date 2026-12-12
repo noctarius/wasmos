@@ -29,6 +29,10 @@ typedef struct {
     int32_t id; /* named by the OPEN answer; -1 before it */
     int32_t file_bid;
     int32_t request_type;
+    /* From the last POSITION answer: where the song stands and its length,
+     * in milliseconds. */
+    uint32_t position_ms;
+    uint32_t length_ms;
     wasmos_sys_wasm_ipc_future_t request;
 } wasmos_midi_song_t;
 
@@ -103,6 +107,20 @@ wasmos_midi_volume_start(wasmos_midi_song_t* s, wasmos_sys_event_loop_t* loop, u
     return wasmos_midi__send(s, loop, MIDI_IPC_VOLUME_REQ, s->id, (int32_t)volume, 0);
 }
 
+/* MIDI_IPC_SEEK_REQ: continue at `ms` milliseconds from the start. */
+static inline wasmos_future_t* wasmos_midi_seek_start(wasmos_midi_song_t* s,
+                                                      wasmos_sys_event_loop_t* loop, uint32_t ms) {
+    return wasmos_midi__send(
+        s, loop, MIDI_IPC_SEEK_REQ, s->id, (int32_t)(ms > INT32_MAX ? INT32_MAX : ms), 0);
+}
+
+/* MIDI_IPC_POSITION_REQ; wasmos_midi_result then fills position_ms and
+ * length_ms. */
+static inline wasmos_future_t* wasmos_midi_position_start(wasmos_midi_song_t* s,
+                                                          wasmos_sys_event_loop_t* loop) {
+    return wasmos_midi__send(s, loop, MIDI_IPC_POSITION_REQ, s->id, 0, 0);
+}
+
 static inline wasmos_future_t* wasmos_midi_close_start(wasmos_midi_song_t* s,
                                                        wasmos_sys_event_loop_t* loop) {
     return wasmos_midi__send(s, loop, MIDI_IPC_CLOSE_REQ, s->id, 0, 0);
@@ -116,7 +134,8 @@ static inline int wasmos_midi_is_end(const wasmos_midi_song_t* s, const wasmos_i
 }
 
 /* The settled request's outcome: 0, or the packed WASMOS_ERR_MIDI_* code. An
- * OPEN answer records the song id and gives the file buffer back. */
+ * OPEN answer records the song id and gives the file buffer back; a POSITION
+ * answer records position_ms and length_ms. */
 static inline int32_t wasmos_midi_result(wasmos_midi_song_t* s) {
     const wasmos_ipc_message_t* reply = wasmos_sys_wasm_ipc_future_reply(&s->request);
     if (s->request_type == MIDI_IPC_OPEN_REQ)
@@ -129,6 +148,10 @@ static inline int32_t wasmos_midi_result(wasmos_midi_song_t* s) {
         return WASMOS_ERR_MIDI_BAD_STATE;
     if (s->request_type == MIDI_IPC_OPEN_REQ)
         s->id = (int32_t)reply->arg1;
+    if (s->request_type == MIDI_IPC_POSITION_REQ) {
+        s->position_ms = (uint32_t)reply->arg1;
+        s->length_ms = (uint32_t)reply->arg2;
+    }
     return 0;
 }
 

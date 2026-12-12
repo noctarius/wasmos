@@ -27,4 +27,5 @@ def build(b):
         "lsof",
         "terminal",
         "play",
+        "player",
     )

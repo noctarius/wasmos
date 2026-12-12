@@ -378,7 +378,7 @@ enum {
     SPAWN_WATCH_DEP_NAME_MAX = 36,
     /* Longest path a watched spawn accepts, NUL excluded. */
     SPAWN_WATCH_PATH_MAX = 255,
-    /* Longest argument string a watched spawn accepts, NUL excluded. */
+    /* Longest argument list a watched spawn accepts, in bytes, every argument's NUL included. */
     SPAWN_WATCH_ARGS_MAX = 255,
 };
 

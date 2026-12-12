@@ -633,3 +633,9 @@ domains:
     codes:
       - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
       - { name: ICON_UNKNOWN, description: "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)" }
+  args:
+    id: 35
+    description: "command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md)"
+    codes:
+      - { name: UNTERMINATED_QUOTE, description: "a quote opened in the text is never closed" }
+      - { name: TOO_LONG,           description: "the argument list does not fit the space given for it" }

@@ -185,7 +185,8 @@ typedef struct __attribute__((packed)) {
  *
  * plan_kind selects how to read the rest: WAP_PATH means host_path_* names an
  * executable PM launches through its ordinary path-based spawn, with
- * host_args_* prepended to the original arguments. NONE means the broker
+ * host_args_* (an argument list: each argument NUL-terminated, the length
+ * counting every byte) as its arguments, REPLACING the original ones. NONE means the broker
  * declined, and the remaining fields carry nothing. The offsets are into the
  * shared buffer, on the same terms as the request. PM validates the whole plan
  * (including that the tags match the handler it asked) before acting on it, so a

@@ -358,9 +358,8 @@ const SpawnInfo = extern struct {
     args_len: u32 = 0,
 };
 
-/// Longest startup-argument blob a driver sees. The process manager already
-/// truncates the blob to 255 bytes (WASMOS_STARTUP_ARGS_MAX), so this matches
-/// rather than bounds it.
+/// Longest startup-argument list a driver sees, matching libc's
+/// WASMOS_STARTUP_ARGS_MAX; the process manager accepts at most 255 bytes.
 const STARTUP_ARGS_MAX: usize = 256;
 
 var g_spawn_info: SpawnInfo = .{};
@@ -389,14 +388,15 @@ fn loadStartup() void {
 
     var n: usize = g_spawn_info.args_len;
     if (n == 0) return;
-    if (n > STARTUP_ARGS_MAX - 1) n = STARTUP_ARGS_MAX - 1;
+    if (n > STARTUP_ARGS_MAX) n = STARTUP_ARGS_MAX;
     if (abi.xfer_buffer_read(
         bid,
         @intCast(@intFromPtr(&g_startup_args[0])),
         @intCast(n),
         @intCast(g_spawn_info.args_off),
     ) != 0) return;
-    g_startup_args[n] = 0;
+    // Bytes after the last NUL are an argument that was cut short.
+    while (n > 0 and g_startup_args[n - 1] != 0) n -= 1;
     g_startup_args_len = n;
 }
 
@@ -454,16 +454,17 @@ pub fn procEndpoint() i32 {
     return @bitCast(g_spawn_info.proc_endpoint);
 }
 
-/// The startup-argument blob the process manager passed at spawn time, empty
-/// when there was none. For a PCI-rule spawn this is the matched device's
-/// identity -- see `findArg`.
+/// The startup-argument list the process manager passed at spawn time (each
+/// argument followed by a NUL), empty when there was none. For a PCI-rule
+/// spawn this is the matched device's identity -- see `findArg`.
 pub fn startupArgs() []const u8 {
     loadStartup();
     return g_startup_args[0..g_startup_args_len];
 }
 
-/// Value of the `key=` token in a space-separated argument blob, or null when
-/// the key is absent. The value runs to the next space or the end of the blob.
+/// Value of the first argument in the NUL-separated `args` list that starts
+/// with `key` (`mount=`), or null when none does. The value is the rest of
+/// that argument, spaces included.
 ///
 /// This is how a PCI-matched driver learns which device it got: the device
 /// manager packs the matched BAR/IRQ identity into the startup arguments
@@ -473,13 +474,11 @@ pub fn startupArgs() []const u8 {
 pub fn findArg(args: []const u8, key: []const u8) ?[]const u8 {
     var i: usize = 0;
     while (i < args.len) {
-        while (i < args.len and args[i] == ' ') i += 1;
-        if (i >= args.len) return null;
         var end = i;
-        while (end < args.len and args[end] != ' ') end += 1;
-        const token = args[i..end];
-        if (token.len > key.len and startsWith(token, key)) return token[key.len..];
-        i = end;
+        while (end < args.len and args[end] != 0) end += 1;
+        const arg = args[i..end];
+        if (arg.len > key.len and startsWith(arg, key)) return arg[key.len..];
+        i = end + 1;
     }
     return null;
 }

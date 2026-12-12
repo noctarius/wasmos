@@ -753,8 +753,9 @@ PM now has the first broker handoff contract as well:
   the matched handler identity, and only accepts a built-in `.wap` host-path
   plan kind for the current contract shape
 - for that accepted plan kind, PM then reloads the returned host path through
-  the ordinary path-spawn `.wap` flow and uses the broker-supplied host arg
-  string as the final argv payload for the host workload
+  the ordinary path-spawn `.wap` flow and uses the broker-supplied host
+  argument list (`host_args`, each argument NUL-terminated) as the host
+  workload's arguments, replacing the guest's
 
 Architecturally, broker delegation should be understood in generic transfer-
 buffer terms:

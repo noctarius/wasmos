@@ -70,12 +70,13 @@ void dm_pci_irqs(const pci_device_record_t* rec, spawn_caps_t* caps);
 /* Writes one PROC_IPC_SPAWN_WATCHED request into out: a
  * wasmos_spawn_watch_desc_t naming notify_endpoint, followed by the path, the
  * startup args and caps encoded as dm_caps_v2_encode does, at the offsets the
- * descriptor records. This is the one spawn form that carries a driver's
- * startup args AND all of its register windows, so a driver needing both is
- * spawned by path rather than by boot-module index. args may be NULL or empty;
+ * descriptor records. `args` is the startup arguments' text, written as their
+ * argument list (wasmos/args.h). This is the one spawn form that carries a
+ * driver's startup args AND all of its register windows, so a driver needing
+ * both is spawned by path rather than by boot-module index. args may be NULL or empty;
  * caps may be NULL for a spawn without hardware access. Returns the request's
- * length, or -1 for a missing or over-long path or args, or a request that does
- * not fit out_cap bytes. */
+ * length, or -1 for a missing or over-long path or args (or args with an open
+ * quote), or a request that does not fit out_cap bytes. */
 int32_t dm_watch_spawn_encode(const char* path, const char* args, const spawn_caps_t* caps,
                               int32_t notify_endpoint, uint8_t* out, uint32_t out_cap);
 

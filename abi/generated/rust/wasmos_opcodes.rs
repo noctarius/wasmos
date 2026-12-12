@@ -49,7 +49,9 @@ pub const PROC_IPC_MODULE_META_PATH: i32 = 0x207;
 pub const PROC_IPC_SPAWN_CAPS_V2: i32 = 0x208;
 /// Spawn from explicit app path:
 /// caller must place path bytes at xfer buffer offset 0.
-/// optional raw command argument text is placed at offset (path_len + 1).
+/// the optional argument list is placed at offset (path_len + 1): each
+/// argument followed by a NUL, args_len counting every byte. It reaches
+/// the child as is (wasmos_spawn_info.h); nothing splits text.
 /// arg0=reserved(0) arg1=((buffer_id<<12)|(path_len&0xFFF)) arg2=args_len
 /// arg3=reserved.
 /// On success (app kind): PROC_IPC_RESP, arg0=child_pid, arg1=app_flags.
@@ -75,7 +77,8 @@ pub const PROC_IPC_NOTIFY_READY: i32 = 0x20C;
 /// Spawn from a path and reply when the child calls NOTIFY_READY (or
 /// first blocks on IPC), or when the timeout expires. The caller's
 /// transfer buffer holds the path at offset 0 and, when args_len is
-/// not 0, args_len bytes of command-line arguments directly after it.
+/// not 0, the args_len-byte argument list (each argument followed by a
+/// NUL) directly after it -- at path_len, not path_len + 1.
 /// arg0=PROC_SPAWN_PATH_FLAG_* arg1=((buffer_id<<12)|path_len)
 /// arg2=args_len arg3=timeout_ms (0 = wait forever).
 /// On success: PROC_IPC_RESP, arg0=child_pid.

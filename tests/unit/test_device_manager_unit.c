@@ -272,7 +272,8 @@ static void test_a_watched_spawn_carries_args_and_every_window(void) {
     wasmos_region_grant_t g[2];
     spawn_caps_t caps;
     const char* path = "/init/system/drivers/virtio_rng.wap";
-    const char* args = "bus=0 dev=3 fn=0 irq=11";
+    const char* args = "bus=0 dev=3 \"mount=/user/My Music\" irq=11";
+    static const char list[] = "bus=0\0dev=3\0mount=/user/My Music\0irq=11\0";
     int32_t n;
     memset(&caps, 0, sizeof(caps));
     caps.cap_flags = DEVMGR_CAP_IO_PORT | DEVMGR_CAP_MMIO_MAP | DEVMGR_CAP_IRQ;
@@ -290,7 +291,9 @@ static void test_a_watched_spawn_carries_args_and_every_window(void) {
     assert(desc.version == SPAWN_WATCH_DESC_VERSION && desc.notify_endpoint == 42u &&
            desc.tty == 0u && desc.flags == 0u);
     assert(desc.path_len == strlen(path) && memcmp(out + desc.path_off, path, desc.path_len) == 0);
-    assert(desc.args_len == strlen(args) && memcmp(out + desc.args_off, args, desc.args_len) == 0);
+    /* The args text arrives as the driver's argument list. */
+    assert(desc.args_len == sizeof(list) - 1u &&
+           memcmp(out + desc.args_off, list, desc.args_len) == 0);
     assert(desc.caps_len == WASMOS_SPAWN_CAPS_V2_SIZE(2, 0, 1));
     assert((uint32_t)n == desc.caps_off + desc.caps_len);
     memcpy(&hdr, out + desc.caps_off, sizeof(hdr));

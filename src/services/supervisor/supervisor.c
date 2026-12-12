@@ -430,7 +430,7 @@ static int sv_spawn_send(sv_unit_t* u) {
     const char* module = sv_unit_module(u);
     const char* path = module ? module : u->path;
     uint32_t path_len = (uint32_t)strlen(path);
-    uint32_t args_len = (uint32_t)strlen(u->args);
+    uint32_t args_len = u->args_len;
 
     memset(&desc, 0, sizeof(desc));
     desc.version = SPAWN_WATCH_DESC_VERSION;

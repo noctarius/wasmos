@@ -2,7 +2,8 @@
  *
  * Every process (both wasmos_main apps and initialize-entry services/drivers)
  * receives a spawn-info buffer from PM (see wasmos_spawn_info.h): a
- * wasmos_spawn_info_t header followed by the argv blob. These accessors fetch
+ * wasmos_spawn_info_t header followed by the argument list -- each argument
+ * followed by a NUL, args_len counting every byte. These accessors fetch
  * the buffer_id via the wasmos_spawn_info_buffer() hostcall and read the header
  * + args once, lazily, so they work regardless of which entry symbol the
  * component exports. This lives in the always-linked libc core (NOT startup.c,
@@ -16,8 +17,14 @@
 #define WASMOS_STARTUP_ARGS_MAX 256u
 
 static wasmos_spawn_info_t g_spawn_info;
+/* The first WASMOS_STARTUP_ARGS_MAX bytes of the argument list; g_spawn_len
+ * of them are held. A list longer than that is cut, and its last held
+ * argument has no NUL: argv and the joined text both leave it out. */
 static char g_spawn_args[WASMOS_STARTUP_ARGS_MAX];
+static uint32_t g_spawn_len;
 static int g_spawn_loaded;
+/* argv[0], the empty program-name slot. */
+static char g_program_slot[1];
 
 /* Zero the whole record. A partial reset is not enough: the accessors below read
  * proc_endpoint/tty/module_* unconditionally, so any field left holding buffer
@@ -45,7 +52,7 @@ static void wasmos_startup_load(void) {
     g_spawn_loaded = 1;
     bid = wasmos_spawn_info_buffer();
     wasmos_spawn_info_clear();
-    g_spawn_args[0] = '\0';
+    g_spawn_len = 0u;
     if (bid <= 0) {
         return;
     }
@@ -55,14 +62,23 @@ static void wasmos_startup_load(void) {
         return;
     }
     n = g_spawn_info.args_len;
-    if (n > WASMOS_STARTUP_ARGS_MAX - 1u) {
-        n = WASMOS_STARTUP_ARGS_MAX - 1u;
+    if (n > WASMOS_STARTUP_ARGS_MAX) {
+        n = WASMOS_STARTUP_ARGS_MAX;
     }
     if (n > 0u && wasmos_xfer_buffer_read(
                       bid, g_spawn_args, (int32_t)n, (int32_t)g_spawn_info.args_off) != 0) {
         n = 0u;
     }
-    g_spawn_args[n] = '\0';
+    g_spawn_len = n;
+}
+
+/* The bytes of `list[0..len)` that hold whole arguments: up to and including
+ * the last NUL. What follows it is an argument that was cut. */
+static uint32_t wasmos_startup_whole(const char* list, uint32_t len) {
+    while (len > 0u && list[len - 1u] != '\0') {
+        --len;
+    }
+    return len;
 }
 
 int32_t wasmos_startup_arg(uint32_t index) {
@@ -94,97 +110,68 @@ uint32_t wasmos_startup_module_index(void) {
 }
 
 uint32_t wasmos_startup_args(char* dst, uint32_t cap) {
-    uint32_t i = 0;
+    uint32_t len;
+    uint32_t i;
+    uint32_t n = 0u;
     wasmos_startup_load();
     if (!dst || cap == 0u) {
         return 0u;
     }
-    for (; g_spawn_args[i] != '\0' && i < cap - 1u; ++i) {
-        dst[i] = g_spawn_args[i];
+    len = wasmos_startup_whole(g_spawn_args, g_spawn_len);
+    /* Each argument's NUL becomes the space before the next one; the last
+     * argument's is the text's end. */
+    for (i = 0u; i < len && n < cap - 1u; ++i) {
+        if (g_spawn_args[i] != '\0') {
+            dst[n++] = g_spawn_args[i];
+        } else if (i + 1u < len) {
+            dst[n++] = ' ';
+        }
     }
-    dst[i] = '\0';
-    return i;
+    dst[n] = '\0';
+    return n;
 }
 
-/* True for the two bytes the startup contract treats as argument separators.
- * Deliberately not isspace(): a newline or a form feed inside an argument string
- * is a byte of that argument, not a break between two. */
-static int wasmos_startup_is_sep(char c) {
-    return c == ' ' || c == '\t';
-}
-
-/* Build an argv array from this process's argument string.
+/* Build an argv array from this process's argument list.
  *
- * The startup contract supplies ONE NUL-terminated string holding what followed
- * the command name, never the name itself (see wasmos_spawn_info.h), so argv[0]
- * is an empty program-name slot and argv[1] is the first argument. The slot
- * exists because every C program expects it: without it each argument would
- * appear one index lower than the language says.
+ * The list holds what followed the command name, never the name itself (see
+ * wasmos_spawn_info.h), so argv[0] is an empty program-name slot and argv[1]
+ * is the first argument. The slot exists because every C program expects it:
+ * without it each argument would appear one index lower than the language says.
  * TODO: wasmos_spawn_info_t carries no program name, so argv[0] cannot be one.
  * Appending a name field (the .wap package name PM already parsed) is the fix,
  * and until then a program that prints argv[0] prints nothing.
  *
- * `buf` receives the tokens, NUL-separated in place, and must stay live for as
- * long as argv is used; `buf_cap` and `argv_max` both bound the result, and
- * argv_max counts the program slot and the NULL terminator. An argument the
- * buffer cannot hold WHOLE is dropped rather than truncated: a silently
- * shortened path or number is a failure nothing downstream can detect, while one
- * fewer argument is visible in argc.
+ * An argument is every byte up to its NUL -- spaces, tabs and empty arguments
+ * included; nothing here splits text. `buf` receives the list and must stay
+ * live for as long as argv is used; `buf_cap` and `argv_max` both bound the
+ * result, and argv_max counts the program slot and the NULL terminator. An
+ * argument the buffer cannot hold WHOLE is dropped rather than truncated: a
+ * silently shortened path or number is a failure nothing downstream can
+ * detect, while one fewer argument is visible in argc.
  *
  * Returns argc (>= 1 on success), and 0 without touching anything when buf or
  * argv is NULL, buf_cap is 0, or argv_max leaves no room for the slot and the
- * terminator. argv[argc] is always set to NULL. wasmos_startup_args() is
- * unaffected: the blob is copied, not consumed. */
+ * terminator. argv[argc] is always set to NULL. */
 int wasmos_startup_argv(char* buf, uint32_t buf_cap, char** argv, uint32_t argv_max) {
-    uint32_t written;
-    uint32_t src_len = 0;
-    uint32_t i = 0;
-    int cut_last;
-    int argc;
+    uint32_t len;
+    uint32_t i;
+    uint32_t start = 0u;
+    int argc = 1;
 
     if (!buf || !argv || buf_cap == 0u || argv_max < 2u) {
         return 0;
     }
-
-    written = wasmos_startup_args(buf, buf_cap);
-    while (g_spawn_args[src_len] != '\0') {
-        ++src_len;
+    wasmos_startup_load();
+    len = g_spawn_len < buf_cap ? g_spawn_len : buf_cap;
+    len = wasmos_startup_whole(g_spawn_args, len);
+    for (i = 0u; i < len; ++i) {
+        buf[i] = g_spawn_args[i];
     }
-    /* Decide whether the last token in buf is a fragment.  There are TWO places
-     * the argument string can be cut -- the load's WASMOS_STARTUP_ARGS_MAX cap
-     * into g_spawn_args, and this copy's buf_cap -- and either leaves a partial
-     * token at the end.  A cut is harmless when the byte at the cut is itself a
-     * separator, because the token ended exactly there.  g_spawn_args and
-     * g_spawn_info are readable here because this is the translation unit that
-     * owns them. */
-    if (src_len > written) {
-        cut_last = !wasmos_startup_is_sep(g_spawn_args[written]);
-    } else if (g_spawn_info.args_len > src_len) {
-        cut_last = src_len > 0u && !wasmos_startup_is_sep(g_spawn_args[src_len - 1u]);
-    } else {
-        cut_last = 0;
-    }
-
-    argv[0] = &buf[written]; /* the NUL terminator: an empty program-name slot */
-    argc = 1;
-    while (buf[i] != '\0') {
-        while (wasmos_startup_is_sep(buf[i])) {
-            ++i;
-        }
+    argv[0] = g_program_slot;
+    for (i = 0u; i < len && (uint32_t)argc + 1u < argv_max; ++i) {
         if (buf[i] == '\0') {
-            break;
-        }
-        if ((uint32_t)argc + 1u >= argv_max) {
-            break;
-        }
-        argv[argc++] = &buf[i];
-        while (buf[i] != '\0' && !wasmos_startup_is_sep(buf[i])) {
-            ++i;
-        }
-        if (buf[i] != '\0') {
-            buf[i++] = '\0';
-        } else if (cut_last) {
-            --argc;
+            argv[argc++] = &buf[start];
+            start = i + 1u;
         }
     }
     argv[argc] = 0;

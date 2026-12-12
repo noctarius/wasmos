@@ -253,9 +253,12 @@ static int test_validate_broker_plan(void) {
            "/boot/system/brokers/java-host.wap",
            sizeof("/boot/system/brokers/java-host.wap"));
     off += (uint32_t)sizeof("/boot/system/brokers/java-host.wap");
+    /* host_args is an argument list: each argument NUL-terminated, the length
+     * counting every byte. */
+    static const char args[] = "--guest=/user/My Tools/tool.jar\0--verbose\0";
     host_args_offset = off;
-    memcpy(plan_blob + off, "--guest=/user/bin/tool.jar", sizeof("--guest=/user/bin/tool.jar"));
-    off += (uint32_t)sizeof("--guest=/user/bin/tool.jar");
+    memcpy(plan_blob + off, args, sizeof(args) - 1u);
+    off += (uint32_t)sizeof(args) - 1u;
 
     plan = (wasmos_broker_spawn_plan_response_t*)plan_blob;
     plan->version = WASMOS_BROKER_SPAWN_PLAN_VERSION;
@@ -263,7 +266,7 @@ static int test_validate_broker_plan(void) {
     plan->host_path_offset = host_path_offset;
     plan->host_path_len = (uint32_t)sizeof("/boot/system/brokers/java-host.wap") - 1u;
     plan->host_args_offset = host_args_offset;
-    plan->host_args_len = (uint32_t)sizeof("--guest=/user/bin/tool.jar") - 1u;
+    plan->host_args_len = (uint32_t)sizeof(args) - 1u;
     memcpy(plan->request_tag, handler->request_tag, sizeof(plan->request_tag));
     memcpy(plan->runtime_tag, handler->runtime_tag, sizeof(plan->runtime_tag));
 
@@ -272,8 +275,18 @@ static int test_validate_broker_plan(void) {
     }
     if (!parsed.host_path || strcmp(parsed.host_path, "/boot/system/brokers/java-host.wap") != 0)
         return __LINE__;
-    if (!parsed.host_args || strcmp(parsed.host_args, "--guest=/user/bin/tool.jar") != 0)
+    /* Regression: #537 -- host_args had to be ONE string with no NUL inside,
+     * so a plan could hand the host only one argument, split at whitespace by
+     * the child: a guest path with a space did not survive. */
+    if (!parsed.host_args || parsed.host_args_len != sizeof(args) - 1u ||
+        memcmp(parsed.host_args, args, sizeof(args) - 1u) != 0)
         return __LINE__;
+
+    /* A list whose last argument has no NUL is malformed. */
+    plan->host_args_len = (uint32_t)sizeof(args) - 2u;
+    if (wasmos_exec_broker_plan_validate(plan_blob, off, handler, &parsed) == 0)
+        return __LINE__;
+    plan->host_args_len = (uint32_t)sizeof(args) - 1u;
 
     plan->host_path_len = 3u;
     if (wasmos_exec_broker_plan_validate(plan_blob, off, handler, &parsed) == 0)

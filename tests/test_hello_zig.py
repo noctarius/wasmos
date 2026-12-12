@@ -52,6 +52,15 @@ class HelloZigTest(unittest.TestCase):
             ],
         )
 
+    def test_arguments_reach_the_guest_whole(self):
+        """Regression: #537 -- the argument text was split at every space in the
+        guest, so a quoted argument arrived in pieces."""
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect(
+            "hello_zig alpha 'two words'",
+            [b"arg: alpha", b"arg: two words"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

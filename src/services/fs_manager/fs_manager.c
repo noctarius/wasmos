@@ -3,6 +3,7 @@
  * per-context client state tracked in a custom bump+chunk heap.  Backends are
  * found by subscribing to the FSMGR_BACKEND_CLASS service class and pulling each
  * provider's FSMGR_IPC_BACKEND_INFO, so the set is rebuilt on (re)start. */
+#include "wasmos/args.h"
 #include <stdint.h>
 #include "stdio.h"
 #include "string.h"
@@ -2213,6 +2214,26 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         }
     }
 
+    /* The driver's arguments, built in the order the drivers document: `id=`
+     * then `mount=`. This is the unit spec's `-- args` text, which the
+     * supervisor makes the driver's argument list: `mount=<path>` is quoted
+     * where the path needs it, so it stays one argument. */
+    char args[sizeof(g_pending_mount.args)];
+    char mount_arg[sizeof(g_pending_mount.args)];
+    uint32_t args_len = 0u;
+    args[0] = '\0';
+    if (has_source) {
+        str_copy(args, sizeof(args), "id=");
+        wasmos_sys_str_append(args, sizeof(args), source_id);
+        args_len = (uint32_t)strlen(args);
+    }
+    str_copy(mount_arg, sizeof(mount_arg), "mount=");
+    wasmos_sys_str_append(mount_arg, sizeof(mount_arg), mount);
+    if (wasmos_args_quote_append(args, sizeof(args), args_len, mount_arg) < 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_PATH_TOO_LONG);
+        return;
+    }
+
     g_pending_mount.in_use = 1;
     g_pending_mount.client = source;
     g_pending_mount.request_id = request_id;
@@ -2220,15 +2241,7 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
     g_pending_mount.awaiting_backend = 0;
     g_pending_mount.module = fstype->module;
     str_copy(g_pending_mount.mount, sizeof(g_pending_mount.mount), mount);
-    /* Built in the order the drivers document: `id=` then `mount=`. */
-    g_pending_mount.args[0] = '\0';
-    if (has_source) {
-        str_copy(g_pending_mount.args, sizeof(g_pending_mount.args), "id=");
-        wasmos_sys_str_append(g_pending_mount.args, sizeof(g_pending_mount.args), source_id);
-        wasmos_sys_str_append(g_pending_mount.args, sizeof(g_pending_mount.args), " ");
-    }
-    wasmos_sys_str_append(g_pending_mount.args, sizeof(g_pending_mount.args), "mount=");
-    wasmos_sys_str_append(g_pending_mount.args, sizeof(g_pending_mount.args), mount);
+    str_copy(g_pending_mount.args, sizeof(g_pending_mount.args), args);
 
     /* A mount that arrives before the supervisor's lookup is answered is
      * submitted by that answer (fsmgr_on_supervisor_lookup). */

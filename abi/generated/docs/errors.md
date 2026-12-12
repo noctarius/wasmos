@@ -574,3 +574,10 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 |---|---|---|
 | `WASMOS_ERR_UI_SVG_INVALID` | -0x00220001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
 | `WASMOS_ERR_UI_ICON_UNKNOWN` | -0x00220002 | the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) |
+
+### `args` (domain 35) — command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_ARGS_UNTERMINATED_QUOTE` | -0x00230001 | a quote opened in the text is never closed |
+| `WASMOS_ERR_ARGS_TOO_LONG` | -0x00230002 | the argument list does not fit the space given for it |

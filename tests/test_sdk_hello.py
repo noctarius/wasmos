@@ -106,6 +106,19 @@ class SdkHelloTest(unittest.TestCase):
             ],
         )
 
+    def test_a_quoted_argument_with_a_space_is_one_argument(self):
+        """Regression: #537 -- the shell stripped the quotes and the guest split
+        what was left at every space, so a path with a space reached the program
+        as two arguments, neither of them the file."""
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect(
+            'sdkhello "/boot/no such file" x',
+            [
+                b"argc=3 argv[1]=/boot/no such file argv[2]=x",
+                b"fs: open /boot/no such file failed",
+            ],
+        )
+
     @unittest.skipUnless(
         os.path.isfile(SDK_ZIG_WAP),
         "SDK Zig smoke app not staged (needs zig and the wasmos-sdk target)",

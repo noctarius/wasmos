@@ -5,8 +5,11 @@
  * wasmos_spawn_info_t — the process-startup contract.
  *
  * At spawn time the process manager writes one of these headers (immediately
- * followed by the raw argument blob) into a child-owned transfer buffer. The
- * child retrieves it by execution model:
+ * followed by the argument list) into a child-owned transfer buffer. The list
+ * holds each argument followed by a NUL, args_len counting every byte; it is
+ * what the spawner sent, byte for byte, so an argument may hold spaces and
+ * nothing on the way splits or joins text. The child retrieves it by
+ * execution model:
  *   - WASM apps:     wasmos_spawn_info_buffer() hostcall -> buffer_id, then
  *                    xfer_buffer_read() the header + args blob.
  *   - Native apps:   api->spawn_info(&header, args_buf, args_cap) fills the
@@ -39,8 +42,8 @@ typedef struct {
     uint32_t module_count;  /* number of boot modules (sysinit/device_manager) */
     uint32_t module_index;  /* this module's index in the boot list, 0 if N/A */
 
-    uint32_t args_off; /* byte offset of the args blob within the buffer */
-    uint32_t args_len; /* args length in bytes, excluding the trailing NUL */
+    uint32_t args_off; /* byte offset of the argument list within the buffer */
+    uint32_t args_len; /* the list's length in bytes, every argument's NUL included */
     /* v2+: env_off/env_len, cwd_off/cwd_len, uid, ... appended here. */
 } wasmos_spawn_info_t;
 

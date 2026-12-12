@@ -284,8 +284,10 @@ and registers `kbd`. Each role speaks the PS/2 driver's protocol above, so
 clients cannot tell the two apart: key events become `KBD_IPC_KEY_NOTIFY` with
 the PS/2 Set 1 scancode of the evdev key code (extended keys flagged), and the
 motion and buttons between two `SYN_REPORT`s become `MOUSE_IPC_MOVE_NOTIFY`s
-of at most 127 per axis. A device with only absolute axes (virtio-tablet) is not
-driven. Only the eventq is configured; the statusq (LEDs) is left off.
+of at most 127 per axis. A device with only absolute axes
+(`virtio-multitouch-pci`) is declined: the driver resets it and exits 0 (doc 16,
+rule 7). QEMU's `virtio-tablet-pci` reports a relative wheel as well and is taken
+for a mouse whose absolute motion is ignored (#376, #580). Only the eventq is configured; the statusq (LEDs) is left off.
 
 #### `serial` — UART Serial Driver
 

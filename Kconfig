@@ -765,7 +765,7 @@ config WASMOS_QEMU_FULL_GRAB
 
       The pointer is a relative mouse (virtio-mouse on aarch64, PS/2 on
       x86_64), so the window still takes the pointer only once clicked; an
-      absolute pointer needs virtio-tablet support (docs/TASKS.md).
+      absolute pointer needs absolute pointing in virtio-input (#376).
 
 menu "3D QEMU build (run-qemu-3d)"
 

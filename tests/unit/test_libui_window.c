@@ -726,19 +726,43 @@ static void test_a_click_outside_closes_a_menu_with_a_previewed_submenu(void) {
     open_nested_menu(0);
     wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
     (void)ui_loop_handle_ipc(&g_ctx, &lost);
+    ui_menu_resolve_focus_loss(&g_ctx);
     expect(menu_closed(g_top) && menu_closed(g_cat),
-           "losing focus closes the menu and its previewed submenu");
+           "losing focus to nothing closes the menu and its previewed submenu");
+    close_drawable_window();
+}
+
+/* A press inside a previewed submenu: the compositor focuses the submenu's
+ * popup first (FOCUS_LOST for the menu, FOCUS_GAINED for the submenu), then
+ * delivers the press and the release. The menu must survive the focus move
+ * and the entry be activated. */
+static void test_a_click_in_a_previewed_submenu_activates_its_entry(void) {
+    open_nested_menu(0);
+    wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    wasmos_ipc_message_t gained = push_event(GFX_EVENT_FOCUS_GAINED, CAT_WIN, 0);
+    wasmos_ipc_message_t press = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12) | (1 << 24));
+    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12));
+    (void)ui_loop_handle_ipc(&g_ctx, &lost);
+    (void)ui_loop_handle_ipc(&g_ctx, &gained);
+    ui_menu_resolve_focus_loss(&g_ctx);
+    expect(!menu_closed(g_top) && !menu_closed(g_cat),
+           "the focus moving into the previewed submenu keeps the menu");
+    (void)ui_loop_handle_ipc(&g_ctx, &press);
+    (void)ui_loop_handle_ipc(&g_ctx, &release);
+    expect(g_leaf_clicks == 1, "the entry under the release is activated");
+    expect(menu_closed(g_top) && menu_closed(g_cat), "and the whole menu closes");
     close_drawable_window();
 }
 
 static void test_focus_moving_into_a_submenu_keeps_the_menu(void) {
-    open_nested_menu(1);
-    menu_data(g_top)->popup_has_focus = 1;
-    menu_data(g_cat)->popup_has_focus = 0;
+    open_nested_menu(0);
     wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    wasmos_ipc_message_t gained = push_event(GFX_EVENT_FOCUS_GAINED, CAT_WIN, 0);
     (void)ui_loop_handle_ipc(&g_ctx, &lost);
+    (void)ui_loop_handle_ipc(&g_ctx, &gained);
+    ui_menu_resolve_focus_loss(&g_ctx);
     expect(!menu_closed(g_top) && !menu_closed(g_cat),
-           "focus handed to a submenu that takes it keeps the menu open");
+           "focus handed to a popup of the same menu keeps it open");
     close_drawable_window();
 }
 
@@ -750,6 +774,8 @@ int main(void) {
          test_a_click_outside_closes_a_menu_with_a_previewed_submenu},
         {"focus moving into a submenu keeps the menu",
          test_focus_moving_into_a_submenu_keeps_the_menu},
+        {"a click in a previewed submenu activates its entry",
+         test_a_click_in_a_previewed_submenu_activates_its_entry},
         {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
         {"a face opens after the window font, then fetches its metrics",
          test_a_face_opens_after_the_window_font_then_fetches_its_metrics},

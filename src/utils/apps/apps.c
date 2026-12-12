@@ -113,7 +113,7 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     }
     const int32_t bytes = msg->arg2;
     static char text[LIST_CAP + 1];
-    if (bytes < 0 || bytes > LIST_CAP ||
+    if (bytes < 0 || bytes > LIST_CAP - (int32_t)sizeof(wasmos_workbench_request_t) ||
         wasmos_xfer_buffer_read(
             g_buffer, text, bytes, (int32_t)sizeof(wasmos_workbench_request_t)) != 0) {
         finish(WASMOS_ERR_WORKBENCH_BAD_REQUEST);

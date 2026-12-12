@@ -1766,8 +1766,10 @@ enum {
      * written at result_off, one line each ("<category>\t<name>\t<path>\n"),
      * whole lines only, at most result_cap bytes: WORKBENCH_IPC_RESP with
      * arg1 = entries, arg2 = bytes, arg3 = the cursor to continue from, 0
-     * once the list is complete. WORKBENCH_IPC_ERROR NOT_READY until the
-     * first scan of the search path has finished.
+     * once the list is complete; BAD_REQUEST when not even the next line
+     * fits. WORKBENCH_IPC_ERROR NOT_READY until a scan of the search path
+     * has succeeded. Each LIST also starts a rescan, which the next one
+     * sees.
      */
     WORKBENCH_IPC_LIST_REQ = 0x1700,
     /* Start the application whose menu entry is named by the descriptor's

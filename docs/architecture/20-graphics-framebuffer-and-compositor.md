@@ -412,15 +412,22 @@ no desktop policy; the workbench is an app like any other.
   when it is unset. Only absolute directories are searched.
 - **The scan** (`app_scan.c`) runs on the window's loop without blocking:
   per directory `CHDIR` and chunked `READDIR`, per `*.wap` `OPEN`, `READ` of
-  the header and then up to the end of the asset table (no `SEEK`), `CLOSE`;
-  then `CHDIR` back to the root, which the apps it starts inherit. One
-  request is in flight at a time, through one transfer buffer the workbench
-  owns and lends fs-manager once; a package that cannot be read or parsed is
-  skipped. The manifest is read with libsys `wasmos/wap_meta.h`
-  (`app_catalog.c`). The scan runs at start and again whenever the menu is
-  opened; a new catalog replaces the menu once it is closed, since rebuilding
-  under an open popup would close it. A scan whose request goes unanswered
-  for 3000 ticks is abandoned and the menu keeps what it shows. Logged as
+  the header and then up to the end of the asset table (no `SEEK`; a header
+  placing the table beyond `WASMOS_APP_MAX_ASSET_BYTES` is skipped), `CLOSE`;
+  then `CHDIR` back to the root. One request is in flight at a time, through
+  one transfer buffer the workbench owns and lends fs-manager once. A
+  directory that is not there and a package that cannot be read or parsed are
+  skipped; a request refused `FS_BUSY` is sent again after a pause, at most
+  eight times, after which the scan fails. A failing scan still moves the
+  working directory back to the root, unless the filesystem stopped answering
+  (a request unanswered for 3000 ticks abandons the scan). The manifest is read
+  with libsys `wasmos/wap_meta.h` (`app_catalog.c`).
+- **When it scans:** at start, whenever the menu is opened, after every LIST,
+  and on a timer until a scan has succeeded. A new catalog replaces the menu
+  once it is closed, since rebuilding under an open popup would close it.
+- **Launching during a scan:** a process starts in its starter's working
+  directory, which the scan moves, so a launch asked for while a scan runs is
+  sent once the scan has ended (and left the root behind). Logged as
   `[workbench] applications: <n> (status <code>)` and `[workbench] launch
   <name>: <pid or code>`.
 
@@ -433,11 +440,13 @@ buffer, `arg1` offset, `arg2` size; `xfer_buffer_lent_by` proves the lender.
 
 | Opcode | Request | Answer |
 |--------|---------|--------|
-| `WORKBENCH_IPC_LIST_REQ` | `cursor`, `result_off`, `result_cap` | `RESP` `arg1` entries, `arg2` bytes of `<category>\t<name>\t<path>\n` lines at `result_off` (whole lines), `arg3` next cursor (0: complete) |
+| `WORKBENCH_IPC_LIST_REQ` | `cursor`, `result_off`, `result_cap` | `RESP` `arg1` entries, `arg2` bytes of `<category>\t<name>\t<path>\n` lines at `result_off` (whole lines; a tab or newline inside a field becomes a space; names of 128 bytes or more are left out), `arg3` next cursor (0: complete); `BAD_REQUEST` when not even the next line fits |
 | `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name | deferred until the process manager answers: `RESP` `arg1` pid, or `ERROR` with its code |
 
-Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until the first
-scan has finished; LAUNCH also `UNKNOWN_APP`. The `apps` utility
+Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a scan
+has succeeded; LAUNCH also `UNKNOWN_APP`. The cursor is an index into the
+newest catalog, so a rescan landing between two LIST requests may repeat or
+skip an entry. The `apps` utility
 (`src/utils/apps`) is the client: `apps` lists, `apps run NAME` starts.
 
 ---

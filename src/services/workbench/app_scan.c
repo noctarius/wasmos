@@ -8,11 +8,18 @@
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos/wap_meta.h"
-#include "wasmos_driver_abi.h"
 
-/* Attempts of a request a backend refused as WASMOS_ERR_FS_BUSY, which
- * abi/errors.yaml marks retryable: it had no free op context. */
+/* Times a request a backend refused as WASMOS_ERR_FS_BUSY (abi/errors.yaml:
+ * retryable, no free op context) is sent again, each after a pause of
+ * SCAN_BUSY_PAUSE_TICKS scheduler ticks, before the scan fails. */
 #define SCAN_FS_BUSY_RETRIES 8
+#define SCAN_BUSY_PAUSE_TICKS 10
+
+/* The packer places the asset table right after the header's own sections
+ * (name, entry, dependencies, capabilities, hints, regions), which are small,
+ * and bounds the table by WASMOS_APP_MAX_ASSET_BYTES; a header naming a table
+ * further out than that is not a package to read. */
+#define SCAN_MAX_ASSET_OFFSET WASMOS_APP_MAX_ASSET_BYTES
 
 typedef enum {
     SCAN_IDLE = 0,
@@ -34,7 +41,10 @@ struct app_scan {
     scan_step_t step;
     int32_t request_id;   /* the intent in flight, 0 for none */
     int32_t sent_at;      /* scheduler tick it was sent at */
-    int32_t busy_retries; /* FS_BUSY answers to the request in flight */
+    int32_t busy_retries; /* FS_BUSY answers to the current request */
+    int32_t retry_at;     /* tick to send it again at, 0 when not waiting */
+    int32_t moved;        /* the working directory is not the root */
+    int32_t status;       /* what the scan ends with once restored */
 
     int32_t buffer; /* the transfer buffer, -1 before it is acquired */
     int32_t grant;  /* fs-manager's READ|WRITE borrow of it */
@@ -47,10 +57,12 @@ struct app_scan {
     char** names;   /* its packages, listed but not yet read */
     uint32_t names_count, names_cap, names_at;
 
-    int32_t fd;      /* the package open, -1 for none */
+    char file[512];  /* the package being read */
+    int32_t fd;      /* it, open; -1 for none */
     uint8_t* prefix; /* the bytes read from it */
     uint32_t prefix_len, prefix_cap;
     uint32_t need; /* bytes of prefix it takes: the header, then the table's end */
+    uint32_t want; /* bytes the READ in flight asked for */
     int header_read;
 
     app_catalog_t catalog;
@@ -80,14 +92,18 @@ static void names_clear(app_scan_t* s) {
     s->names_at = 0;
 }
 
-/* End the scan: release what it holds and report. */
-static void finish(app_scan_t* s, int32_t status) {
-    /* A package still open when the scan fails is closed without waiting for
-     * the answer, which the loop then drops as unclaimed. */
+/* Close the package open without waiting for the answer, which the loop then
+ * drops as unclaimed. */
+static void drop_fd(app_scan_t* s) {
     if (s->fd >= 0)
         (void)wasmos_ipc_send(
             s->fs_endpoint, s->reply_endpoint, FS_IPC_CLOSE_REQ, 0, s->fd, 0, 0, 0);
     s->fd = -1;
+}
+
+/* End the scan: release what it holds and report. */
+static void finish(app_scan_t* s, int32_t status) {
+    drop_fd(s);
     if (s->buffer >= 0)
         (void)wasmos_xfer_buffer_release(s->buffer); /* also ends fs-manager's grant */
     s->buffer = -1;
@@ -103,6 +119,7 @@ static void finish(app_scan_t* s, int32_t status) {
     s->path = NULL;
     s->step = SCAN_IDLE;
     s->request_id = 0;
+    s->retry_at = 0;
     app_catalog_t out = s->catalog;
     memset(&s->catalog, 0, sizeof(s->catalog));
     if (status != WASMOS_ERR_NONE)
@@ -112,30 +129,34 @@ static void finish(app_scan_t* s, int32_t status) {
     s->done(s->user, &out, status);
 }
 
-/* Send `type` with the step's arguments; the reply comes back to on_reply. */
+/* Send `type` with the step's arguments; the reply comes back to on_reply.
+ * A failed send leaves no intent in flight. */
 static int32_t send(app_scan_t* s, scan_step_t step, int32_t type, int32_t a0, int32_t a1,
                     int32_t a2, int32_t a3) {
     s->step = step;
     s->sent_at = wasmos_sched_ticks();
-    const int32_t rc = wasmos_sys_intent_send(s->loop,
-                                              s->fs_endpoint,
-                                              s->reply_endpoint,
-                                              type,
-                                              a0,
-                                              a1,
-                                              a2,
-                                              a3,
-                                              on_reply,
-                                              s,
-                                              &s->request_id);
-    if (rc != 0)
+    s->retry_at = 0;
+    if (wasmos_sys_intent_send(s->loop,
+                               s->fs_endpoint,
+                               s->reply_endpoint,
+                               type,
+                               a0,
+                               a1,
+                               a2,
+                               a3,
+                               on_reply,
+                               s,
+                               &s->request_id) != 0) {
         s->request_id = 0;
-    return rc;
+        return WASMOS_PEER_GONE;
+    }
+    return WASMOS_ERR_NONE;
 }
 
-/* Put `path` (`len` bytes, no NUL) in the buffer and send `type` naming it. */
-static int32_t send_path(app_scan_t* s, scan_step_t step, int32_t type, const char* path,
-                         int32_t len) {
+/* Put `path` (NUL-terminated; empty names the root) in the buffer and send
+ * `type` naming it. */
+static int32_t send_path(app_scan_t* s, scan_step_t step, int32_t type, const char* path) {
+    const int32_t len = (int32_t)strlen(path);
     if (len >= s->cap)
         return WASMOS_ERR_FS_PATH_TOO_LONG;
     if (len > 0 && wasmos_xfer_buffer_write(s->buffer, path, len, 0) != 0)
@@ -143,20 +164,54 @@ static int32_t send_path(app_scan_t* s, scan_step_t step, int32_t type, const ch
     return send(s, step, type, len, 0, s->buffer, s->grant);
 }
 
+static int32_t send_list(app_scan_t* s) {
+    return send(s, SCAN_LIST, FS_IPC_READDIR_REQ, s->cursor, s->cap, s->buffer, s->grant);
+}
+
 static int32_t send_read(app_scan_t* s) {
-    uint32_t want = s->need - s->prefix_len;
-    if (want > (uint32_t)s->cap)
-        want = (uint32_t)s->cap;
-    return send(s, SCAN_READ, FS_IPC_READ_REQ, s->fd, (int32_t)want, s->buffer, s->grant);
+    s->want = s->need - s->prefix_len;
+    if (s->want > (uint32_t)s->cap)
+        s->want = (uint32_t)s->cap;
+    return send(s, SCAN_READ, FS_IPC_READ_REQ, s->fd, (int32_t)s->want, s->buffer, s->grant);
 }
 
 static int32_t send_close(app_scan_t* s) {
     return send(s, SCAN_CLOSE, FS_IPC_CLOSE_REQ, s->fd, 0, 0, 0);
 }
 
-/* The scan cannot go on: the filesystem refused a send. */
-static void fail_send(app_scan_t* s, int32_t rc) {
-    finish(s, rc < 0 ? rc : WASMOS_PEER_GONE);
+/* The current step's request, again (after FS_BUSY). */
+static int32_t resend(app_scan_t* s) {
+    switch (s->step) {
+    case SCAN_CHDIR:
+        return send_path(s, SCAN_CHDIR, FS_IPC_CHDIR_REQ, s->dir);
+    case SCAN_LIST:
+        return send_list(s);
+    case SCAN_OPEN:
+        return send_path(s, SCAN_OPEN, FS_IPC_OPEN_REQ, s->file);
+    case SCAN_READ:
+        return send_read(s);
+    case SCAN_CLOSE:
+        return send_close(s);
+    case SCAN_RESTORE:
+        return send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "");
+    case SCAN_IDLE:
+        break;
+    }
+    return WASMOS_INVAL;
+}
+
+/* The scan cannot go on. It ends with `status`, after moving the working
+ * directory back to the root when it is elsewhere and the filesystem still
+ * takes requests. */
+static void fail(app_scan_t* s, int32_t status) {
+    if (s->moved && s->step != SCAN_RESTORE && s->buffer >= 0) {
+        s->status = status;
+        drop_fd(s);
+        s->busy_retries = 0;
+        if (send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "") == WASMOS_ERR_NONE)
+            return;
+    }
+    finish(s, status);
 }
 
 /* ---- packages ---------------------------------------------------------------- */
@@ -220,57 +275,51 @@ static int32_t prefix_reserve(app_scan_t* s, uint32_t size) {
 
 /* Open the next listed package of the directory, or list on / move on. */
 static void next_package(app_scan_t* s) {
-    char full[512];
     while (s->names_at < s->names_count) {
         const char* name = s->names[s->names_at++];
-        const size_t dl = strlen(s->dir);
-        const size_t nl = strlen(name);
-        if (dl + 1 + nl >= sizeof(full) || dl + 1 + nl >= (size_t)s->cap)
-            continue;
-        memcpy(full, s->dir, dl);
-        full[dl] = '/';
-        memcpy(full + dl + 1, name, nl + 1);
+        const int n = snprintf(s->file, sizeof(s->file), "%s/%s", s->dir, name);
+        if (n <= 0 || (size_t)n >= sizeof(s->file))
+            continue; /* a path this long is not a package to list */
         s->prefix_len = 0;
         s->header_read = 0;
         s->need = (uint32_t)sizeof(wasmos_app_header_t);
         s->busy_retries = 0;
-        const int32_t rc = send_path(s, SCAN_OPEN, FS_IPC_OPEN_REQ, full, (int32_t)(dl + 1 + nl));
-        if (rc == 0)
+        const int32_t rc = send_path(s, SCAN_OPEN, FS_IPC_OPEN_REQ, s->file);
+        if (rc == WASMOS_ERR_NONE)
             return;
         if (rc != WASMOS_ERR_FS_PATH_TOO_LONG) {
-            fail_send(s, rc);
+            fail(s, rc);
             return;
         }
     }
     names_clear(s);
     if (s->cursor != 0) {
         s->busy_retries = 0;
-        if (send(s, SCAN_LIST, FS_IPC_READDIR_REQ, s->cursor, s->cap, s->buffer, s->grant) != 0)
-            fail_send(s, WASMOS_PEER_GONE);
+        const int32_t rc = send_list(s);
+        if (rc != WASMOS_ERR_NONE)
+            fail(s, rc);
         return;
     }
     next_directory(s);
 }
 
+/* Done with the package open: close it, and move on when that is answered. */
+static void close_package(app_scan_t* s) {
+    s->busy_retries = 0;
+    const int32_t rc = send_close(s);
+    if (rc != WASMOS_ERR_NONE)
+        fail(s, rc);
+}
+
 /* The package open has its whole prefix: catalog it and close it. */
 static void package_read(app_scan_t* s) {
-    char full[512];
     wasmos_wap_info_t info;
     if (wasmos_wap_read_header(s->prefix, s->prefix_len, &info) == WASMOS_ERR_NONE &&
-        info.asset_count > 0 && s->prefix_len >= info.asset_offset + info.asset_size) {
-        const char* name = s->names[s->names_at - 1];
-        const int n = snprintf(full, sizeof(full), "%s/%s", s->dir, name);
-        if (n > 0 && (size_t)n < sizeof(full)) {
-            /* A malformed package is skipped like an unreadable one. */
-            (void)app_catalog_add_package(&s->catalog,
-                                          full,
-                                          s->prefix + info.asset_offset,
-                                          info.asset_size,
-                                          info.asset_count);
-        }
-    }
-    if (send_close(s) != 0)
-        fail_send(s, WASMOS_PEER_GONE);
+        info.asset_count > 0 && s->prefix_len >= info.asset_offset + info.asset_size)
+        /* A malformed package is skipped like an unreadable one. */
+        (void)app_catalog_add_package(
+            &s->catalog, s->file, s->prefix + info.asset_offset, info.asset_size, info.asset_count);
+    close_package(s);
 }
 
 /* ---- directories ---------------------------------------------------------------- */
@@ -291,19 +340,20 @@ static void next_directory(app_scan_t* s) {
             s->dir[end - 1] = '\0';
         s->cursor = 0;
         s->busy_retries = 0;
-        const int32_t rc =
-            send_path(s, SCAN_CHDIR, FS_IPC_CHDIR_REQ, s->dir, (int32_t)strlen(s->dir));
-        if (rc == 0)
+        const int32_t rc = send_path(s, SCAN_CHDIR, FS_IPC_CHDIR_REQ, s->dir);
+        if (rc == WASMOS_ERR_NONE)
             return;
         if (rc != WASMOS_ERR_FS_PATH_TOO_LONG) {
-            fail_send(s, rc);
+            fail(s, rc);
             return;
         }
     }
     /* Every directory is done: leave the VFS root as the working directory. */
+    s->status = WASMOS_ERR_NONE;
     s->busy_retries = 0;
-    if (send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "", 0) != 0)
-        finish(s, WASMOS_ERR_NONE);
+    const int32_t rc = send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "");
+    if (rc != WASMOS_ERR_NONE)
+        finish(s, rc);
 }
 
 /* ---- replies ---------------------------------------------------------------------- */
@@ -312,34 +362,16 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     app_scan_t* s = (app_scan_t*)user;
     const int ok = msg->type == FS_IPC_RESP && msg->arg0 >= 0;
     s->request_id = 0;
-    if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_BUSY &&
-        ++s->busy_retries <= SCAN_FS_BUSY_RETRIES) {
-        /* The same request again; nothing in the buffer has changed. */
-        switch (s->step) {
-        case SCAN_CHDIR:
-            (void)send_path(s, SCAN_CHDIR, FS_IPC_CHDIR_REQ, s->dir, (int32_t)strlen(s->dir));
-            break;
-        case SCAN_LIST:
-            (void)send(s, SCAN_LIST, FS_IPC_READDIR_REQ, s->cursor, s->cap, s->buffer, s->grant);
-            break;
-        case SCAN_OPEN:
-            s->names_at--;
-            next_package(s);
-            break;
-        case SCAN_READ:
-            (void)send_read(s);
-            break;
-        case SCAN_CLOSE:
-            (void)send_close(s);
-            break;
-        case SCAN_RESTORE:
-            (void)send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "", 0);
-            break;
-        case SCAN_IDLE:
-            break;
+    if (msg->type == FS_IPC_ERROR && msg->arg0 == WASMOS_ERR_FS_BUSY) {
+        if (++s->busy_retries > SCAN_FS_BUSY_RETRIES) {
+            fail(s, WASMOS_ERR_FS_BUSY);
+            return;
         }
-        if (s->request_id == 0 && s->step != SCAN_IDLE)
-            fail_send(s, WASMOS_PEER_GONE);
+        /* Sent again by app_scan_tick once the pause is over; nothing in the
+         * buffer the request names has changed. */
+        s->retry_at = wasmos_sched_ticks() + SCAN_BUSY_PAUSE_TICKS;
+        if (s->retry_at == 0)
+            s->retry_at = 1;
         return;
     }
     s->busy_retries = 0;
@@ -349,18 +381,19 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
             next_directory(s); /* a directory that is not there is skipped */
             return;
         }
-        if (send(s, SCAN_LIST, FS_IPC_READDIR_REQ, 0, s->cap, s->buffer, s->grant) != 0)
-            fail_send(s, WASMOS_PEER_GONE);
+        s->moved = 1;
+        if (send_list(s) != WASMOS_ERR_NONE)
+            fail(s, WASMOS_PEER_GONE);
         return;
     case SCAN_LIST: {
-        if (!ok) {
+        if (!ok || msg->arg1 < 0 || msg->arg1 > s->cap) {
             names_clear(s);
-            next_directory(s);
+            next_directory(s); /* a directory that cannot be listed is skipped */
             return;
         }
         const int32_t rc = take_listing(s, msg->arg1);
         if (rc != WASMOS_ERR_NONE) {
-            finish(s, rc);
+            fail(s, rc);
             return;
         }
         s->cursor = msg->arg3; /* 0 once the directory is listed to its end */
@@ -373,36 +406,43 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
             return;
         }
         s->fd = msg->arg0;
-        if (prefix_reserve(s, s->need) != WASMOS_ERR_NONE || send_read(s) != 0)
-            fail_send(s, WASMOS_NOMEM);
+        if (prefix_reserve(s, s->need) != WASMOS_ERR_NONE) {
+            close_package(s); /* skipped: memory is short for even its header */
+            return;
+        }
+        if (send_read(s) != WASMOS_ERR_NONE)
+            fail(s, WASMOS_PEER_GONE);
         return;
     case SCAN_READ: {
         const int32_t got = ok ? msg->arg0 : 0;
-        if (got <= 0 ||
+        if (got <= 0 || (uint32_t)got > s->want ||
             wasmos_xfer_buffer_read(s->buffer, s->prefix + s->prefix_len, got, 0) != 0) {
-            if (send_close(s) != 0) /* short or failed: not a package to list */
-                fail_send(s, WASMOS_PEER_GONE);
+            close_package(s); /* short, failed or oversized: not a package to list */
             return;
         }
         s->prefix_len += (uint32_t)got;
         if (s->prefix_len < s->need) {
-            if (send_read(s) != 0)
-                fail_send(s, WASMOS_PEER_GONE);
+            if (send_read(s) != WASMOS_ERR_NONE)
+                fail(s, WASMOS_PEER_GONE);
             return;
         }
         if (!s->header_read) {
             wasmos_wap_info_t info;
             s->header_read = 1;
             if (wasmos_wap_read_header(s->prefix, s->prefix_len, &info) != WASMOS_ERR_NONE ||
-                info.asset_count == 0) {
-                if (send_close(s) != 0) /* no app manifest: nothing to read */
-                    fail_send(s, WASMOS_PEER_GONE);
+                info.asset_count == 0 || info.asset_offset > SCAN_MAX_ASSET_OFFSET ||
+                info.asset_size > WASMOS_APP_MAX_ASSET_BYTES) {
+                close_package(s); /* no app manifest, or not a sane package */
                 return;
             }
             s->need = info.asset_offset + info.asset_size;
             if (s->prefix_len < s->need) {
-                if (prefix_reserve(s, s->need) != WASMOS_ERR_NONE || send_read(s) != 0)
-                    fail_send(s, WASMOS_NOMEM);
+                if (prefix_reserve(s, s->need) != WASMOS_ERR_NONE) {
+                    close_package(s); /* skipped: its assets do not fit */
+                    return;
+                }
+                if (send_read(s) != WASMOS_ERR_NONE)
+                    fail(s, WASMOS_PEER_GONE);
                 return;
             }
         }
@@ -414,7 +454,9 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
         next_package(s);
         return;
     case SCAN_RESTORE:
-        finish(s, WASMOS_ERR_NONE);
+        if (ok)
+            s->moved = 0;
+        finish(s, s->status != WASMOS_ERR_NONE ? s->status : (ok ? WASMOS_ERR_NONE : msg->arg0));
         return;
     case SCAN_IDLE:
         return;
@@ -438,6 +480,7 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
     scan->path = strdup(app_path);
     scan->path_at = 0;
     scan->fd = -1;
+    scan->status = WASMOS_ERR_NONE;
     if (!scan->path)
         return WASMOS_NOMEM;
     scan->cap = wasmos_xfer_buffer_size();
@@ -459,17 +502,27 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
         scan->path = NULL;
         return rc;
     }
-    /* From here every failure is reported through `done`. */
-    scan->step = SCAN_RESTORE; /* not idle while the first request is set up */
+    /* From here every outcome is reported through `done`. */
+    scan->step = SCAN_CHDIR; /* not idle while the first request is set up */
     next_directory(scan);
     return WASMOS_ERR_NONE;
 }
 
-void app_scan_check_stall(app_scan_t* scan, int32_t now_ticks, int32_t limit_ticks) {
-    if (!scan || scan->step == SCAN_IDLE || scan->request_id == 0)
+void app_scan_tick(app_scan_t* scan, int32_t now_ticks, int32_t stall_ticks) {
+    if (!scan || scan->step == SCAN_IDLE)
         return;
-    if (now_ticks - scan->sent_at <= limit_ticks)
+    if (scan->retry_at != 0) {
+        if (now_ticks - scan->retry_at < 0)
+            return;
+        const int32_t rc = resend(scan);
+        if (rc != WASMOS_ERR_NONE)
+            fail(scan, rc);
         return;
+    }
+    if (scan->request_id == 0 || now_ticks - scan->sent_at <= stall_ticks)
+        return;
+    /* The filesystem stopped answering: nothing more is asked of it, so the
+     * working directory stays where the scan left it. */
     wasmos_sys_intent_cancel(scan->loop, scan->request_id);
     scan->request_id = 0;
     finish(scan, WASMOS_TIMEOUT);

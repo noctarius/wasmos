@@ -564,6 +564,10 @@ static void refresh_build(void) {
 /* A scan whose request goes unanswered this long (scheduler ticks) is given
  * up: the filesystem stopped answering. */
 #define SCAN_STALL_TICKS 3000
+/* The longest entry name LAUNCH takes, NUL included; LIST leaves out longer. */
+#define WORKBENCH_NAME_MAX 128
+/* How long after a failed first scan the next one starts (scheduler ticks). */
+#define SCAN_RETRY_TICKS 1000
 
 static int32_t g_proc_endpoint = -1;
 static int32_t g_applications_mi_id = -1;
@@ -574,6 +578,7 @@ static app_catalog_t g_catalog;
 static app_catalog_t g_pending;
 static int32_t g_pending_ready = 0;
 static int32_t g_applications_was_open = 0;
+static int32_t g_scan_started_at = 0; /* scheduler tick the latest scan started at */
 /* The first scan has finished: before it the catalog says nothing yet. */
 static int32_t g_catalog_known = 0;
 
@@ -624,15 +629,29 @@ static uint32_t entry_icon(const app_entry_t* e) {
     return icon;
 }
 
-/* Start `e` detached, with its launcher's arguments: the process manager
+/* Starting `e` detached, with its launcher's arguments: the process manager
  * answers once the process exists and reaps it when it ends; nobody waits for
- * it. The answer is the continuation of on_launch_reply. */
-typedef struct {
-    int32_t buffer;
+ * it. A process starts in its starter's working directory, which a scan moves
+ * (app_scan.c), so a launch asked for while a scan runs waits for it to end
+ * and leave the root behind. A launch copies what it needs, since the catalog
+ * may be replaced meanwhile. */
+typedef struct launch {
+    struct launch* next; /* queued behind a scan */
+    int32_t buffer;      /* the path and arguments, while the request is out */
+    char* path;
+    char* args;
     char name[64];
     void (*answer)(void* user, int32_t pid_or_status);
     void* user;
 } launch_t;
+
+static launch_t* g_launch_queue = NULL;
+
+static void launch_free(launch_t* l) {
+    free(l->path);
+    free(l->args);
+    free(l);
+}
 
 static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
     launch_t* l = (launch_t*)user;
@@ -644,40 +663,29 @@ static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
     printf("[workbench] launch %s: %d\n", l->name, (int)result);
     if (l->answer)
         l->answer(l->user, result);
-    free(l);
+    launch_free(l);
 }
 
 /* TODO(#552): a detached spawn is answered once the process exists, before its
  * capabilities are granted, so a package whose grant the process manager then
  * refuses is reported here (and to `apps run`) as started with a pid. */
 
-/* Launch `e`; `answer` (optional) gets the pid or the packed failure. Returns
- * WASMOS_ERR_NONE when the request is on its way (and `answer` will be called),
- * else the code it failed with. */
-static int32_t launch_entry(const app_entry_t* e, void (*answer)(void* user, int32_t result),
-                            void* user) {
-    const size_t len = strlen(e->path);
-    const size_t arg_len = strlen(e->args);
+/* Send `l`'s spawn request. WASMOS_ERR_NONE when it is on its way (on_launch_reply
+ * then owns `l`), else the code it failed with (`l` is still the caller's). */
+static int32_t launch_send(launch_t* l) {
+    const size_t len = strlen(l->path);
+    const size_t arg_len = strlen(l->args);
     /* PROC_IPC_SPAWN_PATH packs the buffer id and the path length into arg1 as
      * (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path is limited
      * to 0xFFF bytes; the argument text follows the path's NUL. */
     if (len == 0 || len > 0xFFFu)
         return WASMOS_ERR_FS_PATH_TOO_LONG;
-    launch_t* l = (launch_t*)calloc(1, sizeof(*l));
-    if (!l)
-        return WASMOS_NOMEM;
-    l->answer = answer;
-    l->user = user;
-    snprintf(l->name, sizeof(l->name), "%s", e->name);
     l->buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len + 1));
-    if (l->buffer < 0) {
-        const int32_t rc = l->buffer;
-        free(l);
-        return rc;
-    }
-    int32_t rc = wasmos_xfer_buffer_write(l->buffer, e->path, (int32_t)len + 1, 0);
+    if (l->buffer < 0)
+        return l->buffer;
+    int32_t rc = wasmos_xfer_buffer_write(l->buffer, l->path, (int32_t)len + 1, 0);
     if (rc == 0 && arg_len > 0)
-        rc = wasmos_xfer_buffer_write(l->buffer, e->args, (int32_t)arg_len, (int32_t)len + 1);
+        rc = wasmos_xfer_buffer_write(l->buffer, l->args, (int32_t)arg_len, (int32_t)len + 1);
     if (rc == 0)
         rc = wasmos_sys_intent_send(ui_loop(&g_ctx),
                                     g_proc_endpoint,
@@ -692,11 +700,55 @@ static int32_t launch_entry(const app_entry_t* e, void (*answer)(void* user, int
                                     NULL) == 0
                  ? 0
                  : WASMOS_PEER_GONE;
-    if (rc != 0) {
+    if (rc != 0)
         (void)wasmos_xfer_buffer_release(l->buffer);
-        free(l);
-    }
     return rc;
+}
+
+/* Launch `e`; `answer` (optional) gets the pid or the packed failure. Returns
+ * WASMOS_ERR_NONE when the launch is under way or queued behind a scan (and
+ * `answer` will be called), else the code it failed with. */
+static int32_t launch_entry(const app_entry_t* e, void (*answer)(void* user, int32_t result),
+                            void* user) {
+    launch_t* l = (launch_t*)calloc(1, sizeof(*l));
+    if (!l)
+        return WASMOS_NOMEM;
+    l->path = strdup(e->path);
+    l->args = strdup(e->args);
+    l->answer = answer;
+    l->user = user;
+    snprintf(l->name, sizeof(l->name), "%s", e->name);
+    if (!l->path || !l->args) {
+        launch_free(l);
+        return WASMOS_NOMEM;
+    }
+    if (app_scan_busy(g_scan)) {
+        launch_t** tail = &g_launch_queue;
+        while (*tail)
+            tail = &(*tail)->next;
+        *tail = l;
+        return WASMOS_ERR_NONE;
+    }
+    const int32_t rc = launch_send(l);
+    if (rc != WASMOS_ERR_NONE)
+        launch_free(l);
+    return rc;
+}
+
+/* The scan ended: send the launches that waited for it, in order. */
+static void launch_queued(void) {
+    while (g_launch_queue) {
+        launch_t* l = g_launch_queue;
+        g_launch_queue = l->next;
+        l->next = NULL;
+        const int32_t rc = launch_send(l);
+        if (rc != WASMOS_ERR_NONE) {
+            printf("[workbench] launch %s: %d\n", l->name, (int)rc);
+            if (l->answer)
+                l->answer(l->user, rc);
+            launch_free(l);
+        }
+    }
 }
 
 /* A click on an Applications entry: `user` is the entry's index in g_catalog,
@@ -752,6 +804,7 @@ static void applications_apply(void) {
 static void on_scan_done(void* user, app_catalog_t* catalog, int32_t status) {
     (void)user;
     printf("[workbench] applications: %d (status %d)\n", (int)catalog->count, (int)status);
+    launch_queued();
     if (status != WASMOS_ERR_NONE) {
         app_catalog_clear(catalog);
         return; /* the menu keeps what it shows */
@@ -806,6 +859,17 @@ static int32_t svc_parse(const wasmos_ipc_message_t* msg, wasmos_workbench_reque
     return WASMOS_ERR_NONE;
 }
 
+static void applications_rescan(void);
+
+/* `s` as a LIST field: fields are tab-separated and a line ends at its
+ * newline, so either inside a manifest's text becomes a space. */
+static void list_field(char* out, size_t cap, const char* s) {
+    size_t i = 0;
+    for (; s[i] && i + 1 < cap; ++i)
+        out[i] = (s[i] == '\t' || s[i] == '\n') ? ' ' : s[i];
+    out[i] = '\0';
+}
+
 static void on_svc_list(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     wasmos_workbench_request_t d;
@@ -824,7 +888,12 @@ static void on_svc_list(void* user, const wasmos_ipc_message_t* msg) {
     char line[512];
     for (; cursor < c->count; ++cursor) {
         const app_entry_t* e = &c->items[cursor];
-        const int n = snprintf(line, sizeof(line), "%s\t%s\t%s\n", e->category, e->name, e->path);
+        if (strlen(e->name) >= WORKBENCH_NAME_MAX)
+            continue; /* a name LAUNCH could not take is not listed */
+        char category[128], name[WORKBENCH_NAME_MAX];
+        list_field(category, sizeof(category), e->category);
+        list_field(name, sizeof(name), e->name);
+        const int n = snprintf(line, sizeof(line), "%s\t%s\t%s\n", category, name, e->path);
         if (n <= 0 || (size_t)n >= sizeof(line))
             continue; /* longer than a line may be: not listed */
         if (at + (uint32_t)n > d.result_cap)
@@ -837,11 +906,20 @@ static void on_svc_list(void* user, const wasmos_ipc_message_t* msg) {
         at += (uint32_t)n;
         entries++;
     }
+    if (entries == 0 && cursor < c->count) {
+        /* Not even the next line fits: an answer naming the same cursor again
+         * would have the client ask forever. */
+        svc_reply(msg, WORKBENCH_IPC_ERROR, WASMOS_ERR_WORKBENCH_BAD_REQUEST, 0, 0);
+        return;
+    }
     svc_reply(msg,
               WORKBENCH_IPC_RESP,
               (int32_t)entries,
               (int32_t)at,
               cursor < c->count ? (int32_t)cursor : 0);
+    /* Each listing looks again, so a package installed since the last scan
+     * reaches the next one. */
+    applications_rescan();
 }
 
 /* The answer a LAUNCH waits for: where the reply goes. */
@@ -861,7 +939,7 @@ static void on_svc_launched(void* user, int32_t result) {
 static void on_svc_launch(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     wasmos_workbench_request_t d;
-    char name[128];
+    char name[WORKBENCH_NAME_MAX];
     int32_t rc = svc_parse(msg, &d);
     if (rc == WASMOS_ERR_NONE &&
         (d.name_len == 0 || d.name_len >= sizeof(name) || d.name_off > (uint32_t)msg->arg2 ||
@@ -948,6 +1026,7 @@ static void applications_rescan(void) {
     char path[256]; /* a kenv value is at most 128 bytes (doc 24) */
     if (!g_scan || app_scan_busy(g_scan))
         return;
+    g_scan_started_at = wasmos_sched_ticks();
     const int32_t fs = wasmos_fs_endpoint();
     if (fs < 0)
         return;
@@ -972,7 +1051,12 @@ static void applications_tick(void) {
         applications_rescan();
     g_applications_was_open = open;
     applications_apply();
-    app_scan_check_stall(g_scan, wasmos_sched_ticks(), SCAN_STALL_TICKS);
+    const int32_t now = wasmos_sched_ticks();
+    app_scan_tick(g_scan, now, SCAN_STALL_TICKS);
+    /* Until a scan has succeeded, LIST and LAUNCH answer NOT_READY: try again
+     * on a timer rather than wait for someone to open the menu. */
+    if (!g_catalog_known && !app_scan_busy(g_scan) && now - g_scan_started_at > SCAN_RETRY_TICKS)
+        applications_rescan();
 }
 
 /* ---- main ---- */

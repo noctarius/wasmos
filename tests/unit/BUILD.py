@@ -171,6 +171,10 @@ TESTS = [
     # test_wap_meta; the test encodes its manifests with TinyCBOR's encoder).
     (CC, 'test_workbench_catalog', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_catalog.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
     (RUN, 'test_workbench_catalog', []),
+    # The workbench's app scan against a fake filesystem, through the libsys
+    # event loop (header-only) and the same catalog and reader.
+    (CC, 'test_workbench_scan', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_scan.c'), R('src/services/workbench/app_scan.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
+    (RUN, 'test_workbench_scan', []),
     (CC, 'test_wasm_imports', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasm_imports', []),
     (CC, 'test_wasmos_app_rsa', [R('tests/unit/test_wasmos_app_rsa.c'), *WASMOS_APP_PARSER]),

@@ -1581,8 +1581,10 @@ export const FILECHOOSER_IPC_ERROR: i32 = 0x16FF;
 // written at result_off, one line each ("<category>\t<name>\t<path>\n"),
 // whole lines only, at most result_cap bytes: WORKBENCH_IPC_RESP with
 // arg1 = entries, arg2 = bytes, arg3 = the cursor to continue from, 0
-// once the list is complete. WORKBENCH_IPC_ERROR NOT_READY until the
-// first scan of the search path has finished.
+// once the list is complete; BAD_REQUEST when not even the next line
+// fits. WORKBENCH_IPC_ERROR NOT_READY until a scan of the search path
+// has succeeded. Each LIST also starts a rescan, which the next one
+// sees.
 export const WORKBENCH_IPC_LIST_REQ: i32 = 0x1700;
 // Start the application whose menu entry is named by the descriptor's
 // name_off/name_len, as selecting it in the menu does, with its

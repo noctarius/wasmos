@@ -134,6 +134,7 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
         e->category = dup_n(cat, cat_len);
         e->path = dup_n(path, (uint32_t)strlen(path));
         e->args = join_args(&launcher);
+        int icon_lost = 0; /* the icon is there but could not be copied */
         if (icon) {
             char asset_name[WASMOS_APP_ASSET_NAME_MAX + 1];
             wasmos_wap_asset_t asset;
@@ -148,12 +149,13 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
                         memcpy(e->icon, asset.data, asset.size);
                         e->icon_size = asset.size;
                         e->icon_format = asset.format;
+                    } else {
+                        icon_lost = 1;
                     }
                 }
             }
         }
-        if (!e->name || !e->category || !e->path || !e->args ||
-            (icon && e->icon_size && !e->icon)) {
+        if (!e->name || !e->category || !e->path || !e->args || icon_lost) {
             entry_free(e);
             rc = WASMOS_NOMEM;
             break;

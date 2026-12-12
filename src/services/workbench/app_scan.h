@@ -17,8 +17,11 @@
  * One request is in flight at a time, as an intent on `loop`, from
  * `reply_endpoint`. The scan owns one transfer buffer, lent fs-manager
  * READ|WRITE once and reused by every request, and releases it at the end. A
- * directory or package that fails is skipped; the scan as a whole fails only
- * when it cannot start or the filesystem stops answering. */
+ * directory that is not there and a package that cannot be read or parsed are
+ * skipped. A request a backend refuses as WASMOS_ERR_FS_BUSY is sent again
+ * after a pause (app_scan_tick), a bounded number of times; past that, and on
+ * any other failure of the filesystem, the scan fails. A failing scan still
+ * moves the working directory back to the root when the filesystem answers. */
 
 #include <stdint.h>
 
@@ -46,9 +49,11 @@ int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t 
 /* Whether a scan is in flight. */
 int app_scan_busy(const app_scan_t* scan);
 
-/* Give up on a scan whose request has waited more than `limit_ticks` scheduler
- * ticks (the filesystem stopped answering): its intent is cancelled and `done`
- * is called with WASMOS_TIMEOUT. Call it from the owner's loop. */
-void app_scan_check_stall(app_scan_t* scan, int32_t now_ticks, int32_t limit_ticks);
+/* Drive the scan's timers; call it from the owner's loop on every pass. A
+ * request refused as busy is sent again once its pause is over, and a request
+ * that has waited more than `stall_ticks` scheduler ticks (the filesystem
+ * stopped answering) is given up: its intent is cancelled and `done` is called
+ * with WASMOS_TIMEOUT. */
+void app_scan_tick(app_scan_t* scan, int32_t now_ticks, int32_t stall_ticks);
 
 #endif /* WORKBENCH_APP_SCAN_H */

@@ -23,27 +23,6 @@ void* midi_realloc(void* ptr, size_t bytes) {
 void midi_free(void* ptr) {
     free(ptr);
 }
-double midi_pow(double x, double y) {
-    return pow(x, y);
-}
-float midi_powf(float x, float y) {
-    return powf(x, y);
-}
-float midi_expf(float x) {
-    return expf(x);
-}
-double midi_log(double x) {
-    return log(x);
-}
-double midi_tan(double x) {
-    return tan(x);
-}
-double midi_log10(double x) {
-    return log10(x);
-}
-float midi_sqrtf(float x) {
-    return sqrtf(x);
-}
 
 #define RATE 48000u
 #define PAN_FLUTE 75

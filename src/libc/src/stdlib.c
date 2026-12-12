@@ -243,10 +243,16 @@ long labs(long value) {
     return value;
 }
 
-long strtol(const char* s, char** endptr, int base) {
+/* The body of strtol and strtoll: parses as their contract states into a
+ * magnitude no larger than `pos_limit` (or pos_limit + 1 for a negative value),
+ * saturating beyond it. Returns the magnitude; *negative and *overflow report
+ * the sign and the saturation. */
+static unsigned long long parse_signed(const char* s, char** endptr, int base,
+                                       unsigned long long pos_limit, int* negative, int* overflow) {
     const char* p = s;
-    int negative = 0;
     int consumed = 0;
+    *negative = 0;
+    *overflow = 0;
 
     if (!p) {
         if (endptr) {
@@ -260,7 +266,7 @@ long strtol(const char* s, char** endptr, int base) {
     }
 
     if (*p == '+' || *p == '-') {
-        negative = (*p == '-');
+        *negative = (*p == '-');
         p++;
     }
 
@@ -285,28 +291,20 @@ long strtol(const char* s, char** endptr, int base) {
         return 0;
     }
 
-    unsigned long uvalue = 0;
-    int overflow = 0;
-    /* LONG_MAX = 0x7FFF...F, LONG_MIN magnitude = 0x8000...0 */
-    unsigned long pos_limit = (unsigned long)(-1L) >> 1; /* LONG_MAX  */
-    unsigned long neg_limit = pos_limit + 1u;            /* LONG_MIN magnitude */
-
+    unsigned long long uvalue = 0;
+    const unsigned long long limit = *negative ? pos_limit + 1u : pos_limit;
     while (*p) {
         int digit = digit_value(*p);
         if (digit < 0 || digit >= base) {
             break;
         }
         consumed = 1;
-        if (!overflow) {
-            unsigned long ubase = (unsigned long)base;
-            if (uvalue > ((unsigned long)(-1L) - (unsigned long)digit) / ubase) {
-                overflow = 1;
+        if (!*overflow) {
+            unsigned long long ubase = (unsigned long long)base;
+            if (uvalue > (limit - (unsigned long long)digit) / ubase) {
+                *overflow = 1;
             } else {
-                uvalue = uvalue * ubase + (unsigned long)digit;
-                unsigned long limit = negative ? neg_limit : pos_limit;
-                if (uvalue > limit) {
-                    overflow = 1;
-                }
+                uvalue = uvalue * ubase + (unsigned long long)digit;
             }
         }
         p++;
@@ -315,11 +313,29 @@ long strtol(const char* s, char** endptr, int base) {
     if (endptr) {
         *endptr = (char*)(consumed ? p : s);
     }
+    return uvalue;
+}
 
+long strtol(const char* s, char** endptr, int base) {
+    const unsigned long long pos_limit = (unsigned long)(-1L) >> 1; /* LONG_MAX */
+    int negative;
+    int overflow;
+    unsigned long long v = parse_signed(s, endptr, base, pos_limit, &negative, &overflow);
     if (overflow) {
-        return negative ? (long)(~pos_limit) : (long)pos_limit;
+        return negative ? (long)(~(unsigned long)pos_limit) : (long)pos_limit;
     }
-    return negative ? -(long)uvalue : (long)uvalue;
+    return negative ? (long)(0u - (unsigned long)v) : (long)v;
+}
+
+long long strtoll(const char* s, char** endptr, int base) {
+    const unsigned long long pos_limit = (unsigned long long)(-1LL) >> 1; /* LLONG_MAX */
+    int negative;
+    int overflow;
+    unsigned long long v = parse_signed(s, endptr, base, pos_limit, &negative, &overflow);
+    if (overflow) {
+        return negative ? (long long)~pos_limit : (long long)pos_limit;
+    }
+    return negative ? (long long)(0u - v) : (long long)v;
 }
 
 int atoi(const char* s) {

@@ -16,6 +16,9 @@ void* calloc(size_t n, size_t size);
 
 long int strtol(const char* nptr, char** endptr, int base);
 
+/* From libc.a (-lc), where it is an object of its own (src/libc/src/qsort.c). */
+void qsort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*));
+
 static inline void abort(void) {
     for (;;) {
     }

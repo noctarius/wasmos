@@ -26,6 +26,9 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
         lang="zig",
+        # libaudiocodec's decoders call libc's math and qsort (one object
+        # each in libc.a; nothing else of libc is linked).
+        libs=["-lc"],
     )
     install(b, "system/utils/play.wap", wap)
     # The sample sound: 880 Hz for 500 ms, 16-bit mono at 22050 Hz, so playing

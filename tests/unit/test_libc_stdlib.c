@@ -1,4 +1,4 @@
-/* test_libc_stdlib.c - unit tests for wasmos libc strtol
+/* test_libc_stdlib.c - unit tests for wasmos libc strtol, strtoll and qsort
  *
  * src/libc/src/stdlib.c and string.c are compiled in for real. What cannot be
  * real on the host is the allocator underneath them: the compile line defines
@@ -144,6 +144,66 @@ static int test_strtod(void) {
     return 0;
 }
 
+/* strtoll shares strtol's grammar and saturates at the 64-bit limits. */
+static int test_strtoll(void) {
+    char* end = NULL;
+    if (strtoll("9223372036854775807", NULL, 10) != 9223372036854775807LL)
+        return __LINE__;
+    if (strtoll("-9223372036854775808", NULL, 10) != (-9223372036854775807LL - 1))
+        return __LINE__;
+    if (strtoll("9223372036854775808", NULL, 10) != 9223372036854775807LL)
+        return __LINE__;
+    if (strtoll("-99999999999999999999", NULL, 10) != (-9223372036854775807LL - 1))
+        return __LINE__;
+    if (strtoll("  0x7fffffffff", &end, 0) != 0x7fffffffffLL || *end != '\0')
+        return __LINE__;
+    if (strtoll("12.5", &end, 10) != 12 || *end != '.')
+        return __LINE__;
+    const char* none = "x";
+    if (strtoll(none, &end, 10) != 0 || end != none)
+        return __LINE__;
+    return 0;
+}
+
+static int cmp_int(const void* a, const void* b) {
+    int x = *(const int*)a;
+    int y = *(const int*)b;
+    return (x > y) - (x < y);
+}
+
+/* Sorted for every length up to 64, from ascending, descending and repeated
+ * inputs, and the multiset is preserved. */
+static int test_qsort(void) {
+    int v[64];
+    for (int n = 0; n <= 64; ++n) {
+        for (int pattern = 0; pattern < 3; ++pattern) {
+            long sum = 0;
+            for (int i = 0; i < n; ++i) {
+                v[i] = pattern == 0 ? i : (pattern == 1 ? n - i : (i * 7) % 5);
+                sum += v[i];
+            }
+            qsort(v, (size_t)n, sizeof(v[0]), cmp_int);
+            long after = 0;
+            for (int i = 0; i < n; ++i) {
+                after += v[i];
+                if (i > 0 && v[i - 1] > v[i])
+                    return __LINE__;
+            }
+            if (after != sum)
+                return __LINE__;
+        }
+    }
+    /* Elements wider than a word move whole. */
+    struct wide {
+        int key;
+        char pad[13];
+    } w[5] = {{3, "c"}, {1, "a"}, {4, "d"}, {0, "z"}, {2, "b"}};
+    qsort(w, 5, sizeof(w[0]), cmp_int);
+    if (w[0].key != 0 || w[0].pad[0] != 'z' || w[4].key != 4 || w[4].pad[0] != 'd')
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -158,6 +218,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_max_exact),
         WASMOS_TEST_CASE(test_malloc_overflow),
         WASMOS_TEST_CASE(test_strtod),
+        WASMOS_TEST_CASE(test_strtoll),
+        WASMOS_TEST_CASE(test_qsort),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {
         return 1;

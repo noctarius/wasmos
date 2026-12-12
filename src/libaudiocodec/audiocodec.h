@@ -65,17 +65,11 @@ size_t audiocodec_read(audiocodec_t* codec, int16_t* out, size_t frames);
 void audiocodec_close(audiocodec_t* codec);
 
 /* Provided by the embedder. Allocations hold decoder state only (tens to a
- * few hundred KiB per stream); realloc follows C semantics. */
+ * few hundred KiB per stream); realloc follows C semantics. The math and qsort
+ * the decoders call are libc's: a guest links -lc. */
 void* audiocodec_malloc(size_t bytes);
 void* audiocodec_realloc(void* ptr, size_t bytes);
 void audiocodec_free(void* ptr);
-double audiocodec_sin(double x);
-double audiocodec_cos(double x);
-double audiocodec_exp(double x);
-double audiocodec_log(double x);
-double audiocodec_pow(double x, double y);
-double audiocodec_floor(double x);
-double audiocodec_ldexp(double x, int exp);
 
 #ifdef __cplusplus
 }

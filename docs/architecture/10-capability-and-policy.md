@@ -285,6 +285,11 @@ any child exists, and again when the child starts and is granted them):
    | nothing | unsigned | yes | `ipc.basic` | no |
    | a key no trusted key matches, or an altered package | invalid | **refused** | -- | -- |
 
+   "Starts: yes" holds for a package that declares only what its trust allows:
+   one declaring a capability beyond it (a publisher's `svc.control`, an
+   unsigned package's anything but `ipc.basic`) is refused at the spawn with
+   `CAP_NOT_GRANTABLE`, like one whose requester cannot give a capability.
+
    The app kinds are the ones an app may hold whoever published it:
    `dma.buffer` (an app's own memory for a display surface or a device it
    reaches through a driver). Every other kind is critical -- hardware

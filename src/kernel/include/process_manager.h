@@ -80,14 +80,14 @@ void pm_app_release_pid(uint32_t pid);
  * memory).  A snapshot for `ps`; stale on return. */
 uint64_t pm_app_image_bytes(uint32_t pid);
 
-#ifdef __cplusplus
-}
-#endif
-
 /* Log a refused manifest capability (`check`, a capability_grant_check_t):
  * "[pm] refused <cap> to <image>: <why>". Shared by the spawn, which refuses
  * before a child exists, and the start's grant. */
 void pm_log_capability_refusal(const uint8_t* name, uint32_t name_len, const uint8_t* image,
                                uint32_t image_len, int check);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

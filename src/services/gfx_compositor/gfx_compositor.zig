@@ -394,9 +394,9 @@ var g_display_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_display_buffer_id: u32 = 0;
 var g_display_desc: ?*c.wasmos_display_flush_desc_t = null;
 /// Request id of the flush in flight, 0 when none. Flushes are plain sends,
-/// answered through the DISPLAY_IPC_RESP/ERROR handlers rather than an intent:
-/// an intent matches by request id alone, and an answer counts only when it is
-/// the presenter's answer to this request.
+/// answered through the DISPLAY_IPC_RESP/ERROR handlers rather than an intent;
+/// an answer counts only when it is the presenter's answer to this request
+/// (sender and id), the same rule a loop intent applies.
 var g_display_request: u32 = 0;
 var g_display_next_request: u32 = DISPLAY_REQUEST_BASE;
 /// A request-id range of its own, apart from the loop's intents.

@@ -1830,8 +1830,8 @@ static void vt_debug_delay_register(void) {
 }
 
 /* Register g_vt_ep as "vt". The descriptor travels in a buffer the vt owns,
- * released on the reply, which the loop matches by request id on the service
- * endpoint itself. */
+ * released on the reply, which the loop matches by request id and sender (the
+ * process manager) on the service endpoint itself. */
 static int vt_register(int32_t proc_endpoint) {
     svc_register_desc_t desc;
     memset(&desc, 0, sizeof(desc));

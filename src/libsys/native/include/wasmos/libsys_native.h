@@ -53,7 +53,8 @@ void wasmos_sys_ipc_recv_loop_native(wasmos_driver_api_t* api, uint32_t receiver
 /* Random-helper statuses are the packed hrng domain in abi/errors.yaml:
  * WASMOS_ERR_NONE (0) on success, else a negative WASMOS_ERR_HRNG_*. */
 
-/* Pending request awaiting a reply matched by request_id. The slot is freed
+/* Pending request awaiting the reply that carries its request_id from
+ * `destination`, the endpoint it was sent to. The slot is freed
  * and cleared before on_resolve runs, so the callback may issue a new intent
  * through the same table. */
 typedef struct {

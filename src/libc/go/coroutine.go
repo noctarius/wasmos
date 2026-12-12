@@ -28,8 +28,8 @@ import "unsafe"
 //	             callback runs and cannot hold two live registrations
 //	FutureGroup  several futures combined into one; see Race and All
 //	EventLoop    the IPC demultiplexer: one receive endpoint, a table of
-//	             in-flight requests keyed by request id, and a table of
-//	             per-message-type handlers
+//	             in-flight requests keyed by request id and the endpoint
+//	             each went to, and a table of per-message-type handlers
 //	IPCFuture    one in-flight request as a future; Init re-arms it, Send refuses
 //	             while the previous round trip is live, and the reply is copied
 //	             into the record before the future settles
@@ -561,10 +561,10 @@ func (loop *EventLoop) Init(receiverEndpoint, requestIDBase int32) {
 }
 
 // Poll dispatches up to budget messages (0 means 1) and returns how many were
-// handled. A message matching an in-flight request id resolves that intent,
-// otherwise a type handler runs, otherwise the default handler; anything
-// unclaimed is dropped. With nothing queued the first iteration parks on the
-// select set instead of spinning.
+// handled. A message carrying an in-flight request id from the endpoint that
+// request went to resolves that intent, otherwise a type handler runs,
+// otherwise the default handler; anything unclaimed is dropped. With nothing
+// queued the first iteration parks on the select set instead of spinning.
 func (loop *EventLoop) Poll(budget int32) int32 {
 	if loop == nil {
 		return 0

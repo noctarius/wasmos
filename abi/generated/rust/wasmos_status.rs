@@ -447,6 +447,7 @@ pub const WASMOS_ERR_WORKBENCH_UNKNOWN_APP: i32 = -0x00240002; // no Application
 pub const WASMOS_ERR_WORKBENCH_NOT_READY: i32 = -0x00240003; // the search path has not been scanned yet; retry once it has (retryable)
 pub const WASMOS_ERR_WORKBENCH_CANCELLED: i32 = -0x00240004; // the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started
 pub const WASMOS_ERR_WORKBENCH_BAD_PACKAGE: i32 = -0x00240005; // the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse
+pub const WASMOS_ERR_WORKBENCH_BUSY: i32 = -0x00240006; // a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -912,6 +913,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_WORKBENCH_NOT_READY => "the search path has not been scanned yet; retry once it has (retryable)",
         WASMOS_ERR_WORKBENCH_CANCELLED => "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started",
         WASMOS_ERR_WORKBENCH_BAD_PACKAGE => "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse",
+        WASMOS_ERR_WORKBENCH_BUSY => "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once",
         _ => "unknown error",
     }
 }

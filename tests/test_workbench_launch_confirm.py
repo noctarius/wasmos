@@ -35,6 +35,9 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import QemuSession, await_desktop_apps, default_config
 
 TERMINAL = "/boot/system/utils/terminal.wap"
+# abi/errors.yaml workbench (36).CANCELLED (4), packed: what a declined
+# requester is answered.
+WORKBENCH_CANCELLED = -((36 << 16) | 4)
 
 
 class WorkbenchLaunchConfirmTest(unittest.TestCase):
@@ -75,7 +78,8 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
         self.expect(
             start, b"[gfx] system modal window", "the question is not system-modal"
         )
-        # The window's first frame: the keys reach it once it is up.
+        # Input answers it only once it has been up a while (the workbench's
+        # arming delay, 600 ms): the keys are sent after that.
         time.sleep(2)
         return start
 
@@ -103,7 +107,9 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
         self.session.monitor.hmp("sendkey esc")
         self.expect(start, b"[workbench] cancelled terminal.wap", "Esc did not cancel")
         self.expect(
-            start, b"[test] launch_request status=", "the requester got no answer"
+            start,
+            f"[test] launch_request status={WORKBENCH_CANCELLED}".encode(),
+            "the requester was not answered CANCELLED",
         )
         self.expect(
             start, b"[gfx] system modal lifted", "the modal state outlived the question"
@@ -128,6 +134,46 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
         self.expect(
             start, b"[gfx] system modal lifted", "the modal state outlived the question"
         )
+
+    def test_4_forged_input_does_not_answer(self):
+        """Regression: #589 -- the compositor took VT_IPC_KEY_FORWARD from any
+        process, so the requester could answer the question itself with a
+        forged Enter and start the terminal with the console user's authority."""
+        start = self.session.send_command(
+            f"spawn /boot/apps/launch_request --forge {TERMINAL}"
+        )
+        self.expect(
+            start,
+            b"[workbench] asking: launch-request wants to start terminal.wap",
+            "the workbench did not ask",
+        )
+        self.expect(
+            start, b"[test] launch_request forged enter", "the probe did not forge"
+        )
+        # Give a forged key every chance to be taken.
+        time.sleep(3)
+        self.assertNotIn(
+            b"[workbench] confirmed terminal.wap",
+            bytes(self.session.buf[start:]),
+            "a forged Enter answered the question: the terminal started without the user",
+        )
+        self.session.monitor.hmp("sendkey esc")
+        self.expect(start, b"[workbench] cancelled terminal.wap", "Esc did not cancel")
+
+    def test_5_a_requester_holding_the_capabilities_is_not_asked(self):
+        # `apps` holds the shell's capabilities when the shell starts it, so its
+        # LAUNCH of the Terminal catalog entry is one it could have made itself.
+        start = self.session.send_command("apps run Terminal", timeout_s=60)
+        self.expect(
+            start, b"[workbench] launch Terminal: ", "the terminal was not started"
+        )
+        tail = bytes(self.session.buf[start:])
+        self.assertNotIn(
+            b"[workbench] asking",
+            tail,
+            "a requester holding the capabilities was asked",
+        )
+        self.assertNotIn(b"[workbench] launch Terminal: -", tail, "the start failed")
 
 
 if __name__ == "__main__":

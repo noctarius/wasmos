@@ -468,6 +468,7 @@ enum {
     WASMOS_ERR_WORKBENCH_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 3), /* the search path has not been scanned yet; retry once it has (retryable) */
     WASMOS_ERR_WORKBENCH_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 4), /* the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started */
     WASMOS_ERR_WORKBENCH_BAD_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 5), /* the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse */
+    WASMOS_ERR_WORKBENCH_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 6), /* a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -942,6 +943,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_WORKBENCH_NOT_READY: return "workbench.NOT_READY";
     case WASMOS_ERR_WORKBENCH_CANCELLED: return "workbench.CANCELLED";
     case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "workbench.BAD_PACKAGE";
+    case WASMOS_ERR_WORKBENCH_BUSY: return "workbench.BUSY";
     default: return "unknown";
     }
 }
@@ -1339,6 +1341,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_WORKBENCH_NOT_READY: return "the search path has not been scanned yet; retry once it has (retryable)";
     case WASMOS_ERR_WORKBENCH_CANCELLED: return "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started";
     case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse";
+    case WASMOS_ERR_WORKBENCH_BUSY: return "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once";
     default: return "unknown error";
     }
 }

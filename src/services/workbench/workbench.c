@@ -667,7 +667,8 @@ typedef struct launch {
     char name[64];
     uint32_t cap_mask; /* 1 << WASMOS_CAP_*, meaningful iff caps_known */
     int caps_known;
-    int32_t requester; /* the endpoint that asked, -1 for the user's click */
+    int32_t requester;         /* the endpoint that asked, -1 for the user's click */
+    int32_t requester_context; /* its owner when asked, 0 for the user's click */
     char requester_name[48];
     void (*answer)(void* user, int32_t pid_or_status);
     void* user;
@@ -685,6 +686,23 @@ static int g_confirm_open;
 /* The answer given in the prompt, handled by the main loop once the prompt's
  * own dispatch has returned: 1 Start, 2 Cancel. */
 static int g_confirm_answer;
+/* Input answers the prompt only once it has been on screen this long, and a key
+ * only when no key was pressed in the QUIET time before it: a key or click
+ * meant for something else -- one held down and repeating, or typed in a hurry
+ * -- cannot answer it; a deliberate press does. (A window hears no key
+ * releases, so a press is all there is to judge.) */
+#define PROMPT_ARM_MS 600
+#define PROMPT_QUIET_MS 300
+#define PROMPT_ARM_TICKS ((PROMPT_ARM_MS * WASMOS_SCHED_TICK_HZ + 999) / 1000)
+#define PROMPT_QUIET_TICKS ((PROMPT_QUIET_MS * WASMOS_SCHED_TICK_HZ + 999) / 1000)
+static int32_t g_confirm_shown_at;    /* scheduler tick of the first frame, 0 before */
+static int32_t g_confirm_last_key;    /* tick of the last key press it heard, 0 for none */
+static int32_t g_confirm_fail_status; /* why the prompt could not open (answer 3) */
+/* A requester whose launch was just declined cannot ask again at once, so a
+ * program cannot keep the screen behind question after question. */
+#define DECLINE_COOLDOWN_TICKS (5 * WASMOS_SCHED_TICK_HZ)
+static int32_t g_declined_context;
+static int32_t g_declined_at;
 static int32_t g_svc_endpoint = -1;
 static wasmos_sys_event_loop_t g_svc_loop;
 
@@ -836,7 +854,25 @@ static void launch_decide(launch_t* l) {
         launch_go(l);
         return;
     }
+    if (!l->caps_known) {
+        /* What it declares could not be read, so there is nothing to show the
+         * user and nothing to bound the start by. */
+        launch_end(l, WASMOS_ERR_WORKBENCH_BAD_PACKAGE);
+        return;
+    }
     const int32_t owner = wasmos_ipc_endpoint_owner(l->requester);
+    l->requester_context = owner;
+    for (launch_t* q = g_prompt_queue; q; q = q->next) {
+        if (q->requester_context == owner) {
+            launch_end(l, WASMOS_ERR_WORKBENCH_BUSY);
+            return;
+        }
+    }
+    if (owner > 0 && owner == g_declined_context &&
+        wasmos_sched_ticks() - g_declined_at < DECLINE_COOLDOWN_TICKS) {
+        launch_end(l, WASMOS_ERR_WORKBENCH_BUSY);
+        return;
+    }
     if (owner <= 0 ||
         context_to_name(owner, l->requester_name, (int32_t)sizeof(l->requester_name)) <= 0)
         snprintf(l->requester_name, sizeof(l->requester_name), "A program");
@@ -922,17 +958,23 @@ static int32_t launch_path(const char* path, const char* args, uint32_t args_len
 
 /* Enter starts, Esc cancels: the prompt's one canvas has the focus, and takes
  * the keys (set-1 scancodes 0x1C and 0x01). */
+static int prompt_armed(void) {
+    return g_confirm_shown_at != 0 && wasmos_sched_ticks() - g_confirm_shown_at >= PROMPT_ARM_TICKS;
+}
+
 static void prompt_key(ui_context_t* ctx, int32_t id, uint32_t key, uint32_t flags, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
     if (!(flags & UI_KEY_FLAG_DOWN))
         return;
+    const int32_t now = wasmos_sched_ticks();
+    const int quiet = g_confirm_last_key == 0 || now - g_confirm_last_key >= PROMPT_QUIET_TICKS;
+    g_confirm_last_key = now != 0 ? now : 1;
     const uint32_t sc = ui_key_scancode(key);
-    if (sc == 0x1Cu)
-        g_confirm_answer = 1;
-    else if (sc == 0x01u)
-        g_confirm_answer = 2;
+    if ((sc != 0x1Cu && sc != 0x01u) || !prompt_armed() || !quiet)
+        return;
+    g_confirm_answer = sc == 0x1Cu ? 1 : 2;
 }
 
 static void prompt_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_rect_t clip,
@@ -948,27 +990,66 @@ static void prompt_start(ui_context_t* ctx, int32_t id, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
-    g_confirm_answer = 1;
+    if (prompt_armed())
+        g_confirm_answer = 1;
 }
 
 static void prompt_cancel(ui_context_t* ctx, int32_t id, void* user) {
     (void)ctx;
     (void)id;
     (void)user;
-    g_confirm_answer = 2;
+    if (prompt_armed())
+        g_confirm_answer = 2;
+}
+
+/* The prompt's first frame is on its way: the arming delay starts now. A window
+ * that could not open (the modal flag refused, the compositor gone) is a launch
+ * that cannot be asked about. */
+static void prompt_on_ready(ui_context_t* ctx, int32_t status, void* user) {
+    (void)ctx;
+    (void)user;
+    if (status == WASMOS_ERR_NONE) {
+        g_confirm_shown_at = wasmos_sched_ticks();
+        if (g_confirm_shown_at == 0)
+            g_confirm_shown_at = 1;
+    } else if (!g_confirm_answer) {
+        g_confirm_answer = 3; /* failed: prompt_tick ends the launch with `status` */
+        g_confirm_fail_status = status;
+    }
 }
 
 /* Show the first queued launch's question in a system-modal window: the
  * screen beneath is blurred and nothing else takes input until it is
  * answered (GFX_WINDOW_FLAG_SYSTEM_MODAL, which takes system.control). */
 static void prompt_next(void) {
-    launch_t* l = g_prompt_queue;
+    launch_t* l;
+    /* A requester that has ended has nobody to start anything for. */
+    while ((l = g_prompt_queue) != NULL &&
+           wasmos_ipc_endpoint_owner(l->requester) != l->requester_context) {
+        g_prompt_queue = l->next;
+        launch_end(l, WASMOS_PEER_GONE);
+    }
     if (!l || g_confirm_open)
         return;
-    char caps[192], line[256];
+    char caps[192], line[320], args[192];
     caps_text(l->cap_mask, caps, sizeof(caps));
+    /* The argument list shown as it will be passed: each argument in quotes. */
+    size_t at = 0;
+    args[0] = '\0';
+    for (uint32_t i = 0; i < l->args_len && at + 4 < sizeof(args);) {
+        const char* a = l->args + i;
+        const size_t n = strnlen(a, l->args_len - i);
+        const int w =
+            snprintf(args + at, sizeof(args) - at, "%s\"%.*s\"", at ? " " : "", (int)n, a);
+        if (w < 0)
+            break;
+        at += (size_t)w < sizeof(args) - at ? (size_t)w : sizeof(args) - at - 1;
+        i += (uint32_t)n + 1u;
+    }
     printf("[workbench] asking: %s wants to start %s (%s)\n", l->requester_name, l->name, caps);
-    if (ui_app_open(&g_app, &g_confirm, 520, 190, GFX_WINDOW_FLAG_SYSTEM_MODAL, NULL, NULL) != 0) {
+    const int32_t rc = ui_app_open(
+        &g_app, &g_confirm, 560, 230, GFX_WINDOW_FLAG_SYSTEM_MODAL, prompt_on_ready, NULL);
+    if (rc != 0) {
         g_prompt_queue = l->next;
         ui_destroy(&g_confirm);
         launch_end(l, WASMOS_NOMEM);
@@ -977,14 +1058,22 @@ static void prompt_next(void) {
     }
     g_confirm_open = 1;
     g_confirm_answer = 0;
+    g_confirm_shown_at = 0;
+    g_confirm_last_key = 0;
     (void)ui_window_set_title(&g_confirm, "Start a program?");
     const int32_t ask = ui_component_create_label(&g_confirm);
+    const int32_t where = ui_component_create_label(&g_confirm);
+    const int32_t with = ui_component_create_label(&g_confirm);
     const int32_t gets = ui_component_create_label(&g_confirm);
     const int32_t keys = ui_component_create_canvas(&g_confirm);
     const int32_t start = ui_component_create_button(&g_confirm);
     const int32_t cancel = ui_component_create_button(&g_confirm);
     snprintf(line, sizeof(line), "%s wants to start %s.", l->requester_name, l->name);
     ui_component_set_text(&g_confirm, ask, line);
+    snprintf(line, sizeof(line), "From: %s", l->path);
+    ui_component_set_text(&g_confirm, where, line);
+    snprintf(line, sizeof(line), "Arguments: %s", l->args_len ? args : "none");
+    ui_component_set_text(&g_confirm, with, line);
     snprintf(line, sizeof(line), "It gets: %s", caps);
     ui_component_set_text(&g_confirm, gets, line);
     ui_component_set_text(&g_confirm, start, "Start (Enter)");
@@ -992,9 +1081,9 @@ static void prompt_next(void) {
     ui_component_set_button_action(&g_confirm, start, prompt_start, NULL);
     ui_component_set_button_action(&g_confirm, cancel, prompt_cancel, NULL);
     (void)ui_component_set_canvas(&g_confirm, keys, prompt_paint, prompt_key, NULL);
-    const int32_t ids[5] = {ask, gets, keys, start, cancel};
-    const int32_t heights[5] = {24, 24, 2, 32, 32};
-    for (int i = 0; i < 5; ++i) {
+    const int32_t ids[7] = {ask, where, with, gets, keys, start, cancel};
+    const int32_t heights[7] = {24, 24, 24, 24, 2, 32, 32};
+    for (int i = 0; i < 7; ++i) {
         ui_component_t* c = ui_component_by_id(&g_confirm, ids[i]);
         if (c)
             c->preferred_h = heights[i];
@@ -1024,8 +1113,12 @@ static void prompt_tick(void) {
     if (answer == 1) {
         printf("[workbench] confirmed %s\n", l->name);
         launch_go(l);
+    } else if (answer == 3) {
+        launch_end(l, g_confirm_fail_status);
     } else {
         printf("[workbench] cancelled %s\n", l->name);
+        g_declined_context = l->requester_context;
+        g_declined_at = wasmos_sched_ticks();
         launch_end(l, WASMOS_ERR_WORKBENCH_CANCELLED);
     }
     prompt_next();
@@ -1361,6 +1454,7 @@ static void applications_tick(void) {
     applications_apply();
     const int32_t now = wasmos_sched_ticks();
     app_scan_tick(g_scan, now, SCAN_STALL_TICKS);
+    pkg_probe_tick(now, SCAN_STALL_TICKS);
     /* Until a scan has succeeded, LIST and LAUNCH answer NOT_READY: try again
      * on a timer rather than wait for someone to open the menu. */
     if (!g_catalog_known && !app_scan_busy(g_scan) && now - g_scan_started_at > SCAN_RETRY_TICKS)

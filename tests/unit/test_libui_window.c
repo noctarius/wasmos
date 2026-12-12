@@ -864,7 +864,26 @@ static void test_an_app_routes_each_event_to_its_window(void) {
     m.arg3 = 0;
     ui_app_on_push_event(&app, &m);
     expect(b.close_requested && !a.close_requested, "a close request closes its window only");
+    /* A request of B's still in flight on the shared loop must not resolve
+     * against B once it is gone (its context is zeroed, and may be reopened). */
+    int32_t pending = 0;
+    expect(wasmos_sys_intent_send(ui_loop(&b),
+                                  GFX_EP,
+                                  b.event_endpoint,
+                                  GFX_IPC_FOCUS_WINDOW,
+                                  WIN_B,
+                                  0,
+                                  0,
+                                  0,
+                                  ui_on_push_event,
+                                  &b,
+                                  &pending) == 0,
+           "B has a request in flight");
     ui_destroy(&b);
+    int left = 0;
+    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i)
+        left += app.loop.intents[i].in_use && app.loop.intents[i].user == &b;
+    expect(left == 0, "closing B cancels its requests on the app's loop");
     expect(app.windows == &a && a.app_next == NULL, "B leaves the app's windows");
     ui_destroy(&a);
     expect(app.windows == NULL, "and so does A");

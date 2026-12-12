@@ -3065,9 +3065,38 @@ static inline wasmos_sys_event_loop_t* ui_app_loop(ui_app_t* app) {
  * (its close chain) is sent DESTROY_WINDOW without waiting for the answer. Safe on a NULL pointer,
  * on a partially opened context and when called twice. Menu-item popups still open are destroyed
  * with their component (ui_menu_item_destroy_data()). */
+/* Whether an intent's `user` is `ctx` or something of its that dies with it: a
+ * font face or a retired surface record. (A menu item cancels its own popup's
+ * requests when it is destroyed, and a popup teardown record does not depend
+ * on the window.) */
+static inline int ui_intent_belongs_to(const ui_context_t* ctx, const void* user) {
+    if (user == ctx)
+        return 1;
+    for (const ui_font_face_t* f = ctx->faces; f; f = f->next)
+        if (user == f)
+            return 1;
+    for (const ui_retired_surface_t* r = ctx->retiring; r; r = r->next)
+        if (user == r)
+            return 1;
+    return 0;
+}
+
+/* An app window going: its requests in flight on the app's shared loop must
+ * not resolve against a context that is zeroed (and may be reopened for the
+ * next window) or records that are freed. */
+static inline void ui_app_cancel_window_intents(ui_context_t* ctx) {
+    wasmos_sys_event_loop_t* loop = ui_ctx_loop(ctx);
+    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
+        if (loop->intents[i].in_use && ui_intent_belongs_to(ctx, loop->intents[i].user))
+            wasmos_sys_intent_cancel(loop, loop->intents[i].request_id);
+    }
+}
+
 static inline void ui_destroy(ui_context_t* ctx) {
     if (!ctx)
         return;
+    if (ctx->app)
+        ui_app_cancel_window_intents(ctx);
     if (ctx->window_id > 0 && ctx->close_step != 2 && !ctx->peer_gone && ctx->gfx_endpoint >= 0) {
         (void)wasmos_ipc_send(ctx->gfx_endpoint,
                               ctx->event_endpoint,

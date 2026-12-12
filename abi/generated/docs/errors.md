@@ -594,3 +594,4 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_WORKBENCH_NOT_READY` | -0x00240003 | the search path has not been scanned yet; retry once it has (retryable) |
 | `WASMOS_ERR_WORKBENCH_CANCELLED` | -0x00240004 | the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started |
 | `WASMOS_ERR_WORKBENCH_BAD_PACKAGE` | -0x00240005 | the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse |
+| `WASMOS_ERR_WORKBENCH_BUSY` | -0x00240006 | a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once |

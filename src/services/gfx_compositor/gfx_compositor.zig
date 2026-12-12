@@ -65,11 +65,14 @@
 //! scancode.  Consumers must mask — the packed value is not a codepoint.  The
 //! flags word passes through unchanged (bit0=down, bit1=extended, bit2=shift,
 //! bit3=ctrl, bit4=altgr), so key *releases* arrive too.  Events reach clients
-//! as GFX_IPC_PUSH_EVENT with arg1=event_type, arg2 and arg3 = the event's two
-//! payload words; see gfx_ipc.h for the per-event-type meaning.  Pointer input
-//! comes straight from the mouse driver instead, since it needs no decoding;
-//! its wheel travel (MOUSE_IPC_MOVE_NOTIFY arg3) becomes a GFX_EVENT_WHEEL for
-//! the window whose content is under the pointer.
+//! as GFX_IPC_PUSH_EVENT with arg0=the window, arg1=event_type, arg2 and arg3 =
+//! the event's two payload words; see gfx_ipc.h for the per-event-type meaning.
+//! Pointer input comes straight from the mouse driver instead, since it needs
+//! no decoding; its wheel travel (MOUSE_IPC_MOVE_NOTIFY arg3) becomes a
+//! GFX_EVENT_WHEEL for the window whose content is under the pointer.  Both are
+//! taken only from the process they belong to (the bound "vt" and "mouse"):
+//! anyone can send to this endpoint, and forged input would type and click for
+//! the user (#589).
 //!
 //! Framebuffer ownership is arbitrated by the vt as well: the compositor owns
 //! the framebuffer only while vt-0 is the visible slot.  The vt announces every
@@ -1865,6 +1868,9 @@ fn maybe_emit_pointer_gestures(dx: i32, dy: i32, buttons: u32, prev_buttons: u32
 }
 
 fn handle_mouse_notify(msg: *const c.nd_ipc_message_t) void {
+    // Pointer motion and buttons are the mouse driver's to report: a forged
+    // notify would move the pointer and click for the user (#589).
+    if (g_mouse_endpoint == IPC_ENDPOINT_NONE or !same_owner(g_mouse_endpoint, msg.source)) return;
     const old_x = g_pointer_x;
     const old_y = g_pointer_y;
     const dx8: i8 = @bitCast(@as(u8, @truncate(msg.arg0)));
@@ -3795,6 +3801,10 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
     }
     switch (opcode) {
         c.VT_IPC_KEY_FORWARD => {
+            // Keys are the vt's to forward, and nobody else's: any process can
+            // send to this endpoint, and a forged key would type into the
+            // focused window -- a system-modal question included (#589).
+            if (g_vt_endpoint == IPC_ENDPOINT_NONE or !same_owner(g_vt_endpoint, msg.source)) return;
             // The vt is the system's single scancode decoder; it forwards
             // decoded key events for vt-0.  arg0=ascii/keysym, arg1=scancode,
             // arg2=flags (bit0=down, bit1=extended, bit2=shift, bit3=ctrl,

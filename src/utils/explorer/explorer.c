@@ -1165,6 +1165,23 @@ static void explorer_on_workbench(void* user, wasmos_sys_svc_watch_t* watch, int
     (void)user;
     (void)watch;
     g_workbench_endpoint = endpoint;
+    /* Its end arrives as a hangup (explorer_on_hangup). */
+    (void)wasmos_ipc_peer_await(g_ctx.event_endpoint, endpoint);
+}
+
+/* The workbench ended (its supervisor starts it again): a launch it held is
+ * answered by nobody now, and the next binding of the name is the new one even
+ * on the same endpoint id. */
+static void explorer_workbench_gone(void) {
+    g_workbench_endpoint = -1;
+    wasmos_sys_svc_watch_forget(&g_workbench_watch);
+    if (g_spawn_inflight_id != 0) {
+        wasmos_sys_intent_cancel(ui_loop(&g_ctx), g_spawn_inflight_id);
+        g_spawn_inflight_id = 0;
+        (void)wasmos_xfer_buffer_release(g_spawn_buffer);
+        g_spawn_buffer = -1;
+        explorer_set_statusf_error("Cannot start", g_spawn_name, WASMOS_PEER_GONE);
+    }
 }
 
 /* Hand the package at `path`, with `arg` ("" for none) as its one argument,
@@ -1653,11 +1670,13 @@ static void explorer_on_fs_message(void* user, const wasmos_ipc_message_t* msg) 
 }
 
 /* A peer of the window ended that is neither the compositor nor the font
- * service: fs-manager is the one explorer depends on. */
+ * service: fs-manager, or the workbench that starts packages for explorer. */
 static void explorer_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* msg) {
     (void)ctx;
     if (g_fs_endpoint >= 0 && msg->arg0 == g_fs_endpoint) {
         explorer_fs_on_message(msg);
+    } else if (g_workbench_endpoint >= 0 && msg->arg0 == g_workbench_endpoint) {
+        explorer_workbench_gone();
     }
 }
 

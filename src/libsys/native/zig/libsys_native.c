@@ -583,7 +583,9 @@ int32_t wasmos_sys_native_event_loop_add_endpoint(wasmos_sys_native_event_loop_t
 
 /* Receive the next queued message from one of the loop's endpoints, starting
  * after the endpoint the previous take used: 0 with *out filled, 1 when every
- * endpoint is empty, or the receive's failure. */
+ * endpoint is empty. An added endpoint whose receive fails (destroyed, or no
+ * longer this service's) is skipped like an empty one, so it cannot starve the
+ * others; a failure of the receiver endpoint itself is returned. */
 static int32_t native_take(wasmos_sys_native_event_loop_t* loop, uint32_t ctx_id,
                            nd_ipc_message_t* out) {
     const uint32_t count = 1u + loop->extra_count;
@@ -592,13 +594,13 @@ static int32_t native_take(wasmos_sys_native_event_loop_t* loop, uint32_t ctx_id
         const uint32_t endpoint =
             slot == 0u ? loop->receiver_endpoint : loop->extra_endpoints[slot - 1u];
         const int32_t rc = loop->api->ipc_recv(ctx_id, endpoint, out);
-        if (rc == 1) {
-            continue;
-        }
         if (rc == 0) {
             loop->take_cursor = (slot + 1u) % count;
+            return 0;
         }
-        return rc;
+        if (rc != 1 && slot == 0u) {
+            return rc;
+        }
     }
     return 1;
 }

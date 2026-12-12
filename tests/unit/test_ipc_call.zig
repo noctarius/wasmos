@@ -49,14 +49,14 @@ const Message = [8]i32;
 var queue: [8]Message = undefined;
 var queue_head: usize = 0;
 var queue_tail: usize = 0;
-var last: Message = [_]i32{0} ** 8;
+var last: Message = @splat(0);
 /// The endpoint the last ipc_peer_await on the reply endpoint named.
 var awaited: i32 = -1;
 var sends: u32 = 0;
 var sends_unawaited: u32 = 0;
 
 fn push(msg_type: i32, request_id: i32, source: i32, arg0: i32) void {
-    var m: Message = [_]i32{0} ** 8;
+    var m: Message = @splat(0);
     m[F_TYPE] = msg_type;
     m[F_REQUEST_ID] = request_id;
     m[F_SOURCE] = source;
@@ -69,7 +69,7 @@ fn push(msg_type: i32, request_id: i32, source: i32, arg0: i32) void {
 fn reset() void {
     queue_head = 0;
     queue_tail = 0;
-    last = [_]i32{0} ** 8;
+    last = @splat(0);
     awaited = -1;
     sends = 0;
     sends_unawaited = 0;

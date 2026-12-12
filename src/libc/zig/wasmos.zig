@@ -153,7 +153,7 @@ var g_startup_args = [4]i32{ 0, 0, 0, 0 };
 
 const CLI_ARGS_BUF_LEN = 256;
 const CLI_ARGS_MAX = 16;
-var g_cli_args_raw: [CLI_ARGS_BUF_LEN]u8 = [_]u8{0} ** CLI_ARGS_BUF_LEN;
+var g_cli_args_raw: [CLI_ARGS_BUF_LEN]u8 = @splat(0);
 var g_cli_arg_slices: [CLI_ARGS_MAX][]const u8 = undefined;
 var g_cli_argc: usize = 0;
 

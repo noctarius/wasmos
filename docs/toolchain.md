@@ -203,6 +203,11 @@ wasmos-zig app.zig -o app            # -> app.wap
 wasmos-zig --emit-wasm app.zig -o app.wasm
 ```
 
+The tree is written against Zig 0.17.x, the release CI pins; `configure` refuses
+any other, because Zig changes its language and standard library between minor
+releases and a mismatch otherwise fails deep inside the build. `./configure
+--zig <path>` selects a specific installation.
+
 The Zig driver hides more than the C one, and two of the things it hides are not
 conveniences:
 

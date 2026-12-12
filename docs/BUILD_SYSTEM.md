@@ -247,8 +247,11 @@ manifest's directory (`scripts/buildgen/buildgen.py`):
 - `pack(b, name, image, manifest)` — under WARP, a wasm module whose manifest
   says `aot = true` is compiled by `warp_aot` and bundled with its `.warpbin`.
 - `native(b, name, objs, entry, image_base=None, elf=None)` and
-  `zig_object(b, out, root, includes, modules)` — native ring-3 modules: static
-  ELF, packed without AOT.
+  `zig_object(b, out, root, includes, modules, root_deps=None)` — native ring-3
+  modules: static ELF, packed without AOT. A Zig module's C declarations come
+  from `translate_c(b, out, header, includes, target)` (`zig translate-c` on one
+  umbrella header, for the module's target); `native_libsys_modules(b, stem,
+  target)` returns the `libsys` module with its translated `libsys_c`.
 - `asc_tool(b, name, source, wasm)` — a single-file AssemblyScript tool built
   with `asc` directly (`date`, `sched_info`).
 - `install(b, dest, path)` — stage a file at `dest` on the ESP (`None` stages

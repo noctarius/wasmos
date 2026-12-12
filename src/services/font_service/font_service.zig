@@ -48,9 +48,7 @@
 //!
 //! Text is UTF-8 and is decoded per codepoint; an undecodable byte does not fail
 //! the request.
-const c = @cImport({
-    @cInclude("font_service_imports.h");
-});
+const c = @import("font_c");
 const sys = @import("libsys");
 
 // Native-ABI return codes and the "no endpoint" sentinel, mirroring the C side.
@@ -121,7 +119,7 @@ var g_proc_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_font_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_fs_endpoint: u32 = IPC_ENDPOINT_NONE;
 var g_next_handle_id: u32 = 1;
-var g_fonts: [BUILTIN_FONTS.len]loaded_font_t = [_]loaded_font_t{.{}} ** BUILTIN_FONTS.len;
+var g_fonts: [BUILTIN_FONTS.len]loaded_font_t = @splat(.{});
 // Open (font, pixel size) handles across all clients, on the native heap
 // (heap_native.c). It grows when every slot is taken; a slot is free again once
 // the client that opened it has ended (release_client_handles), since there is

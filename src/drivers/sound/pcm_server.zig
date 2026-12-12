@@ -69,7 +69,7 @@ const Stream = struct {
     /// Ring frames of each filled, not yet played period, oldest first. A
     /// backend refills a period before reporting the one played, so the card's
     /// queue plus one bounds it.
-    queued: [MAX_PERIODS + 1]u32 = [_]u32{0} ** (MAX_PERIODS + 1),
+    queued: [MAX_PERIODS + 1]u32 = @splat(0),
     queued_head: u32 = 0,
     queued_len: u32 = 0,
 };

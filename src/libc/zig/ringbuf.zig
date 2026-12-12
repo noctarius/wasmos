@@ -25,7 +25,7 @@ pub fn bytesFor(capacity: u32) u32 {
 /// handle (five pointer-sized words on wasm32), checked against the C side on
 /// first use.
 pub const Ring = struct {
-    storage: [8]u32 align(8) = [_]u32{0} ** 8,
+    storage: [8]u32 align(8) = @splat(0),
     live: bool = false,
 
     fn handle(self: *Ring) *anyopaque {

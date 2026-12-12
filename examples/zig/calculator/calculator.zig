@@ -219,7 +219,7 @@ const Calc = struct {
         if (self.err and action != .clear and action != .clear_entry) return;
         switch (action) {
             .digit_0, .digit_1, .digit_2, .digit_3, .digit_4, .digit_5, .digit_6, .digit_7, .digit_8, .digit_9 => {
-                const d: u8 = '0' + @as(u8, @intFromEnum(action));
+                const d: u8 = '0' + @as(u8, @backingInt(action));
                 if (self.fresh) {
                     self.display[0] = d;
                     self.display_len = 1;
@@ -389,7 +389,7 @@ const layout: [5][4]ButtonDef = .{
 
 var g_calc: Calc = undefined;
 var g_display_id: i32 = -1;
-var g_btn_ids: [20]i32 = [_]i32{-1} ** 20;
+var g_btn_ids: [20]i32 = @splat(-1);
 
 fn startupSelfTest() bool {
     var probe: Calc = undefined;

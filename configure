@@ -263,6 +263,11 @@ def main() -> int:
 
     if args.regen:
         tools = json.loads(tools_file.read_text())
+        # The recorded zig was checked when it was discovered, but the tree may
+        # since have moved to another Zig series; regeneration is the first
+        # step a pull reaches, so it re-checks rather than failing in the build.
+        if tools.get("zig"):
+            toolchains.check_zig_version(tools["zig"])
     else:
         if not dotconfig.exists() or args.reseed:
             seed = args.defconfig or SRCDIR / "configs/wasmos_defconfig"

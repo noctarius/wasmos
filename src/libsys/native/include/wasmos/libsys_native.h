@@ -10,7 +10,7 @@
 
 /* Note: this header does NOT include wasmos_cast.h and uses raw integer<->pointer
  * double-casts (with NOLINT below) rather than ptr_cast/addr_cast. It is consumed
- * by the native libsys Zig module (c_abi.zig @cImport), whose translate-c build
+ * by the native libsys Zig module (c_abi.h through `zig translate-c`), whose build
  * does not carry the libc include path, so wasmos_cast.h is unreachable there. */
 
 #ifdef __cplusplus

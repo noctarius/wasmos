@@ -79,9 +79,7 @@
 //! when its first window appears, and never auto-switches again — moving between
 //! slots afterwards is a user action.
 const blit = @import("blit.zig");
-const c = @cImport({
-    @cInclude("gfx_compositor_imports.h");
-});
+const c = @import("gfx_c");
 const sys = @import("libsys");
 const std = @import("std");
 
@@ -140,7 +138,7 @@ const GFX_TRACE: bool = build_options.gfx_trace;
 const GFX_WINDOW_MIN_DIM: u32 = 1;
 const GFX_WINDOW_MAX_DIM: u32 = 8192;
 // Zig-side copies of the GFX_WINDOW_FLAG_* bits declared in gfx_ipc.h; the C
-// header spells them as macros, which @cImport does not surface as constants.
+// header spells them as macros, which translate-c does not surface as constants.
 // They must stay bit-for-bit identical to that header, since a client sets them
 // through GFX_IPC_SET_WINDOW_FLAGS.
 const GFX_WINDOW_FLAG_TOPMOST: u32 = 1 << 0;
@@ -284,7 +282,7 @@ const window_slot_t = struct {
     restore_w: u32 = 0,
     restore_h: u32 = 0,
     flags: u32 = 0,
-    title: [48]u8 = [_]u8{0} ** 48,
+    title: [48]u8 = @splat(0),
     title_len: u8 = 0,
     /// The window this one is transient for (GFX_IPC_SET_WINDOW_PARENT), 0
     /// for none. Window ids are never reused, so a link to a window that has
@@ -335,28 +333,28 @@ const glyph_cache_entry_t = struct {
     x0: i16 = 0,
     y0: i16 = 0,
     mask_len: usize = 0,
-    mask_data: [GFX_MAX_GLYPH_BYTES]u8 = [_]u8{0} ** GFX_MAX_GLYPH_BYTES,
+    mask_data: [GFX_MAX_GLYPH_BYTES]u8 = @splat(0),
 };
 
-var g_windows: [GFX_MAX_WINDOWS]window_slot_t = [_]window_slot_t{.{}} ** GFX_MAX_WINDOWS;
-var g_buffers: [GFX_MAX_BUFFERS]buffer_slot_t = [_]buffer_slot_t{.{}} ** GFX_MAX_BUFFERS;
-var g_events: [GFX_MAX_EVENTS]gfx_event_t = [_]gfx_event_t{.{}} ** GFX_MAX_EVENTS;
-var g_glyph_cache: [GFX_MAX_GLYPH_CACHE]glyph_cache_entry_t = [_]glyph_cache_entry_t{.{}} ** GFX_MAX_GLYPH_CACHE;
+var g_windows: [GFX_MAX_WINDOWS]window_slot_t = @splat(.{});
+var g_buffers: [GFX_MAX_BUFFERS]buffer_slot_t = @splat(.{});
+var g_events: [GFX_MAX_EVENTS]gfx_event_t = @splat(.{});
+var g_glyph_cache: [GFX_MAX_GLYPH_CACHE]glyph_cache_entry_t = @splat(.{});
 const title_run_cache_entry_t = struct {
     valid: bool = false,
     window_id: u32 = 0,
     window_generation: u32 = 0,
     label_len: usize = 0,
-    label: [GFX_MAX_TITLE_LABEL]u8 = [_]u8{0} ** GFX_MAX_TITLE_LABEL,
+    label: [GFX_MAX_TITLE_LABEL]u8 = @splat(0),
     w: i32 = 0,
     h: i32 = 0,
     x0: i16 = 0,
     y0: i16 = 0,
     advance_x: i32 = 0,
     mask_len: usize = 0,
-    mask_data: [GFX_MAX_GLYPH_BYTES]u8 = [_]u8{0} ** GFX_MAX_GLYPH_BYTES,
+    mask_data: [GFX_MAX_GLYPH_BYTES]u8 = @splat(0),
 };
-var g_title_run_cache: [GFX_MAX_WINDOWS]title_run_cache_entry_t = [_]title_run_cache_entry_t{.{}} ** GFX_MAX_WINDOWS;
+var g_title_run_cache: [GFX_MAX_WINDOWS]title_run_cache_entry_t = @splat(.{});
 var g_pointer_left_state: pointer_button_state_t = .{};
 var g_pointer_right_state: pointer_button_state_t = .{};
 var g_last_left_click: pointer_click_state_t = .{};

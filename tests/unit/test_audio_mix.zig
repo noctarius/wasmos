@@ -28,7 +28,7 @@ test "48 kHz stereo S16 passes through unchanged, one frame behind" {
     var in: [16]u8 = undefined;
     const vals = [_]i16{ 100, -100, 200, -200, 300, -300, 400, -400 };
     for (vals, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
-    var acc = [_]i32{0} ** 8;
+    var acc: [8]i32 = @splat(0);
     var consumed: usize = 0;
     const n = conv.mix(&in, &consumed, &acc, 4);
     // Four input frames give three output frames: the last waits for a fifth.
@@ -40,7 +40,7 @@ test "48 kHz stereo S16 passes through unchanged, one frame behind" {
 test "U8 mono widens and duplicates to both channels" {
     var conv = mix.Converter.init(mix.FMT_U8, 1, 48000);
     const in = [_]u8{ 128, 255, 0, 128 };
-    var acc = [_]i32{0} ** 8;
+    var acc: [8]i32 = @splat(0);
     var consumed: usize = 0;
     const n = conv.mix(&in, &consumed, &acc, 4);
     try std.testing.expectEqual(@as(usize, 3), n);
@@ -53,7 +53,7 @@ test "24 kHz resamples to twice the frames, interpolating between inputs" {
     @memcpy(in[0..2], &s16(0));
     @memcpy(in[2..4], &s16(1000));
     @memcpy(in[4..6], &s16(2000));
-    var acc = [_]i32{0} ** 16;
+    var acc: [16]i32 = @splat(0);
     var consumed: usize = 0;
     const n = conv.mix(&in, &consumed, &acc, 8);
     try std.testing.expectEqual(@as(usize, 4), n);
@@ -69,8 +69,8 @@ test "a conversion split across calls matches one call" {
         @memcpy(in[4 * i .. 4 * i + 2], &s16(v));
         @memcpy(in[4 * i + 2 .. 4 * i + 4], &s16(-v));
     }
-    var a = [_]i32{0} ** 400;
-    var b = [_]i32{0} ** 400;
+    var a: [400]i32 = @splat(0);
+    var b: [400]i32 = @splat(0);
     var used: usize = 0;
     const na = whole.mix(&in, &used, &a, 200);
     var pos: usize = 0;
@@ -107,7 +107,7 @@ test "flush plays out the frame the resampler held back" {
     var conv = mix.Converter.init(mix.FMT_S16LE, 1, 48000);
     var in: [8]u8 = undefined;
     for ([_]i16{ 100, 200, 300, 400 }, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
-    var acc = [_]i32{0} ** 16;
+    var acc: [16]i32 = @splat(0);
     var consumed: usize = 0;
     var n = conv.mix(&in, &consumed, &acc, 8);
     while (true) {
@@ -122,7 +122,7 @@ test "flush plays out the frame the resampler held back" {
     var frame: [4]u8 = undefined;
     @memcpy(frame[0..2], &s16(-7));
     @memcpy(frame[2..4], &s16(7));
-    var acc1 = [_]i32{0} ** 4;
+    var acc1: [4]i32 = @splat(0);
     try std.testing.expectEqual(@as(usize, 0), one.mix(&frame, &consumed, &acc1, 2));
     const r1 = one.flush(&acc1, 2);
     try std.testing.expect(r1.done);
@@ -134,7 +134,7 @@ test "flush of a resampled stream ends on its last input frame" {
     var conv = mix.Converter.init(mix.FMT_S16LE, 1, 24000);
     var in: [6]u8 = undefined;
     for ([_]i16{ 0, 1000, 2000 }, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
-    var acc = [_]i32{0} ** 32;
+    var acc: [32]i32 = @splat(0);
     var consumed: usize = 0;
     var n = conv.mix(&in, &consumed, &acc, 16);
     const r = conv.flush(acc[2 * n ..], 16 - n);
@@ -152,7 +152,7 @@ test "a stream's own volume scales what it adds, the held frame included" {
     conv.gain = mix.UNITY / 4;
     var in: [6]u8 = undefined;
     for ([_]i16{ 4000, -8000, 12000 }, 0..) |v, i| @memcpy(in[2 * i .. 2 * i + 2], &s16(v));
-    var acc = [_]i32{1} ** 16;
+    var acc: [16]i32 = @splat(1);
     var consumed: usize = 0;
     var n = conv.mix(&in, &consumed, &acc, 3);
     try std.testing.expectEqual(@as(usize, 2), n);
@@ -166,7 +166,7 @@ test "a stream's own volume scales what it adds, the held frame included" {
     try std.testing.expectEqualSlices(i32, &.{ 1001, 1001, -1999, -1999, 3001, 3001 }, acc[0..6]);
     // Silence at volume 0; flush keeps the stream's volume.
     conv.gain = 0;
-    var z = [_]i32{0} ** 4;
+    var z: [4]i32 = @splat(0);
     _ = conv.mix(&in, &consumed, &z, 2);
     try std.testing.expectEqualSlices(i32, &.{ 0, 0, 0, 0 }, z[0..4]);
 }

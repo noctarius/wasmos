@@ -435,7 +435,7 @@ fn lookupPending() bool {
 /// Adopt the first "pcm" provider as the output when there is none.
 fn findDevice() void {
     if (g_dev.state != .none or lookupPending() or g_lookup_bid < 0) return;
-    var name = [_]u8{0} ** 16;
+    var name: [16]u8 = @splat(0);
     @memcpy(name[0..driver.PCM_CLASS.len], driver.PCM_CLASS);
     if (!driver.bufferWrite(g_lookup_bid, name[0..], 0)) return;
     const id = nextRequestId();

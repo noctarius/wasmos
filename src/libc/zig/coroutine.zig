@@ -293,8 +293,8 @@ pub const EventLoop = extern struct {
     next_request_id: i32 = 0,
     default_on_message: ?*const anyopaque = null,
     default_user: ?*anyopaque = null,
-    intents: [16]LoopRecord = [_]LoopRecord{.{}} ** 16,
-    handlers: [16]LoopRecord = [_]LoopRecord{.{}} ** 16,
+    intents: [16]LoopRecord = @splat(.{}),
+    handlers: [16]LoopRecord = @splat(.{}),
     /// Bound on how long `poll` parks with nothing queued, in milliseconds; 0
     /// parks until a message arrives. A positive value plus `on_timeout` is how
     /// a reactor holds a deadline without driving its own pump.
@@ -578,7 +578,7 @@ fn asyncFsCatchError(user: ?*anyopaque, status: i32, out: *usize) callconv(.c) i
 }
 
 const ASYNC_FS_OP_MAX = 24;
-var fs_op_pool: [ASYNC_FS_OP_MAX]AsyncFsOp = [_]AsyncFsOp{.{}} ** ASYNC_FS_OP_MAX;
+var fs_op_pool: [ASYNC_FS_OP_MAX]AsyncFsOp = @splat(.{});
 var fs_op_next: usize = 0;
 
 fn allocOp() ?*AsyncFsOp {

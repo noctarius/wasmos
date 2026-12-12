@@ -245,7 +245,7 @@ pub fn main() u8 {
 
     // The total is the kernel's count (proc_count); the per-state figures are
     // counted from the rows just read, so they describe the table's snapshot.
-    var by_state = [_]usize{0} ** 6;
+    var by_state: [6]usize = @splat(0);
     for (0..count) |i| {
         if (g_pids[i] == 0) continue;
         const st = g_stats[i].state;

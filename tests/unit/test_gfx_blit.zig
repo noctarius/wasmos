@@ -6,7 +6,7 @@ const blit = @import("blit");
 const STRIDE = 16;
 
 fn backbuffer() [STRIDE * 8]u32 {
-    return [_]u32{0x11111111} ** (STRIDE * 8);
+    return @splat(0x11111111);
 }
 
 test "a surface is copied opaque at the content rect's origin" {

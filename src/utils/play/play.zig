@@ -101,7 +101,7 @@ var g_tone_frames_left: u64 = 0;
 var g_tone_phase: u32 = 0;
 var g_data_left: u64 = 0;
 var g_file_eof: bool = false;
-var g_path: [128:0]u8 = [_:0]u8{0} ** 128;
+var g_path: [128:0]u8 = @splat(0);
 
 var g_buf: [READ_CHUNK]u8 = undefined;
 var g_pending: []const u8 = &.{};
@@ -160,7 +160,7 @@ const SINE = blk: {
     var t: [1 << SINE_BITS]i16 = undefined;
     for (&t, 0..) |*v, i| {
         const x = 2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(t.len));
-        v.* = @intFromFloat(@round(@sin(x) * TONE_AMPLITUDE));
+        v.* = @round(@sin(x) * TONE_AMPLITUDE);
     }
     break :blk t;
 };

@@ -126,11 +126,14 @@ Per-service `BUILD.py` manifest, using the helpers in
   `entry="async_initialize"` and compiles the libsys native runtime objects
   (`coroutine_native.c`, `ipc_future_native.c`, `service_async_entry_native.c`,
   `heap_native.c`, `coroutine_native_x86_64.S`) beside lwIP/mbedTLS.
-- Native Zig: `zig_object(...)` compiles the Zig root module to an x86_64
-  object, linked with the C objects through `native(..., entry="initialize")`
-  (`src/services/font_service/BUILD.py`, `src/services/gfx_compositor/BUILD.py`;
-  the latter writes a generated `build_options` Zig module from Kconfig with
-  `b.write_file`).
+- Native Zig: `zig_object(...)` compiles the Zig root module to an object for
+  the target architecture, linked with the C objects through
+  `native(..., entry="initialize")` (`src/services/font_service/BUILD.py`,
+  `src/services/gfx_compositor/BUILD.py`; the latter writes a generated
+  `build_options` Zig module from Kconfig with `b.write_file`). Zig 0.17 has no
+  `@cImport`: put the service's C includes in one `<service>_imports.h`, turn it
+  into a module with `translate_c(...)`, and take `libsys` from
+  `native_libsys_modules(...)`.
 
 `install(b, "system/services/<name>.wap", wap)` stages the package on the ESP
 (Step 5). Add the directory name to `b.subdir(...)` in `src/services/BUILD.py`;

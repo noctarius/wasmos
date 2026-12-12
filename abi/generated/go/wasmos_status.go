@@ -439,6 +439,8 @@ const (
 	WASMOS_ERR_PACKAGE_CBOR_NO_KEY int32 = -0x00200009 // the map has no entry under that key, or the array no element at that index
 	WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE int32 = -0x0020000A // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 	WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR int32 = -0x0020000B // the app.manifest asset's format is not CBOR
+	WASMOS_ERR_PACKAGE_SHORT int32 = -0x0020000C // the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again
+	WASMOS_ERR_PACKAGE_BAD_CAPS int32 = -0x0020000D // a dependency or capability record runs past the header's bounds, or a capability record names no capability
 	WASMOS_ERR_FILECHOOSER_CANCELLED int32 = -0x00210001 // the user closed the dialog without choosing
 	WASMOS_ERR_FILECHOOSER_BAD_REQUEST int32 = -0x00210002 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
 	WASMOS_ERR_FILECHOOSER_NO_ROOM int32 = -0x00210003 // the chosen paths do not fit the request's result region
@@ -1324,6 +1326,10 @@ func WasmosStrerror(c int32) string {
 		return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)"
 	case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR:
 		return "the app.manifest asset's format is not CBOR"
+	case WASMOS_ERR_PACKAGE_SHORT:
+		return "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again"
+	case WASMOS_ERR_PACKAGE_BAD_CAPS:
+		return "a dependency or capability record runs past the header's bounds, or a capability record names no capability"
 	case WASMOS_ERR_FILECHOOSER_CANCELLED:
 		return "the user closed the dialog without choosing"
 	case WASMOS_ERR_FILECHOOSER_BAD_REQUEST:

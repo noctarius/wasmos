@@ -617,6 +617,8 @@ domains:
       - { name: CBOR_NO_KEY,     description: "the map has no entry under that key, or the array no element at that index" }
       - { name: MANIFEST_TOO_LARGE, description: "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)" }
       - { name: MANIFEST_NOT_CBOR,  description: "the app.manifest asset's format is not CBOR" }
+      - { name: SHORT,           description: "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again" }
+      - { name: BAD_CAPS,        description: "a dependency or capability record runs past the header's bounds, or a capability record names no capability" }
 
   filechooser:
     id: 33

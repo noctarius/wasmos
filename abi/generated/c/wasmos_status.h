@@ -452,6 +452,8 @@ enum {
     WASMOS_ERR_PACKAGE_CBOR_NO_KEY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 9), /* the map has no entry under that key, or the array no element at that index */
     WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 10), /* the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) */
     WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 11), /* the app.manifest asset's format is not CBOR */
+    WASMOS_ERR_PACKAGE_SHORT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 12), /* the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again */
+    WASMOS_ERR_PACKAGE_BAD_CAPS = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PACKAGE, 13), /* a dependency or capability record runs past the header's bounds, or a capability record names no capability */
     WASMOS_ERR_FILECHOOSER_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 1), /* the user closed the dialog without choosing */
     WASMOS_ERR_FILECHOOSER_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 2), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it */
     WASMOS_ERR_FILECHOOSER_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 3), /* the chosen paths do not fit the request's result region */
@@ -922,6 +924,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "package.CBOR_NO_KEY";
     case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "package.MANIFEST_TOO_LARGE";
     case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "package.MANIFEST_NOT_CBOR";
+    case WASMOS_ERR_PACKAGE_SHORT: return "package.SHORT";
+    case WASMOS_ERR_PACKAGE_BAD_CAPS: return "package.BAD_CAPS";
     case WASMOS_ERR_FILECHOOSER_CANCELLED: return "filechooser.CANCELLED";
     case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "filechooser.BAD_REQUEST";
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "filechooser.NO_ROOM";
@@ -1315,6 +1319,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PACKAGE_CBOR_NO_KEY: return "the map has no entry under that key, or the array no element at that index";
     case WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE: return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)";
     case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR: return "the app.manifest asset's format is not CBOR";
+    case WASMOS_ERR_PACKAGE_SHORT: return "the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again";
+    case WASMOS_ERR_PACKAGE_BAD_CAPS: return "a dependency or capability record runs past the header's bounds, or a capability record names no capability";
     case WASMOS_ERR_FILECHOOSER_CANCELLED: return "the user closed the dialog without choosing";
     case WASMOS_ERR_FILECHOOSER_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it";
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";

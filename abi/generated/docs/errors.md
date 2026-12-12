@@ -558,6 +558,8 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_PACKAGE_CBOR_NO_KEY` | -0x00200009 | the map has no entry under that key, or the array no element at that index |
 | `WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE` | -0x0020000A | the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) |
 | `WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR` | -0x0020000B | the app.manifest asset's format is not CBOR |
+| `WASMOS_ERR_PACKAGE_SHORT` | -0x0020000C | the bytes end before the records asked about (the capability list follows the name, entry and dependency records): read further and ask again |
+| `WASMOS_ERR_PACKAGE_BAD_CAPS` | -0x0020000D | a dependency or capability record runs past the header's bounds, or a capability record names no capability |
 
 ### `filechooser` (domain 33) — file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)
 

@@ -1224,6 +1224,9 @@ unsafe extern "C" fn app_resume(_user: *mut c_void, out: *mut usize) -> i32 {
                 None => core::ptr::null_mut(),
             };
         }
+        // TODO(#577): a null `start` result and an invalid await answer a bare
+        // -1, which becomes the app's exit status; they want a packed code (as
+        // in the C runtime, WASMOS_ERR_DRIVER_EVENT_LOOP).
         if APP_STATE.completion.is_null() {
             return -1;
         }
@@ -1246,9 +1249,11 @@ unsafe extern "C" fn app_resume(_user: *mut c_void, out: *mut usize) -> i32 {
 /// Blocks until that future settles: the wrapper alternates one coroutine step
 /// with one event-loop poll, parking on the reply endpoint whenever the root
 /// task waits, so it never spins. Returns the chain's resolved value truncated
-/// to `i32`; every failure collapses to -1, including a rejected chain, a null
-/// return from `start`, and a reply endpoint or root coroutine that could not be
-/// created. The wrapper state is module-static, so one call is live at a time.
+/// to `i32`, or the status a rejected chain failed with, or the runtime's packed
+/// code for a reply endpoint or root coroutine that could not be created
+/// (`wasmos_sys_wasm_async_run`). A null return from `start` and a chain that
+/// cannot be awaited are -1 (TODO(#577)). The wrapper
+/// state is module-static, so one call is live at a time.
 pub fn run_async_app(start: extern "C" fn() -> *mut Future) -> i32 {
     unsafe {
         APP_STATE.start = Some(start);

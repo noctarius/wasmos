@@ -324,11 +324,15 @@ func (c *Coroutine) StartTask(runtime *Runtime, taskID uint32) *Future {
 // It blocks until that future settles: the wrapper alternates one coroutine step
 // with one event-loop poll, parking on its reply endpoint whenever the root task
 // waits, so it never spins. The return is the chain's resolved value truncated
-// to int32; every failure collapses to -1, including a rejected chain, a nil
-// start, a start that returns nil, and a second concurrent call (the wrapper
+// to int32, or the status a rejected chain failed with, or the runtime's packed
+// code for a reply endpoint or root coroutine that could not be created; -1 for
+// a nil start, a start that returns nil, and a second concurrent call (the wrapper
 // state is package-level and is never cleared, so RunAsyncApp succeeds once per
 // process).
 func RunAsyncApp(start func() *Future) int32 {
+	// TODO(#577): this -1, and the resume's for a nil chain or an await that
+	// fails, become the app's exit status; they want a packed code (as in the
+	// C runtime, WASMOS_ERR_DRIVER_EVENT_LOOP).
 	if start == nil || goAsyncAppStart != nil {
 		return -1
 	}

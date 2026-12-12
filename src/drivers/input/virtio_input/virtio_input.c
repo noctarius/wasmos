@@ -16,11 +16,13 @@
  *     Set 1 scancode of the evdev key code (virtio_input_events.c). Clients -- the vt,
  *     and through it the compositor -- decode Set 1, so a virtio keyboard and
  *     a PS/2 one are indistinguishable to them.
- *   - a device with absolute axes and no relative ones (virtio-tablet) is
- *     refused with WASMOS_ERR_DRIVER_DEVICE_UNSUPPORTED.
- *     TODO: a tablet needs absolute pointer positions, which the mouse
- *     protocol cannot carry; until it can, QEMU's virtio-tablet-pci gives no
- *     pointer.
+ *   - a device with absolute axes and no relative ones (QEMU's
+ *     virtio-multitouch-pci) is declined: the driver logs it, resets the
+ *     device and exits 0, which device-manager reads as "declined the device"
+ *     (doc 16, rule 7) rather than a failure to retry.
+ *     TODO(#376): absolute pointing needs positions the mouse protocol cannot
+ *     carry. QEMU's virtio-tablet-pci also reports a relative wheel, so it is
+ *     taken for a MOUSE whose absolute motion is ignored (#580).
  *
  * Transport: virtio 1.x PCI (virtio_modern.h), registers in BAR 4, granted as
  * region 0. Only the eventq is driven; the statusq (LED state, driver to
@@ -210,10 +212,15 @@ static int vin_has_event_type(uint8_t ev_type) {
     return size != 0u;
 }
 
+/* vin_probe_device's answer for a device this driver does not drive: not a
+ * failure, so initialize exits 0 (declined) instead of returning a code. */
+#define VIN_DECLINED 1
+
 /* Locates the structures, negotiates VERSION_1 only, and decides the role.
  * Leaves the device at FEATURES_OK: queues and DRIVER_OK wait for the MSI-X
  * decision (vin_finish_bringup), since a queue is bound to its vector when it
- * is enabled. Returns 0 or a packed WASMOS_ERR_DRIVER_* code. */
+ * is enabled. Returns 0, VIN_DECLINED for a device it does not drive, or a
+ * packed WASMOS_ERR_DRIVER_* code. */
 static int32_t vin_probe_device(void) {
     if (virtio_modern_probe(&g_dev.vm, vin_bdf(), VIRTIO_INPUT_BAR, VIRTIO_INPUT_REGION) != 0) {
         vin_log("[virtio-input] no virtio-modern structures in BAR 4\n");
@@ -230,10 +237,8 @@ static int32_t vin_probe_device(void) {
     } else {
         vin_log("[virtio-input] device reports neither relative axes nor keys only; "
                 "not driven\n");
-        virtio_modern_set_status(&g_dev.vm,
-                                 (uint8_t)(VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER |
-                                           VIRTIO_STATUS_FEATURES_OK | VIRTIO_STATUS_FAILED));
-        return WASMOS_ERR_DRIVER_DEVICE_UNSUPPORTED;
+        (void)virtio_modern_reset(&g_dev.vm);
+        return VIN_DECLINED;
     }
     return 0;
 }
@@ -604,9 +609,9 @@ static void vin_on_tick(void* user) {
     }
 }
 
-/* Driver entry point. Returns only on a bring-up failure, with a packed
- * WASMOS_ERR_DRIVER_* code; once the loop runs, a fatal failure exits from
- * vin_fatal with the same kind of code. */
+/* Driver entry point. Returns 0 when it declines the device (doc 16, rule 7),
+ * or a packed WASMOS_ERR_DRIVER_* code on a bring-up failure; once the loop
+ * runs, a fatal failure exits from vin_fatal with the same kind of code. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
     g_proc_ep = wasmos_startup_proc_endpoint();
     if (g_proc_ep < 0) {
@@ -618,6 +623,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         return WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY;
     }
     int32_t rc = vin_probe_device();
+    if (rc == VIN_DECLINED) {
+        return 0; /* declined: exit 0 before READY (doc 16, rule 7) */
+    }
     if (rc != 0) {
         return rc;
     }

@@ -121,7 +121,9 @@ int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t ar
 /* Same as wasm_driver_call but bypasses the per-driver execution lock.
  * Callers must provide equivalent higher-level serialization if needed.
  * `out_result` (optional) receives the export's i32 result when the call
- * completed, 0 for an export that returns nothing. */
+ * completed. Entry exports declare one; an export without a result reads 0 on
+ * wasm3 and on WARP's ring-3 path, and is refused (-1) on WARP's ring-0 path,
+ * whose call is typed for one result. */
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, uint32_t argc,
                               uint32_t* argv, int32_t* out_result);
 

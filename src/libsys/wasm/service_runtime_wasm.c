@@ -18,20 +18,20 @@ int32_t wasmos_sys_wasm_async_run(wasmos_sys_wasm_async_config_t* config, int32_
                                   int32_t arg1, int32_t arg2, int32_t arg3) {
     int32_t result = 0;
     if (!config || !config->resume)
-        return WASMOS_INVAL;
+        return WASMOS_ERR_DRIVER_EVENT_LOOP;
     config->reply_endpoint = wasmos_ipc_create_endpoint();
     if (config->reply_endpoint < 0)
-        return config->reply_endpoint;
+        return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     wasmos_sys_event_loop_init(&config->event_loop, config->reply_endpoint, 1);
     if (config->prepare)
         config->prepare(config->user, arg0, arg1, arg2, arg3);
     wasmos_wasm_runtime_init(&config->runtime);
     if (!wasmos_async_start(&config->runtime, &config->root, config->resume, config->user))
-        return WASMOS_INVAL;
+        return WASMOS_ERR_DRIVER_EVENT_LOOP;
     g_active_config = config;
     while (config->root.state != WASMOS_WASM_COROUTINE_DEAD) {
         if (wasmos_wasm_coroutine_run_budget(&config->runtime, 1u) < 0)
-            return WASMOS_INVAL;
+            return WASMOS_ERR_DRIVER_EVENT_LOOP;
         if (config->root.state == WASMOS_WASM_COROUTINE_WAITING) {
             /* The root task is parked on a future: poll parks on the wrapper's
              * select-set until a reply lands, so this loop does not spin. */

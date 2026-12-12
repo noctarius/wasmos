@@ -1101,8 +1101,9 @@ linked feature documents for rationale and rollout plans.
   its device reports keys and no axes, translating evdev codes to PS/2 Set 1
   scancodes, or `mouse` when it reports relative axes, splitting each report
   into 8-bit steps; the vt and compositor see the PS/2 protocols unchanged. A
-  tablet (absolute axes only) is refused with
-  `WASMOS_ERR_DRIVER_DEVICE_UNSUPPORTED`. Bring-up is asynchronous throughout:
+  device with absolute axes only (QEMU `virtio-multitouch-pci`) is declined:
+  the driver resets it and exits 0 (#576); QEMU's tablet reports a relative
+  wheel too and is taken for a mouse (#580). Bring-up is asynchronous throughout:
   pci-bus through a service watch, MSI-X query and bind as loop intents (INTx
   fallback), registration and READY as intents. `tests/test_virtio_input.py`
   types through QMP into tty1's CLI.

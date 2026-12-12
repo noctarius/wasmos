@@ -45,7 +45,11 @@ enum {
  * - GFX_IPC_PRESENT_WINDOW: arg0=window_id arg1=buffer_id
  *                           arg2=damage_count arg3=damage byte offset
  *                           into the attached surface (0 = full repaint)
- * - GFX_IPC_PUSH_EVENT:     server->client; arg1=event_type arg2=window_id arg3=payload
+ * - GFX_IPC_PUSH_EVENT:     server->client; arg0=window_id (every event, keys
+ *                           included) arg1=event_type arg2=window_id arg3=payload
+ *                           (GFX_EVENT_KEY: arg2=key_code arg3=flags). Events go
+ *                           to the endpoint the window was created from; one
+ *                           endpoint may own several windows and routes by arg0.
  *                           reply: arg1=event_type arg2=event_arg1 arg3=event_arg2
  * - GFX_IPC_GET_SURFACE_SPEC:
  *                           arg0=window_id arg1..arg3 reserved

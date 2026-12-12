@@ -351,7 +351,8 @@ const gfx_event_t = struct {
     event_type: u32 = 0,
     arg1: u32 = 0,
     arg2: u32 = 0,
-    arg3: u32 = 0,
+    /// The window the event is for, sent as the message's arg0.
+    window_id: u32 = 0,
 };
 
 const glyph_cache_entry_t = struct {
@@ -1155,10 +1156,11 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
 }
 
 // Push all queued events to their owner endpoints as GFX_IPC_PUSH_EVENT:
-// arg1=event_type, arg2/arg3 = the event's first two payload words (window_id
-// plus a packed payload for window events; key_code plus flags for
-// GFX_EVENT_KEY).  gfx_event_t.arg3 is not transmitted — every event_push call
-// site passes 0 for it.
+// arg0=the window the event is for, arg1=event_type, arg2/arg3 = the event's
+// two payload words (the window id again plus a packed payload for window
+// events, as before arg0 carried it; key_code plus flags for GFX_EVENT_KEY).
+// arg0 is what lets one endpoint own several windows: a client routes every
+// event by it, keys included.
 // Best-effort: a full client mailbox stops the flush and the remaining events
 // stay queued for the next one rather than being dropped.
 fn flush_events() void {
@@ -1173,7 +1175,7 @@ fn flush_events() void {
         m.source = g_gfx_endpoint;
         m.destination = ev.endpoint;
         m.request_id = 0;
-        m.arg0 = 0;
+        m.arg0 = ev.window_id;
         m.arg1 = ev.event_type;
         m.arg2 = ev.arg1;
         m.arg3 = ev.arg2;
@@ -1190,7 +1192,7 @@ fn flush_events() void {
     g_event_tail = 0;
 }
 
-fn event_push(endpoint: u32, event_type: u32, arg1: u32, arg2: u32, arg3: u32) void {
+fn event_push(endpoint: u32, event_type: u32, arg1: u32, arg2: u32, window_id: u32) void {
     const next_tail = (g_event_tail + 1) % g_events.len;
     if (next_tail == g_event_head) {
         g_event_head = (g_event_head + 1) % g_events.len;
@@ -1200,7 +1202,7 @@ fn event_push(endpoint: u32, event_type: u32, arg1: u32, arg2: u32, arg3: u32) v
         .event_type = event_type,
         .arg1 = arg1,
         .arg2 = arg2,
-        .arg3 = arg3,
+        .window_id = window_id,
     };
     g_event_tail = next_tail;
 }
@@ -1258,10 +1260,12 @@ fn event_drop_resize_for_window(endpoint: u32, window_id: u32) void {
     }
 }
 
-fn event_drop_for(endpoint: u32) void {
+/// Drop every queued event for window `window_id` of `endpoint`, leaving the
+/// endpoint's other windows' events in place.
+fn event_drop_for_window(endpoint: u32, window_id: u32) void {
     var i: usize = 0;
     while (i < g_events.len) : (i += 1) {
-        if (g_events[i].endpoint == endpoint) {
+        if (g_events[i].endpoint == endpoint and g_events[i].window_id == window_id) {
             g_events[i] = .{};
         }
     }
@@ -1298,19 +1302,19 @@ fn focus_window_exact(window_idx: usize) void {
     if (g_focused_window_id != 0) {
         if (window_find_by_id(g_focused_window_id)) |old_idx| {
             const old = g_windows[old_idx];
-            event_push(old.owner_endpoint, c.GFX_EVENT_FOCUS_LOST, old.window_id, 0, 0);
+            event_push(old.owner_endpoint, c.GFX_EVENT_FOCUS_LOST, old.window_id, 0, old.window_id);
         }
     }
 
     g_focused_window_id = win.window_id;
-    event_push(win.owner_endpoint, c.GFX_EVENT_FOCUS_GAINED, win.window_id, 0, 0);
+    event_push(win.owner_endpoint, c.GFX_EVENT_FOCUS_GAINED, win.window_id, 0, win.window_id);
 }
 
 fn blur_focused_window() bool {
     if (g_focused_window_id == 0) return false;
     if (window_find_by_id(g_focused_window_id)) |focused_idx| {
         const focused = g_windows[focused_idx];
-        event_push(focused.owner_endpoint, c.GFX_EVENT_FOCUS_LOST, focused.window_id, 0, 0);
+        event_push(focused.owner_endpoint, c.GFX_EVENT_FOCUS_LOST, focused.window_id, 0, focused.window_id);
     }
     g_focused_window_id = 0;
     return true;
@@ -1458,7 +1462,7 @@ fn pointer_local_coords_for_window(win: window_slot_t, screen_x: i32, screen_y: 
 
 fn emit_pointer_gesture_for_window(win: window_slot_t, screen_x: i32, screen_y: i32, button_id: u32, gesture: u32) void {
     const rel = pointer_local_coords_for_window(win, screen_x, screen_y) orelse return;
-    event_push(win.owner_endpoint, c.GFX_EVENT_POINTER_GESTURE, win.window_id, pack_pointer_gesture(@intCast(rel.x), @intCast(rel.y), button_id, gesture), 0);
+    event_push(win.owner_endpoint, c.GFX_EVENT_POINTER_GESTURE, win.window_id, pack_pointer_gesture(@intCast(rel.x), @intCast(rel.y), button_id, gesture), win.window_id);
 }
 
 fn clamp(v: i32, lo: i32, hi: i32) i32 {
@@ -1634,7 +1638,7 @@ fn handle_mouse_resize(dx: i32, dy: i32, left_down_now: bool) void {
         if (g_windows[resize_idx].width != old_w or g_windows[resize_idx].height != old_h) {
             g_windows[resize_idx].is_maximized = false;
             const win = g_windows[resize_idx];
-            event_push(win.owner_endpoint, c.GFX_EVENT_RESIZE, win.window_id, pack_u16_pair(win.width, win.height), 0);
+            event_push(win.owner_endpoint, c.GFX_EVENT_RESIZE, win.window_id, pack_u16_pair(win.width, win.height), win.window_id);
         }
     } else {
         g_resize_window_id = 0;
@@ -1688,8 +1692,8 @@ fn handle_mouse_press_transition(left_down_now: bool, left_down_prev: bool) void
                 const win = g_windows[idx];
                 g_drag_window_id = 0;
                 g_resize_window_id = 0;
-                event_drop_for(win.owner_endpoint);
-                event_push(win.owner_endpoint, c.GFX_EVENT_CLOSE_REQUEST, win.window_id, 0, 0);
+                event_drop_for_window(win.owner_endpoint, win.window_id);
+                event_push(win.owner_endpoint, c.GFX_EVENT_CLOSE_REQUEST, win.window_id, 0, win.window_id);
             } else if (hit_max) {
                 g_drag_window_id = 0;
                 g_resize_window_id = 0;
@@ -1744,7 +1748,7 @@ fn maybe_emit_pointer_event(dx: i32, dy: i32, buttons: u32, prev_buttons: u32) v
         if (GFX_TRACE and (buttons & 0x1) != 0 and (prev_buttons & 0x1) == 0) {
             logMsg("[dbg-gfx] pointer btn-push queued\n");
         }
-        event_push(target.owner_endpoint, c.GFX_EVENT_POINTER, target.window_id, pack_pointer_event(@intCast(rel_x), @intCast(rel_y), buttons), 0);
+        event_push(target.owner_endpoint, c.GFX_EVENT_POINTER, target.window_id, pack_pointer_event(@intCast(rel_x), @intCast(rel_y), buttons), target.window_id);
     }
 }
 
@@ -1912,7 +1916,7 @@ fn maybe_emit_wheel(notches: i8) void {
     if (cr.w <= 0 or cr.h <= 0 or !point_in_rect(g_pointer_x, g_pointer_y, cr)) return;
     const rel_x: u32 = @intCast(g_pointer_x - cr.x);
     const rel_y: u32 = @intCast(g_pointer_y - cr.y);
-    event_push(win.owner_endpoint, c.GFX_EVENT_WHEEL, win.window_id, pack_wheel_event(rel_x, rel_y, notches), 0);
+    event_push(win.owner_endpoint, c.GFX_EVENT_WHEEL, win.window_id, pack_wheel_event(rel_x, rel_y, notches), win.window_id);
 }
 
 fn fb_set_overlay_lock(lock: bool) void {
@@ -2290,7 +2294,7 @@ fn resize_window_and_notify(window_idx: usize, x: i32, y: i32, width: u32, heigh
     request_repaint_rect(new_wr);
     const win = g_windows[window_idx];
     event_drop_resize_for_window(win.owner_endpoint, win.window_id);
-    event_push(win.owner_endpoint, c.GFX_EVENT_RESIZE, win.window_id, pack_u16_pair(win.width, win.height), 0);
+    event_push(win.owner_endpoint, c.GFX_EVENT_RESIZE, win.window_id, pack_u16_pair(win.width, win.height), win.window_id);
 }
 
 fn try_toggle_maximize(window_idx: usize) bool {
@@ -3805,7 +3809,7 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
                     // can still act on extended keys (arrows, function keys)
                     // that decode to ascii 0.
                     const key_code: u32 = ascii | (scancode << 8);
-                    event_push(focused.owner_endpoint, c.GFX_EVENT_KEY, key_code, flags, 0);
+                    event_push(focused.owner_endpoint, c.GFX_EVENT_KEY, key_code, flags, focused.window_id);
                 }
             }
         },

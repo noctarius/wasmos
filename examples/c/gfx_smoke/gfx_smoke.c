@@ -6,14 +6,15 @@
  * pure libui component demo (label, button, checkbox, text input, list view
  * inside a panel) opened with ui_open and pumped from this app's loop.
  *
- * Nothing blocks. One libsys event loop (g_loop) carries every request -- the
- * service watch that finds "gfx", and each compositor request as an intent --
- * and every window's events: a raw window's events are pushed to the endpoint
- * its CREATE_WINDOW came from, and each such endpoint is added to the loop
- * (wasmos_sys_event_loop_add_endpoint), so its pushes arrive in the same loop
- * and msg->destination says which window they are for. A window runs at most
- * one request chain at a time (raw_window_t.then is where it continues), and
- * the scripted sequence below advances from those continuations.
+ * Nothing blocks, and one endpoint serves everything. One libsys event loop
+ * (g_loop), on one endpoint, carries every request -- the service watch that
+ * finds "gfx", and each compositor request as an intent -- and every window's
+ * events: all three raw windows are created from that endpoint, so the
+ * compositor pushes their events there, and each event names its window in
+ * arg0 (docs/architecture/20-graphics-framebuffer-and-compositor.md, "Event
+ * Routing"), keys included. A window runs at most one request chain at a time
+ * (raw_window_t.then is where it continues), and the scripted sequence below
+ * advances from those continuations.
  *
  * The raw painting sequence an app author has to get right:
  *   1. GFX_IPC_GET_SURFACE_SPEC reports the stride and byte size the surface
@@ -101,13 +102,11 @@ enum {
 typedef struct raw_window raw_window_t;
 typedef void (*raw_step_fn)(raw_window_t* win);
 
-/* One raw-protocol window: its id, the endpoint its events are pushed to (the
- * source of its CREATE_WINDOW), and the surface it currently lends. `then` is
+/* One raw-protocol window: its id, and the surface it currently lends. `then` is
  * where its request chain continues once the request in flight is answered,
  * with the answer in `reply`; NULL when none is in flight. */
 struct raw_window {
     int32_t window_id;
-    int32_t event_endpoint;
     int32_t buffer_id;
     int32_t borrow_id;
     uint8_t* mapped_base;
@@ -273,10 +272,10 @@ static int32_t answer(const raw_window_t* win) {
     return win->reply.arg0;
 }
 
-static raw_window_t* window_by_endpoint(int32_t endpoint) {
+static raw_window_t* window_by_id(int32_t window_id) {
     raw_window_t* wins[3] = {&g_ctx1, &g_ctx2, &g_ctx3};
     for (int i = 0; i < 3; ++i)
-        if (wins[i]->event_endpoint > 0 && wins[i]->event_endpoint == endpoint)
+        if (window_id > 0 && wins[i]->window_id == window_id)
             return wins[i];
     return NULL;
 }
@@ -455,10 +454,10 @@ static void open_on_create(raw_window_t* win) {
     attach_start(win, win->width, win->height, open_on_attached);
 }
 
-/* Create a w x h raw window whose events are pushed to a new endpoint of its
- * own -- added to the loop, so they arrive with the rest -- attach its first
- * surface and set its title. `opened` runs at the end; the window opened when
- * window_id and buffer_id are both set. */
+/* Create a w x h raw window from the loop's endpoint -- which makes that its
+ * owner endpoint, where its events are pushed -- attach its first surface and
+ * set its title. `opened` runs at the end; the window opened when window_id and
+ * buffer_id are both set. */
 static void open_start(raw_window_t* win, int32_t w, int32_t h, const char* title,
                        raw_step_fn opened) {
     memset(win, 0, sizeof(*win));
@@ -466,16 +465,8 @@ static void open_start(raw_window_t* win, int32_t w, int32_t h, const char* titl
     win->height = h;
     g_title[win_index(win)] = title;
     g_opened[win_index(win)] = opened;
-    win->event_endpoint = wasmos_ipc_create_endpoint();
-    if (win->event_endpoint < 0 ||
-        wasmos_sys_event_loop_add_endpoint(&g_loop, win->event_endpoint) != WASMOS_ERR_NONE) {
-        opened(win);
-        return;
-    }
-    /* Sent from the event endpoint, which makes it the window's owner endpoint:
-     * the compositor pushes this window's events there. */
     if (gfx_req(win,
-                win->event_endpoint,
+                g_reply_endpoint,
                 GFX_IPC_CREATE_WINDOW,
                 w,
                 h,
@@ -961,10 +952,10 @@ static void chain_idle(raw_window_t* win) {
     }
 }
 
-/* Every pushed event of a raw window. The window is the endpoint it came to. */
+/* Every pushed event of a raw window: arg0 names the window. */
 static void on_push_event(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    raw_window_t* win = window_by_endpoint((int32_t)msg->destination);
+    raw_window_t* win = window_by_id((int32_t)msg->arg0);
     if (!win)
         return;
     const int32_t type = (int32_t)msg->arg1;

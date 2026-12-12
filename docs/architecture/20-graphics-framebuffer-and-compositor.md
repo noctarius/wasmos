@@ -241,7 +241,7 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_RESIZE_WINDOW`         | 0x0202 | arg0=window_id arg1=content_width arg2=content_height                                          | arg1=content_width arg2=content_height                |
 | `GFX_IPC_SUBMIT_COMMANDS`       | 0x0204 | (not yet dispatched)                                                                           | —                                                     |
 | `GFX_IPC_PRESENT_WINDOW`        | 0x0205 | arg0=window_id arg1=buffer_id arg2=damage_count arg3=damage byte offset in the surface                           | —                                                     |
-| `GFX_IPC_PUSH_EVENT`            | 0x0206 | server→client push; arg1=event_type arg2=window_id arg3=payload                                | arg1=event_type arg2=event_arg1 arg3=event_arg2       |
+| `GFX_IPC_PUSH_EVENT`            | 0x0206 | server→client push; arg0=window_id (every event, keys included) arg1=event_type arg2=window_id arg3=payload | arg1=event_type arg2=event_arg1 arg3=event_arg2       |
 | `GFX_IPC_SET_DISPLAY_MODE`      | 0x0208 | arg0=width arg1=height                                                                         | arg1=width arg2=height                                |
 | `GFX_IPC_LIST_WINDOWS`          | 0x0209 | arg0=index (0-based)                                                                           | arg1=window_id(0=end) arg2=owner_endpoint arg3=total  |
 | `GFX_IPC_FOCUS_WINDOW`          | 0x020A | arg0=window_id                                                                                 | —                                                     |
@@ -269,6 +269,15 @@ WASMOS_ERR_GFX_BUSY        // resource in use; retryable
 WASMOS_ERR_GFX_IO          // device or buffer-mapping failure
 // Values are generated from the gfx domain in abi/errors.yaml.
 ```
+
+#### Event Routing
+
+Events go to the window's owner endpoint, the one its `CREATE_WINDOW` came
+from. One endpoint may own several windows: every `GFX_IPC_PUSH_EVENT` names
+its window in `arg0` -- `GFX_EVENT_KEY` too, whose `arg2`/`arg3` are the key --
+so a client with several windows on one endpoint and one loop routes by it
+(`examples/c/gfx_smoke`). A click on a window's close button drops only that
+window's queued events, not the endpoint's.
 
 #### Event Types (`GFX_IPC_PUSH_EVENT` payloads)
 

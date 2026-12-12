@@ -51,6 +51,14 @@ long atol(const char* s);
  * saturates at LONG_MAX / LONG_MIN and is not otherwise reported — there is no
  * errno. An out-of-range `base` returns 0 with *endptr = s. */
 long strtol(const char* s, char** endptr, int base);
+/* strtol for long long: the same grammar, saturating at LLONG_MAX / LLONG_MIN. */
+long long strtoll(const char* s, char** endptr, int base);
+/* Sort `count` elements of `size` bytes at `base` into the order `compare`
+ * defines (negative, zero, positive as for ISO C). An in-place heapsort:
+ * O(n log n) comparisons in every case, no recursion and no allocation, and --
+ * as ISO C permits -- not stable. Its own object (qsort.c), so linking it pulls
+ * nothing else from libc.a. */
+void qsort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*));
 /* Parse a decimal floating-point number: optional whitespace and sign, digits
  * with an optional '.', and an optional e/E exponent. *endptr (optional)
  * receives the first unconsumed character, or `s` when no digit was consumed.

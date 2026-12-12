@@ -59,6 +59,13 @@ emit_wasm=0
 output=
 source=
 extra=
+# -l<name>: an SDK archive (sysroot lib<name>.a) handed to the linker, as
+# wasmos-clang does; archive semantics pull only the objects the module
+# references. The libm functions and qsort in libc.a are each an object of
+# their own, so -lc for those brings in neither the C allocator nor stdio --
+# but a call into stdlib.c (strtol, atoi, ...) pulls that whole object, malloc
+# included, which collides with a Zig module's own allocator shim.
+libs=
 
 for arg in "$@"; do
     case $arg in
@@ -74,6 +81,7 @@ for arg in "$@"; do
     -o) output=PENDING ;;
     # -o joined to its argument, as clang and rustc both accept it.
     -o?*) output=${arg#-o} ;;
+    -l?*) libs="$libs $sdkroot/sysroot/lib/$WASMOS_SDK_TARGET/lib${arg#-l}.a" ;;
     *.zig)
         if [ "$output" = PENDING ]; then
             output=$arg
@@ -173,7 +181,8 @@ maxmem_flag=
     $maxmem_flag \
     "$stage/$name.zig" \
     $cflags \
-    $extra_c
+    $extra_c \
+    $libs
 
 python3 "$sdkroot/libexec/wasmos/wasm_stack_check.py" "$wasm" \
     --stack-size "$WASMOS_SDK_ZIG_STACK_SIZE" \

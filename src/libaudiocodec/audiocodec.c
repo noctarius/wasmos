@@ -2,11 +2,11 @@
  * "Music"): stb_vorbis (libs/stb), dr_mp3 and dr_flac (libs/dr_libs), all
  * compiled unmodified into this one translation unit.
  *
- * Allocation and libm come from the embedder (audiocodec.h): the C runtime
- * names the decoders call are redirected to the audiocodec_* functions below,
- * so a Zig module needs no libc and the host unit suite links against its
- * own; qsort and abs, which a Zig module's C headers lack, are defined here.
- * The redirection covers this file only.
+ * Allocation comes from the embedder (audiocodec.h): malloc/realloc/free are
+ * redirected to the audiocodec_* functions, for this file only. libm and qsort
+ * are libc's -- openlibm and src/libc/src/qsort.c, each function an object of
+ * its own in libc.a, so a Zig module links them with -lc without the C
+ * allocator; the host unit suite links the host's. abs is the compiler's.
  *
  * stb_vorbis allocates from one buffer this file owns (its "alloc buffer"
  * mode): setup tables and per-packet scratch both come from it, so it never
@@ -45,50 +45,6 @@
 #define CODEC_MAX_RATE 48000u
 #define CODEC_MAX_CHANNELS 2u
 
-/* qsort for stb_vorbis's setup (codebook and floor tables): a heap sort, so
- * the cost stays O(n log n) for codebooks of thousands of entries. */
-static void codec_swap(unsigned char* a, unsigned char* b, size_t size) {
-    while (size--) {
-        unsigned char t = *a;
-        *a++ = *b;
-        *b++ = t;
-    }
-}
-
-static void codec_sift(unsigned char* base, size_t root, size_t count, size_t size,
-                       int (*cmp)(const void*, const void*)) {
-    for (;;) {
-        size_t child = 2 * root + 1;
-        if (child >= count)
-            return;
-        if (child + 1 < count && cmp(base + child * size, base + (child + 1) * size) < 0)
-            child++;
-        if (cmp(base + root * size, base + child * size) >= 0)
-            return;
-        codec_swap(base + root * size, base + child * size, size);
-        root = child;
-    }
-}
-
-static void audiocodec_qsort(void* items, size_t count, size_t size,
-                             int (*cmp)(const void*, const void*)) {
-    unsigned char* base = (unsigned char*)items;
-    if (count < 2)
-        return;
-    for (size_t i = count / 2; i-- > 0;)
-        codec_sift(base, i, count, size, cmp);
-    for (size_t end = count - 1; end > 0; end--) {
-        codec_swap(base, base + end * size, size);
-        codec_sift(base, 0, end, size, cmp);
-    }
-}
-
-/* abs for stb_vorbis's floor decoding: a Zig module's <stdlib.h> declares
- * allocation and strtol only. */
-static int audiocodec_abs(int x) {
-    return x < 0 ? -x : x;
-}
-
 /* Set when an allocation failed during the open in progress. Opening and
  * decoding are single-threaded (audiocodec.h). */
 static int g_alloc_failed;
@@ -110,15 +66,7 @@ static void* codec_realloc(void* ptr, size_t bytes) {
 #define malloc(n) codec_malloc(n)
 #define realloc(p, n) codec_realloc(p, n)
 #define free(p) audiocodec_free(p)
-#define qsort audiocodec_qsort
-#define abs audiocodec_abs
-#define sin audiocodec_sin
-#define cos audiocodec_cos
-#define exp audiocodec_exp
-#define log audiocodec_log
-#define pow audiocodec_pow
-#define floor audiocodec_floor
-#define ldexp audiocodec_ldexp
+#define abs(x) __builtin_abs(x)
 /* Never reached: every stb_vorbis stream has an alloc buffer. Linux's libc
  * declares alloca through <alloca.h>, which stb_vorbis includes itself. */
 #if !defined(__linux__) && !defined(alloca)

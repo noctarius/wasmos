@@ -58,34 +58,6 @@ pub export fn audiocodec_realloc(ptr: ?*anyopaque, size: usize) callconv(.c) ?*a
     return fresh;
 }
 
-pub export fn audiocodec_sin(x: f64) callconv(.c) f64 {
-    return @sin(x);
-}
-
-pub export fn audiocodec_cos(x: f64) callconv(.c) f64 {
-    return @cos(x);
-}
-
-pub export fn audiocodec_exp(x: f64) callconv(.c) f64 {
-    return @exp(x);
-}
-
-pub export fn audiocodec_log(x: f64) callconv(.c) f64 {
-    return @log(x);
-}
-
-pub export fn audiocodec_pow(x: f64, y: f64) callconv(.c) f64 {
-    return std.math.pow(f64, x, y);
-}
-
-pub export fn audiocodec_floor(x: f64) callconv(.c) f64 {
-    return @floor(x);
-}
-
-pub export fn audiocodec_ldexp(x: f64, e: c_int) callconv(.c) f64 {
-    return std.math.ldexp(x, @intCast(e));
-}
-
 pub const NONE: c_int = 0;
 pub const VORBIS: c_int = 1;
 pub const MP3: c_int = 2;

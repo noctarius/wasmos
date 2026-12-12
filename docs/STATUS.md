@@ -1141,6 +1141,16 @@ linked feature documents for rationale and rollout plans.
 
 ## Runtime, Isolation, and IPC
 
+- Guests' libm is openlibm (`libs/openlibm`, v0.8.8 subtree, #538): libc.a
+  carries one object per C99 function in both precisions
+  (`src/libc/BUILD.py` OPENLIBM, declared exactly in `src/libc/include/math.h`),
+  replacing the hand-written approximations (`sqrtf` of a negative is now NaN,
+  as Annex F requires). `powf` is libc's own `src/libc/src/powf.c` over `pow`,
+  because openlibm's `e_powf` needs binary128 `long double` on wasm32. `qsort`
+  (heapsort, `src/libc/src/qsort.c`), `strtoll` and the C99 classification
+  macros are new. Zig modules link these with `-lc` (the Zig driver accepts SDK
+  archives); the MIDI service, libaudiocodec and the font service use them and
+  no longer carry private math or `qsort`.
 - wasm3's float operators run on the kernel's own libm
   (`src/kernel/include/math.h`), which calls no libm function: `sqrt` is the
   instruction (`__builtin_elementwise_sqrt`), and `floor`, `ceil`, `trunc` and

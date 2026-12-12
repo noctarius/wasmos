@@ -372,7 +372,7 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | `play` | `src/utils/play/`; picks WAV, MIDI or a decoder by the file's first bytes; `--volume` sets the stream's own volume, the tone and decoded files are rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
 | Decoders | `src/libaudiocodec/audiocodec.c` over `libs/stb/stb_vorbis.c` and `libs/dr_libs`; the Zig embedder and binding `zig/audiocodec.zig` |
 | Media player | `src/utils/player/player.zig`: a libui window over the audio and midi services, files added through the file chooser (doc 20, "File Chooser") |
-| midi service | `src/services/midi/midi_service.zig`; synthesis and sequencing `midi_synth.c` over `libs/tinysoundfont`; allocation and math `cmem.zig` |
+| midi service | `src/services/midi/midi_service.zig`; synthesis and sequencing `midi_synth.c` over `libs/tinysoundfont`; allocation `cmem.zig`; math libc's (`-lc`) |
 | MIDI clients | `src/libc/zig/midi.zig`, `src/libsys/wasm/include/wasmos/midi_client.h` |
 | Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`, rendered on space |
 | Doom's music | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_music_module` over the midi service; MUS songs become Standard MIDI Files through the engine's `mus2mid.c` |
@@ -491,9 +491,12 @@ channels, a rate outside 8000-48000 Hz) is refused at open with
   from memory and never copy it; the player reads the file with ordinary
   asynchronous reads first and keeps it until the stream is closed. Their
   pull-style read callbacks would otherwise have to block on the filesystem.
-- **The library owns no memory and does no I/O.** Allocation and the few libm
-  functions the decoders call are supplied by the embedder under
-  `audiocodec_*` names (`zig/audiocodec.zig` for a Zig module). A decoder's
+- **The library owns no memory and does no I/O.** Allocation is supplied by
+  the embedder under `audiocodec_*` names (`zig/audiocodec.zig` for a Zig
+  module). The libm functions and `qsort` the decoders call are libc's
+  (openlibm and `src/libc/src/qsort.c`, one object each in `libc.a`): a Zig
+  embedder links `-lc`, which pulls exactly those objects and none of the C
+  allocator. A decoder's
   state is tens of KiB (MP3 about 32 KiB, FLAC about 40 KiB at common block sizes) to a few hundred
   (Vorbis: one arena of just under 256 KiB, doubled while a stream's setup
   needs more, which also keeps its per-packet scratch off a small guest

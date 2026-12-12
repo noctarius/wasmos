@@ -25,5 +25,7 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
         lang="zig",
+        # tinysoundfont's math is libc's (openlibm, one object per function).
+        libs=["-lc"],
     )
     install(b, "system/services/midi.wap", wap)

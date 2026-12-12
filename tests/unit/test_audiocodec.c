@@ -37,27 +37,6 @@ void* audiocodec_realloc(void* ptr, size_t bytes) {
 void audiocodec_free(void* ptr) {
     free(ptr);
 }
-double audiocodec_sin(double x) {
-    return sin(x);
-}
-double audiocodec_cos(double x) {
-    return cos(x);
-}
-double audiocodec_exp(double x) {
-    return exp(x);
-}
-double audiocodec_log(double x) {
-    return log(x);
-}
-double audiocodec_pow(double x, double y) {
-    return pow(x, y);
-}
-double audiocodec_floor(double x) {
-    return floor(x);
-}
-double audiocodec_ldexp(double x, int e) {
-    return ldexp(x, e);
-}
 
 static int g_failures;
 

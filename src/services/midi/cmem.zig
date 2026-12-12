@@ -1,6 +1,6 @@
-//! cmem.zig — the allocation and math midi_synth.c (TinySoundFont) is built
-//! against: midi_malloc / midi_realloc / midi_free over the module's linear
-//! memory, and the handful of libm functions tsf.h names.
+//! cmem.zig — the allocation midi_synth.c (TinySoundFont) is built against:
+//! midi_malloc / midi_realloc / midi_free over the module's linear memory. Its
+//! math is libc's (openlibm, linked with -lc).
 //!
 //! The allocator is Zig's wasm allocator, which takes memory only through
 //! `memory.grow`: every page it hands out lies below the formal size, never in
@@ -50,32 +50,4 @@ pub export fn midi_realloc(ptr: ?*anyopaque, size: usize) callconv(.c) ?*anyopaq
     @memcpy(dst[0..@min(old_size, size)], src[0..@min(old_size, size)]);
     midi_free(old);
     return fresh;
-}
-
-pub export fn midi_pow(x: f64, y: f64) callconv(.c) f64 {
-    return std.math.pow(f64, x, y);
-}
-
-pub export fn midi_powf(x: f32, y: f32) callconv(.c) f32 {
-    return std.math.pow(f32, x, y);
-}
-
-pub export fn midi_expf(x: f32) callconv(.c) f32 {
-    return @exp(x);
-}
-
-pub export fn midi_log(x: f64) callconv(.c) f64 {
-    return @log(x);
-}
-
-pub export fn midi_tan(x: f64) callconv(.c) f64 {
-    return @tan(x);
-}
-
-pub export fn midi_log10(x: f64) callconv(.c) f64 {
-    return @log10(x);
-}
-
-pub export fn midi_sqrtf(x: f32) callconv(.c) f32 {
-    return @sqrt(x);
 }

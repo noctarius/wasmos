@@ -28,6 +28,9 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_constants.zig",
         ],
         lang="zig",
+        # libaudiocodec's decoders call libc's math and qsort (one object
+        # each in libc.a; nothing else of libc is linked).
+        libs=["-lc"],
     )
     install(b, "system/utils/player.wap", wap)
     # A tone long enough to pause, seek and stop by key while it plays

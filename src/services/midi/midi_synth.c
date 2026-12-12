@@ -17,8 +17,10 @@
  * short at an event's frame -- and frames a caller did not take wait in the
  * song's buffer for its next request.
  *
- * Allocation and math come from the embedder (midi_malloc and friends): the
- * service provides them over its linear memory, the host unit suite over libc.
+ * Allocation comes from the embedder (midi_malloc and friends): the service
+ * provides it over its linear memory, the host unit suite over libc. The math
+ * is libc's -- tsf.h's own <math.h> default: openlibm in libc.a, which the
+ * service links with -lc.
  * The 8 KiB Zig guest stack rules out tsf_render_short's on-stack float block,
  * so rendering goes through a float buffer the song owns. */
 
@@ -35,16 +37,6 @@
 #define TSF_MEMCPY __builtin_memcpy
 #define TSF_MEMSET __builtin_memset
 #define TML_MEMCPY __builtin_memcpy
-#define TSF_POW midi_pow
-#define TSF_POWF midi_powf
-#define TSF_EXPF midi_expf
-#define TSF_LOG midi_log
-#define TSF_TAN midi_tan
-#define TSF_LOG10 midi_log10
-#define TSF_SQRTF midi_sqrtf
-/* tsf.h guards its <math.h> include with TSF_SQRT although it calls
- * TSF_SQRTF; defining both keeps math.h out. */
-#define TSF_SQRT midi_sqrtf
 #define TSF_IMPLEMENTATION
 #define TML_IMPLEMENTATION
 /* tsf.h computes offsets by subtracting a null pointer (its TSF_NULL

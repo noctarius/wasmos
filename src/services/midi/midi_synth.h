@@ -12,13 +12,6 @@ struct midi_song;
 void* midi_malloc(size_t bytes);
 void* midi_realloc(void* ptr, size_t bytes);
 void midi_free(void* ptr);
-double midi_pow(double x, double y);
-float midi_powf(float x, float y);
-float midi_expf(float x);
-double midi_log(double x);
-double midi_tan(double x);
-double midi_log10(double x);
-float midi_sqrtf(float x);
 
 /* Load the SoundFont from `bytes` of `data`, once; later calls succeed without
  * loading again. The font's samples are copied (as float); `data` may be freed

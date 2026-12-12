@@ -1,0 +1,3 @@
+config WASMOS_PROBE_LINMEM_HOLD
+    bool "linmem_hold"
+    default y

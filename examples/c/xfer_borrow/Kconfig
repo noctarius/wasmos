@@ -1,0 +1,3 @@
+config WASMOS_PROBE_XFER_BORROW
+    bool "xfer_borrow"
+    default y

@@ -1,0 +1,3 @@
+config WASMOS_PROBE_IRQ_ROUTE_DENY
+    bool "irq_route_deny"
+    default y

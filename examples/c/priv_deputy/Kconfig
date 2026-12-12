@@ -1,0 +1,4 @@
+config WASMOS_PROBE_PRIV_DEPUTY
+    bool "priv_deputy"
+    default y
+    depends on WASMOS_PROBE_PRIV_PROBE

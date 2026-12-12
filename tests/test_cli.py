@@ -230,7 +230,11 @@ class CliIntegrationTests(unittest.TestCase):
         self._cmd_expect("cd boot", b"/boot wamos>")
         self._cmd_expect("cd system", b"/boot/system wamos>")
         self._cmd_expect("cd drivers", b"/boot/system/drivers wamos>")
-        self._cmd_expect("ls", b"ata.wap")
+        # The boot disk's driver, which every image installs: ATA on x86_64,
+        # virtio-blk on aarch64 (a driver is installed only for its
+        # architecture's hardware).
+        disk_driver = b"ata.wap" if guest_arch() == "x86_64" else b"virtio_blk.wap"
+        self._cmd_expect("ls", disk_driver)
         self._cmd_expect("cd /", b"/ wamos>")
 
     def test_initfs_nested_relative_cd(self):

@@ -29,7 +29,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 # More clients than the old fixed table had entries, on top of the handles the
 # desktop's own windows hold.
@@ -49,7 +49,8 @@ FONT_INVALID = -((12 << 16) | 1)
 FONT_PERMISSION = -((12 << 16) | 2)
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+@requires_package("apps/font_probe.wap")
 class FontHandleReclaimTest(unittest.TestCase):
     session: QemuSession
 

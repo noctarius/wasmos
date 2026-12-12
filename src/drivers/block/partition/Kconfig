@@ -1,0 +1,5 @@
+config WASMOS_DRV_PARTITION
+    bool "GPT partitions (partition_manager)"
+    default y
+    help
+      Presents each GPT partition of a disk as a block device; on the initfs.

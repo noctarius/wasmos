@@ -1,0 +1,3 @@
+config WASMOS_UTIL_DMESG
+    bool "dmesg (print the kernel log)"
+    default y

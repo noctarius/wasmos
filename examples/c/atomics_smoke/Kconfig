@@ -1,0 +1,3 @@
+config WASMOS_PROBE_ATOMICS_SMOKE
+    bool "atomics_smoke"
+    default y

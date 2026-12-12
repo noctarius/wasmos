@@ -1,0 +1,16 @@
+menu "System services"
+
+# Services the system can boot without; sysinit starts each only when its
+# package is installed (scripts/system/sysinit.rc). The services the boot
+# needs -- those on the initfs and those sysinit starts as class=required --
+# have no switch. A switch is defined beside its service and named by CONFIG
+# in its BUILD.py (docs/BUILD_SYSTEM.md Section 7).
+
+rsource "logger/Kconfig"
+rsource "audio/Kconfig"
+rsource "midi/Kconfig"
+rsource "font_service/Kconfig"
+rsource "workbench/Kconfig"
+rsource "filechooser/Kconfig"
+
+endmenu

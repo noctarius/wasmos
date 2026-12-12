@@ -30,12 +30,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROBE = "/boot/apps/filechooser_probe.wap"
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+@requires_package("system/services/filechooser.wap")
 class FileChooserTest(unittest.TestCase):
     session = None
 

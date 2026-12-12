@@ -1,0 +1,3 @@
+config WASMOS_PROBE_XFER_MAP_ALIAS
+    bool "xfer_map_alias"
+    default y

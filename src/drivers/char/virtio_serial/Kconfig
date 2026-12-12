@@ -1,0 +1,5 @@
+config WASMOS_DRV_VIRTIO_SERIAL
+    bool "virtio console (virtio_serial)"
+    default y
+    help
+      The kernel-log port and the QEMU console channels.

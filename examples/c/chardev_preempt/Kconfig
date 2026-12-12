@@ -1,0 +1,3 @@
+config WASMOS_PROBE_CHARDEV_PREEMPT
+    bool "chardev_preempt"
+    default y

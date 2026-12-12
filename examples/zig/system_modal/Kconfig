@@ -1,0 +1,4 @@
+config WASMOS_PROBE_SYSTEM_MODAL
+    bool "system_modal"
+    default y
+    depends on ZIG_ENABLE

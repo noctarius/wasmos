@@ -1,0 +1,3 @@
+config WASMOS_PROBE_CONSOLE_FLOOD
+    bool "console_flood"
+    default y

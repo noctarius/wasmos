@@ -1,0 +1,3 @@
+config WASMOS_UTIL_VOLINFO
+    bool "volinfo (show volumes)"
+    default y

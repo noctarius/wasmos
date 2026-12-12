@@ -1,0 +1,6 @@
+config WASMOS_SVC_FILECHOOSER
+    bool "File chooser dialogs (filechooser)"
+    default y
+    depends on WASMOS_SVC_FONTSVC
+    help
+      Class "filechooser": the open and save dialogs apps ask for.

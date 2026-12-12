@@ -1,0 +1,6 @@
+config WASMOS_PROBE_PRIV_PROBE
+    bool "priv_probe"
+    default y
+    help
+      Also its signature-policy variants and, with
+      WASMOS_TEST_SIGNING_KEYS, the RSA-signed ones and their keys.

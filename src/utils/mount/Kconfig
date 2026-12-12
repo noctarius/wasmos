@@ -1,0 +1,3 @@
+config WASMOS_UTIL_MOUNT
+    bool "mount (mount a volume)"
+    default y

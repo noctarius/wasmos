@@ -1,0 +1,7 @@
+config WASMOS_PROBE_TRUST_FIXTURES
+    bool "trust_fixtures"
+    default y
+    depends on WASMOS_EXAMPLE_HELLO_C
+    help
+      hello_c signed with an untrusted key and, with the trust utility,
+      trust without keyring.admin (tests/test_trust.py).

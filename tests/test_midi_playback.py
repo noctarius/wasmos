@@ -36,7 +36,7 @@ from qemu_test_framework import (
     QemuSession,
     build_config_enabled,
     default_config,
-    requires_driver,
+    requires_package,
 )
 from tests.test_audio_playback import (
     DEVICE_READY,
@@ -55,11 +55,12 @@ NOTE_S = 0.5
 WINDOW_S = 0.02
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
+@requires_package("system/drivers/virtio_snd.wap")
 @unittest.skipIf(
     build_config_enabled("WASMOS_MIDI_SOUNDFONT_NONE"),
     "the build installs no SoundFont",
 )
+@requires_package("system/services/audio.wap", "system/services/midi.wap")
 class MidiPlaybackTest(unittest.TestCase):
     session = None
     wav_path = None

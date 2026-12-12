@@ -29,6 +29,10 @@ Legacy patterns that are GONE — do not use them:
 2. Register the service; run a blocking/event-loop (never busy-spin).
 3. Declare `linker.metadata` (package + capabilities + entry-arg bindings).
 4. Add a `BUILD.py` (`guest(...)`/`native(...)`); list the dir in `src/services/BUILD.py`.
+   A service the boot can do without (sysinit starts it `if -f`) gets a Kconfig
+   switch: `config WASMOS_SVC_<NAME>` in a `Kconfig` beside it, `rsource`d from
+   `src/services/Kconfig`, named by `CONFIG` in its `BUILD.py`
+   (`docs/BUILD_SYSTEM.md` Section 7); tests of it carry `requires_package`.
 5. Place the `.wap` on the FS (initfs.toml and/or ESP).
 6. Start it from `sysinit.rc` (or a device-manager rule); verify in QEMU.
 

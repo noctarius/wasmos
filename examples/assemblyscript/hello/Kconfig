@@ -1,0 +1,4 @@
+config WASMOS_EXAMPLE_HELLO_AS
+    bool "hello_as (AssemblyScript)"
+    default y
+    depends on AS_ENABLE

@@ -1,0 +1,5 @@
+config WASMOS_DRV_CHARDEV
+    bool "Character device server (chardev_server)"
+    default y
+    help
+      The IPC tutorial driver the boot's chardev_client talks to; on the initfs.

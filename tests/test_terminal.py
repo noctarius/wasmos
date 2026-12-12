@@ -47,7 +47,7 @@ from qemu_test_framework import (
     QemuSession,
     await_desktop_apps,
     default_config,
-    requires_driver,
+    requires_package,
 )
 
 # Anchored on the line end, so a read that stops inside the pid cannot match a
@@ -93,7 +93,7 @@ def sendkey_names(text: str) -> list:
     return names
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 class TerminalTest(unittest.TestCase):
     """terminal opens a pseudo slot, starts a shell on it and types into it."""
 

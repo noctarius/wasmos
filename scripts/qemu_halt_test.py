@@ -3,9 +3,9 @@ import argparse
 import sys
 
 from qemu_test_framework import (
+    switched_off_packages,
     QemuConfig,
     QemuSession,
-    build_config_disabled,
     default_config,
     default_userfs_image,
 )
@@ -44,8 +44,8 @@ def main():
         # Wait for full initialisation (window created, first render done),
         # not just the early start log — catching that alone would miss
         # crashes that happen during ui_init or the first drain(). A tree
-        # configured without WASMOS_DEMO_APPS installs no calculator.
-        if not build_config_disabled("WASMOS_DEMO_APPS") and not session.expect(
+        # configured without the demo apps installs no calculator.
+        if "apps/calculator.wap" not in switched_off_packages() and not session.expect(
             b"[calculator] ready"
         ):
             sys.stderr.write("FAIL: calculator did not fully initialise\n")

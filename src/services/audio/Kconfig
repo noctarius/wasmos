@@ -1,0 +1,8 @@
+config WASMOS_SVC_AUDIO
+    bool "Audio mixer (audio)"
+    default y
+    depends on WASMOS_DRV_VIRTIO_SND || WASMOS_DRV_AC97
+    help
+      Class "audio": mixes the apps' streams onto the "pcm" driver
+      device-manager started (docs/architecture/39-audio.md). Needs a
+      sound driver.

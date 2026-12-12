@@ -14,7 +14,8 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     requires_arch,
-    requires_option,
+    DEMO_APPS,
+    requires_package,
 )
 
 
@@ -72,7 +73,7 @@ class _KernelLogPortChecks:
         )
 
 
-@requires_option("WASMOS_DEMO_APPS")
+@requires_package(*DEMO_APPS)
 class VirtioKernelLogPortTests(_KernelLogPortChecks, unittest.TestCase):
     """The default port: a virtio console that virtio_serial feeds from the kmsg
     ring. The driver starts well after boot, so "[kernel] kmain" on it proves
@@ -98,7 +99,7 @@ class VirtioKernelLogPortTests(_KernelLogPortChecks, unittest.TestCase):
 @requires_arch(
     "x86_64", reason="x86_64 hardware: the kernel log on a second 16550 (COM2)"
 )
-@requires_option("WASMOS_DEMO_APPS")
+@requires_package(*DEMO_APPS)
 class Com2KernelLogPortTests(_KernelLogPortChecks, unittest.TestCase):
     """The x86_64 alternative: with log.serial=com2 the kernel writes the second
     UART itself, from an early-log replay onward, with no driver involved."""

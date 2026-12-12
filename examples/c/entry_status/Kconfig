@@ -1,0 +1,3 @@
+config WASMOS_PROBE_ENTRY_STATUS
+    bool "entry_status"
+    default y

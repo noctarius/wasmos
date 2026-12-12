@@ -1,0 +1,3 @@
+config WASMOS_PROBE_SV_PROBE
+    bool "sv_probe"
+    default y

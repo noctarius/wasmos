@@ -1,0 +1,101 @@
+# Example applications, basic examples and test probes, each in a group that
+# switches the whole group and with a switch per item, defined beside the item
+# (examples/<language>/<name>/Kconfig). A language manifest builds each item
+# inside b.component(<symbol>) (docs/BUILD_SYSTEM.md Section 7). The probes
+# the initfs or the kernel image carries (chardev_client, init_smoke,
+# native_call_min, native_call_smoke, net_smoke, net_udp_echo, surface_attach)
+# have no switch; WASMOS_BOOT_SELFTESTS covers the boot self-tests.
+
+menuconfig WASMOS_EXAMPLE_APPS
+    bool "Applications"
+    default y
+    help
+      Games and desktop apps installed under /boot/apps.
+
+if WASMOS_EXAMPLE_APPS
+
+rsource "c/doom/Kconfig"
+rsource "rust/tetris/Kconfig"
+rsource "assemblyscript/minesweeper/Kconfig"
+rsource "zig/calculator/Kconfig"
+rsource "c/gfx_smoke/Kconfig"
+
+endif
+
+menuconfig WASMOS_EXAMPLE_BASIC
+    bool "Basic examples"
+    default y
+    help
+      The hello-world app of each guest language, and the SDK smoke apps.
+
+if WASMOS_EXAMPLE_BASIC
+
+rsource "c/hello/Kconfig"
+rsource "zig/hello/Kconfig"
+rsource "rust/hello/Kconfig"
+rsource "go/hello/Kconfig"
+rsource "assemblyscript/hello/Kconfig"
+
+# One switch for the five SDK smoke apps (examples/<language>/sdk_hello),
+# built by scripts/sdk/BUILD.py through each language's SDK wrapper.
+config WASMOS_EXAMPLE_SDK_HELLO
+    bool "SDK smoke apps (sdkhello, sdkzig, sdkas, sdkrust, sdkgo)"
+    default y
+    help
+      Each SDK wrapper driven from source to package, the way an
+      out-of-tree developer uses it (tests/test_sdk_hello.py).
+
+endif
+
+menuconfig WASMOS_TEST_PROBES
+    bool "Test probes and fixtures"
+    default y
+    help
+      Packages that exist for the integration tests (tests/). A test whose
+      probe is switched off skips.
+
+if WASMOS_TEST_PROBES
+
+rsource "c/aot_probe/Kconfig"
+rsource "c/atomics_smoke/Kconfig"
+rsource "c/big_probe/Kconfig"
+rsource "c/builtin_probe/Kconfig"
+rsource "c/chardev_preempt/Kconfig"
+rsource "c/console_claim_deny/Kconfig"
+rsource "c/console_flood/Kconfig"
+rsource "c/crypto_smoke/Kconfig"
+rsource "c/entry_status/Kconfig"
+rsource "c/font_probe/Kconfig"
+rsource "c/fs_leave_open/Kconfig"
+rsource "c/fs_open_smoke/Kconfig"
+rsource "c/fs_write_smoke/Kconfig"
+rsource "c/gfx_mode/Kconfig"
+rsource "c/hostcall_refused/Kconfig"
+rsource "c/inv_forge/Kconfig"
+rsource "c/irq_route_allow/Kconfig"
+rsource "c/irq_route_deny/Kconfig"
+rsource "c/launch_probe/Kconfig"
+rsource "c/linmem_hold/Kconfig"
+rsource "c/linmem_host_write/Kconfig"
+rsource "c/net_tcp_echo/Kconfig"
+rsource "c/net_tcp_server/Kconfig"
+rsource "c/phys_map_acpi/Kconfig"
+rsource "c/phys_map_denied/Kconfig"
+rsource "c/phys_map_refused/Kconfig"
+rsource "c/priv_deputy/Kconfig"
+rsource "c/priv_probe/Kconfig"
+rsource "c/sv_probe/Kconfig"
+rsource "c/surface_revoke/Kconfig"
+rsource "c/trunc_sat/Kconfig"
+rsource "c/trust_fixtures/Kconfig"
+rsource "c/unknown_hostcall/Kconfig"
+rsource "c/wfs_write_smoke/Kconfig"
+rsource "c/window_resize_churn/Kconfig"
+rsource "c/xfer_borrow/Kconfig"
+rsource "c/xfer_map_alias/Kconfig"
+rsource "c/xfer_map_churn/Kconfig"
+rsource "zig/window_parent/Kconfig"
+rsource "zig/system_modal/Kconfig"
+rsource "zig/filechooser_probe/Kconfig"
+
+endif

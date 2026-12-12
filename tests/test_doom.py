@@ -87,7 +87,7 @@ from qemu_test_framework import (
     QemuSession,
     build_config_enabled,
     default_config,
-    requires_driver,
+    requires_package,
 )
 from tests.test_audio_playback import PLAY
 
@@ -115,7 +115,7 @@ def _games_config(games_image: str):
     return cfg
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
+@requires_package("system/drivers/virtio_blk.wap", on=("x86_64",))
 class DoomTest(unittest.TestCase):
     session = None
 
@@ -158,8 +158,10 @@ class DoomTest(unittest.TestCase):
             b"[doom] frames presented 35\r", 120, "Doom stopped presenting frames"
         )
 
-    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
-    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    @requires_package(
+        "system/drivers/keyboard.wap", "system/drivers/mouse.wap", on=("x86_64",)
+    )
+    @requires_package("system/drivers/virtio_input.wap", on=("aarch64",))
     def test_b_keys_reach_doom_with_their_bindings(self):
         mon = self.session.monitor
         if mon is None:
@@ -200,8 +202,10 @@ class DoomTest(unittest.TestCase):
         mon.key_up("alt")
         return mark
 
-    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
-    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    @requires_package(
+        "system/drivers/keyboard.wap", "system/drivers/mouse.wap", on=("x86_64",)
+    )
+    @requires_package("system/drivers/virtio_input.wap", on=("aarch64",))
     def test_c_alt_enter_toggles_fullscreen(self):
         mon = self.session.monitor
         if mon is None:
@@ -276,8 +280,10 @@ class DoomTest(unittest.TestCase):
         mon.key_press("y")
         self._expect_from(mark, b"[doom] exit frames", 60, "Doom did not quit")
 
-    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
-    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    @requires_package(
+        "system/drivers/keyboard.wap", "system/drivers/mouse.wap", on=("x86_64",)
+    )
+    @requires_package("system/drivers/virtio_input.wap", on=("aarch64",))
     def test_d_quit_and_the_saved_fullscreen_choice(self):
         mon = self.session.monitor
         if mon is None:
@@ -322,8 +328,10 @@ class DoomTest(unittest.TestCase):
             dy -= sy
             time.sleep(0.02)
 
-    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
-    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    @requires_package(
+        "system/drivers/keyboard.wap", "system/drivers/mouse.wap", on=("x86_64",)
+    )
+    @requires_package("system/drivers/virtio_input.wap", on=("aarch64",))
     def test_e_grip_drag_releases_every_retired_surface(self):
         mon = self.session.monitor
         if mon is None:
@@ -363,8 +371,10 @@ class DoomTest(unittest.TestCase):
             "Doom exited still holding retired surfaces",
         )
 
-    @requires_driver("WASMOS_DRV_PS2", on=("x86_64",))
-    @requires_driver("WASMOS_DRV_VIRTIO_INPUT", on=("aarch64",))
+    @requires_package(
+        "system/drivers/keyboard.wap", "system/drivers/mouse.wap", on=("x86_64",)
+    )
+    @requires_package("system/drivers/virtio_input.wap", on=("aarch64",))
     def test_f_focus_loss_releases_held_keys(self):
         mon = self.session.monitor
         if mon is None:
@@ -590,8 +600,9 @@ class _DoomSound:
         )
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
-@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
+@requires_package("system/drivers/virtio_snd.wap")
+@requires_package("system/drivers/virtio_blk.wap", on=("x86_64",))
+@requires_package("system/services/audio.wap", "system/services/midi.wap")
 class DoomSoundTest(_DoomSound, unittest.TestCase):
     """Music through the midi service (`-music midi`).
 
@@ -632,8 +643,9 @@ class DoomSoundTest(_DoomSound, unittest.TestCase):
         return self._has_soundfont()
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
-@requires_driver("WASMOS_DRV_VIRTIO_BLK", on=("x86_64",))
+@requires_package("system/drivers/virtio_snd.wap")
+@requires_package("system/drivers/virtio_blk.wap", on=("x86_64",))
+@requires_package("system/services/audio.wap")
 class DoomOplSoundTest(_DoomSound, unittest.TestCase):
     """Music through the OPL emulation, Doom's default: its music device is the
     Sound Blaster unless configured otherwise, so Doom starts with no argument.

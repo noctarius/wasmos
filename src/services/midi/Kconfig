@@ -1,0 +1,7 @@
+config WASMOS_SVC_MIDI
+    bool "General MIDI synthesizer (midi)"
+    default y
+    depends on WASMOS_SVC_AUDIO
+    help
+      Class "midi": plays General MIDI songs through an audio stream each,
+      with the SoundFont chosen in menu "Audio".

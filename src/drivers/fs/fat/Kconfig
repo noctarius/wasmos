@@ -1,0 +1,5 @@
+config WASMOS_DRV_FS_FAT
+    bool "FAT file system (fs_fat)"
+    default y
+    help
+      The boot volume's file system; on the initfs.

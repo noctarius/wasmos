@@ -1,0 +1,3 @@
+config WASMOS_PROBE_WFS_WRITE_SMOKE
+    bool "wfs_write_smoke"
+    default y

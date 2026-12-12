@@ -1,0 +1,7 @@
+config WASMOS_DRV_AC97
+    bool "Intel AC'97 sound (ac97)"
+    depends on WASMOS_ARCH_X86_64
+    default y
+    help
+      Plays the audio service's mix on an Intel ICH AC'97 controller
+      (8086:2415, QEMU's AC97), through its PCI interrupt pin. x86_64 only.

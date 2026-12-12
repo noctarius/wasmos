@@ -1,0 +1,4 @@
+config WASMOS_APP_MINESWEEPER
+    bool "Minesweeper (AssemblyScript, libui)"
+    default y
+    depends on AS_ENABLE && WASMOS_SVC_FONTSVC

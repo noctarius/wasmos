@@ -1,0 +1,6 @@
+config WASMOS_APP_CALCULATOR
+    bool "Calculator (Zig, libui)"
+    default y
+    depends on ZIG_ENABLE && WASMOS_SVC_FONTSVC
+    help
+      Started on the desktop by sysinit when installed.

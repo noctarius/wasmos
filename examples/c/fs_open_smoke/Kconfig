@@ -1,0 +1,3 @@
+config WASMOS_PROBE_FS_OPEN_SMOKE
+    bool "fs_open_smoke"
+    default y

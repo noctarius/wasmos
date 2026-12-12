@@ -1,0 +1,3 @@
+config WASMOS_PROBE_LAUNCH_PROBE
+    bool "launch_probe"
+    default y

@@ -1,0 +1,3 @@
+config WASMOS_PROBE_SURFACE_REVOKE
+    bool "surface_revoke"
+    default y

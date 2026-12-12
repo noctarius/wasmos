@@ -1,0 +1,3 @@
+config WASMOS_UTIL_IP
+    bool "ip (show and configure interfaces)"
+    default y

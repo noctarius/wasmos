@@ -1,0 +1,3 @@
+config WASMOS_UTIL_DATE
+    bool "date (show and set the clock)"
+    default y

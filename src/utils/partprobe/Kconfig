@@ -1,0 +1,3 @@
+config WASMOS_UTIL_PARTPROBE
+    bool "partprobe (rescan a disk's partitions)"
+    default y

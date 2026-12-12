@@ -1,0 +1,6 @@
+config WASMOS_DRV_RTC_CMOS
+    bool "CMOS real-time clock (rtc)"
+    depends on WASMOS_ARCH_X86_64
+    default y
+    help
+      x86_64's "rtc" service.

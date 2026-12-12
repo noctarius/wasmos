@@ -1,0 +1,4 @@
+config WASMOS_APP_TETRIS
+    bool "Tetris (Rust)"
+    default y
+    depends on RUST_ENABLE

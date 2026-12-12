@@ -1,0 +1,6 @@
+config WASMOS_DRV_ATA
+    bool "ATA disks (ata)"
+    depends on WASMOS_ARCH_X86_64
+    default y
+    help
+      x86_64's boot disk and WFS test unit.

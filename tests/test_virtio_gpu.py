@@ -17,7 +17,7 @@ from qemu_test_framework import (
     default_config,
     guest_arch,
     requires_arch,
-    requires_driver,
+    requires_package,
 )
 
 # The virtio GPU on each architecture: aarch64's default display, and on
@@ -28,7 +28,7 @@ _DISPLAY = {
 }
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU")
+@requires_package("system/drivers/virtio_gpu.wap")
 class VirtioGpuBootTest(unittest.TestCase):
     """A boot whose display is a virtio GPU.
 
@@ -132,7 +132,7 @@ class VirtioGpuBootTest(unittest.TestCase):
     @requires_arch(
         "aarch64", reason="fw_cfg (QEMU0002) and its ramfb rule are QEMU virt's"
     )
-    @requires_driver("WASMOS_DRV_RAMFB")
+    @requires_package("system/drivers/fbramfb.wap")
     def test_ramfb_driver_declines_a_framebuffer_that_is_not_a_ramfb(self) -> None:
         """Regression: 2026-11-24-ramfb-claims-foreign-framebuffer.
 
@@ -169,7 +169,7 @@ def _ppm(path):
     return width, height, rest
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU")
+@requires_package("system/drivers/virtio_gpu.wap")
 class VirtioGpuModeTest(unittest.TestCase):
     """A display mode requested from the compositor reaches the virtio GPU.
 
@@ -277,7 +277,7 @@ class VirtioGpuModeTest(unittest.TestCase):
         self._assert_scanout("restored", (1280, 800))
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU")
+@requires_package("system/drivers/virtio_gpu.wap")
 class VirtioGpuOwnershipTest(unittest.TestCase):
     """The GPU's PCI function belongs to virtio_gpu, the driver that programs it.
 

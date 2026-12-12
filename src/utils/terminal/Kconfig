@@ -1,0 +1,4 @@
+config WASMOS_UTIL_TERMINAL
+    bool "terminal (graphical terminal)"
+    default y
+    depends on WASMOS_SVC_FONTSVC

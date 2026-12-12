@@ -1,0 +1,6 @@
+config WASMOS_DRV_FRAMEBUFFER
+    bool "Firmware framebuffer (framebuf)"
+    default y
+    help
+      The framebuffer the boot loader handed over (UEFI GOP), the
+      compositor's display until a GPU driver takes over.

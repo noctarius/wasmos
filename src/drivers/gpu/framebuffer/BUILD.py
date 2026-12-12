@@ -2,6 +2,10 @@
 
 from wasmos_rules import install, native
 
+# The Kconfig switch that builds this driver (defined in the Kconfig beside
+# this file).
+CONFIG = "WASMOS_DRV_FRAMEBUFFER"
+
 CFLAGS = [
     "-ffreestanding",
     "-fno-builtin",

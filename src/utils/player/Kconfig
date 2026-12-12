@@ -1,0 +1,4 @@
+config WASMOS_UTIL_PLAYER
+    bool "player (graphical media player)"
+    default y
+    depends on WASMOS_SVC_AUDIO && WASMOS_SVC_FILECHOOSER

@@ -14,7 +14,7 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     requires_arch,
-    requires_driver,
+    requires_package,
 )
 
 
@@ -22,7 +22,7 @@ from qemu_test_framework import (
     "aarch64",
     reason="QEMU virt's virtio-input keyboard and mouse; x86_64 keeps PS/2",
 )
-@requires_driver("WASMOS_DRV_VIRTIO_INPUT")
+@requires_package("system/drivers/virtio_input.wap")
 class VirtioInputTest(unittest.TestCase):
     """Keyboard and mouse on a machine without a PS/2 controller.
 

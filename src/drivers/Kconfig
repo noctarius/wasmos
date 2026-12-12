@@ -1,0 +1,122 @@
+menu "Drivers"
+
+# Every driver has a switch, defined beside it in its directory's Kconfig and
+# named by CONFIG in its BUILD.py (docs/BUILD_SYSTEM.md Section 7), grouped by
+# device class as src/drivers/ is. A driver switched off is neither built nor
+# installed, and the boot rules that run its package are dropped
+# (scripts/system/BUILD.py boot_rules). A driver for one architecture's
+# hardware depends on that architecture and is neither shown nor built for
+# the other. The drivers the boot needs on the target architecture are
+# selected by WASMOS_REQUIRED_DRIVERS and show as fixed. Tests that need a
+# driver skip when its package is absent (qemu_test_framework.requires_package).
+
+# The drivers the boot needs: the initfs set (scripts/initfs.<arch>.toml) and
+# its boot disk, the console and kernel-log ports, the firmware framebuffer the
+# compositor starts on, the x86_64 clock, and WFS, which the boot rules mount
+# and the test disks carry.
+config WASMOS_REQUIRED_DRIVERS
+    def_bool y
+    select WASMOS_DRV_CHARDEV
+    select WASMOS_DRV_PARTITION
+    select WASMOS_DRV_FS_FAT
+    select WASMOS_DRV_FS_INIT
+    select WASMOS_DRV_FS_TMPFS
+    select WASMOS_DRV_FS_WFS
+    select WASMOS_DRV_FB_PCI
+    select WASMOS_DRV_FRAMEBUFFER
+    select WASMOS_DRV_VIRTIO_SERIAL
+    select WASMOS_DRV_ATA if WASMOS_ARCH_X86_64
+    select WASMOS_DRV_UART16550 if WASMOS_ARCH_X86_64
+    select WASMOS_DRV_RTC_CMOS if WASMOS_ARCH_X86_64
+    select WASMOS_DRV_VIRTIO_BLK if WASMOS_ARCH_AARCH64
+    select WASMOS_DRV_PL011 if WASMOS_ARCH_AARCH64
+
+menu "Block devices"
+rsource "block/ata/Kconfig"
+rsource "block/virtio_blk/Kconfig"
+rsource "block/partition/Kconfig"
+endmenu
+
+menu "Character devices"
+rsource "char/chardev/Kconfig"
+rsource "char/virtio_serial/Kconfig"
+rsource "char/virtio_rng/Kconfig"
+endmenu
+
+menu "File systems"
+rsource "fs/fat/Kconfig"
+rsource "fs/init/Kconfig"
+rsource "fs/tmpfs/Kconfig"
+rsource "fs/wfs/Kconfig"
+endmenu
+
+menu "Graphics"
+rsource "gpu/framebuffer/Kconfig"
+rsource "gpu/bochs/Kconfig"
+rsource "gpu/virtio_gpu/Kconfig"
+rsource "gpu/ramfb/Kconfig"
+endmenu
+
+menu "Input"
+
+# One switch for both PS/2 drivers (input/keyboard, input/mouse): the i8042
+# controller serves both ports.
+config WASMOS_DRV_PS2
+    bool "PS/2 keyboard and mouse (keyboard, mouse)"
+    depends on WASMOS_ARCH_X86_64
+    default y
+    help
+      x86_64's only keyboard and mouse.
+
+rsource "input/virtio_input/Kconfig"
+endmenu
+
+menu "Network"
+rsource "net/virtio_net/Kconfig"
+endmenu
+
+menu "Real-time clock"
+rsource "rtc/cmos/Kconfig"
+
+choice
+    prompt "Real-time clock (aarch64)"
+    default WASMOS_RTC_PL031
+    depends on WASMOS_ARCH_AARCH64
+    help
+      Where the "rtc" service on aarch64 reads and sets the time, and which
+      of the two drivers is built. x86_64 always uses the CMOS clock. Both
+      choices serve the same protocol, so `date` and every other client
+      work with either.
+
+config WASMOS_RTC_PL031
+    bool "PL031 driver (QEMU virt)"
+    help
+      The pl031 driver programs the Arm PL031 directly. QEMU virt's ACPI
+      tables do not describe it, so acpi-bus publishes it from a board
+      table keyed on the tables' OEM ID: it works on QEMU virt only.
+
+config WASMOS_RTC_EFI
+    bool "UEFI runtime services (GetTime/SetTime)"
+    help
+      The rtc_efi driver asks the firmware, through the UEFI GetTime and
+      SetTime runtime services, which work on any UEFI board. The boot
+      loader calls SetVirtualAddressMap before entering the kernel, mapping
+      the firmware's runtime regions at their kernel direct-map addresses;
+      the call cannot be undone, so it is made only with this choice. The
+      driver starts at boot and is not restarted if it ends.
+
+endchoice
+
+endmenu
+
+menu "Serial ports"
+rsource "tty/uart16550/Kconfig"
+rsource "tty/pl011/Kconfig"
+endmenu
+
+menu "Sound"
+rsource "sound/virtio_snd/Kconfig"
+rsource "sound/ac97/Kconfig"
+endmenu
+
+endmenu

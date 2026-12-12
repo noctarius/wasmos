@@ -1,0 +1,5 @@
+config WASMOS_DRV_FS_INIT
+    bool "initfs file system (fs_init)"
+    default y
+    help
+      Serves the initfs image; on the initfs.

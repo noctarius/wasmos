@@ -4,6 +4,10 @@ import openlibm_sources
 from toolchains import arch
 from wasmos_rules import install, native, native_libsys_modules, translate_c, zig_object
 
+# The Kconfig switch that builds this service (defined in the Kconfig beside
+# this file).
+CONFIG = "WASMOS_SVC_FONTSVC"
+
 CFLAGS = [
     "-ffreestanding",
     "-fno-stack-protector",

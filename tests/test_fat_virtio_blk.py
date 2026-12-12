@@ -24,7 +24,7 @@ from scripts.make_gpt_image import build_fat16
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    requires_driver,
+    requires_package,
 )
 
 VOLUME_LABEL = "spare"
@@ -72,7 +72,7 @@ def _config_with_fat_disk(disk_path: str):
     )
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_BLK")
+@requires_package("system/drivers/virtio_blk.wap")
 class FatOverVirtioBlkRestartTest(unittest.TestCase):
     session: QemuSession | None = None
     disk_dir: str | None = None

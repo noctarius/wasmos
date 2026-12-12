@@ -1,0 +1,3 @@
+config WASMOS_PROBE_LINMEM_HOST_WRITE
+    bool "linmem_host_write"
+    default y

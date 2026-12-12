@@ -6,11 +6,11 @@ from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
     default_kernel_path,
-    requires_driver,
+    requires_package,
 )
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_package("system/drivers/virtio_net.wap")
 class NetStackIfaddrE2ETest(unittest.TestCase):
     """Exercise the `ip` tool against net-stack's IFADDR control plane.
 

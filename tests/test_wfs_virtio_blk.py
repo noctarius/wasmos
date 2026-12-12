@@ -50,7 +50,7 @@ if SCRIPTS not in sys.path:
 from qemu_test_framework import (
     QemuSession,
     default_config,
-    requires_driver,
+    requires_package,
     storage_layout,
 )
 
@@ -110,7 +110,7 @@ def _config_with_wfs_over_virtio(wfs_image: str):
     )
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_BLK")
+@requires_package("system/drivers/virtio_blk.wap")
 class WfsOverVirtioBlkTest(unittest.TestCase):
     """A WFS volume mounts and reads over virtio-blk, matching the ATA mount."""
 

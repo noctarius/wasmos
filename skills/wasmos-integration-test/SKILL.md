@@ -186,6 +186,17 @@ virtio disk or "the one" `virtio_blk@` unit: on aarch64 there are several.
 Slots 5, 6 and 7 are taken by existing tests; 0x4 and 0x1a..0x1e by the
 harness and its console and input devices.
 
+### When the subject can be switched off
+
+A component the configuration can leave out (`docs/BUILD_SYSTEM.md` Section 7)
+is absent, not broken. `session.send(...)`/`send_command(...)` skip the running
+test by themselves when the command runs a switched-off package (its first word
+through the CLI's PATH, or a `/boot/...` path). A test that waits for a service
+or reads a package's output without running it declares it:
+`@requires_package("system/services/audio.wap", ...)` on the class or method.
+Both read the tree's `esp-plan.json`, so a package missing for any other reason
+still fails.
+
 ## Step 2: Assign it to a battery
 
 Add the filename to the right battery's `files` list in `tests/batteries.json`,

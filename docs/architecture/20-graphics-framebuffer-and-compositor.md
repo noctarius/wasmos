@@ -335,18 +335,24 @@ it starts a privileged package for another process (#557).
   asked of the request's source endpoint through the native API's
   `ipc_endpoint_has_cap`. One window carries the flag at a time; asking for a
   second is `GFX.BUSY`.
-- **Input.** It takes the focus when it comes up and keeps it:
-  `GFX_IPC_FOCUS_WINDOW` on any other window answers `GFX.BUSY`, a new window's
-  first frame does not take the focus, and a press outside it changes nothing.
-  Pointer hit-testing finds only it, so every pointer, gesture and wheel event
-  goes to it; keys follow the focus.
-- **The screen beneath.** The scene as it was when the window came up, without
-  it, box-blurred (radius 6, three passes) and darkened, is kept in a private
-  buffer and shown around the window. It is not updated while the window is up
-  -- nothing beneath it is shown changing -- except that a display mode change
-  makes it anew. Without memory for it the screen beneath is a flat shade.
+- **Input.** It takes the focus itself when it comes up -- not a transient
+  window of its, which is neither painted nor hit while it is up -- and keeps
+  it: `GFX_IPC_FOCUS_WINDOW` on any other window answers `GFX.BUSY`, a new
+  window's first frame does not take the focus, and a press outside it changes
+  nothing. Pointer hit-testing finds only it, so every pointer, gesture and
+  wheel event goes to it; a press, drag or resize in progress when it came up
+  is dropped. Keys follow the focus. Its owner cannot move it off the screen.
+- **The screen beneath.** The scene without it, as it is when the window is
+  first composed, box-blurred (radius 6, three passes) and darkened, is kept in
+  a private buffer and shown around the window. It is not updated while the
+  window is up -- nothing beneath it is shown changing -- except that after a
+  display mode change it is made anew from the scene at that time. Without
+  memory for it the screen beneath is a flat shade (asked for again only after
+  a geometry change or the next modal window).
 - **Lifted** when the window is hidden, its flag cleared, it is destroyed, or
-  its process ends; the focus returns to the window that had it before, if that
+  its process ends -- the owner is looked for on every pass of the event loop,
+  not only at the idle housekeeping; the modal state is dropped before the
+  focus moves, and the focus returns to the window that had it before, if that
   is still there and may take it. The compositor logs `[gfx] system modal
   window <id>` and `[gfx] system modal lifted`, which tests observe
   (`tests/test_system_modal.py`, with `examples/zig/system_modal`).

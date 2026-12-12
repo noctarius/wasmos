@@ -4,8 +4,9 @@
 //! Packed twice from this source: `system_modal` holds system.control and
 //! `system_modal_unprivileged` does not (examples/zig/BUILD.py).
 //!
-//! With system.control: opens window A and focuses it, then window M, and
-//! makes M system-modal. M takes the focus; focusing A is refused BUSY, and so
+//! With system.control: opens window A and focuses it, then window M with a
+//! visible transient window C, and makes M system-modal. M itself takes the
+//! focus (C, which is neither painted nor hit under the modal state, does not); focusing A is refused BUSY, and so
 //! is a second modal window. Clearing the flag gives the focus back to A.
 //! Then M is made modal again and the process ends with it up, which must
 //! lift it as well (the compositor logs "[gfx] system modal lifted").
@@ -14,7 +15,12 @@
 //! modal window left behind), and making it modal is refused PERMISSION.
 //!
 //! With argument `hold`: stops once M is modal and keeps it up until the
-//! process is killed, for looking at the screen beneath it.
+//! process is killed, for looking at the screen beneath it; `hold <ms>` keeps
+//! it up that long and then ends with it up.
+//!
+//! Without system.control and argument `outside`, while another process holds
+//! a modal window: opens a window, and focusing it is refused BUSY -- the
+//! modal window is no less in charge of a process that did not raise it.
 //!
 //! Each step prints a `[test] system modal` marker; the last is
 //! `[test] system modal done`, or a `failed` line naming the step.
@@ -37,6 +43,8 @@ const State = enum {
     a_focus_sent,
     a_focused,
     m_created,
+    c_created,
+    c_linked,
     modal_set,
     modal_focused,
     a_refused,
@@ -48,6 +56,8 @@ const State = enum {
     w_created,
     w_focused,
     w_refused,
+    o_created,
+    o_refused,
 };
 
 var g_state: State = .begin;
@@ -56,8 +66,12 @@ var g_request: co.IpcFuture = .{};
 var g_gfx: i32 = -1;
 var g_a: i32 = 0;
 var g_m: i32 = 0;
+var g_c: i32 = 0;
 var g_refused_mode = false;
 var g_hold = false;
+var g_hold_ms: i32 = 0;
+var g_outside_mode = false;
+const imports = @import("wasmos_imports.zig");
 var g_status: u8 = 0;
 
 /// The window the last FOCUS_GAINED named, and the future the task parks on
@@ -143,7 +157,8 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             const r = g_request.reply();
             if (r.type != op.SVC_IPC_LOOKUP_RESP or @as(u32, @bitCast(r.arg0)) == 0xFFFFFFFF) return fail("no gfx service", status.WASMOS_NOENT);
             g_gfx = r.arg0;
-            return gfx(op.GFX_IPC_CREATE_WINDOW, .{ 96, 64, 0, 0 }, if (g_refused_mode) .w_created else .a_created);
+            const next: State = if (g_outside_mode) .o_created else if (g_refused_mode) .w_created else .a_created;
+            return gfx(op.GFX_IPC_CREATE_WINDOW, .{ 96, 64, 0, 0 }, next);
         },
         // ---- with system.control
         .a_created => {
@@ -163,6 +178,15 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
         .m_created => {
             if (answer() != 0) return fail("create M", answer());
             g_m = g_request.reply().arg1;
+            return gfx(op.GFX_IPC_CREATE_WINDOW, .{ 48, 32, 0, 0 }, .c_created);
+        },
+        .c_created => {
+            if (answer() != 0) return fail("create C", answer());
+            g_c = g_request.reply().arg1;
+            return gfx(op.GFX_IPC_SET_WINDOW_PARENT, .{ g_c, g_m, 0, 0 }, .c_linked);
+        },
+        .c_linked => {
+            if (answer() != 0) return fail("C transient for M", answer());
             armFocus();
             return gfx(op.GFX_IPC_SET_WINDOW_FLAGS, .{ g_m, GFX_WINDOW_FLAG_SYSTEM_MODAL, 0, 0 }, .modal_set);
         },
@@ -175,6 +199,14 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             say("[test] system modal takes focus", .{});
             if (g_hold) {
                 say("[test] system modal holding", .{});
+                if (g_hold_ms > 0) {
+                    // Block the whole process for the time asked (a futex
+                    // nobody wakes), then end with M still modal.
+                    var word: i32 = 0;
+                    _ = imports.futex_wait(@intCast(@intFromPtr(&word)), 0, g_hold_ms);
+                    say("[test] system modal done", .{});
+                    return co.TaskResult.complete;
+                }
                 // Never resolved: the task parks until the process is killed.
                 armFocus();
                 g_focus_armed = false;
@@ -218,6 +250,18 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
             if (answer() != 0) return fail("a window could not be focused: a modal window was left behind", answer());
             return gfx(op.GFX_IPC_SET_WINDOW_FLAGS, .{ g_a, GFX_WINDOW_FLAG_SYSTEM_MODAL, 0, 0 }, .w_refused);
         },
+        // ---- while another process holds a modal window
+        .o_created => {
+            if (answer() != 0) return fail("create window", answer());
+            g_a = g_request.reply().arg1;
+            return gfx(op.GFX_IPC_FOCUS_WINDOW, .{ g_a, 0, 0, 0 }, .o_refused);
+        },
+        .o_refused => {
+            if (answer() != status.WASMOS_ERR_GFX_BUSY) return fail("another process's window was focused under a modal window", answer());
+            say("[test] system modal outside refused", .{});
+            say("[test] system modal done", .{});
+            return co.TaskResult.complete;
+        },
         .w_refused => {
             if (answer() != status.WASMOS_ERR_GFX_PERMISSION) return fail("system-modal granted without system.control", answer());
             say("[test] system modal refused", .{});
@@ -229,9 +273,13 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
 
 pub fn main() u8 {
     const args = wasmos.cliArgs();
-    for (args) |a| {
+    for (args, 0..) |a, i| {
         if (std.mem.eql(u8, a, "refused")) g_refused_mode = true;
-        if (std.mem.eql(u8, a, "hold")) g_hold = true;
+        if (std.mem.eql(u8, a, "outside")) g_outside_mode = true;
+        if (std.mem.eql(u8, a, "hold")) {
+            g_hold = true;
+            if (i + 1 < args.len) g_hold_ms = std.fmt.parseInt(i32, args[i + 1], 10) catch 0;
+        }
     }
     const rc = co.runAsyncTask(task);
     if (rc < 0) g_status = 1;

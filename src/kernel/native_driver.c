@@ -177,6 +177,12 @@ static int nd_console_write(const char* ptr, int len) {
     return 0;
 }
 
+/* TODO(#583): the native API hooks nd_console_read, nd_framebuffer_info,
+ * nd_borrows_ensure_ready, nd_map_pages, nd_xfer_buffer_unmap_borrowed,
+ * nd_xfer_buffer_borrow, nd_xfer_buffer_unborrow, nd_xfer_buffer_release,
+ * nd_mutex_try_lock, nd_mutex_unlock, nd_console_register_fb and nd_spawn_info
+ * answer native modules with a bare -1, so a caller cannot tell their failures
+ * apart; they want packed abi/errors.yaml codes and an ABI version bump. */
 static int nd_console_read(char* ptr, int len) {
     if (!ptr || len <= 0) {
         return -1;
@@ -1094,11 +1100,12 @@ static void nd_vm_unmap(void* addr, uint32_t size) {
 static int nd_ipc_endpoint_owner(uint32_t endpoint, uint32_t* out_owner_context_id) {
     return ipc_endpoint_owner(endpoint, out_owner_context_id);
 }
-/* A kernel-owned endpoint answers NOENT, as for ipc_endpoint_owner, rather than
- * "holds all" (the ipc_endpoint_has_cap host call's rule). */
+/* Answers as the ipc_endpoint_has_cap host call does (src/kernel/warp/link_ipc.cpp):
+ * INVAL for a negative endpoint or an unknown capability, NOENT for an endpoint
+ * with no live owner -- a kernel-owned one included, which is not "holds all". */
 static int nd_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
     uint32_t owner = 0;
-    if (cap >= CAPABILITY_KIND_COUNT) {
+    if ((int32_t)endpoint < 0 || cap >= CAPABILITY_KIND_COUNT) {
         return WASMOS_INVAL;
     }
     if (ipc_endpoint_owner(endpoint, &owner) != IPC_OK || owner == 0u) {

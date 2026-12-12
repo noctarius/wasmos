@@ -101,12 +101,11 @@ enum {
  *                     that takes input: it holds the focus (FOCUS_WINDOW on
  *                     any other answers GFX.BUSY) and every pointer event,
  *                     and the rest of the screen is the scene as it was when
- *                     it came up, blurred and darkened, not updated beneath
- *                     it. Lifted when it is hidden, the flag cleared, the
- *                     window destroyed or its process gone; the focus then
- *                     returns to the window that had it. Requires the
- *                     owner to hold system.control (GFX.PERMISSION
- *                     otherwise), and one window at a time (GFX.BUSY). */
+ *                     it was first composed, blurred and darkened, not
+ *                     updated beneath it (made anew after a mode change). Lifted when it is hidden,
+ * the flag cleared, the window destroyed or its process gone; the focus then returns to the window
+ * that had it. Requires the owner to hold system.control (GFX.PERMISSION otherwise), and one window
+ * at a time (GFX.BUSY). */
 #define GFX_WINDOW_FLAG_TOPMOST (1u << 0)
 #define GFX_WINDOW_FLAG_NO_CHROME (1u << 1)
 #define GFX_WINDOW_FLAG_INVISIBLE (1u << 2)

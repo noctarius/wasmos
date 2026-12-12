@@ -212,8 +212,8 @@ typedef struct wasmos_driver_api {
      * process's memory (docs/architecture/12, "CPU windows"). A driver still
      * unmaps it when finished; that is what frees those pages.
      *
-     * The mapping slots are a fixed GLOBAL pool shared by all native services,
-     * so a driver that maps without unmapping starves every other one. Each of
+     * A service may hold at most ND_BORROW_PER_OWNER_MAX (64) mappings at once,
+     * so a driver that maps without unmapping starves itself. Each of
      * the four calls below returns 0 on success and -1 on failure, except
      * xfer_buffer_borrow, which returns the grantee's borrow_id (> 0). */
     void* (*xfer_buffer_map_borrowed)(uint32_t kind, uint32_t buffer_id, uint32_t borrow_id);
@@ -308,13 +308,12 @@ typedef struct wasmos_driver_api {
      * WASMOS_ERR_FRAMEBUFFER_GEOMETRY_TOO_LARGE when it does not fit the
      * framebuffer the bootloader recorded. */
     int (*framebuffer_set_geometry)(uint32_t width, uint32_t height, uint32_t stride);
-    /* The size in bytes of the transfer buffer behind this service's live
-     * mapping of `borrow_id` (xfer_buffer_map_borrowed), or 0 when it holds no
-     * such mapping. A server reads only as far as this: a buffer a client lent
+    /* The size in bytes of the transfer buffer behind this service's mapping
+     * of `borrow_id` (xfer_buffer_map_borrowed) -- including one whose borrow
+     * has since ended, which still reads zeros over that size -- or 0 once it
+     * is unmapped or was never made. A server reads only as far as this: a buffer a client lent
      * may be smaller than the client claims, and a read past the mapping is a
-     * ring-0 fault (docs/architecture/12-dma-transfers.md, "CPU windows").
-     * TODO(#555): font_service, net_stack and fbtext_server still size what
-     * they map by the client's claim. */
+     * ring-0 fault (docs/architecture/12-dma-transfers.md, "CPU windows"). */
     uint32_t (*xfer_buffer_borrowed_size)(uint32_t borrow_id);
 } wasmos_driver_api_t;
 

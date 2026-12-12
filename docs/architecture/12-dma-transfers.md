@@ -200,8 +200,9 @@ keeps a valid pointer that reads zeros, never frames the allocator handed out
 again.
 
 A native service also learns how large what it mapped is:
-`xfer_buffer_borrowed_size(borrow_id)` answers the object's size for a live
-mapping (native ABI 17). A borrowed buffer is the client's, sized by the
+`xfer_buffer_borrowed_size(borrow_id)` answers the object's size for any
+mapping not yet unmapped, including one whose borrow has ended and now reads
+zeros (native ABI 17). A borrowed buffer is the client's, sized by the
 client, so a server reads only as far as that answer: a read past the mapping is
 a ring-0 fault, not a wrong value.
 

@@ -100,26 +100,31 @@ int32_t wasmos_ipc_select_destroy(int32_t s) {
     (void)s;
     return -1;
 }
+/* Whether a surface can be had: off, every acquire fails; on, the ids and a
+ * mapping offset are made up (nothing in these tests draws into it). */
+static int g_xfer_ok;
 int32_t wasmos_xfer_buffer_acquire(int32_t n) {
     (void)n;
-    return -1;
+    return g_xfer_ok ? 7 : -1;
 }
 int32_t wasmos_xfer_buffer_borrow(int32_t e, int32_t b, int32_t f) {
     (void)e;
     (void)b;
     (void)f;
-    return -1;
+    return g_xfer_ok ? 8 : -1;
 }
 int32_t wasmos_xfer_buffer_map(int32_t b) {
     (void)b;
-    return -1;
+    return g_xfer_ok ? 0x1000 : -1;
 }
 int32_t wasmos_xfer_buffer_unmap(int32_t b) {
     (void)b;
     return -1;
 }
+static int g_releases;
 int32_t wasmos_xfer_buffer_release(int32_t b) {
     (void)b;
+    g_releases++;
     return -1;
 }
 /* The service watches ui_open() starts; none ever binds here. */
@@ -766,6 +771,45 @@ static void test_focus_moving_into_a_submenu_keeps_the_menu(void) {
     close_drawable_window();
 }
 
+/* A window resized between the surface spec and the first attach refuses a
+ * surface of the old size (GFX_INVALID); the open asks for the spec again.
+ * Regression: #481 (review of #559) -- the compositor now refuses a surface
+ * smaller than the window, and a refused FIRST attach failed the whole open,
+ * so an app resized while it opened never came up. */
+static void test_a_refused_first_surface_asks_for_the_spec_again(void) {
+    memset(g_sent, 0, sizeof(g_sent));
+    g_sent_count = 0;
+    g_xfer_ok = 1;
+    expect(ui_open_with_flags(&g_ctx, PROC_EP, 320, 200, 0, NULL, NULL) == 0,
+           "the window starts opening");
+    g_ctx.gfx_endpoint = 9;
+    ui_open_create(&g_ctx);
+    wasmos_ipc_message_t created = gfx_reply(WASMOS_ERR_NONE, 42);
+    ui_on_window_create(&g_ctx, &created);
+    if (count_sent(GFX_IPC_GET_SURFACE_SPEC) == 0) {
+        wasmos_ipc_message_t flagged = gfx_reply(WASMOS_ERR_NONE, 0);
+        ui_on_open_flags(&g_ctx, &flagged);
+    }
+    expect(count_sent(GFX_IPC_GET_SURFACE_SPEC) == 1, "the surface exchange starts");
+    wasmos_ipc_message_t spec = gfx_reply(WASMOS_ERR_NONE, 320 * 4);
+    spec.arg2 = 320 * 4 * 200;
+    spec.arg3 = (320 << 16) | 200;
+    ui_on_surface_spec(&g_ctx, &spec);
+    expect(count_sent(GFX_IPC_ATTACH_SURFACE) == 1, "a surface is attached");
+    wasmos_ipc_message_t refused = gfx_reply(WASMOS_ERR_GFX_INVALID, 0);
+    g_releases = 0;
+    ui_on_surface_attach(&g_ctx, &refused);
+    expect(g_ctx.open_step == UI_OPEN_SURFACE, "the refusal does not fail the open");
+    expect(g_releases == 1, "the refused surface is released");
+    expect(count_sent(GFX_IPC_GET_SURFACE_SPEC) == 2, "the spec is asked for again");
+    /* A refused spec is not a refused surface: the open fails. */
+    wasmos_ipc_message_t gone = gfx_reply(WASMOS_ERR_GFX_INVALID, 0);
+    ui_on_surface_spec(&g_ctx, &gone);
+    expect(g_ctx.open_step == UI_OPEN_FAILED, "a refused spec fails the open");
+    ui_destroy(&g_ctx);
+    g_xfer_ok = 0;
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"activating a nested entry closes the whole menu",
@@ -776,6 +820,8 @@ int main(void) {
          test_focus_moving_into_a_submenu_keeps_the_menu},
         {"a click in a previewed submenu activates its entry",
          test_a_click_in_a_previewed_submenu_activates_its_entry},
+        {"a refused first surface asks for the spec again",
+         test_a_refused_first_surface_asks_for_the_spec_again},
         {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
         {"a face opens after the window font, then fetches its metrics",
          test_a_face_opens_after_the_window_font_then_fetches_its_metrics},

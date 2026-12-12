@@ -83,7 +83,7 @@
 
 /* How long bring-up waits for the compositor's name to be bound. */
 #define DOOM_GFX_AWAIT_MS 15000
-/* Re-attaches in a row a size change may refuse before Doom gives up: each
+/* Attaches in a row a size change may refuse before Doom gives up: each
  * one reads the window's spec afresh, so only a window resized faster than a
  * round trip, for this many round trips, exhausts them. */
 #define DOOM_REATTACH_RETRIES 8
@@ -154,7 +154,7 @@ typedef struct {
      * or RESIZE): nothing is presented until a new surface is attached. */
     int surface_stale;
     int reattach_in_flight;
-    /* Re-attaches refused in a row because the window outgrew the surface
+    /* Attaches refused in a row because the window outgrew the surface
      * before it arrived (GFX.INVALID); reset by a successful one. */
     int reattach_refusals;
     /* Surfaces replaced by a re-attach and not yet released, oldest first
@@ -574,11 +574,23 @@ static void on_spec(void* user, const wasmos_ipc_message_t* reply) {
 static void on_attach(void* user, const wasmos_ipc_message_t* reply) {
     int32_t status = gfx_status(reply);
     (void)user;
+    if (status == WASMOS_ERR_GFX_INVALID && g_app.reattach_refusals < DOOM_REATTACH_RETRIES) {
+        /* The compositor resized the window (a maximize, a grip drag)
+         * between the spec and the attach: ask for the spec again. */
+        g_app.reattach_refusals++;
+        doom_surface_drop_next();
+        g_app.phase = DOOM_GFX_SPEC;
+        if (gfx_send(GFX_IPC_GET_SURFACE_SPEC, g_app.window_id, 0, 0, 0, on_spec, NULL) != 0) {
+            doom_fail("surface spec send", WASMOS_ERR_GFX_NO_REPLY);
+        }
+        return;
+    }
     if (status != WASMOS_ERR_NONE) {
         doom_surface_drop_next();
         doom_fail("surface attach", status);
         return;
     }
+    g_app.reattach_refusals = 0;
     doom_surface_commit();
     g_app.phase = DOOM_GFX_READY;
     printf("[doom] window ready %dx%d stride=%d\n",
@@ -680,8 +692,8 @@ static void on_reattach(void* user, const wasmos_ipc_message_t* reply) {
     if (status == WASMOS_ERR_GFX_INVALID && g_app.reattach_refusals < DOOM_REATTACH_RETRIES) {
         /* The window changed size between the spec and the attach (a
          * fullscreen switch lands that way): the surface is smaller than the
-         * window is now. Ask for the spec again and keep showing the
-         * current surface meanwhile. */
+         * window is now. Ask for the spec again; nothing is presented until
+         * a surface is attached. */
         g_app.reattach_refusals++;
         doom_surface_drop_next();
         g_app.surface_stale = 1;

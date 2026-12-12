@@ -679,8 +679,9 @@ void native_driver_xfer_windows_revoked(uint32_t buffer_id) {
     }
 }
 
-/* The size in bytes of the object behind this context's live mapping of
- * `borrow_id`, or 0 when it holds none. */
+/* The size in bytes of the object behind this context's mapping of
+ * `borrow_id` -- including one whose borrow ended and now reads zeros -- or 0
+ * once it is unmapped or was never made. */
 static uint32_t nd_xfer_buffer_borrowed_size(uint32_t borrow_id) {
     process_t* proc = process_get(process_current_pid());
     nd_borrow_slot_t* slot;

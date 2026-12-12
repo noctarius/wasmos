@@ -1092,7 +1092,7 @@ linked feature documents for rationale and rollout plans.
   (`GFX.INVALID`) and reads window titles only as far as the client lent, so
   no client can make a composite read past a mapping (#481); compositing
   bounds rows and columns by the surface (#479).
-- Native driver ABI 16 (still in 17): native drivers reach memory-mapped register windows
+- Native driver ABI 16: native drivers reach memory-mapped register windows
   (`io_region_read`/`io_region_write`, through `io_region.c`), allocate
   driver-owned DMA regions (`dma_region_alloc`; all three region allocators
   share `dma_region_reserve` in `hostcall_dma.c`), and a framebuffer driver

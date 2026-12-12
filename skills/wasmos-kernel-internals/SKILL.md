@@ -9,6 +9,12 @@ Before changing kernel/driver/service/build code, read the relevant
 `docs/architecture/NN-*.md` (the authoritative register) and the component's
 `linker.metadata`. Do not re-derive these facts from code.
 
+## Boot flow and kernel entry contract
+
+- `BOOTX64.EFI` loads `kernel.elf` from the ESP, collects the memory map, exits
+  boot services, and jumps to `_start`.
+- `_start` prepares the stack and BSS and calls `kmain(boot_info_t *)`.
+
 ## Capabilities
 - Declared per component in `src/<drivers|services>/<name>/linker.metadata` under
   `[[capabilities]] name = "..."` blocks. This is the source of truth for what a

@@ -164,3 +164,9 @@ one runtime; state which you ran.
   prints. Check `uptime` and for leftover `qemu-system-*` processes (kill only
   ones you started) before trusting a failure
   (`skills/wasmos-integration-test`, "Diagnosing a failure").
+- Quality gates run through the targets (`fmt-check`, `lint`, or `quality`):
+  they pass the toolchain the tree resolved, and `lint` builds the wasmos
+  clang-tidy plugin that holds the `wasmos-*` checks. `scripts/quality.sh`
+  invoked directly reads tool paths from `<dir>/buildgen-tools.json`
+  (`QUALITY_BUILD_DIR`, default `out/default`); without the built plugin it
+  warns and runs a weaker lint, a warning that is easy to miss.

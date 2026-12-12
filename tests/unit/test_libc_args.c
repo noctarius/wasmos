@@ -82,10 +82,22 @@ static int test_errors(void) {
     return 0;
 }
 
+/* The arguments of a list, each appended with wasmos_args_quote_append, as
+ * svc builds a spec. */
+static int32_t list_as_text(const char* list, size_t list_len, char* out, uint32_t cap) {
+    int32_t len = 0;
+    size_t i = 0;
+    out[0] = '\0';
+    while (i < list_len && len >= 0) {
+        len = wasmos_args_quote_append(out, cap, (uint32_t)len, &list[i]);
+        i += strlen(&list[i]) + 1u;
+    }
+    return len;
+}
+
 static int test_quoting_only_where_needed(void) {
     char out[64];
-    int32_t n =
-        wasmos_args_to_text(LIST("svc\0/user/My Music\0say \"hi\"\0\0a\\b\0"), out, sizeof(out));
+    int32_t n = list_as_text(LIST("svc\0/user/My Music\0say \"hi\"\0\0a\\b\0"), out, sizeof(out));
     if (n < 0 || strcmp(out, "svc \"/user/My Music\" \"say \\\"hi\\\"\" \"\" \"a\\\\b\"") != 0 ||
         n != (int32_t)strlen(out)) {
         return __LINE__;
@@ -93,12 +105,12 @@ static int test_quoting_only_where_needed(void) {
     return 0;
 }
 
-/* text -> list -> text -> list gives the same list. */
+/* list -> quoted text -> list gives the same list. */
 static int test_round_trip(void) {
     static const char list[] = "/user/My Music/a.ogg\0--name=it's\0\0tab\there\0x\"y\\z\0";
     char text[128];
     char back[128];
-    int32_t t = wasmos_args_to_text(list, sizeof(list) - 1u, text, sizeof(text));
+    int32_t t = list_as_text(list, sizeof(list) - 1u, text, sizeof(text));
     int32_t n;
     if (t < 0) {
         return __LINE__;

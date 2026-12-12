@@ -36,11 +36,6 @@ int32_t wasmos_args_from_text(const char* text, char* out, uint32_t cap);
  * (out unchanged past len) when it does not fit `cap`, its NUL included. */
 int32_t wasmos_args_quote_append(char* out, uint32_t cap, uint32_t len, const char* arg);
 
-/* The argument list list[0..list_len) as text, each argument quoted only as
- * far as it needs to be: wasmos_args_from_text gives the list back. Returns
- * the text's length, or WASMOS_ERR_ARGS_TOO_LONG. */
-int32_t wasmos_args_to_text(const char* list, uint32_t list_len, char* out, uint32_t cap);
-
 #ifdef __cplusplus
 }
 #endif

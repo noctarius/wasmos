@@ -15,11 +15,12 @@
 
 /* Backing store for the argv main() receives. Static rather than automatic
  * because argv must outlive this frame for as long as main runs, and sized to
- * hold the argument string the contract can deliver: spawn_info.c caps the blob
- * at 255 bytes, so a buffer that size never truncates an argument here, and an
- * argument string of single-character tokens cannot exceed 128 of them. */
+ * hold every argument the contract can deliver: spawn_info.c keeps at most 256
+ * bytes of the list, so a buffer that size never drops an argument here, and
+ * that many bytes hold at most 256 (empty) arguments -- plus the program slot
+ * and the NULL terminator. */
 #define WASMOS_MAIN_ARGS_MAX 256u
-#define WASMOS_MAIN_ARGV_MAX 130u
+#define WASMOS_MAIN_ARGV_MAX 258u
 
 static char g_wasmos_args[WASMOS_MAIN_ARGS_MAX];
 static char* g_wasmos_argv[WASMOS_MAIN_ARGV_MAX];

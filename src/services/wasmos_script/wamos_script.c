@@ -44,7 +44,8 @@ enum {
  * the reply. */
 static int32_t wamos_script_write_spawn_buf(const char* path, const char* args,
                                             uint32_t* out_args_len, int32_t* out_bid) {
-    char list[256];
+    /* The process manager takes at most 255 bytes of arguments. */
+    char list[255];
     int32_t list_len = wasmos_args_from_text(args, list, sizeof(list));
     uint32_t path_len = path ? (uint32_t)strlen(path) : 0u;
     uint32_t args_len = list_len > 0 ? (uint32_t)list_len : 0u;

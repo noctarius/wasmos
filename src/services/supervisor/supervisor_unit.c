@@ -179,7 +179,8 @@ int32_t sv_spec_parse(const char* spec, const sv_timing_t* timing, uint32_t now,
     while (*p != '\0') {
         len = sv_token_len(p);
         if (sv_token_is(p, len, "--")) {
-            int32_t args_len = wasmos_args_from_text(p + len, unit.args, SV_ARGS_MAX);
+            /* At most what a watched spawn carries (SPAWN_WATCH_ARGS_MAX). */
+            int32_t args_len = wasmos_args_from_text(p + len, unit.args, SV_ARGS_MAX - 1u);
             if (args_len < 0) {
                 return WASMOS_ERR_SUPERVISOR_BAD_SPEC;
             }

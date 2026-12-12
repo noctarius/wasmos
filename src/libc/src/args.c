@@ -123,30 +123,3 @@ int32_t wasmos_args_quote_append(char* out, uint32_t cap, uint32_t len, const ch
     out[n] = '\0';
     return (int32_t)n;
 }
-
-int32_t wasmos_args_to_text(const char* list, uint32_t list_len, char* out, uint32_t cap) {
-    uint32_t i = 0u;
-    int32_t len = 0;
-
-    if (!out || cap == 0u) {
-        return WASMOS_ERR_ARGS_TOO_LONG;
-    }
-    out[0] = '\0';
-    while (i < list_len) {
-        const char* arg = &list[i];
-        uint32_t end = i;
-        while (end < list_len && list[end] != '\0') {
-            ++end;
-        }
-        if (end == list_len) {
-            /* An argument without its NUL is not part of the list. */
-            break;
-        }
-        len = wasmos_args_quote_append(out, cap, (uint32_t)len, arg);
-        if (len < 0) {
-            return len;
-        }
-        i = end + 1u;
-    }
-    return len;
-}

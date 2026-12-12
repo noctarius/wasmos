@@ -160,7 +160,8 @@ static void sysinit_op_finish(int32_t rc, int32_t exit_code) {
  * empty or too long, arguments that are not a list (an open quote) or too
  * long, or a buffer that cannot be staged. */
 static int sysinit_op_stage(sysinit_op_kind_t kind, const char* path, const char* args) {
-    char list[256];
+    /* The process manager takes at most 255 bytes of arguments. */
+    char list[255];
     int32_t list_len = wasmos_args_from_text(args, list, sizeof(list));
     uint32_t path_len = (uint32_t)strlen(path);
     uint32_t args_len;

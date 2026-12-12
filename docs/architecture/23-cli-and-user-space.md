@@ -354,8 +354,8 @@ propagate to scripts.
 
 The CLI resolves executable paths through `cli_resolve_exec_path()`:
 
-1. Strip leading whitespace; take the first whitespace-delimited token as the
-   program name.
+1. Take the first argument of the line's argument list (`cli_split_command`)
+   as the program name.
 2. Convert any backslash to forward-slash in the extracted name.
 3. Append `.wap` if the name does not already end with `.wap`.
 4. If the name is an absolute path (`/`-prefixed), use it directly.
@@ -365,8 +365,10 @@ The CLI resolves executable paths through `cli_resolve_exec_path()`:
    - If `PATH` exhausted, try `<cwd>/<name>`.
 6. If the name contains `/` but is not absolute, combine with `g_cwd`.
 
-Everything after the first whitespace-delimited token is treated as raw
-arguments and passed unchanged to the process.
+The rest of the list is the process's arguments. The line becomes the list
+through `wasmos_args_from_text` (`wasmos/args.h`): spaces separate, `"..."`
+and `'...'` quote, and `\` escapes the next character, so `grep a\.b` passes
+`a.b` and `grep 'a\.b'` passes `a\.b`.
 
 #### Foreground Execution (exec fallthrough)
 

@@ -138,6 +138,33 @@ static void test_a_bare_spec_takes_the_defaults(void) {
     CHECK(u.probe_ep == SV_PROBE_NONE, "not probed before a READY names an endpoint");
 }
 
+/* The unit's list must fit what a watched spawn carries
+ * (SPAWN_WATCH_ARGS_MAX bytes, NULs included).
+ * Regression: #537 (review) -- a list of exactly 256 bytes was admitted, and
+ * every spawn of the unit was then refused BAD_DESC by the process manager,
+ * restarting it forever instead of refusing the spec at submit. */
+static void test_args_that_a_spawn_cannot_carry_are_refused(void) {
+    char spec[400];
+    sv_unit_t u;
+    /* "name /p -- " then n one-byte arguments: n * 2 bytes as a list. */
+    for (uint32_t list_len = SPAWN_WATCH_ARGS_MAX - 1u; list_len <= SPAWN_WATCH_ARGS_MAX + 1u;
+         list_len += 2u) {
+        uint32_t pos = (uint32_t)snprintf(spec, sizeof(spec), "name /p --");
+        uint32_t args = list_len / 2u;
+        for (uint32_t i = 0; i < args; ++i) {
+            spec[pos++] = ' ';
+            spec[pos++] = 'a';
+        }
+        spec[pos] = '\0';
+        int32_t rc = sv_spec_parse(spec, &k_timing, 0, &u);
+        if (args * 2u <= SPAWN_WATCH_ARGS_MAX) {
+            CHECK(rc == 0 && u.args_len == args * 2u, "a list a spawn carries is admitted");
+        } else {
+            CHECK(rc == WASMOS_ERR_SUPERVISOR_BAD_SPEC, "a list a spawn cannot carry is refused");
+        }
+    }
+}
+
 static void test_a_bad_spec_is_refused_untouched(void) {
     static const char* const bad[] = {
         "",
@@ -1358,6 +1385,7 @@ int main(void) {
     test_a_spec_parses_into_its_policy();
     test_a_bare_spec_takes_the_defaults();
     test_a_bad_spec_is_refused_untouched();
+    test_args_that_a_spawn_cannot_carry_are_refused();
     test_a_path_too_long_is_refused();
     test_the_longest_name_fits();
     test_a_crash_restarts_with_a_doubling_backoff();

@@ -65,6 +65,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_PACKAGE = 32, /* reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md) */
     WASMOS_ERR_DOMAIN_FILECHOOSER = 33, /* file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser) */
     WASMOS_ERR_DOMAIN_UI = 34, /* libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md) */
+    WASMOS_ERR_DOMAIN_WORKBENCH = 35, /* workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -456,6 +457,9 @@ enum {
     WASMOS_ERR_FILECHOOSER_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 5), /* the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) */
     WASMOS_ERR_UI_SVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 1), /* the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size */
     WASMOS_ERR_UI_ICON_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 2), /* the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) */
+    WASMOS_ERR_WORKBENCH_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 1), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it */
+    WASMOS_ERR_WORKBENCH_UNKNOWN_APP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 2), /* no Applications menu entry has that name */
+    WASMOS_ERR_WORKBENCH_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 3), /* the search path has not been scanned yet; retry once it has (retryable) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -531,6 +535,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
     case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
     case WASMOS_ERR_DOMAIN_UI: return "ui";
+    case WASMOS_ERR_DOMAIN_WORKBENCH: return "workbench";
     default: return "unknown";
     }
 }
@@ -918,6 +923,9 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BUSY: return "filechooser.BUSY";
     case WASMOS_ERR_UI_SVG_INVALID: return "ui.SVG_INVALID";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "ui.ICON_UNKNOWN";
+    case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "workbench.BAD_REQUEST";
+    case WASMOS_ERR_WORKBENCH_UNKNOWN_APP: return "workbench.UNKNOWN_APP";
+    case WASMOS_ERR_WORKBENCH_NOT_READY: return "workbench.NOT_READY";
     default: return "unknown";
     }
 }
@@ -1305,6 +1313,9 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BUSY: return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)";
     case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
+    case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
+    case WASMOS_ERR_WORKBENCH_UNKNOWN_APP: return "no Applications menu entry has that name";
+    case WASMOS_ERR_WORKBENCH_NOT_READY: return "the search path has not been scanned yet; retry once it has (retryable)";
     default: return "unknown error";
     }
 }

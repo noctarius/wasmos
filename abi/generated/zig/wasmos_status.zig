@@ -53,6 +53,7 @@ pub const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
 pub const WASMOS_ERR_DOMAIN_PACKAGE: u16 = 32;
 pub const WASMOS_ERR_DOMAIN_FILECHOOSER: u16 = 33;
 pub const WASMOS_ERR_DOMAIN_UI: u16 = 34;
+pub const WASMOS_ERR_DOMAIN_WORKBENCH: u16 = 35;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -435,6 +436,9 @@ pub const WASMOS_ERR_FILECHOOSER_NO_WINDOW: i32 = -0x00210004; // the chooser co
 pub const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
 pub const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 pub const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
+pub const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00230001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
+pub const WASMOS_ERR_WORKBENCH_UNKNOWN_APP: i32 = -0x00230002; // no Applications menu entry has that name
+pub const WASMOS_ERR_WORKBENCH_NOT_READY: i32 = -0x00230003; // the search path has not been scanned yet; retry once it has (retryable)
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -499,6 +503,7 @@ pub fn errorDomainName(d: u16) []const u8 {
         WASMOS_ERR_DOMAIN_PACKAGE => "package",
         WASMOS_ERR_DOMAIN_FILECHOOSER => "filechooser",
         WASMOS_ERR_DOMAIN_UI => "ui",
+        WASMOS_ERR_DOMAIN_WORKBENCH => "workbench",
         else => "unknown",
     };
 }
@@ -885,6 +890,9 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_FILECHOOSER_BUSY => "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)",
         WASMOS_ERR_UI_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
         WASMOS_ERR_UI_ICON_UNKNOWN => "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)",
+        WASMOS_ERR_WORKBENCH_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it",
+        WASMOS_ERR_WORKBENCH_UNKNOWN_APP => "no Applications menu entry has that name",
+        WASMOS_ERR_WORKBENCH_NOT_READY => "the search path has not been scanned yet; retry once it has (retryable)",
         else => "unknown error",
     };
 }

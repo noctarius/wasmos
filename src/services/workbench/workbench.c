@@ -1,8 +1,13 @@
 /* workbench - the desktop shell, and the reference for libui's menu system.
  *
  * It owns the top-of-screen menu bar with a "WasmOS" system menu (Reboot,
- * Shutdown) and an "Apps" menu that lists the running applications, grouped by
- * owning process, with one entry per window that focuses it.
+ * Shutdown), an "Applications" menu of the installed apps by category (found by
+ * scanning APP_PATH, app_scan.c; selecting one starts it), a "Windows" menu
+ * that lists the running applications, grouped by owning process, with one
+ * entry per window that focuses it, and a clock. It also serves the catalog as
+ * the "workbench" service (WORKBENCH_IPC_LIST_REQ / LAUNCH_REQ), which the
+ * `apps` utility uses. docs/architecture/20-graphics-framebuffer-and-
+ * compositor.md, "Workbench", is the contract.
  *
  * The package kind is "app", not "service", although it lives with the
  * services and runs as a supervised unit (scripts/system/sysinit.rc): the
@@ -35,8 +40,8 @@
  * wasmos_proc_stats_t::context_id; and MENU_BAR layout reads a child's
  * preferred_h as its WIDTH.
  *
- * The app-list rebuild tears down and recreates the Apps subtree, so it is
- * skipped while that menu is open — rebuilding under an open popup would
+ * The window-list rebuild tears down and recreates the Windows subtree, so it
+ * is skipped while that menu is open — rebuilding under an open popup would
  * destroy the popup windows and drop focus.
  *
  * Preconditions: the "gfx" and "font" services must be running; when either
@@ -45,6 +50,7 @@
  * followed by name: without it the clock is not drawn, and a restarted rtc is
  * picked up when it registers. */
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "wasmos/api.h"
@@ -54,6 +60,12 @@
 #include "wasmos/libui.h"
 #include "wasmos/proc.h"
 #include "wasmos/startup.h"
+#include "wasmos/libui_svg.h"
+#include "wasmos_driver_abi.h"
+#include "wasmos_wap_format.h"
+
+#include "app_catalog.h"
+#include "app_scan.h"
 
 #define MENU_REFRESH_TICKS 200
 #define CLOCK_REFRESH_TICKS 50
@@ -185,8 +197,8 @@ static void update_clock(void) {
 
 /* ---- app list globals ---- */
 
-/* single "Apps" menu item */
-static int32_t g_apps_mi_id = -1;
+/* the "Windows" menu item: the running applications' windows */
+static int32_t g_windows_mi_id = -1;
 
 /* reusable transfer buffer for title fetch, owned here */
 static int32_t g_title_fetch_logged = 0;
@@ -481,9 +493,9 @@ static void refresh_app_list(void) {
 static void refresh_build(void) {
     const int32_t ngroups = g_refresh_groups;
     g_refresh_busy = 0;
-    /* Don't tear down the component tree while the Apps popup is open —
+    /* Don't tear down the component tree while the Windows popup is open —
      * remove_all_children destroys sub-popups and clears focus. */
-    const ui_component_t* mi = ui_component_by_id(&g_ctx, g_apps_mi_id);
+    const ui_component_t* mi = ui_component_by_id(&g_ctx, g_windows_mi_id);
     if (mi) {
         const ui_menu_item_data_t* md = (const ui_menu_item_data_t*)mi->component_data;
         if (md && md->dropdown_open)
@@ -508,8 +520,8 @@ static void refresh_build(void) {
         }
     }
 
-    /* Rebuild the Apps menu item tree from scratch */
-    remove_all_children(&g_ctx, g_apps_mi_id);
+    /* Rebuild the Windows menu item tree from scratch */
+    remove_all_children(&g_ctx, g_windows_mi_id);
 
     for (int32_t i = 0; i < ngroups; ++i) {
         AppGroup* ag = &g_groups[i];
@@ -518,7 +530,7 @@ static void refresh_build(void) {
 
         if (ag->count == 1) {
             /* Single window: leaf item that focuses the window directly */
-            const int32_t app_item_id = ui_menu_item_add_item(&g_ctx, g_apps_mi_id, ag->name);
+            const int32_t app_item_id = ui_menu_item_add_item(&g_ctx, g_windows_mi_id, ag->name);
             ui_component_t* app_mi = ui_component_by_id(&g_ctx, app_item_id);
             if (app_mi) {
                 app_mi->clickable = 1;
@@ -527,7 +539,7 @@ static void refresh_build(void) {
             }
         } else {
             /* Multiple windows: app group item with per-window children */
-            const int32_t app_item_id = ui_menu_item_add_item(&g_ctx, g_apps_mi_id, ag->name);
+            const int32_t app_item_id = ui_menu_item_add_item(&g_ctx, g_windows_mi_id, ag->name);
             for (int32_t w = 0; w < ag->count; ++w) {
                 const char* title = ag->win_titles[w][0] ? ag->win_titles[w] : "window";
                 const int32_t win_item_id = ui_menu_item_add_item(&g_ctx, app_item_id, title);
@@ -542,6 +554,425 @@ static void refresh_build(void) {
     }
 
     ui_mark_dirty(&g_ctx);
+}
+
+/* ---- installed applications ---- */
+
+/* The search path when APP_PATH is not set (docs/architecture/24-environment-
+ * scopes-and-inheritance.md: sysinit.rc exports it into the kenv store). */
+#define DEFAULT_APP_PATH "/boot/apps:/boot/system/utils"
+/* A scan whose request goes unanswered this long (scheduler ticks) is given
+ * up: the filesystem stopped answering. */
+#define SCAN_STALL_TICKS 3000
+
+static int32_t g_proc_endpoint = -1;
+static int32_t g_applications_mi_id = -1;
+static app_scan_t* g_scan = NULL;
+/* The catalog the Applications menu shows, and a newer one that waits for the
+ * menu to close: rebuilding under an open popup would destroy it. */
+static app_catalog_t g_catalog;
+static app_catalog_t g_pending;
+static int32_t g_pending_ready = 0;
+static int32_t g_applications_was_open = 0;
+/* The first scan has finished: before it the catalog says nothing yet. */
+static int32_t g_catalog_known = 0;
+
+/* A registered vector icon, by the package and bytes it came from: a rescan
+ * finds its icons again instead of registering them anew (a window's icons are
+ * never unregistered). */
+typedef struct {
+    char* path;
+    uint32_t size;
+    uint32_t hash;
+    uint32_t icon;
+} app_icon_t;
+static app_icon_t* g_icons = NULL;
+static uint32_t g_icon_count = 0, g_icon_cap = 0;
+
+static uint32_t fnv1a(const uint8_t* p, uint32_t n) {
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < n; ++i)
+        h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+/* The icon value to draw for `e`: its SVG registered once per package and
+ * bytes, else the generic app icon. */
+static uint32_t entry_icon(const app_entry_t* e) {
+    if (!e->icon || e->icon_format != WASMOS_APP_ASSET_FORMAT_SVG)
+        return UI_ICON_APP_WINDOW;
+    const uint32_t hash = fnv1a(e->icon, e->icon_size);
+    for (uint32_t i = 0; i < g_icon_count; ++i)
+        if (g_icons[i].size == e->icon_size && g_icons[i].hash == hash &&
+            strcmp(g_icons[i].path, e->path) == 0)
+            return g_icons[i].icon;
+    uint32_t icon = 0;
+    if (ui_icon_register_svg(&g_ctx, e->icon, e->icon_size, 0, &icon) != WASMOS_ERR_NONE)
+        return UI_ICON_APP_WINDOW;
+    if (g_icon_count == g_icon_cap) {
+        const uint32_t cap = g_icon_cap ? g_icon_cap * 2u : 16u;
+        app_icon_t* grown = (app_icon_t*)realloc(g_icons, cap * sizeof(*grown));
+        if (!grown)
+            return icon; /* drawn, just not remembered */
+        g_icons = grown;
+        g_icon_cap = cap;
+    }
+    char* path = strdup(e->path);
+    if (!path)
+        return icon;
+    g_icons[g_icon_count++] = (app_icon_t){path, e->icon_size, hash, icon};
+    return icon;
+}
+
+/* Start `e` detached, with its launcher's arguments: the process manager
+ * answers once the process exists and reaps it when it ends; nobody waits for
+ * it. The answer is the continuation of on_launch_reply. */
+typedef struct {
+    int32_t buffer;
+    char name[64];
+    void (*answer)(void* user, int32_t pid_or_status);
+    void* user;
+} launch_t;
+
+static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
+    launch_t* l = (launch_t*)user;
+    (void)wasmos_xfer_buffer_release(l->buffer);
+    const int32_t result = msg->type == PROC_IPC_RESP && msg->arg0 > 0 ? msg->arg0
+                           : msg->type == PROC_IPC_ERROR && msg->arg1 < 0
+                               ? msg->arg1
+                               : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+    printf("[workbench] launch %s: %d\n", l->name, (int)result);
+    if (l->answer)
+        l->answer(l->user, result);
+    free(l);
+}
+
+/* TODO(#552): a detached spawn is answered once the process exists, before its
+ * capabilities are granted, so a package whose grant the process manager then
+ * refuses is reported here (and to `apps run`) as started with a pid. */
+
+/* Launch `e`; `answer` (optional) gets the pid or the packed failure. Returns
+ * WASMOS_ERR_NONE when the request is on its way (and `answer` will be called),
+ * else the code it failed with. */
+static int32_t launch_entry(const app_entry_t* e, void (*answer)(void* user, int32_t result),
+                            void* user) {
+    const size_t len = strlen(e->path);
+    const size_t arg_len = strlen(e->args);
+    /* PROC_IPC_SPAWN_PATH packs the buffer id and the path length into arg1 as
+     * (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path is limited
+     * to 0xFFF bytes; the argument text follows the path's NUL. */
+    if (len == 0 || len > 0xFFFu)
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    launch_t* l = (launch_t*)calloc(1, sizeof(*l));
+    if (!l)
+        return WASMOS_NOMEM;
+    l->answer = answer;
+    l->user = user;
+    snprintf(l->name, sizeof(l->name), "%s", e->name);
+    l->buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len + 1));
+    if (l->buffer < 0) {
+        const int32_t rc = l->buffer;
+        free(l);
+        return rc;
+    }
+    int32_t rc = wasmos_xfer_buffer_write(l->buffer, e->path, (int32_t)len + 1, 0);
+    if (rc == 0 && arg_len > 0)
+        rc = wasmos_xfer_buffer_write(l->buffer, e->args, (int32_t)arg_len, (int32_t)len + 1);
+    if (rc == 0)
+        rc = wasmos_sys_intent_send(ui_loop(&g_ctx),
+                                    g_proc_endpoint,
+                                    g_ctx.event_endpoint,
+                                    PROC_IPC_SPAWN_PATH,
+                                    (int32_t)PROC_SPAWN_PATH_FLAG_DETACH,
+                                    (int32_t)(((uint32_t)l->buffer << 12) | (uint32_t)len),
+                                    (int32_t)arg_len,
+                                    0,
+                                    on_launch_reply,
+                                    l,
+                                    NULL) == 0
+                 ? 0
+                 : WASMOS_PEER_GONE;
+    if (rc != 0) {
+        (void)wasmos_xfer_buffer_release(l->buffer);
+        free(l);
+    }
+    return rc;
+}
+
+/* A click on an Applications entry: `user` is the entry's index in g_catalog,
+ * which is only replaced while the menu is closed. */
+static void on_application(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    const uint32_t index = (uint32_t)(uintptr_t)user;
+    if (index < g_catalog.count)
+        (void)launch_entry(&g_catalog.items[index], NULL, NULL);
+}
+
+/* Rebuild the Applications menu from g_catalog: one submenu per category (the
+ * catalog is sorted by category), one entry per launcher. */
+static void applications_build(void) {
+    remove_all_children(&g_ctx, g_applications_mi_id);
+    int32_t category_id = -1;
+    const char* category = NULL;
+    for (uint32_t i = 0; i < g_catalog.count; ++i) {
+        const app_entry_t* e = &g_catalog.items[i];
+        if (!category || strcmp(category, e->category) != 0) {
+            category = e->category;
+            category_id = ui_menu_item_add_item(&g_ctx, g_applications_mi_id, category);
+        }
+        if (category_id < 0)
+            continue;
+        const int32_t item = ui_menu_item_add_item(&g_ctx, category_id, e->name);
+        if (item < 0)
+            continue;
+        ui_menu_item_set_icon(&g_ctx, item, entry_icon(e));
+        ui_component_set_button_action(&g_ctx, item, on_application, (void*)(uintptr_t)i);
+    }
+    ui_mark_dirty(&g_ctx);
+}
+
+static int applications_open(void) {
+    const ui_component_t* mi = ui_component_by_id(&g_ctx, g_applications_mi_id);
+    const ui_menu_item_data_t* md = mi ? (const ui_menu_item_data_t*)mi->component_data : NULL;
+    return md && md->dropdown_open;
+}
+
+/* Show the pending catalog unless the menu is open. */
+static void applications_apply(void) {
+    if (!g_pending_ready || applications_open())
+        return;
+    app_catalog_clear(&g_catalog);
+    g_catalog = g_pending;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending_ready = 0;
+    applications_build();
+}
+
+static void on_scan_done(void* user, app_catalog_t* catalog, int32_t status) {
+    (void)user;
+    printf("[workbench] applications: %d (status %d)\n", (int)catalog->count, (int)status);
+    if (status != WASMOS_ERR_NONE) {
+        app_catalog_clear(catalog);
+        return; /* the menu keeps what it shows */
+    }
+    app_catalog_clear(&g_pending);
+    g_pending = *catalog;
+    g_pending_ready = 1;
+    g_catalog_known = 1;
+    applications_apply();
+}
+
+/* ---- the workbench service (WORKBENCH_IPC_*) ---- */
+
+/* Requests arrive on an endpoint of their own, registered as "workbench", with
+ * a loop that the main loop pumps. A client lends the request descriptor's
+ * buffer READ|WRITE (wasmos_driver_abi.h, wasmos_workbench_request_t). */
+static int32_t g_svc_endpoint = -1;
+static wasmos_sys_event_loop_t g_svc_loop;
+static int32_t g_register_buffer = -1;
+
+/* The newest catalog: one waiting for the menu to close, else the shown one. */
+static const app_catalog_t* newest_catalog(void) {
+    return g_pending_ready ? &g_pending : &g_catalog;
+}
+
+static void svc_reply(const wasmos_ipc_message_t* req, int32_t type, int32_t a1, int32_t a2,
+                      int32_t a3) {
+    (void)wasmos_ipc_send(req->source,
+                          g_svc_endpoint,
+                          type,
+                          req->request_id,
+                          type == WORKBENCH_IPC_ERROR ? a1 : 0,
+                          type == WORKBENCH_IPC_ERROR ? 0 : a1,
+                          a2,
+                          a3);
+}
+
+/* Read and check a request's descriptor: the buffer must be lent READ|WRITE by
+ * the requester and the descriptor lie inside the region. */
+static int32_t svc_parse(const wasmos_ipc_message_t* msg, wasmos_workbench_request_t* d) {
+    const int32_t buffer = msg->arg0;
+    const int32_t offset = msg->arg1;
+    const int32_t size = msg->arg2;
+    const int32_t owner = wasmos_ipc_endpoint_owner(msg->source);
+    if (offset < 0 || size < (int32_t)sizeof(*d) || (int64_t)offset + size > INT32_MAX ||
+        owner <= 0 ||
+        wasmos_xfer_buffer_lent_by(
+            buffer, owner, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) != 0 ||
+        wasmos_xfer_buffer_read(buffer, d, (int32_t)sizeof(*d), offset) != 0 ||
+        d->version != WASMOS_WORKBENCH_VERSION || d->bytes != sizeof(*d))
+        return WASMOS_ERR_WORKBENCH_BAD_REQUEST;
+    return WASMOS_ERR_NONE;
+}
+
+static void on_svc_list(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    wasmos_workbench_request_t d;
+    int32_t rc = svc_parse(msg, &d);
+    if (rc == WASMOS_ERR_NONE &&
+        (d.result_off > (uint32_t)msg->arg2 || d.result_cap > (uint32_t)msg->arg2 - d.result_off))
+        rc = WASMOS_ERR_WORKBENCH_BAD_REQUEST;
+    if (rc == WASMOS_ERR_NONE && !g_catalog_known)
+        rc = WASMOS_ERR_WORKBENCH_NOT_READY;
+    if (rc != WASMOS_ERR_NONE) {
+        svc_reply(msg, WORKBENCH_IPC_ERROR, rc, 0, 0);
+        return;
+    }
+    const app_catalog_t* c = newest_catalog();
+    uint32_t at = 0, entries = 0, cursor = d.cursor;
+    char line[512];
+    for (; cursor < c->count; ++cursor) {
+        const app_entry_t* e = &c->items[cursor];
+        const int n = snprintf(line, sizeof(line), "%s\t%s\t%s\n", e->category, e->name, e->path);
+        if (n <= 0 || (size_t)n >= sizeof(line))
+            continue; /* longer than a line may be: not listed */
+        if (at + (uint32_t)n > d.result_cap)
+            break;
+        if (wasmos_xfer_buffer_write(
+                msg->arg0, line, n, msg->arg1 + (int32_t)(d.result_off + at)) != 0) {
+            svc_reply(msg, WORKBENCH_IPC_ERROR, WASMOS_ERR_WORKBENCH_BAD_REQUEST, 0, 0);
+            return;
+        }
+        at += (uint32_t)n;
+        entries++;
+    }
+    svc_reply(msg,
+              WORKBENCH_IPC_RESP,
+              (int32_t)entries,
+              (int32_t)at,
+              cursor < c->count ? (int32_t)cursor : 0);
+}
+
+/* The answer a LAUNCH waits for: where the reply goes. */
+typedef struct {
+    wasmos_ipc_message_t request;
+} svc_launch_t;
+
+static void on_svc_launched(void* user, int32_t result) {
+    svc_launch_t* l = (svc_launch_t*)user;
+    if (result > 0)
+        svc_reply(&l->request, WORKBENCH_IPC_RESP, result, 0, 0);
+    else
+        svc_reply(&l->request, WORKBENCH_IPC_ERROR, result, 0, 0);
+    free(l);
+}
+
+static void on_svc_launch(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    wasmos_workbench_request_t d;
+    char name[128];
+    int32_t rc = svc_parse(msg, &d);
+    if (rc == WASMOS_ERR_NONE &&
+        (d.name_len == 0 || d.name_len >= sizeof(name) || d.name_off > (uint32_t)msg->arg2 ||
+         d.name_len > (uint32_t)msg->arg2 - d.name_off ||
+         wasmos_xfer_buffer_read(
+             msg->arg0, name, (int32_t)d.name_len, msg->arg1 + (int32_t)d.name_off) != 0))
+        rc = WASMOS_ERR_WORKBENCH_BAD_REQUEST;
+    if (rc == WASMOS_ERR_NONE && !g_catalog_known)
+        rc = WASMOS_ERR_WORKBENCH_NOT_READY;
+    const app_entry_t* e = NULL;
+    if (rc == WASMOS_ERR_NONE) {
+        name[d.name_len] = '\0';
+        e = app_catalog_find(newest_catalog(), name);
+        if (!e)
+            rc = WASMOS_ERR_WORKBENCH_UNKNOWN_APP;
+    }
+    svc_launch_t* l = rc == WASMOS_ERR_NONE ? (svc_launch_t*)calloc(1, sizeof(*l)) : NULL;
+    if (rc == WASMOS_ERR_NONE && !l)
+        rc = WASMOS_NOMEM;
+    if (rc == WASMOS_ERR_NONE) {
+        l->request = *msg;
+        rc = launch_entry(e, on_svc_launched, l);
+        if (rc != WASMOS_ERR_NONE)
+            free(l);
+    }
+    if (rc != WASMOS_ERR_NONE)
+        svc_reply(msg, WORKBENCH_IPC_ERROR, rc, 0, 0);
+}
+
+static void on_registered(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (g_register_buffer >= 0)
+        (void)wasmos_xfer_buffer_release(g_register_buffer);
+    g_register_buffer = -1;
+    if (msg->type != SVC_IPC_REGISTER_RESP)
+        printf("[workbench] registering \"workbench\" failed: %d/%d\n",
+               (int)msg->arg0,
+               (int)msg->arg1);
+}
+
+/* Open the service endpoint, add it to `sel`, and register it as "workbench".
+ * Without it the menu still works; only the requests are not served. */
+static void svc_start(int32_t proc_endpoint, int32_t sel) {
+    svc_register_desc_t desc;
+    g_svc_endpoint = wasmos_ipc_create_endpoint();
+    if (g_svc_endpoint < 0)
+        return;
+    wasmos_sys_event_loop_init(&g_svc_loop, g_svc_endpoint, 0x5000);
+    if (g_svc_loop.select_id >= 0) {
+        (void)wasmos_ipc_select_destroy(g_svc_loop.select_id);
+        g_svc_loop.select_id = -1; /* pumped by the main loop's select set */
+    }
+    if (wasmos_ipc_select_add(sel, g_svc_endpoint) != 0 ||
+        wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LIST_REQ, on_svc_list, NULL) != 0 ||
+        wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LAUNCH_REQ, on_svc_launch, NULL) != 0)
+        return;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = WASMOS_SVC_REGISTER_DESC_VERSION;
+    desc.service_endpoint = (uint32_t)g_svc_endpoint;
+    memcpy(desc.name, WASMOS_WORKBENCH_NAME, sizeof(WASMOS_WORKBENCH_NAME));
+    g_register_buffer = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
+    if (g_register_buffer < 0) {
+        g_register_buffer = -1;
+        return;
+    }
+    if (wasmos_sys_intent_send(&g_svc_loop,
+                               proc_endpoint,
+                               g_svc_endpoint,
+                               SVC_IPC_REGISTER_DESC_REQ,
+                               0,
+                               (int32_t)sizeof(desc),
+                               g_register_buffer,
+                               0,
+                               on_registered,
+                               NULL,
+                               NULL) != 0) {
+        (void)wasmos_xfer_buffer_release(g_register_buffer);
+        g_register_buffer = -1;
+    }
+}
+
+/* Scan the search path again unless a scan is under way. */
+static void applications_rescan(void) {
+    char path[256]; /* a kenv value is at most 128 bytes (doc 24) */
+    if (!g_scan || app_scan_busy(g_scan))
+        return;
+    const int32_t fs = wasmos_fs_endpoint();
+    if (fs < 0)
+        return;
+    static const char key[] = "APP_PATH";
+    const int32_t n = wasmos_env_get(key, (int32_t)sizeof(key) - 1, path, (int32_t)sizeof(path));
+    const int32_t rc = app_scan_start(g_scan,
+                                      ui_loop(&g_ctx),
+                                      g_ctx.event_endpoint,
+                                      fs,
+                                      n > 0 ? path : DEFAULT_APP_PATH,
+                                      on_scan_done,
+                                      NULL);
+    if (rc != WASMOS_ERR_NONE)
+        printf("[workbench] applications scan not started: %d\n", (int)rc);
+}
+
+/* Per pass of the main loop: rescan when the menu opens, apply a pending
+ * catalog once it closes, and give up on a stalled scan. */
+static void applications_tick(void) {
+    const int open = applications_open();
+    if (open && !g_applications_was_open)
+        applications_rescan();
+    g_applications_was_open = open;
+    applications_apply();
+    app_scan_check_stall(g_scan, wasmos_sched_ticks(), SCAN_STALL_TICKS);
 }
 
 /* ---- main ---- */
@@ -571,12 +1002,15 @@ static void workbench_on_ready(ui_context_t* ctx, int32_t status, void* user) {
     (void)ctx;
     refresh_app_list();
     update_clock();
+    applications_rescan();
 }
 
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
     const int32_t proc_ep = (int32_t)(uint32_t)wasmos_startup_arg(0);
+    g_proc_endpoint = proc_ep;
+    g_scan = app_scan_create();
 
     /* TODO(#533): ui_open_menu_bar reports every failure as a bare -1, so the
      * supervisor sees an undecodable exit status here. */
@@ -611,18 +1045,30 @@ int main(int argc, char** argv) {
         shutdown_mi->on_click = on_shutdown;
     }
 
-    /* "Apps" menu item */
-    g_apps_mi_id = ui_component_create_menu_item(&g_ctx);
-
-    ui_component_t* apps_mi = ui_component_by_id(&g_ctx, g_apps_mi_id);
-    if (apps_mi) {
-        apps_mi->bg_color = 0xFF1A2233u;
-        apps_mi->fg_color = 0xFFDDE8F0u;
-        apps_mi->padding_px = 10;
-        apps_mi->preferred_h = 70;
+    /* "Applications": the installed apps, filled by the first scan. */
+    g_applications_mi_id = ui_component_create_menu_item(&g_ctx);
+    ui_component_t* applications_mi = ui_component_by_id(&g_ctx, g_applications_mi_id);
+    if (applications_mi) {
+        applications_mi->bg_color = 0xFF1A2233u;
+        applications_mi->fg_color = 0xFFDDE8F0u;
+        applications_mi->padding_px = 10;
+        applications_mi->preferred_h = 110;
     }
-    ui_component_set_text(&g_ctx, g_apps_mi_id, "Apps");
-    ui_component_append_child(&g_ctx, g_ctx.root_id, g_apps_mi_id);
+    ui_component_set_text(&g_ctx, g_applications_mi_id, "Applications");
+    ui_component_append_child(&g_ctx, g_ctx.root_id, g_applications_mi_id);
+
+    /* "Windows": the running applications' windows. */
+    g_windows_mi_id = ui_component_create_menu_item(&g_ctx);
+
+    ui_component_t* windows_mi = ui_component_by_id(&g_ctx, g_windows_mi_id);
+    if (windows_mi) {
+        windows_mi->bg_color = 0xFF1A2233u;
+        windows_mi->fg_color = 0xFFDDE8F0u;
+        windows_mi->padding_px = 10;
+        windows_mi->preferred_h = 90;
+    }
+    ui_component_set_text(&g_ctx, g_windows_mi_id, "Windows");
+    ui_component_append_child(&g_ctx, g_ctx.root_id, g_windows_mi_id);
 
     int32_t refresh_ctr = 0;
     int32_t clock_ctr = 0;
@@ -640,6 +1086,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     (void)rtc_watch_start(proc_ep, sel);
+    svc_start(proc_ep, sel);
 
     while (!g_ctx.close_requested) {
         (void)wasmos_ipc_select_wait_timeout(sel, WORKBENCH_TICK_MS);
@@ -647,6 +1094,8 @@ int main(int argc, char** argv) {
         (void)wasmos_sys_event_loop_drain(ui_loop(&g_ctx), 64);
 
         (void)wasmos_sys_event_loop_poll(&g_rtc_loop, 4);
+        if (g_svc_endpoint >= 0)
+            (void)wasmos_sys_event_loop_poll(&g_svc_loop, 8);
         if (g_ctx.open_step != UI_OPEN_READY) {
             continue;
         }
@@ -659,6 +1108,7 @@ int main(int argc, char** argv) {
             refresh_app_list();
         }
 
+        applications_tick();
         ui_loop_drain(&g_ctx);
     }
 

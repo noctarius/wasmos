@@ -633,3 +633,11 @@ domains:
     codes:
       - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
       - { name: ICON_UNKNOWN, description: "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)" }
+
+  workbench:
+    id: 35
+    description: "workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench)"
+    codes:
+      - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it" }
+      - { name: UNKNOWN_APP, description: "no Applications menu entry has that name" }
+      - { name: NOT_READY,   description: "the search path has not been scanned yet; retry once it has (retryable)" }

@@ -395,12 +395,17 @@ package has it used, and an unsigned one runs from its bytecode
 Consequences for who holds what: the shell (`cli`) holds `svc.control` so the
 console user can run `svc`; the vt, which spawns the shell for each console
 slot past the first, holds the shell's `system.control` and `svc.control`;
+the terminal, which starts a shell in its window, and the workbench, the
+graphical session's shell whose Applications menu starts the terminal, hold
+the shell's capabilities (`system.control`, `svc.control`, `keyring.admin`,
+`fs.inspect`);
 device-manager and the supervisor hold
 `spawn.grant`, so the drivers and services they start get what their signed
 manifests declare. Submitting to the supervisor needs `svc.control`, which
 makes every `svc.control` holder able to have any signed package started with
 its declared capabilities; `svc.control` is therefore the console user's
-authority, and only the shell, the vt, sysinit, device-manager and `svc` hold it.
+authority, and only the shell, the vt, the terminal, the workbench, sysinit,
+device-manager and `svc` hold it.
 
 ---
 

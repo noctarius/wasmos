@@ -1,0 +1,25 @@
+version = 1
+
+[package]
+name = "launch_probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+# Listed by the workbench's Applications menu (tests/test_workbench_apps.py).
+[app]
+display_name = "Launch Probe"
+category = "Tests"
+description = "Prints the arguments it was started with"
+icon = "icons/launch_probe.svg"
+
+[[app.launcher]]
+args = ["--from", "catalog"]

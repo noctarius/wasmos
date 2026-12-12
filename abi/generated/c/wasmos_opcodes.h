@@ -1757,6 +1757,33 @@ enum {
     FILECHOOSER_IPC_ERROR = 0x16FF,
 };
 
+/* workbench (0x1700..0x17FF) */
+enum {
+    /* List the installed applications the workbench's Applications menu
+     * shows. The caller owns a transfer buffer holding a
+     * wasmos_workbench_request_t and has lent it READ|WRITE: arg0=buffer_id
+     * arg1=offset arg2=size. Entries from the descriptor's `cursor` on are
+     * written at result_off, one line each ("<category>\t<name>\t<path>\n"),
+     * whole lines only, at most result_cap bytes: WORKBENCH_IPC_RESP with
+     * arg1 = entries, arg2 = bytes, arg3 = the cursor to continue from, 0
+     * once the list is complete. WORKBENCH_IPC_ERROR NOT_READY until the
+     * first scan of the search path has finished.
+     */
+    WORKBENCH_IPC_LIST_REQ = 0x1700,
+    /* Start the application whose menu entry is named by the descriptor's
+     * name_off/name_len, as selecting it in the menu does, with its
+     * launcher's arguments. Same buffer shape as WORKBENCH_IPC_LIST_REQ. A
+     * deferred reply once the process manager has answered:
+     * WORKBENCH_IPC_RESP with arg1 = the new process's pid, or
+     * WORKBENCH_IPC_ERROR with the process manager's code.
+     */
+    WORKBENCH_IPC_LAUNCH_REQ = 0x1701,
+    /* arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; LAUNCH: arg1 = pid. */
+    WORKBENCH_IPC_RESP = 0x1780,
+    /* arg0 = packed code (WASMOS_ERR_WORKBENCH_* or the process manager's). */
+    WORKBENCH_IPC_ERROR = 0x17FF,
+};
+
 /* Subsystem ids for wasmos_opcode_name(). */
 enum {
     WASMOS_OPCODE_SUBSYS_CHARDEV = 0,
@@ -1791,6 +1818,7 @@ enum {
     WASMOS_OPCODE_SUBSYS_PCM = 29,
     WASMOS_OPCODE_SUBSYS_MIDI = 30,
     WASMOS_OPCODE_SUBSYS_FILECHOOSER = 31,
+    WASMOS_OPCODE_SUBSYS_WORKBENCH = 32,
 };
 
 /* Opcode -> symbol name within a subsystem (diagnostics/logging). Pass the
@@ -2229,6 +2257,14 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1600: return "FILECHOOSER_IPC_OPEN_REQ";
         case 0x1680: return "FILECHOOSER_IPC_RESP";
         case 0x16FF: return "FILECHOOSER_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_WORKBENCH:
+        switch (type) {
+        case 0x1700: return "WORKBENCH_IPC_LIST_REQ";
+        case 0x1701: return "WORKBENCH_IPC_LAUNCH_REQ";
+        case 0x1780: return "WORKBENCH_IPC_RESP";
+        case 0x17FF: return "WORKBENCH_IPC_ERROR";
         default: return "UNKNOWN";
         }
     default: return "UNKNOWN";

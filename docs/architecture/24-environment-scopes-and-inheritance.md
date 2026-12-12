@@ -354,6 +354,10 @@ The table is first written during sysinit: the sysinit script engine calls
 appears in `sysinit.rc`. This is the primary mechanism for publishing
 system-wide values (e.g. paths, service flags) to all processes.
 
+Published this way today: `APP_PATH`, the `:`-separated directories the
+workbench's Applications menu searches for installed apps (doc 20,
+"Workbench").
+
 ---
 
 ### Sysinit Script Engine

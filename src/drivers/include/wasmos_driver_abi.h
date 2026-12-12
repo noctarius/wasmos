@@ -1030,6 +1030,24 @@ typedef struct __attribute__((packed)) {
     uint32_t result_cap;
 } wasmos_filechooser_request_t;
 
+/* Workbench (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+ * "Workbench"). The desktop shell registers the name "workbench" and answers
+ * WORKBENCH_IPC_LIST_REQ and WORKBENCH_IPC_LAUNCH_REQ. A request is a
+ * wasmos_workbench_request_t in a region of a transfer buffer the CLIENT owns
+ * and lends READ|WRITE; every offset counts from the region's start. */
+#define WASMOS_WORKBENCH_NAME "workbench"
+#define WASMOS_WORKBENCH_VERSION 1u
+
+typedef struct __attribute__((packed)) {
+    uint16_t version;    /* WASMOS_WORKBENCH_VERSION */
+    uint16_t bytes;      /* sizeof(wasmos_workbench_request_t) */
+    uint32_t name_off;   /* LAUNCH: the entry's name, UTF-8, not NUL-terminated */
+    uint32_t name_len;   /* LIST: 0 */
+    uint32_t cursor;     /* LIST: the first entry to write, 0 to start */
+    uint32_t result_off; /* LIST: where the lines go */
+    uint32_t result_cap; /* LIST: how many bytes they may take */
+} wasmos_workbench_request_t;
+
 /* Sample formats a stream descriptor names. Little-endian, interleaved. */
 #define WASMOS_AUDIO_FMT_U8 1u
 #define WASMOS_AUDIO_FMT_S16LE 2u

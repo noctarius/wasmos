@@ -28,4 +28,5 @@ def build(b):
         "terminal",
         "play",
         "player",
+        "apps",
     )

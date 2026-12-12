@@ -355,6 +355,16 @@ def build(b):
     )
     install(b, "apps/hello_c.wap", wap)
 
+    # An app with an [app] launcher, listed and started through the workbench's
+    # catalog (tests/test_workbench_apps.py).
+    wap = guest(
+        b,
+        "launch_probe",
+        [b.src("launch_probe/launch_probe.c")],
+        manifest=b.src("launch_probe/linker.metadata"),
+    )
+    install(b, "apps/launch_probe.wap", wap)
+
     wap = guest(
         b,
         "net_tcp_echo",

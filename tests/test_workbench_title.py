@@ -15,7 +15,7 @@ compositor draws window title bars itself. Only the fetched byte count
 distinguishes the two, which is what workbench reports once per boot and this
 asserts.
 
-Serial-only on purpose. A mouse-driven variant that opens the Apps menu and
+Serial-only on purpose. A mouse-driven variant that opens the Windows menu and
 screenshots it is better evidence for a human, but input injection needs
 WASMOS_TEST_INPUT_INJECTION=1 and a real display backend (see
 test_libui_click.py), so it skips exactly where CI runs.

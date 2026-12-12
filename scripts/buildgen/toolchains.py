@@ -519,6 +519,15 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         f"-I{libc_inc}",
         f"-I{srcdir / 'src/libsys/wasm/include'}",
         f"-I{srcdir / 'src/drivers/include'}",
+        # The vendored headers the SDK sysroot stages at its include root
+        # (scripts/sdk_stage.py), so a module compiled here -- and its
+        # compile-database entry, which lint and the IDE read -- sees what an
+        # SDK build sees.
+        f"-I{srcdir / 'libs/nanosvg/src'}",
+        f"-I{srcdir / 'libs/tinycbor/src'}",
+        f"-I{srcdir / 'src/shared/tinycbor'}",
+        f"-I{srcdir / 'libs/monocypher/src'}",
+        f"-I{srcdir / 'libs/monocypher/src/optional'}",
     ]
 
     return {

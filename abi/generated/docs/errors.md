@@ -574,3 +574,11 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 |---|---|---|
 | `WASMOS_ERR_UI_SVG_INVALID` | -0x00220001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
 | `WASMOS_ERR_UI_ICON_UNKNOWN` | -0x00220002 | the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) |
+
+### `workbench` (domain 35) — workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_WORKBENCH_BAD_REQUEST` | -0x00230001 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a region outside it |
+| `WASMOS_ERR_WORKBENCH_UNKNOWN_APP` | -0x00230002 | no Applications menu entry has that name |
+| `WASMOS_ERR_WORKBENCH_NOT_READY` | -0x00230003 | the search path has not been scanned yet; retry once it has (retryable) |

@@ -469,8 +469,9 @@ void wasmos_sys_native_service_init(wasmos_sys_native_service_t* service, void* 
 /* Start `main` as the root coroutine and pump it until it exits: each pass runs
  * one ready coroutine and then, while the root is alive, calls the service's
  * idle hook (or sched_yield when there is none) on the kernel-thread stack.
- * Returns main's return value, or -1 for a NULL argument, a root stack below
- * 1024 bytes, a root coroutine that will not start, or a runtime error. Blocks
+ * Returns main's return value, the status its completion was rejected with, or
+ * WASMOS_INVAL for a NULL argument, a root stack below 1024 bytes, a root
+ * coroutine that will not start, or a runtime error. Blocks
  * for the service's entire lifetime; `api` and `user` are borrowed for that
  * long. Set service->idle before calling if the service should sleep at idle. */
 int32_t wasmos_sys_native_service_run(wasmos_sys_native_service_t* service,

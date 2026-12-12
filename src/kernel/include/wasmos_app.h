@@ -204,8 +204,11 @@ struct wasmos_subsystem_ops {
     uint8_t gates_ready_for_services;
     int (*start)(wasmos_app_runtime_state_t* state, const wasmos_app_start_params_t* params,
                  uint32_t owner_context_id, uint32_t flags);
+    /* Run the entry export. Returns 0 when it returned (its i32 result, 0 for
+     * an export without one, goes to *out_status), -1 when it could not run or
+     * trapped. */
     int (*call_entry)(wasmos_app_runtime_state_t* state, const char* entry_export,
-                      uint32_t entry_argc, uint32_t* entry_argv);
+                      uint32_t entry_argc, uint32_t* entry_argv, int32_t* out_status);
     void (*stop)(wasmos_app_runtime_state_t* state);
     /* Whether the runtime provides the function import module.name (non-zero
      * when it does), asked at spawn admission for every function import of a
@@ -453,10 +456,12 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
                      const uint32_t* init_argv, uint32_t init_argc);
 
 /* Invoke the started instance's entry export through its subsystem's call_entry hook,
- * with the arguments captured at start.  Returns the hook's status (0 = success), or -1
- * when the instance is NULL, inactive, or has no call_entry hook.  Blocks for as long as
- * the guest entry point runs. */
-int wasmos_app_call_entry(wasmos_app_instance_t* instance);
+ * with the arguments captured at start.  Returns the hook's status (0 = the entry
+ * returned, and *out_status holds what it returned: its i32 result, 0 for an entry
+ * without one), or -1 when the instance is NULL, inactive, has no call_entry hook, or
+ * the entry could not run or trapped.  Blocks for as long as the guest entry point
+ * runs. */
+int wasmos_app_call_entry(wasmos_app_instance_t* instance, int32_t* out_status);
 
 /* Stop a started instance through its subsystem's stop hook and clear its runtime
  * bookkeeping.  Idempotent: a NULL or already-inactive instance is ignored.  Does not

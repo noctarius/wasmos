@@ -35,9 +35,8 @@ static void chardev_reply(int32_t reply_endpoint, int32_t type, int32_t request_
  * it, answering WASMOS_ERR_CHARDEV_NO_DATA only until the first write ever
  * arrives. It is a loopback test surface, not a character stream.
  *
- * On success this does not return.
- * TODO: the two bring-up failure paths return a bare -1 rather than a packed
- * WASMOS_ERR_DRIVER_* code from abi/errors.yaml. */
+ * On success this does not return. A bring-up failure returns its packed
+ * WASMOS_ERR_DRIVER_* code, which becomes the process's exit status. */
 WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     int32_t proc_endpoint = wasmos_startup_proc_endpoint();
@@ -45,10 +44,10 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     g_has_data = 0;
     g_service_endpoint = wasmos_ipc_create_endpoint();
     if (g_service_endpoint < 0) {
-        return -1;
+        return WASMOS_ERR_DRIVER_ENDPOINT_CREATE;
     }
     if (wasmos_svc_register(proc_endpoint, g_service_endpoint, "chardev", 1) != 0) {
-        return -1;
+        return WASMOS_ERR_DRIVER_REGISTER;
     }
     wasmos_sys_notify_ready(proc_endpoint, g_service_endpoint);
 

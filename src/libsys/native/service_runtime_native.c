@@ -24,10 +24,10 @@ void wasmos_sys_native_service_init(wasmos_sys_native_service_t* service, void* 
 int32_t wasmos_sys_native_service_run(wasmos_sys_native_service_t* service,
                                       wasmos_driver_api_t* api,
                                       wasmos_sys_native_service_main_fn main, void* user) {
-    int32_t result = -1;
+    int32_t result = 0;
 
     if (!service || !api || !main || !service->root_stack || service->root_stack_size < 1024u) {
-        return -1;
+        return WASMOS_INVAL;
     }
     wasmos_native_coroutine_runtime_init(&service->runtime);
     service->api = api;
@@ -39,11 +39,11 @@ int32_t wasmos_sys_native_service_run(wasmos_sys_native_service_t* service,
                             service->root_stack_size,
                             service_root,
                             service)) {
-        return -1;
+        return WASMOS_INVAL;
     }
     while (service->root.state != WASMOS_NATIVE_COROUTINE_DEAD) {
         if (wasmos_native_coroutine_run_budget(&service->runtime, 1u) < 0) {
-            return -1;
+            return WASMOS_INVAL;
         }
         if (service->root.state != WASMOS_NATIVE_COROUTINE_DEAD) {
             /* Runs on the kernel-thread stack: a service idle hook may safely
@@ -55,8 +55,6 @@ int32_t wasmos_sys_native_service_run(wasmos_sys_native_service_t* service,
             }
         }
     }
-    if (wasmos_native_coroutine_join(&service->root, &result) != 0) {
-        return -1;
-    }
-    return result;
+    const int32_t status = wasmos_native_coroutine_join(&service->root, &result);
+    return status == 0 ? result : status;
 }

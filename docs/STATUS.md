@@ -278,6 +278,18 @@ linked feature documents for rationale and rollout plans.
 
 ### Host Calls and Capabilities
 
+- A module whose entry export returns ends with what it returned (#556): both
+  runtimes hand the entry's i32 result to the process manager as the exit
+  status, where it used to be 0 whatever the entry returned. A driver whose
+  `initialize()` failed therefore no longer reads as one that declined its
+  device (exit 0 before READY), and is retried instead. The async service
+  runtimes (wasm and native) return a rejected root task's own code instead of
+  a bare -1; the AssemblyScript `coroutineMain` reports a coroutine it had to
+  give up on as `WASMOS_ERR_DRIVER_EVENT_LOOP` instead of 0; chardev's
+  bring-up failures are packed codes. Tests: `tests/test_entry_status.py`
+  (`$?` of a fixture whose `initialize` returns `DRIVER.DEVICE_INIT`),
+  `tests/unit/test_service_runtime_wasm.c`, and the stranded-coroutine case of
+  `test_as_eventloop.ts`.
 - Event-loop intents resolve only on a reply from the endpoint their request
   went to (#554): the C loop (`intent_destination`), the AssemblyScript
   `EventLoop` and the native loop match the sender as well as the request id;

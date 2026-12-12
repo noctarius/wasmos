@@ -413,7 +413,7 @@ int wasm_driver_call(wasm_driver_t* driver, const char* export_name, uint32_t ar
  *
  * Same argv/argc requirements and same return convention as wasm_driver_call. */
 int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, uint32_t argc,
-                              uint32_t* argv) {
+                              uint32_t* argv, int32_t* out_result) {
     if (!driver || !export_name || !driver->active || !driver->runtime) {
         return -1;
     }
@@ -434,8 +434,15 @@ int wasm_driver_call_unlocked(wasm_driver_t* driver, const char* export_name, ui
     }
 
     int32_t ret_i32 = 0;
-    const void* ret_ptrs[1] = {&ret_i32};
-    (void)m3_GetResults(func, 1, ret_ptrs);
+    if (m3_GetRetCount(func) > 0) {
+        const void* ret_ptrs[1] = {&ret_i32};
+        if (m3_GetResults(func, 1, ret_ptrs) != m3Err_none) {
+            ret_i32 = 0;
+        }
+    }
+    if (out_result) {
+        *out_result = ret_i32;
+    }
 
     wasm_driver_leave_runtime(previous_pid);
     return 0;

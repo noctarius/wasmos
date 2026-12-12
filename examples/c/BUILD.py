@@ -365,6 +365,16 @@ def build(b):
     )
     install(b, "apps/launch_probe.wap", wap)
 
+    # A module whose `initialize` entry returns a failure code instead of
+    # calling proc_exit; the code is its exit status (tests/test_entry_status.py).
+    wap = guest(
+        b,
+        "entry_status",
+        [b.src("entry_status/entry_status.c")],
+        manifest=b.src("entry_status/linker.metadata"),
+    )
+    install(b, "apps/entry_status.wap", wap)
+
     wap = guest(
         b,
         "net_tcp_echo",

@@ -494,7 +494,12 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         state->started = 1;
     }
 
-    int entry_rc = wasmos_app_call_entry(&state->app);
+    /* An entry that returns (rather than calling proc_exit) ends the process
+     * with what it returned: a driver whose initialize() fails returns that
+     * failure's packed code, and is not mistaken for one that ended cleanly
+     * (device-manager reads exit 0 before READY as "declined", #556). */
+    int32_t entry_status = 0;
+    int entry_rc = wasmos_app_call_entry(&state->app, &entry_status);
     if (entry_rc != 0) {
         klog_write("[pm] app entry failed\n");
         klog_write("[pm] app entry rc=");
@@ -502,7 +507,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         klog_write("\n");
         process_set_exit(process, -1, PROC_EXIT_REASON_TRAPPED);
     } else {
-        process_set_exit_status(process, 0);
+        process_set_exit_status(process, entry_status);
     }
 
     pm_app_release_slot(state, process->pid);

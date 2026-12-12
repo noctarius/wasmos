@@ -497,6 +497,8 @@ TESTS = [
     (RUN, 'test_ipc_call_rust', ['--test-threads=1']),
     (CC, 'test_wasm_coroutine', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_wasm_coroutine.c'), R('src/libsys/wasm/coroutine_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
     (RUN, 'test_wasm_coroutine', []),
+    (CC, 'test_service_runtime_wasm', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_service_runtime_wasm.c'), R('src/libsys/wasm/service_runtime_wasm.c'), R('src/libsys/wasm/coroutine_wasm.c')]),
+    (RUN, 'test_service_runtime_wasm', []),
     (CC, 'test_native_coroutine', [*C11, "-I" + R('src/libsys/native/include'), R('tests/unit/test_native_coroutine.c'), R('src/libsys/native/coroutine_native.c'), HOST_ASM]),
     (RUN, 'test_native_coroutine', []),
     (CC, 'test_native_ipc_future', [*C11, "-I" + R('src/libsys/native/include'), "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), R('tests/unit/test_native_ipc_future.c'), R('tests/unit/stubs_native_libsys.c'), R('src/libsys/native/coroutine_native.c'), R('src/libsys/native/ipc_future_native.c'), R('src/libsys/native/service_runtime_native.c'), R('src/libsys/native/zig/libsys_native.c'), HOST_ASM]),

@@ -1,7 +1,7 @@
 """gfx_compositor: native ring-3 Zig service (static ELF for the target architecture)."""
 
 from toolchains import arch
-from wasmos_rules import install, native, zig_object
+from wasmos_rules import install, native, native_libsys_modules, translate_c, zig_object
 
 # Shared flags for the C objects linked beside the Zig object.
 CFLAGS = [
@@ -23,25 +23,34 @@ def build(b):
         "gfx_compositor_build_options.zig",
         f"pub const gfx_trace: bool = {'true' if b.cfg.WASMOS_TRACE else 'false'};\n",
     )
+    target = arch(b.cfg).zig_target
+    headers = [
+        *b.glob("*.h"),
+        *b.glob("*.h", root=drivers_inc),
+        *b.glob("wasmos/*.h", root=libc_inc),
+        # Reached through wasmos_driver_abi.h.
+        *b.glob("*.h", root=root / "abi/generated/c"),
+    ]
+    gfx_c = translate_c(
+        b,
+        "gfx_compositor_c.zig",
+        b.src("gfx_compositor_imports.h"),
+        [root, b.dir, drivers_inc, libc_inc, libsys / "include"],
+        target,
+        implicit=headers,
+    )
     zig = zig_object(
         b,
         "gfx_compositor_zig.o",
         b.src("gfx_compositor.zig"),
-        includes=[root, b.dir, drivers_inc, libc_inc, libsys / "include"],
+        includes=[],
         modules={
-            "libsys": (libsys / "zig/libsys.zig", [drivers_inc, libsys / "include"]),
+            **native_libsys_modules(b, "gfx_compositor", target),
+            "gfx_c": (gfx_c, []),
             "build_options": (options, []),
         },
-        implicit=[
-            *b.glob("*.zig"),
-            *b.glob("*.h"),
-            *b.glob("zig/*.zig", root=libsys),
-            *b.glob("*.h", root=drivers_inc),
-            *b.glob("wasmos/*.h", root=libc_inc),
-            # Reached through wasmos_driver_abi.h and libsys/zig/c_abi.zig.
-            *b.glob("*.h", root=root / "abi/generated/c"),
-            *b.glob("include/wasmos/*.h", root=libsys),
-        ],
+        root_deps=["libsys", "gfx_c", "build_options"],
+        implicit=[*b.glob("*.zig"), *b.glob("zig/*.zig", root=libsys)],
     )
     tc = b.toolchain("native")
     sys_inc = [f"-I{drivers_inc}", f"-I{libc_inc}", f"-I{libsys / 'include'}"]

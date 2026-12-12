@@ -34,7 +34,7 @@ fn allEqual(bytes: []const u8, value: u8) bool {
 // poisoned entry, and the boot panicked init_no_sysinit after 512 NOT_FOUNDs.
 test "staging a second transfer leaves the first one's descriptor intact" {
     var table = inf.Table.init(DESC);
-    var buf = [_]u8{0} ** inf.Table.bufferBytes(DESC);
+    var buf: [inf.Table.bufferBytes(DESC)]u8 = @splat(0);
 
     const a = table.claim() orelse return error.NoEntry;
     stage(&buf, a, 0xAA);
@@ -54,7 +54,7 @@ test "staging a second transfer leaves the first one's descriptor intact" {
 
 test "every live transfer owns a disjoint slot inside the buffer" {
     var table = inf.Table.init(DESC);
-    var buf = [_]u8{0} ** inf.Table.bufferBytes(DESC);
+    var buf: [inf.Table.bufferBytes(DESC)]u8 = @splat(0);
 
     var live: [inf.MAX]*inf.Inflight = undefined;
     for (&live, 0..) |*slot, i| {
@@ -101,7 +101,7 @@ test "an answered transfer's entry is reused with the same slot" {
 // disk, and is never matched by a reply from the driver that ended.
 test "a held transfer keeps its slot and answers no late reply" {
     var table = inf.Table.init(DESC);
-    var buf = [_]u8{0} ** inf.Table.bufferBytes(DESC);
+    var buf: [inf.Table.bufferBytes(DESC)]u8 = @splat(0);
 
     const e = table.claim() orelse return error.NoEntry;
     stage(&buf, e, 0xCC);

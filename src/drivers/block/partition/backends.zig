@@ -30,7 +30,7 @@ pub fn Table(comptime capacity: usize) type {
     return struct {
         const Self = @This();
 
-        endpoints: [capacity]i32 = [_]i32{-1} ** capacity,
+        endpoints: [capacity]i32 = @splat(-1),
         count: usize = 0,
 
         /// Record that `ep` serves a device this client talks to.

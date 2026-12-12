@@ -8,7 +8,7 @@
  *   2. The freestanding string/memory primitives libui's static-inline code
  *      and its headers reference (mem*, str*, strtol).
  *   3. libui_zig_* wrappers that expose libui as plain C functions with
- *      opaque context pointers so libui.zig needs no @cImport.
+ *      opaque context pointers so libui.zig needs no translated header.
  *
  * Include-path ordering requirement (enforced by scripts/sdk/wasmos-zig):
  *   -I src/libc/zig/compat   ← intercepts <stdlib.h> / <string.h>
@@ -225,7 +225,13 @@ long int strtol(const char* s, char** end, int base) {
  * validated, and nothing detects a destination too small — the caller owes
  * every precondition the C standard states.  There are no restrict-based
  * assumptions either way; only memmove() handles overlap.
+ *
+ * Compiled for wasm32 only. A host build (tests/unit/test_libui_zig.zig) takes
+ * them from the host libc; defining them there as well collides with the
+ * copies Zig's compiler_rt exports for the host link.
  * ------------------------------------------------------------------------- */
+
+#if defined(__wasm__)
 
 void* memset(void* s, int c, size_t n) {
     /* Word-optimized (8 bytes/store, 32-byte unrolled stride); no libc calls or
@@ -424,6 +430,8 @@ char* strstr(const char* haystack, const char* needle) {
     }
     return 0;
 }
+
+#endif /* __wasm__ */
 
 /* -------------------------------------------------------------------------
  * Include libui (all static-inline functions are compiled into this TU).

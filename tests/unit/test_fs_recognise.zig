@@ -257,7 +257,7 @@ test "recognise: an empty volume is unknown, not an error" {
     // "No superblock matched" is a publishable answer: an unrecognised format
     // reads exactly like a blank disk, and ATTR{fstype}=="unknown" is a
     // legitimate matcher over both.
-    var prefix: [PREFIX]u8 = [_]u8{0} ** PREFIX;
+    var prefix: [PREFIX]u8 = @splat(0);
     const v = r.recognise(&prefix);
     try std.testing.expectEqual(@as(u32, abi.FS_TYPE_UNKNOWN), v.fs_type);
     try std.testing.expect(!v.has_label);
@@ -426,7 +426,7 @@ test "captured wfs: mkfs_wfs output carries the uuid it was given" {
     // mkfs_wfs was told --uuid 0123456789ABCDEF0123456789ABCDEF, so the bytes
     // asserted here are the ones a rule would match on rather than an artefact
     // of where the field happens to sit.
-    var prefix: [PREFIX]u8 = [_]u8{0} ** PREFIX;
+    var prefix: [PREFIX]u8 = @splat(0);
     @memcpy(prefix[1024 .. 1024 + fx.WFS_SUPER.len], &fx.WFS_SUPER);
     const v = r.recognise(&prefix);
     try std.testing.expectEqual(@as(u32, abi.FS_TYPE_WFS), v.fs_type);

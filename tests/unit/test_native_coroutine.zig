@@ -5,7 +5,7 @@
 //! host's context-switch assembly -- and drives it through
 //! src/libsys/native/zig/libsys.zig, so the coroutines really switch stacks.
 //!
-//! The types come from @cImport, i.e. translated headers rather than
+//! The types come from translate-c, i.e. translated headers rather than
 //! hand-written declarations, so field layout cannot drift and is not what
 //! these cases pin. What they pin is the wrapper surface: slices lowered to
 //! pointer + length, an optional pointer standing for "refused", and bool

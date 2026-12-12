@@ -28,7 +28,7 @@ pub const Lookup = struct {
     /// could not be sent.
     pub fn start(self: *Lookup, proc_endpoint: i32, reply_endpoint: i32) ?*co.Future {
         const loop = co.asyncEventLoop() orelse return null;
-        var name = [_]u8{0} ** 16;
+        var name: [16]u8 = @splat(0);
         @memcpy(name[0..driver.MIDI_CLASS.len], driver.MIDI_CLASS);
         self.bid = driver.bufferAcquire(@max(name.len, @sizeOf(driver.ClassEntry))) orelse return null;
         if (!driver.bufferWrite(self.bid, name[0..], 0)) return null;

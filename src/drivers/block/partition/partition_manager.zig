@@ -102,7 +102,7 @@ const Disk = struct {
     /// The hold of this outage has been reported.
     hold_logged: bool = false,
     sector_count: u64 = 0,
-    canonical_id: [driver.BLOCK_ID_MAX]u8 = [_]u8{0} ** driver.BLOCK_ID_MAX,
+    canonical_id: [driver.BLOCK_ID_MAX]u8 = @splat(0),
     backend: u32 = 0,
     unit: u32 = 0,
     scheme: pt.Scheme = .none,
@@ -130,9 +130,9 @@ const Partition = struct {
     in_use: bool = false,
 };
 
-var g_disks: [MAX_DISKS]Disk = [_]Disk{.{}} ** MAX_DISKS;
+var g_disks: [MAX_DISKS]Disk = @splat(.{});
 var g_disk_count: usize = 0;
-var g_parts: [MAX_PARTITIONS]Partition = [_]Partition{.{}} ** MAX_PARTITIONS;
+var g_parts: [MAX_PARTITIONS]Partition = @splat(.{});
 var g_part_count: usize = 0;
 var g_inflight: inf.Table = inf.Table.init(@sizeOf(driver.BlockRequest));
 
@@ -193,7 +193,7 @@ const Arrival = struct {
 };
 /// One slot per disk this process can hold, which is the most that can ever be
 /// waiting: an arrival beyond MAX_DISKS could not be recorded even if probed.
-var g_pending: [MAX_DISKS]Arrival = [_]Arrival{.{}} ** MAX_DISKS;
+var g_pending: [MAX_DISKS]Arrival = @splat(.{});
 
 /// A change a rescan must make to a partition ALREADY PUBLISHED, and how far it
 /// has got.
@@ -265,7 +265,7 @@ const Change = struct {
 /// One per partition, because a disk whose table is wiped retires all of them at
 /// once and a queue shorter than that would leave the remainder published
 /// against a table that no longer describes them.
-var g_changes: [MAX_PARTITIONS]Change = [_]Change{.{}} ** MAX_PARTITIONS;
+var g_changes: [MAX_PARTITIONS]Change = @splat(.{});
 
 /// A rescan whose reply is still owed.
 ///
@@ -298,7 +298,7 @@ const Rescan = struct {
 };
 /// One per disk, which is the most that can be outstanding: a rescan of a disk
 /// already being rescanned is refused rather than queued.
-var g_rescans: [MAX_DISKS]Rescan = [_]Rescan{.{}} ** MAX_DISKS;
+var g_rescans: [MAX_DISKS]Rescan = @splat(.{});
 
 /// The root task parks on this and a handler settles it. Returning `yielded`
 /// WITHOUT awaiting is not parking: the coroutine stays runnable, the runner
@@ -378,9 +378,9 @@ var g_block_phys: u32 = 0;
 /// on its first probe with an out-of-bounds access, before a single line of its
 /// own logging runs. Probing is single-threaded and non-reentrant, so one copy
 /// of each is enough.
-var g_sector: [pt.SECTOR_BYTES]u8 = [_]u8{0} ** pt.SECTOR_BYTES;
+var g_sector: [pt.SECTOR_BYTES]u8 = @splat(0);
 /// fs-manager's mount listing, read back one change at a time.
-var g_mounts: [MOUNTS_BYTES]u8 = [_]u8{0} ** MOUNTS_BYTES;
+var g_mounts: [MOUNTS_BYTES]u8 = @splat(0);
 var g_table: pt.Table = .{};
 var g_scan: pt.GptEntryScan = undefined;
 
@@ -832,7 +832,7 @@ fn publishTable(disk_index: usize, table: *const pt.Table) void {
 fn rescanDisk(disk_index: usize, rescan: usize) ?void {
     const disk = &g_disks[disk_index];
 
-    var desired: [pt.MAX_PARTITIONS]rc.Window = [_]rc.Window{.{}} ** pt.MAX_PARTITIONS;
+    var desired: [pt.MAX_PARTITIONS]rc.Window = @splat(.{});
     var want: usize = 0;
     switch (readTable(disk_index)) {
         .unreadable => return null,
@@ -848,8 +848,8 @@ fn rescanDisk(disk_index: usize, rescan: usize) ?void {
     // changed. A change in flight is the PREVIOUS table's answer, and matching
     // this table against it would rescue a device that is on its way out, or
     // queue a second move of a window the first has not applied yet.
-    var have: [MAX_PARTITIONS]rc.Window = [_]rc.Window{.{}} ** MAX_PARTITIONS;
-    var have_part: [MAX_PARTITIONS]usize = [_]usize{0} ** MAX_PARTITIONS;
+    var have: [MAX_PARTITIONS]rc.Window = @splat(.{});
+    var have_part: [MAX_PARTITIONS]usize = @splat(0);
     var held: usize = 0;
     for (&g_parts, 0..) |*part, index| {
         if (!part.in_use or part.disk != disk_index) continue;

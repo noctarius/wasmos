@@ -14,7 +14,7 @@ env:
   # Zig is needed even by the unit-tests configure (native gfx-compositor /
   # font-service services require it). The version only matters where Zig code is
   # actually compiled (the defconfig builds), not for the unit-tests configure.
-  ZIG_VERSION: "0.14.1"
+  ZIG_VERSION: "0.17.1"
   # TinyGo >= 0.36 supports Go 1.24 (the runner's preinstalled Go); 0.34 rejected it.
   TINYGO_VERSION: "0.41.1"
 

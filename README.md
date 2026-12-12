@@ -63,7 +63,7 @@ It defines repository workflow and documentation/update conventions.
   (`python3 -m pip install kconfiglib fonttools`); the first build downloads the
   fonts it installs
 - `qemu-system-x86_64` / `qemu-system-aarch64` and their EDK2 firmware (OVMF, AAVMF) for the run and test targets
-- optional, per guest language: `zig`, `asc` (`npm install`), `rustc` with the
+- optional, per guest language: `zig` 0.17.x, `asc` (`npm install`), `rustc` with the
   `wasm32-unknown-unknown` target, `tinygo` + `wasm-opt`
 
 macOS note:

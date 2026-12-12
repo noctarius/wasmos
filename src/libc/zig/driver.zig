@@ -73,11 +73,11 @@ const SvcRegisterDesc = extern struct {
     /// Reserved, 0.
     flags: u32 = 0,
     /// NUL-terminated service name.
-    name: [SVC_NAME_MAX]u8 = [_]u8{0} ** SVC_NAME_MAX,
+    name: [SVC_NAME_MAX]u8 = @splat(0),
     /// Provider instance index within the class.
     instance: u32 = 0,
     /// NUL-terminated class name; all-zero means no class.
-    class_name: [SVC_CLASS_MAX]u8 = [_]u8{0} ** SVC_CLASS_MAX,
+    class_name: [SVC_CLASS_MAX]u8 = @splat(0),
 };
 
 /// Label and canonical-id capacities of the block descriptor, both INCLUDING
@@ -116,16 +116,16 @@ pub const BlockDescriptor = extern struct {
     lba_start: u64 = 0,
     lba_count: u64 = 0,
     /// GPT partition type; zero unless scheme is GPT.
-    type_guid: [16]u8 = [_]u8{0} ** 16,
+    type_guid: [16]u8 = @splat(0),
     /// PARTUUID; zero unless scheme is GPT.
-    part_guid: [16]u8 = [_]u8{0} ** 16,
+    part_guid: [16]u8 = @splat(0),
     /// MBR partition type byte; zero unless scheme is MBR.
     mbr_type: u8 = 0,
-    reserved: [7]u8 = [_]u8{0} ** 7,
+    reserved: [7]u8 = @splat(0),
     /// PARTLABEL, UTF-8, NUL-terminated.
-    label: [BLOCK_LABEL_MAX]u8 = [_]u8{0} ** BLOCK_LABEL_MAX,
+    label: [BLOCK_LABEL_MAX]u8 = @splat(0),
     /// NUL-terminated canonical id; the device's identity.
-    canonical_id: [BLOCK_ID_MAX]u8 = [_]u8{0} ** BLOCK_ID_MAX,
+    canonical_id: [BLOCK_ID_MAX]u8 = @splat(0),
 };
 
 pub const VOLUME_LABEL_MAX: usize = 64;
@@ -167,11 +167,11 @@ pub const VolumeDescriptor = extern struct {
     /// Bytes of `uuid` the format defines, for rendering. A comparison covers
     /// the whole field regardless, so a short id cannot alias a long one.
     uuid_len: u32 = 0,
-    uuid: [VOLUME_UUID_MAX]u8 = [_]u8{0} ** VOLUME_UUID_MAX,
+    uuid: [VOLUME_UUID_MAX]u8 = @splat(0),
     /// NUL-terminated; empty unless the HAS_LABEL flag is set.
-    label: [VOLUME_LABEL_MAX]u8 = [_]u8{0} ** VOLUME_LABEL_MAX,
+    label: [VOLUME_LABEL_MAX]u8 = @splat(0),
     /// NUL-terminated `volume:` + the backing device's canonical id.
-    canonical_id: [VOLUME_ID_MAX]u8 = [_]u8{0} ** VOLUME_ID_MAX,
+    canonical_id: [VOLUME_ID_MAX]u8 = @splat(0),
 };
 
 comptime {
@@ -363,7 +363,7 @@ const SpawnInfo = extern struct {
 const STARTUP_ARGS_MAX: usize = 256;
 
 var g_spawn_info: SpawnInfo = .{};
-var g_startup_args: [STARTUP_ARGS_MAX]u8 = [_]u8{0} ** STARTUP_ARGS_MAX;
+var g_startup_args: [STARTUP_ARGS_MAX]u8 = @splat(0);
 var g_startup_args_len: usize = 0;
 var g_startup_loaded: bool = false;
 
@@ -1199,7 +1199,7 @@ pub fn lookupClass(proc_endpoint: i32, class_name: []const u8, out: []ClassEntry
     const reply_ep = registryReplyEndpoint();
     if (reply_ep < 0) return null;
 
-    var cn: [SVC_CLASS_MAX]u8 = [_]u8{0} ** SVC_CLASS_MAX;
+    var cn: [SVC_CLASS_MAX]u8 = @splat(0);
     copyName(&cn, class_name);
 
     // The one buffer must hold whichever is larger: the class name going in, or
@@ -1253,7 +1253,7 @@ pub fn subscribeClass(proc_endpoint: i32, notify_endpoint: i32, class_name: []co
     const reply_ep = registryReplyEndpoint();
     if (reply_ep < 0) return false;
 
-    var cn: [SVC_CLASS_MAX]u8 = [_]u8{0} ** SVC_CLASS_MAX;
+    var cn: [SVC_CLASS_MAX]u8 = @splat(0);
     copyName(&cn, class_name);
 
     const bid = bufferStage(cn[0..]) orelse return false;
@@ -1392,7 +1392,7 @@ pub const ClassRetire = struct {
         request_id: i32,
     ) bool {
         if (self.bid >= 0) return false;
-        var cn: [SVC_CLASS_MAX]u8 = [_]u8{0} ** SVC_CLASS_MAX;
+        var cn: [SVC_CLASS_MAX]u8 = @splat(0);
         copyName(&cn, class_name);
         // The name is read from offset 0 of the buffer and nowhere else, which
         // is pm_handle_class_unregister's contract and why there is no offset

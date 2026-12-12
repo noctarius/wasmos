@@ -59,9 +59,9 @@ pub const UUID_MAX: usize = 16;
 pub const Verdict = struct {
     fs_type: u32 = 0,
     has_label: bool = false,
-    label: [LABEL_MAX]u8 = [_]u8{0} ** LABEL_MAX,
+    label: [LABEL_MAX]u8 = @splat(0),
     has_uuid: bool = false,
-    uuid: [UUID_MAX]u8 = [_]u8{0} ** UUID_MAX,
+    uuid: [UUID_MAX]u8 = @splat(0),
     /// Bytes of `uuid` the format actually defines. A reader comparing two
     /// volumes compares the whole field regardless; this is for rendering.
     uuid_len: u8 = 0,

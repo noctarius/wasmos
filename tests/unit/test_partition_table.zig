@@ -50,9 +50,9 @@ fn buildMbr(buf: *[SECTOR]u8, count: usize) void {
 }
 
 const GptImage = struct {
-    header: [SECTOR]u8 = [_]u8{0} ** SECTOR,
+    header: [SECTOR]u8 = @splat(0),
     /// Four 128-byte entries, i.e. one sector's worth.
-    entries: [SECTOR]u8 = [_]u8{0} ** SECTOR,
+    entries: [SECTOR]u8 = @splat(0),
     entry_count: u32 = 4,
     entry_size: u32 = 128,
 };
@@ -141,7 +141,7 @@ test "mbr: slot numbers follow the table, not discovery order" {
     // Only slot 2 (0-based) is populated, so the partition is p3 and there is no
     // p1 or p2. Renumbering it to p1 would rename a volume whenever a neighbour
     // was deleted.
-    var sector: [SECTOR]u8 = [_]u8{0} ** SECTOR;
+    var sector: [SECTOR]u8 = @splat(0);
     const off = 0x1BE + 2 * 16;
     sector[off + 4] = 0x83;
     put32(&sector, off + 8, 2048);
@@ -362,7 +362,7 @@ test "gpt: an entry whose end precedes its start describes nothing" {
 // --- labels ------------------------------------------------------------------
 
 test "utf16: ascii name decodes and terminates" {
-    var name: [72]u8 = [_]u8{0} ** 72;
+    var name: [72]u8 = @splat(0);
     const text = "boot";
     for (text, 0..) |c, i| name[i * 2] = c;
 
@@ -372,7 +372,7 @@ test "utf16: ascii name decodes and terminates" {
 }
 
 test "utf16: multi-byte code points encode at the right width" {
-    var name: [72]u8 = [_]u8{0} ** 72;
+    var name: [72]u8 = @splat(0);
     // U+00E4 (2 bytes in UTF-8), U+20AC (3 bytes).
     name[0] = 0xE4;
     name[1] = 0x00;
@@ -385,7 +385,7 @@ test "utf16: multi-byte code points encode at the right width" {
 }
 
 test "utf16: a surrogate pair becomes one four-byte code point" {
-    var name: [72]u8 = [_]u8{0} ** 72;
+    var name: [72]u8 = @splat(0);
     // U+1F600, encoded as the pair D83D DE00.
     name[0] = 0x3D;
     name[1] = 0xD8;
@@ -402,7 +402,7 @@ test "utf16: a surrogate pair becomes one four-byte code point" {
 test "utf16: a lone surrogate is dropped, not encoded as WTF-8" {
     // A label compared against rule text must not contain an encoding nothing
     // else produces; the alternative is a label no rule can ever match.
-    var name: [72]u8 = [_]u8{0} ** 72;
+    var name: [72]u8 = @splat(0);
     name[0] = 0x00;
     name[1] = 0xDC; // lone LOW surrogate
     var out: [pt.LABEL_BYTES]u8 = undefined;
@@ -498,7 +498,7 @@ test "captured gpt: an ESP entry carries the EFI System Partition type" {
     // which is what makes this a real parse and not a byte comparison.
     const header = pt.parseGptHeader(fx.GPT_ESP_HEAD[SECTOR .. SECTOR * 2]) orelse
         return error.HeaderRejected;
-    var entries: [16384]u8 = [_]u8{0} ** 16384;
+    var entries: [16384]u8 = @splat(0);
     @memcpy(entries[0..fx.GPT_ESP_ENTRY.len], &fx.GPT_ESP_ENTRY);
 
     var scan = pt.GptEntryScan.init(header);

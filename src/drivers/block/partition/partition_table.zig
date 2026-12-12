@@ -56,8 +56,8 @@ pub const Partition = struct {
     slot: u32 = 0,
     lba_start: u64 = 0,
     lba_count: u64 = 0,
-    type_guid: [16]u8 = [_]u8{0} ** 16,
-    part_guid: [16]u8 = [_]u8{0} ** 16,
+    type_guid: [16]u8 = @splat(0),
+    part_guid: [16]u8 = @splat(0),
     /// MBR partition type byte; zero under GPT.
     mbr_type: u8 = 0,
     /// The MBR active flag (0x80 in the entry's first byte). False under GPT,
@@ -72,13 +72,13 @@ pub const Partition = struct {
     /// which volume was booted is a property of the BOOT.
     bootable: bool = false,
     /// PARTLABEL as UTF-8, NUL-terminated; empty under MBR, which has no labels.
-    label: [LABEL_BYTES]u8 = [_]u8{0} ** LABEL_BYTES,
+    label: [LABEL_BYTES]u8 = @splat(0),
 };
 
 pub const Table = struct {
     scheme: Scheme = .none,
     count: usize = 0,
-    entries: [MAX_PARTITIONS]Partition = [_]Partition{.{}} ** MAX_PARTITIONS,
+    entries: [MAX_PARTITIONS]Partition = @splat(.{}),
 
     fn push(self: *Table, part: Partition) void {
         if (self.count >= MAX_PARTITIONS) return;
@@ -338,7 +338,7 @@ pub const GptEntryScan = struct {
     consumed: u64 = 0,
     /// An entry may straddle a chunk boundary; this holds the leading part until
     /// the rest arrives.
-    partial: [MAX_ENTRY_BYTES]u8 = [_]u8{0} ** MAX_ENTRY_BYTES,
+    partial: [MAX_ENTRY_BYTES]u8 = @splat(0),
     partial_len: usize = 0,
     /// Index of the entry currently being assembled, i.e. its table slot minus 1.
     index: u32 = 0,

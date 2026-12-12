@@ -15,7 +15,7 @@ from pathlib import Path
 
 import mbedtls_modules
 import openlibm_sources
-from wasmos_rules import lang_available
+from wasmos_rules import lang_available, native_libsys_modules
 
 C11 = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-error=c23-extensions"]
 
@@ -582,18 +582,31 @@ def _index_sources(b, cc, args):
         b.index(src, [*cc, *flags, *lang])
 
 
+def zig_host_target():
+    """The Zig target a host test compiles for."""
+    if platform.system() == "Darwin":
+        arch = "aarch64" if _ARCH in ("arm64", "aarch64") else "x86_64"
+        # A pinned deployment target links the installed SDK's libSystem.
+        return f"{arch}-macos.15.0"
+    return "native"
+
+
 def zig_test(
-    b, label, modules, root_module, c_sources=(), c_flags=(), deps=(), module_flags=()
+    b,
+    label,
+    modules,
+    root_module,
+    c_sources=(),
+    c_flags=(),
+    deps=(),
+    module_flags=(),
+    module_deps=None,
 ):
     """`zig test` for the host, as a run step. Zig compiles and runs in one
     command; its caches live in the build directory. Zig scopes -I flags by
     their position relative to -M, so `module_flags` follow the module
-    definitions."""
-    target = []
-    if platform.system() == "Darwin":
-        arch = "aarch64" if _ARCH in ("arm64", "aarch64") else "x86_64"
-        # A pinned deployment target links the installed SDK's libSystem.
-        target = ["-target", f"{arch}-macos.15.0"]
+    definitions. `module_deps` maps a module name to the modules it imports."""
+    target = ["-target", zig_host_target()] if platform.system() == "Darwin" else []
     argv = [
         b.tools["zig"],
         "test",
@@ -609,6 +622,8 @@ def zig_test(
         argv += ["--dep", dep]
     argv.append(f"-Mroot={root_module}")
     for name, path in modules.items():
+        for sub in (module_deps or {}).get(name, ()):
+            argv += ["--dep", sub]
         argv.append(f"-M{name}={path}")
     argv += list(module_flags)
     if platform.system() == "Darwin":
@@ -1059,12 +1074,17 @@ def build(b):
             )
         )
         native_inc = [f"-I{libsys_native / 'include'}", f"-I{drivers / 'include'}"]
+        libsys_c = native_libsys_modules(b, "unit_native", zig_host_target())[
+            "libsys_c"
+        ][0]
+        built.append(libsys_c)
         steps.append(
             zig_test(
                 b,
                 "native-coroutine",
-                {"libsys": libsys_native / "zig/libsys.zig"},
+                {"libsys": libsys_native / "zig/libsys.zig", "libsys_c": libsys_c},
                 unit / "test_native_coroutine.zig",
+                module_deps={"libsys": ["libsys_c"]},
                 c_sources=[
                     libsys_native / "coroutine_native.c",
                     libsys_native / "ipc_future_native.c",

@@ -2,7 +2,7 @@
  * Freestanding WASM C shim exposing wasmos/vring.h to Zig.
  *
  * The virtqueue core is static-inline C. Zig cannot call it directly and
- * @cImport cannot translate it (vring_mb() is a compiler barrier builtin), so
+ * translate-c cannot translate it (vring_mb() is a compiler barrier builtin), so
  * this file compiles the core into the module and re-exports it as plain
  * functions over an opaque queue handle -- the same arrangement libui_shim.c
  * uses for libui. The consequence that matters: there is ONE ring

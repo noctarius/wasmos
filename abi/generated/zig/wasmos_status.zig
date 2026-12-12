@@ -924,7 +924,7 @@ pub const Error = extern struct {
         return .{
             .transport = WASMOS_OK,
             .flags = 0,
-            .chain = [_]Frame{.{ .domain = 0, .code = 0, .origin = 0 }} ** WASMOS_ERR_CHAIN_DEPTH,
+            .chain = @splat(.{ .domain = 0, .code = 0, .origin = 0 }),
         };
     }
     pub fn isOk(self: *const Error) bool {

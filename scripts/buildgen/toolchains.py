@@ -221,6 +221,24 @@ def _find(name: str, hints: list[str], required=True) -> str | None:
     return None
 
 
+# The Zig release the tree is written against; CI pins the same one
+# (ZIG_VERSION in .github/workflows/ci.yml and quality.yml). Zig breaks its
+# language and std between minor releases, so another one fails deep inside the
+# build rather than at configure.
+ZIG_SERIES = "0.17."
+
+
+def _check_zig_version(zig: str) -> None:
+    version = subprocess.run(
+        [zig, "version"], capture_output=True, text=True
+    ).stdout.strip()
+    if not version.startswith(ZIG_SERIES):
+        raise SystemExit(
+            f"buildgen: {zig} is Zig {version or '(unknown)'}, the tree needs "
+            f"{ZIG_SERIES}x; pass --zig <path> to configure"
+        )
+
+
 def discover(overrides: dict[str, str], srcdir: Path) -> dict[str, str]:
     """Resolve every external tool once, at configure time. The result is
     stored in the build directory, so regeneration never re-probes PATH and a
@@ -271,6 +289,8 @@ def discover(overrides: dict[str, str], srcdir: Path) -> dict[str, str]:
         or _find("zig", [bindir, f"{home}/bin", f"{home}/.local/bin"], required=False)
         or ""
     )
+    if tools["zig"]:
+        _check_zig_version(tools["zig"])
     tools["asc"] = (
         overrides.get("asc")
         or _find("asc", [str(srcdir / "node_modules/.bin"), bindir], required=False)

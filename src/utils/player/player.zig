@@ -114,8 +114,8 @@ var g_current: i32 = -1;
 
 fn addTrack(path: []const u8) void {
     const owned = alloc.dupe(u8, path) catch return;
-    const base = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
-    const name = alloc.dupeZ(u8, base) catch {
+    const base = if (std.mem.findScalarLast(u8, path, '/')) |i| path[i + 1 ..] else path;
+    const name = alloc.dupeSentinel(u8, base, 0) catch {
         alloc.free(owned);
         return;
     };
@@ -297,7 +297,7 @@ var g_length: u64 = 0;
 /// The next frame the source hands out.
 var g_next_frame: u64 = 0;
 var g_source_done = false;
-var g_format_text: [64:0]u8 = [_:0]u8{0} ** 64;
+var g_format_text: [64:0]u8 = @splat(0);
 
 /// MIDI: the song at the midi service, its file buffer until OPEN is
 /// answered, and its last reported position.
@@ -308,7 +308,7 @@ var g_midi_len_ms: u32 = 0;
 
 /// Levels for the visualizer: the peak of each slice of the frames last
 /// rendered, 0..32767.
-var g_levels: [BARS]u16 = [_]u16{0} ** BARS;
+var g_levels: [BARS]u16 = @splat(0);
 var g_last_refresh_ms: u32 = 0;
 
 fn trackName() []const u8 {
@@ -335,14 +335,14 @@ fn begin() void {
     const data = g_file.items;
     g_next_frame = 0;
     g_source_done = false;
-    g_levels = [_]u16{0} ** BARS;
+    g_levels = @splat(0);
     if (data.len >= 4 and std.mem.eql(u8, data[0..4], "MThd")) return beginMidi();
     if (parseWav(data)) {
         g_kind = .pcm;
         g_wav_at = 0;
         g_frame_bytes = (if (g_format == audio.FMT_U8) @as(u32, 1) else 2) * g_channels;
         g_length = g_wav.len / g_frame_bytes;
-        _ = std.fmt.bufPrintZ(&g_format_text, "WAV  {d} Hz  {s}", .{ g_rate, if (g_channels == 1) "mono" else "stereo" }) catch {};
+        _ = std.fmt.bufPrintSentinel(&g_format_text, "WAV  {d} Hz  {s}", .{ g_rate, if (g_channels == 1) "mono" else "stereo" }, 0) catch {};
         return openStream();
     }
     switch (codec.open(data)) {
@@ -362,7 +362,7 @@ fn begin() void {
         codec.FLAC => "FLAC",
         else => "?",
     };
-    _ = std.fmt.bufPrintZ(&g_format_text, "{s}  {d} Hz  {s}", .{ kind_name, g_rate, if (g_channels == 1) "mono" else "stereo" }) catch {};
+    _ = std.fmt.bufPrintSentinel(&g_format_text, "{s}  {d} Hz  {s}", .{ kind_name, g_rate, if (g_channels == 1) "mono" else "stereo" }, 0) catch {};
     openStream();
 }
 
@@ -520,7 +520,7 @@ fn teardown() void {
     g_codec = null;
     g_kind = .none;
     g_state = .stopped;
-    g_levels = [_]u16{0} ** BARS;
+    g_levels = @splat(0);
 }
 
 /// A stream's CLOSE was answered: its buffers go.
@@ -543,7 +543,7 @@ fn beginMidi() void {
     g_kind = .midi;
     g_midi_pos_ms = 0;
     g_midi_len_ms = 0;
-    _ = std.fmt.bufPrintZ(&g_format_text, "MIDI  {d} bytes", .{g_file.items.len}) catch {};
+    _ = std.fmt.bufPrintSentinel(&g_format_text, "MIDI  {d} bytes", .{g_file.items.len}, 0) catch {};
     if (g_midi_ep < 0) return playFailed("no midi service", status.WASMOS_NOENT);
     // The song travels in a buffer this app owns, lent READ; the service
     // copies it before answering OPEN.
@@ -760,7 +760,7 @@ fn onChosen(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
 
 var g_face_time: ?*libui.Face = null;
 var g_face_text: ?*libui.Face = null;
-var g_time_text: [24:0]u8 = [_:0]u8{0} ** 24;
+var g_time_text: [24:0]u8 = @splat(0);
 
 fn fmtTime(buf: []u8, ms: u32) []const u8 {
     const s = ms / 1000;
@@ -777,11 +777,11 @@ fn refresh() void {
     _ = g_ui.sliderSetValue(g_seek_id, @intCast(@min(at, len)));
     var a: [12]u8 = undefined;
     var b: [12]u8 = undefined;
-    _ = std.fmt.bufPrintZ(&g_time_text, "{s} / {s}", .{ fmtTime(&a, at), fmtTime(&b, len) }) catch {};
+    _ = std.fmt.bufPrintSentinel(&g_time_text, "{s} / {s}", .{ fmtTime(&a, at), fmtTime(&b, len) }, 0) catch {};
     g_ui.setText(g_time_id, &g_time_text);
     _ = g_ui.setButtonIcon(g_play_id, if (g_state == .playing) libui.Icon.PAUSE else libui.Icon.PLAY, ICON_PX, COLOR_HOVER);
-    var count: [32:0]u8 = [_:0]u8{0} ** 32;
-    _ = std.fmt.bufPrintZ(&count, "{d} track{s}", .{ g_tracks.items.len, if (g_tracks.items.len == 1) "" else "s" }) catch {};
+    var count: [32:0]u8 = @splat(0);
+    _ = std.fmt.bufPrintSentinel(&count, "{d} track{s}", .{ g_tracks.items.len, if (g_tracks.items.len == 1) "" else "s" }, 0) catch {};
     g_ui.setText(g_count_id, &count);
     g_ui.markDirty();
 }
@@ -792,9 +792,9 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
     var ui = libui.Context.fromHandle(ctx);
     ui.fill(bounds.x, bounds.y, bounds.w, bounds.h, COLOR_FIELD, clip);
     const pad: i32 = 12;
-    var buf: [96:0]u8 = [_:0]u8{0} ** 96;
+    var buf: [96:0]u8 = @splat(0);
     const title: []const u8 = if (g_current >= 0) trackName() else "No track";
-    _ = std.fmt.bufPrintZ(&buf, "{s}", .{title[0..@min(title.len, 90)]}) catch {};
+    _ = std.fmt.bufPrintSentinel(&buf, "{s}", .{title[0..@min(title.len, 90)]}, 0) catch {};
     ui.drawText(g_face_text, bounds.x + pad, bounds.y + pad, &buf, COLOR_TEXT, clip);
     const state_text: [:0]const u8 = switch (g_state) {
         .stopped => "Stopped",
@@ -803,12 +803,12 @@ fn onPaint(ctx: *anyopaque, id: i32, bounds: libui.Rect, clip: libui.Rect, user:
         .playing => "Playing",
         .paused => "Paused",
     };
-    var line: [96:0]u8 = [_:0]u8{0} ** 96;
-    _ = std.fmt.bufPrintZ(&line, "{s}   {s}", .{ state_text, if (g_kind != .none) std.mem.sliceTo(&g_format_text, 0) else "" }) catch {};
+    var line: [96:0]u8 = @splat(0);
+    _ = std.fmt.bufPrintSentinel(&line, "{s}   {s}", .{ state_text, if (g_kind != .none) std.mem.sliceTo(&g_format_text, 0) else "" }, 0) catch {};
     ui.drawText(g_face_text, bounds.x + pad, bounds.y + pad + 20, &line, COLOR_MUTED, clip);
     var t: [12]u8 = undefined;
-    var time: [12:0]u8 = [_:0]u8{0} ** 12;
-    _ = std.fmt.bufPrintZ(&time, "{s}", .{fmtTime(&t, elapsedMs())}) catch {};
+    var time: [12:0]u8 = @splat(0);
+    _ = std.fmt.bufPrintSentinel(&time, "{s}", .{fmtTime(&t, elapsedMs())}, 0) catch {};
     ui.drawText(g_face_time, bounds.x + pad, bounds.y + bounds.h - pad - 30, &time, COLOR_ACCENT, clip);
     // The visualizer: one bar per slice of the frames last rendered.
     const vis_w: i32 = 200;

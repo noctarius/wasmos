@@ -434,7 +434,7 @@ var g_end_status: i32 = 0;
 /// Pinned region holding each slot's request header and status byte. Everything
 /// else a request touches is the client's memory.
 var g_scratch: driver.Region = undefined;
-var g_slots: [MAX_INFLIGHT]Slot = [_]Slot{.{}} ** MAX_INFLIGHT;
+var g_slots: [MAX_INFLIGHT]Slot = @splat(.{});
 
 /// The future the root task parks on when every slot is idle, and the promise
 /// the message and timeout handlers settle to wake it.

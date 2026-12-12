@@ -1,4 +1,5 @@
-/* font_service_imports.h - single @cImport target for font_service.zig.
+/* font_service_imports.h - the one header `zig translate-c` turns into
+ * font_service.zig's `font_c` module.
  * Aggregates the native-driver API table (wasmos_driver_api_t), the font IPC
  * opcodes, and the vendored stb_truetype declarations, so the Zig source imports
  * one header rather than each of them. */

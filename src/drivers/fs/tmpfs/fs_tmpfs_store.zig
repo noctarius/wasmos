@@ -66,7 +66,7 @@ pub const Node = struct {
     parent: u16 = 0,
     first: u16 = 0,
     size: u32 = 0,
-    name: [NAME_MAX]u8 = [_]u8{0} ** NAME_MAX,
+    name: [NAME_MAX]u8 = @splat(0),
 };
 
 /// One open file. `node` is meaningful only while `in_use`.
@@ -88,13 +88,13 @@ pub const BlockChunk = struct {
     data: [BLOCKS_PER_CHUNK * BLOCK]u8,
 };
 
-pub var g_nodes: [MAX_NODES]Node = [_]Node{.{}} ** MAX_NODES;
-pub var g_fds: [MAX_FDS]Fd = [_]Fd{.{}} ** MAX_FDS;
+pub var g_nodes: [MAX_NODES]Node = @splat(.{});
+pub var g_fds: [MAX_FDS]Fd = @splat(.{});
 
 /// The pool, filled a chunk at a time on demand. A null entry is a chunk that has
 /// never been needed and costs one pointer, which is what keeps an instance that
 /// stores nothing cheap -- the mount is per-instance and a system may run several.
-pub var g_block_chunks: [MAX_BLOCK_CHUNKS]?*BlockChunk = [_]?*BlockChunk{null} ** MAX_BLOCK_CHUNKS;
+pub var g_block_chunks: [MAX_BLOCK_CHUNKS]?*BlockChunk = @splat(null);
 pub var g_block_chunk_count: usize = 0;
 
 /// Where pool chunks come from. The core allocates nothing itself: the guest
@@ -110,9 +110,9 @@ pub var chunk_source: ?*const fn () ?*BlockChunk = null;
 /// `chunk_source` are dropped rather than returned to it, since the seam has no
 /// free operation -- a test's pool is reset by resetting its own source.
 pub fn reset() void {
-    g_nodes = [_]Node{.{}} ** MAX_NODES;
-    g_fds = [_]Fd{.{}} ** MAX_FDS;
-    g_block_chunks = [_]?*BlockChunk{null} ** MAX_BLOCK_CHUNKS;
+    g_nodes = @splat(.{});
+    g_fds = @splat(.{});
+    g_block_chunks = @splat(null);
     g_block_chunk_count = 0;
     g_nodes[ROOT] = .{ .in_use = true, .is_dir = true, .parent = ROOT };
 }

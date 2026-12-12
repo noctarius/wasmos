@@ -2,7 +2,7 @@
 ///
 /// The actual libui functions are static-inline C; they are compiled into the
 /// WASM module via libui_shim.c and exposed here as extern C declarations
-/// (no @cImport needed).  The Context type owns an opaque pointer to the C
+/// (no header translation needed).  The Context type owns an opaque pointer to the C
 /// ui_context_t allocated by the shim's arena allocator.
 ///
 /// Usage:

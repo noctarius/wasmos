@@ -29,9 +29,9 @@ fn testChunk() ?*store.BlockChunk {
     const chunk = &g_pool[g_pool_used];
     g_pool_used += 1;
     chunk.* = .{
-        .next = [_]u16{0} ** store.BLOCKS_PER_CHUNK,
-        .used = [_]bool{false} ** store.BLOCKS_PER_CHUNK,
-        .data = [_]u8{0} ** (store.BLOCKS_PER_CHUNK * store.BLOCK),
+        .next = @splat(0),
+        .used = @splat(false),
+        .data = @splat(0),
     };
     return chunk;
 }
@@ -121,19 +121,19 @@ test "splitPath yields the parent plus the last component, and refuses . and .."
 
 test "a name longer than NAME_MAX is refused rather than truncated" {
     resetStore();
-    const long = "x" ** (store.NAME_MAX + 1);
+    const long = &@as([store.NAME_MAX + 1]u8, @splat('x'));
     try std.testing.expectEqual(@as(?store.Split, null), store.splitPath(store.ROOT, long));
     try std.testing.expectEqual(@as(?u16, null), store.nodeAlloc(store.ROOT, long, false));
     // Exactly NAME_MAX still fits.
-    const max = "x" ** store.NAME_MAX;
+    const max = &@as([store.NAME_MAX]u8, @splat('x'));
     try std.testing.expect(store.nodeAlloc(store.ROOT, max, false) != null);
 }
 
 test "a maximum-length name round-trips, and is distinguished to its last byte" {
     resetStore();
     // NAME_MAX matches WFS_NAME_MAX, so a name legal on /wfs must be legal here.
-    const a = "a" ** store.NAME_MAX;
-    const b = ("a" ** (store.NAME_MAX - 1)) ++ "b";
+    const a = &@as([store.NAME_MAX]u8, @splat('a'));
+    const b = &(@as([store.NAME_MAX - 1]u8, @splat('a')) ++ "b".*);
     const na = store.nodeAlloc(store.ROOT, a, false).?;
     const nb = store.nodeAlloc(store.ROOT, b, false).?;
     try std.testing.expect(na != nb);
@@ -146,7 +146,7 @@ test "a maximum-length name round-trips, and is distinguished to its last byte" 
 
 test "a maximum-length name is usable below the root, not only at it" {
     resetStore();
-    const long = "z" ** store.NAME_MAX;
+    const long = &@as([store.NAME_MAX]u8, @splat('z'));
     const dir = store.nodeAlloc(store.ROOT, "sub", true).?;
     const leaf = store.nodeAlloc(dir, long, false).?;
     var path: [store.NAME_MAX + 8]u8 = undefined;
@@ -311,7 +311,7 @@ test "truncate releases the blocks, and the next write reuses them" {
     resetStore();
     const file = makeFile("f");
     const total: u32 = @intCast(store.BLOCKS_PER_CHUNK * store.BLOCK);
-    var block: [store.BLOCK]u8 = [_]u8{0xAB} ** store.BLOCK;
+    var block: [store.BLOCK]u8 = @splat(0xAB);
     var off: u32 = 0;
     while (off < total) : (off += @intCast(store.BLOCK)) {
         _ = store.writeAt(file, off, block[0..]);
@@ -349,7 +349,7 @@ test "truncate keeping n blocks drops exactly the tail" {
     resetStore();
     const file = makeFile("f");
     const three: u32 = @intCast(store.BLOCK * 3);
-    var pattern: [store.BLOCK]u8 = [_]u8{0x5A} ** store.BLOCK;
+    var pattern: [store.BLOCK]u8 = @splat(0x5A);
     var off: u32 = 0;
     while (off < three) : (off += @intCast(store.BLOCK)) _ = store.writeAt(file, off, pattern[0..]);
 
@@ -365,7 +365,7 @@ test "truncate keeping n blocks drops exactly the tail" {
 test "nodeFree releases the file's blocks with it" {
     resetStore();
     const file = makeFile("f");
-    var block: [store.BLOCK]u8 = [_]u8{1} ** store.BLOCK;
+    var block: [store.BLOCK]u8 = @splat(1);
     _ = store.writeAt(file, 0, block[0..]);
     const chunks = store.g_block_chunk_count;
     store.nodeFree(file);
@@ -384,7 +384,7 @@ test "a full pool yields a SHORT write rather than a failed one" {
     // The pool the tests supply is finite, so writing past it must report what
     // was stored -- the shape a full disk gives.
     const capacity: u32 = @intCast(TEST_CHUNKS * store.BLOCKS_PER_CHUNK * store.BLOCK);
-    var block: [store.BLOCK]u8 = [_]u8{7} ** store.BLOCK;
+    var block: [store.BLOCK]u8 = @splat(7);
     var off: u32 = 0;
     var short: bool = false;
     while (off < capacity + @as(u32, @intCast(store.BLOCK * 4))) : (off += @intCast(store.BLOCK)) {

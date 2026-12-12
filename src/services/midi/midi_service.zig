@@ -291,7 +291,7 @@ fn findAudio() void {
     if (g_lookup_bid < 0) {
         g_lookup_bid = driver.bufferAcquire(LOOKUP_ENTRIES * @sizeOf(driver.ClassEntry)) orelse return lookupFailed();
     }
-    var name = [_]u8{0} ** 16;
+    var name: [16]u8 = @splat(0);
     @memcpy(name[0..driver.AUDIO_CLASS.len], driver.AUDIO_CLASS);
     if (!driver.bufferWrite(g_lookup_bid, name[0..], 0)) return lookupFailed();
     const id = nextRequestId();

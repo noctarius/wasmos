@@ -66,7 +66,7 @@ pub const Inflight = struct {
 };
 
 pub const Table = struct {
-    entries: [MAX]Inflight = [_]Inflight{.{}} ** MAX,
+    entries: [MAX]Inflight = @splat(.{}),
 
     /// Bytes the downstream request buffer needs: one descriptor slot per entry.
     pub fn bufferBytes(desc_bytes: u32) u32 {

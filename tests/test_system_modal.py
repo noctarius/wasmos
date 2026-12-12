@@ -38,9 +38,16 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, await_desktop_apps, default_config
+from qemu_test_framework import (
+    QemuSession,
+    await_desktop_apps,
+    default_config,
+    requires_package,
+)
 
 
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+@requires_package("apps/system_modal.wap", "apps/system_modal_unprivileged.wap")
 class SystemModalTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -1,4 +1,4 @@
 config WASMOS_PROBE_FILECHOOSER_PROBE
     bool "filechooser_probe"
     default y
-    depends on ZIG_ENABLE
+    depends on ZIG_ENABLE && WASMOS_SVC_FILECHOOSER

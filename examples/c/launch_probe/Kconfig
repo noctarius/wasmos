@@ -1,3 +1,7 @@
 config WASMOS_PROBE_LAUNCH_PROBE
     bool "launch_probe"
     default y
+    depends on WASMOS_SVC_WORKBENCH
+    help
+      The catalog entry the workbench lists and starts
+      (tests/test_workbench_apps.py, tests/test_workbench_launch_confirm.py).

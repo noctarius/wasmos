@@ -2,3 +2,6 @@ config WASMOS_PROBE_SYSTEM_MODAL
     bool "system_modal"
     default y
     depends on ZIG_ENABLE
+    help
+      The system-modal window probe, with and without system.control
+      (tests/test_system_modal.py).

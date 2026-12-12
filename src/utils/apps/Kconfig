@@ -1,3 +1,8 @@
 config WASMOS_UTIL_APPS
     bool "apps (list the installed applications)"
     default y
+    depends on WASMOS_SVC_WORKBENCH
+    help
+      The workbench service's client: lists its catalog and asks it to start
+      an entry. Declares the console shell's capabilities, which it holds when
+      the shell starts it (src/utils/apps/linker.metadata, #557).

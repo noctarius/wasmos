@@ -32,7 +32,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, await_desktop_apps, default_config
+from qemu_test_framework import (
+    QemuSession,
+    await_desktop_apps,
+    default_config,
+    requires_package,
+)
 
 TERMINAL = "/boot/system/utils/terminal.wap"
 # abi/errors.yaml workbench (36).CANCELLED (4), packed: what a declined
@@ -40,6 +45,14 @@ TERMINAL = "/boot/system/utils/terminal.wap"
 WORKBENCH_CANCELLED = -((36 << 16) | 4)
 
 
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+@requires_package(
+    "system/services/workbench.wap",
+    "system/utils/apps.wap",
+    "system/utils/terminal.wap",
+    "apps/launch_request.wap",
+    "apps/launch_probe.wap",
+)
 class WorkbenchLaunchConfirmTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

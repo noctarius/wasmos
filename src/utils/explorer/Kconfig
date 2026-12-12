@@ -2,3 +2,7 @@ config WASMOS_UTIL_EXPLORER
     bool "explorer (graphical file manager)"
     default y
     depends on WASMOS_SVC_FONTSVC
+    help
+      Opening a package, or a sound file in the player, hands it to the
+      workbench to start (#557): without WASMOS_SVC_WORKBENCH the explorer
+      browses but starts nothing.

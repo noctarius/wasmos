@@ -35,9 +35,11 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+@requires_package("apps/window_parent.wap")
 class WindowParentTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

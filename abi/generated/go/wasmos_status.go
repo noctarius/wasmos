@@ -58,6 +58,7 @@ const (
 	WASMOS_ERR_DOMAIN_PACKAGE uint16 = 32
 	WASMOS_ERR_DOMAIN_FILECHOOSER uint16 = 33
 	WASMOS_ERR_DOMAIN_UI uint16 = 34
+	WASMOS_ERR_DOMAIN_ARGS uint16 = 35
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -443,6 +444,8 @@ const (
 	WASMOS_ERR_FILECHOOSER_BUSY int32 = -0x00210005 // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
 	WASMOS_ERR_UI_SVG_INVALID int32 = -0x00220001 // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 	WASMOS_ERR_UI_ICON_UNKNOWN int32 = -0x00220002 // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
+	WASMOS_ERR_ARGS_UNTERMINATED_QUOTE int32 = -0x00230001 // a quote opened in the text is never closed
+	WASMOS_ERR_ARGS_TOO_LONG int32 = -0x00230002 // the argument list does not fit the space given for it
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -557,6 +560,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "filechooser"
 	case WASMOS_ERR_DOMAIN_UI:
 		return "ui"
+	case WASMOS_ERR_DOMAIN_ARGS:
+		return "args"
 	default:
 		return "unknown"
 	}
@@ -1324,6 +1329,10 @@ func WasmosStrerror(c int32) string {
 		return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size"
 	case WASMOS_ERR_UI_ICON_UNKNOWN:
 		return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)"
+	case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE:
+		return "a quote opened in the text is never closed"
+	case WASMOS_ERR_ARGS_TOO_LONG:
+		return "the argument list does not fit the space given for it"
 	default:
 		return "unknown error"
 	}

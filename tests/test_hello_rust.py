@@ -63,10 +63,13 @@ class HelloRustTest(unittest.TestCase):
         entry registers."""
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect(
-            "hello_rust alpha beta",
+            "hello_rust alpha 'two words' beta",
             [
-                b"startup: pm=true argc=2",
+                # Regression: #537 -- the argument text was split at every
+                # space in the guest, so a quoted argument arrived in pieces.
+                b"startup: pm=true argc=3",
                 b"arg: alpha",
+                b"arg: two words",
                 b"arg: beta",
             ],
         )

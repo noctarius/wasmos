@@ -113,7 +113,10 @@ typedef struct {
     uint32_t tty; /* PROC_SPAWN_PATH_TTY encoding: 0 = unpinned, else slot + 1 */
     char name[SV_UNIT_NAME_MAX];
     char path[SV_PATH_MAX];
+    /* The spec's `-- args` text as the argument list the unit receives
+     * (wasmos/args.h): each argument NUL-terminated, args_len bytes. */
     char args[SV_ARGS_MAX];
+    uint32_t args_len;
     /* The unit this one is bound to (spec parent=), empty when none. The
      * parent was held when this unit was admitted, and a parent outlives its
      * children: retracting it retracts them first. */

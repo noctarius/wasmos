@@ -111,14 +111,17 @@ static uint32_t list(sv_table_t* t, wasmos_supervisor_unit_record_t* out, uint32
 
 static void test_a_spec_parses_into_its_policy(void) {
     sv_unit_t u = parse_ok("cli@tty1 /boot/system/services/cli.wap restart=always "
-                           "class=required tty=1 -- -x  two words  ",
+                           "class=required tty=1 -- -x  \"/user/My Music\" two  ",
                            100);
     CHECK(strcmp(u.name, "cli@tty1") == 0, "name");
     CHECK(strcmp(u.path, "/boot/system/services/cli.wap") == 0, "path");
     CHECK(u.restart == SV_RESTART_ALWAYS, "restart");
     CHECK(u.cls == SV_CLASS_REQUIRED, "class");
     CHECK(u.tty == 2u, "tty is slot + 1");
-    CHECK(strcmp(u.args, "-x  two words") == 0, "args keep inner spaces, lose the trailing ones");
+    /* Regression: #537 -- the args were kept as text and split at every space
+     * in the child, so a quoted path with a space reached it in two pieces. */
+    CHECK(u.args_len == 22u && memcmp(u.args, "-x\0/user/My Music\0two\0", 22u) == 0,
+          "the args are the list the unit receives, quotes honoured");
     CHECK(u.state == SV_UNIT_SPAWN_DUE && u.deadline == 100u, "due at once");
     CHECK(u.backoff_ms == k_timing.backoff_min_ms, "backoff starts at the minimum");
 }
@@ -129,7 +132,7 @@ static void test_a_bare_spec_takes_the_defaults(void) {
     CHECK(u.restart == SV_RESTART_ON_FAILURE, "default restart is on-failure");
     CHECK(u.cls == SV_CLASS_OPTIONAL, "default class is optional");
     CHECK(u.tty == 0u, "no tty pin");
-    CHECK(u.args[0] == '\0', "no args");
+    CHECK(u.args_len == 0u, "no args");
     CHECK(u.probe_s == 0u && sv_unit_probe_interval(&u, &k_timing) == k_timing.probe_interval_ms,
           "the default probe period");
     CHECK(u.probe_ep == SV_PROBE_NONE, "not probed before a READY names an endpoint");
@@ -157,6 +160,7 @@ static void test_a_bad_spec_is_refused_untouched(void) {
         "name modules:fs-manager",                 /* neither absolute nor the prefix */
         "name module:fs-init -- -x",               /* a module takes no args */
         "name module:fs-init tty=1",               /* nor a tty pin */
+        "name /p -- \"open",                       /* an open quote */
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
         sv_unit_t u;

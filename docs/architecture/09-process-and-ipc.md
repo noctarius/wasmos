@@ -770,11 +770,29 @@ The legacy per-app entry-arg binding mechanism has been retired (the four entry
 args are always zero). The child now retrieves all startup values from its
 **spawn-info buffer** — a child-owned xfer buffer holding a versioned
 `wasmos_spawn_info_t` header (`proc_endpoint`, `tty`, `module_count`,
-`module_index`, args blob). WASM apps read it via the `spawn_info_buffer`
+`module_index`, argument list). WASM apps read it via the `spawn_info_buffer`
 hostcall (`wasmos_startup_proc_endpoint()` / `_tty()` / `_module_count()` /
 `_arg()` accessors); native drivers/services via `api->spawn_info(&hdr, buf, cap)`.
 Service endpoints are resolved dynamically via `svc_lookup()` rather than bound
 statically at spawn. See [Runtime and Packaging](13-runtime-and-packaging.md).
+
+#### Arguments
+
+A process's arguments travel as a **list**: each argument followed by a NUL,
+`args_len` counting every byte. The list is the same from the spawn request
+(`PROC_IPC_SPAWN_PATH`, `_SYNC`, `SPAWN_WATCHED`, a broker plan's `host_args`)
+through the process manager to the child's spawn-info buffer, and nothing on
+the way splits or joins text, so an argument may hold spaces. Every language's
+startup code (C `wasmos_startup_argv`, Zig `cliArgs`, Rust, Go, AssemblyScript)
+splits at the NULs only; a last argument without its NUL was cut and is dropped.
+
+Text a person writes -- a shell line, a script's `exec`, `sysinit.rc`, a
+supervisor spec's `-- args` -- becomes a list ONCE, at that edge, through
+`wasmos_args_from_text` (`wasmos/args.h`): spaces and tabs separate, `"..."` and
+`'...'` quote, `\` escapes. A service that builds a spec from values it holds
+quotes them with `wasmos_args_quote_append`. `wasmos_startup_args` gives the
+list joined by spaces for `key=value` scanners and cannot represent an argument
+with a space.
 
 ---
 

@@ -172,7 +172,7 @@ type spawnInfo struct {
 const spawnInfoMagic uint32 = 0x57535049
 
 const (
-	cliArgsBufLen = 128
+	cliArgsBufLen = 256
 	cliArgsMax    = 16
 )
 
@@ -199,11 +199,12 @@ func loadSpawnInfo() {
 	}
 }
 
-// parseCLIArgs reads the argv blob that follows the header and splits it.
+// parseCLIArgs reads the argument list that follows the header and splits it.
 //
-// Splitting is a plain split on spaces and tabs with no quoting, matching the
-// Zig and Rust ports. At most cliArgsMax arguments and cliArgsBufLen-1 bytes
-// survive; the rest are dropped rather than reported.
+// The list holds each argument followed by a NUL, so an argument is every
+// byte up to its NUL, spaces included (matching the C, Zig and Rust ports). At
+// most cliArgsMax arguments and cliArgsBufLen bytes survive; an argument cut
+// by that bound (no NUL in what was read) is dropped whole.
 func parseCLIArgs() {
 	gCLIArgc = 0
 	if gSpawnInfo.magic != spawnInfoMagic || gSpawnInfo.argsLen == 0 {
@@ -214,29 +215,21 @@ func parseCLIArgs() {
 		return
 	}
 	n := int(gSpawnInfo.argsLen)
-	if n > cliArgsBufLen-1 {
-		n = cliArgsBufLen - 1
+	if n > cliArgsBufLen {
+		n = cliArgsBufLen
 	}
 	ptr := uint32(uintptr(unsafe.Pointer(&gCLIArgsRaw[0])))
 	if fsBufferCopy(bid, ptr, uint32(n), gSpawnInfo.argsOff) != 0 {
 		return
 	}
-	gCLIArgsRaw[n] = 0
 
-	pos := 0
-	for pos < n && gCLIArgc < cliArgsMax {
-		for pos < n && (gCLIArgsRaw[pos] == ' ' || gCLIArgsRaw[pos] == '\t') {
-			pos++
+	start := 0
+	for pos := 0; pos < n && gCLIArgc < cliArgsMax; pos++ {
+		if gCLIArgsRaw[pos] == 0 {
+			gCLIArgs[gCLIArgc] = string(gCLIArgsRaw[start:pos])
+			gCLIArgc++
+			start = pos + 1
 		}
-		if pos >= n || gCLIArgsRaw[pos] == 0 {
-			break
-		}
-		start := pos
-		for pos < n && gCLIArgsRaw[pos] != 0 && gCLIArgsRaw[pos] != ' ' && gCLIArgsRaw[pos] != '\t' {
-			pos++
-		}
-		gCLIArgs[gCLIArgc] = string(gCLIArgsRaw[start:pos])
-		gCLIArgc++
 	}
 }
 

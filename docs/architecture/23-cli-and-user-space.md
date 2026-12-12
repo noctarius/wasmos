@@ -373,21 +373,24 @@ arguments and passed unchanged to the process.
 Any command that is not a built-in falls through to foreground execution:
 
 ```
-1. cli_resolve_exec_path()
-2. Write resolved path to the xfer buffer at offset 0 (path_len bytes)
-3. Write args string to the xfer buffer at offset path_len+1 (args_len bytes)
-4. Send PROC_IPC_SPAWN_PATH(path_len=arg1, args_len=arg2)
-5. Wait for PROC_IPC_RESP → get spawned pid (arg0) + spawn_flags (arg1)
+1. cli_split_command(): the line becomes an argument list (wasmos/args.h:
+   quotes and escapes honoured); its first argument is the command
+2. cli_resolve_exec_path() on the command
+3. Write resolved path to the xfer buffer at offset 0 (path_len bytes)
+4. Write the rest of the list at offset path_len+1 (args_len bytes)
+5. Send PROC_IPC_SPAWN_PATH(path_len=arg1, args_len=arg2)
+6. Wait for PROC_IPC_RESP → get spawned pid (arg0) + spawn_flags (arg1)
    The caller-owned xfer buffer stays live until this matching PM reply arrives;
    PM reads it later by ownership rather than consuming it at send time.
    → if service/driver flag set: PM already waited for NOTIFY_READY
      → set $?="0", back to PROMPT
    → else: send PROC_IPC_WAIT(pid) → PENDING_WAIT
-6. Wait for PROC_IPC_RESP → exit_code in arg1 → set $?=exit_code
-7. Back to CLI_PHASE_PROMPT
+7. Wait for PROC_IPC_RESP → exit_code in arg1 → set $?=exit_code
+8. Back to CLI_PHASE_PROMPT
 ```
 
-The CLI blocks in `WAIT_IPC` during step 5 and again during step 6.
+The CLI blocks in `WAIT_IPC` during step 6 and again during step 7. A line
+with an open quote runs nothing and says so.
 
 #### Background Execution (`spawn`)
 
@@ -395,8 +398,8 @@ The CLI blocks in `WAIT_IPC` during step 5 and again during step 6.
 but sets `PROC_SPAWN_PATH_FLAG_DETACH` in the IPC flags:
 
 ```
-1. cli_resolve_exec_path()
-2. Write path + args to the xfer buffer
+1. cli_split_command(), cli_resolve_exec_path()
+2. Write path + argument list to the xfer buffer
 3. Send PROC_IPC_SPAWN_PATH with FLAG_DETACH set → PENDING_SPAWN
 4. Wait for PROC_IPC_RESP (pm confirms process started)
 5. $? is not modified; back to CLI_PHASE_PROMPT
@@ -532,9 +535,9 @@ VT interactions.
    unconditionally so the QEMU serial monitor always shows CLI output
    regardless of VT state.
 
-4. **Path resolution never modifies the line buffer.** `cli_extract_exec_path`
-   copies into a separate 96-byte stack buffer; the original `g_line` is
-   used unchanged for the args extraction step.
+4. **The line is split once.** `cli_split_command` makes `g_line` an argument
+   list in a separate buffer; the command is its first argument and the rest
+   is what the process receives, so nothing re-splits text later.
 
 5. **Script scope is explicit.** `source`/`.` propagates mutations back;
    `script` does not. This is enforced by the `source_mode` parameter to

@@ -735,7 +735,7 @@ extern int32_t wasmos_xfer_buffer_reborrow(int32_t grantee, int32_t borrow_id, i
  */
 extern int32_t wasmos_buffer_reborrow(int32_t kind, int32_t grantee, int32_t borrow_id, int32_t flags) WASMOS_WASM_IMPORT("wasmos", "buffer_reborrow");
 /* Returns this process's spawn-info buffer_id (holding its wasmos_spawn_info_t
- * header + args blob), or 0 if none. The buffer is owned by this process.
+ * header + argument list), or 0 if none. The buffer is owned by this process.
  */
 extern int32_t wasmos_spawn_info_buffer(void) WASMOS_WASM_IMPORT("wasmos", "spawn_info_buffer");
 /* Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and

@@ -25,6 +25,7 @@
  * Runs on an event loop like a service: the supervisor is found by a name
  * watch and the request is an intent, so nothing here waits inside a request.
  * Every request travels in a buffer svc owns and lends to the supervisor. */
+#include "wasmos/args.h"
 #include <stdint.h>
 
 #include "stdio.h"
@@ -473,60 +474,52 @@ static void svc_usage(void) {
     puts("       svc start <unit>");
 }
 
-static const char* svc_skip_spaces(const char* s) {
-    while (*s == ' ') {
-        s++;
-    }
-    return s;
-}
-
-/* Recognizes "<word> <unit>" for a command of k_unit_cmds, setting g_cmd and
- * g_unit_op and pointing *unit at the name. */
-static int svc_unit_cmd(const char* args, const char** unit) {
+/* Recognizes a command word of k_unit_cmds, setting g_cmd and g_unit_op. */
+static int svc_unit_cmd(const char* word) {
     for (uint32_t i = 0; i < sizeof(k_unit_cmds) / sizeof(k_unit_cmds[0]); ++i) {
-        uint32_t n = (uint32_t)strlen(k_unit_cmds[i].word);
-        if (strncmp(args, k_unit_cmds[i].word, n) == 0 && args[n] == ' ') {
+        if (strcmp(word, k_unit_cmds[i].word) == 0) {
             g_cmd = k_unit_cmds[i].cmd;
             g_unit_op = k_unit_cmds[i].op;
-            *unit = svc_skip_spaces(args + n);
             return 1;
         }
     }
     return 0;
 }
 
-int main(void) {
-    char args[SUPERVISOR_SPEC_MAX + 16];
+int main(int argc, char** argv) {
     char unit[SUPERVISOR_UNIT_NAME_MAX + 1];
+    const char* cmd = argc >= 2 ? argv[1] : "";
     const char* spec = "";
     uint32_t len;
     uint32_t n = 0;
 
-    args[0] = '\0';
-    (void)wasmos_startup_args(args, sizeof(args));
-    if (strncmp(args, "submit ", 7) == 0) {
+    if (strcmp(cmd, "submit") == 0 && argc >= 3) {
+        /* The spec is text the supervisor parses: rebuilt from the arguments,
+         * each quoted where it needs to be, so an argument after `--` that
+         * holds a space reaches the unit as one argument. */
+        int32_t text_len = 0;
         g_cmd = SVC_SUBMIT;
-        spec = svc_skip_spaces(args + 7);
-        len = (uint32_t)strlen(spec);
-        if (len == 0 || len > SUPERVISOR_SPEC_MAX) {
+        spec = argv[2]; /* the unit's name, which the answer reports */
+        memset(&g_desc, 0, sizeof(g_desc));
+        for (int i = 2; i < argc && text_len >= 0; ++i) {
+            text_len = wasmos_args_quote_append(
+                g_desc.spec, sizeof(g_desc.spec), (uint32_t)text_len, argv[i]);
+        }
+        if (text_len <= 0 || (uint32_t)text_len > SUPERVISOR_SPEC_MAX) {
             printf("svc: %s\n", svc_reason(WASMOS_ERR_SUPERVISOR_BAD_SPEC));
             return 1;
         }
-        memset(&g_desc, 0, sizeof(g_desc));
         g_desc.version = SUPERVISOR_SUBMIT_DESC_VERSION;
-        g_desc.spec_len = len;
-        memcpy(g_desc.spec, spec, len + 1u);
-    } else if (strcmp(args, "list") == 0 || strncmp(args, "status ", 7) == 0) {
-        g_cmd = args[0] == 'l' ? SVC_LIST : SVC_STATUS;
+        g_desc.spec_len = (uint32_t)text_len;
+    } else if ((strcmp(cmd, "list") == 0 && argc == 2) ||
+               (strcmp(cmd, "status") == 0 && argc == 3)) {
+        g_cmd = cmd[0] == 'l' ? SVC_LIST : SVC_STATUS;
         if (g_cmd == SVC_STATUS) {
-            spec = svc_skip_spaces(args + 7);
-            if (*spec == '\0') {
-                svc_usage();
-                return 2;
-            }
+            spec = argv[2];
         }
         g_list_capacity = SVC_LIST_FIRST;
-    } else if (svc_unit_cmd(args, &spec)) {
+    } else if (argc == 3 && svc_unit_cmd(cmd)) {
+        spec = argv[2];
         len = (uint32_t)strlen(spec);
         if (len == 0) {
             svc_usage();

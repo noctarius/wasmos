@@ -1,3 +1,4 @@
+#include "wasmos/args.h"
 #include "supervisor_unit.h"
 
 #include <string.h>
@@ -178,15 +179,11 @@ int32_t sv_spec_parse(const char* spec, const sv_timing_t* timing, uint32_t now,
     while (*p != '\0') {
         len = sv_token_len(p);
         if (sv_token_is(p, len, "--")) {
-            const char* args = sv_skip_space(p + len);
-            uint32_t args_len = (uint32_t)strlen(args);
-            while (args_len > 0 && sv_is_space(args[args_len - 1u])) {
-                args_len--;
-            }
-            if (args_len >= SV_ARGS_MAX) {
+            int32_t args_len = wasmos_args_from_text(p + len, unit.args, SV_ARGS_MAX);
+            if (args_len < 0) {
                 return WASMOS_ERR_SUPERVISOR_BAD_SPEC;
             }
-            memcpy(unit.args, args, args_len);
+            unit.args_len = (uint32_t)args_len;
             break;
         }
         if (sv_parse_option(&unit, p, len) != 0) {
@@ -196,7 +193,7 @@ int32_t sv_spec_parse(const char* spec, const sv_timing_t* timing, uint32_t now,
     }
     /* A boot module is spawned from its image, which takes neither arguments
      * nor a tty pin (SPAWN_WATCH_FLAG_MODULE). */
-    if (sv_unit_module(&unit) && (unit.args[0] != '\0' || unit.tty != 0)) {
+    if (sv_unit_module(&unit) && (unit.args_len != 0u || unit.tty != 0)) {
         return WASMOS_ERR_SUPERVISOR_BAD_SPEC;
     }
 

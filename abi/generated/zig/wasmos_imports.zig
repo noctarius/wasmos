@@ -641,7 +641,7 @@ pub extern "wasmos" fn xfer_buffer_reborrow(a0: i32, a1: i32, a2: i32) callconv(
 /// INVALID_CONTEXT).
 pub extern "wasmos" fn buffer_reborrow(a0: i32, a1: i32, a2: i32, a3: i32) callconv(.c) i32;
 /// Returns this process's spawn-info buffer_id (holding its wasmos_spawn_info_t
-/// header + args blob), or 0 if none. The buffer is owned by this process.
+/// header + argument list), or 0 if none. The buffer is owned by this process.
 pub extern "wasmos" fn spawn_info_buffer() callconv(.c) i32;
 /// Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and
 /// return its wasm offset (or -1).  Idempotent.  The mapped bytes alias the same

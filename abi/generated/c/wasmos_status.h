@@ -65,6 +65,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_PACKAGE = 32, /* reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md) */
     WASMOS_ERR_DOMAIN_FILECHOOSER = 33, /* file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser) */
     WASMOS_ERR_DOMAIN_UI = 34, /* libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md) */
+    WASMOS_ERR_DOMAIN_ARGS = 35, /* command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -456,6 +457,8 @@ enum {
     WASMOS_ERR_FILECHOOSER_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 5), /* the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) */
     WASMOS_ERR_UI_SVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 1), /* the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size */
     WASMOS_ERR_UI_ICON_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 2), /* the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) */
+    WASMOS_ERR_ARGS_UNTERMINATED_QUOTE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ARGS, 1), /* a quote opened in the text is never closed */
+    WASMOS_ERR_ARGS_TOO_LONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ARGS, 2), /* the argument list does not fit the space given for it */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -531,6 +534,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
     case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
     case WASMOS_ERR_DOMAIN_UI: return "ui";
+    case WASMOS_ERR_DOMAIN_ARGS: return "args";
     default: return "unknown";
     }
 }
@@ -918,6 +922,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BUSY: return "filechooser.BUSY";
     case WASMOS_ERR_UI_SVG_INVALID: return "ui.SVG_INVALID";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "ui.ICON_UNKNOWN";
+    case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "args.UNTERMINATED_QUOTE";
+    case WASMOS_ERR_ARGS_TOO_LONG: return "args.TOO_LONG";
     default: return "unknown";
     }
 }
@@ -1305,6 +1311,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BUSY: return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)";
     case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
+    case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "a quote opened in the text is never closed";
+    case WASMOS_ERR_ARGS_TOO_LONG: return "the argument list does not fit the space given for it";
     default: return "unknown error";
     }
 }

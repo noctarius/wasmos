@@ -6,6 +6,7 @@ import openlibm_sources
 # included although only the CLI and the script executor use it: archive
 # semantics leave it out of every module that does not reference it.
 SOURCES = [
+    "args.c",
     "ctype.c",
     "ipc_managed.c",
     "powf.c",

@@ -845,7 +845,7 @@ func XferBufferReborrow(a0 int32, a1 int32, a2 int32) int32
 func BufferReborrow(a0 int32, a1 int32, a2 int32, a3 int32) int32
 
 // Returns this process's spawn-info buffer_id (holding its wasmos_spawn_info_t
-// header + args blob), or 0 if none. The buffer is owned by this process.
+// header + argument list), or 0 if none. The buffer is owned by this process.
 //go:wasmimport wasmos spawn_info_buffer
 func SpawnInfoBuffer() int32
 

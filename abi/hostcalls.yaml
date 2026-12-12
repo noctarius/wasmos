@@ -1176,7 +1176,7 @@ hostcalls:
     returns: value
     doc: |
       Returns this process's spawn-info buffer_id (holding its wasmos_spawn_info_t
-      header + args blob), or 0 if none. The buffer is owned by this process.
+      header + argument list), or 0 if none. The buffer is owned by this process.
 
   # --- WASI (WARP-only) -----------------------------------------------------
   - name: proc_exit

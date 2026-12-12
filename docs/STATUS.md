@@ -918,9 +918,11 @@ linked feature documents for rationale and rollout plans.
   (`UI_SVG_TINT`) or in the SVG's own colors; errors are the `ui` domain
   (`SVG_INVALID`, `ICON_UNKNOWN`). The packer parses every SVG icon with
   nanosvg and refuses one using an element nanosvg does not draw.
-  `tests/unit/test_libui_svg.c` covers registration and drawing. The media
-  player ships the first app icon (`src/utils/player/icons/player.svg`); an
-  icon a manifest names is an input of its `.wap`, so editing it repacks the
+  `tests/unit/test_libui_svg.c` covers registration and drawing. Every app
+  with an `[app]` table ships an icon (`icons/<app>.svg` beside its
+  manifest: player, explorer, terminal, workbench, calculator, minesweeper,
+  tetris, doom), one full-color set drawn for nanosvg; an icon a manifest
+  names is an input of its `.wap`, so editing it repacks the
   app. The Applications menu (#525) is the first consumer.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)

@@ -36,3 +36,4 @@ flags = 0
 display_name = "Workbench"
 category = "System"
 description = "The desktop shell: menu bar and start menu"
+icon = "icons/workbench.svg"

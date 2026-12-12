@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>Minesweeper</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#68d391"/>
+      <stop offset="1" stop-color="#2f855a"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="42" height="42" rx="10" ry="10" fill="url(#bg)"/>
+  <path d="M24 11 L24 37 M11 24 L37 24 M15 15 L33 33 M33 15 L15 33" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="24" cy="24" r="9" fill="#ffffff"/>
+  <circle cx="21" cy="21" r="2.5" fill="#2f855a"/>
+</svg>

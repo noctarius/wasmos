@@ -34,6 +34,7 @@ flags = 0
 display_name = "Tetris"
 category = "Games"
 description = "Falling blocks"
+icon = "icons/tetris.svg"
 
 [[app.launcher]]
 args = []

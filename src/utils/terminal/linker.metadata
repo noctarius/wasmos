@@ -51,6 +51,7 @@ flags = 0
 display_name = "Terminal"
 category = "System"
 description = "A shell in a window"
+icon = "icons/terminal.svg"
 
 [[app.launcher]]
 args = []

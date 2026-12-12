@@ -2956,13 +2956,16 @@ linked feature documents for rationale and rollout plans.
   to be needed only for `__int128` (eight symbols) — 64-bit arithmetic and float
   conversions are native wasm instructions — and `tests/test_sdk_arithmetic.py`
   pins that boundary in both directions. See `docs/toolchain.md`.
-- `crt1` builds a real `argc`/`argv` for `wasmos_main` apps:
-  `wasmos_startup_argv()` (`src/libc/src/spawn_info.c`) tokenizes the spawn-info
-  argument string, `argv[0]` is an empty program-name slot so `argv[1]` is the
-  first argument, and an argument that does not fit the buffer whole is dropped
-  rather than truncated (`tests/unit/test_libc_startup_argv.c`). C only so far —
-  the Rust, Go, Zig and AssemblyScript entry shims still pass an empty argument
-  list.
+- Arguments travel as a list (each argument NUL-terminated) from the spawner
+  through the process manager to the child, so an argument may hold spaces
+  (#537). The shell, scripts, `sysinit.rc` and supervisor specs make text a
+  list once through `wasmos_args_from_text` (`wasmos/args.h`, quotes and
+  escapes); explorer passes a file path as one argument. C's `crt1` builds
+  `argc`/`argv` from it (`wasmos_startup_argv`, `argv[0]` an empty program-name
+  slot), and the Zig, Rust, Go and AssemblyScript shims split it at the NULs
+  only; an argument cut by a buffer bound is dropped whole
+  (`tests/unit/test_libc_startup_argv.c`, `test_libc_args.c`). Tools that still
+  re-split `wasmos_startup_args`' joined text break a spaced argument (#545).
 - The C wasm link no longer passes `--allow-undefined`. It was never needed — no
   module in the tree carries an undeclared import — and it turned a missing source
   file into a module that loads and traps at the call site instead of a link

@@ -175,10 +175,10 @@ typedef struct wasmos_driver_api {
     /* ABI extension hooks (append-only to preserve legacy layout). */
 
     /* Startup contract (v7). Fills *out with this process's wasmos_spawn_info_t
-     * header and copies the NUL-terminated args blob into args_buf (bounded by
-     * args_cap). The native equivalent of the WASM wasmos_spawn_info_buffer()
-     * hostcall; the kernel copies directly (trusted code, no buffer mapping).
-     * Returns 0 on success, negative if there is no spawn-info for this process. */
+     * header and copies the argument list (each argument NUL-terminated) into
+     * args_buf: the whole arguments args_cap holds, zero-filled after. The native equivalent of the
+     * WASM wasmos_spawn_info_buffer() hostcall; the kernel copies directly (trusted code, no buffer
+     * mapping). Returns 0 on success, negative if there is no spawn-info for this process. */
     int (*spawn_info)(wasmos_spawn_info_t* out, char* args_buf, uint32_t args_cap);
 
     /* Transfer-buffer object API (v8) — the native equivalent of the WASM

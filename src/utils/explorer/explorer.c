@@ -1132,14 +1132,15 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
 /* The media player, which sound files open in. */
 #define EXPLORER_PLAYER "/boot/system/utils/player.wap"
 
-/* Start the package at `path` detached, with `arg` ("" for none) as its
- * command argument text: the process manager answers once the process
+/* Start the package at `path` detached, with `arg` ("" for none) as its one
+ * argument, spaces and all: the process manager answers once the process
  * exists, reaps it when it exits, and nobody waits for it. The fs session
  * must be idle (see g_spawn_queued). */
 static void explorer_spawn_now(const char* path, const char* arg) {
     char line[EXPLORER_PATH_MAX + 32];
     size_t len = strlen(path);
-    const size_t arg_len = strlen(arg);
+    /* The argument list: the one argument and its NUL. */
+    const size_t arg_len = arg[0] != '\0' ? strlen(arg) + 1u : 0u;
     int32_t rc;
     /* PROC_IPC_SPAWN_PATH takes the buffer id and the path length packed into
      * arg1 as (buffer_id << 12) | path_len (pm_handle_spawn_path), so a path
@@ -1149,12 +1150,9 @@ static void explorer_spawn_now(const char* path, const char* arg) {
         explorer_set_statusf_error("Cannot start", path, WASMOS_ERR_FS_PATH_TOO_LONG);
         return;
     }
-    /* The argument text follows the path's NUL (abi/opcodes.yaml,
-     * PROC_IPC_SPAWN_PATH).
-     * TODO(#537): the child splits it at whitespace with no quoting
-     * (wasmos_startup_argv), so a path with a space arrives as several
-     * arguments. */
-    g_spawn_buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len + 1));
+    /* The argument list follows the path's NUL (abi/opcodes.yaml,
+     * PROC_IPC_SPAWN_PATH). */
+    g_spawn_buffer = wasmos_xfer_buffer_acquire((int32_t)(len + 1 + arg_len));
     if (g_spawn_buffer < 0) {
         explorer_set_statusf_error("Cannot start", path, g_spawn_buffer);
         g_spawn_buffer = -1;

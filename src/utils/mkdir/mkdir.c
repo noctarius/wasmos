@@ -20,9 +20,6 @@
 #include "wasmos/api.h"
 #include "wasmos/startup.h"
 
-/* Longest argument string the process manager delivers (WASMOS_STARTUP_ARGS_MAX
- * truncates at 255), plus its NUL. */
-#define MKDIR_ARGS_MAX 256
 /* Longest single operand. fs-manager refuses a longer path than its own cwd
  * ceiling anyway, so a bigger buffer here would only defer the refusal. */
 #define MKDIR_PATH_MAX 256
@@ -36,33 +33,6 @@
 
 static void usage(void) {
     puts("usage: mkdir [-p] <dir>...");
-}
-
-/* Copy the next whitespace-delimited token out of `args` starting at *pos,
- * advancing *pos past it. Returns 0 when there is no token left. */
-static int next_token(const char* args, uint32_t* pos, char* out, uint32_t out_cap) {
-    uint32_t i = *pos;
-    uint32_t n = 0;
-
-    while (args[i] == ' ' || args[i] == '\t') {
-        i++;
-    }
-    if (args[i] == '\0') {
-        *pos = i;
-        return 0;
-    }
-    while (args[i] != '\0' && args[i] != ' ' && args[i] != '\t') {
-        if (n + 1u >= out_cap) {
-            /* Refuse rather than truncate: a shortened path names a different
-             * directory, which is not the one the caller asked to create. */
-            *pos = i;
-            return -1;
-        }
-        out[n++] = args[i++];
-    }
-    out[n] = '\0';
-    *pos = i;
-    return 1;
 }
 
 /* Whether `rc` from mkdir() means the directory is already there.
@@ -126,22 +96,23 @@ static int mkdir_parents(char* path) {
     }
 }
 
-int main(void) {
-    char args[MKDIR_ARGS_MAX];
-    char path[MKDIR_PATH_MAX];
-    uint32_t pos = 0;
+int main(int argc, char** argv) {
     int parents = 0;
     int operands = 0;
     int status = MKDIR_EXIT_OK;
-    int token;
-
-    args[0] = '\0';
-    (void)wasmos_startup_args(args, sizeof(args));
 
     /* Flags first, then operands. Only -p is accepted, and it is accepted only
      * before the first operand, so a directory literally named "-p" stays
      * reachable as "./-p" rather than being silently taken for a flag. */
-    while ((token = next_token(args, &pos, path, sizeof(path))) == 1) {
+    for (int i = 1; i < argc; ++i) {
+        char* path = argv[i];
+        if (strlen(path) >= MKDIR_PATH_MAX) {
+            /* Refuse rather than pass on: fs-manager would refuse it too, and
+             * the remaining operands are still made. */
+            puts("mkdir: path too long");
+            status = MKDIR_EXIT_FAILED;
+            continue;
+        }
         if (operands == 0 && strcmp(path, "-p") == 0) {
             parents = 1;
             continue;
@@ -165,10 +136,6 @@ int main(void) {
                 status = MKDIR_EXIT_FAILED;
             }
         }
-    }
-    if (token < 0) {
-        puts("mkdir: path too long");
-        return MKDIR_EXIT_USAGE;
     }
     if (operands == 0) {
         usage();

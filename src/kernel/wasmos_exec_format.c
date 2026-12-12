@@ -123,6 +123,25 @@ static int exec_plan_string_region(const uint8_t* plan_bytes, uint32_t plan_size
     return 0;
 }
 
+/* An argument list inside the plan (host_args): `len` bytes at `offset`, each
+ * argument followed by a NUL, so the last byte is a NUL and NULs inside are
+ * the boundaries between arguments. Empty is no arguments. */
+static int exec_plan_list_region(const uint8_t* plan_bytes, uint32_t plan_size, uint32_t offset,
+                                 uint32_t len, const char** out_list) {
+    if (!plan_bytes || !out_list) {
+        return -1;
+    }
+    *out_list = 0;
+    if (len == 0u) {
+        return 0;
+    }
+    if (offset >= plan_size || len > (plan_size - offset) || plan_bytes[offset + len - 1u] != 0u) {
+        return -1;
+    }
+    *out_list = (const char*)(plan_bytes + offset);
+    return 0;
+}
+
 /* Validates a spawn plan returned by a broker and projects it into *out_plan.
  *
  * The plan arrives as untrusted bytes from a user-space broker, so everything is
@@ -169,7 +188,7 @@ int wasmos_exec_broker_plan_validate(const uint8_t* plan_bytes, uint32_t plan_si
     if (plan->host_path_len < 4u || memcmp(host_path + plan->host_path_len - 4u, ".wap", 4u) != 0) {
         return -1;
     }
-    if (exec_plan_string_region(
+    if (exec_plan_list_region(
             plan_bytes, plan_size, plan->host_args_offset, plan->host_args_len, &host_args) != 0) {
         return -1;
     }

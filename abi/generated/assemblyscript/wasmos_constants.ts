@@ -333,7 +333,7 @@ export const SPAWN_WATCH_DEPS_MAX: i32 = 16;
 export const SPAWN_WATCH_DEP_NAME_MAX: i32 = 36;
 // Longest path a watched spawn accepts, NUL excluded.
 export const SPAWN_WATCH_PATH_MAX: i32 = 255;
-// Longest argument string a watched spawn accepts, NUL excluded.
+// Longest argument list a watched spawn accepts, in bytes, every argument's NUL included.
 export const SPAWN_WATCH_ARGS_MAX: i32 = 255;
 
 // proc_ready_flags

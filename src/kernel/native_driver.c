@@ -1291,8 +1291,11 @@ fail:
 }
 
 /* Startup contract getter. Resolves the calling driver's child-owned spawn-info
- * buffer, validates it, copies the header into *out and the NUL-terminated args
- * blob into args_buf. Mirrors the WASM wasmos_spawn_info_buffer() hostcall. */
+ * buffer, validates it, copies the header into *out and the argument list
+ * (each argument NUL-terminated) into args_buf. Only whole arguments are
+ * copied: one args_cap would cut is left out, and the rest of args_buf is
+ * zeroed. out->args_len stays the list's full length. Mirrors the WASM
+ * wasmos_spawn_info_buffer() hostcall. */
 static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args_cap) {
     process_t* proc = process_get(process_current_pid());
     xfer_buffer_t key;
@@ -1321,14 +1324,13 @@ static int nd_spawn_info(wasmos_spawn_info_t* out, char* args_buf, uint32_t args
     }
     *out = *si;
     if (args_buf && args_cap > 0u) {
-        uint32_t n = si->args_len;
-        if (n > args_cap - 1u) {
-            n = args_cap - 1u;
+        uint32_t n = si->args_len < args_cap ? si->args_len : args_cap;
+        while (n > 0u && kva[si->args_off + n - 1u] != 0u) {
+            --n;
         }
-        for (uint32_t i = 0; i < n; ++i) {
-            args_buf[i] = (char)kva[si->args_off + i];
+        for (uint32_t i = 0; i < args_cap; ++i) {
+            args_buf[i] = i < n ? (char)kva[si->args_off + i] : '\0';
         }
-        args_buf[n] = '\0';
     }
     return 0;
 }

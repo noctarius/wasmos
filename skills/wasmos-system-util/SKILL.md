@@ -1,6 +1,6 @@
 ---
 name: wasmos-system-util
-description: Create, wire, and validate a new WASMOS system utility — a one-shot CLI tool (`.wap`, kind="app") under src/utils/ that reads an argument string, does its work via libc (stdio/FS) and service IPC, then exits. Covers the main()/crt1.o entry, arg parsing, service-client IPC, linker.metadata, build via a BUILD.py manifest (guest() + install()), ESP placement under /boot/system/utils, and CLI PATH resolution. Use when adding a tool under src/utils/ (cat, ip, host, ps, curl, …).
+description: Create, wire, and validate a new WASMOS system utility — a one-shot CLI tool (`.wap`, kind="app") under src/utils/ that reads its arguments, does its work via libc (stdio/FS) and service IPC, then exits. Covers the main()/crt1.o entry, arg parsing, service-client IPC, linker.metadata, build via a BUILD.py manifest (guest() + install()), ESP placement under /boot/system/utils, and CLI PATH resolution. Use when adding a tool under src/utils/ (cat, ip, host, ps, curl, …).
 ---
 
 # WASMOS System Utility
@@ -9,7 +9,7 @@ description: Create, wire, and validate a new WASMOS system utility — a one-sh
 
 A utility is a **one-shot** program (a `.wap` with `kind = "app"`) under
 `src/utils/<name>/`, run on demand from the CLI. Unlike a service it does **not**
-register an endpoint or run a forever loop — it reads its argument string, does
+register an endpoint or run a forever loop — it reads its arguments, does
 its work (libc stdio + FS, and IPC *as a client* of services), returns an exit
 code, and the process exits. Examples: `src/utils/{cat,ip,host,ps,curl,date,
 sysinfo,explorer,sched_info}`.
@@ -38,11 +38,8 @@ package whose manifest `entry` is `wasmos_main`; it supplies the actual
 ```c
 #include "wasmos/startup.h"
 /* ... */
-int main(void) {
-    char args[128];
-    args[0] = '\0';
-    (void)wasmos_startup_args(args, sizeof(args));   // host.c:70 — the argument string
-    /* parse args, do work, print, return an exit code */
+int main(int argc, char** argv) {   // argv[1] is the first argument
+    /* parse argv, do work, print, return an exit code */
     puts("...");           // libc stdio → stdout (routed to the CLI/VT)
     return 0;              // crt1.o turns this into proc_exit(0)
 }
@@ -50,9 +47,13 @@ int main(void) {
 
 ## Step 2: Args, I/O, and service IPC (as a client)
 
-- **Args** arrive as a single NUL-terminated string, not an argv array. Copy it
-  with `wasmos_startup_args(buf, cap)` (`src/libc/include/wasmos/startup.h`) and
-  tokenize it yourself (see `host.c` `first_token`).
+- **Args** arrive as a list (each argument NUL-terminated, exactly as the
+  spawner sent it) and `crt1.o` hands it to `main(argc, argv)`: an argument may
+  hold spaces, so take `argv` and never re-split text yourself (see
+  `mkdir.c`). The shell has already applied quoting (`wasmos/args.h`).
+  `wasmos_startup_args` gives the arguments joined by spaces, which loses the
+  spaces inside one; it is for `key=value` scanners only. Older tools still
+  tokenize it (`host.c` `first_token`) -- #545 converts them.
 - **Output/FS** use libc: `puts`/`printf` to stdout, and `open`/`read`/`write`
   for files (e.g. `cat`, `curl -o`).
 - **Talk to a service as a client** — look it up and call it; do NOT register or

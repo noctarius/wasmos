@@ -105,6 +105,9 @@ static int32_t script_read_interpreter(int32_t buffer_id, uint32_t blob_offset, 
     return out > 0u ? 0 : -1;
 }
 
+/* Write `text` and its NUL at *io_offset. *out_len is the text's length; for
+ * host_args the NUL belongs to the list (one argument), so the caller counts
+ * it there. */
 static int32_t script_plan_write_string(int32_t buffer_id, uint32_t* io_offset, const char* text,
                                         uint32_t* out_offset, uint32_t* out_len) {
     uint32_t len = 0u;
@@ -343,7 +346,9 @@ int32_t initialize(void) {
         plan.host_path_offset = path_offset;
         plan.host_path_len = path_len;
         plan.host_args_offset = args_offset;
-        plan.host_args_len = args_len;
+        /* host_args is the executor's argument list: the guest script path,
+         * one argument, with its NUL. */
+        plan.host_args_len = args_len + 1u;
         if (wasmos_xfer_buffer_write(msg.arg2, &plan, (int32_t)sizeof(plan), 0) != 0 ||
             wasmos_ipc_send(msg.source,
                             broker_endpoint,

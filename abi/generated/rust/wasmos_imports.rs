@@ -645,7 +645,7 @@ unsafe extern "C" {
     /// INVALID_CONTEXT).
     pub fn buffer_reborrow(a0: i32, a1: i32, a2: i32, a3: i32) -> i32;
     /// Returns this process's spawn-info buffer_id (holding its wasmos_spawn_info_t
-    /// header + args blob), or 0 if none. The buffer is owned by this process.
+    /// header + argument list), or 0 if none. The buffer is owned by this process.
     pub fn spawn_info_buffer() -> i32;
     /// Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and
     /// return its wasm offset (or -1).  Idempotent.  The mapped bytes alias the same

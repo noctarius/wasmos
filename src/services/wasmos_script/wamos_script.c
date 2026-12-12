@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include "stdio.h"
 #include "string.h"
+#include "wasmos/args.h"
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
@@ -35,14 +36,19 @@ enum {
     WAMOS_SCRIPT_ERR_RUN = -5        /* the script engine reported a run failure */
 };
 
-/* Owner-push: acquire an xfer buffer, stage "<path>\0[<args>\0]" into it for a
- * path spawn (PM reads it via ownership), and return the path length (or -1).
- * The acquired buffer_id is returned via *out_bid so the caller can pack it into
- * the spawn arg1 and release it after the reply.  args may be NULL. */
+/* Owner-push: acquire an xfer buffer, stage "<path>\0<argument list>" into it
+ * for a path spawn (PM reads it via ownership), and return the path length (or
+ * -1). `args` is the script's argument text (may be NULL), made the list the
+ * child receives (wasmos/args.h). The acquired buffer_id is returned via
+ * *out_bid so the caller can pack it into the spawn arg1 and release it after
+ * the reply. */
 static int32_t wamos_script_write_spawn_buf(const char* path, const char* args,
                                             uint32_t* out_args_len, int32_t* out_bid) {
+    /* The process manager takes at most 255 bytes of arguments. */
+    char list[255];
+    int32_t list_len = wasmos_args_from_text(args, list, sizeof(list));
     uint32_t path_len = path ? (uint32_t)strlen(path) : 0u;
-    uint32_t args_len = args ? (uint32_t)strlen(args) : 0u;
+    uint32_t args_len = list_len > 0 ? (uint32_t)list_len : 0u;
     int32_t buf_size = wasmos_xfer_buffer_size();
     uint32_t write_off = path_len + 1u;
     int32_t bid = -1;
@@ -53,7 +59,8 @@ static int32_t wamos_script_write_spawn_buf(const char* path, const char* args,
     if (out_bid) {
         *out_bid = -1;
     }
-    if (path_len == 0u || path_len > 0xFFFu || buf_size <= 0 || path_len >= (uint32_t)buf_size) {
+    if (list_len < 0 || path_len == 0u || path_len > 0xFFFu || buf_size <= 0 ||
+        path_len >= (uint32_t)buf_size) {
         return -1;
     }
     if (args_len > 0u &&
@@ -69,7 +76,7 @@ static int32_t wamos_script_write_spawn_buf(const char* path, const char* args,
         return -1;
     }
     if (args_len > 0u &&
-        wasmos_xfer_buffer_write(bid, args, (int32_t)args_len, (int32_t)write_off) != 0) {
+        wasmos_xfer_buffer_write(bid, list, (int32_t)args_len, (int32_t)write_off) != 0) {
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
@@ -206,9 +213,9 @@ static int wamos_script_on_export(void* user, const char* name, const char* valu
     return 0;
 }
 
-/* Executor entry point.  argc/argv are ignored: the guest script path is the
- * single startup argument delivered through the spawn-info buffer, and the proc
- * endpoint is startup argument 0.  A path longer than 127 bytes is truncated.
+/* Executor entry point.  The guest script path is argv[1], the one argument
+ * the broker's plan gives, and the proc endpoint is startup argument 0.  A
+ * path longer than 127 bytes is truncated.
  *
  * Runs the script to completion synchronously and returns the process exit
  * status: WAMOS_SCRIPT_OK (0) on success, or one of the negative
@@ -224,13 +231,13 @@ int main(int argc, char** argv) {
     wasmos_script_state_t state;
     wasmos_script_ops_t ops = {0};
 
-    (void)argc;
-    (void)argv;
-
-    /* The guest script path is this process's argv, delivered in the spawn-info
-     * buffer. wasmos_startup_args copies it out of libc's cached copy, so it is
-     * safe against the FS transfer buffer being reused later by fopen. */
-    (void)wasmos_startup_args(script_path, (uint32_t)sizeof(script_path));
+    /* The guest script path is this process's one argument (argv[1]), spaces
+     * and all. It is copied out of argv, so it is safe against the FS transfer
+     * buffer being reused later by fopen. */
+    script_path[0] = '\0';
+    if (argc >= 2) {
+        str_copy(script_path, sizeof(script_path), argv[1]);
+    }
     if (script_path[0] == '\0') {
         puts("[wamos-script] no script path");
         return WAMOS_SCRIPT_ERR_NO_PATH;

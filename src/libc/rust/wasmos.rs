@@ -148,7 +148,7 @@ static mut G_SPAWN_INFO: SpawnInfo = SpawnInfo {
     args_len: 0,
 };
 
-const CLI_ARGS_BUF_LEN: usize = 128;
+const CLI_ARGS_BUF_LEN: usize = 256;
 const CLI_ARGS_MAX: usize = 16;
 static mut G_CLI_ARGS_RAW: [u8; CLI_ARGS_BUF_LEN] = [0; CLI_ARGS_BUF_LEN];
 /// (offset, length) into `G_CLI_ARGS_RAW` per parsed argument.
@@ -175,11 +175,12 @@ fn load_spawn_info() {
     }
 }
 
-/// Reads the argv blob that follows the header and splits it into spans.
+/// Reads the argument list that follows the header and splits it into spans.
 ///
-/// Splitting is a plain split on spaces and tabs with no quoting, matching the
-/// Zig port. At most `CLI_ARGS_MAX` arguments and `CLI_ARGS_BUF_LEN - 1` bytes
-/// survive; the rest are dropped rather than reported.
+/// The list holds each argument followed by a NUL, so an argument is every
+/// byte up to its NUL, spaces included (matching the Zig and C ports). At most
+/// `CLI_ARGS_MAX` arguments and `CLI_ARGS_BUF_LEN` bytes survive; an argument
+/// cut by that bound (no NUL in what was read) is dropped whole.
 fn parse_cli_args() {
     unsafe {
         G_CLI_ARGC = 0;
@@ -191,33 +192,23 @@ fn parse_cli_args() {
             return;
         }
         let mut n = G_SPAWN_INFO.args_len as usize;
-        if n > CLI_ARGS_BUF_LEN - 1 {
-            n = CLI_ARGS_BUF_LEN - 1;
+        if n > CLI_ARGS_BUF_LEN {
+            n = CLI_ARGS_BUF_LEN;
         }
         let raw = core::ptr::addr_of_mut!(G_CLI_ARGS_RAW) as usize as i32;
         if xfer_buffer_read(bid, raw, n as i32, G_SPAWN_INFO.args_off as i32) != 0 {
             return;
         }
-        G_CLI_ARGS_RAW[n] = 0;
 
+        let mut start = 0usize;
         let mut pos = 0usize;
         while pos < n && G_CLI_ARGC < CLI_ARGS_MAX {
-            while pos < n && (G_CLI_ARGS_RAW[pos] == b' ' || G_CLI_ARGS_RAW[pos] == b'\t') {
-                pos += 1;
+            if G_CLI_ARGS_RAW[pos] == 0 {
+                G_CLI_ARG_SPANS[G_CLI_ARGC] = (start, pos - start);
+                G_CLI_ARGC += 1;
+                start = pos + 1;
             }
-            if pos >= n || G_CLI_ARGS_RAW[pos] == 0 {
-                break;
-            }
-            let start = pos;
-            while pos < n
-                && G_CLI_ARGS_RAW[pos] != 0
-                && G_CLI_ARGS_RAW[pos] != b' '
-                && G_CLI_ARGS_RAW[pos] != b'\t'
-            {
-                pos += 1;
-            }
-            G_CLI_ARG_SPANS[G_CLI_ARGC] = (start, pos - start);
-            G_CLI_ARGC += 1;
+            pos += 1;
         }
     }
 }

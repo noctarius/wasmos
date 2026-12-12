@@ -1,9 +1,9 @@
 /* test_libc_startup_argv.c - argv construction from the spawn-info args blob.
  *
- * The startup contract hands a process ONE NUL-terminated argument string, not an
- * argv array (see wasmos_spawn_info.h), so every utility that wanted tokens
- * tokenized the string itself. wasmos_startup_argv is the shared tokenizer, and
- * crt1 builds main()'s argc/argv from it.
+ * The startup contract hands a process its arguments as a LIST: each argument
+ * followed by a NUL, args_len counting every byte (see wasmos_spawn_info.h).
+ * wasmos_startup_argv splits it, and crt1 builds main()'s argc/argv from it;
+ * nothing in the child splits at whitespace, so an argument may hold spaces.
  *
  * What is pinned here is the part callers cannot see when it goes wrong: argv[0]
  * is reserved for the program name so that argv[1] is the FIRST ARGUMENT, as in
@@ -36,11 +36,11 @@ static uint8_t g_stub_buf[STUB_BUF_CAP];
 static uint32_t g_stub_len;
 static int32_t g_stub_buffer_id = 1;
 
-/* Build a spawn-info blob whose args blob is `args`, and reset the accessors'
+/* Build a spawn-info blob whose args blob is the `args_len` bytes at `args`
+ * (an argument list: each argument NUL-terminated), and reset the accessors'
  * one-shot cache so the next read observes it. */
-static void stub_set_args(const char* args) {
+static void stub_set_args_bytes(const char* args, size_t args_len) {
     wasmos_spawn_info_t hdr;
-    size_t args_len = strlen(args);
 
     memset(&hdr, 0, sizeof(hdr));
     hdr.magic = WASMOS_SPAWN_INFO_MAGIC;
@@ -49,7 +49,7 @@ static void stub_set_args(const char* args) {
     hdr.args_off = (uint32_t)sizeof(hdr);
     hdr.args_len = (uint32_t)args_len;
 
-    /* The blob is header + args + NUL. A case that outgrows the buffer must stop
+    /* The blob is header + args + a NUL past them. A case that outgrows the buffer must stop
      * here rather than scribble past it: an overflow inside the stub would corrupt
      * whatever the harness put next in BSS and surface as a failure in an unrelated
      * case, which is a far worse thing to debug than a loud stop. */
@@ -61,11 +61,14 @@ static void stub_set_args(const char* args) {
 
     memset(g_stub_buf, 0, sizeof(g_stub_buf));
     memcpy(g_stub_buf, &hdr, sizeof(hdr));
-    memcpy(g_stub_buf + sizeof(hdr), args, args_len + 1u);
+    memcpy(g_stub_buf + sizeof(hdr), args, args_len);
     g_stub_len = (uint32_t)(sizeof(hdr) + args_len + 1u);
 
     wasmos_startup_reset_for_test();
 }
+
+/* An argument list written as a string literal with its NULs: ARGS("a\0b\0"). */
+#define ARGS(lit) stub_set_args_bytes((lit), sizeof(lit) - 1u)
 
 int32_t wasmos_spawn_info_buffer(void) {
     return g_stub_buffer_id;
@@ -82,18 +85,18 @@ int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32
     return 0;
 }
 
-/* --- the tokenizer ------------------------------------------------------- */
+/* --- argv ------------------------------------------------------------------ */
 
 /* argv[0] is the program-name slot and argv[1] is the first argument. The
- * command name is not in the args blob (the CLI passes only what followed it),
- * so the slot is an empty string rather than a name -- but it is still a slot,
- * because shifting arguments down by one is the failure this pins. */
+ * command name is not in the args blob, so the slot is an empty string rather
+ * than a name -- but it is still a slot, because shifting arguments down by one
+ * is the failure this pins. */
 static int test_argv_reserves_slot_zero(void) {
     char buf[64];
     char* argv[8];
     int argc;
 
-    stub_set_args("alpha beta");
+    ARGS("alpha\0beta\0");
     argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
     if (argc != 3) {
         return __LINE__;
@@ -110,14 +113,53 @@ static int test_argv_reserves_slot_zero(void) {
     return 0;
 }
 
-/* An empty argument string still yields a usable argv: argc 1, argv[0] the
- * program slot, argv[1] the NULL terminator. */
+/* Regression: #537 -- the child split its argument text at whitespace, so a
+ * path with a space (explorer starting the media player with
+ * "/user/My Music/song.ogg") arrived as two arguments, neither of them a
+ * file. An argument is everything up to its NUL. */
+static int test_argv_keeps_spaces_inside_an_argument(void) {
+    char buf[64];
+    char* argv[8];
+    int argc;
+
+    ARGS("/user/My Music/a.ogg\0--start\0 500\t\0");
+    argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
+    if (argc != 4) {
+        return __LINE__;
+    }
+    if (strcmp(argv[1], "/user/My Music/a.ogg") != 0 || strcmp(argv[2], "--start") != 0 ||
+        strcmp(argv[3], " 500\t") != 0 || argv[4] != NULL) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* An empty argument ("" on a command line) is an argument: a list can carry
+ * one, and dropping it would shift every argument after it. */
+static int test_argv_keeps_an_empty_argument(void) {
+    char buf[64];
+    char* argv[8];
+    int argc;
+
+    ARGS("a\0\0b\0");
+    argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
+    if (argc != 4) {
+        return __LINE__;
+    }
+    if (strcmp(argv[1], "a") != 0 || argv[2][0] != '\0' || strcmp(argv[3], "b") != 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* No arguments still yields a usable argv: argc 1, argv[0] the program slot,
+ * argv[1] the NULL terminator. */
 static int test_argv_no_arguments(void) {
     char buf[64];
     char* argv[4];
     int argc;
 
-    stub_set_args("");
+    ARGS("");
     argc = wasmos_startup_argv(buf, sizeof(buf), argv, 4);
     if (argc != 1) {
         return __LINE__;
@@ -128,27 +170,8 @@ static int test_argv_no_arguments(void) {
     return 0;
 }
 
-/* Runs of spaces and tabs separate tokens and never produce an empty one, and
- * leading and trailing whitespace is not a token of its own. */
-static int test_argv_collapses_whitespace(void) {
-    char buf[64];
-    char* argv[8];
-    int argc;
-
-    stub_set_args("  one\t\t two   three \t ");
-    argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
-    if (argc != 4) {
-        return __LINE__;
-    }
-    if (strcmp(argv[1], "one") != 0 || strcmp(argv[2], "two") != 0 ||
-        strcmp(argv[3], "three") != 0) {
-        return __LINE__;
-    }
-    return 0;
-}
-
 /* argv_max bounds the array including both the program slot and the NULL
- * terminator, so a longer command line is truncated rather than written past the
+ * terminator, so a longer list is truncated rather than written past the
  * caller's array. */
 static int test_argv_respects_argv_max(void) {
     char buf[64];
@@ -156,7 +179,7 @@ static int test_argv_respects_argv_max(void) {
     int argc;
 
     argv[3] = (char*)0x1;
-    stub_set_args("a b c d e");
+    ARGS("a\0b\0c\0d\0e\0");
     argc = wasmos_startup_argv(buf, sizeof(buf), argv, 4);
     if (argc != 3) {
         return __LINE__;
@@ -170,14 +193,14 @@ static int test_argv_respects_argv_max(void) {
     return 0;
 }
 
-/* The token buffer is a hard bound too, and no token may run off the end of it. */
+/* The buffer is a hard bound too, and no argument may run off the end of it. */
 static int test_argv_respects_buffer_cap(void) {
     char buf[8];
     char* argv[8];
     int argc;
     int i;
 
-    stub_set_args("aaa bbb ccc ddd");
+    ARGS("aaa\0bbb\0ccc\0ddd\0");
     argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
     if (argc < 1) {
         return __LINE__;
@@ -194,15 +217,14 @@ static int test_argv_respects_buffer_cap(void) {
 }
 
 /* An argument the buffer cannot hold whole is dropped, not handed over as a
- * fragment. "aaa bbbbbb" into 8 bytes copies "aaa bbb", and passing a program a
- * silently shortened argument -- a path, a hostname, a number -- is worse than
- * passing it one fewer argument, because nothing downstream can detect it. */
+ * fragment: a silently shortened path, hostname or number is worse than one
+ * fewer argument, because nothing downstream can detect it. */
 static int test_argv_drops_a_cut_argument(void) {
     char buf[8];
     char* argv[8];
     int argc;
 
-    stub_set_args("aaa bbbbbb");
+    ARGS("aaa\0bbbbbb\0");
     argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
     if (argc != 2) {
         return __LINE__;
@@ -213,20 +235,64 @@ static int test_argv_drops_a_cut_argument(void) {
     return 0;
 }
 
-/* The complement: a token that ends exactly at the cut is complete and is kept.
- * "aaa bbb ccc" into 8 bytes copies "aaa bbb", and the source byte that follows
- * is a space, so bbb was not cut. */
+/* The complement: an argument whose NUL is the buffer's last byte is whole. */
 static int test_argv_keeps_an_exactly_fitting_argument(void) {
     char buf[8];
     char* argv[8];
     int argc;
 
-    stub_set_args("aaa bbb ccc");
+    ARGS("aaa\0bbb\0ccc\0");
     argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
     if (argc != 3) {
         return __LINE__;
     }
     if (strcmp(argv[1], "aaa") != 0 || strcmp(argv[2], "bbb") != 0 || argv[3] != NULL) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A list whose last argument has no NUL was cut on its way here: that
+ * argument is a fragment and is dropped. */
+static int test_argv_drops_an_unterminated_last_argument(void) {
+    char buf[64];
+    char* argv[8];
+    int argc;
+
+    ARGS("one\0tw");
+    argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
+    if (argc != 2 || strcmp(argv[1], "one") != 0 || argv[2] != NULL) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* The list is cut in two independent places -- the load's 255-byte cap into
+ * libc's own buffer, and the caller's buf_cap -- and drop-whole has to hold
+ * for both. Here the caller's buffer is generous and the LOAD cuts: 261 bytes
+ * of arguments, so the second arrives without its NUL and is dropped. */
+static int test_argv_drops_an_argument_cut_by_the_load_cap(void) {
+    char args[300];
+    char buf[300];
+    char* argv[8];
+    int argc;
+    int i;
+
+    for (i = 0; i < 100; ++i) {
+        args[i] = 'a';
+    }
+    args[100] = '\0';
+    for (i = 101; i < 260; ++i) {
+        args[i] = 'b';
+    }
+    args[260] = '\0';
+
+    stub_set_args_bytes(args, 261u);
+    argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
+    if (argc != 2) {
+        return __LINE__;
+    }
+    if (strlen(argv[1]) != 100u || argv[1][0] != 'a' || argv[2] != NULL) {
         return __LINE__;
     }
     return 0;
@@ -238,7 +304,7 @@ static int test_argv_rejects_unusable_arrays(void) {
     char buf[64];
     char* argv[4];
 
-    stub_set_args("x y");
+    ARGS("x\0y\0");
     if (wasmos_startup_argv(NULL, sizeof(buf), argv, 4) != 0) {
         return __LINE__;
     }
@@ -254,55 +320,39 @@ static int test_argv_rejects_unusable_arrays(void) {
     return 0;
 }
 
-/* wasmos_startup_args stays byte-for-byte what it was: the tokenizer must not
- * consume or rewrite the blob the existing utilities read. */
-static int test_args_string_still_intact(void) {
+/* --- the joined text ------------------------------------------------------ */
+
+/* wasmos_startup_args gives the arguments joined by one space: the text the
+ * key=value scanners of drivers and services read ("pci=... irq=..."). Building
+ * argv beforehand neither consumes nor rewrites it. */
+static int test_args_text_joins_the_arguments(void) {
     char buf[64];
     char* argv[8];
     char raw[64];
 
-    stub_set_args("one two");
+    ARGS("one\0two\0three\0");
     (void)wasmos_startup_argv(buf, sizeof(buf), argv, 8);
-    if (wasmos_startup_args(raw, sizeof(raw)) != 7u) {
+    if (wasmos_startup_args(raw, sizeof(raw)) != 13u) {
         return __LINE__;
     }
-    if (strcmp(raw, "one two") != 0) {
+    if (strcmp(raw, "one two three") != 0) {
         return __LINE__;
     }
     return 0;
 }
 
-/* The argument string is cut in two independent places -- the load's 255-byte cap
- * into libc's own buffer, and the caller's buf_cap -- and drop-whole has to hold
- * for both. Here the caller's buffer is generous and the LOAD is what cuts: 260
- * bytes of arguments, so the last token arrives as a fragment and must be
- * dropped. Getting this wrong is invisible in the buf_cap tests above, because
- * there the two caps coincide.
- *
- * The blob is "aaa.. bbb.." with the second token running past the cap, so the
- * surviving argv is the first token alone. */
-static int test_argv_drops_a_token_cut_by_the_load_cap(void) {
-    char args[300];
-    char buf[300];
-    char* argv[8];
-    int argc;
-    int i;
+/* A cut last argument is not part of the text either, and the caller's cap
+ * bounds what is written, its NUL included. */
+static int test_args_text_respects_its_bounds(void) {
+    char wide[64];
+    char raw[6];
 
-    for (i = 0; i < 100; ++i) {
-        args[i] = 'a';
-    }
-    args[100] = ' ';
-    for (i = 101; i < 260; ++i) {
-        args[i] = 'b';
-    }
-    args[260] = '\0';
-
-    stub_set_args(args);
-    argc = wasmos_startup_argv(buf, sizeof(buf), argv, 8);
-    if (argc != 2) {
+    ARGS("one\0tw");
+    if (wasmos_startup_args(wide, sizeof(wide)) != 3u || strcmp(wide, "one") != 0) {
         return __LINE__;
     }
-    if (strlen(argv[1]) != 100u || argv[1][0] != 'a' || argv[2] != NULL) {
+    ARGS("one\0two\0");
+    if (wasmos_startup_args(raw, sizeof(raw)) != 5u || strcmp(raw, "one t") != 0) {
         return __LINE__;
     }
     return 0;
@@ -310,15 +360,18 @@ static int test_argv_drops_a_token_cut_by_the_load_cap(void) {
 
 static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_argv_reserves_slot_zero),
+    WASMOS_TEST_CASE(test_argv_keeps_spaces_inside_an_argument),
+    WASMOS_TEST_CASE(test_argv_keeps_an_empty_argument),
     WASMOS_TEST_CASE(test_argv_no_arguments),
-    WASMOS_TEST_CASE(test_argv_collapses_whitespace),
     WASMOS_TEST_CASE(test_argv_respects_argv_max),
     WASMOS_TEST_CASE(test_argv_respects_buffer_cap),
     WASMOS_TEST_CASE(test_argv_drops_a_cut_argument),
     WASMOS_TEST_CASE(test_argv_keeps_an_exactly_fitting_argument),
-    WASMOS_TEST_CASE(test_argv_drops_a_token_cut_by_the_load_cap),
+    WASMOS_TEST_CASE(test_argv_drops_an_unterminated_last_argument),
+    WASMOS_TEST_CASE(test_argv_drops_an_argument_cut_by_the_load_cap),
     WASMOS_TEST_CASE(test_argv_rejects_unusable_arrays),
-    WASMOS_TEST_CASE(test_args_string_still_intact),
+    WASMOS_TEST_CASE(test_args_text_joins_the_arguments),
+    WASMOS_TEST_CASE(test_args_text_respects_its_bounds),
 };
 
 int main(void) {

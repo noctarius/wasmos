@@ -20,16 +20,22 @@ int32_t wasmos_startup_tty(void);
 uint32_t wasmos_startup_module_count(void);
 uint32_t wasmos_startup_module_index(void);
 
-/* Copy the NUL-terminated argv blob into dst (cap includes the NUL). Returns the
- * number of bytes written excluding the NUL. The blob is captured once at first
- * access and truncated to 255 bytes there (WASMOS_STARTUP_ARGS_MAX in
- * spawn_info.c), so a longer command line is cut short for every caller. */
+/* The arguments as text: each argument followed by one space, the last by
+ * the text's NUL -- what a key=value scanner reads ("pci=00:04.0 irq=0b").
+ * An argument that holds a space is NOT recoverable from it; take argv
+ * (wasmos_startup_argv) for anything a person names, such as a path.
+ * TODO(#545): utilities and drivers that re-split this text still break an
+ * argument holding a space. dst
+ * receives at most cap bytes, its NUL included; returns the length written.
+ * The list is captured once at first access and cut at 256 bytes there
+ * (WASMOS_STARTUP_ARGS_MAX in spawn_info.c), dropping an argument it cuts. */
 uint32_t wasmos_startup_args(char* dst, uint32_t cap);
 
-/* Split the argument string into an argv array and return argc (>= 1), or 0 when
- * the arguments are unusable (NULL buf/argv, buf_cap 0, or argv_max below 2).
- * `buf` receives the tokens NUL-separated in place and must outlive argv;
- * argv_max counts argv[0] and the NULL terminator.
+/* The argument list as an argv array; returns argc (>= 1), or 0 when the
+ * arguments are unusable (NULL buf/argv, buf_cap 0, or argv_max below 2).
+ * Each argument is what its spawner passed, spaces included. `buf` receives
+ * the list and must outlive argv; argv_max counts argv[0] and the NULL
+ * terminator.
  *
  * argv[0] is an EMPTY program-name slot -- the contract carries no name -- so
  * argv[1] is the first argument, as in any C program. An argument that does not

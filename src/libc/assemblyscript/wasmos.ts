@@ -199,7 +199,7 @@ export namespace startup {
         return g_spawnModuleIndex;
     }
     /**
-     * The spawn-time arguments, split on spaces: the same argv an app entered
+     * The spawn-time arguments, as their spawner passed them: the same argv an app entered
      * through runMain receives, for a service or driver entered through
      * `initialize`. Empty when the spawn carried none.
      */
@@ -275,30 +275,30 @@ export class Mutex {
 }
 
 function readSpawnArgs(): Array<string> {
-    // Argv is the args blob in the spawn-info buffer (loaded by loadSpawnInfo).
+    // The argument list in the spawn-info buffer (loaded by loadSpawnInfo):
+    // each argument followed by a NUL, spaces included in an argument. At most
+    // 256 bytes are read; an argument cut there (no NUL) is dropped whole.
+    const result = new Array<string>();
     if (!g_spawnValid || g_spawnArgsLen == 0) {
-        return new Array<string>();
+        return result;
     }
     const bid = spawn_info_buffer();
     if (bid <= 0) {
-        return new Array<string>();
+        return result;
     }
     let n: i32 = <i32>g_spawnArgsLen;
-    if (n > 127) n = 127;
-    const buf = new Uint8Array(n + 1);
+    if (n > 256) n = 256;
+    const buf = new Uint8Array(n);
     if (xfer_buffer_read(bid, buf.dataStart as i32, n, <i32>g_spawnArgsOff) != 0) {
-        return new Array<string>();
+        return result;
     }
-    if (n == 0) {
-        return new Array<string>();
-    }
-    const raw = String.UTF8.decodeUnsafe(buf.dataStart, n, false);
-    const parts = raw.split(" ");
-    const result = new Array<string>();
-    for (let i = 0; i < parts.length; i++) {
-        const token = unchecked(parts[i]);
-        if (token.length > 0) {
-            result.push(token);
+    let start: i32 = 0;
+    for (let i: i32 = 0; i < n; i++) {
+        if (unchecked(buf[i]) == 0) {
+            result.push(
+                String.UTF8.decodeUnsafe(buf.dataStart + <usize>start, <usize>(i - start), false),
+            );
+            start = i + 1;
         }
     }
     return result;
@@ -311,8 +311,8 @@ function readSpawnArgs(): Array<string> {
  *
  * The four entry-arg registers are ignored -- the process manager passes zeros
  * in them -- and only `startup.arg(0)` is populated, with the process manager
- * endpoint. Argv is split on spaces with no quoting, and the blob is truncated
- * to 127 bytes. proc_exit does not return, so the trailing return is unreachable
+ * endpoint. Argv is the spawn-info argument list (readSpawnArgs), at most 256
+ * bytes of it. proc_exit does not return, so the trailing return is unreachable
  * in a live process.
  */
 export function runMain(entry: (args: Array<string>) => i32): i32 {

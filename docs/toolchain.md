@@ -62,9 +62,10 @@ with `xfer_buffer_read`. Use the accessors in `wasmos/startup.h`
 (`wasmos_startup_args`, `_proc_endpoint`, `_tty`, `_module_count`,
 `_module_index`).
 
-**Arguments** arrive as **one NUL-terminated string**, not an argv array.
-`wasmos_startup_argv()` tokenizes it and `crt1.o` calls `main(argc, argv)` with the
-result, so plain C works:
+**Arguments** arrive as **a list**: each argument followed by a NUL, exactly as the
+spawner sent it, so an argument may hold spaces. `wasmos_startup_argv()` turns it
+into an argv array and `crt1.o` calls `main(argc, argv)` with the result, so plain C
+works:
 
 ```c
 int main(int argc, char **argv) {           /* argv[1] is the first argument */
@@ -82,9 +83,15 @@ Two properties of that argv are worth knowing:
   silently shortened path or number is a failure nothing downstream can detect,
   while one fewer argument is visible in `argc`.
 
-The Rust, Go and AssemblyScript entry shims pass the tokenized arguments too,
+A command line a person types is split into that list once, by the shell
+(`wasmos/args.h`: spaces separate arguments, `"..."` and `'...'` quote, `\`
+escapes), so `play "/user/My Music/a.ogg"` reaches `play` as one argument.
+`wasmos_startup_args()` gives the arguments joined by spaces, for `key=value`
+scanners; it cannot tell a space inside an argument from one between two.
+
+The Rust, Go and AssemblyScript entry shims pass the arguments too,
 with the first argument at index 0 rather than at index 1 as in C. The Zig shim
-tokenizes them before calling `main` and exposes them through `cliArgs()`
+splits the list before calling `main` and exposes them through `cliArgs()`
 (`src/libc/zig/wasmos.zig`), but `main` itself takes no parameters. Passing them
 to `main` and aligning the indices is tracked in #208.
 

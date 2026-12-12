@@ -1,5 +1,6 @@
 /* cli.c - interactive shell service; dispatches IPC via a phase state machine
  * and routes console output to the VT service or serial depending on TTY focus */
+#include "wasmos/args.h"
 #include <stdint.h>
 #include "ctype.h"
 #include "cli_ls_order.h"
@@ -1401,31 +1402,55 @@ static void cli_report_unresolved(const char* cmd_name, int32_t reason) {
     }
 }
 
+/* Room for a command line as an argument list: the process manager takes at
+ * most 255 bytes of arguments, and the command word is in the list too. */
+#define CLI_ARG_LIST_MAX 352u
+
+/* A command line split the way the spawned process receives it: `list` holds
+ * the line as an argument list (wasmos/args.h -- quotes and escapes honoured),
+ * its first argument the command; *out_args and *out_args_len are the rest,
+ * the list the process gets. Returns 0, or a packed WASMOS_ERR_ARGS_* code
+ * after telling the user why the line cannot run; an empty line is
+ * WASMOS_INVAL. */
+static int32_t cli_split_command(const char* line, char* list, uint32_t cap, const char** out_args,
+                                 uint32_t* out_args_len) {
+    int32_t n = wasmos_args_from_text(line, list, cap);
+    uint32_t cmd_len;
+    if (n == WASMOS_ERR_ARGS_UNTERMINATED_QUOTE) {
+        console_write("a quote is not closed\n");
+        return n;
+    }
+    if (n < 0) {
+        console_write("the arguments are too long\n");
+        return n;
+    }
+    if (n == 0) {
+        return WASMOS_INVAL;
+    }
+    cmd_len = (uint32_t)wasmos_sys_strlen(list);
+    *out_args = &list[cmd_len + 1u];
+    *out_args_len = (uint32_t)n - (cmd_len + 1u);
+    return 0;
+}
+
 static int cli_spawn_exec_path(const char* input, int32_t* out_pid) {
     char resolved[96];
+    char list[CLI_ARG_LIST_MAX];
     uint32_t path_len = 0;
     const char* args = 0;
     uint32_t args_len = 0;
     uint32_t write_off = 0;
     int32_t fs_buf_size = 0;
     int32_t bid = -1;
-    uint32_t i = 0;
     if (!input || !out_pid) {
         return -1;
     }
     *out_pid = -1;
-    if (cli_resolve_exec_path(input, resolved, sizeof(resolved), NULL) != 0) {
+    if (cli_split_command(input, list, sizeof(list), &args, &args_len) != 0) {
         return -1;
     }
-    while (input[i] == ' ' || input[i] == '\t') {
-        i++;
-    }
-    while (input[i] && input[i] != ' ' && input[i] != '\t') {
-        i++;
-    }
-    if (input[i] == ' ' || input[i] == '\t') {
-        args = &input[i + 1u];
-        args_len = (uint32_t)wasmos_sys_strlen(args);
+    if (cli_resolve_exec_path(list, resolved, sizeof(resolved), NULL) != 0) {
+        return -1;
     }
     path_len = (uint32_t)wasmos_sys_strlen(resolved);
     fs_buf_size = wasmos_xfer_buffer_size();
@@ -1442,7 +1467,7 @@ static int cli_spawn_exec_path(const char* input, int32_t* out_pid) {
      * PROC_IPC_SPAWN_PATH arg1 packs both the buffer and the path length as
      * (buffer_id << 12) | (path_len & 0xFFF) -- see pm_handle_spawn_path -- which
      * is why path_len is bounded to 0xFFF above.  The path sits at offset 0 and
-     * the raw argument text at offset path_len + 1. */
+     * the argument list at offset path_len + 1. */
     bid = wasmos_xfer_buffer_acquire((int32_t)(write_off + args_len + 1u));
     if (bid < 0) {
         return -1;
@@ -2001,42 +2026,20 @@ static int cli_handle_line(void) {
     if (g_line_len > 6 && line_starts_with_ci("spawn ")) {
         const char* spawn_input = &g_line[6];
         char resolved[96];
+        char list[CLI_ARG_LIST_MAX];
         uint32_t path_len = 0;
         const char* args = 0;
         uint32_t args_len = 0;
         uint32_t write_off = 0;
         int32_t fs_buf_size = 0;
         int32_t resolve_reason = 0;
-        uint32_t i = 0;
-        char cmd_name[96];
-        uint32_t name_len = 0;
-        while (spawn_input[name_len] != '\0' && spawn_input[name_len] != ' ' &&
-               spawn_input[name_len] != '\t') {
-            name_len++;
-        }
-        if (name_len == 0) {
+        if (cli_split_command(spawn_input, list, sizeof(list), &args, &args_len) != 0) {
             return 0;
         }
-        if (name_len >= sizeof(cmd_name)) {
-            name_len = (uint32_t)(sizeof(cmd_name) - 1);
-        }
-        for (uint32_t j = 0; j < name_len; ++j) {
-            cmd_name[j] = spawn_input[j];
-        }
-        cmd_name[name_len] = '\0';
-        if (cli_resolve_exec_path(cmd_name, resolved, sizeof(resolved), &resolve_reason) != 0) {
-            cli_report_unresolved(cmd_name, resolve_reason);
+        /* list starts with the command word. */
+        if (cli_resolve_exec_path(list, resolved, sizeof(resolved), &resolve_reason) != 0) {
+            cli_report_unresolved(list, resolve_reason);
             return 0;
-        }
-        while (spawn_input[i] == ' ' || spawn_input[i] == '\t') {
-            i++;
-        }
-        while (spawn_input[i] && spawn_input[i] != ' ' && spawn_input[i] != '\t') {
-            i++;
-        }
-        if (spawn_input[i] == ' ' || spawn_input[i] == '\t') {
-            args = &spawn_input[i + 1u];
-            args_len = (uint32_t)wasmos_sys_strlen(args);
         }
         path_len = (uint32_t)wasmos_sys_strlen(resolved);
         fs_buf_size = wasmos_xfer_buffer_size();
@@ -2079,22 +2082,7 @@ static int cli_handle_line(void) {
         return 1;
     }
 
-    uint32_t name_len = 0;
-    while (g_line[name_len] != '\0' && g_line[name_len] != ' ' && g_line[name_len] != '\t') {
-        name_len++;
-    }
-    if (name_len == 0) {
-        return 0;
-    }
-    char cmd_name[96];
-    if (name_len >= sizeof(cmd_name)) {
-        name_len = (uint32_t)(sizeof(cmd_name) - 1);
-    }
-    for (uint32_t i = 0; i < name_len; ++i) {
-        cmd_name[i] = g_line[i];
-    }
-    cmd_name[name_len] = '\0';
-
+    char list[CLI_ARG_LIST_MAX];
     char resolved[96];
     uint32_t path_len = 0;
     const char* args = 0;
@@ -2102,20 +2090,13 @@ static int cli_handle_line(void) {
     uint32_t write_off = 0;
     int32_t fs_buf_size = 0;
     int32_t resolve_reason = 0;
-    uint32_t i = 0;
-    if (cli_resolve_exec_path(cmd_name, resolved, sizeof(resolved), &resolve_reason) != 0) {
-        cli_report_unresolved(cmd_name, resolve_reason);
+    if (cli_split_command(g_line, list, sizeof(list), &args, &args_len) != 0) {
         return 0;
     }
-    while (g_line[i] == ' ' || g_line[i] == '\t') {
-        i++;
-    }
-    while (g_line[i] && g_line[i] != ' ' && g_line[i] != '\t') {
-        i++;
-    }
-    if (g_line[i] == ' ' || g_line[i] == '\t') {
-        args = &g_line[i + 1u];
-        args_len = (uint32_t)wasmos_sys_strlen(args);
+    /* list starts with the command word. */
+    if (cli_resolve_exec_path(list, resolved, sizeof(resolved), &resolve_reason) != 0) {
+        cli_report_unresolved(list, resolve_reason);
+        return 0;
     }
     path_len = (uint32_t)wasmos_sys_strlen(resolved);
     fs_buf_size = wasmos_xfer_buffer_size();

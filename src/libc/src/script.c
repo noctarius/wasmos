@@ -839,6 +839,9 @@ static int script_exec_line(wasmos_script_runner_t* runner, wasmos_script_state_
         while (*args_raw == ' ' || *args_raw == '\t') {
             args_raw++;
         }
+        /* TODO(#548): the arguments are expanded as text and the hook then
+         * splits that text (wasmos_args_from_text), so a value holding a space
+         * or a quote is re-read as command-line text. */
         char expanded_args[WASMOS_SCRIPT_LINE_MAX];
         expanded_args[0] = '\0';
         if (args_raw[0] != '\0') {

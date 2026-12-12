@@ -111,14 +111,17 @@ static uint32_t list(sv_table_t* t, wasmos_supervisor_unit_record_t* out, uint32
 
 static void test_a_spec_parses_into_its_policy(void) {
     sv_unit_t u = parse_ok("cli@tty1 /boot/system/services/cli.wap restart=always "
-                           "class=required tty=1 -- -x  two words  ",
+                           "class=required tty=1 -- -x  \"/user/My Music\" two  ",
                            100);
     CHECK(strcmp(u.name, "cli@tty1") == 0, "name");
     CHECK(strcmp(u.path, "/boot/system/services/cli.wap") == 0, "path");
     CHECK(u.restart == SV_RESTART_ALWAYS, "restart");
     CHECK(u.cls == SV_CLASS_REQUIRED, "class");
     CHECK(u.tty == 2u, "tty is slot + 1");
-    CHECK(strcmp(u.args, "-x  two words") == 0, "args keep inner spaces, lose the trailing ones");
+    /* Regression: #537 -- the args were kept as text and split at every space
+     * in the child, so a quoted path with a space reached it in two pieces. */
+    CHECK(u.args_len == 22u && memcmp(u.args, "-x\0/user/My Music\0two\0", 22u) == 0,
+          "the args are the list the unit receives, quotes honoured");
     CHECK(u.state == SV_UNIT_SPAWN_DUE && u.deadline == 100u, "due at once");
     CHECK(u.backoff_ms == k_timing.backoff_min_ms, "backoff starts at the minimum");
 }
@@ -129,10 +132,37 @@ static void test_a_bare_spec_takes_the_defaults(void) {
     CHECK(u.restart == SV_RESTART_ON_FAILURE, "default restart is on-failure");
     CHECK(u.cls == SV_CLASS_OPTIONAL, "default class is optional");
     CHECK(u.tty == 0u, "no tty pin");
-    CHECK(u.args[0] == '\0', "no args");
+    CHECK(u.args_len == 0u, "no args");
     CHECK(u.probe_s == 0u && sv_unit_probe_interval(&u, &k_timing) == k_timing.probe_interval_ms,
           "the default probe period");
     CHECK(u.probe_ep == SV_PROBE_NONE, "not probed before a READY names an endpoint");
+}
+
+/* The unit's list must fit what a watched spawn carries
+ * (SPAWN_WATCH_ARGS_MAX bytes, NULs included).
+ * Regression: #537 (review) -- a list of exactly 256 bytes was admitted, and
+ * every spawn of the unit was then refused BAD_DESC by the process manager,
+ * restarting it forever instead of refusing the spec at submit. */
+static void test_args_that_a_spawn_cannot_carry_are_refused(void) {
+    char spec[400];
+    sv_unit_t u;
+    /* "name /p -- " then n one-byte arguments: n * 2 bytes as a list. */
+    for (uint32_t list_len = SPAWN_WATCH_ARGS_MAX - 1u; list_len <= SPAWN_WATCH_ARGS_MAX + 1u;
+         list_len += 2u) {
+        uint32_t pos = (uint32_t)snprintf(spec, sizeof(spec), "name /p --");
+        uint32_t args = list_len / 2u;
+        for (uint32_t i = 0; i < args; ++i) {
+            spec[pos++] = ' ';
+            spec[pos++] = 'a';
+        }
+        spec[pos] = '\0';
+        int32_t rc = sv_spec_parse(spec, &k_timing, 0, &u);
+        if (args * 2u <= SPAWN_WATCH_ARGS_MAX) {
+            CHECK(rc == 0 && u.args_len == args * 2u, "a list a spawn carries is admitted");
+        } else {
+            CHECK(rc == WASMOS_ERR_SUPERVISOR_BAD_SPEC, "a list a spawn cannot carry is refused");
+        }
+    }
 }
 
 static void test_a_bad_spec_is_refused_untouched(void) {
@@ -157,6 +187,7 @@ static void test_a_bad_spec_is_refused_untouched(void) {
         "name modules:fs-manager",                 /* neither absolute nor the prefix */
         "name module:fs-init -- -x",               /* a module takes no args */
         "name module:fs-init tty=1",               /* nor a tty pin */
+        "name /p -- \"open",                       /* an open quote */
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
         sv_unit_t u;
@@ -1354,6 +1385,7 @@ int main(void) {
     test_a_spec_parses_into_its_policy();
     test_a_bare_spec_takes_the_defaults();
     test_a_bad_spec_is_refused_untouched();
+    test_args_that_a_spawn_cannot_carry_are_refused();
     test_a_path_too_long_is_refused();
     test_the_longest_name_fits();
     test_a_crash_restarts_with_a_doubling_backoff();

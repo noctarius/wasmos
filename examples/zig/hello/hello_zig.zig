@@ -145,6 +145,10 @@ pub fn main() u8 {
     _ = wasmos.stdlib.println("Hello from Zig on WASMOS!", .{}) catch {};
     _ = wasmos.stdlib.println("This is a tiny WASMOS-APP written in Zig.", .{}) catch {};
     _ = wasmos.stdlib.printf("Entry: {s}\n", .{"main"}) catch {};
+    // Each spawn argument, as its spawner passed it (spaces included).
+    for (wasmos.cliArgs()) |arg| {
+        _ = wasmos.stdlib.println("arg: {s}", .{arg}) catch {};
+    }
     _ = coroutine.runAsyncApp(appStart);
     return 0;
 }

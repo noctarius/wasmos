@@ -5,6 +5,7 @@
  * matches them against the rule files, and spawns drivers in dependency order
  * (pci-bus/acpi-bus -> storage bootstrap (ata/fs-fat) -> rule-matched drivers).
  * Exactly one spawn is in flight at a time. */
+#include "wasmos/args.h"
 #include <stdint.h>
 #include "stdio.h"
 #include "string.h"
@@ -967,28 +968,24 @@ static int hw_spawn_driver_path(const char* path) {
     return rc;
 }
 
-/* Spawn a driver from a path with a command-line argument string and no
+/* Spawn a driver from a path with arguments -- `args` is their text, which
+ * becomes the argument list the driver receives (wasmos/args.h) -- and no
  * capability grant (PROC_IPC_SPAWN_PATH_SYNC with args_len), auto-reaped on
  * exit as one-shot enumerators must be. */
 static int hw_spawn_driver_path_args(const char* path, const char* args) {
+    char list[DM_RULE_SPAWN_ARGS_MAX];
+    int32_t list_len = wasmos_args_from_text(args, list, sizeof(list));
     uint32_t path_len = 0;
-    uint32_t args_len = 0;
-    if (!path || path[0] == '\0') {
+    uint32_t args_len;
+    if (!path || path[0] == '\0' || list_len < 0) {
         return -1;
     }
+    args_len = (uint32_t)list_len;
     while (path[path_len]) {
         path_len++;
     }
     if (path_len == 0 || path_len > 95u) {
         return -1;
-    }
-    if (args) {
-        while (args[args_len]) {
-            args_len++;
-        }
-        if (args_len + 1u >= DM_RULE_SPAWN_ARGS_MAX) {
-            return -1;
-        }
     }
     /* Owner-push spawn: PM reads the caller's buffer via ownership. */
     int32_t bid = wasmos_xfer_buffer_acquire((int32_t)(path_len + args_len + 1u));
@@ -997,7 +994,7 @@ static int hw_spawn_driver_path_args(const char* path, const char* args) {
     }
     if (wasmos_xfer_buffer_write(bid, path, (int32_t)path_len, 0) != 0 ||
         (args_len > 0u &&
-         wasmos_xfer_buffer_write(bid, args, (int32_t)args_len, (int32_t)path_len) != 0)) {
+         wasmos_xfer_buffer_write(bid, list, (int32_t)args_len, (int32_t)path_len) != 0)) {
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
@@ -1042,11 +1039,19 @@ static int build_block_fs_spawn_args(const char* canonical_id, const char* mount
         mount[0] == '\0') {
         return -1;
     }
-    n = snprintf(out, out_cap, "id=%s mount=%s", canonical_id, mount);
+    /* The mount path is quoted where it needs to be: the text becomes the
+     * driver's argument list, where `mount=<path>` is one argument. */
+    char mount_arg[DM_RULE_SPAWN_ARGS_MAX];
+    n = snprintf(mount_arg, sizeof(mount_arg), "mount=%s", mount);
+    if (n <= 0 || (uint32_t)n >= sizeof(mount_arg)) {
+        return -1;
+    }
+    n = snprintf(out, out_cap, "id=%s", canonical_id);
     if (n <= 0 || (uint32_t)n >= out_cap) {
         return -1;
     }
-    return n;
+    n = wasmos_args_quote_append(out, out_cap, (uint32_t)n, mount_arg);
+    return n < 0 ? -1 : n;
 }
 
 static int build_pci_spawn_args(const pci_device_record_t* rec, char* out, uint32_t out_cap) {
@@ -3922,14 +3927,18 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
                     /* A boot rule with ENV{MOUNT}: the only thing it has to say is
                      * WHERE the filesystem belongs, which a filesystem with no
                      * backing device cannot work out for itself. */
+                    char mount_arg[DM_RULE_SPAWN_ARGS_MAX];
                     char mount_args[DM_RULE_SPAWN_ARGS_MAX];
-                    mount_args[0] = '\0';
-                    str_copy(mount_args, sizeof(mount_args), "mount=");
+                    mount_arg[0] = '\0';
+                    str_copy(mount_arg, sizeof(mount_arg), "mount=");
                     wasmos_sys_str_append(
-                        mount_args,
-                        sizeof(mount_args),
+                        mount_arg,
+                        sizeof(mount_arg),
                         g_dm.always_spawn_rules[g_dm.active_rule_spawn_index].mount);
-                    rc = hw_spawn_rule_target_args(g_dm.rule_spawn_path, mount_args);
+                    /* One argument, quoted if the path holds a space. */
+                    rc = wasmos_args_quote_append(mount_args, sizeof(mount_args), 0u, mount_arg) < 0
+                             ? -1
+                             : hw_spawn_rule_target_args(g_dm.rule_spawn_path, mount_args);
                 } else {
                     rc = hw_spawn_rule_target(g_dm.rule_spawn_path);
                 }

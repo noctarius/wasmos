@@ -36,6 +36,8 @@ typedef struct {
 typedef struct {
     const char* host_path;
     uint32_t host_path_len;
+    /* The host's argument list (each argument NUL-terminated, host_args_len
+     * bytes), NULL when empty. */
     const char* host_args;
     uint32_t host_args_len;
     uint32_t plan_flags;

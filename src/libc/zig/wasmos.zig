@@ -151,7 +151,7 @@ var g_ipc_reply_endpoint: i32 = -1;
 var g_ipc_request_id: i32 = 1;
 var g_startup_args = [4]i32{ 0, 0, 0, 0 };
 
-const CLI_ARGS_BUF_LEN = 128;
+const CLI_ARGS_BUF_LEN = 256;
 const CLI_ARGS_MAX = 16;
 var g_cli_args_raw: [CLI_ARGS_BUF_LEN]u8 = [_]u8{0} ** CLI_ARGS_BUF_LEN;
 var g_cli_arg_slices: [CLI_ARGS_MAX][]const u8 = undefined;
@@ -159,46 +159,43 @@ var g_cli_argc: usize = 0;
 
 fn parseCliArgs() void {
     g_cli_argc = 0;
-    // Argv is the args blob in the spawn-info buffer (loaded by loadSpawnInfo).
+    // The argument list in the spawn-info buffer (loaded by loadSpawnInfo):
+    // each argument followed by a NUL.
     if (g_spawn_info.magic != SPAWN_INFO_MAGIC or g_spawn_info.args_len == 0) return;
     const bid = spawn_info_buffer();
     if (bid <= 0) return;
     var n: usize = g_spawn_info.args_len;
-    if (n > CLI_ARGS_BUF_LEN - 1) n = CLI_ARGS_BUF_LEN - 1;
+    if (n > CLI_ARGS_BUF_LEN) n = CLI_ARGS_BUF_LEN;
     if (xfer_buffer_read(
         bid,
         @intCast(@intFromPtr(&g_cli_args_raw[0])),
         @intCast(n),
         @intCast(g_spawn_info.args_off),
     ) != 0) return;
-    g_cli_args_raw[n] = 0;
+    splitArgList(g_cli_args_raw[0..n]);
+}
 
-    var pos: usize = 0;
-    while (pos < CLI_ARGS_BUF_LEN - 1 and g_cli_args_raw[pos] != 0 and g_cli_argc < CLI_ARGS_MAX) {
-        while (pos < CLI_ARGS_BUF_LEN - 1 and
-            (g_cli_args_raw[pos] == ' ' or g_cli_args_raw[pos] == '\t')) : (pos += 1)
-        {}
-        if (pos >= CLI_ARGS_BUF_LEN - 1 or g_cli_args_raw[pos] == 0) break;
-        const start = pos;
-        while (pos < CLI_ARGS_BUF_LEN - 1 and
-            g_cli_args_raw[pos] != 0 and
-            g_cli_args_raw[pos] != ' ' and
-            g_cli_args_raw[pos] != '\t') : (pos += 1)
-        {}
-        if (pos > start) {
-            g_cli_arg_slices[g_cli_argc] = g_cli_args_raw[start..pos];
-            g_cli_argc += 1;
-        }
+/// Split an argument list into g_cli_arg_slices. Bytes after the last NUL
+/// are an argument that was cut short and are left out.
+fn splitArgList(list: []const u8) void {
+    var start: usize = 0;
+    for (list, 0..) |b, i| {
+        if (b != 0) continue;
+        if (g_cli_argc == CLI_ARGS_MAX) return;
+        g_cli_arg_slices[g_cli_argc] = list[start..i];
+        g_cli_argc += 1;
+        start = i + 1;
     }
 }
 
 /// Returns the CLI argument strings passed to this process at spawn time.
 ///
-/// The slices point into a module-static 128-byte copy of the spawn-info args
-/// blob, valid for the life of the process. Parsing is a plain split on spaces
-/// and tabs with no quoting; at most 16 arguments and 127 bytes survive, and the
-/// rest are dropped. Empty when wasmos_main did not run or the process was
-/// spawned without arguments.
+/// The slices point into a module-static 256-byte copy of the spawn-info
+/// argument list, valid for the life of the process. Each argument is what
+/// its spawner passed, spaces included (the list is NUL-separated, never
+/// split at whitespace); at most 16 arguments and 256 bytes survive, and an
+/// argument cut by that bound is dropped whole. Empty when wasmos_main did not
+/// run or the process was spawned without arguments.
 pub fn cliArgs() []const []const u8 {
     return g_cli_arg_slices[0..g_cli_argc];
 }

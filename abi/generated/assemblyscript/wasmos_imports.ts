@@ -738,7 +738,7 @@ export declare function xfer_buffer_reborrow(a0: i32, a1: i32, a2: i32): i32;
 @external("wasmos", "buffer_reborrow")
 export declare function buffer_reborrow(a0: i32, a1: i32, a2: i32, a3: i32): i32;
 // Returns this process's spawn-info buffer_id (holding its wasmos_spawn_info_t
-// header + args blob), or 0 if none. The buffer is owned by this process.
+// header + argument list), or 0 if none. The buffer is owned by this process.
 @external("wasmos", "spawn_info_buffer")
 export declare function spawn_info_buffer(): i32;
 // Zero-copy: overlay the caller's own 8 KiB block buffer into linear memory and

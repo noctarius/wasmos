@@ -7,6 +7,7 @@
  * hook, so the loop is the only receive on the reply endpoint and sysinit never
  * parks in a nested receive. The runner serializes the script, so at most one command is
  * in flight, held in g_op. */
+#include "wasmos/args.h"
 #include <stdint.h>
 #include "stdio.h"
 #include "string.h"
@@ -153,15 +154,25 @@ static void sysinit_op_finish(int32_t rc, int32_t exit_code) {
     wasmos_script_runner_complete(&g_runner, rc, exit_code);
 }
 
-/* Copies `path` into g_op and stages path@0 and `args`@path_len+1 in a transfer
- * buffer the process manager reads by ownership. Returns 0, or -1 for a path
- * that is empty or too long or a buffer that cannot be staged. */
+/* Copies `path` into g_op and stages path@0 and `args`, the script's text
+ * made an argument list (wasmos/args.h), @path_len+1 in a transfer buffer the
+ * process manager reads by ownership. Returns 0, or -1 for a path that is
+ * empty or too long, arguments that are not a list (an open quote) or too
+ * long, or a buffer that cannot be staged. */
 static int sysinit_op_stage(sysinit_op_kind_t kind, const char* path, const char* args) {
+    /* The process manager takes at most 255 bytes of arguments. */
+    char list[255];
+    int32_t list_len = wasmos_args_from_text(args, list, sizeof(list));
     uint32_t path_len = (uint32_t)strlen(path);
-    uint32_t args_len = (args && args[0]) ? (uint32_t)strlen(args) : 0u;
+    uint32_t args_len;
     uint32_t write_off = path_len + 1u;
     int32_t buf_size = wasmos_xfer_buffer_size();
 
+    if (list_len < 0) {
+        sysinit_log_failure(kind == SYSINIT_OP_EXEC ? "exec" : "spawn", path, list_len);
+        return -1;
+    }
+    args_len = (uint32_t)list_len;
     if (path_len == 0 || path_len > 240u || path_len >= sizeof(g_op.path)) {
         return -1;
     }
@@ -176,7 +187,7 @@ static int sysinit_op_stage(sysinit_op_kind_t kind, const char* path, const char
     }
     if (wasmos_xfer_buffer_write(g_op.buffer_id, path, (int32_t)path_len, 0) != 0 ||
         (args_len > 0u && wasmos_xfer_buffer_write(
-                              g_op.buffer_id, args, (int32_t)args_len, (int32_t)write_off) != 0)) {
+                              g_op.buffer_id, list, (int32_t)args_len, (int32_t)write_off) != 0)) {
         sysinit_op_release_buffer();
         return -1;
     }

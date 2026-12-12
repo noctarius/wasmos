@@ -27,6 +27,10 @@ extern "C" {
  * HANDLER_MAX bounds the distinct message types that can carry a handler. */
 #define WASMOS_SYS_INTENT_MAX 16
 #define WASMOS_SYS_HANDLER_MAX 16
+/* Endpoints a loop takes messages from besides its receiver endpoint
+ * (wasmos_sys_event_loop_add_endpoint): a select set watches at most eight
+ * endpoints (IPC_SELECT_EPS_MAX), the receiver being one. */
+#define WASMOS_SYS_LOOP_EXTRA_ENDPOINTS 7
 
 /* Random-helper statuses are the packed hrng domain in abi/errors.yaml:
  * WASMOS_ERR_NONE (0) on success, else a negative WASMOS_ERR_HRNG_*. */
@@ -50,7 +54,10 @@ typedef struct {
     void* user;
 } wasmos_sys_handler_t;
 
-/* Caller-owned reactor state for one receive endpoint. A delivered message is
+/* Caller-owned reactor state for a receive endpoint and up to
+ * WASMOS_SYS_LOOP_EXTRA_ENDPOINTS more (wasmos_sys_event_loop_add_endpoint), all
+ * watched by the loop's one select set: a poll takes the next message from
+ * whichever of them has one, and msg->destination says which. A delivered message is
  * matched against the intent table first -- by request_id AND by its source
  * being the endpoint that intent's request was sent to -- then against the
  * handler table by type, and otherwise goes to the default handler. Matching
@@ -94,6 +101,12 @@ typedef struct {
      * from; parallel to `intents` and appended after the fields above so the
      * mirrored layouts only grow at the end. */
     int32_t intent_destination[WASMOS_SYS_INTENT_MAX];
+    /* Endpoints added with wasmos_sys_event_loop_add_endpoint, extra_count of
+     * them, and where the next take starts (round robin, so one busy endpoint
+     * cannot starve the others). Appended last, like intent_destination. */
+    int32_t extra_endpoints[WASMOS_SYS_LOOP_EXTRA_ENDPOINTS];
+    int32_t extra_count;
+    int32_t take_cursor;
 } wasmos_sys_event_loop_t;
 
 /* Caller-owned bridge between one non-blocking IPC intent and a local future.
@@ -266,6 +279,11 @@ static inline void wasmos_sys_event_loop_init(wasmos_sys_event_loop_t* loop,
         loop->intents[i].user = 0;
         loop->intent_destination[i] = -1;
     }
+    for (int32_t i = 0; i < WASMOS_SYS_LOOP_EXTRA_ENDPOINTS; ++i) {
+        loop->extra_endpoints[i] = -1;
+    }
+    loop->extra_count = 0;
+    loop->take_cursor = 0;
     for (int32_t i = 0; i < WASMOS_SYS_HANDLER_MAX; ++i) {
         loop->handlers[i].in_use = 0;
         loop->handlers[i].msg_type = 0;
@@ -286,6 +304,62 @@ wasmos_sys_event_set_default(wasmos_sys_event_loop_t* loop,
     }
     loop->default_on_message = on_message;
     loop->default_user = user;
+    return 0;
+}
+
+/* Take messages from `endpoint` as well as from the receiver endpoint: it joins
+ * the loop's select set, poll() parks until any of the loop's endpoints has a
+ * message, and poll()/drain() deliver from each in turn. A handler tells them
+ * apart by msg->destination; an intent's reply is matched as always, by request
+ * id and by coming from the endpoint its request went to, whichever of the
+ * loop's endpoints the request was sent from. A select set has no removal, so
+ * an endpoint stays with the loop for the loop's life (destroying the endpoint
+ * just leaves nothing to take from it). Returns WASMOS_ERR_NONE;
+ * WASMOS_INVAL for a NULL loop, a negative endpoint or one the loop already
+ * takes from; WASMOS_FULL past WASMOS_SYS_LOOP_EXTRA_ENDPOINTS; WASMOS_NOENT
+ * when the loop has no select set (init could not create one); or the
+ * select_add failure. */
+static inline int32_t wasmos_sys_event_loop_add_endpoint(wasmos_sys_event_loop_t* loop,
+                                                         int32_t endpoint) {
+    if (!loop || endpoint < 0 || endpoint == loop->receiver_endpoint) {
+        return WASMOS_INVAL;
+    }
+    for (int32_t i = 0; i < loop->extra_count; ++i) {
+        if (loop->extra_endpoints[i] == endpoint) {
+            return WASMOS_INVAL;
+        }
+    }
+    if (loop->extra_count >= WASMOS_SYS_LOOP_EXTRA_ENDPOINTS) {
+        return WASMOS_FULL;
+    }
+    if (loop->select_id <= 0) {
+        return WASMOS_NOENT;
+    }
+    const int32_t rc = wasmos_ipc_select_add(loop->select_id, endpoint);
+    if (rc != 0) {
+        return rc < 0 ? rc : WASMOS_INVAL;
+    }
+    loop->extra_endpoints[loop->extra_count++] = endpoint;
+    return WASMOS_ERR_NONE;
+}
+
+/* Read the next queued message from one of the loop's endpoints into `out`,
+ * starting after the endpoint the previous take used. Returns 1 when a message
+ * was read, 0 when every endpoint is empty. */
+static inline int32_t wasmos_sys_event_loop_take(wasmos_sys_event_loop_t* loop,
+                                                 wasmos_ipc_message_t* out) {
+    const int32_t count = 1 + loop->extra_count;
+    for (int32_t k = 0; k < count; ++k) {
+        int32_t slot = (loop->take_cursor + k) % count;
+        const int32_t endpoint =
+            slot == 0 ? loop->receiver_endpoint : loop->extra_endpoints[slot - 1];
+        if (endpoint < 0 || wasmos_ipc_drain(endpoint) <= 0) {
+            continue;
+        }
+        wasmos_ipc_message_read_last(out);
+        loop->take_cursor = (slot + 1) % count;
+        return 1;
+    }
     return 0;
 }
 
@@ -681,8 +755,10 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
     /* Before the intents: a probe's request_id is the prober's and may equal
      * one of this loop's own. */
     if (msg->type == WASMOS_IPC_HEALTH_REQ) {
+        /* Answered from the endpoint that was probed, which may be any of the
+         * loop's endpoints. */
         (void)wasmos_ipc_send(msg->source,
-                              loop->receiver_endpoint,
+                              (int32_t)msg->destination,
                               WASMOS_IPC_HEALTH_RESP,
                               msg->request_id,
                               0,
@@ -719,8 +795,8 @@ static inline void wasmos_sys_event_loop_dispatch(wasmos_sys_event_loop_t* loop,
 /* Deliver up to `budget` queued messages (0 is treated as 1) and return how
  * many were dispatched; 0 for a NULL loop. Each is delivered by
  * wasmos_sys_event_loop_dispatch(). If nothing is queued on the first iteration
- * and the loop owns a select-set, this PARKS on that set until the endpoint
- * becomes ready, so a caller that loops on poll() sleeps rather than spins.
+ * and the loop owns a select-set, this PARKS on that set until one of the
+ * loop's endpoints becomes ready, so a caller that loops on poll() sleeps rather than spins.
  * Without a select-set (init() could not create one) it degrades to a
  * non-blocking drain and returns 0 immediately - a bare `while (1) poll()` then
  * busy-spins. */
@@ -734,7 +810,7 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
     }
     for (int32_t i = 0; i < budget; ++i) {
         wasmos_ipc_message_t msg;
-        if (wasmos_ipc_drain(loop->receiver_endpoint) <= 0) {
+        if (!wasmos_sys_event_loop_take(loop, &msg)) {
             /* Nothing queued.  On the first iteration, and only when the loop
              * owns a select-set, park on it rather than returning 0 into a
              * caller that would immediately poll again. */
@@ -749,14 +825,13 @@ static inline int32_t wasmos_sys_event_loop_poll(wasmos_sys_event_loop_t* loop, 
             } else {
                 (void)wasmos_ipc_select_wait(loop->select_id);
             }
-            if (wasmos_ipc_drain(loop->receiver_endpoint) <= 0) {
+            if (!wasmos_sys_event_loop_take(loop, &msg)) {
                 if (loop->on_timeout) {
                     loop->on_timeout(loop->timeout_user);
                 }
                 break;
             }
         }
-        wasmos_ipc_message_read_last(&msg);
         handled++;
         wasmos_sys_event_loop_dispatch(loop, &msg);
     }
@@ -777,10 +852,9 @@ static inline int32_t wasmos_sys_event_loop_drain(wasmos_sys_event_loop_t* loop,
     }
     for (int32_t i = 0; i < budget; ++i) {
         wasmos_ipc_message_t msg;
-        if (wasmos_ipc_drain(loop->receiver_endpoint) <= 0) {
+        if (!wasmos_sys_event_loop_take(loop, &msg)) {
             break;
         }
-        wasmos_ipc_message_read_last(&msg);
         handled++;
         wasmos_sys_event_loop_dispatch(loop, &msg);
     }

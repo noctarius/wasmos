@@ -37,6 +37,10 @@ import {Box, Coroutine, Future, FutureState, Promise, Runtime, Task} from "./cor
  * no generated opcode file. */
 const WASMOS_IPC_HEALTH_REQ: i32 = 0xff05;
 const WASMOS_IPC_HEALTH_RESP: i32 = 0xff85;
+/* abi/errors.yaml transport codes (wasmos_status), spelled out likewise. */
+const WASMOS_INVAL: i32 = -1;
+const WASMOS_FULL: i32 = -3;
+const WASMOS_NOENT: i32 = -4;
 /* abi/errors.yaml, driver.EVENT_LOOP, spelled out for the same reason: the
  * driver's event loop could not be set up, or failed while serving. */
 const WASMOS_ERR_DRIVER_EVENT_LOOP: i32 = -0x00070009;
@@ -53,6 +57,9 @@ const IPC_FIELD_ARG3: i32 = 7;
 /** Matches WASMOS_SYS_INTENT_MAX / WASMOS_SYS_HANDLER_MAX in libsys.h. */
 export const INTENT_MAX: i32 = 16;
 export const HANDLER_MAX: i32 = 16;
+/** Endpoints a loop takes messages from besides its receiver endpoint
+ * (addEndpoint): a select set watches at most eight, the receiver being one. */
+export const LOOP_EXTRA_ENDPOINTS: i32 = 7;
 /* Messages held for receive() when no handler claimed them. Bounded, because a
  * bump allocator cannot grow one; see poll's backpressure note. */
 export const DEFERRED_MAX: i32 = 8;
@@ -138,7 +145,8 @@ function bridgeStatus(status: i32): i32 {
 }
 
 /**
- * The IPC demultiplexer: one receive endpoint, a table of in-flight requests
+ * The IPC demultiplexer: a receive endpoint and up to LOOP_EXTRA_ENDPOINTS
+ * more (addEndpoint) under one select set, a table of in-flight requests
  * keyed by request id and peer, a table of per-message-type handlers, and a small ring of
  * messages nothing claimed. Bind it with init, drive it with poll or receive.
  */
@@ -176,6 +184,11 @@ export class EventLoop {
     deferred: StaticArray<IpcMessage> = new StaticArray<IpcMessage>(DEFERRED_MAX);
     deferredHead: i32 = 0;
     deferredCount: i32 = 0;
+    /* Endpoints added with addEndpoint, and where the next take starts (round
+     * robin, so one busy endpoint cannot starve the others). */
+    extraEndpoints: StaticArray<i32> = new StaticArray<i32>(LOOP_EXTRA_ENDPOINTS);
+    extraCount: i32 = 0;
+    takeCursor: i32 = 0;
 
     constructor() {
         for (let i = 0; i < INTENT_MAX; ++i) unchecked((this.intents[i] = new Intent()));
@@ -198,6 +211,8 @@ export class EventLoop {
         this.messageArmed = false;
         this.idle = null;
         this.idleIntervalMs = 0;
+        this.extraCount = 0;
+        this.takeCursor = 0;
         this.selectId = -1;
         if (receiverEndpoint >= 0) {
             const sel = ipc_select_create();
@@ -364,14 +379,54 @@ export class EventLoop {
         }
     }
 
+    /**
+     * Take messages from `endpoint` as well: it joins the loop's select set,
+     * poll parks until any of the loop's endpoints has a message, and a handler
+     * tells them apart by msg.destination; an intent's reply is matched as
+     * always. A select set has no removal, so an endpoint stays with the loop.
+     * Returns 0, WASMOS_INVAL for a negative or repeated endpoint, WASMOS_FULL
+     * past LOOP_EXTRA_ENDPOINTS, WASMOS_NOENT without a select set, or the
+     * select_add failure.
+     */
+    addEndpoint(endpoint: i32): i32 {
+        if (endpoint < 0 || endpoint == this.receiverEndpoint) return WASMOS_INVAL;
+        for (let i = 0; i < this.extraCount; ++i) {
+            if (unchecked(this.extraEndpoints[i]) == endpoint) return WASMOS_INVAL;
+        }
+        if (this.extraCount >= LOOP_EXTRA_ENDPOINTS) return WASMOS_FULL;
+        if (this.selectId <= 0) return WASMOS_NOENT;
+        const rc = ipc_select_add(this.selectId, endpoint);
+        if (rc != 0) return rc < 0 ? rc : WASMOS_INVAL;
+        unchecked((this.extraEndpoints[this.extraCount] = endpoint));
+        this.extraCount++;
+        return 0;
+    }
+
+    /* Read the next queued message from one of the loop's endpoints into the
+     * loop's record, starting after the endpoint the previous take used. */
+    private take(): bool {
+        const count = 1 + this.extraCount;
+        for (let k = 0; k < count; ++k) {
+            const slot = (this.takeCursor + k) % count;
+            const endpoint =
+                slot == 0 ? this.receiverEndpoint : unchecked(this.extraEndpoints[slot - 1]);
+            if (endpoint < 0 || ipc_drain(endpoint) <= 0) continue;
+            this.message.readLast();
+            this.takeCursor = (slot + 1) % count;
+            return true;
+        }
+        return false;
+    }
+
     private dispatch(msg: IpcMessage): void {
         /* A liveness probe is answered by the loop itself, ahead of the
          * intents: its request id is the prober's and may equal one of ours.
          * The answer means this loop is turning; no handler sees the probe. */
         if (msg.type == WASMOS_IPC_HEALTH_REQ) {
+            /* From the endpoint that was probed: any of the loop's. */
             ipc_send(
                 msg.source,
-                this.receiverEndpoint,
+                msg.destination,
                 WASMOS_IPC_HEALTH_RESP,
                 msg.requestId,
                 0,
@@ -469,16 +524,15 @@ export class EventLoop {
              * go stays in the kernel endpoint queue, which is backpressure; the
              * alternative is dropping it. */
             if (this.deferredCount >= DEFERRED_MAX) break;
-            if (ipc_drain(this.receiverEndpoint) <= 0) {
+            if (!this.take()) {
                 if (i != 0 || this.selectId <= 0) break;
                 if (timeoutMs > 0) {
                     ipc_select_wait_timeout(this.selectId, timeoutMs);
                 } else {
                     ipc_select_wait(this.selectId);
                 }
-                if (ipc_drain(this.receiverEndpoint) <= 0) break;
+                if (!this.take()) break;
             }
-            msg.readLast();
             handled++;
             this.dispatch(msg);
         }

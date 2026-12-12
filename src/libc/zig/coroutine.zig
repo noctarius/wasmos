@@ -307,6 +307,11 @@ pub const EventLoop = extern struct {
     /// The endpoint each intent's request was sent to, which its reply must
     /// come from (intent_destination, parallel to `intents`).
     intent_destination: [16]i32 = @splat(-1),
+    /// Endpoints added with `addEndpoint` (`extra_count` of them, -1 for a
+    /// free slot) and where the next take starts.
+    extra_endpoints: [7]i32 = @splat(-1),
+    extra_count: i32 = 0,
+    take_cursor: i32 = 0,
 
     /// Binds the loop to `receiver_endpoint` and seeds its request ids at
     /// `request_id_base`, clearing both tables. Also creates a select set over
@@ -347,6 +352,14 @@ pub const EventLoop = extern struct {
     /// Forgets the request `request_id`, so its reply reaches no callback.
     pub fn intentCancel(self: *EventLoop, request_id: i32) void {
         wasmos_sys_wasm_intent_cancel(self, request_id);
+    }
+    /// Takes messages from `endpoint` as well: it joins the loop's select set,
+    /// `poll` parks until any of the loop's endpoints has a message, and a
+    /// handler tells them apart by `msg.destination`. At most seven besides the
+    /// receiver (a select set watches eight). Returns 0, or WASMOS_INVAL,
+    /// WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add failure.
+    pub fn addEndpoint(self: *EventLoop, endpoint: i32) i32 {
+        return wasmos_sys_wasm_event_loop_add_endpoint(self, endpoint);
     }
 };
 
@@ -437,6 +450,7 @@ extern fn wasmos_sys_wasm_event_loop_init(*EventLoop, i32, i32) void;
 // linkable.
 extern fn wasmos_sys_wasm_event_loop_poll(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_loop_drain(*EventLoop, i32) i32;
+extern fn wasmos_sys_wasm_event_loop_add_endpoint(*EventLoop, i32) i32;
 extern fn wasmos_sys_wasm_event_register(*EventLoop, i32, MessageFn, ?*anyopaque) i32;
 extern fn wasmos_sys_wasm_intent_send(*EventLoop, i32, i32, i32, i32, i32, i32, i32, MessageFn, ?*anyopaque, ?*i32) i32;
 extern fn wasmos_sys_wasm_intent_cancel(*EventLoop, i32) void;

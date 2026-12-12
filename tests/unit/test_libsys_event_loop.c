@@ -101,20 +101,36 @@ static void inbox_push(int32_t type, int32_t request_id, int32_t arg0) {
     inbox_push_from(PEER_EP, type, request_id, arg0);
 }
 
-/* Dequeues the oldest scripted message into g_last: 1 when one was taken, 0
- * when the inbox is empty. One inbox serves every endpoint -- `endpoint` is
- * ignored -- so the kernel shim's negative result for an unknown or foreign
- * endpoint cannot occur, and only the 1/0 half of the contract is under test
- * (the error half is covered by tests/unit/test_hostcall_ipc.cpp). */
+/* Dequeues the oldest scripted message queued on `endpoint` into g_last: 1
+ * when one was taken, 0 when there is none. A message whose destination is 0
+ * is queued on every endpoint (the cases written before loops took several);
+ * one with a destination waits for that endpoint only. Either way g_last
+ * reports the endpoint it was drained from as its destination, as the kernel
+ * does. Only the 1/0 half of the contract is under test (the error half is
+ * covered by tests/unit/test_hostcall_ipc.cpp). */
 int32_t wasmos_ipc_drain(int32_t endpoint) {
-    (void)endpoint;
-    if (g_inbox_count == 0) {
-        return 0;
+    for (int k = 0; k < g_inbox_count; ++k) {
+        const int idx = (g_inbox_head + k) % INBOX_MAX;
+        if (g_inbox[idx].destination != 0 && (int32_t)g_inbox[idx].destination != endpoint) {
+            continue;
+        }
+        g_last = g_inbox[idx];
+        g_last.destination = (uint32_t)endpoint;
+        /* Close the gap, keeping every other message in order. */
+        for (int j = k; j + 1 < g_inbox_count; ++j) {
+            g_inbox[(g_inbox_head + j) % INBOX_MAX] = g_inbox[(g_inbox_head + j + 1) % INBOX_MAX];
+        }
+        g_inbox_count--;
+        return 1;
     }
-    g_last = g_inbox[g_inbox_head];
-    g_inbox_head = (g_inbox_head + 1) % INBOX_MAX;
-    g_inbox_count--;
-    return 1;
+    return 0;
+}
+
+/* Queues a message on endpoint `destination` only. */
+static void inbox_push_to(int32_t destination, int32_t source, int32_t type, int32_t request_id,
+                          int32_t arg0) {
+    inbox_push_from(source, type, request_id, arg0);
+    g_inbox[(g_inbox_head + g_inbox_count - 1) % INBOX_MAX].destination = (uint32_t)destination;
 }
 
 /* Reads the last drained message by the ABI's field index -- 0=type,
@@ -179,9 +195,14 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
 int32_t wasmos_ipc_select_create(void) {
     return g_select_create_result;
 }
+#define SELECT_ADDED_MAX 16
+static int32_t g_select_added[SELECT_ADDED_MAX]; /* endpoints added, in order */
+static int g_select_added_count;
 int32_t wasmos_ipc_select_add(int32_t sel, int32_t endpoint) {
     (void)sel;
-    (void)endpoint;
+    if (g_select_add_result == 0 && g_select_added_count < SELECT_ADDED_MAX) {
+        g_select_added[g_select_added_count++] = endpoint;
+    }
     return g_select_add_result;
 }
 int32_t wasmos_ipc_select_destroy(int32_t sel) {
@@ -243,6 +264,7 @@ static struct {
     int32_t type;
     int32_t request_id;
     int32_t arg0;
+    uint32_t destination; /* the endpoint the message arrived on */
 } g_trace[TRACE_MAX];
 static int g_trace_count;
 
@@ -256,6 +278,7 @@ static void trace(const char* who, const wasmos_ipc_message_t* m) {
         g_trace[g_trace_count].type = m ? m->type : -1;
         g_trace[g_trace_count].request_id = m ? m->request_id : -1;
         g_trace[g_trace_count].arg0 = m ? m->arg0 : -1;
+        g_trace[g_trace_count].destination = m ? m->destination : 0u;
     }
     g_trace_count++;
 }
@@ -289,6 +312,7 @@ static void on_timeout_trace(void* user) {
  * is how the "same reply arriving twice" and "cancelled intent" checks are
  * written. */
 static void reset(void) {
+    g_select_added_count = 0;
     memset(g_inbox, 0, sizeof(g_inbox));
     g_inbox_head = 0;
     g_inbox_count = 0;
@@ -764,6 +788,106 @@ static void test_a_health_probe_is_answered_by_the_loop(void) {
           "the intent the probe's id matched still resolves");
 }
 
+/* A loop takes messages from every endpoint it was given, each joining its one
+ * select set; handlers tell them apart by msg->destination. */
+static void test_added_endpoints_join_the_select_set_and_are_drained(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 800);
+    CHECK(wasmos_sys_event_loop_add_endpoint(&loop, 5) == WASMOS_ERR_NONE &&
+              wasmos_sys_event_loop_add_endpoint(&loop, 6) == WASMOS_ERR_NONE,
+          "two endpoints join the loop");
+    CHECK(g_select_added_count == 3 && g_select_added[0] == 1 && g_select_added[1] == 5 &&
+              g_select_added[2] == 6,
+          "the receiver and both added endpoints are in the loop's select set");
+    wasmos_sys_event_register(&loop, 0x7100, on_handler, (void*)"handler");
+    inbox_push_to(6, PEER_EP, 0x7100, 0, 0x66);
+    inbox_push_to(5, PEER_EP, 0x7100, 0, 0x55);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 8) == 2, "both are delivered by one poll");
+    CHECK(g_trace_count == 2, "the handler ran for each");
+    int seen5 = 0, seen6 = 0;
+    for (int i = 0; i < g_trace_count; ++i) {
+        seen5 |= g_trace[i].arg0 == 0x55 && g_trace[i].destination == 5;
+        seen6 |= g_trace[i].arg0 == 0x66 && g_trace[i].destination == 6;
+    }
+    CHECK(seen5 && seen6, "each names the endpoint it arrived on");
+}
+
+/* The endpoints are taken from in turn, so one with a backlog cannot keep the
+ * others waiting. */
+static void test_endpoints_are_taken_from_in_turn(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 900);
+    (void)wasmos_sys_event_loop_add_endpoint(&loop, 5);
+    wasmos_sys_event_register(&loop, 0x7100, on_handler, (void*)"handler");
+    for (int i = 0; i < 3; ++i) {
+        inbox_push_to(1, PEER_EP, 0x7100, 0, 0x10 + i);
+    }
+    for (int i = 0; i < 3; ++i) {
+        inbox_push_to(5, PEER_EP, 0x7100, 0, 0x50 + i);
+    }
+    CHECK(wasmos_sys_event_loop_poll(&loop, 4) == 4, "four of six in one budget");
+    CHECK(g_trace_count == 4 && g_trace[0].destination != g_trace[1].destination &&
+              g_trace[1].destination != g_trace[2].destination &&
+              g_trace[2].destination != g_trace[3].destination,
+          "alternating between the receiver and the added endpoint");
+}
+
+/* A request sent from an added endpoint is answered there, and its reply
+ * resolves the intent like any other. */
+static void test_a_reply_on_an_added_endpoint_resolves_its_intent(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1000);
+    (void)wasmos_sys_event_loop_add_endpoint(&loop, 5);
+    int32_t rid = 0;
+    CHECK(wasmos_sys_intent_send(
+              &loop, PEER_EP, 5, 0x4343, 0, 0, 0, 0, on_intent, (void*)"intent", &rid) == 0,
+          "a request goes out from the added endpoint");
+    inbox_push_to(5, PEER_EP, 0x4343, rid, 0x77);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 4) == 1 && traced("intent") == 1,
+          "its reply resolves the intent");
+}
+
+/* A liveness probe is answered from the endpoint that was probed. */
+static void test_a_probe_on_an_added_endpoint_is_answered_from_it(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1100);
+    (void)wasmos_sys_event_loop_add_endpoint(&loop, 5);
+    inbox_push_to(5, PEER_EP, WASMOS_IPC_HEALTH_REQ, 42, 0);
+    CHECK(wasmos_sys_event_loop_poll(&loop, 4) == 1, "the probe is handled");
+    CHECK(g_sent_count == 1 && g_sent[0].type == WASMOS_IPC_HEALTH_RESP && g_sent[0].source == 5 &&
+              g_sent[0].destination == PEER_EP,
+          "HEALTH_RESP comes from the probed endpoint");
+}
+
+/* add_endpoint refuses what a select set cannot take or the loop already has. */
+static void test_add_endpoint_refusals(void) {
+    reset();
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_event_loop_init(&loop, 1, 1200);
+    CHECK(wasmos_sys_event_loop_add_endpoint(NULL, 5) == WASMOS_INVAL, "a NULL loop");
+    CHECK(wasmos_sys_event_loop_add_endpoint(&loop, -1) == WASMOS_INVAL, "a negative endpoint");
+    CHECK(wasmos_sys_event_loop_add_endpoint(&loop, 1) == WASMOS_INVAL, "the receiver again");
+    CHECK(wasmos_sys_event_loop_add_endpoint(&loop, 5) == WASMOS_ERR_NONE &&
+              wasmos_sys_event_loop_add_endpoint(&loop, 5) == WASMOS_INVAL,
+          "an endpoint twice");
+    for (int32_t ep = 6; ep < 6 + WASMOS_SYS_LOOP_EXTRA_ENDPOINTS - 1; ++ep) {
+        CHECK(wasmos_sys_event_loop_add_endpoint(&loop, ep) == WASMOS_ERR_NONE, "room left");
+    }
+    CHECK(wasmos_sys_event_loop_add_endpoint(&loop, 99) == WASMOS_FULL,
+          "past what a select set watches");
+
+    reset();
+    g_select_create_result = -1;
+    wasmos_sys_event_loop_t bare;
+    wasmos_sys_event_loop_init(&bare, 1, 1300);
+    CHECK(wasmos_sys_event_loop_add_endpoint(&bare, 5) == WASMOS_NOENT,
+          "a loop without a select set has nothing to add to");
+}
+
 int main(void) {
     struct {
         const char* name;
@@ -792,6 +916,14 @@ int main(void) {
         {"L15 a message beats the timeout", test_a_message_during_the_window_beats_the_timeout},
         {"L16 a timeout with no handler is inert", test_a_timeout_without_a_handler_is_inert},
         {"L17 a health probe is answered by the loop", test_a_health_probe_is_answered_by_the_loop},
+        {"L22 added endpoints join the select set and are drained",
+         test_added_endpoints_join_the_select_set_and_are_drained},
+        {"L23 endpoints are taken from in turn", test_endpoints_are_taken_from_in_turn},
+        {"L24 a reply on an added endpoint resolves its intent",
+         test_a_reply_on_an_added_endpoint_resolves_its_intent},
+        {"L25 a probe on an added endpoint is answered from it",
+         test_a_probe_on_an_added_endpoint_is_answered_from_it},
+        {"L26 add_endpoint refusals", test_add_endpoint_refusals},
     };
 
     /* Randomized order: a case that leaks state must not be able to make its

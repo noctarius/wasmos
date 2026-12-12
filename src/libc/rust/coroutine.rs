@@ -222,6 +222,11 @@ pub struct EventLoop {
     /// The endpoint each intent's request was sent to, which its reply must
     /// come from (`intent_destination`, parallel to `intents`).
     intent_destination: [i32; 16],
+    /// Endpoints added with `add_endpoint` (`extra_count` of them, -1 for a
+    /// free slot) and where the next take starts.
+    extra_endpoints: [i32; 7],
+    extra_count: i32,
+    take_cursor: i32,
 }
 
 /// One in-flight request exposed as a future. Caller-owned and reusable: `init`
@@ -298,6 +303,8 @@ unsafe extern "C" {
     fn wasmos_sys_event_loop_poll(loop_: *mut EventLoop, budget: i32) -> i32;
     #[link_name = "wasmos_sys_wasm_event_loop_drain"]
     fn wasmos_sys_event_loop_drain(loop_: *mut EventLoop, budget: i32) -> i32;
+    #[link_name = "wasmos_sys_wasm_event_loop_add_endpoint"]
+    fn wasmos_sys_event_loop_add_endpoint(loop_: *mut EventLoop, endpoint: i32) -> i32;
     fn wasmos_sys_wasm_ipc_future_init(
         operation: *mut IpcFuture,
         reply_status: Option<IpcReplyStatus>,
@@ -627,6 +634,14 @@ impl EventLoop {
     /// its own outer wait and only needs this loop's queue handled after waking.
     pub fn drain(&mut self, budget: i32) -> i32 {
         unsafe { wasmos_sys_event_loop_drain(self, budget) }
+    }
+    /// Takes messages from `endpoint` as well: it joins the loop's select set,
+    /// `poll` parks until any of the loop's endpoints has a message, and a
+    /// handler tells them apart by `msg.destination`. At most seven besides the
+    /// receiver (a select set watches eight). Returns 0, or WASMOS_INVAL,
+    /// WASMOS_FULL, WASMOS_NOENT (no select set) or the select_add failure.
+    pub fn add_endpoint(&mut self, endpoint: i32) -> i32 {
+        unsafe { wasmos_sys_event_loop_add_endpoint(self, endpoint) }
     }
 }
 

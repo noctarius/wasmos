@@ -130,6 +130,8 @@ const SELF: i32 = 10;
 const PEER: i32 = 20;
 /* A third endpoint, neither this loop's nor the one it sends requests to. */
 const OTHER_PEER: i32 = 30;
+/** A second endpoint of this process, added to the loop beside SELF. */
+const SECOND_EP: i32 = 11;
 
 /* Message types, picked for these cases rather than mirroring a real opcode.
  * TYPE_RESP carries no meaning for the loop: a reply is claimed by matching
@@ -147,9 +149,15 @@ class Recorder extends OnMessage {
     lastRequestId: i32 = 0;
     lastArg0: i32 = 0;
     lastSource: i32 = 0;
+    lastDestination: i32 = 0;
+    /** Bit 0: one arrived on SELF; bit 1: one arrived on SECOND_EP. */
+    endpointsSeen: i32 = 0;
 
     call(msg: IpcMessage): void {
         this.calls++;
+        this.lastDestination = msg.destination;
+        if (msg.destination == SELF) this.endpointsSeen |= 1;
+        if (msg.destination == SECOND_EP) this.endpointsSeen |= 2;
         this.lastType = msg.type;
         this.lastRequestId = msg.requestId;
         this.lastArg0 = msg.arg0;
@@ -990,6 +998,29 @@ function testAStrandedCoroutineIsAFailure(): i32 {
     return 0;
 }
 
+// ---------------------------------------------------------------- case 22
+
+/** A loop takes messages from every endpoint added to it -- a handler sees
+ * which one each came in on -- answers a probe of an added endpoint from it,
+ * and refuses the receiver or an endpoint it already has. */
+function testAnAddedEndpointIsTakenFrom(): i32 {
+    const loop = freshLoop();
+    if (loop.addEndpoint(SELF) != -1) return 2201;
+    if (loop.addEndpoint(SECOND_EP) != 0) return 2202;
+    if (loop.addEndpoint(SECOND_EP) != -1) return 2203;
+    const typed = new Recorder();
+    loop.register(TYPE_NOTIFY, typed);
+    plant(SELF, TYPE_NOTIFY, 0, PEER, 1, 0, 0, 0);
+    plant(SECOND_EP, TYPE_NOTIFY, 0, PEER, 2, 0, 0, 0);
+    if (loop.poll(4) != 2) return 2204;
+    if (typed.calls != 2 || typed.endpointsSeen != 3) return 2205;
+    /* A probe of the added endpoint is answered from it. */
+    plant(SECOND_EP, 0xff05, 77, PEER, 0, 0, 0, 0);
+    if (loop.poll(1) != 1) return 2206;
+    if (pending(PEER) != 1 || peek(PEER, 0, 4) != SECOND_EP) return 2207;
+    return 0;
+}
+
 export function runTests(): i32 {
     /* Randomized order: a case that leaks state must not be able to make
      * its neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -1015,6 +1046,7 @@ export function runTests(): i32 {
         testHealthProbeIsAnswered,
         testAnotherPeersIdIsNotTheReply,
         testAStrandedCoroutineIsAFailure,
+        testAnAddedEndpointIsTakenFrom,
     ];
     return runShuffled(cases);
 }

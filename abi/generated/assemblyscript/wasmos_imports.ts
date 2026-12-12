@@ -801,7 +801,7 @@ export declare function klog_register_ring(a0: i32, a1: i32): i32;
 // driver that owns PCI config space (pci-bus, PCI_IPC_MSI_BIND) — the kernel
 // owns the vector namespace but never touches the device. Unlike an IRQ line an
 // MSI vector is edge-triggered and exclusively owned, so its events need no
-// irq_ack and the vector is never masked. Delivered as IPC_MSI_EVENT_TYPE.
+// irq_ack and the vector is never masked. Delivered as WASMOS_IPC_MSI_EVENT_TYPE.
 // Returns 0, or a negative WASMOS_ERR_MSI_* code. Requires irq.route.
 @external("wasmos", "msi_alloc")
 export declare function msi_alloc(a0: i32, a1: i32): i32;

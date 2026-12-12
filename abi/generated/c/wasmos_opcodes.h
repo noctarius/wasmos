@@ -1196,8 +1196,26 @@ enum {
     PCI_IPC_ERROR = 0xDFF,
 };
 
-/* system (0xFF02..0xFF85) */
+/* system (0xFF00..0xFF85) */
 enum {
+    /* A routed interrupt line fired. Sent by the kernel to each endpoint
+     * sharing the line (src/kernel/include/irq.h): arg0 = the line,
+     * source = IPC_ENDPOINT_NONE. The line stays masked until every sharer
+     * has answered with irq_ack, so a driver acks once it has read its
+     * device's status. Only the kernel sends it; a guest send of this type
+     * is refused, since a driver services its device and acks on reading
+     * one.
+     */
+    WASMOS_IPC_IRQ_EVENT_TYPE = 0xFF00,
+    /* A message-signalled interrupt fired (src/kernel/include/msi.h):
+     * arg0 = the table entry index the driver programmed, i.e. which of its
+     * own interrupt sources fired; source = IPC_ENDPOINT_NONE. Distinct
+     * from WASMOS_IPC_IRQ_EVENT_TYPE so a driver that switched to MSI tells
+     * a stray INTx from a real message. No ack is owed: the vector is
+     * edge-triggered and exclusively owned. Only the kernel sends it; a
+     * guest send of this type is refused.
+     */
+    WASMOS_IPC_MSI_EVENT_TYPE = 0xFF01,
     /* The system is going down; quiesce and answer WASMOS_IPC_SHUTDOWN_DONE.
      * arg0 = reason (0 = halt, 1 = reboot), arg1..arg3 reserved (0).
      * Sent by the process manager, one at a time, to every registered driver
@@ -1214,9 +1232,8 @@ enum {
      * This subsystem's range is above every other subsystem's because the
      * message arrives on the PARTICIPANT's own endpoint, where a
      * subsystem-scoped value would collide -- gfx and proc_manager both own
-     * 0x200. It is the band the kernel's IRQ (0xff00) and MSI (0xff01) events
-     * already use for the same reason; those two stay hand-written in
-     * src/drivers/include/wasmos_driver_abi.h and src/kernel/include/irq.h.
+     * 0x200. The kernel's IRQ (0xff00) and MSI (0xff01) events are in this band
+     * for the same reason.
      */
     WASMOS_IPC_SHUTDOWN_REQ = 0xFF02,
     /* A process that was your peer has ended. arg0 = the endpoint of it that
@@ -2106,6 +2123,8 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         }
     case WASMOS_OPCODE_SUBSYS_SYSTEM:
         switch (type) {
+        case 0xFF00: return "WASMOS_IPC_IRQ_EVENT_TYPE";
+        case 0xFF01: return "WASMOS_IPC_MSI_EVENT_TYPE";
         case 0xFF02: return "WASMOS_IPC_SHUTDOWN_REQ";
         case 0xFF03: return "WASMOS_IPC_HANGUP";
         case 0xFF04: return "WASMOS_IPC_KMSG_NOTIFY";
@@ -2223,6 +2242,8 @@ static inline int wasmos_opcode_kernel_only(uint32_t type) {
     switch (type) {
     case PROC_IPC_CHILD_READY:
     case PROC_IPC_CHILD_EXITED:
+    case WASMOS_IPC_IRQ_EVENT_TYPE:
+    case WASMOS_IPC_MSI_EVENT_TYPE:
     case WASMOS_IPC_HANGUP:
         return 1;
     default:

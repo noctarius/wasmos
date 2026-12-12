@@ -373,7 +373,7 @@ The UART driver (`src/drivers/tty/serial/serial_core.ts` with its `uart16550`
 or `pl011` backend) enables the RX interrupt, routes its line to its endpoint
 (IRQ4 for COM1; the PL011's GIC SPI, INTID 33, on aarch64) with
 `irq_route_ipc` (the model `keyboard.ts` uses for IRQ1),
-waits in its event loop, and on each `IPC_IRQ_EVENT_TYPE (0xFF00)` reads the ready RX
+waits in its event loop, and on each `WASMOS_IPC_IRQ_EVENT_TYPE (0xFF00)` reads the ready RX
 bytes, forwards them to `vt` as `VT_IPC_SERIAL_INPUT_REQ`, and acks its line
 (`irq_ack`).
 The kernel keeps COM1 **TX** for klog/panic but stops consuming COM1 RX for CLI

@@ -217,6 +217,13 @@ linked feature documents for rationale and rollout plans.
   a vector only to an endpoint the caller owns; pci-bus owns configuration space
   and programs the device; the driver maps its own queues onto the entries. No
   "route on behalf of" path exists, so the endpoint-ownership check is intact.
+- Interrupt events (`WASMOS_IPC_IRQ_EVENT_TYPE` 0xFF00,
+  `WASMOS_IPC_MSI_EVENT_TYPE` 0xFF01) are generated from `abi/opcodes.yaml`
+  and marked `sender: kernel`, like `WASMOS_IPC_HANGUP` and the watched-spawn
+  `PROC_IPC_CHILD_*` events. `ipc_send_from` refuses a guest send of any of
+  them (`wasmos_opcode_kernel_only`), so a guest cannot make a driver service
+  its device or ack a line, and the generator refuses any other opcode with
+  their values (#542).
 - pci-bus keeps one record per function it programmed
   (`src/services/pci_bus/msi_bindings.c`) in a table that grows on demand; the
   only refusal is `MSI.NO_MEMORY`. The default aarch64 boot binds nine

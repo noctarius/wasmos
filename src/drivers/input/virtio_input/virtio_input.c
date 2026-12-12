@@ -32,7 +32,7 @@
  * registers and the process manager is told READY only once that chain has
  * settled. Device interrupts arrive on the same endpoint: an MSI-X vector as
  * WASMOS_IPC_MSI_EVENT_TYPE (no ack owed), a routed INTx line as
- * IPC_IRQ_EVENT_TYPE (ISR read plus irq_ack owed). */
+ * WASMOS_IPC_IRQ_EVENT_TYPE (ISR read plus irq_ack owed). */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -68,10 +68,9 @@
 #define VIRTIO_INPUT_CFG_EV_BITS 0x11u
 
 /* Interrupt delivery on the service endpoint. A routed INTx line arrives as
- * IPC_IRQ_EVENT_TYPE and owes an ack; MSI-X as WASMOS_IPC_MSI_EVENT_TYPE. Both
+ * WASMOS_IPC_IRQ_EVENT_TYPE and owes an ack; MSI-X as WASMOS_IPC_MSI_EVENT_TYPE. Both
  * carry the interrupt id as their request_id, so the loop's own request ids
  * start far above any interrupt id (VIN_LOOP_REQ_BASE). */
-#define VIN_IRQ_EVENT_TYPE 0xFF00
 #define VIN_LOOP_REQ_BASE 0x7A0000
 
 /* How long bring-up waits for pci-bus before settling for INTx without asking
@@ -636,7 +635,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     if (wasmos_sys_event_register(&g_loop, KBD_IPC_SUBSCRIBE_REQ, vin_on_subscribe, 0) != 0 ||
         wasmos_sys_event_register(&g_loop, MOUSE_IPC_SUBSCRIBE_REQ, vin_on_subscribe, 0) != 0 ||
         wasmos_sys_event_register(&g_loop, WASMOS_IPC_MSI_EVENT_TYPE, vin_on_msi, 0) != 0 ||
-        wasmos_sys_event_register(&g_loop, VIN_IRQ_EVENT_TYPE, vin_on_intx, 0) != 0 ||
+        wasmos_sys_event_register(&g_loop, WASMOS_IPC_IRQ_EVENT_TYPE, vin_on_intx, 0) != 0 ||
         wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, g_proc_ep) != 0) {
         return WASMOS_ERR_DRIVER_EVENT_LOOP;
     }

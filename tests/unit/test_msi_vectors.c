@@ -45,7 +45,7 @@ static uint32_t g_deliver_count;
 /* Endpoint whose delivery fails, modelling a full endpoint queue. 0 = none. */
 static uint32_t g_deliver_fail_endpoint;
 
-/* Stand in for msi_ops_deliver, which posts an IPC_MSI_EVENT_TYPE message with
+/* Stand in for msi_ops_deliver, which posts an WASMOS_IPC_MSI_EVENT_TYPE message with
  * ipc_send_from and returns -1 whenever that is not IPC_OK. Failure is modelled
  * by endpoint id rather than by queue depth, so it is deterministic and stays in
  * force until the case clears g_deliver_fail_endpoint. Returns 0 when queued,

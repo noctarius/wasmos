@@ -24,9 +24,6 @@
 #include "timer.h"
 #include "wasmos_status.h"
 
-/* IPC message type sent to a sharer's endpoint when its SPI fires. */
-#define IPC_IRQ_EVENT_TYPE 0xFF00u
-
 /* SPIs routed at once. Slot 0 is never used: the sharing layer treats line 0
  * as the timer line and never masks it. */
 #define IRQ_SPI_SLOTS 16u
@@ -131,7 +128,7 @@ static void irq_ops_unmask(uint32_t slot) {
 static int irq_ops_deliver(uint32_t endpoint, uint32_t slot) {
     uint32_t intid = g_spi_intid[slot];
     ipc_message_t irq_msg;
-    irq_msg.type = IPC_IRQ_EVENT_TYPE;
+    irq_msg.type = WASMOS_IPC_IRQ_EVENT_TYPE;
     irq_msg.request_id = (int32_t)intid;
     irq_msg.source = IPC_ENDPOINT_NONE;
     irq_msg.destination = endpoint;

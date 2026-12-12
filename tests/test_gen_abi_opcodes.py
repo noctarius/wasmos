@@ -78,6 +78,15 @@ class OpcodeIdlValidationTest(unittest.TestCase):
         )
         self.assertEqual(model.kernel_only, {0x214: "PROC_CHILD", 0xFF03: "HANGUP"})
 
+    def test_two_kernel_only_opcodes_cannot_share_a_value(self):
+        message = self._refused(
+            _idl(
+                _subsystem(0, "proc", _op("PROC_CHILD", 0x214, sender="kernel")),
+                _subsystem(1, "events", _op("EVENT", 0x214, sender="kernel")),
+            )
+        )
+        self.assertIn("both kernel-only", message)
+
     def test_an_unknown_sender_is_refused(self):
         self._refused(_idl(_subsystem(0, "proc", _op("PROC_A", 0x200, sender="pm"))))
 

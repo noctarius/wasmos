@@ -76,7 +76,6 @@
 /* Interrupt delivery on the service endpoint, as in virtio_input.c. Both kinds
  * carry the interrupt id as their request_id, so the loop's own request ids
  * start far above any interrupt id. */
-#define VGPU_IRQ_EVENT_TYPE 0xFF00
 #define VGPU_LOOP_REQ_BASE 0x7B0000
 
 #define VGPU_PCI_WAIT_MS 2000
@@ -1209,7 +1208,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     if (wasmos_sys_event_register(&g_loop, DISPLAY_IPC_FLUSH_REQ, vgpu_on_flush, 0) != 0 ||
         wasmos_sys_event_register(&g_loop, DISPLAY_IPC_SET_MODE_REQ, vgpu_on_set_mode, 0) != 0 ||
         wasmos_sys_event_register(&g_loop, WASMOS_IPC_MSI_EVENT_TYPE, vgpu_on_msi, 0) != 0 ||
-        wasmos_sys_event_register(&g_loop, VGPU_IRQ_EVENT_TYPE, vgpu_on_intx, 0) != 0 ||
+        wasmos_sys_event_register(&g_loop, WASMOS_IPC_IRQ_EVENT_TYPE, vgpu_on_intx, 0) != 0 ||
         wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, g_proc_ep) != 0) {
         return WASMOS_ERR_DRIVER_EVENT_LOOP;
     }

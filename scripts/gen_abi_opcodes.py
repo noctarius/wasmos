@@ -96,7 +96,13 @@ class Model:
                     die(
                         f"{o['symbol']}: sender must be 'kernel' or absent, not {sender!r}"
                     )
-                self.kernel_only[int(o["value"])] = o["symbol"]
+                v = int(o["value"])
+                if v in self.kernel_only:
+                    die(
+                        f"{o['symbol']} and {self.kernel_only[v]} are both kernel-only "
+                        f"with the value {hex(v)}"
+                    )
+                self.kernel_only[v] = o["symbol"]
         for s in self.subsystems:
             sid = int(s["id"])
             if sid in seen_id:
@@ -228,7 +234,9 @@ def emit_opcodes_md(m):
         "# WASMOS IPC Opcodes",
         "",
         "Positive `ipc_message_t.type` values, owned per subsystem. Values are",
-        "endpoint-scoped and may repeat across subsystems.",
+        "endpoint-scoped and may repeat across subsystems, except a kind marked",
+        "*kernel-only*: only the kernel sends it, and its value is reserved in",
+        "every subsystem.",
         "",
     ]
     for s in m.by_id:
@@ -243,9 +251,10 @@ def emit_opcodes_md(m):
             if not isinstance(doc, str):
                 doc = " ".join(doc)
             doc = doc.replace("\n", " ").replace("|", "\\|")
-            o.append(
-                f"| `{op['symbol']}` | 0x{m.value(op):X} | {op.get('kind','')} | {doc} |"
-            )
+            kind = op.get("kind", "")
+            if op.get("sender") == "kernel":
+                kind += ", *kernel-only*"
+            o.append(f"| `{op['symbol']}` | 0x{m.value(op):X} | {kind} | {doc} |")
         o.append("")
     return "\n".join(o)
 

@@ -126,9 +126,10 @@ blocking forever on `ipc_recv`.
 ```c
 #define IRQ_VECTOR_BASE 32
 #define IRQ_COUNT       16
-
-#define IPC_IRQ_EVENT_TYPE 0xFF00u
 ```
+
+An interrupt reaches its driver as `WASMOS_IPC_IRQ_EVENT_TYPE` (0xFF00,
+`abi/opcodes.yaml`, `sender: kernel`).
 
 #### Two-Phase Interrupt Init
 
@@ -292,7 +293,7 @@ the line masked permanently.
    unmask, which livelocks a single-CPU system outright and burns one CPU on an
    SMP one. Throttling turns that into bounded overhead plus a diagnostic naming
    the line.
-6. Sends `IPC_IRQ_EVENT_TYPE (0xFF00)` to **every** sharer, counting one pending
+6. Sends `WASMOS_IPC_IRQ_EVENT_TYPE (0xFF00)` to **every** sharer, counting one pending
    ack per successful send. A send that fails (full endpoint queue) is not
    counted, so an unreachable sharer cannot strand the line; if no send
    succeeded the line is reopened immediately.
@@ -323,8 +324,10 @@ Every constraint the INTx model above is built around disappears:
 ```c
 #define MSI_VECTOR_BASE  48    /* directly above the 16 IRQ lines */
 #define MSI_VECTOR_COUNT 16
-#define IPC_MSI_EVENT_TYPE 0xFF01u
 ```
+
+An MSI reaches its driver as `WASMOS_IPC_MSI_EVENT_TYPE` (0xFF01,
+`abi/opcodes.yaml`, `sender: kernel`).
 
 Vectors 48–63 have ISR stubs (`x86_msi_stub_table`, `DECL_MSI` in `cpu_isr.S`)
 and IDT gates installed alongside the IRQ ones, but only when a LAPIC exists to
@@ -369,7 +372,7 @@ is a scheduling decision the system does not make yet.
 
 #### Dispatch
 
-`x86_msi_handler(vector)` looks the vector up, sends `IPC_MSI_EVENT_TYPE` with
+`x86_msi_handler(vector)` looks the vector up, sends `WASMOS_IPC_MSI_EVENT_TYPE` with
 `arg0` = the table entry index, and calls `lapic_eoi()`. That is the whole
 handler: no mask, no ack, no deadline, no dispatch budget. A vector that fires
 while unallocated is dropped rather than delivered to a recycled endpoint id;

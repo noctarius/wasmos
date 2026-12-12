@@ -110,8 +110,8 @@ const PCI_MSI_KIND_MSIX: i32 = 2;
 
 /// IPC message types the kernel sends for an interrupt: 0xFF00 for a routed
 /// INTx line (an ack is owed) and 0xFF01 for an MSI vector (none is).
-const IPC_IRQ_EVENT_TYPE: i32 = 0xFF00;
-const IPC_MSI_EVENT_TYPE: i32 = 0xFF01;
+const IPC_IRQ_EVENT_TYPE: i32 = op.WASMOS_IPC_IRQ_EVENT_TYPE;
+const IPC_MSI_EVENT_TYPE: i32 = op.WASMOS_IPC_MSI_EVENT_TYPE;
 
 /// Request id of PCI_IPC_INTX_ENABLE_REQ, which this driver sends once and whose
 /// answer arrives on the loop's endpoint.

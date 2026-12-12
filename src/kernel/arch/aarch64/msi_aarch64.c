@@ -27,7 +27,7 @@ static uint8_t g_its_ready;
 
 static int msi_ops_deliver(uint32_t endpoint, uint32_t index) {
     ipc_message_t msg;
-    msg.type = IPC_MSI_EVENT_TYPE;
+    msg.type = WASMOS_IPC_MSI_EVENT_TYPE;
     msg.request_id = (int32_t)index;
     msg.source = IPC_ENDPOINT_NONE;
     msg.destination = endpoint;

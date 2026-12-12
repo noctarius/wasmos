@@ -38,9 +38,6 @@
 #define ICW4_8086 0x01
 #define PIC_EOI 0x20
 
-/* IPC message type sent to endpoint when an IRQ fires. */
-#define IPC_IRQ_EVENT_TYPE 0xFF00u
-
 /* Per-line sharer bookkeeping lives in irq_sharing.c (arch-neutral and
  * host-unit-tested); this file supplies the hardware effects and the table.
  *
@@ -344,7 +341,7 @@ static void irq_ops_unmask(uint32_t line) {
 
 static int irq_ops_deliver(uint32_t endpoint, uint32_t line) {
     ipc_message_t irq_msg;
-    irq_msg.type = IPC_IRQ_EVENT_TYPE;
+    irq_msg.type = WASMOS_IPC_IRQ_EVENT_TYPE;
     irq_msg.request_id = (int32_t)line;
     irq_msg.source = IPC_ENDPOINT_NONE;
     irq_msg.destination = endpoint;

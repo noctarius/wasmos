@@ -643,8 +643,113 @@ static void test_a_window_opened_invisible_is_flagged_before_its_surface(void) {
     ui_destroy(&g_ctx);
 }
 
+/* ---- menus -------------------------------------------------------------------- */
+
+/* A menu whose popups are already open on screen: `top` under the root, the
+ * category `cat` under it, and the leaf `leaf` under that. Each open popup is
+ * a window the compositor answered (popup_win_id) with a host surface. */
+#define TOP_WIN 100
+#define CAT_WIN 101
+static uint32_t g_top_surface[160 * 22];
+static uint32_t g_cat_surface[160 * 22];
+static int g_leaf_clicks;
+static int32_t g_top, g_cat, g_leaf;
+
+static void on_leaf(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    g_leaf_clicks++;
+}
+
+static ui_menu_item_data_t* menu_data(int32_t id) {
+    return (ui_menu_item_data_t*)ui_component_by_id(&g_ctx, id)->component_data;
+}
+
+static void popup_shown(int32_t id, int32_t win, uint32_t* surface, int takes_focus) {
+    ui_menu_item_data_t* d = menu_data(id);
+    d->ctx = &g_ctx; /* as the popup's open leaves them */
+    d->owner_id = id;
+    d->dropdown_open = 1;
+    d->popup_step = UI_POPUP_OPEN;
+    d->popup_win_id = win;
+    d->popup_base = (uint8_t*)surface;
+    d->popup_w = 160;
+    d->popup_h = 22;
+    d->popup_hovered = -1;
+    d->popup_revealed = 1;
+    d->popup_take_focus = takes_focus;
+    d->popup_has_focus = takes_focus;
+}
+
+static void open_nested_menu(int category_takes_focus) {
+    open_drawable_window();
+    g_leaf_clicks = 0;
+    g_top = ui_component_create_menu_item(&g_ctx);
+    expect(g_top > 0 && ui_component_append_child(&g_ctx, g_ctx.root_id, g_top) == 0,
+           "a top-level menu");
+    g_cat = ui_menu_item_add_item(&g_ctx, g_top, "Games");
+    g_leaf = ui_menu_item_add_item(&g_ctx, g_cat, "Doom");
+    expect(g_cat > 0 && g_leaf > 0, "with a category holding an entry");
+    ui_component_set_button_action(&g_ctx, g_leaf, on_leaf, NULL);
+    popup_shown(g_top, TOP_WIN, g_top_surface, 1);
+    popup_shown(g_cat, CAT_WIN, g_cat_surface, category_takes_focus);
+    if (category_takes_focus)
+        menu_data(g_top)->popup_has_focus = 0;
+}
+
+static int menu_closed(int32_t id) {
+    const ui_menu_item_data_t* d = menu_data(id);
+    return !d->dropdown_open && d->popup_step == UI_POPUP_CLOSED;
+}
+
+/* Regression: #549 -- activating an entry in a submenu closed only the
+ * submenu's popup; the top-level popup stayed on screen after the app the
+ * entry started was running, and only a click elsewhere could close it. */
+static void test_activating_a_nested_entry_closes_the_whole_menu(void) {
+    open_nested_menu(1);
+    wasmos_ipc_message_t press = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12) | (1 << 24));
+    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12));
+    (void)ui_loop_handle_ipc(&g_ctx, &press);
+    (void)ui_loop_handle_ipc(&g_ctx, &release);
+    expect(g_leaf_clicks == 1, "releasing on the entry activates it");
+    expect(menu_closed(g_cat), "the submenu closes");
+    expect(menu_closed(g_top), "and so does the menu it opened from");
+    close_drawable_window();
+}
+
+/* Regression: #550 -- a top-level popup was kept open on losing focus whenever
+ * a submenu had a window, which a submenu merely previewed under the pointer
+ * has too. After hovering a category, a click on the desktop (the compositor
+ * blurs the popup) left the whole menu on screen with nothing to close it. */
+static void test_a_click_outside_closes_a_menu_with_a_previewed_submenu(void) {
+    open_nested_menu(0);
+    wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    (void)ui_loop_handle_ipc(&g_ctx, &lost);
+    expect(menu_closed(g_top) && menu_closed(g_cat),
+           "losing focus closes the menu and its previewed submenu");
+    close_drawable_window();
+}
+
+static void test_focus_moving_into_a_submenu_keeps_the_menu(void) {
+    open_nested_menu(1);
+    menu_data(g_top)->popup_has_focus = 1;
+    menu_data(g_cat)->popup_has_focus = 0;
+    wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    (void)ui_loop_handle_ipc(&g_ctx, &lost);
+    expect(!menu_closed(g_top) && !menu_closed(g_cat),
+           "focus handed to a submenu that takes it keeps the menu open");
+    close_drawable_window();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
+        {"activating a nested entry closes the whole menu",
+         test_activating_a_nested_entry_closes_the_whole_menu},
+        {"a click outside closes a menu with a previewed submenu",
+         test_a_click_outside_closes_a_menu_with_a_previewed_submenu},
+        {"focus moving into a submenu keeps the menu",
+         test_focus_moving_into_a_submenu_keeps_the_menu},
         {"text without a face uses the window font", test_text_without_a_face_uses_the_window_font},
         {"a face opens after the window font, then fetches its metrics",
          test_a_face_opens_after_the_window_font_then_fetches_its_metrics},

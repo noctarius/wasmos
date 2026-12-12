@@ -432,6 +432,10 @@ typedef struct {
      * next_sibling_id), not a flat list: a leaf carries an on_click callback,
      * a non-leaf opens its own sub-popup on hover and takes focus on click. */
     int32_t hovered_child_id; /* component id of the child currently highlighted, or 0 */
+    /* The icon drawn before this item's label in its parent's popup
+     * (ui_menu_item_set_icon): a UI_ICON_* value, a registered vector icon
+     * (UI_ICON_SVG_BIT), or UI_ICON_NONE. */
+    uint32_t icon;
     /* Requested popup state. Setting it does not open anything: the window is
      * reconciled on the next ui_loop_drain() by ui_menu_item_sync_popup(). */
     int32_t dropdown_open;
@@ -1533,6 +1537,20 @@ static inline int32_t ui_menu_item_add_item(ui_context_t* ctx, int32_t parent_id
     ui_component_set_text(ctx, child_id, text ? text : "");
     ui_component_append_child(ctx, parent_id, child_id);
     return child_id;
+}
+
+/* Give MENU_ITEM `id` the icon `icon` (a UI_ICON_* value, a registered vector
+ * icon, or UI_ICON_NONE to remove it), drawn UI_MENU_ICON_PX square before its
+ * label in its parent's popup. A popup in which any row has an icon indents
+ * every label past the icon column, so labels stay aligned. Font icons are
+ * tinted in the popup's muted text color; vector icons draw as registered.
+ * Does nothing for another kind or an unknown id. */
+static inline void ui_menu_item_set_icon(ui_context_t* ctx, int32_t id, uint32_t icon) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_MENU_ITEM || !c->component_data)
+        return;
+    ((ui_menu_item_data_t*)c->component_data)->icon = icon;
+    ui_mark_dirty(ctx);
 }
 
 /* Install the click callback on any component kind and mark it clickable, so it
@@ -3402,10 +3420,12 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
                 return UI_MSG_CONSUMED;
             }
             if (msg->arg1 == GFX_EVENT_FOCUS_LOST && (int32_t)msg->arg2 == mpd->popup_win_id) {
-                /* Suppress dismiss if focus moved to a child's own popup window
-                 * (e.g. a sub-menu opened from hover).  Only dismiss when focus
-                 * truly leaves the whole menu hierarchy. */
-                int32_t child_popup_open = 0;
+                /* Keep the menu when the focus moved into a submenu: one whose
+                 * popup takes focus (a click handed it). A submenu previewed
+                 * under the pointer has a window too but never takes focus, so
+                 * losing focus with only a preview open dismisses the whole
+                 * menu, as a click outside it means to. */
+                int32_t focus_moved_inside = 0;
 
                 int32_t cid = route_target->first_child_id;
                 while (cid > 0) {
@@ -3413,14 +3433,14 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
                     if (!ch)
                         break;
                     const ui_menu_item_data_t* cd = (const ui_menu_item_data_t*)ch->component_data;
-                    if (cd && cd->popup_win_id > 0) {
-                        child_popup_open = 1;
+                    if (cd && cd->popup_win_id > 0 && cd->popup_take_focus) {
+                        focus_moved_inside = 1;
                         break;
                     }
                     cid = ch->next_sibling_id;
                 }
 
-                if (!child_popup_open) {
+                if (!focus_moved_inside) {
                     ui_menu_item_dismiss_popup(ctx, route_target);
                     return UI_MSG_CONSUMED;
                 }

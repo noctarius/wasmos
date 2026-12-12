@@ -294,6 +294,46 @@ static void test_a_window_without_pixels_still_answers(void) {
     teardown();
 }
 
+/* A popup's rows draw their icons in an icon column, and every label of a
+ * popup with any icon starts past it. The labels themselves need the font
+ * service, which this window has none of, so only the icon pixels are
+ * checked; the column is checked through a row without an icon. */
+static void test_menu_rows_draw_their_icons(void) {
+    setup();
+    uint32_t icon = 0;
+    expect(reg(RED_SQUARE, 0, &icon) == WASMOS_ERR_NONE, "the icon registers");
+    g_ctx.next_component_id = 1; /* as ui_open() leaves it: id 0 names no component */
+    const int32_t menu = ui_component_create_menu_item(&g_ctx);
+    const int32_t with = ui_menu_item_add_item(&g_ctx, menu, "Red");
+    const int32_t without = ui_menu_item_add_item(&g_ctx, menu, "Plain");
+    expect(menu > 0 && with > 0 && without > 0, "a menu with two rows is built");
+    if (menu <= 0 || with <= 0 || without <= 0) {
+        teardown();
+        return;
+    }
+    ui_menu_item_set_icon(&g_ctx, with, icon);
+
+    enum { PW = 160, PH = 44 };
+    static uint32_t popup[PW * PH];
+    ui_component_t* mi = ui_component_by_id(&g_ctx, menu);
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;
+    d->popup_base = (uint8_t*)popup;
+    d->popup_w = PW;
+    d->popup_h = PH;
+    ui_menu_item_popup_render(&g_ctx, mi, -1);
+    const uint32_t row_bg = popup[11 * PW + 4];
+    const int32_t top = (22 - UI_MENU_ICON_PX) / 2;
+    expect(popup[top * PW + 8] == 0xFFFF0000u &&
+               popup[(top + UI_MENU_ICON_PX - 1) * PW + 8 + UI_MENU_ICON_PX - 1] == 0xFFFF0000u,
+           "the first row's icon fills the icon square at the row's left");
+    expect(popup[(22 + top + 4) * PW + 12] == row_bg,
+           "a row without an icon leaves the icon column empty");
+    expect(g_ctx.mapped_base == (uint8_t*)g_fb && g_ctx.width == FB_W,
+           "the window's own surface is restored after the popup is drawn");
+    d->popup_base = NULL;
+    teardown();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"registration hands out svg values in order",
@@ -309,6 +349,7 @@ int main(void) {
         {"a window without pixels still answers", test_a_window_without_pixels_still_answers},
         {"rasters stay within the byte budget", test_rasters_stay_within_the_byte_budget},
         {"an oversized icon is refused", test_an_oversized_icon_is_refused},
+        {"menu rows draw their icons", test_menu_rows_draw_their_icons},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_svg: %d checks, %d failures\n", g_checks, g_failures);

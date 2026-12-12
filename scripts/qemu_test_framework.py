@@ -461,7 +461,7 @@ def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
 def requires_option(symbol: str, on: tuple = ()):
     """Skip a test or test class when the tree under test switched off the
     default-on Kconfig bool `symbol`, which takes the test's subject out of the
-    image: the boot self-tests, the demo apps. The subject is then absent, not
+    image, such as the boot self-tests. The subject is then absent, not
     broken. A test whose subject is a component's package uses
     requires_package. `on` limits the requirement to those guest architectures
     -- the virtio GPU is aarch64's display but nothing on x86_64."""

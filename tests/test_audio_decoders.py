@@ -137,9 +137,10 @@ class DecoderPlaybackTest(unittest.TestCase):
 
     def test_b_a_file_of_no_known_format_is_refused(self):
         """A file that is neither WAV, MIDI nor a compressed format play
-        decodes -- here a text file -- is refused with
-        AUDIO_CODEC.UNKNOWN_FORMAT before any stream is opened."""
-        out = self._play("/boot/large_read.txt")
+        decodes -- here the boot volume's startup.nsh, a text file every image
+        carries -- is refused with AUDIO_CODEC.UNKNOWN_FORMAT before any stream
+        is opened."""
+        out = self._play("/boot/startup.nsh")
         m = re.search(rb"play: not a playable [^\n]*\((-?\d+)\)", out)
         self.assertIsNotNone(m, f"play did not refuse the file.\n{self.session.tail()}")
         self.assertEqual(int(m.group(1)), AUDIO_CODEC_UNKNOWN_FORMAT)

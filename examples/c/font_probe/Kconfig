@@ -1,3 +1,5 @@
 config WASMOS_PROBE_FONT_PROBE
     bool "font_probe"
     default y
+    # Waits for the font service (a libui window, or the font handle it opens).
+    depends on WASMOS_SVC_FONTSVC

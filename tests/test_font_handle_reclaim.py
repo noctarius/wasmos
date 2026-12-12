@@ -50,6 +50,7 @@ FONT_PERMISSION = -((12 << 16) | 2)
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+@requires_package("apps/font_probe.wap")
 class FontHandleReclaimTest(unittest.TestCase):
     session: QemuSession
 

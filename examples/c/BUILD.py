@@ -525,12 +525,12 @@ def _trust_fixtures(b):
     install(b, "apps/hello_untrusted.wap", wap)
     # The trust utility's module under a manifest without the admin
     # capability; it exists only with the utility (src/utils/trust).
-    if b.cfg.WASMOS_UTIL_TRUST:
+    with b.component("WASMOS_UTIL_TRUST") as c:
         wap = pack(
-            b,
+            c,
             "trust_noadmin",
             "trust.wasm",
-            b.src("trust_fixtures/trust_noadmin.metadata"),
+            c.src("trust_fixtures/trust_noadmin.metadata"),
             aot=False,
         )
-        install(b, "apps/trust_noadmin.wap", wap)
+        install(c, "apps/trust_noadmin.wap", wap)

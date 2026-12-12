@@ -1,3 +1,5 @@
 config WASMOS_PROBE_WINDOW_RESIZE_CHURN
     bool "window_resize_churn"
     default y
+    # Waits for the font service (a libui window, or the font handle it opens).
+    depends on WASMOS_SVC_FONTSVC

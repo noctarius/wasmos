@@ -9,9 +9,10 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 
+@requires_package("apps/fs_open_smoke.wap")
 class FsOpenSmokeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -58,6 +59,7 @@ class FsOpenSmokeTest(unittest.TestCase):
             "cat /boot/write_smoke.txt", [b"WASMOS-WRITE-SMOKE"], timeout_s=30
         )
 
+    @requires_package("write_smoke.txt")
     def test_cat_a_boot_partition_file_by_relative_name(self):
         """`cat` the same file from inside /boot, named relatively.
 

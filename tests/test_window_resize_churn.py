@@ -44,7 +44,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 READY = b"[test] resize churn window ready"
 ROUND = re.compile(rb"\[test\] resize churn round (\d+) ")
@@ -69,6 +69,7 @@ FAILURES = (
 )
 
 
+@requires_package("apps/window_resize_churn.wap")
 class WindowResizeChurnTest(unittest.TestCase):
     session = None
 

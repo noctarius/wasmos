@@ -141,8 +141,8 @@ class TrustTest(_SessionMixin, unittest.TestCase):
         self.assertIsNotNone(
             added, f"the keyring did not log the key.\n{log[-2000:]!r}"
         )
-        # A publisher's package starts; its svc.control is refused for that
-        # reason and no other.
+        # A publisher's package is admitted; its svc.control is refused for
+        # that reason and no other, which refuses the spawn.
         self._run("priv_rsa_untrusted", PUBLISHER_PROBE)
         # The key is written beside the build's keys, for the next boot.
         self._run(

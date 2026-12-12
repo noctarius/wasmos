@@ -3,9 +3,11 @@
  *
  * It holds neither svc.control nor spawn.grant, so the kernel must refuse
  * priv_probe its svc.control: otherwise any process could start a privileged
- * package and steer it with arguments of its choosing. The spawn request itself
- * is answered (the child is created); the refusal comes when the child starts,
- * and the kernel logs it. Log lines go to the kernel log, "[priv-deputy] ...".
+ * package and steer it with arguments of its choosing. The kernel refuses the
+ * spawn itself, before any child exists, and logs why; the answer this process
+ * gets says so ("[priv-deputy] spawn refused proc_spawn.CAP_NOT_GRANTABLE"),
+ * where a child that was created is "spawn started pid <n>". Log lines go to
+ * the kernel log, "[priv-deputy] ...".
  *
  * `priv_deputy exit` sends the same request and exits without waiting for the
  * answer, so the process manager decides the grant while the requester is
@@ -33,8 +35,16 @@ static void deputy_log(const char* what, int32_t value) {
 }
 
 static void deputy_on_reply(void* user, const wasmos_ipc_message_t* msg) {
+    char line[96];
     (void)user;
-    deputy_log("spawn answered type", msg ? msg->type : -1);
+    if (msg && msg->type == PROC_IPC_RESP)
+        (void)snprintf(line, sizeof(line), "[priv-deputy] spawn started pid %d\n", (int)msg->arg0);
+    else
+        (void)snprintf(line,
+                       sizeof(line),
+                       "[priv-deputy] spawn refused %s\n",
+                       msg ? wasmos_error_code_name((wasmos_error_code_t)msg->arg1) : "?");
+    (void)wasmos_console_write(addr_cast(int32_t, line), (int32_t)strlen(line));
     g_answered = 1;
 }
 

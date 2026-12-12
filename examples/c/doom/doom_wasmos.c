@@ -83,6 +83,10 @@
 
 /* How long bring-up waits for the compositor's name to be bound. */
 #define DOOM_GFX_AWAIT_MS 15000
+/* Re-attaches in a row a size change may refuse before Doom gives up: each
+ * one reads the window's spec afresh, so only a window resized faster than a
+ * round trip, for this many round trips, exhausts them. */
+#define DOOM_REATTACH_RETRIES 8
 /* Bound on a bring-up park, so the svc watch deadline is checked. */
 #define DOOM_BRINGUP_PARK_MS 100
 /* Messages handled per drain pass. */
@@ -150,6 +154,9 @@ typedef struct {
      * or RESIZE): nothing is presented until a new surface is attached. */
     int surface_stale;
     int reattach_in_flight;
+    /* Re-attaches refused in a row because the window outgrew the surface
+     * before it arrived (GFX.INVALID); reset by a successful one. */
+    int reattach_refusals;
     /* Surfaces replaced by a re-attach and not yet released, oldest first
      * (retired_count of retired_cap entries; see doom_retired_detach). */
     struct doom_retired* retired;
@@ -670,11 +677,23 @@ static void on_reattach(void* user, const wasmos_ipc_message_t* reply) {
     int32_t retired = g_app.surface_id;
     (void)user;
     g_app.reattach_in_flight = 0;
+    if (status == WASMOS_ERR_GFX_INVALID && g_app.reattach_refusals < DOOM_REATTACH_RETRIES) {
+        /* The window changed size between the spec and the attach (a
+         * fullscreen switch lands that way): the surface is smaller than the
+         * window is now. Ask for the spec again and keep showing the
+         * current surface meanwhile. */
+        g_app.reattach_refusals++;
+        doom_surface_drop_next();
+        g_app.surface_stale = 1;
+        doom_reattach_kick();
+        return;
+    }
     if (status != WASMOS_ERR_NONE) {
         doom_surface_drop_next();
         doom_fail("surface re-attach", status);
         return;
     }
+    g_app.reattach_refusals = 0;
     doom_surface_commit();
     g_app.announce_present = 1;
     if (retired > 0) {

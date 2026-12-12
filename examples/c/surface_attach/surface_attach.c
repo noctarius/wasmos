@@ -225,6 +225,44 @@ int main(int argc, char** argv) {
     (void)wasmos_xfer_buffer_release(bid2);
     putsn("[test] surface attach remap ok\n", 31);
 
+    /* Regression: #481 -- the compositor recorded a lent surface as the
+     * window's width x height without checking that the buffer was that
+     * large. A client lending one page for a 640x480 window had its next
+     * composite read past the mapping: the compositor runs in ring 0, so the
+     * kernel panicked. The surface must be refused at attach. */
+    if (send_gfx(gfx_ep, reply_ep, req++, GFX_IPC_CREATE_WINDOW, 640, 480, 0, 0, &r) != 0 ||
+        r.status != WASMOS_ERR_NONE || r.arg1 <= 0) {
+        printf("[test] surface attach small create failed status=%d\n", (int)r.status);
+        return 1;
+    }
+    const int32_t big_window = r.arg1;
+    const int32_t small = wasmos_xfer_buffer_acquire(4096);
+    const int32_t small_borrow =
+        small > 0 ? wasmos_xfer_buffer_borrow(gfx_ep, small, WASMOS_BUFFER_GRANT_READ) : -1;
+    if (small <= 0 || small_borrow <= 0) {
+        printf("[test] surface attach small buffer failed rc=%d\n", (int)small_borrow);
+        return 1;
+    }
+    if (send_gfx(gfx_ep,
+                 reply_ep,
+                 req++,
+                 GFX_IPC_ATTACH_SURFACE,
+                 big_window,
+                 small,
+                 small_borrow,
+                 0,
+                 &r) != 0 ||
+        r.status != WASMOS_ERR_GFX_INVALID) {
+        /* Accepted: withdraw it before anything presents it. */
+        printf("[test] surface attach small surface NOT refused status=%d\n", (int)r.status);
+        (void)send_gfx(gfx_ep, reply_ep, req++, GFX_IPC_DETACH_SURFACE, big_window, small, 0, 0, 0);
+        (void)wasmos_xfer_buffer_release(small);
+        return 1;
+    }
+    (void)wasmos_xfer_buffer_release(small);
+    (void)send_gfx(gfx_ep, reply_ep, req++, GFX_IPC_DESTROY_WINDOW, big_window, 0, 0, 0, 0);
+    putsn("[test] surface attach small refused ok\n", 39);
+
     putsn("[test] surface attach done\n", 27);
     return 0;
 }

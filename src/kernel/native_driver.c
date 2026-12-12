@@ -245,6 +245,9 @@ typedef struct {
     xfer_buffer_borrow_t borrow;
     uint64_t virt;
     uint64_t pages;
+    /* The object's size in bytes (xfer_buffer_cpu_window_t.size_bytes) for a
+     * borrowed slot: what xfer_buffer_borrowed_size answers. */
+    uint32_t size_bytes;
     /* A borrowed slot only (owner_local 0). pinned_phys: the object's frames
      * the mapping holds a reference on (xfer_buffer_cpu_pin), 0 once detached.
      * reserve_phys: for a writable mapping, the zeroed frames a revoke maps in
@@ -583,6 +586,7 @@ static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint
     slot->borrow = borrow;
     slot->borrow.flags = win.rights;
     slot->pages = pages;
+    slot->size_bytes = win.size_bytes;
     slot->pinned_phys = win.phys_base;
     slot->reserve_phys = reserve;
     ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
@@ -673,6 +677,24 @@ void native_driver_xfer_windows_revoked(uint32_t buffer_id) {
         }
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
     }
+}
+
+/* The size in bytes of the object behind this context's live mapping of
+ * `borrow_id`, or 0 when it holds none. */
+static uint32_t nd_xfer_buffer_borrowed_size(uint32_t borrow_id) {
+    process_t* proc = process_get(process_current_pid());
+    nd_borrow_slot_t* slot;
+    uint32_t size = 0u;
+    if (!proc || proc->context_id == 0u || borrow_id == 0u) {
+        return 0u;
+    }
+    ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
+    slot = nd_borrow_find(proc->context_id, borrow_id, 0u, 0);
+    if (slot && slot->virt != 0u) {
+        size = slot->size_bytes;
+    }
+    ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+    return size;
 }
 
 static int nd_xfer_buffer_unmap_borrowed(uint32_t borrow_id) {
@@ -1440,6 +1462,7 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     api.io_region_write = nd_io_region_write;
     api.dma_region_alloc = nd_dma_region_alloc;
     api.framebuffer_set_geometry = nd_framebuffer_set_geometry;
+    api.xfer_buffer_borrowed_size = nd_xfer_buffer_borrowed_size;
 
     klog_write("[native-driver] calling initialize\n");
     /* The ELF is mapped only in the driver's address space (low VA, e.g.

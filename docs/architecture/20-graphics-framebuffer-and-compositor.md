@@ -251,7 +251,7 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_SET_WINDOW_TITLE`      | 0x020E | arg0=window_id arg1=buffer_id arg2=borrow_id arg3=title_len (owner only); the CLIENT owns the transfer buffer and lends it READ                                 | —                                                     |
 | `GFX_IPC_GET_WINDOW_TITLE`      | 0x020F | arg0=window_id arg1=buffer_id arg2=borrow_id arg3=max_len; the CLIENT owns the transfer buffer and lends it WRITE | arg1=bytes written |
 | `GFX_IPC_GET_SURFACE_SPEC`      | 0x0210 | arg0=window_id; replies the constraints a surface must meet and allocates nothing | arg1=stride arg2=byte_size arg3=(width<<16)\|height |
-| `GFX_IPC_ATTACH_SURFACE`        | 0x0211 | arg0=window_id arg1=buffer_id arg2=borrow_id; the CLIENT owns the surface and lends it READ | arg1=buffer_id arg2=stride |
+| `GFX_IPC_ATTACH_SURFACE`        | 0x0211 | arg0=window_id arg1=buffer_id arg2=borrow_id; the CLIENT owns the surface and lends it READ; a buffer smaller than the window's current stride x height is refused `GFX.INVALID` | arg1=buffer_id arg2=stride |
 | `GFX_IPC_DETACH_SURFACE`        | 0x0212 | arg0=window_id arg1=buffer_id; withdraw before releasing, refused BUSY while presented | — |
 | `GFX_IPC_SET_WINDOW_PARENT`     | 0x0213 | arg0=window_id (the caller's) arg1=parent window_id (the caller's, or one whose owner allowed it; 0 clears); see "Transient Windows" | — |
 | `GFX_IPC_ALLOW_TRANSIENT`       | 0x0217 | arg0=window_id (the caller's) arg1=endpoint whose process may make its windows transient for it (0 withdraws) | — |
@@ -520,10 +520,11 @@ ND_BUFFER_BORROW_WRITE     = 0x2u
 // void *xfer_buffer_acquire(kind, size, &out_buffer_id)
 // int   xfer_buffer_borrow(grantee_endpoint, buffer_id, flags) -> borrow_id
 // int   xfer_buffer_unborrow(borrow_id)  /  int xfer_buffer_release(buffer_id)
+// uint32_t xfer_buffer_borrowed_size(borrow_id)   -- what a mapped borrow holds
 
 // ABI versioning
 WASMOS_NATIVE_ABI_MAGIC   = 0x574E4150u  /* 'WNAP' */
-WASMOS_NATIVE_ABI_VERSION = 12u
+WASMOS_NATIVE_ABI_VERSION = 17u
 ```
 
 The compositor acquires the framebuffer as an owned xfer buffer via
@@ -891,7 +892,10 @@ surface (it could not be acquired, mapped or attached) the window draws into
 its one surface. The pair a resize replaces is detached once a present of a
 successor succeeds (DETACH is refused while a surface is current) and released
 when the DETACH is answered. A resize arriving mid-chain is applied when the
-chain ends. Menu popup windows still draw into their one surface.
+chain ends. A resize the compositor applied between the spec and the attach
+makes the attach refused (`GFX.INVALID`, the surface is smaller than the window
+now is); the window keeps its current surface and the chain runs again for the
+new size. Menu popup windows still draw into their one surface.
 
 **Text: the run cache** (`libui_text.h`). Layout and drawing read only a
 per-window cache of rendered runs keyed by (font handle, UTF-8 string): metrics

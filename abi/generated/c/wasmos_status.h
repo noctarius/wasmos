@@ -100,6 +100,7 @@ enum {
     WASMOS_ERR_PROC_SPAWN_UNTRUSTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 19), /* the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused */
     WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 20), /* the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created */
     WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 21), /* the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created */
+    WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 22), /* the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created */
     WASMOS_ERR_PROC_PM_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 1), /* PM already has an incompatible in-flight operation */
     WASMOS_ERR_PROC_PM_BAD_ENDPOINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 2), /* source endpoint owner lookup failed */
     WASMOS_ERR_PROC_PM_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 3), /* source endpoint owner has no live process */
@@ -569,6 +570,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_UNTRUSTED: return "proc_spawn.UNTRUSTED";
     case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL: return "proc_spawn.UNKNOWN_HOSTCALL";
     case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED: return "proc_spawn.TTY_NOT_OWNED";
+    case WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE: return "proc_spawn.CAP_NOT_GRANTABLE";
     case WASMOS_ERR_PROC_PM_BUSY: return "proc_pm.BUSY";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "proc_pm.BAD_ENDPOINT";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "proc_pm.NO_CALLER";
@@ -961,6 +963,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_UNTRUSTED: return "the package is signed, but no key this kernel trusts verifies the signature (altered, or signed by an unknown key); no child was created. An unsigned package is not refused";
     case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL: return "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created";
     case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED: return "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created";
+    case WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE: return "the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "source endpoint owner has no live process";

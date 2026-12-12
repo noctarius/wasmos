@@ -79,6 +79,7 @@ class SurfaceAttachTest(unittest.TestCase):
             b"[test] surface attach busy deny ok",
             b"[test] surface attach detach ok",
             b"[test] surface attach remap ok",
+            b"[test] surface attach small refused ok",
             b"[test] surface attach done",
         ):
             if not self.session.expect_from(start, needle, timeout_s=60):

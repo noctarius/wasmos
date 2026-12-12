@@ -278,6 +278,15 @@ linked feature documents for rationale and rollout plans.
 
 ### Host Calls and Capabilities
 
+- A manifest capability the requester cannot give is refused in the spawn
+  reply (#552): both spawn paths check every declared capability
+  (`capability_manifest_name_check`, the decision the start's grant also
+  makes) once the package is admitted and before any child exists, and answer
+  `WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE`. A detached spawn used to be
+  answered with a pid and the child then failed its start, so the workbench and
+  explorer reported a started app that never ran.
+  `tests/test_signed_packages.py` checks the requester's answer and that no
+  child is created.
 - Shared memory is GONE. The eight `shmem_*` host calls, both runtime
   implementations, the native-driver `shmem_*` hooks, the kernel `mm_shared_*`
   registry and `MEM_REGION_SHARED` are all removed; sharing is the
@@ -1067,7 +1076,13 @@ linked feature documents for rationale and rollout plans.
   pci-bus through a service watch, MSI-X query and bind as loop intents (INTx
   fallback), registration and READY as intents. `tests/test_virtio_input.py`
   types through QMP into tty1's CLI.
-- Native driver ABI 16: native drivers reach memory-mapped register windows
+- Native driver ABI 17: `xfer_buffer_borrowed_size(borrow_id)` reports how
+  large a buffer a native service mapped from a borrow is. The compositor
+  refuses a lent surface smaller than its window's stride x height at attach
+  (`GFX.INVALID`) and reads window titles only as far as the client lent, so
+  no client can make a composite read past a mapping (#481); compositing
+  bounds rows and columns by the surface (#479).
+- Native driver ABI 16 (still in 17): native drivers reach memory-mapped register windows
   (`io_region_read`/`io_region_write`, through `io_region.c`), allocate
   driver-owned DMA regions (`dma_region_alloc`; all three region allocators
   share `dma_region_reserve` in `hostcall_dma.c`), and a framebuffer driver

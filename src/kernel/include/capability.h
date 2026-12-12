@@ -133,6 +133,14 @@ typedef enum {
 int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust,
                                     uint32_t requester_mask);
 
+/* capability_manifest_grant_check for a capability a package manifest names
+ * (`name`, `name_len` bytes): ipc.basic is CAPABILITY_GRANT_OK, a name that is
+ * no kind CAPABILITY_GRANT_UNKNOWN. The one decision both the spawn (which
+ * refuses before a child exists) and the start (which grants) make, so the two
+ * cannot disagree. */
+int capability_manifest_name_check(const uint8_t* name, uint32_t name_len, uint32_t image_trust,
+                                   uint32_t requester_mask);
+
 /* Drops context_id's record -- grants and spawn profile -- when its process is
  * reaped, so records do not outlive their processes and every later lookup
  * scans only live contexts, and drops the device-window reference each of its

@@ -308,6 +308,14 @@ typedef struct wasmos_driver_api {
      * WASMOS_ERR_FRAMEBUFFER_GEOMETRY_TOO_LARGE when it does not fit the
      * framebuffer the bootloader recorded. */
     int (*framebuffer_set_geometry)(uint32_t width, uint32_t height, uint32_t stride);
+    /* The size in bytes of the transfer buffer behind this service's live
+     * mapping of `borrow_id` (xfer_buffer_map_borrowed), or 0 when it holds no
+     * such mapping. A server reads only as far as this: a buffer a client lent
+     * may be smaller than the client claims, and a read past the mapping is a
+     * ring-0 fault (docs/architecture/12-dma-transfers.md, "CPU windows").
+     * TODO(#555): font_service, net_stack and fbtext_server still size what
+     * they map by the client's claim. */
+    uint32_t (*xfer_buffer_borrowed_size)(uint32_t borrow_id);
 } wasmos_driver_api_t;
 
 /* `kind` argument to the xfer_buffer_* calls, naming what backs the object.
@@ -326,7 +334,7 @@ typedef struct wasmos_driver_api {
  * checks both before using any function pointer; see those fields for what a
  * version bump obliges. */
 #define WASMOS_NATIVE_ABI_MAGIC 0x574E4150u /* 'WNAP' */
-#define WASMOS_NATIVE_ABI_VERSION 16u
+#define WASMOS_NATIVE_ABI_VERSION 17u
 
 /* Entry point that every native driver must provide via ELF e_entry.
  *

@@ -198,28 +198,17 @@ static init_state_t g_init_state;
 static int wasmos_capability_grant(uint32_t owner_context_id, const uint8_t* name,
                                    uint32_t name_len, uint32_t flags,
                                    const wasmos_app_grant_ctx_t* ctx) {
+    if (!ctx) {
+        return -1;
+    }
+    const int check =
+        capability_manifest_name_check(name, name_len, ctx->image_trust, ctx->requester_cap_mask);
+    if (check != CAPABILITY_GRANT_OK) {
+        pm_log_capability_refusal(name, name_len, ctx->image_name, ctx->image_name_len, check);
+        return -1;
+    }
     if (str_eq_bytes(name, name_len, "ipc.basic")) {
         return 0;
-    }
-    capability_kind_t kind;
-    if (!ctx || capability_kind_from_name(name, name_len, &kind) != 0) {
-        return -1;
-    }
-    int check = capability_manifest_grant_check(kind, ctx->image_trust, ctx->requester_cap_mask);
-    if (check != CAPABILITY_GRANT_OK) {
-        char cap[32] = "?";
-        char image[64] = "?";
-        (void)str_copy_bytes(cap, sizeof(cap), name, name_len);
-        (void)str_copy_bytes(image, sizeof(image), ctx->image_name, ctx->image_name_len);
-        klog_printf("[pm] refused %s to %s: %s\n",
-                    cap,
-                    image,
-                    check == CAPABILITY_GRANT_UNSIGNED
-                        ? "the image is not signed with this build's key"
-                    : check == CAPABILITY_GRANT_SYSTEM_ONLY
-                        ? "only the system key grants it, and the image is a publisher's"
-                        : "the requester holds neither it nor spawn.grant");
-        return -1;
     }
     return capability_grant_name(owner_context_id, name, name_len, flags) == 0 ? 0 : -1;
 }

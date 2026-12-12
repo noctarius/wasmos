@@ -1303,12 +1303,6 @@ _Static_assert(sizeof(wasmos_volume_descriptor_t) == 40u + VOLUME_DESCRIPTOR_UUI
  * consecutive vectors and so is limited to a single message here. */
 enum { WASMOS_PCI_MSI_KIND_NONE = 0, WASMOS_PCI_MSI_KIND_MSI = 1, WASMOS_PCI_MSI_KIND_MSIX = 2 };
 
-/* IPC message type the kernel sends for an MSI event (see src/kernel/include/msi.h).
- * arg0 is the table entry index the driver programmed, i.e. which of its own
- * interrupt sources fired. Unlike IPC_IRQ_EVENT_TYPE no ack is owed: the vector
- * is edge-triggered and exclusively owned, so nothing is masked waiting for one. */
-#define WASMOS_IPC_MSI_EVENT_TYPE 0xFF01
-
 /* arg0 of WASMOS_IPC_SHUTDOWN_REQ: why the participant is being quiesced. HALT
  * and REBOOT are the machine going down, and a participant quiesces the same way
  * for both -- the distinction is for one that wants to skip work a reboot makes

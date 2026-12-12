@@ -3512,6 +3512,35 @@ static void test_a_guest_cannot_send_a_child_event(void) {
     ipc_endpoints_release_owner(svc);
 }
 
+/* A driver services its device when it reads an interrupt event, and acks a
+ * line interrupt, so one a guest could send would drive another driver's
+ * device with nothing pending.
+ * Regression: #542 (review) -- the IRQ (0xFF00) and MSI (0xFF01) events,
+ * which only the kernel sends, were accepted from any guest that could reach
+ * a driver's endpoint. */
+static void test_a_guest_cannot_send_an_interrupt_event(void) {
+    uint32_t forger = fresh_ctx();
+    uint32_t drv = fresh_ctx();
+    uint32_t forger_ep = 0, drv_ep = 0;
+    ipc_message_t msg;
+
+    CHECK(ipc_endpoint_create(forger, &forger_ep) == IPC_OK, "the forger's endpoint exists");
+    CHECK(ipc_endpoint_create(drv, &drv_ep) == IPC_OK, "the driver's endpoint exists");
+    memset(&msg, 0, sizeof(msg));
+    msg.source = forger_ep;
+    msg.type = WASMOS_IPC_IRQ_EVENT_TYPE;
+    CHECK(ipc_send_from(forger, drv_ep, &msg) == IPC_ERR_PERM, "a forged IRQ event is refused");
+    msg.type = WASMOS_IPC_MSI_EVENT_TYPE;
+    CHECK(ipc_send_from(forger, drv_ep, &msg) == IPC_ERR_PERM, "a forged MSI event is refused");
+    CHECK(count_of(drv_ep) == 0, "and the driver sees neither");
+    msg.source = IPC_ENDPOINT_NONE;
+    msg.type = WASMOS_IPC_IRQ_EVENT_TYPE;
+    CHECK(ipc_send_from(IPC_CONTEXT_KERNEL, drv_ep, &msg) == IPC_OK, "the kernel's is delivered");
+    CHECK(count_of(drv_ep) == 1, "and the driver sees it");
+    ipc_endpoints_release_owner(forger);
+    ipc_endpoints_release_owner(drv);
+}
+
 static void test_error_code_contract(void) {
     struct {
         const char* what;
@@ -3816,6 +3845,7 @@ int main(void) {
         {"O5 owed reservation validates its destination",
          test_owed_reservation_validates_its_destination},
         {"O6 a guest cannot send a child event", test_a_guest_cannot_send_a_child_event},
+        {"O6 a guest cannot send an interrupt event", test_a_guest_cannot_send_an_interrupt_event},
     };
 
     ipc_init();

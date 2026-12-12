@@ -276,7 +276,8 @@
         "test_qemu_gl.py",
         "test_audio_segments.py",
         "test_ci_test_report.py",
-        "test_battery_matrix.py"
+        "test_battery_matrix.py",
+        "test_gen_abi_opcodes.py"
       ]
     }
   ]

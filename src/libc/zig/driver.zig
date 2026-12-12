@@ -1094,9 +1094,9 @@ pub fn msiFree(vector: u32) void {
     _ = abi.msi_free(@intCast(vector));
 }
 
-/// IPC message type the kernel sends for an MSI event, mirroring
-/// WASMOS_IPC_MSI_EVENT_TYPE.
-pub const MSI_EVENT_TYPE: i32 = 0xFF01;
+/// IPC message type the kernel sends for an MSI event
+/// (WASMOS_IPC_MSI_EVENT_TYPE, abi/opcodes.yaml).
+pub const MSI_EVENT_TYPE: i32 = op.WASMOS_IPC_MSI_EVENT_TYPE;
 
 fn copyName(dst: []u8, name: []const u8) void {
     var i: usize = 0;

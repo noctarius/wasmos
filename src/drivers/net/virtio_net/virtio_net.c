@@ -66,7 +66,6 @@
  * An MSI arrives as WASMOS_IPC_MSI_EVENT_TYPE instead (arg0 = table entry, no
  * ack owed); the two never both apply, because binding an MSI vector sets the
  * device's INTX_DISABLE. */
-#define IPC_IRQ_EVENT_TYPE 0xFF00
 
 /* virtio-net feature bits this driver understands. F_MAC means the device
  * supplies a MAC address in its config region (without it the driver would have
@@ -677,7 +676,7 @@ static void net_service_rx(void) {
     }
 }
 
-/* Device interrupt handler (IPC_IRQ_EVENT_TYPE for this device's line). Reading
+/* Device interrupt handler (WASMOS_IPC_IRQ_EVENT_TYPE for this device's line). Reading
  * the ISR status register de-asserts the (level-triggered) device interrupt;
  * the queues are then serviced and irq_ack unmasks.
  *
@@ -1154,9 +1153,9 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
          * branch. */
         while (wasmos_ipc_drain(g_endpoint) > 0) {
             wasmos_ipc_message_read_last(&msg);
-            /* Hardware IRQ arrives as IPC_IRQ_EVENT_TYPE with source=NONE (< 0),
+            /* Hardware IRQ arrives as WASMOS_IPC_IRQ_EVENT_TYPE with source=NONE (< 0),
              * so handle it before the source check that guards request traffic. */
-            if (msg.type == IPC_IRQ_EVENT_TYPE) {
+            if (msg.type == WASMOS_IPC_IRQ_EVENT_TYPE) {
                 net_handle_irq();
                 continue;
             }

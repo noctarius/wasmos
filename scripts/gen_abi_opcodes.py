@@ -83,6 +83,26 @@ class Model:
         self.subsystems = idl["subsystems"]
 
         seen_id, seen_sym = {}, {}
+        # Values only the kernel may send (`sender: kernel`). ipc_send_from
+        # refuses a guest send of such a type to ANY destination, so unlike
+        # every other value it is reserved across all subsystems.
+        self.kernel_only = {}
+        for s in self.subsystems:
+            for o in s["opcodes"]:
+                sender = o.get("sender")
+                if sender is None:
+                    continue
+                if sender != "kernel":
+                    die(
+                        f"{o['symbol']}: sender must be 'kernel' or absent, not {sender!r}"
+                    )
+                v = int(o["value"])
+                if v in self.kernel_only:
+                    die(
+                        f"{o['symbol']} and {self.kernel_only[v]} are both kernel-only "
+                        f"with the value {hex(v)}"
+                    )
+                self.kernel_only[v] = o["symbol"]
         for s in self.subsystems:
             sid = int(s["id"])
             if sid in seen_id:
@@ -96,6 +116,13 @@ class Model:
                         f"{s['name']}: duplicate value {hex(v)}: {vals[v]} and {o['symbol']}"
                     )
                 vals[v] = o["symbol"]
+                owner = self.kernel_only.get(v)
+                if owner is not None and owner != o["symbol"]:
+                    die(
+                        f"{s['name']}: {o['symbol']} has the value {hex(v)} of "
+                        f"{owner}, which only the kernel sends: the kernel refuses "
+                        "a guest send of that type to any endpoint"
+                    )
                 if o["symbol"] in seen_sym:
                     die(f"duplicate opcode symbol {o['symbol']}")
                 seen_sym[o["symbol"]] = v
@@ -183,6 +210,19 @@ def emit_opcodes_h(m):
     w("    }")
     w("}")
     w("")
+    w("/* Whether only the kernel may send messages of `type` (`sender: kernel` in")
+    w(" * the IDL). ipc_send_from refuses such a type from a guest to any endpoint;")
+    w(" * the generator refuses any other opcode with one of these values. */")
+    w("static inline int wasmos_opcode_kernel_only(uint32_t type) {")
+    w("    switch (type) {")
+    for v, sym in sorted(m.kernel_only.items()):
+        w(f"    case {sym}:")
+    w("        return 1;")
+    w("    default:")
+    w("        return 0;")
+    w("    }")
+    w("}")
+    w("")
     w("#endif /* WASMOS_GENERATED_OPCODES_H */")
     w("")
     return "\n".join(o)
@@ -194,7 +234,9 @@ def emit_opcodes_md(m):
         "# WASMOS IPC Opcodes",
         "",
         "Positive `ipc_message_t.type` values, owned per subsystem. Values are",
-        "endpoint-scoped and may repeat across subsystems.",
+        "endpoint-scoped and may repeat across subsystems, except a kind marked",
+        "*kernel-only*: only the kernel sends it, and its value is reserved in",
+        "every subsystem.",
         "",
     ]
     for s in m.by_id:
@@ -209,9 +251,10 @@ def emit_opcodes_md(m):
             if not isinstance(doc, str):
                 doc = " ".join(doc)
             doc = doc.replace("\n", " ").replace("|", "\\|")
-            o.append(
-                f"| `{op['symbol']}` | 0x{m.value(op):X} | {op.get('kind','')} | {doc} |"
-            )
+            kind = op.get("kind", "")
+            if op.get("sender") == "kernel":
+                kind += ", *kernel-only*"
+            o.append(f"| `{op['symbol']}` | 0x{m.value(op):X} | {kind} | {doc} |")
         o.append("")
     return "\n".join(o)
 

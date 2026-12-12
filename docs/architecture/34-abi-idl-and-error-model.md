@@ -158,6 +158,15 @@ enums preserve the reuse and the name lookup is subsystem-scoped (exact, not
 best-effort). Negative `*_ERR_*` codes belong to `abi/errors.yaml`, not here;
 flags and descriptor structs stay hand-written in the per-service headers.
 
+The exception to endpoint scoping is a type **only the kernel sends**
+(`sender: kernel`): the interrupt events `WASMOS_IPC_IRQ_EVENT_TYPE` and
+`WASMOS_IPC_MSI_EVENT_TYPE`, `WASMOS_IPC_HANGUP`, and the watched-spawn events
+`PROC_IPC_CHILD_READY` and `PROC_IPC_CHILD_EXITED`. `ipc_send_from` refuses a
+guest send of such a type to any endpoint through the generated
+`wasmos_opcode_kernel_only(type)`, so its value is reserved in every subsystem:
+the generator refuses any other opcode that takes it, and the generated
+reference tables mark it *kernel-only*.
+
 Landed as Phase 3a (the `wasmos_driver_abi.h` core) + 3b (the per-service
 subsystems `rtc`/`font`/`gfx`/`serial` folded in, and per-language constants).
 

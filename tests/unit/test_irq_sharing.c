@@ -79,7 +79,7 @@ static void fake_unmask(uint32_t line) {
     g_unmask_count++;
 }
 
-/* Stand in for irq_ops_deliver, which posts an IPC_IRQ_EVENT_TYPE message with
+/* Stand in for irq_ops_deliver, which posts an WASMOS_IPC_IRQ_EVENT_TYPE message with
  * ipc_send_from and returns -1 whenever that is not IPC_OK. Failure is modelled
  * by endpoint id rather than by queue depth, so it is deterministic and a
  * "queue" here never drains: an endpoint set in g_deliver_fail_endpoint refuses

@@ -1065,7 +1065,23 @@ export const PCI_IPC_INTX_ENABLE_REQ: i32 = 0xD04;
 export const PCI_IPC_RESP: i32 = 0xD80;
 export const PCI_IPC_ERROR: i32 = 0xDFF;
 
-// system (0xFF02..0xFF85)
+// system (0xFF00..0xFF85)
+// A routed interrupt line fired. Sent by the kernel to each endpoint
+// sharing the line (src/kernel/include/irq.h): arg0 = the line,
+// source = IPC_ENDPOINT_NONE. The line stays masked until every sharer
+// has answered with irq_ack, so a driver acks once it has read its
+// device's status. Only the kernel sends it; a guest send of this type
+// is refused, since a driver services its device and acks on reading
+// one.
+export const WASMOS_IPC_IRQ_EVENT_TYPE: i32 = 0xFF00;
+// A message-signalled interrupt fired (src/kernel/include/msi.h):
+// arg0 = the table entry index the driver programmed, i.e. which of its
+// own interrupt sources fired; source = IPC_ENDPOINT_NONE. Distinct
+// from WASMOS_IPC_IRQ_EVENT_TYPE so a driver that switched to MSI tells
+// a stray INTx from a real message. No ack is owed: the vector is
+// edge-triggered and exclusively owned. Only the kernel sends it; a
+// guest send of this type is refused.
+export const WASMOS_IPC_MSI_EVENT_TYPE: i32 = 0xFF01;
 // The system is going down; quiesce and answer WASMOS_IPC_SHUTDOWN_DONE.
 // arg0 = reason (0 = halt, 1 = reboot), arg1..arg3 reserved (0).
 // Sent by the process manager, one at a time, to every registered driver
@@ -1082,9 +1098,8 @@ export const PCI_IPC_ERROR: i32 = 0xDFF;
 // This subsystem's range is above every other subsystem's because the
 // message arrives on the PARTICIPANT's own endpoint, where a
 // subsystem-scoped value would collide -- gfx and proc_manager both own
-// 0x200. It is the band the kernel's IRQ (0xff00) and MSI (0xff01) events
-// already use for the same reason; those two stay hand-written in
-// src/drivers/include/wasmos_driver_abi.h and src/kernel/include/irq.h.
+// 0x200. The kernel's IRQ (0xff00) and MSI (0xff01) events are in this band
+// for the same reason.
 export const WASMOS_IPC_SHUTDOWN_REQ: i32 = 0xFF02;
 // A process that was your peer has ended. arg0 = the endpoint of it that
 // was your peer, or IPC_ENDPOINT_NONE when the context itself was

@@ -62,8 +62,8 @@ const VIRTIO_BAR: u8 = 4;
 const VIRTIO_REGION: i32 = 0;
 
 const PCI_MSI_KIND_MSIX: i32 = 2;
-const IPC_IRQ_EVENT_TYPE: i32 = 0xFF00;
-const IPC_MSI_EVENT_TYPE: i32 = 0xFF01;
+const IPC_IRQ_EVENT_TYPE: i32 = op.WASMOS_IPC_IRQ_EVENT_TYPE;
+const IPC_MSI_EVENT_TYPE: i32 = op.WASMOS_IPC_MSI_EVENT_TYPE;
 /// Every queue signals on the same MSI-X table entry: one vector, one handler.
 const MSIX_ENTRY: u16 = 0;
 

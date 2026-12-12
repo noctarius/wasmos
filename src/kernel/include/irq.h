@@ -1,7 +1,7 @@
 /* irq.h - Hardware IRQ routing and dispatch.
  *
  * Drivers register an IPC endpoint to receive a fixed-format IRQ notification
- * message (type IPC_IRQ_EVENT_TYPE) when their IRQ line fires.  The kernel does
+ * message (type WASMOS_IPC_IRQ_EVENT_TYPE) when their IRQ line fires.  The kernel does
  * the minimal safe work in interrupt context and delivers via IPC. */
 #ifndef WASMOS_IRQ_H
 #define WASMOS_IRQ_H

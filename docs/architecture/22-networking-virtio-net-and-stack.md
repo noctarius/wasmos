@@ -1089,7 +1089,7 @@ provide them. The two paths differ in more than latency:
 
 | | MSI-X (default) | INTx (fallback) |
 |---|---|---|
-| Event | `WASMOS_IPC_MSI_EVENT_TYPE`, `arg0` = table entry | `IPC_IRQ_EVENT_TYPE`, `arg0` = line |
+| Event | `WASMOS_IPC_MSI_EVENT_TYPE`, `arg0` = table entry | `WASMOS_IPC_IRQ_EVENT_TYPE`, `arg0` = line |
 | Source identification | the vector itself | read the ISR register |
 | Epilogue | none | read ISR to de-assert, `irq_ack` to unmask |
 | Idle wait | blocking | bounded timeout + ring drain |

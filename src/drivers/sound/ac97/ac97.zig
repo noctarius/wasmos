@@ -34,7 +34,7 @@ const status = @import("wasmos_status.zig");
 
 const PCI_VENDOR_INTEL: u32 = 0x8086;
 const PCI_DEVICE_ICH_AC97: u32 = 0x2415;
-const IPC_IRQ_EVENT_TYPE: i32 = 0xFF00;
+const IPC_IRQ_EVENT_TYPE: i32 = op.WASMOS_IPC_IRQ_EVENT_TYPE;
 
 // --- registers ----------------------------------------------------------------
 

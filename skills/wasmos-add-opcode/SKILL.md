@@ -143,6 +143,12 @@ that subsystem's range**. The convention is `REQ = base`, `RESP = base + 0x80`,
   *different* subsystem (e.g. `0x223`), which is fine — but must be unique
   *within* its own subsystem (the generator enforces this). Avoid colliding
   inside a range you own.
+- Except a value **only the kernel sends** (`sender: kernel` in the IDL —
+  `PROC_IPC_CHILD_READY` 0x214, `PROC_IPC_CHILD_EXITED` 0x215, and in the
+  `system` band the IRQ/MSI events 0xff00/0xff01 and `WASMOS_IPC_HANGUP`
+  0xff03; the generated `opcodes.md` marks them *kernel-only*): the kernel refuses a guest send of that type to
+  ANY endpoint, so the generator refuses the value in every subsystem. A new
+  kernel-only type gets `sender: kernel`; the kernel's check is generated from it.
 - Retiring an opcode: delete the entry (there is no dense-id constraint on opcode
   values, unlike host-call ids). Leave a comment if the value must stay reserved.
 

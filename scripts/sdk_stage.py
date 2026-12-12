@@ -119,6 +119,10 @@ def main() -> int:
     copy(src / "libs/tinycbor/src/cbor.h", inc)
     copy(src / "src/shared/tinycbor/tinycbor-export.h", inc)
     copy(src / "src/shared/tinycbor/tinycbor-version.h", inc)
+    # nanosvg's parser and rasterizer declarations, for wasmos/libui_svg.h and
+    # apps linking -lnanosvg.
+    copy(src / "libs/nanosvg/src/nanosvg.h", inc)
+    copy(src / "libs/nanosvg/src/nanosvgrast.h", inc)
 
     for h in inc.rglob("*.h"):
         text = h.read_text()

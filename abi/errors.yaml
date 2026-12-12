@@ -626,3 +626,10 @@ domains:
       - { name: NO_ROOM,     description: "the chosen paths do not fit the request's result region" }
       - { name: NO_WINDOW,   description: "the chooser could not open its window (no compositor or font service)" }
       - { name: BUSY,        description: "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)" }
+
+  ui:
+    id: 34
+    description: "libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md)"
+    codes:
+      - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
+      - { name: ICON_UNKNOWN, description: "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)" }

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>Doom</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e53e3e"/>
+      <stop offset="1" stop-color="#63171b"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="42" height="42" rx="10" ry="10" fill="url(#bg)"/>
+  <circle cx="24" cy="24" r="11" fill="none" stroke="#ffffff" stroke-width="3"/>
+  <path d="M24 9 L24 17 M24 31 L24 39 M9 24 L17 24 M31 24 L39 24" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="24" cy="24" r="2.5" fill="#ffffff"/>
+</svg>

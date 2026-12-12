@@ -471,6 +471,12 @@ host_sysroot = sys.argv[4] if len(sys.argv) > 4 else ""
 # them from clang-tidy entirely (dropped from the sanitized DB below).
 HOST_TOOLS = ("scripts/", "src/tools/")
 
+# Translation units that only instantiate a vendored header-only library
+# (NANOSVG_IMPLEMENTATION): their code is the subtree's, which lint skips like
+# the rest of libs/, and they are built for host and wasm32 alike, so neither
+# lint target fits them.
+VENDORED_IMPL = ("src/shared/nanosvg/",)
+
 # WASM userland with no linker.metadata of its own: the freestanding libc, the
 # wasm libsys variant and libui are all compiled for wasm32 by the real build and
 # use __builtin_wasm_*, so they must not be linted as x86.
@@ -479,7 +485,7 @@ WASM_TREES = ("src/libc/", "src/libsys/wasm/", "src/libui/")
 def decide(path):
     """Return (kind, extra_flags). kind: None=skip, 'wasm', 'x86', or 'host'."""
     rel = os.path.relpath(os.path.abspath(path), root)
-    if rel.startswith(HOST_TOOLS):
+    if rel.startswith(HOST_TOOLS) or rel.startswith(VENDORED_IMPL):
         return None, []
     # Unit tests are built and run on the host against the host libc, not
     # freestanding: they must keep the host target and host header resolution.
@@ -513,7 +519,7 @@ out = []
 for e in json.load(open(src_db)):
     kind, extra = decide(e["file"])
     if kind is None:
-        continue  # host tool: excluded from linting (see HOST_TOOLS)
+        continue  # excluded from linting (see HOST_TOOLS, VENDORED_IMPL)
     # Arguments stay a list end to end: re-joining and splitting on whitespace
     # strips the quotes from values such as -DMBEDTLS_CONFIG_FILE="cfg.h".
     toks = list(e["arguments"]) if "arguments" in e else shlex.split(e.get("command", ""))

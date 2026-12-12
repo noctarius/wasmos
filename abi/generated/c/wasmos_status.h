@@ -64,6 +64,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_AUDIO_CODEC = 31, /* compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music) */
     WASMOS_ERR_DOMAIN_PACKAGE = 32, /* reading a .wap package's metadata: its header, asset table and app manifest (wasmos/wap_meta.h; docs/architecture/13-runtime-and-packaging.md) */
     WASMOS_ERR_DOMAIN_FILECHOOSER = 33, /* file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser) */
+    WASMOS_ERR_DOMAIN_UI = 34, /* libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -453,6 +454,8 @@ enum {
     WASMOS_ERR_FILECHOOSER_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 3), /* the chosen paths do not fit the request's result region */
     WASMOS_ERR_FILECHOOSER_NO_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 4), /* the chooser could not open its window (no compositor or font service) */
     WASMOS_ERR_FILECHOOSER_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 5), /* the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) */
+    WASMOS_ERR_UI_SVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 1), /* the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size */
+    WASMOS_ERR_UI_ICON_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 2), /* the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -527,6 +530,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_AUDIO_CODEC: return "audio_codec";
     case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
     case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
+    case WASMOS_ERR_DOMAIN_UI: return "ui";
     default: return "unknown";
     }
 }
@@ -912,6 +916,8 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "filechooser.NO_ROOM";
     case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "filechooser.NO_WINDOW";
     case WASMOS_ERR_FILECHOOSER_BUSY: return "filechooser.BUSY";
+    case WASMOS_ERR_UI_SVG_INVALID: return "ui.SVG_INVALID";
+    case WASMOS_ERR_UI_ICON_UNKNOWN: return "ui.ICON_UNKNOWN";
     default: return "unknown";
     }
 }
@@ -1297,6 +1303,8 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";
     case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "the chooser could not open its window (no compositor or font service)";
     case WASMOS_ERR_FILECHOOSER_BUSY: return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)";
+    case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
+    case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
     default: return "unknown error";
     }
 }

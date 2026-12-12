@@ -68,6 +68,19 @@ def _manifest_aot(manifest: Path):
     )
 
 
+def _manifest_icons(manifest: Path) -> list[Path]:
+    """The icon files the manifest's [app] table and its launchers name,
+    resolved against the manifest's directory: the packer reads each into the
+    package, so each is an input of its .wap. Validation is the packer's."""
+    try:
+        app = tomllib.loads(Path(manifest).read_text()).get("app", {})
+    except OSError:
+        return []
+    names = [app.get("icon")] + [entry.get("icon") for entry in app.get("launcher", [])]
+    base = Path(manifest).parent
+    return sorted({base / n for n in names if isinstance(n, str)})
+
+
 # Capability kinds a publisher's key may grant (capability_kind_for_apps in
 # src/kernel/capability.c); ipc.basic is everyone's.
 APP_KINDS = {"ipc.basic", "dma.buffer"}
@@ -137,7 +150,7 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None):
     b.regen_on(manifest)  # `aot = true` is read at generation time
     wap = f"{name}.wap"
     argv = [_run(sdk["packer"]), "--manifest", manifest, "--in", image]
-    implicit = [manifest, sdk["packer"]]
+    implicit = [manifest, sdk["packer"], *_manifest_icons(manifest)]
     if aot is None:
         aot = _manifest_aot(manifest)
     warp_aot = b.exports.get("warp_aot")

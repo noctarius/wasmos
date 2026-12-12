@@ -867,9 +867,32 @@ monospaced code in a list can share one window. `ui_draw_text_clip` and
 same cache, in the face `FONT_ID_ICONS` at that size. An icon face needs no
 metrics (an icon is centred by its ink box) and does not fall back to the
 window's font; until the face and the glyph are in, the frame counts a miss
-like missing text. The glyph's ink box is centred in the `size_px` square. Values
-with `UI_ICON_SVG_BIT` set are reserved for vector icons from a separate
-backend and return `WASMOS_UNSUPPORTED` until one exists.
+like missing text. The glyph's ink box is centred in the `size_px` square.
+
+**Vector icons.** Values with `UI_ICON_SVG_BIT` set name SVG icons registered
+with the window through the opt-in header `wasmos/libui_svg.h`, which draws
+them with nanosvg (`libs/nanosvg`); an app that includes it links
+`-lnanosvg`, and libui itself never references nanosvg.
+`ui_icon_register_svg(ctx, bytes, len, flags, &icon)` parses the document once
+and returns `UI_ICON_SVG_BIT | index` (indices from 0, in registration order,
+valid until `ui_destroy()`), or `WASMOS_ERR_UI_SVG_INVALID` when nanosvg finds
+no sized image with a shape. The first registration installs the backend in
+the context's `svg_draw` / `svg_free` hooks; from then on every place that
+takes a `UI_ICON_*` value takes a vector icon too, and `ui_draw_icon` hands it
+to the backend. An icon is fitted to the `size_px` square (larger side,
+centred; at most `UI_SVG_MAX_PX`, 4096, else `WASMOS_INVAL`) and rasterized
+once per size. A window keeps its rasters within `UI_SVG_CACHE_BYTES` (4 MiB;
+a tinted raster holds one coverage byte per pixel): a raster that would exceed
+it first drops the others, which are made again when next drawn. Drawing sends
+no request, so a vector icon is on screen in the first frame that draws it.
+With `UI_SVG_TINT` the icon's coverage is drawn in the caller's color, as a
+font icon is (for monochrome symbols, whose `currentColor` nanosvg does not
+resolve); without it the SVG's own colors and opacity are drawn. A
+`UI_ICON_SVG_BIT` value the window did not register is
+`WASMOS_ERR_UI_ICON_UNKNOWN`. nanosvg draws paths, basic shapes, solid fills,
+strokes and gradients, and skips text, `<use>`, CSS, clip paths, masks and
+filters; the packer refuses an SVG icon asset that uses any element outside
+what it draws (doc 13, "App Manifest").
 
 **Styling.** Every component has a corner `radius`: the render pass fills a
 rounded component's background, and draws its border as a ring, in that shape

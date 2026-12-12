@@ -34,6 +34,15 @@ def build(b):
         wasm32.archive(f"{b.exports['sdk.libdir']}/libtinycbor.a", cbor_objs)
     )
 
+    # nanosvg (libs/nanosvg) for guests, as libnanosvg.a: libui's SVG icon
+    # backend (wasmos/libui_svg.h) draws with it. A module that registers SVG
+    # icons links -lnanosvg.
+    svg = b.exports["nanosvg"]
+    svg_objs = wasm32.compile(svg["sources"], flags=svg["include"])
+    b.exports["sdk.archives"].append(
+        wasm32.archive(f"{b.exports['sdk.libdir']}/libnanosvg.a", svg_objs)
+    )
+
     # Monocypher (libs/monocypher) for guests: Ed25519, X25519, BLAKE2b,
     # ChaCha20-Poly1305, Argon2 and SHA-512 as libmonocypher.a, which an app
     # links with -lmonocypher. The kernel compiles the same sources for package

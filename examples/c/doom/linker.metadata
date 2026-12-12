@@ -38,6 +38,7 @@ flags = 0
 display_name = "Doom"
 category = "Games"
 description = "id Software's Doom, through doomgeneric"
+icon = "icons/doom.svg"
 
 [[app.launcher]]
 args = []

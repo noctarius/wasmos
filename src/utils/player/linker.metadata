@@ -31,6 +31,7 @@ flags = 0
 display_name = "Media Player"
 category = "Multimedia"
 description = "Play sound files and playlists"
+icon = "icons/player.svg"
 
 [[app.document]]
 name = "Sound"

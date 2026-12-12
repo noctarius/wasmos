@@ -567,3 +567,10 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_FILECHOOSER_NO_ROOM` | -0x00210003 | the chosen paths do not fit the request's result region |
 | `WASMOS_ERR_FILECHOOSER_NO_WINDOW` | -0x00210004 | the chooser could not open its window (no compositor or font service) |
 | `WASMOS_ERR_FILECHOOSER_BUSY` | -0x00210005 | the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) |
+
+### `ui` (domain 34) — libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_UI_SVG_INVALID` | -0x00220001 | the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size |
+| `WASMOS_ERR_UI_ICON_UNKNOWN` | -0x00220002 | the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) |

@@ -24,6 +24,33 @@ def manifest_aot(text: str):
         return wasmos_rules._manifest_aot(path)
 
 
+class ManifestIconsTest(unittest.TestCase):
+    """The icons a package's [app] table names are inputs of its .wap, so
+    editing an icon repacks the app."""
+
+    def test_app_and_launcher_icons_resolve_beside_the_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "linker.metadata"
+            path.write_text(
+                '[package]\nname = "x"\n[app]\ndisplay_name = "X"\n'
+                'icon = "ic/a.svg"\n[[app.launcher]]\nargs = []\n'
+                '[[app.launcher]]\nargs = ["-n"]\nicon = "ic/b.svg"\n'
+                '[[app.launcher]]\nargs = ["-m"]\nicon = "ic/a.svg"\n'
+            )
+            self.assertEqual(
+                wasmos_rules._manifest_icons(path),
+                [Path(td) / "ic/a.svg", Path(td) / "ic/b.svg"],
+            )
+
+    def test_a_package_without_icons_has_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "linker.metadata"
+            path.write_text('[package]\nname = "x"\n[app]\ndisplay_name = "X"\n')
+            self.assertEqual(wasmos_rules._manifest_icons(path), [])
+            path.write_text('[package]\nname = "x"\n')
+            self.assertEqual(wasmos_rules._manifest_icons(path), [])
+
+
 class ManifestAotTest(unittest.TestCase):
     def test_package_table_setting_is_read(self):
         self.assertIs(manifest_aot('[package]\nname = "x"\naot = true\n'), True)

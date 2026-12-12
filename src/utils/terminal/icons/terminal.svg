@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>Terminal</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4a5568"/>
+      <stop offset="1" stop-color="#1a202c"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="42" height="42" rx="10" ry="10" fill="url(#bg)"/>
+  <path d="M13 17 L20 24 L13 31" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="23" y1="32" x2="34" y2="32" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+</svg>

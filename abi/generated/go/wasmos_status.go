@@ -57,6 +57,7 @@ const (
 	WASMOS_ERR_DOMAIN_AUDIO_CODEC uint16 = 31
 	WASMOS_ERR_DOMAIN_PACKAGE uint16 = 32
 	WASMOS_ERR_DOMAIN_FILECHOOSER uint16 = 33
+	WASMOS_ERR_DOMAIN_UI uint16 = 34
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -440,6 +441,8 @@ const (
 	WASMOS_ERR_FILECHOOSER_NO_ROOM int32 = -0x00210003 // the chosen paths do not fit the request's result region
 	WASMOS_ERR_FILECHOOSER_NO_WINDOW int32 = -0x00210004 // the chooser could not open its window (no compositor or font service)
 	WASMOS_ERR_FILECHOOSER_BUSY int32 = -0x00210005 // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
+	WASMOS_ERR_UI_SVG_INVALID int32 = -0x00220001 // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+	WASMOS_ERR_UI_ICON_UNKNOWN int32 = -0x00220002 // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -552,6 +555,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "package"
 	case WASMOS_ERR_DOMAIN_FILECHOOSER:
 		return "filechooser"
+	case WASMOS_ERR_DOMAIN_UI:
+		return "ui"
 	default:
 		return "unknown"
 	}
@@ -1315,6 +1320,10 @@ func WasmosStrerror(c int32) string {
 		return "the chooser could not open its window (no compositor or font service)"
 	case WASMOS_ERR_FILECHOOSER_BUSY:
 		return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)"
+	case WASMOS_ERR_UI_SVG_INVALID:
+		return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size"
+	case WASMOS_ERR_UI_ICON_UNKNOWN:
+		return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)"
 	default:
 		return "unknown error"
 	}

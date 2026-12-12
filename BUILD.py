@@ -42,6 +42,13 @@ def build(b):
             "-DCBOR_PARSER_MAX_RECURSIONS=9",
         ],
     }
+    # nanosvg (libs/nanosvg, a subtree, header-only): SVG icons. Compiled once,
+    # from src/shared/nanosvg/nanosvg_impl.c, into the packer (which validates
+    # every SVG asset with it) and the SDK's libnanosvg.a (libui's SVG icons).
+    b.exports["nanosvg"] = {
+        "sources": [b.root / "src/shared/nanosvg/nanosvg_impl.c"],
+        "include": [f"-I{b.root / 'libs/nanosvg/src'}"],
+    }
     mono = b.root / "libs/monocypher/src"
     b.exports["monocypher"] = {
         "sources": [mono / "monocypher.c", mono / "optional/monocypher-ed25519.c"],
@@ -65,14 +72,18 @@ def build(b):
                 b.src("scripts/make_wasmos_app_rsa.c"),
                 *b.exports["monocypher"]["sources"],
                 *b.exports["tinycbor"]["sources"],
+                *b.exports["nanosvg"]["sources"],
             ],
             # The .wap layout (wasmos_wap_format.h) is shared with the kernel.
             flags=b.exports["monocypher"]["include"]
             + b.exports["tinycbor"]["include"]
+            + b.exports["nanosvg"]["include"]
             + packer_mbedtls_flags
             + [f"-I{b.root / 'src/drivers/include'}"],
         )
         + host.compile(packer_mbedtls, flags=packer_mbedtls_flags, subdir="obj/packer_mbedtls"),
+        # nanosvg calls libm, which glibc keeps out of libc.
+        libs=["-lm"],
     )
     b.exports["packer"] = packer
     b.alias("make_wasmos_app", packer)

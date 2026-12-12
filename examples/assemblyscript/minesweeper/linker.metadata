@@ -33,6 +33,7 @@ flags = 0
 display_name = "Minesweeper"
 category = "Games"
 description = "Clear the field without hitting a mine"
+icon = "icons/minesweeper.svg"
 
 [[app.launcher]]
 args = []

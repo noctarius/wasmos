@@ -52,6 +52,7 @@ export const WASMOS_ERR_DOMAIN_MIDI: u16 = 30;
 export const WASMOS_ERR_DOMAIN_AUDIO_CODEC: u16 = 31;
 export const WASMOS_ERR_DOMAIN_PACKAGE: u16 = 32;
 export const WASMOS_ERR_DOMAIN_FILECHOOSER: u16 = 33;
+export const WASMOS_ERR_DOMAIN_UI: u16 = 34;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -432,6 +433,8 @@ export const WASMOS_ERR_FILECHOOSER_BAD_REQUEST: i32 = -0x00210002; // the reque
 export const WASMOS_ERR_FILECHOOSER_NO_ROOM: i32 = -0x00210003; // the chosen paths do not fit the request's result region
 export const WASMOS_ERR_FILECHOOSER_NO_WINDOW: i32 = -0x00210004; // the chooser could not open its window (no compositor or font service)
 export const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
+export const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
+export const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -491,6 +494,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_AUDIO_CODEC: return "audio_codec";
     case WASMOS_ERR_DOMAIN_PACKAGE: return "package";
     case WASMOS_ERR_DOMAIN_FILECHOOSER: return "filechooser";
+    case WASMOS_ERR_DOMAIN_UI: return "ui";
     default: return "unknown";
   }
 }
@@ -875,6 +879,8 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_FILECHOOSER_NO_ROOM: return "the chosen paths do not fit the request's result region";
     case WASMOS_ERR_FILECHOOSER_NO_WINDOW: return "the chooser could not open its window (no compositor or font service)";
     case WASMOS_ERR_FILECHOOSER_BUSY: return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)";
+    case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
+    case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
     default: return "unknown error";
   }
 }

@@ -457,6 +457,10 @@ TESTS = [
     (RUN, 'test_libui_key_decode', []),
     (CC, 'test_libui_text_cache', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_text_cache.c')]),
     (RUN, 'test_libui_text_cache', []),
+    # nanosvg (vendored, unmodified) is compiled on its own, outside -Werror.
+    (CC, 'test_libui_svg_nanosvg.o', ['-std=c11', '-w', "-I" + R('libs/nanosvg/src'), '-c', R('src/shared/nanosvg/nanosvg_impl.c')]),
+    (CC, 'test_libui_svg', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), R('tests/unit/test_libui_svg.c'), 'test_libui_svg_nanosvg.o', '-lm']),
+    (RUN, 'test_libui_svg', []),
     (CC, 'test_libui_style', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_style.c')]),
     (RUN, 'test_libui_style', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),

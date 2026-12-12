@@ -33,6 +33,7 @@ flags = 0
 display_name = "File Explorer"
 category = "System"
 description = "Browse the filesystem"
+icon = "icons/explorer.svg"
 
 [[app.launcher]]
 args = []

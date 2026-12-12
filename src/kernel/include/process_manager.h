@@ -84,4 +84,10 @@ uint64_t pm_app_image_bytes(uint32_t pid);
 }
 #endif
 
+/* Log a refused manifest capability (`check`, a capability_grant_check_t):
+ * "[pm] refused <cap> to <image>: <why>". Shared by the spawn, which refuses
+ * before a child exists, and the start's grant. */
+void pm_log_capability_refusal(const uint8_t* name, uint32_t name_len, const uint8_t* image,
+                               uint32_t image_len, int check);
+
 #endif

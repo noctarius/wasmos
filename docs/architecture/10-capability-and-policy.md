@@ -267,7 +267,9 @@ A capability is held because the module's manifest declares it, and the
 requester checks above keep a process from exercising an authority it does not
 hold. Two rules keep a process from acquiring one through an image instead
 (`capability_manifest_grant_check`, applied to every manifest capability but
-`ipc.basic` when the process manager starts a package):
+`ipc.basic` -- through `capability_manifest_name_check`, which also refuses a
+name that is no capability -- when the process manager admits a spawn, before
+any child exists, and again when the child starts and is granted them):
 
 1. **What the signing key may grant.** `/boot`, `/user` and `/wfs` are
    writable, so a manifest alone proves nothing: any process could write a
@@ -383,8 +385,12 @@ hold. Two rules keep a process from acquiring one through an image instead
    `spawn.grant` holder can attach -- names, so the signature is their whole
    test.
 
-A refusal fails the start and is logged:
-`[pm] refused <capability> to <package>: <reason>`.
+A refusal refuses the spawn: the requester is answered
+`WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE` instead of a pid, no child is
+created, and the reason is logged:
+`[pm] refused <capability> to <package>: <reason>`. The start applies the same
+decision when it grants, as a second line of defence; it fails the start if the
+two ever disagree.
 
 The signature also decides whether a package's WARP AOT code may run. AOT code
 executes as native code and skips the checks WARP's compiler emits for the

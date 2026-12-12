@@ -305,6 +305,19 @@ int capability_manifest_grant_check(capability_kind_t kind, uint32_t image_trust
     return CAPABILITY_GRANT_OK;
 }
 
+int capability_manifest_name_check(const uint8_t* name, uint32_t name_len, uint32_t image_trust,
+                                   uint32_t requester_mask) {
+    static const char basic[] = "ipc.basic";
+    if (name_len == sizeof(basic) - 1u && memcmp(name, basic, name_len) == 0) {
+        return CAPABILITY_GRANT_OK;
+    }
+    capability_kind_t kind;
+    if (capability_kind_from_name(name, name_len, &kind) != 0) {
+        return CAPABILITY_GRANT_UNKNOWN;
+    }
+    return capability_manifest_grant_check(kind, image_trust, requester_mask);
+}
+
 /* 1 once the context has received at least one grant (or is the kernel context),
  * 0 for a context that was never granted anything.  Says nothing about WHICH
  * capabilities are held, and is independent of

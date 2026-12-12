@@ -785,7 +785,10 @@ no sized image with a shape. The first registration installs the backend in
 the context's `svg_draw` / `svg_free` hooks; from then on every place that
 takes a `UI_ICON_*` value takes a vector icon too, and `ui_draw_icon` hands it
 to the backend. An icon is fitted to the `size_px` square (larger side,
-centred), rasterized once per size and kept until `ui_destroy()`; drawing sends
+centred; at most `UI_SVG_MAX_PX`, 4096, else `WASMOS_INVAL`) and rasterized
+once per size. A window keeps its rasters within `UI_SVG_CACHE_BYTES` (4 MiB;
+a tinted raster holds one coverage byte per pixel): a raster that would exceed
+it first drops the others, which are made again when next drawn. Drawing sends
 no request, so a vector icon is on screen in the first frame that draws it.
 With `UI_SVG_TINT` the icon's coverage is drawn in the caller's color, as a
 font icon is (for monochrome symbols, whose `currentColor` nanosvg does not

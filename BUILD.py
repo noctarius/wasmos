@@ -82,6 +82,8 @@ def build(b):
             + [f"-I{b.root / 'src/drivers/include'}"],
         )
         + host.compile(packer_mbedtls, flags=packer_mbedtls_flags, subdir="obj/packer_mbedtls"),
+        # nanosvg calls libm, which glibc keeps out of libc.
+        libs=["-lm"],
     )
     b.exports["packer"] = packer
     b.alias("make_wasmos_app", packer)

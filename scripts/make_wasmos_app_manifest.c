@@ -420,9 +420,11 @@ static void icons_free(icons_t* ic) {
  * libui draws SVG icons with nanosvg (wasmos/libui_svg.h), which skips every
  * element it does not know without a word, so an icon using one would ship
  * drawing partly or blank. An icon must use only the elements below, all of
- * which nanosvg draws or which draw nothing anyway; namespaced elements
- * (an editor's sodipodi:namedview, say) are another tool's metadata and draw
- * nothing either. */
+ * which nanosvg draws or which draw nothing anyway, with <svg> only as the
+ * root (nanosvg takes an inner <svg>'s size as the image's). Namespaced
+ * elements are accepted only under the editor-metadata prefixes below: any
+ * other prefix may be bound to the SVG namespace itself, and nanosvg, which
+ * matches bare names, would skip a <s:path> that a renderer draws. */
 
 static const char* const SVG_ELEMENTS[] = {
     "svg",
@@ -443,6 +445,25 @@ static const char* const SVG_ELEMENTS[] = {
     "metadata",
 };
 
+static const char* const SVG_METADATA_PREFIXES[] = {
+    "sodipodi",
+    "inkscape",
+    "rdf",
+    "cc",
+    "dc",
+    "sketch",
+};
+
+/* Whether `name` (`len` bytes) is in `set` (`n` entries). */
+static int name_in(const char* const* set, size_t n, const char* name, size_t len) {
+    for (size_t i = 0; i < n; ++i) {
+        if (strlen(set[i]) == len && strncmp(name, set[i], len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Skips `p` past the first `end` at or after it; NULL when there is none. */
 static const char* skip_past(const char* p, const char* end) {
     const char* at = strstr(p, end);
@@ -452,6 +473,7 @@ static const char* skip_past(const char* p, const char* end) {
 /* 0 when every element of the NUL-terminated document `text` is one nanosvg
  * draws (SVG_ELEMENTS); otherwise reports the first other one and returns -1. */
 static int svg_elements_ok(const char* manifest, const char* rel, const char* text) {
+    int elements = 0;
     for (const char* p = strchr(text, '<'); p; p = strchr(p, '<')) {
         ++p;
         if (*p == '?') {
@@ -464,26 +486,33 @@ static int svg_elements_ok(const char* manifest, const char* rel, const char* te
             p = skip_past(p, ">");
         } else {
             size_t len = strcspn(p, " \t\r\n/>");
-            if (memchr(p, ':', len)) {
-                continue;
+            const char* colon = memchr(p, ':', len);
+            const int is_svg = len == 3 && strncmp(p, "svg", 3) == 0;
+            int known;
+            if (colon) {
+                known = name_in(SVG_METADATA_PREFIXES,
+                                sizeof(SVG_METADATA_PREFIXES) / sizeof(SVG_METADATA_PREFIXES[0]),
+                                p,
+                                (size_t)(colon - p));
+            } else if (is_svg) {
+                known = elements == 0;
+            } else {
+                known =
+                    name_in(SVG_ELEMENTS, sizeof(SVG_ELEMENTS) / sizeof(SVG_ELEMENTS[0]), p, len);
             }
-            int known = 0;
-            for (size_t i = 0; i < sizeof(SVG_ELEMENTS) / sizeof(SVG_ELEMENTS[0]); ++i) {
-                if (strlen(SVG_ELEMENTS[i]) == len && strncmp(p, SVG_ELEMENTS[i], len) == 0) {
-                    known = 1;
-                    break;
-                }
-            }
+            elements++;
             if (!known) {
                 fprintf(stderr,
-                        "%s: icon %s uses <%.*s>, which the icon renderer (nanosvg) does not "
+                        "%s: icon %s uses <%.*s>%s, which the icon renderer (nanosvg) does not "
                         "draw\n",
                         manifest,
                         rel,
                         (int)len,
-                        p);
+                        p,
+                        is_svg ? " below the root" : "");
                 return -1;
             }
+            continue;
         }
         if (!p) {
             fprintf(stderr, "%s: icon %s has an unterminated markup section\n", manifest, rel);
@@ -499,6 +528,7 @@ static int svg_elements_ok(const char* manifest, const char* rel, const char* te
 static int svg_icon_ok(const char* manifest, const char* rel, const uint8_t* data, size_t n) {
     char* text = (char*)malloc(n + 1u);
     if (!text) {
+        fprintf(stderr, "%s: out of memory checking icon %s\n", manifest, rel);
         return -1;
     }
     memcpy(text, data, n);
@@ -515,13 +545,14 @@ static int svg_icon_ok(const char* manifest, const char* rel, const uint8_t* dat
     /* nsvgParse parses in place; `text` is not used afterwards. */
     NSVGimage* image = nsvgParse(text, "px", 96.0f);
     free(text);
-    int ok = image && image->shapes && image->width > 0.0f && image->height > 0.0f;
-    if (!ok) {
-        fprintf(stderr,
-                "%s: icon %s is not an SVG image with a size and at least one shape\n",
-                manifest,
-                rel);
+    const char* why = !image                                              ? "is not an SVG image"
+                      : !image->shapes                                    ? "has no shape"
+                      : !(image->width > 0.0f) || !(image->height > 0.0f) ? "has no size"
+                                                                          : NULL;
+    if (why) {
+        fprintf(stderr, "%s: icon %s %s\n", manifest, rel, why);
     }
+    const int ok = why == NULL;
     if (image) {
         nsvgDelete(image);
     }

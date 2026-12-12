@@ -15,6 +15,9 @@
 
 #include "test_shuffle.h"
 
+/* A small raster budget, so eviction is reachable with icons a few px wide. */
+#define UI_SVG_CACHE_BYTES 1024u
+
 #include "wasmos/libui.h"
 #include "wasmos/libui_svg.h"
 
@@ -241,6 +244,45 @@ static void test_each_size_is_rasterized_once(void) {
     teardown();
 }
 
+static int raster_count(uint32_t index) {
+    int n = 0;
+    for (const ui_svg_raster_t* r = g_ctx.svg->icons[index].rasters; r; r = r->next)
+        n++;
+    return n;
+}
+
+static void test_rasters_stay_within_the_byte_budget(void) {
+    setup();
+    uint32_t icon = 0;
+    expect(reg(RED_SQUARE, UI_SVG_TINT, &icon) == WASMOS_ERR_NONE, "the icon registers tinted");
+    (void)ui_draw_icon(&g_ctx, icon, 0, 0, 20, 0xFFFFFFFFu, all());
+    (void)ui_draw_icon(&g_ctx, icon, 0, 0, 16, 0xFFFFFFFFu, all());
+    (void)ui_draw_icon(&g_ctx, icon, 0, 0, 18, 0xFFFFFFFFu, all());
+    expect(raster_count(0) == 3 && g_ctx.svg->bytes == 400u + 256u + 324u,
+           "tinted rasters keep one byte per pixel, within the budget");
+    (void)ui_draw_icon(&g_ctx, icon, 0, 0, 12, 0xFFFFFFFFu, all());
+    expect(raster_count(0) == 1 && g_ctx.svg->bytes == 144u,
+           "a raster that would exceed the budget replaces the cached ones");
+    for (int i = 0; i < FB_W * FB_H; ++i)
+        g_fb[i] = BG;
+    expect(ui_draw_icon(&g_ctx, icon, 0, 0, 20, 0xFF00FF00u, all()) == WASMOS_ERR_NONE &&
+               at(19, 19) == 0xFF00FF00u,
+           "a dropped size draws again when next asked for");
+    teardown();
+}
+
+static void test_an_oversized_icon_is_refused(void) {
+    setup();
+    uint32_t icon = 0;
+    expect(reg(RED_SQUARE, 0, &icon) == WASMOS_ERR_NONE, "the icon registers");
+    expect(ui_draw_icon(&g_ctx, icon, 0, 0, UI_SVG_MAX_PX + 1, 0, all()) == WASMOS_INVAL,
+           "an edge past UI_SVG_MAX_PX is INVAL");
+    expect(ui_draw_icon(&g_ctx, icon, 0, 0, 32768, 0, all()) == WASMOS_INVAL,
+           "including one whose raster size wraps a 32-bit size_t");
+    expect(raster_count(0) == 0, "and makes no raster");
+    teardown();
+}
+
 static void test_a_window_without_pixels_still_answers(void) {
     setup();
     g_ctx.mapped_base = NULL;
@@ -265,6 +307,8 @@ int main(void) {
         {"drawing respects the clip", test_drawing_respects_the_clip},
         {"each size is rasterized once", test_each_size_is_rasterized_once},
         {"a window without pixels still answers", test_a_window_without_pixels_still_answers},
+        {"rasters stay within the byte budget", test_rasters_stay_within_the_byte_budget},
+        {"an oversized icon is refused", test_an_oversized_icon_is_refused},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_svg: %d checks, %d failures\n", g_checks, g_failures);

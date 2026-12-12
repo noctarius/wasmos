@@ -217,9 +217,17 @@ class AppManifestTest(unittest.TestCase):
                 '<style>.a{fill:red}</style><rect class="a" width="4" height="4"/>'
             ),
             "no shape": svg.format(""),
+            # A horizontal line is a shape, but with no width/height/viewBox
+            # the image takes the shapes' bounds, which are 0 high.
             "no size": '<svg xmlns="http://www.w3.org/2000/svg">'
-            '<path d="M0 0z"/></svg>',
+            '<path d="M0 5 L10 5" stroke="#000"/></svg>',
             "not svg at all": "hello",
+            "an element under a prefix bound to SVG": '<svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:s="http://www.w3.org/2000/svg" width="24" height="24">'
+            '<rect width="4" height="4"/><s:path d="M0 0h4v4z"/></svg>',
+            "a nested svg": svg.format(
+                '<svg width="2" height="2"><rect width="2" height="2"/></svg>'
+            ),
         }
         for why, body in cases.items():
             with self.subTest(why):
@@ -227,6 +235,8 @@ class AppManifestTest(unittest.TestCase):
                 result, _ = self.pack(base + app)
                 self.assertNotEqual(result.returncode, 0, f"packed despite {why}")
                 self.assertIn("bad.svg", result.stderr)
+                if why.startswith("no "):
+                    self.assertIn(f"has {why}", result.stderr)
 
     def test_editor_markup_in_an_svg_icon_is_accepted(self):
         (self.td / "ic" / "ok.svg").write_text(

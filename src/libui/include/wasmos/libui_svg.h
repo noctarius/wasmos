@@ -12,12 +12,15 @@
  * ui_draw_icon) also takes the value it returned.
  *
  * An icon is parsed once, at registration, and rasterized once per pixel size
- * it is drawn at; each raster is kept until ui_destroy(). Drawing never sends
- * a request, so a vector icon is on screen in the frame that first draws it.
+ * it is drawn at. Rasters are cached per window within UI_SVG_CACHE_BYTES:
+ * making one that would exceed it first drops every other raster, which are
+ * made again when next drawn. Drawing never sends a request, so a vector icon
+ * is on screen in the frame that first draws it.
  *
  * nanosvg draws paths, basic shapes, solid fills and strokes, and linear and
- * radial gradients. It does not resolve `currentColor`, CSS, <use>, <text>,
- * clip paths, masks or filters: those parts draw black or not at all. The
+ * radial gradients. It does not resolve CSS, <use>, <text>, clip paths, masks
+ * or filters, which do not draw, nor `currentColor`, which draws grey (use
+ * UI_SVG_TINT for such icons). The
  * packer refuses an icon asset that uses an element nanosvg does not draw
  * (scripts/make_wasmos_app_manifest.c); an icon loaded at runtime is the app's
  * to vet. */
@@ -36,6 +39,16 @@
  * 0             draw the SVG's own colors and opacity; the color passed to
  *               ui_draw_icon is ignored. For full-color app icons. */
 #define UI_SVG_TINT 0x1u
+
+/* The largest icon edge drawn, in pixels: a 4096 x 4096 raster is 64 MiB in
+ * color, and a larger edge's raster size would overflow a 32-bit size_t long
+ * before that matters. */
+#define UI_SVG_MAX_PX 4096
+
+/* Raster bytes a window keeps cached across all its vector icons. */
+#ifndef UI_SVG_CACHE_BYTES
+#define UI_SVG_CACHE_BYTES (4u * 1024u * 1024u)
+#endif
 
 /* One pixel size an icon has been rasterized at: `px` x `px` pixels, one
  * coverage byte each for a tinted icon, else four (R, G, B, A, nanosvg's
@@ -59,12 +72,32 @@ typedef struct ui_svg_icons {
     uint32_t count;
     uint32_t capacity;
     NSVGrasterizer* rast; /* created on the first raster, reused for every one */
+    size_t bytes;         /* pixel bytes held by every icon's rasters */
 } ui_svg_icons_t;
 
-void* realloc(void* ptr, size_t size);
+/* Bytes of a `px` raster as kept: coverage only when tinted. */
+static inline size_t ui_svg_raster_bytes(const ui_svg_icon_t* icon, int32_t px) {
+    const size_t n = (size_t)px * (size_t)px;
+    return (icon->flags & UI_SVG_TINT) ? n : n * 4u;
+}
 
-/* The raster of `icon` at `px`, made on first use. NULL when memory or the
- * rasterizer could not be had. */
+/* Drop every raster of every icon; each is made again when next drawn. */
+static inline void ui_svg_rasters_drop(ui_svg_icons_t* s) {
+    for (uint32_t i = 0; i < s->count; ++i) {
+        ui_svg_raster_t* r = s->icons[i].rasters;
+        while (r) {
+            ui_svg_raster_t* next = r->next;
+            free(r->pixels);
+            free(r);
+            r = next;
+        }
+        s->icons[i].rasters = NULL;
+    }
+    s->bytes = 0;
+}
+
+/* The raster of `icon` at `px` (1..UI_SVG_MAX_PX), made on first use. NULL
+ * when memory or the rasterizer could not be had. */
 static inline const ui_svg_raster_t* ui_svg_raster(ui_svg_icons_t* s, ui_svg_icon_t* icon,
                                                    int32_t px) {
     for (ui_svg_raster_t* r = icon->rasters; r; r = r->next)
@@ -75,6 +108,9 @@ static inline const ui_svg_raster_t* ui_svg_raster(ui_svg_icons_t* s, ui_svg_ico
         if (!s->rast)
             return NULL;
     }
+    const size_t kept = ui_svg_raster_bytes(icon, px);
+    if (s->bytes + kept > UI_SVG_CACHE_BYTES)
+        ui_svg_rasters_drop(s);
     const size_t rgba_bytes = (size_t)px * (size_t)px * 4u;
     uint8_t* rgba = (uint8_t*)malloc(rgba_bytes);
     ui_svg_raster_t* r = (ui_svg_raster_t*)malloc(sizeof(*r));
@@ -102,7 +138,11 @@ static inline const ui_svg_raster_t* ui_svg_raster(ui_svg_icons_t* s, ui_svg_ico
         const size_t n = (size_t)px * (size_t)px;
         for (size_t i = 0; i < n; ++i)
             rgba[i] = rgba[i * 4u + 3u];
+        uint8_t* shrunk = (uint8_t*)realloc(rgba, n);
+        if (shrunk)
+            rgba = shrunk;
     }
+    s->bytes += kept;
     r->px = px;
     r->pixels = rgba;
     r->next = icon->rasters;
@@ -115,11 +155,11 @@ static inline const ui_svg_raster_t* ui_svg_raster(ui_svg_icons_t* s, ui_svg_ico
  * in `color`, any other in its own colors.
  *
  * Returns WASMOS_ERR_NONE when drawn, WASMOS_ERR_UI_ICON_UNKNOWN for a value
- * this window did not register, WASMOS_INVAL for a size below 1, and
- * WASMOS_NOMEM when the raster could not be made. */
+ * this window did not register, WASMOS_INVAL for a size below 1 or above
+ * UI_SVG_MAX_PX, and WASMOS_NOMEM when the raster could not be made. */
 static inline int32_t ui_svg_draw(ui_context_t* ctx, uint32_t icon, int32_t x, int32_t y,
                                   int32_t size_px, uint32_t color, ui_rect_t clip) {
-    if (!ctx || size_px <= 0)
+    if (!ctx || size_px <= 0 || size_px > UI_SVG_MAX_PX)
         return WASMOS_INVAL;
     ui_svg_icons_t* s = ctx->svg;
     const uint32_t index = icon & ~UI_ICON_SVG_BIT;
@@ -163,16 +203,9 @@ static inline void ui_svg_free(ui_context_t* ctx) {
     ui_svg_icons_t* s = ctx->svg;
     if (!s)
         return;
-    for (uint32_t i = 0; i < s->count; ++i) {
-        ui_svg_raster_t* r = s->icons[i].rasters;
-        while (r) {
-            ui_svg_raster_t* next = r->next;
-            free(r->pixels);
-            free(r);
-            r = next;
-        }
+    ui_svg_rasters_drop(s);
+    for (uint32_t i = 0; i < s->count; ++i)
         nsvgDelete(s->icons[i].image);
-    }
     free(s->icons);
     if (s->rast)
         nsvgDeleteRasterizer(s->rast);

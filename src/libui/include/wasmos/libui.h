@@ -723,7 +723,7 @@ typedef struct ui_context {
     int32_t surface_busy;
     /* First attaches refused in a row (GFX_INVALID: the window grew between
      * the spec and the attach); the open asks for the spec again until
-     * UI_SURFACE_REFUSALS_MAX. */
+     * UI_SURFACE_REFUSALS_MAX. Only an attach's refusal counts. */
     int32_t surface_refusals;
     int32_t resize_w, resize_h;
     int32_t new_buffer_id, new_borrow_id, new_stride, new_mapped, new_surface_bytes;
@@ -2158,7 +2158,8 @@ static inline void ui_open_font(ui_context_t* ctx) {
  * succeeded (DETACH is refused while a surface is still the window's current
  * buffer), and released once the DETACH is answered: releasing under a live
  * borrow would leave the compositor reading revoked frames, and its mapping
- * comes out of a pool shared by every native service. A resize that arrives
+ * is one of the compositor's capped borrowed mappings (ND_BORROW_PER_OWNER_MAX
+ * per native service). A resize that arrives
  * while a chain is in flight is remembered and started when it ends. */
 
 static inline void ui_surface_start(ui_context_t* ctx, int32_t w, int32_t h);
@@ -2172,7 +2173,8 @@ static inline void ui_surface_release(int32_t buffer_id) {
 
 /* Queue an attached surface for withdrawal. Without memory for its record the
  * surface is released at once: the compositor then holds a mapping of revoked
- * pages until the window ends, which costs it a pool slot but not correctness. */
+ * pages until the window ends, which costs it one of its capped mappings but
+ * not correctness. */
 static inline void ui_surface_retire(ui_context_t* ctx, int32_t buffer_id) {
     if (buffer_id <= 0)
         return;
@@ -2254,13 +2256,6 @@ static inline void ui_surface_failed(ui_context_t* ctx, int32_t status) {
     ctx->new_back_buffer_id = 0;
     ctx->surface_busy = 0;
     if (ctx->open_step == UI_OPEN_SURFACE) {
-        /* A window resized between the spec and the first attach refuses a
-         * surface of the old size; a fresh spec gives the new one. */
-        if (status == WASMOS_ERR_GFX_INVALID && ctx->surface_refusals < UI_SURFACE_REFUSALS_MAX) {
-            ctx->surface_refusals++;
-            ui_surface_start(ctx, ctx->surface_w, ctx->surface_h);
-            return;
-        }
         ui_open_fail(ctx, status);
         return;
     }
@@ -2359,6 +2354,25 @@ static inline void ui_on_surface_back_attach(void* user, const wasmos_ipc_messag
 static inline void ui_on_surface_attach(void* user, const wasmos_ipc_message_t* reply) {
     ui_context_t* ctx = (ui_context_t*)user;
     const int32_t status = ui_gfx_status(reply);
+    /* A window resized between the spec and the first attach refuses a
+     * surface of the old size: a fresh spec, at the size the compositor
+     * announced meanwhile when it did, gives the new one. */
+    if (status == WASMOS_ERR_GFX_INVALID && ctx->open_step == UI_OPEN_SURFACE &&
+        ctx->surface_refusals < UI_SURFACE_REFUSALS_MAX) {
+        int32_t w = ctx->surface_w;
+        int32_t h = ctx->surface_h;
+        if (ctx->resize_w > 0 && ctx->resize_h > 0) {
+            w = ctx->resize_w;
+            h = ctx->resize_h;
+            ctx->resize_w = ctx->resize_h = 0;
+        }
+        ctx->surface_refusals++;
+        ui_surface_release(ctx->new_buffer_id);
+        ctx->new_buffer_id = 0;
+        ctx->surface_busy = 0;
+        ui_surface_start(ctx, w, h);
+        return;
+    }
     if (status != WASMOS_ERR_NONE) {
         ui_surface_failed(ctx, status);
         return;
@@ -2858,9 +2872,8 @@ static inline void ui_destroy(ui_context_t* ctx) {
                               0,
                               0);
     }
-    /* Attached surfaces still held: each is withdrawn without waiting (the
-     * compositor's borrow mappings come from a pool every native service
-     * shares), then released. */
+    /* Attached surfaces still held: each is withdrawn without waiting (each
+     * is one of the compositor's capped borrowed mappings), then released. */
     ui_surface_retire(ctx, ctx->buffer_id);
     ui_surface_retire(ctx, ctx->front_buffer_id);
     ctx->buffer_id = 0;

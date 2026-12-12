@@ -575,8 +575,8 @@ static void on_attach(void* user, const wasmos_ipc_message_t* reply) {
     int32_t status = gfx_status(reply);
     (void)user;
     if (status == WASMOS_ERR_GFX_INVALID && g_app.reattach_refusals < DOOM_REATTACH_RETRIES) {
-        /* The window grew between the spec and the attach (a saved
-         * fullscreen choice lands that way): ask for the spec again. */
+        /* The compositor resized the window (a maximize, a grip drag)
+         * between the spec and the attach: ask for the spec again. */
         g_app.reattach_refusals++;
         doom_surface_drop_next();
         g_app.phase = DOOM_GFX_SPEC;

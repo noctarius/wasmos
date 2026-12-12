@@ -121,8 +121,10 @@ int32_t wasmos_xfer_buffer_unmap(int32_t b) {
     (void)b;
     return -1;
 }
+static int g_releases;
 int32_t wasmos_xfer_buffer_release(int32_t b) {
     (void)b;
+    g_releases++;
     return -1;
 }
 /* The service watches ui_open() starts; none ever binds here. */
@@ -795,9 +797,15 @@ static void test_a_refused_first_surface_asks_for_the_spec_again(void) {
     ui_on_surface_spec(&g_ctx, &spec);
     expect(count_sent(GFX_IPC_ATTACH_SURFACE) == 1, "a surface is attached");
     wasmos_ipc_message_t refused = gfx_reply(WASMOS_ERR_GFX_INVALID, 0);
+    g_releases = 0;
     ui_on_surface_attach(&g_ctx, &refused);
     expect(g_ctx.open_step == UI_OPEN_SURFACE, "the refusal does not fail the open");
+    expect(g_releases == 1, "the refused surface is released");
     expect(count_sent(GFX_IPC_GET_SURFACE_SPEC) == 2, "the spec is asked for again");
+    /* A refused spec is not a refused surface: the open fails. */
+    wasmos_ipc_message_t gone = gfx_reply(WASMOS_ERR_GFX_INVALID, 0);
+    ui_on_surface_spec(&g_ctx, &gone);
+    expect(g_ctx.open_step == UI_OPEN_FAILED, "a refused spec fails the open");
     ui_destroy(&g_ctx);
     g_xfer_ok = 0;
 }

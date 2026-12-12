@@ -793,16 +793,13 @@ int ipc_send_from(uint32_t sender_context_id, uint32_t endpoint, const ipc_messa
         if (message->source == IPC_ENDPOINT_NONE) {
             return IPC_ERR_PERM;
         }
-        /* Only the kernel knows a peer has gone. A service acts on a hangup by
-         * releasing what it holds for the context named in arg1, so one a guest
-         * could send would release another, live client's state. */
-        if (message->type == WASMOS_IPC_HANGUP) {
-            return IPC_ERR_PERM;
-        }
-        /* Child lifecycle events are delivered only through ipc_owed_post. A
-         * supervisor restarts or gives up on a unit when it reads one, so one a
-         * guest could send would stop or restart a live service. */
-        if (message->type == PROC_IPC_CHILD_READY || message->type == PROC_IPC_CHILD_EXITED) {
+        /* The types marked `sender: kernel` in abi/opcodes.yaml. Only the
+         * kernel knows a peer has gone: a service releases a client's state on
+         * WASMOS_IPC_HANGUP, so a forged one would release a live client's.
+         * Child lifecycle events are delivered only through ipc_owed_post: a
+         * supervisor restarts or gives up on a unit when it reads one, so a
+         * forged one would stop or restart a live service. */
+        if (wasmos_opcode_kernel_only(message->type)) {
             return IPC_ERR_PERM;
         }
         uint32_t src_owner = ipc_endpoint_owner_context(message->source);

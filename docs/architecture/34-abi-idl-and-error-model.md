@@ -155,7 +155,11 @@ the same value ranges on their own endpoints (`gfx` and `proc_manager` both at
 `0x200`; `font` and `netdrv` both at `0xA00`; `0x223` is both a proc-broker and a
 service-registry request). Each service is its own subsystem, so the per-subsystem
 enums preserve the reuse and the name lookup is subsystem-scoped (exact, not
-best-effort). Negative `*_ERR_*` codes belong to `abi/errors.yaml`, not here;
+best-effort). The exception is a type **only the kernel sends** (`sender: kernel`:
+`WASMOS_IPC_HANGUP`, `PROC_IPC_CHILD_READY`, `PROC_IPC_CHILD_EXITED`).
+`ipc_send_from` refuses a guest send of such a type to any endpoint, through the
+generated `wasmos_opcode_kernel_only(type)`, so its value is reserved in every
+subsystem and the generator refuses any other opcode that takes it. Negative `*_ERR_*` codes belong to `abi/errors.yaml`, not here;
 flags and descriptor structs stay hand-written in the per-service headers.
 
 Landed as Phase 3a (the `wasmos_driver_abi.h` core) + 3b (the per-service

@@ -2216,4 +2216,18 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
     }
 }
 
+/* Whether only the kernel may send messages of `type` (`sender: kernel` in
+ * the IDL). ipc_send_from refuses such a type from a guest to any endpoint;
+ * the generator refuses any other opcode with one of these values. */
+static inline int wasmos_opcode_kernel_only(uint32_t type) {
+    switch (type) {
+    case PROC_IPC_CHILD_READY:
+    case PROC_IPC_CHILD_EXITED:
+    case WASMOS_IPC_HANGUP:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 #endif /* WASMOS_GENERATED_OPCODES_H */

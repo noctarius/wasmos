@@ -174,6 +174,7 @@ subsystems:
       - symbol: PROC_IPC_CHILD_READY
         value: 0x214
         kind: notify
+        sender: kernel
         doc: |
           A watched child latched READY (see PROC_STATUS_READY). Sent once, from
           the PM's proc endpoint to the spawn's notify endpoint: arg0=child_pid,
@@ -185,6 +186,7 @@ subsystems:
       - symbol: PROC_IPC_CHILD_EXITED
         value: 0x215
         kind: notify
+        sender: kernel
         doc: |
           A watched child ended and was reaped. Sent once, from the PM's proc
           endpoint to the spawn's notify endpoint, with the hangup delivery
@@ -1316,9 +1318,6 @@ subsystems:
 
   - name: gfx
     id: 20
-    # The range overlaps proc's 0x210-0x216. The kernel refuses a guest send of
-    # 0x214 or 0x215 (PROC_IPC_CHILD_READY/EXITED) to any destination.
-    # TODO(#542): the generator does not reject an opcode on a reserved value.
     range: [0x200, 0x2FF]
     opcodes:
       - { symbol: GFX_IPC_CREATE_WINDOW, value: 0x200, kind: req }
@@ -1438,6 +1437,7 @@ subsystems:
       - symbol: WASMOS_IPC_HANGUP
         value: 0xff03
         kind: notify
+        sender: kernel
         doc: |
           A process that was your peer has ended. arg0 = the endpoint of it that
           was your peer, or IPC_ENDPOINT_NONE when the context itself was

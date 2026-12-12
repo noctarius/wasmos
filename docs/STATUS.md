@@ -2787,6 +2787,13 @@ linked feature documents for rationale and rollout plans.
   cursor, and system/menu bars. Window flags are composable (`TOPMOST`,
   `NO_CHROME`, `INVISIBLE`, `PASSTHROUGH_ZERO`, `NO_ACTIVATE`, `NO_CONTENT`,
   `NO_TASK_LIST`, and related flags).
+- A `SYSTEM_MODAL` window (owner holds `system.control`, one at a time) takes
+  the focus and every pointer event while visible, over the scene beneath it
+  frozen, blurred and darkened; it lifts on hide, flag clear, destroy or its
+  process's end, and the focus returns (doc 20, "System-Modal Windows";
+  `tests/test_system_modal.py`). The workbench's launch confirmation (#557) is
+  its user. The compositor asks the requester's capability through the native
+  API's `ipc_endpoint_has_cap` (ABI 18).
 - `libui` has one canonical tree at `src/libui/`. Its component base owns common
   tree state; component vtables own type-specific layout, render, event, popup,
   and destruction behavior. Existing consumers include `gfx_smoke` and `workbench`.

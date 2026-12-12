@@ -194,6 +194,7 @@
         "test_workbench_apps.py",
         "test_surface_attach.py",
         "test_window_parent.py",
+        "test_system_modal.py",
         "test_filechooser.py",
         "test_vt_cli_lockup.py",
         "test_vt_framebuffer_ownership.py",

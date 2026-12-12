@@ -1,0 +1,15 @@
+version = 1
+
+[package]
+name = "system-modal-unprivileged"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 2
+heap_pages = 2
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

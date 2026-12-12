@@ -96,7 +96,17 @@ enum {
  *                     setting it drops focus if the window had it.
  *   NO_CONTENT        the content rect is empty (chrome only) and any presented
  *                     buffer is dropped.
- *   NO_TASK_LIST      excluded from GFX_IPC_LIST_WINDOWS (and its count). */
+ *   NO_TASK_LIST      excluded from GFX_IPC_LIST_WINDOWS (and its count).
+ *   SYSTEM_MODAL      while visible, the window is the only thing on screen
+ *                     that takes input: it holds the focus (FOCUS_WINDOW on
+ *                     any other answers GFX.BUSY) and every pointer event,
+ *                     and the rest of the screen is the scene as it was when
+ *                     it came up, blurred and darkened, not updated beneath
+ *                     it. Lifted when it is hidden, the flag cleared, the
+ *                     window destroyed or its process gone; the focus then
+ *                     returns to the window that had it. Requires the
+ *                     owner to hold system.control (GFX.PERMISSION
+ *                     otherwise), and one window at a time (GFX.BUSY). */
 #define GFX_WINDOW_FLAG_TOPMOST (1u << 0)
 #define GFX_WINDOW_FLAG_NO_CHROME (1u << 1)
 #define GFX_WINDOW_FLAG_INVISIBLE (1u << 2)
@@ -104,6 +114,7 @@ enum {
 #define GFX_WINDOW_FLAG_NO_ACTIVATE (1u << 4)
 #define GFX_WINDOW_FLAG_NO_CONTENT (1u << 5)
 #define GFX_WINDOW_FLAG_NO_TASK_LIST (1u << 6) /* exclude from GFX_IPC_LIST_WINDOWS */
+#define GFX_WINDOW_FLAG_SYSTEM_MODAL (1u << 7)
 
 /* Axis-aligned rectangle in whole pixels: (x, y) is the top-left corner and
  * w/h are extents, so the covered range is [x, x+w) x [y, y+h). Signed, because

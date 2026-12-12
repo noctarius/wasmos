@@ -8,6 +8,7 @@ def build(b):
         _calculator(b)
     _hello(b)
     _window_parent(b)
+    _system_modal(b)
     _filechooser_probe(b)
 
 
@@ -48,6 +49,33 @@ def _window_parent(b):
         lang="zig",
     )
     install(b, "apps/window_parent.wap", wap)
+
+
+def _system_modal(b):
+    # One source, two packages: the same steps with and without
+    # system.control, which GFX_WINDOW_FLAG_SYSTEM_MODAL requires.
+    for name, manifest in (
+        ("system_modal", "system_modal/linker.metadata"),
+        ("system_modal_unprivileged", "system_modal/unprivileged.metadata"),
+    ):
+        wap = guest(
+            b,
+            name,
+            [
+                b.src("system_modal/system_modal.zig"),
+                b.root / "src/libc/zig/driver.zig",
+                b.root / "src/libsys/wasm/coroutine_wasm.c",
+                b.root / "src/libsys/wasm/ipc_future_wasm.c",
+                b.root / "src/libsys/wasm/service_runtime_wasm.c",
+                b.root / "abi/generated/zig/wasmos_imports.zig",
+                b.root / "abi/generated/zig/wasmos_opcodes.zig",
+                b.root / "abi/generated/zig/wasmos_status.zig",
+                b.root / "abi/generated/zig/wasmos_constants.zig",
+            ],
+            manifest=b.src(manifest),
+            lang="zig",
+        )
+        install(b, f"apps/{name}.wap", wap)
 
 
 def _filechooser_probe(b):

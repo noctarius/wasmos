@@ -324,6 +324,33 @@ the shape of a dialog that belongs to a window, possibly of another process
   window, not that window's own transients: a dialog over a dialog is not
   modelled.
 
+#### System-Modal Windows
+
+A window with `GFX_WINDOW_FLAG_SYSTEM_MODAL` is the only thing on screen that
+takes input while it is visible: the shape of a question the system asks the
+user and nothing else may answer, such as the workbench's confirmation before
+it starts a privileged package for another process (#557).
+
+- **Who.** The owner must hold `system.control` (`GFX.PERMISSION` otherwise),
+  asked of the request's source endpoint through the native API's
+  `ipc_endpoint_has_cap`. One window carries the flag at a time; asking for a
+  second is `GFX.BUSY`.
+- **Input.** It takes the focus when it comes up and keeps it:
+  `GFX_IPC_FOCUS_WINDOW` on any other window answers `GFX.BUSY`, a new window's
+  first frame does not take the focus, and a press outside it changes nothing.
+  Pointer hit-testing finds only it, so every pointer, gesture and wheel event
+  goes to it; keys follow the focus.
+- **The screen beneath.** The scene as it was when the window came up, without
+  it, box-blurred (radius 6, three passes) and darkened, is kept in a private
+  buffer and shown around the window. It is not updated while the window is up
+  -- nothing beneath it is shown changing -- except that a display mode change
+  makes it anew. Without memory for it the screen beneath is a flat shade.
+- **Lifted** when the window is hidden, its flag cleared, it is destroyed, or
+  its process ends; the focus returns to the window that had it before, if that
+  is still there and may take it. The compositor logs `[gfx] system modal
+  window <id>` and `[gfx] system modal lifted`, which tests observe
+  (`tests/test_system_modal.py`, with `examples/zig/system_modal`).
+
 ---
 
 ### File Chooser (`src/services/filechooser/`)
@@ -521,10 +548,11 @@ ND_BUFFER_BORROW_WRITE     = 0x2u
 // int   xfer_buffer_borrow(grantee_endpoint, buffer_id, flags) -> borrow_id
 // int   xfer_buffer_unborrow(borrow_id)  /  int xfer_buffer_release(buffer_id)
 // uint32_t xfer_buffer_borrowed_size(borrow_id)   -- what a mapped borrow holds
+// int   ipc_endpoint_has_cap(endpoint, cap)    -- 1/0: does its owner hold cap
 
 // ABI versioning
 WASMOS_NATIVE_ABI_MAGIC   = 0x574E4150u  /* 'WNAP' */
-WASMOS_NATIVE_ABI_VERSION = 17u
+WASMOS_NATIVE_ABI_VERSION = 18u
 ```
 
 The compositor acquires the framebuffer as an owned xfer buffer via
@@ -607,8 +635,9 @@ const glyph_cache_entry_t = struct {
 
 `handle_set_window_flags` (`GFX_IPC_SET_WINDOW_FLAGS`) writes `window.flags`.
 The defined bits are `GFX_WINDOW_FLAG_TOPMOST`, `NO_CHROME`, `INVISIBLE`,
-`PASSTHROUGH_ZERO`, `NO_ACTIVATE`, `NO_CONTENT`, and `NO_TASK_LIST` (they
-compose).
+`PASSTHROUGH_ZERO`, `NO_ACTIVATE`, `NO_CONTENT`, `NO_TASK_LIST` and
+`SYSTEM_MODAL` (they compose; `SYSTEM_MODAL` is checked and brought into effect
+by `modal_sync`, see "System-Modal Windows").
 
 #### Initialization Sequence
 

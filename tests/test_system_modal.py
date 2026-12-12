@@ -1,0 +1,99 @@
+"""GFX_WINDOW_FLAG_SYSTEM_MODAL: one window over a frozen, blurred screen.
+
+/boot/apps/system_modal (examples/zig/system_modal, holding system.control)
+opens window A and focuses it, then window M, and makes M system-modal:
+
+  takes focus    M gets the focus the moment it becomes modal
+  holds focus    focusing A is refused GFX.BUSY while M is modal
+  is alone       a second modal window is refused GFX.BUSY
+  lifted         clearing the flag gives the focus back to A
+
+It then makes M modal again and ends with it up; the compositor must lift the
+modal state when the process goes ("[gfx] system modal lifted" a second time),
+or every window would stay unreachable.
+
+/boot/apps/system_modal_unprivileged (the same source, no system.control)
+opens a window -- which it can focus, so nothing was left modal -- and asking
+for the flag is refused GFX.PERMISSION: the flag takes every input and blanks
+the screen, which only the system may do (the workbench's launch confirmation,
+#557).
+"""
+
+import os
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, default_config
+
+
+class SystemModalTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cfg = default_config()
+        # Windows need the compositor to own a framebuffer: -nographic would
+        # remove the display device.
+        cfg.nographic = False
+        cfg.display = "none"
+        cls.session = QemuSession(cfg, timeout_s=200, echo=True)
+        cls.session.start()
+        cls.session.require_prompt(timeout_s=180)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def expect_all(self, start, needles):
+        for needle in needles:
+            if not self.session.expect_from(start, needle, timeout_s=60):
+                self.fail(
+                    f"{needle!r} never arrived -- the stage before it broke.\n"
+                    f"--- tail ---\n{self.session.tail()}\n"
+                )
+
+    def test_a_modal_window_holds_the_screen_until_it_goes(self):
+        start = self.session.send_command("spawn /boot/apps/system_modal", timeout_s=60)
+        self.expect_all(
+            start,
+            (
+                b"[gfx] system modal window",
+                b"[test] system modal takes focus",
+                b"[test] system modal holds focus",
+                b"[test] system modal is alone",
+                b"[gfx] system modal lifted",
+                b"[test] system modal lifted",
+                b"[test] system modal done",
+            ),
+        )
+        # The process ended with M modal: its windows are reclaimed and the
+        # modal state with them.
+        if not self.session.await_output(
+            b"[gfx] system modal lifted", timeout_s=60, count=2
+        ):
+            self.fail(
+                "the modal window outlived its process: the screen stayed blocked\n"
+                f"--- tail ---\n{self.session.tail()}\n"
+            )
+
+        start = self.session.send_command(
+            "spawn /boot/apps/system_modal_unprivileged refused", timeout_s=60
+        )
+        self.expect_all(
+            start,
+            (
+                b"[test] system modal refused",
+                b"[test] system modal done",
+            ),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

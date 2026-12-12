@@ -315,6 +315,14 @@ typedef struct wasmos_driver_api {
      * may be smaller than the client claims, and a read past the mapping is a
      * ring-0 fault (docs/architecture/12-dma-transfers.md, "CPU windows"). */
     uint32_t (*xfer_buffer_borrowed_size)(uint32_t borrow_id);
+    /* Whether the process that owns `endpoint` holds capability `cap`
+     * (WASMOS_CAP_*, abi/constants.yaml) -- the native equivalent of the
+     * ipc_endpoint_has_cap host call (v18). A server asks it about a request's
+     * source endpoint, which the transport has verified the sender owns. The
+     * answer is about the owner when asked. Returns 1 when it holds it, 0 when
+     * it does not, WASMOS_INVAL for an unknown capability, or WASMOS_NOENT for
+     * an endpoint with no live owner or one the kernel owns. */
+    int (*ipc_endpoint_has_cap)(uint32_t endpoint, uint32_t cap);
 } wasmos_driver_api_t;
 
 /* `kind` argument to the xfer_buffer_* calls, naming what backs the object.
@@ -333,7 +341,7 @@ typedef struct wasmos_driver_api {
  * checks both before using any function pointer; see those fields for what a
  * version bump obliges. */
 #define WASMOS_NATIVE_ABI_MAGIC 0x574E4150u /* 'WNAP' */
-#define WASMOS_NATIVE_ABI_VERSION 17u
+#define WASMOS_NATIVE_ABI_VERSION 18u
 
 /* Entry point that every native driver must provide via ELF e_entry.
  *

@@ -640,7 +640,9 @@ int fbtext_serve(wasmos_driver_api_t* api, const fbtext_backend_t* backend) {
             g_gfx_overlay_lock = (msg.arg0 != 0) ? 1u : 0u;
             break;
         case FBTEXT_IPC_BLIT_ATTACH_REQ:
-            /* Map the VT's cell-grid buffer once; render from it on BLIT_GRID. */
+            /* Map the VT's cell-grid buffer once; render from it on BLIT_GRID.
+             * TODO(#555): BLIT_GRID bounds the grid by the screen, not by the
+             * size of what the VT lent (xfer_buffer_borrowed_size). */
             if (api->xfer_buffer_map_borrowed) {
                 const void* p =
                     api->xfer_buffer_map_borrowed(ND_BUFFER_KIND_XFER, msg.arg0, msg.arg1);

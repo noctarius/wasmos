@@ -2070,7 +2070,9 @@ static void net_stack_handle_open(const nd_ipc_message_t* request) {
         net_stack_reply_error(request, WASMOS_ERR_NET_INVALID);
         return;
     }
-    /* Capture the socket-open flags (e.g. NET_SOCKET_OPEN_FLAG_TLS) before the
+    /* TODO(#555): tx_bytes and rx_bytes are the client's claim; neither ring is
+     * checked against what was lent (xfer_buffer_borrowed_size).
+     * Capture the socket-open flags (e.g. NET_SOCKET_OPEN_FLAG_TLS) before the
      * descriptor buffer is unmapped below; pcb creation consumes them. */
     open_flags = descriptor->flags;
     tx_base = g_api->xfer_buffer_map_borrowed(

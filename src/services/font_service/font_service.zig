@@ -710,6 +710,8 @@ fn handle_measure_text(req: *const c.nd_ipc_message_t) void {
         reply_with_status(req, c.WASMOS_ERR_FONT_INVALID, 0, 0, 0);
         return;
     }
+    // TODO(#555): req_offset and the descriptor's text_len are the client's
+    // claim; neither is checked against what it lent (xfer_buffer_borrowed_size).
     const req_ptr_raw =
         api().xfer_buffer_map_borrowed.?(c.ND_BUFFER_KIND_XFER, req_buffer_id, req_borrow_id);
     if (req_ptr_raw == null) {
@@ -782,6 +784,8 @@ fn handle_raster_text_into(req: *const c.nd_ipc_message_t) void {
         reply_with_status(req, c.WASMOS_ERR_FONT_INVALID, 0, 0, 0);
         return;
     }
+    // TODO(#555): req_offset and the descriptor's text_len are the client's
+    // claim; neither is checked against what it lent (xfer_buffer_borrowed_size).
     const req_ptr_raw =
         api().xfer_buffer_map_borrowed.?(c.ND_BUFFER_KIND_XFER, req_buffer_id, req_borrow_id);
     if (req_ptr_raw == null) {
@@ -839,6 +843,8 @@ fn handle_raster_text_into(req: *const c.nd_ipc_message_t) void {
     }
 
     // The mask is the caller's buffer, lent WRITE for this call.
+    // TODO(#555): out_w * out_h bytes are written without checking that the
+    // caller lent that many (xfer_buffer_borrowed_size).
     const dst_ptr_raw =
         api().xfer_buffer_map_borrowed.?(c.ND_BUFFER_KIND_XFER, dst_buffer_id, dst_borrow_id);
     if (dst_ptr_raw == null) {

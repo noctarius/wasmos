@@ -918,9 +918,9 @@ fn cleanup_orphaned_state() void {
     while (i < g_buffers.len) : (i += 1) {
         if (!g_buffers[i].in_use) continue;
         if (endpoint_alive(g_buffers[i].owner_endpoint)) continue;
-        // A client that died without detaching still holds an entry in the
-        // 32-slot native borrow-mapping pool shared by every native service,
-        // so reclaiming the slot must drop the mapping too.
+        // A client that died without detaching still holds one of this
+        // service's borrowed mappings (at most ND_BORROW_PER_OWNER_MAX), so
+        // reclaiming the slot must drop the mapping too.
         if (g_buffers[i].borrow_id != 0) {
             _ = api().xfer_buffer_unmap_borrowed.?(g_buffers[i].borrow_id);
         }
@@ -2874,12 +2874,11 @@ fn handle_get_surface_spec(msg: *const c.nd_ipc_message_t) void {
 //
 // The mapping is taken once here and held until GFX_IPC_DETACH_SURFACE, which
 // matches what the allocate-side path does and keeps a map/unmap off every
-// composite. The cost is one entry in the native borrow-mapping pool per
-// attached surface, and that pool is a fixed 32 slots shared by ALL native
-// services (wasmos_native_driver.h). A client that attaches surfaces without
-// detaching them therefore starves the framebuffer and net stack, not just
-// itself -- which is what makes DETACH part of the contract rather than an
-// optimisation.
+// composite. The cost is one of this service's borrowed mappings per attached
+// surface, and the kernel caps those per service (ND_BORROW_PER_OWNER_MAX, 64):
+// a client that attaches surfaces without detaching them therefore starves
+// every other client's windows, not just its own -- which is what makes DETACH
+// part of the contract rather than an optimisation.
 fn handle_attach_surface(msg: *const c.nd_ipc_message_t) void {
     const window_id = msg.arg0;
     const buffer_id = msg.arg1;
@@ -3086,6 +3085,8 @@ fn handle_present_window(msg: *const c.nd_ipc_message_t) void {
     // mapping of its own -- this side already holds the surface mapped. An
     // offset that would run the list past the surface degrades to a full
     // repaint rather than reading out of bounds.
+    // TODO(#560): clients place the list just past the pixels, so this bound
+    // (the pixels alone) makes every damaged present a full repaint.
     const dmg_bytes = @as(u64, damage_count) * @sizeOf(c.gfx_rect_t);
     const surface_bytes = @as(u64, buf.stride_bytes) * @as(u64, buf.height);
     if (buf.mapped_pixels == null or damage_offset <= 0 or
@@ -3393,8 +3394,8 @@ fn handle_set_window_title(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_IO, 0, 0, 0);
         return;
     };
-    // Borrowed mapping slots are a fixed global pool shared by every native
-    // service (wasmos_native_driver.h), so this must not leak on any path.
+    // This service's borrowed mappings are capped (ND_BORROW_PER_OWNER_MAX),
+    // so this must not leak on any path.
     defer _ = api().xfer_buffer_unmap_borrowed.?(borrow_id);
     const src: [*]const u8 = @ptrCast(@alignCast(ptr_raw));
     // Never past what the client lent.
@@ -3433,13 +3434,17 @@ fn handle_get_window_title(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_IO, 0, 0, 0);
         return;
     };
-    // The borrowed mapping slots are a fixed global pool shared by every native
-    // service (wasmos_native_driver.h), so this must not leak on any path.
+    // This service's borrowed mappings are capped (ND_BORROW_PER_OWNER_MAX),
+    // so this must not leak on any path.
     defer _ = api().xfer_buffer_unmap_borrowed.?(borrow_id);
     const dst: [*]u8 = @ptrCast(@alignCast(ptr_raw));
-    // Never past what the client lent.
+    // Never past what the client lent: the title and its NUL fit in it.
     const lent: usize = api().xfer_buffer_borrowed_size.?(borrow_id);
-    const n = @min(@min(@as(usize, tlen), GFX_WINDOW_TITLE_MAX), lent);
+    if (lent == 0) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    }
+    const n = @min(@min(@as(usize, tlen), GFX_WINDOW_TITLE_MAX), lent - 1);
     @memcpy(dst[0..n], g_windows[slot_idx].title[0..n]);
     dst[n] = 0;
     reply_with_status(msg, c.WASMOS_ERR_NONE, @as(u32, @intCast(n)), 0, 0);

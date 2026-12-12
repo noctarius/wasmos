@@ -721,6 +721,10 @@ typedef struct ui_context {
      * a present of a successor succeeds (see ui_retired_surface_t). */
     int32_t surface_w, surface_h;
     int32_t surface_busy;
+    /* First attaches refused in a row (GFX_INVALID: the window grew between
+     * the spec and the attach); the open asks for the spec again until
+     * UI_SURFACE_REFUSALS_MAX. */
+    int32_t surface_refusals;
     int32_t resize_w, resize_h;
     int32_t new_buffer_id, new_borrow_id, new_stride, new_mapped, new_surface_bytes;
     int32_t new_back_buffer_id, new_back_borrow_id, new_back_mapped;
@@ -2143,6 +2147,11 @@ static inline void ui_open_font(ui_context_t* ctx) {
 }
 
 /* --- The surface exchange -------------------------------------------------- */
+
+/* First attaches a window resized during the open may refuse before the open
+ * fails: each asks for the spec afresh, so only a window resized faster than
+ * a round trip, this many times running, exhausts them. */
+#define UI_SURFACE_REFUSALS_MAX 8
 /* One chain serves the first surface and every resize: GET_SURFACE_SPEC, then
  * acquire + borrow + map a buffer of that size, then ATTACH_SURFACE. The
  * previous surface is withdrawn only after a present of its successor has
@@ -2245,6 +2254,13 @@ static inline void ui_surface_failed(ui_context_t* ctx, int32_t status) {
     ctx->new_back_buffer_id = 0;
     ctx->surface_busy = 0;
     if (ctx->open_step == UI_OPEN_SURFACE) {
+        /* A window resized between the spec and the first attach refuses a
+         * surface of the old size; a fresh spec gives the new one. */
+        if (status == WASMOS_ERR_GFX_INVALID && ctx->surface_refusals < UI_SURFACE_REFUSALS_MAX) {
+            ctx->surface_refusals++;
+            ui_surface_start(ctx, ctx->surface_w, ctx->surface_h);
+            return;
+        }
         ui_open_fail(ctx, status);
         return;
     }

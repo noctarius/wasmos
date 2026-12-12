@@ -894,8 +894,9 @@ successor succeeds (DETACH is refused while a surface is current) and released
 when the DETACH is answered. A resize arriving mid-chain is applied when the
 chain ends. A resize the compositor applied between the spec and the attach
 makes the attach refused (`GFX.INVALID`, the surface is smaller than the window
-now is); the window keeps its current surface and the chain runs again for the
-new size. Menu popup windows still draw into their one surface.
+now is): a refused resize keeps the current surface and the chain runs again
+for the new size, and a refused first surface asks for the spec again (up to
+`UI_SURFACE_REFUSALS_MAX` times) instead of failing the open. Menu popup windows still draw into their one surface.
 
 **Text: the run cache** (`libui_text.h`). Layout and drawing read only a
 per-window cache of rendered runs keyed by (font handle, UTF-8 string): metrics

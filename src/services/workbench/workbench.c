@@ -570,13 +570,16 @@ static void refresh_build(void) {
  * scopes-and-inheritance.md: sysinit.rc exports it into the kenv store). */
 #define DEFAULT_APP_PATH "/boot/apps:/boot/system/utils"
 /* A scan whose request goes unanswered this long (scheduler ticks) is given
- * up: the filesystem stopped answering. */
+ * up: the filesystem stopped answering. A start the process manager has not
+ * answered for this long no longer holds a scan back either (scan_may_start):
+ * its answer may never come, and the count of starts out cannot drop then. */
 #define SCAN_STALL_TICKS 3000
 /* The longest entry name LAUNCH takes, NUL included; LIST leaves out longer. */
 #define WORKBENCH_NAME_MAX 128
 /* The longest package path a LAUNCH by path takes, NUL included. */
 #define WORKBENCH_PATH_MAX (SPAWN_WATCH_PATH_MAX + 1)
-/* How long after a failed first scan the next one starts (scheduler ticks). */
+/* How long after a failed first scan, or a scan that could not start, the
+ * next one starts (scheduler ticks). */
 #define SCAN_RETRY_TICKS 1000
 
 static int32_t g_proc_endpoint = -1;
@@ -595,6 +598,9 @@ static int g_apps_rescan = 0;
  * latest was sent at. */
 static int32_t g_launches_out = 0;
 static int32_t g_launch_sent_at = 0;
+/* The tick a scan last could not start at (app_scan_start refused it), 0 for
+ * none: the next attempt waits SCAN_RETRY_TICKS. */
+static int32_t g_scan_refused_at = 0;
 /* The first scan has finished: before it the catalog says nothing yet. */
 static int32_t g_catalog_known = 0;
 
@@ -1416,12 +1422,15 @@ static void svc_start(int32_t proc_endpoint, int32_t sel) {
 static int scan_may_start(void) {
     if (!g_scan || app_scan_busy(g_scan))
         return 0;
+    if (g_scan_refused_at != 0 && wasmos_sched_ticks() - g_scan_refused_at <= SCAN_RETRY_TICKS)
+        return 0;
     /* A start the process manager never answers holds no scan back for good. */
     return g_launches_out == 0 || wasmos_sched_ticks() - g_launch_sent_at > SCAN_STALL_TICKS;
 }
 
-/* Start a scan of `what` (APP_SCAN_*). The desktop directory is listed with
- * every scan of the search path, and with any scan while a listing is due. */
+/* Start a scan of `what` (APP_SCAN_*). While the desktop is open its
+ * directory is listed with every scan of the search path, and with any scan
+ * while a listing is due. */
 static void scan_start(uint32_t what) {
     char path[256]; /* a kenv value is at most 128 bytes (doc 24) */
     const int32_t now = wasmos_sched_ticks();
@@ -1432,7 +1441,7 @@ static void scan_start(uint32_t what) {
         return;
     static const char key[] = "APP_PATH";
     const int32_t n = wasmos_env_get(key, (int32_t)sizeof(key) - 1, path, (int32_t)sizeof(path));
-    if (desktop_scan_due(now) || (what & APP_SCAN_APPS))
+    if (desktop_scan_due(now) || ((what & APP_SCAN_APPS) && desktop_is_open()))
         what |= APP_SCAN_DESKTOP;
     const int32_t rc = app_scan_start(g_scan,
                                       ui_loop(&g_ctx),
@@ -1444,9 +1453,12 @@ static void scan_start(uint32_t what) {
                                       on_scan_done,
                                       NULL);
     if (rc != WASMOS_ERR_NONE) {
+        /* Tried again once SCAN_RETRY_TICKS have passed (scan_may_start). */
         printf("[workbench] scan not started: %d\n", (int)rc);
+        g_scan_refused_at = now != 0 ? now : 1;
         return;
     }
+    g_scan_refused_at = 0;
     if (what & APP_SCAN_APPS)
         g_apps_rescan = 0;
     desktop_scan_started(now);
@@ -1601,7 +1613,7 @@ int main(int argc, char** argv) {
 
     while (!g_ctx.close_requested) {
         (void)wasmos_ipc_select_wait_timeout(sel, WORKBENCH_TICK_MS);
-        /* The app's loop: both windows' compositor events and libui's replies. */
+        /* The app's loop: its windows' compositor events and libui's replies. */
         (void)wasmos_sys_event_loop_drain(ui_app_loop(&g_app), 64);
 
         (void)wasmos_sys_event_loop_poll(&g_rtc_loop, 4);

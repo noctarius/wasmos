@@ -53,7 +53,11 @@ EXPLORER_STARTED = re.compile(rb"\[workbench\] launch explorer\.wap: [1-9]\d*")
     "system/drivers/keyboard.wap", "system/drivers/mouse.wap", on=("x86_64",)
 )
 @requires_package("system/drivers/virtio_input.wap", on=("aarch64",))
-@requires_package("system/services/workbench.wap", "system/utils/explorer.wap")
+@requires_package(
+    "system/services/workbench.wap",
+    "system/utils/explorer.wap",
+    "apps/desktop_layer.wap",
+)
 class DesktopTest(unittest.TestCase):
     session = None
 

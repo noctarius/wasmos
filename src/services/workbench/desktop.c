@@ -236,6 +236,13 @@ static int32_t grid_rows(int32_t height) {
     return rows > 0 ? rows : 1;
 }
 
+/* Columns that start inside a canvas `width` px wide (at least one): the
+ * items of later columns are not drawn, so they are not selectable either. */
+static int32_t grid_cols(int32_t width) {
+    const int32_t cols = (width - GRID_LEFT + CELL_W - 1) / CELL_W;
+    return cols > 0 ? cols : 1;
+}
+
 static void cell_origin(uint32_t index, int32_t rows, int32_t* x, int32_t* y) {
     *x = GRID_LEFT + (int32_t)(index / (uint32_t)rows) * CELL_W;
     *y = BAR_H + GRID_TOP + (int32_t)(index % (uint32_t)rows) * CELL_H;
@@ -341,16 +348,22 @@ static void desktop_key(ui_context_t* ctx, int32_t id, uint32_t key, uint32_t fl
         return;
     const ui_component_t* c = ui_component_by_id(ctx, g_canvas);
     const int32_t rows = grid_rows(c ? c->bounds.h : ctx->height);
-    const int32_t last = (int32_t)g_item_count - 1;
+    const int64_t shown = (int64_t)rows * grid_cols(c ? c->bounds.w : ctx->width);
+    const int32_t last =
+        (int32_t)((int64_t)g_item_count < shown ? (int64_t)g_item_count : shown) - 1;
     int32_t at = g_selected;
     switch (ui_key_scancode(key)) {
     case SC_ENTER:
         item_open(g_selected);
         return;
-    case SC_UP:
+    case SC_UP: /* within the column */
+        if (at >= 0 && at % rows == 0)
+            return;
         at = at < 0 ? 0 : at - 1;
         break;
     case SC_DOWN:
+        if (at >= 0 && at % rows == rows - 1)
+            return;
         at = at < 0 ? 0 : at + 1;
         break;
     case SC_LEFT:
@@ -406,7 +419,16 @@ int32_t desktop_open(ui_app_t* app, desktop_open_fn open) {
     return 0;
 }
 
+int desktop_is_open(void) {
+    return g_open;
+}
+
 void desktop_set_listing(desktop_listing_t* listing) {
+    if (!g_open) {
+        /* No window to show it in or to register its icons with. */
+        desktop_listing_clear(listing);
+        return;
+    }
     desktop_listing_clear(&g_listing);
     g_listing = *listing;
     memset(listing, 0, sizeof(*listing));
@@ -424,8 +446,7 @@ void desktop_set_listing(desktop_listing_t* listing) {
         free(selected);
     }
     items_log();
-    if (g_open)
-        ui_mark_dirty(&g_desk);
+    ui_mark_dirty(&g_desk);
 }
 
 int desktop_scan_due(int32_t now_ticks) {

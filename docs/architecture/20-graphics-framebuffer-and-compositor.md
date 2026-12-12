@@ -479,10 +479,11 @@ an app like any other.
   the selection; an empty part of the desktop clears it. Logged as
   `[workbench] desktop: <n> items` when what it shows changes and
   `[workbench] desktop open <name>`.
-- **Listing the desktop directory** is part of the scan below: every scan of
-  the search path lists it after the search path, and a scan of the desktop
-  directory alone runs while the desktop is open when its listing is 5 s old
-  or the desktop was clicked since. A directory that is not there is an empty listing. The
+- **Listing the desktop directory** is part of the scan below: while the
+  desktop is open, every scan of the search path lists it after the search
+  path, and a scan of the desktop directory alone runs when its listing is 5 s
+  old or the desktop was clicked since. A scan that cannot start (its transfer
+  buffer refused) is tried again after 1000 ticks. A directory that is not there is an empty listing. The
   desktop window's size does not follow a later display mode change (the bar's
   does not either, #594). No context menu, renaming, deleting or dragging yet
   (#591, #592).

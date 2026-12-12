@@ -31,8 +31,12 @@ typedef void (*desktop_open_fn)(const char* package, const char* args, uint32_t 
 int32_t desktop_open(ui_app_t* app, desktop_open_fn open);
 
 /* Take over `listing` (moved out; the caller's copy is left empty) and show
- * it. Logs `[workbench] desktop: <n> items` when what is shown changes. */
+ * it; without a desktop window it is dropped. Logs `[workbench] desktop: <n>
+ * items` when what is shown changes. */
 void desktop_set_listing(desktop_listing_t* listing);
+
+/* Whether the desktop window is set up (opening or open). */
+int desktop_is_open(void);
 
 /* Whether a listing is due: the desktop is open and its last listing is older
  * than the rescan period, or the user clicked it since. Call

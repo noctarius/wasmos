@@ -44,7 +44,7 @@
 #define N_BOTTOM 200
 
 /* The run gives up after this long without its clicks (scheduler ticks). */
-#define GIVE_UP_TICKS (120 * 250)
+#define GIVE_UP_TICKS (120 * WASMOS_SCHED_TICK_HZ)
 
 static ui_app_t g_app;
 static ui_context_t g_d, g_n;

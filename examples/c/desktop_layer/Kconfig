@@ -5,4 +5,4 @@ config WASMOS_PROBE_DESKTOP_LAYER
     depends on WASMOS_SVC_FONTSVC
     help
       The compositor's bottom window layer, clicked through
-      (tests/test_desktop_layer.py).
+      (tests/test_desktop.py).

@@ -1169,8 +1169,8 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
 // arg0 is what lets one endpoint own several windows: a client routes every
 // event by it, keys included.
 // Best-effort: a full client mailbox stops the flush and the remaining events
-// stay queued for the next one rather than being dropped; an event whose
-// endpoint is gone is dropped.
+// stay queued for the next one rather than being dropped; an event any other
+// send failure refuses (its endpoint gone, above all) is dropped.
 fn flush_events() void {
     while (g_event_head != g_event_tail) {
         const ev = g_events[g_event_head];
@@ -1191,10 +1191,10 @@ fn flush_events() void {
         while (true) {
             const rc = api().ipc_send.?(ctxId(), ev.endpoint, &m);
             if (rc == 0) break;
-            // Only a full mailbox is worth waiting for; an endpoint that is
-            // gone (IPC_ERR_NOENT, its process ended) never takes the event,
-            // and keeping it at the head would hold up every client's events
-            // behind it (#590).
+            // Only a full mailbox is worth waiting for. Any other failure is
+            // final -- an endpoint that is gone (IPC_ERR_NOENT, its process
+            // ended) never takes the event -- and keeping the event at the
+            // head would hold up every client's events behind it (#590).
             if (rc != c.WASMOS_FULL) break;
             tries +%= 1;
             if (tries > 8) return; // mailbox full; keep queued, retry next flush

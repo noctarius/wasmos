@@ -371,6 +371,7 @@ A driver sets the card's own mixer to unity gain; volume is the service's.
 | Renderer and requests (C) | `src/libsys/wasm/include/wasmos/audio_client.h`, the C face of `audio.zig` |
 | `play` | `src/utils/play/`; picks WAV, MIDI or a decoder by the file's first bytes; `--volume` sets the stream's own volume, the tone and decoded files are rendered on space, and the position is reported before close; ships `/boot/system/sounds/tone880.wav` |
 | Decoders | `src/libaudiocodec/audiocodec.c` over `libs/stb/stb_vorbis.c` and `libs/dr_libs`; the Zig embedder and binding `zig/audiocodec.zig` |
+| Media player | `src/utils/player/player.zig`: a libui window over the audio and midi services, files added through the file chooser (doc 20, "File Chooser") |
 | midi service | `src/services/midi/midi_service.zig`; synthesis and sequencing `midi_synth.c` over `libs/tinysoundfont`; allocation `cmem.zig`; math libc's (`-lc`) |
 | MIDI clients | `src/libc/zig/midi.zig`, `src/libsys/wasm/include/wasmos/midi_client.h` |
 | Doom's sound effects | `examples/c/doom/doom_sound.c`: doomgeneric's `DG_sound_module`, mixing up to 16 channels at 22 050 Hz into one stream through `wasmos/audio_client.h`, rendered on space |
@@ -423,9 +424,19 @@ pin event frames, pitch, block-grid determinism, looping and rewinding.
 Vorbis and MP3 committed, 44.1 kHz stereo; FLAC written at build time by
 `make_tone_flac.py`, 32 kHz mono) and measures each the same way, and checks
 that a file of no known format is refused with `AUDIO_CODEC.UNKNOWN_FORMAT`.
+`tests/test_player.py` runs the media player: a two-file playlist plays in
+order with no gap -- the recording holds 523 Hz, then 698 Hz, each for
+exactly 25 windows of 40 ms -- keys pause, resume, seek and stop a long tone,
+a file chosen in the file chooser is added and played, and a MIDI file plays
+through the midi service. `tests/test_audio_decoders.py` also plays each
+tone again from a start position (`play --start`, a decoder seek) and
+measures what is left, and `tests/test_midi_playback.py` plays its song from
+500 ms and hears A5 only.
 Host unit tests (`tests/unit/test_audiocodec.c`) decode the same tones --
-exact length, frequency and level, reads never past what was asked -- and
-pin the probe and every refusal.
+exact length, frequency and level, reads never past what was asked, a seek
+continuing at its frame -- and pin the probe and every refusal;
+`tests/unit/test_midi_synth.c` checks that a seek replays a song's program
+changes without its notes.
 `tests/test_doom.py` checks that Doom's attract-mode demo is heard, once per
 music backend (`DoomOplSoundTest` with Doom's default device, `DoomSoundTest`
 with `-music midi`): the title song plays before the demo's first effect -- the
@@ -501,12 +512,44 @@ channels, a rate outside 8000-48000 Hz) is refused at open with
   but still returns to its loop after every announcement. On WARP under HVF a
   second of 44.1 kHz stereo costs about 7 ms of CPU (Vorbis), 5 ms (MP3) and
   2 ms (FLAC); under TCG 50-150 ms; on wasm3 under HVF 130-300 ms.
+- **Seeking is bounded by the stream, not the distance.**
+  `audiocodec_length` reports a stream's frames (Vorbis's last page, FLAC's
+  STREAMINFO, MP3's Xing/Info header or a scan of its frame headers) and
+  `audiocodec_seek` continues decoding at a frame: Vorbis and FLAC search
+  their pages and frames, MP3 builds a 256-entry seek table on its first seek
+  (a header scan, no decoding) and decodes at most a few frames from the
+  nearest entry. A seek at or past the end leaves the stream ended. Frames
+  the stream's ring already holds play first.
 - **Errors are `AUDIO_CODEC.*`** (`abi/errors.yaml`): `UNKNOWN_FORMAT`,
   `BAD_STREAM` (headers refused: damaged, truncated or an unsupported variant
   such as Ogg Opus), `NO_MEMORY` (any allocation during open failed, told
   apart from a refusal even where a decoder answers both with NULL),
   `UNSUPPORTED`. Damage past the headers ends
   the stream early; a decoder cannot tell it from the end.
+
+#### The media player
+
+`player` (`src/utils/player`, Zig, a libui window) plays a playlist: a
+display (track, format, time, a level visualizer drawn from the frames it
+renders), a seek slider, previous / play-pause / stop / next, mute and a
+volume slider, the playlist with Add and Remove. Files come from its command
+line (explorer starts it on a sound file), from Add, which asks the system
+file chooser over the player's window, and play in order without a gap.
+
+- **The same engine as `play`.** A file is read whole through fs-manager
+  and played by its first bytes: WAV as it is, Ogg Vorbis, MP3 and FLAC
+  through libaudiocodec, each as the player's own stream rendered on space
+  (bounded per announcement); MIDI through the midi service.
+- **Transport is the services' own.** Pause is the stream's STOP and START
+  (the song's PAUSE and RESUME); seek is a decoder or WAV seek (the song's
+  SEEK); volume is the stream's or the song's own. The position of PCM is the
+  frames handed out less what the ring holds; a song's is asked with
+  POSITION on the loop's idle tick, since the player hears no space
+  announcements for it.
+- **Nothing blocks.** Every request is an intent on the window's loop; the
+  services are watched by name, so one that starts later or again is picked
+  up. A stream's buffers go only once its CLOSE is answered, with a record of
+  their own, so the next track's stream can open meanwhile.
 
 #### The midi service
 
@@ -524,6 +567,8 @@ wrapped by `midi_synth.c`.
 | `MIDI_IPC_LOOP_REQ` | `arg0` song, `arg1` 0 or 1 | `RESP` |
 | `MIDI_IPC_VOLUME_REQ` | `arg0` song, `arg1` 0..65536 (Q16) | `RESP` |
 | `MIDI_IPC_CLOSE_REQ` | `arg0` song | `RESP` |
+| `MIDI_IPC_SEEK_REQ` | `arg0` song, `arg1` milliseconds from the start | `RESP`; `MIDI.BAD_POSITION` for a negative one |
+| `MIDI_IPC_POSITION_REQ` | `arg0` song | `RESP`: `arg1` position, `arg2` length, in milliseconds |
 | `MIDI_IPC_END` | service → app, `arg0` song | notification: the song played out and is rewound |
 
 - **The client's buffer is the client's.** OPEN copies the file out of the
@@ -536,6 +581,14 @@ wrapped by `midi_synth.c`.
   included. STOP and CLOSE close it; a song whose last voice has ended and
   whose ring the audio service has emptied closes it too and is announced
   with `MIDI_IPC_END`.
+- **A seek replays the song without its notes.** SEEK rewinds the song and
+  applies every event before the target again except its notes -- program,
+  controller and pitch-bend changes take effect, a note that started earlier
+  does not sound -- so the song continues as it would have from there. What
+  the stream's ring holds plays first; a playing song renders from the new
+  position at once. POSITION is the song's frame less what its ring holds
+  (the audio service's own latency is not counted); the length is its last
+  event.
 - **Time is frames rendered.** A song is rendered on `AUDIO_IPC_SPACE`, and an
   event plays on the frame its time names. The synthesizer always runs in
   64-frame blocks on the song's own grid, cut short at an event, whatever the

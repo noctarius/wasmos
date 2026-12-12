@@ -61,6 +61,7 @@ NOT_STANDALONE = {
             "row",
             "rows",
             "scroll_view",
+            "slider",
             "text",
             "text_input",
             "tree_view",

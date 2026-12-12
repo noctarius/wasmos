@@ -6,10 +6,12 @@ stream rendered on the service's space announcements
 (docs/architecture/39-audio.md, "Music"). The test plays one tone per format,
 each a sine at half scale for one second -- Ogg Vorbis at 523 Hz and MP3 at
 587 Hz (stereo, 44.1 kHz), FLAC at 698 Hz (mono, 32 kHz) -- and QEMU records
-what the card plays. The recording must hold the three tones in order, each
-at its frequency, length and level: a decoder that drops or repeats frames, a
-wrong rate or channel count, or a stream that ends early all show up as a
-measurable difference. Underrun silence is cut before measuring, as in
+what the card plays. Each tone then plays again from a start position
+(`play --start`, a decoder seek), which must leave exactly the rest of it.
+The recording must hold the six stretches in order, each at its frequency,
+length and level: a decoder that drops or repeats frames, a wrong rate or
+channel count, a seek that lands elsewhere, or a stream that ends early all
+show up as a measurable difference. Underrun silence is cut before measuring, as in
 test_audio_playback: under emulation the decoder can run slower than real
 time, which is a timing matter, not a content one.
 
@@ -35,11 +37,16 @@ from qemu_test_framework import QemuSession, default_config, requires_driver
 from tests.test_audio_playback import DEVICE_READY, PLAY, segments
 
 SOUNDS = "/boot/system/sounds"
-# (file, what play reports for it, frequency, length in seconds)
+# What play is run on, in order: (file, --start in ms, what play reports for
+# it, frequency, length in seconds). Each tone plays whole, then each again
+# from a start position, which seeks its decoder before the first frame.
 TONES = (
-    ("tone523.ogg", b"play: Ogg Vorbis, 44100 Hz, 2 channel(s)", 523.0, 1.0),
-    ("tone587.mp3", b"play: MP3, 44100 Hz, 2 channel(s)", 587.0, 1.0),
-    ("tone698.flac", b"play: FLAC, 32000 Hz, 1 channel(s)", 698.0, 1.0),
+    ("tone523.ogg", 0, b"play: Ogg Vorbis, 44100 Hz, 2 channel(s)", 523.0, 1.0),
+    ("tone587.mp3", 0, b"play: MP3, 44100 Hz, 2 channel(s)", 587.0, 1.0),
+    ("tone698.flac", 0, b"play: FLAC, 32000 Hz, 1 channel(s)", 698.0, 1.0),
+    ("tone523.ogg", 250, b"play: Ogg Vorbis, 44100 Hz, 2 channel(s)", 523.0, 0.75),
+    ("tone587.mp3", 500, b"play: MP3, 44100 Hz, 2 channel(s)", 587.0, 0.5),
+    ("tone698.flac", 750, b"play: FLAC, 32000 Hz, 1 channel(s)", 698.0, 0.25),
 )
 # What a half-scale tone reads as in a virtio-snd recording.
 LEVEL = 16384
@@ -109,10 +116,12 @@ class DecoderPlaybackTest(unittest.TestCase):
 
     def test_a_each_format_plays(self):
         """Each file is recognised by its first bytes, decoded at its own rate
-        and channel count, and played to its last frame."""
-        for name, report, _hz, seconds in TONES:
-            with self.subTest(name=name):
-                out = self._play(f"{SOUNDS}/{name}")
+        and channel count, and played to its last frame -- from its start, or
+        from where `--start` put the decoder."""
+        for name, start_ms, report, _hz, seconds in TONES:
+            with self.subTest(name=name, start_ms=start_ms):
+                args = f"--start {start_ms} " if start_ms else ""
+                out = self._play(f"{args}{SOUNDS}/{name}")
                 self.assertIn(
                     b"play: done",
                     out,
@@ -135,9 +144,10 @@ class DecoderPlaybackTest(unittest.TestCase):
         self.assertEqual(int(m.group(1)), AUDIO_CODEC_UNKNOWN_FORMAT)
 
     def test_c_the_card_played_every_tone_unchanged(self):
-        """The recording holds the three tones in order, each at its
-        frequency, length and level. QEMU finalises the WAV header when it
-        exits, so the session is halted first."""
+        """The recording holds the tones in order, each at its frequency,
+        length and level; a tone started part way in lasts only what was left
+        of it. QEMU finalises the WAV header when it exits, so the session is
+        halted first."""
         assert self.session is not None
         why = self.session.halt()
         self.assertIsNone(why, why)
@@ -149,6 +159,7 @@ class DecoderPlaybackTest(unittest.TestCase):
         self.assertEqual(len(spans), len(TONES), f"audible stretches: {spans}")
         for (seconds, freq, peak, _gaps, _first, _last), (
             name,
+            _start,
             _r,
             want_hz,
             want_s,

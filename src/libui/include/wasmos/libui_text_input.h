@@ -49,11 +49,12 @@ static inline void ui_render_text_input(ui_context_t* ctx, const ui_component_t*
  *
  * `key` is the packed GFX_EVENT_KEY code, decoded with ui_key_char(). Backspace
  * and delete (8, 127) remove one whole UTF-8 character; characters from 32 up
- * are appended, growing the buffer by doubling. Control characters below 32
- * other than backspace, and keys with no character at all (arrows, function
- * keys, which decode to 0), are ignored. The text is edited in place with no
- * caret motion — insertion is always at the end. An allocation failure drops
- * the keystroke silently. */
+ * are appended, growing the buffer by doubling. Enter (13 or 10) submits the
+ * text: it fires the component's on_click (ui_component_set_button_action),
+ * if any, and changes nothing. Other control characters below 32 and keys with
+ * no character at all (arrows, function keys, which decode to 0) are ignored.
+ * The text is edited in place with no caret motion — insertion is always at
+ * the end. An allocation failure drops the keystroke silently. */
 static inline void ui_text_input_handle_key(ui_context_t* ctx, ui_component_t* c, uint32_t key) {
     ui_text_data_t* td = (ui_text_data_t*)c->component_data;
     if (!td)
@@ -64,6 +65,11 @@ static inline void ui_text_input_handle_key(ui_context_t* ctx, ui_component_t* c
      * ignored here rather than inserted as a bogus codepoint. */
     const uint32_t ch = ui_key_char(key);
 
+    if (ch == 13u || ch == 10u) {
+        if (c->on_click)
+            c->on_click(ctx, c->id, c->on_click_user);
+        return;
+    }
     if (ch == 8u || ch == 127u) {
         if (td->text_len > 0) {
             td->text_len = ui_utf8_prev_boundary(td->text, td->text_len);

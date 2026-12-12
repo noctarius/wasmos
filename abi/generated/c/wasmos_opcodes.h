@@ -1116,6 +1116,26 @@ enum {
      * that asked the compositor to free a buffer the compositor owned.
      */
     GFX_IPC_DETACH_SURFACE = 0x212,
+    /* Make window arg0 (the caller's) transient for window arg1 (0 clears
+     * the link): it is centred over the parent now, kept above the
+     * parent whenever the parent is raised, and while it is visible a focus
+     * the parent would take goes to it instead; when it hides or goes while
+     * focused, the focus returns to the parent. A dialog of one process for
+     * a window of another (a file chooser for an app) names the app's window
+     * this way. A window of another process can be named only if its owner
+     * allowed the caller (GFX_IPC_ALLOW_TRANSIENT); otherwise
+     * WASMOS_ERR_GFX_PERMISSION, since a transient window takes the
+     * parent's focus and so the keys typed into it. The link ends with the
+     * parent window.
+     */
+    GFX_IPC_SET_WINDOW_PARENT = 0x213,
+    /* Allow the process owning endpoint arg1 to make its windows transient
+     * for window arg0 (the caller's) with GFX_IPC_SET_WINDOW_PARENT; 0
+     * withdraws it. One process at a time per window: a later allowance
+     * replaces the earlier. An app grants the dialog service it is about to
+     * ask (the file chooser) before it asks.
+     */
+    GFX_IPC_ALLOW_TRANSIENT = 0x217,
     GFX_IPC_RESP = 0x280,
     GFX_IPC_ERROR = 0x2FF,
 };
@@ -1683,12 +1703,41 @@ enum {
     MIDI_IPC_VOLUME_REQ = 0x1506,
     /* Close song arg0: it stops and its id is no longer valid. */
     MIDI_IPC_CLOSE_REQ = 0x1507,
+    /* Continue song arg0 at arg1 milliseconds from its start (0 or more): the
+     * events before it apply again without their notes, so a note that started
+     * earlier does not sound. A playing song plays what its stream already
+     * holds first. A position at or past the end leaves the song finished.
+     */
+    MIDI_IPC_SEEK_REQ = 0x1508,
+    /* Where song arg0 stands. The answer is MIDI_IPC_RESP with arg1 = position
+     * in milliseconds (rendered, less what its stream still holds) and arg2 =
+     * length in milliseconds (its last event).
+     */
+    MIDI_IPC_POSITION_REQ = 0x1509,
     /* Service -> app: song arg0 played to its end and stopped (it is rewound, as after STOP). Not sent for a looping song. */
     MIDI_IPC_END = 0x1540,
-    /* arg0 = 0; OPEN adds arg1 = song id. */
+    /* arg0 = 0; OPEN adds arg1 = song id; POSITION adds arg1 = position ms, arg2 = length ms. */
     MIDI_IPC_RESP = 0x1580,
     /* arg0 = packed WASMOS_ERR_MIDI_* code. */
     MIDI_IPC_ERROR = 0x15FF,
+};
+
+/* filechooser (0x1600..0x16FF) */
+enum {
+    /* Ask the user for a file (or a directory). The caller owns a transfer
+     * buffer holding a wasmos_filechooser_request_t followed by its strings
+     * and has lent it READ|WRITE: arg0=buffer_id arg1=offset arg2=size. The
+     * answer comes when the user has chosen or cancelled, as a deferred
+     * reply: FILECHOOSER_IPC_RESP with arg1 = paths chosen and arg2 = bytes
+     * of the path list written at the descriptor's result_off, or
+     * FILECHOOSER_IPC_ERROR. One dialog is shown at a time; later requests
+     * wait their turn. A requester that ends withdraws its requests.
+     */
+    FILECHOOSER_IPC_OPEN_REQ = 0x1600,
+    /* arg0 = 0, arg1 = paths, arg2 = path-list bytes. */
+    FILECHOOSER_IPC_RESP = 0x1680,
+    /* arg0 = packed WASMOS_ERR_FILECHOOSER_* code. */
+    FILECHOOSER_IPC_ERROR = 0x16FF,
 };
 
 /* Subsystem ids for wasmos_opcode_name(). */
@@ -1724,6 +1773,7 @@ enum {
     WASMOS_OPCODE_SUBSYS_AUDIO = 28,
     WASMOS_OPCODE_SUBSYS_PCM = 29,
     WASMOS_OPCODE_SUBSYS_MIDI = 30,
+    WASMOS_OPCODE_SUBSYS_FILECHOOSER = 31,
 };
 
 /* Opcode -> symbol name within a subsystem (diagnostics/logging). Pass the
@@ -2037,6 +2087,8 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x210: return "GFX_IPC_GET_SURFACE_SPEC";
         case 0x211: return "GFX_IPC_ATTACH_SURFACE";
         case 0x212: return "GFX_IPC_DETACH_SURFACE";
+        case 0x213: return "GFX_IPC_SET_WINDOW_PARENT";
+        case 0x217: return "GFX_IPC_ALLOW_TRANSIENT";
         case 0x280: return "GFX_IPC_RESP";
         case 0x2FF: return "GFX_IPC_ERROR";
         default: return "UNKNOWN";
@@ -2146,9 +2198,18 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1505: return "MIDI_IPC_LOOP_REQ";
         case 0x1506: return "MIDI_IPC_VOLUME_REQ";
         case 0x1507: return "MIDI_IPC_CLOSE_REQ";
+        case 0x1508: return "MIDI_IPC_SEEK_REQ";
+        case 0x1509: return "MIDI_IPC_POSITION_REQ";
         case 0x1540: return "MIDI_IPC_END";
         case 0x1580: return "MIDI_IPC_RESP";
         case 0x15FF: return "MIDI_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_FILECHOOSER:
+        switch (type) {
+        case 0x1600: return "FILECHOOSER_IPC_OPEN_REQ";
+        case 0x1680: return "FILECHOOSER_IPC_RESP";
+        case 0x16FF: return "FILECHOOSER_IPC_ERROR";
         default: return "UNKNOWN";
         }
     default: return "UNKNOWN";

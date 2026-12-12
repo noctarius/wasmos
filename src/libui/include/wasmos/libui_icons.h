@@ -42,4 +42,16 @@
 #define UI_ICON_SETTINGS 0xE154u      /* lucide: settings */
 #define UI_ICON_APP_WINDOW 0xE426u    /* lucide: app-window */
 
+/* Media. */
+#define UI_ICON_PLAY 0xE13Cu         /* lucide: play */
+#define UI_ICON_PAUSE 0xE12Eu        /* lucide: pause */
+#define UI_ICON_STOP 0xE167u         /* lucide: square */
+#define UI_ICON_SKIP_BACK 0xE15Fu    /* lucide: skip-back */
+#define UI_ICON_SKIP_FORWARD 0xE160u /* lucide: skip-forward */
+#define UI_ICON_VOLUME 0xE1ABu       /* lucide: volume-2 */
+#define UI_ICON_VOLUME_MUTE 0xE1ACu  /* lucide: volume-x */
+#define UI_ICON_FILE_MUSIC 0xE55Eu   /* lucide: file-music */
+#define UI_ICON_PLUS 0xE13Du         /* lucide: plus */
+#define UI_ICON_TRASH 0xE18Eu        /* lucide: trash-2 */
+
 #endif /* WASMOS_LIBUI_ICONS_H */

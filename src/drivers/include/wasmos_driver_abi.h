@@ -1003,6 +1003,33 @@ typedef struct __attribute__((packed)) {
 #define WASMOS_PCM_CLASS "pcm"
 #define WASMOS_MIDI_CLASS "midi"
 
+/* File chooser (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+ * "File Chooser"). The service registers the name "filechooser". A request is
+ * a wasmos_filechooser_request_t followed by its strings, all in one region of
+ * a transfer buffer the CLIENT owns and lends READ|WRITE; every offset counts
+ * from the region's start. The answer, a path list -- absolute paths, each
+ * NUL-terminated, back to back -- is written into the same region at
+ * result_off, at most result_cap bytes. */
+#define WASMOS_FILECHOOSER_NAME "filechooser"
+#define WASMOS_FILECHOOSER_VERSION 1u
+/* Choose a directory instead of a file. */
+#define WASMOS_FILECHOOSER_FLAG_DIRECTORY 0x1u
+
+typedef struct __attribute__((packed)) {
+    uint16_t version;       /* WASMOS_FILECHOOSER_VERSION */
+    uint16_t bytes;         /* sizeof(wasmos_filechooser_request_t) */
+    uint32_t flags;         /* WASMOS_FILECHOOSER_FLAG_* */
+    uint32_t parent_window; /* the requester's compositor window, 0 for none */
+    uint32_t title_off;     /* the dialog's title, UTF-8, not NUL-terminated */
+    uint32_t title_len;
+    uint32_t filter_off; /* ';'-separated name suffixes (".ogg;.mp3"); empty: every file */
+    uint32_t filter_len;
+    uint32_t start_off; /* the directory to start in; empty: the last one shown */
+    uint32_t start_len;
+    uint32_t result_off; /* where the path list goes */
+    uint32_t result_cap;
+} wasmos_filechooser_request_t;
+
 /* Sample formats a stream descriptor names. Little-endian, interleaved. */
 #define WASMOS_AUDIO_FMT_U8 1u
 #define WASMOS_AUDIO_FMT_S16LE 2u

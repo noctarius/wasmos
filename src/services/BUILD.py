@@ -22,4 +22,5 @@ def build(b):
         "audio",
         "midi",
         "workbench",
+        "filechooser",
     )

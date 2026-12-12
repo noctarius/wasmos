@@ -2279,7 +2279,21 @@ linked feature documents for rationale and rollout plans.
   whole and decoded on space, bounded per announcement.
   `tests/test_audio_decoders.py` measures one tone per format in the
   recording and `tests/unit/test_audiocodec.c` pins the decoders on the host.
-  The graphical player is planned (#467).
+  `play --start <ms>` begins a file part way in: decoders seek
+  (`audiocodec_seek`; MP3 through a seek table built on the first seek) and
+  the midi service answers `MIDI_IPC_SEEK_REQ` (events before the target
+  replayed without their notes) and `MIDI_IPC_POSITION_REQ`. The media player
+  (`src/utils/player`, Zig, libui) plays a playlist with a display and level
+  visualizer, seek and volume sliders and transport keys; explorer opens
+  sound files in it, and its Add asks the system file chooser
+  (`src/services/filechooser`, `FILECHOOSER_IPC_OPEN_REQ`: a request in a
+  client-owned buffer, a deferred answer with a path list), shown over the
+  player as a transient window (`GFX_IPC_SET_WINDOW_PARENT`).
+  `tests/test_player.py`, `tests/test_filechooser.py` and
+  `tests/test_window_parent.py` cover them. libui gained a SLIDER, code-side
+  list selection, a text input's Enter, hidden-at-open windows and media
+  icons. Explorer passes a sound file's path as the player's only argument;
+  paths with spaces arrive split (arguments have no quoting).
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

@@ -1,0 +1,32 @@
+version = 1
+
+# An app, not a service, although it runs as a supervised unit: like
+# workbench, a GUI process belongs in the scheduling band of the apps it
+# serves (src/services/workbench/workbench.c).
+[package]
+name = "filechooser"
+entry = "wasmos_main"
+kind = "app"
+native = false
+wants_gui = true
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# A libui window's component tree and its surfaces, which xfer_buffer_map
+# places above live data. The shadow stack holds path-sized buffers along the
+# fs handler chain.
+[link]
+stack_size = 65536
+initial_memory = 4194304
+max_memory = 8388608
+
+[deps]
+needs = ["gfx", "font"]
+wants = ["fs.vfs"]
+provides = ["filechooser"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

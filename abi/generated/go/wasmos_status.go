@@ -56,6 +56,7 @@ const (
 	WASMOS_ERR_DOMAIN_MIDI uint16 = 30
 	WASMOS_ERR_DOMAIN_AUDIO_CODEC uint16 = 31
 	WASMOS_ERR_DOMAIN_PACKAGE uint16 = 32
+	WASMOS_ERR_DOMAIN_FILECHOOSER uint16 = 33
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -418,6 +419,7 @@ const (
 	WASMOS_ERR_MIDI_BAD_VOLUME int32 = -0x001E0007 // a volume is outside 0..65536 (Q16)
 	WASMOS_ERR_MIDI_NO_MEMORY int32 = -0x001E0008 // the service has no memory left for the song
 	WASMOS_ERR_MIDI_NO_AUDIO int32 = -0x001E0009 // the audio service is missing or refused the song's stream
+	WASMOS_ERR_MIDI_BAD_POSITION int32 = -0x001E000A // a seek position is negative
 	WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT int32 = -0x001F0001 // the data does not start like an Ogg Vorbis, MP3 or FLAC stream
 	WASMOS_ERR_AUDIO_CODEC_BAD_STREAM int32 = -0x001F0002 // the decoder refused the stream's headers: the file is damaged, truncated or of an unsupported variant
 	WASMOS_ERR_AUDIO_CODEC_NO_MEMORY int32 = -0x001F0003 // the decoder could not allocate its state
@@ -433,6 +435,11 @@ const (
 	WASMOS_ERR_PACKAGE_CBOR_NO_KEY int32 = -0x00200009 // the map has no entry under that key, or the array no element at that index
 	WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE int32 = -0x0020000A // the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)
 	WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR int32 = -0x0020000B // the app.manifest asset's format is not CBOR
+	WASMOS_ERR_FILECHOOSER_CANCELLED int32 = -0x00210001 // the user closed the dialog without choosing
+	WASMOS_ERR_FILECHOOSER_BAD_REQUEST int32 = -0x00210002 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it
+	WASMOS_ERR_FILECHOOSER_NO_ROOM int32 = -0x00210003 // the chosen paths do not fit the request's result region
+	WASMOS_ERR_FILECHOOSER_NO_WINDOW int32 = -0x00210004 // the chooser could not open its window (no compositor or font service)
+	WASMOS_ERR_FILECHOOSER_BUSY int32 = -0x00210005 // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -543,6 +550,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "audio_codec"
 	case WASMOS_ERR_DOMAIN_PACKAGE:
 		return "package"
+	case WASMOS_ERR_DOMAIN_FILECHOOSER:
+		return "filechooser"
 	default:
 		return "unknown"
 	}
@@ -1264,6 +1273,8 @@ func WasmosStrerror(c int32) string {
 		return "the service has no memory left for the song"
 	case WASMOS_ERR_MIDI_NO_AUDIO:
 		return "the audio service is missing or refused the song's stream"
+	case WASMOS_ERR_MIDI_BAD_POSITION:
+		return "a seek position is negative"
 	case WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT:
 		return "the data does not start like an Ogg Vorbis, MP3 or FLAC stream"
 	case WASMOS_ERR_AUDIO_CODEC_BAD_STREAM:
@@ -1294,6 +1305,16 @@ func WasmosStrerror(c int32) string {
 		return "the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB)"
 	case WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR:
 		return "the app.manifest asset's format is not CBOR"
+	case WASMOS_ERR_FILECHOOSER_CANCELLED:
+		return "the user closed the dialog without choosing"
+	case WASMOS_ERR_FILECHOOSER_BAD_REQUEST:
+		return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a string or result region outside it"
+	case WASMOS_ERR_FILECHOOSER_NO_ROOM:
+		return "the chosen paths do not fit the request's result region"
+	case WASMOS_ERR_FILECHOOSER_NO_WINDOW:
+		return "the chooser could not open its window (no compositor or font service)"
+	case WASMOS_ERR_FILECHOOSER_BUSY:
+		return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)"
 	default:
 		return "unknown error"
 	}

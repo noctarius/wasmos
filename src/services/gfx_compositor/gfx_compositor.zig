@@ -286,6 +286,13 @@ const window_slot_t = struct {
     flags: u32 = 0,
     title: [48]u8 = [_]u8{0} ** 48,
     title_len: u8 = 0,
+    /// The window this one is transient for (GFX_IPC_SET_WINDOW_PARENT), 0
+    /// for none. Window ids are never reused, so a link to a window that has
+    /// gone simply finds nothing.
+    parent_window_id: u32 = 0,
+    /// An endpoint whose process may make its windows transient for this one
+    /// (GFX_IPC_ALLOW_TRANSIENT), IPC_ENDPOINT_NONE for none.
+    transient_grantee: u32 = IPC_ENDPOINT_NONE,
 };
 
 const buffer_state_t = enum(u8) {
@@ -899,7 +906,9 @@ fn cleanup_orphaned_state() void {
         if (!g_windows[i].in_use) continue;
         if (endpoint_alive(g_windows[i].owner_endpoint)) continue;
         if (g_focused_window_id == g_windows[i].window_id) {
-            g_focused_window_id = 0;
+            // A transient window whose process ended gives the focus back.
+            focus_parent_or_blur(i);
+            if (g_focused_window_id == g_windows[i].window_id) g_focused_window_id = 0;
         }
         g_windows[i] = .{};
         changed = true;
@@ -1234,7 +1243,8 @@ fn event_drop_for(endpoint: u32) void {
     }
 }
 
-fn focus_window(window_idx: usize) void {
+fn focus_window(parent_or_window_idx: usize) void {
+    const window_idx = visible_child_of(parent_or_window_idx) orelse parent_or_window_idx;
     const win = g_windows[window_idx];
     if (!win.in_use) return;
     if (g_focused_window_id == win.window_id) return;
@@ -1279,10 +1289,51 @@ fn window_topmost_at(x: i32, y: i32) ?usize {
     return best;
 }
 
-fn raise_window(window_idx: usize) void {
+fn raise_one(window_idx: usize) void {
     g_next_z +%= 1;
     if (g_next_z == 0) g_next_z = 1;
     g_windows[window_idx].z = g_next_z;
+}
+
+/// Raise a window, then the windows transient for it, which stay above it.
+fn raise_window(window_idx: usize) void {
+    raise_one(window_idx);
+    const id = g_windows[window_idx].window_id;
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        if (i == window_idx or !g_windows[i].in_use) continue;
+        if (g_windows[i].parent_window_id == id and !window_is_topmost(g_windows[i])) raise_one(i);
+    }
+}
+
+/// A focused window that hides or goes: a transient one gives the focus back
+/// to its parent, if that is still there and visible; any other loses it.
+fn focus_parent_or_blur(window_idx: usize) void {
+    const parent_id = g_windows[window_idx].parent_window_id;
+    if (parent_id != 0) {
+        if (window_find_by_id(parent_id)) |p| {
+            if ((g_windows[p].flags & GFX_WINDOW_FLAG_INVISIBLE) == 0) {
+                // The child no longer counts: it is hiding or going.
+                g_windows[window_idx].parent_window_id = 0;
+                focus_window(p);
+                g_windows[window_idx].parent_window_id = parent_id;
+                return;
+            }
+        }
+    }
+    _ = blur_focused_window();
+}
+
+/// A visible window transient for `window_idx`, which takes the focus the
+/// parent would take.
+fn visible_child_of(window_idx: usize) ?usize {
+    const id = g_windows[window_idx].window_id;
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        if (i == window_idx or !g_windows[i].in_use) continue;
+        if (g_windows[i].parent_window_id == id and (g_windows[i].flags & GFX_WINDOW_FLAG_INVISIBLE) == 0) return i;
+    }
+    return null;
 }
 
 fn pack_s16_pair(dx: i32, dy: i32) u32 {
@@ -2750,7 +2801,8 @@ fn handle_destroy_window(msg: *const c.nd_ipc_message_t) void {
         return;
     }
     if (g_focused_window_id == window_id) {
-        g_focused_window_id = 0;
+        focus_parent_or_blur(slot_idx);
+        if (g_focused_window_id == window_id) g_focused_window_id = 0;
     }
     g_windows[slot_idx] = .{};
     sync_console_mode_for_windows();
@@ -3203,7 +3255,7 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
         raise_window(slot_idx);
     }
     if ((flags & GFX_WINDOW_FLAG_INVISIBLE) != 0 and g_focused_window_id == window_id) {
-        _ = blur_focused_window();
+        focus_parent_or_blur(slot_idx);
     }
     if ((flags & GFX_WINDOW_FLAG_NO_ACTIVATE) != 0 and g_focused_window_id == window_id) {
         _ = blur_focused_window();
@@ -3222,6 +3274,78 @@ fn handle_get_display_info(msg: *const c.nd_ipc_message_t) void {
         return;
     }
     reply_with_status(msg, c.WASMOS_ERR_NONE, @intCast(g_fb_info.framebuffer_width), @intCast(g_fb_info.framebuffer_height), 0);
+}
+
+/// GFX_IPC_SET_WINDOW_PARENT: the caller's window arg0 becomes transient for
+/// window arg1 (0 clears): centred over it now, kept above it, and taking its
+/// focus while visible. The parent may belong to another process -- that is
+/// the point, a dialog for someone else's window -- so it is only looked up,
+/// never changed. A window cannot be its own ancestor.
+fn handle_set_window_parent(msg: *const c.nd_ipc_message_t) void {
+    const window_id: u32 = @bitCast(msg.arg0);
+    const parent_id: u32 = @bitCast(msg.arg1);
+    const slot_idx = window_find_by_id(window_id) orelse {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    };
+    if (!same_owner(g_windows[slot_idx].owner_endpoint, msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    if (parent_id == 0) {
+        g_windows[slot_idx].parent_window_id = 0;
+        reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
+        return;
+    }
+    const parent_idx = window_find_by_id(parent_id) orelse {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    };
+    // A transient window takes the parent's focus, and with it the keys
+    // typed into the parent: another process's window takes one only with
+    // its owner's leave.
+    const grantee = g_windows[parent_idx].transient_grantee;
+    if (!same_owner(g_windows[parent_idx].owner_endpoint, msg.source) and
+        !(grantee != IPC_ENDPOINT_NONE and same_owner(grantee, msg.source)))
+    {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    var up: u32 = parent_id;
+    var depth: usize = 0;
+    while (up != 0 and depth < g_windows.len) : (depth += 1) {
+        if (up == window_id) {
+            reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+            return;
+        }
+        const idx = window_find_by_id(up) orelse break;
+        up = g_windows[idx].parent_window_id;
+    }
+    g_windows[slot_idx].parent_window_id = parent_id;
+    const p = g_windows[parent_idx];
+    const w = g_windows[slot_idx];
+    const x = p.x + @divTrunc(@as(i32, @intCast(p.width)) - @as(i32, @intCast(w.width)), 2);
+    const y = p.y + @divTrunc(@as(i32, @intCast(p.height)) - @as(i32, @intCast(w.height)), 2);
+    resize_window_and_notify(slot_idx, @max(x, 0), @max(y, 0), w.width, w.height);
+    if (!window_is_topmost(g_windows[slot_idx]) and g_windows[slot_idx].z <= p.z) raise_one(slot_idx);
+    request_repaint_full();
+    reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
+}
+
+/// GFX_IPC_ALLOW_TRANSIENT: the owner of window arg0 lets the process of
+/// endpoint arg1 make its windows transient for it (0 withdraws).
+fn handle_allow_transient(msg: *const c.nd_ipc_message_t) void {
+    const window_id: u32 = @bitCast(msg.arg0);
+    const slot_idx = window_find_by_id(window_id) orelse {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    };
+    if (!same_owner(g_windows[slot_idx].owner_endpoint, msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    g_windows[slot_idx].transient_grantee = if (msg.arg1 > 0) @bitCast(msg.arg1) else IPC_ENDPOINT_NONE;
+    reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
 }
 
 fn handle_move_window(msg: *const c.nd_ipc_message_t) void {
@@ -3368,6 +3492,8 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
         c.GFX_IPC_SET_WINDOW_FLAGS => handle_set_window_flags(msg),
         c.GFX_IPC_GET_DISPLAY_INFO => handle_get_display_info(msg),
         c.GFX_IPC_MOVE_WINDOW => handle_move_window(msg),
+        c.GFX_IPC_SET_WINDOW_PARENT => handle_set_window_parent(msg),
+        c.GFX_IPC_ALLOW_TRANSIENT => handle_allow_transient(msg),
         c.GFX_IPC_SET_WINDOW_TITLE => handle_set_window_title(msg),
         c.GFX_IPC_GET_WINDOW_TITLE => handle_get_window_title(msg),
         else => reply_unsupported(msg),
@@ -3402,6 +3528,8 @@ fn register_ipc_handlers() i32 {
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_FLAGS, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_GET_DISPLAY_INFO, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_MOVE_WINDOW, cb, null) != 0) return -1;
+    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_PARENT, cb, null) != 0) return -1;
+    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_ALLOW_TRANSIENT, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_TITLE, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_GET_WINDOW_TITLE, cb, null) != 0) return -1;
     const hangup = struct {

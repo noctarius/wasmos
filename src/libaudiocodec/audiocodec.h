@@ -61,6 +61,20 @@ uint32_t audiocodec_channels(const audiocodec_t* codec);
  * bounded by `frames` plus at most one compressed packet or frame. */
 size_t audiocodec_read(audiocodec_t* codec, int16_t* out, size_t frames);
 
+/* The stream's length in frames, or 0 when it cannot be known. Computed on
+ * the first call and kept: Vorbis reads its last page, FLAC its STREAMINFO,
+ * MP3 its Xing/Info header or else a scan of the frame headers (no decoding). */
+uint64_t audiocodec_length(audiocodec_t* codec);
+
+/* Continue decoding at `frame` (from the start, at the stream's rate); a
+ * frame at or past the end leaves the stream at its end. 0, or
+ * WASMOS_ERR_AUDIO_CODEC_BAD_STREAM when the decoder cannot find the
+ * position (the stream is damaged there), or _NO_MEMORY. The cost is bounded
+ * by the stream's structure, never by the distance: Vorbis and FLAC search
+ * their pages and frames, and MP3 builds a seek table (a header scan) on its
+ * first seek, then decodes at most a few frames from the nearest entry. */
+int32_t audiocodec_seek(audiocodec_t* codec, uint64_t frame);
+
 /* Free the decoder. NULL is accepted. */
 void audiocodec_close(audiocodec_t* codec);
 

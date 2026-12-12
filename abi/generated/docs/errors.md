@@ -531,6 +531,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_MIDI_BAD_VOLUME` | -0x001E0007 | a volume is outside 0..65536 (Q16) |
 | `WASMOS_ERR_MIDI_NO_MEMORY` | -0x001E0008 | the service has no memory left for the song |
 | `WASMOS_ERR_MIDI_NO_AUDIO` | -0x001E0009 | the audio service is missing or refused the song's stream |
+| `WASMOS_ERR_MIDI_BAD_POSITION` | -0x001E000A | a seek position is negative |
 
 ### `audio_codec` (domain 31) — compressed-audio decoder failures (libaudiocodec: Ogg Vorbis, MP3, FLAC; docs/architecture/39-audio.md, Music)
 
@@ -556,3 +557,13 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_PACKAGE_CBOR_NO_KEY` | -0x00200009 | the map has no entry under that key, or the array no element at that index |
 | `WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE` | -0x0020000A | the app.manifest asset is larger than WASMOS_APP_MANIFEST_MAX (16 KiB) |
 | `WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR` | -0x0020000B | the app.manifest asset's format is not CBOR |
+
+### `filechooser` (domain 33) — file chooser failures (FILECHOOSER_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, File Chooser)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_FILECHOOSER_CANCELLED` | -0x00210001 | the user closed the dialog without choosing |
+| `WASMOS_ERR_FILECHOOSER_BAD_REQUEST` | -0x00210002 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a string or result region outside it |
+| `WASMOS_ERR_FILECHOOSER_NO_ROOM` | -0x00210003 | the chosen paths do not fit the request's result region |
+| `WASMOS_ERR_FILECHOOSER_NO_WINDOW` | -0x00210004 | the chooser could not open its window (no compositor or font service) |
+| `WASMOS_ERR_FILECHOOSER_BUSY` | -0x00210005 | the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) |

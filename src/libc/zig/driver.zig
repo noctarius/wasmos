@@ -255,6 +255,33 @@ comptime {
 /// Audio (docs/architecture/39-audio.md); mirrors wasmos_driver_abi.h, which is
 /// the authority.
 pub const AUDIO_CLASS = "audio";
+/// File chooser (wasmos_driver_abi.h is the authority).
+pub const FILECHOOSER_NAME = "filechooser";
+pub const FILECHOOSER_VERSION: u16 = 1;
+pub const FILECHOOSER_FLAG_DIRECTORY: u32 = 0x1;
+
+/// FILECHOOSER_IPC_OPEN_REQ's descriptor (wasmos_filechooser_request_t). Offsets
+/// count from the region's start; the path list the answer writes at
+/// `result_off` is absolute paths, each NUL-terminated, back to back.
+pub const FileChooserRequest = extern struct {
+    version: u16 align(1) = FILECHOOSER_VERSION,
+    bytes: u16 align(1) = @sizeOf(FileChooserRequest),
+    flags: u32 align(1) = 0,
+    parent_window: u32 align(1) = 0,
+    title_off: u32 align(1) = 0,
+    title_len: u32 align(1) = 0,
+    filter_off: u32 align(1) = 0,
+    filter_len: u32 align(1) = 0,
+    start_off: u32 align(1) = 0,
+    start_len: u32 align(1) = 0,
+    result_off: u32 align(1) = 0,
+    result_cap: u32 align(1) = 0,
+};
+
+comptime {
+    if (@sizeOf(FileChooserRequest) != 44) @compileError("FileChooserRequest layout");
+}
+
 pub const PCM_CLASS = "pcm";
 pub const MIDI_CLASS = "midi";
 pub const AUDIO_FMT_U8: u32 = 1;

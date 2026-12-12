@@ -682,7 +682,11 @@ typedef struct {
  * does not parse is WASMOS_ERR_PROC_SPAWN_BAD_CAPS and no child.
  *
  * flags is SPAWN_WATCH_FLAG_*. With SPAWN_WATCH_FLAG_MODULE the path is a boot
- * module's app name, and args_len and tty must be 0. */
+ * module's app name, and args_len and tty must be 0. With
+ * SPAWN_WATCH_FLAG_CAP_LIMIT, cap_limit is a mask of capability kinds
+ * (1 << WASMOS_CAP_*) the child's manifest may name; a package naming any
+ * other (ipc.basic aside) is refused CAP_NOT_GRANTABLE. Without it cap_limit
+ * must be 0. */
 typedef struct {
     /* request */
     uint32_t version; /* = SPAWN_WATCH_DESC_VERSION */
@@ -695,11 +699,11 @@ typedef struct {
     uint32_t caps_off;
     uint32_t caps_len;
     uint32_t flags;
+    uint32_t cap_limit;
     /* reply */
     uint32_t pid;
     uint32_t app_flags;
     uint32_t dep_count;
-    uint32_t reserved1;
     wasmos_spawn_watch_dep_t deps[SPAWN_WATCH_DEPS_MAX];
 } wasmos_spawn_watch_desc_t;
 _Static_assert(sizeof(wasmos_spawn_watch_dep_t) == 4u + SPAWN_WATCH_DEP_NAME_MAX,

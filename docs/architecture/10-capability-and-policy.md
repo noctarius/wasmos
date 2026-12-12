@@ -390,6 +390,14 @@ any child exists, and again when the child starts and is granted them):
    `spawn.grant` holder can attach -- names, so the signature is their whole
    test.
 
+A spawner may also narrow what the child gets: a watched spawn with
+`SPAWN_WATCH_FLAG_CAP_LIMIT` names the kinds the package may declare
+(`capability_manifest_name_limit_check`), and a package declaring any other is
+refused like one whose requester cannot give a capability -- the reason logged is
+`it is outside the limit the spawner set`. The workbench passes the set it showed
+the user, so a package replaced on disk between that and the spawn cannot start
+with the workbench's authority.
+
 A refusal refuses the spawn: the requester is answered
 `WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE` instead of a pid, no child is
 created, and the reason is logged:

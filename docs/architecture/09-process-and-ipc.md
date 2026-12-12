@@ -675,6 +675,11 @@ is parked, so a driver holds its hardware access from its first instruction; a
 descriptor that does not parse spawns nothing, and one that grants anything
 requires the spawner to hold `spawn.grant` (`GRANT_NOT_AUTHORIZED` otherwise;
 [Capability and Policy](10-capability-and-policy.md), "Requester Checks").
+With `SPAWN_WATCH_FLAG_CAP_LIMIT` the descriptor's `cap_limit` bounds the child:
+a package whose manifest names a capability kind outside that mask (`ipc.basic`
+aside) is refused `WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE`. It is decided on the
+package as the process manager read it, so a spawner that showed the user what a
+package declares cannot start a different package with more.
 
 The watch exists from the child's first instant: both events are reserved
 (`ipc_owed_reserve`) before the child is created and attached to it while it is

@@ -86,13 +86,18 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
 /* Hands over the one armed reply and disarms it: 1 when queued_message becomes
  * the last-received message, 0 when nothing is armed. `endpoint` is ignored --
  * a single queue serves every endpoint -- so the kernel shim's IPC_ERR_NOENT
- * for an unknown endpoint is unreachable from here. */
+ * for an unknown endpoint is unreachable from here. A scripted message that
+ * names no source comes from the endpoint the last request went to, as a real
+ * reply does (a loop resolves an intent only from that endpoint). */
 int32_t wasmos_ipc_drain(int32_t endpoint) {
     (void)endpoint;
     if (!queued_reply) {
         return 0;
     }
     queued_reply = 0;
+    if (queued_message.source == 0) {
+        queued_message.source = sent_message.destination;
+    }
     return 1;
 }
 

@@ -19,8 +19,8 @@
 //! Every request is answered without waiting. The file-system reads, the class
 //! lookup and the audio-service requests are sent from this endpoint, which
 //! also takes client requests, so their answers are matched by sender and
-//! request id here -- never through a loop intent, which matches by request id
-//! alone and could take a client's request for an answer.
+//! request id here -- the rule a loop intent also applies (#554) -- and a
+//! client's request with the same id is never taken for an answer.
 const std = @import("std");
 const driver = @import("driver.zig");
 const audio = @import("audio.zig");

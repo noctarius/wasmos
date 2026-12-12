@@ -284,8 +284,9 @@ pub const LoopRecord = extern struct {
 };
 
 /// The IPC demultiplexer: one receive endpoint, a table of in-flight requests
-/// keyed by request id, and a table of per-message-type handlers. Caller-owned
-/// and layout-compatible with wasmos_sys_event_loop_t on any pointer width.
+/// keyed by request id and the endpoint each went to, and a table of
+/// per-message-type handlers. Caller-owned and
+/// layout-compatible with wasmos_sys_event_loop_t on any pointer width.
 pub const EventLoop = extern struct {
     receiver_endpoint: i32 = 0,
     select_id: i32 = 0,
@@ -303,6 +304,9 @@ pub const EventLoop = extern struct {
     /// thing for it to do.
     on_timeout: ?*const anyopaque = null,
     timeout_user: ?*anyopaque = null,
+    /// The endpoint each intent's request was sent to, which its reply must
+    /// come from (intent_destination, parallel to `intents`).
+    intent_destination: [16]i32 = [_]i32{-1} ** 16,
 
     /// Binds the loop to `receiver_endpoint` and seeds its request ids at
     /// `request_id_base`, clearing both tables. Also creates a select set over
@@ -313,10 +317,10 @@ pub const EventLoop = extern struct {
         wasmos_sys_wasm_event_loop_init(self, receiver_endpoint, request_id_base);
     }
     /// Dispatches up to `budget` messages (0 means 1) and returns how many were
-    /// handled. A message matching an in-flight request id resolves that intent,
-    /// otherwise a type handler runs, otherwise the default handler; anything
-    /// unclaimed is dropped. With nothing queued the first iteration parks on
-    /// the select set instead of spinning.
+    /// handled. A message carrying an in-flight request id from the endpoint that
+    /// request went to resolves that intent, otherwise a type handler runs,
+    /// otherwise the default handler; anything unclaimed is dropped. With nothing
+    /// queued the first iteration parks on the select set instead of spinning.
     pub fn poll(self: *EventLoop, budget: i32) i32 {
         return wasmos_sys_wasm_event_loop_poll(self, budget);
     }
@@ -333,9 +337,9 @@ pub const EventLoop = extern struct {
         return wasmos_sys_wasm_event_register(self, msg_type, on_message, user);
     }
     /// Sends a request from `source` to `destination` and registers
-    /// `on_resolve` for the reply carrying its request id, which goes to
-    /// `request_id` when not null. Never waits: the reply arrives through
-    /// `poll`/`drain`. Returns 0, or -1 for a null callback, a full intent
+    /// `on_resolve` for the reply carrying its request id from `destination`;
+    /// the id goes to `request_id` when not null. Never waits: the reply
+    /// arrives through `poll`/`drain`. Returns 0, or -1 for a null callback, a full intent
     /// table or a failed send, after which no callback runs.
     pub fn intentSend(self: *EventLoop, destination: i32, source: i32, msg_type: i32, args: [4]i32, on_resolve: MessageFn, user: ?*anyopaque, request_id: ?*i32) i32 {
         return wasmos_sys_wasm_intent_send(self, destination, source, msg_type, args[0], args[1], args[2], args[3], on_resolve, user, request_id);

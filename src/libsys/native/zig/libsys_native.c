@@ -200,6 +200,19 @@ static wasmos_sys_native_intent_t* native_intent_find(wasmos_sys_native_event_lo
     return 0;
 }
 
+/* The pending intent `msg` answers: the one with its request id whose request
+ * went to the endpoint it comes from. */
+static wasmos_sys_native_intent_t* native_intent_find_reply(wasmos_sys_native_event_loop_t* loop,
+                                                            const nd_ipc_message_t* msg) {
+    for (uint32_t i = 0; i < WASMOS_SYS_NATIVE_INTENT_MAX; ++i) {
+        if (loop->intents[i].in_use && loop->intents[i].request_id == msg->request_id &&
+            loop->intents[i].destination == msg->source) {
+            return &loop->intents[i];
+        }
+    }
+    return 0;
+}
+
 static wasmos_sys_native_intent_t* native_intent_alloc(wasmos_sys_native_event_loop_t* loop) {
     uint32_t i = 0;
     if (!loop) {
@@ -230,6 +243,7 @@ void wasmos_sys_native_event_loop_init(wasmos_sys_native_event_loop_t* loop,
         loop->intents[i].request_id = 0;
         loop->intents[i].on_resolve = 0;
         loop->intents[i].user = 0;
+        loop->intents[i].destination = (uint32_t)-1; /* none; only in_use slots match */
     }
     for (i = 0; i < WASMOS_SYS_NATIVE_HANDLER_MAX; ++i) {
         loop->handlers[i].in_use = 0;
@@ -313,6 +327,7 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
     slot->request_id = req.request_id;
     slot->on_resolve = on_resolve;
     slot->user = user;
+    slot->destination = destination_endpoint;
     if (out_request_id) {
         *out_request_id = req.request_id;
     }
@@ -355,6 +370,7 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
     slot->request_id = req.request_id;
     slot->on_resolve = on_resolve;
     slot->user = user;
+    slot->destination = destination_endpoint;
     return 0;
 }
 
@@ -569,7 +585,9 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
             native_answer_health(loop, ctx_id, &msg);
             continue;
         }
-        wasmos_sys_native_intent_t* intent = native_intent_find(loop, msg.request_id);
+        /* A reply resolves its intent only when it comes from the endpoint the
+         * request went to: another peer's message may carry the same id. */
+        wasmos_sys_native_intent_t* intent = native_intent_find_reply(loop, &msg);
         if (intent) {
             void (*cb)(void*, const nd_ipc_message_t*) = intent->on_resolve;
             void* user = intent->user;

@@ -272,9 +272,9 @@ fn cardTookAll() void {
 }
 
 /// The one request on the driver, if any. Its answer is matched in onMessage
-/// by the driver's endpoint and this id -- not through a loop intent, which
-/// matches by request id alone, so a client's request that happened to carry
-/// the same id on this shared endpoint would be taken for the driver's answer.
+/// by the driver's endpoint and this id, so a client's request that happens to
+/// carry the same id on this shared endpoint is not taken for the driver's
+/// answer -- the rule a loop intent also applies (sender and id, #554).
 const DevRequest = enum { none, open, start, stop };
 var g_dev_req: DevRequest = .none;
 var g_dev_req_id: i32 = 0;

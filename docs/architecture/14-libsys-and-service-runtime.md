@@ -41,6 +41,8 @@ typedef struct {
     void *default_user;
     wasmos_sys_intent_t  intents [WASMOS_SYS_INTENT_MAX];   // pending send callbacks
     wasmos_sys_handler_t handlers[WASMOS_SYS_HANDLER_MAX];  // persistent type callbacks
+    /* ... poll timeout fields ... */
+    int32_t intent_destination[WASMOS_SYS_INTENT_MAX];      // where each intent's request went
 } wasmos_sys_event_loop_t;
 ```
 
@@ -63,13 +65,20 @@ typedef struct {
 
 #### Intent Tracking
 
-An *intent* is a one-shot callback tied to a specific `request_id`. It is used
-to associate a response from a target service with the action that sent the
-request.
+An *intent* is a one-shot callback tied to a specific `request_id` from a
+specific peer: the endpoint the request was sent to. It is used to associate a
+response from a target service with the action that sent the request. Request
+ids are unique only per sender (every loop numbers its own), so a message from
+another peer that carries the same id -- that peer's own request, with an id
+of its own counter -- is not the reply and goes to the handlers. That once
+broke the serial driver's registration: the vt's SUBSCRIBE to a newly bound
+driver carried the id of the driver's pending registration and was taken as
+its answer (#554).
 
 `wasmos_sys_intent_send(loop, dest_ep, src_ep, type, arg0–3, on_resolve, user, *out_request_id)`:
 - Sends an IPC message with an auto-assigned request ID.
-- Registers `on_resolve` to fire when a reply with that `request_id` arrives.
+- Registers `on_resolve` to fire when a reply with that `request_id` arrives
+  from `dest_ep`.
 - Returns -1 if the intent table is full (16 in-flight intents maximum).
 - The callback fires exactly once; the slot is freed before calling `on_resolve`.
 
@@ -88,8 +97,9 @@ request.
      same, so the answer means "this loop is turning" for every service on
      one; a supervisor probes the endpoint a unit names in its READY
      (`PROC_READY_FLAG_LIVENESS`).
-  1. Checks the intent table: if `msg.request_id` matches a pending intent,
-     fires the one-shot callback and removes the entry.
+  1. Checks the intent table: if `msg.request_id` matches a pending intent and
+     `msg.source` is the endpoint that intent's request was sent to, fires the
+     one-shot callback and removes the entry.
   2. Otherwise checks the handler table by `msg.type`.
   3. Falls through to the default handler if no type match.
 - Returns the number of messages processed.

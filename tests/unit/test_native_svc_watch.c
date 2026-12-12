@@ -81,10 +81,16 @@ static int fake_release(uint32_t id) {
     return 0;
 }
 
+/* Queues a message from the process manager, which sends every reply and name
+ * event a watch receives from its endpoint, PROC_EP. */
 static void push(uint32_t type, uint32_t request_id, uint32_t a0, uint32_t a1, uint32_t a2) {
     int idx = (g_inbox_head + g_inbox_count) % INBOX_MAX;
-    g_inbox[idx] = (nd_ipc_message_t){
-        .type = type, .request_id = request_id, .arg0 = a0, .arg1 = a1, .arg2 = a2};
+    g_inbox[idx] = (nd_ipc_message_t){.type = type,
+                                      .request_id = request_id,
+                                      .arg0 = a0,
+                                      .arg1 = a1,
+                                      .arg2 = a2,
+                                      .source = PROC_EP};
     g_inbox_count++;
 }
 

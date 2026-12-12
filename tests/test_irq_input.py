@@ -13,14 +13,14 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     requires_arch,
-    requires_driver,
+    requires_package,
 )
 
 
 @requires_arch(
     "x86_64", reason="x86_64 hardware: the PS/2 keyboard and mouse controller"
 )
-@requires_driver("WASMOS_DRV_PS2")
+@requires_package("system/drivers/keyboard.wap", "system/drivers/mouse.wap")
 class IrqInputTest(unittest.TestCase):
     """Verify that keyboard and mouse drivers start in IRQ-driven mode.
 

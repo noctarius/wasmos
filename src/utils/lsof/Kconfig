@@ -1,0 +1,3 @@
+config WASMOS_UTIL_LSOF
+    bool "lsof (list open files)"
+    default y

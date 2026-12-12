@@ -7,7 +7,7 @@ from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
     default_kernel_path,
-    requires_driver,
+    requires_package,
 )
 
 # Host port forwarded by QEMU SLIRP into the guest listener (10.0.2.15:5571).
@@ -18,7 +18,7 @@ READY = b"[net-stack] eth0 10.0.2.15/24 ready"
 DRIVER_OK = "[virtio-net] driver ok"
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_package("system/drivers/virtio_net.wap")
 class NetStackDriverRestartE2ETest(unittest.TestCase):
     """net-stack keeps eth0 -- its address and its sockets -- across a restart of
     virtio-net, and rebinds it to the successor.

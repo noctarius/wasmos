@@ -1,0 +1,7 @@
+config WASMOS_SVC_LOGGER
+    bool "Kernel log writer (logger)"
+    default y
+    help
+      Appends the kernel log to /var/log/messages on the tmpfs root from the
+      first boot line on. Without it the log stays in the kernel's ring
+      (dmesg) and on the kernel-log port.

@@ -154,110 +154,16 @@ endmenu
 
 endmenu
 
-menu "Drivers"
-
-# A driver switched off is neither built nor installed, and its rule lines
-# are dropped from the boot rules device-manager reads (scripts/system/BUILD.py
-# DRIVER_RULES). Drivers the boot needs -- the initfs set, ATA on x86_64,
-# virtio-blk on aarch64 -- and the console and kernel-log ports (UARTs,
-# virtio-serial) have no switch. A switch whose prompt the architecture hides
-# keeps its default, so the driver is still built there. Tests that need a
-# driver skip when it is off (qemu_test_framework.requires_driver).
-
-config WASMOS_DRV_VIRTIO_GPU
-    bool "virtio GPU (virtio_gpu)"
-    default y
-    help
-      Presents the scanout of a virtio GPU, aarch64's display. Without it
-      an aarch64 desktop is drawn but never reaches QEMU's window.
-
-config WASMOS_DRV_RAMFB
-    bool "QEMU ramfb framebuffer (fbramfb)" if WASMOS_ARCH_AARCH64
-    default y
-
-config WASMOS_DRV_VIRTIO_INPUT
-    bool "virtio keyboard and mouse (virtio_input)" if WASMOS_ARCH_AARCH64
-    default y
-    help
-      aarch64's only keyboard and mouse.
-
-config WASMOS_DRV_PS2
-    bool "PS/2 keyboard and mouse (keyboard, mouse)" if WASMOS_ARCH_X86_64
-    default y
-    help
-      x86_64's only keyboard and mouse.
-
-config WASMOS_DRV_VIRTIO_NET
-    bool "virtio network card (virtio_net)"
-    default y
-    help
-      The only NIC driver; without it net-stack runs with no interface.
-
-config WASMOS_DRV_VIRTIO_RNG
-    bool "virtio entropy source (virtio_rng)"
-    default y
-    help
-      Provides the "hrng" service, which seeds net-stack's TLS. Without it
-      TLS has no entropy source.
-
-config WASMOS_DRV_VIRTIO_BLK
-    bool "virtio block devices (virtio_blk)" if WASMOS_ARCH_X86_64
-    default y
-    help
-      Disks attached as virtio-blk, beside x86_64's ATA boot disk: the
-      /vwfs test volume and the games disk. aarch64 boots from virtio-blk,
-      so there it is always built.
-
-config WASMOS_DRV_VIRTIO_SND
-    bool "virtio sound card (virtio_snd)"
-    default y
-    help
-      Plays the audio service's mix on a virtio-snd device
-      (docs/architecture/39-audio.md). Without it the system has no
-      playback device unless another sound driver is built.
-
-config WASMOS_DRV_AC97
-    bool "Intel AC'97 sound (ac97)" if WASMOS_ARCH_X86_64
-    default y if WASMOS_ARCH_X86_64
-    help
-      Plays the audio service's mix on an Intel ICH AC'97 controller
-      (8086:2415, QEMU's AC97), through its PCI interrupt pin. x86_64 only.
-
-choice
-    prompt "Real-time clock (aarch64)"
-    default WASMOS_RTC_PL031
-    depends on WASMOS_ARCH_AARCH64
-    help
-      Where the "rtc" service on aarch64 reads and sets the time. x86_64
-      always uses the CMOS clock. Both choices serve the same protocol, so
-      `date` and every other client work with either.
-
-config WASMOS_RTC_PL031
-    bool "PL031 driver (QEMU virt)"
-    help
-      The pl031 driver programs the Arm PL031 directly. QEMU virt's ACPI
-      tables do not describe it, so acpi-bus publishes it from a board
-      table keyed on the tables' OEM ID: it works on QEMU virt only.
-
-config WASMOS_RTC_EFI
-    bool "UEFI runtime services (GetTime/SetTime)"
-    help
-      The rtc_efi driver asks the firmware, through the UEFI GetTime and
-      SetTime runtime services, which work on any UEFI board. The boot
-      loader calls SetVirtualAddressMap before entering the kernel, mapping
-      the firmware's runtime regions at their kernel direct-map addresses;
-      the call cannot be undone, so it is made only with this choice. The
-      driver starts at boot and is not restarted if it ends.
-
-endchoice
-
-endmenu
+rsource "src/drivers/Kconfig"
+rsource "src/services/Kconfig"
+rsource "src/utils/Kconfig"
 
 menu "Audio"
 
 choice
     prompt "General MIDI SoundFont"
     default WASMOS_MIDI_SOUNDFONT_GENERALUSER
+    depends on WASMOS_SVC_MIDI
     help
       The instrument bank the midi service plays General MIDI with,
       installed as /boot/system/sounds/gm.sf2 with its license beside it
@@ -407,6 +313,8 @@ config ZIG_ENABLE
 config WASMOS_DEMO_APPS
     bool "Install the demo apps (gfx_smoke, calculator)"
     default y
+    # libui apps: without the font service they never finish opening.
+    depends on WASMOS_SVC_FONTSVC
     help
       gfx_smoke (the libui demo windows) and the Zig calculator, which
       sysinit starts on the desktop when they are installed. The graphics

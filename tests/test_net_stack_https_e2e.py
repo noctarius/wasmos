@@ -11,7 +11,7 @@ from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
     default_kernel_path,
-    requires_driver,
+    requires_package,
 )
 
 _PORT = 5581
@@ -109,8 +109,8 @@ def _make_ca_signed(d: str) -> tuple[str, str, str]:
     return ca_pem, srv_pem, srv_key
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_NET")
-@requires_driver("WASMOS_DRV_VIRTIO_RNG")
+@requires_package("system/drivers/virtio_net.wap")
+@requires_package("system/drivers/virtio_rng.wap")
 class NetStackHttpsE2ETest(unittest.TestCase):
     """Fetch a body over TLS through curl https:// with full verification.
 

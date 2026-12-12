@@ -37,7 +37,7 @@ from scripts.make_gpt_image import build_image
 from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
-    requires_driver,
+    requires_package,
 )
 
 # The volume label. Deliberately not "user": that label has a rule in
@@ -112,7 +112,7 @@ def _config_with_gpt_disk(disk_path: str):
     )
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_BLK")
+@requires_package("system/drivers/virtio_blk.wap")
 class PartitionManagerDiskArrivalTest(unittest.TestCase):
     """The partition manager probes disks that appear after its own bring-up."""
 

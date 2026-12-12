@@ -63,7 +63,7 @@ from qemu_test_framework import (
     await_desktop_apps,
     default_config,
     flaky,
-    requires_driver,
+    requires_package,
 )
 
 SESSION = re.compile(rb"\[terminal\] session on slot (\d+), shell pid (\d+)\r?\n")
@@ -192,7 +192,7 @@ def find_cursor(width: int, height: int, pixels: bytes):
     return None
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 class TerminalResizeTest(unittest.TestCase):
     """Dragging the terminal's resize handle many times breaks nothing."""
 

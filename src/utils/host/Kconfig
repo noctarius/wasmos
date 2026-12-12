@@ -1,0 +1,3 @@
+config WASMOS_UTIL_HOST
+    bool "host (DNS lookup)"
+    default y

@@ -1,0 +1,3 @@
+config WASMOS_UTIL_BLKINFO
+    bool "blkinfo (show block devices)"
+    default y

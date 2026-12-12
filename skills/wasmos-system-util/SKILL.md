@@ -102,6 +102,13 @@ next `ninja` run. Non-C utils pass `lang=` (`"zig"`, `"rust"`, `"go"`, `"as"`);
 a single-file AssemblyScript tool uses `asc_tool(b, name, source, wasm)`
 (`src/utils/date/BUILD.py`).
 
+Every utility the boot does not run has a Kconfig switch: a `Kconfig` beside
+the manifest defining `config WASMOS_UTIL_<NAME>` (`default y`, plus
+`depends on` the services it cannot work without), `rsource`d from
+`src/utils/Kconfig`, and `CONFIG = "WASMOS_UTIL_<NAME>"` at the top of its
+`BUILD.py` (`docs/BUILD_SYSTEM.md` Section 7). An integration test that runs it
+skips by itself when it is switched off.
+
 ## Step 5: Place the `.wap` on the ESP
 
 Utilities live at `/boot/system/utils/<name>.wap`. The `install(b,

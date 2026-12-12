@@ -31,7 +31,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, flaky, requires_driver
+from qemu_test_framework import QemuSession, default_config, flaky, requires_package
 
 # A successful listing of the root, as explorer -v reports it.
 ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
@@ -48,7 +48,7 @@ FS_UNAVAILABLE = b"FS unavailable"
 ARENA_EXHAUSTED = "[font] raster arena exhausted"
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 class ExplorerTest(unittest.TestCase):
     """explorer lists the VFS it is started in."""
 

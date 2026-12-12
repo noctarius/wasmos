@@ -1148,7 +1148,11 @@ linked feature documents for rationale and rollout plans.
   Emulation (RAM, CPU count, the interactive targets' NIC backend -- user NAT,
   vmnet or a Linux bridge -- and on a macOS host QEMU's full keyboard grab) and
   Debugging and testing (tracing, probes, the boot self-tests). Tests whose
-  subject an option removes skip through `requires_option` / `requires_driver`.
+  subject an option removes skip through `requires_option` / `requires_package`.
+  An optional driver, service or utility carries its switch beside it: a
+  `Kconfig` in its directory and `CONFIG` in its `BUILD.py`; switched off, its
+  packages leave the ESP, the boot rules that run them are dropped, and the
+  integration tests that need them skip.
 - Developer checks: `fmt`, `fmt-check`, `lint`, and `quality` are Ninja targets
   (root `BUILD.py`) backed by `scripts/quality.sh`; only first-party source roots
   are in scope.

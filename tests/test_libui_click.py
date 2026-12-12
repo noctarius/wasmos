@@ -25,7 +25,8 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     guest_qemu_binary,
-    requires_option,
+    DEMO_APPS,
+    requires_package,
 )
 
 
@@ -58,7 +59,7 @@ _LIBUI_BUTTON_Y = 189
 _MOUSE_STEP = 16
 
 
-@requires_option("WASMOS_DEMO_APPS")
+@requires_package(*DEMO_APPS)
 class LibuiClickTest(unittest.TestCase):
     """Verify that mouse clicks are delivered to libui components end-to-end."""
 

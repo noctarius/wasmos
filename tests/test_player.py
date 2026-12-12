@@ -36,7 +36,7 @@ from qemu_test_framework import (
     QemuSession,
     build_config_enabled,
     default_config,
-    requires_driver,
+    requires_package,
 )
 from tests.test_audio_playback import (
     DEVICE_READY,
@@ -52,8 +52,9 @@ SOUNDS = "/boot/system/sounds"
 MIDI_TIMEOUT_S = 600
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
-@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_package("system/drivers/virtio_snd.wap")
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+@requires_package("system/services/audio.wap", "system/utils/player.wap")
 class PlayerTest(unittest.TestCase):
     session = None
     wav_path = None

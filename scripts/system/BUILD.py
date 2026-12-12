@@ -7,6 +7,7 @@ b.exports (kernel, loader, the packer, esp.files)."""
 import json
 import platform
 import re
+import tomllib
 from pathlib import Path
 
 import font_sources
@@ -370,32 +371,39 @@ RTC_RULES = {
 }
 
 
-# The packages of each switchable driver (Kconfig menu "Drivers",
-# src/drivers/BUILD.py OPTIONAL): a rule that runs one is dropped from the boot
-# rules when its driver is switched off.
-DRIVER_RULES = {
-    "WASMOS_DRV_VIRTIO_GPU": ["virtio_gpu.wap"],
-    "WASMOS_DRV_RAMFB": ["fbramfb.wap"],
-    "WASMOS_DRV_VIRTIO_INPUT": ["virtio_input.wap"],
-    "WASMOS_DRV_PS2": ["keyboard.wap", "mouse.wap"],
-    "WASMOS_DRV_VIRTIO_NET": ["virtio_net.wap"],
-    "WASMOS_DRV_VIRTIO_RNG": ["virtio_rng.wap"],
-    "WASMOS_DRV_VIRTIO_BLK": ["virtio_blk.wap"],
-    "WASMOS_DRV_VIRTIO_SND": ["virtio_snd.wap"],
-    "WASMOS_DRV_AC97": ["ac97.wap"],
-}
+def initfs_paths(b):
+    """The entry paths the initfs image carries (scripts/initfs.<arch>.toml),
+    without the ones the configuration omits."""
+    toml = b.root / f"scripts/initfs.{arch(b.cfg).name}.toml"
+    b.regen_on(toml)
+    omitted = set(initfs_omitted(b))
+    return {
+        e["path"]
+        for e in tomllib.loads(toml.read_text()).get("entries", [])
+        if e["path"] not in omitted
+    }
 
 
 def boot_rules(b):
-    """The architecture's boot-FAT rules file without the rules of switched-off
-    drivers and with the configured RTC rule appended, staged as default.rules."""
+    """The architecture's boot-FAT rules file without the rules whose package a
+    switched-off component would have installed (the export "esp.files.off",
+    scripts/buildgen/buildgen.py load_manifest), and with the configured RTC
+    rule appended, staged as default.rules. A RUN+= package that neither the
+    ESP, the initfs nor a switched-off component provides is a configure
+    error: device-manager would fail to spawn it at boot."""
     base = b.dir / f"devmgr/rules/default.{arch(b.cfg).name}.rules"
-    dropped = [
-        f'RUN+="system/drivers/{wap}"'
-        for symbol, waps in DRIVER_RULES.items()
-        if not b.cfg.get(symbol, False)
-        for wap in waps
-    ]
+    b.regen_on(base)
+    present = {dest for dest, _ in b.exports.get("esp.files", [])} | initfs_paths(b)
+    off = set(b.exports.get("esp.files.off", []))
+    dropped = []
+    for target in sorted(set(re.findall(r'RUN\+="([^"/][^"]*)"', base.read_text()))):
+        if target in present:
+            continue
+        if target not in off:
+            raise SystemExit(
+                f'buildgen: {base}: RUN+="{target}" names a package nothing builds'
+            )
+        dropped.append(f'RUN+="{target}"')
     lines = [rule for symbol, rule in RTC_RULES.items() if b.cfg.get(symbol, False)]
     extra = b.write_file(
         "devmgr-rules-config.rules",
@@ -520,7 +528,7 @@ def soundfont(b):
     """The General MIDI SoundFont the configuration selects and its license,
     downloaded by scripts/fetch_soundfont.py from the URLs and SHA-256s it pins
     and cached in <repo>/.cache/soundfonts, once per checkout. Returns the ESP
-    entries, none for WASMOS_MIDI_SOUNDFONT_NONE."""
+    entries, none for WASMOS_MIDI_SOUNDFONT_NONE or without the midi service."""
     name = next((font for sym, font in SOUNDFONTS.items() if b.cfg.get(sym)), None)
     if name is None:
         return []
@@ -576,11 +584,12 @@ def esp(b, initfs_img):
     remove = []
     if not b.cfg.WASMOS_FONTS_ALL_WEIGHTS:
         remove.append("system/fonts/roboto")
-    for symbol, waps in DRIVER_RULES.items():
-        if not b.cfg.get(symbol, False):
-            remove += [f"system/drivers/{wap}" for wap in waps]
+    # The packages of switched-off components (buildgen load_manifest).
+    remove += b.exports.get("esp.files.off", [])
     if not b.cfg.WASMOS_DEMO_APPS:
         remove += ["apps/gfx_smoke.wap", "apps/calculator.wap"]
+    if not any(b.cfg.get(sym) for sym in SOUNDFONTS):
+        remove += ["system/sounds/gm.sf2", "system/sounds/gm.sf2.license"]
     # The TLS trust store: the downloaded bundle, or, in an offline build, a
     # bundle placed in the source tree, else an empty placeholder (net-stack
     # then reports no CA store and refuses TLS).

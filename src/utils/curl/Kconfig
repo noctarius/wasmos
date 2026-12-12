@@ -1,0 +1,3 @@
+config WASMOS_UTIL_CURL
+    bool "curl (HTTP(S) client)"
+    default y

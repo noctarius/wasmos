@@ -7,13 +7,13 @@ from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
     default_kernel_path,
-    requires_driver,
+    requires_package,
 )
 
 IRQ_RX_RE = re.compile(rb"\[virtio-net\] irq rx=\d+ ethertype=(0x[0-9A-Fa-f]{4})")
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_package("system/drivers/virtio_net.wap")
 class VirtioNetE2ETest(unittest.TestCase):
     """End-to-end virtio-net data-path test.
 

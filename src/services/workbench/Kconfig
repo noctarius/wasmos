@@ -1,0 +1,7 @@
+config WASMOS_SVC_WORKBENCH
+    bool "Desktop shell (workbench)"
+    default y
+    depends on WASMOS_SVC_FONTSVC
+    help
+      The menu bar and its Applications menu, which lists the installed
+      packages with launchers.

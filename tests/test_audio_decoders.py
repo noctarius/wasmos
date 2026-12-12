@@ -33,7 +33,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, requires_driver
+from qemu_test_framework import QemuSession, default_config, requires_package
 from tests.test_audio_playback import DEVICE_READY, PLAY, segments
 
 SOUNDS = "/boot/system/sounds"
@@ -55,7 +55,8 @@ LEVEL = 16384
 AUDIO_CODEC_UNKNOWN_FORMAT = -((31 << 16) | 1)
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
+@requires_package("system/drivers/virtio_snd.wap")
+@requires_package("system/services/audio.wap")
 class DecoderPlaybackTest(unittest.TestCase):
     session = None
     wav_path = None

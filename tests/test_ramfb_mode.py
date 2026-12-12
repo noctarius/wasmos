@@ -15,7 +15,7 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     requires_arch,
-    requires_driver,
+    requires_package,
 )
 
 # The mode the bootloader picks on ramfb: the largest it offers within 1280x800.
@@ -39,7 +39,7 @@ def ppm_size(path):
     reason="ramfb is the aarch64 display; x86_64 changes modes through the Bochs VBE "
     "adapter (framebuffer_pci)",
 )
-@requires_driver("WASMOS_DRV_RAMFB")
+@requires_package("system/drivers/fbramfb.wap")
 class RamfbModeTests(unittest.TestCase):
     """A display mode requested from the compositor reaches QEMU's ramfb.
 

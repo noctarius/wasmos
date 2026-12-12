@@ -28,7 +28,12 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, guest_arch, requires_driver
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    guest_arch,
+    requires_package,
+)
 
 PLAY = "/boot/system/utils/play.wap"
 # What the audio service logs once it has adopted a card.
@@ -350,14 +355,16 @@ class _PlaybackCases:
         )
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
+@requires_package("system/drivers/virtio_snd.wap")
+@requires_package("system/services/audio.wap")
 class VirtioSndPlaybackTest(_PlaybackCases, unittest.TestCase):
     """virtio-snd, on both architectures."""
 
     CARD = "virtio-sound-pci"
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_SND")
+@requires_package("system/drivers/virtio_snd.wap")
+@requires_package("system/services/audio.wap")
 class VirtioSndIntxPlaybackTest(_PlaybackCases, unittest.TestCase):
     """virtio-snd without MSI-X (vectors=0): the driver falls back to the PCI
     pin, routed before pci-bus arms INTx."""
@@ -366,7 +373,8 @@ class VirtioSndIntxPlaybackTest(_PlaybackCases, unittest.TestCase):
 
 
 @unittest.skipUnless(guest_arch() == "x86_64", "AC'97 is x86_64 only")
-@requires_driver("WASMOS_DRV_AC97")
+@requires_package("system/drivers/ac97.wap")
+@requires_package("system/services/audio.wap")
 class Ac97PlaybackTest(_PlaybackCases, unittest.TestCase):
     """Intel AC'97 on its PCI interrupt pin, x86_64 only."""
 

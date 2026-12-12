@@ -1,0 +1,3 @@
+config WASMOS_UTIL_SCHED_INFO
+    bool "sched_info (scheduler statistics)"
+    default y

@@ -1,0 +1,3 @@
+config WASMOS_UTIL_UMOUNT
+    bool "umount (unmount a volume)"
+    default y

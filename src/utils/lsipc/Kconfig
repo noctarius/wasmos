@@ -1,0 +1,3 @@
+config WASMOS_UTIL_LSIPC
+    bool "lsipc (list IPC endpoints)"
+    default y

@@ -1,0 +1,6 @@
+config WASMOS_DRV_VIRTIO_GPU
+    bool "virtio GPU (virtio_gpu)"
+    default y
+    help
+      Presents the scanout of a virtio GPU, aarch64's display. Without it
+      an aarch64 desktop is drawn but never reaches QEMU's window.

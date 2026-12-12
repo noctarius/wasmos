@@ -14,7 +14,7 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     requires_arch,
-    requires_driver,
+    requires_package,
 )
 
 # The supervisor's account of how the touch device's unit ended (sv_log_end):
@@ -29,7 +29,7 @@ RESTARTED = re.compile(rb"\[supervisor\] virtio_input@\S+ ended \([^)]*\); resta
     reason="the virtio-input rule (PCI 0x1AF4:0x1052, RESTART=on-failure) is "
     "in the aarch64 rule set",
 )
-@requires_driver("WASMOS_DRV_VIRTIO_INPUT")
+@requires_package("system/drivers/virtio_input.wap")
 class VirtioInputDeclinedTest(unittest.TestCase):
     """virtio-input declines a device with absolute axes only, and a decline is
     not a failure.

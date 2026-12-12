@@ -163,6 +163,11 @@ helpers in `scripts/buildgen/wasmos_rules.py` (API reference:
   installed; `scripts/initfs.<arch>.toml` names it and the initfs step finds it by name
   in the build directory.
 - Add `<class>/<name>` to `b.subdir(...)` in `src/drivers/BUILD.py`.
+- A driver the image can do without gets a Kconfig switch: a `Kconfig` beside
+  the manifest defining `config WASMOS_DRV_<NAME>` (`default y`), `rsource`d
+  from `src/drivers/Kconfig`, and `CONFIG = "WASMOS_DRV_<NAME>"` at the top of
+  its `BUILD.py` (`docs/BUILD_SYSTEM.md` Section 7). Its boot rules are dropped
+  automatically when it is off; tests of it use `requires_package`.
   `build.ninja` regenerates on the next `ninja` invocation; no re-configure is
   needed.
 

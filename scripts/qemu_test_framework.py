@@ -461,10 +461,10 @@ def build_config_disabled(symbol: str, build_dir: str = "out/default") -> bool:
 def requires_option(symbol: str, on: tuple = ()):
     """Skip a test or test class when the tree under test switched off the
     default-on Kconfig bool `symbol`, which takes the test's subject out of the
-    image: a driver (menu "Drivers", WASMOS_DRV_*), the boot self-tests, the
-    demo apps. The subject is then absent, not broken. `on` limits the
-    requirement to those guest architectures -- the virtio GPU is aarch64's
-    display but nothing on x86_64."""
+    image: the boot self-tests, the demo apps. The subject is then absent, not
+    broken. A test whose subject is a component's package uses
+    requires_package. `on` limits the requirement to those guest architectures
+    -- the virtio GPU is aarch64's display but nothing on x86_64."""
     if on and guest_arch() not in on:
         return unittest.skipIf(False, "")
     return unittest.skipIf(
@@ -490,19 +490,65 @@ def flaky(issue: int):
     return mark
 
 
-def requires_driver(symbol: str, on: tuple = ()):
-    """requires_option for a WASMOS_DRV_* driver switch."""
-    return requires_option(symbol, on)
+def switched_off_packages(build_dir: str = "out/default") -> set:
+    """The ESP paths the tree under test leaves out because the configuration
+    switched their component off: the "remove" list of its staging plan
+    (<build-dir>/esp-plan.json, scripts/system/BUILD.py esp). Empty when the
+    tree has no plan, so a package reads as present."""
+    path = os.path.join(default_build_dir(build_dir), "esp-plan.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return set(json.load(fh).get("remove", []))
+    except (OSError, ValueError):
+        return set()
+
+
+# Where the CLI looks up a bare command name: its default PATH
+# (src/services/cli/cli.c).
+COMMAND_DIRS = ("apps", "system/services", "system/drivers", "system/utils")
+
+
+def skip_if_switched_off(line: str, build_dir: str = "out/default") -> None:
+    """Raise unittest.SkipTest when the command `line` runs a package the tree
+    under test switched off: its first word names one through the CLI's
+    command lookup (COMMAND_DIRS), or a word names one by its /boot path."""
+    off = switched_off_packages(build_dir)
+    if not off:
+        return
+    words = line.split()
+    named = {w[len("/boot/") :] for w in words if w.startswith("/boot/")}
+    if words:
+        named |= {f"{d}/{words[0]}.wap" for d in COMMAND_DIRS}
+    hit = sorted(named & off)
+    if hit:
+        raise unittest.SkipTest(f"the tree is configured without {', '.join(hit)}")
+
+
+def requires_package(*dests: str, on: tuple = ()):
+    """Skip a test or test class when the tree under test switched off the
+    component that installs any of `dests` (ESP paths such as
+    "system/drivers/virtio_net.wap"). The subject is then absent, not broken;
+    a package missing for any other reason fails the test. `on` limits the
+    requirement to those guest architectures -- the virtio GPU is aarch64's
+    display but nothing on x86_64."""
+    if on and guest_arch() not in on:
+        return unittest.skipIf(False, "")
+    off = sorted(switched_off_packages() & set(dests))
+    return unittest.skipIf(
+        bool(off), f"the tree is configured without {', '.join(off)}"
+    )
 
 
 # What the demo apps sysinit starts print once their windows are open:
 # calculator's, and gfx_smoke's last one.
 DEMO_APPS_READY = (b"[calculator] ready", b"[test] libui demo ready")
+# Their packages (WASMOS_DEMO_APPS, which needs the font service).
+DEMO_APPS = ("apps/calculator.wap", "apps/gfx_smoke.wap")
 
 
 def await_desktop_apps(session, timeout_s: int = 120) -> None:
     """Wait until the demo apps sysinit starts beside the shell have opened
-    their windows, in a tree built with them (WASMOS_DEMO_APPS).
+    their windows, in a tree that installs them (WASMOS_DEMO_APPS).
 
     The compositor focuses a window on its first frame. A demo window whose
     first frame lands after a window a test opened takes the keyboard focus
@@ -511,7 +557,7 @@ def await_desktop_apps(session, timeout_s: int = 120) -> None:
     it. The ready lines precede the first frame, so a short settle follows.
     A missing line is not an error here: the test's own checks report the
     window it could not drive."""
-    if build_config_disabled("WASMOS_DEMO_APPS"):
+    if switched_off_packages() & set(DEMO_APPS):
         return
     for marker in DEMO_APPS_READY:
         session.expect_from(0, marker, timeout_s=timeout_s)
@@ -1438,6 +1484,10 @@ class QemuSession:
         self.close()
 
     def send(self, line: str) -> None:
+        """Type `line` and Enter. Skips the running test (unittest.SkipTest)
+        when the line runs a package the tree switched off
+        (skip_if_switched_off): the command's subject is absent, not broken."""
+        skip_if_switched_off(line)
         if not self.proc or not self.proc.stdin:
             raise RuntimeError("QEMU process not running")
         if self.proc.poll() is not None:

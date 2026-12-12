@@ -1,0 +1,3 @@
+config WASMOS_DRV_RAMFB
+    bool "QEMU ramfb framebuffer (fbramfb)" if WASMOS_ARCH_AARCH64
+    default y

@@ -1,0 +1,6 @@
+config WASMOS_DRV_VIRTIO_RNG
+    bool "virtio entropy source (virtio_rng)"
+    default y
+    help
+      Provides the "hrng" service, which seeds net-stack's TLS. Without it
+      TLS has no entropy source.

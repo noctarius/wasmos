@@ -1,0 +1,3 @@
+config WASMOS_UTIL_TRUST
+    bool "trust (manage trusted package keys)"
+    default y

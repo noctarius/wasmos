@@ -1,0 +1,3 @@
+config WASMOS_UTIL_MKFS_WFS
+    bool "mkfs.wfs (create a WFS volume)"
+    default y

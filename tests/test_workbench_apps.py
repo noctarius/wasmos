@@ -25,12 +25,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROBE_LINE = b"Tests\tLaunch Probe\t/boot/apps/launch_probe.wap"
 PROMPT = b"wamos> "
 
 
+@requires_package("system/services/workbench.wap")
 class WorkbenchAppsTest(unittest.TestCase):
     session = None
 

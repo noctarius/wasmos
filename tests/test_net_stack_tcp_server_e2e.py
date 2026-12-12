@@ -7,7 +7,7 @@ from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
     default_kernel_path,
-    requires_driver,
+    requires_package,
 )
 
 # Host port forwarded by QEMU SLIRP into the guest listener (10.0.2.15:5571).
@@ -16,7 +16,7 @@ GUEST_PORT = 5571
 PAYLOAD = b"wasmos-tcp-srv"
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_package("system/drivers/virtio_net.wap")
 class NetStackTcpServerE2ETest(unittest.TestCase):
     """Exercise a guest TCP listener/accept: the host connects in via SLIRP
     hostfwd, and net-stack pairs the connection with a posted accept slot."""

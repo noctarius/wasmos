@@ -270,6 +270,9 @@ jobs:
             libs/monocypher/src/optional/monocypher-ed25519.c \
             src/shared/nanosvg/nanosvg_impl.c -lm \
             $(python3 scripts/buildgen/mbedtls_modules.py packer)
+      # buildgen's Kconfig view (tests/test_buildgen_component_switch.py).
+      - name: Install kconfiglib
+        run: python3 -m pip install --user kconfiglib
       # The step's outcome is not the job's: the report below decides, from
       # the results file, whether a failure is a broken test (red) or a known
       # flaky one (a warning on its issue).

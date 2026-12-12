@@ -1,0 +1,6 @@
+config WASMOS_SVC_FONTSVC
+    bool "Font service (fontsvc)"
+    default y
+    help
+      Rasterizes text for the libui applications and the desktop shell.
+      Without it a libui window draws no text.

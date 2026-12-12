@@ -30,7 +30,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, flaky, requires_driver
+from qemu_test_framework import QemuSession, default_config, flaky, requires_package
 
 # FILL_PIXEL 0xFF1EE5A0 of surface_revoke.c, as RGB.
 SURFACE_RGB = bytes((0x1E, 0xE5, 0xA0))
@@ -61,7 +61,7 @@ def count_rgb(pixels, rgb):
     return count
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_GPU", on=("aarch64",))
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 class NativeBorrowRevokeTest(unittest.TestCase):
     session = None
 

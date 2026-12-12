@@ -1,0 +1,4 @@
+config WASMOS_UTIL_EXPLORER
+    bool "explorer (graphical file manager)"
+    default y
+    depends on WASMOS_SVC_FONTSVC

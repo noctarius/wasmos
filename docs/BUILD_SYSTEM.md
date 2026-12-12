@@ -135,7 +135,9 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Kernel | `WASMOS_PM_LIST_LINKED` / `_ARRAY_CHUNK`, `WASMOS_PM_LIST_ARRAY_CHUNK_CAP` | linked, 16 | PM list backend |
 | Kernel > Boot command line | `WASMOS_CMDLINE_LOG_UART`, `WASMOS_CMDLINE_LINMEM_SLOTS`, `WASMOS_CMDLINE_EXTRA` | off, 0, `""` | generate `\kernel.cmdline`: `log.serial=com2`, `linmem.slots=N`, extra options verbatim (all land in kenv); the harness appends a session's own options |
 | Drivers | `WASMOS_RTC_PL031` / `_EFI` | `PL031` | aarch64 clock driver (x86_64 always uses CMOS) |
-| Drivers | `WASMOS_DRV_VIRTIO_GPU`, `_RAMFB`, `_VIRTIO_INPUT`, `_PS2`, `_VIRTIO_NET`, `_VIRTIO_RNG`, `_VIRTIO_BLK` | `y` | an optional driver switched off is not built (`src/drivers/BUILD.py` `OPTIONAL`), its rule lines are dropped from the boot rules (`DRIVER_RULES` in `scripts/system/BUILD.py`) and its package leaves the ESP; boot-critical drivers and the console/kernel-log ports have no switch. Tests that need one use `requires_driver` |
+| Drivers | `WASMOS_DRV_VIRTIO_GPU`, `_RAMFB`, `_VIRTIO_INPUT`, `_PS2`, `_VIRTIO_NET`, `_VIRTIO_RNG`, `_VIRTIO_BLK`, `_VIRTIO_SND`, `_AC97` | `y` | component switches (Section 7): a driver switched off is not built, its package leaves the ESP and the boot rules that run it are dropped; boot-critical drivers and the console/kernel-log ports have no switch. The menu is `src/drivers/Kconfig`; each switch is defined beside its driver |
+| System services | `WASMOS_SVC_LOGGER`, `_AUDIO` (needs a sound driver), `_MIDI` (needs `_AUDIO`), `_FONTSVC`, `_WORKBENCH`, `_FILECHOOSER` (both need `_FONTSVC`) | `y` | component switches (Section 7) for the services sysinit starts only when installed; the initfs services and sysinit's `class=required` units have none. The menu is `src/services/Kconfig` |
+| Utilities | `WASMOS_UTIL_<NAME>` for every tool under `src/utils/` but `mkdir` | `y` | component switches (Section 7); the graphical ones depend on `_FONTSVC`, `play` and `player` on `_AUDIO` (`player` also on `_FILECHOOSER`). `play` carries the sample sounds. The menu is `src/utils/Kconfig` |
 | User interface | `WASMOS_KEYMAP_US` / `_DE_NODEADKEYS` | US | the vt's layout file (`-DVT_KEYMAP_PATH`) |
 | User interface | `WASMOS_DISPLAY_WIDTH`, `WASMOS_DISPLAY_HEIGHT` | 1280, 800 | the boot loader's preferred GOP mode; the interactive targets size a virtio GPU to it |
 | User interface | `WASMOS_FONTS_ALL_WEIGHTS` | `n` | also install all 50 Roboto files under `/boot/system/fonts/roboto/` |
@@ -234,6 +236,22 @@ manifest's directory (`scripts/buildgen/buildgen.py`):
   (Section 10).
 - `b.alias(name, *targets, default=False)` — a phony target; `b.exports` — the
   shared namespace; `b.subdir(*dirs)` — load child manifests.
+
+A component that can be left out of the image names its Kconfig bool in a
+module-level `CONFIG = "WASMOS_..."` in its `BUILD.py`; the symbol is defined
+in a `Kconfig` file beside the manifest, `rsource`d from its parent's menu.
+Switched off, the manifest still runs, against a scratch graph that builds
+nothing; the ESP paths it would have installed go to the export
+`esp.files.off`. From that list `scripts/system/BUILD.py` removes the packages
+from an existing ESP and drops the boot rules (`RUN+=`) that run them; a rule
+naming a package that neither the ESP, the initfs nor a switched-off component
+provides fails configure. A `CONFIG` naming no Kconfig bool fails configure.
+Integration tests skip a switched-off subject (`scripts/qemu_test_framework.py`):
+a command that runs one skips its test, and a test that needs one otherwise
+declares `requires_package("<esp path>", ...)`. Both skip only when the build's
+`esp-plan.json` lists the package as switched off. A component that consumes
+another's build output (a fixture packed from a utility's module) builds that
+part only when the other is on.
 
 `scripts/buildgen/wasmos_rules.py` adds the WASMOS-specific steps:
 

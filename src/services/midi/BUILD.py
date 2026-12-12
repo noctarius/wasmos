@@ -2,6 +2,10 @@
 
 from wasmos_rules import guest, install
 
+# The Kconfig switch that builds this service (defined in the Kconfig beside
+# this file).
+CONFIG = "WASMOS_SVC_MIDI"
+
 
 def build(b):
     wap = guest(

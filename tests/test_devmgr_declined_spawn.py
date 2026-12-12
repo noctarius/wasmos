@@ -13,7 +13,7 @@ from qemu_test_framework import (
     QemuSession,
     default_config,
     requires_arch,
-    requires_driver,
+    requires_package,
 )
 
 
@@ -22,7 +22,7 @@ from qemu_test_framework import (
     reason="needs a matched device whose driver finds nothing to drive: QEMU "
     "virt's fw_cfg (QEMU0002) without a ramfb",
 )
-@requires_driver("WASMOS_DRV_RAMFB")
+@requires_package("system/drivers/fbramfb.wap")
 class DevmgrDeclinedSpawnTest(unittest.TestCase):
     """A driver that exits cleanly before READY has declined its device.
 

@@ -10,12 +10,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 MESSAGES = "/var/log/messages"
 PROBE_MOUNT = "/logprobe"
 
 
+@requires_package("system/services/logger.wap")
 class LoggerTests(unittest.TestCase):
     """The logger service appends the kernel log to /var/log/messages.
 

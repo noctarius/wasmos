@@ -1,0 +1,5 @@
+config WASMOS_DRV_VIRTIO_NET
+    bool "virtio network card (virtio_net)"
+    default y
+    help
+      The only NIC driver; without it net-stack runs with no interface.

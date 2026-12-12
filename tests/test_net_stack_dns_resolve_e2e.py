@@ -6,11 +6,11 @@ from scripts.qemu_test_framework import (
     QemuSession,
     default_config,
     default_kernel_path,
-    requires_driver,
+    requires_package,
 )
 
 
-@requires_driver("WASMOS_DRV_VIRTIO_NET")
+@requires_package("system/drivers/virtio_net.wap")
 class NetStackDnsResolveE2ETest(unittest.TestCase):
     """Resolve a hostname through net-stack's NET_IPC_RESOLVE + the `host` tool.
 

@@ -464,14 +464,17 @@ def build(b):
         sign=b.out / "signing/untrusted-test-seed.hex",
     )
     install(b, "apps/hello_untrusted.wap", wap)
-    wap = pack(
-        b,
-        "trust_noadmin",
-        "trust.wasm",
-        b.src("trust_fixtures/trust_noadmin.metadata"),
-        aot=False,
-    )
-    install(b, "apps/trust_noadmin.wap", wap)
+    # The trust utility's module under a manifest without the admin
+    # capability; it exists only with the utility (src/utils/trust).
+    if b.cfg.WASMOS_UTIL_TRUST:
+        wap = pack(
+            b,
+            "trust_noadmin",
+            "trust.wasm",
+            b.src("trust_fixtures/trust_noadmin.metadata"),
+            aot=False,
+        )
+        install(b, "apps/trust_noadmin.wap", wap)
 
     # The saturating conversions, emitted as their own opcodes: the SDK builds
     # with -mno-nontrapping-fptoint, and this module turns them back on.

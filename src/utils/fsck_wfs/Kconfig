@@ -1,0 +1,3 @@
+config WASMOS_UTIL_FSCK_WFS
+    bool "fsck.wfs (check a WFS volume)"
+    default y

@@ -1,0 +1,33 @@
+menu "Utilities"
+
+# The command-line and graphical tools under /boot/system/utils. mkdir has no
+# switch: sysinit runs it at boot. A switch is defined beside its utility and
+# named by CONFIG in its BUILD.py (docs/BUILD_SYSTEM.md Section 7).
+
+rsource "apps/Kconfig"
+rsource "blkinfo/Kconfig"
+rsource "cat/Kconfig"
+rsource "curl/Kconfig"
+rsource "date/Kconfig"
+rsource "dmesg/Kconfig"
+rsource "explorer/Kconfig"
+rsource "fsck_wfs/Kconfig"
+rsource "host/Kconfig"
+rsource "ip/Kconfig"
+rsource "lsipc/Kconfig"
+rsource "lsof/Kconfig"
+rsource "mkfs_wfs/Kconfig"
+rsource "mount/Kconfig"
+rsource "partprobe/Kconfig"
+rsource "play/Kconfig"
+rsource "player/Kconfig"
+rsource "ps/Kconfig"
+rsource "sched_info/Kconfig"
+rsource "svc/Kconfig"
+rsource "sysinfo/Kconfig"
+rsource "terminal/Kconfig"
+rsource "trust/Kconfig"
+rsource "umount/Kconfig"
+rsource "volinfo/Kconfig"
+
+endmenu

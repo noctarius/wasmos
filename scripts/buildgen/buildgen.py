@@ -15,6 +15,7 @@ architecture is a new profile there rather than an edit to every manifest.
 
 from __future__ import annotations
 
+import copy
 import glob as globmod
 import json
 import os
@@ -71,8 +72,11 @@ class Config:
         # not only inside this process.
         kconf.write_config(str(dotconfig), header="")
         self._kconf = kconf
+        # kconfiglib names sourced files relative to $srctree, not to the
+        # working directory (the build directory when ninja regenerates).
+        srctree = Path(os.environ["srctree"])
         self.kconfig_files = sorted(
-            {str(Path(f).resolve()) for f in kconf.kconfig_filenames}
+            {str((srctree / f).resolve()) for f in kconf.kconfig_filenames}
         )
 
     def get(self, name: str, default=None):
@@ -430,7 +434,29 @@ class ToolchainHandle:
 # --- driver -----------------------------------------------------------------
 
 
+def _scratch_graph(graph: Graph) -> Graph:
+    """A graph that shares `graph`'s configuration, tools and regeneration
+    inputs but keeps its own edges and exports, so a manifest built into it
+    adds nothing to the build. It reads a copy of the exports published so far
+    (a manifest may extend an export in place) and publishes its installs
+    under its own "esp.files"."""
+    scratch = Graph.__new__(Graph)
+    scratch.__dict__.update(graph.__dict__)
+    scratch.edges, scratch.compile_db = [], []
+    scratch.aliases, scratch.defaults, scratch.outputs = {}, [], set()
+    scratch.exports = copy.deepcopy(graph.exports)
+    scratch.exports["esp.files"], scratch.exports["esp.files.off"] = [], []
+    return scratch
+
+
 def load_manifest(graph: Graph, mdir: Path):
+    """Run mdir/BUILD.py's build(b) against `graph`.
+
+    A manifest that sets a module-level CONFIG names the Kconfig bool that
+    switches its component on. Switched off, the manifest runs against a
+    scratch graph: nothing is built, and the ESP paths it would install are
+    appended to the export "esp.files.off", from which the system image drops
+    them (scripts/system/BUILD.py) and leaves out the boot rules that run them."""
     path = mdir / "BUILD.py"
     if not path.is_file():
         raise SystemExit(f"buildgen: {path} not found")
@@ -438,7 +464,17 @@ def load_manifest(graph: Graph, mdir: Path):
     mod = runpy.run_path(str(path))
     if "build" not in mod:
         raise SystemExit(f"buildgen: {path} defines no build(b)")
-    mod["build"](Builder(graph, mdir))
+    symbol = mod.get("CONFIG")
+    if symbol is None or graph.cfg.get(symbol, False):
+        mod["build"](Builder(graph, mdir))
+        return
+    if graph.cfg.get(symbol) is None:
+        raise SystemExit(f"buildgen: {path}: CONFIG names no Kconfig bool {symbol!r}")
+    scratch = _scratch_graph(graph)
+    mod["build"](Builder(scratch, mdir))
+    off = graph.exports.setdefault("esp.files.off", [])
+    off += [dest for dest, _ in scratch.exports["esp.files"]]
+    off += scratch.exports["esp.files.off"]
 
 
 RULES = """\

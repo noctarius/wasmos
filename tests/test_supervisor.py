@@ -12,7 +12,7 @@ if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
 from qemu_test_framework import (
-    requires_driver,
+    requires_package,
     GuestRestarted,
     QemuSession,
     build_config_enabled,
@@ -185,6 +185,7 @@ class SupervisorTests(unittest.TestCase):
             "the probe was started a different number of times than the limit allows",
         )
 
+    @requires_package("system/services/logger.wap", "system/services/fontsvc.wap")
     def test_5_svc_list_reports_every_unit(self):
         rows = _list_rows(self, self.session)
         for unit in ("vt", "logger", "fontsvc", "gfxcomp", "cli@tty1"):
@@ -200,7 +201,7 @@ class SupervisorTests(unittest.TestCase):
         )
         self.assertEqual(rows["probe-loop"][3], "trapped", rows["probe-loop"])
 
-    @requires_driver("WASMOS_DRV_VIRTIO_RNG")
+    @requires_package("system/drivers/virtio_rng.wap")
     def test_5a_svc_list_columns_line_up(self):
         # Regression: 2026-11-22-svc-list-fixed-columns -- the columns sat at
         # fixed offsets sized for a 19-character unit name, so a longer one
@@ -602,7 +603,7 @@ class SupervisorTests(unittest.TestCase):
             f"[sv-probe] {tag} entropy ok", out, f"no entropy from virtio-rng:\n{out}"
         )
 
-    @requires_driver("WASMOS_DRV_VIRTIO_RNG")
+    @requires_package("system/drivers/virtio_rng.wap")
     def test_9a_a_killed_dma_driver_is_quiesced_and_restarted(self):
         # virtio-rng drives DMA. Its rule hands it to the supervisor with its
         # PCI function in the grants, so the kernel quiesces the function at
@@ -820,6 +821,7 @@ class SupervisorClientTests(unittest.TestCase):
         _svc(self, self.session, f"kill {unit}")
         return row[1]
 
+    @requires_package("system/services/logger.wap")
     def test_1_a_restarted_logger_does_not_repeat_the_log(self):
         # Regression: 2026-11-20-logger-restart-duplicates -- a restarted
         # logger appended the kernel ring's whole retained backlog to
@@ -847,6 +849,7 @@ class SupervisorClientTests(unittest.TestCase):
             out.count(line), 1, "the restarted logger wrote the backlog again"
         )
 
+    @requires_package("system/services/workbench.wap")
     def test_2_workbench_follows_a_restarted_compositor(self):
         # workbench's window goes with the compositor. It ends with
         # WASMOS_PEER_GONE on the compositor's hangup and, restart=always,
@@ -860,6 +863,7 @@ class SupervisorClientTests(unittest.TestCase):
         out = _svc(self, self.session, "status workbench")
         self.assertIn("last end: exited (status -8)", out)
 
+    @requires_package("system/services/workbench.wap")
     def test_3_workbench_follows_a_restarted_font_service(self):
         # Text is rastered by the font service through an open font handle
         # that ends with it. workbench's next raster fails with

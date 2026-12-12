@@ -1,0 +1,5 @@
+config WASMOS_DRV_VIRTIO_INPUT
+    bool "virtio keyboard and mouse (virtio_input)" if WASMOS_ARCH_AARCH64
+    default y
+    help
+      aarch64's only keyboard and mouse.

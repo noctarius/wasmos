@@ -82,6 +82,7 @@
 //! when its first window appears, and never auto-switches again — moving between
 //! slots afterwards is a user action.
 const blit = @import("blit.zig");
+const event_queue = @import("event_queue.zig");
 const c = @import("gfx_c");
 const sys = @import("libsys");
 const std = @import("std");
@@ -105,8 +106,8 @@ const GFX_FIXED_REQ_OFFSET: u32 = 2048;
 // answers WASMOS_ERR_GFX_BUSY.  GFX_MAX_DAMAGE_RECTS bounds a single present's
 // damage list; a larger count is treated as "damage unknown" and degrades to a
 // full repaint instead of failing.  GFX_MAX_EVENTS is the shared outbound event
-// ring across all clients: it is overwritten oldest-first when full, so a client
-// that stops draining loses its oldest events.
+// ring across all clients (event_queue.zig): it is overwritten oldest-first when
+// full, so a client that stops draining loses its oldest events.
 const GFX_MAX_WINDOWS: usize = 32;
 const GFX_MAX_BUFFERS: usize = 64;
 const GFX_MAX_DAMAGE_RECTS: u32 = 256;
@@ -355,15 +356,6 @@ const buffer_slot_t = struct {
     borrow_id: u32 = 0,
 };
 
-const gfx_event_t = struct {
-    endpoint: u32 = IPC_ENDPOINT_NONE,
-    event_type: u32 = 0,
-    arg1: u32 = 0,
-    arg2: u32 = 0,
-    /// The window the event is for, sent as the message's arg0.
-    window_id: u32 = 0,
-};
-
 const glyph_cache_entry_t = struct {
     valid: bool = false,
     codepoint: u32 = 0,
@@ -377,7 +369,11 @@ const glyph_cache_entry_t = struct {
 
 var g_windows: [GFX_MAX_WINDOWS]window_slot_t = @splat(.{});
 var g_buffers: [GFX_MAX_BUFFERS]buffer_slot_t = @splat(.{});
-var g_events: [GFX_MAX_EVENTS]gfx_event_t = @splat(.{});
+var g_events: event_queue.Queue(GFX_MAX_EVENTS) = .{};
+/// The endpoint whose full mailbox the last flush held events for, or
+/// IPC_ENDPOINT_NONE: a change is logged, so a client that stops draining is
+/// named once rather than on every flush.
+var g_events_held_for: u32 = IPC_ENDPOINT_NONE;
 var g_glyph_cache: [GFX_MAX_GLYPH_CACHE]glyph_cache_entry_t = @splat(.{});
 const title_run_cache_entry_t = struct {
     valid: bool = false,
@@ -405,8 +401,6 @@ var g_font_mask_buffer_id: u32 = 0;
 var g_font_mask_borrow_id: u32 = 0;
 var g_font_mask_ptr: ?[*]u8 = null;
 var g_font_mask_cap: usize = 0;
-var g_event_head: usize = 0;
-var g_event_tail: usize = 0;
 var g_ipc_loop: sys.NativeEventLoop = undefined;
 // Peers are followed by name ("service-name watches" in wasmos/libsys.h): each
 // is used from the moment it registers, and again when a restarted provider
@@ -920,20 +914,11 @@ fn endpoint_alive(endpoint: u32) bool {
 }
 
 fn prune_events_for_dead_endpoints() void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        const ep = g_events[i].endpoint;
-        if (ep != IPC_ENDPOINT_NONE and !endpoint_alive(ep)) {
-            g_events[i] = .{};
+    g_events.dropIf({}, struct {
+        fn f(_: void, ev: event_queue.Event) bool {
+            return !endpoint_alive(ev.endpoint);
         }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
+    }.f);
 }
 
 fn cleanup_orphaned_state() void {
@@ -1164,135 +1149,76 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
     return oc != 0 and oc == sc;
 }
 
-// Push all queued events to their owner endpoints as GFX_IPC_PUSH_EVENT:
+// Push queued events to their owner endpoints as GFX_IPC_PUSH_EVENT:
 // arg0=the window the event is for, arg1=event_type, arg2/arg3 = the event's
 // two payload words (the window id again plus a packed payload for window
 // events, as before arg0 carried it; key_code plus flags for GFX_EVENT_KEY).
 // arg0 is what lets one endpoint own several windows: a client routes every
 // event by it, keys included.
-// Best-effort: a full client mailbox stops the flush and the remaining events
-// stay queued for the next one rather than being dropped; an event any other
-// send failure refuses (its endpoint gone, above all) is dropped.
+// Best-effort: a client whose mailbox stays full has its events held, in
+// order, for the next flush, and every other client's events still go out --
+// one client not draining never holds up another's input, a system-modal
+// question's answer included (#596). An event any other send failure refuses
+// (its endpoint gone, above all) is dropped (#590).
 fn flush_events() void {
-    while (g_event_head != g_event_tail) {
-        const ev = g_events[g_event_head];
-        if (ev.endpoint == IPC_ENDPOINT_NONE) {
-            g_event_head = (g_event_head + 1) % g_events.len;
-            continue;
-        }
-        var m: c.nd_ipc_message_t = undefined;
-        m.type = c.GFX_IPC_PUSH_EVENT;
-        m.source = g_gfx_endpoint;
-        m.destination = ev.endpoint;
-        m.request_id = 0;
-        m.arg0 = ev.window_id;
-        m.arg1 = ev.event_type;
-        m.arg2 = ev.arg1;
-        m.arg3 = ev.arg2;
-        var tries: u32 = 0;
-        while (true) {
-            const rc = api().ipc_send.?(ctxId(), ev.endpoint, &m);
-            if (rc == 0) break;
-            // Only a full mailbox is worth waiting for. Any other failure is
-            // final -- an endpoint that is gone (IPC_ERR_NOENT, its process
-            // ended) never takes the event -- and keeping the event at the
-            // head would hold up every client's events behind it (#590).
-            if (rc != c.WASMOS_FULL) break;
-            tries +%= 1;
-            if (tries > 8) return; // mailbox full; keep queued, retry next flush
-            api().sched_yield.?();
-        }
-        g_events[g_event_head] = .{};
-        g_event_head = (g_event_head + 1) % g_events.len;
+    const flushed = g_events.flush({}, send_event);
+    if (flushed.first_held_endpoint != g_events_held_for) {
+        g_events_held_for = flushed.first_held_endpoint;
+        if (flushed.held != 0) logHex32("[gfx] events held, mailbox full: endpoint ", flushed.first_held_endpoint);
     }
-    g_event_head = 0;
-    g_event_tail = 0;
+}
+
+/// One delivery attempt for flush_events: a full mailbox is retried a few
+/// times, yielding so its owner can drain it, before the event is held.
+fn send_event(_: void, ev: event_queue.Event) event_queue.SendResult {
+    var m: c.nd_ipc_message_t = undefined;
+    m.type = c.GFX_IPC_PUSH_EVENT;
+    m.source = g_gfx_endpoint;
+    m.destination = ev.endpoint;
+    m.request_id = 0;
+    m.arg0 = ev.window_id;
+    m.arg1 = ev.event_type;
+    m.arg2 = ev.arg1;
+    m.arg3 = ev.arg2;
+    var tries: u32 = 0;
+    while (true) {
+        const rc = api().ipc_send.?(ctxId(), ev.endpoint, &m);
+        if (rc == 0) return .sent;
+        if (rc != c.WASMOS_FULL) return .failed;
+        tries +%= 1;
+        if (tries > 8) return .full;
+        api().sched_yield.?();
+    }
 }
 
 fn event_push(endpoint: u32, event_type: u32, arg1: u32, arg2: u32, window_id: u32) void {
-    const next_tail = (g_event_tail + 1) % g_events.len;
-    if (next_tail == g_event_head) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    g_events[g_event_tail] = .{
+    g_events.push(.{
         .endpoint = endpoint,
         .event_type = event_type,
         .arg1 = arg1,
         .arg2 = arg2,
         .window_id = window_id,
-    };
-    g_event_tail = next_tail;
+    });
 }
 
-fn event_pop_for(endpoint: u32, out: *gfx_event_t) bool {
-    var i = g_event_head;
-    while (i != g_event_tail) : (i = (i + 1) % g_events.len) {
-        if (g_events[i].endpoint != endpoint) continue;
-        out.* = g_events[i];
-        g_events[i] = .{};
-        while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-            g_event_head = (g_event_head + 1) % g_events.len;
-        }
-        if (g_event_head == g_event_tail) {
-            g_event_head = 0;
-            g_event_tail = 0;
-        }
-        return true;
-    }
-    return false;
-}
-
-fn event_drop_pointer_for(endpoint: u32) void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        if (g_events[i].endpoint == endpoint and g_events[i].event_type == c.GFX_EVENT_POINTER) {
-            g_events[i] = .{};
-        }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
-}
+const WindowRef = struct { endpoint: u32, window_id: u32 };
 
 fn event_drop_resize_for_window(endpoint: u32, window_id: u32) void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        if (g_events[i].endpoint == endpoint and
-            g_events[i].event_type == c.GFX_EVENT_RESIZE and
-            g_events[i].arg1 == window_id)
-        {
-            g_events[i] = .{};
+    g_events.dropIf(WindowRef{ .endpoint = endpoint, .window_id = window_id }, struct {
+        fn f(w: WindowRef, ev: event_queue.Event) bool {
+            return ev.endpoint == w.endpoint and ev.event_type == c.GFX_EVENT_RESIZE and ev.arg1 == w.window_id;
         }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
+    }.f);
 }
 
 /// Drop every queued event for window `window_id` of `endpoint`, leaving the
 /// endpoint's other windows' events in place.
 fn event_drop_for_window(endpoint: u32, window_id: u32) void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        if (g_events[i].endpoint == endpoint and g_events[i].window_id == window_id) {
-            g_events[i] = .{};
+    g_events.dropIf(WindowRef{ .endpoint = endpoint, .window_id = window_id }, struct {
+        fn f(w: WindowRef, ev: event_queue.Event) bool {
+            return ev.endpoint == w.endpoint and ev.window_id == w.window_id;
         }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
+    }.f);
 }
 
 fn focus_window(parent_or_window_idx: usize) void {

@@ -46,11 +46,9 @@ test "a queue hands events back oldest first and drops its oldest when full" {
 }
 
 test "a client that never fetches does not hold up or displace another client's events" {
-    // Regression: #596 -- the compositor pushed every client's events from one
-    // shared ring and stopped at the first full mailbox, so a client that was
-    // not draining held every other client's events: the workbench's
-    // system-modal question never heard the Enter or Esc that answers it. Each
-    // endpoint has a queue of its own and pulls it.
+    // Each endpoint has a queue of its own and pulls it: one that never
+    // fetches keeps its own events, and another endpoint's -- a system-modal
+    // question waiting for its Enter or Esc -- are still told and fetched.
     var c: eq.Clients(4, 4) = .{};
     const stuck: u32 = 20;
     const workbench: u32 = 30;

@@ -2830,8 +2830,7 @@ linked feature documents for rationale and rollout plans.
   endpoint once with `GFX_IPC_EVENTS_PENDING`, and the client fetches batches of
   `gfx_event_record_t` with `GFX_IPC_FETCH_EVENTS` into a buffer it owns and
   lends WRITE until the queue is empty. One client not fetching no longer holds
-  up or displaces another's events (#596, the workbench's launch question that
-  never heard its answer). The compositor checks the buffer is the requester's
+  up or displaces another's events. The compositor checks the buffer is the requester's
   with the native API's `xfer_buffer_lent_borrow` (ABI 19). Clients use the
   event pump `wasmos/gfx_events.h` (libui, gfx_smoke, doom; Zig
   `coroutine.zig` `GfxEvents`); the AssemblyScript libui and tetris fetch the

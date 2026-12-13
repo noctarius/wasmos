@@ -140,7 +140,7 @@ static inline void ui_menu_item_popup_position(const ui_context_t* ctx, const ui
 
 /* Always false, by design. The popup is a separate compositor window, so its
  * events arrive with coordinates relative to that window and are routed by
- * window id in ui_loop_handle_ipc. The core find_*_at walkers only ever pass
+ * window id in ui_loop_handle_event. The core find_*_at walkers only ever pass
  * bar-window coordinates, and answering true here would map them onto popup
  * rows. The vtable slot stays filled so the core keeps asking the component. */
 static inline bool ui_menu_item_popup_contains(const ui_context_t* ctx, const ui_component_t* c,
@@ -705,20 +705,20 @@ static inline void ui_menu_item_sync_popup(ui_context_t* ctx, ui_component_t* mi
  * leaf's on_click or hands the sub-popup focus.
  *
  * The caller must have routed the event to the component that owns the window
- * it came from; this function does not check msg's window id. Button-down
+ * it came from; this function does not check the event's window id. Button-down
  * events queued before the popup existed are discarded until the first release
  * (popup_flushing), so the click that opened a menu cannot immediately pick a
  * row under the cursor. Activation happens on release, not press. A release
  * outside the popup does nothing — dismissal comes from FOCUS_LOST. */
 static inline void ui_menu_item_handle_popup_event(ui_context_t* ctx, ui_component_t* mi,
-                                                   const wasmos_ipc_message_t* msg) {
+                                                   const gfx_event_record_t* ev) {
     ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;
     if (!d || d->popup_win_id == 0)
         return;
 
-    const int32_t px = ui_ptr_evt_x(msg->arg3);
-    const int32_t py = ui_ptr_evt_y(msg->arg3);
-    const uint32_t buttons = ui_ptr_evt_buttons(msg->arg3);
+    const int32_t px = ui_ptr_evt_x(ev->arg2);
+    const int32_t py = ui_ptr_evt_y(ev->arg2);
+    const uint32_t buttons = ui_ptr_evt_buttons(ev->arg2);
     (void)px;
 
     /* Flush stale button-down events queued before popup opened. */

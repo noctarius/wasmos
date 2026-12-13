@@ -322,7 +322,6 @@ every subsystem.
 | `GFX_IPC_RESIZE_WINDOW` | 0x202 | req |  |
 | `GFX_IPC_SUBMIT_COMMANDS` | 0x204 | req |  |
 | `GFX_IPC_PRESENT_WINDOW` | 0x205 | req |  |
-| `GFX_IPC_PUSH_EVENT` | 0x206 | notify |  |
 | `GFX_IPC_SET_DISPLAY_MODE` | 0x208 | req |  |
 | `GFX_IPC_LIST_WINDOWS` | 0x209 | req |  |
 | `GFX_IPC_FOCUS_WINDOW` | 0x20A | req |  |
@@ -340,6 +339,8 @@ every subsystem.
 | `GFX_IPC_SPACE_CREATE` | 0x219 | req | Append an empty plain space after the last one; the active space stays. arg0..arg3 reserved (0). Reply arg1 = the new space's position, arg2 = the number of spaces. The caller must hold system.control (GFX.PERMISSION): spaces arrange the whole screen, which is the shell's to do.  |
 | `GFX_IPC_SPACE_REMOVE` | 0x21A | req | Remove the plain space at position arg0; its windows move to the nearest plain space before it (after it, when there is none before), which becomes active if the removed one was -- never onto a fullscreen space, whose window is alone there. arg1..arg3 reserved (0). Reply arg1 = the active position, arg2 = the number of spaces. Refused GFX.INVALID for a position past the end, the only plain space, or a fullscreen space (which ends with its window's fullscreen flag); GFX.PERMISSION without system.control.  |
 | `GFX_IPC_SPACE_SWITCH` | 0x21B | req | Make the space at position arg0 active: only its windows and the windows on every space are shown and hit, and the topmost of its windows that may take the focus takes it. arg1..arg3 reserved (0). Reply arg1 = the active position, arg2 = the number of spaces. Refused GFX.INVALID past the end, GFX.BUSY while a system-modal window is up, GFX.PERMISSION without system.control.  |
+| `GFX_IPC_EVENTS_PENDING` | 0x21C | notify | The receiving endpoint has window events queued; fetch them with GFX_IPC_FETCH_EVENTS. No arguments. Sent once when the endpoint's queue becomes non-empty and not again until a fetch has emptied it, so a burst of events costs the client one message (docs/architecture/20-graphics-framebuffer-and-compositor.md, "Event Delivery").  |
+| `GFX_IPC_FETCH_EVENTS` | 0x21D | req | Take the caller's queued window events, oldest first, into a transfer buffer the CLIENT owns and has lent the compositor with WRITE: arg0 = buffer_id, arg1 = byte offset, arg2 = byte size, arg3 reserved (0). The compositor writes gfx_event_record_t records (gfx_ipc.h, 16 bytes each) and replies arg1 = records written, arg2 = records still queued; while any are, the client fetches again without waiting for GFX_IPC_EVENTS_PENDING. A buffer the caller's process did not lend with WRITE is refused WASMOS_ERR_GFX_PERMISSION; an offset or size that leaves no room for one record, WASMOS_ERR_GFX_INVALID.  |
 | `GFX_IPC_RESP` | 0x280 | resp |  |
 | `GFX_IPC_ERROR` | 0x2FF | error |  |
 

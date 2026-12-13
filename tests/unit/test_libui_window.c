@@ -122,6 +122,13 @@ int32_t wasmos_xfer_buffer_unmap(int32_t b) {
     return -1;
 }
 static int g_releases;
+int32_t wasmos_xfer_buffer_read(int32_t b, void* dst, int32_t len, int32_t off) {
+    (void)b;
+    (void)dst;
+    (void)len;
+    (void)off;
+    return -1;
+}
 int32_t wasmos_xfer_buffer_release(int32_t b) {
     (void)b;
     g_releases++;
@@ -439,15 +446,14 @@ static int32_t make_canvas(canvas_probe_t* probe, ui_rect_t bounds) {
     return id;
 }
 
-static wasmos_ipc_message_t push_event(int32_t kind, int32_t a2, int32_t a3) {
-    wasmos_ipc_message_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GFX_IPC_PUSH_EVENT;
-    m.source = (uint32_t)g_ctx.gfx_endpoint; /* only the compositor pushes events */
-    m.arg1 = kind;
-    m.arg2 = a2;
-    m.arg3 = a3;
-    return m;
+static gfx_event_record_t window_event(int32_t kind, int32_t a1, int32_t a2) {
+    gfx_event_record_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = (uint32_t)g_ctx.window_id;
+    ev.event_type = (uint32_t)kind;
+    ev.arg1 = (uint32_t)a1;
+    ev.arg2 = (uint32_t)a2;
+    return ev;
 }
 
 static void test_a_canvas_paints_only_inside_itself(void) {
@@ -480,27 +486,27 @@ static void test_keys_go_to_the_focused_canvas(void) {
     open_drawable_window();
     const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
     const int32_t label = make_child(g_ctx.root_id);
-    wasmos_ipc_message_t key = push_event(GFX_EVENT_KEY, 0x1E61, 1);
-    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    gfx_event_record_t key = window_event(GFX_EVENT_KEY, 0x1E61, 1);
+    (void)ui_loop_handle_event(&g_ctx, &key);
     expect(probe.keys == 0, "an unfocused canvas hears no keys");
     expect(ui_component_focus(&g_ctx, canvas) == 0, "a canvas can be given focus");
-    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    (void)ui_loop_handle_event(&g_ctx, &key);
     expect(probe.keys == 1 && probe.last_key == 0x1E61u && probe.last_id == canvas,
            "then the key goes to it, packed as the compositor sent it");
-    wasmos_ipc_message_t ctrl_c =
-        push_event(GFX_EVENT_KEY, 0x2E63, (int32_t)(UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL));
-    (void)ui_loop_handle_ipc(&g_ctx, &ctrl_c);
+    gfx_event_record_t ctrl_c =
+        window_event(GFX_EVENT_KEY, 0x2E63, (int32_t)(UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL));
+    (void)ui_loop_handle_event(&g_ctx, &ctrl_c);
     expect(probe.keys == 2 && probe.last_key == 0x2E63u &&
                probe.last_flags == (UI_KEY_FLAG_DOWN | UI_KEY_FLAG_CTRL),
            "with the modifiers held, so Ctrl+C is 'c' with UI_KEY_FLAG_CTRL");
-    wasmos_ipc_message_t up = push_event(GFX_EVENT_KEY, 0x1E61, 0);
-    (void)ui_loop_handle_ipc(&g_ctx, &up);
+    gfx_event_record_t up = window_event(GFX_EVENT_KEY, 0x1E61, 0);
+    (void)ui_loop_handle_event(&g_ctx, &up);
     expect(probe.keys == 2, "a key release is not a key");
     expect(ui_component_focus(&g_ctx, label) == -1 && g_ctx.focused_component_id == canvas,
            "a label takes no keys, so it cannot have focus");
     expect(ui_component_focus(&g_ctx, 0) == 0 && g_ctx.focused_component_id == 0,
            "focus can be cleared");
-    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    (void)ui_loop_handle_event(&g_ctx, &key);
     expect(probe.keys == 2, "and the canvas hears no more keys");
     close_drawable_window();
 }
@@ -510,25 +516,25 @@ static void test_a_click_focuses_a_canvas(void) {
     memset(&probe, 0, sizeof(probe));
     open_drawable_window();
     const int32_t canvas = make_canvas(&probe, (ui_rect_t){0, 0, 32, 16});
-    wasmos_ipc_message_t press =
-        push_event(GFX_EVENT_POINTER, g_ctx.window_id, 10 | (5 << 12) | (1 << 24));
-    (void)ui_loop_handle_ipc(&g_ctx, &press);
+    gfx_event_record_t press =
+        window_event(GFX_EVENT_POINTER, g_ctx.window_id, 10 | (5 << 12) | (1 << 24));
+    (void)ui_loop_handle_event(&g_ctx, &press);
     expect(g_ctx.focused_component_id == canvas, "a click on a canvas gives it focus");
-    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, g_ctx.window_id, 10 | (5 << 12));
-    (void)ui_loop_handle_ipc(&g_ctx, &release);
-    wasmos_ipc_message_t elsewhere =
-        push_event(GFX_EVENT_POINTER, g_ctx.window_id, 50 | (40 << 12) | (1 << 24));
-    (void)ui_loop_handle_ipc(&g_ctx, &elsewhere);
+    gfx_event_record_t release = window_event(GFX_EVENT_POINTER, g_ctx.window_id, 10 | (5 << 12));
+    (void)ui_loop_handle_event(&g_ctx, &release);
+    gfx_event_record_t elsewhere =
+        window_event(GFX_EVENT_POINTER, g_ctx.window_id, 50 | (40 << 12) | (1 << 24));
+    (void)ui_loop_handle_event(&g_ctx, &elsewhere);
     expect(g_ctx.focused_component_id == 0, "a click elsewhere takes it away");
     close_drawable_window();
 }
 
 static void click_at(int32_t x, int32_t y) {
-    wasmos_ipc_message_t press =
-        push_event(GFX_EVENT_POINTER, g_ctx.window_id, x | (y << 12) | (1 << 24));
-    (void)ui_loop_handle_ipc(&g_ctx, &press);
-    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, g_ctx.window_id, x | (y << 12));
-    (void)ui_loop_handle_ipc(&g_ctx, &release);
+    gfx_event_record_t press =
+        window_event(GFX_EVENT_POINTER, g_ctx.window_id, x | (y << 12) | (1 << 24));
+    (void)ui_loop_handle_event(&g_ctx, &press);
+    gfx_event_record_t release = window_event(GFX_EVENT_POINTER, g_ctx.window_id, x | (y << 12));
+    (void)ui_loop_handle_event(&g_ctx, &release);
 }
 
 /* Regression: #431 -- a click on the terminal's padding, the root panel,
@@ -547,8 +553,8 @@ static void test_a_click_beside_the_default_focus_keeps_it(void) {
     click_at(50, 40);
     expect(g_ctx.focused_component_id == canvas,
            "a click where nothing takes keys focuses the default");
-    wasmos_ipc_message_t key = push_event(GFX_EVENT_KEY, 0x1E61, 1);
-    (void)ui_loop_handle_ipc(&g_ctx, &key);
+    gfx_event_record_t key = window_event(GFX_EVENT_KEY, 0x1E61, 1);
+    (void)ui_loop_handle_event(&g_ctx, &key);
     expect(probe.keys == 1 && probe.last_id == canvas, "and keys then go to it");
     expect(ui_component_set_default_focus(&g_ctx, 0) == 0, "the default can be cleared");
     click_at(50, 40);
@@ -713,10 +719,10 @@ static int menu_closed(int32_t id) {
  * entry started was running, and only a click elsewhere could close it. */
 static void test_activating_a_nested_entry_closes_the_whole_menu(void) {
     open_nested_menu(1);
-    wasmos_ipc_message_t press = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12) | (1 << 24));
-    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12));
-    (void)ui_loop_handle_ipc(&g_ctx, &press);
-    (void)ui_loop_handle_ipc(&g_ctx, &release);
+    gfx_event_record_t press = window_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12) | (1 << 24));
+    gfx_event_record_t release = window_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12));
+    (void)ui_loop_handle_event(&g_ctx, &press);
+    (void)ui_loop_handle_event(&g_ctx, &release);
     expect(g_leaf_clicks == 1, "releasing on the entry activates it");
     expect(menu_closed(g_cat), "the submenu closes");
     expect(menu_closed(g_top), "and so does the menu it opened from");
@@ -729,8 +735,8 @@ static void test_activating_a_nested_entry_closes_the_whole_menu(void) {
  * blurs the popup) left the whole menu on screen with nothing to close it. */
 static void test_a_click_outside_closes_a_menu_with_a_previewed_submenu(void) {
     open_nested_menu(0);
-    wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
-    (void)ui_loop_handle_ipc(&g_ctx, &lost);
+    gfx_event_record_t lost = window_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    (void)ui_loop_handle_event(&g_ctx, &lost);
     ui_menu_resolve_focus_loss(&g_ctx);
     expect(menu_closed(g_top) && menu_closed(g_cat),
            "losing focus to nothing closes the menu and its previewed submenu");
@@ -743,17 +749,17 @@ static void test_a_click_outside_closes_a_menu_with_a_previewed_submenu(void) {
  * and the entry be activated. */
 static void test_a_click_in_a_previewed_submenu_activates_its_entry(void) {
     open_nested_menu(0);
-    wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
-    wasmos_ipc_message_t gained = push_event(GFX_EVENT_FOCUS_GAINED, CAT_WIN, 0);
-    wasmos_ipc_message_t press = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12) | (1 << 24));
-    wasmos_ipc_message_t release = push_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12));
-    (void)ui_loop_handle_ipc(&g_ctx, &lost);
-    (void)ui_loop_handle_ipc(&g_ctx, &gained);
+    gfx_event_record_t lost = window_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    gfx_event_record_t gained = window_event(GFX_EVENT_FOCUS_GAINED, CAT_WIN, 0);
+    gfx_event_record_t press = window_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12) | (1 << 24));
+    gfx_event_record_t release = window_event(GFX_EVENT_POINTER, CAT_WIN, 10 | (5 << 12));
+    (void)ui_loop_handle_event(&g_ctx, &lost);
+    (void)ui_loop_handle_event(&g_ctx, &gained);
     ui_menu_resolve_focus_loss(&g_ctx);
     expect(!menu_closed(g_top) && !menu_closed(g_cat),
            "the focus moving into the previewed submenu keeps the menu");
-    (void)ui_loop_handle_ipc(&g_ctx, &press);
-    (void)ui_loop_handle_ipc(&g_ctx, &release);
+    (void)ui_loop_handle_event(&g_ctx, &press);
+    (void)ui_loop_handle_event(&g_ctx, &release);
     expect(g_leaf_clicks == 1, "the entry under the release is activated");
     expect(menu_closed(g_top) && menu_closed(g_cat), "and the whole menu closes");
     close_drawable_window();
@@ -761,10 +767,10 @@ static void test_a_click_in_a_previewed_submenu_activates_its_entry(void) {
 
 static void test_focus_moving_into_a_submenu_keeps_the_menu(void) {
     open_nested_menu(0);
-    wasmos_ipc_message_t lost = push_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
-    wasmos_ipc_message_t gained = push_event(GFX_EVENT_FOCUS_GAINED, CAT_WIN, 0);
-    (void)ui_loop_handle_ipc(&g_ctx, &lost);
-    (void)ui_loop_handle_ipc(&g_ctx, &gained);
+    gfx_event_record_t lost = window_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    gfx_event_record_t gained = window_event(GFX_EVENT_FOCUS_GAINED, CAT_WIN, 0);
+    (void)ui_loop_handle_event(&g_ctx, &lost);
+    (void)ui_loop_handle_event(&g_ctx, &gained);
     ui_menu_resolve_focus_loss(&g_ctx);
     expect(!menu_closed(g_top) && !menu_closed(g_cat),
            "focus handed to a popup of the same menu keeps it open");
@@ -815,6 +821,11 @@ static void test_a_refused_first_surface_asks_for_the_spec_again(void) {
  * a key to the focused canvas of the window it names, a close request to that
  * window -- and drops one naming no window of its. A window that closes
  * leaves the app's list; the app goes on. */
+static void ignore_reply(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)msg;
+}
+
 static void test_an_app_routes_each_event_to_its_window(void) {
     enum { GFX_EP = 21, WIN_A = 31, WIN_B = 32 };
     ui_app_t app;
@@ -842,27 +853,25 @@ static void test_an_app_routes_each_event_to_its_window(void) {
                    ui_component_focus(wins[i], canvas) == 0,
                "each window has a focused canvas");
     }
-    wasmos_ipc_message_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GFX_IPC_PUSH_EVENT;
-    m.source = GFX_EP;
-    m.arg0 = WIN_B;
-    m.arg1 = GFX_EVENT_KEY;
-    m.arg2 = 0x1E61;
-    m.arg3 = 1;
-    ui_app_on_push_event(&app, &m);
+    gfx_event_record_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = WIN_B;
+    ev.event_type = GFX_EVENT_KEY;
+    ev.arg1 = 0x1E61;
+    ev.arg2 = 1;
+    ui_app_on_gfx_event(&app, &ev);
     expect(probe_b.keys == 1 && probe_a.keys == 0, "a key for B reaches B's canvas only");
-    m.arg0 = WIN_A;
-    ui_app_on_push_event(&app, &m);
+    ev.window_id = WIN_A;
+    ui_app_on_gfx_event(&app, &ev);
     expect(probe_a.keys == 1 && probe_b.keys == 1, "and one for A reaches A's");
-    m.arg0 = 99;
-    ui_app_on_push_event(&app, &m);
+    ev.window_id = 99;
+    ui_app_on_gfx_event(&app, &ev);
     expect(probe_a.keys == 1 && probe_b.keys == 1, "a key naming no window of the app is dropped");
-    m.arg0 = WIN_B;
-    m.arg1 = GFX_EVENT_CLOSE_REQUEST;
-    m.arg2 = WIN_B;
-    m.arg3 = 0;
-    ui_app_on_push_event(&app, &m);
+    ev.window_id = WIN_B;
+    ev.event_type = GFX_EVENT_CLOSE_REQUEST;
+    ev.arg1 = WIN_B;
+    ev.arg2 = 0;
+    ui_app_on_gfx_event(&app, &ev);
     expect(b.close_requested && !a.close_requested, "a close request closes its window only");
     /* A request of B's still in flight on the shared loop must not resolve
      * against B once it is gone (its context is zeroed, and may be reopened). */
@@ -875,7 +884,7 @@ static void test_an_app_routes_each_event_to_its_window(void) {
                                   0,
                                   0,
                                   0,
-                                  ui_on_push_event,
+                                  ignore_reply,
                                   &b,
                                   &pending) == 0,
            "B has a request in flight");

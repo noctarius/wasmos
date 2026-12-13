@@ -965,6 +965,15 @@ def build(b):
         steps.append(
             zig_test(
                 b,
+                "gfx-event-queue",
+                {"event_queue": ROOT / "src/services/gfx_compositor/event_queue.zig"},
+                unit / "test_gfx_event_queue.zig",
+                deps=["event_queue"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
                 "terminal-grid",
                 {"grid": ROOT / "src/utils/terminal/grid.zig"},
                 unit / "test_terminal_grid.zig",

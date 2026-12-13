@@ -1070,7 +1070,6 @@ enum {
     GFX_IPC_RESIZE_WINDOW = 0x202,
     GFX_IPC_SUBMIT_COMMANDS = 0x204,
     GFX_IPC_PRESENT_WINDOW = 0x205,
-    GFX_IPC_PUSH_EVENT = 0x206,
     GFX_IPC_SET_DISPLAY_MODE = 0x208,
     GFX_IPC_LIST_WINDOWS = 0x209,
     GFX_IPC_FOCUS_WINDOW = 0x20A,
@@ -1176,6 +1175,26 @@ enum {
      * window is up, GFX.PERMISSION without system.control.
      */
     GFX_IPC_SPACE_SWITCH = 0x21B,
+    /* The receiving endpoint has window events queued; fetch them with
+     * GFX_IPC_FETCH_EVENTS. No arguments. Sent once when the endpoint's
+     * queue becomes non-empty and not again until a fetch has emptied it,
+     * so a burst of events costs the client one message
+     * (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+     * "Event Delivery").
+     */
+    GFX_IPC_EVENTS_PENDING = 0x21C,
+    /* Take the caller's queued window events, oldest first, into a
+     * transfer buffer the CLIENT owns and has lent the compositor with
+     * WRITE: arg0 = buffer_id, arg1 = byte offset, arg2 = byte size,
+     * arg3 reserved (0). The compositor writes gfx_event_record_t
+     * records (gfx_ipc.h, 16 bytes each) and replies arg1 = records
+     * written, arg2 = records still queued; while any are, the client
+     * fetches again without waiting for GFX_IPC_EVENTS_PENDING. A buffer
+     * the caller's process did not lend with WRITE is refused
+     * WASMOS_ERR_GFX_PERMISSION; an offset or size that leaves no room
+     * for one record, WASMOS_ERR_GFX_INVALID.
+     */
+    GFX_IPC_FETCH_EVENTS = 0x21D,
     GFX_IPC_RESP = 0x280,
     GFX_IPC_ERROR = 0x2FF,
 };
@@ -2167,7 +2186,6 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x202: return "GFX_IPC_RESIZE_WINDOW";
         case 0x204: return "GFX_IPC_SUBMIT_COMMANDS";
         case 0x205: return "GFX_IPC_PRESENT_WINDOW";
-        case 0x206: return "GFX_IPC_PUSH_EVENT";
         case 0x208: return "GFX_IPC_SET_DISPLAY_MODE";
         case 0x209: return "GFX_IPC_LIST_WINDOWS";
         case 0x20A: return "GFX_IPC_FOCUS_WINDOW";
@@ -2185,6 +2203,8 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x219: return "GFX_IPC_SPACE_CREATE";
         case 0x21A: return "GFX_IPC_SPACE_REMOVE";
         case 0x21B: return "GFX_IPC_SPACE_SWITCH";
+        case 0x21C: return "GFX_IPC_EVENTS_PENDING";
+        case 0x21D: return "GFX_IPC_FETCH_EVENTS";
         case 0x280: return "GFX_IPC_RESP";
         case 0x2FF: return "GFX_IPC_ERROR";
         default: return "UNKNOWN";

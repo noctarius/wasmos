@@ -323,6 +323,19 @@ typedef struct wasmos_driver_api {
      * it does not, WASMOS_INVAL for an unknown capability, or WASMOS_NOENT for
      * an endpoint with no live owner or one the kernel owns. */
     int (*ipc_endpoint_has_cap)(uint32_t endpoint, uint32_t cap);
+    /* The id of this service's borrow on transfer buffer `buffer_id` when the
+     * process owning `lender_endpoint` granted it with at least `flags`
+     * (ND_BUFFER_BORROW_*) -- the native equivalent of the
+     * xfer_buffer_lent_borrow host call (v19). A server asks it about a
+     * request's source endpoint before acting on a buffer the request names,
+     * so a client cannot have it act on a buffer another client lent
+     * (docs/architecture/12-dma-transfers.md, "The object / owner / borrow
+     * model"), and maps the buffer with the borrow id it answers. Returns the
+     * borrow id (> 0), or the packed code xfer_buffer_check_lent answers
+     * (WASMOS_ERR_XFER_BUFFER_*: NOT_FOUND, NO_ACCESS, NOT_LENDER,
+     * INSUFFICIENT_RIGHTS, INVALID_FLAGS; INVALID_CONTEXT with no calling
+     * process), or WASMOS_NOENT for an endpoint with no live owner. */
+    int (*xfer_buffer_lent_borrow)(uint32_t buffer_id, uint32_t lender_endpoint, uint32_t flags);
 } wasmos_driver_api_t;
 
 /* `kind` argument to the xfer_buffer_* calls, naming what backs the object.
@@ -341,7 +354,7 @@ typedef struct wasmos_driver_api {
  * checks both before using any function pointer; see those fields for what a
  * version bump obliges. */
 #define WASMOS_NATIVE_ABI_MAGIC 0x574E4150u /* 'WNAP' */
-#define WASMOS_NATIVE_ABI_VERSION 18u
+#define WASMOS_NATIVE_ABI_VERSION 19u
 
 /* Entry point that every native driver must provide via ELF e_entry.
  *

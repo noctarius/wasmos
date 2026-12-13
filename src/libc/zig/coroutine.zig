@@ -431,6 +431,54 @@ pub const FsRequest = extern struct {
     }
 };
 
+/// One window event as GFX_IPC_FETCH_EVENTS delivers it (gfx_event_record_t,
+/// gfx_ipc.h): the window it is for, a GFX_EVENT_* type and the two payload
+/// words that type defines.
+pub const GfxEvent = extern struct {
+    window_id: i32,
+    event_type: i32,
+    arg1: i32,
+    arg2: i32,
+};
+
+pub const GfxEventFn = *const fn (?*anyopaque, *const GfxEvent) callconv(.c) void;
+
+/// Pulls the window events the compositor queues for one endpoint and hands
+/// each to a callback, oldest first (wasmos/gfx_events.h, docs/architecture/
+/// 20-graphics-framebuffer-and-compositor.md "Event Delivery"). Layout-
+/// compatible with wasmos_gfx_events_t; the C bridge owns its logic.
+pub const GfxEvents = extern struct {
+    loop: ?*EventLoop = null,
+    endpoint: i32 = -1,
+    gfx_endpoint: i32 = -1,
+    buffer_id: i32 = 0,
+    in_flight: i32 = 0,
+    on_event: ?GfxEventFn = null,
+    user: ?*anyopaque = null,
+
+    /// Pulls the events queued for `endpoint` (one of `loop`'s) and registers
+    /// the loop's GFX_IPC_EVENTS_PENDING handler. `on_event` must not tear
+    /// the pump down. Returns 0, or -1 for a missing argument or a full
+    /// handler table.
+    pub fn init(self: *GfxEvents, loop: *EventLoop, endpoint: i32, on_event: GfxEventFn, user: ?*anyopaque) i32 {
+        return wasmos_sys_wasm_gfx_events_init(self, loop, endpoint, on_event, user);
+    }
+    /// The compositor is at `gfx_endpoint`: owns an event buffer, lends it the
+    /// compositor WRITE and fetches what is already queued. Returns 0 or the
+    /// negative code acquiring or lending the buffer failed with.
+    pub fn bind(self: *GfxEvents, gfx_endpoint: i32) i32 {
+        return wasmos_sys_wasm_gfx_events_bind(self, gfx_endpoint);
+    }
+    /// Releases the event buffer, which revokes the compositor's grant.
+    pub fn unbind(self: *GfxEvents) void {
+        wasmos_sys_wasm_gfx_events_unbind(self);
+    }
+};
+
+extern fn wasmos_sys_wasm_gfx_events_init(*GfxEvents, *EventLoop, i32, GfxEventFn, ?*anyopaque) i32;
+extern fn wasmos_sys_wasm_gfx_events_bind(*GfxEvents, i32) i32;
+extern fn wasmos_sys_wasm_gfx_events_unbind(*GfxEvents) void;
+
 extern fn wasmos_wasm_runtime_init(*Runtime) void;
 extern fn wasmos_async_start(*Runtime, *Coroutine, TaskResume, ?*anyopaque) ?*Future;
 extern fn wasmos_wasm_coroutine_run(*Runtime) i32;

@@ -1,4 +1,5 @@
 /* ipc_future_wasm.c - non-blocking WASM IPC intent to local future bridge. */
+#include "wasmos/gfx_events.h"
 #include "wasmos/libsys.h"
 
 static int32_t ipc_future_status(int32_t status) {
@@ -363,4 +364,19 @@ int32_t wasmos_sys_wasm_fs_operation_finish(wasmos_sys_wasm_fs_operation_t* oper
     }
     fs_operation_release(operation);
     return result;
+}
+
+/* The window-event pump (wasmos/gfx_events.h) for language bindings: each
+ * forwards to the inline of the same name minus the `sys_wasm_` infix and
+ * inherits its contract. */
+int32_t wasmos_sys_wasm_gfx_events_init(wasmos_gfx_events_t* ev, wasmos_sys_event_loop_t* loop,
+                                        int32_t endpoint, wasmos_gfx_event_cb_t on_event,
+                                        void* user) {
+    return wasmos_gfx_events_init(ev, loop, endpoint, on_event, user);
+}
+int32_t wasmos_sys_wasm_gfx_events_bind(wasmos_gfx_events_t* ev, int32_t gfx_endpoint) {
+    return wasmos_gfx_events_bind(ev, gfx_endpoint);
+}
+void wasmos_sys_wasm_gfx_events_unbind(wasmos_gfx_events_t* ev) {
+    wasmos_gfx_events_unbind(ev);
 }

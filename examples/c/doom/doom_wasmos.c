@@ -63,6 +63,7 @@
 #include "stdlib.h"
 #include "string.h"
 #include "wasmos/api.h"
+#include "wasmos/gfx_events.h"
 #include "wasmos/gfx_ipc.h"
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
@@ -115,6 +116,7 @@ struct doom_retired {
 
 typedef struct {
     wasmos_sys_event_loop_t loop;
+    wasmos_gfx_events_t events; /* pulls the window's events (wasmos/gfx_events.h) */
     wasmos_sys_svc_watch_set_t watches;
     wasmos_sys_svc_watch_t gfx_watch;
     int32_t endpoint;
@@ -941,6 +943,11 @@ static void on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endp
      * (docs/TASKS.md). */
     wasmos_sys_svc_watch_stop(watch);
     g_app.gfx_ep = endpoint;
+    if (wasmos_gfx_events_bind(&g_app.events, endpoint) != 0) {
+        printf("[doom] event buffer setup failed\n");
+        g_app.phase = DOOM_GFX_FAILED;
+        return;
+    }
     g_app.phase = DOOM_GFX_CREATE;
     if (gfx_send(GFX_IPC_CREATE_WINDOW,
                  DOOMGENERIC_RESX,
@@ -1035,15 +1042,15 @@ static void doom_release_held(void) {
     g_app.enter_swallowed = 0;
 }
 
-static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
+static void on_gfx_event(void* user, const gfx_event_record_t* ev) {
     (void)user;
-    switch (msg->arg1) {
+    switch (ev->event_type) {
     case GFX_EVENT_KEY: {
-        /* arg2 = character | scancode << 8, arg3 = flags (bit0 down, bit1
+        /* arg1 = character | scancode << 8, arg2 = flags (bit0 down, bit1
          * extended); gfx_ipc.h. */
-        uint32_t scancode = ((uint32_t)msg->arg2 >> 8) & 0xFFu;
-        int pressed = (msg->arg3 & 1) != 0;
-        int extended = (msg->arg3 & 2) != 0;
+        uint32_t scancode = ((uint32_t)ev->arg1 >> 8) & 0xFFu;
+        int pressed = (ev->arg2 & 1) != 0;
+        int extended = (ev->arg2 & 2) != 0;
         unsigned char key = doom_key_from_scancode(scancode, extended);
         if (scancode == 0x38) {
             g_app.alt_down = pressed; /* the flags word carries AltGr only */
@@ -1078,19 +1085,19 @@ static void on_gfx_event(void* user, const wasmos_ipc_message_t* msg) {
         break;
     }
     case GFX_EVENT_FOCUS_LOST:
-        if ((int32_t)msg->arg2 == g_app.window_id) {
+        if ((int32_t)ev->arg1 == g_app.window_id) {
             doom_release_held();
         }
         break;
     case GFX_EVENT_RESIZE:
         /* The compositor moved or resized the window (a maximize, a drag, or
          * one of this app's own requests): the attached surface is retired. */
-        if ((int32_t)msg->arg2 == g_app.window_id) {
+        if ((int32_t)ev->arg1 == g_app.window_id) {
             doom_surface_retired();
         }
         break;
     case GFX_EVENT_CLOSE_REQUEST:
-        if ((int32_t)msg->arg2 == g_app.window_id) {
+        if ((int32_t)ev->arg1 == g_app.window_id) {
             g_app.quitting = 1;
         }
         break;
@@ -1384,7 +1391,8 @@ int main(int argc, char** argv) {
      * it, poll() drains what is queued and returns. */
     g_app.select_id = g_app.loop.select_id;
     g_app.loop.select_id = -1;
-    if (wasmos_sys_event_register(&g_app.loop, GFX_IPC_PUSH_EVENT, on_gfx_event, NULL) != 0 ||
+    if (wasmos_gfx_events_init(&g_app.events, &g_app.loop, g_app.endpoint, on_gfx_event, NULL) !=
+            0 ||
         wasmos_sys_event_set_default(&g_app.loop, on_other, NULL) != 0 ||
         wasmos_sys_svc_watch_set_init(&g_app.watches, &g_app.loop, proc_ep) != 0) {
         printf("[doom] event loop setup failed\n");

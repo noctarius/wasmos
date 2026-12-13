@@ -64,8 +64,9 @@
 //! with no character, e.g. arrows and function keys), high byte = the raw set-1
 //! scancode.  Consumers must mask — the packed value is not a codepoint.  The
 //! flags word passes through unchanged (bit0=down, bit1=extended, bit2=shift,
-//! bit3=ctrl, bit4=altgr), so key *releases* arrive too.  Events reach clients
-//! as GFX_IPC_PUSH_EVENT with arg0=the window, arg1=event_type, arg2 and arg3 =
+//! bit3=ctrl, bit4=altgr), so key *releases* arrive too.  Events wait in the
+//! owner endpoint's queue until it fetches them (GFX_IPC_EVENTS_PENDING, then
+//! GFX_IPC_FETCH_EVENTS) as gfx_event_record_t: the window, the event_type and
 //! the event's two payload words; see gfx_ipc.h for the per-event-type meaning.
 //! Pointer input comes straight from the mouse driver instead, since it needs
 //! no decoding; its wheel travel (MOUSE_IPC_MOVE_NOTIFY arg3) becomes a
@@ -83,6 +84,7 @@
 //! slots afterwards is a user action.
 const blit = @import("blit.zig");
 const spaces = @import("spaces.zig");
+const event_queue = @import("event_queue.zig");
 const c = @import("gfx_c");
 const sys = @import("libsys");
 const std = @import("std");
@@ -105,15 +107,16 @@ const GFX_FIXED_REQ_OFFSET: u32 = 2048;
 // window slots, since a double-buffering client holds two.  Exceeding either
 // answers WASMOS_ERR_GFX_BUSY.  GFX_MAX_DAMAGE_RECTS bounds a single present's
 // damage list; a larger count is treated as "damage unknown" and degrades to a
-// full repaint instead of failing.  GFX_MAX_EVENTS is the shared outbound event
-// ring across all clients: it is overwritten oldest-first when full, so a client
-// that stops draining loses its oldest events.
-// TODO(#600): the window, buffer and event tables are fixed: a 33rd window or
-// a 65th surface is refused BUSY however much memory is free.
+// full repaint instead of failing.  GFX_EVENTS_PER_CLIENT bounds each owner
+// endpoint's own event queue (event_queue.zig): a client that stops fetching
+// loses its own oldest events, and no one else's.
+// TODO(#600): the window, buffer and per-client event tables are fixed: a 33rd
+// window, a 65th surface or a 33rd endpoint with events queued is refused
+// however much memory is free.
 const GFX_MAX_WINDOWS: usize = 32;
 const GFX_MAX_BUFFERS: usize = 64;
 const GFX_MAX_DAMAGE_RECTS: u32 = 256;
-const GFX_MAX_EVENTS: usize = 128;
+const GFX_EVENTS_PER_CLIENT: usize = 64;
 // Title-bar text rendering.  Glyphs are rasterised through the font service and
 // cached by codepoint in a fixed GFX_MAX_GLYPH_CACHE-entry table; a rendered
 // title run is cached per window as well.  GFX_MAX_GLYPH_BYTES caps the coverage
@@ -387,15 +390,6 @@ const buffer_slot_t = struct {
     borrow_id: u32 = 0,
 };
 
-const gfx_event_t = struct {
-    endpoint: u32 = IPC_ENDPOINT_NONE,
-    event_type: u32 = 0,
-    arg1: u32 = 0,
-    arg2: u32 = 0,
-    /// The window the event is for, sent as the message's arg0.
-    window_id: u32 = 0,
-};
-
 const glyph_cache_entry_t = struct {
     valid: bool = false,
     codepoint: u32 = 0,
@@ -409,7 +403,9 @@ const glyph_cache_entry_t = struct {
 
 var g_windows: [GFX_MAX_WINDOWS]window_slot_t = @splat(.{});
 var g_buffers: [GFX_MAX_BUFFERS]buffer_slot_t = @splat(.{});
-var g_events: [GFX_MAX_EVENTS]gfx_event_t = @splat(.{});
+// Every endpoint that receives events owns at least one window, so no more
+// than GFX_MAX_WINDOWS endpoints have events queued at once.
+var g_events: event_queue.Clients(GFX_MAX_WINDOWS, GFX_EVENTS_PER_CLIENT) = .{};
 var g_glyph_cache: [GFX_MAX_GLYPH_CACHE]glyph_cache_entry_t = @splat(.{});
 const title_run_cache_entry_t = struct {
     valid: bool = false,
@@ -437,8 +433,6 @@ var g_font_mask_buffer_id: u32 = 0;
 var g_font_mask_borrow_id: u32 = 0;
 var g_font_mask_ptr: ?[*]u8 = null;
 var g_font_mask_cap: usize = 0;
-var g_event_head: usize = 0;
-var g_event_tail: usize = 0;
 var g_ipc_loop: sys.NativeEventLoop = undefined;
 // Peers are followed by name ("service-name watches" in wasmos/libsys.h): each
 // is used from the moment it registers, and again when a restarted provider
@@ -952,20 +946,12 @@ fn endpoint_alive(endpoint: u32) bool {
 }
 
 fn prune_events_for_dead_endpoints() void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        const ep = g_events[i].endpoint;
-        if (ep != IPC_ENDPOINT_NONE and !endpoint_alive(ep)) {
-            g_events[i] = .{};
+    g_events.dropIf({}, struct {
+        fn f(_: void, endpoint: u32, ev: event_queue.Event) bool {
+            _ = ev;
+            return !endpoint_alive(endpoint);
         }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
+    }.f);
 }
 
 fn cleanup_orphaned_state() void {
@@ -1211,135 +1197,101 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
     return oc != 0 and oc == sc;
 }
 
-// Push all queued events to their owner endpoints as GFX_IPC_PUSH_EVENT:
-// arg0=the window the event is for, arg1=event_type, arg2/arg3 = the event's
-// two payload words (the window id again plus a packed payload for window
-// events, as before arg0 carried it; key_code plus flags for GFX_EVENT_KEY).
-// arg0 is what lets one endpoint own several windows: a client routes every
-// event by it, keys included.
-// Best-effort: a full client mailbox stops the flush and the remaining events
-// stay queued for the next one rather than being dropped; an event any other
-// send failure refuses (its endpoint gone, above all) is dropped.
-fn flush_events() void {
-    while (g_event_head != g_event_tail) {
-        const ev = g_events[g_event_head];
-        if (ev.endpoint == IPC_ENDPOINT_NONE) {
-            g_event_head = (g_event_head + 1) % g_events.len;
-            continue;
-        }
-        var m: c.nd_ipc_message_t = undefined;
-        m.type = c.GFX_IPC_PUSH_EVENT;
-        m.source = g_gfx_endpoint;
-        m.destination = ev.endpoint;
-        m.request_id = 0;
-        m.arg0 = ev.window_id;
-        m.arg1 = ev.event_type;
-        m.arg2 = ev.arg1;
-        m.arg3 = ev.arg2;
-        var tries: u32 = 0;
-        while (true) {
-            const rc = api().ipc_send.?(ctxId(), ev.endpoint, &m);
-            if (rc == 0) break;
-            // Only a full mailbox is worth waiting for. Any other failure is
-            // final -- an endpoint that is gone (IPC_ERR_NOENT, its process
-            // ended) never takes the event -- and keeping the event at the
-            // head would hold up every client's events behind it (#590).
-            if (rc != c.WASMOS_FULL) break;
-            tries +%= 1;
-            if (tries > 8) return; // mailbox full; keep queued, retry next flush
-            api().sched_yield.?();
-        }
-        g_events[g_event_head] = .{};
-        g_event_head = (g_event_head + 1) % g_events.len;
+// Tell every endpoint with events queued that has not been told yet
+// (GFX_IPC_EVENTS_PENDING, docs/architecture/20-graphics-framebuffer-and-
+// compositor.md "Event Delivery"). It fetches them with GFX_IPC_FETCH_EVENTS.
+// A notification a full mailbox refuses is sent on a later pass; the
+// compositor never waits on a client.
+fn notify_pending_events() void {
+    g_events.notifyPending({}, send_events_pending);
+}
+
+fn send_events_pending(_: void, endpoint: u32) bool {
+    var m: c.nd_ipc_message_t = undefined;
+    m.type = c.GFX_IPC_EVENTS_PENDING;
+    m.source = g_gfx_endpoint;
+    m.destination = endpoint;
+    m.request_id = 0;
+    m.arg0 = 0;
+    m.arg1 = 0;
+    m.arg2 = 0;
+    m.arg3 = 0;
+    return api().ipc_send.?(ctxId(), endpoint, &m) == 0;
+}
+
+// GFX_IPC_FETCH_EVENTS: arg0=buffer_id arg1=byte offset arg2=byte size, a
+// buffer the CALLER's process owns and lent this service with WRITE. Writes
+// the caller's queued events there, oldest first, as gfx_event_record_t
+// (event_queue.Event), and replies arg1=records written arg2=records still
+// queued.
+fn handle_fetch_events(msg: *const c.nd_ipc_message_t) void {
+    const buffer_id: u32 = @bitCast(msg.arg0);
+    const offset: u32 = @bitCast(msg.arg1);
+    const size: u32 = @bitCast(msg.arg2);
+    const lent_borrow = api().xfer_buffer_lent_borrow orelse {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_UNSUPPORTED, 0, 0, 0);
+        return;
+    };
+    // Only a buffer the caller's own process lent: a buffer id another client
+    // lent this service must not receive the caller's events.
+    const borrow = lent_borrow(buffer_id, msg.source, c.ND_BUFFER_BORROW_WRITE);
+    if (borrow <= 0) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
     }
-    g_event_head = 0;
-    g_event_tail = 0;
+    const borrow_id: u32 = @intCast(borrow);
+    const ptr_raw = api().xfer_buffer_map_borrowed.?(c.ND_BUFFER_KIND_XFER, buffer_id, borrow_id) orelse {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_IO, 0, 0, 0);
+        return;
+    };
+    // This service's borrowed mappings are capped (ND_BORROW_PER_OWNER_MAX),
+    // so this must not leak on any path.
+    defer _ = api().xfer_buffer_unmap_borrowed.?(borrow_id);
+    // Never past what the client lent, whatever it claims.
+    const lent: usize = api().xfer_buffer_borrowed_size.?(borrow_id);
+    const room: usize = if (offset >= lent) 0 else @min(@as(usize, size), lent - offset);
+    const fit = room / @sizeOf(event_queue.Event);
+    if (fit == 0) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    }
+    var records: [GFX_EVENTS_PER_CLIENT]event_queue.Event = undefined;
+    const fetched = g_events.fetch(msg.source, records[0..@min(fit, records.len)]);
+    const dst: [*]u8 = @ptrCast(ptr_raw);
+    const bytes = std.mem.sliceAsBytes(records[0..fetched.written]);
+    @memcpy(dst[offset .. offset + bytes.len], bytes);
+    reply_with_status(msg, c.WASMOS_ERR_NONE, @intCast(fetched.written), @intCast(fetched.remaining), 0);
 }
 
 fn event_push(endpoint: u32, event_type: u32, arg1: u32, arg2: u32, window_id: u32) void {
-    const next_tail = (g_event_tail + 1) % g_events.len;
-    if (next_tail == g_event_head) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    g_events[g_event_tail] = .{
-        .endpoint = endpoint,
+    // Only the latest pointer position matters: motion for the window the
+    // newest queued motion is for replaces it.
+    _ = g_events.post(endpoint, .{
+        .window_id = window_id,
         .event_type = event_type,
         .arg1 = arg1,
         .arg2 = arg2,
-        .window_id = window_id,
-    };
-    g_event_tail = next_tail;
+    }, event_type == c.GFX_EVENT_POINTER);
 }
 
-fn event_pop_for(endpoint: u32, out: *gfx_event_t) bool {
-    var i = g_event_head;
-    while (i != g_event_tail) : (i = (i + 1) % g_events.len) {
-        if (g_events[i].endpoint != endpoint) continue;
-        out.* = g_events[i];
-        g_events[i] = .{};
-        while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-            g_event_head = (g_event_head + 1) % g_events.len;
-        }
-        if (g_event_head == g_event_tail) {
-            g_event_head = 0;
-            g_event_tail = 0;
-        }
-        return true;
-    }
-    return false;
-}
-
-fn event_drop_pointer_for(endpoint: u32) void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        if (g_events[i].endpoint == endpoint and g_events[i].event_type == c.GFX_EVENT_POINTER) {
-            g_events[i] = .{};
-        }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
-}
+const WindowRef = struct { endpoint: u32, window_id: u32 };
 
 fn event_drop_resize_for_window(endpoint: u32, window_id: u32) void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        if (g_events[i].endpoint == endpoint and
-            g_events[i].event_type == c.GFX_EVENT_RESIZE and
-            g_events[i].arg1 == window_id)
-        {
-            g_events[i] = .{};
+    g_events.dropIf(WindowRef{ .endpoint = endpoint, .window_id = window_id }, struct {
+        fn f(w: WindowRef, ep: u32, ev: event_queue.Event) bool {
+            return ep == w.endpoint and ev.event_type == c.GFX_EVENT_RESIZE and ev.arg1 == w.window_id;
         }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
+    }.f);
 }
 
 /// Drop every queued event for window `window_id` of `endpoint`, leaving the
 /// endpoint's other windows' events in place.
 fn event_drop_for_window(endpoint: u32, window_id: u32) void {
-    var i: usize = 0;
-    while (i < g_events.len) : (i += 1) {
-        if (g_events[i].endpoint == endpoint and g_events[i].window_id == window_id) {
-            g_events[i] = .{};
+    g_events.dropIf(WindowRef{ .endpoint = endpoint, .window_id = window_id }, struct {
+        fn f(w: WindowRef, ep: u32, ev: event_queue.Event) bool {
+            return ep == w.endpoint and ev.window_id == w.window_id;
         }
-    }
-    while (g_event_head != g_event_tail and g_events[g_event_head].endpoint == IPC_ENDPOINT_NONE) {
-        g_event_head = (g_event_head + 1) % g_events.len;
-    }
-    if (g_event_head == g_event_tail) {
-        g_event_head = 0;
-        g_event_tail = 0;
-    }
+    }.f);
 }
 
 fn focus_window(parent_or_window_idx: usize) void {
@@ -4369,6 +4321,7 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
         c.GFX_IPC_SPACE_CREATE => handle_space_create(msg),
         c.GFX_IPC_SPACE_REMOVE => handle_space_remove(msg),
         c.GFX_IPC_SPACE_SWITCH => handle_space_switch(msg),
+        c.GFX_IPC_FETCH_EVENTS => handle_fetch_events(msg),
         else => reply_unsupported(msg),
     }
 }
@@ -4377,11 +4330,11 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
 /// registered type. A type in the gfx request block is dispatched, and one
 /// the compositor does not serve is answered UNSUPPORTED; anything else -- a
 /// reply that came after its intent was cancelled, above all, and the
-/// GFX_IPC_PUSH_EVENT notify, neither of which may be answered -- is dropped.
+/// GFX_IPC_EVENTS_PENDING notify, neither of which may be answered -- is dropped.
 fn on_gfx_request(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
     _ = user;
     const msg = ipc_msg(msg_raw);
-    if (msg.type < c.GFX_IPC_CREATE_WINDOW or msg.type >= c.GFX_IPC_RESP or msg.type == c.GFX_IPC_PUSH_EVENT) return;
+    if (msg.type < c.GFX_IPC_CREATE_WINDOW or msg.type >= c.GFX_IPC_RESP or msg.type == c.GFX_IPC_EVENTS_PENDING) return;
     handle_ipc_dispatch(msg);
 }
 
@@ -4496,9 +4449,9 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
         if (handled < 0) return c.WASMOS_ERR_DRIVER_EVENT_LOOP;
         if (g_register_failed) return c.WASMOS_ERR_DRIVER_REGISTER;
         apply_font_peer_change();
-        // Deliver any events the dispatched messages queued (input, focus,
-        // resize, close) to their owner endpoints as GFX_IPC_PUSH_EVENT.
-        flush_events();
+        // Tell the owners of any events the dispatched messages queued (input,
+        // focus, resize, close) that they have events to fetch.
+        notify_pending_events();
         // A system-modal window blocks the whole screen, so its owner's end is
         // looked for on every pass, not only at the idle housekeeping, which a
         // busy loop (pointer motion, presents) can put off indefinitely.
@@ -4513,7 +4466,7 @@ pub export fn initialize(driver_api: *c.wasmos_driver_api_t) c_int {
                 prime_title_glyph_step();
             }
             flush_repaint_if_pending();
-            flush_events();
+            notify_pending_events();
             g_idle_housekeeping_counter +%= 1;
             if ((g_idle_housekeeping_counter & 0x3F) == 0) {
                 cleanup_orphaned_state();

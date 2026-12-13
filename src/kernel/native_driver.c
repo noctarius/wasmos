@@ -1114,6 +1114,24 @@ static int nd_ipc_endpoint_has_cap(uint32_t endpoint, uint32_t cap) {
     }
     return capability_has(owner, (capability_kind_t)cap) ? 1 : 0;
 }
+/* Answers as the xfer_buffer_lent_borrow host call does
+ * (xfer_buffer_check_lent), with the lender named by an endpoint, the form a
+ * server holds for a request's source: the borrow id, or NOENT for an endpoint
+ * with no live owner, a kernel-owned one included. */
+static int nd_xfer_buffer_lent_borrow(uint32_t buffer_id, uint32_t lender_endpoint,
+                                      uint32_t flags) {
+    process_t* proc = process_get(process_current_pid());
+    uint32_t lender = 0;
+    uint32_t borrow_id = 0;
+    if (!proc || proc->context_id == 0u) {
+        return WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT;
+    }
+    if (ipc_endpoint_owner(lender_endpoint, &lender) != IPC_OK || lender == 0u) {
+        return WASMOS_NOENT;
+    }
+    int rc = xfer_buffer_check_lent(buffer_id, proc->context_id, lender, flags, &borrow_id);
+    return rc != WASMOS_ERR_NONE ? rc : (int)borrow_id;
+}
 static int nd_console_register_fb(uint32_t context_id, uint32_t endpoint) {
     (void)context_id;
     if (endpoint == IPC_ENDPOINT_NONE) {
@@ -1485,6 +1503,7 @@ int native_driver_start(uint32_t context_id, const uint8_t* elf_data, uint32_t e
     api.framebuffer_set_geometry = nd_framebuffer_set_geometry;
     api.xfer_buffer_borrowed_size = nd_xfer_buffer_borrowed_size;
     api.ipc_endpoint_has_cap = nd_ipc_endpoint_has_cap;
+    api.xfer_buffer_lent_borrow = nd_xfer_buffer_lent_borrow;
 
     klog_write("[native-driver] calling initialize\n");
     /* The ELF is mapped only in the driver's address space (low VA, e.g.

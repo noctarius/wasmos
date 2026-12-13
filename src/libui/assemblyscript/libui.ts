@@ -11,7 +11,9 @@ const GFX_IPC_GET_SURFACE_SPEC: i32 = 0x0210;
 const GFX_IPC_ATTACH_SURFACE: i32 = 0x0211;
 const GFX_IPC_DETACH_SURFACE: i32 = 0x0212;
 const GFX_IPC_PRESENT_WINDOW: i32 = 0x0205;
-const GFX_IPC_PUSH_EVENT: i32 = 0x0206;
+const GFX_IPC_EVENTS_PENDING: i32 = 0x021C;
+const GFX_IPC_FETCH_EVENTS: i32 = 0x021D;
+const GFX_IPC_RESP: i32 = 0x0280;
 /* abi/opcodes.yaml, system band: the kernel's word that a peer ended. */
 const WASMOS_IPC_HANGUP: i32 = 0xff03;
 const GFX_IPC_DESTROY_WINDOW: i32 = 0x0201;
@@ -26,6 +28,11 @@ const PAGE_SIZE: i32 = 4096;
 const TITLE_BYTES_MAX: i32 = 127;
 // The compositor only reads the title, so the borrow carries READ alone.
 const BUFFER_GRANT_READ: i32 = 0x1;
+// The compositor writes fetched events into the event buffer.
+const BUFFER_GRANT_WRITE: i32 = 0x2;
+// gfx_event_record_t (gfx_ipc.h): window_id, event_type, arg1, arg2.
+const EVENT_RECORD_BYTES: i32 = 16;
+const EVENT_BATCH: i32 = 32;
 
 
 @external("wasmos", "ipc_endpoint_owner") declare function ipc_endpoint_owner(endpoint: i32): i32;
@@ -50,6 +57,14 @@ const BUFFER_GRANT_READ: i32 = 0x1;
 
 
 @external("wasmos", "xfer_buffer_release") declare function xfer_buffer_release(bufferId: i32): i32;
+
+
+@external("wasmos", "xfer_buffer_read") declare function xfer_buffer_read(
+    bufferId: i32,
+    dst: usize,
+    len: i32,
+    offset: i32,
+): i32;
 
 
 @external("wasmos", "sched_yield") declare function sched_yield(): i32;
@@ -167,11 +182,18 @@ export class Surface {
 export class Context {
     private procEndpoint: i32 = -1;
     private gfxEndpoint: i32 = -1;
-    // Endpoint the compositor pushes GFX_IPC_PUSH_EVENT to; it is the window's
-    // owner (source of CREATE_WINDOW). pump() blocks on it, so an idle UI sleeps
-    // rather than polling. Requests use ipc.call's private reply endpoint;
-    // compositor ownership is per-process so that separation is allowed.
+    // Endpoint the compositor queues the window's events for; it is the
+    // window's owner (source of CREATE_WINDOW). GFX_IPC_EVENTS_PENDING and the
+    // replies to the event fetches arrive there, and pump() blocks on it, so an
+    // idle UI sleeps rather than polling. Other requests use ipc.call's private
+    // reply endpoint; compositor ownership is per-process so that separation
+    // is allowed.
     private eventEndpoint: i32 = -1;
+    // The event buffer this client owns and lends the compositor WRITE, and
+    // the request id of the fetch waiting for its reply (0 for none).
+    private eventBufferId: i32 = 0;
+    private fetchRequestId: i32 = 0;
+    private nextFetchId: i32 = 1;
     private gfxOwnerPid: i32 = -1;
     private windowId: i32 = -1;
     private width: i32 = 0;
@@ -223,7 +245,7 @@ export class Context {
         }
 
         // Create the window sourced from the event endpoint so it becomes the
-        // window owner and receives pushed events; block for the reply there.
+        // window owner its events are queued for; block for the reply there.
         if (
             !ipc.reply(
                 ctx.gfxEndpoint,
@@ -249,7 +271,8 @@ export class Context {
         if (
             !ctx.ensureTitleBuffer() ||
             !ctx.setTitle(title) ||
-            !ctx.allocateBuffer(width, height)
+            !ctx.allocateBuffer(width, height) ||
+            !ctx.bindEvents()
         ) {
             ctx.destroy();
             return null;
@@ -262,6 +285,11 @@ export class Context {
     // the title buffer cascade-revokes the compositor's borrow of it, so there
     // is nothing to unborrow explicitly.
     destroy(): void {
+        if (this.eventBufferId > 0) {
+            let _release = xfer_buffer_release(this.eventBufferId);
+        }
+        this.eventBufferId = 0;
+        this.fetchRequestId = 0;
         if (this.titleBufferId > 0) {
             if (this.titlePtr != 0) {
                 let _unmap = xfer_buffer_unmap(this.titleBufferId);
@@ -360,47 +388,126 @@ export class Context {
         return reply != null && reply.type == 0x0280 && reply.arg0 == WASMOS_ERR_NONE;
     }
 
-    // Block for one pushed event, process it, and return 1 if it was handled
-    // (0 for a non-event message or GFX_EVENT_NONE). The caller loops, so the
-    // thread sleeps in the kernel between events instead of polling. `limit` is
-    // ignored: exactly one event is consumed per call.
+    // Block for one message on the event endpoint and act on it: the
+    // compositor's GFX_IPC_EVENTS_PENDING starts a fetch, and the fetch's reply
+    // carries the window's events, which are processed. Returns the number of
+    // events handled (0 for any other message). The caller loops, so the
+    // thread sleeps in the kernel between messages instead of polling.
+    // `limit` is ignored.
     pump(limit: i32 = 8): i32 {
         this.previousButtons = this.pointerButtonsValue;
+        const reply = ipc.recv(this.eventEndpoint);
+        // Only the compositor sends to the event endpoint, so the kernel's
+        // hangup there means the compositor ended.
+        if (reply != null && reply.type == WASMOS_IPC_HANGUP) {
+            this.peerGoneFlag = true;
+            this.closeRequestedFlag = true;
+            return 1;
+        }
+        if (reply == null || reply.source != this.gfxEndpoint) {
+            return 0;
+        }
+        if (reply.type == GFX_IPC_EVENTS_PENDING) {
+            this.fetchEvents();
+            return 0;
+        }
+        if (this.fetchRequestId == 0 || reply.requestId != this.fetchRequestId) {
+            return 0;
+        }
+        this.fetchRequestId = 0;
+        if (reply.type != GFX_IPC_RESP || reply.arg0 != WASMOS_ERR_NONE) {
+            return 0;
+        }
+        let count = reply.arg1;
+        if (count > EVENT_BATCH) {
+            count = EVENT_BATCH;
+        }
+        // Copied out before the next fetch can rewrite the buffer.
+        const records = new StaticArray<i32>(EVENT_BATCH * 4);
+        if (
+            count > 0 &&
+            xfer_buffer_read(
+                this.eventBufferId,
+                changetype<usize>(records),
+                count * EVENT_RECORD_BYTES,
+                0,
+            ) != 0
+        ) {
+            count = 0;
+        }
+        if (reply.arg2 > 0) {
+            this.fetchEvents();
+        }
         let handled = 0;
-        {
-            const reply = ipc.recv(this.eventEndpoint);
-            // Only the compositor sends to the event endpoint, so the kernel's
-            // hangup there means the compositor ended.
-            if (reply != null && reply.type == WASMOS_IPC_HANGUP) {
-                this.peerGoneFlag = true;
-                this.closeRequestedFlag = true;
-                return 1;
-            }
-            if (reply == null || reply.type != GFX_IPC_PUSH_EVENT) {
-                return 0;
-            }
-            const eventType = reply.arg1;
-            if (eventType == GFX_EVENT_NONE) {
-                return 0;
-            }
-            handled++;
-            if (eventType == GFX_EVENT_POINTER) {
-                if (reply.arg2 == this.windowId) {
-                    this.pointerXValue = reply.arg3 & 0xfff;
-                    this.pointerYValue = (reply.arg3 >>> 12) & 0xfff;
-                    this.pointerButtonsValue = ((reply.arg3 >>> 24) & 0xff) as u32;
-                }
-            } else if (eventType == GFX_EVENT_CLOSE_REQUEST && reply.arg2 == this.windowId) {
-                this.closeRequestedFlag = true;
-            } else if (eventType == GFX_EVENT_RESIZE && reply.arg2 == this.windowId) {
-                const newWidth = reply.arg3 & 0xffff;
-                const newHeight = (reply.arg3 >>> 16) & 0xffff;
-                if (newWidth > 0 && newHeight > 0) {
-                    this.resizeTo(newWidth, newHeight);
-                }
+        for (let i = 0; i < count; i++) {
+            if (this.applyEvent(records[i * 4 + 1], records[i * 4 + 2], records[i * 4 + 3])) {
+                handled++;
             }
         }
         return handled;
+    }
+
+    // One fetched event: its type and two payload words. False for
+    // GFX_EVENT_NONE.
+    private applyEvent(eventType: i32, arg1: i32, arg2: i32): bool {
+        if (eventType == GFX_EVENT_NONE) {
+            return false;
+        }
+        if (eventType == GFX_EVENT_POINTER) {
+            if (arg1 == this.windowId) {
+                this.pointerXValue = arg2 & 0xfff;
+                this.pointerYValue = (arg2 >>> 12) & 0xfff;
+                this.pointerButtonsValue = ((arg2 >>> 24) & 0xff) as u32;
+            }
+        } else if (eventType == GFX_EVENT_CLOSE_REQUEST && arg1 == this.windowId) {
+            this.closeRequestedFlag = true;
+        } else if (eventType == GFX_EVENT_RESIZE && arg1 == this.windowId) {
+            const newWidth = arg2 & 0xffff;
+            const newHeight = (arg2 >>> 16) & 0xffff;
+            if (newWidth > 0 && newHeight > 0) {
+                this.resizeTo(newWidth, newHeight);
+            }
+        }
+        return true;
+    }
+
+    // Ask for the window's queued events from the event endpoint, unless a
+    // fetch is already out; pump() takes the reply. Never waits.
+    private fetchEvents(): void {
+        if (this.fetchRequestId != 0 || this.eventBufferId <= 0) {
+            return;
+        }
+        const id = this.nextFetchId++;
+        if (
+            ipc.reply(
+                this.gfxEndpoint,
+                this.eventEndpoint,
+                GFX_IPC_FETCH_EVENTS,
+                id,
+                this.eventBufferId,
+                0,
+                EVENT_BATCH * EVENT_RECORD_BYTES,
+                0,
+            )
+        ) {
+            this.fetchRequestId = id;
+        }
+    }
+
+    // Own the event buffer, lend it to the compositor WRITE, and fetch
+    // whatever is already queued.
+    private bindEvents(): bool {
+        const bid = xfer_buffer_acquire(EVENT_BATCH * EVENT_RECORD_BYTES);
+        if (bid <= 0) {
+            return false;
+        }
+        if (xfer_buffer_borrow(this.gfxEndpoint, bid, BUFFER_GRANT_WRITE) <= 0) {
+            let _ = xfer_buffer_release(bid);
+            return false;
+        }
+        this.eventBufferId = bid;
+        this.fetchEvents();
+        return true;
     }
 
     // Set the window title, returning true when the compositor acknowledged it.

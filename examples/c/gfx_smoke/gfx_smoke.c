@@ -47,6 +47,7 @@
 #include <stdint.h>
 #include "stdio.h"
 #include "wasmos/api.h"
+#include "wasmos/gfx_events.h"
 #include "wasmos/gfx_ipc.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
@@ -233,6 +234,8 @@ static wasmos_sys_svc_watch_t g_gfx_watch;
 static int32_t g_proc_endpoint = -1;
 static int32_t g_reply_endpoint = -1;
 static int32_t g_gfx_endpoint = -1;
+/* Pulls the raw windows' events (wasmos/gfx_events.h). */
+static wasmos_gfx_events_t g_events;
 /* The exit status once the run is over; -1 while it goes on. */
 static int32_t g_exit = -1;
 
@@ -455,7 +458,7 @@ static void open_on_create(raw_window_t* win) {
 }
 
 /* Create a w x h raw window from the loop's endpoint -- which makes that its
- * owner endpoint, where its events are pushed -- attach its first surface and
+ * owner endpoint, for which its events are queued -- attach its first surface and
  * set its title. `opened` runs at the end; the window opened when window_id and
  * buffer_id are both set. */
 static void open_start(raw_window_t* win, int32_t w, int32_t h, const char* title,
@@ -952,15 +955,15 @@ static void chain_idle(raw_window_t* win) {
     }
 }
 
-/* Every pushed event of a raw window: arg0 names the window. */
-static void on_push_event(void* user, const wasmos_ipc_message_t* msg) {
+/* Every fetched event of a raw window: window_id names the window. */
+static void on_gfx_event(void* user, const gfx_event_record_t* ev) {
     (void)user;
-    raw_window_t* win = window_by_id((int32_t)msg->arg0);
+    raw_window_t* win = window_by_id(ev->window_id);
     if (!win)
         return;
-    const int32_t type = (int32_t)msg->arg1;
-    const int32_t a2 = (int32_t)msg->arg2;
-    const int32_t a3 = (int32_t)msg->arg3;
+    const int32_t type = ev->event_type;
+    const int32_t a2 = ev->arg1;
+    const int32_t a3 = ev->arg2;
     if (type == GFX_EVENT_KEY) {
         char kmsg[96];
         int kn =
@@ -1019,6 +1022,10 @@ static void on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endp
     (void)user;
     wasmos_sys_svc_watch_stop(watch);
     g_gfx_endpoint = endpoint;
+    if (wasmos_gfx_events_bind(&g_events, endpoint) != 0) {
+        fail("[test] gfx smoke no-gfx", GFX_SMOKE_E_NO_GFX);
+        return;
+    }
     open_start(&g_ctx1, GFX_W, GFX_H, "gfx smoke 1", s1_opened);
 }
 
@@ -1042,7 +1049,7 @@ int main(int argc, char** argv) {
     }
     wasmos_sys_event_loop_init(&g_loop, g_reply_endpoint, GFX_REQ_BASE);
     g_ctx1.attached = g_ctx2.attached = g_ctx3.attached = NULL;
-    if (wasmos_sys_event_register(&g_loop, GFX_IPC_PUSH_EVENT, on_push_event, NULL) != 0 ||
+    if (wasmos_gfx_events_init(&g_events, &g_loop, g_reply_endpoint, on_gfx_event, NULL) != 0 ||
         wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, g_proc_endpoint) != 0 ||
         wasmos_sys_svc_watch_start(
             &g_watches, &g_gfx_watch, "gfx", 0, on_gfx_bound, on_gfx_watch_failed, NULL) != 0) {

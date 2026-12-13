@@ -29,12 +29,18 @@ static void expect(int cond, const char* what) {
 
 /* ---- the faked transport --------------------------------------------------- */
 
+/* GFX_IPC_FETCH_EVENTS requests sent, and the records the next fetch's
+ * buffer holds (wasmos_xfer_buffer_read). */
+static int32_t g_fetches;
+static gfx_event_record_t g_fetch_records[4];
+
 int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request_id, int32_t a0,
                         int32_t a1, int32_t a2, int32_t a3) {
     (void)dest;
     (void)src;
-    (void)type;
     (void)request_id;
+    if (type == GFX_IPC_FETCH_EVENTS)
+        g_fetches++;
     (void)a0;
     (void)a1;
     (void)a2;
@@ -93,6 +99,13 @@ int32_t wasmos_xfer_buffer_unmap(int32_t b) {
 int32_t wasmos_xfer_buffer_release(int32_t b) {
     (void)b;
     return -1;
+}
+int32_t wasmos_xfer_buffer_read(int32_t b, void* dst, int32_t len, int32_t off) {
+    (void)b;
+    if (off != 0 || len < 0 || (size_t)len > sizeof(g_fetch_records))
+        return -1;
+    memcpy(dst, g_fetch_records, (size_t)len);
+    return 0;
 }
 /* ui_destroy stops the service watches of a window that never started any. */
 void wasmos_sys_svc_watch_stop(wasmos_sys_svc_watch_t* watch) {
@@ -547,7 +560,7 @@ static void on_slider(ui_context_t* ctx, int32_t id, int32_t value, int32_t fina
     g_slider_calls++;
 }
 
-/* The compositor's endpoint: pushed events come from it. */
+/* The compositor's endpoint: notifications and fetch replies come from it. */
 #define GFX_EP 9
 
 /* A window (id 7) whose root holds one slider at x 4..59, y 20..39, over
@@ -570,43 +583,40 @@ static int32_t make_slider(void) {
     return sl;
 }
 
-/* A pointer event from `source`: the window's content-local position and the
- * buttons held. */
-static void pointer_from(int32_t source, int32_t x, int32_t y, uint32_t buttons) {
-    wasmos_ipc_message_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GFX_IPC_PUSH_EVENT;
-    m.source = (uint32_t)source;
-    m.arg1 = GFX_EVENT_POINTER;
-    m.arg2 = 7;
-    m.arg3 = (int32_t)((uint32_t)x | ((uint32_t)y << 12) | (buttons << 24));
-    (void)ui_loop_handle_ipc(&g_ctx, &m);
+/* A pointer event as the compositor delivers it: the window's content-local
+ * position and the buttons held. */
+static gfx_event_record_t pointer_event(int32_t x, int32_t y, uint32_t buttons) {
+    gfx_event_record_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = 7;
+    ev.event_type = GFX_EVENT_POINTER;
+    ev.arg1 = 7;
+    ev.arg2 = (uint32_t)x | ((uint32_t)y << 12) | (buttons << 24);
+    return ev;
 }
 
-/* A compositor pointer event. */
 static void pointer(int32_t x, int32_t y, uint32_t buttons) {
-    pointer_from(GFX_EP, x, y, buttons);
+    const gfx_event_record_t ev = pointer_event(x, y, buttons);
+    (void)ui_loop_handle_event(&g_ctx, &ev);
 }
 
 static void focus_lost(void) {
-    wasmos_ipc_message_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GFX_IPC_PUSH_EVENT;
-    m.source = GFX_EP;
-    m.arg1 = GFX_EVENT_FOCUS_LOST;
-    m.arg2 = 7;
-    (void)ui_loop_handle_ipc(&g_ctx, &m);
+    gfx_event_record_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = 7;
+    ev.event_type = GFX_EVENT_FOCUS_LOST;
+    ev.arg1 = 7;
+    (void)ui_loop_handle_event(&g_ctx, &ev);
 }
 
 static void key(uint32_t scancode) {
-    wasmos_ipc_message_t m;
-    memset(&m, 0, sizeof(m));
-    m.type = GFX_IPC_PUSH_EVENT;
-    m.source = GFX_EP;
-    m.arg1 = GFX_EVENT_KEY;
-    m.arg2 = (int32_t)(scancode << 8);
-    m.arg3 = (int32_t)(UI_KEY_FLAG_DOWN | UI_KEY_FLAG_EXTENDED);
-    (void)ui_loop_handle_ipc(&g_ctx, &m);
+    gfx_event_record_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.window_id = 7;
+    ev.event_type = GFX_EVENT_KEY;
+    ev.arg1 = scancode << 8;
+    ev.arg2 = UI_KEY_FLAG_DOWN | UI_KEY_FLAG_EXTENDED;
+    (void)ui_loop_handle_event(&g_ctx, &ev);
 }
 
 static void test_a_slider_follows_a_drag_and_reports_its_end(void) {
@@ -633,19 +643,54 @@ static void test_a_slider_follows_a_drag_and_reports_its_end(void) {
     teardown();
 }
 
-/* Only the compositor pushes a window's events.
+/* A window's events reach it only through its own fetch from the compositor.
  *
- * Regression: review of #541 -- libui took GFX_IPC_PUSH_EVENT from any sender,
- * and the file chooser publishes its window's endpoint as its service
- * endpoint, so any process could type into the dialog or close it. */
-static void test_an_event_pushed_by_another_endpoint_is_ignored(void) {
+ * Regression: review of #541 -- libui took a pushed window event from any
+ * sender, and the file chooser publishes its window's endpoint as its service
+ * endpoint, so any process could type into the dialog or close it. Events are
+ * now pulled: only the compositor's GFX_IPC_EVENTS_PENDING starts a fetch, and
+ * the loop takes the fetch's reply only from the compositor. */
+static void test_only_the_compositor_s_notification_starts_a_fetch(void) {
     setup();
     (void)make_slider();
-    pointer_from(GFX_EP + 1, 31, 30, 1);
-    expect(g_slider_calls == 0 && g_ctx.drag_component_id == 0,
-           "a press from another endpoint does nothing");
-    pointer(31, 30, 1);
-    expect(g_slider_calls == 1, "the compositor's does");
+    wasmos_sys_event_loop_t loop;
+    memset(&loop, 0, sizeof(loop));
+    wasmos_sys_event_loop_init(&loop, 5, UI_REQ_BASE);
+    wasmos_gfx_events_t ev;
+    expect(wasmos_gfx_events_init(&ev, &loop, 5, ui_on_gfx_event, &g_ctx) == 0,
+           "an event pump is set up on the window's loop");
+    ev.gfx_endpoint = GFX_EP;
+    ev.buffer_id = 3;
+    g_fetches = 0;
+
+    wasmos_ipc_message_t pending;
+    memset(&pending, 0, sizeof(pending));
+    pending.type = GFX_IPC_EVENTS_PENDING;
+    pending.source = GFX_EP + 1;
+    wasmos_gfx_events_on_pending(&ev, &pending);
+    expect(g_fetches == 0 && !ev.in_flight, "a notification from another endpoint fetches nothing");
+    pending.source = GFX_EP;
+    wasmos_gfx_events_on_pending(&ev, &pending);
+    expect(g_fetches == 1 && ev.in_flight, "the compositor's starts a fetch");
+    wasmos_gfx_events_on_pending(&ev, &pending);
+    expect(g_fetches == 1, "and another waits for the one already out");
+
+    g_fetch_records[0] = pointer_event(31, 30, 1);
+    wasmos_ipc_message_t reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.type = GFX_IPC_RESP;
+    reply.source = GFX_EP;
+    reply.arg0 = WASMOS_ERR_NONE;
+    reply.arg1 = 1;
+    reply.arg2 = 0;
+    wasmos_gfx_events_on_fetched(&ev, &reply);
+    expect(g_slider_calls == 1 && g_ctx.drag_component_id != 0,
+           "the fetched press reaches the window's slider");
+    expect(!ev.in_flight && g_fetches == 1, "and with nothing left queued, no fetch follows");
+    reply.arg2 = 3;
+    g_fetch_records[0] = pointer_event(200, 30, 1);
+    wasmos_gfx_events_on_fetched(&ev, &reply);
+    expect(g_fetches == 2 && ev.in_flight, "a reply saying more are queued fetches again");
     teardown();
 }
 
@@ -745,8 +790,8 @@ int main(void) {
          test_selecting_from_code_scrolls_the_row_into_view},
         {"a slider follows a drag and reports its end",
          test_a_slider_follows_a_drag_and_reports_its_end},
-        {"an event pushed by another endpoint is ignored",
-         test_an_event_pushed_by_another_endpoint_is_ignored},
+        {"only the compositor's notification starts a fetch",
+         test_only_the_compositor_s_notification_starts_a_fetch},
         {"losing the focus ends a drag", test_losing_the_focus_ends_a_drag},
         {"the application cannot move a knob being dragged",
          test_the_application_cannot_move_a_knob_being_dragged},

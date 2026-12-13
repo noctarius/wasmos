@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>Computer</title>
+  <defs>
+    <linearGradient id="bezel" x1="0" y1="6" x2="0" y2="34" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#e8eef5"/><stop offset="1" stop-color="#b8c4d2"/></linearGradient>
+    <linearGradient id="screen" x1="0" y1="9" x2="0" y2="31" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#5aa9ff"/><stop offset="1" stop-color="#2a5bd7"/></linearGradient>
+    <linearGradient id="stand" x1="0" y1="34" x2="0" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#9aa8b8"/><stop offset="1" stop-color="#6f7d8e"/></linearGradient>
+  </defs>
+  <rect x="4" y="6" width="40" height="28" rx="3" fill="url(#bezel)"/>
+  <rect x="7" y="9" width="34" height="22" rx="1.5" fill="url(#screen)"/>
+  <path d="M7 9 L41 9 L41 15 L7 23 Z" fill="#ffffff" fill-opacity="0.15"/>
+  <path d="M20 34 L28 34 L29.5 40 L18.5 40 Z" fill="url(#stand)"/>
+  <rect x="13" y="40" width="22" height="3" rx="1.5" fill="url(#bezel)"/>
+</svg>

@@ -12,6 +12,7 @@
 #include "icon_cache.h"
 #include "wasmos/api.h"
 #include "wasmos/libui.h"
+#include "wasmos/libui_svg.h"
 
 /* The explorer, which opens a directory given as its one argument. */
 #define EXPLORER_PATH "/boot/system/utils/explorer.wap"
@@ -32,9 +33,27 @@
 #define LABEL_CHARS 14
 
 #define COLOR_BACKGROUND 0xFF101820u
-#define COLOR_SELECTED 0xFF2A3A55u
+#define COLOR_SELECTED 0xFF203851u      /* #5AA9FF at 22% over the background */
+#define COLOR_SELECTED_EDGE 0xFF4C799Bu /* #7EC8FF at 55% over the background */
+#define SELECTED_RADIUS 8
 #define COLOR_ICON 0xFFDDE8F0u
 #define COLOR_LABEL 0xFFEEF2F6u
+
+/* The desktop's own icons, full-color SVGs (desktop_icons/), registered with
+ * the window when it opens. An icon that does not register is drawn as its
+ * Lucide fallback instead (item_icons_register). */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+static const uint8_t k_svg_computer[] = {
+#embed "desktop_icons/computer.svg"
+};
+static const uint8_t k_svg_user_files[] = {
+#embed "desktop_icons/user_files.svg"
+};
+static const uint8_t k_svg_folder[] = {
+#embed "desktop_icons/folder.svg"
+};
+#pragma clang diagnostic pop
 
 /* A listing older than this is asked for again while the desktop is open: the
  * filesystem sends no change notices. */
@@ -69,6 +88,9 @@ static int g_open; /* the window is set up (opening or open) */
 static desktop_open_fn g_launch;
 static int32_t g_canvas = -1;
 static icon_cache_t g_icons;
+static uint32_t g_icon_computer = UI_ICON_MONITOR;
+static uint32_t g_icon_user = UI_ICON_HARD_DRIVE;
+static uint32_t g_icon_folder = UI_ICON_FOLDER;
 
 static desktop_listing_t g_listing;
 static item_t* g_items;
@@ -192,16 +214,16 @@ static const app_entry_t* package_entry(const char* path) {
 static void items_build(void) {
     char path[512];
     items_clear();
-    (void)item_add(ITEM_COMPUTER, "Computer", "/", UI_ICON_MONITOR);
+    (void)item_add(ITEM_COMPUTER, "Computer", "/", g_icon_computer);
     if (g_listing.found)
-        (void)item_add(ITEM_USER, "User files", "/user", UI_ICON_HARD_DRIVE);
+        (void)item_add(ITEM_USER, "User files", "/user", g_icon_user);
     for (uint32_t i = 0; i < g_listing.count; ++i) {
         const desktop_entry_t* d = &g_listing.items[i];
         const int n = snprintf(path, sizeof(path), "%s/%s", DESKTOP_DIR, d->name);
         if (n <= 0 || (size_t)n >= sizeof(path))
             continue;
         if (d->is_dir) {
-            (void)item_add(ITEM_FOLDER, d->name, path, UI_ICON_FOLDER);
+            (void)item_add(ITEM_FOLDER, d->name, path, g_icon_folder);
         } else if (ends_with(d->name, ".wap")) {
             /* Named and drawn as its app manifest says, when it has one. */
             const app_entry_t* e = package_entry(path);
@@ -282,8 +304,30 @@ static void desktop_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_re
         if (x >= bounds.x + bounds.w)
             break; /* columns past the right edge are not shown */
         const item_t* it = &g_items[i];
-        if ((int32_t)i == g_selected)
-            ui_canvas_fill(ctx, x + 2, y + 2, CELL_W - 4, CELL_H - 4, COLOR_SELECTED, clip);
+        if ((int32_t)i == g_selected) {
+            /* A rounded box with a one-pixel edge: the edge color filled, the
+             * inside filled over it one pixel in. */
+            ui_fill_round_rect_clip(ctx->mapped_base,
+                                    ctx->width,
+                                    ctx->height,
+                                    x + 2,
+                                    y + 2,
+                                    CELL_W - 4,
+                                    CELL_H - 4,
+                                    SELECTED_RADIUS,
+                                    COLOR_SELECTED_EDGE,
+                                    clip);
+            ui_fill_round_rect_clip(ctx->mapped_base,
+                                    ctx->width,
+                                    ctx->height,
+                                    x + 3,
+                                    y + 3,
+                                    CELL_W - 6,
+                                    CELL_H - 6,
+                                    SELECTED_RADIUS - 1,
+                                    COLOR_SELECTED,
+                                    clip);
+        }
         (void)ui_draw_icon(
             ctx, it->icon, x + (CELL_W - ICON_PX) / 2, y + ICON_TOP, ICON_PX, COLOR_ICON, clip);
         draw_centred(ctx, it->line1, x + CELL_W / 2, y + LABEL_TOP, clip);
@@ -398,6 +442,28 @@ static void desktop_on_ready(ui_context_t* ctx, int32_t status, void* user) {
     printf("[workbench] desktop %dx%d\n", (int)ctx->width, (int)ctx->height);
 }
 
+/* Register the desktop's own icons with its window, each in its own colors;
+ * one that does not register keeps its Lucide fallback. */
+static void item_icons_register(void) {
+    uint32_t icon = 0;
+    if (ui_icon_register_svg(&g_desk, k_svg_computer, sizeof(k_svg_computer), 0, &icon) ==
+        WASMOS_ERR_NONE)
+        g_icon_computer = icon;
+    if (ui_icon_register_svg(&g_desk, k_svg_user_files, sizeof(k_svg_user_files), 0, &icon) ==
+        WASMOS_ERR_NONE)
+        g_icon_user = icon;
+    if (ui_icon_register_svg(&g_desk, k_svg_folder, sizeof(k_svg_folder), 0, &icon) ==
+        WASMOS_ERR_NONE)
+        g_icon_folder = icon;
+}
+
+/* Forget the registered icons: they went with the window. */
+static void item_icons_forget(void) {
+    g_icon_computer = UI_ICON_MONITOR;
+    g_icon_user = UI_ICON_HARD_DRIVE;
+    g_icon_folder = UI_ICON_FOLDER;
+}
+
 int32_t desktop_open(ui_app_t* app, desktop_open_fn open) {
     if (g_open)
         return 0;
@@ -415,6 +481,7 @@ int32_t desktop_open(ui_app_t* app, desktop_open_fn open) {
     (void)ui_component_set_canvas_pointer(&g_desk, g_canvas, desktop_pointer);
     (void)ui_component_append_child(&g_desk, g_desk.root_id, g_canvas);
     ui_component_set_default_focus(&g_desk, g_canvas);
+    item_icons_register();
     items_build();
     return 0;
 }
@@ -468,6 +535,7 @@ void desktop_tick(void) {
      * that went, which ends the workbench's bar as well. */
     ui_destroy(&g_desk);
     icon_cache_clear(&g_icons);
+    item_icons_forget();
     g_open = 0;
     g_canvas = -1;
     g_selected = -1;

@@ -58,7 +58,7 @@ It defines repository workflow and documentation/update conventions.
 ## Quick Start
 
 ### Requirements
-- LLVM `clang` + `lld` (`ld.lld`, `lld-link`) and `llvm-objcopy`
+- LLVM `clang` 19+ and `lld` (`ld.lld`, `lld-link`) and `llvm-objcopy`
 - `ninja` 1.10+ and Python 3 with `kconfiglib` and `fonttools`
   (`python3 -m pip install kconfiglib fonttools`); the first build downloads the
   fonts it installs

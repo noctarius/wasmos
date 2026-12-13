@@ -98,10 +98,29 @@ test "a rounded window shows what lies under its corners, an arc of border, and 
     try std.testing.expectEqual(PAINT, dst[10 * W + 16]);
     // Inside a corner box, well within the arc: the window's.
     try std.testing.expectEqual(PAINT, dst[9 * W + 11]);
-    // On the diagonal the arc crosses, the border color dominates.
-    const d = blit.CORNER_R - 6; // 2 px in from the corner along the diagonal
-    const px = dst[(2 + d) * W + 4 + d];
-    try std.testing.expect(((px >> 8) & 0xFF) > 0x80); // EDGE's green, not BELOW's or PAINT's mix alone
+    // Two pixels in along the diagonal the arc's border crosses the pixel:
+    // its blue is above what BELOW (0x30) and PAINT (0xC0) or any mix of them
+    // has, so the border color is in it -- in every corner.
+    for ([_]usize{ 4 * W + 6, 4 * W + 25, 19 * W + 6, 19 * W + 25 }) |at|
+        try std.testing.expect((dst[at] & 0xFF) > 0xC0);
+}
+
+test "a window partly off the backbuffer rounds only the corners on it" {
+    var dst = scene();
+    // The frame starts left of and above the backbuffer; the clip is the
+    // backbuffer, as the compositor cuts it.
+    const f: blit.Rect = .{ .x = -10, .y = -5, .w = 24, .h = 20 };
+    const all: blit.Rect = .{ .x = 0, .y = 0, .w = W, .h = W };
+    var saved: blit.Corners = .{};
+    blit.saveCorners(&dst, W, f, all, &saved);
+    paintFrame(&dst, .{ .x = 0, .y = 0, .w = 14, .h = 15 });
+    blit.roundCorners(&dst, W, f, &saved, EDGE);
+    // The bottom-right corner (13, 14) is on the backbuffer and rounded.
+    try std.testing.expectEqual(BELOW, dst[14 * W + 13]);
+    try std.testing.expect((dst[12 * W + 11] & 0xFF) > 0xC0);
+    // Away from it, the window.
+    try std.testing.expectEqual(PAINT, dst[0]);
+    blit.drawGlyph(&dst, W, .disc, -8, -8, EDGE, all);
 }
 
 test "corners outside the clip are left as they are" {

@@ -2338,10 +2338,6 @@ fn draw_window_chrome(win: window_slot_t, clip: c.gfx_rect_t, focused: bool) voi
         blit.drawGlyph(bb.px, bb.stride, .disc, mr.x, mr.y, max_bg, bb.clip);
         blit.drawGlyph(bb.px, bb.stride, if (win.is_maximized) .restore else .maximize, mr.x, mr.y, glyph_fg, bb.clip);
     }
-
-    if (GFX_TITLE_TEXT_ENABLED) {
-        draw_window_title_text(win, clip);
-    }
 }
 
 fn resize_window_and_notify(window_idx: usize, x: i32, y: i32, width: u32, height: u32) void {
@@ -2829,7 +2825,11 @@ fn paint_window(win: window_slot_t, region: c.gfx_rect_t) void {
 
     // A chromed window that is not maximized has rounded corners: what lies
     // under its corner boxes is saved first and blended back over the
-    // window once it is painted (blit.saveCorners / roundCorners).
+    // window once it is painted (blit.saveCorners / roundCorners). Nothing
+    // between the two polls the event loop, so the backbuffer `bb` views
+    // stays the one in place; the title text, whose font requests do poll
+    // (and may meet a display mode change that replaces the backbuffer),
+    // is drawn after the corners.
     const rounded = !window_has_no_chrome(win) and !win.is_maximized;
     var corners: blit.Corners = .{};
     const bb = if (rounded) backbuffer_view(clip) else null;
@@ -2850,6 +2850,7 @@ fn paint_window(win: window_slot_t, region: c.gfx_rect_t) void {
         const focused = g_focused_window_id == win.window_id;
         draw_window_chrome(win, clip, focused);
         if (bb) |v| blit.roundCorners(v.px, v.stride, frame, &corners, chrome_border_color(focused));
+        if (GFX_TITLE_TEXT_ENABLED) draw_window_title_text(win, clip);
     }
 }
 

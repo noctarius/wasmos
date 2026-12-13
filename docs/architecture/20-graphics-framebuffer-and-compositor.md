@@ -666,8 +666,7 @@ what a window covers, so a corner is the pixels a window leaves showing what
 lies under it: `blit.saveCorners` keeps those pixels before the window is
 painted and `blit.roundCorners` blends them back by their coverage of the
 outline (4 x 4 samples per pixel), anti-aliasing the arc. Only pixels inside
-the compose clip are saved and blended; the chrome's fills are limited to the
-clip too, so a corner outside it keeps what an earlier pass drew. A window
+the compose clip are saved and blended, as only the clip reaches the scanout. A window
 smaller than two radii, a maximized window and a chrome-less one keep square
 corners. Hit-testing is unchanged: the rectangle is the window's, corners
 included (the resize handle lies in the lower-right one).
@@ -816,10 +815,12 @@ Two functions accumulate damage before composition:
      four corner boxes)
    - if current_buffer_id set → draw_window_buffer (blit from the lent surface)
    - else → draw_window_placeholder (solid color)
-   - draw_window_chrome (title bar, round close/max buttons, border, resize
-     handle), every fill limited to the clip
+   - draw_window_chrome (title bar, round close/max buttons, border), its
+     fills limited to the clip
    - blit.roundCorners: each corner pixel blended from what was under it, the
      border color along the arc and the window inside it, by coverage
+   - draw_window_title_text (after the corners: its font requests poll the
+     event loop, where a display mode change can replace the backbuffer)
 5. if g_overlay_locked:
    - draw_cursor_overlay(region)             // 9×14 pixel arrow cursor
 6. blit completed backbuffer[region] → g_fb_pixels[region]  // scanout write

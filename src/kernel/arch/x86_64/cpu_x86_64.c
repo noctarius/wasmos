@@ -682,7 +682,13 @@ int x86_user_exception_handler(uint64_t vector, const uint64_t* frame) {
     if (proc->name && strcmp(proc->name, "ring3-fault-nm") == 0 && vector == 6) {
         serial_write("[test] ring3 fault nm reason ok\n");
     }
-    if (proc->name && strcmp(proc->name, "ring3-fault-ss") == 0 && vector == 13) {
+    /* The #SS probe pushes through a non-canonical RSP. A CPU raises the
+     * architectural #SS (vector 12) for that -- what KVM delivers -- while
+     * QEMU/TCG raises #GP (vector 13) or a user->kernel #PF (the page-fault
+     * handler emits this marker for that case). Each is the probe faulting
+     * and being classified as a user exception, as for #DB above. */
+    if (proc->name && strcmp(proc->name, "ring3-fault-ss") == 0 &&
+        (vector == 12 || vector == 13)) {
         serial_write("[test] ring3 fault ss reason ok\n");
     }
     if (proc->name && strcmp(proc->name, "ring3-fault-ac") == 0 && vector == 6) {

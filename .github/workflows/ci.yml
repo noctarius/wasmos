@@ -108,11 +108,16 @@ jobs:
       # runner's device is root-only until this rule opens it.
       - name: Enable KVM
         run: |
+          # The arm64 runners have no /dev/kvm; their QEMU runs under TCG.
+          if [ ! -e /dev/kvm ]; then
+            echo "no /dev/kvm: QEMU runs under TCG"
+            exit 0
+          fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          ls -l /dev/kvm || echo "no /dev/kvm: QEMU runs under TCG"
+          ls -l /dev/kvm
 
       - name: Install build + emulation toolchain
         run: |
@@ -342,11 +347,16 @@ jobs:
       # runner's device is root-only until this rule opens it.
       - name: Enable KVM
         run: |
+          # The arm64 runners have no /dev/kvm; their QEMU runs under TCG.
+          if [ ! -e /dev/kvm ]; then
+            echo "no /dev/kvm: QEMU runs under TCG"
+            exit 0
+          fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          ls -l /dev/kvm || echo "no /dev/kvm: QEMU runs under TCG"
+          ls -l /dev/kvm
 
       - name: Install build + emulation toolchain
         run: |

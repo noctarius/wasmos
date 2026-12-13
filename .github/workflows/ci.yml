@@ -92,20 +92,32 @@ jobs:
         config: [x86_64_warp_single, x86_64_warp_smp, x86_64_wasm3_single, x86_64_wasm3_smp,
                  aarch64_wasm3_single, aarch64_wasm3_smp, aarch64_warp_single, aarch64_warp_smp]
     env:
-      # Force TCG (software emulation). wasmos is only validated under TCG (the
-      # dev environment is macOS QEMU); under KVM the bootloader->kernel handoff
-      # fails ("[kernel] invalid boot_info").
-      WASMOS_QEMU_ACCEL: "tcg"
       # Boot outcome is bimodal: a healthy boot halts in ~30 s, a wedged one never
       # recovers. 600 s only made every failure cost ten minutes; 120 s still
       # leaves ~4x headroom over a good boot.
       WASMOS_QEMU_TEST_TIMEOUT: "120"
-      # aarch64 under TCG on the arm64 runner is slower than x86_64 on its own;
-      # the same factor the integration batteries use there.
+      # aarch64 on the arm64 runner is slower than x86_64 on its own; the same
+      # factor the integration batteries use there.
       WASMOS_TEST_TIMEOUT_SCALE: ${{ startsWith(matrix.config, 'aarch64_') && '3' || '1' }}
       ARCH: ${{ startsWith(matrix.config, 'aarch64_') && 'aarch64' || 'x86_64' }}
     steps:
       - uses: actions/checkout@v4
+
+      # The harness boots under KVM when /dev/kvm is usable and falls back to
+      # TCG otherwise (scripts/qemu_test_framework.py, default_accel); the
+      # runner's device is root-only until this rule opens it.
+      - name: Enable KVM
+        run: |
+          # The arm64 runners have no /dev/kvm; their QEMU runs under TCG.
+          if [ ! -e /dev/kvm ]; then
+            echo "no /dev/kvm: QEMU runs under TCG"
+            exit 0
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
 
       - name: Install build + emulation toolchain
         run: |
@@ -320,8 +332,6 @@ jobs:
         # cross product is not restated here.
         include: ${{ fromJSON(needs.batteries.outputs.qemu) }}
     env:
-      # See defconfig job: wasmos only boots correctly under TCG, not KVM.
-      WASMOS_QEMU_ACCEL: "tcg"
       # A runner is far slower than a developer's machine: boots that take 12s
       # locally have exceeded 120s here, failing tests that were never wrong.
       # Scale the framework's deadlines rather than editing 33 tests' literals,
@@ -331,6 +341,22 @@ jobs:
       QEMU_BIN: ${{ matrix.arch == 'aarch64' && 'qemu-system-aarch64' || 'qemu-system-x86_64' }}
     steps:
       - uses: actions/checkout@v4
+
+      # The harness boots under KVM when /dev/kvm is usable and falls back to
+      # TCG otherwise (scripts/qemu_test_framework.py, default_accel); the
+      # runner's device is root-only until this rule opens it.
+      - name: Enable KVM
+        run: |
+          # The arm64 runners have no /dev/kvm; their QEMU runs under TCG.
+          if [ ! -e /dev/kvm ]; then
+            echo "no /dev/kvm: QEMU runs under TCG"
+            exit 0
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
 
       - name: Install build + emulation toolchain
         run: |

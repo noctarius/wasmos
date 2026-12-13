@@ -657,6 +657,24 @@ double-click detection.
 
 ### Compositor Internals (`gfx_compositor.zig`)
 
+#### Rounded Corners
+
+A chromed window that is not maximized has corners rounded to
+`blit.CORNER_R` (8 px), with its one-pixel border following the arc. The
+compositor paints bottom to top over the whole compose region and never skips
+what a window covers, so a corner is the pixels a window leaves showing what
+lies under it: `blit.saveCorners` keeps those pixels before the window is
+painted and `blit.roundCorners` blends them back by their coverage of the
+outline (4 x 4 samples per pixel), anti-aliasing the arc. Only pixels inside
+the compose clip are saved and blended; the chrome's fills are limited to the
+clip too, so a corner outside it keeps what an earlier pass drew. A window
+smaller than two radii, a maximized window and a chrome-less one keep square
+corners. Hit-testing is unchanged: the rectangle is the window's, corners
+included (the resize handle lies in the lower-right one).
+
+The close and maximize buttons are discs with thin symbols (`blit.drawGlyph`,
+coverage masks computed at compile time), anti-aliased against the title bar.
+
 #### Key Constants
 
 ```zig
@@ -673,6 +691,7 @@ GFX_WINDOW_MAX_DIM : u32 = 8192
 CHROME_BORDER      : i32 = 1
 CHROME_TITLE_H     : i32 = 24   // title bar height in pixels
 CHROME_CLOSE_SZ    : i32 = 14   // close button size
+CHROME_CLOSE_PAD   : i32 = 6    // close button inset from the right edge
 CHROME_MAX_SZ      : i32 = 14   // maximize button size
 CHROME_RESIZE_HANDLE_SZ : i32 = 12
 CHROME_TITLE_FONT_PX    : u32 = 14
@@ -793,9 +812,14 @@ Two functions accumulate damage before composition:
 3. insertion sort order[] by z (ascending)   // lowest z drawn first
 4. for each window in z order:
    - clip window rect to compose region
+   - a chromed, unmaximized window: blit.saveCorners (what lies under its
+     four corner boxes)
    - if current_buffer_id set → draw_window_buffer (blit from the lent surface)
    - else → draw_window_placeholder (solid color)
-   - draw_window_chrome (title bar, close/max buttons, border, resize handle)
+   - draw_window_chrome (title bar, round close/max buttons, border, resize
+     handle), every fill limited to the clip
+   - blit.roundCorners: each corner pixel blended from what was under it, the
+     border color along the arc and the window inside it, by coverage
 5. if g_overlay_locked:
    - draw_cursor_overlay(region)             // 9×14 pixel arrow cursor
 6. blit completed backbuffer[region] → g_fb_pixels[region]  // scanout write

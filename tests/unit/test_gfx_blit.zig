@@ -59,3 +59,90 @@ test "zero pixels pass through when the window asks for it" {
     try std.testing.expectEqual(@as(u32, 0x11111111), dst[0]);
     try std.testing.expectEqual(@as(u32, 0xFF000005), dst[1]);
 }
+
+// ---- rounded corners and title bar buttons ----------------------------------
+
+const BELOW: u32 = 0xFF102030;
+const PAINT: u32 = 0xFFC0C0C0;
+const EDGE: u32 = 0xFF7EC8FF;
+const W = 32;
+
+fn scene() [W * W]u32 {
+    return @splat(BELOW);
+}
+
+fn paintFrame(dst: []u32, f: blit.Rect) void {
+    var y = f.y;
+    while (y < f.y + f.h) : (y += 1) {
+        var x = f.x;
+        while (x < f.x + f.w) : (x += 1) dst[@as(usize, @intCast(y)) * W + @as(usize, @intCast(x))] = PAINT;
+    }
+}
+
+test "a rounded window shows what lies under its corners, an arc of border, and itself inside" {
+    var dst = scene();
+    const f: blit.Rect = .{ .x = 4, .y = 2, .w = 24, .h = 20 };
+    const all: blit.Rect = .{ .x = 0, .y = 0, .w = W, .h = W };
+    var saved: blit.Corners = .{};
+    blit.saveCorners(&dst, W, f, all, &saved);
+    paintFrame(&dst, f);
+    blit.roundCorners(&dst, W, f, &saved, EDGE);
+    // Each outermost corner pixel is outside the arc: what was under it.
+    try std.testing.expectEqual(BELOW, dst[2 * W + 4]);
+    try std.testing.expectEqual(BELOW, dst[2 * W + 27]);
+    try std.testing.expectEqual(BELOW, dst[21 * W + 4]);
+    try std.testing.expectEqual(BELOW, dst[21 * W + 27]);
+    // The middle of each edge and the inside are the window's.
+    try std.testing.expectEqual(PAINT, dst[2 * W + 16]);
+    try std.testing.expectEqual(PAINT, dst[12 * W + 4]);
+    try std.testing.expectEqual(PAINT, dst[10 * W + 16]);
+    // Inside a corner box, well within the arc: the window's.
+    try std.testing.expectEqual(PAINT, dst[9 * W + 11]);
+    // On the diagonal the arc crosses, the border color dominates.
+    const d = blit.CORNER_R - 6; // 2 px in from the corner along the diagonal
+    const px = dst[(2 + d) * W + 4 + d];
+    try std.testing.expect(((px >> 8) & 0xFF) > 0x80); // EDGE's green, not BELOW's or PAINT's mix alone
+}
+
+test "corners outside the clip are left as they are" {
+    var dst = scene();
+    const f: blit.Rect = .{ .x = 4, .y = 2, .w = 24, .h = 20 };
+    // Only the right half is repainted.
+    const clip: blit.Rect = .{ .x = 16, .y = 0, .w = 16, .h = W };
+    var saved: blit.Corners = .{};
+    blit.saveCorners(&dst, W, f, clip, &saved);
+    // The left part of the window was painted by an earlier pass.
+    dst[2 * W + 4] = PAINT;
+    paintFrame(&dst, .{ .x = 16, .y = 2, .w = 12, .h = 20 });
+    blit.roundCorners(&dst, W, f, &saved, EDGE);
+    try std.testing.expectEqual(PAINT, dst[2 * W + 4]);
+    try std.testing.expectEqual(BELOW, dst[2 * W + 27]);
+}
+
+test "a window smaller than two radii keeps square corners" {
+    var dst = scene();
+    const f: blit.Rect = .{ .x = 0, .y = 0, .w = 12, .h = 30 };
+    var saved: blit.Corners = .{};
+    blit.saveCorners(&dst, W, f, .{ .x = 0, .y = 0, .w = W, .h = W }, &saved);
+    paintFrame(&dst, f);
+    blit.roundCorners(&dst, W, f, &saved, EDGE);
+    try std.testing.expectEqual(PAINT, dst[0]);
+}
+
+test "a button disc is solid at its centre and leaves its square's corners alone" {
+    var dst = scene();
+    const red: u32 = 0xFFE05252;
+    blit.drawGlyph(&dst, W, .disc, 2, 2, red, .{ .x = 0, .y = 0, .w = W, .h = W });
+    const c = 2 + blit.BUTTON_PX / 2;
+    try std.testing.expectEqual(red, dst[c * W + c]);
+    try std.testing.expectEqual(BELOW, dst[2 * W + 2]);
+    try std.testing.expectEqual(BELOW, dst[(2 + blit.BUTTON_PX - 1) * W + 2 + blit.BUTTON_PX - 1]);
+}
+
+test "a glyph is drawn only inside its clip" {
+    var dst = scene();
+    blit.drawGlyph(&dst, W, .disc, 2, 2, PAINT, .{ .x = 0, .y = 0, .w = 9, .h = W });
+    const c = 2 + blit.BUTTON_PX / 2;
+    try std.testing.expectEqual(BELOW, dst[c * W + c]);
+    try std.testing.expectEqual(PAINT, dst[c * W + 8]);
+}

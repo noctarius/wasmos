@@ -84,9 +84,9 @@ DRAG_ATTEMPTS = 3
 CLOSE_REQUESTED = re.compile(
     rb"\[terminal\] window closed: run 0, close requested\r?\n"
 )
-# gfx_compositor window_close_rect: a 14-pixel square 3 pixels inside the
-# outer right edge, centred in the 24-pixel title bar; aim at its middle.
-CLOSE_FROM_RIGHT = 9
+# gfx_compositor window_close_rect: a 14-pixel round button 6 pixels inside
+# the outer right edge, centred in the 24-pixel title bar; aim at its middle.
+CLOSE_FROM_RIGHT = 13
 CLOSE_FROM_TOP = 12
 # The terminal's root panel pads the grid by ROOT_PAD (8) pixels inside the
 # 1-pixel window border; aim at the middle of the left margin.

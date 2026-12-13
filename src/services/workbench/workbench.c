@@ -4,7 +4,9 @@
  * Shutdown), an "Applications" menu of the installed apps by category (found by
  * scanning APP_PATH, app_scan.c; selecting one starts it), a "Windows" menu
  * that lists the running applications, grouped by owning process, with one
- * entry per window that focuses it, and a clock. It also serves the catalog as
+ * entry per window that focuses it, a "Space n/count" menu that names the
+ * active space and makes and removes spaces, and a clock. The bar and the
+ * desktop are on every space. It also serves the catalog as
  * the "workbench" service (WORKBENCH_IPC_LIST_REQ / LAUNCH_REQ), which the
  * `apps` utility and the explorer use. It holds the shell's capabilities, so a
  * package that declares more than any app gets is started for a process that
@@ -249,6 +251,85 @@ static void on_window_focus(ui_context_t* ctx, int32_t id, void* user) {
                                  on_focus_reply,
                                  NULL,
                                  NULL);
+}
+
+/* ---- spaces ---- */
+
+/* The bar's "Space <n>/<count>" menu: the active space, New space, Remove
+ * this space (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+ * "Spaces"). The bar is an ALL_SPACES window, so the compositor tells it of
+ * every change (GFX_EVENT_SPACES); GFX_IPC_SPACE_INFO fills it at start. */
+static int32_t g_spaces_mi_id = 0;
+static int32_t g_space_active = 0;
+static int32_t g_space_count = 1;
+
+static void spaces_show(ui_context_t* ctx, int32_t active, int32_t count) {
+    if (count <= 0 || active < 0 || active >= count)
+        return;
+    g_space_active = active;
+    g_space_count = count;
+    char label[32];
+    snprintf(label, sizeof(label), "Space %d/%d", (int)(active + 1), (int)count);
+    ui_component_set_text(ctx, g_spaces_mi_id, label);
+    ui_mark_dirty(ctx);
+    printf("[workbench] space %d of %d\n", (int)(active + 1), (int)count);
+}
+
+static void on_spaces_event(ui_context_t* ctx, int32_t active, int32_t count, void* user) {
+    (void)user;
+    spaces_show(ctx, active, count);
+}
+
+static void on_space_info(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    if (reply->type == GFX_IPC_RESP && reply->arg0 == WASMOS_ERR_NONE)
+        spaces_show(&g_ctx, reply->arg1, reply->arg2);
+}
+
+/* Every space request answers the pair or a refusal, which is logged; the
+ * change itself arrives as GFX_EVENT_SPACES. */
+static void on_space_reply(void* user, const wasmos_ipc_message_t* reply) {
+    const char* what = (const char*)user;
+    if (reply->type != GFX_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE)
+        printf("[workbench] space %s refused: %d\n", what, (int)reply->arg0);
+}
+
+static void space_request(ui_context_t* ctx, int32_t opcode, int32_t arg0,
+                          void (*on_reply)(void* user, const wasmos_ipc_message_t* reply),
+                          const char* what) {
+    if (wasmos_sys_intent_send(ui_loop(ctx),
+                               ctx->gfx_endpoint,
+                               ctx->event_endpoint,
+                               opcode,
+                               arg0,
+                               0,
+                               0,
+                               0,
+                               on_reply,
+                               (void*)what,
+                               NULL) != 0)
+        printf("[workbench] space %s not sent\n", what);
+}
+
+/* A new space is gone to at once: it is what the user asked for. */
+static void on_space_created(void* user, const wasmos_ipc_message_t* reply) {
+    if (reply->type != GFX_IPC_RESP || reply->arg0 != WASMOS_ERR_NONE) {
+        on_space_reply(user, reply);
+        return;
+    }
+    space_request(&g_ctx, GFX_IPC_SPACE_SWITCH, reply->arg1, on_space_reply, "switch");
+}
+
+static void on_space_new(ui_context_t* ctx, int32_t id, void* user) {
+    (void)id;
+    (void)user;
+    space_request(ctx, GFX_IPC_SPACE_CREATE, 0, on_space_created, "create");
+}
+
+static void on_space_remove(ui_context_t* ctx, int32_t id, void* user) {
+    (void)id;
+    (void)user;
+    space_request(ctx, GFX_IPC_SPACE_REMOVE, g_space_active, on_space_reply, "remove");
 }
 
 /* ---- helpers ---- */
@@ -1518,7 +1599,15 @@ static void workbench_on_ready(ui_context_t* ctx, int32_t status, void* user) {
             g_title_borrow_id = -1;
         }
     }
-    (void)ctx;
+    /* The bar is on every space and keeps its strip at the top: maximized and
+     * fullscreen-with-bar windows fill the area below it. Both take the
+     * system.control the workbench holds. */
+    (void)ui_window_set_flags(ctx,
+                              GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_NO_CHROME |
+                                  GFX_WINDOW_FLAG_NO_TASK_LIST | GFX_WINDOW_FLAG_ALL_SPACES |
+                                  GFX_WINDOW_FLAG_RESERVE_TOP);
+    ui_window_on_spaces(ctx, on_spaces_event, NULL);
+    space_request(ctx, GFX_IPC_SPACE_INFO, 0, on_space_info, "info");
     refresh_app_list();
     update_clock();
     applications_rescan();
@@ -1592,6 +1681,31 @@ int main(int argc, char** argv) {
     }
     ui_component_set_text(&g_ctx, g_windows_mi_id, "Windows");
     ui_component_append_child(&g_ctx, g_ctx.root_id, g_windows_mi_id);
+
+    /* "Space <n>/<count>": the active space, and making and removing them. */
+    g_spaces_mi_id = ui_component_create_menu_item(&g_ctx);
+    ui_component_t* spaces_mi = ui_component_by_id(&g_ctx, g_spaces_mi_id);
+    if (spaces_mi) {
+        spaces_mi->bg_color = 0xFF1A2233u;
+        spaces_mi->fg_color = 0xFFDDE8F0u;
+        spaces_mi->padding_px = 10;
+        spaces_mi->preferred_h = 110;
+    }
+    ui_component_set_text(&g_ctx, g_spaces_mi_id, "Space 1/1");
+    ui_component_append_child(&g_ctx, g_ctx.root_id, g_spaces_mi_id);
+    const int32_t space_new_id = ui_menu_item_add_item(&g_ctx, g_spaces_mi_id, "New space");
+    ui_component_t* space_new_mi = ui_component_by_id(&g_ctx, space_new_id);
+    if (space_new_mi) {
+        space_new_mi->clickable = 1;
+        space_new_mi->on_click = on_space_new;
+    }
+    const int32_t space_remove_id =
+        ui_menu_item_add_item(&g_ctx, g_spaces_mi_id, "Remove this space");
+    ui_component_t* space_remove_mi = ui_component_by_id(&g_ctx, space_remove_id);
+    if (space_remove_mi) {
+        space_remove_mi->clickable = 1;
+        space_remove_mi->on_click = on_space_remove;
+    }
 
     int32_t refresh_ctr = 0;
     int32_t clock_ctr = 0;

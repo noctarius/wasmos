@@ -1,0 +1,25 @@
+version = 1
+
+[package]
+name = "spaces-unprivileged"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# Link-time memory in bytes (docs/toolchain.md). One small window's surfaces are
+# mapped above live data.
+[link]
+initial_memory = 16777216
+max_memory = 67108864
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "dma.buffer"
+flags = 0

@@ -394,6 +394,12 @@ static void desktop_on_ready(ui_context_t* ctx, int32_t status, void* user) {
     ui_component_t* c = ui_component_by_id(ctx, g_canvas);
     if (c)
         c->preferred_h = ctx->height;
+    /* The one desktop lies under every space (docs/architecture/20-graphics-
+     * framebuffer-and-compositor.md, "Spaces"); ALL_SPACES takes the
+     * system.control the workbench holds. */
+    (void)ui_window_set_flags(ctx,
+                              GFX_WINDOW_FLAG_BOTTOM | GFX_WINDOW_FLAG_NO_CHROME |
+                                  GFX_WINDOW_FLAG_NO_TASK_LIST | GFX_WINDOW_FLAG_ALL_SPACES);
     ui_mark_dirty(ctx);
     printf("[workbench] desktop %dx%d\n", (int)ctx->width, (int)ctx->height);
 }

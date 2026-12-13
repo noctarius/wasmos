@@ -1,0 +1,8 @@
+config WASMOS_PROBE_SPACES
+    bool "spaces"
+    default y
+    # libui windows: waits for the font service.
+    depends on WASMOS_SVC_FONTSVC
+    help
+      The compositor's spaces and fullscreen flags, switched with
+      Ctrl+Left/Right and clicked through (tests/test_spaces.py).

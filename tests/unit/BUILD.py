@@ -956,6 +956,15 @@ def build(b):
         steps.append(
             zig_test(
                 b,
+                "gfx-spaces",
+                {"spaces": ROOT / "src/services/gfx_compositor/spaces.zig"},
+                unit / "test_gfx_spaces.zig",
+                deps=["spaces"],
+            )
+        )
+        steps.append(
+            zig_test(
+                b,
                 "terminal-grid",
                 {"grid": ROOT / "src/utils/terminal/grid.zig"},
                 unit / "test_terminal_grid.zig",

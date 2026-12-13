@@ -42,7 +42,7 @@ It defines repository workflow and documentation/update conventions.
 - **WebAssembly first.** Apps, services, even device drivers, written in C, Zig, Rust, Go or AssemblyScript and compiled to native code by the WARP JIT.
 - **Two architectures, one OS.** The same system boots on `x86_64` and `aarch64`, and runs natively on Apple Silicon through Hypervisor.framework.
 - **It heals itself.** Kill a driver or a service and the supervisor brings it back while the system keeps running.
-- **A real desktop.** Windows, a menu bar, TrueType fonts, a widget toolkit and a graphical terminal for the shell.
+- **A real desktop.** Windows, a menu bar, TrueType fonts, a widget toolkit and a graphical terminal for the shell, with macOS-style Spaces: switch with Ctrl+Left/Right, and fullscreen apps get a space of their own.
 - **It's online.** TCP/IP, DNS and verified TLS, enough for `curl` to fetch a page over HTTPS.
 - **It makes noise.** An audio service mixes every app's stream onto the sound card; a media player and `play` play WAV, Ogg Vorbis, MP3 and FLAC files and General MIDI songs, synthesized by a midi service from a SoundFont.
 - **It runs Doom**, with its music played the way a Sound Blaster played it: on an emulated OPL3.

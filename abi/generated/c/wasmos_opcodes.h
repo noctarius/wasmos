@@ -1139,6 +1139,42 @@ enum {
      * ask (the file chooser) before it asks.
      */
     GFX_IPC_ALLOW_TRANSIENT = 0x217,
+    /* Reply which space is active and how many there are: arg1 = the
+     * active space's position (0-based), arg2 = the number of spaces.
+     * arg0..arg3 reserved (0). Anyone may ask. A position and a count are
+     * a fixed pair, so they travel as bare words; a description of each
+     * space (what it shows) would grow with the list and belongs in a
+     * transfer buffer of the caller's, under an opcode of its own.
+     * Spaces are positions in one ordered list
+     * (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+     * "Spaces"); a position names a space only until the list changes,
+     * which GFX_EVENT_SPACES announces.
+     */
+    GFX_IPC_SPACE_INFO = 0x218,
+    /* Append an empty plain space after the last one; the active space
+     * stays. arg0..arg3 reserved (0). Reply arg1 = the new space's
+     * position, arg2 = the number of spaces. The caller must hold
+     * system.control (GFX.PERMISSION): spaces arrange the whole screen,
+     * which is the shell's to do.
+     */
+    GFX_IPC_SPACE_CREATE = 0x219,
+    /* Remove the plain space at position arg0; its windows move to the
+     * space before it (to the one after it when it is the first), which
+     * becomes active if the removed one was. arg1..arg3 reserved (0).
+     * Reply arg1 = the active position, arg2 = the number of spaces.
+     * Refused GFX.INVALID for a position past the end, the only plain
+     * space, or a fullscreen space (which ends with its window's
+     * fullscreen flag); GFX.PERMISSION without system.control.
+     */
+    GFX_IPC_SPACE_REMOVE = 0x21A,
+    /* Make the space at position arg0 active: only its windows and the
+     * windows on every space are shown and hit, and the topmost of its
+     * windows that may take the focus takes it. arg1..arg3 reserved (0).
+     * Reply arg1 = the active position, arg2 = the number of spaces.
+     * Refused GFX.INVALID past the end, GFX.BUSY while a system-modal
+     * window is up, GFX.PERMISSION without system.control.
+     */
+    GFX_IPC_SPACE_SWITCH = 0x21B,
     GFX_IPC_RESP = 0x280,
     GFX_IPC_ERROR = 0x2FF,
 };
@@ -2144,6 +2180,10 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x212: return "GFX_IPC_DETACH_SURFACE";
         case 0x213: return "GFX_IPC_SET_WINDOW_PARENT";
         case 0x217: return "GFX_IPC_ALLOW_TRANSIENT";
+        case 0x218: return "GFX_IPC_SPACE_INFO";
+        case 0x219: return "GFX_IPC_SPACE_CREATE";
+        case 0x21A: return "GFX_IPC_SPACE_REMOVE";
+        case 0x21B: return "GFX_IPC_SPACE_SWITCH";
         case 0x280: return "GFX_IPC_RESP";
         case 0x2FF: return "GFX_IPC_ERROR";
         default: return "UNKNOWN";

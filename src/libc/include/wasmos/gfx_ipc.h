@@ -80,6 +80,15 @@ enum {
  *   arg2=borrow_id arg3=max_len; the CLIENT owns the transfer buffer and lends it WRITE
  *                           reply arg1=actual_len (0 if no title set).
  *                           If buffer_id==0 only the length is returned.
+ * - GFX_IPC_SPACE_INFO:     arg0..arg3 reserved
+ *                           reply: arg1=active space position arg2=space count
+ * - GFX_IPC_SPACE_CREATE:   arg0..arg3 reserved; appends a plain space
+ *                           reply: arg1=new space position arg2=space count
+ * - GFX_IPC_SPACE_REMOVE:   arg0=position of a plain space
+ *                           reply: arg1=active space position arg2=space count
+ * - GFX_IPC_SPACE_SWITCH:   arg0=position
+ *                           reply: arg1=active space position arg2=space count
+ *                           CREATE, REMOVE and SWITCH require system.control.
  * Window create/resize dimensions are logical content dimensions. Compositor
  * chrome, when enabled, is added outside that content rect.
  */
@@ -117,6 +126,30 @@ enum {
  *                     it without raising it, and its first frame does not
  *                     take the focus. Refused GFX.INVALID together with
  *                     TOPMOST or SYSTEM_MODAL.
+ *   ALL_SPACES        shown on every space instead of the one it opened in
+ *                     (the shell's bar and desktop), except a fullscreen
+ *                     space without the bar. Requires system.control
+ *                     (GFX.PERMISSION otherwise).
+ *   RESERVE_TOP       the window's outer extent, from the top of the screen
+ *                     to its bottom edge, is a strip kept for it: a maximized
+ *                     window and a FULLSCREEN_WITH_BAR one fill the area
+ *                     below the lowest such edge (the shell's bar). Requires
+ *                     system.control.
+ *   FULLSCREEN        the window gets a space of its own, inserted after the
+ *   FULLSCREEN_WITH_BAR  space it was on and made active: without chrome,
+ *                     filling the display (FULLSCREEN, nothing else shown)
+ *                     or the area below the RESERVE_TOP strip, with the
+ *                     ALL_SPACES windows still shown (FULLSCREEN_WITH_BAR).
+ *                     It follows display mode changes. Clearing the flag
+ *                     removes the space and gives the window back its space,
+ *                     position and size; the windows opened meanwhile on the
+ *                     fullscreen space go along. Switching from one variant
+ *                     to the other keeps the space. Refused GFX.INVALID
+ *                     together with each other, TOPMOST, BOTTOM,
+ *                     SYSTEM_MODAL or ALL_SPACES.
+ *   GRAB_SPACE_KEYS   while the window has the focus, Ctrl+Left/Ctrl+Right
+ *                     reach it as keys instead of switching spaces (a game
+ *                     that fires with Ctrl).
  * Windows of one layer (TOPMOST, BOTTOM) stack among themselves by window
  * id, the newest above. */
 #define GFX_WINDOW_FLAG_TOPMOST (1u << 0)
@@ -128,6 +161,11 @@ enum {
 #define GFX_WINDOW_FLAG_NO_TASK_LIST (1u << 6) /* exclude from GFX_IPC_LIST_WINDOWS */
 #define GFX_WINDOW_FLAG_SYSTEM_MODAL (1u << 7)
 #define GFX_WINDOW_FLAG_BOTTOM (1u << 8)
+#define GFX_WINDOW_FLAG_ALL_SPACES (1u << 9)
+#define GFX_WINDOW_FLAG_RESERVE_TOP (1u << 10)
+#define GFX_WINDOW_FLAG_FULLSCREEN (1u << 11)
+#define GFX_WINDOW_FLAG_FULLSCREEN_WITH_BAR (1u << 12)
+#define GFX_WINDOW_FLAG_GRAB_SPACE_KEYS (1u << 13)
 
 /* Axis-aligned rectangle in whole pixels: (x, y) is the top-left corner and
  * w/h are extents, so the covered range is [x, x+w) x [y, y+h). Signed, because
@@ -170,7 +208,12 @@ enum {
      * the content-local coordinates of the pointer and notches is the signed
      * wheel travel, positive rotated away from the user (scroll up). Sent to
      * the window whose content is under the pointer. */
-    GFX_EVENT_WHEEL = 8
+    GFX_EVENT_WHEEL = 8,
+    /* arg2=active space position, arg3=space count. Sent, after the change,
+     * for each GFX_WINDOW_FLAG_ALL_SPACES window (the shell's), to its owner
+     * and naming it, whenever the active space or the space list changes; nobody else
+     * hears it, and GFX_IPC_SPACE_INFO answers the same pair on request. */
+    GFX_EVENT_SPACES = 9
 };
 
 /* Which button a GFX_EVENT_POINTER_GESTURE is about; 0 is reserved for "no

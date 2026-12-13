@@ -43,7 +43,9 @@ void wasmos_sys_ipc_recv_loop_native(wasmos_driver_api_t* api, uint32_t receiver
  * in wasmos_sys_native_event_loop_t. INTENT_MAX bounds the replies outstanding
  * at once, HANDLER_MAX the distinct message types with a handler; HANDLER_MAX
  * is larger than the WASM variant's because native drivers multiplex more
- * protocols on one endpoint. */
+ * protocols on one endpoint.
+ * TODO(#600): both are fixed: a 25th handler type or a 17th outstanding
+ * request is refused, and a service registering per opcode cannot start. */
 #define WASMOS_SYS_NATIVE_INTENT_MAX 16u
 #define WASMOS_SYS_NATIVE_HANDLER_MAX 24u
 /* Sentinel for "no endpoint" in the unsigned native endpoint space, which has

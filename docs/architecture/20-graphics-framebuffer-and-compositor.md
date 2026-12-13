@@ -779,6 +779,8 @@ ND_BUFFER_BORROW_WRITE     = 0x2u
 // int   xfer_buffer_unborrow(borrow_id)  /  int xfer_buffer_release(buffer_id)
 // uint32_t xfer_buffer_borrowed_size(borrow_id)   -- what a mapped borrow holds
 // int   ipc_endpoint_has_cap(endpoint, cap)    -- 1/0: does its owner hold cap
+// int   xfer_buffer_lent_borrow(buffer_id, lender_endpoint, flags) -> borrow_id
+//                         -- this service's borrow, if the endpoint's process lent it
 
 // ABI versioning
 WASMOS_NATIVE_ABI_MAGIC   = 0x574E4150u  /* 'WNAP' */

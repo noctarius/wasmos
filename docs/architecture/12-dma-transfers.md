@@ -206,6 +206,15 @@ zeros (native ABI 17). A borrowed buffer is the client's, sized by the
 client, so a server reads only as far as that answer: a read past the mapping is
 a ring-0 fault, not a wrong value.
 
+A native service acting on a buffer a request names first asks whose it is:
+`xfer_buffer_lent_borrow(buffer_id, lender_endpoint, flags)` answers the id of
+its borrow on that buffer when the process owning `lender_endpoint` -- the
+request's source -- granted it with at least `flags`, and a packed
+`XFER_BUFFER.*` code otherwise (native ABI 19, the native form of the host
+call of that name on `xfer_buffer_check_lent`). It maps the buffer with that
+borrow id. Without the check, any client could name a buffer another client
+lent the service and have the service write into it on its behalf.
+
 An owner window's authority is the object's ownership in one ownership epoch:
 every transfer starts a new one, so a window mapped before ownership went away
 and came back is no longer authorized.

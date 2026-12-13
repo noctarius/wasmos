@@ -11,8 +11,8 @@ const GFX_IPC_GET_SURFACE_SPEC: i32 = 0x0210;
 const GFX_IPC_ATTACH_SURFACE: i32 = 0x0211;
 const GFX_IPC_DETACH_SURFACE: i32 = 0x0212;
 const GFX_IPC_PRESENT_WINDOW: i32 = 0x0205;
-const GFX_IPC_EVENTS_PENDING: i32 = 0x021C;
-const GFX_IPC_FETCH_EVENTS: i32 = 0x021D;
+const GFX_IPC_EVENTS_PENDING: i32 = 0x021c;
+const GFX_IPC_FETCH_EVENTS: i32 = 0x021d;
 const GFX_IPC_RESP: i32 = 0x0280;
 /* abi/opcodes.yaml, system band: the kernel's word that a peer ended. */
 const WASMOS_IPC_HANGUP: i32 = 0xff03;

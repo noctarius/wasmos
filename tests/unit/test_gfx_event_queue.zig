@@ -132,6 +132,29 @@ test "held events give their room back: the ring keeps taking new events" {
     try std.testing.expectEqual(@as(u32, 2), got[1].arg1);
 }
 
+test "held events are packed correctly when the ring has wrapped" {
+    // Queue(4) keeps 3 events; the fourth push overwrites the oldest and
+    // moves the head off slot 0, so the flush packs across the wrap.
+    var q: eq.Queue(4) = .{};
+    q.push(event(30, KEY, 0));
+    q.push(event(20, RESIZE, 1));
+    q.push(event(30, KEY, 2));
+    q.push(event(20, RESIZE, 3));
+    try std.testing.expect(q.head != 0);
+    var busy: Mailboxes = .{ .full = &.{20} };
+    const flushed = q.flush(&busy, Mailboxes.send);
+    try std.testing.expectEqual(@as(usize, 2), flushed.held);
+    try std.testing.expectEqual(@as(usize, 1), busy.n);
+    try std.testing.expectEqual(@as(u32, 2), busy.sent[0].arg1);
+
+    q.push(event(20, RESIZE, 4));
+    var drained: Mailboxes = .{};
+    _ = q.flush(&drained, Mailboxes.send);
+    try std.testing.expectEqual(@as(usize, 3), drained.n);
+    for (drained.sent[0..3], [_]u32{ 1, 3, 4 }) |e, want| try std.testing.expectEqual(want, e.arg1);
+    try std.testing.expect(q.isEmpty());
+}
+
 test "a full ring overwrites its oldest event" {
     var q: eq.Queue(4) = .{};
     q.push(event(10, KEY, 1));

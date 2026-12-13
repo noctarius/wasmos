@@ -7,7 +7,8 @@
 //! (tests/unit/test_gfx_event_queue.zig).
 //!
 //! Events for one endpoint are delivered in the order they were pushed. A
-//! full ring overwrites its oldest event.
+//! push into a full ring overwrites the oldest slot: its oldest event, or a
+//! slot dropIf emptied, which still counts until the head passes it.
 
 /// No endpoint: an empty slot.
 pub const ENDPOINT_NONE: u32 = 0xFFFF_FFFF;

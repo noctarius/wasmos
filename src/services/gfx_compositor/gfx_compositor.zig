@@ -1152,7 +1152,7 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
 // Push queued events to their owner endpoints as GFX_IPC_PUSH_EVENT:
 // arg0=the window the event is for, arg1=event_type, arg2/arg3 = the event's
 // two payload words (the window id again plus a packed payload for window
-// events, as before arg0 carried it; key_code plus flags for GFX_EVENT_KEY).
+// events; key_code plus flags for GFX_EVENT_KEY).
 // arg0 is what lets one endpoint own several windows: a client routes every
 // event by it, keys included.
 // Best-effort: a client whose mailbox stays full has its events held, in
@@ -1161,6 +1161,7 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
 // question's answer included (#596). An event any other send failure refuses
 // (its endpoint gone, above all) is dropped (#590).
 fn flush_events() void {
+    g_flush_yields_left = GFX_FLUSH_YIELDS;
     const flushed = g_events.flush({}, send_event);
     if (flushed.first_held_endpoint != g_events_held_for) {
         g_events_held_for = flushed.first_held_endpoint;
@@ -1168,8 +1169,15 @@ fn flush_events() void {
     }
 }
 
-/// One delivery attempt for flush_events: a full mailbox is retried a few
-/// times, yielding so its owner can drain it, before the event is held.
+/// Yields one flush may spend waiting for full mailboxes to drain, shared by
+/// every endpoint it finds full: a flush with several stuck clients costs no
+/// more than one with a single stuck client.
+const GFX_FLUSH_YIELDS: u32 = 8;
+var g_flush_yields_left: u32 = 0;
+
+/// One delivery attempt for flush_events: a full mailbox is retried, yielding
+/// so its owner can drain it, while the flush's yield budget lasts; then the
+/// event is held.
 fn send_event(_: void, ev: event_queue.Event) event_queue.SendResult {
     var m: c.nd_ipc_message_t = undefined;
     m.type = c.GFX_IPC_PUSH_EVENT;
@@ -1180,13 +1188,12 @@ fn send_event(_: void, ev: event_queue.Event) event_queue.SendResult {
     m.arg1 = ev.event_type;
     m.arg2 = ev.arg1;
     m.arg3 = ev.arg2;
-    var tries: u32 = 0;
     while (true) {
         const rc = api().ipc_send.?(ctxId(), ev.endpoint, &m);
         if (rc == 0) return .sent;
         if (rc != c.WASMOS_FULL) return .failed;
-        tries +%= 1;
-        if (tries > 8) return .full;
+        if (g_flush_yields_left == 0) return .full;
+        g_flush_yields_left -= 1;
         api().sched_yield.?();
     }
 }

@@ -72,6 +72,10 @@ var g_ui: libui.Context = undefined;
 var g_proc_ep: i32 = -1;
 var g_audio_ep: i32 = -1;
 var g_midi_ep: i32 = -1;
+/// A MIDI track is loaded and waits for the midi service's watch to bind:
+/// the audio and midi watches answer in either order, and the command line's
+/// files start once audio is known.
+var g_midi_waiting = false;
 var g_fc_ep: i32 = -1;
 var g_ready = false;
 
@@ -492,6 +496,7 @@ fn trackEnded() void {
 /// Close what plays and forget it; the stream's buffers go once its CLOSE is
 /// answered (the service reads the ring until then).
 fn teardown() void {
+    g_midi_waiting = false;
     g_play_gen +%= 1;
     g_load_gen +%= 1;
     loadRelease();
@@ -544,7 +549,11 @@ fn beginMidi() void {
     g_midi_pos_ms = 0;
     g_midi_len_ms = 0;
     _ = std.fmt.bufPrintSentinel(&g_format_text, "MIDI  {d} bytes", .{g_file.items.len}, 0) catch {};
-    if (g_midi_ep < 0) return playFailed("no midi service", status.WASMOS_NOENT);
+    if (g_midi_ep < 0) {
+        g_midi_waiting = true;
+        say("{s}: waiting for the midi service", .{trackName()});
+        return;
+    }
     // The song travels in a buffer this app owns, lent READ; the service
     // copies it before answering OPEN.
     g_song_bid = driver.bufferAcquire(g_file.items.len) orelse return playFailed("no buffer", status.WASMOS_NOMEM);
@@ -922,6 +931,10 @@ fn onMidi(user: ?*anyopaque, watch: *anyopaque, endpoint: i32) callconv(.c) void
     _ = user;
     _ = watch;
     g_midi_ep = endpoint;
+    if (g_midi_waiting) {
+        g_midi_waiting = false;
+        beginMidi();
+    }
 }
 
 fn onChooser(user: ?*anyopaque, watch: *anyopaque, endpoint: i32) callconv(.c) void {

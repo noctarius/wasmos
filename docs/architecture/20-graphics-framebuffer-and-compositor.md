@@ -474,13 +474,13 @@ an app like any other.
   folders, then files, each by name (letters folded), names starting with `.`
   left out. Computer, User files and folders are drawn with the workbench's
   own full-color SVG icons (`src/services/workbench/desktop_icons/`, embedded
-  with `#embed` and registered with the window when it opens; one nanosvg
-  refuses falls back to its Lucide glyph). A folder opens in the explorer; a package (`*.wap`) is named and
-  drawn as its app manifest says and is started as a menu click is (the
-  user's own action, through `launch_path`); another file opens nothing yet
-  (#527). A click selects, a double click or Enter opens, the arrow keys move
-  the selection, drawn as a rounded box; an empty part of the desktop clears
-  it. Logged as
+  with `#embed` and registered with the window when it opens; an icon that
+  does not register keeps its Lucide glyph). A folder opens in the explorer;
+  a package (`*.wap`) is named and drawn as its app manifest says and is
+  started as a menu click is (the user's own action, through `launch_path`);
+  another file opens nothing yet (#527). A click selects, a double click or
+  Enter opens, the arrow keys move the selection, drawn as a rounded box; an
+  empty part of the desktop clears it. Logged as
   `[workbench] desktop: <n> items` when what it shows changes and
   `[workbench] desktop open <name>`.
 - **Listing the desktop directory** is part of the scan below: while the

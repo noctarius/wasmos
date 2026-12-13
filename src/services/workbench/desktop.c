@@ -40,8 +40,8 @@
 #define COLOR_LABEL 0xFFEEF2F6u
 
 /* The desktop's own icons, full-color SVGs (desktop_icons/), registered with
- * the window when it opens. An icon nanosvg refuses is drawn as its Lucide
- * fallback instead (item_icons_register). */
+ * the window when it opens. An icon that does not register is drawn as its
+ * Lucide fallback instead (item_icons_register). */
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
 static const uint8_t k_svg_computer[] = {

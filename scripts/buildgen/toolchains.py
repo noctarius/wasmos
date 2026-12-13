@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -252,6 +253,13 @@ def discover(overrides: dict[str, str], srcdir: Path) -> dict[str, str]:
         raise SystemExit(
             "buildgen: AppleClang cannot build UEFI targets. Install LLVM clang "
             "and pass --clang=/path/to/llvm/bin/clang."
+        )
+    # C23 #embed (the workbench embeds its desktop icons) needs clang 19.
+    major = re.search(r"clang version (\d+)", version)
+    if major and int(major.group(1)) < 19:
+        raise SystemExit(
+            f"buildgen: {clang} is clang {major.group(1)}; the tree needs LLVM "
+            "clang 19 or newer (pass --clang=/path/to/llvm/bin/clang)."
         )
     bindir = str(Path(clang).parent)
     hints = [bindir] + LLVM_HINTS

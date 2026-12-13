@@ -39,8 +39,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld llvm ninja-build python3-pip curl xz-utils
+            ninja-build python3-pip curl xz-utils
           python3 -m pip install --user kconfiglib
+
+      - name: Install LLVM 20
+        # configure requires clang 19 or newer (C23 #embed, which the
+        # workbench's desktop icons use); Ubuntu's default is 18. The same
+        # LLVM as the build jobs below.
+        run: |
+          .github/scripts/install-llvm.sh 20
+          echo "/usr/lib/llvm-20/bin" >> "$GITHUB_PATH"
 
       - name: Install Zig
         run: |

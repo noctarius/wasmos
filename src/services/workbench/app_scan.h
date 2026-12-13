@@ -1,8 +1,8 @@
 #ifndef WORKBENCH_APP_SCAN_H
 #define WORKBENCH_APP_SCAN_H
 
-/* app_scan.h - fills an app catalog from the packages in a search path,
- * asynchronously, on an event loop.
+/* app_scan.h - fills an app catalog from the packages in a search path, and
+ * lists the desktop directory, asynchronously, on an event loop.
  *
  * The search path is a ':'-separated list of directories (APP_PATH). For each
  * directory the scan moves this process's working directory there and lists
@@ -13,6 +13,13 @@
  * moves the working directory back to the VFS root, which the apps this
  * process starts inherit. docs/architecture/18-filesystem-stack.md is the
  * protocol.
+ *
+ * The desktop directory is listed the same way, after the search path, when
+ * the scan is asked for it: every entry whose name does not start with '.',
+ * each marked a directory or not, and the `*.wap` files among them read like
+ * the search path's into a catalog of their own. One scan does both because
+ * both move the one working directory this process has. A desktop directory
+ * that is not there is an empty listing (`found` 0), not a failure.
  *
  * One request is in flight at a time, as an intent on `loop`, from
  * `reply_endpoint`. The scan owns one transfer buffer, lent fs-manager
@@ -28,23 +35,56 @@
 #include "app_catalog.h"
 #include "wasmos/libsys.h"
 
-/* Called once per scan with the catalog it built (sorted; the callee takes it
- * over and must app_catalog_clear it) and WASMOS_ERR_NONE, or with an empty
- * catalog and the code that ended the scan. */
-typedef void (*app_scan_done_fn)(void* user, app_catalog_t* catalog, int32_t status);
+/* What a scan reads: one or both. */
+#define APP_SCAN_APPS 1u    /* the packages of the search path */
+#define APP_SCAN_DESKTOP 2u /* the entries of the desktop directory */
+
+/* One entry of the desktop directory. */
+typedef struct {
+    char* name;
+    uint8_t is_dir;
+} desktop_entry_t;
+
+/* The desktop directory as one scan found it, in listing order. */
+typedef struct {
+    desktop_entry_t* items;
+    uint32_t count, capacity;
+    /* The launchers of its `*.wap` entries, each with the package's path
+     * (sorted, as the search path's). */
+    app_catalog_t packages;
+    int32_t found; /* the directory is there */
+} desktop_listing_t;
+
+/* Free every entry and package; the listing is empty and reusable. */
+void desktop_listing_clear(desktop_listing_t* listing);
+
+/* What a scan built: `what` is the APP_SCAN_* it was asked for; a part it was
+ * not asked for is empty. */
+typedef struct {
+    uint32_t what;
+    app_catalog_t catalog;     /* APP_SCAN_APPS: the search path's launchers, sorted */
+    desktop_listing_t desktop; /* APP_SCAN_DESKTOP */
+} app_scan_result_t;
+
+/* Called once per scan with what it built and WASMOS_ERR_NONE, or with empty
+ * parts and the code that ended the scan. The callee takes both parts over
+ * and must app_catalog_clear / desktop_listing_clear them. */
+typedef void (*app_scan_done_fn)(void* user, app_scan_result_t* result, int32_t status);
 
 typedef struct app_scan app_scan_t;
 
 /* A new scan record, not started; NULL when memory is short. */
 app_scan_t* app_scan_create(void);
 
-/* Start scanning `app_path` (copied). WASMOS_ERR_NONE when the scan has begun:
+/* Start a scan of `what` (APP_SCAN_*): the search path `app_path` and the
+ * absolute directory `desktop_dir` (each copied; either may be NULL when
+ * `what` does not ask for it). WASMOS_ERR_NONE when the scan has begun:
  * `done` reports its outcome, possibly before this returns. Otherwise `done`
  * is not called and the code says why: WASMOS_AGAIN while a scan is in flight,
  * WASMOS_INVAL for bad arguments, or the transfer buffer's acquire/borrow code. */
 int32_t app_scan_start(app_scan_t* scan, wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
-                       int32_t fs_endpoint, const char* app_path, app_scan_done_fn done,
-                       void* user);
+                       int32_t fs_endpoint, uint32_t what, const char* app_path,
+                       const char* desktop_dir, app_scan_done_fn done, void* user);
 
 /* Whether a scan is in flight. */
 int app_scan_busy(const app_scan_t* scan);

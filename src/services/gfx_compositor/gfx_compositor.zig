@@ -152,6 +152,7 @@ const GFX_WINDOW_FLAG_NO_ACTIVATE: u32 = 1 << 4;
 const GFX_WINDOW_FLAG_NO_CONTENT: u32 = 1 << 5;
 const GFX_WINDOW_FLAG_NO_TASK_LIST: u32 = 1 << 6;
 const GFX_WINDOW_FLAG_SYSTEM_MODAL: u32 = 1 << 7;
+const GFX_WINDOW_FLAG_BOTTOM: u32 = 1 << 8;
 // Backdrop under a system-modal window: the scene below it, box-blurred
 // (BLUR_RADIUS pixels, BLUR_PASSES times, which approaches a Gaussian) and
 // darkened to BACKDROP_SHADE/256 of its brightness.
@@ -164,6 +165,9 @@ const BLUR_LINE_MAX: usize = 8192;
 // normally stacked window, which are numbered upward from 1 as they are raised.
 // One below u32 max, leaving headroom above it.
 const GFX_WINDOW_Z_SYSTEM: u32 = 0xFFFF_FFFE;
+// Z value assigned to a GFX_WINDOW_FLAG_BOTTOM window: below every normally
+// stacked window, whose numbers start at 1 and skip 0 when they wrap.
+const GFX_WINDOW_Z_DESKTOP: u32 = 0;
 // Page granularity of the buffer allocator: a surface is rounded
 // up to a whole number of these.
 const PAGE_SIZE: u64 = 4096;
@@ -1165,7 +1169,8 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
 // arg0 is what lets one endpoint own several windows: a client routes every
 // event by it, keys included.
 // Best-effort: a full client mailbox stops the flush and the remaining events
-// stay queued for the next one rather than being dropped.
+// stay queued for the next one rather than being dropped; an event any other
+// send failure refuses (its endpoint gone, above all) is dropped.
 fn flush_events() void {
     while (g_event_head != g_event_tail) {
         const ev = g_events[g_event_head];
@@ -1183,7 +1188,14 @@ fn flush_events() void {
         m.arg2 = ev.arg1;
         m.arg3 = ev.arg2;
         var tries: u32 = 0;
-        while (api().ipc_send.?(ctxId(), ev.endpoint, &m) != 0) {
+        while (true) {
+            const rc = api().ipc_send.?(ctxId(), ev.endpoint, &m);
+            if (rc == 0) break;
+            // Only a full mailbox is worth waiting for. Any other failure is
+            // final -- an endpoint that is gone (IPC_ERR_NOENT, its process
+            // ended) never takes the event -- and keeping the event at the
+            // head would hold up every client's events behind it (#590).
+            if (rc != c.WASMOS_FULL) break;
             tries +%= 1;
             if (tries > 8) return; // mailbox full; keep queued, retry next flush
             api().sched_yield.?();
@@ -1332,7 +1344,6 @@ fn window_topmost_at(x: i32, y: i32) ?usize {
         return m;
     }
     var best: ?usize = null;
-    var best_z: u32 = 0;
     var i: usize = 0;
     while (i < g_windows.len) : (i += 1) {
         if (!g_windows[i].in_use) continue;
@@ -1341,15 +1352,25 @@ fn window_topmost_at(x: i32, y: i32) ?usize {
         const wx2 = win.x + window_outer_width(win);
         const wy2 = win.y + window_outer_height(win);
         if (x < win.x or y < win.y or x >= wx2 or y >= wy2) continue;
-        if (best == null or win.z >= best_z) {
+        if (best == null or stacks_above(win, g_windows[best.?])) {
             best = i;
-            best_z = win.z;
         }
     }
     return best;
 }
 
+/// Whether `a` is drawn over `b`: the higher z, and between windows of one
+/// z -- the windows of a layer (TOPMOST, BOTTOM) share theirs -- the newer
+/// window id. Painting and hit-testing both order by it.
+fn stacks_above(a: window_slot_t, b: window_slot_t) bool {
+    if (a.z != b.z) return a.z > b.z;
+    return a.window_id > b.window_id;
+}
+
+/// Give a window the next z above every other. A window of a layer (TOPMOST,
+/// BOTTOM) keeps its layer's z.
 fn raise_one(window_idx: usize) void {
+    if (window_is_topmost(g_windows[window_idx]) or window_is_bottom(g_windows[window_idx])) return;
     g_next_z +%= 1;
     if (g_next_z == 0) g_next_z = 1;
     g_windows[window_idx].z = g_next_z;
@@ -1476,6 +1497,10 @@ fn clamp(v: i32, lo: i32, hi: i32) i32 {
 
 fn window_is_topmost(win: window_slot_t) bool {
     return (win.flags & GFX_WINDOW_FLAG_TOPMOST) != 0;
+}
+
+fn window_is_bottom(win: window_slot_t) bool {
+    return (win.flags & GFX_WINDOW_FLAG_BOTTOM) != 0;
 }
 
 fn window_has_no_chrome(win: window_slot_t) bool {
@@ -1965,9 +1990,14 @@ fn reply_with_status(msg: *const c.nd_ipc_message_t, status: i32, arg1: u32, arg
     // Retry hard: a dropped reply leaves the client blocked forever.  The client
     // is blocked receiving on its endpoint, so the endpoint is empty and the
     // send normally succeeds on the first try; the loop only covers a transient
-    // IPC_ERR_FULL burst, and gives up after the guard below.
+    // IPC_ERR_FULL burst, and gives up after the guard below. Any other failure
+    // is final: an endpoint that is gone (its process ended with the request in
+    // flight) never takes the reply, and retrying would stall the compositor
+    // for every client (#590).
     var tries: u32 = 0;
-    while (api().ipc_send.?(ctxId(), msg.source, &resp) != 0) {
+    while (true) {
+        const rc = api().ipc_send.?(ctxId(), msg.source, &resp);
+        if (rc != c.WASMOS_FULL) break; // sent (0), or never will be
         tries +%= 1;
         if (GFX_TRACE and tries == 64) {
             logMsg("[gfx-t] reply_with_status: 64 retries — may hang\n");
@@ -2740,7 +2770,7 @@ fn paint_scene(region: c.gfx_rect_t, skip_id: u32) void {
     while (a < count) : (a += 1) {
         var b: usize = a + 1;
         while (b < count) : (b += 1) {
-            if (g_windows[order[b]].z < g_windows[order[a]].z) {
+            if (stacks_above(g_windows[order[a]], g_windows[order[b]])) {
                 const t = order[a];
                 order[a] = order[b];
                 order[b] = t;
@@ -3368,8 +3398,10 @@ fn handle_present_window(msg: *const c.nd_ipc_message_t) void {
     }
     // Only auto-focus on first present (no prior buffer).  Subsequent presents
     // from dirty render cycles must not steal focus from an open popup window.
+    // A BOTTOM window (the desktop) is focused only by a click or on request:
+    // one coming up must not take the focus from the windows above it.
     if (was_no_buffer and !window_is_invisible(g_windows[window_idx]) and
-        !window_does_not_activate(g_windows[window_idx]))
+        !window_does_not_activate(g_windows[window_idx]) and !window_is_bottom(g_windows[window_idx]))
     {
         focus_window(window_idx);
     }
@@ -3550,6 +3582,12 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
         return;
     }
+    // The bottom layer is the opposite of the top one, and a system-modal
+    // window is raised above everything.
+    if ((flags & GFX_WINDOW_FLAG_BOTTOM) != 0 and (flags & (GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_SYSTEM_MODAL)) != 0) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    }
     if ((flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) != 0 and (g_windows[slot_idx].flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) == 0) {
         // Taking every input and blanking the screen is the system's to do:
         // only a holder of system.control may, and one window at a time.
@@ -3584,7 +3622,10 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
     }
     if (window_is_topmost(g_windows[slot_idx])) {
         g_windows[slot_idx].z = GFX_WINDOW_Z_SYSTEM;
-    } else if (g_windows[slot_idx].z == GFX_WINDOW_Z_SYSTEM) {
+    } else if (window_is_bottom(g_windows[slot_idx])) {
+        g_windows[slot_idx].z = GFX_WINDOW_Z_DESKTOP;
+    } else if (g_windows[slot_idx].z == GFX_WINDOW_Z_SYSTEM or g_windows[slot_idx].z == GFX_WINDOW_Z_DESKTOP) {
+        // Out of a layer: stacked like a window just raised.
         raise_window(slot_idx);
     }
     if ((flags & GFX_WINDOW_FLAG_INVISIBLE) != 0 and g_focused_window_id == window_id) {

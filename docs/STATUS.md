@@ -1006,6 +1006,21 @@ linked feature documents for rationale and rollout plans.
   `tests/test_workbench_launch_confirm.py` (`examples/c/launch_request`).
   TODO: the question window opens where the compositor places a new window,
   not centred on the display.
+- Desktop (#526): the compositor's bottom layer (`GFX_WINDOW_FLAG_BOTTOM`,
+  bit 8: z 0, never raised, its first frame takes no focus, refused with
+  `TOPMOST`/`SYSTEM_MODAL`; layer windows stack by window id, newest above, in
+  painting and hit-testing alike) and the workbench's desktop on it (a third
+  window on its loop, `ui_app_open_desktop`): Computer, User files, then
+  `/user/desktop` (folders, files; the user volume ships the folder), listed
+  by the workbench's scan (`APP_SCAN_DESKTOP`), opened with a double click or
+  Enter. libui canvases hear pointer gestures
+  (`ui_component_set_canvas_pointer`). Tests: `tests/test_desktop.py`
+  (`examples/c/desktop_layer`), the desktop cases of
+  `tests/unit/test_workbench_scan.c`. A file other than a package opens
+  nothing until #527; the desktop keeps its size across a display mode
+  change (#594); no context menu, rename, delete or drag (#591, #592), no
+  trash (#593). The compositor drops an event or a reply whose endpoint is
+  gone instead of retrying it, which held up every client's input (#590).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

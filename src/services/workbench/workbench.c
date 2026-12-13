@@ -71,6 +71,8 @@
 #include "wasmos_cap_names.h"
 #include "app_catalog.h"
 #include "app_scan.h"
+#include "desktop.h"
+#include "icon_cache.h"
 #include "pkg_probe.h"
 
 #define MENU_REFRESH_TICKS 200
@@ -568,13 +570,16 @@ static void refresh_build(void) {
  * scopes-and-inheritance.md: sysinit.rc exports it into the kenv store). */
 #define DEFAULT_APP_PATH "/boot/apps:/boot/system/utils"
 /* A scan whose request goes unanswered this long (scheduler ticks) is given
- * up: the filesystem stopped answering. */
+ * up: the filesystem stopped answering. A start the process manager has not
+ * answered for this long no longer holds a scan back either (scan_may_start):
+ * its answer may never come, and the count of starts out cannot drop then. */
 #define SCAN_STALL_TICKS 3000
 /* The longest entry name LAUNCH takes, NUL included; LIST leaves out longer. */
 #define WORKBENCH_NAME_MAX 128
 /* The longest package path a LAUNCH by path takes, NUL included. */
 #define WORKBENCH_PATH_MAX (SPAWN_WATCH_PATH_MAX + 1)
-/* How long after a failed first scan the next one starts (scheduler ticks). */
+/* How long after a failed first scan, or a scan that could not start, the
+ * next one starts (scheduler ticks). */
 #define SCAN_RETRY_TICKS 1000
 
 static int32_t g_proc_endpoint = -1;
@@ -587,55 +592,20 @@ static app_catalog_t g_pending;
 static int32_t g_pending_ready = 0;
 static int32_t g_applications_was_open = 0;
 static int32_t g_scan_started_at = 0; /* scheduler tick the latest scan started at */
+/* A scan of the search path was asked for and has not started yet. */
+static int g_apps_rescan = 0;
+/* Starts sent to the process manager and not answered yet, and the tick the
+ * latest was sent at. */
+static int32_t g_launches_out = 0;
+static int32_t g_launch_sent_at = 0;
+/* The tick a scan last could not start at (app_scan_start refused it), 0 for
+ * none: the next attempt waits SCAN_RETRY_TICKS. */
+static int32_t g_scan_refused_at = 0;
 /* The first scan has finished: before it the catalog says nothing yet. */
 static int32_t g_catalog_known = 0;
 
-/* A registered vector icon, by the package and bytes it came from: a rescan
- * finds its icons again instead of registering them anew (a window's icons are
- * never unregistered). */
-typedef struct {
-    char* path;
-    uint32_t size;
-    uint32_t hash;
-    uint32_t icon;
-} app_icon_t;
-static app_icon_t* g_icons = NULL;
-static uint32_t g_icon_count = 0, g_icon_cap = 0;
-
-static uint32_t fnv1a(const uint8_t* p, uint32_t n) {
-    uint32_t h = 2166136261u;
-    for (uint32_t i = 0; i < n; ++i)
-        h = (h ^ p[i]) * 16777619u;
-    return h;
-}
-
-/* The icon value to draw for `e`: its SVG registered once per package and
- * bytes, else the generic app icon. */
-static uint32_t entry_icon(const app_entry_t* e) {
-    if (!e->icon || e->icon_format != WASMOS_APP_ASSET_FORMAT_SVG)
-        return UI_ICON_APP_WINDOW;
-    const uint32_t hash = fnv1a(e->icon, e->icon_size);
-    for (uint32_t i = 0; i < g_icon_count; ++i)
-        if (g_icons[i].size == e->icon_size && g_icons[i].hash == hash &&
-            strcmp(g_icons[i].path, e->path) == 0)
-            return g_icons[i].icon;
-    uint32_t icon = 0;
-    if (ui_icon_register_svg(&g_ctx, e->icon, e->icon_size, 0, &icon) != WASMOS_ERR_NONE)
-        return UI_ICON_APP_WINDOW;
-    if (g_icon_count == g_icon_cap) {
-        const uint32_t cap = g_icon_cap ? g_icon_cap * 2u : 16u;
-        app_icon_t* grown = (app_icon_t*)realloc(g_icons, cap * sizeof(*grown));
-        if (!grown)
-            return icon; /* drawn, just not remembered */
-        g_icons = grown;
-        g_icon_cap = cap;
-    }
-    char* path = strdup(e->path);
-    if (!path)
-        return icon;
-    g_icons[g_icon_count++] = (app_icon_t){path, e->icon_size, hash, icon};
-    return icon;
-}
+/* The menu's vector icons, registered with the bar's window. */
+static icon_cache_t g_icons;
 
 /* ---- launching ---- */
 
@@ -722,6 +692,8 @@ static void launch_end(launch_t* l, int32_t result) {
 static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
     launch_t* l = (launch_t*)user;
     (void)wasmos_xfer_buffer_release(l->buffer);
+    if (g_launches_out > 0)
+        g_launches_out--;
     const int32_t result = msg->type == PROC_IPC_RESP && msg->arg0 > 0 ? msg->arg0
                            : msg->type == PROC_IPC_ERROR && msg->arg1 < 0
                                ? msg->arg1
@@ -776,9 +748,13 @@ static int32_t launch_send(launch_t* l) {
                                     NULL) == 0
                  ? 0
                  : WASMOS_PEER_GONE;
-    if (rc != 0)
+    if (rc != 0) {
         (void)wasmos_xfer_buffer_release(l->buffer);
-    return rc;
+        return rc;
+    }
+    g_launches_out++;
+    g_launch_sent_at = wasmos_sched_ticks();
+    return 0;
 }
 
 /* Start `l` now, or once the scan in flight has ended. */
@@ -952,6 +928,14 @@ static int32_t launch_path(const char* path, const char* args, uint32_t args_len
         return rc;
     }
     return WASMOS_ERR_NONE;
+}
+
+/* A double click or Enter on a desktop item: the user's own action, like a
+ * menu click, with what the package declares read first (launch_path). */
+static void desktop_launch(const char* package, const char* args, uint32_t args_len) {
+    const int32_t rc = launch_path(package, args, args_len, -1, NULL, NULL);
+    if (rc != WASMOS_ERR_NONE)
+        printf("[workbench] launch %s: %d\n", package, (int)rc);
 }
 
 /* ---- the prompt ---- */
@@ -1151,7 +1135,8 @@ static void applications_build(void) {
         const int32_t item = ui_menu_item_add_item(&g_ctx, category_id, e->name);
         if (item < 0)
             continue;
-        ui_menu_item_set_icon(&g_ctx, item, entry_icon(e));
+        ui_menu_item_set_icon(
+            &g_ctx, item, icon_cache_entry_icon(&g_icons, &g_ctx, e, UI_ICON_APP_WINDOW));
         ui_component_set_button_action(&g_ctx, item, on_application, (void*)(uintptr_t)i);
     }
     ui_mark_dirty(&g_ctx);
@@ -1174,16 +1159,25 @@ static void applications_apply(void) {
     applications_build();
 }
 
-static void on_scan_done(void* user, app_catalog_t* catalog, int32_t status) {
+static void on_scan_done(void* user, app_scan_result_t* result, int32_t status) {
     (void)user;
-    printf("[workbench] applications: %d (status %d)\n", (int)catalog->count, (int)status);
     launch_queued();
+    if (result->what & APP_SCAN_DESKTOP) {
+        if (status == WASMOS_ERR_NONE)
+            desktop_set_listing(&result->desktop); /* else the desktop keeps what it shows */
+        desktop_listing_clear(&result->desktop);
+    }
+    if (!(result->what & APP_SCAN_APPS))
+        return;
+    app_catalog_t* catalog = &result->catalog;
+    printf("[workbench] applications: %d (status %d)\n", (int)catalog->count, (int)status);
     if (status != WASMOS_ERR_NONE) {
         app_catalog_clear(catalog);
         return; /* the menu keeps what it shows */
     }
     app_catalog_clear(&g_pending);
     g_pending = *catalog;
+    memset(catalog, 0, sizeof(*catalog));
     g_pending_ready = 1;
     g_catalog_known = 1;
     applications_apply();
@@ -1422,26 +1416,59 @@ static void svc_start(int32_t proc_endpoint, int32_t sel) {
     }
 }
 
-/* Scan the search path again unless a scan is under way. */
-static void applications_rescan(void) {
-    char path[256]; /* a kenv value is at most 128 bytes (doc 24) */
+/* Whether a scan may start now: none is in flight, and no start is on its way
+ * to the process manager, which gives the new process its starter's working
+ * directory -- the one a scan moves. */
+static int scan_may_start(void) {
     if (!g_scan || app_scan_busy(g_scan))
-        return;
-    g_scan_started_at = wasmos_sched_ticks();
+        return 0;
+    if (g_scan_refused_at != 0 && wasmos_sched_ticks() - g_scan_refused_at <= SCAN_RETRY_TICKS)
+        return 0;
+    /* A start the process manager never answers holds no scan back for good. */
+    return g_launches_out == 0 || wasmos_sched_ticks() - g_launch_sent_at > SCAN_STALL_TICKS;
+}
+
+/* Start a scan of `what` (APP_SCAN_*). While the desktop is open its
+ * directory is listed with every scan of the search path, and with any scan
+ * while a listing is due. */
+static void scan_start(uint32_t what) {
+    char path[256]; /* a kenv value is at most 128 bytes (doc 24) */
+    const int32_t now = wasmos_sched_ticks();
+    if (what & APP_SCAN_APPS)
+        g_scan_started_at = now;
     const int32_t fs = wasmos_fs_endpoint();
     if (fs < 0)
         return;
     static const char key[] = "APP_PATH";
     const int32_t n = wasmos_env_get(key, (int32_t)sizeof(key) - 1, path, (int32_t)sizeof(path));
+    if (desktop_scan_due(now) || ((what & APP_SCAN_APPS) && desktop_is_open()))
+        what |= APP_SCAN_DESKTOP;
     const int32_t rc = app_scan_start(g_scan,
                                       ui_loop(&g_ctx),
                                       g_ctx.event_endpoint,
                                       fs,
+                                      what,
                                       n > 0 ? path : DEFAULT_APP_PATH,
+                                      DESKTOP_DIR,
                                       on_scan_done,
                                       NULL);
-    if (rc != WASMOS_ERR_NONE)
-        printf("[workbench] applications scan not started: %d\n", (int)rc);
+    if (rc != WASMOS_ERR_NONE) {
+        /* Tried again once SCAN_RETRY_TICKS have passed (scan_may_start). */
+        printf("[workbench] scan not started: %d\n", (int)rc);
+        g_scan_refused_at = now != 0 ? now : 1;
+        return;
+    }
+    g_scan_refused_at = 0;
+    if (what & APP_SCAN_APPS)
+        g_apps_rescan = 0;
+    desktop_scan_started(now);
+}
+
+/* Scan the search path again, now or as soon as a scan may start. */
+static void applications_rescan(void) {
+    g_apps_rescan = 1;
+    if (scan_may_start())
+        scan_start(APP_SCAN_APPS);
 }
 
 /* Per pass of the main loop: rescan when the menu opens, apply a pending
@@ -1458,7 +1485,13 @@ static void applications_tick(void) {
     /* Until a scan has succeeded, LIST and LAUNCH answer NOT_READY: try again
      * on a timer rather than wait for someone to open the menu. */
     if (!g_catalog_known && !app_scan_busy(g_scan) && now - g_scan_started_at > SCAN_RETRY_TICKS)
-        applications_rescan();
+        g_apps_rescan = 1;
+    if (!scan_may_start())
+        return;
+    if (g_apps_rescan)
+        scan_start(APP_SCAN_APPS);
+    else if (desktop_scan_due(now))
+        scan_start(APP_SCAN_DESKTOP);
 }
 
 /* ---- main ---- */
@@ -1503,6 +1536,9 @@ int main(int argc, char** argv) {
     if (ui_app_init(&g_app, proc_ep) != 0 ||
         ui_app_open_menu_bar(&g_app, &g_ctx, workbench_on_ready, NULL) != 0)
         return 1;
+    /* The desktop, below every window; the workbench goes on without it. */
+    if (desktop_open(&g_app, desktop_launch) != 0)
+        printf("[workbench] desktop not opened\n");
 
     /* "WasmOS" system menu */
     const int32_t brand_id = ui_component_create_menu_item(&g_ctx);
@@ -1577,7 +1613,7 @@ int main(int argc, char** argv) {
 
     while (!g_ctx.close_requested) {
         (void)wasmos_ipc_select_wait_timeout(sel, WORKBENCH_TICK_MS);
-        /* The app's loop: both windows' compositor events and libui's replies. */
+        /* The app's loop: its windows' compositor events and libui's replies. */
         (void)wasmos_sys_event_loop_drain(ui_app_loop(&g_app), 64);
 
         (void)wasmos_sys_event_loop_poll(&g_rtc_loop, 4);
@@ -1597,6 +1633,7 @@ int main(int argc, char** argv) {
 
         applications_tick();
         prompt_tick();
+        desktop_tick();
         (void)ui_app_pump(&g_app);
     }
 

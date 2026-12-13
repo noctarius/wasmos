@@ -15,7 +15,9 @@
  * A canvas takes keyboard focus like a text input: when it is clicked, or when
  * the application gives it focus (ui_component_focus). Keys then go to its key
  * callback. The mouse wheel turned over a canvas goes to its wheel callback
- * (ui_component_set_canvas_wheel), focused or not. A canvas repaints when the window does; an
+ * (ui_component_set_canvas_wheel), focused or not, and pointer gestures over it
+ * -- press, release, click, double click, drag -- to its pointer callback
+ * (ui_component_set_canvas_pointer). A canvas repaints when the window does; an
  * application whose content changed calls ui_mark_dirty().
  *
  * Included by libui.h after the core and the text helpers. */
@@ -43,6 +45,17 @@ static inline int32_t ui_component_set_canvas_wheel(ui_context_t* ctx, int32_t i
     if (!c || c->type != UI_COMPONENT_CANVAS || !c->component_data)
         return -1;
     ((ui_canvas_data_t*)c->component_data)->wheel = wheel;
+    return 0;
+}
+
+/* Install `pointer` (NULL removes it) on canvas `id`; it gets the canvas's
+ * `user`. Returns 0, or -1 when `id` is not a canvas. */
+static inline int32_t ui_component_set_canvas_pointer(ui_context_t* ctx, int32_t id,
+                                                      ui_canvas_pointer_cb_t pointer) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!c || c->type != UI_COMPONENT_CANVAS || !c->component_data)
+        return -1;
+    ((ui_canvas_data_t*)c->component_data)->pointer = pointer;
     return 0;
 }
 
@@ -130,6 +143,18 @@ static inline void ui_canvas_handle_wheel(ui_context_t* ctx, int32_t x, int32_t 
     const ui_canvas_data_t* d = (const ui_canvas_data_t*)c->component_data;
     if (d && d->wheel)
         d->wheel(ctx, c->id, notches, d->user);
+}
+
+/* Hand a pointer gesture at window coordinates (x, y) to the canvas there,
+ * if it has a pointer callback. */
+static inline void ui_canvas_handle_gesture(ui_context_t* ctx, int32_t x, int32_t y,
+                                            uint32_t button, uint32_t gesture) {
+    ui_component_t* c = ui_component_by_id(ctx, ui_find_component_at(ctx, ctx->root_id, x, y));
+    if (!c || c->type != UI_COMPONENT_CANVAS)
+        return;
+    const ui_canvas_data_t* d = (const ui_canvas_data_t*)c->component_data;
+    if (d && d->pointer)
+        d->pointer(ctx, c->id, x - c->bounds.x, y - c->bounds.y, button, gesture, d->user);
 }
 
 #endif /* WASMOS_LIBUI_CANVAS_H */

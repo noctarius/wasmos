@@ -111,7 +111,14 @@ enum {
  *                     window destroyed or its process gone; the focus then
  *                     returns to the window that had it. Requires the
  *                     owner to hold system.control (GFX.PERMISSION
- *                     otherwise), and one window at a time (GFX.BUSY). */
+ *                     otherwise), and one window at a time (GFX.BUSY).
+ *   BOTTOM            pins the window below every ordinary window (the
+ *                     desktop layer, the mirror of TOPMOST): a click focuses
+ *                     it without raising it, and its first frame does not
+ *                     take the focus. Refused GFX.INVALID together with
+ *                     TOPMOST or SYSTEM_MODAL.
+ * Windows of one layer (TOPMOST, BOTTOM) stack among themselves by window
+ * id, the newest above. */
 #define GFX_WINDOW_FLAG_TOPMOST (1u << 0)
 #define GFX_WINDOW_FLAG_NO_CHROME (1u << 1)
 #define GFX_WINDOW_FLAG_INVISIBLE (1u << 2)
@@ -120,6 +127,7 @@ enum {
 #define GFX_WINDOW_FLAG_NO_CONTENT (1u << 5)
 #define GFX_WINDOW_FLAG_NO_TASK_LIST (1u << 6) /* exclude from GFX_IPC_LIST_WINDOWS */
 #define GFX_WINDOW_FLAG_SYSTEM_MODAL (1u << 7)
+#define GFX_WINDOW_FLAG_BOTTOM (1u << 8)
 
 /* Axis-aligned rectangle in whole pixels: (x, y) is the top-left corner and
  * w/h are extents, so the covered range is [x, x+w) x [y, y+h). Signed, because

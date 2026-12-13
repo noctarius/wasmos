@@ -366,6 +366,31 @@ it starts a privileged package for another process (#557).
   window <id>` and `[gfx] system modal lifted`, which tests observe
   (`tests/test_system_modal.py`, with `examples/zig/system_modal`).
 
+#### Desktop Layer
+
+A window with `GFX_WINDOW_FLAG_BOTTOM` lies in the bottom layer, the mirror of
+`TOPMOST`: below every ordinary window, the shape of a desktop (the
+workbench's, "Workbench"). The compositor holds no desktop policy beyond the
+layer.
+
+- **Stacking.** It has z 0, below every ordinary window (numbered upward from
+  1); nothing raises it -- not a click, not `GFX_IPC_FOCUS_WINDOW` -- while a
+  window transient for it is raised as usual. Windows of one layer (`TOPMOST`
+  or `BOTTOM`) stack among themselves by window id, the newest above; painting
+  and hit-testing order alike. Clearing the flag stacks the window like one
+  just raised.
+- **Focus.** A click focuses it as any window (unless `NO_ACTIVATE`), and
+  `FOCUS_WINDOW` may; its first frame does not take the focus, so a desktop
+  coming up never takes it from the windows above. The compositor has no
+  window cycling of its own; a task list (the workbench's Windows menu) reads
+  `GFX_IPC_LIST_WINDOWS`, which a desktop leaves with `NO_TASK_LIST`.
+- **Hit-testing** is unchanged: the pointer reaches it where no other window
+  is. Under a system-modal window it is part of the frozen scene like any
+  other window.
+- **Refused** together with `TOPMOST` or `SYSTEM_MODAL`: `GFX.INVALID`. It
+  needs no capability: a window below every other covers nothing. Tests:
+  `tests/test_desktop.py` with `examples/c/desktop_layer`.
+
 ---
 
 ### File Chooser (`src/services/filechooser/`)
@@ -435,8 +460,33 @@ media player's Add uses it.
 
 The desktop shell: a supervised libui app (`sysinit.rc`, `restart=always`)
 whose topmost, chrome-less bar spans the display: `WasmOS` (Reboot,
-Shutdown), **Applications**, **Windows**, and a clock. The compositor holds
-no desktop policy; the workbench is an app like any other.
+Shutdown), **Applications**, **Windows**, and a clock; and below every
+window, its desktop. The compositor holds no desktop policy; the workbench is
+an app like any other.
+
+- **The desktop** (`desktop.c`) is a window in the bottom layer ("Desktop
+  Layer"), opened with `ui_app_open_desktop`: the display's size when it
+  opens, chrome-less, left out of the task list. It shows a grid of icons --
+  cells of 96 x 88 px filled top to bottom, then left to right, below the bar
+  -- of **Computer** (the explorer at `/`), **User files** (the explorer at
+  `/user`, shown while the desktop directory, which lives on the user volume,
+  is there), then the entries of the desktop directory `/user/desktop`:
+  folders, then files, each by name (letters folded), names starting with `.`
+  left out. A folder opens in the explorer; a package (`*.wap`) is named and
+  drawn as its app manifest says and is started as a menu click is (the
+  user's own action, through `launch_path`); another file opens nothing yet
+  (#527). A click selects, a double click or Enter opens, the arrow keys move
+  the selection; an empty part of the desktop clears it. Logged as
+  `[workbench] desktop: <n> items` when what it shows changes and
+  `[workbench] desktop open <name>`.
+- **Listing the desktop directory** is part of the scan below: while the
+  desktop is open, every scan of the search path lists it after the search
+  path, and a scan of the desktop directory alone runs when its listing is 5 s
+  old or the desktop was clicked since. A scan that cannot start (its transfer
+  buffer refused) is tried again after 1000 ticks. A directory that is not there is an empty listing. The
+  desktop window's size does not follow a later display mode change (the bar's
+  does not either, #594). No context menu, renaming, deleting or dragging yet
+  (#591, #592).
 
 - **Windows** lists the running applications' windows, grouped by owning
   process; an entry focuses its window. Refreshed every ~10 s while closed.
@@ -477,7 +527,10 @@ no desktop policy; the workbench is an app like any other.
   the header and then up to the end of the asset table (no `SEEK`; a header
   placing the table beyond `WASMOS_APP_MAX_ASSET_BYTES` is skipped), `CLOSE`;
   then `CHDIR` back to the root. One request is in flight at a time, through
-  one transfer buffer the workbench owns and lends fs-manager once. A
+  one transfer buffer the workbench owns and lends fs-manager once. A scan
+  starts only while no start the workbench sent is waiting for the process
+  manager's answer (or one has waited past the stall limit), since the
+  process manager gives a new process its starter's working directory. A
   directory that is not there and a package that cannot be read or parsed are
   skipped; a request refused `FS_BUSY` is sent again after a pause, at most
   eight times, after which the scan fails. A failing scan still moves the
@@ -674,9 +727,10 @@ const glyph_cache_entry_t = struct {
 
 `handle_set_window_flags` (`GFX_IPC_SET_WINDOW_FLAGS`) writes `window.flags`.
 The defined bits are `GFX_WINDOW_FLAG_TOPMOST`, `NO_CHROME`, `INVISIBLE`,
-`PASSTHROUGH_ZERO`, `NO_ACTIVATE`, `NO_CONTENT`, `NO_TASK_LIST` and
-`SYSTEM_MODAL` (they compose; `SYSTEM_MODAL` is checked and brought into effect
-by `modal_sync`, see "System-Modal Windows").
+`PASSTHROUGH_ZERO`, `NO_ACTIVATE`, `NO_CONTENT`, `NO_TASK_LIST`,
+`SYSTEM_MODAL` and `BOTTOM` (they compose, except that `BOTTOM` excludes
+`TOPMOST` and `SYSTEM_MODAL`; `SYSTEM_MODAL` is checked and brought into effect
+by `modal_sync`, see "System-Modal Windows"; `BOTTOM` is "Desktop Layer").
 
 #### Initialization Sequence
 
@@ -929,8 +983,12 @@ the window it names in `arg0` ("Event Routing"), or to the window owning the
 menu popup it names; a hangup reaches every window. `ui_app_pump(app)` handles
 what the app's loop has queued and repaints every window without parking, the
 caller owning the wait; `ui_app_loop(app)` is where the app adds its own
-handlers. `ui_destroy` closes one window, which leaves the app's list. A window
-opened with `ui_open` keeps its own endpoint and loop, as before. The Zig and
+handlers. `ui_app_open_menu_bar` and `ui_app_open_desktop` open the app's
+menu bar and desktop: the display's width (and for the desktop its height),
+asked for with `GET_DISPLAY_INFO`, at the top-left, flagged `TOPMOST` or
+`BOTTOM` with `NO_CHROME | NO_TASK_LIST`. `ui_destroy` closes one window, which
+leaves the app's list. A window opened with `ui_open` keeps its own endpoint
+and loop. The Zig and
 AssemblyScript bindings expose the one-window form only.
 
 **Menu popups** (`libui_menu_item.h`) are compositor windows of their own, each
@@ -1078,7 +1136,10 @@ application paints: `ui_component_set_canvas(ctx, id, paint, key, user)`. The
 render pass calls `paint` with the canvas's bounds and a clip narrowed to them,
 so nothing it draws lands outside the canvas; it draws with `ui_canvas_fill` and
 the text helpers, in any of the window's faces. A canvas has no border or
-padding by default and lays out no children. Keyboard focus goes to any kind
+padding by default and lays out no children. A pointer callback
+(`ui_component_set_canvas_pointer`) hears every pointer gesture over the
+canvas -- press, release, click, double click, drag -- with canvas-relative
+coordinates, before libui's own handling of it. Keyboard focus goes to any kind
 that takes keys (CANVAS, TEXT_INPUT, DROPDOWN), on a click or through
 `ui_component_focus(ctx, id)` (0 clears it); a focused canvas's `key` callback
 receives each pressed key, packed as the compositor sent it. A click on a kind

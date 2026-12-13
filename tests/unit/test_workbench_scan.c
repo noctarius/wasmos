@@ -6,7 +6,9 @@
  * request through the scan's own event loop, and pin what it lists, how it
  * reads a package in chunks, what it skips, how it treats a busy backend and a
  * silent one, and that it leaves the root as the working directory and its
- * transfer buffer released however it ends.
+ * transfer buffer released however it ends. The desktop cases pin the
+ * desktop directory's listing: every visible entry, directories marked, its
+ * packages read into a catalog of their own, a missing directory empty.
  *
  * The fake transport records every send; pump() answers them in order. The
  * transfer buffer is host memory whose size the case chooses, so listings and
@@ -277,12 +279,16 @@ static app_scan_t* g_scan;
 static int g_done;
 static int32_t g_status;
 static app_catalog_t g_result;
+static desktop_listing_t g_desktop;
+static uint32_t g_what;
 
-static void on_done(void* user, app_catalog_t* catalog, int32_t status) {
+static void on_done(void* user, app_scan_result_t* result, int32_t status) {
     (void)user;
     g_done++;
     g_status = status;
-    g_result = *catalog;
+    g_result = result->catalog;
+    g_desktop = result->desktop;
+    g_what = result->what;
 }
 
 /* Answer every send the scan makes, ticking the clock while it waits, until it
@@ -301,20 +307,28 @@ static void pump(int max_ticks) {
     }
 }
 
-static void start(const char* path) {
+static void start_scan(uint32_t what, const char* path, const char* desktop) {
     memset(&g_result, 0, sizeof(g_result));
+    memset(&g_desktop, 0, sizeof(g_desktop));
     g_done = 0;
     g_status = 1;
+    g_what = 0;
     wasmos_sys_event_loop_init(&g_loop, SCAN_EP, 0x100);
     g_scan = app_scan_create();
-    expect(app_scan_start(g_scan, &g_loop, SCAN_EP, FS_EP, path, on_done, NULL) == WASMOS_ERR_NONE,
+    expect(app_scan_start(g_scan, &g_loop, SCAN_EP, FS_EP, what, path, desktop, on_done, NULL) ==
+               WASMOS_ERR_NONE,
            "the scan starts");
+}
+
+static void start(const char* path) {
+    start_scan(APP_SCAN_APPS, path, NULL);
 }
 
 static void finish_case(void) {
     expect(g_released == g_acquired && g_acquired == 1, "its transfer buffer is released");
     expect(!app_scan_busy(g_scan), "the scan is idle again");
     app_catalog_clear(&g_result);
+    desktop_listing_clear(&g_desktop);
     free(g_scan);
 }
 
@@ -490,6 +504,77 @@ static void test_a_silent_filesystem_ends_the_scan(void) {
     finish_case();
 }
 
+/* The desktop entry named `name`, or NULL. */
+static const desktop_entry_t* desktop_find(const char* name) {
+    for (uint32_t i = 0; i < g_desktop.count; ++i)
+        if (strcmp(g_desktop.items[i].name, name) == 0)
+            return &g_desktop.items[i];
+    return NULL;
+}
+
+static void test_lists_the_desktop_after_the_apps(void) {
+    fs_reset(64); /* the listing spans several READDIR chunks */
+    g_dirs[g_dir_count++] = "/apps";
+    g_dirs[g_dir_count++] = "/user";
+    g_dirs[g_dir_count++] = "/user/desktop";
+    g_dirs[g_dir_count++] = "/user/desktop/Projects";
+    add_package("/apps/calc.wap", "Calc", "Utilities", 0);
+    add_file("/user/desktop/notes.txt", (const uint8_t*)"x", 1);
+    add_file("/user/desktop/.hidden", (const uint8_t*)"x", 1);
+    add_package("/user/desktop/game.wap", "Game", "Games", 0);
+    add_package("/user/desktop/plain.wap", NULL, NULL, 0); /* no manifest */
+    start_scan(APP_SCAN_APPS | APP_SCAN_DESKTOP, "/apps", "/user/desktop");
+    pump(200);
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan succeeds");
+    expect(g_what == (APP_SCAN_APPS | APP_SCAN_DESKTOP), "it reports what it was asked for");
+    expect(g_result.count == 1 && strcmp(g_result.items[0].name, "Calc") == 0,
+           "the search path's catalog holds only the search path's apps");
+    expect(g_desktop.found == 1, "the desktop directory is there");
+    expect(g_desktop.count == 4, "every entry but the hidden one is listed");
+    const desktop_entry_t* projects = desktop_find("Projects");
+    const desktop_entry_t* notes = desktop_find("notes.txt");
+    expect(projects && projects->is_dir, "a directory is listed without its '/', marked");
+    expect(notes && !notes->is_dir, "a file is listed unmarked");
+    expect(desktop_find("game.wap") && desktop_find("plain.wap"),
+           "a package is listed whether or not it has launchers");
+    expect(!desktop_find(".hidden"), "a name starting with '.' is not");
+    expect(g_desktop.packages.count == 1 && strcmp(g_desktop.packages.items[0].name, "Game") == 0 &&
+               strcmp(g_desktop.packages.items[0].path, "/user/desktop/game.wap") == 0,
+           "the desktop's packages are read into their own catalog, with their paths");
+    expect(strcmp(g_cwd, "/") == 0 && g_chdirs_to_root == 1,
+           "the working directory is the root again");
+    finish_case();
+}
+
+static void test_a_missing_desktop_is_an_empty_listing(void) {
+    fs_reset(4096);
+    g_dirs[g_dir_count++] = "/apps";
+    add_package("/apps/calc.wap", "Calc", "Utilities", 0);
+    start_scan(APP_SCAN_APPS | APP_SCAN_DESKTOP, "/apps", "/user/desktop");
+    pump(100);
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan succeeds");
+    expect(g_result.count == 1, "with the search path's apps");
+    expect(g_desktop.found == 0 && g_desktop.count == 0, "and an empty desktop, not found");
+    expect(strcmp(g_cwd, "/") == 0, "the working directory is the root again");
+    finish_case();
+}
+
+static void test_a_desktop_scan_leaves_the_search_path_alone(void) {
+    fs_reset(4096);
+    g_dirs[g_dir_count++] = "/apps";
+    g_dirs[g_dir_count++] = "/desk";
+    add_package("/apps/calc.wap", "Calc", "Utilities", 0);
+    add_file("/desk/a.txt", (const uint8_t*)"x", 1);
+    start_scan(APP_SCAN_DESKTOP, NULL, "/desk");
+    pump(100);
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan succeeds");
+    expect(g_what == APP_SCAN_DESKTOP && g_result.count == 0, "no catalog is built");
+    expect(g_opens == 0, "no package of the search path is opened");
+    expect(g_desktop.found == 1 && g_desktop.count == 1, "the desktop is listed");
+    expect(strcmp(g_cwd, "/") == 0, "the working directory is the root again");
+    finish_case();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"lists the apps of every directory", test_lists_the_apps_of_every_directory},
@@ -502,6 +587,10 @@ int main(void) {
         {"a backend that stays busy fails the scan at the root",
          test_a_backend_that_stays_busy_fails_the_scan_at_the_root},
         {"a silent filesystem ends the scan", test_a_silent_filesystem_ends_the_scan},
+        {"lists the desktop after the apps", test_lists_the_desktop_after_the_apps},
+        {"a missing desktop is an empty listing", test_a_missing_desktop_is_an_empty_listing},
+        {"a desktop scan leaves the search path alone",
+         test_a_desktop_scan_leaves_the_search_path_alone},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_workbench_scan: %d checks, %d failures\n", g_checks, g_failures);

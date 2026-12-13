@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <title>Folder</title>
+  <defs>
+    <linearGradient id="back" x1="0" y1="8" x2="0" y2="40" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#e0a43a"/><stop offset="1" stop-color="#c47f17"/></linearGradient>
+    <linearGradient id="front" x1="0" y1="15" x2="0" y2="41" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffd36b"/><stop offset="1" stop-color="#f2a93b"/></linearGradient>
+  </defs>
+  <path d="M4 11 Q4 8 7 8 L18 8 L22 12 L41 12 Q44 12 44 15 L44 38 Q44 41 41 41 L7 41 Q4 41 4 38 Z" fill="url(#back)"/>
+  <rect x="4" y="16" width="40" height="25" rx="3" fill="url(#front)"/>
+</svg>

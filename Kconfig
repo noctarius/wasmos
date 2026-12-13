@@ -681,6 +681,28 @@ config WASMOS_QEMU_FULL_GRAB
       x86_64), so the window still takes the pointer only once clicked; an
       absolute pointer needs absolute pointing in virtio-input (#376).
 
+config WASMOS_QEMU_ZOOM_TO_FIT
+    bool "Scale the guest display to the QEMU window (macOS)"
+    depends on WASMOS_HOST_MACOS
+    default n
+    help
+      Opens run-qemu-ui's and run-qemu-3d's window with zoom-to-fit=on: the
+      guest framebuffer stretches to the window's size, in fullscreen to the
+      whole screen, instead of showing at 1:1 inside a border. Scaling blurs
+      text; a larger WASMOS_DISPLAY_WIDTH x WASMOS_DISPLAY_HEIGHT gives the
+      guest more real pixels instead. View > Zoom To Fit toggles it at run
+      time.
+
+config WASMOS_QEMU_FULL_SCREEN
+    bool "Open the QEMU window in fullscreen (macOS)"
+    depends on WASMOS_HOST_MACOS
+    default n
+    help
+      Opens run-qemu-ui's and run-qemu-3d's window with full-screen=on.
+      Without WASMOS_QEMU_ZOOM_TO_FIT the guest shows at 1:1 centred on the
+      screen. Cmd-F (View > Exit Fullscreen) leaves it; with
+      WASMOS_QEMU_FULL_GRAB the grab is released first with Ctrl-Opt-G.
+
 menu "3D QEMU build (run-qemu-3d)"
 
 # The macOS virgl QEMU that fetch-qemu-gl downloads into <repo>/.cache/qemu-gl

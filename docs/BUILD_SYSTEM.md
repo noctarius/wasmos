@@ -154,6 +154,7 @@ between menus, since defconfigs, `b.cfg` and the `-D` flags name it.
 | Emulation (QEMU) | `WASMOS_QEMU_RUN_RNG`, `WASMOS_QEMU_RUN_DISKS` | `WASMOS_DRV_VIRTIO_RNG`, `y` | the interactive targets' virtio-rng and extra disks (WFS volumes, games disk). The whole "Devices of the interactive run targets" menu leaves the test targets alone |
 | Emulation (QEMU) | `QEMU_GDB_PORT` | 1234 | `run-qemu-debug` |
 | Emulation (QEMU) | `WASMOS_QEMU_FULL_GRAB` | `y` on a macOS host | `run-qemu-ui` opens `-display cocoa,full-grab=on`, so macOS's own shortcuts reach the guest while the window holds the grab; offered only when `WASMOS_HOST_MACOS` (computed from `uname -s` on every configure) is set |
+| Emulation (QEMU) | `WASMOS_QEMU_ZOOM_TO_FIT`, `WASMOS_QEMU_FULL_SCREEN` | `n` | `run-qemu-ui` and `run-qemu-3d` add `zoom-to-fit=on` (the guest display stretches to the window) and `full-screen=on` to the cocoa `-display`; macOS hosts only, like `WASMOS_QEMU_FULL_GRAB` |
 | Debugging and testing | `WASMOS_BOOT_SELFTESTS` | `y` | the kernel's boot self-tests and the initfs probes init spawns; the script broker starts either way. Tests that read their lines use `requires_option` |
 | Debugging and testing | `WASMOS_TRACE` | `n` | `-DWASMOS_TRACE` for kernel and guests; gfx-compositor's `gfx_trace` |
 | Debugging and testing | `WASMOS_RING3_SMOKE`, `WASMOS_RING3_THREAD_LIFECYCLE_SMOKE` | `n` | ring-3 probe spawn defaults |

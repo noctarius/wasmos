@@ -652,6 +652,19 @@ def esp(b, initfs_img):
     return "esp.stamp"
 
 
+def cocoa_options(cfg):
+    """The cocoa -display suboptions the interactive targets append, from
+    WASMOS_QEMU_FULL_GRAB, WASMOS_QEMU_ZOOM_TO_FIT and WASMOS_QEMU_FULL_SCREEN,
+    each a ",name=on" string. Kconfig offers them only on a macOS host, where
+    QEMU's display is cocoa."""
+    options = [
+        (cfg.WASMOS_QEMU_FULL_GRAB, ",full-grab=on"),
+        (cfg.WASMOS_QEMU_ZOOM_TO_FIT, ",zoom-to-fit=on"),
+        (cfg.WASMOS_QEMU_FULL_SCREEN, ",full-screen=on"),
+    ]
+    return "".join(text for enabled, text in options if enabled)
+
+
 def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
     """run-qemu-3d: run-qemu-ui on a QEMU that offers virtio-gpu-gl-pci, with the
     GL device as the display and a GL-hosting -display (scripts/qemu_gl.py).
@@ -723,8 +736,7 @@ def run_qemu_3d(b, display, qemu_bin, machine, esp_stamp, run_images):
     gl = ["-device", "virtio-gpu-gl-pci" + size]
     if machine.name == "x86_64":
         gl = ["-vga", "none", *gl]
-    full_grab = ",full-grab=on" if b.cfg.WASMOS_QEMU_FULL_GRAB else ""
-    cmd = [cmd[0], *gl, "-display", gl_display + full_grab, *cmd[1:]]
+    cmd = [cmd[0], *gl, "-display", gl_display + cocoa_options(b.cfg), *cmd[1:]]
     deps = [esp_stamp, *run_images]
     if host_os == "Darwin":
         image = out / "run/esp-3d.img"
@@ -945,9 +957,8 @@ def run_targets(b, esp_stamp, images):
     ]
     b.run_target("run-qemu", qemu, deps=[esp_stamp, *run_images], description="QEMU")
     display = [a for a in qemu if a != "-nographic"]
-    if b.cfg.WASMOS_QEMU_FULL_GRAB:
-        # Kconfig offers it only on a macOS host, where QEMU's display is cocoa.
-        display += ["-display", "cocoa,full-grab=on"]
+    if cocoa_options(b.cfg):
+        display += ["-display", "cocoa" + cocoa_options(b.cfg)]
     b.run_target(
         "run-qemu-ui",
         display,

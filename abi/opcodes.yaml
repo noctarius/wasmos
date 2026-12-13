@@ -1328,9 +1328,9 @@ subsystems:
       - { symbol: GFX_IPC_RESIZE_WINDOW, value: 0x202, kind: req }
       - { symbol: GFX_IPC_SUBMIT_COMMANDS, value: 0x204, kind: req }
       - { symbol: GFX_IPC_PRESENT_WINDOW, value: 0x205, kind: req }
-      # 0x206 was GFX_IPC_PUSH_EVENT (one event per message), retired for the
-      # pull model below (#603); kept unassigned so a stale client cannot
-      # mistake a new message for it.
+      # 0x206 is reserved and unassigned: a client built for the
+      # one-message-per-event protocol (GFX_IPC_PUSH_EVENT) must not mistake a
+      # current message for an event (#603).
       - { symbol: GFX_IPC_SET_DISPLAY_MODE, value: 0x208, kind: req }
       - { symbol: GFX_IPC_LIST_WINDOWS, value: 0x209, kind: req }
       - { symbol: GFX_IPC_FOCUS_WINDOW, value: 0x20A, kind: req }

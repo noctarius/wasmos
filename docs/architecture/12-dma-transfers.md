@@ -206,6 +206,11 @@ zeros (native ABI 17). A borrowed buffer is the client's, sized by the
 client, so a server reads only as far as that answer: a read past the mapping is
 a ring-0 fault, not a wrong value.
 
+A native service maps a borrow at most once at a time: `xfer_buffer_unmap_borrowed`
+names its mapping by borrow id, so a second `xfer_buffer_map_borrowed` of a
+borrow the service already maps is refused (native ABI 19) rather than letting
+a short-lived mapping's unmap take down a long-lived one under its user.
+
 A native service acting on a buffer a request names first asks whose it is:
 `xfer_buffer_lent_borrow(buffer_id, lender_endpoint, flags)` answers the id of
 its borrow on that buffer when the process owning `lender_endpoint` -- the

@@ -452,7 +452,7 @@ pub const GfxEvents = extern struct {
     endpoint: i32 = -1,
     gfx_endpoint: i32 = -1,
     buffer_id: i32 = 0,
-    in_flight: i32 = 0,
+    fetch_request_id: i32 = 0,
     on_event: ?GfxEventFn = null,
     user: ?*anyopaque = null,
 

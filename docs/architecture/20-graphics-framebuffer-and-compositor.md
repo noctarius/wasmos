@@ -284,7 +284,10 @@ endpoint's queue and, when the endpoint has no notification outstanding, sends
 it one `GFX_IPC_EVENTS_PENDING`. Nothing more is sent to it until it has
 fetched its queue empty: a burst of events costs the client one message, and
 the compositor never waits on a client's mailbox. A notification refused by a
-full mailbox is sent again on a later pass of the compositor's loop.
+full mailbox is sent again on a later pass of the compositor's loop, and an
+endpoint told a second ago that has not fetched its queue empty is told again:
+a notification or fetch the client lost, or a fetch the compositor refused,
+delays its events rather than ending them.
 
 The client answers a notification with `GFX_IPC_FETCH_EVENTS`, naming a
 transfer buffer it owns and has lent the compositor with WRITE
@@ -308,9 +311,11 @@ that empties the queue re-arms the notification. A client keeps one buffer
 per endpoint, lent once, for every fetch; releasing it revokes the grant.
 
 One client cannot hold up or displace another's events: each endpoint's
-queue is its own. A full queue drops that endpoint's oldest event, and a
-pointer motion event for the window the newest queued pointer motion event is
-for replaces it rather than queueing behind it.
+queue is its own. A full queue drops that endpoint's oldest event. A pointer
+event for the window the newest queued pointer event is for, with the same
+buttons held, replaces it rather than queueing behind it: motion coalesces,
+and every press and release stays its own event. A destroyed window's queued
+events go with it.
 
 One endpoint may own several windows: every record names its window in
 `window_id` -- `GFX_EVENT_KEY` too, whose `arg1`/`arg2` are the key -- so a

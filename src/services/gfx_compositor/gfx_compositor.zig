@@ -117,6 +117,9 @@ const GFX_MAX_WINDOWS: usize = 32;
 const GFX_MAX_BUFFERS: usize = 64;
 const GFX_MAX_DAMAGE_RECTS: u32 = 256;
 const GFX_EVENTS_PER_CLIENT: usize = 64;
+// How long an endpoint told of its events may go without fetching them empty
+// before it is told again: one second.
+const GFX_EVENTS_RENOTIFY_TICKS: u32 = c.WASMOS_SCHED_TICK_HZ;
 // Title-bar text rendering.  Glyphs are rasterised through the font service and
 // cached by codepoint in a fixed GFX_MAX_GLYPH_CACHE-entry table; a rendered
 // title run is cached per window as well.  GFX_MAX_GLYPH_BYTES caps the coverage
@@ -1200,10 +1203,13 @@ fn same_owner(owner_endpoint: u32, source_endpoint: u32) bool {
 // Tell every endpoint with events queued that has not been told yet
 // (GFX_IPC_EVENTS_PENDING, docs/architecture/20-graphics-framebuffer-and-
 // compositor.md "Event Delivery"). It fetches them with GFX_IPC_FETCH_EVENTS.
-// A notification a full mailbox refuses is sent on a later pass; the
-// compositor never waits on a client.
+// A notification a full mailbox refuses is sent on a later pass, and one told
+// GFX_EVENTS_RENOTIFY_TICKS ago that has not fetched its queue empty is told
+// again: a notification or fetch the client lost delays its events by that
+// much rather than ending them. The compositor never waits on a client.
 fn notify_pending_events() void {
-    g_events.notifyPending({}, send_events_pending);
+    const now: u32 = if (api().sched_ticks) |sched_ticks| sched_ticks() else 0;
+    g_events.notifyPending({}, now, GFX_EVENTS_RENOTIFY_TICKS, send_events_pending);
 }
 
 fn send_events_pending(_: void, endpoint: u32) bool {
@@ -1264,14 +1270,19 @@ fn handle_fetch_events(msg: *const c.nd_ipc_message_t) void {
 }
 
 fn event_push(endpoint: u32, event_type: u32, arg1: u32, arg2: u32, window_id: u32) void {
-    // Only the latest pointer position matters: motion for the window the
-    // newest queued motion is for replaces it.
-    _ = g_events.post(endpoint, .{
+    const ev: event_queue.Event = .{
         .window_id = window_id,
         .event_type = event_type,
         .arg1 = arg1,
         .arg2 = arg2,
-    }, event_type == c.GFX_EVENT_POINTER);
+    };
+    // Only the latest pointer position matters: motion for the window the
+    // newest queued motion is for, with the same buttons held, replaces it.
+    if (event_type == c.GFX_EVENT_POINTER) {
+        _ = g_events.post(endpoint, ev, event_queue.sameMotion(c.GFX_EVENT_POINTER));
+    } else {
+        _ = g_events.post(endpoint, ev, event_queue.never);
+    }
 }
 
 const WindowRef = struct { endpoint: u32, window_id: u32 };
@@ -3517,6 +3528,9 @@ fn handle_destroy_window(msg: *const c.nd_ipc_message_t) void {
     }
     const fs_space: ?u32 = if (window_is_fullscreen(g_windows[slot_idx])) g_windows[slot_idx].space else null;
     const old_strip = reserved_top_strip();
+    // Its queued events go with it, so an endpoint whose windows are gone
+    // holds no client slot (event_queue.zig) for events nobody will act on.
+    event_drop_for_window(g_windows[slot_idx].owner_endpoint, window_id);
     g_windows[slot_idx] = .{};
     // A fullscreen window takes its space along.
     if (fs_space) |pos| fullscreen_space_end(pos);

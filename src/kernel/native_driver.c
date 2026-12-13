@@ -560,6 +560,14 @@ static void* nd_xfer_buffer_map_borrowed(uint32_t kind, uint32_t buffer_id, uint
     }
 
     ksync_spinlock_lock_noirq(&g_nd_borrow_lock);
+    /* One mapping per borrow: unmap_borrowed names its mapping by borrow id,
+     * so a second mapping of the same borrow would let a short-lived one
+     * (a title read) unmap a long-lived one (a surface) under its user. */
+    if (nd_borrow_find(proc->context_id, borrow_id, 0u, 0)) {
+        ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);
+        nd_borrow_release_frames(win.phys_base, reserve, pages);
+        return (void*)0;
+    }
     slot = nd_borrow_alloc(proc->context_id);
     if (!slot) {
         ksync_spinlock_unlock_noirq(&g_nd_borrow_lock);

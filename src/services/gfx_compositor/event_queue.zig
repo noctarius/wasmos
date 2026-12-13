@@ -10,7 +10,9 @@
 //!
 //! One client cannot hold up or displace another's events. Events for one
 //! endpoint are kept in the order they were posted; a full queue drops that
-//! endpoint's oldest event.
+//! endpoint's oldest event. An endpoint told but not yet emptied is told again
+//! after an interval, so a notification or fetch the client lost (a full
+//! mailbox, a refused fetch) delays its events rather than ending them.
 
 /// No endpoint: a free client slot.
 pub const ENDPOINT_NONE: u32 = 0xFFFF_FFFF;
@@ -79,6 +81,27 @@ pub fn Queue(comptime capacity: usize) type {
     };
 }
 
+/// A `replaces` for Clients.post that never coalesces.
+pub fn never(newest: Event, ev: Event) bool {
+    _ = newest;
+    _ = ev;
+    return false;
+}
+
+/// A `replaces` for Clients.post that coalesces pointer motion: an event of
+/// `pointer_type` for the same window as the newest queued one, with the same
+/// buttons held (the top byte of arg2, gfx_pointer_event_pack). A press or a
+/// release changes the buttons, so it always queues behind the motion before
+/// it and is never replaced by the motion after it.
+pub fn sameMotion(comptime pointer_type: u32) fn (Event, Event) bool {
+    return struct {
+        fn f(newest: Event, ev: Event) bool {
+            return newest.event_type == pointer_type and ev.event_type == pointer_type and
+                newest.window_id == ev.window_id and (newest.arg2 >> 24) == (ev.arg2 >> 24);
+        }
+    }.f;
+}
+
 /// What a fetch took from an endpoint's queue.
 pub const Fetched = struct {
     /// Events written to the caller's slice.
@@ -97,8 +120,10 @@ pub fn Clients(comptime max_clients: usize, comptime per_client: usize) type {
         pub const Client = struct {
             endpoint: u32 = ENDPOINT_NONE,
             /// A GFX_IPC_EVENTS_PENDING has reached the endpoint and it has
-            /// not yet fetched its queue empty.
+            /// not yet fetched its queue empty; `notified_at` is when, in the
+            /// caller's clock.
             notified: bool = false,
+            notified_at: u32 = 0,
             queue: Queue(per_client) = .{},
         };
 
@@ -112,20 +137,18 @@ pub fn Clients(comptime max_clients: usize, comptime per_client: usize) type {
             return null;
         }
 
-        /// Queue `ev` for `endpoint`. With `coalesce`, an event of the same
-        /// type for the same window as the endpoint's newest queued event
-        /// replaces it instead of queueing behind it (pointer motion: only the
-        /// latest position matters). Returns false when every slot is held by
-        /// another endpoint, and the event is not queued.
-        pub fn post(self: *Self, endpoint: u32, ev: Event, coalesce: bool) bool {
+        /// Queue `ev` for `endpoint`. When `replaces(newest, ev)` holds for
+        /// the endpoint's newest queued event, `ev` takes its place instead of
+        /// queueing behind it (pointer motion: only the latest position
+        /// matters). Returns false when every slot is held by another
+        /// endpoint, and the event is not queued.
+        pub fn post(self: *Self, endpoint: u32, ev: Event, comptime replaces: fn (Event, Event) bool) bool {
             if (endpoint == ENDPOINT_NONE) return false;
             const client = self.find(endpoint) orelse self.claim(endpoint) orelse return false;
-            if (coalesce) {
-                if (client.queue.newest()) |last| {
-                    if (last.event_type == ev.event_type and last.window_id == ev.window_id) {
-                        last.* = ev;
-                        return true;
-                    }
+            if (client.queue.newest()) |last| {
+                if (replaces(last.*, ev)) {
+                    last.* = ev;
+                    return true;
                 }
             }
             client.queue.push(ev);
@@ -144,12 +167,18 @@ pub fn Clients(comptime max_clients: usize, comptime per_client: usize) type {
         }
 
         /// Tell every endpoint that has events queued and has not been told
-        /// yet: `notify(ctx, endpoint)` returns whether the notification was
-        /// delivered. One that was not is tried again on the next call.
-        pub fn notifyPending(self: *Self, ctx: anytype, comptime notify: fn (@TypeOf(ctx), u32) bool) void {
+        /// yet, or was told at least `renotify_after` before `now` (both in
+        /// the caller's clock, wrapping) and has not fetched its queue empty
+        /// since: `notify(ctx, endpoint)` returns whether the notification
+        /// was delivered. One that was not is tried again on the next call.
+        pub fn notifyPending(self: *Self, ctx: anytype, now: u32, renotify_after: u32, comptime notify: fn (@TypeOf(ctx), u32) bool) void {
             for (&self.slots) |*s| {
-                if (s.endpoint == ENDPOINT_NONE or s.notified or s.queue.len == 0) continue;
-                if (notify(ctx, s.endpoint)) s.notified = true;
+                if (s.endpoint == ENDPOINT_NONE or s.queue.len == 0) continue;
+                if (s.notified and now -% s.notified_at < renotify_after) continue;
+                if (notify(ctx, s.endpoint)) {
+                    s.notified = true;
+                    s.notified_at = now;
+                }
             }
         }
 

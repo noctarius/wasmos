@@ -3662,11 +3662,10 @@ static inline void ui_button_track_hover(ui_context_t* ctx, int32_t inside) {
  * event kind libui does not act on, and UI_MSG_ERROR for a NULL argument.
  *
  * Never blocks — the window's event pump (wasmos/gfx_events.h) does the
- * fetching. Handling an event can call
- * application callbacks, open or close popup windows (which issues compositor
- * requests and blocks for their replies), and reallocate the framebuffer on a
- * RESIZE. Events for a window id that is neither this window nor one of its
- * popups are consumed and dropped.
+ * fetching. Handling an event can call application callbacks, open or close
+ * popup windows (compositor requests sent as intents on the window's loop),
+ * and start a surface exchange on a RESIZE. Events for a window id that is neither this window nor
+ * one of its popups are consumed and dropped.
  *
  * Pointer and focus events are routed to a menu popup first when any popup is
  * open, by window id for pointer events and by focus ownership otherwise, so

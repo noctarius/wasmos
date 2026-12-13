@@ -204,7 +204,9 @@ typedef struct wasmos_driver_api {
      * `borrow_id` must describe the same active grant; access permissions come
      * from that grant. Unmap it with xfer_buffer_unmap_borrowed when finished.
      * Returns the mapped pointer, or NULL when the pair does not name a live
-     * grant to this context. The pointer stays mapped until unmap_borrowed. Its
+     * grant to this context or this context already maps that borrow: a borrow
+     * is mapped at most once at a time, since unmap_borrowed names the mapping
+     * by borrow id (v19). The pointer stays mapped until unmap_borrowed. Its
      * CONTENTS are the buffer's only while the borrow lasts: when the grantor
      * unborrows, or the owner releases the object or exits, the kernel swaps
      * zeroed pages in under the mapping before the buffer's frames can be

@@ -647,9 +647,9 @@ static void test_a_slider_follows_a_drag_and_reports_its_end(void) {
  *
  * Regression: review of #541 -- libui took a pushed window event from any
  * sender, and the file chooser publishes its window's endpoint as its service
- * endpoint, so any process could type into the dialog or close it. Events are
- * now pulled: only the compositor's GFX_IPC_EVENTS_PENDING starts a fetch, and
- * the loop takes the fetch's reply only from the compositor. */
+ * endpoint, so any process could type into the dialog or close it. Only the
+ * compositor's GFX_IPC_EVENTS_PENDING starts a fetch, and the loop takes the
+ * fetch's reply only from the compositor. */
 static void test_only_the_compositor_s_notification_starts_a_fetch(void) {
     setup();
     (void)make_slider();
@@ -668,10 +668,11 @@ static void test_only_the_compositor_s_notification_starts_a_fetch(void) {
     pending.type = GFX_IPC_EVENTS_PENDING;
     pending.source = GFX_EP + 1;
     wasmos_gfx_events_on_pending(&ev, &pending);
-    expect(g_fetches == 0 && !ev.in_flight, "a notification from another endpoint fetches nothing");
+    expect(g_fetches == 0 && ev.fetch_request_id == 0,
+           "a notification from another endpoint fetches nothing");
     pending.source = GFX_EP;
     wasmos_gfx_events_on_pending(&ev, &pending);
-    expect(g_fetches == 1 && ev.in_flight, "the compositor's starts a fetch");
+    expect(g_fetches == 1 && ev.fetch_request_id != 0, "the compositor's starts a fetch");
     wasmos_gfx_events_on_pending(&ev, &pending);
     expect(g_fetches == 1, "and another waits for the one already out");
 
@@ -680,17 +681,35 @@ static void test_only_the_compositor_s_notification_starts_a_fetch(void) {
     memset(&reply, 0, sizeof(reply));
     reply.type = GFX_IPC_RESP;
     reply.source = GFX_EP;
+    reply.destination = 5;
+    reply.request_id = ev.fetch_request_id;
     reply.arg0 = WASMOS_ERR_NONE;
     reply.arg1 = 1;
     reply.arg2 = 0;
-    wasmos_gfx_events_on_fetched(&ev, &reply);
+    wasmos_sys_event_loop_dispatch(&loop, &reply);
     expect(g_slider_calls == 1 && g_ctx.drag_component_id != 0,
            "the fetched press reaches the window's slider");
-    expect(!ev.in_flight && g_fetches == 1, "and with nothing left queued, no fetch follows");
+    expect(ev.fetch_request_id == 0 && g_fetches == 1,
+           "and with nothing left queued, no fetch follows");
     reply.arg2 = 3;
+    reply.request_id = 0;
+    wasmos_sys_event_loop_dispatch(&loop, &reply);
+    expect(g_slider_calls == 1, "a reply to no fetch of the pump's is not taken as one");
+    wasmos_gfx_events_on_pending(&ev, &pending);
+    expect(g_fetches == 2, "the next notification starts the next fetch");
     g_fetch_records[0] = pointer_event(200, 30, 1);
-    wasmos_gfx_events_on_fetched(&ev, &reply);
-    expect(g_fetches == 2 && ev.in_flight, "a reply saying more are queued fetches again");
+    reply.request_id = ev.fetch_request_id;
+    wasmos_sys_event_loop_dispatch(&loop, &reply);
+    expect(g_fetches == 3 && ev.fetch_request_id != 0,
+           "a reply saying more are queued fetches again");
+
+    /* A pump unbound with a fetch out leaves nothing on the loop that could
+     * hand a late reply to it: its struct may be freed or bound again. */
+    wasmos_gfx_events_unbind(&ev);
+    int left = 0;
+    for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i)
+        left += loop.intents[i].in_use && loop.intents[i].user == &ev;
+    expect(left == 0 && ev.fetch_request_id == 0, "unbinding cancels the fetch still out");
     teardown();
 }
 
@@ -790,7 +809,7 @@ int main(void) {
          test_selecting_from_code_scrolls_the_row_into_view},
         {"a slider follows a drag and reports its end",
          test_a_slider_follows_a_drag_and_reports_its_end},
-        {"only the compositor's notification starts a fetch",
+        {"only the compositor's notification starts a fetch; unbinding cancels it",
          test_only_the_compositor_s_notification_starts_a_fetch},
         {"losing the focus ends a drag", test_losing_the_focus_ends_a_drag},
         {"the application cannot move a knob being dragged",

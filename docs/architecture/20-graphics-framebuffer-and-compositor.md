@@ -425,11 +425,15 @@ workbench decides when spaces are made and removed.
   blurring, when it has none), repaints, logs `[gfx] space <n> of <count>`
   (1-based; tests observe it) and sends `GFX_EVENT_SPACES`.
   `GFX_IPC_FOCUS_WINDOW` on a window of another space switches to that space
-  first, so a task list's entry goes to its window.
+  first, so a task list's entry goes to its window -- when the caller owns the
+  window or holds `system.control`; anyone else is refused `GFX.PERMISSION`,
+  as `SPACE_SWITCH` refuses them. An `ALL_SPACES` window is focused without a
+  switch. A window whose `ALL_SPACES` is cleared stays on the active space.
 - **Plain spaces.** `GFX_IPC_SPACE_CREATE` appends an empty space (the active
   one stays). `GFX_IPC_SPACE_REMOVE` removes a plain space: its windows move
-  to the space before it (the one after it, for the first), which is shown if
-  the removed one was. The only plain space and a fullscreen space are refused
+  to the nearest plain space before it (after it, when there is none before),
+  which is shown if the removed one was; a fullscreen space never receives
+  them. The only plain space and a fullscreen space are refused
   `GFX.INVALID`.
 - **Keys.** The key-forward path takes Ctrl+Left and Ctrl+Right (extended,
   Ctrl held) and switches to the space before or after the active one; the
@@ -442,8 +446,9 @@ workbench decides when spaces are made and removed.
 - **The strip.** A `RESERVE_TOP` window (the bar) keeps the screen from the
   top to its bottom edge -- the lowest such edge among the windows that are
   not hidden, whichever space is active. A maximized window fills the **work
-  area** below it and keeps its chrome: maximize is not fullscreen. A change
-  of the strip refits maximized and fullscreen-with-bar windows.
+  area** below it and keeps its chrome: maximize is not fullscreen. When the
+  strip moves -- a `RESERVE_TOP` window's flags, size or place change, or it
+  goes -- maximized and fullscreen-with-bar windows are refitted.
 - **Fullscreen.** Setting `FULLSCREEN` or `FULLSCREEN_WITH_BAR` records the
   window's position and size, inserts a space right after the window's, moves
   the window there without chrome, fits it -- the display for `FULLSCREEN`,
@@ -582,7 +587,7 @@ policy; the workbench is an app like any other.
   start and every `GFX_EVENT_SPACES` the bar hears after
   (`ui_window_on_spaces`); logged as `[workbench] space <n> of <count>`. **New
   space** appends a space and switches to it; **Remove this space** removes
-  the active one (its windows go to the space before it). Ctrl+Left/Right
+  the active one (its windows go to the nearest plain space before it). Ctrl+Left/Right
   switch without the menu.
 - **Applications** lists the installed applications, one submenu per
   category, one entry per launcher of every package whose app manifest has

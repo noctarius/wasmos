@@ -306,8 +306,9 @@ class DoomTest(unittest.TestCase):
         self._quit(mon, menu_open=False)
 
     def _centred_doom(self, mon):
-        """A fresh Doom, switched to fullscreen and back so the port centres it
-        on the display. -window: test_d leaves the saved choice at fullscreen.
+        """A fresh Doom, which opens centred on the display, switched to
+        fullscreen and back, which restores it there. -window: test_d leaves
+        the saved choice at fullscreen.
         Returns (mark, display width, display height)."""
         mark = self._spawn_doom("-window")
         self._toggle_fullscreen(mon)

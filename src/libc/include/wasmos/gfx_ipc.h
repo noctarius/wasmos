@@ -67,7 +67,9 @@ enum {
  * - GFX_IPC_LIST_WINDOWS:   arg0=index (0-based)
  *                           reply: arg1=window_id(0=end), arg2=owner_endpoint,
  *                                  arg3=total_active_windows
- * - GFX_IPC_FOCUS_WINDOW:   arg0=window_id
+ * - GFX_IPC_FOCUS_WINDOW:   arg0=window_id; a window on another space shows
+ *                           that space, which only its owner or a holder of
+ *                           system.control may ask (GFX.PERMISSION)
  * - GFX_IPC_SET_WINDOW_FLAGS: arg0=window_id arg1=flags (GFX_WINDOW_FLAG_*)
  * - GFX_IPC_GET_DISPLAY_INFO: arg0..arg3 reserved
  *                           reply: arg1=width arg2=height

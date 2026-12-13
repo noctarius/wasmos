@@ -11,12 +11,12 @@ GRAB_SPACE_KEYS set, Ctrl+Left reaches B as a key and switches nothing.
 B then goes fullscreen: it fills the display on a new space after its own, and
 a click at the top right, where the workbench's bar lies on every other space,
 is B's -- the bar is not on a fullscreen space (Regression: #374, a fullscreen
-window used to sit under the topmost bar). FULLSCREEN_WITH_BAR fits it below
-the bar's strip. Clearing the flag ends that space and gives B its space, size
-and place back: a click on its old spot is B's again (Regression: #375, leaving
-fullscreen used to centre the window instead of restoring it). B's maximize
-button fills the area below the strip, not the display (the root cause of
-#374). Removing B's space moves B to the space before it.
+window under the topmost bar). FULLSCREEN_WITH_BAR fits it below the bar's
+strip. Clearing the flag ends that space and gives B its space, size and place
+back: a click on its old spot is B's again (Regression: #375, a window left
+centred instead of restored). B's maximize button fills the area below the
+strip, not the display (the root cause of #374). Removing B's space moves B to
+the nearest plain space before it.
 
 Without system.control, /boot/apps/spaces_unprivileged has the space requests
 and the shell's window flags refused GFX.PERMISSION.

@@ -44,9 +44,9 @@
  * own config file, -fullscreen and -window) is GFX_WINDOW_FLAG_FULLSCREEN:
  * the compositor gives the window a space of its own, without chrome or the
  * bar, at the display's size, and clearing the flag returns the window to its
- * space, position and size. The
- * window holds GFX_WINDOW_FLAG_GRAB_SPACE_KEYS throughout, so Ctrl+Left/Right
- * -- turning while firing -- stay Doom's keys instead of switching spaces.
+ * space, position and size. The window holds GFX_WINDOW_FLAG_GRAB_SPACE_KEYS
+ * throughout, so Ctrl+Left/Right -- turning while firing -- stay Doom's keys
+ * instead of switching spaces.
  */
 #include <stdint.h>
 
@@ -795,9 +795,9 @@ static void doom_mode_apply(void) {
     doom_mode_send();
 }
 
-/* The window opens centred on the display, and leaving fullscreen brings it
- * back there: GET_DISPLAY_INFO, then MOVE. A failed step leaves it where the
- * compositor put it. */
+/* The window opens centred on the display, once: GET_DISPLAY_INFO, then MOVE.
+ * Leaving fullscreen brings it back there because the compositor restores the
+ * place it had. A failed step leaves it where the compositor put it. */
 static void on_placed(void* user, const wasmos_ipc_message_t* reply) {
     (void)user;
     g_app.mode_in_flight = 0;

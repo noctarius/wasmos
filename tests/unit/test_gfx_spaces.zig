@@ -49,6 +49,16 @@ test "leaving fullscreen returns to the nearest plain space before the fullscree
     try expectEqual(@as(u32, 1), spaces.afterRemove(1, 2, 0));
 }
 
+test "a removed plain space's windows skip a fullscreen space next to it" {
+    // plain 0, fullscreen 1, plain 2: removing 2 sends its windows to 0, not
+    // onto the fullscreen space before it; removing 0 sends them to 2.
+    const k = Kinds{ .fullscreen = &.{ false, true, false } };
+    try expectEqual(@as(?u32, 0), spaces.nearestPlain(2, 3, k));
+    try expectEqual(@as(?u32, 2), spaces.nearestPlain(0, 3, k));
+    try expectEqual(@as(u32, 0), spaces.afterRemove(2, 2, 0));
+    try expectEqual(@as(u32, 1), spaces.afterRemove(0, 0, 2));
+}
+
 test "Ctrl+Left and Ctrl+Right stop at the ends" {
     try expectEqual(@as(?u32, null), spaces.neighbour(0, 3, -1));
     try expectEqual(@as(?u32, 1), spaces.neighbour(0, 3, 1));

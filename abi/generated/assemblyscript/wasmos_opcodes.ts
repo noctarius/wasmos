@@ -1034,8 +1034,9 @@ export const GFX_IPC_SPACE_INFO: i32 = 0x218;
 // which is the shell's to do.
 export const GFX_IPC_SPACE_CREATE: i32 = 0x219;
 // Remove the plain space at position arg0; its windows move to the
-// space before it (to the one after it when it is the first), which
-// becomes active if the removed one was. arg1..arg3 reserved (0).
+// nearest plain space before it (after it, when there is none before),
+// which becomes active if the removed one was -- never onto a
+// fullscreen space, whose window is alone there. arg1..arg3 reserved (0).
 // Reply arg1 = the active position, arg2 = the number of spaces.
 // Refused GFX.INVALID for a position past the end, the only plain
 // space, or a fullscreen space (which ends with its window's

@@ -191,7 +191,9 @@ const POINTER_GESTURE_SLOP: i32 = 4;
 const CHROME_BORDER: i32 = 1;
 const CHROME_TITLE_H: i32 = 24;
 const CHROME_CLOSE_SZ: i32 = 14;
-const CHROME_CLOSE_PAD: i32 = 3;
+// The close button sits CHROME_CLOSE_PAD inside the right edge, clear of the
+// rounded corner's arc (blit.CORNER_R).
+const CHROME_CLOSE_PAD: i32 = 6;
 const CHROME_MAX_SZ: i32 = 14;
 const CHROME_MAX_PAD: i32 = 3;
 const CHROME_BTN_GAP: i32 = 4;
@@ -2274,45 +2276,67 @@ fn point_in_rect(x: i32, y: i32, r: c.gfx_rect_t) bool {
     return x >= r.x and y >= r.y and x < r.x + r.w and y < r.y + r.h;
 }
 
+/// fill_rect restricted to `clip`.
+fn fill_rect_in(clip: c.gfx_rect_t, x0: i32, y0: i32, w: i32, h: i32, color: u32) void {
+    const x1 = @max(x0, clip.x);
+    const y1 = @max(y0, clip.y);
+    const x2 = @min(x0 + w, clip.x + clip.w);
+    const y2 = @min(y0 + h, clip.y + clip.h);
+    if (x1 >= x2 or y1 >= y2) return;
+    fill_rect(x1, y1, x2 - x1, y2 - y1, color);
+}
+
+/// The frame color of a chromed window: its border, and the arc its rounded
+/// corners follow (paint_window).
+fn chrome_border_color(focused: bool) u32 {
+    return if (focused) 0xFF7EC8FF else 0xFF5A6A7A;
+}
+
+/// The backbuffer as pixels, with `clip` cut to it; null before a framebuffer.
+fn backbuffer_view(clip: c.gfx_rect_t) ?struct { px: []u32, stride: usize, clip: blit.Rect } {
+    const pixels = g_backbuffer_pixels orelse return null;
+    if (!g_fb_info_valid) return null;
+    const fw: i32 = @intCast(g_fb_info.framebuffer_width);
+    const fh: i32 = @intCast(g_fb_info.framebuffer_height);
+    const x0 = @max(clip.x, 0);
+    const y0 = @max(clip.y, 0);
+    const x1 = @min(clip.x + clip.w, fw);
+    const y1 = @min(clip.y + clip.h, fh);
+    if (x0 >= x1 or y0 >= y1) return null;
+    return .{
+        .px = pixels[0 .. g_backbuffer_capacity_bytes / 4],
+        .stride = @intCast(g_fb_info.framebuffer_stride),
+        .clip = .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 },
+    };
+}
+
 fn draw_window_chrome(win: window_slot_t, clip: c.gfx_rect_t, focused: bool) void {
     const wr = rect_from_window(win);
     if (!rect_intersects(clip, wr)) return;
 
-    const border_color: u32 = if (focused) 0xFF7EC8FF else 0xFF5A6A7A;
+    const border_color = chrome_border_color(focused);
     const title_color: u32 = if (focused) 0xFF173A53 else 0xFF202A33;
-    const close_bg: u32 = 0xFFC43A3A;
-    const close_fg: u32 = 0xFFFFFFFF;
-    const max_bg: u32 = 0xFF3E7D46;
-    const max_fg: u32 = 0xFFFFFFFF;
+    const close_bg: u32 = 0xFFE05252;
+    const max_bg: u32 = 0xFF4C9A57;
+    const glyph_fg: u32 = 0xFFFFFFFF;
 
     const ww = window_outer_width(win);
     const wh = window_outer_height(win);
-    fill_rect(win.x, win.y, ww, CHROME_BORDER, border_color);
-    fill_rect(win.x, win.y, CHROME_BORDER, wh, border_color);
-    fill_rect(win.x + ww - CHROME_BORDER, win.y, CHROME_BORDER, wh, border_color);
-    fill_rect(win.x, win.y + wh - CHROME_BORDER, ww, CHROME_BORDER, border_color);
-    fill_rect(win.x + CHROME_BORDER, win.y + CHROME_BORDER, ww - (CHROME_BORDER * 2), CHROME_TITLE_H - CHROME_BORDER, title_color);
+    fill_rect_in(clip, win.x, win.y, ww, CHROME_BORDER, border_color);
+    fill_rect_in(clip, win.x, win.y, CHROME_BORDER, wh, border_color);
+    fill_rect_in(clip, win.x + ww - CHROME_BORDER, win.y, CHROME_BORDER, wh, border_color);
+    fill_rect_in(clip, win.x, win.y + wh - CHROME_BORDER, ww, CHROME_BORDER, border_color);
+    fill_rect_in(clip, win.x + CHROME_BORDER, win.y + CHROME_BORDER, ww - (CHROME_BORDER * 2), CHROME_TITLE_H - CHROME_BORDER, title_color);
 
-    const cr = window_close_rect(win);
-    const mr = window_max_rect(win);
-    fill_rect(cr.x, cr.y, cr.w, cr.h, close_bg);
-    fill_rect(cr.x + 2, cr.y + 2, cr.w - 4, 1, close_fg);
-    fill_rect(cr.x + 2, cr.y + cr.h - 3, cr.w - 4, 1, close_fg);
-    fill_rect(cr.x + 2, cr.y + 2, 1, cr.h - 4, close_fg);
-    fill_rect(cr.x + cr.w - 3, cr.y + 2, 1, cr.h - 4, close_fg);
-
-    fill_rect(mr.x, mr.y, mr.w, mr.h, max_bg);
-    if (!win.is_maximized) {
-        fill_rect(mr.x + 2, mr.y + 2, mr.w - 4, mr.h - 4, max_fg);
-        fill_rect(mr.x + 3, mr.y + 3, mr.w - 6, mr.h - 6, max_bg);
-    } else {
-        fill_rect(mr.x + 2, mr.y + 3, mr.w - 4, mr.h - 4, max_fg);
-        fill_rect(mr.x + 3, mr.y + 2, mr.w - 4, mr.h - 4, max_fg);
-        fill_rect(mr.x + 4, mr.y + 4, mr.w - 6, mr.h - 6, max_bg);
-    }
-
-    if (GFX_TITLE_TEXT_ENABLED) {
-        draw_window_title_text(win, clip);
+    // Round buttons with thin symbols (blit.zig glyph masks), anti-aliased
+    // against the title bar.
+    if (backbuffer_view(clip)) |bb| {
+        const cr = window_close_rect(win);
+        const mr = window_max_rect(win);
+        blit.drawGlyph(bb.px, bb.stride, .disc, cr.x, cr.y, close_bg, bb.clip);
+        blit.drawGlyph(bb.px, bb.stride, .close, cr.x, cr.y, glyph_fg, bb.clip);
+        blit.drawGlyph(bb.px, bb.stride, .disc, mr.x, mr.y, max_bg, bb.clip);
+        blit.drawGlyph(bb.px, bb.stride, if (win.is_maximized) .restore else .maximize, mr.x, mr.y, glyph_fg, bb.clip);
     }
 }
 
@@ -2799,6 +2823,19 @@ fn paint_window(win: window_slot_t, region: c.gfx_rect_t) void {
     if (x0 >= x1 or y0 >= y1) return;
     clip = .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 
+    // A chromed window that is not maximized has rounded corners: what lies
+    // under its corner boxes is saved first and blended back over the
+    // window once it is painted (blit.saveCorners / roundCorners). Nothing
+    // between the two polls the event loop, so the backbuffer `bb` views
+    // stays the one in place; the title text, whose font requests do poll
+    // (and may meet a display mode change that replaces the backbuffer),
+    // is drawn after the corners.
+    const rounded = !window_has_no_chrome(win) and !win.is_maximized;
+    var corners: blit.Corners = .{};
+    const bb = if (rounded) backbuffer_view(clip) else null;
+    const frame: blit.Rect = .{ .x = wr.x, .y = wr.y, .w = wr.w, .h = wr.h };
+    if (bb) |v| blit.saveCorners(v.px, v.stride, frame, v.clip, &corners);
+
     var rendered = false;
     if (!window_has_no_content(win) and win.current_buffer_id != 0) {
         if (buffer_find_by_id(win.current_buffer_id)) |buf_idx| {
@@ -2810,7 +2847,10 @@ fn paint_window(win: window_slot_t, region: c.gfx_rect_t) void {
         draw_window_placeholder(win, clip);
     }
     if (!window_has_no_chrome(win)) {
-        draw_window_chrome(win, clip, g_focused_window_id == win.window_id);
+        const focused = g_focused_window_id == win.window_id;
+        draw_window_chrome(win, clip, focused);
+        if (bb) |v| blit.roundCorners(v.px, v.stride, frame, &corners, chrome_border_color(focused));
+        if (GFX_TITLE_TEXT_ENABLED) draw_window_title_text(win, clip);
     }
 }
 

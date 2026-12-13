@@ -2816,7 +2816,7 @@ linked feature documents for rationale and rollout plans.
   shared-buffer windows, input routing, clipping/damage redraw, window chrome,
   cursor, and system/menu bars. Window flags are composable (`TOPMOST`,
   `NO_CHROME`, `INVISIBLE`, `PASSTHROUGH_ZERO`, `NO_ACTIVATE`, `NO_CONTENT`,
-  `NO_TASK_LIST`, and related flags).
+  `NO_TASK_LIST`, the layer, space and fullscreen flags; gfx_ipc.h).
 - A `SYSTEM_MODAL` window (owner holds `system.control`, one at a time) takes
   the focus and every pointer event while visible, over the scene beneath it
   frozen, blurred and darkened; it lifts on hide, flag clear, destroy or its
@@ -2824,6 +2824,17 @@ linked feature documents for rationale and rollout plans.
   `tests/test_system_modal.py`). The workbench's launch confirmation (#557) is
   its user. The compositor asks the requester's capability through the native
   API's `ipc_endpoint_has_cap` (ABI 18).
+- Spaces (#599, doc 20 "Spaces"): the compositor shows one space at a time,
+  ordered positions with the shell's `ALL_SPACES` windows (bar, desktop) on
+  every one. Ctrl+Left/Right switch (unless the focused window holds
+  `GRAB_SPACE_KEYS`); the workbench's **Space** *n*/*count* menu makes and
+  removes plain spaces (`GFX_IPC_SPACE_*`, `GFX_EVENT_SPACES`). `FULLSCREEN`
+  and `FULLSCREEN_WITH_BAR` give a window a space of its own after its own,
+  without or with the bar, and restore it on clearing. The bar keeps its strip
+  (`RESERVE_TOP`): maximize fills the area below it and stays an ordinary
+  window. Tests: `tests/test_spaces.py` (`examples/c/spaces`),
+  `tests/unit/test_gfx_spaces.zig`. Not yet: an overview of all spaces, moving
+  windows between spaces, swipe gestures (#581).
 - `libui` has one canonical tree at `src/libui/`. Its component base owns common
   tree state; component vtables own type-specific layout, render, event, popup,
   and destruction behavior. Existing consumers include `gfx_smoke` and `workbench`.
@@ -2853,14 +2864,15 @@ linked feature documents for rationale and rollout plans.
   saved when made in `/games/doom/.wasmos.cfg`, the port's settings file:
   doomgeneric compiles Doom's own config load and save out, so the engine's
   settings never persist. `-fullscreen` and `-window` override the saved choice
-  for one run. Fullscreen drops the chrome, moves the
-  window to the origin and resizes it to the display; every move or resize, the
-  port's or the compositor's (maximize, drag), is answered with a new surface
-  at the new extent, and the frame is scaled into it nearest-neighbour at 8:5
-  with black bars. The menu bar still covers the top of a fullscreen window.
-  Leaving fullscreen centres the window: the compositor reports no window
-  position, so the earlier one is not restored. The Options menu has no entry
-  for it (the menu table is in the doomgeneric subtree).
+  for one run. The window opens centred on the display. Fullscreen is
+  `GFX_WINDOW_FLAG_FULLSCREEN`: a space of its own without chrome or the bar,
+  at the display's size, and leaving it restores the window's space, place and
+  size (#374, #375). The window holds `GRAB_SPACE_KEYS`, so Ctrl+Left/Right
+  turn while firing instead of switching spaces. Every move or resize, the
+  port's or the compositor's (fullscreen, maximize, drag), is answered with a
+  new surface at the new extent, and the frame is scaled into it
+  nearest-neighbour at 8:5 with black bars. The Options menu has no entry for
+  it (the menu table is in the doomgeneric subtree).
 - Doom plays with a WASD layout the port binds at start-up: W/S/A/D move and
   strafe, the left/right arrows turn, Space fires, E uses, Shift runs, Alt held
   strafes with the arrows. The port reports keys as themselves and sets the

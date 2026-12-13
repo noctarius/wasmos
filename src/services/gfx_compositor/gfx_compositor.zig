@@ -82,6 +82,7 @@
 //! when its first window appears, and never auto-switches again — moving between
 //! slots afterwards is a user action.
 const blit = @import("blit.zig");
+const spaces = @import("spaces.zig");
 const c = @import("gfx_c");
 const sys = @import("libsys");
 const std = @import("std");
@@ -107,6 +108,8 @@ const GFX_FIXED_REQ_OFFSET: u32 = 2048;
 // full repaint instead of failing.  GFX_MAX_EVENTS is the shared outbound event
 // ring across all clients: it is overwritten oldest-first when full, so a client
 // that stops draining loses its oldest events.
+// TODO(#600): the window, buffer and event tables are fixed: a 33rd window or
+// a 65th surface is refused BUSY however much memory is free.
 const GFX_MAX_WINDOWS: usize = 32;
 const GFX_MAX_BUFFERS: usize = 64;
 const GFX_MAX_DAMAGE_RECTS: u32 = 256;
@@ -153,6 +156,16 @@ const GFX_WINDOW_FLAG_NO_CONTENT: u32 = 1 << 5;
 const GFX_WINDOW_FLAG_NO_TASK_LIST: u32 = 1 << 6;
 const GFX_WINDOW_FLAG_SYSTEM_MODAL: u32 = 1 << 7;
 const GFX_WINDOW_FLAG_BOTTOM: u32 = 1 << 8;
+const GFX_WINDOW_FLAG_ALL_SPACES: u32 = 1 << 9;
+const GFX_WINDOW_FLAG_RESERVE_TOP: u32 = 1 << 10;
+const GFX_WINDOW_FLAG_FULLSCREEN: u32 = 1 << 11;
+const GFX_WINDOW_FLAG_FULLSCREEN_WITH_BAR: u32 = 1 << 12;
+const GFX_WINDOW_FLAG_GRAB_SPACE_KEYS: u32 = 1 << 13;
+/// Either fullscreen variant: a window with one has a space of its own.
+const GFX_WINDOW_FLAGS_FULLSCREEN: u32 = GFX_WINDOW_FLAG_FULLSCREEN | GFX_WINDOW_FLAG_FULLSCREEN_WITH_BAR;
+// Set-1 scancodes of the arrow keys that switch spaces with Ctrl (extended).
+const SCANCODE_LEFT: u32 = 0x4B;
+const SCANCODE_RIGHT: u32 = 0x4D;
 // Backdrop under a system-modal window: the scene below it, box-blurred
 // (BLUR_RADIUS pixels, BLUR_PASSES times, which approaches a Gaussian) and
 // darkened to BACKDROP_SHADE/256 of its brightness.
@@ -246,6 +259,16 @@ var g_title_dbg_prime_fail_logged: bool = false;
 var g_dirty_pending: bool = false;
 var g_dirty_full: bool = false;
 var g_dirty_rect: c.gfx_rect_t = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+/// The spaces (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+/// "Spaces"): positions 0..g_space_count-1, the one at g_active_space shown.
+/// A space has no record of its own: each window names its space's position
+/// (window_slot_t.space), and a space is a fullscreen space while a
+/// fullscreen window is on it, so there is always at least one plain space.
+var g_space_count: u32 = 1;
+var g_active_space: u32 = 0;
+/// The scancode of the Ctrl+arrow press take_space_key took, 0 for none: its
+/// release is taken too.
+var g_space_key_down: u32 = 0;
 
 const pointer_button_state_t = struct {
     active: bool = false,
@@ -329,6 +352,15 @@ const window_slot_t = struct {
     /// An endpoint whose process may make its windows transient for this one
     /// (GFX_IPC_ALLOW_TRANSIENT), IPC_ENDPOINT_NONE for none.
     transient_grantee: u32 = IPC_ENDPOINT_NONE,
+    /// The position of the space the window is on; not consulted for an
+    /// ALL_SPACES window. Renumbered as spaces come and go (spaces.zig).
+    space: u32 = 0,
+    /// The geometry a fullscreen window had before it went fullscreen,
+    /// given back when the flag is cleared.
+    fs_restore_x: i32 = 0,
+    fs_restore_y: i32 = 0,
+    fs_restore_w: u32 = 0,
+    fs_restore_h: u32 = 0,
 };
 
 const buffer_state_t = enum(u8) {
@@ -938,6 +970,11 @@ fn prune_events_for_dead_endpoints() void {
 
 fn cleanup_orphaned_state() void {
     var changed = false;
+    // The spaces of dead fullscreen windows, ended once every dead window is
+    // gone, so the focus hand-off that ending one runs meets only live ones.
+    var fs_spaces: [GFX_MAX_WINDOWS]u32 = undefined;
+    var fs_count: usize = 0;
+    const old_strip = reserved_top_strip();
     var i: usize = 0;
     while (i < g_windows.len) : (i += 1) {
         if (!g_windows[i].in_use) continue;
@@ -950,9 +987,17 @@ fn cleanup_orphaned_state() void {
             focus_parent_or_blur(i);
             if (g_focused_window_id == g_windows[i].window_id) g_focused_window_id = 0;
         }
+        if (window_is_fullscreen(g_windows[i])) {
+            fs_spaces[fs_count] = g_windows[i].space;
+            fs_count += 1;
+        }
         g_windows[i] = .{};
         changed = true;
     }
+    // Highest first: ending a space renumbers only the spaces after it.
+    std.mem.sort(u32, fs_spaces[0..fs_count], {}, std.sort.desc(u32));
+    for (fs_spaces[0..fs_count]) |pos| fullscreen_space_end(pos);
+    refit_if_strip_moved(old_strip);
 
     i = 0;
     while (i < g_buffers.len) : (i += 1) {
@@ -1057,10 +1102,12 @@ fn clamp_runtime_state_to_framebuffer() void {
     g_pointer_x = clamp(g_pointer_x, 0, hi_x);
     g_pointer_y = clamp(g_pointer_y, 0, hi_y);
 
+    // Fullscreen and maximized windows follow the new geometry; the rest are
+    // kept inside it.
     var i: usize = 0;
     while (i < g_windows.len) : (i += 1) {
         if (!g_windows[i].in_use) continue;
-        clamp_window_to_framebuffer(i);
+        fit_window(i);
     }
 }
 
@@ -1348,9 +1395,8 @@ fn window_topmost_at(x: i32, y: i32) ?usize {
     var best: ?usize = null;
     var i: usize = 0;
     while (i < g_windows.len) : (i += 1) {
-        if (!g_windows[i].in_use) continue;
         const win = g_windows[i];
-        if (window_is_invisible(win)) continue;
+        if (!window_shown(win)) continue;
         const wx2 = win.x + window_outer_width(win);
         const wy2 = win.y + window_outer_height(win);
         if (x < win.x or y < win.y or x >= wx2 or y >= wy2) continue;
@@ -1395,7 +1441,7 @@ fn focus_parent_or_blur(window_idx: usize) void {
     const parent_id = g_windows[window_idx].parent_window_id;
     if (parent_id != 0) {
         if (window_find_by_id(parent_id)) |p| {
-            if ((g_windows[p].flags & GFX_WINDOW_FLAG_INVISIBLE) == 0) {
+            if (window_shown(g_windows[p])) {
                 // The child no longer counts: it is hiding or going.
                 g_windows[window_idx].parent_window_id = 0;
                 focus_window(p);
@@ -1414,7 +1460,7 @@ fn visible_child_of(window_idx: usize) ?usize {
     var i: usize = 0;
     while (i < g_windows.len) : (i += 1) {
         if (i == window_idx or !g_windows[i].in_use) continue;
-        if (g_windows[i].parent_window_id == id and (g_windows[i].flags & GFX_WINDOW_FLAG_INVISIBLE) == 0) return i;
+        if (g_windows[i].parent_window_id == id and window_shown(g_windows[i])) return i;
     }
     return null;
 }
@@ -1505,8 +1551,51 @@ fn window_is_bottom(win: window_slot_t) bool {
     return (win.flags & GFX_WINDOW_FLAG_BOTTOM) != 0;
 }
 
+/// A fullscreen window has no chrome whatever its NO_CHROME bit says.
 fn window_has_no_chrome(win: window_slot_t) bool {
-    return (win.flags & GFX_WINDOW_FLAG_NO_CHROME) != 0;
+    return (win.flags & (GFX_WINDOW_FLAG_NO_CHROME | GFX_WINDOW_FLAGS_FULLSCREEN)) != 0;
+}
+
+fn window_is_fullscreen(win: window_slot_t) bool {
+    return (win.flags & GFX_WINDOW_FLAGS_FULLSCREEN) != 0;
+}
+
+/// The fullscreen window whose space is at position `pos`, if it is one.
+fn space_fullscreen_window(pos: u32) ?usize {
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        if (g_windows[i].in_use and window_is_fullscreen(g_windows[i]) and g_windows[i].space == pos) return i;
+    }
+    return null;
+}
+
+/// spaces.nearestPlain's view of the window table.
+const SpaceKinds = struct {
+    pub fn isFullscreen(_: SpaceKinds, pos: u32) bool {
+        return space_fullscreen_window(pos) != null;
+    }
+};
+
+/// Whether the active space is a fullscreen space without the bar, which
+/// shows its window alone: the ALL_SPACES windows are not on it.
+fn active_space_hides_all_spaces() bool {
+    const idx = space_fullscreen_window(g_active_space) orelse return false;
+    return (g_windows[idx].flags & GFX_WINDOW_FLAG_FULLSCREEN) != 0;
+}
+
+/// Whether a window belongs to what the active space shows: its own windows,
+/// the ALL_SPACES windows (unless the active space is a fullscreen one without
+/// the bar) and a system-modal window, which is in charge of every space.
+fn window_on_active_space(win: window_slot_t) bool {
+    if ((win.flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) != 0) return true;
+    if ((win.flags & GFX_WINDOW_FLAG_ALL_SPACES) != 0) return !active_space_hides_all_spaces();
+    return win.space == g_active_space;
+}
+
+/// Whether a window is on screen: in use, not INVISIBLE, and on the active
+/// space. Painting, hit-testing and focus hand-offs consider only these.
+fn window_shown(win: window_slot_t) bool {
+    return win.in_use and !window_is_invisible(win) and window_on_active_space(win);
 }
 
 fn window_is_invisible(win: window_slot_t) bool {
@@ -2042,6 +2131,8 @@ fn window_alloc(owner_endpoint: u32, width: u32, height: u32) ?usize {
         g_windows[i].z = g_next_z;
         g_windows[i].generation = 1;
         g_windows[i].current_buffer_id = 0;
+        // A new window opens on the space the user is looking at.
+        g_windows[i].space = g_active_space;
         g_title_run_cache[i] = .{};
 
         if (g_fb_info_valid) {
@@ -2357,6 +2448,64 @@ fn resize_window_and_notify(window_idx: usize, x: i32, y: i32, width: u32, heigh
     event_push(win.owner_endpoint, c.GFX_EVENT_RESIZE, win.window_id, pack_u16_pair(win.width, win.height), win.window_id);
 }
 
+/// The height of the strip RESERVE_TOP windows keep at the top of the
+/// screen: the lowest bottom edge among them that are not hidden, whichever
+/// space is active (the strip is the layout's, not the scene's). 0 for none.
+fn reserved_top_strip() i32 {
+    var strip: i32 = 0;
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        const win = g_windows[i];
+        if (!win.in_use or window_is_invisible(win) or (win.flags & GFX_WINDOW_FLAG_RESERVE_TOP) == 0) continue;
+        strip = @max(strip, win.y + window_outer_height(win));
+    }
+    return strip;
+}
+
+/// After anything that can move the strip (a RESERVE_TOP window's flags,
+/// geometry or end), refit what fills the area below it when it did move.
+fn refit_if_strip_moved(old_strip: i32) void {
+    if (reserved_top_strip() == old_strip) return;
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        if (g_windows[i].in_use) fit_window(i);
+    }
+}
+
+/// What a maximized window fills: the display below the reserved strip.
+fn work_area() spaces.Rect {
+    return spaces.workArea(@intCast(g_fb_info.framebuffer_width), @intCast(g_fb_info.framebuffer_height), reserved_top_strip());
+}
+
+/// The outer rect a window's state gives it, or null when it is placed
+/// freely: a FULLSCREEN window fills the display, a FULLSCREEN_WITH_BAR or
+/// maximized one the work area.
+fn window_fitted_rect(win: window_slot_t) ?spaces.Rect {
+    if (!g_fb_info_valid) return null;
+    if ((win.flags & GFX_WINDOW_FLAG_FULLSCREEN) != 0) {
+        return .{ .x = 0, .y = 0, .w = @intCast(g_fb_info.framebuffer_width), .h = @intCast(g_fb_info.framebuffer_height) };
+    }
+    if ((win.flags & GFX_WINDOW_FLAG_FULLSCREEN_WITH_BAR) != 0 or win.is_maximized) return work_area();
+    return null;
+}
+
+/// Give a fullscreen or maximized window the rect its state asks for, with a
+/// RESIZE event when that changes its geometry; any other window is clamped
+/// to the framebuffer. Run when the flags, the display mode or the strip
+/// change.
+fn fit_window(window_idx: usize) void {
+    const r = window_fitted_rect(g_windows[window_idx]) orelse {
+        clamp_window_to_framebuffer(window_idx);
+        return;
+    };
+    const no_chrome = window_has_no_chrome(g_windows[window_idx]);
+    const w: u32 = @intCast(content_width_for_outer_limit(r.w, no_chrome));
+    const h: u32 = @intCast(content_height_for_outer_limit(r.h, no_chrome));
+    const win = g_windows[window_idx];
+    if (win.x == r.x and win.y == r.y and win.width == w and win.height == h) return;
+    resize_window_and_notify(window_idx, r.x, r.y, w, h);
+}
+
 fn try_toggle_maximize(window_idx: usize) bool {
     if (!g_fb_info_valid) return false;
     const fb_w = g_fb_info.framebuffer_width;
@@ -2369,7 +2518,7 @@ fn try_toggle_maximize(window_idx: usize) bool {
         g_windows[window_idx].restore_w = g_windows[window_idx].width;
         g_windows[window_idx].restore_h = g_windows[window_idx].height;
         g_windows[window_idx].is_maximized = true;
-        resize_window_and_notify(window_idx, 0, 0, @intCast(content_width_for_outer_limit(@intCast(fb_w), window_has_no_chrome(g_windows[window_idx]))), @intCast(content_height_for_outer_limit(@intCast(fb_h), window_has_no_chrome(g_windows[window_idx]))));
+        fit_window(window_idx);
         return true;
     }
 
@@ -2812,7 +2961,7 @@ fn paint_scene(region: c.gfx_rect_t, skip_id: u32) void {
 
 /// Paint one window's content and chrome where it meets `region`.
 fn paint_window(win: window_slot_t, region: c.gfx_rect_t) void {
-    if (window_is_invisible(win)) return;
+    if (!window_shown(win)) return;
     var clip = region;
     const wr = rect_from_window(win);
     if (!rect_intersects(clip, wr)) return;
@@ -2899,7 +3048,7 @@ fn modal_sync() void {
         const prev = g_modal_prev_focus_id;
         g_modal_prev_focus_id = 0;
         if (window_find_by_id(prev)) |p| {
-            if (!window_is_invisible(g_windows[p]) and !window_does_not_activate(g_windows[p])) {
+            if (window_shown(g_windows[p]) and !window_does_not_activate(g_windows[p])) {
                 focus_window(p);
             }
         }
@@ -3132,6 +3281,242 @@ fn compose_full() i32 {
     });
 }
 
+// ---- spaces (docs/architecture/20-graphics-framebuffer-and-compositor.md, "Spaces") ----
+
+/// Log the active space and the count (1-based, `[gfx] space <n> of <count>`,
+/// which tests observe) and tell the shell: a GFX_EVENT_SPACES for each
+/// ALL_SPACES window, to its owner. Called once after every change of either.
+fn spaces_changed() void {
+    var buf: [48]u8 = undefined;
+    if (std.fmt.bufPrint(&buf, "[gfx] space {d} of {d}\n", .{ g_active_space + 1, g_space_count })) |line| {
+        logMsg(line);
+    } else |_| {}
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        const win = g_windows[i];
+        if (!win.in_use or (win.flags & GFX_WINDOW_FLAG_ALL_SPACES) == 0) continue;
+        event_push(win.owner_endpoint, c.GFX_EVENT_SPACES, g_active_space, g_space_count, win.window_id);
+    }
+}
+
+/// Insert an empty space at position `at`, renumbering the windows' spaces
+/// and the active one (spaces.afterInsert).
+fn space_insert(at: u32) void {
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        if (g_windows[i].in_use) g_windows[i].space = spaces.afterInsert(g_windows[i].space, at);
+    }
+    g_active_space = spaces.afterInsert(g_active_space, at);
+    g_space_count += 1;
+}
+
+/// Remove the space at `pos`, its windows moving to the space at `target`
+/// (a position before the removal), and renumber (spaces.afterRemove). The
+/// active space, if it was `pos`, becomes `target` -- without being shown:
+/// the caller shows it.
+fn space_remove(pos: u32, target: u32) void {
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        if (g_windows[i].in_use) g_windows[i].space = spaces.afterRemove(g_windows[i].space, pos, target);
+    }
+    g_active_space = spaces.afterRemove(g_active_space, pos, target);
+    g_space_count -= 1;
+}
+
+/// Make the space at `pos` the active one and show it. Nothing the pointer
+/// started stays live (a press, drag or resize would go on reporting to a
+/// window no longer shown), the topmost window of the space that may take the
+/// focus takes it, and the shell hears of the change.
+fn space_show(pos: u32) void {
+    g_active_space = pos;
+    g_drag_window_id = 0;
+    g_resize_window_id = 0;
+    g_chrome_press = false;
+    g_pointer_left_state = .{};
+    g_pointer_right_state = .{};
+    focus_top_of_active_space();
+    request_repaint_full();
+    spaces_changed();
+}
+
+/// Focus the topmost window on the active space itself (not an ALL_SPACES
+/// one) that may take the focus. A space without one keeps a focused window
+/// that is still shown (the bar, the desktop) and otherwise blurs. A
+/// system-modal window keeps the focus throughout.
+fn focus_top_of_active_space() void {
+    if (g_modal_window_id != 0) return;
+    var best: ?usize = null;
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        const win = g_windows[i];
+        if (!window_shown(win) or (win.flags & GFX_WINDOW_FLAG_ALL_SPACES) != 0 or window_does_not_activate(win)) continue;
+        if (best == null or stacks_above(win, g_windows[best.?])) best = i;
+    }
+    if (best) |b| {
+        focus_window(b);
+        return;
+    }
+    if (window_find_by_id(g_focused_window_id)) |f| {
+        if (window_shown(g_windows[f])) return;
+    }
+    _ = blur_focused_window();
+}
+
+/// Window `idx` has just been given a fullscreen flag: remember its geometry,
+/// give it a space of its own right after the one it is on, fit it, and show
+/// that space.
+fn fullscreen_enter(idx: usize) void {
+    g_windows[idx].fs_restore_x = g_windows[idx].x;
+    g_windows[idx].fs_restore_y = g_windows[idx].y;
+    g_windows[idx].fs_restore_w = g_windows[idx].width;
+    g_windows[idx].fs_restore_h = g_windows[idx].height;
+    const at = g_windows[idx].space + 1;
+    space_insert(at);
+    g_windows[idx].space = at;
+    raise_window(idx);
+    fit_window(idx);
+    space_show(at);
+}
+
+/// Window `idx` has just lost its fullscreen flag: give it back the geometry
+/// it had, then end its space.
+fn fullscreen_leave(idx: usize) void {
+    const pos = g_windows[idx].space;
+    var w = g_windows[idx].fs_restore_w;
+    var h = g_windows[idx].fs_restore_h;
+    if (w < GFX_WINDOW_MIN_DIM or h < GFX_WINDOW_MIN_DIM) {
+        w = g_windows[idx].width;
+        h = g_windows[idx].height;
+    }
+    resize_window_and_notify(idx, g_windows[idx].fs_restore_x, g_windows[idx].fs_restore_y, w, h);
+    fit_window(idx);
+    raise_window(idx);
+    fullscreen_space_end(pos);
+}
+
+/// End the fullscreen space at `pos`, whose window left fullscreen or went:
+/// the windows on it move to the nearest plain space before it (after it,
+/// when there is none before), which is shown if `pos` was. With no other
+/// plain space -- which a fullscreen window's space always has -- it simply
+/// stays, as a plain space.
+fn fullscreen_space_end(pos: u32) void {
+    const target = spaces.nearestPlain(pos, g_space_count, SpaceKinds{}) orelse return;
+    const was_active = g_active_space == pos;
+    space_remove(pos, target);
+    if (was_active) {
+        space_show(g_active_space);
+    } else {
+        request_repaint_full();
+        spaces_changed();
+    }
+}
+
+/// Whether the requester holds system.control, asked of the request's
+/// source endpoint: the capability the shell's requests take.
+fn has_system_control(source: u32) bool {
+    const has_cap = api().ipc_endpoint_has_cap orelse return false;
+    return has_cap(source, c.WASMOS_CAP_SYSTEM_CONTROL) == 1;
+}
+
+fn fullscreen_window_count() u32 {
+    var n: u32 = 0;
+    var i: usize = 0;
+    while (i < g_windows.len) : (i += 1) {
+        if (g_windows[i].in_use and window_is_fullscreen(g_windows[i])) n += 1;
+    }
+    return n;
+}
+
+fn handle_space_info(msg: *const c.nd_ipc_message_t) void {
+    reply_with_status(msg, c.WASMOS_ERR_NONE, g_active_space, g_space_count, 0);
+}
+
+fn handle_space_create(msg: *const c.nd_ipc_message_t) void {
+    if (!has_system_control(msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    if (g_space_count == std.math.maxInt(u32)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_BUSY, 0, 0, 0);
+        return;
+    }
+    g_space_count += 1;
+    spaces_changed();
+    reply_with_status(msg, c.WASMOS_ERR_NONE, g_space_count - 1, g_space_count, 0);
+}
+
+fn handle_space_remove(msg: *const c.nd_ipc_message_t) void {
+    if (!has_system_control(msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    const pos: u32 = @bitCast(msg.arg0);
+    // A fullscreen space ends with its window's flag, and the last plain
+    // space is where everything else lives.
+    if (pos >= g_space_count or space_fullscreen_window(pos) != null or
+        g_space_count - fullscreen_window_count() <= 1)
+    {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    }
+    const was_active = g_active_space == pos;
+    // Never onto a fullscreen space, whose window is alone on it; the plain
+    // count above guarantees one.
+    const target = spaces.nearestPlain(pos, g_space_count, SpaceKinds{}) orelse spaces.heir(pos);
+    space_remove(pos, target);
+    if (was_active) {
+        space_show(g_active_space);
+    } else {
+        request_repaint_full();
+        spaces_changed();
+    }
+    reply_with_status(msg, c.WASMOS_ERR_NONE, g_active_space, g_space_count, 0);
+}
+
+fn handle_space_switch(msg: *const c.nd_ipc_message_t) void {
+    if (!has_system_control(msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    const pos: u32 = @bitCast(msg.arg0);
+    if (pos >= g_space_count) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    }
+    // A system-modal question is answered before anything else is looked at.
+    if (g_modal_window_id != 0) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_BUSY, 0, 0, 0);
+        return;
+    }
+    if (pos != g_active_space) space_show(pos);
+    reply_with_status(msg, c.WASMOS_ERR_NONE, g_active_space, g_space_count, 0);
+}
+
+/// Ctrl+Left / Ctrl+Right (extended, with Ctrl, down or up) switch to the
+/// space before or after the active one, unless the focused window grabbed
+/// them (GRAB_SPACE_KEYS) or a system-modal window is up -- then they are
+/// keys like any other. Returns whether the key was taken here; both its
+/// press and its release are -- the release even when Ctrl went up first --
+/// so no window sees half of it.
+fn take_space_key(scancode: u32, flags: u32) bool {
+    if ((flags & 0x2) == 0 or (scancode != SCANCODE_LEFT and scancode != SCANCODE_RIGHT)) return false;
+    if ((flags & 0x1) == 0 and g_space_key_down == scancode) {
+        g_space_key_down = 0;
+        return true;
+    }
+    if ((flags & 0x8) == 0) return false;
+    if (g_modal_window_id != 0) return false;
+    if (window_find_by_id(g_focused_window_id)) |f| {
+        if ((g_windows[f].flags & GFX_WINDOW_FLAG_GRAB_SPACE_KEYS) != 0) return false;
+    }
+    if ((flags & 0x1) != 0) {
+        g_space_key_down = scancode;
+        const step: i32 = if (scancode == SCANCODE_LEFT) -1 else 1;
+        if (spaces.neighbour(g_active_space, g_space_count, step)) |pos| space_show(pos);
+    }
+    return true;
+}
+
 fn validate_window_dims(width: u32, height: u32) bool {
     return width >= GFX_WINDOW_MIN_DIM and height >= GFX_WINDOW_MIN_DIM and
         width <= GFX_WINDOW_MAX_DIM and height <= GFX_WINDOW_MAX_DIM;
@@ -3178,7 +3563,12 @@ fn handle_destroy_window(msg: *const c.nd_ipc_message_t) void {
         focus_parent_or_blur(slot_idx);
         if (g_focused_window_id == window_id) g_focused_window_id = 0;
     }
+    const fs_space: ?u32 = if (window_is_fullscreen(g_windows[slot_idx])) g_windows[slot_idx].space else null;
+    const old_strip = reserved_top_strip();
     g_windows[slot_idx] = .{};
+    // A fullscreen window takes its space along.
+    if (fs_space) |pos| fullscreen_space_end(pos);
+    refit_if_strip_moved(old_strip);
     sync_console_mode_for_windows();
     request_repaint_full();
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
@@ -3205,7 +3595,9 @@ fn handle_resize_window(msg: *const c.nd_ipc_message_t) void {
         return;
     }
     g_windows[slot_idx].is_maximized = false;
+    const old_strip = reserved_top_strip();
     resize_window_and_notify(slot_idx, g_windows[slot_idx].x, g_windows[slot_idx].y, width, height);
+    refit_if_strip_moved(old_strip);
     reply_with_status(msg, c.WASMOS_ERR_NONE, width, height, 0);
 }
 
@@ -3440,7 +3832,7 @@ fn handle_present_window(msg: *const c.nd_ipc_message_t) void {
     // from dirty render cycles must not steal focus from an open popup window.
     // A BOTTOM window (the desktop) is focused only by a click or on request:
     // one coming up must not take the focus from the windows above it.
-    if (was_no_buffer and !window_is_invisible(g_windows[window_idx]) and
+    if (was_no_buffer and window_shown(g_windows[window_idx]) and
         !window_does_not_activate(g_windows[window_idx]) and !window_is_bottom(g_windows[window_idx]))
     {
         focus_window(window_idx);
@@ -3603,9 +3995,24 @@ fn handle_focus_window(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_BUSY, 0, 0, 0);
         return;
     }
+    // A window on another space is gone to: its space is shown (a task
+    // list's entry for it, like the workbench's Windows menu). Switching
+    // spaces is the shell's or the window owner's to ask for: anyone else is
+    // refused, as GFX_IPC_SPACE_SWITCH would refuse them. An ALL_SPACES window
+    // has no space to go to; a fullscreen space without the bar keeps it
+    // hidden.
+    const elsewhere = !window_on_active_space(g_windows[slot_idx]) and
+        (g_windows[slot_idx].flags & GFX_WINDOW_FLAG_ALL_SPACES) == 0;
+    if (elsewhere and !same_owner(g_windows[slot_idx].owner_endpoint, msg.source) and
+        !has_system_control(msg.source))
+    {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
     if (!window_is_topmost(g_windows[slot_idx])) {
         raise_window(slot_idx);
     }
+    if (elsewhere) space_show(g_windows[slot_idx].space);
     focus_window(slot_idx);
     request_repaint_full();
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
@@ -3628,14 +4035,27 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
         reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
         return;
     }
+    // A fullscreen window has a space of its own: it is in no layer, not on
+    // every space, and not the system's question; and it has one variant.
+    const fullscreen = flags & GFX_WINDOW_FLAGS_FULLSCREEN;
+    if (fullscreen == GFX_WINDOW_FLAGS_FULLSCREEN or
+        (fullscreen != 0 and (flags & (GFX_WINDOW_FLAG_TOPMOST | GFX_WINDOW_FLAG_BOTTOM |
+            GFX_WINDOW_FLAG_SYSTEM_MODAL | GFX_WINDOW_FLAG_ALL_SPACES)) != 0))
+    {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    }
+    // Being on every space and keeping a strip of the screen arrange the
+    // whole screen, which is the shell's to do.
+    const shell_flags: u32 = GFX_WINDOW_FLAG_ALL_SPACES | GFX_WINDOW_FLAG_RESERVE_TOP;
+    if ((flags & shell_flags & ~g_windows[slot_idx].flags) != 0 and !has_system_control(msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
     if ((flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) != 0 and (g_windows[slot_idx].flags & GFX_WINDOW_FLAG_SYSTEM_MODAL) == 0) {
         // Taking every input and blanking the screen is the system's to do:
         // only a holder of system.control may, and one window at a time.
-        const has_cap = api().ipc_endpoint_has_cap orelse {
-            reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
-            return;
-        };
-        if (has_cap(msg.source, c.WASMOS_CAP_SYSTEM_CONTROL) != 1) {
+        if (!has_system_control(msg.source)) {
             reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
             return;
         }
@@ -3648,18 +4068,25 @@ fn handle_set_window_flags(msg: *const c.nd_ipc_message_t) void {
         }
     }
     const old_no_content = window_has_no_content(g_windows[slot_idx]);
+    const old_flags = g_windows[slot_idx].flags;
+    const old_fullscreen = old_flags & GFX_WINDOW_FLAGS_FULLSCREEN;
+    const old_strip = reserved_top_strip();
     g_windows[slot_idx].flags = flags;
     // A modal window that hides or drops the flag is lifted before the focus
     // moves below, so the handoff is not refused on its behalf.
     modal_sync();
-    if (g_windows[slot_idx].is_maximized and g_fb_info_valid) {
-        g_windows[slot_idx].x = 0;
-        g_windows[slot_idx].y = 0;
-        g_windows[slot_idx].width = @intCast(content_width_for_outer_limit(@intCast(g_fb_info.framebuffer_width), window_has_no_chrome(g_windows[slot_idx])));
-        g_windows[slot_idx].height = @intCast(content_height_for_outer_limit(@intCast(g_fb_info.framebuffer_height), window_has_no_chrome(g_windows[slot_idx])));
+    if (old_fullscreen == 0 and fullscreen != 0) {
+        fullscreen_enter(slot_idx);
+    } else if (old_fullscreen != 0 and fullscreen == 0) {
+        fullscreen_leave(slot_idx);
     } else {
-        clamp_window_to_framebuffer(slot_idx);
+        fit_window(slot_idx);
     }
+    // A window leaving every space stays on the one shown.
+    if ((old_flags & GFX_WINDOW_FLAG_ALL_SPACES) != 0 and (flags & GFX_WINDOW_FLAG_ALL_SPACES) == 0) {
+        g_windows[slot_idx].space = g_active_space;
+    }
+    refit_if_strip_moved(old_strip);
     if (window_is_topmost(g_windows[slot_idx])) {
         g_windows[slot_idx].z = GFX_WINDOW_Z_SYSTEM;
     } else if (window_is_bottom(g_windows[slot_idx])) {
@@ -3787,7 +4214,9 @@ fn handle_move_window(msg: *const c.nd_ipc_message_t) void {
         nx = clamp(nx, 0, if (fb_w > ow) fb_w - ow else 0);
         ny = clamp(ny, 0, if (fb_h > oh) fb_h - oh else 0);
     }
+    const old_strip = reserved_top_strip();
     resize_window_and_notify(slot_idx, nx, ny, g_windows[slot_idx].width, g_windows[slot_idx].height);
+    refit_if_strip_moved(old_strip);
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
 }
 
@@ -3893,6 +4322,7 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
             const ascii: u32 = msg.arg0 & 0xFF;
             const scancode: u32 = msg.arg1 & 0xFF;
             const flags: u32 = msg.arg2;
+            if (take_space_key(scancode, flags)) return;
             if (g_focused_window_id != 0) {
                 if (window_find_by_id(g_focused_window_id)) |focused_idx| {
                     const focused = g_windows[focused_idx];
@@ -3935,8 +4365,24 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
         c.GFX_IPC_ALLOW_TRANSIENT => handle_allow_transient(msg),
         c.GFX_IPC_SET_WINDOW_TITLE => handle_set_window_title(msg),
         c.GFX_IPC_GET_WINDOW_TITLE => handle_get_window_title(msg),
+        c.GFX_IPC_SPACE_INFO => handle_space_info(msg),
+        c.GFX_IPC_SPACE_CREATE => handle_space_create(msg),
+        c.GFX_IPC_SPACE_REMOVE => handle_space_remove(msg),
+        c.GFX_IPC_SPACE_SWITCH => handle_space_switch(msg),
         else => reply_unsupported(msg),
     }
+}
+
+/// The loop's default handler: a message matching no intent and no
+/// registered type. A type in the gfx request block is dispatched, and one
+/// the compositor does not serve is answered UNSUPPORTED; anything else -- a
+/// reply that came after its intent was cancelled, above all, and the
+/// GFX_IPC_PUSH_EVENT notify, neither of which may be answered -- is dropped.
+fn on_gfx_request(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
+    _ = user;
+    const msg = ipc_msg(msg_raw);
+    if (msg.type < c.GFX_IPC_CREATE_WINDOW or msg.type >= c.GFX_IPC_RESP or msg.type == c.GFX_IPC_PUSH_EVENT) return;
+    handle_ipc_dispatch(msg);
 }
 
 fn register_ipc_handlers() i32 {
@@ -3954,23 +4400,11 @@ fn register_ipc_handlers() i32 {
     if (sys.eventRegister(&g_ipc_loop, c.MOUSE_IPC_MOVE_NOTIFY, cb, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.DISPLAY_IPC_RESP, &on_display_answer, null) != 0) return -1;
     if (sys.eventRegister(&g_ipc_loop, c.DISPLAY_IPC_ERROR, &on_display_answer, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_CREATE_WINDOW, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_DESTROY_WINDOW, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_RESIZE_WINDOW, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_GET_SURFACE_SPEC, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_ATTACH_SURFACE, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_DETACH_SURFACE, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_PRESENT_WINDOW, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_DISPLAY_MODE, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_LIST_WINDOWS, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_FOCUS_WINDOW, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_FLAGS, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_GET_DISPLAY_INFO, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_MOVE_WINDOW, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_PARENT, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_ALLOW_TRANSIENT, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_SET_WINDOW_TITLE, cb, null) != 0) return -1;
-    if (sys.eventRegister(&g_ipc_loop, c.GFX_IPC_GET_WINDOW_TITLE, cb, null) != 0) return -1;
+    // The gfx requests (GFX_IPC_CREATE_WINDOW, the first of the subsystem's
+    // block in abi/opcodes.yaml, up to GFX_IPC_RESP) are served by the default
+    // handler, one entry for the whole block, so adding a request takes no slot
+    // of the loop's handler table (WASMOS_SYS_NATIVE_HANDLER_MAX).
+    if (sys.eventSetDefault(&g_ipc_loop, &on_gfx_request, null) != 0) return -1;
     const hangup = struct {
         fn onHangup(user: ?*anyopaque, msg_raw: ?*const anyopaque) callconv(.c) void {
             _ = user;

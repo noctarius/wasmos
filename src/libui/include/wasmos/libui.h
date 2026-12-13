@@ -782,6 +782,12 @@ typedef struct ui_context {
     /* The loop's poll_timeout_ms the app had set when a frame began to be held
      * for text (its own clock); restored when the hold ends. */
     int32_t app_poll_timeout_ms;
+    /* Told the active space's position and the number of spaces when the
+     * compositor announces a change (GFX_EVENT_SPACES, which only windows
+     * flagged GFX_WINDOW_FLAG_ALL_SPACES hear); NULL ignores it. Set with
+     * ui_window_on_spaces. */
+    void (*on_spaces)(struct ui_context* ctx, int32_t active, int32_t count, void* user);
+    void* on_spaces_user;
 
     int32_t next_component_id;  /* id handed to the next allocated component */
     ui_component_t* components; /* pool; reallocation invalidates every element pointer */
@@ -2760,6 +2766,19 @@ static inline int32_t ui_window_set_flags(ui_context_t* ctx, uint32_t flags) {
     return ui_window_request(ctx, GFX_IPC_SET_WINDOW_FLAGS, (int32_t)flags);
 }
 
+/* Hear the compositor's GFX_EVENT_SPACES for this window: `cb` (NULL stops)
+ * gets the active space's position and the number of spaces after every
+ * change. Only a GFX_WINDOW_FLAG_ALL_SPACES window is sent the event. */
+static inline void ui_window_on_spaces(ui_context_t* ctx,
+                                       void (*cb)(ui_context_t* ctx, int32_t active, int32_t count,
+                                                  void* user),
+                                       void* user) {
+    if (!ctx)
+        return;
+    ctx->on_spaces = cb;
+    ctx->on_spaces_user = user;
+}
+
 /* Make the window transient for compositor window `parent_window_id` (0
  * clears): centred over it, kept above it, and taking its focus while visible
  * (GFX_IPC_SET_WINDOW_PARENT). Another process's window must have allowed this
@@ -3659,6 +3678,12 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
 
     if (msg->arg1 == GFX_EVENT_CLOSE_REQUEST && msg->arg2 == ctx->window_id) {
         ctx->close_requested = 1;
+        return UI_MSG_CONSUMED;
+    }
+
+    if (msg->arg1 == GFX_EVENT_SPACES) {
+        if (ctx->on_spaces && msg->arg0 == ctx->window_id)
+            ctx->on_spaces(ctx, msg->arg2, msg->arg3, ctx->on_spaces_user);
         return UI_MSG_CONSUMED;
     }
 

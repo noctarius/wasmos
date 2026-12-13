@@ -255,6 +255,10 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_DETACH_SURFACE`        | 0x0212 | arg0=window_id arg1=buffer_id; withdraw before releasing, refused BUSY while presented | — |
 | `GFX_IPC_SET_WINDOW_PARENT`     | 0x0213 | arg0=window_id (the caller's) arg1=parent window_id (the caller's, or one whose owner allowed it; 0 clears); see "Transient Windows" | — |
 | `GFX_IPC_ALLOW_TRANSIENT`       | 0x0217 | arg0=window_id (the caller's) arg1=endpoint whose process may make its windows transient for it (0 withdraws) | — |
+| `GFX_IPC_SPACE_INFO`            | 0x0218 | — (anyone); see "Spaces" | arg1=active space position arg2=space count |
+| `GFX_IPC_SPACE_CREATE`          | 0x0219 | — (system.control); appends an empty plain space | arg1=new space position arg2=space count |
+| `GFX_IPC_SPACE_REMOVE`          | 0x021A | arg0=position of a plain space (system.control) | arg1=active space position arg2=space count |
+| `GFX_IPC_SPACE_SWITCH`          | 0x021B | arg0=position (system.control) | arg1=active space position arg2=space count |
 | `GFX_IPC_RESP`                  | 0x0280 | success reply; arg0=WASMOS_ERR_GFX_*                                                               | —                                                     |
 | `GFX_IPC_ERROR`                 | 0x02FF | error reply                                                                                    | —                                                     |
 
@@ -293,6 +297,8 @@ GFX_EVENT_CLOSE_REQUEST = 5   // arg2=window_id
 GFX_EVENT_RESIZE        = 6   // arg2=window_id, arg3=width/height packed u16 low16=w high16=h
 GFX_EVENT_POINTER_GESTURE = 7 // arg2=window_id, arg3=packed local x/y/button/gesture
 GFX_EVENT_WHEEL         = 8   // arg2=window_id, arg3=packed local x/y/signed notches
+GFX_EVENT_SPACES        = 9   // arg2=active space position, arg3=space count;
+                              // only for ALL_SPACES windows (see "Spaces")
 ```
 
 Window geometry note:
@@ -391,6 +397,90 @@ layer.
   needs no capability: a window below every other covers nothing. Tests:
   `tests/test_desktop.py` with `examples/c/desktop_layer`.
 
+#### Spaces
+
+The screen shows one **space** at a time, modelled on macOS: an ordered list
+of spaces, each holding its windows, with the windows that are on every space
+(the shell's bar and desktop) shown over all of them. Fullscreen is not a
+window state but a space of its own. The compositor holds the mechanism; the
+workbench decides when spaces are made and removed.
+
+- **The model.** Spaces are positions `0..count-1`; one is active. A space has
+  no record of its own: a window names its space's position, and a space is a
+  fullscreen space while a fullscreen window is on it. So there is always at
+  least one plain space, and inserting or removing a space renumbers the
+  windows (`spaces.zig`, pure, covered by `tests/unit/test_gfx_spaces.zig`). A
+  position names a space only until the list changes, which
+  `GFX_EVENT_SPACES` announces.
+- **What is shown.** A window is painted and hit when it is not `INVISIBLE`
+  and is on the active space, or is `ALL_SPACES` (unless the active space is a
+  fullscreen space without the bar), or is the system-modal window, which is
+  in charge of every space. Focus hand-offs (a transient window's parent, the
+  focus coming back after a modal window) consider only shown windows, and a
+  window's first frame takes the focus only when it is shown.
+- **New windows** open on the active space.
+- **Switching** (`GFX_IPC_SPACE_SWITCH`, Ctrl+Left/Right) ends any press, drag
+  or resize in progress, focuses the topmost window of the new space itself
+  that may take the focus (keeping a focused `ALL_SPACES` window, else
+  blurring, when it has none), repaints, logs `[gfx] space <n> of <count>`
+  (1-based; tests observe it) and sends `GFX_EVENT_SPACES`.
+  `GFX_IPC_FOCUS_WINDOW` on a window of another space switches to that space
+  first, so a task list's entry goes to its window -- when the caller owns the
+  window or holds `system.control`; anyone else is refused `GFX.PERMISSION`,
+  as `SPACE_SWITCH` refuses them. An `ALL_SPACES` window is focused without a
+  switch. A window whose `ALL_SPACES` is cleared stays on the active space.
+- **Plain spaces.** `GFX_IPC_SPACE_CREATE` appends an empty space (the active
+  one stays). `GFX_IPC_SPACE_REMOVE` removes a plain space: its windows move
+  to the nearest plain space before it (after it, when there is none before),
+  which is shown if the removed one was; a fullscreen space never receives
+  them. The only plain space and a fullscreen space are refused
+  `GFX.INVALID`.
+- **Keys.** The key-forward path takes Ctrl+Left and Ctrl+Right (extended,
+  Ctrl held) and switches to the space before or after the active one; the
+  list does not wrap. Both the press and the release are taken, so the focused
+  window sees neither -- unless it holds `GRAB_SPACE_KEYS` (a game that fires
+  with Ctrl, Doom) or a system-modal window is up; then they are keys like any
+  other. On a macOS host these keys belong to macOS's own Spaces; the
+  host-side Kconfig option `WASMOS_QEMU_FULL_GRAB` opens the interactive QEMU
+  window with `full-grab=on` so they reach the guest (docs/BUILD_SYSTEM.md).
+- **The strip.** A `RESERVE_TOP` window (the bar) keeps the screen from the
+  top to its bottom edge -- the lowest such edge among the windows that are
+  not hidden, whichever space is active. A maximized window fills the **work
+  area** below it and keeps its chrome: maximize is not fullscreen. When the
+  strip moves -- a `RESERVE_TOP` window's flags, size or place change, or it
+  goes -- maximized and fullscreen-with-bar windows are refitted.
+- **Fullscreen.** Setting `FULLSCREEN` or `FULLSCREEN_WITH_BAR` records the
+  window's position and size, inserts a space right after the window's, moves
+  the window there without chrome, fits it -- the display for `FULLSCREEN`,
+  the work area for `FULLSCREEN_WITH_BAR` -- and shows that space. On a
+  `FULLSCREEN` space the window is alone: the bar and the desktop are not
+  shown; on a `FULLSCREEN_WITH_BAR` space they are. Switching between the two
+  variants keeps the space and refits. Clearing the flag gives the window its
+  position and size back and ends the space: its windows (including any
+  opened there meanwhile, such as a dialog) move to the nearest plain space
+  before it -- the one the window came from, past any fullscreen spaces
+  entered from it since -- else after it, which is shown if the fullscreen
+  space was. A fullscreen window that is destroyed or whose process ends
+  takes its space along the same way. A display mode change refits fullscreen
+  and maximized windows (with a `GFX_EVENT_RESIZE`); other windows are kept
+  on screen.
+- **Refused.** A fullscreen flag together with the other one, `TOPMOST`,
+  `BOTTOM`, `SYSTEM_MODAL` or `ALL_SPACES` is `GFX.INVALID`. `ALL_SPACES`,
+  `RESERVE_TOP` and the create, remove and switch requests need
+  `system.control` (`GFX.PERMISSION`): they arrange the whole screen, which is
+  the shell's to do. `SPACE_SWITCH` answers `GFX.BUSY` while a system-modal
+  window is up. `GFX_IPC_SPACE_INFO` is anyone's.
+- **The shell hears of it.** `GFX_EVENT_SPACES` (active position, count) goes
+  to the owner of each `ALL_SPACES` window, naming that window, after every
+  change of the active space or the list; there is no subscription, since the
+  windows that are on every space are the shell's. In libui a window hears it
+  through `ui_window_on_spaces`.
+- **Not modelled yet:** an overview of all spaces, moving a window to another
+  space, swipe gestures (#581).
+
+Tests: `tests/test_spaces.py` with `examples/c/spaces` (`spaces` and
+`spaces_unprivileged`), and the fullscreen cases of `tests/test_doom.py`.
+
 ---
 
 ### File Chooser (`src/services/filechooser/`)
@@ -460,9 +550,11 @@ media player's Add uses it.
 
 The desktop shell: a supervised libui app (`sysinit.rc`, `restart=always`)
 whose topmost, chrome-less bar spans the display: `WasmOS` (Reboot,
-Shutdown), **Applications**, **Windows**, and a clock; and below every
-window, its desktop. The compositor holds no desktop policy; the workbench is
-an app like any other.
+Shutdown), **Applications**, **Windows**, **Space** *n*/*count*, and a
+clock; and below every window, its desktop. Both are on every space
+(`ALL_SPACES`, "Spaces"), and the bar keeps its strip (`RESERVE_TOP`), so
+maximized windows fill the area below it. The compositor holds no desktop
+policy; the workbench is an app like any other.
 
 - **The desktop** (`desktop.c`) is a window in the bottom layer ("Desktop
   Layer"), opened with `ui_app_open_desktop`: the display's size when it
@@ -493,7 +585,14 @@ an app like any other.
   (#591, #592).
 
 - **Windows** lists the running applications' windows, grouped by owning
-  process; an entry focuses its window. Refreshed every ~10 s while closed.
+  process; an entry focuses its window, on whichever space it is (the
+  compositor shows that space). Refreshed every ~10 s while closed.
+- **Space** *n*/*count* names the active space, from `GFX_IPC_SPACE_INFO` at
+  start and every `GFX_EVENT_SPACES` the bar hears after
+  (`ui_window_on_spaces`); logged as `[workbench] space <n> of <count>`. **New
+  space** appends a space and switches to it; **Remove this space** removes
+  the active one (its windows go to the nearest plain space before it). Ctrl+Left/Right
+  switch without the menu.
 - **Applications** lists the installed applications, one submenu per
   category, one entry per launcher of every package whose app manifest has
   launchers (doc 13, "App Manifest"), each with its icon (the launcher's
@@ -750,9 +849,19 @@ const glyph_cache_entry_t = struct {
 `handle_set_window_flags` (`GFX_IPC_SET_WINDOW_FLAGS`) writes `window.flags`.
 The defined bits are `GFX_WINDOW_FLAG_TOPMOST`, `NO_CHROME`, `INVISIBLE`,
 `PASSTHROUGH_ZERO`, `NO_ACTIVATE`, `NO_CONTENT`, `NO_TASK_LIST`,
-`SYSTEM_MODAL` and `BOTTOM` (they compose, except that `BOTTOM` excludes
-`TOPMOST` and `SYSTEM_MODAL`; `SYSTEM_MODAL` is checked and brought into effect
-by `modal_sync`, see "System-Modal Windows"; `BOTTOM` is "Desktop Layer").
+`SYSTEM_MODAL`, `BOTTOM`, `ALL_SPACES`, `RESERVE_TOP`, `FULLSCREEN`,
+`FULLSCREEN_WITH_BAR` and `GRAB_SPACE_KEYS` (they compose, except that
+`BOTTOM` excludes `TOPMOST` and `SYSTEM_MODAL`, and a fullscreen flag excludes
+the other one and the layers; `SYSTEM_MODAL` is checked and brought into effect
+by `modal_sync`, see "System-Modal Windows"; `BOTTOM` is "Desktop Layer"; the
+rest are "Spaces"). A change of a fullscreen flag runs `fullscreen_enter` or
+`fullscreen_leave`; every other change refits the window (`fit_window`).
+
+The gfx requests reach `handle_ipc_dispatch` through the event loop's default
+handler, one entry for the whole request block (`GFX_IPC_CREATE_WINDOW` up to
+`GFX_IPC_RESP`), so adding a request takes no slot of the loop's fixed handler
+table (`WASMOS_SYS_NATIVE_HANDLER_MAX`, #600); input notifies, the display
+presenter's answers and hangups keep handlers of their own.
 
 #### Initialization Sequence
 

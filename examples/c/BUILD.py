@@ -333,6 +333,13 @@ def build(b):
         _priv_fixtures(c)
     with b.component(switch("trust_fixtures")) as c:
         _trust_fixtures(c)
+    with b.component(switch("spaces")) as c:
+        # One source, two packages: the space requests and the shell's window
+        # flags with and without system.control, which they require.
+        _simple(c, "spaces")
+        _simple(
+            c, "spaces_unprivileged", "spaces/spaces.c", "spaces/unprivileged.metadata"
+        )
     with b.component(switch("trunc_sat")) as c:
         # The saturating conversions, emitted as their own opcodes: the SDK
         # builds with -mno-nontrapping-fptoint, and this module turns them

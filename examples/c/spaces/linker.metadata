@@ -1,0 +1,30 @@
+version = 1
+
+[package]
+name = "spaces"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# Link-time memory in bytes (docs/toolchain.md). Window surfaces are mapped above
+# live data; B's pair is display-sized while it is fullscreen.
+[link]
+initial_memory = 16777216
+max_memory = 67108864
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "dma.buffer"
+flags = 0
+
+# The space requests, ALL_SPACES and RESERVE_TOP require system.control.
+[[capabilities]]
+name = "system.control"
+flags = 0

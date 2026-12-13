@@ -40,11 +40,13 @@
  * is scaled into whatever extent the surface has, nearest-neighbour and at
  * Doom's 8:5 aspect, with black bars filling the rest.
  *
- * Fullscreen (Alt+Enter, the port's own config file, -fullscreen and
- * -window) is a chain of window requests: chrome off, move to the origin,
- * resize to the display. Leaving it reverses the chain and centres the
- * 640x400 window on the display; the compositor reports no window position, so
- * the windowed position before the switch is not restored.
+ * The window opens centred on the display. Fullscreen (Alt+Enter, the port's
+ * own config file, -fullscreen and -window) is GFX_WINDOW_FLAG_FULLSCREEN:
+ * the compositor gives the window a space of its own, without chrome or the
+ * bar, at the display's size, and clearing the flag returns the window to its
+ * space, position and size. The window holds GFX_WINDOW_FLAG_GRAB_SPACE_KEYS
+ * throughout, so Ctrl+Left/Right -- turning while firing -- stay Doom's keys
+ * instead of switching spaces.
  */
 #include <stdint.h>
 
@@ -102,16 +104,6 @@ typedef enum {
     DOOM_GFX_READY,
     DOOM_GFX_FAILED,
 } doom_gfx_phase_t;
-
-/* A fullscreen switch's request chain, one window request per step
- * (doom_mode_send_step). */
-typedef enum {
-    DOOM_MODE_IDLE,
-    DOOM_MODE_DISPLAY_INFO,
-    DOOM_MODE_FLAGS,
-    DOOM_MODE_MOVE,
-    DOOM_MODE_RESIZE,
-} doom_mode_step_t;
 
 /* A surface replaced by a re-attach. It may still be the window's current
  * buffer, so it is detached only once a frame has been presented into its
@@ -177,16 +169,15 @@ typedef struct {
 
     /* Fullscreen. fullscreen_cfg is the choice saved in DOOM_PORT_CONFIG; fullscreen is the mode
      * wanted for this run (the command line may override the saved one) and fullscreen_applied the
-     * mode the window was last switched to. */
+     * mode the window's flags were last set to, -1 before the first set. */
     int fullscreen_cfg;
     int fullscreen;
     int fullscreen_applied;
     int fullscreen_reported;
     int engine_started; /* config loaded: the wanted mode is meaningful */
-    doom_mode_step_t mode_step;
+    int mode_in_flight; /* a placement or SET_WINDOW_FLAGS request is unanswered */
+    int placed;         /* the window was centred on the display (doom_place) */
     int mode_target;
-    int32_t display_w;
-    int32_t display_h;
     int alt_down;
     int enter_swallowed; /* the Enter of Alt+Enter is down: its release is the port's */
 
@@ -766,12 +757,13 @@ static void doom_surface_retired(void) {
 
 /* ---------------------------------------------------------------- fullscreen */
 
-static void doom_mode_send_step(void);
+static void doom_mode_send(void);
 
 /* Report a finished switch once its surface is in place. */
 static void doom_mode_report(void) {
-    if (g_app.mode_step != DOOM_MODE_IDLE || g_app.reattach_in_flight || g_app.surface_stale ||
-        g_app.phase != DOOM_GFX_READY || g_app.fullscreen_reported == g_app.fullscreen_applied) {
+    if (g_app.mode_in_flight || g_app.reattach_in_flight || g_app.surface_stale ||
+        g_app.phase != DOOM_GFX_READY || g_app.fullscreen_applied < 0 ||
+        g_app.fullscreen_reported == g_app.fullscreen_applied) {
         return;
     }
     g_app.fullscreen_reported = g_app.fullscreen_applied;
@@ -782,121 +774,110 @@ static void doom_mode_report(void) {
     }
 }
 
-/* Start a switch when the wanted mode differs from the applied one and no
- * switch is running. */
+static void doom_place(void);
+
+/* Centre the window first (once), then set the window's flags when the
+ * wanted mode differs from the applied one (or none was set yet); one request
+ * at a time. */
 static void doom_mode_apply(void) {
-    if (!g_app.engine_started || g_app.phase != DOOM_GFX_READY ||
-        g_app.mode_step != DOOM_MODE_IDLE || g_app.quitting ||
-        g_app.fullscreen == g_app.fullscreen_applied) {
+    if (!g_app.engine_started || g_app.phase != DOOM_GFX_READY || g_app.mode_in_flight ||
+        g_app.quitting) {
+        return;
+    }
+    if (!g_app.placed) {
+        doom_place();
+        return;
+    }
+    if (g_app.fullscreen == g_app.fullscreen_applied) {
         return;
     }
     g_app.mode_target = g_app.fullscreen;
-    g_app.mode_step = g_app.mode_target ? DOOM_MODE_DISPLAY_INFO : DOOM_MODE_RESIZE;
-    doom_mode_send_step();
+    doom_mode_send();
 }
 
-/* A switch that cannot complete gives up on the wanted mode, so it is not
- * retried every tick; the window keeps whatever geometry the completed steps
- * gave it. */
+/* The window opens centred on the display, once: GET_DISPLAY_INFO, then MOVE.
+ * Leaving fullscreen brings it back there because the compositor restores the
+ * place it had. A failed step leaves it where the compositor put it. */
+static void on_placed(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    g_app.mode_in_flight = 0;
+    g_app.placed = 1;
+    if (gfx_status(reply) == WASMOS_ERR_NONE) {
+        /* A move retires the surface; its GFX_EVENT_RESIZE may still be queued
+         * behind this reply. */
+        doom_surface_retired();
+    }
+    doom_mode_apply();
+}
+
+static void on_display_info(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    const int32_t w = reply->arg1;
+    const int32_t h = reply->arg2;
+    if (gfx_status(reply) != WASMOS_ERR_NONE || w <= DOOMGENERIC_RESX || h <= DOOMGENERIC_RESY ||
+        gfx_send(GFX_IPC_MOVE_WINDOW,
+                 g_app.window_id,
+                 (w - DOOMGENERIC_RESX) / 2,
+                 (h - DOOMGENERIC_RESY) / 2,
+                 0,
+                 on_placed,
+                 NULL) != 0) {
+        g_app.mode_in_flight = 0;
+        g_app.placed = 1;
+        doom_mode_apply();
+    }
+}
+
+static void doom_place(void) {
+    g_app.mode_in_flight = 1;
+    if (gfx_send(GFX_IPC_GET_DISPLAY_INFO, 0, 0, 0, 0, on_display_info, NULL) != 0) {
+        g_app.mode_in_flight = 0;
+        g_app.placed = 1;
+    }
+}
+
+/* A set that fails gives up on the wanted mode, so it is not retried every
+ * tick: the window stays as it was (windowed when no set ever succeeded). */
 static void doom_mode_abandon(const char* step, int32_t status) {
     printf("[doom] fullscreen %s failed status=%d\n", step, (int)status);
-    g_app.mode_step = DOOM_MODE_IDLE;
+    g_app.mode_in_flight = 0;
+    if (g_app.fullscreen_applied < 0) {
+        g_app.fullscreen_applied = 0;
+    }
     g_app.fullscreen = g_app.fullscreen_applied;
 }
 
-/* The step after `step` in the chain for mode_target, or IDLE when done.
- * Entering:  DISPLAY_INFO -> FLAGS (no chrome) -> MOVE (0,0) -> RESIZE (display)
- * Leaving:   RESIZE (640x400) -> FLAGS (chrome) -> MOVE (centred)
- * Leaving resizes first: dropping NO_CHROME on a display-sized window would
- * have the compositor clamp it to fit the chrome, which changes its extent
- * without a generation change. */
-static doom_mode_step_t doom_mode_next(doom_mode_step_t step) {
-    if (g_app.mode_target) {
-        switch (step) {
-        case DOOM_MODE_DISPLAY_INFO:
-            return DOOM_MODE_FLAGS;
-        case DOOM_MODE_FLAGS:
-            return DOOM_MODE_MOVE;
-        case DOOM_MODE_MOVE:
-            return DOOM_MODE_RESIZE;
-        default:
-            return DOOM_MODE_IDLE;
-        }
-    }
-    switch (step) {
-    case DOOM_MODE_RESIZE:
-        return DOOM_MODE_FLAGS;
-    case DOOM_MODE_FLAGS:
-        return DOOM_MODE_MOVE;
-    default:
-        return DOOM_MODE_IDLE;
-    }
-}
-
-static void on_mode_step(void* user, const wasmos_ipc_message_t* reply) {
+static void on_mode_set(void* user, const wasmos_ipc_message_t* reply) {
     int32_t status = gfx_status(reply);
-    doom_mode_step_t step = g_app.mode_step;
     (void)user;
     if (status != WASMOS_ERR_NONE) {
-        doom_mode_abandon("step", status);
+        doom_mode_abandon("flags", status);
         return;
     }
-    if (step == DOOM_MODE_DISPLAY_INFO) {
-        g_app.display_w = reply->arg1;
-        g_app.display_h = reply->arg2;
-        if (g_app.display_w <= 0 || g_app.display_h <= 0) {
-            doom_mode_abandon("display info", WASMOS_ERR_GFX_INVALID);
-            return;
-        }
-    } else if (step == DOOM_MODE_MOVE || step == DOOM_MODE_RESIZE) {
-        /* Its GFX_EVENT_RESIZE may still be queued behind this reply. */
+    g_app.mode_in_flight = 0;
+    /* Entering or leaving moved and resized the window (the window starts
+     * windowed); its GFX_EVENT_RESIZE may still be queued behind this reply. */
+    if (g_app.mode_target != (g_app.fullscreen_applied > 0)) {
         doom_surface_retired();
-    }
-    g_app.mode_step = doom_mode_next(step);
-    if (g_app.mode_step != DOOM_MODE_IDLE) {
-        doom_mode_send_step();
-        return;
     }
     g_app.fullscreen_applied = g_app.mode_target;
     doom_mode_report();
     doom_mode_apply();
 }
 
-static void doom_mode_send_step(void) {
-    int32_t a1 = 0;
-    int32_t a2 = 0;
-    int32_t opcode;
-    switch (g_app.mode_step) {
-    case DOOM_MODE_DISPLAY_INFO:
-        opcode = GFX_IPC_GET_DISPLAY_INFO;
-        break;
-    case DOOM_MODE_FLAGS:
-        opcode = GFX_IPC_SET_WINDOW_FLAGS;
-        a1 = g_app.mode_target ? (int32_t)GFX_WINDOW_FLAG_NO_CHROME : 0;
-        break;
-    case DOOM_MODE_MOVE:
-        opcode = GFX_IPC_MOVE_WINDOW;
-        if (!g_app.mode_target && g_app.display_w > DOOMGENERIC_RESX &&
-            g_app.display_h > DOOMGENERIC_RESY) {
-            a1 = (g_app.display_w - DOOMGENERIC_RESX) / 2;
-            a2 = (g_app.display_h - DOOMGENERIC_RESY) / 2;
-        }
-        break;
-    case DOOM_MODE_RESIZE:
-        opcode = GFX_IPC_RESIZE_WINDOW;
-        a1 = g_app.mode_target ? g_app.display_w : DOOMGENERIC_RESX;
-        a2 = g_app.mode_target ? g_app.display_h : DOOMGENERIC_RESY;
-        break;
-    default:
-        return;
-    }
-    if (opcode == GFX_IPC_GET_DISPLAY_INFO) {
-        if (gfx_send(opcode, 0, 0, 0, 0, on_mode_step, NULL) != 0) {
-            doom_mode_abandon("send", WASMOS_ERR_GFX_NO_REPLY);
-        }
-        return;
-    }
-    if (gfx_send(opcode, g_app.window_id, a1, a2, 0, on_mode_step, NULL) != 0) {
+/* Fullscreen is a window flag (docs/architecture/20-graphics-framebuffer-and-
+ * compositor.md, "Spaces"): the compositor gives the window a space of its
+ * own without chrome or the bar, sized to the display and following its mode
+ * changes, and clearing the flag gives the window back its space, position
+ * and size. Doom fires with Ctrl, so the window keeps Ctrl+Left/Right as keys
+ * (GRAB_SPACE_KEYS) in both modes rather than switching spaces. */
+static void doom_mode_send(void) {
+    const uint32_t flags =
+        GFX_WINDOW_FLAG_GRAB_SPACE_KEYS | (g_app.mode_target ? GFX_WINDOW_FLAG_FULLSCREEN : 0u);
+    g_app.mode_in_flight = 1;
+    if (gfx_send(
+            GFX_IPC_SET_WINDOW_FLAGS, g_app.window_id, (int32_t)flags, 0, 0, on_mode_set, NULL) !=
+        0) {
         doom_mode_abandon("send", WASMOS_ERR_GFX_NO_REPLY);
     }
 }
@@ -1437,6 +1418,7 @@ int main(int argc, char** argv) {
      * choice changes only with the hotkey. */
     doom_load_port_config();
     g_app.fullscreen = g_app.fullscreen_cfg != 0;
+    g_app.fullscreen_applied = -1;
     if (M_CheckParm("-fullscreen") > 0) {
         g_app.fullscreen = 1;
     }

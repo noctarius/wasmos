@@ -748,6 +748,7 @@ static int g_confirm_answer;
 #define PROMPT_QUIET_TICKS ((PROMPT_QUIET_MS * WASMOS_SCHED_TICK_HZ + 999) / 1000)
 static int32_t g_confirm_shown_at;    /* scheduler tick of the first frame, 0 before */
 static int32_t g_confirm_last_key;    /* tick of the last key press it heard, 0 for none */
+static int g_confirm_armed_said;      /* "question armed" printed for this prompt */
 static int32_t g_confirm_fail_status; /* why the prompt could not open (answer 3) */
 /* A requester whose launch was just declined cannot ask again at once, so a
  * program cannot keep the screen behind question after question. */
@@ -1037,8 +1038,18 @@ static void prompt_key(ui_context_t* ctx, int32_t id, uint32_t key, uint32_t fla
     const int quiet = g_confirm_last_key == 0 || now - g_confirm_last_key >= PROMPT_QUIET_TICKS;
     g_confirm_last_key = now != 0 ? now : 1;
     const uint32_t sc = ui_key_scancode(key);
-    if ((sc != 0x1Cu && sc != 0x01u) || !prompt_armed() || !quiet)
+    if (sc != 0x1Cu && sc != 0x01u)
         return;
+    /* An Enter or Esc that does not answer says why: it is the one input the
+     * question waits for, and a dropped one leaves it up. */
+    if (!prompt_armed()) {
+        printf("[workbench] key ignored: the question is not armed yet\n");
+        return;
+    }
+    if (!quiet) {
+        printf("[workbench] key ignored: another key came just before it\n");
+        return;
+    }
     g_confirm_answer = sc == 0x1Cu ? 1 : 2;
 }
 
@@ -1125,6 +1136,7 @@ static void prompt_next(void) {
     g_confirm_answer = 0;
     g_confirm_shown_at = 0;
     g_confirm_last_key = 0;
+    g_confirm_armed_said = 0;
     (void)ui_window_set_title(&g_confirm, "Start a program?");
     const int32_t ask = ui_component_create_label(&g_confirm);
     const int32_t where = ui_component_create_label(&g_confirm);
@@ -1165,6 +1177,12 @@ static void prompt_next(void) {
 static void prompt_tick(void) {
     if (!g_confirm_open)
         return;
+    /* The moment input can answer it, said once: until then Enter and Esc are
+     * ignored (PROMPT_ARM_MS after its first frame). */
+    if (!g_confirm_armed_said && prompt_armed()) {
+        g_confirm_armed_said = 1;
+        printf("[workbench] question armed\n");
+    }
     int answer = g_confirm_answer;
     if (!answer && (g_confirm.close_requested || g_confirm.peer_gone))
         answer = 2;

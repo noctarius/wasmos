@@ -91,9 +91,12 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
         self.expect(
             start, b"[gfx] system modal window", "the question is not system-modal"
         )
-        # Input answers it only once it has been up a while (the workbench's
-        # arming delay, 600 ms): the keys are sent after that.
-        time.sleep(2)
+        # Regression: #596 -- the key was sent a fixed 2 s after the question
+        # came up, and input answers it only PROMPT_ARM_MS (600 ms) after its
+        # first frame, which a slow emulator draws well past that: the key was
+        # ignored, nothing sent another, and the question stayed up. The keys
+        # go once the workbench says the question can be answered.
+        self.expect(start, b"[workbench] question armed", "the question never armed")
         return start
 
     def test_1_an_unprivileged_package_starts_at_once(self):

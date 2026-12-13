@@ -687,8 +687,7 @@ int x86_user_exception_handler(uint64_t vector, const uint64_t* frame) {
      * QEMU/TCG raises #GP (vector 13) or a user->kernel #PF (the page-fault
      * handler emits this marker for that case). Each is the probe faulting
      * and being classified as a user exception, as for #DB above. */
-    if (proc->name && strcmp(proc->name, "ring3-fault-ss") == 0 &&
-        (vector == 12 || vector == 13)) {
+    if (proc->name && strcmp(proc->name, "ring3-fault-ss") == 0 && (vector == 12 || vector == 13)) {
         serial_write("[test] ring3 fault ss reason ok\n");
     }
     if (proc->name && strcmp(proc->name, "ring3-fault-ac") == 0 && vector == 6) {

@@ -1328,7 +1328,9 @@ subsystems:
       - { symbol: GFX_IPC_RESIZE_WINDOW, value: 0x202, kind: req }
       - { symbol: GFX_IPC_SUBMIT_COMMANDS, value: 0x204, kind: req }
       - { symbol: GFX_IPC_PRESENT_WINDOW, value: 0x205, kind: req }
-      - { symbol: GFX_IPC_PUSH_EVENT, value: 0x206, kind: notify }
+      # 0x206 is reserved and unassigned: a client built for the
+      # one-message-per-event protocol (GFX_IPC_PUSH_EVENT) must not mistake a
+      # current message for an event (#603).
       - { symbol: GFX_IPC_SET_DISPLAY_MODE, value: 0x208, kind: req }
       - { symbol: GFX_IPC_LIST_WINDOWS, value: 0x209, kind: req }
       - { symbol: GFX_IPC_FOCUS_WINDOW, value: 0x20A, kind: req }
@@ -1452,6 +1454,30 @@ subsystems:
           Reply arg1 = the active position, arg2 = the number of spaces.
           Refused GFX.INVALID past the end, GFX.BUSY while a system-modal
           window is up, GFX.PERMISSION without system.control.
+      - symbol: GFX_IPC_EVENTS_PENDING
+        value: 0x21C
+        kind: notify
+        doc: |
+          The receiving endpoint has window events queued; fetch them with
+          GFX_IPC_FETCH_EVENTS. No arguments. Sent once when the endpoint's
+          queue becomes non-empty and not again until a fetch has emptied it,
+          so a burst of events costs the client one message
+          (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+          "Event Delivery").
+      - symbol: GFX_IPC_FETCH_EVENTS
+        value: 0x21D
+        kind: req
+        doc: |
+          Take the caller's queued window events, oldest first, into a
+          transfer buffer the CLIENT owns and has lent the compositor with
+          WRITE: arg0 = buffer_id, arg1 = byte offset, arg2 = byte size,
+          arg3 reserved (0). The compositor writes gfx_event_record_t
+          records (gfx_ipc.h, 16 bytes each) and replies arg1 = records
+          written, arg2 = records still queued; while any are, the client
+          fetches again without waiting for GFX_IPC_EVENTS_PENDING. A buffer
+          the caller's process did not lend with WRITE is refused
+          WASMOS_ERR_GFX_PERMISSION; an offset or size that leaves no room
+          for one record, WASMOS_ERR_GFX_INVALID.
       - { symbol: GFX_IPC_RESP, value: 0x280, kind: resp }
       - { symbol: GFX_IPC_ERROR, value: 0x2FF, kind: error }
 

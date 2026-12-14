@@ -49,6 +49,7 @@
 #include "wasmos/api.h"
 #include "wasmos/font_ipc.h"
 #include "wasmos/gfx_ipc.h"
+#include "wasmos/gfx_events.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
 
@@ -84,9 +85,9 @@ void free(void* ptr);
 #define UI_TEXT_INITIAL_CAP 32
 #define UI_LIST_INITIAL_CAP 8
 
-/* Result of ui_loop_handle_ipc(): ERROR for a null
- * argument, IGNORED for a message libui does not own (the app may handle it),
- * CONSUMED when libui processed it and the app must not. */
+/* Result of ui_loop_handle_event(): ERROR for a null
+ * argument, IGNORED for an event libui does not act on, CONSUMED when libui
+ * processed it. */
 enum { UI_MSG_ERROR = -1, UI_MSG_IGNORED = 0, UI_MSG_CONSUMED = 1 };
 
 /* Widget kind. Selects which struct ui_component_alloc() puts in
@@ -639,9 +640,10 @@ typedef struct ui_app ui_app_t;
 
 typedef struct ui_context {
     int32_t proc_endpoint; /* process-manager endpoint, used for service lookups */
-    /* The window's one endpoint: the compositor pushes GFX_IPC_PUSH_EVENT to it
-     * (it is the source of CREATE_WINDOW, so the window's owner endpoint), every
-     * libui request is sent from it, and the window's loop receives on it. */
+    /* The window's one endpoint: the compositor queues the window's events for
+     * it (it is the source of CREATE_WINDOW, so the window's owner endpoint),
+     * every libui request is sent from it, and the window's loop receives on
+     * it. */
     int32_t event_endpoint;
     int32_t gfx_endpoint; /* compositor service endpoint */
     int32_t req_id;       /* monotonically increasing request id, seeded at UI_REQ_BASE */
@@ -716,11 +718,15 @@ typedef struct ui_context {
     uint8_t* font_mask_ptr;
     int32_t font_mask_cap;
 
-    /* The window's reactor. Its receiver is event_endpoint: the compositor
-     * pushes events there, and every libui request is sent from it as an
-     * intent, so a reply finds its continuation by request id. Apps register
-     * their own handlers and intents on it through ui_loop(). */
+    /* The window's reactor. Its receiver is event_endpoint: the compositor's
+     * GFX_IPC_EVENTS_PENDING arrives there, and every libui request -- the
+     * event fetches too -- is sent from it as an intent, so a reply finds its
+     * continuation by request id. Apps register their own handlers and
+     * intents on it through ui_loop(). */
     wasmos_sys_event_loop_t loop;
+    /* Pulls the window's events (wasmos/gfx_events.h) for a window of its
+     * own; a window of an app uses the app's. */
+    wasmos_gfx_events_t events;
     wasmos_sys_svc_watch_set_t watches;
     wasmos_sys_svc_watch_t gfx_watch;
     wasmos_sys_svc_watch_t font_watch;
@@ -796,15 +802,16 @@ typedef struct ui_context {
 } ui_context_t;
 
 /* Several windows, one loop (ui_app_open): the process-level part of libui.
- * One endpoint receives every window's events -- each names its window in
- * arg0 (docs/architecture/20-graphics-framebuffer-and-compositor.md, "Event
- * Routing") -- and every window's requests go out from it as intents on one
+ * The compositor queues every window's events for one endpoint -- each names
+ * its window (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+ * "Event Delivery") -- and every window's requests go out from it as intents on one
  * loop; the gfx and font services are found once, and the process is
  * announced ready once. Caller-owned; ui_app_init sets it up. */
 struct ui_app {
     int32_t proc_endpoint;
     int32_t endpoint;
     wasmos_sys_event_loop_t loop;
+    wasmos_gfx_events_t events; /* pulls every window's events */
     wasmos_sys_svc_watch_set_t watches;
     wasmos_sys_svc_watch_t gfx_watch;
     wasmos_sys_svc_watch_t font_watch;
@@ -2650,8 +2657,13 @@ static inline void ui_open_services_bound(ui_context_t* ctx) {
 static inline void ui_on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
     ui_context_t* ctx = (ui_context_t*)user;
     (void)watch;
-    if (ctx->gfx_endpoint < 0)
+    if (ctx->gfx_endpoint < 0) {
         ctx->gfx_endpoint = endpoint;
+        if (wasmos_gfx_events_bind(&ctx->events, endpoint) != 0) {
+            ui_open_fail(ctx, WASMOS_ERR_GFX_IO);
+            return;
+        }
+    }
     ui_open_services_bound(ctx);
 }
 
@@ -2801,10 +2813,10 @@ static inline int32_t ui_window_focus(ui_context_t* ctx) {
 
 /* --- Events ------------------------------------------------------------------ */
 
-static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_message_t* msg);
+static inline int32_t ui_loop_handle_event(ui_context_t* ctx, const gfx_event_record_t* ev);
 
-static inline void ui_on_push_event(void* user, const wasmos_ipc_message_t* msg) {
-    (void)ui_loop_handle_ipc((ui_context_t*)user, msg);
+static inline void ui_on_gfx_event(void* user, const gfx_event_record_t* ev) {
+    (void)ui_loop_handle_event((ui_context_t*)user, ev);
 }
 
 /* A peer ended (doc 09, "Peer Hangup"): the compositor or the font service
@@ -2883,7 +2895,8 @@ static inline int32_t ui_open_common(ui_context_t* ctx, int32_t proc_endpoint, i
     if (ctx->event_endpoint < 0)
         return -1;
     wasmos_sys_event_loop_init(&ctx->loop, ctx->event_endpoint, UI_REQ_BASE);
-    if (wasmos_sys_event_register(&ctx->loop, GFX_IPC_PUSH_EVENT, ui_on_push_event, ctx) != 0 ||
+    if (wasmos_gfx_events_init(
+            &ctx->events, &ctx->loop, ctx->event_endpoint, ui_on_gfx_event, ctx) != 0 ||
         wasmos_sys_event_register(&ctx->loop, WASMOS_IPC_HANGUP, ui_on_hangup, ctx) != 0 ||
         wasmos_sys_svc_watch_set_init(&ctx->watches, &ctx->loop, proc_endpoint) != 0)
         return -1;
@@ -2947,7 +2960,7 @@ static inline int32_t ui_open_menu_bar(ui_context_t* ctx, int32_t proc_endpoint,
 
 /* The window's event loop: register an app's own message handlers on it and
  * send the app's own requests from it as intents (their source endpoint is
- * ctx->event_endpoint). libui owns the handlers for GFX_IPC_PUSH_EVENT,
+ * ctx->event_endpoint). libui owns the handlers for GFX_IPC_EVENTS_PENDING,
  * WASMOS_IPC_HANGUP (see ctx->on_hangup) and the service-name events. */
 static inline wasmos_sys_event_loop_t* ui_loop(ui_context_t* ctx) {
     return ctx ? ui_ctx_loop(ctx) : NULL;
@@ -2975,10 +2988,10 @@ static inline ui_context_t* ui_app_window_for(ui_app_t* app, int32_t window_id) 
     return NULL;
 }
 
-static inline void ui_app_on_push_event(void* user, const wasmos_ipc_message_t* msg) {
-    ui_context_t* w = ui_app_window_for((ui_app_t*)user, (int32_t)msg->arg0);
+static inline void ui_app_on_gfx_event(void* user, const gfx_event_record_t* ev) {
+    ui_context_t* w = ui_app_window_for((ui_app_t*)user, (int32_t)ev->window_id);
     if (w)
-        (void)ui_loop_handle_ipc(w, msg);
+        (void)ui_loop_handle_event(w, ev);
 }
 
 /* A hangup concerns every window: the compositor or the font service ending
@@ -3007,6 +3020,13 @@ static inline void ui_app_on_gfx_bound(void* user, wasmos_sys_svc_watch_t* watch
     ui_app_t* app = (ui_app_t*)user;
     wasmos_sys_svc_watch_stop(watch);
     app->gfx_endpoint = endpoint;
+    if (wasmos_gfx_events_bind(&app->events, endpoint) != 0) {
+        for (ui_context_t* w = app->windows; w; w = w->app_next) {
+            if (w->open_step == UI_OPEN_WAIT_SERVICES)
+                ui_open_fail(w, WASMOS_ERR_GFX_IO);
+        }
+        return;
+    }
     ui_app_services_ready(app);
 }
 
@@ -3029,7 +3049,7 @@ static inline void ui_app_on_watch_failed(void* user, wasmos_sys_svc_watch_t* wa
 }
 
 /* Set up an app for several windows on one loop: an endpoint of its own, the
- * loop on it with libui's PUSH_EVENT and HANGUP handlers, and the watches that
+ * loop on it with libui's EVENTS_PENDING and HANGUP handlers, and the watches that
  * find the gfx and font services. `proc_endpoint` is the process-manager
  * endpoint from startup arg 0. Returns 0, or -1 when the endpoint, a handler
  * slot or a watch could not be had. */
@@ -3044,7 +3064,8 @@ static inline int32_t ui_app_init(ui_app_t* app, int32_t proc_endpoint) {
     if (app->endpoint < 0)
         return -1;
     wasmos_sys_event_loop_init(&app->loop, app->endpoint, UI_REQ_BASE);
-    if (wasmos_sys_event_register(&app->loop, GFX_IPC_PUSH_EVENT, ui_app_on_push_event, app) != 0 ||
+    if (wasmos_gfx_events_init(&app->events, &app->loop, app->endpoint, ui_app_on_gfx_event, app) !=
+            0 ||
         wasmos_sys_event_register(&app->loop, WASMOS_IPC_HANGUP, ui_app_on_hangup, app) != 0 ||
         wasmos_sys_svc_watch_set_init(&app->watches, &app->loop, proc_endpoint) != 0 ||
         wasmos_sys_svc_watch_start(&app->watches,
@@ -3115,7 +3136,7 @@ static inline int32_t ui_app_open_desktop(ui_app_t* app, ui_context_t* ctx, ui_r
 }
 
 /* The app's loop: where an app registers its own handlers and sends its own
- * requests (from app->endpoint). libui owns PUSH_EVENT, HANGUP and the
+ * requests (from app->endpoint). libui owns EVENTS_PENDING, HANGUP and the
  * service-name events on it. */
 static inline wasmos_sys_event_loop_t* ui_app_loop(ui_app_t* app) {
     return app ? &app->loop : NULL;
@@ -3214,6 +3235,7 @@ static inline void ui_destroy(ui_context_t* ctx) {
         if (*link)
             *link = ctx->app_next;
     } else {
+        wasmos_gfx_events_unbind(&ctx->events);
         wasmos_sys_svc_watch_stop(&ctx->gfx_watch);
         wasmos_sys_svc_watch_stop(&ctx->font_watch);
         if (ctx->loop.select_id > 0)
@@ -3634,62 +3656,44 @@ static inline void ui_button_track_hover(ui_context_t* ctx, int32_t inside) {
         ui_mark_dirty(ctx);
 }
 
-/* Dispatch one received IPC message into the UI.
+/* Dispatch one window event, as GFX_IPC_FETCH_EVENTS delivers it, into the UI.
  *
- * Returns UI_MSG_CONSUMED for anything libui handled, UI_MSG_IGNORED for a
- * message that is not a compositor event or is an event kind libui does not
- * act on, and UI_MSG_ERROR for a NULL argument. Applications that share the
- * event endpoint with their own traffic should feed every message here and only
- * handle the ones that come back IGNORED.
+ * Returns UI_MSG_CONSUMED for anything libui handled, UI_MSG_IGNORED for an
+ * event kind libui does not act on, and UI_MSG_ERROR for a NULL argument.
  *
- * Never blocks — the caller does the receiving. Handling an event can call
- * application callbacks, open or close popup windows (which issues compositor
- * requests and blocks for their replies), and reallocate the framebuffer on a
- * RESIZE. Events for a window id that is neither this window nor one of its
- * popups are consumed and dropped.
+ * Never blocks — the window's event pump (wasmos/gfx_events.h) does the
+ * fetching. Handling an event can call application callbacks, open or close
+ * popup windows (compositor requests sent as intents on the window's loop),
+ * and start a surface exchange on a RESIZE. Events for a window id that is neither this window nor
+ * one of its popups are consumed and dropped.
  *
  * Pointer and focus events are routed to a menu popup first when any popup is
  * open, by window id for pointer events and by focus ownership otherwise, so
  * popup coordinates are never hit-tested against the bar window's tree. */
-static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_message_t* msg) {
-    if (!ctx || !msg)
+static inline int32_t ui_loop_handle_event(ui_context_t* ctx, const gfx_event_record_t* ev) {
+    if (!ctx || !ev)
         return UI_MSG_ERROR;
-    /* Events arrive as compositor-pushed GFX_IPC_PUSH_EVENT: arg1=event_type,
-     * arg2=window_id, arg3=packed payload (decoded by the ui_ptr_evt_* /
-     * ui_u16_* helpers per event type). */
-    /* A hangup naming the compositor's endpoint means the window went with
-     * it; the endpoint can hear other peers' hangups too (an app's own
-     * requests leave from it). */
-    if (msg->type == WASMOS_IPC_HANGUP) {
-        if (ctx->gfx_endpoint >= 0 && msg->arg0 != ctx->gfx_endpoint)
-            return UI_MSG_IGNORED;
-        ui_peer_gone(ctx);
-        return UI_MSG_CONSUMED;
-    }
-    if (msg->type != GFX_IPC_PUSH_EVENT)
-        return UI_MSG_IGNORED;
-    /* Only the compositor pushes this window's events. The endpoint can be
-     * known to others (a service may publish it as its own), so an event from
-     * anyone else is not one. */
-    if ((int32_t)msg->source != ctx->gfx_endpoint)
-        return UI_MSG_IGNORED;
-    if (msg->arg1 == GFX_EVENT_NONE)
+    /* Records come from the window's GFX_IPC_FETCH_EVENTS, whose reply the
+     * loop accepts only from the compositor (wasmos/gfx_events.h): event_type,
+     * then the payload words arg1/arg2 (decoded by the ui_ptr_evt_* / ui_u16_*
+     * helpers per event type). */
+    if (ev->event_type == GFX_EVENT_NONE)
         return UI_MSG_CONSUMED;
 
-    if (msg->arg1 == GFX_EVENT_CLOSE_REQUEST && msg->arg2 == ctx->window_id) {
+    if (ev->event_type == GFX_EVENT_CLOSE_REQUEST && ev->arg1 == ctx->window_id) {
         ctx->close_requested = 1;
         return UI_MSG_CONSUMED;
     }
 
-    if (msg->arg1 == GFX_EVENT_SPACES) {
-        if (ctx->on_spaces && msg->arg0 == ctx->window_id)
-            ctx->on_spaces(ctx, msg->arg2, msg->arg3, ctx->on_spaces_user);
+    if (ev->event_type == GFX_EVENT_SPACES) {
+        if (ctx->on_spaces && ev->window_id == ctx->window_id)
+            ctx->on_spaces(ctx, ev->arg1, ev->arg2, ctx->on_spaces_user);
         return UI_MSG_CONSUMED;
     }
 
-    if (msg->arg1 == GFX_EVENT_WHEEL) {
-        if ((int32_t)msg->arg2 == ctx->window_id) {
-            const uint32_t packed = (uint32_t)msg->arg3;
+    if (ev->event_type == GFX_EVENT_WHEEL) {
+        if ((int32_t)ev->arg1 == ctx->window_id) {
+            const uint32_t packed = (uint32_t)ev->arg2;
             ui_canvas_handle_wheel(ctx,
                                    (int32_t)gfx_wheel_event_x(packed),
                                    (int32_t)gfx_wheel_event_y(packed),
@@ -3698,9 +3702,9 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         return UI_MSG_CONSUMED;
     }
 
-    if (msg->arg1 == GFX_EVENT_RESIZE && msg->arg2 == ctx->window_id) {
-        const int32_t rw = ui_u16_lo(msg->arg3);
-        const int32_t rh = ui_u16_hi(msg->arg3);
+    if (ev->event_type == GFX_EVENT_RESIZE && ev->arg1 == ctx->window_id) {
+        const int32_t rw = ui_u16_lo(ev->arg2);
+        const int32_t rh = ui_u16_hi(ev->arg2);
         /* The surface exchange resizes the root and redraws once the new
          * surface is attached; until then frames keep the old surface. */
         if (rw > 0 && rh > 0)
@@ -3714,12 +3718,12 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
      * taking focus, so routing by hierarchy depth misinterprets coordinates. */
     /* No pointer event follows the pointer out of the window; losing focus is
      * the nearest signal that it went elsewhere. */
-    if (msg->arg1 == GFX_EVENT_FOCUS_LOST && (int32_t)msg->arg2 == ctx->window_id) {
+    if (ev->event_type == GFX_EVENT_FOCUS_LOST && (int32_t)ev->arg1 == ctx->window_id) {
         ui_rows_track_hover(ctx, 0);
         ui_button_track_hover(ctx, 0);
     }
-    if (msg->arg1 == GFX_EVENT_POINTER || msg->arg1 == GFX_EVENT_FOCUS_GAINED ||
-        msg->arg1 == GFX_EVENT_FOCUS_LOST) {
+    if (ev->event_type == GFX_EVENT_POINTER || ev->event_type == GFX_EVENT_FOCUS_GAINED ||
+        ev->event_type == GFX_EVENT_FOCUS_LOST) {
         ui_component_t* popup_target = NULL;
         ui_component_t* popup_focused = NULL;
         ui_component_t* popup_for_window = NULL;
@@ -3734,12 +3738,12 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
                 popup_target = mc;
             if (mpd->popup_has_focus)
                 popup_focused = mc;
-            if (msg->arg1 == GFX_EVENT_POINTER && mpd->popup_win_id == (int32_t)msg->arg2) {
+            if (ev->event_type == GFX_EVENT_POINTER && mpd->popup_win_id == (int32_t)ev->arg1) {
                 popup_for_window = mc;
             }
         }
-        if (msg->arg1 == GFX_EVENT_FOCUS_GAINED || msg->arg1 == GFX_EVENT_FOCUS_LOST) {
-            const int32_t win_id = (int32_t)msg->arg2;
+        if (ev->event_type == GFX_EVENT_FOCUS_GAINED || ev->event_type == GFX_EVENT_FOCUS_LOST) {
+            const int32_t win_id = (int32_t)ev->arg1;
             for (int32_t i = 0; i < ctx->component_count; ++i) {
                 ui_component_t* mc = &ctx->components[i];
                 if (!mc->in_use || mc->type != UI_COMPONENT_MENU_ITEM)
@@ -3748,25 +3752,25 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
                 if (!mpd || mpd->popup_win_id == 0)
                     continue;
                 if (mpd->popup_win_id == win_id) {
-                    mpd->popup_has_focus = (msg->arg1 == GFX_EVENT_FOCUS_GAINED) ? 1 : 0;
-                } else if (msg->arg1 == GFX_EVENT_FOCUS_GAINED) {
+                    mpd->popup_has_focus = (ev->event_type == GFX_EVENT_FOCUS_GAINED) ? 1 : 0;
+                } else if (ev->event_type == GFX_EVENT_FOCUS_GAINED) {
                     mpd->popup_has_focus = 0;
                 }
             }
-            if (msg->arg1 == GFX_EVENT_FOCUS_GAINED)
+            if (ev->event_type == GFX_EVENT_FOCUS_GAINED)
                 return UI_MSG_CONSUMED;
         }
         if (popup_target) {
-            ui_component_t* route_target = (msg->arg1 == GFX_EVENT_POINTER && popup_for_window)
+            ui_component_t* route_target = (ev->event_type == GFX_EVENT_POINTER && popup_for_window)
                                                ? popup_for_window
                                                : (popup_focused ? popup_focused : popup_target);
             ui_menu_item_data_t* mpd = (ui_menu_item_data_t*)route_target->component_data;
-            if (msg->arg1 == GFX_EVENT_POINTER) {
-                ctx->pointer_buttons = ui_ptr_evt_buttons(msg->arg3);
-                ui_menu_item_handle_popup_event(ctx, route_target, msg);
+            if (ev->event_type == GFX_EVENT_POINTER) {
+                ctx->pointer_buttons = ui_ptr_evt_buttons(ev->arg2);
+                ui_menu_item_handle_popup_event(ctx, route_target, ev);
                 return UI_MSG_CONSUMED;
             }
-            if (msg->arg1 == GFX_EVENT_FOCUS_LOST && (int32_t)msg->arg2 == mpd->popup_win_id) {
+            if (ev->event_type == GFX_EVENT_FOCUS_LOST && (int32_t)ev->arg1 == mpd->popup_win_id) {
                 /* Losing focus is not decided here: when the user presses in
                  * another of this menu's popups (a submenu, previewed or not),
                  * the compositor sends this FOCUS_LOST and then that popup's
@@ -3780,12 +3784,12 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         }
     }
 
-    if (msg->arg1 == GFX_EVENT_POINTER) {
-        if ((int32_t)msg->arg2 != ctx->window_id)
+    if (ev->event_type == GFX_EVENT_POINTER) {
+        if ((int32_t)ev->arg1 != ctx->window_id)
             return UI_MSG_CONSUMED;
-        const int32_t new_x = ui_ptr_evt_x(msg->arg3);
-        const int32_t new_y = ui_ptr_evt_y(msg->arg3);
-        const uint32_t buttons = ui_ptr_evt_buttons(msg->arg3);
+        const int32_t new_x = ui_ptr_evt_x(ev->arg2);
+        const int32_t new_y = ui_ptr_evt_y(ev->arg2);
+        const uint32_t buttons = ui_ptr_evt_buttons(ev->arg2);
 
         ctx->pointer_x = new_x;
         ctx->pointer_y = new_y;
@@ -3896,13 +3900,13 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         return UI_MSG_CONSUMED;
     }
 
-    if (msg->arg1 == GFX_EVENT_POINTER_GESTURE) {
-        if ((int32_t)msg->arg2 != ctx->window_id)
+    if (ev->event_type == GFX_EVENT_POINTER_GESTURE) {
+        if ((int32_t)ev->arg1 != ctx->window_id)
             return UI_MSG_CONSUMED;
-        const int32_t x = ui_ptr_gesture_x(msg->arg3);
-        const int32_t y = ui_ptr_gesture_y(msg->arg3);
-        const uint32_t button = ui_ptr_gesture_button(msg->arg3);
-        const uint32_t kind = ui_ptr_gesture_kind(msg->arg3);
+        const int32_t x = ui_ptr_gesture_x(ev->arg2);
+        const int32_t y = ui_ptr_gesture_y(ev->arg2);
+        const uint32_t button = ui_ptr_gesture_button(ev->arg2);
+        const uint32_t kind = ui_ptr_gesture_kind(ev->arg2);
 
         ctx->pointer_x = x;
         ctx->pointer_y = y;
@@ -3968,9 +3972,9 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         return UI_MSG_CONSUMED;
     }
 
-    if (msg->arg1 == GFX_EVENT_KEY) {
-        const uint32_t key = (uint32_t)msg->arg2;
-        const uint32_t flags = (uint32_t)msg->arg3;
+    if (ev->event_type == GFX_EVENT_KEY) {
+        const uint32_t key = (uint32_t)ev->arg1;
+        const uint32_t flags = (uint32_t)ev->arg2;
         const int32_t key_down = ((flags & 1u) != 0u);
         if (!key_down)
             return UI_MSG_CONSUMED;
@@ -3988,7 +3992,7 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         return UI_MSG_CONSUMED;
     }
 
-    if (msg->arg1 == GFX_EVENT_FOCUS_LOST && (int32_t)msg->arg2 == ctx->window_id) {
+    if (ev->event_type == GFX_EVENT_FOCUS_LOST && (int32_t)ev->arg1 == ctx->window_id) {
         /* No pointer event follows the pointer out of the window, so a
          * release there never arrives: a drag the window loses the focus in
          * ends here, with its last value, and the button counts as up. */
@@ -4001,7 +4005,7 @@ static inline int32_t ui_loop_handle_ipc(ui_context_t* ctx, const wasmos_ipc_mes
         ctx->pointer_buttons &= ~1u;
         return UI_MSG_CONSUMED;
     }
-    if (msg->arg1 == GFX_EVENT_FOCUS_GAINED || msg->arg1 == GFX_EVENT_FOCUS_LOST) {
+    if (ev->event_type == GFX_EVENT_FOCUS_GAINED || ev->event_type == GFX_EVENT_FOCUS_LOST) {
         return UI_MSG_CONSUMED;
     }
 

@@ -2824,6 +2824,17 @@ linked feature documents for rationale and rollout plans.
   `tests/test_system_modal.py`). The workbench's launch confirmation (#557) is
   its user. The compositor asks the requester's capability through the native
   API's `ipc_endpoint_has_cap` (ABI 18).
+- Window events are pulled (#603, doc 20 "Event Delivery"): the compositor
+  keeps a bounded queue per owner endpoint (64 events; a full queue drops that
+  endpoint's own oldest, pointer motion for one window coalesces), tells the
+  endpoint once with `GFX_IPC_EVENTS_PENDING`, and the client fetches batches of
+  `gfx_event_record_t` with `GFX_IPC_FETCH_EVENTS` into a buffer it owns and
+  lends WRITE until the queue is empty. One client not fetching no longer holds
+  up or displaces another's events. The compositor checks the buffer is the requester's
+  with the native API's `xfer_buffer_lent_borrow` (ABI 19). Clients use the
+  event pump `wasmos/gfx_events.h` (libui, gfx_smoke, doom; Zig
+  `coroutine.zig` `GfxEvents`); the AssemblyScript libui and tetris fetch the
+  same way. `GFX_IPC_PUSH_EVENT` is retired.
 - Spaces (#599, doc 20 "Spaces"): the compositor shows one space at a time,
   ordered positions with the shell's `ALL_SPACES` windows (bar, desktop) on
   every one. Ctrl+Left/Right switch (unless the focused window holds

@@ -241,7 +241,8 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_RESIZE_WINDOW`         | 0x0202 | arg0=window_id arg1=content_width arg2=content_height                                          | arg1=content_width arg2=content_height                |
 | `GFX_IPC_SUBMIT_COMMANDS`       | 0x0204 | (not yet dispatched)                                                                           | —                                                     |
 | `GFX_IPC_PRESENT_WINDOW`        | 0x0205 | arg0=window_id arg1=buffer_id arg2=damage_count arg3=damage byte offset in the surface                           | —                                                     |
-| `GFX_IPC_PUSH_EVENT`            | 0x0206 | server→client push; arg0=window_id (every event, keys included) arg1=event_type arg2=window_id arg3=payload | arg1=event_type arg2=event_arg1 arg3=event_arg2       |
+| `GFX_IPC_EVENTS_PENDING`       | 0x021C | server→client notify, no arguments: the receiving endpoint has events queued; sent once until the endpoint has fetched its queue empty ("Event Delivery") | — |
+| `GFX_IPC_FETCH_EVENTS`          | 0x021D | arg0=buffer_id arg1=byte offset arg2=byte size; the CLIENT owns the transfer buffer and lends it WRITE; the compositor writes `gfx_event_record_t` records of the caller's queue, oldest first | arg1=records written arg2=records still queued |
 | `GFX_IPC_SET_DISPLAY_MODE`      | 0x0208 | arg0=width arg1=height                                                                         | arg1=width arg2=height                                |
 | `GFX_IPC_LIST_WINDOWS`          | 0x0209 | arg0=index (0-based)                                                                           | arg1=window_id(0=end) arg2=owner_endpoint arg3=total  |
 | `GFX_IPC_FOCUS_WINDOW`          | 0x020A | arg0=window_id                                                                                 | —                                                     |
@@ -274,30 +275,69 @@ WASMOS_ERR_GFX_IO          // device or buffer-mapping failure
 // Values are generated from the gfx domain in abi/errors.yaml.
 ```
 
-#### Event Routing
+#### Event Delivery
 
 Events go to the window's owner endpoint, the one its `CREATE_WINDOW` came
-from. One endpoint may own several windows: every `GFX_IPC_PUSH_EVENT` names
-its window in `arg0` -- `GFX_EVENT_KEY` too, whose `arg2`/`arg3` are the key --
-so a client with several windows on one endpoint and one loop routes by it
+from, and the client PULLS them. The compositor keeps a bounded queue per
+owner endpoint (`event_queue.zig`); posting an event appends it to that
+endpoint's queue and, when the endpoint has no notification outstanding, sends
+it one `GFX_IPC_EVENTS_PENDING`. Nothing more is sent to it until it has
+fetched its queue empty: a burst of events costs the client one message, and
+the compositor never waits on a client's mailbox. A notification refused by a
+full mailbox is sent again on a later pass of the compositor's loop, and an
+endpoint told a second ago that has not fetched its queue empty is told again:
+a notification or fetch the client lost, or a fetch the compositor refused,
+delays its events rather than ending them.
+
+The client answers a notification with `GFX_IPC_FETCH_EVENTS`, naming a
+transfer buffer it owns and has lent the compositor with WRITE
+(docs/architecture/12-dma-transfers.md); a buffer not lent by the caller's
+process with WRITE is refused `GFX.PERMISSION`, a size below one record
+`GFX.INVALID`. The compositor writes as many of the caller's queued events as
+fit, oldest first, as `gfx_event_record_t` (`gfx_ipc.h`, 16 bytes):
+
+```c
+typedef struct {
+    uint32_t window_id;  /* the window the event is for */
+    uint32_t event_type; /* GFX_EVENT_* */
+    uint32_t arg1;       /* first payload word ("Event Types") */
+    uint32_t arg2;       /* second payload word */
+} gfx_event_record_t;
+```
+
+The reply says how many it wrote and how many are still queued. While any
+are, the client fetches again without waiting for a notification; the fetch
+that empties the queue re-arms the notification. A client keeps one buffer
+per endpoint, lent once, for every fetch; releasing it revokes the grant.
+
+One client cannot hold up or displace another's events: each endpoint's
+queue is its own. A full queue drops that endpoint's oldest event. A pointer
+event for the window the newest queued pointer event is for, with the same
+buttons held, replaces it rather than queueing behind it: motion coalesces,
+and every press and release stays its own event. A destroyed window's queued
+events go with it.
+
+One endpoint may own several windows: every record names its window in
+`window_id` -- `GFX_EVENT_KEY` too, whose `arg1`/`arg2` are the key -- so a
+client with several windows on one endpoint and one loop routes by it
 (`examples/c/gfx_smoke`). A click on a window's close button drops only that
 window's queued events, not the endpoint's.
 
-#### Event Types (`GFX_IPC_PUSH_EVENT` payloads)
+#### Event Types (`gfx_event_record_t` payloads)
 
 ```c
 GFX_EVENT_NONE          = 0
 GFX_EVENT_FOCUS_GAINED  = 1
 GFX_EVENT_FOCUS_LOST    = 2
-GFX_EVENT_KEY           = 3   // arg2=packed: low byte=character (0 if none), high byte=scancode
-                              // arg3: bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr
+GFX_EVENT_KEY           = 3   // arg1=packed: low byte=character (0 if none), high byte=scancode
+                              // arg2: bit0=down, bit1=extended, bit2=shift, bit3=ctrl, bit4=altgr
                               // Ctrl/Shift/AltGr arrive as keys of their own too (character 0)
-GFX_EVENT_POINTER       = 4   // arg2=window_id, arg3=packed local x/y/buttons
-GFX_EVENT_CLOSE_REQUEST = 5   // arg2=window_id
-GFX_EVENT_RESIZE        = 6   // arg2=window_id, arg3=width/height packed u16 low16=w high16=h
-GFX_EVENT_POINTER_GESTURE = 7 // arg2=window_id, arg3=packed local x/y/button/gesture
-GFX_EVENT_WHEEL         = 8   // arg2=window_id, arg3=packed local x/y/signed notches
-GFX_EVENT_SPACES        = 9   // arg2=active space position, arg3=space count;
+GFX_EVENT_POINTER       = 4   // arg1=window_id, arg2=packed local x/y/buttons
+GFX_EVENT_CLOSE_REQUEST = 5   // arg1=window_id
+GFX_EVENT_RESIZE        = 6   // arg1=window_id, arg2=width/height packed u16 low16=w high16=h
+GFX_EVENT_POINTER_GESTURE = 7 // arg1=window_id, arg2=packed local x/y/button/gesture
+GFX_EVENT_WHEEL         = 8   // arg1=window_id, arg2=packed local x/y/signed notches
+GFX_EVENT_SPACES        = 9   // arg1=active space position, arg2=space count;
                               // only for ALL_SPACES windows (see "Spaces")
 ```
 
@@ -744,10 +784,12 @@ ND_BUFFER_BORROW_WRITE     = 0x2u
 // int   xfer_buffer_unborrow(borrow_id)  /  int xfer_buffer_release(buffer_id)
 // uint32_t xfer_buffer_borrowed_size(borrow_id)   -- what a mapped borrow holds
 // int   ipc_endpoint_has_cap(endpoint, cap)    -- 1/0: does its owner hold cap
+// int   xfer_buffer_lent_borrow(buffer_id, lender_endpoint, flags) -> borrow_id
+//                         -- this service's borrow, if the endpoint's process lent it
 
 // ABI versioning
 WASMOS_NATIVE_ABI_MAGIC   = 0x574E4150u  /* 'WNAP' */
-WASMOS_NATIVE_ABI_VERSION = 18u
+WASMOS_NATIVE_ABI_VERSION = 19u
 ```
 
 The compositor acquires the framebuffer as an owned xfer buffer via
@@ -783,7 +825,7 @@ coverage masks computed at compile time), anti-aliased against the title bar.
 GFX_MAX_WINDOWS    : usize = 32
 GFX_MAX_BUFFERS    : usize = 64
 GFX_MAX_DAMAGE_RECTS : u32 = 256
-GFX_MAX_EVENTS     : usize = 128
+GFX_EVENTS_PER_CLIENT : usize = 64
 GFX_MAX_GLYPH_CACHE: usize = 64
 GFX_MAX_GLYPH_BYTES: usize = 4096
 GFX_WINDOW_MIN_DIM : u32 = 1
@@ -830,11 +872,8 @@ const buffer_slot_t = struct {
     bound_window_generation: u32,
 };
 
-const gfx_event_t = struct {
-    endpoint: u32,     // destination endpoint for delivery
-    event_type: u32,
-    arg1/arg2/arg3: u32,
-};
+// event_queue.zig: one Queue(GFX_EVENTS_PER_CLIENT) per owner endpoint,
+// with whether that endpoint has a GFX_IPC_EVENTS_PENDING outstanding.
 
 const glyph_cache_entry_t = struct {
     valid: bool,
@@ -1105,10 +1144,12 @@ Initial capacity: `UI_COMPONENTS_INITIAL_CAP = 16`.
 
 A libui window never waits for a reply. `ui_context_t` holds a
 `wasmos_sys_event_loop_t` whose receiver is the window's event endpoint: the
-compositor pushes the window's events there, and every request libui makes
-(compositor and font service) is sent from it as an intent, so a reply finds
-its continuation by request id and events reach the `GFX_IPC_PUSH_EVENT`
-handler. An app registers its own handlers and sends its own requests on the
+compositor's `GFX_IPC_EVENTS_PENDING` arrives there, and every request libui
+makes (compositor and font service, the event fetches included) is sent from
+it as an intent, so a reply finds its continuation by request id. The
+window's event pump (`wasmos_gfx_events_t`, `wasmos/gfx_events.h`) answers a
+notification with `GFX_IPC_FETCH_EVENTS` into an event buffer the window owns
+and hands each fetched record to `ui_loop_handle_event` ("Event Delivery"). An app registers its own handlers and sends its own requests on the
 same loop (`ui_loop(ctx)`); the explorer's filesystem and process-manager
 traffic and the menu bar's window list run there.
 
@@ -1116,8 +1157,8 @@ traffic and the menu bar's window list run there.
 (`ui_app_init(app, proc_endpoint)`, then `ui_app_open(app, ctx, w, h, flags,
 on_ready, user)` per window): the app finds the `gfx` and `font` services once
 and announces the process ready once, every window's requests go out from the
-app's endpoint, and the app's `GFX_IPC_PUSH_EVENT` handler hands each event to
-the window it names in `arg0` ("Event Routing"), or to the window owning the
+app's endpoint, and the app's one event pump hands each fetched event to
+the window it names in `window_id` ("Event Delivery"), or to the window owning the
 menu popup it names; a hangup reaches every window. `ui_app_pump(app)` handles
 what the app's loop has queued and repaints every window without parking, the
 caller owning the wait; `ui_app_loop(app)` is where the app adds its own
@@ -1313,8 +1354,8 @@ is shown (a dialog opened INVISIBLE); once the window exists,
 
 #### Other API functions
 
-- `ui_loop_handle_ipc(ctx, msg)` — the event dispatcher (key, pointer, resize,
-  close) behind the loop's `GFX_IPC_PUSH_EVENT` handler.
+- `ui_loop_handle_event(ctx, ev)` — the event dispatcher (key, pointer, resize,
+  close) behind the window's event pump.
 - `ui_mark_dirty(ctx)` — schedule a repaint.
 - `ui_measure_text_width(ctx, text)` / `ui_draw_text_clip(ctx, x, y, text,
   color, clip)` / `ui_draw_icon(...)` — read the run cache.

@@ -41,6 +41,8 @@ var g_state: State = .begin;
 var g_wait: ?*co.Future = null;
 var g_request: co.IpcFuture = .{};
 var g_gfx: i32 = -1;
+/// Pulls the windows' events from the compositor (co.GfxEvents).
+var g_events: co.GfxEvents = .{};
 var g_a: i32 = 0;
 var g_b: i32 = 0;
 var g_list_index: i32 = 0;
@@ -90,10 +92,10 @@ fn armFocus() void {
     g_focus_armed = true;
 }
 
-fn onEvent(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
+fn onEvent(user: ?*anyopaque, ev: *const co.GfxEvent) callconv(.c) void {
     _ = user;
-    if (msg.source != g_gfx or msg.arg1 != GFX_EVENT_FOCUS_GAINED) return;
-    g_focused = msg.arg2;
+    if (ev.event_type != GFX_EVENT_FOCUS_GAINED) return;
+    g_focused = ev.arg1;
     if (g_focus_armed) {
         g_focus_armed = false;
         _ = g_focus_promise.resolve(0);
@@ -115,13 +117,15 @@ fn task(user: ?*anyopaque, out: *usize) callconv(.c) i32 {
     switch (g_state) {
         .begin => {
             const loop = co.asyncEventLoop() orelse return fail("no event loop", status.WASMOS_NOENT);
-            if (loop.register(op.GFX_IPC_PUSH_EVENT, onEvent, null) != 0) return fail("handler table full", status.WASMOS_FULL);
+            if (g_events.init(loop, co.asyncReplyEndpoint(), onEvent, null) != 0) return fail("handler table full", status.WASMOS_FULL);
             return send(wasmos.startup.procEndpoint(), op.SVC_IPC_LOOKUP_REQ, driver.packName16("gfx"), .found);
         },
         .found => {
             const r = g_request.reply();
             if (r.type != op.SVC_IPC_LOOKUP_RESP or @as(u32, @bitCast(r.arg0)) == 0xFFFFFFFF) return fail("no gfx service", status.WASMOS_NOENT);
             g_gfx = r.arg0;
+            const bound = g_events.bind(g_gfx);
+            if (bound != 0) return fail("event buffer", bound);
             return gfx(op.GFX_IPC_CREATE_WINDOW, .{ 96, 64, 0, 0 }, .a_created);
         },
         .a_created => {

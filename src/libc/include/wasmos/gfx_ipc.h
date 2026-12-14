@@ -45,12 +45,18 @@ enum {
  * - GFX_IPC_PRESENT_WINDOW: arg0=window_id arg1=buffer_id
  *                           arg2=damage_count arg3=damage byte offset
  *                           into the attached surface (0 = full repaint)
- * - GFX_IPC_PUSH_EVENT:     server->client; arg0=window_id (every event, keys
- *                           included) arg1=event_type arg2=window_id arg3=payload
- *                           (GFX_EVENT_KEY: arg2=key_code arg3=flags). Events go
- *                           to the endpoint the window was created from; one
- *                           endpoint may own several windows and routes by arg0.
- *                           reply: arg1=event_type arg2=event_arg1 arg3=event_arg2
+ * - GFX_IPC_EVENTS_PENDING: server->client, no arguments: the endpoint has
+ *                           window events queued. Sent once until a fetch has
+ *                           emptied the queue.
+ * - GFX_IPC_FETCH_EVENTS:   arg0=buffer_id arg1=byte offset arg2=byte size;
+ *                           the CLIENT owns the transfer buffer and lends it
+ *                           WRITE. The compositor writes gfx_event_record_t
+ *                           records of the caller's queue, oldest first.
+ *                           reply: arg1=records written arg2=records still
+ *                           queued (fetch again while non-zero). Events go to
+ *                           the endpoint the window was created from; one
+ *                           endpoint may own several windows and routes by
+ *                           window_id.
  * - GFX_IPC_GET_SURFACE_SPEC:
  *                           arg0=window_id arg1..arg3 reserved
  *                           reply: arg1=stride arg2=byte_size
@@ -186,37 +192,48 @@ enum {
     GFX_EVENT_NONE = 0,
     GFX_EVENT_FOCUS_GAINED = 1,
     GFX_EVENT_FOCUS_LOST = 2,
-    /* arg2=packed key code: low byte = the character the vt decoded with the
+    /* arg1=packed key code: low byte = the character the vt decoded with the
      * active keymap (0 when the key has none, e.g. arrows/function keys),
      * high byte = raw set-1 scancode.  Consumers must mask; the packed value
-     * is not a codepoint.  arg3=flags: bit0=down, bit1=extended, bit2=shift,
+     * is not a codepoint.  arg2=flags: bit0=down, bit1=extended, bit2=shift,
      * bit3=ctrl, bit4=altgr. */
     GFX_EVENT_KEY = 3,
-    /* arg2=window_id, arg3=gfx_pointer_event_pack(x, y, buttons)
+    /* arg1=window_id, arg2=gfx_pointer_event_pack(x, y, buttons)
      * where x/y are content-local coordinates and buttons is the low 8-bit
      * button mask. */
     GFX_EVENT_POINTER = 4,
-    /* arg2=window_id, arg3 reserved */
+    /* arg1=window_id, arg2 reserved */
     GFX_EVENT_CLOSE_REQUEST = 5,
-    /* arg2=window_id, arg3 packs width/height as u16: low16=width high16=height */
+    /* arg1=window_id, arg2 packs width/height as u16: low16=width high16=height */
     GFX_EVENT_RESIZE = 6,
-    /* arg2=window_id, arg3=gfx_pointer_gesture_pack(x, y, button, gesture)
+    /* arg1=window_id, arg2=gfx_pointer_gesture_pack(x, y, button, gesture)
      * where x/y are content-local coordinates, button is one of
      * GFX_POINTER_BUTTON_*, and gesture is one of GFX_POINTER_GESTURE_*.
      * This is the higher-level app-facing pointer contract for click/down/up
      * and drag lifecycle events. */
     GFX_EVENT_POINTER_GESTURE = 7,
-    /* arg2=window_id, arg3=gfx_wheel_event_pack(x, y, notches) where x/y are
+    /* arg1=window_id, arg2=gfx_wheel_event_pack(x, y, notches) where x/y are
      * the content-local coordinates of the pointer and notches is the signed
      * wheel travel, positive rotated away from the user (scroll up). Sent to
      * the window whose content is under the pointer. */
     GFX_EVENT_WHEEL = 8,
-    /* arg2=active space position, arg3=space count. Sent, after the change,
+    /* arg1=active space position, arg2=space count. Sent, after the change,
      * for each GFX_WINDOW_FLAG_ALL_SPACES window (the shell's), to its owner
      * and naming it, whenever the active space or the space list changes; nobody else
      * hears it, and GFX_IPC_SPACE_INFO answers the same pair on request. */
     GFX_EVENT_SPACES = 9
 };
+
+/* One queued window event as GFX_IPC_FETCH_EVENTS writes it, 16 bytes,
+ * records packed back to back; arg1/arg2 are the payload words the event
+ * type defines (enum above). Signed like wasmos_ipc_message_t's argument
+ * words; packed payloads are read through the unpack helpers below. */
+typedef struct {
+    int32_t window_id;  /* the window the event is for */
+    int32_t event_type; /* GFX_EVENT_* */
+    int32_t arg1;
+    int32_t arg2;
+} gfx_event_record_t;
 
 /* Which button a GFX_EVENT_POINTER_GESTURE is about; 0 is reserved for "no
  * button". These are identifiers, not mask bits — the bit mask in
@@ -266,7 +283,7 @@ static inline int gfx_ipc_header_valid(uint32_t magic, uint32_t ver_opcode) {
     return magic == GFX_IPC_ABI_MAGIC && version == GFX_IPC_ABI_VERSION;
 }
 
-/* Pack/unpack the GFX_EVENT_POINTER arg3 word: x in bits 0..11, y in bits
+/* Pack/unpack the GFX_EVENT_POINTER arg2 word: x in bits 0..11, y in bits
  * 12..23, the button mask in bits 24..31. Coordinates are content-local pixels
  * and each field is masked to its width, so a coordinate above 4095 wraps rather
  * than saturating. */
@@ -284,7 +301,7 @@ static inline uint32_t gfx_pointer_event_buttons(uint32_t packed) {
     return (packed >> 24) & 0xFFu;
 }
 
-/* Pack/unpack the GFX_EVENT_POINTER_GESTURE arg3 word: x in bits 0..11, y in
+/* Pack/unpack the GFX_EVENT_POINTER_GESTURE arg2 word: x in bits 0..11, y in
  * bits 12..23, a single GFX_POINTER_BUTTON_* in bits 24..27 and a
  * GFX_POINTER_GESTURE_* in bits 28..31 — one button per event, unlike the
  * button mask of gfx_pointer_event_pack. Same 12-bit coordinate wrapping. */
@@ -306,7 +323,7 @@ static inline uint32_t gfx_pointer_gesture_kind(uint32_t packed) {
     return (packed >> 28) & 0xFu;
 }
 
-/* Pack/unpack the GFX_EVENT_WHEEL arg3 word: x in bits 0..11, y in bits
+/* Pack/unpack the GFX_EVENT_WHEEL arg2 word: x in bits 0..11, y in bits
  * 12..23, the signed notch count in bits 24..31 (two's complement, -128..127).
  * Same 12-bit coordinate wrapping. */
 static inline uint32_t gfx_wheel_event_pack(uint32_t x, uint32_t y, int32_t notches) {

@@ -98,6 +98,13 @@ int32_t wasmos_xfer_buffer_release(int32_t buffer_id) {
     (void)buffer_id;
     return -1;
 }
+int32_t wasmos_xfer_buffer_read(int32_t buffer_id, void* dst, int32_t len, int32_t offset) {
+    (void)buffer_id;
+    (void)dst;
+    (void)len;
+    (void)offset;
+    return -1;
+}
 
 /* The window's event loop and its service-name watches (libsys), which the
  * shim's open and poll wrappers reach. */

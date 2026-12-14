@@ -264,7 +264,7 @@ pub const Context = struct {
 
     /// The window's event loop. Register the app's own message handlers on it
     /// and send the app's requests from it as intents, with `eventEndpoint` as
-    /// their source. libui owns the handlers for GFX_IPC_PUSH_EVENT,
+    /// their source. libui owns the handlers for GFX_IPC_EVENTS_PENDING,
     /// WASMOS_IPC_HANGUP and the service-name events.
     pub fn eventLoop(self: *Context) *EventLoop {
         return libui_zig_loop(self.handle);

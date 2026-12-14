@@ -953,7 +953,6 @@ const GFX_IPC_DESTROY_WINDOW int32 = 0x201
 const GFX_IPC_RESIZE_WINDOW int32 = 0x202
 const GFX_IPC_SUBMIT_COMMANDS int32 = 0x204
 const GFX_IPC_PRESENT_WINDOW int32 = 0x205
-const GFX_IPC_PUSH_EVENT int32 = 0x206
 const GFX_IPC_SET_DISPLAY_MODE int32 = 0x208
 const GFX_IPC_LIST_WINDOWS int32 = 0x209
 const GFX_IPC_FOCUS_WINDOW int32 = 0x20A
@@ -1050,6 +1049,24 @@ const GFX_IPC_SPACE_REMOVE int32 = 0x21A
 // Refused GFX.INVALID past the end, GFX.BUSY while a system-modal
 // window is up, GFX.PERMISSION without system.control.
 const GFX_IPC_SPACE_SWITCH int32 = 0x21B
+// The receiving endpoint has window events queued; fetch them with
+// GFX_IPC_FETCH_EVENTS. No arguments. Sent once when the endpoint's
+// queue becomes non-empty and not again until a fetch has emptied it,
+// so a burst of events costs the client one message
+// (docs/architecture/20-graphics-framebuffer-and-compositor.md,
+// "Event Delivery").
+const GFX_IPC_EVENTS_PENDING int32 = 0x21C
+// Take the caller's queued window events, oldest first, into a
+// transfer buffer the CLIENT owns and has lent the compositor with
+// WRITE: arg0 = buffer_id, arg1 = byte offset, arg2 = byte size,
+// arg3 reserved (0). The compositor writes gfx_event_record_t
+// records (gfx_ipc.h, 16 bytes each) and replies arg1 = records
+// written, arg2 = records still queued; while any are, the client
+// fetches again without waiting for GFX_IPC_EVENTS_PENDING. A buffer
+// the caller's process did not lend with WRITE is refused
+// WASMOS_ERR_GFX_PERMISSION; an offset or size that leaves no room
+// for one record, WASMOS_ERR_GFX_INVALID.
+const GFX_IPC_FETCH_EVENTS int32 = 0x21D
 const GFX_IPC_RESP int32 = 0x280
 const GFX_IPC_ERROR int32 = 0x2FF
 

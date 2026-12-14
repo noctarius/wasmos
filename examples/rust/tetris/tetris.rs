@@ -5,7 +5,7 @@
 //!   owns, present). Rendering is double-buffered: every frame is composed into
 //!   an app-owned back buffer and then blitted into the attached surface in one
 //!   pass, so the compositor never samples a half-drawn frame.
-//! * Input: keyboard events pushed by the compositor (translated ASCII, so the
+//! * Input: keyboard events fetched from the compositor (translated ASCII, so the
 //!   controls are WASD + space — arrow keys are not distinguishable through this
 //!   API); pointer clicks drive the start menu buttons.
 //! * Networking: two instances connect over net-stack TCP (via the C transport
@@ -70,6 +70,7 @@ const F_TYPE: i32 = 0;
 const F_REQID: i32 = 1;
 const F_ARG0: i32 = 2;
 const F_ARG1: i32 = 3;
+const F_SOURCE: i32 = 4;
 const F_ARG2: i32 = 6;
 const F_ARG3: i32 = 7;
 
@@ -86,13 +87,19 @@ const GFX_IPC_GET_SURFACE_SPEC: i32 = 0x0210;
 const GFX_IPC_ATTACH_SURFACE: i32 = 0x0211;
 const GFX_IPC_DETACH_SURFACE: i32 = 0x0212;
 const GFX_IPC_PRESENT_WINDOW: i32 = 0x0205;
-const GFX_IPC_PUSH_EVENT: i32 = 0x0206;
+const GFX_IPC_EVENTS_PENDING: i32 = 0x021C;
+const GFX_IPC_FETCH_EVENTS: i32 = 0x021D;
 const GFX_IPC_FOCUS_WINDOW: i32 = 0x020A;
 const GFX_IPC_GET_DISPLAY_INFO: i32 = 0x020C;
 const GFX_IPC_MOVE_WINDOW: i32 = 0x020D;
 const GFX_IPC_SET_WINDOW_TITLE: i32 = 0x020E;
 /// The compositor only reads the title, so the borrow carries READ alone.
 const BUFFER_GRANT_READ: i32 = 0x1;
+/// The compositor writes fetched events into the event buffer.
+const BUFFER_GRANT_WRITE: i32 = 0x2;
+/// Events one fetch takes at most: gfx_event_record_t is four i32 words.
+const EVENT_BATCH: usize = 32;
+const EVENT_WORDS: usize = 4;
 const GFX_IPC_RESP: i32 = 0x0280;
 const WASMOS_ERR_NONE: i32 = 0;
 
@@ -148,7 +155,11 @@ struct Window {
     base: *mut u8, // mapped shared buffer (BGRA32)
     stride: i32,   // bytes per row
     rid: i32,
-    // deferred input state harvested from pushed events
+    /// The event buffer this app owns and lends the compositor WRITE, and the
+    /// request id of the fetch waiting for its reply (0 for none).
+    event_buf: i32,
+    fetch_rid: i32,
+    // deferred input state harvested from fetched events
     key: u8, // last key-down ASCII (0 = none), consumed by caller
     close: bool,
     ptr_x: i32,
@@ -231,6 +242,8 @@ impl Window {
             base: core::ptr::null_mut(),
             stride: W * 4,
             rid: 0,
+            event_buf: 0,
+            fetch_rid: 0,
             key: 0,
             close: false,
             ptr_x: 0,
@@ -245,7 +258,7 @@ impl Window {
         }
 
         // Create the window from the event endpoint so it becomes the owner the
-        // compositor pushes events to; the reply comes back on that endpoint.
+        // compositor queues events for; the reply comes back on that endpoint.
         let hdr = (GFX_IPC_ABI_VERSION << 16) | (GFX_IPC_CREATE_WINDOW & 0xFFFF);
         unsafe {
             let _ = ipc_send(
@@ -417,7 +430,56 @@ impl Window {
         }
 
         w.set_title(b"WASMOS Tetris");
+        if !w.bind_events() {
+            log(b"[tetris] event buffer failed\n");
+            return None;
+        }
         Some(w)
+    }
+
+    /// Own the event buffer, lend it to the compositor WRITE, and fetch what is
+    /// already queued: a GFX_IPC_EVENTS_PENDING that arrived while setup waited
+    /// for a reply was not seen, and the compositor does not send another until
+    /// the queue has been fetched empty.
+    fn bind_events(&mut self) -> bool {
+        let bytes = (EVENT_BATCH * EVENT_WORDS * 4) as i32;
+        let bid = unsafe { xfer_buffer_acquire(bytes) };
+        if bid <= 0 {
+            return false;
+        }
+        if unsafe { xfer_buffer_borrow(self.gfx_ep, bid, BUFFER_GRANT_WRITE) } <= 0 {
+            unsafe {
+                let _ = xfer_buffer_release(bid);
+            }
+            return false;
+        }
+        self.event_buf = bid;
+        self.fetch_events();
+        true
+    }
+
+    /// Ask for the queued events unless a fetch is already out. The reply
+    /// arrives on the event endpoint and `pump` takes it there.
+    fn fetch_events(&mut self) {
+        if self.fetch_rid != 0 || self.event_buf <= 0 {
+            return;
+        }
+        let rid = self.next_rid();
+        let sent = unsafe {
+            ipc_send(
+                self.gfx_ep,
+                self.event_ep,
+                GFX_IPC_FETCH_EVENTS,
+                rid,
+                self.event_buf,
+                0,
+                (EVENT_BATCH * EVENT_WORDS * 4) as i32,
+                0,
+            )
+        };
+        if sent == 0 {
+            self.fetch_rid = rid;
+        }
     }
 
     /// The title travels in a transfer buffer this app OWNS and lends READ to the
@@ -484,6 +546,12 @@ impl Window {
     /// notification, so releasing under a live borrow would leave the
     /// compositor reading revoked frames mid-composite.
     fn teardown(&mut self) {
+        if self.event_buf > 0 {
+            unsafe {
+                let _ = xfer_buffer_release(self.event_buf);
+            }
+            self.event_buf = 0;
+        }
         if self.buffer_id <= 0 {
             return;
         }
@@ -560,47 +628,82 @@ impl Window {
         let _ = self.wait_reply(self.reply_ep, rid);
     }
 
-    /// Drain pushed compositor events (non-blocking). Updates key/close/pointer.
+    /// Take what the compositor sent the event endpoint (non-blocking): a
+    /// GFX_IPC_EVENTS_PENDING starts a fetch, and the fetch's reply carries
+    /// the events, which update key/close/pointer.
     fn pump(&mut self) {
         self.ptr_prev = self.ptr_buttons;
         self.key = 0;
         loop {
-            // Non-blocking drain: ipc_select_one blocks in-kernel until a
-            // message arrives, ipc_drain returns 0 on an empty endpoint. Pull
-            // each queued pushed event and stop when the mailbox empties.
+            // Non-blocking drain: ipc_drain returns 0 on an empty endpoint.
             if unsafe { ipc_drain(self.event_ep) } != 1 {
                 break;
             }
-            let ty = unsafe { ipc_last_field(F_TYPE) };
-            if ty != GFX_IPC_PUSH_EVENT {
+            // Only the compositor's messages are events or their replies.
+            if unsafe { ipc_last_field(F_SOURCE) } != self.gfx_ep {
                 continue;
             }
-            let ev = unsafe { ipc_last_field(F_ARG1) };
-            let a2 = unsafe { ipc_last_field(F_ARG2) };
-            let a3 = unsafe { ipc_last_field(F_ARG3) };
-            match ev {
-                GFX_EVENT_KEY => {
-                    let down = (a3 & 1) != 0;
-                    let code = (a2 & 0xFF) as u8;
-                    if down && code != 0 {
-                        self.key = code;
-                    }
-                }
-                GFX_EVENT_POINTER => {
-                    if a2 == self.window_id {
-                        let p = a3 as u32;
-                        self.ptr_x = (p & 0xFFF) as i32;
-                        self.ptr_y = ((p >> 12) & 0xFFF) as i32;
-                        self.ptr_buttons = (p >> 24) & 0xFF;
-                    }
-                }
-                GFX_EVENT_CLOSE_REQUEST => {
-                    if a2 == self.window_id {
-                        self.close = true;
-                    }
-                }
-                _ => {}
+            let ty = unsafe { ipc_last_field(F_TYPE) };
+            if ty == GFX_IPC_EVENTS_PENDING {
+                self.fetch_events();
+                continue;
             }
+            if self.fetch_rid == 0 || unsafe { ipc_last_field(F_REQID) } != self.fetch_rid {
+                continue;
+            }
+            self.fetch_rid = 0;
+            let status = unsafe { ipc_last_field(F_ARG0) };
+            let written = unsafe { ipc_last_field(F_ARG1) };
+            let remaining = unsafe { ipc_last_field(F_ARG2) };
+            if ty != GFX_IPC_RESP || status != WASMOS_ERR_NONE || written <= 0 {
+                continue;
+            }
+            let n = core::cmp::min(written as usize, EVENT_BATCH);
+            let mut records = [0i32; EVENT_BATCH * EVENT_WORDS];
+            let read = unsafe {
+                xfer_buffer_read(
+                    self.event_buf,
+                    records.as_mut_ptr() as i32,
+                    (n * EVENT_WORDS * 4) as i32,
+                    0,
+                )
+            };
+            if remaining > 0 {
+                self.fetch_events();
+            }
+            if read != 0 {
+                continue;
+            }
+            for r in records.chunks(EVENT_WORDS).take(n) {
+                // window_id, event_type, arg1, arg2 (gfx_event_record_t).
+                self.apply_event(r[1], r[2], r[3]);
+            }
+        }
+    }
+
+    fn apply_event(&mut self, ev: i32, a1: i32, a2: i32) {
+        match ev {
+            GFX_EVENT_KEY => {
+                let down = (a2 & 1) != 0;
+                let code = (a1 & 0xFF) as u8;
+                if down && code != 0 {
+                    self.key = code;
+                }
+            }
+            GFX_EVENT_POINTER => {
+                if a1 == self.window_id {
+                    let p = a2 as u32;
+                    self.ptr_x = (p & 0xFFF) as i32;
+                    self.ptr_y = ((p >> 12) & 0xFFF) as i32;
+                    self.ptr_buttons = (p >> 24) & 0xFF;
+                }
+            }
+            GFX_EVENT_CLOSE_REQUEST => {
+                if a1 == self.window_id {
+                    self.close = true;
+                }
+            }
+            _ => {}
         }
     }
 

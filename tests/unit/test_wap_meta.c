@@ -321,12 +321,13 @@ static int test_accessors_check_the_type(void) {
 /* make_wasmos_app --print-app-manifest of this manifest (the packer test holds
  * the same TOML and bytes):
  *   [app] display_name "Text Editor", version "0.3.0", category "Utilities",
- *         description "Edit plain text", icon "ic/edit.svg"
+ *         description "Edit plain text", icon "ic/edit.svg" (packed as the
+ *         TinyVG asset "edit.tvg", the name the manifest records)
  *   [[app.document]] name "Plain text", extensions ["txt", "md"], role "editor"
  *   [[app.launcher]] args []
  *   [[app.launcher]] name "New Window", args ["--new"] */
 static const char k_golden_manifest[] =
-    "a76469636f6e68656469742e7376676776657273696f6e65302e332e306863617465676f7279695574696c69"
+    "a76469636f6e68656469742e7476676776657273696f6e65302e332e306863617465676f7279695574696c69"
     "7469657369646f63756d656e747381a3646e616d656a506c61696e207465787464726f6c6566656469746f72"
     "6a657874656e73696f6e738263747874626d64696c61756e636865727382a1646172677380a2646172677381"
     "652d2d6e6577646e616d656a4e65772057696e646f776b6465736372697074696f6e6f4564697420706c6169"
@@ -345,7 +346,7 @@ static int test_the_packers_manifest_reads_back(void) {
         wasmos_cbor_map_get(&root, "version", &it) != 0 || !text_is(&it, "0.3.0") ||
         wasmos_cbor_map_get(&root, "category", &it) != 0 || !text_is(&it, "Utilities") ||
         wasmos_cbor_map_get(&root, "description", &it) != 0 || !text_is(&it, "Edit plain text") ||
-        wasmos_cbor_map_get(&root, "icon", &it) != 0 || !text_is(&it, "edit.svg")) {
+        wasmos_cbor_map_get(&root, "icon", &it) != 0 || !text_is(&it, "edit.tvg")) {
         return __LINE__;
     }
     if (wasmos_cbor_map_get(&root, "documents", &it) != 0 || wasmos_cbor_array_len(&it, &n) != 0 ||

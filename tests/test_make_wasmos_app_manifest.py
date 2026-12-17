@@ -3,7 +3,8 @@
 The packer turns a linker manifest's [app] tables into the package's
 app.manifest asset -- deterministic CBOR written with TinyCBOR -- and packs each
 icon the manifest names as an asset of its own, in a table placed where the mem
-hints end. docs/architecture/13-runtime-and-packaging.md ("App Manifest") is the
+hints end. An SVG icon TinyVG draws the same is packed as TinyVG, named with the
+.tvg extension (the manifest's "icon" names that asset); any other stays SVG. docs/architecture/13-runtime-and-packaging.md ("App Manifest") is the
 contract; src/drivers/include/wasmos_wap_format.h the layout.
 
 GOLDEN_MANIFEST is also the fixture of the libsys reader's host test
@@ -48,7 +49,7 @@ args = ["--new"]
 """
 
 GOLDEN_MANIFEST = bytes.fromhex(
-    "a76469636f6e68656469742e7376676776657273696f6e65302e332e306863617465676f7279695574696c69"
+    "a76469636f6e68656469742e7476676776657273696f6e65302e332e306863617465676f7279695574696c69"
     "7469657369646f63756d656e747381a3646e616d656a506c61696e207465787464726f6c6566656469746f72"
     "6a657874656e73696f6e738263747874626d64696c61756e636865727382a1646172677380a2646172677381"
     "652d2d6e6577646e616d656a4e65772057696e646f776b6465736372697074696f6e6f4564697420706c6169"
@@ -67,6 +68,14 @@ HEADER = "<8sHHIIIIIIII8sIIIII"
 FLAG_WANTS_GUI = 1 << 7
 FORMAT_CBOR = 1
 FORMAT_SVG = 2
+FORMAT_TVG = 3
+TVG_MAGIC = b"\x72\x56\x01"
+# An icon TinyVG cannot draw as nanosvg does: a dashed stroke.
+DASHED = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">'
+    '<path d="M4 4 L20 20" stroke="#000" stroke-width="2" stroke-linecap="round" '
+    'stroke-dasharray="2 2"/></svg>'
+)
 
 
 def header(wap: bytes) -> dict:
@@ -110,6 +119,15 @@ class AppManifestTest(unittest.TestCase):
         manifest = self.td / "linker.metadata"
         manifest.write_text(text, encoding="utf-8")
         return manifest
+
+    def svg2tvg(self, svg: Path):
+        out = self.td / "converted.tvg"
+        result = subprocess.run(
+            [str(self.packer), "--svg2tvg", str(svg), str(out)],
+            capture_output=True,
+            text=True,
+        )
+        return result, (out.read_bytes() if result.returncode == 0 else None)
 
     def pack(self, text: str):
         out = self.td / "out.wap"
@@ -156,11 +174,14 @@ class AppManifestTest(unittest.TestCase):
             hdr["header_size"] + hdr["name_len"] + hdr["entry_len"] + 24,
         )
         table = assets(wap, hdr)
+        converted, tvg = self.svg2tvg(self.td / "ic" / "edit.svg")
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.assertTrue(tvg.startswith(TVG_MAGIC))
         self.assertEqual(
             table,
             [
                 (FORMAT_CBOR, "app.manifest", GOLDEN_MANIFEST),
-                (FORMAT_SVG, "edit.svg", ICON),
+                (FORMAT_TVG, "edit.tvg", tvg),
             ],
         )
         # The payload follows the table directly.
@@ -251,6 +272,58 @@ class AppManifestTest(unittest.TestCase):
             '[app]\ndisplay_name = "A"\nicon = "ic/ok.svg"\n'
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_svg_icon_tinyvg_draws_differently_stays_svg(self):
+        (self.td / "ic" / "dash.svg").write_text(DASHED)
+        result, wap = self.pack(
+            'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'
+            '[app]\ndisplay_name = "A"\nicon = "ic/dash.svg"\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        table = assets(wap, header(wap))
+        self.assertEqual(table[1], (FORMAT_SVG, "dash.svg", DASHED.encode()))
+
+    def test_svg2tvg_names_what_it_cannot_convert(self):
+        (self.td / "ic" / "dash.svg").write_text(DASHED)
+        result, _ = self.svg2tvg(self.td / "ic" / "dash.svg")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dashed stroke", result.stderr)
+
+    def test_tvg_icons_are_checked_and_packed_as_they_are(self):
+        converted, tvg = self.svg2tvg(self.td / "ic" / "edit.svg")
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        (self.td / "ic" / "own.tvg").write_bytes(tvg)
+        app = (
+            'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'
+            '[app]\ndisplay_name = "A"\nicon = "ic/own.tvg"\n'
+        )
+        result, wap = self.pack(app)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(assets(wap, header(wap))[1], (FORMAT_TVG, "own.tvg", tvg))
+        cases = {
+            "truncated": tvg[:-1],
+            "not TinyVG": b"<svg/>",
+            "version 2": tvg[:2] + b"\x02" + tvg[3:],
+        }
+        for why, body in cases.items():
+            with self.subTest(why):
+                (self.td / "ic" / "own.tvg").write_bytes(body)
+                result, _ = self.pack(app)
+                self.assertNotEqual(result.returncode, 0, f"packed despite {why}")
+                self.assertIn("own.tvg", result.stderr)
+                self.assertIn("TinyVG", result.stderr)
+
+    def test_two_icons_packing_as_one_asset_fail_the_build(self):
+        converted, tvg = self.svg2tvg(self.td / "ic" / "edit.svg")
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        (self.td / "ic" / "edit.tvg").write_bytes(tvg)
+        result, _ = self.pack(
+            'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'
+            '[app]\ndisplay_name = "A"\nicon = "ic/edit.svg"\n'
+            '[[app.launcher]]\nargs = []\nicon = "ic/edit.tvg"\n'
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("edit.tvg", result.stderr)
 
     def test_invalid_app_tables_fail_the_build(self):
         base = 'version = 1\n[package]\nname = "a"\nentry = "main"\nkind = "app"\n'

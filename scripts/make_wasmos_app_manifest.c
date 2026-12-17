@@ -9,6 +9,7 @@
 
 #include "cbor.h"
 #include "nanosvg.h"
+#include "tinyvg.h"
 #include "wasmos_wap_format.h"
 
 /* ---- growable byte buffer ---------------------------------------------------- */
@@ -522,25 +523,27 @@ static int svg_elements_ok(const char* manifest, const char* rel, const char* te
     return 0;
 }
 
-/* 0 when the `n` bytes at `data` are an SVG icon libui can draw: only elements
- * nanosvg draws, and an image nanosvg parses into at least one shape with a
- * size. Reports the problem and returns -1 otherwise. */
-static int svg_icon_ok(const char* manifest, const char* rel, const uint8_t* data, size_t n) {
+/* The `n` bytes at `data` parsed, when they are an SVG icon libui can draw:
+ * only elements nanosvg draws, and an image nanosvg parses into at least one
+ * shape with a size. Reports the problem and returns NULL otherwise. The
+ * caller releases the image with nsvgDelete. */
+static NSVGimage* svg_icon_parse(const char* manifest, const char* rel, const uint8_t* data,
+                                 size_t n) {
     char* text = (char*)malloc(n + 1u);
     if (!text) {
         fprintf(stderr, "%s: out of memory checking icon %s\n", manifest, rel);
-        return -1;
+        return NULL;
     }
     memcpy(text, data, n);
     text[n] = '\0';
     if (strlen(text) != n) {
         fprintf(stderr, "%s: icon %s contains a NUL byte\n", manifest, rel);
         free(text);
-        return -1;
+        return NULL;
     }
     if (svg_elements_ok(manifest, rel, text) != 0) {
         free(text);
-        return -1;
+        return NULL;
     }
     /* nsvgParse parses in place; `text` is not used afterwards. */
     NSVGimage* image = nsvgParse(text, "px", 96.0f);
@@ -551,12 +554,26 @@ static int svg_icon_ok(const char* manifest, const char* rel, const uint8_t* dat
                                                                           : NULL;
     if (why) {
         fprintf(stderr, "%s: icon %s %s\n", manifest, rel, why);
+        if (image) {
+            nsvgDelete(image);
+        }
+        return NULL;
     }
-    const int ok = why == NULL;
-    if (image) {
-        nsvgDelete(image);
+    return image;
+}
+
+/* 0 when the `n` bytes at `data` are a TinyVG document libui can draw (the
+ * decoder of src/shared/tinyvg accepts it and it draws something). Reports
+ * the problem and returns -1 otherwise. */
+static int tvg_icon_ok(const char* manifest, const char* rel, const uint8_t* data, size_t n) {
+    NSVGimage* image = NULL;
+    const tvg_status_t st = tvg_decode(data, n, &image);
+    if (st != TVG_OK) {
+        fprintf(stderr, "%s: icon %s: TinyVG %s\n", manifest, rel, tvg_status_str(st));
+        return -1;
     }
-    return ok ? 0 : -1;
+    nsvgDelete(image);
+    return 0;
 }
 
 static int asset_name_ok(const char* s) {
@@ -590,9 +607,6 @@ static int icon_add(icons_t* ic, const char* manifest, const char* rel, const ch
     if (ext && strcmp(ext, ".svg") == 0) {
         format = WASMOS_APP_ASSET_FORMAT_SVG;
     } else if (ext && strcmp(ext, ".tvg") == 0) {
-        /* TODO(#528): a .tvg icon is packed unchecked and nothing draws it
-         * (libui has no TinyVG backend), so it shows the launcher's
-         * fallback icon. Validate it here once the backend exists. */
         format = WASMOS_APP_ASSET_FORMAT_TVG;
     } else {
         fprintf(stderr, "%s: icon '%s' is neither .svg nor .tvg\n", manifest, rel);
@@ -640,13 +654,42 @@ static int icon_add(icons_t* ic, const char* manifest, const char* rel, const ch
         fprintf(stderr, "%s: icon %s is empty\n", manifest, rel);
         return -1;
     }
-    if (format == WASMOS_APP_ASSET_FORMAT_SVG && svg_icon_ok(manifest, rel, b.p, b.n) != 0) {
+    char asset[WASMOS_APP_ASSET_NAME_MAX + 1];
+    snprintf(asset, sizeof(asset), "%s", base);
+    if (format == WASMOS_APP_ASSET_FORMAT_TVG && tvg_icon_ok(manifest, rel, b.p, b.n) != 0) {
         buf_free(&b);
         return -1;
     }
+    if (format == WASMOS_APP_ASSET_FORMAT_SVG) {
+        NSVGimage* image = svg_icon_parse(manifest, rel, b.p, b.n);
+        if (!image) {
+            buf_free(&b);
+            return -1;
+        }
+        /* An SVG icon TinyVG draws the same (tinyvg.h) is packed as TinyVG,
+         * smaller and drawn without parsing XML, under the name with the .tvg
+         * extension; any other stays SVG. */
+        uint8_t* tvg = NULL;
+        size_t tvg_len = 0;
+        if (tvg_encode(image, &tvg, &tvg_len, NULL) == TVG_OK) {
+            buf_free(&b);
+            b.p = tvg;
+            b.n = tvg_len;
+            format = WASMOS_APP_ASSET_FORMAT_TVG;
+            snprintf(asset + (ext - base), sizeof(asset) - (size_t)(ext - base), ".tvg");
+        }
+        nsvgDelete(image);
+    }
+    for (int i = 0; i < ic->n; ++i) {
+        if (strcmp(ic->icon[i].name, asset) == 0) {
+            fprintf(stderr, "%s: two icons pack as the asset '%s'\n", manifest, asset);
+            buf_free(&b);
+            return -1;
+        }
+    }
     icon_t* icon = &ic->icon[ic->n++];
     icon->path = strdup(rel);
-    snprintf(icon->name, sizeof(icon->name), "%s", base);
+    snprintf(icon->name, sizeof(icon->name), "%s", asset);
     icon->format = format;
     icon->data = b.p;
     icon->size = (uint32_t)b.n;
@@ -870,4 +913,52 @@ int wap_assets_build(const char* path, wap_assets_t* out) {
 void wap_assets_free(wap_assets_t* assets) {
     free(assets->bytes);
     memset(assets, 0, sizeof(*assets));
+}
+
+int wap_svg_to_tvg(const char* in, const char* out) {
+    FILE* f = fopen(in, "rb");
+    if (!f) {
+        fprintf(stderr, "%s: cannot read\n", in);
+        return 1;
+    }
+    buf_t b = {0};
+    uint8_t chunk[4096];
+    size_t got;
+    while ((got = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+        if (buf_put(&b, chunk, got) != 0) {
+            fprintf(stderr, "%s: out of memory\n", in);
+            fclose(f);
+            buf_free(&b);
+            return 1;
+        }
+    }
+    fclose(f);
+    NSVGimage* image = svg_icon_parse(in, in, b.p, b.n);
+    buf_free(&b);
+    if (!image) {
+        return 1;
+    }
+    uint8_t* tvg = NULL;
+    size_t len = 0;
+    const char* detail = NULL;
+    const tvg_status_t st = tvg_encode(image, &tvg, &len, &detail);
+    nsvgDelete(image);
+    if (st != TVG_OK) {
+        fprintf(stderr,
+                "%s: not convertible to TinyVG: %s%s%s\n",
+                in,
+                tvg_status_str(st),
+                detail ? ": " : "",
+                detail ? detail : "");
+        return 1;
+    }
+    FILE* o = fopen(out, "wb");
+    int ok = o && fwrite(tvg, 1, len, o) == len;
+    ok &= o && fclose(o) == 0;
+    free(tvg);
+    if (!ok) {
+        fprintf(stderr, "%s: cannot write\n", out);
+        return 1;
+    }
+    return 0;
 }

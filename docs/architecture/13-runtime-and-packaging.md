@@ -523,7 +523,19 @@ may use only the elements nanosvg draws (`svg`, as the root only, `g`, `defs`,
 `desc`, `metadata`, and elements under the editor-metadata prefixes
 `sodipodi`, `inkscape`, `rdf`, `cc`, `dc` and `sketch`); `<text>`, `<use>`,
 `<style>`, a nested `<svg>`, any other prefixed element and the like fail the
-build rather than draw partly or blank.
+build rather than draw partly or blank. An SVG icon that TinyVG draws the
+same as nanosvg does is packed as TinyVG (`src/shared/tinyvg`, specification
+revision 1.0): the asset is named with the `.tvg` extension in place of
+`.svg`, has format TVG, and the manifest's `icon` names it; an icon TinyVG
+cannot draw the same (a dashed stroke, more than two gradient stops, a corner
+without a round join, a non-zero fill that differs from even-odd, among the
+refusals `tinyvg.h` lists) stays SVG. A `.tvg` icon must be a document the
+TinyVG decoder accepts and that draws something. Two icons that pack under
+one asset name fail the build.
+`make_wasmos_app --svg2tvg <in.svg> <out.tvg>` converts one icon the same way
+and fails, naming the construct, when it cannot; a module that compiles an
+icon in rather than packing it converts it through it at build time
+(`svg_to_tvg` in `scripts/buildgen/wasmos_rules.py`).
 `make_wasmos_app --print-app-manifest <manifest> <out.cbor>` writes the
 CBOR alone.
 
@@ -533,7 +545,7 @@ display_name = "Text Editor"
 version      = "0.3.0"
 category     = "Utilities"
 description  = "Edit plain text files"
-icon         = "icons/edit.svg"   # relative to linker.metadata; packed as asset "edit.svg"
+icon         = "icons/edit.svg"   # relative to linker.metadata; packed as asset "edit.tvg"
 
 [[app.document]]                  # zero or more
 name       = "Plain text"

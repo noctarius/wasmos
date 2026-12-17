@@ -440,6 +440,7 @@ pub const WASMOS_ERR_FILECHOOSER_NO_WINDOW: i32 = -0x00210004; // the chooser co
 pub const WASMOS_ERR_FILECHOOSER_BUSY: i32 = -0x00210005; // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
 pub const WASMOS_ERR_UI_SVG_INVALID: i32 = -0x00220001; // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 pub const WASMOS_ERR_UI_ICON_UNKNOWN: i32 = -0x00220002; // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
+pub const WASMOS_ERR_UI_TVG_INVALID: i32 = -0x00220003; // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
 pub const WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: i32 = -0x00230001; // a quote opened in the text is never closed
 pub const WASMOS_ERR_ARGS_TOO_LONG: i32 = -0x00230002; // the argument list does not fit the space given for it
 pub const WASMOS_ERR_WORKBENCH_BAD_REQUEST: i32 = -0x00240001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
@@ -903,6 +904,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_FILECHOOSER_BUSY => "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)",
         WASMOS_ERR_UI_SVG_INVALID => "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size",
         WASMOS_ERR_UI_ICON_UNKNOWN => "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)",
+        WASMOS_ERR_UI_TVG_INVALID => "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing",
         WASMOS_ERR_ARGS_UNTERMINATED_QUOTE => "a quote opened in the text is never closed",
         WASMOS_ERR_ARGS_TOO_LONG => "the argument list does not fit the space given for it",
         WASMOS_ERR_WORKBENCH_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it",

@@ -51,6 +51,22 @@ HOST_WARP_JMP = (
     else []
 )
 
+# The TinyVG decoder and encoder (src/shared/tinyvg), and every SVG icon the
+# tree ships, which test_tinyvg converts.
+TINYVG_SOURCES = [
+    R("src/shared/tinyvg/tinyvg_decode.c"),
+    R("src/shared/tinyvg/tinyvg_encode.c"),
+]
+TINYVG_ICONS = sorted(
+    str(p)
+    for pattern in (
+        "src/**/icons/*.svg",
+        "src/**/desktop_icons/*.svg",
+        "examples/**/icons/*.svg",
+    )
+    for p in ROOT.glob(pattern)
+)
+
 # Linker flag that drops unreferenced sections (ld64 vs GNU/lld spelling).
 DEAD_STRIP = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
 
@@ -469,8 +485,16 @@ TESTS = [
     (RUN, 'test_libui_text_cache', []),
     # nanosvg (vendored, unmodified) is compiled on its own, outside -Werror.
     (CC, 'test_libui_svg_nanosvg.o', ['-std=c11', '-w', "-I" + R('libs/nanosvg/src'), '-c', R('src/shared/nanosvg/nanosvg_impl.c')]),
-    (CC, 'test_libui_svg', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), R('tests/unit/test_libui_svg.c'), 'test_libui_svg_nanosvg.o', '-lm']),
+    (CC, 'test_libui_svg', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_libui_svg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
     (RUN, 'test_libui_svg', []),
+    # TinyVG against the reference renderer's output and the shipped icons
+    # (every SVG icon must convert; tinyvg.h).
+    (CC, 'test_tinyvg', [*C11, "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, 'test_libui_svg_nanosvg.o', '-lm']),
+    (RUN, 'test_tinyvg', [R('tests/unit/fixtures/tinyvg'), *TINYVG_ICONS]),
+    # The same under AddressSanitizer/UBSan: the decoder reads untrusted package
+    # bytes, and the suite feeds it every truncation of a valid document.
+    (SAN, 'test_tinyvg_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', "-I" + R('libs/nanosvg/src'), "-I" + R('src/shared/tinyvg'), R('tests/unit/test_tinyvg.c'), *TINYVG_SOURCES, R('src/shared/nanosvg/nanosvg_impl.c'), '-lm']),
+    (RUN, 'test_tinyvg_asan', [R('tests/unit/fixtures/tinyvg'), *TINYVG_ICONS]),
     (CC, 'test_libui_style', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_style.c')]),
     (RUN, 'test_libui_style', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),

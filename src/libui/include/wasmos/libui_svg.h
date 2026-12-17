@@ -1,12 +1,15 @@
 #ifndef WASMOS_LIBUI_SVG_H
 #define WASMOS_LIBUI_SVG_H
 
-/* libui_svg.h - vector (SVG) icons for libui windows, drawn with nanosvg
- * (libs/nanosvg, vendored unmodified).
+/* libui_svg.h - vector (SVG and TinyVG) icons for libui windows, drawn with
+ * nanosvg (libs/nanosvg, vendored unmodified).
  *
  * Opt-in: libui.h never includes this header, and an app that does links
- * -lnanosvg (the SDK's libnanosvg.a, built from src/shared/nanosvg). The first
- * ui_icon_register_svg() installs the backend in the window's
+ * -lnanosvg (the SDK's libnanosvg.a, built from src/shared/nanosvg); one that
+ * registers TinyVG icons also links -ltinyvg (libtinyvg.a, src/shared/tinyvg),
+ * which decodes a TinyVG document into the same nanosvg image an SVG parses
+ * into, so both formats share one icon table, cache and rasterizer. The first
+ * registration installs the backend in the window's
  * ui_context_t.svg / svg_draw / svg_free hooks; from then on every place libui
  * takes a UI_ICON_* value (buttons, list and tree rows, breadcrumbs,
  * ui_draw_icon) also takes the value it returned.
@@ -23,12 +26,15 @@
  * UI_SVG_TINT for such icons). The
  * packer refuses an icon asset that uses an element nanosvg does not draw
  * (scripts/make_wasmos_app_manifest.c); an icon loaded at runtime is the app's
- * to vet. */
+ * to vet. TinyVG icons draw everything the format holds, as tinyvg.h
+ * describes. */
 
 #include "wasmos/libui.h"
 
 #include "nanosvg.h"
 #include "nanosvgrast.h"
+#include "tinyvg.h"
+#include "wasmos_wap_format.h"
 
 /* Registration flags.
  *
@@ -215,6 +221,45 @@ static inline void ui_svg_free(ui_context_t* ctx) {
     ctx->svg_free = NULL;
 }
 
+/* Add the parsed `image` (ownership passes in, also on failure) as an icon
+ * of this window, drawn as `flags` says. The registration functions below
+ * share it. */
+static inline int32_t ui_icon_register_image(ui_context_t* ctx, NSVGimage* image, uint32_t flags,
+                                             uint32_t* icon_out) {
+    ui_svg_icons_t* s = ctx->svg;
+    if (!s) {
+        s = (ui_svg_icons_t*)malloc(sizeof(*s));
+        if (!s) {
+            nsvgDelete(image);
+            return WASMOS_NOMEM;
+        }
+        memset(s, 0, sizeof(*s));
+        ctx->svg = s;
+        ctx->svg_draw = ui_svg_draw;
+        ctx->svg_free = ui_svg_free;
+    }
+    if (s->count >= (UI_ICON_SVG_BIT >> 1)) {
+        nsvgDelete(image);
+        return WASMOS_NOMEM;
+    }
+    if (s->count == s->capacity) {
+        const uint32_t cap = s->capacity ? s->capacity * 2u : 8u;
+        ui_svg_icon_t* grown = (ui_svg_icon_t*)realloc(s->icons, (size_t)cap * sizeof(*grown));
+        if (!grown) {
+            nsvgDelete(image);
+            return WASMOS_NOMEM;
+        }
+        s->icons = grown;
+        s->capacity = cap;
+    }
+    ui_svg_icon_t* icon = &s->icons[s->count];
+    icon->image = image;
+    icon->flags = flags & UI_SVG_TINT;
+    icon->rasters = NULL;
+    *icon_out = UI_ICON_SVG_BIT | s->count++;
+    return WASMOS_ERR_NONE;
+}
+
 /* Register the SVG document `svg` (`len` bytes, not NUL-terminated; an
  * asset's bytes as wasmos_wap_asset_find() returns them) as an icon of this
  * window, drawn as `flags` says (UI_SVG_TINT or 0). On success *icon_out is
@@ -229,26 +274,6 @@ static inline int32_t ui_icon_register_svg(ui_context_t* ctx, const void* svg, s
                                            uint32_t flags, uint32_t* icon_out) {
     if (!ctx || !svg || len == 0 || !icon_out)
         return WASMOS_INVAL;
-    ui_svg_icons_t* s = ctx->svg;
-    if (!s) {
-        s = (ui_svg_icons_t*)malloc(sizeof(*s));
-        if (!s)
-            return WASMOS_NOMEM;
-        memset(s, 0, sizeof(*s));
-        ctx->svg = s;
-        ctx->svg_draw = ui_svg_draw;
-        ctx->svg_free = ui_svg_free;
-    }
-    if (s->count >= (UI_ICON_SVG_BIT >> 1))
-        return WASMOS_NOMEM;
-    if (s->count == s->capacity) {
-        const uint32_t cap = s->capacity ? s->capacity * 2u : 8u;
-        ui_svg_icon_t* grown = (ui_svg_icon_t*)realloc(s->icons, (size_t)cap * sizeof(*grown));
-        if (!grown)
-            return WASMOS_NOMEM;
-        s->icons = grown;
-        s->capacity = cap;
-    }
     /* nsvgParse parses in place and needs a terminated, writable copy. */
     char* text = (char*)malloc(len + 1u);
     if (!text)
@@ -262,12 +287,39 @@ static inline int32_t ui_icon_register_svg(ui_context_t* ctx, const void* svg, s
             nsvgDelete(image);
         return WASMOS_ERR_UI_SVG_INVALID;
     }
-    ui_svg_icon_t* icon = &s->icons[s->count];
-    icon->image = image;
-    icon->flags = flags & UI_SVG_TINT;
-    icon->rasters = NULL;
-    *icon_out = UI_ICON_SVG_BIT | s->count++;
-    return WASMOS_ERR_NONE;
+    return ui_icon_register_image(ctx, image, flags, icon_out);
+}
+
+/* Register the TinyVG document `tvg` (`len` bytes) as an icon of this
+ * window, as ui_icon_register_svg() does for SVG; the same icon values,
+ * flags and lifetime.
+ *
+ * Returns WASMOS_ERR_NONE, WASMOS_ERR_UI_TVG_INVALID when the decoder refuses
+ * the bytes or the document draws nothing, WASMOS_INVAL for a NULL argument
+ * or an empty document, and WASMOS_NOMEM. */
+static inline int32_t ui_icon_register_tvg(ui_context_t* ctx, const void* tvg, size_t len,
+                                           uint32_t flags, uint32_t* icon_out) {
+    if (!ctx || !tvg || len == 0 || !icon_out)
+        return WASMOS_INVAL;
+    NSVGimage* image = NULL;
+    const tvg_status_t st = tvg_decode(tvg, len, &image);
+    if (st == TVG_ERR_NOMEM)
+        return WASMOS_NOMEM;
+    if (st != TVG_OK)
+        return WASMOS_ERR_UI_TVG_INVALID;
+    return ui_icon_register_image(ctx, image, flags, icon_out);
+}
+
+/* Register a package icon asset of `format` (WASMOS_APP_ASSET_FORMAT_SVG or
+ * _TVG, as the asset table records it) through the matching function above.
+ * Returns what that function returns; WASMOS_INVAL for any other format. */
+static inline int32_t ui_icon_register_asset(ui_context_t* ctx, uint16_t format, const void* bytes,
+                                             size_t len, uint32_t flags, uint32_t* icon_out) {
+    if (format == WASMOS_APP_ASSET_FORMAT_SVG)
+        return ui_icon_register_svg(ctx, bytes, len, flags, icon_out);
+    if (format == WASMOS_APP_ASSET_FORMAT_TVG)
+        return ui_icon_register_tvg(ctx, bytes, len, flags, icon_out);
+    return WASMOS_INVAL;
 }
 
 #endif /* WASMOS_LIBUI_SVG_H */

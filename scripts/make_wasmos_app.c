@@ -935,8 +935,9 @@ static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
     return fclose(f) == 0 ? 0 : 1;
 }
 
-/* Pack one payload into a .wap package, or check dependencies. Three mutually
- * exclusive command lines:
+/* Pack one payload into a .wap package, check dependencies, or convert an
+ * icon. The command lines besides the key tools (--pubkey-c, --pubkey-pem,
+ * --genkey-rsa, --rsa-pubkey-pem) and --print-app-manifest:
  *
  *   --manifest <path> --in <in.wasm|elf> --out <out.wap> [--compiled <arch>=<in.warpbin>]...
  *       Preferred form. Everything except the payload comes from the linker
@@ -945,6 +946,10 @@ static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
  *
  *   --check-deps <manifest>...
  *       Writes nothing; fails on a cycle of [deps] needs edges (check_deps).
+ *
+ *   --svg2tvg <in.svg> <out.tvg>
+ *       Converts an SVG icon to TinyVG (wap_svg_to_tvg), for icons a build
+ *       compiles in.
  *
  *   <in.wasm> <out.wap> <name> <entry> <stack_pages> <heap_pages> <flags>
  *   <cap_count> [<cap_name> <cap_flags>]...
@@ -975,6 +980,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 4 && strcmp(argv[1], "--rsa-pubkey-pem") == 0) {
         return rsa_pubkey_pem(argv[2], argv[3]) == 0 ? 0 : 1;
+    }
+    if (argc == 4 && strcmp(argv[1], "--svg2tvg") == 0) {
+        return wap_svg_to_tvg(argv[2], argv[3]);
     }
     if (argc == 4 && strcmp(argv[1], "--print-app-manifest") == 0) {
         /* The app.manifest CBOR a package built from this manifest carries,

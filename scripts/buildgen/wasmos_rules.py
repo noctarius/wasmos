@@ -216,6 +216,7 @@ def guest(
     aot=None,
     cxx=False,
     libs=(),
+    embeds=(),
 ):
     """Build a guest module with the staged SDK and pack it into <name>.wap.
 
@@ -226,7 +227,10 @@ def guest(
     whose inputs are the listed sources. `libs` are link inputs (e.g.
     "-lmonocypher" for an SDK library), placed after the objects or sources.
     The C and Zig drivers honour -l<name>; the Rust, Go and AssemblyScript
-    drivers do not take link inputs.
+    drivers do not take link inputs. `embeds` are generated files the C
+    sources #embed: each object waits for them, as its depfile cannot name a
+    file before it exists, and so does `lint` (exports "lint.inputs"), whose
+    compile of the same sources needs them too.
     Returns the .wap path, or None when the language is disabled or its
     toolchain is missing."""
     if not lang_available(b, lang):
@@ -242,6 +246,7 @@ def guest(
     deps = [manifest, *sdk["deps"]]
 
     if lang == "c":
+        b.exports.setdefault("lint.inputs", []).extend(embeds)
         cflags = [f"-DWASMOS_TRACE={b.cfg.flag('WASMOS_TRACE')}", *flags]
         objs = []
         for src in sources:
@@ -250,7 +255,7 @@ def guest(
                 [obj],
                 head + cflags + ["-MD", "-MF", f"{obj}.d", "-c", src, "-o", obj],
                 inputs=[src],
-                implicit=sdk["deps"],
+                implicit=[*sdk["deps"], *embeds],
                 depfile=f"{obj}.d",
                 description=f"CC[guest] {obj}",
             )
@@ -299,6 +304,22 @@ def guest(
             description=f"WASM[{lang}] {wasm}",
         )
     return pack(b, name, wasm, manifest, aot=aot)
+
+
+def svg_to_tvg(b, svg, out):
+    """Convert the SVG icon `svg` to the TinyVG document `out` (relative to
+    the build directory) with the packer's --svg2tvg, for an icon a module
+    compiles in. The build fails when the icon is not convertible. Returns
+    `out`."""
+    packer = b.exports["sdk"]["packer"]
+    b.command(
+        [out],
+        [_run(packer), "--svg2tvg", svg, out],
+        inputs=[svg],
+        implicit=[packer],
+        description=f"TVG {out}",
+    )
+    return out
 
 
 def native(b, name, objs, entry, manifest=None, image_base=None, elf=None):

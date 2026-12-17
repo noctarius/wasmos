@@ -605,8 +605,8 @@ policy; the workbench is an app like any other.
   is there), then the entries of the desktop directory `/user/desktop`:
   folders, then files, each by name (letters folded), names starting with `.`
   left out. Computer, User files and folders are drawn with the workbench's
-  own full-color SVG icons (`src/services/workbench/desktop_icons/`, embedded
-  with `#embed` and registered with the window when it opens; an icon that
+  own full-color SVG icons (`src/services/workbench/desktop_icons/`, converted
+  to TinyVG at build time, embedded with `#embed` and registered with the window when it opens; an icon that
   does not register keeps its Lucide glyph). A folder opens in the explorer;
   a package (`*.wap`) is named and drawn as its app manifest says and is
   started as a menu click is (the user's own action, through `launch_path`);
@@ -1258,14 +1258,28 @@ metrics (an icon is centred by its ink box) and does not fall back to the
 window's font; until the face and the glyph are in, the frame counts a miss
 like missing text. The glyph's ink box is centred in the `size_px` square.
 
-**Vector icons.** Values with `UI_ICON_SVG_BIT` set name SVG icons registered
-with the window through the opt-in header `wasmos/libui_svg.h`, which draws
-them with nanosvg (`libs/nanosvg`); an app that includes it links
-`-lnanosvg`, and libui itself never references nanosvg.
-`ui_icon_register_svg(ctx, bytes, len, flags, &icon)` parses the document once
-and returns `UI_ICON_SVG_BIT | index` (indices from 0, in registration order,
-valid until `ui_destroy()`), or `WASMOS_ERR_UI_SVG_INVALID` when nanosvg finds
-no sized image with a shape. The first registration installs the backend in
+**Vector icons.** Values with `UI_ICON_SVG_BIT` set name SVG or TinyVG icons
+registered with the window through the opt-in header `wasmos/libui_svg.h`,
+which draws them with nanosvg (`libs/nanosvg`); an app that includes it links
+`-lnanosvg`, plus `-ltinyvg` when it registers TinyVG, and libui itself never
+references either. `ui_icon_register_svg(ctx, bytes, len, flags, &icon)`
+parses the document once and returns `UI_ICON_SVG_BIT | index` (indices from
+0, in registration order, valid until `ui_destroy()`), or
+`WASMOS_ERR_UI_SVG_INVALID` when nanosvg finds no sized image with a shape.
+`ui_icon_register_tvg` does the same for a TinyVG document
+(`src/shared/tinyvg`, specification revision 1.0), which it decodes into the
+nanosvg image an SVG would parse into, so both formats share one table, cache
+and rasterizer; `WASMOS_ERR_UI_TVG_INVALID` when the decoder refuses it or it
+draws nothing. `ui_icon_register_asset(ctx, format, ...)` picks between the
+two by a package asset's format. The decoder draws what the TinyVG reference
+renderer draws, within anti-aliasing (`tests/unit/test_tinyvg.c` compares it
+with the reference's renders of the TinyVG example files): even-odd fills,
+round caps and joins, lines at least 0.7 units wide, line widths tapering
+along a path instruction, and gradients interpolated in linear light.
+Translucent colors composite in sRGB as SVG's do, where the reference
+renderer composites in linear light (the specification leaves it open), so
+there a translucent shape over another draws slightly lighter. The
+first registration installs the backend in
 the context's `svg_draw` / `svg_free` hooks; from then on every place that
 takes a `UI_ICON_*` value takes a vector icon too, and `ui_draw_icon` hands it
 to the backend. An icon is fitted to the `size_px` square (larger side,
@@ -1281,7 +1295,8 @@ resolve); without it the SVG's own colors and opacity are drawn. A
 `WASMOS_ERR_UI_ICON_UNKNOWN`. nanosvg draws paths, basic shapes, solid fills,
 strokes and gradients, and skips text, `<use>`, CSS, clip paths, masks and
 filters; the packer refuses an SVG icon asset that uses any element outside
-what it draws (doc 13, "App Manifest").
+what it draws, and packs one TinyVG draws the same as TinyVG (doc 13, "App
+Manifest").
 
 **Styling.** Every component has a corner `radius`: the render pass fills a
 rounded component's background, and draws its border as a ring, in that shape

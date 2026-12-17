@@ -482,6 +482,11 @@ VENDORED_IMPL = ("src/shared/nanosvg/",)
 # use __builtin_wasm_*, so they must not be linted as x86.
 WASM_TREES = ("src/libc/", "src/libsys/wasm/", "src/libui/")
 
+# First-party code built both into an SDK library for wasm32, against the
+# freestanding libc, and into a host tool (the packer): linted once, as the
+# wasm32 compile; the host compile line is dropped.
+DUAL_BUILT = ("src/shared/tinyvg/",)
+
 def decide(path):
     """Return (kind, extra_flags). kind: None=skip, 'wasm', 'x86', or 'host'."""
     rel = os.path.relpath(os.path.abspath(path), root)
@@ -491,7 +496,7 @@ def decide(path):
     # freestanding: they must keep the host target and host header resolution.
     if rel.startswith("tests/"):
         return "host", []
-    if rel.startswith(WASM_TREES):
+    if rel.startswith(WASM_TREES) or rel.startswith(DUAL_BUILT):
         return "wasm", []
     if rel.startswith("src/boot/"):
         # UEFI: 16-bit wchar_t, so L"" literals need -fshort-wchar to parse.
@@ -523,6 +528,9 @@ for e in json.load(open(src_db)):
     # Arguments stay a list end to end: re-joining and splitting on whitespace
     # strips the quotes from values such as -DMBEDTLS_CONFIG_FILE="cfg.h".
     toks = list(e["arguments"]) if "arguments" in e else shlex.split(e.get("command", ""))
+    rel = os.path.relpath(os.path.abspath(e["file"]), root)
+    if rel.startswith(DUAL_BUILT) and "--target=wasm32-unknown-unknown" not in toks:
+        continue  # the host build of DUAL_BUILT code; its wasm32 entry is linted
     had_arch = "-arch" in toks
     res, i = [], 0
     while i < len(toks):

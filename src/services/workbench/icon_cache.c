@@ -16,7 +16,7 @@ static uint32_t fnv1a(const uint8_t* p, uint32_t n) {
 
 uint32_t icon_cache_entry_icon(icon_cache_t* cache, ui_context_t* ctx, const app_entry_t* e,
                                uint32_t fallback) {
-    if (!e->icon || e->icon_format != WASMOS_APP_ASSET_FORMAT_SVG)
+    if (!e->icon)
         return fallback;
     const uint32_t hash = fnv1a(e->icon, e->icon_size);
     for (uint32_t i = 0; i < cache->count; ++i)
@@ -24,7 +24,8 @@ uint32_t icon_cache_entry_icon(icon_cache_t* cache, ui_context_t* ctx, const app
             strcmp(cache->items[i].path, e->path) == 0)
             return cache->items[i].icon;
     uint32_t icon = 0;
-    if (ui_icon_register_svg(ctx, e->icon, e->icon_size, 0, &icon) != WASMOS_ERR_NONE)
+    if (ui_icon_register_asset(ctx, e->icon_format, e->icon, e->icon_size, 0, &icon) !=
+        WASMOS_ERR_NONE)
         return fallback;
     if (cache->count == cache->capacity) {
         const uint32_t cap = cache->capacity ? cache->capacity * 2u : 16u;

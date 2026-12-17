@@ -461,6 +461,7 @@ enum {
     WASMOS_ERR_FILECHOOSER_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FILECHOOSER, 5), /* the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT) */
     WASMOS_ERR_UI_SVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 1), /* the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size */
     WASMOS_ERR_UI_ICON_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 2), /* the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones) */
+    WASMOS_ERR_UI_TVG_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_UI, 3), /* the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing */
     WASMOS_ERR_ARGS_UNTERMINATED_QUOTE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ARGS, 1), /* a quote opened in the text is never closed */
     WASMOS_ERR_ARGS_TOO_LONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_ARGS, 2), /* the argument list does not fit the space given for it */
     WASMOS_ERR_WORKBENCH_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 1), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it */
@@ -936,6 +937,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BUSY: return "filechooser.BUSY";
     case WASMOS_ERR_UI_SVG_INVALID: return "ui.SVG_INVALID";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "ui.ICON_UNKNOWN";
+    case WASMOS_ERR_UI_TVG_INVALID: return "ui.TVG_INVALID";
     case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "args.UNTERMINATED_QUOTE";
     case WASMOS_ERR_ARGS_TOO_LONG: return "args.TOO_LONG";
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "workbench.BAD_REQUEST";
@@ -1334,6 +1336,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FILECHOOSER_BUSY: return "the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)";
     case WASMOS_ERR_UI_SVG_INVALID: return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size";
     case WASMOS_ERR_UI_ICON_UNKNOWN: return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)";
+    case WASMOS_ERR_UI_TVG_INVALID: return "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing";
     case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE: return "a quote opened in the text is never closed";
     case WASMOS_ERR_ARGS_TOO_LONG: return "the argument list does not fit the space given for it";
     case WASMOS_ERR_WORKBENCH_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";

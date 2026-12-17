@@ -123,6 +123,9 @@ def main() -> int:
     # apps linking -lnanosvg.
     copy(src / "libs/nanosvg/src/nanosvg.h", inc)
     copy(src / "libs/nanosvg/src/nanosvgrast.h", inc)
+    # The TinyVG decoder and encoder, for wasmos/libui_svg.h and apps linking
+    # -ltinyvg.
+    copy(src / "src/shared/tinyvg/tinyvg.h", inc)
 
     for h in inc.rglob("*.h"):
         text = h.read_text()

@@ -37,4 +37,10 @@ void wap_assets_free(wap_assets_t* assets);
  * Returns 0, 1 when the manifest has no [app] table (*out NULL), or -1. */
 int wap_app_manifest_encode(const char* path, uint8_t** out, size_t* out_len);
 
+/* Convert the SVG icon `in` to the TinyVG document `out`, refusing what the
+ * packer refuses in an SVG icon and what TinyVG draws differently
+ * (src/shared/tinyvg/tinyvg.h), with the reason on stderr. For icons a build
+ * compiles in rather than packs (--svg2tvg). Returns 0 or 1. */
+int wap_svg_to_tvg(const char* in, const char* out);
+
 #endif

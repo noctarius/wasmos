@@ -39,21 +39,28 @@
 #define COLOR_ICON 0xFFDDE8F0u
 #define COLOR_LABEL 0xFFEEF2F6u
 
-/* The desktop's own icons, full-color SVGs (desktop_icons/), registered with
- * the window when it opens. An icon that does not register is drawn as its
- * Lucide fallback instead (item_icons_register). */
+/* The desktop's own icons, full-color SVGs (desktop_icons/) the build
+ * converts to TinyVG (BUILD.py), registered with the window when it opens. An
+ * icon that does not register is drawn as its Lucide fallback instead
+ * (item_icons_register). */
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
-static const uint8_t k_svg_computer[] = {
-#embed "desktop_icons/computer.svg"
+static const uint8_t k_tvg_computer[] = {
+#embed "desktop_icons/computer.tvg"
 };
-static const uint8_t k_svg_user_files[] = {
-#embed "desktop_icons/user_files.svg"
+static const uint8_t k_tvg_user_files[] = {
+#embed "desktop_icons/user_files.tvg"
 };
-static const uint8_t k_svg_folder[] = {
-#embed "desktop_icons/folder.svg"
+static const uint8_t k_tvg_folder[] = {
+#embed "desktop_icons/folder.tvg"
 };
 #pragma clang diagnostic pop
+/* clang embeds a file it cannot find as an empty array when it also writes a
+ * depfile, instead of failing; an empty icon here is that. */
+_Static_assert(sizeof(k_tvg_computer) / sizeof(k_tvg_computer[0]) != 0 &&
+                   sizeof(k_tvg_user_files) / sizeof(k_tvg_user_files[0]) != 0 &&
+                   sizeof(k_tvg_folder) / sizeof(k_tvg_folder[0]) != 0,
+               "desktop icon not embedded");
 
 /* A listing older than this is asked for again while the desktop is open: the
  * filesystem sends no change notices. */
@@ -452,13 +459,13 @@ static void desktop_on_ready(ui_context_t* ctx, int32_t status, void* user) {
  * one that does not register keeps its Lucide fallback. */
 static void item_icons_register(void) {
     uint32_t icon = 0;
-    if (ui_icon_register_svg(&g_desk, k_svg_computer, sizeof(k_svg_computer), 0, &icon) ==
+    if (ui_icon_register_tvg(&g_desk, k_tvg_computer, sizeof(k_tvg_computer), 0, &icon) ==
         WASMOS_ERR_NONE)
         g_icon_computer = icon;
-    if (ui_icon_register_svg(&g_desk, k_svg_user_files, sizeof(k_svg_user_files), 0, &icon) ==
+    if (ui_icon_register_tvg(&g_desk, k_tvg_user_files, sizeof(k_tvg_user_files), 0, &icon) ==
         WASMOS_ERR_NONE)
         g_icon_user = icon;
-    if (ui_icon_register_svg(&g_desk, k_svg_folder, sizeof(k_svg_folder), 0, &icon) ==
+    if (ui_icon_register_tvg(&g_desk, k_tvg_folder, sizeof(k_tvg_folder), 0, &icon) ==
         WASMOS_ERR_NONE)
         g_icon_folder = icon;
 }

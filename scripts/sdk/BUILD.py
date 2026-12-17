@@ -62,6 +62,7 @@ def build(b):
         "libs/tinycbor/src/cbor.h",
         "src/shared/tinycbor/*.h",
         "libs/nanosvg/src/*.h",
+        "src/shared/tinyvg/*.h",
     ):
         inputs += b.glob(pattern, root=root)
     inputs += b.glob("wasmos-*") + b.glob("Platform/*.cmake")

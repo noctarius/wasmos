@@ -448,6 +448,7 @@ const (
 	WASMOS_ERR_FILECHOOSER_BUSY int32 = -0x00210005 // the requester already has as many requests waiting as the chooser keeps for one (FC_REQUESTS_PER_CLIENT)
 	WASMOS_ERR_UI_SVG_INVALID int32 = -0x00220001 // the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size
 	WASMOS_ERR_UI_ICON_UNKNOWN int32 = -0x00220002 // the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)
+	WASMOS_ERR_UI_TVG_INVALID int32 = -0x00220003 // the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing
 	WASMOS_ERR_ARGS_UNTERMINATED_QUOTE int32 = -0x00230001 // a quote opened in the text is never closed
 	WASMOS_ERR_ARGS_TOO_LONG int32 = -0x00230002 // the argument list does not fit the space given for it
 	WASMOS_ERR_WORKBENCH_BAD_REQUEST int32 = -0x00240001 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
@@ -1347,6 +1348,8 @@ func WasmosStrerror(c int32) string {
 		return "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size"
 	case WASMOS_ERR_UI_ICON_UNKNOWN:
 		return "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)"
+	case WASMOS_ERR_UI_TVG_INVALID:
+		return "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing"
 	case WASMOS_ERR_ARGS_UNTERMINATED_QUOTE:
 		return "a quote opened in the text is never closed"
 	case WASMOS_ERR_ARGS_TOO_LONG:

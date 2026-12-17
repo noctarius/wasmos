@@ -636,6 +636,7 @@ domains:
     codes:
       - { name: SVG_INVALID,  description: "the bytes are not an SVG nanosvg can parse, or the image it yields has no shapes or no size" }
       - { name: ICON_UNKNOWN, description: "the icon value names no vector icon registered in this window (its UI_ICON_SVG_BIT index is past the registered ones)" }
+      - { name: TVG_INVALID,  description: "the bytes are not a TinyVG document the decoder accepts (src/shared/tinyvg), or it draws nothing" }
   args:
     id: 35
     description: "command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md)"

@@ -1,14 +1,15 @@
 /* Host unit test for libui's vector icons (src/libui/include/wasmos/libui_svg.h).
  *
- * A window registers SVG documents as icons and draws them through
+ * A window registers SVG and TinyVG documents as icons and draws them through
  * ui_draw_icon() like font icons. These cases pin the values registration hands
  * out, what an unparseable or unknown icon answers, and the pixels a drawn icon
  * leaves: its own colors or the caller's (UI_SVG_TINT), fitted to the size
  * asked for, clipped, and cached per size.
  *
  * libui is header-only and compiled into this binary together with nanosvg
- * (src/shared/nanosvg/nanosvg_impl.c). Nothing here talks to a service: the
- * window is a zeroed context with a host framebuffer. */
+ * (src/shared/nanosvg/nanosvg_impl.c) and the TinyVG decoder
+ * (src/shared/tinyvg; its own conformance suite is test_tinyvg). Nothing here talks to a service:
+ * the window is a zeroed context with a host framebuffer. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -134,6 +135,13 @@ static const char* const BLUE_WIDE =
     "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'>"
     "<rect width='20' height='10' fill='#0000ff'/></svg>";
 
+/* The TinyVG form of RED_SQUARE: 1/1 units, RGBA8888, 16-bit range, 10 x 10,
+ * one color (red); fill rectangles, flat color 0, (0,0) 10 x 10; end. */
+static const uint8_t RED_SQUARE_TVG[] = {
+    0x72, 0x56, 1,    0x00, 10, 0, 10, 0,  1, 0xFF, 0x00, 0x00, 0xFF, /* header, colors */
+    0x02, 0x00, 0x00, 0,    0,  0, 0,  10, 0, 10,   0,    0x00,       /* rect, end */
+};
+
 /* ---- cases ------------------------------------------------------------------------- */
 
 static void test_registration_hands_out_svg_values_in_order(void) {
@@ -162,6 +170,70 @@ static void test_bytes_nanosvg_cannot_use_are_refused(void) {
     uint32_t first = 0;
     expect(reg(RED_SQUARE, 0, &first) == WASMOS_ERR_NONE && first == UI_ICON_SVG_BIT,
            "refused documents take no index");
+    teardown();
+}
+
+static void test_a_tinyvg_icon_shares_the_table_and_draws(void) {
+    setup();
+    uint32_t a = 0, b = 0;
+    expect(reg(BLUE_WIDE, 0, &a) == WASMOS_ERR_NONE, "an SVG registers");
+    expect(ui_icon_register_tvg(&g_ctx, RED_SQUARE_TVG, sizeof(RED_SQUARE_TVG), 0, &b) ==
+               WASMOS_ERR_NONE,
+           "a TinyVG document registers");
+    expect(a == UI_ICON_SVG_BIT && b == (UI_ICON_SVG_BIT | 1u),
+           "both formats take indices from one table");
+    expect(ui_draw_icon(&g_ctx, b, 4, 2, 10, 0xFF00FF00u, all()) == WASMOS_ERR_NONE, "it draws");
+    expect(at(4, 2) == 0xFFFF0000u && at(13, 11) == 0xFFFF0000u && at(8, 6) == 0xFFFF0000u,
+           "its square is red");
+    expect(at(3, 2) == BG && at(14, 6) == BG && at(8, 1) == BG && at(8, 12) == BG,
+           "and nothing outside it is touched");
+    teardown();
+}
+
+static void test_bytes_the_tinyvg_decoder_refuses_are_refused(void) {
+    setup();
+    uint32_t icon = 0xDEADu;
+    uint8_t bad[sizeof(RED_SQUARE_TVG)];
+    memcpy(bad, RED_SQUARE_TVG, sizeof(bad));
+    bad[2] = 2; /* version 2 */
+    expect(ui_icon_register_tvg(&g_ctx, bad, sizeof(bad), 0, &icon) == WASMOS_ERR_UI_TVG_INVALID,
+           "an unsupported version is TVG_INVALID");
+    expect(ui_icon_register_tvg(&g_ctx, RED_SQUARE_TVG, sizeof(RED_SQUARE_TVG) - 1, 0, &icon) ==
+               WASMOS_ERR_UI_TVG_INVALID,
+           "a document without its end is TVG_INVALID");
+    expect(ui_icon_register_tvg(&g_ctx, RED_SQUARE_TVG, 0, 0, &icon) == WASMOS_INVAL,
+           "an empty document is INVAL");
+    expect(icon == 0xDEADu, "a refused document leaves the value untouched");
+    uint32_t first = 0;
+    expect(ui_icon_register_tvg(&g_ctx, RED_SQUARE_TVG, sizeof(RED_SQUARE_TVG), 0, &first) ==
+                   WASMOS_ERR_NONE &&
+               first == UI_ICON_SVG_BIT,
+           "refused documents take no index");
+    teardown();
+}
+
+static void test_assets_register_by_their_format(void) {
+    setup();
+    uint32_t icon = 0;
+    expect(ui_icon_register_asset(
+               &g_ctx, WASMOS_APP_ASSET_FORMAT_SVG, RED_SQUARE, strlen(RED_SQUARE), 0, &icon) ==
+               WASMOS_ERR_NONE,
+           "an SVG asset registers as SVG");
+    expect(ui_icon_register_asset(&g_ctx,
+                                  WASMOS_APP_ASSET_FORMAT_TVG,
+                                  RED_SQUARE_TVG,
+                                  sizeof(RED_SQUARE_TVG),
+                                  0,
+                                  &icon) == WASMOS_ERR_NONE,
+           "a TinyVG asset registers as TinyVG");
+    expect(ui_icon_register_asset(
+               &g_ctx, WASMOS_APP_ASSET_FORMAT_TVG, RED_SQUARE, strlen(RED_SQUARE), 0, &icon) ==
+               WASMOS_ERR_UI_TVG_INVALID,
+           "SVG bytes recorded as TinyVG go to the TinyVG decoder, which refuses them");
+    expect(ui_icon_register_asset(
+               &g_ctx, WASMOS_APP_ASSET_FORMAT_CBOR, RED_SQUARE, strlen(RED_SQUARE), 0, &icon) ==
+               WASMOS_INVAL,
+           "a format that is no icon format is INVAL");
     teardown();
 }
 
@@ -339,6 +411,10 @@ int main(void) {
         {"registration hands out svg values in order",
          test_registration_hands_out_svg_values_in_order},
         {"bytes nanosvg cannot use are refused", test_bytes_nanosvg_cannot_use_are_refused},
+        {"a tinyvg icon shares the table and draws", test_a_tinyvg_icon_shares_the_table_and_draws},
+        {"bytes the tinyvg decoder refuses are refused",
+         test_bytes_the_tinyvg_decoder_refuses_are_refused},
+        {"assets register by their format", test_assets_register_by_their_format},
         {"an unregistered value is unknown", test_an_unregistered_value_is_unknown},
         {"an icon draws its own colors", test_an_icon_draws_its_own_colors},
         {"a tinted icon draws in the caller's color",

@@ -979,6 +979,21 @@ linked feature documents for rationale and rollout plans.
   tetris, doom), one full-color set drawn for nanosvg; an icon a manifest
   names is an input of its `.wap`, so editing it repacks the
   app.
+- TinyVG icons (#528): `src/shared/tinyvg` (own C, over nanosvg's image)
+  decodes TinyVG revision 1.0 into a nanosvg image and encodes a parsed SVG
+  as TinyVG when TinyVG draws it the same (refusing, with the reason, dashed
+  strokes, more than two gradient stops, corners without round joins, non-zero
+  fills that differ from even-odd, elliptical radial gradients and the like;
+  the format's linear-light gradients are the one accepted difference). libui:
+  `ui_icon_register_tvg` and `ui_icon_register_asset` (SDK `-ltinyvg`), error
+  `ui.TVG_INVALID`. The packer validates `.tvg` icons and packs every SVG icon
+  it can convert as TinyVG (`<name>.tvg`); `make_wasmos_app --svg2tvg`
+  converts one, and the workbench's desktop icons are converted at build time.
+  All 12 shipped icons convert (40-80 % smaller). `tests/unit/test_tinyvg.c`
+  (plus an ASan arm) checks the decoder against the reference renderer's
+  renders of the TinyVG example files (`tests/unit/fixtures/tinyvg`, MIT) with
+  negative controls, round-trips every shipped icon against nanosvg's render
+  of its SVG, and covers decoder and encoder refusals.
 - Workbench Applications menu (#525): the bar is `WasmOS | Applications |
   Windows | clock` ("Apps", the running windows, is now "Windows"). The
   workbench scans `APP_PATH` (exported by `sysinit.rc`) asynchronously for

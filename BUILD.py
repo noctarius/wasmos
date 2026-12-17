@@ -49,6 +49,16 @@ def build(b):
         "sources": [b.root / "src/shared/nanosvg/nanosvg_impl.c"],
         "include": [f"-I{b.root / 'libs/nanosvg/src'}"],
     }
+    # TinyVG (src/shared/tinyvg, our own, over nanosvg's image): icons. The
+    # packer validates TinyVG assets and converts SVG icons with it; the SDK's
+    # libtinyvg.a lets libui draw them.
+    b.exports["tinyvg"] = {
+        "sources": [
+            b.root / "src/shared/tinyvg/tinyvg_decode.c",
+            b.root / "src/shared/tinyvg/tinyvg_encode.c",
+        ],
+        "include": [f"-I{b.root / 'src/shared/tinyvg'}", f"-I{b.root / 'libs/nanosvg/src'}"],
+    }
     mono = b.root / "libs/monocypher/src"
     b.exports["monocypher"] = {
         "sources": [mono / "monocypher.c", mono / "optional/monocypher-ed25519.c"],
@@ -73,16 +83,17 @@ def build(b):
                 *b.exports["monocypher"]["sources"],
                 *b.exports["tinycbor"]["sources"],
                 *b.exports["nanosvg"]["sources"],
+                *b.exports["tinyvg"]["sources"],
             ],
             # The .wap layout (wasmos_wap_format.h) is shared with the kernel.
             flags=b.exports["monocypher"]["include"]
             + b.exports["tinycbor"]["include"]
-            + b.exports["nanosvg"]["include"]
+            + b.exports["tinyvg"]["include"]
             + packer_mbedtls_flags
             + [f"-I{b.root / 'src/drivers/include'}"],
         )
         + host.compile(packer_mbedtls, flags=packer_mbedtls_flags, subdir="obj/packer_mbedtls"),
-        # nanosvg calls libm, which glibc keeps out of libc.
+        # nanosvg and tinyvg call libm, which glibc keeps out of libc.
         libs=["-lm"],
     )
     b.exports["packer"] = packer

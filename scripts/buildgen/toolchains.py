@@ -553,6 +553,7 @@ def profiles(srcdir: Path, cfg, tools: dict) -> dict[str, Toolchain]:
         # compile-database entry, which lint and the IDE read -- sees what an
         # SDK build sees.
         f"-I{srcdir / 'libs/nanosvg/src'}",
+        f"-I{srcdir / 'src/shared/tinyvg'}",
         f"-I{srcdir / 'libs/tinycbor/src'}",
         f"-I{srcdir / 'src/shared/tinycbor'}",
         f"-I{srcdir / 'libs/monocypher/src'}",

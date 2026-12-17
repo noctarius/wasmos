@@ -43,6 +43,16 @@ def build(b):
         wasm32.archive(f"{b.exports['sdk.libdir']}/libnanosvg.a", svg_objs)
     )
 
+    # TinyVG (src/shared/tinyvg) for guests, as libtinyvg.a: libui's TinyVG
+    # icons (ui_icon_register_tvg in wasmos/libui_svg.h) decode with it into
+    # nanosvg images. A module that registers TinyVG icons links -ltinyvg
+    # -lnanosvg.
+    tvg = b.exports["tinyvg"]
+    tvg_objs = wasm32.compile(tvg["sources"], flags=tvg["include"])
+    b.exports["sdk.archives"].append(
+        wasm32.archive(f"{b.exports['sdk.libdir']}/libtinyvg.a", tvg_objs)
+    )
+
     # Monocypher (libs/monocypher) for guests: Ed25519, X25519, BLAKE2b,
     # ChaCha20-Poly1305, Argon2 and SHA-512 as libmonocypher.a, which an app
     # links with -lmonocypher. The kernel compiles the same sources for package

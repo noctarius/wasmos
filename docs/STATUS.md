@@ -1053,9 +1053,10 @@ linked feature documents for rationale and rollout plans.
   one transfer buffer each, CLOSE; libsys `wap_meta.h`), registers the icon
   with its window once per package and icon (libui_svg), and keeps rows in
   file-name order; a request of the user's closes the package being read
-  first. `-v` reports each relabeled row. Test: `tests/test_explorer.py`
-  (launch_probe). Still to come: a right-click "Open with" submenu (a libui
-  context menu, #591).
+  first. `-vv` reports each relabeled row and when all are read (`-v` stays
+  silent about packages: a window's late output would land in a command a
+  test is typing). Test: `tests/test_explorer.py` (launch_probe). Still to
+  come: a right-click "Open with" submenu (a libui context menu, #591).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

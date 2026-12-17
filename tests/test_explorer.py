@@ -142,22 +142,24 @@ class ExplorerTest(unittest.TestCase):
         """A `.wap` row shows the package's own icon and its manifest's
         display_name (#527): launch_probe's manifest names it "Launch Probe"
         with a TinyVG icon, which the explorer reads from the package's asset
-        table and registers with its window. -v reports each package row it
-        relabels. Windows other tests opened on /boot/apps report it too, so
-        the line is awaited once per window listing /boot/apps, this one's
-        included."""
-        start = self.session.send_command("spawn explorer -v /boot/apps")
+        table and registers with its window. -vv reports each package row it
+        relabels, then that every package has been read; the test waits for
+        that, so this window prints nothing while later tests type."""
+        start = self.session.send_command("spawn explorer -vv /boot/apps")
         self.assertTrue(
             self.session.expect_from(start, APPS_LISTED, timeout_s=60),
             f"explorer never listed /boot/apps\n--- tail ---\n{self.session.tail()}\n",
         )
-        windows = len(APPS_LISTED.findall(bytes(self.session.buf)))
         self.assertTrue(
-            self.session.await_output(
-                b"explorer: package /boot/apps/launch_probe.wap: Launch Probe (icon)",
-                timeout_s=60,
-                count=windows,
+            self.session.expect_from(
+                start, b"explorer: /boot/apps: packages read", timeout_s=120
             ),
+            f"explorer never finished reading the packages of /boot/apps\n"
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+        self.assertIn(
+            b"explorer: package /boot/apps/launch_probe.wap: Launch Probe (icon)",
+            bytes(self.session.buf[start:]),
             f"launch_probe's row never showed its name and icon\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )

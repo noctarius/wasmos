@@ -1,6 +1,6 @@
 /* explorer - graphical file browser built on libui, for the gfx compositor.
  *
- * Usage: explorer [-v] [directory]
+ * Usage: explorer [-v | -vv] [directory]
  *
  * Opens a window on `directory` (default: the VFS root; a relative one is
  * resolved against the inherited working directory). The toolbar has back,
@@ -22,10 +22,12 @@
  * its kind and size.
  *
  * -v writes the status line to the console as "explorer: <path>: <status>"
- * once the frame showing it has been presented, and
+ * once the frame showing it has been presented. -vv also writes
  * "explorer: package <path>: <display name>", with " (icon)" when the
  * package's icon was registered, once a package's row shows what its
- * manifest says; without -v explorer produces no console output. The proc
+ * manifest says, and "explorer: <directory>: packages read" once every
+ * package of the listing has been. Without either explorer produces no
+ * console output. The proc
  * endpoint comes from wasmos_startup_arg(0). Returns 0 once the window is
  * closed, 1 if the endpoints or the UI could not be created.
  *
@@ -220,6 +222,8 @@ static uint32_t g_pkg_cap = 0;
 static uint32_t g_pkg_need = 0;
 static uint32_t g_pkg_want = 0;
 static int32_t g_pkg_header_read = 0;
+/* -vv has reported that every package of the listing has been read. */
+static int32_t g_pkg_reported = 0;
 /* The package icons registered with the window, which never unregisters one:
  * a package listed again finds its icon here by path and bytes. */
 typedef struct {
@@ -618,6 +622,7 @@ static void explorer_list_rebuild(void) {
     }
     g_size_index = 0;
     g_pkg_index = 0;
+    g_pkg_reported = 0;
 }
 
 static int explorer_tree_push(const char* path, int32_t depth) {
@@ -1023,10 +1028,19 @@ static void explorer_fs_start(explorer_step_t step, const char* path) {
             g_size_index = g_entries.count; /* sizes stay blank; nothing else waits */
             return;
         }
-        if (step == STEP_PKG_OPEN || step == STEP_PKG_READ || step == STEP_PKG_CLOSE) {
-            /* Packages keep their kind's look. A descriptor whose CLOSE could
-             * not be sent stays open until fs-manager ends this process's
-             * session. */
+        if (step == STEP_PKG_READ) {
+            /* This package keeps its kind's look; its descriptor is closed and
+             * the next package is read. */
+            g_pkg_header_read = 0;
+            g_pkg_need = g_pkg_len;
+            explorer_fs_start(STEP_PKG_CLOSE, path);
+            return;
+        }
+        if (step == STEP_PKG_OPEN || step == STEP_PKG_CLOSE) {
+            /* The filesystem takes no more requests from this process: the
+             * remaining packages keep their kind's look. A descriptor whose
+             * CLOSE could not be sent stays open until fs-manager ends this
+             * process's session. */
             g_pkg_fd = -1;
             g_pkg_index = g_entries.count;
             return;
@@ -1206,7 +1220,7 @@ static void explorer_package_show(int32_t index, const char* path) {
         (void)ui_component_list_set_icon(&g_ctx, g_list_id, index, e->icon, 0);
     }
     ui_mark_dirty(&g_ctx);
-    if (g_verbose) {
+    if (g_verbose >= 2) {
         printf("explorer: package %s: %s%s\n",
                path,
                e->title ? e->title : e->name,
@@ -1771,9 +1785,10 @@ static void explorer_show_file(int32_t index, const char* path) {
         explorer_set_status(line);
     } else if (g_step == STEP_IDLE && g_fs_endpoint >= 0) {
         explorer_fs_start(STEP_STAT, path);
-    } else if (g_step == STEP_SIZE) {
-        /* A size STAT is in flight: this one is served when it is answered,
-         * ahead of the next size. */
+    } else if (g_step == STEP_SIZE || explorer_pkg_step(g_step)) {
+        /* A size STAT or a package read is in flight: this one is served when
+         * that is answered (a package read closes its package first), ahead
+         * of the next size or package. */
         str_copy(g_stat_queued_path, sizeof(g_stat_queued_path), path);
         g_stat_queued = 1;
     }
@@ -2123,6 +2138,12 @@ static void explorer_run_queued(void) {
             return;
         }
         explorer_fs_start(STEP_PKG_OPEN, file);
+        return;
+    }
+    if (g_step == STEP_IDLE && g_verbose >= 2 && !g_pkg_reported && g_fs_endpoint >= 0 &&
+        explorer_next_unsized() < 0 && explorer_next_unread_package() < 0) {
+        g_pkg_reported = 1;
+        printf("explorer: %s: packages read\n", g_current_path);
     }
 }
 
@@ -2168,7 +2189,9 @@ int main(void) {
     int status = 0;
 
     for (int i = 1; i < arg_count; ++i) {
-        if (strcmp(args[i], "-v") == 0) {
+        if (strcmp(args[i], "-vv") == 0) {
+            g_verbose = 2;
+        } else if (strcmp(args[i], "-v") == 0) {
             g_verbose = 1;
         } else if (args[i][0] != '-') {
             g_start_dir = args[i];

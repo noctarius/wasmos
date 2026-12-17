@@ -1055,8 +1055,20 @@ linked feature documents for rationale and rollout plans.
   file-name order; a request of the user's closes the package being read
   first. `-vv` reports each relabeled row and when all are read (`-v` stays
   silent about packages: a window's late output would land in a command a
-  test is typing). Test: `tests/test_explorer.py` (launch_probe). Still to
-  come: a right-click "Open with" submenu (a libui context menu, #591).
+  test is typing). Test: `tests/test_explorer.py` (launch_probe).
+- Explorer context menu (#527, third part): a right click on a row opens a
+  menu at the pointer, "Open" (what a double click does) and, for a file
+  apps claim, "Open with" listing every one (the OPENERS answer, in its
+  order); the one chosen is started on the file. libui's context menu
+  (`ui_menu_popup`) places a detached MENU_ITEM's popup at a window point,
+  learning the window's screen position from the compositor's
+  `GFX_IPC_GET_WINDOW_POSITION` (0x21E) and keeping popups on the display;
+  `ui_component_remove_children` rebuilds a menu's entries and frees their
+  slots (the workbench uses it for its Windows and Applications menus).
+  `-vv` also reports where each row and each popup is on screen. Tests:
+  `tests/test_desktop.py` e (pointer: right click, Open with, launch_probe),
+  the context-menu cases of `tests/unit/test_libui_window.c`. The desktop's
+  own context menu (#591) is still to come.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

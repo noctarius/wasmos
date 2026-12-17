@@ -4156,6 +4156,24 @@ fn handle_allow_transient(msg: *const c.nd_ipc_message_t) void {
     reply_with_status(msg, c.WASMOS_ERR_NONE, 0, 0, 0);
 }
 
+/// GFX_IPC_GET_WINDOW_POSITION: the screen position of the content's top-left
+/// pixel of window arg0, which must be the caller's. Pointer coordinates are
+/// relative to that pixel, so a client adds it to one to place a window of its
+/// own at the pointer (a context menu).
+fn handle_get_window_position(msg: *const c.nd_ipc_message_t) void {
+    const window_id: u32 = @bitCast(msg.arg0);
+    const slot_idx = window_find_by_id(window_id) orelse {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_INVALID, 0, 0, 0);
+        return;
+    };
+    if (!same_owner(g_windows[slot_idx].owner_endpoint, msg.source)) {
+        reply_with_status(msg, c.WASMOS_ERR_GFX_PERMISSION, 0, 0, 0);
+        return;
+    }
+    const cr = window_content_rect(g_windows[slot_idx]);
+    reply_with_status(msg, c.WASMOS_ERR_NONE, @bitCast(cr.x), @bitCast(cr.y), 0);
+}
+
 fn handle_move_window(msg: *const c.nd_ipc_message_t) void {
     const window_id: u32 = @bitCast(msg.arg0);
     const x: i32 = @intCast(msg.arg1);
@@ -4336,6 +4354,7 @@ fn handle_ipc_dispatch(msg: *const c.nd_ipc_message_t) void {
         c.GFX_IPC_SPACE_REMOVE => handle_space_remove(msg),
         c.GFX_IPC_SPACE_SWITCH => handle_space_switch(msg),
         c.GFX_IPC_FETCH_EVENTS => handle_fetch_events(msg),
+        c.GFX_IPC_GET_WINDOW_POSITION => handle_get_window_position(msg),
         else => reply_unsupported(msg),
     }
 }

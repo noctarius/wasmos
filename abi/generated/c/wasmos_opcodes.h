@@ -1195,6 +1195,16 @@ enum {
      * for one record, WASMOS_ERR_GFX_INVALID.
      */
     GFX_IPC_FETCH_EVENTS = 0x21D,
+    /* Where window arg0 (the caller's) shows its content: reply arg1 = x,
+     * arg2 = y, the screen position of the content's top-left pixel, the
+     * origin of the window's pointer coordinates. arg1..arg3 reserved
+     * (0). A client adds it to a content-local point to place a window of
+     * its own there (a context menu at the pointer). The answer is the
+     * position when the request is served; a later move is not reported.
+     * Refused WASMOS_ERR_GFX_INVALID for an unknown window,
+     * WASMOS_ERR_GFX_PERMISSION for another process's.
+     */
+    GFX_IPC_GET_WINDOW_POSITION = 0x21E,
     GFX_IPC_RESP = 0x280,
     GFX_IPC_ERROR = 0x2FF,
 };
@@ -2220,6 +2230,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x21B: return "GFX_IPC_SPACE_SWITCH";
         case 0x21C: return "GFX_IPC_EVENTS_PENDING";
         case 0x21D: return "GFX_IPC_FETCH_EVENTS";
+        case 0x21E: return "GFX_IPC_GET_WINDOW_POSITION";
         case 0x280: return "GFX_IPC_RESP";
         case 0x2FF: return "GFX_IPC_ERROR";
         default: return "UNKNOWN";

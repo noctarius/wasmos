@@ -1067,6 +1067,15 @@ const GFX_IPC_EVENTS_PENDING int32 = 0x21C
 // WASMOS_ERR_GFX_PERMISSION; an offset or size that leaves no room
 // for one record, WASMOS_ERR_GFX_INVALID.
 const GFX_IPC_FETCH_EVENTS int32 = 0x21D
+// Where window arg0 (the caller's) shows its content: reply arg1 = x,
+// arg2 = y, the screen position of the content's top-left pixel, the
+// origin of the window's pointer coordinates. arg1..arg3 reserved
+// (0). A client adds it to a content-local point to place a window of
+// its own there (a context menu at the pointer). The answer is the
+// position when the request is served; a later move is not reported.
+// Refused WASMOS_ERR_GFX_INVALID for an unknown window,
+// WASMOS_ERR_GFX_PERMISSION for another process's.
+const GFX_IPC_GET_WINDOW_POSITION int32 = 0x21E
 const GFX_IPC_RESP int32 = 0x280
 const GFX_IPC_ERROR int32 = 0x2FF
 

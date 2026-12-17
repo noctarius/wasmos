@@ -46,6 +46,7 @@ typedef struct {
     int32_t type;
     int32_t a0;
     int32_t a1;
+    int32_t a2;
 } sent_t;
 
 #define SENT_MAX 32
@@ -56,13 +57,13 @@ int32_t wasmos_ipc_send(int32_t dest, int32_t src, int32_t type, int32_t request
                         int32_t a1, int32_t a2, int32_t a3) {
     (void)src;
     (void)request_id;
-    (void)a2;
     (void)a3;
     if (g_sent_count < SENT_MAX) {
         g_sent[g_sent_count].dest = dest;
         g_sent[g_sent_count].type = type;
         g_sent[g_sent_count].a0 = a0;
         g_sent[g_sent_count].a1 = a1;
+        g_sent[g_sent_count].a2 = a2;
         g_sent_count++;
     }
     return 0;
@@ -898,8 +899,218 @@ static void test_an_app_routes_each_event_to_its_window(void) {
     expect(app.windows == NULL, "and so does A");
 }
 
+/* ---- context menus ------------------------------------------------------------ */
+
+/* A context menu is a MENU_ITEM never in the tree, opened at a window point by
+ * ui_menu_popup(): it asks where the window is and how large the display is,
+ * then opens its popup there, kept on the display, with the focus. */
+static int32_t g_ctx_menu, g_ctx_sub;
+
+static void make_context_menu(void) {
+    open_drawable_window();
+    g_ctx.gfx_endpoint = 9;
+    g_sent_count = 0;
+    g_ctx_menu = ui_component_create_menu_item(&g_ctx);
+    expect(g_ctx_menu > 0 && ui_menu_item_add_item(&g_ctx, g_ctx_menu, "Open") > 0,
+           "a context menu with an entry");
+    g_ctx_sub = ui_menu_item_add_item(&g_ctx, g_ctx_menu, "Open with");
+    expect(g_ctx_sub > 0 && ui_menu_item_add_item(&g_ctx, g_ctx_sub, "Viewer") > 0,
+           "and a submenu");
+}
+
+/* Answer the steps placing `menu`: its window is at (wx, wy) on a display of
+ * dw x dh. The display is asked for only when the position was answered and
+ * the menu still wants to open. */
+static void place_menu(int32_t menu, int32_t status, int32_t wx, int32_t wy, int32_t dw,
+                       int32_t dh) {
+    ui_menu_item_data_t* d = menu_data(menu);
+    const int asked = count_sent(GFX_IPC_GET_DISPLAY_INFO);
+    wasmos_ipc_message_t pos = gfx_reply(status, wx);
+    pos.arg2 = wy;
+    ui_popup_on_position(d, &pos);
+    if (count_sent(GFX_IPC_GET_DISPLAY_INFO) == asked)
+        return;
+    wasmos_ipc_message_t display = gfx_reply(WASMOS_ERR_NONE, dw);
+    display.arg2 = dh;
+    ui_popup_on_display(d, &display);
+}
+
+/* Answer the popup's CREATE_WINDOW and SET_WINDOW_FLAGS, so it moves. */
+static void create_popup(int32_t menu) {
+    ui_menu_item_data_t* d = menu_data(menu);
+    wasmos_ipc_message_t created = gfx_reply(WASMOS_ERR_NONE, 77);
+    ui_popup_on_create(d, &created);
+    wasmos_ipc_message_t flagged = gfx_reply(WASMOS_ERR_NONE, 0);
+    ui_popup_on_flags(d, &flagged);
+}
+
+static void test_a_context_menu_opens_at_the_pointer(void) {
+    make_context_menu();
+    expect(ui_menu_popup(&g_ctx, g_ctx_menu, 50, 60) == WASMOS_ERR_NONE, "the menu is asked for");
+    const sent_t* asked = last_sent(GFX_IPC_GET_WINDOW_POSITION);
+    expect(asked && asked->a0 == g_ctx.window_id, "it asks where its window is");
+    expect(count_sent(GFX_IPC_CREATE_WINDOW) == 0, "and opens nothing before the answer");
+    place_menu(g_ctx_menu, WASMOS_ERR_NONE, 100, 200, 800, 600);
+    expect(count_sent(GFX_IPC_CREATE_WINDOW) == 1, "the popup opens once it is placed");
+    expect(g_ctx.display_w == 800 && g_ctx.display_h == 600, "the display's size is kept");
+    expect(menu_data(g_ctx_menu)->popup_take_focus, "a context menu takes the focus");
+    create_popup(g_ctx_menu);
+    const sent_t* moved = last_sent(GFX_IPC_MOVE_WINDOW);
+    expect(moved && moved->a0 == 77 && moved->a1 == 150 && moved->a2 == 260,
+           "at the window point on screen");
+    close_drawable_window();
+}
+
+static void test_a_context_menu_stays_on_the_display(void) {
+    make_context_menu();
+    expect(ui_menu_popup(&g_ctx, g_ctx_menu, 700, 560) == WASMOS_ERR_NONE, "the menu is asked for");
+    place_menu(g_ctx_menu, WASMOS_ERR_NONE, 100, 0, 800, 600);
+    create_popup(g_ctx_menu);
+    const sent_t* moved = last_sent(GFX_IPC_MOVE_WINDOW);
+    /* Two 22 px rows, 160 px wide, at (800, 560) on an 800 x 600 display. */
+    expect(moved && moved->a1 == 800 - 160, "a menu crossing the right edge moves left");
+    expect(moved && moved->a2 == 560 - 44, "one crossing the bottom opens upward");
+    close_drawable_window();
+}
+
+static void test_a_submenu_crossing_the_right_edge_opens_to_the_left(void) {
+    make_context_menu();
+    g_ctx.display_w = 800;
+    g_ctx.display_h = 600;
+    ui_component_t* row = ui_component_by_id(&g_ctx, g_ctx_sub);
+    row->bounds = (ui_rect_t){640, 100, 160, 22};
+    int32_t x = 0, y = 0;
+    ui_menu_item_popup_position(&g_ctx, row, 1, &x, &y, NULL, NULL);
+    expect(x == 640 - 160 && y == 100, "the submenu opens left of its row");
+    row->bounds.x = 100;
+    ui_menu_item_popup_position(&g_ctx, row, 1, &x, &y, NULL, NULL);
+    expect(x == 100 + 160, "and right of it where there is room");
+    close_drawable_window();
+}
+
+static void test_a_context_menu_closed_while_placed_never_opens(void) {
+    make_context_menu();
+    expect(ui_menu_popup(&g_ctx, g_ctx_menu, 50, 60) == WASMOS_ERR_NONE, "the menu is asked for");
+    ui_menu_item_dismiss_popup(&g_ctx, NULL);
+    place_menu(g_ctx_menu, WASMOS_ERR_NONE, 100, 200, 800, 600);
+    ui_menu_item_sync_popup(&g_ctx, ui_component_by_id(&g_ctx, g_ctx_menu));
+    expect(count_sent(GFX_IPC_CREATE_WINDOW) == 0,
+           "a menu closed before it is placed stays closed");
+    expect(menu_closed(g_ctx_menu), "and is closed");
+    close_drawable_window();
+}
+
+static void test_a_context_menu_not_placed_stays_closed(void) {
+    make_context_menu();
+    expect(ui_menu_popup(&g_ctx, g_ctx_menu, 50, 60) == WASMOS_ERR_NONE, "the menu is asked for");
+    place_menu(g_ctx_menu, WASMOS_ERR_GFX_PERMISSION, 0, 0, 0, 0);
+    ui_menu_item_sync_popup(&g_ctx, ui_component_by_id(&g_ctx, g_ctx_menu));
+    expect(count_sent(GFX_IPC_CREATE_WINDOW) == 0, "a refused position opens nothing");
+    expect(menu_closed(g_ctx_menu), "and leaves the menu closed, not retried");
+    close_drawable_window();
+}
+
+static void test_ui_menu_popup_refuses_what_is_not_a_context_menu(void) {
+    make_context_menu();
+    expect(ui_menu_popup(&g_ctx, g_ctx_sub, 1, 1) == WASMOS_ERR_GFX_INVALID,
+           "an entry of another menu is refused");
+    const int32_t empty = ui_component_create_menu_item(&g_ctx);
+    expect(ui_menu_popup(&g_ctx, empty, 1, 1) == WASMOS_ERR_GFX_INVALID,
+           "a menu without entries is refused");
+    expect(ui_menu_popup(&g_ctx, g_ctx.root_id, 1, 1) == WASMOS_ERR_GFX_INVALID,
+           "a component that is no menu is refused");
+    g_ctx.window_id = 0;
+    expect(ui_menu_popup(&g_ctx, g_ctx_menu, 1, 1) == WASMOS_ERR_GFX_BUSY,
+           "a window not open yet is busy");
+    expect(count_sent(GFX_IPC_GET_WINDOW_POSITION) == 0, "and nothing is asked");
+    close_drawable_window();
+}
+
+static void test_removed_components_free_their_slots(void) {
+    open_drawable_window();
+    const int32_t menu = ui_component_create_menu_item(&g_ctx);
+    const int32_t a = ui_menu_item_add_item(&g_ctx, menu, "a");
+    const int32_t b = ui_menu_item_add_item(&g_ctx, menu, "b");
+    const int32_t b1 = ui_menu_item_add_item(&g_ctx, b, "b1");
+    expect(menu > 0 && a > 0 && b > 0 && b1 > 0, "a menu with entries and a submenu");
+    g_ctx.focused_component_id = b1;
+    const int32_t count = g_ctx.component_count;
+    ui_component_remove_children(&g_ctx, menu);
+    expect(!ui_component_by_id(&g_ctx, a) && !ui_component_by_id(&g_ctx, b) &&
+               !ui_component_by_id(&g_ctx, b1),
+           "the entries and theirs are gone");
+    expect(ui_component_by_id(&g_ctx, menu)->first_child_id == 0, "the menu has none");
+    expect(g_ctx.focused_component_id == 0, "a removed component loses the focus");
+    const int32_t c = ui_menu_item_add_item(&g_ctx, menu, "c");
+    const int32_t d = ui_menu_item_add_item(&g_ctx, menu, "d");
+    const int32_t e = ui_menu_item_add_item(&g_ctx, menu, "e");
+    expect(g_ctx.component_count == count, "new components take the freed slots");
+    expect(c > b1 && d > c && e > d, "with ids never used before");
+    expect(strcmp(ui_component_get_text(&g_ctx, d), "d") == 0, "and their own text");
+    close_drawable_window();
+}
+
+static void test_a_list_rows_rect_is_where_a_press_finds_it(void) {
+    open_drawable_window();
+    const int32_t list = ui_component_create_list_view(&g_ctx);
+    expect(list > 0, "a list view");
+    for (int i = 0; i < 20; ++i)
+        expect(ui_component_list_append(&g_ctx, list, "row") == i, "with rows");
+    ui_component_t* c = ui_component_by_id(&g_ctx, list);
+    c->bounds = (ui_rect_t){10, 20, 100, 80};
+    ui_rect_t r;
+    expect(ui_component_list_row_rect(&g_ctx, list, 2, &r) == 1, "row 2 is in sight");
+    expect(ui_rows_index_at(c, r.x + r.w / 2, r.y + r.h / 2) == 2, "and a press there finds it");
+    expect(ui_component_list_row_rect(&g_ctx, list, 19, &r) == 0, "row 19 is below the view");
+    expect(ui_component_list_row_rect(&g_ctx, list, 20, &r) == 0, "there is no row 20");
+    expect(ui_component_list_row_rect(&g_ctx, g_ctx.root_id, 0, &r) == -1,
+           "a component without rows has none");
+    close_drawable_window();
+}
+
+static int g_located_status = 1;
+static int32_t g_located_x, g_located_y;
+static void on_located(ui_context_t* ctx, int32_t status, int32_t x, int32_t y, void* user) {
+    (void)ctx;
+    (void)user;
+    g_located_status = status;
+    g_located_x = x;
+    g_located_y = y;
+}
+
+static void test_a_window_asks_where_it_is(void) {
+    open_drawable_window();
+    g_ctx.gfx_endpoint = 9;
+    g_sent_count = 0;
+    expect(ui_window_locate(&g_ctx, on_located, NULL) == WASMOS_ERR_NONE, "the window asks");
+    const sent_t* asked = last_sent(GFX_IPC_GET_WINDOW_POSITION);
+    expect(asked && asked->a0 == g_ctx.window_id, "the compositor about its window");
+    expect(ui_window_locate(&g_ctx, on_located, NULL) == WASMOS_ERR_GFX_BUSY,
+           "one question at a time");
+    wasmos_ipc_message_t pos = gfx_reply(WASMOS_ERR_NONE, 33);
+    pos.arg2 = 44;
+    ui_on_window_position(&g_ctx, &pos);
+    expect(g_located_status == WASMOS_ERR_NONE && g_located_x == 33 && g_located_y == 44,
+           "and hears the answer");
+    expect(ui_window_locate(&g_ctx, on_located, NULL) == WASMOS_ERR_NONE, "then may ask again");
+    close_drawable_window();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
+        {"a context menu opens at the pointer", test_a_context_menu_opens_at_the_pointer},
+        {"a context menu stays on the display", test_a_context_menu_stays_on_the_display},
+        {"a submenu crossing the right edge opens to the left",
+         test_a_submenu_crossing_the_right_edge_opens_to_the_left},
+        {"a context menu closed while placed never opens",
+         test_a_context_menu_closed_while_placed_never_opens},
+        {"a context menu not placed stays closed", test_a_context_menu_not_placed_stays_closed},
+        {"ui_menu_popup refuses what is not a context menu",
+         test_ui_menu_popup_refuses_what_is_not_a_context_menu},
+        {"removed components free their slots", test_removed_components_free_their_slots},
+        {"a list row's rect is where a press finds it",
+         test_a_list_rows_rect_is_where_a_press_finds_it},
+        {"a window asks where it is", test_a_window_asks_where_it_is},
         {"an app routes each event to its window", test_an_app_routes_each_event_to_its_window},
         {"activating a nested entry closes the whole menu",
          test_activating_a_nested_entry_closes_the_whole_menu},

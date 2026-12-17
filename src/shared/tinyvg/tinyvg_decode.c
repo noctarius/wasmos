@@ -54,6 +54,11 @@ typedef struct {
     tvg_color_t* colors;
     NSVGimage* image;
     NSVGshape* tail;
+    /* The path path_attach appended last, and the shape it belongs to: the
+     * next path of that shape links after it. Shapes live until the image is
+     * deleted, so the pointer stays valid. */
+    NSVGshape* attach_shape;
+    NSVGpath* attach_path;
     tvg_status_t err;
 } tvg_dec_t;
 
@@ -405,9 +410,13 @@ static int path_attach(tvg_dec_t* d, NSVGshape* shape, tvg_floats_t* f, int clos
     f->v = NULL;
     f->n = f->cap = 0;
     NSVGpath** link = &shape->paths;
+    if (d->attach_shape == shape && d->attach_path)
+        link = &d->attach_path->next;
     while (*link)
         link = &(*link)->next;
     *link = path;
+    d->attach_shape = shape;
+    d->attach_path = path;
     if (shape->paths == path) {
         memcpy(shape->bounds, path->bounds, sizeof(shape->bounds));
     } else {

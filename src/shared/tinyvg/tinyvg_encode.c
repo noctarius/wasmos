@@ -46,6 +46,7 @@ typedef struct {
     uint32_t color_cap;
     uint32_t range; /* 0 default, 1 reduced, 2 enhanced */
     uint32_t scale;
+    float style_extent; /* largest gradient coordinate a written style holds */
     const char* detail;
     tvg_status_t err;
 } tvg_enc_t;
@@ -316,6 +317,9 @@ static tvg_ept_t bezier_at(const float* c, float t) {
     return r;
 }
 
+/* Flatten subpath `p` into a polygon without repeated points: no point equals
+ * the one before it, and the last does not equal the first, so every edge has
+ * length and only consecutive edges share an end. */
 static int flatten(const NSVGpath* p, tvg_poly_t* out) {
     const int n = path_cubics(p);
     out->pts = (tvg_ept_t*)malloc(((size_t)n * TVG_FLATTEN + 1u) * sizeof(tvg_ept_t));
@@ -324,8 +328,15 @@ static int flatten(const NSVGpath* p, tvg_poly_t* out) {
     out->n = 0;
     out->pts[out->n++] = (tvg_ept_t){p->pts[0], p->pts[1]};
     for (int i = 0; i < n; ++i)
-        for (int k = 1; k <= TVG_FLATTEN; ++k)
-            out->pts[out->n++] = bezier_at(&p->pts[(size_t)i * 6u], (float)k / TVG_FLATTEN);
+        for (int k = 1; k <= TVG_FLATTEN; ++k) {
+            const tvg_ept_t q = bezier_at(&p->pts[(size_t)i * 6u], (float)k / TVG_FLATTEN);
+            const tvg_ept_t last = out->pts[out->n - 1];
+            if (q.x != last.x || q.y != last.y)
+                out->pts[out->n++] = q;
+        }
+    while (out->n > 1 && out->pts[out->n - 1].x == out->pts[0].x &&
+           out->pts[out->n - 1].y == out->pts[0].y)
+        --out->n;
     return 0;
 }
 
@@ -362,13 +373,21 @@ static double orient(tvg_ept_t a, tvg_ept_t b, tvg_ept_t c) {
     return ((double)b.x - a.x) * ((double)c.y - a.y) - ((double)b.y - a.y) * ((double)c.x - a.x);
 }
 
-/* Whether segments ab and cd cross or touch. */
+/* Whether point p, collinear with segment ab, lies on it (ends included). */
+static int on_segment(tvg_ept_t a, tvg_ept_t b, tvg_ept_t p) {
+    return p.x >= (a.x < b.x ? a.x : b.x) && p.x <= (a.x > b.x ? a.x : b.x) &&
+           p.y >= (a.y < b.y ? a.y : b.y) && p.y <= (a.y > b.y ? a.y : b.y);
+}
+
+/* Whether segments ab and cd share a point: they cross, an end of one lies on
+ * the other, or they overlap along a line. */
 static int segments_meet(tvg_ept_t a, tvg_ept_t b, tvg_ept_t c, tvg_ept_t d) {
     const double d1 = orient(c, d, a), d2 = orient(c, d, b);
     const double d3 = orient(a, b, c), d4 = orient(a, b, d);
     if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)))
         return 1;
-    return 0;
+    return (d1 == 0 && on_segment(c, d, a)) || (d2 == 0 && on_segment(c, d, b)) ||
+           (d3 == 0 && on_segment(a, b, c)) || (d4 == 0 && on_segment(a, b, d));
 }
 
 /* Edge i of polygon `p` runs from point i to point i + 1, the last back to
@@ -406,8 +425,9 @@ static int poly_orientation(const tvg_poly_t* p) {
 }
 
 /* Whether a non-zero fill of `shape` covers exactly what an even-odd fill
- * does. Checked on the subpaths flattened: none crosses itself or another,
- * and inside every subpath the winding number is non-zero exactly when the
+ * does. Checked on the subpaths flattened: no edge meets another (crossing,
+ * touching or running along it) except where consecutive edges join, and
+ * inside every subpath the winding number is non-zero exactly when the
  * subpath sits at an even nesting depth (an odd number of subpaths around the
  * point, itself included). */
 static int nonzero_is_evenodd(tvg_enc_t* e, const NSVGshape* shape) {
@@ -550,10 +570,11 @@ static float max_abs(float m, float v) {
     return v > m ? v : m;
 }
 
-/* The largest magnitude written: every path point, stroke width and
- * gradient point (gradients evaluated as make_style will write them). */
-static float image_extent(tvg_enc_t* e, const NSVGimage* image) {
-    float m = 0.0f;
+/* The largest magnitude written: every path point and stroke width, and
+ * every gradient point of a style put_shape writes (pass 1 records those in
+ * style_extent). */
+static float image_extent(const tvg_enc_t* e, const NSVGimage* image) {
+    float m = e->style_extent;
     for (const NSVGshape* s = image->shapes; s; s = s->next) {
         if (!(s->flags & NSVG_FLAGS_VISIBLE))
             continue;
@@ -561,19 +582,6 @@ static float image_extent(tvg_enc_t* e, const NSVGimage* image) {
             for (int i = 0; i < p->npts * 2; ++i)
                 m = max_abs(m, p->pts[i]);
         m = max_abs(m, s->strokeWidth);
-        const NSVGpaint* paints[2] = {&s->fill, &s->stroke};
-        for (int k = 0; k < 2; ++k) {
-            tvg_estyle_t st;
-            if (paints[k]->type != NSVG_PAINT_LINEAR_GRADIENT &&
-                paints[k]->type != NSVG_PAINT_RADIAL_GRADIENT)
-                continue;
-            if (make_style(e, paints[k], s->opacity, &st) == 0) {
-                m = max_abs(m, st.p0x);
-                m = max_abs(m, st.p0y);
-                m = max_abs(m, st.p1x);
-                m = max_abs(m, st.p1y);
-            }
-        }
     }
     return m;
 }
@@ -656,6 +664,14 @@ static int put_shape(tvg_enc_t* e, const NSVGshape* s) {
     if ((fill && make_style(e, &s->fill, s->opacity, &fs) != 0) ||
         (stroke && make_style(e, &s->stroke, s->opacity, &ls) != 0))
         return -1;
+    const tvg_estyle_t* styles[2] = {fill ? &fs : NULL, stroke ? &ls : NULL};
+    for (int k = 0; k < 2; ++k)
+        if (styles[k] && styles[k]->kind != 0) {
+            e->style_extent = max_abs(e->style_extent, styles[k]->p0x);
+            e->style_extent = max_abs(e->style_extent, styles[k]->p0y);
+            e->style_extent = max_abs(e->style_extent, styles[k]->p1x);
+            e->style_extent = max_abs(e->style_extent, styles[k]->p1y);
+        }
     const uint32_t segments = shape_segments(s);
     if (fill && stroke && !stroke_first(s) && segments <= 64) {
         /* Outline fill path: the fill, then its outline (§ 3.6, command 10).

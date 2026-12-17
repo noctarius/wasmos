@@ -491,6 +491,10 @@ static tvg_status_t encode_svg(const char* svg, const char** detail) {
     "<defs><linearGradient id='g' x1='0' y1='0' x2='32' y2='0' "                                   \
     "gradientUnits='userSpaceOnUse'>" stops "</linearGradient></defs>"
 
+#define THREE_STOPS                                                                                \
+    "<stop offset='0' stop-color='#f00'/><stop offset='0.5' stop-color='#0f0'/>"                   \
+    "<stop offset='1' stop-color='#00f'/>"
+
 static void test_encode_refusals(void) {
     static const struct {
         const char* what;
@@ -552,6 +556,27 @@ static void test_encode_refusals(void) {
          SVG_OPEN "<path d='M2 2 H30 V30 H2 Z M8 8 V24 H24 V8 Z'/></svg>",
          1},
         {"non-zero, self-crossing", SVG_OPEN "<path d='M2 2 L30 30 L30 2 L2 30 Z'/></svg>", 0},
+        /* Edges that touch or run along each other, never crossing: the
+         * overlap [5,10] is covered twice in the same direction, filled under
+         * non-zero and a hole under even-odd. */
+        {"non-zero, same-direction overlap with touching edges",
+         SVG_OPEN "<path d='M0 2 H10 V12 H0 Z M15 2 V12 H5 V2 Z'/></svg>",
+         0},
+        {"non-zero, disjoint same direction",
+         SVG_OPEN "<path d='M2 2 H10 V10 H2 Z M20 20 H28 V28 H20 Z'/></svg>",
+         1},
+        /* A paint that is never drawn cannot refuse the image: a line's fill
+         * (SVG applies fill to lines; it covers nothing) and a zero-width
+         * stroke. */
+        {"three-stop gradient as the fill of a line",
+         SVG_OPEN GRAD(THREE_STOPS) "<line x1='4' y1='4' x2='28' y2='28' stroke='#000' "
+                                    "stroke-width='2' stroke-linecap='round' "
+                                    "fill='url(#g)'/></svg>",
+         1},
+        {"three-stop gradient as a zero-width stroke",
+         SVG_OPEN GRAD(THREE_STOPS) "<rect width='32' height='32' fill='#f00' stroke='url(#g)' "
+                                    "stroke-width='0'/></svg>",
+         1},
         {"even-odd, nested same direction",
          SVG_OPEN "<path fill-rule='evenodd' d='M2 2 H30 V30 H2 Z M8 8 H24 V24 H8 Z'/></svg>",
          1},

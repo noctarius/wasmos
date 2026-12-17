@@ -1037,7 +1037,8 @@ typedef struct __attribute__((packed)) {
 
 /* Workbench (docs/architecture/20-graphics-framebuffer-and-compositor.md,
  * "Workbench"). The desktop shell registers the name "workbench" and answers
- * WORKBENCH_IPC_LIST_REQ and WORKBENCH_IPC_LAUNCH_REQ. A request is a
+ * WORKBENCH_IPC_LIST_REQ, WORKBENCH_IPC_LAUNCH_REQ and WORKBENCH_IPC_OPENERS_REQ.
+ * A request is a
  * wasmos_workbench_request_t in a region of a transfer buffer the CLIENT owns
  * and lends READ|WRITE; every offset counts from the region's start. */
 #define WASMOS_WORKBENCH_NAME "workbench"
@@ -1051,11 +1052,12 @@ typedef struct __attribute__((packed)) {
     uint16_t version;    /* WASMOS_WORKBENCH_VERSION */
     uint16_t bytes;      /* sizeof(wasmos_workbench_request_t) */
     uint32_t name_off;   /* LAUNCH: the entry's name, or with WASMOS_WORKBENCH_LAUNCH_PATH */
-    uint32_t name_len;   /*   the package's absolute path; UTF-8, not NUL-terminated. LIST: 0 */
-    uint32_t cursor;     /* LIST: the first entry to write, 0 to start */
-    uint32_t result_off; /* LIST: where the lines go */
-    uint32_t result_cap; /* LIST: how many bytes they may take */
-    uint32_t flags;      /* LAUNCH: WASMOS_WORKBENCH_LAUNCH_*; LIST: 0 */
+    uint32_t name_len;   /*   the package's absolute path; OPENERS: the document's path or */
+                         /*   name; UTF-8, not NUL-terminated. LIST: 0 */
+    uint32_t cursor;     /* LIST, OPENERS: the first entry to write, 0 to start */
+    uint32_t result_off; /* LIST, OPENERS: where the lines go */
+    uint32_t result_cap; /* LIST, OPENERS: how many bytes they may take */
+    uint32_t flags;      /* LAUNCH: WASMOS_WORKBENCH_LAUNCH_*; LIST, OPENERS: 0 */
     uint32_t args_off;   /* LAUNCH by path: an argument list (each argument NUL- */
     uint32_t args_len;   /*   terminated, args_len bytes in all; 0 for none) */
 } wasmos_workbench_request_t;

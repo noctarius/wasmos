@@ -1,0 +1,7 @@
+config WASMOS_PROBE_OPEN_PROBE
+    bool "open_probe"
+    default y
+    depends on WASMOS_SVC_WORKBENCH
+    help
+      Asks the workbench which apps open a document and starts the first on
+      it, or writes a document (tests/test_workbench_open.py).

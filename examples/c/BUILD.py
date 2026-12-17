@@ -27,6 +27,7 @@ SIMPLE = [
     "net_smoke",
     "net_tcp_server",
     "net_udp_echo",
+    "open_probe",
     "phys_map_acpi",
     "phys_map_denied",
     "phys_map_refused",

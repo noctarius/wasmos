@@ -3,7 +3,9 @@
 
 /* app_catalog.h - the installed applications the workbench's Applications
  * menu lists: one entry per launcher of every package whose app manifest has
- * launchers (docs/architecture/13-runtime-and-packaging.md, "App Manifest").
+ * launchers (docs/architecture/13-runtime-and-packaging.md, "App Manifest");
+ * and the document types they open: one record per extension each package's
+ * `documents` claims, launchers or not.
  *
  * Pure: the caller reads each package's asset table and hands it over; nothing
  * here does I/O. Every string and icon is the catalog's own copy, so the
@@ -34,22 +36,51 @@ typedef struct {
     uint8_t caps_known;
 } app_entry_t;
 
+/* The roles of a document type (the manifest's `role`), in the order the
+ * openers of a document are offered. */
+#define APP_DOC_EDITOR 0u
+#define APP_DOC_VIEWER 1u
+
+/* One extension a package opens. */
+typedef struct {
+    char* extension; /* as the manifest has it: no dot */
+    char* app;       /* the app's display_name */
+    char* path;      /* the package's path */
+    uint32_t role;   /* APP_DOC_* */
+} app_doc_t;
+
 typedef struct {
     app_entry_t* items;
     uint32_t count;
     uint32_t capacity;
+    app_doc_t* docs;
+    uint32_t doc_count;
+    uint32_t doc_capacity;
 } app_catalog_t;
 
-/* Add every launcher of the package at `path`, whose asset table is the `size`
- * bytes at `table` holding `count` records (wasmos_wap_read_header). A package
- * with no app manifest, or a manifest without launchers, adds nothing and is
- * WASMOS_ERR_NONE. Returns a negative `package` code when the table or the
- * manifest is malformed (nothing is added then), and WASMOS_NOMEM. */
+/* Add every launcher and every document extension of the package at `path`,
+ * whose asset table is the `size` bytes at `table` holding `count` records
+ * (wasmos_wap_read_header). A package with no app manifest adds nothing and is
+ * WASMOS_ERR_NONE. A document whose `role` is neither "editor" nor "viewer",
+ * or whose `extensions` is not an array of text, is left out. Returns a
+ * negative `package` code when the table or the manifest is malformed
+ * (nothing is added then), and WASMOS_NOMEM. */
 int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const uint8_t* table,
                                 uint32_t size, uint32_t count);
 
-/* Order the entries by category, then name (bytewise). */
+/* Order the entries by category, then name (bytewise); and the document
+ * records by extension (ASCII case ignored), role, app name, then path. */
 void app_catalog_sort(app_catalog_t* catalog);
+
+/* The apps that open the file named `name` (a path or a bare name): the
+ * records whose extension equals the name's last suffix after a dot, ASCII
+ * case ignored, one per package (a package's editor record before its viewer
+ * one), editors first, then by app name and path -- the order a sorted
+ * catalog has them in. Writes at most `max` record pointers to `out` and
+ * returns how many there are in all; 0 when the name has no extension (a
+ * name whose only dot is its first byte has none) or nothing claims it. */
+uint32_t app_catalog_openers(const app_catalog_t* catalog, const char* name, const app_doc_t** out,
+                             uint32_t max);
 
 /* The first entry named `name` (bytewise), NULL when there is none. */
 const app_entry_t* app_catalog_find(const app_catalog_t* catalog, const char* name);

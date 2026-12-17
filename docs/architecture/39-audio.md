@@ -535,7 +535,8 @@ channels, a rate outside 8000-48000 Hz) is refused at open with
 display (track, format, time, a level visualizer drawn from the frames it
 renders), a seek slider, previous / play-pause / stop / next, mute and a
 volume slider, the playlist with Add and Remove. Files come from its command
-line (explorer starts it on a sound file), from Add, which asks the system
+line (the explorer and the desktop start it on a sound file, which its app
+manifest claims as a document), from Add, which asks the system
 file chooser over the player's window, and play in order without a gap.
 
 - **The same engine as `play`.** A file is read whole through fs-manager

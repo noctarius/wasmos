@@ -5,7 +5,8 @@
  * launcher, named and grouped by the launcher's own keys or the app's, with the
  * icon asset copied out. These cases build asset tables the way the packer
  * does (wasmos_wap_format.h records around a deterministic CBOR manifest) and
- * check the entries, the fallbacks, the refusals, the order and the lookup. */
+ * check the entries, the fallbacks, the refusals, the order and the lookup;
+ * and the document records (`documents`) and the openers of a file name. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,6 +126,70 @@ static void editor_table(table_t* t) {
     table_add(t, WASMOS_APP_ASSET_FORMAT_SVG, "b.svg", ICON_B, sizeof(ICON_B) - 1);
 }
 
+typedef struct {
+    const char* role;    /* NULL: no key */
+    const char* exts[4]; /* NULL-terminated; exts[0] "!" makes `extensions` text, not an array */
+} doc_t;
+
+/* A manifest with `display_name`, the documents, and with `launcher` one
+ * plain launcher, in deterministic key order. */
+static uint32_t doc_manifest(uint8_t* out, uint32_t cap, const char* display_name,
+                             const doc_t* docs, int n, int launcher) {
+    CborEncoder enc, map, arr, dmap, exts, larr, lmap, args;
+    cbor_encoder_init(&enc, out, cap, 0);
+    cbor_encoder_create_map(&enc, &map, 2u + (launcher != 0));
+    cbor_encode_text_stringz(&map, "documents");
+    cbor_encoder_create_array(&map, &arr, (size_t)n);
+    for (int i = 0; i < n; ++i) {
+        const doc_t* d = &docs[i];
+        cbor_encoder_create_map(&arr, &dmap, 2u + (d->role != NULL));
+        cbor_encode_text_stringz(&dmap, "name");
+        cbor_encode_text_stringz(&dmap, "Type");
+        if (d->role) {
+            cbor_encode_text_stringz(&dmap, "role");
+            cbor_encode_text_stringz(&dmap, d->role);
+        }
+        cbor_encode_text_stringz(&dmap, "extensions");
+        if (d->exts[0] && strcmp(d->exts[0], "!") == 0) {
+            cbor_encode_text_stringz(&dmap, "txt");
+        } else {
+            size_t ne = 0;
+            while (ne < 4 && d->exts[ne])
+                ne++;
+            cbor_encoder_create_array(&dmap, &exts, ne);
+            for (size_t k = 0; k < ne; ++k)
+                cbor_encode_text_stringz(&exts, d->exts[k]);
+            cbor_encoder_close_container(&dmap, &exts);
+        }
+        cbor_encoder_close_container(&arr, &dmap);
+    }
+    cbor_encoder_close_container(&map, &arr);
+    if (launcher) {
+        cbor_encode_text_stringz(&map, "launchers");
+        cbor_encoder_create_array(&map, &larr, 1);
+        cbor_encoder_create_map(&larr, &lmap, 1);
+        cbor_encode_text_stringz(&lmap, "args");
+        cbor_encoder_create_array(&lmap, &args, 0);
+        cbor_encoder_close_container(&lmap, &args);
+        cbor_encoder_close_container(&larr, &lmap);
+        cbor_encoder_close_container(&map, &larr);
+    }
+    cbor_encode_text_stringz(&map, "display_name");
+    cbor_encode_text_stringz(&map, display_name);
+    cbor_encoder_close_container(&enc, &map);
+    return (uint32_t)cbor_encoder_get_buffer_size(&enc, out);
+}
+
+static int32_t add_doc_package(app_catalog_t* c, const char* path, const char* display_name,
+                               const doc_t* docs, int n, int launcher) {
+    table_t t;
+    uint8_t m[1024];
+    memset(&t, 0, sizeof(t));
+    const uint32_t len = doc_manifest(m, sizeof(m), display_name, docs, n, launcher);
+    table_add(&t, WASMOS_APP_ASSET_FORMAT_CBOR, WASMOS_APP_MANIFEST_ASSET, m, len);
+    return app_catalog_add_package(c, path, t.bytes, t.size, t.count);
+}
+
 /* ---- cases --------------------------------------------------------------------- */
 
 static void test_each_launcher_is_an_entry(void) {
@@ -227,6 +292,78 @@ static void test_sorted_by_category_then_name(void) {
     app_catalog_clear(&c);
 }
 
+static void test_documents_of_a_package_without_launchers(void) {
+    app_catalog_t c = {0};
+    const doc_t docs[1] = {{"viewer", {"wav", "OGG", NULL}}};
+    const app_doc_t* out[4];
+    expect(add_doc_package(&c, "/boot/apps/player.wap", "Player", docs, 1, 0) == WASMOS_ERR_NONE,
+           "a package with documents and no launchers is accepted");
+    expect(c.count == 0, "and has no menu entry");
+    expect(c.doc_count == 2, "but a record per extension");
+    app_catalog_sort(&c);
+    expect(app_catalog_openers(&c, "/user/music/song.ogg", out, 4) == 1 &&
+               strcmp(out[0]->path, "/boot/apps/player.wap") == 0 &&
+               strcmp(out[0]->app, "Player") == 0 && out[0]->role == APP_DOC_VIEWER,
+           "a file of a claimed extension has the package as its opener");
+    expect(app_catalog_openers(&c, "SONG.WAV", out, 4) == 1, "extensions match whatever the case");
+    expect(app_catalog_openers(&c, "/user/notes.txt", out, 4) == 0, "an unclaimed one has none");
+    app_catalog_clear(&c);
+    expect(c.doc_count == 0 && c.docs == NULL, "clearing drops the records");
+}
+
+static void test_openers_order(void) {
+    app_catalog_t c = {0};
+    const doc_t viewer[1] = {{"viewer", {"txt", NULL}}};
+    const doc_t editor[1] = {{"editor", {"txt", NULL}}};
+    const doc_t both[2] = {{"viewer", {"txt", NULL}}, {"editor", {"md", "TXT", NULL}}};
+    const app_doc_t* out[8];
+    expect(add_doc_package(&c, "/a/view.wap", "Viewer", viewer, 1, 1) == WASMOS_ERR_NONE &&
+               add_doc_package(&c, "/a/zed.wap", "Zed", editor, 1, 1) == WASMOS_ERR_NONE &&
+               add_doc_package(&c, "/a/both.wap", "Both", both, 2, 0) == WASMOS_ERR_NONE &&
+               add_doc_package(&c, "/a/ace.wap", "Ace", editor, 1, 0) == WASMOS_ERR_NONE,
+           "four packages claim .txt");
+    app_catalog_sort(&c);
+    const uint32_t n = app_catalog_openers(&c, "/home/readme.txt", out, 8);
+    expect(n == 4, "each package opens it once, though Both claims it twice");
+    expect(n == 4 && strcmp(out[0]->app, "Ace") == 0 && strcmp(out[1]->app, "Both") == 0 &&
+               strcmp(out[2]->app, "Zed") == 0 && strcmp(out[3]->app, "Viewer") == 0,
+           "editors first, by name, then viewers");
+    expect(n == 4 && out[1]->role == APP_DOC_EDITOR,
+           "a package claiming it as editor and viewer counts as its editor");
+    expect(app_catalog_openers(&c, "x.txt", out, 1) == 4 && strcmp(out[0]->app, "Ace") == 0,
+           "the count is all of them, however few are written");
+    app_catalog_clear(&c);
+}
+
+static void test_names_without_an_extension(void) {
+    app_catalog_t c = {0};
+    const doc_t editor[1] = {{"editor", {"txt", "bashrc", NULL}}};
+    const app_doc_t* out[2];
+    expect(add_doc_package(&c, "/a/ed.wap", "Ed", editor, 1, 0) == WASMOS_ERR_NONE,
+           "Ed claims two");
+    app_catalog_sort(&c);
+    expect(app_catalog_openers(&c, "/home/README", out, 2) == 0, "a name without a dot has none");
+    expect(app_catalog_openers(&c, "/home/.bashrc", out, 2) == 0,
+           "a name whose only dot leads it has none");
+    expect(app_catalog_openers(&c, "/home/notes.d/txt", out, 2) == 0,
+           "a dot in a directory is not the name's");
+    expect(app_catalog_openers(&c, "/home/notes.", out, 2) == 0, "a trailing dot is no extension");
+    app_catalog_clear(&c);
+}
+
+static void test_malformed_documents_are_left_out(void) {
+    app_catalog_t c = {0};
+    const doc_t docs[3] = {
+        {"composer", {"txt", NULL}}, /* an unknown role */
+        {NULL, {"md", NULL}},        /* no role */
+        {"viewer", {"!", NULL}},     /* extensions is text */
+    };
+    expect(add_doc_package(&c, "/a/odd.wap", "Odd", docs, 3, 1) == WASMOS_ERR_NONE,
+           "a package with malformed documents is still accepted");
+    expect(c.count == 1 && c.doc_count == 0, "with its launcher and none of those documents");
+    app_catalog_clear(&c);
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"each launcher is an entry", test_each_launcher_is_an_entry},
@@ -234,6 +371,10 @@ int main(void) {
         {"fallbacks", test_fallbacks},
         {"a broken package adds nothing", test_a_broken_package_adds_nothing},
         {"sorted by category then name", test_sorted_by_category_then_name},
+        {"documents of a package without launchers", test_documents_of_a_package_without_launchers},
+        {"openers order", test_openers_order},
+        {"names without an extension", test_names_without_an_extension},
+        {"malformed documents are left out", test_malformed_documents_are_left_out},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_workbench_catalog: %d checks, %d failures\n", g_checks, g_failures);

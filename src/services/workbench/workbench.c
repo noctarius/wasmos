@@ -1020,6 +1020,23 @@ static void desktop_launch(const char* package, const char* args, uint32_t args_
         printf("[workbench] launch %s: %d\n", package, (int)rc);
 }
 
+/* A double click or Enter on a desktop file other than a package: the first
+ * app of the newest catalog that opens its type (app_catalog_openers) starts
+ * on it, as the user's own action. Logs `[workbench] desktop: nothing opens
+ * <path>` when no app claims it or no scan has succeeded yet. */
+static const app_catalog_t* newest_catalog(void);
+
+static void desktop_open_document(const char* path) {
+    const app_doc_t* first = NULL;
+    if (!g_catalog_known || app_catalog_openers(newest_catalog(), path, &first, 1) == 0) {
+        printf("[workbench] desktop: nothing opens %s\n", path);
+        return;
+    }
+    /* The document's path as the app's one argument, NUL-terminated
+     * (PROC_IPC_SPAWN_PATH). */
+    desktop_launch(first->path, path, (uint32_t)strlen(path) + 1u);
+}
+
 /* ---- the prompt ---- */
 
 /* Enter starts, Esc cancels: the prompt's one canvas has the focus, and takes
@@ -1452,6 +1469,77 @@ static void on_svc_launch(void* user, const wasmos_ipc_message_t* msg) {
         svc_reply(msg, WORKBENCH_IPC_ERROR, rc, 0, 0);
 }
 
+/* WORKBENCH_IPC_OPENERS_REQ: the apps of the newest catalog that open the
+ * document named at name_off/name_len, as LIST writes its entries. A package
+ * whose path holds a tab or a newline is left out, as a line could not carry
+ * it unchanged. */
+static void on_svc_openers(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    wasmos_workbench_request_t d;
+    char name[WORKBENCH_PATH_MAX];
+    int32_t rc = svc_parse(msg, &d);
+    if (rc == WASMOS_ERR_NONE &&
+        (d.flags != 0 || d.name_len == 0 || d.result_off > (uint32_t)msg->arg2 ||
+         d.result_cap > (uint32_t)msg->arg2 - d.result_off))
+        rc = WASMOS_ERR_WORKBENCH_BAD_REQUEST;
+    if (rc == WASMOS_ERR_NONE)
+        rc = svc_read_field(msg, d.name_off, d.name_len, name, sizeof(name));
+    if (rc == WASMOS_ERR_NONE && !g_catalog_known)
+        rc = WASMOS_ERR_WORKBENCH_NOT_READY;
+    const app_catalog_t* c = newest_catalog();
+    const uint32_t total = rc == WASMOS_ERR_NONE ? app_catalog_openers(c, name, NULL, 0) : 0;
+    const app_doc_t** openers = NULL;
+    if (total > 0) {
+        openers = (const app_doc_t**)malloc((size_t)total * sizeof(*openers));
+        if (!openers)
+            rc = WASMOS_NOMEM;
+        else
+            (void)app_catalog_openers(c, name, openers, total);
+    }
+    if (rc != WASMOS_ERR_NONE) {
+        svc_reply(msg, WORKBENCH_IPC_ERROR, rc, 0, 0);
+        return;
+    }
+    uint32_t at = 0, entries = 0, cursor = d.cursor;
+    char line[512];
+    for (; cursor < total; ++cursor) {
+        const app_doc_t* o = openers[cursor];
+        if (strchr(o->path, '\t') || strchr(o->path, '\n'))
+            continue;
+        char app[WORKBENCH_NAME_MAX];
+        list_field(app, sizeof(app), o->app);
+        const int n = snprintf(line,
+                               sizeof(line),
+                               "%s\t%s\t%s\n",
+                               o->role == APP_DOC_EDITOR ? "editor" : "viewer",
+                               app,
+                               o->path);
+        if (n <= 0 || (size_t)n >= sizeof(line))
+            continue; /* longer than a line may be: not listed */
+        if (at + (uint32_t)n > d.result_cap)
+            break;
+        if (wasmos_xfer_buffer_write(
+                msg->arg0, line, n, msg->arg1 + (int32_t)(d.result_off + at)) != 0) {
+            free(openers);
+            svc_reply(msg, WORKBENCH_IPC_ERROR, WASMOS_ERR_WORKBENCH_BAD_REQUEST, 0, 0);
+            return;
+        }
+        at += (uint32_t)n;
+        entries++;
+    }
+    free(openers);
+    if (entries == 0 && cursor < total) {
+        /* Not even the next line fits (LIST's rule). */
+        svc_reply(msg, WORKBENCH_IPC_ERROR, WASMOS_ERR_WORKBENCH_BAD_REQUEST, 0, 0);
+        return;
+    }
+    svc_reply(msg,
+              WORKBENCH_IPC_RESP,
+              (int32_t)entries,
+              (int32_t)at,
+              cursor < total ? (int32_t)cursor : 0);
+}
+
 /* A child the workbench started became ready or ended: nothing to do -- the
  * process manager reaps it -- but the events are claimed here rather than left
  * for the default handler. */
@@ -1486,6 +1574,8 @@ static void svc_start(int32_t proc_endpoint, int32_t sel) {
     if (wasmos_ipc_select_add(sel, g_svc_endpoint) != 0 ||
         wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LIST_REQ, on_svc_list, NULL) != 0 ||
         wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LAUNCH_REQ, on_svc_launch, NULL) !=
+            0 ||
+        wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_OPENERS_REQ, on_svc_openers, NULL) !=
             0 ||
         wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_READY, on_child_event, NULL) != 0 ||
         wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_EXITED, on_child_event, NULL) != 0)
@@ -1644,7 +1734,7 @@ int main(int argc, char** argv) {
         ui_app_open_menu_bar(&g_app, &g_ctx, workbench_on_ready, NULL) != 0)
         return 1;
     /* The desktop, below every window; the workbench goes on without it. */
-    if (desktop_open(&g_app, desktop_launch) != 0)
+    if (desktop_open(&g_app, desktop_launch, desktop_open_document) != 0)
         printf("[workbench] desktop not opened\n");
 
     /* "WasmOS" system menu */

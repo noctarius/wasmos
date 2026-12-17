@@ -11,6 +11,7 @@ claims has no openers.
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -27,6 +28,8 @@ from qemu_test_framework import (
     default_config,
     requires_package,
 )
+
+SCANNED = re.compile(rb"\[workbench\] applications: \d+ \(status 0\)")
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
@@ -47,7 +50,8 @@ class WorkbenchOpenTest(unittest.TestCase):
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
         await_desktop_apps(cls.session)
-        if not cls.session.await_output(b"[workbench] applications:", timeout_s=120):
+        # OPENERS answers NOT_READY until a scan has succeeded.
+        if not cls.session.expect_from(0, SCANNED, timeout_s=120):
             raise RuntimeError(f"the workbench never scanned\n{cls.session.tail()}")
 
     @classmethod

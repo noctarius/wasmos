@@ -1339,10 +1339,15 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
     }
     (void)wasmos_xfer_buffer_release(g_open_buffer);
     g_open_buffer = -1;
-    if (found)
+    if (found) {
         explorer_spawn(package, g_open_path);
-    else
+    } else if (msg->type == WORKBENCH_IPC_ERROR && msg->arg0 == WASMOS_ERR_WORKBENCH_NOT_READY) {
+        /* The workbench has not scanned the apps yet: asking again later can
+         * find an app, which the file's kind and size would hide. */
+        explorer_set_status("The applications are still being found; try again");
+    } else {
         explorer_open_fallback();
+    }
 }
 
 /* Ask the workbench which app opens the document at `path`

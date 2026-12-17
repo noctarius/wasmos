@@ -38,7 +38,8 @@ static int g_exit = -1;
 
 /* Send `type` with descriptor `d` followed by the `len` bytes of `name` at
  * d->name_off and the `args_len` bytes of `args` at d->args_off, in a buffer
- * of `size` bytes this process owns and lends the workbench READ|WRITE. */
+ * of `size` bytes this process owns and lends the workbench READ|WRITE. The
+ * buffer is released by `reply`, or here when the request cannot be sent. */
 static int send_request(int32_t type, wasmos_workbench_request_t* d, const char* name,
                         const char* args, int32_t size,
                         void (*reply)(void* user, const wasmos_ipc_message_t* msg)) {
@@ -48,19 +49,24 @@ static int send_request(int32_t type, wasmos_workbench_request_t* d, const char*
         (d->args_len > 0 && wasmos_xfer_buffer_write(
                                 g_buffer, args, (int32_t)d->args_len, (int32_t)d->args_off) != 0) ||
         wasmos_xfer_buffer_borrow(
-            g_workbench, g_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) <= 0)
+            g_workbench, g_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) <= 0 ||
+        wasmos_sys_intent_send(&g_loop,
+                               g_workbench,
+                               g_loop.receiver_endpoint,
+                               type,
+                               g_buffer,
+                               0,
+                               size,
+                               0,
+                               reply,
+                               NULL,
+                               NULL) != 0) {
+        if (g_buffer >= 0)
+            (void)wasmos_xfer_buffer_release(g_buffer);
+        g_buffer = -1;
         return -1;
-    return wasmos_sys_intent_send(&g_loop,
-                                  g_workbench,
-                                  g_loop.receiver_endpoint,
-                                  type,
-                                  g_buffer,
-                                  0,
-                                  size,
-                                  0,
-                                  reply,
-                                  NULL,
-                                  NULL);
+    }
+    return 0;
 }
 
 static void on_launched(void* user, const wasmos_ipc_message_t* msg) {

@@ -80,6 +80,9 @@ enum {
  * - GFX_IPC_GET_DISPLAY_INFO: arg0..arg3 reserved
  *                           reply: arg1=width arg2=height
  * - GFX_IPC_MOVE_WINDOW:    arg0=window_id arg1=x arg2=y arg3 reserved
+ * - GFX_IPC_GET_WINDOW_POSITION: arg0=window_id (the caller's) arg1..arg3
+ *                           reserved; reply: arg1=x arg2=y, the screen
+ *                           position of the content's top-left pixel
  * - GFX_IPC_SET_WINDOW_TITLE: arg0=window_id arg1=buffer_id arg2=borrow_id
  *   arg3=title_len(1..47); the CLIENT owns the transfer buffer and lends it READ
  *                           Caller writes the title into its own buffer first.

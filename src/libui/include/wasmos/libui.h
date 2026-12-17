@@ -471,8 +471,16 @@ typedef struct {
     int32_t popup_close_wanted; /* a close arrived while the popup was still opening */
     int32_t popup_take_focus;   /* focus the popup once it is revealed */
     int32_t popup_x, popup_y;   /* screen position it is opened at */
-    int32_t popup_mapped;       /* guest address of the surface being attached */
-    int32_t popup_revealed;     /* INVISIBLE cleared after the first present */
+    /* A context menu (ui_menu_popup): a detached item whose popup opens at a
+     * point of the window rather than below a bar item or beside a row.
+     * anchor_x/anchor_y is that point, content-local until the window's
+     * position and the display's size are known (anchor_located), then on
+     * screen. */
+    int32_t anchored;
+    int32_t anchor_located;
+    int32_t anchor_x, anchor_y;
+    int32_t popup_mapped;   /* guest address of the surface being attached */
+    int32_t popup_revealed; /* INVISIBLE cleared after the first present */
     int32_t popup_present_inflight;
     int32_t popup_present_again; /* repainted while a present was in flight */
     uint32_t popup_text_gen;     /* ctx->text.generation when last painted */
@@ -773,6 +781,13 @@ typedef struct ui_context {
     /* A menu popup lost the focus during this pass; ui_loop_drain() decides
      * whether the menu goes (ui_menu_resolve_focus_loss). */
     int32_t menu_focus_left;
+    /* The display's size in pixels, 0 until known: learnt when a menu-bar or
+     * desktop window opens and each time a context menu is placed
+     * (ui_menu_popup). Menu popups are kept inside it. */
+    int32_t display_w, display_h;
+    /* The ui_window_locate() question in flight: whom to tell, NULL for none. */
+    void (*locate_cb)(struct ui_context* ctx, int32_t status, int32_t x, int32_t y, void* user);
+    void* locate_user;
     /* Vector icons (UI_ICON_SVG_BIT values), installed by the first
      * ui_icon_register_svg() of wasmos/libui_svg.h: `svg` is that backend's
      * state, `svg_draw` draws one of its icons for ui_draw_icon(), and
@@ -1358,16 +1373,23 @@ static inline int32_t ui_components_reserve(ui_context_t* ctx, int32_t target) {
  * colours, 1 px border, 6 px padding and gap. LIST_VIEW, TREE_VIEW and DROPDOWN
  * additionally start with no selection (-1).
  *
+ * The slot is the first one a removed component left
+ * (ui_component_remove_children), or a new one at the end of the pool. Ids are
+ * never reused: a new component gets the next id whichever slot it takes.
+ *
  * May grow the pool, so it invalidates outstanding ui_component_t*. A failed
- * component_data allocation returns -1 before component_count is incremented,
- * so the half-filled slot is simply reused by the next allocation; the id it
- * consumed is not. */
+ * component_data allocation returns -1 and leaves the slot free for the next
+ * allocation; the id it consumed is not. */
 static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t type) {
     if (!ctx)
         return -1;
-    if (ui_components_reserve(ctx, ctx->component_count + 1) != 0)
+    int32_t slot = 0;
+    while (slot < ctx->component_count && ctx->components[slot].in_use)
+        ++slot;
+    const int32_t appended = slot == ctx->component_count;
+    if (appended && ui_components_reserve(ctx, ctx->component_count + 1) != 0)
         return -1;
-    ui_component_t* c = &ctx->components[ctx->component_count];
+    ui_component_t* c = &ctx->components[slot];
     memset(c, 0, sizeof(*c));
     c->in_use = 1;
     c->id = ctx->next_component_id++;
@@ -1383,8 +1405,10 @@ static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t 
 #define UI_ALLOC_DATA(T)                                                                           \
     do {                                                                                           \
         T* _d = (T*)malloc(sizeof(T));                                                             \
-        if (!_d)                                                                                   \
+        if (!_d) {                                                                                 \
+            c->in_use = 0;                                                                         \
             return -1;                                                                             \
+        }                                                                                          \
         memset(_d, 0, sizeof(T));                                                                  \
         c->component_data = _d;                                                                    \
     } while (0)
@@ -1447,7 +1471,8 @@ static inline int32_t ui_component_alloc(ui_context_t* ctx, ui_component_type_t 
     }
 #undef UI_ALLOC_DATA
 
-    ctx->component_count++;
+    if (appended)
+        ctx->component_count++;
     return c->id;
 }
 
@@ -1974,6 +1999,29 @@ static inline int32_t ui_component_set_row_style(ui_context_t* ctx, int32_t id,
     return 0;
 }
 
+/* Row `index` of a LIST_VIEW or TREE_VIEW as the window shows it, in window
+ * coordinates with the scroll applied, into `out`: 1 when the row lies at
+ * least partly inside the view's rows area, 0 when it is scrolled out of sight
+ * or past the rows, -1 for another kind or an unknown id. Valid for the last
+ * layout (ui_loop_drain); the inverse of what a pointer press resolves to a
+ * row. */
+static inline int32_t ui_component_list_row_rect(ui_context_t* ctx, int32_t id, int32_t index,
+                                                 ui_rect_t* out) {
+    const ui_component_t* c = ui_component_by_id(ctx, id);
+    ui_rows_ref_t r;
+    if (!c || !out || ui_rows_ref(c, &r) != 0)
+        return -1;
+    if (index < 0 || index >= r.list->count)
+        return 0;
+    const int32_t row_h = ui_rows_row_h(r.style);
+    const int32_t top = c->bounds.y + c->padding_px + ui_rows_header_h(&r);
+    out->x = c->bounds.x;
+    out->y = top + index * row_h - *r.scroll_y;
+    out->w = c->bounds.w;
+    out->h = row_h;
+    return out->y + row_h > top && out->y < c->bounds.y + c->bounds.h;
+}
+
 /* Give row `index` of a LIST_VIEW or TREE_VIEW the icon `icon` (UI_ICON_*,
  * UI_ICON_NONE for none) in `color` (0: the style's icon_fg). Icons are drawn
  * only when the view's style has an icon column (icon_px > 0). Cleared with the
@@ -2063,13 +2111,14 @@ static inline int32_t ui_component_text_len(const ui_component_t* c) {
     return td->text_len;
 }
 
-/* The text of a TEXT_INPUT or LABEL ("" when it has none), or NULL for
- * another kind or an unknown id. The string belongs to the component and is
- * valid until its text next changes. */
+/* The text of a TEXT_INPUT, LABEL or MENU_ITEM ("" when it has none), or NULL
+ * for another kind or an unknown id. The string belongs to the component and
+ * is valid until its text next changes. */
 static inline const char* ui_component_get_text(ui_context_t* ctx, int32_t id) {
     ui_component_t* c = ui_component_by_id(ctx, id);
     if (!c || !c->component_data ||
-        (c->type != UI_COMPONENT_TEXT_INPUT && c->type != UI_COMPONENT_LABEL))
+        (c->type != UI_COMPONENT_TEXT_INPUT && c->type != UI_COMPONENT_LABEL &&
+         c->type != UI_COMPONENT_MENU_ITEM))
         return NULL;
     const ui_text_data_t* td = (const ui_text_data_t*)c->component_data;
     return td->text ? td->text : "";
@@ -2621,6 +2670,8 @@ static inline void ui_on_display_info(void* user, const wasmos_ipc_message_t* re
         return;
     }
     ctx->surface_w = reply->arg1; /* the full display width */
+    ctx->display_w = reply->arg1;
+    ctx->display_h = reply->arg2 > 0 ? reply->arg2 : 0;
     if (ctx->open_desktop) {
         if (reply->arg2 <= 0) {
             ui_open_fail(ctx, WASMOS_ERR_GFX_IO);
@@ -2771,6 +2822,43 @@ static inline int32_t ui_window_request(ui_context_t* ctx, int32_t opcode, int32
     if (!ctx || ctx->window_id <= 0 || ctx->gfx_endpoint < 0)
         return WASMOS_ERR_GFX_INVALID;
     return ui_gfx_request(ctx, opcode, ctx->window_id, arg1, 0, 0, ui_on_window_request);
+}
+
+static inline void ui_on_window_position(void* user, const wasmos_ipc_message_t* reply) {
+    ui_context_t* ctx = (ui_context_t*)user;
+    void (*cb)(ui_context_t*, int32_t, int32_t, int32_t, void*) = ctx->locate_cb;
+    ctx->locate_cb = NULL;
+    const int32_t status = ui_gfx_status(reply);
+    if (cb)
+        cb(ctx,
+           status,
+           status == WASMOS_ERR_NONE ? reply->arg1 : 0,
+           status == WASMOS_ERR_NONE ? reply->arg2 : 0,
+           ctx->locate_user);
+}
+
+/* Ask where the window's content is on screen (GFX_IPC_GET_WINDOW_POSITION):
+ * `cb` is called from the window's loop with the compositor's status and the
+ * screen position of the content's top-left pixel, to which window coordinates
+ * are relative. One question at a time: WASMOS_ERR_GFX_BUSY while one is in
+ * flight, WASMOS_ERR_GFX_INVALID before the window exists or for a NULL `cb`,
+ * WASMOS_ERR_GFX_NO_REPLY when it could not be sent; `cb` is called only after
+ * WASMOS_ERR_NONE. The answer is the position when the compositor served it. */
+static inline int32_t ui_window_locate(ui_context_t* ctx,
+                                       void (*cb)(ui_context_t* ctx, int32_t status, int32_t x,
+                                                  int32_t y, void* user),
+                                       void* user) {
+    if (!ctx || !cb || ctx->window_id <= 0 || ctx->gfx_endpoint < 0)
+        return WASMOS_ERR_GFX_INVALID;
+    if (ctx->locate_cb)
+        return WASMOS_ERR_GFX_BUSY;
+    const int32_t rc = ui_gfx_request(
+        ctx, GFX_IPC_GET_WINDOW_POSITION, ctx->window_id, 0, 0, 0, ui_on_window_position);
+    if (rc != 0)
+        return rc;
+    ctx->locate_cb = cb;
+    ctx->locate_user = user;
+    return WASMOS_ERR_NONE;
 }
 
 /* Replace the window's GFX_WINDOW_FLAG_* flags (INVISIBLE hides it). */
@@ -3150,6 +3238,57 @@ static inline wasmos_sys_event_loop_t* ui_app_loop(ui_app_t* app) {
  * (its close chain) is sent DESTROY_WINDOW without waiting for the answer. Safe on a NULL pointer,
  * on a partially opened context and when called twice. Menu-item popups still open are destroyed
  * with their component (ui_menu_item_destroy_data()). */
+/* Free component `c`'s component_data through its kind's destroy_data, or
+ * free() for a kind without one, and clear the pointer. A MENU_ITEM's
+ * destroy_data also ends its popup. */
+static inline void ui_component_free_data(ui_component_t* c) {
+    const ui_component_ops_t* ops = &ui_component_ops[c->type];
+    if (ops->destroy_data) {
+        ops->destroy_data(c);
+    } else if (c->component_data) {
+        free(c->component_data);
+        c->component_data = NULL;
+    }
+}
+
+/* Remove every child of `parent_id`, and their descendants, from the window:
+ * each one's data is freed (a menu item's popup ends with it), its slot is
+ * left for the next ui_component_alloc(), and its id no longer resolves. The
+ * window's references to a removed component (keyboard focus, default focus,
+ * pointer capture, scroll target, hover) are cleared. Does nothing for an
+ * unknown id. A rebuilt list of entries -- a menu whose entries change, like a
+ * context menu's -- removes the old ones this way and adds the new. */
+static inline void ui_component_remove_children(ui_context_t* ctx, int32_t parent_id) {
+    ui_component_t* parent = ui_component_by_id(ctx, parent_id);
+    if (!parent)
+        return;
+    int32_t child_id = parent->first_child_id;
+    parent->first_child_id = 0;
+    while (child_id > 0) {
+        ui_component_remove_children(ctx, child_id);
+        ui_component_t* child = ui_component_by_id(ctx, child_id);
+        if (!child)
+            break;
+        const int32_t next = child->next_sibling_id;
+        ui_component_free_data(child);
+        if (ctx->focused_component_id == child_id)
+            ctx->focused_component_id = 0;
+        if (ctx->default_focus_id == child_id)
+            ctx->default_focus_id = 0;
+        if (ctx->drag_component_id == child_id)
+            ctx->drag_component_id = 0;
+        if (ctx->active_scroll_component_id == child_id)
+            ctx->active_scroll_component_id = 0;
+        if (ctx->hover_rows_id == child_id)
+            ctx->hover_rows_id = 0;
+        if (ctx->hover_button_id == child_id)
+            ctx->hover_button_id = 0;
+        memset(child, 0, sizeof(*child));
+        child_id = next;
+    }
+    ui_mark_dirty(ctx);
+}
+
 /* Whether an intent's `user` is `ctx` or something of its that dies with it: a
  * font face or a retired surface record. (A menu item cancels its own popup's
  * requests when it is destroyed, and a popup teardown record does not depend
@@ -3242,16 +3381,8 @@ static inline void ui_destroy(ui_context_t* ctx) {
             (void)wasmos_ipc_select_destroy(ctx->loop.select_id);
     }
 
-    for (int32_t i = 0; i < ctx->component_count; ++i) {
-        ui_component_t* c = &ctx->components[i];
-        const ui_component_ops_t* ops = &ui_component_ops[c->type];
-        if (ops->destroy_data) {
-            ops->destroy_data(c);
-        } else if (c->component_data) {
-            free(c->component_data);
-            c->component_data = NULL;
-        }
-    }
+    for (int32_t i = 0; i < ctx->component_count; ++i)
+        ui_component_free_data(&ctx->components[i]);
     if (ctx->components)
         free(ctx->components);
     memset(ctx, 0, sizeof(*ctx));

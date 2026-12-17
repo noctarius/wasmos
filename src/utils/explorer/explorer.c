@@ -19,15 +19,20 @@
  * file asks the workbench which apps open its type
  * (WORKBENCH_IPC_OPENERS_REQ: the app manifests' `documents`) and starts the
  * first on it, the file's path its one argument; a file no app opens shows
- * its kind and size.
+ * its kind and size. A right click on a row opens a menu at the pointer
+ * (libui's ui_menu_popup): "Open" does what a double click does, and for a
+ * file some app opens "Open with" lists every one, in the workbench's order,
+ * and starts the one chosen on the file.
  *
  * -v writes the status line to the console as "explorer: <path>: <status>"
  * once the frame showing it has been presented. -vv also writes
  * "explorer: package <path>: <display name>", with " (icon)" when the
  * package's icon was registered, once a package's row shows what its
- * manifest says, and "explorer: <directory>: packages read" once every
- * package of the listing has been. Without either explorer produces no
- * console output. The proc
+ * manifest says, then where each row in sight is on screen,
+ * "explorer: row <name> at <x> <y>", and "explorer: <directory>: packages
+ * read" once every package of the listing has been; and once a popup of the
+ * context menu shows, "explorer: menu <title> at <x> <y> <w> <h>: <entries>".
+ * Without either explorer produces no console output. The proc
  * endpoint comes from wasmos_startup_arg(0). Returns 0 once the window is
  * closed, 1 if the endpoints or the UI could not be created.
  *
@@ -319,6 +324,32 @@ static char g_spawn_name[EXPLORER_PATH_MAX];
 static int32_t g_open_inflight_id = 0;
 static int32_t g_open_buffer = -1;
 static char g_open_path[EXPLORER_PATH_MAX];
+/* The OPENERS in flight is for the context menu: every app it lists goes in
+ * the menu's "Open with", and none is started. */
+static int32_t g_open_for_menu = 0;
+
+/* The context menu, opened by a right click on a row: a MENU_ITEM never in the
+ * tree (ui_menu_popup), its entries rebuilt for each row. g_menu_dir and
+ * g_menu_name name the row it is for, (g_menu_x, g_menu_y) the window point
+ * it opens at. g_menu_apps holds the package path of each "Open with" entry,
+ * in the menu's order; an entry's click data is its index. */
+static int32_t g_menu_id = -1;
+static int32_t g_menu_open_with_id = 0;
+static char g_menu_dir[EXPLORER_PATH_MAX];
+static char g_menu_name[EXPLORER_PATH_MAX];
+static int32_t g_menu_x = 0;
+static int32_t g_menu_y = 0;
+static char** g_menu_apps = NULL;
+static int32_t g_menu_app_count = 0;
+static int32_t g_menu_app_cap = 0;
+/* -vv has reported the menu's popup, and its "Open with" popup, as shown. */
+static int32_t g_menu_reported = 0;
+static int32_t g_menu_sub_reported = 0;
+/* The menu's row is waiting to be asked about: another OPENERS was in flight
+ * when it was right-clicked (one is asked at a time). */
+static int32_t g_menu_waiting = 0;
+static void explorer_menu_ask(void);
+static void explorer_menu_answer(const char* lines);
 /* Where the answer's lines go in the request buffer, and how many bytes they
  * may take: the first line is all the explorer reads. */
 #define EXPLORER_OPENERS_CAP 1024u
@@ -1531,8 +1562,14 @@ static void explorer_workbench_gone(void) {
         g_open_inflight_id = 0;
         (void)wasmos_xfer_buffer_release(g_open_buffer);
         g_open_buffer = -1;
-        explorer_set_statusf_error("Cannot open", g_open_path, WASMOS_PEER_GONE);
+        if (g_open_for_menu) {
+            g_open_for_menu = 0;
+            explorer_menu_answer(NULL);
+        } else {
+            explorer_set_statusf_error("Cannot open", g_open_path, WASMOS_PEER_GONE);
+        }
     }
+    explorer_menu_ask();
 }
 
 /* Hand the package at `path`, with `arg` ("" for none) as its one argument,
@@ -1656,6 +1693,7 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     g_open_inflight_id = 0;
     int found = 0;
+    int answered = 0;
     if (msg->type == WORKBENCH_IPC_RESP && msg->arg1 > 0 && msg->arg2 > 0 &&
         (uint32_t)msg->arg2 <= EXPLORER_OPENERS_CAP &&
         wasmos_xfer_buffer_read(
@@ -1664,6 +1702,17 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
             msg->arg2,
             (int32_t)(sizeof(wasmos_workbench_request_t) + EXPLORER_PATH_MAX)) == 0) {
         lines[msg->arg2] = '\0';
+        answered = 1;
+    }
+    (void)wasmos_xfer_buffer_release(g_open_buffer);
+    g_open_buffer = -1;
+    if (g_open_for_menu) {
+        g_open_for_menu = 0;
+        explorer_menu_answer(answered ? lines : NULL);
+        explorer_menu_ask();
+        return;
+    }
+    if (answered) {
         char* end = strchr(lines, '\n');
         char* tab1 = strchr(lines, '\t');
         char* tab2 = tab1 ? strchr(tab1 + 1, '\t') : NULL;
@@ -1673,8 +1722,6 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
             found = package[0] == '/';
         }
     }
-    (void)wasmos_xfer_buffer_release(g_open_buffer);
-    g_open_buffer = -1;
     if (found) {
         explorer_spawn(package, g_open_path);
     } else if (msg->type == WORKBENCH_IPC_ERROR && msg->arg0 == WASMOS_ERR_WORKBENCH_NOT_READY) {
@@ -1684,15 +1731,17 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
     } else {
         explorer_open_fallback();
     }
+    explorer_menu_ask();
 }
 
-/* Ask the workbench which app opens the document at `path`
- * (WORKBENCH_IPC_OPENERS_REQ) and start the first on it once it answers.
- * The request lies in a buffer this process owns and lends the workbench
- * READ|WRITE: the descriptor, the path, then room for the answer. Returns 0
- * when the question is on its way, -1 when it cannot be asked (no workbench,
- * one already in flight, or the request could not be set up). */
-static int explorer_open_document(const char* path) {
+/* Ask the workbench which apps open the document at `path`
+ * (WORKBENCH_IPC_OPENERS_REQ) and, once it answers, start the first on it, or
+ * with `for_menu` list them all in the context menu. The request lies in a
+ * buffer this process owns and lends the workbench READ|WRITE: the
+ * descriptor, the path, then room for the answer. Returns 0 when the question
+ * is on its way, -1 when it cannot be asked (no workbench, one already in
+ * flight, or the request could not be set up). */
+static int explorer_open_document(const char* path, int32_t for_menu) {
     wasmos_workbench_request_t d;
     const uint32_t len = (uint32_t)strlen(path);
     if (g_workbench_endpoint < 0 || g_open_inflight_id != 0 || len >= EXPLORER_PATH_MAX)
@@ -1741,6 +1790,7 @@ static int explorer_open_document(const char* path) {
         return -1;
     }
     str_copy(g_open_path, sizeof(g_open_path), path);
+    g_open_for_menu = for_menu;
     return 0;
 }
 
@@ -1762,7 +1812,7 @@ static void explorer_activate(int32_t index) {
         explorer_navigate(path);
     } else if (explorer_ends_with(entry->name, ".wap")) {
         explorer_spawn(path, "");
-    } else if (explorer_open_document(path) != 0) {
+    } else if (explorer_open_document(path, 0) != 0) {
         explorer_show_file(index, path);
     }
 }
@@ -1792,6 +1842,208 @@ static void explorer_show_file(int32_t index, const char* path) {
         str_copy(g_stat_queued_path, sizeof(g_stat_queued_path), path);
         g_stat_queued = 1;
     }
+}
+
+/* --- The context menu ---------------------------------------------------- */
+
+/* The row the context menu is for, as an index into the listing shown now:
+ * -1 when the window has moved to another directory or the entry is gone. */
+static int32_t explorer_menu_row(void) {
+    if (strcmp(g_current_path, g_menu_dir) != 0)
+        return -1;
+    for (int32_t i = 0; i < g_entries.count; ++i)
+        if (strcmp(g_entries.items[i].name, g_menu_name) == 0)
+            return i;
+    return -1;
+}
+
+static void explorer_menu_apps_clear(void) {
+    for (int32_t i = 0; i < g_menu_app_count; ++i)
+        free(g_menu_apps[i]);
+    g_menu_app_count = 0;
+}
+
+/* Keep `path` as the next "Open with" entry's package; its index, or -1 when
+ * memory runs out. */
+static int32_t explorer_menu_app_add(const char* path) {
+    if (g_menu_app_count == g_menu_app_cap) {
+        const int32_t cap = g_menu_app_cap > 0 ? g_menu_app_cap * 2 : 4;
+        char** apps = (char**)realloc(g_menu_apps, (size_t)cap * sizeof(*apps));
+        if (!apps)
+            return -1;
+        g_menu_apps = apps;
+        g_menu_app_cap = cap;
+    }
+    const size_t len = strlen(path) + 1u;
+    char* copy = (char*)malloc(len);
+    if (!copy)
+        return -1;
+    memcpy(copy, path, len);
+    g_menu_apps[g_menu_app_count] = copy;
+    return g_menu_app_count++;
+}
+
+/* "Open": what a double click on the row does. */
+static void explorer_on_menu_open(ui_context_t* ctx, int32_t id, void* user) {
+    (void)ctx;
+    (void)id;
+    (void)user;
+    const int32_t row = explorer_menu_row();
+    if (row < 0) {
+        explorer_set_status("That item is no longer listed");
+        return;
+    }
+    explorer_activate(row);
+}
+
+/* An "Open with" entry: start its app on the row's file. */
+static void explorer_on_menu_app(ui_context_t* ctx, int32_t id, void* user) {
+    char file[EXPLORER_PATH_MAX];
+    const intptr_t index = (intptr_t)user;
+    (void)ctx;
+    (void)id;
+    if (index < 0 || index >= g_menu_app_count ||
+        explorer_path_join(file, sizeof(file), g_menu_dir, g_menu_name) != 0)
+        return;
+    explorer_spawn(g_menu_apps[index], file);
+}
+
+/* Rebuild the menu's entries -- "Open", then "Open with" listing every app of
+ * `lines` (the OPENERS answer, "<role>\t<name>\t<path>\n" per app, the order
+ * kept) when there are any -- and open it at the point the row was clicked.
+ * `lines` is NULL for a row no app is asked about (a folder, a package) or one
+ * the workbench could not answer for. */
+static void explorer_menu_show(const char* lines) {
+    char label[EXPLORER_PATH_MAX];
+    char path[EXPLORER_PATH_MAX];
+    ui_menu_item_dismiss_popup(&g_ctx, NULL);
+    ui_component_remove_children(&g_ctx, g_menu_id);
+    explorer_menu_apps_clear();
+    g_menu_open_with_id = 0;
+    g_menu_reported = 0;
+    g_menu_sub_reported = 0;
+    const int32_t open_id = ui_menu_item_add_item(&g_ctx, g_menu_id, "Open");
+    if (open_id > 0)
+        ui_component_set_button_action(&g_ctx, open_id, explorer_on_menu_open, NULL);
+    for (const char* line = lines; line && *line;) {
+        const char* end = strchr(line, '\n');
+        const char* tab1 = strchr(line, '\t');
+        const char* tab2 = tab1 ? strchr(tab1 + 1, '\t') : NULL;
+        if (!end)
+            break;
+        if (tab2 && tab2 < end && (size_t)(tab2 - tab1 - 1) < sizeof(label) &&
+            (size_t)(end - tab2 - 1) < sizeof(path)) {
+            str_copy_bytes(
+                label, sizeof(label), (const uint8_t*)(tab1 + 1), (size_t)(tab2 - tab1 - 1));
+            str_copy_bytes(
+                path, sizeof(path), (const uint8_t*)(tab2 + 1), (size_t)(end - tab2 - 1));
+            if (path[0] == '/') {
+                if (g_menu_open_with_id <= 0)
+                    g_menu_open_with_id = ui_menu_item_add_item(&g_ctx, g_menu_id, "Open with");
+                const int32_t index = explorer_menu_app_add(path);
+                const int32_t app_id =
+                    (g_menu_open_with_id > 0 && index >= 0)
+                        ? ui_menu_item_add_item(&g_ctx, g_menu_open_with_id, label)
+                        : -1;
+                if (app_id > 0)
+                    ui_component_set_button_action(
+                        &g_ctx, app_id, explorer_on_menu_app, (void*)(intptr_t)index);
+            }
+        }
+        line = end + 1;
+    }
+    const int32_t rc = ui_menu_popup(&g_ctx, g_menu_id, g_menu_x, g_menu_y);
+    if (rc != WASMOS_ERR_NONE)
+        explorer_set_statusf_error("Cannot show the menu for", g_menu_name, rc);
+}
+
+/* The workbench's OPENERS answer for the context menu's row, NULL for none.
+ * An answer for a row the menu is no longer for (a later right click is
+ * about another row, waiting to be asked) or for a row no longer shown (the
+ * window moved to another directory) is dropped. */
+static void explorer_menu_answer(const char* lines) {
+    char file[EXPLORER_PATH_MAX];
+    if (explorer_path_join(file, sizeof(file), g_menu_dir, g_menu_name) != 0 ||
+        strcmp(file, g_open_path) != 0 || explorer_menu_row() < 0)
+        return;
+    explorer_menu_show(lines);
+}
+
+/* Ask about the menu's row now if it is waiting and no OPENERS is in flight;
+ * a row that can no longer be asked about gets the menu without "Open with",
+ * one no longer shown gets none. */
+static void explorer_menu_ask(void) {
+    char path[EXPLORER_PATH_MAX];
+    if (!g_menu_waiting || g_open_inflight_id != 0)
+        return;
+    g_menu_waiting = 0;
+    if (explorer_menu_row() < 0 ||
+        explorer_path_join(path, sizeof(path), g_menu_dir, g_menu_name) != 0)
+        return;
+    if (explorer_open_document(path, 1) != 0)
+        explorer_menu_show(NULL);
+}
+
+/* A right click on row `index`: select it (libui did) and open the context
+ * menu at the pointer, once the workbench has said which apps open a
+ * document. */
+static void explorer_on_list_secondary(ui_context_t* ctx, int32_t id, int32_t index, void* user) {
+    char path[EXPLORER_PATH_MAX];
+    (void)id;
+    (void)user;
+    if (index < 0 || index >= g_entries.count || g_menu_id <= 0)
+        return;
+    const explorer_entry_t* entry = &g_entries.items[index];
+    if (explorer_path_join(path, sizeof(path), g_current_path, entry->name) != 0)
+        return;
+    str_copy(g_menu_dir, sizeof(g_menu_dir), g_current_path);
+    str_copy(g_menu_name, sizeof(g_menu_name), entry->name);
+    g_menu_x = ctx->pointer_x;
+    g_menu_y = ctx->pointer_y;
+    g_menu_waiting = 0;
+    if (entry->is_dir || explorer_ends_with(entry->name, ".wap")) {
+        explorer_menu_show(NULL);
+    } else if (g_open_inflight_id != 0) {
+        /* One OPENERS at a time: an earlier one for this row answers for
+         * it; another's answer is dropped, and this row is asked about
+         * once it has come (explorer_menu_ask). */
+        g_menu_waiting = !(g_open_for_menu && strcmp(g_open_path, path) == 0);
+    } else if (explorer_open_document(path, 1) != 0) {
+        explorer_menu_show(NULL);
+    }
+}
+
+/* -vv: write where a popup of the context menu is once it shows,
+ * "explorer: menu <title> at <x> <y> <w> <h>: <entry> | <entry> ...", screen
+ * coordinates, the entries top to bottom, every row the same height. */
+static void explorer_menu_report_one(int32_t menu_id, const char* title, int32_t* reported) {
+    ui_rect_t r;
+    if (!ui_menu_popup_rect(&g_ctx, menu_id, &r)) {
+        *reported = 0;
+        return;
+    }
+    if (*reported)
+        return;
+    *reported = 1;
+    printf("explorer: menu %s at %d %d %d %d:", title, (int)r.x, (int)r.y, (int)r.w, (int)r.h);
+    const ui_component_t* menu = ui_component_by_id(&g_ctx, menu_id);
+    for (int32_t cid = menu ? menu->first_child_id : 0; cid > 0;) {
+        const ui_component_t* child = ui_component_by_id(&g_ctx, cid);
+        if (!child)
+            break;
+        printf(
+            "%s %s", cid == menu->first_child_id ? "" : " |", ui_component_get_text(&g_ctx, cid));
+        cid = child->next_sibling_id;
+    }
+    printf("\n");
+}
+
+static void explorer_menu_report(void) {
+    if (g_verbose < 2 || g_menu_id <= 0)
+        return;
+    explorer_menu_report_one(g_menu_id, g_menu_name, &g_menu_reported);
+    if (g_menu_open_with_id > 0)
+        explorer_menu_report_one(g_menu_open_with_id, "Open with", &g_menu_sub_reported);
 }
 
 static void explorer_on_back(ui_context_t* ctx, int32_t id, void* user) {
@@ -2070,6 +2322,10 @@ static int explorer_init_ui(int32_t proc_endpoint) {
     ui_component_set_list_view_select_action(&g_ctx, g_places_id, explorer_on_place, NULL);
     ui_component_set_list_view_select_action(&g_ctx, g_tree_id, explorer_on_tree_select, NULL);
     ui_component_set_list_view_activate_action(&g_ctx, g_list_id, explorer_on_list_activate, NULL);
+    ui_component_set_list_view_secondary_click_action(
+        &g_ctx, g_list_id, explorer_on_list_secondary, NULL);
+    /* The context menu: never in the tree; ui_menu_popup shows it. */
+    g_menu_id = ui_component_create_menu_item(&g_ctx);
     explorer_update_nav_buttons();
 
     (void)ui_component_append_child(&g_ctx, g_ctx.root_id, g_toolbar_id);
@@ -2090,6 +2346,22 @@ static int explorer_init_ui(int32_t proc_endpoint) {
 }
 
 /* Start queued work whose dependencies are no longer in flight. */
+/* -vv, once every package of the listing has been read: where each row in
+ * sight is on screen, "explorer: row <name> at <x> <y>" (a point on its
+ * name), then "explorer: <directory>: packages read". */
+static void explorer_on_located(ui_context_t* ctx, int32_t status, int32_t x, int32_t y,
+                                void* user) {
+    ui_rect_t r;
+    (void)user;
+    for (int32_t i = 0; status == WASMOS_ERR_NONE && i < g_entries.count; ++i)
+        if (ui_component_list_row_rect(ctx, g_list_id, i, &r) == 1)
+            printf("explorer: row %s at %d %d\n",
+                   g_entries.items[i].name,
+                   (int)(x + r.x + r.w / 4),
+                   (int)(y + r.y + r.h / 2));
+    printf("explorer: %s: packages read\n", g_current_path);
+}
+
 static void explorer_run_queued(void) {
     char path[EXPLORER_PATH_MAX];
     if (g_step != STEP_IDLE) {
@@ -2143,7 +2415,8 @@ static void explorer_run_queued(void) {
     if (g_step == STEP_IDLE && g_verbose >= 2 && !g_pkg_reported && g_fs_endpoint >= 0 &&
         explorer_next_unsized() < 0 && explorer_next_unread_package() < 0) {
         g_pkg_reported = 1;
-        printf("explorer: %s: packages read\n", g_current_path);
+        if (ui_window_locate(&g_ctx, explorer_on_located, NULL) != WASMOS_ERR_NONE)
+            printf("explorer: %s: packages read\n", g_current_path);
     }
 }
 
@@ -2216,6 +2489,7 @@ int main(void) {
             break;
         }
         explorer_print_status();
+        explorer_menu_report();
         (void)wasmos_sys_event_loop_poll(ui_loop(&g_ctx), 64);
     }
     /* ui_run returns at once for a window already asked to close; it destroys

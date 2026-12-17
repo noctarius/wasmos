@@ -19,6 +19,10 @@
  * Rows are a fixed 22 px tall and popups are at least 160 px wide. A row may
  * carry an icon (ui_menu_item_set_icon), drawn UI_MENU_ICON_PX square at the
  * row's left; the labels of a popup with any icon start past that column.
+ *
+ * A context menu is a MENU_ITEM never appended to the tree: ui_menu_popup()
+ * opens its popup at a point of the window, which is the only way it shows.
+ * Its entries behave like a bar item's.
  */
 
 #define UI_MENU_ICON_PX 16
@@ -95,16 +99,20 @@ static inline void ui_render_menu_item(ui_context_t* ctx, const ui_component_t* 
     /* Only the bar/row label is drawn here; the popup has its own window. */
 }
 
-/* Compute the screen position/size for the popup window of mi.
- * Respects the parent type: below the bar item if parent is MENU_BAR,
- * or to the right of the row if parent is another MENU_ITEM.
+/* Compute the screen position/size for the popup window of mi: at its anchor
+ * for a context menu (ui_menu_popup), to the right of its row if the parent is
+ * another MENU_ITEM, below the item otherwise (a bar item).
  *
  * Width is max(mi->bounds.w, 160) and height is child_count * 22. All four
  * out-parameters are optional. Placement reads mi->bounds, which for a sub-menu
  * is the row rect published by ui_menu_item_popup_render() — so that render
  * must have run since the row moved, or the popup lands at a stale position.
- * The result is not clamped to the display, so a popup near an edge can be
- * positioned partly off-screen. */
+ *
+ * When the display's size is known (ui_context_t.display_w/display_h) the
+ * popup is kept inside it: a sub-menu that would cross the right edge opens to
+ * the left of its row, a context menu that would cross the bottom edge opens
+ * upward from its anchor, and any other overflow is shifted back onto the
+ * display. With the size unknown the popup can lie partly off-screen. */
 static inline void ui_menu_item_popup_position(const ui_context_t* ctx, const ui_component_t* mi,
                                                int32_t child_count, int32_t* out_x, int32_t* out_y,
                                                int32_t* out_w, int32_t* out_h) {
@@ -117,7 +125,13 @@ static inline void ui_menu_item_popup_position(const ui_context_t* ctx, const ui
 
     /* Determine placement based on parent type */
     const ui_component_t* parent = ui_component_by_id(ptr_cast(ui_context_t, ctx), mi->parent_id);
-    if (parent && parent->type == UI_COMPONENT_MENU_ITEM) {
+    const ui_menu_item_data_t* d = (const ui_menu_item_data_t*)mi->component_data;
+    const int32_t sub_menu = parent && parent->type == UI_COMPONENT_MENU_ITEM;
+    const int32_t anchored = !parent && d && d->anchored;
+    if (anchored) {
+        px = d->anchor_x;
+        py = d->anchor_y;
+    } else if (sub_menu) {
         /* Sub-menu: open to the right of this item's row in its parent's popup.
          * mi->bounds is updated by popup_render to the row rect in screen coords. */
         px = mi->bounds.x + mi->bounds.w;
@@ -127,6 +141,14 @@ static inline void ui_menu_item_popup_position(const ui_context_t* ctx, const ui
         px = mi->bounds.x;
         py = mi->bounds.y + mi->bounds.h;
     }
+    if (ctx->display_w > 0 && px + pw > ctx->display_w)
+        px = sub_menu ? mi->bounds.x - pw : ctx->display_w - pw;
+    if (ctx->display_h > 0 && py + ph > ctx->display_h)
+        py = anchored ? py - ph : ctx->display_h - ph;
+    if (px < 0)
+        px = 0;
+    if (py < 0)
+        py = 0;
 
     if (out_x)
         *out_x = px;
@@ -270,6 +292,10 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
  * have focus, focuses it. At most one present is in flight; a repaint meanwhile
  * presents again after the reply.
  *
+ * A context menu first asks where its window is (GET_WINDOW_POSITION) and how
+ * large the display is (GET_DISPLAY_INFO), which turn its anchor into a screen
+ * position, and then opens like any popup.
+ *
  * Closing never waits either. An open popup's window and surface are handed to
  * a teardown record (DESTROY_WINDOW, then DETACH_SURFACE, then release), and the
  * item's fields are reset at once, so it can open a new popup immediately. A
@@ -278,6 +304,7 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
 
 typedef enum {
     UI_POPUP_CLOSED = 0,
+    UI_POPUP_LOCATING, /* a context menu: its window's position and the display asked */
     UI_POPUP_CREATING,
     UI_POPUP_FLAGS,
     UI_POPUP_MOVING,
@@ -608,8 +635,11 @@ static inline void ui_menu_item_popup_close(ui_context_t* ctx, ui_component_t* m
 /* Start opening mi's popup. Requires dropdown_open to be set already and does
  * nothing for a leaf item or a popup that already exists or is opening (a close
  * asked for meanwhile is withdrawn instead). Whether the popup takes focus
- * depends on the parent: a top-level item (parent is the MENU_BAR) focuses its
- * popup, a sub-menu opened by hover stays a focus-less preview until clicked. */
+ * depends on the parent: a top-level item (parent is the MENU_BAR) and a
+ * context menu focus their popup, a sub-menu opened by hover stays a
+ * focus-less preview until clicked. A context menu whose anchor is not on
+ * screen yet is not opened here but by ui_menu_popup(), and its request is
+ * dropped. */
 static inline void ui_menu_item_popup_open(ui_context_t* ctx, ui_component_t* mi) {
     ui_menu_item_data_t* d = (ui_menu_item_data_t*)mi->component_data;
     if (!d || !d->dropdown_open)
@@ -618,13 +648,18 @@ static inline void ui_menu_item_popup_open(ui_context_t* ctx, ui_component_t* mi
         d->popup_close_wanted = 0;
         return;
     }
+    if (mi->parent_id == 0 && d->anchored && !d->anchor_located) {
+        d->dropdown_open = 0;
+        return;
+    }
     const int32_t child_count = ui_menu_item_child_count(ctx, mi);
     if (child_count <= 0 || ctx->gfx_endpoint < 0)
         return;
     const ui_component_t* parent = ui_component_by_id(ctx, mi->parent_id);
     d->ctx = ctx;
     d->owner_id = mi->id;
-    d->popup_take_focus = (parent && parent->type == UI_COMPONENT_MENU_BAR);
+    d->popup_take_focus =
+        (parent && parent->type == UI_COMPONENT_MENU_BAR) || (!parent && d->anchored);
     ui_menu_item_popup_position(
         ctx, mi, child_count, &d->popup_x, &d->popup_y, &d->popup_w, &d->popup_h);
     d->popup_step = UI_POPUP_CREATING;
@@ -894,6 +929,102 @@ static inline void ui_menu_item_dismiss_popup(ui_context_t* ctx, ui_component_t*
     }
     (void)mi;
     ui_mark_dirty(ctx);
+}
+
+static inline void ui_popup_on_display(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    if (!ui_popup_continue(d, reply))
+        return;
+    ui_context_t* ctx = d->ctx;
+    if (reply->arg1 > 0 && reply->arg2 > 0) {
+        ctx->display_w = reply->arg1;
+        ctx->display_h = reply->arg2;
+    }
+    ui_component_t* mi = ui_component_by_id(ctx, d->owner_id);
+    d->popup_step = UI_POPUP_CLOSED;
+    d->anchor_located = 1;
+    if (mi)
+        ui_menu_item_popup_open(ctx, mi);
+}
+
+static inline void ui_popup_on_position(void* user, const wasmos_ipc_message_t* reply) {
+    ui_menu_item_data_t* d = (ui_menu_item_data_t*)user;
+    if (!ui_popup_continue(d, reply))
+        return;
+    d->anchor_x += reply->arg1;
+    d->anchor_y += reply->arg2;
+    if (ui_popup_request(d, GFX_IPC_GET_DISPLAY_INFO, 0, 0, 0, 0, ui_popup_on_display) != 0)
+        ui_popup_reset(d->ctx, d);
+}
+
+/* Open MENU_ITEM `menu_id` as a context menu: its popup, listing its entries,
+ * with its top-left corner at (x, y) in the window's content coordinates
+ * (where a pointer event says the pointer is), kept inside the display
+ * (ui_menu_item_popup_position). The menu must be a MENU_ITEM with entries that
+ * was never appended to the tree (ui_component_create_menu_item, then
+ * ui_menu_item_add_item for each entry). Any menu open in the window closes
+ * first, this one included, so a second call moves the menu.
+ *
+ * Never waits: the window's position and the display's size are asked for
+ * (GFX_IPC_GET_WINDOW_POSITION, GFX_IPC_GET_DISPLAY_INFO) and the popup opens
+ * once both are answered; it takes the focus when it shows, and goes when the
+ * focus leaves it (a click elsewhere) or an entry is chosen, which closes it
+ * before the entry's on_click runs. A failed step leaves the menu closed.
+ * The entries may be rebuilt while it is closed
+ * (ui_component_remove_children, then ui_menu_item_add_item).
+ *
+ * Returns WASMOS_ERR_NONE when the menu is on its way, WASMOS_ERR_GFX_INVALID
+ * for an id that is not such a menu or one without entries,
+ * WASMOS_ERR_GFX_BUSY while the window is not open yet, and
+ * WASMOS_ERR_GFX_NO_REPLY when the first request could not be sent. */
+static inline int32_t ui_menu_popup(ui_context_t* ctx, int32_t menu_id, int32_t x, int32_t y) {
+    ui_component_t* mi = ui_component_by_id(ctx, menu_id);
+    ui_menu_item_data_t* d = mi ? (ui_menu_item_data_t*)mi->component_data : NULL;
+    if (!d || mi->type != UI_COMPONENT_MENU_ITEM || mi->parent_id != 0 || mi->first_child_id == 0)
+        return WASMOS_ERR_GFX_INVALID;
+    if (ctx->window_id <= 0 || ctx->gfx_endpoint < 0)
+        return WASMOS_ERR_GFX_BUSY;
+    ui_menu_item_dismiss_popup(ctx, mi);
+    /* A focus loss not settled yet is about the menus just dismissed: the
+     * press that took the focus may be the one opening this menu. */
+    ctx->menu_focus_left = 0;
+    if (d->popup_step != UI_POPUP_CLOSED)
+        ui_popup_reset(ctx, d);
+    d->ctx = ctx;
+    d->owner_id = mi->id;
+    d->anchored = 1;
+    d->anchor_located = 0;
+    d->anchor_x = x;
+    d->anchor_y = y;
+    d->dropdown_open = 1;
+    d->popup_step = UI_POPUP_LOCATING;
+    const int32_t rc = ui_popup_request(
+        d, GFX_IPC_GET_WINDOW_POSITION, ctx->window_id, 0, 0, 0, ui_popup_on_position);
+    if (rc != 0) {
+        ui_popup_reset(ctx, d);
+        d->dropdown_open = 0;
+        return WASMOS_ERR_GFX_NO_REPLY;
+    }
+    return WASMOS_ERR_NONE;
+}
+
+/* Where the popup of MENU_ITEM `menu_id` is on screen: 1 with `out` filled once
+ * the popup shows (its first frame presented), 0 while it is closed or still
+ * opening. */
+static inline int32_t ui_menu_popup_rect(ui_context_t* ctx, int32_t menu_id, ui_rect_t* out) {
+    const ui_component_t* mi = ui_component_by_id(ctx, menu_id);
+    const ui_menu_item_data_t* d = mi && mi->type == UI_COMPONENT_MENU_ITEM
+                                       ? (const ui_menu_item_data_t*)mi->component_data
+                                       : NULL;
+    if (!d || d->popup_step != UI_POPUP_OPEN || !d->popup_revealed)
+        return 0;
+    if (out) {
+        out->x = d->popup_x;
+        out->y = d->popup_y;
+        out->w = d->popup_w;
+        out->h = d->popup_h;
+    }
+    return 1;
 }
 
 /* destroy_data op for UI_COMPONENT_MENU_ITEM: frees the label, ends the popup

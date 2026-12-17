@@ -243,6 +243,7 @@ App-facing compositor interface. Defined in
 | `GFX_IPC_PRESENT_WINDOW`        | 0x0205 | arg0=window_id arg1=buffer_id arg2=damage_count arg3=damage byte offset in the surface                           | —                                                     |
 | `GFX_IPC_EVENTS_PENDING`       | 0x021C | server→client notify, no arguments: the receiving endpoint has events queued; sent once until the endpoint has fetched its queue empty ("Event Delivery") | — |
 | `GFX_IPC_FETCH_EVENTS`          | 0x021D | arg0=buffer_id arg1=byte offset arg2=byte size; the CLIENT owns the transfer buffer and lends it WRITE; the compositor writes `gfx_event_record_t` records of the caller's queue, oldest first | arg1=records written arg2=records still queued |
+| `GFX_IPC_GET_WINDOW_POSITION`  | 0x021E | arg0=window_id (the caller's; another process's is refused `GFX.PERMISSION`) | arg1=x arg2=y: the screen position of the content's top-left pixel, the origin of the window's pointer coordinates |
 | `GFX_IPC_SET_DISPLAY_MODE`      | 0x0208 | arg0=width arg1=height                                                                         | arg1=width arg2=height                                |
 | `GFX_IPC_LIST_WINDOWS`          | 0x0209 | arg0=index (0-based)                                                                           | arg1=window_id(0=end) arg2=owner_endpoint arg3=total  |
 | `GFX_IPC_FOCUS_WINDOW`          | 0x020A | arg0=window_id                                                                                 | —                                                     |
@@ -1196,6 +1197,22 @@ A row may carry an icon (`ui_menu_item_set_icon`: a `UI_ICON_*` value or a
 vector icon), drawn 16 px square at the row's left; the labels of a popup
 with any icon start past that column.
 
+A **context menu** is a MENU_ITEM never appended to the tree, opened at a
+point of the window by `ui_menu_popup(ctx, menu_id, x, y)` (window
+coordinates, where a pointer event puts the pointer). Its popup first asks
+GET_WINDOW_POSITION and GET_DISPLAY_INFO, which turn the point into a screen
+position, then opens like a bar item's, with the focus. A popup is kept on
+the display once its size is known (a menu-bar or desktop window learns it as
+it opens, a context menu as it is placed): a sub-menu that would cross the
+right edge opens left of its row, a context menu that would cross the bottom
+opens upward, and other overflow is shifted back. A menu closed while it is
+being placed never opens, and a refused step leaves it closed.
+`ui_menu_popup_rect` says where a popup is once it shows. A menu whose
+entries change is rebuilt with `ui_component_remove_children` (which frees the
+removed components' data and slots, ending their popups, and clears the
+window's references to them) and `ui_menu_item_add_item`; a removed
+component's slot is reused, its id never.
+
 - `ui_open(ctx, proc_endpoint, w, h, on_ready, user)` /
   `ui_open_menu_bar(ctx, proc_endpoint, on_ready, user)` — zero the context,
   create the root at once, and start opening: await the `gfx` and `font` names
@@ -1385,6 +1402,12 @@ is shown (a dialog opened INVISIBLE); once the window exists,
 - `ui_loop_handle_event(ctx, ev)` — the event dispatcher (key, pointer, resize,
   close) behind the window's event pump.
 - `ui_mark_dirty(ctx)` — schedule a repaint.
+- `ui_window_locate(ctx, cb, user)` — ask GET_WINDOW_POSITION for the window;
+  `cb` hears the status and the screen position of the content's top-left
+  pixel. One question at a time.
+- `ui_component_list_row_rect(ctx, id, index, &rect)` — where row `index` of
+  a LIST_VIEW or TREE_VIEW is in the window (scroll applied), the inverse of
+  what a press resolves to a row.
 - `ui_measure_text_width(ctx, text)` / `ui_draw_text_clip(ctx, x, y, text,
   color, clip)` / `ui_draw_icon(...)` — read the run cache.
 

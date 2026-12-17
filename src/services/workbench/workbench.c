@@ -423,30 +423,6 @@ static int32_t context_to_name(int32_t context_id, char* out, int32_t cap) {
     return 0;
 }
 
-/* Remove all children of parent_id (and their descendants) from the component pool. */
-static void remove_all_children(ui_context_t* ctx, int32_t parent_id) {
-    ui_component_t* parent = ui_component_by_id(ctx, parent_id);
-    if (!parent)
-        return;
-    int32_t child_id = parent->first_child_id;
-    while (child_id > 0) {
-        ui_component_t* child = ui_component_by_id(ctx, child_id);
-        if (!child)
-            break;
-        int32_t next = child->next_sibling_id;
-        remove_all_children(ctx, child_id);
-        /* Ends its popup (cancelling requests still in flight for it, which
-         * name its data) and frees the data. */
-        ui_menu_item_destroy_data(child);
-        child->in_use = 0;
-        child->parent_id = 0;
-        child->first_child_id = 0;
-        child->next_sibling_id = 0;
-        child_id = next;
-    }
-    parent->first_child_id = 0;
-}
-
 /* ---- app list refresh ---- */
 
 /* Large scratch buffers for refresh_app_list — kept static to avoid stack overflow
@@ -583,7 +559,7 @@ static void refresh_build(void) {
     const int32_t ngroups = g_refresh_groups;
     g_refresh_busy = 0;
     /* Don't tear down the component tree while the Windows popup is open —
-     * remove_all_children destroys sub-popups and clears focus. */
+     * ui_component_remove_children destroys sub-popups and clears focus. */
     const ui_component_t* mi = ui_component_by_id(&g_ctx, g_windows_mi_id);
     if (mi) {
         const ui_menu_item_data_t* md = (const ui_menu_item_data_t*)mi->component_data;
@@ -610,7 +586,7 @@ static void refresh_build(void) {
     }
 
     /* Rebuild the Windows menu item tree from scratch */
-    remove_all_children(&g_ctx, g_windows_mi_id);
+    ui_component_remove_children(&g_ctx, g_windows_mi_id);
 
     for (int32_t i = 0; i < ngroups; ++i) {
         AppGroup* ag = &g_groups[i];
@@ -1237,7 +1213,7 @@ static void on_application(ui_context_t* ctx, int32_t id, void* user) {
 /* Rebuild the Applications menu from g_catalog: one submenu per category (the
  * catalog is sorted by category), one entry per launcher. */
 static void applications_build(void) {
-    remove_all_children(&g_ctx, g_applications_mi_id);
+    ui_component_remove_children(&g_ctx, g_applications_mi_id);
     int32_t category_id = -1;
     const char* category = NULL;
     for (uint32_t i = 0; i < g_catalog.count; ++i) {

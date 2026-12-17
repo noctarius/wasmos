@@ -8,5 +8,12 @@ CONFIG = "WASMOS_UTIL_EXPLORER"
 
 
 def build(b):
-    wap = guest(b, "explorer", [b.src("explorer.c")])
+    # Package manifests are CBOR (libsys wap_meta over TinyCBOR); package icons
+    # are TinyVG or SVG, drawn through wasmos/libui_svg.h.
+    wap = guest(
+        b,
+        "explorer",
+        [b.src("explorer.c")],
+        libs=["-ltinycbor", "-ltinyvg", "-lnanosvg"],
+    )
     install(b, "system/utils/explorer.wap", wap)

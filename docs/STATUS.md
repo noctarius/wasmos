@@ -1046,9 +1046,16 @@ linked feature documents for rationale and rollout plans.
   argument; the explorer's fixed sound-file rule is gone (the player claims
   them). Tests: `tests/test_workbench_open.py` (`examples/c/open_probe`;
   `launch_probe` claims `.lpd`), `test_desktop.py` d, the document cases of
-  `tests/unit/test_workbench_catalog.c`. Still to come: package icons and
-  display names in the explorer's listing, and a right-click "Open with"
-  submenu (a libui context menu, #591).
+  `tests/unit/test_workbench_catalog.c`.
+- Explorer package rows (#527, second part): a `.wap` row shows the package's
+  own icon and its manifest's display_name. After the sizes, the explorer
+  reads each listed package's header and asset table itself (OPEN, READs of
+  one transfer buffer each, CLOSE; libsys `wap_meta.h`), registers the icon
+  with its window once per package and icon (libui_svg), and keeps rows in
+  file-name order; a request of the user's closes the package being read
+  first. `-v` reports each relabeled row. Test: `tests/test_explorer.py`
+  (launch_probe). Still to come: a right-click "Open with" submenu (a libui
+  context menu, #591).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

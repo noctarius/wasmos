@@ -9,17 +9,25 @@
  * opened by a single click) above the folder tree. The main view lists the
  * directory's entries with an icon, a kind derived from the name and the
  * size, which arrives after the listing (one STAT per file, while nothing
- * else needs the filesystem). Activating (double-clicking) a folder opens it,
- * activating a `.wap` package hands it to the workbench to start (which asks
- * the user first when the package declares more than any app gets: explorer
- * itself holds no authority to give, #557), activating any other file asks
- * the workbench which apps open its type (WORKBENCH_IPC_OPENERS_REQ: the app
- * manifests' `documents`) and starts the first on it, the file's path its one
- * argument; a file no app opens shows its kind and size. -v also writes the
- * status line to the console as "explorer: <path>: <status>" once the frame
- * showing it has been presented; without it explorer produces no console
- * output. The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once
- * the window is closed, 1 if the endpoints or the UI could not be created.
+ * else needs the filesystem). A `.wap` package's row then shows the
+ * package's own icon and its manifest's display_name, read from the
+ * package's header and asset table (docs/architecture/13, "App manifest");
+ * rows stay in file-name order. Activating (double-clicking) a folder opens
+ * it, activating a `.wap` package hands it to the workbench to start (which
+ * asks the user first when the package declares more than any app gets:
+ * explorer itself holds no authority to give, #557), activating any other
+ * file asks the workbench which apps open its type
+ * (WORKBENCH_IPC_OPENERS_REQ: the app manifests' `documents`) and starts the
+ * first on it, the file's path its one argument; a file no app opens shows
+ * its kind and size.
+ *
+ * -v writes the status line to the console as "explorer: <path>: <status>"
+ * once the frame showing it has been presented, and
+ * "explorer: package <path>: <display name>", with " (icon)" when the
+ * package's icon was registered, once a package's row shows what its
+ * manifest says; without -v explorer produces no console output. The proc
+ * endpoint comes from wasmos_startup_arg(0). Returns 0 once the window is
+ * closed, 1 if the endpoints or the UI could not be created.
  *
  * Event model. explorer never blocks on a reply. It runs on the window's own
  * event loop (ui_loop): the compositor's events, libui's own replies, and the
@@ -40,7 +48,10 @@
  * one left behind. A navigation started while another is in flight supersedes
  * it: the remaining steps of the old one are dropped when its current request
  * is answered. Sizes are fetched last, one STAT at a time, and only while no
- * navigation or spawn is waiting, so they never delay what the user asked for.
+ * navigation or spawn is waiting, so they never delay what the user asked for;
+ * packages are read after the sizes, under the same rule (OPEN, READ until the
+ * asset table's end, CLOSE), and a request the user makes meanwhile closes the
+ * package being read first.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -50,7 +61,9 @@
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libui.h"
+#include "wasmos/libui_svg.h"
 #include "wasmos/startup.h"
+#include "wasmos/wap_meta.h"
 #include "wasmos_driver_abi.h"
 
 /* Window content size in pixels. The window is not resizable, so the layout
@@ -102,6 +115,11 @@ typedef struct {
     int32_t is_dir;
     int32_t size_known;
     uint32_t size;
+    /* A package's display_name (NULL: the file name is shown) and its icon as
+     * registered with the window (UI_ICON_NONE: the kind's icon). */
+    char* title;
+    uint32_t icon;
+    int32_t package_read; /* its package has been read, or cannot be */
 } explorer_entry_t;
 
 /* A growable array of entries. */
@@ -125,7 +143,10 @@ typedef struct {
  *   TREE_LIST    READDIR of that ancestor, which becomes one tree level.
  *   RESTORE      CHDIR back to the displayed directory.
  *   STAT         STAT of a file the user activated.
- *   SIZE         STAT of listed file `g_size_index`, for the Size column. */
+ *   SIZE         STAT of listed file `g_size_index`, for the Size column.
+ *   PKG_OPEN     OPEN of listed package `g_pkg_index`, for its name and icon.
+ *   PKG_READ     READ of the next chunk of its header and asset table.
+ *   PKG_CLOSE    CLOSE of it. */
 typedef enum {
     STEP_IDLE = 0,
     STEP_NAV_CHDIR,
@@ -135,6 +156,9 @@ typedef enum {
     STEP_RESTORE,
     STEP_STAT,
     STEP_SIZE,
+    STEP_PKG_OPEN,
+    STEP_PKG_READ,
+    STEP_PKG_CLOSE,
 } explorer_step_t;
 
 /* How a navigation moves through the history once its listing succeeds:
@@ -185,6 +209,28 @@ static int32_t g_history_cap = 0;
 static int32_t g_history_pos = -1;
 /* The next file of g_entries whose size is not known yet. */
 static int32_t g_size_index = 0;
+/* The package being read: its entry in g_entries, its descriptor (-1 when not
+ * open), and its first g_pkg_len bytes, read until g_pkg_need (the header,
+ * then the end of the asset table). g_pkg_want is the READ in flight. */
+static int32_t g_pkg_index = 0;
+static int32_t g_pkg_fd = -1;
+static uint8_t* g_pkg_prefix = NULL;
+static uint32_t g_pkg_len = 0;
+static uint32_t g_pkg_cap = 0;
+static uint32_t g_pkg_need = 0;
+static uint32_t g_pkg_want = 0;
+static int32_t g_pkg_header_read = 0;
+/* The package icons registered with the window, which never unregisters one:
+ * a package listed again finds its icon here by path and bytes. */
+typedef struct {
+    char* path;
+    uint32_t size;
+    uint32_t hash;
+    uint32_t icon;
+} explorer_icon_t;
+static explorer_icon_t* g_icons = NULL;
+static uint32_t g_icon_count = 0;
+static uint32_t g_icon_cap = 0;
 
 static int32_t g_fs_endpoint = -1;
 static int32_t g_proc_endpoint = -1;
@@ -373,6 +419,7 @@ static int explorer_ends_with(const char* s, const char* suffix) {
 static void explorer_entries_clear(explorer_entries_t* e) {
     for (int32_t i = 0; i < e->count; ++i) {
         free(e->items[i].name);
+        free(e->items[i].title);
     }
     e->count = 0;
 }
@@ -406,6 +453,9 @@ static int explorer_entries_add(explorer_entries_t* e, const char* name, size_t 
     e->items[e->count].is_dir = is_dir;
     e->items[e->count].size_known = 0;
     e->items[e->count].size = 0;
+    e->items[e->count].title = NULL;
+    e->items[e->count].icon = UI_ICON_NONE;
+    e->items[e->count].package_read = 0;
     e->count++;
     return 0;
 }
@@ -541,8 +591,9 @@ static void explorer_format_size(char* out, size_t cap, uint32_t bytes) {
     snprintf(out, cap, "%u.%u %s", (unsigned)whole, (unsigned)tenth, unit);
 }
 
-/* The list row of entry `i`: "name\tkind\tsize" (the columns), the size
- * empty for a folder and until the file's STAT has answered. */
+/* The list row of entry `i`: "name\tkind\tsize" (the columns), the name a
+ * package's display_name once read, the size empty for a folder and until the
+ * file's STAT has answered. */
 static void explorer_row_text(char* out, size_t cap, int32_t i) {
     const explorer_entry_t* e = &g_entries.items[i];
     const explorer_kind_t k = explorer_kind_of(e);
@@ -550,7 +601,7 @@ static void explorer_row_text(char* out, size_t cap, int32_t i) {
     if (!e->is_dir && e->size_known) {
         explorer_format_size(size, sizeof(size), e->size);
     }
-    snprintf(out, cap, "%s\t%s\t%s", e->name, k.kind, size);
+    snprintf(out, cap, "%s\t%s\t%s", e->title ? e->title : e->name, k.kind, size);
 }
 
 static void explorer_list_rebuild(void) {
@@ -560,10 +611,13 @@ static void explorer_list_rebuild(void) {
         const explorer_kind_t k = explorer_kind_of(&g_entries.items[i]);
         explorer_row_text(line, sizeof(line), i);
         if (ui_component_list_append(&g_ctx, g_list_id, line) == i) {
-            (void)ui_component_list_set_icon(&g_ctx, g_list_id, i, k.icon, k.color);
+            const uint32_t icon = g_entries.items[i].icon;
+            (void)ui_component_list_set_icon(
+                &g_ctx, g_list_id, i, icon != UI_ICON_NONE ? icon : k.icon, k.color);
         }
     }
     g_size_index = 0;
+    g_pkg_index = 0;
 }
 
 static int explorer_tree_push(const char* path, int32_t depth) {
@@ -769,6 +823,19 @@ static int32_t explorer_next_unsized(void) {
     return -1;
 }
 
+/* The next listed package whose name and icon have not been read, from
+ * g_pkg_index on, or -1. */
+static int32_t explorer_next_unread_package(void) {
+    while (g_pkg_index < g_entries.count) {
+        const explorer_entry_t* e = &g_entries.items[g_pkg_index];
+        if (!e->is_dir && !e->package_read && explorer_ends_with_nocase(e->name, ".wap")) {
+            return g_pkg_index;
+        }
+        g_pkg_index++;
+    }
+    return -1;
+}
+
 /* --- The fs step machine ------------------------------------------------- */
 
 static void explorer_fs_release_buffer(void) {
@@ -863,6 +930,57 @@ static int32_t explorer_fs_send_readdir(void) {
     return rc;
 }
 
+/* Ask for the next chunk of the package open at g_pkg_fd, at most a transfer
+ * buffer's worth of what g_pkg_need still lacks, into a buffer this process
+ * owns and lends fs-manager READ|WRITE until the answer, as every file
+ * operation's buffer is (docs/architecture/18-filesystem-stack.md, the data
+ * path: fs-manager reborrows the grant to the backend). */
+static int32_t explorer_fs_send_pkg_read(void) {
+    int32_t grant;
+    int32_t rc;
+    const int32_t room = wasmos_xfer_buffer_size();
+    g_pkg_want = g_pkg_need - g_pkg_len;
+    if (room > 0 && g_pkg_want > (uint32_t)room) {
+        g_pkg_want = (uint32_t)room;
+    }
+    g_fs_buffer = room > 0 ? wasmos_xfer_buffer_acquire((int32_t)g_pkg_want) : WASMOS_NOMEM;
+    if (g_fs_buffer < 0) {
+        rc = g_fs_buffer;
+        g_fs_buffer = -1;
+        return rc;
+    }
+    grant = wasmos_xfer_buffer_borrow(
+        g_fs_endpoint, g_fs_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    if (grant < 0) {
+        explorer_fs_release_buffer();
+        return grant;
+    }
+    g_fs_inflight_id = g_fs_request_id++;
+    rc = wasmos_ipc_send(g_fs_endpoint,
+                         g_ctx.event_endpoint,
+                         FS_IPC_READ_REQ,
+                         g_fs_inflight_id,
+                         g_pkg_fd,
+                         (int32_t)g_pkg_want,
+                         g_fs_buffer,
+                         grant);
+    if (rc != 0) {
+        explorer_fs_release_buffer();
+        g_fs_inflight_id = 0;
+    }
+    return rc;
+}
+
+static int32_t explorer_fs_send_pkg_close(void) {
+    g_fs_inflight_id = g_fs_request_id++;
+    const int32_t rc = wasmos_ipc_send(
+        g_fs_endpoint, g_ctx.event_endpoint, FS_IPC_CLOSE_REQ, g_fs_inflight_id, g_pkg_fd, 0, 0, 0);
+    if (rc != 0) {
+        g_fs_inflight_id = 0;
+    }
+    return rc;
+}
+
 /* Issue the request for `step`; g_step_path names its target. */
 static int32_t explorer_fs_issue(explorer_step_t step) {
     g_step = step;
@@ -877,6 +995,12 @@ static int32_t explorer_fs_issue(explorer_step_t step) {
     case STEP_NAV_LIST:
     case STEP_TREE_LIST:
         return explorer_fs_send_readdir();
+    case STEP_PKG_OPEN:
+        return explorer_fs_send_path(FS_IPC_OPEN_REQ, g_step_path);
+    case STEP_PKG_READ:
+        return explorer_fs_send_pkg_read();
+    case STEP_PKG_CLOSE:
+        return explorer_fs_send_pkg_close();
     case STEP_IDLE:
         break;
     }
@@ -897,6 +1021,14 @@ static void explorer_fs_start(explorer_step_t step, const char* path) {
         g_step = STEP_IDLE;
         if (step == STEP_SIZE) {
             g_size_index = g_entries.count; /* sizes stay blank; nothing else waits */
+            return;
+        }
+        if (step == STEP_PKG_OPEN || step == STEP_PKG_READ || step == STEP_PKG_CLOSE) {
+            /* Packages keep their kind's look. A descriptor whose CLOSE could
+             * not be sent stays open until fs-manager ends this process's
+             * session. */
+            g_pkg_fd = -1;
+            g_pkg_index = g_entries.count;
             return;
         }
         explorer_set_statusf_error("Cannot reach the filesystem for", path, rc);
@@ -962,6 +1094,170 @@ static void explorer_tree_next(int32_t level) {
     }
 }
 
+/* --- Reading packages ---------------------------------------------------- */
+
+static int explorer_pkg_step(explorer_step_t step) {
+    return step == STEP_PKG_OPEN || step == STEP_PKG_READ || step == STEP_PKG_CLOSE;
+}
+
+/* Room for `size` bytes of the package being read. */
+static int explorer_pkg_reserve(uint32_t size) {
+    if (size <= g_pkg_cap) {
+        return 0;
+    }
+    uint8_t* grown = realloc(g_pkg_prefix, size);
+    if (!grown) {
+        return -1;
+    }
+    g_pkg_prefix = grown;
+    g_pkg_cap = size;
+    return 0;
+}
+
+static uint32_t explorer_fnv1a(const uint8_t* p, uint32_t n) {
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < n; ++i) {
+        h = (h ^ p[i]) * 16777619u;
+    }
+    return h;
+}
+
+/* The icon `asset` of the package at `path`, registered with the window the
+ * first time it is seen (drawn in its own colors), else UI_ICON_NONE. */
+static uint32_t explorer_package_icon(const char* path, const wasmos_wap_asset_t* asset) {
+    const uint32_t hash = explorer_fnv1a(asset->data, asset->size);
+    for (uint32_t i = 0; i < g_icon_count; ++i) {
+        if (g_icons[i].size == asset->size && g_icons[i].hash == hash &&
+            strcmp(g_icons[i].path, path) == 0) {
+            return g_icons[i].icon;
+        }
+    }
+    uint32_t icon = UI_ICON_NONE;
+    if (ui_icon_register_asset(&g_ctx, asset->format, asset->data, asset->size, 0, &icon) !=
+        WASMOS_ERR_NONE) {
+        return UI_ICON_NONE;
+    }
+    if (g_icon_count == g_icon_cap) {
+        const uint32_t cap = g_icon_cap ? g_icon_cap * 2u : 16u;
+        explorer_icon_t* grown = realloc(g_icons, cap * sizeof(*grown));
+        if (!grown) {
+            return icon; /* drawn, just not remembered */
+        }
+        g_icons = grown;
+        g_icon_cap = cap;
+    }
+    char* copy = strdup(path);
+    if (copy) {
+        g_icons[g_icon_count++] = (explorer_icon_t){copy, asset->size, hash, icon};
+    }
+    return icon;
+}
+
+/* The package of entry `index` has been read whole: show its manifest's
+ * display_name and icon in its row. A package without an app manifest, or
+ * whose manifest does not parse, keeps its kind's look. */
+static void explorer_package_show(int32_t index, const char* path) {
+    explorer_entry_t* e = &g_entries.items[index];
+    wasmos_wap_info_t info;
+    wasmos_cbor_item_t root, item;
+    const char* text;
+    uint32_t len;
+    if (wasmos_wap_read_header(g_pkg_prefix, g_pkg_len, &info) != WASMOS_ERR_NONE ||
+        info.asset_count == 0 || g_pkg_len < info.asset_offset + info.asset_size) {
+        return;
+    }
+    const uint8_t* table = g_pkg_prefix + info.asset_offset;
+    if (wasmos_wap_manifest(table, info.asset_size, info.asset_count, &root) != WASMOS_ERR_NONE) {
+        return;
+    }
+    if (wasmos_cbor_map_get(&root, "display_name", &item) == WASMOS_ERR_NONE &&
+        wasmos_cbor_text(&item, &text, &len) == WASMOS_ERR_NONE && len > 0) {
+        char* title = malloc(len + 1u);
+        if (title) {
+            /* A tab or a line break would split the row's columns. */
+            for (uint32_t i = 0; i < len; ++i) {
+                title[i] = (text[i] == '\t' || text[i] == '\n' || text[i] == '\r') ? ' ' : text[i];
+            }
+            title[len] = '\0';
+            free(e->title);
+            e->title = title;
+        }
+    }
+    if (wasmos_cbor_map_get(&root, "icon", &item) == WASMOS_ERR_NONE &&
+        wasmos_cbor_text(&item, &text, &len) == WASMOS_ERR_NONE && len > 0 &&
+        len <= WASMOS_APP_ASSET_NAME_MAX) {
+        char name[WASMOS_APP_ASSET_NAME_MAX + 1];
+        wasmos_wap_asset_t asset;
+        memcpy(name, text, len);
+        name[len] = '\0';
+        if (wasmos_wap_asset_find(table, info.asset_size, info.asset_count, name, &asset) ==
+                WASMOS_ERR_NONE &&
+            asset.size > 0) {
+            e->icon = explorer_package_icon(path, &asset);
+        }
+    }
+    if (!e->title && e->icon == UI_ICON_NONE) {
+        return;
+    }
+    char line[EXPLORER_PATH_MAX + 64];
+    explorer_row_text(line, sizeof(line), index);
+    (void)ui_component_list_set_item(&g_ctx, g_list_id, index, line);
+    if (e->icon != UI_ICON_NONE) {
+        (void)ui_component_list_set_icon(&g_ctx, g_list_id, index, e->icon, 0);
+    }
+    ui_mark_dirty(&g_ctx);
+    if (g_verbose) {
+        printf("explorer: package %s: %s%s\n",
+               path,
+               e->title ? e->title : e->name,
+               e->icon != UI_ICON_NONE ? " (icon)" : "");
+    }
+}
+
+/* The next step of reading the package open at g_pkg_fd: more of it, or its
+ * CLOSE when it is read, cannot be read, or the user asked for something
+ * meanwhile (that request runs once the package is closed, and the package
+ * is read again later). */
+static void explorer_pkg_continue(void) {
+    if (g_pkg_len < g_pkg_need && !g_nav_queued && !g_spawn_queued && !g_stat_queued) {
+        explorer_fs_start(STEP_PKG_READ, g_step_path);
+        return;
+    }
+    if (g_pkg_len >= g_pkg_need && g_pkg_header_read && g_pkg_index < g_entries.count) {
+        explorer_package_show(g_pkg_index, g_step_path);
+    }
+    explorer_fs_start(STEP_PKG_CLOSE, g_step_path);
+}
+
+/* A package READ answered `got` bytes (negative: failed). */
+static void explorer_pkg_take(int32_t code, int32_t got) {
+    int ok = code == 0 && got > 0 && (uint32_t)got <= g_pkg_want &&
+             wasmos_xfer_buffer_read(g_fs_buffer, g_pkg_prefix + g_pkg_len, got, 0) == 0;
+    explorer_fs_release_buffer();
+    if (ok) {
+        g_pkg_len += (uint32_t)got;
+    }
+    if (ok && g_pkg_len >= g_pkg_need && !g_pkg_header_read) {
+        wasmos_wap_info_t info;
+        g_pkg_header_read = 1;
+        /* The packer places the asset table right after the header's own
+         * small sections and bounds it by WASMOS_APP_MAX_ASSET_BYTES; a header
+         * naming a table further out is not a package to read. */
+        ok = wasmos_wap_read_header(g_pkg_prefix, g_pkg_len, &info) == WASMOS_ERR_NONE &&
+             info.asset_count > 0 && info.asset_offset <= WASMOS_APP_MAX_ASSET_BYTES &&
+             info.asset_size <= WASMOS_APP_MAX_ASSET_BYTES &&
+             explorer_pkg_reserve(info.asset_offset + info.asset_size) == 0;
+        if (ok) {
+            g_pkg_need = info.asset_offset + info.asset_size;
+        }
+    }
+    if (!ok) {
+        g_pkg_header_read = 0; /* nothing to show */
+        g_pkg_need = g_pkg_len;
+    }
+    explorer_pkg_continue();
+}
+
 /* The request in flight was answered (or failed with `code`); decide the next
  * step. `r1` is the reply's arg1. */
 static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
@@ -974,7 +1270,7 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
      * starts it. Not while a spawn is queued: the chain must run to its
      * RESTORE first, or the spawn would start in whatever directory the tree
      * walk left behind. */
-    if (g_nav_queued && step != STEP_STAT && !g_spawn_queued) {
+    if (g_nav_queued && step != STEP_STAT && !g_spawn_queued && !explorer_pkg_step(step)) {
         explorer_fs_release_buffer();
         return;
     }
@@ -1045,6 +1341,30 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
             g_size_index++;
         }
         break;
+    case STEP_PKG_OPEN:
+        explorer_fs_release_buffer();
+        if (code != 0 || r0 < 0 || explorer_pkg_reserve(sizeof(wasmos_app_header_t)) != 0) {
+            g_entries.items[g_pkg_index].package_read = 1; /* keeps its kind's look */
+            g_pkg_index++;
+            break;
+        }
+        g_pkg_fd = r0;
+        g_pkg_len = 0;
+        g_pkg_need = (uint32_t)sizeof(wasmos_app_header_t);
+        g_pkg_header_read = 0;
+        explorer_pkg_continue();
+        break;
+    case STEP_PKG_READ:
+        explorer_pkg_take(code, r0);
+        break;
+    case STEP_PKG_CLOSE:
+        g_pkg_fd = -1;
+        /* Interrupted by a request of the user's: read again later. */
+        if (g_pkg_len >= g_pkg_need && g_pkg_index < g_entries.count) {
+            g_entries.items[g_pkg_index].package_read = 1;
+            g_pkg_index++;
+        }
+        break;
     case STEP_STAT: {
         char line[EXPLORER_PATH_MAX + 64];
         explorer_fs_release_buffer();
@@ -1107,6 +1427,7 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
         g_fs_endpoint = -1;
         g_step = STEP_IDLE;
         g_fs_inflight_id = 0;
+        g_pkg_fd = -1;
         explorer_fs_release_buffer();
         explorer_set_status("The filesystem service went away");
         return;
@@ -1134,8 +1455,9 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
         explorer_fs_advance(WASMOS_NOMEM, 0, 0);
         return;
     }
-    if (msg->type == FS_IPC_RESP &&
-        ((g_step == STEP_STAT || g_step == STEP_SIZE) ? msg->arg0 >= 0 : msg->arg0 == 0)) {
+    const int counts = g_step == STEP_STAT || g_step == STEP_SIZE || g_step == STEP_PKG_OPEN ||
+                       g_step == STEP_PKG_READ;
+    if (msg->type == FS_IPC_RESP && (counts ? msg->arg0 >= 0 : msg->arg0 == 0)) {
         explorer_fs_advance(0, msg->arg0, msg->arg1);
         return;
     }
@@ -1788,6 +2110,19 @@ static void explorer_run_queued(void) {
             return;
         }
         explorer_fs_start(STEP_SIZE, file);
+        return;
+    }
+    /* Then the next package's name and icon. */
+    if (g_step == STEP_IDLE && !g_nav_queued && !g_spawn_queued && g_spawn_inflight_id == 0 &&
+        g_fs_endpoint >= 0 && explorer_next_unread_package() >= 0) {
+        char file[EXPLORER_PATH_MAX];
+        if (explorer_path_join(
+                file, sizeof(file), g_current_path, g_entries.items[g_pkg_index].name) != 0) {
+            g_entries.items[g_pkg_index].package_read = 1;
+            g_pkg_index++;
+            return;
+        }
+        explorer_fs_start(STEP_PKG_OPEN, file);
     }
 }
 

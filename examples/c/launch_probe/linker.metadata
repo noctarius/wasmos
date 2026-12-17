@@ -21,6 +21,13 @@ category = "Tests"
 description = "Prints the arguments it was started with"
 icon = "icons/launch_probe.svg"
 
+# The documents it opens (tests/test_workbench_open.py): an extension that
+# fits a FAT short name.
+[[app.document]]
+name = "Probe document"
+extensions = ["lpd"]
+role = "editor"
+
 [[app.launcher]]
 # Two arguments, the second with a space in it: each arrives whole.
 args = ["--from", "the catalog"]

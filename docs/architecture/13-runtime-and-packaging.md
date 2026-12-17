@@ -344,7 +344,7 @@ package without `[app]` has no assets. Keys (text unless noted; `?` optional):
 | `category`?    | the start-menu group                                                         |
 | `description`? | one line                                                                     |
 | `icon`?        | the NAME of the icon asset (SVG or TinyVG)                                   |
-| `documents`?   | array of maps: `name`, `extensions` (array of text, no dot), `role` (`editor` or `viewer`) |
+| `documents`?   | array of maps: `name`, `extensions` (array of text, no dot), `role` (`editor` or `viewer`); the desktop opens such a file by starting the app with the file's absolute path as its one argument (doc 20, "Documents") |
 | `launchers`?   | array of maps, one start-menu entry each: `args` (array of text), `name`?, `category`?, `icon`? |
 
 A package without `launchers` is not listed in the start menu. The encoding is

@@ -11,8 +11,9 @@
  * The desktop holds no filesystem state of its own: the workbench's scan
  * lists the desktop directory (app_scan.c, APP_SCAN_DESKTOP) and hands each
  * listing over with desktop_set_listing. Opening an item is the workbench's
- * launch, asked for through the `open` callback with a package path and an
- * argument list, as the user's own action. */
+ * launch, asked for as the user's own action: through the `open` callback
+ * with a package path and an argument list, or for a file other than a
+ * package through `open_document` with its path. */
 
 #include <stdint.h>
 
@@ -26,9 +27,12 @@
  * (`args_len` bytes, each argument NUL-terminated; 0 for none). */
 typedef void (*desktop_open_fn)(const char* package, const char* args, uint32_t args_len);
 
+/* Open the document at `path` (absolute) with the app that opens its type. */
+typedef void (*desktop_open_document_fn)(const char* path);
+
 /* Open the desktop window as a window of `app`. 0 once it is opening, -1 when
  * the window could not be set up. */
-int32_t desktop_open(ui_app_t* app, desktop_open_fn open);
+int32_t desktop_open(ui_app_t* app, desktop_open_fn open, desktop_open_document_fn open_document);
 
 /* Take over `listing` (moved out; the caller's copy is left empty) and show
  * it; without a desktop window it is dropped. Logs `[workbench] desktop: <n>

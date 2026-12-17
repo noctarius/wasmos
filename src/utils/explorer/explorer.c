@@ -12,11 +12,13 @@
  * else needs the filesystem). Activating (double-clicking) a folder opens it,
  * activating a `.wap` package hands it to the workbench to start (which asks
  * the user first when the package declares more than any app gets: explorer
- * itself holds no authority to give, #557), activating a sound file (.wav,
- * .ogg, .mp3, .flac, .mid) has the workbench start the media player on it, and
- * activating any other file shows its kind and size. -v also writes the status line to the console
- * as "explorer: <path>: <status>" once the frame showing it has been presented; without it explorer
- * produces no console output. The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once
+ * itself holds no authority to give, #557), activating any other file asks
+ * the workbench which apps open its type (WORKBENCH_IPC_OPENERS_REQ: the app
+ * manifests' `documents`) and starts the first on it, the file's path its one
+ * argument; a file no app opens shows its kind and size. -v also writes the
+ * status line to the console as "explorer: <path>: <status>" once the frame
+ * showing it has been presented; without it explorer produces no console
+ * output. The proc endpoint comes from wasmos_startup_arg(0). Returns 0 once
  * the window is closed, 1 if the endpoints or the UI could not be created.
  *
  * Event model. explorer never blocks on a reply. It runs on the window's own
@@ -261,6 +263,15 @@ static int32_t g_spawn_buffer = -1;
 static wasmos_sys_svc_watch_t g_workbench_watch;
 static int32_t g_workbench_endpoint = -1;
 static char g_spawn_name[EXPLORER_PATH_MAX];
+/* The workbench's OPENERS in flight, 0 for none: which app opens the document
+ * at g_open_path. Its buffer belongs to the request and is released with the
+ * answer. */
+static int32_t g_open_inflight_id = 0;
+static int32_t g_open_buffer = -1;
+static char g_open_path[EXPLORER_PATH_MAX];
+/* Where the answer's lines go in the request buffer, and how many bytes they
+ * may take: the first line is all the explorer reads. */
+#define EXPLORER_OPENERS_CAP 1024u
 
 static void explorer_set_status(const char* text) {
     ui_component_set_text(&g_ctx, g_status_id, text ? text : "");
@@ -1133,9 +1144,6 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
 
 /* --- Spawning ------------------------------------------------------------ */
 
-/* The media player, which sound files open in. */
-#define EXPLORER_PLAYER "/boot/system/utils/player.wap"
-
 /* The workbench's answer: the new process's pid, or why nothing started --
  * the user declined (WASMOS_ERR_WORKBENCH_CANCELLED), or a failure. */
 static void explorer_on_launched(void* user, const wasmos_ipc_message_t* msg) {
@@ -1181,6 +1189,13 @@ static void explorer_workbench_gone(void) {
         (void)wasmos_xfer_buffer_release(g_spawn_buffer);
         g_spawn_buffer = -1;
         explorer_set_statusf_error("Cannot start", g_spawn_name, WASMOS_PEER_GONE);
+    }
+    if (g_open_inflight_id != 0) {
+        wasmos_sys_intent_cancel(ui_loop(&g_ctx), g_open_inflight_id);
+        g_open_inflight_id = 0;
+        (void)wasmos_xfer_buffer_release(g_open_buffer);
+        g_open_buffer = -1;
+        explorer_set_statusf_error("Cannot open", g_open_path, WASMOS_PEER_GONE);
     }
 }
 
@@ -1275,20 +1290,120 @@ static void explorer_spawn(const char* path, const char* arg) {
     explorer_spawn_now(path, arg);
 }
 
-/* --- UI actions ---------------------------------------------------------- */
+/* --- Opening documents --------------------------------------------------- */
 
-/* A file the media player plays, by its name.
- * TODO: the player declares these as its documents in its app manifest
- * (src/utils/player/linker.metadata, [[app.document]]); the association
- * comes from there once something serves that lookup. */
-static int explorer_is_sound(const char* name) {
-    static const char* const k_suffixes[] = {".wav", ".ogg", ".mp3", ".flac", ".mid", ".midi"};
-    for (size_t i = 0; i < sizeof(k_suffixes) / sizeof(k_suffixes[0]); ++i) {
-        if (explorer_ends_with_nocase(name, k_suffixes[i]))
-            return 1;
+static void explorer_show_file(int32_t index, const char* path);
+
+/* The file g_open_path names no app opens (or the workbench could not say):
+ * show its kind and size when the listing still holds it. */
+static void explorer_open_fallback(void) {
+    const char* name = strrchr(g_open_path, '/') + 1;
+    const size_t dir_len = (size_t)(name - g_open_path) - 1u;
+    const int same_dir = strlen(g_current_path) == (dir_len ? dir_len : 1u) &&
+                         strncmp(g_current_path, g_open_path, dir_len ? dir_len : 1u) == 0;
+    for (int32_t i = 0; same_dir && i < g_entries.count; ++i)
+        if (strcmp(g_entries.items[i].name, name) == 0) {
+            explorer_show_file(i, g_open_path);
+            return;
+        }
+    char line[EXPLORER_PATH_MAX + 32];
+    snprintf(line, sizeof(line), "No app opens %s", name);
+    explorer_set_status(line);
+}
+
+/* The workbench's OPENERS answer: the first line names the app a double click
+ * opens the document in ("<role>\t<name>\t<path>\n"); start it on the
+ * document. */
+static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
+    char lines[EXPLORER_OPENERS_CAP + 1];
+    char package[EXPLORER_PATH_MAX];
+    (void)user;
+    g_open_inflight_id = 0;
+    int found = 0;
+    if (msg->type == WORKBENCH_IPC_RESP && msg->arg1 > 0 && msg->arg2 > 0 &&
+        (uint32_t)msg->arg2 <= EXPLORER_OPENERS_CAP &&
+        wasmos_xfer_buffer_read(
+            g_open_buffer,
+            lines,
+            msg->arg2,
+            (int32_t)(sizeof(wasmos_workbench_request_t) + EXPLORER_PATH_MAX)) == 0) {
+        lines[msg->arg2] = '\0';
+        char* end = strchr(lines, '\n');
+        char* tab1 = strchr(lines, '\t');
+        char* tab2 = tab1 ? strchr(tab1 + 1, '\t') : NULL;
+        if (end && tab2 && tab2 < end) {
+            *end = '\0';
+            str_copy(package, sizeof(package), tab2 + 1);
+            found = package[0] == '/';
+        }
     }
+    (void)wasmos_xfer_buffer_release(g_open_buffer);
+    g_open_buffer = -1;
+    if (found)
+        explorer_spawn(package, g_open_path);
+    else
+        explorer_open_fallback();
+}
+
+/* Ask the workbench which app opens the document at `path`
+ * (WORKBENCH_IPC_OPENERS_REQ) and start the first on it once it answers.
+ * The request lies in a buffer this process owns and lends the workbench
+ * READ|WRITE: the descriptor, the path, then room for the answer. Returns 0
+ * when the question is on its way, -1 when it cannot be asked (no workbench,
+ * one already in flight, or the request could not be set up). */
+static int explorer_open_document(const char* path) {
+    wasmos_workbench_request_t d;
+    const uint32_t len = (uint32_t)strlen(path);
+    if (g_workbench_endpoint < 0 || g_open_inflight_id != 0 || len >= EXPLORER_PATH_MAX)
+        return -1;
+    memset(&d, 0, sizeof(d));
+    d.version = WASMOS_WORKBENCH_VERSION;
+    d.bytes = (uint16_t)sizeof(d);
+    d.name_off = (uint32_t)sizeof(d);
+    d.name_len = len;
+    d.result_off = (uint32_t)sizeof(d) + EXPLORER_PATH_MAX;
+    d.result_cap = EXPLORER_OPENERS_CAP;
+    const int32_t size = (int32_t)(d.result_off + d.result_cap);
+    g_open_buffer = wasmos_xfer_buffer_acquire(size);
+    if (g_open_buffer < 0) {
+        g_open_buffer = -1;
+        return -1;
+    }
+    int32_t rc = wasmos_xfer_buffer_write(g_open_buffer, &d, (int32_t)sizeof(d), 0);
+    if (rc == 0)
+        rc = wasmos_xfer_buffer_write(g_open_buffer, path, (int32_t)len, (int32_t)d.name_off);
+    if (rc == 0) {
+        const int32_t grant =
+            wasmos_xfer_buffer_borrow(g_workbench_endpoint,
+                                      g_open_buffer,
+                                      WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+        rc = grant > 0 ? 0 : -1;
+    }
+    if (rc == 0)
+        rc = wasmos_sys_intent_send(ui_loop(&g_ctx),
+                                    g_workbench_endpoint,
+                                    g_ctx.event_endpoint,
+                                    WORKBENCH_IPC_OPENERS_REQ,
+                                    g_open_buffer,
+                                    0,
+                                    size,
+                                    0,
+                                    explorer_on_openers,
+                                    NULL,
+                                    &g_open_inflight_id) == 0
+                 ? 0
+                 : -1;
+    if (rc != 0) {
+        (void)wasmos_xfer_buffer_release(g_open_buffer);
+        g_open_buffer = -1;
+        g_open_inflight_id = 0;
+        return -1;
+    }
+    str_copy(g_open_path, sizeof(g_open_path), path);
     return 0;
 }
+
+/* --- UI actions ---------------------------------------------------------- */
 
 static void explorer_activate(int32_t index) {
     char path[EXPLORER_PATH_MAX];
@@ -1306,9 +1421,16 @@ static void explorer_activate(int32_t index) {
         explorer_navigate(path);
     } else if (explorer_ends_with(entry->name, ".wap")) {
         explorer_spawn(path, "");
-    } else if (explorer_is_sound(entry->name)) {
-        explorer_spawn(EXPLORER_PLAYER, path);
-    } else if (entry->size_known) {
+    } else if (explorer_open_document(path) != 0) {
+        explorer_show_file(index, path);
+    }
+}
+
+/* Show the kind and size of file `index` (at `path`), fetching its size first
+ * when the listing has none yet. */
+static void explorer_show_file(int32_t index, const char* path) {
+    const explorer_entry_t* entry = &g_entries.items[index];
+    if (entry->size_known) {
         char line[EXPLORER_PATH_MAX + 64];
         char size[24];
         explorer_format_size(size, sizeof(size), entry->size);

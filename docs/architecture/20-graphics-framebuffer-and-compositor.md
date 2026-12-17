@@ -610,7 +610,9 @@ policy; the workbench is an app like any other.
   does not register keeps its Lucide glyph). A folder opens in the explorer;
   a package (`*.wap`) is named and drawn as its app manifest says and is
   started as a menu click is (the user's own action, through `launch_path`);
-  another file opens nothing yet (#527). A click selects, a double click or
+  another file opens in the first app of the catalog that opens its type
+  (below, "Documents"), or logs `[workbench] desktop: nothing opens <path>`.
+  A click selects, a double click or
   Enter opens, the arrow keys move the selection, drawn as a rounded box; an
   empty part of the desktop clears it. Logged as
   `[workbench] desktop: <n> items` when what it shows changes and
@@ -700,16 +702,27 @@ buffer, `arg1` offset, `arg2` size; `xfer_buffer_lent_by` proves the lender.
 |--------|---------|--------|
 | `WORKBENCH_IPC_LIST_REQ` | `cursor`, `result_off`, `result_cap` | `RESP` `arg1` entries, `arg2` bytes of `<category>\t<name>\t<path>\n` lines at `result_off` (whole lines; a tab or newline inside a field becomes a space; names of 128 bytes or more are left out), `arg3` next cursor (0: complete); `BAD_REQUEST` when not even the next line fits |
 | `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name; or with `flags` `WASMOS_WORKBENCH_LAUNCH_PATH`, a package's absolute path and an argument list at `args_off`/`args_len` | deferred until the package started -- after the user's answer when one is asked (above): `RESP` `arg1` pid, or `ERROR` `CANCELLED` (declined), `BAD_PACKAGE`, or the process manager's code |
+| `WORKBENCH_IPC_OPENERS_REQ` | `name_off`, `name_len`: a document's path or name; `cursor`, `result_off`, `result_cap` as LIST | as LIST, one `<role>\t<name>\t<path>\n` line per app that opens it (`role` `editor` or `viewer`), in the order below; no entries: nothing opens it |
 
-Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a scan
-has succeeded; LAUNCH also `UNKNOWN_APP`. The cursor is an index into the
+All three answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a
+scan has succeeded; LAUNCH also `UNKNOWN_APP`.
+
+**Documents.** The catalog also holds every extension the search path's app
+manifests claim (`documents`, doc 13), whether or not the package has
+launchers. The apps that open a file are those claiming its last suffix after
+a dot (ASCII case ignored; a name whose only dot is its first byte has none),
+one per package (its editor claim when it has both), editors before viewers,
+then by display name and path (`app_catalog_openers`). The first is the one a
+double click opens: the app is started by path, the document's absolute path
+its one argument, as LAUNCH by path starts it (the same question rules). The cursor is an index into the
 newest catalog, so a rescan landing between two LIST requests may repeat or
 skip an entry. The `apps` utility
 (`src/utils/apps`) is a client: `apps` lists, `apps run NAME` starts; it
 declares the shell's capabilities, which it holds when the shell starts it, so
 `apps run` from the shell is not asked about. The explorer is the other: it
 hands every package it opens to the workbench by path, holding no authority to
-give one itself.
+give one itself, and asks OPENERS for any other file it opens, starting the
+first app on it the same way (a file no app opens shows its kind and size).
 
 ---
 

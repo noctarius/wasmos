@@ -71,6 +71,78 @@ static char* arg_list(const wasmos_cbor_item_t* launcher, uint32_t* len) {
     return out;
 }
 
+static void doc_free(app_doc_t* d) {
+    free(d->extension);
+    free(d->app);
+    free(d->path);
+    memset(d, 0, sizeof(*d));
+}
+
+static int32_t docs_grow(app_catalog_t* c) {
+    if (c->doc_count < c->doc_capacity)
+        return WASMOS_ERR_NONE;
+    const uint32_t cap = c->doc_capacity ? c->doc_capacity * 2u : 16u;
+    app_doc_t* docs = (app_doc_t*)realloc(c->docs, (size_t)cap * sizeof(*docs));
+    if (!docs)
+        return WASMOS_NOMEM;
+    c->docs = docs;
+    c->doc_capacity = cap;
+    return WASMOS_ERR_NONE;
+}
+
+/* The role `doc` names, or -1 when it names none of APP_DOC_*. */
+static int32_t doc_role(const wasmos_cbor_item_t* doc) {
+    uint32_t len;
+    const char* role = text_of(doc, "role", &len);
+    if (role && len == 6 && memcmp(role, "editor", 6) == 0)
+        return APP_DOC_EDITOR;
+    if (role && len == 6 && memcmp(role, "viewer", 6) == 0)
+        return APP_DOC_VIEWER;
+    return -1;
+}
+
+/* Add a record per extension of every well-formed document in `root`'s
+ * `documents`. */
+static int32_t add_documents(app_catalog_t* catalog, const char* path,
+                             const wasmos_cbor_item_t* root, const char* app_name,
+                             uint32_t app_name_len) {
+    wasmos_cbor_item_t docs, doc, exts, ext;
+    uint32_t n = 0;
+    if (wasmos_cbor_map_get(root, "documents", &docs) != WASMOS_ERR_NONE ||
+        wasmos_cbor_array_len(&docs, &n) != WASMOS_ERR_NONE)
+        return WASMOS_ERR_NONE;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t m = 0;
+        if (wasmos_cbor_array_at(&docs, i, &doc) != WASMOS_ERR_NONE)
+            continue;
+        const int32_t role = doc_role(&doc);
+        if (role < 0 || wasmos_cbor_map_get(&doc, "extensions", &exts) != WASMOS_ERR_NONE ||
+            wasmos_cbor_array_len(&exts, &m) != WASMOS_ERR_NONE)
+            continue;
+        for (uint32_t k = 0; k < m; ++k) {
+            const char* s;
+            uint32_t l;
+            if (wasmos_cbor_array_at(&exts, k, &ext) != WASMOS_ERR_NONE ||
+                wasmos_cbor_text(&ext, &s, &l) != WASMOS_ERR_NONE || l == 0)
+                continue;
+            int32_t rc = docs_grow(catalog);
+            if (rc != WASMOS_ERR_NONE)
+                return rc;
+            app_doc_t* d = &catalog->docs[catalog->doc_count];
+            d->extension = dup_n(s, l);
+            d->app = dup_n(app_name, app_name_len);
+            d->path = dup_n(path, (uint32_t)strlen(path));
+            d->role = (uint32_t)role;
+            if (!d->extension || !d->app || !d->path) {
+                doc_free(d);
+                return WASMOS_NOMEM;
+            }
+            catalog->doc_count++;
+        }
+    }
+    return WASMOS_ERR_NONE;
+}
+
 static int32_t catalog_grow(app_catalog_t* c) {
     if (c->count < c->capacity)
         return WASMOS_ERR_NONE;
@@ -94,11 +166,16 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
         return WASMOS_ERR_NONE;
     if (rc != WASMOS_ERR_NONE)
         return rc;
-    if (wasmos_cbor_map_get(&root, "launchers", &launchers) != WASMOS_ERR_NONE)
+    const int has_launchers =
+        wasmos_cbor_map_get(&root, "launchers", &launchers) == WASMOS_ERR_NONE;
+    wasmos_cbor_item_t docs;
+    if (!has_launchers && wasmos_cbor_map_get(&root, "documents", &docs) != WASMOS_ERR_NONE)
         return WASMOS_ERR_NONE;
-    rc = wasmos_cbor_array_len(&launchers, &n);
-    if (rc != WASMOS_ERR_NONE)
-        return rc;
+    if (has_launchers) {
+        rc = wasmos_cbor_array_len(&launchers, &n);
+        if (rc != WASMOS_ERR_NONE)
+            return rc;
+    }
 
     uint32_t app_name_len, app_cat_len, app_icon_len;
     const char* app_name = text_of(&root, "display_name", &app_name_len);
@@ -108,6 +185,7 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
         return WASMOS_ERR_PACKAGE_CBOR_NO_KEY;
 
     const uint32_t first = catalog->count;
+    const uint32_t first_doc = catalog->doc_count;
     for (uint32_t i = 0; i < n; ++i) {
         rc = wasmos_cbor_array_at(&launchers, i, &launcher);
         if (rc != WASMOS_ERR_NONE)
@@ -165,9 +243,13 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
         }
         catalog->count++;
     }
+    if (rc == WASMOS_ERR_NONE)
+        rc = add_documents(catalog, path, &root, app_name, app_name_len);
     if (rc != WASMOS_ERR_NONE) {
         while (catalog->count > first)
             entry_free(&catalog->items[--catalog->count]);
+        while (catalog->doc_count > first_doc)
+            doc_free(&catalog->docs[--catalog->doc_count]);
     }
     return rc;
 }
@@ -179,9 +261,62 @@ static int entry_cmp(const void* a, const void* b) {
     return c ? c : strcmp(x->name, y->name);
 }
 
+static int lower(int c) {
+    return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
+}
+
+/* strcmp with ASCII letters folded to lower case. */
+static int cmp_nocase(const char* a, const char* b) {
+    for (;; ++a, ++b) {
+        const int x = lower((unsigned char)*a), y = lower((unsigned char)*b);
+        if (x != y || x == 0)
+            return x - y;
+    }
+}
+
+static int doc_cmp(const void* a, const void* b) {
+    const app_doc_t* x = (const app_doc_t*)a;
+    const app_doc_t* y = (const app_doc_t*)b;
+    int c = cmp_nocase(x->extension, y->extension);
+    if (c == 0)
+        c = (int)x->role - (int)y->role;
+    if (c == 0)
+        c = strcmp(x->app, y->app);
+    return c ? c : strcmp(x->path, y->path);
+}
+
 void app_catalog_sort(app_catalog_t* catalog) {
     if (catalog->count > 1)
         qsort(catalog->items, catalog->count, sizeof(app_entry_t), entry_cmp);
+    if (catalog->doc_count > 1)
+        qsort(catalog->docs, catalog->doc_count, sizeof(app_doc_t), doc_cmp);
+}
+
+uint32_t app_catalog_openers(const app_catalog_t* catalog, const char* name, const app_doc_t** out,
+                             uint32_t max) {
+    const char* base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    const char* dot = strrchr(base, '.');
+    if (!dot || dot == base || dot[1] == '\0')
+        return 0; /* no suffix; a name starting with its only dot has none */
+    const char* ext = dot + 1;
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < catalog->doc_count; ++i) {
+        const app_doc_t* d = &catalog->docs[i];
+        if (cmp_nocase(d->extension, ext) != 0)
+            continue;
+        /* One per package: its first record, the editor one when it has both. */
+        int seen = 0;
+        for (uint32_t k = 0; k < i && !seen; ++k)
+            seen = cmp_nocase(catalog->docs[k].extension, ext) == 0 &&
+                   strcmp(catalog->docs[k].path, d->path) == 0;
+        if (seen)
+            continue;
+        if (found < max)
+            out[found] = d;
+        found++;
+    }
+    return found;
 }
 
 const app_entry_t* app_catalog_find(const app_catalog_t* catalog, const char* name) {
@@ -195,5 +330,8 @@ void app_catalog_clear(app_catalog_t* catalog) {
     for (uint32_t i = 0; i < catalog->count; ++i)
         entry_free(&catalog->items[i]);
     free(catalog->items);
+    for (uint32_t i = 0; i < catalog->doc_count; ++i)
+        doc_free(&catalog->docs[i]);
+    free(catalog->docs);
     memset(catalog, 0, sizeof(*catalog));
 }

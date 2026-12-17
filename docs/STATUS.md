@@ -1034,11 +1034,21 @@ linked feature documents for rationale and rollout plans.
   Enter. libui canvases hear pointer gestures
   (`ui_component_set_canvas_pointer`). Tests: `tests/test_desktop.py`
   (`examples/c/desktop_layer`), the desktop cases of
-  `tests/unit/test_workbench_scan.c`. A file other than a package opens
-  nothing until #527; the desktop keeps its size across a display mode
+  `tests/unit/test_workbench_scan.c`. The desktop keeps its size across a display mode
   change (#594); no context menu, rename, delete or drag (#591, #592), no
   trash (#593). The compositor drops an event or a reply whose endpoint is
   gone instead of retrying it, which held up every client's input (#590).
+- Opening documents (#527, first part): the workbench's catalog holds the
+  extensions every app manifest of the search path claims (`documents`,
+  launchers or not); `WORKBENCH_IPC_OPENERS_REQ` lists the apps that open a
+  path, editors before viewers, then by name. A double click on a file in the
+  explorer or on the desktop starts the first on it, the file's path its one
+  argument; the explorer's fixed sound-file rule is gone (the player claims
+  them). Tests: `tests/test_workbench_open.py` (`examples/c/open_probe`;
+  `launch_probe` claims `.lpd`), `test_desktop.py` d, the document cases of
+  `tests/unit/test_workbench_catalog.c`. Still to come: package icons and
+  display names in the explorer's listing, and a right-click "Open with"
+  submenu (a libui context menu, #591).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in
@@ -2430,8 +2440,8 @@ linked feature documents for rationale and rollout plans.
   `tests/test_player.py`, `tests/test_filechooser.py` and
   `tests/test_window_parent.py` cover them. libui gained a SLIDER, code-side
   list selection, a text input's Enter, hidden-at-open windows and media
-  icons. Explorer passes a sound file's path as the player's only argument;
-  paths with spaces arrive split (arguments have no quoting).
+  icons. A sound file opens in the player through its app manifest's
+  `documents` (#527), its path the player's only argument.
 - Capability policy covers I/O ports, IRQs, shared memory, and DMA in both
   runtimes. Driver-owned pinned DMA regions and a transport-neutral `vring`
   core support virtqueues. The `vring` core allocates and releases chained

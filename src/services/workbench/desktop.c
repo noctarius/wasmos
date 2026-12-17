@@ -93,6 +93,7 @@ typedef struct {
 static ui_context_t g_desk;
 static int g_open; /* the window is set up (opening or open) */
 static desktop_open_fn g_launch;
+static desktop_open_document_fn g_open_document;
 static int32_t g_canvas = -1;
 static icon_cache_t g_icons;
 static uint32_t g_icon_computer = UI_ICON_MONITOR;
@@ -342,8 +343,8 @@ static void desktop_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_re
     }
 }
 
-/* Open item `index`: a place or a folder in the explorer, a package started;
- * any other file has nothing to open it yet. */
+/* Open item `index`: a place or a folder in the explorer, a package started,
+ * any other file in the app that opens its type. */
 static void item_open(int32_t index) {
     if (index < 0 || (uint32_t)index >= g_item_count || !g_launch)
         return;
@@ -362,9 +363,8 @@ static void item_open(int32_t index) {
         g_launch(it->path, NULL, 0);
         break;
     case ITEM_FILE:
-        /* TODO(#527): a file opens with the app whose manifest names its
-         * type ("Open with"); until then a double click on one does nothing. */
-        printf("[workbench] desktop: nothing opens %s\n", it->name);
+        if (g_open_document)
+            g_open_document(it->path);
         break;
     }
 }
@@ -477,7 +477,7 @@ static void item_icons_forget(void) {
     g_icon_folder = UI_ICON_FOLDER;
 }
 
-int32_t desktop_open(ui_app_t* app, desktop_open_fn open) {
+int32_t desktop_open(ui_app_t* app, desktop_open_fn open, desktop_open_document_fn open_document) {
     if (g_open)
         return 0;
     if (ui_app_open_desktop(app, &g_desk, desktop_on_ready, NULL) != 0) {
@@ -485,6 +485,7 @@ int32_t desktop_open(ui_app_t* app, desktop_open_fn open) {
         return -1;
     }
     g_launch = open;
+    g_open_document = open_document;
     g_open = 1;
     g_canvas = ui_component_create_canvas(&g_desk);
     ui_component_t* c = ui_component_by_id(&g_desk, g_canvas);

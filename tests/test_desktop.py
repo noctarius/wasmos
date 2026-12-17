@@ -19,6 +19,8 @@ the explorer. So these tests run in order, a then b then c.
 The workbench opens its desktop at start: Computer, User files (the desktop
 directory is on the user volume, which ships one), then the entries of
 /user/desktop. A folder made in /user/desktop appears and opens the same way.
+A document made there opens in the app whose manifest claims its extension:
+/boot/apps/launch_probe claims `.lpd` (#527), and is started on it.
 """
 
 import os
@@ -57,6 +59,8 @@ EXPLORER_STARTED = re.compile(rb"\[workbench\] launch explorer\.wap: [1-9]\d*")
     "system/services/workbench.wap",
     "system/utils/explorer.wap",
     "apps/desktop_layer.wap",
+    "apps/open_probe.wap",
+    "apps/launch_probe.wap",
 )
 class DesktopTest(unittest.TestCase):
     session = None
@@ -224,6 +228,40 @@ class DesktopTest(unittest.TestCase):
             "Enter did not open the folder",
         )
         self.expect(mark, EXPLORER_STARTED, "the explorer did not start for the folder")
+
+    def test_d_a_document_opens_in_its_app(self):
+        corner = self.corner()
+        mark = self.session.mark()
+        self.session.send_command(
+            "spawn /boot/apps/open_probe write /user/desktop/note.lpd", timeout_s=60
+        )
+        self.expect(
+            mark, b"[test] open_probe wrote /user/desktop/note.lpd", "no document made"
+        )
+        self.expect(
+            mark,
+            b"[workbench] desktop: 4 items",
+            "the document made in /user/desktop never appeared",
+            60,
+        )
+
+        mark = self.session.mark()
+        self.pointer_to(*corner)
+        self.click()
+        for _ in range(4):  # Computer, User files, Projects, the document
+            self.key("down")
+        self.key("ret")
+        # A FAT volume without long names lists the file in capitals.
+        self.expect(
+            mark,
+            re.compile(rb"\[workbench\] desktop open (?i:note\.lpd)\r?\n"),
+            "Enter did not open the document",
+        )
+        self.expect(
+            mark,
+            re.compile(rb"\[test\] launch_probe argv=\[/user/desktop/(?i:note\.lpd)\]"),
+            "launch_probe was not started on the document",
+        )
 
 
 if __name__ == "__main__":

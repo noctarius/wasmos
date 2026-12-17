@@ -1000,6 +1000,24 @@ static void test_a_context_menu_closed_while_placed_never_opens(void) {
     close_drawable_window();
 }
 
+/* A right click elsewhere while a context menu shows: the press takes the
+ * focus from the popup (FOCUS_LOST, settled at the next drain), and the click
+ * opens the menu again at the new point before that drain. The focus loss is
+ * about the menu that was open, which the new popup closes itself; it must
+ * not close the new one. */
+static void test_a_context_menu_reopened_before_a_focus_loss_settles_stays(void) {
+    make_context_menu();
+    menu_data(g_ctx_menu)->popup_win_id = 0;
+    popup_shown(g_ctx_menu, TOP_WIN, g_top_surface, 1);
+    gfx_event_record_t lost = window_event(GFX_EVENT_FOCUS_LOST, TOP_WIN, 0);
+    (void)ui_loop_handle_event(&g_ctx, &lost);
+    expect(ui_menu_popup(&g_ctx, g_ctx_menu, 80, 90) == WASMOS_ERR_NONE, "the menu is asked again");
+    ui_menu_resolve_focus_loss(&g_ctx);
+    place_menu(g_ctx_menu, WASMOS_ERR_NONE, 100, 200, 800, 600);
+    expect(count_sent(GFX_IPC_CREATE_WINDOW) == 1, "the menu opens at the new point");
+    close_drawable_window();
+}
+
 static void test_a_context_menu_not_placed_stays_closed(void) {
     make_context_menu();
     expect(ui_menu_popup(&g_ctx, g_ctx_menu, 50, 60) == WASMOS_ERR_NONE, "the menu is asked for");
@@ -1105,6 +1123,8 @@ int main(void) {
         {"a context menu closed while placed never opens",
          test_a_context_menu_closed_while_placed_never_opens},
         {"a context menu not placed stays closed", test_a_context_menu_not_placed_stays_closed},
+        {"a context menu reopened before a focus loss settles stays",
+         test_a_context_menu_reopened_before_a_focus_loss_settles_stays},
         {"ui_menu_popup refuses what is not a context menu",
          test_ui_menu_popup_refuses_what_is_not_a_context_menu},
         {"removed components free their slots", test_removed_components_free_their_slots},

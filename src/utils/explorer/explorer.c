@@ -345,6 +345,10 @@ static int32_t g_menu_app_cap = 0;
 /* -vv has reported the menu's popup, and its "Open with" popup, as shown. */
 static int32_t g_menu_reported = 0;
 static int32_t g_menu_sub_reported = 0;
+/* The menu's row is waiting to be asked about: another OPENERS was in flight
+ * when it was right-clicked (one is asked at a time). */
+static int32_t g_menu_waiting = 0;
+static void explorer_menu_ask(void);
 static void explorer_menu_answer(const char* lines);
 /* Where the answer's lines go in the request buffer, and how many bytes they
  * may take: the first line is all the explorer reads. */
@@ -1565,6 +1569,7 @@ static void explorer_workbench_gone(void) {
             explorer_set_statusf_error("Cannot open", g_open_path, WASMOS_PEER_GONE);
         }
     }
+    explorer_menu_ask();
 }
 
 /* Hand the package at `path`, with `arg` ("" for none) as its one argument,
@@ -1704,6 +1709,7 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
     if (g_open_for_menu) {
         g_open_for_menu = 0;
         explorer_menu_answer(answered ? lines : NULL);
+        explorer_menu_ask();
         return;
     }
     if (answered) {
@@ -1725,6 +1731,7 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
     } else {
         explorer_open_fallback();
     }
+    explorer_menu_ask();
 }
 
 /* Ask the workbench which apps open the document at `path`
@@ -1951,14 +1958,30 @@ static void explorer_menu_show(const char* lines) {
 }
 
 /* The workbench's OPENERS answer for the context menu's row, NULL for none.
- * An answer for a row the menu is no longer for (a later right click asked
- * nothing, or about another row) is dropped. */
+ * An answer for a row the menu is no longer for (a later right click is
+ * about another row, waiting to be asked) or for a row no longer shown (the
+ * window moved to another directory) is dropped. */
 static void explorer_menu_answer(const char* lines) {
     char file[EXPLORER_PATH_MAX];
     if (explorer_path_join(file, sizeof(file), g_menu_dir, g_menu_name) != 0 ||
-        strcmp(file, g_open_path) != 0)
+        strcmp(file, g_open_path) != 0 || explorer_menu_row() < 0)
         return;
     explorer_menu_show(lines);
+}
+
+/* Ask about the menu's row now if it is waiting and no OPENERS is in flight;
+ * a row that can no longer be asked about gets the menu without "Open with",
+ * one no longer shown gets none. */
+static void explorer_menu_ask(void) {
+    char path[EXPLORER_PATH_MAX];
+    if (!g_menu_waiting || g_open_inflight_id != 0)
+        return;
+    g_menu_waiting = 0;
+    if (explorer_menu_row() < 0 ||
+        explorer_path_join(path, sizeof(path), g_menu_dir, g_menu_name) != 0)
+        return;
+    if (explorer_open_document(path, 1) != 0)
+        explorer_menu_show(NULL);
 }
 
 /* A right click on row `index`: select it (libui did) and open the context
@@ -1977,11 +2000,17 @@ static void explorer_on_list_secondary(ui_context_t* ctx, int32_t id, int32_t in
     str_copy(g_menu_name, sizeof(g_menu_name), entry->name);
     g_menu_x = ctx->pointer_x;
     g_menu_y = ctx->pointer_y;
-    /* An earlier right click's question, still unanswered, is for another
-     * row; its answer is dropped (explorer_menu_answer). */
-    if (entry->is_dir || explorer_ends_with(entry->name, ".wap") ||
-        explorer_open_document(path, 1) != 0)
+    g_menu_waiting = 0;
+    if (entry->is_dir || explorer_ends_with(entry->name, ".wap")) {
         explorer_menu_show(NULL);
+    } else if (g_open_inflight_id != 0) {
+        /* One OPENERS at a time: an earlier one for this row answers for
+         * it; another's answer is dropped, and this row is asked about
+         * once it has come (explorer_menu_ask). */
+        g_menu_waiting = !(g_open_for_menu && strcmp(g_open_path, path) == 0);
+    } else if (explorer_open_document(path, 1) != 0) {
+        explorer_menu_show(NULL);
+    }
 }
 
 /* -vv: write where a popup of the context menu is once it shows,

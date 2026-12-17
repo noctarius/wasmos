@@ -985,6 +985,9 @@ static inline int32_t ui_menu_popup(ui_context_t* ctx, int32_t menu_id, int32_t 
     if (ctx->window_id <= 0 || ctx->gfx_endpoint < 0)
         return WASMOS_ERR_GFX_BUSY;
     ui_menu_item_dismiss_popup(ctx, mi);
+    /* A focus loss not settled yet is about the menus just dismissed: the
+     * press that took the focus may be the one opening this menu. */
+    ctx->menu_focus_left = 0;
     if (d->popup_step != UI_POPUP_CLOSED)
         ui_popup_reset(ctx, d);
     d->ctx = ctx;

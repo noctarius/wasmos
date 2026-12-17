@@ -22,13 +22,22 @@
  *   - gradients interpolate in linear light (gamma 2.2) between their two
  *     colors, approximated by nanosvg gradient stops; the alpha interpolates
  *     linearly; outside the gradient's range the end colors hold.
+ * Translucent colors composite the way nanosvg composites them, in sRGB. The
+ * reference renderer composites in linear light (gamma 2.2), which the
+ * specification does not require (its Alpha Blending pseudocode computes the
+ * linear values and leaves them unused), so a translucent shape over another
+ * draws up to about 30 levels lighter there.
  * tests/unit/test_tinyvg.c checks the result against renders the reference
  * renderer made of the TinyVG example files.
  *
  * Encoding (tvg_encode) writes only what TinyVG draws the same as nanosvg
  * draws the source image; anything else is refused with the reason, and the
- * caller keeps the source. The one accepted difference is the format's own:
- * TinyVG gradients interpolate in linear light where SVG interpolates in sRGB.
+ * caller keeps the source. Two differences are accepted:
+ *   - TinyVG gradients interpolate in linear light where SVG interpolates in
+ *     sRGB (the specification's Color Interpolation requires it);
+ *   - a translucent shape over another draws lighter in a renderer that
+ *     composites in linear light, as the reference renderer does; this
+ *     decoder composites in sRGB as SVG does.
  *
  * Both directions are pure computation over caller memory: no I/O, no global
  * state. Allocation is malloc/free (an NSVGimage built here is released with

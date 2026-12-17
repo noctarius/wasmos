@@ -984,7 +984,10 @@ linked feature documents for rationale and rollout plans.
   as TinyVG when TinyVG draws it the same (refusing, with the reason, dashed
   strokes, more than two gradient stops, corners without round joins, non-zero
   fills that differ from even-odd, elliptical radial gradients and the like;
-  the format's linear-light gradients are the one accepted difference). libui:
+  accepted differences are the format's linear-light gradients and, in the
+  reference renderer only, linear-light compositing of translucent shapes, up
+  to about 30 levels lighter; the SDK's own parser and renderer were run on all
+  12 converted icons). libui:
   `ui_icon_register_tvg` and `ui_icon_register_asset` (SDK `-ltinyvg`), error
   `ui.TVG_INVALID`. The packer validates `.tvg` icons and packs every SVG icon
   it can convert as TinyVG (`<name>.tvg`); `make_wasmos_app --svg2tvg`

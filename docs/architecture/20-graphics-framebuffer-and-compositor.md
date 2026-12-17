@@ -1275,7 +1275,10 @@ two by a package asset's format. The decoder draws what the TinyVG reference
 renderer draws, within anti-aliasing (`tests/unit/test_tinyvg.c` compares it
 with the reference's renders of the TinyVG example files): even-odd fills,
 round caps and joins, lines at least 0.7 units wide, line widths tapering
-along a path instruction, and gradients interpolated in linear light. The
+along a path instruction, and gradients interpolated in linear light.
+Translucent colors composite in sRGB as SVG's do, where the reference
+renderer composites in linear light (the specification leaves it open), so
+there a translucent shape over another draws slightly lighter. The
 first registration installs the backend in
 the context's `svg_draw` / `svg_free` hooks; from then on every place that
 takes a `UI_ICON_*` value takes a vector icon too, and `ui_draw_icon` hands it

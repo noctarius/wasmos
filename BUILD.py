@@ -198,7 +198,9 @@ def quality(b):
     if plugin:
         env["QUALITY_TIDY_PLUGIN"] = b.out / plugin
     script = ["bash", b.root / "scripts/quality.sh"]
-    lint_deps = [plugin] if plugin else []
+    # Generated files sources #embed (wasmos_rules.guest): clang-tidy compiles
+    # those sources and needs them to exist.
+    lint_deps = ([plugin] if plugin else []) + list(b.exports.get("lint.inputs", []))
     b.run_target(
         "fmt", script + ["format"], env=env, description="quality: format in place"
     )

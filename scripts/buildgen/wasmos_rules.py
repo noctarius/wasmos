@@ -229,7 +229,8 @@ def guest(
     The C and Zig drivers honour -l<name>; the Rust, Go and AssemblyScript
     drivers do not take link inputs. `embeds` are generated files the C
     sources #embed: each object waits for them, as its depfile cannot name a
-    file before it exists.
+    file before it exists, and so does `lint` (exports "lint.inputs"), whose
+    compile of the same sources needs them too.
     Returns the .wap path, or None when the language is disabled or its
     toolchain is missing."""
     if not lang_available(b, lang):
@@ -245,6 +246,7 @@ def guest(
     deps = [manifest, *sdk["deps"]]
 
     if lang == "c":
+        b.exports.setdefault("lint.inputs", []).extend(embeds)
         cflags = [f"-DWASMOS_TRACE={b.cfg.flag('WASMOS_TRACE')}", *flags]
         objs = []
         for src in sources:

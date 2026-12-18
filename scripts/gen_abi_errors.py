@@ -500,6 +500,26 @@ pub const Error = extern struct {
         }
         self.chain[0] = .{ .domain = dom, .code = code, .origin = origin };
     }
+    /// The chain head-first by code name, "domain.CODE <- domain.CODE"
+    /// (errorCodeName); "none" for an empty chain. Cut off at the end of `buf`.
+    /// Names, not the descriptions wasmos_strerror_chain renders: they keep
+    /// a module that renders a chain small.
+    pub fn renderNames(self: *const Error, buf: []u8) []const u8 {
+        var w: usize = 0;
+        var i: usize = 0;
+        while (i < WASMOS_ERR_CHAIN_DEPTH) : (i += 1) {
+            if (self.chain[i].domain == 0) break;
+            if (i > 0) w = put(buf, w, " <- ");
+            w = put(buf, w, errorCodeName(errMake(self.chain[i].domain, self.chain[i].code)));
+        }
+        if (w == 0) w = put(buf, w, "none");
+        return buf[0..w];
+    }
+    fn put(buf: []u8, w: usize, text: []const u8) usize {
+        const n = @min(text.len, buf.len - w);
+        @memcpy(buf[w..][0..n], text[0..n]);
+        return w + n;
+    }
 
     comptime {
         if (@sizeOf(Frame) != 8) @compileError("Frame must be 8 bytes");
@@ -920,6 +940,16 @@ def emit_zig(m):
     w("    return switch (d) {")
     for name, d in m.domains.items():
         w(f'        WASMOS_ERR_DOMAIN_{name.upper()} => "{name}",')
+    w('        else => "unknown",')
+    w("    };")
+    w("}")
+    w("")
+    w('/// Human-readable "domain.CODE" identity for a packed code.')
+    w("pub fn errorCodeName(c: i32) []const u8 {")
+    w("    return switch (c) {")
+    w('        WASMOS_ERR_NONE => "none",')
+    for p in m.packed:
+        w(f'        {p["const"]} => "{p["label"]}",')
     w('        else => "unknown",')
     w("    };")
     w("}")

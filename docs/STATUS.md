@@ -413,6 +413,20 @@ linked feature documents for rationale and rollout plans.
 
 ### Process Lifecycle
 
+- A refused spawn says which step refused it (#617, #333). The kernel's
+  process creation returns a `process`-domain code per step (`TABLE_FULL`,
+  `THREAD_TABLE_FULL`, `ADDRESS_SPACE`, `NAME_TOO_LONG`, `MAIN_THREAD`,
+  `KERNEL_STACK`); the process manager's own steps are `proc_spawn` codes
+  (`APP_SLOT_ALLOC`, `PACKAGE_STORAGE`, `BAD_PACKAGE`, `NO_RUNTIME`,
+  `RUNTIME_SETUP`, `WATCH_ATTACH`) and `SPAWN_FAILED` means the kernel's
+  creation failed. `PROC_IPC_SPAWN_WATCHED` (descriptor v5) is the first reply
+  carrying a cause chain: the process manager writes `{flags, chain}` into the
+  spawner's descriptor, `SPAWN_FAILED` over its `process` cause. The terminal,
+  workbench, supervisor and device-manager log the chain; one-word replies
+  (`PROC_IPC_SPAWN_PATH`, module spawns) carry the head, and `spawn_path` logs a
+  `process` cause. Pinned by `test_process_lifecycle` (step codes),
+  `test_pm_errors` (the wrap rule) and `tests/test_spawn_refusal.py` (the
+  chain as the spawner reads it).
 - `ps` reports what a process costs and what its threads do (#508). The state
   is derived from the threads, so a service parked in its receive loop reads
   `blk` rather than `run`. Memory is committed, per pid, on both runtimes:

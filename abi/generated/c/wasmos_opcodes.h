@@ -132,7 +132,11 @@ enum {
      * The reply is sent before the child first runs, so on that endpoint it
      * precedes every event of the child. The child is reaped as soon as it
      * exits; PROC_IPC_WAIT does not apply to it.
-     * On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_*.
+     * On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_*, with the
+     * cause chain written into the descriptor's error_flags/error_chain:
+     * chain[0] is arg1's code, and under SPAWN_FAILED the next frame is the
+     * WASMOS_ERR_PROCESS_* step the kernel's process creation failed at. A
+     * descriptor the PM never accepted keeps the block the caller wrote.
      */
     PROC_IPC_SPAWN_WATCHED = 0x213,
     /* A watched child latched READY (see PROC_STATUS_READY). Sent once, from

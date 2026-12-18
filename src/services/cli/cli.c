@@ -2600,13 +2600,11 @@ static void cli_phase_wait_ipc_step(void) {
         default:
             break;
         }
-        if (reason) {
-            console_write("exec failed: ");
-            console_write(reason);
-            console_write("\n");
-        } else {
-            console_write("exec failed\n");
-        }
+        /* A code without wording of its own here still has its generated
+         * description (abi/errors.yaml), which says more than nothing. */
+        console_write("exec failed: ");
+        console_write(reason ? reason : wasmos_strerror(spawn_rc));
+        console_write("\n");
     } else if (resp_type == FS_IPC_ERROR || (resp_type == FS_IPC_RESP && resp_status != 0)) {
         /* Say WHICH failure. The reply already carries a packed code from
          * abi/errors.yaml and wasmos_strerror decodes every one of them, so a

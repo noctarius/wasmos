@@ -111,7 +111,11 @@ pub const PROC_IPC_EXEC_HANDLER_REGISTER: i32 = 0x211;
 /// The reply is sent before the child first runs, so on that endpoint it
 /// precedes every event of the child. The child is reaped as soon as it
 /// exits; PROC_IPC_WAIT does not apply to it.
-/// On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_*.
+/// On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_*, with the
+/// cause chain written into the descriptor's error_flags/error_chain:
+/// chain[0] is arg1's code, and under SPAWN_FAILED the next frame is the
+/// WASMOS_ERR_PROCESS_* step the kernel's process creation failed at. A
+/// descriptor the PM never accepted keeps the block the caller wrote.
 pub const PROC_IPC_SPAWN_WATCHED: i32 = 0x213;
 /// A watched child latched READY (see PROC_STATUS_READY). Sent once, from
 /// the PM's proc endpoint to the spawn's notify endpoint: arg0=child_pid,

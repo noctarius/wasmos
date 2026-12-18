@@ -36,7 +36,7 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG` | -0x00010005 | args exceed the xfer buffer |
 | `WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF` | -0x00010006 | PM xfer buffer missing |
 | `WASMOS_ERR_PROC_SPAWN_FS_READ` | -0x00010007 | reading the app blob from FS failed |
-| `WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED` | -0x00010008 | process create/start failed. Deliberately does NOT name a cause: several distinct failures reach it (no free process slot, address-space setup, thread creation, capability application), and the kernel reports the one it hit -- table exhaustion prints "[process] table full". An earlier description offered "e.g. no free slot" and callers turned that example into a diagnosis |
+| `WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED` | -0x00010008 | the kernel could not create the process; the next frame of the cause chain, where the reply has one, says why |
 | `WASMOS_ERR_PROC_SPAWN_BROKER_IPC` | -0x00010009 | broker plan IPC transport/reply failed |
 | `WASMOS_ERR_PROC_SPAWN_BROKER_PLAN` | -0x0001000A | broker replied with malformed/unsupported plan |
 | `WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED` | -0x0001000B | valid broker plan returned; PM launch step deferred |
@@ -51,6 +51,12 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL` | -0x00010014 | the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created |
 | `WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED` | -0x00010015 | the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created |
 | `WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE` | -0x00010016 | the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created |
+| `WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC` | -0x00010017 | the process manager has no app record for the child: none is idle and its app list could not grow (kernel memory exhausted); records return only when their process is reaped |
+| `WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE` | -0x00010018 | no kernel memory for the process manager's copy of the package, which it keeps for the life of the process |
+| `WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE` | -0x00010019 | the package's header or manifest does not parse, declares no app, service or driver kind, or names a ready policy or name that does not fit; no child was created |
+| `WASMOS_ERR_PROC_SPAWN_NO_RUNTIME` | -0x0001001A | the package names a runtime this kernel does not provide; no child was created |
+| `WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP` | -0x0001001B | the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down |
+| `WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH` | -0x0001001C | the reserved lifecycle messages could not be attached to the new child, which was killed before it ran |
 
 ### `proc_pm` (domain 2) — non-path process-manager IPC failures (was PROC_PM_ERR_*)
 
@@ -616,3 +622,14 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APPREG_NOT_AUTHORIZED` | -0x00250004 | the sender lacks the apps.install capability, which installing and removing a package require |
 | `WASMOS_ERR_APPREG_ALTERED` | -0x00250005 | the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed |
 | `WASMOS_ERR_APPREG_NOT_INSTALLED` | -0x00250006 | no package of that file name is in the install directory |
+
+### `process` (domain 38) — the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_PROCESS_TABLE_FULL` | -0x00260001 | every slot of the process table is in use (PROCESS_MAX_COUNT) |
+| `WASMOS_ERR_PROCESS_ADDRESS_SPACE` | -0x00260002 | the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table |
+| `WASMOS_ERR_PROCESS_NAME_TOO_LONG` | -0x00260003 | the process name does not fit PROCESS_NAME_MAX |
+| `WASMOS_ERR_PROCESS_THREAD_TABLE_FULL` | -0x00260004 | every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created |
+| `WASMOS_ERR_PROCESS_MAIN_THREAD` | -0x00260005 | the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published |
+| `WASMOS_ERR_PROCESS_KERNEL_STACK` | -0x00260006 | no memory for the process's kernel stack (PROCESS_STACK_SIZE) |

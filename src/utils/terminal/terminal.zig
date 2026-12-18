@@ -69,6 +69,7 @@ const libui = @import("libui.zig");
 const imp = @import("wasmos_imports.zig");
 const op = @import("wasmos_opcodes.zig");
 const abi = @import("wasmos_constants.zig");
+const errs = @import("wasmos_status.zig");
 const grid = @import("grid.zig");
 const keys = @import("keys.zig");
 
@@ -92,7 +93,9 @@ const SpawnDep = extern struct {
 };
 
 /// wasmos_spawn_watch_desc_t: the request fields, then what the process
-/// manager writes back (pid, app flags, the child's dependencies).
+/// manager writes back (pid, app flags, the child's dependencies), then the
+/// cause chain it writes on failure, zeroed here so an untouched one reads as
+/// empty.
 const SpawnDesc = extern struct {
     version: u32,
     notify_endpoint: u32,
@@ -109,11 +112,13 @@ const SpawnDesc = extern struct {
     app_flags: u32 = 0,
     dep_count: u32 = 0,
     deps: [abi.SPAWN_WATCH_DEPS_MAX]SpawnDep = undefined,
+    error_flags: u32 = 0,
+    error_chain: [errs.WASMOS_ERR_CHAIN_DEPTH]errs.Frame = @splat(.{ .domain = 0, .code = 0, .origin = 0 }),
 };
 
 comptime {
     if (@sizeOf(InputHeader) != 8) @compileError("InputHeader must match vt_pty_input_t");
-    if (@sizeOf(SpawnDesc) != 56 + abi.SPAWN_WATCH_DEPS_MAX * @sizeOf(SpawnDep))
+    if (@sizeOf(SpawnDesc) != 56 + abi.SPAWN_WATCH_DEPS_MAX * @sizeOf(SpawnDep) + 36)
         @compileError("SpawnDesc must match wasmos_spawn_watch_desc_t");
 }
 
@@ -551,6 +556,23 @@ fn spawnShell() void {
     }
 }
 
+/// Logs the cause chain a failed spawn left in the descriptor, when the process
+/// manager wrote one; `code` (the reply's arg1) is its head.
+fn logSpawnCause(code: i32) void {
+    var err = errs.Error.init();
+    const flags_off: i32 = @intCast(@offsetOf(SpawnDesc, "error_flags"));
+    const chain_off: i32 = @intCast(@offsetOf(SpawnDesc, "error_chain"));
+    if (g_spawn_bid <= 0 or
+        imp.xfer_buffer_read(g_spawn_bid, @intCast(@intFromPtr(&err.flags)), @sizeOf(u32), flags_off) < 0 or
+        imp.xfer_buffer_read(g_spawn_bid, @intCast(@intFromPtr(&err.chain)), @sizeOf(@TypeOf(err.chain)), chain_off) < 0 or
+        err.chain[0].domain == 0)
+    {
+        err.set(errs.errDomainOf(code), errs.errCodeOf(code), 0);
+    }
+    var buf: [512]u8 = undefined;
+    log("shell spawn: {s}", .{err.renderNames(&buf)});
+}
+
 fn releaseSpawnBuffer() void {
     if (g_spawn_bid > 0) _ = imp.xfer_buffer_release(g_spawn_bid);
     g_spawn_bid = 0;
@@ -558,11 +580,13 @@ fn releaseSpawnBuffer() void {
 
 fn onShellSpawned(user: ?*anyopaque, msg: *const libui.IpcMessage) callconv(.c) void {
     _ = user;
-    releaseSpawnBuffer();
     if (msg.type != op.PROC_IPC_RESP) {
+        logSpawnCause(msg.arg1);
+        releaseSpawnBuffer();
         fail("shell spawn", msg.arg1);
         return;
     }
+    releaseSpawnBuffer();
     g_shell_pid = msg.arg0;
     log("session on slot {d}, shell pid {d}", .{ g_slot, g_shell_pid });
 }

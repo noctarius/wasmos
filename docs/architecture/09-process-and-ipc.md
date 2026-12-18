@@ -684,6 +684,19 @@ aside) is refused `WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE`. It is decided on th
 package as the process manager read it, so a spawner that showed the user what a
 package declares cannot start a different package with more.
 
+A refusal is `PROC_IPC_ERROR` with the code in `arg1` and the **cause chain**
+in the descriptor's `error_flags`/`error_chain`, the `{flags, chain}` block of
+the error object ([ABI IDL and Error Model](34-abi-idl-and-error-model.md),
+"Result representation"). `chain[0]` is `arg1`'s code. A step of the process
+manager's own -- no app record (`APP_SLOT_ALLOC`), no room for its copy of the
+package (`PACKAGE_STORAGE`), a package that does not parse (`BAD_PACKAGE`) -- is
+a `proc_spawn` code by itself; the kernel's process creation failing is
+`proc_spawn.SPAWN_FAILED` over the `process`-domain step it failed at
+(`TABLE_FULL`, `THREAD_TABLE_FULL`, `ADDRESS_SPACE`, `KERNEL_STACK`, ...). A
+request the process manager never accepted (a descriptor of another version, a
+region it cannot reach) keeps the block the spawner wrote, so a spawner zeroes
+it and reads an empty chain as "`arg1` is all there is".
+
 The watch exists from the child's first instant: both events are reserved
 (`ipc_owed_reserve`) before the child is created and attached to it while it is
 still parked, and the reply is sent before the child is unparked, so on any one

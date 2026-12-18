@@ -283,7 +283,16 @@ result appears:
 - **IPC replies / generated RPC stubs** are the home of the full object. It
   decomposes naturally: `transport` is a property of the *receive* (the
   `wasmos_ipc_*` primitive reports whether a reply arrived at all), and the
-  `{flags, chain}` block is carried *inside* the reply.
+  `{flags, chain}` block is carried *inside* the reply. Four argument words
+  hold the head code, not the block, so the block travels in the request
+  descriptor the client already owns: the server writes it into the client's
+  transfer buffer before replying, and the reply's code word is `chain[0]`.
+  `PROC_IPC_SPAWN_WATCHED` is the first carrier
+  (`wasmos_spawn_watch_desc_t.error_flags`/`error_chain`;
+  [Process and IPC](09-process-and-ipc.md), "Watched Spawn"): the process
+  manager wraps the kernel's `process`-domain failure under
+  `proc_spawn.SPAWN_FAILED`. A reply without a descriptor carries the head
+  alone.
 - **Host calls are degenerate.** A host call is a direct trap, so transport is
   effectively always OK (or it traps/kills the process); most host calls just
   return the scalar domain status (see the `xfer_buffer_read` example). The

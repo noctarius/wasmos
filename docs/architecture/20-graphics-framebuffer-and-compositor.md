@@ -1199,7 +1199,9 @@ once; a close while the popup is still opening takes effect at its next reply.
 Destroying a menu item cancels the requests still in flight for its popup.
 A row may carry an icon (`ui_menu_item_set_icon`: a `UI_ICON_*` value or a
 vector icon), drawn 16 px square at the row's left; the labels of a popup
-with any icon start past that column.
+with any icon start past that column. A row may also carry a badge
+(`ui_menu_item_set_badge`), drawn 16 px square at the row's right end, left
+of the sub-menu arrow when the row has one.
 
 A **context menu** is a MENU_ITEM never appended to the tree, opened at a
 point of the window by `ui_menu_popup(ctx, menu_id, x, y)` (window
@@ -1292,6 +1294,21 @@ metrics (an icon is centred by its ink box) and does not fall back to the
 window's font; until the face and the glyph are in, the frame counts a miss
 like missing text. The glyph's ink box is centred in the `size_px` square.
 
+**Badges.** A badge is a mark over an icon's corner or beside a menu row that
+says something about what the icon stands for; today, package trust
+(10-capability-and-policy.md, "Signed Packages"). `UI_BADGE_UNVERIFIED` is an
+open padlock in amber (no trusted key signed the package: unsigned, or let
+start with `trust allow`); `UI_BADGE_ALTERED` is a padlock struck through in
+red (signed, but verified by no trusted key; the process manager refuses to
+start it).
+Each is made of icon-font glyphs ringed by a one-pixel dark outline, so it
+reads over any icon and background, and is drawn only once all its glyphs are
+fetched. `ui_draw_badge(ctx, badge, x, y, size_px,
+clip)` draws one in a square; `ui_draw_icon_badged` draws an icon and then the
+badge over its bottom-right corner (`ui_badge_corner`: 40% of the icon's edge,
+at least 10 px, at most the icon), and draws the badge even when the icon fails, so what it marks
+is never hidden. Row views take one per row (`ui_component_list_set_badge`).
+
 **Vector icons.** Values with `UI_ICON_SVG_BIT` set name SVG or TinyVG icons
 registered with the window through the opt-in header `wasmos/libui_svg.h`,
 which draws them with nanosvg (`libs/nanosvg`); an app that includes it links
@@ -1341,7 +1358,8 @@ over it and stay square for now. A BUTTON may carry an icon and a hover fill
 the button under the pointer is filled in `hover_bg`. LIST_VIEW and TREE_VIEW
 share one row machinery (`libui_rows.h`) configured by a `ui_row_style_t`:
 row height, flat or striped rows, rounded selection and hover fills, an icon
-column (`ui_component_list_set_icon`), and colors. A zeroed style is the
+column (`ui_component_list_set_icon`, with a badge over each icon's corner by
+`ui_component_list_set_badge`), and colors. A zeroed style is the
 classic look, so an unstyled view is unchanged; `ui_row_style_modern()` is the
 flat preset. A list view may define columns (`ui_list_view_set_columns`): a
 header row that does not scroll, and each item split at `\t` into one cell per

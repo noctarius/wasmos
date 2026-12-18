@@ -18,7 +18,10 @@
  *
  * Rows are a fixed 22 px tall and popups are at least 160 px wide. A row may
  * carry an icon (ui_menu_item_set_icon), drawn UI_MENU_ICON_PX square at the
- * row's left; the labels of a popup with any icon start past that column.
+ * row's left; the labels of a popup with any icon start past that column. A
+ * row may also carry a badge (ui_menu_item_set_badge), drawn UI_MENU_ICON_PX
+ * square at the row's right end (UI_MENU_BADGE_RIGHT), left of the sub-menu
+ * arrow when the row has one.
  *
  * A context menu is a MENU_ITEM never appended to the tree: ui_menu_popup()
  * opens its popup at a point of the window, which is the only way it shows.
@@ -27,6 +30,16 @@
 
 #define UI_MENU_ICON_PX 16
 #define UI_MENU_ICON_COLOR 0xFFAABBCCu
+/* Pixels between a popup row's badge and the row's right edge, and the width
+ * of the sub-menu arrow column at that edge, which a badge stays left of. */
+#define UI_MENU_BADGE_RIGHT 6
+#define UI_MENU_ARROW_W 14
+
+/* The x of the badge of a popup row `popup_w` wide, `submenu` when the row
+ * opens a sub-menu. */
+static inline int32_t ui_menu_badge_x(int32_t popup_w, int32_t submenu) {
+    return popup_w - UI_MENU_BADGE_RIGHT - UI_MENU_ICON_PX - (submenu ? UI_MENU_ARROW_W : 0);
+}
 
 static inline void ui_menu_item_popup_close(ui_context_t* ctx, ui_component_t* mi);
 static inline void ui_menu_item_dismiss_popup(ui_context_t* ctx, ui_component_t* mi);
@@ -269,8 +282,16 @@ static inline void ui_menu_item_popup_render(ui_context_t* ctx, ui_component_t* 
         ui_draw_text_in(ctx, face, label_x, text_y, label, 0xFFFFFFFFu, full);
 
         if (child->first_child_id > 0) {
-            ui_draw_text_in(ctx, face, d->popup_w - 14, text_y, ">", 0xFFAABBCCu, full);
+            ui_draw_text_in(
+                ctx, face, d->popup_w - UI_MENU_ARROW_W, text_y, ">", 0xFFAABBCCu, full);
         }
+        if (cd && cd->badge != UI_BADGE_NONE)
+            (void)ui_draw_badge(ctx,
+                                cd->badge,
+                                ui_menu_badge_x(d->popup_w, child->first_child_id > 0),
+                                row_y + (item_h - UI_MENU_ICON_PX) / 2,
+                                UI_MENU_ICON_PX,
+                                full);
 
         ++row;
         cid = child->next_sibling_id;

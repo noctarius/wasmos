@@ -289,18 +289,20 @@ typedef struct {
 } ui_text_data_t;
 
 /* A row's icon (ui_component_list_set_icon): a UI_ICON_* value and the color
- * it is drawn in, 0 for the view's style.icon_fg. */
+ * it is drawn in, 0 for the view's style.icon_fg; and the UI_BADGE_* value
+ * drawn over the icon's corner (ui_component_list_set_badge). */
 typedef struct {
     uint32_t icon;
     uint32_t color;
+    uint32_t badge;
 } ui_row_icon_t;
 
 /* Owned array of NUL-terminated strings. Each entry is an individually
  * malloc'd copy of the string the caller appended. `selected` is -1 for "no
  * selection" as allocated, but the layout passes clamp it into [0, count) as
  * soon as the component is laid out with a non-empty list. `icons` is NULL
- * until a row is given an icon, then grown to `capacity` entries (zero: no
- * icon). */
+ * until a row is given an icon or a badge, then grown to `capacity` entries
+ * (zero: no icon and no badge). */
 typedef struct {
     char** items;
     int32_t count;
@@ -444,6 +446,9 @@ typedef struct {
      * (ui_menu_item_set_icon): a UI_ICON_* value, a registered vector icon
      * (UI_ICON_SVG_BIT), or UI_ICON_NONE. */
     uint32_t icon;
+    /* The UI_BADGE_* value drawn at the right end of this item's row in its
+     * parent's popup (ui_menu_item_set_badge). */
+    uint32_t badge;
     /* Requested popup state. Setting it does not open anything: the window is
      * reconciled on the next ui_loop_drain() by ui_menu_item_sync_popup(). */
     int32_t dropdown_open;
@@ -1647,6 +1652,18 @@ static inline void ui_menu_item_set_icon(ui_context_t* ctx, int32_t id, uint32_t
     ui_mark_dirty(ctx);
 }
 
+/* Give MENU_ITEM `id` the badge `badge` (UI_BADGE_*, UI_BADGE_NONE to remove
+ * it), drawn UI_MENU_ICON_PX square at the right end of its row in its
+ * parent's popup, left of the sub-menu arrow when it has one. Does nothing for
+ * a value that is not a UI_BADGE_*, another kind or an unknown id. */
+static inline void ui_menu_item_set_badge(ui_context_t* ctx, int32_t id, uint32_t badge) {
+    ui_component_t* c = ui_component_by_id(ctx, id);
+    if (!ui_badge_valid(badge) || !c || c->type != UI_COMPONENT_MENU_ITEM || !c->component_data)
+        return;
+    ((ui_menu_item_data_t*)c->component_data)->badge = badge;
+    ui_mark_dirty(ctx);
+}
+
 /* Install the click callback on any component kind and mark it clickable, so it
  * starts answering hit-tests. `user` is stored verbatim and handed back to the
  * callback; libui neither copies nor frees it, so it must outlive the context.
@@ -2022,29 +2039,26 @@ static inline int32_t ui_component_list_row_rect(ui_context_t* ctx, int32_t id, 
     return out->y + row_h > top && out->y < c->bounds.y + c->bounds.h;
 }
 
-/* Give row `index` of a LIST_VIEW or TREE_VIEW the icon `icon` (UI_ICON_*,
- * UI_ICON_NONE for none) in `color` (0: the style's icon_fg). Icons are drawn
- * only when the view's style has an icon column (icon_px > 0). Cleared with the
- * rows by ui_component_collection_clear(). Returns 0, or -1 for another kind,
- * an unknown id, an index outside the rows, or a failed allocation. */
-static inline int32_t ui_component_list_set_icon(ui_context_t* ctx, int32_t id, int32_t index,
-                                                 uint32_t icon, uint32_t color) {
+/* The icon record of row `index` of LIST_VIEW or TREE_VIEW `id`, the icon
+ * array grown to the rows' capacity first. NULL for another kind, an unknown
+ * id, an index outside the rows, or a failed allocation. */
+static inline ui_row_icon_t* ui_list_row_icon(ui_context_t* ctx, int32_t id, int32_t index) {
     ui_component_t* c = ui_component_by_id(ctx, id);
     if (!c || !c->component_data)
-        return -1;
+        return NULL;
     ui_list_data_t* ld;
     if (c->type == UI_COMPONENT_LIST_VIEW)
         ld = &((ui_list_view_data_t*)c->component_data)->list;
     else if (c->type == UI_COMPONENT_TREE_VIEW)
         ld = &((ui_tree_view_data_t*)c->component_data)->list;
     else
-        return -1;
+        return NULL;
     if (index < 0 || index >= ld->count)
-        return -1;
+        return NULL;
     if (ld->icon_capacity < ld->capacity) {
         ui_row_icon_t* icons = (ui_row_icon_t*)malloc((size_t)ld->capacity * sizeof(ui_row_icon_t));
         if (!icons)
-            return -1;
+            return NULL;
         memset(icons, 0, (size_t)ld->capacity * sizeof(ui_row_icon_t));
         if (ld->icons) {
             memcpy(icons, ld->icons, (size_t)ld->icon_capacity * sizeof(ui_row_icon_t));
@@ -2053,8 +2067,39 @@ static inline int32_t ui_component_list_set_icon(ui_context_t* ctx, int32_t id, 
         ld->icons = icons;
         ld->icon_capacity = ld->capacity;
     }
-    ld->icons[index].icon = icon;
-    ld->icons[index].color = color;
+    return &ld->icons[index];
+}
+
+/* Give row `index` of a LIST_VIEW or TREE_VIEW the icon `icon` (UI_ICON_*,
+ * UI_ICON_NONE for none) in `color` (0: the style's icon_fg). Icons are drawn
+ * only when the view's style has an icon column (icon_px > 0). Cleared with the
+ * rows by ui_component_collection_clear(). Returns 0, or -1 for another kind,
+ * an unknown id, an index outside the rows, or a failed allocation. */
+static inline int32_t ui_component_list_set_icon(ui_context_t* ctx, int32_t id, int32_t index,
+                                                 uint32_t icon, uint32_t color) {
+    ui_row_icon_t* r = ui_list_row_icon(ctx, id, index);
+    if (!r)
+        return -1;
+    r->icon = icon;
+    r->color = color;
+    ui_mark_dirty(ctx);
+    return 0;
+}
+
+/* Give row `index` of a LIST_VIEW or TREE_VIEW the badge `badge` (UI_BADGE_*,
+ * UI_BADGE_NONE for none), drawn over the bottom-right corner of the row's
+ * icon square (ui_badge_corner) when the view's style has an icon column, with
+ * or without an icon. Cleared with the rows by ui_component_collection_clear().
+ * Returns 0, or -1 for a value that is not a UI_BADGE_*, another kind, an
+ * unknown id, an index outside the rows, or a failed allocation. */
+static inline int32_t ui_component_list_set_badge(ui_context_t* ctx, int32_t id, int32_t index,
+                                                  uint32_t badge) {
+    if (!ui_badge_valid(badge))
+        return -1;
+    ui_row_icon_t* r = ui_list_row_icon(ctx, id, index);
+    if (!r)
+        return -1;
+    r->badge = badge;
     ui_mark_dirty(ctx);
     return 0;
 }

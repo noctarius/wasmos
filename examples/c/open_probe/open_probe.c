@@ -27,6 +27,16 @@
  *     (name_len 64), namewrap (name_off 0xfffffff0), datapast (a data area
  *     past the region), regionpast (a region past the buffer), notlent (a
  *     buffer not lent to the process manager), readonly (lent READ only).
+ *   open_probe verify /path/to/package
+ *     asks the process manager how far the kernel trusts the package
+ *     (PROC_IPC_APP_VERIFY, #530) and prints "[test] open_probe verify <path>
+ *     status=<code name> trust=<level> size=<size> key=<key id in hex>".
+ *   open_probe badverify <case>
+ *     sends PROC_IPC_APP_VERIFY for /boot/apps/hello_c.wap with one thing
+ *     wrong, by hand, and prints "[test] open_probe badverify <case>
+ *     status=<code name>". The cases: version, nopath (path_len 0), longpath
+ *     (path_len past SPAWN_WATCH_PATH_MAX), pathinside (path_off inside the
+ *     descriptor), pathpast (a path past the region), notlent, readonly.
  *
  * It holds ipc.basic only. Nothing blocks: the workbench is found by a
  * service watch, and each request is an intent on one event loop. */
@@ -38,6 +48,7 @@
 #include <unistd.h>
 #include "wasmos/api.h"
 #include "wasmos/app_asset.h"
+#include "wasmos/app_verify.h"
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
@@ -368,6 +379,127 @@ static int ask_bad_asset(int32_t proc_endpoint, int32_t endpoint, const char* wh
     return g_exit;
 }
 
+static wasmos_app_verify_t g_verify;
+static const char* g_verify_path;
+
+static void on_verify(void* user, const wasmos_ipc_message_t* msg) {
+    wasmos_app_verify_desc_t d;
+    char key[33];
+    (void)user;
+    const int32_t rc = wasmos_app_verify_result(&g_verify, msg, &d);
+    wasmos_app_verify_release(&g_verify);
+    for (uint32_t i = 0; i < 16u; ++i)
+        snprintf(key + 2u * i, 3, "%02x", (unsigned)d.key_id[i]);
+    printf("[test] open_probe verify %s status=%s trust=%s size=%u key=%s\n",
+           g_verify_path,
+           rc == WASMOS_ERR_NONE ? "none" : wasmos_error_code_name((wasmos_error_code_t)rc),
+           rc == WASMOS_ERR_NONE ? wasmos_app_trust_name(d.trust) : "none",
+           (unsigned)d.size,
+           key);
+    g_exit = rc == WASMOS_ERR_NONE ? 0 : 1;
+}
+
+/* Ask the process manager how far the kernel trusts the package at `path`. */
+static int ask_verify(int32_t proc_endpoint, int32_t endpoint, const char* path) {
+    int32_t a0, a1, a2;
+    g_verify_path = path;
+    wasmos_sys_event_loop_init(&g_loop, endpoint, 0x6000);
+    int32_t rc = wasmos_app_verify_prepare(&g_verify, proc_endpoint, path);
+    if (rc == WASMOS_ERR_NONE) {
+        wasmos_app_verify_args(&g_verify, &a0, &a1, &a2);
+        if (wasmos_sys_intent_send(&g_loop,
+                                   proc_endpoint,
+                                   endpoint,
+                                   PROC_IPC_APP_VERIFY,
+                                   a0,
+                                   a1,
+                                   a2,
+                                   0,
+                                   on_verify,
+                                   NULL,
+                                   NULL) != 0) {
+            wasmos_app_verify_release(&g_verify);
+            rc = WASMOS_ERR_PROC_PM_REPLY_SEND;
+        }
+    }
+    if (rc != WASMOS_ERR_NONE) {
+        printf("[test] open_probe verify %s status=%s\n",
+               path,
+               wasmos_error_code_name((wasmos_error_code_t)rc));
+        return 1;
+    }
+    while (g_exit < 0)
+        (void)wasmos_sys_event_loop_poll(&g_loop, 8);
+    return g_exit;
+}
+
+static void on_bad_verify(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)wasmos_xfer_buffer_release(g_bad_buffer);
+    const int32_t rc = msg->type == PROC_IPC_RESP ? WASMOS_ERR_NONE : msg->arg1;
+    printf("[test] open_probe badverify %s status=%s\n",
+           g_bad_case,
+           rc == WASMOS_ERR_NONE ? "none" : wasmos_error_code_name((wasmos_error_code_t)rc));
+    g_exit = 0;
+}
+
+/* PROC_IPC_APP_VERIFY with the one fault `which` names. */
+static int ask_bad_verify(int32_t proc_endpoint, int32_t endpoint, const char* which) {
+    static const char path[] = "/boot/apps/hello_c.wap";
+    const int32_t size = 4096;
+    wasmos_app_verify_desc_t d;
+    int32_t region_size = size;
+    uint32_t grant = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    memset(&d, 0, sizeof(d));
+    d.version = APP_VERIFY_DESC_VERSION;
+    d.path_off = (uint32_t)sizeof(d);
+    d.path_len = (uint32_t)sizeof(path) - 1u;
+    if (strcmp(which, "version") == 0)
+        d.version = 99u;
+    else if (strcmp(which, "nopath") == 0)
+        d.path_len = 0u;
+    else if (strcmp(which, "longpath") == 0)
+        d.path_len = SPAWN_WATCH_PATH_MAX + 1u;
+    else if (strcmp(which, "pathinside") == 0)
+        d.path_off = 4u;
+    else if (strcmp(which, "pathpast") == 0)
+        region_size = (int32_t)(sizeof(d) + 4u);
+    else if (strcmp(which, "notlent") == 0)
+        grant = 0u;
+    else if (strcmp(which, "readonly") == 0)
+        grant = WASMOS_BUFFER_GRANT_READ;
+    else {
+        printf("usage: open_probe badverify version|nopath|longpath|pathinside|pathpast|"
+               "notlent|readonly\n");
+        return 2;
+    }
+    g_bad_case = which;
+    wasmos_sys_event_loop_init(&g_loop, endpoint, 0x6000);
+    g_bad_buffer = wasmos_xfer_buffer_acquire(size);
+    if (g_bad_buffer <= 0 ||
+        wasmos_xfer_buffer_write(g_bad_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
+        wasmos_xfer_buffer_write(
+            g_bad_buffer, path, (int32_t)sizeof(path) - 1, (int32_t)sizeof(d)) != 0 ||
+        (grant != 0u && wasmos_xfer_buffer_borrow(proc_endpoint, g_bad_buffer, grant) <= 0) ||
+        wasmos_sys_intent_send(&g_loop,
+                               proc_endpoint,
+                               endpoint,
+                               PROC_IPC_APP_VERIFY,
+                               g_bad_buffer,
+                               0,
+                               region_size,
+                               0,
+                               on_bad_verify,
+                               NULL,
+                               NULL) != 0) {
+        printf("[test] open_probe badverify %s cannot send\n", which);
+        return 1;
+    }
+    while (g_exit < 0)
+        (void)wasmos_sys_event_loop_poll(&g_loop, 8);
+    return g_exit;
+}
+
 int main(int argc, char** argv) {
     const int32_t proc_endpoint = wasmos_startup_arg(0);
     if (argc == 3 && strcmp(argv[1], "write") == 0 && argv[2][0] == '/')
@@ -377,6 +509,10 @@ int main(int argc, char** argv) {
         return ask_asset(proc_endpoint, endpoint, argv[2], argv[3], argv[4]);
     if (argc == 3 && strcmp(argv[1], "badasset") == 0 && proc_endpoint > 0 && endpoint >= 0)
         return ask_bad_asset(proc_endpoint, endpoint, argv[2]);
+    if (argc == 3 && strcmp(argv[1], "verify") == 0 && proc_endpoint > 0 && endpoint >= 0)
+        return ask_verify(proc_endpoint, endpoint, argv[2]);
+    if (argc == 3 && strcmp(argv[1], "badverify") == 0 && proc_endpoint > 0 && endpoint >= 0)
+        return ask_bad_verify(proc_endpoint, endpoint, argv[2]);
     if (argc != 3 || strcmp(argv[1], "openers") != 0 || argv[2][0] != '/' || proc_endpoint <= 0 ||
         endpoint < 0) {
         printf("usage: open_probe openers|write /path | asset <process> <asset> <room>\n");

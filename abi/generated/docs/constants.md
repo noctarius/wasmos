@@ -293,6 +293,34 @@ A reader MUST reject a descriptor whose version it does not know.
 | --- | --- | --- |
 | `MODULE_META_FILE_DESC_VERSION` | 1 | Current wasmos_module_meta_file_desc_t layout. |
 
+## app_trust
+
+How far the kernel trusts a package, as wasmos_app_trust decides it on
+every start and PROC_IPC_APP_VERIFY reports it in the trust field of
+wasmos_app_verify_desc_t. What each level earns is the capability
+policy's business (docs/architecture/10-capability-and-policy.md,
+"Signed Packages").
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `APP_TRUST_UNSIGNED` | 0 | No signature: bytecode only, ipc.basic only. |
+| `APP_TRUST_SYSTEM` | 1 | Signed with the build's system key. |
+| `APP_TRUST_PUBLISHER` | 2 | Signed with another trusted key: the build's app key, or one the keyring registered. |
+| `APP_TRUST_INVALID` | 3 | Signed, but verified by no trusted key (an unknown publisher, or an altered package): refused. |
+| `APP_TRUST_ALLOWED` | 4 | INVALID, but its digest is on the allowlist: started anyway, no more trusted than UNSIGNED. |
+
+## app_verify_desc
+
+Version of wasmos_app_verify_desc_t, the request and reply record of
+PROC_IPC_APP_VERIFY, declared in src/drivers/include/wasmos_driver_abi.h;
+the path follows it in the caller's buffer at the offset it names.
+
+A reader MUST reject a descriptor whose version it does not know.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `APP_VERIFY_DESC_VERSION` | 1 | Current wasmos_app_verify_desc_t layout. |
+
 ## spawn_watch_desc
 
 Version and size ceilings of wasmos_spawn_watch_desc_t, the request and

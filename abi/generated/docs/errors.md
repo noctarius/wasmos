@@ -99,6 +99,10 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND` | -0x00020029 | the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name |
 | `WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE` | -0x0002002A | the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written |
 | `WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY` | -0x0002002B | the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for |
+| `WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC` | -0x0002002C | the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region |
+| `WASMOS_ERR_PROC_PM_VERIFY_READ` | -0x0002002D | the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager |
+| `WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE` | -0x0002002E | the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse |
+| `WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY` | -0x0002002F | the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 

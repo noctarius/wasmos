@@ -144,6 +144,10 @@ enum {
     WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 41), /* the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name */
     WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 42), /* the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written */
     WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 43), /* the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for */
+    WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 44), /* the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region */
+    WASMOS_ERR_PROC_PM_VERIFY_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 45), /* the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager */
+    WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 46), /* the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse */
+    WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 47), /* the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR */
     WASMOS_ERR_LINMEM_NO_WINDOW = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 1), /* no free page-aligned window fits in linear memory */
     WASMOS_ERR_LINMEM_MAP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 2), /* paging/linear-memory mapping step failed */
     WASMOS_ERR_LINMEM_NO_BASE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_LINMEM, 3), /* the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it */
@@ -625,6 +629,10 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND: return "proc_pm.ASSET_NOT_FOUND";
     case WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE: return "proc_pm.ASSET_TOO_LARGE";
     case WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY: return "proc_pm.ASSET_BAD_REPLY";
+    case WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: return "proc_pm.VERIFY_BAD_DESC";
+    case WASMOS_ERR_PROC_PM_VERIFY_READ: return "proc_pm.VERIFY_READ";
+    case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "proc_pm.VERIFY_NOT_PACKAGE";
+    case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "proc_pm.VERIFY_BAD_REPLY";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "linmem.NO_WINDOW";
     case WASMOS_ERR_LINMEM_MAP: return "linmem.MAP";
     case WASMOS_ERR_LINMEM_NO_BASE: return "linmem.NO_BASE";
@@ -1029,6 +1037,10 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND: return "the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name";
     case WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE: return "the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written";
     case WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY: return "the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for";
+    case WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC: return "the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region";
+    case WASMOS_ERR_PROC_PM_VERIFY_READ: return "the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager";
+    case WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE: return "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse";
+    case WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY: return "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";

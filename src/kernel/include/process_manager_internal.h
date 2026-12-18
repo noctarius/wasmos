@@ -149,6 +149,7 @@ typedef enum {
     PM_PATH_JOB_SPAWN_SYNC,    /* PROC_IPC_SPAWN_PATH_SYNC */
     PM_PATH_JOB_SPAWN_WATCHED, /* PROC_IPC_SPAWN_WATCHED naming a path */
     PM_PATH_JOB_META_FILE,     /* PROC_IPC_MODULE_META_FILE */
+    PM_PATH_JOB_APP_VERIFY,    /* PROC_IPC_APP_VERIFY */
 } pm_path_job_kind_t;
 
 /* The step of a job's file read that is waiting for fs-manager's answer. */
@@ -195,6 +196,8 @@ typedef struct {
     ipc_owed_t* on_exit;
     /* META_FILE: the validated request. */
     wasmos_module_meta_file_desc_t meta;
+    /* APP_VERIFY: the validated request. */
+    wasmos_app_verify_desc_t verify;
     /* The read. */
     xfer_buffer_owner_t buf;
     uint8_t has_buf;
@@ -482,6 +485,10 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
  * caller's region (wasmos_app_asset_desc_t), verbatim. Replies itself on
  * success; returns 0, or a WASMOS_ERR_PROC_PM_* code for the caller to send. */
 int pm_handle_app_asset(uint32_t pm_context_id, const ipc_message_t* msg);
+/* PROC_IPC_APP_VERIFY: start reading the package at the path in the caller's
+ * wasmos_app_verify_desc_t; the reply follows once the read completes. Returns
+ * 0, or a WASMOS_ERR_PROC_PM_* code for the caller to send. */
+int pm_handle_app_verify(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg);
 
 #endif

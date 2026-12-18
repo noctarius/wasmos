@@ -1437,7 +1437,12 @@ static void pm_path_job_finish_read(uint32_t pm_context_id, pm_path_job_t* job, 
 /* Logs why a read stopped: the caller's reply carries only a packed code, and a
  * spawn that cannot be read is otherwise anonymous. */
 static void pm_path_job_log_failure(const pm_path_job_t* job, const char* why, int32_t code) {
-    klog_printf("[pm] spawn_path fs read failed: %s (%s", job->path, why);
+    klog_printf("[pm] %s fs read failed: %s (%s",
+                job->kind == PM_PATH_JOB_META_FILE    ? "module_meta_file"
+                : job->kind == PM_PATH_JOB_APP_VERIFY ? "app_verify"
+                                                      : "spawn_path",
+                job->path,
+                why);
     if (code < 0) {
         klog_printf(": %s", wasmos_strerror((wasmos_error_code_t)code));
     }
@@ -2792,20 +2797,31 @@ int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg)
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
 
-/* What the package at a filesystem path declares about itself
- * (PROC_IPC_MODULE_META_FILE): read through fs-manager as a path spawn reads
- * it, parsed by the same package parser, and reported as the
- * wasmos_module_meta_desc_t PROC_IPC_MODULE_META_DESC gives for a boot module.
- * device-manager needs it to resolve the windows a driver on /boot declares,
- * which it cannot do from the boot image. The descriptor and its path live in
- * the caller's buffer, which the caller owns and has lent READ|WRITE. */
-int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg) {
+/* The request fields every path query's descriptor starts with
+ * (wasmos_module_meta_file_desc_t, wasmos_app_verify_desc_t). */
+typedef struct __attribute__((packed)) {
+    uint32_t version;
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t reserved0;
+} pm_path_query_head_t;
+
+/* Starts a path query: a request whose answer is about the package at a path
+ * (META_FILE, APP_VERIFY), read through fs-manager as a path spawn reads it.
+ * Its descriptor of `desc_size` bytes, starting with a pm_path_query_head_t of
+ * version `version`, and its path live in the caller's region, which the
+ * caller owns and has lent READ|WRITE; the descriptor is copied into `desc_out`
+ * (inside the job) once validated. Returns 0 once the read is under way, or the
+ * code to refuse the request with: `bad_desc` for a descriptor of another
+ * version or a path that is empty, too long or outside the region. */
+static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg, uint8_t kind,
+                               uint32_t version, uint32_t desc_size, int bad_desc,
+                               int read_failed) {
     uint32_t owner_context = 0;
     uint32_t region_off = (uint32_t)msg->arg1;
     uint32_t region_size = (uint32_t)msg->arg2;
     pm_lent_region_t region;
-    wasmos_module_meta_file_desc_t req;
-    char path[SPAWN_WATCH_PATH_MAX + 1];
+    pm_path_query_head_t head;
     pm_path_job_t* job = 0;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK ||
@@ -2821,38 +2837,77 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
                            &region) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    if (region_size < sizeof(req)) {
+    if (region_size < desc_size) {
         pm_lent_region_unpin(&region);
-        return WASMOS_ERR_PROC_PM_META_BAD_DESC;
+        return bad_desc;
     }
-    __builtin_memcpy(&req, region.ptr, sizeof(req));
-    if (req.version != MODULE_META_FILE_DESC_VERSION || req.path_len == 0u ||
-        req.path_len > SPAWN_WATCH_PATH_MAX || req.path_off < sizeof(req) ||
-        (uint64_t)req.path_off + req.path_len > (uint64_t)region_size) {
+    __builtin_memcpy(&head, region.ptr, sizeof(head));
+    if (head.version != version || head.path_len == 0u || head.path_len > SPAWN_WATCH_PATH_MAX ||
+        head.path_off < desc_size ||
+        (uint64_t)head.path_off + head.path_len > (uint64_t)region_size) {
         pm_lent_region_unpin(&region);
-        return WASMOS_ERR_PROC_PM_META_BAD_DESC;
+        return bad_desc;
     }
-    __builtin_memcpy(path, region.ptr + req.path_off, req.path_len);
-    pm_lent_region_unpin(&region);
-    path[req.path_len] = '\0';
     if (g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_PM_FS_UNAVAILABLE;
     }
     job = pm_path_job_new();
     if (!job) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_PM_NO_PM_FSBUF;
     }
-    job->kind = PM_PATH_JOB_META_FILE;
+    job->kind = kind;
     job->msg = *msg;
     job->owner_context = owner_context;
-    job->meta = req;
-    memcpy(job->path, path, req.path_len + 1u);
-    job->path_len = req.path_len;
+    if (kind == PM_PATH_JOB_META_FILE) {
+        __builtin_memcpy(&job->meta, region.ptr, sizeof(job->meta));
+    } else {
+        __builtin_memcpy(&job->verify, region.ptr, sizeof(job->verify));
+    }
+    __builtin_memcpy(job->path, region.ptr + head.path_off, head.path_len);
+    pm_lent_region_unpin(&region);
+    job->path[head.path_len] = '\0';
+    job->path_len = head.path_len;
     if (pm_path_job_start_read(pm_context_id, job) != 0) {
         pm_path_job_free(job);
-        return WASMOS_ERR_PROC_PM_META_LOOKUP;
+        return read_failed;
     }
     return 0;
+}
+
+/* What the package at a filesystem path declares about itself
+ * (PROC_IPC_MODULE_META_FILE): read through fs-manager as a path spawn reads
+ * it, parsed by the same package parser, and reported as the
+ * wasmos_module_meta_desc_t PROC_IPC_MODULE_META_DESC gives for a boot module.
+ * device-manager needs it to resolve the windows a driver on /boot declares,
+ * which it cannot do from the boot image. The descriptor and its path live in
+ * the caller's buffer, which the caller owns and has lent READ|WRITE. */
+int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg) {
+    return pm_path_query_start(pm_context_id,
+                               msg,
+                               PM_PATH_JOB_META_FILE,
+                               MODULE_META_FILE_DESC_VERSION,
+                               (uint32_t)sizeof(wasmos_module_meta_file_desc_t),
+                               WASMOS_ERR_PROC_PM_META_BAD_DESC,
+                               WASMOS_ERR_PROC_PM_META_LOOKUP);
+}
+
+/* How far the kernel trusts the package at a filesystem path
+ * (PROC_IPC_APP_VERIFY): read through fs-manager as a path spawn reads it and
+ * judged by wasmos_app_trust, the check every start makes, without starting or
+ * logging anything. Any process may ask about any path: the answer is what a
+ * spawn of that path would decide, which the caller could learn by spawning it.
+ * The descriptor and its path live in the caller's buffer, which the caller
+ * owns and has lent READ|WRITE. */
+int pm_handle_app_verify(uint32_t pm_context_id, const ipc_message_t* msg) {
+    return pm_path_query_start(pm_context_id,
+                               msg,
+                               PM_PATH_JOB_APP_VERIFY,
+                               APP_VERIFY_DESC_VERSION,
+                               (uint32_t)sizeof(wasmos_app_verify_desc_t),
+                               WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC,
+                               WASMOS_ERR_PROC_PM_VERIFY_READ);
 }
 
 /* An asset of a running process's package (PROC_IPC_APP_ASSET), copied into
@@ -3010,6 +3065,57 @@ static int pm_module_meta_file_complete(uint32_t pm_context_id, pm_path_job_t* j
                : WASMOS_ERR_PROC_PM_REPLY_SEND;
 }
 
+/* Completes a PROC_IPC_APP_VERIFY once the package is in job->data: judges it
+ * with wasmos_app_trust, writes the reply fields into the caller's region,
+ * looked up again because the caller may have released it while the package
+ * was read, and replies with the trust level. */
+static int pm_app_verify_complete(uint32_t pm_context_id, pm_path_job_t* job) {
+    wasmos_app_desc_t desc;
+    ipc_message_t resp;
+    pm_lent_region_t region;
+
+    if (wasmos_app_parse(job->data, job->size, &desc) != 0) {
+        return WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE;
+    }
+    job->verify.trust = wasmos_app_trust(&desc);
+    job->verify.size = job->size;
+    __builtin_memset(job->verify.key_id, 0, sizeof(job->verify.key_id));
+    if (desc.signature != 0) {
+        __builtin_memcpy(job->verify.key_id, desc.signature_key_id, sizeof(job->verify.key_id));
+    }
+    if ((uint32_t)job->msg.arg2 < sizeof(job->verify) ||
+        pm_lent_region_pin(pm_context_id,
+                           job->owner_context,
+                           (uint32_t)job->msg.arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           (uint32_t)job->msg.arg1,
+                           (uint32_t)job->msg.arg2,
+                           &region) != WASMOS_ERR_NONE) {
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
+    __builtin_memcpy(region.ptr, &job->verify, sizeof(job->verify));
+    pm_lent_region_unpin(&region);
+
+    resp.type = PROC_IPC_RESP;
+    resp.source = g_pm.proc_endpoint;
+    resp.destination = job->msg.source;
+    resp.request_id = job->msg.request_id;
+    resp.arg0 = (int32_t)job->verify.trust;
+    resp.arg1 = 0;
+    resp.arg2 = 0;
+    resp.arg3 = 0;
+    return ipc_send_from(pm_context_id, job->msg.source, &resp) == IPC_OK
+               ? 0
+               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+}
+
+/* 1 for a job that answers a question about a package (META_FILE,
+ * APP_VERIFY) rather than spawning it: any live process may ask, and the
+ * package is never classified as an executable format. */
+static int pm_path_job_is_query(const pm_path_job_t* job) {
+    return job->kind == PM_PATH_JOB_META_FILE || job->kind == PM_PATH_JOB_APP_VERIFY;
+}
+
 /* The code a failed path resolution answers with: what each request reported
  * when it resolved its path synchronously. PROC_IPC_SPAWN_PATH_SYNC reports
  * every resolution failure as PATH_RESOLVE; META_FILE as META_LOOKUP. */
@@ -3019,6 +3125,9 @@ static int pm_path_job_resolve_code(const pm_path_job_t* job, int code) {
     }
     if (job->kind == PM_PATH_JOB_META_FILE) {
         return WASMOS_ERR_PROC_PM_META_LOOKUP;
+    }
+    if (job->kind == PM_PATH_JOB_APP_VERIFY) {
+        return WASMOS_ERR_PROC_PM_VERIFY_READ;
     }
     return code;
 }
@@ -3079,7 +3188,7 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
     process_t* caller = process_find_by_context(job->owner_context);
     if (!caller || caller->state == PROCESS_STATE_ZOMBIE ||
         __atomic_load_n(&caller->exiting, __ATOMIC_ACQUIRE) != 0u ||
-        (job->kind != PM_PATH_JOB_META_FILE && caller->pid != job->parent_pid)) {
+        (!pm_path_job_is_query(job) && caller->pid != job->parent_pid)) {
         if (job->kind == PM_PATH_JOB_SPAWN_WATCHED) {
             ipc_owed_cancel(job->on_ready);
             ipc_owed_cancel(job->on_exit);
@@ -3097,7 +3206,7 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
                                                                 : WASMOS_ERR_PROC_SPAWN_FS_READ));
         return;
     }
-    if (job->kind != PM_PATH_JOB_META_FILE) {
+    if (!pm_path_job_is_query(job)) {
         if (wasmos_exec_format_classify(job->path, job->data, job->size, &match) != 0) {
             pm_path_job_fail(pm_context_id,
                              job,
@@ -3133,6 +3242,9 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
         break;
     case PM_PATH_JOB_META_FILE:
         rc = pm_module_meta_file_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_APP_VERIFY:
+        rc = pm_app_verify_complete(pm_context_id, job);
         break;
     default:
         rc = WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;

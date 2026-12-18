@@ -312,6 +312,32 @@ const PROC_STATUS_READY int32 = 3
 // Current wasmos_module_meta_file_desc_t layout.
 const MODULE_META_FILE_DESC_VERSION int32 = 1
 
+// app_trust
+// How far the kernel trusts a package, as wasmos_app_trust decides it on
+// every start and PROC_IPC_APP_VERIFY reports it in the trust field of
+// wasmos_app_verify_desc_t. What each level earns is the capability
+// policy's business (docs/architecture/10-capability-and-policy.md,
+// "Signed Packages").
+// No signature: bytecode only, ipc.basic only.
+const APP_TRUST_UNSIGNED int32 = 0
+// Signed with the build's system key.
+const APP_TRUST_SYSTEM int32 = 1
+// Signed with another trusted key: the build's app key, or one the keyring registered.
+const APP_TRUST_PUBLISHER int32 = 2
+// Signed, but verified by no trusted key (an unknown publisher, or an altered package): refused.
+const APP_TRUST_INVALID int32 = 3
+// INVALID, but its digest is on the allowlist: started anyway, no more trusted than UNSIGNED.
+const APP_TRUST_ALLOWED int32 = 4
+
+// app_verify_desc
+// Version of wasmos_app_verify_desc_t, the request and reply record of
+// PROC_IPC_APP_VERIFY, declared in src/drivers/include/wasmos_driver_abi.h;
+// the path follows it in the caller's buffer at the offset it names.
+//
+// A reader MUST reject a descriptor whose version it does not know.
+// Current wasmos_app_verify_desc_t layout.
+const APP_VERIFY_DESC_VERSION int32 = 1
+
 // spawn_watch_desc
 // Version and size ceilings of wasmos_spawn_watch_desc_t, the request and
 // reply record of PROC_IPC_SPAWN_WATCHED. The struct is declared in

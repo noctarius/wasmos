@@ -543,6 +543,7 @@ The process manager (PM) runs as a kernel-native C++ service.
 | `PROC_IPC_CHILD_EXITED`         | `0x215` | notification | Watched child ended (kernel)          |
 | `PROC_IPC_MODULE_META_FILE`     | `0x216` | request      | Describe the driver package at a path |
 | `PROC_IPC_APP_ASSET`            | `0x217` | request      | An asset of a running process's package |
+| `PROC_IPC_APP_VERIFY`           | `0x218` | request      | How far the kernel trusts the package at a path |
 | `PROC_IPC_NOTIFY_READY`         | `0x20C` | notification | Child signals it is ready             |
 | `PROC_IPC_DMA_MAP_BORROW_REQ`   | `0x230` | request      | Map a borrow handle for DMA           |
 | `PROC_IPC_DMA_SYNC_BORROW_REQ`  | `0x231` | request      | Sync a mapped borrow handle           |
@@ -574,7 +575,8 @@ sends an IPC to PM's `proc` endpoint.
 
 Every request that names a package by path -- `PROC_IPC_SPAWN_PATH`,
 `PROC_IPC_SPAWN_PATH_SYNC`, `PROC_IPC_SPAWN_WATCHED` without
-`SPAWN_WATCH_FLAG_MODULE`, and `PROC_IPC_MODULE_META_FILE` -- is answered from a
+`SPAWN_WATCH_FLAG_MODULE`, `PROC_IPC_MODULE_META_FILE` and `PROC_IPC_APP_VERIFY`
+-- is answered from a
 path job (`pm_path_job_t`, `process_manager_internal.h`). The handler validates
 the request, records what its answer needs and starts the read, then returns to
 the run loop without replying; the PM serves other requests while the package
@@ -733,6 +735,30 @@ without guessing which package it came from (doc 13, "App Manifest").
   process may ask about any process.
 
 The workbench names its Windows menu's groups this way (doc 20, "Workbench").
+
+#### Package Trust Query
+
+`PROC_IPC_APP_VERIFY` answers how far the kernel trusts the package at a path
+(`APP_TRUST_*`, `abi/constants.yaml`), so a package can be shown as verified,
+unverified or altered before anyone starts it (doc 10, "Signed Packages").
+
+- **The check is a start's.** The package is read by a path job (Deferred Path
+  Reads) and judged by `wasmos_app_trust`, the call every start's admission
+  makes, so the answer is what a spawn of the same bytes would decide.
+  Nothing is started, and the refusal a start logs for an altered package is
+  not logged.
+- **It holds for the bytes read.** The kernel verifies again on every start;
+  the answer is fit for showing a package, never for admitting one.
+- **The reply** fills the descriptor's trust level, the package's size and
+  the key id its signature record names (zero for an unsigned package; for
+  `INVALID` and `ALLOWED` a key that did not verify it), and `arg0` is the
+  trust level. The request is a `wasmos_app_verify_desc_t` with the path in
+  the same region, which the caller owns and lends READ|WRITE, held to the
+  same rules as `PROC_IPC_MODULE_META_FILE`'s; libsys `wasmos/app_verify.h`
+  builds and reads it. A path the PM cannot read is `VERIFY_READ`, a file
+  that does not parse as a package `VERIFY_NOT_PACKAGE`. The path is read
+  with the PM's working directory, the root, so it must be absolute.
+- **Anyone may ask.** Any process could learn the same by spawning the path.
 
 #### Service Registry
 

@@ -36,7 +36,8 @@
  *     wrong, by hand, and prints "[test] open_probe badverify <case>
  *     status=<code name>". The cases: version, nopath (path_len 0), longpath
  *     (path_len past SPAWN_WATCH_PATH_MAX), pathinside (path_off inside the
- *     descriptor), pathpast (a path past the region), notlent, readonly.
+ *     descriptor), pathpast (a path past the region), small (a region
+ *     smaller than the descriptor), notlent, readonly.
  *
  * It holds ipc.basic only. Nothing blocks: the workbench is found by a
  * service watch, and each request is an intent on one event loop. */
@@ -464,13 +465,15 @@ static int ask_bad_verify(int32_t proc_endpoint, int32_t endpoint, const char* w
         d.path_off = 4u;
     else if (strcmp(which, "pathpast") == 0)
         region_size = (int32_t)(sizeof(d) + 4u);
+    else if (strcmp(which, "small") == 0)
+        region_size = (int32_t)(sizeof(d) - 4u);
     else if (strcmp(which, "notlent") == 0)
         grant = 0u;
     else if (strcmp(which, "readonly") == 0)
         grant = WASMOS_BUFFER_GRANT_READ;
     else {
         printf("usage: open_probe badverify version|nopath|longpath|pathinside|pathpast|"
-               "notlent|readonly\n");
+               "small|notlent|readonly\n");
         return 2;
     }
     g_bad_case = which;
@@ -515,7 +518,8 @@ int main(int argc, char** argv) {
         return ask_bad_verify(proc_endpoint, endpoint, argv[2]);
     if (argc != 3 || strcmp(argv[1], "openers") != 0 || argv[2][0] != '/' || proc_endpoint <= 0 ||
         endpoint < 0) {
-        printf("usage: open_probe openers|write /path | asset <process> <asset> <room>\n");
+        printf("usage: open_probe openers|write /path | asset <process> <asset> <room> | "
+               "badasset <case> | verify /path | badverify <case>\n");
         return 2;
     }
     g_document = argv[2];

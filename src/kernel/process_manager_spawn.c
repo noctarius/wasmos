@@ -1434,15 +1434,21 @@ static void pm_path_job_finish_read(uint32_t pm_context_id, pm_path_job_t* job, 
     pm_path_job_read_done(pm_context_id, job, status);
 }
 
+/* The request a path job serves, as its log lines name it. */
+static const char* pm_path_job_label(const pm_path_job_t* job) {
+    if (job->kind == PM_PATH_JOB_META_FILE) {
+        return "module_meta_file";
+    }
+    if (job->kind == PM_PATH_JOB_APP_VERIFY) {
+        return "app_verify";
+    }
+    return "spawn_path";
+}
+
 /* Logs why a read stopped: the caller's reply carries only a packed code, and a
  * spawn that cannot be read is otherwise anonymous. */
 static void pm_path_job_log_failure(const pm_path_job_t* job, const char* why, int32_t code) {
-    klog_printf("[pm] %s fs read failed: %s (%s",
-                job->kind == PM_PATH_JOB_META_FILE    ? "module_meta_file"
-                : job->kind == PM_PATH_JOB_APP_VERIFY ? "app_verify"
-                                                      : "spawn_path",
-                job->path,
-                why);
+    klog_printf("[pm] %s fs read failed: %s (%s", pm_path_job_label(job), job->path, why);
     if (code < 0) {
         klog_printf(": %s", wasmos_strerror((wasmos_error_code_t)code));
     }
@@ -1493,10 +1499,10 @@ static void pm_path_job_on_reply(uint32_t pm_context_id, pm_path_job_t* job,
         uint64_t pages = ((uint64_t)(uint32_t)result + 4095u) / 4096u;
         uint64_t phys = pfa_alloc_pages(pages);
         if (phys == 0u) {
-            klog_printf(
-                "[pm] spawn_path fs read failed: %s (%u bytes: no memory for the package)\n",
-                job->path,
-                (unsigned)result);
+            klog_printf("[pm] %s fs read failed: %s (%u bytes: no memory for the package)\n",
+                        pm_path_job_label(job),
+                        job->path,
+                        (unsigned)result);
             pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_ALLOC);
             return;
         }
@@ -1583,7 +1589,8 @@ void pm_path_jobs_step(uint32_t pm_context_id) {
     for (job = (pm_path_job_t*)list_first(&g_pm.path_jobs, &it); job;
          job = (pm_path_job_t*)list_next(&it)) {
         if (job->in_use && job->step != PM_PATH_READ_IDLE && now >= job->deadline) {
-            klog_printf("[pm] spawn_path fs read failed: %s (the filesystem never answered)\n",
+            klog_printf("[pm] %s fs read failed: %s (the filesystem never answered)\n",
+                        pm_path_job_label(job),
                         job->path);
             /* An OPEN that answers later still opens a descriptor for the PM. */
             if (job->step == PM_PATH_READ_OPEN) {
@@ -2806,14 +2813,26 @@ typedef struct __attribute__((packed)) {
     uint32_t reserved0;
 } pm_path_query_head_t;
 
+_Static_assert(__builtin_offsetof(wasmos_module_meta_file_desc_t, version) == 0u &&
+                   __builtin_offsetof(wasmos_module_meta_file_desc_t, path_off) == 4u &&
+                   __builtin_offsetof(wasmos_module_meta_file_desc_t, path_len) == 8u &&
+                   __builtin_offsetof(wasmos_module_meta_file_desc_t, reserved0) == 12u,
+               "wasmos_module_meta_file_desc_t starts with pm_path_query_head_t");
+_Static_assert(__builtin_offsetof(wasmos_app_verify_desc_t, version) == 0u &&
+                   __builtin_offsetof(wasmos_app_verify_desc_t, path_off) == 4u &&
+                   __builtin_offsetof(wasmos_app_verify_desc_t, path_len) == 8u &&
+                   __builtin_offsetof(wasmos_app_verify_desc_t, reserved0) == 12u,
+               "wasmos_app_verify_desc_t starts with pm_path_query_head_t");
+
 /* Starts a path query: a request whose answer is about the package at a path
  * (META_FILE, APP_VERIFY), read through fs-manager as a path spawn reads it.
  * Its descriptor of `desc_size` bytes, starting with a pm_path_query_head_t of
  * version `version`, and its path live in the caller's region, which the
- * caller owns and has lent READ|WRITE; the descriptor is copied into `desc_out`
- * (inside the job) once validated. Returns 0 once the read is under way, or the
- * code to refuse the request with: `bad_desc` for a descriptor of another
- * version or a path that is empty, too long or outside the region. */
+ * caller owns and has lent READ|WRITE. The descriptor is copied out once,
+ * validated, and that copy is what the job keeps (job->meta or job->verify,
+ * by `kind`), so the client cannot change it after the check. Returns 0 once the read is under way,
+ * or the code to refuse the request with: `bad_desc` for a descriptor of another version or a path
+ * that is empty, too long or outside the region. */
 static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg, uint8_t kind,
                                uint32_t version, uint32_t desc_size, int bad_desc,
                                int read_failed) {
@@ -2821,7 +2840,11 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
     uint32_t region_off = (uint32_t)msg->arg1;
     uint32_t region_size = (uint32_t)msg->arg2;
     pm_lent_region_t region;
-    pm_path_query_head_t head;
+    union {
+        pm_path_query_head_t head;
+        wasmos_module_meta_file_desc_t meta;
+        wasmos_app_verify_desc_t verify;
+    } req;
     pm_path_job_t* job = 0;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK ||
@@ -2837,11 +2860,12 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
                            &region) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    if (region_size < desc_size) {
+    if (desc_size > sizeof(req) || region_size < desc_size) {
         pm_lent_region_unpin(&region);
         return bad_desc;
     }
-    __builtin_memcpy(&head, region.ptr, sizeof(head));
+    __builtin_memcpy(&req, region.ptr, desc_size);
+    const pm_path_query_head_t head = req.head;
     if (head.version != version || head.path_len == 0u || head.path_len > SPAWN_WATCH_PATH_MAX ||
         head.path_off < desc_size ||
         (uint64_t)head.path_off + head.path_len > (uint64_t)region_size) {
@@ -2861,9 +2885,9 @@ static int pm_path_query_start(uint32_t pm_context_id, const ipc_message_t* msg,
     job->msg = *msg;
     job->owner_context = owner_context;
     if (kind == PM_PATH_JOB_META_FILE) {
-        __builtin_memcpy(&job->meta, region.ptr, sizeof(job->meta));
+        job->meta = req.meta;
     } else {
-        __builtin_memcpy(&job->verify, region.ptr, sizeof(job->verify));
+        job->verify = req.verify;
     }
     __builtin_memcpy(job->path, region.ptr + head.path_off, head.path_len);
     pm_lent_region_unpin(&region);
@@ -2895,11 +2919,11 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
 
 /* How far the kernel trusts the package at a filesystem path
  * (PROC_IPC_APP_VERIFY): read through fs-manager as a path spawn reads it and
- * judged by wasmos_app_trust, the check every start makes, without starting or
- * logging anything. Any process may ask about any path: the answer is what a
- * spawn of that path would decide, which the caller could learn by spawning it.
- * The descriptor and its path live in the caller's buffer, which the caller
- * owns and has lent READ|WRITE. */
+ * judged by wasmos_app_trust, the check every start makes, without starting it
+ * or logging the refusal a start of an altered package logs. Any process may ask about any path:
+ * the answer is what a spawn of that path would decide, which the caller could learn by spawning
+ * it. The descriptor and its path live in the caller's buffer, which the caller owns and has lent
+ * READ|WRITE. */
 int pm_handle_app_verify(uint32_t pm_context_id, const ipc_message_t* msg) {
     return pm_path_query_start(pm_context_id,
                                msg,
@@ -3080,7 +3104,7 @@ static int pm_app_verify_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     job->verify.trust = wasmos_app_trust(&desc);
     job->verify.size = job->size;
     __builtin_memset(job->verify.key_id, 0, sizeof(job->verify.key_id));
-    if (desc.signature != 0) {
+    if (job->verify.trust != WASMOS_APP_TRUST_UNSIGNED) {
         __builtin_memcpy(job->verify.key_id, desc.signature_key_id, sizeof(job->verify.key_id));
     }
     if ((uint32_t)job->msg.arg2 < sizeof(job->verify) ||

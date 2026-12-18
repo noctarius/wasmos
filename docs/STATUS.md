@@ -1081,7 +1081,7 @@ linked feature documents for rationale and rollout plans.
   (#615).
 - Package trust ahead of a start (#530, first part): `PROC_IPC_APP_VERIFY`
   (0x218) has the process manager read the package at a path and judge it
-  with `wasmos_app_trust`, without starting or logging anything; the reply
+  with `wasmos_app_trust`, without starting it or logging a start's refusal; the reply
   carries the trust level (`APP_TRUST_*`, now in `abi/constants.yaml`), the
   size and the key id the signature names. libsys `wasmos/app_verify.h`.
   Tests: `tests/test_app_verify.py` (system, publisher, unsigned, altered,

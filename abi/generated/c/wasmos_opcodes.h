@@ -193,7 +193,8 @@ enum {
      * lies in the same region at the offset the descriptor names. The
      * process manager reads the package through fs-manager, as it does for
      * a path spawn, and fills the descriptor's trust level (APP_TRUST_*),
-     * size and signer key id. Nothing is started or logged. The answer
+     * size and signer key id. Nothing is started, and the refusal a
+     * start of an altered package logs is not logged. The answer
      * holds for the bytes read; the kernel verifies again on every start.
      * Answered once the read completes, so a caller must treat it as a
      * deferred reply.

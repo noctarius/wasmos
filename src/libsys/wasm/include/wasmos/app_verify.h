@@ -74,14 +74,14 @@ static inline void wasmos_app_verify_args(const wasmos_app_verify_t* r, int32_t*
  * reply fields of the descriptor in `out` (trust, size, key_id) and
  * WASMOS_ERR_NONE. Otherwise the reply's code (WASMOS_ERR_PROC_PM_*), or
  * WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY for an answer that is neither
- * PROC_IPC_RESP nor PROC_IPC_ERROR, or whose trust level disagrees with the
- * descriptor's. */
+ * PROC_IPC_RESP nor PROC_IPC_ERROR, an error that carries no error code, or a
+ * success whose trust level disagrees with the descriptor's. */
 static inline int32_t wasmos_app_verify_result(const wasmos_app_verify_t* r,
                                                const wasmos_ipc_message_t* reply,
                                                wasmos_app_verify_desc_t* out) {
     memset(out, 0, sizeof(*out));
     if (reply->type == PROC_IPC_ERROR)
-        return reply->arg1;
+        return reply->arg1 < 0 ? reply->arg1 : WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY;
     if (reply->type != PROC_IPC_RESP)
         return WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY;
     if (wasmos_xfer_buffer_read(r->bid, out, (int32_t)sizeof(*out), 0) != 0)

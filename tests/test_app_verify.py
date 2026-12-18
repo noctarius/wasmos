@@ -128,7 +128,11 @@ class AppVerifyTest(unittest.TestCase):
         # The signature still names the system key; it no longer verifies.
         self.assertEqual((status, trust), ("none", "invalid"))
         self.assertEqual(key, self.keys["system.pem"])
-        # Asking is not starting: the refusal a start logs is not made.
+        # Asking is not starting: the refusal a start logs is not made. The
+        # kernel log is read once a later answer has arrived, so a refusal
+        # logged by the first request would be there by then.
+        self.verify("/boot/apps/priv_unsigned.wap")
+        self.session._pump(0.5)
         self.assertNotIn(
             "refused, signed but verified by no trusted key: priv-probe",
             self.session.syslog_tail(1 << 20),
@@ -160,6 +164,7 @@ class AppVerifyTest(unittest.TestCase):
             "longpath": "proc_pm.VERIFY_BAD_DESC",
             "pathinside": "proc_pm.VERIFY_BAD_DESC",
             "pathpast": "proc_pm.VERIFY_BAD_DESC",
+            "small": "proc_pm.VERIFY_BAD_DESC",
             "notlent": "proc_pm.CALLER_FSBUF",
             "readonly": "proc_pm.CALLER_FSBUF",
         }

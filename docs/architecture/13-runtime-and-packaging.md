@@ -372,7 +372,9 @@ using it links `-ltinycbor`, which the SDK ships with `cbor.h`. Failures are
 codes of the `package` error domain (`abi/errors.yaml`).
 
 The kernel and the process manager never decode a manifest: the process
-manager runs in ring 0, and a manifest may come from an unsigned package.
+manager runs in ring 0, and a manifest may come from an unsigned package. It
+hands a running process's assets on verbatim (`PROC_IPC_APP_ASSET`, doc 09,
+"Package Assets"), and the reader decodes them.
 
 #### Dependency Records
 

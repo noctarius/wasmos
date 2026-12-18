@@ -194,6 +194,7 @@
         "test_workbench_apps.py",
         "test_workbench_launch_confirm.py",
         "test_workbench_open.py",
+        "test_app_assets.py",
         "test_surface_attach.py",
         "test_window_parent.py",
         "test_system_modal.py",

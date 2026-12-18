@@ -478,6 +478,10 @@ pm_wait_state_t* pm_wait_slot_acquire(void);
  * index, with the corresponding WASMOS_ERR_PROC_PM_META_* code. */
 int pm_handle_module_meta_desc(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg);
+/* PROC_IPC_APP_ASSET: copy an asset of a running process's package into the
+ * caller's region (wasmos_app_asset_desc_t), verbatim. Replies itself on
+ * success; returns 0, or a WASMOS_ERR_PROC_PM_* code for the caller to send. */
+int pm_handle_app_asset(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg);
 
 #endif

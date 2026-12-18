@@ -360,6 +360,29 @@ static int asset_table_valid(const uint8_t* table, uint32_t size, uint32_t count
     return off == size ? 0 : -1;
 }
 
+int wasmos_app_asset_find(const wasmos_app_desc_t* desc, const char* name, uint32_t name_len,
+                          wasmos_app_asset_view_t* out) {
+    uint32_t off = 0;
+    if (!desc || !name || !out || name_len == 0u || name_len > WASMOS_APP_ASSET_NAME_MAX ||
+        !desc->assets) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < desc->asset_count; ++i) {
+        wasmos_app_asset_record_t rec;
+        memcpy(&rec, desc->assets + off, sizeof(rec));
+        const uint8_t* rec_name = desc->assets + off + sizeof(rec);
+        const uint8_t* data = rec_name + rec.name_len;
+        if (rec.name_len == name_len && memcmp(rec_name, name, name_len) == 0) {
+            out->format = rec.format;
+            out->data = data;
+            out->size = rec.size;
+            return 0;
+        }
+        off += (uint32_t)sizeof(rec) + rec.name_len + rec.size;
+    }
+    return -1;
+}
+
 /* A dependency record's fixed fields: a known strength and kind, and a name that
  * is non-empty and within the registry limit for its kind. Returns 0 or -1. */
 static int dep_record_valid(const wasmos_app_dep_record_t* dep) {

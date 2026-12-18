@@ -142,6 +142,22 @@ const PROC_IPC_CHILD_EXITED int32 = 0x215
 // _CALLER_FSBUF, _FS_UNAVAILABLE, _NO_PM_FSBUF, _META_LOOKUP (the file
 // could not be read or is not a package) or _META_NOT_DRIVER.
 const PROC_IPC_MODULE_META_FILE int32 = 0x216
+// The raw bytes of an asset of a running process's package (its
+// app.manifest, or the icon the manifest names), for showing a process
+// by its app's name and icon. The request is a wasmos_app_asset_desc_t
+// in a transfer buffer the caller owns and has lent READ|WRITE to the
+// process manager: arg0=buffer_id arg1=offset arg2=size of the region;
+// the asset name and the data area lie in the same region at the
+// offsets the descriptor names. The process manager copies the asset
+// verbatim and never decodes it: it runs in ring 0, and the package may
+// be unsigned. Any process may ask about any process.
+// On success: PROC_IPC_RESP, arg0=bytes copied (the asset's size), with
+// the descriptor's format and size filled.
+// On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_PM_ASSET_BAD_DESC,
+// _ASSET_NO_PACKAGE, _ASSET_NOT_FOUND, _ASSET_TOO_LARGE (the
+// descriptor's size says how large the asset is), _CALLER_FSBUF or
+// _BAD_ENDPOINT.
+const PROC_IPC_APP_ASSET int32 = 0x217
 const PROC_IPC_RESP int32 = 0x280
 const PROC_IPC_ERROR int32 = 0x2FF
 

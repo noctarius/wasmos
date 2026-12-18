@@ -1069,6 +1069,16 @@ linked feature documents for rationale and rollout plans.
   `tests/test_desktop.py` e (pointer: right click, Open with, launch_probe),
   the context-menu cases of `tests/unit/test_libui_window.c`. The desktop's
   own context menu (#591) is still to come.
+- Package assets of running processes (#529): `PROC_IPC_APP_ASSET` (0x217)
+  copies an asset of a running process's package -- its `app.manifest`, or the
+  icon the manifest names -- verbatim into a buffer the caller owns. The
+  process manager answers from the package each slot keeps until the reap,
+  under its apps lock, and never decodes it. libsys `wasmos/app_asset.h`
+  builds and reads the request. The workbench's Windows menu names each group
+  by its app's display name, with its icon. Tests: `tests/test_app_assets.py`
+  (`open_probe asset`, the calculator, the explorer as "File Explorer"),
+  `test_wasmos_app_assets` (lookup). `ps` and `lsipc` still show process names
+  (#615).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

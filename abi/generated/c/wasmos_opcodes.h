@@ -167,6 +167,23 @@ enum {
      * could not be read or is not a package) or _META_NOT_DRIVER.
      */
     PROC_IPC_MODULE_META_FILE = 0x216,
+    /* The raw bytes of an asset of a running process's package (its
+     * app.manifest, or the icon the manifest names), for showing a process
+     * by its app's name and icon. The request is a wasmos_app_asset_desc_t
+     * in a transfer buffer the caller owns and has lent READ|WRITE to the
+     * process manager: arg0=buffer_id arg1=offset arg2=size of the region;
+     * the asset name and the data area lie in the same region at the
+     * offsets the descriptor names. The process manager copies the asset
+     * verbatim and never decodes it: it runs in ring 0, and the package may
+     * be unsigned. Any process may ask about any process.
+     * On success: PROC_IPC_RESP, arg0=bytes copied (the asset's size), with
+     * the descriptor's format and size filled.
+     * On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_PM_ASSET_BAD_DESC,
+     * _ASSET_NO_PACKAGE, _ASSET_NOT_FOUND, _ASSET_TOO_LARGE (the
+     * descriptor's size says how large the asset is), _CALLER_FSBUF or
+     * _BAD_ENDPOINT.
+     */
+    PROC_IPC_APP_ASSET = 0x217,
     PROC_IPC_RESP = 0x280,
     PROC_IPC_ERROR = 0x2FF,
 };
@@ -1946,6 +1963,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x214: return "PROC_IPC_CHILD_READY";
         case 0x215: return "PROC_IPC_CHILD_EXITED";
         case 0x216: return "PROC_IPC_MODULE_META_FILE";
+        case 0x217: return "PROC_IPC_APP_ASSET";
         case 0x280: return "PROC_IPC_RESP";
         case 0x2FF: return "PROC_IPC_ERROR";
         default: return "UNKNOWN";

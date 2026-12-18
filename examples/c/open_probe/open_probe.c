@@ -11,15 +11,25 @@
  *     status=<packed code>" when nothing starts (none, when no app opens it).
  *   open_probe write /path/to/file
  *     creates the file with a line of text: "[test] open_probe wrote <path>".
+ *   open_probe asset <process name> <asset name> <room>
+ *     asks the process manager for the asset of the first live process of
+ *     that name (PROC_IPC_APP_ASSET, #529) with room for <room> bytes, and
+ *     prints "[test] open_probe asset <asset name> status=<code name>
+ *     format=<format> size=<size>" (status "none" for success), then, when
+ *     bytes came, "[test] open_probe asset text=<the first 160 bytes, each
+ *     one outside printable ASCII as '.'>". A process of no such name is
+ *     asked about as pid 0x7fffffff.
  *
  * It holds ipc.basic only. Nothing blocks: the workbench is found by a
  * service watch, and each request is an intent on one event loop. */
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "wasmos/api.h"
+#include "wasmos/app_asset.h"
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
@@ -185,14 +195,99 @@ static int write_file(const char* path) {
     return 0;
 }
 
+static wasmos_app_asset_t g_asset;
+static const char* g_asset_name;
+
+static void on_asset(void* user, const wasmos_ipc_message_t* msg) {
+    static char bytes[4097];
+    uint32_t format = 0;
+    uint32_t size = 0;
+    (void)user;
+    const int32_t rc = wasmos_app_asset_result(&g_asset, msg, &format, &size, bytes);
+    wasmos_app_asset_release(&g_asset);
+    printf("[test] open_probe asset %s status=%s format=%u size=%u\n",
+           g_asset_name,
+           rc == WASMOS_ERR_NONE ? "none" : wasmos_error_code_name((wasmos_error_code_t)rc),
+           (unsigned)format,
+           (unsigned)size);
+    if (rc == WASMOS_ERR_NONE && size > 0u) {
+        const uint32_t shown = size < 160u ? size : 160u;
+        for (uint32_t i = 0; i < shown; ++i)
+            if (bytes[i] < 0x20 || bytes[i] > 0x7e)
+                bytes[i] = '.';
+        bytes[shown] = '\0';
+        printf("[test] open_probe asset text=%s\n", bytes);
+    }
+    g_exit = rc == WASMOS_ERR_NONE ? 0 : 1;
+}
+
+/* The pid of the first live process named `name`, or 0x7fffffff for none. */
+static uint32_t pid_of(const char* name) {
+    for (int32_t index = 0;; ++index) {
+        char found[64];
+        uint32_t parent = 0;
+        const int32_t pid = wasmos_proc_info_ex(
+            index, (int32_t)(uintptr_t)found, (int32_t)sizeof(found), (int32_t)(uintptr_t)&parent);
+        if (pid < 0)
+            return 0x7fffffffu;
+        found[sizeof(found) - 1] = '\0';
+        if (strcmp(found, name) == 0)
+            return (uint32_t)pid;
+    }
+}
+
+/* Ask the process manager for asset `name` of process `process`. */
+static int ask_asset(int32_t proc_endpoint, int32_t endpoint, const char* process, const char* name,
+                     const char* room) {
+    int32_t a0, a1, a2;
+    char* end = NULL;
+    const long cap = strtol(room, &end, 10);
+    if (!end || *end != '\0' || end == room || cap < 0 || cap > 4096) {
+        printf("usage: open_probe asset <process> <asset> <room up to 4096>\n");
+        return 2;
+    }
+    g_asset_name = name;
+    wasmos_sys_event_loop_init(&g_loop, endpoint, 0x6000);
+    int32_t rc =
+        wasmos_app_asset_prepare(&g_asset, proc_endpoint, pid_of(process), name, (uint32_t)cap);
+    if (rc == WASMOS_ERR_NONE) {
+        wasmos_app_asset_args(&g_asset, &a0, &a1, &a2);
+        if (wasmos_sys_intent_send(&g_loop,
+                                   proc_endpoint,
+                                   endpoint,
+                                   PROC_IPC_APP_ASSET,
+                                   a0,
+                                   a1,
+                                   a2,
+                                   0,
+                                   on_asset,
+                                   NULL,
+                                   NULL) != 0) {
+            wasmos_app_asset_release(&g_asset);
+            rc = WASMOS_ERR_PROC_PM_REPLY_SEND;
+        }
+    }
+    if (rc != WASMOS_ERR_NONE) {
+        printf("[test] open_probe asset %s status=%s format=0 size=0\n",
+               name,
+               wasmos_error_code_name((wasmos_error_code_t)rc));
+        return 1;
+    }
+    while (g_exit < 0)
+        (void)wasmos_sys_event_loop_poll(&g_loop, 8);
+    return g_exit;
+}
+
 int main(int argc, char** argv) {
     const int32_t proc_endpoint = wasmos_startup_arg(0);
     if (argc == 3 && strcmp(argv[1], "write") == 0 && argv[2][0] == '/')
         return write_file(argv[2]);
     const int32_t endpoint = wasmos_ipc_create_endpoint();
+    if (argc == 5 && strcmp(argv[1], "asset") == 0 && proc_endpoint > 0 && endpoint >= 0)
+        return ask_asset(proc_endpoint, endpoint, argv[2], argv[3], argv[4]);
     if (argc != 3 || strcmp(argv[1], "openers") != 0 || argv[2][0] != '/' || proc_endpoint <= 0 ||
         endpoint < 0) {
-        printf("usage: open_probe openers|write /path\n");
+        printf("usage: open_probe openers|write /path | asset <process> <asset> <room>\n");
         return 2;
     }
     g_document = argv[2];

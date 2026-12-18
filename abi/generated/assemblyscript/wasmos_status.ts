@@ -118,6 +118,10 @@ export const WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY: i32 = -0x00020023; // the p
 export const WASMOS_ERR_PROC_PM_KILL_NOT_CHILD: i32 = -0x00020024; // the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself
 export const WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED: i32 = -0x00020025; // the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created
 export const WASMOS_ERR_PROC_PM_META_BAD_DESC: i32 = -0x00020026; // a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names
+export const WASMOS_ERR_PROC_PM_ASSET_BAD_DESC: i32 = -0x00020027; // a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region
+export const WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE: i32 = -0x00020028; // the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package
+export const WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND: i32 = -0x00020029; // the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name
+export const WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE: i32 = -0x0002002A; // the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written
 export const WASMOS_ERR_LINMEM_NO_WINDOW: i32 = -0x00030001; // no free page-aligned window fits in linear memory
 export const WASMOS_ERR_LINMEM_MAP: i32 = -0x00030002; // paging/linear-memory mapping step failed
 export const WASMOS_ERR_LINMEM_NO_BASE: i32 = -0x00030003; // the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it
@@ -578,6 +582,10 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROC_PM_KILL_NOT_CHILD: return "the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself";
     case WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED: return "the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created";
     case WASMOS_ERR_PROC_PM_META_BAD_DESC: return "a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names";
+    case WASMOS_ERR_PROC_PM_ASSET_BAD_DESC: return "a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region";
+    case WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE: return "the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package";
+    case WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND: return "the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name";
+    case WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE: return "the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written";
     case WASMOS_ERR_LINMEM_NO_WINDOW: return "no free page-aligned window fits in linear memory";
     case WASMOS_ERR_LINMEM_MAP: return "paging/linear-memory mapping step failed";
     case WASMOS_ERR_LINMEM_NO_BASE: return "the module's linear-memory base could not be obtained, so there is nothing to place a window inside. Distinct from NO_WINDOW, which is a linear memory that exists and has no room: this is a linear memory the runtime could not hand over at all, re-fetched after a commit that may have moved it";

@@ -2798,6 +2798,95 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
     return 0;
 }
 
+/* An asset of a running process's package (PROC_IPC_APP_ASSET), copied into
+ * the caller's region verbatim: the process manager never decodes it, since it
+ * runs in ring 0 and the package may be unsigned. The package is the blob the
+ * process's slot keeps for its whole life (a boot module, or pages the process
+ * manager owns until the reap). The reap may release the slot from another CPU,
+ * so the slot is found, the blob parsed and the bytes copied under
+ * g_pm_apps_lock; an asset is at most WASMOS_APP_MAX_ASSET_BYTES, and an app
+ * manifest at most 16 KiB. */
+int pm_handle_app_asset(uint32_t pm_context_id, const ipc_message_t* msg) {
+    uint32_t owner_context = 0;
+    uint32_t buffer_size = 0;
+    const uint32_t region_off = (uint32_t)msg->arg1;
+    const uint32_t region_size = (uint32_t)msg->arg2;
+    wasmos_app_asset_desc_t req;
+    char name[WASMOS_APP_ASSET_NAME_MAX];
+    int rc = WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE;
+    uint32_t copied = 0;
+    list_iter_t it;
+
+    if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK ||
+        !process_find_by_context(owner_context)) {
+        return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
+    }
+    uint8_t* region =
+        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
+    if (!region || (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
+    region += region_off;
+    if (region_size < sizeof(req)) {
+        return WASMOS_ERR_PROC_PM_ASSET_BAD_DESC;
+    }
+    __builtin_memcpy(&req, region, sizeof(req));
+    if (req.version != WASMOS_APP_ASSET_DESC_VERSION || req.name_len == 0u ||
+        req.name_len > WASMOS_APP_ASSET_NAME_MAX ||
+        (uint64_t)req.name_off + req.name_len > (uint64_t)region_size ||
+        (uint64_t)req.data_off + req.data_cap > (uint64_t)region_size) {
+        return WASMOS_ERR_PROC_PM_ASSET_BAD_DESC;
+    }
+    __builtin_memcpy(name, region + req.name_off, req.name_len);
+
+    ksync_spinlock_lock(&g_pm_apps_lock);
+    for (pm_app_state_t* slot = (pm_app_state_t*)list_first(&g_pm.apps, &it); slot;
+         slot = (pm_app_state_t*)list_next(&it)) {
+        wasmos_app_desc_t desc;
+        wasmos_app_asset_view_t view;
+        if (!slot->in_use || slot->pid != req.pid || !slot->blob) {
+            continue;
+        }
+        if (wasmos_app_parse(slot->blob, slot->blob_size, &desc) != 0) {
+            break;
+        }
+        if (wasmos_app_asset_find(&desc, name, req.name_len, &view) != 0) {
+            rc = WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND;
+            break;
+        }
+        req.size = view.size;
+        if (view.size > req.data_cap) {
+            rc = WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE;
+            break;
+        }
+        req.format = view.format;
+        __builtin_memcpy(region + req.data_off, view.data, view.size);
+        copied = view.size;
+        rc = 0;
+        break;
+    }
+    ksync_spinlock_unlock(&g_pm_apps_lock);
+    if (rc == 0 || rc == WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE) {
+        __builtin_memcpy(region, &req, sizeof(req));
+    }
+    if (rc != 0) {
+        return rc;
+    }
+
+    ipc_message_t resp;
+    resp.type = PROC_IPC_RESP;
+    resp.source = g_pm.proc_endpoint;
+    resp.destination = msg->source;
+    resp.request_id = msg->request_id;
+    resp.arg0 = (int32_t)copied;
+    resp.arg1 = 0;
+    resp.arg2 = 0;
+    resp.arg3 = 0;
+    return ipc_send_from(pm_context_id, msg->source, &resp) == IPC_OK
+               ? 0
+               : WASMOS_ERR_PROC_PM_REPLY_SEND;
+}
+
 /* Completes a PROC_IPC_MODULE_META_FILE once the package is in job->data:
  * writes the descriptor back into the caller's region, looked up again because
  * the caller may have released it while the package was read, and replies. */

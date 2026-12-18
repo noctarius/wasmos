@@ -301,8 +301,8 @@ typedef struct {
  * malloc'd copy of the string the caller appended. `selected` is -1 for "no
  * selection" as allocated, but the layout passes clamp it into [0, count) as
  * soon as the component is laid out with a non-empty list. `icons` is NULL
- * until a row is given an icon, then grown to `capacity` entries (zero: no
- * icon). */
+ * until a row is given an icon or a badge, then grown to `capacity` entries
+ * (zero: no icon and no badge). */
 typedef struct {
     char** items;
     int32_t count;

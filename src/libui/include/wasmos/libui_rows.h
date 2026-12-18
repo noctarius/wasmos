@@ -417,8 +417,8 @@ static inline void ui_rows_render(ui_context_t* ctx, const ui_component_t* c, ui
             }
         }
         if (s->icon_px > 0) {
-            /* The icon array grows only in set_icon; rows appended since are
-             * past its capacity and have no icon. */
+            /* The icon array grows only in ui_list_row_icon (set_icon, set_badge); rows appended
+             * since are past its capacity and have no icon. */
             const ui_row_icon_t* icon =
                 (r.list->icons && i < r.list->icon_capacity) ? &r.list->icons[i] : NULL;
             /* A badge keeps its own colors on a selected row. */

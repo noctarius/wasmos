@@ -1299,12 +1299,14 @@ says something about what the icon stands for; today, package trust
 (10-capability-and-policy.md, "Signed Packages"). `UI_BADGE_UNVERIFIED` is an
 open padlock in amber (no trusted key signed the package: unsigned, or let
 start with `trust allow`); `UI_BADGE_ALTERED` is a padlock struck through in
-red (signed, but verified by no trusted key; the kernel refuses to start it).
+red (signed, but verified by no trusted key; the process manager refuses to
+start it).
 Each is made of icon-font glyphs ringed by a one-pixel dark outline, so it
-reads over any icon and background. `ui_draw_badge(ctx, badge, x, y, size_px,
+reads over any icon and background, and is drawn only once all its glyphs are
+fetched. `ui_draw_badge(ctx, badge, x, y, size_px,
 clip)` draws one in a square; `ui_draw_icon_badged` draws an icon and then the
 badge over its bottom-right corner (`ui_badge_corner`: 40% of the icon's edge,
-at least 10 px), and draws the badge even when the icon fails, so what it marks
+at least 10 px, at most the icon), and draws the badge even when the icon fails, so what it marks
 is never hidden. Row views take one per row (`ui_component_list_set_badge`).
 
 **Vector icons.** Values with `UI_ICON_SVG_BIT` set name SVG or TinyVG icons

@@ -883,6 +883,19 @@ static void test_a_badge_waits_for_its_glyphs(void) {
     teardown();
 }
 
+static void test_a_struck_padlock_waits_for_its_slash(void) {
+    setup();
+    glyph_ready(UI_ICON_LOCK, 20, 8, 8, ink_all);
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_ALTERED, 10, 10, 20, full()) == WASMOS_ERR_NONE &&
+               g_ctx.text_misses == 1,
+           "the missing slash counts a miss");
+    int drawn = 0;
+    for (int32_t i = 0; i < FB_W * FB_H; ++i)
+        drawn |= g_fb[i] != 0;
+    expect(!drawn, "and the padlock is not drawn without it");
+    teardown();
+}
+
 static void test_a_corner_badge_sits_flush_with_the_icon_s_corner(void) {
     ui_rect_t r = ui_badge_corner(0, 0, 40);
     expect(r.x == 24 && r.y == 24 && r.w == 16 && r.h == 16, "40% of a 40 px icon");
@@ -939,18 +952,38 @@ static void test_a_row_draws_its_badge_over_its_icon_s_corner(void) {
 
 static void test_a_menu_row_s_badge_sits_at_its_right_end(void) {
     setup();
-    const int32_t id = ui_component_create_menu_item(&g_ctx);
-    expect(id > 0, "a menu item is created");
-    const ui_component_t* c = ui_component_by_id(&g_ctx, id);
-    const ui_menu_item_data_t* d = (const ui_menu_item_data_t*)c->component_data;
-    ui_menu_item_set_badge(&g_ctx, id, UI_BADGE_ALTERED);
-    expect(d->badge == UI_BADGE_ALTERED, "an item is given a badge");
-    ui_menu_item_set_badge(&g_ctx, id, UI_BADGE_ALTERED + 1);
-    expect(d->badge == UI_BADGE_ALTERED, "a value that is no badge leaves it");
-    expect(ui_menu_badge_x(160, 0) + UI_MENU_ICON_PX + UI_MENU_BADGE_RIGHT == 160,
-           "a leaf's badge ends at the row's right margin");
-    expect(ui_menu_badge_x(160, 1) + UI_MENU_ICON_PX <= 160 - UI_MENU_ARROW_W,
-           "a sub-menu's badge stays left of its arrow");
+    const int32_t menu = ui_component_create_menu_item(&g_ctx);
+    const int32_t leaf = ui_menu_item_add_item(&g_ctx, menu, "leaf");
+    const int32_t sub = ui_menu_item_add_item(&g_ctx, menu, "sub");
+    const int32_t label = ui_component_alloc(&g_ctx, UI_COMPONENT_LABEL);
+    expect(menu > 0 && leaf > 0 && sub > 0 && label > 0, "a menu of a leaf and a sub-menu");
+    expect(ui_menu_item_add_item(&g_ctx, sub, "inner") > 0, "the sub-menu has an entry");
+    ui_menu_item_set_badge(&g_ctx, leaf, UI_BADGE_UNVERIFIED);
+    ui_menu_item_set_badge(&g_ctx, sub, UI_BADGE_UNVERIFIED);
+    ui_menu_item_set_badge(&g_ctx, leaf, UI_BADGE_ALTERED + 1);
+    ui_menu_item_set_badge(&g_ctx, label, UI_BADGE_UNVERIFIED);
+    ui_menu_item_set_badge(&g_ctx, 9999, UI_BADGE_UNVERIFIED);
+    const ui_menu_item_data_t* ld =
+        (const ui_menu_item_data_t*)ui_component_by_id(&g_ctx, leaf)->component_data;
+    expect(ld->badge == UI_BADGE_UNVERIFIED, "a value that is no badge leaves the item's");
+
+    /* The popup draws into its own framebuffer: two 22 px rows, 160 px wide. */
+    static uint32_t popup[160 * 44];
+    memset(popup, 0, sizeof(popup));
+    ui_component_t* mc = ui_component_by_id(&g_ctx, menu);
+    ui_menu_item_data_t* md = (ui_menu_item_data_t*)mc->component_data;
+    md->popup_base = (uint8_t*)popup;
+    md->popup_w = 160;
+    md->popup_h = 44;
+    glyph_ready(UI_ICON_LOCK_OPEN, UI_MENU_ICON_PX, 4, 4, ink_all);
+    ui_menu_item_popup_render(&g_ctx, mc, -1);
+    md->popup_base = NULL;
+    expect(g_ctx.mapped_base == (uint8_t*)g_fb, "the window's framebuffer is restored");
+    /* The leaf's badge square is (138, 3, 16): the glyph at 144..147, 9..12.
+     * The sub-menu's moves left of the arrow column, to 124: 130..133, 31..34. */
+    expect(popup[10 * 160 + 145] == UI_BADGE_AMBER, "the leaf's badge is at the row's right end");
+    expect(popup[32 * 160 + 131] == UI_BADGE_AMBER, "the sub-menu's is left of its arrow");
+    expect(popup[32 * 160 + 145] != UI_BADGE_AMBER, "and not where a leaf's would be");
     teardown();
 }
 
@@ -995,6 +1028,7 @@ int main(void) {
         {"an altered badge is a red padlock struck through",
          test_an_altered_badge_is_a_red_padlock_struck_through},
         {"a badge waits for its glyphs", test_a_badge_waits_for_its_glyphs},
+        {"a struck padlock waits for its slash", test_a_struck_padlock_waits_for_its_slash},
         {"a corner badge sits flush with the icon's corner",
          test_a_corner_badge_sits_flush_with_the_icon_s_corner},
         {"a badge survives an icon that does not draw",

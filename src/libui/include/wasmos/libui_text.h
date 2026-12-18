@@ -613,8 +613,8 @@ static inline int32_t ui_draw_icon(ui_context_t* ctx, uint32_t icon, int32_t x, 
  * UI_BADGE_UNVERIFIED  an open padlock in amber: no trusted key signed the
  *                      package (unsigned, or let start with `trust allow`).
  * UI_BADGE_ALTERED     a padlock struck through, in red: the package is signed
- *                      but no trusted key verifies it; the kernel refuses to
- *                      start it. */
+ *                      but no trusted key verifies it; the process manager
+ *                      refuses to start it. */
 #define UI_BADGE_NONE 0u
 #define UI_BADGE_UNVERIFIED 1u
 #define UI_BADGE_ALTERED 2u
@@ -652,6 +652,9 @@ static inline int32_t ui_badge_glyph(ui_context_t* ctx, uint32_t icon, int32_t x
 
 /* Draw `badge` (UI_BADGE_*) in the `size_px` square whose top-left is (x, y),
  * clipped like ui_draw_icon. The outline reaches one pixel past the square.
+ * A badge is drawn whole or not at all: until every glyph of it is fetched,
+ * none is drawn and the frame counts a miss per missing glyph, so a struck-
+ * through padlock never shows as a plain one.
  * Returns WASMOS_ERR_NONE when the badge was drawn, will be drawn by a later
  * frame, or is UI_BADGE_NONE; WASMOS_INVAL for another value or a size below
  * 1; otherwise what ui_draw_icon() answered for one of its glyphs. */
@@ -659,6 +662,24 @@ static inline int32_t ui_draw_badge(ui_context_t* ctx, uint32_t badge, int32_t x
                                     int32_t size_px, ui_rect_t clip) {
     if (!ctx || size_px <= 0 || !ui_badge_valid(badge))
         return WASMOS_INVAL;
+    /* Every glyph is asked for once with nothing to draw into: a glyph not yet
+     * fetched is queued and counted as a miss, and none is drawn this frame. */
+    uint8_t* const base = ctx->mapped_base;
+    const int32_t misses = ctx->text_misses;
+    int32_t rc = WASMOS_ERR_NONE;
+    ctx->mapped_base = NULL;
+    if (badge == UI_BADGE_UNVERIFIED) {
+        rc = ui_draw_icon(ctx, UI_ICON_LOCK_OPEN, x, y, size_px, UI_BADGE_AMBER, clip);
+    } else if (badge == UI_BADGE_ALTERED) {
+        rc = ui_draw_icon(ctx, UI_ICON_LOCK, x, y, size_px, UI_BADGE_RED, clip);
+        const int32_t slash_rc =
+            ui_draw_icon(ctx, UI_ICON_SLASH, x, y, size_px, UI_BADGE_RED, clip);
+        if (rc == WASMOS_ERR_NONE)
+            rc = slash_rc;
+    }
+    ctx->mapped_base = base;
+    if (rc != WASMOS_ERR_NONE || ctx->text_misses != misses)
+        return rc;
     if (badge == UI_BADGE_UNVERIFIED)
         return ui_badge_glyph(ctx, UI_ICON_LOCK_OPEN, x, y, size_px, UI_BADGE_AMBER, clip);
     if (badge == UI_BADGE_ALTERED) {

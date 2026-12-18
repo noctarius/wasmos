@@ -54,4 +54,9 @@
 #define UI_ICON_PLUS 0xE13Du         /* lucide: plus */
 #define UI_ICON_TRASH 0xE18Eu        /* lucide: trash-2 */
 
+/* Trust badges (ui_draw_badge, libui_text.h). */
+#define UI_ICON_LOCK 0xE10Bu      /* lucide: lock */
+#define UI_ICON_LOCK_OPEN 0xE10Cu /* lucide: lock-open */
+#define UI_ICON_SLASH 0xE51Du     /* lucide: slash */
+
 #endif /* WASMOS_LIBUI_ICONS_H */

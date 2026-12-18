@@ -1,7 +1,8 @@
 /* Host unit test for libui's styling primitives: the row views
  * (src/libui/include/wasmos/libui_rows.h) -- the geometry, hover, column and
  * style rules LIST_VIEW and TREE_VIEW share -- the rounded fill, rounded
- * components, and icon buttons with a hover fill.
+ * components, icon buttons with a hover fill, and the trust badges drawn over
+ * icons and beside menu rows (libui_text.h, "Badges").
  *
  * libui is header-only and compiled straight into this binary; components are
  * created in a context that was never opened, so no message is exchanged
@@ -780,6 +781,179 @@ static void test_a_slider_draws_its_fill_up_to_the_knob(void) {
     teardown();
 }
 
+/* ---- badges ------------------------------------------------------------------ */
+
+/* Make the icon face at `size_px` ready and put `cp` in the run cache as a
+ * ready glyph of `w` x `h` pixels covered where `ink(x, y)` is set: what a
+ * fetched glyph looks like to ui_draw_icon. */
+static void glyph_ready(uint32_t cp, int32_t size_px, int32_t w, int32_t h,
+                        int (*ink)(int32_t x, int32_t y)) {
+    ui_font_face_t* face = ui_font_face(&g_ctx, FONT_ID_ICONS, size_px);
+    expect(face != NULL, "the icon face exists");
+    if (!face)
+        return;
+    face->state = UI_FACE_READY;
+    face->handle = 100 + size_px;
+    uint8_t utf8[4];
+    const int32_t n = ui_utf8_encode(cp, utf8);
+    ui_text_run_t* run = ui_text_run_get(&g_ctx, face->handle, (const char*)utf8, n);
+    expect(run && run->state == UI_RUN_QUEUED, "the glyph is queued (no font is open)");
+    if (!run || run->state != UI_RUN_QUEUED)
+        return;
+    ui_text_cache_t* cache = &g_ctx.text;
+    ui_text_list_remove(&cache->queue_head, &cache->queue_tail, run);
+    ui_text_list_push_front(&cache->lru_head, &cache->lru_tail, run);
+    run->state = UI_RUN_READY;
+    run->w = w;
+    run->h = h;
+    run->mask = (uint8_t*)malloc((size_t)w * (size_t)h);
+    expect(run->mask != NULL, "the glyph's mask is allocated");
+    if (!run->mask)
+        return;
+    for (int32_t y = 0; y < h; ++y)
+        for (int32_t x = 0; x < w; ++x)
+            run->mask[y * w + x] = ink(x, y) ? 0xFFu : 0u;
+    cache->bytes += (size_t)w * (size_t)h;
+}
+
+static int ink_all(int32_t x, int32_t y) {
+    (void)x;
+    (void)y;
+    return 1;
+}
+
+static void test_an_unverified_badge_is_an_outlined_amber_open_padlock(void) {
+    setup();
+    /* A 4 x 4 glyph centred in the 20 px square at (10, 10): 18..21. */
+    glyph_ready(UI_ICON_LOCK_OPEN, 20, 4, 4, ink_all);
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_UNVERIFIED, 10, 10, 20, full()) == WASMOS_ERR_NONE,
+           "the badge draws");
+    expect(px(18, 18) == UI_BADGE_AMBER && px(21, 21) == UI_BADGE_AMBER,
+           "the open padlock is amber");
+    expect(px(17, 19) == UI_BADGE_OUTLINE && px(22, 19) == UI_BADGE_OUTLINE &&
+               px(19, 17) == UI_BADGE_OUTLINE && px(19, 22) == UI_BADGE_OUTLINE,
+           "ringed by the outline on every side");
+    expect(px(17, 17) == UI_BADGE_OUTLINE && px(22, 22) == UI_BADGE_OUTLINE, "and at the corners");
+    expect(px(16, 19) == 0 && px(23, 19) == 0, "one pixel wide");
+    teardown();
+}
+
+/* The slash: a vertical bar two pixels wide down the middle of its box. */
+static int ink_bar(int32_t x, int32_t y) {
+    (void)y;
+    return x == 3 || x == 4;
+}
+
+static void test_an_altered_badge_is_a_red_padlock_struck_through(void) {
+    setup();
+    /* Both glyphs are 8 x 8, centred in the 20 px square at (10, 10): 16..23;
+     * the slash's bar is columns 19 and 20. */
+    glyph_ready(UI_ICON_LOCK, 20, 8, 8, ink_all);
+    glyph_ready(UI_ICON_SLASH, 20, 8, 8, ink_bar);
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_ALTERED, 10, 10, 20, full()) == WASMOS_ERR_NONE,
+           "the badge draws");
+    expect(px(16, 20) == UI_BADGE_RED && px(23, 20) == UI_BADGE_RED, "the padlock is red");
+    expect(px(19, 20) == UI_BADGE_RED && px(20, 20) == UI_BADGE_RED, "and so is the slash");
+    expect(px(18, 20) == UI_BADGE_OUTLINE && px(21, 20) == UI_BADGE_OUTLINE,
+           "whose outline cuts it out of the padlock");
+    expect(px(15, 20) == UI_BADGE_OUTLINE && px(14, 20) == 0, "the padlock is outlined too");
+    teardown();
+}
+
+static void test_a_badge_waits_for_its_glyphs(void) {
+    setup();
+    /* No icon face is open: each glyph counts one miss and draws nothing. */
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_UNVERIFIED, 10, 10, 20, full()) == WASMOS_ERR_NONE &&
+               g_ctx.text_misses == 1,
+           "a badge of one glyph counts one miss");
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_ALTERED, 10, 10, 20, full()) == WASMOS_ERR_NONE &&
+               g_ctx.text_misses == 3,
+           "a badge of two counts two");
+    int drawn = 0;
+    for (int32_t i = 0; i < FB_W * FB_H; ++i)
+        drawn |= g_fb[i] != 0;
+    expect(!drawn, "nothing is drawn before the glyphs are there");
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_NONE, 10, 10, 20, full()) == WASMOS_ERR_NONE &&
+               g_ctx.text_misses == 3,
+           "no badge draws nothing and misses nothing");
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_ALTERED + 1, 10, 10, 20, full()) == WASMOS_INVAL,
+           "a value that is no badge is refused");
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_UNVERIFIED, 10, 10, 0, full()) == WASMOS_INVAL,
+           "and so is an empty square");
+    teardown();
+}
+
+static void test_a_corner_badge_sits_flush_with_the_icon_s_corner(void) {
+    ui_rect_t r = ui_badge_corner(0, 0, 40);
+    expect(r.x == 24 && r.y == 24 && r.w == 16 && r.h == 16, "40% of a 40 px icon");
+    r = ui_badge_corner(5, 7, 16);
+    expect(r.x == 11 && r.y == 13 && r.w == UI_BADGE_MIN_PX && r.h == UI_BADGE_MIN_PX,
+           "never below the minimum");
+    r = ui_badge_corner(5, 7, 8);
+    expect(r.x == 5 && r.y == 7 && r.w == 8 && r.h == 8, "never above the icon itself");
+}
+
+static void test_a_badge_survives_an_icon_that_does_not_draw(void) {
+    setup();
+    /* The icon is a vector icon of a window that registered none. */
+    glyph_ready(UI_ICON_LOCK_OPEN, 16, 4, 4, ink_all);
+    const int32_t rc = ui_draw_icon_badged(
+        &g_ctx, UI_ICON_SVG_BIT | 3u, UI_BADGE_UNVERIFIED, 0, 0, 40, 0xFFFFFFFFu, full());
+    expect(rc == WASMOS_ERR_UI_ICON_UNKNOWN, "the icon's failure is answered");
+    /* The 16 px corner square at (24, 24) centres the glyph at 30..33. */
+    expect(px(30, 30) == UI_BADGE_AMBER, "while the badge is drawn in its corner");
+    teardown();
+}
+
+static void test_a_row_draws_its_badge_over_its_icon_s_corner(void) {
+    setup();
+    ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 3, 0, 0, 64, 64);
+    ui_row_style_t s = ui_row_style_modern();
+    s.row_h = 24;
+    s.icon_px = 20;
+    expect(ui_component_set_row_style(&g_ctx, c->id, &s) == 0, "the style has an icon column");
+    expect(ui_component_list_set_badge(&g_ctx, c->id, 1, UI_BADGE_ALTERED + 1) == -1,
+           "a value that is no badge is refused");
+    expect(ui_component_list_set_badge(&g_ctx, c->id, 3, UI_BADGE_UNVERIFIED) == -1,
+           "and so is an index past the rows");
+    expect(ui_component_list_set_badge(&g_ctx, c->id, 1, UI_BADGE_UNVERIFIED) == 0,
+           "a row without an icon is given a badge");
+    /* Row 1's icon square is (6, 26, 20); its corner square (16, 36, 10)
+     * centres the glyph at 19..22, 39..42. */
+    glyph_ready(UI_ICON_LOCK_OPEN, 10, 4, 4, ink_all);
+    c = ui_component_by_id(&g_ctx, c->id);
+    ui_rows_layout(c);
+    ui_rows_render(&g_ctx, c, c->bounds, full());
+    expect(px(20, 40) == UI_BADGE_AMBER, "the badge is drawn over the icon square's corner");
+    expect(px(18, 40) == UI_BADGE_OUTLINE, "outlined");
+    expect(px(20, 16) != UI_BADGE_AMBER && px(18, 16) != UI_BADGE_OUTLINE,
+           "a row without one has none");
+    ui_list_view_data_t* d = (ui_list_view_data_t*)c->component_data;
+    ui_component_collection_clear(&g_ctx, c->id);
+    expect(ui_component_list_append(&g_ctx, c->id, "again") == 0 &&
+               ui_component_list_append(&g_ctx, c->id, "again") == 1,
+           "rows are appended again");
+    expect(d->list.icons[1].badge == UI_BADGE_NONE, "clearing the rows cleared their badges");
+    teardown();
+}
+
+static void test_a_menu_row_s_badge_sits_at_its_right_end(void) {
+    setup();
+    const int32_t id = ui_component_create_menu_item(&g_ctx);
+    expect(id > 0, "a menu item is created");
+    const ui_component_t* c = ui_component_by_id(&g_ctx, id);
+    const ui_menu_item_data_t* d = (const ui_menu_item_data_t*)c->component_data;
+    ui_menu_item_set_badge(&g_ctx, id, UI_BADGE_ALTERED);
+    expect(d->badge == UI_BADGE_ALTERED, "an item is given a badge");
+    ui_menu_item_set_badge(&g_ctx, id, UI_BADGE_ALTERED + 1);
+    expect(d->badge == UI_BADGE_ALTERED, "a value that is no badge leaves it");
+    expect(ui_menu_badge_x(160, 0) + UI_MENU_ICON_PX + UI_MENU_BADGE_RIGHT == 160,
+           "a leaf's badge ends at the row's right margin");
+    expect(ui_menu_badge_x(160, 1) + UI_MENU_ICON_PX <= 160 - UI_MENU_ARROW_W,
+           "a sub-menu's badge stays left of its arrow");
+    teardown();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"a zeroed style is the classic look", test_a_zeroed_style_is_the_classic_look},
@@ -816,6 +990,18 @@ int main(void) {
          test_the_application_cannot_move_a_knob_being_dragged},
         {"a focused slider steps with the keys", test_a_focused_slider_steps_with_the_keys},
         {"a slider draws its fill up to the knob", test_a_slider_draws_its_fill_up_to_the_knob},
+        {"an unverified badge is an outlined amber open padlock",
+         test_an_unverified_badge_is_an_outlined_amber_open_padlock},
+        {"an altered badge is a red padlock struck through",
+         test_an_altered_badge_is_a_red_padlock_struck_through},
+        {"a badge waits for its glyphs", test_a_badge_waits_for_its_glyphs},
+        {"a corner badge sits flush with the icon's corner",
+         test_a_corner_badge_sits_flush_with_the_icon_s_corner},
+        {"a badge survives an icon that does not draw",
+         test_a_badge_survives_an_icon_that_does_not_draw},
+        {"a row draws its badge over its icon's corner",
+         test_a_row_draws_its_badge_over_its_icon_s_corner},
+        {"a menu row's badge sits at its right end", test_a_menu_row_s_badge_sits_at_its_right_end},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_libui_style: %d checks, %d failures\n", g_checks, g_failures);

@@ -8,7 +8,8 @@
  * component's padding. A list view may define columns (ui_list_column_t): a
  * header row that does not scroll, and each item's text split at '\t' into one
  * cell per column. A tree view indents each row by its depth. Either may show a
- * per-row icon (ui_component_list_set_icon) in a column of style.icon_px.
+ * per-row icon (ui_component_list_set_icon) in a column of style.icon_px,
+ * and a badge over that icon's corner (ui_component_list_set_badge).
  *
  * Every field of a zeroed ui_row_style_t selects the classic look (20 px
  * striped rows, square selection, no hover, no icons), so a component nobody
@@ -420,14 +421,17 @@ static inline void ui_rows_render(ui_context_t* ctx, const ui_component_t* c, ui
              * past its capacity and have no icon. */
             const ui_row_icon_t* icon =
                 (r.list->icons && i < r.list->icon_capacity) ? &r.list->icons[i] : NULL;
-            if (icon && icon->icon != UI_ICON_NONE)
-                (void)ui_draw_icon(ctx,
-                                   icon->icon,
-                                   x,
-                                   row_y + (row_h - s->icon_px) / 2,
-                                   s->icon_px,
-                                   selected ? selected_fg : ui_rows_color(icon->color, icon_fg),
-                                   item_clip);
+            /* A badge keeps its own colors on a selected row. */
+            if (icon)
+                (void)ui_draw_icon_badged(ctx,
+                                          icon->icon,
+                                          icon->badge,
+                                          x,
+                                          row_y + (row_h - s->icon_px) / 2,
+                                          s->icon_px,
+                                          selected ? selected_fg
+                                                   : ui_rows_color(icon->color, icon_fg),
+                                          item_clip);
             x += icon_w;
         }
 

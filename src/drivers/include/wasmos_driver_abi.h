@@ -673,6 +673,30 @@ typedef struct __attribute__((packed)) {
     uint32_t size;
 } wasmos_app_asset_desc_t;
 
+/* Request and reply record of PROC_IPC_APP_VERIFY, at the start of the region
+ * the caller names in a transfer buffer it owns and lends the process manager
+ * READ|WRITE. The caller fills the request fields; the path is a byte string
+ * (not NUL-terminated) in the same region at path_off from the descriptor,
+ * 1..SPAWN_WATCH_PATH_MAX bytes, absolute (the process manager reads it with
+ * its own working directory, the root). On success the process manager fills
+ * the reply fields from the package at that path; on failure they are
+ * untouched. */
+typedef struct __attribute__((packed)) {
+    /* request */
+    uint32_t version; /* = APP_VERIFY_DESC_VERSION */
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t reserved0;
+    /* reply */
+    uint32_t trust; /* APP_TRUST_* */
+    uint32_t size;  /* the package's size in bytes */
+    /* The key id the signature record names (first 16 bytes of BLAKE2b-256
+     * over the key's DER SubjectPublicKeyInfo, docs/architecture/13); zero for
+     * an unsigned package. For APP_TRUST_INVALID and _ALLOWED it names a key
+     * that did not verify the package, which may be one no trusted key is. */
+    uint8_t key_id[16];
+} wasmos_app_verify_desc_t;
+
 /* One [deps] record of a spawned package as PROC_IPC_SPAWN_WATCHED reports it:
  * strength and kind are WASMOS_APP_DEP_* (src/kernel/include/wasmos_app.h,
  * docs/architecture/13-runtime-and-packaging.md); name is NUL-terminated

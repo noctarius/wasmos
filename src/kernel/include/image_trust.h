@@ -4,6 +4,10 @@
 #ifndef WASMOS_IMAGE_TRUST_H
 #define WASMOS_IMAGE_TRUST_H
 
+/* APP_TRUST_*: the same scale as a peer sees it (abi/constants.yaml, app_trust),
+ * as PROC_IPC_APP_VERIFY reports it. */
+#include "../../../abi/generated/c/wasmos_constants.h"
+
 /* No signature: bytecode only, ipc.basic only. */
 #define WASMOS_APP_TRUST_UNSIGNED 0u
 /* Signed with the build's system key: AOT code, every capability its manifest
@@ -20,5 +24,11 @@
  * allowlist ("start anyway"): admitted, and no more trusted than UNSIGNED --
  * bytecode only, ipc.basic only. */
 #define WASMOS_APP_TRUST_ALLOWED 4u
+
+_Static_assert(WASMOS_APP_TRUST_UNSIGNED == APP_TRUST_UNSIGNED, "abi/constants.yaml app_trust");
+_Static_assert(WASMOS_APP_TRUST_SYSTEM == APP_TRUST_SYSTEM, "abi/constants.yaml app_trust");
+_Static_assert(WASMOS_APP_TRUST_PUBLISHER == APP_TRUST_PUBLISHER, "abi/constants.yaml app_trust");
+_Static_assert(WASMOS_APP_TRUST_INVALID == APP_TRUST_INVALID, "abi/constants.yaml app_trust");
+_Static_assert(WASMOS_APP_TRUST_ALLOWED == APP_TRUST_ALLOWED, "abi/constants.yaml app_trust");
 
 #endif /* WASMOS_IMAGE_TRUST_H */

@@ -371,6 +371,11 @@ any child exists, and again when the child starts and is granted them):
    shell holds `keyring.admin`, which follows the requester like the kinds
    below, so only it can run `trust` with effect. A publisher's key may equally
    be trusted by placing its PEM file in the directory before boot.
+
+   **Asking ahead of a start.** `PROC_IPC_APP_VERIFY` reports the trust level
+   `wasmos_app_trust` gives the package at a path, without starting it (doc 09,
+   "Package Trust Query"), for showing packages as verified, unverified or
+   altered. The answer is advisory: every start decides again.
 2. **A kind that acts on requests follows the requester.** `system.control`,
    `subsystem.register`, `svc.class`, `console.owner`, `spawn.grant`,
    `svc.control`, `pci.config`, `rtc.efi`, `inventory.device`,

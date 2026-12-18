@@ -184,6 +184,26 @@ enum {
      * _BAD_ENDPOINT.
      */
     PROC_IPC_APP_ASSET = 0x217,
+    /* How far the kernel trusts the package at a filesystem path: the same
+     * signature check (wasmos_app_trust) every start of it makes, asked
+     * ahead of a start, so a package can be shown as verified, unverified
+     * or altered. The request is a wasmos_app_verify_desc_t in a transfer
+     * buffer the caller owns and has lent READ|WRITE to the process
+     * manager: arg0=buffer_id arg1=offset arg2=size of the region; the path
+     * lies in the same region at the offset the descriptor names. The
+     * process manager reads the package through fs-manager, as it does for
+     * a path spawn, and fills the descriptor's trust level (APP_TRUST_*),
+     * size and signer key id. Nothing is started, and the refusal a
+     * start of an altered package logs is not logged. The answer
+     * holds for the bytes read; the kernel verifies again on every start.
+     * Answered once the read completes, so a caller must treat it as a
+     * deferred reply.
+     * On success: PROC_IPC_RESP, arg0=the trust level.
+     * On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC,
+     * _VERIFY_READ (the file could not be read), _VERIFY_NOT_PACKAGE,
+     * _CALLER_FSBUF, _FS_UNAVAILABLE, _NO_PM_FSBUF or _BAD_ENDPOINT.
+     */
+    PROC_IPC_APP_VERIFY = 0x218,
     PROC_IPC_RESP = 0x280,
     PROC_IPC_ERROR = 0x2FF,
 };
@@ -1964,6 +1984,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x215: return "PROC_IPC_CHILD_EXITED";
         case 0x216: return "PROC_IPC_MODULE_META_FILE";
         case 0x217: return "PROC_IPC_APP_ASSET";
+        case 0x218: return "PROC_IPC_APP_VERIFY";
         case 0x280: return "PROC_IPC_RESP";
         case 0x2FF: return "PROC_IPC_ERROR";
         default: return "UNKNOWN";

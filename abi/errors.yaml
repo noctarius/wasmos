@@ -117,6 +117,10 @@ domains:
       - { name: ASSET_NOT_FOUND,     description: "the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name" }
       - { name: ASSET_TOO_LARGE,     description: "the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written" }
       - { name: ASSET_BAD_REPLY,     description: "the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for" }
+      - { name: VERIFY_BAD_DESC,     description: "the wasmos_app_verify_desc_t of a PROC_IPC_APP_VERIFY request is of an unknown version, or its path is empty, too long or outside the region" }
+      - { name: VERIFY_READ,         description: "the file named in PROC_IPC_APP_VERIFY could not be read through fs-manager" }
+      - { name: VERIFY_NOT_PACKAGE,  description: "the file named in PROC_IPC_APP_VERIFY is not a package the kernel can parse" }
+      - { name: VERIFY_BAD_REPLY,    description: "the answer to a PROC_IPC_APP_VERIFY request (libsys wasmos/app_verify.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR" }
 
   linmem:
     id: 3

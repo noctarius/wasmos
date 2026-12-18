@@ -462,7 +462,6 @@ export const WASMOS_ERR_WORKBENCH_BUSY: i32 = -0x00240006; // a question for the
 export const WASMOS_ERR_APPREG_BAD_REQUEST: i32 = -0x00250001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
 export const WASMOS_ERR_APPREG_NOT_READY: i32 = -0x00250002; // the first pass over the search path has not ended yet; retry once it has (retryable)
 export const WASMOS_ERR_APPREG_NO_ROOM: i32 = -0x00250003; // the next entry does not fit the request's result region
-export const WASMOS_ERR_APPREG_BUSY: i32 = -0x00250004; // as many refresh requests as the registry keeps already wait for a pass (retryable)
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -936,7 +935,6 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_APPREG_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
     case WASMOS_ERR_APPREG_NOT_READY: return "the first pass over the search path has not ended yet; retry once it has (retryable)";
     case WASMOS_ERR_APPREG_NO_ROOM: return "the next entry does not fit the request's result region";
-    case WASMOS_ERR_APPREG_BUSY: return "as many refresh requests as the registry keeps already wait for a pass (retryable)";
     default: return "unknown error";
   }
 }

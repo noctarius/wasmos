@@ -8,14 +8,18 @@
  * package (PROC_IPC_APP_VERIFY, the check every start of it makes), one
  * package at a time, and applies the naming rule: an entry of a package no
  * trusted key verified (unsigned, allowed, or altered) whose name is also the
- * name of an entry of a verified package (system or publisher) shows under the
- * package's file name instead, so an unverified package never passes for a
+ * name of an entry of a verified package (system or publisher), ASCII case
+ * ignored, shows under the package's file name instead -- or its path when the
+ * file name is such a name too -- so an unverified package never passes for a
  * verified app. The finished catalog, sorted by category and name, replaces
  * the listing; when it differs from the one before, the generation advances.
  *
  * A pass runs at start and on each APPREG_IPC_REFRESH_REQ; a refresh that
  * arrives during a pass is answered by the next one, which starts when the
- * current one ends.
+ * current one ends. A verify the process manager leaves unanswered for
+ * APPREG_STALL_TICKS leaves its package unchecked, and the pass goes on. Until
+ * a pass has succeeded, one that failed is run again after
+ * APPREG_RETRY_TICKS.
  * TODO(#530): nothing tells a client that the listing changed, and nothing
  * starts a pass when /user is mounted after the first one or a trust change
  * is made; a client sees either only after a REFRESH. The trust in a listing is advisory: the
@@ -23,7 +27,7 @@
  *
  * Every exchange is an intent on the one event loop of the service endpoint,
  * never a blocking call. The loop parks without a deadline when no pass is
- * running, and with APPREG_POLL_MS while one is, to drive the scan's timers. */
+ * running or due, and with APPREG_POLL_MS while one is, to drive the timers. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +35,7 @@
 
 #include "app_catalog.h"
 #include "app_scan.h"
+#include "appreg_names.h"
 #include "wasmos/api.h"
 #include "wasmos/app_verify.h"
 #include "wasmos/ipc.h"
@@ -41,8 +46,12 @@
 #define APPREG_USER_APPS "/user/apps"
 /* How long a parked loop waits while a pass runs, to drive the scan's timers. */
 #define APPREG_POLL_MS 50
-/* A filesystem request unanswered this many scheduler ticks ends the pass. */
+/* A filesystem request unanswered this many scheduler ticks ends the pass; a
+ * verify unanswered as long leaves its package unchecked. */
 #define APPREG_STALL_TICKS 3000
+/* Before the first listing exists, a pass that failed is run again after this
+ * many scheduler ticks. */
+#define APPREG_RETRY_TICKS 1000
 
 static wasmos_sys_event_loop_t g_loop;
 static int32_t g_endpoint = -1;
@@ -59,17 +68,22 @@ static int g_pass_running;
 static app_catalog_t g_pass; /* what the pass's scan found */
 static uint32_t g_verify_at; /* the entry being verified */
 static wasmos_app_verify_t g_verify;
+static int32_t g_verify_request; /* the verify in flight, 0 for none */
+static int32_t g_verify_sent_at; /* the tick it was sent at */
+/* The tick a failed first pass is run again at, 0 for none. */
+static int32_t g_retry_at;
 
 /* REFRESH requests: those the running pass answers, and those that came
- * during it, which the next pass answers. */
+ * during it, which the next pass answers. Each grows by doubling. */
 typedef struct {
     int32_t source;
     int32_t request_id;
 } appreg_waiter_t;
-static appreg_waiter_t g_waiters[2][APPREG_REFRESH_WAITERS];
-static uint32_t g_waiter_count[2];
-#define WAIT_THIS_PASS 0
-#define WAIT_NEXT_PASS 1
+typedef struct {
+    appreg_waiter_t* items;
+    uint32_t count, cap;
+} appreg_waiters_t;
+static appreg_waiters_t g_this_pass, g_next_pass;
 
 static void pass_start(void);
 
@@ -83,52 +97,6 @@ static void reply(int32_t destination, int32_t request_id, int32_t type, int32_t
                           type == APPREG_IPC_ERROR ? 0 : a1,
                           a2,
                           a3);
-}
-
-/* ---- the naming rule --------------------------------------------------------- */
-
-static int trust_verified(uint8_t trust) {
-    return trust == APP_TRUST_SYSTEM || trust == APP_TRUST_PUBLISHER;
-}
-
-/* The file name of `path` without its ".wap" suffix, as a new string; NULL
- * when memory is short. */
-static char* package_file_name(const char* path) {
-    const char* base = strrchr(path, '/');
-    base = base ? base + 1 : path;
-    size_t len = strlen(base);
-    if (len > 4 && strcmp(base + len - 4, ".wap") == 0)
-        len -= 4;
-    char* out = (char*)malloc(len + 1);
-    if (out) {
-        memcpy(out, base, len);
-        out[len] = '\0';
-    }
-    return out;
-}
-
-/* Give every entry of an unverified package that shares its name with an
- * entry of a verified package the package's file name. An entry whose new
- * name cannot be allocated keeps its own name and is marked RENAMED all the
- * same, so a client still shows it as not the verified app. */
-static void apply_naming_rule(app_catalog_t* c) {
-    for (uint32_t i = 0; i < c->count; ++i) {
-        app_entry_t* e = &c->items[i];
-        if (trust_verified(e->trust))
-            continue;
-        for (uint32_t j = 0; j < c->count; ++j) {
-            const app_entry_t* v = &c->items[j];
-            if (!trust_verified(v->trust) || strcmp(v->name, e->name) != 0)
-                continue;
-            char* name = package_file_name(e->path);
-            if (name) {
-                free(e->name);
-                e->name = name;
-            }
-            e->trust_flags |= WASMOS_APPREG_ENTRY_RENAMED;
-            break;
-        }
-    }
 }
 
 /* ---- comparing listings -------------------------------------------------------- */
@@ -152,16 +120,35 @@ static int listing_same(const app_catalog_t* a, const app_catalog_t* b) {
 
 /* ---- a pass -------------------------------------------------------------------- */
 
-static void waiters_answer(uint32_t which, int32_t status) {
-    for (uint32_t i = 0; i < g_waiter_count[which]; ++i) {
-        const appreg_waiter_t* w = &g_waiters[which][i];
-        if (status == WASMOS_ERR_NONE)
-            reply(w->source, w->request_id, APPREG_IPC_RESP, (int32_t)g_generation, 0, 0);
-        else
-            reply(w->source, w->request_id, APPREG_IPC_ERROR, status, 0, 0);
+static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_id) {
+    if (w->count == w->cap) {
+        const uint32_t cap = w->cap ? w->cap * 2u : 4u;
+        appreg_waiter_t* items = (appreg_waiter_t*)realloc(w->items, (size_t)cap * sizeof(*items));
+        if (!items)
+            return WASMOS_NOMEM;
+        w->items = items;
+        w->cap = cap;
     }
-    g_waiter_count[which] = 0;
+    w->items[w->count++] = (appreg_waiter_t){.source = source, .request_id = request_id};
+    return WASMOS_ERR_NONE;
 }
+
+static void waiters_answer(appreg_waiters_t* w, int32_t status) {
+    for (uint32_t i = 0; i < w->count; ++i) {
+        if (status == WASMOS_ERR_NONE)
+            reply(w->items[i].source,
+                  w->items[i].request_id,
+                  APPREG_IPC_RESP,
+                  (int32_t)g_generation,
+                  0,
+                  0);
+        else
+            reply(w->items[i].source, w->items[i].request_id, APPREG_IPC_ERROR, status, 0, 0);
+    }
+    w->count = 0;
+}
+
+static uint32_t record_bytes(const app_entry_t* e);
 
 /* End the pass with `status`: on success the pass's catalog becomes the
  * listing. Starts the next pass when a refresh is waiting for one. */
@@ -169,7 +156,7 @@ static void pass_end(int32_t status) {
     g_pass_running = 0;
     g_loop.poll_timeout_ms = 0;
     if (status == WASMOS_ERR_NONE) {
-        apply_naming_rule(&g_pass);
+        appreg_naming_rule(&g_pass);
         app_catalog_sort(&g_pass);
         const int changed = g_generation == 0 || !listing_same(&g_pass, &g_listing);
         app_catalog_clear(&g_listing);
@@ -183,15 +170,26 @@ static void pass_end(int32_t status) {
         printf("[appreg] applications: %u (generation %u)\n",
                (unsigned)g_listing.count,
                (unsigned)g_generation);
+        for (uint32_t i = 0; i < g_listing.count; ++i)
+            if (record_bytes(&g_listing.items[i]) == 0)
+                printf("[appreg] %s not listed: its strings do not fit a record\n",
+                       g_listing.items[i].path);
     } else {
         app_catalog_clear(&g_pass);
         printf("[appreg] pass failed: %d\n", (int)status);
+        if (g_generation == 0) {
+            /* LIST has nothing to answer until a pass succeeds: try again. */
+            const int32_t at = wasmos_sched_ticks() + APPREG_RETRY_TICKS;
+            g_retry_at = at != 0 ? at : 1;
+            g_loop.poll_timeout_ms = APPREG_POLL_MS;
+        }
     }
-    waiters_answer(WAIT_THIS_PASS, status);
-    if (g_waiter_count[WAIT_NEXT_PASS] > 0) {
-        memcpy(g_waiters[WAIT_THIS_PASS], g_waiters[WAIT_NEXT_PASS], sizeof(g_waiters[0]));
-        g_waiter_count[WAIT_THIS_PASS] = g_waiter_count[WAIT_NEXT_PASS];
-        g_waiter_count[WAIT_NEXT_PASS] = 0;
+    waiters_answer(&g_this_pass, status);
+    if (g_next_pass.count > 0) {
+        const appreg_waiters_t answered = g_this_pass;
+        g_this_pass = g_next_pass;
+        g_next_pass = answered;
+        g_retry_at = 0;
         pass_start();
     }
 }
@@ -221,6 +219,7 @@ static void verify_record(int32_t status, const wasmos_app_verify_desc_t* d) {
 
 static void on_verified(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    g_verify_request = 0;
     wasmos_app_verify_desc_t d;
     const int32_t status = wasmos_app_verify_result(&g_verify, msg, &d);
     wasmos_app_verify_release(&g_verify);
@@ -238,40 +237,59 @@ static int first_of_package(uint32_t i) {
     return 1;
 }
 
-/* Ask about the next package not yet verified; end the pass after the last. */
+/* Ask about the next package not yet verified; end the pass after the last.
+ * A package whose request cannot be sent stays unchecked, and the next is
+ * asked about. */
 static void verify_next(void) {
-    while (g_verify_at < g_pass.count && !first_of_package(g_verify_at))
-        g_verify_at++;
-    if (g_verify_at >= g_pass.count) {
-        pass_end(WASMOS_ERR_NONE);
-        return;
-    }
-    int32_t a0, a1, a2;
-    int32_t rc =
-        wasmos_app_verify_prepare(&g_verify, g_proc_endpoint, g_pass.items[g_verify_at].path);
-    if (rc == WASMOS_ERR_NONE) {
-        wasmos_app_verify_args(&g_verify, &a0, &a1, &a2);
-        if (wasmos_sys_intent_send(&g_loop,
-                                   g_proc_endpoint,
-                                   g_endpoint,
-                                   PROC_IPC_APP_VERIFY,
-                                   a0,
-                                   a1,
-                                   a2,
-                                   0,
-                                   on_verified,
-                                   NULL,
-                                   NULL) != 0) {
-            wasmos_app_verify_release(&g_verify);
-            rc = WASMOS_PEER_GONE;
+    for (;; g_verify_at++) {
+        while (g_verify_at < g_pass.count && !first_of_package(g_verify_at))
+            g_verify_at++;
+        if (g_verify_at >= g_pass.count) {
+            pass_end(WASMOS_ERR_NONE);
+            return;
         }
-    }
-    if (rc != WASMOS_ERR_NONE) {
-        /* This package stays unchecked; the next is asked about. */
+        int32_t a0, a1, a2, request = 0;
+        int32_t rc =
+            wasmos_app_verify_prepare(&g_verify, g_proc_endpoint, g_pass.items[g_verify_at].path);
+        if (rc == WASMOS_ERR_NONE) {
+            wasmos_app_verify_args(&g_verify, &a0, &a1, &a2);
+            if (wasmos_sys_intent_send(&g_loop,
+                                       g_proc_endpoint,
+                                       g_endpoint,
+                                       PROC_IPC_APP_VERIFY,
+                                       a0,
+                                       a1,
+                                       a2,
+                                       0,
+                                       on_verified,
+                                       NULL,
+                                       &request) != 0) {
+                wasmos_app_verify_release(&g_verify);
+                rc = WASMOS_PEER_GONE;
+            }
+        }
+        if (rc == WASMOS_ERR_NONE) {
+            g_verify_request = request;
+            g_verify_sent_at = wasmos_sched_ticks();
+            return;
+        }
         verify_record(rc, NULL);
-        g_verify_at++;
-        verify_next();
     }
+}
+
+/* Leave the package of a verify unanswered for APPREG_STALL_TICKS unchecked
+ * and go on with the next: a lost answer never holds a pass for good. The
+ * buffer is released with the intent, so an answer arriving later matches
+ * nothing and writes nowhere. */
+static void verify_tick(int32_t now) {
+    if (g_verify_request <= 0 || now - g_verify_sent_at <= APPREG_STALL_TICKS)
+        return;
+    wasmos_sys_intent_cancel(&g_loop, g_verify_request);
+    g_verify_request = 0;
+    wasmos_app_verify_release(&g_verify);
+    verify_record(WASMOS_TIMEOUT, NULL);
+    g_verify_at++;
+    verify_next();
 }
 
 static void on_scanned(void* user, app_scan_result_t* result, int32_t status) {
@@ -415,15 +433,16 @@ static void on_list(void* user, const wasmos_ipc_message_t* msg) {
 
 static void on_refresh(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    const uint32_t which = g_pass_running ? WAIT_NEXT_PASS : WAIT_THIS_PASS;
-    if (g_waiter_count[which] >= APPREG_REFRESH_WAITERS) {
-        reply(msg->source, msg->request_id, APPREG_IPC_ERROR, WASMOS_ERR_APPREG_BUSY, 0, 0);
+    const int32_t rc =
+        waiter_add(g_pass_running ? &g_next_pass : &g_this_pass, msg->source, msg->request_id);
+    if (rc != WASMOS_ERR_NONE) {
+        reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
         return;
     }
-    g_waiters[which][g_waiter_count[which]++] =
-        (appreg_waiter_t){.source = msg->source, .request_id = msg->request_id};
-    if (!g_pass_running)
+    if (!g_pass_running) {
+        g_retry_at = 0;
         pass_start();
+    }
 }
 
 /* ---- start --------------------------------------------------------------------- */
@@ -489,7 +508,13 @@ int32_t initialize(void) {
     pass_start();
     for (;;) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 16);
-        if (g_pass_running)
-            app_scan_tick(g_scan, wasmos_sched_ticks(), APPREG_STALL_TICKS);
+        const int32_t now = wasmos_sched_ticks();
+        if (g_pass_running) {
+            app_scan_tick(g_scan, now, APPREG_STALL_TICKS);
+            verify_tick(now);
+        } else if (g_retry_at != 0 && now - g_retry_at >= 0) {
+            g_retry_at = 0;
+            pass_start();
+        }
     }
 }

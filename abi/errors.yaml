@@ -671,4 +671,3 @@ domains:
       - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it" }
       - { name: NOT_READY,   description: "the first pass over the search path has not ended yet; retry once it has (retryable)" }
       - { name: NO_ROOM,     description: "the next entry does not fit the request's result region" }
-      - { name: BUSY,        description: "as many refresh requests as the registry keeps already wait for a pass (retryable)" }

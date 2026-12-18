@@ -470,7 +470,6 @@ const (
 	WASMOS_ERR_APPREG_BAD_REQUEST int32 = -0x00250001 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
 	WASMOS_ERR_APPREG_NOT_READY int32 = -0x00250002 // the first pass over the search path has not ended yet; retry once it has (retryable)
 	WASMOS_ERR_APPREG_NO_ROOM int32 = -0x00250003 // the next entry does not fit the request's result region
-	WASMOS_ERR_APPREG_BUSY int32 = -0x00250004 // as many refresh requests as the registry keeps already wait for a pass (retryable)
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1406,8 +1405,6 @@ func WasmosStrerror(c int32) string {
 		return "the first pass over the search path has not ended yet; retry once it has (retryable)"
 	case WASMOS_ERR_APPREG_NO_ROOM:
 		return "the next entry does not fit the request's result region"
-	case WASMOS_ERR_APPREG_BUSY:
-		return "as many refresh requests as the registry keeps already wait for a pass (retryable)"
 	default:
 		return "unknown error"
 	}

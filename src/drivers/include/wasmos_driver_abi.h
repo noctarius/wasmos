@@ -1116,8 +1116,6 @@ typedef struct __attribute__((packed)) {
 #define WASMOS_APPREG_NAME "appreg"
 #define WASMOS_APPREG_CLASS "apps"
 #define WASMOS_APPREG_VERSION 1u
-/* REFRESH requests waiting for one pass; one more is answered BUSY. */
-#define APPREG_REFRESH_WAITERS 8u
 
 typedef struct __attribute__((packed)) {
     uint16_t version;    /* WASMOS_APPREG_VERSION */

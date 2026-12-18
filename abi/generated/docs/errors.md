@@ -613,4 +613,3 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APPREG_BAD_REQUEST` | -0x00250001 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a region outside it |
 | `WASMOS_ERR_APPREG_NOT_READY` | -0x00250002 | the first pass over the search path has not ended yet; retry once it has (retryable) |
 | `WASMOS_ERR_APPREG_NO_ROOM` | -0x00250003 | the next entry does not fit the request's result region |
-| `WASMOS_ERR_APPREG_BUSY` | -0x00250004 | as many refresh requests as the registry keeps already wait for a pass (retryable) |

@@ -483,7 +483,6 @@ enum {
     WASMOS_ERR_APPREG_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 1), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it */
     WASMOS_ERR_APPREG_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 2), /* the first pass over the search path has not ended yet; retry once it has (retryable) */
     WASMOS_ERR_APPREG_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 3), /* the next entry does not fit the request's result region */
-    WASMOS_ERR_APPREG_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 4), /* as many refresh requests as the registry keeps already wait for a pass (retryable) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -973,7 +972,6 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_APPREG_BAD_REQUEST: return "appreg.BAD_REQUEST";
     case WASMOS_ERR_APPREG_NOT_READY: return "appreg.NOT_READY";
     case WASMOS_ERR_APPREG_NO_ROOM: return "appreg.NO_ROOM";
-    case WASMOS_ERR_APPREG_BUSY: return "appreg.BUSY";
     default: return "unknown";
     }
 }
@@ -1385,7 +1383,6 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_APPREG_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
     case WASMOS_ERR_APPREG_NOT_READY: return "the first pass over the search path has not ended yet; retry once it has (retryable)";
     case WASMOS_ERR_APPREG_NO_ROOM: return "the next entry does not fit the request's result region";
-    case WASMOS_ERR_APPREG_BUSY: return "as many refresh requests as the registry keeps already wait for a pass (retryable)";
     default: return "unknown error";
     }
 }

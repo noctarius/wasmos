@@ -2301,6 +2301,5 @@ subsystems:
           once a pass that began after the request has ended:
           APPREG_IPC_RESP with arg1 = the listing's generation, or
           APPREG_IPC_ERROR with the filesystem's code when the pass failed.
-          BUSY while APPREG_REFRESH_WAITERS requests already wait.
       - { symbol: APPREG_IPC_RESP, value: 0x1880, kind: resp, doc: "arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH: arg1 = generation." }
       - { symbol: APPREG_IPC_ERROR, value: 0x18ff, kind: error, doc: "arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's)." }

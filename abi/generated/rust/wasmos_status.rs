@@ -462,7 +462,6 @@ pub const WASMOS_ERR_WORKBENCH_BUSY: i32 = -0x00240006; // a question for the sa
 pub const WASMOS_ERR_APPREG_BAD_REQUEST: i32 = -0x00250001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
 pub const WASMOS_ERR_APPREG_NOT_READY: i32 = -0x00250002; // the first pass over the search path has not ended yet; retry once it has (retryable)
 pub const WASMOS_ERR_APPREG_NO_ROOM: i32 = -0x00250003; // the next entry does not fit the request's result region
-pub const WASMOS_ERR_APPREG_BUSY: i32 = -0x00250004; // as many refresh requests as the registry keeps already wait for a pass (retryable)
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -943,7 +942,6 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_APPREG_BAD_REQUEST => "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it",
         WASMOS_ERR_APPREG_NOT_READY => "the first pass over the search path has not ended yet; retry once it has (retryable)",
         WASMOS_ERR_APPREG_NO_ROOM => "the next entry does not fit the request's result region",
-        WASMOS_ERR_APPREG_BUSY => "as many refresh requests as the registry keeps already wait for a pass (retryable)",
         _ => "unknown error",
     }
 }

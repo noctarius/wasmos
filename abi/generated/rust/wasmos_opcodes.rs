@@ -1738,7 +1738,6 @@ pub const APPREG_IPC_LIST_REQ: i32 = 0x1800;
 /// once a pass that began after the request has ended:
 /// APPREG_IPC_RESP with arg1 = the listing's generation, or
 /// APPREG_IPC_ERROR with the filesystem's code when the pass failed.
-/// BUSY while APPREG_REFRESH_WAITERS requests already wait.
 pub const APPREG_IPC_REFRESH_REQ: i32 = 0x1801;
 /// arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH: arg1 = generation.
 pub const APPREG_IPC_RESP: i32 = 0x1880;

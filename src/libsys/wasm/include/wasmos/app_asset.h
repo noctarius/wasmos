@@ -39,14 +39,15 @@ static inline void wasmos_app_asset_release(wasmos_app_asset_t* r) {
 /* Build a request to `proc_endpoint` for the asset `name` (NUL-terminated,
  * 1..63 bytes) of process `pid`, with room for `data_cap` bytes of it.
  * WASMOS_ERR_NONE, WASMOS_ERR_PROC_PM_ASSET_BAD_DESC for a name of no valid
- * length, or WASMOS_ERR_PROC_PM_CALLER_FSBUF when the buffer could not be
+ * length or a data_cap no buffer can hold, or WASMOS_ERR_PROC_PM_CALLER_FSBUF
+ * when the buffer could not be
  * acquired, filled or lent (it is released then). */
 static inline int32_t wasmos_app_asset_prepare(wasmos_app_asset_t* r, int32_t proc_endpoint,
                                                uint32_t pid, const char* name, uint32_t data_cap) {
     wasmos_app_asset_desc_t d;
     const uint32_t name_len = (uint32_t)strlen(name);
     r->bid = -1;
-    if (name_len == 0u || name_len > 63u)
+    if (name_len == 0u || name_len > 63u || data_cap > 0x7fffffffu - sizeof(d) - 64u)
         return WASMOS_ERR_PROC_PM_ASSET_BAD_DESC;
     memset(&d, 0, sizeof(d));
     d.version = WASMOS_APP_ASSET_DESC_VERSION;
@@ -82,8 +83,8 @@ static inline void wasmos_app_asset_args(const wasmos_app_asset_t* r, int32_t* a
  * to `out` (which must hold data_cap bytes; NULL to copy nothing) and
  * WASMOS_ERR_NONE. Otherwise the reply's code (WASMOS_ERR_PROC_PM_*; for
  * _ASSET_TOO_LARGE `size` is set to the asset's size, so a request with that
- * much room succeeds), or WASMOS_ERR_PROC_PM_REPLY_SEND for an answer that is
- * neither. */
+ * much room succeeds), or WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY for an answer
+ * that is neither or reports more than data_cap bytes. */
 static inline int32_t wasmos_app_asset_result(const wasmos_app_asset_t* r,
                                               const wasmos_ipc_message_t* reply, uint32_t* format,
                                               uint32_t* size, void* out) {
@@ -91,7 +92,7 @@ static inline int32_t wasmos_app_asset_result(const wasmos_app_asset_t* r,
     *format = 0;
     *size = 0;
     if (reply->type != PROC_IPC_RESP && reply->type != PROC_IPC_ERROR)
-        return WASMOS_ERR_PROC_PM_REPLY_SEND;
+        return WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY;
     const int32_t code = reply->type == PROC_IPC_RESP ? WASMOS_ERR_NONE : reply->arg1;
     if (code != WASMOS_ERR_NONE && code != WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE)
         return code;
@@ -101,7 +102,7 @@ static inline int32_t wasmos_app_asset_result(const wasmos_app_asset_t* r,
     if (code != WASMOS_ERR_NONE)
         return code;
     if (d.size > r->data_cap)
-        return WASMOS_ERR_PROC_PM_REPLY_SEND;
+        return WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY;
     *format = d.format;
     if (out && d.size > 0u &&
         wasmos_xfer_buffer_read(r->bid, out, (int32_t)d.size, (int32_t)r->data_off) != 0)

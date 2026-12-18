@@ -19,6 +19,14 @@
  *     bytes came, "[test] open_probe asset text=<the first 160 bytes, each
  *     one outside printable ASCII as '.'>". A process of no such name is
  *     asked about as pid 0x7fffffff.
+ *   open_probe badasset <case>
+ *     sends PROC_IPC_APP_ASSET for the calculator's app.manifest with one
+ *     thing wrong, by hand rather than through wasmos/app_asset.h, and prints
+ *     "[test] open_probe badasset <case> status=<code name>". The cases:
+ *     version (an unknown descriptor version), noname (name_len 0), longname
+ *     (name_len 64), namewrap (name_off 0xfffffff0), datapast (a data area
+ *     past the region), regionpast (a region past the buffer), notlent (a
+ *     buffer not lent to the process manager), readonly (lent READ only).
  *
  * It holds ipc.basic only. Nothing blocks: the workbench is found by a
  * service watch, and each request is an intent on one event loop. */
@@ -33,6 +41,7 @@
 #include "wasmos/libsys.h"
 #include "wasmos/startup.h"
 #include "wasmos_driver_abi.h"
+#include "wasmos_wap_format.h"
 
 /* Where the OPENERS answer's lines go in the request buffer, and their room. */
 #define RESULT_OFF 1024u
@@ -198,12 +207,16 @@ static int write_file(const char* path) {
 static wasmos_app_asset_t g_asset;
 static const char* g_asset_name;
 
+/* The most an asset request of this probe takes room for. */
+#define ASSET_ROOM_MAX 65536u
+
 static void on_asset(void* user, const wasmos_ipc_message_t* msg) {
-    static char bytes[4097];
     uint32_t format = 0;
     uint32_t size = 0;
     (void)user;
-    const int32_t rc = wasmos_app_asset_result(&g_asset, msg, &format, &size, bytes);
+    char* bytes = (char*)malloc(g_asset.data_cap + 1u);
+    const int32_t rc = bytes ? wasmos_app_asset_result(&g_asset, msg, &format, &size, bytes)
+                             : WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     wasmos_app_asset_release(&g_asset);
     printf("[test] open_probe asset %s status=%s format=%u size=%u\n",
            g_asset_name,
@@ -218,6 +231,7 @@ static void on_asset(void* user, const wasmos_ipc_message_t* msg) {
         bytes[shown] = '\0';
         printf("[test] open_probe asset text=%s\n", bytes);
     }
+    free(bytes);
     g_exit = rc == WASMOS_ERR_NONE ? 0 : 1;
 }
 
@@ -242,8 +256,8 @@ static int ask_asset(int32_t proc_endpoint, int32_t endpoint, const char* proces
     int32_t a0, a1, a2;
     char* end = NULL;
     const long cap = strtol(room, &end, 10);
-    if (!end || *end != '\0' || end == room || cap < 0 || cap > 4096) {
-        printf("usage: open_probe asset <process> <asset> <room up to 4096>\n");
+    if (!end || *end != '\0' || end == room || cap < 0 || cap > (long)ASSET_ROOM_MAX) {
+        printf("usage: open_probe asset <process> <asset> <room up to 65536>\n");
         return 2;
     }
     g_asset_name = name;
@@ -278,6 +292,82 @@ static int ask_asset(int32_t proc_endpoint, int32_t endpoint, const char* proces
     return g_exit;
 }
 
+static const char* g_bad_case;
+static int32_t g_bad_buffer = -1;
+
+static void on_bad_asset(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)wasmos_xfer_buffer_release(g_bad_buffer);
+    const int32_t rc = msg->type == PROC_IPC_RESP ? WASMOS_ERR_NONE : msg->arg1;
+    printf("[test] open_probe badasset %s status=%s\n",
+           g_bad_case,
+           rc == WASMOS_ERR_NONE ? "none" : wasmos_error_code_name((wasmos_error_code_t)rc));
+    g_exit = 0;
+}
+
+/* PROC_IPC_APP_ASSET with the one fault `which` names. */
+static int ask_bad_asset(int32_t proc_endpoint, int32_t endpoint, const char* which) {
+    static const char name[] = WASMOS_APP_MANIFEST_ASSET;
+    const int32_t size = 4096;
+    wasmos_app_asset_desc_t d;
+    int32_t region_off = 0;
+    int32_t region_size = size;
+    uint32_t grant = WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE;
+    memset(&d, 0, sizeof(d));
+    d.version = WASMOS_APP_ASSET_DESC_VERSION;
+    d.pid = pid_of("Calculator");
+    d.name_off = (uint32_t)sizeof(d);
+    d.name_len = (uint32_t)sizeof(name) - 1u;
+    d.data_off = 128u;
+    d.data_cap = 1024u;
+    if (strcmp(which, "version") == 0)
+        d.version = 99u;
+    else if (strcmp(which, "noname") == 0)
+        d.name_len = 0u;
+    else if (strcmp(which, "longname") == 0)
+        d.name_len = 64u;
+    else if (strcmp(which, "namewrap") == 0)
+        d.name_off = 0xfffffff0u;
+    else if (strcmp(which, "datapast") == 0)
+        d.data_cap = (uint32_t)size;
+    else if (strcmp(which, "regionpast") == 0)
+        region_off = size;
+    else if (strcmp(which, "notlent") == 0)
+        grant = 0u;
+    else if (strcmp(which, "readonly") == 0)
+        grant = WASMOS_BUFFER_GRANT_READ;
+    else {
+        printf("usage: open_probe badasset version|noname|longname|namewrap|datapast|"
+               "regionpast|notlent|readonly\n");
+        return 2;
+    }
+    g_bad_case = which;
+    wasmos_sys_event_loop_init(&g_loop, endpoint, 0x6000);
+    g_bad_buffer = wasmos_xfer_buffer_acquire(size);
+    if (g_bad_buffer <= 0 ||
+        wasmos_xfer_buffer_write(g_bad_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
+        wasmos_xfer_buffer_write(
+            g_bad_buffer, name, (int32_t)sizeof(name) - 1, (int32_t)sizeof(d)) != 0 ||
+        (grant != 0u && wasmos_xfer_buffer_borrow(proc_endpoint, g_bad_buffer, grant) <= 0) ||
+        wasmos_sys_intent_send(&g_loop,
+                               proc_endpoint,
+                               endpoint,
+                               PROC_IPC_APP_ASSET,
+                               g_bad_buffer,
+                               region_off,
+                               region_size,
+                               0,
+                               on_bad_asset,
+                               NULL,
+                               NULL) != 0) {
+        printf("[test] open_probe badasset %s cannot send\n", which);
+        return 1;
+    }
+    while (g_exit < 0)
+        (void)wasmos_sys_event_loop_poll(&g_loop, 8);
+    return g_exit;
+}
+
 int main(int argc, char** argv) {
     const int32_t proc_endpoint = wasmos_startup_arg(0);
     if (argc == 3 && strcmp(argv[1], "write") == 0 && argv[2][0] == '/')
@@ -285,6 +375,8 @@ int main(int argc, char** argv) {
     const int32_t endpoint = wasmos_ipc_create_endpoint();
     if (argc == 5 && strcmp(argv[1], "asset") == 0 && proc_endpoint > 0 && endpoint >= 0)
         return ask_asset(proc_endpoint, endpoint, argv[2], argv[3], argv[4]);
+    if (argc == 3 && strcmp(argv[1], "badasset") == 0 && proc_endpoint > 0 && endpoint >= 0)
+        return ask_bad_asset(proc_endpoint, endpoint, argv[2]);
     if (argc != 3 || strcmp(argv[1], "openers") != 0 || argv[2][0] != '/' || proc_endpoint <= 0 ||
         endpoint < 0) {
         printf("usage: open_probe openers|write /path | asset <process> <asset> <room>\n");

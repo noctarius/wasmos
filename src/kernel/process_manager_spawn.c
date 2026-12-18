@@ -119,10 +119,12 @@ static void pm_xfer_release(xfer_buffer_owner_t* owner) {
     }
 }
 
-/* Kernel VA of a transfer buffer owned by `owner_context` and named by
- * `buffer_id` (as carried over IPC). PM reads a caller-owned buffer directly
- * (it is kernel); describe validates the object exists and is owned by that
- * context. Returns 0 on any failure; fills *out_size when non-NULL. */
+/* Kernel VA of a transfer buffer named by `buffer_id` (as carried over IPC)
+ * that `owner_context` owns or borrows (xfer_buffer_describe). PM reads it
+ * directly (it is kernel). It neither checks that the context lent the buffer
+ * to PM nor holds the frames: a request that WRITES into a client's buffer, or
+ * reads it after its reply, uses pm_lent_region_pin instead. Returns 0 on any
+ * failure; fills *out_size when non-NULL. */
 const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, uint32_t* out_size) {
     xfer_buffer_t desc = {0};
     uint64_t phys = 0u;
@@ -139,6 +141,56 @@ const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, u
         *out_size = desc.size_bytes;
     }
     return ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
+}
+
+/* A region of a transfer buffer a client lent PM, pinned for PM to touch from
+ * the kernel (doc 12, "Buffer ownership"): `ptr` is its kernel VA. */
+typedef struct {
+    uint8_t* ptr;
+    uint64_t phys_base;
+    uint64_t pages;
+} pm_lent_region_t;
+
+/* Pin `size` bytes at `off` of buffer `buffer_id`, which the process of
+ * `client_context` must have lent PM (`pm_context_id`) with at least `flags`
+ * (xfer_buffer_check_lent): a server acting on a buffer a request names may
+ * only use the grant that client made, never one another client made. The
+ * frames are held (xfer_buffer_cpu_pin) until pm_lent_region_unpin, so a
+ * release or the client's end meanwhile cannot hand them to someone else under
+ * PM's copy. WASMOS_ERR_NONE, or WASMOS_ERR_PROC_PM_CALLER_FSBUF for a buffer
+ * not so lent, without the rights, or a range outside it. */
+static int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, uint32_t buffer_id,
+                              uint32_t flags, uint32_t off, uint32_t size, pm_lent_region_t* out) {
+    uint32_t borrow_id = 0;
+    xfer_buffer_cpu_window_t win;
+
+    out->ptr = 0;
+    out->phys_base = 0;
+    out->pages = 0;
+    if (xfer_buffer_check_lent(buffer_id, pm_context_id, client_context, flags, &borrow_id) !=
+            WASMOS_ERR_NONE ||
+        xfer_buffer_cpu_pin(buffer_id, borrow_id, pm_context_id, &win) != WASMOS_ERR_NONE) {
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
+    out->phys_base = win.phys_base;
+    /* The pin holds every 4 KiB frame of the object (xfer_buffer_cpu_pin). */
+    out->pages = ((uint64_t)win.size_bytes + 4095u) / 4096u;
+    if ((win.rights & flags) != flags || (uint64_t)off + size > (uint64_t)win.size_bytes) {
+        pfa_free_pages(out->phys_base, out->pages);
+        out->pages = 0;
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
+    out->ptr = ptr_cast(uint8_t, (win.phys_base | KERNEL_HIGHER_HALF_BASE)) + off;
+    return WASMOS_ERR_NONE;
+}
+
+/* Drop the frame references pm_lent_region_pin took. */
+static void pm_lent_region_unpin(pm_lent_region_t* region) {
+    if (region->pages != 0u) {
+        pfa_free_pages(region->phys_base, region->pages);
+    }
+    region->ptr = 0;
+    region->pages = 0;
 }
 
 static void pm_slot_release_owned_blob(pm_app_state_t* slot) {
@@ -2749,10 +2801,9 @@ int pm_handle_module_meta_path(uint32_t pm_context_id, const ipc_message_t* msg)
  * the caller's buffer, which the caller owns and has lent READ|WRITE. */
 int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
-    uint32_t buffer_size = 0;
     uint32_t region_off = (uint32_t)msg->arg1;
     uint32_t region_size = (uint32_t)msg->arg2;
-    uint8_t* region = 0;
+    pm_lent_region_t region;
     wasmos_module_meta_file_desc_t req;
     char path[SPAWN_WATCH_PATH_MAX + 1];
     pm_path_job_t* job = 0;
@@ -2761,22 +2812,28 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
         !process_find_by_context(owner_context)) {
         return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
     }
-    region =
-        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
-    if (!region || (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+    if (pm_lent_region_pin(pm_context_id,
+                           owner_context,
+                           (uint32_t)msg->arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           region_off,
+                           region_size,
+                           &region) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    region += region_off;
     if (region_size < sizeof(req)) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_PM_META_BAD_DESC;
     }
-    __builtin_memcpy(&req, region, sizeof(req));
+    __builtin_memcpy(&req, region.ptr, sizeof(req));
     if (req.version != MODULE_META_FILE_DESC_VERSION || req.path_len == 0u ||
         req.path_len > SPAWN_WATCH_PATH_MAX || req.path_off < sizeof(req) ||
         (uint64_t)req.path_off + req.path_len > (uint64_t)region_size) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_PM_META_BAD_DESC;
     }
-    __builtin_memcpy(path, region + req.path_off, req.path_len);
+    __builtin_memcpy(path, region.ptr + req.path_off, req.path_len);
+    pm_lent_region_unpin(&region);
     path[req.path_len] = '\0';
     if (g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
         return WASMOS_ERR_PROC_PM_FS_UNAVAILABLE;
@@ -2801,74 +2858,96 @@ int pm_handle_module_meta_file(uint32_t pm_context_id, const ipc_message_t* msg)
 /* An asset of a running process's package (PROC_IPC_APP_ASSET), copied into
  * the caller's region verbatim: the process manager never decodes it, since it
  * runs in ring 0 and the package may be unsigned. The package is the blob the
- * process's slot keeps for its whole life (a boot module, or pages the process
- * manager owns until the reap). The reap may release the slot from another CPU,
- * so the slot is found, the blob parsed and the bytes copied under
- * g_pm_apps_lock; an asset is at most WASMOS_APP_MAX_ASSET_BYTES, and an app
- * manifest at most 16 KiB. */
+ * process's slot keeps for its whole life: a boot module, valid for the life of
+ * the kernel, or frames PM owns until the reap. The reap may release the slot
+ * from another CPU, so the slot is looked up under g_pm_apps_lock and an owned
+ * blob's frames are pinned there (a frame reference outlives the slot's free);
+ * the parse and the copy run outside the lock. The caller's region is pinned
+ * for the same reason (pm_lent_region_pin), and only a buffer the caller lent
+ * PM READ|WRITE is written. */
 int pm_handle_app_asset(uint32_t pm_context_id, const ipc_message_t* msg) {
     uint32_t owner_context = 0;
-    uint32_t buffer_size = 0;
     const uint32_t region_off = (uint32_t)msg->arg1;
     const uint32_t region_size = (uint32_t)msg->arg2;
+    pm_lent_region_t region;
     wasmos_app_asset_desc_t req;
     char name[WASMOS_APP_ASSET_NAME_MAX];
-    int rc = WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE;
-    uint32_t copied = 0;
+    const uint8_t* blob = 0;
+    uint32_t blob_size = 0;
+    uint64_t blob_phys = 0;
+    uint64_t blob_pages = 0;
+    wasmos_app_desc_t desc;
+    wasmos_app_asset_view_t view;
+    int rc = 0;
     list_iter_t it;
 
     if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK ||
         !process_find_by_context(owner_context)) {
         return WASMOS_ERR_PROC_PM_BAD_ENDPOINT;
     }
-    uint8_t* region =
-        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
-    if (!region || (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+    if (pm_lent_region_pin(pm_context_id,
+                           owner_context,
+                           (uint32_t)msg->arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           region_off,
+                           region_size,
+                           &region) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
     }
-    region += region_off;
     if (region_size < sizeof(req)) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_PM_ASSET_BAD_DESC;
     }
-    __builtin_memcpy(&req, region, sizeof(req));
+    /* Read once: the caller can change its buffer at any time, so only these
+     * copies are checked and used. */
+    __builtin_memcpy(&req, region.ptr, sizeof(req));
     if (req.version != WASMOS_APP_ASSET_DESC_VERSION || req.name_len == 0u ||
         req.name_len > WASMOS_APP_ASSET_NAME_MAX ||
         (uint64_t)req.name_off + req.name_len > (uint64_t)region_size ||
         (uint64_t)req.data_off + req.data_cap > (uint64_t)region_size) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_PM_ASSET_BAD_DESC;
     }
-    __builtin_memcpy(name, region + req.name_off, req.name_len);
+    __builtin_memcpy(name, region.ptr + req.name_off, req.name_len);
 
+    /* pid 0 is a slot being released (pm_app_release_slot clears it first). */
     ksync_spinlock_lock(&g_pm_apps_lock);
-    for (pm_app_state_t* slot = (pm_app_state_t*)list_first(&g_pm.apps, &it); slot;
+    for (pm_app_state_t* slot = (pm_app_state_t*)list_first(&g_pm.apps, &it); slot && req.pid != 0u;
          slot = (pm_app_state_t*)list_next(&it)) {
-        wasmos_app_desc_t desc;
-        wasmos_app_asset_view_t view;
         if (!slot->in_use || slot->pid != req.pid || !slot->blob) {
             continue;
         }
-        if (wasmos_app_parse(slot->blob, slot->blob_size, &desc) != 0) {
-            break;
+        blob = slot->blob;
+        blob_size = slot->blob_size;
+        if (slot->owned_blob_storage_phys != 0u && slot->owned_blob_storage_pages != 0u) {
+            blob_phys = slot->owned_blob_storage_phys;
+            blob_pages = slot->owned_blob_storage_pages;
+            pfa_pin_pages(blob_phys, blob_pages);
         }
-        if (wasmos_app_asset_find(&desc, name, req.name_len, &view) != 0) {
-            rc = WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND;
-            break;
-        }
-        req.size = view.size;
-        if (view.size > req.data_cap) {
-            rc = WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE;
-            break;
-        }
-        req.format = view.format;
-        __builtin_memcpy(region + req.data_off, view.data, view.size);
-        copied = view.size;
-        rc = 0;
         break;
     }
     ksync_spinlock_unlock(&g_pm_apps_lock);
-    if (rc == 0 || rc == WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE) {
-        __builtin_memcpy(region, &req, sizeof(req));
+
+    if (!blob || wasmos_app_parse(blob, blob_size, &desc) != 0) {
+        rc = WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE;
+    } else if (wasmos_app_asset_find(&desc, name, req.name_len, &view) != 0) {
+        rc = WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND;
+    } else {
+        req.size = view.size;
+        if (view.size > req.data_cap) {
+            rc = WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE;
+        } else {
+            req.format = view.format;
+            __builtin_memcpy(region.ptr + req.data_off, view.data, view.size);
+        }
     }
+    if (blob_pages != 0u) {
+        pfa_free_pages(blob_phys, blob_pages);
+    }
+    if (rc == 0 || rc == WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE) {
+        __builtin_memcpy(region.ptr, &req, sizeof(req));
+    }
+    pm_lent_region_unpin(&region);
     if (rc != 0) {
         return rc;
     }
@@ -2878,7 +2957,7 @@ int pm_handle_app_asset(uint32_t pm_context_id, const ipc_message_t* msg) {
     resp.source = g_pm.proc_endpoint;
     resp.destination = msg->source;
     resp.request_id = msg->request_id;
-    resp.arg0 = (int32_t)copied;
+    resp.arg0 = (int32_t)req.size;
     resp.arg1 = 0;
     resp.arg2 = 0;
     resp.arg3 = 0;
@@ -2891,28 +2970,32 @@ int pm_handle_app_asset(uint32_t pm_context_id, const ipc_message_t* msg) {
  * writes the descriptor back into the caller's region, looked up again because
  * the caller may have released it while the package was read, and replies. */
 static int pm_module_meta_file_complete(uint32_t pm_context_id, pm_path_job_t* job) {
-    uint32_t buffer_size = 0;
     uint32_t region_off = (uint32_t)job->msg.arg1;
     uint32_t region_size = (uint32_t)job->msg.arg2;
     wasmos_app_desc_t desc;
     ipc_message_t resp;
-    uint8_t* region = (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr(
-        (uint32_t)job->msg.arg0, job->owner_context, &buffer_size);
+    pm_lent_region_t region;
 
-    if (!region || region_size < sizeof(job->meta) ||
-        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
-        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
-    }
-    region += region_off;
     if (wasmos_app_parse(job->data, job->size, &desc) != 0) {
         return WASMOS_ERR_PROC_PM_META_LOOKUP;
     }
     if ((desc.flags & WASMOS_APP_FLAG_DRIVER) == 0) {
         return WASMOS_ERR_PROC_PM_META_NOT_DRIVER;
     }
+    if (region_size < sizeof(job->meta) ||
+        pm_lent_region_pin(pm_context_id,
+                           job->owner_context,
+                           (uint32_t)job->msg.arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           region_off,
+                           region_size,
+                           &region) != WASMOS_ERR_NONE) {
+        return WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    }
     /* desc points into job->data, so fill before the job is freed. */
     pm_module_meta_fill(&desc, &job->meta.meta);
-    __builtin_memcpy(region, &job->meta, sizeof(job->meta));
+    __builtin_memcpy(region.ptr, &job->meta, sizeof(job->meta));
+    pm_lent_region_unpin(&region);
 
     resp.type = PROC_IPC_RESP;
     resp.source = g_pm.proc_endpoint;

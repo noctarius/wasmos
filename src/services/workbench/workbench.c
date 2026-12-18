@@ -844,7 +844,7 @@ static void app_ident_take_manifest(app_ident_t* id, const uint8_t* bytes, uint3
     }
     uint32_t n = 0;
     for (; n < len && n < sizeof(id->name) - 1u; ++n)
-        id->name[n] = (text[n] == '\t' || text[n] == '\n' || text[n] == '\r') ? ' ' : text[n];
+        id->name[n] = ((unsigned char)text[n] < 0x20u || text[n] == 0x7f) ? ' ' : text[n];
     id->name[n] = '\0';
     if (wasmos_cbor_map_get(&root, "icon", &item) == WASMOS_ERR_NONE &&
         wasmos_cbor_text(&item, &text, &len) == WASMOS_ERR_NONE && len > 0 &&

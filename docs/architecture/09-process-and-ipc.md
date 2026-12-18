@@ -710,16 +710,22 @@ without guessing which package it came from (doc 13, "App Manifest").
 - **The package is the slot's.** A process the PM started keeps its package in
   its slot (`pm_app_state_t.blob`) until it is reaped: a boot module, or pages
   the PM owns. The request parses it again and finds the asset by name
-  (`wasmos_app_asset_find`), holding the apps lock (`g_pm_apps_lock`) across
-  the lookup and the copy, since the reap may release the slot from another
-  CPU. A process without a slot (one the PM did not start from a package) or
-  a pid of no process is `ASSET_NO_PACKAGE`.
+  (`wasmos_app_asset_find`). The reap may release the slot from another CPU,
+  so the slot is looked up under the apps lock (`g_pm_apps_lock`) and an
+  owned blob's frames are pinned there (`pfa_pin_pages`; the reference
+  outlives the slot's free); the parse and the copy run outside the lock. A
+  process without a slot (one the PM did not start from a package), a pid of
+  no process, and pid 0 (a slot being released) are `ASSET_NO_PACKAGE`.
 - **Never decoded.** The PM copies bytes; the client validates them (a
   manifest with `wasmos_cbor_validate`). The PM runs in ring 0 and the
   package may be unsigned.
 - **The client owns the buffer.** The request is a `wasmos_app_asset_desc_t`
   (`wasmos_driver_abi.h`) with the asset's name and a data area in the same
-  region, which the caller lends READ|WRITE. An asset larger than the data
+  region, which the caller lends READ|WRITE. The PM writes only into a buffer
+  the requesting process itself lent it so (`xfer_buffer_check_lent`; doc 12,
+  "Buffer ownership"), never one another process lent the requester, and pins
+  its frames for the copy (`xfer_buffer_cpu_pin`), as `PROC_IPC_MODULE_META_FILE`
+  does for its descriptor. An asset larger than the data
   area is `ASSET_TOO_LARGE` with the descriptor's `size` set, so the client
   asks again with room. libsys `wasmos/app_asset.h` builds and reads the
   request; the caller sends it as an intent.

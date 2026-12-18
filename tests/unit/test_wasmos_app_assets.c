@@ -313,6 +313,24 @@ static int test_an_asset_is_found_by_its_exact_name(void) {
         wasmos_app_asset_find(&desc, k_two[0].name, 0, &view) == 0) {
         return __LINE__;
     }
+    /* First, middle (empty) and last of three, one a prefix of another. */
+    static const test_asset_t three[] = {
+        {WASMOS_APP_ASSET_FORMAT_SVG, "icon", "<svg/>"},
+        {WASMOS_APP_ASSET_FORMAT_CBOR, "empty", ""},
+        {WASMOS_APP_ASSET_FORMAT_TVG, "icon.tvg", "rV"},
+    };
+    len = build(three, 3);
+    if (wasmos_app_parse(g_blob, len, &desc) != 0) {
+        return __LINE__;
+    }
+    for (uint32_t i = 0; i < 3u; ++i) {
+        const uint32_t n = (uint32_t)strlen(three[i].name);
+        if (wasmos_app_asset_find(&desc, three[i].name, n, &view) != 0 ||
+            view.format != three[i].format || view.size != strlen(three[i].data) ||
+            memcmp(view.data, three[i].data, view.size) != 0) {
+            return __LINE__;
+        }
+    }
     len = build(NULL, 0);
     if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
         wasmos_app_asset_find(&desc, k_two[0].name, (uint32_t)strlen(k_two[0].name), &view) == 0) {

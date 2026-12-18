@@ -116,6 +116,7 @@ domains:
       - { name: ASSET_NO_PACKAGE,    description: "the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package" }
       - { name: ASSET_NOT_FOUND,     description: "the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name" }
       - { name: ASSET_TOO_LARGE,     description: "the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written" }
+      - { name: ASSET_BAD_REPLY,     description: "the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for" }
 
   linmem:
     id: 3

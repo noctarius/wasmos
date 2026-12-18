@@ -102,8 +102,7 @@ class AppAssetsTest(unittest.TestCase):
         self.expect(start, ICON_TOO_LARGE, "an icon over the room was not refused")
         size = int(ICON_TOO_LARGE.search(self.session.buf, start).group(1))
         self.assertGreater(size, 16)
-        if size > 4096:
-            self.skipTest(f"the icon ({size} bytes) is larger than the probe takes")
+        self.assertLessEqual(size, 65536, "the probe takes at most 64 KiB")
         start = self.ask("Calculator", "calculator.tvg", size)
         self.expect(
             start,
@@ -139,6 +138,30 @@ class AppAssetsTest(unittest.TestCase):
             re.compile(rb"\[workbench\] app \d+: File Explorer \(icon\)"),
             "the workbench did not name the explorer's window by its app",
         )
+
+    def test_f_a_bad_request_is_refused(self):
+        """The process manager runs in ring 0 and reads the descriptor from a
+        buffer the caller controls: every malformed one is refused, and it
+        writes only into a buffer the caller lent it READ|WRITE."""
+        cases = {
+            "version": "proc_pm.ASSET_BAD_DESC",
+            "noname": "proc_pm.ASSET_BAD_DESC",
+            "longname": "proc_pm.ASSET_BAD_DESC",
+            "namewrap": "proc_pm.ASSET_BAD_DESC",
+            "datapast": "proc_pm.ASSET_BAD_DESC",
+            "regionpast": "proc_pm.CALLER_FSBUF",
+            "notlent": "proc_pm.CALLER_FSBUF",
+            "readonly": "proc_pm.CALLER_FSBUF",
+        }
+        for case, status in cases.items():
+            start = self.session.send_command(
+                f"spawn /boot/apps/open_probe badasset {case}"
+            )
+            self.expect(
+                start,
+                f"[test] open_probe badasset {case} status={status}".encode(),
+                f"the {case} request was not refused as {status}",
+            )
 
 
 if __name__ == "__main__":

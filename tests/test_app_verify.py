@@ -13,13 +13,17 @@ tests/test_trust.py): priv_probe is signed with the build's system key,
 hello_c with its app key, priv_unsigned is not signed, priv_tampered is
 priv_probe altered by one byte after signing, and hello_untrusted is hello_c
 signed with a key the kernel does not trust until `trust allow` lets it start
-anyway. The session runs on its own copy of the ESP, because `trust allow`
-writes /boot/system/keys/allow.lst.
+anyway. The session runs on its own copy of the ESP without an allowlist:
+`trust allow` writes /boot/system/keys/allow.lst, and a test that ran on the
+build's ESP before (tests/test_trust.py) may have left one there that already
+allows hello_untrusted.
 """
 
 import os
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 
@@ -50,8 +54,16 @@ NO_KEY = "0" * 32
 class AppVerifyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.root = tempfile.mkdtemp(prefix="wasmos-verify-")
+        esp = os.path.join(cls.root, "esp")
+        shutil.copytree(default_config().esp_dir, esp)
+        allow = os.path.join(esp, "system", "keys", "allow.lst")
+        if os.path.exists(allow):
+            os.remove(allow)
         cls.session = QemuSession(
-            replace(default_config(), isolate_esp=True), timeout_s=180, echo=True
+            replace(default_config(), esp_dir=esp, isolate_esp=False),
+            timeout_s=180,
+            echo=True,
         )
         cls.session.start()
         cls.session.require_prompt()
@@ -68,6 +80,7 @@ class AppVerifyTest(unittest.TestCase):
         if cls.session:
             cls.session.send("halt")
             cls.session.close()
+        shutil.rmtree(cls.root, ignore_errors=True)
 
     def verify(self, path):
         """Ask about `path`: (status, trust, size, key id)."""

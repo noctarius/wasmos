@@ -651,6 +651,28 @@ typedef struct __attribute__((packed)) {
     wasmos_module_meta_desc_t meta;
 } wasmos_module_meta_file_desc_t;
 
+/* Request and reply record of PROC_IPC_APP_ASSET, at the start of the region
+ * the caller names in a transfer buffer it owns and lends the process manager
+ * READ|WRITE. The caller fills the request fields: the process, and the asset's
+ * name as 1..63 bytes (not NUL-terminated) at name_off, and the data area of
+ * data_cap bytes at data_off, both from the start of the region and inside it.
+ * On success the process manager copies the asset's bytes to the data area and
+ * fills `format` (WASMOS_APP_ASSET_FORMAT_*) and `size`; for an asset larger
+ * than data_cap it fills `size` alone, so the caller can ask again with room. */
+#define WASMOS_APP_ASSET_DESC_VERSION 1u
+typedef struct __attribute__((packed)) {
+    /* request */
+    uint32_t version; /* = WASMOS_APP_ASSET_DESC_VERSION */
+    uint32_t pid;
+    uint32_t name_off;
+    uint32_t name_len;
+    uint32_t data_off;
+    uint32_t data_cap;
+    /* reply */
+    uint32_t format;
+    uint32_t size;
+} wasmos_app_asset_desc_t;
+
 /* One [deps] record of a spawned package as PROC_IPC_SPAWN_WATCHED reports it:
  * strength and kind are WASMOS_APP_DEP_* (src/kernel/include/wasmos_app.h,
  * docs/architecture/13-runtime-and-packaging.md); name is NUL-terminated

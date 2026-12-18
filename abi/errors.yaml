@@ -112,6 +112,11 @@ domains:
       - { name: KILL_NOT_CHILD,      description: "the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself" }
       - { name: GRANT_NOT_AUTHORIZED, description: "the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created" }
       - { name: META_BAD_DESC,       description: "a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names" }
+      - { name: ASSET_BAD_DESC,      description: "a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region" }
+      - { name: ASSET_NO_PACKAGE,    description: "the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package" }
+      - { name: ASSET_NOT_FOUND,     description: "the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name" }
+      - { name: ASSET_TOO_LARGE,     description: "the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written" }
+      - { name: ASSET_BAD_REPLY,     description: "the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for" }
 
   linmem:
     id: 3

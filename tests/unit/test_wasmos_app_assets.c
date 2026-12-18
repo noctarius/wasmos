@@ -287,6 +287,58 @@ static int test_the_signature_covers_the_assets(void) {
     return 0;
 }
 
+/* wasmos_app_asset_find: what PROC_IPC_APP_ASSET hands on. An asset is found
+ * by its exact name, its format and bytes pointing into the blob; a name it
+ * does not carry, a prefix of one, and a package without assets find none. */
+static int test_an_asset_is_found_by_its_exact_name(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_asset_view_t view;
+    uint32_t len = build(k_two, 2);
+    if (wasmos_app_parse(g_blob, len, &desc) != 0) {
+        return __LINE__;
+    }
+    for (uint32_t i = 0; i < 2u; ++i) {
+        const uint32_t n = (uint32_t)strlen(k_two[i].name);
+        memset(&view, 0, sizeof(view));
+        if (wasmos_app_asset_find(&desc, k_two[i].name, n, &view) != 0 ||
+            view.format != k_two[i].format || view.size != strlen(k_two[i].data) ||
+            view.data < g_blob || view.data + view.size > g_blob + len ||
+            memcmp(view.data, k_two[i].data, view.size) != 0) {
+            return __LINE__;
+        }
+    }
+    if (wasmos_app_asset_find(&desc, "missing", 7, &view) == 0 ||
+        wasmos_app_asset_find(&desc, k_two[0].name, (uint32_t)strlen(k_two[0].name) - 1u, &view) ==
+            0 ||
+        wasmos_app_asset_find(&desc, k_two[0].name, 0, &view) == 0) {
+        return __LINE__;
+    }
+    /* First, middle (empty) and last of three, one a prefix of another. */
+    static const test_asset_t three[] = {
+        {WASMOS_APP_ASSET_FORMAT_SVG, "icon", "<svg/>"},
+        {WASMOS_APP_ASSET_FORMAT_CBOR, "empty", ""},
+        {WASMOS_APP_ASSET_FORMAT_TVG, "icon.tvg", "rV"},
+    };
+    len = build(three, 3);
+    if (wasmos_app_parse(g_blob, len, &desc) != 0) {
+        return __LINE__;
+    }
+    for (uint32_t i = 0; i < 3u; ++i) {
+        const uint32_t n = (uint32_t)strlen(three[i].name);
+        if (wasmos_app_asset_find(&desc, three[i].name, n, &view) != 0 ||
+            view.format != three[i].format || view.size != strlen(three[i].data) ||
+            memcmp(view.data, three[i].data, view.size) != 0) {
+            return __LINE__;
+        }
+    }
+    len = build(NULL, 0);
+    if (wasmos_app_parse(g_blob, len, &desc) != 0 ||
+        wasmos_app_asset_find(&desc, k_two[0].name, (uint32_t)strlen(k_two[0].name), &view) == 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 int main(void) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_package_without_assets_parses),
@@ -298,6 +350,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_a_repeated_name_is_refused),
         WASMOS_TEST_CASE(test_malformed_names_and_zero_formats_are_refused),
         WASMOS_TEST_CASE(test_the_signature_covers_the_assets),
+        WASMOS_TEST_CASE(test_an_asset_is_found_by_its_exact_name),
     };
     int rc = wasmos_test_run_all(cases, sizeof(cases) / sizeof(cases[0]));
     if (rc == 0) {

@@ -422,6 +422,9 @@ class ProcessManager {
         case PROC_IPC_MODULE_META_FILE:
             rc = pm_handle_module_meta_file(process->context_id, &msg);
             break;
+        case PROC_IPC_APP_ASSET:
+            rc = pm_handle_app_asset(process->context_id, &msg);
+            break;
         case PROC_IPC_MODULE_META_PATH:
             rc = pm_handle_module_meta_path(process->context_id, &msg);
             break;

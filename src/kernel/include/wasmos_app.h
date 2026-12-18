@@ -376,6 +376,23 @@ typedef struct {
  * `blob` is borrowed: the descriptor's pointers dangle once the blob is freed or moved. */
 int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t* out_desc);
 
+/* One asset of a parsed package, as wasmos_app_asset_find reports it: its
+ * WASMOS_APP_ASSET_FORMAT_* format and its size bytes at `data`, which point
+ * into the package blob (borrowed like every pointer of the descriptor). */
+typedef struct {
+    uint32_t format;
+    const uint8_t* data;
+    uint32_t size;
+} wasmos_app_asset_view_t;
+
+/* Find the asset named by the name_len bytes at `name` in `desc`'s asset table
+ * (exact, case-sensitive match) and describe it in `out`. The table's framing
+ * was validated by wasmos_app_parse; the asset's bytes are not looked at.
+ * Returns 0, or -1 for a NULL argument, a name_len of 0 or over
+ * WASMOS_APP_ASSET_NAME_MAX, or no asset of that name. */
+int wasmos_app_asset_find(const wasmos_app_desc_t* desc, const char* name, uint32_t name_len,
+                          wasmos_app_asset_view_t* out);
+
 /* The package's AOT binary for ELF machine `machine` (ARCH_ELF_MACHINE for this
  * kernel): 0 with *bytes and *size set when the package carries one, -1 with
  * both cleared when it does not.  A package without one for this architecture is

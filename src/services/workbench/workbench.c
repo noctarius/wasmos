@@ -60,6 +60,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wasmos/api.h"
+#include "wasmos/app_asset.h"
 #include "wasmos/gfx_ipc.h"
 #include "wasmos/ipc.h"
 #include "wasmos/libsys.h"
@@ -67,6 +68,7 @@
 #include "wasmos/proc.h"
 #include "wasmos/startup.h"
 #include "wasmos/libui_svg.h"
+#include "wasmos/wap_meta.h"
 #include "wasmos_driver_abi.h"
 #include "wasmos_wap_format.h"
 
@@ -388,7 +390,7 @@ static int32_t title_from_reply(const wasmos_ipc_message_t* reply, char* out, in
 /* wasmos_ipc_endpoint_owner() returns a context_id, NOT a PID.
  * wasmos_proc_info_stats() returns a stats struct that contains context_id,
  * which is what makes the match correct. */
-static int32_t context_to_name(int32_t context_id, char* out, int32_t cap) {
+static int32_t context_to_name(int32_t context_id, char* out, int32_t cap, uint32_t* out_pid) {
     const int32_t total = wasmos_proc_count();
     for (int32_t i = 0; i < total; ++i) {
         char namebuf[64] = {0};
@@ -412,6 +414,7 @@ static int32_t context_to_name(int32_t context_id, char* out, int32_t cap) {
         }
         if ((int32_t)stats.context_id == context_id) {
             int32_t n = 0;
+            *out_pid = (uint32_t)rc;
             while (namebuf[n] && n < cap - 1) {
                 out[n] = namebuf[n];
                 n++;
@@ -427,8 +430,30 @@ static int32_t context_to_name(int32_t context_id, char* out, int32_t cap) {
 
 /* Large scratch buffers for refresh_app_list — kept static to avoid stack overflow
  * (default WASM stack is 4 KB; these arrays total ~6 KB). */
+/* What a running app's package says it is (PROC_IPC_APP_ASSET, #529): its
+ * manifest's display_name and its icon, asked for once per process and kept
+ * while it has windows. */
+typedef enum {
+    APP_IDENT_WANTED = 0, /* not asked yet */
+    APP_IDENT_ASKING,     /* its manifest or icon is being fetched */
+    APP_IDENT_KNOWN,      /* name (and icon, when it has one) set */
+    APP_IDENT_NONE,       /* no manifest, or one without a display_name */
+} app_ident_state_t;
+
+typedef struct {
+    uint32_t pid;
+    app_ident_state_t state;
+    char name[32];
+    uint32_t icon; /* UI_ICON_NONE without one */
+} app_ident_t;
+
+static const app_ident_t* app_ident_find(uint32_t pid);
+static void app_ident_want(uint32_t pid);
+static void app_ident_keep_only(const uint32_t* pids, int32_t count);
+
 typedef struct {
     int32_t ctx_id;
+    uint32_t pid; /* the owning process, 0 when none was found */
     char name[32];
     int32_t win_ids[MAX_WINS_PER_APP];
     char win_titles[MAX_WINS_PER_APP][TITLE_MAX];
@@ -567,11 +592,20 @@ static void refresh_build(void) {
             return;
     }
 
-    /* Name the groups: the owning process, else the first window's title. */
+    /* Name the groups: the display name the owning process's package gives,
+     * else the process's name, else the first window's title. */
+    uint32_t pids[MAX_APP_GROUPS];
     for (int32_t i = 0; i < ngroups; ++i) {
         AppGroup* ag = &g_groups[i];
         ag->name[0] = '\0';
-        if (!context_to_name(ag->ctx_id, ag->name, 32)) {
+        ag->pid = 0;
+        if (context_to_name(ag->ctx_id, ag->name, 32, &ag->pid)) {
+            const app_ident_t* id = app_ident_find(ag->pid);
+            if (!id)
+                app_ident_want(ag->pid);
+            else if (id->state == APP_IDENT_KNOWN)
+                str_copy(ag->name, sizeof(ag->name), id->name);
+        } else {
             if (ag->win_titles[0][0]) {
                 for (int32_t k = 0; k < 31 && ag->win_titles[0][k]; ++k)
                     ag->name[k] = ag->win_titles[0][k];
@@ -585,6 +619,10 @@ static void refresh_build(void) {
         }
     }
 
+    for (int32_t i = 0; i < ngroups; ++i)
+        pids[i] = g_groups[i].pid;
+    app_ident_keep_only(pids, ngroups);
+
     /* Rebuild the Windows menu item tree from scratch */
     ui_component_remove_children(&g_ctx, g_windows_mi_id);
 
@@ -596,6 +634,9 @@ static void refresh_build(void) {
         if (ag->count == 1) {
             /* Single window: leaf item that focuses the window directly */
             const int32_t app_item_id = ui_menu_item_add_item(&g_ctx, g_windows_mi_id, ag->name);
+            const app_ident_t* ident = app_ident_find(ag->pid);
+            if (ident && ident->state == APP_IDENT_KNOWN && ident->icon != UI_ICON_NONE)
+                ui_menu_item_set_icon(&g_ctx, app_item_id, ident->icon);
             ui_component_t* app_mi = ui_component_by_id(&g_ctx, app_item_id);
             if (app_mi) {
                 app_mi->clickable = 1;
@@ -605,6 +646,9 @@ static void refresh_build(void) {
         } else {
             /* Multiple windows: app group item with per-window children */
             const int32_t app_item_id = ui_menu_item_add_item(&g_ctx, g_windows_mi_id, ag->name);
+            const app_ident_t* ident = app_ident_find(ag->pid);
+            if (ident && ident->state == APP_IDENT_KNOWN && ident->icon != UI_ICON_NONE)
+                ui_menu_item_set_icon(&g_ctx, app_item_id, ident->icon);
             for (int32_t w = 0; w < ag->count; ++w) {
                 const char* title = ag->win_titles[w][0] ? ag->win_titles[w] : "window";
                 const int32_t win_item_id = ui_menu_item_add_item(&g_ctx, app_item_id, title);
@@ -640,6 +684,236 @@ static void refresh_build(void) {
 #define SCAN_RETRY_TICKS 1000
 
 static int32_t g_proc_endpoint = -1;
+
+/* ---- running apps' names and icons (PROC_IPC_APP_ASSET) ---- */
+
+static app_ident_t* g_idents = NULL;
+static int32_t g_ident_count = 0;
+static int32_t g_ident_cap = 0;
+/* The fetch in flight: whose, its request, and whether the icon (named
+ * g_ident_icon_name) is what it asks for. One at a time. */
+static uint32_t g_ident_pid = 0;
+static wasmos_app_asset_t g_ident_req = {-1, 0, 0, 0};
+static int32_t g_ident_icon_stage = 0;
+static char g_ident_icon_name[WASMOS_APP_ASSET_NAME_MAX + 1];
+/* The process icons registered with the menu bar's window, which never
+ * unregisters one: a process of the same app finds its icon by its bytes. */
+typedef struct {
+    uint32_t size;
+    uint32_t hash;
+    uint32_t icon;
+} app_ident_icon_t;
+static app_ident_icon_t* g_ident_icons = NULL;
+static int32_t g_ident_icon_count = 0;
+static int32_t g_ident_icon_cap = 0;
+/* Room asked for an icon first; a larger one is asked for again with room. */
+#define APP_IDENT_ICON_ROOM 16384u
+
+static void app_ident_fetch_next(void);
+
+static app_ident_t* app_ident_slot(uint32_t pid) {
+    for (int32_t i = 0; i < g_ident_count; ++i)
+        if (g_idents[i].pid == pid)
+            return &g_idents[i];
+    return NULL;
+}
+
+static const app_ident_t* app_ident_find(uint32_t pid) {
+    return pid ? app_ident_slot(pid) : NULL;
+}
+
+/* Ask for `pid`'s name and icon, once. */
+static void app_ident_want(uint32_t pid) {
+    if (pid == 0 || app_ident_slot(pid))
+        return;
+    if (g_ident_count == g_ident_cap) {
+        const int32_t cap = g_ident_cap ? g_ident_cap * 2 : 8;
+        app_ident_t* grown = (app_ident_t*)realloc(g_idents, (size_t)cap * sizeof(*grown));
+        if (!grown)
+            return;
+        g_idents = grown;
+        g_ident_cap = cap;
+    }
+    app_ident_t* id = &g_idents[g_ident_count++];
+    memset(id, 0, sizeof(*id));
+    id->pid = pid;
+    id->state = APP_IDENT_WANTED;
+    id->icon = UI_ICON_NONE;
+    app_ident_fetch_next();
+}
+
+/* Forget the processes that no longer have windows (`pids`), except the one
+ * being fetched, whose answer is still to come. */
+static void app_ident_keep_only(const uint32_t* pids, int32_t count) {
+    int32_t kept = 0;
+    for (int32_t i = 0; i < g_ident_count; ++i) {
+        int keep = g_idents[i].state == APP_IDENT_ASKING;
+        for (int32_t k = 0; !keep && k < count; ++k)
+            keep = pids[k] == g_idents[i].pid;
+        if (keep)
+            g_idents[kept++] = g_idents[i];
+    }
+    g_ident_count = kept;
+}
+
+/* The icon for `bytes`, registered with the menu bar's window the first time. */
+static uint32_t app_ident_icon(uint32_t format, const uint8_t* bytes, uint32_t size) {
+    uint32_t hash = 2166136261u;
+    uint32_t icon = UI_ICON_NONE;
+    for (uint32_t i = 0; i < size; ++i)
+        hash = (hash ^ bytes[i]) * 16777619u;
+    for (int32_t i = 0; i < g_ident_icon_count; ++i)
+        if (g_ident_icons[i].size == size && g_ident_icons[i].hash == hash)
+            return g_ident_icons[i].icon;
+    if (ui_icon_register_asset(&g_ctx, format, bytes, size, 0, &icon) != WASMOS_ERR_NONE)
+        return UI_ICON_NONE;
+    if (g_ident_icon_count == g_ident_icon_cap) {
+        const int32_t cap = g_ident_icon_cap ? g_ident_icon_cap * 2 : 8;
+        app_ident_icon_t* grown =
+            (app_ident_icon_t*)realloc(g_ident_icons, (size_t)cap * sizeof(*grown));
+        if (!grown)
+            return icon;
+        g_ident_icons = grown;
+        g_ident_icon_cap = cap;
+    }
+    g_ident_icons[g_ident_icon_count].size = size;
+    g_ident_icons[g_ident_icon_count].hash = hash;
+    g_ident_icons[g_ident_icon_count].icon = icon;
+    g_ident_icon_count++;
+    return icon;
+}
+
+/* The fetch for g_ident_pid is over: record what it found, show it, and fetch
+ * the next. */
+static void app_ident_done(app_ident_state_t state) {
+    app_ident_t* id = app_ident_slot(g_ident_pid);
+    wasmos_app_asset_release(&g_ident_req);
+    g_ident_icon_stage = 0;
+    if (id) {
+        id->state = state;
+        if (state == APP_IDENT_KNOWN)
+            printf("[workbench] app %u: %s%s\n",
+                   (unsigned)id->pid,
+                   id->name,
+                   id->icon != UI_ICON_NONE ? " (icon)" : "");
+    }
+    g_ident_pid = 0;
+    if (state == APP_IDENT_KNOWN)
+        refresh_app_list();
+    app_ident_fetch_next();
+}
+
+static void app_ident_on_asset(void* user, const wasmos_ipc_message_t* reply);
+
+/* Ask for asset `name` of g_ident_pid with `room` bytes; 0, or -1 when it
+ * cannot be asked. */
+static int app_ident_ask(const char* name, uint32_t room) {
+    int32_t a0, a1, a2;
+    if (wasmos_app_asset_prepare(&g_ident_req, g_proc_endpoint, g_ident_pid, name, room) !=
+        WASMOS_ERR_NONE)
+        return -1;
+    wasmos_app_asset_args(&g_ident_req, &a0, &a1, &a2);
+    if (wasmos_sys_intent_send(ui_loop(&g_ctx),
+                               g_proc_endpoint,
+                               g_ctx.event_endpoint,
+                               PROC_IPC_APP_ASSET,
+                               a0,
+                               a1,
+                               a2,
+                               0,
+                               app_ident_on_asset,
+                               NULL,
+                               NULL) != 0) {
+        wasmos_app_asset_release(&g_ident_req);
+        return -1;
+    }
+    return 0;
+}
+
+/* The manifest of g_ident_pid arrived: its display_name names the process's
+ * windows, and the icon it names is fetched next. */
+static void app_ident_take_manifest(app_ident_t* id, const uint8_t* bytes, uint32_t size) {
+    wasmos_cbor_item_t root, item;
+    const char* text = NULL;
+    uint32_t len = 0;
+    if (wasmos_cbor_validate(bytes, size, &root) != WASMOS_ERR_NONE ||
+        wasmos_cbor_map_get(&root, "display_name", &item) != WASMOS_ERR_NONE ||
+        wasmos_cbor_text(&item, &text, &len) != WASMOS_ERR_NONE || len == 0) {
+        app_ident_done(APP_IDENT_NONE);
+        return;
+    }
+    uint32_t n = 0;
+    for (; n < len && n < sizeof(id->name) - 1u; ++n)
+        id->name[n] = ((unsigned char)text[n] < 0x20u || text[n] == 0x7f) ? ' ' : text[n];
+    id->name[n] = '\0';
+    if (wasmos_cbor_map_get(&root, "icon", &item) == WASMOS_ERR_NONE &&
+        wasmos_cbor_text(&item, &text, &len) == WASMOS_ERR_NONE && len > 0 &&
+        len <= WASMOS_APP_ASSET_NAME_MAX) {
+        memcpy(g_ident_icon_name, text, len);
+        g_ident_icon_name[len] = '\0';
+        wasmos_app_asset_release(&g_ident_req);
+        g_ident_icon_stage = 1;
+        if (app_ident_ask(g_ident_icon_name, APP_IDENT_ICON_ROOM) == 0)
+            return;
+    }
+    app_ident_done(APP_IDENT_KNOWN);
+}
+
+static void app_ident_on_asset(void* user, const wasmos_ipc_message_t* reply) {
+    uint32_t format = 0;
+    uint32_t size = 0;
+    (void)user;
+    app_ident_t* id = app_ident_slot(g_ident_pid);
+    uint8_t* bytes = (uint8_t*)malloc(g_ident_req.data_cap ? g_ident_req.data_cap : 1u);
+    const int32_t rc = bytes ? wasmos_app_asset_result(&g_ident_req, reply, &format, &size, bytes)
+                             : WASMOS_ERR_PROC_PM_CALLER_FSBUF;
+    if (!id) {
+        free(bytes);
+        app_ident_done(APP_IDENT_NONE);
+        return;
+    }
+    if (!g_ident_icon_stage) {
+        if (rc == WASMOS_ERR_NONE && format == WASMOS_APP_ASSET_FORMAT_CBOR)
+            app_ident_take_manifest(id, bytes, size);
+        else
+            app_ident_done(APP_IDENT_NONE);
+        free(bytes);
+        return;
+    }
+    /* The icon: asked for again with room once when it is larger. */
+    if (rc == WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE && size > g_ident_req.data_cap &&
+        size <= WASMOS_APP_MAX_ASSET_BYTES) {
+        free(bytes);
+        wasmos_app_asset_release(&g_ident_req);
+        if (app_ident_ask(g_ident_icon_name, size) != 0)
+            app_ident_done(APP_IDENT_KNOWN);
+        return;
+    }
+    if (rc == WASMOS_ERR_NONE)
+        id->icon = app_ident_icon(format, bytes, size);
+    free(bytes);
+    app_ident_done(APP_IDENT_KNOWN);
+}
+
+/* Start fetching the next process waiting to be asked about, unless a fetch is
+ * in flight. One that cannot be asked about keeps its process name. */
+static void app_ident_fetch_next(void) {
+    while (g_ident_pid == 0 && g_proc_endpoint > 0) {
+        app_ident_t* next = NULL;
+        for (int32_t i = 0; i < g_ident_count && !next; ++i)
+            if (g_idents[i].state == APP_IDENT_WANTED)
+                next = &g_idents[i];
+        if (!next)
+            return;
+        next->state = APP_IDENT_ASKING;
+        g_ident_pid = next->pid;
+        g_ident_icon_stage = 0;
+        if (app_ident_ask(WASMOS_APP_MANIFEST_ASSET, WASMOS_APP_MANIFEST_MAX) == 0)
+            return;
+        next->state = APP_IDENT_NONE;
+        g_ident_pid = 0;
+    }
+}
 static int32_t g_applications_mi_id = -1;
 static app_scan_t* g_scan = NULL;
 /* The catalog the Applications menu shows, and a newer one that waits for the
@@ -907,8 +1181,10 @@ static void launch_decide(launch_t* l) {
         launch_end(l, WASMOS_ERR_WORKBENCH_BUSY);
         return;
     }
+    uint32_t requester_pid = 0;
     if (owner <= 0 ||
-        context_to_name(owner, l->requester_name, (int32_t)sizeof(l->requester_name)) <= 0)
+        context_to_name(
+            owner, l->requester_name, (int32_t)sizeof(l->requester_name), &requester_pid) <= 0)
         snprintf(l->requester_name, sizeof(l->requester_name), "A program");
     launch_t** tail = &g_prompt_queue;
     while (*tail)

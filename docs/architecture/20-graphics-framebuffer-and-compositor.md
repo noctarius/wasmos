@@ -629,7 +629,11 @@ policy; the workbench is an app like any other.
 
 - **Windows** lists the running applications' windows, grouped by owning
   process; an entry focuses its window, on whichever space it is (the
-  compositor shows that space). Refreshed every ~10 s while closed.
+  compositor shows that space). Refreshed every ~10 s while closed. A group
+  is named by the display name the process's package gives, with its icon,
+  asked once per process (`PROC_IPC_APP_ASSET`, doc 09, "Package Assets") and
+  logged as `[workbench] app <pid>: <name>[ (icon)]`; until then, and for a
+  process without a manifest, by the process's name.
 - **Space** *n*/*count* names the active space, from `GFX_IPC_SPACE_INFO` at
   start and every `GFX_EVENT_SPACES` the bar hears after
   (`ui_window_on_spaces`); logged as `[workbench] space <n> of <count>`. **New

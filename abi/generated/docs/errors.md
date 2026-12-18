@@ -94,6 +94,11 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_PROC_PM_KILL_NOT_CHILD` | -0x00020024 | the pid named in PROC_IPC_KILL is not a live child of the caller, or is the caller itself |
 | `WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED` | -0x00020025 | the spawn carries hardware grants (any cap_flags bit set) and the caller lacks the spawn.grant capability; no child was created |
 | `WASMOS_ERR_PROC_PM_META_BAD_DESC` | -0x00020026 | a PROC_IPC_MODULE_META_FILE descriptor was short, of an unknown version, or its path is empty, too long or outside the region it names |
+| `WASMOS_ERR_PROC_PM_ASSET_BAD_DESC` | -0x00020027 | a PROC_IPC_APP_ASSET descriptor was short or of an unknown version, or its asset name is empty, longer than 63 bytes or outside the region, or its data area lies outside the region |
+| `WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE` | -0x00020028 | the pid named in PROC_IPC_APP_ASSET is no live process the process manager started from a package |
+| `WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND` | -0x00020029 | the package of the process named in PROC_IPC_APP_ASSET carries no asset of that name |
+| `WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE` | -0x0002002A | the asset named in PROC_IPC_APP_ASSET is larger than the data area the descriptor names; the descriptor's size says how large it is, and nothing else was written |
+| `WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY` | -0x0002002B | the answer to a PROC_IPC_APP_ASSET request (libsys wasmos/app_asset.h) was neither PROC_IPC_RESP nor PROC_IPC_ERROR, or reported an asset larger than the data area it asked for |
 
 ### `linmem` (domain 3) — linear-memory overlay placement failures
 

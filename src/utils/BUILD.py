@@ -29,4 +29,5 @@ def build(b):
         "play",
         "player",
         "apps",
+        "pkg",
     )

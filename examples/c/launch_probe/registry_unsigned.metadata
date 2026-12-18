@@ -1,0 +1,28 @@
+version = 1
+
+# The launch probe unsigned, under the name of the signed media player
+# (src/utils/player; tests/test_app_registry.py): the app registry lists it
+# under its file name, never as "Media Player". No test starts the player by
+# its menu name, which the workbench's own catalog would resolve to either.
+[package]
+name = "reg_unsigned"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[app]
+display_name = "Media Player"
+category = "Tests"
+description = "An unsigned package claiming a signed app's name"
+icon = "icons/launch_probe.svg"
+
+[[app.launcher]]
+args = ["--registry"]

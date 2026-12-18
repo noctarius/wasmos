@@ -1,0 +1,6 @@
+config WASMOS_SVC_APPREG
+    bool "App registry (appreg)"
+    default y
+    help
+      Class "apps": the installed applications and how far each package is
+      trusted, verified by the process manager. The pkg utility lists it.

@@ -1,0 +1,151 @@
+"""The app registry: the installed applications and how far each is trusted.
+
+The registry (src/services/appreg; docs/architecture/23-cli-and-user-space.md,
+"App Registry") lists the packages with app launchers in APP_PATH and
+/user/apps, and asks the process manager how far it trusts each
+(PROC_IPC_APP_VERIFY). An unverified package whose launcher has the name of a
+verified app's is listed under its file name instead. `pkg list` prints the
+listing, one line per launcher: "<trust>\t<category>\t<name>\t<path>[\t<note>]".
+
+The fixtures (examples/c/launch_probe, examples/c/BUILD.py _registry_fixtures):
+- launch_probe.wap, signed with the build's app key: a publisher's;
+- the media player (src/utils/player), signed with the system key;
+- reg_unsigned.wap, unsigned, whose launcher claims "Media Player";
+- reg_altered.wap, signed and then altered by one byte: invalid, until
+  `trust allow` lets it start, and a refresh then lists it as allowed.
+
+`trust allow` writes /boot/system/keys/allow.lst, so the test boots its own
+copy of the ESP, without an allowlist, as tests/test_app_verify.py does.
+"""
+
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, default_config, requires_package
+
+PROMPT = b"wamos> "
+LINE = re.compile(
+    rb"^(\w+)\t([^\t\r\n]*)\t([^\t\r\n]*)\t(/[^\t\r\n]*)((?:\t\w+)*)\r?$", re.M
+)
+GENERATION = re.compile(rb"generation (\d+)")
+
+
+@requires_package(
+    "system/services/appreg.wap",
+    "system/utils/pkg.wap",
+    "system/utils/player.wap",
+    "apps/launch_probe.wap",
+    "apps/reg_unsigned.wap",
+    "apps/reg_altered.wap",
+)
+class AppRegistryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = tempfile.mkdtemp(prefix="wasmos-appreg-")
+        esp = os.path.join(cls.root, "esp")
+        shutil.copytree(default_config().esp_dir, esp)
+        allow = os.path.join(esp, "system", "keys", "allow.lst")
+        if os.path.exists(allow):
+            os.remove(allow)
+        cls.session = QemuSession(
+            replace(default_config(), esp_dir=esp, isolate_esp=False),
+            timeout_s=200,
+            echo=True,
+        )
+        cls.session.start()
+        cls.session.require_prompt(timeout_s=180)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+        shutil.rmtree(cls.root, ignore_errors=True)
+
+    def run_pkg(self, args: str) -> bytes:
+        """Run `pkg <args>` and return what it printed, up to the next prompt.
+        `pkg` itself waits for the registry's first pass to end."""
+        start = self.session.send_command(f"pkg {args}".strip(), timeout_s=60)
+        if not self.session.expect_from(start, PROMPT, timeout_s=90):
+            self.fail(
+                f"`pkg {args}` did not finish\n--- tail ---\n{self.session.tail()}"
+            )
+        out = bytes(self.session.buf)[start:]
+        return out[: out.find(PROMPT)]
+
+    def listing(self) -> dict:
+        """`pkg list` as {path: [(trust, category, name, notes)]}."""
+        out = self.run_pkg("list")
+        entries = {}
+        for m in LINE.finditer(out):
+            notes = tuple(n.decode() for n in m.group(5).split(b"\t") if n)
+            entries.setdefault(m.group(4).decode(), []).append(
+                (m.group(1).decode(), m.group(2).decode(), m.group(3).decode(), notes)
+            )
+        self.assertTrue(entries, f"`pkg list` listed nothing:\n{out!r}")
+        return entries
+
+    def refresh(self) -> int:
+        out = self.run_pkg("refresh")
+        m = GENERATION.search(out)
+        self.assertIsNotNone(m, f"`pkg refresh` gave no generation:\n{out!r}")
+        return int(m.group(1))
+
+    def test_each_package_is_listed_with_its_trust(self):
+        entries = self.listing()
+        probe = entries.get("/boot/apps/launch_probe.wap")
+        self.assertEqual(probe, [("publisher", "Tests", "Launch Probe", ())], entries)
+        player = entries.get("/boot/system/utils/player.wap")
+        self.assertTrue(player, entries)
+        self.assertEqual(
+            [(e[0], e[2], e[3]) for e in player], [("system", "Media Player", ())]
+        )
+        self.assertNotIn(
+            "/boot/apps/hello_c.wap", entries, "a package without launchers"
+        )
+
+    def test_an_unverified_package_never_takes_a_verified_app_s_name(self):
+        entries = self.listing()
+        self.assertEqual(
+            entries.get("/boot/apps/reg_unsigned.wap"),
+            [("unsigned", "Tests", "reg_unsigned", ("renamed",))],
+            entries,
+        )
+        named = [p for p, es in entries.items() for e in es if e[2] == "Media Player"]
+        self.assertEqual(named, ["/boot/system/utils/player.wap"])
+
+    def test_a_refresh_sees_a_trust_change(self):
+        entries = self.listing()
+        self.assertEqual(
+            entries.get("/boot/apps/reg_altered.wap"),
+            [("invalid", "Tests", "Registry Altered", ())],
+            entries,
+        )
+        unchanged = self.refresh()
+        self.assertEqual(self.refresh(), unchanged, "a pass that changed nothing")
+        start = self.session.send_command(
+            "trust allow /boot/apps/reg_altered.wap", timeout_s=30
+        )
+        if not self.session.expect_from(start, b"may now start", timeout_s=30):
+            self.fail(f"trust allow failed\n--- tail ---\n{self.session.tail()}")
+        self.assertEqual(self.refresh(), unchanged + 1, "the change was not seen")
+        self.assertEqual(
+            self.listing().get("/boot/apps/reg_altered.wap"),
+            [("allowed", "Tests", "Registry Altered", ())],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

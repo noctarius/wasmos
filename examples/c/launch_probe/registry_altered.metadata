@@ -1,0 +1,26 @@
+version = 1
+
+# The launch probe signed and then altered by one byte
+# (tests/test_app_registry.py): the app registry lists it as invalid.
+[package]
+name = "reg_altered"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[app]
+display_name = "Registry Altered"
+category = "Tests"
+description = "A signed package altered after signing"
+icon = "icons/launch_probe.svg"
+
+[[app.launcher]]
+args = ["--registry"]

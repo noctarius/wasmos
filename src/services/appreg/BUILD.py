@@ -1,0 +1,25 @@
+"""appreg: the app registry service."""
+
+from wasmos_rules import guest, install
+
+# The Kconfig switch that builds this service (defined in the Kconfig beside
+# this file).
+CONFIG = "WASMOS_SVC_APPREG"
+
+
+def build(b):
+    # The scan and the catalog are the workbench's: one reader of the search
+    # path and of app manifests for both.
+    wap = guest(
+        b,
+        "appreg",
+        [
+            b.src("appreg.c"),
+            b.src("../workbench/app_catalog.c"),
+            b.src("../workbench/app_scan.c"),
+        ],
+        flags=[f"-I{b.src('../workbench')}"],
+        # Package manifests are CBOR (libsys wap_meta over TinyCBOR).
+        libs=["-ltinycbor"],
+    )
+    install(b, "system/services/appreg.wap", wap)

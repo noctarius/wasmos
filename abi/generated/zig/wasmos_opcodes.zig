@@ -1713,3 +1713,33 @@ pub const WORKBENCH_IPC_OPENERS_REQ: i32 = 0x1702;
 pub const WORKBENCH_IPC_RESP: i32 = 0x1780;
 /// arg0 = packed code (WASMOS_ERR_WORKBENCH_* or the process manager's).
 pub const WORKBENCH_IPC_ERROR: i32 = 0x17FF;
+
+// appreg (0x1800..0x18FF)
+/// List the installed applications: one entry per launcher of every
+/// package with an app manifest in the registry's search path, each
+/// with the trust the process manager gave its package
+/// (PROC_IPC_APP_VERIFY). The caller owns a transfer buffer holding a
+/// wasmos_appreg_request_t and has lent it READ|WRITE: arg0=buffer_id
+/// arg1=offset arg2=size. Entries from the descriptor's `cursor` on are
+/// written at result_off as wasmos_appreg_entry_t records, whole records
+/// only, at most result_cap bytes, and the listing's generation into
+/// the descriptor's `generation`: APPREG_IPC_RESP with arg1 = entries,
+/// arg2 = bytes, arg3 = the cursor to continue from, 0 once the list is
+/// complete. A listing read in several requests is one listing only
+/// while the generation stays the same. APPREG_IPC_ERROR NOT_READY until
+/// the first pass over the search path has ended, NO_ROOM when not even
+/// the next record fits, BAD_REQUEST for a descriptor that is not lent
+/// or does not fit the region.
+pub const APPREG_IPC_LIST_REQ: i32 = 0x1800;
+/// List the search path again and verify every package again, for a
+/// change the registry was not told about (a package copied in by
+/// hand, a key or allowlist change). No arguments. A deferred reply,
+/// once a pass that began after the request has ended:
+/// APPREG_IPC_RESP with arg1 = the listing's generation, or
+/// APPREG_IPC_ERROR with the filesystem's code when the pass failed.
+/// BUSY while APPREG_REFRESH_WAITERS requests already wait.
+pub const APPREG_IPC_REFRESH_REQ: i32 = 0x1801;
+/// arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH: arg1 = generation.
+pub const APPREG_IPC_RESP: i32 = 0x1880;
+/// arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's).
+pub const APPREG_IPC_ERROR: i32 = 0x18FF;

@@ -605,3 +605,12 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_WORKBENCH_CANCELLED` | -0x00240004 | the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started |
 | `WASMOS_ERR_WORKBENCH_BAD_PACKAGE` | -0x00240005 | the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse |
 | `WASMOS_ERR_WORKBENCH_BUSY` | -0x00240006 | a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once |
+
+### `appreg` (domain 37) — app registry failures (APPREG_IPC_*; docs/architecture/23-cli-and-user-space.md, App Registry)
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_APPREG_BAD_REQUEST` | -0x00250001 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a region outside it |
+| `WASMOS_ERR_APPREG_NOT_READY` | -0x00250002 | the first pass over the search path has not ended yet; retry once it has (retryable) |
+| `WASMOS_ERR_APPREG_NO_ROOM` | -0x00250003 | the next entry does not fit the request's result region |
+| `WASMOS_ERR_APPREG_BUSY` | -0x00250004 | as many refresh requests as the registry keeps already wait for a pass (retryable) |

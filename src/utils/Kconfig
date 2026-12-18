@@ -5,6 +5,7 @@ menu "Utilities"
 # named by CONFIG in its BUILD.py (docs/BUILD_SYSTEM.md Section 7).
 
 rsource "apps/Kconfig"
+rsource "pkg/Kconfig"
 rsource "blkinfo/Kconfig"
 rsource "cat/Kconfig"
 rsource "curl/Kconfig"

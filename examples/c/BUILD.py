@@ -301,6 +301,7 @@ def build(b):
         # An app with an [app] launcher, listed and started through the
         # workbench's catalog (tests/test_workbench_apps.py).
         _simple(c, "launch_probe")
+        _registry_fixtures(c)
     with b.component(switch("entry_status")) as c:
         # A module whose `initialize` entry returns a failure code instead of
         # calling proc_exit; the code is its exit status
@@ -515,6 +516,39 @@ def _priv_fixtures(b):
     install(b, "apps/priv_publisher.wap", publisher)
     if b.cfg.get("WASMOS_TEST_SIGNING_KEYS", True):
         _rsa_test_fixtures(b, probe_wasm)
+
+
+def _registry_fixtures(b):
+    # The launch probe packed two more ways for the app registry
+    # (tests/test_app_registry.py): unsigned, under the signed media player's name,
+    # which the registry must not let it show under; and signed, then altered
+    # by one byte, which the registry lists as invalid.
+    probe_wasm = "launch_probe.wasm"
+    unsigned = pack(
+        b,
+        "reg_unsigned",
+        probe_wasm,
+        b.src("launch_probe/registry_unsigned.metadata"),
+        aot=False,
+        sign=False,
+    )
+    install(b, "apps/reg_unsigned.wap", unsigned)
+    signed = pack(
+        b,
+        "reg_signed",
+        probe_wasm,
+        b.src("launch_probe/registry_altered.metadata"),
+        aot=False,
+    )
+    tamper = b.root / "scripts/tamper_byte.py"
+    b.command(
+        ["reg_altered.wap"],
+        [b.tools["python"], tamper, signed, "reg_altered.wap"],
+        inputs=[signed],
+        implicit=[tamper],
+        description="TAMPER reg_altered.wap",
+    )
+    install(b, "apps/reg_altered.wap", "reg_altered.wap")
 
 
 def _trust_fixtures(b):

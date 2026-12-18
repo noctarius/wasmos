@@ -1087,6 +1087,19 @@ linked feature documents for rationale and rollout plans.
   Tests: `tests/test_app_verify.py` (system, publisher, unsigned, altered,
   allowed with `trust allow`, unreadable, not a package, malformed requests).
   The app registry, which will ask it once per installed package, is next.
+- Trust badges in libui (#530, second part): `UI_BADGE_UNVERIFIED` (amber
+  open padlock) and `UI_BADGE_ALTERED` (red padlock struck through), drawn
+  over an icon's corner (`ui_draw_icon_badged`, row views) or at a menu row's
+  right end. Host tests in `test_libui_style`.
+- App registry (#530, third part): the `appreg` service (class `apps`) lists
+  the launchers of `APP_PATH` and `/user/apps`, verifies every package on
+  each pass (`PROC_IPC_APP_VERIFY`, no stored results) and lists an unverified
+  package that claims a verified app's name under its file name.
+  `APPREG_IPC_LIST_REQ` / `APPREG_IPC_REFRESH_REQ`; the `pkg` utility (`list`,
+  `refresh`). Tests: `tests/test_app_registry.py` (trust per package, the
+  naming rule, a refresh seeing `trust allow`). Not yet: installing into
+  `/user/apps` (`pkg install`, an `apps.install` capability), change
+  notifications, and the workbench and explorer reading the registry.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

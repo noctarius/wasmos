@@ -663,3 +663,12 @@ domains:
       - { name: CANCELLED,   description: "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started" }
       - { name: BAD_PACKAGE, description: "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse" }
       - { name: BUSY,        description: "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once" }
+
+  appreg:
+    id: 37
+    description: "app registry failures (APPREG_IPC_*; docs/architecture/23-cli-and-user-space.md, App Registry)"
+    codes:
+      - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it" }
+      - { name: NOT_READY,   description: "the first pass over the search path has not ended yet; retry once it has (retryable)" }
+      - { name: NO_ROOM,     description: "the next entry does not fit the request's result region" }
+      - { name: BUSY,        description: "as many refresh requests as the registry keeps already wait for a pass (retryable)" }

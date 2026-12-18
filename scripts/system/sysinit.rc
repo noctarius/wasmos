@@ -56,6 +56,14 @@ wait-svc gfx
 # (docs/architecture/24-environment-scopes-and-inheritance.md).
 export APP_PATH=/boot/apps:/boot/system/utils
 
+# appreg, the app registry: the apps of APP_PATH and /user/apps, each with the
+# trust the process manager gives its package. Started after the keyring has
+# registered the publishers' keys, so a publisher's package is verified as
+# one (docs/architecture/23-cli-and-user-space.md, "App Registry").
+if -f /boot/system/services/appreg.wap then
+    service appreg /boot/system/services/appreg.wap restart=on-failure
+endif
+
 # workbench, the desktop shell (menu bar), is a unit restarted whenever it
 # ends: its window goes with the compositor or the font service, and it exits
 # then (WASMOS_PEER_GONE) to be started against their replacements.

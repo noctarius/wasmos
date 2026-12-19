@@ -10,16 +10,23 @@
 #define KTABLE_DIR_FIRST_ROOM 4u
 
 #ifdef WASMOS_KTABLE_TEST_SEAMS
-/* Test seam, compiled only under WASMOS_KTABLE_TEST_SEAMS: while non-zero,
- * every allocation of a chunk or a directory fails, so a host test reaches the
- * out-of-memory arms that kmem's early arena otherwise hides. */
+/* Test seam, compiled only under WASMOS_KTABLE_TEST_SEAMS: while
+ * g_ktable_test_fail_alloc is non-zero, every allocation of a chunk or a
+ * directory fails, after the next g_ktable_test_allocs_before_fail of them
+ * (counted down) succeed. A host test reaches the out-of-memory arms that
+ * kmem's early arena otherwise hides; letting one allocation through reaches
+ * the arm where the chunk was allocated and the bigger directory was not. */
 uint32_t g_ktable_test_fail_alloc;
+uint32_t g_ktable_test_allocs_before_fail;
 #endif
 
 static void* ktable_kmem_alloc(size_t bytes) {
 #ifdef WASMOS_KTABLE_TEST_SEAMS
     if (g_ktable_test_fail_alloc) {
-        return 0;
+        if (g_ktable_test_allocs_before_fail == 0) {
+            return 0;
+        }
+        g_ktable_test_allocs_before_fail--;
     }
 #endif
     return kmem_alloc(bytes);

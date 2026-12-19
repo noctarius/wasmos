@@ -2080,35 +2080,67 @@ static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
  *
  * Spawns several times the old process count and, in one owner, several times
  * the old thread count, and expects every one to succeed. While the tables
- * grow, a second host thread resolves the first pid without a lock, as the
- * dispatch path does: the process it names must stay at the address it had
- * before the growth (process.h: a process_t* stays valid while the process
- * lives; cpu_local caches one). */
+ * grow, a second host thread reads them without a lock, as the dispatch path
+ * and sched_timeout_check do: it resolves the first pid and the newest one
+ * spawned through process_get, and walks thread_table_at to the first NULL
+ * looking for the newest thread. The newest of each sits in the chunk grown
+ * last, so the walk crosses every published chunk and directory; every process
+ * and thread must be found, at the address it had when spawned (process.h: a
+ * process_t* stays valid while the process lives; cpu_local caches one). */
 #define GROW_PROCESSES 200u
 #define GROW_THREADS 400u
 
-static uint32_t g_grow_watch_pid;
-static process_t* g_grow_watch_ptr;
+static uint32_t g_grow_pids[GROW_PROCESSES];
+static process_t* g_grow_procs[GROW_PROCESSES];
+static uint32_t g_grow_tids[GROW_THREADS];
+static thread_t* g_grow_threads[GROW_THREADS];
+/* Count of entries of g_grow_procs / g_grow_threads the watcher may read;
+ * stored with release after the entry is written. */
+static uint32_t g_grow_procs_published;
+static uint32_t g_grow_threads_published;
 static volatile int g_grow_done;
 static uint32_t g_grow_moves;
+static uint32_t g_grow_thread_misses;
 static uint64_t g_grow_lookups;
+static uint64_t g_grow_walk_slots;
 
 static void* grow_watcher(void* arg) {
     (void)arg;
     while (!__atomic_load_n(&g_grow_done, __ATOMIC_ACQUIRE)) {
-        if (process_get(g_grow_watch_pid) != g_grow_watch_ptr) {
-            g_grow_moves++;
+        uint32_t np = __atomic_load_n(&g_grow_procs_published, __ATOMIC_ACQUIRE);
+        if (np > 0) {
+            if (process_get(g_grow_pids[0]) != g_grow_procs[0]) {
+                g_grow_moves++;
+            }
+            if (process_get(g_grow_pids[np - 1u]) != g_grow_procs[np - 1u]) {
+                g_grow_moves++;
+            }
+            g_grow_lookups += 2u;
         }
-        g_grow_lookups++;
+        uint32_t nt = __atomic_load_n(&g_grow_threads_published, __ATOMIC_ACQUIRE);
+        if (nt > 0) {
+            thread_t* newest = g_grow_threads[nt - 1u];
+            int found = 0;
+            thread_t* t = 0;
+            for (uint32_t i = 0; (t = thread_table_at(i)) != 0; ++i) {
+                g_grow_walk_slots++;
+                if (t == newest) {
+                    found = 1;
+                }
+            }
+            if (!found) {
+                g_grow_thread_misses++;
+            }
+        }
     }
     return 0;
 }
 
 static void s_the_tables_grow_past_their_first_chunks(void) {
-    static uint32_t pids[GROW_PROCESSES];
-    static process_t* procs[GROW_PROCESSES];
-    static uint32_t tids[GROW_THREADS];
-    static thread_t* threads[GROW_THREADS];
+    uint32_t* pids = g_grow_pids;
+    process_t** procs = g_grow_procs;
+    uint32_t* tids = g_grow_tids;
+    thread_t** threads = g_grow_threads;
     uint32_t spawned = 0;
     uint32_t spawned_threads = 0;
     int rc = 0;
@@ -2122,11 +2154,13 @@ static void s_the_tables_grow_past_their_first_chunks(void) {
     }
     procs[0] = process_get(pids[0]);
     spawned = 1;
-    g_grow_watch_pid = pids[0];
-    g_grow_watch_ptr = procs[0];
     g_grow_done = 0;
     g_grow_moves = 0;
+    g_grow_thread_misses = 0;
     g_grow_lookups = 0;
+    g_grow_walk_slots = 0;
+    g_grow_threads_published = 0;
+    __atomic_store_n(&g_grow_procs_published, 1u, __ATOMIC_RELEASE);
     pthread_create(&watcher, 0, grow_watcher, 0);
 
     while (spawned < GROW_PROCESSES) {
@@ -2136,6 +2170,7 @@ static void s_the_tables_grow_past_their_first_chunks(void) {
         }
         procs[spawned] = process_get(pids[spawned]);
         spawned++;
+        __atomic_store_n(&g_grow_procs_published, spawned, __ATOMIC_RELEASE);
     }
     printf("  %u of %u processes spawned (last rc=%d %s)\n",
            spawned,
@@ -2154,18 +2189,25 @@ static void s_the_tables_grow_past_their_first_chunks(void) {
         }
         threads[spawned_threads] = thread_get(tids[spawned_threads]);
         spawned_threads++;
+        __atomic_store_n(&g_grow_threads_published, spawned_threads, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&g_grow_done, 1, __ATOMIC_RELEASE);
     pthread_join(watcher, 0);
-    printf("  %u of %u threads spawned (last rc=%d %s); %llu lock-free lookups, %u moved\n",
+    printf("  %u of %u threads spawned (last rc=%d %s); %llu lock-free pid lookups, %u moved; "
+           "%llu thread slots walked, newest missed %u times\n",
            spawned_threads,
            GROW_THREADS,
            thread_rc,
            wasmos_error_code_name(thread_rc),
            (unsigned long long)g_grow_lookups,
-           g_grow_moves);
+           g_grow_moves,
+           (unsigned long long)g_grow_walk_slots,
+           g_grow_thread_misses);
     CHECK(spawned_threads == GROW_THREADS, "every thread past the first chunk spawns");
-    CHECK(g_grow_moves == 0, "a process is at the same address while the table grows");
+    CHECK(g_grow_moves == 0,
+          "the first and the newest process resolve to their own address while the table grows");
+    CHECK(g_grow_walk_slots > 0 && g_grow_thread_misses == 0,
+          "a lock-free walk of the thread table finds the newest thread while the table grows");
 
     uint32_t moved = 0;
     for (uint32_t i = 0; i < spawned; ++i) {

@@ -18,6 +18,7 @@
 #include "test_shuffle.h"
 
 extern uint32_t g_ktable_test_fail_alloc;
+extern uint32_t g_ktable_test_allocs_before_fail;
 
 #define MAGIC 0x6b746162u
 
@@ -103,8 +104,8 @@ static int test_growth_never_moves_an_element(void) {
     return 0;
 }
 
-/* A grow that cannot allocate, either the chunk or (on a full directory) the
- * bigger directory, changes nothing. */
+/* A grow that cannot allocate the chunk, or (on a full directory) that gets
+ * the chunk but not the bigger directory, changes nothing. */
 static int test_failed_grow_leaves_the_table_unchanged(void) {
     ktable_t t;
     if (ktable_init(&t, sizeof(elem_t), 2, init_elem) != 0)
@@ -119,6 +120,15 @@ static int test_failed_grow_leaves_the_table_unchanged(void) {
     int rc = ktable_grow(&t);
     g_ktable_test_fail_alloc = 0;
     if (rc == 0)
+        return __LINE__;
+    if (ktable_capacity(&t) != 8 || ktable_at(&t, 8) != 0 || ktable_at(&t, 0) != first)
+        return __LINE__;
+    /* The chunk is allocated, the bigger directory is not. */
+    g_ktable_test_fail_alloc = 1;
+    g_ktable_test_allocs_before_fail = 1;
+    rc = ktable_grow(&t);
+    g_ktable_test_fail_alloc = 0;
+    if (rc == 0 || g_ktable_test_allocs_before_fail != 0)
         return __LINE__;
     if (ktable_capacity(&t) != 8 || ktable_at(&t, 8) != 0 || ktable_at(&t, 0) != first)
         return __LINE__;

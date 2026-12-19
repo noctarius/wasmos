@@ -1741,9 +1741,9 @@ static void warp_overlay_map_untrack(uint32_t pid, uint32_t id) {
     ksync_spinlock_unlock(&g_overlay_lock);
 }
 
-/* Drops every window `pid` holds, whatever its id. Called from the reap path:
- * pids are never reused, so an entry left behind by a dead process is never
- * reused and the table grows past it for the life of the kernel. */
+/* Drops every window `pid` holds, whatever its id, and frees its entries for
+ * reuse. Called from the reap path. Pids are never reused, so an entry this
+ * missed would stay taken for the life of the kernel. */
 static void warp_overlay_map_release_pid(uint32_t pid) {
     ksync_spinlock_lock(&g_overlay_lock);
     list_iter_t it;

@@ -165,6 +165,10 @@ TESTS = [
     (RUN, 'test_list', []),
     (CC, 'test_ktable', [*C11, '-pthread', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_ktable', []),
+    # ThreadSanitizer arm: checks the acquire/release pairing between the lock-free
+    # readers and ktable_grow, which a TSO host does not expose on its own.
+    (SAN, 'test_ktable_tsan', ['-std=c11', '-Wall', '-pthread', '-fsanitize=thread', '-g', '-O1', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
+    (RUN, 'test_ktable_tsan', []),
     (CC, 'test_kmem', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_kmem.c'), R('src/kernel/kmem.c')]),
     (RUN, 'test_kmem', []),
     (CC, 'test_linmem_window_arena', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), '-iquote', R('tests/unit'), R('tests/unit/test_linmem_window_arena.c'), R('src/kernel/linmem_window_arena.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('tests/unit/stubs_slab.c'), R('tests/unit/stubs_spinlock.c')]),

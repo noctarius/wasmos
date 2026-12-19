@@ -534,8 +534,8 @@ void wasm_xfer_windows_release_pid(uint32_t pid) {
  * nothing is unmapped here.  A pid of 0 is ignored.  Safe to call for a pid that owns none
  * of these.
  *
- * Pids are never reused, so an entry missed here is never reused either: each table grows
- * past it for the life of the kernel. */
+ * Each entry found is freed for reuse. Pids are never reused, so an entry this missed
+ * would stay taken for the life of the kernel. */
 void wasm3_release_pid(uint32_t pid) {
     if (pid == 0) {
         return;

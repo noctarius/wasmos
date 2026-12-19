@@ -1560,4 +1560,36 @@ static inline size_t wasmos_strerror_chain(const wasmos_error_t *e, char *buf, s
     return w;
 }
 
+/* The chain as "domain.CODE <- domain.CODE ...", or "none" when empty,
+ * truncated to fit `buf`. Names, not the descriptions wasmos_strerror_chain
+ * renders: the description table is larger than a small module's data budget
+ * allows. */
+static inline size_t wasmos_error_names_chain(const wasmos_error_t *e, char *buf, size_t n) {
+    size_t w = 0;
+    if (n == 0) {
+        return 0;
+    }
+    for (int i = 0; i < WASMOS_ERR_CHAIN_DEPTH; ++i) {
+        if (e->chain[i].domain == 0) {
+            break;
+        }
+        const char *part = i > 0 ? " <- " : "";
+        while (*part && w + 1 < n) {
+            buf[w++] = *part++;
+        }
+        part = wasmos_error_code_name(WASMOS_ERR_MAKE(e->chain[i].domain, e->chain[i].code));
+        while (*part && w + 1 < n) {
+            buf[w++] = *part++;
+        }
+    }
+    if (w == 0) {
+        const char *none = "none";
+        while (*none && w + 1 < n) {
+            buf[w++] = *none++;
+        }
+    }
+    buf[w] = '\0';
+    return w;
+}
+
 #endif /* WASMOS_STATUS_H */

@@ -1040,7 +1040,7 @@ static void launch_log_cause(const launch_t* l, int32_t code) {
         err.chain[0].domain == 0) {
         wasmos_error_set(&err, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), 0u);
     }
-    (void)wasmos_strerror_chain(&err, chain, sizeof(chain));
+    (void)wasmos_error_names_chain(&err, chain, sizeof(chain));
     printf("[workbench] launch %s refused: %s\n", l->name, chain);
 }
 
@@ -1091,6 +1091,14 @@ static int32_t launch_send(launch_t* l) {
     if (rc == 0 && l->args_len > 0)
         rc = wasmos_xfer_buffer_write(
             l->buffer, l->args, (int32_t)l->args_len, (int32_t)(SPAWN_PATH_OFF + path_len));
+    /* The PM writes the reply fields and a refusal's cause chain back into the
+     * descriptor, so it is lent READ|WRITE; the release cascades the grant. */
+    if (rc == 0) {
+        int32_t lent = wasmos_xfer_buffer_borrow(
+            g_proc_endpoint, l->buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+        if (lent < 0)
+            rc = lent;
+    }
     if (rc == 0)
         rc = wasmos_sys_intent_send(&g_svc_loop,
                                     g_proc_endpoint,

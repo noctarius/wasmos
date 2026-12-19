@@ -3194,7 +3194,7 @@ static void dm_log_spawn_cause(int32_t code) {
         err.chain[0].domain == 0) {
         wasmos_error_set(&err, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), 0u);
     }
-    (void)wasmos_strerror_chain(&err, chain, sizeof(chain));
+    (void)wasmos_error_names_chain(&err, chain, sizeof(chain));
     (void)printf("[device-manager] spawn refused path=%s: %s\n", g_dm.rule_spawn_path, chain);
 }
 

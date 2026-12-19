@@ -93,8 +93,9 @@ export const PROC_IPC_SUBSYSTEM_REGISTER_BROKER: i32 = 0x210;
 export const PROC_IPC_EXEC_HANDLER_REGISTER: i32 = 0x211;
 // Spawn from a path and watch the child from its first instant. The
 // request is a wasmos_spawn_watch_desc_t in a transfer buffer the caller
-// owns: arg0=buffer_id arg1=offset arg2=size of the region the PM may
-// read and write. The descriptor names a notify endpoint the caller must
+// owns and lends the process manager READ|WRITE: arg0=buffer_id
+// arg1=offset arg2=size of the region the PM reads and writes
+// (WASMOS_ERR_PROC_SPAWN_BAD_DESC for a buffer not so lent). The descriptor names a notify endpoint the caller must
 // own; only the spawner may watch. A non-zero caps_len names a
 // wasmos_spawn_caps_v2_t in the same region; the child holds those
 // capabilities from its first instruction. One with any cap bit set

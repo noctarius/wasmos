@@ -2340,7 +2340,7 @@ static void pm_watch_desc_fill_deps(wasmos_spawn_watch_desc_t* out, const wasmos
 /* The part of a watched spawn after the child exists, parked: grant its
  * capabilities, attach the two lifecycle messages, write the reply fields into
  * the caller's region and reply. Consumes `on_ready`/`on_exit` on every path,
- * and kills the child on any failure. The region is looked up again from the
+ * and kills the child on any failure. The region is pinned again from the
  * request rather than kept: when the package was read first, the caller may
  * have released its buffer in the meantime. */
 static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* msg,
@@ -2348,22 +2348,24 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
                                    const pm_spawn_caps_t* caps, ipc_owed_t* on_ready,
                                    ipc_owed_t* on_exit, const wasmos_app_desc_t* desc,
                                    uint32_t pid) {
-    uint32_t buffer_size = 0;
-    uint32_t region_off = (uint32_t)msg->arg1;
-    uint32_t region_size = (uint32_t)msg->arg2;
-    uint8_t* region =
-        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
+    pm_lent_region_t region;
 
-    if (!region || region_size < sizeof(*req) ||
-        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+    if ((uint32_t)msg->arg2 < sizeof(*req) ||
+        pm_lent_region_pin(pm_context_id,
+                           owner_context,
+                           (uint32_t)msg->arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           (uint32_t)msg->arg1,
+                           (uint32_t)msg->arg2,
+                           &region) != WASMOS_ERR_NONE) {
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
         (void)process_kill(pid, -1);
         (void)process_set_auto_reap(pid, 1);
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
-    region += region_off;
     if (pm_apply_spawn_caps(pid, caps) != 0) {
+        pm_lent_region_unpin(&region);
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
         (void)process_kill(pid, -1);
@@ -2380,6 +2382,7 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
     __builtin_memset(req->error_chain, 0, sizeof(req->error_chain));
 
     if (process_set_watch(pid, on_ready, on_exit) != 0) {
+        pm_lent_region_unpin(&region);
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
         (void)process_kill(pid, -1);
@@ -2388,9 +2391,10 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
     }
     (void)process_set_auto_reap(pid, 1);
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
-    __builtin_memcpy(region + __builtin_offsetof(wasmos_spawn_watch_desc_t, pid),
+    __builtin_memcpy(region.ptr + __builtin_offsetof(wasmos_spawn_watch_desc_t, pid),
                      &req->pid,
                      sizeof(*req) - __builtin_offsetof(wasmos_spawn_watch_desc_t, pid));
+    pm_lent_region_unpin(&region);
 
     ipc_message_t resp;
     resp.type = PROC_IPC_RESP;
@@ -2435,11 +2439,10 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
                                   wasmos_error_t* err) {
     uint32_t owner_context = 0;
     uint32_t notify_owner = 0;
-    uint32_t buffer_size = 0;
     uint32_t region_off = (uint32_t)msg->arg1;
     uint32_t region_size = (uint32_t)msg->arg2;
     process_t* caller = 0;
-    uint8_t* region = 0;
+    pm_lent_region_t region;
     wasmos_spawn_watch_desc_t req;
     char path[SPAWN_WATCH_PATH_MAX + 1];
     char cli_args[SPAWN_WATCH_ARGS_MAX + 1];
@@ -2460,16 +2463,20 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
         return WASMOS_ERR_PROC_SPAWN_NO_CALLER;
     }
     uint32_t requester_cap_mask = pm_requester_cap_mask(caller->pid);
-    region =
-        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
-    if (!region || region_size < sizeof(req) ||
-        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+    /* The descriptor is the caller's, lent READ|WRITE (opcodes.yaml); it is
+     * pinned only while the request is copied out of it. */
+    if (region_size < sizeof(req) || pm_lent_region_pin(pm_context_id,
+                                                        owner_context,
+                                                        (uint32_t)msg->arg0,
+                                                        BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                                                        region_off,
+                                                        region_size,
+                                                        &region) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
-    region += region_off;
     /* One copy of the request: the caller can write its buffer at any time, so
      * every check below is made on bytes it can no longer change. */
-    __builtin_memcpy(&req, region, sizeof(req));
+    __builtin_memcpy(&req, region.ptr, sizeof(req));
     if (req.version != SPAWN_WATCH_DESC_VERSION || req.path_len == 0 ||
         req.path_len > SPAWN_WATCH_PATH_MAX || req.args_len > SPAWN_WATCH_ARGS_MAX ||
         (uint64_t)req.path_off + req.path_len > region_size ||
@@ -2477,8 +2484,18 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
         (uint64_t)req.caps_off + req.caps_len > region_size ||
         (req.flags & ~(uint32_t)(SPAWN_WATCH_FLAG_MODULE | SPAWN_WATCH_FLAG_CAP_LIMIT)) != 0u ||
         ((req.flags & SPAWN_WATCH_FLAG_CAP_LIMIT) == 0u && req.cap_limit != 0u)) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
+    if (req.caps_len > 0u) {
+        __builtin_memcpy(caps_bytes, region.ptr + req.caps_off, req.caps_len);
+    }
+    __builtin_memcpy(path, region.ptr + req.path_off, req.path_len);
+    path[req.path_len] = '\0';
+    __builtin_memcpy(cli_args, region.ptr + req.args_off, req.args_len);
+    cli_args[req.args_len] = '\0';
+    pm_lent_region_unpin(&region);
+
     /* A boot module is spawned from its in-memory image, so it needs no
      * filesystem: this is how the services the filesystem itself depends on are
      * started. pm_spawn_module takes neither arguments nor a tty pin. */
@@ -2489,19 +2506,12 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
     if (!from_module && g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
         return WASMOS_ERR_PROC_SPAWN_BAD_PATH;
     }
-    if (req.caps_len > 0u) {
-        __builtin_memcpy(caps_bytes, region + req.caps_off, req.caps_len);
-        if (pm_caps_from_v2(caps_bytes, req.caps_len, &caps) != 0) {
-            return WASMOS_ERR_PROC_SPAWN_BAD_CAPS;
-        }
+    if (req.caps_len > 0u && pm_caps_from_v2(caps_bytes, req.caps_len, &caps) != 0) {
+        return WASMOS_ERR_PROC_SPAWN_BAD_CAPS;
     }
     if (!pm_caps_grant_allowed(owner_context, &caps)) {
         return WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED;
     }
-    __builtin_memcpy(path, region + req.path_off, req.path_len);
-    path[req.path_len] = '\0';
-    __builtin_memcpy(cli_args, region + req.args_off, req.args_len);
-    cli_args[req.args_len] = '\0';
 
     if (ipc_endpoint_owner(req.notify_endpoint, &notify_owner) != IPC_OK ||
         notify_owner != owner_context) {
@@ -2581,29 +2591,29 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
  * (wasmos_spawn_watch_desc_t.error_flags/error_chain; doc 34, Result
  * representation). `err` names the cause when the step had one; otherwise the
  * chain is `code` alone. Only into a descriptor of the current version, in a
- * region that still holds one: a request that never got that far keeps its
- * bytes, and the caller reads its empty chain as "arg1 is all there is". */
+ * region the caller still lends PM READ|WRITE (pm_lent_region_pin): a request that never got that
+ * far keeps its bytes, and the caller reads its empty chain as "arg1 is all there is". */
 static void pm_spawn_watched_report(uint32_t pm_context_id, const ipc_message_t* msg,
                                     const wasmos_error_t* err, int32_t code) {
     uint32_t owner_context = 0;
-    uint32_t buffer_size = 0;
-    uint32_t region_off = (uint32_t)msg->arg1;
-    uint32_t region_size = (uint32_t)msg->arg2;
     uint32_t version = 0;
+    pm_lent_region_t region;
     wasmos_error_t chain;
 
-    if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK) {
+    if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK ||
+        (uint32_t)msg->arg2 < sizeof(wasmos_spawn_watch_desc_t) ||
+        pm_lent_region_pin(pm_context_id,
+                           owner_context,
+                           (uint32_t)msg->arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           (uint32_t)msg->arg1,
+                           (uint32_t)msg->arg2,
+                           &region) != WASMOS_ERR_NONE) {
         return;
     }
-    uint8_t* region =
-        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
-    if (!region || region_size < sizeof(wasmos_spawn_watch_desc_t) ||
-        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
-        return;
-    }
-    region += region_off;
-    __builtin_memcpy(&version, region, sizeof(version));
+    __builtin_memcpy(&version, region.ptr, sizeof(version));
     if (version != SPAWN_WATCH_DESC_VERSION) {
+        pm_lent_region_unpin(&region);
         return;
     }
     if (err && err->chain[0].domain != 0) {
@@ -2612,12 +2622,13 @@ static void pm_spawn_watched_report(uint32_t pm_context_id, const ipc_message_t*
         wasmos_error_set(
             &chain, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), pm_origin(pm_context_id));
     }
-    __builtin_memcpy(region + __builtin_offsetof(wasmos_spawn_watch_desc_t, error_flags),
+    __builtin_memcpy(region.ptr + __builtin_offsetof(wasmos_spawn_watch_desc_t, error_flags),
                      &chain.flags,
                      sizeof(chain.flags));
-    __builtin_memcpy(region + __builtin_offsetof(wasmos_spawn_watch_desc_t, error_chain),
+    __builtin_memcpy(region.ptr + __builtin_offsetof(wasmos_spawn_watch_desc_t, error_chain),
                      chain.chain,
                      sizeof(chain.chain));
+    pm_lent_region_unpin(&region);
 }
 
 int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {

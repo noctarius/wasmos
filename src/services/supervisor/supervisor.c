@@ -413,7 +413,7 @@ static void sv_log_spawn_cause(const sv_unit_t* u, int32_t code) {
         err.chain[0].domain == 0) {
         wasmos_error_set(&err, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), 0u);
     }
-    (void)wasmos_strerror_chain(&err, chain, sizeof(chain));
+    (void)wasmos_error_names_chain(&err, chain, sizeof(chain));
     (void)snprintf(line, sizeof(line), "[supervisor] %s spawn refused: %s\n", u->name, chain);
     sv_log(line);
 }
@@ -1068,9 +1068,17 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     if (g_ep < 0) {
         sv_fatal("[supervisor] cannot create the service endpoint\n");
     }
+    /* The spawn descriptor's buffer is lent to the PM once, READ|WRITE, for
+     * every PROC_IPC_SPAWN_WATCHED this supervisor sends: the PM writes the
+     * reply fields and a refusal's cause chain back into it (doc 12, the client
+     * owns the buffer). */
     g_spawn_bid = wasmos_xfer_buffer_acquire((int32_t)SV_SPAWN_REGION);
     if (g_spawn_bid < 0) {
         sv_fatal("[supervisor] cannot acquire the spawn buffer\n");
+    }
+    if (wasmos_xfer_buffer_borrow(
+            g_proc_ep, g_spawn_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0) {
+        sv_fatal("[supervisor] cannot lend the spawn buffer to the process manager\n");
     }
     sv_load_timing();
     g_fault_trap = sv_fault_is_trap();

@@ -5,8 +5,8 @@
  * abi/constants.yaml values. */
 #include "wasmos_driver_abi.h"
 /* One row per FS_TYPE_*. A filesystem is named here and in abi/constants.yaml
- * and nowhere else, so a future devfs or sysfs costs a row rather than a branch
- * at each site that names one.
+ * and nowhere else, so a pseudo-filesystem such as sysfs costs a row rather
+ * than a branch at each site that names one.
  *
  * FS_TYPE_UNKNOWN is deliberately absent -- it is the miss, not a row. */
 static const struct {
@@ -17,6 +17,7 @@ static const struct {
     {(uint32_t)FS_TYPE_WFS, "fs-wfs"},
     {(uint32_t)FS_TYPE_INITFS, "fs-init"},
     {(uint32_t)FS_TYPE_TMPFS, "fs-tmpfs"},
+    {(uint32_t)FS_TYPE_SYSFS, "fs-sysfs"},
 };
 
 #define K_FS_TYPE_COUNT ((uint32_t)(sizeof(k_fs_types) / sizeof(k_fs_types[0])))

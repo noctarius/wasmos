@@ -693,3 +693,13 @@ domains:
       - { name: THREAD_TABLE_FULL, description: "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created" }
       - { name: MAIN_THREAD,       description: "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published" }
       - { name: KERNEL_STACK,      description: "no memory for the process's kernel stack (PROCESS_STACK_SIZE)" }
+  sysfs:
+    id: 39
+    description: "sysfs registration and rendering failures (SYSFS_IPC_*; docs/architecture/40-sysfs.md)"
+    codes:
+      - { name: NODE_GONE,      description: "the node is gone: its owner no longer knows the token, or unregistered it while the request was in flight" }
+      - { name: NAME_TAKEN,     description: "another node already holds that name at that place" }
+      - { name: PARENT_UNKNOWN, description: "the parent token names no node this owner registered, or the attach path's directory does not exist" }
+      - { name: NOT_ENTITLED,   description: "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service" }
+      - { name: OWNER_TIMEOUT,  description: "the node's owner did not answer a render, list or lookup before the deadline" }
+      - { name: BAD_REQUEST,    description: "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name" }

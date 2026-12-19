@@ -1829,3 +1829,57 @@ pub const APPREG_IPC_CHANGED: i32 = 0x1806;
 pub const APPREG_IPC_RESP: i32 = 0x1880;
 /// arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's).
 pub const APPREG_IPC_ERROR: i32 = 0x18FF;
+
+// sysfs (0x1900..0x19FF)
+/// OWNER to sysfs, on sysfs's service endpoint (the `sysfs` class): add
+/// nodes. arg0 = buffer_id, arg1 = offset, arg2 = size of a
+/// wasmos_sysfs_register_header_t and its entries (wasmos_driver_abi.h)
+/// in a buffer the OWNER owns and has lent READ to that endpoint.
+/// Requires sysfs.register, and every entry's path must lie in the
+/// subtree sysfs's entitlement table gives the sender's service. Entries
+/// are applied in order and the request whole or not at all. An entry
+/// the same owner already holds at the same place under the same token
+/// and kind is accepted unchanged, so a replay is idempotent.
+/// SYSFS_IPC_RESP with arg1 = entries applied, or SYSFS_IPC_ERROR with
+/// the packed code and arg1 = the index of the entry refused
+/// (docs/architecture/40-sysfs.md, "Registration").
+pub const SYSFS_REGISTER_REQ: i32 = 0x1900;
+/// OWNER to sysfs: remove the node the sender registered under the token
+/// in arg0 (low word) and arg1 (high word), and everything below it.
+/// SYSFS_IPC_RESP, or SYSFS_IPC_ERROR NODE_GONE for a token the sender
+/// holds no node under.
+pub const SYSFS_UNREGISTER_REQ: i32 = 0x1901;
+/// sysfs to an OWNER: write the value of a LEAF. arg0 = buffer_id, arg1
+/// = offset, arg2 = size of a buffer sysfs owns and has lent READ|WRITE
+/// to the owner's endpoint, holding a wasmos_sysfs_request_t
+/// (wasmos_driver_abi.h) that names the token and the region to write
+/// the text into (out_offset, out_cap). SYSFS_IPC_RESP with arg1 = bytes
+/// written, or SYSFS_IPC_ERROR NODE_GONE for a token the owner no longer
+/// knows. The owner answers from its loop and never waits on sysfs; an
+/// answer after the deadline is dropped.
+pub const SYSFS_RENDER_REQ: i32 = 0x1902;
+/// sysfs to an OWNER: name the children of a LISTED_DIR. The buffer and
+/// request as for SYSFS_RENDER_REQ; the request's `cursor` is the index
+/// of the first child to name in the owner's own order. The owner writes
+/// whole entries (wasmos_sysfs_entry_t, its name and its target, packed
+/// with no padding) into the out region: SYSFS_IPC_RESP with arg1 =
+/// bytes, arg2 = entries, arg3 = the index to continue from, or 0 once
+/// the last child has been named. SYSFS_IPC_ERROR NODE_GONE for an
+/// unknown token.
+pub const SYSFS_LIST_REQ: i32 = 0x1903;
+/// sysfs to an OWNER: resolve one child of a LISTED_DIR by name. The
+/// buffer and request as for SYSFS_RENDER_REQ; the name follows the
+/// request header (name_len bytes). The owner writes one entry as for
+/// SYSFS_LIST_REQ, naming the child's token and kind and, for a LINK,
+/// its target: SYSFS_IPC_RESP with arg1 = bytes. SYSFS_IPC_ERROR
+/// FS_NOT_FOUND for a name it does not hold, NODE_GONE for an unknown
+/// token.
+pub const SYSFS_LOOKUP_REQ: i32 = 0x1904;
+/// Reserved for the write path (docs/architecture/40-sysfs.md,
+/// "Writes"): sysfs to an OWNER, one value for a node registered
+/// SYSFS_ENTRY_WRITABLE. The first version sends none.
+pub const SYSFS_WRITE_REQ: i32 = 0x1905;
+/// arg0 = 0; REGISTER: arg1 = entries applied; RENDER, LOOKUP: arg1 = bytes; LIST: arg1 = bytes, arg2 = entries, arg3 = next cursor.
+pub const SYSFS_IPC_RESP: i32 = 0x1980;
+/// arg0 = packed code (WASMOS_ERR_SYSFS_* or WASMOS_ERR_FS_*); REGISTER: arg1 = the index of the entry refused.
+pub const SYSFS_IPC_ERROR: i32 = 0x19FF;

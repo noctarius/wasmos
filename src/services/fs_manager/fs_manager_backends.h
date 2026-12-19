@@ -21,8 +21,8 @@
  * as FAT.
  *
  * Every filesystem is one row of the lookup, pseudo-filesystems included: initfs
- * reports FS_TYPE_INITFS rather than being recognised by its kind, so a future
- * devfs or sysfs is a value in the enum and not a case here. A backend reporting
+ * reports FS_TYPE_INITFS rather than being recognised by its kind, and tmpfs and
+ * sysfs are values in the enum rather than cases here. A backend reporting
  * FS_TYPE_UNKNOWN is named generically rather than guessed at.
  *
  * Returns a static string; never NULL, including for a NULL backend. */

@@ -2039,6 +2039,68 @@ enum {
     APPREG_IPC_ERROR = 0x18FF,
 };
 
+/* sysfs (0x1900..0x19FF) */
+enum {
+    /* OWNER to sysfs, on sysfs's service endpoint (the `sysfs` class): add
+     * nodes. arg0 = buffer_id, arg1 = offset, arg2 = size of a
+     * wasmos_sysfs_register_header_t and its entries (wasmos_driver_abi.h)
+     * in a buffer the OWNER owns and has lent READ to that endpoint.
+     * Requires sysfs.register, and every entry's path must lie in the
+     * subtree sysfs's entitlement table gives the sender's service. Entries
+     * are applied in order and the request whole or not at all. An entry
+     * the same owner already holds at the same place under the same token
+     * and kind is accepted unchanged, so a replay is idempotent.
+     * SYSFS_IPC_RESP with arg1 = entries applied, or SYSFS_IPC_ERROR with
+     * the packed code and arg1 = the index of the entry refused
+     * (docs/architecture/40-sysfs.md, "Registration").
+     */
+    SYSFS_REGISTER_REQ = 0x1900,
+    /* OWNER to sysfs: remove the node the sender registered under the token
+     * in arg0 (low word) and arg1 (high word), and everything below it.
+     * SYSFS_IPC_RESP, or SYSFS_IPC_ERROR NODE_GONE for a token the sender
+     * holds no node under.
+     */
+    SYSFS_UNREGISTER_REQ = 0x1901,
+    /* sysfs to an OWNER: write the value of a LEAF. arg0 = buffer_id, arg1
+     * = offset, arg2 = size of a buffer sysfs owns and has lent READ|WRITE
+     * to the owner's endpoint, holding a wasmos_sysfs_request_t
+     * (wasmos_driver_abi.h) that names the token and the region to write
+     * the text into (out_offset, out_cap). SYSFS_IPC_RESP with arg1 = bytes
+     * written, or SYSFS_IPC_ERROR NODE_GONE for a token the owner no longer
+     * knows. The owner answers from its loop and never waits on sysfs; an
+     * answer after the deadline is dropped.
+     */
+    SYSFS_RENDER_REQ = 0x1902,
+    /* sysfs to an OWNER: name the children of a LISTED_DIR. The buffer and
+     * request as for SYSFS_RENDER_REQ; the request's `cursor` is the index
+     * of the first child to name in the owner's own order. The owner writes
+     * whole entries (wasmos_sysfs_entry_t, its name and its target, packed
+     * with no padding) into the out region: SYSFS_IPC_RESP with arg1 =
+     * bytes, arg2 = entries, arg3 = the index to continue from, or 0 once
+     * the last child has been named. SYSFS_IPC_ERROR NODE_GONE for an
+     * unknown token.
+     */
+    SYSFS_LIST_REQ = 0x1903,
+    /* sysfs to an OWNER: resolve one child of a LISTED_DIR by name. The
+     * buffer and request as for SYSFS_RENDER_REQ; the name follows the
+     * request header (name_len bytes). The owner writes one entry as for
+     * SYSFS_LIST_REQ, naming the child's token and kind and, for a LINK,
+     * its target: SYSFS_IPC_RESP with arg1 = bytes. SYSFS_IPC_ERROR
+     * FS_NOT_FOUND for a name it does not hold, NODE_GONE for an unknown
+     * token.
+     */
+    SYSFS_LOOKUP_REQ = 0x1904,
+    /* Reserved for the write path (docs/architecture/40-sysfs.md,
+     * "Writes"): sysfs to an OWNER, one value for a node registered
+     * SYSFS_ENTRY_WRITABLE. The first version sends none.
+     */
+    SYSFS_WRITE_REQ = 0x1905,
+    /* arg0 = 0; REGISTER: arg1 = entries applied; RENDER, LOOKUP: arg1 = bytes; LIST: arg1 = bytes, arg2 = entries, arg3 = next cursor. */
+    SYSFS_IPC_RESP = 0x1980,
+    /* arg0 = packed code (WASMOS_ERR_SYSFS_* or WASMOS_ERR_FS_*); REGISTER: arg1 = the index of the entry refused. */
+    SYSFS_IPC_ERROR = 0x19FF,
+};
+
 /* Subsystem ids for wasmos_opcode_name(). */
 enum {
     WASMOS_OPCODE_SUBSYS_CHARDEV = 0,
@@ -2075,6 +2137,7 @@ enum {
     WASMOS_OPCODE_SUBSYS_FILECHOOSER = 31,
     WASMOS_OPCODE_SUBSYS_WORKBENCH = 32,
     WASMOS_OPCODE_SUBSYS_APPREG = 33,
+    WASMOS_OPCODE_SUBSYS_SYSFS = 34,
 };
 
 /* Opcode -> symbol name within a subsystem (diagnostics/logging). Pass the
@@ -2545,6 +2608,18 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1806: return "APPREG_IPC_CHANGED";
         case 0x1880: return "APPREG_IPC_RESP";
         case 0x18FF: return "APPREG_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_SYSFS:
+        switch (type) {
+        case 0x1900: return "SYSFS_REGISTER_REQ";
+        case 0x1901: return "SYSFS_UNREGISTER_REQ";
+        case 0x1902: return "SYSFS_RENDER_REQ";
+        case 0x1903: return "SYSFS_LIST_REQ";
+        case 0x1904: return "SYSFS_LOOKUP_REQ";
+        case 0x1905: return "SYSFS_WRITE_REQ";
+        case 0x1980: return "SYSFS_IPC_RESP";
+        case 0x19FF: return "SYSFS_IPC_ERROR";
         default: return "UNKNOWN";
         }
     default: return "UNKNOWN";

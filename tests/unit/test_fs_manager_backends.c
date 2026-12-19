@@ -58,9 +58,16 @@ static void test_init_backend_is_named_init(void) {
     assert(strcmp(fsmgr_backend_fs_name(&init), "fs-init") == 0);
 }
 
+/* sysfs is a pseudo-filesystem named from its own row (abi/constants.yaml
+ * FS_TYPE_SYSFS), so `mount` tells it apart from the tmpfs beside it. */
+static void test_sysfs_backend_is_named_sysfs(void) {
+    fs_backend_t sysfs = make_backend(0, FSMGR_BACKEND_PSEUDO, FS_TYPE_SYSFS, "sys");
+    assert(strcmp(fsmgr_backend_fs_name(&sysfs), "fs-sysfs") == 0);
+}
+
 /* A pseudo-filesystem is named from its reported type like any other, so no
  * call site carries a branch for one. Naming initfs from its `kind` instead
- * worked only because initfs was the single pseudo-filesystem; a devfs or sysfs
+ * worked only because initfs was the single pseudo-filesystem; tmpfs and sysfs
  * would each have needed another case. These two cases cross kind and fs_type
  * deliberately: a backend is named by WHAT IT SERVES, and `kind` must not
  * influence the answer in either direction. */
@@ -224,6 +231,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_wfs_backend_is_not_named_fat),
         WASMOS_TEST_CASE(test_fat_backend_is_named_fat),
         WASMOS_TEST_CASE(test_init_backend_is_named_init),
+        WASMOS_TEST_CASE(test_sysfs_backend_is_named_sysfs),
         WASMOS_TEST_CASE(test_name_comes_from_fs_type_not_kind),
         WASMOS_TEST_CASE(test_unknown_type_is_a_miss_for_any_kind),
         WASMOS_TEST_CASE(test_unknown_fs_type_is_named_generically),

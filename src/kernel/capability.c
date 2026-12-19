@@ -78,6 +78,8 @@ static uint32_t kind_to_mask(capability_kind_t kind) {
         return 1u << 17;
     case CAP_APPS_INSTALL:
         return 1u << 18;
+    case CAP_SYSFS_REGISTER:
+        return 1u << 19;
     default:
         return 0;
     }
@@ -246,6 +248,7 @@ static int capability_kind_acts_for_requester(capability_kind_t kind) {
     case CAP_KEYRING_ADMIN:
     case CAP_FS_INSPECT:
     case CAP_APPS_INSTALL:
+    case CAP_SYSFS_REGISTER:
         return 1;
     default:
         return 0;
@@ -256,11 +259,11 @@ static int capability_kind_acts_for_requester(capability_kind_t kind) {
  * no other. Every kind not listed is critical -- hardware (io.port, irq.route,
  * mmio.map, pci.config), control of the system or of other processes
  * (system.control, spawn.grant, svc.control), a system role (subsystem.register,
- * svc.class, console.owner, keyring.register, keyring.admin), other processes' files
- * (fs.inspect), the install directory (apps.install), the firmware clock and the device
- * and storage inventories -- and only the build's system key grants it. dma.buffer is an
- * app's own memory for a display surface or a device it talks to through a
- * driver, bounded by the manifest and charged to the process. */
+ * svc.class, console.owner, keyring.register, keyring.admin, sysfs.register), other processes'
+ * files (fs.inspect), the install directory (apps.install), the firmware clock and the device and
+ * storage inventories -- and only the build's system key grants it. dma.buffer is an app's own
+ * memory for a display surface or a device it talks to through a driver, bounded by the manifest
+ * and charged to the process. */
 static int capability_kind_for_apps(capability_kind_t kind) {
     return kind == CAP_DMA_BUFFER;
 }

@@ -57,6 +57,7 @@ export const WASMOS_ERR_DOMAIN_ARGS: u16 = 35;
 export const WASMOS_ERR_DOMAIN_WORKBENCH: u16 = 36;
 export const WASMOS_ERR_DOMAIN_APPREG: u16 = 37;
 export const WASMOS_ERR_DOMAIN_PROCESS: u16 = 38;
+export const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -481,6 +482,12 @@ export const WASMOS_ERR_PROCESS_NAME_TOO_LONG: i32 = -0x00260003; // the process
 export const WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: i32 = -0x00260004; // every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created
 export const WASMOS_ERR_PROCESS_MAIN_THREAD: i32 = -0x00260005; // the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published
 export const WASMOS_ERR_PROCESS_KERNEL_STACK: i32 = -0x00260006; // no memory for the process's kernel stack (PROCESS_STACK_SIZE)
+export const WASMOS_ERR_SYSFS_NODE_GONE: i32 = -0x00270001; // the node is gone: its owner no longer knows the token, or unregistered it while the request was in flight
+export const WASMOS_ERR_SYSFS_NAME_TAKEN: i32 = -0x00270002; // another node already holds that name at that place
+export const WASMOS_ERR_SYSFS_PARENT_UNKNOWN: i32 = -0x00270003; // the parent token names no node this owner registered, or the attach path's directory does not exist
+export const WASMOS_ERR_SYSFS_NOT_ENTITLED: i32 = -0x00270004; // the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service
+export const WASMOS_ERR_SYSFS_OWNER_TIMEOUT: i32 = -0x00270005; // the node's owner did not answer a render, list or lookup before the deadline
+export const WASMOS_ERR_SYSFS_BAD_REQUEST: i32 = -0x00270006; // the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -545,6 +552,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_WORKBENCH: return "workbench";
     case WASMOS_ERR_DOMAIN_APPREG: return "appreg";
     case WASMOS_ERR_DOMAIN_PROCESS: return "process";
+    case WASMOS_ERR_DOMAIN_SYSFS: return "sysfs";
     default: return "unknown";
   }
 }
@@ -973,6 +981,12 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created";
     case WASMOS_ERR_PROCESS_MAIN_THREAD: return "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published";
     case WASMOS_ERR_PROCESS_KERNEL_STACK: return "no memory for the process's kernel stack (PROCESS_STACK_SIZE)";
+    case WASMOS_ERR_SYSFS_NODE_GONE: return "the node is gone: its owner no longer knows the token, or unregistered it while the request was in flight";
+    case WASMOS_ERR_SYSFS_NAME_TAKEN: return "another node already holds that name at that place";
+    case WASMOS_ERR_SYSFS_PARENT_UNKNOWN: return "the parent token names no node this owner registered, or the attach path's directory does not exist";
+    case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service";
+    case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "the node's owner did not answer a render, list or lookup before the deadline";
+    case WASMOS_ERR_SYSFS_BAD_REQUEST: return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name";
     default: return "unknown error";
   }
 }

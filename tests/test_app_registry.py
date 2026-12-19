@@ -4,14 +4,19 @@ The registry (src/services/appreg; docs/architecture/23-cli-and-user-space.md,
 "App Registry") lists the packages with app launchers in APP_PATH and
 /user/apps, and asks the process manager how far it trusts each
 (PROC_IPC_APP_VERIFY). An unverified package whose launcher has the name of a
-verified app's is listed under its file name instead. `pkg list` prints the
-listing, one line per launcher: "<trust>\t<category>\t<name>\t<path>[\t<note>]".
+verified app's is listed under its file name instead, and without a
+verified app's icon. `pkg list` prints the listing, one line per launcher:
+"<trust>\t<category>\t<name>\t<path>[\t<note>]"; `pkg openers <file>` the apps
+that open a file, "<role>\t<trust>\t<name>\t<path>[\t<note>]"; `pkg watch`
+waits for the listing to change.
 
 The fixtures (examples/c/launch_probe, examples/c/BUILD.py _registry_fixtures):
 - launch_probe.wap, signed with the build's app key: a publisher's;
 - the media player (src/utils/player), signed with the system key;
-- reg_unsigned.wap, unsigned, whose launcher claims "Media Player";
-- reg_altered.wap, signed and then altered by one byte: invalid, until
+- reg_unsigned.wap, unsigned, whose launcher claims "Media Player" with the
+  launch probe's icon, and which opens .mid files as the player does;
+- reg_altered.wap, signed and then altered by one byte, with the launch
+  probe's icon: invalid, until
   `trust allow` lets it start, and a refresh then lists it as allowed.
 
 `trust allow` writes /boot/system/keys/allow.lst, so the test boots its own
@@ -40,6 +45,10 @@ LINE = re.compile(
     rb"^(\w+)\t([^\t\r\n]*)\t([^\t\r\n]*)\t(/[^\t\r\n]*)((?:\t\w+)*)\r?$", re.M
 )
 GENERATION = re.compile(rb"generation (\d+)")
+OPENER = re.compile(
+    rb"^(editor|viewer)\t(\w+)\t([^\t\r\n]*)\t(/[^\t\r\n]*)((?:\t\w+)*)\r?$", re.M
+)
+PKG = "/boot/system/utils/pkg"
 
 
 @requires_package(
@@ -97,6 +106,21 @@ class AppRegistryTest(unittest.TestCase):
         self.assertTrue(entries, f"`pkg list` listed nothing:\n{out!r}")
         return entries
 
+    def openers(self, name: str) -> list:
+        """`pkg openers <name>` as [(role, trust, name, path, notes)]."""
+        out = self.run_pkg(f"openers {name}")
+        self.assertNotIn(b"failed", out, out)
+        return [
+            (
+                m.group(1).decode(),
+                m.group(2).decode(),
+                m.group(3).decode(),
+                m.group(4).decode(),
+                tuple(n.decode() for n in m.group(5).split(b"\t") if n),
+            )
+            for m in OPENER.finditer(out)
+        ]
+
     def refresh(self) -> int:
         out = self.run_pkg("refresh")
         m = GENERATION.search(out)
@@ -106,11 +130,14 @@ class AppRegistryTest(unittest.TestCase):
     def test_each_package_is_listed_with_its_trust(self):
         entries = self.listing()
         probe = entries.get("/boot/apps/launch_probe.wap")
-        self.assertEqual(probe, [("publisher", "Tests", "Launch Probe", ())], entries)
+        self.assertEqual(
+            probe, [("publisher", "Tests", "Launch Probe", ("icon",))], entries
+        )
         player = entries.get("/boot/system/utils/player.wap")
         self.assertTrue(player, entries)
         self.assertEqual(
-            [(e[0], e[2], e[3]) for e in player], [("system", "Media Player", ())]
+            [(e[0], e[2], e[3]) for e in player],
+            [("system", "Media Player", ("icon",))],
         )
         self.assertNotIn(
             "/boot/apps/hello_c.wap", entries, "a package without launchers"
@@ -120,18 +147,52 @@ class AppRegistryTest(unittest.TestCase):
         entries = self.listing()
         self.assertEqual(
             entries.get("/boot/apps/reg_unsigned.wap"),
-            [("unsigned", "Tests", "reg_unsigned", ("renamed",))],
-            entries,
+            [("unsigned", "Tests", "reg_unsigned", ("renamed", "withheld"))],
+            "renamed, and without an icon",
         )
         named = [p for p, es in entries.items() for e in es if e[2] == "Media Player"]
         self.assertEqual(named, ["/boot/system/utils/player.wap"])
+
+    def test_an_unverified_opener_never_takes_a_verified_app_s_name(self):
+        self.assertEqual(
+            self.openers("/user/tune.mid"),
+            [
+                (
+                    "viewer",
+                    "system",
+                    "Media Player",
+                    "/boot/system/utils/player.wap",
+                    (),
+                ),
+                (
+                    "viewer",
+                    "unsigned",
+                    "reg_unsigned",
+                    "/boot/apps/reg_unsigned.wap",
+                    ("renamed",),
+                ),
+            ],
+        )
+        self.assertEqual(
+            self.openers("notes.lpd"),
+            [
+                (
+                    "editor",
+                    "publisher",
+                    "Launch Probe",
+                    "/boot/apps/launch_probe.wap",
+                    (),
+                )
+            ],
+        )
+        self.assertEqual(self.openers("notes.zqx"), [], "nothing opens .zqx")
 
     def test_a_refresh_sees_a_trust_change(self):
         entries = self.listing()
         self.assertEqual(
             entries.get("/boot/apps/reg_altered.wap"),
-            [("invalid", "Tests", "Registry Altered", ())],
-            entries,
+            [("invalid", "Tests", "Registry Altered", ("withheld",))],
+            "a verified app's icon, under a name of its own",
         )
         unchanged = self.refresh()
         self.assertEqual(self.refresh(), unchanged, "a pass that changed nothing")
@@ -143,8 +204,24 @@ class AppRegistryTest(unittest.TestCase):
         self.assertEqual(self.refresh(), unchanged + 1, "the change was not seen")
         self.assertEqual(
             self.listing().get("/boot/apps/reg_altered.wap"),
-            [("allowed", "Tests", "Registry Altered", ())],
+            [("allowed", "Tests", "Registry Altered", ("withheld",))],
         )
+
+    def test_z_a_watcher_is_told_when_the_listing_changes(self):
+        # Last (unittest runs the methods by name): it installs a package.
+        watching = re.compile(rb"watching generation (\d+)")
+        changed = re.compile(rb"changed generation (\d+)")
+        start = self.session.send_command(f"spawn {PKG} watch", timeout_s=30)
+        if not self.session.expect_from(start, watching, timeout_s=60):
+            self.fail(f"`pkg watch` did not start\n--- tail ---\n{self.session.tail()}")
+        before = int(watching.search(bytes(self.session.buf)[start:]).group(1))
+        out = self.run_pkg("install /boot/apps/launch_probe.wap")
+        self.assertIn(b"installed /user/apps/launch_probe.wap", out, out)
+        if not self.session.expect_from(start, changed, timeout_s=60):
+            self.fail(f"the watcher was not told\n--- tail ---\n{self.session.tail()}")
+        after = int(changed.search(bytes(self.session.buf)[start:]).group(1))
+        self.assertGreater(after, before)
+        self.assertIn("/user/apps/launch_probe.wap", self.listing())
 
 
 if __name__ == "__main__":

@@ -421,8 +421,10 @@ package is trusted. It registers the name `appreg` under the class `apps`.
 A **pass** lists the search path -- `APP_PATH` (doc 24), then `/user/apps` --
 and reads each package's app manifest with the workbench's scan and catalog
 (`src/services/workbench/app_scan.c`, `app_catalog.c`): one entry per launcher
-of each package that has launchers. It then asks the process manager about
-each package, one at a time (`PROC_IPC_APP_VERIFY`, doc 09, "Package Trust
+of each package that has launchers, with the launcher's icon, and one document
+record per file extension a package opens (its manifest's `documents`). It then
+asks the process manager about each package -- those with launchers and those
+that only open documents -- one at a time (`PROC_IPC_APP_VERIFY`, doc 09, "Package Trust
 Query"), and records the trust level and the signer's key id; a package whose
 answer does not come within the stall limit is left unchecked and the pass
 goes on. No result is
@@ -431,23 +433,40 @@ listing never shows a trust that a key or allowlist change has made stale
 beyond the next pass. A package that cannot be read is listed `invalid` and
 marked unchecked.
 
-**Naming rule.** An entry of a package no trusted key verified (unsigned,
-allowed or altered) whose name is also the name of an entry of a verified
-package (system or publisher), ASCII case ignored, is listed under the
-package's file name, without `.wap` -- or under its path when the file name is
-such a name too -- and marked renamed. An unverified package therefore never passes for a
-verified app in a listing, whatever its manifest claims.
+**Naming rule** (`src/services/appreg/appreg_names.c`). A verified name is the
+name of an entry, or the app name of a document record, of a package a trusted
+key verified (system or publisher). An entry or document record of a package no
+trusted key verified (unsigned, allowed or altered) whose name is a verified
+name, ASCII case ignored, is listed under the package's file name, without
+`.wap` -- or under its path when the file name is such a name too -- and marked
+renamed. Such an entry's icon is withheld, and marked so, when the entry is
+renamed or its icon is byte for byte a verified entry's icon: a client draws its
+generic icon instead. An unverified package therefore never passes for a
+verified app in a listing or among a file's openers, whatever its manifest
+claims.
 
-The finished catalog, sorted by category and name, replaces the listing; the
-listing's **generation** advances when it differs from the one before. A pass
-runs at start and on each `APPREG_IPC_REFRESH_REQ`, which is answered once a
-pass begun after it has ended; requests arriving during a pass share the next
-one. `APPREG_IPC_LIST_REQ` writes `wasmos_appreg_entry_t` records
-(`wasmos_driver_abi.h`) into a region of a transfer buffer the client owns,
-from a cursor on, and the generation into the request; a listing read in
-several requests is one listing only while the generation stays the same. LIST
-answers `NOT_READY` until a pass has succeeded; until then a pass that failed
-is run again after a pause. Every exchange is an
+The finished catalog, sorted, replaces the listing; the listing's
+**generation** advances when it differs from the one before, and every watcher
+is told. The first pass waits for `/user` to be mounted
+(`FSMGR_IPC_MOUNT_WAIT_REQ`, doc 18), five seconds at most; when `/user` is
+mounted after a pass has begun without it, one more pass runs. A pass also runs
+on each `APPREG_IPC_REFRESH_REQ`, which is answered once a pass begun after it
+has ended; requests arriving during a pass share the next one. A trust change
+(`trust allow`, a key added or removed) starts no pass: a listing shows it after
+the next refresh.
+
+`APPREG_IPC_LIST_REQ` writes `wasmos_appreg_entry_t` records
+(`wasmos_driver_abi.h`), each with its icon's bytes, into a region of a
+transfer buffer the client owns, from a cursor on, and the generation into the
+request; a listing read in several requests is one listing only while the
+generation stays the same. `APPREG_IPC_OPENERS_REQ` takes a file name in the
+same descriptor and writes a `wasmos_appreg_opener_t` per package that opens
+it, editors first, each with its trust and its name under the naming rule.
+Both answer `NOT_READY` until a pass has succeeded; until then a pass that
+failed is run again after a pause. `APPREG_IPC_WATCH_REQ` adds the sender's
+endpoint to the watchers, which get `APPREG_IPC_CHANGED` with each new
+generation; a watcher whose queue is full is offered the newest one again until
+it takes it, and one whose endpoint is gone is dropped. Every exchange is an
 intent on the registry's one event loop.
 
 The trust in a listing is for showing packages: the kernel verifies a package
@@ -478,9 +497,12 @@ install, the copy's trust level). Nothing is kept beside the files: the next
 start lists `/user/apps` as it finds it.
 
 **`pkg`** (`src/utils/pkg`) is the registry's client: `pkg list` prints one
-line per entry, `<trust>\t<category>\t<name>\t<path>`, followed by a tab and
-`renamed` or `unchecked` where they apply; `pkg refresh` has the registry run a
-pass and prints the generation it ended with. `pkg install <absolute path>` and
+line per entry, `<trust>\t<category>\t<name>\t<path>`, each note after a
+tab: `renamed`, `unchecked`, `icon` (the icon is served) or `withheld`;
+`pkg openers <file>` prints one line per app that opens the file,
+`<role>\t<trust>\t<name>\t<path>` and the notes; `pkg refresh` has the
+registry run a pass and prints the generation it ended with; `pkg watch` waits
+for the listing to change. `pkg install <absolute path>` and
 `pkg remove <file>` (`name.wap`, `name`, or its path in `/user/apps`) make the
 two changes; `pkg` declares `apps.install`, which follows the requester, so it
 holds it when the console shell starts it.

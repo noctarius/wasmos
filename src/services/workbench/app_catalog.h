@@ -53,6 +53,9 @@ typedef struct {
     char* app;       /* the app's display_name */
     char* path;      /* the package's path */
     uint32_t role;   /* APP_DOC_* */
+    /* As app_entry_t's: set only in the registry's catalog. */
+    uint8_t trust;
+    uint8_t trust_flags;
 } app_doc_t;
 
 typedef struct {

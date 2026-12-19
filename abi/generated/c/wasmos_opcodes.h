@@ -1923,7 +1923,8 @@ enum {
     /* List the installed applications: one entry per launcher of every
      * package with an app manifest in the registry's search path, each
      * with the trust the process manager gave its package
-     * (PROC_IPC_APP_VERIFY). The caller owns a transfer buffer holding a
+     * (PROC_IPC_APP_VERIFY) and its icon, unless the naming rule withholds
+     * it (WASMOS_APPREG_ENTRY_ICON_WITHHELD). The caller owns a transfer buffer holding a
      * wasmos_appreg_request_t and has lent it READ|WRITE: arg0=buffer_id
      * arg1=offset arg2=size. Entries from the descriptor's `cursor` on are
      * written at result_off as wasmos_appreg_entry_t records, whole records
@@ -1969,7 +1970,31 @@ enum {
      * or the filesystem's code.
      */
     APPREG_IPC_REMOVE_REQ = 0x1803,
-    /* arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*. */
+    /* The apps that open a file: one entry per package whose app manifest
+     * claims the file name's extension (its `documents`), editors first,
+     * then by app name and path, each with its package's trust. A
+     * wasmos_appreg_request_t as for LIST, whose name_off/name_len name the
+     * file (a path or a bare name, UTF-8) inside the region; entries are
+     * wasmos_appreg_opener_t records. The answer and its errors are LIST's:
+     * no entries when the name has no extension or nothing claims it.
+     */
+    APPREG_IPC_OPENERS_REQ = 0x1804,
+    /* Be told when the listing changes. No arguments: from now on the
+     * sender's endpoint gets APPREG_IPC_CHANGED each time the generation
+     * advances, until the endpoint is gone. A second WATCH from the same
+     * endpoint changes nothing. APPREG_IPC_RESP with arg1 = the current
+     * generation (0 before the first pass has ended), so a client that
+     * lists after the answer misses no change.
+     */
+    APPREG_IPC_WATCH_REQ = 0x1805,
+    /* The listing changed: arg1 = its new generation. Sent to every
+     * watching endpoint (APPREG_IPC_WATCH_REQ). Never lost to a full
+     * queue: a watcher that cannot take it is offered the newest
+     * generation again until it can, so it may see a generation skipped,
+     * never a stale one.
+     */
+    APPREG_IPC_CHANGED = 0x1806,
+    /* arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*. */
     APPREG_IPC_RESP = 0x1880,
     /* arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's). */
     APPREG_IPC_ERROR = 0x18FF,
@@ -2474,6 +2499,9 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1801: return "APPREG_IPC_REFRESH_REQ";
         case 0x1802: return "APPREG_IPC_INSTALL_REQ";
         case 0x1803: return "APPREG_IPC_REMOVE_REQ";
+        case 0x1804: return "APPREG_IPC_OPENERS_REQ";
+        case 0x1805: return "APPREG_IPC_WATCH_REQ";
+        case 0x1806: return "APPREG_IPC_CHANGED";
         case 0x1880: return "APPREG_IPC_RESP";
         case 0x18FF: return "APPREG_IPC_ERROR";
         default: return "UNKNOWN";

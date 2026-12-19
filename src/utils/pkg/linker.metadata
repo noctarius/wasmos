@@ -11,6 +11,11 @@ aot = true
 stack_pages = 16
 heap_pages = 16
 
+# A LIST's records, icons included, are read into one 64 KiB buffer (pkg.c,
+# LIST_CAP), past the default single page of linear memory.
+[link]
+max_memory = 524288
+
 [[capabilities]]
 name = "ipc.basic"
 flags = 0

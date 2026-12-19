@@ -6,9 +6,17 @@
  *                      trust is the package's (system, publisher, unsigned,
  *                      allowed, invalid) and a note is "renamed" (the name is
  *                      the package's file name: its own belongs to a verified
- *                      app) or "unchecked" (the package could not be verified)
+ *                      app), "unchecked" (the package could not be verified),
+ *                      "icon" (the registry serves the launcher's icon) or
+ *                      "withheld" (it withholds the icon the package names)
  *        pkg refresh   have the registry list the search path and verify every
  *                      package again, and print "generation N" once it has
+ *        pkg openers <file>
+ *                      list the apps that open <file>, one per line:
+ *                      "<role>\t<trust>\t<name>\t<path>[\t<note>...]", role
+ *                      "editor" or "viewer", the notes as for list
+ *        pkg watch     print "watching generation N", then wait for the
+ *                      listing to change and print "changed generation N"
  *        pkg install <path>
  *                      install the package at the absolute <path> into
  *                      /user/apps under its file name, and print
@@ -26,10 +34,10 @@
  * A client of the app registry ("appreg", APPREG_IPC_*; wasmos_driver_abi.h,
  * docs/architecture/23-cli-and-user-space.md, "App Registry"). Nothing waits on
  * a reply: the requests are intents on this process's event loop, which parks
- * between messages, and a deadline bounds the whole run. A LIST's descriptor and
- * the records it is answered with share one transfer buffer this process owns
- * and lends the registry READ|WRITE. A listing read in several requests is
- * started over when its generation changes between them. An INSTALL's or a
+ * between messages, and a deadline bounds the whole run. A LIST's or an
+ * OPENERS' descriptor, the file name, and the records it is answered with share
+ * one transfer buffer this process owns and lends the registry READ|WRITE. A listing read in
+ * several requests is started over when its generation changes between them. An INSTALL's or a
  * REMOVE's descriptor and path are in the same buffer.
  *
  * Exit status: 0 on success, else the packed code that ended the run --
@@ -37,6 +45,7 @@
  * code. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "wasmos/api.h"
@@ -54,9 +63,19 @@
 #define POLL_MS 250
 #define DEADLINE_POLLS 120
 #define CHANGE_DEADLINE_POLLS 1200
-#define LIST_CAP 8192
+/* A record holds its launcher's icon. */
+#define LIST_CAP 65536
+/* Where an OPENERS' file name goes, after the descriptor; the records follow. */
+#define NAME_CAP 256
 
-typedef enum { MODE_LIST = 0, MODE_REFRESH, MODE_INSTALL, MODE_REMOVE } pkg_mode_t;
+typedef enum {
+    MODE_LIST = 0,
+    MODE_REFRESH,
+    MODE_INSTALL,
+    MODE_REMOVE,
+    MODE_OPENERS,
+    MODE_WATCH
+} pkg_mode_t;
 
 static wasmos_sys_event_loop_t g_loop;
 static wasmos_sys_svc_watch_set_t g_watches;
@@ -67,11 +86,12 @@ static int32_t g_buffer = -1;
 static int g_done = 0;
 static int32_t g_status = WASMOS_TIMEOUT;
 static pkg_mode_t g_mode = MODE_LIST;
-static char g_path[256]; /* INSTALL: the source; REMOVE: the file name */
+static char g_path[NAME_CAP]; /* INSTALL: the source; REMOVE, OPENERS: the file name */
 static char g_target[sizeof(WASMOS_APPREG_INSTALL_DIR) + sizeof(g_path)];
 static uint32_t g_cursor = 0;
 static uint32_t g_generation = 0; /* of the listing being read; 0 before the first part */
 static int g_not_ready = 0;       /* a NOT_READY answer waits for the next poll */
+static uint8_t* g_records;        /* LIST, OPENERS: an answer's records, LIST_CAP bytes */
 
 static void send_request(void);
 static void on_reply(void* user, const wasmos_ipc_message_t* msg);
@@ -87,8 +107,17 @@ static void finish(int32_t status) {
     g_done = 1;
 }
 
+static const char* mode_name(void);
+
+/* End the run with a failure of this process's own -- an answer it cannot
+ * read, a request it cannot write -- and say so. */
+static void fail(int32_t status) {
+    printf("pkg: %s failed: %s\n", mode_name(), code_name(status));
+    finish(status);
+}
+
 static const char* mode_name(void) {
-    static const char* const names[] = {"list", "refresh", "install", "remove"};
+    static const char* const names[] = {"list", "refresh", "install", "remove", "openers", "watch"};
     return names[g_mode];
 }
 
@@ -108,26 +137,37 @@ static int32_t package_request(void) {
 }
 
 static void send_request(void) {
-    static const int32_t types[] = {
-        APPREG_IPC_LIST_REQ, APPREG_IPC_REFRESH_REQ, APPREG_IPC_INSTALL_REQ, APPREG_IPC_REMOVE_REQ};
+    static const int32_t types[] = {APPREG_IPC_LIST_REQ,
+                                    APPREG_IPC_REFRESH_REQ,
+                                    APPREG_IPC_INSTALL_REQ,
+                                    APPREG_IPC_REMOVE_REQ,
+                                    APPREG_IPC_OPENERS_REQ,
+                                    APPREG_IPC_WATCH_REQ};
     int32_t a0 = 0, a2 = 0;
     if (g_mode == MODE_INSTALL || g_mode == MODE_REMOVE) {
         a2 = package_request();
         if (a2 == 0) {
-            finish(WASMOS_NOMEM);
+            fail(WASMOS_NOMEM);
             return;
         }
         a0 = g_buffer;
-    } else if (g_mode == MODE_LIST) {
+    } else if (g_mode == MODE_LIST || g_mode == MODE_OPENERS) {
         wasmos_appreg_request_t d;
         memset(&d, 0, sizeof(d));
         d.version = WASMOS_APPREG_VERSION;
         d.bytes = (uint16_t)sizeof(d);
         d.cursor = g_cursor;
-        d.result_off = (uint32_t)sizeof(d);
-        d.result_cap = LIST_CAP - (uint32_t)sizeof(d);
-        if (wasmos_xfer_buffer_write(g_buffer, &d, (int32_t)sizeof(d), 0) != 0) {
-            finish(WASMOS_NOMEM);
+        d.result_off = (uint32_t)(sizeof(d) + NAME_CAP);
+        d.result_cap = LIST_CAP - d.result_off;
+        if (g_mode == MODE_OPENERS) {
+            d.name_off = (uint32_t)sizeof(d);
+            d.name_len = (uint32_t)strlen(g_path);
+        }
+        if (wasmos_xfer_buffer_write(g_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
+            (d.name_len != 0 &&
+             wasmos_xfer_buffer_write(g_buffer, g_path, (int32_t)d.name_len, (int32_t)d.name_off) !=
+                 0)) {
+            fail(WASMOS_NOMEM);
             return;
         }
         a0 = g_buffer;
@@ -136,7 +176,7 @@ static void send_request(void) {
     if (wasmos_sys_intent_send(
             &g_loop, g_registry, g_endpoint, types[g_mode], a0, 0, a2, 0, on_reply, NULL, NULL) !=
         0)
-        finish(WASMOS_PEER_GONE);
+        fail(WASMOS_PEER_GONE);
 }
 
 /* `len` bytes of `s` into `out` (cap bytes), NUL-terminated, tabs and
@@ -148,33 +188,79 @@ static void field(char* out, size_t cap, const char* s, uint32_t len) {
     out[i] = '\0';
 }
 
-/* Print the `count` records of `bytes` bytes at `data`; WASMOS_ERR_NONE, or
- * BAD_REQUEST for a record that does not fit what was written. */
-static int32_t print_records(const uint8_t* data, uint32_t bytes, int32_t count) {
+/* The notes of a record's flags and icon, each after a tab. */
+static void notes(char* out, size_t cap, uint8_t flags, uint32_t icon_len) {
+    (void)snprintf(out,
+                   cap,
+                   "%s%s%s%s",
+                   (flags & WASMOS_APPREG_ENTRY_RENAMED) ? "\trenamed" : "",
+                   (flags & WASMOS_APPREG_ENTRY_UNCHECKED) ? "\tunchecked" : "",
+                   icon_len ? "\ticon" : "",
+                   (flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) ? "\twithheld" : "");
+}
+
+/* Print the `count` LIST records of `bytes` bytes at `data`; WASMOS_ERR_NONE,
+ * or BAD_REQUEST for a record that does not fit what was written. */
+static int32_t print_entries(const uint8_t* data, uint32_t bytes, int32_t count) {
     uint32_t at = 0;
     for (int32_t i = 0; i < count; ++i) {
         wasmos_appreg_entry_t e;
         if (bytes - at < sizeof(e))
             return WASMOS_ERR_APPREG_BAD_REQUEST;
         memcpy(&e, data + at, sizeof(e));
-        const uint32_t strings = (uint32_t)e.name_len + e.category_len + e.path_len + e.args_len;
-        if (e.bytes < sizeof(e) + strings || e.bytes > bytes - at || (e.bytes & 3u) != 0)
+        const uint64_t content =
+            (uint64_t)e.name_len + e.category_len + e.path_len + e.args_len + e.icon_len;
+        if (e.bytes < sizeof(e) + content || e.bytes > bytes - at || (e.bytes & 3u) != 0)
             return WASMOS_ERR_APPREG_BAD_REQUEST;
         const char* s = (const char*)data + at + sizeof(e);
-        char name[128], category[64], path[256];
+        char name[128], category[64], path[256], note[64];
         field(name, sizeof(name), s, e.name_len);
         field(category, sizeof(category), s + e.name_len, e.category_len);
         field(path, sizeof(path), s + e.name_len + e.category_len, e.path_len);
-        printf("%s\t%s\t%s\t%s%s%s\n",
-               wasmos_app_trust_name(e.trust),
-               category,
-               name,
-               path,
-               (e.flags & WASMOS_APPREG_ENTRY_RENAMED) ? "\trenamed" : "",
-               (e.flags & WASMOS_APPREG_ENTRY_UNCHECKED) ? "\tunchecked" : "");
+        notes(note, sizeof(note), e.flags, e.icon_len);
+        printf("%s\t%s\t%s\t%s%s\n", wasmos_app_trust_name(e.trust), category, name, path, note);
         at += e.bytes;
     }
     return WASMOS_ERR_NONE;
+}
+
+/* Print the `count` OPENERS records of `bytes` bytes at `data`, as
+ * print_entries. */
+static int32_t print_openers(const uint8_t* data, uint32_t bytes, int32_t count) {
+    uint32_t at = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        wasmos_appreg_opener_t o;
+        if (bytes - at < sizeof(o))
+            return WASMOS_ERR_APPREG_BAD_REQUEST;
+        memcpy(&o, data + at, sizeof(o));
+        const uint32_t strings = (uint32_t)o.name_len + o.path_len;
+        if (o.bytes < sizeof(o) + strings || o.bytes > bytes - at || (o.bytes & 3u) != 0)
+            return WASMOS_ERR_APPREG_BAD_REQUEST;
+        const char* s = (const char*)data + at + sizeof(o);
+        char name[128], path[256], note[64];
+        field(name, sizeof(name), s, o.name_len);
+        field(path, sizeof(path), s + o.name_len, o.path_len);
+        notes(note, sizeof(note), o.flags, 0);
+        printf("%s\t%s\t%s\t%s%s\n",
+               o.role == WASMOS_APPREG_ROLE_VIEWER ? "viewer" : "editor",
+               wasmos_app_trust_name(o.trust),
+               name,
+               path,
+               note);
+        at += o.bytes;
+    }
+    return WASMOS_ERR_NONE;
+}
+
+/* APPREG_IPC_CHANGED, while watching: the generation the listing changed to. */
+static void on_changed_notify(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (g_mode != MODE_WATCH || g_generation == UINT32_MAX)
+        return; /* before the WATCH's answer: nothing to compare with yet */
+    if ((uint32_t)msg->arg1 == g_generation)
+        return;
+    printf("changed generation %d\n", (int)msg->arg1);
+    finish(WASMOS_ERR_NONE);
 }
 
 static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
@@ -193,6 +279,11 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
         finish(WASMOS_ERR_NONE);
         return;
     }
+    if (g_mode == MODE_WATCH) {
+        g_generation = (uint32_t)msg->arg1;
+        printf("watching generation %d\n", (int)msg->arg1);
+        return; /* the run ends at the first APPREG_IPC_CHANGED after this */
+    }
     if (g_mode == MODE_INSTALL) {
         printf("installed %s (%s, generation %d)\n",
                g_target,
@@ -206,13 +297,14 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
         finish(WASMOS_ERR_NONE);
         return;
     }
-    static uint8_t data[LIST_CAP];
+    uint8_t* data = g_records;
     wasmos_appreg_request_t d;
     const int32_t bytes = msg->arg2;
-    if (bytes < 0 || bytes > LIST_CAP - (int32_t)sizeof(d) ||
+    const int32_t result_off = (int32_t)(sizeof(d) + NAME_CAP);
+    if (bytes < 0 || bytes > LIST_CAP - result_off ||
         wasmos_xfer_buffer_read(g_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
-        wasmos_xfer_buffer_read(g_buffer, data, bytes, (int32_t)sizeof(d)) != 0) {
-        finish(WASMOS_ERR_APPREG_BAD_REQUEST);
+        wasmos_xfer_buffer_read(g_buffer, data, bytes, result_off) != 0) {
+        fail(WASMOS_ERR_APPREG_BAD_REQUEST);
         return;
     }
     if (g_generation != 0 && d.generation != g_generation) {
@@ -225,9 +317,10 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
         return;
     }
     g_generation = d.generation;
-    const int32_t rc = print_records(data, (uint32_t)bytes, msg->arg1);
+    const int32_t rc = g_mode == MODE_OPENERS ? print_openers(data, (uint32_t)bytes, msg->arg1)
+                                              : print_entries(data, (uint32_t)bytes, msg->arg1);
     if (rc != WASMOS_ERR_NONE) {
-        finish(rc);
+        fail(rc);
         return;
     }
     g_cursor = (uint32_t)msg->arg3;
@@ -244,7 +337,7 @@ static void on_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint
     if (g_registry >= 0)
         return; /* a later binding: the request in flight went to the first */
     g_registry = endpoint;
-    if (g_mode != MODE_REFRESH) {
+    if (g_mode != MODE_REFRESH && g_mode != MODE_WATCH) {
         g_buffer = wasmos_xfer_buffer_acquire(LIST_CAP);
         if (g_buffer < 0 ||
             wasmos_xfer_buffer_borrow(
@@ -307,14 +400,28 @@ int main(int argc, char** argv) {
     } else if (strcmp(cmd, "remove") == 0 && argc == 3) {
         g_mode = MODE_REMOVE;
         rc = parse_remove(argv[2]);
+    } else if (strcmp(cmd, "openers") == 0 && argc == 3 && argv[2][0] &&
+               strlen(argv[2]) < sizeof(g_path)) {
+        g_mode = MODE_OPENERS;
+        memcpy(g_path, argv[2], strlen(argv[2]) + 1);
+    } else if (strcmp(cmd, "watch") == 0 && argc == 2) {
+        g_mode = MODE_WATCH;
+        g_generation = UINT32_MAX; /* no answer yet */
     } else {
-        puts("usage: pkg [list | refresh | install <absolute path> | remove <file>]");
+        puts("usage: pkg [list | refresh | install <absolute path> | remove <file> | "
+             "openers <file> | watch]");
         return WASMOS_INVAL;
     }
     if (rc != WASMOS_ERR_NONE)
         return rc;
-    const int deadline =
-        (g_mode == MODE_INSTALL || g_mode == MODE_REMOVE) ? CHANGE_DEADLINE_POLLS : DEADLINE_POLLS;
+    if (g_mode == MODE_LIST || g_mode == MODE_OPENERS) {
+        g_records = (uint8_t*)malloc(LIST_CAP);
+        if (!g_records)
+            return WASMOS_NOMEM;
+    }
+    const int deadline = (g_mode == MODE_INSTALL || g_mode == MODE_REMOVE || g_mode == MODE_WATCH)
+                             ? CHANGE_DEADLINE_POLLS
+                             : DEADLINE_POLLS;
 
     const int32_t proc_endpoint = (int32_t)(uint32_t)wasmos_startup_arg(0);
     g_endpoint = wasmos_ipc_create_endpoint();
@@ -322,6 +429,8 @@ int main(int argc, char** argv) {
         return g_endpoint;
     wasmos_sys_event_loop_init(&g_loop, g_endpoint, 0x100);
     g_loop.poll_timeout_ms = POLL_MS;
+    if (wasmos_sys_event_register(&g_loop, APPREG_IPC_CHANGED, on_changed_notify, NULL) != 0)
+        return WASMOS_NOMEM;
     memset(&g_watch, 0, sizeof(g_watch));
     if (wasmos_sys_svc_watch_set_init(&g_watches, &g_loop, proc_endpoint) != 0 ||
         wasmos_sys_svc_watch_start(&g_watches,

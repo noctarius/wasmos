@@ -24,5 +24,12 @@ category = "Tests"
 description = "An unsigned package claiming a signed app's name"
 icon = "icons/launch_probe.svg"
 
+# Under the same claimed name, an opener of a file the media player opens: the
+# registry lists it under the package's file name (tests/test_app_registry.py).
+[[app.document]]
+name = "Tune"
+extensions = ["mid"]
+role = "viewer"
+
 [[app.launcher]]
 args = ["--registry"]

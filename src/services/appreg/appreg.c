@@ -4,19 +4,20 @@
  * A pass lists the search path -- APP_PATH, else APPREG_DEFAULT_PATH, then
  * APPREG_USER_APPS -- and reads every package's app manifest into a catalog
  * (the workbench's app_scan/app_catalog, src/services/workbench): one entry
- * per launcher. It then asks the process manager how far it trusts each
+ * per launcher, with its icon, and one document record per extension a
+ * package opens. It then asks the process manager how far it trusts each
  * package (PROC_IPC_APP_VERIFY, the check every start of it makes), one
- * package at a time, and applies the naming rule: an entry of a package no
- * trusted key verified (unsigned, allowed, or altered) whose name is also the
- * name of an entry of a verified package (system or publisher), ASCII case
- * ignored, shows under the package's file name instead -- or its path when the
- * file name is such a name too -- so an unverified package never passes for a
- * verified app. The finished catalog, sorted by category and name, replaces
- * the listing; when it differs from the one before, the generation advances.
+ * package at a time, and applies the naming rule (appreg_names.h): a package
+ * no trusted key verified never shows under a verified app's name or with a
+ * verified app's icon. The finished catalog, sorted, replaces the listing;
+ * when it differs from the one before, the generation advances and every
+ * watcher is told (APPREG_IPC_WATCH_REQ, APPREG_IPC_CHANGED).
  *
- * A pass runs at start and on each APPREG_IPC_REFRESH_REQ; a refresh that
- * arrives during a pass is answered by the next one, which starts when the
- * current one ends.
+ * The first pass waits for /user to be mounted (FSMGR_IPC_MOUNT_WAIT_REQ), at
+ * most APPREG_MOUNT_GRACE_TICKS; when /user is mounted after a pass has begun
+ * without it, one more pass runs. A pass also runs on each
+ * APPREG_IPC_REFRESH_REQ; a refresh that arrives during a pass is answered by
+ * the next one, which starts when the current one ends.
  *
  * APPREG_IPC_INSTALL_REQ and APPREG_IPC_REMOVE_REQ change the install
  * directory, WASMOS_APPREG_INSTALL_DIR (appreg_install.h); each needs
@@ -26,10 +27,10 @@
  * so the answer's generation is that of a listing which holds the change. A verify the process
  * manager leaves unanswered for APPREG_STALL_TICKS leaves its package unchecked, and the pass goes
  * on. Until a pass has succeeded, one that failed is run again after APPREG_RETRY_TICKS.
- * TODO(#530): nothing tells a client that the listing changed, and nothing
- * starts a pass when /user is mounted after the first one or a trust change
- * is made; a client sees either only after a REFRESH. The trust in a listing is advisory: the
- * kernel verifies again on every start, so a listing that went stale never lets anything start.
+ * TODO(#630): a trust change (`trust allow`, a key added or removed) starts
+ * no pass; the listing shows it only after a REFRESH. The trust in a listing
+ * is advisory: the kernel verifies again on every start, so a listing that
+ * went stale never lets anything start.
  *
  * Every exchange is an intent on the one event loop of the service endpoint,
  * never a blocking call. The loop parks without a deadline when no pass is
@@ -51,6 +52,7 @@
 
 #define APPREG_DEFAULT_PATH "/boot/apps:/boot/system/utils"
 #define APPREG_USER_APPS "/user/apps"
+#define APPREG_USER_MOUNT "/user"
 /* How long a parked loop waits while a pass runs, to drive the scan's timers. */
 #define APPREG_POLL_MS 50
 /* A filesystem request unanswered this many scheduler ticks ends the pass; a
@@ -59,6 +61,8 @@
 /* Before the first listing exists, a pass that failed is run again after this
  * many scheduler ticks. */
 #define APPREG_RETRY_TICKS 1000
+/* The first pass waits this long for /user to be mounted. */
+#define APPREG_MOUNT_GRACE_TICKS (5 * WASMOS_SCHED_TICK_HZ)
 
 static wasmos_sys_event_loop_t g_loop;
 static int32_t g_endpoint = -1;
@@ -77,6 +81,26 @@ static uint32_t g_verify_at; /* the entry being verified */
 static wasmos_app_verify_t g_verify;
 static int32_t g_verify_request; /* the verify in flight, 0 for none */
 static int32_t g_verify_sent_at; /* the tick it was sent at */
+/* The packages of the pass, each once, in the order they are verified. */
+static char** g_packages;
+static uint32_t g_package_count;
+/* Run one more pass when this one ends: /user was mounted during it. */
+static int g_pass_again;
+/* Before the first pass: the tick it starts at if /user is not mounted by
+ * then; 0 once it has started. */
+static int32_t g_first_pass_at;
+/* The /user mount wait: its buffer while fs-manager holds it, -1 otherwise. */
+static int32_t g_mount_buffer = -1;
+
+/* Endpoints told about each new generation. `pending` is set while the
+ * newest generation has not reached the endpoint; it is offered again on
+ * each turn of the loop. Grows by doubling. */
+typedef struct {
+    int32_t endpoint;
+    int pending;
+} appreg_watcher_t;
+static appreg_watcher_t* g_watchers;
+static uint32_t g_watcher_count, g_watcher_cap;
 /* The tick a failed first pass is run again at, 0 for none. */
 static int32_t g_retry_at;
 
@@ -112,9 +136,13 @@ static void pass_start(void);
 
 /* Park with APPREG_POLL_MS while a timer has to be driven -- a pass, a change,
  * a retry -- and without a deadline otherwise. */
+static int watchers_pending(void);
+
 static void poll_update(void) {
-    g_loop.poll_timeout_ms =
-        (g_pass_running || appreg_job_busy(g_job) || g_retry_at != 0) ? APPREG_POLL_MS : 0;
+    g_loop.poll_timeout_ms = (g_pass_running || appreg_job_busy(g_job) || g_retry_at != 0 ||
+                              g_first_pass_at != 0 || watchers_pending())
+                                 ? APPREG_POLL_MS
+                                 : 0;
 }
 
 static void reply(int32_t destination, int32_t request_id, int32_t type, int32_t a1, int32_t a2,
@@ -136,16 +164,63 @@ static int entry_same(const app_entry_t* a, const app_entry_t* b) {
            strcmp(a->path, b->path) == 0 && a->args_len == b->args_len &&
            (a->args_len == 0 || memcmp(a->args, b->args, a->args_len) == 0) &&
            a->cap_mask == b->cap_mask && a->trust == b->trust && a->trust_flags == b->trust_flags &&
-           memcmp(a->key_id, b->key_id, 16) == 0;
+           memcmp(a->key_id, b->key_id, 16) == 0 && a->icon_format == b->icon_format &&
+           a->icon_size == b->icon_size &&
+           (a->icon_size == 0 || memcmp(a->icon, b->icon, a->icon_size) == 0);
+}
+
+static int doc_same(const app_doc_t* a, const app_doc_t* b) {
+    return strcmp(a->extension, b->extension) == 0 && strcmp(a->app, b->app) == 0 &&
+           strcmp(a->path, b->path) == 0 && a->role == b->role && a->trust == b->trust &&
+           a->trust_flags == b->trust_flags;
 }
 
 static int listing_same(const app_catalog_t* a, const app_catalog_t* b) {
-    if (a->count != b->count)
+    if (a->count != b->count || a->doc_count != b->doc_count)
         return 0;
     for (uint32_t i = 0; i < a->count; ++i)
         if (!entry_same(&a->items[i], &b->items[i]))
             return 0;
+    for (uint32_t i = 0; i < a->doc_count; ++i)
+        if (!doc_same(&a->docs[i], &b->docs[i]))
+            return 0;
     return 1;
+}
+
+/* ---- watchers ------------------------------------------------------------------ */
+
+static int watchers_pending(void) {
+    for (uint32_t i = 0; i < g_watcher_count; ++i)
+        if (g_watchers[i].pending)
+            return 1;
+    return 0;
+}
+
+/* Offer the current generation to every watcher it has not reached. One whose
+ * queue is full keeps it pending; one whose endpoint is gone is dropped. */
+static void watchers_notify(void) {
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < g_watcher_count; ++i) {
+        appreg_watcher_t w = g_watchers[i];
+        if (w.pending) {
+            const int32_t rc = wasmos_ipc_send(
+                w.endpoint, g_endpoint, APPREG_IPC_CHANGED, 0, 0, (int32_t)g_generation, 0, 0);
+            if (rc == WASMOS_IPC_ERR_FULL)
+                w.pending = 1;
+            else if (rc != 0)
+                continue; /* gone: dropped */
+            else
+                w.pending = 0;
+        }
+        g_watchers[kept++] = w;
+    }
+    g_watcher_count = kept;
+}
+
+static void watchers_changed(void) {
+    for (uint32_t i = 0; i < g_watcher_count; ++i)
+        g_watchers[i].pending = 1;
+    watchers_notify();
 }
 
 /* ---- a pass -------------------------------------------------------------------- */
@@ -201,6 +276,7 @@ static void pass_end(int32_t status) {
             g_generation++;
             if (g_generation == 0)
                 g_generation = 1; /* 0 means "no listing yet" */
+            watchers_changed();
         }
         printf("[appreg] applications: %u (generation %u)\n",
                (unsigned)g_listing.count,
@@ -220,36 +296,42 @@ static void pass_end(int32_t status) {
     }
     poll_update();
     waiters_answer(&g_this_pass, status);
-    if (g_next_pass.count > 0) {
+    if (g_next_pass.count > 0 || g_pass_again) {
         const appreg_waiters_t answered = g_this_pass;
         g_this_pass = g_next_pass;
         g_next_pass = answered;
         g_retry_at = 0;
+        g_pass_again = 0;
         pass_start();
     }
 }
 
 static void verify_next(void);
 
-/* Record the answer about entry g_verify_at in it and in every later entry
- * of the same package. */
+/* Record the answer about package g_verify_at in each of its entries and
+ * document records. */
 static void verify_record(int32_t status, const wasmos_app_verify_desc_t* d) {
-    app_entry_t* e = &g_pass.items[g_verify_at];
-    for (uint32_t i = g_verify_at; i < g_pass.count; ++i) {
+    const char* path = g_packages[g_verify_at];
+    const uint8_t trust = status == WASMOS_ERR_NONE ? (uint8_t)d->trust : APP_TRUST_INVALID;
+    const uint8_t flags = status == WASMOS_ERR_NONE ? 0 : WASMOS_APPREG_ENTRY_UNCHECKED;
+    for (uint32_t i = 0; i < g_pass.count; ++i) {
         app_entry_t* x = &g_pass.items[i];
-        if (i != g_verify_at && strcmp(x->path, e->path) != 0)
+        if (strcmp(x->path, path) != 0)
             continue;
-        if (status == WASMOS_ERR_NONE) {
-            x->trust = (uint8_t)d->trust;
-            if (d->trust != APP_TRUST_UNSIGNED)
-                memcpy(x->key_id, d->key_id, sizeof(x->key_id));
-        } else {
-            x->trust = APP_TRUST_INVALID;
-            x->trust_flags |= WASMOS_APPREG_ENTRY_UNCHECKED;
+        x->trust = trust;
+        x->trust_flags |= flags;
+        if (status == WASMOS_ERR_NONE && d->trust != APP_TRUST_UNSIGNED)
+            memcpy(x->key_id, d->key_id, sizeof(x->key_id));
+    }
+    for (uint32_t i = 0; i < g_pass.doc_count; ++i) {
+        app_doc_t* x = &g_pass.docs[i];
+        if (strcmp(x->path, path) == 0) {
+            x->trust = trust;
+            x->trust_flags |= flags;
         }
     }
     if (status != WASMOS_ERR_NONE)
-        printf("[appreg] %s not verified: %d\n", e->path, (int)status);
+        printf("[appreg] %s not verified: %d\n", path, (int)status);
 }
 
 static void on_verified(void* user, const wasmos_ipc_message_t* msg) {
@@ -263,13 +345,41 @@ static void on_verified(void* user, const wasmos_ipc_message_t* msg) {
     verify_next();
 }
 
-/* Whether entry `i` is the first of its package: only that one is asked
- * about, and the answer is copied to the others (verify_record). */
-static int first_of_package(uint32_t i) {
-    for (uint32_t j = 0; j < i; ++j)
-        if (strcmp(g_pass.items[j].path, g_pass.items[i].path) == 0)
-            return 0;
-    return 1;
+static void packages_clear(void) {
+    free(g_packages); /* the paths are the pass catalog's */
+    g_packages = NULL;
+    g_package_count = 0;
+}
+
+/* Add `path` to g_packages unless it is there. */
+static int32_t package_add(const char* path, uint32_t* cap) {
+    for (uint32_t i = 0; i < g_package_count; ++i)
+        if (strcmp(g_packages[i], path) == 0)
+            return WASMOS_ERR_NONE;
+    if (g_package_count == *cap) {
+        const uint32_t n = *cap ? *cap * 2u : 16u;
+        char** items = (char**)realloc(g_packages, (size_t)n * sizeof(*items));
+        if (!items)
+            return WASMOS_NOMEM;
+        g_packages = items;
+        *cap = n;
+    }
+    g_packages[g_package_count++] = (char*)path;
+    return WASMOS_ERR_NONE;
+}
+
+/* The packages of the pass catalog: those with launchers and those that only
+ * open documents. */
+static int32_t packages_collect(void) {
+    uint32_t cap = 0;
+    packages_clear();
+    for (uint32_t i = 0; i < g_pass.count; ++i)
+        if (package_add(g_pass.items[i].path, &cap) != WASMOS_ERR_NONE)
+            return WASMOS_NOMEM;
+    for (uint32_t i = 0; i < g_pass.doc_count; ++i)
+        if (package_add(g_pass.docs[i].path, &cap) != WASMOS_ERR_NONE)
+            return WASMOS_NOMEM;
+    return WASMOS_ERR_NONE;
 }
 
 /* Ask about the next package not yet verified; end the pass after the last.
@@ -277,15 +387,13 @@ static int first_of_package(uint32_t i) {
  * asked about. */
 static void verify_next(void) {
     for (;; g_verify_at++) {
-        while (g_verify_at < g_pass.count && !first_of_package(g_verify_at))
-            g_verify_at++;
-        if (g_verify_at >= g_pass.count) {
+        if (g_verify_at >= g_package_count) {
+            packages_clear();
             pass_end(WASMOS_ERR_NONE);
             return;
         }
         int32_t a0, a1, a2, request = 0;
-        int32_t rc =
-            wasmos_app_verify_prepare(&g_verify, g_proc_endpoint, g_pass.items[g_verify_at].path);
+        int32_t rc = wasmos_app_verify_prepare(&g_verify, g_proc_endpoint, g_packages[g_verify_at]);
         if (rc == WASMOS_ERR_NONE) {
             wasmos_app_verify_args(&g_verify, &a0, &a1, &a2);
             if (wasmos_sys_intent_send(&g_loop,
@@ -337,6 +445,12 @@ static void on_scanned(void* user, app_scan_result_t* result, int32_t status) {
     }
     g_pass = result->catalog;
     memset(&result->catalog, 0, sizeof(result->catalog));
+    if (packages_collect() != WASMOS_ERR_NONE) {
+        packages_clear();
+        app_catalog_clear(&g_pass);
+        pass_end(WASMOS_NOMEM);
+        return;
+    }
     g_verify_at = 0;
     verify_next();
 }
@@ -354,6 +468,7 @@ static void pass_start(void) {
     /* Running before the scan starts: it may end, and call pass_end, before
      * app_scan_start returns. */
     g_pass_running = 1;
+    g_first_pass_at = 0;
     poll_update();
     const int32_t fs = wasmos_fs_endpoint();
     const int32_t rc =
@@ -366,8 +481,9 @@ static void pass_start(void) {
 
 /* ---- requests ------------------------------------------------------------------ */
 
-/* Read and check a LIST descriptor: the buffer must be lent READ|WRITE by the
- * requester, and the descriptor and its result region lie inside the region. */
+/* Read and check a LIST or OPENERS descriptor: the buffer must be lent
+ * READ|WRITE by the requester, and the descriptor, its result region and its
+ * name lie inside the region. */
 static int32_t list_parse(const wasmos_ipc_message_t* msg, wasmos_appreg_request_t* d) {
     const int32_t owner = wasmos_ipc_endpoint_owner(msg->source);
     if (msg->arg1 < 0 || msg->arg2 < (int32_t)sizeof(*d) ||
@@ -376,7 +492,9 @@ static int32_t list_parse(const wasmos_ipc_message_t* msg, wasmos_appreg_request
             msg->arg0, owner, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) != 0 ||
         wasmos_xfer_buffer_read(msg->arg0, d, (int32_t)sizeof(*d), msg->arg1) != 0 ||
         d->version != WASMOS_APPREG_VERSION || d->bytes != sizeof(*d) ||
-        d->result_off > (uint32_t)msg->arg2 || d->result_cap > (uint32_t)msg->arg2 - d->result_off)
+        d->result_off > (uint32_t)msg->arg2 ||
+        d->result_cap > (uint32_t)msg->arg2 - d->result_off || d->name_off > (uint32_t)msg->arg2 ||
+        d->name_len > (uint32_t)msg->arg2 - d->name_off)
         return WASMOS_ERR_APPREG_BAD_REQUEST;
     return WASMOS_ERR_NONE;
 }
@@ -388,11 +506,11 @@ static uint32_t pad4(uint32_t n) {
 /* Bytes of entry `e`'s record, 0 when a string does not fit its length field. */
 static uint32_t record_bytes(const app_entry_t* e) {
     const size_t name = strlen(e->name), category = strlen(e->category), path = strlen(e->path);
-    if (name > 0xFFFFu || category > 0xFFFFu || path > 0xFFFFu || e->args_len > 0xFFFFu)
+    if (name > 0xFFFFu || category > 0xFFFFu || path > 0xFFFFu || e->args_len > 0xFFFFu ||
+        e->icon_size > 0x7FFF0000u)
         return 0;
-    const uint32_t n =
-        pad4((uint32_t)(sizeof(wasmos_appreg_entry_t) + name + category + path + e->args_len));
-    return n > 0xFFFFu ? 0 : n;
+    return pad4((uint32_t)(sizeof(wasmos_appreg_entry_t) + name + category + path + e->args_len +
+                           e->icon_size));
 }
 
 /* Write entry `e`'s record of `bytes` bytes at `at` of the request's buffer. */
@@ -403,9 +521,11 @@ static int32_t record_write(const wasmos_ipc_message_t* msg, uint32_t at, const 
         return WASMOS_NOMEM;
     wasmos_appreg_entry_t h;
     memset(&h, 0, sizeof(h));
-    h.bytes = (uint16_t)bytes;
+    h.bytes = bytes;
     h.trust = e->trust;
     h.flags = e->trust_flags;
+    h.icon_format = e->icon ? e->icon_format : 0;
+    h.icon_len = e->icon ? e->icon_size : 0;
     h.cap_mask = e->cap_mask;
     memcpy(h.key_id, e->key_id, sizeof(h.key_id));
     h.name_len = (uint16_t)strlen(e->name);
@@ -423,36 +543,74 @@ static int32_t record_write(const wasmos_ipc_message_t* msg, uint32_t at, const 
     o += h.path_len;
     if (h.args_len)
         memcpy(rec + o, e->args, h.args_len);
+    o += h.args_len;
+    if (h.icon_len)
+        memcpy(rec + o, e->icon, h.icon_len);
     const int32_t rc = wasmos_xfer_buffer_write(msg->arg0, rec, (int32_t)bytes, (int32_t)at);
     free(rec);
     return rc == 0 ? WASMOS_ERR_NONE : WASMOS_ERR_APPREG_BAD_REQUEST;
 }
 
-static void on_list(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    wasmos_appreg_request_t d;
-    memset(&d, 0, sizeof(d));
-    int32_t rc = list_parse(msg, &d);
-    if (rc == WASMOS_ERR_NONE && g_generation == 0)
-        rc = WASMOS_ERR_APPREG_NOT_READY;
-    if (rc == WASMOS_ERR_NONE) {
-        d.generation = g_generation;
-        if (wasmos_xfer_buffer_write(msg->arg0, &d, (int32_t)sizeof(d), msg->arg1) != 0)
-            rc = WASMOS_ERR_APPREG_BAD_REQUEST;
-    }
-    uint32_t at = 0, entries = 0, cursor = d.cursor;
-    for (; rc == WASMOS_ERR_NONE && cursor < g_listing.count; ++cursor) {
-        const app_entry_t* e = &g_listing.items[cursor];
-        const uint32_t bytes = record_bytes(e);
+/* Bytes of document record `d`'s OPENERS record, 0 when a string does not
+ * fit its length field. */
+static uint32_t opener_bytes(const app_doc_t* d) {
+    const size_t name = strlen(d->app), path = strlen(d->path);
+    if (name > 0xFFFFu || path > 0xFFFFu)
+        return 0;
+    return pad4((uint32_t)(sizeof(wasmos_appreg_opener_t) + name + path));
+}
+
+static int32_t opener_write(const wasmos_ipc_message_t* msg, uint32_t at, const app_doc_t* d,
+                            uint32_t bytes) {
+    uint8_t* rec = (uint8_t*)calloc(1, bytes);
+    if (!rec)
+        return WASMOS_NOMEM;
+    wasmos_appreg_opener_t h;
+    memset(&h, 0, sizeof(h));
+    h.bytes = bytes;
+    h.trust = d->trust;
+    h.flags = d->trust_flags;
+    h.role = d->role == APP_DOC_VIEWER ? WASMOS_APPREG_ROLE_VIEWER : WASMOS_APPREG_ROLE_EDITOR;
+    h.name_len = (uint16_t)strlen(d->app);
+    h.path_len = (uint16_t)strlen(d->path);
+    memcpy(rec, &h, sizeof(h));
+    memcpy(rec + sizeof(h), d->app, h.name_len);
+    memcpy(rec + sizeof(h) + h.name_len, d->path, h.path_len);
+    const int32_t rc = wasmos_xfer_buffer_write(msg->arg0, rec, (int32_t)bytes, (int32_t)at);
+    free(rec);
+    return rc == 0 ? WASMOS_ERR_NONE : WASMOS_ERR_APPREG_BAD_REQUEST;
+}
+
+/* What a LIST or an OPENERS answers with: `count` items, each item `i`'s
+ * record `bytes(i)` bytes (0: not listed) written by `write(i)`. */
+typedef struct {
+    uint32_t count;
+    uint32_t (*bytes)(const void* ctx, uint32_t i);
+    int32_t (*write)(const void* ctx, const wasmos_ipc_message_t* msg, uint32_t at, uint32_t i,
+                     uint32_t bytes);
+    const void* ctx;
+} appreg_records_t;
+
+/* Answer a LIST or an OPENERS whose descriptor is `d` with the records from
+ * d->cursor on, whole records only, as many as fit d->result_cap. */
+static void answer_records(const wasmos_ipc_message_t* msg, wasmos_appreg_request_t* d,
+                           const appreg_records_t* r) {
+    int32_t rc = WASMOS_ERR_NONE;
+    d->generation = g_generation;
+    if (wasmos_xfer_buffer_write(msg->arg0, d, (int32_t)sizeof(*d), msg->arg1) != 0)
+        rc = WASMOS_ERR_APPREG_BAD_REQUEST;
+    uint32_t at = 0, entries = 0, cursor = d->cursor;
+    for (; rc == WASMOS_ERR_NONE && cursor < r->count; ++cursor) {
+        const uint32_t bytes = r->bytes(r->ctx, cursor);
         if (bytes == 0)
             continue; /* a string longer than a record can say: not listed */
-        if (bytes > d.result_cap - at)
+        if (bytes > d->result_cap - at)
             break;
-        rc = record_write(msg, (uint32_t)msg->arg1 + d.result_off + at, e, bytes);
+        rc = r->write(r->ctx, msg, (uint32_t)msg->arg1 + d->result_off + at, cursor, bytes);
         at += bytes;
         entries++;
     }
-    if (rc == WASMOS_ERR_NONE && entries == 0 && cursor < g_listing.count)
+    if (rc == WASMOS_ERR_NONE && entries == 0 && cursor < r->count)
         rc = WASMOS_ERR_APPREG_NO_ROOM; /* the same cursor again would never end */
     if (rc != WASMOS_ERR_NONE) {
         reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
@@ -463,7 +621,118 @@ static void on_list(void* user, const wasmos_ipc_message_t* msg) {
           APPREG_IPC_RESP,
           (int32_t)entries,
           (int32_t)at,
-          cursor < g_listing.count ? (int32_t)cursor : 0);
+          cursor < r->count ? (int32_t)cursor : 0);
+}
+
+static uint32_t entry_bytes_at(const void* ctx, uint32_t i) {
+    (void)ctx;
+    return record_bytes(&g_listing.items[i]);
+}
+
+static int32_t entry_write_at(const void* ctx, const wasmos_ipc_message_t* msg, uint32_t at,
+                              uint32_t i, uint32_t bytes) {
+    (void)ctx;
+    return record_write(msg, at, &g_listing.items[i], bytes);
+}
+
+static void on_list(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    wasmos_appreg_request_t d;
+    memset(&d, 0, sizeof(d));
+    int32_t rc = list_parse(msg, &d);
+    if (rc == WASMOS_ERR_NONE && d.name_len != 0)
+        rc = WASMOS_ERR_APPREG_BAD_REQUEST;
+    if (rc == WASMOS_ERR_NONE && g_generation == 0)
+        rc = WASMOS_ERR_APPREG_NOT_READY;
+    if (rc != WASMOS_ERR_NONE) {
+        reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
+        return;
+    }
+    const appreg_records_t r = {
+        .count = g_listing.count, .bytes = entry_bytes_at, .write = entry_write_at};
+    answer_records(msg, &d, &r);
+}
+
+/* The openers of one file name: pointers into g_listing.docs. */
+typedef struct {
+    const app_doc_t** items;
+    uint32_t count;
+} appreg_openers_t;
+
+static uint32_t opener_bytes_at(const void* ctx, uint32_t i) {
+    return opener_bytes(((const appreg_openers_t*)ctx)->items[i]);
+}
+
+static int32_t opener_write_at(const void* ctx, const wasmos_ipc_message_t* msg, uint32_t at,
+                               uint32_t i, uint32_t bytes) {
+    return opener_write(msg, at, ((const appreg_openers_t*)ctx)->items[i], bytes);
+}
+
+static void on_openers(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    wasmos_appreg_request_t d;
+    memset(&d, 0, sizeof(d));
+    char* name = NULL;
+    int32_t rc = list_parse(msg, &d);
+    if (rc == WASMOS_ERR_NONE && (d.name_len == 0 || d.name_len > SPAWN_WATCH_PATH_MAX))
+        rc = WASMOS_ERR_APPREG_BAD_REQUEST;
+    if (rc == WASMOS_ERR_NONE && g_generation == 0)
+        rc = WASMOS_ERR_APPREG_NOT_READY;
+    if (rc == WASMOS_ERR_NONE) {
+        name = (char*)malloc(d.name_len + 1);
+        if (!name)
+            rc = WASMOS_NOMEM;
+        else if (wasmos_xfer_buffer_read(
+                     msg->arg0, name, (int32_t)d.name_len, msg->arg1 + (int32_t)d.name_off) != 0)
+            rc = WASMOS_ERR_APPREG_BAD_REQUEST;
+        else
+            name[d.name_len] = '\0';
+    }
+    appreg_openers_t openers = {0};
+    if (rc == WASMOS_ERR_NONE && strlen(name) != d.name_len)
+        rc = WASMOS_ERR_APPREG_BAD_REQUEST; /* a NUL inside the name */
+    if (rc == WASMOS_ERR_NONE && g_listing.doc_count > 0) {
+        openers.items = (const app_doc_t**)malloc(g_listing.doc_count * sizeof(*openers.items));
+        if (!openers.items)
+            rc = WASMOS_NOMEM;
+        else
+            openers.count =
+                app_catalog_openers(&g_listing, name, openers.items, g_listing.doc_count);
+    }
+    free(name);
+    if (rc != WASMOS_ERR_NONE) {
+        free(openers.items);
+        reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
+        return;
+    }
+    const appreg_records_t r = {.count = openers.count,
+                                .bytes = opener_bytes_at,
+                                .write = opener_write_at,
+                                .ctx = &openers};
+    answer_records(msg, &d, &r);
+    free(openers.items);
+}
+
+static void on_watch(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    for (uint32_t i = 0; i < g_watcher_count; ++i)
+        if (g_watchers[i].endpoint == msg->source) {
+            reply(msg->source, msg->request_id, APPREG_IPC_RESP, (int32_t)g_generation, 0, 0);
+            return;
+        }
+    if (g_watcher_count == g_watcher_cap) {
+        const uint32_t cap = g_watcher_cap ? g_watcher_cap * 2u : 4u;
+        appreg_watcher_t* items =
+            (appreg_watcher_t*)realloc(g_watchers, (size_t)cap * sizeof(*items));
+        if (!items) {
+            reply(msg->source, msg->request_id, APPREG_IPC_ERROR, WASMOS_NOMEM, 0, 0);
+            return;
+        }
+        g_watchers = items;
+        g_watcher_cap = cap;
+    }
+    g_watchers[g_watcher_count++] = (appreg_watcher_t){.endpoint = msg->source, .pending = 0};
+    reply(msg->source, msg->request_id, APPREG_IPC_RESP, (int32_t)g_generation, 0, 0);
 }
 
 static void on_refresh(void* user, const wasmos_ipc_message_t* msg) {
@@ -609,6 +878,63 @@ static void on_change(void* user, const wasmos_ipc_message_t* msg) {
     change_next();
 }
 
+/* ---- /user ---------------------------------------------------------------------- */
+
+/* /user is mounted: the first pass starts now if it has not, and a pass that
+ * began without /user is followed by one more. */
+static void on_user_mounted(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    (void)wasmos_xfer_buffer_release(g_mount_buffer);
+    g_mount_buffer = -1;
+    if (msg->type != FSMGR_IPC_MOUNT_WAIT_RESP) {
+        printf("[appreg] cannot wait for %s: %d\n", APPREG_USER_MOUNT, (int)msg->arg0);
+        if (g_first_pass_at != 0)
+            pass_start(); /* nothing more to wait for */
+        return;
+    }
+    if (g_first_pass_at != 0) {
+        pass_start();
+    } else if (g_pass_running) {
+        g_pass_again = 1;
+    } else {
+        g_retry_at = 0;
+        pass_start();
+    }
+}
+
+/* Ask fs-manager to answer once /user is mounted (FSMGR_IPC_MOUNT_WAIT_REQ),
+ * in a buffer this service owns and lends it READ until the answer. */
+static int32_t user_mount_wait_start(void) {
+    const int32_t fs = wasmos_fs_endpoint();
+    if (fs < 0)
+        return WASMOS_PEER_GONE;
+    wasmos_fsmgr_mount_wait_desc_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.version = FSMGR_MOUNT_WAIT_DESC_VERSION;
+    desc.path_len = (uint32_t)(sizeof(APPREG_USER_MOUNT) - 1);
+    memcpy(desc.path, APPREG_USER_MOUNT, sizeof(APPREG_USER_MOUNT));
+    g_mount_buffer = wasmos_xfer_stage(&desc, (int32_t)sizeof(desc));
+    if (g_mount_buffer < 0)
+        return WASMOS_NOMEM;
+    if (wasmos_xfer_buffer_borrow(fs, g_mount_buffer, WASMOS_BUFFER_GRANT_READ) < 0 ||
+        wasmos_sys_intent_send(&g_loop,
+                               fs,
+                               g_endpoint,
+                               FSMGR_IPC_MOUNT_WAIT_REQ,
+                               g_mount_buffer,
+                               0,
+                               (int32_t)sizeof(desc),
+                               0,
+                               on_user_mounted,
+                               NULL,
+                               NULL) != 0) {
+        (void)wasmos_xfer_buffer_release(g_mount_buffer);
+        g_mount_buffer = -1;
+        return WASMOS_PEER_GONE;
+    }
+    return WASMOS_ERR_NONE;
+}
+
 /* ---- start --------------------------------------------------------------------- */
 
 static void on_registered(void* user, const wasmos_ipc_message_t* msg) {
@@ -663,7 +989,9 @@ int32_t initialize(void) {
     if (wasmos_sys_event_register(&g_loop, APPREG_IPC_LIST_REQ, on_list, NULL) != 0 ||
         wasmos_sys_event_register(&g_loop, APPREG_IPC_REFRESH_REQ, on_refresh, NULL) != 0 ||
         wasmos_sys_event_register(&g_loop, APPREG_IPC_INSTALL_REQ, on_change, NULL) != 0 ||
-        wasmos_sys_event_register(&g_loop, APPREG_IPC_REMOVE_REQ, on_change, NULL) != 0) {
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_REMOVE_REQ, on_change, NULL) != 0 ||
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_OPENERS_REQ, on_openers, NULL) != 0 ||
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_WATCH_REQ, on_watch, NULL) != 0) {
         printf("[appreg] cannot start: handler table full\n");
         return WASMOS_NOMEM;
     }
@@ -672,12 +1000,26 @@ int32_t initialize(void) {
         printf("[appreg] cannot register: %d\n", (int)rc);
         return rc;
     }
-    pass_start();
+    /* The first pass waits for /user, at most APPREG_MOUNT_GRACE_TICKS; without
+     * a mount wait it starts at once. */
+    const int32_t first = wasmos_sched_ticks() + APPREG_MOUNT_GRACE_TICKS;
+    g_first_pass_at = first != 0 ? first : 1;
+    const int32_t wait_rc = user_mount_wait_start();
+    if (wait_rc != WASMOS_ERR_NONE) {
+        printf("[appreg] cannot wait for %s: %d\n", APPREG_USER_MOUNT, (int)wait_rc);
+        pass_start();
+    }
+    poll_update();
     for (;;) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 16);
         const int32_t now = wasmos_sched_ticks();
         appreg_job_tick(g_job, now, APPREG_STALL_TICKS);
-        if (g_pass_running) {
+        if (watchers_pending())
+            watchers_notify();
+        if (g_first_pass_at != 0) {
+            if (now - g_first_pass_at >= 0)
+                pass_start();
+        } else if (g_pass_running) {
             app_scan_tick(g_scan, now, APPREG_STALL_TICKS);
             verify_tick(now);
         } else if (g_retry_at != 0 && now - g_retry_at >= 0) {

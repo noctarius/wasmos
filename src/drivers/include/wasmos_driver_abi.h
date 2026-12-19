@@ -1122,9 +1122,9 @@ typedef struct __attribute__((packed)) {
 
 /* App registry (docs/architecture/23-cli-and-user-space.md, "App Registry").
  * The registry registers the name "appreg" under the class "apps" and answers
- * APPREG_IPC_LIST_REQ and APPREG_IPC_REFRESH_REQ. A LIST
- * is a wasmos_appreg_request_t in a region of a transfer buffer the CLIENT
- * owns and lends READ|WRITE; every offset counts from the region's start. */
+ * the APPREG_IPC_* requests (abi/opcodes.yaml). A LIST or an OPENERS is a
+ * wasmos_appreg_request_t in a region of a transfer buffer the CLIENT owns and
+ * lends READ|WRITE; every offset counts from the region's start. */
 #define WASMOS_APPREG_NAME "appreg"
 #define WASMOS_APPREG_CLASS "apps"
 #define WASMOS_APPREG_VERSION 1u
@@ -1137,6 +1137,8 @@ typedef struct __attribute__((packed)) {
     uint32_t result_cap; /* how many bytes they may take */
     uint32_t generation; /* written by the registry: the listing's generation */
     uint32_t flags;      /* 0 */
+    uint32_t name_off;   /* OPENERS: the file's name, UTF-8, not NUL-terminated; */
+    uint32_t name_len;   /*   LIST: 0 */
 } wasmos_appreg_request_t;
 
 /* wasmos_appreg_entry_t.flags. */
@@ -1147,22 +1149,46 @@ typedef struct __attribute__((packed)) {
 /* The package could not be verified (it could not be read): `trust` is
  * APP_TRUST_INVALID and says nothing about its signature. */
 #define WASMOS_APPREG_ENTRY_UNCHECKED 0x2u
+/* The package names an icon, and the registry does not serve it: the entry is
+ * RENAMED, or the icon is byte for byte a verified app's. A client draws its
+ * generic icon, so an unverified package never shows a verified app's. */
+#define WASMOS_APPREG_ENTRY_ICON_WITHHELD 0x4u
 
 /* One entry of a LIST: a launcher of one package. The four strings follow the
- * record in this order, UTF-8, not NUL-terminated; `bytes` covers them and is
- * padded to a multiple of 4, so the next record starts `bytes` after this
- * one. */
+ * record in this order, UTF-8, not NUL-terminated, and then the icon's bytes;
+ * `bytes` covers them and is padded to a multiple of 4, so the next record
+ * starts `bytes` after this one. */
 typedef struct __attribute__((packed)) {
-    uint16_t bytes;
+    uint32_t bytes;
     uint8_t trust;         /* APP_TRUST_* of the package (PROC_IPC_APP_VERIFY) */
     uint8_t flags;         /* WASMOS_APPREG_ENTRY_* */
+    uint16_t icon_format;  /* WASMOS_APP_ASSET_FORMAT_* of the icon; 0 for none */
     uint32_t cap_mask;     /* the capability kinds the package declares (1 << WASMOS_CAP_*) */
     uint8_t key_id[16];    /* the key its signature names; zero when unsigned */
     uint16_t name_len;     /* the launcher's name, else the app's display_name */
     uint16_t category_len; /* the launcher's category, else the app's, else "Other" */
     uint16_t path_len;     /* the package's absolute path */
     uint16_t args_len;     /* the launcher's arguments, each NUL-terminated; 0 for none */
+    uint32_t icon_len;     /* the icon asset's bytes (the launcher's, else the app's); 0 for none */
 } wasmos_appreg_entry_t;
+
+/* wasmos_appreg_opener_t.role: how the app opens the file (the manifest's
+ * `role`). */
+#define WASMOS_APPREG_ROLE_EDITOR 0u
+#define WASMOS_APPREG_ROLE_VIEWER 1u
+
+/* One entry of an OPENERS: a package that opens the file. The two strings
+ * follow the record in this order, UTF-8, not NUL-terminated; `bytes` covers
+ * them and is padded to a multiple of 4. `name` follows the naming rule like
+ * a LIST entry's, and `flags` says so. */
+typedef struct __attribute__((packed)) {
+    uint32_t bytes;
+    uint8_t trust;     /* APP_TRUST_* of the package */
+    uint8_t flags;     /* WASMOS_APPREG_ENTRY_RENAMED, _UNCHECKED */
+    uint16_t role;     /* WASMOS_APPREG_ROLE_* */
+    uint16_t name_len; /* the app's display_name */
+    uint16_t path_len; /* the package's absolute path */
+} wasmos_appreg_opener_t;
 
 /* The install directory APPREG_IPC_INSTALL_REQ copies into and
  * APPREG_IPC_REMOVE_REQ removes from. */

@@ -125,7 +125,7 @@ class PkgInstallTest(unittest.TestCase):
         # The answer's generation is that of a listing which holds the package.
         self.assertEqual(
             entries.get("/user/apps/reg_unsigned.wap"),
-            [("unsigned", "Tests", "reg_unsigned", ("renamed",))],
+            [("unsigned", "Tests", "reg_unsigned", ("renamed", "withheld"))],
             entries,
         )
 
@@ -135,7 +135,7 @@ class PkgInstallTest(unittest.TestCase):
         entries = self.listing()
         self.assertEqual(
             entries.get("/user/apps/launch_probe.wap"),
-            [("publisher", "Tests", "Launch Probe", ())],
+            [("publisher", "Tests", "Launch Probe", ("icon",))],
             entries,
         )
 
@@ -178,7 +178,7 @@ class PkgInstallTest(unittest.TestCase):
         entries = self.listing()
         self.assertEqual(
             entries.get("/user/apps/reg_unsigned.wap"),
-            [("unsigned", "Tests", "reg_unsigned", ("renamed",))],
+            [("unsigned", "Tests", "reg_unsigned", ("renamed", "withheld"))],
             entries,
         )
         self.assertNotIn("/user/apps/launch_probe.wap", entries)

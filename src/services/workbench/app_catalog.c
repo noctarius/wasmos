@@ -129,6 +129,7 @@ static int32_t add_documents(app_catalog_t* catalog, const char* path,
             if (rc != WASMOS_ERR_NONE)
                 return rc;
             app_doc_t* d = &catalog->docs[catalog->doc_count];
+            memset(d, 0, sizeof(*d));
             d->extension = dup_n(s, l);
             d->app = dup_n(app_name, app_name_len);
             d->path = dup_n(path, (uint32_t)strlen(path));

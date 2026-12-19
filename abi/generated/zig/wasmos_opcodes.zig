@@ -389,6 +389,10 @@ pub const FS_IPC_CLOSE_REQ: i32 = 0x402;
 /// fs-manager when it validates a chdir target. A backend that reports
 /// permissions alone describes every directory it holds as a regular file.
 ///
+/// With FS_PATH_NOFOLLOW in arg1 a final-component link is reported
+/// itself: mode S_IFLNK | 0777, size the target's length. Without it the
+/// link is followed (FS_IPC_SYMLINK_REDIRECT).
+///
 /// A backend must answer for its own mount ROOT, which typically has no
 /// on-disk entry describing it: a volume whose root cannot be stat'd is a
 /// mount nobody can stand at the top of.
@@ -400,7 +404,8 @@ pub const FS_IPC_UNLINK_REQ: i32 = 0x407;
 pub const FS_IPC_MKDIR_REQ: i32 = 0x408;
 pub const FS_IPC_RMDIR_REQ: i32 = 0x409;
 /// List a directory into a buffer the CLIENT owns: one line per entry,
-/// its name, a '/' for a directory, and a '\n', whole lines only. A
+/// its name, a '/' for a directory or an '@' for a symbolic link (which
+/// is not followed), and a '\n', whole lines only. A
 /// listing that does not fit continues: the reply says where.
 ///
 /// The two legs carry different things. From a CLIENT it names no path:
@@ -447,7 +452,48 @@ pub const FS_IPC_CHDIR_REQ: i32 = 0x412;
 pub const FS_IPC_READ_APP_REQ: i32 = 0x413;
 pub const FS_IPC_READ_PATH_REQ: i32 = 0x414;
 pub const FS_IPC_RENAME_REQ: i32 = 0x415;
+/// Create a symbolic link. arg0 = length of the link's path, arg1 =
+/// length of the target, arg2 = the buffer, arg3 = the grant. The buffer
+/// holds the link path at offset 0 and the target at arg0 + 1, the layout
+/// FS_IPC_RENAME_REQ uses for its two paths. From a client the buffer is
+/// the client's; to a backend it is fs-manager's own, holding the
+/// mount-relative link path, and FS_PATH_NOFOLLOW is set in arg1.
+///
+/// The target is stored verbatim and never interpreted by the backend: it
+/// need not exist, and an absolute target is a VFS path, not a path in the
+/// link's own mount (docs/architecture/18-filesystem-stack.md, "Symbolic
+/// Links"). An existing entry at the link path fails with FS_EXISTS; a
+/// filesystem with no link type (FAT) fails with FS_UNSUPPORTED.
+pub const FS_IPC_SYMLINK_REQ: i32 = 0x416;
+/// Read a symbolic link's target. CLIENT to fs-manager ONLY: arg0 = path
+/// length, arg1 = capacity of the client's buffer, arg2 = the buffer,
+/// arg3 = its grant, which must include WRITE. RESP: arg0 = the target's
+/// length, written at offset 0 of the client's buffer; a target longer
+/// than the capacity fails with FS_SPAN_TOO_SMALL.
+///
+/// No backend implements it. fs-manager resolves the path with a STAT
+/// that follows every component but the last; a backend answers a final
+/// link with FS_IPC_SYMLINK_REDIRECT, which carries the target. A path
+/// whose final component is not a link fails with FS_NOT_SYMLINK.
+pub const FS_IPC_READLINK_REQ: i32 = 0x417;
 pub const FS_IPC_RESP: i32 = 0x480;
+/// A backend's answer to a path request whose walk met a symbolic link.
+/// BACKEND to fs-manager ONLY; a client never receives it. A backend
+/// never follows a link itself: a target may name another mount, or a
+/// mount point inside its own filesystem that only fs-manager can see.
+///
+/// The link met is a non-final component, or the final one when the
+/// request did not set FS_PATH_NOFOLLOW. arg0 = bytes of the request's
+/// mount-relative path consumed up to and including the link's name,
+/// arg1 = the target's length, arg2 = which path of the request was
+/// walked (0; 1 for FS_IPC_RENAME_REQ's destination). The target is
+/// written at offset 0 of the request's path buffer, which fs-manager
+/// owns and lends READ|WRITE at the transfer-buffer size.
+///
+/// fs-manager splices the target into the path, normalizes it, routes it
+/// again, and resends the request, up to the hop limit
+/// (FS_SYMLINK_LOOP beyond it).
+pub const FS_IPC_SYMLINK_REDIRECT: i32 = 0x482;
 pub const FS_IPC_ERROR: i32 = 0x4FF;
 
 // fs_manager (0x420..0x4A6)

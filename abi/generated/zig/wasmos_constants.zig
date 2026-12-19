@@ -172,6 +172,21 @@ pub const FS_TYPE_INITFS: i32 = 3;
 /// tmpfs; a read-write filesystem held in its backend's own memory, which serves the VFS root so that a mount point is a real directory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser.
 pub const FS_TYPE_TMPFS: i32 = 4;
 
+// fs_path_flags (flag bits)
+/// Bits a path request carries in arg1, beside the O_* open flags on
+/// FS_IPC_OPEN_REQ. Chosen outside every O_* bit libc defines, so one word
+/// carries both.
+///
+/// NOFOLLOW makes the request act on a symbolic link in the FINAL component
+/// rather than follow it; every intermediate component is always followed.
+/// A client sets it for lstat and O_NOFOLLOW; fs-manager sets it itself for
+/// UNLINK, RMDIR, MKDIR, RENAME and SYMLINK, which act on a name rather than
+/// on what it points to. Every backend accepts it, and one with no link type
+/// ignores it, since its final component is never a link
+/// (docs/architecture/18-filesystem-stack.md, "Symbolic Links").
+/// Act on a final-component symbolic link instead of following it. Same value as libc O_NOFOLLOW.
+pub const FS_PATH_NOFOLLOW: i32 = 0x20000;
+
 // block_descriptor_flags (flag bits)
 /// Bits of the `flags` field of wasmos_block_descriptor_t.
 ///

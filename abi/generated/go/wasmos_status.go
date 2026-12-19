@@ -187,6 +187,9 @@ const (
 	WASMOS_ERR_FS_MOUNT_FSTYPE int32 = -0x0004002B // the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem
 	WASMOS_ERR_FS_SPAN_TOO_SMALL int32 = -0x0004002C // the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path
 	WASMOS_ERR_FS_NOT_LENT int32 = -0x0004002D // the buffer the request names was not lent to this service by the requester, or not with the rights the request needs
+	WASMOS_ERR_FS_SYMLINK_LOOP int32 = -0x0004002E // resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant
+	WASMOS_ERR_FS_IS_SYMLINK int32 = -0x0004002F // the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)
+	WASMOS_ERR_FS_NOT_SYMLINK int32 = -0x00040030 // readlink named a path whose final component is not a symbolic link
 	WASMOS_ERR_NET_WOULD_BLOCK int32 = -0x00050001 // operation is deferred; completion arrives as a later event (retryable)
 	WASMOS_ERR_NET_INVALID int32 = -0x00050002 // invalid request arguments (socket, address, or length)
 	WASMOS_ERR_NET_NOT_READY int32 = -0x00050003 // interface or socket is not in a state that permits the operation
@@ -842,6 +845,12 @@ func WasmosStrerror(c int32) string {
 		return "the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path"
 	case WASMOS_ERR_FS_NOT_LENT:
 		return "the buffer the request names was not lent to this service by the requester, or not with the rights the request needs"
+	case WASMOS_ERR_FS_SYMLINK_LOOP:
+		return "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant"
+	case WASMOS_ERR_FS_IS_SYMLINK:
+		return "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)"
+	case WASMOS_ERR_FS_NOT_SYMLINK:
+		return "readlink named a path whose final component is not a symbolic link"
 	case WASMOS_ERR_NET_WOULD_BLOCK:
 		return "operation is deferred; completion arrives as a later event (retryable)"
 	case WASMOS_ERR_NET_INVALID:

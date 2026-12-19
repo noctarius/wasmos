@@ -188,6 +188,9 @@ domains:
       - { name: MOUNT_FSTYPE,   description: "the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem" }
       - { name: SPAN_TOO_SMALL, description: "the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path" }
       - { name: NOT_LENT,       description: "the buffer the request names was not lent to this service by the requester, or not with the rights the request needs" }
+      - { name: SYMLINK_LOOP,   description: "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant" }
+      - { name: IS_SYMLINK,     description: "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)" }
+      - { name: NOT_SYMLINK,    description: "readlink named a path whose final component is not a symbolic link" }
 
   net:
     id: 5

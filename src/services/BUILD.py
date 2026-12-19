@@ -23,4 +23,5 @@ def build(b):
         "midi",
         "workbench",
         "filechooser",
+        "appreg",
     )

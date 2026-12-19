@@ -1,0 +1,32 @@
+version = 1
+
+[package]
+aot = true
+name = "appreg"
+entry = "initialize"
+kind = "service"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 256
+
+# The listing and the catalog of a pass, each with every launcher's strings,
+# and while a package is scanned its asset table (at most 1 MiB, .wap v14).
+[link]
+stack_size = 65536
+initial_memory = 2097152
+max_memory = 8388608
+
+[deps]
+wants = ["fs.vfs", "keyring"]
+provides = ["appreg", "class:apps"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+# Registers under the class "apps" (WASMOS_APPREG_CLASS).
+[[capabilities]]
+name = "svc.class"
+flags = 0

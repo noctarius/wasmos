@@ -1108,6 +1108,50 @@ typedef struct __attribute__((packed)) {
     uint32_t args_len;   /*   terminated, args_len bytes in all; 0 for none) */
 } wasmos_workbench_request_t;
 
+/* App registry (docs/architecture/23-cli-and-user-space.md, "App Registry").
+ * The registry registers the name "appreg" under the class "apps" and answers
+ * APPREG_IPC_LIST_REQ and APPREG_IPC_REFRESH_REQ. A LIST
+ * is a wasmos_appreg_request_t in a region of a transfer buffer the CLIENT
+ * owns and lends READ|WRITE; every offset counts from the region's start. */
+#define WASMOS_APPREG_NAME "appreg"
+#define WASMOS_APPREG_CLASS "apps"
+#define WASMOS_APPREG_VERSION 1u
+
+typedef struct __attribute__((packed)) {
+    uint16_t version;    /* WASMOS_APPREG_VERSION */
+    uint16_t bytes;      /* sizeof(wasmos_appreg_request_t) */
+    uint32_t cursor;     /* the first entry to write, 0 to start */
+    uint32_t result_off; /* where the records go */
+    uint32_t result_cap; /* how many bytes they may take */
+    uint32_t generation; /* written by the registry: the listing's generation */
+    uint32_t flags;      /* 0 */
+} wasmos_appreg_request_t;
+
+/* wasmos_appreg_entry_t.flags. */
+/* `name` is the package's file name: the launcher's own name is a verified
+ * app's (trust SYSTEM or PUBLISHER), and a package no trusted key verified
+ * never shows under it. */
+#define WASMOS_APPREG_ENTRY_RENAMED 0x1u
+/* The package could not be verified (it could not be read): `trust` is
+ * APP_TRUST_INVALID and says nothing about its signature. */
+#define WASMOS_APPREG_ENTRY_UNCHECKED 0x2u
+
+/* One entry of a LIST: a launcher of one package. The four strings follow the
+ * record in this order, UTF-8, not NUL-terminated; `bytes` covers them and is
+ * padded to a multiple of 4, so the next record starts `bytes` after this
+ * one. */
+typedef struct __attribute__((packed)) {
+    uint16_t bytes;
+    uint8_t trust;         /* APP_TRUST_* of the package (PROC_IPC_APP_VERIFY) */
+    uint8_t flags;         /* WASMOS_APPREG_ENTRY_* */
+    uint32_t cap_mask;     /* the capability kinds the package declares (1 << WASMOS_CAP_*) */
+    uint8_t key_id[16];    /* the key its signature names; zero when unsigned */
+    uint16_t name_len;     /* the launcher's name, else the app's display_name */
+    uint16_t category_len; /* the launcher's category, else the app's, else "Other" */
+    uint16_t path_len;     /* the package's absolute path */
+    uint16_t args_len;     /* the launcher's arguments, each NUL-terminated; 0 for none */
+} wasmos_appreg_entry_t;
+
 /* Sample formats a stream descriptor names. Little-endian, interleaved. */
 #define WASMOS_AUDIO_FMT_U8 1u
 #define WASMOS_AUDIO_FMT_S16LE 2u

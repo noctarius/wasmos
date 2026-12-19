@@ -412,6 +412,52 @@ until it terminates or crashes.
 
 ---
 
+### App Registry
+
+The **app registry** (`src/services/appreg`, started by sysinit after the
+keyring) is the system's list of installed applications and of how far each
+package is trusted. It registers the name `appreg` under the class `apps`.
+
+A **pass** lists the search path -- `APP_PATH` (doc 24), then `/user/apps` --
+and reads each package's app manifest with the workbench's scan and catalog
+(`src/services/workbench/app_scan.c`, `app_catalog.c`): one entry per launcher
+of each package that has launchers. It then asks the process manager about
+each package, one at a time (`PROC_IPC_APP_VERIFY`, doc 09, "Package Trust
+Query"), and records the trust level and the signer's key id; a package whose
+answer does not come within the stall limit is left unchecked and the pass
+goes on. No result is
+kept across passes or restarts: every pass verifies every package again, so a
+listing never shows a trust that a key or allowlist change has made stale
+beyond the next pass. A package that cannot be read is listed `invalid` and
+marked unchecked.
+
+**Naming rule.** An entry of a package no trusted key verified (unsigned,
+allowed or altered) whose name is also the name of an entry of a verified
+package (system or publisher), ASCII case ignored, is listed under the
+package's file name, without `.wap` -- or under its path when the file name is
+such a name too -- and marked renamed. An unverified package therefore never passes for a
+verified app in a listing, whatever its manifest claims.
+
+The finished catalog, sorted by category and name, replaces the listing; the
+listing's **generation** advances when it differs from the one before. A pass
+runs at start and on each `APPREG_IPC_REFRESH_REQ`, which is answered once a
+pass begun after it has ended; requests arriving during a pass share the next
+one. `APPREG_IPC_LIST_REQ` writes `wasmos_appreg_entry_t` records
+(`wasmos_driver_abi.h`) into a region of a transfer buffer the client owns,
+from a cursor on, and the generation into the request; a listing read in
+several requests is one listing only while the generation stays the same. LIST
+answers `NOT_READY` until a pass has succeeded; until then a pass that failed
+is run again after a pause. Every exchange is an
+intent on the registry's one event loop.
+
+The trust in a listing is for showing packages: the kernel verifies a package
+again on every start, so a stale listing never lets anything start.
+
+**`pkg`** (`src/utils/pkg`) is the registry's client: `pkg list` prints one
+line per entry, `<trust>\t<category>\t<name>\t<path>`, followed by a tab and
+`renamed` or `unchecked` where they apply; `pkg refresh` has the registry run a
+pass and prints the generation it ended with.
+
 ### Keyboard Input and VT Integration
 
 #### Input Sources

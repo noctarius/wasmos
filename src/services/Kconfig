@@ -12,5 +12,6 @@ rsource "midi/Kconfig"
 rsource "font_service/Kconfig"
 rsource "workbench/Kconfig"
 rsource "filechooser/Kconfig"
+rsource "appreg/Kconfig"
 
 endmenu

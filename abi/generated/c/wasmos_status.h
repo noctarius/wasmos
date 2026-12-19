@@ -67,6 +67,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_UI = 34, /* libui toolkit failures (src/libui; docs/architecture/20-graphics-framebuffer-and-compositor.md) */
     WASMOS_ERR_DOMAIN_ARGS = 35, /* command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md) */
     WASMOS_ERR_DOMAIN_WORKBENCH = 36, /* workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench) */
+    WASMOS_ERR_DOMAIN_APPREG = 37, /* app registry failures (APPREG_IPC_*; docs/architecture/23-cli-and-user-space.md, App Registry) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -479,6 +480,9 @@ enum {
     WASMOS_ERR_WORKBENCH_CANCELLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 4), /* the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started */
     WASMOS_ERR_WORKBENCH_BAD_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 5), /* the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse */
     WASMOS_ERR_WORKBENCH_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_WORKBENCH, 6), /* a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once */
+    WASMOS_ERR_APPREG_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 1), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it */
+    WASMOS_ERR_APPREG_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 2), /* the first pass over the search path has not ended yet; retry once it has (retryable) */
+    WASMOS_ERR_APPREG_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 3), /* the next entry does not fit the request's result region */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -556,6 +560,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_UI: return "ui";
     case WASMOS_ERR_DOMAIN_ARGS: return "args";
     case WASMOS_ERR_DOMAIN_WORKBENCH: return "workbench";
+    case WASMOS_ERR_DOMAIN_APPREG: return "appreg";
     default: return "unknown";
     }
 }
@@ -964,6 +969,9 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_WORKBENCH_CANCELLED: return "workbench.CANCELLED";
     case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "workbench.BAD_PACKAGE";
     case WASMOS_ERR_WORKBENCH_BUSY: return "workbench.BUSY";
+    case WASMOS_ERR_APPREG_BAD_REQUEST: return "appreg.BAD_REQUEST";
+    case WASMOS_ERR_APPREG_NOT_READY: return "appreg.NOT_READY";
+    case WASMOS_ERR_APPREG_NO_ROOM: return "appreg.NO_ROOM";
     default: return "unknown";
     }
 }
@@ -1372,6 +1380,9 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_WORKBENCH_CANCELLED: return "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started";
     case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse";
     case WASMOS_ERR_WORKBENCH_BUSY: return "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once";
+    case WASMOS_ERR_APPREG_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
+    case WASMOS_ERR_APPREG_NOT_READY: return "the first pass over the search path has not ended yet; retry once it has (retryable)";
+    case WASMOS_ERR_APPREG_NO_ROOM: return "the next entry does not fit the request's result region";
     default: return "unknown error";
     }
 }

@@ -1912,6 +1912,39 @@ enum {
     WORKBENCH_IPC_ERROR = 0x17FF,
 };
 
+/* appreg (0x1800..0x18FF) */
+enum {
+    /* List the installed applications: one entry per launcher of every
+     * package with an app manifest in the registry's search path, each
+     * with the trust the process manager gave its package
+     * (PROC_IPC_APP_VERIFY). The caller owns a transfer buffer holding a
+     * wasmos_appreg_request_t and has lent it READ|WRITE: arg0=buffer_id
+     * arg1=offset arg2=size. Entries from the descriptor's `cursor` on are
+     * written at result_off as wasmos_appreg_entry_t records, whole records
+     * only, at most result_cap bytes, and the listing's generation into
+     * the descriptor's `generation`: APPREG_IPC_RESP with arg1 = entries,
+     * arg2 = bytes, arg3 = the cursor to continue from, 0 once the list is
+     * complete. A listing read in several requests is one listing only
+     * while the generation stays the same. APPREG_IPC_ERROR NOT_READY until
+     * the first pass over the search path has ended, NO_ROOM when not even
+     * the next record fits, BAD_REQUEST for a descriptor that is not lent
+     * or does not fit the region.
+     */
+    APPREG_IPC_LIST_REQ = 0x1800,
+    /* List the search path again and verify every package again, for a
+     * change the registry was not told about (a package copied in by
+     * hand, a key or allowlist change). No arguments. A deferred reply,
+     * once a pass that began after the request has ended:
+     * APPREG_IPC_RESP with arg1 = the listing's generation, or
+     * APPREG_IPC_ERROR with the filesystem's code when the pass failed.
+     */
+    APPREG_IPC_REFRESH_REQ = 0x1801,
+    /* arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH: arg1 = generation. */
+    APPREG_IPC_RESP = 0x1880,
+    /* arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's). */
+    APPREG_IPC_ERROR = 0x18FF,
+};
+
 /* Subsystem ids for wasmos_opcode_name(). */
 enum {
     WASMOS_OPCODE_SUBSYS_CHARDEV = 0,
@@ -1947,6 +1980,7 @@ enum {
     WASMOS_OPCODE_SUBSYS_MIDI = 30,
     WASMOS_OPCODE_SUBSYS_FILECHOOSER = 31,
     WASMOS_OPCODE_SUBSYS_WORKBENCH = 32,
+    WASMOS_OPCODE_SUBSYS_APPREG = 33,
 };
 
 /* Opcode -> symbol name within a subsystem (diagnostics/logging). Pass the
@@ -2402,6 +2436,14 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1702: return "WORKBENCH_IPC_OPENERS_REQ";
         case 0x1780: return "WORKBENCH_IPC_RESP";
         case 0x17FF: return "WORKBENCH_IPC_ERROR";
+        default: return "UNKNOWN";
+        }
+    case WASMOS_OPCODE_SUBSYS_APPREG:
+        switch (type) {
+        case 0x1800: return "APPREG_IPC_LIST_REQ";
+        case 0x1801: return "APPREG_IPC_REFRESH_REQ";
+        case 0x1880: return "APPREG_IPC_RESP";
+        case 0x18FF: return "APPREG_IPC_ERROR";
         default: return "UNKNOWN";
         }
     default: return "UNKNOWN";

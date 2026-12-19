@@ -60,6 +60,7 @@ const (
 	WASMOS_ERR_DOMAIN_UI uint16 = 34
 	WASMOS_ERR_DOMAIN_ARGS uint16 = 35
 	WASMOS_ERR_DOMAIN_WORKBENCH uint16 = 36
+	WASMOS_ERR_DOMAIN_APPREG uint16 = 37
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -466,6 +467,9 @@ const (
 	WASMOS_ERR_WORKBENCH_CANCELLED int32 = -0x00240004 // the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started
 	WASMOS_ERR_WORKBENCH_BAD_PACKAGE int32 = -0x00240005 // the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse
 	WASMOS_ERR_WORKBENCH_BUSY int32 = -0x00240006 // a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once
+	WASMOS_ERR_APPREG_BAD_REQUEST int32 = -0x00250001 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
+	WASMOS_ERR_APPREG_NOT_READY int32 = -0x00250002 // the first pass over the search path has not ended yet; retry once it has (retryable)
+	WASMOS_ERR_APPREG_NO_ROOM int32 = -0x00250003 // the next entry does not fit the request's result region
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -584,6 +588,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "args"
 	case WASMOS_ERR_DOMAIN_WORKBENCH:
 		return "workbench"
+	case WASMOS_ERR_DOMAIN_APPREG:
+		return "appreg"
 	default:
 		return "unknown"
 	}
@@ -1393,6 +1399,12 @@ func WasmosStrerror(c int32) string {
 		return "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse"
 	case WASMOS_ERR_WORKBENCH_BUSY:
 		return "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once"
+	case WASMOS_ERR_APPREG_BAD_REQUEST:
+		return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it"
+	case WASMOS_ERR_APPREG_NOT_READY:
+		return "the first pass over the search path has not ended yet; retry once it has (retryable)"
+	case WASMOS_ERR_APPREG_NO_ROOM:
+		return "the next entry does not fit the request's result region"
 	default:
 		return "unknown error"
 	}

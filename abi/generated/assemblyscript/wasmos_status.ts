@@ -55,6 +55,7 @@ export const WASMOS_ERR_DOMAIN_FILECHOOSER: u16 = 33;
 export const WASMOS_ERR_DOMAIN_UI: u16 = 34;
 export const WASMOS_ERR_DOMAIN_ARGS: u16 = 35;
 export const WASMOS_ERR_DOMAIN_WORKBENCH: u16 = 36;
+export const WASMOS_ERR_DOMAIN_APPREG: u16 = 37;
 
 export const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -458,6 +459,9 @@ export const WASMOS_ERR_WORKBENCH_NOT_READY: i32 = -0x00240003; // the search pa
 export const WASMOS_ERR_WORKBENCH_CANCELLED: i32 = -0x00240004; // the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started
 export const WASMOS_ERR_WORKBENCH_BAD_PACKAGE: i32 = -0x00240005; // the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse
 export const WASMOS_ERR_WORKBENCH_BUSY: i32 = -0x00240006; // a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once
+export const WASMOS_ERR_APPREG_BAD_REQUEST: i32 = -0x00250001; // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
+export const WASMOS_ERR_APPREG_NOT_READY: i32 = -0x00250002; // the first pass over the search path has not ended yet; retry once it has (retryable)
+export const WASMOS_ERR_APPREG_NO_ROOM: i32 = -0x00250003; // the next entry does not fit the request's result region
 
 export function errMake(dom: u16, code: u16): i32 {
   return -(<i32>(((<u32>dom) << 16) | (<u32>code)));
@@ -520,6 +524,7 @@ export function errorDomainName(d: u16): string {
     case WASMOS_ERR_DOMAIN_UI: return "ui";
     case WASMOS_ERR_DOMAIN_ARGS: return "args";
     case WASMOS_ERR_DOMAIN_WORKBENCH: return "workbench";
+    case WASMOS_ERR_DOMAIN_APPREG: return "appreg";
     default: return "unknown";
   }
 }
@@ -927,6 +932,9 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_WORKBENCH_CANCELLED: return "the user declined the launch the workbench asked about: the requester could not have started the package itself, and nothing was started";
     case WASMOS_ERR_WORKBENCH_BAD_PACKAGE: return "the path names no package the workbench can read: it cannot be opened, or its header or capability records do not parse";
     case WASMOS_ERR_WORKBENCH_BUSY: return "a question for the same requester is already waiting, or one of its launches was declined moments ago: one question per requester at a time, and a declined requester cannot ask again at once";
+    case WASMOS_ERR_APPREG_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
+    case WASMOS_ERR_APPREG_NOT_READY: return "the first pass over the search path has not ended yet; retry once it has (retryable)";
+    case WASMOS_ERR_APPREG_NO_ROOM: return "the next entry does not fit the request's result region";
     default: return "unknown error";
   }
 }

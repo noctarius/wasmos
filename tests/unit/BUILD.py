@@ -497,6 +497,8 @@ TESTS = [
     (RUN, 'test_tinyvg_asan', [R('tests/unit/fixtures/tinyvg'), *TINYVG_ICONS]),
     (CC, 'test_libui_style', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_style.c')]),
     (RUN, 'test_libui_style', []),
+    (CC, 'test_appreg_names', [*C11, "-I" + R('src/services/appreg'), "-I" + R('src/services/workbench'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_appreg_names.c'), R('src/services/appreg/appreg_names.c')]),
+    (RUN, 'test_appreg_names', []),
     (CC, 'test_fs_listing', [*C11, "-I" + R('src/drivers/include'), "-I" + R('src/libc/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_fs_listing.c')]),
     (RUN, 'test_fs_listing', []),
     (CC, 'test_libui_window', [*C11, "-I" + R('src/libui/include'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_libui_window.c')]),

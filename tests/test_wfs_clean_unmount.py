@@ -192,21 +192,26 @@ class WfsCleanUnmountTest(WfsShutdownTestBase):
             # work (the volume is recorded clean), and only then does the machine
             # go down -- QEMU exiting on its own is what says the power-off came
             # from the completed sequence rather than from its stall fallback.
+            #
+            # Every line below counts on either port. The kernel writes its log
+            # straight to the kernel-log port, while COM1 is drained by the vt,
+            # which may stop forwarding while the system goes down: the machine
+            # can be off before the vt relays the process manager's first line.
+            # The kernel log of this boot holds one shutdown and one unmount
+            # only: those the halt performs.
+            #
+            # Regression: #621
             self.assertTrue(
-                first.expect_from(mark, b"[pm] shutdown: begin", timeout_s=30),
-                f"the shutdown sequence never ran\n--- tail ---\n{first.tail(4096)}\n",
+                _expect_either(first, mark, "[pm] shutdown: begin", 30),
+                f"the shutdown sequence never ran\n--- tail ---\n{first.tail(4096)}\n"
+                f"--- COM2 kernel log ---\n{first.syslog_tail(4096)}\n",
             )
             # fs-wfs is the one participant, and the order names it.
             self.assertTrue(
-                first.expect_from(
-                    mark, b"[pm] shutdown: order 1: fs-wfs", timeout_s=30
-                ),
-                f"the shutdown order was not logged\n--- tail ---\n{first.tail(4096)}\n",
+                _expect_either(first, mark, "[pm] shutdown: order 1: fs-wfs", 30),
+                f"the shutdown order was not logged\n--- tail ---\n{first.tail(4096)}\n"
+                f"--- COM2 kernel log ---\n{first.syslog_tail(4096)}\n",
             )
-            # The line counts on either port. The kernel writes its log straight
-            # to the kernel-log port, while COM1 is drained by the vt, which may
-            # stop forwarding while the system goes down. The kernel log of this
-            # boot holds one unmount only: the one the halt performs.
             self.assertTrue(
                 _expect_either(first, mark, "[fs-wfs] unmounted clean", 30),
                 f"the volume was not recorded clean\n--- tail ---\n{first.tail(4096)}\n"

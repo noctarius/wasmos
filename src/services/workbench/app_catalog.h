@@ -34,6 +34,12 @@ typedef struct {
      * the capability records with the rest of the header. */
     uint32_t cap_mask;
     uint8_t caps_known;
+    /* The package's trust as the app registry verified it (APP_TRUST_*, with
+     * WASMOS_APPREG_ENTRY_* flags and the key its signature names); set only
+     * in the registry's catalog (src/services/appreg), zero elsewhere. */
+    uint8_t trust;
+    uint8_t trust_flags;
+    uint8_t key_id[16];
 } app_entry_t;
 
 /* The roles of a document type (the manifest's `role`), in the order the

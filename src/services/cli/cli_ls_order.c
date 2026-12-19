@@ -9,12 +9,12 @@ int cli_ls_name_cmp(const char* a, const char* b) {
         char ca = *a;
         char cb = *b;
 
-        /* A trailing '/' or '@' is the directory or link marker, not part of
-         * the name. */
-        if ((ca == '/' || ca == '@') && a[1] == '\0') {
+        /* A trailing "/" or "/@" is the directory or link marker, not part
+         * of the name; a name cannot contain '/', so either ends it. */
+        if (ca == '/' && (a[1] == '\0' || (a[1] == '@' && a[2] == '\0'))) {
             ca = '\0';
         }
-        if ((cb == '/' || cb == '@') && b[1] == '\0') {
+        if (cb == '/' && (b[1] == '\0' || (b[1] == '@' && b[2] == '\0'))) {
             cb = '\0';
         }
         if (ca == '\0' || cb == '\0') {

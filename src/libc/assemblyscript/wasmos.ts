@@ -1064,7 +1064,7 @@ export namespace fs {
 
     /**
      * Lists the current directory as text -- one line per entry, a directory's
-     * with a trailing '/' and a symbolic link's with a trailing '@' -- or null
+     * with a trailing '/' and a symbolic link's with a trailing "/@" -- or null
      * on failure.
      *
      * The listing is fetched chunk by chunk through one transfer buffer lent to

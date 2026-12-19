@@ -411,7 +411,7 @@ const FS_IPC_UNLINK_REQ int32 = 0x407
 const FS_IPC_MKDIR_REQ int32 = 0x408
 const FS_IPC_RMDIR_REQ int32 = 0x409
 // List a directory into a buffer the CLIENT owns: one line per entry,
-// its name, a '/' for a directory or an '@' for a symbolic link (which
+// its name, "/" for a directory or "/@" for a symbolic link (which
 // is not followed), and a '\n', whole lines only. A
 // listing that does not fit continues: the reply says where.
 //

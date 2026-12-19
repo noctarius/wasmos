@@ -97,10 +97,16 @@ class SymlinkTest(unittest.TestCase):
         self._ok("mkdir -p /tmp/sl_ls")
         self._ok("ln -s /boot/system /tmp/sl_ls/sys")
         self._ok("ln -s /nowhere/at/all /tmp/sl_ls/dangling")
+        # '@' is legal in names: the listing marks a link with "/@", which no
+        # name can contain, so neither of these is mistaken for the other.
+        self._ok("mkdir /tmp/sl_ls/mail@")
+        self._ok("ln -s /boot/system /tmp/sl_ls/at@")
         self._ok("cd /tmp/sl_ls")
         listing = self._run("ls")
         self.assertIn(b"sys@ -> /boot/system", listing, f"listing\n{listing!r}")
         self.assertIn(b"dangling@ -> /nowhere/at/all", listing, f"listing\n{listing!r}")
+        self.assertIn(b"\nmail@/\n", b"\n" + listing, f"listing\n{listing!r}")
+        self.assertIn(b"at@@ -> /boot/system", listing, f"listing\n{listing!r}")
 
     def test_a_dangling_link_is_not_found(self):
         """Following a link whose target is missing is NOT_FOUND for the target.

@@ -592,7 +592,7 @@ fn handleClose(msg: *const co.IpcMessage) void {
 /// before forwarding, so a listing depends on the request rather than on
 /// whatever the previous request left behind.
 ///
-/// Directories carry a trailing '/' and links a trailing '@', which is what the
+/// Directories carry a trailing "/" and links a trailing "/@", which is what the
 /// CLI renders. `.` and `..` are not listed, matching every other backend: they
 /// resolve whether or not they appear. The cursor counts entries in node-table
 /// order.

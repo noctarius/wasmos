@@ -9,8 +9,9 @@
  * fs_listing_reply's three words in its FS_IPC_RESP, or fs_listing_status as
  * an FS_IPC_ERROR. abi/opcodes.yaml, FS_IPC_READDIR_REQ.
  *
- * A line is the entry's name, a '/' for a directory or an '@' for a symbolic
- * link, and a '\n'. Lines are
+ * A line is the entry's name, "/" for a directory or "/@" for a symbolic link,
+ * and a '\n'. Both markers begin with '/', which no name can contain, so a name
+ * ending in '@' is never taken for a link. Lines are
  * written whole: the first that does not fit ends the chunk, and the reply's
  * cursor makes the next request start with it. Entries before the request's
  * cursor are counted and skipped, so the cursor is a position in the
@@ -101,7 +102,7 @@ static inline int32_t fs_listing_begin(fs_listing_t* l, int32_t buffer, int32_t 
  * FS_SPAN_TOO_SMALL, and a name longer than FS_LISTING_NAME_MAX with
  * FS_NAME. */
 static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t name_len, int kind) {
-    char line[FS_LISTING_NAME_MAX + 2u];
+    char line[FS_LISTING_NAME_MAX + 3u];
     uint32_t n = 0;
 
     if (l->full || l->status != WASMOS_ERR_NONE) {
@@ -121,6 +122,7 @@ static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t nam
     if (kind == FS_LISTING_DIR) {
         line[n++] = '/';
     } else if (kind == FS_LISTING_LINK) {
+        line[n++] = '/';
         line[n++] = '@';
     }
     line[n++] = '\n';

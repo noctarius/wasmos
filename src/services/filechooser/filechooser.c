@@ -600,10 +600,14 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
             while (end < g_stream_len && g_stream[end] != '\n')
                 end++;
             int32_t len = end - at;
-            /* A trailing '/' marks a directory and a trailing '@' a symbolic
+            /* A trailing "/" marks a directory and a trailing "/@" a symbolic
              * link, which is offered as a file: choosing it follows it. */
-            const int is_dir = len > 0 && g_stream[at + len - 1] == '/';
-            if (is_dir || (len > 0 && g_stream[at + len - 1] == '@'))
+            const int is_link =
+                len >= 2 && g_stream[at + len - 2] == '/' && g_stream[at + len - 1] == '@';
+            const int is_dir = !is_link && len > 0 && g_stream[at + len - 1] == '/';
+            if (is_link)
+                len -= 2;
+            else if (is_dir)
                 len--;
             if (len > 0 && !(len == 1 && g_stream[at] == '.') &&
                 !(len == 2 && g_stream[at] == '.' && g_stream[at + 1] == '.'))

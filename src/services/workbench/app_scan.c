@@ -244,12 +244,15 @@ static int ends_with_wap(const char* name, size_t len) {
     return len > 4 && memcmp(name + len - 4, ".wap", 4) == 0;
 }
 
-/* Record one desktop entry: `len` bytes of `line`, a trailing '/' marking a
- * directory and a trailing '@' a symbolic link, which is recorded as a file:
+/* Record one desktop entry: `len` bytes of `line`, a trailing "/" marking a
+ * directory and a trailing "/@" a symbolic link, which is recorded as a file:
  * opening it follows it. Names starting with '.' are not shown. */
 static int32_t desktop_add(app_scan_t* s, const char* line, size_t len) {
-    const uint8_t is_dir = len > 0 && line[len - 1] == '/';
-    if (is_dir || (len > 0 && line[len - 1] == '@'))
+    const uint8_t is_link = len >= 2 && line[len - 2] == '/' && line[len - 1] == '@';
+    const uint8_t is_dir = !is_link && len > 0 && line[len - 1] == '/';
+    if (is_link)
+        len -= 2;
+    else if (is_dir)
         --len;
     if (len == 0 || line[0] == '.')
         return WASMOS_ERR_NONE;

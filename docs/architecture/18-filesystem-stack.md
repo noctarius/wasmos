@@ -468,7 +468,8 @@ client cannot name another client's borrow), reborrows it to the backend, and
 sends the
 backend a `wasmos_fs_readdir_desc_t` (`wasmos_driver_abi.h`) followed by the
 mount-relative path in its own buffer. The backend writes one line per entry --
-the name, a '/' for a directory or an '@' for a symbolic link (not followed), a
+the name, "/" for a directory or "/@" for a symbolic link (not followed;
+no name contains '/', so neither marker can be mistaken for part of one), a
 '\n' -- whole lines only, and answers once:
 `arg1` = bytes, `arg2` = entries, `arg3` = the cursor to continue from, 0 once
 the directory is listed to its end (`wasmos/fs_listing.h` in C,
@@ -710,6 +711,9 @@ next step of the same record, with a fresh request id.
 - `..` is LEXICAL: `/a/l/..` is `/a` whatever `l` names (Plan 9 style).
   `fs_manager` resolves `..` before routing, so it never sees what a link
   resolved to. This differs from POSIX only for `..` straight after a link.
+- A trailing slash is dropped by normalization like any redundant slash, so it
+  does not force a final link to be followed: `lstat("l/")` reports the link
+  and `unlink("l/")` removes it, where POSIX would resolve through it.
 - At `FSMGR_SYMLINK_HOPS` (40) redirects the request fails with
   `WASMOS_ERR_FS_SYMLINK_LOOP`. A result longer than `FSMGR_PATH_MAX` (1024) is
   refused, never truncated. An empty target is NOT_FOUND.
@@ -720,8 +724,11 @@ followed by OPEN, STAT, READ_PATH and CHDIR, unless the request carries
 reports the link itself -- `S_IFLNK | 0777`, the target's length as size -- and
 OPEN refuses it with `WASMOS_ERR_FS_IS_SYMLINK`. UNLINK, RMDIR, MKDIR, RENAME and
 SYMLINK act on a final link itself and carry no flag: `unlink` removes the link,
-`rename` moves it, MKDIR or SYMLINK over one is EXISTS. RENAME resolves both of
-its paths before refusing two mounts.
+`rename` moves it, MKDIR or SYMLINK over one is EXISTS. RENAME refuses two
+mounts (TRANSLATE) by the routes its paths have when it is sent: a redirect that
+leads one path onto another mount is refused on the resend, but a rename whose
+paths START on two mounts is refused before either is walked, even when both
+resolve onto one (#632).
 
 **Operations.** `FS_IPC_SYMLINK_REQ` carries the link path and the target in one
 buffer, as RENAME does; the target need not exist. `FS_IPC_READLINK_REQ` is

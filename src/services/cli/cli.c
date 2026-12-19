@@ -1804,19 +1804,18 @@ static void cli_ls_put(char c) {
     g_ls_line_len++;
 }
 
-/* If `entry` is a symbolic link (a trailing '@'), ask fs-manager for its
- * target through the listing buffer and return 1; the answer resumes printing
- * (PENDING_LS_LINK). The buffer's grant is READ|WRITE, so READLINK can read the
- * name from it and write the target back. */
-static int cli_ls_ask_link(const char* entry) {
+/* Ask fs-manager for the target of the link `name` (`len` bytes) through the
+ * listing buffer and return 1; the answer resumes printing (PENDING_LS_LINK).
+ * The buffer's grant is READ|WRITE, so READLINK can read the name from it and
+ * write the target back. Returns 0 when the request could not be sent. */
+static int cli_ls_ask_link(const char* name, uint32_t len) {
     static const char nul = '\0';
-    const uint32_t len = (uint32_t)wasmos_sys_strlen(entry);
 
-    if (len < 2u || entry[len - 1u] != '@' || (int32_t)len > g_ls_cap ||
-        wasmos_xfer_buffer_write(g_pending_spawn_bid, entry, (int32_t)(len - 1u), 0) != 0 ||
-        wasmos_xfer_buffer_write(g_pending_spawn_bid, &nul, 1, (int32_t)(len - 1u)) != 0 ||
+    if (len == 0u || (int32_t)len >= g_ls_cap ||
+        wasmos_xfer_buffer_write(g_pending_spawn_bid, name, (int32_t)len, 0) != 0 ||
+        wasmos_xfer_buffer_write(g_pending_spawn_bid, &nul, 1, (int32_t)len) != 0 ||
         cli_send_fs(FS_IPC_READLINK_REQ,
-                    len - 1u,
+                    len,
                     (uint32_t)g_ls_cap,
                     (uint32_t)g_pending_spawn_bid,
                     (uint32_t)g_ls_grant) != 0) {
@@ -1826,14 +1825,22 @@ static int cli_ls_ask_link(const char* entry) {
     return 1;
 }
 
-/* Print the sorted entries from g_ls_print_at on, a link as `name@ -> target`.
- * Returns 1 when printing paused at a link whose target was asked for, 0 once
- * every entry is printed and the listing is reset. */
+/* Print the sorted entries from g_ls_print_at on. A listing line ending in
+ * "/@" is a symbolic link (FS_IPC_READDIR_REQ); it prints as `name@ -> target`,
+ * the marker rewritten in place since the line is not read again. Returns 1
+ * when printing paused at a link whose target was asked for, 0 once every
+ * entry is printed and the listing is reset. */
 static int cli_ls_print(void) {
     while (g_ls_print_at < g_ls_count) {
-        const char* entry = &g_ls_pool[g_ls_off[g_ls_print_at++]];
+        char* entry = &g_ls_pool[g_ls_off[g_ls_print_at++]];
+        const uint32_t len = (uint32_t)wasmos_sys_strlen(entry);
+        const int is_link = len > 2u && entry[len - 2u] == '/' && entry[len - 1u] == '@';
+        if (is_link) {
+            entry[len - 2u] = '@';
+            entry[len - 1u] = '\0';
+        }
         console_write(entry);
-        if (cli_ls_ask_link(entry)) {
+        if (is_link && cli_ls_ask_link(entry, len - 2u)) {
             return 1;
         }
         console_write("\n");

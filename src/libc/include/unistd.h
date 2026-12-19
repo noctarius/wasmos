@@ -59,7 +59,7 @@ ssize_t read(int fd, void* buf, size_t count);
  * return, since wasmos_console_write reports status, not a byte count. */
 ssize_t write(int fd, const void* buf, size_t count);
 /* Open `path` with the fcntl.h flags. Only O_RDONLY/O_WRONLY/O_RDWR plus
- * O_CREAT/O_APPEND/O_TRUNC are accepted; any other bit, a nonsensical access
+ * O_CREAT/O_APPEND/O_TRUNC/O_NOFOLLOW are accepted; any other bit, a nonsensical access
  * mode, or O_APPEND/O_TRUNC on a read-only open is rejected with -1 before any
  * IPC. The variadic mode argument of POSIX open() is accepted and ignored.
  * Returns the FS manager's descriptor on success, or the packed reason the
@@ -103,7 +103,7 @@ int rename(const char* old_path, const char* new_path);
 int rmdir(const char* path);
 /* List the FS manager's current directory into `buf`: one newline-terminated
  * entry per name, a directory's with a trailing '/' and a symbolic link's with
- * a trailing '@', fetched chunk by chunk
+ * a trailing "/@", fetched chunk by chunk
  * through one transfer buffer (FS_IPC_READDIR_REQ). The result is always
  * NUL-terminated. Returns the number of bytes written excluding the terminator,
  * or -1 on a NULL or zero-length buffer or a failed request. A listing longer

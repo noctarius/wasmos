@@ -928,7 +928,7 @@ pub const fs = struct {
 
     /// Lists the current directory into `buffer` as a NUL-terminated text blob
     /// -- one line per entry, a directory's with a trailing '/' and a symbolic
-    /// link's with a trailing '@' -- and returns
+    /// link's with a trailing "/@" -- and returns
     /// its length excluding the terminator.
     ///
     /// The listing is fetched chunk by chunk through one transfer buffer lent

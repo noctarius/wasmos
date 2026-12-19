@@ -123,9 +123,9 @@ void* fsmgr_clients_alloc_chunk(uint32_t size) {
 
 /* Whether an FS IPC request type carries file DATA in the client's buffer, which
  * the backend reads or writes directly through a reborrow of the client's grant:
- * READ and WRITE. A request naming a path is not one of them -- fs-manager reads
- * the path out of the client's buffer and the backend receives it in fs-manager's
- * own (pending_send_path). */
+ * READ, WRITE and the retired READ_APP. A request naming a path is not one of them -- fs-manager
+ * reads the path out of the client's buffer and the backend receives it in fs-manager's own
+ * (pending_send_path). */
 static int type_uses_client_buffer(int32_t type) {
     return type == FS_IPC_READ_REQ || type == FS_IPC_WRITE_REQ || type == FS_IPC_READ_APP_REQ;
 }
@@ -332,8 +332,9 @@ static fsmgr_pending_t* pending_for_client(fsmgr_step_t step, int32_t backend, i
 }
 
 /* Give `entry` a buffer of its own holding `path` and lend its backend READ on
- * it: the path of a request fs-manager supplies itself (READDIR's directory, a
- * CHDIR target, a mount point), which no client buffer carries. A buffer per
+ * it: the path of a request fs-manager supplies itself -- the MKDIR of a mount
+ * point -- which no client buffer carries. It is lent READ only and is not a
+ * path request: a redirect from it ends the record (TODO(#628)). A buffer per
  * record, because several such requests may be in flight at once; released when
  * the record ends, which revokes the grant with it.
  *
@@ -579,6 +580,10 @@ static int32_t route_mount_consumed(const char* path, int32_t tail_len) {
  * A RENAME whose two paths route to different mounts is refused with
  * WASMOS_ERR_FS_TRANSLATE: moving data between filesystems is a copy no backend
  * can express, and this layer does not fake one.
+ *
+ * TODO(#632): the routes compared are those of the paths as they stand, so on
+ * the first send a link in either path is not yet followed, and a rename whose
+ * paths start on two mounts but resolve onto one is refused.
  *
  * Returns 0, or a negative packed code; the caller ends the record on one. */
 static int32_t pending_send_path(fsmgr_pending_t* entry) {
@@ -1680,12 +1685,27 @@ static void fsmgr_chdir_done(fsmgr_pending_t* entry, int32_t type, int32_t r0, i
         pending_end(entry);
         return;
     }
+    /* A client that lent WRITE is told where it now stands, and is told BEFORE
+     * anything is committed: a link can make the physical path longer than the
+     * one the client sent, and a buffer too small for it is refused with
+     * SPAN_TOO_SMALL rather than leaving fs-manager somewhere the client was
+     * never told. A client that lent only READ keeps its own idea and gets 0. */
+    reported = 0;
+    if (entry->client_buffer > 0 && state->context_id > 0 &&
+        wasmos_xfer_buffer_lent_borrow(
+            entry->client_buffer, state->context_id, WASMOS_BUFFER_GRANT_WRITE) > 0) {
+        reported = (int32_t)strlen(entry->path);
+        if (wasmos_xfer_buffer_write(
+                entry->client_buffer, (const uint8_t*)entry->path, reported, 0) != 0) {
+            pending_abort(entry, WASMOS_ERR_FS_SPAN_TOO_SMALL);
+            return;
+        }
+    }
     /* Committed only now: a refused chdir leaves the client exactly where it
      * was, rather than somewhere the backend never confirmed. */
     str_copy(state->cwd, sizeof(state->cwd), entry->path);
     state->mount = FS_MOUNT_BACKEND;
     state->backend_endpoint = entry->backend;
-    reported = chdir_report_cwd(state, entry->client_buffer);
     pending_end(entry);
     (void)reply_to_client(client, FS_IPC_RESP, request_id, 0, reported, 0, 0);
 }

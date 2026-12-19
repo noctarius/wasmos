@@ -753,9 +753,11 @@ comptime {
 /// reads the request; the backend offers every entry in its own stable order to
 /// `add` until it returns false; then it answers `failure()` as an error, or
 /// FS_IPC_RESP with `reply()`'s bytes, entries and next cursor (0 once the
-/// directory has been listed to its end). A line is the name, a '/' for a
-/// directory or an '@' for a symbolic link, and a '\n', written whole into the
+/// directory has been listed to its end). A line is the name, "/" for a
+/// directory or "/@" for a symbolic link, and a '\n', written whole into the
 /// client's buffer; entries before the request's cursor are counted and skipped.
+/// Both markers begin with '/', which no name can contain, so a name ending in
+/// '@' is never taken for a link.
 pub const FsListing = struct {
     pub const NAME_MAX: usize = 255;
 
@@ -819,7 +821,7 @@ pub const FsListing = struct {
             self.err = status.WASMOS_ERR_FS_NAME;
             return false;
         }
-        var line: [NAME_MAX + 2]u8 = undefined;
+        var line: [NAME_MAX + 3]u8 = undefined;
         var n: usize = name.len;
         @memcpy(line[0..n], name);
         switch (kind) {
@@ -828,8 +830,9 @@ pub const FsListing = struct {
                 n += 1;
             },
             .link => {
-                line[n] = '@';
-                n += 1;
+                line[n] = '/';
+                line[n + 1] = '@';
+                n += 2;
             },
             .file => {},
         }

@@ -113,14 +113,17 @@ static void test_directory_marker_is_not_part_of_the_name(void) {
     CHECK(cli_ls_name_cmp("ab/", "ab") == 0, "a directory and a file of one name compare equal");
 }
 
-/* The trailing '@' marks a symbolic link and is not part of the name either. */
+/* The trailing "/@" marks a symbolic link and is not part of the name either.
+ * A bare trailing '@' IS part of a name: '@' is legal in every filesystem's
+ * names, so "mail@" is a file called "mail@", not a link called "mail". */
 static void test_link_marker_is_not_part_of_the_name(void) {
-    static const char* const names[] = {"beta", "alpha@", "alphabet"};
+    static const char* const names[] = {"beta", "alpha/@", "alphabet"};
     char out[256];
 
     order_of(names, 3, out, sizeof(out));
-    CHECK(strcmp(out, "alpha@,alphabet,beta") == 0, out);
-    CHECK(cli_ls_name_cmp("ab@", "ab") == 0, "a link and a file of one name compare equal");
+    CHECK(strcmp(out, "alpha/@,alphabet,beta") == 0, out);
+    CHECK(cli_ls_name_cmp("ab/@", "ab") == 0, "a link and a file of one name compare equal");
+    CHECK(cli_ls_name_cmp("mail@", "mail") > 0, "a trailing '@' alone is part of the name");
     CHECK(cli_ls_name_cmp("a@b", "a") > 0, "an '@' inside a name is part of it");
 }
 

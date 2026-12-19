@@ -86,7 +86,8 @@ static int32_t g_retry_at;
 typedef struct {
     int32_t source;
     int32_t request_id;
-    int32_t a2; /* the answer's arg2: an INSTALL's APP_TRUST_*, else 0 */
+    int32_t a2;    /* the answer's arg2: an INSTALL's APP_TRUST_*, else 0 */
+    int is_change; /* an INSTALL or REMOVE, which succeeded already */
 } appreg_waiter_t;
 typedef struct {
     appreg_waiter_t* items;
@@ -149,7 +150,8 @@ static int listing_same(const app_catalog_t* a, const app_catalog_t* b) {
 
 /* ---- a pass -------------------------------------------------------------------- */
 
-static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_id, int32_t a2) {
+static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_id, int32_t a2,
+                          int is_change) {
     if (w->count == w->cap) {
         const uint32_t cap = w->cap ? w->cap * 2u : 4u;
         appreg_waiter_t* items = (appreg_waiter_t*)realloc(w->items, (size_t)cap * sizeof(*items));
@@ -158,13 +160,18 @@ static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_i
         w->items = items;
         w->cap = cap;
     }
-    w->items[w->count++] = (appreg_waiter_t){.source = source, .request_id = request_id, .a2 = a2};
+    w->items[w->count++] = (appreg_waiter_t){
+        .source = source, .request_id = request_id, .a2 = a2, .is_change = is_change};
     return WASMOS_ERR_NONE;
 }
 
+/* Answer every waiter of a pass that ended with `status`. A change was made
+ * before the pass began, so it is answered RESP whatever the pass ended with;
+ * after a failed pass its generation is that of the last listing, which may not
+ * hold the change yet. A refresh is answered with the pass's failure. */
 static void waiters_answer(appreg_waiters_t* w, int32_t status) {
     for (uint32_t i = 0; i < w->count; ++i) {
-        if (status == WASMOS_ERR_NONE)
+        if (status == WASMOS_ERR_NONE || w->items[i].is_change)
             reply(w->items[i].source,
                   w->items[i].request_id,
                   APPREG_IPC_RESP,
@@ -461,8 +468,8 @@ static void on_list(void* user, const wasmos_ipc_message_t* msg) {
 
 static void on_refresh(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    const int32_t rc =
-        waiter_add(g_pass_running ? &g_next_pass : &g_this_pass, msg->source, msg->request_id, 0);
+    const int32_t rc = waiter_add(
+        g_pass_running ? &g_next_pass : &g_this_pass, msg->source, msg->request_id, 0, 0);
     if (rc != WASMOS_ERR_NONE) {
         reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
         return;
@@ -497,7 +504,8 @@ static void on_changed(void* user, int32_t status, uint32_t trust) {
         const int32_t rc = waiter_add(g_pass_running ? &g_next_pass : &g_this_pass,
                                       c.source,
                                       c.request_id,
-                                      install ? (int32_t)trust : 0);
+                                      install ? (int32_t)trust : 0,
+                                      1);
         if (rc != WASMOS_ERR_NONE)
             reply(c.source, c.request_id, APPREG_IPC_ERROR, rc, 0, 0);
         else if (!g_pass_running) {

@@ -428,11 +428,11 @@ package has it used, and an unsigned one runs from its bytecode
 
 Consequences for who holds what: the shell (`cli`) holds `svc.control` so the
 console user can run `svc`; the vt, which spawns the shell for each console
-slot past the first, holds the shell's `system.control` and `svc.control`;
-the terminal, which starts a shell in its window, and the workbench, the
-graphical session's shell whose Applications menu starts the terminal, hold
-the shell's capabilities (`system.control`, `svc.control`, `keyring.admin`,
-`fs.inspect`, `apps.install`);
+slot past the first, the terminal, which starts a shell in its window, the
+workbench, the graphical session's shell whose Applications menu starts the
+terminal, and `apps`, which asks the workbench to start an app for the console
+user, hold the shell's capabilities (`system.control`, `svc.control`,
+`keyring.admin`, `fs.inspect`, `apps.install`);
 device-manager and the supervisor hold
 `spawn.grant`, so the drivers and services they start get what their signed
 manifests declare. Submitting to the supervisor needs `svc.control`, which

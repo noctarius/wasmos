@@ -49,9 +49,11 @@
 /* The whole run may take DEADLINE_POLLS idle polls (each parks up to POLL_MS
  * with nothing arriving): the registry may not be registered yet, or still be
  * in its first pass, in which case its NOT_READY is asked again after an idle
- * poll. */
+ * poll. An install or a remove may take CHANGE_DEADLINE_POLLS: it is answered
+ * after the copy and a whole pass, which verifies every package again. */
 #define POLL_MS 250
 #define DEADLINE_POLLS 120
+#define CHANGE_DEADLINE_POLLS 1200
 #define LIST_CAP 8192
 
 typedef enum { MODE_LIST = 0, MODE_REFRESH, MODE_INSTALL, MODE_REMOVE } pkg_mode_t;
@@ -311,6 +313,8 @@ int main(int argc, char** argv) {
     }
     if (rc != WASMOS_ERR_NONE)
         return rc;
+    const int deadline =
+        (g_mode == MODE_INSTALL || g_mode == MODE_REMOVE) ? CHANGE_DEADLINE_POLLS : DEADLINE_POLLS;
 
     const int32_t proc_endpoint = (int32_t)(uint32_t)wasmos_startup_arg(0);
     g_endpoint = wasmos_ipc_create_endpoint();
@@ -323,13 +327,13 @@ int main(int argc, char** argv) {
         wasmos_sys_svc_watch_start(&g_watches,
                                    &g_watch,
                                    WASMOS_APPREG_NAME,
-                                   POLL_MS * DEADLINE_POLLS,
+                                   POLL_MS * deadline,
                                    on_bound,
                                    on_unbound,
                                    NULL) != 0)
         return WASMOS_PEER_GONE;
 
-    for (int idle = 0; !g_done && idle < DEADLINE_POLLS;) {
+    for (int idle = 0; !g_done && idle < deadline;) {
         if (wasmos_sys_event_loop_poll(&g_loop, 8) > 0)
             continue;
         idle++;

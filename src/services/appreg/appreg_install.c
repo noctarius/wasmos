@@ -338,14 +338,16 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     }
     j->busy_retries = 0;
     switch (j->step) {
-    case JOB_MKDIR:
+    case JOB_MKDIR: {
         if (!ok && code != WASMOS_ERR_FS_EXISTS) {
             finish(j, code); /* nothing created yet: nothing to undo */
             return;
         }
-        if (send_path(j, JOB_OPEN_SRC, FS_IPC_OPEN_REQ, j->source, O_RDONLY) != WASMOS_ERR_NONE)
-            finish(j, WASMOS_PEER_GONE);
+        const int32_t rc = send_path(j, JOB_OPEN_SRC, FS_IPC_OPEN_REQ, j->source, O_RDONLY);
+        if (rc != WASMOS_ERR_NONE)
+            finish(j, rc); /* nothing opened yet: nothing to undo */
         return;
+    }
     case JOB_OPEN_SRC:
         if (!ok) {
             finish(j, code);
@@ -440,6 +442,9 @@ static int32_t begin(appreg_job_t* j, wasmos_sys_event_loop_t* loop, int32_t rep
         return WASMOS_ERR_APPREG_BAD_REQUEST;
     if (!file[0] || strchr(file, '/') || !ends_with_wap(file))
         return WASMOS_ERR_APPREG_BAD_REQUEST;
+    for (const char* c = file; *c; ++c)
+        if ((unsigned char)*c < 0x20u || *c == 0x7F)
+            return WASMOS_ERR_APPREG_BAD_REQUEST; /* a name no listing can show */
     j->loop = loop;
     j->reply_endpoint = reply_endpoint;
     j->fs_endpoint = fs_endpoint;
@@ -528,6 +533,10 @@ void appreg_job_tick(appreg_job_t* j, int32_t now, int32_t stall_ticks) {
     }
     if (j->request_id <= 0 || now - j->sent_at <= stall_ticks)
         return;
+    /* TODO(#623): the cancel only stops tracking the request, and fs-manager
+     * may still carry it out: a late OPEN leaves an fd nothing closes (or a
+     * .part file after the undo's UNLINK), a stalled CLOSE is not sent again,
+     * and a late RENAME installs a package this job reports as timed out. */
     wasmos_sys_intent_cancel(j->loop, j->request_id);
     j->request_id = 0;
     if (j->step == JOB_VERIFY)

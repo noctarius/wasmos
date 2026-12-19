@@ -27,6 +27,9 @@
  * Removing <dir>/<file>: UNLINK it; one that is not there fails
  * WASMOS_ERR_APPREG_NOT_INSTALLED.
  *
+ * A file name -- the one a source ends in, or the one removed -- ends in
+ * ".wap" and holds no '/' and no control character.
+ *
  * A request unanswered for the stall limit given to appreg_job_tick fails the
  * job WASMOS_TIMEOUT; a filesystem request answered WASMOS_ERR_FS_BUSY is sent
  * again after a pause, a bounded number of times. */

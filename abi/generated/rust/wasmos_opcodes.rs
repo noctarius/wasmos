@@ -458,7 +458,8 @@ pub const FS_IPC_RENAME_REQ: i32 = 0x415;
 /// holds the link path at offset 0 and the target at arg0 + 1, the layout
 /// FS_IPC_RENAME_REQ uses for its two paths. From a client the buffer is
 /// the client's; to a backend it is fs-manager's own, holding the
-/// mount-relative link path, and FS_PATH_NOFOLLOW is set in arg1.
+/// mount-relative link path. The final component is never followed: an
+/// existing link there is an existing entry.
 ///
 /// The target is stored verbatim and never interpreted by the backend: it
 /// need not exist, and an absolute target is a VFS path, not a path in the
@@ -483,8 +484,10 @@ pub const FS_IPC_RESP: i32 = 0x480;
 /// never follows a link itself: a target may name another mount, or a
 /// mount point inside its own filesystem that only fs-manager can see.
 ///
-/// The link met is a non-final component, or the final one when the
-/// request did not set FS_PATH_NOFOLLOW. arg0 = bytes of the request's
+/// The link met is a non-final component, or the final one of an OPEN or
+/// STAT that did not set FS_PATH_NOFOLLOW. UNLINK, RMDIR, MKDIR, RENAME
+/// and SYMLINK act on a final link itself and redirect only for an
+/// intermediate one. arg0 = bytes of the request's
 /// mount-relative path consumed up to and including the link's name,
 /// arg1 = the target's length, arg2 = which path of the request was
 /// walked (0; 1 for FS_IPC_RENAME_REQ's destination). The target is

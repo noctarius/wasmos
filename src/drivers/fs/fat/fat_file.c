@@ -305,13 +305,16 @@ fat_r_t fat_ensure_open_file_capacity(fat_ensurecap_ctx_t* c, fat_block_t* blk,
 /* ------------------------------------------------------------------------- */
 
 /* Shared path-read prologue used by the path-taking ops: validate arg1/len,
+ * where arg1 may carry FS_PATH_NOFOLLOW (STAT) and nothing else -- FAT has no
+ * link type, so a final component is never a link and the bit changes nothing,
  * read the client path into op->path, translate into op->fat_path.  Returns an
  * WASMOS_ERR_FS_* (<0) on failure, 0 on success.  Pure (no yields), so it is a plain
  * helper the op invokes on its first step. */
 static int fat_read_and_translate_path(fat_op_ctx_t* op, uint8_t* out_is_init) {
     uint32_t path_len = (uint32_t)op->arg0;
 
-    if (op->arg1 != 0 || path_len == 0 || path_len >= sizeof(op->path)) {
+    if ((op->arg1 & ~(int32_t)FS_PATH_NOFOLLOW) != 0 || path_len == 0 ||
+        path_len >= sizeof(op->path)) {
         return WASMOS_ERR_FS_BAD_ARGS;
     }
     if (path_len + 1u > (uint32_t)wasmos_xfer_buffer_size()) {
@@ -340,8 +343,9 @@ fat_r_t fat_op_open(fat_op_ctx_t* op, fat_block_t* blk, const fat_mount_t* mnt,
     access_mode = op->arg1 & 1;
     path_is_init = 0;
 
+    /* FS_PATH_NOFOLLOW is accepted and changes nothing: FAT has no link type. */
     if ((op->arg1 & ~((int32_t)FAT_OPEN_APPEND | (int32_t)FAT_OPEN_CREAT | (int32_t)FAT_OPEN_TRUNC |
-                      1)) != 0 ||
+                      (int32_t)FS_PATH_NOFOLLOW | 1)) != 0 ||
         path_len == 0 || path_len >= sizeof(op->path)) {
         FAT_CO_FAIL(op, blk, WASMOS_ERR_FS_BAD_ARGS);
     }

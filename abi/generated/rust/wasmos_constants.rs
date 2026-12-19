@@ -178,12 +178,13 @@ pub const FS_TYPE_TMPFS: i32 = 4;
 /// FS_IPC_OPEN_REQ. Chosen outside every O_* bit libc defines, so one word
 /// carries both.
 ///
-/// NOFOLLOW makes the request act on a symbolic link in the FINAL component
-/// rather than follow it; every intermediate component is always followed.
-/// A client sets it for lstat and O_NOFOLLOW; fs-manager sets it itself for
-/// UNLINK, RMDIR, MKDIR, RENAME and SYMLINK, which act on a name rather than
-/// on what it points to. Every backend accepts it, and one with no link type
-/// ignores it, since its final component is never a link
+/// NOFOLLOW makes an OPEN or a STAT act on a symbolic link in the FINAL
+/// component rather than follow it (O_NOFOLLOW, lstat); every intermediate
+/// component is always followed. UNLINK, RMDIR, MKDIR, RENAME and SYMLINK act
+/// on a name rather than on what it points to, so they never follow a final
+/// link and carry no flag (their arg1 is a length or unused). Every backend
+/// accepts the bit on OPEN and STAT, and one with no link type ignores it,
+/// since its final component is never a link
 /// (docs/architecture/18-filesystem-stack.md, "Symbolic Links").
 /// Act on a final-component symbolic link instead of following it. Same value as libc O_NOFOLLOW.
 pub const FS_PATH_NOFOLLOW: i32 = 0x20000;

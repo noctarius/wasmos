@@ -158,8 +158,10 @@ const MOUNT_MAX: usize = 63;
 const SVC_NAME_MAX: usize = 35;
 
 /// Open flags, POSIX-valued, mirroring `src/libc/include/fcntl.h`. The low two
-/// bits are the access mode; the rest are modifiers. Any other bit makes the
-/// open bad-args, which is the contract `open()` documents.
+/// bits are the access mode; the rest are modifiers. `abi.FS_PATH_NOFOLLOW`
+/// (O_NOFOLLOW) shares the word and every backend accepts it
+/// (abi/constants.yaml). Any other bit makes the open bad-args, which is the
+/// contract `open()` documents.
 const O_RDONLY: i32 = 0;
 const O_WRONLY: i32 = 1;
 const O_RDWR: i32 = 2;
@@ -167,7 +169,7 @@ const O_APPEND: i32 = 0x0008;
 const O_CREAT: i32 = 0x0040;
 const O_TRUNC: i32 = 0x0200;
 const O_ACCESS_MASK: i32 = O_WRONLY | O_RDWR;
-const O_KNOWN_MASK: i32 = O_ACCESS_MASK | O_APPEND | O_CREAT | O_TRUNC;
+const O_KNOWN_MASK: i32 = O_ACCESS_MASK | O_APPEND | O_CREAT | O_TRUNC | abi.FS_PATH_NOFOLLOW;
 
 /// `whence` values for SEEK, mirroring `src/libc/include/unistd.h`.
 const SEEK_SET: i32 = 0;

@@ -693,20 +693,27 @@ static void wfs_do_rename(int32_t src, int32_t request_id, int32_t from_len, int
                     0);
 }
 
+/* The longest target SYMLINK stores: fs-manager's path limit (FSMGR_PATH_MAX),
+ * so any target fs-manager accepts and could follow fits. The format itself
+ * has no limit (§20); a longer host link written by mkfs_wfs still redirects. */
+#define WFS_SYMLINK_TARGET_MAX 1024u
+
 /* SYMLINK: the link's path at offset 0 (arg0 bytes) and its target at arg0 + 1
  * (arg1 bytes), as fs-manager writes them. The target is stored verbatim and
- * need not exist; an existing entry at the path, a link included, is EXISTS. */
+ * need not exist; an existing entry at the path, a link included, is EXISTS. A
+ * path of WFS_PATH_MAX bytes or more, or a target past WFS_SYMLINK_TARGET_MAX,
+ * is PATH_TOO_LONG. */
 static void wfs_do_symlink(int32_t src, int32_t request_id, int32_t path_len, int32_t target_len,
                            int32_t buffer_id) {
     static char path[WFS_PATH_MAX];
-    static char target[WFS_PATH_MAX];
+    static char target[WFS_SYMLINK_TARGET_MAX];
     wasmos_error_code_t rc;
 
     if (path_len <= 0 || target_len <= 0) {
         (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_ARGS, 0);
         return;
     }
-    if ((uint32_t)path_len >= sizeof(path) || (uint32_t)target_len >= sizeof(target)) {
+    if ((uint32_t)path_len >= sizeof(path) || (uint32_t)target_len > sizeof(target)) {
         (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_PATH_TOO_LONG, 0);
         return;
     }
@@ -938,6 +945,8 @@ static const char* wfs_find_token_value(const char* args, const char* name) {
  * finished coming up. */
 static int32_t wfs_lookup_block_server(uint32_t instance, int32_t request_id) {
     svc_class_entry_t providers[8];
+    /* TODO(#139): a synchronous class lookup; the driver blocks in it, unable to
+     * serve anything else, until the process manager answers. */
     int32_t n = wasmos_svc_lookup_class(g_proc_endpoint,
                                         g_reply_endpoint,
                                         "block",
@@ -1084,6 +1093,7 @@ static void wfs_volume_claim(int32_t claim) {
      * leave the operation it belonged to unable to complete. The claim is taken
      * at mount, where nothing is in flight. */
     if (g_volmgr_endpoint < 0) {
+        /* TODO(#139): synchronous, like wfs_lookup_block_server's lookup. */
         n = wasmos_svc_lookup_class(g_proc_endpoint,
                                     g_reply_endpoint,
                                     "volume",

@@ -60,8 +60,6 @@ static uint32_t dir_blocks_for(const wfs_mkfs_entry_t* entries, uint32_t count, 
     return blocks;
 }
 
-/* A leaf name, not a path. "." and ".." are the two records every directory
- * already carries, so an entry may not claim either. */
 /* The object type an entry is recorded as, in its record and its directory
  * record alike. */
 static uint8_t entry_type(const wfs_mkfs_entry_t* e) {
@@ -71,6 +69,8 @@ static uint8_t entry_type(const wfs_mkfs_entry_t* e) {
     return (uint8_t)(e->is_link ? WFS_TYPE_SYMLINK : WFS_TYPE_FILE);
 }
 
+/* A leaf name, not a path. "." and ".." are the two records every directory
+ * already carries, so an entry may not claim either. */
 static wasmos_error_code_t check_name(const wfs_mkfs_entry_t* e) {
     uint32_t i;
 

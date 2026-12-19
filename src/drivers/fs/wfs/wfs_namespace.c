@@ -622,8 +622,6 @@ static wasmos_error_code_t ns_create(wfs_volume_t* vol, uint32_t cwd_object, con
          * WFS_INLINE_DATA_MAX bytes, in extents past it, as any write lays it
          * out. Written before the record names the object, like a directory's
          * first block. */
-        int32_t status;
-
         rc = ns_load_object(vol, new_id);
         if (rc != WASMOS_ERR_NONE) {
             return rc;

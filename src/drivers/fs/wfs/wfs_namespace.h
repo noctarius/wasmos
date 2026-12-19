@@ -52,7 +52,8 @@ const wfs_ns_link_t* wfs_ns_link(void);
 
 /* Create an empty file or directory named by `path`, relative to `cwd_object`.
  *
- * `type` is WFS_TYPE_FILE or WFS_TYPE_DIR. A directory is created with its own
+ * `type` is WFS_TYPE_FILE or WFS_TYPE_DIR; any other is WASMOS_ERR_FS_BAD_ARGS
+ * (a link is made by wfs_ns_symlink). A directory is created with its own
  * first block laid out and `.` and `..` in place, and the parent's link count is
  * raised to account for the new `..`.
  *

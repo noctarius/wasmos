@@ -751,7 +751,8 @@ directory; `pwd` shows the logical path and `pwd -P` the physical one
 **Per filesystem.** tmpfs stores a link as a node whose data is the target.
 WFS stores it as an object of type `WFS_TYPE_SYMLINK` whose content is the
 target, inline in the record up to 144 bytes and in extents beyond, created in
-one journal transaction with its directory record
+one journal transaction with its directory record; SYMLINK accepts a target
+up to `FSMGR_PATH_MAX` (1024) bytes
 (`docs/WFS_WASMOS_FILE_SYSTEM.md` §20); its walk stops at a link and reports how
 much of the path it consumed (`wfs_path.h`), and the host `mkfs_wfs` records a
 host symlink as one. A link into `/wfs/nested` therefore reaches the tmpfs

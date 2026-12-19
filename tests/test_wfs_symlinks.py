@@ -129,6 +129,10 @@ class WfsSymlinkTest(unittest.TestCase):
         self.assertNotIn(b"covered.txt", listing, f"the covered directory\n{listing!r}")
         out = self._run("cat /wfs/to_nested/covered.txt")
         self.assertNotIn(COVERED_TEXT, out, f"read the covered file\n{out!r}")
+        # The read was refused, not merely silent: `cat` prints a bare
+        # "fs failed" for any refusal, and NOT_FOUND is the only one a tmpfs
+        # without the file gives.
+        self.assertIn(b"failed", out, f"the read was not refused\n{out!r}")
         self._ok("cd /")
 
     def test_5_links_survive_an_unmount_and_check_consistent(self):

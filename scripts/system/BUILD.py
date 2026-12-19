@@ -5,6 +5,7 @@ This manifest runs last: it consumes what every component published through
 b.exports (kernel, loader, the packer, esp.files)."""
 
 import json
+import os
 import platform
 import re
 import tomllib
@@ -213,10 +214,34 @@ def initfs(b):
     return "initfs.img"
 
 
+def wfs_link_manifest(b, tree: Path) -> str:
+    """Record every symbolic link under `tree` with its target, for the image
+    rules to depend on.
+
+    The glob resolves a link to the file it names, and ninja stats through one,
+    so neither notices a link that is retargeted or dangling. Replacing a link
+    changes its directory, which re-runs the generator; this file is rewritten
+    only when a target changed, so that is what rebuilds the image.
+    """
+    lines = []
+    for d, dirs, files in sorted(os.walk(tree)):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = Path(d) / name
+            if p.is_symlink():
+                lines.append(f"{p.relative_to(tree)} -> {os.readlink(p)}\n")
+    out = Path(b.out) / "wfs_links.manifest"
+    text = "".join(lines)
+    if not out.exists() or out.read_text() != text:
+        out.write_text(text)
+    return "wfs_links.manifest"
+
+
 def disk_images(b):
     root = b.root
     mkfs = b.exports["mkfs_wfs"]
     content = b.glob("**/*", root=root / "scripts/wfs")
+    content.append(wfs_link_manifest(b, root / "scripts/wfs"))
     # wfs.img is a bare volume on a whole disk. wfs_virtio.img carries the same
     # content inside a GPT partition, so the WFS suites cover both shapes: a
     # partition puts the partition manager between fs-wfs and the disk, and

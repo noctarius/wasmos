@@ -773,8 +773,6 @@ static void test_a_tree_too_big_for_the_volume_is_refused(void) {
     wfs_stub_teardown();
 }
 
-/* ---- runner -------------------------------------------------------------- */
-
 /* A link entry becomes a WFS_TYPE_SYMLINK record and directory record whose
  * content is the target (§20): inline when it fits the record, in a block when
  * it does not. */
@@ -872,6 +870,8 @@ static void test_links_are_recorded_as_links(void) {
 
     wfs_stub_teardown();
 }
+
+/* ---- runner -------------------------------------------------------------- */
 
 static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_a_populated_volume_mounts),

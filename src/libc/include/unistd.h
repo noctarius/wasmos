@@ -70,9 +70,24 @@ int open(const char* path, int flags, ...);
  * manager. Returns the resulting absolute offset, or the packed reason -- also
  * negative -- when the FS manager refuses the seek. */
 off_t lseek(int fd, off_t offset, int whence);
-/* Fill *st (st_size and st_mode only) for `path`. Returns 0 on success, -1 on a
- * NULL argument, or the packed reason on an FS failure, leaving *st untouched. */
+/* Fill *st (st_size and st_mode only) for `path`, following a symbolic link at
+ * any component. Returns 0 on success, -1 on a NULL argument, or the packed
+ * reason on an FS failure, leaving *st untouched. */
 int stat(const char* path, struct stat* st);
+/* stat() that reports a symbolic link named by the last component itself:
+ * st_mode S_IFLNK and st_size the target's length. */
+int lstat(const char* path, struct stat* st);
+/* Create a symbolic link at `link_path` holding `target` verbatim. The target
+ * need not exist; a relative one is resolved from the link's directory when
+ * the link is followed. Returns 0, or the packed reason: FS_EXISTS when
+ * `link_path` names an entry, FS_UNSUPPORTED on a filesystem with no links
+ * (FAT). */
+int symlink(const char* target, const char* link_path);
+/* Copy the target of the symbolic link `path` into `buf`, at most `size` bytes
+ * and with no NUL appended, as POSIX readlink(2) does. Returns the bytes
+ * copied, -1 on a NULL or zero-length argument, or the packed reason:
+ * FS_NOT_SYMLINK when the last component is not a link. */
+ssize_t readlink(const char* path, char* buf, size_t size);
 /* Remove a file. Returns 0 on success, or the packed reason on failure. */
 int unlink(const char* path);
 
@@ -87,7 +102,8 @@ int rename(const char* old_path, const char* new_path);
 /* Remove a directory. Returns 0 on success, or the packed reason on failure. */
 int rmdir(const char* path);
 /* List the FS manager's current directory into `buf`: one newline-terminated
- * entry per name, a directory's with a trailing '/', fetched chunk by chunk
+ * entry per name, a directory's with a trailing '/' and a symbolic link's with
+ * a trailing '@', fetched chunk by chunk
  * through one transfer buffer (FS_IPC_READDIR_REQ). The result is always
  * NUL-terminated. Returns the number of bytes written excluding the terminator,
  * or -1 on a NULL or zero-length buffer or a failed request. A listing longer

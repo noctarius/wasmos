@@ -601,10 +601,9 @@ need no disk between them:
   unmount remains construction rather than a tested property.
 
 **Why the VFS root wants one.** A mount point has to be a directory somewhere,
-and nothing holds one while `/` has no filesystem — which is why routing matches
-a mount's first segment and a mount can only exist at the top level. The kernel's
-init sequence therefore spawns an instance for `/` between `fs-manager` and
-`fs-init`, before any volume mounts.
+and nothing holds one while `/` has no filesystem. The kernel's init sequence
+therefore spawns an instance for `/` between `fs-manager` and `fs-init`, before
+any volume mounts, so every later mount point is a directory in a filesystem.
 
 An instance mounted at `/` is what `ls /`, `cd /` and every path naming no other
 mount are served by. `tests/test_vfs_root_mount.py` pins that end to end: the
@@ -639,9 +638,13 @@ provided via a known physical address from the bootloader.
   (the backend sees a root-relative path).
 - Refuses rather than truncates when a result does not fit: a shortened path
   names a different file, which the caller would then open unknowingly.
-- Routes the resulting absolute path to a mount, matched on its FIRST SEGMENT
-  (`route_absolute_path`). A path that names no mount is NOT SERVED: the caller
-  reports `WASMOS_ERR_FS_NOT_FOUND`.
+- Routes the resulting absolute path to the mount whose path is its LONGEST
+  prefix on a whole-segment boundary (`route_absolute_path`): `/mnt/usb` is its
+  own filesystem inside `/mnt`, `/wfs` does not own `/wfsx`, and `/` prefixes
+  every path, so a mount at depth (`/home/user`) or inside another mount
+  (`/wfs/nested`) owns everything beneath it. With no root filesystem mounted, a
+  path that no mount prefixes is NOT SERVED: the caller reports
+  `WASMOS_ERR_FS_NOT_FOUND`.
 
   **There is no fallback backend, deliberately.** Every mount is named, so a path
   matching none names nothing. Serving such a path from the boot volume made
@@ -683,11 +686,10 @@ conflating them mislabels every mount:
   that answers "which filesystem". `FS_TYPE_UNKNOWN` means the backend named
   nothing, and is reported as such rather than guessed at.
 
-A backend whose reported mount name is EMPTY once its leading `/` is stripped is
-not registered. Such a backend names a mount PATH (`/`) rather than a mount name,
-and while routing matches a first segment there is no name for it to match;
-registering it anyway gave it a slot, kept it out of routing, and printed a bare
-`/` entry into the root listing.
+A backend whose reported mount path is EMPTY, or carries a `.` or `..`
+component, is not registered (`fsmgr_mount_path_from_reported`): no path routes to
+it, so registering it would occupy a slot that serves nothing. A report of only
+slashes normalizes to `/`, which is the root mount.
 
 `mount` names a filesystem from `fs_type` alone (`fsmgr_backend_fs_name`, one
 lookup row per type). Deriving it from `kind` reports every mounted volume as

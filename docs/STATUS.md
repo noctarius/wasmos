@@ -1991,7 +1991,7 @@ linked feature documents for rationale and rollout plans.
   client path is joined onto it before routing, a spawned process inherits its
   spawner's path by copy, and `FS_IPC_CHDIR` reports the resolved path back so no
   client keeps a second copy. Routing then acts on an absolute path only, and a
-  path whose first segment names no mount is NOT SERVED: the caller reports
+  path that no mount prefixes (longest prefix on a segment boundary) is NOT SERVED: the caller reports
   `WASMOS_ERR_FS_NOT_FOUND`. There is deliberately no fallback backend — the one
   that passed such a path to the boot volume made `/system/utils/ip` a second
   name for `/boot/system/utils/ip` that appeared in no listing.

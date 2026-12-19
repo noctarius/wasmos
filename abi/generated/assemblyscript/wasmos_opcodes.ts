@@ -115,7 +115,8 @@ export const PROC_IPC_EXEC_HANDLER_REGISTER: i32 = 0x211;
 // cause chain written into the descriptor's error_flags/error_chain:
 // chain[0] is arg1's code, and under SPAWN_FAILED the next frame is the
 // WASMOS_ERR_PROCESS_* step the kernel's process creation failed at. A
-// descriptor the PM never accepted keeps the block the caller wrote.
+// descriptor of another version, or in a region not lent READ|WRITE,
+// keeps the block the caller wrote.
 export const PROC_IPC_SPAWN_WATCHED: i32 = 0x213;
 // A watched child latched READY (see PROC_STATUS_READY). Sent once, from
 // the PM's proc endpoint to the spawn's notify endpoint: arg0=child_pid,

@@ -718,9 +718,9 @@ typedef struct {
  * (wasmos_error_t without its transport, which the receive supplies; doc 34,
  * Result representation). On PROC_IPC_ERROR, chain[0] is arg1's code and the
  * frames after it are what caused it -- proc_spawn.SPAWN_FAILED over the
- * process-domain step the kernel's process creation failed at. A failure
- * before the PM accepted the descriptor (one of another version, or a region
- * it cannot reach) leaves the block as the caller wrote it, so a caller zeroes
+ * process-domain step the kernel's process creation failed at. A descriptor of
+ * another version, or in a region not lent to the PM READ|WRITE, keeps the
+ * block as the caller wrote it, so a caller zeroes
  * it and reads an empty chain as "arg1 is all there is". path and args are byte strings in the same
  * region at the given offsets from the descriptor, not NUL-terminated; args_len 0 means no
  * arguments.

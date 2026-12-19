@@ -693,8 +693,8 @@ package (`PACKAGE_STORAGE`), a package that does not parse (`BAD_PACKAGE`) -- is
 a `proc_spawn` code by itself; the kernel's process creation failing is
 `proc_spawn.SPAWN_FAILED` over the `process`-domain step it failed at
 (`TABLE_FULL`, `THREAD_TABLE_FULL`, `ADDRESS_SPACE`, `KERNEL_STACK`, ...). A
-request the process manager never accepted (a descriptor of another version, a
-region it cannot reach) keeps the block the spawner wrote, so a spawner zeroes
+descriptor of another version, or in a region not lent to the process manager
+READ|WRITE, keeps the block the spawner wrote, so a spawner zeroes
 it and reads an empty chain as "`arg1` is all there is".
 
 The watch exists from the child's first instant: both events are reserved

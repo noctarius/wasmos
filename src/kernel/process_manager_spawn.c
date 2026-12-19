@@ -2590,9 +2590,10 @@ static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* m
  * the PROC_IPC_ERROR that follows has more than its one code to say
  * (wasmos_spawn_watch_desc_t.error_flags/error_chain; doc 34, Result
  * representation). `err` names the cause when the step had one; otherwise the
- * chain is `code` alone. Only into a descriptor of the current version, in a
- * region the caller still lends PM READ|WRITE (pm_lent_region_pin): a request that never got that
- * far keeps its bytes, and the caller reads its empty chain as "arg1 is all there is". */
+ * chain is `code` alone. Written into any descriptor of the current version in
+ * a region the caller still lends PM READ|WRITE (pm_lent_region_pin), whatever
+ * step refused it; any other keeps its bytes, and the caller reads its empty
+ * chain as "arg1 is all there is". */
 static void pm_spawn_watched_report(uint32_t pm_context_id, const ipc_message_t* msg,
                                     const wasmos_error_t* err, int32_t code) {
     uint32_t owner_context = 0;

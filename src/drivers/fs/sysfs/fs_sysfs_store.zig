@@ -606,15 +606,16 @@ pub const Store = struct {
 
     // --- descriptors ---------------------------------------------------------
 
-    /// Whether another snapshot may be held. A refusal is retryable
-    /// (WASMOS_ERR_FS_BUSY): it clears as readers close.
-    pub fn snapshotRoom(self: *const Store) bool {
-        return self.snapshots < self.snapshot_limit;
+    /// Whether another snapshot may be started while `pending` renders, each
+    /// of which becomes a snapshot when answered, are in flight. A refusal is
+    /// retryable (WASMOS_ERR_FS_BUSY): it clears as readers close.
+    pub fn snapshotRoom(self: *const Store, pending: u32) bool {
+        return @as(u64, self.snapshots) + pending < self.snapshot_limit;
     }
 
     /// Open a descriptor on `fd` and return its number. A snapshot descriptor
     /// (one holding a buffer) counts against the bound; the caller checked
-    /// `snapshotRoom` before rendering. Numbers increase and skip live ones, so
+    /// `snapshotRoom`, counting renders in flight, before rendering. Numbers increase and skip live ones, so
     /// a closed number is not handed out again while any other is open under
     /// it.
     pub fn openFd(self: *Store, fd: Fd) error{OutOfMemory}!i32 {
@@ -640,5 +641,18 @@ pub const Store = struct {
         const kv = self.fds.fetchRemove(id) orelse return null;
         if (kv.value.buffer >= 0) self.snapshots -= 1;
         return kv.value;
+    }
+
+    /// Close every descriptor, handing each snapshot's buffer to `release`.
+    /// Returns how many were closed.
+    pub fn closeAllFds(self: *Store, release: *const fn (i32) void) usize {
+        var it = self.fds.valueIterator();
+        while (it.next()) |fd| {
+            if (fd.buffer >= 0) release(fd.buffer);
+        }
+        const n = self.fds.count();
+        self.fds.clearRetainingCapacity();
+        self.snapshots = 0;
+        return n;
     }
 };

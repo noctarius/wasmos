@@ -74,6 +74,10 @@ const DEADLINE_POLL_MS: i32 = 250;
 /// with WASMOS_ERR_FS_BUSY, which clears as readers close.
 const SNAPSHOT_LIMIT: u32 = 64;
 
+/// Jobs waiting on an owner at once; each holds an OWNER_BUFFER. A request past
+/// it is refused with WASMOS_ERR_FS_BUSY.
+const JOB_LIMIT: usize = SNAPSHOT_LIMIT;
+
 /// The first id of the requests sysfs originates, far from the event loop's own
 /// ids (which start at 1) so a reply can never be taken for another's.
 const REQUEST_ID_BASE: i32 = 0x5359_0000;
@@ -135,6 +139,8 @@ var g_mount_len: usize = 0;
 var g_service_name: [SVC_NAME_MAX]u8 = @splat(0);
 var g_service_name_len: usize = 0;
 var g_mount_owner: i32 = -1;
+/// The context of g_mount_owner: fs-manager, which holds every descriptor.
+var g_mount_owner_ctx: i32 = -1;
 var g_unmounted: bool = false;
 
 var g_backend_register: driver.ClassRegister = .{};
@@ -299,8 +305,18 @@ const Job = struct {
 
 var g_jobs: std.ArrayListUnmanaged(Job) = .empty;
 
+/// Renders waiting on an owner: each becomes a snapshot when it is answered, so
+/// they count against the snapshot bound.
+fn rendersInFlight() u32 {
+    var n: u32 = 0;
+    for (g_jobs.items) |job| {
+        if (job.op == .render) n += 1;
+    }
+    return n;
+}
+
 fn updatePollTimeout() void {
-    loop().poll_timeout_ms = if (g_jobs.items.len != 0) DEADLINE_POLL_MS else 0;
+    loop().poll_timeout_ms = if (g_jobs.items.len != 0 or lookupsInFlight()) DEADLINE_POLL_MS else 0;
 }
 
 /// End job `i` with `code` to its FS requester, releasing everything it held.
@@ -323,6 +339,13 @@ fn failJob(i: usize, code: i32) void {
 /// FS request at once when the owner cannot be asked.
 fn startJob(fs_in: FsCtx, ref: Ref, job_op: JobOp, msg_type: i32, cursor: u32, name: []const u8) void {
     var fs = fs_in;
+    // Each job holds an OWNER_BUFFER until its owner answers or the deadline
+    // passes; the bound keeps that memory independent of how many requests a
+    // slow owner collects. FS_BUSY is retryable.
+    if (g_jobs.items.len >= JOB_LIMIT) {
+        failMsg(&fs.msg, status.WASMOS_ERR_FS_BUSY);
+        return fs.free();
+    }
     const bid = driver.bufferAcquire(OWNER_BUFFER) orelse {
         failMsg(&fs.msg, status.WASMOS_ERR_FS_BUFFER);
         return fs.free();
@@ -389,6 +412,7 @@ fn expireJobs() void {
 fn onTimeout(user: ?*anyopaque) callconv(.c) void {
     _ = user;
     expireJobs();
+    expireLookups();
 }
 
 fn findJob(source: i32, request_id: i32) ?usize {
@@ -437,10 +461,13 @@ fn finishList(job: *Job, bytes: u32, entries: i32, next: i32) void {
     defer job.fs.free();
     defer driver.bufferRelease(job.bid);
     const msg = &job.fs.msg;
-    if (entries < 0 or !driver.bufferReadBytes(job.bid, g_stage[0..bytes], @intCast(job.out_offset))) {
+    var listing = job.fs.listing;
+    // A next cursor that does not pass the entries just given would make the
+    // reader's READDIR loop ask for the same page forever.
+    const moves_on = next <= 0 or (entries > 0 and @as(u64, @intCast(next)) >= @as(u64, listing.cursor) + @as(u64, @intCast(entries)));
+    if (entries < 0 or !moves_on or !driver.bufferReadBytes(job.bid, g_stage[0..bytes], @intCast(job.out_offset))) {
         return failMsg(msg, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
     }
-    var listing = job.fs.listing;
     // The owner began at the cursor, so nothing before it is offered here.
     listing.index = listing.cursor;
     var reader = store.EntryReader{ .bytes = g_stage[0..bytes], .at = 0, .left = @intCast(entries) };
@@ -479,6 +506,13 @@ fn finishLookup(job: *Job, bytes: u32) void {
     const last = store.nextComponent(fs.path, &probe) == null;
     switch (entry.kind) {
         .link => {
+            // As in beginWalk: fs-manager resolves a listing's directory
+            // before forwarding it, so a link on the way means one replaced a
+            // directory since, and READDIR's buffer has no room for a target.
+            if (fs.msg.type == op.FS_IPC_READDIR_REQ) {
+                failMsg(&fs.msg, status.WASMOS_ERR_FS_NOT_FOUND);
+                return fs.free();
+            }
             if (!last or fs.follow_final) {
                 redirect(&fs.msg, entry.target, fs.pos);
                 return fs.free();
@@ -545,7 +579,7 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
                         return failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
                     return reply(msg.source, msg.request_id, fd, 0);
                 }
-                if (!g_store.snapshotRoom()) {
+                if (!g_store.snapshotRoom(rendersInFlight())) {
                     failMsg(msg, status.WASMOS_ERR_FS_BUSY);
                     return fs.free();
                 }
@@ -719,10 +753,15 @@ fn handleClose(msg: *const co.IpcMessage) void {
 const NameSlot = struct {
     /// The context holding the name, or -1 when none is known.
     ctx: i32 = -1,
-    /// g_stamp when the answer arrived.
+    /// g_stamp when the lookup behind `ctx` was SENT: the answer describes the
+    /// registry no earlier than that.
     stamp: u64 = 0,
     /// The id of the lookup in flight, or 0.
     lookup_id: i32 = 0,
+    /// g_stamp when the lookup in flight was sent.
+    asked: u64 = 0,
+    /// The tick by which the lookup in flight must be answered.
+    deadline: u32 = 0,
 };
 var g_names: [store.entitlement.len]NameSlot = @splat(.{});
 
@@ -743,6 +782,8 @@ const Parked = struct {
     request_id: i32,
     stamp: u64,
     bytes: []u8,
+    /// The g_names slot whose lookup it waits on.
+    slot: usize = 0,
 };
 var g_parked: std.ArrayListUnmanaged(Parked) = .empty;
 
@@ -756,14 +797,19 @@ const Entitle = struct {
         const self: *Entitle = @ptrCast(@alignCast(raw));
         const holder = store.entitledHolder(path) orelse return .refused;
         switch (holder) {
+            // TODO(#639): the process manager runs in the kernel, so its
+            // endpoint's context is 0, which handleRegister refuses before
+            // this check: services/, class/ and proc/ cannot be registered
+            // until step 5 identifies the process manager by its endpoint.
             .process_manager => return if (g_pm_ctx > 0 and self.ctx == g_pm_ctx) .allowed else .refused,
             .service => |name| {
                 const slot = nameSlot(name) orelse return .refused;
                 if (slot.ctx > 0 and slot.ctx == self.ctx) return .allowed;
                 // A name may have moved to a new context since it was last
-                // asked about: only an answer given after this request arrived
-                // refuses it.
-                if (slot.stamp > self.stamp) return .refused;
+                // asked about: only an answer to a lookup sent while or after
+                // this request was handled refuses it. An older answer can
+                // predate the requester's own name registration.
+                if (slot.stamp >= self.stamp) return .refused;
                 return .{ .unresolved = name };
             },
         }
@@ -796,25 +842,65 @@ fn lookupService(slot: *NameSlot, service: []const u8) bool {
         return false;
     }
     slot.lookup_id = id;
+    slot.asked = g_stamp;
+    slot.deadline = ticks() +% OWNER_TIMEOUT_TICKS;
+    updatePollTimeout();
     return true;
 }
 
 /// Try registration `p` against the tree. Answers the owner unless the check
-/// needs a name resolved, in which case it returns true and `p` stays parked.
-fn tryRegister(p: *const Parked) bool {
+/// needs a name resolved, in which case it returns the g_names slot whose
+/// lookup `p` now waits on, and `p` stays parked.
+fn tryRegister(p: *const Parked) ?usize {
     var entitle = Entitle{ .ctx = p.ctx, .stamp = p.stamp };
     const reader = store.readDescriptor(p.bytes) catch {
         ownerReply(p.source, p.request_id, status.WASMOS_ERR_SYSFS_BAD_REQUEST, 0);
-        return false;
+        return null;
     };
     switch (g_store.register(p.ctx, p.source, reader, .{ .ctx = &entitle, .check = Entitle.check })) {
         .applied => |n| ownerReply(p.source, p.request_id, 0, @intCast(n)),
         .refused => |r| ownerReply(p.source, p.request_id, sysfsCode(r.why), @intCast(r.index)),
         .unresolved => |u| {
             const slot = nameSlot(u.service).?;
-            if (lookupService(slot, u.service)) return true;
+            if (lookupService(slot, u.service)) return slotIndex(slot);
             ownerReply(p.source, p.request_id, status.WASMOS_ERR_SYSFS_NOT_ENTITLED, @intCast(u.index));
         },
+    }
+    return null;
+}
+
+fn slotIndex(slot: *const NameSlot) usize {
+    return (@intFromPtr(slot) - @intFromPtr(&g_names[0])) / @sizeOf(NameSlot);
+}
+
+/// Refuse with WASMOS_TIMEOUT every registration parked on a lookup the
+/// process manager did not answer in time, and forget that lookup so the next
+/// registration asks again. A late answer then matches no slot.
+fn expireLookups() void {
+    const now = ticks();
+    for (&g_names, 0..) |*slot, si| {
+        if (slot.lookup_id == 0) continue;
+        const left: i32 = @bitCast(slot.deadline -% now);
+        if (left > 0) continue;
+        slot.lookup_id = 0;
+        var i: usize = 0;
+        while (i < g_parked.items.len) {
+            const p = g_parked.items[i];
+            if (p.slot == si) {
+                ownerReply(p.source, p.request_id, status.WASMOS_TIMEOUT, 0);
+                alloc.free(p.bytes);
+                _ = g_parked.orderedRemove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    updatePollTimeout();
+}
+
+fn lookupsInFlight() bool {
+    for (g_names) |slot| {
+        if (slot.lookup_id != 0) return true;
     }
     return false;
 }
@@ -837,8 +923,9 @@ fn handleRegister(msg: *const co.IpcMessage) void {
         alloc.free(bytes);
         return ownerReply(msg.source, msg.request_id, status.WASMOS_ERR_SYSFS_BAD_REQUEST, 0);
     }
-    const p = Parked{ .source = msg.source, .ctx = ctx, .request_id = msg.request_id, .stamp = g_stamp, .bytes = bytes };
-    if (tryRegister(&p)) {
+    var p = Parked{ .source = msg.source, .ctx = ctx, .request_id = msg.request_id, .stamp = g_stamp, .bytes = bytes };
+    if (tryRegister(&p)) |si| {
+        p.slot = si;
         g_parked.append(alloc, p) catch {
             alloc.free(bytes);
             return ownerReply(msg.source, msg.request_id, status.WASMOS_ERR_FS_NO_SPACE, 0);
@@ -865,7 +952,7 @@ fn handleLookupAnswer(msg: *const co.IpcMessage) void {
         if (s.lookup_id != 0 and s.lookup_id == msg.request_id) break s;
     } else return;
     slot.lookup_id = 0;
-    slot.stamp = g_stamp;
+    slot.stamp = slot.asked;
     slot.ctx = -1;
     if (msg.type == op.SVC_IPC_LOOKUP_RESP and @as(u32, @bitCast(msg.arg0)) != 0xFFFF_FFFF) {
         const owner = driver.endpointOwner(msg.arg0);
@@ -874,12 +961,26 @@ fn handleLookupAnswer(msg: *const co.IpcMessage) void {
     var i: usize = 0;
     while (i < g_parked.items.len) {
         const p = g_parked.items[i];
-        if (tryRegister(&p)) {
+        if (tryRegister(&p)) |si| {
+            g_parked.items[i].slot = si;
             i += 1;
         } else {
             alloc.free(p.bytes);
             _ = g_parked.orderedRemove(i);
         }
+    }
+}
+
+/// A context that sent to the FS endpoint ended. Only fs-manager holds
+/// descriptors, so its end closes all of them and releases their snapshots;
+/// a restarted fs-manager opens afresh.
+fn handleFsHangup(msg: *const co.IpcMessage) void {
+    if (g_mount_owner_ctx <= 0 or msg.arg1 != g_mount_owner_ctx) return;
+    const closed = g_store.closeAllFds(driver.bufferRelease);
+    if (closed != 0) {
+        var line = driver.Line{};
+        _ = line.str("[fs-sysfs] fs-manager ended; closed ").dec(closed).str(" descriptors");
+        line.end();
     }
 }
 
@@ -933,7 +1034,20 @@ fn handleRegisterAnswer(msg: *const co.IpcMessage) bool {
     return true;
 }
 
+/// True for a registry answer that really is the process manager's: the kernel
+/// refuses a guest send naming an endpoint its context does not own as the
+/// source, and the process manager's endpoint is the kernel's. A registry
+/// answer from anywhere else is forged and dropped, or any peer could name
+/// itself the holder of an entitled service.
+fn fromProcessManager(msg: *const co.IpcMessage) bool {
+    return g_proc_endpoint >= 0 and msg.source == g_proc_endpoint;
+}
+
 fn onOwnerMessage(msg: *const co.IpcMessage) void {
+    switch (msg.type) {
+        op.SVC_IPC_LOOKUP_RESP, op.SVC_IPC_REGISTER_RESP, op.SVC_IPC_ERROR => if (!fromProcessManager(msg)) return,
+        else => {},
+    }
     switch (msg.type) {
         op.SYSFS_REGISTER_REQ => handleRegister(msg),
         op.SYSFS_UNREGISTER_REQ => handleUnregister(msg),
@@ -960,13 +1074,15 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         return;
     }
     expireJobs();
+    expireLookups();
     if (msg.destination == g_owner_ep) return onOwnerMessage(msg);
 
     if (msg.type == op.FSMGR_IPC_BACKEND_INFO_REQ) {
         g_mount_owner = msg.source;
+        g_mount_owner_ctx = driver.endpointOwner(msg.source);
         return handleBackendInfo(msg);
     }
-    if (msg.type == op.SVC_IPC_REGISTER_RESP or msg.type == op.SVC_IPC_ERROR) {
+    if ((msg.type == op.SVC_IPC_REGISTER_RESP or msg.type == op.SVC_IPC_ERROR) and fromProcessManager(msg)) {
         _ = handleRegisterAnswer(msg);
         return;
     }
@@ -999,8 +1115,7 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.FS_IPC_RENAME_REQ,
         op.FS_IPC_SYMLINK_REQ,
         => failMsg(msg, status.WASMOS_ERR_FS_READ_ONLY),
-        // A hangup of fs-manager or a reader concerns nothing held here.
-        op.WASMOS_IPC_HANGUP => {},
+        op.WASMOS_IPC_HANGUP => handleFsHangup(msg),
         else => failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED),
     }
 }

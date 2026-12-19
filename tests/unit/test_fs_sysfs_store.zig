@@ -433,17 +433,52 @@ test "snapshot descriptors are bounded, and closing one makes room" {
     defer s.deinit();
     var ids: [4]i32 = undefined;
     for (&ids, 0..) |*id, i| {
-        try std.testing.expect(s.snapshotRoom());
+        try std.testing.expect(s.snapshotRoom(0));
         id.* = try s.openFd(.{ .buffer = @intCast(100 + i), .len = 1, .offset = 0, .builtin = .none });
     }
-    try std.testing.expect(!s.snapshotRoom());
+    try std.testing.expect(!s.snapshotRoom(0));
     // A built-in descriptor holds no snapshot and is not bounded by them.
     const builtin_fd = try s.openFd(.{ .buffer = -1, .len = 2, .offset = 0, .builtin = .version });
-    try std.testing.expect(!s.snapshotRoom());
+    try std.testing.expect(!s.snapshotRoom(0));
     try std.testing.expectEqual(@as(i32, 101), s.closeFd(ids[1]).?.buffer);
-    try std.testing.expect(s.snapshotRoom());
+    try std.testing.expect(s.snapshotRoom(0));
     try std.testing.expect(s.closeFd(ids[1]) == null);
     try std.testing.expectEqual(store.Builtin.version, s.getFd(builtin_fd).?.builtin);
+}
+
+test "renders still in flight count against the snapshot bound" {
+    var s = try newStore();
+    defer s.deinit();
+    // Each pending render becomes a snapshot when answered: four in flight
+    // fill a bound of four before any descriptor is open.
+    try std.testing.expect(s.snapshotRoom(3));
+    try std.testing.expect(!s.snapshotRoom(4));
+    _ = try s.openFd(.{ .buffer = 100, .len = 1, .offset = 0, .builtin = .none });
+    try std.testing.expect(s.snapshotRoom(2));
+    try std.testing.expect(!s.snapshotRoom(3));
+}
+
+var g_released: [8]i32 = undefined;
+var g_released_count: usize = 0;
+fn recordRelease(buffer: i32) void {
+    g_released[g_released_count] = buffer;
+    g_released_count += 1;
+}
+
+test "closing every descriptor releases each snapshot once and restores the bound" {
+    var s = try newStore();
+    defer s.deinit();
+    g_released_count = 0;
+    _ = try s.openFd(.{ .buffer = 100, .len = 1, .offset = 0, .builtin = .none });
+    _ = try s.openFd(.{ .buffer = 101, .len = 1, .offset = 0, .builtin = .none });
+    const builtin_fd = try s.openFd(.{ .buffer = -1, .len = 2, .offset = 0, .builtin = .version });
+    try std.testing.expectEqual(@as(usize, 3), s.closeAllFds(recordRelease));
+    // Only the two snapshots had buffers; the built-in held none.
+    try std.testing.expectEqual(@as(usize, 2), g_released_count);
+    try std.testing.expectEqual(@as(i32, 201), g_released[0] + g_released[1]);
+    try std.testing.expect(s.getFd(builtin_fd) == null);
+    try std.testing.expect(s.snapshotRoom(3));
+    try std.testing.expectEqual(@as(usize, 0), s.closeAllFds(recordRelease));
 }
 
 test "descriptor numbers start above zero and are not reused while open" {

@@ -1,7 +1,9 @@
 ## sysfs: The System Introspection Filesystem
 
-> **Documentation status: Proposed.** Nothing described here is implemented.
-> The work is tracked by #639.
+> **Documentation status: Mixed reference and proposal.** The backend, the
+> registration and render protocol, entitlement, sweeping and the built-in
+> `version` (Implementation Order, step 1) are implemented; no real owner
+> registers yet, and steps 2-7 are proposed. The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
 class discovery), [Capability and Policy](10-capability-and-policy.md),
@@ -213,7 +215,13 @@ whose source context is not the context that holds the entry's service name in
 the process manager's registry (or, for the process manager's subtrees, the
 context of its endpoint) is refused as not entitled. sysfs resolves that
 name with a deferred lookup and keeps the result until the owner's context
-ends. The built-in nodes belong to sysfs, are in place before the first
+ends. It takes the answer only from the process manager's endpoint, which no
+guest can send as, and refuses on it only when the lookup was sent after the
+registration arrived: an older answer may predate the owner's own name
+registration. A lookup unanswered within the owner deadline refuses the
+registrations waiting on it with `WASMOS_TIMEOUT`. The process manager runs in
+the kernel, so its endpoint's context is 0; identifying it for its own
+subtrees by that endpoint is part of step 5. The built-in nodes belong to sysfs, are in place before the first
 registration is accepted, and cannot be claimed.
 
 ---
@@ -247,9 +255,11 @@ A render has a deadline of 5 s. An owner that does not answer in time fails the 
 with an owner-timeout code; an owner whose endpoint hangs up fails it at once.
 Neither is retried.
 
-Snapshots are bounded in total. An OPEN that would exceed the bound is refused
-with `WASMOS_ERR_FS_BUSY`, which is retryable, rather than growing sysfs's
-memory with the number of open descriptors.
+Snapshots are bounded in total, renders still in flight counted with them, and
+so are the requests waiting on owners. An OPEN or listing that would exceed a
+bound is refused with `WASMOS_ERR_FS_BUSY`, which is retryable, rather than
+growing sysfs's memory with the number of open descriptors or the slowness of
+an owner. fs-manager holds every descriptor, so its end closes them all.
 
 ### Never Blocking
 

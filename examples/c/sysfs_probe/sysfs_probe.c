@@ -80,6 +80,10 @@ static int32_t g_lookup_bid = -1;
 static int32_t g_tree_bid = -1;
 static int32_t g_units_bid = -1;
 static uint8_t g_scratch[1024];
+/* A sysfs appeared while the tree was still being registered: register it
+ * again once both answers are in, since each request's buffer stays lent to
+ * sysfs until its answer arrives. */
+static int g_register_again;
 
 static void probe_log(const char* what) {
     char line[128];
@@ -141,8 +145,13 @@ static void send_register(uint32_t len, uint32_t count, int32_t* bid, int32_t re
 }
 
 /* Register the whole tree, and ask for a subtree this probe is not entitled
- * to. Called once sysfs is known, and again for every sysfs that appears. */
+ * to. Called once sysfs is known, and again for every sysfs that appears;
+ * while an earlier registration is unanswered it is deferred until it is. */
 static void register_tree(void) {
+    if (g_tree_bid >= 0 || g_units_bid >= 0) {
+        g_register_again = 1;
+        return;
+    }
     const uint32_t cap = (uint32_t)sizeof(g_scratch);
     uint32_t at = (uint32_t)sizeof(wasmos_sysfs_register_header_t);
     at = put_entry(g_scratch, at, cap, 0, TOK_TEST, SYSFS_NODE_DIR, "test", 0);
@@ -370,6 +379,10 @@ static void on_sysfs_answer(const wasmos_ipc_message_t* msg) {
                        (int)msg->arg1);
     }
     probe_log(line);
+    if (g_register_again && g_tree_bid < 0 && g_units_bid < 0 && g_sysfs_ep >= 0) {
+        g_register_again = 0;
+        register_tree();
+    }
 }
 
 int main(void) {
@@ -422,6 +435,9 @@ int main(void) {
                 probe_log("sysfs added; registering again");
                 register_tree();
             } else if (msg.arg0 == SVC_CLASS_EVENT_REMOVE && msg.arg2 == g_sysfs_ep) {
+                /* What was lent to it is answered by no one now. */
+                probe_release(&g_tree_bid);
+                probe_release(&g_units_bid);
                 g_sysfs_ep = -1;
                 probe_log("sysfs removed");
             }

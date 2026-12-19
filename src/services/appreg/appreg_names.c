@@ -82,6 +82,19 @@ static int rename_if_verified(const app_catalog_t* c, char** name, const char* p
     return 1;
 }
 
+void appreg_icon_cap(app_catalog_t* c, uint32_t max) {
+    for (uint32_t i = 0; i < c->count; ++i) {
+        app_entry_t* e = &c->items[i];
+        if (e->icon && e->icon_size > max) {
+            free(e->icon);
+            e->icon = NULL;
+            e->icon_size = 0;
+            e->icon_format = 0;
+            e->trust_flags |= WASMOS_APPREG_ENTRY_ICON_TOO_LARGE;
+        }
+    }
+}
+
 void appreg_naming_rule(app_catalog_t* c) {
     for (uint32_t i = 0; i < c->count; ++i) {
         app_entry_t* e = &c->items[i];

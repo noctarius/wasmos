@@ -1725,7 +1725,8 @@ export const WORKBENCH_IPC_ERROR: i32 = 0x17FF;
 // package with an app manifest in the registry's search path, each
 // with the trust the process manager gave its package
 // (PROC_IPC_APP_VERIFY) and its icon, unless the naming rule withholds
-// it (WASMOS_APPREG_ENTRY_ICON_WITHHELD). The caller owns a transfer buffer holding a
+// it (WASMOS_APPREG_ENTRY_ICON_WITHHELD) or it is larger than
+// WASMOS_APPREG_ICON_MAX (WASMOS_APPREG_ENTRY_ICON_TOO_LARGE). The caller owns a transfer buffer holding a
 // wasmos_appreg_request_t and has lent it READ|WRITE: arg0=buffer_id
 // arg1=offset arg2=size. Entries from the descriptor's `cursor` on are
 // written at result_off as wasmos_appreg_entry_t records, whole records
@@ -1786,7 +1787,8 @@ export const APPREG_IPC_WATCH_REQ: i32 = 0x1805;
 // watching endpoint (APPREG_IPC_WATCH_REQ). Never lost to a full
 // queue: a watcher that cannot take it is offered the newest
 // generation again until it can, so it may see a generation skipped,
-// never a stale one.
+// never a stale one. A watcher whose queue stays full for 30 seconds
+// is dropped.
 export const APPREG_IPC_CHANGED: i32 = 0x1806;
 // arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*.
 export const APPREG_IPC_RESP: i32 = 0x1880;

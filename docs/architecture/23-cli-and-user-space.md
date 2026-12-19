@@ -441,7 +441,9 @@ name, ASCII case ignored, is listed under the package's file name, without
 `.wap` -- or under its path when the file name is such a name too -- and marked
 renamed. Such an entry's icon is withheld, and marked so, when the entry is
 renamed or its icon is byte for byte a verified entry's icon: a client draws its
-generic icon instead. An unverified package therefore never passes for a
+generic icon instead. An icon larger than `WASMOS_APPREG_ICON_MAX` (32 KiB) is
+not served either (marked too large), so a client that leaves that much room
+beside the strings reads every record. An unverified package therefore never passes for a
 verified app in a listing or among a file's openers, whatever its manifest
 claims.
 
@@ -466,7 +468,8 @@ Both answer `NOT_READY` until a pass has succeeded; until then a pass that
 failed is run again after a pause. `APPREG_IPC_WATCH_REQ` adds the sender's
 endpoint to the watchers, which get `APPREG_IPC_CHANGED` with each new
 generation; a watcher whose queue is full is offered the newest one again until
-it takes it, and one whose endpoint is gone is dropped. Every exchange is an
+it takes it, for 30 seconds at most, and one whose endpoint is gone is
+dropped. Every exchange is an
 intent on the registry's one event loop.
 
 The trust in a listing is for showing packages: the kernel verifies a package
@@ -498,11 +501,12 @@ start lists `/user/apps` as it finds it.
 
 **`pkg`** (`src/utils/pkg`) is the registry's client: `pkg list` prints one
 line per entry, `<trust>\t<category>\t<name>\t<path>`, each note after a
-tab: `renamed`, `unchecked`, `icon` (the icon is served) or `withheld`;
+tab: `renamed`, `unchecked`, `icon` (the icon is served), `withheld` or
+`toolarge`;
 `pkg openers <file>` prints one line per app that opens the file,
 `<role>\t<trust>\t<name>\t<path>` and the notes; `pkg refresh` has the
 registry run a pass and prints the generation it ended with; `pkg watch` waits
-for the listing to change. `pkg install <absolute path>` and
+for the listing to change, five minutes at most. `pkg install <absolute path>` and
 `pkg remove <file>` (`name.wap`, `name`, or its path in `/user/apps`) make the
 two changes; `pkg` declares `apps.install`, which follows the requester, so it
 holds it when the console shell starts it.

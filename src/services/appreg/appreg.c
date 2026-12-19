@@ -61,6 +61,8 @@
 /* Before the first listing exists, a pass that failed is run again after this
  * many scheduler ticks. */
 #define APPREG_RETRY_TICKS 1000
+/* A watcher whose queue stays full this long is dropped. */
+#define APPREG_WATCH_DROP_TICKS (30 * WASMOS_SCHED_TICK_HZ)
 /* The first pass waits this long for /user to be mounted. */
 #define APPREG_MOUNT_GRACE_TICKS (5 * WASMOS_SCHED_TICK_HZ)
 
@@ -94,10 +96,12 @@ static int32_t g_mount_buffer = -1;
 
 /* Endpoints told about each new generation. `pending` is set while the
  * newest generation has not reached the endpoint; it is offered again on
- * each turn of the loop. Grows by doubling. */
+ * each turn of the loop, for APPREG_WATCH_DROP_TICKS at most. Grows by
+ * doubling. */
 typedef struct {
     int32_t endpoint;
     int pending;
+    int32_t pending_since; /* the tick the first offer of it was refused at; 0 before */
 } appreg_watcher_t;
 static appreg_watcher_t* g_watchers;
 static uint32_t g_watcher_count, g_watcher_cap;
@@ -197,20 +201,27 @@ static int watchers_pending(void) {
 }
 
 /* Offer the current generation to every watcher it has not reached. One whose
- * queue is full keeps it pending; one whose endpoint is gone is dropped. */
+ * queue is full keeps it pending, until it has been full for
+ * APPREG_WATCH_DROP_TICKS; one whose endpoint is gone is dropped. */
 static void watchers_notify(void) {
+    const int32_t now = wasmos_sched_ticks();
     uint32_t kept = 0;
     for (uint32_t i = 0; i < g_watcher_count; ++i) {
         appreg_watcher_t w = g_watchers[i];
         if (w.pending) {
             const int32_t rc = wasmos_ipc_send(
                 w.endpoint, g_endpoint, APPREG_IPC_CHANGED, 0, 0, (int32_t)g_generation, 0, 0);
-            if (rc == WASMOS_IPC_ERR_FULL)
-                w.pending = 1;
-            else if (rc != 0)
+            if (rc == WASMOS_IPC_ERR_FULL) {
+                if (w.pending_since == 0)
+                    w.pending_since = now != 0 ? now : 1;
+                else if (now - w.pending_since >= APPREG_WATCH_DROP_TICKS)
+                    continue; /* never drains: dropped */
+            } else if (rc != 0) {
                 continue; /* gone: dropped */
-            else
+            } else {
                 w.pending = 0;
+                w.pending_since = 0;
+            }
         }
         g_watchers[kept++] = w;
     }
@@ -445,6 +456,7 @@ static void on_scanned(void* user, app_scan_result_t* result, int32_t status) {
     }
     g_pass = result->catalog;
     memset(&result->catalog, 0, sizeof(result->catalog));
+    appreg_icon_cap(&g_pass, WASMOS_APPREG_ICON_MAX);
     if (packages_collect() != WASMOS_ERR_NONE) {
         packages_clear();
         app_catalog_clear(&g_pass);
@@ -491,7 +503,7 @@ static int32_t list_parse(const wasmos_ipc_message_t* msg, wasmos_appreg_request
         wasmos_xfer_buffer_lent_by(
             msg->arg0, owner, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) != 0 ||
         wasmos_xfer_buffer_read(msg->arg0, d, (int32_t)sizeof(*d), msg->arg1) != 0 ||
-        d->version != WASMOS_APPREG_VERSION || d->bytes != sizeof(*d) ||
+        d->version != WASMOS_APPREG_VERSION || d->bytes != sizeof(*d) || d->flags != 0 ||
         d->result_off > (uint32_t)msg->arg2 ||
         d->result_cap > (uint32_t)msg->arg2 - d->result_off || d->name_off > (uint32_t)msg->arg2 ||
         d->name_len > (uint32_t)msg->arg2 - d->name_off)
@@ -1014,8 +1026,10 @@ int32_t initialize(void) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 16);
         const int32_t now = wasmos_sched_ticks();
         appreg_job_tick(g_job, now, APPREG_STALL_TICKS);
-        if (watchers_pending())
+        if (watchers_pending()) {
             watchers_notify();
+            poll_update();
+        }
         if (g_first_pass_at != 0) {
             if (now - g_first_pass_at >= 0)
                 pass_start();

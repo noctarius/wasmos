@@ -1127,7 +1127,7 @@ typedef struct __attribute__((packed)) {
  * lends READ|WRITE; every offset counts from the region's start. */
 #define WASMOS_APPREG_NAME "appreg"
 #define WASMOS_APPREG_CLASS "apps"
-#define WASMOS_APPREG_VERSION 1u
+#define WASMOS_APPREG_VERSION 2u
 
 typedef struct __attribute__((packed)) {
     uint16_t version;    /* WASMOS_APPREG_VERSION */
@@ -1136,7 +1136,7 @@ typedef struct __attribute__((packed)) {
     uint32_t result_off; /* where the records go */
     uint32_t result_cap; /* how many bytes they may take */
     uint32_t generation; /* written by the registry: the listing's generation */
-    uint32_t flags;      /* 0 */
+    uint32_t flags;      /* 0; anything else is refused */
     uint32_t name_off;   /* OPENERS: the file's name, UTF-8, not NUL-terminated; */
     uint32_t name_len;   /*   LIST: 0 */
 } wasmos_appreg_request_t;
@@ -1149,10 +1149,17 @@ typedef struct __attribute__((packed)) {
 /* The package could not be verified (it could not be read): `trust` is
  * APP_TRUST_INVALID and says nothing about its signature. */
 #define WASMOS_APPREG_ENTRY_UNCHECKED 0x2u
-/* The package names an icon, and the registry does not serve it: the entry is
- * RENAMED, or the icon is byte for byte a verified app's. A client draws its
- * generic icon, so an unverified package never shows a verified app's. */
+/* The package carries the icon its manifest names, and the registry does not
+ * serve it: the entry is RENAMED, or the icon is byte for byte a verified
+ * app's. A client draws its generic icon, so an unverified package never shows
+ * a verified app's. */
 #define WASMOS_APPREG_ENTRY_ICON_WITHHELD 0x4u
+/* The package's icon is larger than WASMOS_APPREG_ICON_MAX, and the registry
+ * does not serve it: a client draws its generic icon. */
+#define WASMOS_APPREG_ENTRY_ICON_TOO_LARGE 0x8u
+/* The largest icon a LIST record carries, so a client that leaves room for
+ * this much beside the strings can read every record. */
+#define WASMOS_APPREG_ICON_MAX 32768u
 
 /* One entry of a LIST: a launcher of one package. The four strings follow the
  * record in this order, UTF-8, not NUL-terminated, and then the icon's bytes;

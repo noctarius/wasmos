@@ -27,4 +27,8 @@
  * byte for byte the icon of an entry of a verified package. */
 void appreg_naming_rule(app_catalog_t* catalog);
 
+/* Free the icon of every entry whose icon is larger than `max` bytes and mark
+ * it WASMOS_APPREG_ENTRY_ICON_TOO_LARGE. */
+void appreg_icon_cap(app_catalog_t* catalog, uint32_t max);
+
 #endif /* APPREG_NAMES_H */

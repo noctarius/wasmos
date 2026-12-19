@@ -163,6 +163,20 @@ static void test_document_records_follow_the_rule(void) {
            "the verified opener keeps its name");
 }
 
+static void test_an_icon_past_the_cap_is_not_served(void) {
+    reset();
+    app_entry_t* big = add("Big", "/user/apps/big.wap", APP_TRUST_PUBLISHER);
+    set_icon(big, "0123456789");
+    app_entry_t* small = add("Small", "/user/apps/small.wap", APP_TRUST_UNSIGNED);
+    set_icon(small, "012345678");
+    appreg_icon_cap(&g_catalog, 9);
+    expect(!big->icon && big->icon_size == 0 && big->icon_format == 0 &&
+               (big->trust_flags & WASMOS_APPREG_ENTRY_ICON_TOO_LARGE),
+           "an icon past the cap is freed and marked");
+    expect(small->icon && small->icon_size == 9 && small->trust_flags == 0,
+           "an icon at the cap stays");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"an unverified package takes its file name",
@@ -176,6 +190,7 @@ int main(void) {
         {"a verified app's icon is withheld under any name",
          test_a_verified_app_s_icon_is_withheld_under_any_name},
         {"document records follow the rule", test_document_records_follow_the_rule},
+        {"an icon past the cap is not served", test_an_icon_past_the_cap_is_not_served},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     reset();

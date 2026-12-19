@@ -7,8 +7,9 @@
  *                      allowed, invalid) and a note is "renamed" (the name is
  *                      the package's file name: its own belongs to a verified
  *                      app), "unchecked" (the package could not be verified),
- *                      "icon" (the registry serves the launcher's icon) or
+ *                      "icon" (the registry serves the launcher's icon),
  *                      "withheld" (it withholds the icon the package names)
+ *                      or "toolarge" (the icon is past WASMOS_APPREG_ICON_MAX)
  *        pkg refresh   have the registry list the search path and verify every
  *                      package again, and print "generation N" once it has
  *        pkg openers <file>
@@ -16,7 +17,9 @@
  *                      "<role>\t<trust>\t<name>\t<path>[\t<note>...]", role
  *                      "editor" or "viewer", the notes as for list
  *        pkg watch     print "watching generation N", then wait for the
- *                      listing to change and print "changed generation N"
+ *                      listing to change and print "changed generation N";
+ *                      with no change in CHANGE_DEADLINE_POLLS polls (about
+ *                      five minutes) it ends with WASMOS_TIMEOUT
  *        pkg install <path>
  *                      install the package at the absolute <path> into
  *                      /user/apps under its file name, and print
@@ -63,7 +66,8 @@
 #define POLL_MS 250
 #define DEADLINE_POLLS 120
 #define CHANGE_DEADLINE_POLLS 1200
-/* A record holds its launcher's icon. */
+/* A record holds its launcher's icon, at most WASMOS_APPREG_ICON_MAX bytes:
+ * every record fits beside the descriptor and the name. */
 #define LIST_CAP 65536
 /* Where an OPENERS' file name goes, after the descriptor; the records follow. */
 #define NAME_CAP 256
@@ -192,11 +196,12 @@ static void field(char* out, size_t cap, const char* s, uint32_t len) {
 static void notes(char* out, size_t cap, uint8_t flags, uint32_t icon_len) {
     (void)snprintf(out,
                    cap,
-                   "%s%s%s%s",
+                   "%s%s%s%s%s",
                    (flags & WASMOS_APPREG_ENTRY_RENAMED) ? "\trenamed" : "",
                    (flags & WASMOS_APPREG_ENTRY_UNCHECKED) ? "\tunchecked" : "",
                    icon_len ? "\ticon" : "",
-                   (flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) ? "\twithheld" : "");
+                   (flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) ? "\twithheld" : "",
+                   (flags & WASMOS_APPREG_ENTRY_ICON_TOO_LARGE) ? "\ttoolarge" : "");
 }
 
 /* Print the `count` LIST records of `bytes` bytes at `data`; WASMOS_ERR_NONE,

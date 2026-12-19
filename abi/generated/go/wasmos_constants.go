@@ -602,3 +602,5 @@ const WASMOS_CAP_KEYRING_ADMIN int32 = 15
 const WASMOS_CAP_FS_INSPECT int32 = 16
 // acpi.opregion: port I/O for AML SystemIO operation regions, on any port outside the kernel's deny-list (acpi-bus; docs/architecture/10).
 const WASMOS_CAP_ACPI_OPREGION int32 = 17
+// apps.install: install packages into and remove them from /user/apps through the app registry (APPREG_IPC_INSTALL_REQ/REMOVE_REQ; the pkg utility, the console shell).
+const WASMOS_CAP_APPS_INSTALL int32 = 18

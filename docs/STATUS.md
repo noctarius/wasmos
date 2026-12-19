@@ -1097,8 +1097,17 @@ linked feature documents for rationale and rollout plans.
   package that claims a verified app's name under its file name.
   `APPREG_IPC_LIST_REQ` / `APPREG_IPC_REFRESH_REQ`; the `pkg` utility (`list`,
   `refresh`). Tests: `tests/test_app_registry.py` (trust per package, the
-  naming rule, a refresh seeing `trust allow`). Not yet: installing into
-  `/user/apps` (`pkg install`, an `apps.install` capability), change
+  naming rule, a refresh seeing `trust allow`).
+- App registry installs (#530, fourth part): `APPREG_IPC_INSTALL_REQ` copies a
+  package into `/user/apps` (to `<name>.part`, verified, renamed into place;
+  an altered package is refused) and `APPREG_IPC_REMOVE_REQ` unlinks one, both
+  gated by the new capability kind `apps.install` (18, follows the requester;
+  held by the console shell, vt, terminal, workbench and `apps`). `pkg install
+  <absolute path>` / `pkg remove <file>`. Tests: `tests/test_pkg_install.py`
+  (unsigned and publisher installs, the altered refusal leaving no `.part`, a
+  sender without `apps.install` refused, remove and NOT_INSTALLED, an install
+  surviving a restart on its own `/user` image), `test_capability` (the kind by
+  name, follows the requester, system key only). Not yet: change
   notifications, and the workbench and explorer reading the registry.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)

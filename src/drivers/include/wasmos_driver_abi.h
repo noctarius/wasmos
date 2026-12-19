@@ -1152,6 +1152,24 @@ typedef struct __attribute__((packed)) {
     uint16_t args_len;     /* the launcher's arguments, each NUL-terminated; 0 for none */
 } wasmos_appreg_entry_t;
 
+/* The install directory APPREG_IPC_INSTALL_REQ copies into and
+ * APPREG_IPC_REMOVE_REQ removes from. */
+#define WASMOS_APPREG_INSTALL_DIR "/user/apps"
+
+/* The descriptor of an APPREG_IPC_INSTALL_REQ or APPREG_IPC_REMOVE_REQ, at
+ * `arg1` of the client-owned buffer `arg0`, which the client lends READ; the
+ * request's `arg2` covers it and the path. The path is UTF-8, not
+ * NUL-terminated, at `path_off` from the descriptor: for INSTALL the package's
+ * absolute path, for REMOVE a file name in WASMOS_APPREG_INSTALL_DIR ending
+ * in ".wap". */
+typedef struct __attribute__((packed)) {
+    uint16_t version; /* WASMOS_APPREG_VERSION */
+    uint16_t bytes;   /* sizeof(wasmos_appreg_package_t) */
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t flags; /* 0 */
+} wasmos_appreg_package_t;
+
 /* Sample formats a stream descriptor names. Little-endian, interleaved. */
 #define WASMOS_AUDIO_FMT_U8 1u
 #define WASMOS_AUDIO_FMT_S16LE 2u

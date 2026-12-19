@@ -567,3 +567,4 @@ the kernel's capability_kind_t takes the same values.
 | `WASMOS_CAP_KEYRING_ADMIN` | 15 | keyring.admin: change what the keyring trusts -- add a publisher key, allow a package to start anyway (the trust utility, the console shell). |
 | `WASMOS_CAP_FS_INSPECT` | 16 | fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell). |
 | `WASMOS_CAP_ACPI_OPREGION` | 17 | acpi.opregion: port I/O for AML SystemIO operation regions, on any port outside the kernel's deny-list (acpi-bus; docs/architecture/10). |
+| `WASMOS_CAP_APPS_INSTALL` | 18 | apps.install: install packages into and remove them from /user/apps through the app registry (APPREG_IPC_INSTALL_REQ/REMOVE_REQ; the pkg utility, the console shell). |

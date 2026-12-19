@@ -613,3 +613,6 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APPREG_BAD_REQUEST` | -0x00250001 | the request descriptor is not lent READ\|WRITE by the caller, is of another version, or names a region outside it |
 | `WASMOS_ERR_APPREG_NOT_READY` | -0x00250002 | the first pass over the search path has not ended yet; retry once it has (retryable) |
 | `WASMOS_ERR_APPREG_NO_ROOM` | -0x00250003 | the next entry does not fit the request's result region |
+| `WASMOS_ERR_APPREG_NOT_AUTHORIZED` | -0x00250004 | the sender lacks the apps.install capability, which installing and removing a package require |
+| `WASMOS_ERR_APPREG_ALTERED` | -0x00250005 | the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed |
+| `WASMOS_ERR_APPREG_NOT_INSTALLED` | -0x00250006 | no package of that file name is in the install directory |

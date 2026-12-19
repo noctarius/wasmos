@@ -1738,7 +1738,29 @@ pub const APPREG_IPC_LIST_REQ: i32 = 0x1800;
 /// APPREG_IPC_RESP with arg1 = the listing's generation, or
 /// APPREG_IPC_ERROR with the filesystem's code when the pass failed.
 pub const APPREG_IPC_REFRESH_REQ: i32 = 0x1801;
-/// arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH: arg1 = generation.
+/// Install the package at an absolute path into /user/apps under its
+/// file name. arg0 = buffer_id, arg1 = offset, arg2 = size of a
+/// wasmos_appreg_package_t descriptor and its path, in a client-owned
+/// buffer lent READ. Requires apps.install. The registry copies the
+/// package to <name>.part, verifies the copy (PROC_IPC_APP_VERIFY) and
+/// renames it over <name>. A deferred reply, once a pass that began
+/// after the copy has ended: APPREG_IPC_RESP with arg1 = generation and
+/// arg2 = the installed copy's APP_TRUST_* (when that pass failed, the
+/// package is installed and arg1 is the last listing's generation,
+/// which may not hold it yet), or APPREG_IPC_ERROR --
+/// NOT_AUTHORIZED, BAD_REQUEST, ALTERED (no trusted key verifies it and
+/// its digest is not allowed), or the filesystem's or process
+/// manager's code.
+pub const APPREG_IPC_INSTALL_REQ: i32 = 0x1802;
+/// Remove a package file (a file name ending in .wap) from /user/apps.
+/// arg0 = buffer_id, arg1 = offset, arg2 = size of a
+/// wasmos_appreg_package_t descriptor and the file name, lent READ.
+/// Requires apps.install. A deferred reply, once a pass that began
+/// after the removal has ended: APPREG_IPC_RESP with arg1 = generation
+/// (the last listing's when that pass failed), or APPREG_IPC_ERROR -- NOT_AUTHORIZED, BAD_REQUEST, NOT_INSTALLED,
+/// or the filesystem's code.
+pub const APPREG_IPC_REMOVE_REQ: i32 = 0x1803;
+/// arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*.
 pub const APPREG_IPC_RESP: i32 = 0x1880;
 /// arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's).
 pub const APPREG_IPC_ERROR: i32 = 0x18FF;

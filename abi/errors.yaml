@@ -671,3 +671,6 @@ domains:
       - { name: BAD_REQUEST, description: "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it" }
       - { name: NOT_READY,   description: "the first pass over the search path has not ended yet; retry once it has (retryable)" }
       - { name: NO_ROOM,     description: "the next entry does not fit the request's result region" }
+      - { name: NOT_AUTHORIZED, description: "the sender lacks the apps.install capability, which installing and removing a package require" }
+      - { name: ALTERED,     description: "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed" }
+      - { name: NOT_INSTALLED, description: "no package of that file name is in the install directory" }

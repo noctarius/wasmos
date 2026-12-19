@@ -470,6 +470,9 @@ const (
 	WASMOS_ERR_APPREG_BAD_REQUEST int32 = -0x00250001 // the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it
 	WASMOS_ERR_APPREG_NOT_READY int32 = -0x00250002 // the first pass over the search path has not ended yet; retry once it has (retryable)
 	WASMOS_ERR_APPREG_NO_ROOM int32 = -0x00250003 // the next entry does not fit the request's result region
+	WASMOS_ERR_APPREG_NOT_AUTHORIZED int32 = -0x00250004 // the sender lacks the apps.install capability, which installing and removing a package require
+	WASMOS_ERR_APPREG_ALTERED int32 = -0x00250005 // the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed
+	WASMOS_ERR_APPREG_NOT_INSTALLED int32 = -0x00250006 // no package of that file name is in the install directory
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1405,6 +1408,12 @@ func WasmosStrerror(c int32) string {
 		return "the first pass over the search path has not ended yet; retry once it has (retryable)"
 	case WASMOS_ERR_APPREG_NO_ROOM:
 		return "the next entry does not fit the request's result region"
+	case WASMOS_ERR_APPREG_NOT_AUTHORIZED:
+		return "the sender lacks the apps.install capability, which installing and removing a package require"
+	case WASMOS_ERR_APPREG_ALTERED:
+		return "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed"
+	case WASMOS_ERR_APPREG_NOT_INSTALLED:
+		return "no package of that file name is in the install directory"
 	default:
 		return "unknown error"
 	}

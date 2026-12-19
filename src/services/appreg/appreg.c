@@ -16,10 +16,16 @@
  *
  * A pass runs at start and on each APPREG_IPC_REFRESH_REQ; a refresh that
  * arrives during a pass is answered by the next one, which starts when the
- * current one ends. A verify the process manager leaves unanswered for
- * APPREG_STALL_TICKS leaves its package unchecked, and the pass goes on. Until
- * a pass has succeeded, one that failed is run again after
- * APPREG_RETRY_TICKS.
+ * current one ends.
+ *
+ * APPREG_IPC_INSTALL_REQ and APPREG_IPC_REMOVE_REQ change the install
+ * directory, WASMOS_APPREG_INSTALL_DIR (appreg_install.h); each needs
+ * apps.install, which is checked on the sender when the request arrives. They
+ * run one at a time, in the order they arrived, beside any pass; one that
+ * succeeds is answered like a refresh, by the first pass that begins after it,
+ * so the answer's generation is that of a listing which holds the change. A verify the process
+ * manager leaves unanswered for APPREG_STALL_TICKS leaves its package unchecked, and the pass goes
+ * on. Until a pass has succeeded, one that failed is run again after APPREG_RETRY_TICKS.
  * TODO(#530): nothing tells a client that the listing changed, and nothing
  * starts a pass when /user is mounted after the first one or a trust change
  * is made; a client sees either only after a REFRESH. The trust in a listing is advisory: the
@@ -35,6 +41,7 @@
 
 #include "app_catalog.h"
 #include "app_scan.h"
+#include "appreg_install.h"
 #include "appreg_names.h"
 #include "wasmos/api.h"
 #include "wasmos/app_verify.h"
@@ -73,11 +80,14 @@ static int32_t g_verify_sent_at; /* the tick it was sent at */
 /* The tick a failed first pass is run again at, 0 for none. */
 static int32_t g_retry_at;
 
-/* REFRESH requests: those the running pass answers, and those that came
- * during it, which the next pass answers. Each grows by doubling. */
+/* Requests a pass answers -- REFRESH, and INSTALL and REMOVE once done:
+ * those the running pass answers, and those that came during it, which the
+ * next pass answers. Each grows by doubling. */
 typedef struct {
     int32_t source;
     int32_t request_id;
+    int32_t a2;    /* the answer's arg2: an INSTALL's APP_TRUST_*, else 0 */
+    int is_change; /* an INSTALL or REMOVE, which succeeded already */
 } appreg_waiter_t;
 typedef struct {
     appreg_waiter_t* items;
@@ -85,7 +95,27 @@ typedef struct {
 } appreg_waiters_t;
 static appreg_waiters_t g_this_pass, g_next_pass;
 
+/* INSTALL and REMOVE requests not yet started, oldest first, and the job that
+ * runs them. Grows by doubling. */
+typedef struct {
+    int32_t source;
+    int32_t request_id;
+    int32_t type; /* APPREG_IPC_INSTALL_REQ or APPREG_IPC_REMOVE_REQ */
+    char* path;   /* the descriptor's path, copied when the request arrived */
+} appreg_change_t;
+static appreg_change_t* g_changes;
+static uint32_t g_change_count, g_change_cap;
+static appreg_job_t* g_job;
+static appreg_change_t g_change; /* the change g_job runs */
+
 static void pass_start(void);
+
+/* Park with APPREG_POLL_MS while a timer has to be driven -- a pass, a change,
+ * a retry -- and without a deadline otherwise. */
+static void poll_update(void) {
+    g_loop.poll_timeout_ms =
+        (g_pass_running || appreg_job_busy(g_job) || g_retry_at != 0) ? APPREG_POLL_MS : 0;
+}
 
 static void reply(int32_t destination, int32_t request_id, int32_t type, int32_t a1, int32_t a2,
                   int32_t a3) {
@@ -120,7 +150,8 @@ static int listing_same(const app_catalog_t* a, const app_catalog_t* b) {
 
 /* ---- a pass -------------------------------------------------------------------- */
 
-static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_id) {
+static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_id, int32_t a2,
+                          int is_change) {
     if (w->count == w->cap) {
         const uint32_t cap = w->cap ? w->cap * 2u : 4u;
         appreg_waiter_t* items = (appreg_waiter_t*)realloc(w->items, (size_t)cap * sizeof(*items));
@@ -129,18 +160,23 @@ static int32_t waiter_add(appreg_waiters_t* w, int32_t source, int32_t request_i
         w->items = items;
         w->cap = cap;
     }
-    w->items[w->count++] = (appreg_waiter_t){.source = source, .request_id = request_id};
+    w->items[w->count++] = (appreg_waiter_t){
+        .source = source, .request_id = request_id, .a2 = a2, .is_change = is_change};
     return WASMOS_ERR_NONE;
 }
 
+/* Answer every waiter of a pass that ended with `status`. A change was made
+ * before the pass began, so it is answered RESP whatever the pass ended with;
+ * after a failed pass its generation is that of the last listing, which may not
+ * hold the change yet. A refresh is answered with the pass's failure. */
 static void waiters_answer(appreg_waiters_t* w, int32_t status) {
     for (uint32_t i = 0; i < w->count; ++i) {
-        if (status == WASMOS_ERR_NONE)
+        if (status == WASMOS_ERR_NONE || w->items[i].is_change)
             reply(w->items[i].source,
                   w->items[i].request_id,
                   APPREG_IPC_RESP,
                   (int32_t)g_generation,
-                  0,
+                  w->items[i].a2,
                   0);
         else
             reply(w->items[i].source, w->items[i].request_id, APPREG_IPC_ERROR, status, 0, 0);
@@ -154,7 +190,6 @@ static uint32_t record_bytes(const app_entry_t* e);
  * listing. Starts the next pass when a refresh is waiting for one. */
 static void pass_end(int32_t status) {
     g_pass_running = 0;
-    g_loop.poll_timeout_ms = 0;
     if (status == WASMOS_ERR_NONE) {
         appreg_naming_rule(&g_pass);
         app_catalog_sort(&g_pass);
@@ -181,9 +216,9 @@ static void pass_end(int32_t status) {
             /* LIST has nothing to answer until a pass succeeds: try again. */
             const int32_t at = wasmos_sched_ticks() + APPREG_RETRY_TICKS;
             g_retry_at = at != 0 ? at : 1;
-            g_loop.poll_timeout_ms = APPREG_POLL_MS;
         }
     }
+    poll_update();
     waiters_answer(&g_this_pass, status);
     if (g_next_pass.count > 0) {
         const appreg_waiters_t answered = g_this_pass;
@@ -319,7 +354,7 @@ static void pass_start(void) {
     /* Running before the scan starts: it may end, and call pass_end, before
      * app_scan_start returns. */
     g_pass_running = 1;
-    g_loop.poll_timeout_ms = APPREG_POLL_MS;
+    poll_update();
     const int32_t fs = wasmos_fs_endpoint();
     const int32_t rc =
         fs < 0 ? WASMOS_PEER_GONE
@@ -433,8 +468,8 @@ static void on_list(void* user, const wasmos_ipc_message_t* msg) {
 
 static void on_refresh(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
-    const int32_t rc =
-        waiter_add(g_pass_running ? &g_next_pass : &g_this_pass, msg->source, msg->request_id);
+    const int32_t rc = waiter_add(
+        g_pass_running ? &g_next_pass : &g_this_pass, msg->source, msg->request_id, 0, 0);
     if (rc != WASMOS_ERR_NONE) {
         reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
         return;
@@ -443,6 +478,135 @@ static void on_refresh(void* user, const wasmos_ipc_message_t* msg) {
         g_retry_at = 0;
         pass_start();
     }
+}
+
+/* ---- installing and removing ------------------------------------------------- */
+
+static void change_next(void);
+
+static void on_changed(void* user, int32_t status, uint32_t trust) {
+    (void)user;
+    appreg_change_t c = g_change;
+    memset(&g_change, 0, sizeof(g_change));
+    const int install = c.type == APPREG_IPC_INSTALL_REQ;
+    if (status != WASMOS_ERR_NONE) {
+        printf("[appreg] %s %s failed: %d\n",
+               install ? "installing" : "removing",
+               c.path,
+               (int)status);
+        reply(c.source, c.request_id, APPREG_IPC_ERROR, status, 0, 0);
+    } else {
+        if (install)
+            printf("[appreg] installed %s into %s\n", c.path, WASMOS_APPREG_INSTALL_DIR);
+        else
+            printf("[appreg] removed %s from %s\n", c.path, WASMOS_APPREG_INSTALL_DIR);
+        /* Answered by the first pass that begins after the change. */
+        const int32_t rc = waiter_add(g_pass_running ? &g_next_pass : &g_this_pass,
+                                      c.source,
+                                      c.request_id,
+                                      install ? (int32_t)trust : 0,
+                                      1);
+        if (rc != WASMOS_ERR_NONE)
+            reply(c.source, c.request_id, APPREG_IPC_ERROR, rc, 0, 0);
+        else if (!g_pass_running) {
+            g_retry_at = 0;
+            pass_start();
+        }
+    }
+    free(c.path);
+    change_next();
+}
+
+/* Start the oldest change waiting, when none runs. One that cannot start is
+ * answered at once and the next is tried. */
+static void change_next(void) {
+    while (!appreg_job_busy(g_job) && g_change_count > 0) {
+        g_change = g_changes[0];
+        memmove(g_changes, g_changes + 1, (size_t)(g_change_count - 1) * sizeof(*g_changes));
+        g_change_count--;
+        const int32_t fs = wasmos_fs_endpoint();
+        int32_t rc = WASMOS_PEER_GONE;
+        if (fs >= 0 && g_change.type == APPREG_IPC_INSTALL_REQ)
+            rc = appreg_job_install(g_job,
+                                    &g_loop,
+                                    g_endpoint,
+                                    fs,
+                                    g_proc_endpoint,
+                                    WASMOS_APPREG_INSTALL_DIR,
+                                    g_change.path,
+                                    on_changed,
+                                    NULL);
+        else if (fs >= 0)
+            rc = appreg_job_remove(g_job,
+                                   &g_loop,
+                                   g_endpoint,
+                                   fs,
+                                   WASMOS_APPREG_INSTALL_DIR,
+                                   g_change.path,
+                                   on_changed,
+                                   NULL);
+        if (rc != WASMOS_ERR_NONE) {
+            reply(g_change.source, g_change.request_id, APPREG_IPC_ERROR, rc, 0, 0);
+            free(g_change.path);
+            memset(&g_change, 0, sizeof(g_change));
+        }
+    }
+    poll_update();
+}
+
+/* The path of an INSTALL's or a REMOVE's descriptor, as a new string: the
+ * buffer must be lent at least READ by the requester, and the descriptor and
+ * path lie inside the region. */
+static int32_t change_parse(const wasmos_ipc_message_t* msg, char** out) {
+    wasmos_appreg_package_t d;
+    const int32_t owner = wasmos_ipc_endpoint_owner(msg->source);
+    *out = NULL;
+    if (msg->arg1 < 0 || msg->arg2 < (int32_t)sizeof(d) ||
+        (int64_t)msg->arg1 + msg->arg2 > INT32_MAX || owner <= 0 ||
+        wasmos_xfer_buffer_lent_by(msg->arg0, owner, WASMOS_BUFFER_GRANT_READ) != 0 ||
+        wasmos_xfer_buffer_read(msg->arg0, &d, (int32_t)sizeof(d), msg->arg1) != 0 ||
+        d.version != WASMOS_APPREG_VERSION || d.bytes != sizeof(d) || d.flags != 0 ||
+        d.path_len == 0 || d.path_len > SPAWN_WATCH_PATH_MAX || d.path_off > (uint32_t)msg->arg2 ||
+        d.path_len > (uint32_t)msg->arg2 - d.path_off)
+        return WASMOS_ERR_APPREG_BAD_REQUEST;
+    char* path = (char*)malloc(d.path_len + 1);
+    if (!path)
+        return WASMOS_NOMEM;
+    path[d.path_len] = '\0';
+    if (wasmos_xfer_buffer_read(
+            msg->arg0, path, (int32_t)d.path_len, msg->arg1 + (int32_t)d.path_off) != 0 ||
+        strlen(path) != d.path_len) { /* a NUL inside the path */
+        free(path);
+        return WASMOS_ERR_APPREG_BAD_REQUEST;
+    }
+    *out = path;
+    return WASMOS_ERR_NONE;
+}
+
+static void on_change(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    char* path = NULL;
+    int32_t rc = wasmos_ipc_endpoint_has_cap(msg->source, WASMOS_CAP_APPS_INSTALL) == 1
+                     ? change_parse(msg, &path)
+                     : WASMOS_ERR_APPREG_NOT_AUTHORIZED;
+    if (rc == WASMOS_ERR_NONE && g_change_count == g_change_cap) {
+        const uint32_t cap = g_change_cap ? g_change_cap * 2u : 4u;
+        appreg_change_t* items = (appreg_change_t*)realloc(g_changes, (size_t)cap * sizeof(*items));
+        if (items) {
+            g_changes = items;
+            g_change_cap = cap;
+        } else {
+            rc = WASMOS_NOMEM;
+        }
+    }
+    if (rc != WASMOS_ERR_NONE) {
+        free(path);
+        reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
+        return;
+    }
+    g_changes[g_change_count++] = (appreg_change_t){
+        .source = msg->source, .request_id = msg->request_id, .type = msg->type, .path = path};
+    change_next();
 }
 
 /* ---- start --------------------------------------------------------------------- */
@@ -490,13 +654,16 @@ int32_t initialize(void) {
     g_proc_endpoint = wasmos_startup_proc_endpoint();
     g_endpoint = wasmos_ipc_create_endpoint();
     g_scan = app_scan_create();
-    if (g_endpoint < 0 || !g_scan) {
+    g_job = appreg_job_create();
+    if (g_endpoint < 0 || !g_scan || !g_job) {
         printf("[appreg] cannot start: no endpoint or memory\n");
         return g_endpoint < 0 ? g_endpoint : WASMOS_NOMEM;
     }
     wasmos_sys_event_loop_init(&g_loop, g_endpoint, 0x6000);
     if (wasmos_sys_event_register(&g_loop, APPREG_IPC_LIST_REQ, on_list, NULL) != 0 ||
-        wasmos_sys_event_register(&g_loop, APPREG_IPC_REFRESH_REQ, on_refresh, NULL) != 0) {
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_REFRESH_REQ, on_refresh, NULL) != 0 ||
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_INSTALL_REQ, on_change, NULL) != 0 ||
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_REMOVE_REQ, on_change, NULL) != 0) {
         printf("[appreg] cannot start: handler table full\n");
         return WASMOS_NOMEM;
     }
@@ -509,6 +676,7 @@ int32_t initialize(void) {
     for (;;) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 16);
         const int32_t now = wasmos_sched_ticks();
+        appreg_job_tick(g_job, now, APPREG_STALL_TICKS);
         if (g_pass_running) {
             app_scan_tick(g_scan, now, APPREG_STALL_TICKS);
             verify_tick(now);

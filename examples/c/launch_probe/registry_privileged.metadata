@@ -1,0 +1,33 @@
+version = 1
+
+# The launch probe unsigned, declaring svc.control
+# (tests/test_workbench_launch_confirm.py): the workbench asks before it starts
+# it for a requester without that capability, and its question says the
+# package is from an unverified publisher; its Applications entry carries the
+# open padlock.
+[package]
+name = "reg_privileged"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "svc.control"
+flags = 0
+
+[app]
+display_name = "Registry Privileged"
+category = "Tests"
+description = "An unsigned package declaring svc.control"
+icon = "icons/launch_probe.svg"
+
+[[app.launcher]]
+args = ["--registry"]

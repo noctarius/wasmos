@@ -1054,8 +1054,8 @@ linked feature documents for rationale and rollout plans.
   gone instead of retrying it, which held up every client's input (#590).
 - Opening documents (#527, first part): the workbench's catalog holds the
   extensions every app manifest of the search path claims (`documents`,
-  launchers or not); `WORKBENCH_IPC_OPENERS_REQ` lists the apps that open a
-  path, editors before viewers, then by name. A double click on a file in the
+  launchers or not); the apps that open a path come editors before viewers,
+  then by name (asked of the app registry since its sixth part). A double click on a file in the
   explorer or on the desktop starts the first on it, the file's path its one
   argument; the explorer's fixed sound-file rule is gone (the player claims
   them). Tests: `tests/test_workbench_open.py` (`examples/c/open_probe`;
@@ -1134,8 +1134,18 @@ linked feature documents for rationale and rollout plans.
   one more pass. `pkg openers <file>`, `pkg watch`. Tests:
   `tests/test_app_registry.py` (icons served and withheld, openers renamed, a
   watcher told of an install), `test_appreg_names` (icons, document records).
-  Not yet: the workbench and explorer reading the registry; a trust change
-  starting a pass (#630).
+  Not yet: a trust change starting a pass (#630).
+- App registry clients (#530, sixth part): the workbench watches the registry
+  and builds its Applications menu from the registry's LIST (its own scan is
+  the fallback without `appreg`), with the open padlock on unverified entries
+  and the crossed-out one on altered ones; its start question names an
+  unverified publisher. The desktop and the explorer ask the registry's
+  OPENERS which app opens a document; `WORKBENCH_IPC_OPENERS_REQ` is retired.
+  Tests: `tests/test_workbench_launch_confirm.py` (badges, the unverified
+  question; `reg_privileged.wap`), `test_workbench_open.py` (`open_probe`
+  through the registry), the registry-record cases of
+  `tests/unit/test_workbench_catalog.c`. Not yet: the explorer's Kind and
+  badges for packages, desktop badges, the `apps` utility on the registry.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

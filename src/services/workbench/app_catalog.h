@@ -36,10 +36,14 @@ typedef struct {
     uint8_t caps_known;
     /* The package's trust as the app registry verified it (APP_TRUST_*, with
      * WASMOS_APPREG_ENTRY_* flags and the key its signature names); set only
-     * in the registry's catalog (src/services/appreg), zero elsewhere. */
+     * in the registry's catalog (src/services/appreg) and in one built from
+     * its records (app_catalog_add_record), zero elsewhere. */
     uint8_t trust;
     uint8_t trust_flags;
     uint8_t key_id[16];
+    /* `trust` is the registry's answer: set by app_catalog_add_record. A scan's
+     * entry says nothing about trust. */
+    uint8_t trust_known;
 } app_entry_t;
 
 /* The roles of a document type (the manifest's `role`), in the order the
@@ -76,6 +80,15 @@ typedef struct {
  * (nothing is added then), and WASMOS_NOMEM. */
 int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const uint8_t* table,
                                 uint32_t size, uint32_t count);
+
+/* Add the entry of the app registry's LIST record (wasmos_appreg_entry_t,
+ * wasmos_driver_abi.h) at `data`, of which `avail` bytes were written, as
+ * the registry sent it: its name, category, path, arguments, icon,
+ * capability kinds (caps_known), and trust (trust_known). *used gets the
+ * record's size. WASMOS_ERR_NONE; WASMOS_INVAL for a record that does not fit
+ * `avail` or whose lengths do not fit its size; WASMOS_NOMEM. */
+int32_t app_catalog_add_record(app_catalog_t* catalog, const uint8_t* data, uint32_t avail,
+                               uint32_t* used);
 
 /* Order the entries by category, then name, then path (bytewise), then
  * arguments, so a catalog's order never depends on its listing order; and the document

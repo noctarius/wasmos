@@ -16,13 +16,14 @@
  * it, activating a `.wap` package hands it to the workbench to start (which
  * asks the user first when the package declares more than any app gets:
  * explorer itself holds no authority to give, #557), activating any other
- * file asks the workbench which apps open its type
- * (WORKBENCH_IPC_OPENERS_REQ: the app manifests' `documents`) and starts the
- * first on it, the file's path its one argument; a file no app opens shows
- * its kind and size. A right click on a row opens a menu at the pointer
- * (libui's ui_menu_popup): "Open" does what a double click does, and for a
- * file some app opens "Open with" lists every one, in the workbench's order,
- * and starts the one chosen on the file.
+ * file asks the app registry which apps open its type
+ * (APPREG_IPC_OPENERS_REQ: the app manifests' `documents`, an unverified
+ * package under its file name when it claims a verified app's) and has the
+ * workbench start the first on it, the file's path its one argument; a file
+ * no app opens shows its kind and size. A right click on a row opens a menu
+ * at the pointer (libui's ui_menu_popup): "Open" does what a double click
+ * does, and for a file some app opens "Open with" lists every one, in the
+ * registry's order, and starts the one chosen on the file.
  *
  * -v writes the status line to the console as "explorer: <path>: <status>"
  * once the frame showing it has been presented. -vv also writes
@@ -318,7 +319,11 @@ static int32_t g_spawn_buffer = -1;
 static wasmos_sys_svc_watch_t g_workbench_watch;
 static int32_t g_workbench_endpoint = -1;
 static char g_spawn_name[EXPLORER_PATH_MAX];
-/* The workbench's OPENERS in flight, 0 for none: which app opens the document
+/* The app registry, followed by name: it says which apps open a document
+ * (APPREG_IPC_OPENERS_REQ). */
+static wasmos_sys_svc_watch_t g_appreg_watch;
+static int32_t g_appreg_endpoint = -1;
+/* The registry's OPENERS in flight, 0 for none: which app opens the document
  * at g_open_path. Its buffer belongs to the request and is released with the
  * answer. */
 static int32_t g_open_inflight_id = 0;
@@ -350,9 +355,11 @@ static int32_t g_menu_sub_reported = 0;
 static int32_t g_menu_waiting = 0;
 static void explorer_menu_ask(void);
 static void explorer_menu_answer(const char* lines);
-/* Where the answer's lines go in the request buffer, and how many bytes they
- * may take: the first line is all the explorer reads. */
-#define EXPLORER_OPENERS_CAP 1024u
+/* Where the answer's records go in the request buffer, and how many bytes they
+ * may take; and the bytes of the lines they become ("<role>\t<name>\t<path>\n"
+ * each), which the context menu and a double click read. */
+#define EXPLORER_OPENERS_CAP 2048u
+#define EXPLORER_OPENER_LINES 2048u
 
 static void explorer_set_status(const char* text) {
     ui_component_set_text(&g_ctx, g_status_id, text ? text : "");
@@ -1565,6 +1572,22 @@ static void explorer_workbench_gone(void) {
         g_spawn_buffer = -1;
         explorer_set_statusf_error("Cannot start", g_spawn_name, WASMOS_PEER_GONE);
     }
+    explorer_menu_ask();
+}
+
+static void explorer_on_appreg(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
+    (void)user;
+    (void)watch;
+    g_appreg_endpoint = endpoint;
+    /* Its end arrives as a hangup (explorer_on_hangup). */
+    (void)wasmos_ipc_peer_await(g_ctx.event_endpoint, endpoint);
+}
+
+/* The app registry ended (its supervisor starts it again): an OPENERS it held
+ * is answered by nobody now. */
+static void explorer_appreg_gone(void) {
+    g_appreg_endpoint = -1;
+    wasmos_sys_svc_watch_forget(&g_appreg_watch);
     if (g_open_inflight_id != 0) {
         wasmos_sys_intent_cancel(ui_loop(&g_ctx), g_open_inflight_id);
         g_open_inflight_id = 0;
@@ -1692,24 +1715,67 @@ static void explorer_open_fallback(void) {
     explorer_set_status(line);
 }
 
-/* The workbench's OPENERS answer: the first line names the app a double click
- * opens the document in ("<role>\t<name>\t<path>\n"); start it on the
- * document. */
+/* The registry's OPENERS records, `bytes` bytes of `count` records at
+ * `data`, as lines "<role>\t<name>\t<path>\n" into `out` (`cap` bytes, NUL
+ * included). A record that does not fit what was written ends the lines; one
+ * whose name or path holds a tab or newline, or that does not fit `out`, is
+ * left out. Returns 0, or -1 when a record is malformed. */
+static int explorer_opener_lines(const uint8_t* data, uint32_t bytes, int32_t count, char* out,
+                                 size_t cap) {
+    size_t at = 0;
+    out[0] = '\0';
+    for (int32_t i = 0, off = 0; i < count; ++i) {
+        wasmos_appreg_opener_t o;
+        if (bytes - (uint32_t)off < sizeof(o))
+            return -1;
+        memcpy(&o, data + off, sizeof(o));
+        if (o.bytes < sizeof(o) + (uint32_t)o.name_len + o.path_len ||
+            o.bytes > bytes - (uint32_t)off)
+            return -1;
+        const char* name = (const char*)data + off + sizeof(o);
+        const char* path = name + o.name_len;
+        off += (int32_t)o.bytes;
+        int clean = 1;
+        for (uint32_t k = 0; k < (uint32_t)o.name_len + o.path_len; ++k)
+            if (name[k] == '\t' || name[k] == '\n' || name[k] == '\0')
+                clean = 0;
+        const size_t need = 7u + o.name_len + 1u + o.path_len + 1u;
+        if (!clean || at + need >= cap)
+            continue;
+        const char* role = o.role == WASMOS_APPREG_ROLE_VIEWER ? "viewer" : "editor";
+        memcpy(out + at, role, 6);
+        out[at + 6] = '\t';
+        at += 7;
+        memcpy(out + at, name, o.name_len);
+        at += o.name_len;
+        out[at++] = '\t';
+        memcpy(out + at, path, o.path_len);
+        at += o.path_len;
+        out[at++] = '\n';
+        out[at] = '\0';
+    }
+    return 0;
+}
+
+/* The registry's OPENERS answer: its first record names the app a double
+ * click opens the document in; start it on the document. */
 static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
-    char lines[EXPLORER_OPENERS_CAP + 1];
+    static uint8_t records[EXPLORER_OPENERS_CAP];
+    char lines[EXPLORER_OPENER_LINES];
     char package[EXPLORER_PATH_MAX];
     (void)user;
     g_open_inflight_id = 0;
     int found = 0;
     int answered = 0;
-    if (msg->type == WORKBENCH_IPC_RESP && msg->arg1 > 0 && msg->arg2 > 0 &&
+    if (msg->type == APPREG_IPC_RESP && msg->arg1 > 0 && msg->arg2 > 0 &&
         (uint32_t)msg->arg2 <= EXPLORER_OPENERS_CAP &&
-        wasmos_xfer_buffer_read(
-            g_open_buffer,
-            lines,
-            msg->arg2,
-            (int32_t)(sizeof(wasmos_workbench_request_t) + EXPLORER_PATH_MAX)) == 0) {
-        lines[msg->arg2] = '\0';
+        wasmos_xfer_buffer_read(g_open_buffer,
+                                records,
+                                msg->arg2,
+                                (int32_t)(sizeof(wasmos_appreg_request_t) + EXPLORER_PATH_MAX)) ==
+            0 &&
+        explorer_opener_lines(records, (uint32_t)msg->arg2, msg->arg1, lines, sizeof(lines)) == 0 &&
+        lines[0] != '\0') {
         answered = 1;
     }
     (void)wasmos_xfer_buffer_release(g_open_buffer);
@@ -1732,8 +1798,8 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
     }
     if (found) {
         explorer_spawn(package, g_open_path);
-    } else if (msg->type == WORKBENCH_IPC_ERROR && msg->arg0 == WASMOS_ERR_WORKBENCH_NOT_READY) {
-        /* The workbench has not scanned the apps yet: asking again later can
+    } else if (msg->type == APPREG_IPC_ERROR && msg->arg0 == WASMOS_ERR_APPREG_NOT_READY) {
+        /* The registry has not listed the apps yet: asking again later can
          * find an app, which the file's kind and size would hide. */
         explorer_set_status("The applications are still being found; try again");
     } else {
@@ -1742,20 +1808,20 @@ static void explorer_on_openers(void* user, const wasmos_ipc_message_t* msg) {
     explorer_menu_ask();
 }
 
-/* Ask the workbench which apps open the document at `path`
- * (WORKBENCH_IPC_OPENERS_REQ) and, once it answers, start the first on it, or
+/* Ask the app registry which apps open the document at `path`
+ * (APPREG_IPC_OPENERS_REQ) and, once it answers, start the first on it, or
  * with `for_menu` list them all in the context menu. The request lies in a
- * buffer this process owns and lends the workbench READ|WRITE: the
+ * buffer this process owns and lends the registry READ|WRITE: the
  * descriptor, the path, then room for the answer. Returns 0 when the question
- * is on its way, -1 when it cannot be asked (no workbench, one already in
+ * is on its way, -1 when it cannot be asked (no registry, one already in
  * flight, or the request could not be set up). */
 static int explorer_open_document(const char* path, int32_t for_menu) {
-    wasmos_workbench_request_t d;
+    wasmos_appreg_request_t d;
     const uint32_t len = (uint32_t)strlen(path);
-    if (g_workbench_endpoint < 0 || g_open_inflight_id != 0 || len >= EXPLORER_PATH_MAX)
+    if (g_appreg_endpoint < 0 || g_open_inflight_id != 0 || len >= EXPLORER_PATH_MAX)
         return -1;
     memset(&d, 0, sizeof(d));
-    d.version = WASMOS_WORKBENCH_VERSION;
+    d.version = WASMOS_APPREG_VERSION;
     d.bytes = (uint16_t)sizeof(d);
     d.name_off = (uint32_t)sizeof(d);
     d.name_len = len;
@@ -1771,17 +1837,15 @@ static int explorer_open_document(const char* path, int32_t for_menu) {
     if (rc == 0)
         rc = wasmos_xfer_buffer_write(g_open_buffer, path, (int32_t)len, (int32_t)d.name_off);
     if (rc == 0) {
-        const int32_t grant =
-            wasmos_xfer_buffer_borrow(g_workbench_endpoint,
-                                      g_open_buffer,
-                                      WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+        const int32_t grant = wasmos_xfer_buffer_borrow(
+            g_appreg_endpoint, g_open_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
         rc = grant > 0 ? 0 : -1;
     }
     if (rc == 0)
         rc = wasmos_sys_intent_send(ui_loop(&g_ctx),
-                                    g_workbench_endpoint,
+                                    g_appreg_endpoint,
                                     g_ctx.event_endpoint,
-                                    WORKBENCH_IPC_OPENERS_REQ,
+                                    APPREG_IPC_OPENERS_REQ,
                                     g_open_buffer,
                                     0,
                                     size,
@@ -2434,13 +2498,16 @@ static void explorer_on_fs_message(void* user, const wasmos_ipc_message_t* msg) 
 }
 
 /* A peer of the window ended that is neither the compositor nor the font
- * service: fs-manager, or the workbench that starts packages for explorer. */
+ * service: fs-manager, the workbench that starts packages for explorer, or the
+ * app registry that says which apps open a document. */
 static void explorer_on_hangup(ui_context_t* ctx, const wasmos_ipc_message_t* msg) {
     (void)ctx;
     if (g_fs_endpoint >= 0 && msg->arg0 == g_fs_endpoint) {
         explorer_fs_on_message(msg);
     } else if (g_workbench_endpoint >= 0 && msg->arg0 == g_workbench_endpoint) {
         explorer_workbench_gone();
+    } else if (g_appreg_endpoint >= 0 && msg->arg0 == g_appreg_endpoint) {
+        explorer_appreg_gone();
     }
 }
 
@@ -2450,6 +2517,7 @@ static int explorer_register_handlers(void) {
     wasmos_sys_event_loop_t* loop = ui_loop(&g_ctx);
     g_ctx.on_hangup = explorer_on_hangup;
     memset(&g_workbench_watch, 0, sizeof(g_workbench_watch));
+    memset(&g_appreg_watch, 0, sizeof(g_appreg_watch));
     return (wasmos_sys_event_register(loop, FS_IPC_RESP, explorer_on_fs_message, NULL) != 0 ||
             wasmos_sys_event_register(loop, FS_IPC_ERROR, explorer_on_fs_message, NULL) != 0 ||
             wasmos_sys_svc_watch_start(&g_ctx.watches,
@@ -2457,6 +2525,13 @@ static int explorer_register_handlers(void) {
                                        WASMOS_WORKBENCH_NAME,
                                        0,
                                        explorer_on_workbench,
+                                       NULL,
+                                       NULL) != 0 ||
+            wasmos_sys_svc_watch_start(&g_ctx.watches,
+                                       &g_appreg_watch,
+                                       WASMOS_APPREG_NAME,
+                                       0,
+                                       explorer_on_appreg,
                                        NULL,
                                        NULL) != 0)
                ? -1

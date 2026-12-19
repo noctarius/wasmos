@@ -1,0 +1,310 @@
+/* appreg_client.c - see appreg_client.h. */
+#include "appreg_client.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wasmos/ipc.h"
+#include "wasmos_driver_abi.h"
+
+/* The client's buffer: the descriptor, then the records. A record carries at
+ * most WASMOS_APPREG_ICON_MAX bytes of icon, so each fits with room for its
+ * strings. */
+#define CLIENT_BUFFER (WASMOS_APPREG_ICON_MAX * 2u)
+#define CLIENT_RESULT_OFF ((uint32_t)sizeof(wasmos_appreg_request_t))
+
+static wasmos_sys_event_loop_t* g_loop;
+static int32_t g_reply_endpoint = -1;
+static appreg_client_listing_fn g_on_listing;
+static void* g_user;
+static wasmos_sys_svc_watch_t g_watch;
+static int g_started;
+
+static int32_t g_registry = -1; /* the bound endpoint, -1 before */
+static int32_t g_buffer = -1;   /* lent to g_registry */
+static int g_listing;           /* a LIST is in flight */
+static int g_list_again;        /* list again once the one in flight is done */
+static uint32_t g_cursor;
+static uint32_t g_generation; /* of the parts read so far; 0 before the first */
+static app_catalog_t g_reading;
+
+static void list_send(void);
+
+static void reading_reset(void) {
+    app_catalog_clear(&g_reading);
+    g_cursor = 0;
+    g_generation = 0;
+}
+
+/* The listing in flight ended: start the next one when one is wanted. */
+static void list_over(void) {
+    g_listing = 0;
+    reading_reset();
+    if (g_list_again) {
+        g_list_again = 0;
+        list_send();
+    }
+}
+
+static void on_list(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->type != APPREG_IPC_RESP) {
+        /* NOT_READY before the registry's first pass, which announces itself
+         * with a CHANGED; any other failure waits for the next one too. */
+        if (msg->arg0 != WASMOS_ERR_APPREG_NOT_READY)
+            printf("[workbench] registry listing failed: %d\n", (int)msg->arg0);
+        list_over();
+        return;
+    }
+    wasmos_appreg_request_t d;
+    const uint32_t bytes = (uint32_t)msg->arg2;
+    uint8_t* data = NULL;
+    int32_t rc = WASMOS_ERR_NONE;
+    if (msg->arg2 < 0 || bytes > CLIENT_BUFFER - CLIENT_RESULT_OFF ||
+        wasmos_xfer_buffer_read(g_buffer, &d, (int32_t)sizeof(d), 0) != 0)
+        rc = WASMOS_INVAL;
+    if (rc == WASMOS_ERR_NONE && g_generation != 0 && d.generation != g_generation) {
+        /* The listing changed between two parts: read it again whole. */
+        reading_reset();
+        list_send();
+        return;
+    }
+    if (rc == WASMOS_ERR_NONE && bytes > 0) {
+        data = (uint8_t*)malloc(bytes);
+        if (!data)
+            rc = WASMOS_NOMEM;
+        else if (wasmos_xfer_buffer_read(
+                     g_buffer, data, (int32_t)bytes, (int32_t)CLIENT_RESULT_OFF) != 0)
+            rc = WASMOS_INVAL;
+    }
+    for (uint32_t i = 0, at = 0; rc == WASMOS_ERR_NONE && i < (uint32_t)msg->arg1; ++i) {
+        uint32_t used = 0;
+        rc = app_catalog_add_record(&g_reading, data + at, bytes - at, &used);
+        at += used;
+    }
+    free(data);
+    if (rc != WASMOS_ERR_NONE) {
+        printf("[workbench] registry listing unreadable: %d\n", (int)rc);
+        list_over();
+        return;
+    }
+    g_generation = d.generation;
+    g_cursor = (uint32_t)msg->arg3;
+    if (g_cursor != 0) {
+        list_send();
+        return;
+    }
+    app_catalog_t done = g_reading;
+    const uint32_t generation = g_generation;
+    memset(&g_reading, 0, sizeof(g_reading));
+    list_over();
+    g_on_listing(g_user, &done, generation);
+}
+
+/* Send the LIST for the next part, or note that one is wanted while a LIST is
+ * already in flight. */
+static void list_send(void) {
+    if (g_registry < 0 || g_buffer < 0)
+        return;
+    wasmos_appreg_request_t d;
+    memset(&d, 0, sizeof(d));
+    d.version = WASMOS_APPREG_VERSION;
+    d.bytes = (uint16_t)sizeof(d);
+    d.cursor = g_cursor;
+    d.result_off = CLIENT_RESULT_OFF;
+    d.result_cap = CLIENT_BUFFER - CLIENT_RESULT_OFF;
+    if (wasmos_xfer_buffer_write(g_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
+        wasmos_sys_intent_send(g_loop,
+                               g_registry,
+                               g_reply_endpoint,
+                               APPREG_IPC_LIST_REQ,
+                               g_buffer,
+                               0,
+                               (int32_t)CLIENT_BUFFER,
+                               0,
+                               on_list,
+                               NULL,
+                               NULL) != 0) {
+        list_over();
+        return;
+    }
+    g_listing = 1;
+}
+
+/* List from the start, now or once the listing in flight is done. */
+static void list_start(void) {
+    if (g_listing) {
+        g_list_again = 1;
+        return;
+    }
+    reading_reset();
+    list_send();
+}
+
+static void on_changed(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->source == g_registry)
+        list_start();
+}
+
+static void on_watching(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->type != APPREG_IPC_RESP) {
+        printf("[workbench] registry watch failed: %d\n", (int)msg->arg0);
+        return;
+    }
+    if (msg->arg1 != 0)
+        list_start(); /* else the first pass's CHANGED starts it */
+}
+
+/* The registry's name was bound to `endpoint`: lend it a buffer, watch it,
+ * and list. A listing in flight to the endpoint before is dropped with its
+ * buffer, which releasing revokes. */
+static void on_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
+    (void)user;
+    (void)watch;
+    if (g_buffer >= 0)
+        (void)wasmos_xfer_buffer_release(g_buffer);
+    g_buffer = -1;
+    g_listing = 0;
+    g_list_again = 0;
+    reading_reset();
+    g_registry = endpoint;
+    g_buffer = wasmos_xfer_buffer_acquire((int32_t)CLIENT_BUFFER);
+    if (g_buffer < 0 ||
+        wasmos_xfer_buffer_borrow(
+            endpoint, g_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0 ||
+        wasmos_sys_intent_send(g_loop,
+                               endpoint,
+                               g_reply_endpoint,
+                               APPREG_IPC_WATCH_REQ,
+                               0,
+                               0,
+                               0,
+                               0,
+                               on_watching,
+                               NULL,
+                               NULL) != 0) {
+        printf("[workbench] cannot follow the registry\n");
+        if (g_buffer >= 0)
+            (void)wasmos_xfer_buffer_release(g_buffer);
+        g_buffer = -1;
+    }
+}
+
+int32_t appreg_client_start(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_set_t* set,
+                            int32_t reply_endpoint, appreg_client_listing_fn on_listing,
+                            void* user) {
+    if (g_started)
+        return WASMOS_AGAIN;
+    g_loop = loop;
+    g_reply_endpoint = reply_endpoint;
+    g_on_listing = on_listing;
+    g_user = user;
+    if (wasmos_sys_event_register(loop, APPREG_IPC_CHANGED, on_changed, NULL) != 0)
+        return WASMOS_NOMEM;
+    memset(&g_watch, 0, sizeof(g_watch));
+    const int32_t rc =
+        wasmos_sys_svc_watch_start(set, &g_watch, WASMOS_APPREG_NAME, 0, on_bound, NULL, NULL);
+    if (rc != 0)
+        return rc == -1 ? WASMOS_INVAL : rc;
+    g_started = 1;
+    return WASMOS_ERR_NONE;
+}
+
+/* The opener question in flight: its buffer and whom to tell. */
+#define OPENER_RESULT_CAP 4096u
+static int32_t g_opener_buffer = -1;
+static appreg_client_opener_fn g_opener_done;
+static void* g_opener_user;
+
+static void opener_end(int32_t status, const char* app) {
+    const appreg_client_opener_fn done = g_opener_done;
+    void* user = g_opener_user;
+    (void)wasmos_xfer_buffer_release(g_opener_buffer);
+    g_opener_buffer = -1;
+    g_opener_done = NULL;
+    done(user, status, app);
+}
+
+static void on_opener(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (msg->type != APPREG_IPC_RESP) {
+        opener_end(msg->arg0 < 0 ? msg->arg0 : WASMOS_PEER_GONE, NULL);
+        return;
+    }
+    if (msg->arg1 <= 0) {
+        opener_end(WASMOS_ERR_APPREG_NOT_INSTALLED, NULL);
+        return;
+    }
+    wasmos_appreg_request_t d;
+    wasmos_appreg_opener_t o;
+    char path[SPAWN_WATCH_PATH_MAX + 1];
+    if (wasmos_xfer_buffer_read(g_opener_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
+        msg->arg2 < (int32_t)sizeof(o) ||
+        wasmos_xfer_buffer_read(g_opener_buffer, &o, (int32_t)sizeof(o), (int32_t)d.result_off) !=
+            0 ||
+        o.path_len == 0 || o.path_len > SPAWN_WATCH_PATH_MAX ||
+        o.bytes < sizeof(o) + (uint32_t)o.name_len + o.path_len || o.bytes > (uint32_t)msg->arg2 ||
+        wasmos_xfer_buffer_read(g_opener_buffer,
+                                path,
+                                (int32_t)o.path_len,
+                                (int32_t)(d.result_off + sizeof(o) + o.name_len)) != 0) {
+        opener_end(WASMOS_INVAL, NULL);
+        return;
+    }
+    path[o.path_len] = '\0';
+    opener_end(WASMOS_ERR_NONE, path);
+}
+
+int32_t appreg_client_first_opener(const char* name, appreg_client_opener_fn done, void* user) {
+    const size_t len = strlen(name);
+    if (g_opener_buffer >= 0)
+        return WASMOS_AGAIN;
+    if (g_registry < 0)
+        return WASMOS_PEER_GONE;
+    if (len == 0 || len > SPAWN_WATCH_PATH_MAX)
+        return WASMOS_INVAL;
+    wasmos_appreg_request_t d;
+    memset(&d, 0, sizeof(d));
+    d.version = WASMOS_APPREG_VERSION;
+    d.bytes = (uint16_t)sizeof(d);
+    d.name_off = (uint32_t)sizeof(d);
+    d.name_len = (uint32_t)len;
+    d.result_off = (uint32_t)sizeof(d) + SPAWN_WATCH_PATH_MAX + 1u;
+    d.result_cap = OPENER_RESULT_CAP;
+    const int32_t size = (int32_t)(d.result_off + d.result_cap);
+    g_opener_buffer = wasmos_xfer_buffer_acquire(size);
+    if (g_opener_buffer < 0) {
+        g_opener_buffer = -1;
+        return WASMOS_NOMEM;
+    }
+    if (wasmos_xfer_buffer_write(g_opener_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
+        wasmos_xfer_buffer_write(g_opener_buffer, name, (int32_t)len, (int32_t)d.name_off) != 0 ||
+        wasmos_xfer_buffer_borrow(g_registry,
+                                  g_opener_buffer,
+                                  WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0 ||
+        wasmos_sys_intent_send(g_loop,
+                               g_registry,
+                               g_reply_endpoint,
+                               APPREG_IPC_OPENERS_REQ,
+                               g_opener_buffer,
+                               0,
+                               size,
+                               0,
+                               on_opener,
+                               NULL,
+                               NULL) != 0) {
+        (void)wasmos_xfer_buffer_release(g_opener_buffer);
+        g_opener_buffer = -1;
+        return WASMOS_PEER_GONE;
+    }
+    g_opener_done = done;
+    g_opener_user = user;
+    return WASMOS_ERR_NONE;
+}
+
+int32_t appreg_client_endpoint(void) {
+    return g_registry;
+}

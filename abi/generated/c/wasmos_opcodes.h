@@ -1949,22 +1949,7 @@ enum {
      * declined), _BAD_PACKAGE, or the process manager's code.
      */
     WORKBENCH_IPC_LAUNCH_REQ = 0x1701,
-    /* List the applications that open a document: those of the search
-     * path whose app manifest claims the extension of the path or name at
-     * name_off/name_len (its last suffix after a dot, ASCII case
-     * ignored), one per package, editors before viewers, then by name --
-     * the first is the one a double click opens. Same buffer shape as
-     * WORKBENCH_IPC_LIST_REQ, the same cursor and whole-line rules; one
-     * line each ("<role>\t<name>\t<path>\n", role "editor" or
-     * "viewer"): WORKBENCH_IPC_RESP with arg1 = entries, arg2 = bytes,
-     * arg3 = the cursor to continue from, 0 once the list is complete
-     * (no entries: nothing opens it). WORKBENCH_IPC_ERROR NOT_READY until
-     * a scan of the search path has succeeded. Open one by starting its
-     * package with WORKBENCH_IPC_LAUNCH_REQ by path, the document's
-     * absolute path its one argument.
-     */
-    WORKBENCH_IPC_OPENERS_REQ = 0x1702,
-    /* arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; LAUNCH: arg1 = pid; OPENERS: as LIST. */
+    /* arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; LAUNCH: arg1 = pid. */
     WORKBENCH_IPC_RESP = 0x1780,
     /* arg0 = packed code (WASMOS_ERR_WORKBENCH_* or the process manager's). */
     WORKBENCH_IPC_ERROR = 0x17FF,
@@ -2545,7 +2530,6 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         switch (type) {
         case 0x1700: return "WORKBENCH_IPC_LIST_REQ";
         case 0x1701: return "WORKBENCH_IPC_LAUNCH_REQ";
-        case 0x1702: return "WORKBENCH_IPC_OPENERS_REQ";
         case 0x1780: return "WORKBENCH_IPC_RESP";
         case 0x17FF: return "WORKBENCH_IPC_ERROR";
         default: return "UNKNOWN";

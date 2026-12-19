@@ -1,7 +1,8 @@
 # Kernel Object Tables
 
-Status: implemented (`src/shared/idtable.{h,c}`); both IPC tables and the
-supervisor's unit table adopted.
+Status: implemented (`src/shared/idtable.{h,c}`, `src/kernel/ktable.c`); both
+IPC tables and the supervisor's unit table use `idtable`, the process and thread
+tables `ktable`.
 
 A recurring shape in the kernel: a table of objects that user space refers to by
 an opaque id. Endpoints, select sets, futexes, shared-memory regions and
@@ -86,6 +87,38 @@ reintroduces the fixed ceiling, which is obligation 1. Where a caller needs O(1)
 on a hot path, it should hold the object pointer rather than re-resolving the id:
 `ipc_select_signal` already takes the object, not the id.
 
+## Tables read without a lock
+
+`idtable` serves tables that are looked up under their own lock. The process and
+thread tables are not: `process_find_by_pid` runs without a lock in the dispatch
+path, and `cpu_local` caches a `process_t*` and a `thread_t*` across
+operations. Such a table needs two things `idtable` does not promise -- a reader
+that races growth safely, and element addresses that never change -- and owns
+its free-slot rule itself (a process state machine, a dispatch claim), so it
+needs no id allocator.
+
+`ktable_t` (`src/kernel/include/ktable.h`) is that table:
+
+- **Chunks never move and are never freed.** Elements live in chunks of a fixed
+  count, each one `kmem_alloc`. An element's address and its index are stable
+  for the life of the kernel.
+- **Growth publishes, readers acquire.** A directory of chunk pointers maps an
+  index to its chunk. `ktable_grow` initialises every element of a new chunk
+  (`init_elem`) before it publishes the chunk with a release store, so a reader
+  never sees an uninitialised element. A full directory is replaced by a larger
+  copy; the old one is kept, because a reader may still be walking it, and the
+  directories kept sum to less than the live one.
+- **Readers take no lock.** `ktable_at` and `ktable_capacity` may run anywhere,
+  also during a grow. A walk runs from index 0 to the first NULL; one that races
+  a grow may miss the newest chunk, and never returns a bad element.
+- **Growth is the caller's to serialise.** `ktable_grow` holds no lock: the
+  process and thread tables grow under their own table locks, the same ones
+  that serialise claiming a slot.
+
+A table with stable pointers but a locked reader -- the per-process side tables
+of the runtimes, IPC_CALL reply slots -- needs neither of the first two
+properties and uses a chunked `list_t` (`LIST_IMPL_ARRAY_CHUNK`) under its lock.
+
 ## Adopters
 
 | Table                     | State                                                                                                                               |
@@ -93,6 +126,7 @@ on a hot path, it should hold the object pointer rather than re-resolving the id
 | IPC endpoints (`ipc.c`)   | Adopted. The hard case: a per-object lock, a lock ORDER that matters, and teardown work of its own — all of which stayed in `ipc.c` where they belong. |
 | IPC select sets (`ipc.c`) | Adopted, and no longer a fixed array. Ids stopped being array indices, which removed a latent bug: a destroyed slot could be reissued to another context while a waiter still held it. |
 | Supervisor units (`src/services/supervisor`) | Adopted, in a guest. It replaced a 32-slot array that a boot already filled to 23. No owner and no per-owner quota (both 0): a unit outlives its submitter. A retracted unit is released at once, inside walks too (a cascade, a retracted tree), which the walk guarantee above allows. Listings sort the held units by id once, so `svc list` stays O(n log n). |
+| Process and thread tables (`process.c`, `thread.c`) | `ktable_t`, above: no fixed size, lock-free readers. Chunks of 32 processes and 64 threads. |
 | Futex table (`futex.c`)   | Entries live for the system's lifetime; obligations 2–5 do not apply as written.                                                    |
 
 When adding a new id-addressed object table, use this rather than writing the

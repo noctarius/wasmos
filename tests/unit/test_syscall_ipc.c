@@ -89,7 +89,7 @@ uint64_t timer_ms_to_ticks(uint32_t ms) {
  * THREAD_STATE_UNUSED slots; these are unlocked and unfiltered, which holds only
  * because the file is single-threaded and never frees a slot. Bounding
  * thread_table_at at POOL_MAX is what keeps sched_event.c's scan -- which runs
- * to THREAD_MAX_COUNT -- inside the fixture. */
+ * to the first NULL -- inside the fixture. */
 thread_t* thread_table_at(uint32_t i) {
     return (i < POOL_MAX) ? &g_threads[i] : 0;
 }

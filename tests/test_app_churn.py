@@ -12,11 +12,11 @@ if SCRIPTS not in sys.path:
 
 from qemu_test_framework import QemuSession, default_config
 
-# kernel/include/process.h. Every per-process kernel table is sized by it, so
-# running more apps than this in one session is what proves a table frees its
-# entry at reap instead of holding it for the life of the kernel.
-PROCESS_MAX_COUNT = 64
-RUNS = PROCESS_MAX_COUNT + 8
+# More apps than the process table's first chunks hold, in one session. Every
+# per-process kernel table reuses an entry once its process is reaped; one that
+# held it instead would grow with every run, which the teardown check below
+# sees as memory an ended app did not give back.
+RUNS = 72
 
 DATE_RESULT = re.compile(
     rb"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\r?\n|date: [^\r\n]*\r?\n"

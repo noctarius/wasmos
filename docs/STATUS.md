@@ -2366,12 +2366,17 @@ linked feature documents for rationale and rollout plans.
   to serial only at its 30 s deadline. `test_vt_restart_shell_input` holds the vt's registration with
   `debug.vt_register_delay_ms`, which makes the stale window certain.
 
-- `PROCESS_MAX_COUNT` is 64. It was 48, and the ring3 boot tree was sitting
-  exactly on that ceiling -- it runs the ring3 probe processes on top of a full
-  desktop boot -- so adding one long-lived driver exhausted the table and
-  `sysinit` could not start the CLI. Exhaustion was silent at every layer: the
-  spawn failed, the process manager sent no reply, and `sysinit` reported a bare
-  "start failed". `process_find_slot` now logs it, edge-triggered.
+- The process and thread tables have no fixed size (#183, #272). Both are
+  `ktable_t`s: they grow a chunk at a time (32 processes, 64 threads) when every
+  slot is taken, and never move or free a slot, so the lock-free pid lookup in
+  the dispatch path and the per-CPU cached `process_t*`/`thread_t*` stay valid.
+  `process.TABLE_FULL` and `process.THREAD_TABLE_FULL` now mean no memory was
+  left to grow the table, and `process_find_slot` logs that once per episode.
+  The per-process side tables that were sized from `PROCESS_MAX_COUNT` (wasm3
+  heaps, IPC last-message, block and FS-peer slots, overlay and DMA-region
+  windows on both runtimes, IPC_CALL reply slots, native-driver image
+  accounting) are chunked `list_t`s that grow on use. The wasm3 driver's
+  pid-to-driver registry, written but never read, is gone.
 - Startup order is `init` -> `fs-manager` -> `fs-tmpfs` -> `fs-init` ->
   `device-manager` -> `sysinit`. Readiness gating prevents dependent boot steps
   from racing ahead. `fs-tmpfs` precedes `fs-init` and `device-manager` because a

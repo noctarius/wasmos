@@ -10,9 +10,14 @@ transitions, blocking primitives, and the WASM runtime thread mapping.
 ### Model Overview
 
 - **Process** (`process_t`) — resource/address-space/capability owner.
-  Up to `PROCESS_MAX_COUNT = 48` processes.
+  The process table grows on demand, so live processes are bounded by memory.
 - **Thread** (`thread_t`) — schedulable execution context.
-  Up to `THREAD_MAX_COUNT = 128` threads across all processes.
+  The thread table, shared by all processes, grows on demand the same way.
+- Both tables are `ktable_t`s (`src/kernel/include/ktable.h`; doc 35, "Tables
+  read without a lock"): chunks that are never moved or freed, so a `process_t*`
+  or `thread_t*` stays at its address for the life of the kernel and the
+  dispatch path resolves a pid without a lock. A slot is reused once its
+  process or thread is reaped; pids and tids are never reused.
 - Threads in one process share `context_id`, virtual memory mappings, and the
   capability envelope.
 - The priority queue stores thread pointers directly via intrusive list nodes;
@@ -30,8 +35,8 @@ Source: `src/kernel/include/process.h`, `src/kernel/include/thread.h`,
 
 | Constant                      | Value                       | Meaning                                      |
 |-------------------------------|-----------------------------|----------------------------------------------|
-| `PROCESS_MAX_COUNT`           | 48                          | Maximum simultaneous processes               |
-| `THREAD_MAX_COUNT`            | 128                         | Maximum threads (all processes combined)     |
+| `PROCESS_TABLE_CHUNK`         | 32                          | Process slots added per table growth         |
+| `THREAD_TABLE_CHUNK`          | 64                          | Thread slots added per table growth          |
 | `PROCESS_NAME_MAX`            | 64                          | Process name buffer bytes                    |
 | `THREAD_NAME_MAX`             | 64                          | Thread name buffer bytes                     |
 | `PROCESS_STACK_SIZE`          | 524288 (512 KiB)            | Kernel stack size per process/thread         |

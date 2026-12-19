@@ -169,7 +169,7 @@ Points that repeatedly matter:
   reading `buf` sees nothing new. Wait with `expect_from(mark, ...)`, or
   `send_command(cmd)` and search from the offset it returns.
 - **Give a spawn-heavy test a boot of its own.** At most 48 wasm processes run
-  at once (`PROCESS_MAX_COUNT` and the kernel linear-memory slots, #183, #182).
+  at once (the kernel linear-memory slots, #182).
   A test that would push a shared session past it fails the tests after it, not
   itself (`SupervisorTableTests`).
 

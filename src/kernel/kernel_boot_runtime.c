@@ -452,8 +452,8 @@ void kernel_boot_run_low_slot_sweep_diagnostic(void) {
  * spins only between dispatches.
  *
  * Transient scheduler results — including SCHED_R_STALE, a thread reaped from
- * under the picker — simply re-loop.  SCHED_R_PICK, SCHED_R_CTX, SCHED_R_ROOT
- * and SCHED_R_MAXCOUNT mean the invariant "idle is always dispatchable" has been
+ * under the picker — simply re-loop.  SCHED_R_PICK, SCHED_R_CTX and SCHED_R_ROOT
+ * mean the invariant "idle is always dispatchable" has been
  * broken, and panic. */
 void kernel_boot_run_scheduler_loop(void) {
     for (;;) {
@@ -471,7 +471,7 @@ void kernel_boot_run_scheduler_loop(void) {
          * re-loops immediately — the idle thread does the actual (sti;hlt)
          * idling.  SCHED_R_PICK means "not even idle was dispatchable", a real
          * invariant violation, which is what the panic below reports. */
-        if (rc == SCHED_R_PICK || rc == SCHED_R_CTX || rc == SCHED_R_ROOT || rc == SCHED_R_MAXCOUNT)
+        if (rc == SCHED_R_PICK || rc == SCHED_R_CTX || rc == SCHED_R_ROOT)
             kpanic("scheduler: no runnable thread (idle not dispatchable)", (uint64_t)rc, 0);
         if (process_should_resched())
             process_clear_resched();

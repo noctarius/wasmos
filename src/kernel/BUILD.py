@@ -114,6 +114,7 @@ CORE = [
     "libc.c",
     "klog.c",
     "kmem.c",
+    "ktable.c",
     "../shared/list.c",
     "../shared/list_linked.c",
     "../shared/list_array_chunk.c",

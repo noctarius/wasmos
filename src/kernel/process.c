@@ -2,6 +2,7 @@
 #include "klog.h"
 #include "memory.h"
 #include "kpanic.h"
+#include "ktable.h"
 #include "physmem.h"
 #include "serial.h"
 #include "paging.h"
@@ -38,16 +39,18 @@ extern int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root);
  * file drives them (process_schedule_once_impl) and holds the process-slot state
  * machine that gates what may be dispatched.
  *
- * Deliberately plain: a fixed-size g_processes[] array and explicit state
+ * Deliberately plain: a chunked process table (ktable.h) and explicit state
  * transitions, all funnelled through process_transit so the lifecycle is
  * auditable in one place.  Processes run in ring 0 or ring 3 depending on the
  * context installed by process_set_user_entry / the user-thread spawn path.
  */
 
-static process_t g_processes[PROCESS_MAX_COUNT];
-/* FIXME(#183): fixed storage; a spawn past PROCESS_MAX_COUNT fails. It belongs
- * on growable storage with stable element pointers, which needs a boot-safe
- * allocation path for early scheduler init and spawn. */
+/* The process table. It grows a chunk at a time under g_process_table_lock
+ * when no slot is free, and never moves or frees a slot (ktable.h), so a
+ * process_t* stays at its address for the life of the kernel and readers walk
+ * the table without a lock. */
+static ktable_t g_processes;
+#define PROCESS_TABLE_CHUNK 32u
 static uint32_t g_next_pid;
 static ksync_spinlock_t g_process_table_lock;
 /* Serialises the hand-off of an exiting thread between its own exit path, its
@@ -122,8 +125,12 @@ int process_entry_ptr_in_image(uint64_t entry_ptr, uint64_t image_start, uint64_
     return entry_ptr >= image_start && entry_ptr < image_end;
 }
 
-static inline process_t* process_table(void) {
-    return (process_t*)(void*)process_kernel_alias_addr((uintptr_t)&g_processes[0]);
+/* The slot at table index `index`, or NULL past the table's current size.
+ * Lock-free; a walk ends at the first NULL. A slot is returned whatever its
+ * state, so a caller filters on ->state. */
+static inline process_t* process_slot(uint32_t index) {
+    void* slot = ktable_at(&g_processes, index);
+    return slot ? (process_t*)(void*)process_kernel_alias_addr((uintptr_t)slot) : 0;
 }
 
 volatile uint64_t g_ctxsw_last_out_ctx;
@@ -978,6 +985,15 @@ static void process_reset_slot(process_t* proc) {
     proc->name = 0;
 }
 
+/* ktable element initialiser: a pristine free slot. Runs on every slot of a
+ * chunk before the chunk is published (ktable.h), so no reader sees one
+ * half-made. */
+static void process_slot_init(void* elem) {
+    process_t* proc = (process_t*)elem;
+    process_reset_slot(proc);
+    proc->state = PROCESS_STATE_UNUSED;
+}
+
 static int process_copy_name(process_t* proc, const char* name) {
     if (!proc || !name) {
         return -1;
@@ -1019,52 +1035,31 @@ static int process_copy_runtime_tag(process_t* proc, const char* tag) {
  * UNUSED/DEAD before releasing it.  (process_spawn_idle is the one exception:
  * it runs single-threaded at boot, before any AP is up.) */
 static process_t* process_find_slot(void) {
-    /* Exhaustion is reported here because it is SILENT everywhere above: the
-     * spawn fails, the process manager sends no reply, and the requesting service
-     * sees only a timeout with no reason -- `sysinit` prints a bare
-     * "start failed".
-     *
-     * Edge-triggered, so a retrying spawner cannot turn the report into a log
-     * storm while a table that refills and fills again is still reported. Safe as
-     * a plain static: every caller holds g_process_table_lock. */
+    /* A failed growth is reported because it is SILENT everywhere above: the
+     * spawn fails with process.TABLE_FULL, and a requester that does not log
+     * the cause sees only a refusal. Edge-triggered, so a retrying spawner
+     * cannot turn it into a log storm. Safe as a plain static: every caller
+     * holds g_process_table_lock. */
     static uint8_t reported_full = 0;
-    /* Occupancy at which the table is reported as filling, once per boot. The
-     * ceiling is a compile-time guess that a boot has to fit under, and the only
-     * warning it used to give was the spawn that lost -- by which point the
-     * system is already short a service. Reporting the approach is what makes the
-     * guess reviewable. */
-    static uint8_t reported_pressure = 0;
-    process_t* table = process_table();
-    uint32_t taken = 0;
-    /* The scan runs to the end rather than stopping at the first free slot,
-     * because the occupancy above cannot be known without it. The FIRST free slot
-     * is still what gets returned. A spawn already allocates a kernel stack and an
-     * mm context, so one pass over PROCESS_MAX_COUNT state words is not on any
-     * path where it registers. */
-    process_t* found = 0;
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
+    process_t* proc = 0;
+    uint32_t i = 0;
+    for (; (proc = process_slot(i)) != 0; ++i) {
         /* Both free states are claimable: UNUSED (pristine) and DEAD (reaped). */
-        if (table[i].state == PROCESS_STATE_UNUSED || table[i].state == PROCESS_STATE_DEAD) {
-            if (!found) {
-                found = &table[i];
-            }
-            continue;
+        if (proc->state == PROCESS_STATE_UNUSED || proc->state == PROCESS_STATE_DEAD) {
+            reported_full = 0;
+            return proc;
         }
-        taken++;
     }
-    if (!reported_pressure && taken * 4u >= (uint32_t)PROCESS_MAX_COUNT * 3u) {
-        reported_pressure = 1;
-        klog_printf("[process] table filling: %u of %u slots in use\n",
-                    (unsigned)taken,
-                    (unsigned)PROCESS_MAX_COUNT);
-    }
-    if (found) {
+    /* Every slot is taken: add a chunk. Its first slot is index `i`. */
+    proc = (ktable_grow(&g_processes) == 0) ? process_slot(i) : 0;
+    if (proc) {
         reported_full = 0;
-        return found;
+        return proc;
     }
     if (!reported_full) {
         reported_full = 1;
-        klog_write("[process] table full; spawn refused (raise PROCESS_MAX_COUNT)\n");
+        klog_printf("[process] table cannot grow past %u slots (no memory); spawn refused\n",
+                    (unsigned)ktable_capacity(&g_processes));
     }
     return 0;
 }
@@ -1080,10 +1075,10 @@ static process_t* process_find_by_pid(uint32_t pid) {
     if (pid == 0) {
         return 0;
     }
-    process_t* table = process_table();
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (table[i].pid == pid && table[i].state != PROCESS_STATE_UNUSED) {
-            return &table[i];
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
+        if (proc->pid == pid && proc->state != PROCESS_STATE_UNUSED) {
+            return proc;
         }
     }
     return 0;
@@ -1094,10 +1089,10 @@ static process_t* process_find_by_context_internal(uint32_t context_id) {
     if (context_id == 0) {
         return 0;
     }
-    process_t* table = process_table();
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (table[i].context_id == context_id && table[i].state != PROCESS_STATE_UNUSED) {
-            return &table[i];
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
+        if (proc->context_id == context_id && proc->state != PROCESS_STATE_UNUSED) {
+            return proc;
         }
     }
     return 0;
@@ -1112,8 +1107,8 @@ static void process_wake_waiters(uint32_t target_pid) {
         return;
     }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        process_t* proc = &g_processes[i];
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
         uint8_t woke_any = 0;
         if (proc->state == PROCESS_STATE_UNUSED || proc->state == PROCESS_STATE_DEAD ||
             proc->state == PROCESS_STATE_ZOMBIE || proc->state == PROCESS_STATE_REAPING) {
@@ -1216,8 +1211,8 @@ static uint8_t process_has_waiters(uint32_t target_pid) {
     if (target_pid == 0) {
         return 0;
     }
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        process_t* proc = &g_processes[i];
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
         if (proc->state == PROCESS_STATE_UNUSED || proc->state == PROCESS_STATE_DEAD ||
             proc->state == PROCESS_STATE_ZOMBIE || proc->state == PROCESS_STATE_REAPING) {
             continue;
@@ -1477,9 +1472,8 @@ void process_init(void) {
     g_pm_stack_watch = 0;
     cpu_local()->pm_preempt_safe_depth = 0;
     thread_init();
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        process_reset_slot(&g_processes[i]);
-        g_processes[i].state = PROCESS_STATE_UNUSED; /* pristine free slot */
+    if (ktable_init(&g_processes, sizeof(process_t), PROCESS_TABLE_CHUNK, process_slot_init) != 0) {
+        kpanic("process_table_init", PROCESS_TABLE_CHUNK, sizeof(process_t));
     }
     cpu_local()->sched_ctx.root_table = paging_get_root_table();
     cpu_sched_init(cpu_sched());
@@ -2568,8 +2562,8 @@ int process_wake_thread(uint32_t tid) {
 
 /* Runs one dispatch round on the calling CPU: pick a thread, switch into it, and
  * handle whatever its timeslice produced.  Returns SCHED_OK or one of the
- * SCHED_R_* codes; only SCHED_R_PICK, SCHED_R_CTX, SCHED_R_ROOT and
- * SCHED_R_MAXCOUNT are fatal to the boot loop, the rest are recoverable races
+ * SCHED_R_* codes; only SCHED_R_PICK, SCHED_R_CTX and SCHED_R_ROOT are fatal
+ * to the boot loop, the rest are recoverable races
  * (a thread reaped mid-pick, a process that went zombie) and mean "try again".
  *
  * Blocks for the whole timeslice of whatever it dispatches.
@@ -2615,9 +2609,6 @@ static int process_schedule_once_impl(void) {
     int sched_rc = SCHED_OK;
     uint32_t reap_pid = 0;
     uint32_t reap_tid = 0;
-    if (PROCESS_MAX_COUNT == 0) {
-        return SCHED_R_MAXCOUNT;
-    }
 
     /* Fire any timed waits whose deadline has passed before picking the next
      * thread. Cheap when nothing is armed; runs in scheduler context (no
@@ -3537,10 +3528,10 @@ uint32_t process_count_active(void) {
      * matching range.  Includes ZOMBIE (shown as "zmb") to surface not-yet-
      * reaped children; skips only free and transient in-reap slots. */
     uint32_t count = 0;
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_processes[i].state != PROCESS_STATE_UNUSED &&
-            g_processes[i].state != PROCESS_STATE_DEAD &&
-            g_processes[i].state != PROCESS_STATE_REAPING) {
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
+        if (proc->state != PROCESS_STATE_UNUSED && proc->state != PROCESS_STATE_DEAD &&
+            proc->state != PROCESS_STATE_REAPING) {
             count++;
         }
     }
@@ -3582,16 +3573,15 @@ int process_info_at(uint32_t index, uint32_t* out_pid, const char** out_name) {
         return -1;
     }
     uint32_t current = 0;
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_processes[i].state == PROCESS_STATE_UNUSED ||
-            g_processes[i].state == PROCESS_STATE_DEAD ||
-            g_processes[i].state == PROCESS_STATE_ZOMBIE ||
-            g_processes[i].state == PROCESS_STATE_REAPING) {
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
+        if (proc->state == PROCESS_STATE_UNUSED || proc->state == PROCESS_STATE_DEAD ||
+            proc->state == PROCESS_STATE_ZOMBIE || proc->state == PROCESS_STATE_REAPING) {
             continue;
         }
         if (current == index) {
-            *out_pid = g_processes[i].pid;
-            *out_name = g_processes[i].name ? g_processes[i].name : "";
+            *out_pid = proc->pid;
+            *out_name = proc->name ? proc->name : "";
             return 0;
         }
         current++;
@@ -3607,17 +3597,16 @@ int process_info_at_ex(uint32_t index, uint32_t* out_pid, uint32_t* out_parent_p
         return -1;
     }
     uint32_t current = 0;
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_processes[i].state == PROCESS_STATE_UNUSED ||
-            g_processes[i].state == PROCESS_STATE_DEAD ||
-            g_processes[i].state == PROCESS_STATE_ZOMBIE ||
-            g_processes[i].state == PROCESS_STATE_REAPING) {
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
+        if (proc->state == PROCESS_STATE_UNUSED || proc->state == PROCESS_STATE_DEAD ||
+            proc->state == PROCESS_STATE_ZOMBIE || proc->state == PROCESS_STATE_REAPING) {
             continue;
         }
         if (current == index) {
-            *out_pid = g_processes[i].pid;
-            *out_parent_pid = g_processes[i].parent_pid;
-            *out_name = g_processes[i].name ? g_processes[i].name : "";
+            *out_pid = proc->pid;
+            *out_parent_pid = proc->parent_pid;
+            *out_name = proc->name ? proc->name : "";
             return 0;
         }
         current++;
@@ -3743,8 +3732,8 @@ int process_info_at_stats(uint32_t index, uint32_t* out_pid, uint32_t* out_paren
         return -1;
     }
     uint32_t current = 0;
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        process_t* proc = &g_processes[i];
+    process_t* proc = 0;
+    for (uint32_t i = 0; (proc = process_slot(i)) != 0; ++i) {
         /* Include ZOMBIE so `ps` shows not-yet-reaped children (state "zmb"),
          * like Linux's Z/defunct — makes leaked/unreaped slots visible.  Skip
          * only truly-free slots and the transient in-reap state. */

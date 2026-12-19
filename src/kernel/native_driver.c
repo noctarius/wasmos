@@ -80,10 +80,33 @@ typedef struct {
 } elf64_phdr_t;
 
 #define PAGE_SIZE 0x1000ULL
-#define ND_HEAP_SLOTS PROCESS_MAX_COUNT
+/* Committed image bytes per native-driver pid: a chunked list (list.h) of
+ * {pid, bytes} entries under g_nd_heap_lock. An entry is reused through pid 0
+ * rather than removed, and the list grows when every entry is taken. Created on
+ * first use. */
+typedef struct {
+    uint32_t pid;
+    uint64_t bytes;
+} nd_heap_entry_t;
+static list_t g_nd_heap;
+static uint8_t g_nd_heap_ready;
+static ksync_spinlock_t g_nd_heap_lock = {0};
+#define ND_HEAP_CHUNK 16u
 
-static uint32_t g_nd_heap_pid[ND_HEAP_SLOTS];
-static uint64_t g_nd_heap_bytes[ND_HEAP_SLOTS];
+/* The entry of `pid`, or NULL. Caller holds g_nd_heap_lock. */
+static nd_heap_entry_t* nd_heap_find_locked(uint32_t pid) {
+    list_iter_t it;
+    if (!g_nd_heap_ready) {
+        return 0;
+    }
+    for (nd_heap_entry_t* e = (nd_heap_entry_t*)list_first(&g_nd_heap, &it); e;
+         e = (nd_heap_entry_t*)list_next(&it)) {
+        if (e->pid == pid) {
+            return e;
+        }
+    }
+    return 0;
+}
 
 /* Native coroutines may run on a driver-owned low virtual stack. Keep the
  * console staging buffer in the shared higher-half kernel mapping: serial's
@@ -92,46 +115,48 @@ static uint64_t g_nd_heap_bytes[ND_HEAP_SLOTS];
 static char g_nd_console_buffer[128];
 static ksync_spinlock_t g_nd_console_lock = {0};
 
+/* Records `bytes` for `pid`. Dropped silently when no entry can be had (no
+ * memory): the figure is accounting for ps, not something a load depends on. */
 static void nd_heap_set(uint32_t pid, uint64_t bytes) {
-    uint32_t empty = ND_HEAP_SLOTS;
     if (pid == 0) {
         return;
     }
-    critical_section_enter();
-    for (uint32_t i = 0; i < ND_HEAP_SLOTS; ++i) {
-        if (g_nd_heap_pid[i] == pid) {
-            g_nd_heap_bytes[i] = bytes;
-            critical_section_leave();
-            return;
-        }
-        if (empty == ND_HEAP_SLOTS && g_nd_heap_pid[i] == 0) {
-            empty = i;
-        }
+    ksync_spinlock_lock(&g_nd_heap_lock);
+    if (!g_nd_heap_ready && list_init(&g_nd_heap,
+                                      (uint32_t)sizeof(nd_heap_entry_t),
+                                      LIST_IMPL_ARRAY_CHUNK,
+                                      ND_HEAP_CHUNK) == 0) {
+        g_nd_heap_ready = 1;
     }
-    if (empty < ND_HEAP_SLOTS) {
-        g_nd_heap_pid[empty] = pid;
-        g_nd_heap_bytes[empty] = bytes;
+    nd_heap_entry_t* e = nd_heap_find_locked(pid);
+    if (!e) {
+        e = nd_heap_find_locked(0);
     }
-    critical_section_leave();
+    if (!e && g_nd_heap_ready) {
+        e = (nd_heap_entry_t*)list_alloc(&g_nd_heap);
+    }
+    if (e) {
+        e->pid = pid;
+        e->bytes = bytes;
+    }
+    ksync_spinlock_unlock(&g_nd_heap_lock);
 }
 
 /* Bytes of process memory committed for a native driver's loaded image, as
  * recorded when its segments were mapped.  0 for pid 0 and for a pid with no
  * recorded entry — no distinction is made between "unknown" and "nothing
- * committed".  Reads under a critical section. */
+ * committed".  Reads under g_nd_heap_lock. */
 uint64_t native_driver_heap_committed_bytes(uint32_t pid) {
     uint64_t bytes = 0;
     if (pid == 0) {
         return 0;
     }
-    critical_section_enter();
-    for (uint32_t i = 0; i < ND_HEAP_SLOTS; ++i) {
-        if (g_nd_heap_pid[i] == pid) {
-            bytes = g_nd_heap_bytes[i];
-            break;
-        }
+    ksync_spinlock_lock(&g_nd_heap_lock);
+    nd_heap_entry_t* e = nd_heap_find_locked(pid);
+    if (e) {
+        bytes = e->bytes;
     }
-    critical_section_leave();
+    ksync_spinlock_unlock(&g_nd_heap_lock);
     return bytes;
 }
 
@@ -142,15 +167,13 @@ void native_driver_heap_release(uint32_t pid) {
     if (pid == 0) {
         return;
     }
-    critical_section_enter();
-    for (uint32_t i = 0; i < ND_HEAP_SLOTS; ++i) {
-        if (g_nd_heap_pid[i] == pid) {
-            g_nd_heap_pid[i] = 0;
-            g_nd_heap_bytes[i] = 0;
-            break;
-        }
+    ksync_spinlock_lock(&g_nd_heap_lock);
+    nd_heap_entry_t* e = nd_heap_find_locked(pid);
+    if (e) {
+        e->pid = 0;
+        e->bytes = 0;
     }
-    critical_section_leave();
+    ksync_spinlock_unlock(&g_nd_heap_lock);
 }
 
 /* -------------------------------------------------------------------------

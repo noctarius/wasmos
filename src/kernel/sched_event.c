@@ -109,7 +109,7 @@ static void sched_timeout_fire(thread_t* t) {
  * scheduler context with no event or run-queue lock held, which is what lets it
  * take an arbitrary ev->lock and enqueue inside sched_timeout_fire.
  *
- * O(THREAD_MAX_COUNT) when it runs at all, but the g_sched_timeout_next hint
+ * O(thread table size) when it runs at all, but the g_sched_timeout_next hint
  * short-circuits it to a single compare whenever nothing armed is due — the
  * common case on every dispatch.  Fires only BLOCKED threads.  A RUNNING or
  * READY thread's deadline is kept, not cleared: that thread is between the arm
@@ -124,9 +124,9 @@ void sched_timeout_check(void) {
     }
     uint32_t arm_seq = __atomic_load_n(&g_sched_timeout_arm_seq, __ATOMIC_ACQUIRE);
     uint64_t next = (uint64_t)-1;
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        thread_t* t = thread_table_at(i);
-        uint64_t d = t ? __atomic_load_n(&t->sched_timeout_tick, __ATOMIC_ACQUIRE) : 0;
+    thread_t* t = 0;
+    for (uint32_t i = 0; (t = thread_table_at(i)) != 0; ++i) {
+        uint64_t d = __atomic_load_n(&t->sched_timeout_tick, __ATOMIC_ACQUIRE);
         if (d == 0) {
             continue;
         }

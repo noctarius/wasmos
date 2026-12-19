@@ -7,7 +7,6 @@
  * 0 = dispatched a thread that voluntarily yielded (still runnable). */
 enum {
     SCHED_OK = 0,         /* dispatched; thread YIELDED (still ready)        */
-    SCHED_R_MAXCOUNT = 1, /* PROCESS_MAX_COUNT == 0 (never in practice)      */
     SCHED_R_PICK = 2,     /* not even idle was dispatchable (a real bug)     */
     SCHED_R_NOTREADY = 3, /* picked thread not in READY state                */
     SCHED_R_CTX = 4,      /* run context missing                            */

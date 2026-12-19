@@ -104,10 +104,10 @@ uint64_t timer_ms_to_ticks(uint32_t ms) {
     return (uint64_t)ms;
 }
 
-/* Index the fake table, as the kernel does, but bounded by POOL_MAX rather than
- * THREAD_MAX_COUNT. Returning 0 past the pool is what keeps sched_timeout_check
- * -- which scans indices up to THREAD_MAX_COUNT -- inside the fixture. Like the
- * kernel's, this hands back the slot whatever state it is in. */
+/* Index the fake table, as the kernel does, bounded by POOL_MAX. Returning 0
+ * past the pool ends sched_timeout_check's scan there, as the kernel's ends at
+ * the table's current size. Like the kernel's, this hands back the slot
+ * whatever state it is in. */
 thread_t* thread_table_at(uint32_t index) {
     return (index < POOL_MAX) ? &g_pool[index] : 0;
 }

@@ -224,9 +224,9 @@ void diag_dump_threads(const char* reason) {
     uint32_t blocked = 0;
     uint32_t stranded = 0;
     uint32_t unclaimed = 0;
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        thread_t* t = thread_table_at(i);
-        if (!t || t->tid == 0 || t->state == THREAD_STATE_UNUSED) {
+    thread_t* t = 0;
+    for (uint32_t i = 0; (t = thread_table_at(i)) != 0; ++i) {
+        if (t->tid == 0 || t->state == THREAD_STATE_UNUSED) {
             continue;
         }
         live++;

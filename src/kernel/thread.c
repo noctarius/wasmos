@@ -1,15 +1,21 @@
 /* thread.c - Kernel thread table for per-process threading.
  * Each thread_t has its own kernel stack and saved process_context_t but shares
- * its owner process's address space.  THREAD_MAX_COUNT limits total live threads. */
+ * its owner process's address space.  The table grows a chunk at a time and
+ * never moves a slot (ktable.h): live threads are bounded by memory. */
 #include "thread.h"
 #include "cpu_local.h"
 #include "sched.h"
+#include "kpanic.h"
+#include "ktable.h"
 #include "sync/spinlock.h"
 #include "wasmos_status.h"
 
-/* FIXME(#183): fixed storage; a thread past THREAD_MAX_COUNT is refused
- * (WASMOS_ERR_PROCESS_THREAD_TABLE_FULL). */
-static thread_t g_threads[THREAD_MAX_COUNT];
+/* The thread table. It grows a chunk at a time under g_thread_table_lock when
+ * no slot is free, and never moves or frees a slot, so a thread_t* stays at its
+ * address for the life of the kernel and readers walk the table without a
+ * lock (ktable.h). */
+static ktable_t g_threads;
+#define THREAD_TABLE_CHUNK 64u
 static uint32_t g_next_tid;
 static ksync_spinlock_t g_thread_table_lock;
 
@@ -27,9 +33,10 @@ static void thread_clear_ctx(process_context_t* ctx) {
  * edges + external callers), and cannot go through it anyway — boot-init has no
  * valid `from`, and NEW->UNUSED is not a legal transit edge.
  *
- * Every caller except thread_init() holds g_thread_table_lock; thread_init runs
- * once on the BSP before any other thread exists, so there is nothing to
- * exclude. */
+ * Every caller holds g_thread_table_lock except the first chunk's
+ * initialisation in thread_init, which runs once on the BSP before any other
+ * thread exists, so there is nothing to exclude.  A later chunk is initialised
+ * under the lock, before it is published (thread_slot_init). */
 /* Returns 1 when the slot was released to the allocator, 0 when it was left
  * alone because a CPU has it claimed for dispatch.
  *
@@ -85,7 +92,7 @@ static int thread_reset_slot(thread_t* thread) {
      * before reporting a leftover; and the dispatcher's claim fails too, so the
      * thread this call declined to free can never be dispatched again -- it is
      * picked, unlinked, dropped without a re-enqueue, and stranded.  One refused
-     * reset would cost a slot out of a fixed-size table permanently. */
+     * reset would cost a slot permanently. */
     uint32_t expected = __atomic_load_n((uint32_t*)&thread->state, __ATOMIC_ACQUIRE);
     if (expected == THREAD_STATE_RUNNING) {
         __atomic_store_n(&thread->dispatch_ref, THREAD_SLOT_FREE, __ATOMIC_RELEASE);
@@ -186,13 +193,31 @@ static int thread_reset_slot(thread_t* thread) {
     return 1;
 }
 
+static inline thread_t* thread_slot(uint32_t index) {
+    return (thread_t*)ktable_at(&g_threads, index);
+}
+
+/* ktable element initialiser: a pristine free slot (zeroed memory reset the
+ * way thread_init used to reset the whole table). Runs before the chunk is
+ * published, so no reader or dispatcher can see the slot yet. */
+static void thread_slot_init(void* elem) {
+    (void)thread_reset_slot((thread_t*)elem);
+}
+
+/* A free slot, adding a chunk when every slot is taken; 0 only when the table
+ * cannot grow (no memory). Caller holds g_thread_table_lock. */
 static thread_t* thread_find_slot(void) {
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        if (g_threads[i].state == THREAD_STATE_UNUSED) {
-            return &g_threads[i];
+    thread_t* thread = 0;
+    uint32_t i = 0;
+    for (; (thread = thread_slot(i)) != 0; ++i) {
+        if (thread->state == THREAD_STATE_UNUSED) {
+            return thread;
         }
     }
-    return 0;
+    if (ktable_grow(&g_threads) != 0) {
+        return 0;
+    }
+    return thread_slot(i);
 }
 
 static int thread_copy_name(thread_t* thread, const char* name) {
@@ -208,16 +233,17 @@ static int thread_copy_name(thread_t* thread, const char* name) {
     return name[i] == '\0' ? 0 : -1;
 }
 
-/* Scrubs the whole table to UNUSED and restarts tid allocation at 1 (0 is the
- * reserved "no thread" id).  Runs once on the BSP from process_init(), before
- * any other thread exists — which is why it is the one thread_reset_slot caller
- * that does not hold g_thread_table_lock, and why re-running it against a live
- * system would silently free every thread out from under the scheduler. */
+/* Creates the table with its first chunk of free slots and restarts tid
+ * allocation at 1 (0 is the reserved "no thread" id).  Runs once on the BSP
+ * from process_init(), before any other thread exists -- which is why the first
+ * chunk's thread_reset_slot calls run without g_thread_table_lock, and why
+ * re-running it against a live system would orphan every thread.  Panics when
+ * not even the first chunk can be allocated. */
 void thread_init(void) {
     ksync_spinlock_init(&g_thread_table_lock);
     g_next_tid = 1;
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        (void)thread_reset_slot(&g_threads[i]);
+    if (ktable_init(&g_threads, sizeof(thread_t), THREAD_TABLE_CHUNK, thread_slot_init) != 0) {
+        kpanic("thread_table_init", THREAD_TABLE_CHUNK, sizeof(thread_t));
     }
 }
 
@@ -298,9 +324,10 @@ static thread_t* thread_get_nolock(uint32_t tid) {
     if (tid == 0) {
         return 0;
     }
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        if (g_threads[i].tid == tid && g_threads[i].state != THREAD_STATE_UNUSED) {
-            return &g_threads[i];
+    thread_t* thread = 0;
+    for (uint32_t i = 0; (thread = thread_slot(i)) != 0; ++i) {
+        if (thread->tid == tid && thread->state != THREAD_STATE_UNUSED) {
+            return thread;
         }
     }
     return 0;
@@ -334,10 +361,7 @@ thread_t* thread_get(uint32_t tid) {
  * pointer never dangles, but every field read through it races the table lock's
  * writers and must be an atomic load if the answer matters. */
 thread_t* thread_table_at(uint32_t index) {
-    if (index >= THREAD_MAX_COUNT) {
-        return 0;
-    }
-    return &g_threads[index];
+    return thread_slot(index);
 }
 
 /* First live slot in table order whose owner_pid matches.  It does NOT consult
@@ -350,9 +374,9 @@ thread_t* thread_find_main_for_pid(uint32_t owner_pid) {
         return 0;
     }
     ksync_spinlock_lock(&g_thread_table_lock);
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        if (g_threads[i].owner_pid == owner_pid && g_threads[i].state != THREAD_STATE_UNUSED) {
-            thread_t* thread = &g_threads[i];
+    thread_t* thread = 0;
+    for (uint32_t i = 0; (thread = thread_slot(i)) != 0; ++i) {
+        if (thread->owner_pid == owner_pid && thread->state != THREAD_STATE_UNUSED) {
             ksync_spinlock_unlock(&g_thread_table_lock);
             return thread;
         }
@@ -375,8 +399,8 @@ int thread_owner_tid_at(uint32_t owner_pid, uint32_t index, uint32_t* out_tid) {
     }
     ksync_spinlock_lock(&g_thread_table_lock);
     uint32_t current = 0;
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        thread_t* thread = &g_threads[i];
+    thread_t* thread = 0;
+    for (uint32_t i = 0; (thread = thread_slot(i)) != 0; ++i) {
         if (thread->state == THREAD_STATE_UNUSED || thread->owner_pid != owner_pid) {
             continue;
         }
@@ -404,8 +428,8 @@ void thread_mark_owner_exited(uint32_t owner_pid, int32_t exit_status) {
         return;
     }
     ksync_spinlock_lock(&g_thread_table_lock);
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        thread_t* thread = &g_threads[i];
+    thread_t* thread = 0;
+    for (uint32_t i = 0; (thread = thread_slot(i)) != 0; ++i) {
         if (thread->state == THREAD_STATE_UNUSED || thread->owner_pid != owner_pid) {
             continue;
         }
@@ -437,8 +461,8 @@ uint8_t thread_owner_has_active_dispatch(uint32_t owner_pid) {
         return 0;
     }
     ksync_spinlock_lock(&g_thread_table_lock);
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        thread_t* thread = &g_threads[i];
+    thread_t* thread = 0;
+    for (uint32_t i = 0; (thread = thread_slot(i)) != 0; ++i) {
         if (thread->state == THREAD_STATE_UNUSED || thread->owner_pid != owner_pid) {
             continue;
         }
@@ -491,8 +515,8 @@ uint32_t thread_reap_owner(uint32_t owner_pid) {
 static uint32_t thread_reap_owner_pass(uint32_t owner_pid) {
     uint32_t refused = 0;
     ksync_spinlock_lock(&g_thread_table_lock);
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        thread_t* thread = &g_threads[i];
+    thread_t* thread = 0;
+    for (uint32_t i = 0; (thread = thread_slot(i)) != 0; ++i) {
         if (thread->state == THREAD_STATE_UNUSED || thread->owner_pid != owner_pid) {
             continue;
         }

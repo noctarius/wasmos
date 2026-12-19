@@ -60,7 +60,7 @@ static uint32_t list_open(fs_client_table_t* table, int32_t context_id, int any,
 typedef struct {
     uint32_t context_id;
     int32_t fd;
-    char path[FSMGR_CWD_MAX];
+    char path[FSMGR_PATH_MAX];
 } listed_t;
 
 static uint32_t parse_listing(const uint8_t* buf, uint32_t len, listed_t* out, uint32_t max) {

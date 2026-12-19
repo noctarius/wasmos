@@ -196,6 +196,24 @@ enum {
     FS_TYPE_TMPFS = 4,
 };
 
+/* Bits a path request carries in arg1, beside the O_* open flags on
+ * FS_IPC_OPEN_REQ. Chosen outside every O_* bit libc defines, so one word
+ * carries both.
+ *
+ * NOFOLLOW makes an OPEN or a STAT act on a symbolic link in the FINAL
+ * component rather than follow it (O_NOFOLLOW, lstat); every intermediate
+ * component is always followed. UNLINK, RMDIR, MKDIR, RENAME and SYMLINK act
+ * on a name rather than on what it points to, so they never follow a final
+ * link and carry no flag (their arg1 is a length or unused). Every backend
+ * accepts the bit on OPEN and STAT, and one with no link type ignores it,
+ * since its final component is never a link
+ * (docs/architecture/18-filesystem-stack.md, "Symbolic Links").
+ */
+enum {
+    /* Act on a final-component symbolic link instead of following it. Same value as libc O_NOFOLLOW. */
+    FS_PATH_NOFOLLOW = 0x20000,
+};
+
 /* Bits of the `flags` field of wasmos_block_descriptor_t.
  *
  * PRESENT distinguishes a device that exists from a registry slot that

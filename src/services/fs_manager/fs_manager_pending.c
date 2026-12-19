@@ -44,6 +44,8 @@ fsmgr_pending_t* fsmgr_pending_alloc(fsmgr_pending_table_t* table, fsmgr_step_t 
         entry->client_fd = -1;
         entry->client_buffer = -1;
         entry->fd = -1;
+        entry->client_grant = -1;
+        entry->data_borrow = -1;
         return entry;
     }
     return 0;

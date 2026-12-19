@@ -8,7 +8,11 @@ const FS_IPC_UNLINK_REQ: i32 = 0x407;
 const FS_IPC_MKDIR_REQ: i32 = 0x408;
 const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
+const FS_IPC_SYMLINK_REQ: i32 = 0x416;
+const FS_IPC_READLINK_REQ: i32 = 0x417;
 const FS_IPC_RESP: i32 = 0x480;
+/** FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself. */
+const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
 const IPC_FIELD_TYPE: i32 = 0;
 const IPC_FIELD_REQUEST_ID: i32 = 1;
@@ -25,23 +29,29 @@ const IPC_FIELD_ARG3: i32 = 7;
  * from the file size. The FS backend refuses a resulting offset outside
  * [0, size], so seeking past the end fails instead of extending the file.
  *
- * S_IFREG and S_IFDIR are the file-type bits of FileStat.mode; fs.stat masks off
- * everything else, and the FS reply carries no permission bits.
+ * S_IFMT masks the file-type bits of FileStat.mode, POSIX-valued: S_IFREG,
+ * S_IFDIR, or S_IFLNK, which only fs.lstat reports; fs.stat follows a link to
+ * what it names. Everything else is masked off.
  *
- * O_RDONLY..O_TRUNC are POSIX-valued open flags. Bit 0 is the access mode
- * (O_RDONLY or O_WRONLY); the rest are modifiers the FS backend accepts only
- * alongside O_WRONLY. There is no read/write mode: any other bit is rejected.
+ * O_RDONLY..O_NOFOLLOW are POSIX-valued open flags. Bit 0 is the access mode
+ * (O_RDONLY or O_WRONLY); O_APPEND, O_CREAT and O_TRUNC are modifiers the FS
+ * backend accepts only alongside O_WRONLY. O_NOFOLLOW, valid with either,
+ * refuses a symbolic link named by the last component (FS_PATH_NOFOLLOW). There
+ * is no read/write mode: any other bit is rejected.
  */
 export const SEEK_SET: i32 = 0;
 export const SEEK_CUR: i32 = 1;
 export const SEEK_END: i32 = 2;
+export const S_IFMT: i32 = 0xf000;
 export const S_IFREG: i32 = 0x8000;
 export const S_IFDIR: i32 = 0x4000;
+export const S_IFLNK: i32 = 0xa000;
 export const O_RDONLY: i32 = 0;
 export const O_WRONLY: i32 = 1;
 export const O_APPEND: i32 = 0x0008;
 export const O_CREAT: i32 = 0x0040;
 export const O_TRUNC: i32 = 0x0200;
+export const O_NOFOLLOW: i32 = 0x20000;
 
 
 @external("wasmos", "console_write") declare function console_write(ptr: i32, len: i32): i32;
@@ -918,20 +928,105 @@ export namespace fs {
     }
 
     /**
-     * Returns the size and file-type bits of `path` without opening it, or null
-     * when it does not exist.
+     * Returns the size and file-type bits of `path` without opening it,
+     * following a link at any component, or null when it does not exist.
      */
     export function stat(path: string): FileStat | null {
+        return statFlags(path, 0);
+    }
+
+    /**
+     * `stat` that reports a symbolic link named by the last component itself:
+     * mode S_IFLNK, size the target's length.
+     */
+    export function lstat(path: string): FileStat | null {
+        return statFlags(path, FS_PATH_NOFOLLOW);
+    }
+
+    function statFlags(path: string, flags: i32): FileStat | null {
         const s = stagePath(path);
         if (s == null) {
             return null;
         }
-        const response = fsRequest(FS_IPC_STAT_REQ, s.pathLen, 0, s.bid, s.b1);
+        const response = fsRequest(FS_IPC_STAT_REQ, s.pathLen, flags, s.bid, s.b1);
         xfer_buffer_release(s.bid);
         if (response == null || response.arg0 < 0) {
             return null;
         }
-        return new FileStat(response.arg0, response.arg1 & (S_IFREG | S_IFDIR));
+        return new FileStat(response.arg0, response.arg1 & S_IFMT);
+    }
+
+    /**
+     * Creates a symbolic link at `linkPath` holding `target` verbatim. The
+     * target need not exist. False when staging failed, an entry exists at
+     * `linkPath`, or the filesystem has no links (FAT).
+     */
+    export function symlink(target: string, linkPath: string): bool {
+        const link = Uint8Array.wrap(String.UTF8.encode(linkPath, true));
+        const tgt = Uint8Array.wrap(String.UTF8.encode(target, true));
+        const bufferLimit = xfer_buffer_size();
+        // The link path at 0 and the target after its NUL, each
+        // NUL-terminated: FS_IPC_SYMLINK_REQ's layout.
+        const total = link.length + tgt.length;
+        if (link.length <= 1 || tgt.length <= 1 || bufferLimit <= 0 || total > bufferLimit) {
+            return false;
+        }
+        const bid = xfer_buffer_acquire(total);
+        if (bid < 0) {
+            return false;
+        }
+        if (
+            xfer_buffer_write(bid, link.dataStart as i32, link.length, 0) != 0 ||
+            xfer_buffer_write(bid, tgt.dataStart as i32, tgt.length, link.length) != 0
+        ) {
+            xfer_buffer_release(bid);
+            return false;
+        }
+        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
+        if (b1 < 0) {
+            xfer_buffer_release(bid);
+            return false;
+        }
+        const response = fsRequest(FS_IPC_SYMLINK_REQ, link.length - 1, tgt.length - 1, bid, b1);
+        xfer_buffer_release(bid);
+        return response != null && response.arg0 == 0;
+    }
+
+    /**
+     * Returns the target of the symbolic link `path`, or null when staging
+     * failed or the last component is not a link.
+     */
+    export function readLink(path: string): string | null {
+        const p = Uint8Array.wrap(String.UTF8.encode(path, true));
+        const cap = xfer_buffer_size();
+        if (p.length <= 1 || cap <= 0 || p.length > cap) {
+            return null;
+        }
+        // One buffer of the full transfer size carries the path in and the
+        // target out, so every target fs-manager can resolve fits.
+        const bid = xfer_buffer_acquire(cap);
+        if (bid < 0) {
+            return null;
+        }
+        if (xfer_buffer_write(bid, p.dataStart as i32, p.length, 0) != 0) {
+            xfer_buffer_release(bid);
+            return null;
+        }
+        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
+        if (b1 < 0) {
+            xfer_buffer_release(bid);
+            return null;
+        }
+        const response = fsRequest(FS_IPC_READLINK_REQ, p.length - 1, cap, bid, b1);
+        let result: string | null = null;
+        if (response != null && response.arg0 > 0 && response.arg0 <= cap) {
+            const out = new Uint8Array(response.arg0);
+            if (xfer_buffer_read(bid, out.dataStart as i32, response.arg0, 0) == 0) {
+                result = String.UTF8.decodeUnsafe(out.dataStart, response.arg0, false);
+            }
+        }
+        xfer_buffer_release(bid);
+        return result;
     }
 
     /** Removes a file. False when the backend refused it or staging failed. */
@@ -969,7 +1064,8 @@ export namespace fs {
 
     /**
      * Lists the current directory as text -- one line per entry, a directory's
-     * with a trailing '/' -- or null on failure.
+     * with a trailing '/' and a symbolic link's with a trailing "/@" -- or null
+     * on failure.
      *
      * The listing is fetched chunk by chunk through one transfer buffer lent to
      * the FS manager (FS_IPC_READDIR_REQ). `maxLen` bounds the text returned; a

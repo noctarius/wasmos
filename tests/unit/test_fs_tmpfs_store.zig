@@ -408,3 +408,122 @@ test "with no chunk source nothing is allocated, rather than reaching for memory
     const file = makeFile("f");
     try std.testing.expectEqual(@as(u32, 0), store.writeAt(file, 0, "x"));
 }
+
+// --- symbolic links ----------------------------------------------------------
+
+/// Read a link's target back through the store.
+fn targetOf(n: u16, buf: []u8) []const u8 {
+    return buf[0..store.readAt(n, 0, buf)];
+}
+
+test "a link stores its target verbatim and is neither a file nor a directory" {
+    resetStore();
+    const split = store.splitPath(store.ROOT, "/l").?;
+    const n = store.linkCreate(split.parent, split.name, "../x//y").?;
+    try std.testing.expect(store.g_nodes[n].is_link);
+    try std.testing.expect(!store.g_nodes[n].is_dir);
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("../x//y", targetOf(n, &buf));
+    try std.testing.expectEqual(@as(u32, 7), store.g_nodes[n].size);
+}
+
+test "an empty target is refused, and the name is not taken" {
+    resetStore();
+    try std.testing.expectEqual(@as(?u16, null), store.linkCreate(store.ROOT, "l", ""));
+    try std.testing.expectEqual(@as(?u16, null), store.lookup(store.ROOT, "l"));
+}
+
+test "a walk stops at an intermediate link and reports the bytes up to it" {
+    resetStore();
+    const d = store.nodeAlloc(store.ROOT, "d", true).?;
+    _ = store.linkCreate(d, "l", "/elsewhere").?;
+    switch (store.walk(store.ROOT, "/d/l/f", true)) {
+        .link => |r| try std.testing.expectEqual(@as(usize, 4), r.consumed),
+        else => return error.TestUnexpectedResult,
+    }
+    // An intermediate link redirects whether or not the final one is followed.
+    switch (store.walk(store.ROOT, "/d/l/f", false)) {
+        .link => |r| try std.testing.expectEqual(@as(usize, 4), r.consumed),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "a final link is followed, or named itself under no-follow" {
+    resetStore();
+    const l = store.linkCreate(store.ROOT, "l", "/x").?;
+    switch (store.walk(store.ROOT, "/l", true)) {
+        .link => |r| {
+            try std.testing.expectEqual(@as(usize, 2), r.consumed);
+            try std.testing.expectEqual(l, r.node);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (store.walk(store.ROOT, "/l", false)) {
+        .node => |n| try std.testing.expectEqual(l, n),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "a walk distinguishes a missing component from a file used as a directory" {
+    resetStore();
+    _ = makeFile("/f");
+    try std.testing.expect(store.walk(store.ROOT, "/nope/x", true) == .missing);
+    try std.testing.expect(store.walk(store.ROOT, "/f/x", true) == .not_dir);
+    switch (store.walk(store.ROOT, "/f", true)) {
+        .node => {},
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "resolve does not see through a link: only fs-manager follows one" {
+    resetStore();
+    _ = store.nodeAlloc(store.ROOT, "real", true).?;
+    _ = store.linkCreate(store.ROOT, "l", "/real").?;
+    try std.testing.expectEqual(@as(?u16, null), store.resolve(store.ROOT, "/l"));
+    try std.testing.expectEqual(@as(?u16, null), store.resolve(store.ROOT, "/l/x"));
+}
+
+test "splitWalk redirects for a link in the parent, and names a final link itself" {
+    resetStore();
+    const d = store.nodeAlloc(store.ROOT, "d", true).?;
+    _ = store.linkCreate(store.ROOT, "ld", "/d").?;
+    switch (store.splitWalk(store.ROOT, "/ld/new")) {
+        .link => |r| try std.testing.expectEqual(@as(usize, 3), r.consumed),
+        else => return error.TestUnexpectedResult,
+    }
+    // The last component is never followed: removing or renaming "/ld" acts on
+    // the link, whose parent is the root.
+    switch (store.splitWalk(store.ROOT, "/ld")) {
+        .split => |s| {
+            try std.testing.expectEqual(store.ROOT, s.parent);
+            try std.testing.expectEqualStrings("ld", s.name);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (store.splitWalk(store.ROOT, "/d/x")) {
+        .split => |s| try std.testing.expectEqual(d, s.parent),
+        else => return error.TestUnexpectedResult,
+    }
+    try std.testing.expect(store.splitWalk(store.ROOT, "/") == .invalid);
+    try std.testing.expect(store.splitWalk(store.ROOT, "/nope/x") == .missing);
+}
+
+test "freeing a link releases the blocks holding its target" {
+    resetStore();
+    const l = store.linkCreate(store.ROOT, "l", "/a/target").?;
+    try std.testing.expect(store.g_nodes[l].first != 0);
+    store.nodeFree(l);
+    try std.testing.expectEqual(@as(?u16, null), store.lookup(store.ROOT, "l"));
+    // The block is free again: the next allocation reuses the pool rather than
+    // growing it.
+    const before = store.g_block_chunk_count;
+    _ = store.linkCreate(store.ROOT, "m", "/b").?;
+    try std.testing.expectEqual(before, store.g_block_chunk_count);
+}
+
+test "a full pool refuses a link rather than storing a truncated target" {
+    resetStore();
+    store.chunk_source = null;
+    try std.testing.expectEqual(@as(?u16, null), store.linkCreate(store.ROOT, "l", "/x"));
+    try std.testing.expectEqual(@as(?u16, null), store.lookup(store.ROOT, "l"));
+}

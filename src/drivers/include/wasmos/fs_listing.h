@@ -9,7 +9,9 @@
  * fs_listing_reply's three words in its FS_IPC_RESP, or fs_listing_status as
  * an FS_IPC_ERROR. abi/opcodes.yaml, FS_IPC_READDIR_REQ.
  *
- * A line is the entry's name, a '/' for a directory, and a '\n'. Lines are
+ * A line is the entry's name, "/" for a directory or "/@" for a symbolic link,
+ * and a '\n'. Both markers begin with '/', which no name can contain, so a name
+ * ending in '@' is never taken for a link. Lines are
  * written whole: the first that does not fit ends the chunk, and the reply's
  * cursor makes the next request start with it. Entries before the request's
  * cursor are counted and skipped, so the cursor is a position in the
@@ -26,6 +28,14 @@
 /* The longest name a line carries. Every backend's names fit: FAT long names
  * and WFS names are at most 255 bytes. */
 #define FS_LISTING_NAME_MAX 255u
+
+/* What an entry is, which decides the marker its line ends in. A file and a
+ * directory are 0 and 1, so a boolean "is a directory" is a valid kind. */
+enum {
+    FS_LISTING_FILE = 0,
+    FS_LISTING_DIR = 1,
+    FS_LISTING_LINK = 2,
+};
 
 typedef struct {
     int32_t buffer;   /* the client's buffer, written from offset 0 */
@@ -91,8 +101,8 @@ static inline int32_t fs_listing_begin(fs_listing_t* l, int32_t buffer, int32_t 
  * it; one that does not fit an empty chunk fails the listing with
  * FS_SPAN_TOO_SMALL, and a name longer than FS_LISTING_NAME_MAX with
  * FS_NAME. */
-static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t name_len, int is_dir) {
-    char line[FS_LISTING_NAME_MAX + 2u];
+static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t name_len, int kind) {
+    char line[FS_LISTING_NAME_MAX + 3u];
     uint32_t n = 0;
 
     if (l->full || l->status != WASMOS_ERR_NONE) {
@@ -109,8 +119,11 @@ static inline int fs_listing_add(fs_listing_t* l, const char* name, uint32_t nam
     for (; n < name_len; ++n) {
         line[n] = name[n];
     }
-    if (is_dir) {
+    if (kind == FS_LISTING_DIR) {
         line[n++] = '/';
+    } else if (kind == FS_LISTING_LINK) {
+        line[n++] = '/';
+        line[n++] = '@';
     }
     line[n++] = '\n';
     if (n > l->cap - l->bytes) {

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "ctype.h"
 #include "cli_ls_order.h"
+#include "cli_path.h"
 #include "fcntl.h"
 #include "unistd.h"
 #include "stdlib.h"
@@ -121,7 +122,17 @@ static uint32_t g_vt_deadline_tick; /* sched_ticks by which a live vt must be bo
 /* Set by the INPUT_NOTIFY handler; the read path consumes it. */
 static int32_t g_input_notified = 0;
 static int32_t g_pending_req = -1;
-static char g_cwd[128] = "/";
+/* The working directory as the user walked it, symbolic links unresolved: the
+ * prompt, `pwd`, $PWD and relative program paths use it, and `cd` joins onto it
+ * lexically (cli_path_join), so `..` returns through a link the way it came.
+ * fs-manager keeps the PHYSICAL directory, links resolved, and reports it after
+ * every CHDIR into g_cwd_phys; `pwd -P` and `cd -P` use that one
+ * (docs/architecture/18-filesystem-stack.md, "Symbolic Links"). */
+static char g_cwd[CLI_PATH_MAX] = "/";
+static char g_cwd_phys[CLI_PATH_MAX] = "/";
+/* The logical directory a `cd` in flight moves to, committed when fs-manager
+ * accepts it; empty for `cd -P`, which adopts the physical answer. */
+static char g_cd_target[CLI_PATH_MAX];
 static int32_t g_pending_kind = 0;
 static int32_t g_pending_exec_pid = -1;
 static int32_t g_pending_spawn_bid = -1;
@@ -129,6 +140,9 @@ static int32_t g_pending_spawn_bid = -1;
  * kept for the requests that fetch the rest of a listing that did not fit. */
 static int32_t g_ls_grant = -1;
 static int32_t g_ls_cap = 0;
+/* `ls`: the sorted entry printed next; printing pauses at a symbolic link while
+ * its target is asked for (PENDING_LS_LINK). */
+static uint32_t g_ls_print_at = 0;
 static char g_history[CLI_HISTORY_MAX][sizeof(g_line)];
 static uint8_t g_history_len[CLI_HISTORY_MAX];
 static uint8_t g_history_count = 0;
@@ -141,10 +155,7 @@ static uint8_t g_esc_state = 0;
 static cli_env_var_t* g_env = 0;
 static wasmos_script_state_t g_cli_script_state;
 
-static void set_cwd_root(void) {
-    g_cwd[0] = '/';
-    g_cwd[1] = '\0';
-}
+static void set_cwd_root(void);
 
 static void cli_release_pending_spawn_bid(void) {
     if (g_pending_spawn_bid >= 0) {
@@ -319,6 +330,21 @@ static void cli_env_init_defaults(void) {
     (void)cli_env_set(
         "PATH", "/boot/apps:/boot/system/services:/boot/system/drivers:/boot/system/utils", 1);
     (void)cli_env_set("?", "0", 0);
+}
+
+/* Adopt `logical` as the working directory the shell shows and `physical` as
+ * the one fs-manager settled on, and export the logical one as PWD. A path
+ * longer than CLI_ENV_VALUE_MAX leaves PWD unset rather than stale. */
+static void cli_cwd_commit(const char* logical, const char* physical) {
+    (void)snprintf(g_cwd, sizeof(g_cwd), "%s", logical);
+    (void)snprintf(g_cwd_phys, sizeof(g_cwd_phys), "%s", physical);
+    if (cli_env_set("PWD", g_cwd, 1) != 0) {
+        (void)cli_env_set("PWD", NULL, 1);
+    }
+}
+
+static void set_cwd_root(void) {
+    cli_cwd_commit("/", "/");
 }
 
 static int cli_parse_name_value(const char* line, char* name, int name_cap, char* value,
@@ -1778,13 +1804,57 @@ static void cli_ls_put(char c) {
     g_ls_line_len++;
 }
 
-/* Sort what was collected and print it (ordering lives in cli_ls_order.c). */
-static void cli_ls_flush(void) {
-    uint32_t i;
+/* Ask fs-manager for the target of the link `name` (`len` bytes) through the
+ * listing buffer and return 1; the answer resumes printing (PENDING_LS_LINK).
+ * The buffer's grant is READ|WRITE, so READLINK can read the name from it and
+ * write the target back. Returns 0 when the request could not be sent. */
+static int cli_ls_ask_link(const char* name, uint32_t len) {
+    static const char nul = '\0';
 
+    if (len == 0u || (int32_t)len >= g_ls_cap ||
+        wasmos_xfer_buffer_write(g_pending_spawn_bid, name, (int32_t)len, 0) != 0 ||
+        wasmos_xfer_buffer_write(g_pending_spawn_bid, &nul, 1, (int32_t)len) != 0 ||
+        cli_send_fs(FS_IPC_READLINK_REQ,
+                    len,
+                    (uint32_t)g_ls_cap,
+                    (uint32_t)g_pending_spawn_bid,
+                    (uint32_t)g_ls_grant) != 0) {
+        return 0;
+    }
+    g_pending_kind = PENDING_LS_LINK;
+    return 1;
+}
+
+/* Print the sorted entries from g_ls_print_at on. A listing line ending in
+ * "/@" is a symbolic link (FS_IPC_READDIR_REQ); it prints as `name@ -> target`,
+ * the marker rewritten in place since the line is not read again. Returns 1
+ * when printing paused at a link whose target was asked for, 0 once every
+ * entry is printed and the listing is reset. */
+static int cli_ls_print(void) {
+    while (g_ls_print_at < g_ls_count) {
+        char* entry = &g_ls_pool[g_ls_off[g_ls_print_at++]];
+        const uint32_t len = (uint32_t)wasmos_sys_strlen(entry);
+        const int is_link = len > 2u && entry[len - 2u] == '/' && entry[len - 1u] == '@';
+        if (is_link) {
+            entry[len - 2u] = '@';
+            entry[len - 1u] = '\0';
+        }
+        console_write(entry);
+        if (is_link && cli_ls_ask_link(entry, len - 2u)) {
+            return 1;
+        }
+        console_write("\n");
+    }
+    cli_ls_reset();
+    return 0;
+}
+
+/* Sort what was collected and print it (ordering lives in cli_ls_order.c).
+ * Returns 1 when printing paused at a link, as cli_ls_print. */
+static int cli_ls_flush(void) {
     if (g_ls_passthrough) {
         cli_ls_reset();
-        return;
+        return 0;
     }
     if (g_ls_line_len > 0) {
         /* A final entry with no trailing newline. */
@@ -1795,11 +1865,8 @@ static void cli_ls_flush(void) {
         g_ls_line_len = 0;
     }
     cli_ls_sort(g_ls_pool, g_ls_off, g_ls_count);
-    for (i = 0; i < g_ls_count; ++i) {
-        console_write(&g_ls_pool[g_ls_off[i]]);
-        console_write("\n");
-    }
-    cli_ls_reset();
+    g_ls_print_at = 0;
+    return cli_ls_print();
 }
 
 static int cli_handle_line(void) {
@@ -1808,7 +1875,8 @@ static int cli_handle_line(void) {
         return 0;
     }
     if (line_eq_ci("help")) {
-        console_write("commands: help, kmaps [all], ls, cd <path>, script <file>, source "
+        console_write("commands: help, kmaps [all], ls, cd [-L|-P] <path>, pwd [-L|-P], script "
+                      "<file>, source "
                       "<file>, spawn <cmd>, export VAR=<value>, set VAR=<value>, echo [-n] [-e|-E] "
                       "[--] [text|${VAR}...], tty <0-3>, tty -s <1-3>, exit, halt, reboot\n");
         return 0;
@@ -1885,24 +1953,52 @@ static int cli_handle_line(void) {
         }
         return 0;
     }
+    if (line_eq_ci("pwd") || line_eq_ci("pwd -L") || line_eq_ci("pwd -P")) {
+        console_write(line_eq_ci("pwd -P") ? g_cwd_phys : g_cwd);
+        console_write("\n");
+        return 0;
+    }
     if (g_line_len > 3 && line_starts_with_ci("cd ")) {
         const char* path = &g_line[3];
+        int physical = 0;
+        /* `cd -P` moves to the path as fs-manager resolves it from the physical
+         * directory and shows the result; `cd` and `cd -L` join it lexically
+         * onto the logical directory first, so `..` undoes the last component
+         * as typed rather than leaving where a link led. */
+        if (line_starts_with_ci("cd -P ") || line_starts_with_ci("cd -L ")) {
+            physical = line_starts_with_ci("cd -P ");
+            path = &g_line[6];
+        }
+        while (*path == ' ') {
+            path++;
+        }
+        if (physical) {
+            g_cd_target[0] = '\0';
+        } else if (cli_path_join(g_cwd, path, g_cd_target, sizeof(g_cd_target)) != 0) {
+            console_write("cd failed: ");
+            console_write(wasmos_strerror(WASMOS_ERR_FS_PATH_TOO_LONG));
+            console_write("\n");
+            return 0;
+        } else {
+            path = g_cd_target;
+        }
         /* One request, whatever the path: the target travels in a transfer
          * buffer, so depth and component length are bounded by the buffer rather
-         * than by what fits in the request arguments. fs-manager resolves it
-         * against this client's working directory. */
+         * than by what fits in the request arguments. fs-manager resolves a
+         * relative path against this client's physical working directory. */
         uint32_t len = (uint32_t)wasmos_sys_strlen(path);
         int32_t fs_buf_size = wasmos_xfer_buffer_size();
         int32_t bid;
         int32_t b1;
 
-        if (len == 0u || fs_buf_size <= 0 || (int32_t)len >= fs_buf_size) {
+        if (len == 0u || fs_buf_size <= 0 || (int32_t)len >= fs_buf_size ||
+            len >= (uint32_t)sizeof(g_cwd)) {
             console_write("cd failed\n");
             return 0;
         }
         /* Sized for the ANSWER, not the request: fs-manager writes the resolved
          * working directory back into this buffer. */
-        bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(g_cwd));
+        bid = wasmos_xfer_buffer_acquire((int32_t)sizeof(g_cwd_phys));
         if (bid < 0) {
             console_write("cd failed\n");
             return 0;
@@ -2006,8 +2102,11 @@ static int cli_handle_line(void) {
          * held until the last chunk has been read. */
         const int32_t cap = wasmos_xfer_buffer_size();
         const int32_t bid = cap > 0 ? wasmos_xfer_buffer_acquire(cap) : -1;
+        /* READ as well as WRITE: a link's name goes back out through it to ask
+         * for the target (cli_ls_ask_link). */
         const int32_t grant =
-            bid >= 0 ? wasmos_xfer_buffer_borrow(g_fs_endpoint, bid, WASMOS_BUFFER_GRANT_WRITE)
+            bid >= 0 ? wasmos_xfer_buffer_borrow(
+                           g_fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE)
                      : -1;
         if (grant < 0 || cli_send_fs(FS_IPC_READDIR_REQ, 0, (uint32_t)cap, bid, grant) != 0) {
             if (bid >= 0) {
@@ -2498,6 +2597,32 @@ static void cli_phase_wait_ipc_step(void) {
         cli_release_pending_spawn_bid();
         cli_fail_and_stall("[cli] ipc response mismatch\n");
     }
+    if (g_pending_kind == PENDING_LS_LINK) {
+        /* A link's target, arg0 bytes at the start of the listing buffer. A
+         * refused READLINK prints the entry without one. */
+        if (resp_type == FS_IPC_RESP && resp_status > 0 && resp_status <= g_ls_cap) {
+            char chunk[65];
+            console_write(" -> ");
+            for (int32_t off = 0; off < resp_status;) {
+                const int32_t n = (resp_status - off) < 64 ? (resp_status - off) : 64;
+                if (wasmos_xfer_buffer_read(g_pending_spawn_bid, chunk, n, off) != 0) {
+                    break;
+                }
+                chunk[n] = '\0';
+                console_write(chunk);
+                off += n;
+            }
+        }
+        console_write("\n");
+        if (cli_ls_print()) {
+            return;
+        }
+        cli_release_pending_spawn_bid();
+        g_pending_req = -1;
+        g_pending_kind = PENDING_NONE;
+        g_phase = CLI_PHASE_PROMPT;
+        return;
+    }
     if (g_pending_kind == PENDING_LIST && resp_type == FS_IPC_RESP && resp_status == 0) {
         /* A chunk of the listing: arg1 bytes in the buffer, and arg3 the
          * cursor of the next chunk, 0 once there is none. Entries are
@@ -2647,19 +2772,23 @@ static void cli_phase_wait_ipc_step(void) {
         /* detached: process started in background, $? unchanged */
         (void)resp_status;
     } else if (g_pending_kind == PENDING_CD) {
-        /* fs-manager reports the canonical working directory it settled on in
-         * arg0 + the granted buffer; adopting it verbatim is what keeps the
-         * prompt from claiming a directory the FS layer does not agree with. */
+        /* fs-manager reports the physical working directory it settled on in
+         * arg1 + the granted buffer. The logical one is what the shell joined,
+         * now known to lead somewhere fs-manager accepted; `cd -P` shows the
+         * physical one. An answer that cannot be read leaves the shell at the
+         * root rather than claiming a directory fs-manager does not agree with. */
+        static char physical[CLI_PATH_MAX];
         int32_t cwd_len = wasmos_ipc_last_field(WASMOS_IPC_FIELD_ARG1);
-        if (cwd_len > 0 && cwd_len < (int32_t)sizeof(g_cwd) && g_pending_spawn_bid >= 0 &&
-            wasmos_xfer_buffer_read(g_pending_spawn_bid, g_cwd, cwd_len, 0) == 0) {
-            g_cwd[cwd_len] = '\0';
+        if (cwd_len > 0 && cwd_len < (int32_t)sizeof(physical) && g_pending_spawn_bid >= 0 &&
+            wasmos_xfer_buffer_read(g_pending_spawn_bid, physical, cwd_len, 0) == 0) {
+            physical[cwd_len] = '\0';
+            cli_cwd_commit(g_cd_target[0] ? g_cd_target : physical, physical);
         } else {
             set_cwd_root();
         }
     }
-    if (g_pending_kind == PENDING_LIST) {
-        cli_ls_flush();
+    if (g_pending_kind == PENDING_LIST && cli_ls_flush()) {
+        return;
     }
     cli_release_pending_spawn_bid();
     g_pending_req = -1;

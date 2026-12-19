@@ -329,7 +329,8 @@ static void offer_init_listing(fs_listing_t* listing, int32_t dir) {
         if (!g_dirs[i].in_use || i == 0 || g_dirs[i].parent_index != dir) {
             continue;
         }
-        if (!fs_listing_add(listing, g_dirs[i].name, (uint32_t)strlen(g_dirs[i].name), 1)) {
+        if (!fs_listing_add(
+                listing, g_dirs[i].name, (uint32_t)strlen(g_dirs[i].name), FS_LISTING_DIR)) {
             return;
         }
     }
@@ -337,7 +338,8 @@ static void offer_init_listing(fs_listing_t* listing, int32_t dir) {
         if (!g_files[i].in_use || g_files[i].dir_index != dir) {
             continue;
         }
-        if (!fs_listing_add(listing, g_files[i].name, (uint32_t)strlen(g_files[i].name), 0)) {
+        if (!fs_listing_add(
+                listing, g_files[i].name, (uint32_t)strlen(g_files[i].name), FS_LISTING_FILE)) {
             return;
         }
     }

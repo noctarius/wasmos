@@ -77,7 +77,7 @@ uint32_t fsmgr_client_orphans_in_flight(const fs_client_table_t* table);
 void fsmgr_client_reset_fds(fs_client_state_t* state);
 
 /* Record a file the backend at `backend_endpoint` opened as `backend_fd` for
- * `state`, opened as the absolute `path` (truncated to FSMGR_CWD_MAX - 1 bytes;
+ * `state`, opened as the absolute `path` (truncated to FSMGR_PATH_MAX - 1 bytes;
  * NULL records none), and return the client's fd in *out_fd. Returns 0, or -1
  * when every one of the client's FSMGR_CLIENT_FD_CAP slots is in use. */
 int fsmgr_client_fd_open(fs_client_state_t* state, int32_t backend_endpoint, int32_t backend_fd,

@@ -12,6 +12,7 @@ def build(b):
         "ip",
         "host",
         "mkdir",
+        "ln",
         "mount",
         "umount",
         "blkinfo",

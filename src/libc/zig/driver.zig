@@ -753,11 +753,16 @@ comptime {
 /// reads the request; the backend offers every entry in its own stable order to
 /// `add` until it returns false; then it answers `failure()` as an error, or
 /// FS_IPC_RESP with `reply()`'s bytes, entries and next cursor (0 once the
-/// directory has been listed to its end). A line is the name, a '/' for a
-/// directory and a '\n', written whole into the client's buffer; entries before
-/// the request's cursor are counted and skipped.
+/// directory has been listed to its end). A line is the name, "/" for a
+/// directory or "/@" for a symbolic link, and a '\n', written whole into the
+/// client's buffer; entries before the request's cursor are counted and skipped.
+/// Both markers begin with '/', which no name can contain, so a name ending in
+/// '@' is never taken for a link.
 pub const FsListing = struct {
     pub const NAME_MAX: usize = 255;
+
+    /// What an entry is, which decides the marker its line ends in.
+    pub const Kind = enum { file, dir, link };
 
     buffer: i32 = -1,
     cap: u32 = 0,
@@ -806,7 +811,7 @@ pub const FsListing = struct {
     /// failed: an entry that does not fit ends the chunk before it, one that
     /// does not fit an empty chunk fails with FS_SPAN_TOO_SMALL, and a name
     /// longer than NAME_MAX with FS_NAME.
-    pub fn add(self: *FsListing, name: []const u8, is_dir: bool) bool {
+    pub fn add(self: *FsListing, name: []const u8, kind: Kind) bool {
         if (self.full or self.err != 0) return false;
         if (self.index < self.cursor) {
             self.index += 1;
@@ -816,12 +821,20 @@ pub const FsListing = struct {
             self.err = status.WASMOS_ERR_FS_NAME;
             return false;
         }
-        var line: [NAME_MAX + 2]u8 = undefined;
+        var line: [NAME_MAX + 3]u8 = undefined;
         var n: usize = name.len;
         @memcpy(line[0..n], name);
-        if (is_dir) {
-            line[n] = '/';
-            n += 1;
+        switch (kind) {
+            .dir => {
+                line[n] = '/';
+                n += 1;
+            },
+            .link => {
+                line[n] = '/';
+                line[n + 1] = '@';
+                n += 2;
+            },
+            .file => {},
         }
         line[n] = '\n';
         n += 1;

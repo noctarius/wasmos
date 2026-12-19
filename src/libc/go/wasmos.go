@@ -3,18 +3,23 @@ package main
 import "unsafe"
 
 const (
-	fsIPCOpenReq    int32 = 0x400
-	fsIPCReadReq    int32 = 0x401
-	fsIPCWriteReq   int32 = 0x406
-	fsIPCCloseReq   int32 = 0x402
-	fsIPCStatReq    int32 = 0x403
-	fsIPCSeekReq    int32 = 0x405
-	fsIPCUnlinkReq  int32 = 0x407
-	fsIPCMkdirReq   int32 = 0x408
-	fsIPCRmdirReq   int32 = 0x409
-	fsIPCReaddirReq int32 = 0x410
-	fsIPCResp       int32 = 0x480
-	fsIPCStream     int32 = 0x481
+	fsIPCOpenReq     int32 = 0x400
+	fsIPCReadReq     int32 = 0x401
+	fsIPCWriteReq    int32 = 0x406
+	fsIPCCloseReq    int32 = 0x402
+	fsIPCStatReq     int32 = 0x403
+	fsIPCSeekReq     int32 = 0x405
+	fsIPCUnlinkReq   int32 = 0x407
+	fsIPCMkdirReq    int32 = 0x408
+	fsIPCRmdirReq    int32 = 0x409
+	fsIPCReaddirReq  int32 = 0x410
+	fsIPCSymlinkReq  int32 = 0x416
+	fsIPCReadlinkReq int32 = 0x417
+	// fsPathNoFollow is FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a
+	// final link itself.
+	fsPathNoFollow int32 = 0x20000
+	fsIPCResp      int32 = 0x480
+	fsIPCStream    int32 = 0x481
 )
 
 const (
@@ -37,23 +42,29 @@ const (
 // from the file size. The FS backend refuses a resulting offset outside
 // [0, size], so seeking past the end fails instead of extending the file.
 //
-// SIFREG and SIFDIR are the file-type bits of FileStat.Mode; Stat masks off
-// everything else, and the FS reply carries no permission bits.
+// SIFMT masks the file-type bits of FileStat.Mode, POSIX-valued: SIFREG,
+// SIFDIR, or SIFLNK, which only Lstat reports; Stat follows a link to what it
+// names. Everything else is masked off.
 //
-// O_RDONLY..O_TRUNC are POSIX-valued open flags. Bit 0 is the access mode
-// (O_RDONLY or O_WRONLY); the rest are modifiers the FS backend accepts only
-// alongside O_WRONLY. There is no read/write mode: any other bit is rejected.
+// O_RDONLY..O_NOFOLLOW are POSIX-valued open flags. Bit 0 is the access mode
+// (O_RDONLY or O_WRONLY); O_APPEND, O_CREAT and O_TRUNC are modifiers the FS
+// backend accepts only alongside O_WRONLY. O_NOFOLLOW, valid with either,
+// refuses a symbolic link named by the last component (FS_PATH_NOFOLLOW). There
+// is no read/write mode: any other bit is rejected.
 const (
 	SeekSet     int32 = 0
 	SeekCur     int32 = 1
 	SeekEnd     int32 = 2
+	SIFMT       int32 = 0xF000
 	SIFREG      int32 = 0x8000
 	SIFDIR      int32 = 0x4000
+	SIFLNK      int32 = 0xA000
 	O_RDONLY    int32 = 0
 	O_WRONLY    int32 = 1
 	O_APPEND    int32 = 0x0008
 	O_CREAT     int32 = 0x0040
 	O_TRUNC     int32 = 0x0200
+	O_NOFOLLOW  int32 = 0x20000
 	xferGrantRW int32 = 0x3
 )
 
@@ -937,23 +948,108 @@ func (api fsAPI) OpenAppend(path string) (File, Error) {
 	return api.openWithFlags(path, O_WRONLY|O_CREAT|O_APPEND)
 }
 
-// Stat returns the size and file-type bits of path without opening it. A missing
-// path yields ErrBadResponse.
+// Stat returns the size and file-type bits of path without opening it,
+// following a link at any component. A missing path yields ErrBadResponse.
 func (fsAPI) Stat(path string) (FileStat, Error) {
+	return statFlags(path, 0)
+}
+
+// Lstat is Stat reporting a symbolic link named by the last component itself:
+// Mode SIFLNK, Size the target's length.
+func (fsAPI) Lstat(path string) (FileStat, Error) {
+	return statFlags(path, fsPathNoFollow)
+}
+
+func statFlags(path string, flags int32) (FileStat, Error) {
 	staged, err := stagePath(path)
 	if err != ErrOK {
 		return FileStat{}, err
 	}
 	defer xferBufferRelease(staged.bid)
 
-	size, mode, err := fsRequest(fsIPCStatReq, int32(staged.pathLen), 0, staged.bid, staged.b1)
+	size, mode, err := fsRequest(fsIPCStatReq, int32(staged.pathLen), flags, staged.bid, staged.b1)
 	if err != ErrOK {
 		return FileStat{}, err
 	}
 	if size < 0 {
 		return FileStat{}, ErrBadResponse
 	}
-	return FileStat{Size: size, Mode: mode & (SIFREG | SIFDIR)}, ErrOK
+	return FileStat{Size: size, Mode: mode & SIFMT}, ErrOK
+}
+
+// Symlink creates a symbolic link at linkPath holding target verbatim. The
+// target need not exist. An existing entry at linkPath, or a filesystem with no
+// links (FAT), surfaces as ErrBadResponse.
+func (fsAPI) Symlink(target string, linkPath string) Error {
+	if len(target) == 0 || len(linkPath) == 0 {
+		return ErrInvalidArgument
+	}
+	maxBuffer := fsBufferSize()
+	if maxBuffer <= 0 {
+		return ErrNotAvailable
+	}
+	// The link path at 0 and the target at len(linkPath)+1, each
+	// NUL-terminated: FS_IPC_SYMLINK_REQ's layout.
+	total := len(linkPath) + len(target) + 2
+	if total > int(maxBuffer) {
+		return ErrBufferTooSmall
+	}
+	staged := make([]byte, total)
+	copy(staged, linkPath)
+	copy(staged[len(linkPath)+1:], target)
+	xfer, err := borrowFSBuffer(int32(total))
+	if err != ErrOK {
+		return err
+	}
+	defer xferBufferRelease(xfer.bid)
+	if fsBufferWrite(xfer.bid, uint32(uintptr(unsafe.Pointer(&staged[0]))), uint32(total), 0) != 0 {
+		return ErrHostCallFailed
+	}
+	_, _, err = fsRequest(fsIPCSymlinkReq, int32(len(linkPath)), int32(len(target)), xfer.bid, xfer.b1)
+	return err
+}
+
+// ReadLink copies the target of the symbolic link path into buffer, at most
+// len(buffer) bytes and with no NUL appended, and returns how many were copied.
+// A path whose last component is not a link yields ErrBadResponse.
+func (fsAPI) ReadLink(path string, buffer []byte) (int, Error) {
+	if len(path) == 0 || len(buffer) == 0 {
+		return 0, ErrInvalidArgument
+	}
+	capacity := fsBufferSize()
+	if capacity <= 0 {
+		return 0, ErrNotAvailable
+	}
+	if len(path)+1 > int(capacity) {
+		return 0, ErrBufferTooSmall
+	}
+	staged := make([]byte, len(path)+1)
+	copy(staged, path)
+	// One buffer of the full transfer size carries the path in and the target
+	// out, so every target fs-manager can resolve fits.
+	xfer, err := borrowFSBuffer(capacity)
+	if err != ErrOK {
+		return 0, err
+	}
+	defer xferBufferRelease(xfer.bid)
+	if fsBufferWrite(xfer.bid, uint32(uintptr(unsafe.Pointer(&staged[0]))), uint32(len(staged)), 0) != 0 {
+		return 0, ErrHostCallFailed
+	}
+	n, _, err := fsRequest(fsIPCReadlinkReq, int32(len(path)), capacity, xfer.bid, xfer.b1)
+	if err != ErrOK {
+		return 0, err
+	}
+	if n < 0 || n > capacity {
+		return 0, ErrBadResponse
+	}
+	take := int(n)
+	if take > len(buffer) {
+		take = len(buffer)
+	}
+	if take > 0 && fsBufferCopy(xfer.bid, uint32(uintptr(unsafe.Pointer(&buffer[0]))), uint32(take), 0) != 0 {
+		return 0, ErrHostCallFailed
+	}
+	return take, ErrOK
 }
 
 // Unlink removes a file. A refusal by the backend (missing file, directory,

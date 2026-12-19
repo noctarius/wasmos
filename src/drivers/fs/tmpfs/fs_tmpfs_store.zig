@@ -56,12 +56,15 @@ pub const FD_BASE: i32 = 3;
 /// The root, which always exists and is its own parent.
 pub const ROOT: u16 = 0;
 
-/// One file or directory. `parent` of the root is the root, so `..` there stays
-/// put; `first` is 0 for a directory and for an empty file, since block 0 is
-/// never allocated.
+/// One file, directory or symbolic link. `parent` of the root is the root, so
+/// `..` there stays put; `first` is 0 for a directory and for an empty file,
+/// since block 0 is never allocated. A link keeps its target as its data, in
+/// blocks like a file's, with `size` the target's length; it is never a
+/// directory.
 pub const Node = struct {
     in_use: bool = false,
     is_dir: bool = false,
+    is_link: bool = false,
     name_len: u8 = 0,
     parent: u16 = 0,
     first: u16 = 0,
@@ -359,6 +362,26 @@ pub fn nodeAlloc(parent: u16, name: []const u8, is_dir: bool) ?u16 {
     return null;
 }
 
+/// Create a symbolic link named `name` in `parent` holding `target` verbatim. The
+/// caller has already established that no such entry exists. The target is
+/// text this filesystem never interprets: only fs-manager follows a link, since
+/// a target may name another mount (docs/architecture/18-filesystem-stack.md,
+/// "Symbolic Links").
+///
+/// Returns null for an empty target, which names nothing, or when the node table
+/// or the pool is full; a target that cannot be stored whole is not stored at
+/// all, and the name stays free.
+pub fn linkCreate(parent: u16, name: []const u8, target: []const u8) ?u16 {
+    if (target.len == 0) return null;
+    const n = nodeAlloc(parent, name, false) orelse return null;
+    g_nodes[n].is_link = true;
+    if (writeAt(n, 0, target) != target.len) {
+        nodeFree(n);
+        return null;
+    }
+    return n;
+}
+
 /// Release `n` and everything it stored. The caller has established that it is
 /// empty (a directory) and unopened.
 pub fn nodeFree(n: u16) void {
@@ -378,13 +401,31 @@ pub fn nodeIsOpen(n: u16) bool {
 
 // --- paths -------------------------------------------------------------------
 
-/// Resolve `path` from `cwd` to the node it names.
+/// A walk that met a symbolic link: the link's node, and how many bytes of the
+/// walked path lead up to and include its name -- FS_IPC_SYMLINK_REDIRECT's arg0.
+pub const Redirect = struct { node: u16, consumed: usize };
+
+/// Where a walk of a path ended.
+pub const Walk = union(enum) {
+    /// The node the path names. It is a link only when the final component is
+    /// one and the walk was told not to follow it.
+    node: u16,
+    /// A link was met; the walk stopped there, and the caller redirects.
+    link: Redirect,
+    /// A component does not exist.
+    missing,
+    /// A non-final component is a file.
+    not_dir,
+};
+
+/// Walk `path` from `cwd`.
 ///
 /// An absolute path restarts at the root, `.` keeps the current node, `..` moves
-/// to the parent and cannot leave the root, and repeated slashes collapse.
-/// Returns null when a component does not exist or when a non-final component is
-/// not a directory.
-pub fn resolve(cwd: u16, path: []const u8) ?u16 {
+/// to the parent and cannot leave the root, and repeated slashes collapse. A link
+/// met before the final component stops the walk, and so does a final one when
+/// `follow_final` is set: this filesystem never follows a link itself, because
+/// only fs-manager can see where its target leads.
+pub fn walk(cwd: u16, path: []const u8, follow_final: bool) Walk {
     var cur: u16 = if (path.len > 0 and path[0] == '/') ROOT else cwd;
     var i: usize = 0;
     while (i < path.len) {
@@ -400,10 +441,28 @@ pub fn resolve(cwd: u16, path: []const u8) ?u16 {
             cur = g_nodes[cur].parent;
             continue;
         }
-        if (!g_nodes[cur].is_dir) return null;
-        cur = lookup(cur, seg) orelse return null;
+        if (!g_nodes[cur].is_dir) return .not_dir;
+        const next = lookup(cur, seg) orelse return .missing;
+        if (g_nodes[next].is_link) {
+            var rest = i;
+            while (rest < path.len and path[rest] == '/') rest += 1;
+            if (rest < path.len or follow_final) {
+                return .{ .link = .{ .node = next, .consumed = i } };
+            }
+        }
+        cur = next;
     }
-    return cur;
+    return .{ .node = cur };
+}
+
+/// Resolve `path` from `cwd` to the node it names, or null when a component
+/// does not exist, a non-final component is not a directory, or a link is met
+/// anywhere: a caller that cannot redirect cannot use a path through one.
+pub fn resolve(cwd: u16, path: []const u8) ?u16 {
+    return switch (walk(cwd, path, true)) {
+        .node => |n| n,
+        else => null,
+    };
 }
 
 /// A path's last component and the directory that holds it.
@@ -418,6 +477,30 @@ pub const Split = struct { parent: u16, name: []const u8 };
 /// component is `.` or `..` -- neither of which names a thing to create or remove
 /// -- or when the name does not fit a node.
 pub fn splitPath(cwd: u16, path: []const u8) ?Split {
+    return switch (splitWalk(cwd, path)) {
+        .split => |split| split,
+        else => null,
+    };
+}
+
+/// Where a walk to a path's parent ended (splitWalk).
+pub const SplitWalk = union(enum) {
+    split: Split,
+    /// A link on the way to the parent; the caller redirects.
+    link: Redirect,
+    /// The parent does not exist.
+    missing,
+    /// The parent, or a component on the way to it, is not a directory.
+    not_dir,
+    /// The path names no component to create or remove: the root, `.`, `..`,
+    /// or a name longer than NAME_MAX.
+    invalid,
+};
+
+/// splitPath for a caller that can redirect: a link on the way to the parent,
+/// the parent itself included, stops the walk. The last component is never
+/// followed -- removing or renaming a link acts on the link.
+pub fn splitWalk(cwd: u16, path: []const u8) SplitWalk {
     var last_start: usize = 0;
     var last_end: usize = 0;
     var i: usize = 0;
@@ -430,12 +513,18 @@ pub fn splitPath(cwd: u16, path: []const u8) ?Split {
         while (i < path.len and path[i] != '/') i += 1;
         last_end = i;
     }
-    if (last_end == last_start) return null;
+    if (last_end == last_start) return .invalid;
     const name = path[last_start..last_end];
-    if (name.len > NAME_MAX) return null;
-    if (nameEqual(name, ".") or nameEqual(name, "..")) return null;
+    if (name.len > NAME_MAX) return .invalid;
+    if (nameEqual(name, ".") or nameEqual(name, "..")) return .invalid;
 
-    const parent = resolve(cwd, path[0..last_start]) orelse return null;
-    if (!g_nodes[parent].is_dir) return null;
-    return .{ .parent = parent, .name = name };
+    return switch (walk(cwd, path[0..last_start], true)) {
+        .node => |parent| if (g_nodes[parent].is_dir)
+            .{ .split = .{ .parent = parent, .name = name } }
+        else
+            .not_dir,
+        .link => |r| .{ .link = r },
+        .missing => .missing,
+        .not_dir => .not_dir,
+    };
 }

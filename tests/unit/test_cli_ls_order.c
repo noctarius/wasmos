@@ -113,6 +113,20 @@ static void test_directory_marker_is_not_part_of_the_name(void) {
     CHECK(cli_ls_name_cmp("ab/", "ab") == 0, "a directory and a file of one name compare equal");
 }
 
+/* The trailing "/@" marks a symbolic link and is not part of the name either.
+ * A bare trailing '@' IS part of a name: '@' is legal in every filesystem's
+ * names, so "mail@" is a file called "mail@", not a link called "mail". */
+static void test_link_marker_is_not_part_of_the_name(void) {
+    static const char* const names[] = {"beta", "alpha/@", "alphabet"};
+    char out[256];
+
+    order_of(names, 3, out, sizeof(out));
+    CHECK(strcmp(out, "alpha/@,alphabet,beta") == 0, out);
+    CHECK(cli_ls_name_cmp("ab/@", "ab") == 0, "a link and a file of one name compare equal");
+    CHECK(cli_ls_name_cmp("mail@", "mail") > 0, "a trailing '@' alone is part of the name");
+    CHECK(cli_ls_name_cmp("a@b", "a") > 0, "an '@' inside a name is part of it");
+}
+
 /* '.' and '..' land at the top, which is where every other listing tool puts
  * them. */
 static void test_dot_entries_come_first(void) {
@@ -159,6 +173,7 @@ static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_zero_padding_does_not_change_the_order),
     WASMOS_TEST_CASE(test_ordering_is_case_insensitive),
     WASMOS_TEST_CASE(test_directory_marker_is_not_part_of_the_name),
+    WASMOS_TEST_CASE(test_link_marker_is_not_part_of_the_name),
     WASMOS_TEST_CASE(test_dot_entries_come_first),
     WASMOS_TEST_CASE(test_degenerate_inputs),
     WASMOS_TEST_CASE(test_sort_is_stable),

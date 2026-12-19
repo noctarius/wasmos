@@ -94,10 +94,13 @@ typedef struct {
     int32_t pid;
 } fs_backend_t;
 
-/* Longest working directory fs-manager will hold for a client, NUL included.
- * A chdir whose result does not fit is refused, so no client can end up with a
- * silently shortened cwd. */
-#define FSMGR_CWD_MAX 128
+/* Longest VFS path fs-manager holds, NUL included: a client's working
+ * directory, the path a request record carries from one symbolic-link hop to the
+ * next, an open file's path. One limit for all three, because a path spliced from
+ * a link target becomes a working directory or an open file's path unchanged. A
+ * path whose result does not fit is refused, never shortened, so no client ends
+ * up naming a different file than it asked for. */
+#define FSMGR_PATH_MAX 1024
 
 /* Per-IPC-context state: the client's working directory, plus the mount that
  * directory lives on and the backend serving it.
@@ -121,7 +124,7 @@ typedef struct {
     int32_t context_id;
     fs_mount_t mount;
     int32_t backend_endpoint; /* -1 only when no filesystem is mounted at "/" */
-    char cwd[FSMGR_CWD_MAX];
+    char cwd[FSMGR_PATH_MAX];
     fsmgr_client_fd_t fds[FSMGR_CLIENT_FD_CAP];
 } fs_client_state_t;
 

@@ -528,7 +528,12 @@ static void explorer_entries_sort(explorer_entries_t* e) {
 }
 
 /* Parse a READDIR listing: names separated by '\n' (or NUL), a folder marked
- * by a trailing '/'. "." and ".." are skipped. */
+ * by a trailing "/" and a symbolic link by a trailing "/@". "." and ".." are
+ * skipped. A link is listed as an entry that is not known to be a folder: what
+ * it leads to is decided when it is opened, which follows it.
+ *
+ * TODO(#629): a link to a folder shows and opens as a file; a STAT of each link
+ * would decide its kind and give it a link badge. */
 static int explorer_parse_listing(explorer_entries_t* out, const char* text, int32_t len,
                                   int32_t dirs_only) {
     int32_t start = 0;
@@ -539,8 +544,11 @@ static int explorer_parse_listing(explorer_entries_t* out, const char* text, int
         }
         if (i > start) {
             size_t name_len = (size_t)(i - start);
-            int32_t is_dir = text[i - 1] == '/';
-            if (is_dir) {
+            const int32_t is_link = name_len >= 2 && text[i - 2] == '/' && text[i - 1] == '@';
+            int32_t is_dir = !is_link && text[i - 1] == '/';
+            if (is_link) {
+                name_len -= 2;
+            } else if (is_dir) {
                 name_len--;
             }
             if (name_len > 0 && (!dirs_only || is_dir) && !(name_len == 1 && text[start] == '.') &&

@@ -17,7 +17,11 @@ const FS_IPC_UNLINK_REQ: i32 = 0x407;
 const FS_IPC_MKDIR_REQ: i32 = 0x408;
 const FS_IPC_RMDIR_REQ: i32 = 0x409;
 const FS_IPC_READDIR_REQ: i32 = 0x410;
+const FS_IPC_SYMLINK_REQ: i32 = 0x416;
+const FS_IPC_READLINK_REQ: i32 = 0x417;
 const FS_IPC_RESP: i32 = 0x480;
+/// FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself.
+const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
 const IPC_FIELD_TYPE: i32 = 0;
 const IPC_FIELD_REQUEST_ID: i32 = 1;
@@ -38,19 +42,26 @@ const WASMOS_NOENT: i32 = -4;
 pub const SEEK_SET: i32 = 0;
 pub const SEEK_CUR: i32 = 1;
 pub const SEEK_END: i32 = 2;
-// File-type bits of fs.Stat.mode; the FS reply carries no permission bits, and
-// stat masks everything except these two.
+// File-type bits of fs.Stat.mode, POSIX-valued: mask with S_IFMT and compare.
+// stat masks everything else away. Only lstat reports S_IFLNK; stat follows a
+// link to what it names.
+pub const S_IFMT: u32 = 0xF000;
 pub const S_IFREG: u32 = 0x8000;
 pub const S_IFDIR: u32 = 0x4000;
+pub const S_IFLNK: u32 = 0xA000;
 // Open flags, POSIX-valued. Bit 0 is the access mode (O_RDONLY or O_WRONLY);
-// the rest are modifiers that the FS backend accepts only together with
-// O_WRONLY. There is no read/write mode: a flag word carrying any other bit is
-// rejected with a bad-args status.
+// O_APPEND, O_CREAT and O_TRUNC are modifiers the FS backend accepts only
+// together with O_WRONLY, O_NOFOLLOW with either. There is no read/write mode:
+// a flag word carrying any other bit is rejected with a bad-args status.
 pub const O_RDONLY: i32 = 0;
 pub const O_WRONLY: i32 = 1;
 pub const O_APPEND: i32 = 0x0008;
 pub const O_CREAT: i32 = 0x0040;
 pub const O_TRUNC: i32 = 0x0200;
+/// Refuse to open a symbolic link named by the last component; a link earlier in
+/// the path is still followed. Valid with either access mode. The value is
+/// FS_PATH_NOFOLLOW (abi/constants.yaml).
+pub const O_NOFOLLOW: i32 = 0x20000;
 
 extern "wasmos" fn console_write(ptr: i32, len: i32) callconv(.c) i32;
 extern "wasmos" fn console_read(ptr: i32, len: i32) callconv(.c) i32;
@@ -583,8 +594,8 @@ pub const ipc = struct {
 /// stages its payload through an owned transfer buffer, sends one request, and
 /// parks until the reply arrives.
 pub const fs = struct {
-    /// Result of `stat`. `size` is the file length in bytes; `mode` carries only
-    /// the S_IFREG / S_IFDIR type bits.
+    /// Result of `stat` and `lstat`. `size` is the file length in bytes, or a
+    /// link's target length; `mode` carries only the S_IFMT type bits.
     pub const Stat = struct {
         size: u32,
         mode: u32,
@@ -808,17 +819,88 @@ pub const fs = struct {
 
     /// Returns the size and file-type bits of `path` without opening it.
     /// BadResponse when the path does not exist.
+    /// A link at any component is followed.
     pub fn stat(path: []const u8) Error!Stat {
+        return statFlags(path, 0);
+    }
+
+    /// `stat` that reports a symbolic link named by the last component itself:
+    /// mode S_IFLNK, size the target's length.
+    pub fn lstat(path: []const u8) Error!Stat {
+        return statFlags(path, FS_PATH_NOFOLLOW);
+    }
+
+    fn statFlags(path: []const u8, flags: i32) Error!Stat {
         const s = try stagePath(path);
         defer _ = xfer_buffer_release(s.bid);
-        const response = try fsRequest(FS_IPC_STAT_REQ, @intCast(s.path_len), 0, s.bid, s.b1);
+        const response = try fsRequest(FS_IPC_STAT_REQ, @intCast(s.path_len), flags, s.bid, s.b1);
         if (response.arg0 < 0) {
             return Error.BadResponse;
         }
         return Stat{
             .size = @intCast(response.arg0),
-            .mode = @as(u32, @intCast(response.arg1)) & (S_IFREG | S_IFDIR),
+            .mode = @as(u32, @intCast(response.arg1)) & S_IFMT,
         };
+    }
+
+    /// Creates a symbolic link at `link_path` holding `target` verbatim. The
+    /// target need not exist. An existing entry at `link_path`, or a filesystem
+    /// with no links (FAT), surfaces as BadResponse.
+    pub fn symlink(target: []const u8, link_path: []const u8) Error!void {
+        if (target.len == 0 or link_path.len == 0) return Error.InvalidArgument;
+        const max_buffer = xfer_buffer_size();
+        if (max_buffer <= 0) return Error.NotAvailable;
+        // The link path at 0 and the target at link_path.len + 1, each
+        // NUL-terminated: FS_IPC_SYMLINK_REQ's layout.
+        const total = link_path.len + target.len + 2;
+        if (total > @as(usize, @intCast(max_buffer))) return Error.BufferTooSmall;
+        const bid = xfer_buffer_acquire(@intCast(total));
+        if (bid < 0) return Error.NotAvailable;
+        defer _ = xfer_buffer_release(bid);
+        const nul: [1]u8 = .{0};
+        const target_at: i32 = @intCast(link_path.len + 1);
+        if (xfer_buffer_write(bid, @intCast(@intFromPtr(link_path.ptr)), @intCast(link_path.len), 0) != 0 or
+            xfer_buffer_write(bid, @intCast(@intFromPtr(&nul[0])), 1, target_at - 1) != 0 or
+            xfer_buffer_write(bid, @intCast(@intFromPtr(target.ptr)), @intCast(target.len), target_at) != 0 or
+            xfer_buffer_write(bid, @intCast(@intFromPtr(&nul[0])), 1, @intCast(total - 1)) != 0)
+        {
+            return Error.HostCallFailed;
+        }
+        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
+        if (b1 < 0) return Error.HostCallFailed;
+        _ = try fsRequest(FS_IPC_SYMLINK_REQ, @intCast(link_path.len), @intCast(target.len), bid, b1);
+    }
+
+    /// Copies the target of the symbolic link `path` into `buffer`, at most
+    /// `buffer.len` bytes and with no NUL appended, and returns how many were
+    /// copied. A path whose last component is not a link surfaces as
+    /// BadResponse.
+    pub fn readLink(path: []const u8, buffer: []u8) Error!usize {
+        if (path.len == 0 or buffer.len == 0) return Error.InvalidArgument;
+        const cap = xfer_buffer_size();
+        if (cap <= 0) return Error.NotAvailable;
+        if (path.len + 1 > @as(usize, @intCast(cap))) return Error.BufferTooSmall;
+        // One buffer of the full transfer size carries the path in and the
+        // target out, so every target fs-manager can resolve fits.
+        const bid = xfer_buffer_acquire(cap);
+        if (bid < 0) return Error.NotAvailable;
+        defer _ = xfer_buffer_release(bid);
+        const nul: [1]u8 = .{0};
+        if (xfer_buffer_write(bid, @intCast(@intFromPtr(path.ptr)), @intCast(path.len), 0) != 0 or
+            xfer_buffer_write(bid, @intCast(@intFromPtr(&nul[0])), 1, @intCast(path.len)) != 0)
+        {
+            return Error.HostCallFailed;
+        }
+        const b1 = xfer_buffer_borrow(fs_endpoint(), bid, XFER_GRANT_RW);
+        if (b1 < 0) return Error.HostCallFailed;
+        const r = try fsRequest(FS_IPC_READLINK_REQ, @intCast(path.len), cap, bid, b1);
+        if (r.arg0 < 0 or r.arg0 > cap) return Error.BadResponse;
+        var take: usize = @intCast(r.arg0);
+        if (take > buffer.len) take = buffer.len;
+        if (take > 0 and xfer_buffer_read(bid, @intCast(@intFromPtr(buffer.ptr)), @intCast(take), 0) != 0) {
+            return Error.HostCallFailed;
+        }
+        return take;
     }
 
     /// Removes a file. A refusal by the backend (missing file, directory,
@@ -845,7 +927,8 @@ pub const fs = struct {
     }
 
     /// Lists the current directory into `buffer` as a NUL-terminated text blob
-    /// -- one line per entry, a directory's with a trailing '/' -- and returns
+    /// -- one line per entry, a directory's with a trailing '/' and a symbolic
+    /// link's with a trailing "/@" -- and returns
     /// its length excluding the terminator.
     ///
     /// The listing is fetched chunk by chunk through one transfer buffer lent

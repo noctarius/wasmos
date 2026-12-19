@@ -207,6 +207,9 @@ enum {
     WASMOS_ERR_FS_MOUNT_FSTYPE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 43), /* the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem */
     WASMOS_ERR_FS_SPAN_TOO_SMALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 44), /* the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path */
     WASMOS_ERR_FS_NOT_LENT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 45), /* the buffer the request names was not lent to this service by the requester, or not with the rights the request needs */
+    WASMOS_ERR_FS_SYMLINK_LOOP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 46), /* resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant */
+    WASMOS_ERR_FS_IS_SYMLINK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 47), /* the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW) */
+    WASMOS_ERR_FS_NOT_SYMLINK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_FS, 48), /* readlink named a path whose final component is not a symbolic link */
     WASMOS_ERR_NET_WOULD_BLOCK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 1), /* operation is deferred; completion arrives as a later event (retryable) */
     WASMOS_ERR_NET_INVALID = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 2), /* invalid request arguments (socket, address, or length) */
     WASMOS_ERR_NET_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_NET, 3), /* interface or socket is not in a state that permits the operation */
@@ -712,6 +715,9 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_MOUNT_FSTYPE: return "fs.MOUNT_FSTYPE";
     case WASMOS_ERR_FS_SPAN_TOO_SMALL: return "fs.SPAN_TOO_SMALL";
     case WASMOS_ERR_FS_NOT_LENT: return "fs.NOT_LENT";
+    case WASMOS_ERR_FS_SYMLINK_LOOP: return "fs.SYMLINK_LOOP";
+    case WASMOS_ERR_FS_IS_SYMLINK: return "fs.IS_SYMLINK";
+    case WASMOS_ERR_FS_NOT_SYMLINK: return "fs.NOT_SYMLINK";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "net.WOULD_BLOCK";
     case WASMOS_ERR_NET_INVALID: return "net.INVALID";
     case WASMOS_ERR_NET_NOT_READY: return "net.NOT_READY";
@@ -1138,6 +1144,9 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_FS_MOUNT_FSTYPE: return "the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem";
     case WASMOS_ERR_FS_SPAN_TOO_SMALL: return "the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path";
     case WASMOS_ERR_FS_NOT_LENT: return "the buffer the request names was not lent to this service by the requester, or not with the rights the request needs";
+    case WASMOS_ERR_FS_SYMLINK_LOOP: return "resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant";
+    case WASMOS_ERR_FS_IS_SYMLINK: return "the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW)";
+    case WASMOS_ERR_FS_NOT_SYMLINK: return "readlink named a path whose final component is not a symbolic link";
     case WASMOS_ERR_NET_WOULD_BLOCK: return "operation is deferred; completion arrives as a later event (retryable)";
     case WASMOS_ERR_NET_INVALID: return "invalid request arguments (socket, address, or length)";
     case WASMOS_ERR_NET_NOT_READY: return "interface or socket is not in a state that permits the operation";

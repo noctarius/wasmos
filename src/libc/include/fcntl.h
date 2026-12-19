@@ -15,5 +15,10 @@
 #define O_CREAT 0x0040
 #define O_APPEND 0x0008
 #define O_TRUNC 0x0200
+/* Refuse to open a symbolic link named by the last component
+ * (WASMOS_ERR_FS_IS_SYMLINK); a link earlier in the path is still followed.
+ * The value is FS_PATH_NOFOLLOW (abi/constants.yaml), which fs-manager reads
+ * from the open's flag word. */
+#define O_NOFOLLOW 0x20000
 
 #endif

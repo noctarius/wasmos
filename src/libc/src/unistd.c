@@ -179,7 +179,7 @@ int open(const char* path, int flags, ...) {
     int access_mode;
 
     access_mode = flags & (O_WRONLY | O_RDWR);
-    if ((flags & ~(O_WRONLY | O_RDWR | O_CREAT | O_APPEND | O_TRUNC)) != 0) {
+    if ((flags & ~(O_WRONLY | O_RDWR | O_CREAT | O_APPEND | O_TRUNC | O_NOFOLLOW)) != 0) {
         return -1;
     }
     if (access_mode != O_RDONLY && access_mode != O_WRONLY && access_mode != O_RDWR) {
@@ -376,7 +376,8 @@ off_t lseek(int fd, off_t offset, int whence) {
     return (off_t)result;
 }
 
-int stat(const char* path, struct stat* st) {
+/* STAT `path` with `flags` (FS_PATH_NOFOLLOW or 0) into *st. */
+static int libc_fs_stat(const char* path, struct stat* st, int32_t flags) {
     size_t path_len;
     int32_t size = 0;
     int32_t mode = 0;
@@ -397,15 +398,114 @@ int stat(const char* path, struct stat* st) {
         (void)wasmos_xfer_buffer_release(bid);
         return -1;
     }
-    rc = libc_fs_request(FS_IPC_STAT_REQ, (int32_t)path_len, 0, bid, b1, &size, &mode);
+    rc = libc_fs_request(FS_IPC_STAT_REQ, (int32_t)path_len, flags, bid, b1, &size, &mode);
     (void)wasmos_xfer_buffer_release(bid);
     if (rc != 0) {
-        return -1;
+        return rc;
     }
 
     st->st_size = (uint32_t)size;
     st->st_mode = (uint32_t)mode;
     return 0;
+}
+
+int stat(const char* path, struct stat* st) {
+    return libc_fs_stat(path, st, 0);
+}
+
+int lstat(const char* path, struct stat* st) {
+    return libc_fs_stat(path, st, FS_PATH_NOFOLLOW);
+}
+
+int symlink(const char* target, const char* link_path) {
+    size_t link_len;
+    size_t target_len;
+    int32_t bid;
+    int32_t b1;
+    int rc;
+
+    if (!target || !link_path) {
+        return -1;
+    }
+    link_len = strlen(link_path);
+    target_len = strlen(target);
+    if (link_len == 0 || target_len == 0) {
+        return -1;
+    }
+    /* The link path at 0 and the target at link_len + 1, each NUL-terminated:
+     * FS_IPC_SYMLINK_REQ's layout, which is RENAME's. */
+    if (link_len + target_len + 2u > (size_t)wasmos_xfer_buffer_size()) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    bid = wasmos_xfer_buffer_acquire((int32_t)(link_len + target_len + 2u));
+    if (bid < 0) {
+        return bid;
+    }
+    if (wasmos_xfer_buffer_write(bid, link_path, (int32_t)(link_len + 1u), 0) != 0 ||
+        wasmos_xfer_buffer_write(
+            bid, target, (int32_t)(target_len + 1u), (int32_t)(link_len + 1u)) != 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    b1 = libc_fs_grant(bid);
+    if (b1 < 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return b1;
+    }
+    rc = libc_fs_request(
+        FS_IPC_SYMLINK_REQ, (int32_t)link_len, (int32_t)target_len, bid, b1, NULL, NULL);
+    (void)wasmos_xfer_buffer_release(bid);
+    return rc;
+}
+
+ssize_t readlink(const char* path, char* buf, size_t size) {
+    const int32_t cap = wasmos_xfer_buffer_size();
+    size_t path_len;
+    int32_t len = 0;
+    int32_t bid;
+    int32_t b1;
+    int rc;
+
+    if (!path || !buf || size == 0 || cap <= 0) {
+        return -1;
+    }
+    path_len = strlen(path);
+    if (path_len == 0) {
+        return -1;
+    }
+    if (path_len >= (size_t)cap) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    /* One buffer of the full transfer size carries the path in and the target
+     * out, so every target fs-manager can resolve fits; it is lent R|W, and
+     * fs-manager requires the WRITE half. */
+    bid = wasmos_xfer_buffer_acquire(cap);
+    if (bid < 0) {
+        return bid;
+    }
+    if (wasmos_xfer_buffer_write(bid, path, (int32_t)(path_len + 1u), 0) != 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    b1 = libc_fs_grant(bid);
+    if (b1 < 0) {
+        (void)wasmos_xfer_buffer_release(bid);
+        return b1;
+    }
+    rc = libc_fs_request(FS_IPC_READLINK_REQ, (int32_t)path_len, cap, bid, b1, &len, NULL);
+    if (rc == 0 && (len < 0 || len > cap)) {
+        rc = WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    if (rc == 0) {
+        if ((size_t)len > size) {
+            len = (int32_t)size;
+        }
+        if (len > 0 && wasmos_xfer_buffer_read(bid, buf, len, 0) != 0) {
+            rc = WASMOS_ERR_FS_BUFFER;
+        }
+    }
+    (void)wasmos_xfer_buffer_release(bid);
+    return rc != 0 ? (ssize_t)rc : (ssize_t)len;
 }
 
 /* Send a path-only FS request (unlink/mkdir/rmdir): stage the path into an owned

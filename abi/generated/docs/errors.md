@@ -170,6 +170,9 @@ and **domains** (namespaced operation errors: the negative of `(domain << 16) | 
 | `WASMOS_ERR_FS_MOUNT_FSTYPE` | -0x0004002B | the named filesystem type has no driver, or the type and source given cannot be satisfied together: a disk-backed type with no source names no volume, and a memory-backed type with one names a device it would ignore. Distinct from UNSUPPORTED, which is an unknown REQUEST type rather than an unknown filesystem |
 | `WASMOS_ERR_FS_SPAN_TOO_SMALL` | -0x0004002C | the reply span a caller lent cannot hold even the next record of the answer, so no progress can be reported; distinct from BUFFER, which is a transfer-buffer call that failed, and from PATH_TOO_LONG, which is about a request's own path |
 | `WASMOS_ERR_FS_NOT_LENT` | -0x0004002D | the buffer the request names was not lent to this service by the requester, or not with the rights the request needs |
+| `WASMOS_ERR_FS_SYMLINK_LOOP` | -0x0004002E | resolving the path followed more symbolic links than the hop limit allows; the links form a cycle or a chain too long to be meant |
+| `WASMOS_ERR_FS_IS_SYMLINK` | -0x0004002F | the final component is a symbolic link and the request asked not to follow one (O_NOFOLLOW) |
+| `WASMOS_ERR_FS_NOT_SYMLINK` | -0x00040030 | readlink named a path whose final component is not a symbolic link |
 
 ### `net` (domain 5) — networking stack / socket failures (was NET_STATUS_*)
 

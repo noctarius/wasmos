@@ -155,6 +155,27 @@ empty one from here.
 | `FS_TYPE_INITFS` | 3 | initfs; the boot-image filesystem served from memory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser. |
 | `FS_TYPE_TMPFS` | 4 | tmpfs; a read-write filesystem held in its backend's own memory, which serves the VFS root so that a mount point is a real directory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser. |
 
+## fs_path_flags
+
+Bits a path request carries in arg1, beside the O_* open flags on
+FS_IPC_OPEN_REQ. Chosen outside every O_* bit libc defines, so one word
+carries both.
+
+NOFOLLOW makes an OPEN or a STAT act on a symbolic link in the FINAL
+component rather than follow it (O_NOFOLLOW, lstat); every intermediate
+component is always followed. UNLINK, RMDIR, MKDIR, RENAME and SYMLINK act
+on a name rather than on what it points to, so they never follow a final
+link and carry no flag (their arg1 is a length or unused). Every backend
+accepts the bit on OPEN and STAT, and one with no link type ignores it,
+since its final component is never a link
+(docs/architecture/18-filesystem-stack.md, "Symbolic Links").
+
+Flag bits: members are OR-able rather than alternatives.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `FS_PATH_NOFOLLOW` | 0x20000 | Act on a final-component symbolic link instead of following it. Same value as libc O_NOFOLLOW. |
+
 ## block_descriptor_flags
 
 Bits of the `flags` field of wasmos_block_descriptor_t.

@@ -21,6 +21,10 @@ typedef enum {
  * name or value reaches the limit is refused, not truncated. */
 #define CLI_ENV_NAME_MAX 24
 #define CLI_ENV_VALUE_MAX 96
+/* Capacity of a working-directory path, NUL included: fs-manager's
+ * FSMGR_PATH_MAX (src/services/fs_manager/fs_manager_types.h), the longest
+ * working directory it keeps and reports. */
+#define CLI_PATH_MAX 1024
 
 /* Retry budgets, in yield-and-retry rounds, for the send/receive helpers.  Each
  * round yields the CPU, so these bound how long a full peer mailbox is
@@ -41,6 +45,14 @@ typedef struct cli_env_var {
 } cli_env_var_t;
 
 /* Tag for the asynchronous operation that is currently in flight. */
-enum { PENDING_NONE = 0, PENDING_LIST, PENDING_CD, PENDING_EXEC, PENDING_WAIT, PENDING_SPAWN };
+enum {
+    PENDING_NONE = 0,
+    PENDING_LIST,
+    PENDING_CD,
+    PENDING_EXEC,
+    PENDING_WAIT,
+    PENDING_SPAWN,
+    PENDING_LS_LINK, /* READLINK of one `ls` entry; the listing prints on after it */
+};
 
 #endif

@@ -1,0 +1,3 @@
+config WASMOS_UTIL_LN
+    bool "ln (create symbolic links)"
+    default y

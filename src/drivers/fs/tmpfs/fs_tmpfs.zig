@@ -109,6 +109,10 @@ const nodeFree = store.nodeFree;
 const nodeIsOpen = store.nodeIsOpen;
 const resolve = store.resolve;
 const splitPath = store.splitPath;
+const walk = store.walk;
+const splitWalk = store.splitWalk;
+const linkCreate = store.linkCreate;
+const Redirect = store.Redirect;
 
 // --- limits ------------------------------------------------------------------
 // Storage limits (node count, block size, pool chunking) belong to
@@ -181,6 +185,7 @@ const SEEK_END: i32 = 2;
 /// two -- but the mode is reported whole so a future client need not guess.
 const S_IFREG: i32 = 0x8000;
 const S_IFDIR: i32 = 0x4000;
+const S_IFLNK: i32 = 0xA000;
 
 // --- state -------------------------------------------------------------------
 
@@ -239,6 +244,8 @@ var g_path: [PATH_MAX]u8 = @splat(0);
 var g_path2: [PATH_MAX]u8 = @splat(0);
 /// One block's worth of staging for a read or a write, for the same reason.
 var g_stage: [BLOCK]u8 = @splat(0);
+/// A link's target on its way into a redirect; a target is at most a path.
+var g_link: [PATH_MAX]u8 = @splat(0);
 
 var g_proc_endpoint: i32 = -1;
 
@@ -335,6 +342,31 @@ fn fail(dest: i32, request_id: i32, code: i32) void {
     _ = driver.send(dest, endpoint(), op.FS_IPC_ERROR, request_id, code, 0, 0, 0);
 }
 
+/// Answer a request whose walk met the link `r.node` with FS_IPC_SYMLINK_REDIRECT
+/// (abi/opcodes.yaml): the target goes to offset 0 of the request's path buffer,
+/// which fs-manager owns and lends READ|WRITE, and fs-manager follows it. `which`
+/// is the request's path that was walked (1: RENAME's destination). This
+/// filesystem never follows a link itself: a target may name another mount.
+fn redirect(msg: *const co.IpcMessage, r: Redirect, which: i32) void {
+    const len: usize = readAt(r.node, 0, &g_link);
+    if (len == 0 or len != g_nodes[r.node].size) {
+        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_CORRUPT);
+    }
+    if (!driver.bufferWrite(msg.arg2, g_link[0..len], 0)) {
+        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_BUFFER);
+    }
+    _ = driver.send(
+        msg.source,
+        endpoint(),
+        op.FS_IPC_SYMLINK_REDIRECT,
+        msg.request_id,
+        @intCast(r.consumed),
+        @intCast(len),
+        which,
+        0,
+    );
+}
+
 fn fdLookup(fd: i32) ?*Fd {
     if (fd < FD_BASE or fd >= FD_BASE + @as(i32, MAX_FDS)) return null;
     const slot = &g_fds[@intCast(fd - FD_BASE)];
@@ -388,15 +420,28 @@ fn handleOpen(cwd: u16, msg: *const co.IpcMessage) void {
         return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_BAD_ARGS);
     }
 
-    var node = resolve(cwd, path);
-    if (node == null and (flags & O_CREAT) != 0) {
-        const split = splitPath(cwd, path) orelse
-            return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
-        node = nodeAlloc(split.parent, split.name, false) orelse
-            return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NO_SPACE);
+    // A final link is followed unless the open says O_NOFOLLOW, and then it is
+    // refused: a link has no contents to open. O_CREAT through a dangling link
+    // is followed too, and creates the target where fs-manager resolves it.
+    const nofollow = (flags & abi.FS_PATH_NOFOLLOW) != 0;
+    const target: u16 = switch (walk(cwd, path, !nofollow)) {
+        .link => |r| return redirect(msg, r, 0),
+        .node => |n| n,
+        .missing, .not_dir => created: {
+            if ((flags & O_CREAT) == 0) {
+                return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
+            }
+            switch (splitWalk(cwd, path)) {
+                .link => |r| return redirect(msg, r, 0),
+                .split => |split| break :created nodeAlloc(split.parent, split.name, false) orelse
+                    return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NO_SPACE),
+                else => return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND),
+            }
+        },
+    };
+    if (g_nodes[target].is_link) {
+        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_IS_SYMLINK);
     }
-    const target = node orelse
-        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
     if (g_nodes[target].is_dir) {
         return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_IS_DIR);
     }
@@ -421,16 +466,26 @@ fn handleOpen(cwd: u16, msg: *const co.IpcMessage) void {
     fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NO_FD);
 }
 
-/// STAT: arg0 = path length, arg2 = the client's buffer. Replies with the size in
-/// arg0 and the mode in arg1.
+/// STAT: arg0 = path length, arg1 = FS_PATH_NOFOLLOW or 0, arg2 = the path's
+/// buffer. Replies with the size in arg0 and the mode in arg1. A final link is
+/// followed, or reported itself under FS_PATH_NOFOLLOW: S_IFLNK | 0777, with the
+/// target's length as its size.
 fn handleStat(cwd: u16, msg: *const co.IpcMessage) void {
     const path = switch (takePath(msg.arg2, msg.arg0, 0, &g_path)) {
         .err => |code| return fail(msg.source, msg.request_id, code),
         .ok => |p| p,
     };
-    const node = resolve(cwd, path) orelse
-        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
-    const mode: i32 = if (g_nodes[node].is_dir) S_IFDIR | 0o755 else S_IFREG | 0o644;
+    const node: u16 = switch (walk(cwd, path, (msg.arg1 & abi.FS_PATH_NOFOLLOW) == 0)) {
+        .link => |r| return redirect(msg, r, 0),
+        .node => |n| n,
+        else => return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND),
+    };
+    const mode: i32 = if (g_nodes[node].is_link)
+        S_IFLNK | 0o777
+    else if (g_nodes[node].is_dir)
+        S_IFDIR | 0o755
+    else
+        S_IFREG | 0o644;
     reply(msg.source, msg.request_id, @intCast(g_nodes[node].size), mode);
 }
 
@@ -537,9 +592,14 @@ fn handleClose(msg: *const co.IpcMessage) void {
 /// before forwarding, so a listing depends on the request rather than on
 /// whatever the previous request left behind.
 ///
-/// Directories carry a trailing '/', which is what the CLI renders. `.` and `..`
-/// are not listed, matching every other backend: they resolve whether or not
-/// they appear. The cursor counts entries in node-table order.
+/// Directories carry a trailing '/' and links a trailing '@', which is what the
+/// CLI renders. `.` and `..` are not listed, matching every other backend: they
+/// resolve whether or not they appear. The cursor counts entries in node-table
+/// order.
+///
+/// The directory is fs-manager's working directory, already resolved, so a link
+/// on the way to it means one replaced a directory since: NOT_FOUND, as for any
+/// directory that is gone.
 fn handleReaddir(msg: *const co.IpcMessage) void {
     var listing: driver.FsListing = .{};
     const path = switch (listing.begin(msg.arg2, msg.arg0, driver.endpointOwner(msg.source), &g_path)) {
@@ -555,14 +615,24 @@ fn handleReaddir(msg: *const co.IpcMessage) void {
     var i: u16 = 0;
     while (i < MAX_NODES) : (i += 1) {
         if (!g_nodes[i].in_use or i == ROOT or g_nodes[i].parent != dir) continue;
-        if (!listing.add(nameOf(i), g_nodes[i].is_dir)) break;
+        const kind: driver.FsListing.Kind = if (g_nodes[i].is_link)
+            .link
+        else if (g_nodes[i].is_dir)
+            .dir
+        else
+            .file;
+        if (!listing.add(nameOf(i), kind)) break;
     }
     if (listing.failure() != 0) return fail(msg.source, msg.request_id, listing.failure());
     const words = listing.reply();
     _ = driver.send(msg.source, endpoint(), op.FS_IPC_RESP, msg.request_id, 0, words[0], words[1], words[2]);
 }
 
-/// MKDIR, UNLINK and RMDIR: arg0 = path length, arg2 = the client's buffer.
+/// MKDIR, UNLINK and RMDIR: arg0 = path length, arg2 = the path's buffer.
+///
+/// The last component is never followed: UNLINK of a link removes the link, RMDIR
+/// of one is NOT_DIR, and MKDIR over one is EXISTS. A link on the way to it is
+/// redirected.
 ///
 /// A node with a descriptor open on it is refused rather than freed: a descriptor
 /// holds the node index, so removing it underneath one would leave that
@@ -572,8 +642,11 @@ fn handleNamespace(cwd: u16, msg: *const co.IpcMessage) void {
         .err => |code| return fail(msg.source, msg.request_id, code),
         .ok => |p| p,
     };
-    const split = splitPath(cwd, path) orelse
-        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
+    const split = switch (splitWalk(cwd, path)) {
+        .split => |sp| sp,
+        .link => |r| return redirect(msg, r, 0),
+        else => return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND),
+    };
     const existing = lookup(split.parent, split.name);
 
     switch (msg.type) {
@@ -612,8 +685,9 @@ fn handleNamespace(cwd: u16, msg: *const co.IpcMessage) void {
 }
 
 /// RENAME: both paths travel in one buffer, the source at offset 0 and the
-/// destination at arg0 + 1 -- the layout fs-manager's routing rewrites them
-/// under. arg0 and arg1 are their lengths.
+/// destination at arg0 + 1, as fs-manager writes them. arg0 and arg1 are their
+/// lengths. Neither last component is followed: a link is renamed, or replaced,
+/// as itself. A link on the way to either is redirected, naming which path.
 ///
 /// An existing destination FILE is replaced and its data released, as POSIX
 /// requires; an existing destination DIRECTORY is refused, because freeing what
@@ -628,11 +702,20 @@ fn handleRename(cwd: u16, msg: *const co.IpcMessage) void {
         .err => |code| return fail(msg.source, msg.request_id, code),
         .ok => |p| p,
     };
-    const src = resolve(cwd, from) orelse
+    const from_split = switch (splitWalk(cwd, from)) {
+        .split => |sp| sp,
+        .link => |r| return redirect(msg, r, 0),
+        // The root, or a name ending in `.` or `..`, names nothing to move.
+        .invalid => return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_BAD_ARGS),
+        else => return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND),
+    };
+    const src = lookup(from_split.parent, from_split.name) orelse
         return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
-    if (src == ROOT) return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_BAD_ARGS);
-    const dst = splitPath(cwd, to) orelse
-        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND);
+    const dst = switch (splitWalk(cwd, to)) {
+        .split => |sp| sp,
+        .link => |r| return redirect(msg, r, 1),
+        else => return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND),
+    };
     if (nodeIsOpen(src)) return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_BUSY);
     // A directory cannot be moved beneath itself: the subtree would leave the
     // root and be unreachable from every path.
@@ -654,6 +737,31 @@ fn handleRename(cwd: u16, msg: *const co.IpcMessage) void {
     g_nodes[src].name_len = @intCast(dst.name.len);
     @memset(&g_nodes[src].name, 0);
     @memcpy(g_nodes[src].name[0..dst.name.len], dst.name);
+    reply(msg.source, msg.request_id, 0, 0);
+}
+
+/// SYMLINK: the link's path at offset 0 (arg0 bytes) and its target at arg0 + 1
+/// (arg1 bytes), as fs-manager writes them. The target is stored verbatim; it
+/// need not exist. An existing entry at the path, a link included, is EXISTS.
+fn handleSymlink(cwd: u16, msg: *const co.IpcMessage) void {
+    const path = switch (takePath(msg.arg2, msg.arg0, 0, &g_path)) {
+        .err => |code| return fail(msg.source, msg.request_id, code),
+        .ok => |p| p,
+    };
+    const target = switch (takePath(msg.arg2, msg.arg1, msg.arg0 + 1, &g_path2)) {
+        .err => |code| return fail(msg.source, msg.request_id, code),
+        .ok => |p| p,
+    };
+    const split = switch (splitWalk(cwd, path)) {
+        .split => |sp| sp,
+        .link => |r| return redirect(msg, r, 0),
+        else => return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NOT_FOUND),
+    };
+    if (lookup(split.parent, split.name) != null) {
+        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_EXISTS);
+    }
+    _ = linkCreate(split.parent, split.name, target) orelse
+        return fail(msg.source, msg.request_id, status.WASMOS_ERR_FS_NO_SPACE);
     reply(msg.source, msg.request_id, 0, 0);
 }
 
@@ -737,6 +845,7 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.FS_IPC_READDIR_REQ => handleReaddir(msg),
         op.FS_IPC_MKDIR_REQ, op.FS_IPC_UNLINK_REQ, op.FS_IPC_RMDIR_REQ => handleNamespace(ROOT, msg),
         op.FS_IPC_RENAME_REQ => handleRename(ROOT, msg),
+        op.FS_IPC_SYMLINK_REQ => handleSymlink(ROOT, msg),
         // Everything else, including the retired READ_APP: this backend says so
         // rather than staying silent, because a client with no reply waits
         // forever.

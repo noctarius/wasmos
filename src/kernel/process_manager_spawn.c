@@ -48,25 +48,19 @@ static uint8_t pm_sched_prio_for_flags(uint32_t flags) {
     return (uint8_t)SCHED_PRIO_WASM;
 }
 
+/* Failures of the PM's own helpers (reads, broker plans, capability grants)
+ * that never leave the PM: each caller maps one onto the packed code of its
+ * reply. The steps that build a child return packed codes themselves
+ * (pm_spawn_from_buffer, pm_spawn_module). */
 typedef enum {
     PM_SPAWN_INTERNAL_ERR_BAD_ARGS = -1000,
     PM_SPAWN_INTERNAL_ERR_ALLOC = -1001,
-    PM_SPAWN_INTERNAL_ERR_BINDING = -1002,
-    PM_SPAWN_INTERNAL_ERR_MISSING_ENDPOINT = -1003,
-    PM_SPAWN_INTERNAL_ERR_UNSUPPORTED_KIND = -1004,
     PM_SPAWN_INTERNAL_ERR_BAD_PROCESS = -1005,
     PM_SPAWN_INTERNAL_ERR_CAPS_APPLY = -1006,
-    PM_SPAWN_INTERNAL_ERR_BAD_USER_PTR = -1007,
-    PM_SPAWN_INTERNAL_ERR_USER_COPY = -1008,
     PM_SPAWN_INTERNAL_ERR_RECV = -1009,
     PM_SPAWN_INTERNAL_ERR_SEND = -1010,
     PM_SPAWN_INTERNAL_ERR_BOUNDS = -1011,
-    PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012,
-    PM_SPAWN_INTERNAL_ERR_EMPTY_PATH = -1013,
-    PM_SPAWN_INTERNAL_ERR_UNTRUSTED = -1014,
-    PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL = -1015,
-    PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED = -1016,
-    PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE = -1017
+    PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012
 } pm_spawn_internal_error_t;
 
 /* --- PM's per-operation transfer buffers ----------------------------------
@@ -412,22 +406,12 @@ uint64_t pm_app_image_bytes(uint32_t pid) {
  * through svc_lookup -- not through entry arguments.  Guest entry points
  * therefore take no arguments and argc is 0; the entry_arg* slots remain only
  * as the zero-filled storage the manifest still carries. */
-static int pm_apply_entry_bindings(pm_app_state_t* slot, const wasmos_app_desc_t* desc) {
-    if (!slot || !desc) {
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
-    }
+static void pm_clear_entry_args(pm_app_state_t* slot) {
     slot->entry_argc = 0;
     slot->entry_arg0 = 0;
     slot->entry_arg1 = 0;
     slot->entry_arg2 = 0;
     slot->entry_arg3 = 0;
-    return 0;
-}
-
-static int pm_apply_post_spawn_bindings(pm_app_state_t* slot, uint32_t pid) {
-    (void)pid;
-    (void)slot;
-    return 0;
 }
 
 static process_run_result_t pm_app_entry(process_t* process, void* arg) {
@@ -610,26 +594,11 @@ static uint32_t pm_requester_cap_mask(uint32_t parent_pid) {
     return capability_mask_of(requester->context_id);
 }
 
-/* The packed code a refused spawn answers its requester with, whichever path
- * spawned it: SPAWN_UNTRUSTED for a package no trusted key verifies,
- * SPAWN_UNKNOWN_HOSTCALL for one importing a host call its runtime does not
- * provide, SPAWN_TTY_NOT_OWNED for a pin to a slot the requester does not own,
- * SPAWN_CAP_NOT_GRANTABLE for a capability the requester cannot give, else
- * `otherwise`, the path's own code for its other failures. */
-static int32_t pm_spawn_refusal(int internal_rc, int32_t otherwise) {
-    if (internal_rc == PM_SPAWN_INTERNAL_ERR_UNTRUSTED) {
-        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
-    }
-    if (internal_rc == PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL) {
-        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
-    }
-    if (internal_rc == PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED) {
-        return WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED;
-    }
-    if (internal_rc == PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE) {
-        return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
-    }
-    return otherwise;
+/* The process manager's pid, the origin of the cause-chain frames it
+ * produces; 0 if it cannot be found. */
+static uint32_t pm_origin(uint32_t pm_context_id) {
+    process_t* pm = process_find_by_context(pm_context_id);
+    return pm ? pm->pid : 0u;
 }
 
 void pm_log_capability_refusal(const uint8_t* name, uint32_t name_len, const uint8_t* image,
@@ -692,19 +661,23 @@ static int pm_spawn_caps_within_limit(const wasmos_app_desc_t* desc,
     return 1;
 }
 
+/* Builds a child from boot module `module_index`, parked. Returns 0 with
+ * *out_pid set, a WASMOS_ERR_PROC_SPAWN_* code for a refusal or a failed step
+ * of its own, or the WASMOS_ERR_PROCESS_* code of the kernel's process
+ * creation (pm_spawn_error wraps that one under the caller's head). */
 static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uint32_t module_index,
                            uint32_t* out_pid) {
     const boot_module_t* mod = pm_module_at(module_index);
     if (!mod || mod->type != BOOT_MODULE_TYPE_WASMOS_APP || mod->base == 0 || mod->size == 0 ||
         mod->size > 0xFFFFFFFFULL) {
         klog_write("[pm] spawn_module invalid module\n");
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
 
     pm_app_state_t* slot = pm_find_app_slot();
     if (!slot) {
         klog_write("[pm] spawn_module no slot\n");
-        return PM_SPAWN_INTERNAL_ERR_ALLOC;
+        return WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC;
     }
     pm_slot_reset(slot);
 
@@ -713,33 +686,33 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     uint8_t require_explicit_ready = 0;
     if (wasmos_app_parse(ptr_cast(uint8_t, mod->base), (uint32_t)mod->size, &desc) != 0) {
         klog_write("[pm] spawn_module parse failed\n");
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     /* Boot-module memory is immutable, so this decision holds for the start. */
     if (wasmos_app_admit(&desc, &slot->trust) != 0) {
-        return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
+        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
     }
     if (!pm_spawn_caps_grantable(&desc, slot->trust, requester_cap_mask)) {
-        return PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE;
+        return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
     if (wasmos_app_check_imports(&desc) != 0) {
-        return PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL;
+        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
     }
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
         klog_write("[pm] spawn_module subsystem resolve failed\n");
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
+        return WASMOS_ERR_PROC_SPAWN_NO_RUNTIME;
     }
 
     int ready_rc = wasmos_app_requires_explicit_ready(&desc);
     if (ready_rc < 0) {
         klog_write("[pm] spawn_module ready policy failed\n");
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     require_explicit_ready = ready_rc ? 1u : 0u;
 
     if (str_copy_bytes(slot->name, sizeof(slot->name), desc.name, desc.name_len) != 0) {
         klog_write("[pm] spawn_module name copy failed\n");
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
 
     slot->blob = ptr_cast(uint8_t, mod->base);
@@ -747,25 +720,21 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     slot->started = 0;
     slot->requester_cap_mask = requester_cap_mask;
     slot->in_use = 1;
-    if (pm_apply_entry_bindings(slot, &desc) != 0) {
-        klog_write("[pm] spawn_module bindings failed: ");
-        klog_write(slot->name);
-        klog_write("\n");
-        pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
-    }
+    pm_clear_entry_args(slot);
 
     preempt_disable();
-    if ((require_explicit_ready
-             ? process_spawn_as_ready_gated_parked(
-                   parent_pid, slot->name, pm_app_entry, slot, out_pid)
-             : process_spawn_as_parked(parent_pid, slot->name, pm_app_entry, slot, out_pid)) != 0) {
+    int spawn_rc =
+        require_explicit_ready
+            ? process_spawn_as_ready_gated_parked(
+                  parent_pid, slot->name, pm_app_entry, slot, out_pid)
+            : process_spawn_as_parked(parent_pid, slot->name, pm_app_entry, slot, out_pid);
+    if (spawn_rc != 0) {
         klog_write("[pm] spawn_module process spawn failed: ");
         klog_write(slot->name);
         klog_write("\n");
         preempt_enable();
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_ALLOC;
+        return spawn_rc;
     }
 
     slot->pid = *out_pid;
@@ -777,18 +746,10 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
         klog_write("\n");
         preempt_enable();
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_BAD_PROCESS;
+        return WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP;
     }
     /* Child is still parked (not enqueued): safe to set its scheduler band. */
     (void)process_set_main_prio(*out_pid, pm_sched_prio_for_flags(desc.flags));
-    if (pm_apply_post_spawn_bindings(slot, *out_pid) != 0) {
-        klog_write("[pm] spawn_module post bindings failed: ");
-        klog_write(slot->name);
-        klog_write("\n");
-        preempt_enable();
-        pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
-    }
     preempt_enable();
     /* Process is parked: caller must call process_unpark_pid() after all
      * post-spawn setup (capabilities, CWD, etc.) is complete. */
@@ -846,13 +807,18 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
  * to pm_alloc_cli_tty's round-robin, non-zero pins it to (requested_tty - 1).
  * A pin past the fixed vt slots is a pseudo slot, which only its master may pin
  * to (pty_registry.h); it is refused for any other requester before anything is
- * allocated. */
+ * allocated.
+ *
+ * Returns 0 with *out_pid set and the child parked, a WASMOS_ERR_PROC_SPAWN_*
+ * code for a refusal or a failed step of its own, or the WASMOS_ERR_PROCESS_*
+ * code of the kernel's process creation (pm_spawn_error wraps that one under
+ * the caller's head). */
 static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask,
                                 const uint8_t* blob, uint32_t blob_size, const char* spawn_cli_args,
                                 uint32_t spawn_cli_args_len, uint32_t requested_tty,
                                 uint32_t* out_pid) {
     if (!blob || blob_size == 0 || !out_pid) {
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     if (requested_tty != 0u) {
         process_t* requester = parent_pid != 0u ? process_get(parent_pid) : 0;
@@ -861,7 +827,7 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
             klog_printf("[pm] spawn refused: pid %u may not pin to slot %u\n",
                         (unsigned)parent_pid,
                         (unsigned)(requested_tty - 1u));
-            return PM_SPAWN_INTERNAL_ERR_TTY_NOT_OWNED;
+            return WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED;
         }
     }
     pm_app_state_t* slot = pm_find_app_slot();
@@ -870,7 +836,7 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
          * reused only once their app's process is reaped, so a list that keeps
          * growing means processes are being kept alive. */
         klog_write("[pm] app slot alloc failed; spawn refused\n");
-        return PM_SPAWN_INTERNAL_ERR_ALLOC;
+        return WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC;
     }
     pm_slot_reset(slot);
 
@@ -878,47 +844,47 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
     wasmos_app_subsystem_info_t subsystem;
     uint8_t require_explicit_ready = 0;
     if (wasmos_app_parse(blob, blob_size, &desc) != 0) {
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
+        return WASMOS_ERR_PROC_SPAWN_NO_RUNTIME;
     }
     if ((desc.flags & (WASMOS_APP_FLAG_APP | WASMOS_APP_FLAG_SERVICE | WASMOS_APP_FLAG_DRIVER)) ==
         0) {
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
 
     int ready_rc = wasmos_app_requires_explicit_ready(&desc);
     if (ready_rc < 0) {
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     require_explicit_ready = ready_rc ? 1u : 0u;
 
     if (str_copy_bytes(slot->name, sizeof(slot->name), desc.name, desc.name_len) != 0) {
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     if (pm_slot_alloc_owned_blob(slot, blob, blob_size) != 0) {
         klog_write("[pm] blob storage alloc failed\n");
-        return PM_SPAWN_INTERNAL_ERR_ALLOC;
+        return WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE;
     }
     /* Admitted on the slot's own copy, the bytes that will start, so nothing can
      * change them between this decision and the start that uses it. */
     wasmos_app_desc_t owned;
     if (wasmos_app_parse(slot->blob, slot->blob_size, &owned) != 0) {
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+        return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     }
     if (wasmos_app_admit(&owned, &slot->trust) != 0) {
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_UNTRUSTED;
+        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
     }
     if (!pm_spawn_caps_grantable(&owned, slot->trust, requester_cap_mask)) {
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE;
+        return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
     if (wasmos_app_check_imports(&owned) != 0) {
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_UNKNOWN_HOSTCALL;
+        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
     }
 
     slot->started = 0;
@@ -929,7 +895,7 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
     if (spawn_cli_args && spawn_cli_args_len > 0u) {
         if (spawn_cli_args_len >= sizeof(slot->spawn_cli_args)) {
             pm_slot_reset(slot);
-            return PM_SPAWN_INTERNAL_ERR_BOUNDS;
+            return WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG;
         }
         for (uint32_t i = 0; i < spawn_cli_args_len; ++i) {
             slot->spawn_cli_args[i] = spawn_cli_args[i];
@@ -937,31 +903,26 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
         slot->spawn_cli_args[spawn_cli_args_len] = '\0';
         slot->spawn_cli_args_len = spawn_cli_args_len;
     }
-    if (pm_apply_entry_bindings(slot, &desc) != 0) {
-        pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
-    }
+    pm_clear_entry_args(slot);
 
-    if ((require_explicit_ready
-             ? process_spawn_as_ready_gated_parked(
-                   parent_pid, slot->name, pm_app_entry, slot, out_pid)
-             : process_spawn_as_parked(parent_pid, slot->name, pm_app_entry, slot, out_pid)) != 0) {
+    int spawn_rc =
+        require_explicit_ready
+            ? process_spawn_as_ready_gated_parked(
+                  parent_pid, slot->name, pm_app_entry, slot, out_pid)
+            : process_spawn_as_parked(parent_pid, slot->name, pm_app_entry, slot, out_pid);
+    if (spawn_rc != 0) {
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_ALLOC;
+        return spawn_rc;
     }
     slot->pid = *out_pid;
     pm_mark_from_image(*out_pid);
     if (process_set_runtime_lock_required(*out_pid, subsystem.needs_runtime_lock) != 0 ||
         process_set_runtime_tag(*out_pid, subsystem.runtime_tag) != 0) {
         pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_BAD_PROCESS;
+        return WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP;
     }
     /* Child is still parked (not enqueued): safe to set its scheduler band. */
     (void)process_set_main_prio(*out_pid, pm_sched_prio_for_flags(desc.flags));
-    if (pm_apply_post_spawn_bindings(slot, *out_pid) != 0) {
-        pm_slot_reset(slot);
-        return PM_SPAWN_INTERNAL_ERR_BINDING;
-    }
     /* Process is parked: caller must call process_unpark_pid() after all
      * post-spawn setup (capabilities, CWD, etc.) is complete. */
     return 0;
@@ -1283,8 +1244,12 @@ static void pm_path_job_free(pm_path_job_t* job) {
     job->in_use = 0;
 }
 
+static void pm_spawn_watched_report(uint32_t pm_context_id, const ipc_message_t* msg,
+                                    const wasmos_error_t* err, int32_t code);
+
 /* Answers the job's request with PROC_IPC_ERROR carrying `code`, the reply the
- * run loop sends for a handler that fails synchronously, and frees the job. */
+ * run loop sends for a handler that fails synchronously, and frees the job. A
+ * watched spawn's cause chain goes into its descriptor first. */
 static void pm_path_job_fail(uint32_t pm_context_id, pm_path_job_t* job, int code) {
     ipc_message_t resp;
 
@@ -1293,6 +1258,7 @@ static void pm_path_job_fail(uint32_t pm_context_id, pm_path_job_t* job, int cod
         ipc_owed_cancel(job->on_exit);
         job->on_ready = 0;
         job->on_exit = 0;
+        pm_spawn_watched_report(pm_context_id, &job->msg, &job->watch_error, code);
     }
     resp.type = PROC_IPC_ERROR;
     resp.source = g_pm.proc_endpoint;
@@ -2281,7 +2247,7 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     if (parse_rc == 0) {
         ready_policy = wasmos_app_requires_explicit_ready(&desc);
         if (ready_policy < 0) {
-            return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+            return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
         }
     }
     int needs_ready = ready_policy != 0 && !(spawn_req_flags & PROC_SPAWN_PATH_FLAG_DETACH);
@@ -2297,16 +2263,12 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
                                       PROC_SPAWN_PATH_TTY_OF(spawn_req_flags),
                                       &pid);
     if (sfb_rc != 0) {
-        /* Which step failed, because the code the caller gets cannot say.
-         * WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED covers several distinct causes and
-         * deliberately names none of them, on the grounds that the kernel
-         * reports the one it hit -- but this path reported nothing at all, so a
-         * spawn that died on PM_SPAWN_INTERNAL_ERR_ALLOC (no app slot: the
-         * kmem-backed apps list could not grow) looked identical to one that
-         * died on a malformed app. The sibling pm_spawn_module path has logged
-         * its own "no slot" since it was written. */
-        klog_printf("[pm] spawn_path: create failed rc=%d kmem_arena=%u/%u n=%u max=%u\n",
-                    sfb_rc,
+        /* This reply carries one code, the head: SPAWN_FAILED stands for the
+         * kernel's process creation, whose own code is logged here because
+         * there is no cause chain to carry it. The arena figures tell an
+         * APP_SLOT_ALLOC or PACKAGE_STORAGE caused by kmem exhaustion apart. */
+        klog_printf("[pm] spawn_path: create failed: %s kmem_arena=%u/%u n=%u max=%u\n",
+                    wasmos_strerror(sfb_rc),
                     (unsigned)kmem_early_arena_used(),
                     (unsigned)kmem_early_arena_bytes(),
                     (unsigned)kmem_early_arena_count(),
@@ -2378,7 +2340,7 @@ static void pm_watch_desc_fill_deps(wasmos_spawn_watch_desc_t* out, const wasmos
 /* The part of a watched spawn after the child exists, parked: grant its
  * capabilities, attach the two lifecycle messages, write the reply fields into
  * the caller's region and reply. Consumes `on_ready`/`on_exit` on every path,
- * and kills the child on any failure. The region is looked up again from the
+ * and kills the child on any failure. The region is pinned again from the
  * request rather than kept: when the package was read first, the caller may
  * have released its buffer in the meantime. */
 static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* msg,
@@ -2386,22 +2348,24 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
                                    const pm_spawn_caps_t* caps, ipc_owed_t* on_ready,
                                    ipc_owed_t* on_exit, const wasmos_app_desc_t* desc,
                                    uint32_t pid) {
-    uint32_t buffer_size = 0;
-    uint32_t region_off = (uint32_t)msg->arg1;
-    uint32_t region_size = (uint32_t)msg->arg2;
-    uint8_t* region =
-        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
+    pm_lent_region_t region;
 
-    if (!region || region_size < sizeof(*req) ||
-        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+    if ((uint32_t)msg->arg2 < sizeof(*req) ||
+        pm_lent_region_pin(pm_context_id,
+                           owner_context,
+                           (uint32_t)msg->arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           (uint32_t)msg->arg1,
+                           (uint32_t)msg->arg2,
+                           &region) != WASMOS_ERR_NONE) {
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
         (void)process_kill(pid, -1);
         (void)process_set_auto_reap(pid, 1);
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
-    region += region_off;
     if (pm_apply_spawn_caps(pid, caps) != 0) {
+        pm_lent_region_unpin(&region);
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
         (void)process_kill(pid, -1);
@@ -2409,23 +2373,28 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
         return WASMOS_ERR_PROC_SPAWN_CAPS_APPLY;
     }
 
-    /* The reply fields, while desc still points into the package. */
+    /* The reply fields, while desc still points into the package. An empty
+     * cause chain is the success the reply reports. */
     req->pid = pid;
     req->app_flags = desc->flags;
     pm_watch_desc_fill_deps(req, desc);
+    req->error_flags = 0;
+    __builtin_memset(req->error_chain, 0, sizeof(req->error_chain));
 
     if (process_set_watch(pid, on_ready, on_exit) != 0) {
+        pm_lent_region_unpin(&region);
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
         (void)process_kill(pid, -1);
         (void)process_set_auto_reap(pid, 1);
-        return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        return WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH;
     }
     (void)process_set_auto_reap(pid, 1);
     (void)pm_inherit_child_cwd(pm_context_id, owner_context, pid);
-    __builtin_memcpy(region + __builtin_offsetof(wasmos_spawn_watch_desc_t, pid),
+    __builtin_memcpy(region.ptr + __builtin_offsetof(wasmos_spawn_watch_desc_t, pid),
                      &req->pid,
                      sizeof(*req) - __builtin_offsetof(wasmos_spawn_watch_desc_t, pid));
+    pm_lent_region_unpin(&region);
 
     ipc_message_t resp;
     resp.type = PROC_IPC_RESP;
@@ -2464,15 +2433,16 @@ static int pm_spawn_watched_finish(uint32_t pm_context_id, const ipc_message_t* 
  * pm_spawn_watched_complete; a boot module is spawned and answered here.
  *
  * Returns 0 once the reply is sent or the read has started, or a packed
- * WASMOS_ERR_PROC_SPAWN_* code with no child left behind. */
-int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
+ * WASMOS_ERR_PROC_SPAWN_* code with no child left behind; a failure with a
+ * cause beneath that code leaves the chain in `err`. */
+static int pm_spawn_watched_start(uint32_t pm_context_id, const ipc_message_t* msg,
+                                  wasmos_error_t* err) {
     uint32_t owner_context = 0;
     uint32_t notify_owner = 0;
-    uint32_t buffer_size = 0;
     uint32_t region_off = (uint32_t)msg->arg1;
     uint32_t region_size = (uint32_t)msg->arg2;
     process_t* caller = 0;
-    uint8_t* region = 0;
+    pm_lent_region_t region;
     wasmos_spawn_watch_desc_t req;
     char path[SPAWN_WATCH_PATH_MAX + 1];
     char cli_args[SPAWN_WATCH_ARGS_MAX + 1];
@@ -2493,16 +2463,20 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
         return WASMOS_ERR_PROC_SPAWN_NO_CALLER;
     }
     uint32_t requester_cap_mask = pm_requester_cap_mask(caller->pid);
-    region =
-        (uint8_t*)(uintptr_t)pm_foreign_xfer_ptr((uint32_t)msg->arg0, owner_context, &buffer_size);
-    if (!region || region_size < sizeof(req) ||
-        (uint64_t)region_off + region_size > (uint64_t)buffer_size) {
+    /* The descriptor is the caller's, lent READ|WRITE (opcodes.yaml); it is
+     * pinned only while the request is copied out of it. */
+    if (region_size < sizeof(req) || pm_lent_region_pin(pm_context_id,
+                                                        owner_context,
+                                                        (uint32_t)msg->arg0,
+                                                        BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                                                        region_off,
+                                                        region_size,
+                                                        &region) != WASMOS_ERR_NONE) {
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
-    region += region_off;
     /* One copy of the request: the caller can write its buffer at any time, so
      * every check below is made on bytes it can no longer change. */
-    __builtin_memcpy(&req, region, sizeof(req));
+    __builtin_memcpy(&req, region.ptr, sizeof(req));
     if (req.version != SPAWN_WATCH_DESC_VERSION || req.path_len == 0 ||
         req.path_len > SPAWN_WATCH_PATH_MAX || req.args_len > SPAWN_WATCH_ARGS_MAX ||
         (uint64_t)req.path_off + req.path_len > region_size ||
@@ -2510,8 +2484,18 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
         (uint64_t)req.caps_off + req.caps_len > region_size ||
         (req.flags & ~(uint32_t)(SPAWN_WATCH_FLAG_MODULE | SPAWN_WATCH_FLAG_CAP_LIMIT)) != 0u ||
         ((req.flags & SPAWN_WATCH_FLAG_CAP_LIMIT) == 0u && req.cap_limit != 0u)) {
+        pm_lent_region_unpin(&region);
         return WASMOS_ERR_PROC_SPAWN_BAD_DESC;
     }
+    if (req.caps_len > 0u) {
+        __builtin_memcpy(caps_bytes, region.ptr + req.caps_off, req.caps_len);
+    }
+    __builtin_memcpy(path, region.ptr + req.path_off, req.path_len);
+    path[req.path_len] = '\0';
+    __builtin_memcpy(cli_args, region.ptr + req.args_off, req.args_len);
+    cli_args[req.args_len] = '\0';
+    pm_lent_region_unpin(&region);
+
     /* A boot module is spawned from its in-memory image, so it needs no
      * filesystem: this is how the services the filesystem itself depends on are
      * started. pm_spawn_module takes neither arguments nor a tty pin. */
@@ -2522,19 +2506,12 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
     if (!from_module && g_pm.fs_endpoint == IPC_ENDPOINT_NONE) {
         return WASMOS_ERR_PROC_SPAWN_BAD_PATH;
     }
-    if (req.caps_len > 0u) {
-        __builtin_memcpy(caps_bytes, region + req.caps_off, req.caps_len);
-        if (pm_caps_from_v2(caps_bytes, req.caps_len, &caps) != 0) {
-            return WASMOS_ERR_PROC_SPAWN_BAD_CAPS;
-        }
+    if (req.caps_len > 0u && pm_caps_from_v2(caps_bytes, req.caps_len, &caps) != 0) {
+        return WASMOS_ERR_PROC_SPAWN_BAD_CAPS;
     }
     if (!pm_caps_grant_allowed(owner_context, &caps)) {
         return WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED;
     }
-    __builtin_memcpy(path, region + req.path_off, req.path_len);
-    path[req.path_len] = '\0';
-    __builtin_memcpy(cli_args, region + req.args_off, req.args_len);
-    cli_args[req.args_len] = '\0';
 
     if (ipc_endpoint_owner(req.notify_endpoint, &notify_owner) != IPC_OK ||
         notify_owner != owner_context) {
@@ -2561,7 +2538,7 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
             0) {
             ipc_owed_cancel(on_ready);
             ipc_owed_cancel(on_exit);
-            return WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+            return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
         }
         if (!pm_spawn_caps_within_limit(&desc, &req)) {
             ipc_owed_cancel(on_ready);
@@ -2572,7 +2549,8 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
         if (spawn_rc != 0) {
             ipc_owed_cancel(on_ready);
             ipc_owed_cancel(on_exit);
-            return pm_spawn_refusal(spawn_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
+            return pm_spawn_error(
+                err, spawn_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED, pm_origin(pm_context_id));
         }
     } else {
         pm_path_job_t* job = pm_path_job_new();
@@ -2608,13 +2586,69 @@ int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
         pm_context_id, msg, owner_context, &req, &caps, on_ready, on_exit, &desc, pid);
 }
 
+/* Writes a failed watched spawn's cause chain into the caller's descriptor, so
+ * the PROC_IPC_ERROR that follows has more than its one code to say
+ * (wasmos_spawn_watch_desc_t.error_flags/error_chain; doc 34, Result
+ * representation). `err` names the cause when the step had one; otherwise the
+ * chain is `code` alone. Written into any descriptor of the current version in
+ * a region the caller still lends PM READ|WRITE (pm_lent_region_pin), whatever
+ * step refused it; any other keeps its bytes, and the caller reads its empty
+ * chain as "arg1 is all there is". */
+static void pm_spawn_watched_report(uint32_t pm_context_id, const ipc_message_t* msg,
+                                    const wasmos_error_t* err, int32_t code) {
+    uint32_t owner_context = 0;
+    uint32_t version = 0;
+    pm_lent_region_t region;
+    wasmos_error_t chain;
+
+    if (ipc_endpoint_owner(msg->source, &owner_context) != IPC_OK ||
+        (uint32_t)msg->arg2 < sizeof(wasmos_spawn_watch_desc_t) ||
+        pm_lent_region_pin(pm_context_id,
+                           owner_context,
+                           (uint32_t)msg->arg0,
+                           BUFFER_BORROW_READ | BUFFER_BORROW_WRITE,
+                           (uint32_t)msg->arg1,
+                           (uint32_t)msg->arg2,
+                           &region) != WASMOS_ERR_NONE) {
+        return;
+    }
+    __builtin_memcpy(&version, region.ptr, sizeof(version));
+    if (version != SPAWN_WATCH_DESC_VERSION) {
+        pm_lent_region_unpin(&region);
+        return;
+    }
+    if (err && err->chain[0].domain != 0) {
+        chain = *err;
+    } else {
+        wasmos_error_set(
+            &chain, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), pm_origin(pm_context_id));
+    }
+    __builtin_memcpy(region.ptr + __builtin_offsetof(wasmos_spawn_watch_desc_t, error_flags),
+                     &chain.flags,
+                     sizeof(chain.flags));
+    __builtin_memcpy(region.ptr + __builtin_offsetof(wasmos_spawn_watch_desc_t, error_chain),
+                     chain.chain,
+                     sizeof(chain.chain));
+    pm_lent_region_unpin(&region);
+}
+
+int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg) {
+    wasmos_error_t err;
+    wasmos_error_init(&err);
+    int rc = pm_spawn_watched_start(pm_context_id, msg, &err);
+    if (rc != 0) {
+        pm_spawn_watched_report(pm_context_id, msg, &err, rc);
+    }
+    return rc;
+}
+
 /* Completes a path-named PROC_IPC_SPAWN_WATCHED once its package is in
  * job->data. The reserved lifecycle messages pass to pm_spawn_watched_finish,
  * which disposes of them on every path. */
 static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     wasmos_app_desc_t desc;
     uint32_t pid = 0;
-    int sfb_rc = PM_SPAWN_INTERNAL_ERR_BAD_ARGS;
+    int sfb_rc = WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
     ipc_owed_t* on_ready = job->on_ready;
     ipc_owed_t* on_exit = job->on_exit;
 
@@ -2623,7 +2657,7 @@ static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job)
     if (wasmos_app_parse(job->data, job->size, &desc) == 0) {
         sfb_rc = pm_spawn_caps_within_limit(&desc, &job->watch)
                      ? 0
-                     : PM_SPAWN_INTERNAL_ERR_CAP_NOT_GRANTABLE;
+                     : WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
     if (sfb_rc == 0) {
         sfb_rc = pm_spawn_from_buffer(job->parent_pid,
@@ -2638,7 +2672,10 @@ static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job)
     if (sfb_rc != 0) {
         ipc_owed_cancel(on_ready);
         ipc_owed_cancel(on_exit);
-        return pm_spawn_refusal(sfb_rc, WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED);
+        return pm_spawn_error(&job->watch_error,
+                              sfb_rc,
+                              WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED,
+                              pm_origin(pm_context_id));
     }
     /* desc points into job->data, which the job keeps until it is freed. */
     return pm_spawn_watched_finish(pm_context_id,
@@ -3237,7 +3274,7 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
                              pm_path_job_resolve_code(job,
                                                       job->brokered
                                                           ? WASMOS_ERR_PROC_SPAWN_BROKER_PLAN
-                                                          : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED));
+                                                          : WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE));
             return;
         }
         if (match.kind == WASMOS_EXEC_FORMAT_BROKER) {

@@ -408,8 +408,8 @@ enum {
  * A reader MUST reject a descriptor whose version it does not know.
  */
 enum {
-    /* Current wasmos_spawn_watch_desc_t layout (2: caps_off/caps_len; 3: flags; 4: cap_limit). */
-    SPAWN_WATCH_DESC_VERSION = 4,
+    /* Current wasmos_spawn_watch_desc_t layout (2: caps_off/caps_len; 3: flags; 4: cap_limit; 5: error_flags/error_chain). */
+    SPAWN_WATCH_DESC_VERSION = 5,
     /* The path is the name of a boot module (the app name its .wap embeds),
      * spawned from its in-memory image rather than read through the
      * filesystem, so a watched spawn can start the services the filesystem

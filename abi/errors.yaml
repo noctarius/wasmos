@@ -51,7 +51,7 @@ domains:
       - { name: ARGS_TOOBIG,     description: "args exceed the xfer buffer" }
       - { name: NO_PM_FSBUF,     description: "PM xfer buffer missing" }
       - { name: FS_READ,         description: "reading the app blob from FS failed" }
-      - { name: SPAWN_FAILED,    description: "process create/start failed. Deliberately does NOT name a cause: several distinct failures reach it (no free process slot, address-space setup, thread creation, capability application), and the kernel reports the one it hit -- table exhaustion prints \"[process] table full\". An earlier description offered \"e.g. no free slot\" and callers turned that example into a diagnosis" }
+      - { name: SPAWN_FAILED,    description: "the kernel could not create the process; the next frame of the cause chain, where the reply has one, says why" }
       - { name: BROKER_IPC,      description: "broker plan IPC transport/reply failed" }
       - { name: BROKER_PLAN,     description: "broker replied with malformed/unsupported plan" }
       - { name: BROKER_DEFERRED, description: "valid broker plan returned; PM launch step deferred" }
@@ -67,6 +67,12 @@ domains:
       - { name: UNKNOWN_HOSTCALL, description: "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created" }
       - { name: TTY_NOT_OWNED,    description: "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created" }
       - { name: CAP_NOT_GRANTABLE, description: "the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created" }
+      - { name: APP_SLOT_ALLOC,   description: "the process manager has no app record for the child: none is idle and its app list could not grow (kernel memory exhausted); records return only when their process is reaped" }
+      - { name: PACKAGE_STORAGE,  description: "no kernel memory for the process manager's copy of the package, which it keeps for the life of the process" }
+      - { name: BAD_PACKAGE,      description: "the package's header or manifest does not parse, declares no app, service or driver kind, or names a ready policy or name that does not fit; no child was created" }
+      - { name: NO_RUNTIME,       description: "the package names a runtime this kernel does not provide; no child was created" }
+      - { name: RUNTIME_SETUP,    description: "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down" }
+      - { name: WATCH_ATTACH,     description: "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran" }
 
   proc_pm:
     id: 2
@@ -677,3 +683,13 @@ domains:
       - { name: NOT_AUTHORIZED, description: "the sender lacks the apps.install capability, which installing and removing a package require" }
       - { name: ALTERED,     description: "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed" }
       - { name: NOT_INSTALLED, description: "no package of that file name is in the install directory" }
+  process:
+    id: 38
+    description: "the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED"
+    codes:
+      - { name: TABLE_FULL,        description: "every slot of the process table is in use (PROCESS_MAX_COUNT)" }
+      - { name: ADDRESS_SPACE,     description: "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table" }
+      - { name: NAME_TOO_LONG,     description: "the process name does not fit PROCESS_NAME_MAX" }
+      - { name: THREAD_TABLE_FULL, description: "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created" }
+      - { name: MAIN_THREAD,       description: "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published" }
+      - { name: KERNEL_STACK,      description: "no memory for the process's kernel stack (PROCESS_STACK_SIZE)" }

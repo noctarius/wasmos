@@ -83,6 +83,7 @@
 #include "sched.h"
 #include "cpu_local.h"
 #include "stubs_process_platform.h"
+#include "wasmos_status.h"
 
 /* ------------------------------------------------------------------ harness */
 
@@ -1968,6 +1969,94 @@ static void s_a_failed_spawn_gives_its_slot_back(void) {
     }
 }
 
+/* Regression: #617 -- every failed step of a spawn returned -1, so the process
+ * manager could only answer proc_spawn.SPAWN_FAILED and a requester could not
+ * tell a full process table from a failed stack allocation. Each step returns
+ * its own WASMOS_ERR_PROCESS_* code (process.h, "Spawn family"), which the
+ * process manager carries as the cause under SPAWN_FAILED.
+ *
+ * Drives each injected failure, a name past PROCESS_NAME_MAX, a full process
+ * table and a full thread table, and expects a spawn after each to succeed. */
+static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
+    struct {
+        const char* where;
+        uint32_t* knob;
+        int32_t code;
+    } points[] = {
+        {"creating the mm context", &g_stub_fail_mm_create, WASMOS_ERR_PROCESS_ADDRESS_SPACE},
+        {"cloning the low slot", &g_stub_fail_clone_low_slot, WASMOS_ERR_PROCESS_ADDRESS_SPACE},
+        {"allocating the stack", &g_stub_fail_pfa_alloc, WASMOS_ERR_PROCESS_KERNEL_STACK},
+        {"unmapping a stack guard page", &g_stub_fail_guard_unmap, WASMOS_ERR_PROCESS_KERNEL_STACK},
+    };
+    char long_name[PROCESS_NAME_MAX + 1];
+    uint32_t pids[PROCESS_MAX_COUNT];
+    uint32_t spawned = 0;
+    uint32_t pid = 0;
+    int rc = 0;
+
+    be_cpu(0);
+    for (uint32_t p = 0; p < sizeof(points) / sizeof(points[0]); ++p) {
+        *points[p].knob = 1;
+        rc = process_spawn("spawn-fails", idle_main, 0, &pid);
+        *points[p].knob = 0;
+        printf(
+            "  spawn failing at %s: rc=%d (%s)\n", points[p].where, rc, wasmos_error_code_name(rc));
+        CHECK(rc == points[p].code, "a failed step answers with its own code");
+    }
+
+    memset(long_name, 'n', sizeof(long_name) - 1u);
+    long_name[sizeof(long_name) - 1u] = '\0';
+    rc = process_spawn(long_name, idle_main, 0, &pid);
+    CHECK(rc == WASMOS_ERR_PROCESS_NAME_TOO_LONG, "a name past PROCESS_NAME_MAX is NAME_TOO_LONG");
+
+    /* Fill the process table. */
+    rc = 0;
+    while (rc == 0 && spawned < PROCESS_MAX_COUNT) {
+        rc = process_spawn_as_parked(0, "fill", idle_main, 0, &pids[spawned]);
+        if (rc == 0) {
+            spawned++;
+        }
+    }
+    printf("  table full after %u spawns: rc=%d (%s)\n", spawned, rc, wasmos_error_code_name(rc));
+    CHECK(rc == WASMOS_ERR_PROCESS_TABLE_FULL, "a spawn into a full process table is TABLE_FULL");
+    for (uint32_t i = 0; i < spawned; ++i) {
+        drop_transition_target(pids[i]);
+    }
+
+    /* Fill the thread table with threads of one process. */
+    uint32_t owner = 0;
+    if (process_spawn_as_parked(0, "thread-owner", idle_main, 0, &owner) != 0) {
+        CHECK(0, "spawned the thread owner");
+        return;
+    }
+    int thread_rc = 0;
+    uint32_t threads = 0;
+    while (thread_rc == 0 && threads < THREAD_MAX_COUNT) {
+        uint32_t tid = 0;
+        thread_rc =
+            thread_spawn_in_owner(owner, "fill", THREAD_STATE_BLOCKED, THREAD_BLOCK_NONE, &tid);
+        if (thread_rc == 0) {
+            threads++;
+        }
+    }
+    CHECK(thread_rc == WASMOS_ERR_PROCESS_THREAD_TABLE_FULL,
+          "a thread into a full thread table is THREAD_TABLE_FULL");
+    rc = process_spawn("no-thread", idle_main, 0, &pid);
+    printf("  thread table full after %u threads: spawn rc=%d (%s)\n",
+           threads,
+           rc,
+           wasmos_error_code_name(rc));
+    CHECK(rc == WASMOS_ERR_PROCESS_THREAD_TABLE_FULL,
+          "a spawn whose main thread finds the thread table full is THREAD_TABLE_FULL");
+    drop_transition_target(owner);
+
+    rc = process_spawn("spawn-after", idle_main, 0, &pid);
+    CHECK(rc == 0, "a spawn after the failures succeeds");
+    if (rc == 0) {
+        drop_transition_target(pid);
+    }
+}
+
 /* What the switch hook saw from inside the dispatch of the user-mode thread. */
 static uint32_t g_r3_hook_pid;
 static uint32_t g_r3_hook_hits;
@@ -2255,6 +2344,7 @@ int main(void) {
     s_a_thread_exiting_inside_the_join_still_wakes_its_joiner();
     s_an_unwatched_process_owes_nothing();
     s_a_failed_spawn_gives_its_slot_back();
+    s_a_failed_spawn_names_the_step_it_failed_at();
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();

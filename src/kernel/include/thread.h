@@ -297,8 +297,8 @@ int thread_spawn_main(uint32_t owner_pid, const char* name, uint32_t* out_tid);
 /*
  * Claim and initialise a thread slot for owner_pid, publishing it in
  * initial_state (READY or BLOCKED) once fully built. Returns 0 with *out_tid
- * set, or -1 for owner_pid 0, a NULL out_tid, an exhausted table, or a name
- * longer than THREAD_NAME_MAX-1.
+ * set, WASMOS_ERR_PROCESS_THREAD_TABLE_FULL for an exhausted table, or -1 for
+ * owner_pid 0, a NULL out_tid, or a name longer than THREAD_NAME_MAX-1.
  *
  * The slot carries NO stack and NO scheduler state: the caller must allocate a
  * kernel stack and call sched_thread_init before the thread is enqueued. Spawn

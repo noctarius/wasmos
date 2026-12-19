@@ -361,8 +361,8 @@ pub const APP_VERIFY_DESC_VERSION: i32 = 1;
 /// the caller's buffer at the offsets it names.
 ///
 /// A reader MUST reject a descriptor whose version it does not know.
-/// Current wasmos_spawn_watch_desc_t layout (2: caps_off/caps_len; 3: flags; 4: cap_limit).
-pub const SPAWN_WATCH_DESC_VERSION: i32 = 4;
+/// Current wasmos_spawn_watch_desc_t layout (2: caps_off/caps_len; 3: flags; 4: cap_limit; 5: error_flags/error_chain).
+pub const SPAWN_WATCH_DESC_VERSION: i32 = 5;
 /// The path is the name of a boot module (the app name its .wap embeds),
 /// spawned from its in-memory image rather than read through the
 /// filesystem, so a watched spawn can start the services the filesystem

@@ -393,7 +393,7 @@ groups:
 
       A reader MUST reject a descriptor whose version it does not know.
     constants:
-      - { symbol: SPAWN_WATCH_DESC_VERSION, value: 4, doc: "Current wasmos_spawn_watch_desc_t layout (2: caps_off/caps_len; 3: flags; 4: cap_limit)." }
+      - { symbol: SPAWN_WATCH_DESC_VERSION, value: 5, doc: "Current wasmos_spawn_watch_desc_t layout (2: caps_off/caps_len; 3: flags; 4: cap_limit; 5: error_flags/error_chain)." }
       - symbol: SPAWN_WATCH_FLAG_MODULE
         value: 0x1
         doc: |

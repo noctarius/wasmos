@@ -461,6 +461,8 @@ static process_run_result_t broker_spawn_request_entry(process_t* process, void*
     if (msg.type == PROC_IPC_ERROR && state->attempts < BROKER_TEST_MAX_ATTEMPTS &&
         ((uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_SPAWN_FS_READ ||
          (uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED ||
+         (uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC ||
+         (uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE ||
          (uint32_t)msg.arg1 == (uint32_t)WASMOS_ERR_PROC_PM_BUSY)) {
         state->attempts++;
         state->request_id++;

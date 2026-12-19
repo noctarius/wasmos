@@ -23,6 +23,7 @@ def build(b):
             b.root / "abi/generated/zig/wasmos_imports.zig",
             b.root / "abi/generated/zig/wasmos_opcodes.zig",
             b.root / "abi/generated/zig/wasmos_constants.zig",
+            b.root / "abi/generated/zig/wasmos_status.zig",
         ],
         lang="zig",
     )

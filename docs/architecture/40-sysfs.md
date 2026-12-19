@@ -255,11 +255,11 @@ A render has a deadline of 5 s. An owner that does not answer in time fails the 
 with an owner-timeout code; an owner whose endpoint hangs up fails it at once.
 Neither is retried.
 
-Snapshots are bounded in total, renders still in flight counted with them, and
-so are the requests waiting on owners. An OPEN or listing that would exceed a
-bound is refused with `WASMOS_ERR_FS_BUSY`, which is retryable, rather than
-growing sysfs's memory with the number of open descriptors or the slowness of
-an owner. fs-manager holds every descriptor, so its end closes them all.
+Snapshots are bounded in total, renders still in flight counted with them. An
+OPEN that would exceed the bound is refused with `WASMOS_ERR_FS_BUSY`, which is
+retryable, rather than growing sysfs's memory with the number of open
+descriptors. A request waiting on an owner holds its buffer until the answer
+or the deadline. fs-manager holds every descriptor, so its end closes them all.
 
 ### Never Blocking
 

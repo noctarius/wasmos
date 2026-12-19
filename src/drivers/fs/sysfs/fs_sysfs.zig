@@ -74,10 +74,6 @@ const DEADLINE_POLL_MS: i32 = 250;
 /// with WASMOS_ERR_FS_BUSY, which clears as readers close.
 const SNAPSHOT_LIMIT: u32 = 64;
 
-/// Jobs waiting on an owner at once; each holds an OWNER_BUFFER. A request past
-/// it is refused with WASMOS_ERR_FS_BUSY.
-const JOB_LIMIT: usize = SNAPSHOT_LIMIT;
-
 /// The first id of the requests sysfs originates, far from the event loop's own
 /// ids (which start at 1) so a reply can never be taken for another's.
 const REQUEST_ID_BASE: i32 = 0x5359_0000;
@@ -339,13 +335,6 @@ fn failJob(i: usize, code: i32) void {
 /// FS request at once when the owner cannot be asked.
 fn startJob(fs_in: FsCtx, ref: Ref, job_op: JobOp, msg_type: i32, cursor: u32, name: []const u8) void {
     var fs = fs_in;
-    // Each job holds an OWNER_BUFFER until its owner answers or the deadline
-    // passes; the bound keeps that memory independent of how many requests a
-    // slow owner collects. FS_BUSY is retryable.
-    if (g_jobs.items.len >= JOB_LIMIT) {
-        failMsg(&fs.msg, status.WASMOS_ERR_FS_BUSY);
-        return fs.free();
-    }
     const bid = driver.bufferAcquire(OWNER_BUFFER) orelse {
         failMsg(&fs.msg, status.WASMOS_ERR_FS_BUFFER);
         return fs.free();

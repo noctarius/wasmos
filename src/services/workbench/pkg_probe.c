@@ -1,5 +1,5 @@
-/* pkg_probe.c - the capability kinds of one package, read asynchronously
- * (pkg_probe.h). */
+/* pkg_probe.c - the capability kinds, or the start through the asset table,
+ * of one package, read asynchronously (pkg_probe.h). */
 #include "pkg_probe.h"
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +8,9 @@
 /* The most of a package's start the probe reads to reach its capability
  * records; a package with more before them is not one the packer makes. */
 #define PROBE_MAX_BYTES 65536u
+/* The farthest an asset table may start, and the most it may hold, that an
+ * assets probe reads (the scan's limits, app_scan.c). */
+#define PROBE_MAX_ASSET_OFFSET WASMOS_APP_MAX_ASSET_BYTES
 #define PROBE_CHUNK 4096
 /* A request refused FS_BUSY -- the scan shares this process's fs connection --
  * is sent again after a pause, a bounded number of times, as the scan does. */
@@ -22,7 +25,9 @@ typedef struct probe {
     int32_t reply_endpoint;
     int32_t fs_endpoint;
     pkg_probe_done_fn done;
+    pkg_probe_assets_fn assets_done; /* set for an assets probe, which reads on */
     void* user;
+    uint32_t limit; /* the most bytes it reads */
     probe_step_t step;
     int32_t buffer; /* the transfer buffer, lent fs-manager READ|WRITE */
     int32_t grant;
@@ -43,6 +48,7 @@ typedef struct probe {
 static probe_t* g_probes;
 
 static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg);
+static void probe_read(probe_t* p, uint32_t need);
 
 static int32_t probe_resend(probe_t* p) {
     p->sent_at = wasmos_sched_ticks();
@@ -94,18 +100,64 @@ static void probe_finish(probe_t* p, int32_t status, uint32_t mask) {
     if (p->buffer >= 0)
         (void)wasmos_xfer_buffer_release(p->buffer); /* also ends fs-manager's grant */
     probe_unlink(p);
-    free(p->bytes);
-    pkg_probe_done_fn done = p->done;
     void* user = p->user;
     const int32_t st = p->status;
     const uint32_t m = p->mask;
+    if (p->assets_done) {
+        p->assets_done(user,
+                       st,
+                       m,
+                       st == WASMOS_ERR_NONE ? p->bytes : NULL,
+                       st == WASMOS_ERR_NONE ? p->len : 0);
+        free(p->bytes);
+        free(p);
+        return;
+    }
+    free(p->bytes);
+    pkg_probe_done_fn done = p->done;
     free(p);
     done(user, st, m);
 }
 
+/* An assets probe has read `p->len` bytes: finish once they reach the end of
+ * the asset table and the capability records, else read on. */
+static void probe_assets_step(probe_t* p, int at_end) {
+    wasmos_wap_info_t info;
+    if (p->len < (uint32_t)sizeof(wasmos_app_header_t)) {
+        if (at_end)
+            probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
+        else
+            probe_read(p, (uint32_t)sizeof(wasmos_app_header_t));
+        return;
+    }
+    if (wasmos_wap_read_header(p->bytes, p->len, &info) != WASMOS_ERR_NONE ||
+        info.asset_offset > PROBE_MAX_ASSET_OFFSET ||
+        info.asset_size > WASMOS_APP_MAX_ASSET_BYTES) {
+        probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
+        return;
+    }
+    const uint32_t need = info.asset_count == 0 ? p->len : info.asset_offset + info.asset_size;
+    if (p->len >= need) {
+        /* The capability records may lie past the asset table's end: read on
+         * to them. A package whose records do not parse is no package. */
+        uint32_t mask = 0, needed = 0;
+        const int32_t rc = wasmos_wap_cap_mask(p->bytes, p->len, &mask, &needed);
+        if (rc == WASMOS_ERR_NONE)
+            probe_finish(p, WASMOS_ERR_NONE, mask);
+        else if (rc == WASMOS_ERR_PACKAGE_SHORT && needed > p->len && !at_end)
+            probe_read(p, needed);
+        else
+            probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
+    } else if (at_end) {
+        probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
+    } else {
+        probe_read(p, need);
+    }
+}
+
 /* Read up to `need` bytes from the start in all. */
 static void probe_read(probe_t* p, uint32_t need) {
-    if (need > PROBE_MAX_BYTES) {
+    if (need > p->limit) {
         probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
         return;
     }
@@ -145,7 +197,10 @@ static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg) {
             return;
         }
         p->fd = msg->arg0;
-        probe_read(p, (uint32_t)sizeof(wasmos_app_header_t) + WASMOS_APP_CAPS_READ_SLACK);
+        if (p->assets_done)
+            probe_assets_step(p, 0);
+        else
+            probe_read(p, (uint32_t)sizeof(wasmos_app_header_t) + WASMOS_APP_CAPS_READ_SLACK);
         return;
     case PROBE_READ: {
         const int32_t got = ok ? msg->arg0 : 0;
@@ -155,6 +210,11 @@ static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg) {
             return;
         }
         p->len += (uint32_t)got;
+        if (p->assets_done) {
+            /* A read shorter than asked is the end of the file. */
+            probe_assets_step(p, (uint32_t)got < p->want);
+            return;
+        }
         uint32_t mask = 0, needed = 0;
         const int32_t rc = wasmos_wap_cap_mask(p->bytes, p->len, &mask, &needed);
         if (rc == WASMOS_ERR_NONE) {
@@ -177,10 +237,11 @@ static void probe_on_reply(void* user, const wasmos_ipc_message_t* msg) {
     }
 }
 
-int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint, int32_t fs_endpoint,
-                        const char* path, pkg_probe_done_fn done, void* user) {
+static int32_t probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
+                           int32_t fs_endpoint, const char* path, pkg_probe_done_fn done,
+                           pkg_probe_assets_fn assets_done, void* user) {
     const size_t path_len = path ? strlen(path) : 0;
-    if (!loop || !done || fs_endpoint < 0 || path_len == 0 || path[0] != '/' ||
+    if (!loop || (!done && !assets_done) || fs_endpoint < 0 || path_len == 0 || path[0] != '/' ||
         path_len >= (size_t)PROBE_CHUNK)
         return WASMOS_INVAL;
     probe_t* p = (probe_t*)calloc(1, sizeof(*p));
@@ -190,6 +251,8 @@ int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint, i
     p->reply_endpoint = reply_endpoint;
     p->fs_endpoint = fs_endpoint;
     p->done = done;
+    p->assets_done = assets_done;
+    p->limit = assets_done ? PROBE_MAX_ASSET_OFFSET + WASMOS_APP_MAX_ASSET_BYTES : PROBE_MAX_BYTES;
     p->user = user;
     p->fd = -1;
     p->buffer = wasmos_xfer_buffer_acquire(PROBE_CHUNK);
@@ -215,6 +278,17 @@ int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint, i
     p->next = g_probes;
     g_probes = p;
     return WASMOS_ERR_NONE;
+}
+
+int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint, int32_t fs_endpoint,
+                        const char* path, pkg_probe_done_fn done, void* user) {
+    return probe_start(loop, reply_endpoint, fs_endpoint, path, done, NULL, user);
+}
+
+int32_t pkg_probe_assets_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint,
+                               int32_t fs_endpoint, const char* path, pkg_probe_assets_fn done,
+                               void* user) {
+    return probe_start(loop, reply_endpoint, fs_endpoint, path, NULL, done, user);
 }
 
 void pkg_probe_tick(int32_t now_ticks, int32_t stall_ticks) {

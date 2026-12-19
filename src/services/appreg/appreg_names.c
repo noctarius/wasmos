@@ -95,20 +95,27 @@ void appreg_icon_cap(app_catalog_t* c, uint32_t max) {
     }
 }
 
-void appreg_naming_rule(app_catalog_t* c) {
-    for (uint32_t i = 0; i < c->count; ++i) {
-        app_entry_t* e = &c->items[i];
-        if (trust_verified(e->trust))
-            continue;
-        const int renamed = rename_if_verified(c, &e->name, e->path, &e->trust_flags);
-        if (e->icon && (renamed || verified_icon(c, e->icon, e->icon_size))) {
-            free(e->icon);
-            e->icon = NULL;
-            e->icon_size = 0;
-            e->icon_format = 0;
-            e->trust_flags |= WASMOS_APPREG_ENTRY_ICON_WITHHELD;
-        }
+/* The rule for entry `e` against the verified names and icons of `c`. */
+static void entry_rule(const app_catalog_t* c, app_entry_t* e) {
+    if (trust_verified(e->trust))
+        return;
+    const int renamed = rename_if_verified(c, &e->name, e->path, &e->trust_flags);
+    if (e->icon && (renamed || verified_icon(c, e->icon, e->icon_size))) {
+        free(e->icon);
+        e->icon = NULL;
+        e->icon_size = 0;
+        e->icon_format = 0;
+        e->trust_flags |= WASMOS_APPREG_ENTRY_ICON_WITHHELD;
     }
+}
+
+void appreg_naming_rule_entry(const app_catalog_t* listing, app_entry_t* e) {
+    entry_rule(listing, e);
+}
+
+void appreg_naming_rule(app_catalog_t* c) {
+    for (uint32_t i = 0; i < c->count; ++i)
+        entry_rule(c, &c->items[i]);
     for (uint32_t i = 0; i < c->doc_count; ++i) {
         app_doc_t* d = &c->docs[i];
         if (!trust_verified(d->trust))

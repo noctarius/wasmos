@@ -1121,7 +1121,8 @@ typedef struct __attribute__((packed)) {
 
 /* App registry (docs/architecture/23-cli-and-user-space.md, "App Registry").
  * The registry registers the name "appreg" under the class "apps" and answers
- * the APPREG_IPC_* requests (abi/opcodes.yaml). A LIST or an OPENERS is a
+ * the APPREG_IPC_* requests (abi/opcodes.yaml). A LIST, an OPENERS or a
+ * DESCRIBE (answered with one wasmos_appreg_entry_t) is a
  * wasmos_appreg_request_t in a region of a transfer buffer the CLIENT owns and
  * lends READ|WRITE; every offset counts from the region's start. */
 #define WASMOS_APPREG_NAME "appreg"

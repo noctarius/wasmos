@@ -12,7 +12,14 @@
  * else needs the filesystem). A `.wap` package's row then shows the
  * package's own icon and its manifest's display_name, read from the
  * package's header and asset table (docs/architecture/13, "App manifest");
- * rows stay in file-name order. Activating (double-clicking) a folder opens
+ * rows stay in file-name order. The app registry then describes each package
+ * row, one at a time (APPREG_IPC_DESCRIBE_REQ, verified afresh): a package no
+ * trusted key verified carries the open padlock and the Kind "Application
+ * (unverified)", one whose signature does not match its bytes the
+ * crossed-out padlock and "Application (altered)"; one the naming rule
+ * renamed shows under the registry's name, and one whose icon it withholds
+ * shows its kind's icon. An error answer fails closed: the row is unverified,
+ * under its file name and with its kind's icon. Activating (double-clicking) a folder opens
  * it, activating a `.wap` package hands it to the workbench to start (which
  * asks the user first when the package declares more than any app gets:
  * explorer itself holds no authority to give, #557), activating any other
@@ -31,7 +38,10 @@
  * package's icon was registered, once a package's row shows what its
  * manifest says, then where each row in sight is on screen,
  * "explorer: row <name> at <x> <y>", and "explorer: <directory>: packages
- * read" once every package of the listing has been; and once a popup of the
+ * read" once every package of the listing has been; "explorer: trust <path>:
+ * <trust>[ renamed][ unchecked][ withheld]" for each package row the registry's
+ * answer marks, and "explorer: <directory>: packages described" once every
+ * package of the listing has been asked about; and once a popup of the
  * context menu shows, "explorer: menu <title> at <x> <y> <w> <h>: <entries>".
  * Without either explorer produces no console output. The proc
  * endpoint comes from wasmos_startup_arg(0). Returns 0 once the window is
@@ -68,6 +78,7 @@
 
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
+#include "wasmos/app_verify.h"
 #include "wasmos/libui.h"
 #include "wasmos/libui_svg.h"
 #include "wasmos/startup.h"
@@ -87,7 +98,7 @@
 #define EXPLORER_CAPTION_H 22 /* "Places" / "Folders" captions */
 #define EXPLORER_ICON_PX 16
 /* Width of the Kind and Size columns; Name takes the rest. */
-#define EXPLORER_KIND_W 120
+#define EXPLORER_KIND_W 180
 #define EXPLORER_SIZE_W 84
 /* Longest absolute path, including the NUL. A CHDIR buffer is this size because
  * fs-manager writes the resolved working directory back into it. */
@@ -128,6 +139,14 @@ typedef struct {
     char* title;
     uint32_t icon;
     int32_t package_read; /* its package has been read, or cannot be */
+    /* A package as the app registry described it (APPREG_IPC_DESCRIBE_REQ):
+     * asked, answered, its trust (APP_TRUST_*) and WASMOS_APPREG_ENTRY_*
+     * flags, and the name it shows under when RENAMED (malloc'd). */
+    uint8_t trust_asked;
+    uint8_t trust_known;
+    uint8_t trust;
+    uint8_t trust_flags;
+    char* trust_name;
 } explorer_entry_t;
 
 /* A growable array of entries. */
@@ -323,6 +342,22 @@ static char g_spawn_name[EXPLORER_PATH_MAX];
  * (APPREG_IPC_OPENERS_REQ). */
 static wasmos_sys_svc_watch_t g_appreg_watch;
 static int32_t g_appreg_endpoint = -1;
+/* The registry's DESCRIBE in flight, 0 for none: how far it trusts the
+ * package at g_describe_path, and the name and icon it lets it show. Its
+ * buffer belongs to the request and is released with the answer. */
+static int32_t g_describe_inflight_id = 0;
+static int32_t g_describe_buffer = -1;
+static char g_describe_path[EXPLORER_PATH_MAX];
+static void explorer_describe_next(void);
+/* -vv has reported that every package of the folder has been described. */
+static int32_t g_describe_reported = 0;
+/* The room a DESCRIBE's answer takes: one record, its path, a name of up to
+ * EXPLORER_DESCRIBE_NAME_ROOM bytes and an icon. A longer name is answered
+ * NO_ROOM, which shows the package as unverified. */
+#define EXPLORER_DESCRIBE_NAME_ROOM 4096u
+#define EXPLORER_DESCRIBE_ROOM                                                                     \
+    ((uint32_t)sizeof(wasmos_appreg_entry_t) + EXPLORER_PATH_MAX + EXPLORER_DESCRIBE_NAME_ROOM +   \
+     WASMOS_APPREG_ICON_MAX)
 /* The registry's OPENERS in flight, 0 for none: which app opens the document
  * at g_open_path. Its buffer belongs to the request and is released with the
  * answer. */
@@ -462,6 +497,7 @@ static void explorer_entries_clear(explorer_entries_t* e) {
     for (int32_t i = 0; i < e->count; ++i) {
         free(e->items[i].name);
         free(e->items[i].title);
+        free(e->items[i].trust_name);
     }
     e->count = 0;
 }
@@ -498,6 +534,11 @@ static int explorer_entries_add(explorer_entries_t* e, const char* name, size_t 
     e->items[e->count].title = NULL;
     e->items[e->count].icon = UI_ICON_NONE;
     e->items[e->count].package_read = 0;
+    e->items[e->count].trust_asked = 0;
+    e->items[e->count].trust_known = 0;
+    e->items[e->count].trust = 0;
+    e->items[e->count].trust_flags = 0;
+    e->items[e->count].trust_name = NULL;
     e->count++;
     return 0;
 }
@@ -641,17 +682,68 @@ static void explorer_format_size(char* out, size_t cap, uint32_t bytes) {
     snprintf(out, cap, "%u.%u %s", (unsigned)whole, (unsigned)tenth, unit);
 }
 
-/* The list row of entry `i`: "name\tkind\tsize" (the columns), the name a
- * package's display_name once read, the size empty for a folder and until the
- * file's STAT has answered. */
+/* The badge of entry `e`: a package the app registry described as verified by
+ * no trusted key carries the open padlock, one whose signature does not match
+ * its bytes the crossed-out one (a package it could not check is unverified,
+ * not altered). */
+static uint32_t explorer_badge(const explorer_entry_t* e) {
+    if (!e->trust_known || e->trust == APP_TRUST_SYSTEM || e->trust == APP_TRUST_PUBLISHER)
+        return UI_BADGE_NONE;
+    return e->trust == APP_TRUST_INVALID && !(e->trust_flags & WASMOS_APPREG_ENTRY_UNCHECKED)
+               ? UI_BADGE_ALTERED
+               : UI_BADGE_UNVERIFIED;
+}
+
+/* The name entry `e` shows: the registry's when it renamed the package (its
+ * own app name belongs to a verified app), else its display_name once read,
+ * else the file name. */
+static const char* explorer_shown_name(const explorer_entry_t* e) {
+    if (e->trust_known && (e->trust_flags & WASMOS_APPREG_ENTRY_RENAMED) && e->trust_name)
+        return e->trust_name;
+    return e->title ? e->title : e->name;
+}
+
+/* The icon entry `e` shows: its package's own unless the registry withholds
+ * it, else its kind's. */
+static uint32_t explorer_shown_icon(const explorer_entry_t* e, uint32_t kind_icon) {
+    if (e->trust_known && (e->trust_flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD))
+        return kind_icon;
+    return e->icon != UI_ICON_NONE ? e->icon : kind_icon;
+}
+
+/* The list row of entry `i`: "name\tkind\tsize" (the columns), the name as
+ * explorer_shown_name, the kind of an unverified or altered package saying so,
+ * the size empty for a folder and until the file's STAT has answered. */
 static void explorer_row_text(char* out, size_t cap, int32_t i) {
     const explorer_entry_t* e = &g_entries.items[i];
     const explorer_kind_t k = explorer_kind_of(e);
+    const uint32_t badge = explorer_badge(e);
     char size[24] = "";
     if (!e->is_dir && e->size_known) {
         explorer_format_size(size, sizeof(size), e->size);
     }
-    snprintf(out, cap, "%s\t%s\t%s", e->title ? e->title : e->name, k.kind, size);
+    snprintf(out,
+             cap,
+             "%s\t%s%s\t%s",
+             explorer_shown_name(e),
+             k.kind,
+             badge == UI_BADGE_ALTERED      ? " (altered)"
+             : badge == UI_BADGE_UNVERIFIED ? " (unverified)"
+                                            : "",
+             size);
+}
+
+/* Show entry `i`'s row as its fields say: text, icon and badge. */
+static void explorer_row_update(int32_t i) {
+    char line[EXPLORER_PATH_MAX + 64];
+    const explorer_entry_t* e = &g_entries.items[i];
+    const explorer_kind_t k = explorer_kind_of(e);
+    explorer_row_text(line, sizeof(line), i);
+    (void)ui_component_list_set_item(&g_ctx, g_list_id, i, line);
+    const uint32_t icon = explorer_shown_icon(e, k.icon);
+    (void)ui_component_list_set_icon(&g_ctx, g_list_id, i, icon, icon == k.icon ? k.color : 0);
+    (void)ui_component_list_set_badge(&g_ctx, g_list_id, i, explorer_badge(e));
+    ui_mark_dirty(&g_ctx);
 }
 
 static void explorer_list_rebuild(void) {
@@ -669,6 +761,8 @@ static void explorer_list_rebuild(void) {
     g_size_index = 0;
     g_pkg_index = 0;
     g_pkg_reported = 0;
+    g_describe_reported = 0;
+    explorer_describe_next();
 }
 
 static int explorer_tree_push(const char* path, int32_t depth) {
@@ -1259,13 +1353,7 @@ static void explorer_package_show(int32_t index, const char* path) {
     if (!e->title && e->icon == UI_ICON_NONE) {
         return;
     }
-    char line[EXPLORER_PATH_MAX + 64];
-    explorer_row_text(line, sizeof(line), index);
-    (void)ui_component_list_set_item(&g_ctx, g_list_id, index, line);
-    if (e->icon != UI_ICON_NONE) {
-        (void)ui_component_list_set_icon(&g_ctx, g_list_id, index, e->icon, 0);
-    }
-    ui_mark_dirty(&g_ctx);
+    explorer_row_update(index);
     if (g_verbose >= 2) {
         printf("explorer: package %s: %s%s\n",
                path,
@@ -1581,6 +1669,7 @@ static void explorer_on_appreg(void* user, wasmos_sys_svc_watch_t* watch, int32_
     g_appreg_endpoint = endpoint;
     /* Its end arrives as a hangup (explorer_on_hangup). */
     (void)wasmos_ipc_peer_await(g_ctx.event_endpoint, endpoint);
+    explorer_describe_next();
 }
 
 /* The app registry ended (its supervisor starts it again): an OPENERS it held
@@ -1588,6 +1677,16 @@ static void explorer_on_appreg(void* user, wasmos_sys_svc_watch_t* watch, int32_
 static void explorer_appreg_gone(void) {
     g_appreg_endpoint = -1;
     wasmos_sys_svc_watch_forget(&g_appreg_watch);
+    if (g_describe_inflight_id != 0) {
+        wasmos_sys_intent_cancel(ui_loop(&g_ctx), g_describe_inflight_id);
+        g_describe_inflight_id = 0;
+        (void)wasmos_xfer_buffer_release(g_describe_buffer);
+        g_describe_buffer = -1;
+    }
+    /* Asked again of the registry's next instance. */
+    for (int32_t i = 0; i < g_entries.count; ++i)
+        if (!g_entries.items[i].trust_known)
+            g_entries.items[i].trust_asked = 0;
     if (g_open_inflight_id != 0) {
         wasmos_sys_intent_cancel(ui_loop(&g_ctx), g_open_inflight_id);
         g_open_inflight_id = 0;
@@ -1601,6 +1700,144 @@ static void explorer_appreg_gone(void) {
         }
     }
     explorer_menu_ask();
+}
+
+/* The registry's DESCRIBE answer for g_describe_path: record it in the row of
+ * that package when the folder still shows it, and ask about the next. An
+ * answer that is an error or cannot be read fails closed: the row is
+ * unverified, under its file name and with its kind's icon, since a package
+ * can make its answer too large to hold (a long display_name). A row whose
+ * request the registry never answered (it ended) is asked again of the
+ * registry's next instance. */
+static void explorer_on_described(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    g_describe_inflight_id = 0;
+    const int32_t at = (int32_t)(sizeof(wasmos_appreg_request_t) + EXPLORER_PATH_MAX);
+    wasmos_appreg_entry_t h;
+    char* name = NULL;
+    int ok = msg->type == APPREG_IPC_RESP && msg->arg1 == 1 && msg->arg2 >= (int32_t)sizeof(h) &&
+             msg->arg2 <= (int32_t)EXPLORER_DESCRIBE_ROOM &&
+             wasmos_xfer_buffer_read(g_describe_buffer, &h, (int32_t)sizeof(h), at) == 0 &&
+             h.bytes <= (uint32_t)msg->arg2 && h.name_len > 0 &&
+             h.bytes >= sizeof(h) + (uint32_t)h.name_len;
+    if (ok) {
+        name = (char*)malloc((size_t)h.name_len + 1u);
+        ok =
+            name && wasmos_xfer_buffer_read(
+                        g_describe_buffer, name, (int32_t)h.name_len, at + (int32_t)sizeof(h)) == 0;
+    }
+    (void)wasmos_xfer_buffer_release(g_describe_buffer);
+    g_describe_buffer = -1;
+    const int answered = msg->type == APPREG_IPC_RESP || msg->type == APPREG_IPC_ERROR;
+    for (int32_t i = 0; i < g_entries.count; ++i) {
+        explorer_entry_t* e = &g_entries.items[i];
+        char file[EXPLORER_PATH_MAX];
+        if (!e->trust_asked || e->trust_known ||
+            explorer_path_join(file, sizeof(file), g_current_path, e->name) != 0 ||
+            strcmp(file, g_describe_path) != 0)
+            continue;
+        if (!answered) {
+            e->trust_asked = 0;
+            break;
+        }
+        free(e->trust_name);
+        e->trust_name = NULL;
+        e->trust_known = 1;
+        if (ok) {
+            name[h.name_len] = '\0';
+            e->trust = h.trust;
+            e->trust_flags = h.flags;
+            e->trust_name = name;
+            name = NULL;
+        } else {
+            e->trust = APP_TRUST_INVALID;
+            e->trust_flags = WASMOS_APPREG_ENTRY_UNCHECKED | WASMOS_APPREG_ENTRY_RENAMED |
+                             WASMOS_APPREG_ENTRY_ICON_WITHHELD;
+            size_t n = strlen(e->name);
+            if (explorer_ends_with_nocase(e->name, ".wap"))
+                n -= 4u;
+            e->trust_name = (char*)malloc(n + 1u);
+            if (e->trust_name) {
+                memcpy(e->trust_name, e->name, n);
+                e->trust_name[n] = '\0';
+            }
+        }
+        explorer_row_update(i);
+        /* Only the marked rows: a folder of packages would flood the console. */
+        if (g_verbose >= 2 && explorer_badge(e) != UI_BADGE_NONE)
+            printf("explorer: trust %s: %s%s%s%s\n",
+                   file,
+                   wasmos_app_trust_name(e->trust),
+                   (e->trust_flags & WASMOS_APPREG_ENTRY_RENAMED) ? " renamed" : "",
+                   (e->trust_flags & WASMOS_APPREG_ENTRY_UNCHECKED) ? " unchecked" : "",
+                   (e->trust_flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) ? " withheld" : "");
+        break;
+    }
+    free(name);
+    explorer_describe_next();
+}
+
+/* Ask the app registry about the next package of the folder not yet asked
+ * about (APPREG_IPC_DESCRIBE_REQ), one at a time. The request lies in a
+ * buffer this process owns and lends the registry READ|WRITE: the descriptor,
+ * the path, then room for the answer. A package that cannot be asked about
+ * keeps its look. */
+static void explorer_describe_next(void) {
+    if (g_appreg_endpoint < 0 || g_describe_inflight_id != 0)
+        return;
+    for (int32_t i = 0; i < g_entries.count; ++i) {
+        explorer_entry_t* e = &g_entries.items[i];
+        if (e->is_dir || e->trust_asked || !explorer_ends_with_nocase(e->name, ".wap"))
+            continue;
+        e->trust_asked = 1;
+        if (explorer_path_join(g_describe_path, sizeof(g_describe_path), g_current_path, e->name) !=
+            0)
+            continue;
+        wasmos_appreg_request_t d;
+        memset(&d, 0, sizeof(d));
+        d.version = WASMOS_APPREG_VERSION;
+        d.bytes = (uint16_t)sizeof(d);
+        d.name_off = (uint32_t)sizeof(d);
+        d.name_len = (uint32_t)strlen(g_describe_path);
+        d.result_off = (uint32_t)sizeof(d) + EXPLORER_PATH_MAX;
+        d.result_cap = EXPLORER_DESCRIBE_ROOM;
+        const int32_t size = (int32_t)(d.result_off + d.result_cap);
+        g_describe_buffer = wasmos_xfer_buffer_acquire(size);
+        if (g_describe_buffer < 0) {
+            g_describe_buffer = -1;
+            return; /* memory is short: the rest keep their look */
+        }
+        if (wasmos_xfer_buffer_write(g_describe_buffer, &d, (int32_t)sizeof(d), 0) == 0 &&
+            wasmos_xfer_buffer_write(
+                g_describe_buffer, g_describe_path, (int32_t)d.name_len, (int32_t)d.name_off) ==
+                0 &&
+            wasmos_xfer_buffer_borrow(g_appreg_endpoint,
+                                      g_describe_buffer,
+                                      WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) > 0 &&
+            wasmos_sys_intent_send(ui_loop(&g_ctx),
+                                   g_appreg_endpoint,
+                                   g_ctx.event_endpoint,
+                                   APPREG_IPC_DESCRIBE_REQ,
+                                   g_describe_buffer,
+                                   0,
+                                   size,
+                                   0,
+                                   explorer_on_described,
+                                   NULL,
+                                   &g_describe_inflight_id) == 0)
+            return;
+        (void)wasmos_xfer_buffer_release(g_describe_buffer);
+        g_describe_buffer = -1;
+        g_describe_inflight_id = 0;
+        return;
+    }
+    int any = 0;
+    for (int32_t i = 0; i < g_entries.count && !any; ++i)
+        any = g_entries.items[i].trust_asked;
+    if (g_verbose >= 2 && any && !g_describe_reported) {
+        g_describe_reported = 1;
+        printf("explorer: %s: packages described\n", g_current_path);
+    }
 }
 
 /* Hand the package at `path`, with `arg` ("" for none) as its one argument,

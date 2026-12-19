@@ -263,7 +263,8 @@ load-bearing: it MUST carry the file type bits, not permission bits alone, and a
 backend must answer for its own mount root even though nothing on disk describes
 it.
 
-The working directory is a full canonical VFS path (`/`, `/wfs`, `/wfs/docs`) and
+The working directory is a full canonical VFS path (`/`, `/wfs`, `/wfs/docs`),
+PHYSICAL -- symbolic links resolved (see "Symbolic Links") -- and
 `fs_manager` is its sole authority: every client path is resolved against it
 before routing, and `FS_IPC_CHDIR` reports the resulting path back to the client
 so no second copy of it exists. A spawned process inherits its spawner's path by
@@ -296,7 +297,7 @@ against the client's working directory when the open is routed and stored with
 the fd when the backend answers. The buffer is allocated the first time an fd
 slot holds a file and stays with the slot, because fs-manager's heap never
 frees: memory follows the fd slots ever in use, not one path per open. A path
-longer than `FSMGR_CWD_MAX` - 1 bytes is kept cut short.
+longer than `FSMGR_PATH_MAX` - 1 bytes is kept cut short.
 
 `FSMGR_IPC_LIST_OPEN_REQ` lists them. The caller owns the transfer buffer and
 lends it READ|WRITE: a `wasmos_fsmgr_list_open_desc_t` at its start names one
@@ -383,6 +384,8 @@ All filesystem operations use opcodes in the range `0x400–0x4FF`.
 | `FS_IPC_CHDIR`     | 0x412 | Change working directory                       |
 | `FS_IPC_READ_APP`  | 0x413 | Retired; range sentinel only (see below)       |
 | `FS_IPC_READ_PATH` | 0x414 | Read up to one buffer of a file by path        |
+| `FS_IPC_SYMLINK`   | 0x416 | Create a symbolic link                         |
+| `FS_IPC_READLINK`  | 0x417 | Read a link's target (client → fs_manager only)|
 
 Mount-table operations are answered by `fs_manager` itself and never reach a
 backend, so they carry their own response opcodes rather than `FS_IPC_RESP`:
@@ -398,6 +401,7 @@ backend, so they carry their own response opcodes rather than `FS_IPC_RESP`:
 | Opcode          | Value | Meaning                                     |
 |-----------------|-------|---------------------------------------------|
 | `FS_IPC_RESP`   | 0x480 | Success reply (carries result data in args) |
+| `FS_IPC_SYMLINK_REDIRECT` | 0x482 | A walk met a link (backend → fs_manager only) |
 | `FS_IPC_ERROR`  | 0x4FF | Error reply (arg0 = errno-style code)       |
 
 0x481 was `FS_IPC_STREAM`, a listing four bytes per message; it is retired
@@ -431,7 +435,12 @@ For a file read/write (`open`/`read`/`write`/`stat`/`unlink`/…), the client:
    release cascade-revokes `b1` (fs-manager never unborrows the client's grant).
 
 No copy through `fs_manager` occurs — the backend writes straight into the
-client's buffer. The kernel PM reads the packages it spawns as such a client
+client's buffer. A PATH is the exception: `fs_manager` reads it out of the
+client's buffer, joins and normalizes it, and sends the backend the
+mount-relative result in a buffer `fs_manager` owns and lends READ|WRITE at the
+full transfer-buffer size. It is the client of that exchange, so it owns that
+buffer (doc 12); a backend that meets a symbolic link writes the target into it
+(see "Symbolic Links"). The client's buffer is never rewritten in place. The kernel PM reads the packages it spawns as such a client
 too -- STAT, OPEN, then READs of at most one transfer buffer each -- granting
 fs-manager through the kernel core API
 ([Process Model and IPC](09-process-and-ipc.md), "Deferred Path Reads").
@@ -459,7 +468,8 @@ client cannot name another client's borrow), reborrows it to the backend, and
 sends the
 backend a `wasmos_fs_readdir_desc_t` (`wasmos_driver_abi.h`) followed by the
 mount-relative path in its own buffer. The backend writes one line per entry --
-the name, a '/' for a directory, a '\n' -- whole lines only, and answers once:
+the name, a '/' for a directory or an '@' for a symbolic link (not followed), a
+'\n' -- whole lines only, and answers once:
 `arg1` = bytes, `arg2` = entries, `arg3` = the cursor to continue from, 0 once
 the directory is listed to its end (`wasmos/fs_listing.h` in C,
 `driver.FsListing` in Zig). A listing larger than the buffer takes several
@@ -671,6 +681,70 @@ provided via a known physical address from the bootloader.
   a fallback: it is an ordinary mount that happens to prefix every path, which is
   why it cannot reintroduce the aliasing above — a path served by the root
   filesystem is a path IN the root filesystem, and appears in its listing.
+
+### Symbolic Links
+
+A symbolic link is a directory entry of its own type holding target text. The
+backend that stores it keeps the text verbatim, never interprets it, and NEVER
+follows it: a backend sees only its own mount, so it can follow neither an
+absolute target, nor a relative one that climbs out of the mount, nor one that
+crosses a mount point inside its own filesystem. Only `fs_manager` follows
+links, which is what lets a link lead from one filesystem into another.
+
+**Redirect.** A backend whose walk of a request's path meets a link stops there
+and answers `FS_IPC_SYMLINK_REDIRECT` instead of the request's reply: `arg0` =
+bytes of the mount-relative path consumed up to and including the link's name,
+`arg1` = the target's length, `arg2` = which path was walked (0; 1 for RENAME's
+destination). The target is written at offset 0 of the request's path buffer,
+which is `fs_manager`'s (see "Transfer-Buffer Borrow Semantics"); a client's
+buffer is sized to its path and could not hold a longer target.
+`fs_manager` splices the target into the path the request record carries
+(`fsmgr_symlink_splice`, unit-tested on the host), normalizes the result, routes
+it again -- possibly to another mount -- and sends the request once more as the
+next step of the same record, with a fresh request id.
+
+- An absolute target replaces everything up to and including the link; it is a
+  VFS path, not a path in the link's own mount, so a volume mounted elsewhere
+  sees its absolute links point elsewhere, as on Linux.
+- A relative target is joined onto the link's directory.
+- `..` is LEXICAL: `/a/l/..` is `/a` whatever `l` names (Plan 9 style).
+  `fs_manager` resolves `..` before routing, so it never sees what a link
+  resolved to. This differs from POSIX only for `..` straight after a link.
+- At `FSMGR_SYMLINK_HOPS` (40) redirects the request fails with
+  `WASMOS_ERR_FS_SYMLINK_LOOP`. A result longer than `FSMGR_PATH_MAX` (1024) is
+  refused, never truncated. An empty target is NOT_FOUND.
+
+**Follow or not.** Every intermediate component is followed. The final one is
+followed by OPEN, STAT, READ_PATH and CHDIR, unless the request carries
+`FS_PATH_NOFOLLOW` (0x20000; OPEN and STAT only, in `arg1`). Under it STAT
+reports the link itself -- `S_IFLNK | 0777`, the target's length as size -- and
+OPEN refuses it with `WASMOS_ERR_FS_IS_SYMLINK`. UNLINK, RMDIR, MKDIR, RENAME and
+SYMLINK act on a final link itself and carry no flag: `unlink` removes the link,
+`rename` moves it, MKDIR or SYMLINK over one is EXISTS. RENAME resolves both of
+its paths before refusing two mounts.
+
+**Operations.** `FS_IPC_SYMLINK_REQ` carries the link path and the target in one
+buffer, as RENAME does; the target need not exist. `FS_IPC_READLINK_REQ` is
+answered by `fs_manager` alone: it sends a following STAT, and a redirect for
+the path's final component IS the target, copied into the client's buffer
+(lent WRITE); a STAT answered normally means the path is not a link
+(`WASMOS_ERR_FS_NOT_SYMLINK`). No backend implements READLINK. Links carry no
+permissions.
+
+**Working directory.** `fs_manager` keeps the PHYSICAL directory: CHDIR follows
+every link and commits, and reports back, the resolved path. A program's
+relative path is joined onto that, so `../f` from a directory reached through a
+link names a sibling of the link's TARGET, as on Linux, and retargeting or
+removing the link does not move anyone standing behind it. The shell keeps the
+LOGICAL path the user walked, as POSIX shells keep `$PWD`: `cd` joins onto it
+lexically and sends the absolute result, so `cd l; cd ..` returns to the link's
+directory; `pwd` shows the logical path and `pwd -P` the physical one
+(`src/services/cli/cli_path.c`).
+
+**Per filesystem.** tmpfs stores a link as a node whose data is the target.
+FAT has no on-disk link type and its volumes are read by firmware and other
+systems, so it answers SYMLINK with `WASMOS_ERR_FS_UNSUPPORTED`, as initfs does;
+an opt-in emulation is #625. A MOUNT path is not resolved through links (#628).
 
 ### Backend Identity
 

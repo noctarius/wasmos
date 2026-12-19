@@ -1948,16 +1948,30 @@ linked feature documents for rationale and rollout plans.
   moved or freed, so a block index stays stable. Growth verified under both
   wasm3 and WARP; the manifest's `max_memory` must exceed `initial_memory` or
   `memory.grow` is refused and the pool cannot grow at all. Contents are not
-  persisted. Implements OPEN/READ/WRITE/SEEK/CLOSE/STAT/READDIR/CHDIR/MKDIR/
-  RMDIR/UNLINK/RENAME. The namespace and storage core is split into
+  persisted. Implements OPEN/READ/WRITE/SEEK/CLOSE/STAT/READDIR/MKDIR/
+  RMDIR/UNLINK/RENAME/SYMLINK, with links as a node kind of their own. The namespace and storage core is split into
   `fs_tmpfs_store.zig`, which depends on the guest only through a `chunk_source`
   seam and is therefore unit-tested on the host
-  (`tests/unit/test_fs_tmpfs_store.zig`, 25 cases, run by
+  (`tests/unit/test_fs_tmpfs_store.zig`, 36 cases, run by
   `run-kernel-unit-tests`); the IPC layer above it needs a running guest.
   `NAME_MAX` is 255, matching `WFS_NAME_MAX`, so a filename valid on another
   mount is creatable on a tmpfs; the node table costs 50 KiB for that parity.
-  `FSMGR_CWD_MAX` (128) still bounds the working directory a client can hold, on
-  every mount alike.
+  `FSMGR_PATH_MAX` (1024) bounds the working directory a client can hold and
+  every path `fs-manager` routes, on every mount alike.
+- Symbolic links (#338; `architecture/18-filesystem-stack.md`, "Symbolic
+  Links"). A backend stores a link and never follows it: its walk answers
+  `FS_IPC_SYMLINK_REDIRECT` with the target in `fs-manager`'s path buffer, and
+  `fs-manager` splices, normalizes (`..` lexical), re-routes and resends, up to
+  40 hops (`SYMLINK_LOOP`), so a link leads across mounts. READLINK is a
+  following STAT whose final-component redirect is the answer.
+  `FS_PATH_NOFOLLOW` rides OPEN and STAT (`O_NOFOLLOW`, `lstat`). CHDIR commits
+  the PHYSICAL path; the CLI keeps the logical one (`pwd`, `pwd -P`, `cd -P`,
+  `$PWD`), and `ls` prints `name@ -> target`. libc `symlink`/`readlink`/`lstat`
+  in C, Zig, Rust, Go and AS; `ln -s`. Links on tmpfs only: FAT and initfs answer
+  SYMLINK with UNSUPPORTED (opt-in mfsymlinks is #625), WFS is the next PR. Not
+  yet: MOUNT through a link (#628), GUI views treat a link as a file (#629).
+  Validation: `tests/test_symlinks.py` (filesystem battery),
+  `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store cases.
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such
   path prefixing it on a whole-segment boundary, so `/` is the owner of last

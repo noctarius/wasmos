@@ -446,9 +446,11 @@ int32_t wfs_alloc_object_task(void* user, uintptr_t* out_value) {
         wfs_wr64(d, (uint32_t)offsetof(struct wfs_object, mtime), ctx->now_ns);
         wfs_wr64(d, (uint32_t)offsetof(struct wfs_object, ctime), ctx->now_ns);
         wfs_wr64(d, (uint32_t)offsetof(struct wfs_object, btime), ctx->now_ns);
-        /* A new file starts INLINE with nothing in it: size 0 and no extent, which
-         * is what lets a first small write stay in the record. */
-        if (ctx->type == WFS_TYPE_FILE) {
+        /* A new file or symbolic link starts INLINE with nothing in it: size 0
+         * and no extent, which is what lets a first small write -- a link's
+         * target of up to WFS_INLINE_DATA_MAX bytes (§20) -- stay in the
+         * record. */
+        if (ctx->type == WFS_TYPE_FILE || ctx->type == WFS_TYPE_SYMLINK) {
             wfs_wr16(
                 d, (uint32_t)offsetof(struct wfs_object, flags), (uint16_t)WFS_OBJ_INLINE_DATA);
         }

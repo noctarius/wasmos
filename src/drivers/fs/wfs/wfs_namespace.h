@@ -1,8 +1,15 @@
 /* wfs_namespace.h - creating, removing and renaming directory entries (§10).
  *
- * The five operations O_CREAT, MKDIR, UNLINK, RMDIR and RENAME were all blocked
- * on the same two pieces, which now exist: object allocation (wfs_alloc.h) and
- * record surgery inside a directory block (wfs_dirent.h). This composes them.
+ * O_CREAT, MKDIR, SYMLINK, UNLINK, RMDIR and RENAME, composed from object
+ * allocation (wfs_alloc.h) and record surgery inside a directory block
+ * (wfs_dirent.h).
+ *
+ * The final component is never followed: UNLINK of a symbolic link removes the
+ * link, RMDIR of one is NOT_DIR, and a create or rename onto one is EXISTS. A
+ * link in any OTHER component is not followed either -- its target may lie on
+ * another mount -- so every operation fails with WASMOS_ERR_FS_IS_SYMLINK there
+ * and wfs_ns_link() names the link, for the driver to answer with a redirect
+ * (docs/architecture/18-filesystem-stack.md, "Symbolic Links").
  *
  * Written as plain sequences over wfs_ops_run rather than as coroutine state
  * machines. Each operation is several tasks in order — resolve, allocate, insert,
@@ -33,6 +40,16 @@
 
 #include "wfs_types.h"
 
+/* The link an operation's walk stopped at, valid after it failed with
+ * WASMOS_ERR_FS_IS_SYMLINK. */
+typedef struct {
+    uint32_t object_id; /* the link's object */
+    uint32_t consumed;  /* bytes of the path walked, through the link's name */
+    uint8_t which;      /* the path walked: 0, or 1 for RENAME's destination */
+} wfs_ns_link_t;
+
+const wfs_ns_link_t* wfs_ns_link(void);
+
 /* Create an empty file or directory named by `path`, relative to `cwd_object`.
  *
  * `type` is WFS_TYPE_FILE or WFS_TYPE_DIR. A directory is created with its own
@@ -52,7 +69,17 @@ wasmos_error_code_t wfs_ns_create(wfs_volume_t* vol, uint32_t cwd_object, const 
                                   uint32_t path_len, uint16_t type, uint32_t mode, uint64_t now_ns,
                                   uint32_t* out_object_id);
 
-/* Remove the FILE named by `path`, releasing its blocks and its record.
+/* Create a symbolic link named by `path` whose content is `target` (`target_len`
+ * bytes, at least one), stored verbatim and never interpreted (§20): inline in
+ * the record up to WFS_INLINE_DATA_MAX bytes, in extents beyond. The object,
+ * its target and the directory record land in one transaction. Fails as
+ * wfs_ns_create does.
+ */
+wasmos_error_code_t wfs_ns_symlink(wfs_volume_t* vol, uint32_t cwd_object, const char* path,
+                                   uint32_t path_len, const char* target, uint32_t target_len,
+                                   uint64_t now_ns, uint32_t* out_object_id);
+
+/* Remove the FILE or symbolic link named by `path`, releasing its blocks and its record.
  *
  * Fails with WASMOS_ERR_FS_IS_DIR on a directory — rmdir is a separate operation
  * because it has a different precondition — and WASMOS_ERR_FS_NOT_FOUND when the

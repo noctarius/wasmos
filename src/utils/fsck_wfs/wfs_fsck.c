@@ -438,6 +438,14 @@ static int check_object(fsck_t* f, uint32_t object_id, uint8_t* rec_out) {
         return -1;
     }
     f->rep->objects_in_use++;
+    /* A symbolic link's content is its target (§20), and an empty one names
+     * nothing to follow: no writer produces it, so it is damage. Its extents,
+     * or its inline bytes, are checked below like any file's. */
+    if (type == WFS_TYPE_SYMLINK && wfs_rd64(rec, offsetof(struct wfs_object, size)) == 0u) {
+        f->rep->object_errors++;
+        report(f, "symbolic link with an empty target", block, object_id);
+        bad = -1;
+    }
     /* Set before the extents are walked, not after: a directory's data blocks
      * are exactly the blocks its extents name, so one walk both claims them and
      * validates them. Walking twice would claim every block a second time and

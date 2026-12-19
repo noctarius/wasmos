@@ -13,6 +13,7 @@
 #include "wfs_mount.h"
 #include "wfs_ops.h"
 #include "wfs_path.h"
+#include "wfs_write.h"
 
 /* One directory block, staged in driver memory rather than in the block layer's
  * buffer: an operation reads a block, mutates it, and writes it back through two
@@ -24,6 +25,8 @@ static wfs_path_ctx_t g_ns_path;
 static wfs_object_ctx_t g_ns_obj;
 static wfs_objalloc_ctx_t g_ns_objalloc;
 static wfs_objfree_ctx_t g_ns_objfree;
+static wfs_write_ctx_t g_ns_write;
+static wfs_ns_link_t g_ns_link;
 
 /* ---- one block in, one block out --------------------------------------- */
 
@@ -154,9 +157,11 @@ static wasmos_error_code_t ns_load_object(wfs_volume_t* vol, uint32_t id) {
 }
 
 /* Resolve the directory a path's final component lives in, leaving the parent in
- * g_ns_path and the split in the out params. */
+ * g_ns_path and the split in the out params. A link on the way is not followed:
+ * it fails with FS_IS_SYMLINK and g_ns_link names it, as path `which` of the
+ * request. */
 static wasmos_error_code_t ns_resolve_parent(wfs_volume_t* vol, uint32_t cwd_object,
-                                             const char* path, uint32_t path_len,
+                                             const char* path, uint32_t path_len, uint8_t which,
                                              const char** out_name, uint32_t* out_name_len) {
     uint32_t parent_len = 0u;
     wasmos_error_code_t rc;
@@ -175,6 +180,12 @@ static wasmos_error_code_t ns_resolve_parent(wfs_volume_t* vol, uint32_t cwd_obj
     status = wfs_ops_run(wfs_path_task, &g_ns_path);
     if (status != 0) {
         return (wasmos_error_code_t)status;
+    }
+    if (g_ns_path.link) {
+        g_ns_link.object_id = g_ns_path.object_id;
+        g_ns_link.consumed = g_ns_path.link_consumed;
+        g_ns_link.which = which;
+        return WASMOS_ERR_FS_IS_SYMLINK;
     }
     if (!g_ns_path.found) {
         return WASMOS_ERR_FS_NOT_FOUND;
@@ -503,9 +514,11 @@ static wasmos_error_code_t ns_dir_is_empty(wfs_volume_t* vol, const struct wfs_o
 
 /* ---- the operations ---------------------------------------------------- */
 
+/* `target`/`target_len` are a SYMLINK's content and unused for the other types. */
 static wasmos_error_code_t ns_create(wfs_volume_t* vol, uint32_t cwd_object, const char* path,
                                      uint32_t path_len, uint16_t type, uint32_t mode,
-                                     uint64_t now_ns, uint32_t* out_object_id) {
+                                     const char* target, uint32_t target_len, uint64_t now_ns,
+                                     uint32_t* out_object_id) {
     const char* name = 0;
     uint32_t name_len = 0u;
     uint32_t parent_id;
@@ -520,7 +533,7 @@ static wasmos_error_code_t ns_create(wfs_volume_t* vol, uint32_t cwd_object, con
     if (vol->super.read_only) {
         return WASMOS_ERR_FS_READ_ONLY;
     }
-    rc = ns_resolve_parent(vol, cwd_object, path, path_len, &name, &name_len);
+    rc = ns_resolve_parent(vol, cwd_object, path, path_len, 0u, &name, &name_len);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -604,15 +617,37 @@ static wasmos_error_code_t ns_create(wfs_volume_t* vol, uint32_t cwd_object, con
         }
     }
 
+    if (type == WFS_TYPE_SYMLINK) {
+        /* The target is the link's content (§20): inline in the record up to
+         * WFS_INLINE_DATA_MAX bytes, in extents past it, as any write lays it
+         * out. Written before the record names the object, like a directory's
+         * first block. */
+        int32_t status;
+
+        rc = ns_load_object(vol, new_id);
+        if (rc != WASMOS_ERR_NONE) {
+            return rc;
+        }
+        wfs_write_init(&g_ns_write,
+                       vol,
+                       new_id,
+                       &g_ns_obj.out,
+                       g_ns_obj.inline_data,
+                       0u,
+                       (const uint8_t*)target,
+                       target_len,
+                       now_ns);
+        status = wfs_ops_run(wfs_write_task, &g_ns_write);
+        if (status != 0) {
+            return (wasmos_error_code_t)status;
+        }
+        if (g_ns_write.done != target_len) {
+            return WASMOS_ERR_FS_NO_SPACE;
+        }
+    }
+
     /* The directory record LAST, so the object exists before anything names it. */
-    rc = ns_insert_entry(vol,
-                         parent_id,
-                         &parent,
-                         name,
-                         name_len,
-                         new_id,
-                         (uint8_t)(type == WFS_TYPE_DIR ? WFS_TYPE_DIR : WFS_TYPE_FILE),
-                         now_ns);
+    rc = ns_insert_entry(vol, parent_id, &parent, name, name_len, new_id, (uint8_t)type, now_ns);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -739,7 +774,7 @@ static wasmos_error_code_t ns_remove(wfs_volume_t* vol, uint32_t cwd_object, con
     if (vol->super.read_only) {
         return WASMOS_ERR_FS_READ_ONLY;
     }
-    rc = ns_resolve_parent(vol, cwd_object, path, path_len, &name, &name_len);
+    rc = ns_resolve_parent(vol, cwd_object, path, path_len, 0u, &name, &name_len);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -821,7 +856,7 @@ static wasmos_error_code_t ns_rename(wfs_volume_t* vol, uint32_t cwd_object, con
     if (vol->super.read_only) {
         return WASMOS_ERR_FS_READ_ONLY;
     }
-    rc = ns_resolve_parent(vol, cwd_object, from, from_len, &from_name, &from_name_len);
+    rc = ns_resolve_parent(vol, cwd_object, from, from_len, 0u, &from_name, &from_name_len);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -837,7 +872,7 @@ static wasmos_error_code_t ns_rename(wfs_volume_t* vol, uint32_t cwd_object, con
     }
     entry_type = g_ns_obj.out.type;
 
-    rc = ns_resolve_parent(vol, cwd_object, to, to_len, &to_name, &to_name_len);
+    rc = ns_resolve_parent(vol, cwd_object, to, to_len, 1u, &to_name, &to_name_len);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
@@ -926,13 +961,47 @@ static wasmos_error_code_t ns_end(wfs_volume_t* vol, wasmos_error_code_t rc) {
 wasmos_error_code_t wfs_ns_create(wfs_volume_t* vol, uint32_t cwd_object, const char* path,
                                   uint32_t path_len, uint16_t type, uint32_t mode, uint64_t now_ns,
                                   uint32_t* out_object_id) {
-    wasmos_error_code_t rc = ns_begin(vol);
+    wasmos_error_code_t rc;
 
+    if (type != WFS_TYPE_FILE && type != WFS_TYPE_DIR) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    rc = ns_begin(vol);
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
+    return ns_end(
+        vol, ns_create(vol, cwd_object, path, path_len, type, mode, 0, 0u, now_ns, out_object_id));
+}
+
+wasmos_error_code_t wfs_ns_symlink(wfs_volume_t* vol, uint32_t cwd_object, const char* path,
+                                   uint32_t path_len, const char* target, uint32_t target_len,
+                                   uint64_t now_ns, uint32_t* out_object_id) {
+    wasmos_error_code_t rc;
+
+    if (!target || target_len == 0u) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    rc = ns_begin(vol);
+    if (rc != WASMOS_ERR_NONE) {
+        return rc;
+    }
+    /* No permissions: a link's mode is 0777 and never consulted (doc 18). */
     return ns_end(vol,
-                  ns_create(vol, cwd_object, path, path_len, type, mode, now_ns, out_object_id));
+                  ns_create(vol,
+                            cwd_object,
+                            path,
+                            path_len,
+                            (uint16_t)WFS_TYPE_SYMLINK,
+                            0777u,
+                            target,
+                            target_len,
+                            now_ns,
+                            out_object_id));
+}
+
+const wfs_ns_link_t* wfs_ns_link(void) {
+    return &g_ns_link;
 }
 
 wasmos_error_code_t wfs_ns_unlink(wfs_volume_t* vol, uint32_t cwd_object, const char* path,

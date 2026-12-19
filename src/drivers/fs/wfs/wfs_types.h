@@ -267,8 +267,20 @@ typedef struct {
     wfs_object_ctx_t object;
     wfs_dir_ctx_t dir;
 
+    /* Whether a FINAL component that is a symbolic link stops the walk as
+     * `link` (1, the default wfs_path_init_from sets) or is the answer itself
+     * (0: lstat, O_NOFOLLOW). A link in any other component always stops it. */
+    uint8_t follow_final;
+
     /* The object the path named, once the walk completes. */
     uint8_t found;
+
+    /* The walk met a symbolic link it does not follow (docs/architecture/
+     * 18-filesystem-stack.md, "Symbolic Links"): `object_id` and `object` are
+     * the link's, and `link_consumed` is the bytes of the path up to and
+     * including its name. `found` is 0. */
+    uint8_t link;
+    uint32_t link_consumed;
 } wfs_path_ctx_t;
 
 /* Reading bytes out of an object.

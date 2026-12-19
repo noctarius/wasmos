@@ -775,8 +775,107 @@ static void test_a_tree_too_big_for_the_volume_is_refused(void) {
 
 /* ---- runner -------------------------------------------------------------- */
 
+/* A link entry becomes a WFS_TYPE_SYMLINK record and directory record whose
+ * content is the target (§20): inline when it fits the record, in a block when
+ * it does not. */
+static int link_read(void* ctx, uint64_t offset, void* dst, uint32_t len) {
+    const char* target = (const char*)ctx;
+    uint64_t have = strlen(target);
+    uint32_t i;
+
+    for (i = 0; i < len; ++i) {
+        ((uint8_t*)dst)[i] = offset + i < have ? (uint8_t)target[offset + i] : 0u;
+    }
+    return 0;
+}
+
+static void test_links_are_recorded_as_links(void) {
+    static char far[200];
+    wfs_mkfs_params_t params;
+    wfs_mkfs_sink_t sink;
+    wfs_mkfs_entry_t e[2];
+    wfs_mkfs_node_t plan[3];
+    wfs_mount_ctx_t mount;
+    wasmos_wasm_coroutine_t task;
+    wfs_object_ctx_t root;
+    wfs_object_ctx_t o;
+    wfs_dir_ctx_t d;
+    uint32_t i;
+
+    for (i = 0; i + 1u < sizeof(far); ++i) {
+        far[i] = (char)('a' + (i % 26u));
+    }
+    far[sizeof(far) - 1u] = '\0';
+    memset(e, 0, sizeof(e));
+    e[0].name = "near";
+    e[0].name_len = 4u;
+    e[0].parent = WFS_MKFS_ROOT;
+    e[0].is_link = 1u;
+    e[0].mode = 0777u;
+    e[0].size = 6u;
+    e[0].read = link_read;
+    e[0].read_ctx = (void*)"README";
+    e[1] = e[0];
+    e[1].name = "far";
+    e[1].name_len = 3u;
+    e[1].size = sizeof(far) - 1u;
+    e[1].read_ctx = far;
+
+    if (wfs_stub_build_volume(VOL_16M, 4096u, k_uuid, NOW_NS, &g_layout) != 0) {
+        expect(0, "build");
+        return;
+    }
+    memset(&params, 0, sizeof(params));
+    params.size_bytes = VOL_16M;
+    params.block_size = 4096u;
+    params.now_ns = NOW_NS;
+    memcpy(params.uuid, k_uuid, WFS_UUID_LEN);
+    sink.ctx = NULL;
+    sink.write_block = wfs_stub_sink_write;
+    expect_rc(wfs_mkfs_format_tree(&params, e, 2u, plan, &sink, &g_layout),
+              WASMOS_ERR_NONE,
+              "a tree of two links formats");
+    memset(&mount, 0, sizeof(mount));
+    memset(&g_vol, 0, sizeof(g_vol));
+    mount.vol = &g_vol;
+    expect(wfs_stub_run_task(&task, wfs_mount_task, &mount) == 0 && g_vol.mounted, "and mounts");
+
+    expect(read_object(&root, WFS_OBJECT_ROOT) == 0, "the root reads");
+    expect(lookup(&d, &root.out, "near") == 0 && d.found, "the short link is listed");
+    expect(d.type == WFS_TYPE_SYMLINK, "with a link's directory record");
+    expect(read_object(&o, d.object_id) == 0, "its record reads");
+    expect(o.out.type == WFS_TYPE_SYMLINK, "as a link");
+    expect((o.out.flags & WFS_OBJ_INLINE_DATA) != 0u && o.out.size == 6u,
+           "inline, sized as the target");
+    expect(memcmp(o.inline_data, "README", 6u) == 0, "holding the target verbatim");
+
+    expect(lookup(&d, &root.out, "far") == 0 && d.found, "the long link is listed");
+    expect(d.type == WFS_TYPE_SYMLINK, "as a link too");
+    expect(read_object(&o, d.object_id) == 0, "its record reads");
+    expect((o.out.flags & WFS_OBJ_INLINE_DATA) == 0u, "past the inline limit");
+    expect(o.out.size == sizeof(far) - 1u && plan[1].block_count == 1u, "in one block");
+    expect(memcmp(wfs_stub_image + (size_t)plan[1].first_block * wfs_stub_block_size,
+                  far,
+                  sizeof(far) - 1u) == 0,
+           "which holds the target");
+
+    /* A link is not a directory and is never empty. */
+    e[0].size = 0u;
+    expect_rc(wfs_mkfs_format_tree(&params, e, 2u, plan, &sink, &g_layout),
+              WASMOS_ERR_FS_BAD_ARGS,
+              "an empty target is refused");
+    e[0].size = 6u;
+    e[0].is_dir = 1u;
+    expect_rc(wfs_mkfs_format_tree(&params, e, 2u, plan, &sink, &g_layout),
+              WASMOS_ERR_FS_BAD_ARGS,
+              "and so is a link that is a directory");
+
+    wfs_stub_teardown();
+}
+
 static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_a_populated_volume_mounts),
+    WASMOS_TEST_CASE(test_links_are_recorded_as_links),
     WASMOS_TEST_CASE(test_every_top_level_name_resolves),
     WASMOS_TEST_CASE(test_a_nested_path_resolves_component_by_component),
     WASMOS_TEST_CASE(test_dotdot_names_the_parent),

@@ -62,6 +62,15 @@ static uint32_t dir_blocks_for(const wfs_mkfs_entry_t* entries, uint32_t count, 
 
 /* A leaf name, not a path. "." and ".." are the two records every directory
  * already carries, so an entry may not claim either. */
+/* The object type an entry is recorded as, in its record and its directory
+ * record alike. */
+static uint8_t entry_type(const wfs_mkfs_entry_t* e) {
+    if (e->is_dir) {
+        return (uint8_t)WFS_TYPE_DIR;
+    }
+    return (uint8_t)(e->is_link ? WFS_TYPE_SYMLINK : WFS_TYPE_FILE);
+}
+
 static wasmos_error_code_t check_name(const wfs_mkfs_entry_t* e) {
     uint32_t i;
 
@@ -414,7 +423,7 @@ static void build_dir_block(uint8_t* d, const wfs_mkfs_params_t* params,
                              plan[i].object_id,
                              entries[i].name,
                              entries[i].name_len,
-                             (uint8_t)(entries[i].is_dir ? WFS_TYPE_DIR : WFS_TYPE_FILE));
+                             entry_type(&entries[i]));
         }
         off += need;
     }
@@ -455,6 +464,11 @@ wasmos_error_code_t wfs_mkfs_plan_tree(const wfs_mkfs_params_t* params,
         rc = check_name(&entries[i]);
         if (rc != WASMOS_ERR_NONE) {
             return rc;
+        }
+        /* A link is neither a directory nor empty: a target of no bytes names
+         * nothing to follow. */
+        if (entries[i].is_link && (entries[i].is_dir || entries[i].size == 0u)) {
+            return WASMOS_ERR_FS_BAD_ARGS;
         }
         /* A parent must be a directory declared EARLIER, which is what makes one
          * pass enough and what rules out a cycle. */
@@ -664,7 +678,7 @@ wasmos_error_code_t wfs_mkfs_block_at(const wfs_mkfs_params_t* params,
                              plan[root_slot].block_count);
             } else if (id >= WFS_OBJECT_FIRST && id < WFS_OBJECT_FIRST + count) {
                 uint32_t k = id - WFS_OBJECT_FIRST;
-                uint16_t type = (uint16_t)(entries[k].is_dir ? WFS_TYPE_DIR : WFS_TYPE_FILE);
+                uint16_t type = (uint16_t)entry_type(&entries[k]);
                 uint16_t flags = (uint16_t)(plan[k].inline_data ? WFS_OBJ_INLINE_DATA : 0u);
                 /* A directory is linked by its parent's record and by its own
                  * ".", plus one per child's "..". A file has one name. */

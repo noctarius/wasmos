@@ -21,15 +21,28 @@ static void* g_user;
 static wasmos_sys_svc_watch_t g_watch;
 static int g_started;
 
-static int32_t g_registry = -1; /* the bound endpoint, -1 before */
+static int32_t g_registry = -1; /* the bound endpoint, -1 before and once gone */
 static int32_t g_buffer = -1;   /* lent to g_registry */
 static int g_listing;           /* a LIST is in flight */
 static int g_list_again;        /* list again once the one in flight is done */
+/* The intents in flight to g_registry, 0 for none: cancelled when it ends or
+ * its name is bound anew, so no slot of the loop is held by a dead peer and no
+ * answer of the instance before is read into this one's state. */
+static int32_t g_list_id;
+static int32_t g_watch_id;
+/* Set when following the registry (the buffer, its loan and the WATCH) or a
+ * listing failed: appreg_client_tick tries again once RETRY_TICKS have passed
+ * since g_failed_at, as no CHANGED may ever come to start it. */
+static int g_follow_failed;
+static int g_list_failed;
+static int32_t g_failed_at;
+#define RETRY_TICKS (2 * WASMOS_SCHED_TICK_HZ)
 static uint32_t g_cursor;
 static uint32_t g_generation; /* of the parts read so far; 0 before the first */
 static app_catalog_t g_reading;
 
 static void list_send(void);
+static void opener_drop(void);
 
 static void reading_reset(void) {
     app_catalog_clear(&g_reading);
@@ -40,6 +53,7 @@ static void reading_reset(void) {
 /* The listing in flight ended: start the next one when one is wanted. */
 static void list_over(void) {
     g_listing = 0;
+    g_list_id = 0;
     reading_reset();
     if (g_list_again) {
         g_list_again = 0;
@@ -47,13 +61,21 @@ static void list_over(void) {
     }
 }
 
+static void list_failed(void) {
+    g_list_failed = 1;
+    g_failed_at = wasmos_sched_ticks();
+}
+
 static void on_list(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    g_list_id = 0;
     if (msg->type != APPREG_IPC_RESP) {
         /* NOT_READY before the registry's first pass, which announces itself
-         * with a CHANGED; any other failure waits for the next one too. */
-        if (msg->arg0 != WASMOS_ERR_APPREG_NOT_READY)
+         * with a CHANGED; any other failure is tried again on the timer. */
+        if (msg->arg0 != WASMOS_ERR_APPREG_NOT_READY) {
             printf("[workbench] registry listing failed: %d\n", (int)msg->arg0);
+            list_failed();
+        }
         list_over();
         return;
     }
@@ -86,6 +108,7 @@ static void on_list(void* user, const wasmos_ipc_message_t* msg) {
     free(data);
     if (rc != WASMOS_ERR_NONE) {
         printf("[workbench] registry listing unreadable: %d\n", (int)rc);
+        list_failed();
         list_over();
         return;
     }
@@ -125,11 +148,13 @@ static void list_send(void) {
                                0,
                                on_list,
                                NULL,
-                               NULL) != 0) {
+                               &g_list_id) != 0) {
+        list_failed();
         list_over();
         return;
     }
     g_listing = 1;
+    g_list_failed = 0;
 }
 
 /* List from the start, now or once the listing in flight is done. */
@@ -150,33 +175,48 @@ static void on_changed(void* user, const wasmos_ipc_message_t* msg) {
 
 static void on_watching(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    g_watch_id = 0;
     if (msg->type != APPREG_IPC_RESP) {
         printf("[workbench] registry watch failed: %d\n", (int)msg->arg0);
+        g_follow_failed = 1;
+        g_failed_at = wasmos_sched_ticks();
         return;
     }
     if (msg->arg1 != 0)
         list_start(); /* else the first pass's CHANGED starts it */
 }
 
-/* The registry's name was bound to `endpoint`: lend it a buffer, watch it,
- * and list. A listing in flight to the endpoint before is dropped with its
- * buffer, which releasing revokes. */
-static void on_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
-    (void)user;
-    (void)watch;
+/* Forget everything held for the registry bound before: cancel the intents in
+ * flight to it, release the buffers lent to it (which revokes the loans) and
+ * end an opener question with WASMOS_PEER_GONE. */
+static void drop_registry(void) {
+    if (g_list_id != 0)
+        wasmos_sys_intent_cancel(g_loop, g_list_id);
+    if (g_watch_id != 0)
+        wasmos_sys_intent_cancel(g_loop, g_watch_id);
+    g_list_id = 0;
+    g_watch_id = 0;
     if (g_buffer >= 0)
         (void)wasmos_xfer_buffer_release(g_buffer);
     g_buffer = -1;
     g_listing = 0;
     g_list_again = 0;
+    g_list_failed = 0;
+    g_follow_failed = 0;
     reading_reset();
-    g_registry = endpoint;
+    opener_drop();
+    g_registry = -1;
+}
+
+/* Lend g_registry a buffer and WATCH it; the WATCH's answer starts the first
+ * listing. A failure is tried again on the timer. */
+static void follow(void) {
     g_buffer = wasmos_xfer_buffer_acquire((int32_t)CLIENT_BUFFER);
     if (g_buffer < 0 ||
         wasmos_xfer_buffer_borrow(
-            endpoint, g_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0 ||
+            g_registry, g_buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0 ||
         wasmos_sys_intent_send(g_loop,
-                               endpoint,
+                               g_registry,
                                g_reply_endpoint,
                                APPREG_IPC_WATCH_REQ,
                                0,
@@ -185,11 +225,50 @@ static void on_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint
                                0,
                                on_watching,
                                NULL,
-                               NULL) != 0) {
+                               &g_watch_id) != 0) {
         printf("[workbench] cannot follow the registry\n");
         if (g_buffer >= 0)
             (void)wasmos_xfer_buffer_release(g_buffer);
         g_buffer = -1;
+        g_watch_id = 0;
+        g_follow_failed = 1;
+        g_failed_at = wasmos_sched_ticks();
+        return;
+    }
+    g_follow_failed = 0;
+}
+
+/* The registry's name was bound to `endpoint`: forget the instance before,
+ * hear of this one's end (appreg_client_hangup), and follow it. */
+static void on_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint) {
+    (void)user;
+    (void)watch;
+    drop_registry();
+    g_registry = endpoint;
+    (void)wasmos_ipc_peer_await(g_reply_endpoint, endpoint);
+    follow();
+}
+
+int appreg_client_hangup(int32_t endpoint) {
+    if (g_registry < 0 || endpoint != g_registry)
+        return 0;
+    drop_registry();
+    /* Endpoint ids are reused: a restarted registry may come back on this one. */
+    wasmos_sys_svc_watch_forget(&g_watch);
+    return 1;
+}
+
+void appreg_client_tick(int32_t now) {
+    if (g_registry < 0 || (!g_follow_failed && !g_list_failed) || now - g_failed_at < RETRY_TICKS)
+        return;
+    if (g_follow_failed) {
+        if (g_buffer >= 0)
+            (void)wasmos_xfer_buffer_release(g_buffer);
+        g_buffer = -1;
+        follow();
+    } else {
+        g_list_failed = 0;
+        list_start();
     }
 }
 
@@ -216,6 +295,7 @@ int32_t appreg_client_start(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_
 /* The opener question in flight: its buffer and whom to tell. */
 #define OPENER_RESULT_CAP 4096u
 static int32_t g_opener_buffer = -1;
+static int32_t g_opener_id; /* the OPENERS intent, 0 for none */
 static appreg_client_opener_fn g_opener_done;
 static void* g_opener_user;
 
@@ -224,12 +304,24 @@ static void opener_end(int32_t status, const char* app) {
     void* user = g_opener_user;
     (void)wasmos_xfer_buffer_release(g_opener_buffer);
     g_opener_buffer = -1;
+    g_opener_id = 0;
     g_opener_done = NULL;
     done(user, status, app);
 }
 
+/* The registry ended or was bound anew: an opener question in flight is
+ * answered by nobody now. */
+static void opener_drop(void) {
+    if (g_opener_buffer < 0)
+        return;
+    if (g_opener_id != 0)
+        wasmos_sys_intent_cancel(g_loop, g_opener_id);
+    opener_end(WASMOS_PEER_GONE, NULL);
+}
+
 static void on_opener(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    g_opener_id = 0;
     if (msg->type != APPREG_IPC_RESP) {
         opener_end(msg->arg0 < 0 ? msg->arg0 : WASMOS_PEER_GONE, NULL);
         return;
@@ -295,7 +387,7 @@ int32_t appreg_client_first_opener(const char* name, appreg_client_opener_fn don
                                0,
                                on_opener,
                                NULL,
-                               NULL) != 0) {
+                               &g_opener_id) != 0) {
         (void)wasmos_xfer_buffer_release(g_opener_buffer);
         g_opener_buffer = -1;
         return WASMOS_PEER_GONE;

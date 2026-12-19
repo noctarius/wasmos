@@ -978,7 +978,8 @@ typedef struct launch {
     char name[64];
     uint32_t cap_mask; /* 1 << WASMOS_CAP_*, meaningful iff caps_known */
     int caps_known;
-    uint8_t trust; /* APP_TRUST_* as the app registry lists it, iff trust_known */
+    uint8_t trust;       /* APP_TRUST_* as the app registry lists it, iff trust_known */
+    uint8_t trust_flags; /* WASMOS_APPREG_ENTRY_*, iff trust_known */
     int trust_known;
     int32_t requester;         /* the endpoint that asked, -1 for the user's click */
     int32_t requester_context; /* its owner when asked, 0 for the user's click */
@@ -1170,7 +1171,10 @@ static const char* trust_text(const launch_t* l) {
     case APP_TRUST_ALLOWED:
         return " (unverified publisher)";
     case APP_TRUST_INVALID:
-        return " (altered: the system will refuse it)";
+        /* UNCHECKED: the registry could not read it, which is not altered. */
+        return (l->trust_flags & WASMOS_APPREG_ENTRY_UNCHECKED)
+                   ? " (unverified publisher)"
+                   : " (altered: the system will refuse it)";
     default:
         return "";
     }
@@ -1289,6 +1293,7 @@ static int32_t launch_entry(const app_entry_t* e, int32_t requester,
     l->cap_mask = e->cap_mask;
     l->caps_known = e->caps_known;
     l->trust = e->trust;
+    l->trust_flags = e->trust_flags;
     l->trust_known = e->trust_known;
     launch_decide(l);
     return WASMOS_ERR_NONE;
@@ -1323,6 +1328,7 @@ static int32_t launch_path(const char* path, const char* args, uint32_t args_len
     for (uint32_t i = 0; i < known->count; ++i)
         if (known->items[i].trust_known && strcmp(known->items[i].path, path) == 0) {
             l->trust = known->items[i].trust;
+            l->trust_flags = known->items[i].trust_flags;
             l->trust_known = 1;
             break;
         }
@@ -1361,7 +1367,7 @@ static void desktop_on_opener(void* user, int32_t status, const char* app) {
 }
 
 static void desktop_open_document(const char* path) {
-    if (g_registry_listing) {
+    if (appreg_client_endpoint() >= 0) {
         /* The registry's listing carries no document types: ask it. */
         const size_t n = strlen(path) + 1u;
         char* copy = (char*)malloc(n);
@@ -1669,7 +1675,8 @@ static void on_scan_done(void* user, app_scan_result_t* result, int32_t status) 
     applications_apply();
 }
 
-/* A listing of the app registry arrived: from now on it is the catalog. */
+/* A listing of the app registry arrived: while the registry runs it is the
+ * catalog. */
 static void on_registry_listing(void* user, app_catalog_t* catalog, uint32_t generation) {
     (void)user;
     printf("[workbench] applications: %d (registry generation %u)\n",
@@ -1858,6 +1865,17 @@ static void on_svc_launch(void* user, const wasmos_ipc_message_t* msg) {
 /* A child the workbench started became ready or ended: nothing to do -- the
  * process manager reaps it -- but the events are claimed here rather than left
  * for the default handler. */
+/* A peer the service loop awaits ended. When it is the app registry, the menu
+ * goes back to the scan of the search path until a registry is bound again. */
+static void on_svc_hangup(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    if (!appreg_client_hangup(msg->arg0))
+        return;
+    printf("[workbench] the app registry ended\n");
+    g_registry_listing = 0; /* its catalog serves until the scan replaces it */
+    g_apps_rescan = 1;
+}
+
 static void on_child_event(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     (void)msg;
@@ -1891,7 +1909,8 @@ static void svc_start(int32_t proc_endpoint, int32_t sel) {
         wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LAUNCH_REQ, on_svc_launch, NULL) !=
             0 ||
         wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_READY, on_child_event, NULL) != 0 ||
-        wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_EXITED, on_child_event, NULL) != 0)
+        wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_EXITED, on_child_event, NULL) != 0 ||
+        wasmos_sys_event_register(&g_svc_loop, WASMOS_IPC_HANGUP, on_svc_hangup, NULL) != 0)
         return;
     /* The app registry's listing replaces the scan of the search path once it
      * comes; without a registry the scan goes on. */
@@ -1999,6 +2018,7 @@ static void applications_tick(void) {
     g_applications_was_open = open;
     applications_apply();
     const int32_t now = wasmos_sched_ticks();
+    appreg_client_tick(now);
     app_scan_tick(g_scan, now, SCAN_STALL_TICKS);
     pkg_probe_tick(now, SCAN_STALL_TICKS);
     /* Until a scan has succeeded, LIST and LAUNCH answer NOT_READY: try again

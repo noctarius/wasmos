@@ -47,6 +47,18 @@ int32_t appreg_client_start(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_
 typedef void (*appreg_client_opener_fn)(void* user, int32_t status, const char* app_path);
 int32_t appreg_client_first_opener(const char* name, appreg_client_opener_fn done, void* user);
 
+/* A WASMOS_IPC_HANGUP for `endpoint` arrived on the loop (the client awaits
+ * the registry's end): when it is the registry, everything held for it is
+ * dropped -- the intents in flight, the lent buffers, an opener question
+ * (answered WASMOS_PEER_GONE) -- and its next binding is followed even on the
+ * same endpoint id. Returns 1 when it was the registry, else 0. */
+int appreg_client_hangup(int32_t endpoint);
+
+/* Called at least every few hundred milliseconds with wasmos_sched_ticks():
+ * following the registry, or a listing, that failed is tried again two
+ * seconds later. */
+void appreg_client_tick(int32_t now);
+
 /* The registry's endpoint while one is bound, else -1. */
 int32_t appreg_client_endpoint(void);
 

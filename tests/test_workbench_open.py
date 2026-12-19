@@ -37,6 +37,7 @@ SCANNED = re.compile(rb"\[workbench\] applications: \d+ \(registry generation \d
 @requires_package(
     "system/services/workbench.wap",
     "system/services/appreg.wap",
+    "system/utils/svc.wap",
     "apps/open_probe.wap",
     "apps/launch_probe.wap",
 )
@@ -91,6 +92,26 @@ class WorkbenchOpenTest(unittest.TestCase):
         )
         self.expect(start, b"[test] open_probe openers=0", "a .zqx file has an opener")
         self.expect(start, b"[test] open_probe status=none", "something was started")
+
+    def test_z_the_workbench_follows_a_restarted_registry(self):
+        """The workbench hears of the registry's end, and follows the instance
+        its supervisor starts next: a new listing comes, which takes a new WATCH
+        and a buffer lent to the new instance, even when it is bound to the
+        endpoint id of the one before."""
+        start = self.session.send_command("svc kill appreg", timeout_s=20)
+        self.expect(
+            start, b"[workbench] the app registry ended", "the end went unheard"
+        )
+        relisted = re.compile(
+            rb"\[workbench\] applications: \d+ \(registry generation \d+\)"
+        )
+        self.expect(start, relisted, "no listing of the restarted registry")
+        # A document still opens in its app through the restarted registry.
+        start = self.session.send_command(
+            "spawn /boot/apps/open_probe openers /user/notes.lpd"
+        )
+        self.expect(start, b"[test] open_probe openers=1", "not exactly one opener")
+        self.expect(start, b"[test] open_probe pid=", "the opener was not started")
 
 
 if __name__ == "__main__":

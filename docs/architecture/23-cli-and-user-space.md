@@ -484,7 +484,10 @@ process manager about it, and holds the result to the naming rule against the
 current listing; the answer is one `wasmos_appreg_entry_t` record (category
 and arguments empty; the file name without `.wap` for a package without a
 `display_name`). Describes run one at a time, in the order they arrived, and
-wait for the first listing. Nothing is cached: every describe reads and
+wait for the first listing; a sender has one describe queued at most, and a
+second fails `appreg.BUSY`. A display_name is bounded only by the asset table,
+so a client sizes its answer room for the names it takes and treats an error
+answer (`NO_ROOM` included) as unverified. Nothing is cached: every describe reads and
 verifies the package again. A cache needs a key that follows a package's
 bytes rather than its path -- the signature and the allowlist cover the
 digest, so a moved package keeps its trust while one overwritten in place
@@ -537,7 +540,9 @@ the workbench to start; it has the registry DESCRIBE each package row of the
 folder it shows, one at a time, and marks one no trusted key verified with the
 padlock and the Kind "Application (unverified)" (the crossed-out padlock and
 "Application (altered)" for a package whose signature does not match its
-bytes), under the name and with the icon the naming rule leaves it.
+bytes), under the name and with the icon the naming rule leaves it. A row
+the registry answers with an error is unverified, under its file name and
+with its kind's icon.
 
 ### Keyboard Input and VT Integration
 

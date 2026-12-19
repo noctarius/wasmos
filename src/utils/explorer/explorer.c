@@ -18,7 +18,8 @@
  * (unverified)", one whose signature does not match its bytes the
  * crossed-out padlock and "Application (altered)"; one the naming rule
  * renamed shows under the registry's name, and one whose icon it withholds
- * shows its kind's icon. Activating (double-clicking) a folder opens
+ * shows its kind's icon. An error answer fails closed: the row is unverified,
+ * under its file name and with its kind's icon. Activating (double-clicking) a folder opens
  * it, activating a `.wap` package hands it to the workbench to start (which
  * asks the user first when the package declares more than any app gets:
  * explorer itself holds no authority to give, #557), activating any other
@@ -350,9 +351,13 @@ static char g_describe_path[EXPLORER_PATH_MAX];
 static void explorer_describe_next(void);
 /* -vv has reported that every package of the folder has been described. */
 static int32_t g_describe_reported = 0;
-/* The room a DESCRIBE's answer takes: one record, its strings and an icon. */
+/* The room a DESCRIBE's answer takes: one record, its path, a name of up to
+ * EXPLORER_DESCRIBE_NAME_ROOM bytes and an icon. A longer name is answered
+ * NO_ROOM, which shows the package as unverified. */
+#define EXPLORER_DESCRIBE_NAME_ROOM 4096u
 #define EXPLORER_DESCRIBE_ROOM                                                                     \
-    ((uint32_t)sizeof(wasmos_appreg_entry_t) + 2u * EXPLORER_PATH_MAX + WASMOS_APPREG_ICON_MAX)
+    ((uint32_t)sizeof(wasmos_appreg_entry_t) + EXPLORER_PATH_MAX + EXPLORER_DESCRIBE_NAME_ROOM +   \
+     WASMOS_APPREG_ICON_MAX)
 /* The registry's OPENERS in flight, 0 for none: which app opens the document
  * at g_open_path. Its buffer belongs to the request and is released with the
  * answer. */
@@ -701,8 +706,7 @@ static const char* explorer_shown_name(const explorer_entry_t* e) {
 /* The icon entry `e` shows: its package's own unless the registry withholds
  * it, else its kind's. */
 static uint32_t explorer_shown_icon(const explorer_entry_t* e, uint32_t kind_icon) {
-    if (e->trust_known &&
-        (e->trust_flags & (WASMOS_APPREG_ENTRY_ICON_WITHHELD | WASMOS_APPREG_ENTRY_ICON_TOO_LARGE)))
+    if (e->trust_known && (e->trust_flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD))
         return kind_icon;
     return e->icon != UI_ICON_NONE ? e->icon : kind_icon;
 }
@@ -1699,52 +1703,77 @@ static void explorer_appreg_gone(void) {
 }
 
 /* The registry's DESCRIBE answer for g_describe_path: record it in the row of
- * that package when the folder still shows it, and ask about the next. */
+ * that package when the folder still shows it, and ask about the next. An
+ * answer that is an error or cannot be read fails closed: the row is
+ * unverified, under its file name and with its kind's icon, since a package
+ * can make its answer too large to hold (a long display_name). A row whose
+ * request the registry never answered (it ended) is asked again of the
+ * registry's next instance. */
 static void explorer_on_described(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     g_describe_inflight_id = 0;
+    const int32_t at = (int32_t)(sizeof(wasmos_appreg_request_t) + EXPLORER_PATH_MAX);
     wasmos_appreg_entry_t h;
-    char name[EXPLORER_PATH_MAX];
+    char* name = NULL;
     int ok = msg->type == APPREG_IPC_RESP && msg->arg1 == 1 && msg->arg2 >= (int32_t)sizeof(h) &&
-             wasmos_xfer_buffer_read(
-                 g_describe_buffer,
-                 &h,
-                 (int32_t)sizeof(h),
-                 (int32_t)(sizeof(wasmos_appreg_request_t) + EXPLORER_PATH_MAX)) == 0 &&
-             h.bytes <= (uint32_t)msg->arg2 && h.name_len > 0 && h.name_len < sizeof(name) &&
-             h.bytes >= sizeof(h) + (uint32_t)h.name_len &&
-             wasmos_xfer_buffer_read(
-                 g_describe_buffer,
-                 name,
-                 h.name_len,
-                 (int32_t)(sizeof(wasmos_appreg_request_t) + EXPLORER_PATH_MAX + sizeof(h))) == 0;
+             msg->arg2 <= (int32_t)EXPLORER_DESCRIBE_ROOM &&
+             wasmos_xfer_buffer_read(g_describe_buffer, &h, (int32_t)sizeof(h), at) == 0 &&
+             h.bytes <= (uint32_t)msg->arg2 && h.name_len > 0 &&
+             h.bytes >= sizeof(h) + (uint32_t)h.name_len;
+    if (ok) {
+        name = (char*)malloc((size_t)h.name_len + 1u);
+        ok =
+            name && wasmos_xfer_buffer_read(
+                        g_describe_buffer, name, (int32_t)h.name_len, at + (int32_t)sizeof(h)) == 0;
+    }
     (void)wasmos_xfer_buffer_release(g_describe_buffer);
     g_describe_buffer = -1;
-    if (ok)
-        name[h.name_len] = '\0';
-    for (int32_t i = 0; ok && i < g_entries.count; ++i) {
+    const int answered = msg->type == APPREG_IPC_RESP || msg->type == APPREG_IPC_ERROR;
+    for (int32_t i = 0; i < g_entries.count; ++i) {
         explorer_entry_t* e = &g_entries.items[i];
         char file[EXPLORER_PATH_MAX];
         if (!e->trust_asked || e->trust_known ||
             explorer_path_join(file, sizeof(file), g_current_path, e->name) != 0 ||
             strcmp(file, g_describe_path) != 0)
             continue;
-        e->trust_known = 1;
-        e->trust = h.trust;
-        e->trust_flags = h.flags;
+        if (!answered) {
+            e->trust_asked = 0;
+            break;
+        }
         free(e->trust_name);
-        e->trust_name = strdup(name);
+        e->trust_name = NULL;
+        e->trust_known = 1;
+        if (ok) {
+            name[h.name_len] = '\0';
+            e->trust = h.trust;
+            e->trust_flags = h.flags;
+            e->trust_name = name;
+            name = NULL;
+        } else {
+            e->trust = APP_TRUST_INVALID;
+            e->trust_flags = WASMOS_APPREG_ENTRY_UNCHECKED | WASMOS_APPREG_ENTRY_RENAMED |
+                             WASMOS_APPREG_ENTRY_ICON_WITHHELD;
+            size_t n = strlen(e->name);
+            if (explorer_ends_with_nocase(e->name, ".wap"))
+                n -= 4u;
+            e->trust_name = (char*)malloc(n + 1u);
+            if (e->trust_name) {
+                memcpy(e->trust_name, e->name, n);
+                e->trust_name[n] = '\0';
+            }
+        }
         explorer_row_update(i);
         /* Only the marked rows: a folder of packages would flood the console. */
         if (g_verbose >= 2 && explorer_badge(e) != UI_BADGE_NONE)
             printf("explorer: trust %s: %s%s%s%s\n",
                    file,
-                   wasmos_app_trust_name(h.trust),
-                   (h.flags & WASMOS_APPREG_ENTRY_RENAMED) ? " renamed" : "",
-                   (h.flags & WASMOS_APPREG_ENTRY_UNCHECKED) ? " unchecked" : "",
-                   (h.flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) ? " withheld" : "");
+                   wasmos_app_trust_name(e->trust),
+                   (e->trust_flags & WASMOS_APPREG_ENTRY_RENAMED) ? " renamed" : "",
+                   (e->trust_flags & WASMOS_APPREG_ENTRY_UNCHECKED) ? " unchecked" : "",
+                   (e->trust_flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) ? " withheld" : "");
         break;
     }
+    free(name);
     explorer_describe_next();
 }
 

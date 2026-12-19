@@ -257,5 +257,58 @@ class ExplorerTest(unittest.TestCase):
         )
 
 
+@requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
+class ExplorerTrustTest(unittest.TestCase):
+    """explorer marks a package the app registry cannot describe. A boot of
+    its own: every ExplorerTest window stays open, and a boot holds only so
+    many WARP linear-memory slots."""
+
+    session: QemuSession
+
+    @classmethod
+    def setUpClass(cls):
+        cfg = default_config()
+        cfg.nographic = False
+        cfg.display = "none"
+        cls.session = QemuSession(cfg, timeout_s=240, echo=True)
+        cls.session.start()
+        cls.session.require_prompt(timeout_s=200)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    @requires_package("system/services/appreg.wap", "system/utils/ln.wap")
+    def test_a_package_the_registry_cannot_describe_is_unverified(self):
+        """A `.wap` row whose DESCRIBE the registry answers with an error --
+        here NOT_A_PACKAGE, for a link to a text file -- shows as unverified,
+        under its file name and with its kind's icon: a package can make its
+        answer fail (a display_name too long for the answer's room), so an
+        error never leaves a row looking verified."""
+        for line in (
+            "mkdir -p /tmp/failclosed",
+            "ln -s /boot/system/sysinit.rc /tmp/failclosed/bogus.wap",
+        ):
+            at = self.session.send_command(line)
+            self.assertTrue(
+                self.session.expect_from(at, b"wamos> ", timeout_s=30),
+                f"{line} never ended\n--- tail ---\n{self.session.tail()}\n",
+            )
+        start = self.session.send_command("spawn explorer -vv /tmp/failclosed")
+        line = b"explorer: trust /tmp/failclosed/bogus.wap: invalid renamed unchecked withheld\r"
+        self.assertTrue(
+            self.session.expect_from(start, line, timeout_s=60),
+            f"{line!r} never came\n--- tail ---\n{self.session.tail()}\n",
+        )
+        self.assertTrue(
+            self.session.expect_from(
+                start, b"explorer: /tmp/failclosed: packages described", timeout_s=30
+            ),
+            f"--- tail ---\n{self.session.tail()}\n",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

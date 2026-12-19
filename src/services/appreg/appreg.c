@@ -750,9 +750,9 @@ static void on_openers(void* user, const wasmos_ipc_message_t* msg) {
     free(openers.items);
 }
 
-/* The describe at the head of the queue ended: answer it and start the next. */
-static void on_described(void* user, int32_t status, app_entry_t* e) {
-    (void)user;
+/* Answer the describe at the head of the queue and drop it: with the record of
+ * `e` when `status` is WASMOS_ERR_NONE, else with `status`. */
+static void describe_answer(int32_t status, app_entry_t* e) {
     appreg_describe_req_t q = g_describes[0];
     memmove(g_describes, g_describes + 1, (size_t)(g_describe_count - 1) * sizeof(*g_describes));
     g_describe_count--;
@@ -778,6 +778,12 @@ static void on_described(void* user, int32_t status, app_entry_t* e) {
     else
         reply(q.source, q.request_id, APPREG_IPC_ERROR, status, 0, 0);
     free(q.path);
+}
+
+/* The describe at the head of the queue ended: answer it and start the next. */
+static void on_described(void* user, int32_t status, app_entry_t* e) {
+    (void)user;
+    describe_answer(status, e);
     describe_next();
 }
 
@@ -797,8 +803,7 @@ static void describe_next(void) {
                                                           NULL);
         if (rc == WASMOS_ERR_NONE)
             break;
-        on_described(NULL, rc, NULL); /* answers the head and loops on */
-        return;
+        describe_answer(rc, NULL);
     }
     poll_update();
 }
@@ -824,6 +829,11 @@ static void on_describe(void* user, const wasmos_ipc_message_t* msg) {
     if (rc == WASMOS_ERR_NONE &&
         (strlen(path) != d.name_len || path[0] != '/' || path[d.name_len - 1] == '/'))
         rc = WASMOS_ERR_APPREG_BAD_REQUEST; /* not an absolute path to a file */
+    /* One describe per sender at a time: a client cannot hold the queue, and
+     * every describe reads a whole asset table. */
+    for (uint32_t i = 0; rc == WASMOS_ERR_NONE && i < g_describe_count; ++i)
+        if (g_describes[i].source == msg->source)
+            rc = WASMOS_ERR_APPREG_BUSY;
     if (rc == WASMOS_ERR_NONE && g_describe_count == g_describe_cap) {
         const uint32_t cap = g_describe_cap ? g_describe_cap * 2u : 4u;
         appreg_describe_req_t* items =

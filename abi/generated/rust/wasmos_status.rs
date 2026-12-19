@@ -476,6 +476,7 @@ pub const WASMOS_ERR_APPREG_NOT_AUTHORIZED: i32 = -0x00250004; // the sender lac
 pub const WASMOS_ERR_APPREG_ALTERED: i32 = -0x00250005; // the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed
 pub const WASMOS_ERR_APPREG_NOT_INSTALLED: i32 = -0x00250006; // no package of that file name is in the install directory
 pub const WASMOS_ERR_APPREG_NOT_A_PACKAGE: i32 = -0x00250007; // the path cannot be opened or read, or does not hold a package whose header and asset table parse
+pub const WASMOS_ERR_APPREG_BUSY: i32 = -0x00250008; // the sender already has a describe that has not been answered; send the next once it has (retryable)
 pub const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use and no memory is left to grow it
 pub const WASMOS_ERR_PROCESS_ADDRESS_SPACE: i32 = -0x00260002; // the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table
 pub const WASMOS_ERR_PROCESS_NAME_TOO_LONG: i32 = -0x00260003; // the process name does not fit PROCESS_NAME_MAX
@@ -976,6 +977,7 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_APPREG_ALTERED => "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed",
         WASMOS_ERR_APPREG_NOT_INSTALLED => "no package of that file name is in the install directory",
         WASMOS_ERR_APPREG_NOT_A_PACKAGE => "the path cannot be opened or read, or does not hold a package whose header and asset table parse",
+        WASMOS_ERR_APPREG_BUSY => "the sender already has a describe that has not been answered; send the next once it has (retryable)",
         WASMOS_ERR_PROCESS_TABLE_FULL => "every slot of the process table is in use and no memory is left to grow it",
         WASMOS_ERR_PROCESS_ADDRESS_SPACE => "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table",
         WASMOS_ERR_PROCESS_NAME_TOO_LONG => "the process name does not fit PROCESS_NAME_MAX",

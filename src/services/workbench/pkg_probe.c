@@ -120,7 +120,7 @@ static void probe_finish(probe_t* p, int32_t status, uint32_t mask) {
 }
 
 /* An assets probe has read `p->len` bytes: finish once they reach the end of
- * the asset table, else read on. */
+ * the asset table and the capability records, else read on. */
 static void probe_assets_step(probe_t* p, int at_end) {
     wasmos_wap_info_t info;
     if (p->len < (uint32_t)sizeof(wasmos_app_header_t)) {
@@ -138,10 +138,16 @@ static void probe_assets_step(probe_t* p, int at_end) {
     }
     const uint32_t need = info.asset_count == 0 ? p->len : info.asset_offset + info.asset_size;
     if (p->len >= need) {
+        /* The capability records may lie past the asset table's end: read on
+         * to them. A package whose records do not parse is no package. */
         uint32_t mask = 0, needed = 0;
-        if (wasmos_wap_cap_mask(p->bytes, p->len, &mask, &needed) != WASMOS_ERR_NONE)
-            mask = 0; /* capability records past what was read: none told */
-        probe_finish(p, WASMOS_ERR_NONE, mask);
+        const int32_t rc = wasmos_wap_cap_mask(p->bytes, p->len, &mask, &needed);
+        if (rc == WASMOS_ERR_NONE)
+            probe_finish(p, WASMOS_ERR_NONE, mask);
+        else if (rc == WASMOS_ERR_PACKAGE_SHORT && needed > p->len && !at_end)
+            probe_read(p, needed);
+        else
+            probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
     } else if (at_end) {
         probe_finish(p, WASMOS_ERR_WORKBENCH_BAD_PACKAGE, 0);
     } else {

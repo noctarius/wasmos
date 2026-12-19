@@ -1839,10 +1839,14 @@ pub const APPREG_IPC_CHANGED: i32 = 0x1806;
 /// for it): APPREG_IPC_RESP with arg1 = 1 and arg2 = the bytes of one
 /// wasmos_appreg_entry_t record at result_off -- name the app's
 /// display_name, or the file name without ".wap" when it has none;
-/// category and args empty -- or APPREG_IPC_ERROR -- NOT_A_PACKAGE,
-/// NO_ROOM, BAD_REQUEST, or the filesystem's code. A package the
-/// process manager does not answer about is described
-/// APP_TRUST_INVALID with WASMOS_APPREG_ENTRY_UNCHECKED.
+/// category and args empty; the display_name has no length bound but
+/// the asset table's, so a client sizes result_cap for the names it
+/// takes and treats NO_ROOM as unverified -- or APPREG_IPC_ERROR --
+/// NOT_A_PACKAGE (also for a path that cannot be read), NO_ROOM,
+/// BAD_REQUEST, BUSY (the sender's previous describe is unanswered),
+/// NOMEM or TIMEOUT. A package the process manager does not answer
+/// about is described APP_TRUST_INVALID with
+/// WASMOS_APPREG_ENTRY_UNCHECKED.
 pub const APPREG_IPC_DESCRIBE_REQ: i32 = 0x1807;
 /// arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*; DESCRIBE: arg1 = 1, arg2 = bytes.
 pub const APPREG_IPC_RESP: i32 = 0x1880;

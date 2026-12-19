@@ -27,12 +27,12 @@ int32_t pkg_probe_start(wasmos_sys_event_loop_t* loop, int32_t reply_endpoint, i
                         const char* path, pkg_probe_done_fn done, void* user);
 
 /* An assets probe reads from the package's start through the end of its asset
- * table (wasmos_wap_read_header; just the header when it has no assets), at
- * most WASMOS_APP_MAX_ASSET_BYTES of table starting no farther than that, as
- * the app scan does. Runs once: WASMOS_ERR_NONE, the capability mask
- * (0 when the capability records lie past what was read) and the `len` bytes
- * read -- valid only during the call -- or the codes pkg_probe_done_fn has
- * and NULL. */
+ * table (wasmos_wap_read_header; just the header when it has no assets) and
+ * its capability records, at most WASMOS_APP_MAX_ASSET_BYTES of table starting
+ * no farther than that, as the app scan does. Runs once: WASMOS_ERR_NONE, the
+ * capability mask and the `len` bytes read -- valid only during the call -- or
+ * the codes pkg_probe_done_fn has and NULL (a package whose capability records
+ * do not parse is a bad package). */
 typedef void (*pkg_probe_assets_fn)(void* user, int32_t status, uint32_t cap_mask,
                                     const uint8_t* bytes, uint32_t len);
 

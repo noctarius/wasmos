@@ -14,3 +14,10 @@ heap_pages = 16
 [[capabilities]]
 name = "ipc.basic"
 flags = 0
+
+# INSTALL and REMOVE change the install directory; the registry refuses them
+# from a process without apps.install. It follows the requester, so pkg holds
+# it only when started by a process that does (the console shell).
+[[capabilities]]
+name = "apps.install"
+flags = 0

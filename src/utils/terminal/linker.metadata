@@ -42,6 +42,10 @@ name = "keyring.admin"
 flags = 0
 
 [[capabilities]]
+name = "apps.install"
+flags = 0
+
+[[capabilities]]
 name = "fs.inspect"
 flags = 0
 

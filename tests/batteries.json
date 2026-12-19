@@ -95,6 +95,7 @@
         "test_acpi_scan_off_boot_path.py",
         "test_app_verify.py",
         "test_app_registry.py",
+        "test_pkg_install.py",
         "test_boot_smoke.py",
         "test_cli.py",
         "test_decode_kernel_panic.py",

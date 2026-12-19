@@ -578,3 +578,15 @@ def _trust_fixtures(b):
             aot=False,
         )
         install(c, "apps/trust_noadmin.wap", wap)
+    # The pkg utility's module under a manifest without apps.install, whose
+    # INSTALL and REMOVE requests the app registry refuses
+    # (tests/test_pkg_install.py); it exists only with the utility (src/utils/pkg).
+    with b.component("WASMOS_UTIL_PKG") as c:
+        wap = pack(
+            c,
+            "pkg_noinstall",
+            "pkg.wasm",
+            c.src("pkg_fixtures/pkg_noinstall.metadata"),
+            aot=False,
+        )
+        install(c, "apps/pkg_noinstall.wap", wap)

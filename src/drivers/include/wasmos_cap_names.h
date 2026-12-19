@@ -37,6 +37,7 @@ static const wasmos_cap_name_t k_wasmos_cap_names[] = {
     {"keyring.admin", WASMOS_CAP_KEYRING_ADMIN},
     {"fs.inspect", WASMOS_CAP_FS_INSPECT},
     {"acpi.opregion", WASMOS_CAP_ACPI_OPREGION},
+    {"apps.install", WASMOS_CAP_APPS_INSTALL},
 };
 
 /* The kind named by the `len` bytes at `name` (not NUL-terminated), matched

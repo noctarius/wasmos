@@ -483,6 +483,9 @@ enum {
     WASMOS_ERR_APPREG_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 1), /* the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it */
     WASMOS_ERR_APPREG_NOT_READY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 2), /* the first pass over the search path has not ended yet; retry once it has (retryable) */
     WASMOS_ERR_APPREG_NO_ROOM = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 3), /* the next entry does not fit the request's result region */
+    WASMOS_ERR_APPREG_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 4), /* the sender lacks the apps.install capability, which installing and removing a package require */
+    WASMOS_ERR_APPREG_ALTERED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 5), /* the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed */
+    WASMOS_ERR_APPREG_NOT_INSTALLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 6), /* no package of that file name is in the install directory */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -972,6 +975,9 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_APPREG_BAD_REQUEST: return "appreg.BAD_REQUEST";
     case WASMOS_ERR_APPREG_NOT_READY: return "appreg.NOT_READY";
     case WASMOS_ERR_APPREG_NO_ROOM: return "appreg.NO_ROOM";
+    case WASMOS_ERR_APPREG_NOT_AUTHORIZED: return "appreg.NOT_AUTHORIZED";
+    case WASMOS_ERR_APPREG_ALTERED: return "appreg.ALTERED";
+    case WASMOS_ERR_APPREG_NOT_INSTALLED: return "appreg.NOT_INSTALLED";
     default: return "unknown";
     }
 }
@@ -1383,6 +1389,9 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_APPREG_BAD_REQUEST: return "the request descriptor is not lent READ|WRITE by the caller, is of another version, or names a region outside it";
     case WASMOS_ERR_APPREG_NOT_READY: return "the first pass over the search path has not ended yet; retry once it has (retryable)";
     case WASMOS_ERR_APPREG_NO_ROOM: return "the next entry does not fit the request's result region";
+    case WASMOS_ERR_APPREG_NOT_AUTHORIZED: return "the sender lacks the apps.install capability, which installing and removing a package require";
+    case WASMOS_ERR_APPREG_ALTERED: return "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed";
+    case WASMOS_ERR_APPREG_NOT_INSTALLED: return "no package of that file name is in the install directory";
     default: return "unknown error";
     }
 }

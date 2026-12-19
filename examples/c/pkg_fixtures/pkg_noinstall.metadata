@@ -1,0 +1,17 @@
+# The pkg utility's bytecode without apps.install (tests/test_pkg_install.py):
+# the app registry itself must refuse its INSTALL and REMOVE requests.
+version = 1
+
+[package]
+name = "pkg-noinstall"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

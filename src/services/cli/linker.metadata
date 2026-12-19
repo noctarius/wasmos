@@ -42,6 +42,13 @@ flags = 0
 name = "keyring.admin"
 flags = 0
 
+# The console user runs `pkg install` and `pkg remove`, which change the
+# install directory through the app registry and hold apps.install; the
+# shell holds it to run the utility, as for keyring.admin.
+[[capabilities]]
+name = "apps.install"
+flags = 0
+
 # The console user runs `lsof`, which lists other processes' open files and
 # holds fs.inspect; the shell holds it to run the utility, as for svc.control.
 [[capabilities]]

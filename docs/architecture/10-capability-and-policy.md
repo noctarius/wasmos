@@ -54,9 +54,10 @@ typedef enum {
     CAP_KEYRING_ADMIN     = 15,  // mask bit 15: change what the keyring trusts
     CAP_FS_INSPECT        = 16,  // mask bit 16: list other processes' open files
     CAP_ACPI_OPREGION     = 17,  // mask bit 17: AML SystemIO ports outside the deny-list
+    CAP_APPS_INSTALL      = 18,  // mask bit 18: install/remove packages in /user/apps
 } capability_kind_t;
 
-#define CAPABILITY_KIND_COUNT 18u
+#define CAPABILITY_KIND_COUNT 19u
 #define CAP_ALL_MASK  ((1u << CAPABILITY_KIND_COUNT) - 1u)   // every kind
 #define CAPABILITY_DMA_WINDOW_LIMIT 16u
 ```
@@ -84,6 +85,7 @@ these kinds via `capability_grant_name`:
 | `"keyring.admin"`      | `CAP_KEYRING_ADMIN`      |
 | `"fs.inspect"`         | `CAP_FS_INSPECT`         |
 | `"acpi.opregion"`      | `CAP_ACPI_OPREGION`      |
+| `"apps.install"`       | `CAP_APPS_INSTALL`       |
 
 The kind values are ABI: `abi/constants.yaml` publishes them as `WASMOS_CAP_*`,
 and `capability.h` asserts that the enum matches. Any unrecognized name returns
@@ -117,6 +119,11 @@ virtio-blk, the partition manager, the volume manager). The inventory decides
 which drivers device-manager spawns and what it grants them, so a record from
 anyone else would be a request for hardware
 ([Device Manager](16-device-manager-and-bus-enumeration.md)).
+`CAP_APPS_INSTALL` gates what the app registry changes in its install
+directory, `/user/apps`: it checks `ipc_endpoint_has_cap` on the sender of each
+`APPREG_IPC_INSTALL_REQ` and `APPREG_IPC_REMOVE_REQ` when it arrives
+([CLI and User Space](23-cli-and-user-space.md), "App Registry"). The `pkg`
+utility declares it; listing needs nothing.
 
 `CAP_ACPI_OPREGION` gates the port I/O of AML SystemIO operation regions:
 firmware AML reads and writes whatever ports its `OperationRegion`s declare,
@@ -379,7 +386,7 @@ any child exists, and again when the child starts and is granted them):
 2. **A kind that acts on requests follows the requester.** `system.control`,
    `subsystem.register`, `svc.class`, `console.owner`, `spawn.grant`,
    `svc.control`, `pci.config`, `rtc.efi`, `inventory.device`,
-   `inventory.storage`, `keyring.register`, `keyring.admin` and `fs.inspect` are granted only when the process that asked for the
+   `inventory.storage`, `keyring.register`, `keyring.admin`, `fs.inspect` and `apps.install` are granted only when the process that asked for the
    spawn holds the same kind, or holds `spawn.grant`. Otherwise any process
    could start a signed privileged utility -- `svc kill vt` -- as a deputy and
    steer it with arguments. What the requester holds is taken when the
@@ -425,7 +432,7 @@ slot past the first, holds the shell's `system.control` and `svc.control`;
 the terminal, which starts a shell in its window, and the workbench, the
 graphical session's shell whose Applications menu starts the terminal, hold
 the shell's capabilities (`system.control`, `svc.control`, `keyring.admin`,
-`fs.inspect`);
+`fs.inspect`, `apps.install`);
 device-manager and the supervisor hold
 `spawn.grant`, so the drivers and services they start get what their signed
 manifests declare. Submitting to the supervisor needs `svc.control`, which

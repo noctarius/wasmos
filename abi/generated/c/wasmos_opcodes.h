@@ -1939,7 +1939,29 @@ enum {
      * APPREG_IPC_ERROR with the filesystem's code when the pass failed.
      */
     APPREG_IPC_REFRESH_REQ = 0x1801,
-    /* arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH: arg1 = generation. */
+    /* Install the package at an absolute path into /user/apps under its
+     * file name. arg0 = buffer_id, arg1 = offset, arg2 = size of a
+     * wasmos_appreg_package_t descriptor and its path, in a client-owned
+     * buffer lent READ. Requires apps.install. The registry copies the
+     * package to <name>.part, verifies the copy (PROC_IPC_APP_VERIFY) and
+     * renames it over <name>. A deferred reply, once a pass that began
+     * after the copy has ended: APPREG_IPC_RESP with arg1 = generation and
+     * arg2 = the installed copy's APP_TRUST_*, or APPREG_IPC_ERROR --
+     * NOT_AUTHORIZED, BAD_REQUEST, ALTERED (no trusted key verifies it and
+     * its digest is not allowed), or the filesystem's or process
+     * manager's code.
+     */
+    APPREG_IPC_INSTALL_REQ = 0x1802,
+    /* Remove a package file (a file name ending in .wap) from /user/apps.
+     * arg0 = buffer_id, arg1 = offset, arg2 = size of a
+     * wasmos_appreg_package_t descriptor and the file name, lent READ.
+     * Requires apps.install. A deferred reply, once a pass that began
+     * after the removal has ended: APPREG_IPC_RESP with arg1 = generation,
+     * or APPREG_IPC_ERROR -- NOT_AUTHORIZED, BAD_REQUEST, NOT_INSTALLED,
+     * or the filesystem's code.
+     */
+    APPREG_IPC_REMOVE_REQ = 0x1803,
+    /* arg0 = 0; LIST: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*. */
     APPREG_IPC_RESP = 0x1880,
     /* arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's). */
     APPREG_IPC_ERROR = 0x18FF,
@@ -2442,6 +2464,8 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         switch (type) {
         case 0x1800: return "APPREG_IPC_LIST_REQ";
         case 0x1801: return "APPREG_IPC_REFRESH_REQ";
+        case 0x1802: return "APPREG_IPC_INSTALL_REQ";
+        case 0x1803: return "APPREG_IPC_REMOVE_REQ";
         case 0x1880: return "APPREG_IPC_RESP";
         case 0x18FF: return "APPREG_IPC_ERROR";
         default: return "UNKNOWN";

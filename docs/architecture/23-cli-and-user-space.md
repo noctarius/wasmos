@@ -453,10 +453,37 @@ intent on the registry's one event loop.
 The trust in a listing is for showing packages: the kernel verifies a package
 again on every start, so a stale listing never lets anything start.
 
+**Installing and removing.** `APPREG_IPC_INSTALL_REQ` copies the package at an
+absolute path into the install directory, `/user/apps`, under its file name;
+`APPREG_IPC_REMOVE_REQ` unlinks a package file there. Each carries a
+`wasmos_appreg_package_t` descriptor and its path in a transfer buffer the
+client owns, and needs `apps.install` (doc 10), checked on the sender when the
+request arrives. They run one at a time, in the order they arrived
+(`src/services/appreg/appreg_install.c`):
+
+- An install creates `/user/apps` when it is missing, copies the package to
+  `<name>.part`, closes it, asks the process manager about the copy, and
+  renames it over `<name>`. The copy is what is verified, so the source
+  changing after it was read changes nothing installed. A copy no trusted key
+  verifies whose digest is not allowed is refused (`appreg.ALTERED`): the
+  kernel would refuse to start it, and the refusal is a convenience, not the
+  check that matters. A failed install closes what it opened and unlinks the
+  `.part` file; a crash mid-copy leaves at most a `.part` file, which no pass
+  lists.
+- A remove of a file that is not there fails `appreg.NOT_INSTALLED`.
+
+A change that succeeds is answered like a refresh, by the first pass that
+begins after it, with the generation of a listing that holds it (and, for an
+install, the copy's trust level). Nothing is kept beside the files: the next
+start lists `/user/apps` as it finds it.
+
 **`pkg`** (`src/utils/pkg`) is the registry's client: `pkg list` prints one
 line per entry, `<trust>\t<category>\t<name>\t<path>`, followed by a tab and
 `renamed` or `unchecked` where they apply; `pkg refresh` has the registry run a
-pass and prints the generation it ended with.
+pass and prints the generation it ended with. `pkg install <absolute path>` and
+`pkg remove <file>` (`name.wap`, `name`, or its path in `/user/apps`) make the
+two changes; `pkg` declares `apps.install`, which follows the requester, so it
+holds it when the console shell starts it.
 
 ### Keyboard Input and VT Integration
 

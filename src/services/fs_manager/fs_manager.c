@@ -2236,7 +2236,11 @@ static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t
  * registered (fsmgr_mount_pending_complete), and bounded by
  * FSMGR_MOUNT_TIMEOUT_MS (fsmgr_mount_pending_expire). The mount POINT needs no
  * work: fsmgr_ensure_mount_points runs on every registration and creates it in
- * whichever filesystem covers it. */
+ * whichever filesystem covers it.
+ *
+ * TODO(#628): the mount path is keyed as written, not resolved through symbolic
+ * links, and the mount-point MKDIR does not follow a redirect; a mount at a path
+ * through a link is unreachable, since every lookup follows the link first. */
 static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                              int32_t desc_len, int32_t buffer_id) {
     uint8_t desc[FSMGR_MOUNT_DESC_MAX];

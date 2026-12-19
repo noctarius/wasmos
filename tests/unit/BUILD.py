@@ -163,11 +163,11 @@ WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers
 TESTS = [
     (CC, 'test_list', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_list.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_list', []),
-    (CC, 'test_ktable', [*C11, '-pthread', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
+    (CC, 'test_ktable', [*C11, '-pthread', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-iquote", R('src/kernel/include'), "-iquote", R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_ktable', []),
     # ThreadSanitizer arm: checks the acquire/release pairing between the lock-free
     # readers and ktable_grow, which a TSO host does not expose on its own.
-    (SAN, 'test_ktable_tsan', ['-std=c11', '-Wall', '-pthread', '-fsanitize=thread', '-g', '-O1', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
+    (SAN, 'test_ktable_tsan', ['-std=c11', '-Wall', '-pthread', '-fsanitize=thread', '-g', '-O1', '-DWASMOS_KTABLE_TEST_SEAMS=1', "-iquote", R('src/kernel/include'), "-iquote", R('src/shared'), R('tests/unit/test_ktable.c'), R('src/kernel/ktable.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
     (RUN, 'test_ktable_tsan', []),
     (CC, 'test_kmem', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_kmem.c'), R('src/kernel/kmem.c')]),
     (RUN, 'test_kmem', []),

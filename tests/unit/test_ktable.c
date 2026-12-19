@@ -8,7 +8,6 @@
  * grow leaves the table as it was, and a reader on another thread that walks
  * the table while it grows sees only published, initialised elements at
  * addresses that never move. */
-#define _POSIX_C_SOURCE 200809L /* sched_yield under -std=c11 */
 #include "ktable.h"
 
 #include <pthread.h>

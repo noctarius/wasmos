@@ -213,7 +213,7 @@ TESTS = [
     (RUN, 'test_svc_name_from_mount', []),
     (CC, 'test_device_manager_block_rules', [*C11, '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', DEAD_STRIP, '-iquote', R('src/services/device_manager'), '-iquote', R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), R('tests/unit/test_device_manager_block_rules.c'), R('tests/unit/stubs_device_manager_host.c'), R('src/services/device_manager/device_manager_rules.c'), R('src/services/device_manager/device_manager_unit.c')]),
     (RUN, 'test_device_manager_block_rules', []),
-    (CC, 'test_fs_manager_path', [*C11, "-I" + R('src/services/fs_manager'), R('tests/unit/test_fs_manager_path.c'), R('src/services/fs_manager/fs_manager_path.c')]),
+    (CC, 'test_fs_manager_path', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_path.c'), R('src/services/fs_manager/fs_manager_path.c')]),
     (RUN, 'test_fs_manager_path', []),
     (CC, 'test_fs_manager_backends', [*C11, "-I" + R('src/services/fs_manager'), '-iquote', R('src/drivers/include'), '-iquote', R('abi/generated/c'), '-iquote', R('src/libsys/wasm/include'), R('tests/unit/test_fs_manager_backends.c'), R('src/services/fs_manager/fs_manager_backends.c')]),
     (RUN, 'test_fs_manager_backends', []),

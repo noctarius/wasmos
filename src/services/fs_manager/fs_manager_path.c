@@ -1,5 +1,8 @@
-/* fs_manager_path.c - case-insensitive path-to-mount routing helper */
+/* fs_manager_path.c - path joining, routing and symbolic-link splicing for the
+ * FS manager (fs_manager_path.h) */
 #include "fs_manager_path.h"
+
+#include "wasmos_driver_abi.h"
 
 #include <stddef.h>
 
@@ -55,10 +58,72 @@ int32_t fsmgr_path_is_within(const char* mount, const char* path) {
     return plen == mlen || path[mlen] == '/';
 }
 
+/* Append the segments of `src` (`src_len` bytes, not NUL-terminated) onto the
+ * canonical absolute path held in out_path[0..*len), normalizing as it goes:
+ * empty and "." segments are dropped, ".." pops the last segment and stops at the
+ * root. out_path is never terminated here; the caller terminates it.
+ *
+ * Returns 1, or 0 when the result does not fit in out_cap (one byte is always
+ * kept for the terminator). */
+static int32_t append_segments(char* out_path, int32_t* len, int32_t out_cap, const char* src,
+                               int32_t src_len) {
+    int32_t i = 0;
+
+    while (i < src_len) {
+        int32_t seg_start;
+        int32_t seg_len;
+        int32_t k;
+
+        if (src[i] == '/') {
+            i++;
+            continue;
+        }
+        seg_start = i;
+        while (i < src_len && src[i] != '/') {
+            i++;
+        }
+        seg_len = i - seg_start;
+
+        if (seg_len == 1 && src[seg_start] == '.') {
+            continue;
+        }
+        if (seg_len == 2 && src[seg_start] == '.' && src[seg_start + 1] == '.') {
+            /* Pop one segment; at the root there is nothing to pop and the path
+             * stays there rather than escaping the VFS. */
+            while (*len > 1 && out_path[*len - 1] != '/') {
+                (*len)--;
+            }
+            while (*len > 1 && out_path[*len - 1] == '/') {
+                (*len)--;
+            }
+            continue;
+        }
+        if (*len > 1) {
+            if (*len + 1 >= out_cap) {
+                return 0;
+            }
+            out_path[(*len)++] = '/';
+        }
+        if (*len + seg_len >= out_cap) {
+            return 0;
+        }
+        for (k = 0; k < seg_len; ++k) {
+            out_path[(*len)++] = src[seg_start + k];
+        }
+    }
+    return 1;
+}
+
+static int32_t cstr_len(const char* s) {
+    int32_t n = 0;
+    while (s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
 int32_t fsmgr_cwd_join(const char* cwd, const char* arg, char* out_path, int32_t out_cap) {
     int32_t len = 0;
-    int32_t i = 0;
-    const char* src = 0;
 
     if (!cwd || !arg || !out_path || out_cap < 2) {
         return 0;
@@ -69,11 +134,10 @@ int32_t fsmgr_cwd_join(const char* cwd, const char* arg, char* out_path, int32_t
 
     /* An absolute argument discards the working directory entirely; a relative
      * one is canonicalized on top of it, so seeding out_path with cwd and then
-     * walking arg's segments handles both with one loop. */
+     * appending arg's segments handles both. */
     if (arg[0] == '/') {
         out_path[0] = '/';
         len = 1;
-        src = arg + 1;
     } else {
         while (cwd[len] != '\0') {
             if (len + 1 >= out_cap) {
@@ -88,59 +152,73 @@ int32_t fsmgr_cwd_join(const char* cwd, const char* arg, char* out_path, int32_t
         while (len > 1 && out_path[len - 1] == '/') {
             len--;
         }
-        src = arg;
     }
-
-    while (src[i] != '\0') {
-        int32_t seg_start;
-        int32_t seg_len;
-        int32_t k;
-
-        if (src[i] == '/') {
-            i++;
-            continue;
-        }
-        seg_start = i;
-        while (src[i] != '\0' && src[i] != '/') {
-            i++;
-        }
-        seg_len = i - seg_start;
-
-        if (seg_len == 1 && src[seg_start] == '.') {
-            continue;
-        }
-        if (seg_len == 2 && src[seg_start] == '.' && src[seg_start + 1] == '.') {
-            /* Pop one segment; at the root there is nothing to pop and the join
-             * stays there rather than escaping the VFS. */
-            while (len > 1 && out_path[len - 1] != '/') {
-                len--;
-            }
-            while (len > 1 && out_path[len - 1] == '/') {
-                len--;
-            }
-            continue;
-        }
-        if (len > 1) {
-            if (len + 1 >= out_cap) {
-                out_path[0] = '\0';
-                return 0;
-            }
-            out_path[len++] = '/';
-        }
-        if (len + seg_len >= out_cap) {
-            out_path[0] = '\0';
-            return 0;
-        }
-        for (k = 0; k < seg_len; ++k) {
-            out_path[len++] = src[seg_start + k];
-        }
-    }
-
-    if (len == 0) {
-        out_path[len++] = '/';
+    if (!append_segments(out_path, &len, out_cap, arg, cstr_len(arg))) {
+        out_path[0] = '\0';
+        return 0;
     }
     out_path[len] = '\0';
     return 1;
+}
+
+int32_t fsmgr_symlink_splice(const char* abs_path, int32_t mount_consumed, int32_t consumed,
+                             const char* target, int32_t target_len, char* out_path,
+                             int32_t out_cap) {
+    int32_t path_len;
+    int32_t link_end;
+    int32_t dir_end;
+    int32_t len = 0;
+    int32_t k;
+
+    if (!abs_path || !target || !out_path || out_cap < 2 || abs_path[0] != '/' ||
+        mount_consumed < 0 || target_len < 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    path_len = cstr_len(abs_path);
+    /* The tail the backend walked starts at mount_consumed and begins with '/';
+     * the link is consumed bytes of it, at least a separator and one name byte,
+     * ending where a segment ends. */
+    if (mount_consumed >= path_len || abs_path[mount_consumed] != '/' || consumed < 2 ||
+        consumed > path_len - mount_consumed) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    link_end = mount_consumed + consumed;
+    if (abs_path[link_end - 1] == '/' || (link_end < path_len && abs_path[link_end] != '/')) {
+        return WASMOS_ERR_FS_BAD_ARGS;
+    }
+    if (target_len == 0) {
+        return WASMOS_ERR_FS_NOT_FOUND;
+    }
+
+    if (target[0] == '/') {
+        out_path[len++] = '/';
+    } else {
+        /* The link's directory: everything before the separator that starts the
+         * link's own name, which is the root when that separator is the first
+         * byte. */
+        dir_end = link_end - 1;
+        while (dir_end > 0 && abs_path[dir_end] != '/') {
+            dir_end--;
+        }
+        if (dir_end == 0) {
+            out_path[len++] = '/';
+        } else {
+            if (dir_end >= out_cap) {
+                out_path[0] = '\0';
+                return WASMOS_ERR_FS_PATH_TOO_LONG;
+            }
+            for (k = 0; k < dir_end; ++k) {
+                out_path[len++] = abs_path[k];
+            }
+        }
+    }
+    if (!append_segments(out_path, &len, out_cap, target, target_len) ||
+        !append_segments(out_path, &len, out_cap, abs_path + link_end, path_len - link_end)) {
+        out_path[0] = '\0';
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    out_path[len] = '\0';
+    return 0;
 }
 
 /* Length of `mount` with any trailing slashes removed, or 0 when it is not an

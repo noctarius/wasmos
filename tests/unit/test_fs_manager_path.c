@@ -7,6 +7,10 @@
  * and no backend table, so nothing is stubbed and the mount list is passed in
  * per call.
  *
+ * fsmgr_symlink_splice rebuilds the path a backend's FS_IPC_SYMLINK_REDIRECT
+ * describes: the link's target in place of the link, read from the link's
+ * directory when relative, then normalized lexically.
+ *
  * A mount is an absolute canonical PATH ("/", "/boot", "/mnt/usb"), not a
  * top-level name, and the match is the longest such path that prefixes the
  * request on a whole-segment boundary. "/" therefore prefixes everything and is
@@ -30,6 +34,7 @@
 #include "test_shuffle.h"
 
 #include "fs_manager_path.h"
+#include "wasmos_driver_abi.h"
 
 /* Route `path` and report the mount index plus the tail, so a case reads as one
  * call rather than five out-parameters. Returns the function's own polarity. */
@@ -564,6 +569,117 @@ static void test_within_rejects_non_absolute_inputs(void) {
     assert(fsmgr_path_is_within("/wfs", 0) == 0);
 }
 
+/* Splice a NUL-terminated target, so a case reads as one call. */
+static int32_t splice(const char* abs_path, int32_t mount_consumed, int32_t consumed,
+                      const char* target, char* out, int32_t out_cap) {
+    return fsmgr_symlink_splice(
+        abs_path, mount_consumed, consumed, target, (int32_t)strlen(target), out, out_cap);
+}
+
+/* An absolute target replaces everything up to and including the link, and
+ * what followed the link is kept: /a/l/f with l -> /x/y is /x/y/f. The tail
+ * starts after the mount, so on the root mount the whole path is the tail. */
+static void test_splice_absolute_target_replaces_the_prefix(void) {
+    char out[64];
+    /* root mount: tail "/a/l/f", link "/a/l" is 4 bytes of it */
+    assert(splice("/a/l/f", 0, 4, "/x/y", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/x/y/f") == 0);
+    /* a link that is the final component leaves nothing to append */
+    assert(splice("/a/l", 0, 4, "/x/y", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/x/y") == 0);
+}
+
+/* A target is a VFS path, not a path inside the link's own mount: a link on
+ * /wfs pointing at /boot/x leaves /wfs entirely. */
+static void test_splice_absolute_target_crosses_mounts(void) {
+    char out[64];
+    /* mount "/wfs" consumed 4 bytes; the tail "/docs/l/f" holds the link at 7 */
+    assert(splice("/wfs/docs/l/f", 4, 7, "/boot/x", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/boot/x/f") == 0);
+}
+
+/* A relative target is read from the link's directory, which includes the
+ * mount prefix the backend never saw. */
+static void test_splice_relative_target_is_read_from_the_links_directory(void) {
+    char out[64];
+    assert(splice("/wfs/docs/l/f", 4, 7, "sub/t", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/wfs/docs/sub/t/f") == 0);
+    /* a link directly in the mount's root */
+    assert(splice("/wfs/l", 4, 2, "t", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/wfs/t") == 0);
+}
+
+/* `..` in a target is resolved lexically, and may climb out of the link's
+ * mount; it never climbs out of the VFS root. */
+static void test_splice_relative_dotdot_is_lexical_and_crosses_mounts(void) {
+    char out[64];
+    assert(splice("/wfs/docs/l", 4, 7, "../../boot/x", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/boot/x") == 0);
+    assert(splice("/a/l", 0, 4, "../../../../x", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/x") == 0);
+    assert(splice("/a/l/f", 0, 4, "./b/./c", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/a/b/c/f") == 0);
+}
+
+/* What follows the link is normalized too: a ".." right after the link pops a
+ * segment of the TARGET, which is what reading the spliced path means. */
+static void test_splice_normalizes_the_rest_after_the_target(void) {
+    char out[64];
+    assert(splice("/a/l/../f", 0, 4, "/x/y", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/x/f") == 0);
+    assert(splice("/a/l//f/", 0, 4, "/x//y/", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/x/y/f") == 0);
+}
+
+/* A link to the VFS root, and a link to its own mount's root. */
+static void test_splice_targets_naming_a_root(void) {
+    char out[64];
+    assert(splice("/a/l/f", 0, 4, "/", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/f") == 0);
+    assert(splice("/wfs/l", 4, 2, "/wfs", out, (int32_t)sizeof(out)) == 0);
+    assert(strcmp(out, "/wfs") == 0);
+}
+
+/* An empty target names nothing. */
+static void test_splice_empty_target_is_not_found(void) {
+    char out[64];
+    assert(fsmgr_symlink_splice("/a/l", 0, 4, "", 0, out, (int32_t)sizeof(out)) ==
+           WASMOS_ERR_FS_NOT_FOUND);
+}
+
+/* A result that does not fit is refused and leaves no prefix behind. */
+static void test_splice_refuses_rather_than_truncating(void) {
+    char out[8];
+    memset(out, 'z', sizeof(out));
+    assert(splice("/a/l/file", 0, 4, "/long/target", out, (int32_t)sizeof(out)) ==
+           WASMOS_ERR_FS_PATH_TOO_LONG);
+    assert(out[0] == '\0');
+    /* exactly fitting: "/x/f" plus the terminator in 5 bytes */
+    assert(splice("/a/l/f", 0, 4, "/x", out, 5) == 0);
+    assert(strcmp(out, "/x/f") == 0);
+    assert(splice("/a/l/f", 0, 4, "/x", out, 4) == WASMOS_ERR_FS_PATH_TOO_LONG);
+}
+
+/* A redirect that does not describe the path is the backend's error, and is
+ * refused rather than guessed at. */
+static void test_splice_rejects_a_malformed_redirect(void) {
+    char out[64];
+    /* consumed past the end of the tail */
+    assert(splice("/a/l", 0, 5, "/x", out, (int32_t)sizeof(out)) == WASMOS_ERR_FS_BAD_ARGS);
+    /* ends mid-segment: "/a/l" is not where "/a/lx" stops */
+    assert(splice("/a/lx/f", 0, 4, "/x", out, (int32_t)sizeof(out)) == WASMOS_ERR_FS_BAD_ARGS);
+    /* consumed nothing, or names only the leading slash */
+    assert(splice("/a/l", 0, 0, "/x", out, (int32_t)sizeof(out)) == WASMOS_ERR_FS_BAD_ARGS);
+    assert(splice("/a/l", 0, 1, "/x", out, (int32_t)sizeof(out)) == WASMOS_ERR_FS_BAD_ARGS);
+    /* mount prefix longer than the path, or a relative path */
+    assert(splice("/a", 4, 1, "/x", out, (int32_t)sizeof(out)) == WASMOS_ERR_FS_BAD_ARGS);
+    assert(splice("a/l", 0, 3, "/x", out, (int32_t)sizeof(out)) == WASMOS_ERR_FS_BAD_ARGS);
+    assert(fsmgr_symlink_splice(0, 0, 1, "/x", 2, out, (int32_t)sizeof(out)) ==
+           WASMOS_ERR_FS_BAD_ARGS);
+    assert(fsmgr_symlink_splice("/a/l", 0, 4, 0, 2, out, (int32_t)sizeof(out)) ==
+           WASMOS_ERR_FS_BAD_ARGS);
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -604,6 +720,15 @@ int main(void) {
         WASMOS_TEST_CASE(test_within_is_case_insensitive),
         WASMOS_TEST_CASE(test_within_detects_a_deeper_mount),
         WASMOS_TEST_CASE(test_within_rejects_non_absolute_inputs),
+        WASMOS_TEST_CASE(test_splice_absolute_target_replaces_the_prefix),
+        WASMOS_TEST_CASE(test_splice_absolute_target_crosses_mounts),
+        WASMOS_TEST_CASE(test_splice_relative_target_is_read_from_the_links_directory),
+        WASMOS_TEST_CASE(test_splice_relative_dotdot_is_lexical_and_crosses_mounts),
+        WASMOS_TEST_CASE(test_splice_normalizes_the_rest_after_the_target),
+        WASMOS_TEST_CASE(test_splice_targets_naming_a_root),
+        WASMOS_TEST_CASE(test_splice_empty_target_is_not_found),
+        WASMOS_TEST_CASE(test_splice_refuses_rather_than_truncating),
+        WASMOS_TEST_CASE(test_splice_rejects_a_malformed_redirect),
     };
     (void)wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_fs_manager_path: ok\n");

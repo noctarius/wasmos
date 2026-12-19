@@ -13,6 +13,7 @@ def build(b):
         "fs/wfs",
         "fs/init",
         "fs/tmpfs",
+        "fs/sysfs",
         "tty/uart16550",
         "tty/pl011",
         "input/keyboard",

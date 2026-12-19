@@ -1,0 +1,22 @@
+version = 1
+
+[package]
+name = "sysfs-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+aot = "all"
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# sysfs.register to register /sys/test (sysfs's entitlement table gives it to
+# the service name "sysfs.test", which this probe registers).
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "sysfs.register"
+flags = 0

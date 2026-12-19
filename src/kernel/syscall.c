@@ -10,6 +10,7 @@
 #include "syscall.h"
 #include "klog.h"
 #include "ipc.h"
+#include "list.h"
 #include "memory.h"
 #include "process.h"
 #include "thread.h"
@@ -85,29 +86,14 @@ typedef struct {
  * ring -- because several CPUs scan the table at once and the threads of one
  * process share its slot.  It is never held across a send or a blocking
  * receive. */
-static syscall_ipc_call_slot_t g_syscall_ipc_call_slots[PROCESS_MAX_COUNT];
 static ksync_spinlock_t g_syscall_ipc_call_lock;
-
-static inline uintptr_t syscall_alias_ptr(uintptr_t p) {
-#if defined(WASMOS_HOST_TEST_SMP)
-    /* Host harness: there is no higher-half alias of the kernel image, so the
-     * translation below would turn a valid host address into a non-canonical
-     * one. Same reasoning as cpu_local()'s host spelling in sched_thread.c --
-     * the arch mechanism has no hosted equivalent, and the identity here is
-     * what the kernel mapping provides at run time anyway. */
-    return p;
-#else
-    if ((uint64_t)p < KERNEL_HIGHER_HALF_BASE) {
-        p = (uintptr_t)((uint64_t)p + KERNEL_HIGHER_HALF_BASE);
-    }
-    return p;
-#endif
-}
-
-static inline syscall_ipc_call_slot_t* syscall_ipc_call_slots_ptr(void) {
-    return (syscall_ipc_call_slot_t*)(void*)syscall_alias_ptr(
-        (uintptr_t)&g_syscall_ipc_call_slots[0]);
-}
+/* The slots, a chunked list (list.h, LIST_IMPL_ARRAY_CHUNK) that grows when
+ * every slot is in use and never removes one: a slot is reused through its
+ * in_use flag, so a pointer to it stays valid for the life of the kernel.
+ * Created on first use, under g_syscall_ipc_call_lock. */
+static list_t g_syscall_ipc_call_slots;
+static uint8_t g_syscall_ipc_call_slots_ready;
+#define SYSCALL_IPC_CALL_SLOTS_CHUNK 16u
 
 static int name_eq(const char* a, const char* b) {
     if (!a || !b) {
@@ -172,7 +158,8 @@ void syscall_set_ipc_notify_control_deny_endpoint(uint32_t endpoint) {
 }
 
 /*
- * The slot of `pid`, claimed on first use; 0 if the table is full.  A scan also
+ * The slot of `pid`, claimed on first use; 0 if the table cannot grow (no
+ * memory).  A scan also
  * reaps the slot of every pid that no longer has a process.
  *
  * Caller holds g_syscall_ipc_call_lock.  process_get, called here, scans the
@@ -181,14 +168,25 @@ void syscall_set_ipc_notify_control_deny_endpoint(uint32_t endpoint) {
  * order cannot invert.
  */
 static syscall_ipc_call_slot_t* syscall_ipc_call_slot_for_pid_locked(uint32_t pid) {
-    syscall_ipc_call_slot_t* slots = syscall_ipc_call_slots_ptr();
     syscall_ipc_call_slot_t* empty = 0;
     syscall_ipc_call_slot_t* found = 0;
+    list_iter_t it;
     if (pid == 0) {
         return 0;
     }
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        syscall_ipc_call_slot_t* slot = &slots[i];
+    if (!g_syscall_ipc_call_slots_ready) {
+        if (list_init(&g_syscall_ipc_call_slots,
+                      (uint32_t)sizeof(syscall_ipc_call_slot_t),
+                      LIST_IMPL_ARRAY_CHUNK,
+                      SYSCALL_IPC_CALL_SLOTS_CHUNK) != 0) {
+            return 0;
+        }
+        g_syscall_ipc_call_slots_ready = 1;
+    }
+    for (syscall_ipc_call_slot_t* slot =
+             (syscall_ipc_call_slot_t*)list_first(&g_syscall_ipc_call_slots, &it);
+         slot;
+         slot = (syscall_ipc_call_slot_t*)list_next(&it)) {
         if (slot->in_use && !process_get(slot->pid)) {
             slot->in_use = 0;
             slot->pid = 0;
@@ -203,6 +201,9 @@ static syscall_ipc_call_slot_t* syscall_ipc_call_slot_for_pid_locked(uint32_t pi
         if (!empty && !slot->in_use) {
             empty = slot;
         }
+    }
+    if (!found && !empty) {
+        empty = (syscall_ipc_call_slot_t*)list_alloc(&g_syscall_ipc_call_slots);
     }
     if (!found && empty) {
         empty->in_use = 1;

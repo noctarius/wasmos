@@ -472,10 +472,10 @@ export const WASMOS_ERR_APPREG_NO_ROOM: i32 = -0x00250003; // the next entry doe
 export const WASMOS_ERR_APPREG_NOT_AUTHORIZED: i32 = -0x00250004; // the sender lacks the apps.install capability, which installing and removing a package require
 export const WASMOS_ERR_APPREG_ALTERED: i32 = -0x00250005; // the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed
 export const WASMOS_ERR_APPREG_NOT_INSTALLED: i32 = -0x00250006; // no package of that file name is in the install directory
-export const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use (PROCESS_MAX_COUNT)
+export const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use and no memory is left to grow it
 export const WASMOS_ERR_PROCESS_ADDRESS_SPACE: i32 = -0x00260002; // the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table
 export const WASMOS_ERR_PROCESS_NAME_TOO_LONG: i32 = -0x00260003; // the process name does not fit PROCESS_NAME_MAX
-export const WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: i32 = -0x00260004; // every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created
+export const WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: i32 = -0x00260004; // every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created
 export const WASMOS_ERR_PROCESS_MAIN_THREAD: i32 = -0x00260005; // the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published
 export const WASMOS_ERR_PROCESS_KERNEL_STACK: i32 = -0x00260006; // no memory for the process's kernel stack (PROCESS_STACK_SIZE)
 
@@ -961,10 +961,10 @@ export function strerror(c: i32): string {
     case WASMOS_ERR_APPREG_NOT_AUTHORIZED: return "the sender lacks the apps.install capability, which installing and removing a package require";
     case WASMOS_ERR_APPREG_ALTERED: return "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed";
     case WASMOS_ERR_APPREG_NOT_INSTALLED: return "no package of that file name is in the install directory";
-    case WASMOS_ERR_PROCESS_TABLE_FULL: return "every slot of the process table is in use (PROCESS_MAX_COUNT)";
+    case WASMOS_ERR_PROCESS_TABLE_FULL: return "every slot of the process table is in use and no memory is left to grow it";
     case WASMOS_ERR_PROCESS_ADDRESS_SPACE: return "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table";
     case WASMOS_ERR_PROCESS_NAME_TOO_LONG: return "the process name does not fit PROCESS_NAME_MAX";
-    case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created";
+    case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created";
     case WASMOS_ERR_PROCESS_MAIN_THREAD: return "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published";
     case WASMOS_ERR_PROCESS_KERNEL_STACK: return "no memory for the process's kernel stack (PROCESS_STACK_SIZE)";
     default: return "unknown error";

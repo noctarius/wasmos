@@ -90,7 +90,7 @@ uint64_t timer_ms_to_ticks(uint32_t ms) {
     return (uint64_t)ms;
 }
 
-/* Index the fake table, bounded by POOL_MAX rather than THREAD_MAX_COUNT, and
+/* Index the fake table, bounded by POOL_MAX (the sweep ends at the first NULL), and
  * hand back the slot whatever state it is in -- as the kernel's does. */
 thread_t* thread_table_at(uint32_t index) {
     return (index < POOL_MAX) ? &g_pool[index] : 0;

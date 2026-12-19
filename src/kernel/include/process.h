@@ -10,23 +10,6 @@
 #include "wasmos_app.h"
 #include "../../../abi/generated/c/wasmos_constants.h" /* PROC_EXIT_REASON_* */
 
-/* Fixed g_processes[] slot count; a spawn past it fails with
- * WASMOS_ERR_PROCESS_TABLE_FULL, which a watched spawn's requester receives as
- * the cause under proc_spawn.SPAWN_FAILED.
- *
- * FIXME(#183): a fixed ceiling a session has to fit under: a desktop session
- * with a few apps open runs out of slots, and every spawn after that is refused.
- * The table and the side tables sized from this constant belong on growable
- * storage whose element pointers stay stable (#272).
- *
- * The tightest consumer is the RING3 BOOT TREE, which runs the ring3 probe
- * processes on top of a full desktop boot and needs 49 slots. Exhausting the
- * table costs `sysinit` the CLI.
- *
- * A slot costs one process_t in BSS and nothing else: kernel stacks
- * (PROCESS_STACK_SIZE) are allocated per LIVE process by process_alloc_stack, so
- * unused headroom is not 512 KiB apiece. */
-#define PROCESS_MAX_COUNT 64
 /* Bytes of process_t::name_storage, NUL included. A longer name is not
  * truncated silently: process_copy_name refuses it and the spawn fails. */
 #define PROCESS_NAME_MAX 64
@@ -145,9 +128,11 @@ typedef process_run_result_t (*process_entry_t)(struct process* process, void* a
 typedef process_run_result_t (*process_thread_worker_entry_t)(struct process* process, uint32_t tid,
                                                               void* arg);
 
-/* One slot of the fixed g_processes[] table. A pointer to one stays valid only
- * while the caller has reason to believe the process is alive: once it is
- * reaped the slot is handed to an unrelated spawn. Nothing here is guarded by
+/* One slot of the process table (process.c), which grows by chunks and never
+ * moves or frees a slot, so live processes are bounded by memory. A pointer to
+ * one always points at a process_t, but names THIS process only while the
+ * caller has reason to believe it is alive: once it is reaped the slot is
+ * handed to an unrelated spawn. Nothing here is guarded by
  * a per-process lock; ->state is the only field written with a CAS, and the
  * table lock covers slot claiming alone. */
 typedef struct process {
@@ -344,8 +329,9 @@ void process_ap_init(void); /* per-AP scheduler state init; call before enabling
 /*
  * Spawn family. All of these return 0 with *out_pid set, -1 for a NULL entry or
  * out_pid, or the WASMOS_ERR_PROCESS_* code of the step that failed
- * (abi/errors.yaml): TABLE_FULL (PROCESS_MAX_COUNT), ADDRESS_SPACE,
- * NAME_TOO_LONG (PROCESS_NAME_MAX-1), THREAD_TABLE_FULL (THREAD_MAX_COUNT),
+ * (abi/errors.yaml): TABLE_FULL (no memory to grow the process table),
+ * ADDRESS_SPACE, NAME_TOO_LONG (PROCESS_NAME_MAX-1), THREAD_TABLE_FULL (no
+ * memory to grow the thread table),
  * MAIN_THREAD or KERNEL_STACK. The process manager carries that code as the
  * cause under proc_spawn.SPAWN_FAILED.
  *

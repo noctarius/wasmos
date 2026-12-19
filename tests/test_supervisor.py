@@ -725,9 +725,9 @@ def _await_new_instance(
 class SupervisorTableTests(unittest.TestCase):
     """The unit table has no fixed size. On a boot of its own: every process
     this test starts (one svc per submission) adds to what a session has
-    spawned, and a session runs at most PROCESS_MAX_COUNT processes at once
-    (#183), so stacked on SupervisorTests' spawns it would test that ceiling,
-    not this table."""
+    spawned, and a session holds at most as many wasm processes at once as the
+    kernel has linear-memory slots (#182), so stacked on SupervisorTests'
+    spawns it would test that ceiling, not this table."""
 
     @classmethod
     def setUpClass(cls):

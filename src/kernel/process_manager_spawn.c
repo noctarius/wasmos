@@ -2277,7 +2277,7 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
     }
     (void)pm_inherit_child_cwd(pm_context_id, job->owner_context, pid);
 
-    /* Auto-reap fire-and-forget one-shots on exit so their g_processes[] slot is
+    /* Auto-reap fire-and-forget one-shots on exit so their process table slot is
      * freed (PROC_SPAWN_PATH_FLAG_AUTOREAP); DETACH implies the same (no waiter).
      * Reaping only fires post-exit, so this is orthogonal to the ready-gating
      * below and applies to both the ready-gated and immediate-reply paths.  NOT

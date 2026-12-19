@@ -493,10 +493,10 @@ enum {
     WASMOS_ERR_APPREG_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 4), /* the sender lacks the apps.install capability, which installing and removing a package require */
     WASMOS_ERR_APPREG_ALTERED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 5), /* the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed */
     WASMOS_ERR_APPREG_NOT_INSTALLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 6), /* no package of that file name is in the install directory */
-    WASMOS_ERR_PROCESS_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 1), /* every slot of the process table is in use (PROCESS_MAX_COUNT) */
+    WASMOS_ERR_PROCESS_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 1), /* every slot of the process table is in use and no memory is left to grow it */
     WASMOS_ERR_PROCESS_ADDRESS_SPACE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 2), /* the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table */
     WASMOS_ERR_PROCESS_NAME_TOO_LONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 3), /* the process name does not fit PROCESS_NAME_MAX */
-    WASMOS_ERR_PROCESS_THREAD_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 4), /* every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created */
+    WASMOS_ERR_PROCESS_THREAD_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 4), /* every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created */
     WASMOS_ERR_PROCESS_MAIN_THREAD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 5), /* the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published */
     WASMOS_ERR_PROCESS_KERNEL_STACK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 6), /* no memory for the process's kernel stack (PROCESS_STACK_SIZE) */
 };
@@ -1424,10 +1424,10 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_APPREG_NOT_AUTHORIZED: return "the sender lacks the apps.install capability, which installing and removing a package require";
     case WASMOS_ERR_APPREG_ALTERED: return "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed";
     case WASMOS_ERR_APPREG_NOT_INSTALLED: return "no package of that file name is in the install directory";
-    case WASMOS_ERR_PROCESS_TABLE_FULL: return "every slot of the process table is in use (PROCESS_MAX_COUNT)";
+    case WASMOS_ERR_PROCESS_TABLE_FULL: return "every slot of the process table is in use and no memory is left to grow it";
     case WASMOS_ERR_PROCESS_ADDRESS_SPACE: return "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table";
     case WASMOS_ERR_PROCESS_NAME_TOO_LONG: return "the process name does not fit PROCESS_NAME_MAX";
-    case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created";
+    case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created";
     case WASMOS_ERR_PROCESS_MAIN_THREAD: return "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published";
     case WASMOS_ERR_PROCESS_KERNEL_STACK: return "no memory for the process's kernel stack (PROCESS_STACK_SIZE)";
     default: return "unknown error";

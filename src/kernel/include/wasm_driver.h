@@ -73,9 +73,9 @@ typedef struct {
 
 #endif /* WASMOS_WASM_RUNTIME */
 
-/* Initialize the WASM driver subsystem; called once during kernel startup, before any
- * wasm_driver_start.  Only prepares the per-pid driver registry's lock; it does not
- * create a runtime. */
+/* Kernel bring-up hook of the WASM driver subsystem; called once during kernel startup,
+ * before any wasm_driver_start.  Neither runtime keeps kernel-global driver state, so it
+ * prepares nothing and creates no runtime. */
 void wasm_driver_init(void);
 
 /* Instantiate the configured runtime backend and load the WASM module described

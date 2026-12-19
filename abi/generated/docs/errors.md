@@ -627,9 +627,9 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 
 | Code | Value | Description |
 |---|---|---|
-| `WASMOS_ERR_PROCESS_TABLE_FULL` | -0x00260001 | every slot of the process table is in use (PROCESS_MAX_COUNT) |
+| `WASMOS_ERR_PROCESS_TABLE_FULL` | -0x00260001 | every slot of the process table is in use and no memory is left to grow it |
 | `WASMOS_ERR_PROCESS_ADDRESS_SPACE` | -0x00260002 | the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table |
 | `WASMOS_ERR_PROCESS_NAME_TOO_LONG` | -0x00260003 | the process name does not fit PROCESS_NAME_MAX |
-| `WASMOS_ERR_PROCESS_THREAD_TABLE_FULL` | -0x00260004 | every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created |
+| `WASMOS_ERR_PROCESS_THREAD_TABLE_FULL` | -0x00260004 | every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created |
 | `WASMOS_ERR_PROCESS_MAIN_THREAD` | -0x00260005 | the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published |
 | `WASMOS_ERR_PROCESS_KERNEL_STACK` | -0x00260006 | no memory for the process's kernel stack (PROCESS_STACK_SIZE) |

@@ -1608,8 +1608,6 @@ static int warp_require_system_control_capability(uint32_t context_id) {
 // Linear-memory overlay tracking — mirrors g_wasm_overlay_maps in wasm3/link.c
 // ---------------------------------------------------------------------------
 
-#define WARP_OVERLAY_MAP_SLOTS (PROCESS_MAX_COUNT * 32)
-
 /* One linear-memory window. An xfer-buffer window (WARP_XFER_OWNER_TAG /
  * WARP_XFER_BORROW_TAG) also
  * records the authority it was mapped under -- (buffer_id, borrow_id,
@@ -1636,7 +1634,13 @@ struct WarpOverlayMap {
     uint8_t valid;
 };
 
-static WarpOverlayMap g_warp_overlay_maps[WARP_OVERLAY_MAP_SLOTS];
+/* The windows: a chunked list (list.h, LIST_IMPL_ARRAY_CHUNK) that grows when
+ * every entry is valid and never removes one -- an entry is reused through its
+ * valid flag -- so an entry pointer stays valid for the life of the kernel.
+ * Created by the first reservation. */
+static list_t g_warp_overlay_maps;
+static uint8_t g_warp_overlay_maps_ready;
+#define WARP_OVERLAY_MAPS_CHUNK 64u
 /* Guards g_warp_overlay_maps, which every process shares and tracks, untracks and
  * tests from any CPU. An xfer window is detached entirely under it, so a revoke
  * on one CPU and the owner's own unmap on another cannot both detach it, and a
@@ -1648,15 +1652,14 @@ static ksync_spinlock_t g_overlay_lock;
 /* Registry of the linear-memory windows a process has had something mapped into, used
  * to keep a later placement from overlapping an earlier one and, for xfer-buffer
  * windows, to detach them.  Bit 31 of the id marks a region/block window; an
- * xfer-buffer window carries WARP_XFER_OWNER_TAG or WARP_XFER_BORROW_TAG.  The table is a fixed
- * PROCESS_MAX_COUNT*32 array (TODO(#272): growable storage).  A window that is not recorded is
- * invisible to the overlap check, so a later placement -- above all one reusing the window arena --
- * could land on it while it is live.  Every placement therefore claims its entry BEFORE it places
- * and is refused (WASMOS_ERR_LINMEM_UNTRACKED) when the table is full.  Every access holds
- * g_overlay_lock.
+ * xfer-buffer window carries WARP_XFER_OWNER_TAG or WARP_XFER_BORROW_TAG.  The table grows on
+ * demand.  A window that is not recorded is invisible to the overlap check, so a later placement
+ * -- above all one reusing the window arena -- could land on it while it is live.  Every placement
+ * therefore claims its entry BEFORE it places and is refused (WASMOS_ERR_LINMEM_UNTRACKED) when
+ * no entry can be had (no memory to grow the table).  Every access holds g_overlay_lock.
  *
  * warp_overlay_map_reserve: claim an entry for a window `pid` is about to place; nullptr
- *   when the table is full.  The entry has size 0, which the overlap check ignores, and
+ *   when the table cannot grow.  The entry has size 0, which the overlap check ignores, and
  *   the WARP_OVERLAY_PENDING_ID id, which no lookup matches.
  * warp_overlay_map_set: record the placed window in a reserved entry, or resize an
  *   existing (pid, id, offset) window and give the reserved entry back.
@@ -1667,19 +1670,38 @@ static ksync_spinlock_t g_overlay_lock;
 /* The id of a reserved entry; every tracking-id namespace leaves it unused. */
 #define WARP_OVERLAY_PENDING_ID 0xFFFFFFFFu
 
+/* Walk every entry, valid or not. Caller holds g_overlay_lock. */
+static WarpOverlayMap* warp_overlay_first(list_iter_t* it) {
+    if (!g_warp_overlay_maps_ready)
+        return nullptr;
+    return static_cast<WarpOverlayMap*>(list_first(&g_warp_overlay_maps, it));
+}
+static WarpOverlayMap* warp_overlay_next(list_iter_t* it) {
+    return static_cast<WarpOverlayMap*>(list_next(it));
+}
+
 static WarpOverlayMap* warp_overlay_map_reserve(uint32_t pid) {
     WarpOverlayMap* claimed = nullptr;
+    list_iter_t it;
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        WarpOverlayMap* s = &g_warp_overlay_maps[i];
+    if (!g_warp_overlay_maps_ready && list_init(&g_warp_overlay_maps,
+                                                (uint32_t)sizeof(WarpOverlayMap),
+                                                LIST_IMPL_ARRAY_CHUNK,
+                                                WARP_OVERLAY_MAPS_CHUNK) == 0)
+        g_warp_overlay_maps_ready = 1;
+    for (WarpOverlayMap* s = warp_overlay_first(&it); s; s = warp_overlay_next(&it)) {
         if (!s->valid) {
-            *s = WarpOverlayMap{};
-            s->pid = pid;
-            s->overlay_id = WARP_OVERLAY_PENDING_ID;
-            s->valid = 1;
             claimed = s;
             break;
         }
+    }
+    if (!claimed && g_warp_overlay_maps_ready)
+        claimed = static_cast<WarpOverlayMap*>(list_alloc(&g_warp_overlay_maps));
+    if (claimed) {
+        *claimed = WarpOverlayMap{};
+        claimed->pid = pid;
+        claimed->overlay_id = WARP_OVERLAY_PENDING_ID;
+        claimed->valid = 1;
     }
     ksync_spinlock_unlock(&g_overlay_lock);
     return claimed;
@@ -1688,8 +1710,8 @@ static WarpOverlayMap* warp_overlay_map_reserve(uint32_t pid) {
 static void warp_overlay_map_set(WarpOverlayMap* reserved, uint32_t id, uint32_t offset,
                                  uint32_t size) {
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        WarpOverlayMap* s = &g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* s = warp_overlay_first(&it); s; s = warp_overlay_next(&it)) {
         if (s != reserved && s->valid && s->pid == reserved->pid && s->overlay_id == id &&
             s->offset == offset) {
             s->size = size;
@@ -1712,29 +1734,30 @@ static void warp_overlay_map_cancel(WarpOverlayMap* reserved) {
 
 static void warp_overlay_map_untrack(uint32_t pid, uint32_t id) {
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i)
-        if (g_warp_overlay_maps[i].valid && g_warp_overlay_maps[i].pid == pid &&
-            g_warp_overlay_maps[i].overlay_id == id)
-            g_warp_overlay_maps[i].valid = 0;
+    list_iter_t it;
+    for (WarpOverlayMap* s = warp_overlay_first(&it); s; s = warp_overlay_next(&it))
+        if (s->valid && s->pid == pid && s->overlay_id == id)
+            s->valid = 0;
     ksync_spinlock_unlock(&g_overlay_lock);
 }
 
 /* Drops every window `pid` holds, whatever its id. Called from the reap path:
- * pids are never reused and the table is fixed-size, so an entry left behind by a
- * dead process is a slot lost for the life of the kernel. */
+ * pids are never reused, so an entry left behind by a dead process is never
+ * reused and the table grows past it for the life of the kernel. */
 static void warp_overlay_map_release_pid(uint32_t pid) {
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i)
-        if (g_warp_overlay_maps[i].valid && g_warp_overlay_maps[i].pid == pid)
-            g_warp_overlay_maps[i].valid = 0;
+    list_iter_t it;
+    for (WarpOverlayMap* s = warp_overlay_first(&it); s; s = warp_overlay_next(&it))
+        if (s->valid && s->pid == pid)
+            s->valid = 0;
     ksync_spinlock_unlock(&g_overlay_lock);
 }
 
 static int warp_overlay_map_find(uint32_t pid, uint32_t id, WarpOverlayMap* out) {
     int found = 0;
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        const WarpOverlayMap* slot = &g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
         if (slot->valid && slot->pid == pid && slot->overlay_id == id) {
             *out = *slot;
             found = 1;
@@ -1749,8 +1772,8 @@ static uint8_t warp_overlay_map_overlaps(uint32_t pid, uint32_t offset, uint32_t
     uint64_t a0 = offset, a1 = (uint64_t)offset + size;
     uint8_t overlaps = 0;
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        const WarpOverlayMap* s = &g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* s = warp_overlay_first(&it); s; s = warp_overlay_next(&it)) {
         if (!s->valid || s->pid != pid || s->size == 0)
             continue;
         uint64_t b0 = s->offset, b1 = b0 + s->size;
@@ -1792,8 +1815,8 @@ static int warp_restore_linear_window(WarpCallContext* ctx, uint32_t offset, uin
          * range instead: the window lives in guarded, app-unused linmem, and a
          * fresh commit is exactly what the slot hands out initially.
          * TODO(linmem-window): preserving the original contents would need the
-         * displaced frames recorded per map; WARP_OVERLAY_MAP_SLOTS is
-         * PROCESS_MAX_COUNT*32, so a per-slot frame array is too costly. */
+         * displaced frames recorded per map, and a frame array per entry of a
+         * table shared by every process is too costly. */
         return linmem_slot_commit(virt, 0, pages_n);
     }
     if (virt < KERNEL_HIGHER_HALF_BASE || (virt & 0xFFFULL) != 0) {
@@ -2573,9 +2596,10 @@ static bool warp_xfer_window_find(uint32_t pid, uint32_t buffer_id, uint32_t bor
                                   WarpOverlayMap* out) {
     bool found = false;
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS && !found; ++i) {
-        if (warp_xfer_window_is(&g_warp_overlay_maps[i], pid, buffer_id, borrow_id)) {
-            *out = g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* s = warp_overlay_first(&it); s && !found; s = warp_overlay_next(&it)) {
+        if (warp_xfer_window_is(s, pid, buffer_id, borrow_id)) {
+            *out = *s;
             found = true;
         }
     }
@@ -2620,8 +2644,8 @@ static int warp_xfer_window_detach_locked(WarpOverlayMap* slot) {
  * xfer_buffer_cpu_authorized no longer confirms. */
 extern "C" void wasm_xfer_windows_revoked(uint32_t buffer_id) {
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        WarpOverlayMap* slot = &g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
         if (!slot->valid || slot->phys_base == 0 ||
             (buffer_id != 0 && slot->buffer_id != buffer_id)) {
             continue;
@@ -2648,8 +2672,8 @@ extern "C" void wasm_xfer_windows_release_pid(uint32_t pid) {
         return;
     }
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        WarpOverlayMap* slot = &g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
         if (slot->valid && slot->pid == pid && slot->phys_base != 0) {
             slot->phys_base = 0;
             slot->valid = 0;
@@ -2759,8 +2783,8 @@ static uint32_t warp_xfer_window_map(WarpCallContext* ctx, uint32_t context_id, 
 static uint32_t warp_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id) {
     uint32_t status = 0;
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        WarpOverlayMap* slot = &g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* slot = warp_overlay_first(&it); slot; slot = warp_overlay_next(&it)) {
         if (warp_xfer_window_is(slot, pid, buffer_id, borrow_id)) {
             if (slot->phys_base != 0 && warp_xfer_window_detach_locked(slot) != 0) {
                 status = (uint32_t)WASMOS_ERR_XFER_BUFFER_INTERNAL;
@@ -2834,8 +2858,8 @@ static int warp_guest_out_writable(void* ctx_, uint32_t off, uint32_t len) {
     uint64_t a0 = off, a1 = (uint64_t)off + len;
     int writable = 1;
     ksync_spinlock_lock(&g_overlay_lock);
-    for (uint32_t i = 0; i < WARP_OVERLAY_MAP_SLOTS; ++i) {
-        const WarpOverlayMap* s = &g_warp_overlay_maps[i];
+    list_iter_t it;
+    for (WarpOverlayMap* s = warp_overlay_first(&it); s; s = warp_overlay_next(&it)) {
         if (!s->valid || s->pid != ctx->pid || s->phys_base == 0 || s->writable)
             continue;
         uint64_t b0 = s->offset, b1 = b0 + s->size;

@@ -768,7 +768,7 @@ conflating them mislabels every mount:
 
 - `kind` (`arg0`) is `FSMGR_BACKEND_BLOCK` or `FSMGR_BACKEND_PSEUDO`. It separates a
   backend served from a block device from one served from anything else
-  (initfs today, a devfs or sysfs later), and carries **no filesystem
+  (initfs, tmpfs, and the proposed sysfs), and carries **no filesystem
   identity** — every block-backed backend reports the same value whatever it
   mounts.
 - `fs_type` (`arg1`) is the `FS_TYPE_*` the backend serves, and is the only field
@@ -787,9 +787,10 @@ FAT.
 A backend that sits on no block device names itself the same way: initfs reports
 `FS_TYPE_INITFS` and tmpfs reports `FS_TYPE_TMPFS`, so `FS_TYPE_*` is the single
 namespace for "which filesystem"
-rather than a probe-result enum with pseudo-filesystems handled beside it. A
-future devfs or sysfs is therefore a value in `abi/constants.yaml` plus a lookup
-row, and costs no branch at any call site. Such a value is meaningless in a
+rather than a probe-result enum with pseudo-filesystems handled beside it. sysfs
+([sysfs](40-sysfs.md)) is therefore a value in `abi/constants.yaml` plus a lookup
+row, and costs no branch at any call site. There is no devfs: a device is a
+service endpoint, not a file. Such a value is meaningless in a
 `SUBSYSTEM=="volume"` rule -- a volume is a formatted block device, so a rule
 spelling one could never match, and the rule parser does not accept one.
 

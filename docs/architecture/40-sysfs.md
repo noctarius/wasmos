@@ -1,0 +1,347 @@
+## sysfs: The System Introspection Filesystem
+
+> **Documentation status: Proposed.** Nothing described here is implemented.
+> The work is tracked by #639.
+
+**Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
+class discovery), [Capability and Policy](10-capability-and-policy.md),
+[DMA and Transfers](12-dma-transfers.md) (transfer-buffer ownership and
+reborrows), [Drivers and Services](15-drivers-and-services.md) (the
+supervisor), [Device Manager](16-device-manager-and-bus-enumeration.md),
+[Filesystem Stack](18-filesystem-stack.md) (deferred replies, backend identity,
+symbolic links), [Virtual Terminal](19-virtual-terminal.md),
+[Coroutines and Futures](32-coroutines-futures-promises.md),
+[ABI IDL and Error Model](34-abi-idl-and-error-model.md).
+
+---
+
+### Goal
+
+One pseudo-filesystem, mounted at `/sys`, presents the system's live state as
+directories and small text files: devices, supervised units, mounts, services,
+service classes and processes. `ls`, `cat`, scripts, the explorer and tests
+inspect the system through ordinary paths, without a dedicated utility and a
+dedicated query opcode per question. The same tree carries the handful of
+POSIX device nodes ported software expects (`null`, `zero`, `urandom`, `tty`),
+which `/dev` reaches through a symbolic link.
+
+### Scope and Non-Goals
+
+- **In scope:** six subtrees -- `devices/`, `units/`, `mounts/`, `services/`,
+  `class/`, `proc/` -- registered by the services that own the data; symbolic
+  links between them; the four device nodes; read access to all of it, and
+  the writes `null` and `tty` take.
+- **Designed, not served in the first version:** writes to registered nodes
+  (see Writes). The protocol reserves what they need, so adding them is not a
+  protocol break.
+- **Not a devfs.** A device here is a service endpoint found by name or class
+  and spoken to with typed opcodes and request descriptors in a client-owned
+  transfer buffer. sysfs never relays a device's data path: a node DESCRIBES a
+  device; it is not a handle to it. The four device nodes are the exception,
+  and none of them stands for hardware.
+
+---
+
+### Ownership: sysfs Holds Names, Owners Hold Values
+
+sysfs (`fs_sysfs`, `FS_TYPE_SYSFS`, `kind = FSMGR_BACKEND_PSEUDO`) is a
+filesystem backend like tmpfs: fs-manager routes `/sys` to it, and it answers
+the FS protocol. Its tree holds NAMES -- directories, leaf files and links --
+each registered by an **owner**, the service whose data the node shows, with the
+owner's endpoint and a token the owner chose.
+
+sysfs holds no values. A leaf's text is produced by its owner when a reader
+opens it. A cached value would be an announced state that drifts from the
+owner's own table; asking the owner is the only read that cannot be stale.
+
+| Subtree | Owner | Source of truth |
+|---------|-------|-----------------|
+| `devices/` | device-manager | its device records (PCI, ACPI, block, volume) |
+| `devices/char/null`, `zero`, `urandom` | sysfs itself | none (built in) |
+| `devices/char/tty` | vt | its slot table |
+| `units/` | supervisor | its unit table |
+| `mounts/` | fs-manager | its mount table |
+| `services/`, `class/`, `proc/` | process manager | its name and class registries, its process table |
+| `version` | sysfs itself | built in |
+
+An owner implements the sysfs owner protocol (Registration, Rendering) on an
+endpoint of its own, not the FS protocol. A shared helper in libsys builds the
+registration descriptor, re-registers on a sysfs restart and dispatches render
+requests to per-token callbacks.
+
+### Layout
+
+```
+/sys/
+  version                      sysfs: the protocol version, one line
+  devices/                     device-manager
+    pci/<SSSS:BB:DD.F>/          vendor device class subclass prog_if irq bars driver rule
+    acpi/<HID.uid>/              hid class irq windows driver console
+    block/<id>/                  size block_size model removable parent driver
+    volume/<uuid>/               fstype label uuid device mount
+    char/                        the device nodes
+      null zero urandom          sysfs, built in
+      tty                        vt
+  units/<unit>/                supervisor: state restart pid exit
+  mounts/<n>/                  fs-manager: path type source backend_pid
+  services/<name>/             process manager: pid classes endpoint
+  class/<class>/<instance>     process manager: link to ../../services/<name>
+  proc/                        process manager, listed by the owner:
+    <pid>/                       name state runtime ring memory ipc
+```
+
+`/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs at
+boot once `/sys` is mounted, so `open("/dev/null")` resolves through fs-manager
+like any link ([Filesystem Stack](18-filesystem-stack.md), "Symbolic Links").
+Until sysfs is mounted it dangles, and an open through it is NOT_FOUND.
+
+**Stable names.** A node is named by an identity that survives a restart of its
+owner: a PCI function by `SSSS:BB:DD.F`, an ACPI device by `_HID` plus `_UID`
+(or its namespace path when it has none), a block device by its canonical id
+([Partition Manager](36-partition-manager-and-block-identity.md)), a volume by
+its uuid, a service by its name, a class by `class/instance`, a process by its
+pid, a unit by its unit name. Never by a slot index or a table position.
+
+**Values.** One value per file, as text, newline-terminated:
+`cat /sys/devices/pci/0000:00:03.0/vendor` prints `0x1af4`. A value that is a
+list is one item per line.
+
+---
+
+### Node Kinds
+
+| Kind | Children | Read | Registered with |
+|------|----------|------|-----------------|
+| `DIR` | registered | READDIR from the tree | name |
+| `LEAF` | none | a snapshot the owner renders at OPEN | name |
+| `LINK` | none | a redirect to its target | name, target |
+| `LISTED_DIR` | named by the owner on demand | READDIR and lookup forwarded to the owner | name |
+| `STREAM` | none | every READ and WRITE served as it comes | name |
+
+- **`LEAF`.** OPEN asks the owner to render the value (Rendering). The text it
+  writes is that descriptor's snapshot: READ and SEEK serve from it, CLOSE frees
+  it. A reader sees one consistent value even when it changes while being read.
+  STAT before OPEN reports size 0; readers read to end of file
+  (`src/utils/cat` never sizes a read by STAT).
+- **`LINK`.** The target is registered with the node and held by sysfs, the
+  one value it does hold: it is structure, not state. A walk that meets a link
+  answers `FS_IPC_SYMLINK_REDIRECT` exactly as tmpfs and WFS do, and
+  fs-manager follows it, so `class/` leads into `services/` and `/dev` into
+  `devices/char`. A STAT under `FS_PATH_NOFOLLOW` reports `S_IFLNK | 0777`.
+- **`LISTED_DIR`.** For a set that changes faster than registering each member
+  is worth -- `proc/`, one entry per live process. Its children are not in the
+  tree. READDIR is paged through the owner (`SYSFS_LIST_REQ`), and a path below
+  it is resolved one component at a time by the owner (`SYSFS_LOOKUP_REQ`),
+  which answers a token and a kind for the child; from there on the child is
+  read like a registered node.
+- **`STREAM`.** No snapshot and no size: STAT reports size 0 and the
+  character-device type, SEEK succeeds and moves nothing, and each READ or WRITE
+  is served as it arrives. `null`, `zero` and `urandom` are streams sysfs serves
+  itself: `null` reads as end of file and accepts and discards every write,
+  `zero` fills every read, and `urandom` fills every read from the runtime's
+  entropy source (WASI `random_get`). `tty` is a stream its owner serves
+  (Writes).
+
+---
+
+### Registration
+
+Two requests reach sysfs on its service endpoint (the `sysfs` service class),
+not through fs-manager:
+
+- **`SYSFS_REGISTER_REQ`** adds nodes. Its payload is a descriptor in a transfer
+  buffer the OWNER owns and lends READ (`arg0 = buffer_id`, `arg1 = offset`,
+  `arg2 = size`): registration is the owner's request, so the owner is the
+  client of the exchange ([DMA and Transfers](12-dma-transfers.md)). Paths and
+  names grow, so none of it travels in argument words.
+- **`SYSFS_UNREGISTER_REQ`** removes the node a token names and everything below
+  it: removing a device is one message.
+- Both are answered with `FS_IPC_RESP` or `FS_IPC_ERROR` and a packed code. The
+  owner handles the answer in its own loop and never waits for it.
+
+The descriptor is a header -- version, entry count -- followed by entries:
+
+```
+uint64_t parent_token;   /* 0: `name` is a path from /sys at which to attach  */
+uint64_t token;          /* the owner's name for this node; unique per owner   */
+uint8_t  kind;           /* DIR, LEAF, LINK, LISTED_DIR, STREAM                */
+uint8_t  flags;          /* reserved for WRITABLE (Writes); 0 until served     */
+uint16_t name_len;       /* bytes of name that follow                          */
+uint16_t target_len;     /* LINK: bytes of target after the name; else 0      */
+char     name[name_len], target[target_len];
+```
+
+Entries are applied in order, so a directory and its eight attributes are one
+request. A parent must be registered earlier in the same request or before it.
+Tokens are the owner's choice, so the reply carries no ids: an owner encodes
+whatever it needs to find its record again, typically an identity and a
+generation, and a token whose generation is over is how an owner recognises a
+render for a node that has since gone.
+
+A request is applied whole or not at all, and is refused for a name already
+taken at that place, an unknown parent, a path outside the owner's entitlement,
+or a full tree.
+
+### Entitlement
+
+Registering requires the `sysfs.register` capability (a new kernel capability
+kind, checked with `wasmos_ipc_endpoint_has_cap` on the request's source). It
+says that a service may register at all; WHERE it may register is sysfs's own
+table, mapping a path to the service name its owner registers under:
+
+| Path | Owner | Identified by |
+|------|-------|---------------|
+| `devices` | device-manager | service name `devmgr.inv` |
+| `devices/char/tty` | vt | service name `vt` |
+| `units` | supervisor | service name `supervisor` |
+| `mounts` | fs-manager | service name `fs.vfs` |
+| `services`, `class`, `proc` | process manager | the process-manager endpoint every process is given in its spawn-info |
+
+The longest entry prefixing a path decides, as mount routing does: `vt` may
+register `devices/char/tty` and nothing else under `devices/`. A REGISTER
+whose source context is not the context that holds the entry's service name in
+the process manager's registry (or, for the process manager's subtrees, the
+context of its endpoint) is refused as not entitled. sysfs resolves that
+name with a deferred lookup and keeps the result until the owner's context
+ends. The built-in nodes belong to sysfs, are in place before the first
+registration is accepted, and cannot be claimed.
+
+---
+
+### Rendering
+
+A read of a `LEAF` is an exchange in which sysfs is the client:
+
+1. fs-manager sends OPEN. sysfs walks its tree to the leaf, acquires a render
+   buffer it OWNS, lends it WRITE to the owner, and sends
+   `SYSFS_RENDER_REQ` with the token. The OPEN is now a pending record; sysfs
+   returns to its loop.
+2. The owner writes the value into the buffer and answers with its length, or
+   with the packed code for a token it no longer knows (node gone).
+3. sysfs keeps the buffer as the descriptor's snapshot and answers the OPEN.
+   READ copies from it into the reader's buffer; CLOSE releases it, which
+   revokes the owner's grant with it.
+
+`SYSFS_LIST_REQ` (token, cursor) and `SYSFS_LOOKUP_REQ` (token, name) follow the
+same shape for a `LISTED_DIR`: sysfs owns the page buffer, the owner fills one
+page of names and kinds and the cursor to continue from, and READDIR of
+`proc/` with many processes pages through the owner rather than rendering
+everything at once.
+
+A render has a deadline. An owner that does not answer in time fails the OPEN
+with an owner-timeout code; an owner whose endpoint hangs up fails it at once.
+Neither is retried.
+
+Snapshots are bounded in total. An OPEN that would exceed the bound is refused
+with `WASMOS_ERR_FS_BUSY`, which is retryable, rather than growing sysfs's
+memory with the number of open descriptors.
+
+### Never Blocking
+
+No party to this protocol waits for an answer: sysfs answers fs-manager from
+pending records, renders are futures with a deadline, and an owner sends a
+registration and carries on. Two loops make any wait a deadlock:
+
+- **fs-manager → sysfs → fs-manager.** Reading `/sys/mounts/0/path` is a
+  request fs-manager routes to sysfs, which asks fs-manager to render it. Both
+  ends serve from their loops, so the render is answered while the read is
+  pending.
+- **fs-manager → sysfs → device-manager → fs-manager.** device-manager reads its
+  rules and spawns its drivers through fs-manager. If it waited on a REGISTER
+  reply while sysfs waited on one of its renders, neither would move. It does
+  neither: the reply is handled in its loop, and the render is answered from an
+  endpoint it services during bring-up.
+
+These are the same terms fs-manager already keeps with its backends
+([Filesystem Stack](18-filesystem-stack.md), "Deferred Replies"), extended to
+sysfs's own peers. No synchronous call (`wasmos_ipc_call`, send-then-select)
+appears on either side.
+
+### Lifetimes
+
+- **An owner ends.** Its endpoint's `WASMOS_IPC_HANGUP` (or its class REMOVE)
+  makes sysfs remove every node it registered and fail every render pending on
+  it. A crashed owner leaves nothing behind, and a restarted one registers
+  afresh.
+- **A node goes while open.** An unregister removes the name at once. A
+  descriptor already open keeps reading its snapshot until CLOSE; a new OPEN
+  fails as not found. A render that races the unregister is answered "node
+  gone" by the owner, and the OPEN fails with that code.
+- **sysfs restarts.** A restarted sysfs starts empty, while device-manager has
+  held its records since boot. Every owner subscribes to the `sysfs` service
+  class and, on its ADD, registers its whole subtree again from its own table.
+  An owner never assumes an earlier registration survived. Replay is
+  idempotent: a name the same owner already holds at the same place is
+  accepted, so an ADD that arrives while an owner is mid-update does no harm.
+- **Hotplug.** device-manager registers a device when its record is published
+  and unregisters it when the record is retired; the generation in the token
+  turns a render for the old device into "node gone".
+
+---
+
+### Writes
+
+The first version serves no write to a registered node: WRITE, MKDIR, UNLINK,
+RMDIR, RENAME and SYMLINK are refused with `WASMOS_ERR_FS_READ_ONLY`, and the
+`flags` field of a registration entry must be 0. The built-in `null` is the one
+node that accepts writes, and it discards them.
+
+Writes are reserved in the protocol as follows, so that adding them changes no
+existing message:
+
+- A registration entry marked `WRITABLE` admits WRITE on that node; any other
+  node stays read-only.
+- A write to a `LEAF` is one value, applied whole: sysfs forwards it as
+  `SYSFS_WRITE_REQ` (token, bytes) and answers the reader's WRITE when the
+  owner has applied or refused it. Control actions remain the owner's own
+  opcodes; a writable leaf is a setting, not a command channel.
+- A READ or WRITE on an owner's `STREAM` is forwarded to the owner per request,
+  with the reader's buffer reborrowed along the chain fs-manager already uses
+  for backends ([DMA and Transfers](12-dma-transfers.md)): fs-manager →
+  sysfs → owner, each hop unborrowing its own reborrow when the request ends.
+- `tty` is the first owner stream. It writes to and reads from the opening
+  process's own terminal, so the owner needs the context that opened it, which
+  no FS request carries to a backend today. The OPEN request gains that field
+  together with this write path.
+
+---
+
+### Placement and Identity
+
+sysfs is placed by a device-manager rule, as the tmpfs instances are:
+
+```
+SUBSYSTEM=="boot", ENV{MOUNT}="/sys", ENV{FSTYPE}="sysfs"
+```
+
+fs-manager submits it to the supervisor as `fs_sysfs@/sys` with
+`restart=on-failure`. It answers `FSMGR_IPC_BACKEND_INFO_REQ` with
+`kind = FSMGR_BACKEND_PSEUDO` and `fs_type = FS_TYPE_SYSFS`, and `mount` lists
+it as `sysfs`. The boot script creates `/dev -> /sys/devices/char` after the
+rule has run.
+
+### ABI
+
+- `FS_TYPE_SYSFS` in `abi/constants.yaml`, with its row in
+  `fsmgr_backend_fs_name` and in fs-manager's filesystem-type table.
+- A `sysfs` subsystem in `abi/opcodes.yaml`: `SYSFS_REGISTER_REQ`,
+  `SYSFS_UNREGISTER_REQ`, `SYSFS_RENDER_REQ`, `SYSFS_LIST_REQ`,
+  `SYSFS_LOOKUP_REQ`, their responses, and `SYSFS_WRITE_REQ` reserved; the
+  registration descriptor in a generated header.
+- Packed codes in `abi/errors.yaml` for: node gone, name taken, parent unknown,
+  not entitled, owner timeout.
+- The `sysfs.register` capability kind.
+
+### Implementation Order
+
+1. The backend over a registered tree, with the built-in nodes, the
+   registration and render protocol, entitlement and sweeping, and a test-only
+   owner; the tree and its bookkeeping behind a host-testable seam, as
+   `fs_tmpfs_store.zig` is for tmpfs.
+2. `/dev` and the built-in device nodes `null`, `zero` and `urandom`.
+3. device-manager registers `devices/`.
+4. fs-manager registers `mounts/`; the supervisor registers `units/`.
+5. The process manager registers `services/` and `class/`, and lists `proc/`.
+6. The write path: owner streams with `tty` as the first, and writable
+   leaves when a first setting needs one.
+7. Hotplug: registration follows record publication and retirement.

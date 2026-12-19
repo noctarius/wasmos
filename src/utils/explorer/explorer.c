@@ -14,9 +14,9 @@
  * package's header and asset table (docs/architecture/13, "App manifest");
  * rows stay in file-name order. The app registry then describes each package
  * row, one at a time (APPREG_IPC_DESCRIBE_REQ, verified afresh): a package no
- * trusted key verified carries the open padlock and the Kind "Application
+ * trusted key verified carries the open padlock and the Kind "Package
  * (unverified)", one whose signature does not match its bytes the
- * crossed-out padlock and "Application (altered)"; one the naming rule
+ * crossed-out padlock and "Package (altered)"; one the naming rule
  * renamed shows under the registry's name, and one whose icon it withholds
  * shows its kind's icon. An error answer fails closed: the row is unverified,
  * under its file name and with its kind's icon. Activating (double-clicking) a folder opens
@@ -712,7 +712,8 @@ static uint32_t explorer_shown_icon(const explorer_entry_t* e, uint32_t kind_ico
 }
 
 /* The list row of entry `i`: "name\tkind\tsize" (the columns), the name as
- * explorer_shown_name, the kind of an unverified or altered package saying so,
+ * explorer_shown_name, the kind of an unverified or altered package "Package
+ * (unverified)" or "Package (altered)",
  * the size empty for a folder and until the file's STAT has answered. */
 static void explorer_row_text(char* out, size_t cap, int32_t i) {
     const explorer_entry_t* e = &g_entries.items[i];
@@ -724,12 +725,11 @@ static void explorer_row_text(char* out, size_t cap, int32_t i) {
     }
     snprintf(out,
              cap,
-             "%s\t%s%s\t%s",
+             "%s\t%s\t%s",
              explorer_shown_name(e),
-             k.kind,
-             badge == UI_BADGE_ALTERED      ? " (altered)"
-             : badge == UI_BADGE_UNVERIFIED ? " (unverified)"
-                                            : "",
+             badge == UI_BADGE_ALTERED      ? "Package (altered)"
+             : badge == UI_BADGE_UNVERIFIED ? "Package (unverified)"
+                                            : k.kind,
              size);
 }
 

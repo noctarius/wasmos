@@ -613,6 +613,19 @@ policy; the workbench is an app like any other.
   started as a menu click is (the user's own action, through `launch_path`);
   another file opens in the first app of the catalog that opens its type
   (below, "Documents"), or logs `[workbench] desktop: nothing opens <path>`.
+  The app registry describes each package (`APPREG_IPC_DESCRIBE_REQ`, doc 23,
+  "App Registry"), one at a time, when it appears and again whenever the
+  registry's listing changes: one no trusted key verified carries the amber
+  open padlock, one whose signature does not match its bytes the red
+  crossed-out padlock, at the icon's corner; one the naming rule renames
+  shows under its file name, and one whose icon the registry withholds shows
+  the package icon. An error answer fails closed: unverified, under the file
+  name, with the package icon. A package keeps what it was last told until
+  the next answer, and a package overwritten in place with the same manifest
+  shows the earlier answer until the registry's listing changes. Logged as
+  `[workbench] desktop trust <path>: <trust>[ renamed][ unchecked][ withheld]`
+  when a marked package's look changes. `.wap` matches in any case (a FAT
+  volume without long names lists files in capitals).
   A click selects, a double click or
   Enter opens, the arrow keys move the selection, drawn as a rounded box; an
   empty part of the desktop clears it. Logged as

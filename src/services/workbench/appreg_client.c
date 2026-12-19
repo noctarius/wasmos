@@ -43,6 +43,7 @@ static app_catalog_t g_reading;
 
 static void list_send(void);
 static void opener_drop(void);
+static void describe_drop(void);
 
 static void reading_reset(void) {
     app_catalog_clear(&g_reading);
@@ -206,6 +207,7 @@ static void drop_registry(void) {
     reading_reset();
     opener_drop();
     g_registry = -1;
+    describe_drop(); /* after: its answer may ask again, and finds no registry */
 }
 
 /* Lend g_registry a buffer and WATCH it; the WATCH's answer starts the first
@@ -399,4 +401,123 @@ int32_t appreg_client_first_opener(const char* name, appreg_client_opener_fn don
 
 int32_t appreg_client_endpoint(void) {
     return g_registry;
+}
+
+/* The describe in flight: its buffer, the path asked about and whom to tell.
+ * The answer room holds a record, its path, a name of up to
+ * DESCRIBE_NAME_ROOM bytes and an icon; a longer name is answered NO_ROOM. */
+#define DESCRIBE_NAME_ROOM 4096u
+#define DESCRIBE_PATH_ROOM (SPAWN_WATCH_PATH_MAX + 1u)
+#define DESCRIBE_RESULT_CAP                                                                        \
+    ((uint32_t)sizeof(wasmos_appreg_entry_t) + DESCRIBE_PATH_ROOM + DESCRIBE_NAME_ROOM +           \
+     WASMOS_APPREG_ICON_MAX)
+static int32_t g_describe_buffer = -1;
+static int32_t g_describe_id; /* the DESCRIBE intent, 0 for none */
+static char g_describe_path[DESCRIBE_PATH_ROOM];
+static appreg_client_described_fn g_describe_done;
+static void* g_describe_user;
+
+static void describe_end(int32_t status, uint8_t trust, uint8_t flags, const char* name) {
+    const appreg_client_described_fn done = g_describe_done;
+    void* user = g_describe_user;
+    char path[DESCRIBE_PATH_ROOM];
+    memcpy(path, g_describe_path, sizeof(path));
+    (void)wasmos_xfer_buffer_release(g_describe_buffer);
+    g_describe_buffer = -1;
+    g_describe_id = 0;
+    g_describe_done = NULL;
+    done(user, path, status, trust, flags, name);
+}
+
+/* The registry ended or was bound anew: a describe in flight is answered by
+ * nobody now. */
+static void describe_drop(void) {
+    if (g_describe_buffer < 0)
+        return;
+    if (g_describe_id != 0)
+        wasmos_sys_intent_cancel(g_loop, g_describe_id);
+    describe_end(WASMOS_PEER_GONE, 0, 0, NULL);
+}
+
+static void on_described(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    g_describe_id = 0;
+    if (msg->type == APPREG_IPC_ERROR) {
+        describe_end(msg->arg0 < 0 ? msg->arg0 : WASMOS_INVAL, 0, 0, NULL);
+        return;
+    }
+    if (msg->type != APPREG_IPC_RESP) {
+        describe_end(WASMOS_PEER_GONE, 0, 0, NULL);
+        return;
+    }
+    const int32_t at = (int32_t)(sizeof(wasmos_appreg_request_t) + DESCRIBE_PATH_ROOM);
+    wasmos_appreg_entry_t h;
+    char* name = NULL;
+    int ok = msg->arg1 == 1 && msg->arg2 >= (int32_t)sizeof(h) &&
+             msg->arg2 <= (int32_t)DESCRIBE_RESULT_CAP &&
+             wasmos_xfer_buffer_read(g_describe_buffer, &h, (int32_t)sizeof(h), at) == 0 &&
+             h.bytes <= (uint32_t)msg->arg2 && h.name_len > 0 &&
+             h.bytes >= sizeof(h) + (uint32_t)h.name_len;
+    if (ok) {
+        name = (char*)malloc((size_t)h.name_len + 1u);
+        ok =
+            name && wasmos_xfer_buffer_read(
+                        g_describe_buffer, name, (int32_t)h.name_len, at + (int32_t)sizeof(h)) == 0;
+    }
+    if (ok) {
+        name[h.name_len] = '\0';
+        describe_end(WASMOS_ERR_NONE, h.trust, h.flags, name);
+    } else {
+        describe_end(name ? WASMOS_INVAL : WASMOS_NOMEM, 0, 0, NULL);
+    }
+    free(name);
+}
+
+int32_t appreg_client_describe(const char* path, appreg_client_described_fn done, void* user) {
+    const size_t len = strlen(path);
+    if (g_describe_buffer >= 0)
+        return WASMOS_AGAIN;
+    if (g_registry < 0)
+        return WASMOS_PEER_GONE;
+    if (len == 0 || len > SPAWN_WATCH_PATH_MAX)
+        return WASMOS_INVAL;
+    wasmos_appreg_request_t d;
+    memset(&d, 0, sizeof(d));
+    d.version = WASMOS_APPREG_VERSION;
+    d.bytes = (uint16_t)sizeof(d);
+    d.name_off = (uint32_t)sizeof(d);
+    d.name_len = (uint32_t)len;
+    d.result_off = (uint32_t)sizeof(d) + DESCRIBE_PATH_ROOM;
+    d.result_cap = DESCRIBE_RESULT_CAP;
+    const int32_t size = (int32_t)(d.result_off + d.result_cap);
+    g_describe_buffer = wasmos_xfer_buffer_acquire(size);
+    if (g_describe_buffer < 0) {
+        g_describe_buffer = -1;
+        return WASMOS_NOMEM;
+    }
+    if (wasmos_xfer_buffer_write(g_describe_buffer, &d, (int32_t)sizeof(d), 0) != 0 ||
+        wasmos_xfer_buffer_write(g_describe_buffer, path, (int32_t)len, (int32_t)d.name_off) != 0 ||
+        wasmos_xfer_buffer_borrow(g_registry,
+                                  g_describe_buffer,
+                                  WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0 ||
+        wasmos_sys_intent_send(g_loop,
+                               g_registry,
+                               g_reply_endpoint,
+                               APPREG_IPC_DESCRIBE_REQ,
+                               g_describe_buffer,
+                               0,
+                               size,
+                               0,
+                               on_described,
+                               NULL,
+                               &g_describe_id) != 0) {
+        (void)wasmos_xfer_buffer_release(g_describe_buffer);
+        g_describe_buffer = -1;
+        g_describe_id = 0;
+        return WASMOS_PEER_GONE;
+    }
+    memcpy(g_describe_path, path, len + 1u);
+    g_describe_done = done;
+    g_describe_user = user;
+    return WASMOS_ERR_NONE;
 }

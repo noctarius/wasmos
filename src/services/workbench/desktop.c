@@ -9,8 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "appreg_client.h"
 #include "icon_cache.h"
 #include "wasmos/api.h"
+#include "wasmos/app_verify.h"
 #include "wasmos/libui.h"
 #include "wasmos/libui_svg.h"
 
@@ -86,6 +88,15 @@ typedef struct {
     char* name; /* shown */
     char* path; /* absolute */
     uint32_t icon;
+    /* A package as the app registry describes it (APPREG_IPC_DESCRIBE_REQ):
+     * asked about since the registry's listing last changed; answered, with
+     * the trust level, the WASMOS_APPREG_ENTRY_* flags and the registry's
+     * name for it. An answer stays shown until the next one arrives. */
+    uint8_t trust_asked;
+    uint8_t trust_known;
+    uint8_t trust;
+    uint8_t trust_flags;
+    char* trust_name;
     char line1[LABEL_CHARS * 4 + 4]; /* the label, wrapped */
     char line2[LABEL_CHARS * 4 + 4];
 } item_t;
@@ -111,12 +122,19 @@ static int32_t g_scanned_at; /* scheduler tick the last listing was asked for */
 static int g_scanned_once;
 static int g_click_rescan; /* the user clicked the desktop since */
 
+/* The registry's listing generation the packages were last described
+ * against, 0 for none; a describe is in flight. */
+static uint32_t g_trust_generation;
+static int g_describing;
+static void describe_next(void);
+
 /* ---- items ------------------------------------------------------------------- */
 
 static void items_clear(void) {
     for (uint32_t i = 0; i < g_item_count; ++i) {
         free(g_items[i].name);
         free(g_items[i].path);
+        free(g_items[i].trust_name);
     }
     free(g_items);
     g_items = NULL;
@@ -145,9 +163,20 @@ static int entry_cmp(const void* pa, const void* pb) {
     return name_cmp(a->name, b->name);
 }
 
+/* Whether `s` ends in `suffix` (lower case), in any case: a FAT volume
+ * without long names lists a file in capitals. */
 static int ends_with(const char* s, const char* suffix) {
     const size_t n = strlen(s), m = strlen(suffix);
-    return n >= m && strcmp(s + n - m, suffix) == 0;
+    if (n < m)
+        return 0;
+    for (size_t i = 0; i < m; ++i) {
+        char c = s[n - m + i];
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c + ('a' - 'A'));
+        if (c != suffix[i])
+            return 0;
+    }
+    return 1;
 }
 
 /* `n` bytes of `s` or fewer, never ending inside a UTF-8 sequence. */
@@ -217,11 +246,46 @@ static const app_entry_t* package_entry(const char* path) {
     return NULL;
 }
 
+/* The badge of item `it`: none until the registry has described it, or for a
+ * package a trusted key verified. */
+static uint32_t item_badge(const item_t* it) {
+    if (it->kind != ITEM_PACKAGE || !it->trust_known || it->trust == APP_TRUST_SYSTEM ||
+        it->trust == APP_TRUST_PUBLISHER)
+        return UI_BADGE_NONE;
+    return it->trust == APP_TRUST_INVALID && !(it->trust_flags & WASMOS_APPREG_ENTRY_UNCHECKED)
+               ? UI_BADGE_ALTERED
+               : UI_BADGE_UNVERIFIED;
+}
+
+/* Show package item `it` as the registry described it: under the registry's
+ * name when the naming rule renamed it, with the package icon when the
+ * registry withholds its own. */
+static void item_trust_apply(item_t* it) {
+    if (!it->trust_known)
+        return;
+    if ((it->trust_flags & WASMOS_APPREG_ENTRY_RENAMED) && it->trust_name &&
+        strcmp(it->name, it->trust_name) != 0) {
+        char* name = strdup(it->trust_name);
+        if (name) {
+            free(it->name);
+            it->name = name;
+            label_wrap(it);
+        }
+    }
+    if (it->trust_flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD)
+        it->icon = UI_ICON_PACKAGE;
+}
+
 /* Build the items from g_listing: Computer; User files while the desktop
- * directory, which lives on the user volume, is there; then its entries. */
+ * directory, which lives on the user volume, is there; then its entries. A
+ * package still listed keeps what the registry said of it and whether it was
+ * asked since the registry's listing changed. */
 static void items_build(void) {
     char path[512];
-    items_clear();
+    item_t* old = g_items;
+    const uint32_t old_count = g_item_count;
+    g_items = NULL;
+    g_item_count = 0;
     (void)item_add(ITEM_COMPUTER, "Computer", "/", g_icon_computer);
     if (g_listing.found)
         (void)item_add(ITEM_USER, "User files", "/user", g_icon_user);
@@ -241,6 +305,113 @@ static void items_build(void) {
         } else {
             (void)item_add(ITEM_FILE, d->name, path, UI_ICON_FILE);
         }
+    }
+    for (uint32_t i = 0; i < g_item_count; ++i) {
+        item_t* it = &g_items[i];
+        for (uint32_t j = 0; it->kind == ITEM_PACKAGE && j < old_count; ++j) {
+            item_t* was = &old[j];
+            if (was->kind != ITEM_PACKAGE || strcmp(was->path, it->path) != 0)
+                continue;
+            it->trust_asked = was->trust_asked;
+            it->trust_known = was->trust_known;
+            it->trust = was->trust;
+            it->trust_flags = was->trust_flags;
+            it->trust_name = was->trust_name;
+            was->trust_name = NULL;
+            item_trust_apply(it);
+            break;
+        }
+    }
+    const item_t* keep = g_items;
+    const uint32_t keep_count = g_item_count;
+    g_items = old;
+    g_item_count = old_count;
+    items_clear();
+    g_items = (item_t*)keep;
+    g_item_count = keep_count;
+    describe_next();
+}
+
+/* The file name of the package at `path` without ".wap", as a new string. */
+static char* file_title(const char* path) {
+    const char* base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    size_t n = strlen(base);
+    if (ends_with(base, ".wap"))
+        n -= 4u;
+    char* out = (char*)malloc(n + 1u);
+    if (out) {
+        memcpy(out, base, n);
+        out[n] = '\0';
+    }
+    return out;
+}
+
+/* The registry's answer about the package at `path`. An error answer fails
+ * closed -- unverified, under its file name, with the package icon -- since a
+ * package can make its answer fail (a display_name too long for the room);
+ * WASMOS_PEER_GONE (the registry ended) leaves the item to be asked again. */
+static void on_described(void* user, const char* path, int32_t status, uint8_t trust, uint8_t flags,
+                         const char* name) {
+    (void)user;
+    g_describing = 0;
+    for (uint32_t i = 0; i < g_item_count; ++i) {
+        item_t* it = &g_items[i];
+        if (it->kind != ITEM_PACKAGE || strcmp(it->path, path) != 0)
+            continue;
+        if (status == WASMOS_PEER_GONE) {
+            it->trust_asked = 0;
+            break;
+        }
+        const uint32_t badge_was = item_badge(it);
+        const uint8_t flags_was = it->trust_known ? it->trust_flags : 0xFFu;
+        free(it->trust_name);
+        it->trust_known = 1;
+        if (status == WASMOS_ERR_NONE) {
+            it->trust = trust;
+            it->trust_flags = flags;
+            it->trust_name = strdup(name);
+        } else {
+            it->trust = APP_TRUST_INVALID;
+            it->trust_flags = WASMOS_APPREG_ENTRY_UNCHECKED | WASMOS_APPREG_ENTRY_RENAMED |
+                              WASMOS_APPREG_ENTRY_ICON_WITHHELD;
+            it->trust_name = file_title(path);
+        }
+        item_trust_apply(it);
+        const uint32_t badge = item_badge(it);
+        /* A marked package, once per change of what it shows. */
+        if (badge != UI_BADGE_NONE && (badge != badge_was || it->trust_flags != flags_was))
+            printf("[workbench] desktop trust %s: %s%s%s%s\n",
+                   path,
+                   wasmos_app_trust_name(it->trust),
+                   (it->trust_flags & WASMOS_APPREG_ENTRY_RENAMED) ? " renamed" : "",
+                   (it->trust_flags & WASMOS_APPREG_ENTRY_UNCHECKED) ? " unchecked" : "",
+                   (it->trust_flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) ? " withheld" : "");
+        if (g_open)
+            ui_mark_dirty(&g_desk);
+        break;
+    }
+    if (status != WASMOS_PEER_GONE)
+        describe_next();
+}
+
+/* Ask the registry about the next package item not asked about since its
+ * listing last changed, one at a time. Without a registry nothing is asked;
+ * its next listing asks again (desktop_registry_listing). */
+static void describe_next(void) {
+    if (g_describing || !g_open || g_trust_generation == 0 || appreg_client_endpoint() < 0)
+        return;
+    for (uint32_t i = 0; i < g_item_count; ++i) {
+        item_t* it = &g_items[i];
+        if (it->kind != ITEM_PACKAGE || it->trust_asked)
+            continue;
+        it->trust_asked = 1;
+        if (appreg_client_describe(it->path, on_described, NULL) == WASMOS_ERR_NONE) {
+            g_describing = 1;
+            return;
+        }
+        it->trust_asked = 0;
+        return; /* asked again with the next listing */
     }
 }
 
@@ -336,8 +507,14 @@ static void desktop_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_re
                                     COLOR_SELECTED,
                                     clip);
         }
-        (void)ui_draw_icon(
-            ctx, it->icon, x + (CELL_W - ICON_PX) / 2, y + ICON_TOP, ICON_PX, COLOR_ICON, clip);
+        (void)ui_draw_icon_badged(ctx,
+                                  it->icon,
+                                  item_badge(it),
+                                  x + (CELL_W - ICON_PX) / 2,
+                                  y + ICON_TOP,
+                                  ICON_PX,
+                                  COLOR_ICON,
+                                  clip);
         draw_centred(ctx, it->line1, x + CELL_W / 2, y + LABEL_TOP, clip);
         draw_centred(ctx, it->line2, x + CELL_W / 2, y + LABEL_TOP + LABEL_LINE_H, clip);
     }
@@ -551,6 +728,20 @@ void desktop_tick(void) {
     icon_cache_clear(&g_icons);
     item_icons_forget();
     g_open = 0;
+    g_trust_generation = 0;
     g_canvas = -1;
     g_selected = -1;
+}
+
+void desktop_registry_listing(uint32_t generation) {
+    if (generation == g_trust_generation)
+        return;
+    g_trust_generation = generation;
+    for (uint32_t i = 0; i < g_item_count; ++i)
+        g_items[i].trust_asked = 0;
+    describe_next();
+}
+
+void desktop_registry_gone(void) {
+    g_trust_generation = 0;
 }

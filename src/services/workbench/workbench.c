@@ -1690,6 +1690,7 @@ static void on_registry_listing(void* user, app_catalog_t* catalog, uint32_t gen
     g_pending_ready = 1;
     g_catalog_known = 1;
     applications_apply();
+    desktop_registry_listing(generation); /* its packages are described anew */
 }
 
 /* ---- the workbench service (WORKBENCH_IPC_*) ---- */
@@ -1872,6 +1873,7 @@ static void on_svc_hangup(void* user, const wasmos_ipc_message_t* msg) {
     if (!appreg_client_hangup(msg->arg0))
         return;
     printf("[workbench] the app registry ended\n");
+    desktop_registry_gone();
     g_registry_listing = 0; /* its catalog serves until the scan replaces it */
     g_apps_rescan = 1;
 }

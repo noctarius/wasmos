@@ -333,6 +333,56 @@ class DesktopTest(unittest.TestCase):
             "launch_probe was not started on the document from the menu",
         )
 
+    @requires_package(
+        "system/services/appreg.wap", "apps/reg_unsigned.wap", "apps/reg_altered.wap"
+    )
+    def test_f_a_package_shows_how_far_it_is_trusted(self):
+        """Each package on the desktop is described by the app registry
+        (APPREG_IPC_DESCRIBE_REQ, #530): one no trusted key verified carries
+        the open padlock, one whose signature does not match its bytes the
+        crossed-out one; one whose app name is a verified app's shows under
+        its file name, without its icon; and one the registry cannot describe
+        is unverified. A FAT volume without long names lists the files in
+        capitals. Runs last: the packages add to the desktop's items."""
+        mark = self.session.mark()
+        for line, made in (
+            (
+                "spawn /boot/apps/open_probe copy /boot/apps/reg_unsigned.wap "
+                "/user/desktop/unsig.wap",
+                b"[test] open_probe copied /user/desktop/unsig.wap",
+            ),
+            (
+                "spawn /boot/apps/open_probe copy /boot/apps/reg_altered.wap "
+                "/user/desktop/altered.wap",
+                b"[test] open_probe copied /user/desktop/altered.wap",
+            ),
+            (
+                "spawn /boot/apps/open_probe write /user/desktop/bogus.wap",
+                b"[test] open_probe wrote /user/desktop/bogus.wap",
+            ),
+        ):
+            at = self.session.mark()
+            self.session.send_command(line, timeout_s=60)
+            self.expect(at, made, f"{line} did not finish")
+        for pattern, what in (
+            (
+                rb"\[workbench\] desktop trust /user/desktop/(?i:unsig\.wap): "
+                rb"unsigned renamed withheld\r?\n",
+                "the unsigned package claiming a verified app's name",
+            ),
+            (
+                rb"\[workbench\] desktop trust /user/desktop/(?i:altered\.wap): "
+                rb"invalid withheld\r?\n",
+                "the altered package",
+            ),
+            (
+                rb"\[workbench\] desktop trust /user/desktop/(?i:bogus\.wap): "
+                rb"invalid renamed unchecked withheld\r?\n",
+                "the file the registry cannot describe",
+            ),
+        ):
+            self.expect(mark, re.compile(pattern), f"{what} was never marked", 120)
+
 
 if __name__ == "__main__":
     unittest.main()

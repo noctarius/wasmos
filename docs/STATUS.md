@@ -1150,13 +1150,21 @@ linked feature documents for rationale and rollout plans.
   of any package file -- read, verified afresh (no cache; an identity-keyed
   one is #640) and held to the naming rule -- as one LIST record; `pkg
   describe <path>`. The explorer describes each package row and marks an
-  unverified one with the open padlock and "Application (unverified)", an
-  altered one with the crossed-out padlock and "Application (altered)",
+  unverified one with the open padlock and "Package (unverified)", an
+  altered one with the crossed-out padlock and "Package (altered)",
   under the renamed name and without a withheld icon. Tests:
   `tests/test_app_registry.py` (describe: publisher, renamed, altered,
   packages the listing does not hold, NOT_A_PACKAGE), `test_explorer.py`
-  (marked rows), `test_appreg_names` (a described package). Not yet: desktop
-  badges.
+  (marked rows), `test_appreg_names` (a described package).
+- App registry on the desktop (#530, eighth part): the workbench's desktop
+  has the registry describe each package when it appears and whenever the
+  registry's listing changes, and badges it as the explorer does (open or
+  crossed-out padlock, renamed under its file name, withheld icon; error
+  answers fail closed). `.wap` matches in any case on the desktop and in the
+  scan. The explorer's Kind reads "Package (unverified)" / "Package
+  (altered)". `open_probe copy` places a package for a test. Test:
+  `tests/test_desktop.py` (`test_f`: unsigned+renamed, altered, a file the
+  registry cannot describe).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

@@ -48,6 +48,19 @@ int desktop_is_open(void);
 int desktop_scan_due(int32_t now_ticks);
 void desktop_scan_started(int32_t now_ticks);
 
+/* The app registry's listing changed to `generation`: every package on the
+ * desktop is described again (APPREG_IPC_DESCRIBE_REQ), one at a time, and an
+ * unverified one carries the open padlock, an altered one the crossed-out
+ * padlock; one the naming rule renames shows under its file name, and one
+ * whose icon the registry withholds shows the package icon. A package that
+ * appears is described when it does. Logs `[workbench] desktop trust <path>:
+ * <trust>[ renamed][ unchecked][ withheld]` when a marked package's look
+ * changes. */
+void desktop_registry_listing(uint32_t generation);
+
+/* The app registry ended: its next listing describes every package again. */
+void desktop_registry_gone(void);
+
 /* Per pass of the owner's loop: a desktop window that failed or was closed is
  * torn down, so the app goes on without it. */
 void desktop_tick(void);

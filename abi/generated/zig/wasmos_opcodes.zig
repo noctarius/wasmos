@@ -1825,7 +1825,25 @@ pub const APPREG_IPC_WATCH_REQ: i32 = 0x1805;
 /// never a stale one. A watcher whose queue stays full for 30 seconds
 /// is dropped.
 pub const APPREG_IPC_CHANGED: i32 = 0x1806;
-/// arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*.
+/// Describe one package file at an absolute path, wherever it lies:
+/// how far the process manager trusts it (PROC_IPC_APP_VERIFY, asked
+/// afresh for every request; nothing is cached), and the name and icon
+/// a client shows it with under the naming rule against the current
+/// listing -- an unverified package whose app name is a verified name
+/// gets its file name (WASMOS_APPREG_ENTRY_RENAMED), and its icon is
+/// withheld when it is renamed or is a verified entry's icon. A
+/// wasmos_appreg_request_t as for LIST, whose name_off/name_len hold
+/// the path. A deferred reply, once the package has been read and
+/// verified (requests that arrive before the first pass has ended wait
+/// for it): APPREG_IPC_RESP with arg1 = 1 and arg2 = the bytes of one
+/// wasmos_appreg_entry_t record at result_off -- name the app's
+/// display_name, or the file name without ".wap" when it has none;
+/// category and args empty -- or APPREG_IPC_ERROR -- NOT_A_PACKAGE,
+/// NO_ROOM, BAD_REQUEST, or the filesystem's code. A package the
+/// process manager does not answer about is described
+/// APP_TRUST_INVALID with WASMOS_APPREG_ENTRY_UNCHECKED.
+pub const APPREG_IPC_DESCRIBE_REQ: i32 = 0x1807;
+/// arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*; DESCRIBE: arg1 = 1, arg2 = bytes.
 pub const APPREG_IPC_RESP: i32 = 0x1880;
 /// arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's).
 pub const APPREG_IPC_ERROR: i32 = 0x18FF;

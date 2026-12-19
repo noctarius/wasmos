@@ -16,6 +16,11 @@
  *                      list the apps that open <file>, one per line:
  *                      "<role>\t<trust>\t<name>\t<path>[\t<note>...]", role
  *                      "editor" or "viewer", the notes as for list
+ *        pkg describe <path>
+ *                      describe the package file at the absolute <path>,
+ *                      listed or not, as one line like list's (an empty
+ *                      category): how far it is trusted, checked afresh, and
+ *                      the name it shows under the naming rule
  *        pkg watch     print "watching generation N", then wait for the
  *                      listing to change and print "changed generation N";
  *                      with no change in CHANGE_DEADLINE_POLLS polls (about
@@ -78,7 +83,8 @@ typedef enum {
     MODE_INSTALL,
     MODE_REMOVE,
     MODE_OPENERS,
-    MODE_WATCH
+    MODE_WATCH,
+    MODE_DESCRIBE
 } pkg_mode_t;
 
 static wasmos_sys_event_loop_t g_loop;
@@ -90,7 +96,7 @@ static int32_t g_buffer = -1;
 static int g_done = 0;
 static int32_t g_status = WASMOS_TIMEOUT;
 static pkg_mode_t g_mode = MODE_LIST;
-static char g_path[NAME_CAP]; /* INSTALL: the source; REMOVE, OPENERS: the file name */
+static char g_path[NAME_CAP]; /* INSTALL, DESCRIBE: the path; REMOVE, OPENERS: the file name */
 static char g_target[sizeof(WASMOS_APPREG_INSTALL_DIR) + sizeof(g_path)];
 static uint32_t g_cursor = 0;
 static uint32_t g_generation = 0; /* of the listing being read; 0 before the first part */
@@ -121,7 +127,8 @@ static void fail(int32_t status) {
 }
 
 static const char* mode_name(void) {
-    static const char* const names[] = {"list", "refresh", "install", "remove", "openers", "watch"};
+    static const char* const names[] = {
+        "list", "refresh", "install", "remove", "openers", "watch", "describe"};
     return names[g_mode];
 }
 
@@ -146,7 +153,8 @@ static void send_request(void) {
                                     APPREG_IPC_INSTALL_REQ,
                                     APPREG_IPC_REMOVE_REQ,
                                     APPREG_IPC_OPENERS_REQ,
-                                    APPREG_IPC_WATCH_REQ};
+                                    APPREG_IPC_WATCH_REQ,
+                                    APPREG_IPC_DESCRIBE_REQ};
     int32_t a0 = 0, a2 = 0;
     if (g_mode == MODE_INSTALL || g_mode == MODE_REMOVE) {
         a2 = package_request();
@@ -155,7 +163,7 @@ static void send_request(void) {
             return;
         }
         a0 = g_buffer;
-    } else if (g_mode == MODE_LIST || g_mode == MODE_OPENERS) {
+    } else if (g_mode == MODE_LIST || g_mode == MODE_OPENERS || g_mode == MODE_DESCRIBE) {
         wasmos_appreg_request_t d;
         memset(&d, 0, sizeof(d));
         d.version = WASMOS_APPREG_VERSION;
@@ -163,7 +171,7 @@ static void send_request(void) {
         d.cursor = g_cursor;
         d.result_off = (uint32_t)(sizeof(d) + NAME_CAP);
         d.result_cap = LIST_CAP - d.result_off;
-        if (g_mode == MODE_OPENERS) {
+        if (g_mode == MODE_OPENERS || g_mode == MODE_DESCRIBE) {
             d.name_off = (uint32_t)sizeof(d);
             d.name_len = (uint32_t)strlen(g_path);
         }
@@ -409,22 +417,28 @@ int main(int argc, char** argv) {
                strlen(argv[2]) < sizeof(g_path)) {
         g_mode = MODE_OPENERS;
         memcpy(g_path, argv[2], strlen(argv[2]) + 1);
+    } else if (strcmp(cmd, "describe") == 0 && argc == 3 && argv[2][0] == '/' &&
+               strlen(argv[2]) < sizeof(g_path)) {
+        g_mode = MODE_DESCRIBE;
+        memcpy(g_path, argv[2], strlen(argv[2]) + 1);
     } else if (strcmp(cmd, "watch") == 0 && argc == 2) {
         g_mode = MODE_WATCH;
         g_generation = UINT32_MAX; /* no answer yet */
     } else {
         puts("usage: pkg [list | refresh | install <absolute path> | remove <file> | "
-             "openers <file> | watch]");
+             "openers <file> | describe <absolute path> | watch]");
         return WASMOS_INVAL;
     }
     if (rc != WASMOS_ERR_NONE)
         return rc;
-    if (g_mode == MODE_LIST || g_mode == MODE_OPENERS) {
+    if (g_mode == MODE_LIST || g_mode == MODE_OPENERS || g_mode == MODE_DESCRIBE) {
         g_records = (uint8_t*)malloc(LIST_CAP);
         if (!g_records)
             return WASMOS_NOMEM;
     }
-    const int deadline = (g_mode == MODE_INSTALL || g_mode == MODE_REMOVE || g_mode == MODE_WATCH)
+    /* A describe reads and verifies a whole package, which may take long. */
+    const int deadline = (g_mode == MODE_INSTALL || g_mode == MODE_REMOVE || g_mode == MODE_WATCH ||
+                          g_mode == MODE_DESCRIBE)
                              ? CHANGE_DEADLINE_POLLS
                              : DEADLINE_POLLS;
 

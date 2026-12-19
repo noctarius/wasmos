@@ -683,6 +683,7 @@ domains:
       - { name: NOT_AUTHORIZED, description: "the sender lacks the apps.install capability, which installing and removing a package require" }
       - { name: ALTERED,     description: "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed" }
       - { name: NOT_INSTALLED, description: "no package of that file name is in the install directory" }
+      - { name: NOT_A_PACKAGE, description: "the path cannot be opened or read, or does not hold a package whose header and asset table parse" }
   process:
     id: 38
     description: "the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED"

@@ -19,6 +19,11 @@
  * APPREG_IPC_REFRESH_REQ; a refresh that arrives during a pass is answered by
  * the next one, which starts when the current one ends.
  *
+ * APPREG_IPC_DESCRIBE_REQ tells of one package file at any path
+ * (appreg_describe.h): read and verified afresh, then held to the naming rule
+ * against the listing. Describes run one at a time, in the order they arrived,
+ * beside any pass, and wait for the first listing.
+ *
  * APPREG_IPC_INSTALL_REQ and APPREG_IPC_REMOVE_REQ change the install
  * directory, WASMOS_APPREG_INSTALL_DIR (appreg_install.h); each needs
  * apps.install, which is checked on the sender when the request arrives. They
@@ -42,8 +47,10 @@
 
 #include "app_catalog.h"
 #include "app_scan.h"
+#include "appreg_describe.h"
 #include "appreg_install.h"
 #include "appreg_names.h"
+#include "pkg_probe.h"
 #include "wasmos/api.h"
 #include "wasmos/app_verify.h"
 #include "wasmos/ipc.h"
@@ -136,6 +143,21 @@ static uint32_t g_change_count, g_change_cap;
 static appreg_job_t* g_job;
 static appreg_change_t g_change; /* the change g_job runs */
 
+/* DESCRIBE requests not yet answered, oldest first; the first is the one
+ * g_describe runs once a listing exists. The request's buffer stays the
+ * client's: the answer is written into it when the job ends, and a buffer it
+ * no longer lends makes the answer BAD_REQUEST. Grows by doubling. */
+typedef struct {
+    int32_t source;
+    int32_t request_id;
+    int32_t buffer, offset; /* the request's region */
+    wasmos_appreg_request_t d;
+    char* path;
+} appreg_describe_req_t;
+static appreg_describe_req_t* g_describes;
+static uint32_t g_describe_count, g_describe_cap;
+static appreg_describe_t* g_describe;
+
 static void pass_start(void);
 
 /* Park with APPREG_POLL_MS while a timer has to be driven -- a pass, a change,
@@ -143,10 +165,11 @@ static void pass_start(void);
 static int watchers_pending(void);
 
 static void poll_update(void) {
-    g_loop.poll_timeout_ms = (g_pass_running || appreg_job_busy(g_job) || g_retry_at != 0 ||
-                              g_first_pass_at != 0 || watchers_pending())
-                                 ? APPREG_POLL_MS
-                                 : 0;
+    g_loop.poll_timeout_ms =
+        (g_pass_running || appreg_job_busy(g_job) || appreg_describe_busy(g_describe) ||
+         g_retry_at != 0 || g_first_pass_at != 0 || watchers_pending())
+            ? APPREG_POLL_MS
+            : 0;
 }
 
 static void reply(int32_t destination, int32_t request_id, int32_t type, int32_t a1, int32_t a2,
@@ -271,6 +294,7 @@ static void waiters_answer(appreg_waiters_t* w, int32_t status) {
 }
 
 static uint32_t record_bytes(const app_entry_t* e);
+static void describe_next(void);
 
 /* End the pass with `status`: on success the pass's catalog becomes the
  * listing. Starts the next pass when a refresh is waiting for one. */
@@ -306,6 +330,7 @@ static void pass_end(int32_t status) {
         }
     }
     poll_update();
+    describe_next(); /* the first listing lets waiting describes run */
     waiters_answer(&g_this_pass, status);
     if (g_next_pass.count > 0 || g_pass_again) {
         const appreg_waiters_t answered = g_this_pass;
@@ -725,6 +750,105 @@ static void on_openers(void* user, const wasmos_ipc_message_t* msg) {
     free(openers.items);
 }
 
+/* The describe at the head of the queue ended: answer it and start the next. */
+static void on_described(void* user, int32_t status, app_entry_t* e) {
+    (void)user;
+    appreg_describe_req_t q = g_describes[0];
+    memmove(g_describes, g_describes + 1, (size_t)(g_describe_count - 1) * sizeof(*g_describes));
+    g_describe_count--;
+    uint32_t bytes = 0;
+    if (status == WASMOS_ERR_NONE) {
+        appreg_naming_rule_entry(&g_listing, e);
+        app_catalog_t c = {.items = e, .count = 1, .capacity = 1};
+        appreg_icon_cap(&c, WASMOS_APPREG_ICON_MAX);
+        bytes = record_bytes(e);
+        if (bytes == 0 || bytes > q.d.result_cap)
+            status = WASMOS_ERR_APPREG_NO_ROOM;
+    }
+    if (status == WASMOS_ERR_NONE) {
+        const wasmos_ipc_message_t at = {.source = q.source, .arg0 = q.buffer, .arg1 = q.offset};
+        q.d.generation = g_generation;
+        if (wasmos_xfer_buffer_write(q.buffer, &q.d, (int32_t)sizeof(q.d), q.offset) != 0)
+            status = WASMOS_ERR_APPREG_BAD_REQUEST;
+        else
+            status = record_write(&at, (uint32_t)q.offset + q.d.result_off, e, bytes);
+    }
+    if (status == WASMOS_ERR_NONE)
+        reply(q.source, q.request_id, APPREG_IPC_RESP, 1, (int32_t)bytes, 0);
+    else
+        reply(q.source, q.request_id, APPREG_IPC_ERROR, status, 0, 0);
+    free(q.path);
+    describe_next();
+}
+
+/* Start the describe at the head of the queue once a listing exists; one
+ * that cannot start is answered at once. */
+static void describe_next(void) {
+    while (g_describe_count > 0 && g_generation != 0 && !appreg_describe_busy(g_describe)) {
+        const int32_t fs = wasmos_fs_endpoint();
+        const int32_t rc = fs < 0 ? WASMOS_PEER_GONE
+                                  : appreg_describe_start(g_describe,
+                                                          &g_loop,
+                                                          g_endpoint,
+                                                          fs,
+                                                          g_proc_endpoint,
+                                                          g_describes[0].path,
+                                                          on_described,
+                                                          NULL);
+        if (rc == WASMOS_ERR_NONE)
+            break;
+        on_described(NULL, rc, NULL); /* answers the head and loops on */
+        return;
+    }
+    poll_update();
+}
+
+static void on_describe(void* user, const wasmos_ipc_message_t* msg) {
+    (void)user;
+    wasmos_appreg_request_t d;
+    memset(&d, 0, sizeof(d));
+    char* path = NULL;
+    int32_t rc = list_parse(msg, &d);
+    if (rc == WASMOS_ERR_NONE && (d.name_len < 2 || d.name_len > SPAWN_WATCH_PATH_MAX))
+        rc = WASMOS_ERR_APPREG_BAD_REQUEST;
+    if (rc == WASMOS_ERR_NONE) {
+        path = (char*)malloc(d.name_len + 1);
+        if (!path)
+            rc = WASMOS_NOMEM;
+        else if (wasmos_xfer_buffer_read(
+                     msg->arg0, path, (int32_t)d.name_len, msg->arg1 + (int32_t)d.name_off) != 0)
+            rc = WASMOS_ERR_APPREG_BAD_REQUEST;
+        else
+            path[d.name_len] = '\0';
+    }
+    if (rc == WASMOS_ERR_NONE &&
+        (strlen(path) != d.name_len || path[0] != '/' || path[d.name_len - 1] == '/'))
+        rc = WASMOS_ERR_APPREG_BAD_REQUEST; /* not an absolute path to a file */
+    if (rc == WASMOS_ERR_NONE && g_describe_count == g_describe_cap) {
+        const uint32_t cap = g_describe_cap ? g_describe_cap * 2u : 4u;
+        appreg_describe_req_t* items =
+            (appreg_describe_req_t*)realloc(g_describes, (size_t)cap * sizeof(*items));
+        if (!items) {
+            rc = WASMOS_NOMEM;
+        } else {
+            g_describes = items;
+            g_describe_cap = cap;
+        }
+    }
+    if (rc != WASMOS_ERR_NONE) {
+        free(path);
+        reply(msg->source, msg->request_id, APPREG_IPC_ERROR, rc, 0, 0);
+        return;
+    }
+    g_describes[g_describe_count++] = (appreg_describe_req_t){.source = msg->source,
+                                                              .request_id = msg->request_id,
+                                                              .buffer = msg->arg0,
+                                                              .offset = msg->arg1,
+                                                              .d = d,
+                                                              .path = path};
+    describe_next();
+}
+
 static void on_watch(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
     for (uint32_t i = 0; i < g_watcher_count; ++i)
@@ -993,7 +1117,8 @@ int32_t initialize(void) {
     g_endpoint = wasmos_ipc_create_endpoint();
     g_scan = app_scan_create();
     g_job = appreg_job_create();
-    if (g_endpoint < 0 || !g_scan || !g_job) {
+    g_describe = appreg_describe_create();
+    if (g_endpoint < 0 || !g_scan || !g_job || !g_describe) {
         printf("[appreg] cannot start: no endpoint or memory\n");
         return g_endpoint < 0 ? g_endpoint : WASMOS_NOMEM;
     }
@@ -1003,7 +1128,8 @@ int32_t initialize(void) {
         wasmos_sys_event_register(&g_loop, APPREG_IPC_INSTALL_REQ, on_change, NULL) != 0 ||
         wasmos_sys_event_register(&g_loop, APPREG_IPC_REMOVE_REQ, on_change, NULL) != 0 ||
         wasmos_sys_event_register(&g_loop, APPREG_IPC_OPENERS_REQ, on_openers, NULL) != 0 ||
-        wasmos_sys_event_register(&g_loop, APPREG_IPC_WATCH_REQ, on_watch, NULL) != 0) {
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_WATCH_REQ, on_watch, NULL) != 0 ||
+        wasmos_sys_event_register(&g_loop, APPREG_IPC_DESCRIBE_REQ, on_describe, NULL) != 0) {
         printf("[appreg] cannot start: handler table full\n");
         return WASMOS_NOMEM;
     }
@@ -1026,6 +1152,8 @@ int32_t initialize(void) {
         (void)wasmos_sys_event_loop_poll(&g_loop, 16);
         const int32_t now = wasmos_sched_ticks();
         appreg_job_tick(g_job, now, APPREG_STALL_TICKS);
+        appreg_describe_tick(g_describe, now, APPREG_STALL_TICKS);
+        pkg_probe_tick(now, APPREG_STALL_TICKS);
         if (watchers_pending()) {
             watchers_notify();
             poll_update();

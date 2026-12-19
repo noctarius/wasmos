@@ -31,7 +31,13 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config, flaky, requires_package
+from qemu_test_framework import (
+    QemuSession,
+    default_config,
+    flaky,
+    requires_package,
+    switched_off_packages,
+)
 
 # A successful listing of the root, as explorer -v reports it.
 ROOT_LISTED = re.compile(rb"explorer: /: \d+ items?")
@@ -138,7 +144,7 @@ class ExplorerTest(unittest.TestCase):
             )
 
     @requires_package("apps/launch_probe.wap")
-    def test_a_package_shows_its_display_name_and_icon(self):
+    def test_a_package_shows_its_display_name_icon_and_trust(self):
         """A `.wap` row shows the package's own icon and its manifest's
         display_name (#527): launch_probe's manifest names it "Launch Probe"
         with a TinyVG icon, which the explorer reads from the package's asset
@@ -157,6 +163,39 @@ class ExplorerTest(unittest.TestCase):
             f"explorer never finished reading the packages of /boot/apps\n"
             f"--- tail ---\n{self.session.tail()}\n",
         )
+        # With an app registry each package row is described too
+        # (APPREG_IPC_DESCRIBE_REQ, #530): one no trusted key verified carries
+        # a padlock and says so in its Kind, and one whose app name is a
+        # verified app's shows under its file name, without its icon. -vv
+        # reports each marked row and that every package has been described;
+        # this window is quiet only once that has ended. Console lines may
+        # arrive late, so each is waited for.
+        registry = (
+            "system/services/appreg.wap",
+            "apps/reg_unsigned.wap",
+            "apps/reg_altered.wap",
+        )
+        if not set(registry) & switched_off_packages():
+            self.assertTrue(
+                self.session.expect_from(
+                    start, b"explorer: /boot/apps: packages described", timeout_s=240
+                ),
+                f"explorer never had the packages of /boot/apps described\n"
+                f"--- tail ---\n{self.session.tail()}\n",
+            )
+            for line in (
+                b"explorer: trust /boot/apps/reg_unsigned.wap: unsigned renamed withheld\r",
+                b"explorer: trust /boot/apps/reg_altered.wap: invalid withheld\r",
+            ):
+                self.assertTrue(
+                    self.session.expect_from(start, line, timeout_s=30),
+                    f"{line!r} never came\n--- tail ---\n{self.session.tail()}\n",
+                )
+            self.assertNotIn(
+                b"explorer: trust /boot/apps/launch_probe.wap",
+                bytes(self.session.buf[start:]),
+                "a verified package was marked",
+            )
         self.assertIn(
             b"explorer: package /boot/apps/launch_probe.wap: Launch Probe (icon)",
             bytes(self.session.buf[start:]),

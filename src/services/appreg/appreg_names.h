@@ -27,6 +27,11 @@
  * byte for byte the icon of an entry of a verified package. */
 void appreg_naming_rule(app_catalog_t* catalog);
 
+/* The same rule for one entry `e` that is not in `listing`: against the
+ * verified names and icons of `listing` (APPREG_IPC_DESCRIBE_REQ). An entry of
+ * a verified package is left as it is. */
+void appreg_naming_rule_entry(const app_catalog_t* listing, app_entry_t* e);
+
 /* Free the icon of every entry whose icon is larger than `max` bytes and mark
  * it WASMOS_APPREG_ENTRY_ICON_TOO_LARGE. */
 void appreg_icon_cap(app_catalog_t* catalog, uint32_t max);

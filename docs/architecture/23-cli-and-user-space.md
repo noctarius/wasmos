@@ -475,6 +475,21 @@ intent on the registry's one event loop.
 The trust in a listing is for showing packages: the kernel verifies a package
 again on every start, so a stale listing never lets anything start.
 
+**Describing a package.** `APPREG_IPC_DESCRIBE_REQ` tells of one package file
+at an absolute path, listed or not -- a package on the desktop or in a
+download folder as much as one in the search path
+(`src/services/appreg/appreg_describe.c`). The registry reads the package
+through its asset table, takes the app's `display_name` and icon, asks the
+process manager about it, and holds the result to the naming rule against the
+current listing; the answer is one `wasmos_appreg_entry_t` record (category
+and arguments empty; the file name without `.wap` for a package without a
+`display_name`). Describes run one at a time, in the order they arrived, and
+wait for the first listing. Nothing is cached: every describe reads and
+verifies the package again. A cache needs a key that follows a package's
+bytes rather than its path -- the signature and the allowlist cover the
+digest, so a moved package keeps its trust while one overwritten in place
+does not -- and the filesystem names no file identity yet (#640).
+
 **Installing and removing.** `APPREG_IPC_INSTALL_REQ` copies the package at an
 absolute path into the install directory, `/user/apps`, under its file name;
 `APPREG_IPC_REMOVE_REQ` unlinks a package file there. Each carries a
@@ -504,7 +519,9 @@ line per entry, `<trust>\t<category>\t<name>\t<path>`, each note after a
 tab: `renamed`, `unchecked`, `icon` (the icon is served), `withheld` or
 `toolarge`;
 `pkg openers <file>` prints one line per app that opens the file,
-`<role>\t<trust>\t<name>\t<path>` and the notes; `pkg refresh` has the
+`<role>\t<trust>\t<name>\t<path>` and the notes; `pkg describe <absolute
+path>` prints one line as `pkg list` does, for any package file; `pkg refresh`
+has the
 registry run a pass and prints the generation it ended with; `pkg watch` waits
 for the listing to change, five minutes at most. `pkg install <absolute path>` and
 `pkg remove <file>` (`name.wap`, `name`, or its path in `/user/apps`) make the
@@ -516,7 +533,11 @@ LIST as the Applications menu, marking an entry no trusted key verified with a
 padlock badge and saying so in its start question; it opens a document on the
 desktop with the first app OPENERS names. The **explorer** asks OPENERS for a
 file it opens and for its "Open with" menu, and hands the chosen package to
-the workbench to start.
+the workbench to start; it has the registry DESCRIBE each package row of the
+folder it shows, one at a time, and marks one no trusted key verified with the
+padlock and the Kind "Application (unverified)" (the crossed-out padlock and
+"Application (altered)" for a package whose signature does not match its
+bytes), under the name and with the icon the naming rule leaves it.
 
 ### Keyboard Input and VT Integration
 

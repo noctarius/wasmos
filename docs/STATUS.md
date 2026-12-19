@@ -1146,6 +1146,17 @@ linked feature documents for rationale and rollout plans.
   through the registry), the registry-record cases of
   `tests/unit/test_workbench_catalog.c`. Not yet: the explorer's Kind and
   badges for packages, desktop badges, the `apps` utility on the registry.
+- App registry describes (#530, seventh part): `APPREG_IPC_DESCRIBE_REQ` tells
+  of any package file -- read, verified afresh (no cache; an identity-keyed
+  one is #640) and held to the naming rule -- as one LIST record; `pkg
+  describe <path>`. The explorer describes each package row and marks an
+  unverified one with the open padlock and "Application (unverified)", an
+  altered one with the crossed-out padlock and "Application (altered)",
+  under the renamed name and without a withheld icon. Tests:
+  `tests/test_app_registry.py` (describe: publisher, renamed, altered,
+  packages the listing does not hold, NOT_A_PACKAGE), `test_explorer.py`
+  (marked rows), `test_appreg_names` (a described package). Not yet: desktop
+  badges.
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

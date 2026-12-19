@@ -7,8 +7,11 @@ The registry (src/services/appreg; docs/architecture/23-cli-and-user-space.md,
 verified app's is listed under its file name instead, and without a
 verified app's icon. `pkg list` prints the listing, one line per launcher:
 "<trust>\t<category>\t<name>\t<path>[\t<note>]"; `pkg openers <file>` the apps
-that open a file, "<role>\t<trust>\t<name>\t<path>[\t<note>]"; `pkg watch`
-waits for the listing to change.
+that open a file, "<role>\t<trust>\t<name>\t<path>[\t<note>]"; `pkg describe
+<path>` one package file anywhere, listed or not, as a line like list's with an
+empty category (APPREG_IPC_DESCRIBE_REQ: read and verified afresh, then held
+to the naming rule against the listing); `pkg watch` waits for the listing to
+change.
 
 The fixtures (examples/c/launch_probe, examples/c/BUILD.py _registry_fixtures):
 - launch_probe.wap, signed with the build's app key: a publisher's;
@@ -186,6 +189,43 @@ class AppRegistryTest(unittest.TestCase):
             ],
         )
         self.assertEqual(self.openers("notes.zqx"), [], "nothing opens .zqx")
+
+    def describe(self, path: str) -> tuple:
+        """`pkg describe <path>` as (trust, name, notes)."""
+        out = self.run_pkg(f"describe {path}")
+        m = LINE.search(out)
+        self.assertIsNotNone(m, f"`pkg describe {path}` described nothing:\n{out!r}")
+        self.assertEqual(m.group(2), b"", out)
+        self.assertEqual(m.group(4).decode(), path, out)
+        notes = tuple(n.decode() for n in m.group(5).split(b"\t") if n)
+        return (m.group(1).decode(), m.group(3).decode(), notes)
+
+    def test_a_described_package_is_verified_and_named(self):
+        # Before test_a_refresh_sees_a_trust_change, which allows reg_altered.
+        self.assertEqual(
+            self.describe("/boot/apps/launch_probe.wap"),
+            ("publisher", "Launch Probe", ("icon",)),
+        )
+        self.assertEqual(
+            self.describe("/boot/apps/reg_unsigned.wap"),
+            ("unsigned", "reg_unsigned", ("renamed", "withheld")),
+            "the naming rule holds for a described package",
+        )
+        self.assertEqual(
+            self.describe("/boot/apps/reg_altered.wap"),
+            ("invalid", "Registry Altered", ("withheld",)),
+        )
+        # Packages without launchers, which the listing does not hold.
+        entries = self.listing()
+        for path in ("/boot/apps/hello_c.wap", "/boot/apps/aotunsig.wap"):
+            self.assertNotIn(path, entries)
+        self.assertEqual(self.describe("/boot/apps/hello_c.wap")[0], "publisher")
+        self.assertEqual(self.describe("/boot/apps/aotunsig.wap")[0], "unsigned")
+
+    def test_a_describe_refuses_what_is_not_a_package(self):
+        for path in ("/boot/system/sysinit.rc", "/boot/apps/no_such_package.wap"):
+            out = self.run_pkg(f"describe {path}")
+            self.assertIn(b"pkg: describe failed: appreg.NOT_A_PACKAGE", out, out)
 
     def test_a_refresh_sees_a_trust_change(self):
         entries = self.listing()

@@ -2033,7 +2033,26 @@ enum {
      * is dropped.
      */
     APPREG_IPC_CHANGED = 0x1806,
-    /* arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*. */
+    /* Describe one package file at an absolute path, wherever it lies:
+     * how far the process manager trusts it (PROC_IPC_APP_VERIFY, asked
+     * afresh for every request; nothing is cached), and the name and icon
+     * a client shows it with under the naming rule against the current
+     * listing -- an unverified package whose app name is a verified name
+     * gets its file name (WASMOS_APPREG_ENTRY_RENAMED), and its icon is
+     * withheld when it is renamed or is a verified entry's icon. A
+     * wasmos_appreg_request_t as for LIST, whose name_off/name_len hold
+     * the path. A deferred reply, once the package has been read and
+     * verified (requests that arrive before the first pass has ended wait
+     * for it): APPREG_IPC_RESP with arg1 = 1 and arg2 = the bytes of one
+     * wasmos_appreg_entry_t record at result_off -- name the app's
+     * display_name, or the file name without ".wap" when it has none;
+     * category and args empty -- or APPREG_IPC_ERROR -- NOT_A_PACKAGE,
+     * NO_ROOM, BAD_REQUEST, or the filesystem's code. A package the
+     * process manager does not answer about is described
+     * APP_TRUST_INVALID with WASMOS_APPREG_ENTRY_UNCHECKED.
+     */
+    APPREG_IPC_DESCRIBE_REQ = 0x1807,
+    /* arg0 = 0; LIST, OPENERS: arg1 = entries, arg2 = bytes, arg3 = next cursor; REFRESH, REMOVE, WATCH: arg1 = generation; INSTALL: arg1 = generation, arg2 = APP_TRUST_*; DESCRIBE: arg1 = 1, arg2 = bytes. */
     APPREG_IPC_RESP = 0x1880,
     /* arg0 = packed code (WASMOS_ERR_APPREG_* or the filesystem's). */
     APPREG_IPC_ERROR = 0x18FF,
@@ -2543,6 +2562,7 @@ static inline const char* wasmos_opcode_name(uint32_t subsystem_id, uint32_t typ
         case 0x1804: return "APPREG_IPC_OPENERS_REQ";
         case 0x1805: return "APPREG_IPC_WATCH_REQ";
         case 0x1806: return "APPREG_IPC_CHANGED";
+        case 0x1807: return "APPREG_IPC_DESCRIBE_REQ";
         case 0x1880: return "APPREG_IPC_RESP";
         case 0x18FF: return "APPREG_IPC_ERROR";
         default: return "UNKNOWN";

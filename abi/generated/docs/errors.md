@@ -625,6 +625,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_APPREG_NOT_AUTHORIZED` | -0x00250004 | the sender lacks the apps.install capability, which installing and removing a package require |
 | `WASMOS_ERR_APPREG_ALTERED` | -0x00250005 | the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed |
 | `WASMOS_ERR_APPREG_NOT_INSTALLED` | -0x00250006 | no package of that file name is in the install directory |
+| `WASMOS_ERR_APPREG_NOT_A_PACKAGE` | -0x00250007 | the path cannot be opened or read, or does not hold a package whose header and asset table parse |
 
 ### `process` (domain 38) — the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED
 

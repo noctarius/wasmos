@@ -3,7 +3,8 @@
  * never shows under the name of a verified package's entry or document
  * record, ASCII case ignored; it takes the package's file name, or its path
  * when the file name is such a name too. Nor does it show with a verified
- * package's icon. */
+ * package's icon. The same rule holds for one package described apart from
+ * the listing (appreg_naming_rule_entry, APPREG_IPC_DESCRIBE_REQ). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -177,6 +178,55 @@ static void test_an_icon_past_the_cap_is_not_served(void) {
            "an icon at the cap stays");
 }
 
+/* A described package, not in the listing, against the listing's verified
+ * names and icons. */
+static void test_a_described_package_follows_the_rule(void) {
+    reset();
+    set_icon(add("Media Player", "/boot/utils/player.wap", APP_TRUST_SYSTEM), "PLAYER");
+    add_doc("Notes", "/boot/apps/notes.wap", APP_TRUST_PUBLISHER);
+    app_entry_t e = {0};
+    e.name = dup_s("media player");
+    e.path = dup_s("/user/Downloads/claim.wap");
+    e.trust = APP_TRUST_UNSIGNED;
+    set_icon(&e, "OWN");
+    appreg_naming_rule_entry(&g_catalog, &e);
+    expect(strcmp(e.name, "claim") == 0 && renamed(&e), "a verified name gives way to the file");
+    expect(!e.icon && withheld(&e), "and the icon goes with it");
+    expect(strcmp(g_items[0].name, "Media Player") == 0, "the listing is not changed");
+    free(e.name);
+    free(e.path);
+    memset(&e, 0, sizeof(e));
+    e.name = dup_s("Copycat");
+    e.path = dup_s("/user/copycat.wap");
+    e.trust = APP_TRUST_ALLOWED;
+    set_icon(&e, "PLAYER");
+    appreg_naming_rule_entry(&g_catalog, &e);
+    expect(strcmp(e.name, "Copycat") == 0 && !renamed(&e), "a name of its own stays");
+    expect(!e.icon && withheld(&e), "a verified app's icon is withheld");
+    free(e.name);
+    free(e.path);
+    memset(&e, 0, sizeof(e));
+    e.name = dup_s("notes");
+    e.path = dup_s("/user/notes2.wap");
+    e.trust = APP_TRUST_INVALID;
+    appreg_naming_rule_entry(&g_catalog, &e);
+    expect(strcmp(e.name, "notes2") == 0 && renamed(&e), "a document app's name counts too");
+    free(e.name);
+    free(e.path);
+    memset(&e, 0, sizeof(e));
+    e.name = dup_s("Media Player");
+    e.path = dup_s("/user/signed.wap");
+    e.trust = APP_TRUST_PUBLISHER;
+    set_icon(&e, "PLAYER");
+    appreg_naming_rule_entry(&g_catalog, &e);
+    expect(strcmp(e.name, "Media Player") == 0 && e.icon && e.trust_flags == 0,
+           "a verified package is left as it is");
+    free(e.name);
+    free(e.path);
+    free(e.icon);
+    reset();
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"an unverified package takes its file name",
@@ -191,6 +241,7 @@ int main(void) {
          test_a_verified_app_s_icon_is_withheld_under_any_name},
         {"document records follow the rule", test_document_records_follow_the_rule},
         {"an icon past the cap is not served", test_an_icon_past_the_cap_is_not_served},
+        {"a described package follows the rule", test_a_described_package_follows_the_rule},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     reset();

@@ -31,6 +31,11 @@ static void test_a_new_record_is_in_flight_under_a_positive_id(void) {
     assert(entry->context == -1);
     assert(entry->borrow == -1);
     assert(entry->buffer == -1);
+    assert(entry->client_grant == -1);
+    assert(entry->data_borrow == -1);
+    /* No path request until the caller makes one, and no link followed. */
+    assert(entry->req_type == 0);
+    assert(entry->hops == 0);
     assert(fsmgr_pending_find(&table, entry->id) == entry);
     assert(fsmgr_pending_count(&table) == 1u);
 }
@@ -116,7 +121,12 @@ static void test_a_reused_record_carries_nothing_over(void) {
     entry->client_fd = 3;
     entry->fd = 4;
     entry->result = 77;
+    entry->client_grant = 7;
+    entry->data_borrow = 8;
+    entry->req_type = FS_IPC_STAT_REQ;
+    entry->hops = 39;
     strcpy(entry->path, "/wfs/docs");
+    strcpy(entry->path2, "/wfs/other");
     fsmgr_pending_free(entry);
     fsmgr_pending_t* reused = fsmgr_pending_alloc(&table, FSMGR_STEP_FORWARD, 41);
     assert(reused == entry);
@@ -127,7 +137,12 @@ static void test_a_reused_record_carries_nothing_over(void) {
     assert(reused->client_fd == -1);
     assert(reused->fd == -1);
     assert(reused->result == 0);
+    assert(reused->client_grant == -1);
+    assert(reused->data_borrow == -1);
+    assert(reused->req_type == 0);
+    assert(reused->hops == 0);
     assert(reused->path[0] == '\0');
+    assert(reused->path2[0] == '\0');
 }
 
 /* A client that ended is answered by nobody, but its records stay in flight:

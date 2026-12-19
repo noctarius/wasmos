@@ -50,6 +50,9 @@ typedef enum {
     /* The STAT that validates a CHDIR target; the target is committed on its
      * reply. */
     FSMGR_STEP_CHDIR_STAT,
+    /* The STAT a READLINK resolves its path with; the redirect for the final
+     * component carries the answer. */
+    FSMGR_STEP_READLINK,
     /* A mount point created after a registration. Nobody is answered. */
     FSMGR_STEP_MKDIR,
     /* A backend's identity, pulled when it joins the backend class. */
@@ -85,9 +88,30 @@ typedef struct {
     /* READ_PATH: bytes read once the read succeeded, or the packed code the
      * client is answered with after the close. */
     int32_t result;
-    /* CHDIR: the canonical target. FORWARD of an open: the absolute path the
-     * file is opened as, recorded with its fd when the backend answers. */
-    char path[FSMGR_CWD_MAX];
+    /* A PATH REQUEST (pending_send_path in fs_manager.c): the request type sent
+     * to the backend, and its arg1 for an OPEN (the O_* flags) or a STAT
+     * (FS_PATH_NOFOLLOW). req_type is 0 for a record that carries none. */
+    int32_t req_type;
+    int32_t req_flags;
+    /* Bytes of `path` (and `path2`) that the mount it routed to accounts for: 0
+     * for the root mount, else the mount path's length. A redirect's consumed
+     * count starts where they end. */
+    int32_t mount_consumed;
+    int32_t mount_consumed2;
+    /* Symbolic links followed so far for this request. */
+    int32_t hops;
+    /* READ_PATH: the client's grant on its buffer, and the reborrow of it lent to
+     * the backend for the READ step, unborrowed when the record ends; -1 when
+     * there is none. */
+    int32_t client_grant;
+    int32_t data_borrow;
+    /* The canonical absolute VFS path the request names, rewritten on each
+     * symbolic-link hop, so on completion it is the path actually reached: a
+     * CHDIR commits it, an OPEN records it with its fd. */
+    char path[FSMGR_PATH_MAX];
+    /* RENAME: the destination, routed like `path`. SYMLINK: the link's target,
+     * verbatim, never routed. */
+    char path2[FSMGR_PATH_MAX];
 } fsmgr_pending_t;
 
 typedef struct {

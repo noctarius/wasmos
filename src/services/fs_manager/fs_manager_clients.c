@@ -64,11 +64,11 @@ int fsmgr_client_fd_open(fs_client_state_t* state, int32_t backend_endpoint, int
         fd->backend_endpoint = backend_endpoint;
         fd->backend_fd = backend_fd;
         if (!fd->path) {
-            fd->path = (char*)fsmgr_clients_alloc_chunk(FSMGR_CWD_MAX);
+            fd->path = (char*)fsmgr_clients_alloc_chunk(FSMGR_PATH_MAX);
         }
         if (fd->path) {
             uint32_t n = 0;
-            while (path && path[n] && n + 1u < FSMGR_CWD_MAX) {
+            while (path && path[n] && n + 1u < FSMGR_PATH_MAX) {
                 fd->path[n] = path[n];
                 n++;
             }

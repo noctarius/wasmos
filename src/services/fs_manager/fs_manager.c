@@ -34,7 +34,23 @@
  * or that a backend refused as busy, when nothing else would wake it. */
 #define FSMGR_RELEASE_RETRY_MS 20
 
-#define FSMGR_PATH_SCRATCH_SIZE 256
+/* Symbolic links one request may follow before it fails with
+ * WASMOS_ERR_FS_SYMLINK_LOOP: Linux's MAXSYMLINKS. A cycle reaches it, and a
+ * chain that long is not meant. */
+#define FSMGR_SYMLINK_HOPS 40
+
+/* Scratch for one request at a time. The service handles one message at a time
+ * and never yields mid-handler, so a static buffer is never shared by two live
+ * uses. Every FSMGR_PATH_MAX-sized path -- these, and the function-local ones,
+ * which are static for the same reason -- stays off the shadow stack, which is
+ * the 4 KiB link default (linker.metadata sets none); a path array there
+ * overflows it, and the overflow traps as "Could not extend linear memory". */
+static char g_req_path[FSMGR_PATH_MAX];
+static char g_req_path2[FSMGR_PATH_MAX];
+static char g_join[FSMGR_PATH_MAX];
+static char g_tail[FSMGR_PATH_MAX];
+static char g_tail2[FSMGR_PATH_MAX];
+static char g_target[FSMGR_PATH_MAX];
 
 static int32_t g_proc_endpoint = -1;
 static int32_t g_fs_endpoint = -1;
@@ -105,14 +121,13 @@ void* fsmgr_clients_alloc_chunk(uint32_t size) {
     return fsmgr_heap_alloc(size, 8u);
 }
 
-/* Whether an FS IPC request type carries client buffer data (path or payload)
- * that the backend must borrow. Such requests carry the client's buffer_id in
- * arg2; fs-manager forwards it and the client endpoint so the backend can borrow
- * the client's object directly. */
+/* Whether an FS IPC request type carries file DATA in the client's buffer, which
+ * the backend reads or writes directly through a reborrow of the client's grant:
+ * READ and WRITE. A request naming a path is not one of them -- fs-manager reads
+ * the path out of the client's buffer and the backend receives it in fs-manager's
+ * own (pending_send_path). */
 static int type_uses_client_buffer(int32_t type) {
-    return type == FS_IPC_OPEN_REQ || type == FS_IPC_STAT_REQ || type == FS_IPC_UNLINK_REQ ||
-           type == FS_IPC_MKDIR_REQ || type == FS_IPC_RMDIR_REQ || type == FS_IPC_READ_REQ ||
-           type == FS_IPC_WRITE_REQ || type == FS_IPC_READ_APP_REQ || type == FS_IPC_RENAME_REQ;
+    return type == FS_IPC_READ_REQ || type == FS_IPC_WRITE_REQ || type == FS_IPC_READ_APP_REQ;
 }
 
 static void log_msg(const char* s) {
@@ -278,6 +293,9 @@ static int32_t pending_send(const fsmgr_pending_t* entry, int32_t type, int32_t 
  * owns for it, and free it. Done BEFORE the client is answered, so a client that
  * releases its buffer on the answer finds no grant of fs-manager's beneath it. */
 static void pending_end(fsmgr_pending_t* entry) {
+    if (entry->data_borrow >= 0) {
+        (void)wasmos_xfer_buffer_unborrow(entry->data_borrow);
+    }
     if (entry->borrow >= 0) {
         (void)wasmos_xfer_buffer_unborrow(entry->borrow);
     }
@@ -432,7 +450,7 @@ static int32_t route_absolute_path(const char* path, char* out_path, int32_t out
  * Returns the backend, or -1 when no mount owns the client's directory -- which
  * on a system with a root filesystem means only that the directory is gone. */
 static int32_t resolve_backend_for_state(const fs_client_state_t* state) {
-    char tail[FSMGR_CWD_MAX];
+    static char tail[FSMGR_PATH_MAX];
     int32_t tail_len = 0;
     int32_t backend = -1;
 
@@ -448,9 +466,12 @@ static int32_t resolve_backend_for_state(const fs_client_state_t* state) {
     return backend;
 }
 
+/* A client request naming a path that fs-manager relays as a path request
+ * (handle_path_req). RENAME and SYMLINK carry a second string. */
 static int is_path_op_type(int32_t type) {
     return type == FS_IPC_OPEN_REQ || type == FS_IPC_STAT_REQ || type == FS_IPC_UNLINK_REQ ||
-           type == FS_IPC_MKDIR_REQ || type == FS_IPC_RMDIR_REQ;
+           type == FS_IPC_MKDIR_REQ || type == FS_IPC_RMDIR_REQ || type == FS_IPC_RENAME_REQ ||
+           type == FS_IPC_SYMLINK_REQ;
 }
 
 static int32_t route_path_to_backend(const uint8_t* path_bytes, int32_t path_len, char* out_path,
@@ -527,126 +548,208 @@ static int32_t route_absolute_path(const char* path, char* out_path, int32_t out
     return 0;
 }
 
-/* Read the path from the source endpoint's xfer buffer, strip the mount prefix,
- * write the tail path back into the local xfer buffer, and set *out_backend.
- * *inout_arg0 is updated to the tail path length.
- * Returns 1 on successful routing, 0 if path is at VFS root, -1 on error. */
-static int route_root_path_request(fs_client_state_t* state, int32_t buffer_id, int32_t type,
-                                   int32_t* inout_arg0, int32_t* out_backend, char* out_abs,
-                                   int32_t out_abs_cap) {
-    int32_t path_len = inout_arg0 ? *inout_arg0 : 0;
-    int32_t fs_buf_size = wasmos_xfer_buffer_size();
-    uint8_t scratch[256];
-    char abs_path[FSMGR_CWD_MAX + 256];
-    int32_t routed_backend = out_backend ? *out_backend : -1;
-    int32_t open_path_len = path_len;
-
-    if (!state || !inout_arg0 || !out_backend || !is_path_op_type(type) || buffer_id <= 0) {
-        return 0;
+/* Bytes of the absolute `path` that its mount accounts for, given the tail
+ * route_absolute_path produced: 0 for the root mount, whose tail is the whole
+ * path, and the whole path for one that IS its mount, whose tail is "/". */
+static int32_t route_mount_consumed(const char* path, int32_t tail_len) {
+    int32_t path_len = (int32_t)strlen(path);
+    if (tail_len == 1 && path_len > 1) {
+        return path_len;
     }
-    if (path_len <= 0 || path_len >= fs_buf_size || path_len >= (int32_t)sizeof(scratch) - 1) {
-        return -1;
-    }
-    /* fs-manager was granted R|W over the client object (client borrow -> arg3);
-     * read the path and write the mount-stripped tail back in place for the
-     * backend to re-read. No borrow is taken here. */
-    if (wasmos_xfer_buffer_read(buffer_id, scratch, path_len, 0) != 0) {
-        return -1;
-    }
-    scratch[path_len] = '\0';
-    /* Every name is resolved against the client's working directory before it is
-     * routed, so a relative name reaches the backend that actually holds that
-     * directory. Forwarding it unresolved is what let a name typed in one mount
-     * be answered by another. */
-    if (!fsmgr_cwd_join(state->cwd, (const char*)scratch, abs_path, (int32_t)sizeof(abs_path))) {
-        return -1;
-    }
-    /* The root itself names no file; no backend can serve it. */
-    if (abs_path[1] == '\0') {
-        return -1;
-    }
-    if (!route_absolute_path(
-            abs_path, (char*)scratch, (int32_t)sizeof(scratch), &open_path_len, &routed_backend)) {
-        return -1;
-    }
-    if (open_path_len <= 0 || wasmos_xfer_buffer_write(buffer_id, scratch, open_path_len, 0) != 0) {
-        return -1;
-    }
-    *inout_arg0 = open_path_len;
-    *out_backend = routed_backend;
-    if (out_abs && out_abs_cap > 0) {
-        str_copy(out_abs, (size_t)out_abs_cap, abs_path);
-    }
-    return 1;
+    return path_len - tail_len;
 }
 
-/* RENAME carries two paths in one buffer (source at 0, destination at
- * arg0 + 1), so it needs its own routing: each has its mount prefix stripped,
- * and stripping the FIRST moves the second, which is why the buffer is rewritten
- * as a pair rather than in place one at a time.
+/* Send the record's PATH REQUEST to the backend its path routes to.
  *
- * Both paths must resolve to the SAME backend. A cross-mount rename would mean
- * copying the data between filesystems, which no backend can express and this
- * layer will not fake; it is refused so a caller sees a failure rather than a
- * half-move. Returns 1 when routed, 0 when not applicable, -1 on refusal.  */
-static int route_rename_request(fs_client_state_t* state, int32_t buffer_id, int32_t* inout_arg0,
-                                int32_t* inout_arg1, int32_t* out_backend) {
-    uint8_t old_buf[256];
-    uint8_t new_buf[256];
-    char old_abs[FSMGR_CWD_MAX + 256];
-    char new_abs[FSMGR_CWD_MAX + 256];
-    int32_t old_len = inout_arg0 ? *inout_arg0 : 0;
-    int32_t new_len = inout_arg1 ? *inout_arg1 : 0;
-    int32_t fs_buf_size = wasmos_xfer_buffer_size();
-    int32_t old_backend = out_backend ? *out_backend : -1;
-    int32_t new_backend = old_backend;
-    int32_t out_old = old_len;
-    int32_t out_new = new_len;
+ * `path` (and RENAME's `path2`) is routed, and the mount-relative tail is written
+ * into a buffer fs-manager owns, which the backend is lent READ|WRITE on. The
+ * buffer is fs-manager's because fs-manager is the client of this exchange
+ * (docs/architecture/12-dma-transfers.md), and READ|WRITE at the full
+ * transfer-buffer size because a backend whose walk meets a symbolic link writes
+ * the link's target there (FS_IPC_SYMLINK_REDIRECT), and a target may be longer
+ * than the path it replaces. The buffer is acquired once per record; a resend
+ * after a redirect takes back the previous grant and lends the buffer to
+ * whichever backend the new path routes to, since a target may name another
+ * mount.
+ *
+ * Layout: the tail at offset 0; for RENAME and SYMLINK a NUL, then the second
+ * string (RENAME's destination tail, SYMLINK's target verbatim) at arg0 + 1 with
+ * its length in arg1. OPEN and STAT carry req_flags in arg1.
+ *
+ * A RENAME whose two paths route to different mounts is refused with
+ * WASMOS_ERR_FS_TRANSLATE: moving data between filesystems is a copy no backend
+ * can express, and this layer does not fake one.
+ *
+ * Returns 0, or a negative packed code; the caller ends the record on one. */
+static int32_t pending_send_path(fsmgr_pending_t* entry) {
+    int32_t size = wasmos_xfer_buffer_size();
+    int32_t tail_len = 0;
+    int32_t second_len = 0;
+    int32_t backend = -1;
+    int32_t a1 = 0;
+    const char* second = 0;
 
-    if (!state || !inout_arg0 || !inout_arg1 || !out_backend || buffer_id <= 0) {
-        return 0;
+    if (!route_absolute_path(entry->path, g_tail, (int32_t)sizeof(g_tail), &tail_len, &backend) ||
+        backend < 0) {
+        return WASMOS_ERR_FS_NOT_FOUND;
     }
-    if (old_len <= 0 || new_len <= 0 || old_len >= (int32_t)sizeof(old_buf) - 1 ||
-        new_len >= (int32_t)sizeof(new_buf) - 1 || old_len + new_len + 2 > fs_buf_size) {
-        return -1;
+    entry->mount_consumed = route_mount_consumed(entry->path, tail_len);
+    if (entry->req_type == FS_IPC_RENAME_REQ) {
+        int32_t backend2 = -1;
+        if (!route_absolute_path(
+                entry->path2, g_tail2, (int32_t)sizeof(g_tail2), &second_len, &backend2) ||
+            backend2 < 0) {
+            return WASMOS_ERR_FS_NOT_FOUND;
+        }
+        if (backend2 != backend) {
+            return WASMOS_ERR_FS_TRANSLATE;
+        }
+        entry->mount_consumed2 = route_mount_consumed(entry->path2, second_len);
+        second = g_tail2;
+        a1 = second_len;
+    } else if (entry->req_type == FS_IPC_SYMLINK_REQ) {
+        second = entry->path2;
+        second_len = (int32_t)strlen(entry->path2);
+        a1 = second_len;
+    } else if (entry->req_type == FS_IPC_OPEN_REQ || entry->req_type == FS_IPC_STAT_REQ) {
+        a1 = entry->req_flags;
     }
-    if (wasmos_xfer_buffer_read(buffer_id, old_buf, old_len, 0) != 0 ||
-        wasmos_xfer_buffer_read(buffer_id, new_buf, new_len, old_len + 1) != 0) {
-        return -1;
+    if (tail_len + (second ? second_len + 1 : 0) > size) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
     }
-    old_buf[old_len] = '\0';
-    new_buf[new_len] = '\0';
 
-    /* Both sides resolve against the client's working directory, then route the
-     * same way every other path does -- including onto the root filesystem when
-     * neither names a mount. */
-    if (!fsmgr_cwd_join(state->cwd, (const char*)old_buf, old_abs, (int32_t)sizeof(old_abs)) ||
-        !fsmgr_cwd_join(state->cwd, (const char*)new_buf, new_abs, (int32_t)sizeof(new_abs))) {
-        return -1;
+    if (entry->borrow >= 0) {
+        (void)wasmos_xfer_buffer_unborrow(entry->borrow);
+        entry->borrow = -1;
     }
-    if (old_abs[1] != '\0') {
-        (void)route_absolute_path(
-            old_abs, (char*)old_buf, (int32_t)sizeof(old_buf), &out_old, &old_backend);
+    if (entry->buffer < 0) {
+        entry->buffer = wasmos_xfer_buffer_acquire(size);
+        if (entry->buffer < 0) {
+            entry->buffer = -1;
+            return WASMOS_ERR_FS_BUFFER;
+        }
     }
-    if (new_abs[1] != '\0') {
-        (void)route_absolute_path(
-            new_abs, (char*)new_buf, (int32_t)sizeof(new_buf), &out_new, &new_backend);
+    if (wasmos_xfer_buffer_write(entry->buffer, (const uint8_t*)g_tail, tail_len, 0) != 0) {
+        return WASMOS_ERR_FS_BUFFER;
     }
-    if (out_old <= 0 || out_new <= 0) {
-        return -1;
+    if (second) {
+        static const uint8_t nul = 0;
+        if (wasmos_xfer_buffer_write(entry->buffer, &nul, 1, tail_len) != 0 ||
+            wasmos_xfer_buffer_write(
+                entry->buffer, (const uint8_t*)second, second_len, tail_len + 1) != 0) {
+            return WASMOS_ERR_FS_BUFFER;
+        }
     }
-    if (old_backend != new_backend) {
-        return -1; /* cross-mount: refused, see above */
+    entry->backend = backend;
+    entry->borrow = wasmos_xfer_buffer_borrow(
+        backend, entry->buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+    if (entry->borrow < 0) {
+        entry->borrow = -1;
+        return WASMOS_ERR_FS_REBORROW;
     }
-    /* Rewrite the pair so the destination follows the STRIPPED source. */
-    if (wasmos_xfer_buffer_write(buffer_id, old_buf, out_old + 1, 0) != 0 ||
-        wasmos_xfer_buffer_write(buffer_id, new_buf, out_new + 1, out_old + 1) != 0) {
-        return -1;
+    return pending_send(entry, entry->req_type, tail_len, a1, entry->buffer, entry->borrow);
+}
+
+/* Read `len` bytes of a client's path out of its buffer at `offset` and join it
+ * onto the client's working directory into `out` (FSMGR_PATH_MAX bytes).
+ * fs-manager reads through the grant the client lent it and never writes the
+ * client's buffer. Returns 0 or a negative packed code. */
+static int32_t client_path_join(const fs_client_state_t* state, int32_t buffer_id, int32_t len,
+                                int32_t offset, char* out) {
+    if (len <= 0) {
+        return WASMOS_ERR_FS_BAD_ARGS;
     }
-    *inout_arg0 = out_old;
-    *inout_arg1 = out_new;
-    *out_backend = old_backend;
-    return 1;
+    if (len >= FSMGR_PATH_MAX || offset + len > wasmos_xfer_buffer_size()) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    if (wasmos_xfer_buffer_read(buffer_id, (uint8_t*)g_req_path, len, offset) != 0) {
+        return WASMOS_ERR_FS_BUFFER;
+    }
+    g_req_path[len] = '\0';
+    if (!fsmgr_cwd_join(state ? state->cwd : "/", g_req_path, out, FSMGR_PATH_MAX)) {
+        return WASMOS_ERR_FS_PATH_TOO_LONG;
+    }
+    return 0;
+}
+
+/* A client request naming a path: OPEN, STAT, UNLINK, MKDIR, RMDIR, RENAME,
+ * SYMLINK. arg0 = path length, arg2 = the client's buffer holding it. RENAME and
+ * SYMLINK carry a second string at arg0 + 1, arg1 bytes long; OPEN carries its
+ * O_* flags in arg1 and STAT FS_PATH_NOFOLLOW or nothing.
+ *
+ * Every path is joined onto the client's working directory and kept in the
+ * record; the backend receives it from fs-manager's own buffer
+ * (pending_send_path), so the client's buffer is read and never written or
+ * reborrowed. A SYMLINK's target is kept verbatim: it is resolved when the link is
+ * followed, against the link's directory, not against the creator's.
+ *
+ * The VFS root itself names no file a backend can create, open or remove, and is
+ * refused with WASMOS_ERR_FS_TRANSLATE. */
+static void handle_path_req(fs_client_state_t* state, int32_t source, int32_t request_id,
+                            int32_t type, int32_t a0, int32_t a1, int32_t buffer_id) {
+    int32_t second = type == FS_IPC_RENAME_REQ || type == FS_IPC_SYMLINK_REQ;
+    int32_t flags = 0;
+    int32_t rc;
+    fsmgr_pending_t* entry;
+
+    if (buffer_id <= 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
+        return;
+    }
+    if (type == FS_IPC_OPEN_REQ) {
+        flags = a1; /* the backend validates the O_* set it implements */
+    } else if (type == FS_IPC_STAT_REQ) {
+        if ((a1 & ~(int32_t)FS_PATH_NOFOLLOW) != 0) {
+            send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
+            return;
+        }
+        flags = a1;
+    }
+    rc = client_path_join(state, buffer_id, a0, 0, g_join);
+    if (rc == 0 && g_join[1] == '\0') {
+        rc = WASMOS_ERR_FS_TRANSLATE;
+    }
+    if (rc == 0 && type == FS_IPC_RENAME_REQ) {
+        rc = client_path_join(state, buffer_id, a1, a0 + 1, g_req_path2);
+        if (rc == 0 && g_req_path2[1] == '\0') {
+            rc = WASMOS_ERR_FS_TRANSLATE;
+        }
+    } else if (rc == 0 && type == FS_IPC_SYMLINK_REQ) {
+        if (a1 <= 0) {
+            rc = WASMOS_ERR_FS_BAD_ARGS;
+        } else if (a1 >= FSMGR_PATH_MAX || a0 + 1 + a1 > wasmos_xfer_buffer_size()) {
+            rc = WASMOS_ERR_FS_PATH_TOO_LONG;
+        } else if (wasmos_xfer_buffer_read(buffer_id, (uint8_t*)g_req_path2, a1, a0 + 1) != 0) {
+            rc = WASMOS_ERR_FS_BUFFER;
+        } else {
+            g_req_path2[a1] = '\0';
+            /* A target is text, and a NUL inside it would end it early on the
+             * backend's side and make the stored link differ from the request. */
+            if ((int32_t)strlen(g_req_path2) != a1) {
+                rc = WASMOS_ERR_FS_BAD_ARGS;
+            }
+        }
+    }
+    if (rc != 0) {
+        send_fs_error(source, request_id, (wasmos_error_code_t)rc);
+        return;
+    }
+
+    entry = pending_for_client(FSMGR_STEP_FORWARD, -1, source, request_id, state->context_id);
+    if (!entry) {
+        return;
+    }
+    entry->type = type;
+    entry->req_type = type;
+    entry->req_flags = flags;
+    str_copy(entry->path, sizeof(entry->path), g_join);
+    if (second) {
+        str_copy(entry->path2, sizeof(entry->path2), g_req_path2);
+    }
+    rc = pending_send_path(entry);
+    if (rc != 0) {
+        pending_abort(entry, (wasmos_error_code_t)rc);
+    }
 }
 
 /* Register a backend from its pulled info. `reported_mount` is what the backend
@@ -660,7 +763,7 @@ static int route_rename_request(fs_client_state_t* state, int32_t buffer_id, int
  *
  * A backend whose name yields no mount is not registered, and in particular
  * takes no slot: a backend seated under an empty name is reachable by no path,
- * because routing compares a whole first segment and no segment is empty.
+ * since no path has an empty mount as its prefix.
  *
  * Shared by the initial class enumeration and ADD events. */
 static void fsmgr_apply_backend_info(int32_t backend_endpoint, int32_t kind, int32_t fs_type,
@@ -1318,77 +1421,44 @@ static int handle_clone_cwd_req(int32_t source, int32_t source_owner, int32_t re
 static int handle_read_path_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                                 int32_t path_len, int32_t capacity, int32_t buffer_id,
                                 int32_t client_borrow) {
-    int32_t backend = state ? state->backend_endpoint : -1;
     fsmgr_pending_t* entry;
     int32_t fs_buf_size = wasmos_xfer_buffer_size();
     int32_t read_cap = (capacity > 0 && capacity < fs_buf_size) ? capacity : fs_buf_size;
-    uint8_t path_scratch[FSMGR_PATH_SCRATCH_SIZE];
-    char abs_path[FSMGR_CWD_MAX + FSMGR_PATH_SCRATCH_SIZE];
-    int32_t open_path_len = 0;
+    int32_t rc;
 
     if (buffer_id <= 0 || path_len <= 0) {
         send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
         return 1;
     }
-    if (path_len >= fs_buf_size || path_len >= (int32_t)sizeof(path_scratch) - 1) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_PATH_TOO_LONG);
-        return 1;
-    }
-    /* client_borrow (b1) is the client's grant to fs-manager; fs-manager is its
-     * BORROWER and never unborrows it (the client releases it). fs-manager reads
-     * the path via its grant, reborrows to the backend (b2, which fs-manager
-     * lends and therefore unborrows), and unborrows b2 before replying. */
-    if (wasmos_xfer_buffer_read(buffer_id, path_scratch, path_len, 0) != 0) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
-        return 1;
-    }
-    path_scratch[path_len] = '\0';
     /* Resolved against the client's working directory, same as every other path
-     * op: READ_PATH is a fused open+read+close, not a different namespace. */
-    if (!fsmgr_cwd_join(state ? state->cwd : "/",
-                        (const char*)path_scratch,
-                        abs_path,
-                        (int32_t)sizeof(abs_path))) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_PATH_TOO_LONG);
-        return 1;
+     * op: READ_PATH is a fused open+read+close, not a different namespace. The
+     * open is a path request like any other (pending_send_path), so it follows
+     * symbolic links; only the READ uses the client's buffer. */
+    rc = client_path_join(state, buffer_id, path_len, 0, g_join);
+    if (rc == 0 && g_join[1] == '\0') {
+        rc = WASMOS_ERR_FS_TRANSLATE;
     }
-    if (!route_absolute_path(abs_path,
-                             (char*)path_scratch,
-                             (int32_t)sizeof(path_scratch),
-                             &open_path_len,
-                             &backend)) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_FOUND);
-        return 1;
-    }
-    if (backend < 0) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_NO_BACKEND);
-        return 1;
-    }
-    if (open_path_len <= 0) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_TRANSLATE);
-        return 1;
-    }
-    if (wasmos_xfer_buffer_write(buffer_id, path_scratch, open_path_len, 0) != 0) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_BUFFER);
+    if (rc != 0) {
+        send_fs_error(source, request_id, (wasmos_error_code_t)rc);
         return 1;
     }
     entry = pending_for_client(
-        FSMGR_STEP_READ_PATH_OPEN, backend, source, request_id, state ? state->context_id : -1);
+        FSMGR_STEP_READ_PATH_OPEN, -1, source, request_id, state ? state->context_id : -1);
     if (!entry) {
         return 1;
     }
     entry->client_buffer = buffer_id;
+    /* client_borrow (b1) is the client's grant to fs-manager; fs-manager is its
+     * BORROWER and never unborrows it (the client releases it). The READ step
+     * reborrows it to the backend (data_borrow, which fs-manager lends and
+     * therefore unborrows when the record ends). */
+    entry->client_grant = client_borrow;
     entry->read_cap = read_cap;
-    /* Reborrow to the backend (R|W: reads the path, writes the blob). */
-    entry->borrow = wasmos_xfer_buffer_reborrow(
-        backend, client_borrow, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
-    if (entry->borrow < 0) {
-        entry->borrow = -1;
-        pending_abort(entry, WASMOS_ERR_FS_REBORROW);
-        return 1;
-    }
-    if (pending_send(entry, FS_IPC_OPEN_REQ, open_path_len, 0, buffer_id, entry->borrow) != 0) {
-        pending_abort(entry, WASMOS_ERR_FS_BACKEND_IPC);
+    entry->req_type = FS_IPC_OPEN_REQ;
+    str_copy(entry->path, sizeof(entry->path), g_join);
+    rc = pending_send_path(entry);
+    if (rc != 0) {
+        pending_abort(entry, (wasmos_error_code_t)rc);
     }
     return 1;
 }
@@ -1436,12 +1506,24 @@ static void fsmgr_read_path_step(fsmgr_pending_t* entry, int32_t type, int32_t r
         entry->fd = r0;
         entry->step = FSMGR_STEP_READ_PATH_READ;
         (void)fsmgr_pending_renew(&g_pending, entry);
+        /* The backend writes the file into the CLIENT's buffer, through a
+         * reborrow of the READ|WRITE grant the client lent fs-manager. */
+        entry->data_borrow =
+            wasmos_xfer_buffer_reborrow(entry->backend,
+                                        entry->client_grant,
+                                        WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+        if (entry->data_borrow < 0) {
+            entry->data_borrow = -1;
+            entry->result = WASMOS_ERR_FS_REBORROW;
+            fsmgr_read_path_close(entry);
+            return;
+        }
         if (pending_send(entry,
                          FS_IPC_READ_REQ,
                          entry->fd,
                          entry->read_cap,
                          entry->client_buffer,
-                         entry->borrow) != 0) {
+                         entry->data_borrow) != 0) {
             entry->result = WASMOS_ERR_FS_BACKEND_IPC;
             fsmgr_read_path_close(entry);
         }
@@ -1495,7 +1577,8 @@ static int32_t chdir_report_cwd(const fs_client_state_t* state, int32_t buffer_i
  *
  * The backend is asked with FS_IPC_STAT_REQ, which is the whole of what a chdir
  * needs to know and moves nothing; the target is committed when the answer
- * arrives (fsmgr_chdir_done), not here.
+ * arrives (fsmgr_chdir_done), not here. Symbolic links on the way are followed,
+ * so what is committed and reported back is the resolved path.
  *
  * `/` is an ordinary mount now, so it needs no case of its own: it routes to the
  * root filesystem like any other path. The one exception is a system with NO root
@@ -1506,12 +1589,12 @@ static int32_t chdir_report_cwd(const fs_client_state_t* state, int32_t buffer_i
  * Always answers the client; the return value is 1 so the caller stops. */
 static int handle_chdir_mount(fs_client_state_t* state, int32_t source, int32_t request_id,
                               int32_t path_len, int32_t buffer_id) {
-    uint8_t requested[FSMGR_CWD_MAX];
-    char target[FSMGR_CWD_MAX];
-    char tail[FSMGR_CWD_MAX];
+    static uint8_t requested[FSMGR_PATH_MAX];
+    static char target[FSMGR_PATH_MAX];
+    static char tail[FSMGR_PATH_MAX];
     int32_t tail_len = 0;
     int32_t backend = -1;
-    int32_t borrow;
+    int32_t rc;
     fsmgr_pending_t* entry;
 
     if (buffer_id <= 0 || path_len < 0 || path_len >= (int32_t)sizeof(requested) ||
@@ -1558,14 +1641,15 @@ static int handle_chdir_mount(fs_client_state_t* state, int32_t source, int32_t 
         return 1;
     }
     entry->client_buffer = buffer_id;
+    /* A STAT that follows every symbolic link, the final one included, so the
+     * record's path is the PHYSICAL directory once it is answered: the
+     * working directory fs-manager keeps is the resolved path, as a kernel's
+     * is, and a shell that wants the logical one keeps it itself. */
+    entry->req_type = FS_IPC_STAT_REQ;
     str_copy(entry->path, sizeof(entry->path), target);
-    borrow = pending_lend_path(entry, tail, &tail_len);
-    if (borrow < 0) {
-        pending_abort(entry, (wasmos_error_code_t)borrow);
-        return 1;
-    }
-    if (pending_send(entry, FS_IPC_STAT_REQ, tail_len, 0, entry->buffer, borrow) != 0) {
-        pending_abort(entry, WASMOS_ERR_FS_BACKEND_IPC);
+    rc = pending_send_path(entry);
+    if (rc != 0) {
+        pending_abort(entry, (wasmos_error_code_t)rc);
     }
     return 1;
 }
@@ -2081,7 +2165,7 @@ static void fsmgr_on_supervisor_reply(int32_t type, int32_t request_id, int32_t 
 static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                                int32_t cursor, int32_t cap, int32_t client_buffer,
                                int32_t client_borrow) {
-    char tail[FSMGR_CWD_MAX];
+    static char tail[FSMGR_PATH_MAX];
     int32_t tail_len = 0;
     int32_t backend = -1;
     int32_t size = 0;
@@ -2157,8 +2241,8 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
                              int32_t desc_len, int32_t buffer_id) {
     uint8_t desc[FSMGR_MOUNT_DESC_MAX];
     char type[16];
-    char requested[FSMGR_CWD_MAX];
-    char target[FSMGR_CWD_MAX];
+    static char requested[FSMGR_PATH_MAX];
+    static char target[FSMGR_PATH_MAX];
     char mount[FSMGR_MOUNT_PATH_MAX];
     char source_id[BLOCK_DESCRIPTOR_ID_MAX];
     const fsmgr_fstype_t* fstype;
@@ -2290,8 +2374,8 @@ static void fsmgr_unmount_done(fsmgr_pending_t* entry, int32_t type);
 
 static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                                int32_t path_len, int32_t buffer_id) {
-    uint8_t requested[FSMGR_CWD_MAX];
-    char target[FSMGR_CWD_MAX];
+    static uint8_t requested[FSMGR_PATH_MAX];
+    static char target[FSMGR_PATH_MAX];
     char mount[FSMGR_MOUNT_PATH_MAX];
     fs_backend_t* victim = 0;
     wasmos_error_code_t busy;
@@ -2455,8 +2539,149 @@ static void fsmgr_pending_fail_backend(int32_t backend) {
     }
 }
 
+/* READLINK: resolve the path with a STAT that follows every component, and take
+ * the answer from the redirect the FINAL one produces (fsmgr_on_redirect). No
+ * backend implements READLINK itself; a link's target travels the way every
+ * redirect's does. arg0 = path length, arg1 = the capacity of the client's
+ * buffer, arg2 = the buffer, arg3 = the client's grant, which must include WRITE
+ * because the target is written there. */
+static void handle_readlink_req(fs_client_state_t* state, int32_t source, int32_t request_id,
+                                int32_t path_len, int32_t cap, int32_t buffer_id,
+                                int32_t client_borrow) {
+    fsmgr_pending_t* entry;
+    int32_t rc;
+
+    if (buffer_id <= 0 || cap <= 0) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_BAD_ARGS);
+        return;
+    }
+    /* The client's own WRITE grant on the buffer it names, as READDIR checks:
+     * a borrow id alone could be another client's. */
+    const int32_t lent = state->context_id > 0
+                             ? wasmos_xfer_buffer_lent_borrow(
+                                   buffer_id, state->context_id, WASMOS_BUFFER_GRANT_WRITE)
+                             : WASMOS_ERR_FS_NOT_LENT;
+    if (lent <= 0 || lent != client_borrow) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_LENT);
+        return;
+    }
+    rc = client_path_join(state, buffer_id, path_len, 0, g_join);
+    if (rc == 0 && g_join[1] == '\0') {
+        rc = WASMOS_ERR_FS_NOT_SYMLINK; /* the VFS root is a directory */
+    }
+    if (rc != 0) {
+        send_fs_error(source, request_id, (wasmos_error_code_t)rc);
+        return;
+    }
+    entry = pending_for_client(FSMGR_STEP_READLINK, -1, source, request_id, state->context_id);
+    if (!entry) {
+        return;
+    }
+    entry->client_buffer = buffer_id;
+    entry->read_cap = cap;
+    entry->req_type = FS_IPC_STAT_REQ;
+    str_copy(entry->path, sizeof(entry->path), g_join);
+    rc = pending_send_path(entry);
+    if (rc != 0) {
+        pending_abort(entry, (wasmos_error_code_t)rc);
+    }
+}
+
+/* A READLINK's path ended in a link whose target is g_target[0..len): write it
+ * into the client's buffer and answer with its length. */
+static void fsmgr_readlink_answer(fsmgr_pending_t* entry, int32_t len) {
+    int32_t client = entry->client;
+    int32_t request_id = entry->client_request_id;
+
+    if (len > entry->read_cap) {
+        pending_abort(entry, WASMOS_ERR_FS_SPAN_TOO_SMALL);
+        return;
+    }
+    if (client >= 0 &&
+        wasmos_xfer_buffer_write(entry->client_buffer, (const uint8_t*)g_target, len, 0) != 0) {
+        pending_abort(entry, WASMOS_ERR_FS_BUFFER);
+        return;
+    }
+    pending_end(entry);
+    if (client >= 0) {
+        (void)reply_to_client(client, FS_IPC_RESP, request_id, len, 0, 0, 0);
+    }
+}
+
+/* A backend's walk met a symbolic link (FS_IPC_SYMLINK_REDIRECT): splice the
+ * target into the path the record carries and send the request again, to
+ * whichever backend the new path routes to (docs/architecture/18-filesystem-
+ * stack.md, "Symbolic Links"). `consumed` is the bytes of the walked tail up to
+ * and including the link, `target_len` the target's length at offset 0 of the
+ * record's buffer, `which` the path walked (1: RENAME's destination).
+ *
+ * A READLINK whose FINAL component is the link is answered with the target
+ * instead. Every other request follows, at most FSMGR_SYMLINK_HOPS times.
+ *
+ * Only a path request can be redirected. A READDIR of the working directory
+ * meeting a link means a directory on the way was replaced by one after the
+ * client stood there, and is answered NOT_DIR; anything else that answers with a
+ * redirect is a backend error. */
+static void fsmgr_on_redirect(fsmgr_pending_t* entry, int32_t consumed, int32_t target_len,
+                              int32_t which) {
+    char* path;
+    int32_t mount_consumed;
+    int32_t rc;
+
+    if (entry->req_type == 0 || entry->buffer < 0) {
+        fsmgr_pending_fail(entry,
+                           entry->step == FSMGR_STEP_READDIR ? WASMOS_ERR_FS_NOT_DIR
+                                                             : WASMOS_ERR_FS_BACKEND_IPC);
+        return;
+    }
+    if ((which != 0 && which != 1) || (which == 1 && entry->req_type != FS_IPC_RENAME_REQ)) {
+        fsmgr_pending_fail(entry, WASMOS_ERR_FS_BACKEND_IPC);
+        return;
+    }
+    if (target_len <= 0) {
+        fsmgr_pending_fail(entry, WASMOS_ERR_FS_NOT_FOUND);
+        return;
+    }
+    if (target_len >= FSMGR_PATH_MAX || target_len > wasmos_xfer_buffer_size()) {
+        fsmgr_pending_fail(entry, WASMOS_ERR_FS_PATH_TOO_LONG);
+        return;
+    }
+    if (wasmos_xfer_buffer_read(entry->buffer, (uint8_t*)g_target, target_len, 0) != 0) {
+        fsmgr_pending_fail(entry, WASMOS_ERR_FS_BUFFER);
+        return;
+    }
+    g_target[target_len] = '\0';
+    path = which ? entry->path2 : entry->path;
+    mount_consumed = which ? entry->mount_consumed2 : entry->mount_consumed;
+
+    if (entry->step == FSMGR_STEP_READLINK && mount_consumed + consumed == (int32_t)strlen(path)) {
+        fsmgr_readlink_answer(entry, target_len);
+        return;
+    }
+    if (++entry->hops > FSMGR_SYMLINK_HOPS) {
+        fsmgr_pending_fail(entry, WASMOS_ERR_FS_SYMLINK_LOOP);
+        return;
+    }
+    rc = fsmgr_symlink_splice(
+        path, mount_consumed, consumed, g_target, target_len, g_join, (int32_t)sizeof(g_join));
+    if (rc != 0) {
+        fsmgr_pending_fail(entry, (wasmos_error_code_t)rc);
+        return;
+    }
+    str_copy(path, FSMGR_PATH_MAX, g_join);
+    (void)fsmgr_pending_renew(&g_pending, entry);
+    rc = pending_send_path(entry);
+    if (rc != 0) {
+        fsmgr_pending_fail(entry, (wasmos_error_code_t)rc);
+    }
+}
+
 static void fsmgr_pending_complete(fsmgr_pending_t* entry, int32_t type, int32_t r0, int32_t r1,
                                    int32_t r2, int32_t r3) {
+    if (type == FS_IPC_SYMLINK_REDIRECT) {
+        fsmgr_on_redirect(entry, r0, r1, r2);
+        return;
+    }
     switch ((fsmgr_step_t)entry->step) {
     case FSMGR_STEP_FORWARD:
     case FSMGR_STEP_READDIR:
@@ -2469,6 +2694,14 @@ static void fsmgr_pending_complete(fsmgr_pending_t* entry, int32_t type, int32_t
         return;
     case FSMGR_STEP_CHDIR_STAT:
         fsmgr_chdir_done(entry, type, r0, r1);
+        return;
+    case FSMGR_STEP_READLINK:
+        /* A STAT that came back without a redirect for its final component:
+         * the path names something that is not a link. */
+        pending_abort(entry,
+                      type == FS_IPC_RESP ? WASMOS_ERR_FS_NOT_SYMLINK
+                      : r0 < 0            ? (wasmos_error_code_t)r0
+                                          : WASMOS_ERR_FS_BACKEND_IPC);
         return;
     case FSMGR_STEP_BACKEND_INFO:
         fsmgr_backend_info_done(entry, type, r0, r1, r2, r3);
@@ -2716,35 +2949,30 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
             continue;
         }
 
+        if (type == FS_IPC_READLINK_REQ) {
+            handle_readlink_req(state, source, request_id, arg0, arg1f, arg2f, arg3f);
+            continue;
+        }
+
+        if (is_path_op_type(type)) {
+            handle_path_req(state, source, request_id, type, arg0, arg1f, arg2f);
+            continue;
+        }
+
         int32_t req_arg0 = arg0;
         int32_t backend = resolve_backend_for_state(state);
         int32_t client_fd = -1;
-        /* Buffer-carrying ops arrive as arg2 = client buffer_id, arg3 = the
-         * client's grant to fs-manager (client_borrow; fs-manager is its
-         * BORROWER, so it never unborrows it — the client tears it down on
-         * release). fs-manager reborrows that grant to the backend, forwards the
-         * reborrow handle in arg3, and — being the reborrow's lender — unborrows
-         * that reborrow once the backend replies. Non-buffer ops (e.g. CHDIR,
-         * which packs name bytes into arg2/arg3) keep their args and take none. */
+        /* What remains are the fd ops. READ and WRITE arrive as arg2 = client
+         * buffer_id, arg3 = the client's grant to fs-manager (client_borrow;
+         * fs-manager is its BORROWER, so it never unborrows it -- the client
+         * tears it down on release). fs-manager reborrows that grant to the
+         * backend, forwards the reborrow handle in arg3, and -- being the
+         * reborrow's lender -- unborrows that reborrow once the backend replies.
+         * CLOSE and SEEK carry no buffer and take none. */
         int32_t uses_buf = type_uses_client_buffer(type);
         int32_t client_borrow = uses_buf ? arg3f : 0;
         int32_t fwd_arg3 = arg3f;
         fsmgr_pending_t* entry;
-        char opened[FSMGR_CWD_MAX];
-        opened[0] = '\0';
-        if (is_path_op_type(type)) {
-            if (route_root_path_request(
-                    state, arg2f, type, &req_arg0, &backend, opened, (int32_t)sizeof(opened)) < 0) {
-                send_fs_error(source, request_id, WASMOS_ERR_FS_TRANSLATE);
-                continue;
-            }
-        }
-        if (type == FS_IPC_RENAME_REQ) {
-            if (route_rename_request(state, arg2f, &req_arg0, &arg1f, &backend) < 0) {
-                send_fs_error(source, request_id, WASMOS_ERR_FS_TRANSLATE);
-                continue;
-            }
-        }
         if (fsmgr_is_fd_op_type(type)) {
             fsmgr_client_fd_t* fd_entry = fsmgr_client_fd(state, arg0);
             if (!fd_entry) {
@@ -2764,10 +2992,6 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
         }
         entry->type = type;
         entry->client_fd = client_fd;
-        if (type == FS_IPC_OPEN_REQ) {
-            /* Kept for the reply, which records it with the fd (lsof). */
-            str_copy(entry->path, sizeof(entry->path), opened);
-        }
         if (uses_buf) {
             entry->borrow = wasmos_xfer_buffer_reborrow(
                 backend, client_borrow, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);

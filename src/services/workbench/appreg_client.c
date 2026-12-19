@@ -22,6 +22,7 @@ static wasmos_sys_svc_watch_t g_watch;
 static int g_started;
 
 static int32_t g_registry = -1; /* the bound endpoint, -1 before and once gone */
+static uint32_t g_instance;     /* registries bound so far */
 static int32_t g_buffer = -1;   /* lent to g_registry */
 static int g_listing;           /* a LIST is in flight */
 static int g_list_again;        /* list again once the one in flight is done */
@@ -247,6 +248,7 @@ static void on_bound(void* user, wasmos_sys_svc_watch_t* watch, int32_t endpoint
     (void)watch;
     drop_registry();
     g_registry = endpoint;
+    g_instance++;
     (void)wasmos_ipc_peer_await(g_reply_endpoint, endpoint);
     follow();
 }
@@ -403,6 +405,10 @@ int32_t appreg_client_endpoint(void) {
     return g_registry;
 }
 
+uint32_t appreg_client_instance(void) {
+    return g_instance;
+}
+
 /* The describe in flight: its buffer, the path asked about and whom to tell.
  * The answer room holds a record, its path, a name of up to
  * DESCRIBE_NAME_ROOM bytes and an icon; a longer name is answered NO_ROOM. */
@@ -453,22 +459,25 @@ static void on_described(void* user, const wasmos_ipc_message_t* msg) {
     const int32_t at = (int32_t)(sizeof(wasmos_appreg_request_t) + DESCRIBE_PATH_ROOM);
     wasmos_appreg_entry_t h;
     char* name = NULL;
-    int ok = msg->arg1 == 1 && msg->arg2 >= (int32_t)sizeof(h) &&
-             msg->arg2 <= (int32_t)DESCRIBE_RESULT_CAP &&
-             wasmos_xfer_buffer_read(g_describe_buffer, &h, (int32_t)sizeof(h), at) == 0 &&
-             h.bytes <= (uint32_t)msg->arg2 && h.name_len > 0 &&
-             h.bytes >= sizeof(h) + (uint32_t)h.name_len;
+    const int ok = msg->arg1 == 1 && msg->arg2 >= (int32_t)sizeof(h) &&
+                   msg->arg2 <= (int32_t)DESCRIBE_RESULT_CAP &&
+                   wasmos_xfer_buffer_read(g_describe_buffer, &h, (int32_t)sizeof(h), at) == 0 &&
+                   h.bytes <= (uint32_t)msg->arg2 && h.name_len > 0 &&
+                   h.bytes >= sizeof(h) + (uint32_t)h.name_len;
+    int32_t status = ok ? WASMOS_ERR_NONE : WASMOS_INVAL;
     if (ok) {
         name = (char*)malloc((size_t)h.name_len + 1u);
-        ok =
-            name && wasmos_xfer_buffer_read(
-                        g_describe_buffer, name, (int32_t)h.name_len, at + (int32_t)sizeof(h)) == 0;
+        if (!name)
+            status = WASMOS_NOMEM;
+        else if (wasmos_xfer_buffer_read(
+                     g_describe_buffer, name, (int32_t)h.name_len, at + (int32_t)sizeof(h)) != 0)
+            status = WASMOS_INVAL;
     }
-    if (ok) {
+    if (status == WASMOS_ERR_NONE) {
         name[h.name_len] = '\0';
         describe_end(WASMOS_ERR_NONE, h.trust, h.flags, name);
     } else {
-        describe_end(name ? WASMOS_INVAL : WASMOS_NOMEM, 0, 0, NULL);
+        describe_end(status, 0, 0, NULL);
     }
     free(name);
 }

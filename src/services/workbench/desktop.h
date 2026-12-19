@@ -53,9 +53,9 @@ void desktop_scan_started(int32_t now_ticks);
  * unverified one carries the open padlock, an altered one the crossed-out
  * padlock; one the naming rule renames shows under its file name, and one
  * whose icon the registry withholds shows the package icon. A package that
- * appears is described when it does. Logs `[workbench] desktop trust <path>:
- * <trust>[ renamed][ unchecked][ withheld]` when a marked package's look
- * changes. */
+ * appears, or whose manifest reads differently at the next scan, is described
+ * when it does. A registry bound anew describes every package again. Logs `[workbench] desktop
+ * trust <path>: <trust>[ renamed][ unchecked][ withheld]` when a marked package's look changes. */
 void desktop_registry_listing(uint32_t generation);
 
 /* The app registry ended: its next listing describes every package again. */

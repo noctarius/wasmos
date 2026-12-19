@@ -383,6 +383,25 @@ class DesktopTest(unittest.TestCase):
         ):
             self.expect(mark, re.compile(pattern), f"{what} was never marked", 120)
 
+        # Another package at the same path, whose manifest reads differently,
+        # is described afresh: the registry's listing does not change for it.
+        mark = self.session.mark()
+        line = (
+            "spawn /boot/apps/open_probe copy /boot/apps/reg_altered.wap "
+            "/user/desktop/unsig.wap"
+        )
+        self.session.send_command(line, timeout_s=60)
+        self.expect(mark, b"[test] open_probe copied /user/desktop/unsig.wap", line)
+        self.expect(
+            mark,
+            re.compile(
+                rb"\[workbench\] desktop trust /user/desktop/(?i:unsig\.wap): "
+                rb"invalid withheld\r?\n"
+            ),
+            "the package that replaced another kept the other's look",
+            120,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

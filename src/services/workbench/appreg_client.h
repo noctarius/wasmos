@@ -76,4 +76,8 @@ void appreg_client_tick(int32_t now);
 /* The registry's endpoint while one is bound, else -1. */
 int32_t appreg_client_endpoint(void);
 
+/* How many registries have been bound so far: a new one, even on the same
+ * endpoint id and at the same generation, is another instance. */
+uint32_t appreg_client_instance(void);
+
 #endif /* WORKBENCH_APPREG_CLIENT_H */

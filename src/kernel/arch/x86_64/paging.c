@@ -32,6 +32,7 @@ static ksync_spinlock_t g_paging_lock;
 #define PT_FLAG_USER (1ULL << 2)
 #define PT_FLAG_PWT (1ULL << 3)
 #define PT_FLAG_PCD (1ULL << 4)
+#define PT_FLAG_ACCESSED (1ULL << 5)
 #define PT_FLAG_LARGE_PAGE (1ULL << 7)
 #define PT_FLAG_NX (1ULL << 63)
 
@@ -305,7 +306,10 @@ static int ensure_table(uint64_t* entry, uint64_t* out_phys, uint64_t table_flag
  * (vm_layout.h). With `create`, the kernel root's table is made first when it
  * has none; that needs g_paging_lock. Without it the copy is lock-free: a
  * window entry of the kernel root is written once, under the lock, and never
- * changes or goes, so every CPU copying it stores the same value.
+ * changes or goes, so every CPU copying it stores the same value. The entry is
+ * made with Accessed already set (Intel SDM Vol. 3A §4.8): the processor sets
+ * that bit only in the copy it walks, which would otherwise leave copies that
+ * differ and fail paging_verify_user_root's identity check.
  *
  * Returns 0 when root[pml4_idx] is present afterwards, -1 when the kernel root
  * has no table there (and `create` is clear) or one could not be allocated. */
@@ -314,10 +318,12 @@ static int sync_linmem_top(volatile uint64_t* root, uint64_t pml4_idx, int creat
     uint64_t entry = __atomic_load_n(&kernel[pml4_idx], __ATOMIC_ACQUIRE);
     if (!(entry & PT_FLAG_PRESENT)) {
         uint64_t pdpt_phys = 0;
-        if (!create || ensure_table((uint64_t*)&kernel[pml4_idx], &pdpt_phys, 0) != 0) {
+        if (!create || alloc_table(&pdpt_phys) != 0) {
             return -1;
         }
-        entry = kernel[pml4_idx];
+        /* Release: a lock-free reader that sees the entry sees the zeroed table. */
+        entry = pdpt_phys | PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_ACCESSED;
+        __atomic_store_n(&kernel[pml4_idx], entry, __ATOMIC_RELEASE);
     }
     if (root != kernel) {
         __atomic_store_n(&root[pml4_idx], entry, __ATOMIC_RELEASE);

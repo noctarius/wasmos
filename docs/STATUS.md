@@ -1994,11 +1994,18 @@ linked feature documents for rationale and rollout plans.
   `FS_PATH_NOFOLLOW` rides OPEN and STAT (`O_NOFOLLOW`, `lstat`). CHDIR commits
   the PHYSICAL path; the CLI keeps the logical one (`pwd`, `pwd -P`, `cd -P`,
   `$PWD`), and `ls` prints `name@ -> target`. libc `symlink`/`readlink`/`lstat`
-  in C, Zig, Rust, Go and AS; `ln -s`. Links on tmpfs only: FAT and initfs answer
-  SYMLINK with UNSUPPORTED (opt-in mfsymlinks is #625), WFS is the next PR. Not
-  yet: MOUNT through a link (#628), GUI views treat a link as a file (#629).
-  Validation: `tests/test_symlinks.py` (filesystem battery),
-  `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store cases.
+  in C, Zig, Rust, Go and AS; `ln -s`. Links live on tmpfs and WFS: WFS stores
+  one as a `WFS_TYPE_SYMLINK` object (§20; target inline up to 144 bytes, in
+  extents beyond, one transaction), its walk redirects at a link, fsck.wfs
+  rejects an empty target, and the host `mkfs_wfs` records host symlinks
+  (`scripts/wfs/hello-near`, `hello-far`). FAT and initfs answer SYMLINK with
+  UNSUPPORTED (opt-in mfsymlinks is #625). Not yet: MOUNT through a link
+  (#628), GUI views treat a link as a file (#629), RENAME compares mounts
+  before following links (#632).
+  Validation: `tests/test_symlinks.py`, `tests/test_wfs_symlinks.py`
+  (filesystem battery; a WFS link into the `/wfs/nested` tmpfs, unmount, fsck,
+  remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store
+  cases, `test_wfs_namespace` and `test_wfs_populate` link cases.
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such
   path prefixing it on a whole-segment boundary, so `/` is the owner of last
@@ -2817,7 +2824,7 @@ linked feature documents for rationale and rollout plans.
 - WHAT WFS DOES NOT DO, so the phase count is not read as completeness. All four
   phases (§23) are implemented; these are format features and quality-of-service
   the phases never listed:
-  no symlinks (§20, #338) and no way to CREATE a hard link (§19, #339, though
+  no way to CREATE a hard link (§19, #339, though
   `link_count` is maintained and checked); timestamps are the epoch on any
   guest-written volume, because the driver has no clock (#340); a full-block
   overwrite still reads the block first (#342); an inconsistency found outside a

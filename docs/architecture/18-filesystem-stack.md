@@ -749,6 +749,13 @@ directory; `pwd` shows the logical path and `pwd -P` the physical one
 (`src/services/cli/cli_path.c`).
 
 **Per filesystem.** tmpfs stores a link as a node whose data is the target.
+WFS stores it as an object of type `WFS_TYPE_SYMLINK` whose content is the
+target, inline in the record up to 144 bytes and in extents beyond, created in
+one journal transaction with its directory record
+(`docs/WFS_WASMOS_FILE_SYSTEM.md` §20); its walk stops at a link and reports how
+much of the path it consumed (`wfs_path.h`), and the host `mkfs_wfs` records a
+host symlink as one. A link into `/wfs/nested` therefore reaches the tmpfs
+mounted there rather than the directory WFS holds under it.
 FAT has no on-disk link type and its volumes are read by firmware and other
 systems, so it answers SYMLINK with `WASMOS_ERR_FS_UNSUPPORTED`, as initfs does;
 an opt-in emulation is #625. A MOUNT path is not resolved through links (#628).

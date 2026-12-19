@@ -1000,6 +1000,16 @@ stored.
 
 144 bytes covers ordinary paths, so a symlink normally costs no data block.
 
+The object's `type` is `WFS_TYPE_SYMLINK` and so is the type byte of every
+directory record naming it. `mode` is 0777: a link has no permissions of its
+own. `size` is at least 1; an empty target names nothing, and fsck reports one
+as a malformed object.
+
+The target is stored verbatim and never interpreted by the filesystem. The
+driver does not follow a link: a walk that meets one stops and reports it, and
+the VFS layer follows it, because a target may name another mount
+(`docs/architecture/18-filesystem-stack.md`, "Symbolic Links").
+
 ---
 
 # 21. Crash Recovery

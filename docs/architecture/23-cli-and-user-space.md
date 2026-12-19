@@ -511,6 +511,13 @@ for the listing to change, five minutes at most. `pkg install <absolute path>` a
 two changes; `pkg` declares `apps.install`, which follows the requester, so it
 holds it when the console shell starts it.
 
+The **workbench** (doc 20, "Workbench") watches the registry and takes its
+LIST as the Applications menu, marking an entry no trusted key verified with a
+padlock badge and saying so in its start question; it opens a document on the
+desktop with the first app OPENERS names. The **explorer** asks OPENERS for a
+file it opens and for its "Open with" menu, and hands the chosen package to
+the workbench to start.
+
 ### Keyboard Input and VT Integration
 
 #### Input Sources

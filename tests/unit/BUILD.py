@@ -185,7 +185,7 @@ TESTS = [
     (RUN, 'test_wap_meta', []),
     # The workbench's app catalog over the libsys package reader (TinyCBOR as for
     # test_wap_meta; the test encodes its manifests with TinyCBOR's encoder).
-    (CC, 'test_workbench_catalog', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_catalog.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
+    (CC, 'test_workbench_catalog', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_catalog.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
     (RUN, 'test_workbench_catalog', []),
     # The workbench's app scan against a fake filesystem, through the libsys
     # event loop (header-only) and the same catalog and reader.

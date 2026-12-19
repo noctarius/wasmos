@@ -707,9 +707,8 @@ buffer, `arg1` offset, `arg2` size; `xfer_buffer_lent_by` proves the lender.
 |--------|---------|--------|
 | `WORKBENCH_IPC_LIST_REQ` | `cursor`, `result_off`, `result_cap` | `RESP` `arg1` entries, `arg2` bytes of `<category>\t<name>\t<path>\n` lines at `result_off` (whole lines; a tab or newline inside a field becomes a space; names of 128 bytes or more are left out), `arg3` next cursor (0: complete); `BAD_REQUEST` when not even the next line fits |
 | `WORKBENCH_IPC_LAUNCH_REQ` | `name_off`, `name_len`: an entry's name; or with `flags` `WASMOS_WORKBENCH_LAUNCH_PATH`, a package's absolute path and an argument list at `args_off`/`args_len` | deferred until the package started -- after the user's answer when one is asked (above): `RESP` `arg1` pid, or `ERROR` `CANCELLED` (declined), `BAD_PACKAGE`, or the process manager's code |
-| `WORKBENCH_IPC_OPENERS_REQ` | `name_off`, `name_len`: a document's path or name; `cursor`, `result_off`, `result_cap` as LIST | as LIST, one `<role>\t<name>\t<path>\n` line per app that opens it (`role` `editor` or `viewer`), in the order below; no entries: nothing opens it |
 
-All three answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a
+Both answer `ERROR` `BAD_REQUEST`, and `NOT_READY` (retryable) until a
 scan has succeeded; LAUNCH also `UNKNOWN_APP`.
 
 **Documents.** The catalog also holds every extension the search path's app
@@ -726,8 +725,23 @@ skip an entry. The `apps` utility
 declares the shell's capabilities, which it holds when the shell starts it, so
 `apps run` from the shell is not asked about. The explorer is the other: it
 hands every package it opens to the workbench by path, holding no authority to
-give one itself, and asks OPENERS for any other file it opens, starting the
-first app on it the same way (a file no app opens shows its kind and size).
+give one itself, and asks the app registry's OPENERS (doc 23) for any other
+file it opens, starting the first app on it the same way (a file no app opens
+shows its kind and size).
+
+**The app registry.** When the service `appreg` runs (doc 23), the workbench
+follows it by name and asks it to WATCH; the Applications catalog is then the
+registry's LIST, read again on every `APPREG_IPC_CHANGED`, and the workbench's
+own scan of the search path is the fallback for a system without the
+registry. Logged as `[workbench] applications: <n> (registry generation
+<g>)`. An entry the registry could not verify carries a badge in the menu:
+the amber open padlock (`UI_BADGE_UNVERIFIED`) for an unsigned package or one
+started under a `trust allow`, the red crossed-out padlock
+(`UI_BADGE_ALTERED`) for one whose signature does not match its bytes; each
+badged entry is logged as `[workbench] badge <name>: unverified|altered`. The
+start question for such a package says so on its "From:" line ("unverified
+publisher", or "altered: the system will refuse it"). A document the desktop
+opens goes to the registry's first opener the same way.
 
 ---
 

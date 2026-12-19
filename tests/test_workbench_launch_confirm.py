@@ -16,11 +16,17 @@ could otherwise borrow that authority: /boot/apps/launch_request
                     answered WORKBENCH.CANCELLED, the modal state lifts. Enter
                     starts it, and the requester gets the pid.
 
+  reg_privileged.wap  unsigned, declaring svc.control: asked about, and the
+                    question says the package is from an unverified
+                    publisher (the app registry's trust, #530); its
+                    Applications entry carries the open padlock.
+
 Regression: #557 -- any process could have the workbench start the terminal,
 with the console user's authority, without the user's say.
 """
 
 import os
+import re
 import sys
 import time
 import unittest
@@ -52,6 +58,8 @@ WORKBENCH_CANCELLED = -((36 << 16) | 4)
     "system/utils/terminal.wap",
     "apps/launch_request.wap",
     "apps/launch_probe.wap",
+    "apps/reg_privileged.wap",
+    "system/services/appreg.wap",
 )
 class WorkbenchLaunchConfirmTest(unittest.TestCase):
     @classmethod
@@ -190,6 +198,38 @@ class WorkbenchLaunchConfirmTest(unittest.TestCase):
             "a requester holding the capabilities was asked",
         )
         self.assertNotIn(b"[workbench] launch Terminal: -", tail, "the start failed")
+
+    def test_6_an_unverified_package_is_marked(self):
+        # The catalog is the app registry's once its listing has come.
+        listed = re.compile(
+            rb"\[workbench\] applications: \d+ \(registry generation \d+\)"
+        )
+        if not self.session.expect_from(0, listed, timeout_s=120):
+            self.fail(f"the registry's listing never came\n{self.session.tail()}")
+        out = bytes(self.session.buf)
+        self.assertIn(b"[workbench] badge Registry Privileged: unverified", out)
+        self.assertIn(b"[workbench] badge Registry Altered: altered", out)
+        self.assertNotIn(
+            b"[workbench] badge Launch Probe:", out, "a verified app was marked"
+        )
+        start = self.session.send_command(
+            "spawn /boot/apps/launch_request /boot/apps/reg_privileged.wap"
+        )
+        self.expect(
+            start,
+            b"[workbench] asking: launch-request wants to start reg_privileged.wap",
+            "the workbench did not ask",
+        )
+        self.expect(
+            start,
+            b"[workbench] reg_privileged.wap is from (unverified publisher)",
+            "the question did not say the publisher is unverified",
+        )
+        self.expect(start, b"[workbench] question armed", "the question never armed")
+        self.session.monitor.hmp("sendkey esc")
+        self.expect(
+            start, b"[workbench] cancelled reg_privileged.wap", "Esc did not cancel"
+        )
 
 
 if __name__ == "__main__":

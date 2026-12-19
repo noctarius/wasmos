@@ -1,14 +1,17 @@
 /* workbench - the desktop shell, and the reference for libui's menu system.
  *
  * It owns the top-of-screen menu bar with a "WasmOS" system menu (Reboot,
- * Shutdown), an "Applications" menu of the installed apps by category (found by
- * scanning APP_PATH, app_scan.c; selecting one starts it), a "Windows" menu
+ * Shutdown), an "Applications" menu of the installed apps by category (the app
+ * registry's LIST, appreg_client.c, an entry no trusted key verified carrying
+ * a padlock badge; without the registry, a scan of APP_PATH, app_scan.c;
+ * selecting one starts it), a "Windows" menu
  * that lists the running applications, grouped by owning process, with one
  * entry per window that focuses it, a "Space n/count" menu that names the
  * active space and makes and removes spaces, and a clock. The bar and the
  * desktop are on every space. It also serves the catalog as
  * the "workbench" service (WORKBENCH_IPC_LIST_REQ / LAUNCH_REQ), which the
- * `apps` utility and the explorer use. It holds the shell's capabilities, so a
+ * `apps` utility and the explorer use; a document opened on the desktop starts
+ * in the first app the registry's OPENERS names. It holds the shell's capabilities, so a
  * package that declares more than any app gets is started for a process that
  * could not start it itself only once the user says so, in a system-modal
  * window (#557; "launching" below). docs/architecture/20-graphics-framebuffer-
@@ -76,6 +79,7 @@
 #include "wasmos_cap_names.h"
 #include "app_catalog.h"
 #include "app_scan.h"
+#include "appreg_client.h"
 #include "desktop.h"
 #include "icon_cache.h"
 #include "pkg_probe.h"
@@ -935,6 +939,11 @@ static int32_t g_launch_sent_at = 0;
 static int32_t g_scan_refused_at = 0;
 /* The first scan has finished: before it the catalog says nothing yet. */
 static int32_t g_catalog_known = 0;
+/* The catalog is the app registry's (appreg_client.c): set by its first
+ * listing, after which the search path is not scanned here any more. */
+static int g_registry_listing = 0;
+/* The svc watch set of the service loop, which follows the registry. */
+static wasmos_sys_svc_watch_set_t g_svc_watches;
 
 /* The menu's vector icons, registered with the bar's window. */
 static icon_cache_t g_icons;
@@ -969,6 +978,8 @@ typedef struct launch {
     char name[64];
     uint32_t cap_mask; /* 1 << WASMOS_CAP_*, meaningful iff caps_known */
     int caps_known;
+    uint8_t trust; /* APP_TRUST_* as the app registry lists it, iff trust_known */
+    int trust_known;
     int32_t requester;         /* the endpoint that asked, -1 for the user's click */
     int32_t requester_context; /* its owner when asked, 0 for the user's click */
     char requester_name[48];
@@ -1149,6 +1160,22 @@ static void launch_queued(void) {
     }
 }
 
+/* What a start confirmation says of the package's trust, after its path: ""
+ * for a verified package and one whose trust the registry has not told. */
+static const char* trust_text(const launch_t* l) {
+    if (!l->trust_known)
+        return "";
+    switch (l->trust) {
+    case APP_TRUST_UNSIGNED:
+    case APP_TRUST_ALLOWED:
+        return " (unverified publisher)";
+    case APP_TRUST_INVALID:
+        return " (altered: the system will refuse it)";
+    default:
+        return "";
+    }
+}
+
 /* The capability names of `mask`, comma-separated, into `out`. */
 static void caps_text(uint32_t mask, char* out, size_t cap) {
     size_t at = 0;
@@ -1261,6 +1288,8 @@ static int32_t launch_entry(const app_entry_t* e, int32_t requester,
         return WASMOS_NOMEM;
     l->cap_mask = e->cap_mask;
     l->caps_known = e->caps_known;
+    l->trust = e->trust;
+    l->trust_known = e->trust_known;
     launch_decide(l);
     return WASMOS_ERR_NONE;
 }
@@ -1279,6 +1308,8 @@ static void on_probed(void* user, int32_t status, uint32_t cap_mask) {
 /* Launch the package at absolute `path` with argument list `args` for
  * `requester`: what it declares is read first (pkg_probe.c). Same answer
  * contract as launch_entry. */
+static const app_catalog_t* newest_catalog(void);
+
 static int32_t launch_path(const char* path, const char* args, uint32_t args_len, int32_t requester,
                            void (*answer)(void* user, int32_t result), void* user) {
     const char* slash = strrchr(path, '/');
@@ -1286,6 +1317,15 @@ static int32_t launch_path(const char* path, const char* args, uint32_t args_len
         launch_new(slash ? slash + 1 : path, path, args, args_len, requester, answer, user);
     if (!l)
         return WASMOS_NOMEM;
+    /* A package the registry lists has its trust known; another (a package on
+     * the desktop, one named by path from outside the search path) has not. */
+    const app_catalog_t* known = newest_catalog();
+    for (uint32_t i = 0; i < known->count; ++i)
+        if (known->items[i].trust_known && strcmp(known->items[i].path, path) == 0) {
+            l->trust = known->items[i].trust;
+            l->trust_known = 1;
+            break;
+        }
     const int32_t fs = wasmos_fs_endpoint();
     const int32_t rc = fs < 0
                            ? WASMOS_ERR_WORKBENCH_NOT_READY
@@ -1309,9 +1349,31 @@ static void desktop_launch(const char* package, const char* args, uint32_t args_
  * app of the newest catalog that opens its type (app_catalog_openers) starts
  * on it, as the user's own action. Logs `[workbench] desktop: nothing opens
  * <path>` when no app claims it or no scan has succeeded yet. */
-static const app_catalog_t* newest_catalog(void);
+/* The registry's first opener of the desktop document `user` (a copy of its
+ * path, freed here) arrived. */
+static void desktop_on_opener(void* user, int32_t status, const char* app) {
+    char* path = (char*)user;
+    if (status != WASMOS_ERR_NONE || !app)
+        printf("[workbench] desktop: nothing opens %s\n", path);
+    else
+        desktop_launch(app, path, (uint32_t)strlen(path) + 1u);
+    free(path);
+}
 
 static void desktop_open_document(const char* path) {
+    if (g_registry_listing) {
+        /* The registry's listing carries no document types: ask it. */
+        const size_t n = strlen(path) + 1u;
+        char* copy = (char*)malloc(n);
+        if (copy) {
+            memcpy(copy, path, n);
+            if (appreg_client_first_opener(path, desktop_on_opener, copy) == WASMOS_ERR_NONE)
+                return;
+            free(copy);
+        }
+        printf("[workbench] desktop: nothing opens %s\n", path);
+        return;
+    }
     const app_doc_t* first = NULL;
     if (!g_catalog_known || app_catalog_openers(newest_catalog(), path, &first, 1) == 0) {
         printf("[workbench] desktop: nothing opens %s\n", path);
@@ -1425,6 +1487,8 @@ static void prompt_next(void) {
         i += (uint32_t)n + 1u;
     }
     printf("[workbench] asking: %s wants to start %s (%s)\n", l->requester_name, l->name, caps);
+    if (trust_text(l)[0])
+        printf("[workbench] %s is from%s\n", l->name, trust_text(l));
     const int32_t rc = ui_app_open(
         &g_app, &g_confirm, 560, 230, GFX_WINDOW_FLAG_SYSTEM_MODAL, prompt_on_ready, NULL);
     if (rc != 0) {
@@ -1449,7 +1513,7 @@ static void prompt_next(void) {
     const int32_t cancel = ui_component_create_button(&g_confirm);
     snprintf(line, sizeof(line), "%s wants to start %s.", l->requester_name, l->name);
     ui_component_set_text(&g_confirm, ask, line);
-    snprintf(line, sizeof(line), "From: %s", l->path);
+    snprintf(line, sizeof(line), "From: %s%s", l->path, trust_text(l));
     ui_component_set_text(&g_confirm, where, line);
     snprintf(line, sizeof(line), "Arguments: %s", l->args_len ? args : "none");
     ui_component_set_text(&g_confirm, with, line);
@@ -1519,6 +1583,17 @@ static void on_application(ui_context_t* ctx, int32_t id, void* user) {
         (void)launch_entry(&g_catalog.items[index], -1, NULL, NULL);
 }
 
+/* The padlock an entry's row shows: none for a verified package (system,
+ * publisher) or one whose trust is not known, a crossed-out one for an altered
+ * package, an open one for any other. */
+static uint32_t entry_badge(const app_entry_t* e) {
+    if (!e->trust_known || e->trust == APP_TRUST_SYSTEM || e->trust == APP_TRUST_PUBLISHER)
+        return UI_BADGE_NONE;
+    return e->trust == APP_TRUST_INVALID && !(e->trust_flags & WASMOS_APPREG_ENTRY_UNCHECKED)
+               ? UI_BADGE_ALTERED
+               : UI_BADGE_UNVERIFIED;
+}
+
 /* Rebuild the Applications menu from g_catalog: one submenu per category (the
  * catalog is sorted by category), one entry per launcher. */
 static void applications_build(void) {
@@ -1538,6 +1613,12 @@ static void applications_build(void) {
             continue;
         ui_menu_item_set_icon(
             &g_ctx, item, icon_cache_entry_icon(&g_icons, &g_ctx, e, UI_ICON_APP_WINDOW));
+        const uint32_t badge = entry_badge(e);
+        ui_menu_item_set_badge(&g_ctx, item, badge);
+        if (badge != UI_BADGE_NONE)
+            printf("[workbench] badge %s: %s\n",
+                   e->name,
+                   badge == UI_BADGE_ALTERED ? "altered" : "unverified");
         ui_component_set_button_action(&g_ctx, item, on_application, (void*)(uintptr_t)i);
     }
     ui_mark_dirty(&g_ctx);
@@ -1571,11 +1652,31 @@ static void on_scan_done(void* user, app_scan_result_t* result, int32_t status) 
     if (!(result->what & APP_SCAN_APPS))
         return;
     app_catalog_t* catalog = &result->catalog;
+    if (g_registry_listing) {
+        app_catalog_clear(catalog); /* begun before the registry's listing came */
+        return;
+    }
     printf("[workbench] applications: %d (status %d)\n", (int)catalog->count, (int)status);
     if (status != WASMOS_ERR_NONE) {
         app_catalog_clear(catalog);
         return; /* the menu keeps what it shows */
     }
+    app_catalog_clear(&g_pending);
+    g_pending = *catalog;
+    memset(catalog, 0, sizeof(*catalog));
+    g_pending_ready = 1;
+    g_catalog_known = 1;
+    applications_apply();
+}
+
+/* A listing of the app registry arrived: from now on it is the catalog. */
+static void on_registry_listing(void* user, app_catalog_t* catalog, uint32_t generation) {
+    (void)user;
+    printf("[workbench] applications: %d (registry generation %u)\n",
+           (int)catalog->count,
+           (unsigned)generation);
+    g_registry_listing = 1;
+    g_apps_rescan = 0;
     app_catalog_clear(&g_pending);
     g_pending = *catalog;
     memset(catalog, 0, sizeof(*catalog));
@@ -1754,77 +1855,6 @@ static void on_svc_launch(void* user, const wasmos_ipc_message_t* msg) {
         svc_reply(msg, WORKBENCH_IPC_ERROR, rc, 0, 0);
 }
 
-/* WORKBENCH_IPC_OPENERS_REQ: the apps of the newest catalog that open the
- * document named at name_off/name_len, as LIST writes its entries. A package
- * whose path holds a tab or a newline is left out, as a line could not carry
- * it unchanged. */
-static void on_svc_openers(void* user, const wasmos_ipc_message_t* msg) {
-    (void)user;
-    wasmos_workbench_request_t d;
-    char name[WORKBENCH_PATH_MAX];
-    int32_t rc = svc_parse(msg, &d);
-    if (rc == WASMOS_ERR_NONE &&
-        (d.flags != 0 || d.name_len == 0 || d.result_off > (uint32_t)msg->arg2 ||
-         d.result_cap > (uint32_t)msg->arg2 - d.result_off))
-        rc = WASMOS_ERR_WORKBENCH_BAD_REQUEST;
-    if (rc == WASMOS_ERR_NONE)
-        rc = svc_read_field(msg, d.name_off, d.name_len, name, sizeof(name));
-    if (rc == WASMOS_ERR_NONE && !g_catalog_known)
-        rc = WASMOS_ERR_WORKBENCH_NOT_READY;
-    const app_catalog_t* c = newest_catalog();
-    const uint32_t total = rc == WASMOS_ERR_NONE ? app_catalog_openers(c, name, NULL, 0) : 0;
-    const app_doc_t** openers = NULL;
-    if (total > 0) {
-        openers = (const app_doc_t**)malloc((size_t)total * sizeof(*openers));
-        if (!openers)
-            rc = WASMOS_NOMEM;
-        else
-            (void)app_catalog_openers(c, name, openers, total);
-    }
-    if (rc != WASMOS_ERR_NONE) {
-        svc_reply(msg, WORKBENCH_IPC_ERROR, rc, 0, 0);
-        return;
-    }
-    uint32_t at = 0, entries = 0, cursor = d.cursor;
-    char line[512];
-    for (; cursor < total; ++cursor) {
-        const app_doc_t* o = openers[cursor];
-        if (strchr(o->path, '\t') || strchr(o->path, '\n'))
-            continue;
-        char app[WORKBENCH_NAME_MAX];
-        list_field(app, sizeof(app), o->app);
-        const int n = snprintf(line,
-                               sizeof(line),
-                               "%s\t%s\t%s\n",
-                               o->role == APP_DOC_EDITOR ? "editor" : "viewer",
-                               app,
-                               o->path);
-        if (n <= 0 || (size_t)n >= sizeof(line))
-            continue; /* longer than a line may be: not listed */
-        if (at + (uint32_t)n > d.result_cap)
-            break;
-        if (wasmos_xfer_buffer_write(
-                msg->arg0, line, n, msg->arg1 + (int32_t)(d.result_off + at)) != 0) {
-            free(openers);
-            svc_reply(msg, WORKBENCH_IPC_ERROR, WASMOS_ERR_WORKBENCH_BAD_REQUEST, 0, 0);
-            return;
-        }
-        at += (uint32_t)n;
-        entries++;
-    }
-    free(openers);
-    if (entries == 0 && cursor < total) {
-        /* Not even the next line fits (LIST's rule). */
-        svc_reply(msg, WORKBENCH_IPC_ERROR, WASMOS_ERR_WORKBENCH_BAD_REQUEST, 0, 0);
-        return;
-    }
-    svc_reply(msg,
-              WORKBENCH_IPC_RESP,
-              (int32_t)entries,
-              (int32_t)at,
-              cursor < total ? (int32_t)cursor : 0);
-}
-
 /* A child the workbench started became ready or ended: nothing to do -- the
  * process manager reaps it -- but the events are claimed here rather than left
  * for the default handler. */
@@ -1860,11 +1890,18 @@ static void svc_start(int32_t proc_endpoint, int32_t sel) {
         wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LIST_REQ, on_svc_list, NULL) != 0 ||
         wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_LAUNCH_REQ, on_svc_launch, NULL) !=
             0 ||
-        wasmos_sys_event_register(&g_svc_loop, WORKBENCH_IPC_OPENERS_REQ, on_svc_openers, NULL) !=
-            0 ||
         wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_READY, on_child_event, NULL) != 0 ||
         wasmos_sys_event_register(&g_svc_loop, PROC_IPC_CHILD_EXITED, on_child_event, NULL) != 0)
         return;
+    /* The app registry's listing replaces the scan of the search path once it
+     * comes; without a registry the scan goes on. */
+    const int32_t reg_rc =
+        wasmos_sys_svc_watch_set_init(&g_svc_watches, &g_svc_loop, proc_endpoint) != 0
+            ? WASMOS_NOMEM
+            : appreg_client_start(
+                  &g_svc_loop, &g_svc_watches, g_svc_endpoint, on_registry_listing, NULL);
+    if (reg_rc != WASMOS_ERR_NONE)
+        printf("[workbench] not following the app registry: %d\n", (int)reg_rc);
     memset(&desc, 0, sizeof(desc));
     desc.version = WASMOS_SVC_REGISTER_DESC_VERSION;
     desc.service_endpoint = (uint32_t)g_svc_endpoint;
@@ -1908,6 +1945,10 @@ static int scan_may_start(void) {
 static void scan_start(uint32_t what) {
     char path[256]; /* a kenv value is at most 128 bytes (doc 24) */
     const int32_t now = wasmos_sched_ticks();
+    if (g_registry_listing) {
+        what &= ~APP_SCAN_APPS; /* the registry lists the search path */
+        g_apps_rescan = 0;
+    }
     if (what & APP_SCAN_APPS)
         g_scan_started_at = now;
     const int32_t fs = wasmos_fs_endpoint();
@@ -1917,6 +1958,8 @@ static void scan_start(uint32_t what) {
     const int32_t n = wasmos_env_get(key, (int32_t)sizeof(key) - 1, path, (int32_t)sizeof(path));
     if (desktop_scan_due(now) || ((what & APP_SCAN_APPS) && desktop_is_open()))
         what |= APP_SCAN_DESKTOP;
+    if (what == 0)
+        return;
     const int32_t rc = app_scan_start(g_scan,
                                       ui_loop(&g_ctx),
                                       g_ctx.event_endpoint,
@@ -1940,6 +1983,8 @@ static void scan_start(uint32_t what) {
 
 /* Scan the search path again, now or as soon as a scan may start. */
 static void applications_rescan(void) {
+    if (g_registry_listing)
+        return; /* the registry says when the listing changes */
     g_apps_rescan = 1;
     if (scan_may_start())
         scan_start(APP_SCAN_APPS);
@@ -1958,7 +2003,8 @@ static void applications_tick(void) {
     pkg_probe_tick(now, SCAN_STALL_TICKS);
     /* Until a scan has succeeded, LIST and LAUNCH answer NOT_READY: try again
      * on a timer rather than wait for someone to open the menu. */
-    if (!g_catalog_known && !app_scan_busy(g_scan) && now - g_scan_started_at > SCAN_RETRY_TICKS)
+    if (!g_catalog_known && !g_registry_listing && !app_scan_busy(g_scan) &&
+        now - g_scan_started_at > SCAN_RETRY_TICKS)
         g_apps_rescan = 1;
     if (!scan_may_start())
         return;

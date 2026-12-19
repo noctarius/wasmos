@@ -23,6 +23,7 @@ def build(b):
             b.src("workbench.c"),
             b.src("app_catalog.c"),
             b.src("app_scan.c"),
+            b.src("appreg_client.c"),
             b.src("desktop.c"),
             b.src("icon_cache.c"),
             b.src("pkg_probe.c"),

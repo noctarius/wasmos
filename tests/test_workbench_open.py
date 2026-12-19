@@ -29,12 +29,14 @@ from qemu_test_framework import (
     requires_package,
 )
 
-SCANNED = re.compile(rb"\[workbench\] applications: \d+ \(status 0\)")
+# The workbench's catalog is the app registry's, which answers OPENERS.
+SCANNED = re.compile(rb"\[workbench\] applications: \d+ \(registry generation \d+\)")
 
 
 @requires_package("system/drivers/virtio_gpu.wap", on=("aarch64",))
 @requires_package(
     "system/services/workbench.wap",
+    "system/services/appreg.wap",
     "apps/open_probe.wap",
     "apps/launch_probe.wap",
 )
@@ -50,7 +52,7 @@ class WorkbenchOpenTest(unittest.TestCase):
         cls.session.start()
         cls.session.require_prompt(timeout_s=180)
         await_desktop_apps(cls.session)
-        # OPENERS answers NOT_READY until a scan has succeeded.
+        # OPENERS answers NOT_READY until the registry's first pass has ended.
         if not cls.session.expect_from(0, SCANNED, timeout_s=120):
             raise RuntimeError(f"the workbench never scanned\n{cls.session.tail()}")
 

@@ -759,6 +759,13 @@ static int paging_map_4k_in_root_locked(uint64_t root_table, uint64_t virt, uint
  * writer holds g_paging_lock with interrupts off for a few stores. */
 #define BBM_WAIT_POLLS (1u << 24)
 
+/* The window's tables hang off the TTBR1 level-0 table every address space
+ * shares, so no root can lack one. */
+int paging_sync_linmem_window(uint64_t virt) {
+    (void)virt;
+    return 0;
+}
+
 int paging_fault_retry_after_remap(uint64_t virt) {
     for (uint32_t polls = 0; (__atomic_load_n(&g_bbm_seq, __ATOMIC_ACQUIRE) & 1u) != 0u; ++polls) {
         if (polls >= BBM_WAIT_POLLS) {

@@ -20,6 +20,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "linmem_slots.h"
@@ -204,7 +205,139 @@ static void test_decommit_frees_a_frame_only_after_every_cpu_dropped_it(void) {
     g_decommit_va = 0;
 }
 
+/* The pool's state grows through container_alloc; a case can make it fail. */
+static int g_container_fail;
+static unsigned g_container_allocs;
+
+void* container_alloc(size_t size) {
+    if (g_container_fail) {
+        return 0;
+    }
+    g_container_allocs++;
+    return malloc(size);
+}
+
+void container_free(void* ptr) {
+    free(ptr);
+}
+
+/* Holds slots [0, n) and returns how many were granted, in index order. */
+static uint32_t hold_slots(int* held, uint32_t n) {
+    uint32_t got = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        held[i] = linmem_slot_alloc();
+        if (held[i] != (int)i) {
+            break;
+        }
+        got++;
+    }
+    return got;
+}
+
+static void release_slots(const int* held, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        if (held[i] >= 0) {
+            linmem_slot_release((uint32_t)held[i]);
+        }
+    }
+}
+
+/* Regression: #182 -- the pool was a 64-bit bitmap over a window of 48 slots,
+ * so the 49th concurrent WASM process was refused however much memory was
+ * free: a boot with a graphical session and a battery of open windows ran out
+ * (test_explorer on aarch64). The pool now grows with the slots held. */
+static void test_the_pool_grows_past_the_old_ceilings(void) {
+    enum { N = 200 };
+    static int held[N];
+    uint32_t used = 0;
+    uint32_t limit = 0;
+    uint32_t total = 0;
+    CHECK(hold_slots(held, N) == N, "200 slots are held at once, in index order");
+    linmem_slot_stats(&used, &limit, &total);
+    CHECK(used == N, "the pool counts every slot it holds");
+    CHECK(total == linmem_slot_count() && total >= 60000u,
+          "the window, not a table, bounds the slot indices");
+    CHECK(limit == total, "with no boot option the limit is the whole window");
+    CHECK(linmem_slot_va(N - 1) == WARP_LINMEM_VA_BASE + (uint64_t)(N - 1) * WARP_LINMEM_VA_STRIDE,
+          "a slot's VA is its index in the window");
+    release_slots(held, N);
+    linmem_slot_stats(&used, 0, 0);
+    CHECK(used == 0, "released slots are counted free again");
+}
+
+static void test_the_lowest_free_slot_is_reused_first(void) {
+    enum { N = 130 };
+    static int held[N];
+    CHECK(hold_slots(held, N) == N, "130 slots are held");
+    linmem_slot_release(70);
+    linmem_slot_release(3);
+    CHECK(linmem_slot_alloc() == 3, "the lowest free slot comes back first");
+    CHECK(linmem_slot_alloc() == 70, "then the next lowest, in a later chunk");
+    CHECK(linmem_slot_alloc() == N, "then the first never held");
+    linmem_slot_release(N);
+    release_slots(held, N);
+}
+
+static void test_a_high_slot_is_reported_with_its_owner(void) {
+    enum { N = 100 };
+    static int held[N];
+    uint32_t slot = 0;
+    uint32_t owner = 0;
+    uint64_t off = 0;
+    int reserved = 0;
+    int present = 1;
+    CHECK(hold_slots(held, N) == N, "100 slots are held");
+    linmem_slot_set_owner(99, 4242);
+    uint64_t va = linmem_slot_va(99) + 0x5123;
+    CHECK(linmem_slot_contains(va) == 1, "a high slot's VA is inside the window");
+    CHECK(linmem_slot_fault_info(va, &slot, &owner, &off, &reserved, &present) == 0,
+          "a fault in a high slot is decoded");
+    CHECK(slot == 99 && owner == 4242 && off == 0x5123 && reserved == 1 && present == 0,
+          "slot, owner, offset and reservation are those of slot 99");
+    linmem_slot_release(99);
+    CHECK(linmem_slot_fault_info(va, 0, &owner, 0, &reserved, 0) == 0 && owner == 0 &&
+              reserved == 0,
+          "a released slot reports no owner and no reservation");
+    uint32_t never = linmem_slot_count() - 1u;
+    CHECK(linmem_slot_fault_info(linmem_slot_va(never), &slot, &owner, 0, &reserved, 0) == 0 &&
+              slot == never && owner == 0 && reserved == 0,
+          "a slot whose state was never made reads as free");
+    CHECK(linmem_slot_contains(WARP_LINMEM_VA_BASE + WARP_LINMEM_VA_BYTES) == 0,
+          "the window ends where its top-level entries do");
+    held[99] = -1;
+    release_slots(held, N);
+}
+
+static void test_the_pool_refuses_only_when_it_cannot_grow_or_is_limited(void) {
+    /* Chunks are never freed, so earlier cases left some made: with allocation
+     * failing, the pool hands out every slot of the made chunks and refuses
+     * exactly where the next chunk would begin. */
+    enum { N = 1024 };
+    static int held[N];
+    uint32_t n = 0;
+    g_container_fail = 1;
+    while (n < N && (held[n] = linmem_slot_alloc()) >= 0) {
+        n++;
+    }
+    CHECK(n > 0 && n < N, "slots of the chunks already made are handed out");
+    CHECK(n % 64u == 0, "the refusal comes where a chunk would have to be allocated");
+    g_container_fail = 0;
+    int next = linmem_slot_alloc();
+    CHECK(next == (int)n, "the same request succeeds once memory is there");
+    if (next >= 0) {
+        linmem_slot_release((uint32_t)next);
+    }
+    CHECK(linmem_slot_set_limit(n) == n, "the boot option lowers the limit");
+    CHECK(linmem_slot_alloc() == -1, "no slot is handed out at or above the limit");
+    linmem_slot_set_limit(linmem_slot_count());
+    release_slots(held, n);
+}
+
 int main(void) {
+    test_the_pool_grows_past_the_old_ceilings();
+    test_the_lowest_free_slot_is_reused_first();
+    test_a_high_slot_is_reported_with_its_owner();
+    test_the_pool_refuses_only_when_it_cannot_grow_or_is_limited();
     test_commit_backs_linear_memory_above_the_floor();
     test_commit_fails_when_no_frame_lies_above_the_floor();
     test_decommit_frees_a_frame_only_after_every_cpu_dropped_it();

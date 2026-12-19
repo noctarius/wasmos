@@ -128,6 +128,13 @@ Higher-half mapping uses 2 MB large pages (`PT_FLAG_LARGE_PAGE`):
 `USER_PML4_INDEX = 1` is the single user-space PML4 slot. All user virtual
 regions live under this entry.
 
+PML4 entries 256-510 (`WARP_LINMEM_TOP_INDEX`, `WARP_LINMEM_TOP_COUNT`) are the
+WASM linear-memory window: 2 GiB per process, supervisor-only
+(`linmem_slots.h`). The kernel root owns their page-directory-pointer tables,
+made as slots are first used; a user root copies one when a page-table walk or
+a kernel page fault meets it missing (`paging_sync_linmem_window`). On aarch64
+the same entries of the shared TTBR1 table hold the window.
+
 **`KERNEL_SHARED_HIGHER_HALF_WINDOW_BYTES = 512 MB`** is the single
 authoritative constant governing which physical addresses are reachable in
 the kernel's shared mapping. Stack and page-table allocations must use
@@ -192,7 +199,8 @@ there: in the low slot they are the kernel's identity map.
 
 `paging_verify_user_root(root, log)` / `paging_verify_user_root_no_low_slot`
 enforce allowed PML4 slot constraints: only slots 0 (kernel bootstrap,
-pre-strip), 1 (user), and 511 (kernel higher-half) are permitted. Any other
+pre-strip), 1 (user), 511 (kernel higher-half) and the linear-memory window's
+entries, each absent or identical to the kernel root's, are permitted. Any other
 populated slot is a verification failure.
 
 #### W^X Enforcement

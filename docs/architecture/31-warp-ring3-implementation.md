@@ -586,9 +586,18 @@ A relocating block is incompatible with buffer overlays: an overlay remaps pages
 of the block's kernel alias and its unmap clears them, so a later grow would copy
 the block through the hole. wasm3 reserves its slot at load and refuses the module
 the same way (`[wasm3] linear memory of context N has no slot ...`). The pool is
-shared by both runtimes (`src/kernel/linmem_slots.c`, 48 slots); `sysinfo` prints
-its use through the `linmem_slots` host call, and the boot option `linmem.slots=N`
-lowers its limit (how `tests/test_linmem_slots.py` runs it out). Driver-owned pinned DMA regions use `warp_region_alloc`
+shared by both runtimes (`src/kernel/linmem_slots.c`). Its slots are 2 GiB strides
+of a window spanning the kernel half's top-level entries below 511 (65280 of them,
+`vm_layout.h`); its state is made in chunks as slots are first held and never
+freed, and the lowest free slot is handed out first, so the VA and page tables in
+use follow the number of processes running at once. Allocation failure is the
+only refusal: memory to back the slots runs out long before the window. On
+aarch64 the window's tables hang off the TTBR1 table every address space shares;
+on x86_64 they are made in the kernel root, and a user root copies an entry when
+a page-table walk or a kernel page fault meets it missing
+(`paging_sync_linmem_window`). `sysinfo` prints the pool's use through the
+`linmem_slots` host call, and the boot option `linmem.slots=N` lowers its limit
+(how `tests/test_linmem_slots.py` runs it out). Driver-owned pinned DMA regions use `warp_region_alloc`
 (`src/kernel/warp/link.cpp`) — this is what virtio-net's virtqueues and RX/TX
 pools run on, and Phase-1b RX/TX is proven on the wire. The relocation bug class
 described below is therefore closed on WARP.
@@ -608,8 +617,8 @@ committed size on every successful lookup, not only on one that grew, so a
 publish that failed part-way is completed by the next lookup rather than
 leaving a grown live size over unmapped pages; the publish is incremental.
 That rests on the publication state, which has two homes. A block in a
-dedicated VA slot publishes through a state per slot: the VA layout fixes the
-slot count, a slot has one owner at a time, and releasing the slot
+dedicated VA slot publishes through a state per slot, held in chunks made as
+slots are first published: a slot has one owner at a time, and releasing the slot
 (`warp_mem_ring3_linmem_slot_forget`) clears it, so the next owner -- whose root
 may be a recycled frame of the old one -- is published in full. A block still in
 the legacy contiguous layout publishes through an entry keyed by root, held from

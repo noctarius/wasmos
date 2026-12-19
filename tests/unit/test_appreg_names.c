@@ -1,8 +1,9 @@
 /* Host unit test for the app registry's naming rule
  * (src/services/appreg/appreg_names.c): an entry of an unverified package
- * never shows under the name of a verified package's entry, ASCII case
- * ignored; it takes the package's file name, or its path when the file name
- * is such a name too. */
+ * never shows under the name of a verified package's entry or document
+ * record, ASCII case ignored; it takes the package's file name, or its path
+ * when the file name is such a name too. Nor does it show with a verified
+ * package's icon. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,16 +30,43 @@ static char* dup_s(const char* s) {
 }
 
 static app_entry_t g_items[8];
+static app_doc_t g_docs[8];
 static app_catalog_t g_catalog;
 
 static void reset(void) {
     for (uint32_t i = 0; i < g_catalog.count; ++i) {
         free(g_items[i].name);
         free(g_items[i].path);
+        free(g_items[i].icon);
+    }
+    for (uint32_t i = 0; i < g_catalog.doc_count; ++i) {
+        free(g_docs[i].app);
+        free(g_docs[i].path);
     }
     memset(g_items, 0, sizeof(g_items));
+    memset(g_docs, 0, sizeof(g_docs));
     memset(&g_catalog, 0, sizeof(g_catalog));
     g_catalog.items = g_items;
+    g_catalog.docs = g_docs;
+}
+
+static void set_icon(app_entry_t* e, const char* bytes) {
+    e->icon_size = (uint32_t)strlen(bytes);
+    e->icon = (uint8_t*)malloc(e->icon_size);
+    memcpy(e->icon, bytes, e->icon_size);
+    e->icon_format = 3;
+}
+
+static app_doc_t* add_doc(const char* app, const char* path, uint8_t trust) {
+    app_doc_t* d = &g_docs[g_catalog.doc_count++];
+    d->app = dup_s(app);
+    d->path = dup_s(path);
+    d->trust = trust;
+    return d;
+}
+
+static int withheld(const app_entry_t* e) {
+    return (e->trust_flags & WASMOS_APPREG_ENTRY_ICON_WITHHELD) != 0;
 }
 
 static app_entry_t* add(const char* name, const char* path, uint8_t trust) {
@@ -93,6 +121,62 @@ static void test_only_collisions_with_verified_names_rename(void) {
            "and so may two verified ones");
 }
 
+static void test_a_renamed_entry_loses_its_icon(void) {
+    reset();
+    app_entry_t* v = add("Media Player", "/boot/system/utils/player.wap", APP_TRUST_SYSTEM);
+    set_icon(v, "player icon");
+    app_entry_t* u = add("Media Player", "/user/apps/fake.wap", APP_TRUST_UNSIGNED);
+    set_icon(u, "another icon");
+    appreg_naming_rule(&g_catalog);
+    expect(!u->icon && u->icon_size == 0 && u->icon_format == 0 && withheld(u),
+           "the renamed entry's icon is withheld");
+    expect(v->icon && !withheld(v), "the verified entry keeps its icon");
+}
+
+static void test_a_verified_app_s_icon_is_withheld_under_any_name(void) {
+    reset();
+    set_icon(add("Files", "/boot/apps/explorer.wap", APP_TRUST_PUBLISHER), "folder icon");
+    app_entry_t* copy = add("Totally Files", "/user/apps/f.wap", APP_TRUST_ALLOWED);
+    set_icon(copy, "folder icon");
+    app_entry_t* own = add("Notes", "/user/apps/notes.wap", APP_TRUST_UNSIGNED);
+    set_icon(own, "notes icon");
+    appreg_naming_rule(&g_catalog);
+    expect(!copy->icon && withheld(copy) && !renamed(copy),
+           "a byte-for-byte copy of a verified icon is withheld, the name kept");
+    expect(own->icon && !withheld(own), "an icon of its own stays");
+}
+
+static void test_document_records_follow_the_rule(void) {
+    reset();
+    add_doc("Text Editor", "/boot/apps/edit.wap", APP_TRUST_SYSTEM);
+    app_doc_t* u = add_doc("text editor", "/user/apps/edit2.wap", APP_TRUST_UNSIGNED);
+    app_entry_t* l = add("Text Editor", "/user/apps/other.wap", APP_TRUST_UNSIGNED);
+    app_doc_t* own = add_doc("Hex View", "/user/apps/hex.wap", APP_TRUST_UNSIGNED);
+    appreg_naming_rule(&g_catalog);
+    expect(strcmp(u->app, "edit2") == 0 && (u->trust_flags & WASMOS_APPREG_ENTRY_RENAMED),
+           "an unverified opener takes its file name");
+    expect(strcmp(l->name, "other") == 0 && renamed(l),
+           "a verified opener's app name is a verified name for launchers too");
+    expect(strcmp(own->app, "Hex View") == 0 && own->trust_flags == 0,
+           "an opener with a name of its own keeps it");
+    expect(strcmp(g_docs[0].app, "Text Editor") == 0 && g_docs[0].trust_flags == 0,
+           "the verified opener keeps its name");
+}
+
+static void test_an_icon_past_the_cap_is_not_served(void) {
+    reset();
+    app_entry_t* big = add("Big", "/user/apps/big.wap", APP_TRUST_PUBLISHER);
+    set_icon(big, "0123456789");
+    app_entry_t* small = add("Small", "/user/apps/small.wap", APP_TRUST_UNSIGNED);
+    set_icon(small, "012345678");
+    appreg_icon_cap(&g_catalog, 9);
+    expect(!big->icon && big->icon_size == 0 && big->icon_format == 0 &&
+               (big->trust_flags & WASMOS_APPREG_ENTRY_ICON_TOO_LARGE),
+           "an icon past the cap is freed and marked");
+    expect(small->icon && small->icon_size == 9 && small->trust_flags == 0,
+           "an icon at the cap stays");
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"an unverified package takes its file name",
@@ -102,6 +186,11 @@ int main(void) {
          test_a_file_name_that_collides_falls_back_to_the_path},
         {"only collisions with verified names rename",
          test_only_collisions_with_verified_names_rename},
+        {"a renamed entry loses its icon", test_a_renamed_entry_loses_its_icon},
+        {"a verified app's icon is withheld under any name",
+         test_a_verified_app_s_icon_is_withheld_under_any_name},
+        {"document records follow the rule", test_document_records_follow_the_rule},
+        {"an icon past the cap is not served", test_an_icon_past_the_cap_is_not_served},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     reset();

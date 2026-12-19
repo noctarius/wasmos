@@ -53,6 +53,9 @@ typedef struct {
     char* app;       /* the app's display_name */
     char* path;      /* the package's path */
     uint32_t role;   /* APP_DOC_* */
+    /* As app_entry_t's: set only in the registry's catalog. */
+    uint8_t trust;
+    uint8_t trust_flags;
 } app_doc_t;
 
 typedef struct {
@@ -74,7 +77,8 @@ typedef struct {
 int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const uint8_t* table,
                                 uint32_t size, uint32_t count);
 
-/* Order the entries by category, then name (bytewise); and the document
+/* Order the entries by category, then name, then path (bytewise), then
+ * arguments, so a catalog's order never depends on its listing order; and the document
  * records by extension (ASCII case ignored), role, app name, then path. */
 void app_catalog_sort(app_catalog_t* catalog);
 

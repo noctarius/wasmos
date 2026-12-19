@@ -129,6 +129,7 @@ static int32_t add_documents(app_catalog_t* catalog, const char* path,
             if (rc != WASMOS_ERR_NONE)
                 return rc;
             app_doc_t* d = &catalog->docs[catalog->doc_count];
+            memset(d, 0, sizeof(*d));
             d->extension = dup_n(s, l);
             d->app = dup_n(app_name, app_name_len);
             d->path = dup_n(path, (uint32_t)strlen(path));
@@ -257,8 +258,16 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
 static int entry_cmp(const void* a, const void* b) {
     const app_entry_t* x = (const app_entry_t*)a;
     const app_entry_t* y = (const app_entry_t*)b;
-    const int c = strcmp(x->category, y->category);
-    return c ? c : strcmp(x->name, y->name);
+    int c = strcmp(x->category, y->category);
+    if (!c)
+        c = strcmp(x->name, y->name);
+    if (!c)
+        c = strcmp(x->path, y->path);
+    if (!c && x->args_len != y->args_len)
+        c = x->args_len < y->args_len ? -1 : 1;
+    if (!c && x->args_len)
+        c = memcmp(x->args, y->args, x->args_len);
+    return c;
 }
 
 static int lower(int c) {

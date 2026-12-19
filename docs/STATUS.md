@@ -1121,8 +1121,21 @@ linked feature documents for rationale and rollout plans.
   (unsigned and publisher installs, the altered refusal leaving no `.part`, a
   sender without `apps.install` refused, remove and NOT_INSTALLED, an install
   surviving a restart on its own `/user` image), `test_capability` (the kind by
-  name, follows the requester, system key only). Not yet: change
-  notifications, and the workbench and explorer reading the registry.
+  name, follows the requester, system key only).
+- App registry icons, openers and watchers (#530, fifth part): LIST records
+  carry the launcher's icon; `APPREG_IPC_OPENERS_REQ` lists the packages that
+  open a file name, with their trust; the naming rule also renames an
+  unverified package's document records and withholds an unverified entry's
+  icon when the entry is renamed or the icon is a verified app's
+  (`WASMOS_APPREG_ENTRY_ICON_WITHHELD`); packages that only open documents are
+  verified too. `APPREG_IPC_WATCH_REQ` / `APPREG_IPC_CHANGED` tell watchers of
+  each new generation. The first pass waits for `/user`
+  (`FSMGR_IPC_MOUNT_WAIT_REQ`, at most 5 s), and a later mount of `/user` starts
+  one more pass. `pkg openers <file>`, `pkg watch`. Tests:
+  `tests/test_app_registry.py` (icons served and withheld, openers renamed, a
+  watcher told of an install), `test_appreg_names` (icons, document records).
+  Not yet: the workbench and explorer reading the registry; a trust change
+  starting a pass (#630).
 - Primary regression gates: `run-kernel-unit-tests`, `run-qemu-test`,
   `run-qemu-cli-test`, `run-qemu-ring3-test`, and (when applicable)
   `run-qemu-ring3-threading-test`. Never run QEMU integration targets in

@@ -85,6 +85,9 @@
 #include "stubs_process_platform.h"
 #include "wasmos_status.h"
 
+/* ktable.c test seam (WASMOS_KTABLE_TEST_SEAMS): while set, a table cannot grow. */
+extern uint32_t g_ktable_test_fail_alloc;
+
 /* ------------------------------------------------------------------ harness */
 
 /* The CPU table the linked scheduler and process layer see. cpu_local() is the
@@ -1914,11 +1917,15 @@ static void s_an_unwatched_process_owes_nothing(void) {
  * failures, from a spawner retrying under memory pressure, left no slot for
  * any later spawn.
  *
- * Fails a spawn at each point after the claim, more times than the table has
- * slots, then expects a spawn to succeed, and every context and every frame
- * the failed spawns took to have been given back. A failed guard-page unmap is
+ * Fails a spawn at each point after the claim, FAILED_SPAWNS times while the
+ * table cannot grow (more than it has slots), then expects a spawn to succeed,
+ * and every context and every frame the failed spawns took to have been given
+ * back. Growth is held off because a growable table would otherwise absorb a
+ * leaked slot by adding a chunk. A failed guard-page unmap is
  * one of those points: the stack it was cutting guards into is not yet the
  * slot's, so only the allocator can give it back. */
+#define FAILED_SPAWNS 1024u
+
 static void s_a_failed_spawn_gives_its_slot_back(void) {
     struct {
         const char* where;
@@ -1937,7 +1944,8 @@ static void s_a_failed_spawn_gives_its_slot_back(void) {
         uint64_t frames_allocated = g_stub_pfa_pages_allocated;
         uint64_t frames_freed = g_stub_pfa_pages_freed;
         *points[p].knob = 1;
-        for (uint32_t i = 0; i < PROCESS_MAX_COUNT + 1u; ++i) {
+        g_ktable_test_fail_alloc = 1;
+        for (uint32_t i = 0; i < FAILED_SPAWNS; ++i) {
             uint32_t pid = 0;
             if (process_spawn("spawn-fails", idle_main, 0, &pid) != 0) {
                 failed++;
@@ -1948,13 +1956,14 @@ static void s_a_failed_spawn_gives_its_slot_back(void) {
                                (g_stub_pfa_pages_freed - frames_freed);
         uint32_t pid = 0;
         int rc = process_spawn("spawn-after", idle_main, 0, &pid);
+        g_ktable_test_fail_alloc = 0;
         printf("  spawn failing at %s: %u failed, then rc=%d, contexts %u created %u destroyed\n",
                points[p].where,
                failed,
                rc,
                g_stub_mm_created - created,
                g_stub_mm_destroyed - destroyed);
-        CHECK(failed == PROCESS_MAX_COUNT + 1u, "every injected failure failed the spawn");
+        CHECK(failed == FAILED_SPAWNS, "every injected failure failed the spawn");
         CHECK(rc == 0, "a spawn after the failures still finds a slot");
         CHECK(g_stub_mm_created - created == g_stub_mm_destroyed - destroyed + (rc == 0 ? 1u : 0u),
               "every context a failed spawn created was destroyed");
@@ -1975,8 +1984,9 @@ static void s_a_failed_spawn_gives_its_slot_back(void) {
  * its own WASMOS_ERR_PROCESS_* code (process.h, "Spawn family"), which the
  * process manager carries as the cause under SPAWN_FAILED.
  *
- * Drives each injected failure, a name past PROCESS_NAME_MAX, a full process
- * table and a full thread table, and expects a spawn after each to succeed. */
+ * Drives each injected failure, a name past PROCESS_NAME_MAX, a process table
+ * and a thread table that cannot grow (g_ktable_test_fail_alloc: no memory for
+ * another chunk), and expects a spawn after each to succeed. */
 static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
     struct {
         const char* where;
@@ -1989,7 +1999,7 @@ static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
         {"unmapping a stack guard page", &g_stub_fail_guard_unmap, WASMOS_ERR_PROCESS_KERNEL_STACK},
     };
     char long_name[PROCESS_NAME_MAX + 1];
-    uint32_t pids[PROCESS_MAX_COUNT];
+    static uint32_t pids[4096];
     uint32_t spawned = 0;
     uint32_t pid = 0;
     int rc = 0;
@@ -2009,21 +2019,24 @@ static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
     rc = process_spawn(long_name, idle_main, 0, &pid);
     CHECK(rc == WASMOS_ERR_PROCESS_NAME_TOO_LONG, "a name past PROCESS_NAME_MAX is NAME_TOO_LONG");
 
-    /* Fill the process table. */
+    /* Fill the process table while it cannot grow. */
     rc = 0;
-    while (rc == 0 && spawned < PROCESS_MAX_COUNT) {
+    g_ktable_test_fail_alloc = 1;
+    while (rc == 0 && spawned < sizeof(pids) / sizeof(pids[0])) {
         rc = process_spawn_as_parked(0, "fill", idle_main, 0, &pids[spawned]);
         if (rc == 0) {
             spawned++;
         }
     }
+    g_ktable_test_fail_alloc = 0;
     printf("  table full after %u spawns: rc=%d (%s)\n", spawned, rc, wasmos_error_code_name(rc));
-    CHECK(rc == WASMOS_ERR_PROCESS_TABLE_FULL, "a spawn into a full process table is TABLE_FULL");
+    CHECK(rc == WASMOS_ERR_PROCESS_TABLE_FULL,
+          "a spawn into a full process table that cannot grow is TABLE_FULL");
     for (uint32_t i = 0; i < spawned; ++i) {
         drop_transition_target(pids[i]);
     }
 
-    /* Fill the thread table with threads of one process. */
+    /* Fill the thread table with threads of one process while it cannot grow. */
     uint32_t owner = 0;
     if (process_spawn_as_parked(0, "thread-owner", idle_main, 0, &owner) != 0) {
         CHECK(0, "spawned the thread owner");
@@ -2031,7 +2044,8 @@ static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
     }
     int thread_rc = 0;
     uint32_t threads = 0;
-    while (thread_rc == 0 && threads < THREAD_MAX_COUNT) {
+    g_ktable_test_fail_alloc = 1;
+    while (thread_rc == 0 && threads < 4096u) {
         uint32_t tid = 0;
         thread_rc =
             thread_spawn_in_owner(owner, "fill", THREAD_STATE_BLOCKED, THREAD_BLOCK_NONE, &tid);
@@ -2040,8 +2054,9 @@ static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
         }
     }
     CHECK(thread_rc == WASMOS_ERR_PROCESS_THREAD_TABLE_FULL,
-          "a thread into a full thread table is THREAD_TABLE_FULL");
+          "a thread into a full thread table that cannot grow is THREAD_TABLE_FULL");
     rc = process_spawn("no-thread", idle_main, 0, &pid);
+    g_ktable_test_fail_alloc = 0;
     printf("  thread table full after %u threads: spawn rc=%d (%s)\n",
            threads,
            rc,
@@ -2052,6 +2067,167 @@ static void s_a_failed_spawn_names_the_step_it_failed_at(void) {
 
     rc = process_spawn("spawn-after", idle_main, 0, &pid);
     CHECK(rc == 0, "a spawn after the failures succeeds");
+    if (rc == 0) {
+        drop_transition_target(pid);
+    }
+}
+
+/* Regression: #183 -- the process table was a fixed array of 64 slots and the
+ * thread table one of 128, so the 64th live process and the 128th live thread
+ * were refused (process.TABLE_FULL, process.THREAD_TABLE_FULL) on a machine
+ * with memory to spare: a desktop with a few apps open ran out, and the
+ * Terminal could not start its shell.
+ *
+ * Spawns several times the old process count and, in one owner, several times
+ * the old thread count, and expects every one to succeed. While the tables
+ * grow, a second host thread reads them without a lock, as the dispatch path
+ * and sched_timeout_check do: it resolves the first pid and the newest one
+ * spawned through process_get, and walks thread_table_at to the first NULL
+ * looking for the newest thread. The newest of each sits in the chunk grown
+ * last, so the walk crosses every published chunk and directory; every process
+ * and thread must be found, at the address it had when spawned (process.h: a
+ * process_t* stays valid while the process lives; cpu_local caches one). */
+#define GROW_PROCESSES 200u
+#define GROW_THREADS 400u
+
+static uint32_t g_grow_pids[GROW_PROCESSES];
+static process_t* g_grow_procs[GROW_PROCESSES];
+static uint32_t g_grow_tids[GROW_THREADS];
+static thread_t* g_grow_threads[GROW_THREADS];
+/* Count of entries of g_grow_procs / g_grow_threads the watcher may read;
+ * stored with release after the entry is written. */
+static uint32_t g_grow_procs_published;
+static uint32_t g_grow_threads_published;
+static volatile int g_grow_done;
+static uint32_t g_grow_moves;
+static uint32_t g_grow_thread_misses;
+static uint64_t g_grow_lookups;
+static uint64_t g_grow_walk_slots;
+
+static void* grow_watcher(void* arg) {
+    (void)arg;
+    while (!__atomic_load_n(&g_grow_done, __ATOMIC_ACQUIRE)) {
+        uint32_t np = __atomic_load_n(&g_grow_procs_published, __ATOMIC_ACQUIRE);
+        if (np > 0) {
+            if (process_get(g_grow_pids[0]) != g_grow_procs[0]) {
+                g_grow_moves++;
+            }
+            if (process_get(g_grow_pids[np - 1u]) != g_grow_procs[np - 1u]) {
+                g_grow_moves++;
+            }
+            g_grow_lookups += 2u;
+        }
+        uint32_t nt = __atomic_load_n(&g_grow_threads_published, __ATOMIC_ACQUIRE);
+        if (nt > 0) {
+            thread_t* newest = g_grow_threads[nt - 1u];
+            int found = 0;
+            thread_t* t = 0;
+            for (uint32_t i = 0; (t = thread_table_at(i)) != 0; ++i) {
+                g_grow_walk_slots++;
+                if (t == newest) {
+                    found = 1;
+                }
+            }
+            if (!found) {
+                g_grow_thread_misses++;
+            }
+        }
+    }
+    return 0;
+}
+
+static void s_the_tables_grow_past_their_first_chunks(void) {
+    uint32_t* pids = g_grow_pids;
+    process_t** procs = g_grow_procs;
+    uint32_t* tids = g_grow_tids;
+    thread_t** threads = g_grow_threads;
+    uint32_t spawned = 0;
+    uint32_t spawned_threads = 0;
+    int rc = 0;
+    pthread_t watcher;
+
+    be_cpu(0);
+    rc = process_spawn_as_parked(0, "grow", idle_main, 0, &pids[0]);
+    CHECK(rc == 0, "the first process spawns");
+    if (rc != 0) {
+        return;
+    }
+    procs[0] = process_get(pids[0]);
+    spawned = 1;
+    g_grow_done = 0;
+    g_grow_moves = 0;
+    g_grow_thread_misses = 0;
+    g_grow_lookups = 0;
+    g_grow_walk_slots = 0;
+    g_grow_threads_published = 0;
+    __atomic_store_n(&g_grow_procs_published, 1u, __ATOMIC_RELEASE);
+    pthread_create(&watcher, 0, grow_watcher, 0);
+
+    while (spawned < GROW_PROCESSES) {
+        rc = process_spawn_as_parked(0, "grow", idle_main, 0, &pids[spawned]);
+        if (rc != 0) {
+            break;
+        }
+        procs[spawned] = process_get(pids[spawned]);
+        spawned++;
+        __atomic_store_n(&g_grow_procs_published, spawned, __ATOMIC_RELEASE);
+    }
+    printf("  %u of %u processes spawned (last rc=%d %s)\n",
+           spawned,
+           GROW_PROCESSES,
+           rc,
+           wasmos_error_code_name(rc));
+    CHECK(spawned == GROW_PROCESSES, "every process past the first chunk spawns");
+
+    uint32_t owner = spawned > 0 ? pids[0] : 0;
+    int thread_rc = 0;
+    while (spawned_threads < GROW_THREADS) {
+        thread_rc = thread_spawn_in_owner(
+            owner, "grow", THREAD_STATE_BLOCKED, THREAD_BLOCK_NONE, &tids[spawned_threads]);
+        if (thread_rc != 0) {
+            break;
+        }
+        threads[spawned_threads] = thread_get(tids[spawned_threads]);
+        spawned_threads++;
+        __atomic_store_n(&g_grow_threads_published, spawned_threads, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&g_grow_done, 1, __ATOMIC_RELEASE);
+    pthread_join(watcher, 0);
+    printf("  %u of %u threads spawned (last rc=%d %s); %llu lock-free pid lookups, %u moved; "
+           "%llu thread slots walked, newest missed %u times\n",
+           spawned_threads,
+           GROW_THREADS,
+           thread_rc,
+           wasmos_error_code_name(thread_rc),
+           (unsigned long long)g_grow_lookups,
+           g_grow_moves,
+           (unsigned long long)g_grow_walk_slots,
+           g_grow_thread_misses);
+    CHECK(spawned_threads == GROW_THREADS, "every thread past the first chunk spawns");
+    CHECK(g_grow_moves == 0,
+          "the first and the newest process resolve to their own address while the table grows");
+    CHECK(g_grow_walk_slots > 0 && g_grow_thread_misses == 0,
+          "a lock-free walk of the thread table finds the newest thread while the table grows");
+
+    uint32_t moved = 0;
+    for (uint32_t i = 0; i < spawned; ++i) {
+        if (process_get(pids[i]) != procs[i] || !procs[i] || procs[i]->pid != pids[i]) {
+            moved++;
+        }
+    }
+    for (uint32_t i = 0; i < spawned_threads; ++i) {
+        if (thread_get(tids[i]) != threads[i] || !threads[i] || threads[i]->tid != tids[i]) {
+            moved++;
+        }
+    }
+    CHECK(moved == 0, "every process and thread keeps its address and id after the growth");
+
+    for (uint32_t i = 0; i < spawned; ++i) {
+        drop_transition_target(pids[i]);
+    }
+    uint32_t pid = 0;
+    rc = process_spawn("grow-after", idle_main, 0, &pid);
+    CHECK(rc == 0, "a spawn after the drop succeeds");
     if (rc == 0) {
         drop_transition_target(pid);
     }
@@ -2345,6 +2521,7 @@ int main(void) {
     s_an_unwatched_process_owes_nothing();
     s_a_failed_spawn_gives_its_slot_back();
     s_a_failed_spawn_names_the_step_it_failed_at();
+    s_the_tables_grow_past_their_first_chunks();
     s_a_ring3_resume_and_preemption_use_the_entry_stack();
     s_a_reaped_process_releases_its_app();
     s_stats_report_a_process_parked_in_a_wait_as_blocked();

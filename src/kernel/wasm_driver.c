@@ -21,21 +21,9 @@
 #include "wasm3_trap.h"
 #include "string.h"
 
-typedef struct {
-    uint8_t in_use;
-    uint32_t owner_pid;
-    wasm_driver_t* driver;
-} wasm_driver_registry_slot_t;
-
-static wasm_driver_registry_slot_t g_wasm_driver_registry[PROCESS_MAX_COUNT];
-static ksync_spinlock_t g_wasm_driver_registry_lock;
-
-/* Initialises the pid -> driver registry lock.  Must run once during kernel
- * bring-up, before any wasm_driver_start; the registry slots themselves are
- * static and start empty. */
-void wasm_driver_init(void) {
-    ksync_spinlock_init(&g_wasm_driver_registry_lock);
-}
+/* Kernel bring-up hook (wasm_driver.h). The wasm3 driver keeps no
+ * kernel-global state of its own, so there is nothing to prepare. */
+void wasm_driver_init(void) {}
 
 /* Per-pid runtime teardown hook (see process.h).  The wasm3 build has no
  * separate per-pid WARP state to release; wasm3's own per-pid tables are freed
@@ -102,48 +90,6 @@ static uint32_t wasm_driver_enter_runtime(const wasm_driver_t* driver) {
         pid = driver->owner_pid;
     }
     return wasm3_runtime_enter(pid);
-}
-
-static void wasm_driver_registry_set(uint32_t owner_pid, wasm_driver_t* driver) {
-    if (owner_pid == 0 || !driver) {
-        return;
-    }
-    ksync_spinlock_lock(&g_wasm_driver_registry_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm_driver_registry[i].in_use && g_wasm_driver_registry[i].owner_pid == owner_pid) {
-            g_wasm_driver_registry[i].driver = driver;
-            ksync_spinlock_unlock(&g_wasm_driver_registry_lock);
-            return;
-        }
-    }
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (!g_wasm_driver_registry[i].in_use) {
-            g_wasm_driver_registry[i].in_use = 1;
-            g_wasm_driver_registry[i].owner_pid = owner_pid;
-            g_wasm_driver_registry[i].driver = driver;
-            break;
-        }
-    }
-    ksync_spinlock_unlock(&g_wasm_driver_registry_lock);
-}
-
-static void wasm_driver_registry_clear(uint32_t owner_pid, wasm_driver_t* driver) {
-    if (owner_pid == 0 || !driver) {
-        return;
-    }
-    ksync_spinlock_lock(&g_wasm_driver_registry_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (!g_wasm_driver_registry[i].in_use || g_wasm_driver_registry[i].owner_pid != owner_pid) {
-            continue;
-        }
-        if (g_wasm_driver_registry[i].driver == driver) {
-            g_wasm_driver_registry[i].in_use = 0;
-            g_wasm_driver_registry[i].owner_pid = 0;
-            g_wasm_driver_registry[i].driver = 0;
-            break;
-        }
-    }
-    ksync_spinlock_unlock(&g_wasm_driver_registry_lock);
 }
 
 static void wasm_driver_leave_runtime(uint32_t previous_pid) {
@@ -271,7 +217,6 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     }
 
     driver->active = 1;
-    wasm_driver_registry_set(driver->owner_pid, driver);
     trace_write("[wasm-driver] started\n");
     wasm_driver_leave_runtime(previous_pid);
     return 0;
@@ -294,7 +239,6 @@ void wasm_driver_stop(wasm_driver_t* driver) {
     if (driver->env) {
         m3_FreeEnvironment(driver->env);
     }
-    wasm_driver_registry_clear(driver->owner_pid, driver);
     wasm_driver_leave_runtime(previous_pid);
     wasm_driver_reset(driver);
 }

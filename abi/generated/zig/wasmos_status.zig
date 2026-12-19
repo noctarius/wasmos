@@ -475,10 +475,10 @@ pub const WASMOS_ERR_APPREG_NO_ROOM: i32 = -0x00250003; // the next entry does n
 pub const WASMOS_ERR_APPREG_NOT_AUTHORIZED: i32 = -0x00250004; // the sender lacks the apps.install capability, which installing and removing a package require
 pub const WASMOS_ERR_APPREG_ALTERED: i32 = -0x00250005; // the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed
 pub const WASMOS_ERR_APPREG_NOT_INSTALLED: i32 = -0x00250006; // no package of that file name is in the install directory
-pub const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use (PROCESS_MAX_COUNT)
+pub const WASMOS_ERR_PROCESS_TABLE_FULL: i32 = -0x00260001; // every slot of the process table is in use and no memory is left to grow it
 pub const WASMOS_ERR_PROCESS_ADDRESS_SPACE: i32 = -0x00260002; // the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table
 pub const WASMOS_ERR_PROCESS_NAME_TOO_LONG: i32 = -0x00260003; // the process name does not fit PROCESS_NAME_MAX
-pub const WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: i32 = -0x00260004; // every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created
+pub const WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: i32 = -0x00260004; // every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created
 pub const WASMOS_ERR_PROCESS_MAIN_THREAD: i32 = -0x00260005; // the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published
 pub const WASMOS_ERR_PROCESS_KERNEL_STACK: i32 = -0x00260006; // no memory for the process's kernel stack (PROCESS_STACK_SIZE)
 
@@ -1400,10 +1400,10 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_APPREG_NOT_AUTHORIZED => "the sender lacks the apps.install capability, which installing and removing a package require",
         WASMOS_ERR_APPREG_ALTERED => "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed",
         WASMOS_ERR_APPREG_NOT_INSTALLED => "no package of that file name is in the install directory",
-        WASMOS_ERR_PROCESS_TABLE_FULL => "every slot of the process table is in use (PROCESS_MAX_COUNT)",
+        WASMOS_ERR_PROCESS_TABLE_FULL => "every slot of the process table is in use and no memory is left to grow it",
         WASMOS_ERR_PROCESS_ADDRESS_SPACE => "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table",
         WASMOS_ERR_PROCESS_NAME_TOO_LONG => "the process name does not fit PROCESS_NAME_MAX",
-        WASMOS_ERR_PROCESS_THREAD_TABLE_FULL => "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created",
+        WASMOS_ERR_PROCESS_THREAD_TABLE_FULL => "every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created",
         WASMOS_ERR_PROCESS_MAIN_THREAD => "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published",
         WASMOS_ERR_PROCESS_KERNEL_STACK => "no memory for the process's kernel stack (PROCESS_STACK_SIZE)",
         else => "unknown error",

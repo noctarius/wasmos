@@ -483,10 +483,10 @@ const (
 	WASMOS_ERR_APPREG_NOT_AUTHORIZED int32 = -0x00250004 // the sender lacks the apps.install capability, which installing and removing a package require
 	WASMOS_ERR_APPREG_ALTERED int32 = -0x00250005 // the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed
 	WASMOS_ERR_APPREG_NOT_INSTALLED int32 = -0x00250006 // no package of that file name is in the install directory
-	WASMOS_ERR_PROCESS_TABLE_FULL int32 = -0x00260001 // every slot of the process table is in use (PROCESS_MAX_COUNT)
+	WASMOS_ERR_PROCESS_TABLE_FULL int32 = -0x00260001 // every slot of the process table is in use and no memory is left to grow it
 	WASMOS_ERR_PROCESS_ADDRESS_SPACE int32 = -0x00260002 // the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table
 	WASMOS_ERR_PROCESS_NAME_TOO_LONG int32 = -0x00260003 // the process name does not fit PROCESS_NAME_MAX
-	WASMOS_ERR_PROCESS_THREAD_TABLE_FULL int32 = -0x00260004 // every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created
+	WASMOS_ERR_PROCESS_THREAD_TABLE_FULL int32 = -0x00260004 // every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created
 	WASMOS_ERR_PROCESS_MAIN_THREAD int32 = -0x00260005 // the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published
 	WASMOS_ERR_PROCESS_KERNEL_STACK int32 = -0x00260006 // no memory for the process's kernel stack (PROCESS_STACK_SIZE)
 )
@@ -1451,13 +1451,13 @@ func WasmosStrerror(c int32) string {
 	case WASMOS_ERR_APPREG_NOT_INSTALLED:
 		return "no package of that file name is in the install directory"
 	case WASMOS_ERR_PROCESS_TABLE_FULL:
-		return "every slot of the process table is in use (PROCESS_MAX_COUNT)"
+		return "every slot of the process table is in use and no memory is left to grow it"
 	case WASMOS_ERR_PROCESS_ADDRESS_SPACE:
 		return "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table"
 	case WASMOS_ERR_PROCESS_NAME_TOO_LONG:
 		return "the process name does not fit PROCESS_NAME_MAX"
 	case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL:
-		return "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created"
+		return "every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created"
 	case WASMOS_ERR_PROCESS_MAIN_THREAD:
 		return "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published"
 	case WASMOS_ERR_PROCESS_KERNEL_STACK:

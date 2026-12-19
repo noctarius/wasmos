@@ -14,6 +14,7 @@
 #include "shim.h"
 #include "linmem_slots.h"
 #include "sync/spinlock.h"
+#include "list.h"
 #include "cpu_local.h"
 
 /* Arena tuning, all per process.
@@ -73,11 +74,15 @@ typedef struct {
     size_t start;
 } wasm3_heap_block_t;
 
-/* One arena per process, indexed by search rather than by pid. A slot with pid 0 is
- * free; the table is fixed, so a spawn beyond PROCESS_MAX_COUNT live wasm3 processes
- * gets no arena and its allocations fail. */
-static wasm3_heap_slot_t g_wasm3_heaps[PROCESS_MAX_COUNT];
-/* Protects g_wasm3_heaps[] globally — covers slot lookup AND allocation so
+/* One arena per process, found by search rather than indexed by pid. A slot with pid 0
+ * is free and is reused; the table is a chunked list (list.h, LIST_IMPL_ARRAY_CHUNK)
+ * that grows when every slot is taken and never removes one, so a slot pointer stays
+ * valid. Created on first use. A process whose slot cannot be had (no memory to grow
+ * the table) gets no arena and its allocations fail. */
+static list_t g_wasm3_heaps;
+static uint8_t g_wasm3_heaps_ready;
+#define WASM3_HEAPS_CHUNK 8u
+/* Protects g_wasm3_heaps globally — covers slot lookup AND allocation so
  * two CPUs cannot race on the same slot or the same chunk->offset. */
 static ksync_spinlock_t g_wasm3_heap_lock;
 /* g_wasm3_runtime_lock intentionally stays absent: a global gate held across
@@ -129,18 +134,41 @@ static void wasm3_memcpy(void* dst, const void* src, size_t len) {
     }
 }
 
+/* The slot of `pid`, or NULL. Caller holds g_wasm3_heap_lock. */
+static wasm3_heap_slot_t* wasm3_heap_find_locked(uint32_t pid) {
+    list_iter_t it;
+    if (!g_wasm3_heaps_ready) {
+        return 0;
+    }
+    for (wasm3_heap_slot_t* slot = (wasm3_heap_slot_t*)list_first(&g_wasm3_heaps, &it); slot;
+         slot = (wasm3_heap_slot_t*)list_next(&it)) {
+        if (slot->pid == pid) {
+            return slot;
+        }
+    }
+    return 0;
+}
+
 static wasm3_heap_slot_t* wasm3_heap_slot_for_pid(uint32_t pid) {
     if (pid == 0) {
         return 0;
     }
-    wasm3_heap_slot_t* empty = 0;
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm3_heaps[i].pid == pid) {
-            return &g_wasm3_heaps[i];
+    wasm3_heap_slot_t* slot = wasm3_heap_find_locked(pid);
+    if (slot) {
+        return slot;
+    }
+    if (!g_wasm3_heaps_ready) {
+        if (list_init(&g_wasm3_heaps,
+                      (uint32_t)sizeof(wasm3_heap_slot_t),
+                      LIST_IMPL_ARRAY_CHUNK,
+                      WASM3_HEAPS_CHUNK) != 0) {
+            return 0;
         }
-        if (!empty && g_wasm3_heaps[i].pid == 0) {
-            empty = &g_wasm3_heaps[i];
-        }
+        g_wasm3_heaps_ready = 1;
+    }
+    wasm3_heap_slot_t* empty = wasm3_heap_find_locked(0);
+    if (!empty) {
+        empty = (wasm3_heap_slot_t*)list_alloc(&g_wasm3_heaps);
     }
     if (empty) {
         wasm3_heap_slot_init(empty, pid);
@@ -481,11 +509,8 @@ void wasm3_heap_release(uint32_t pid) {
         return;
     }
     ksync_spinlock_lock(&g_wasm3_heap_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        wasm3_heap_slot_t* slot = &g_wasm3_heaps[i];
-        if (slot->pid != pid) {
-            continue;
-        }
+    wasm3_heap_slot_t* slot = wasm3_heap_find_locked(pid);
+    if (slot) {
         /* Release the dedicated-VA linear-memory slot before init clears the
          * bookkeeping (idempotent if the runtime already freed it). */
         wasm3_linmem_free_slot_locked(slot);
@@ -498,7 +523,6 @@ void wasm3_heap_release(uint32_t pid) {
             pfa_free_pages(chunk->phys, pages);
         }
         wasm3_heap_slot_init(slot, 0);
-        break;
     }
     ksync_spinlock_unlock(&g_wasm3_heap_lock);
 }
@@ -511,15 +535,12 @@ void wasm_runtime_mem_usage(uint32_t pid, uint64_t* out_linmem_bytes, uint64_t* 
     uint64_t runtime = 0;
     if (pid != 0) {
         ksync_spinlock_lock(&g_wasm3_heap_lock);
-        for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-            if (g_wasm3_heaps[i].pid != pid) {
-                continue;
+        const wasm3_heap_slot_t* slot = wasm3_heap_find_locked(pid);
+        if (slot) {
+            runtime = (uint64_t)slot->committed_size;
+            if (slot->linmem_slot != LINMEM_SLOT_NONE) {
+                linmem = slot->linmem_committed_pages * 4096ULL;
             }
-            runtime = (uint64_t)g_wasm3_heaps[i].committed_size;
-            if (g_wasm3_heaps[i].linmem_slot != LINMEM_SLOT_NONE) {
-                linmem = g_wasm3_heaps[i].linmem_committed_pages * 4096ULL;
-            }
-            break;
         }
         ksync_spinlock_unlock(&g_wasm3_heap_lock);
     }
@@ -739,13 +760,7 @@ int wasm3_linmem_restore_window(uint32_t pid, uint64_t from_page, uint64_t to_pa
         return -1;
     }
     ksync_spinlock_lock(&g_wasm3_heap_lock);
-    wasm3_heap_slot_t* slot = 0;
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm3_heaps[i].pid == pid) {
-            slot = &g_wasm3_heaps[i];
-            break;
-        }
-    }
+    wasm3_heap_slot_t* slot = wasm3_heap_find_locked(pid);
     if (!slot || slot->linmem_slot == LINMEM_SLOT_NONE || to_page > slot->linmem_committed_pages) {
         ksync_spinlock_unlock(&g_wasm3_heap_lock);
         return -1;

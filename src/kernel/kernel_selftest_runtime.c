@@ -7,7 +7,7 @@
  * returned by kernel_selftest_spawn_baseline covers spawning only.
  *
  * Every one is marked auto-reap, so a finished self-test does not sit in
- * g_processes[] as a zombie holding a slot the rest of the boot needs.
+ * the process table as a zombie holding a slot the rest of the boot needs.
  */
 #include "kernel_selftest_runtime.h"
 
@@ -509,7 +509,7 @@ int kernel_selftest_spawn_baseline(uint32_t init_pid, uint8_t preempt_test_enabl
 
     klog_printf("[kernel] page fault test pid=%016llx\n", (unsigned long long)pf_test_pid);
     /* One-shot self-test: auto-reap on exit so it does not linger as a zombie
-     * holding a g_processes[] slot (mirrors the threading self-tests). */
+     * holding a process table slot (mirrors the threading self-tests). */
     (void)process_set_auto_reap(pf_test_pid, 1);
 
     g_ipc_test_state.endpoint = IPC_ENDPOINT_NONE;

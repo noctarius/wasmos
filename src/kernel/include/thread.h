@@ -10,10 +10,6 @@
 #include "warp_exception.h"
 #endif
 
-/* Slots in the fixed global thread table, shared by ALL processes: this is a
- * system-wide ceiling, not a per-process one, and a spawn past it fails. */
-#define THREAD_MAX_COUNT 128
-
 /* States of thread_t::dispatch_ref; see its declaration for the protocol. */
 #define THREAD_SLOT_FREE 0u
 #define THREAD_SLOT_DISPATCH 1u
@@ -312,8 +308,11 @@ int thread_spawn_in_owner(uint32_t owner_pid, const char* name, thread_state_t i
  * free slot. The pointer is returned without the lock, so it is valid only
  * while the caller has reason to believe the thread is alive. */
 thread_t* thread_get(uint32_t tid);
-/* Return the thread table slot at `index` (0..THREAD_MAX_COUNT-1), or NULL.
- * For table-wide scans (e.g. the scheduler timeout sweep). */
+/* Return the thread table slot at `index`, or NULL past the table's current
+ * size: a table-wide scan (e.g. the scheduler timeout sweep) runs from 0 to the
+ * first NULL. Lock-free; a slot is returned whatever its state, so a caller
+ * filters on its fields. The table grows while a scan runs, so a scan may miss
+ * a slot added behind it, never return a bad one. */
 thread_t* thread_table_at(uint32_t index);
 /* First live thread in table order belonging to owner_pid, or NULL. That is the
  * lowest-indexed slot, which is the main thread only while the process has not

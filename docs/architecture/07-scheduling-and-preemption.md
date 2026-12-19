@@ -64,8 +64,6 @@ every tick.  Heavy scheduling work stays out of the ISR body.
 | Constant                         | Value                | Notes                                                         |
 |----------------------------------|----------------------|---------------------------------------------------------------|
 | `PROCESS_DEFAULT_SLICE_TICKS`    | 5                    | Fixed quantum per thread (20 ms at 250 Hz)                    |
-| `PROCESS_MAX_COUNT`              | 48                   | Fixed process table capacity                                  |
-| `THREAD_MAX_COUNT`               | 128                  | Thread table capacity                                         |
 | `PROCESS_STACK_SIZE`             | 524288               | 512 KB usable kernel stack per process/thread                 |
 | `STACK_GUARD_PAGES`              | 1                    | Guard page count on each side of every stack                  |
 | `STACK_REDZONE_BYTES`            | 4096                 | Margin from stack top to initial RSP                          |

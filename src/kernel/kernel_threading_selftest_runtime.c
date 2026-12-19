@@ -13,7 +13,7 @@
  *
  * Detach is not exercised here; ring3_thread_lifecycle_probe.c covers it from
  * user space. Each process is auto-reaped so a finished self-test does not hold
- * a g_processes[] slot. */
+ * a process table slot. */
 #include "kernel_threading_selftest_runtime.h"
 
 #include "ipc.h"

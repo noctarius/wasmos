@@ -70,8 +70,8 @@ uint64_t timer_ms_to_ticks(uint32_t ms) {
 
 /* The table sched_timeout_check sweeps. Every call is counted, which is how a case
  * observes whether the fast path skipped the scan at all, and the one-shot arm hook
- * fires when the sweep reaches g_arm_at_index. Bounded by the fixture pool rather than
- * THREAD_MAX_COUNT, so the sweep sees NULL for every index past it; like the kernel's it
+ * fires when the sweep reaches g_arm_at_index. Bounded by the fixture pool, so the sweep
+ * ends at the first index past it, as the kernel's ends at its table's size; like the kernel's it
  * takes no lock and returns a slot whatever state that slot is in. */
 thread_t* thread_table_at(uint32_t index) {
     g_table_at_calls++;

@@ -86,7 +86,7 @@ uint64_t timer_ms_to_ticks(uint32_t ms) {
 }
 
 /* The table sched_timeout_check sweeps for expired deadlines. Bounded by the fixture
- * pool rather than THREAD_MAX_COUNT, so the sweep sees NULL for every index past it;
+ * pool, so the sweep ends at the first index past it, as the kernel's ends at its table's size;
  * like the kernel's it takes no lock and returns a slot whatever state that slot is in. */
 thread_t* thread_table_at(uint32_t index) {
     return (index < POOL_MAX) ? &g_pool[index] : 0;

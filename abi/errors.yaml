@@ -687,9 +687,9 @@ domains:
     id: 38
     description: "the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED"
     codes:
-      - { name: TABLE_FULL,        description: "every slot of the process table is in use (PROCESS_MAX_COUNT)" }
+      - { name: TABLE_FULL,        description: "every slot of the process table is in use and no memory is left to grow it" }
       - { name: ADDRESS_SPACE,     description: "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table" }
       - { name: NAME_TOO_LONG,     description: "the process name does not fit PROCESS_NAME_MAX" }
-      - { name: THREAD_TABLE_FULL, description: "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created" }
+      - { name: THREAD_TABLE_FULL, description: "every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created" }
       - { name: MAIN_THREAD,       description: "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published" }
       - { name: KERNEL_STACK,      description: "no memory for the process's kernel stack (PROCESS_STACK_SIZE)" }

@@ -856,9 +856,9 @@ void sched_sweep_owed_enqueues(void) {
     if (__atomic_load_n(&g_enqueue_owed_count, __ATOMIC_ACQUIRE) == 0u) {
         return;
     }
-    for (uint32_t i = 0; i < THREAD_MAX_COUNT; ++i) {
-        thread_t* t = thread_table_at(i);
-        if (!t || t->tid == 0u || !__atomic_load_n(&t->enqueue_owed, __ATOMIC_ACQUIRE)) {
+    thread_t* t = 0;
+    for (uint32_t i = 0; (t = thread_table_at(i)) != 0; ++i) {
+        if (t->tid == 0u || !__atomic_load_n(&t->enqueue_owed, __ATOMIC_ACQUIRE)) {
             continue;
         }
         /* Leave a thread that is still executing alone, WITHOUT consuming its

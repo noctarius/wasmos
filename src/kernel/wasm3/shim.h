@@ -10,7 +10,7 @@
  * (1024 pages) and the 2 GiB cap respectively.  Both are clamped into
  * [32 pages, 2 GiB] and `initial_size` is further clamped to `max_size`, so the values
  * read back are not necessarily the ones passed.  A pid of 0 is ignored.  Allocates a
- * slot on first use; the slot table is fixed at PROCESS_MAX_COUNT entries. */
+ * slot on first use; the slot table grows on demand. */
 void wasm3_heap_configure(uint32_t pid, uint64_t initial_size, uint64_t max_size);
 
 /* Bind this CPU's wasm3 allocator to `pid` and return the pid it displaced, which the

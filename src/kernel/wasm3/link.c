@@ -39,6 +39,7 @@
 #include "wasm3/link_dma.h"
 #include "wasm3/link_ipc.h"
 #include "sync/spinlock.h"
+#include "list.h"
 #include "xfer_buffer.h"
 #include "wasm3_trap.h"
 #include "linmem_slots.h"
@@ -94,17 +95,54 @@ typedef struct {
     uint8_t valid;
 } wasm_dma_region_map_t;
 
-static wasm_ipc_last_slot_t g_wasm_last_slots[PROCESS_MAX_COUNT];
-static wasm_block_slot_t g_wasm_block_slots[PROCESS_MAX_COUNT];
-static wasm_fs_peer_slot_t g_wasm_fs_peer_slots[PROCESS_MAX_COUNT];
+/* A side table: a chunked list (list.h, LIST_IMPL_ARRAY_CHUNK) that grows when
+ * every entry is taken and never removes one. An entry is reused through its
+ * pid (0: free) or its valid flag, so an entry pointer stays valid for the life
+ * of the kernel. Created by its first allocation; every access holds the lock
+ * that guards the table. */
+typedef struct {
+    list_t list;
+    uint8_t ready;
+    uint32_t elem_size;
+    uint32_t chunk;
+} wasm_side_table_t;
+
+/* The first entry of `table` (NULL when it holds none) and the next one. */
+static void* wasm_side_first(wasm_side_table_t* table, list_iter_t* it) {
+    return table->ready ? list_first(&table->list, it) : 0;
+}
+
+static void* wasm_side_next(list_iter_t* it) {
+    return list_next(it);
+}
+
+/* A new zeroed entry, or NULL when the table cannot grow (no memory). */
+static void* wasm_side_alloc(wasm_side_table_t* table) {
+    if (!table->ready) {
+        if (list_init(&table->list, table->elem_size, LIST_IMPL_ARRAY_CHUNK, table->chunk) != 0) {
+            return 0;
+        }
+        table->ready = 1;
+    }
+    return list_alloc(&table->list);
+}
+
+/* Per process: the last IPC message, the block buffer and the FS peer. Guarded
+ * by g_wasm_side_table_lock. */
+static wasm_side_table_t g_wasm_last_slots = {.elem_size = sizeof(wasm_ipc_last_slot_t),
+                                              .chunk = 16};
+static wasm_side_table_t g_wasm_block_slots = {.elem_size = sizeof(wasm_block_slot_t), .chunk = 16};
+static wasm_side_table_t g_wasm_fs_peer_slots = {.elem_size = sizeof(wasm_fs_peer_slot_t),
+                                                 .chunk = 16};
 static ksync_spinlock_t g_wasm_side_table_lock;
-/* Allow several overlay mappings per process (UI + multiple window surfaces + aux buffers). */
-#define WASM_OVERLAY_MAP_SLOTS (PROCESS_MAX_COUNT * 32)
-static wasm_overlay_map_t g_wasm_overlay_maps[WASM_OVERLAY_MAP_SLOTS];
-/* Driver-owned DMA regions (virtqueues, packet pools) also occupy linear-memory
- * windows and therefore must participate in overlap tracking / teardown. */
-#define WASM_DMA_REGION_MAP_SLOTS (PROCESS_MAX_COUNT * 16)
-static wasm_dma_region_map_t g_wasm_dma_region_maps[WASM_DMA_REGION_MAP_SLOTS];
+/* Linear-memory windows, several per process (UI, window surfaces, aux
+ * buffers), and driver-owned DMA regions (virtqueues, packet pools), which also
+ * occupy windows and so take part in overlap tracking and teardown. Guarded by
+ * g_wasm_window_lock. */
+static wasm_side_table_t g_wasm_overlay_maps = {.elem_size = sizeof(wasm_overlay_map_t),
+                                                .chunk = 64};
+static wasm_side_table_t g_wasm_dma_region_maps = {.elem_size = sizeof(wasm_dma_region_map_t),
+                                                   .chunk = 32};
 /* Guards g_wasm_overlay_maps and g_wasm_dma_region_maps. Both tables are shared
  * by every process, and processes track, untrack, test and release their windows
  * from any CPU: an unlocked find-empty-then-fill let two processes claim the
@@ -247,43 +285,15 @@ static int initfs_entry_at(uint32_t index, wasmos_initfs_entry_t* out) {
     return 0;
 }
 
-static void wasm_ipc_slots_init(void) {
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        g_wasm_last_slots[i].pid = 0;
-        g_wasm_last_slots[i].valid = 0;
-        g_wasm_block_slots[i].pid = 0;
-        g_wasm_block_slots[i].buffer_phys = 0;
-        g_wasm_block_slots[i].map_offset = 0;
-        g_wasm_fs_peer_slots[i].pid = 0;
-        g_wasm_fs_peer_slots[i].valid = 0;
-        g_wasm_fs_peer_slots[i].peer_context_id = 0;
-    }
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        g_wasm_overlay_maps[i].pid = 0;
-        g_wasm_overlay_maps[i].overlay_id = 0;
-        g_wasm_overlay_maps[i].offset = 0;
-        g_wasm_overlay_maps[i].size = 0;
-        g_wasm_overlay_maps[i].valid = 0;
-    }
-    for (uint32_t i = 0; i < WASM_DMA_REGION_MAP_SLOTS; ++i) {
-        g_wasm_dma_region_maps[i].pid = 0;
-        g_wasm_dma_region_maps[i].offset = 0;
-        g_wasm_dma_region_maps[i].size = 0;
-        g_wasm_dma_region_maps[i].pages = 0;
-        g_wasm_dma_region_maps[i].phys_base = 0;
-        g_wasm_dma_region_maps[i].valid = 0;
-    }
-}
-
-/* The overlay and DMA-region tables are fixed arrays (TODO(#272): growable storage).
+/* The overlay and DMA-region tables grow on demand (wasm_side_table_t).
  * A window that is not recorded is invisible to wasm_linear_window_overlaps, so a later
  * placement -- above all one reusing the window arena -- could land on it while it is
  * live. Every placement therefore claims its entry BEFORE it places and is refused
- * (WASMOS_ERR_LINMEM_UNTRACKED) when the table is full; the claimed entry has size 0,
+ * (WASMOS_ERR_LINMEM_UNTRACKED) when the table cannot grow; the claimed entry has size 0,
  * which the overlap checks ignore, until the placement records itself in it, and is
  * given back on every path that does not.
  *
- * *_reserve: claim an entry for `pid`; 0 when the table is full.
+ * *_reserve: claim an entry for `pid`; 0 when the table cannot grow.
  * wasm_dma_region_map_set: record the placed region in the claimed entry, or update an
  *   existing entry for the same window and give the claimed one back.
  * wasm_overlay_map_set_xfer: record a placed xfer-buffer window, with its authority and
@@ -294,29 +304,31 @@ static void wasm_ipc_slots_init(void) {
 #define WASM_OVERLAY_PENDING_ID 0xFFFFFFFFu
 
 static wasm_overlay_map_t* wasm_overlay_map_reserve(uint32_t pid) {
-    wasm_overlay_map_t* claimed = 0;
+    list_iter_t it;
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
-        if (!slot->valid) {
-            slot->pid = pid;
-            slot->overlay_id = WASM_OVERLAY_PENDING_ID;
-            slot->offset = 0;
-            slot->size = 0;
-            slot->context_id = 0;
-            slot->buffer_id = 0;
-            slot->borrow_id = 0;
-            slot->owner_epoch = 0;
-            slot->writable = 0;
-            slot->pages = 0;
-            slot->phys_base = 0;
-            slot->valid = 1;
-            claimed = slot;
-            break;
-        }
+    wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &it);
+    while (slot && slot->valid) {
+        slot = wasm_side_next(&it);
+    }
+    if (!slot) {
+        slot = wasm_side_alloc(&g_wasm_overlay_maps);
+    }
+    if (slot) {
+        slot->pid = pid;
+        slot->overlay_id = WASM_OVERLAY_PENDING_ID;
+        slot->offset = 0;
+        slot->size = 0;
+        slot->context_id = 0;
+        slot->buffer_id = 0;
+        slot->borrow_id = 0;
+        slot->owner_epoch = 0;
+        slot->writable = 0;
+        slot->pages = 0;
+        slot->phys_base = 0;
+        slot->valid = 1;
     }
     ksync_spinlock_unlock(&g_wasm_window_lock);
-    return claimed;
+    return slot;
 }
 
 /* Record a placed xfer-buffer window in its claimed entry, with the authority it
@@ -348,8 +360,9 @@ static void wasm_overlay_map_cancel(wasm_overlay_map_t* claimed) {
 static uint8_t wasm_overlay_map_overlaps_locked(uint32_t pid, uint32_t offset, uint32_t size) {
     uint64_t a0 = (uint64_t)offset;
     uint64_t a1 = a0 + (uint64_t)size;
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        const wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+    list_iter_t it1;
+    for (wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &it1); slot;
+         slot = wasm_side_next(&it1)) {
         if (!slot->valid || slot->pid != pid || slot->size == 0) {
             continue;
         }
@@ -365,30 +378,33 @@ static uint8_t wasm_overlay_map_overlaps_locked(uint32_t pid, uint32_t offset, u
 /* A claimed entry has size 0 and no pages, so neither the overlap check nor the reap
  * path's page release acts on it. */
 static wasm_dma_region_map_t* wasm_dma_region_map_reserve(uint32_t pid) {
-    wasm_dma_region_map_t* claimed = 0;
+    list_iter_t it;
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_DMA_REGION_MAP_SLOTS; ++i) {
-        wasm_dma_region_map_t* slot = &g_wasm_dma_region_maps[i];
-        if (!slot->valid) {
-            slot->pid = pid;
-            slot->offset = 0;
-            slot->size = 0;
-            slot->pages = 0;
-            slot->phys_base = 0;
-            slot->valid = 1;
-            claimed = slot;
-            break;
-        }
+    wasm_dma_region_map_t* slot = wasm_side_first(&g_wasm_dma_region_maps, &it);
+    while (slot && slot->valid) {
+        slot = wasm_side_next(&it);
+    }
+    if (!slot) {
+        slot = wasm_side_alloc(&g_wasm_dma_region_maps);
+    }
+    if (slot) {
+        slot->pid = pid;
+        slot->offset = 0;
+        slot->size = 0;
+        slot->pages = 0;
+        slot->phys_base = 0;
+        slot->valid = 1;
     }
     ksync_spinlock_unlock(&g_wasm_window_lock);
-    return claimed;
+    return slot;
 }
 
 static void wasm_dma_region_map_set(wasm_dma_region_map_t* claimed, uint32_t offset, uint32_t size,
                                     uint64_t phys_base, uint32_t pages) {
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_DMA_REGION_MAP_SLOTS; ++i) {
-        wasm_dma_region_map_t* slot = &g_wasm_dma_region_maps[i];
+    list_iter_t it2;
+    for (wasm_dma_region_map_t* slot = wasm_side_first(&g_wasm_dma_region_maps, &it2); slot;
+         slot = wasm_side_next(&it2)) {
         if (slot != claimed && slot->valid && slot->pid == claimed->pid && slot->offset == offset &&
             slot->size != 0) {
             slot->size = size;
@@ -415,8 +431,9 @@ static void wasm_dma_region_map_cancel(wasm_dma_region_map_t* claimed) {
 static uint8_t wasm_dma_region_map_overlaps_locked(uint32_t pid, uint32_t offset, uint32_t size) {
     uint64_t a0 = (uint64_t)offset;
     uint64_t a1 = a0 + (uint64_t)size;
-    for (uint32_t i = 0; i < WASM_DMA_REGION_MAP_SLOTS; ++i) {
-        const wasm_dma_region_map_t* slot = &g_wasm_dma_region_maps[i];
+    list_iter_t it3;
+    for (wasm_dma_region_map_t* slot = wasm_side_first(&g_wasm_dma_region_maps, &it3); slot;
+         slot = wasm_side_next(&it3)) {
         if (!slot->valid || slot->pid != pid || slot->size == 0) {
             continue;
         }
@@ -467,8 +484,9 @@ static int wasm_xfer_window_detach_locked(wasm_overlay_map_t* slot) {
  * process, whose authority xfer_buffer_cpu_authorized no longer confirms. */
 void wasm_xfer_windows_revoked(uint32_t buffer_id) {
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+    list_iter_t it4;
+    for (wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &it4); slot;
+         slot = wasm_side_next(&it4)) {
         if (!slot->valid || slot->phys_base == 0 ||
             (buffer_id != 0 && slot->buffer_id != buffer_id)) {
             continue;
@@ -496,8 +514,9 @@ void wasm_xfer_windows_release_pid(uint32_t pid) {
         return;
     }
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+    list_iter_t it5;
+    for (wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &it5); slot;
+         slot = wasm_side_next(&it5)) {
         if (slot->valid && slot->pid == pid && slot->phys_base != 0) {
             pfa_free_pages(slot->phys_base, slot->pages);
             slot->phys_base = 0;
@@ -515,9 +534,8 @@ void wasm_xfer_windows_release_pid(uint32_t pid) {
  * nothing is unmapped here.  A pid of 0 is ignored.  Safe to call for a pid that owns none
  * of these.
  *
- * Every table here holds PROCESS_MAX_COUNT entries while pids are never reused, so an entry
- * missed here is lost for the life of the kernel. Once the IPC last-message table is full,
- * every later process fails its first receive. */
+ * Each entry found is freed for reuse. Pids are never reused, so an entry this missed
+ * would stay taken for the life of the kernel. */
 void wasm3_release_pid(uint32_t pid) {
     if (pid == 0) {
         return;
@@ -527,8 +545,9 @@ void wasm3_release_pid(uint32_t pid) {
      * torn down with it; the records are all that is left to drop. */
     phys_map_window_release_pid(pid, 0);
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_DMA_REGION_MAP_SLOTS; ++i) {
-        wasm_dma_region_map_t* slot = &g_wasm_dma_region_maps[i];
+    list_iter_t it6;
+    for (wasm_dma_region_map_t* slot = wasm_side_first(&g_wasm_dma_region_maps, &it6); slot;
+         slot = wasm_side_next(&it6)) {
         if (!slot->valid || slot->pid != pid) {
             continue;
         }
@@ -542,17 +561,19 @@ void wasm3_release_pid(uint32_t pid) {
         slot->phys_base = 0;
         slot->valid = 0;
     }
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        if (g_wasm_overlay_maps[i].pid == pid) {
-            if (g_wasm_overlay_maps[i].valid && g_wasm_overlay_maps[i].phys_base != 0) {
-                pfa_free_pages(g_wasm_overlay_maps[i].phys_base, g_wasm_overlay_maps[i].pages);
-                g_wasm_overlay_maps[i].phys_base = 0;
+    list_iter_t overlay_it;
+    for (wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &overlay_it); slot;
+         slot = wasm_side_next(&overlay_it)) {
+        if (slot->pid == pid) {
+            if (slot->valid && slot->phys_base != 0) {
+                pfa_free_pages(slot->phys_base, slot->pages);
+                slot->phys_base = 0;
             }
-            g_wasm_overlay_maps[i].pid = 0;
-            g_wasm_overlay_maps[i].overlay_id = 0;
-            g_wasm_overlay_maps[i].offset = 0;
-            g_wasm_overlay_maps[i].size = 0;
-            g_wasm_overlay_maps[i].valid = 0;
+            slot->pid = 0;
+            slot->overlay_id = 0;
+            slot->offset = 0;
+            slot->size = 0;
+            slot->valid = 0;
         }
     }
     ksync_spinlock_unlock(&g_wasm_window_lock);
@@ -561,23 +582,29 @@ void wasm3_release_pid(uint32_t pid) {
      * copy either finds no slot or holds its own pin (wasm_block_slot_phys_is_live). */
     uint64_t block_phys = 0;
     ksync_spinlock_lock(&g_wasm_side_table_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm_last_slots[i].pid == pid) {
-            g_wasm_last_slots[i].pid = 0;
-            g_wasm_last_slots[i].valid = 0;
-        }
-        if (g_wasm_fs_peer_slots[i].pid == pid) {
-            g_wasm_fs_peer_slots[i].pid = 0;
-            g_wasm_fs_peer_slots[i].valid = 0;
-            g_wasm_fs_peer_slots[i].peer_context_id = 0;
+    list_iter_t side_it;
+    for (wasm_ipc_last_slot_t* last = wasm_side_first(&g_wasm_last_slots, &side_it); last;
+         last = wasm_side_next(&side_it)) {
+        if (last->pid == pid) {
+            last->pid = 0;
+            last->valid = 0;
         }
     }
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm_block_slots[i].pid == pid) {
-            block_phys = g_wasm_block_slots[i].buffer_phys;
-            g_wasm_block_slots[i].pid = 0;
-            g_wasm_block_slots[i].buffer_phys = 0;
-            g_wasm_block_slots[i].map_offset = 0;
+    for (wasm_fs_peer_slot_t* peer = wasm_side_first(&g_wasm_fs_peer_slots, &side_it); peer;
+         peer = wasm_side_next(&side_it)) {
+        if (peer->pid == pid) {
+            peer->pid = 0;
+            peer->valid = 0;
+            peer->peer_context_id = 0;
+        }
+    }
+    for (wasm_block_slot_t* block = wasm_side_first(&g_wasm_block_slots, &side_it); block;
+         block = wasm_side_next(&side_it)) {
+        if (block->pid == pid) {
+            block_phys = block->buffer_phys;
+            block->pid = 0;
+            block->buffer_phys = 0;
+            block->map_offset = 0;
             break;
         }
     }
@@ -596,14 +623,19 @@ wasm_ipc_last_slot_t* wasm_ipc_slot_for_pid(uint32_t pid) {
     }
 
     ksync_spinlock_lock(&g_wasm_side_table_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm_last_slots[i].pid == pid) {
-            slot = &g_wasm_last_slots[i];
+    list_iter_t it;
+    for (wasm_ipc_last_slot_t* e = wasm_side_first(&g_wasm_last_slots, &it); e;
+         e = wasm_side_next(&it)) {
+        if (e->pid == pid) {
+            slot = e;
             break;
         }
-        if (!empty && g_wasm_last_slots[i].pid == 0) {
-            empty = &g_wasm_last_slots[i];
+        if (!empty && e->pid == 0) {
+            empty = e;
         }
+    }
+    if (!slot && !empty) {
+        empty = wasm_side_alloc(&g_wasm_last_slots);
     }
 
     if (!slot && empty) {
@@ -624,14 +656,19 @@ static wasm_block_slot_t* wasm_block_slot_for_pid(uint32_t pid) {
     }
 
     ksync_spinlock_lock(&g_wasm_side_table_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm_block_slots[i].pid == pid) {
-            slot = &g_wasm_block_slots[i];
+    list_iter_t it;
+    for (wasm_block_slot_t* e = wasm_side_first(&g_wasm_block_slots, &it); e;
+         e = wasm_side_next(&it)) {
+        if (e->pid == pid) {
+            slot = e;
             break;
         }
-        if (!empty && g_wasm_block_slots[i].pid == 0) {
-            empty = &g_wasm_block_slots[i];
+        if (!empty && e->pid == 0) {
+            empty = e;
         }
+    }
+    if (!slot && !empty) {
+        empty = wasm_side_alloc(&g_wasm_block_slots);
     }
 
     if (!slot && empty) {
@@ -663,8 +700,10 @@ static int wasm_block_slot_phys_is_live(uint64_t phys, int pin) {
         return 0;
     }
     ksync_spinlock_lock(&g_wasm_side_table_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm_block_slots[i].pid != 0 && g_wasm_block_slots[i].buffer_phys == phys) {
+    list_iter_t it;
+    for (wasm_block_slot_t* block = wasm_side_first(&g_wasm_block_slots, &it); block;
+         block = wasm_side_next(&it)) {
+        if (block->pid != 0 && block->buffer_phys == phys) {
             if (pin) {
                 pfa_pin_pages(phys, WASM_BLOCK_BUFFER_PAGES);
             }
@@ -786,14 +825,19 @@ wasm_fs_peer_slot_t* wasm_fs_peer_slot_for_pid(uint32_t pid) {
     }
 
     ksync_spinlock_lock(&g_wasm_side_table_lock);
-    for (uint32_t i = 0; i < PROCESS_MAX_COUNT; ++i) {
-        if (g_wasm_fs_peer_slots[i].pid == pid) {
-            slot = &g_wasm_fs_peer_slots[i];
+    list_iter_t it;
+    for (wasm_fs_peer_slot_t* e = wasm_side_first(&g_wasm_fs_peer_slots, &it); e;
+         e = wasm_side_next(&it)) {
+        if (e->pid == pid) {
+            slot = e;
             break;
         }
-        if (!empty && g_wasm_fs_peer_slots[i].pid == 0) {
-            empty = &g_wasm_fs_peer_slots[i];
+        if (!empty && e->pid == 0) {
+            empty = e;
         }
+    }
+    if (!slot && !empty) {
+        empty = wasm_side_alloc(&g_wasm_fs_peer_slots);
     }
 
     if (!slot && empty) {
@@ -1413,8 +1457,9 @@ m3ApiRawFunction(wasmos_block_buffer_map) {
 /* Whether [off, off+len) overlaps a read-only window of `pid`. Caller holds
  * g_wasm_window_lock. */
 static int wasm_readonly_window_overlaps_locked(uint32_t pid, uint64_t off, uint64_t len) {
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        const wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+    list_iter_t it7;
+    for (wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &it7); slot;
+         slot = wasm_side_next(&it7)) {
         if (!slot->valid || slot->pid != pid || slot->phys_base == 0 || slot->writable) {
             continue;
         }
@@ -1487,10 +1532,12 @@ static int32_t wasm_xfer_window_map(IM3Runtime runtime, process_t* proc, uint32_
     int32_t existing = -1;
     uint8_t existing_writable = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        if (wasm_xfer_window_is(&g_wasm_overlay_maps[i], proc->pid, buffer_id, borrow_id)) {
-            existing = (int32_t)g_wasm_overlay_maps[i].offset;
-            existing_writable = g_wasm_overlay_maps[i].writable;
+    list_iter_t it;
+    for (wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &it); slot;
+         slot = wasm_side_next(&it)) {
+        if (wasm_xfer_window_is(slot, proc->pid, buffer_id, borrow_id)) {
+            existing = (int32_t)slot->offset;
+            existing_writable = slot->writable;
             break;
         }
     }
@@ -1595,8 +1642,9 @@ static int32_t wasm_xfer_window_map(IM3Runtime runtime, process_t* proc, uint32_
 static int32_t wasm_xfer_window_unmap(uint32_t pid, uint32_t buffer_id, uint32_t borrow_id) {
     int32_t rc = 0;
     ksync_spinlock_lock(&g_wasm_window_lock);
-    for (uint32_t i = 0; i < WASM_OVERLAY_MAP_SLOTS; ++i) {
-        wasm_overlay_map_t* slot = &g_wasm_overlay_maps[i];
+    list_iter_t it8;
+    for (wasm_overlay_map_t* slot = wasm_side_first(&g_wasm_overlay_maps, &it8); slot;
+         slot = wasm_side_next(&it8)) {
         if (wasm_xfer_window_is(slot, pid, buffer_id, borrow_id)) {
             if (wasm_xfer_window_detach_locked(slot) != 0) {
                 rc = WASMOS_ERR_XFER_BUFFER_INTERNAL;
@@ -4412,12 +4460,11 @@ static const void* wasm3_hostcall_trampoline(IM3Runtime runtime, IM3ImportContex
 }
 
 /* Publish the boot handover to this translation unit (the boot-module, initfs, ACPI RSDP and
- * boot-config host calls read it) and clear every per-pid side table.  Call once during kernel
- * bring-up, before any module is instantiated; boot_info is retained by pointer, not copied,
- * so it must outlive every guest. */
+ * boot-config host calls read it).  The per-pid side tables start empty and grow on use.  Call once
+ * during kernel bring-up, before any module is instantiated; boot_info is retained by pointer, not
+ * copied, so it must outlive every guest. */
 void wasm3_link_init(const boot_info_t* boot_info) {
     g_wasm_boot_info = boot_info;
-    wasm_ipc_slots_init();
 }
 
 /* Link the generated "wasmos" host-call table into `module`.  A module that does not import a

@@ -105,12 +105,15 @@ typedef struct {
     uint32_t name_len;
     uint32_t parent; /* index of the parent entry, or WFS_MKFS_ROOT */
     uint8_t is_dir;
-    uint32_t mode; /* permission bits */
+    /* A symbolic link (§20): not a directory, and its content -- `size` bytes,
+     * at least one, read like a file's -- is the target, stored verbatim. */
+    uint8_t is_link;
+    uint32_t mode; /* permission bits; 0777 for a link, which has none of its own */
     uint64_t size; /* bytes; ignored for a directory */
 
     /* Read `len` bytes of this entry's content at `offset`. Called only for a
-     * file, once per block in ascending order, and expected to zero-fill a short
-     * tail. Returns 0, or non-zero to abort the format. */
+     * file or link, once per block in ascending order, and expected to
+     * zero-fill a short tail. Returns 0, or non-zero to abort the format. */
     int (*read)(void* ctx, uint64_t offset, void* dst, uint32_t len);
     void* read_ctx;
 } wfs_mkfs_entry_t;

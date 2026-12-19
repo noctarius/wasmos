@@ -183,8 +183,11 @@ static wasmos_error_code_t wfs_take_path(int32_t buffer_id, uint32_t path_len, c
 }
 
 /* Resolve `path` (`path_len` bytes, NUL-terminated) to an object in g_path,
- * reporting the outcome as a packed code. */
-static wasmos_error_code_t wfs_resolve_path(const char* path, uint32_t path_len) {
+ * reporting the outcome as a packed code. A final symbolic link is the answer
+ * itself unless `follow_final`; a link the walk does not stop on as its answer
+ * fails with WASMOS_ERR_FS_IS_SYMLINK and g_path describes it (wfs_path.h), for
+ * the caller to redirect. */
+static wasmos_error_code_t wfs_resolve_path(const char* path, uint32_t path_len, int follow_final) {
     wasmos_error_code_t rc;
     int32_t status;
 
@@ -195,25 +198,29 @@ static wasmos_error_code_t wfs_resolve_path(const char* path, uint32_t path_len)
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
+    g_path.follow_final = follow_final ? 1u : 0u;
     status = wfs_run(wfs_path_task, &g_path);
     if (status != 0) {
         return (wasmos_error_code_t)status;
+    }
+    if (g_path.link) {
+        return WASMOS_ERR_FS_IS_SYMLINK;
     }
     return g_path.found ? WASMOS_ERR_NONE : WASMOS_ERR_FS_NOT_FOUND;
 }
 
 /* Resolve a client path to an object, reporting the outcome as a packed code so
- * a caller can hand it straight to the client. */
-static wasmos_error_code_t wfs_resolve(int32_t owner, int32_t buffer_id, uint32_t path_len) {
+ * a caller can hand it straight to the client -- except FS_IS_SYMLINK, which
+ * wfs_resolve_path documents and the caller answers with wfs_redirect. */
+static wasmos_error_code_t wfs_resolve(int32_t buffer_id, uint32_t path_len, int follow_final) {
     static char path[WFS_PATH_MAX];
     wasmos_error_code_t rc;
 
-    (void)owner;
     rc = wfs_take_path(buffer_id, path_len, path, sizeof(path));
     if (rc != WASMOS_ERR_NONE) {
         return rc;
     }
-    return wfs_resolve_path(path, path_len);
+    return wfs_resolve_path(path, path_len, follow_final);
 }
 
 /* Re-read an object record into g_path.object, after something rewrote it. */
@@ -228,6 +235,72 @@ static wasmos_error_code_t wfs_reload_object(uint32_t object_id) {
     return status != 0 ? (wasmos_error_code_t)status : WASMOS_ERR_NONE;
 }
 
+/* Answer a request whose walk met the symbolic link `link_id` with
+ * FS_IPC_SYMLINK_REDIRECT (abi/opcodes.yaml): its target goes to offset 0 of
+ * the request's path buffer `buffer_id`, which fs-manager owns and lends
+ * READ|WRITE at the transfer-buffer size, and fs-manager follows it. `consumed`
+ * is the bytes of the path through the link's name and `which` the request's
+ * path that was walked (1: RENAME's destination). This filesystem never follows
+ * a link itself: a target may name another mount. */
+static void wfs_redirect(int32_t src, int32_t request_id, int32_t buffer_id, uint32_t link_id,
+                         uint32_t consumed, uint32_t which) {
+    wasmos_error_code_t rc = wfs_reload_object(link_id);
+    uint64_t size;
+    int32_t status;
+
+    if (rc != WASMOS_ERR_NONE) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+        return;
+    }
+    size = g_path.object.out.size;
+    if (g_path.object.out.type != WFS_TYPE_SYMLINK || size == 0u) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_CORRUPT, 0);
+        return;
+    }
+    if (size > (uint64_t)wasmos_xfer_buffer_size()) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_PATH_TOO_LONG, 0);
+        return;
+    }
+    wfs_read_init_sink(&g_read,
+                       &g_vol,
+                       &g_path.object.out,
+                       g_path.object.inline_data,
+                       0u,
+                       buffer_id,
+                       0u,
+                       (uint32_t)size);
+    status = wfs_run(wfs_read_task, &g_read);
+    if (status != 0) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
+        return;
+    }
+    if (g_read.done != (uint32_t)size) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_CORRUPT, 0);
+        return;
+    }
+    (void)wasmos_sys_ipc_send_retry(src,
+                                    g_fs_endpoint,
+                                    FS_IPC_SYMLINK_REDIRECT,
+                                    request_id,
+                                    (int32_t)consumed,
+                                    (int32_t)size,
+                                    (int32_t)which,
+                                    0,
+                                    WFS_SEND_RETRIES);
+}
+
+/* A walk stopped at the link g_path describes: redirect through it. */
+static void wfs_redirect_path(int32_t src, int32_t request_id, int32_t buffer_id) {
+    wfs_redirect(src, request_id, buffer_id, g_path.object_id, g_path.link_consumed, 0u);
+}
+
+/* A namespace operation stopped at the link wfs_ns_link() names. */
+static void wfs_redirect_ns(int32_t src, int32_t request_id, int32_t buffer_id) {
+    const wfs_ns_link_t* l = wfs_ns_link();
+
+    wfs_redirect(src, request_id, buffer_id, l->object_id, l->consumed, l->which);
+}
+
 /* ---- the operations ----------------------------------------------------- */
 
 /* The context that owns the files a request from `src` opens or names. Files
@@ -238,38 +311,52 @@ static int32_t wfs_fd_owner(int32_t src) {
     return wasmos_ipc_endpoint_owner(src);
 }
 
+/* OPEN: arg0 = path length, arg1 = O_* flags with FS_PATH_NOFOLLOW, arg2 = the
+ * path's buffer.
+ *
+ * A final symbolic link is followed -- redirected -- unless the open says
+ * O_NOFOLLOW, and then it is refused with FS_IS_SYMLINK: a link has no contents
+ * to open. A missing file is created under O_CREAT only after the walk found no
+ * link, so O_CREAT through a dangling link creates its target wherever
+ * fs-manager resolves it. */
 static void wfs_do_open(int32_t src, int32_t request_id, int32_t path_len, int32_t flags,
                         int32_t buffer_id) {
+    static char open_path[WFS_PATH_MAX];
+    int follow = ((uint32_t)flags & (uint32_t)FS_PATH_NOFOLLOW) == 0u;
     wasmos_error_code_t rc;
     int32_t fd;
 
-    /* O_CREAT creates the file first, then falls through to the normal open. An
-     * EXISTS from the create means the file is already there, which O_CREAT
-     * without O_EXCL asks us to open rather than refuse. */
-    if (((uint32_t)flags & (uint32_t)O_CREAT) != 0u) {
-        static char create_path[WFS_PATH_MAX];
-
-        rc = wfs_take_path(buffer_id, (uint32_t)path_len, create_path, sizeof(create_path));
-        if (rc != WASMOS_ERR_NONE) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
-            return;
-        }
+    rc = wfs_take_path(buffer_id, (uint32_t)path_len, open_path, sizeof(open_path));
+    if (rc == WASMOS_ERR_NONE) {
+        rc = wfs_resolve_path(open_path, (uint32_t)path_len, follow);
+    }
+    if (rc == WASMOS_ERR_FS_NOT_FOUND && ((uint32_t)flags & (uint32_t)O_CREAT) != 0u) {
         rc = wfs_ns_create(&g_vol,
                            WFS_OBJECT_ROOT,
-                           create_path,
+                           open_path,
                            (uint32_t)path_len,
                            (uint16_t)WFS_TYPE_FILE,
                            0644u,
                            0u,
                            0);
-        if (rc != WASMOS_ERR_NONE && rc != WASMOS_ERR_FS_EXISTS) {
-            (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+        if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
+            wfs_redirect_ns(src, request_id, buffer_id);
             return;
         }
+        if (rc == WASMOS_ERR_NONE) {
+            rc = wfs_resolve_path(open_path, (uint32_t)path_len, follow);
+        }
     }
-    rc = wfs_resolve(src, buffer_id, (uint32_t)path_len);
+    if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
+        wfs_redirect_path(src, request_id, buffer_id);
+        return;
+    }
     if (rc != WASMOS_ERR_NONE) {
         (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
+        return;
+    }
+    if (g_path.object.out.type == WFS_TYPE_SYMLINK) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_IS_SYMLINK, 0);
         return;
     }
     if (g_path.object.out.type == WFS_TYPE_DIR) {
@@ -353,11 +440,21 @@ static uint32_t wfs_stat_mode(const struct wfs_object* obj) {
     }
 }
 
-static void wfs_do_stat(int32_t src, int32_t request_id, int32_t path_len, int32_t buffer_id) {
-    wasmos_error_code_t rc = wfs_resolve(src, buffer_id, (uint32_t)path_len);
+/* STAT: arg0 = path length, arg1 = FS_PATH_NOFOLLOW or 0, arg2 = the path's
+ * buffer. Replies with the size in arg0 and the mode in arg1. A final link is
+ * redirected, or reported itself under FS_PATH_NOFOLLOW: S_IFLNK | 0777, with
+ * the target's length as its size. */
+static void wfs_do_stat(int32_t src, int32_t request_id, int32_t path_len, int32_t req_flags,
+                        int32_t buffer_id) {
+    wasmos_error_code_t rc = wfs_resolve(
+        buffer_id, (uint32_t)path_len, ((uint32_t)req_flags & (uint32_t)FS_PATH_NOFOLLOW) == 0u);
     uint64_t size;
     int32_t reported;
 
+    if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
+        wfs_redirect_path(src, request_id, buffer_id);
+        return;
+    }
     if (rc != WASMOS_ERR_NONE) {
         (void)wfs_reply(src, FS_IPC_ERROR, request_id, rc, 0);
         return;
@@ -518,8 +615,9 @@ static void wfs_do_write(int32_t src, int32_t request_id, int32_t fd, int32_t co
     (void)wfs_reply(src, FS_IPC_RESP, request_id, (int32_t)done, 0);
 }
 
-/* MKDIR / UNLINK / RMDIR: one path in the client's buffer (arg0 = length,
- * arg2 = buffer id), resolved against where this client stands. */
+/* MKDIR / UNLINK / RMDIR: one path in fs-manager's buffer (arg0 = length,
+ * arg2 = buffer id). The final component is never followed (wfs_namespace.h);
+ * a link before it is redirected. */
 static void wfs_do_namespace(int32_t src, int32_t request_id, int32_t type, int32_t path_len,
                              int32_t buffer_id) {
     static char path[WFS_PATH_MAX];
@@ -551,6 +649,10 @@ static void wfs_do_namespace(int32_t src, int32_t request_id, int32_t type, int3
         rc = WASMOS_ERR_FS_UNSUPPORTED;
         break;
     }
+    if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
+        wfs_redirect_ns(src, request_id, buffer_id);
+        return;
+    }
     (void)wfs_reply(src,
                     rc == WASMOS_ERR_NONE ? FS_IPC_RESP : FS_IPC_ERROR,
                     request_id,
@@ -580,6 +682,53 @@ static void wfs_do_rename(int32_t src, int32_t request_id, int32_t from_len, int
     from[from_len] = '\0';
     to[to_len] = '\0';
     rc = wfs_ns_rename(&g_vol, WFS_OBJECT_ROOT, from, (uint32_t)from_len, to, (uint32_t)to_len, 0u);
+    if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
+        wfs_redirect_ns(src, request_id, buffer_id);
+        return;
+    }
+    (void)wfs_reply(src,
+                    rc == WASMOS_ERR_NONE ? FS_IPC_RESP : FS_IPC_ERROR,
+                    request_id,
+                    rc == WASMOS_ERR_NONE ? 0 : rc,
+                    0);
+}
+
+/* The longest target SYMLINK stores: fs-manager's path limit (FSMGR_PATH_MAX),
+ * so any target fs-manager accepts and could follow fits. The format itself
+ * has no limit (§20); a longer host link written by mkfs_wfs still redirects. */
+#define WFS_SYMLINK_TARGET_MAX 1024u
+
+/* SYMLINK: the link's path at offset 0 (arg0 bytes) and its target at arg0 + 1
+ * (arg1 bytes), as fs-manager writes them. The target is stored verbatim and
+ * need not exist; an existing entry at the path, a link included, is EXISTS. A
+ * path of WFS_PATH_MAX bytes or more, or a target past WFS_SYMLINK_TARGET_MAX,
+ * is PATH_TOO_LONG. */
+static void wfs_do_symlink(int32_t src, int32_t request_id, int32_t path_len, int32_t target_len,
+                           int32_t buffer_id) {
+    static char path[WFS_PATH_MAX];
+    static char target[WFS_SYMLINK_TARGET_MAX];
+    wasmos_error_code_t rc;
+
+    if (path_len <= 0 || target_len <= 0) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BAD_ARGS, 0);
+        return;
+    }
+    if ((uint32_t)path_len >= sizeof(path) || (uint32_t)target_len > sizeof(target)) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_PATH_TOO_LONG, 0);
+        return;
+    }
+    if (wasmos_sys_buffer_read(buffer_id, path, path_len, 0) != 0 ||
+        wasmos_sys_buffer_read(buffer_id, target, target_len, path_len + 1) != 0) {
+        (void)wfs_reply(src, FS_IPC_ERROR, request_id, WASMOS_ERR_FS_BUFFER, 0);
+        return;
+    }
+    path[path_len] = '\0';
+    rc = wfs_ns_symlink(
+        &g_vol, WFS_OBJECT_ROOT, path, (uint32_t)path_len, target, (uint32_t)target_len, 0u, 0);
+    if (rc == WASMOS_ERR_FS_IS_SYMLINK) {
+        wfs_redirect_ns(src, request_id, buffer_id);
+        return;
+    }
     (void)wfs_reply(src,
                     rc == WASMOS_ERR_NONE ? FS_IPC_RESP : FS_IPC_ERROR,
                     request_id,
@@ -612,7 +761,8 @@ static void wfs_do_seek(int32_t src, int32_t request_id, int32_t fd, int32_t del
  * the request's cursor, as many whole lines as fit (wasmos/fs_listing.h), and
  * answer once with bytes, entries and the cursor to continue from.
  *
- * Directories carry a trailing '/', which is what the CLI renders. "." and ".."
+ * Directories carry a trailing "/" and symbolic links a trailing "/@" (the
+ * record's type byte; a link is not followed), which is what the CLI renders. "." and ".."
  * are NOT listed: `cd ..` resolves through the records whether or not they
  * appear here, and the cursor counts only the entries that are listed. */
 static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_t buffer_id) {
@@ -637,7 +787,13 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_
         status = WASMOS_ERR_FS_BAD_ARGS;
     }
     if (status == WASMOS_ERR_NONE) {
-        status = wfs_resolve_path(path, path_len);
+        status = wfs_resolve_path(path, path_len, 1);
+    }
+    /* The directory is fs-manager's working directory, already resolved, so a
+     * link on the way to it means one replaced a directory since: NOT_FOUND, as
+     * for any directory that is gone. */
+    if (status == WASMOS_ERR_FS_IS_SYMLINK) {
+        status = WASMOS_ERR_FS_NOT_FOUND;
     }
     if (status != WASMOS_ERR_NONE) {
         (void)wfs_reply(src, FS_IPC_ERROR, request_id, status, 0);
@@ -671,8 +827,12 @@ static void wfs_do_readdir(int32_t src, int32_t request_id, int32_t size, int32_
         /* Skip the two records every directory carries. */
         if (!(g_dir.name_length == 1u && g_dir.name[0] == '.') &&
             !(g_dir.name_length == 2u && g_dir.name[0] == '.' && g_dir.name[1] == '.') &&
-            !fs_listing_add(
-                &listing, (const char*)g_dir.name, g_dir.name_length, g_dir.type == WFS_TYPE_DIR)) {
+            !fs_listing_add(&listing,
+                            (const char*)g_dir.name,
+                            g_dir.name_length,
+                            g_dir.type == WFS_TYPE_DIR       ? FS_LISTING_DIR
+                            : g_dir.type == WFS_TYPE_SYMLINK ? FS_LISTING_LINK
+                                                             : FS_LISTING_FILE)) {
             break;
         }
         /* Resume in the block already staged: offering an entry sends no block
@@ -785,6 +945,8 @@ static const char* wfs_find_token_value(const char* args, const char* name) {
  * finished coming up. */
 static int32_t wfs_lookup_block_server(uint32_t instance, int32_t request_id) {
     svc_class_entry_t providers[8];
+    /* TODO(#139): a synchronous class lookup; the driver blocks in it, unable to
+     * serve anything else, until the process manager answers. */
     int32_t n = wasmos_svc_lookup_class(g_proc_endpoint,
                                         g_reply_endpoint,
                                         "block",
@@ -931,6 +1093,7 @@ static void wfs_volume_claim(int32_t claim) {
      * leave the operation it belonged to unable to complete. The claim is taken
      * at mount, where nothing is in flight. */
     if (g_volmgr_endpoint < 0) {
+        /* TODO(#139): synchronous, like wfs_lookup_block_server's lookup. */
         n = wasmos_svc_lookup_class(g_proc_endpoint,
                                     g_reply_endpoint,
                                     "volume",
@@ -1090,7 +1253,7 @@ static void wfs_dispatch(int32_t type, int32_t src, int32_t request_id, int32_t 
         wfs_do_open(src, request_id, a0, a1, a2);
         return;
     case FS_IPC_STAT_REQ:
-        wfs_do_stat(src, request_id, a0, a2);
+        wfs_do_stat(src, request_id, a0, a1, a2);
         return;
     case FS_IPC_READ_REQ:
         wfs_do_read(src, request_id, a0, a1, a2, a3);
@@ -1114,6 +1277,9 @@ static void wfs_dispatch(int32_t type, int32_t src, int32_t request_id, int32_t 
         return;
     case FS_IPC_RENAME_REQ:
         wfs_do_rename(src, request_id, a0, a1, a2);
+        return;
+    case FS_IPC_SYMLINK_REQ:
+        wfs_do_symlink(src, request_id, a0, a1, a2);
         return;
     case VOLUME_IPC_RESP:
         /* The volume manager acknowledging a claim this driver sent

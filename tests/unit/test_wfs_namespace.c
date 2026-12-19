@@ -1,5 +1,6 @@
 /* Host unit test for the WFS namespace operations (wfs_namespace.h, §10):
- * create, mkdir, unlink, rmdir and rename, against a volume mkfs_wfs built.
+ * create, mkdir, symlink, unlink, rmdir and rename, against a volume mkfs_wfs
+ * built.
  *
  * These are testable at all because the ops are plain sequences over
  * wfs_ops_run rather than coroutine state machines: the pump needs only the bound
@@ -25,6 +26,9 @@
 #include "wfs_alloc.h"
 #include "wfs_crc32c.h"
 #include "wfs_dirent.h"
+#include "wfs_endian.h"
+#include "wfs_fsck.h"
+#include "wfs_read.h"
 #include "wfs_super.h"
 #include "wfs_write.h"
 
@@ -972,6 +976,273 @@ static void test_unlinking_a_tree_mapped_file_frees_everything(void) {
     wfs_stub_teardown();
 }
 
+/* ---- symbolic links (§20) ------------------------------------------------- */
+
+/* Resolve without following a final link. Returns the object id, or 0. */
+static uint32_t resolve_nofollow(const char* path) {
+    wasmos_wasm_coroutine_t task;
+
+    if (wfs_path_init_from(&g_path, &g_vol, WFS_OBJECT_ROOT, path, (uint32_t)strlen(path)) !=
+        WASMOS_ERR_NONE) {
+        return 0u;
+    }
+    g_path.follow_final = 0u;
+    if (wfs_stub_run_task(&task, wfs_path_task, &g_path) != 0) {
+        return 0u;
+    }
+    return g_path.found ? g_path.object_id : 0u;
+}
+
+/* The link g_path resolved to, read back the way the driver reads a target for
+ * a redirect. Returns the bytes read. */
+static uint32_t read_link(uint8_t* out, uint32_t cap) {
+    wasmos_wasm_coroutine_t task;
+    wfs_read_ctx_t r;
+    uint32_t len = (uint32_t)g_path.object.out.size;
+
+    if (len > cap) {
+        return 0u;
+    }
+    memset(&r, 0, sizeof(r));
+    wfs_read_init(&r, &g_vol, &g_path.object.out, g_path.object.inline_data, 0u, out, len);
+    if (wfs_stub_run_task(&task, wfs_read_task, &r) != 0) {
+        return 0u;
+    }
+    return r.done;
+}
+
+static wasmos_error_code_t fsck_read(void* user, uint32_t block, void* out, uint32_t len) {
+    (void)user;
+    if ((uint64_t)block * wfs_stub_block_size + len >
+        (uint64_t)wfs_stub_blocks * wfs_stub_block_size) {
+        return WASMOS_ERR_FS_IO;
+    }
+    memcpy(out, wfs_stub_image + (size_t)block * wfs_stub_block_size, len);
+    return WASMOS_ERR_NONE;
+}
+
+/* fsck.wfs over the image, check only. Returns its object findings, or
+ * UINT32_MAX when it could not run. A run that found damage (FS_CORRUPT) still
+ * filled the report. */
+static uint32_t fsck_object_errors(wfs_fsck_report_t* rep) {
+    wfs_fsck_io_t io = {fsck_read, 0, 0};
+    wasmos_error_code_t rc;
+
+    memset(rep, 0, sizeof(*rep));
+    rc = wfs_fsck_run(&io, 0, 0, rep);
+    if (rc != WASMOS_ERR_NONE && rc != WASMOS_ERR_FS_CORRUPT) {
+        return UINT32_MAX;
+    }
+    return rep->object_errors;
+}
+
+/* A target of up to WFS_INLINE_DATA_MAX bytes lives in the record: no block. */
+static void test_a_short_target_is_stored_inline(void) {
+    uint8_t target[WFS_INLINE_DATA_MAX];
+    uint32_t free_blocks;
+    uint32_t id = 0u;
+
+    if (setup() != 0) {
+        wfs_stub_teardown();
+        return;
+    }
+    free_blocks = g_vol.super.free_blocks;
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/l", 2u, "hello.txt", 9u, OP_NS, &id),
+              WASMOS_ERR_NONE,
+              "the symlink is created");
+    expect_u32(resolve_nofollow("/l"), id, "the link itself resolves without following");
+    expect_u32(g_path.object.out.type, (uint32_t)WFS_TYPE_SYMLINK, "as a symbolic link");
+    expect_u32(g_path.object.out.mode, 0777u, "with no permissions of its own");
+    expect(g_path.object.out.flags & WFS_OBJ_INLINE_DATA, "its target inline");
+    expect_u32((uint32_t)g_path.object.out.size, 9u, "sized as the target");
+    expect_u32(read_link(target, sizeof(target)), 9u, "the target reads back");
+    expect(memcmp(target, "hello.txt", 9u) == 0, "verbatim");
+    expect_u32(g_vol.super.free_blocks, free_blocks, "and it took no block");
+    expect_consistent("after an inline symlink");
+
+    wfs_stub_teardown();
+}
+
+/* A longer target goes to extents, and unlinking the link frees them. */
+static void test_a_long_target_goes_to_extents(void) {
+    static char target[300];
+    static uint8_t back[300];
+    wfs_fsck_report_t rep;
+    uint32_t free_blocks;
+    uint32_t free_objects;
+    uint32_t id = 0u;
+    uint32_t i;
+
+    if (setup() != 0) {
+        wfs_stub_teardown();
+        return;
+    }
+    for (i = 0; i < sizeof(target); ++i) {
+        target[i] = (char)('a' + (i % 26u));
+    }
+    target[0] = '/';
+    free_blocks = g_vol.super.free_blocks;
+    free_objects = g_vol.super.free_objects;
+    expect_rc(wfs_ns_symlink(
+                  &g_vol, WFS_OBJECT_ROOT, "/docs/far", 9u, target, sizeof(target), OP_NS, &id),
+              WASMOS_ERR_NONE,
+              "a 300-byte target is accepted");
+    expect_u32(resolve_nofollow("/docs/far"), id, "the link resolves");
+    expect(!(g_path.object.out.flags & WFS_OBJ_INLINE_DATA), "past the inline limit");
+    expect_u32((uint32_t)g_path.object.out.size, (uint32_t)sizeof(target), "sized as the target");
+    expect_u32(read_link(back, sizeof(back)), (uint32_t)sizeof(back), "the target reads back");
+    expect(memcmp(back, target, sizeof(target)) == 0, "verbatim");
+    expect(g_vol.super.free_blocks < free_blocks, "it holds a block");
+    expect_u32(fsck_object_errors(&rep), 0u, "fsck accepts the extent-mapped link");
+    expect_u32(rep.bitmap_errors, 0u, "and its block is accounted for");
+
+    expect_rc(wfs_ns_unlink(&g_vol, WFS_OBJECT_ROOT, "/docs/far", 9u, OP_NS),
+              WASMOS_ERR_NONE,
+              "unlinking the link succeeds");
+    expect_u32(g_vol.super.free_blocks, free_blocks, "its block came back");
+    expect_u32(g_vol.super.free_objects, free_objects, "and so did its record");
+    expect_consistent("after a long symlink came and went");
+
+    wfs_stub_teardown();
+}
+
+/* A walk never follows a link: it stops there and says how much of the path
+ * the link consumed, which is what the driver's redirect carries. */
+static void test_a_walk_stops_at_a_link(void) {
+    uint32_t id = 0u;
+
+    if (setup() != 0) {
+        wfs_stub_teardown();
+        return;
+    }
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/d", 2u, "/docs", 5u, OP_NS, &id),
+              WASMOS_ERR_NONE,
+              "a link to a directory");
+    expect_u32(resolve("/d/README"), 0u, "a path through it does not resolve here");
+    expect(g_path.link, "the walk stopped at the link");
+    expect_u32(g_path.object_id, id, "and names it");
+    expect_u32(g_path.link_consumed, 2u, "having consumed \"/d\"");
+    expect_u32(resolve("/d"), 0u, "a final link is not the answer either");
+    expect(g_path.link, "it stops there too");
+    expect_u32(resolve_nofollow("/d"), id, "unless the final link is not followed");
+    expect(!g_path.link, "which finds it as an object");
+    expect_u32(resolve_nofollow("/d/README"), 0u, "a link before the end stops even then");
+    expect(g_path.link, "with the link reported");
+
+    wfs_stub_teardown();
+}
+
+/* An operation whose parent path crosses a link stops before changing anything
+ * and names the link, as the path it walked. */
+static void test_a_link_in_a_parent_is_reported(void) {
+    uint32_t id = 0u;
+    uint32_t free_objects;
+
+    if (setup() != 0) {
+        wfs_stub_teardown();
+        return;
+    }
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/docs/up", 8u, "/etc", 4u, OP_NS, &id),
+              WASMOS_ERR_NONE,
+              "a link inside a directory");
+    free_objects = g_vol.super.free_objects;
+
+    expect_rc(
+        wfs_ns_create(&g_vol, WFS_OBJECT_ROOT, "/docs/up/new", 12u, WFS_TYPE_FILE, 0644u, OP_NS, 0),
+        WASMOS_ERR_FS_IS_SYMLINK,
+        "a create under the link stops at it");
+    expect_u32(wfs_ns_link()->object_id, id, "naming the link");
+    expect_u32(wfs_ns_link()->consumed, 8u, "through \"/docs/up\"");
+    expect_u32(wfs_ns_link()->which, 0u, "in the only path");
+    expect_u32(g_vol.super.free_objects, free_objects, "having allocated nothing");
+
+    expect_rc(wfs_ns_rename(&g_vol, WFS_OBJECT_ROOT, "/hello.txt", 10u, "/docs/up/h", 10u, OP_NS),
+              WASMOS_ERR_FS_IS_SYMLINK,
+              "a rename INTO the link stops at it");
+    expect_u32(wfs_ns_link()->which, 1u, "in the destination");
+    expect(resolve("/hello.txt") != 0u, "and the source stays where it was");
+
+    expect_rc(wfs_ns_unlink(&g_vol, WFS_OBJECT_ROOT, "/docs/up/x", 10u, OP_NS),
+              WASMOS_ERR_FS_IS_SYMLINK,
+              "an unlink under the link stops at it");
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/docs/up/l", 10u, "t", 1u, OP_NS, 0),
+              WASMOS_ERR_FS_IS_SYMLINK,
+              "and so does a symlink");
+    expect_consistent("after operations refused at a link");
+
+    wfs_stub_teardown();
+}
+
+/* The final component is the link itself: removed, renamed, never replaced. */
+static void test_a_final_link_is_the_entry_itself(void) {
+    uint32_t id = 0u;
+
+    if (setup() != 0) {
+        wfs_stub_teardown();
+        return;
+    }
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/d", 2u, "/docs", 5u, OP_NS, &id),
+              WASMOS_ERR_NONE,
+              "a link to a directory");
+    expect_rc(wfs_ns_create(&g_vol, WFS_OBJECT_ROOT, "/d", 2u, WFS_TYPE_DIR, 0755u, OP_NS, 0),
+              WASMOS_ERR_FS_EXISTS,
+              "mkdir over the link is EXISTS");
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/d", 2u, "x", 1u, OP_NS, 0),
+              WASMOS_ERR_FS_EXISTS,
+              "and so is another link");
+    expect_rc(wfs_ns_rmdir(&g_vol, WFS_OBJECT_ROOT, "/d", 2u, OP_NS),
+              WASMOS_ERR_FS_NOT_DIR,
+              "rmdir of the link is NOT_DIR, though its target is a directory");
+    expect_rc(wfs_ns_rename(&g_vol, WFS_OBJECT_ROOT, "/d", 2u, "/e", 2u, OP_NS),
+              WASMOS_ERR_NONE,
+              "the link renames");
+    expect_u32(resolve_nofollow("/e"), id, "as the same object");
+    expect_u32(g_path.object.out.type, (uint32_t)WFS_TYPE_SYMLINK, "still a link");
+    expect_rc(wfs_ns_unlink(&g_vol, WFS_OBJECT_ROOT, "/e", 2u, OP_NS),
+              WASMOS_ERR_NONE,
+              "unlink removes the link");
+    expect_u32(resolve_nofollow("/e"), 0u, "which is gone");
+    expect(resolve("/docs/README") != 0u, "and its target is not");
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/z", 2u, "", 0u, OP_NS, 0),
+              WASMOS_ERR_FS_BAD_ARGS,
+              "an empty target is refused");
+    expect_consistent("after link removal");
+
+    wfs_stub_teardown();
+}
+
+/* fsck.wfs accepts what the driver writes, and names an empty target. */
+static void test_fsck_checks_links(void) {
+    wfs_fsck_report_t rep;
+    uint32_t per_block;
+    uint8_t* d;
+    uint32_t id = 0u;
+
+    if (setup() != 0) {
+        wfs_stub_teardown();
+        return;
+    }
+    expect_rc(wfs_ns_symlink(&g_vol, WFS_OBJECT_ROOT, "/l", 2u, "/somewhere", 10u, OP_NS, &id),
+              WASMOS_ERR_NONE,
+              "a link");
+    expect_u32(fsck_object_errors(&rep), 0u, "fsck accepts an inline link");
+    expect_u32(rep.dir_errors, 0u, "and the record naming it");
+
+    /* Damage: the target's length to zero, resealed so only the rule fires. */
+    per_block = wfs_objects_per_block(wfs_stub_block_size);
+    d = wfs_stub_image +
+        (size_t)(g_layout.object_table_start + id / per_block) * wfs_stub_block_size +
+        (size_t)(id % per_block) * WFS_OBJECT_SIZE;
+    wfs_wr64(d, (uint32_t)offsetof(struct wfs_object, size), 0u);
+    wfs_wr32(d,
+             (uint32_t)offsetof(struct wfs_object, checksum),
+             wfs_checksum_struct(
+                 k_uuid, id, d, WFS_OBJECT_SIZE, (uint32_t)offsetof(struct wfs_object, checksum)));
+    expect_u32(fsck_object_errors(&rep), 1u, "an empty target is one object finding");
+
+    wfs_stub_teardown();
+}
+
 static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_a_created_file_resolves),
     WASMOS_TEST_CASE(test_a_created_directory_has_dot_and_dotdot),
@@ -992,6 +1263,12 @@ static const wasmos_test_void_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_a_directory_grows_past_one_block),
     WASMOS_TEST_CASE(test_an_entry_in_a_grown_block_can_be_removed),
     WASMOS_TEST_CASE(test_unlinking_a_tree_mapped_file_frees_everything),
+    WASMOS_TEST_CASE(test_a_short_target_is_stored_inline),
+    WASMOS_TEST_CASE(test_a_long_target_goes_to_extents),
+    WASMOS_TEST_CASE(test_a_walk_stops_at_a_link),
+    WASMOS_TEST_CASE(test_a_link_in_a_parent_is_reported),
+    WASMOS_TEST_CASE(test_a_final_link_is_the_entry_itself),
+    WASMOS_TEST_CASE(test_fsck_checks_links),
 };
 
 int main(void) {

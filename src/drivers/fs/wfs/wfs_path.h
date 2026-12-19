@@ -25,6 +25,13 @@
  * that is "." or ".." resolves through the records the directory carries, so
  * ".." from the root stays at the root.
  *
+ * A symbolic link is never followed. One met in a non-final component, or in
+ * the final one while `ctx->follow_final` is set (the default), completes the
+ * walk with `ctx->link` set, `ctx->found` 0, the link's record in
+ * `ctx->object`, and `ctx->link_consumed` the bytes of `path` through its name:
+ * the caller answers with a redirect and fs-manager follows it. With
+ * `follow_final` cleared, a final link is found like any object.
+ *
  * Refuses a path that is not absolute (FS_NOT_ABSOLUTE), one longer than
  * WFS_PATH_MAX (FS_PATH_TOO_LONG), and a component under something that is not
  * a directory (FS_NOT_DIR).

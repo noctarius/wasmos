@@ -29,6 +29,7 @@
 
 #include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* Bounds on a --populate tree. Static, because the formatter takes the entry and
  * plan arrays from its caller and allocates nothing itself; raising these is a
@@ -136,8 +137,9 @@ static void print_uuid(const uint8_t u[WFS_UUID_LEN]) {
  * the formatter reads a file's blocks in ascending order and never revisits one,
  * so a single descriptor per entry is enough and the tree is walked once. */
 typedef struct {
-    char path[MAX_PATH];
+    char path[MAX_PATH]; /* the host file; for a link, its target */
     FILE* fh;
+    uint8_t is_link;
 } source_t;
 
 static wfs_mkfs_entry_t g_entries[MAX_ENTRIES];
@@ -153,6 +155,18 @@ static int source_read(void* ctx, uint64_t offset, void* dst, uint32_t len) {
     source_t* src = (source_t*)ctx;
     size_t got;
 
+    if (src->is_link) {
+        /* A link's content is its target, already read with readlink. */
+        size_t have = strlen(src->path);
+
+        got = offset < have ? have - (size_t)offset : 0u;
+        if (got > len) {
+            got = len;
+        }
+        memcpy(dst, src->path + offset, got);
+        memset((uint8_t*)dst + got, 0, (size_t)len - got);
+        return 0;
+    }
     if (!src->fh) {
         src->fh = fopen(src->path, "rb");
         if (!src->fh) {
@@ -176,10 +190,10 @@ static int source_read(void* ctx, uint64_t offset, void* dst, uint32_t len) {
  * requires: it assigns object ids in array order and sizes each directory from
  * the children that name it.
  *
- * Anything that is not a regular file or a directory is SKIPPED and counted. A
- * symlink is the notable one: the format has a place for it (section 20) but this
- * tool has no way yet to record a target, and silently following one would put a
- * second copy of a file in the image under a name that was meant to be a link.
+ * A symbolic link is recorded as one (section 20), its target verbatim, never
+ * followed: following it would put a second copy of a file in the image under a
+ * name that was meant to be a link. Anything that is not a regular file, a
+ * directory or a link is SKIPPED and counted.
  */
 static int walk(const char* dir, uint32_t parent) {
     DIR* d = opendir(dir);
@@ -220,8 +234,9 @@ static int walk(const char* dir, uint32_t parent) {
             closedir(d);
             return -1;
         }
-        if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) {
-            fprintf(stderr, "mkfs_wfs: skipping %s (not a regular file or directory)\n", path);
+        if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode)) {
+            fprintf(
+                stderr, "mkfs_wfs: skipping %s (not a regular file, directory or link)\n", path);
             g_skipped++;
             continue;
         }
@@ -240,10 +255,27 @@ static int walk(const char* dir, uint32_t parent) {
                 closedir(d);
                 return -1;
             }
+        } else if (S_ISLNK(st.st_mode)) {
+            ssize_t n = readlink(path, g_sources[idx].path, sizeof(g_sources[idx].path) - 1u);
+
+            if (n <= 0 || (size_t)n >= sizeof(g_sources[idx].path) - 1u) {
+                fprintf(stderr, "mkfs_wfs: cannot read link %s\n", path);
+                closedir(d);
+                return -1;
+            }
+            g_sources[idx].path[n] = '\0';
+            g_sources[idx].fh = NULL;
+            g_sources[idx].is_link = 1u;
+            g_entries[idx].is_link = 1u;
+            g_entries[idx].mode = 0777u;
+            g_entries[idx].size = (uint64_t)n;
+            g_entries[idx].read = source_read;
+            g_entries[idx].read_ctx = &g_sources[idx];
         } else {
             g_entries[idx].size = (uint64_t)st.st_size;
             memcpy(g_sources[idx].path, path, strlen(path) + 1u);
             g_sources[idx].fh = NULL;
+            g_sources[idx].is_link = 0u;
             g_entries[idx].read = source_read;
             g_entries[idx].read_ctx = &g_sources[idx];
         }

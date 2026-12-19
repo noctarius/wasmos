@@ -42,7 +42,10 @@ wasmos_error_code_t wfs_path_init_from(wfs_path_ctx_t* ctx, const wfs_volume_t* 
     ctx->object_id = (len > 0u && path[0] == '/') ? WFS_OBJECT_ROOT : start_object_id;
     ctx->err = WASMOS_ERR_NONE;
     ctx->child_started = 0u;
+    ctx->follow_final = 1u;
     ctx->found = 0u;
+    ctx->link = 0u;
+    ctx->link_consumed = 0u;
     return WASMOS_ERR_NONE;
 }
 
@@ -110,6 +113,21 @@ int32_t wfs_path_task(void* user, uintptr_t* out_value) {
             continue;
 
         case WFS_PATH_PC_LOOKUP:
+            if (ctx->object.out.type == WFS_TYPE_SYMLINK) {
+                /* Never followed here: its target may name another mount, or a
+                 * mount point inside this volume that only fs-manager sees.
+                 * The cursor stands just past the link's name. */
+                uint32_t consumed = ctx->cursor;
+
+                if (next_component(ctx, &start) != 0u || ctx->follow_final) {
+                    ctx->link = 1u;
+                    ctx->link_consumed = consumed;
+                    ctx->found = 0u;
+                    return WASMOS_WASM_TASK_COMPLETE;
+                }
+                ctx->found = 1u;
+                return WASMOS_WASM_TASK_COMPLETE;
+            }
             len = next_component(ctx, &start);
             if (len == 0u) {
                 /* The path is exhausted: the object just read is the answer. */

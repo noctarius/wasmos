@@ -26,6 +26,7 @@
 #include "arch/arch_context.h"
 #include "arch/arch_cpu.h"
 #include "cpu_local.h"
+#include "wasmos_status.h"
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
 extern int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root);
@@ -44,8 +45,9 @@ extern int warp_sync_linmem_for_pid(uint32_t pid, uint64_t user_root);
  */
 
 static process_t g_processes[PROCESS_MAX_COUNT];
-/* FIXME(process-list): migrate to kernel list storage after providing a
- * boot-safe list allocator path for early scheduler init/spawn. */
+/* FIXME(#183): fixed storage; a spawn past PROCESS_MAX_COUNT fails. It belongs
+ * on growable storage with stable element pointers, which needs a boot-safe
+ * allocation path for early scheduler init and spawn. */
 static uint32_t g_next_pid;
 static ksync_spinlock_t g_process_table_lock;
 /* Serialises the hand-off of an exiting thread between its own exit path, its
@@ -1519,7 +1521,8 @@ int process_spawn(const char* name, process_entry_t entry, void* arg, uint32_t* 
  * builds the address space, main thread, kernel stack and initial ring-0
  * context, then publishes NEW -> READY (and enqueues) or NEW -> BLOCKED
  * (parked, awaiting process_unpark_pid), per `enqueue_initial`.  Returns 0 with
- * *out_pid set, or -1.
+ * *out_pid set, -1 for a missing entry or out_pid, or the WASMOS_ERR_PROCESS_*
+ * code of the step that failed (abi/errors.yaml).
  *
  * The slot is claimed under the table lock but built without it: NEW is not a
  * schedulable state and no path other than this one moves a NEW slot, so the
@@ -1534,15 +1537,15 @@ int process_spawn(const char* name, process_entry_t entry, void* arg, uint32_t* 
  * slot for process_reap, which frees whatever the spawn had built -- the mm
  * context, the main thread, the stacks -- and publishes DEAD, where
  * process_find_slot can claim it again.  Both transitions must succeed: the slot
- * was never published, so nothing else can have moved it.  Returns -1, the
+ * was never published, so nothing else can have moved it.  Returns `code`, the
  * spawn's failure result. */
-static int process_spawn_abandon(process_t* slot) {
+static int process_spawn_abandon(process_t* slot, wasmos_error_code_t code) {
     if (!process_transit(slot, PROCESS_STATE_NEW, PROCESS_STATE_ZOMBIE) ||
         !process_transit(slot, PROCESS_STATE_ZOMBIE, PROCESS_STATE_REAPING)) {
         process_sched_invariant_fail("spawn abandon failed", slot->pid, (uint64_t)slot->state);
     }
     process_reap(slot);
-    return -1;
+    return code;
 }
 
 static int process_spawn_as_internal(uint32_t parent_pid, const char* name, process_entry_t entry,
@@ -1558,7 +1561,7 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     process_t* slot = process_find_slot();
     if (!slot) {
         ksync_spinlock_unlock(&g_process_table_lock);
-        return -1;
+        return WASMOS_ERR_PROCESS_TABLE_FULL;
     }
     /* Claim the free slot immediately (UNUSED/DEAD -> NEW) so no other CPU
      * grabs it.  Stays NEW — not schedulable — until fully initialised, then
@@ -1575,11 +1578,11 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     ksync_spinlock_unlock(&g_process_table_lock);
     mm_context_t* ctx = mm_context_create(pid);
     if (!ctx) {
-        return process_spawn_abandon(slot);
+        return process_spawn_abandon(slot, WASMOS_ERR_PROCESS_ADDRESS_SPACE);
     }
     slot->context_id = ctx->id;
     if (paging_clone_low_slot_in_root(ctx->root_table) != 0) {
-        return process_spawn_abandon(slot);
+        return process_spawn_abandon(slot, WASMOS_ERR_PROCESS_ADDRESS_SPACE);
     }
 
     slot->parent_pid = parent_pid;
@@ -1619,17 +1622,20 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     slot->entry = entry;
     slot->arg = arg;
     if (process_copy_name(slot, name ? name : "") != 0) {
-        return process_spawn_abandon(slot);
+        return process_spawn_abandon(slot, WASMOS_ERR_PROCESS_NAME_TOO_LONG);
     }
-    if (thread_spawn_in_owner(
-            pid, name ? name : "", initial_thread_state, initial_thread_reason, &slot->main_tid) !=
-        0) {
-        return process_spawn_abandon(slot);
+    int thread_rc = thread_spawn_in_owner(
+        pid, name ? name : "", initial_thread_state, initial_thread_reason, &slot->main_tid);
+    if (thread_rc != 0) {
+        return process_spawn_abandon(slot,
+                                     thread_rc == WASMOS_ERR_PROCESS_THREAD_TABLE_FULL
+                                         ? WASMOS_ERR_PROCESS_THREAD_TABLE_FULL
+                                         : WASMOS_ERR_PROCESS_MAIN_THREAD);
     }
 
     thread_t* main_thread = process_main_thread(slot);
     if (!main_thread) {
-        return process_spawn_abandon(slot);
+        return process_spawn_abandon(slot, WASMOS_ERR_PROCESS_MAIN_THREAD);
     }
     main_thread->time_slice_ticks = PROCESS_DEFAULT_SLICE_TICKS;
     main_thread->ticks_remaining = main_thread->time_slice_ticks;
@@ -1639,7 +1645,7 @@ static int process_spawn_as_internal(uint32_t parent_pid, const char* name, proc
     __atomic_store_n(&slot->live_thread_count, 1u, __ATOMIC_RELAXED);
     uint32_t stack_pages = (PROCESS_STACK_SIZE + PAGE_SIZE - 1u) / PAGE_SIZE;
     if (process_alloc_stack(slot, stack_pages) != 0) {
-        return process_spawn_abandon(slot);
+        return process_spawn_abandon(slot, WASMOS_ERR_PROCESS_KERNEL_STACK);
     }
     arch_context_init_kernel_entry(
         &slot->ctx,

@@ -54,6 +54,7 @@
  * spawn's notify endpoint, so the spawn reply precedes every event of the child
  * it names. Nothing here blocks: requests to the process manager are intents
  * answered on the loop, and deadlines are the loop's poll timeout. */
+#include <stddef.h>
 #include <stdint.h>
 #include "stdio.h"
 #include "string.h"
@@ -393,6 +394,46 @@ static int sv_act(sv_unit_t* u, sv_verdict_t verdict) {
 
 static void sv_spawn_next(void);
 
+/* Logs why the unit's spawn was refused: the cause chain the process manager
+ * wrote into the descriptor (wasmos_spawn_watch_desc_t.error_chain), or `code`
+ * alone when it wrote none. Each frame is its domain's name and local code
+ * ("proc_spawn#8 <- process#1"): a per-code name or description table would
+ * take the heap the unit table grows into (heap_pages in linker.metadata). */
+static void sv_log_spawn_cause(const sv_unit_t* u, int32_t code) {
+    wasmos_error_t err;
+    char chain[256];
+    char line[320];
+    wasmos_error_init(&err);
+    if (wasmos_xfer_buffer_read(g_spawn_bid,
+                                &err.flags,
+                                (int32_t)sizeof(err.flags),
+                                (int32_t)offsetof(wasmos_spawn_watch_desc_t, error_flags)) != 0 ||
+        wasmos_xfer_buffer_read(g_spawn_bid,
+                                err.chain,
+                                (int32_t)sizeof(err.chain),
+                                (int32_t)offsetof(wasmos_spawn_watch_desc_t, error_chain)) != 0 ||
+        err.chain[0].domain == 0) {
+        wasmos_error_set(&err, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), 0u);
+    }
+    size_t w = 0;
+    chain[0] = '\0';
+    for (int i = 0; i < WASMOS_ERR_CHAIN_DEPTH && err.chain[i].domain != 0 && w < sizeof(chain);
+         ++i) {
+        int n = snprintf(chain + w,
+                         sizeof(chain) - w,
+                         "%s%s#%u",
+                         i > 0 ? " <- " : "",
+                         wasmos_error_domain_name((wasmos_error_domain_t)err.chain[i].domain),
+                         (unsigned)err.chain[i].code);
+        if (n < 0) {
+            break;
+        }
+        w += (size_t)n;
+    }
+    (void)snprintf(line, sizeof(line), "[supervisor] %s spawn refused: %s\n", u->name, chain);
+    sv_log(line);
+}
+
 /* `user` is the unit's id. A unit is not released while its spawn is in
  * flight (sv_unit_retract defers to the reply), so the id finds it. Should it
  * not, a child the reply reports would run with no unit to watch, probe or
@@ -418,6 +459,7 @@ static void sv_on_spawn_reply(void* user, const wasmos_ipc_message_t* msg) {
         (void)sv_act(u, sv_unit_spawned(u, &g_timing, (uint32_t)msg->arg0, sv_now()));
     } else {
         int32_t code = msg->type == PROC_IPC_ERROR ? msg->arg1 : WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        sv_log_spawn_cause(u, code);
         (void)sv_act(u, sv_unit_spawn_failed(u, &g_timing, code, sv_now()));
     }
     sv_spawn_next();
@@ -1042,9 +1084,17 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     if (g_ep < 0) {
         sv_fatal("[supervisor] cannot create the service endpoint\n");
     }
+    /* The spawn descriptor's buffer is lent to the PM once, READ|WRITE, for
+     * every PROC_IPC_SPAWN_WATCHED this supervisor sends: the PM writes the
+     * reply fields and a refusal's cause chain back into it (doc 12, the client
+     * owns the buffer). */
     g_spawn_bid = wasmos_xfer_buffer_acquire((int32_t)SV_SPAWN_REGION);
     if (g_spawn_bid < 0) {
         sv_fatal("[supervisor] cannot acquire the spawn buffer\n");
+    }
+    if (wasmos_xfer_buffer_borrow(
+            g_proc_ep, g_spawn_bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE) < 0) {
+        sv_fatal("[supervisor] cannot lend the spawn buffer to the process manager\n");
     }
     sv_load_timing();
     g_fault_trap = sv_fault_is_trap();

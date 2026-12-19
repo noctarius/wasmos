@@ -94,8 +94,9 @@ const PROC_IPC_SUBSYSTEM_REGISTER_BROKER int32 = 0x210
 const PROC_IPC_EXEC_HANDLER_REGISTER int32 = 0x211
 // Spawn from a path and watch the child from its first instant. The
 // request is a wasmos_spawn_watch_desc_t in a transfer buffer the caller
-// owns: arg0=buffer_id arg1=offset arg2=size of the region the PM may
-// read and write. The descriptor names a notify endpoint the caller must
+// owns and lends the process manager READ|WRITE: arg0=buffer_id
+// arg1=offset arg2=size of the region the PM reads and writes
+// (WASMOS_ERR_PROC_SPAWN_BAD_DESC for a buffer not so lent). The descriptor names a notify endpoint the caller must
 // own; only the spawner may watch. A non-zero caps_len names a
 // wasmos_spawn_caps_v2_t in the same region; the child holds those
 // capabilities from its first instruction. One with any cap bit set
@@ -111,7 +112,12 @@ const PROC_IPC_EXEC_HANDLER_REGISTER int32 = 0x211
 // The reply is sent before the child first runs, so on that endpoint it
 // precedes every event of the child. The child is reaped as soon as it
 // exits; PROC_IPC_WAIT does not apply to it.
-// On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_*.
+// On failure: PROC_IPC_ERROR, arg1=WASMOS_ERR_PROC_SPAWN_*, with the
+// cause chain written into the descriptor's error_flags/error_chain:
+// chain[0] is arg1's code, and under SPAWN_FAILED the next frame is the
+// WASMOS_ERR_PROCESS_* step the kernel's process creation failed at. A
+// descriptor of another version, or in a region not lent READ|WRITE,
+// keeps the block the caller wrote.
 const PROC_IPC_SPAWN_WATCHED int32 = 0x213
 // A watched child latched READY (see PROC_STATUS_READY). Sent once, from
 // the PM's proc endpoint to the spawn's notify endpoint: arg0=child_pid,

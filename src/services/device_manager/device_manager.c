@@ -6,6 +6,7 @@
  * (pci-bus/acpi-bus -> storage bootstrap (ata/fs-fat) -> rule-matched drivers).
  * Exactly one spawn is in flight at a time. */
 #include "wasmos/args.h"
+#include <stddef.h>
 #include <stdint.h>
 #include "stdio.h"
 #include "string.h"
@@ -3174,12 +3175,40 @@ static void dm_watch_spawn_finish(int32_t ok) {
     rule_spawn_complete(ok);
 }
 
+/* Logs why a rule's spawn was refused: the cause chain the process manager
+ * wrote into the descriptor (wasmos_spawn_watch_desc_t.error_chain), or `code`
+ * alone when it wrote none or the buffer is gone. */
+static void dm_log_spawn_cause(int32_t code) {
+    wasmos_error_t err;
+    char chain[256];
+    wasmos_error_init(&err);
+    if (g_dm.watch_spawn_bid < 0 ||
+        wasmos_xfer_buffer_read(g_dm.watch_spawn_bid,
+                                &err.flags,
+                                (int32_t)sizeof(err.flags),
+                                (int32_t)offsetof(wasmos_spawn_watch_desc_t, error_flags)) != 0 ||
+        wasmos_xfer_buffer_read(g_dm.watch_spawn_bid,
+                                err.chain,
+                                (int32_t)sizeof(err.chain),
+                                (int32_t)offsetof(wasmos_spawn_watch_desc_t, error_chain)) != 0 ||
+        err.chain[0].domain == 0) {
+        wasmos_error_set(&err, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), 0u);
+    }
+    (void)wasmos_error_names_chain(&err, chain, sizeof(chain));
+    (void)printf("[device-manager] spawn refused path=%s: %s\n", g_dm.rule_spawn_path, chain);
+}
+
 /* The PM's answer to PROC_IPC_SPAWN_WATCHED. It has read the request and written
- * the reply fields before answering, so the buffer is released here, which also
+ * the reply fields -- or, on a refusal, the cause chain -- before answering, so
+ * the buffer is read for a refusal's cause and then released, which also
  * revokes its loan. Success names the child, which is still to latch READY; the
  * deadline for that starts now. */
 static void dm_on_watch_spawn_reply(void* user, const wasmos_ipc_message_t* msg) {
     (void)user;
+    const int refused = msg->type != PROC_IPC_RESP || msg->arg0 <= 0;
+    if (g_dm.watch_spawn_pending && refused) {
+        dm_log_spawn_cause(msg->arg1);
+    }
     if (g_dm.watch_spawn_bid >= 0) {
         (void)wasmos_xfer_buffer_release(g_dm.watch_spawn_bid);
         g_dm.watch_spawn_bid = -1;
@@ -3187,10 +3216,7 @@ static void dm_on_watch_spawn_reply(void* user, const wasmos_ipc_message_t* msg)
     if (!g_dm.watch_spawn_pending) {
         return;
     }
-    if (msg->type != PROC_IPC_RESP || msg->arg0 <= 0) {
-        (void)printf("[device-manager] spawn refused path=%s code=%d\n",
-                     g_dm.rule_spawn_path,
-                     (int)msg->arg1);
+    if (refused) {
         dm_watch_spawn_finish(0);
         return;
     }

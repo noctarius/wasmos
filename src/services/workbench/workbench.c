@@ -55,6 +55,7 @@
  * for its supervisor to start it again. The "rtc" service is optional and
  * followed by name: without it the clock is not drawn, and a restarted rtc is
  * picked up when it registers. */
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1021,8 +1022,32 @@ static void launch_end(launch_t* l, int32_t result) {
     launch_free(l);
 }
 
+/* Logs why `l`'s spawn was refused: the cause chain the process manager wrote
+ * into the descriptor (wasmos_spawn_watch_desc_t.error_chain), or `code` alone
+ * when it wrote none. Reads `l->buffer`, so it runs before the release. */
+static void launch_log_cause(const launch_t* l, int32_t code) {
+    wasmos_error_t err;
+    char chain[256];
+    wasmos_error_init(&err);
+    if (wasmos_xfer_buffer_read(l->buffer,
+                                &err.flags,
+                                (int32_t)sizeof(err.flags),
+                                (int32_t)offsetof(wasmos_spawn_watch_desc_t, error_flags)) != 0 ||
+        wasmos_xfer_buffer_read(l->buffer,
+                                err.chain,
+                                (int32_t)sizeof(err.chain),
+                                (int32_t)offsetof(wasmos_spawn_watch_desc_t, error_chain)) != 0 ||
+        err.chain[0].domain == 0) {
+        wasmos_error_set(&err, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), 0u);
+    }
+    (void)wasmos_error_names_chain(&err, chain, sizeof(chain));
+    printf("[workbench] launch %s refused: %s\n", l->name, chain);
+}
+
 static void on_launch_reply(void* user, const wasmos_ipc_message_t* msg) {
     launch_t* l = (launch_t*)user;
+    if (msg->type == PROC_IPC_ERROR && msg->arg1 < 0)
+        launch_log_cause(l, msg->arg1);
     (void)wasmos_xfer_buffer_release(l->buffer);
     if (g_launches_out > 0)
         g_launches_out--;
@@ -1066,6 +1091,14 @@ static int32_t launch_send(launch_t* l) {
     if (rc == 0 && l->args_len > 0)
         rc = wasmos_xfer_buffer_write(
             l->buffer, l->args, (int32_t)l->args_len, (int32_t)(SPAWN_PATH_OFF + path_len));
+    /* The PM writes the reply fields and a refusal's cause chain back into the
+     * descriptor, so it is lent READ|WRITE; the release cascades the grant. */
+    if (rc == 0) {
+        int32_t lent = wasmos_xfer_buffer_borrow(
+            g_proc_endpoint, l->buffer, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
+        if (lent < 0)
+            rc = lent;
+    }
     if (rc == 0)
         rc = wasmos_sys_intent_send(&g_svc_loop,
                                     g_proc_endpoint,

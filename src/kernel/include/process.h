@@ -10,14 +10,18 @@
 #include "wasmos_app.h"
 #include "../../../abi/generated/c/wasmos_constants.h" /* PROC_EXIT_REASON_* */
 
-/* Fixed g_processes[] slot count; a spawn past it fails.
+/* Fixed g_processes[] slot count; a spawn past it fails with
+ * WASMOS_ERR_PROCESS_TABLE_FULL, which a watched spawn's requester receives as
+ * the cause under proc_spawn.SPAWN_FAILED.
+ *
+ * FIXME(#183): a fixed ceiling a session has to fit under: a desktop session
+ * with a few apps open runs out of slots, and every spawn after that is refused.
+ * The table and the side tables sized from this constant belong on growable
+ * storage whose element pointers stay stable (#272).
  *
  * The tightest consumer is the RING3 BOOT TREE, which runs the ring3 probe
  * processes on top of a full desktop boot and needs 49 slots. Exhausting the
- * table costs `sysinit` the CLI, and the loss is reported only by
- * process_find_slot -- every layer above it turns the refused spawn into a bare
- * timeout with no reason. Keep headroom over what a boot needs rather than
- * trimming to it.
+ * table costs `sysinit` the CLI.
  *
  * A slot costs one process_t in BSS and nothing else: kernel stacks
  * (PROCESS_STACK_SIZE) are allocated per LIVE process by process_alloc_stack, so
@@ -338,13 +342,15 @@ int process_entry_ptr_in_image(uint64_t entry_ptr, uint64_t image_start, uint64_
 void process_init(void);
 void process_ap_init(void); /* per-AP scheduler state init; call before enabling AP timer */
 /*
- * Spawn family. All of these return 0 with *out_pid set, or -1 (no packed code:
- * these are kernel-internal, not a subsystem boundary). -1 covers a NULL entry
- * or out_pid, an exhausted table (PROCESS_MAX_COUNT), a failed mm-context or
- * kernel-stack allocation, and a name longer than PROCESS_NAME_MAX-1.
+ * Spawn family. All of these return 0 with *out_pid set, -1 for a NULL entry or
+ * out_pid, or the WASMOS_ERR_PROCESS_* code of the step that failed
+ * (abi/errors.yaml): TABLE_FULL (PROCESS_MAX_COUNT), ADDRESS_SPACE,
+ * NAME_TOO_LONG (PROCESS_NAME_MAX-1), THREAD_TABLE_FULL (THREAD_MAX_COUNT),
+ * MAIN_THREAD or KERNEL_STACK. The process manager carries that code as the
+ * cause under proc_spawn.SPAWN_FAILED.
  *
- * A failure after the slot has been claimed leaves that slot in
- * PROCESS_STATE_NEW -- unschedulable, and not reclaimed. Take the table lock
+ * A failure after the slot has been claimed reaps the half-built slot, which
+ * process_find_slot can then claim again. Take the table lock
  * internally; the caller must hold neither it nor any run-queue lock. None of
  * them block.
  *

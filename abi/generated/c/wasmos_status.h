@@ -68,6 +68,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_ARGS = 35, /* command-line text that cannot become an argument list (wasmos_args_from_text, wasmos/args.h; docs/architecture/09-process-and-ipc.md) */
     WASMOS_ERR_DOMAIN_WORKBENCH = 36, /* workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench) */
     WASMOS_ERR_DOMAIN_APPREG = 37, /* app registry failures (APPREG_IPC_*; docs/architecture/23-cli-and-user-space.md, App Registry) */
+    WASMOS_ERR_DOMAIN_PROCESS = 38, /* the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -87,7 +88,7 @@ enum {
     WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 5), /* args exceed the xfer buffer */
     WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 6), /* PM xfer buffer missing */
     WASMOS_ERR_PROC_SPAWN_FS_READ = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 7), /* reading the app blob from FS failed */
-    WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 8), /* process create/start failed. Deliberately does NOT name a cause: several distinct failures reach it (no free process slot, address-space setup, thread creation, capability application), and the kernel reports the one it hit -- table exhaustion prints \"[process] table full\". An earlier description offered \"e.g. no free slot\" and callers turned that example into a diagnosis */
+    WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 8), /* the kernel could not create the process; the next frame of the cause chain, where the reply has one, says why */
     WASMOS_ERR_PROC_SPAWN_BROKER_IPC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 9), /* broker plan IPC transport/reply failed */
     WASMOS_ERR_PROC_SPAWN_BROKER_PLAN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 10), /* broker replied with malformed/unsupported plan */
     WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 11), /* valid broker plan returned; PM launch step deferred */
@@ -102,6 +103,12 @@ enum {
     WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 20), /* the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created */
     WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 21), /* the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created */
     WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 22), /* the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created */
+    WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 23), /* the process manager has no app record for the child: none is idle and its app list could not grow (kernel memory exhausted); records return only when their process is reaped */
+    WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 24), /* no kernel memory for the process manager's copy of the package, which it keeps for the life of the process */
+    WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 25), /* the package's header or manifest does not parse, declares no app, service or driver kind, or names a ready policy or name that does not fit; no child was created */
+    WASMOS_ERR_PROC_SPAWN_NO_RUNTIME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 26), /* the package names a runtime this kernel does not provide; no child was created */
+    WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 27), /* the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down */
+    WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_SPAWN, 28), /* the reserved lifecycle messages could not be attached to the new child, which was killed before it ran */
     WASMOS_ERR_PROC_PM_BUSY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 1), /* PM already has an incompatible in-flight operation */
     WASMOS_ERR_PROC_PM_BAD_ENDPOINT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 2), /* source endpoint owner lookup failed */
     WASMOS_ERR_PROC_PM_NO_CALLER = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROC_PM, 3), /* source endpoint owner has no live process */
@@ -486,6 +493,12 @@ enum {
     WASMOS_ERR_APPREG_NOT_AUTHORIZED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 4), /* the sender lacks the apps.install capability, which installing and removing a package require */
     WASMOS_ERR_APPREG_ALTERED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 5), /* the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed */
     WASMOS_ERR_APPREG_NOT_INSTALLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_APPREG, 6), /* no package of that file name is in the install directory */
+    WASMOS_ERR_PROCESS_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 1), /* every slot of the process table is in use (PROCESS_MAX_COUNT) */
+    WASMOS_ERR_PROCESS_ADDRESS_SPACE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 2), /* the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table */
+    WASMOS_ERR_PROCESS_NAME_TOO_LONG = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 3), /* the process name does not fit PROCESS_NAME_MAX */
+    WASMOS_ERR_PROCESS_THREAD_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 4), /* every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created */
+    WASMOS_ERR_PROCESS_MAIN_THREAD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 5), /* the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published */
+    WASMOS_ERR_PROCESS_KERNEL_STACK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 6), /* no memory for the process's kernel stack (PROCESS_STACK_SIZE) */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -564,6 +577,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_ARGS: return "args";
     case WASMOS_ERR_DOMAIN_WORKBENCH: return "workbench";
     case WASMOS_ERR_DOMAIN_APPREG: return "appreg";
+    case WASMOS_ERR_DOMAIN_PROCESS: return "process";
     default: return "unknown";
     }
 }
@@ -594,6 +608,12 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL: return "proc_spawn.UNKNOWN_HOSTCALL";
     case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED: return "proc_spawn.TTY_NOT_OWNED";
     case WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE: return "proc_spawn.CAP_NOT_GRANTABLE";
+    case WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC: return "proc_spawn.APP_SLOT_ALLOC";
+    case WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE: return "proc_spawn.PACKAGE_STORAGE";
+    case WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE: return "proc_spawn.BAD_PACKAGE";
+    case WASMOS_ERR_PROC_SPAWN_NO_RUNTIME: return "proc_spawn.NO_RUNTIME";
+    case WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: return "proc_spawn.RUNTIME_SETUP";
+    case WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: return "proc_spawn.WATCH_ATTACH";
     case WASMOS_ERR_PROC_PM_BUSY: return "proc_pm.BUSY";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "proc_pm.BAD_ENDPOINT";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "proc_pm.NO_CALLER";
@@ -978,6 +998,12 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_APPREG_NOT_AUTHORIZED: return "appreg.NOT_AUTHORIZED";
     case WASMOS_ERR_APPREG_ALTERED: return "appreg.ALTERED";
     case WASMOS_ERR_APPREG_NOT_INSTALLED: return "appreg.NOT_INSTALLED";
+    case WASMOS_ERR_PROCESS_TABLE_FULL: return "process.TABLE_FULL";
+    case WASMOS_ERR_PROCESS_ADDRESS_SPACE: return "process.ADDRESS_SPACE";
+    case WASMOS_ERR_PROCESS_NAME_TOO_LONG: return "process.NAME_TOO_LONG";
+    case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "process.THREAD_TABLE_FULL";
+    case WASMOS_ERR_PROCESS_MAIN_THREAD: return "process.MAIN_THREAD";
+    case WASMOS_ERR_PROCESS_KERNEL_STACK: return "process.KERNEL_STACK";
     default: return "unknown";
     }
 }
@@ -993,7 +1019,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG: return "args exceed the xfer buffer";
     case WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF: return "PM xfer buffer missing";
     case WASMOS_ERR_PROC_SPAWN_FS_READ: return "reading the app blob from FS failed";
-    case WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED: return "process create/start failed. Deliberately does NOT name a cause: several distinct failures reach it (no free process slot, address-space setup, thread creation, capability application), and the kernel reports the one it hit -- table exhaustion prints \"[process] table full\". An earlier description offered \"e.g. no free slot\" and callers turned that example into a diagnosis";
+    case WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED: return "the kernel could not create the process; the next frame of the cause chain, where the reply has one, says why";
     case WASMOS_ERR_PROC_SPAWN_BROKER_IPC: return "broker plan IPC transport/reply failed";
     case WASMOS_ERR_PROC_SPAWN_BROKER_PLAN: return "broker replied with malformed/unsupported plan";
     case WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED: return "valid broker plan returned; PM launch step deferred";
@@ -1008,6 +1034,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL: return "the package imports a function the runtime that would run it does not provide (an unknown module, or a name the module lacks); the kernel logs the import by name, and no child was created";
     case WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED: return "the spawn pins its child to a vt slot past the fixed ones that is not a pseudo slot the requester owns (another master's, or one the vt has not opened); no child was created";
     case WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE: return "the package declares a capability it cannot be given at this request: the requester holds neither it nor spawn.grant, or the package's trust does not allow it, or the name is no capability; the kernel logs which, and no child was created";
+    case WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC: return "the process manager has no app record for the child: none is idle and its app list could not grow (kernel memory exhausted); records return only when their process is reaped";
+    case WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE: return "no kernel memory for the process manager's copy of the package, which it keeps for the life of the process";
+    case WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE: return "the package's header or manifest does not parse, declares no app, service or driver kind, or names a ready policy or name that does not fit; no child was created";
+    case WASMOS_ERR_PROC_SPAWN_NO_RUNTIME: return "the package names a runtime this kernel does not provide; no child was created";
+    case WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP: return "the child's runtime lock or runtime tag could not be recorded on the new process, which was torn down";
+    case WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH: return "the reserved lifecycle messages could not be attached to the new child, which was killed before it ran";
     case WASMOS_ERR_PROC_PM_BUSY: return "PM already has an incompatible in-flight operation";
     case WASMOS_ERR_PROC_PM_BAD_ENDPOINT: return "source endpoint owner lookup failed";
     case WASMOS_ERR_PROC_PM_NO_CALLER: return "source endpoint owner has no live process";
@@ -1392,6 +1424,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_APPREG_NOT_AUTHORIZED: return "the sender lacks the apps.install capability, which installing and removing a package require";
     case WASMOS_ERR_APPREG_ALTERED: return "the package is signed but no trusted key verifies it and its digest is not allowed; the process manager would refuse to start it, so it is not installed";
     case WASMOS_ERR_APPREG_NOT_INSTALLED: return "no package of that file name is in the install directory";
+    case WASMOS_ERR_PROCESS_TABLE_FULL: return "every slot of the process table is in use (PROCESS_MAX_COUNT)";
+    case WASMOS_ERR_PROCESS_ADDRESS_SPACE: return "the process's address space could not be built: no memory for its mm context or for the kernel's low mapping in its root table";
+    case WASMOS_ERR_PROCESS_NAME_TOO_LONG: return "the process name does not fit PROCESS_NAME_MAX";
+    case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "every slot of the thread table is in use (THREAD_MAX_COUNT), so the main thread could not be created";
+    case WASMOS_ERR_PROCESS_MAIN_THREAD: return "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published";
+    case WASMOS_ERR_PROCESS_KERNEL_STACK: return "no memory for the process's kernel stack (PROCESS_STACK_SIZE)";
     default: return "unknown error";
     }
 }
@@ -1516,6 +1554,38 @@ static inline size_t wasmos_strerror_chain(const wasmos_error_t *e, char *buf, s
         const char *ok = "success";
         while (*ok && w + 1 < n) {
             buf[w++] = *ok++;
+        }
+    }
+    buf[w] = '\0';
+    return w;
+}
+
+/* The chain as "domain.CODE <- domain.CODE ...", or "none" when empty,
+ * truncated to fit `buf`. Names, not the descriptions wasmos_strerror_chain
+ * renders: the description table is larger than a small module's data budget
+ * allows. */
+static inline size_t wasmos_error_names_chain(const wasmos_error_t *e, char *buf, size_t n) {
+    size_t w = 0;
+    if (n == 0) {
+        return 0;
+    }
+    for (int i = 0; i < WASMOS_ERR_CHAIN_DEPTH; ++i) {
+        if (e->chain[i].domain == 0) {
+            break;
+        }
+        const char *part = i > 0 ? " <- " : "";
+        while (*part && w + 1 < n) {
+            buf[w++] = *part++;
+        }
+        part = wasmos_error_code_name(WASMOS_ERR_MAKE(e->chain[i].domain, e->chain[i].code));
+        while (*part && w + 1 < n) {
+            buf[w++] = *part++;
+        }
+    }
+    if (w == 0) {
+        const char *none = "none";
+        while (*none && w + 1 < n) {
+            buf[w++] = *none++;
         }
     }
     buf[w] = '\0';

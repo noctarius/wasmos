@@ -194,6 +194,9 @@ typedef struct {
     pm_spawn_caps_t caps;
     ipc_owed_t* on_ready;
     ipc_owed_t* on_exit;
+    /* SPAWN_WATCHED: the cause chain of a failed start, written into the
+     * caller's descriptor with the failure reply; empty until a start fails. */
+    wasmos_error_t watch_error;
     /* META_FILE: the validated request. */
     wasmos_module_meta_file_desc_t meta;
     /* APP_VERIFY: the validated request. */
@@ -442,6 +445,20 @@ int pm_handle_spawn(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_spawn_caps_v2(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_spawn_path(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_spawn_watched(uint32_t pm_context_id, const ipc_message_t* msg);
+
+/* The packed code a refused spawn answers its requester with, whichever path
+ * spawned it: a proc_spawn code from pm_spawn_from_buffer or pm_spawn_module
+ * (UNTRUSTED, BAD_PACKAGE, APP_SLOT_ALLOC, ...) as it is, else `otherwise`, the
+ * path's own code for the kernel's process creation failing
+ * (process_manager_errors.c). */
+int32_t pm_spawn_refusal(int rc, int32_t otherwise);
+/* The cause chain of a failed spawn step, into `err`: a proc_spawn code stands
+ * alone; a process-domain code from the kernel's process creation is the cause
+ * under `head` -- the process manager is the seam over the process table, and
+ * wraps (doc 34, Propagation policy). The process manager's frames carry
+ * `origin`, its pid; the kernel's carries 0. Returns the head, the code a
+ * one-word reply carries. */
+int32_t pm_spawn_error(wasmos_error_t* err, int rc, int32_t head, uint32_t origin);
 int pm_handle_spawn_sync(uint32_t pm_context_id, const ipc_message_t* msg);
 int pm_handle_spawn_path_sync(uint32_t pm_context_id, const ipc_message_t* msg);
 /* PROC_IPC_NOTIFY_READY: latch the sender's ready flag, complete a pending

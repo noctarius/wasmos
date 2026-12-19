@@ -5,7 +5,10 @@
 #include "cpu_local.h"
 #include "sched.h"
 #include "sync/spinlock.h"
+#include "wasmos_status.h"
 
+/* FIXME(#183): fixed storage; a thread past THREAD_MAX_COUNT is refused
+ * (WASMOS_ERR_PROCESS_THREAD_TABLE_FULL). */
 static thread_t g_threads[THREAD_MAX_COUNT];
 static uint32_t g_next_tid;
 static ksync_spinlock_t g_thread_table_lock;
@@ -248,7 +251,7 @@ int thread_spawn_in_owner(uint32_t owner_pid, const char* name, thread_state_t i
     thread_t* slot = thread_find_slot();
     if (!slot) {
         ksync_spinlock_unlock(&g_thread_table_lock);
-        return -1;
+        return WASMOS_ERR_PROCESS_THREAD_TABLE_FULL;
     }
     slot->tid = g_next_tid++;
     slot->owner_pid = owner_pid;

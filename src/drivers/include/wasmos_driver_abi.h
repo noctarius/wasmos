@@ -710,11 +710,20 @@ typedef struct {
 } wasmos_spawn_watch_dep_t;
 
 /* Request and reply record of PROC_IPC_SPAWN_WATCHED, at the start of the
- * region the caller names in a transfer buffer it owns. The caller fills the
- * request fields; the PM fills the reply fields on success and leaves them
- * untouched on failure. path and args are byte strings in the same region at
- * the given offsets from the descriptor, not NUL-terminated; args_len 0 means
- * no arguments.
+ * region the caller names in a transfer buffer it owns and lends READ|WRITE.
+ * The caller fills the request fields; the PM fills the reply fields on
+ * success, with an empty cause chain, and only the cause chain on failure.
+ *
+ * error_flags/error_chain are the {flags, chain} block of the error object
+ * (wasmos_error_t without its transport, which the receive supplies; doc 34,
+ * Result representation). On PROC_IPC_ERROR, chain[0] is arg1's code and the
+ * frames after it are what caused it -- proc_spawn.SPAWN_FAILED over the
+ * process-domain step the kernel's process creation failed at. A descriptor of
+ * another version, or in a region not lent to the PM READ|WRITE, keeps the
+ * block as the caller wrote it, so a caller zeroes
+ * it and reads an empty chain as "arg1 is all there is". path and args are byte strings in the same
+ * region at the given offsets from the descriptor, not NUL-terminated; args_len 0 means no
+ * arguments.
  *
  * notify_endpoint must be an endpoint the caller owns. CHILD_READY and
  * CHILD_EXITED for this child go there, and nowhere else.
@@ -751,11 +760,14 @@ typedef struct {
     uint32_t app_flags;
     uint32_t dep_count;
     wasmos_spawn_watch_dep_t deps[SPAWN_WATCH_DEPS_MAX];
+    /* cause chain */
+    uint32_t error_flags; /* WASMOS_ERR_FLAG_* */
+    wasmos_frame_t error_chain[WASMOS_ERR_CHAIN_DEPTH];
 } wasmos_spawn_watch_desc_t;
 _Static_assert(sizeof(wasmos_spawn_watch_dep_t) == 4u + SPAWN_WATCH_DEP_NAME_MAX,
                "wasmos_spawn_watch_dep_t is part of the PROC_IPC_SPAWN_WATCHED ABI");
 _Static_assert(sizeof(wasmos_spawn_watch_desc_t) ==
-                   56u + SPAWN_WATCH_DEPS_MAX * sizeof(wasmos_spawn_watch_dep_t),
+                   56u + SPAWN_WATCH_DEPS_MAX * sizeof(wasmos_spawn_watch_dep_t) + 36u,
                "wasmos_spawn_watch_desc_t is part of the PROC_IPC_SPAWN_WATCHED ABI");
 
 /* FSMGR_IPC_MOUNT_WAIT_REQ request record (abi/opcodes.yaml), in a transfer

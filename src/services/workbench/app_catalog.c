@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "wasmos/wap_meta.h"
+#include "wasmos_driver_abi.h"
 
 static char* dup_n(const char* s, uint32_t len) {
     char* out = (char*)malloc((size_t)len + 1u);
@@ -253,6 +254,58 @@ int32_t app_catalog_add_package(app_catalog_t* catalog, const char* path, const 
             doc_free(&catalog->docs[--catalog->doc_count]);
     }
     return rc;
+}
+
+int32_t app_catalog_add_record(app_catalog_t* catalog, const uint8_t* data, uint32_t avail,
+                               uint32_t* used) {
+    wasmos_appreg_entry_t h;
+    if (avail < sizeof(h))
+        return WASMOS_INVAL;
+    memcpy(&h, data, sizeof(h));
+    const uint64_t content =
+        (uint64_t)h.name_len + h.category_len + h.path_len + h.args_len + h.icon_len;
+    if (h.bytes < sizeof(h) + content || h.bytes > avail || h.name_len == 0 || h.path_len == 0)
+        return WASMOS_INVAL;
+    const int32_t rc = catalog_grow(catalog);
+    if (rc != WASMOS_ERR_NONE)
+        return rc;
+    const char* s = (const char*)data + sizeof(h);
+    app_entry_t* e = &catalog->items[catalog->count];
+    memset(e, 0, sizeof(*e));
+    e->name = dup_n(s, h.name_len);
+    s += h.name_len;
+    e->category = dup_n(s, h.category_len);
+    s += h.category_len;
+    e->path = dup_n(s, h.path_len);
+    s += h.path_len;
+    e->args = (char*)malloc((size_t)h.args_len + 1u);
+    if (e->args) {
+        memcpy(e->args, s, h.args_len);
+        e->args[h.args_len] = '\0';
+        e->args_len = h.args_len;
+    }
+    s += h.args_len;
+    if (h.icon_len) {
+        e->icon = (uint8_t*)malloc(h.icon_len);
+        if (e->icon) {
+            memcpy(e->icon, s, h.icon_len);
+            e->icon_size = h.icon_len;
+            e->icon_format = h.icon_format;
+        }
+    }
+    if (!e->name || !e->category || !e->path || !e->args || (h.icon_len && !e->icon)) {
+        entry_free(e);
+        return WASMOS_NOMEM;
+    }
+    e->cap_mask = h.cap_mask;
+    e->caps_known = 1;
+    e->trust = h.trust;
+    e->trust_flags = h.flags;
+    memcpy(e->key_id, h.key_id, sizeof(e->key_id));
+    e->trust_known = 1;
+    catalog->count++;
+    *used = h.bytes;
+    return WASMOS_ERR_NONE;
 }
 
 static int entry_cmp(const void* a, const void* b) {

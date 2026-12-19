@@ -534,6 +534,18 @@ def _registry_fixtures(b):
         sign=False,
     )
     install(b, "apps/reg_unsigned.wap", unsigned)
+    # Unsigned and declaring svc.control: the workbench asks before starting it
+    # for another process, and says it is unverified
+    # (tests/test_workbench_launch_confirm.py).
+    privileged = pack(
+        b,
+        "reg_privileged",
+        probe_wasm,
+        b.src("launch_probe/registry_privileged.metadata"),
+        aot=False,
+        sign=False,
+    )
+    install(b, "apps/reg_privileged.wap", privileged)
     signed = pack(
         b,
         "reg_signed",

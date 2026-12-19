@@ -6,7 +6,8 @@
  * icon asset copied out. These cases build asset tables the way the packer
  * does (wasmos_wap_format.h records around a deterministic CBOR manifest) and
  * check the entries, the fallbacks, the refusals, the order and the lookup;
- * and the document records (`documents`) and the openers of a file name. */
+ * and the document records (`documents`) and the openers of a file name; and
+ * the app registry's LIST records (wasmos_appreg_entry_t) taken as entries. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,7 @@
 
 #include "app_catalog.h"
 #include "wasmos/wap_meta.h"
+#include "wasmos_driver_abi.h"
 
 static int g_failures;
 static int g_checks;
@@ -364,6 +366,99 @@ static void test_malformed_documents_are_left_out(void) {
     app_catalog_clear(&c);
 }
 
+/* ---- registry records ------------------------------------------------------- */
+
+/* One LIST record into `out` the way the registry writes it: the header, the
+ * strings and the icon, padded to 4 bytes. Returns its size. */
+static uint32_t record(uint8_t* out, const char* name, const char* category, const char* path,
+                       const char* args, uint32_t args_len, const void* icon, uint32_t icon_len,
+                       uint8_t trust, uint8_t flags) {
+    wasmos_appreg_entry_t h;
+    memset(&h, 0, sizeof(h));
+    h.trust = trust;
+    h.flags = flags;
+    h.icon_format = icon_len ? 2 : 0;
+    h.cap_mask = 0x5;
+    h.key_id[0] = 0xab;
+    h.name_len = (uint16_t)strlen(name);
+    h.category_len = (uint16_t)strlen(category);
+    h.path_len = (uint16_t)strlen(path);
+    h.args_len = (uint16_t)args_len;
+    h.icon_len = icon_len;
+    uint32_t at = sizeof(h);
+    memcpy(out + at, name, h.name_len);
+    at += h.name_len;
+    memcpy(out + at, category, h.category_len);
+    at += h.category_len;
+    memcpy(out + at, path, h.path_len);
+    at += h.path_len;
+    memcpy(out + at, args, args_len);
+    at += args_len;
+    memcpy(out + at, icon, icon_len);
+    at += icon_len;
+    while (at & 3u)
+        out[at++] = 0;
+    h.bytes = at;
+    memcpy(out, &h, sizeof(h));
+    return at;
+}
+
+static void test_registry_records_are_entries(void) {
+    app_catalog_t c = {0};
+    uint8_t buf[512];
+    static const uint8_t icon[5] = {1, 2, 3, 4, 5};
+    uint32_t n = record(
+        buf, "Notes", "Office", "/user/apps/notes.wap", "a\0b", 4, icon, 5, 0 /* UNSIGNED */, 0);
+    n += record(buf + n, "Clock", "", "/boot/apps/clock.wap", "", 0, NULL, 0, 1 /* SYSTEM */, 0);
+    uint32_t used = 0;
+    expect(app_catalog_add_record(&c, buf, n, &used) == WASMOS_ERR_NONE,
+           "the first record is read");
+    const uint32_t first = used;
+    expect(first > 0 && (first & 3u) == 0, "it says how many bytes it took");
+    expect(app_catalog_add_record(&c, buf + first, n - first, &used) == WASMOS_ERR_NONE &&
+               first + used == n,
+           "the second follows it");
+    const app_entry_t* e = app_catalog_find(&c, "Notes");
+    expect(e && strcmp(e->category, "Office") == 0 && strcmp(e->path, "/user/apps/notes.wap") == 0,
+           "the strings are copied");
+    expect(e && e->args_len == 4 && memcmp(e->args, "a\0b", 4) == 0, "the argument list is kept");
+    expect(e && e->icon_size == 5 && e->icon_format == 2 && memcmp(e->icon, icon, 5) == 0,
+           "the icon is copied");
+    expect(e && e->trust_known && e->trust == 0 && e->caps_known && e->cap_mask == 0x5 &&
+               e->key_id[0] == 0xab,
+           "the trust, key and capabilities are known");
+    e = app_catalog_find(&c, "Clock");
+    expect(e && e->trust == 1 && e->icon_size == 0 && e->args_len == 0, "a record without extras");
+    app_catalog_clear(&c);
+}
+
+static void test_malformed_records_are_refused(void) {
+    app_catalog_t c = {0};
+    uint8_t buf[256];
+    uint32_t used = 0;
+    const uint32_t n = record(buf, "Notes", "", "/a.wap", "", 0, NULL, 0, 0, 0);
+    expect(app_catalog_add_record(&c, buf, sizeof(wasmos_appreg_entry_t) - 1u, &used) ==
+               WASMOS_INVAL,
+           "a header cut short");
+    expect(app_catalog_add_record(&c, buf, n - 4u, &used) == WASMOS_INVAL,
+           "a record past what was written");
+    wasmos_appreg_entry_t h;
+    memcpy(&h, buf, sizeof(h));
+    h.bytes = (uint32_t)sizeof(h) + 2u;
+    memcpy(buf, &h, sizeof(h));
+    expect(app_catalog_add_record(&c, buf, n, &used) == WASMOS_INVAL,
+           "strings longer than the record");
+    record(buf, "Notes", "", "/a.wap", "", 0, NULL, 0, 0, 0);
+    memcpy(&h, buf, sizeof(h));
+    h.icon_len = 0xfffffff0u;
+    memcpy(buf, &h, sizeof(h));
+    expect(app_catalog_add_record(&c, buf, n, &used) == WASMOS_INVAL, "an icon length that wraps");
+    const uint32_t m = record(buf, "", "", "/a.wap", "", 0, NULL, 0, 0, 0);
+    expect(app_catalog_add_record(&c, buf, m, &used) == WASMOS_INVAL, "no name");
+    expect(c.count == 0, "nothing was added");
+    app_catalog_clear(&c);
+}
+
 int main(void) {
     static const wasmos_test_void_case_t cases[] = {
         {"each launcher is an entry", test_each_launcher_is_an_entry},
@@ -375,6 +470,8 @@ int main(void) {
         {"openers order", test_openers_order},
         {"names without an extension", test_names_without_an_extension},
         {"malformed documents are left out", test_malformed_documents_are_left_out},
+        {"registry records are entries", test_registry_records_are_entries},
+        {"malformed records are refused", test_malformed_records_are_refused},
     };
     const uint64_t seed = wasmos_test_run_all_void(cases, (int)(sizeof(cases) / sizeof(cases[0])));
     printf("test_workbench_catalog: %d checks, %d failures\n", g_checks, g_failures);

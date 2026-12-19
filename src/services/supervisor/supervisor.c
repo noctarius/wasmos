@@ -396,7 +396,9 @@ static void sv_spawn_next(void);
 
 /* Logs why the unit's spawn was refused: the cause chain the process manager
  * wrote into the descriptor (wasmos_spawn_watch_desc_t.error_chain), or `code`
- * alone when it wrote none. */
+ * alone when it wrote none. Each frame is its domain's name and local code
+ * ("proc_spawn#8 <- process#1"): a per-code name or description table would
+ * take the heap the unit table grows into (heap_pages in linker.metadata). */
 static void sv_log_spawn_cause(const sv_unit_t* u, int32_t code) {
     wasmos_error_t err;
     char chain[256];
@@ -413,7 +415,21 @@ static void sv_log_spawn_cause(const sv_unit_t* u, int32_t code) {
         err.chain[0].domain == 0) {
         wasmos_error_set(&err, WASMOS_ERR_DOMAIN_OF(code), WASMOS_ERR_CODE_OF(code), 0u);
     }
-    (void)wasmos_error_names_chain(&err, chain, sizeof(chain));
+    size_t w = 0;
+    chain[0] = '\0';
+    for (int i = 0; i < WASMOS_ERR_CHAIN_DEPTH && err.chain[i].domain != 0 && w < sizeof(chain);
+         ++i) {
+        int n = snprintf(chain + w,
+                         sizeof(chain) - w,
+                         "%s%s#%u",
+                         i > 0 ? " <- " : "",
+                         wasmos_error_domain_name((wasmos_error_domain_t)err.chain[i].domain),
+                         (unsigned)err.chain[i].code);
+        if (n < 0) {
+            break;
+        }
+        w += (size_t)n;
+    }
     (void)snprintf(line, sizeof(line), "[supervisor] %s spawn refused: %s\n", u->name, chain);
     sv_log(line);
 }

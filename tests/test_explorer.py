@@ -334,6 +334,16 @@ class ExplorerTrustTest(unittest.TestCase):
             )
             match = pattern.search(bytes(self.session.buf[start:]))
             rows[name] = int(match.group(2))
+        # -v prints the status line once a frame showing it is presented,
+        # which can come after the row lines; the window stays open past this
+        # case, so a status line still due would land inside the next case's
+        # command echo (#657).
+        self.assertTrue(
+            self.session.expect_from(
+                start, b"explorer: /tmp/linkview: 3 items", timeout_s=60
+            ),
+            f"the status line never came\n--- tail ---\n{self.session.tail()}\n",
+        )
         self.assertLess(
             rows[b"alink"],
             rows[b"zfolder"],

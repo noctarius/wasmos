@@ -331,10 +331,11 @@ So every request `fs_manager` sends a backend is a RECORD
   endpoint each turn. The owner endpoint carries the renders of `/sys/mounts`
   ([sysfs](40-sysfs.md), "Never Blocking"): a read of it is a request
   `fs_manager` routes to sysfs and holds as a record, and sysfs asks
-  `fs_manager` for the value, which this loop answers while the record waits. An answer is matched to its record by id
-  and completes it: the client is answered, an OPEN's backend fd becomes a client
-  fd, a CLOSE releases one. Every request is answered with one message, so a
-  record ends with its first answer.
+  `fs_manager` for the value, which this loop answers while the record waits.
+  An answer is matched to its record by id and completes it: the client is
+  answered, an OPEN's backend fd becomes a client fd, a CLOSE releases one.
+  Every request is answered with one message, so a record ends with its first
+  answer.
 - A request of several steps is one record that advances on each answer:
   `READ_PATH` is an open, a read and a close, and the record carries the backend
   fd and the outcome between them. Each step gets a fresh id, so a late answer

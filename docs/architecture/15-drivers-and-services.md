@@ -698,7 +698,7 @@ then does not claim that a unit missing from it does not exist.
 
 **`/sys/units`.** The unit table is also a sysfs subtree
 ([sysfs](40-sysfs.md)): one directory per held unit, named by the unit name with
-`/` written `%2F`, holding `state`, `restart`, `pid` and `exit` (the reason and
+`/` written `%2F` and `%` written `%25`, holding `state`, `restart`, `pid` and `exit` (the reason and
 status of the last end, `none` before one), each rendered from the unit when it
 is read. A unit is registered when it is admitted and unregistered when it is
 released; its id, never reused, is in the node's token, so a render for a

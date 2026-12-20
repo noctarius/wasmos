@@ -281,7 +281,8 @@ class SysfsTest(unittest.TestCase):
         """/sys/mounts and /sys/units, registered again for the sysfs test_8
         restarted: sysfs's own mount and unit agree on its pid, and the unit
         reads the kill test_8 ended its first instance with. A mount and its
-        unit appear when mounted and go when unmounted."""
+        unit appear when mounted and go when unmounted, and a mount made again at
+        the same path gets a new number."""
         self._until(
             "mounts and units under /sys",
             lambda: {b"mounts", b"units"} <= set(self._names("/sys")),
@@ -330,6 +331,19 @@ class SysfsTest(unittest.TestCase):
             f"{MNT_UNIT_DIR} gone from /sys/units",
             lambda: MNT_UNIT_DIR.encode() not in self._names("/sys/units"),
         )
+
+        # The same path mounted again is a new mount with a new number: a
+        # number is never given twice, so a token of the old mount names
+        # nothing.
+        out = self._run(f"mount -t tmpfs {MNT}", timeout_s=40)
+        self.assertIn(b"mount: mounted", out, out)
+        self._until(
+            f"{MNT} under /sys/mounts again", lambda: MNT.encode() in self._mounts()
+        )
+        again = self._mounts()[MNT.encode()]
+        self.assertNotEqual(again, number, "a mount number was given twice")
+        out = self._run(f"umount {MNT}", timeout_s=40)
+        self.assertIn(f"umount: {MNT} unmounted".encode(), out, out)
 
 
 if __name__ == "__main__":

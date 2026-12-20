@@ -37,6 +37,7 @@
 #include "src/core/common/NativeSymbol.hpp"
 #include "src/core/common/Span.hpp"
 #include "src/core/common/basedataoffsets.hpp"
+#include "src/core/runtime/TrapException.hpp"
 
 extern "C" {
 #include "dylink.h"
@@ -237,7 +238,29 @@ struct Member {
     std::vector<std::string> names; /* the symbols below borrow these */
     std::vector<vb::GlobalSymbol> globals;
     std::vector<vb::NativeSymbol> functions;
+    uint32_t basedata = 0; /* job memory starts this far below linear memory */
 };
+
+/* A GOT.func entry's table slot: member `member`'s export `name`. */
+struct GotSlot {
+    uint32_t member = 0;
+    uint32_t index = 0;
+    std::string name;
+    uint32_t slot = 0;
+};
+
+std::vector<GotSlot> g_got;
+
+/* The slot of member/index's GOT.func entry, assigned from `base` on first use. */
+uint32_t got_slot(uint32_t member, uint32_t index, const std::string& name, uint32_t base) {
+    for (const GotSlot& g : g_got) {
+        if (g.member == member && g.index == index) {
+            return g.slot;
+        }
+    }
+    g_got.push_back({member, index, name, base + static_cast<uint32_t>(g_got.size())});
+    return g_got.back().slot;
+}
 
 bool imports_global(const dylink_module_t& m, const char* module, const char* name) {
     dylink_iter_t it = {};
@@ -254,6 +277,19 @@ bool imports_global(const dylink_module_t& m, const char* module, const char* na
 const char* keep(Member& m, std::string s) {
     m.names.push_back(std::move(s));
     return m.names.back().c_str();
+}
+
+/* The test's one host function, env.sink (a no-op), for a library loaded
+ * without main: the fall-through to host calls (doc 41, "Symbol Resolution"). */
+int host_known(const uint8_t* module, uint32_t module_len, const uint8_t* name, uint32_t name_len) {
+    return module_len == 3 && std::memcmp(module, "env", 3) == 0 && name_len == 4 &&
+           std::memcmp(name, "sink", 4) == 0;
+}
+
+void host_sink(uint8_t const* params, uint8_t* results, void* ctx) {
+    static_cast<void>(params);
+    static_cast<void>(results);
+    static_cast<void>(ctx);
 }
 
 /* Binds every import of member `index`: globals by value, the memory and the
@@ -273,7 +309,7 @@ int32_t bind_imports(std::vector<Member>& set, std::vector<dylink_member_t>& mem
                                     &imp,
                                     layout.memory_end,
                                     static_cast<uint32_t>(memory_pages * 65536u),
-                                    nullptr,
+                                    host_known,
                                     &b);
         if (rc != 0) {
             return rc;
@@ -290,6 +326,10 @@ int32_t bind_imports(std::vector<Member>& set, std::vector<dylink_member_t>& mem
         case DYLINK_BIND_VALUE:
             if (imp.kind == DYLINK_KIND_FUNC) {
                 return WASMOS_ERR_DL_UNRESOLVED; /* weak function: not in the fixtures */
+            }
+            if (b.got_func) {
+                b.value = static_cast<int32_t>(
+                    got_slot(b.member, b.index, str(imp.name), layout.got_func_base));
             }
             m.globals.push_back(vb::GlobalSymbol::fromInt32(module, name, b.value));
             break;
@@ -314,10 +354,106 @@ int32_t bind_imports(std::vector<Member>& set, std::vector<dylink_member_t>& mem
             m.functions.push_back(sym);
             break;
         }
-        case DYLINK_BIND_HOST:
+        case DYLINK_BIND_HOST: {
+            vb::NativeSymbol sym;
+            sym.linkage = vb::NativeSymbol::Linkage::DYNAMIC;
+            sym.moduleName = module;
+            sym.symbol = name;
+            sym.signature = "(i)";
+            sym.ptr = reinterpret_cast<void const*>(&host_sink);
+            sym.importVersion = vb::NativeSymbol::ImportFnVersion::V2;
+            m.functions.push_back(sym);
+            break;
+        }
         default:
             return WASMOS_ERR_DL_UNRESOLVED;
         }
+    }
+    return 0;
+}
+
+/* --- The shared funcref table ---------------------------------------------
+ * The table of the link set, laid out as LinkSetTable (basedataoffsets.hpp):
+ * the u32 entry count 8 bytes before entry 0, then 32-byte entries {code,
+ * linMem, jobMem, canonical signature id}. Canonical ids number the distinct
+ * signatures of the link set from 1, so an id is the same in every module. */
+
+struct SharedTable {
+    std::vector<uint64_t> words;
+    std::vector<std::string> signatures; /* id - 1 -> type encoding */
+    uint8_t* entry(uint32_t i) {
+        return reinterpret_cast<uint8_t*>(words.data() + 1) +
+               (static_cast<size_t>(i) << LinkSetTable::entrySizeLog2);
+    }
+};
+
+uint32_t canonical_id(SharedTable& t, const dylink_module_t& m, uint32_t type_index) {
+    dylink_str_t type;
+    if (!dylink_type_signature(&m, type_index, &type)) {
+        return 0;
+    }
+    std::string key = str(type);
+    for (size_t i = 0; i < t.signatures.size(); ++i) {
+        if (t.signatures[i] == key) {
+            return static_cast<uint32_t>(i + 1u);
+        }
+    }
+    t.signatures.push_back(key);
+    return static_cast<uint32_t>(t.signatures.size());
+}
+
+void table_put(SharedTable& t, uint32_t slot, const Member& m, uint32_t body_offset, uint32_t sig) {
+    uint8_t* e = t.entry(slot);
+    uint8_t* lin = m.wasm->getLinearMemoryRegion(0u, 0u);
+    uint64_t code = reinterpret_cast<uint64_t>(m.wasm->getBinaryModuleStart() + body_offset);
+    uint64_t lin_va = reinterpret_cast<uint64_t>(lin);
+    uint64_t job_va = reinterpret_cast<uint64_t>(lin - m.basedata);
+    std::memcpy(e + LinkSetTable::code, &code, 8);
+    std::memcpy(e + LinkSetTable::linMem, &lin_va, 8);
+    std::memcpy(e + LinkSetTable::jobMem, &job_va, 8);
+    std::memcpy(e + LinkSetTable::sigId, &sig, 4);
+}
+
+/* Fills the table from every member's own elements and the GOT.func slots and
+ * binds every member to it. Returns 0 or __LINE__. */
+int table_bind(SharedTable& t, std::vector<Member>& set, uint32_t size) {
+    t.words.assign(1u + (static_cast<size_t>(size) << LinkSetTable::entrySizeLog2) / 8u, 0u);
+    std::memcpy(t.words.data(), &size, 4);
+    std::vector<std::vector<uint32_t>> ids(set.size());
+    for (size_t k = 0; k < set.size(); ++k) {
+        for (uint32_t ti = 0; ti < set[k].module.type_count; ++ti) {
+            ids[k].push_back(canonical_id(t, set[k].module, ti));
+        }
+    }
+    for (size_t k = 0; k < set.size(); ++k) {
+        Member& m = set[k];
+        for (uint32_t i = 0; i < m.wasm->getTableSize(); ++i) {
+            uint32_t body = 0;
+            uint32_t sig = 0;
+            if (!m.wasm->getTableElement(i, body, sig)) {
+                continue;
+            }
+            uint64_t taken = 0;
+            std::memcpy(&taken, t.entry(i) + LinkSetTable::code, 8);
+            if (i >= size || taken != 0) {
+                return __LINE__; /* two modules claim one slot */
+            }
+            table_put(t, i, m, body, ids[k][sig]);
+        }
+    }
+    for (const GotSlot& g : g_got) {
+        Member& m = set[g.member];
+        uint32_t type_index = 0;
+        uint32_t body = m.wasm->findExportedFunctionBodyOffset(g.name.c_str(), g.name.size());
+        if (g.slot >= size || body == UINT32_MAX ||
+            !dylink_func_type_index(&m.module, g.index, &type_index)) {
+            return __LINE__;
+        }
+        table_put(t, g.slot, m, body, ids[g.member][type_index]);
+    }
+    for (size_t k = 0; k < set.size(); ++k) {
+        set[k].wasm->bindLinkSetTable(reinterpret_cast<uintptr_t>(t.entry(0)),
+                                      vb::Span<uint32_t const>(ids[k].data(), ids[k].size()));
     }
     return 0;
 }
@@ -331,11 +467,12 @@ bool has_export(const dylink_module_t& m, const char* name) {
 
 /* The fixture link set (main.wasm NEEDS liba.wlp NEEDS libb.wlp), loaded and
  * initialised in dependency order. Returns 0 or __LINE__. */
-int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
+int load_fixture_set(SharedMemory& shm, std::vector<Member>& set, SharedTable& table) {
     const char* files[] = {"main.wasm", "liba.wlp", "libb.wlp"};
     const char* sonames[] = {"", "liba.wlp", "libb.wlp"};
     constexpr uint32_t kPages = 16u;
     g_closures_used = 0;
+    g_got.clear();
     /* Room for the memory to grow (test_memory_grown_by_one_instance_is_seen_by_all). */
     if (!shared_memory_create(shm, static_cast<size_t>(2u * kPages * 65536u))) {
         return __LINE__;
@@ -390,6 +527,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
         binary.init(compiled.getModule().span());
         uint32_t basedata =
             Basedata::length(binary.getLinkDataLength(), binary.getStacktraceEntryCount());
+        m.basedata = basedata;
         g_windows.emplace_back();
         if (!window_map(shm, basedata, g_windows.back())) {
             return __LINE__;
@@ -405,6 +543,10 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
             return __LINE__;
         }
         g_link_set.push_back(m.wasm.get());
+    }
+    int rc = table_bind(table, set, layout.table_size);
+    if (rc != 0) {
+        return rc;
     }
     /* Initialisation (doc 41, "Initialisation"): dependencies first. */
     for (uint32_t k = 0; k < 3u; ++k) {
@@ -440,7 +582,7 @@ int test_a_library_runs_at_its_memory_base(void) {
     members[0].module = &m.module;
     members[0].memory_base = 1024u;
     members[0].table_base = 1u;
-    dylink_layout_out_t layout = {2048u, 0u, 1u};
+    dylink_layout_out_t layout = {2048u, 2u, 2u}; /* slot 1: b_div */
     vb::ILogger logger;
     m.wasm.reset(new vb::WasmModule(logger));
     if (bind_imports(set, members, 0u, layout, 1u) != 0) {
@@ -457,12 +599,13 @@ int test_a_library_runs_at_its_memory_base(void) {
     }
     vb::WasmModule::CompileResult compiled =
         m.wasm->compile(vb::Span<uint8_t const>(m.bytes.data(), m.bytes.size()),
-                        vb::Span<vb::NativeSymbol const>(),
+                        vb::Span<vb::NativeSymbol const>(m.functions.data(), m.functions.size()),
                         vb::Span<vb::GlobalSymbol const>(m.globals.data(), m.globals.size()),
                         false);
-    m.wasm->initFromCompiledBinary(compiled.getModule().span(),
-                                   vb::Span<vb::NativeSymbol const>(),
-                                   compiled.getDebugSymbol().span());
+    m.wasm->initFromCompiledBinary(
+        compiled.getModule().span(),
+        vb::Span<vb::NativeSymbol const>(m.functions.data(), m.functions.size()),
+        compiled.getDebugSymbol().span());
     m.wasm->start(stack_fence());
     m.wasm->callExportedFunctionWithName<0>(stack_fence(), "__wasm_call_ctors");
     auto result = m.wasm->callExportedFunctionWithName<1>(stack_fence(), "b_get", 1);
@@ -484,7 +627,8 @@ int test_a_library_runs_at_its_memory_base(void) {
 int test_a_link_set_shares_memory_and_calls_across_modules(void) {
     SharedMemory shm;
     std::vector<Member> set;
-    int rc = load_fixture_set(shm, set);
+    SharedTable table;
+    int rc = load_fixture_set(shm, set, table);
     if (rc != 0) {
         return rc;
     }
@@ -520,7 +664,8 @@ int test_a_link_set_shares_memory_and_calls_across_modules(void) {
 int test_memory_grown_by_one_instance_is_seen_by_all(void) {
     SharedMemory shm;
     std::vector<Member> set;
-    int rc = load_fixture_set(shm, set);
+    SharedTable table;
+    int rc = load_fixture_set(shm, set, table);
     if (rc != 0) {
         return rc;
     }
@@ -545,6 +690,100 @@ int test_memory_grown_by_one_instance_is_seen_by_all(void) {
     return __LINE__;
 }
 
+/* liba calls main's static `twice` through a function pointer (a_apply):
+ * call_indirect from liba's instance through the shared table into main's
+ * instance and back, then b_get in libb: twice(4) + b_get(4) = 8 + (40 + 1 +
+ * 4) = 53. main's own wasmos_main does the same from main's side (a_apply in
+ * liba with main's pointer) plus a_call_main: 2 * 7 + (40 + 1 + 7) + 42. */
+int test_call_indirect_switches_to_the_target_instance(void) {
+    SharedMemory shm;
+    std::vector<Member> set;
+    SharedTable table;
+    int rc = load_fixture_set(shm, set, table);
+    if (rc != 0) {
+        return rc;
+    }
+    auto r = set[0].wasm->callExportedFunctionWithName<1>(stack_fence(), "wasmos_main");
+    if (r[0].i32 != 14 + 48 + 42) {
+        std::fprintf(stderr, "wasmos_main() = %d\n", r[0].i32);
+        return __LINE__;
+    }
+    /* libb's own pointer: liba calls b_div in libb's instance. */
+    auto f = set[2].wasm->callExportedFunctionWithName<1>(stack_fence(), "b_get_div");
+    r = set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_apply", f[0].i32, 4);
+    if (r[0].i32 != 25 + (40 + 1 + 4)) {
+        std::fprintf(stderr, "a_apply(b_div, 4) = %d\n", r[0].i32);
+        return __LINE__;
+    }
+    /* Every instance is usable afterwards: the switch restored each one. */
+    r = set[2].wasm->callExportedFunctionWithName<1>(stack_fence(), "b_get", 0);
+    return r[0].i32 == 40 + 1 + 0 ? 0 : __LINE__;
+}
+
+/* liba's GOT.func.main_callback is a table slot after the elements, filled
+ * with main's export: a_apply(a_get_fn(), 3) = main_callback(3) + b_get(3) =
+ * 6 + (40 + 1 + 3). */
+int test_got_func_entry_calls_the_defining_instance(void) {
+    SharedMemory shm;
+    std::vector<Member> set;
+    SharedTable table;
+    int rc = load_fixture_set(shm, set, table);
+    if (rc != 0) {
+        return rc;
+    }
+    auto f = set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_get_fn");
+    if (g_got.empty() || static_cast<uint32_t>(f[0].i32) != g_got[0].slot) {
+        return __LINE__;
+    }
+    auto r = set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_apply", f[0].i32, 3);
+    if (r[0].i32 != 6 + 44) {
+        std::fprintf(stderr, "a_apply(main_callback, 3) = %d\n", r[0].i32);
+        return __LINE__;
+    }
+    /* An empty slot and a slot past the table trap in the caller. */
+    try {
+        static_cast<void>(
+            set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_apply", 0, 1));
+        return __LINE__;
+    } catch (const vb::TrapException& trap) {
+        if (trap.getTrapCode() != vb::TrapCode::CALLED_FUNCTION_NOT_LINKED) {
+            return __LINE__;
+        }
+    }
+    /* A trap in the caller's own instance leaves it usable. */
+    try {
+        static_cast<void>(
+            set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_apply", 1000, 1));
+        return __LINE__;
+    } catch (const vb::TrapException& trap) {
+        if (trap.getTrapCode() != vb::TrapCode::INDIRECTCALL_OUTOFBOUNDS) {
+            return __LINE__;
+        }
+    }
+    return 0;
+}
+
+/* b_div(0) traps (integer division by zero) inside libb's instance, entered
+ * from liba by call_indirect: the trap unwinds to the native entry of the
+ * chain and is reported as WARP's trap (doc 41, rule 6: the process ends). */
+int test_trap_in_the_target_instance_unwinds_the_chain(void) {
+    SharedMemory shm;
+    std::vector<Member> set;
+    SharedTable table;
+    int rc = load_fixture_set(shm, set, table);
+    if (rc != 0) {
+        return rc;
+    }
+    auto f = set[2].wasm->callExportedFunctionWithName<1>(stack_fence(), "b_get_div");
+    try {
+        static_cast<void>(
+            set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_apply", f[0].i32, 0));
+    } catch (const vb::TrapException& trap) {
+        return trap.getTrapCode() == vb::TrapCode::DIV_ZERO ? 0 : __LINE__;
+    }
+    return __LINE__;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -557,6 +796,9 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_a_library_runs_at_its_memory_base),
         WASMOS_TEST_CASE(test_a_link_set_shares_memory_and_calls_across_modules),
         WASMOS_TEST_CASE(test_memory_grown_by_one_instance_is_seen_by_all),
+        WASMOS_TEST_CASE(test_call_indirect_switches_to_the_target_instance),
+        WASMOS_TEST_CASE(test_got_func_entry_calls_the_defining_instance),
+        WASMOS_TEST_CASE(test_trap_in_the_target_instance_unwinds_the_chain),
     };
     vb::WasmModule::initEnvironment(std::malloc, hook_realloc, hook_free);
     int rc = 1;

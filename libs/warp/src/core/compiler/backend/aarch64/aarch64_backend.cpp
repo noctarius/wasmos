@@ -1799,8 +1799,13 @@ void Backend::execIndirectWasmCall(uint32_t const sigIndex, uint32_t const table
   indirectCallImpl.resolveRegisterCopies();
   common_.markLocalsAsSpilled(spilledLocalsRegMask);
 
+  uint32_t const instanceSwitchOffset{indirectCallImpl.getInstanceSwitchOffset()};
   indirectCallImpl.emitFncCallWrapper(
-      UnknownIndex, FunctionRef<void()>([this, sigIndex]() {
+      UnknownIndex, FunctionRef<void()>([this, sigIndex, instanceSwitchOffset]() {
+        if (moduleInfo_.tableIsImported) {
+          emitLinkSetIndirectCall(sigIndex, instanceSwitchOffset);
+          return;
+        }
         // R0 contains the table index of the function that should be called
         // Check if dynamic function index is in range of table
         UnsignedInRangeCheck<12U> const rangeCheckSize{UnsignedInRangeCheck<12U>::check(moduleInfo_.tableInitialSize)};
@@ -1854,6 +1859,205 @@ void Backend::execIndirectWasmCall(uint32_t const sigIndex, uint32_t const table
 
   indirectCallImpl.restoreLR();
   indirectCallImpl.iterateResults();
+}
+
+// call_indirect of a module importing its table: the dylink.0 link set's shared table (LinkSetTable), whose entry names
+// the target instance; a call into another instance switches linMem, jobMem and memSize to it and back (WASMOS
+// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"). Such a module keeps no global in a
+// register (Frontend::parseGlobalSection), so the switch carries no other state. The callee instance takes over the
+// caller's trap-unwind target, so a trap in it unwinds to the native entry of the whole call chain; its previous target
+// is restored on return, for a later native entry into it.
+void Backend::emitLinkSetIndirectCall(uint32_t const sigIndex, uint32_t const of_switch) const {
+  REG const entryReg{callScrRegs[0]};
+  REG const codeReg{callScrRegs[1]};
+  REG const calleeLinMemReg{callScrRegs[2]};
+  // R0 holds the table index and is free after the entry is located; it is a return register, so not used after the
+  // call
+  REG const tmpReg{WasmABI::REGS::indirectCallReg};
+
+  // entryReg = table, bounds check against the shared entry count
+  as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+      .setT(entryReg)
+      .setN(WasmABI::REGS::linMem)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::tableAddressOffset>())();
+  as_.INSTR(LDUR_wT_deref_xN_unscSImm9_t).setT(codeReg).setN(entryReg).setUnscSImm9(SafeInt<9>::fromConst<LinkSetTable::entryCount>())();
+  as_.INSTR(CMP_wN_wM).setN(WasmABI::REGS::indirectCallReg).setM(codeReg)();
+  as_.cTRAP(TrapCode::INDIRECTCALL_OUTOFBOUNDS, CC::HS);
+  as_.INSTR(ADD_xD_xN_xMolsImm6)
+      .setD(entryReg)
+      .setN(entryReg)
+      .setM(WasmABI::REGS::indirectCallReg)
+      .setOlsImm6(SafeUInt<6U>::fromConst<LinkSetTable::entrySizeLog2>())();
+
+  // An empty entry has no code
+  as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t).setT(codeReg).setN(entryReg).setImm12zxls3(SafeUInt<15U>::fromConst<LinkSetTable::code>())();
+  as_.INSTR(CMP_xN_xM).setN(codeReg).setM(REG::ZR)();
+  as_.cTRAP(TrapCode::CALLED_FUNCTION_NOT_LINKED, CC::EQ);
+
+  // The entry's canonical signature id against this module's id for sigIndex (canonical signature map in link data)
+  as_.INSTR(LDR_wT_deref_xN_imm12zxls2_t)
+      .setT(tmpReg)
+      .setN(entryReg)
+      .setImm12zxls2(SafeUInt<14U>::fromConst<LinkSetTable::sigId>())();
+  uint32_t const sigMapEntryOffset{Basedata::FromStart::linkData + moduleInfo_.sigMapLinkDataOffset + (sigIndex * 4U)};
+  if (sigMapEntryOffset < (4096U * 4U)) {
+    as_.INSTR(LDR_wT_deref_xN_imm12zxls2_t)
+        .setT(calleeLinMemReg)
+        .setN(WasmABI::REGS::jobMem)
+        .setImm12zxls2(SafeUInt<14U>::fromUnsafe(sigMapEntryOffset))();
+  } else {
+    as_.MOVimm32(calleeLinMemReg, sigMapEntryOffset);
+    as_.INSTR(ADD_xD_xN_xMolsImm6).setD(calleeLinMemReg).setN(WasmABI::REGS::jobMem).setM(calleeLinMemReg).setOlsImm6(SafeUInt<6U>::fromConst<0U>())();
+    as_.INSTR(LDR_wT_deref_xN_imm12zxls2_t).setT(calleeLinMemReg).setN(calleeLinMemReg).setImm12zxls2(SafeUInt<14U>::fromConst<0U>())();
+  }
+  as_.INSTR(CMP_wN_wM).setN(tmpReg).setM(calleeLinMemReg)();
+  as_.cTRAP(TrapCode::INDIRECTCALL_WRONGSIG, CC::NE);
+
+  // A target in this instance is an ordinary internal call
+  as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t)
+      .setT(calleeLinMemReg)
+      .setN(entryReg)
+      .setImm12zxls3(SafeUInt<15U>::fromConst<LinkSetTable::linMem>())();
+  as_.INSTR(CMP_xN_xM).setN(calleeLinMemReg).setM(WasmABI::REGS::linMem)();
+  RelPatchObj const sameInstance{as_.prepareJMP(CC::EQ)};
+
+  // Save this instance and the callee's trap-unwind target, then hand the callee this chain's target
+  as_.INSTR(STR_xT_deref_xN_imm12zxls3_t)
+      .setT(WasmABI::REGS::linMem)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveLinMem))();
+  as_.INSTR(STR_xT_deref_xN_imm12zxls3_t)
+      .setT(WasmABI::REGS::jobMem)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveJobMem))();
+  as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(calleeLinMemReg)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapStackReentry>())();
+  as_.INSTR(STR_xT_deref_xN_imm12zxls3_t)
+      .setT(tmpReg)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveTrapReentry))();
+  as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(calleeLinMemReg)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapHandlerPtr>())();
+  as_.INSTR(STR_xT_deref_xN_imm12zxls3_t)
+      .setT(tmpReg)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveTrapHandler))();
+  as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(WasmABI::REGS::linMem)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapStackReentry>())();
+  as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(calleeLinMemReg)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapStackReentry>())();
+  as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(WasmABI::REGS::linMem)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapHandlerPtr>())();
+  as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(calleeLinMemReg)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapHandlerPtr>())();
+  if (compiler_.shallRecordStacktrace()) {
+    // The stacktrace frame chain continues through the callee
+    as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+        .setT(tmpReg)
+        .setN(calleeLinMemReg)
+        .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::lastFrameRefPtr>())();
+    as_.INSTR(STR_xT_deref_xN_imm12zxls3_t)
+        .setT(tmpReg)
+        .setN(REG::SP)
+        .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveFrameRef))();
+    as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+        .setT(tmpReg)
+        .setN(WasmABI::REGS::linMem)
+        .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::lastFrameRefPtr>())();
+    as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+        .setT(tmpReg)
+        .setN(calleeLinMemReg)
+        .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::lastFrameRefPtr>())();
+  }
+#if ACTIVE_STACK_OVERFLOW_CHECK
+  // One native stack runs the whole chain: the callee checks against this chain's fence
+  as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(WasmABI::REGS::linMem)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::stackFence>())();
+  as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(calleeLinMemReg)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::stackFence>())();
+#endif
+#if (MAX_WASM_STACKSIZE_BEFORE_NATIVE_CALL != 0 && !ACTIVE_STACK_OVERFLOW_CHECK) ||                                                                  \
+    (STACKSIZE_LEFT_BEFORE_NATIVE_CALL != 0 && ACTIVE_STACK_OVERFLOW_CHECK)
+  as_.INSTR(LDUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(WasmABI::REGS::linMem)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::nativeStackFence>())();
+  as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+      .setT(tmpReg)
+      .setN(calleeLinMemReg)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::nativeStackFence>())();
+#endif
+
+  // Switch to the callee instance and call
+  as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t)
+      .setT(WasmABI::REGS::jobMem)
+      .setN(entryReg)
+      .setImm12zxls3(SafeUInt<15U>::fromConst<LinkSetTable::jobMem>())();
+  as_.INSTR(MOV_xD_xM_t).setD(WasmABI::REGS::linMem).setM(calleeLinMemReg)();
+#if LINEAR_MEMORY_BOUNDS_CHECKS
+  setupMemSizeReg();
+#endif
+  as_.INSTR(BLR_xN_t).setN(codeReg)();
+
+  // linMem is still the callee's: restore its trap-unwind target and frame chain, then this instance
+  if (compiler_.shallRecordStacktrace()) {
+    as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t)
+        .setT(entryReg)
+        .setN(REG::SP)
+        .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveFrameRef))();
+    as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+        .setT(entryReg)
+        .setN(WasmABI::REGS::linMem)
+        .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::lastFrameRefPtr>())();
+  }
+  as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t)
+      .setT(entryReg)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveTrapReentry))();
+  as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+      .setT(entryReg)
+      .setN(WasmABI::REGS::linMem)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapStackReentry>())();
+  as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t)
+      .setT(entryReg)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveTrapHandler))();
+  as_.INSTR(STUR_xT_deref_xN_unscSImm9_t)
+      .setT(entryReg)
+      .setN(WasmABI::REGS::linMem)
+      .setUnscSImm9(SafeInt<9>::fromConst<-BD::FromEnd::trapHandlerPtr>())();
+  as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t)
+      .setT(WasmABI::REGS::linMem)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveLinMem))();
+  as_.INSTR(LDR_xT_deref_xN_imm12zxls3_t)
+      .setT(WasmABI::REGS::jobMem)
+      .setN(REG::SP)
+      .setImm12zxls3(SafeUInt<15U>::fromUnsafe(of_switch + LinkSetTable::saveJobMem))();
+#if LINEAR_MEMORY_BOUNDS_CHECKS
+  setupMemSizeReg();
+#endif
+  RelPatchObj const switched{as_.prepareJMP()};
+
+  sameInstance.linkToHere();
+  as_.INSTR(BLR_xN_t).setN(codeReg)();
+  switched.linkToHere();
 }
 
 void Backend::executeTrap(TrapCode const code) const {

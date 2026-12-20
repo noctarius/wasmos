@@ -50,7 +50,7 @@ namespace BD = Basedata; ///< shortcut of Basedata
 
 void CallBase::prepareStackFrame() {
   // RSP <------------ Stack growth direction (downwards)                                <---- lastMaximumOffset
-  // | Stack Params  | Stack Return Values | LR | Stacktrace Record + Debug Info | JobMemoryPtrPtr | Padding |
+  // | Stack Params  | Stack Return Values | LR | Stacktrace Record + Debug Info | JobMemoryPtrPtr | (Instance Switch) | Padding |
 
   uint32_t const stacktraceWidth{
       (backend_.compiler_.isStacktraceEnabled() || backend_.compiler_.getDebugMode()) ? AArch64_Backend::Widths::stacktraceRecord : 0U};
@@ -59,7 +59,9 @@ void CallBase::prepareStackFrame() {
   of_lr_ = 0U + stackParamWidth_ + stackReturnWidth_;
   of_stacktraceRecordAndDebugInfo_ = of_lr_ + 8U;
   of_jobMemoryPtrPtr_ = of_stacktraceRecordAndDebugInfo_ + stacktraceWidth + debugInfoWidth;
-  uint32_t const of_post{of_jobMemoryPtrPtr_ + AArch64_Backend::Widths::jobMemoryPtrPtr};
+  // A module of a dylink.0 link set reserves the instance-switch save area in every call frame
+  of_instanceSwitch_ = of_jobMemoryPtrPtr_ + AArch64_Backend::Widths::jobMemoryPtrPtr;
+  uint32_t const of_post{of_instanceSwitch_ + (backend_.moduleInfo_.tableIsImported ? LinkSetTable::switchArea : 0U)};
 
   // Reduce stack usage to minimum required and align stack before call
   uint32_t const lastMaximumOffset{backend_.common_.getCurrentMaximumUsedStackFramePosition()};

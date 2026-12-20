@@ -33,9 +33,10 @@ public:
   using TrapFncPtr = void (*)(uint8_t *linearMemoryBase, uint32_t trapCode);
 
   /// @brief Current version of the binary module: upstream version 3 in the low half; the high half is the WASMOS
-  /// revision (1: page-aligned basedata and mutable imported globals in the globals section), so a binary compiled
-  /// before a revision is refused rather than run with another basedata layout
-  static constexpr uint32_t versionNumber{(1U << 16U) | 3U};
+  /// revision (1: page-aligned basedata and mutable imported globals in the globals section; 2: the canonical signature
+  /// map of an imported table and the body offset of every exported function), so a binary compiled before a revision
+  /// is refused rather than run with another layout
+  static constexpr uint32_t versionNumber{(2U << 16U) | 3U};
 
   /// @brief Default constructor
   BinaryModule() VB_NOEXCEPT = default;
@@ -90,6 +91,15 @@ public:
 
   ///@see tableStart_
   ///@return Non nullptr
+  /// @brief Link-data offset of the canonical signature map of a module importing its table, UINT32_MAX for any other
+  inline uint32_t getSigMapLinkDataOffset() const VB_NOEXCEPT {
+    return sigMapLinkDataOffset_;
+  }
+  /// @brief Number of u32 entries (the module's type count) of the canonical signature map, 0 without one
+  inline uint32_t getSigMapCount() const VB_NOEXCEPT {
+    return sigMapCount_;
+  }
+
   inline uint8_t const *getTableStart() const VB_NOEXCEPT {
     return tableStart_;
   }
@@ -193,6 +203,8 @@ private:
   uint8_t const *landingPadAddress_;                      ///< Start address of landing pad
   uint8_t const *tableEntryFunctionsStart_;               ///< Start address of table entry functions section exclude the size field
   uint8_t const *tableStart_;                             ///< Start address of Table
+  uint32_t sigMapLinkDataOffset_;                         ///< Link-data offset of the canonical signature map (OPBVMET5)
+  uint32_t sigMapCount_;                                  ///< Entries of the canonical signature map (OPBVMET4)
   uint8_t const *linkStatusStart_;                        ///< Start address of Link Status of Imported Functions
   uint8_t const *exportedFunctionsEnd_;                   ///< End address of exported functions section exclude the size field
   uint8_t const *exportedGlobalsEnd_;                     ///< End address of exported globals section exclude the size field

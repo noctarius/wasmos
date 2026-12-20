@@ -417,6 +417,27 @@ public:
     runtime_.iterateMutableGlobals(callback);
   }
 
+  ///
+  /// @brief The dylink.0 link-set binding of a module that imports its table (WASMOS
+  /// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"); Runtime documents each call
+  ///
+  inline uint32_t getTableSize() const VB_NOEXCEPT {
+    return runtime_.getTableSize();
+  }
+  /// @brief Start of the executable binary the body offsets are relative to
+  inline uint8_t const *getBinaryModuleStart() const VB_NOEXCEPT {
+    return runtime_.getBinaryModule().getStartAddress();
+  }
+  inline bool getTableElement(uint32_t const index, uint32_t &bodyOffset, uint32_t &sigIndex) const VB_NOEXCEPT {
+    return runtime_.getTableElement(index, bodyOffset, sigIndex);
+  }
+  inline uint32_t findExportedFunctionBodyOffset(char const *const name, size_t const length = SIZE_MAX) const VB_THROW {
+    return runtime_.findExportedFunctionBodyOffset(name, length);
+  }
+  inline void bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds) VB_THROW {
+    runtime_.bindLinkSetTable(tableAddress, canonicalSigIds);
+  }
+
 #if LINEAR_MEMORY_BOUNDS_CHECKS
   ///
   /// @brief Declare the linear memory shared with the other instances of a dylink.0 link set (WASMOS

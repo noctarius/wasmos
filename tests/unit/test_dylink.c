@@ -539,11 +539,11 @@ static int test_layout_position_independent_main(void) {
         return __LINE__;
     if (out.memory_end != m[2].stack_high || out.memory_end % 16 != 0)
         return __LINE__;
-    /* Table: main's one element at slot 1, the libraries have none, then the
-     * two GOT.func slots. */
+    /* Table: main's one element at slot 1, liba has none, libb's one
+     * (b_div) at slot 2, then the two GOT.func slots. */
     if (m[0].table_base != 1 || m[1].table_base != 2 || m[2].table_base != 2)
         return __LINE__;
-    if (out.got_func_base != 2 || out.table_size != 4)
+    if (out.got_func_base != 3 || out.table_size != 5)
         return __LINE__;
     return 0;
 }

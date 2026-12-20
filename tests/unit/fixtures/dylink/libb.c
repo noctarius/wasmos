@@ -13,3 +13,16 @@ int b_get(int i) {
 int b_grow(int pages) {
     return __builtin_wasm_memory_grow(0, pages);
 }
+extern void sink(int*);
+/* A function only libb's own table slot names: liba calls it through a
+ * pointer (a_apply), a call_indirect into libb's instance. It runs on libb's
+ * shadow stack and calls main's sink through libb's own import, so it needs
+ * libb's instance state; 100 / 0 traps inside that instance. */
+static int b_div(int x) {
+    int v[4] = {x, 0, 0, 0};
+    sink(v);
+    return 100 / (v[0] - 1);
+}
+int (*b_get_div(void))(int) {
+    return b_div;
+}

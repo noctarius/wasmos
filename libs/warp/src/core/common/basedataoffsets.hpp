@@ -227,4 +227,30 @@ constexpr uint32_t length(uint32_t const linkDataLength, uint32_t const stacktra
 
 } // namespace Basedata
 
+///
+/// @brief The funcref table shared by the instances of a dylink.0 link set (WASMOS
+/// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"). The embedder owns it and stores its
+/// address (entry 0) in every instance's Basedata::FromEnd::tableAddressOffset; a module importing its table reads it
+/// in call_indirect. An entry whose code is 0 is empty and traps as not linked.
+///
+namespace LinkSetTable {
+constexpr int32_t entryCount{-8};   ///< u32 number of entries, 8 bytes before entry 0
+constexpr uint32_t entrySizeLog2{5U}; ///< 32-byte entries
+constexpr uint32_t code{0U};        ///< u64 address of the function body (internal calling convention)
+constexpr uint32_t linMem{8U};      ///< u64 linear-memory base of the instance the body belongs to
+constexpr uint32_t jobMem{16U};     ///< u64 job-memory base of that instance
+constexpr uint32_t sigId{24U};      ///< u32 the link set's canonical id of the function's signature
+
+///
+/// @brief The instance-switch save area of a call frame of such a module: call_indirect keeps the caller's instance
+/// and the callee instance's previous trap-unwind target and stacktrace frame chain here while the callee runs
+///
+constexpr uint32_t switchArea{40U};
+constexpr uint32_t saveLinMem{0U};       ///< the caller's linear-memory base
+constexpr uint32_t saveJobMem{8U};       ///< the caller's job-memory base
+constexpr uint32_t saveTrapReentry{16U}; ///< the callee's previous Basedata::FromEnd::trapStackReentry
+constexpr uint32_t saveTrapHandler{24U}; ///< the callee's previous Basedata::FromEnd::trapHandlerPtr
+constexpr uint32_t saveFrameRef{32U};    ///< the callee's previous Basedata::FromEnd::lastFrameRefPtr (stacktraces)
+} // namespace LinkSetTable
+
 #endif

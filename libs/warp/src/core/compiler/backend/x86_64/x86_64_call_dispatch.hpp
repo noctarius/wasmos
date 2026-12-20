@@ -51,7 +51,8 @@ protected:
                                                        numReturnValues_(backend.moduleInfo_.getNumReturnValuesForSignature(sigIndex)),
                                                        stackReturnWidth_(stackReturnWidth),
                                                        of_stacktraceRecordAndDebugInfo_(0U),
-                                                       of_jobMemoryPtrPtr_(0U) {
+                                                       of_jobMemoryPtrPtr_(0U),
+                                                       of_instanceSwitch_(0U) {
     prepareStackFrame();
   }
 
@@ -65,6 +66,12 @@ public:
   /// @brief Get job memory pointer pointer offset
   inline uint32_t getJobMemoryPtrPtrOffset() const VB_NOEXCEPT {
     return of_jobMemoryPtrPtr_;
+  }
+
+  /// @brief Offset from SP of the instance-switch save area (LinkSetTable::switchArea bytes; only in a module that
+  /// imports its table), where call_indirect keeps the caller's instance state across a call into another instance
+  inline uint32_t getInstanceSwitchOffset() const VB_NOEXCEPT {
+    return of_instanceSwitch_;
   }
 
   /// @brief Emit function call wrapper with stack trace information
@@ -99,6 +106,7 @@ private:
   // init by prepareStackFrame
   uint32_t of_stacktraceRecordAndDebugInfo_; ///< Offset for stacktrace record
   uint32_t of_jobMemoryPtrPtr_;              ///< Offset for job memory pointer
+  uint32_t of_instanceSwitch_;               ///< Offset for the instance-switch save area
 };
 
 /// @brief Direct V2 import call handler for x86_64

@@ -163,6 +163,14 @@ public:
   void execIndirectWasmCall(uint32_t const sigIndex, uint32_t const tableIndex);
 
   ///
+  /// @brief Emit the call of a call_indirect through a dylink.0 link set's shared table (LinkSetTable), switching to the
+  /// entry's instance for the call; the table index is in WasmABI::REGS::indirectCallReg, the parameters in place
+  ///
+  /// @param sigIndex Signature index of the call
+  /// @param of_switch Offset from RSP of the call frame's instance-switch save area
+  void emitLinkSetIndirectCall(uint32_t const sigIndex, uint32_t const of_switch) const;
+
+  ///
   /// @brief Produces machine code for a Wasm table branch instruction, consuming an I32 that indexes onto a vector of
   /// block elements for a return MachineType
   ///

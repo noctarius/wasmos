@@ -50,6 +50,7 @@ protected:
         stackReturnWidth_(stackReturnWidth),
         of_stacktraceRecordAndDebugInfo_(0U),
         of_jobMemoryPtrPtr_(0U),
+        of_instanceSwitch_(0U),
         of_lr_(0U) {
     prepareStackFrame();
   }
@@ -75,6 +76,12 @@ public:
     return of_jobMemoryPtrPtr_;
   }
 
+  /// @brief Offset from SP of the instance-switch save area (LinkSetTable::switchArea bytes; only in a module that
+  /// imports its table), where call_indirect keeps the caller's instance state across a call into another instance
+  inline uint32_t getInstanceSwitchOffset() const VB_NOEXCEPT {
+    return of_instanceSwitch_;
+  }
+
   /// @brief Emit function call wrapper with stack trace information
   void emitFncCallWrapper(uint32_t const fncIndex, FunctionRef<void()> const &emitFunctionCallLambda);
 
@@ -98,6 +105,7 @@ private:
   // init by prepareStackFrame
   uint32_t of_stacktraceRecordAndDebugInfo_; ///< Offset for stacktrace record
   uint32_t of_jobMemoryPtrPtr_;              ///< Offset for job memory pointer
+  uint32_t of_instanceSwitch_;               ///< Offset for the instance-switch save area
   uint32_t of_lr_;                           ///< Offset for link register
 };
 /// @brief Direct V2 import call handler for AArch64

@@ -641,6 +641,11 @@ void Frontend::parseImportSection() {
         }
         moduleInfo_.tableInitialSize = size;
       }
+      // The canonical signature map: the embedder writes the link set's id of every type index here, and call_indirect
+      // checks a shared-table entry against the caller's id (Backend::execIndirectWasmCall). The type section precedes
+      // the import section, so numTypes is final; 8-byte rounding keeps later link-data slots aligned.
+      moduleInfo_.sigMapLinkDataOffset = moduleInfo_.linkDataLength;
+      moduleInfo_.linkDataLength += roundUpToPow2(moduleInfo_.numTypes * 4U, 3U);
       break;
     }
     case WasmImportExportType::MEM: {
@@ -983,7 +988,10 @@ void Frontend::parseGlobalSection() {
     }
     globalDef.isMutable = isMutable != 0U; // Convert to bool
 
-    if (((!compiler_.getDebugMode()) && (i == 0U)) && (globalDef.isMutable && (globalDef.type == MachineType::I32))) {
+    // A module of a dylink.0 link set (imported memory) keeps every global in link data: a call_indirect into another
+    // instance switches only the linear-memory base, so no register may hold one instance's global across it.
+    if (((!compiler_.getDebugMode()) && (i == 0U)) && (globalDef.isMutable && (globalDef.type == MachineType::I32)) &&
+        (!moduleInfo_.memoryIsImported)) {
       globalDef.reg = compiler_.backend_.allocateRegForGlobal(globalDef.type);
       assert((globalDef.reg != TReg::NONE) && "failed to allocate reg for global");
     } else {
@@ -3087,6 +3095,10 @@ void Frontend::serializeExportedFunctionBinarySection() {
     }
     compiler_.output_.write<uint32_t>(exportNameLength);                           // OPBVEF8
     compiler_.output_.write<uint32_t>(isDirectExport ? fncIndex : 0xFF'FF'FF'FFU); // OPBVEF9
+    // The function body's offset from the binary start, for an embedder placing the function in a dylink.0 link set's
+    // shared table (Runtime::findExportedFunctionBodyOffset); UINT32_MAX for a function without a body here
+    uint32_t const bodyOffset{moduleInfo_.functionIsLinked(fncIndex) ? moduleInfo_.wasmFncBodyBinaryPositions[fncIndex] : 0xFF'FF'FF'FFU};
+    compiler_.output_.write<uint32_t>(bodyOffset); // OPBVEF10
 
     if (moduleInfo_.hasTable && moduleInfo_.tableIsExported) {
       // double loop, maybe optimize that in some
@@ -3194,7 +3206,9 @@ void Frontend::serializeTableEntryFunctionWrapperSection() {
 // produced with and the module binary length in bytes (excluding the size
 // value)
 void Frontend::serializeModuleMetadataBinarySection() {
-  compiler_.output_.write<uint32_t>(moduleInfo_.linkDataLength); // OPBVMET0
+  compiler_.output_.write<uint32_t>(moduleInfo_.sigMapLinkDataOffset);                                                    // OPBVMET5
+  compiler_.output_.write<uint32_t>((moduleInfo_.sigMapLinkDataOffset != UINT32_MAX) ? moduleInfo_.numTypes : 0U); // OPBVMET4
+  compiler_.output_.write<uint32_t>(moduleInfo_.linkDataLength);                                                          // OPBVMET0
 #if LINEAR_MEMORY_BOUNDS_CHECKS
   compiler_.output_.write<uint32_t>(0xFFFF'FFFF_U32); // OPBVMET1
 #else

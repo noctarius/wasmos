@@ -14,6 +14,9 @@
  *   open_probe copy /from /to
  *     copies the file at /from to /to, made anew: "[test] open_probe copied
  *     <to> <bytes>", for a test to place a package where a scan finds it.
+ *   open_probe rename /from /to
+ *     renames /from to /to (libc rename) and prints "[test] open_probe
+ *     rename <from> <to>: ok" or ": failed".
  *   open_probe asset <process name> <asset name> <room>
  *     asks the process manager for the asset of the first live process of
  *     that name (PROC_IPC_APP_ASSET, #529) with room for <room> bytes, and
@@ -249,6 +252,12 @@ static int write_file(const char* path) {
 
 /* Static: the probe's stack is too small for a chunk this size. */
 static char g_copy_chunk[4096];
+
+static int rename_file(const char* from, const char* to) {
+    const int ok = rename(from, to) == 0;
+    printf("[test] open_probe rename %s %s: %s\n", from, to, ok ? "ok" : "failed");
+    return ok ? 0 : 1;
+}
 
 static int copy_file(const char* from, const char* to) {
     char* const chunk = g_copy_chunk;
@@ -575,6 +584,8 @@ int main(int argc, char** argv) {
         return write_file(argv[2]);
     if (argc == 4 && strcmp(argv[1], "copy") == 0 && argv[2][0] == '/' && argv[3][0] == '/')
         return copy_file(argv[2], argv[3]);
+    if (argc == 4 && strcmp(argv[1], "rename") == 0 && argv[2][0] == '/' && argv[3][0] == '/')
+        return rename_file(argv[2], argv[3]);
     const int32_t endpoint = wasmos_ipc_create_endpoint();
     if (argc == 5 && strcmp(argv[1], "asset") == 0 && proc_endpoint > 0 && endpoint >= 0)
         return ask_asset(proc_endpoint, endpoint, argv[2], argv[3], argv[4]);
@@ -586,7 +597,8 @@ int main(int argc, char** argv) {
         return ask_bad_verify(proc_endpoint, endpoint, argv[2]);
     if (argc != 3 || strcmp(argv[1], "openers") != 0 || argv[2][0] != '/' || proc_endpoint <= 0 ||
         endpoint < 0) {
-        printf("usage: open_probe openers|write /path | copy /from /to | asset <process> <asset> "
+        printf("usage: open_probe openers|write /path | copy|rename /from /to | asset <process> "
+               "<asset> "
                "<room> | "
                "badasset <case> | verify /path | badverify <case>\n");
         return 2;

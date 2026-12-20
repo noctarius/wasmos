@@ -12,7 +12,10 @@ what that buys and what it refuses, as a user sees it from the shell:
 - a cycle ends in SYMLINK_LOOP instead of hanging,
 - `cd` through a link keeps the LOGICAL path (`pwd`), while fs-manager stands in
   the PHYSICAL one (`pwd -P`), and `..` returns the way it came,
-- a filesystem with no link type (FAT) refuses to create one.
+- a filesystem with no link type (FAT) refuses to create one,
+- `mount` and `umount` through a link act on the physical directory (#628),
+- a rename whose paths start on two mounts but resolve onto one is done, and
+  one that really spans two mounts is still refused (#632).
 
 One session serves every case; each works in a directory of its own under /tmp,
 so no case depends on another's leftovers or on the order unittest picks.
@@ -29,7 +32,7 @@ if ROOT not in sys.path:
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
-from qemu_test_framework import QemuSession, default_config
+from qemu_test_framework import QemuSession, default_config, requires_package
 
 PROMPT = b"wamos> "
 # The first line of the boot script on the FAT volume: a file that exists on
@@ -160,6 +163,92 @@ class SymlinkTest(unittest.TestCase):
         self._ok("cd /boot")
         self.assertNotIn(b"sl_fat_link", self._run("ls"))
         self._ok("cd /")
+
+    @requires_package("system/utils/mount.wap", "system/utils/umount.wap")
+    def test_a_mount_through_a_link_is_placed_on_its_target(self):
+        """Regression: #628. `mount` through a link places the mount on the
+        directory the link leads to, where every lookup through the link
+        arrives; `umount` through the link removes it."""
+        self._ok("mkdir -p /tmp/mnt628/real")
+        self._ok("ln -s /tmp/mnt628/real /tmp/mnt628/l")
+        self._ok("mount -t tmpfs /tmp/mnt628/l")
+        table = self._run("mount")
+        self.assertIn(
+            b"/tmp/mnt628/real", table, f"the mount is on the target\n{table!r}"
+        )
+        self.assertNotIn(b"/tmp/mnt628/l", table, f"not on the link\n{table!r}")
+        self._ok("mkdir /tmp/mnt628/l/inside")
+        listing = self._ls("/tmp/mnt628/real")
+        self.assertIn(b"inside", listing, f"the link reaches the mount\n{listing!r}")
+        out = self._ok("umount /tmp/mnt628/l")
+        self.assertIn(b"unmounted", out, f"umount through the link\n{out!r}")
+        table = self._run("mount")
+        self.assertNotIn(b"/tmp/mnt628/real", table, f"the mount is gone\n{table!r}")
+        listing = self._ls("/tmp/mnt628/real")
+        self.assertNotIn(
+            b"inside", listing, f"what the mount held went with it\n{listing!r}"
+        )
+
+    def _ls(self, path: str) -> bytes:
+        """List `path` (the shell's `ls` lists the working directory), then
+        return to "/" so no case is left standing inside a mount."""
+        self._ok(f"cd {path}")
+        listing = self._run("ls")
+        self._ok("cd /")
+        return listing
+
+    def _probe(self, args: str, done: bytes) -> bytes:
+        """Spawn open_probe with `args` and return its line starting `done`."""
+        start = self.session.send_command(
+            f"spawn /boot/apps/open_probe {args}", timeout_s=30
+        )
+        if not self.session.expect_from(start, done, timeout_s=30):
+            self.fail(
+                f"open_probe {args} never reported\n--- tail ---\n{self.session.tail()}\n"
+            )
+        out = bytes(self.session.buf[start:])
+        at = out.index(done)
+        end = out.find(b"\n", at)
+        return out[at : end if end >= 0 else len(out)]
+
+    @requires_package("system/utils/mount.wap", "apps/open_probe.wap")
+    def test_a_rename_through_a_link_onto_one_mount_is_done(self):
+        """Regression: #632. Two paths that start on different mounts as
+        written but resolve onto one are renamed; two that really span two
+        mounts are refused."""
+        self._ok("mkdir -p /tmp/ren632/m")
+        self._ok("mount -t tmpfs /tmp/ren632/m")
+        self._ok("mkdir /tmp/ren632/m/d")
+        self._ok("ln -s /tmp/ren632/m/d /tmp/ren632/l")
+        self._probe(
+            "write /tmp/ren632/m/d/a", b"[test] open_probe wrote /tmp/ren632/m/d/a"
+        )
+        line = self._probe(
+            "rename /tmp/ren632/m/d/a /tmp/ren632/l/b",
+            b"[test] open_probe rename /tmp/ren632/m/d/a /tmp/ren632/l/b:",
+        )
+        self.assertIn(b": ok", line, "a destination through a link onto the same mount")
+        line = self._probe(
+            "rename /tmp/ren632/l/b /tmp/ren632/m/c",
+            b"[test] open_probe rename /tmp/ren632/l/b /tmp/ren632/m/c:",
+        )
+        self.assertIn(b": ok", line, "a source through a link onto the same mount")
+        listing = self._ls("/tmp/ren632/m")
+        self.assertIn(b"c", listing.split(), f"the file arrived\n{listing!r}")
+        # Both paths route to the root as written and resolve onto the mount.
+        self._ok("ln -s /tmp/ren632/m /tmp/ren632/l2")
+        line = self._probe(
+            "rename /tmp/ren632/l2/c /tmp/ren632/l/e",
+            b"[test] open_probe rename /tmp/ren632/l2/c /tmp/ren632/l/e:",
+        )
+        self.assertIn(b": ok", line, "two links in one mount, onto another")
+        listing = self._ls("/tmp/ren632/m/d")
+        self.assertIn(b"e", listing.split(), f"the file arrived\n{listing!r}")
+        line = self._probe(
+            "rename /tmp/ren632/m/d/e /tmp/ren632/e",
+            b"[test] open_probe rename /tmp/ren632/m/d/e /tmp/ren632/e:",
+        )
+        self.assertIn(b": failed", line, "two mounts stay two mounts")
 
 
 if __name__ == "__main__":

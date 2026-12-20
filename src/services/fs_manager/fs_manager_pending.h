@@ -59,6 +59,16 @@ typedef enum {
     FSMGR_STEP_BACKEND_INFO,
     /* The quiesce of a backend being unmounted. */
     FSMGR_STEP_UNMOUNT,
+    /* The STAT, following every link, that resolves a MOUNT's path before the
+     * mount is placed; a missing path resolves to the path reached so far. */
+    FSMGR_STEP_MOUNT_RESOLVE,
+    /* The same STAT for an UNMOUNT whose path, as written, is no mount. */
+    FSMGR_STEP_UNMOUNT_RESOLVE,
+    /* The STATs, not following the final component, that resolve a RENAME's
+     * source and then its destination, so its mounts are compared as the
+     * paths resolve; the RENAME itself is a FORWARD once both are resolved. */
+    FSMGR_STEP_RENAME_SOURCE,
+    FSMGR_STEP_RENAME_DEST,
 } fsmgr_step_t;
 
 typedef struct {
@@ -109,9 +119,15 @@ typedef struct {
      * symbolic-link hop, so on completion it is the path actually reached: a
      * CHDIR commits it, an OPEN records it with its fd. */
     char path[FSMGR_PATH_MAX];
-    /* RENAME: the destination, routed like `path`. SYMLINK: the link's target,
-     * verbatim, never routed. */
+    /* RENAME: the destination, routed like `path` (while it is resolved,
+     * FSMGR_STEP_RENAME_DEST, the two are swapped and this holds the source).
+     * SYMLINK: the link's target,
+     * verbatim, never routed. MOUNT_RESOLVE: the volume's block id, empty for
+     * a type without a device. */
     char path2[FSMGR_PATH_MAX];
+    /* MOUNT_RESOLVE: the filesystem type placed, an index into fs-manager's
+     * type table. */
+    int32_t fstype;
 } fsmgr_pending_t;
 
 typedef struct {

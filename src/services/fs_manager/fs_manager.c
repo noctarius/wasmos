@@ -331,42 +331,8 @@ static fsmgr_pending_t* pending_for_client(fsmgr_step_t step, int32_t backend, i
     return entry;
 }
 
-/* Give `entry` a buffer of its own holding `path` and lend its backend READ on
- * it: the path of a request fs-manager supplies itself -- the MKDIR of a mount
- * point -- which no client buffer carries. It is lent READ only and is not a
- * path request: a redirect from it ends the record (TODO(#628)). A buffer per
- * record, because several such requests may be in flight at once; released when
- * the record ends, which revokes the grant with it.
- *
- * Returns the grant, or a negative packed code. */
-static int32_t pending_lend_path(fsmgr_pending_t* entry, const char* path, int32_t* out_len) {
-    int32_t len;
-    int32_t borrow;
-
-    if (!path || path[0] != '/') {
-        return WASMOS_ERR_FS_BAD_ARGS;
-    }
-    len = (int32_t)strlen(path);
-    if (len >= wasmos_xfer_buffer_size()) {
-        return WASMOS_ERR_FS_PATH_TOO_LONG;
-    }
-    entry->buffer = wasmos_xfer_buffer_acquire(len);
-    if (entry->buffer < 0) {
-        entry->buffer = -1;
-        return WASMOS_ERR_FS_BUFFER;
-    }
-    if (wasmos_xfer_buffer_write(entry->buffer, (const uint8_t*)path, len, 0) != 0) {
-        return WASMOS_ERR_FS_BUFFER;
-    }
-    borrow = wasmos_xfer_buffer_borrow(entry->backend, entry->buffer, WASMOS_BUFFER_GRANT_READ);
-    if (borrow < 0) {
-        return WASMOS_ERR_FS_REBORROW;
-    }
-    *out_len = len;
-    return borrow;
-}
-
-/* pending_lend_path for a READDIR: the buffer holds a wasmos_fs_readdir_desc_t
+/* Give `entry` a buffer of its own for a READDIR and lend its backend READ on
+ * it: the buffer holds a wasmos_fs_readdir_desc_t
  * naming the client's buffer, its capacity and the cursor, and the path right
  * after it (wasmos_driver_abi.h). *out_size is the descriptor plus the path.
  *
@@ -560,6 +526,44 @@ static int32_t route_mount_consumed(const char* path, int32_t tail_len) {
     return path_len - tail_len;
 }
 
+/* Route `path` the way a mount point's MKDIR is: through its PARENT, since a
+ * mount registered at `path` itself is what the directory is made for, not
+ * where it is made. The tail is the parent's mount-relative path with the last
+ * component appended. Returns 1 with *out_backend set, 0 when nothing serves
+ * the parent, for "/" or a path ending in '/', and for a result that does not
+ * fit `out_cap`. */
+static int32_t route_in_parent(const char* path, char* out_path, int32_t out_cap,
+                               int32_t* out_path_len, int32_t* out_backend) {
+    static char parent[FSMGR_PATH_MAX];
+    const char* leaf = strrchr(path, '/');
+    int32_t cut;
+    int32_t len;
+
+    if (!leaf || path[0] != '/' || leaf[1] == '\0') {
+        return 0;
+    }
+    cut = (int32_t)(leaf - path);
+    if (cut >= (int32_t)sizeof(parent)) {
+        return 0;
+    }
+    memcpy(parent, path, (uint32_t)cut);
+    parent[cut] = '\0';
+    if (cut == 0) {
+        parent[0] = '/';
+        parent[1] = '\0';
+    }
+    if (!route_absolute_path(parent, out_path, out_cap, out_path_len, out_backend)) {
+        return 0;
+    }
+    len = *out_path_len == 1 ? 0 : *out_path_len; /* a mount's own root: "/" */
+    if (len + (int32_t)strlen(leaf) >= out_cap) {
+        return 0;
+    }
+    str_copy(out_path + len, (size_t)(out_cap - len), leaf);
+    *out_path_len = len + (int32_t)strlen(leaf);
+    return 1;
+}
+
 /* Send the record's PATH REQUEST to the backend its path routes to.
  *
  * `path` (and RENAME's `path2`) is routed, and the mount-relative tail is written
@@ -581,9 +585,14 @@ static int32_t route_mount_consumed(const char* path, int32_t tail_len) {
  * WASMOS_ERR_FS_TRANSLATE: moving data between filesystems is a copy no backend
  * can express, and this layer does not fake one.
  *
- * TODO(#632): the routes compared are those of the paths as they stand, so on
- * the first send a link in either path is not yet followed, and a rename whose
- * paths start on two mounts but resolve onto one is refused.
+ * The routes compared are those of the paths as they stand. A RENAME has both
+ * resolved first (FSMGR_STEP_RENAME_SOURCE, _DEST), so by its first send here
+ * each is physical up to its final component, or up to the first component
+ * that does not exist; a link made meanwhile is still followed on the resend,
+ * and refused there if it leads onto another mount.
+ *
+ * A mount point's MKDIR (FSMGR_STEP_MKDIR) is routed through its parent
+ * (route_in_parent).
  *
  * Returns 0, or a negative packed code; the caller ends the record on one. */
 static int32_t pending_send_path(fsmgr_pending_t* entry) {
@@ -594,8 +603,12 @@ static int32_t pending_send_path(fsmgr_pending_t* entry) {
     int32_t a1 = 0;
     const char* second = 0;
 
-    if (!route_absolute_path(entry->path, g_tail, (int32_t)sizeof(g_tail), &tail_len, &backend) ||
-        backend < 0) {
+    const int32_t routed =
+        entry->step == FSMGR_STEP_MKDIR
+            ? route_in_parent(entry->path, g_tail, (int32_t)sizeof(g_tail), &tail_len, &backend)
+            : route_absolute_path(
+                  entry->path, g_tail, (int32_t)sizeof(g_tail), &tail_len, &backend);
+    if (!routed || backend < 0) {
         return WASMOS_ERR_FS_NOT_FOUND;
     }
     entry->mount_consumed = route_mount_consumed(entry->path, tail_len);
@@ -653,6 +666,24 @@ static int32_t pending_send_path(fsmgr_pending_t* entry) {
         return WASMOS_ERR_FS_REBORROW;
     }
     return pending_send(entry, entry->req_type, tail_len, a1, entry->buffer, entry->borrow);
+}
+
+/* Resolve the record's `path` through symbolic links: a STAT sent as any path
+ * request is (pending_send_path), whose redirects fsmgr_on_redirect splices
+ * into `path` and follows, at most FSMGR_SYMLINK_HOPS times. With `nofollow`
+ * the final component is reported itself (FS_PATH_NOFOLLOW) and only the
+ * components before it are followed. Once answered, `path` is the physical
+ * path -- up to the first component that does not exist, when one does not.
+ * The answer completes `step`. This is the one way fs-manager resolves a path
+ * before acting on it: CHDIR, READLINK, MOUNT, UNMOUNT and RENAME.
+ * Returns 0, or a negative packed code; the caller ends the record on one. */
+static int32_t pending_resolve(fsmgr_pending_t* entry, fsmgr_step_t step, int32_t nofollow) {
+    entry->step = (uint8_t)step;
+    entry->req_type = FS_IPC_STAT_REQ;
+    entry->req_flags = nofollow ? (int32_t)FS_PATH_NOFOLLOW : 0;
+    entry->hops = 0;
+    (void)fsmgr_pending_renew(&g_pending, entry);
+    return pending_send_path(entry);
 }
 
 /* Read `len` bytes of a client's path out of its buffer at `offset` and join it
@@ -751,7 +782,14 @@ static void handle_path_req(fs_client_state_t* state, int32_t source, int32_t re
     if (second) {
         str_copy(entry->path2, sizeof(entry->path2), g_req_path2);
     }
-    rc = pending_send_path(entry);
+    /* A RENAME's mounts are those its paths RESOLVE onto, which the paths as
+     * written do not tell: both are resolved before the mounts are compared
+     * (fsmgr_resolve_done). */
+    if (type == FS_IPC_RENAME_REQ) {
+        rc = pending_resolve(entry, FSMGR_STEP_RENAME_SOURCE, 1);
+    } else {
+        rc = pending_send_path(entry);
+    }
     if (rc != 0) {
         pending_abort(entry, (wasmos_error_code_t)rc);
     }
@@ -795,26 +833,27 @@ static void fsmgr_apply_backend_info(int32_t backend_endpoint, int32_t kind, int
     str_copy(registered->source_id, sizeof(registered->source_id), source_id ? source_id : "");
 }
 
-/* Create one directory in `backend`, under the path that backend sees.
+/* Create the directory at absolute `path` in the filesystem covering its
+ * parent: a path request (pending_send_path, routed through the parent), so a
+ * symbolic link on the way is followed as any request's is.
  *
  * Not waited for, and nobody is answered: an EXISTS reply is the expected case,
  * since this runs on every registration, and a refusal costs the mount point's
  * entry in a listing, not the mount (fsmgr_ensure_mount_points). */
-static void fsmgr_backend_mkdir(int32_t backend, const char* path) {
+static void fsmgr_mount_point_mkdir(const char* path) {
     fsmgr_pending_t* entry;
-    int32_t len = 0;
-    int32_t borrow;
 
-    if (backend < 0 || !path || path[0] != '/' || path[1] == '\0') {
+    if (!path || path[0] != '/' || path[1] == '\0') {
         return;
     }
-    entry = fsmgr_pending_alloc(&g_pending, FSMGR_STEP_MKDIR, backend);
+    entry = fsmgr_pending_alloc(&g_pending, FSMGR_STEP_MKDIR, -1);
     if (!entry) {
         printf("[fs-manager] no record free to create mount point %s\n", path);
         return;
     }
-    borrow = pending_lend_path(entry, path, &len);
-    if (borrow < 0 || pending_send(entry, FS_IPC_MKDIR_REQ, len, 0, entry->buffer, borrow) != 0) {
+    entry->req_type = FS_IPC_MKDIR_REQ;
+    str_copy(entry->path, sizeof(entry->path), path);
+    if (pending_send_path(entry) != 0) {
         pending_end(entry);
     }
 }
@@ -861,12 +900,6 @@ static void fsmgr_ensure_mount_points(void) {
         /* Walk the ancestors: "/mnt", then "/mnt/usb". */
         for (seg_end = 1; mount[seg_end - 1] != '\0';) {
             char ancestor[FSMGR_MOUNT_PATH_MAX];
-            char parent[FSMGR_MOUNT_PATH_MAX];
-            char tail[FSMGR_MOUNT_PATH_MAX];
-            char target[FSMGR_MOUNT_PATH_MAX + FSMGR_MOUNT_PATH_MAX];
-            int32_t tail_len = 0;
-            int32_t backend = -1;
-            int32_t cut;
 
             while (mount[seg_end] != '/' && mount[seg_end] != '\0') {
                 seg_end++;
@@ -877,34 +910,9 @@ static void fsmgr_ensure_mount_points(void) {
             memcpy(ancestor, mount, (uint32_t)seg_end);
             ancestor[seg_end] = '\0';
 
-            /* The covering mount is found by routing the ancestor's PARENT: the
-             * ancestor may itself be a mount, and routing it would then answer
-             * with that mount rather than with what contains it. */
-            cut = seg_end;
-            while (cut > 1 && ancestor[cut - 1] != '/') {
-                cut--;
-            }
-            while (cut > 1 && ancestor[cut - 1] == '/') {
-                cut--;
-            }
-            memcpy(parent, ancestor, (uint32_t)cut);
-            parent[cut] = '\0';
-            if (cut == 0) {
-                parent[0] = '/';
-                parent[1] = '\0';
-            }
-            if (route_absolute_path(parent, tail, (int32_t)sizeof(tail), &tail_len, &backend)) {
-                const char* leaf = &ancestor[cut];
-                while (*leaf == '/') {
-                    leaf++;
-                }
-                if (tail_len == 1 && tail[0] == '/') {
-                    (void)snprintf(target, sizeof(target), "/%s", leaf);
-                } else {
-                    (void)snprintf(target, sizeof(target), "%s/%s", tail, leaf);
-                }
-                fsmgr_backend_mkdir(backend, target);
-            }
+            /* Made in the filesystem covering the ancestor's PARENT: the
+             * ancestor may itself be a mount (fsmgr_mount_point_mkdir). */
+            fsmgr_mount_point_mkdir(ancestor);
             if (mount[seg_end] == '\0') {
                 break;
             }
@@ -934,13 +942,18 @@ static fsmgr_mount_wait_t g_mount_waits[FSMGR_MOUNT_WAITS_CAP];
 
 static void fsmgr_mount_pending_complete(void);
 
-static int fsmgr_mount_exists(const char* path) {
+/* The backend mounted at canonical `path`, or NULL when none is. */
+static fs_backend_t* fsmgr_backend_at_mount(const char* path) {
     for (uint32_t i = 0; i < FS_BACKEND_CAP; ++i) {
         if (g_backends[i].in_use && strcmp(g_backends[i].mount_path, path) == 0) {
-            return 1;
+            return &g_backends[i];
         }
     }
     return 0;
+}
+
+static int fsmgr_mount_exists(const char* path) {
+    return fsmgr_backend_at_mount(path) != 0;
 }
 
 /* Answers every wait whose mount now exists. Run after each registration. */
@@ -1650,9 +1663,8 @@ static int handle_chdir_mount(fs_client_state_t* state, int32_t source, int32_t 
      * record's path is the PHYSICAL directory once it is answered: the
      * working directory fs-manager keeps is the resolved path, as a kernel's
      * is, and a shell that wants the logical one keeps it itself. */
-    entry->req_type = FS_IPC_STAT_REQ;
     str_copy(entry->path, sizeof(entry->path), target);
-    rc = pending_send_path(entry);
+    rc = pending_resolve(entry, FSMGR_STEP_CHDIR_STAT, 0);
     if (rc != 0) {
         pending_abort(entry, (wasmos_error_code_t)rc);
     }
@@ -2232,6 +2244,10 @@ static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t
     }
 }
 
+static void fsmgr_mount_resolved(fsmgr_pending_t* entry, int32_t found, int32_t mode);
+static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fstype_t* fstype,
+                              const char* source_id, const char* mount);
+
 /* FSMGR_IPC_MOUNT_REQ: establish a mount.
  *
  * fs-manager implements no filesystem. It validates the placement, asks the
@@ -2259,9 +2275,12 @@ static void handle_readdir_req(fs_client_state_t* state, int32_t source, int32_t
  * work: fsmgr_ensure_mount_points runs on every registration and creates it in
  * whichever filesystem covers it.
  *
- * TODO(#628): the mount path is keyed as written, not resolved through symbolic
- * links, and the mount-point MKDIR does not follow a redirect; a mount at a path
- * through a link is unreachable, since every lookup follows the link first. */
+ * The mount path is resolved through symbolic links before it is placed
+ * (pending_resolve, then fsmgr_mount_resolved), so the table holds the
+ * PHYSICAL path every lookup through a link arrives at, as a kernel resolves a
+ * mount point. A path that does not exist yet resolves as far as it exists;
+ * the mount point is made there. A path that is a mount as written is refused
+ * at once, without asking a backend. */
 static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                              int32_t desc_len, int32_t buffer_id) {
     uint8_t desc[FSMGR_MOUNT_DESC_MAX];
@@ -2316,11 +2335,69 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
         send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_ABSOLUTE);
         return;
     }
-    for (uint32_t i = 0; i < FS_BACKEND_CAP; ++i) {
-        if (g_backends[i].in_use && strcmp(g_backends[i].mount_path, mount) == 0) {
-            send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_EXISTS);
-            return;
-        }
+    if (fsmgr_mount_exists(mount)) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_EXISTS);
+        return;
+    }
+    if (mount[1] == '\0') {
+        fsmgr_mount_place(source, request_id, fstype, has_source ? source_id : 0, mount);
+        return;
+    }
+    fsmgr_pending_t* entry =
+        pending_for_client(FSMGR_STEP_MOUNT_RESOLVE, -1, source, request_id, state->context_id);
+    if (!entry) {
+        return;
+    }
+    entry->fstype = (int32_t)(fstype - g_fstypes);
+    str_copy(entry->path, sizeof(entry->path), mount);
+    str_copy(entry->path2, sizeof(entry->path2), has_source ? source_id : "");
+    const int32_t rc = pending_resolve(entry, FSMGR_STEP_MOUNT_RESOLVE, 0);
+    if (rc == WASMOS_ERR_FS_NOT_FOUND) {
+        fsmgr_mount_resolved(entry, 0, 0); /* nothing serves it: placed as written */
+    } else if (rc != 0) {
+        pending_abort(entry, (wasmos_error_code_t)rc);
+    }
+}
+
+/* A MOUNT's path resolved (fsmgr_resolve_done): to an existing entry when
+ * `found`, with that entry's `mode`, else as far as it exists. The record ends
+ * here; a client that ended meanwhile has nothing placed for it. */
+static void fsmgr_mount_resolved(fsmgr_pending_t* entry, int32_t found, int32_t mode) {
+    char mount[FSMGR_MOUNT_PATH_MAX];
+    char source_id[BLOCK_DESCRIPTOR_ID_MAX];
+    const int32_t client = entry->client;
+    const int32_t request_id = entry->client_request_id;
+    const fsmgr_fstype_t* fstype = &g_fstypes[entry->fstype];
+    const int32_t has_source = entry->path2[0] != '\0';
+
+    if (found && ((uint32_t)mode & S_IFMT) != S_IFDIR) {
+        pending_abort(entry, WASMOS_ERR_FS_NOT_DIR);
+        return;
+    }
+    if (!fsmgr_mount_path_from_reported(entry->path, mount, (uint32_t)sizeof(mount))) {
+        pending_abort(entry, WASMOS_ERR_FS_PATH_TOO_LONG);
+        return;
+    }
+    str_copy(source_id, sizeof(source_id), entry->path2);
+    pending_end(entry);
+    if (client >= 0) {
+        fsmgr_mount_place(client, request_id, fstype, has_source ? source_id : 0, mount);
+    }
+}
+
+/* Place a mount of `fstype` at the canonical physical `mount`, on the volume
+ * `source_id` (NULL for a type without a device): refused while another is
+ * being placed or when the path is a mount already, else submitted as a unit
+ * and answered once its backend registers (fsmgr_mount_pending_complete). */
+static void fsmgr_mount_place(int32_t source, int32_t request_id, const fsmgr_fstype_t* fstype,
+                              const char* source_id, const char* mount) {
+    if (g_pending_mount.in_use) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_BUSY);
+        return;
+    }
+    if (fsmgr_mount_exists(mount)) {
+        send_fs_error(source, request_id, WASMOS_ERR_FS_MOUNT_EXISTS);
+        return;
     }
 
     /* The driver's arguments, built in the order the drivers document: `id=`
@@ -2331,7 +2408,7 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
     char mount_arg[sizeof(g_pending_mount.args)];
     uint32_t args_len = 0u;
     args[0] = '\0';
-    if (has_source) {
+    if (source_id) {
         str_copy(args, sizeof(args), "id=");
         wasmos_sys_str_append(args, sizeof(args), source_id);
         args_len = (uint32_t)strlen(args);
@@ -2394,18 +2471,24 @@ static void handle_mount_req(fs_client_state_t* state, int32_t source, int32_t r
  * A mount fs-manager placed has a supervised unit (fsmgr_mount_submit). Its
  * backend ends itself after the quiesce, and the client is answered only once
  * that end has been seen and the unit retracted (fsmgr_units_retire), so the
- * path can be mounted again as soon as the answer arrives. */
+ * path can be mounted again as soon as the answer arrives.
+ *
+ * A path that is no mount as written is resolved through symbolic links
+ * (pending_resolve) and looked up again (fsmgr_unmount_resolved), so a mount
+ * is named through a link as it is reached through one. The path as written is
+ * tried first, so a mount whose backend no longer answers can still be
+ * removed by its own path. */
 static void fsmgr_unmount_done(fsmgr_pending_t* entry, int32_t type);
+static void fsmgr_unmount_start(int32_t source, int32_t request_id, int32_t context,
+                                fs_backend_t* victim);
 
 static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t request_id,
                                int32_t path_len, int32_t buffer_id) {
     static uint8_t requested[FSMGR_PATH_MAX];
     static char target[FSMGR_PATH_MAX];
     char mount[FSMGR_MOUNT_PATH_MAX];
-    fs_backend_t* victim = 0;
-    wasmos_error_code_t busy;
+    fs_backend_t* victim;
     fsmgr_pending_t* entry;
-    fsmgr_unit_t* unit;
 
     if (buffer_id <= 0 || path_len <= 0 || path_len >= (int32_t)sizeof(requested) ||
         path_len >= wasmos_xfer_buffer_size()) {
@@ -2425,16 +2508,56 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
         send_fs_error(source, request_id, WASMOS_ERR_FS_NOT_ABSOLUTE);
         return;
     }
-    for (uint32_t i = 0; i < FS_BACKEND_CAP; ++i) {
-        if (g_backends[i].in_use && strcmp(g_backends[i].mount_path, mount) == 0) {
-            victim = &g_backends[i];
-            break;
-        }
-    }
-    if (!victim) {
-        send_fs_error(source, request_id, WASMOS_ERR_FS_NO_BACKEND);
+    victim = fsmgr_backend_at_mount(mount);
+    if (victim) {
+        fsmgr_unmount_start(source, request_id, state->context_id, victim);
         return;
     }
+    entry =
+        pending_for_client(FSMGR_STEP_UNMOUNT_RESOLVE, -1, source, request_id, state->context_id);
+    if (!entry) {
+        return;
+    }
+    str_copy(entry->path, sizeof(entry->path), mount);
+    const int32_t rc = pending_resolve(entry, FSMGR_STEP_UNMOUNT_RESOLVE, 0);
+    if (rc != 0) {
+        pending_abort(entry,
+                      rc == WASMOS_ERR_FS_NOT_FOUND ? WASMOS_ERR_FS_NO_BACKEND
+                                                    : (wasmos_error_code_t)rc);
+    }
+}
+
+/* An UNMOUNT's path resolved (fsmgr_resolve_done): look the physical path up
+ * in the mount table. The record ends here. */
+static void fsmgr_unmount_resolved(fsmgr_pending_t* entry) {
+    char mount[FSMGR_MOUNT_PATH_MAX];
+    const int32_t client = entry->client;
+    const int32_t request_id = entry->client_request_id;
+    const int32_t context = entry->context;
+    fs_backend_t* victim = 0;
+
+    if (fsmgr_mount_path_from_reported(entry->path, mount, (uint32_t)sizeof(mount))) {
+        victim = fsmgr_backend_at_mount(mount);
+    }
+    pending_end(entry);
+    if (client < 0) {
+        return;
+    }
+    if (!victim) {
+        send_fs_error(client, request_id, WASMOS_ERR_FS_NO_BACKEND);
+        return;
+    }
+    fsmgr_unmount_start(client, request_id, context, victim);
+}
+
+/* Remove the mount `victim` for `source`: refused while anything stands in it,
+ * else quiesced and dropped (fsmgr_unmount_done answers). */
+static void fsmgr_unmount_start(int32_t source, int32_t request_id, int32_t context,
+                                fs_backend_t* victim) {
+    wasmos_error_code_t busy;
+    fsmgr_pending_t* entry;
+    fsmgr_unit_t* unit;
+
     busy = fsmgr_mount_busy_reason(victim);
     if (busy != WASMOS_ERR_NONE) {
         send_fs_error(source, request_id, busy);
@@ -2443,8 +2566,7 @@ static void handle_unmount_req(fs_client_state_t* state, int32_t source, int32_t
 
     /* Claimed before anything changes, so a full table refuses the unmount
      * whole rather than dropping a mount it cannot quiesce. */
-    entry = pending_for_client(
-        FSMGR_STEP_UNMOUNT, victim->endpoint, source, request_id, state->context_id);
+    entry = pending_for_client(FSMGR_STEP_UNMOUNT, victim->endpoint, source, request_id, context);
     if (!entry) {
         return;
     }
@@ -2547,6 +2669,15 @@ static void fsmgr_pending_fail(fsmgr_pending_t* entry, wasmos_error_code_t code)
     case FSMGR_STEP_UNMOUNT:
         fsmgr_unmount_done(entry, FS_IPC_ERROR);
         return;
+    case FSMGR_STEP_MOUNT_RESOLVE:
+        /* A link that leads where nothing is mounted: placed there, as a path
+         * nothing serves is on the first send (handle_mount_req). */
+        if (code == WASMOS_ERR_FS_NOT_FOUND) {
+            fsmgr_mount_resolved(entry, 0, 0);
+            return;
+        }
+        pending_abort(entry, code);
+        return;
     default:
         pending_abort(entry, code);
         return;
@@ -2604,9 +2735,8 @@ static void handle_readlink_req(fs_client_state_t* state, int32_t source, int32_
     }
     entry->client_buffer = buffer_id;
     entry->read_cap = cap;
-    entry->req_type = FS_IPC_STAT_REQ;
     str_copy(entry->path, sizeof(entry->path), g_join);
-    rc = pending_send_path(entry);
+    rc = pending_resolve(entry, FSMGR_STEP_READLINK, 0);
     if (rc != 0) {
         pending_abort(entry, (wasmos_error_code_t)rc);
     }
@@ -2701,6 +2831,75 @@ static void fsmgr_on_redirect(fsmgr_pending_t* entry, int32_t consumed, int32_t 
     }
 }
 
+/* Swap a RENAME record's two paths, so the destination can be resolved as
+ * `path`, the one a STAT walks. */
+static void pending_swap_paths(fsmgr_pending_t* entry) {
+    str_copy(g_join, sizeof(g_join), entry->path);
+    str_copy(entry->path, sizeof(entry->path), entry->path2);
+    str_copy(entry->path2, sizeof(entry->path2), g_join);
+}
+
+/* A resolving STAT (pending_resolve) was answered. An entry that exists, or a
+ * path that ends in one that does not (NOT_FOUND), is resolved: `path` is
+ * physical as far as it exists. Any other answer ends the request with the
+ * backend's reason. The step that asked then acts on the physical path. */
+static void fsmgr_resolve_done(fsmgr_pending_t* entry, int32_t type, int32_t r0, int32_t mode) {
+    const int32_t found = type == FS_IPC_RESP;
+    int32_t rc;
+
+    if (!found && r0 != WASMOS_ERR_FS_NOT_FOUND) {
+        pending_abort(entry, r0 < 0 ? (wasmos_error_code_t)r0 : WASMOS_ERR_FS_BACKEND_IPC);
+        return;
+    }
+    switch ((fsmgr_step_t)entry->step) {
+    case FSMGR_STEP_MOUNT_RESOLVE:
+        fsmgr_mount_resolved(entry, found, mode);
+        return;
+    case FSMGR_STEP_UNMOUNT_RESOLVE:
+        if (!found) {
+            pending_abort(entry, WASMOS_ERR_FS_NO_BACKEND);
+            return;
+        }
+        fsmgr_unmount_resolved(entry);
+        return;
+    case FSMGR_STEP_RENAME_SOURCE:
+        /* Only the destination may be missing: a source that is not there
+         * leaves nothing to rename. */
+        if (!found) {
+            pending_abort(entry, WASMOS_ERR_FS_NOT_FOUND);
+            return;
+        }
+        if (entry->client < 0) {
+            pending_end(entry); /* nobody is left to rename for */
+            return;
+        }
+        pending_swap_paths(entry);
+        rc = pending_resolve(entry, FSMGR_STEP_RENAME_DEST, 1);
+        break;
+    case FSMGR_STEP_RENAME_DEST:
+        /* Both resolved: the RENAME itself, whose routes compare the
+         * physical paths (pending_send_path). */
+        if (entry->client < 0) {
+            pending_end(entry);
+            return;
+        }
+        pending_swap_paths(entry);
+        entry->step = FSMGR_STEP_FORWARD;
+        entry->req_type = FS_IPC_RENAME_REQ;
+        entry->req_flags = 0;
+        entry->hops = 0;
+        (void)fsmgr_pending_renew(&g_pending, entry);
+        rc = pending_send_path(entry);
+        break;
+    default:
+        pending_abort(entry, WASMOS_ERR_FS_BACKEND_IPC);
+        return;
+    }
+    if (rc != 0) {
+        pending_abort(entry, (wasmos_error_code_t)rc);
+    }
+}
+
 static void fsmgr_pending_complete(fsmgr_pending_t* entry, int32_t type, int32_t r0, int32_t r1,
                                    int32_t r2, int32_t r3) {
     if (type == FS_IPC_SYMLINK_REDIRECT) {
@@ -2733,6 +2932,12 @@ static void fsmgr_pending_complete(fsmgr_pending_t* entry, int32_t type, int32_t
         return;
     case FSMGR_STEP_UNMOUNT:
         fsmgr_unmount_done(entry, type);
+        return;
+    case FSMGR_STEP_MOUNT_RESOLVE:
+    case FSMGR_STEP_UNMOUNT_RESOLVE:
+    case FSMGR_STEP_RENAME_SOURCE:
+    case FSMGR_STEP_RENAME_DEST:
+        fsmgr_resolve_done(entry, type, r0, r1);
         return;
     case FSMGR_STEP_DISCARD_CLOSE:
     case FSMGR_STEP_MKDIR:

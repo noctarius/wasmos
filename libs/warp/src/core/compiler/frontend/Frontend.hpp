@@ -117,9 +117,42 @@ private:
   void parseTableSection();
 
   ///
+  /// @brief Read a table type (element type and limits) into the module info, for a defined or an imported table
+  ///
+  /// @throws ValidationException If the element type is not a reference type, or the limits are malformed
+  /// @throws FeatureNotSupportedException If the element type is not funcref
+  /// @throws ImplementationLimitationException If a size exceeds the implementation limit
+  void readTableType();
+
+  ///
+  /// @brief Reserve the table elements of the module's table in compiler memory, all unset
+  ///
+  void reserveTableElements();
+
+  ///
+  /// @brief Read the rest of a `global.get` segment offset expression whose global is an immutable imported i32
+  ///
+  /// @return uint32_t The global's bound value
+  /// @throws ValidationException If the global is not an immutable imported i32, or the expression does not end
+  uint32_t readImportedConstOffset();
+
+  ///
+  /// @brief Find the embedder's GlobalSymbol of a given module and field name
+  ///
+  /// @return GlobalSymbol const* The symbol, or nullptr if there is none
+  GlobalSymbol const *findGlobalSymbol(char const *const moduleName, uint32_t const moduleNameLength, char const *const fieldName,
+                                       uint32_t const fieldNameLength) const VB_NOEXCEPT;
+
+  ///
   /// @brief Parse the WebAssembly memory section
   ///
   void parseMemorySection();
+
+  ///
+  /// @brief Read memory limits into the module info, for a defined or an imported memory
+  ///
+  /// @throws ValidationException If the limits are malformed or exceed 65536 pages
+  void readMemoryType();
 
   ///
   /// @brief Parse the WebAssembly global section

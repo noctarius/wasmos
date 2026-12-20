@@ -417,6 +417,17 @@ public:
     runtime_.iterateMutableGlobals(callback);
   }
 
+#if LINEAR_MEMORY_BOUNDS_CHECKS
+  ///
+  /// @brief Declare the linear memory shared with the other instances of a dylink.0 link set (WASMOS
+  /// docs/architecture/41-dynamic-libraries.md): the memory provider zero-fills it, the instance never clears it. Call
+  /// before initFromCompiledBinary.
+  ///
+  inline void setSharedLinearMemory() VB_NOEXCEPT {
+    runtimeMemoryManager_.setSharedLinearMemory();
+  }
+#endif
+
   ///
   /// @brief Get the Linear Memory Region
   ///

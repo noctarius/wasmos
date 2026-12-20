@@ -1324,6 +1324,53 @@ def build(b):
         built += [test, fixture]
         steps.append([f"./{test}", fixture])
 
+    # dylink.0 link sets through host WARP (docs/architecture/41-dynamic-
+    # libraries.md): the link-set core binds, WARP's host JIT runs. Both host
+    # architectures WARP generates code for.
+    dylink_test = unit / "test_warp_dylink.cpp"
+    if warp_host:
+        b.index(
+            dylink_test,
+            [
+                clangxx,
+                *warp_host["flags"],
+                "-DENABLE_ADVANCED_APIS=1",
+                "-iquote",
+                str(R("src/kernel/include")),
+                f"-I{unit}",
+            ],
+        )
+    if warp_host and _ARCH in ("x86_64", "amd64", "arm64", "aarch64"):
+        host = b.toolchain("host")
+        objs = host.compile(
+            warp_host["sources"] + [dylink_test],
+            # ENABLE_ADVANCED_APIS: the compile overload that binds imported
+            # globals (WasmModule.hpp), which a link set's __memory_base,
+            # __table_base and GOT entries need.
+            cxxflags=warp_host["flags"]
+            + [
+                "-DENABLE_ADVANCED_APIS=1",
+                "-iquote",
+                str(R("src/kernel/include")),
+                f"-I{unit}",
+            ],
+            subdir="obj/warp_dylink_test",
+        )
+        objs += host.compile(
+            [R("src/kernel/dylink.c")],
+            cflags=["-std=c11", "-iquote", str(R("src/kernel/include"))],
+            subdir="obj/warp_dylink_test",
+        )
+        test = "test_warp_dylink"
+        b.command(
+            [test],
+            [clangxx, *objs, "-o", test],
+            inputs=objs,
+            description=f"LINK[host] {test}",
+        )
+        built.append(test)
+        steps.append([f"./{test}", str(R("tests/unit/fixtures/dylink"))])
+
     b.run_target(
         "run-kernel-unit-tests",
         steps,

@@ -294,7 +294,7 @@ uint32_t Runtime::initializeModule(Span<NativeSymbol const> const &dynamicallyLi
 
   writeToPtr<uint32_t>(actualMemoryBaseData, actualMemorySize);
 
-  assert(getMemoryBase() + Basedata::FromStart::linkData + linkDataLength ==
+  assert(getMemoryBase() + Basedata::FromStart::linkData + linkDataLength <=
              getMemoryBase() + basedataLength - Basedata::FromEnd::getLast(binaryModule_.getStacktraceEntryCount()) &&
          "Metadata size error");
 

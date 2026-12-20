@@ -53,6 +53,10 @@ and backends that this requires are allowed:
   body, and the positions of the canonical signature map and of the
   memory-size record (the cell's address and the link set's maximum), under
   the binary version's WASMOS revision;
+- the basedata padded to a 4 KiB multiple, so each instance's window onto the
+  shared memory starts page-aligned, with the binary-module version carrying
+  a WASMOS revision in its high half so binaries of another layout are
+  refused; and an active memory manager that does not zero a shared memory;
 - in the x86_64 and AArch64 backends: `memory.size`/`memory.grow` through a
   memory-size cell shared by the link set, `call_indirect` and direct calls
   that switch to the target instance, and the trap path under such a switch.

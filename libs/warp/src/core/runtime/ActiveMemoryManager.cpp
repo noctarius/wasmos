@@ -178,9 +178,11 @@ bool ActiveMemoryManager::ensureLinearSize(uint32_t const requiredLinearBytes) V
     return false;
   }
 
-  uint8_t *const linearMemoryStart{basedataStart + basedataSize_};
-  static_cast<void>(
-      std::memset(linearMemoryStart + usableLinMemBytes_, 0x00, static_cast<size_t>(requiredLinearBytes) - static_cast<size_t>(usableLinMemBytes_)));
+  if (!sharedLinearMemory_) {
+    uint8_t *const linearMemoryStart{basedataStart + basedataSize_};
+    static_cast<void>(std::memset(linearMemoryStart + usableLinMemBytes_, 0x00,
+                                  static_cast<size_t>(requiredLinearBytes) - static_cast<size_t>(usableLinMemBytes_)));
+  }
   usableLinMemBytes_ = requiredLinearBytes;
   return true;
 }

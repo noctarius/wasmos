@@ -620,10 +620,50 @@ void Frontend::parseImportSection() {
 
       break;
     }
-    case WasmImportExportType::TABLE:
-      throw FeatureNotSupportedException(ErrorCode::Imported_table_not_supported);
-    case WasmImportExportType::MEM:
-      throw FeatureNotSupportedException(ErrorCode::Imported_memory_not_supported);
+    case WasmImportExportType::TABLE: {
+      // The funcref table of a dylink.0 link set, shared by its modules (WASMOS docs/architecture/41-dynamic-libraries.md).
+      // Its elements are reserved where the table section would be (postSectionAction), after the function definitions
+      // this loop and the function section write contiguously.
+      if (moduleInfo_.hasTable) {
+        throw FeatureNotSupportedException(ErrorCode::Reference_type_feature_not_implemented);
+      }
+      moduleInfo_.hasTable = true;
+      moduleInfo_.tableIsImported = true;
+      readTableType();
+      // The import's limits are the module's own minimum; the link set's table is as large as the embedder says, through
+      // an i32 GlobalSymbol named like the table import
+      GlobalSymbol const *const tableSize{findGlobalSymbol(moduleName, moduleNameLength, fieldName, fieldNameLength)};
+      if ((tableSize != nullptr) && (tableSize->getType() == WasmType::I32)) {
+        uint32_t const size{tableSize->getUInt32()};
+        if ((size < moduleInfo_.tableInitialSize) || (size > ImplementationLimits::numTableEntries) ||
+            (moduleInfo_.tableHasSizeLimit && (size > moduleInfo_.tableMaximumSize))) {
+          throw ValidationException(ErrorCode::Table_initial_size_too_long);
+        }
+        moduleInfo_.tableInitialSize = size;
+      }
+      break;
+    }
+    case WasmImportExportType::MEM: {
+      // The linear memory of a dylink.0 link set, shared by its modules.
+      if (moduleInfo_.hasMemory) {
+        throw ValidationException(ErrorCode::Only_one_memory_instance_allowed);
+      }
+      moduleInfo_.hasMemory = true;
+      moduleInfo_.memoryIsImported = true;
+      readMemoryType();
+      // The import's limits are the module's own minimum; the link set's memory has as many pages as the embedder says,
+      // through an i32 GlobalSymbol named like the memory import
+      GlobalSymbol const *const memoryPages{findGlobalSymbol(moduleName, moduleNameLength, fieldName, fieldNameLength)};
+      if ((memoryPages != nullptr) && (memoryPages->getType() == WasmType::I32)) {
+        uint32_t const pages{memoryPages->getUInt32()};
+        if ((pages < moduleInfo_.memoryInitialSize) || (pages > 65536U) ||
+            (moduleInfo_.memoryHasSizeLimit && (pages > moduleInfo_.memoryMaximumSize))) {
+          throw ValidationException(ErrorCode::Memory_size_must_be_at_most_65536_pages__4GiB_);
+        }
+        moduleInfo_.memoryInitialSize = pages;
+      }
+      break;
+    }
     case WasmImportExportType::GLOBAL: {
       // Importing a global variable
       WasmType const globalType{br_.readByte<WasmType>()};
@@ -642,11 +682,6 @@ void Frontend::parseImportSection() {
         } else {
           throw ValidationException(ErrorCode::Invalid_global_type);
         }
-      }
-
-      // Check if mutable imported globals are supported
-      if (isMutable) {
-        throw FeatureNotSupportedException(ErrorCode::Mutable_imported_globals_not_supported);
       }
 
       bool foundImport{false};
@@ -672,6 +707,15 @@ void Frontend::parseImportSection() {
             globalDef.type = MachineTypeUtil::from(globalType);
             globalDef.isImported = true;
             globalDef.linkDataOffset = 0U;
+            globalDef.reg = TReg::NONE;
+            if (isMutable) {
+              // Bound by value (WASMOS docs/architecture/41-dynamic-libraries.md, "The Link-Set Profile"): the module owns
+              // the variable, initialised from the symbol's value like a defined mutable global, in an 8-byte aligned
+              // link-data slot of its own
+              moduleInfo_.linkDataLength = roundUpToPow2(moduleInfo_.linkDataLength, 3U);
+              globalDef.linkDataOffset = moduleInfo_.linkDataLength;
+              moduleInfo_.linkDataLength += 8U;
+            }
 
             // Set the initial value from the symbol
             switch (globalType) {
@@ -743,97 +787,143 @@ void Frontend::parseFunctionSection() {
   }
 }
 
+static OPCode parseOpCode(BytecodeReader &br);
+
+uint32_t Frontend::readImportedConstOffset() {
+  // A segment of a dylink.0 module is placed at `global.get __memory_base` or `__table_base`: an immutable imported
+  // i32 global whose value the embedder supplies (WASMOS docs/architecture/41-dynamic-libraries.md)
+  uint32_t const globalIndex{br_.readLEB128<uint32_t>()};
+  if (globalIndex >= moduleInfo_.numImportedGlobals) {
+    throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
+  }
+  ModuleInfo::GlobalDef const &globalDef{moduleInfo_.getGlobalDef(globalIndex)};
+  if (globalDef.isMutable || (globalDef.type != MachineType::I32)) {
+    throw ValidationException(ErrorCode::Constant_expression_offset_has_to_be_of_type_i32);
+  }
+  OPCode const instruction{parseOpCode(br_)};
+  if (instruction != OPCode::END) {
+    throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
+  }
+  return globalDef.initialValue.u32;
+}
+
+GlobalSymbol const *Frontend::findGlobalSymbol(char const *const moduleName, uint32_t const moduleNameLength, char const *const fieldName,
+                                               uint32_t const fieldNameLength) const VB_NOEXCEPT {
+  for (uint32_t symbolIndex{0U}; symbolIndex < globalSymbols_.size(); symbolIndex++) {
+    GlobalSymbol const &symbol{globalSymbols_[symbolIndex]};
+    size_t const symbolNameLength{strlen_s(symbol.getFieldName(), static_cast<size_t>(ImplementationLimits::maxStringLength))};
+    size_t const symbolModuleNameLength{strlen_s(symbol.getModuleName(), static_cast<size_t>(ImplementationLimits::maxStringLength))};
+    if ((symbolModuleNameLength == moduleNameLength) && (symbolNameLength == fieldNameLength) &&
+        (std::strncmp(moduleName, symbol.getModuleName(), static_cast<size_t>(moduleNameLength)) == 0) &&
+        (std::strncmp(fieldName, symbol.getFieldName(), static_cast<size_t>(fieldNameLength)) == 0)) {
+      return &symbol;
+    }
+  }
+  return nullptr;
+}
+
 // Parse table section if it's there
 void Frontend::parseTableSection() {
   uint32_t const numTables{br_.readLEB128<uint32_t>()};
 
-  // So far, even the spec only allows a single table section
-  if (numTables > 1U) {
+  // So far, even the spec only allows a single table section; an imported table counts as the module's one table
+  if ((numTables > 1U) || ((numTables == 1U) && moduleInfo_.tableIsImported)) {
     throw FeatureNotSupportedException(ErrorCode::Reference_type_feature_not_implemented);
   }
-  moduleInfo_.hasTable = true;
   for (uint32_t i{0U}; i < numTables; i++) {
-    WasmType const elementType{br_.readByte<WasmType>()};
-    if (!WasmTypeUtil::isRefType(elementType)) {
-      throw ValidationException(ErrorCode::Only_table_type__funcref__allowed);
-    }
-    if (elementType != WasmType::FUNC_REF) {
-      throw FeatureNotSupportedException(ErrorCode::Reference_type_feature_not_implemented);
-    }
-    uint8_t const hasSizeLimit{br_.readByte<uint8_t>()};
+    moduleInfo_.hasTable = true;
+    readTableType();
+    reserveTableElements();
+  }
+}
 
-    // hasSizeLimit flag is only allowed to be 0 = false or 1 = true
-    if ((hasSizeLimit != 0U) && (hasSizeLimit != 1U)) {
-      throw ValidationException(ErrorCode::Unknown_size_limit_flag);
-    }
+void Frontend::readTableType() {
+  WasmType const elementType{br_.readByte<WasmType>()};
+  if (!WasmTypeUtil::isRefType(elementType)) {
+    throw ValidationException(ErrorCode::Only_table_type__funcref__allowed);
+  }
+  if (elementType != WasmType::FUNC_REF) {
+    throw FeatureNotSupportedException(ErrorCode::Reference_type_feature_not_implemented);
+  }
+  uint8_t const hasSizeLimit{br_.readByte<uint8_t>()};
 
-    // Convert to bool
-    moduleInfo_.tableHasSizeLimit = hasSizeLimit != 0U;
-    moduleInfo_.tableInitialSize = br_.readLEB128<uint32_t>();
-    if (moduleInfo_.tableInitialSize > ImplementationLimits::numTableEntries) {
-      throw ImplementationLimitationException(ErrorCode::Table_initial_size_too_long);
-    }
+  // hasSizeLimit flag is only allowed to be 0 = false or 1 = true
+  if ((hasSizeLimit != 0U) && (hasSizeLimit != 1U)) {
+    throw ValidationException(ErrorCode::Unknown_size_limit_flag);
+  }
 
-    if (moduleInfo_.tableHasSizeLimit) {
-      moduleInfo_.tableMaximumSize = br_.readLEB128<uint32_t>();
-      if (moduleInfo_.tableMaximumSize < moduleInfo_.tableInitialSize) {
-        throw ValidationException(ErrorCode::Maximum_table_size_smaller_than_initial_table_size);
-      }
-      if (moduleInfo_.tableMaximumSize > ImplementationLimits::numTableEntries) {
-        throw ImplementationLimitationException(ErrorCode::Table_Maximum_Size_too_long);
-      }
-    }
+  // Convert to bool
+  moduleInfo_.tableHasSizeLimit = hasSizeLimit != 0U;
+  moduleInfo_.tableInitialSize = br_.readLEB128<uint32_t>();
+  if (moduleInfo_.tableInitialSize > ImplementationLimits::numTableEntries) {
+    throw ImplementationLimitationException(ErrorCode::Table_initial_size_too_long);
+  }
 
-    // Initialize space in memory for storing all table elements, even if not
-    // all table elements are defined
-    moduleInfo_.tableElements.setOffset(memory_.alignForType<ModuleInfo::TableElement>(), memory_);
-    memory_.step(moduleInfo_.tableInitialSize * static_cast<uint32_t>(sizeof(ModuleInfo::TableElement)));
-    for (uint32_t j{0U}; j < moduleInfo_.tableInitialSize; j++) {
-      // Dummy (unknown) function index, initialize all elements with
-      // unknownValues so they can later be differentiated from an actual
-      // function index without needing another bool flag determining whether
-      // the value has been set
-      constexpr uint32_t unknownValue{0xFFFFFFFFU};
-      moduleInfo_.tableElements[j].fncIndex = unknownValue;
-      moduleInfo_.tableElements[j].exportWrapperOffset = unknownValue;
+  if (moduleInfo_.tableHasSizeLimit) {
+    moduleInfo_.tableMaximumSize = br_.readLEB128<uint32_t>();
+    if (moduleInfo_.tableMaximumSize < moduleInfo_.tableInitialSize) {
+      throw ValidationException(ErrorCode::Maximum_table_size_smaller_than_initial_table_size);
     }
+    if (moduleInfo_.tableMaximumSize > ImplementationLimits::numTableEntries) {
+      throw ImplementationLimitationException(ErrorCode::Table_Maximum_Size_too_long);
+    }
+  }
+}
+
+void Frontend::reserveTableElements() {
+  // Initialize space in memory for storing all table elements, even if not
+  // all table elements are defined
+  moduleInfo_.tableElements.setOffset(memory_.alignForType<ModuleInfo::TableElement>(), memory_);
+  memory_.step(moduleInfo_.tableInitialSize * static_cast<uint32_t>(sizeof(ModuleInfo::TableElement)));
+  for (uint32_t j{0U}; j < moduleInfo_.tableInitialSize; j++) {
+    // Dummy (unknown) function index, initialize all elements with
+    // unknownValues so they can later be differentiated from an actual
+    // function index without needing another bool flag determining whether
+    // the value has been set
+    constexpr uint32_t unknownValue{0xFFFFFFFFU};
+    moduleInfo_.tableElements[j].fncIndex = unknownValue;
+    moduleInfo_.tableElements[j].exportWrapperOffset = unknownValue;
   }
 }
 
 // Parse memory section, defining a memory (if it's there)
 void Frontend::parseMemorySection() {
   uint32_t const numMemories{br_.readLEB128<uint32_t>()};
-  // Only one memory currently allowed, even according to the spec
-  if (numMemories > 1U) {
+  // Only one memory currently allowed, even according to the spec; an imported memory counts as the module's one memory
+  if ((numMemories > 1U) || ((numMemories == 1U) && moduleInfo_.memoryIsImported)) {
     throw ValidationException(ErrorCode::Only_one_memory_instance_allowed);
   }
   for (uint32_t i{0U}; i < numMemories; i++) {
     moduleInfo_.hasMemory = true;
-    uint8_t const hasSizeLimit{br_.readByte<uint8_t>()};
-
-    // Only 0 and 1 allowed
-    if ((hasSizeLimit != 0U) && (hasSizeLimit != 1U)) {
-      throw ValidationException(ErrorCode::Unknown_size_limit_flag);
-    }
-
-    // Convert to bool
-    moduleInfo_.memoryHasSizeLimit = hasSizeLimit != 0U;
-    moduleInfo_.memoryInitialSize = br_.readLEB128<uint32_t>();
-
-    if (moduleInfo_.memoryHasSizeLimit) {
-      moduleInfo_.memoryMaximumSize = br_.readLEB128<uint32_t>();
-      if (moduleInfo_.memoryMaximumSize < moduleInfo_.memoryInitialSize) {
-        throw ValidationException(ErrorCode::Maximum_memory_size_smaller_than_initial_memory_size);
-      }
-    }
-
-    if ((moduleInfo_.memoryInitialSize > 65536U) || (moduleInfo_.memoryHasSizeLimit && (moduleInfo_.memoryMaximumSize > 65536U))) {
-      throw ValidationException(ErrorCode::Memory_size_must_be_at_most_65536_pages__4GiB_);
-    }
+    readMemoryType();
   }
 
   uint32_t const bytesForAlignment{deltaToNextPow2(compiler_.output_.size(), 2U)};
   compiler_.output_.step(bytesForAlignment);
+}
+
+void Frontend::readMemoryType() {
+  uint8_t const hasSizeLimit{br_.readByte<uint8_t>()};
+
+  // Only 0 and 1 allowed
+  if ((hasSizeLimit != 0U) && (hasSizeLimit != 1U)) {
+    throw ValidationException(ErrorCode::Unknown_size_limit_flag);
+  }
+
+  // Convert to bool
+  moduleInfo_.memoryHasSizeLimit = hasSizeLimit != 0U;
+  moduleInfo_.memoryInitialSize = br_.readLEB128<uint32_t>();
+
+  if (moduleInfo_.memoryHasSizeLimit) {
+    moduleInfo_.memoryMaximumSize = br_.readLEB128<uint32_t>();
+    if (moduleInfo_.memoryMaximumSize < moduleInfo_.memoryInitialSize) {
+      throw ValidationException(ErrorCode::Maximum_memory_size_smaller_than_initial_memory_size);
+    }
+  }
+
+  if ((moduleInfo_.memoryInitialSize > 65536U) || (moduleInfo_.memoryHasSizeLimit && (moduleInfo_.memoryMaximumSize > 65536U))) {
+    throw ValidationException(ErrorCode::Memory_size_must_be_at_most_65536_pages__4GiB_);
+  }
 }
 
 /// @brief parse op code
@@ -1111,7 +1201,7 @@ void Frontend::parseElementSection() {
         throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
       }
     } else if (instruction == OPCode::GLOBAL_GET) {
-      throw FeatureNotSupportedException(ErrorCode::Imported_globals_not_supported);
+      offset = readImportedConstOffset();
     } else {
       throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
     }
@@ -2724,7 +2814,7 @@ void Frontend::parseDataSection() {
         throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
       }
     } else if (instruction == OPCode::GLOBAL_GET) {
-      throw FeatureNotSupportedException(ErrorCode::Imported_globals_not_supported);
+      offset = readImportedConstOffset();
     } else {
       throw ValidationException(ErrorCode::Malformed_constant_expression_offset);
     }
@@ -2793,8 +2883,11 @@ void Frontend::serializeStartFunctionSection() {
 void Frontend::serializeWasmGlobalsBinarySection() {
   uint32_t const sectionStartSize{compiler_.output_.size()};
   uint32_t writtenGlobals{0U};
-  for (uint32_t i{0U}; i < moduleInfo_.numNonImportedGlobals; i++) {
-    ModuleInfo::GlobalDef const &globalDef{moduleInfo_.nonImportGlobals[i]};
+  // Mutable imported globals first (bound by value, see parseImportSection), then the module's own
+  uint32_t const numGlobals{moduleInfo_.numImportedGlobals + moduleInfo_.numNonImportedGlobals};
+  for (uint32_t i{0U}; i < numGlobals; i++) {
+    ModuleInfo::GlobalDef const &globalDef{(i < moduleInfo_.numImportedGlobals) ? moduleInfo_.importGlobals[i]
+                                                                                 : moduleInfo_.nonImportGlobals[i - moduleInfo_.numImportedGlobals]};
     // Non-mutable globals will be inlined anyway
     if (!globalDef.isMutable) {
       continue;
@@ -3204,6 +3297,13 @@ void Frontend::postSectionAction(SectionType const sectionType) {
 
     // Initialize the whole array to 0xFF because 0xFFFF'FFFF means it is  uninitialized
     static_cast<void>(std::memset(moduleInfo_.wasmFncBodyBinaryPositions(), 0xFF, static_cast<size_t>(arrayLength)));
+    break;
+  }
+  case SectionType::TABLE: {
+    // An imported table has no table section; its elements are reserved where the section would be
+    if (moduleInfo_.tableIsImported) {
+      reserveTableElements();
+    }
     break;
   }
   case SectionType::CODE: {

@@ -216,9 +216,13 @@ constexpr uint32_t linkData{8U};
 ///
 /// @param linkDataLength Length of the link data
 /// @param stacktraceRecordCount Number of stack trace entries to record
-/// @return uint32_t Length of the basedata
+/// @return uint32_t Length of the basedata, a multiple of 4 KiB
+///
+/// The length is padded (between the link data and the FromEnd fields) to a 4 KiB page, so linear memory starts
+/// page-aligned in a page-aligned job memory: the instances of a dylink.0 link set map one linear memory into a window
+/// each, and a page can only be mapped at one offset within a page (WASMOS docs/architecture/41-dynamic-libraries.md).
 constexpr uint32_t length(uint32_t const linkDataLength, uint32_t const stacktraceRecordCount) VB_NOEXCEPT {
-  return (FromStart::linkData + linkDataLength) + static_cast<uint32_t>(FromEnd::getLast(stacktraceRecordCount));
+  return ((FromStart::linkData + linkDataLength) + static_cast<uint32_t>(FromEnd::getLast(stacktraceRecordCount)) + 4095U) & ~4095U;
 }
 
 } // namespace Basedata

@@ -80,13 +80,20 @@ public:
   /// @brief Get address of the basedata-start pointer.
   /// @return Pointer to internal basedata-start pointer.
   uint8_t *const *getBasedataStartPtrPtr() const VB_NOEXCEPT;
+  /// @brief Declare the linear memory shared with other instances (a dylink.0 link set, WASMOS
+  /// docs/architecture/41-dynamic-libraries.md): the extension request maps memory its provider zero-filled when it was
+  /// committed, which another instance may since have written, so newly usable bytes are not cleared here. Call before
+  /// init.
+  inline void setSharedLinearMemory() VB_NOEXCEPT {
+    sharedLinearMemory_ = true;
+  }
 
 private:
   /// @brief Ensure backing allocation can store basedata plus required linear size.
   /// @param requiredLinearBytes Required linear-memory size in bytes.
   /// @return true if backing memory is large enough.
   bool ensureCapacityForLinearSize(uint32_t const requiredLinearBytes) VB_NOEXCEPT;
-  /// @brief Make a linear-memory prefix usable and zero-initialize newly exposed bytes.
+  /// @brief Make a linear-memory prefix usable and zero-initialize newly exposed bytes (unless the memory is shared).
   /// @param requiredLinearBytes Required usable linear-memory size in bytes.
   /// @return true if requested bytes are usable.
   bool ensureLinearSize(uint32_t const requiredLinearBytes) VB_NOEXCEPT;
@@ -105,6 +112,8 @@ private:
   uint32_t usableLinMemBytes_;
   /// @brief Maximal requested total RAM in bytes that could not be fulfilled.
   uint64_t maxDesiredRamOnMemoryExtendFailed_;
+  /// @brief Whether the linear memory is shared with other instances (@ref setSharedLinearMemory).
+  bool sharedLinearMemory_ = false;
 };
 
 } // namespace vb

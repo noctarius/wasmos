@@ -954,7 +954,7 @@ int32_t dylink_resolve(const dylink_member_t* members, uint32_t count, uint32_t 
     if (!members || importer >= count || !imp || !out) {
         return WASMOS_ERR_DL_UNRESOLVED;
     }
-    dylink_binding_t b = {.value = 0u};
+    dylink_binding_t b = {.kind = DYLINK_BIND_VALUE};
     const dylink_member_t* self = &members[importer];
     int env = dylink_str_eq(imp->module, "env");
 

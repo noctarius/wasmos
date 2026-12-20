@@ -32,7 +32,10 @@ public:
   /// @brief Type of the pointer to the trap implementation
   using TrapFncPtr = void (*)(uint8_t *linearMemoryBase, uint32_t trapCode);
 
-  static constexpr uint32_t versionNumber{3U}; ///< Current version of the binary module
+  /// @brief Current version of the binary module: upstream version 3 in the low half; the high half is the WASMOS
+  /// revision (1: page-aligned basedata and mutable imported globals in the globals section), so a binary compiled
+  /// before a revision is refused rather than run with another basedata layout
+  static constexpr uint32_t versionNumber{(1U << 16U) | 3U};
 
   /// @brief Default constructor
   BinaryModule() VB_NOEXCEPT = default;

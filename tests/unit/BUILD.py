@@ -1371,6 +1371,48 @@ def build(b):
         built.append(test)
         steps.append([f"./{test}", str(R("tests/unit/fixtures/dylink"))])
 
+    # The cross-instance call stub of a link set, run for the host's own
+    # architecture (its machine code is that architecture's).
+    stub_arch = {
+        "x86_64": "x86_64",
+        "amd64": "x86_64",
+        "arm64": "aarch64",
+        "aarch64": "aarch64",
+    }.get(_ARCH)
+    stub_test = unit / "test_warp_r3_call_stub.c"
+    # gnu11: mmap's MAP_ANON is a POSIX extension glibc hides under -std=c11.
+    stub_flags = [
+        "-std=gnu11",
+        "-Wall",
+        "-include",
+        str(R("src/libc/include/wasmos_cast.h")),
+        "-iquote",
+        str(R("src/kernel/include")),
+        "-iquote",
+        str(R("src/shared")),
+        "-iquote",
+        str(R("abi/generated/c")),
+        f"-I{unit}",
+    ]
+    if stub_arch == "aarch64":
+        stub_flags.append("-DWASMOS_ARCH_AARCH64")
+    if stub_arch:
+        b.index(stub_test, [clang, *stub_flags])
+        objs = b.toolchain("host").compile(
+            [stub_test, R(f"src/kernel/arch/{stub_arch}/warp_ring3_{stub_arch}.c")],
+            cflags=stub_flags,
+            subdir="obj/warp_r3_call_stub",
+        )
+        test = "test_warp_r3_call_stub"
+        b.command(
+            [test],
+            [clang, *objs, "-o", test],
+            inputs=objs,
+            description=f"LINK[host] {test}",
+        )
+        built.append(test)
+        steps.append([f"./{test}"])
+
     b.run_target(
         "run-kernel-unit-tests",
         steps,

@@ -555,7 +555,17 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
             klog_write("[warp] r3 linmem: slot window query failed\n");
             return -1;
         }
+        /* The slot's whole pages before the block's data hold only the allocator
+         * header (warp/shim.cpp, linmem_slot_header): kernel-only, not published. */
         uint64_t data_offset = linmem_virt - basedataLength - slot_va_base;
+        uint64_t header_bytes = data_offset & ~(kPageSize - 1ULL);
+        if (header_bytes / kPageSize >= total_pages) {
+            klog_write("[warp] r3 linmem: slot has no committed data page\n");
+            return -1;
+        }
+        uint64_t data_va_base = slot_va_base + header_bytes;
+        data_offset -= header_bytes;
+        total_pages -= header_bytes / kPageSize;
         uint64_t user_linmem_base = WARP_R3_LINMEM_BASE + (linmem_virt & (kPageSize - 1ULL));
         uint64_t user_va_base = user_linmem_base - data_offset - basedataLength;
         Ring3LinmemMapState* state = ring3_slot_map(slot_va_base, true);
@@ -571,7 +581,7 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         int rc = ring3_map_linmem_locked(state,
                                          user_root,
                                          user_va_base,
-                                         slot_va_base,
+                                         data_va_base,
                                          total_pages,
                                          basedataLength,
                                          data_offset,

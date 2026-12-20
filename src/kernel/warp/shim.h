@@ -61,6 +61,16 @@ int warp_heap_probe_growth(size_t size);
  * buffer takes the slot instead. */
 void warp_linmem_reserve_hint(uint32_t pid, uint64_t reserve_bytes);
 
+/* Make the block the armed hint (warp_linmem_reserve_hint) moves an instance of a
+ * dylink.0 link set (docs/architecture/41-dynamic-libraries.md) whose basedata is
+ * `basedata_length` bytes (a multiple of 4 KiB, Basedata::length). The main
+ * module's block (`member` 0) is the link set's memory: it commits the frames. A
+ * library's block (`member` 1) is a member slot whose linear-memory pages are
+ * those frames, committed through the main block's slot when a member reaches
+ * them first; the main block must already be in its slot. Call right after
+ * warp_linmem_reserve_hint, for the same pid. */
+void warp_linmem_link_set_hint(uint32_t pid, uint32_t basedata_length, int member);
+
 /* Linear-memory capacity in bytes `pid` can commit without relocating: the ceiling
  * the overlay mapper scans to when it places a window above the module's formal
  * memory size.  The slot's capacity once the block has moved into its VA slot, or

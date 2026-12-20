@@ -60,7 +60,8 @@ std::vector<uint8_t> read_fixture(const char* name) {
  * stack. */
 uint8_t* stack_fence() {
     uint8_t marker = 0;
-    return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(&marker) - 256u * 1024u);
+    return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(&marker) -
+                                      static_cast<uintptr_t>(256u * 1024u));
 }
 
 std::string str(dylink_str_t s) {
@@ -336,7 +337,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
     constexpr uint32_t kPages = 16u;
     g_closures_used = 0;
     /* Room for the memory to grow (test_memory_grown_by_one_instance_is_seen_by_all). */
-    if (!shared_memory_create(shm, 2u * kPages * 65536u)) {
+    if (!shared_memory_create(shm, static_cast<size_t>(2u * kPages * 65536u))) {
         return __LINE__;
     }
     set.resize(3);

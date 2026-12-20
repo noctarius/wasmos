@@ -81,6 +81,59 @@ void arch_warp_r3_write_return_page(uint8_t* page) {
     put_insn(et + 16, A64_BR_X16);
 }
 
+/* ldr xT, <literal at `off` bytes from this instruction> */
+static uint32_t a64_ldr_literal(uint32_t rt, uint32_t off) {
+    return 0x58000000u | ((off / 4u) << 5) | rt;
+}
+
+static void put_u64(uint8_t* p, uint64_t v) {
+    put_insn(p, (uint32_t)v);
+    put_insn(p + 4, (uint32_t)(v >> 32));
+}
+
+/* AAPCS64: the stub is entered with params in x0, results in x1, ctx in x2;
+ * the wrapper takes (x0, x1, x2, x3). The literals follow the code.
+ *    0 stp x29, x30, [sp, #-32]!     16 bytes of frame + the trap slot
+ *    4 str xzr, [sp, #16]
+ *    8 mov x3, x1                     results
+ *   12 add x2, sp, #16                &trap
+ *   16 ldr x1, linmem
+ *   20 ldr x16, wrapper
+ *   24 blr x16
+ *   28 ldr x9, [sp, #16]
+ *   32 cbnz x9, 44
+ *   36 ldp x29, x30, [sp], #32
+ *   40 ret
+ *   44 ldr x10, trap_slot
+ *   48 str x9, [x10]
+ *   52 ldr x16, return
+ *   56 br x16
+ *   60 brk #0
+ *   64 linmem, 72 wrapper, 80 trap_slot, 88 return */
+void arch_warp_r3_write_call_stub(uint8_t* dst, uint64_t wrapper_va, uint64_t linmem_va,
+                                  uint64_t trap_slot_va, uint64_t return_va) {
+    put_insn(dst + 0, 0xA9BE7BFDu);
+    put_insn(dst + 4, 0xF9000BFFu);
+    put_insn(dst + 8, 0xAA0103E3u);
+    put_insn(dst + 12, 0x910043E2u);
+    put_insn(dst + 16, a64_ldr_literal(1u, 64u - 16u));
+    put_insn(dst + 20, a64_ldr_literal(16u, 72u - 20u));
+    put_insn(dst + 24, 0xD63F0200u);
+    put_insn(dst + 28, 0xF9400BE9u);
+    put_insn(dst + 32, 0xB5000000u | (((44u - 32u) / 4u) << 5) | 9u);
+    put_insn(dst + 36, 0xA8C27BFDu);
+    put_insn(dst + 40, A64_RET);
+    put_insn(dst + 44, a64_ldr_literal(10u, 80u - 44u));
+    put_insn(dst + 48, 0xF9000149u);
+    put_insn(dst + 52, a64_ldr_literal(16u, 88u - 52u));
+    put_insn(dst + 56, A64_BR_X16);
+    put_insn(dst + 60, A64_BRK0);
+    put_u64(dst + 64, linmem_va);
+    put_u64(dst + 72, wrapper_va);
+    put_u64(dst + 80, trap_slot_va);
+    put_u64(dst + 88, return_va);
+}
+
 _Static_assert(offsetof(arch_warp_r3_call_t, entry_va) == 0, "entry_va offset");
 _Static_assert(offsetof(arch_warp_r3_call_t, return_va) == 8, "return_va offset");
 _Static_assert(offsetof(arch_warp_r3_call_t, stack_top_va) == 16, "stack_top_va offset");

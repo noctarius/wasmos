@@ -1,4 +1,8 @@
-import {WASMOS_ERR_FS_BUSY} from "./wasmos_status";
+import {
+    WASMOS_ERR_FS_BACKEND_IPC,
+    WASMOS_ERR_FS_BUSY,
+    WASMOS_ERR_FS_NOT_READY,
+} from "./wasmos_status";
 
 const FS_IPC_OPEN_REQ: i32 = 0x400;
 const FS_IPC_READ_REQ: i32 = 0x401;
@@ -138,7 +142,7 @@ const XFER_GRANT_RW: i32 = 0x3;
 
 let g_fsReplyEndpoint: i32 = -1;
 let g_fsRequestId: i32 = 1;
-/* The packed code of the last FS request the filesystem refused (fsLastError). */
+/* The outcome of the last FS request (fsLastError): 0 or a packed code. */
 let g_fsLastError: i32 = 0;
 
 /**
@@ -148,12 +152,13 @@ let g_fsLastError: i32 = 0;
 const FS_BUSY_RETRY_LIMIT: i32 = 256;
 
 /**
- * The negative packed WASMOS_ERR_FS_* code (abi/errors.yaml, generated in
- * wasmos_status.ts) of the last FS request the filesystem refused, such as
- * WASMOS_ERR_FS_NOT_FOUND. An fs call or File method that returned null or
- * false failed with this code when it is nonzero and the call reached the
- * filesystem; it is 0 after a request that succeeded, and is left alone by a
- * failure before any request was sent (an empty path, no FS service).
+ * The outcome of the last FS request, as C's libc_fs_exchange reports it: 0
+ * after a request that succeeded, else the negative packed code
+ * (abi/errors.yaml, generated in wasmos_status.ts) it failed with -- the code
+ * the filesystem's error reply carried, such as WASMOS_ERR_FS_NOT_FOUND,
+ * WASMOS_ERR_FS_NOT_READY when no FS service is registered, or
+ * WASMOS_ERR_FS_BACKEND_IPC when the exchange itself failed. A failure before
+ * any request is attempted (an empty path, no transfer buffer) leaves it alone.
  */
 export function fsLastError(): i32 {
     return g_fsLastError;
@@ -432,18 +437,21 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
     const endpoint = fs_endpoint();
     const replyEndpoint = ensureFsReplyEndpoint();
     if (endpoint < 0 || replyEndpoint < 0) {
+        g_fsLastError = WASMOS_ERR_FS_NOT_READY;
         return null;
     }
 
     for (let busyTries = 1; ; busyTries++) {
         const requestId = nextFsRequestId();
         if (ipc_send(endpoint, replyEndpoint, type, requestId, arg0, arg1, arg2, arg3) != 0) {
+            g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
             return null;
         }
         // A reply carrying another request's id is a leftover from a call that
         // already returned; it is dropped and the wait goes on.
         do {
             if (ipc_recv(replyEndpoint) < 0) {
+                g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
                 return null;
             }
         } while (ipc_last_field(IPC_FIELD_REQUEST_ID) != requestId);
@@ -460,6 +468,7 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
             );
         }
         if (replyType != FS_IPC_ERROR || code >= 0) {
+            g_fsLastError = WASMOS_ERR_FS_BACKEND_IPC;
             return null;
         }
         // BUSY says nothing about the request: fs-manager had no record free.

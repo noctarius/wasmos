@@ -27,7 +27,7 @@ const F_REQUEST_ID = 1;
 const F_ARG0 = 2;
 const F_SOURCE = 4;
 
-const Scenario = enum { not_found, busy_twice, stale_first, busy_always };
+const Scenario = enum { not_found, busy_twice, stale_first, busy_always, hrng_not_ready };
 
 const Message = [8]i32;
 
@@ -95,6 +95,8 @@ export fn ipc_send(
             push(FS_IPC_RESP, request_id, 0);
         },
         .busy_always => push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_FS_BUSY),
+        // A backend's own code, relayed by fs-manager unchanged (sysfs).
+        .hrng_not_ready => push(FS_IPC_ERROR, request_id, status.WASMOS_ERR_HRNG_NOT_READY),
     }
     return 0;
 }
@@ -122,7 +124,7 @@ fn close() wasmos.Error!void {
 test "an error reply surfaces as the error its code names" {
     reset(.not_found);
     try std.testing.expectError(error.FsNotFound, close());
-    try std.testing.expectEqual(@as(?i32, status.WASMOS_ERR_FS_NOT_FOUND), status.fsErrorCode(error.FsNotFound));
+    try std.testing.expectEqual(@as(?i32, status.WASMOS_ERR_FS_NOT_FOUND), status.domainErrorCode(error.FsNotFound));
 }
 
 test "BUSY is retried until the request is answered" {
@@ -139,8 +141,14 @@ test "a reply carrying another request's id is skipped" {
     try std.testing.expectEqual(queue_tail, queue_head);
 }
 
-test "BUSY that never clears ends as BUSY" {
+test "BUSY that never clears ends as BUSY after 256 tries, as in C" {
     reset(.busy_always);
     try std.testing.expectError(error.FsBusy, close());
-    try std.testing.expect(sends > 1);
+    try std.testing.expectEqual(@as(u32, 256), sends);
+    try std.testing.expectEqual(@as(u32, 255), yields);
+}
+
+test "a code of another domain surfaces as the error it names" {
+    reset(.hrng_not_ready);
+    try std.testing.expectError(error.HrngNotReady, close());
 }

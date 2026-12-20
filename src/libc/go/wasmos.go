@@ -76,8 +76,9 @@ const (
 
 // Error is a call's outcome. ErrOK and the positive values below are this
 // port's own; a NEGATIVE value is a packed abi/errors.yaml code passed through
-// unchanged -- a request the filesystem refuses fails with its WASMOS_ERR_FS_*
-// code, so int32(err) == WASMOS_ERR_FS_NOT_FOUND tests for a missing path. The
+// unchanged -- a request the filesystem refuses fails with the code its error
+// reply carries, a WASMOS_ERR_FS_* code or a backend's own that fs-manager
+// relays, so int32(err) == WASMOS_ERR_FS_NOT_FOUND tests for a missing path. The
 // constants are generated beside this file (wasmos_status.go).
 type Error int32
 

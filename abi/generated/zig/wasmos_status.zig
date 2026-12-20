@@ -3347,6 +3347,96 @@ pub fn sysfsErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// Every domain's codes as Zig errors.
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError;
+/// The `DomainError` a packed code of any domain names, or null for a code
+/// abi/errors.yaml does not declare.
+pub fn domainErrorFromCode(c: i32) ?DomainError {
+    if (procSpawnErrorFromCode(c)) |e| return e;
+    if (procPmErrorFromCode(c)) |e| return e;
+    if (linmemErrorFromCode(c)) |e| return e;
+    if (fsErrorFromCode(c)) |e| return e;
+    if (netErrorFromCode(c)) |e| return e;
+    if (gfxErrorFromCode(c)) |e| return e;
+    if (driverErrorFromCode(c)) |e| return e;
+    if (vtErrorFromCode(c)) |e| return e;
+    if (chardevErrorFromCode(c)) |e| return e;
+    if (hrngErrorFromCode(c)) |e| return e;
+    if (dmaErrorFromCode(c)) |e| return e;
+    if (irqErrorFromCode(c)) |e| return e;
+    if (msiErrorFromCode(c)) |e| return e;
+    if (ioErrorFromCode(c)) |e| return e;
+    if (fontErrorFromCode(c)) |e| return e;
+    if (rtcErrorFromCode(c)) |e| return e;
+    if (xferBufferErrorFromCode(c)) |e| return e;
+    if (kernelErrorFromCode(c)) |e| return e;
+    if (blockErrorFromCode(c)) |e| return e;
+    if (threadErrorFromCode(c)) |e| return e;
+    if (envErrorFromCode(c)) |e| return e;
+    if (framebufferErrorFromCode(c)) |e| return e;
+    if (devmgrErrorFromCode(c)) |e| return e;
+    if (virtioBlkErrorFromCode(c)) |e| return e;
+    if (blockDevErrorFromCode(c)) |e| return e;
+    if (supervisorErrorFromCode(c)) |e| return e;
+    if (displayErrorFromCode(c)) |e| return e;
+    if (keyringErrorFromCode(c)) |e| return e;
+    if (audioErrorFromCode(c)) |e| return e;
+    if (midiErrorFromCode(c)) |e| return e;
+    if (audioCodecErrorFromCode(c)) |e| return e;
+    if (packageErrorFromCode(c)) |e| return e;
+    if (filechooserErrorFromCode(c)) |e| return e;
+    if (uiErrorFromCode(c)) |e| return e;
+    if (argsErrorFromCode(c)) |e| return e;
+    if (workbenchErrorFromCode(c)) |e| return e;
+    if (appregErrorFromCode(c)) |e| return e;
+    if (processErrorFromCode(c)) |e| return e;
+    if (sysfsErrorFromCode(c)) |e| return e;
+    return null;
+}
+/// The packed code a `DomainError` stands for, or null for any other error.
+pub fn domainErrorCode(e: anyerror) ?i32 {
+    if (procSpawnErrorCode(e)) |c| return c;
+    if (procPmErrorCode(e)) |c| return c;
+    if (linmemErrorCode(e)) |c| return c;
+    if (fsErrorCode(e)) |c| return c;
+    if (netErrorCode(e)) |c| return c;
+    if (gfxErrorCode(e)) |c| return c;
+    if (driverErrorCode(e)) |c| return c;
+    if (vtErrorCode(e)) |c| return c;
+    if (chardevErrorCode(e)) |c| return c;
+    if (hrngErrorCode(e)) |c| return c;
+    if (dmaErrorCode(e)) |c| return c;
+    if (irqErrorCode(e)) |c| return c;
+    if (msiErrorCode(e)) |c| return c;
+    if (ioErrorCode(e)) |c| return c;
+    if (fontErrorCode(e)) |c| return c;
+    if (rtcErrorCode(e)) |c| return c;
+    if (xferBufferErrorCode(e)) |c| return c;
+    if (kernelErrorCode(e)) |c| return c;
+    if (blockErrorCode(e)) |c| return c;
+    if (threadErrorCode(e)) |c| return c;
+    if (envErrorCode(e)) |c| return c;
+    if (framebufferErrorCode(e)) |c| return c;
+    if (devmgrErrorCode(e)) |c| return c;
+    if (virtioBlkErrorCode(e)) |c| return c;
+    if (blockDevErrorCode(e)) |c| return c;
+    if (supervisorErrorCode(e)) |c| return c;
+    if (displayErrorCode(e)) |c| return c;
+    if (keyringErrorCode(e)) |c| return c;
+    if (audioErrorCode(e)) |c| return c;
+    if (midiErrorCode(e)) |c| return c;
+    if (audioCodecErrorCode(e)) |c| return c;
+    if (packageErrorCode(e)) |c| return c;
+    if (filechooserErrorCode(e)) |c| return c;
+    if (uiErrorCode(e)) |c| return c;
+    if (argsErrorCode(e)) |c| return c;
+    if (workbenchErrorCode(e)) |c| return c;
+    if (appregErrorCode(e)) |c| return c;
+    if (processErrorCode(e)) |c| return c;
+    if (sysfsErrorCode(e)) |c| return c;
+    return null;
+}
+
 
 // Fixed error object (value ABI) + chain helpers (pure value ops). IPC framing
 // lives in the libsys wrappers.

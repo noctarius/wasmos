@@ -65,8 +65,12 @@ func runTests() int32 {
 	if err := closeFd(fdBusyAlways); int32(err) != WASMOS_ERR_FS_BUSY {
 		return 8
 	}
-	if fsSends() < 2 {
+	// 256 tries, as C's LIBC_FS_BUSY_RETRY_LIMIT.
+	if fsSends() != 256 {
 		return 9
+	}
+	if fsYields() != 255 {
+		return 10
 	}
 	return 0
 }

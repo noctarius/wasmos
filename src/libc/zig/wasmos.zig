@@ -137,9 +137,9 @@ pub const status = @import("wasmos_status.zig");
 const FS_BUSY_RETRY_LIMIT: u32 = 256;
 
 /// Failure modes of this module. A request the filesystem refuses fails with
-/// the `status.FsError` its packed WASMOS_ERR_FS_* code names -- `FsNotFound`,
-/// `FsNotDir`, ... -- and `status.fsErrorCode` gives the code back; the rest
-/// are this module's own.
+/// the `status.DomainError` its packed code names -- `FsNotFound`, `FsNotDir`,
+/// or a backend's own, such as a sysfs file's `HrngNotReady` -- and
+/// `status.domainErrorCode` gives the code back; the rest are this module's own.
 pub const Error = error{
     /// A reply arrived but did not match the request: an unexpected message
     /// type, an error reply carrying no filesystem code, or a field out of the
@@ -167,7 +167,7 @@ pub const Error = error{
     /// Declared for parity with the other language ports; no function in this
     /// module returns it.
     Unsupported,
-} || status.FsError;
+} || status.DomainError;
 
 var g_fs_reply_endpoint: i32 = -1;
 var g_fs_request_id: i32 = 1;
@@ -428,7 +428,7 @@ fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!st
             _ = thread_yield();
             continue;
         }
-        return status.fsErrorFromCode(code) orelse Error.BadResponse;
+        return status.domainErrorFromCode(code) orelse Error.BadResponse;
     }
 }
 
@@ -698,8 +698,9 @@ pub const fs = struct {
             return done;
         }
 
-        /// Releases the descriptor at the FS manager. A refusal fails with its
-        /// `FsError`; the status word of a successful response is ignored.
+        /// Releases the descriptor at the FS manager. A refusal fails with the
+        /// error its code names; the status word of a successful response is
+        /// ignored.
         pub fn close(self: File) Error!void {
             _ = try fsRequest(FS_IPC_CLOSE_REQ, self.fd, 0, 0, 0);
         }
@@ -935,8 +936,8 @@ pub const fs = struct {
     }
 
     /// Removes a file. A refusal by the backend (missing file, directory,
-    /// read-only mount) fails with its `FsError`; the status word of a
-    /// successful response is not inspected.
+    /// read-only mount) fails with the error its code names; the status word
+    /// of a successful response is not inspected.
     pub fn unlink(path: []const u8) Error!void {
         const s = try stagePath(path);
         defer _ = xfer_buffer_release(s.bid);

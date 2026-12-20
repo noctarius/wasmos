@@ -15,7 +15,11 @@
  */
 
 import {File, fsLastError} from "./wasmos";
-import {WASMOS_ERR_FS_BUSY, WASMOS_ERR_FS_NOT_FOUND} from "./wasmos_status";
+import {
+    WASMOS_ERR_FS_BACKEND_IPC,
+    WASMOS_ERR_FS_BUSY,
+    WASMOS_ERR_FS_NOT_FOUND,
+} from "./wasmos_status";
 import {runShuffled, TestCase} from "./shuffle";
 
 
@@ -29,6 +33,12 @@ import {runShuffled, TestCase} from "./shuffle";
 
 
 @external("harness", "fsYields") declare function fsYields(): i32;
+
+
+@external("harness", "failSendsTo") declare function failSendsTo(endpoint: i32): i32;
+
+/* The fake fs-manager's endpoint (FS_ENDPOINT in run_as_test.mjs). */
+const FS_ENDPOINT = 11;
 
 /* The fake's answers (FS_MODE_* in run_as_test.mjs). */
 const FS_MODE_NOT_FOUND = 1;
@@ -67,7 +77,19 @@ function testBusyThatNeverClearsEndsAsBusy(): i32 {
     fsMode(FS_MODE_BUSY_ALWAYS);
     if (new File(3).close()) return 401;
     if (fsLastError() != WASMOS_ERR_FS_BUSY) return 402;
-    if (fsSends() < 2) return 403;
+    // 256 tries, as C's LIBC_FS_BUSY_RETRY_LIMIT.
+    if (fsSends() != 256) return 403;
+    if (fsYields() != 255) return 404;
+    return 0;
+}
+
+function testAFailedExchangeReplacesAnEarlierCode(): i32 {
+    reset();
+    fsMode(FS_MODE_NOT_FOUND);
+    if (new File(3).close()) return 501;
+    failSendsTo(FS_ENDPOINT);
+    if (new File(3).close()) return 502;
+    if (fsLastError() != WASMOS_ERR_FS_BACKEND_IPC) return 503;
     return 0;
 }
 
@@ -78,6 +100,7 @@ export function runTests(): i32 {
         testBusyIsRetriedUntilAnswered,
         testAReplyForAnotherRequestIsSkipped,
         testBusyThatNeverClearsEndsAsBusy,
+        testAFailedExchangeReplacesAnEarlierCode,
     ];
     return runShuffled(cases);
 }

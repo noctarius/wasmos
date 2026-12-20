@@ -100,8 +100,8 @@ unsafe extern "C" {
 }
 
 /// Failure modes of this module. A request the filesystem refuses fails with
-/// `Fs`, carrying its packed `WASMOS_ERR_FS_*` code unchanged
-/// (abi/errors.yaml); the rest are this module's own.
+/// `Fs`, carrying its packed code unchanged (abi/errors.yaml); the rest are
+/// this module's own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     /// A reply arrived but did not match the request: an unexpected message
@@ -126,8 +126,9 @@ pub enum Error {
     /// answering (`ipc::call`).
     PeerGone,
     /// The filesystem refused the request; the value is the negative packed
-    /// `WASMOS_ERR_FS_*` code its error reply carried, e.g.
-    /// `WASMOS_ERR_FS_NOT_FOUND`.
+    /// code its error reply carried: a `WASMOS_ERR_FS_*` code such as
+    /// `WASMOS_ERR_FS_NOT_FOUND`, or a backend's own (a sysfs file's
+    /// `WASMOS_ERR_HRNG_*`), which fs-manager relays unchanged.
     Fs(i32),
 }
 

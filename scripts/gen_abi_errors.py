@@ -938,27 +938,36 @@ def emit_zig_error_sets(m, w):
     a packed code is given a name of its own, `<Domain><Code>`, to travel up a
     Zig call chain as. The prefix keeps the names of one domain apart from
     another's and from a binding's own errors, since Zig error names are global.
-    `<domain>ErrorFromCode` and `<domain>ErrorCode` convert both ways."""
+    `<domain>ErrorFromCode` and `<domain>ErrorCode` convert both ways;
+    `DomainError` is every domain's set, with `domainErrorFromCode` and
+    `domainErrorCode`, for a peer that relays codes of any domain."""
     by_domain = {}
+    names = {}
     for p in m.packed:
-        by_domain.setdefault(p["label"].split(".")[0], []).append(p)
+        dname, cname = p["label"].split(".", 1)
+        name = zig_camel(dname) + zig_camel(cname)
+        if name in names:
+            raise SystemExit(
+                f"gen_abi_errors: Zig error name {name} is spelled by both "
+                f"{names[name]} and {p['label']}"
+            )
+        names[name] = p["label"]
+        by_domain.setdefault(dname, []).append((name, p))
     for dname, codes in by_domain.items():
         camel = zig_camel(dname)
         lower = camel[0].lower() + camel[1:]
         w(f"/// The `{dname}` domain's codes as Zig errors, `{camel}<Code>`.")
         w(f"pub const {camel}Error = error{{")
-        for p in codes:
-            w(f"    {camel}{zig_camel(p['label'].split('.', 1)[1])},")
+        for name, _ in codes:
+            w(f"    {name},")
         w("};")
         w(
             f"/// The `{camel}Error` a packed `{dname}` code names, or null for any other code."
         )
         w(f"pub fn {lower}ErrorFromCode(c: i32) ?{camel}Error {{")
         w("    return switch (c) {")
-        for p in codes:
-            w(
-                f"        {p['const']} => error.{camel}{zig_camel(p['label'].split('.', 1)[1])},"
-            )
+        for name, p in codes:
+            w(f"        {p['const']} => error.{name},")
         w("        else => null,")
         w("    };")
         w("}")
@@ -967,14 +976,34 @@ def emit_zig_error_sets(m, w):
         )
         w(f"pub fn {lower}ErrorCode(e: anyerror) ?i32 {{")
         w("    return switch (e) {")
-        for p in codes:
-            w(
-                f"        error.{camel}{zig_camel(p['label'].split('.', 1)[1])} => {p['const']},"
-            )
+        for name, p in codes:
+            w(f"        error.{name} => {p['const']},")
         w("        else => null,")
         w("    };")
         w("}")
         w("")
+    w("/// Every domain's codes as Zig errors.")
+    w(
+        "pub const DomainError = "
+        + " || ".join(f"{zig_camel(d)}Error" for d in by_domain)
+        + ";"
+    )
+    w("/// The `DomainError` a packed code of any domain names, or null for a code")
+    w("/// abi/errors.yaml does not declare.")
+    w("pub fn domainErrorFromCode(c: i32) ?DomainError {")
+    for d in by_domain:
+        camel = zig_camel(d)
+        w(f"    if ({camel[0].lower() + camel[1:]}ErrorFromCode(c)) |e| return e;")
+    w("    return null;")
+    w("}")
+    w("/// The packed code a `DomainError` stands for, or null for any other error.")
+    w("pub fn domainErrorCode(e: anyerror) ?i32 {")
+    for d in by_domain:
+        camel = zig_camel(d)
+        w(f"    if ({camel[0].lower() + camel[1:]}ErrorCode(e)) |c| return c;")
+    w("    return null;")
+    w("}")
+    w("")
 
 
 def emit_zig(m):

@@ -1911,7 +1911,8 @@ linked feature documents for rationale and rollout plans.
   reply carrying another request's id, as C's `libc_fs_exchange` does (#653):
   Go returns the code as a negative `Error`, Rust as `Error::Fs(code)`, Zig as
   the named error `abi/errors.yaml` generates for it (`error.FsNotFound`, from
-  the per-domain error sets in `wasmos_status.zig`), and AssemblyScript keeps
+  the per-domain error sets in `wasmos_status.zig`, merged as `DomainError` so a
+  backend's own relayed code, such as sysfs's `HrngNotReady`, is named too), and AssemblyScript keeps
   its null / false results with the code in `fsLastError()`
   (`tests/unit/test_fs_request.{zig,rs,go}`, `tests/unit/test_as_fs_request.ts`).
   The SDK stages the generated `wasmos_status` file beside the Go and Zig

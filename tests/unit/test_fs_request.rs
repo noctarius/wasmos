@@ -231,5 +231,6 @@ fn busy_that_never_clears_ends_as_busy() {
         wasmos::fs::mkdir("/a"),
         Err(wasmos::Error::Fs(status::WASMOS_ERR_FS_BUSY))
     );
-    assert!(counts().0 > 1);
+    let (sends, yields, _) = counts();
+    assert_eq!((sends, yields), (256, 255));
 }

@@ -929,6 +929,38 @@ void cpu_init(void) {
  * user-mode entry. Takes effect immediately: the CPU reads the TSS on each
  * privilege-changing interrupt, so it must not be called with a value that is
  * about to become invalid. */
+/* RDRAND attempts per 64-bit word before the fill is refused: Intel's DRNG
+ * guide recommends 10 retries for a transient underflow (CF clear). */
+#define RDRAND_TRIES 10u
+
+/* Whether the CPU implements RDRAND: CPUID.01H:ECX bit 30 (Intel SDM Vol. 2A,
+ * CPUID). */
+static int x86_rdrand_implemented(void) {
+    uint32_t eax = 1, ebx = 0, ecx = 0, edx = 0;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    return (ecx >> 30) & 1u;
+}
+
+int cpu_random_fill(uint8_t* buf, uint64_t len) {
+    if (!x86_rdrand_implemented()) {
+        return -1;
+    }
+    for (uint64_t at = 0; at < len;) {
+        uint64_t word = 0;
+        uint8_t ok = 0;
+        for (uint32_t tries = 0; tries < RDRAND_TRIES && !ok; ++tries) {
+            __asm__ volatile("rdrand %0\n\tsetc %1" : "=r"(word), "=qm"(ok) : : "cc");
+        }
+        if (!ok) {
+            return -1;
+        }
+        for (uint32_t i = 0; i < 8u && at < len; ++i, ++at) {
+            buf[at] = (uint8_t)(word >> (i * 8u));
+        }
+    }
+    return 0;
+}
+
 void cpu_set_kernel_stack(uint64_t rsp0) {
     if (rsp0 == 0) {
         return;

@@ -34,6 +34,7 @@ SIMPLE = [
     "phys_map_refused",
     "priv_deputy",
     "priv_probe",
+    "random_probe",
     "spawn_refusal",
     "surface_attach",
     "surface_revoke",

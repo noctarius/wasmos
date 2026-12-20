@@ -43,6 +43,11 @@ architecture like any package, so a consumer pays no JIT cost for it.
 - **No unloading.** `dlclose` never unloads a library (musl semantics); the
   memory of a library lives until its process exits.
 - **No threads or TLS** in a link set: no `--shared-memory`, no `__tls_base`.
+- **The system libraries come first.** libc, libsys and libui ship as
+  `libc.wlp`, `libsys.wlp` and `libui.wlp`; a program in any language loads
+  them instead of linking a private copy or a per-language substitute (an
+  allocator or string functions of its own). Static linking remains
+  supported for any program.
 - **Not for bootstrap packages.** `STORAGE_BOOTSTRAP` packages, fs-manager and
   everything in the storage chain that fs-manager depends on are statically
   linked: the process manager reads libraries through fs-manager.
@@ -138,10 +143,12 @@ named error (Errors).
    `__table_base` are immutable imports whose values the loader supplies when
    it instantiates the module; no compiled code depends on them, so one AOT
    build of a library serves every load address.
-5. **One allocator per link set.** The main module provides `malloc`, `free`,
-   `calloc` and `realloc` (from libc, or from its language runtime -- see
-   Consumers in Other Languages); libraries import them and never execute
-   `memory.grow` themselves.
+5. **One allocator per link set.** `libc.wlp` provides `malloc`, `free`,
+   `calloc` and `realloc`; a main module that defines them (libc linked
+   statically, or a shim over its language runtime's allocator -- see
+   Consumers in Other Languages) interposes on them by the resolution order
+   (Symbol Resolution). Only the module that provides the allocator executes
+   `memory.grow`.
 6. **A trap anywhere ends the process.** A trap in any module of a link set
    terminates the process, as a trap in a single module does today; no trap
    crosses a module boundary to a handler.
@@ -228,11 +235,10 @@ it. A consumer that is not C or C++ has a **fixed-layout main module**:
   without `-pie`; the SDK driver writes that list into the module's `dylink.0`
   NEEDED subsection, so the loader reads one NEEDED list for every module;
 - it reserves a library region (Memory Layout);
-- it exports `malloc`, `free`, `calloc` and `realloc` as the link set's
-  allocator: the SDK driver links libc's allocator into a Zig or Rust main
-  module, and exports a shim over the language runtime's own allocator for
-  TinyGo and AssemblyScript, whose runtimes own the memory above
-  `__heap_base`.
+- its allocator: a Zig or Rust main module uses `libc.wlp`'s; for TinyGo and
+  AssemblyScript, whose runtimes own the memory above `__heap_base`, the SDK
+  driver exports `malloc`, `free`, `calloc` and `realloc` as a shim over the
+  language runtime's own allocator, which interposes on `libc.wlp`'s.
 
 Calls from the main module into a library and callbacks from a library into
 the main module go through the shared table like any cross-module call.
@@ -377,6 +383,13 @@ both. A library with no initialised data has no start function.
 6. Kernel WARP integration: one address space per link set, shared commits,
    link-set-wide bookkeeping and teardown; a smoke test on both architectures,
    JIT and AOT.
-7. `dlopen`: the `dl_*` host calls and the libc functions.
-8. `libc.wlp` and one real library (mbedTLS as `libtls.wlp`), with
-   package-size and spawn-time measurements; consumers in each language.
+7. The system libraries: `libc.wlp`, `libsys.wlp` and `libui.wlp`, built
+   position-independent, replacing the per-language copies and substitutes
+   in every language's SDK; package-size and spawn-time measurements. They
+   depend on the shared table (callbacks into the main module: `qsort`,
+   coroutine resume functions, UI handlers) and on direct instance-switching
+   calls (every libc call crosses a module boundary); `memcpy` and `memset`
+   compile to `memory.copy` and `memory.fill` and stay in the caller.
+8. `dlopen`: the `dl_*` host calls and the libc functions.
+9. A library beyond the system libraries (mbedTLS as `libtls.wlp`);
+   consumers in each language.

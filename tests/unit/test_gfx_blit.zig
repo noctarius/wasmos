@@ -52,6 +52,44 @@ test "a clip that starts past the surface's right edge copies nothing" {
     for (dst) |px| try std.testing.expectEqual(@as(u32, 0x11111111), px);
 }
 
+test "a window below the backbuffer's last row is drawn only down to it" {
+    // Regression: #651 -- the compositor drew a window whose content ran
+    // past the bottom of the screen-sized backbuffer, with a clip that ran as
+    // far: the store one row past the last landed on the unmapped page after
+    // the backbuffer, a ring-0 data abort and a kernel panic. The backbuffer
+    // here is rows 0..7 of a larger array; rows 8 and 9 are what lies after it.
+    var mem: [STRIDE * 10]u32 = @splat(0x11111111);
+    const src: [4 * 4]u32 = @splat(0x00000007);
+    blit.drawSurface(&src, 4, 4, mem[0 .. STRIDE * 8], STRIDE, .{ .x = 2, .y = 6, .w = 4, .h = 4 }, .{ .x = 0, .y = 0, .w = 16, .h = 10 }, false, false);
+    try std.testing.expectEqual(@as(u32, 0xFF000007), mem[6 * STRIDE + 2]);
+    try std.testing.expectEqual(@as(u32, 0xFF000007), mem[7 * STRIDE + 5]);
+    for (mem[STRIDE * 8 ..]) |px| try std.testing.expectEqual(@as(u32, 0x11111111), px);
+}
+
+test "a window past the backbuffer's right edge is drawn only up to it" {
+    // The rest of each row would wrap onto the start of the next one.
+    var dst = backbuffer();
+    const src: [4 * 2]u32 = @splat(0x00000007);
+    blit.drawSurface(&src, 4, 2, &dst, STRIDE, .{ .x = 14, .y = 0, .w = 4, .h = 2 }, .{ .x = 0, .y = 0, .w = 20, .h = 8 }, false, false);
+    try std.testing.expectEqual(@as(u32, 0xFF000007), dst[14]);
+    try std.testing.expectEqual(@as(u32, 0xFF000007), dst[15]);
+    try std.testing.expectEqual(@as(u32, 0x11111111), dst[STRIDE]);
+    try std.testing.expectEqual(@as(u32, 0x11111111), dst[STRIDE + 1]);
+    try std.testing.expectEqual(@as(u32, 0xFF000007), dst[STRIDE + 14]);
+    try std.testing.expectEqual(@as(u32, 0x11111111), dst[2 * STRIDE]);
+}
+
+test "a window above and left of the backbuffer is drawn from its origin on" {
+    // Content rect and clip both start at negative coordinates; the visible
+    // part is the surface's lower-right pixel, at the backbuffer's origin.
+    var dst = backbuffer();
+    const src = [_]u32{ 0x00000001, 0x00000002, 0x00000003, 0x00000004 };
+    blit.drawSurface(&src, 2, 2, &dst, STRIDE, .{ .x = -1, .y = -1, .w = 2, .h = 2 }, .{ .x = -4, .y = -4, .w = 20, .h = 12 }, false, false);
+    try std.testing.expectEqual(@as(u32, 0xFF000004), dst[0]);
+    try std.testing.expectEqual(@as(u32, 0x11111111), dst[1]);
+    try std.testing.expectEqual(@as(u32, 0x11111111), dst[STRIDE]);
+}
+
 test "zero pixels pass through when the window asks for it" {
     const src = [_]u32{ 0, 0x00000005 };
     var dst = backbuffer();

@@ -725,10 +725,27 @@ reports the link itself -- `S_IFLNK | 0777`, the target's length as size -- and
 OPEN refuses it with `WASMOS_ERR_FS_IS_SYMLINK`. UNLINK, RMDIR, MKDIR, RENAME and
 SYMLINK act on a final link itself and carry no flag: `unlink` removes the link,
 `rename` moves it, MKDIR or SYMLINK over one is EXISTS. RENAME refuses two
-mounts (TRANSLATE) by the routes its paths have when it is sent: a redirect that
-leads one path onto another mount is refused on the resend, but a rename whose
-paths START on two mounts is refused before either is walked, even when both
-resolve onto one (#632).
+mounts (TRANSLATE) by the mounts its paths RESOLVE onto, as Linux's `EXDEV`
+does: paths routing to one mount as written are sent at once, and a redirect
+that leads one onto another mount is refused on the resend; paths routing to
+two mounts as written are resolved first -- each STATed under
+`FS_PATH_NOFOLLOW`, following every component but the last -- and compared
+then.
+
+**Resolution.** A path `fs_manager` must act on itself is resolved one way: a
+STAT sent as a path request (`pending_resolve`), whose redirects are followed
+like any request's. Once it is answered the record's path is PHYSICAL -- as far
+as it exists, when the answer is NOT_FOUND. CHDIR, READLINK, MOUNT, UNMOUNT and
+a RENAME across mounts resolve this way.
+
+**Mounts.** MOUNT resolves its path, following every link, and places the mount
+on the physical directory, so a lookup through the link -- which always follows
+it -- arrives at the mount; a path that does not exist yet resolves as far as it
+exists and the mount point is made there, and a target that is not a directory
+is NOT_DIR. UNMOUNT matches its path as written first, so a mount whose backend
+no longer answers is removed by its own path, and otherwise resolves it, so a
+mount is named through a link as it is reached through one. A mount point's
+MKDIR is a path request routed through the point's parent, following links.
 
 **Operations.** `FS_IPC_SYMLINK_REQ` carries the link path and the target in one
 buffer, as RENAME does; the target need not exist. `FS_IPC_READLINK_REQ` is
@@ -759,7 +776,7 @@ host symlink as one. A link into `/wfs/nested` therefore reaches the tmpfs
 mounted there rather than the directory WFS holds under it.
 FAT has no on-disk link type and its volumes are read by firmware and other
 systems, so it answers SYMLINK with `WASMOS_ERR_FS_UNSUPPORTED`, as initfs does;
-an opt-in emulation is #625. A MOUNT path is not resolved through links (#628).
+an opt-in emulation is #625.
 
 **Graphical views.** The explorer, the file chooser and the desktop show a link
 as what it leads to: once a listing is in, each `/@` entry is STATed, following

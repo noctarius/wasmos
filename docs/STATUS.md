@@ -2028,8 +2028,11 @@ linked feature documents for rationale and rollout plans.
   extents beyond, one transaction), its walk redirects at a link, fsck.wfs
   rejects an empty target, and the host `mkfs_wfs` records host symlinks
   (`scripts/wfs/hello-near`, `hello-far`). FAT and initfs answer SYMLINK with
-  UNSUPPORTED (opt-in mfsymlinks is #625). Not yet: MOUNT through a link
-  (#628), RENAME compares mounts before following links (#632). The explorer,
+  UNSUPPORTED (opt-in mfsymlinks is #625). MOUNT, UNMOUNT and a RENAME
+  across mounts resolve their paths first, with the one resolving STAT CHDIR
+  and READLINK use (`pending_resolve`): a mount through a link is placed on
+  its target, and a rename whose paths start on two mounts but resolve onto
+  one is done (#628, #632). The explorer,
   file chooser and desktop show a link as what it leads to (#629): each link
   of a listing is STATed, following it, before the listing shows; a link to a
   directory is a folder, and every link carries the link arrow

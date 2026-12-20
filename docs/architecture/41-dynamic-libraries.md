@@ -263,7 +263,9 @@ a NEEDED target.
 
 The process manager hands the runtime an ordered module list. The loader in
 `wasm_driver_start` validates the profile, plans the layout, instantiates,
-binds and initialises; no fetch happens on the child's side.
+binds and initialises; no fetch happens on the child's side. A module that
+carries `dylink.0` always starts through this loader: one whose NEEDED list is
+empty is a link set of the main module alone.
 
 ### `dlopen`
 

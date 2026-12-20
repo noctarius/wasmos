@@ -531,6 +531,7 @@ TESTS = [
     (CC, 'test_wasm_coroutine_rust_core.o', [*C11, "-I" + R('src/libsys/wasm/include'), '-c', R('src/libsys/wasm/coroutine_wasm.c')]),
     (RUN, 'test_wasm_coroutine_rust', ['--test-threads=1']),
     (RUN, 'test_ipc_call_rust', ['--test-threads=1']),
+    (RUN, 'test_fs_request_rust', ['--test-threads=1']),
     (CC, 'test_wasm_coroutine', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_wasm_coroutine.c'), R('src/libsys/wasm/coroutine_wasm.c'), R('src/libsys/wasm/ipc_future_wasm.c')]),
     (RUN, 'test_wasm_coroutine', []),
     (CC, 'test_service_runtime_wasm', [*C11, "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), R('tests/unit/test_service_runtime_wasm.c'), R('src/libsys/wasm/service_runtime_wasm.c'), R('src/libsys/wasm/coroutine_wasm.c')]),
@@ -755,6 +756,27 @@ def build(b):
             description=f"RUSTC[unit] {ipc_call_test}",
         )
         built.append(ipc_call_test)
+        fs_request_test = "test_fs_request_rust"
+        b.command(
+            [fs_request_test],
+            [
+                b.tools["rustc"],
+                "--edition",
+                "2021",
+                "--test",
+                unit / "test_fs_request.rs",
+                "-o",
+                fs_request_test,
+            ],
+            inputs=[unit / "test_fs_request.rs"],
+            implicit=[
+                ROOT / "src/libc/rust/wasmos.rs",
+                ROOT / "src/libc/rust/coroutine.rs",
+                ROOT / "abi/generated/rust/wasmos_status.rs",
+            ],
+            description=f"RUSTC[unit] {fs_request_test}",
+        )
+        built.append(fs_request_test)
     for kind, name, args in TESTS:
         if kind in (CC, CXX, SAN, SANXX):
             cc = {CC: [clang], CXX: [clangxx], SAN: san_cc, SANXX: san_cxx}[kind]
@@ -825,6 +847,16 @@ def build(b):
         )
         steps += as_test(
             b,
+            "test_as_fs_request",
+            [
+                as_lib / "wasmos.ts",
+                ROOT / "abi/generated/assemblyscript/wasmos_status.ts",
+                shuffle,
+                unit / "test_as_fs_request.ts",
+            ],
+        )
+        steps += as_test(
+            b,
             "test_as_coroutine_transform",
             [as_lib / "coroutine.ts", shuffle, unit / "test_as_coroutine_transform.ts"],
         )
@@ -877,6 +909,7 @@ def build(b):
                 "cp",
                 libc / "go/coroutine.go",
                 libc / "go/wasmos.go",
+                ROOT / "abi/generated/go/wasmos_status.go",
                 unit / "test_wasm_coroutine.go",
                 f"{stage}/",
             ],
@@ -901,6 +934,41 @@ def build(b):
                 unit / "go/run_go_test.mjs",
                 "test_wasm_coroutine_go.wasm",
                 "test_wasm_coroutine_go",
+            ],
+        ]
+        # The FS request path, against the runner's fake fs-manager. The binding
+        # compiles with the generated error constants beside it, as in the SDK.
+        fs_stage = "go_fs_request_test_src"
+        steps += [
+            ["mkdir", "-p", fs_stage],
+            [
+                "cp",
+                libc / "go/coroutine.go",
+                libc / "go/wasmos.go",
+                ROOT / "abi/generated/go/wasmos_status.go",
+                unit / "test_fs_request.go",
+                f"{fs_stage}/",
+            ],
+            [
+                "env",
+                "GO111MODULE=off",
+                b.tools["tinygo"],
+                "build",
+                "-target=wasmos-tinygo.json",
+                "-opt=z",
+                "-no-debug",
+                "-panic=trap",
+                "-scheduler=none",
+                "-gc=leaking",
+                "-o",
+                "test_fs_request_go.wasm",
+                f"./{fs_stage}",
+            ],
+            [
+                "node",
+                unit / "go/run_go_test.mjs",
+                "test_fs_request_go.wasm",
+                "test_fs_request_go",
             ],
         ]
 
@@ -1074,20 +1142,37 @@ def build(b):
                 deps=["libui"],
             )
         )
-        steps.append(
-            zig_test(
-                b,
-                "ipc-call",
-                {"wasmos": libc / "zig/wasmos.zig"},
-                unit / "test_ipc_call.zig",
-                # wasmos.zig declares its host calls `extern "wasmos"`; on an ELF
-                # host that names a dynamic library, which Zig accepts only for
-                # PIC. The test exports the symbols itself, so nothing is
-                # loaded at run time.
-                c_flags=["-fPIC"],
-                deps=["wasmos"],
+        # wasmos.zig imports coroutine.zig and the generated wasmos_status.zig by
+        # bare name, as the SDK stages them beside it.
+        libc_stage = "zig_wasmos_test_src"
+        steps += [
+            ["mkdir", "-p", libc_stage],
+            [
+                "cp",
+                libc / "zig/wasmos.zig",
+                libc / "zig/coroutine.zig",
+                ROOT / "abi/generated/zig/wasmos_status.zig",
+                f"{libc_stage}/",
+            ],
+        ]
+        for label, root_test in (
+            ("ipc-call", "test_ipc_call.zig"),
+            ("fs-request", "test_fs_request.zig"),
+        ):
+            steps.append(
+                zig_test(
+                    b,
+                    label,
+                    {"wasmos": f"{libc_stage}/wasmos.zig"},
+                    unit / root_test,
+                    # wasmos.zig declares its host calls `extern "wasmos"`; on an
+                    # ELF host that names a dynamic library, which Zig accepts only
+                    # for PIC. The test exports the symbols itself, so nothing is
+                    # loaded at run time.
+                    c_flags=["-fPIC"],
+                    deps=["wasmos"],
+                )
             )
-        )
         steps.append(
             zig_test(
                 b,

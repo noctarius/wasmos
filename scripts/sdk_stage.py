@@ -163,6 +163,8 @@ def main() -> int:
     share = sdk / "share/wasmos"
     for z in ("wasmos.zig", "coroutine.zig", "wasmos_io.zig"):
         copy(libc / "zig" / z, share / "zig")
+    # wasmos.zig imports the generated error vocabulary by bare name.
+    copy(src / "abi/generated/zig/wasmos_status.zig", share / "zig")
     for h in libc.glob("zig/compat/*.h"):
         copy(h, share / "zig/compat")
     copy(libc / "assemblyscript/runtime.ts", share / "assemblyscript")
@@ -174,6 +176,8 @@ def main() -> int:
         copy(libc / "rust" / r, share / "rust")
     for g in ("wasmos.go", "coroutine.go"):
         copy(libc / "go" / g, share / "go")
+    # wasmos.go uses the generated error constants; a Go guest compiles flat.
+    copy(src / "abi/generated/go/wasmos_status.go", share / "go")
     for c in (
         "coroutine_wasm.c",
         "ipc_future_wasm.c",

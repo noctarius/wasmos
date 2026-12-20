@@ -36,6 +36,7 @@ import "unsafe"
 //	FSRequest    an IPCFuture pre-armed for the filesystem protocol: it resolves
 //	             only on an FS_IPC_RESP reply and rejects anything else, error
 //	             replies included, so the backend's packed status is not surfaced
+//	             (TODO(#655): reject with the reply's WASMOS_ERR_FS_* code)
 //	FSOperation  one typed filesystem request plus the transfer buffer the C
 //	             helpers acquire, borrow to the FS manager, and release in Finish
 type Runtime struct{ storage [6]uint32 }

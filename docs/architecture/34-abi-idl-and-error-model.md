@@ -340,6 +340,17 @@ result appears:
   Rust maps to a domain `Result<T, DomainError>` nested inside a transport
   `Result<_, TransportError>`. The flat struct is the canonical wire/C form and
   each language stub projects it idiomatically.
+  A Zig error carries no value, so `wasmos_status.zig` also declares each
+  domain's codes as an error set, `<Domain>Error` with one `<Domain><Code>`
+  name per code (`FsError.FsNotFound`), with `<domain>ErrorFromCode` and
+  `<domain>ErrorCode` converting between a name and its packed code;
+  `DomainError` is the union of every set, with `domainErrorFromCode` and
+  `domainErrorCode`, for a peer that relays codes of any domain (fs-manager
+  passes a backend's code through). The libc bindings return a refused FS
+  request's code in their own idiom: a negative Go `Error`, Rust
+  `Error::Fs(code)`, the Zig `DomainError` name, and the AssemblyScript
+  `fsLastError()` beside a null / false result. The generator refuses two codes
+  whose Zig names collide.
 
 ### Wrapped and caused-by errors
 

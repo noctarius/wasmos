@@ -219,7 +219,7 @@ conveniences:
   a size guard* below for what that check does and does not mean.
 - **The runtime shims are staged, not passed.** Zig resolves
   `@import("wasmos.zig")` beside the importing file, so the driver copies the app
-  and `share/wasmos/zig/{wasmos,coroutine,wasmos_io}.zig` into one directory and
+  and `share/wasmos/zig/{wasmos,coroutine,wasmos_io,wasmos_status}.zig` into one directory and
   compiles there. That is why the shims live under `share/` rather than in the sysroot:
   they are source compiled with the app, not headers or archives.
 

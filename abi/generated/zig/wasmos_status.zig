@@ -1436,6 +1436,2007 @@ pub fn strerror(c: i32) []const u8 {
     };
 }
 
+/// The `proc_spawn` domain's codes as Zig errors, `ProcSpawn<Code>`.
+pub const ProcSpawnError = error{
+    ProcSpawnBadEndpoint,
+    ProcSpawnNoCaller,
+    ProcSpawnBadPath,
+    ProcSpawnCallerFsbuf,
+    ProcSpawnArgsToobig,
+    ProcSpawnNoPmFsbuf,
+    ProcSpawnFsRead,
+    ProcSpawnSpawnFailed,
+    ProcSpawnBrokerIpc,
+    ProcSpawnBrokerPlan,
+    ProcSpawnBrokerDeferred,
+    ProcSpawnBadDesc,
+    ProcSpawnNotifyNotOwned,
+    ProcSpawnWatchNoSpace,
+    ProcSpawnBadCaps,
+    ProcSpawnCapsApply,
+    ProcSpawnGrantNotAuthorized,
+    ProcSpawnNoModule,
+    ProcSpawnUntrusted,
+    ProcSpawnUnknownHostcall,
+    ProcSpawnTtyNotOwned,
+    ProcSpawnCapNotGrantable,
+    ProcSpawnAppSlotAlloc,
+    ProcSpawnPackageStorage,
+    ProcSpawnBadPackage,
+    ProcSpawnNoRuntime,
+    ProcSpawnRuntimeSetup,
+    ProcSpawnWatchAttach,
+};
+/// The `ProcSpawnError` a packed `proc_spawn` code names, or null for any other code.
+pub fn procSpawnErrorFromCode(c: i32) ?ProcSpawnError {
+    return switch (c) {
+        WASMOS_ERR_PROC_SPAWN_BAD_ENDPOINT => error.ProcSpawnBadEndpoint,
+        WASMOS_ERR_PROC_SPAWN_NO_CALLER => error.ProcSpawnNoCaller,
+        WASMOS_ERR_PROC_SPAWN_BAD_PATH => error.ProcSpawnBadPath,
+        WASMOS_ERR_PROC_SPAWN_CALLER_FSBUF => error.ProcSpawnCallerFsbuf,
+        WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG => error.ProcSpawnArgsToobig,
+        WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF => error.ProcSpawnNoPmFsbuf,
+        WASMOS_ERR_PROC_SPAWN_FS_READ => error.ProcSpawnFsRead,
+        WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED => error.ProcSpawnSpawnFailed,
+        WASMOS_ERR_PROC_SPAWN_BROKER_IPC => error.ProcSpawnBrokerIpc,
+        WASMOS_ERR_PROC_SPAWN_BROKER_PLAN => error.ProcSpawnBrokerPlan,
+        WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED => error.ProcSpawnBrokerDeferred,
+        WASMOS_ERR_PROC_SPAWN_BAD_DESC => error.ProcSpawnBadDesc,
+        WASMOS_ERR_PROC_SPAWN_NOTIFY_NOT_OWNED => error.ProcSpawnNotifyNotOwned,
+        WASMOS_ERR_PROC_SPAWN_WATCH_NO_SPACE => error.ProcSpawnWatchNoSpace,
+        WASMOS_ERR_PROC_SPAWN_BAD_CAPS => error.ProcSpawnBadCaps,
+        WASMOS_ERR_PROC_SPAWN_CAPS_APPLY => error.ProcSpawnCapsApply,
+        WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED => error.ProcSpawnGrantNotAuthorized,
+        WASMOS_ERR_PROC_SPAWN_NO_MODULE => error.ProcSpawnNoModule,
+        WASMOS_ERR_PROC_SPAWN_UNTRUSTED => error.ProcSpawnUntrusted,
+        WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL => error.ProcSpawnUnknownHostcall,
+        WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED => error.ProcSpawnTtyNotOwned,
+        WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE => error.ProcSpawnCapNotGrantable,
+        WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC => error.ProcSpawnAppSlotAlloc,
+        WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE => error.ProcSpawnPackageStorage,
+        WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE => error.ProcSpawnBadPackage,
+        WASMOS_ERR_PROC_SPAWN_NO_RUNTIME => error.ProcSpawnNoRuntime,
+        WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP => error.ProcSpawnRuntimeSetup,
+        WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH => error.ProcSpawnWatchAttach,
+        else => null,
+    };
+}
+/// The packed code a `ProcSpawnError` stands for, or null for any other error.
+pub fn procSpawnErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ProcSpawnBadEndpoint => WASMOS_ERR_PROC_SPAWN_BAD_ENDPOINT,
+        error.ProcSpawnNoCaller => WASMOS_ERR_PROC_SPAWN_NO_CALLER,
+        error.ProcSpawnBadPath => WASMOS_ERR_PROC_SPAWN_BAD_PATH,
+        error.ProcSpawnCallerFsbuf => WASMOS_ERR_PROC_SPAWN_CALLER_FSBUF,
+        error.ProcSpawnArgsToobig => WASMOS_ERR_PROC_SPAWN_ARGS_TOOBIG,
+        error.ProcSpawnNoPmFsbuf => WASMOS_ERR_PROC_SPAWN_NO_PM_FSBUF,
+        error.ProcSpawnFsRead => WASMOS_ERR_PROC_SPAWN_FS_READ,
+        error.ProcSpawnSpawnFailed => WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED,
+        error.ProcSpawnBrokerIpc => WASMOS_ERR_PROC_SPAWN_BROKER_IPC,
+        error.ProcSpawnBrokerPlan => WASMOS_ERR_PROC_SPAWN_BROKER_PLAN,
+        error.ProcSpawnBrokerDeferred => WASMOS_ERR_PROC_SPAWN_BROKER_DEFERRED,
+        error.ProcSpawnBadDesc => WASMOS_ERR_PROC_SPAWN_BAD_DESC,
+        error.ProcSpawnNotifyNotOwned => WASMOS_ERR_PROC_SPAWN_NOTIFY_NOT_OWNED,
+        error.ProcSpawnWatchNoSpace => WASMOS_ERR_PROC_SPAWN_WATCH_NO_SPACE,
+        error.ProcSpawnBadCaps => WASMOS_ERR_PROC_SPAWN_BAD_CAPS,
+        error.ProcSpawnCapsApply => WASMOS_ERR_PROC_SPAWN_CAPS_APPLY,
+        error.ProcSpawnGrantNotAuthorized => WASMOS_ERR_PROC_SPAWN_GRANT_NOT_AUTHORIZED,
+        error.ProcSpawnNoModule => WASMOS_ERR_PROC_SPAWN_NO_MODULE,
+        error.ProcSpawnUntrusted => WASMOS_ERR_PROC_SPAWN_UNTRUSTED,
+        error.ProcSpawnUnknownHostcall => WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL,
+        error.ProcSpawnTtyNotOwned => WASMOS_ERR_PROC_SPAWN_TTY_NOT_OWNED,
+        error.ProcSpawnCapNotGrantable => WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE,
+        error.ProcSpawnAppSlotAlloc => WASMOS_ERR_PROC_SPAWN_APP_SLOT_ALLOC,
+        error.ProcSpawnPackageStorage => WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE,
+        error.ProcSpawnBadPackage => WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE,
+        error.ProcSpawnNoRuntime => WASMOS_ERR_PROC_SPAWN_NO_RUNTIME,
+        error.ProcSpawnRuntimeSetup => WASMOS_ERR_PROC_SPAWN_RUNTIME_SETUP,
+        error.ProcSpawnWatchAttach => WASMOS_ERR_PROC_SPAWN_WATCH_ATTACH,
+        else => null,
+    };
+}
+
+/// The `proc_pm` domain's codes as Zig errors, `ProcPm<Code>`.
+pub const ProcPmError = error{
+    ProcPmBusy,
+    ProcPmBadEndpoint,
+    ProcPmNoCaller,
+    ProcPmInvalidName,
+    ProcPmInvalidModule,
+    ProcPmFsUnavailable,
+    ProcPmFsRequest,
+    ProcPmBadPath,
+    ProcPmPathResolve,
+    ProcPmSpawnFailed,
+    ProcPmCapsApply,
+    ProcPmBadCaps,
+    ProcPmBadUserPtr,
+    ProcPmUserCopy,
+    ProcPmMetaLookup,
+    ProcPmMetaNotDriver,
+    ProcPmMetaBadSource,
+    ProcPmCallerFsbuf,
+    ProcPmReplySend,
+    ProcPmFsReply,
+    ProcPmBadBroker,
+    ProcPmBadHandler,
+    ProcPmSubsystemReg,
+    ProcPmHandlerReg,
+    ProcPmNotAuthorized,
+    ProcPmNoPmFsbuf,
+    ProcPmSvcNameTaken,
+    ProcPmSvcClassTaken,
+    ProcPmSvcClassNotOwned,
+    ProcPmSvcSubNoSpace,
+    ProcPmSvcSubBadDesc,
+    ProcPmSvcAwaitTimeout,
+    ProcPmSvcWatchSend,
+    ProcPmSvcWatchNoBuffer,
+    ProcPmSvcWatchBadReply,
+    ProcPmKillNotChild,
+    ProcPmGrantNotAuthorized,
+    ProcPmMetaBadDesc,
+    ProcPmAssetBadDesc,
+    ProcPmAssetNoPackage,
+    ProcPmAssetNotFound,
+    ProcPmAssetTooLarge,
+    ProcPmAssetBadReply,
+    ProcPmVerifyBadDesc,
+    ProcPmVerifyRead,
+    ProcPmVerifyNotPackage,
+    ProcPmVerifyBadReply,
+};
+/// The `ProcPmError` a packed `proc_pm` code names, or null for any other code.
+pub fn procPmErrorFromCode(c: i32) ?ProcPmError {
+    return switch (c) {
+        WASMOS_ERR_PROC_PM_BUSY => error.ProcPmBusy,
+        WASMOS_ERR_PROC_PM_BAD_ENDPOINT => error.ProcPmBadEndpoint,
+        WASMOS_ERR_PROC_PM_NO_CALLER => error.ProcPmNoCaller,
+        WASMOS_ERR_PROC_PM_INVALID_NAME => error.ProcPmInvalidName,
+        WASMOS_ERR_PROC_PM_INVALID_MODULE => error.ProcPmInvalidModule,
+        WASMOS_ERR_PROC_PM_FS_UNAVAILABLE => error.ProcPmFsUnavailable,
+        WASMOS_ERR_PROC_PM_FS_REQUEST => error.ProcPmFsRequest,
+        WASMOS_ERR_PROC_PM_BAD_PATH => error.ProcPmBadPath,
+        WASMOS_ERR_PROC_PM_PATH_RESOLVE => error.ProcPmPathResolve,
+        WASMOS_ERR_PROC_PM_SPAWN_FAILED => error.ProcPmSpawnFailed,
+        WASMOS_ERR_PROC_PM_CAPS_APPLY => error.ProcPmCapsApply,
+        WASMOS_ERR_PROC_PM_BAD_CAPS => error.ProcPmBadCaps,
+        WASMOS_ERR_PROC_PM_BAD_USER_PTR => error.ProcPmBadUserPtr,
+        WASMOS_ERR_PROC_PM_USER_COPY => error.ProcPmUserCopy,
+        WASMOS_ERR_PROC_PM_META_LOOKUP => error.ProcPmMetaLookup,
+        WASMOS_ERR_PROC_PM_META_NOT_DRIVER => error.ProcPmMetaNotDriver,
+        WASMOS_ERR_PROC_PM_META_BAD_SOURCE => error.ProcPmMetaBadSource,
+        WASMOS_ERR_PROC_PM_CALLER_FSBUF => error.ProcPmCallerFsbuf,
+        WASMOS_ERR_PROC_PM_REPLY_SEND => error.ProcPmReplySend,
+        WASMOS_ERR_PROC_PM_FS_REPLY => error.ProcPmFsReply,
+        WASMOS_ERR_PROC_PM_BAD_BROKER => error.ProcPmBadBroker,
+        WASMOS_ERR_PROC_PM_BAD_HANDLER => error.ProcPmBadHandler,
+        WASMOS_ERR_PROC_PM_SUBSYSTEM_REG => error.ProcPmSubsystemReg,
+        WASMOS_ERR_PROC_PM_HANDLER_REG => error.ProcPmHandlerReg,
+        WASMOS_ERR_PROC_PM_NOT_AUTHORIZED => error.ProcPmNotAuthorized,
+        WASMOS_ERR_PROC_PM_NO_PM_FSBUF => error.ProcPmNoPmFsbuf,
+        WASMOS_ERR_PROC_PM_SVC_NAME_TAKEN => error.ProcPmSvcNameTaken,
+        WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN => error.ProcPmSvcClassTaken,
+        WASMOS_ERR_PROC_PM_SVC_CLASS_NOT_OWNED => error.ProcPmSvcClassNotOwned,
+        WASMOS_ERR_PROC_PM_SVC_SUB_NO_SPACE => error.ProcPmSvcSubNoSpace,
+        WASMOS_ERR_PROC_PM_SVC_SUB_BAD_DESC => error.ProcPmSvcSubBadDesc,
+        WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT => error.ProcPmSvcAwaitTimeout,
+        WASMOS_ERR_PROC_PM_SVC_WATCH_SEND => error.ProcPmSvcWatchSend,
+        WASMOS_ERR_PROC_PM_SVC_WATCH_NO_BUFFER => error.ProcPmSvcWatchNoBuffer,
+        WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY => error.ProcPmSvcWatchBadReply,
+        WASMOS_ERR_PROC_PM_KILL_NOT_CHILD => error.ProcPmKillNotChild,
+        WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED => error.ProcPmGrantNotAuthorized,
+        WASMOS_ERR_PROC_PM_META_BAD_DESC => error.ProcPmMetaBadDesc,
+        WASMOS_ERR_PROC_PM_ASSET_BAD_DESC => error.ProcPmAssetBadDesc,
+        WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE => error.ProcPmAssetNoPackage,
+        WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND => error.ProcPmAssetNotFound,
+        WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE => error.ProcPmAssetTooLarge,
+        WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY => error.ProcPmAssetBadReply,
+        WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC => error.ProcPmVerifyBadDesc,
+        WASMOS_ERR_PROC_PM_VERIFY_READ => error.ProcPmVerifyRead,
+        WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE => error.ProcPmVerifyNotPackage,
+        WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY => error.ProcPmVerifyBadReply,
+        else => null,
+    };
+}
+/// The packed code a `ProcPmError` stands for, or null for any other error.
+pub fn procPmErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ProcPmBusy => WASMOS_ERR_PROC_PM_BUSY,
+        error.ProcPmBadEndpoint => WASMOS_ERR_PROC_PM_BAD_ENDPOINT,
+        error.ProcPmNoCaller => WASMOS_ERR_PROC_PM_NO_CALLER,
+        error.ProcPmInvalidName => WASMOS_ERR_PROC_PM_INVALID_NAME,
+        error.ProcPmInvalidModule => WASMOS_ERR_PROC_PM_INVALID_MODULE,
+        error.ProcPmFsUnavailable => WASMOS_ERR_PROC_PM_FS_UNAVAILABLE,
+        error.ProcPmFsRequest => WASMOS_ERR_PROC_PM_FS_REQUEST,
+        error.ProcPmBadPath => WASMOS_ERR_PROC_PM_BAD_PATH,
+        error.ProcPmPathResolve => WASMOS_ERR_PROC_PM_PATH_RESOLVE,
+        error.ProcPmSpawnFailed => WASMOS_ERR_PROC_PM_SPAWN_FAILED,
+        error.ProcPmCapsApply => WASMOS_ERR_PROC_PM_CAPS_APPLY,
+        error.ProcPmBadCaps => WASMOS_ERR_PROC_PM_BAD_CAPS,
+        error.ProcPmBadUserPtr => WASMOS_ERR_PROC_PM_BAD_USER_PTR,
+        error.ProcPmUserCopy => WASMOS_ERR_PROC_PM_USER_COPY,
+        error.ProcPmMetaLookup => WASMOS_ERR_PROC_PM_META_LOOKUP,
+        error.ProcPmMetaNotDriver => WASMOS_ERR_PROC_PM_META_NOT_DRIVER,
+        error.ProcPmMetaBadSource => WASMOS_ERR_PROC_PM_META_BAD_SOURCE,
+        error.ProcPmCallerFsbuf => WASMOS_ERR_PROC_PM_CALLER_FSBUF,
+        error.ProcPmReplySend => WASMOS_ERR_PROC_PM_REPLY_SEND,
+        error.ProcPmFsReply => WASMOS_ERR_PROC_PM_FS_REPLY,
+        error.ProcPmBadBroker => WASMOS_ERR_PROC_PM_BAD_BROKER,
+        error.ProcPmBadHandler => WASMOS_ERR_PROC_PM_BAD_HANDLER,
+        error.ProcPmSubsystemReg => WASMOS_ERR_PROC_PM_SUBSYSTEM_REG,
+        error.ProcPmHandlerReg => WASMOS_ERR_PROC_PM_HANDLER_REG,
+        error.ProcPmNotAuthorized => WASMOS_ERR_PROC_PM_NOT_AUTHORIZED,
+        error.ProcPmNoPmFsbuf => WASMOS_ERR_PROC_PM_NO_PM_FSBUF,
+        error.ProcPmSvcNameTaken => WASMOS_ERR_PROC_PM_SVC_NAME_TAKEN,
+        error.ProcPmSvcClassTaken => WASMOS_ERR_PROC_PM_SVC_CLASS_TAKEN,
+        error.ProcPmSvcClassNotOwned => WASMOS_ERR_PROC_PM_SVC_CLASS_NOT_OWNED,
+        error.ProcPmSvcSubNoSpace => WASMOS_ERR_PROC_PM_SVC_SUB_NO_SPACE,
+        error.ProcPmSvcSubBadDesc => WASMOS_ERR_PROC_PM_SVC_SUB_BAD_DESC,
+        error.ProcPmSvcAwaitTimeout => WASMOS_ERR_PROC_PM_SVC_AWAIT_TIMEOUT,
+        error.ProcPmSvcWatchSend => WASMOS_ERR_PROC_PM_SVC_WATCH_SEND,
+        error.ProcPmSvcWatchNoBuffer => WASMOS_ERR_PROC_PM_SVC_WATCH_NO_BUFFER,
+        error.ProcPmSvcWatchBadReply => WASMOS_ERR_PROC_PM_SVC_WATCH_BAD_REPLY,
+        error.ProcPmKillNotChild => WASMOS_ERR_PROC_PM_KILL_NOT_CHILD,
+        error.ProcPmGrantNotAuthorized => WASMOS_ERR_PROC_PM_GRANT_NOT_AUTHORIZED,
+        error.ProcPmMetaBadDesc => WASMOS_ERR_PROC_PM_META_BAD_DESC,
+        error.ProcPmAssetBadDesc => WASMOS_ERR_PROC_PM_ASSET_BAD_DESC,
+        error.ProcPmAssetNoPackage => WASMOS_ERR_PROC_PM_ASSET_NO_PACKAGE,
+        error.ProcPmAssetNotFound => WASMOS_ERR_PROC_PM_ASSET_NOT_FOUND,
+        error.ProcPmAssetTooLarge => WASMOS_ERR_PROC_PM_ASSET_TOO_LARGE,
+        error.ProcPmAssetBadReply => WASMOS_ERR_PROC_PM_ASSET_BAD_REPLY,
+        error.ProcPmVerifyBadDesc => WASMOS_ERR_PROC_PM_VERIFY_BAD_DESC,
+        error.ProcPmVerifyRead => WASMOS_ERR_PROC_PM_VERIFY_READ,
+        error.ProcPmVerifyNotPackage => WASMOS_ERR_PROC_PM_VERIFY_NOT_PACKAGE,
+        error.ProcPmVerifyBadReply => WASMOS_ERR_PROC_PM_VERIFY_BAD_REPLY,
+        else => null,
+    };
+}
+
+/// The `linmem` domain's codes as Zig errors, `Linmem<Code>`.
+pub const LinmemError = error{
+    LinmemNoWindow,
+    LinmemMap,
+    LinmemNoBase,
+    LinmemMisaligned,
+    LinmemUserWindow,
+    LinmemUntracked,
+};
+/// The `LinmemError` a packed `linmem` code names, or null for any other code.
+pub fn linmemErrorFromCode(c: i32) ?LinmemError {
+    return switch (c) {
+        WASMOS_ERR_LINMEM_NO_WINDOW => error.LinmemNoWindow,
+        WASMOS_ERR_LINMEM_MAP => error.LinmemMap,
+        WASMOS_ERR_LINMEM_NO_BASE => error.LinmemNoBase,
+        WASMOS_ERR_LINMEM_MISALIGNED => error.LinmemMisaligned,
+        WASMOS_ERR_LINMEM_USER_WINDOW => error.LinmemUserWindow,
+        WASMOS_ERR_LINMEM_UNTRACKED => error.LinmemUntracked,
+        else => null,
+    };
+}
+/// The packed code a `LinmemError` stands for, or null for any other error.
+pub fn linmemErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.LinmemNoWindow => WASMOS_ERR_LINMEM_NO_WINDOW,
+        error.LinmemMap => WASMOS_ERR_LINMEM_MAP,
+        error.LinmemNoBase => WASMOS_ERR_LINMEM_NO_BASE,
+        error.LinmemMisaligned => WASMOS_ERR_LINMEM_MISALIGNED,
+        error.LinmemUserWindow => WASMOS_ERR_LINMEM_USER_WINDOW,
+        error.LinmemUntracked => WASMOS_ERR_LINMEM_UNTRACKED,
+        else => null,
+    };
+}
+
+/// The `fs` domain's codes as Zig errors, `Fs<Code>`.
+pub const FsError = error{
+    FsBadArgs,
+    FsPathTooLong,
+    FsBuffer,
+    FsTranslate,
+    FsNotFound,
+    FsIsDir,
+    FsNotDir,
+    FsExists,
+    FsNotEmpty,
+    FsNoFd,
+    FsBusy,
+    FsNoImage,
+    FsIo,
+    FsNotReady,
+    FsNoSpace,
+    FsName,
+    FsAccess,
+    FsRange,
+    FsUnsupported,
+    FsOpen,
+    FsCorrupt,
+    FsNotAuthorized,
+    FsNoClientSlot,
+    FsNotAbsolute,
+    FsNoBackend,
+    FsReborrow,
+    FsBackendIpc,
+    FsBadFd,
+    FsReplySend,
+    FsBadMagic,
+    FsChecksum,
+    FsFeatureIncompat,
+    FsGeometry,
+    FsVolumeTooLarge,
+    FsVersion,
+    FsReadOnly,
+    FsJournal,
+    FsTxnFull,
+    FsReplay,
+    FsMountBusy,
+    FsNeedBlock,
+    FsMountExists,
+    FsMountFstype,
+    FsSpanTooSmall,
+    FsNotLent,
+    FsSymlinkLoop,
+    FsIsSymlink,
+    FsNotSymlink,
+};
+/// The `FsError` a packed `fs` code names, or null for any other code.
+pub fn fsErrorFromCode(c: i32) ?FsError {
+    return switch (c) {
+        WASMOS_ERR_FS_BAD_ARGS => error.FsBadArgs,
+        WASMOS_ERR_FS_PATH_TOO_LONG => error.FsPathTooLong,
+        WASMOS_ERR_FS_BUFFER => error.FsBuffer,
+        WASMOS_ERR_FS_TRANSLATE => error.FsTranslate,
+        WASMOS_ERR_FS_NOT_FOUND => error.FsNotFound,
+        WASMOS_ERR_FS_IS_DIR => error.FsIsDir,
+        WASMOS_ERR_FS_NOT_DIR => error.FsNotDir,
+        WASMOS_ERR_FS_EXISTS => error.FsExists,
+        WASMOS_ERR_FS_NOT_EMPTY => error.FsNotEmpty,
+        WASMOS_ERR_FS_NO_FD => error.FsNoFd,
+        WASMOS_ERR_FS_BUSY => error.FsBusy,
+        WASMOS_ERR_FS_NO_IMAGE => error.FsNoImage,
+        WASMOS_ERR_FS_IO => error.FsIo,
+        WASMOS_ERR_FS_NOT_READY => error.FsNotReady,
+        WASMOS_ERR_FS_NO_SPACE => error.FsNoSpace,
+        WASMOS_ERR_FS_NAME => error.FsName,
+        WASMOS_ERR_FS_ACCESS => error.FsAccess,
+        WASMOS_ERR_FS_RANGE => error.FsRange,
+        WASMOS_ERR_FS_UNSUPPORTED => error.FsUnsupported,
+        WASMOS_ERR_FS_OPEN => error.FsOpen,
+        WASMOS_ERR_FS_CORRUPT => error.FsCorrupt,
+        WASMOS_ERR_FS_NOT_AUTHORIZED => error.FsNotAuthorized,
+        WASMOS_ERR_FS_NO_CLIENT_SLOT => error.FsNoClientSlot,
+        WASMOS_ERR_FS_NOT_ABSOLUTE => error.FsNotAbsolute,
+        WASMOS_ERR_FS_NO_BACKEND => error.FsNoBackend,
+        WASMOS_ERR_FS_REBORROW => error.FsReborrow,
+        WASMOS_ERR_FS_BACKEND_IPC => error.FsBackendIpc,
+        WASMOS_ERR_FS_BAD_FD => error.FsBadFd,
+        WASMOS_ERR_FS_REPLY_SEND => error.FsReplySend,
+        WASMOS_ERR_FS_BAD_MAGIC => error.FsBadMagic,
+        WASMOS_ERR_FS_CHECKSUM => error.FsChecksum,
+        WASMOS_ERR_FS_FEATURE_INCOMPAT => error.FsFeatureIncompat,
+        WASMOS_ERR_FS_GEOMETRY => error.FsGeometry,
+        WASMOS_ERR_FS_VOLUME_TOO_LARGE => error.FsVolumeTooLarge,
+        WASMOS_ERR_FS_VERSION => error.FsVersion,
+        WASMOS_ERR_FS_READ_ONLY => error.FsReadOnly,
+        WASMOS_ERR_FS_JOURNAL => error.FsJournal,
+        WASMOS_ERR_FS_TXN_FULL => error.FsTxnFull,
+        WASMOS_ERR_FS_REPLAY => error.FsReplay,
+        WASMOS_ERR_FS_MOUNT_BUSY => error.FsMountBusy,
+        WASMOS_ERR_FS_NEED_BLOCK => error.FsNeedBlock,
+        WASMOS_ERR_FS_MOUNT_EXISTS => error.FsMountExists,
+        WASMOS_ERR_FS_MOUNT_FSTYPE => error.FsMountFstype,
+        WASMOS_ERR_FS_SPAN_TOO_SMALL => error.FsSpanTooSmall,
+        WASMOS_ERR_FS_NOT_LENT => error.FsNotLent,
+        WASMOS_ERR_FS_SYMLINK_LOOP => error.FsSymlinkLoop,
+        WASMOS_ERR_FS_IS_SYMLINK => error.FsIsSymlink,
+        WASMOS_ERR_FS_NOT_SYMLINK => error.FsNotSymlink,
+        else => null,
+    };
+}
+/// The packed code a `FsError` stands for, or null for any other error.
+pub fn fsErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.FsBadArgs => WASMOS_ERR_FS_BAD_ARGS,
+        error.FsPathTooLong => WASMOS_ERR_FS_PATH_TOO_LONG,
+        error.FsBuffer => WASMOS_ERR_FS_BUFFER,
+        error.FsTranslate => WASMOS_ERR_FS_TRANSLATE,
+        error.FsNotFound => WASMOS_ERR_FS_NOT_FOUND,
+        error.FsIsDir => WASMOS_ERR_FS_IS_DIR,
+        error.FsNotDir => WASMOS_ERR_FS_NOT_DIR,
+        error.FsExists => WASMOS_ERR_FS_EXISTS,
+        error.FsNotEmpty => WASMOS_ERR_FS_NOT_EMPTY,
+        error.FsNoFd => WASMOS_ERR_FS_NO_FD,
+        error.FsBusy => WASMOS_ERR_FS_BUSY,
+        error.FsNoImage => WASMOS_ERR_FS_NO_IMAGE,
+        error.FsIo => WASMOS_ERR_FS_IO,
+        error.FsNotReady => WASMOS_ERR_FS_NOT_READY,
+        error.FsNoSpace => WASMOS_ERR_FS_NO_SPACE,
+        error.FsName => WASMOS_ERR_FS_NAME,
+        error.FsAccess => WASMOS_ERR_FS_ACCESS,
+        error.FsRange => WASMOS_ERR_FS_RANGE,
+        error.FsUnsupported => WASMOS_ERR_FS_UNSUPPORTED,
+        error.FsOpen => WASMOS_ERR_FS_OPEN,
+        error.FsCorrupt => WASMOS_ERR_FS_CORRUPT,
+        error.FsNotAuthorized => WASMOS_ERR_FS_NOT_AUTHORIZED,
+        error.FsNoClientSlot => WASMOS_ERR_FS_NO_CLIENT_SLOT,
+        error.FsNotAbsolute => WASMOS_ERR_FS_NOT_ABSOLUTE,
+        error.FsNoBackend => WASMOS_ERR_FS_NO_BACKEND,
+        error.FsReborrow => WASMOS_ERR_FS_REBORROW,
+        error.FsBackendIpc => WASMOS_ERR_FS_BACKEND_IPC,
+        error.FsBadFd => WASMOS_ERR_FS_BAD_FD,
+        error.FsReplySend => WASMOS_ERR_FS_REPLY_SEND,
+        error.FsBadMagic => WASMOS_ERR_FS_BAD_MAGIC,
+        error.FsChecksum => WASMOS_ERR_FS_CHECKSUM,
+        error.FsFeatureIncompat => WASMOS_ERR_FS_FEATURE_INCOMPAT,
+        error.FsGeometry => WASMOS_ERR_FS_GEOMETRY,
+        error.FsVolumeTooLarge => WASMOS_ERR_FS_VOLUME_TOO_LARGE,
+        error.FsVersion => WASMOS_ERR_FS_VERSION,
+        error.FsReadOnly => WASMOS_ERR_FS_READ_ONLY,
+        error.FsJournal => WASMOS_ERR_FS_JOURNAL,
+        error.FsTxnFull => WASMOS_ERR_FS_TXN_FULL,
+        error.FsReplay => WASMOS_ERR_FS_REPLAY,
+        error.FsMountBusy => WASMOS_ERR_FS_MOUNT_BUSY,
+        error.FsNeedBlock => WASMOS_ERR_FS_NEED_BLOCK,
+        error.FsMountExists => WASMOS_ERR_FS_MOUNT_EXISTS,
+        error.FsMountFstype => WASMOS_ERR_FS_MOUNT_FSTYPE,
+        error.FsSpanTooSmall => WASMOS_ERR_FS_SPAN_TOO_SMALL,
+        error.FsNotLent => WASMOS_ERR_FS_NOT_LENT,
+        error.FsSymlinkLoop => WASMOS_ERR_FS_SYMLINK_LOOP,
+        error.FsIsSymlink => WASMOS_ERR_FS_IS_SYMLINK,
+        error.FsNotSymlink => WASMOS_ERR_FS_NOT_SYMLINK,
+        else => null,
+    };
+}
+
+/// The `net` domain's codes as Zig errors, `Net<Code>`.
+pub const NetError = error{
+    NetWouldBlock,
+    NetInvalid,
+    NetNotReady,
+    NetDenied,
+    NetIoError,
+    NetQueueFull,
+    NetNoMem,
+    NetAddrInUse,
+    NetTimeout,
+};
+/// The `NetError` a packed `net` code names, or null for any other code.
+pub fn netErrorFromCode(c: i32) ?NetError {
+    return switch (c) {
+        WASMOS_ERR_NET_WOULD_BLOCK => error.NetWouldBlock,
+        WASMOS_ERR_NET_INVALID => error.NetInvalid,
+        WASMOS_ERR_NET_NOT_READY => error.NetNotReady,
+        WASMOS_ERR_NET_DENIED => error.NetDenied,
+        WASMOS_ERR_NET_IO_ERROR => error.NetIoError,
+        WASMOS_ERR_NET_QUEUE_FULL => error.NetQueueFull,
+        WASMOS_ERR_NET_NO_MEM => error.NetNoMem,
+        WASMOS_ERR_NET_ADDR_IN_USE => error.NetAddrInUse,
+        WASMOS_ERR_NET_TIMEOUT => error.NetTimeout,
+        else => null,
+    };
+}
+/// The packed code a `NetError` stands for, or null for any other error.
+pub fn netErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.NetWouldBlock => WASMOS_ERR_NET_WOULD_BLOCK,
+        error.NetInvalid => WASMOS_ERR_NET_INVALID,
+        error.NetNotReady => WASMOS_ERR_NET_NOT_READY,
+        error.NetDenied => WASMOS_ERR_NET_DENIED,
+        error.NetIoError => WASMOS_ERR_NET_IO_ERROR,
+        error.NetQueueFull => WASMOS_ERR_NET_QUEUE_FULL,
+        error.NetNoMem => WASMOS_ERR_NET_NO_MEM,
+        error.NetAddrInUse => WASMOS_ERR_NET_ADDR_IN_USE,
+        error.NetTimeout => WASMOS_ERR_NET_TIMEOUT,
+        else => null,
+    };
+}
+
+/// The `gfx` domain's codes as Zig errors, `Gfx<Code>`.
+pub const GfxError = error{
+    GfxUnsupportedRequest,
+    GfxNoRuntimeModes,
+    GfxBadModeIndex,
+    GfxModeTooLarge,
+    GfxModeSetFailed,
+    GfxInvalid,
+    GfxPermission,
+    GfxUnsupported,
+    GfxBusy,
+    GfxIo,
+    GfxNoReply,
+    GfxModeSetBusy,
+};
+/// The `GfxError` a packed `gfx` code names, or null for any other code.
+pub fn gfxErrorFromCode(c: i32) ?GfxError {
+    return switch (c) {
+        WASMOS_ERR_GFX_UNSUPPORTED_REQUEST => error.GfxUnsupportedRequest,
+        WASMOS_ERR_GFX_NO_RUNTIME_MODES => error.GfxNoRuntimeModes,
+        WASMOS_ERR_GFX_BAD_MODE_INDEX => error.GfxBadModeIndex,
+        WASMOS_ERR_GFX_MODE_TOO_LARGE => error.GfxModeTooLarge,
+        WASMOS_ERR_GFX_MODE_SET_FAILED => error.GfxModeSetFailed,
+        WASMOS_ERR_GFX_INVALID => error.GfxInvalid,
+        WASMOS_ERR_GFX_PERMISSION => error.GfxPermission,
+        WASMOS_ERR_GFX_UNSUPPORTED => error.GfxUnsupported,
+        WASMOS_ERR_GFX_BUSY => error.GfxBusy,
+        WASMOS_ERR_GFX_IO => error.GfxIo,
+        WASMOS_ERR_GFX_NO_REPLY => error.GfxNoReply,
+        WASMOS_ERR_GFX_MODE_SET_BUSY => error.GfxModeSetBusy,
+        else => null,
+    };
+}
+/// The packed code a `GfxError` stands for, or null for any other error.
+pub fn gfxErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.GfxUnsupportedRequest => WASMOS_ERR_GFX_UNSUPPORTED_REQUEST,
+        error.GfxNoRuntimeModes => WASMOS_ERR_GFX_NO_RUNTIME_MODES,
+        error.GfxBadModeIndex => WASMOS_ERR_GFX_BAD_MODE_INDEX,
+        error.GfxModeTooLarge => WASMOS_ERR_GFX_MODE_TOO_LARGE,
+        error.GfxModeSetFailed => WASMOS_ERR_GFX_MODE_SET_FAILED,
+        error.GfxInvalid => WASMOS_ERR_GFX_INVALID,
+        error.GfxPermission => WASMOS_ERR_GFX_PERMISSION,
+        error.GfxUnsupported => WASMOS_ERR_GFX_UNSUPPORTED,
+        error.GfxBusy => WASMOS_ERR_GFX_BUSY,
+        error.GfxIo => WASMOS_ERR_GFX_IO,
+        error.GfxNoReply => WASMOS_ERR_GFX_NO_REPLY,
+        error.GfxModeSetBusy => WASMOS_ERR_GFX_MODE_SET_BUSY,
+        else => null,
+    };
+}
+
+/// The `driver` domain's codes as Zig errors, `Driver<Code>`.
+pub const DriverError = error{
+    DriverNoProcEndpoint,
+    DriverEndpointCreate,
+    DriverNoDeviceIdentity,
+    DriverDeviceInit,
+    DriverRegister,
+    DriverSelectSetup,
+    DriverDependencyMissing,
+    DriverAbiMismatch,
+    DriverEventLoop,
+    DriverDeviceUnsupported,
+    DriverNoSubscriberSlot,
+};
+/// The `DriverError` a packed `driver` code names, or null for any other code.
+pub fn driverErrorFromCode(c: i32) ?DriverError {
+    return switch (c) {
+        WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT => error.DriverNoProcEndpoint,
+        WASMOS_ERR_DRIVER_ENDPOINT_CREATE => error.DriverEndpointCreate,
+        WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY => error.DriverNoDeviceIdentity,
+        WASMOS_ERR_DRIVER_DEVICE_INIT => error.DriverDeviceInit,
+        WASMOS_ERR_DRIVER_REGISTER => error.DriverRegister,
+        WASMOS_ERR_DRIVER_SELECT_SETUP => error.DriverSelectSetup,
+        WASMOS_ERR_DRIVER_DEPENDENCY_MISSING => error.DriverDependencyMissing,
+        WASMOS_ERR_DRIVER_ABI_MISMATCH => error.DriverAbiMismatch,
+        WASMOS_ERR_DRIVER_EVENT_LOOP => error.DriverEventLoop,
+        WASMOS_ERR_DRIVER_DEVICE_UNSUPPORTED => error.DriverDeviceUnsupported,
+        WASMOS_ERR_DRIVER_NO_SUBSCRIBER_SLOT => error.DriverNoSubscriberSlot,
+        else => null,
+    };
+}
+/// The packed code a `DriverError` stands for, or null for any other error.
+pub fn driverErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.DriverNoProcEndpoint => WASMOS_ERR_DRIVER_NO_PROC_ENDPOINT,
+        error.DriverEndpointCreate => WASMOS_ERR_DRIVER_ENDPOINT_CREATE,
+        error.DriverNoDeviceIdentity => WASMOS_ERR_DRIVER_NO_DEVICE_IDENTITY,
+        error.DriverDeviceInit => WASMOS_ERR_DRIVER_DEVICE_INIT,
+        error.DriverRegister => WASMOS_ERR_DRIVER_REGISTER,
+        error.DriverSelectSetup => WASMOS_ERR_DRIVER_SELECT_SETUP,
+        error.DriverDependencyMissing => WASMOS_ERR_DRIVER_DEPENDENCY_MISSING,
+        error.DriverAbiMismatch => WASMOS_ERR_DRIVER_ABI_MISMATCH,
+        error.DriverEventLoop => WASMOS_ERR_DRIVER_EVENT_LOOP,
+        error.DriverDeviceUnsupported => WASMOS_ERR_DRIVER_DEVICE_UNSUPPORTED,
+        error.DriverNoSubscriberSlot => WASMOS_ERR_DRIVER_NO_SUBSCRIBER_SLOT,
+        else => null,
+    };
+}
+
+/// The `vt` domain's codes as Zig errors, `Vt<Code>`.
+pub const VtError = error{
+    VtBadTtyId,
+    VtNoTtyForSource,
+    VtReaderBusy,
+    VtUnsupportedRequest,
+    VtSwitchModeOff,
+    VtSwitchClear,
+    VtSwitchReplay,
+    VtSwitchModeOn,
+    VtSerialSlotGui,
+    VtSwitchSlotPseudo,
+    VtSerialSlotPseudo,
+    VtPtyNoSlot,
+    VtPtyNotOwner,
+    VtPtyNotPseudo,
+    VtPtyBadGrid,
+    VtPtyNotAttached,
+    VtPtyBadInput,
+    VtPtyNotCtty,
+    VtPtyNotLent,
+};
+/// The `VtError` a packed `vt` code names, or null for any other code.
+pub fn vtErrorFromCode(c: i32) ?VtError {
+    return switch (c) {
+        WASMOS_ERR_VT_BAD_TTY_ID => error.VtBadTtyId,
+        WASMOS_ERR_VT_NO_TTY_FOR_SOURCE => error.VtNoTtyForSource,
+        WASMOS_ERR_VT_READER_BUSY => error.VtReaderBusy,
+        WASMOS_ERR_VT_UNSUPPORTED_REQUEST => error.VtUnsupportedRequest,
+        WASMOS_ERR_VT_SWITCH_MODE_OFF => error.VtSwitchModeOff,
+        WASMOS_ERR_VT_SWITCH_CLEAR => error.VtSwitchClear,
+        WASMOS_ERR_VT_SWITCH_REPLAY => error.VtSwitchReplay,
+        WASMOS_ERR_VT_SWITCH_MODE_ON => error.VtSwitchModeOn,
+        WASMOS_ERR_VT_SERIAL_SLOT_GUI => error.VtSerialSlotGui,
+        WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO => error.VtSwitchSlotPseudo,
+        WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO => error.VtSerialSlotPseudo,
+        WASMOS_ERR_VT_PTY_NO_SLOT => error.VtPtyNoSlot,
+        WASMOS_ERR_VT_PTY_NOT_OWNER => error.VtPtyNotOwner,
+        WASMOS_ERR_VT_PTY_NOT_PSEUDO => error.VtPtyNotPseudo,
+        WASMOS_ERR_VT_PTY_BAD_GRID => error.VtPtyBadGrid,
+        WASMOS_ERR_VT_PTY_NOT_ATTACHED => error.VtPtyNotAttached,
+        WASMOS_ERR_VT_PTY_BAD_INPUT => error.VtPtyBadInput,
+        WASMOS_ERR_VT_PTY_NOT_CTTY => error.VtPtyNotCtty,
+        WASMOS_ERR_VT_PTY_NOT_LENT => error.VtPtyNotLent,
+        else => null,
+    };
+}
+/// The packed code a `VtError` stands for, or null for any other error.
+pub fn vtErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.VtBadTtyId => WASMOS_ERR_VT_BAD_TTY_ID,
+        error.VtNoTtyForSource => WASMOS_ERR_VT_NO_TTY_FOR_SOURCE,
+        error.VtReaderBusy => WASMOS_ERR_VT_READER_BUSY,
+        error.VtUnsupportedRequest => WASMOS_ERR_VT_UNSUPPORTED_REQUEST,
+        error.VtSwitchModeOff => WASMOS_ERR_VT_SWITCH_MODE_OFF,
+        error.VtSwitchClear => WASMOS_ERR_VT_SWITCH_CLEAR,
+        error.VtSwitchReplay => WASMOS_ERR_VT_SWITCH_REPLAY,
+        error.VtSwitchModeOn => WASMOS_ERR_VT_SWITCH_MODE_ON,
+        error.VtSerialSlotGui => WASMOS_ERR_VT_SERIAL_SLOT_GUI,
+        error.VtSwitchSlotPseudo => WASMOS_ERR_VT_SWITCH_SLOT_PSEUDO,
+        error.VtSerialSlotPseudo => WASMOS_ERR_VT_SERIAL_SLOT_PSEUDO,
+        error.VtPtyNoSlot => WASMOS_ERR_VT_PTY_NO_SLOT,
+        error.VtPtyNotOwner => WASMOS_ERR_VT_PTY_NOT_OWNER,
+        error.VtPtyNotPseudo => WASMOS_ERR_VT_PTY_NOT_PSEUDO,
+        error.VtPtyBadGrid => WASMOS_ERR_VT_PTY_BAD_GRID,
+        error.VtPtyNotAttached => WASMOS_ERR_VT_PTY_NOT_ATTACHED,
+        error.VtPtyBadInput => WASMOS_ERR_VT_PTY_BAD_INPUT,
+        error.VtPtyNotCtty => WASMOS_ERR_VT_PTY_NOT_CTTY,
+        error.VtPtyNotLent => WASMOS_ERR_VT_PTY_NOT_LENT,
+        else => null,
+    };
+}
+
+/// The `chardev` domain's codes as Zig errors, `Chardev<Code>`.
+pub const ChardevError = error{
+    ChardevNoData,
+    ChardevUnsupportedRequest,
+};
+/// The `ChardevError` a packed `chardev` code names, or null for any other code.
+pub fn chardevErrorFromCode(c: i32) ?ChardevError {
+    return switch (c) {
+        WASMOS_ERR_CHARDEV_NO_DATA => error.ChardevNoData,
+        WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST => error.ChardevUnsupportedRequest,
+        else => null,
+    };
+}
+/// The packed code a `ChardevError` stands for, or null for any other error.
+pub fn chardevErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ChardevNoData => WASMOS_ERR_CHARDEV_NO_DATA,
+        error.ChardevUnsupportedRequest => WASMOS_ERR_CHARDEV_UNSUPPORTED_REQUEST,
+        else => null,
+    };
+}
+
+/// The `hrng` domain's codes as Zig errors, `Hrng<Code>`.
+pub const HrngError = error{
+    HrngInvalid,
+    HrngNotReady,
+    HrngIoError,
+    HrngTimeout,
+    HrngProtocol,
+};
+/// The `HrngError` a packed `hrng` code names, or null for any other code.
+pub fn hrngErrorFromCode(c: i32) ?HrngError {
+    return switch (c) {
+        WASMOS_ERR_HRNG_INVALID => error.HrngInvalid,
+        WASMOS_ERR_HRNG_NOT_READY => error.HrngNotReady,
+        WASMOS_ERR_HRNG_IO_ERROR => error.HrngIoError,
+        WASMOS_ERR_HRNG_TIMEOUT => error.HrngTimeout,
+        WASMOS_ERR_HRNG_PROTOCOL => error.HrngProtocol,
+        else => null,
+    };
+}
+/// The packed code a `HrngError` stands for, or null for any other error.
+pub fn hrngErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.HrngInvalid => WASMOS_ERR_HRNG_INVALID,
+        error.HrngNotReady => WASMOS_ERR_HRNG_NOT_READY,
+        error.HrngIoError => WASMOS_ERR_HRNG_IO_ERROR,
+        error.HrngTimeout => WASMOS_ERR_HRNG_TIMEOUT,
+        error.HrngProtocol => WASMOS_ERR_HRNG_PROTOCOL,
+        else => null,
+    };
+}
+
+/// The `dma` domain's codes as Zig errors, `Dma<Code>`.
+pub const DmaError = error{
+    DmaDeny,
+    DmaInvalid,
+    DmaRange,
+    DmaUnavailable,
+    DmaAddrTooLarge,
+};
+/// The `DmaError` a packed `dma` code names, or null for any other code.
+pub fn dmaErrorFromCode(c: i32) ?DmaError {
+    return switch (c) {
+        WASMOS_ERR_DMA_DENY => error.DmaDeny,
+        WASMOS_ERR_DMA_INVALID => error.DmaInvalid,
+        WASMOS_ERR_DMA_RANGE => error.DmaRange,
+        WASMOS_ERR_DMA_UNAVAILABLE => error.DmaUnavailable,
+        WASMOS_ERR_DMA_ADDR_TOO_LARGE => error.DmaAddrTooLarge,
+        else => null,
+    };
+}
+/// The packed code a `DmaError` stands for, or null for any other error.
+pub fn dmaErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.DmaDeny => WASMOS_ERR_DMA_DENY,
+        error.DmaInvalid => WASMOS_ERR_DMA_INVALID,
+        error.DmaRange => WASMOS_ERR_DMA_RANGE,
+        error.DmaUnavailable => WASMOS_ERR_DMA_UNAVAILABLE,
+        error.DmaAddrTooLarge => WASMOS_ERR_DMA_ADDR_TOO_LARGE,
+        else => null,
+    };
+}
+
+/// The `irq` domain's codes as Zig errors, `Irq<Code>`.
+pub const IrqError = error{
+    IrqBadLine,
+    IrqNotAuthorized,
+    IrqBadEndpoint,
+    IrqLineFull,
+    IrqNotASharer,
+};
+/// The `IrqError` a packed `irq` code names, or null for any other code.
+pub fn irqErrorFromCode(c: i32) ?IrqError {
+    return switch (c) {
+        WASMOS_ERR_IRQ_BAD_LINE => error.IrqBadLine,
+        WASMOS_ERR_IRQ_NOT_AUTHORIZED => error.IrqNotAuthorized,
+        WASMOS_ERR_IRQ_BAD_ENDPOINT => error.IrqBadEndpoint,
+        WASMOS_ERR_IRQ_LINE_FULL => error.IrqLineFull,
+        WASMOS_ERR_IRQ_NOT_A_SHARER => error.IrqNotASharer,
+        else => null,
+    };
+}
+/// The packed code a `IrqError` stands for, or null for any other error.
+pub fn irqErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.IrqBadLine => WASMOS_ERR_IRQ_BAD_LINE,
+        error.IrqNotAuthorized => WASMOS_ERR_IRQ_NOT_AUTHORIZED,
+        error.IrqBadEndpoint => WASMOS_ERR_IRQ_BAD_ENDPOINT,
+        error.IrqLineFull => WASMOS_ERR_IRQ_LINE_FULL,
+        error.IrqNotASharer => WASMOS_ERR_IRQ_NOT_A_SHARER,
+        else => null,
+    };
+}
+
+/// The `msi` domain's codes as Zig errors, `Msi<Code>`.
+pub const MsiError = error{
+    MsiNotAuthorized,
+    MsiUnsupported,
+    MsiBadEndpoint,
+    MsiNoVectors,
+    MsiBadVector,
+    MsiNotOwner,
+    MsiBadDevice,
+    MsiNoCapability,
+    MsiBadEntry,
+    MsiMapFailed,
+    MsiNotDeviceOwner,
+    MsiNotFunctionDriver,
+    MsiNoFunction,
+    MsiNoMemory,
+};
+/// The `MsiError` a packed `msi` code names, or null for any other code.
+pub fn msiErrorFromCode(c: i32) ?MsiError {
+    return switch (c) {
+        WASMOS_ERR_MSI_NOT_AUTHORIZED => error.MsiNotAuthorized,
+        WASMOS_ERR_MSI_UNSUPPORTED => error.MsiUnsupported,
+        WASMOS_ERR_MSI_BAD_ENDPOINT => error.MsiBadEndpoint,
+        WASMOS_ERR_MSI_NO_VECTORS => error.MsiNoVectors,
+        WASMOS_ERR_MSI_BAD_VECTOR => error.MsiBadVector,
+        WASMOS_ERR_MSI_NOT_OWNER => error.MsiNotOwner,
+        WASMOS_ERR_MSI_BAD_DEVICE => error.MsiBadDevice,
+        WASMOS_ERR_MSI_NO_CAPABILITY => error.MsiNoCapability,
+        WASMOS_ERR_MSI_BAD_ENTRY => error.MsiBadEntry,
+        WASMOS_ERR_MSI_MAP_FAILED => error.MsiMapFailed,
+        WASMOS_ERR_MSI_NOT_DEVICE_OWNER => error.MsiNotDeviceOwner,
+        WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER => error.MsiNotFunctionDriver,
+        WASMOS_ERR_MSI_NO_FUNCTION => error.MsiNoFunction,
+        WASMOS_ERR_MSI_NO_MEMORY => error.MsiNoMemory,
+        else => null,
+    };
+}
+/// The packed code a `MsiError` stands for, or null for any other error.
+pub fn msiErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.MsiNotAuthorized => WASMOS_ERR_MSI_NOT_AUTHORIZED,
+        error.MsiUnsupported => WASMOS_ERR_MSI_UNSUPPORTED,
+        error.MsiBadEndpoint => WASMOS_ERR_MSI_BAD_ENDPOINT,
+        error.MsiNoVectors => WASMOS_ERR_MSI_NO_VECTORS,
+        error.MsiBadVector => WASMOS_ERR_MSI_BAD_VECTOR,
+        error.MsiNotOwner => WASMOS_ERR_MSI_NOT_OWNER,
+        error.MsiBadDevice => WASMOS_ERR_MSI_BAD_DEVICE,
+        error.MsiNoCapability => WASMOS_ERR_MSI_NO_CAPABILITY,
+        error.MsiBadEntry => WASMOS_ERR_MSI_BAD_ENTRY,
+        error.MsiMapFailed => WASMOS_ERR_MSI_MAP_FAILED,
+        error.MsiNotDeviceOwner => WASMOS_ERR_MSI_NOT_DEVICE_OWNER,
+        error.MsiNotFunctionDriver => WASMOS_ERR_MSI_NOT_FUNCTION_DRIVER,
+        error.MsiNoFunction => WASMOS_ERR_MSI_NO_FUNCTION,
+        error.MsiNoMemory => WASMOS_ERR_MSI_NO_MEMORY,
+        else => null,
+    };
+}
+
+/// The `io` domain's codes as Zig errors, `Io<Code>`.
+pub const IoError = error{
+    IoNotAuthorized,
+    IoBadRegion,
+    IoOutOfWindow,
+    IoBadPort,
+    IoMisaligned,
+    IoNoPortSpace,
+};
+/// The `IoError` a packed `io` code names, or null for any other code.
+pub fn ioErrorFromCode(c: i32) ?IoError {
+    return switch (c) {
+        WASMOS_ERR_IO_NOT_AUTHORIZED => error.IoNotAuthorized,
+        WASMOS_ERR_IO_BAD_REGION => error.IoBadRegion,
+        WASMOS_ERR_IO_OUT_OF_WINDOW => error.IoOutOfWindow,
+        WASMOS_ERR_IO_BAD_PORT => error.IoBadPort,
+        WASMOS_ERR_IO_MISALIGNED => error.IoMisaligned,
+        WASMOS_ERR_IO_NO_PORT_SPACE => error.IoNoPortSpace,
+        else => null,
+    };
+}
+/// The packed code a `IoError` stands for, or null for any other error.
+pub fn ioErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.IoNotAuthorized => WASMOS_ERR_IO_NOT_AUTHORIZED,
+        error.IoBadRegion => WASMOS_ERR_IO_BAD_REGION,
+        error.IoOutOfWindow => WASMOS_ERR_IO_OUT_OF_WINDOW,
+        error.IoBadPort => WASMOS_ERR_IO_BAD_PORT,
+        error.IoMisaligned => WASMOS_ERR_IO_MISALIGNED,
+        error.IoNoPortSpace => WASMOS_ERR_IO_NO_PORT_SPACE,
+        else => null,
+    };
+}
+
+/// The `font` domain's codes as Zig errors, `Font<Code>`.
+pub const FontError = error{
+    FontInvalid,
+    FontPermission,
+    FontUnsupported,
+    FontIo,
+    FontBusy,
+    FontNoMemory,
+};
+/// The `FontError` a packed `font` code names, or null for any other code.
+pub fn fontErrorFromCode(c: i32) ?FontError {
+    return switch (c) {
+        WASMOS_ERR_FONT_INVALID => error.FontInvalid,
+        WASMOS_ERR_FONT_PERMISSION => error.FontPermission,
+        WASMOS_ERR_FONT_UNSUPPORTED => error.FontUnsupported,
+        WASMOS_ERR_FONT_IO => error.FontIo,
+        WASMOS_ERR_FONT_BUSY => error.FontBusy,
+        WASMOS_ERR_FONT_NO_MEMORY => error.FontNoMemory,
+        else => null,
+    };
+}
+/// The packed code a `FontError` stands for, or null for any other error.
+pub fn fontErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.FontInvalid => WASMOS_ERR_FONT_INVALID,
+        error.FontPermission => WASMOS_ERR_FONT_PERMISSION,
+        error.FontUnsupported => WASMOS_ERR_FONT_UNSUPPORTED,
+        error.FontIo => WASMOS_ERR_FONT_IO,
+        error.FontBusy => WASMOS_ERR_FONT_BUSY,
+        error.FontNoMemory => WASMOS_ERR_FONT_NO_MEMORY,
+        else => null,
+    };
+}
+
+/// The `rtc` domain's codes as Zig errors, `Rtc<Code>`.
+pub const RtcError = error{
+    RtcInvalid,
+    RtcIo,
+    RtcTimeout,
+    RtcDenied,
+    RtcOutOfRange,
+    RtcUnavailable,
+    RtcFirmware,
+};
+/// The `RtcError` a packed `rtc` code names, or null for any other code.
+pub fn rtcErrorFromCode(c: i32) ?RtcError {
+    return switch (c) {
+        WASMOS_ERR_RTC_INVALID => error.RtcInvalid,
+        WASMOS_ERR_RTC_IO => error.RtcIo,
+        WASMOS_ERR_RTC_TIMEOUT => error.RtcTimeout,
+        WASMOS_ERR_RTC_DENIED => error.RtcDenied,
+        WASMOS_ERR_RTC_OUT_OF_RANGE => error.RtcOutOfRange,
+        WASMOS_ERR_RTC_UNAVAILABLE => error.RtcUnavailable,
+        WASMOS_ERR_RTC_FIRMWARE => error.RtcFirmware,
+        else => null,
+    };
+}
+/// The packed code a `RtcError` stands for, or null for any other error.
+pub fn rtcErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.RtcInvalid => WASMOS_ERR_RTC_INVALID,
+        error.RtcIo => WASMOS_ERR_RTC_IO,
+        error.RtcTimeout => WASMOS_ERR_RTC_TIMEOUT,
+        error.RtcDenied => WASMOS_ERR_RTC_DENIED,
+        error.RtcOutOfRange => WASMOS_ERR_RTC_OUT_OF_RANGE,
+        error.RtcUnavailable => WASMOS_ERR_RTC_UNAVAILABLE,
+        error.RtcFirmware => WASMOS_ERR_RTC_FIRMWARE,
+        else => null,
+    };
+}
+
+/// The `xfer_buffer` domain's codes as Zig errors, `XferBuffer<Code>`.
+pub const XferBufferError = error{
+    XferBufferNullArg,
+    XferBufferInvalidKind,
+    XferBufferInvalidContext,
+    XferBufferInvalidSize,
+    XferBufferCapacityExceeded,
+    XferBufferNoBacking,
+    XferBufferInternal,
+    XferBufferNotFound,
+    XferBufferNotOwner,
+    XferBufferInvalidFlags,
+    XferBufferSelfBorrow,
+    XferBufferAlreadyBorrowed,
+    XferBufferKindNotBorrowable,
+    XferBufferKindNotTransferable,
+    XferBufferActiveBorrows,
+    XferBufferDmaMapped,
+    XferBufferSameOwner,
+    XferBufferRightsAmplification,
+    XferBufferNotReborrowable,
+    XferBufferInactiveBorrow,
+    XferBufferRange,
+    XferBufferDirection,
+    XferBufferDmaActive,
+    XferBufferInactiveMapping,
+    XferBufferNoAccess,
+    XferBufferNotLender,
+    XferBufferInsufficientRights,
+};
+/// The `XferBufferError` a packed `xfer_buffer` code names, or null for any other code.
+pub fn xferBufferErrorFromCode(c: i32) ?XferBufferError {
+    return switch (c) {
+        WASMOS_ERR_XFER_BUFFER_NULL_ARG => error.XferBufferNullArg,
+        WASMOS_ERR_XFER_BUFFER_INVALID_KIND => error.XferBufferInvalidKind,
+        WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT => error.XferBufferInvalidContext,
+        WASMOS_ERR_XFER_BUFFER_INVALID_SIZE => error.XferBufferInvalidSize,
+        WASMOS_ERR_XFER_BUFFER_CAPACITY_EXCEEDED => error.XferBufferCapacityExceeded,
+        WASMOS_ERR_XFER_BUFFER_NO_BACKING => error.XferBufferNoBacking,
+        WASMOS_ERR_XFER_BUFFER_INTERNAL => error.XferBufferInternal,
+        WASMOS_ERR_XFER_BUFFER_NOT_FOUND => error.XferBufferNotFound,
+        WASMOS_ERR_XFER_BUFFER_NOT_OWNER => error.XferBufferNotOwner,
+        WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS => error.XferBufferInvalidFlags,
+        WASMOS_ERR_XFER_BUFFER_SELF_BORROW => error.XferBufferSelfBorrow,
+        WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED => error.XferBufferAlreadyBorrowed,
+        WASMOS_ERR_XFER_BUFFER_KIND_NOT_BORROWABLE => error.XferBufferKindNotBorrowable,
+        WASMOS_ERR_XFER_BUFFER_KIND_NOT_TRANSFERABLE => error.XferBufferKindNotTransferable,
+        WASMOS_ERR_XFER_BUFFER_ACTIVE_BORROWS => error.XferBufferActiveBorrows,
+        WASMOS_ERR_XFER_BUFFER_DMA_MAPPED => error.XferBufferDmaMapped,
+        WASMOS_ERR_XFER_BUFFER_SAME_OWNER => error.XferBufferSameOwner,
+        WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION => error.XferBufferRightsAmplification,
+        WASMOS_ERR_XFER_BUFFER_NOT_REBORROWABLE => error.XferBufferNotReborrowable,
+        WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW => error.XferBufferInactiveBorrow,
+        WASMOS_ERR_XFER_BUFFER_RANGE => error.XferBufferRange,
+        WASMOS_ERR_XFER_BUFFER_DIRECTION => error.XferBufferDirection,
+        WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE => error.XferBufferDmaActive,
+        WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING => error.XferBufferInactiveMapping,
+        WASMOS_ERR_XFER_BUFFER_NO_ACCESS => error.XferBufferNoAccess,
+        WASMOS_ERR_XFER_BUFFER_NOT_LENDER => error.XferBufferNotLender,
+        WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS => error.XferBufferInsufficientRights,
+        else => null,
+    };
+}
+/// The packed code a `XferBufferError` stands for, or null for any other error.
+pub fn xferBufferErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.XferBufferNullArg => WASMOS_ERR_XFER_BUFFER_NULL_ARG,
+        error.XferBufferInvalidKind => WASMOS_ERR_XFER_BUFFER_INVALID_KIND,
+        error.XferBufferInvalidContext => WASMOS_ERR_XFER_BUFFER_INVALID_CONTEXT,
+        error.XferBufferInvalidSize => WASMOS_ERR_XFER_BUFFER_INVALID_SIZE,
+        error.XferBufferCapacityExceeded => WASMOS_ERR_XFER_BUFFER_CAPACITY_EXCEEDED,
+        error.XferBufferNoBacking => WASMOS_ERR_XFER_BUFFER_NO_BACKING,
+        error.XferBufferInternal => WASMOS_ERR_XFER_BUFFER_INTERNAL,
+        error.XferBufferNotFound => WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
+        error.XferBufferNotOwner => WASMOS_ERR_XFER_BUFFER_NOT_OWNER,
+        error.XferBufferInvalidFlags => WASMOS_ERR_XFER_BUFFER_INVALID_FLAGS,
+        error.XferBufferSelfBorrow => WASMOS_ERR_XFER_BUFFER_SELF_BORROW,
+        error.XferBufferAlreadyBorrowed => WASMOS_ERR_XFER_BUFFER_ALREADY_BORROWED,
+        error.XferBufferKindNotBorrowable => WASMOS_ERR_XFER_BUFFER_KIND_NOT_BORROWABLE,
+        error.XferBufferKindNotTransferable => WASMOS_ERR_XFER_BUFFER_KIND_NOT_TRANSFERABLE,
+        error.XferBufferActiveBorrows => WASMOS_ERR_XFER_BUFFER_ACTIVE_BORROWS,
+        error.XferBufferDmaMapped => WASMOS_ERR_XFER_BUFFER_DMA_MAPPED,
+        error.XferBufferSameOwner => WASMOS_ERR_XFER_BUFFER_SAME_OWNER,
+        error.XferBufferRightsAmplification => WASMOS_ERR_XFER_BUFFER_RIGHTS_AMPLIFICATION,
+        error.XferBufferNotReborrowable => WASMOS_ERR_XFER_BUFFER_NOT_REBORROWABLE,
+        error.XferBufferInactiveBorrow => WASMOS_ERR_XFER_BUFFER_INACTIVE_BORROW,
+        error.XferBufferRange => WASMOS_ERR_XFER_BUFFER_RANGE,
+        error.XferBufferDirection => WASMOS_ERR_XFER_BUFFER_DIRECTION,
+        error.XferBufferDmaActive => WASMOS_ERR_XFER_BUFFER_DMA_ACTIVE,
+        error.XferBufferInactiveMapping => WASMOS_ERR_XFER_BUFFER_INACTIVE_MAPPING,
+        error.XferBufferNoAccess => WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
+        error.XferBufferNotLender => WASMOS_ERR_XFER_BUFFER_NOT_LENDER,
+        error.XferBufferInsufficientRights => WASMOS_ERR_XFER_BUFFER_INSUFFICIENT_RIGHTS,
+        else => null,
+    };
+}
+
+/// The `kernel` domain's codes as Zig errors, `Kernel<Code>`.
+pub const KernelError = error{
+    KernelNoCaller,
+    KernelBadPointer,
+    KernelCopyFailed,
+    KernelNotAuthorized,
+    KernelTooLarge,
+    KernelUnaligned,
+    KernelNoWindow,
+    KernelMapFailed,
+    KernelLowSlotPresent,
+    KernelNoContextDumped,
+    KernelNoSubscriberSlot,
+    KernelPhysNotFirmware,
+    KernelUnknownHostcall,
+    KernelKeyUnsupported,
+    KernelKeyringFull,
+    KernelSystemKey,
+    KernelBadHash,
+    KernelAllowlistFull,
+    KernelNotRegistered,
+    KernelBadKeyId,
+    KernelNoSuchProcess,
+    KernelPtyFixedSlot,
+    KernelConsoleRingTooSmall,
+};
+/// The `KernelError` a packed `kernel` code names, or null for any other code.
+pub fn kernelErrorFromCode(c: i32) ?KernelError {
+    return switch (c) {
+        WASMOS_ERR_KERNEL_NO_CALLER => error.KernelNoCaller,
+        WASMOS_ERR_KERNEL_BAD_POINTER => error.KernelBadPointer,
+        WASMOS_ERR_KERNEL_COPY_FAILED => error.KernelCopyFailed,
+        WASMOS_ERR_KERNEL_NOT_AUTHORIZED => error.KernelNotAuthorized,
+        WASMOS_ERR_KERNEL_TOO_LARGE => error.KernelTooLarge,
+        WASMOS_ERR_KERNEL_UNALIGNED => error.KernelUnaligned,
+        WASMOS_ERR_KERNEL_NO_WINDOW => error.KernelNoWindow,
+        WASMOS_ERR_KERNEL_MAP_FAILED => error.KernelMapFailed,
+        WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT => error.KernelLowSlotPresent,
+        WASMOS_ERR_KERNEL_NO_CONTEXT_DUMPED => error.KernelNoContextDumped,
+        WASMOS_ERR_KERNEL_NO_SUBSCRIBER_SLOT => error.KernelNoSubscriberSlot,
+        WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE => error.KernelPhysNotFirmware,
+        WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL => error.KernelUnknownHostcall,
+        WASMOS_ERR_KERNEL_KEY_UNSUPPORTED => error.KernelKeyUnsupported,
+        WASMOS_ERR_KERNEL_KEYRING_FULL => error.KernelKeyringFull,
+        WASMOS_ERR_KERNEL_SYSTEM_KEY => error.KernelSystemKey,
+        WASMOS_ERR_KERNEL_BAD_HASH => error.KernelBadHash,
+        WASMOS_ERR_KERNEL_ALLOWLIST_FULL => error.KernelAllowlistFull,
+        WASMOS_ERR_KERNEL_NOT_REGISTERED => error.KernelNotRegistered,
+        WASMOS_ERR_KERNEL_BAD_KEY_ID => error.KernelBadKeyId,
+        WASMOS_ERR_KERNEL_NO_SUCH_PROCESS => error.KernelNoSuchProcess,
+        WASMOS_ERR_KERNEL_PTY_FIXED_SLOT => error.KernelPtyFixedSlot,
+        WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL => error.KernelConsoleRingTooSmall,
+        else => null,
+    };
+}
+/// The packed code a `KernelError` stands for, or null for any other error.
+pub fn kernelErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.KernelNoCaller => WASMOS_ERR_KERNEL_NO_CALLER,
+        error.KernelBadPointer => WASMOS_ERR_KERNEL_BAD_POINTER,
+        error.KernelCopyFailed => WASMOS_ERR_KERNEL_COPY_FAILED,
+        error.KernelNotAuthorized => WASMOS_ERR_KERNEL_NOT_AUTHORIZED,
+        error.KernelTooLarge => WASMOS_ERR_KERNEL_TOO_LARGE,
+        error.KernelUnaligned => WASMOS_ERR_KERNEL_UNALIGNED,
+        error.KernelNoWindow => WASMOS_ERR_KERNEL_NO_WINDOW,
+        error.KernelMapFailed => WASMOS_ERR_KERNEL_MAP_FAILED,
+        error.KernelLowSlotPresent => WASMOS_ERR_KERNEL_LOW_SLOT_PRESENT,
+        error.KernelNoContextDumped => WASMOS_ERR_KERNEL_NO_CONTEXT_DUMPED,
+        error.KernelNoSubscriberSlot => WASMOS_ERR_KERNEL_NO_SUBSCRIBER_SLOT,
+        error.KernelPhysNotFirmware => WASMOS_ERR_KERNEL_PHYS_NOT_FIRMWARE,
+        error.KernelUnknownHostcall => WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL,
+        error.KernelKeyUnsupported => WASMOS_ERR_KERNEL_KEY_UNSUPPORTED,
+        error.KernelKeyringFull => WASMOS_ERR_KERNEL_KEYRING_FULL,
+        error.KernelSystemKey => WASMOS_ERR_KERNEL_SYSTEM_KEY,
+        error.KernelBadHash => WASMOS_ERR_KERNEL_BAD_HASH,
+        error.KernelAllowlistFull => WASMOS_ERR_KERNEL_ALLOWLIST_FULL,
+        error.KernelNotRegistered => WASMOS_ERR_KERNEL_NOT_REGISTERED,
+        error.KernelBadKeyId => WASMOS_ERR_KERNEL_BAD_KEY_ID,
+        error.KernelNoSuchProcess => WASMOS_ERR_KERNEL_NO_SUCH_PROCESS,
+        error.KernelPtyFixedSlot => WASMOS_ERR_KERNEL_PTY_FIXED_SLOT,
+        error.KernelConsoleRingTooSmall => WASMOS_ERR_KERNEL_CONSOLE_RING_TOO_SMALL,
+        else => null,
+    };
+}
+
+/// The `block` domain's codes as Zig errors, `Block<Code>`.
+pub const BlockError = error{
+    BlockNoSlot,
+    BlockNoBacking,
+    BlockAbove4g,
+    BlockRange,
+};
+/// The `BlockError` a packed `block` code names, or null for any other code.
+pub fn blockErrorFromCode(c: i32) ?BlockError {
+    return switch (c) {
+        WASMOS_ERR_BLOCK_NO_SLOT => error.BlockNoSlot,
+        WASMOS_ERR_BLOCK_NO_BACKING => error.BlockNoBacking,
+        WASMOS_ERR_BLOCK_ABOVE_4G => error.BlockAbove4g,
+        WASMOS_ERR_BLOCK_RANGE => error.BlockRange,
+        else => null,
+    };
+}
+/// The packed code a `BlockError` stands for, or null for any other error.
+pub fn blockErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.BlockNoSlot => WASMOS_ERR_BLOCK_NO_SLOT,
+        error.BlockNoBacking => WASMOS_ERR_BLOCK_NO_BACKING,
+        error.BlockAbove4g => WASMOS_ERR_BLOCK_ABOVE_4G,
+        error.BlockRange => WASMOS_ERR_BLOCK_RANGE,
+        else => null,
+    };
+}
+
+/// The `thread` domain's codes as Zig errors, `Thread<Code>`.
+pub const ThreadError = error{
+    ThreadBadEntry,
+    ThreadSpawnFailed,
+    ThreadJoinFailed,
+    ThreadNotFound,
+    ThreadNotOwner,
+    ThreadBusy,
+};
+/// The `ThreadError` a packed `thread` code names, or null for any other code.
+pub fn threadErrorFromCode(c: i32) ?ThreadError {
+    return switch (c) {
+        WASMOS_ERR_THREAD_BAD_ENTRY => error.ThreadBadEntry,
+        WASMOS_ERR_THREAD_SPAWN_FAILED => error.ThreadSpawnFailed,
+        WASMOS_ERR_THREAD_JOIN_FAILED => error.ThreadJoinFailed,
+        WASMOS_ERR_THREAD_NOT_FOUND => error.ThreadNotFound,
+        WASMOS_ERR_THREAD_NOT_OWNER => error.ThreadNotOwner,
+        WASMOS_ERR_THREAD_BUSY => error.ThreadBusy,
+        else => null,
+    };
+}
+/// The packed code a `ThreadError` stands for, or null for any other error.
+pub fn threadErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ThreadBadEntry => WASMOS_ERR_THREAD_BAD_ENTRY,
+        error.ThreadSpawnFailed => WASMOS_ERR_THREAD_SPAWN_FAILED,
+        error.ThreadJoinFailed => WASMOS_ERR_THREAD_JOIN_FAILED,
+        error.ThreadNotFound => WASMOS_ERR_THREAD_NOT_FOUND,
+        error.ThreadNotOwner => WASMOS_ERR_THREAD_NOT_OWNER,
+        error.ThreadBusy => WASMOS_ERR_THREAD_BUSY,
+        else => null,
+    };
+}
+
+/// The `env` domain's codes as Zig errors, `Env<Code>`.
+pub const EnvError = error{
+    EnvNotFound,
+    EnvTooLong,
+    EnvTableFull,
+};
+/// The `EnvError` a packed `env` code names, or null for any other code.
+pub fn envErrorFromCode(c: i32) ?EnvError {
+    return switch (c) {
+        WASMOS_ERR_ENV_NOT_FOUND => error.EnvNotFound,
+        WASMOS_ERR_ENV_TOO_LONG => error.EnvTooLong,
+        WASMOS_ERR_ENV_TABLE_FULL => error.EnvTableFull,
+        else => null,
+    };
+}
+/// The packed code a `EnvError` stands for, or null for any other error.
+pub fn envErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.EnvNotFound => WASMOS_ERR_ENV_NOT_FOUND,
+        error.EnvTooLong => WASMOS_ERR_ENV_TOO_LONG,
+        error.EnvTableFull => WASMOS_ERR_ENV_TABLE_FULL,
+        else => null,
+    };
+}
+
+/// The `framebuffer` domain's codes as Zig errors, `Framebuffer<Code>`.
+pub const FramebufferError = error{
+    FramebufferNotPresent,
+    FramebufferTooSmall,
+    FramebufferGeometryTooLarge,
+};
+/// The `FramebufferError` a packed `framebuffer` code names, or null for any other code.
+pub fn framebufferErrorFromCode(c: i32) ?FramebufferError {
+    return switch (c) {
+        WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT => error.FramebufferNotPresent,
+        WASMOS_ERR_FRAMEBUFFER_TOO_SMALL => error.FramebufferTooSmall,
+        WASMOS_ERR_FRAMEBUFFER_GEOMETRY_TOO_LARGE => error.FramebufferGeometryTooLarge,
+        else => null,
+    };
+}
+/// The packed code a `FramebufferError` stands for, or null for any other error.
+pub fn framebufferErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.FramebufferNotPresent => WASMOS_ERR_FRAMEBUFFER_NOT_PRESENT,
+        error.FramebufferTooSmall => WASMOS_ERR_FRAMEBUFFER_TOO_SMALL,
+        error.FramebufferGeometryTooLarge => WASMOS_ERR_FRAMEBUFFER_GEOMETRY_TOO_LARGE,
+        else => null,
+    };
+}
+
+/// The `devmgr` domain's codes as Zig errors, `Devmgr<Code>`.
+pub const DevmgrError = error{
+    DevmgrNoMountRule,
+    DevmgrUnsupportedQuery,
+    DevmgrNoSuchRecord,
+    DevmgrBadRecordId,
+    DevmgrNotPublisher,
+};
+/// The `DevmgrError` a packed `devmgr` code names, or null for any other code.
+pub fn devmgrErrorFromCode(c: i32) ?DevmgrError {
+    return switch (c) {
+        WASMOS_ERR_DEVMGR_NO_MOUNT_RULE => error.DevmgrNoMountRule,
+        WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY => error.DevmgrUnsupportedQuery,
+        WASMOS_ERR_DEVMGR_NO_SUCH_RECORD => error.DevmgrNoSuchRecord,
+        WASMOS_ERR_DEVMGR_BAD_RECORD_ID => error.DevmgrBadRecordId,
+        WASMOS_ERR_DEVMGR_NOT_PUBLISHER => error.DevmgrNotPublisher,
+        else => null,
+    };
+}
+/// The packed code a `DevmgrError` stands for, or null for any other error.
+pub fn devmgrErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.DevmgrNoMountRule => WASMOS_ERR_DEVMGR_NO_MOUNT_RULE,
+        error.DevmgrUnsupportedQuery => WASMOS_ERR_DEVMGR_UNSUPPORTED_QUERY,
+        error.DevmgrNoSuchRecord => WASMOS_ERR_DEVMGR_NO_SUCH_RECORD,
+        error.DevmgrBadRecordId => WASMOS_ERR_DEVMGR_BAD_RECORD_ID,
+        error.DevmgrNotPublisher => WASMOS_ERR_DEVMGR_NOT_PUBLISHER,
+        else => null,
+    };
+}
+
+/// The `virtio_blk` domain's codes as Zig errors, `VirtioBlk<Code>`.
+pub const VirtioBlkError = error{
+    VirtioBlkNotReady,
+    VirtioBlkBadRequest,
+    VirtioBlkUnsupportedRequest,
+    VirtioBlkQueueFull,
+    VirtioBlkIoError,
+    VirtioBlkTimeout,
+    VirtioBlkReadOnly,
+};
+/// The `VirtioBlkError` a packed `virtio_blk` code names, or null for any other code.
+pub fn virtioBlkErrorFromCode(c: i32) ?VirtioBlkError {
+    return switch (c) {
+        WASMOS_ERR_VIRTIO_BLK_NOT_READY => error.VirtioBlkNotReady,
+        WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST => error.VirtioBlkBadRequest,
+        WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST => error.VirtioBlkUnsupportedRequest,
+        WASMOS_ERR_VIRTIO_BLK_QUEUE_FULL => error.VirtioBlkQueueFull,
+        WASMOS_ERR_VIRTIO_BLK_IO_ERROR => error.VirtioBlkIoError,
+        WASMOS_ERR_VIRTIO_BLK_TIMEOUT => error.VirtioBlkTimeout,
+        WASMOS_ERR_VIRTIO_BLK_READ_ONLY => error.VirtioBlkReadOnly,
+        else => null,
+    };
+}
+/// The packed code a `VirtioBlkError` stands for, or null for any other error.
+pub fn virtioBlkErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.VirtioBlkNotReady => WASMOS_ERR_VIRTIO_BLK_NOT_READY,
+        error.VirtioBlkBadRequest => WASMOS_ERR_VIRTIO_BLK_BAD_REQUEST,
+        error.VirtioBlkUnsupportedRequest => WASMOS_ERR_VIRTIO_BLK_UNSUPPORTED_REQUEST,
+        error.VirtioBlkQueueFull => WASMOS_ERR_VIRTIO_BLK_QUEUE_FULL,
+        error.VirtioBlkIoError => WASMOS_ERR_VIRTIO_BLK_IO_ERROR,
+        error.VirtioBlkTimeout => WASMOS_ERR_VIRTIO_BLK_TIMEOUT,
+        error.VirtioBlkReadOnly => WASMOS_ERR_VIRTIO_BLK_READ_ONLY,
+        else => null,
+    };
+}
+
+/// The `block_dev` domain's codes as Zig errors, `BlockDev<Code>`.
+pub const BlockDevError = error{
+    BlockDevNotReady,
+    BlockDevNoSuchUnit,
+    BlockDevUnitClaimed,
+    BlockDevBadRequest,
+    BlockDevUnsupportedRequest,
+    BlockDevReadFailed,
+    BlockDevWriteFailed,
+    BlockDevDescriptorVersion,
+    BlockDevDescriptorMalformed,
+    BlockDevNoDescriptor,
+    BlockDevQueueFull,
+    BlockDevGone,
+};
+/// The `BlockDevError` a packed `block_dev` code names, or null for any other code.
+pub fn blockDevErrorFromCode(c: i32) ?BlockDevError {
+    return switch (c) {
+        WASMOS_ERR_BLOCK_DEV_NOT_READY => error.BlockDevNotReady,
+        WASMOS_ERR_BLOCK_DEV_NO_SUCH_UNIT => error.BlockDevNoSuchUnit,
+        WASMOS_ERR_BLOCK_DEV_UNIT_CLAIMED => error.BlockDevUnitClaimed,
+        WASMOS_ERR_BLOCK_DEV_BAD_REQUEST => error.BlockDevBadRequest,
+        WASMOS_ERR_BLOCK_DEV_UNSUPPORTED_REQUEST => error.BlockDevUnsupportedRequest,
+        WASMOS_ERR_BLOCK_DEV_READ_FAILED => error.BlockDevReadFailed,
+        WASMOS_ERR_BLOCK_DEV_WRITE_FAILED => error.BlockDevWriteFailed,
+        WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_VERSION => error.BlockDevDescriptorVersion,
+        WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED => error.BlockDevDescriptorMalformed,
+        WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR => error.BlockDevNoDescriptor,
+        WASMOS_ERR_BLOCK_DEV_QUEUE_FULL => error.BlockDevQueueFull,
+        WASMOS_ERR_BLOCK_DEV_GONE => error.BlockDevGone,
+        else => null,
+    };
+}
+/// The packed code a `BlockDevError` stands for, or null for any other error.
+pub fn blockDevErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.BlockDevNotReady => WASMOS_ERR_BLOCK_DEV_NOT_READY,
+        error.BlockDevNoSuchUnit => WASMOS_ERR_BLOCK_DEV_NO_SUCH_UNIT,
+        error.BlockDevUnitClaimed => WASMOS_ERR_BLOCK_DEV_UNIT_CLAIMED,
+        error.BlockDevBadRequest => WASMOS_ERR_BLOCK_DEV_BAD_REQUEST,
+        error.BlockDevUnsupportedRequest => WASMOS_ERR_BLOCK_DEV_UNSUPPORTED_REQUEST,
+        error.BlockDevReadFailed => WASMOS_ERR_BLOCK_DEV_READ_FAILED,
+        error.BlockDevWriteFailed => WASMOS_ERR_BLOCK_DEV_WRITE_FAILED,
+        error.BlockDevDescriptorVersion => WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_VERSION,
+        error.BlockDevDescriptorMalformed => WASMOS_ERR_BLOCK_DEV_DESCRIPTOR_MALFORMED,
+        error.BlockDevNoDescriptor => WASMOS_ERR_BLOCK_DEV_NO_DESCRIPTOR,
+        error.BlockDevQueueFull => WASMOS_ERR_BLOCK_DEV_QUEUE_FULL,
+        error.BlockDevGone => WASMOS_ERR_BLOCK_DEV_GONE,
+        else => null,
+    };
+}
+
+/// The `supervisor` domain's codes as Zig errors, `Supervisor<Code>`.
+pub const SupervisorError = error{
+    SupervisorBadDesc,
+    SupervisorBadSpec,
+    SupervisorExists,
+    SupervisorNoSpace,
+    SupervisorDmaCaps,
+    SupervisorNoUnit,
+    SupervisorNotRunning,
+    SupervisorNotAuthorized,
+    SupervisorGrantNotAuthorized,
+    SupervisorNoParent,
+    SupervisorCritical,
+    SupervisorRunning,
+    SupervisorParentDown,
+};
+/// The `SupervisorError` a packed `supervisor` code names, or null for any other code.
+pub fn supervisorErrorFromCode(c: i32) ?SupervisorError {
+    return switch (c) {
+        WASMOS_ERR_SUPERVISOR_BAD_DESC => error.SupervisorBadDesc,
+        WASMOS_ERR_SUPERVISOR_BAD_SPEC => error.SupervisorBadSpec,
+        WASMOS_ERR_SUPERVISOR_EXISTS => error.SupervisorExists,
+        WASMOS_ERR_SUPERVISOR_NO_SPACE => error.SupervisorNoSpace,
+        WASMOS_ERR_SUPERVISOR_DMA_CAPS => error.SupervisorDmaCaps,
+        WASMOS_ERR_SUPERVISOR_NO_UNIT => error.SupervisorNoUnit,
+        WASMOS_ERR_SUPERVISOR_NOT_RUNNING => error.SupervisorNotRunning,
+        WASMOS_ERR_SUPERVISOR_NOT_AUTHORIZED => error.SupervisorNotAuthorized,
+        WASMOS_ERR_SUPERVISOR_GRANT_NOT_AUTHORIZED => error.SupervisorGrantNotAuthorized,
+        WASMOS_ERR_SUPERVISOR_NO_PARENT => error.SupervisorNoParent,
+        WASMOS_ERR_SUPERVISOR_CRITICAL => error.SupervisorCritical,
+        WASMOS_ERR_SUPERVISOR_RUNNING => error.SupervisorRunning,
+        WASMOS_ERR_SUPERVISOR_PARENT_DOWN => error.SupervisorParentDown,
+        else => null,
+    };
+}
+/// The packed code a `SupervisorError` stands for, or null for any other error.
+pub fn supervisorErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.SupervisorBadDesc => WASMOS_ERR_SUPERVISOR_BAD_DESC,
+        error.SupervisorBadSpec => WASMOS_ERR_SUPERVISOR_BAD_SPEC,
+        error.SupervisorExists => WASMOS_ERR_SUPERVISOR_EXISTS,
+        error.SupervisorNoSpace => WASMOS_ERR_SUPERVISOR_NO_SPACE,
+        error.SupervisorDmaCaps => WASMOS_ERR_SUPERVISOR_DMA_CAPS,
+        error.SupervisorNoUnit => WASMOS_ERR_SUPERVISOR_NO_UNIT,
+        error.SupervisorNotRunning => WASMOS_ERR_SUPERVISOR_NOT_RUNNING,
+        error.SupervisorNotAuthorized => WASMOS_ERR_SUPERVISOR_NOT_AUTHORIZED,
+        error.SupervisorGrantNotAuthorized => WASMOS_ERR_SUPERVISOR_GRANT_NOT_AUTHORIZED,
+        error.SupervisorNoParent => WASMOS_ERR_SUPERVISOR_NO_PARENT,
+        error.SupervisorCritical => WASMOS_ERR_SUPERVISOR_CRITICAL,
+        error.SupervisorRunning => WASMOS_ERR_SUPERVISOR_RUNNING,
+        error.SupervisorParentDown => WASMOS_ERR_SUPERVISOR_PARENT_DOWN,
+        else => null,
+    };
+}
+
+/// The `display` domain's codes as Zig errors, `Display<Code>`.
+pub const DisplayError = error{
+    DisplayBadDesc,
+    DisplayNotReady,
+    DisplayDevice,
+    DisplayBusy,
+    DisplayNotPresenter,
+    DisplayNotFramebuffer,
+    DisplayModeTooLarge,
+    DisplayModeBusy,
+};
+/// The `DisplayError` a packed `display` code names, or null for any other code.
+pub fn displayErrorFromCode(c: i32) ?DisplayError {
+    return switch (c) {
+        WASMOS_ERR_DISPLAY_BAD_DESC => error.DisplayBadDesc,
+        WASMOS_ERR_DISPLAY_NOT_READY => error.DisplayNotReady,
+        WASMOS_ERR_DISPLAY_DEVICE => error.DisplayDevice,
+        WASMOS_ERR_DISPLAY_BUSY => error.DisplayBusy,
+        WASMOS_ERR_DISPLAY_NOT_PRESENTER => error.DisplayNotPresenter,
+        WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER => error.DisplayNotFramebuffer,
+        WASMOS_ERR_DISPLAY_MODE_TOO_LARGE => error.DisplayModeTooLarge,
+        WASMOS_ERR_DISPLAY_MODE_BUSY => error.DisplayModeBusy,
+        else => null,
+    };
+}
+/// The packed code a `DisplayError` stands for, or null for any other error.
+pub fn displayErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.DisplayBadDesc => WASMOS_ERR_DISPLAY_BAD_DESC,
+        error.DisplayNotReady => WASMOS_ERR_DISPLAY_NOT_READY,
+        error.DisplayDevice => WASMOS_ERR_DISPLAY_DEVICE,
+        error.DisplayBusy => WASMOS_ERR_DISPLAY_BUSY,
+        error.DisplayNotPresenter => WASMOS_ERR_DISPLAY_NOT_PRESENTER,
+        error.DisplayNotFramebuffer => WASMOS_ERR_DISPLAY_NOT_FRAMEBUFFER,
+        error.DisplayModeTooLarge => WASMOS_ERR_DISPLAY_MODE_TOO_LARGE,
+        error.DisplayModeBusy => WASMOS_ERR_DISPLAY_MODE_BUSY,
+        else => null,
+    };
+}
+
+/// The `keyring` domain's codes as Zig errors, `Keyring<Code>`.
+pub const KeyringError = error{
+    KeyringStage,
+    KeyringSvcRegister,
+    KeyringNotifyReady,
+    KeyringHandler,
+    KeyringNotAuthorized,
+    KeyringBadRequest,
+    KeyringNotAKey,
+    KeyringBusy,
+    KeyringPersist,
+    KeyringNoMatch,
+    KeyringAmbiguous,
+    KeyringFull,
+    KeyringNotRunning,
+    KeyringNoReply,
+    KeyringClientStart,
+};
+/// The `KeyringError` a packed `keyring` code names, or null for any other code.
+pub fn keyringErrorFromCode(c: i32) ?KeyringError {
+    return switch (c) {
+        WASMOS_ERR_KEYRING_STAGE => error.KeyringStage,
+        WASMOS_ERR_KEYRING_SVC_REGISTER => error.KeyringSvcRegister,
+        WASMOS_ERR_KEYRING_NOTIFY_READY => error.KeyringNotifyReady,
+        WASMOS_ERR_KEYRING_HANDLER => error.KeyringHandler,
+        WASMOS_ERR_KEYRING_NOT_AUTHORIZED => error.KeyringNotAuthorized,
+        WASMOS_ERR_KEYRING_BAD_REQUEST => error.KeyringBadRequest,
+        WASMOS_ERR_KEYRING_NOT_A_KEY => error.KeyringNotAKey,
+        WASMOS_ERR_KEYRING_BUSY => error.KeyringBusy,
+        WASMOS_ERR_KEYRING_PERSIST => error.KeyringPersist,
+        WASMOS_ERR_KEYRING_NO_MATCH => error.KeyringNoMatch,
+        WASMOS_ERR_KEYRING_AMBIGUOUS => error.KeyringAmbiguous,
+        WASMOS_ERR_KEYRING_FULL => error.KeyringFull,
+        WASMOS_ERR_KEYRING_NOT_RUNNING => error.KeyringNotRunning,
+        WASMOS_ERR_KEYRING_NO_REPLY => error.KeyringNoReply,
+        WASMOS_ERR_KEYRING_CLIENT_START => error.KeyringClientStart,
+        else => null,
+    };
+}
+/// The packed code a `KeyringError` stands for, or null for any other error.
+pub fn keyringErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.KeyringStage => WASMOS_ERR_KEYRING_STAGE,
+        error.KeyringSvcRegister => WASMOS_ERR_KEYRING_SVC_REGISTER,
+        error.KeyringNotifyReady => WASMOS_ERR_KEYRING_NOTIFY_READY,
+        error.KeyringHandler => WASMOS_ERR_KEYRING_HANDLER,
+        error.KeyringNotAuthorized => WASMOS_ERR_KEYRING_NOT_AUTHORIZED,
+        error.KeyringBadRequest => WASMOS_ERR_KEYRING_BAD_REQUEST,
+        error.KeyringNotAKey => WASMOS_ERR_KEYRING_NOT_A_KEY,
+        error.KeyringBusy => WASMOS_ERR_KEYRING_BUSY,
+        error.KeyringPersist => WASMOS_ERR_KEYRING_PERSIST,
+        error.KeyringNoMatch => WASMOS_ERR_KEYRING_NO_MATCH,
+        error.KeyringAmbiguous => WASMOS_ERR_KEYRING_AMBIGUOUS,
+        error.KeyringFull => WASMOS_ERR_KEYRING_FULL,
+        error.KeyringNotRunning => WASMOS_ERR_KEYRING_NOT_RUNNING,
+        error.KeyringNoReply => WASMOS_ERR_KEYRING_NO_REPLY,
+        error.KeyringClientStart => WASMOS_ERR_KEYRING_CLIENT_START,
+        else => null,
+    };
+}
+
+/// The `audio` domain's codes as Zig errors, `Audio<Code>`.
+pub const AudioError = error{
+    AudioNoDevice,
+    AudioBadDescriptor,
+    AudioUnsupportedFormat,
+    AudioBadRing,
+    AudioNoStream,
+    AudioNotOwner,
+    AudioBadState,
+    AudioBusy,
+    AudioDeviceError,
+    AudioBadVolume,
+};
+/// The `AudioError` a packed `audio` code names, or null for any other code.
+pub fn audioErrorFromCode(c: i32) ?AudioError {
+    return switch (c) {
+        WASMOS_ERR_AUDIO_NO_DEVICE => error.AudioNoDevice,
+        WASMOS_ERR_AUDIO_BAD_DESCRIPTOR => error.AudioBadDescriptor,
+        WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT => error.AudioUnsupportedFormat,
+        WASMOS_ERR_AUDIO_BAD_RING => error.AudioBadRing,
+        WASMOS_ERR_AUDIO_NO_STREAM => error.AudioNoStream,
+        WASMOS_ERR_AUDIO_NOT_OWNER => error.AudioNotOwner,
+        WASMOS_ERR_AUDIO_BAD_STATE => error.AudioBadState,
+        WASMOS_ERR_AUDIO_BUSY => error.AudioBusy,
+        WASMOS_ERR_AUDIO_DEVICE_ERROR => error.AudioDeviceError,
+        WASMOS_ERR_AUDIO_BAD_VOLUME => error.AudioBadVolume,
+        else => null,
+    };
+}
+/// The packed code a `AudioError` stands for, or null for any other error.
+pub fn audioErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.AudioNoDevice => WASMOS_ERR_AUDIO_NO_DEVICE,
+        error.AudioBadDescriptor => WASMOS_ERR_AUDIO_BAD_DESCRIPTOR,
+        error.AudioUnsupportedFormat => WASMOS_ERR_AUDIO_UNSUPPORTED_FORMAT,
+        error.AudioBadRing => WASMOS_ERR_AUDIO_BAD_RING,
+        error.AudioNoStream => WASMOS_ERR_AUDIO_NO_STREAM,
+        error.AudioNotOwner => WASMOS_ERR_AUDIO_NOT_OWNER,
+        error.AudioBadState => WASMOS_ERR_AUDIO_BAD_STATE,
+        error.AudioBusy => WASMOS_ERR_AUDIO_BUSY,
+        error.AudioDeviceError => WASMOS_ERR_AUDIO_DEVICE_ERROR,
+        error.AudioBadVolume => WASMOS_ERR_AUDIO_BAD_VOLUME,
+        else => null,
+    };
+}
+
+/// The `midi` domain's codes as Zig errors, `Midi<Code>`.
+pub const MidiError = error{
+    MidiNoSoundfont,
+    MidiBadBuffer,
+    MidiBadSong,
+    MidiNoSong,
+    MidiNotOwner,
+    MidiBadState,
+    MidiBadVolume,
+    MidiNoMemory,
+    MidiNoAudio,
+    MidiBadPosition,
+};
+/// The `MidiError` a packed `midi` code names, or null for any other code.
+pub fn midiErrorFromCode(c: i32) ?MidiError {
+    return switch (c) {
+        WASMOS_ERR_MIDI_NO_SOUNDFONT => error.MidiNoSoundfont,
+        WASMOS_ERR_MIDI_BAD_BUFFER => error.MidiBadBuffer,
+        WASMOS_ERR_MIDI_BAD_SONG => error.MidiBadSong,
+        WASMOS_ERR_MIDI_NO_SONG => error.MidiNoSong,
+        WASMOS_ERR_MIDI_NOT_OWNER => error.MidiNotOwner,
+        WASMOS_ERR_MIDI_BAD_STATE => error.MidiBadState,
+        WASMOS_ERR_MIDI_BAD_VOLUME => error.MidiBadVolume,
+        WASMOS_ERR_MIDI_NO_MEMORY => error.MidiNoMemory,
+        WASMOS_ERR_MIDI_NO_AUDIO => error.MidiNoAudio,
+        WASMOS_ERR_MIDI_BAD_POSITION => error.MidiBadPosition,
+        else => null,
+    };
+}
+/// The packed code a `MidiError` stands for, or null for any other error.
+pub fn midiErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.MidiNoSoundfont => WASMOS_ERR_MIDI_NO_SOUNDFONT,
+        error.MidiBadBuffer => WASMOS_ERR_MIDI_BAD_BUFFER,
+        error.MidiBadSong => WASMOS_ERR_MIDI_BAD_SONG,
+        error.MidiNoSong => WASMOS_ERR_MIDI_NO_SONG,
+        error.MidiNotOwner => WASMOS_ERR_MIDI_NOT_OWNER,
+        error.MidiBadState => WASMOS_ERR_MIDI_BAD_STATE,
+        error.MidiBadVolume => WASMOS_ERR_MIDI_BAD_VOLUME,
+        error.MidiNoMemory => WASMOS_ERR_MIDI_NO_MEMORY,
+        error.MidiNoAudio => WASMOS_ERR_MIDI_NO_AUDIO,
+        error.MidiBadPosition => WASMOS_ERR_MIDI_BAD_POSITION,
+        else => null,
+    };
+}
+
+/// The `audio_codec` domain's codes as Zig errors, `AudioCodec<Code>`.
+pub const AudioCodecError = error{
+    AudioCodecUnknownFormat,
+    AudioCodecBadStream,
+    AudioCodecNoMemory,
+    AudioCodecUnsupported,
+};
+/// The `AudioCodecError` a packed `audio_codec` code names, or null for any other code.
+pub fn audioCodecErrorFromCode(c: i32) ?AudioCodecError {
+    return switch (c) {
+        WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT => error.AudioCodecUnknownFormat,
+        WASMOS_ERR_AUDIO_CODEC_BAD_STREAM => error.AudioCodecBadStream,
+        WASMOS_ERR_AUDIO_CODEC_NO_MEMORY => error.AudioCodecNoMemory,
+        WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED => error.AudioCodecUnsupported,
+        else => null,
+    };
+}
+/// The packed code a `AudioCodecError` stands for, or null for any other error.
+pub fn audioCodecErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.AudioCodecUnknownFormat => WASMOS_ERR_AUDIO_CODEC_UNKNOWN_FORMAT,
+        error.AudioCodecBadStream => WASMOS_ERR_AUDIO_CODEC_BAD_STREAM,
+        error.AudioCodecNoMemory => WASMOS_ERR_AUDIO_CODEC_NO_MEMORY,
+        error.AudioCodecUnsupported => WASMOS_ERR_AUDIO_CODEC_UNSUPPORTED,
+        else => null,
+    };
+}
+
+/// The `package` domain's codes as Zig errors, `Package<Code>`.
+pub const PackageError = error{
+    PackageBadHeader,
+    PackageBadAssets,
+    PackageNoAsset,
+    PackageCborMalformed,
+    PackageCborUnsupported,
+    PackageCborNotDeterministic,
+    PackageCborTooDeep,
+    PackageCborType,
+    PackageCborNoKey,
+    PackageManifestTooLarge,
+    PackageManifestNotCbor,
+    PackageShort,
+    PackageBadCaps,
+};
+/// The `PackageError` a packed `package` code names, or null for any other code.
+pub fn packageErrorFromCode(c: i32) ?PackageError {
+    return switch (c) {
+        WASMOS_ERR_PACKAGE_BAD_HEADER => error.PackageBadHeader,
+        WASMOS_ERR_PACKAGE_BAD_ASSETS => error.PackageBadAssets,
+        WASMOS_ERR_PACKAGE_NO_ASSET => error.PackageNoAsset,
+        WASMOS_ERR_PACKAGE_CBOR_MALFORMED => error.PackageCborMalformed,
+        WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED => error.PackageCborUnsupported,
+        WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC => error.PackageCborNotDeterministic,
+        WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP => error.PackageCborTooDeep,
+        WASMOS_ERR_PACKAGE_CBOR_TYPE => error.PackageCborType,
+        WASMOS_ERR_PACKAGE_CBOR_NO_KEY => error.PackageCborNoKey,
+        WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE => error.PackageManifestTooLarge,
+        WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR => error.PackageManifestNotCbor,
+        WASMOS_ERR_PACKAGE_SHORT => error.PackageShort,
+        WASMOS_ERR_PACKAGE_BAD_CAPS => error.PackageBadCaps,
+        else => null,
+    };
+}
+/// The packed code a `PackageError` stands for, or null for any other error.
+pub fn packageErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.PackageBadHeader => WASMOS_ERR_PACKAGE_BAD_HEADER,
+        error.PackageBadAssets => WASMOS_ERR_PACKAGE_BAD_ASSETS,
+        error.PackageNoAsset => WASMOS_ERR_PACKAGE_NO_ASSET,
+        error.PackageCborMalformed => WASMOS_ERR_PACKAGE_CBOR_MALFORMED,
+        error.PackageCborUnsupported => WASMOS_ERR_PACKAGE_CBOR_UNSUPPORTED,
+        error.PackageCborNotDeterministic => WASMOS_ERR_PACKAGE_CBOR_NOT_DETERMINISTIC,
+        error.PackageCborTooDeep => WASMOS_ERR_PACKAGE_CBOR_TOO_DEEP,
+        error.PackageCborType => WASMOS_ERR_PACKAGE_CBOR_TYPE,
+        error.PackageCborNoKey => WASMOS_ERR_PACKAGE_CBOR_NO_KEY,
+        error.PackageManifestTooLarge => WASMOS_ERR_PACKAGE_MANIFEST_TOO_LARGE,
+        error.PackageManifestNotCbor => WASMOS_ERR_PACKAGE_MANIFEST_NOT_CBOR,
+        error.PackageShort => WASMOS_ERR_PACKAGE_SHORT,
+        error.PackageBadCaps => WASMOS_ERR_PACKAGE_BAD_CAPS,
+        else => null,
+    };
+}
+
+/// The `filechooser` domain's codes as Zig errors, `Filechooser<Code>`.
+pub const FilechooserError = error{
+    FilechooserCancelled,
+    FilechooserBadRequest,
+    FilechooserNoRoom,
+    FilechooserNoWindow,
+    FilechooserBusy,
+};
+/// The `FilechooserError` a packed `filechooser` code names, or null for any other code.
+pub fn filechooserErrorFromCode(c: i32) ?FilechooserError {
+    return switch (c) {
+        WASMOS_ERR_FILECHOOSER_CANCELLED => error.FilechooserCancelled,
+        WASMOS_ERR_FILECHOOSER_BAD_REQUEST => error.FilechooserBadRequest,
+        WASMOS_ERR_FILECHOOSER_NO_ROOM => error.FilechooserNoRoom,
+        WASMOS_ERR_FILECHOOSER_NO_WINDOW => error.FilechooserNoWindow,
+        WASMOS_ERR_FILECHOOSER_BUSY => error.FilechooserBusy,
+        else => null,
+    };
+}
+/// The packed code a `FilechooserError` stands for, or null for any other error.
+pub fn filechooserErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.FilechooserCancelled => WASMOS_ERR_FILECHOOSER_CANCELLED,
+        error.FilechooserBadRequest => WASMOS_ERR_FILECHOOSER_BAD_REQUEST,
+        error.FilechooserNoRoom => WASMOS_ERR_FILECHOOSER_NO_ROOM,
+        error.FilechooserNoWindow => WASMOS_ERR_FILECHOOSER_NO_WINDOW,
+        error.FilechooserBusy => WASMOS_ERR_FILECHOOSER_BUSY,
+        else => null,
+    };
+}
+
+/// The `ui` domain's codes as Zig errors, `Ui<Code>`.
+pub const UiError = error{
+    UiSvgInvalid,
+    UiIconUnknown,
+    UiTvgInvalid,
+};
+/// The `UiError` a packed `ui` code names, or null for any other code.
+pub fn uiErrorFromCode(c: i32) ?UiError {
+    return switch (c) {
+        WASMOS_ERR_UI_SVG_INVALID => error.UiSvgInvalid,
+        WASMOS_ERR_UI_ICON_UNKNOWN => error.UiIconUnknown,
+        WASMOS_ERR_UI_TVG_INVALID => error.UiTvgInvalid,
+        else => null,
+    };
+}
+/// The packed code a `UiError` stands for, or null for any other error.
+pub fn uiErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.UiSvgInvalid => WASMOS_ERR_UI_SVG_INVALID,
+        error.UiIconUnknown => WASMOS_ERR_UI_ICON_UNKNOWN,
+        error.UiTvgInvalid => WASMOS_ERR_UI_TVG_INVALID,
+        else => null,
+    };
+}
+
+/// The `args` domain's codes as Zig errors, `Args<Code>`.
+pub const ArgsError = error{
+    ArgsUnterminatedQuote,
+    ArgsTooLong,
+};
+/// The `ArgsError` a packed `args` code names, or null for any other code.
+pub fn argsErrorFromCode(c: i32) ?ArgsError {
+    return switch (c) {
+        WASMOS_ERR_ARGS_UNTERMINATED_QUOTE => error.ArgsUnterminatedQuote,
+        WASMOS_ERR_ARGS_TOO_LONG => error.ArgsTooLong,
+        else => null,
+    };
+}
+/// The packed code a `ArgsError` stands for, or null for any other error.
+pub fn argsErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ArgsUnterminatedQuote => WASMOS_ERR_ARGS_UNTERMINATED_QUOTE,
+        error.ArgsTooLong => WASMOS_ERR_ARGS_TOO_LONG,
+        else => null,
+    };
+}
+
+/// The `workbench` domain's codes as Zig errors, `Workbench<Code>`.
+pub const WorkbenchError = error{
+    WorkbenchBadRequest,
+    WorkbenchUnknownApp,
+    WorkbenchNotReady,
+    WorkbenchCancelled,
+    WorkbenchBadPackage,
+    WorkbenchBusy,
+};
+/// The `WorkbenchError` a packed `workbench` code names, or null for any other code.
+pub fn workbenchErrorFromCode(c: i32) ?WorkbenchError {
+    return switch (c) {
+        WASMOS_ERR_WORKBENCH_BAD_REQUEST => error.WorkbenchBadRequest,
+        WASMOS_ERR_WORKBENCH_UNKNOWN_APP => error.WorkbenchUnknownApp,
+        WASMOS_ERR_WORKBENCH_NOT_READY => error.WorkbenchNotReady,
+        WASMOS_ERR_WORKBENCH_CANCELLED => error.WorkbenchCancelled,
+        WASMOS_ERR_WORKBENCH_BAD_PACKAGE => error.WorkbenchBadPackage,
+        WASMOS_ERR_WORKBENCH_BUSY => error.WorkbenchBusy,
+        else => null,
+    };
+}
+/// The packed code a `WorkbenchError` stands for, or null for any other error.
+pub fn workbenchErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.WorkbenchBadRequest => WASMOS_ERR_WORKBENCH_BAD_REQUEST,
+        error.WorkbenchUnknownApp => WASMOS_ERR_WORKBENCH_UNKNOWN_APP,
+        error.WorkbenchNotReady => WASMOS_ERR_WORKBENCH_NOT_READY,
+        error.WorkbenchCancelled => WASMOS_ERR_WORKBENCH_CANCELLED,
+        error.WorkbenchBadPackage => WASMOS_ERR_WORKBENCH_BAD_PACKAGE,
+        error.WorkbenchBusy => WASMOS_ERR_WORKBENCH_BUSY,
+        else => null,
+    };
+}
+
+/// The `appreg` domain's codes as Zig errors, `Appreg<Code>`.
+pub const AppregError = error{
+    AppregBadRequest,
+    AppregNotReady,
+    AppregNoRoom,
+    AppregNotAuthorized,
+    AppregAltered,
+    AppregNotInstalled,
+    AppregNotAPackage,
+    AppregBusy,
+};
+/// The `AppregError` a packed `appreg` code names, or null for any other code.
+pub fn appregErrorFromCode(c: i32) ?AppregError {
+    return switch (c) {
+        WASMOS_ERR_APPREG_BAD_REQUEST => error.AppregBadRequest,
+        WASMOS_ERR_APPREG_NOT_READY => error.AppregNotReady,
+        WASMOS_ERR_APPREG_NO_ROOM => error.AppregNoRoom,
+        WASMOS_ERR_APPREG_NOT_AUTHORIZED => error.AppregNotAuthorized,
+        WASMOS_ERR_APPREG_ALTERED => error.AppregAltered,
+        WASMOS_ERR_APPREG_NOT_INSTALLED => error.AppregNotInstalled,
+        WASMOS_ERR_APPREG_NOT_A_PACKAGE => error.AppregNotAPackage,
+        WASMOS_ERR_APPREG_BUSY => error.AppregBusy,
+        else => null,
+    };
+}
+/// The packed code a `AppregError` stands for, or null for any other error.
+pub fn appregErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.AppregBadRequest => WASMOS_ERR_APPREG_BAD_REQUEST,
+        error.AppregNotReady => WASMOS_ERR_APPREG_NOT_READY,
+        error.AppregNoRoom => WASMOS_ERR_APPREG_NO_ROOM,
+        error.AppregNotAuthorized => WASMOS_ERR_APPREG_NOT_AUTHORIZED,
+        error.AppregAltered => WASMOS_ERR_APPREG_ALTERED,
+        error.AppregNotInstalled => WASMOS_ERR_APPREG_NOT_INSTALLED,
+        error.AppregNotAPackage => WASMOS_ERR_APPREG_NOT_A_PACKAGE,
+        error.AppregBusy => WASMOS_ERR_APPREG_BUSY,
+        else => null,
+    };
+}
+
+/// The `process` domain's codes as Zig errors, `Process<Code>`.
+pub const ProcessError = error{
+    ProcessTableFull,
+    ProcessAddressSpace,
+    ProcessNameTooLong,
+    ProcessThreadTableFull,
+    ProcessMainThread,
+    ProcessKernelStack,
+};
+/// The `ProcessError` a packed `process` code names, or null for any other code.
+pub fn processErrorFromCode(c: i32) ?ProcessError {
+    return switch (c) {
+        WASMOS_ERR_PROCESS_TABLE_FULL => error.ProcessTableFull,
+        WASMOS_ERR_PROCESS_ADDRESS_SPACE => error.ProcessAddressSpace,
+        WASMOS_ERR_PROCESS_NAME_TOO_LONG => error.ProcessNameTooLong,
+        WASMOS_ERR_PROCESS_THREAD_TABLE_FULL => error.ProcessThreadTableFull,
+        WASMOS_ERR_PROCESS_MAIN_THREAD => error.ProcessMainThread,
+        WASMOS_ERR_PROCESS_KERNEL_STACK => error.ProcessKernelStack,
+        else => null,
+    };
+}
+/// The packed code a `ProcessError` stands for, or null for any other error.
+pub fn processErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.ProcessTableFull => WASMOS_ERR_PROCESS_TABLE_FULL,
+        error.ProcessAddressSpace => WASMOS_ERR_PROCESS_ADDRESS_SPACE,
+        error.ProcessNameTooLong => WASMOS_ERR_PROCESS_NAME_TOO_LONG,
+        error.ProcessThreadTableFull => WASMOS_ERR_PROCESS_THREAD_TABLE_FULL,
+        error.ProcessMainThread => WASMOS_ERR_PROCESS_MAIN_THREAD,
+        error.ProcessKernelStack => WASMOS_ERR_PROCESS_KERNEL_STACK,
+        else => null,
+    };
+}
+
+/// The `sysfs` domain's codes as Zig errors, `Sysfs<Code>`.
+pub const SysfsError = error{
+    SysfsNodeGone,
+    SysfsNameTaken,
+    SysfsParentUnknown,
+    SysfsNotEntitled,
+    SysfsOwnerTimeout,
+    SysfsBadRequest,
+};
+/// The `SysfsError` a packed `sysfs` code names, or null for any other code.
+pub fn sysfsErrorFromCode(c: i32) ?SysfsError {
+    return switch (c) {
+        WASMOS_ERR_SYSFS_NODE_GONE => error.SysfsNodeGone,
+        WASMOS_ERR_SYSFS_NAME_TAKEN => error.SysfsNameTaken,
+        WASMOS_ERR_SYSFS_PARENT_UNKNOWN => error.SysfsParentUnknown,
+        WASMOS_ERR_SYSFS_NOT_ENTITLED => error.SysfsNotEntitled,
+        WASMOS_ERR_SYSFS_OWNER_TIMEOUT => error.SysfsOwnerTimeout,
+        WASMOS_ERR_SYSFS_BAD_REQUEST => error.SysfsBadRequest,
+        else => null,
+    };
+}
+/// The packed code a `SysfsError` stands for, or null for any other error.
+pub fn sysfsErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.SysfsNodeGone => WASMOS_ERR_SYSFS_NODE_GONE,
+        error.SysfsNameTaken => WASMOS_ERR_SYSFS_NAME_TAKEN,
+        error.SysfsParentUnknown => WASMOS_ERR_SYSFS_PARENT_UNKNOWN,
+        error.SysfsNotEntitled => WASMOS_ERR_SYSFS_NOT_ENTITLED,
+        error.SysfsOwnerTimeout => WASMOS_ERR_SYSFS_OWNER_TIMEOUT,
+        error.SysfsBadRequest => WASMOS_ERR_SYSFS_BAD_REQUEST,
+        else => null,
+    };
+}
+
+/// Every domain's codes as Zig errors.
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError;
+/// The `DomainError` a packed code of any domain names, or null for a code
+/// abi/errors.yaml does not declare.
+pub fn domainErrorFromCode(c: i32) ?DomainError {
+    if (procSpawnErrorFromCode(c)) |e| return e;
+    if (procPmErrorFromCode(c)) |e| return e;
+    if (linmemErrorFromCode(c)) |e| return e;
+    if (fsErrorFromCode(c)) |e| return e;
+    if (netErrorFromCode(c)) |e| return e;
+    if (gfxErrorFromCode(c)) |e| return e;
+    if (driverErrorFromCode(c)) |e| return e;
+    if (vtErrorFromCode(c)) |e| return e;
+    if (chardevErrorFromCode(c)) |e| return e;
+    if (hrngErrorFromCode(c)) |e| return e;
+    if (dmaErrorFromCode(c)) |e| return e;
+    if (irqErrorFromCode(c)) |e| return e;
+    if (msiErrorFromCode(c)) |e| return e;
+    if (ioErrorFromCode(c)) |e| return e;
+    if (fontErrorFromCode(c)) |e| return e;
+    if (rtcErrorFromCode(c)) |e| return e;
+    if (xferBufferErrorFromCode(c)) |e| return e;
+    if (kernelErrorFromCode(c)) |e| return e;
+    if (blockErrorFromCode(c)) |e| return e;
+    if (threadErrorFromCode(c)) |e| return e;
+    if (envErrorFromCode(c)) |e| return e;
+    if (framebufferErrorFromCode(c)) |e| return e;
+    if (devmgrErrorFromCode(c)) |e| return e;
+    if (virtioBlkErrorFromCode(c)) |e| return e;
+    if (blockDevErrorFromCode(c)) |e| return e;
+    if (supervisorErrorFromCode(c)) |e| return e;
+    if (displayErrorFromCode(c)) |e| return e;
+    if (keyringErrorFromCode(c)) |e| return e;
+    if (audioErrorFromCode(c)) |e| return e;
+    if (midiErrorFromCode(c)) |e| return e;
+    if (audioCodecErrorFromCode(c)) |e| return e;
+    if (packageErrorFromCode(c)) |e| return e;
+    if (filechooserErrorFromCode(c)) |e| return e;
+    if (uiErrorFromCode(c)) |e| return e;
+    if (argsErrorFromCode(c)) |e| return e;
+    if (workbenchErrorFromCode(c)) |e| return e;
+    if (appregErrorFromCode(c)) |e| return e;
+    if (processErrorFromCode(c)) |e| return e;
+    if (sysfsErrorFromCode(c)) |e| return e;
+    return null;
+}
+/// The packed code a `DomainError` stands for, or null for any other error.
+pub fn domainErrorCode(e: anyerror) ?i32 {
+    if (procSpawnErrorCode(e)) |c| return c;
+    if (procPmErrorCode(e)) |c| return c;
+    if (linmemErrorCode(e)) |c| return c;
+    if (fsErrorCode(e)) |c| return c;
+    if (netErrorCode(e)) |c| return c;
+    if (gfxErrorCode(e)) |c| return c;
+    if (driverErrorCode(e)) |c| return c;
+    if (vtErrorCode(e)) |c| return c;
+    if (chardevErrorCode(e)) |c| return c;
+    if (hrngErrorCode(e)) |c| return c;
+    if (dmaErrorCode(e)) |c| return c;
+    if (irqErrorCode(e)) |c| return c;
+    if (msiErrorCode(e)) |c| return c;
+    if (ioErrorCode(e)) |c| return c;
+    if (fontErrorCode(e)) |c| return c;
+    if (rtcErrorCode(e)) |c| return c;
+    if (xferBufferErrorCode(e)) |c| return c;
+    if (kernelErrorCode(e)) |c| return c;
+    if (blockErrorCode(e)) |c| return c;
+    if (threadErrorCode(e)) |c| return c;
+    if (envErrorCode(e)) |c| return c;
+    if (framebufferErrorCode(e)) |c| return c;
+    if (devmgrErrorCode(e)) |c| return c;
+    if (virtioBlkErrorCode(e)) |c| return c;
+    if (blockDevErrorCode(e)) |c| return c;
+    if (supervisorErrorCode(e)) |c| return c;
+    if (displayErrorCode(e)) |c| return c;
+    if (keyringErrorCode(e)) |c| return c;
+    if (audioErrorCode(e)) |c| return c;
+    if (midiErrorCode(e)) |c| return c;
+    if (audioCodecErrorCode(e)) |c| return c;
+    if (packageErrorCode(e)) |c| return c;
+    if (filechooserErrorCode(e)) |c| return c;
+    if (uiErrorCode(e)) |c| return c;
+    if (argsErrorCode(e)) |c| return c;
+    if (workbenchErrorCode(e)) |c| return c;
+    if (appregErrorCode(e)) |c| return c;
+    if (processErrorCode(e)) |c| return c;
+    if (sysfsErrorCode(e)) |c| return c;
+    return null;
+}
+
 
 // Fixed error object (value ABI) + chain helpers (pure value ops). IPC framing
 // lives in the libsys wrappers.

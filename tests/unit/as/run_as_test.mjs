@@ -50,6 +50,38 @@ let onWait = null;
    spun, and for how long. */
 let timeoutWaits = [];
 
+/* A fake fs-manager on FS_ENDPOINT for the FS request path of wasmos.ts
+ * (test_as_fs_request.ts). Each request is answered on the sender's endpoint
+ * according to fsMode, which the test sets through harness.fsMode: */
+const FS_ENDPOINT = 11;
+const FS_REPLY_ENDPOINT = 12;
+const FS_IPC_RESP = 0x480;
+const FS_IPC_ERROR = 0x4ff;
+const WASMOS_ERR_FS_NOT_FOUND = -0x00040005;
+const WASMOS_ERR_FS_BUSY = -0x0004000b;
+const WASMOS_ERR_FS_IO = -0x0004000d;
+const FS_MODE_OK = 0; /* a response */
+const FS_MODE_NOT_FOUND = 1; /* an error reply carrying WASMOS_ERR_FS_NOT_FOUND */
+const FS_MODE_BUSY_TWICE = 2; /* BUSY twice, then a response */
+const FS_MODE_STALE_FIRST = 3; /* a reply for another request id, then a response */
+const FS_MODE_BUSY_ALWAYS = 4; /* BUSY on every send */
+let fsMode = FS_MODE_OK;
+let fsSends = 0;
+let fsYields = 0;
+
+function fsAnswer(src, requestId) {
+  fsSends++;
+  const error = (id, code) => plant(src, FS_IPC_ERROR, id, FS_ENDPOINT, code, 0, 0, 0);
+  const ok = () => plant(src, FS_IPC_RESP, requestId, FS_ENDPOINT, 0, 0, 0, 0);
+  if (fsMode === FS_MODE_NOT_FOUND) error(requestId, WASMOS_ERR_FS_NOT_FOUND);
+  else if (fsMode === FS_MODE_BUSY_TWICE && fsSends <= 2) error(requestId, WASMOS_ERR_FS_BUSY);
+  else if (fsMode === FS_MODE_STALE_FIRST) {
+    error(requestId + 1000, WASMOS_ERR_FS_IO);
+    ok();
+  } else if (fsMode === FS_MODE_BUSY_ALWAYS) error(requestId, WASMOS_ERR_FS_BUSY);
+  else ok();
+}
+
 const FIELD_ORDER = ["type", "requestId", "arg0", "arg1", "source", "destination", "arg2", "arg3"];
 
 function queueFor(endpoint) {
@@ -97,7 +129,21 @@ const wasmos = {
   ipc_send: (dest, src, type, reqId, a0, a1, a2, a3) => {
     sendCount++;
     if (dest === sendFailFrom || dest < 0) return -1;
+    if (dest === FS_ENDPOINT) {
+      fsAnswer(src, reqId);
+      return 0;
+    }
     plant(dest, type, reqId, src, a0, a1, a2, a3);
+    return 0;
+  },
+  /* A blocking receive. Nothing else runs while the guest waits here, so an
+     empty queue is an error rather than a block: a guest that keeps waiting
+     fails its case instead of hanging the run. */
+  ipc_recv: (endpoint) => (wasmos.ipc_drain(endpoint) === 1 ? 0 : -1),
+  ipc_create_endpoint: () => FS_REPLY_ENDPOINT,
+  fs_endpoint: () => FS_ENDPOINT,
+  thread_yield: () => {
+    fsYields++;
     return 0;
   },
   ipc_drain: (endpoint) => {
@@ -199,6 +245,15 @@ const harness = {
     selectBroken = broken !== 0;
     return 0;
   },
+  /* How the fake fs-manager answers (FS_MODE_* above). */
+  fsMode: (mode) => {
+    fsMode = mode;
+    return 0;
+  },
+  /* Requests the fake fs-manager received, and yields the guest took, since
+     the last reset. */
+  fsSends: () => fsSends,
+  fsYields: () => fsYields,
   /* Sends attempted since the last reset, counting the ones made to fail. */
   sendCount: () => sendCount,
   /* Return the fabric to its start state between cases: queues, select sets, the
@@ -218,6 +273,9 @@ const harness = {
     onWait = null;
     timeoutWaits = [];
     selectBroken = false;
+    fsMode = FS_MODE_OK;
+    fsSends = 0;
+    fsYields = 0;
     return 0;
   },
 };

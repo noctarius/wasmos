@@ -12,6 +12,7 @@
  *   WARP_R3_ENTRY_TRAMPOLINE = RET page + 0x20, R-X, 1 stub
  *   WARP_R3_STACK_BASE     = 0x00A080002000  user stack,    RW-, 256 KiB
  *   WARP_R3_STUBS_BASE     = 0x00B000000000  cross-instance call stubs, R-X
+ *   WARP_R3_TABLE_BASE     = 0x00B800000000  link-set funcref table, R--
  *   WARP_R3_MEMBER_BASE    = 0x00C000000000  link-set library k (1..32): JIT
  *                            at MEMBER_BASE + (k-1) * MEMBER_STRIDE, linear
  *                            memory at that + MEMBER_LINMEM_OFFSET
@@ -52,7 +53,15 @@
 /* Cross-instance call stubs of a link set (arch_warp_r3_write_call_stub), one
  * WARP_R3_CALL_STUB_BYTES apart, in pages mapped R-X. */
 #define WARP_R3_STUBS_BASE (USER_VA_MIN + 0x3000000000ULL)
-#define WARP_R3_STUBS_LIMIT (USER_VA_MIN + 0x4000000000ULL)
+#define WARP_R3_STUBS_LIMIT (USER_VA_MIN + 0x3800000000ULL)
+
+/* The funcref table of a link set (LinkSetTable in WARP's basedataoffsets.hpp),
+ * in pages mapped R-- to ring 3: the u32 entry count at TABLE_ENTRIES - 8,
+ * entry 0 at TABLE_ENTRIES, 32 bytes per entry, up to TABLE_LIMIT. */
+#define WARP_R3_TABLE_BASE (USER_VA_MIN + 0x3800000000ULL)
+#define WARP_R3_TABLE_ENTRIES (WARP_R3_TABLE_BASE + 32ULL)
+#define WARP_R3_TABLE_ENTRY_BYTES 32u
+#define WARP_R3_TABLE_LIMIT (USER_VA_MIN + 0x4000000000ULL)
 
 /* Member windows of link-set library instances: 8 GiB each, the JIT code at the
  * window's base (up to 4 GiB) and the linear-memory window, basedata below it,

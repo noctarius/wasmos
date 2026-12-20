@@ -183,12 +183,16 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # 1024, and the loader places the libraries' data and shadow stacks in
 # [1024, __global_base), which the module exports. The functions the libraries
 # define stay imports of the module, bound when the link set is loaded; its own
-# default-visibility symbols are exported for the libraries to call back.
+# default-visibility symbols are exported for the libraries to call back. Its
+# table is the link set's, whose elements the libraries call through pointers,
+# so it is exported: wasm-opt treats an element of an unexported table that the
+# module itself never calls indirectly as dead and replaces its body with
+# `unreachable`.
 region=$(manifest_get link library_region "$manifest")
 fixed_main=
 if [ -n "$region" ] && [ "$region" != 0 ]; then
     fixed_main="-Wl,--global-base=$((1024 + region)) -Wl,--export=__global_base
-        -Wl,--unresolved-symbols=import-dynamic -Wl,--export-dynamic"
+        -Wl,--unresolved-symbols=import-dynamic -Wl,--export-dynamic -Wl,--export-table"
 fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then

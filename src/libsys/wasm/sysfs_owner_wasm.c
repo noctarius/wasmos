@@ -121,8 +121,8 @@ static int32_t sysfs_owner_queue_put(wasmos_sys_sysfs_owner_t* owner, uint32_t o
 
 static void sysfs_owner_on_answer(void* user, const wasmos_ipc_message_t* msg);
 
-/* Send the UNREGISTER at the queue's head. */
-static void sysfs_owner_send_unregister(wasmos_sys_sysfs_owner_t* owner, uint32_t at) {
+/* Send the UNREGISTER at queue offset `at`. Returns 0, or -1. */
+static int32_t sysfs_owner_send_unregister(wasmos_sys_sysfs_owner_t* owner, uint32_t at) {
     uint64_t token = 0;
     if (wasmos_xfer_buffer_read(owner->queue_bid,
                                 &token,
@@ -140,36 +140,89 @@ static void sysfs_owner_send_unregister(wasmos_sys_sysfs_owner_t* owner, uint32_
                                owner,
                                &owner->sent_request) != 0) {
         owner->sent_request = 0;
+        return -1;
     }
+    return 0;
 }
 
-/* Send the run of REGISTER entries at the queue's head that fits one transfer
- * buffer, as one descriptor. Returns the queue offset after the entries sent,
- * or `at` when nothing was sent. */
-static uint32_t sysfs_owner_send_register(wasmos_sys_sysfs_owner_t* owner, uint32_t at) {
+/* The parent token of the REGISTER record at `pos`, through *parent and its
+ * own through *token. Returns 0, or -1. */
+static int32_t sysfs_owner_entry_tokens(const wasmos_sys_sysfs_owner_t* owner, uint32_t pos,
+                                        uint64_t* parent, uint64_t* token) {
+    wasmos_sysfs_entry_t e;
+    if (wasmos_xfer_buffer_read(
+            owner->queue_bid, &e, (int32_t)sizeof(e), (int32_t)(pos + sizeof(sysfs_owner_op_t))) !=
+        0) {
+        return -1;
+    }
+    *parent = e.parent_token;
+    *token = e.token;
+    return 0;
+}
+
+/* Whether a REGISTER record in [from, to) names `token` as its own. */
+static int sysfs_owner_batch_holds(const wasmos_sys_sysfs_owner_t* owner, uint32_t from,
+                                   uint32_t to, uint64_t token) {
+    for (uint32_t pos = from; pos < to;) {
+        sysfs_owner_op_t rec;
+        uint64_t parent = 0;
+        uint64_t own = 0;
+        if (wasmos_xfer_buffer_read(owner->queue_bid, &rec, (int32_t)sizeof(rec), (int32_t)pos) !=
+                0 ||
+            sysfs_owner_entry_tokens(owner, pos, &parent, &own) != 0) {
+            return 0;
+        }
+        if (own == token) {
+            return 1;
+        }
+        pos += (uint32_t)sizeof(rec) + rec.len;
+    }
+    return 0;
+}
+
+/* The end of the batch at `at`: one subtree. It is the REGISTER record at
+ * `at` and every record after it whose parent is a node of the batch, as far
+ * as one transfer buffer holds; the first record attached anywhere else starts
+ * the next batch. sysfs applies a request whole or not at all, so a refusal
+ * then costs one subtree -- a record and its attributes -- and not every
+ * sibling queued beside it. *size and *count describe the descriptor. */
+static uint32_t sysfs_owner_batch_end(const wasmos_sys_sysfs_owner_t* owner, uint32_t at,
+                                      uint32_t* size, uint32_t* count) {
     uint32_t limit = (uint32_t)wasmos_xfer_buffer_size();
-    uint32_t size = (uint32_t)sizeof(wasmos_sysfs_register_header_t);
-    uint32_t count = 0;
     uint32_t end = at;
+    *size = (uint32_t)sizeof(wasmos_sysfs_register_header_t);
+    *count = 0;
     while (end < owner->queue_len) {
         sysfs_owner_op_t rec;
+        uint64_t parent = 0;
+        uint64_t token = 0;
         if (wasmos_xfer_buffer_read(owner->queue_bid, &rec, (int32_t)sizeof(rec), (int32_t)end) !=
                 0 ||
-            rec.op != SYSFS_OWNER_OP_REGISTER || rec.len > limit - size) {
+            rec.op != SYSFS_OWNER_OP_REGISTER ||
+            sysfs_owner_entry_tokens(owner, end, &parent, &token) != 0 ||
+            (*count > 0u &&
+             (rec.len > limit - *size || !sysfs_owner_batch_holds(owner, at, end, parent)))) {
             break;
         }
-        size += rec.len;
+        *size += rec.len;
         end += (uint32_t)sizeof(rec) + rec.len;
-        count++;
+        (*count)++;
     }
-    if (count == 0u) {
-        return at;
+    return end;
+}
+
+/* Send the batch [at, end) of `count` entries as one REGISTER descriptor of
+ * `size` bytes. Returns 0, or -1 when it could not be sent. */
+static int32_t sysfs_owner_send_register(wasmos_sys_sysfs_owner_t* owner, uint32_t at, uint32_t end,
+                                         uint32_t size, uint32_t count) {
+    if (size > (uint32_t)wasmos_xfer_buffer_size()) {
+        return -1;
     }
     int32_t bid = wasmos_xfer_buffer_acquire((int32_t)size);
     wasmos_sysfs_register_header_t head = {WASMOS_SYSFS_REGISTER_VERSION, count};
     if (bid < 0 || wasmos_xfer_buffer_write(bid, &head, (int32_t)sizeof(head), 0) != 0) {
         sysfs_owner_release(&bid);
-        return at;
+        return -1;
     }
     uint32_t out = (uint32_t)sizeof(head);
     for (uint32_t pos = at; pos < end;) {
@@ -179,7 +232,7 @@ static uint32_t sysfs_owner_send_register(wasmos_sys_sysfs_owner_t* owner, uint3
             sysfs_owner_copy(owner->queue_bid, pos + (uint32_t)sizeof(rec), bid, out, rec.len) !=
                 0) {
             sysfs_owner_release(&bid);
-            return at;
+            return -1;
         }
         out += rec.len;
         pos += (uint32_t)sizeof(rec) + rec.len;
@@ -198,10 +251,24 @@ static uint32_t sysfs_owner_send_register(wasmos_sys_sysfs_owner_t* owner, uint3
                                &owner->sent_request) != 0) {
         owner->sent_request = 0;
         sysfs_owner_release(&bid);
-        return at;
+        return -1;
     }
     owner->sent_bid = bid;
-    return end;
+    return 0;
+}
+
+static void sysfs_owner_refused(const wasmos_sys_sysfs_owner_t* owner, int32_t status,
+                                int32_t index) {
+    if (owner->on_refused) {
+        owner->on_refused(owner->user, status, index);
+    }
+}
+
+static void sysfs_owner_drop_queue(wasmos_sys_sysfs_owner_t* owner) {
+    sysfs_owner_release(&owner->queue_bid);
+    owner->queue_cap = 0;
+    owner->queue_len = 0;
+    owner->queue_head = 0;
 }
 
 void wasmos_sys_sysfs_owner_flush(wasmos_sys_sysfs_owner_t* owner) {
@@ -213,34 +280,56 @@ void wasmos_sys_sysfs_owner_flush(wasmos_sys_sysfs_owner_t* owner) {
         sysfs_owner_op_t rec;
         if (wasmos_xfer_buffer_read(owner->queue_bid, &rec, (int32_t)sizeof(rec), (int32_t)at) !=
             0) {
-            break;
+            /* An unreadable queue cannot be walked past: drop it whole. */
+            sysfs_owner_drop_queue(owner);
+            sysfs_owner_refused(owner, WASMOS_ERR_SYSFS_BAD_REQUEST, 0);
+            return;
         }
         if (rec.op == SYSFS_OWNER_OP_UNREGISTER) {
-            sysfs_owner_send_unregister(owner, at);
             owner->queue_head = at + (uint32_t)sizeof(rec) + rec.len;
-        } else {
-            uint32_t next = sysfs_owner_send_register(owner, at);
-            /* An entry that cannot be sent -- larger than a transfer buffer, or
-             * no buffer to be had -- is dropped, so the queue behind it moves. */
-            owner->queue_head = next != at ? next : at + (uint32_t)sizeof(rec) + rec.len;
+            if (sysfs_owner_send_unregister(owner, at) != 0) {
+                sysfs_owner_refused(owner, WASMOS_ERR_SYSFS_BAD_REQUEST, 0);
+            }
+            continue;
+        }
+        uint32_t size = 0;
+        uint32_t count = 0;
+        uint32_t end = sysfs_owner_batch_end(owner, at, &size, &count);
+        if (count == 0u) {
+            /* A record of no known kind: skip it. */
+            end = at + (uint32_t)sizeof(rec) + rec.len;
+        }
+        owner->queue_head = end;
+        /* A batch that cannot be sent -- larger than a transfer buffer, or no
+         * buffer to be had -- is dropped whole and reported, so the queue
+         * behind it moves. */
+        if (count == 0u || sysfs_owner_send_register(owner, at, end, size, count) != 0) {
+            sysfs_owner_refused(owner, WASMOS_ERR_SYSFS_BAD_REQUEST, 0);
         }
     }
     if (owner->queue_head >= owner->queue_len) {
-        sysfs_owner_release(&owner->queue_bid);
-        owner->queue_cap = 0;
-        owner->queue_len = 0;
-        owner->queue_head = 0;
+        sysfs_owner_drop_queue(owner);
     }
 }
 
-/* SYSFS_IPC_RESP / SYSFS_IPC_ERROR for the request in flight. */
+static void sysfs_owner_replay(wasmos_sys_sysfs_owner_t* owner);
+
+/* SYSFS_IPC_RESP / SYSFS_IPC_ERROR for the request in flight. WASMOS_TIMEOUT
+ * means sysfs could not settle the owner's entitlement in time (40-sysfs.md,
+ * "Entitlement") and refused the request for that alone: the whole tree is
+ * stated again, since what came after it may name what it would have
+ * registered. */
 static void sysfs_owner_on_answer(void* user, const wasmos_ipc_message_t* msg) {
     wasmos_sys_sysfs_owner_t* owner = (wasmos_sys_sysfs_owner_t*)user;
     owner->sent_request = 0;
     sysfs_owner_release(&owner->sent_bid);
-    if (msg->type != SYSFS_IPC_RESP && owner->on_refused) {
-        owner->on_refused(
-            owner->user, msg->arg0 < 0 ? msg->arg0 : WASMOS_ERR_SYSFS_BAD_REQUEST, msg->arg1);
+    if (msg->type != SYSFS_IPC_RESP) {
+        int32_t status = msg->arg0 < 0 ? msg->arg0 : WASMOS_ERR_SYSFS_BAD_REQUEST;
+        sysfs_owner_refused(owner, status, msg->arg1);
+        if (status == WASMOS_TIMEOUT) {
+            sysfs_owner_replay(owner);
+            return;
+        }
     }
     wasmos_sys_sysfs_owner_flush(owner);
 }
@@ -251,8 +340,14 @@ static void sysfs_owner_found(wasmos_sys_sysfs_owner_t* owner, int32_t endpoint)
     if (endpoint < 0 || endpoint == owner->sysfs_endpoint) {
         return;
     }
-    sysfs_owner_reset(owner);
     owner->sysfs_endpoint = endpoint;
+    sysfs_owner_replay(owner);
+}
+
+/* State the tree again to the sysfs in use: what was queued or in flight is
+ * dropped, and the owner adds everything from its own tables. */
+static void sysfs_owner_replay(wasmos_sys_sysfs_owner_t* owner) {
+    sysfs_owner_reset(owner);
     owner->on_replay(owner->user, owner);
     wasmos_sys_sysfs_owner_flush(owner);
 }
@@ -400,7 +495,7 @@ int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_
                                                            owner,
                                                            0) != 0) {
         sysfs_owner_release(&owner->subscribe_bid);
-        return WASMOS_ERR_SYSFS_BAD_REQUEST;
+        return -1;
     }
     return 0;
 }

@@ -196,7 +196,7 @@ static void on_refused(void* user, int32_t status, int32_t index) {
     (void)user;
     (void)snprintf(line,
                    sizeof(line),
-                   "[device-manager] sysfs refused a registration: %s at entry %d\n",
+                   "[device-manager] sysfs did not apply a request: %s at entry %d\n",
                    wasmos_error_code_name((wasmos_error_code_t)status),
                    (int)index);
     sysfs_log(line);
@@ -342,11 +342,11 @@ static int32_t on_render(void* user, uint64_t token, char* out, uint32_t cap) {
         return clamp_render(render_device(slot, attr, out, cap), cap);
     }
     if (group == GROUP_BLOCK && slot < g_sysfs_dm->block_registry_count &&
-        g_sysfs_dm->block_registry[slot].in_use && gen == g_block_gen[slot]) {
+        g_sysfs_dm->block_registry[slot].in_use && gen == (g_block_gen[slot] & 0xFFFFFFu)) {
         return clamp_render(render_block(&g_sysfs_dm->block_registry[slot], attr, out, cap), cap);
     }
     if (group == GROUP_VOLUME && slot < g_sysfs_dm->volume_registry_count &&
-        g_sysfs_dm->volume_registry[slot].in_use && gen == g_volume_gen[slot]) {
+        g_sysfs_dm->volume_registry[slot].in_use && gen == (g_volume_gen[slot] & 0xFFFFFFu)) {
         return clamp_render(render_volume(&g_sysfs_dm->volume_registry[slot], attr, out, cap), cap);
     }
     return WASMOS_ERR_SYSFS_NODE_GONE;

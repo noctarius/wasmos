@@ -444,21 +444,88 @@ static int test_a_queue_larger_than_its_first_buffer_grows(void) {
     fresh();
     g_tree = 1;
     start(SYSFS_EP);
-    /* ~40 bytes per entry: 100 entries outgrow the 1 KiB first queue. */
+    /* One subtree -- a directory and 100 children, ~40 bytes each -- outgrows
+     * the 1 KiB first queue while the replay is in flight. */
+    CHECK(wasmos_sys_sysfs_owner_add(&g_owner, 0, 2, SYSFS_NODE_DIR, "big", 0) == 0, "dir");
     for (int i = 0; i < 100; ++i) {
         char name[16];
         (void)snprintf(name, sizeof(name), "entry%03d", i);
         CHECK(wasmos_sys_sysfs_owner_add(
-                  &g_owner, 1, (uint64_t)(100 + i), SYSFS_NODE_LEAF, name, 0) == 0,
+                  &g_owner, 2, (uint64_t)i + 100u, SYSFS_NODE_LEAF, name, 0) == 0,
               "add while the replay is in flight");
     }
     answer_last(SYSFS_IPC_RESP, 0, 1);
-    wasmos_sys_sysfs_owner_flush(&g_owner);
     uint64_t token = 0;
     char name[16];
-    CHECK(register_entry(1, 99, &token, name, sizeof(name)) == 100 && token == 199u &&
+    CHECK(register_entry(1, 100, &token, name, sizeof(name)) == 101 && token == 199u &&
               strcmp(name, "entry099") == 0,
-          "all hundred go out as one REGISTER, none lost in the move");
+          "the subtree goes out as one REGISTER, none lost in the move");
+    return 0;
+}
+
+static int test_each_subtree_is_its_own_request(void) {
+    fresh();
+    g_tree = 1;
+    start(SYSFS_EP);
+    /* Two records under the directory the replay registered, each with an
+     * attribute: a refusal of the first must not take the second with it. */
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 1, 10, SYSFS_NODE_DIR, "r1", 0);
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 10, 11, SYSFS_NODE_LEAF, "a", 0);
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 1, 20, SYSFS_NODE_DIR, "r2", 0);
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 20, 21, SYSFS_NODE_LEAF, "a", 0);
+    wasmos_sys_sysfs_owner_flush(&g_owner);
+    answer_last(SYSFS_IPC_RESP, 0, 1);
+    uint64_t token = 0;
+    char name[16];
+    CHECK(register_entry(1, 1, &token, name, sizeof(name)) == 2 && token == 11u,
+          "the first record and its attribute");
+    answer_last(SYSFS_IPC_ERROR, WASMOS_ERR_SYSFS_NAME_TAKEN, 0);
+    CHECK(g_refusals == 1, "its refusal is reported");
+    CHECK(register_entry(2, 0, &token, name, sizeof(name)) == 2 && token == 20u,
+          "the second record still goes, in a request of its own");
+    return 0;
+}
+
+static int test_an_entitlement_timeout_replays(void) {
+    fresh();
+    start(SYSFS_EP);
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 1, 10, SYSFS_NODE_LEAF, "late", 0);
+    answer_last(SYSFS_IPC_ERROR, WASMOS_TIMEOUT, 0);
+    CHECK(g_refusals == 1 && g_refused_status == WASMOS_TIMEOUT, "reported");
+    CHECK(g_replays == 2, "and the tree is stated again");
+    uint64_t token = 0;
+    char name[16];
+    CHECK(register_entry(1, 0, &token, name, sizeof(name)) == 3 && token == 1u,
+          "starting from the directory, the queued add dropped with the rest");
+    answer_last(SYSFS_IPC_RESP, 0, 3);
+    CHECK(count_of(SYSFS_REGISTER_REQ) == 2 && live_buffers() == 0, "and nothing else is left");
+    return 0;
+}
+
+static int test_the_queue_moves_while_partly_sent(void) {
+    fresh();
+    g_tree = 1;
+    start(SYSFS_EP);
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 1, 10, SYSFS_NODE_LEAF, "x", 0);
+    (void)wasmos_sys_sysfs_owner_unregister(&g_owner, 77);
+    answer_last(SYSFS_IPC_RESP, 0, 1);
+    /* "x" is in flight; the unregister waits at a non-zero head. Growing the
+     * queue now moves it to the front of a larger buffer. */
+    (void)wasmos_sys_sysfs_owner_add(&g_owner, 0, 2, SYSFS_NODE_DIR, "big", 0);
+    for (int i = 0; i < 60; ++i) {
+        char name[16];
+        (void)snprintf(name, sizeof(name), "entry%03d", i);
+        (void)wasmos_sys_sysfs_owner_add(
+            &g_owner, 2, (uint64_t)i + 100u, SYSFS_NODE_LEAF, name, 0);
+    }
+    answer_last(SYSFS_IPC_RESP, 0, 1);
+    int u = sent_of(SYSFS_UNREGISTER_REQ, 0);
+    CHECK(u >= 0 && g_sent[u].arg0 == 77, "the unregister survives the move, next in line");
+    answer_last(SYSFS_IPC_RESP, 0, 0);
+    uint64_t token = 0;
+    char name[16];
+    CHECK(register_entry(2, 60, &token, name, sizeof(name)) == 61 && token == 159u,
+          "then the subtree added after it");
     return 0;
 }
 
@@ -592,6 +659,9 @@ int main(void) {
         WASMOS_TEST_CASE(test_requests_go_one_at_a_time_in_order),
         WASMOS_TEST_CASE(test_a_refusal_is_reported_and_the_queue_moves_on),
         WASMOS_TEST_CASE(test_a_queue_larger_than_its_first_buffer_grows),
+        WASMOS_TEST_CASE(test_each_subtree_is_its_own_request),
+        WASMOS_TEST_CASE(test_an_entitlement_timeout_replays),
+        WASMOS_TEST_CASE(test_the_queue_moves_while_partly_sent),
         WASMOS_TEST_CASE(test_render_writes_the_value_and_answers_its_length),
         WASMOS_TEST_CASE(test_a_new_sysfs_drops_the_queue_and_replays),
         WASMOS_TEST_CASE(test_a_removed_sysfs_releases_and_adds_are_dropped),

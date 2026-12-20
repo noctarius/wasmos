@@ -2064,14 +2064,16 @@ linked feature documents for rationale and rollout plans.
   size 0. `sysinit.rc` links `/dev -> /sys/devices/char`. Owner helper in
   libsys (`src/libsys/wasm/sysfs_owner_wasm.c`, WASM only): class subscribe +
   enumerate, one request in flight with the rest queued in order in an
-  owner-owned transfer buffer, replay on every sysfs ADD, LEAF renders by
-  token (LIST/LOOKUP refused). device-manager (`device_manager_sysfs.c`,
+  owner-owned transfer buffer, one subtree per REGISTER (a refusal costs that
+  record alone), replay on every sysfs ADD and after an entitlement timeout,
+  LEAF renders by token (LIST/LOOKUP refused). device-manager (`device_manager_sysfs.c`,
   `sysfs.register`) registers `devices/{pci,acpi,block,volume}` from its record
   tables -- pci `0000:BB:DD.F` (vendor device class subclass prog_if irq bars),
   acpi `HID.n` (hid class irq windows), block and volume by canonical id (size
   block_size partition fstype label / size fstype label uuid) -- registers each
   record on publish, unregisters a retired block device or volume (slot
-  generation in the token), and serves renders from every wait it makes.
+  generation in the token); its owner endpoint is in every select set it
+  parks on, so a render wakes any wait.
   Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
   `examples/c/sysfs_probe` registers `/sys/test`: render per open, links,
   listed directory, NODE_GONE, timeout, unregister, sweep on death, replay

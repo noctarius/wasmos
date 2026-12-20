@@ -71,8 +71,9 @@ owner's own table; asking the owner is the only read that cannot be stale.
 An owner implements the sysfs owner protocol (Registration, Rendering) on an
 endpoint of its own, not the FS protocol. libsys's owner helper
 (`wasmos/libsys.h`, "sysfs owners") finds sysfs through its class, builds the
-registration descriptors, sends one request at a time in the order the owner
-made them, registers everything again when a sysfs appears, and answers each
+registration descriptors -- one subtree per request, so a refusal costs only
+that subtree -- sends one request at a time in the order the owner made them,
+registers everything again when a sysfs appears, and answers each
 render by calling the owner's render function with the node's token.
 device-manager uses it. The test-only owner, `examples/c/sysfs_probe`, speaks
 the protocol directly.

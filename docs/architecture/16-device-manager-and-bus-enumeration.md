@@ -414,9 +414,10 @@ Each loop polls its own endpoint and dispatches to its own handler set. This
 lets the device manager interleave rule loading with device arrival events
 without blocking either path.
 
-The sysfs owner endpoint is served from every wait the device manager makes:
-its main loop, the IDLE select set, the synchronous-call select set and the
-PCI inventory wait. A read of `/sys/devices` can be what a blocking request
+The sysfs owner endpoint is in every select set the device manager parks on
+-- IDLE, the synchronous call, and the inventory, rules and mount loops' -- so
+any park wakes for a render; the synchronous call serves it in place, and the
+other waits return to the main loop, which serves it at its top. A read of `/sys/devices` can be what a blocking request
 of the device manager's is waiting on -- fs-manager routes it to sysfs, which
 asks the device manager to render it -- so a render is answered wherever the
 device manager waits ([sysfs](40-sysfs.md), "Never Blocking"). It registers

@@ -3702,8 +3702,14 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     dm_supervisor_init();
     dm_spawn_loop_init();
-    const int32_t sysfs_waits[] = {g_dm_idle_select_id, g_dm_call_select_id};
-    dm_sysfs_init(&g_dm, g_dm.proc_endpoint, sysfs_waits, 2u);
+    /* Every select set device-manager parks on: a park then wakes for a render,
+     * and each of those waits returns to the main loop, which serves it. */
+    const int32_t sysfs_waits[] = {g_dm_idle_select_id,
+                                   g_dm_call_select_id,
+                                   g_dm_inventory_loop.select_id,
+                                   g_dm_rules_loop.select_id,
+                                   g_dm_mount_loop.select_id};
+    dm_sysfs_init(&g_dm, g_dm.proc_endpoint, sysfs_waits, 5u);
     /* READY once every endpoint and handler is set up -- a setup failure above
      * parks before it, so the supervisor's READY deadline still catches it --
      * and before rule loading and enumeration, which take as long as the boot

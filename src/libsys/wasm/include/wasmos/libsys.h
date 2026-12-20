@@ -647,6 +647,12 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
  * no allocator. Each REGISTER descriptor is a buffer the owner owns and lends
  * READ, released when sysfs answers (docs/architecture/12-dma-transfers.md).
  *
+ * Batching. One REGISTER carries one subtree: a queued add and the adds after
+ * it whose parent is a node of that request. An add attached anywhere else
+ * starts the next request. sysfs applies a request whole or not at all, so a
+ * refusal costs the subtree it was for -- typically one record and its
+ * attributes -- and the requests after it are still sent.
+ *
  * Replay. A sysfs starts empty (40-sysfs.md, "Lifetimes"): when one appears,
  * through the class lookup or an SVC_CLASS_EVENT_ADD, the queue is dropped and
  * on_replay runs, in which the owner adds its whole tree again from its own
@@ -670,8 +676,12 @@ typedef int32_t (*wasmos_sys_sysfs_render_fn)(void* user, uint64_t token, char* 
 /* A sysfs appeared: add the whole tree (wasmos_sys_sysfs_owner_add). The
  * helper flushes when this returns. */
 typedef void (*wasmos_sys_sysfs_replay_fn)(void* user, wasmos_sys_sysfs_owner_t* owner);
-/* sysfs refused a request: `status` is its packed code, `index` the entry it
- * refused (REGISTER) or 0 (UNREGISTER). The requests after it are still sent. */
+/* A request was not applied: sysfs refused it (`status` its packed code,
+ * `index` the entry it refused for a REGISTER, 0 for an UNREGISTER), or it
+ * could not be sent (WASMOS_ERR_SYSFS_BAD_REQUEST, index 0). None of the
+ * request's entries are registered. The requests after it are still sent;
+ * after a WASMOS_TIMEOUT -- sysfs could not settle the owner's entitlement in
+ * time -- the queue is dropped and on_replay runs again instead. */
 typedef void (*wasmos_sys_sysfs_refused_fn)(void* user, int32_t status, int32_t index);
 
 /* Caller-owned state of one owner. Runtime state; set up by
@@ -698,9 +708,8 @@ struct wasmos_sys_sysfs_owner {
 
 /* Bind an owner to `loop`, which must already be initialised and whose
  * endpoint serves nothing but this owner, install its handlers, and start
- * finding sysfs. on_refused may be NULL. Returns 0; -1 for a NULL argument or
- * a full handler table; or WASMOS_ERR_SYSFS_BAD_REQUEST when the subscription
- * could not be staged or sent. */
+ * finding sysfs. on_refused may be NULL. Returns 0, or -1 for a NULL argument,
+ * a full handler table, or a subscription that could not be staged or sent. */
 int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_event_loop_t* loop,
                                     int32_t proc_endpoint, wasmos_sys_sysfs_render_fn on_render,
                                     wasmos_sys_sysfs_replay_fn on_replay,
@@ -718,8 +727,8 @@ int32_t wasmos_sys_sysfs_owner_add(wasmos_sys_sysfs_owner_t* owner, uint64_t par
  * the next flush, after every request queued before it. Returns as _add. */
 int32_t wasmos_sys_sysfs_owner_unregister(wasmos_sys_sysfs_owner_t* owner, uint64_t token);
 
-/* Send the next queued request if none is in flight. Consecutive adds go as
- * one REGISTER; the rest follow as each answer arrives. */
+/* Send the next queued request if none is in flight; the rest follow, one
+ * per answer, in the order they were made (Batching above). */
 void wasmos_sys_sysfs_owner_flush(wasmos_sys_sysfs_owner_t* owner);
 
 /* Callable exports of the event-loop inlines above, for language bindings,

@@ -629,6 +629,108 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
                                             wasmos_sys_svc_await_t* await, const char* name,
                                             int32_t timeout_ms);
 
+/* ---- sysfs owners (docs/architecture/40-sysfs.md) ----
+ *
+ * The owner side of the sysfs protocol for a service that registers nodes in
+ * /sys and renders their values: it finds sysfs through the `sysfs` class,
+ * sends the owner's registrations and unregistrations, registers everything
+ * again whenever a sysfs appears, and answers SYSFS_RENDER_REQ by calling the
+ * owner's render function with the node's token.
+ *
+ * Mechanism. The helper subscribes to the class first and enumerates it
+ * second, so a sysfs that registers between the two is still seen. Every
+ * request is a loop intent or a handler on the owner's event loop: nothing
+ * blocks, and answers and renders are served from wasmos_sys_event_loop_poll().
+ * One request to sysfs is in flight at a time, so they are applied in the
+ * order they were made; requests made meanwhile wait in a queue held in a
+ * transfer buffer the helper owns, which grows as needed, so the helper needs
+ * no allocator. Each REGISTER descriptor is a buffer the owner owns and lends
+ * READ, released when sysfs answers (docs/architecture/12-dma-transfers.md).
+ *
+ * Batching. One REGISTER carries one subtree: a queued add and the adds after
+ * it whose parent is a node of that request. An add attached anywhere else
+ * starts the next request. sysfs applies a request whole or not at all, so a
+ * refusal costs the subtree it was for -- typically one record and its
+ * attributes -- and the requests after it are still sent.
+ *
+ * Replay. A sysfs starts empty (40-sysfs.md, "Lifetimes"): when one appears,
+ * through the class lookup or an SVC_CLASS_EVENT_ADD, the queue is dropped and
+ * on_replay runs, in which the owner adds its whole tree again from its own
+ * tables. While no sysfs is known, adds and unregisters are dropped: the next
+ * replay restates the tree. When the sysfs goes (SVC_CLASS_EVENT_REMOVE), what
+ * was lent to it is released and the queue dropped.
+ *
+ * The helper serves LEAF renders only. It answers SYSFS_LIST_REQ and
+ * SYSFS_LOOKUP_REQ with WASMOS_ERR_SYSFS_BAD_REQUEST, so an owner using it
+ * registers no LISTED_DIR. WASM services only: no sysfs owner is native. */
+
+/* The most bytes one render writes; on_render gets a buffer of at most this
+ * many, on the stack of the loop's poll. */
+#define WASMOS_SYS_SYSFS_RENDER_MAX 512u
+
+typedef struct wasmos_sys_sysfs_owner wasmos_sys_sysfs_owner_t;
+/* Write the value of the node `token` names, newline-terminated, into `out`
+ * (`cap` bytes) and return its length; or return a negative packed code,
+ * WASMOS_ERR_SYSFS_NODE_GONE for a token the owner no longer knows. */
+typedef int32_t (*wasmos_sys_sysfs_render_fn)(void* user, uint64_t token, char* out, uint32_t cap);
+/* A sysfs appeared: add the whole tree (wasmos_sys_sysfs_owner_add). The
+ * helper flushes when this returns. */
+typedef void (*wasmos_sys_sysfs_replay_fn)(void* user, wasmos_sys_sysfs_owner_t* owner);
+/* A request was not applied: sysfs refused it (`status` its packed code,
+ * `index` the entry it refused for a REGISTER, 0 for an UNREGISTER), or it
+ * could not be sent (WASMOS_ERR_SYSFS_BAD_REQUEST, index 0). None of the
+ * request's entries are registered. The requests after it are still sent;
+ * after a WASMOS_TIMEOUT -- sysfs could not settle the owner's entitlement in
+ * time -- the queue is dropped and on_replay runs again instead. */
+typedef void (*wasmos_sys_sysfs_refused_fn)(void* user, int32_t status, int32_t index);
+
+/* Caller-owned state of one owner. Runtime state; set up by
+ * wasmos_sys_sysfs_owner_init(), not by hand. */
+struct wasmos_sys_sysfs_owner {
+    wasmos_sys_event_loop_t* loop;
+    int32_t proc_endpoint;
+    int32_t sysfs_endpoint; /* the sysfs registrations go to; -1 when none is known */
+    wasmos_sys_sysfs_render_fn on_render;
+    wasmos_sys_sysfs_replay_fn on_replay;
+    wasmos_sys_sysfs_refused_fn on_refused;
+    void* user;
+    int32_t subscribe_bid; /* class-name buffers, each held until its answer */
+    int32_t lookup_bid;
+    /* Requests not yet sent, in order, in a buffer the helper owns and never
+     * lends: [queue_head, queue_len) of queue_cap bytes. -1 when empty. */
+    int32_t queue_bid;
+    uint32_t queue_cap;
+    uint32_t queue_len;
+    uint32_t queue_head;
+    int32_t sent_bid;     /* the REGISTER descriptor in flight, -1 when none */
+    int32_t sent_request; /* the intent of the request in flight, 0 when none */
+};
+
+/* Bind an owner to `loop`, which must already be initialised and whose
+ * endpoint serves nothing but this owner, install its handlers, and start
+ * finding sysfs. on_refused may be NULL. Returns 0, or -1 for a NULL argument,
+ * a full handler table, or a subscription that could not be staged or sent. */
+int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_event_loop_t* loop,
+                                    int32_t proc_endpoint, wasmos_sys_sysfs_render_fn on_render,
+                                    wasmos_sys_sysfs_replay_fn on_replay,
+                                    wasmos_sys_sysfs_refused_fn on_refused, void* user);
+
+/* Queue one node for registration (the wasmos_sysfs_entry_t fields; `target`
+ * is the LINK target, NULL otherwise). parent_token 0 makes `name` a path from
+ * /sys. Sent at the next flush. Returns 0, also when no sysfs is known and the
+ * node is dropped; -1 for a malformed entry or a queue that could not grow. */
+int32_t wasmos_sys_sysfs_owner_add(wasmos_sys_sysfs_owner_t* owner, uint64_t parent_token,
+                                   uint64_t token, uint8_t kind, const char* name,
+                                   const char* target);
+
+/* Queue the removal of the node `token` names and everything below it. Sent at
+ * the next flush, after every request queued before it. Returns as _add. */
+int32_t wasmos_sys_sysfs_owner_unregister(wasmos_sys_sysfs_owner_t* owner, uint64_t token);
+
+/* Send the next queued request if none is in flight; the rest follow, one
+ * per answer, in the order they were made (Batching above). */
+void wasmos_sys_sysfs_owner_flush(wasmos_sys_sysfs_owner_t* owner);
+
 /* Callable exports of the event-loop inlines above, for language bindings,
  * which link against symbols (ipc_future_wasm.c). Each forwards to the inline
  * of the same name without `_wasm_` and has exactly its contract. */

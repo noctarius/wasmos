@@ -17,7 +17,10 @@ check from the shell what a reader sees:
 - a restarted sysfs starts empty and the owner registers everything again,
 - /dev links to the device nodes sysfs serves itself -- null, zero, urandom --
   which examples/c/dev_probe reads and writes (a shell cannot read a bounded
-  amount of an endless stream); a restarted sysfs serves them again.
+  amount of an endless stream); a restarted sysfs serves them again,
+- device-manager registers /sys/devices from its records -- PCI functions,
+  ACPI devices, block devices, volumes -- and renders each value from the
+  record; it does so again for the sysfs restarted above.
 
 One session serves every case, in the order of their names: the later ones
 build on what the earlier ones registered and removed.
@@ -45,6 +48,11 @@ SYSFS_UNIT = "fs_sysfs@/sys"
 HELLO = b"hello from sysfs-probe"
 # WASMOS_ERR_FS_READ_ONLY as wasmos_strerror decodes it (abi/errors.yaml).
 READ_ONLY_TEXT = b"the volume is mounted read-only"
+# A PCI function's name under /sys/devices/pci (40-sysfs.md, "Stable names").
+PCI_NAME = re.compile(rb"\b0000:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]\b")
+# Red Hat's virtio vendor id: every QEMU machine the tests boot has a virtio
+# PCI function (the boot disk, at least).
+VIRTIO_VENDOR = b"0x1af4"
 
 
 @requires_package(
@@ -206,6 +214,34 @@ class SysfsTest(unittest.TestCase):
         self.assertEqual(self._value("/dev/null"), b"")
         out = self._run("dev_probe", timeout_s=60)
         self.assertIn(b"dev-probe: ok", out, f"dev_probe\n{out!r}")
+
+    def test_9b_device_manager_registers_its_records(self):
+        """/sys/devices holds device-manager's pci, acpi, block and volume
+        directories, registered again for the sysfs test_8 restarted; each PCI
+        function's values are rendered from its record, a virtio function among
+        them, and a block device reports its size."""
+        devices = self._ls("/sys/devices")
+        for name in (b"pci", b"acpi", b"block", b"volume", b"char"):
+            self.assertIn(name, devices, f"ls /sys/devices\n{devices!r}")
+        functions = PCI_NAME.findall(self._ls("/sys/devices/pci"))
+        self.assertTrue(functions, "no PCI function under /sys/devices/pci")
+        vendors = []
+        for fn in functions:
+            path = f"/sys/devices/pci/{fn.decode()}"
+            vendor = self._value(f"{path}/vendor")
+            self.assertRegex(vendor, rb"^0x[0-9a-f]{4}$", f"{path}/vendor")
+            self.assertRegex(self._value(f"{path}/class"), rb"^0x[0-9a-f]{2}$", path)
+            vendors.append(vendor)
+        self.assertIn(VIRTIO_VENDOR, vendors, f"vendors {vendors!r}")
+        blocks = [
+            ln.strip().rstrip(b"/")
+            for ln in self._ls("/sys/devices/block").split(b"\n")
+            if ln.strip().startswith(b"block:")
+        ]
+        self.assertTrue(blocks, "no block device under /sys/devices/block")
+        path = f"/sys/devices/block/{blocks[0].decode()}"
+        self.assertRegex(self._value(f"{path}/size"), rb"^[1-9][0-9]*$", path)
+        self.assertRegex(self._value(f"{path}/block_size"), rb"^[1-9][0-9]*$", path)
 
 
 if __name__ == "__main__":

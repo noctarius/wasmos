@@ -37,3 +37,9 @@ flags = 0
 [[capabilities]]
 name = "svc.control"
 flags = 0
+
+# sysfs.register: /sys/devices is device-manager's (docs/architecture/40-sysfs.md,
+# "Entitlement"; sysfs's table gives it to the service name "devmgr.inv").
+[[capabilities]]
+name = "sysfs.register"
+flags = 0

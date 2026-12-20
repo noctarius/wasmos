@@ -2055,7 +2055,7 @@ linked feature documents for rationale and rollout plans.
   (filesystem battery; a WFS link into the `/wfs/nested` tmpfs, unmount, fsck,
   remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store
   cases, `test_wfs_namespace` and `test_wfs_populate` link cases.
-- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-2.
+- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-3.
   `fs-sysfs` (`src/drivers/fs/sysfs/`, Zig, async) is mounted at `/sys` by a
   device-manager rule (`fs_sysfs@/sys`, `FS_TYPE_SYSFS`, `mount` lists it as
   `fs-sysfs`) and serves the names owners register; values are rendered by the
@@ -2075,13 +2075,26 @@ linked feature documents for rationale and rollout plans.
   `null` (EOF; takes and discards writes), `zero` and `urandom` (one
   `HRNG_IPC_GET_BYTES_REQ` to the `hrng` provider per READ, found by an async
   class subscribe + enumerate; `HRNG_NOT_READY` without one), all `S_IFCHR`
-  size 0. `sysinit.rc` links `/dev -> /sys/devices/char`. No real owner
-  registers yet, and the libsys owner helper arrives with the first one (step
-  3). Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
+  size 0. `sysinit.rc` links `/dev -> /sys/devices/char`. Owner helper in
+  libsys (`src/libsys/wasm/sysfs_owner_wasm.c`, WASM only): class subscribe +
+  enumerate, one request in flight with the rest queued in order in an
+  owner-owned transfer buffer, one subtree per REGISTER (a refusal costs that
+  record alone), replay on every sysfs ADD and after an entitlement timeout,
+  LEAF renders by token (LIST/LOOKUP refused). device-manager (`device_manager_sysfs.c`,
+  `sysfs.register`) registers `devices/{pci,acpi,block,volume}` from its record
+  tables -- pci `0000:BB:DD.F` (vendor device class subclass prog_if irq bars),
+  acpi `HID.n` (hid class irq windows), block and volume by canonical id (size
+  block_size partition fstype label / size fstype label uuid) -- registers each
+  record on publish, unregisters a retired block device or volume (slot
+  generation in the token); its owner endpoint is in every select set it
+  parks on, so a render wakes any wait.
+  Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
   `examples/c/sysfs_probe` registers `/sys/test`: render per open, links,
   listed directory, NODE_GONE, timeout, unregister, sweep on death, replay
   after a sysfs restart; `examples/c/dev_probe` checks the device nodes through
-  `/dev`), `tests/unit/test_fs_sysfs_store.zig` (27 cases).
+  `/dev`; device-manager's `devices/` after that restart, a virtio PCI vendor
+  and a block size among its values), `tests/unit/test_fs_sysfs_store.zig`
+  (27 cases).
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such
   path prefixing it on a whole-segment boundary, so `/` is the owner of last

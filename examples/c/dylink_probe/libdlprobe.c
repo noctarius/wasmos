@@ -39,6 +39,15 @@ static int dlprobe_twice_plus_base(int v) {
     return v + v + g_base;
 }
 
+/* memory.grow and memory.size from this library's instance: the link set's
+ * one size, grown up to the link set's maximum (the main module's). */
+int dlprobe_grow(int pages) {
+    return __builtin_wasm_memory_grow(0, pages);
+}
+int dlprobe_mem_size(void) {
+    return __builtin_wasm_memory_size(0);
+}
+
 /* A pointer to a function of this library: its own table element. */
 int (*dlprobe_local(void))(int) {
     return dlprobe_twice_plus_base;

@@ -208,6 +208,14 @@ uint32_t Runtime::initializeModule(Span<NativeSymbol const> const &dynamicallyLi
 
   writeToPtr<void const *>(pSubI(getLinearMemoryBase(), Basedata::FromEnd::customCtxOffset), ctx);
 
+  // A link-set member's memory-size record starts unbound: the instance's own size and declared maximum
+  uint32_t const memCellOffset{binaryModule_.getMemCellLinkDataOffset()};
+  if (memCellOffset != UINT32_MAX) {
+    uint8_t *const record{pAddI(getMemoryBase(), Basedata::FromStart::linkData + memCellOffset)};
+    writeToPtr<uint64_t>(pAddI(record, LinkSetMemory::sizeCell), static_cast<uint64_t>(0U));
+    writeToPtr<uint32_t>(pAddI(record, LinkSetMemory::maxPages), binaryModule_.getDeclaredMaxMemoryPages());
+  }
+
   setMemoryHelperPtr();
 
   uint8_t const *dynamicallyImportedFunctionsSectionCursor{binaryModule_.getDynamicallyImportedFunctionsSectionEnd()};
@@ -784,6 +792,16 @@ void Runtime::bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const
   for (uint32_t i{0U}; i < canonicalSigIds.size(); i++) {
     writeToPtr<uint32_t>(pAddI(sigMap, i * 4U), canonicalSigIds[i]);
   }
+}
+
+void Runtime::bindLinkSetMemory(uintptr_t const sizeCell, uint32_t const maxPages) {
+  uint32_t const memCellOffset{binaryModule_.getMemCellLinkDataOffset()};
+  if ((memCellOffset == UINT32_MAX) || (maxPages > (1_U32 << 16_U32))) {
+    throw RuntimeError(ErrorCode::Section_size_mismatch);
+  }
+  uint8_t *const record{pAddI(getMemoryBase(), Basedata::FromStart::linkData + memCellOffset)};
+  writeToPtr<uint64_t>(pAddI(record, LinkSetMemory::sizeCell), static_cast<uint64_t>(sizeCell));
+  writeToPtr<uint32_t>(pAddI(record, LinkSetMemory::maxPages), maxPages);
 }
 
 uint32_t Runtime::findFunctionByExportedTableIndex(uint32_t const tableIndex) const {

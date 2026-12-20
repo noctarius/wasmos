@@ -414,6 +414,17 @@ void table_put(SharedTable& t, uint32_t slot, const Member& m, uint32_t body_off
     std::memcpy(e + LinkSetTable::sigId, &sig, 4);
 }
 
+/* Binds every member's memory.size and memory.grow to main's own size, with
+ * `max_pages` as the link set's maximum (Runtime::bindLinkSetMemory), as the
+ * kernel's warp_link_memory_bind does with ring-3 addresses. */
+void memory_bind(std::vector<Member>& set, uint32_t max_pages) {
+    uintptr_t cell = reinterpret_cast<uintptr_t>(set[0].wasm->getLinearMemoryRegion(0u, 0u)) -
+                     static_cast<uintptr_t>(Basedata::FromEnd::linMemWasmSize);
+    for (Member& m : set) {
+        m.wasm->bindLinkSetMemory(cell, max_pages);
+    }
+}
+
 /* Fills the table from every member's own elements and the GOT.func slots and
  * binds every member to it. Returns 0 or __LINE__. */
 int table_bind(SharedTable& t, std::vector<Member>& set, uint32_t size) {
@@ -549,6 +560,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set, SharedTable& t
     if (rc != 0) {
         return rc;
     }
+    memory_bind(set, 65536u);
     /* Initialisation (doc 41, "Initialisation"): dependencies first. */
     for (uint32_t k = 0; k < 3u; ++k) {
         Member& m = set[order[k]];
@@ -692,6 +704,45 @@ int test_memory_grown_by_one_instance_is_seen_by_all(void) {
     return __LINE__;
 }
 
+/* memory.size and memory.grow of every instance go through one size, main's:
+ * after libb grows by a page, liba's memory.size and main's size say so, and
+ * the next grow starts from the grown size. Past the link set's maximum
+ * memory.grow fails with -1 and leaves the size. */
+int test_memory_size_is_one_cell_for_the_link_set(void) {
+    SharedMemory shm;
+    std::vector<Member> set;
+    SharedTable table;
+    int rc = load_fixture_set(shm, set, table);
+    if (rc != 0) {
+        return rc;
+    }
+    memory_bind(set, 18u);
+    auto r = set[2].wasm->callExportedFunctionWithName<1>(stack_fence(), "b_grow", 1);
+    if (r[0].i32 != 16) {
+        std::fprintf(stderr, "b_grow(1) = %d\n", r[0].i32);
+        return __LINE__;
+    }
+    r = set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_mem_size");
+    if (r[0].i32 != 17 || set[0].wasm->getLinearMemorySizeInPages() != 17u) {
+        std::fprintf(stderr,
+                     "a_mem_size() = %d, main %u\n",
+                     r[0].i32,
+                     set[0].wasm->getLinearMemorySizeInPages());
+        return __LINE__;
+    }
+    r = set[2].wasm->callExportedFunctionWithName<1>(stack_fence(), "b_grow", 1);
+    if (r[0].i32 != 17) {
+        return __LINE__;
+    }
+    r = set[2].wasm->callExportedFunctionWithName<1>(stack_fence(), "b_grow", 1);
+    if (r[0].i32 != -1) {
+        std::fprintf(stderr, "b_grow past the maximum = %d\n", r[0].i32);
+        return __LINE__;
+    }
+    r = set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_mem_size");
+    return r[0].i32 == 18 ? 0 : __LINE__;
+}
+
 /* liba calls main's static `twice` through a function pointer (a_apply):
  * call_indirect from liba's instance through the shared table into main's
  * instance and back, then b_get in libb: twice(4) + b_get(4) = 8 + (40 + 1 +
@@ -798,6 +849,7 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_a_library_runs_at_its_memory_base),
         WASMOS_TEST_CASE(test_a_link_set_shares_memory_and_calls_across_modules),
         WASMOS_TEST_CASE(test_memory_grown_by_one_instance_is_seen_by_all),
+        WASMOS_TEST_CASE(test_memory_size_is_one_cell_for_the_link_set),
         WASMOS_TEST_CASE(test_call_indirect_switches_to_the_target_instance),
         WASMOS_TEST_CASE(test_got_func_entry_calls_the_defining_instance),
         WASMOS_TEST_CASE(test_trap_in_the_target_instance_unwinds_the_chain),

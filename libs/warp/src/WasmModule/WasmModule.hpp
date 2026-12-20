@@ -447,6 +447,9 @@ public:
   inline void bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds) VB_THROW {
     runtime_.bindLinkSetTable(tableAddress, canonicalSigIds);
   }
+  inline void bindLinkSetMemory(uintptr_t const sizeCell, uint32_t const maxPages) VB_THROW {
+    runtime_.bindLinkSetMemory(sizeCell, maxPages);
+  }
 
 #if LINEAR_MEMORY_BOUNDS_CHECKS
   ///

@@ -528,6 +528,15 @@ public:
   void bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds);
 
   ///
+  /// @brief Bind the instance's memory.size and memory.grow to its link set's memory size (LinkSetMemory):
+  /// `sizeCell` is the address the code reads and writes the u32 size in wasm pages at, as one cell for every instance
+  /// of the link set (0: the instance's own size), and memory.grow fails past `maxPages`
+  ///
+  /// @throws vb::RuntimeError If the module is not a link-set member with a memory (WasmModule::setLinkSetMember) or
+  /// `maxPages` exceeds 65536
+  void bindLinkSetMemory(uintptr_t const sizeCell, uint32_t const maxPages);
+
+  ///
   /// @brief Check whether this module has an exported function for the given name
   ///
   /// @param name Name under which the function has been exported

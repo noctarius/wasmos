@@ -3202,6 +3202,9 @@ void Frontend::serializeTableEntryFunctionWrapperSection() {
 // produced with and the module binary length in bytes (excluding the size
 // value)
 void Frontend::serializeModuleMetadataBinarySection() {
+  // The most pages memory.grow reaches unless the embedder binds the link set's (OPBVMET7)
+  compiler_.output_.write<uint32_t>(moduleInfo_.memoryHasSizeLimit ? moduleInfo_.memoryMaximumSize : (1_U32 << 16_U32)); // OPBVMET7
+  compiler_.output_.write<uint32_t>(moduleInfo_.memCellLinkDataOffset);                                                    // OPBVMET6
   compiler_.output_.write<uint32_t>(moduleInfo_.sigMapLinkDataOffset);                                                    // OPBVMET5
   compiler_.output_.write<uint32_t>((moduleInfo_.sigMapLinkDataOffset != UINT32_MAX) ? moduleInfo_.numTypes : 0U); // OPBVMET4
   compiler_.output_.write<uint32_t>(moduleInfo_.linkDataLength);                                                          // OPBVMET0
@@ -3307,6 +3310,16 @@ void Frontend::postSectionAction(SectionType const sectionType) {
 
     // Initialize the whole array to 0xFF because 0xFFFF'FFFF means it is  uninitialized
     static_cast<void>(std::memset(moduleInfo_.wasmFncBodyBinaryPositions(), 0xFF, static_cast<size_t>(arrayLength)));
+    break;
+  }
+  case SectionType::MEMORY: {
+    // The memory-size record of a link-set member (LinkSetMemory): memory.size and memory.grow go through it
+    // (Backend::executeGetMemSize, Backend::executeMemGrow). The memory is known here, defined or imported.
+    if (moduleInfo_.linkSetMember && moduleInfo_.hasMemory) {
+      moduleInfo_.linkDataLength = roundUpToPow2(moduleInfo_.linkDataLength, 3U);
+      moduleInfo_.memCellLinkDataOffset = moduleInfo_.linkDataLength;
+      moduleInfo_.linkDataLength += LinkSetMemory::length;
+    }
     break;
   }
   case SectionType::TABLE: {

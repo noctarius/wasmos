@@ -83,10 +83,9 @@ public:
   /// @brief Declare the linear memory shared with other instances (a dylink.0 link set, WASMOS
   /// docs/architecture/41-dynamic-libraries.md): the extension request maps memory its provider zero-filled when it was
   /// committed, which another instance may since have written, so newly usable bytes are not cleared here. A
-  /// memory.grow writes only the growing instance's own size (with LINEAR_MEMORY_BOUNDS_CHECKS it makes no call), so
-  /// the bounds of every instance follow `linkSetPages(ctx)`, the embedder's answer for the largest size any instance
-  /// of the link set has grown to, in wasm pages; an instance's own memory.size keeps the size it last grew to. Call
-  /// before init.
+  /// memory.grow writes the one size its instance is bound to (Runtime::bindLinkSetMemory; with
+  /// LINEAR_MEMORY_BOUNDS_CHECKS it makes no call), so the bounds of every instance follow `linkSetPages(ctx)`, the
+  /// embedder's answer for the link set's size in wasm pages. Call before init.
   inline void setSharedLinearMemory(uint32_t (*const linkSetPages)(void *ctx), void *const ctx) VB_NOEXCEPT {
     sharedLinearMemory_ = true;
     linkSetPagesFnc_ = linkSetPages;

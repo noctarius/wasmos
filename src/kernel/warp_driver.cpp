@@ -762,7 +762,9 @@ struct WarpLinkSet {
 
 /* The link set's memory size in pages: the largest of its instances' own sizes
  * (WasmModule::setSharedLinearMemory), so every instance is bounded by the one
- * memory they share. */
+ * memory they share. The main module's own size is the one memory.size and
+ * memory.grow use (warp_link_memory_bind); before the binding, and for a
+ * library afterwards, an own size is the module's initial size. */
 uint32_t warp_link_set_pages(void* ctx) {
     auto* ls = static_cast<WarpLinkSet*>(ctx);
     uint32_t pages = 0;
@@ -1213,6 +1215,36 @@ void warp_link_table_put(uint8_t* entries, uint32_t slot, const WarpLinkMember& 
  * ring-3 addresses. Binds each instance with a table to it, with its canonical
  * signature map. Every instance is mapped (m.at) and started.
  * Returns 0 or a WASMOS_ERR_DL_* code. */
+/* Binds every member's memory.size and memory.grow to one size, the main
+ * module's own (Basedata::FromEnd::linMemWasmSize below its ring-3 linMem),
+ * which the kernel's overlay mapper and warp_link_set_pages read as well, with
+ * the main module's maximum as the link set's (doc 41, "WARP: One Instance per
+ * Module"). Runs after the start functions, which run in ring 0 where the
+ * ring-3 address is not mapped, and grow no memory. Returns 0 or a packed
+ * error. */
+int32_t warp_link_memory_bind(WarpLinkSet* ls) {
+    const dylink_module_t& main = ls->members[0].module;
+    uint64_t cell = ls->members[0].at.linmem_user_base -
+                    static_cast<uint64_t>(Basedata::FromEnd::linMemWasmSize);
+    uint32_t max_pages = main.memory_has_max ? main.memory_max_pages : 65536u;
+    int32_t rc = 0;
+    for (uint32_t i = 0; i < ls->count && rc == 0; ++i) {
+        WarpLinkMember& m = ls->members[i];
+        if (!m.module.imports_memory && !m.module.defines_memory) {
+            continue;
+        }
+        warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
+        ckpt->active = 1;
+        if (warp_setjmp(ckpt->jbuf) == 0) {
+            m.mod->bindLinkSetMemory(static_cast<uintptr_t>(cell), max_pages);
+        } else {
+            rc = WASMOS_ERR_DL_UNSUPPORTED;
+        }
+        ckpt->active = 0;
+    }
+    return rc;
+}
+
 int32_t warp_link_table_build(WarpLinkSet* ls, uint64_t user_root) {
     /* TODO: dlopen grows the table (doc 41, "Table Layout"); it is sized for
      * the load-time link set and mapped once. */
@@ -1403,6 +1435,11 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
     int32_t table_rc = warp_link_table_build(ls, user_root);
     if (table_rc != 0) {
         warp_link_log(manifest, 0, "funcref table", table_rc);
+        return -1;
+    }
+    int32_t memory_rc = warp_link_memory_bind(ls);
+    if (memory_rc != 0) {
+        warp_link_log(manifest, 0, "memory size", memory_rc);
         return -1;
     }
 

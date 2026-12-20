@@ -21,6 +21,9 @@ int a_stack(int n) {
     sink(v);
     return v[3];
 }
+int a_mem_size(void) {
+    return __builtin_wasm_memory_size(0);
+}
 __attribute__((weak)) extern int a_optional(int);
 int a_has_optional(void) {
     return a_optional != 0;

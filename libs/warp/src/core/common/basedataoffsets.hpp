@@ -253,4 +253,17 @@ constexpr uint32_t saveTrapHandler{24U}; ///< the callee's previous Basedata::Fr
 constexpr uint32_t saveFrameRef{32U};    ///< the callee's previous Basedata::FromEnd::lastFrameRefPtr (stacktraces)
 } // namespace LinkSetTable
 
+///
+/// @brief The memory-size binding of a dylink.0 link-set member with a memory (WASMOS
+/// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"): a link-data record that memory.size and
+/// memory.grow go through, so every instance of a link set reads and grows one size. The embedder points sizeCell at
+/// one u32 page count for the whole link set (Runtime::bindLinkSetMemory); 0 means the instance's own
+/// Basedata::FromEnd::linMemWasmSize. memory.grow fails past maxPages.
+///
+namespace LinkSetMemory {
+constexpr uint32_t sizeCell{0U};  ///< u64 address of the u32 memory size in wasm pages; 0 for the instance's own
+constexpr uint32_t maxPages{8U};  ///< u32 most wasm pages memory.grow reaches
+constexpr uint32_t length{16U};   ///< link-data bytes of the record
+} // namespace LinkSetMemory
+
 #endif

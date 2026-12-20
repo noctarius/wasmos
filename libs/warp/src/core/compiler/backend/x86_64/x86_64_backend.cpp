@@ -2896,12 +2896,28 @@ void Backend::executeLinearMemoryFill(Stack::iterator const dst, Stack::iterator
 
 /// @details Loads the current "Wasm" memory size into a scratch register (i32) and
 /// pushes it onto the stack
+void Backend::emitMemSizeCellAddress(REG const dst) const {
+  int64_t const sizeCellDisp{(-static_cast<int64_t>(moduleInfo_.getBasedataLength()) + static_cast<int64_t>(Basedata::FromStart::linkData)) +
+                             static_cast<int64_t>(moduleInfo_.memCellLinkDataOffset) + static_cast<int64_t>(LinkSetMemory::sizeCell)};
+  as_.INSTR(MOV_r64_rm64).setR(dst).setM4RM(WasmABI::REGS::linMem, static_cast<int32_t>(sizeCellDisp))();
+  as_.INSTR(TEST_rm64_r64_t).setR4RM(dst).setR(dst)();
+  RelPatchObj const bound{as_.prepareJMP(true, CC::NE)};
+  as_.INSTR(LEA_r64_m_t).setR(dst).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)();
+  bound.linkToHere();
+}
+
 void Backend::executeGetMemSize() const {
   assert(moduleInfo_.hasMemory && "No memory defined");
 
   RegAllocTracker regAllocTracker{};
   RegElement const targetRegElem{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false)};
-  as_.INSTR(MOV_r32_rm32).setR(targetRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)(); // mov r32, [rbx - ??]
+  if (moduleInfo_.memCellLinkDataOffset != UINT32_MAX) {
+    // A link-set member reads the link set's size (LinkSetMemory)
+    emitMemSizeCellAddress(targetRegElem.reg);
+    as_.INSTR(MOV_r32_rm32).setR(targetRegElem.reg).setM4RM(targetRegElem.reg, 0)();
+  } else {
+    as_.INSTR(MOV_r32_rm32).setR(targetRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)(); // mov r32, [rbx - ??]
+  }
   common_.pushAndUpdateReference(targetRegElem.elem);
 }
 
@@ -2913,9 +2929,17 @@ void Backend::executeMemGrow() {
 
   Stack::iterator const deltaElement{common_.condenseValentBlockBelow(stack_.end())};
 
+  // A link-set member grows the link set's size up to the link set's maximum (LinkSetMemory)
+  bool const linkSetSize{moduleInfo_.memCellLinkDataOffset != UINT32_MAX};
+
   RegAllocTracker regAllocTracker{};
   RegElement gpOutputRegElem{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false)};
-  as_.INSTR(MOV_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)();
+  if (linkSetSize) {
+    emitMemSizeCellAddress(gpOutputRegElem.reg);
+    as_.INSTR(MOV_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(gpOutputRegElem.reg, 0)();
+  } else {
+    as_.INSTR(MOV_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)();
+  }
 
   // coverity[autosar_cpp14_a8_5_2_violation]
   constexpr auto ops = make_array(ADD_rm32_imm8sx, ADD_rm32_imm32, ADD_rm32_r32, ADD_r32_rm32);
@@ -2923,10 +2947,17 @@ void Backend::executeMemGrow() {
   gpOutputRegElem.elem = as_.selectInstr(ops, &gpOutputRegElem.elem, deltaElement.unwrap(), nullptr, RegMask::none(), false).element;
   gpOutputRegElem.reg =
       common_.liftToRegInPlaceProt(gpOutputRegElem.elem, true, regAllocTracker).reg; // Let's make absolutely sure it's in a register
+  // Holds the size cell's address for the store; taken before the first branch so both paths see one register state
+  REG const cellReg{linkSetSize ? common_.reqScratchRegProt(MachineType::I64, regAllocTracker, false).reg : REG::NONE};
 
   RelPatchObj const error{as_.prepareJMP(true, CC::C)};
   RelPatchObj noError{};
-  if (moduleInfo_.memoryHasSizeLimit) {
+  if (linkSetSize) {
+    int64_t const maxPagesDisp{(-static_cast<int64_t>(moduleInfo_.getBasedataLength()) + static_cast<int64_t>(Basedata::FromStart::linkData)) +
+                               static_cast<int64_t>(moduleInfo_.memCellLinkDataOffset) + static_cast<int64_t>(LinkSetMemory::maxPages)};
+    as_.INSTR(CMP_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(WasmABI::REGS::linMem, static_cast<int32_t>(maxPagesDisp))();
+    noError = as_.prepareJMP(true, CC::BE);
+  } else if (moduleInfo_.memoryHasSizeLimit) {
     StackElement const constElem{StackElement::i32Const(moduleInfo_.memoryMaximumSize)};
     bool const reversed{emitComparison(OPCode::I32_LE_U, &gpOutputRegElem.elem, &constElem)};
     noError = as_.prepareJMP(true, reversed ? CC::AE : CC::BE);
@@ -2971,7 +3002,12 @@ void Backend::executeMemGrow() {
   as_.INSTR(ADD_rm64_imm32sx).setR4RM(REG::SP).setImm32(stackFrameSizeDelta)();
 #endif
 
-  as_.INSTR(XCHG_rm32_r32_t).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize).setR(gpOutputRegElem.reg)();
+  if (linkSetSize) {
+    emitMemSizeCellAddress(cellReg);
+    as_.INSTR(XCHG_rm32_r32_t).setM4RM(cellReg, 0).setR(gpOutputRegElem.reg)();
+  } else {
+    as_.INSTR(XCHG_rm32_r32_t).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize).setR(gpOutputRegElem.reg)();
+  }
 
   toEnd.linkToHere();
   common_.replaceAndUpdateReference(deltaElement, gpOutputRegElem.elem);

@@ -227,6 +227,14 @@ public:
   void emitLinkSetIndirectCall(uint32_t const sigIndex, uint32_t const of_switch) const;
 
   ///
+  /// @brief Load into `dst` the address of the u32 memory size in wasm pages that memory.size and memory.grow of a
+  /// link-set member use: the LinkSetMemory record's cell, or the instance's own Basedata::FromEnd::linMemWasmSize
+  /// while the record is unbound
+  ///
+  /// @param dst 64-bit register to receive the address
+  void emitMemSizeCellAddress(REG const dst) const;
+
+  ///
   /// @brief Produces machine code for a Wasm table branch instruction, consuming an I32 that indexes onto a vector of
   /// block elements for a return MachineType
   ///

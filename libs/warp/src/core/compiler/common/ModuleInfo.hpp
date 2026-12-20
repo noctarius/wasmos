@@ -291,6 +291,9 @@ public:
                                               ///< the canonical signature map, one u32 per type index, which call_indirect
                                               ///< compares with the shared table entry's signature id; UINT32_MAX otherwise
 
+  uint32_t memCellLinkDataOffset = UINT32_MAX; ///< For a link-set member with a memory: link-data offset of its
+                                               ///< LinkSetMemory record; UINT32_MAX otherwise
+
   /// @brief Whether call_indirect goes through the link set's shared table instead of the module's own table
   inline bool usesLinkSetTable() const VB_NOEXCEPT {
     return hasTable && (tableIsImported || linkSetMember);

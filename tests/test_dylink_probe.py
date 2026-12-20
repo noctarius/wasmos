@@ -32,6 +32,10 @@ PROBE_LINE = b"dylink_probe: 82 82"
 # itself through its own element, and the main module into the library through
 # that element (doc 41, "Table Layout").
 POINTERS_LINE = b"dylink_probe: pointers 7 10 52 54"
+# memory.grow and memory.size through the link set's one size: the library's
+# grow is refused past the main module's maximum of 4 pages, and both modules
+# read 4 (doc 41, "WARP: One Instance per Module").
+MEMORY_LINE = b"dylink_probe: memory -1 4 4"
 # Kernel log (session.syslog_tail), not the console.
 WASM3_REFUSAL = "[wasmos-app] refused, a dynamically linked module needs the WARP runtime: dylink-probe"
 
@@ -77,6 +81,10 @@ class DylinkProbeWarpTest(_DylinkSession):
     def test_function_pointers_cross_the_instances(self):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         self._cmd_expect("dylink_probe", [PROBE_LINE, POINTERS_LINE])
+
+    def test_memory_size_is_the_link_sets(self):
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("dylink_probe", [MEMORY_LINE])
 
     def test_a_link_set_loads_again_after_its_process_exits(self):
         # Each run builds the link set's address space (a member window per

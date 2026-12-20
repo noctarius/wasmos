@@ -515,8 +515,7 @@ static int test_the_queue_moves_while_partly_sent(void) {
     for (int i = 0; i < 60; ++i) {
         char name[16];
         (void)snprintf(name, sizeof(name), "entry%03d", i);
-        (void)wasmos_sys_sysfs_owner_add(
-            &g_owner, 2, (uint64_t)i + 100u, SYSFS_NODE_LEAF, name, 0);
+        (void)wasmos_sys_sysfs_owner_add(&g_owner, 2, (uint64_t)i + 100u, SYSFS_NODE_LEAF, name, 0);
     }
     answer_last(SYSFS_IPC_RESP, 0, 1);
     int u = sent_of(SYSFS_UNREGISTER_REQ, 0);

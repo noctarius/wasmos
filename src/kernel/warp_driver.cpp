@@ -1498,7 +1498,8 @@ int warp_link_set_start(WarpLinkSet* ls, uint64_t user_root, uint64_t stack_phys
 #endif /* WASMOS_WASM_RUNTIME_WARP */
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
-/* wasm_driver_start for a module with libraries (manifest->library_count > 0):
+/* wasm_driver_start for a link set's main module, one that carries dylink.0,
+ * with its manifest->library_count libraries (none for a link set of one):
  * loads the link set, builds the ring-3 address space for all of its
  * instances, and initialises it, leaving the driver started; the main module's
  * instance is the driver's wasm_module. Takes over from wasm_driver_start after
@@ -1567,7 +1568,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
                       uint32_t owner_context_id) {
     if (!driver || !manifest || !manifest->module_bytes || !manifest->module_size ||
         !owner_context_id) {
-        return -1;
+        return WASMOS_INVAL;
     }
 
     driver->manifest = *manifest;
@@ -1606,12 +1607,18 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
     void* warp_ctx = warp_context_for_pid(driver->owner_pid);
     if (!warp_ctx) {
         warp_runtime_leave(prev);
-        return manifest->library_count != 0 ? WASMOS_NOMEM : -1;
+        return WASMOS_NOMEM;
     }
     warp_exception_checkpoint_t* ckpt = warp_exception_get_checkpoint();
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
-    if (manifest->library_count != 0) {
+    /* A module that carries dylink.0 is a link set's main module, with or
+     * without libraries (doc 41, "Loading at Spawn"): its imports bind over
+     * the link set, not to the host calls alone. */
+    dylink_module_t main_module;
+    if (manifest->library_count != 0 ||
+        (dylink_module_parse(manifest->module_bytes, manifest->module_size, &main_module) == 0 &&
+         main_module.has_dylink)) {
         return wasm_driver_start_link_set(driver, manifest, owner_context_id, warp_ctx, prev);
     }
 #endif
@@ -1690,7 +1697,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
             ckpt->active = 0;
             mod = nullptr;
             warp_runtime_leave(prev);
-            return -1;
+            return WASMOS_ERR_APP_START_COMPILE;
         }
         mod = new vb::WasmModule(UINT64_MAX, g_logger, false, warp_ctx, 10U);
         vb::Span<uint8_t const> bc(manifest->module_bytes, manifest->module_size);
@@ -1724,7 +1731,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
             klog_write("[warp-r3] setup failed\n");
             delete mod;
             warp_runtime_leave(prev);
-            return -1;
+            return WASMOS_ERR_APP_START_ADDRESS_SPACE;
         }
         vb::Span<uint8_t const> jit = mod->getCompiledBinary();
         uint8_t* linmem = mod->getLinearMemoryRegion(0, 0);
@@ -1735,7 +1742,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
             warp_r3_teardown(user_root, stack_phys);
             delete mod;
             warp_runtime_leave(prev);
-            return -1;
+            return WASMOS_ERR_APP_START_ADDRESS_SPACE;
         }
         driver->r3_user_root = user_root;
         driver->r3_stack_phys = stack_phys;
@@ -1748,7 +1755,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         klog_write("[warp-driver] endpoint alloc failed\n");
         delete mod;
         warp_runtime_leave(prev);
-        return -1;
+        return WASMOS_FULL;
     }
 
     driver->wasm_module = mod;

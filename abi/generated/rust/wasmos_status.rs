@@ -59,6 +59,7 @@ pub const WASMOS_ERR_DOMAIN_APPREG: u16 = 37;
 pub const WASMOS_ERR_DOMAIN_PROCESS: u16 = 38;
 pub const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 pub const WASMOS_ERR_DOMAIN_DL: u16 = 40;
+pub const WASMOS_ERR_DOMAIN_APP_START: u16 = 41;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -500,6 +501,12 @@ pub const WASMOS_ERR_DL_LAYOUT: i32 = -0x00280006; // the link set's data, shado
 pub const WASMOS_ERR_DL_NOT_LIBRARY: i32 = -0x00280007; // a NEEDED name or a dl_load buffer holds a package that is not a library package
 pub const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
 pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+pub const WASMOS_ERR_APP_START_BAD_NAME: i32 = -0x00290001; // the package's name or entry export does not fit the kernel's instance record
+pub const WASMOS_ERR_APP_START_CAP_GRANT: i32 = -0x00290002; // a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it
+pub const WASMOS_ERR_APP_START_NO_SUBSYSTEM: i32 = -0x00290003; // no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem
+pub const WASMOS_ERR_APP_START_COMPILE: i32 = -0x00290004; // the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module
+pub const WASMOS_ERR_APP_START_ADDRESS_SPACE: i32 = -0x00290005; // the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it
+pub const WASMOS_ERR_APP_START_NATIVE_LOAD: i32 = -0x00290006; // the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -573,6 +580,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_PROCESS => "process",
         WASMOS_ERR_DOMAIN_SYSFS => "sysfs",
         WASMOS_ERR_DOMAIN_DL => "dl",
+        WASMOS_ERR_DOMAIN_APP_START => "app_start",
         _ => "unknown",
     }
 }
@@ -1018,6 +1026,12 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_DL_NOT_LIBRARY => "a NEEDED name or a dl_load buffer holds a package that is not a library package",
         WASMOS_ERR_DL_RUNTIME => "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table",
         WASMOS_ERR_DL_INSTANTIATE => "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module",
+        WASMOS_ERR_APP_START_BAD_NAME => "the package's name or entry export does not fit the kernel's instance record",
+        WASMOS_ERR_APP_START_CAP_GRANT => "a capability the package declares could not be granted to the new process: no grant policy is installed, or the policy refused it",
+        WASMOS_ERR_APP_START_NO_SUBSYSTEM => "no subsystem this kernel runs in-kernel starts the package: its subsystem tag is unknown, names a native runtime for a WASM payload or the reverse, or names a broker-backed subsystem",
+        WASMOS_ERR_APP_START_COMPILE => "the runtime could not compile, load or link the module: invalid code, an import it cannot bind, or no memory; the kernel log names the module",
+        WASMOS_ERR_APP_START_ADDRESS_SPACE => "the module's ring-3 address space could not be built, or its code or linear memory could not be mapped into it",
+        WASMOS_ERR_APP_START_NATIVE_LOAD => "the native image could not be run: its ELF does not validate, the process has no address space, a segment could not be loaded, its entry point lies outside an executable segment, or the switch to its address space failed",
         _ => "unknown error",
     }
 }

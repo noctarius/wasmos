@@ -577,9 +577,6 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         process_clear_resched();
 #endif
 
-        /* TODO: a native module runs its whole entry inside the start hook, so
-         * a native driver that returns a non-zero status after running is
-         * reported as START_FAILED here instead of EXITED with its status. */
         uint32_t lib_count = 0;
         wasmos_app_library_t* libs = pm_link_libs_array(&state->libs, &lib_count);
         int start_rc = (lib_count != 0u && !libs) ? WASMOS_NOMEM
@@ -595,8 +592,8 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         kmem_free(libs);
         if (start_rc != 0) {
             klog_write("[pm] app start failed\n");
-            /* A link set's failure is a packed code (wasmos_app_start), the
-             * exit status its spawner reads; any other is -1. */
+            /* The failure's packed code (wasmos_app_start) is the exit status
+             * its spawner reads. */
             process_set_exit(process, start_rc, PROC_EXIT_REASON_START_FAILED);
             pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)

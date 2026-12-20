@@ -1,0 +1,194 @@
+/* Host unit test for the status wasmos_app_start() returns
+ * (src/kernel/wasmos_app.c): the process manager makes it the exit status of
+ * a process that ends PROC_EXIT_REASON_START_FAILED, so every failure is a
+ * packed code its spawner can name (abi/errors.yaml, app_start), never a bare
+ * -1.
+ *
+ * wasmos_app.c is compiled in for real with the subsystem registry under it;
+ * the runtime start hooks are stubbed (stubs_app_runtime.c), and
+ * stubs_app_wasm_start_rc is what the WASM runtime's start returns. Each case
+ * returns 0 to pass or __LINE__ to fail (test_shuffle.h). */
+
+#include "wasmos_app.h"
+#include "wasmos_status.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "test_shuffle.h"
+
+extern int stubs_app_wasm_start_rc;
+extern int stubs_app_native_start_rc;
+extern int32_t stubs_app_native_entry_status;
+
+#define NATIVE_DRIVER (WASMOS_APP_FLAG_DRIVER | WASMOS_APP_FLAG_NATIVE)
+
+static uint8_t g_blob[512];
+
+static uint32_t put(uint32_t off, const void* bytes, uint32_t len) {
+    memcpy(&g_blob[off], bytes, len);
+    return off + len;
+}
+
+/* An unsigned package "t" with entry "m" for subsystem `tag` (at most
+ * WASMOS_APP_SUBSYSTEM_TAG_LEN bytes), the payload "\0asm", and one capability request named `cap`
+ * when it is not NULL. Returns the blob length. */
+static uint32_t build(uint32_t flags, const char* tag, const char* cap) {
+    wasmos_app_header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    memcpy(hdr.magic, "WASMOSAP", 8);
+    hdr.version = WASMOS_APP_VERSION;
+    hdr.header_size = (uint16_t)sizeof(hdr);
+    hdr.flags = flags;
+    hdr.name_len = 1;
+    hdr.entry_len = 1;
+    hdr.wasm_size = 4;
+    hdr.cap_count = cap ? 1u : 0u;
+    memcpy(hdr.subsystem_tag, tag, strlen(tag));
+
+    uint32_t off = put(0, &hdr, sizeof(hdr));
+    off = put(off, "t", 1);
+    off = put(off, "m", 1);
+    if (cap) {
+        wasmos_cap_request_t req = {(uint32_t)strlen(cap), 0u};
+        off = put(off, &req, sizeof(req));
+        off = put(off, cap, (uint32_t)strlen(cap));
+    }
+    return put(off, "\0asm", 4);
+}
+
+static int start(const wasmos_app_desc_t* desc, uint32_t trust, wasmos_app_instance_t* app) {
+    memset(app, 0, sizeof(*app));
+    return wasmos_app_start(app, desc, 7u, 0u, trust, 0, 0u, 0, 0u);
+}
+
+/* The runtime's own reason reaches the spawner unchanged. */
+static int test_a_runtime_start_failure_reaches_the_spawner(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    if (wasmos_app_parse(g_blob, build(WASMOS_APP_FLAG_APP, "WASM", 0), &desc) != 0) {
+        return __LINE__;
+    }
+    stubs_app_wasm_start_rc = WASMOS_ERR_APP_START_ADDRESS_SPACE;
+    int rc = start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app);
+    stubs_app_wasm_start_rc = WASMOS_ERR_APP_START_COMPILE;
+    if (rc != WASMOS_ERR_APP_START_ADDRESS_SPACE || app.active) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A start the runtime accepts leaves the instance active. */
+static int test_a_started_package_is_active(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    if (wasmos_app_parse(g_blob, build(WASMOS_APP_FLAG_APP, "WASM", 0), &desc) != 0) {
+        return __LINE__;
+    }
+    stubs_app_wasm_start_rc = 0;
+    int rc = start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app);
+    stubs_app_wasm_start_rc = WASMOS_ERR_APP_START_COMPILE;
+    if (rc != 0 || !app.active) {
+        return __LINE__;
+    }
+    wasmos_app_stop(&app);
+    return 0;
+}
+
+/* Start repeats admission's refusal of a package no trusted key verifies. */
+static int test_an_untrusted_package_is_refused_by_name(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    if (wasmos_app_parse(g_blob, build(WASMOS_APP_FLAG_APP, "WASM", 0), &desc) != 0) {
+        return __LINE__;
+    }
+    return start(&desc, WASMOS_APP_TRUST_INVALID, &app) == WASMOS_ERR_PROC_SPAWN_UNTRUSTED
+               ? 0
+               : __LINE__;
+}
+
+/* A subsystem tag no in-kernel subsystem answers to is NO_SUBSYSTEM. */
+static int test_a_package_no_subsystem_starts_is_named(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    if (wasmos_app_parse(g_blob, build(WASMOS_APP_FLAG_APP, "ZZZZ", 0), &desc) != 0) {
+        return __LINE__;
+    }
+    return start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app) == WASMOS_ERR_APP_START_NO_SUBSYSTEM
+               ? 0
+               : __LINE__;
+}
+
+/* With no grant policy installed, a declared capability cannot be granted. */
+static int test_a_capability_that_cannot_be_granted_is_named(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    if (wasmos_app_parse(g_blob, build(WASMOS_APP_FLAG_APP, "WASM", "ipc.basic"), &desc) != 0 ||
+        desc.cap_count != 1u) {
+        return __LINE__;
+    }
+    wasmos_app_set_policy_hooks(0);
+    return start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app) == WASMOS_ERR_APP_START_CAP_GRANT
+               ? 0
+               : __LINE__;
+}
+
+/* A native image that cannot be run fails the start with the loader's code. */
+static int test_a_native_image_that_cannot_run_is_named(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    if (wasmos_app_parse(g_blob, build(NATIVE_DRIVER, "NATIVE", 0), &desc) != 0) {
+        return __LINE__;
+    }
+    stubs_app_native_start_rc = WASMOS_ERR_APP_START_NATIVE_LOAD;
+    return start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app) == WASMOS_ERR_APP_START_NATIVE_LOAD
+               ? 0
+               : __LINE__;
+}
+
+/* A native driver runs its whole entry inside the start: one whose initialize
+ * returned a failure has started, and that failure is its entry's status
+ * (the process's exit status), not a failed start. */
+static int test_a_native_entry_status_is_the_entry_result(void) {
+    wasmos_app_desc_t desc;
+    wasmos_app_instance_t app;
+    if (wasmos_app_parse(g_blob, build(NATIVE_DRIVER, "NATIVE", 0), &desc) != 0) {
+        return __LINE__;
+    }
+    stubs_app_native_start_rc = 0;
+    stubs_app_native_entry_status = WASMOS_ERR_DRIVER_DEVICE_INIT;
+    int rc = start(&desc, WASMOS_APP_TRUST_UNSIGNED, &app);
+    stubs_app_native_start_rc = WASMOS_ERR_APP_START_NATIVE_LOAD;
+    if (rc != 0 || !app.active) {
+        return __LINE__;
+    }
+    int32_t status = 0;
+    rc = wasmos_app_call_entry(&app, &status);
+    wasmos_app_stop(&app);
+    return rc == 0 && status == WASMOS_ERR_DRIVER_DEVICE_INIT ? 0 : __LINE__;
+}
+
+int main(void) {
+    if (wasmos_app_init_subsystems() != 0) {
+        printf("test_wasmos_app_start: subsystem registry did not initialize\n");
+        return 1;
+    }
+    /* Randomized order: a case that leaks state must not be able to make its
+     * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
+    static const wasmos_test_case_t cases[] = {
+        WASMOS_TEST_CASE(test_a_runtime_start_failure_reaches_the_spawner),
+        WASMOS_TEST_CASE(test_a_started_package_is_active),
+        WASMOS_TEST_CASE(test_an_untrusted_package_is_refused_by_name),
+        WASMOS_TEST_CASE(test_a_package_no_subsystem_starts_is_named),
+        WASMOS_TEST_CASE(test_a_capability_that_cannot_be_granted_is_named),
+        WASMOS_TEST_CASE(test_a_native_image_that_cannot_run_is_named),
+        WASMOS_TEST_CASE(test_a_native_entry_status_is_the_entry_result),
+    };
+    const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
+    if (wasmos_test_run_all(cases, groups) != 0) {
+        return 1;
+    }
+    printf("test_wasmos_app_start: %d groups passed\n", groups);
+    return 0;
+}

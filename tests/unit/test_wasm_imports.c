@@ -355,10 +355,10 @@ static int test_admission_refuses_an_imported_memory_under_wasm3(void) {
     return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
 }
 #else
-/* Regression: PR #660 review -- under WARP a dynamically linked module that
- * needs no library was admitted, then started as a single module and failed
- * without a named reason. It is refused at admission. */
-static int test_admission_refuses_a_dylink_module_without_libraries_under_warp(void) {
+/* Under WARP a dynamically linked module that needs no library is a link set
+ * of one module: admission defers its imports to the link-set check, as for
+ * one with libraries (doc 41, "Loading at Spawn"). */
+static int test_admission_defers_a_dylink_module_without_libraries_under_warp(void) {
     mod_begin();
     put(k_dylink_no_needed, sizeof(k_dylink_no_needed));
     uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
@@ -366,7 +366,7 @@ static int test_admission_refuses_a_dylink_module_without_libraries_under_warp(v
     if (wasmos_app_parse(g_wap, len, &desc) != 0) {
         return __LINE__;
     }
-    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_UNSUPPORTED ? 0 : __LINE__;
+    return wasmos_app_check_imports(&desc) == 0 ? 0 : __LINE__;
 }
 #endif
 
@@ -540,7 +540,7 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_under_wasm3),
         WASMOS_TEST_CASE(test_admission_refuses_an_imported_memory_under_wasm3),
 #else
-        WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_without_libraries_under_warp),
+        WASMOS_TEST_CASE(test_admission_defers_a_dylink_module_without_libraries_under_warp),
         WASMOS_TEST_CASE(test_admission_defers_a_main_module_with_libraries_under_warp),
 #endif
         WASMOS_TEST_CASE(test_a_complete_link_set_is_admitted),

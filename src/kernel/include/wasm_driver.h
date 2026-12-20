@@ -104,10 +104,15 @@ void wasm_driver_init(void);
  * by manifest, registering all host-call imports before returning. The manifest
  * is copied into *driver, but the pointers it holds (name, module_bytes,
  * entry_export, entry_argv) are borrowed and must outlive the driver. Returns 0
- * on success, non-zero on failure: for a link set (manifest->library_count != 0)
- * a negative packed code, WASMOS_ERR_DL_* or a transport status.
- * TODO: a single module's failure is a bare -1, so its spawner learns only
- * PROC_EXIT_REASON_START_FAILED, not why. */
+ * on success or a negative packed code, which the process manager makes the
+ * exit status of a START_FAILED process: WASMOS_INVAL for a NULL driver or
+ * manifest, an empty module or a zero owner; WASMOS_NOMEM when the runtime's
+ * per-process state cannot be allocated; WASMOS_ERR_APP_START_COMPILE when the
+ * module does not compile, load or link; WASMOS_ERR_APP_START_ADDRESS_SPACE
+ * when its ring-3 address space cannot be built (WARP); WASMOS_FULL when its
+ * IPC endpoint cannot be created. A module that carries dylink.0 starts as a
+ * link set with manifest->library_count libraries, none included, and fails
+ * with WASMOS_ERR_DL_* or one of the transport statuses above. */
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id);
 

@@ -410,10 +410,18 @@ pub const IpcFuture = extern struct {
     }
 };
 
-/// An IpcFuture pre-armed for the filesystem protocol: its future resolves only
-/// on an FS_IPC_RESP reply and rejects anything else, error replies included.
+/// An IpcFuture pre-armed for the filesystem protocol
+/// (`wasmos_sys_wasm_fs_request_t`): its future resolves only on an
+/// FS_IPC_RESP reply and rejects with the packed code an FS_IPC_ERROR reply
+/// carries, after sending the same message again on WASMOS_ERR_FS_BUSY. The
+/// fields after `ipc` are that message, kept by the C helper for the retry.
 pub const FsRequest = extern struct {
     ipc: IpcFuture = .{},
+    fs_endpoint: i32 = 0,
+    reply_endpoint: i32 = 0,
+    msg_type: i32 = 0,
+    args: [4]i32 = .{ 0, 0, 0, 0 },
+    busy_tries: i32 = 0,
     /// Re-arms the request with the FS reply validator installed.
     pub fn init(self: *FsRequest) void {
         wasmos_sys_wasm_fs_request_init(self);
@@ -580,7 +588,9 @@ pub const AsyncFsOp = struct {
     /// Copy out a settled read payload and return the response status/result.
     ///
     /// Returns the reply's arg0 -- an fd for open, a byte count for read/write,
-    /// a size for stat -- or -1 when the payload could not be copied out. Call
+    /// a size for stat -- or, for a rejected request, the negative packed code
+    /// it rejected with; WASMOS_ERR_FS_BUFFER when the payload could not be
+    /// copied out. Call
     /// it only after the operation's future has settled: the stored reply starts
     /// zeroed, so an early call reports 0 rather than a real status. Releases
     /// the operation's transfer buffer, idempotently.
@@ -712,9 +722,8 @@ pub fn closeAsync(fd: i32) ?*AsyncFsOp {
     return op;
 }
 
-/// Unlink `path`. A refusal by the backend arrives as an FS error message, not
-/// an FS_IPC_RESP, so the operation rejects with -1 and the packed
-/// WASMOS_ERR_FS_* code it carried is not surfaced.
+/// Unlink `path`. A refusal by the backend rejects the operation with the
+/// packed code its FS error reply carries.
 pub fn unlinkAsync(path: []const u8) ?*AsyncFsOp {
     const op = allocOp() orelse return null;
     if (!stagePath(op, path)) return null;

@@ -245,12 +245,20 @@ pub struct IpcFuture {
     _padding: [u8; 3],
 }
 
-/// An `IpcFuture` pre-armed for the filesystem protocol: its future resolves
-/// only on an `FS_IPC_RESP` reply and rejects anything else, error replies
-/// included, so the backend's packed status is not surfaced.
-// TODO(#655): reject with the reply's packed `WASMOS_ERR_FS_*` code.
-#[repr(transparent)]
-pub struct FsRequest(pub IpcFuture);
+/// An `IpcFuture` pre-armed for the filesystem protocol
+/// (`wasmos_sys_wasm_fs_request_t`): its future resolves only on an
+/// `FS_IPC_RESP` reply and rejects with the packed code an `FS_IPC_ERROR` reply
+/// carries, after sending the same message again on `WASMOS_ERR_FS_BUSY`; the
+/// trailing fields are that message, kept by the C helper for the retry.
+#[repr(C)]
+pub struct FsRequest {
+    pub ipc: IpcFuture,
+    fs_endpoint: i32,
+    reply_endpoint: i32,
+    msg_type: i32,
+    args: [i32; 4],
+    busy_tries: i32,
+}
 
 unsafe extern "C" {
     fn wasmos_wasm_runtime_init(runtime: *mut Runtime);
@@ -705,7 +713,7 @@ impl IpcFuture {
 impl FsRequest {
     /// A zeroed request, usable in a `static`; `init` arms it.
     pub const fn new() -> Self {
-        Self(unsafe { core::mem::zeroed() })
+        unsafe { core::mem::zeroed() }
     }
     /// Re-arms the request with the FS reply validator installed.
     pub fn init(&mut self) {
@@ -916,8 +924,10 @@ impl AsyncFsOp {
     /// Idempotent buffer release, matching the C helper.
     ///
     /// The value is the reply's `arg0` -- an fd for open, a byte count for
-    /// read/write, a size for stat -- or -1 when the payload could not be copied
-    /// out. Call it only after the operation's future has settled: the stored
+    /// read/write, a size for stat -- or, for a rejected request, the negative
+    /// packed code it rejected with; `WASMOS_ERR_FS_BUFFER` when the payload
+    /// could not be copied out. Call it only after the operation's future has
+    /// settled: the stored
     /// reply starts zeroed, so an early call reports 0 rather than a real status.
     pub fn result(&mut self) -> i32 {
         let op = self as *mut AsyncFsOp;
@@ -1058,8 +1068,8 @@ fn stage_path(op: *mut AsyncFsOp, path: &str) -> bool {
 // They are only usable from inside run_async_app: outside it the wrapper has no
 // active config and passes null pointers to the C helpers. None of them blocks;
 // the result is taken with AsyncFsOp::result once the operation settles, and a
-// backend refusal arrives as an FS error message that rejects the future with
-// -1, losing the packed WASMOS_ERR_FS_* code.
+// backend refusal rejects the future with the packed code its FS error reply
+// carries, which a `catch` handler receives.
 /// Open `path` with `flags`; returns a promise-chainable operation. `path` is
 /// copied into the operation and must be non-empty and under 256 bytes.
 pub fn open_async(path: &str, flags: i32) -> Option<&'static mut AsyncFsOp> {

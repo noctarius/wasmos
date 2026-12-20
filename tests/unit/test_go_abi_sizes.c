@@ -41,8 +41,8 @@ WASMOS_GO_BLOB_IS(wasmos_future_continuation_t, 15);
 WASMOS_GO_BLOB_IS(wasmos_future_group_t, 14);
 WASMOS_GO_BLOB_IS(wasmos_sys_event_loop_t, 161);
 WASMOS_GO_BLOB_IS(wasmos_sys_wasm_ipc_future_t, 20);
-WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_request_t, 20);
-WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_operation_t, 24);
+WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_request_t, 28);
+WASMOS_GO_BLOB_IS(wasmos_sys_wasm_fs_operation_t, 32);
 
 /* wasm32 is the only ABI these describe; a host build would assert nothing
  * useful because the pointer width differs. */

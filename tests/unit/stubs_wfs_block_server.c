@@ -87,6 +87,12 @@ int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
     return awaited == wfs_stub_live_endpoint ? 0 : WASMOS_NOENT;
 }
 
+/* The FS request future (ipc_future_wasm.c) yields before re-sending a request
+ * fs-manager answered BUSY; nothing here runs concurrently, so it returns. */
+int32_t wasmos_sched_yield(void) {
+    return 0;
+}
+
 wfs_block_t* wfs_stub_block(void) {
     return &g_blk;
 }

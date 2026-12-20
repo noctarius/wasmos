@@ -112,13 +112,15 @@ typedef struct {
 /* Caller-owned bridge between one non-blocking IPC intent and a local future.
  * The reply is copied into the record before settlement, so the pointer the
  * future resolves with stays valid for the record's lifetime. reply_status
- * returns zero to resolve; any other value rejects, and a non-negative one is
- * normalised to -1 because a future rejects only with a negative status.
+ * returns zero to resolve, a negative status to reject with it, or
+ * WASMOS_SYS_IPC_FUTURE_RESENT when it has sent the request again on the same
+ * record: that reply settles nothing and the future waits for the next one.
  * Cancellation only stops local reply tracking; transport work may still
  * complete, and a late reply then falls through to the loop's type handler or
  * default handler like any unsolicited message. */
 typedef int32_t (*wasmos_sys_wasm_ipc_future_reply_status_fn)(void* user,
                                                               const wasmos_ipc_message_t* reply);
+#define WASMOS_SYS_IPC_FUTURE_RESENT 1
 
 /* `active` is set between a successful send and the reply (or a cancel);
  * `reply` holds the last delivered message and is the value the future
@@ -134,11 +136,24 @@ typedef struct {
     uint8_t active;
 } wasmos_sys_wasm_ipc_future_t;
 
+/* How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
+ * BUSY: the limit of the synchronous bindings (LIBC_FS_BUSY_RETRY_LIMIT,
+ * src/libc/src/unistd.c). */
+#define WASMOS_SYS_FS_BUSY_RETRY_LIMIT 256
+
 /* Filesystem-specialized IPC future. The generic IPC bridge remains available
- * for protocols with their own response shape; this record rejects replies
- * that are not FS_IPC_RESP before application state machines observe them. */
+ * for protocols with their own response shape; this record resolves only on an
+ * FS_IPC_RESP and rejects with the packed code an FS_IPC_ERROR reply carries,
+ * as the synchronous bindings report it. A WASMOS_ERR_FS_BUSY answer is not a
+ * verdict on the request: the record sends the same message again, up to
+ * WASMOS_SYS_FS_BUSY_RETRY_LIMIT tries, which is why it keeps the message. */
 typedef struct {
     wasmos_sys_wasm_ipc_future_t ipc;
+    int32_t fs_endpoint;
+    int32_t reply_endpoint;
+    int32_t msg_type;
+    int32_t args[4];
+    int32_t busy_tries;
 } wasmos_sys_wasm_fs_request_t;
 
 /* A typed asynchronous filesystem operation.  It owns the transfer buffer
@@ -446,7 +461,9 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
  * pending on this loop; the loop's own counter is left untouched, so a caller
  * mixing both forms is responsible for keeping the ranges disjoint. Returns 0
  * on success, -1 on a NULL loop/callback, a non-positive or duplicate id, a
- * full intent table, or a failed send. */
+ * full intent table, or a failed send.
+ * TODO(#658): those refusals share one bare -1, so a caller cannot tell them
+ * apart; the issue lists the other bare -1 returns of this header. */
 static inline int32_t wasmos_sys_intent_send_with_request_id(
     wasmos_sys_event_loop_t* loop, int32_t destination_endpoint, int32_t source_endpoint,
     int32_t request_id, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
@@ -675,11 +692,14 @@ void wasmos_sys_wasm_ipc_future_cancel(wasmos_sys_wasm_ipc_future_t* operation, 
 const wasmos_ipc_message_t*
 wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation);
 
-/* ipc_future_init() with the FS reply predicate installed: anything other than
- * an FS_IPC_RESP rejects the future with -1. */
+/* ipc_future_init() with the FS reply predicate installed: an FS_IPC_RESP
+ * resolves; an FS_IPC_ERROR rejects with the packed code its arg0 carries,
+ * after retrying WASMOS_ERR_FS_BUSY; anything else, an error reply carrying no
+ * code included, rejects with WASMOS_ERR_FS_BACKEND_IPC. */
 void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request);
-/* ipc_future_send() for an FS request. Additionally returns NULL when
- * fs_endpoint or reply_endpoint is negative. */
+/* ipc_future_send() for an FS request, recording the message for a BUSY
+ * retry. Returns NULL when fs_endpoint or reply_endpoint is negative; a send
+ * that fails rejects the future with WASMOS_ERR_FS_BACKEND_IPC. */
 wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  wasmos_sys_wasm_fs_request_t* request,
                                                  int32_t fs_endpoint, int32_t reply_endpoint,
@@ -736,8 +756,11 @@ wasmos_future_t* wasmos_sys_wasm_fs_stat_async(wasmos_sys_event_loop_t* loop,
                                                int32_t fs_endpoint, int32_t reply_endpoint,
                                                const char* path, int32_t* out_request_id);
 /* Copies a completed read payload, releases an owned buffer, and returns the
- * reply's arg0 (the FS status/byte count), or -1 for a null operation or a
- * failed copy out of the transfer buffer.  Buffer release is idempotent.
+ * reply's arg0 (the FS status/byte count) for a request that resolved, or the
+ * negative packed code it rejected with (the code of an FS error reply, or
+ * WASMOS_ERR_FS_BACKEND_IPC when the exchange failed). A failed copy out of the
+ * transfer buffer returns WASMOS_ERR_FS_BUFFER and a null operation
+ * WASMOS_ERR_FS_BAD_ARGS.  Buffer release is idempotent.
  * Call only after the future has settled: the record's reply starts zeroed, so
  * an early call reports 0 instead of a real status. */
 int32_t wasmos_sys_wasm_fs_operation_finish(wasmos_sys_wasm_fs_operation_t* operation,

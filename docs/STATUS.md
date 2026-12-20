@@ -1916,8 +1916,14 @@ linked feature documents for rationale and rollout plans.
   its null / false results with the code in `fsLastError()`
   (`tests/unit/test_fs_request.{zig,rs,go}`, `tests/unit/test_as_fs_request.ts`).
   The SDK stages the generated `wasmos_status` file beside the Go and Zig
-  bindings, which import it. The asynchronous FS futures still reject with -1
-  (#655).
+  bindings, which import it. The asynchronous FS futures report the same way
+  (#655): `wasmos_sys_wasm_fs_request_t` keeps the message it sent, its reply
+  predicate rejects with the reply's code and re-sends on BUSY (the callback
+  answers `WASMOS_SYS_IPC_FUTURE_RESENT`), and `fs_operation_finish` reports a
+  rejected request's code instead of its zeroed reply, which read as success
+  after a failed send (`tests/unit/test_wasm_coroutine.c`). The Go blobs grew to
+  `FSRequest [28]uint32` / `FSOperation [32]uint32`. libsys's generic event-loop
+  and intent refusals are still a bare -1 (#658).
 - A directory listing is written into a buffer the client owns and lends
   fs-manager WRITE, one reply per chunk with the cursor of the next
   (`FS_IPC_READDIR_REQ`; backends via `wasmos/fs_listing.h` and Zig

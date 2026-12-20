@@ -34,9 +34,6 @@ int32_t wasmos_ipc_select_one(int32_t endpoint) {
     (void)endpoint;
     return -1;
 }
-int32_t wasmos_sched_yield(void) {
-    return -1;
-}
 int32_t wasmos_sched_ticks(void) {
     return 0;
 }

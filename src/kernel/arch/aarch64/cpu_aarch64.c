@@ -99,7 +99,8 @@ static int aarch64_ras_implemented(void) {
 }
 
 /* RNDR draws attempted per 64-bit word before the fill is refused. RNDR reports
- * a transient failure with PSTATE.Z set (ARM ARM C6.2.xx "RNDR"). */
+ * a transient failure with PSTATE.NZCV = 0b0100, and success with 0b0000 (Arm
+ * ARM, "RNDR, Random Number"). */
 #define RNDR_TRIES 10u
 
 /* Whether the PE implements FEAT_RNG: ID_AA64ISAR0_EL1.RNDR, bits [63:60], is

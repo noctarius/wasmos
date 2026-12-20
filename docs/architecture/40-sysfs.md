@@ -156,9 +156,9 @@ list is one item per line.
   and bounded by the owner deadline. With no provider the READ fails with
   `WASMOS_ERR_HRNG_NOT_READY`; a stream never reads as end of file. sysfs
   finds the provider by subscribing to the class and then enumerating it, and
-  follows its ADD and REMOVE events. WASI `random_get` is not used: it reads the
-  CPU's random-number instruction and fails on a CPU without one, while the
-  `hrng` provider serves every machine with a virtio-rng. `tty` is a stream its owner serves (Writes).
+  follows its ADD and REMOVE events. WASI `random_get` is not used: it reads
+  the CPU's random-number instruction and fails on a CPU without one, while
+  the `hrng` provider serves every machine with a virtio-rng. `tty` is a stream its owner serves (Writes).
 
 ---
 

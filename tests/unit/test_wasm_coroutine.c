@@ -667,6 +667,36 @@ static int test_fs_request_busy_that_never_clears(void) {
     return 0;
 }
 
+/* A predicate that answers WASMOS_SYS_IPC_FUTURE_RESENT without having sent
+ * anything (a boolean "mismatch" result is 1) rejects the future: with no intent
+ * behind it, nothing would ever settle a future left pending. */
+static int32_t answers_one(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    (void)reply;
+    return 1;
+}
+
+static int test_ipc_future_resent_without_a_send_rejects(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_ipc_future_t operation;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    wasmos_sys_wasm_ipc_future_init(&operation, answers_one, NULL);
+    future = wasmos_sys_wasm_ipc_future_send(&loop, &operation, 44, 55, 0x280, 0, 0, 0, 0, NULL);
+    queued_message = (wasmos_ipc_message_t){.type = 0x280, .request_id = sent_message.request_id};
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    if (!future || !wasmos_future_poll(future, &status, &value) || status >= 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* finish() reports how the operation settled: a rejected request's status, not
  * the zeroed reply a send failure leaves behind, which would read as success. */
 static int test_fs_operation_finish_reports_a_rejection(void) {
@@ -1162,6 +1192,7 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_fs_request_retries_busy),
     WASMOS_TEST_CASE(test_fs_request_busy_that_never_clears),
     WASMOS_TEST_CASE(test_fs_operation_finish_reports_a_rejection),
+    WASMOS_TEST_CASE(test_ipc_future_resent_without_a_send_rejects),
     WASMOS_TEST_CASE(test_multiple_waiters),
     WASMOS_TEST_CASE(test_multiple_joiners),
     WASMOS_TEST_CASE(test_scheduler_stress),

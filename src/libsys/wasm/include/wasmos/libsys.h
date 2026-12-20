@@ -114,7 +114,9 @@ typedef struct {
  * future resolves with stays valid for the record's lifetime. reply_status
  * returns zero to resolve, a negative status to reject with it, or
  * WASMOS_SYS_IPC_FUTURE_RESENT when it has sent the request again on the same
- * record: that reply settles nothing and the future waits for the next one.
+ * record (wasmos_sys_wasm_ipc_future_send): that reply settles nothing and the
+ * future waits for the next one. Any other value -- RESENT with no request in
+ * flight included -- rejects.
  * Cancellation only stops local reply tracking; transport work may still
  * complete, and a late reply then falls through to the loop's type handler or
  * default handler like any unsolicited message. */
@@ -463,7 +465,17 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
  * on success, -1 on a NULL loop/callback, a non-positive or duplicate id, a
  * full intent table, or a failed send.
  * TODO(#658): those refusals share one bare -1, so a caller cannot tell them
- * apart; the issue lists the other bare -1 returns of this header. */
+ * apart. The other bare -1 returns of this header have the same defect:
+ * wasmos_sys_wait_parked, wasmos_sys_ipc_recv_matching,
+ * wasmos_sys_event_loop_add_endpoint, wasmos_sys_event_loop_take,
+ * wasmos_sys_event_register, wasmos_sys_svc_watch_set_init,
+ * wasmos_sys_svc_watch_start, wasmos_sys_event_loop_poll,
+ * wasmos_sys_event_loop_drain, wasmos_sys_notify_ready_nowait,
+ * wasmos_sys_spawn_sync, wasmos_sys_spawn_path_sync,
+ * wasmos_sys_svc_lookup_retry, wasmos_sys_ipc_send_retry,
+ * wasmos_sys_ipc_await_reply, wasmos_sys_buffer_read, wasmos_sys_buffer_write,
+ * wasmos_sys_random_issue, wasmos_sys_random_int_async,
+ * wasmos_sys_random_float_async and wasmos_sys_fs_read_path. */
 static inline int32_t wasmos_sys_intent_send_with_request_id(
     wasmos_sys_event_loop_t* loop, int32_t destination_endpoint, int32_t source_endpoint,
     int32_t request_id, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
@@ -699,7 +711,10 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation);
 void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request);
 /* ipc_future_send() for an FS request, recording the message for a BUSY
  * retry. Returns NULL when fs_endpoint or reply_endpoint is negative; a send
- * that fails rejects the future with WASMOS_ERR_FS_BACKEND_IPC. */
+ * that fails rejects the future with WASMOS_ERR_FS_BACKEND_IPC.
+ * *out_request_id names the first send only: a BUSY retry goes out under a new
+ * id, so a caller cancels through the record (wasmos_sys_wasm_ipc_future_cancel
+ * on request->ipc), which follows the live one. */
 wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  wasmos_sys_wasm_fs_request_t* request,
                                                  int32_t fs_endpoint, int32_t reply_endpoint,

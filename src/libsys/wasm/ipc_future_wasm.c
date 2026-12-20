@@ -66,7 +66,10 @@ static void ipc_future_reply(void* user, const wasmos_ipc_message_t* reply) {
     if (operation->reply_status) {
         status = operation->reply_status(operation->user, &operation->reply);
     }
-    if (status == WASMOS_SYS_IPC_FUTURE_RESENT) {
+    /* RESENT keeps the future waiting only when a request is in flight again;
+     * a predicate that answers it without sending rejects below instead, as
+     * nothing would ever settle the future otherwise. */
+    if (status == WASMOS_SYS_IPC_FUTURE_RESENT && operation->active) {
         return;
     }
     if (status == 0) {

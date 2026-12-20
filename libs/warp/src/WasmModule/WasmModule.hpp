@@ -132,7 +132,8 @@ public:
         runtimeMemoryManager_{&runtimeMemoryAllocFncRaw, this},
 #endif
         debugBuild_{debugBuild},
-        stackRecordCount_{stackRecordCount} {
+        stackRecordCount_{stackRecordCount},
+        linkSetMember_{false} {
   }
 
   /// @brief Constructor with default Wasm Linear memory control
@@ -399,6 +400,15 @@ public:
     stackRecordCount_ = count;
   }
 
+  /// @brief Compile the module as a member of a dylink.0 link set (WASMOS docs/architecture/41-dynamic-libraries.md,
+  /// "WARP: One Instance per Module"), whether it imports the link set's memory and table or defines them as a
+  /// fixed-layout main module: it keeps no global in a register, so every instance of the link set calls with one
+  /// register convention, and its call_indirect goes through the link set's shared table (LinkSetTable).
+  /// Call before compile.
+  inline void setLinkSetMember(bool const member) VB_NOEXCEPT {
+    linkSetMember_ = member;
+  }
+
   /// @brief get exported global variable
   /// @param name name of the global variable
   /// @throw vb::RuntimeError If the global variable with the given name does not exist or has a different type
@@ -418,7 +428,7 @@ public:
   }
 
   ///
-  /// @brief The dylink.0 link-set binding of a module that imports its table (WASMOS
+  /// @brief The dylink.0 link-set binding of a link-set member with a table (setLinkSetMember; WASMOS
   /// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"); Runtime documents each call
   ///
   inline uint32_t getTableSize() const VB_NOEXCEPT {
@@ -654,6 +664,7 @@ private:
   bool debugBuild_;                    ///< Debug mode flag
   Span<uint8_t const> rawDebugSymbol_; ///< Raw debug symbol
   uint8_t stackRecordCount_;           ///< Number of Wasm function stack record in backtrace
+  bool linkSetMember_;                 ///< Whether the module is compiled as a dylink.0 link-set member
 };
 } // namespace vb
 

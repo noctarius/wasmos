@@ -61,7 +61,7 @@ void CallBase::prepareStackFrame() {
   of_jobMemoryPtrPtr_ = of_stacktraceRecordAndDebugInfo_ + stacktraceWidth + debugInfoWidth;
   // A module of a dylink.0 link set reserves the instance-switch save area in every call frame
   of_instanceSwitch_ = of_jobMemoryPtrPtr_ + AArch64_Backend::Widths::jobMemoryPtrPtr;
-  uint32_t const of_post{of_instanceSwitch_ + (backend_.moduleInfo_.tableIsImported ? LinkSetTable::switchArea : 0U)};
+  uint32_t const of_post{of_instanceSwitch_ + (backend_.moduleInfo_.usesLinkSetTable() ? LinkSetTable::switchArea : 0U)};
 
   // Reduce stack usage to minimum required and align stack before call
   uint32_t const lastMaximumOffset{backend_.common_.getCurrentMaximumUsedStackFramePosition()};

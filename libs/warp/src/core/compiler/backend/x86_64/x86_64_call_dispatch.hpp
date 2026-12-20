@@ -69,7 +69,7 @@ public:
   }
 
   /// @brief Offset from SP of the instance-switch save area (LinkSetTable::switchArea bytes; only in a module that
-  /// imports its table), where call_indirect keeps the caller's instance state across a call into another instance
+  /// calls through a link set's shared table), where call_indirect keeps the caller's instance state across a call into another instance
   inline uint32_t getInstanceSwitchOffset() const VB_NOEXCEPT {
     return of_instanceSwitch_;
   }

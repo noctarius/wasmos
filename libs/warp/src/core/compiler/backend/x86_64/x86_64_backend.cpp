@@ -797,7 +797,7 @@ void Backend::execIndirectWasmCall(uint32_t const sigIndex, uint32_t const table
   uint32_t const instanceSwitchOffset{indirectCallImpl.getInstanceSwitchOffset()};
   indirectCallImpl.emitFncCallWrapper(
       UnknownIndex, FunctionRef<void()>([this, sigIndex, instanceSwitchOffset]() {
-        if (moduleInfo_.tableIsImported) {
+        if (moduleInfo_.usesLinkSetTable()) {
           emitLinkSetIndirectCall(sigIndex, instanceSwitchOffset);
           return;
         }
@@ -840,7 +840,7 @@ void Backend::execIndirectWasmCall(uint32_t const sigIndex, uint32_t const table
   indirectCallImpl.iterateResults();
 }
 
-// call_indirect of a module importing its table: the dylink.0 link set's shared table (LinkSetTable), whose entry names
+// call_indirect of a dylink.0 link-set member (ModuleInfo::usesLinkSetTable): the link set's shared table (LinkSetTable), whose entry names
 // the target instance; a call into another instance switches linMem and memSize to it and back (WASMOS
 // docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"). Link data is addressed from linMem, so
 // linMem alone selects the instance; such a module keeps no global in a register (Frontend::parseGlobalSection). The

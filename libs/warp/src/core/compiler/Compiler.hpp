@@ -198,6 +198,15 @@ public:
   ///
   /// @param count Maximum number of stacktrace records (maximum allowed value is 50)
   /// @throws std::runtime_error If maximum value (50) is exceeded
+  /// @brief Compile the module as a member of a dylink.0 link set (WasmModule::setLinkSetMember)
+  inline void setLinkSetMember(bool const member) VB_NOEXCEPT {
+    linkSetMember_ = member;
+  }
+  /// @brief Whether the module is compiled as a member of a dylink.0 link set
+  inline bool isLinkSetMember() const VB_NOEXCEPT {
+    return linkSetMember_;
+  }
+
   inline void setStacktraceRecordCount(uint8_t const count) {
     if (count > 50U) {
       throw RuntimeError(ErrorCode::Maximum_stack_trace_record_count_is_50);
@@ -267,6 +276,8 @@ private:
 
   bool allowUnknownImports_; ///< Whether unknown imports are allowed. If this is true, unknown imports lead to a trap
                              ///< when called
+
+  bool linkSetMember_; ///< Whether the module is compiled as a member of a dylink.0 link set
 
   Common common_; ///< Instance of common utility library
 #if ENABLE_EXTENSIONS

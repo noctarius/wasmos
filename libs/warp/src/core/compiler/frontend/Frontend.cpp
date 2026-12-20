@@ -641,11 +641,6 @@ void Frontend::parseImportSection() {
         }
         moduleInfo_.tableInitialSize = size;
       }
-      // The canonical signature map: the embedder writes the link set's id of every type index here, and call_indirect
-      // checks a shared-table entry against the caller's id (Backend::execIndirectWasmCall). The type section precedes
-      // the import section, so numTypes is final; 8-byte rounding keeps later link-data slots aligned.
-      moduleInfo_.sigMapLinkDataOffset = moduleInfo_.linkDataLength;
-      moduleInfo_.linkDataLength += roundUpToPow2(moduleInfo_.numTypes * 4U, 3U);
       break;
     }
     case WasmImportExportType::MEM: {
@@ -988,10 +983,11 @@ void Frontend::parseGlobalSection() {
     }
     globalDef.isMutable = isMutable != 0U; // Convert to bool
 
-    // A module of a dylink.0 link set (imported memory) keeps every global in link data: a call_indirect into another
-    // instance switches only the linear-memory base, so no register may hold one instance's global across it.
+    // A module of a dylink.0 link set keeps every global in link data: a call into another instance switches only
+    // the instance base registers, and a global in a register would move the parameter registers of this module's
+    // internal calling convention away from the other instances'.
     if (((!compiler_.getDebugMode()) && (i == 0U)) && (globalDef.isMutable && (globalDef.type == MachineType::I32)) &&
-        (!moduleInfo_.memoryIsImported)) {
+        (!moduleInfo_.linkSetMember) && (!moduleInfo_.memoryIsImported)) {
       globalDef.reg = compiler_.backend_.allocateRegForGlobal(globalDef.type);
       assert((globalDef.reg != TReg::NONE) && "failed to allocate reg for global");
     } else {
@@ -3318,6 +3314,14 @@ void Frontend::postSectionAction(SectionType const sectionType) {
     if (moduleInfo_.tableIsImported) {
       reserveTableElements();
     }
+    // The canonical signature map of a table called through the link set's shared table: the embedder writes the
+    // link set's id of every type index here, and call_indirect checks a shared-table entry against the caller's id
+    // (Backend::emitLinkSetIndirectCall). The type section precedes this point, so numTypes is final; 8-byte rounding
+    // keeps later link-data slots aligned.
+    if (moduleInfo_.usesLinkSetTable()) {
+      moduleInfo_.sigMapLinkDataOffset = moduleInfo_.linkDataLength;
+      moduleInfo_.linkDataLength += roundUpToPow2(moduleInfo_.numTypes * 4U, 3U);
+    }
     break;
   }
   case SectionType::CODE: {
@@ -3350,6 +3354,7 @@ void Frontend::startCompilation(bool const forceHighRegisterPressureForTesting) 
   moduleInfo_.forceHighRegisterPressureForTesting = forceHighRegisterPressureForTesting;
   moduleInfo_.stacktraceRecordCount = compiler_.getStacktraceRecordCount();
   moduleInfo_.debugMode = compiler_.getDebugMode();
+  moduleInfo_.linkSetMember = compiler_.isLinkSetMember();
 
   moduleInfo_.importSymbols = symbolList_.data();
   moduleInfo_.importSymbolsCount = static_cast<uint32_t>(symbolList_.size());

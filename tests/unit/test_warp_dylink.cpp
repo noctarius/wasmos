@@ -510,6 +510,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set, SharedTable& t
     g_windows.reserve(3);
     for (uint32_t i = 0; i < 3u; ++i) {
         set[i].wasm.reset(new vb::WasmModule(logger));
+        set[i].wasm->setLinkSetMember(true);
     }
     /* Compile and instantiate each module over its window; its start function
      * (data and bss) runs at instantiation, before any other module's code. */
@@ -585,6 +586,7 @@ int test_a_library_runs_at_its_memory_base(void) {
     dylink_layout_out_t layout = {2048u, 2u, 2u}; /* slot 1: b_div */
     vb::ILogger logger;
     m.wasm.reset(new vb::WasmModule(logger));
+    m.wasm->setLinkSetMember(true);
     if (bind_imports(set, members, 0u, layout, 1u) != 0) {
         return __LINE__;
     }

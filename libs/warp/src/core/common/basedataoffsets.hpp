@@ -230,8 +230,8 @@ constexpr uint32_t length(uint32_t const linkDataLength, uint32_t const stacktra
 ///
 /// @brief The funcref table shared by the instances of a dylink.0 link set (WASMOS
 /// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"). The embedder owns it and stores its
-/// address (entry 0) in every instance's Basedata::FromEnd::tableAddressOffset; a module importing its table reads it
-/// in call_indirect. An entry whose code is 0 is empty and traps as not linked.
+/// address (entry 0) in every instance's Basedata::FromEnd::tableAddressOffset; a link-set member with a table
+/// (ModuleInfo::usesLinkSetTable) reads it in call_indirect. An entry whose code is 0 is empty and traps as not linked.
 ///
 namespace LinkSetTable {
 constexpr int32_t entryCount{-8};   ///< u32 number of entries, 8 bytes before entry 0

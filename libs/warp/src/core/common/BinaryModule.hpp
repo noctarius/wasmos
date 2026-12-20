@@ -91,7 +91,8 @@ public:
 
   ///@see tableStart_
   ///@return Non nullptr
-  /// @brief Link-data offset of the canonical signature map of a module importing its table, UINT32_MAX for any other
+  /// @brief Link-data offset of the canonical signature map of a module calling through a link set's table,
+  /// UINT32_MAX for any other
   inline uint32_t getSigMapLinkDataOffset() const VB_NOEXCEPT {
     return sigMapLinkDataOffset_;
   }

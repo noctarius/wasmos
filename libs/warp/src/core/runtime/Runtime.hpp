@@ -497,8 +497,8 @@ public:
   RawModuleFunction getRawExportedFunctionByName(Span<char const> const &name, Span<char const> const &signature = Span<char const>()) const;
 
   ///
-  /// @brief Number of entries of the module's table (for an imported table: the link set's size the module was compiled
-  /// with), 0 without a table
+  /// @brief Number of entries of the module's own compiled table (for an imported table: the link set's size the module
+  /// was compiled with), 0 without a table
   inline uint32_t getTableSize() const VB_NOEXCEPT {
     return binaryModule_.getTableSize();
   }
@@ -523,7 +523,8 @@ public:
   /// table at (entry 0; the u32 entry count precedes it by 8 bytes), and `canonicalSigIds` holds the link set's id of
   /// every type index of the module, which call_indirect compares with an entry's id
   ///
-  /// @throws vb::RuntimeError If the module does not import its table or the id count is not its type count
+  /// @throws vb::RuntimeError If the module does not call through a link set's table (WasmModule::setLinkSetMember)
+  /// or the id count is not its type count
   void bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds);
 
   ///

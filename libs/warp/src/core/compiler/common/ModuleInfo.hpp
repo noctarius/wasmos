@@ -284,9 +284,17 @@ public:
   bool tableIsExported = false;              ///< Whether the table of this WebAssembly module is exported
   bool tableIsImported = false;              ///< Whether the table is imported (a dylink.0 link set's shared table); its
                                              ///< elements are reserved at the table section's position
-  uint32_t sigMapLinkDataOffset = UINT32_MAX; ///< For an imported table: link-data offset of the canonical signature map,
-                                              ///< one u32 per type index, which call_indirect compares with the shared
-                                              ///< table entry's signature id; UINT32_MAX otherwise
+  bool linkSetMember = false; ///< Whether the module is compiled as a member of a dylink.0 link set (Compiler::isLinkSetMember):
+                              ///< no global in a register; a table, imported or its own, is called through the link set's
+                              ///< shared table (LinkSetTable)
+  uint32_t sigMapLinkDataOffset = UINT32_MAX; ///< For a table called through the link set's shared table: link-data offset of
+                                              ///< the canonical signature map, one u32 per type index, which call_indirect
+                                              ///< compares with the shared table entry's signature id; UINT32_MAX otherwise
+
+  /// @brief Whether call_indirect goes through the link set's shared table instead of the module's own table
+  inline bool usesLinkSetTable() const VB_NOEXCEPT {
+    return hasTable && (tableIsImported || linkSetMember);
+  }
   uint32_t tableInitialSize = 0U;            ///< Initial size of the table of this WebAssembly module
   uint32_t tableMaximumSize = 0U;            ///< Maximum size of the table of this WebAssembly module
   OffsetHandler<TableElement> tableElements; ///< Array of the function indices (as uint32_t) of the elements in the table

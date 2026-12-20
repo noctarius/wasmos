@@ -726,17 +726,16 @@ OPEN refuses it with `WASMOS_ERR_FS_IS_SYMLINK`. UNLINK, RMDIR, MKDIR, RENAME an
 SYMLINK act on a final link itself and carry no flag: `unlink` removes the link,
 `rename` moves it, MKDIR or SYMLINK over one is EXISTS. RENAME refuses two
 mounts (TRANSLATE) by the mounts its paths RESOLVE onto, as Linux's `EXDEV`
-does: paths routing to one mount as written are sent at once, and a redirect
-that leads one onto another mount is refused on the resend; paths routing to
-two mounts as written are resolved first -- each STATed under
-`FS_PATH_NOFOLLOW`, following every component but the last -- and compared
-then.
+does: both are resolved first -- each STATed under `FS_PATH_NOFOLLOW`,
+following every component but the last; a missing source is NOT_FOUND -- and
+the RENAME is sent once both are; a link made in between is followed on the
+resend, and refused there if it leads onto another mount.
 
 **Resolution.** A path `fs_manager` must act on itself is resolved one way: a
 STAT sent as a path request (`pending_resolve`), whose redirects are followed
 like any request's. Once it is answered the record's path is PHYSICAL -- as far
 as it exists, when the answer is NOT_FOUND. CHDIR, READLINK, MOUNT, UNMOUNT and
-a RENAME across mounts resolve this way.
+RENAME resolve this way.
 
 **Mounts.** MOUNT resolves its path, following every link, and places the mount
 on the physical directory, so a lookup through the link -- which always follows

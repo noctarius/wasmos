@@ -235,9 +235,18 @@ class SymlinkTest(unittest.TestCase):
         self.assertIn(b": ok", line, "a source through a link onto the same mount")
         listing = self._ls("/tmp/ren632/m")
         self.assertIn(b"c", listing.split(), f"the file arrived\n{listing!r}")
+        # Both paths route to the root as written and resolve onto the mount.
+        self._ok("ln -s /tmp/ren632/m /tmp/ren632/l2")
         line = self._probe(
-            "rename /tmp/ren632/m/c /tmp/ren632/c",
-            b"[test] open_probe rename /tmp/ren632/m/c /tmp/ren632/c:",
+            "rename /tmp/ren632/l2/c /tmp/ren632/l/e",
+            b"[test] open_probe rename /tmp/ren632/l2/c /tmp/ren632/l/e:",
+        )
+        self.assertIn(b": ok", line, "two links in one mount, onto another")
+        listing = self._ls("/tmp/ren632/m/d")
+        self.assertIn(b"e", listing.split(), f"the file arrived\n{listing!r}")
+        line = self._probe(
+            "rename /tmp/ren632/m/d/e /tmp/ren632/e",
+            b"[test] open_probe rename /tmp/ren632/m/d/e /tmp/ren632/e:",
         )
         self.assertIn(b": failed", line, "two mounts stay two mounts")
 

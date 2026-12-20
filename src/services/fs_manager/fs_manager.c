@@ -530,7 +530,8 @@ static int32_t route_mount_consumed(const char* path, int32_t tail_len) {
  * mount registered at `path` itself is what the directory is made for, not
  * where it is made. The tail is the parent's mount-relative path with the last
  * component appended. Returns 1 with *out_backend set, 0 when nothing serves
- * the parent. */
+ * the parent, for "/" or a path ending in '/', and for a result that does not
+ * fit `out_cap`. */
 static int32_t route_in_parent(const char* path, char* out_path, int32_t out_cap,
                                int32_t* out_path_len, int32_t* out_backend) {
     static char parent[FSMGR_PATH_MAX];
@@ -584,10 +585,11 @@ static int32_t route_in_parent(const char* path, char* out_path, int32_t out_cap
  * WASMOS_ERR_FS_TRANSLATE: moving data between filesystems is a copy no backend
  * can express, and this layer does not fake one.
  *
- * The routes compared are those of the paths as they stand. A RENAME whose
- * paths route to different mounts as written has both resolved first
- * (FSMGR_STEP_RENAME_SOURCE, _DEST), so by its first send here each is
- * physical up to its final component.
+ * The routes compared are those of the paths as they stand. A RENAME has both
+ * resolved first (FSMGR_STEP_RENAME_SOURCE, _DEST), so by its first send here
+ * each is physical up to its final component, or up to the first component
+ * that does not exist; a link made meanwhile is still followed on the resend,
+ * and refused there if it leads onto another mount.
  *
  * A mount point's MKDIR (FSMGR_STEP_MKDIR) is routed through its parent
  * (route_in_parent).
@@ -673,7 +675,7 @@ static int32_t pending_send_path(fsmgr_pending_t* entry) {
  * components before it are followed. Once answered, `path` is the physical
  * path -- up to the first component that does not exist, when one does not.
  * The answer completes `step`. This is the one way fs-manager resolves a path
- * before acting on it: CHDIR, MOUNT, UNMOUNT and a RENAME across mounts.
+ * before acting on it: CHDIR, READLINK, MOUNT, UNMOUNT and RENAME.
  * Returns 0, or a negative packed code; the caller ends the record on one. */
 static int32_t pending_resolve(fsmgr_pending_t* entry, fsmgr_step_t step, int32_t nofollow) {
     entry->step = (uint8_t)step;
@@ -682,17 +684,6 @@ static int32_t pending_resolve(fsmgr_pending_t* entry, fsmgr_step_t step, int32_
     entry->hops = 0;
     (void)fsmgr_pending_renew(&g_pending, entry);
     return pending_send_path(entry);
-}
-
-/* The backend absolute `path` routes to as written, or -1 when none serves it. */
-static int32_t route_backend_of(const char* path) {
-    static char tail[FSMGR_PATH_MAX];
-    int32_t tail_len = 0;
-    int32_t backend = -1;
-    if (!route_absolute_path(path, tail, (int32_t)sizeof(tail), &tail_len, &backend)) {
-        return -1;
-    }
-    return backend;
 }
 
 /* Read `len` bytes of a client's path out of its buffer at `offset` and join it
@@ -791,10 +782,10 @@ static void handle_path_req(fs_client_state_t* state, int32_t source, int32_t re
     if (second) {
         str_copy(entry->path2, sizeof(entry->path2), g_req_path2);
     }
-    /* Two mounts as written may be one once links are followed: both paths
-     * are resolved before the mounts are compared (fsmgr_resolve_done). */
-    if (type == FS_IPC_RENAME_REQ &&
-        route_backend_of(entry->path) != route_backend_of(entry->path2)) {
+    /* A RENAME's mounts are those its paths RESOLVE onto, which the paths as
+     * written do not tell: both are resolved before the mounts are compared
+     * (fsmgr_resolve_done). */
+    if (type == FS_IPC_RENAME_REQ) {
         rc = pending_resolve(entry, FSMGR_STEP_RENAME_SOURCE, 1);
     } else {
         rc = pending_send_path(entry);
@@ -2678,6 +2669,15 @@ static void fsmgr_pending_fail(fsmgr_pending_t* entry, wasmos_error_code_t code)
     case FSMGR_STEP_UNMOUNT:
         fsmgr_unmount_done(entry, FS_IPC_ERROR);
         return;
+    case FSMGR_STEP_MOUNT_RESOLVE:
+        /* A link that leads where nothing is mounted: placed there, as a path
+         * nothing serves is on the first send (handle_mount_req). */
+        if (code == WASMOS_ERR_FS_NOT_FOUND) {
+            fsmgr_mount_resolved(entry, 0, 0);
+            return;
+        }
+        pending_abort(entry, code);
+        return;
     default:
         pending_abort(entry, code);
         return;
@@ -2863,12 +2863,26 @@ static void fsmgr_resolve_done(fsmgr_pending_t* entry, int32_t type, int32_t r0,
         fsmgr_unmount_resolved(entry);
         return;
     case FSMGR_STEP_RENAME_SOURCE:
+        /* Only the destination may be missing: a source that is not there
+         * leaves nothing to rename. */
+        if (!found) {
+            pending_abort(entry, WASMOS_ERR_FS_NOT_FOUND);
+            return;
+        }
+        if (entry->client < 0) {
+            pending_end(entry); /* nobody is left to rename for */
+            return;
+        }
         pending_swap_paths(entry);
         rc = pending_resolve(entry, FSMGR_STEP_RENAME_DEST, 1);
         break;
     case FSMGR_STEP_RENAME_DEST:
         /* Both resolved: the RENAME itself, whose routes compare the
          * physical paths (pending_send_path). */
+        if (entry->client < 0) {
+            pending_end(entry);
+            return;
+        }
         pending_swap_paths(entry);
         entry->step = FSMGR_STEP_FORWARD;
         entry->req_type = FS_IPC_RENAME_REQ;

@@ -165,16 +165,21 @@ __heap_base            heap (owned by the allocator)
 The loader provides the main module's `__heap_base` and `__heap_end` after the
 last load-time library, so libc's allocator never hands out library memory.
 
-**Fixed-layout main module** (every other language, see below): the main
-module's data, stack and `__heap_base` are fixed at link time. The SDK links
-such a main module with a **library region**: a zero-initialised, page-aligned
-reserve inside its static data, of a size named in its manifest. The loader
-places load-time libraries and their shadow stacks inside that region and
-refuses the link set with a layout error when they do not fit.
+**Fixed-layout main module** (every other language, and C or C++ without
+`-pie`, see below): the main module's data, stack and `__heap_base` are fixed
+at link time. The SDK links such a main module with a **library region**: its
+data starts `[link] library_region` bytes (from its manifest) above `wasm-ld`'s
+default global base of 1024, and the module exports `__global_base`. The
+region is the range from 1024 to `__global_base`; no data segment covers it.
+The loader places load-time libraries and their shadow stacks inside that
+region and refuses the link set with a layout error when they do not fit.
 
 **Libraries loaded with `dlopen`** take their data and their shadow stack from
-`malloc`, so the allocator remains the sole owner of the memory above
+`calloc`, so the allocator remains the sole owner of the memory above
 `__heap_base`.
+
+Every module's data range is zero when the module is handed it: a library
+whose only data is bss has no start function to clear it.
 
 ### Table Layout
 
@@ -198,9 +203,10 @@ unresolved weak symbol binds to 0.
 
 ### Initialisation
 
-Each module is initialised in three steps: its start function
-(`__wasm_init_memory`, which clears its bss), then `__wasm_apply_data_relocs`,
-then `__wasm_call_ctors`. Modules are initialised dependencies first, in
+Each module is initialised in three steps: its start function, when it has
+one (`__wasm_init_memory`, which copies its data segments and clears its bss),
+then `__wasm_apply_data_relocs`, then `__wasm_call_ctors`; a library exports
+both functions when it has relocations or constructors to run. Modules are initialised dependencies first, in
 reverse topological order over NEEDED, and the main module last. NEEDED may
 contain cycles, as ELF allows; the modules of a cycle are initialised in load
 order. There are no destructors at exit (the SDK builds with
@@ -214,6 +220,13 @@ it. A consumer that is not C or C++ has a **fixed-layout main module**:
 - it is linked without `-pie`, with the library's functions left as `env`
   imports (`--unresolved-symbols=import-dynamic`) or declared as imports in the
   language's own syntax;
+- it reaches a library's data only through the library's functions: code that
+  is not position-independent addresses data at link-time addresses, which no
+  library has;
+- it names its libraries in its manifest, as `[libraries] needed =
+  ["libfoo.wlp"]`, because `wasm-ld` refuses a library as an input to a link
+  without `-pie`; the SDK driver writes that list into the module's `dylink.0`
+  NEEDED subsection, so the loader reads one NEEDED list for every module;
 - it reserves a library region (Memory Layout);
 - it exports `malloc`, `free`, `calloc` and `realloc` as the link set's
   allocator: the SDK driver links libc's allocator into a Zig or Rust main
@@ -315,21 +328,30 @@ not a library package, and unsupported runtime.
   fall back to JIT until repacked.
 - libc `dlopen`, `dlsym`, `dlerror`, `dlclose` (`dlclose` only drops the
   handle).
-- SDK: `wasmos-clang -shared` for a library (`-fPIC`, `wasm-ld -shared`,
-  exports kept, no initial or maximum memory, no `crt1.o`); `-pie` for a C or
-  C++ main module that uses libraries; `-l<name>` against the staged
-  libraries; the library-region and allocator-export defaults for the other
-  languages' SDK drivers.
+- SDK: `wasmos-clang -shared` for a library (`-fPIC`, default visibility,
+  `wasm-ld -shared --experimental-pic --unresolved-symbols=import-dynamic`,
+  `__wasm_call_ctors` exported, exports kept, no initial or maximum memory, no
+  `crt1.o`, no libc); `[link] library_region` and `[libraries] needed` for a
+  fixed-layout main module; `-pie` for a C or C++ main module that uses
+  libraries, which needs a position-independent `crt1.o`, `libc.a` and
+  `libsys.a` in the sysroot; the library-region and allocator-export defaults
+  for the other languages' SDK drivers.
+- Build: `guest(..., shared=True)` in `scripts/buildgen/wasmos_rules.py`
+  builds `<name>.wlp`; the module file a consumer links against is named
+  `<name>.wlp` as well, so `wasm-ld` writes that name into the consumer's
+  NEEDED list.
+
+### Toolchain
+
+LLVM 20 (CI) and LLVM 22 emit identical libraries. A `-pie` main module
+imports `GOT.mem.__heap_base` and `GOT.mem.__heap_end`, so the loader supplies
+both. A library with no initialised data has no start function.
 
 ### Open Questions
 
-- What LLVM 20 (CI) and the local LLVM emit for `-shared` and `-pie` modules:
-  target features, how `__heap_base`/`__heap_end` reach a position-independent
-  main module, table export and growth flags.
-- Whether `wasm-ld` links a fixed-layout main module against a library's data
-  symbols, or only its functions; which import form each non-C language
-  produces; whether TinyGo's and AssemblyScript's allocators can serve a
-  library's `malloc` without a second heap.
+- Which import form each non-C language produces; whether TinyGo's and
+  AssemblyScript's allocators can serve a library's `malloc` without a second
+  heap.
 - Whether WARP's existing native-callable wrappers can serve as the
   instance-switching thunk, which decides the size of the backend changes.
 - How the linear-memory slot pool (48 slots of 2 GiB system-wide) serves one

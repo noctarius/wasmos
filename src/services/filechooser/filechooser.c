@@ -433,8 +433,14 @@ static void fc_fs_start(fc_fs_step_t step, const char* path) {
         g_stream_failed = 0;
     }
     const int32_t rc = fc_fs_issue();
-    if (rc != 0)
+    if (rc != 0) {
+        /* A filesystem that takes no request now takes none for the links
+         * after this one either: they show as files, and the listing shows
+         * without a further request (no recursion per link). */
+        if (step == FS_NAV_LINK)
+            g_link_index = g_entry_count;
         fc_fs_advance(rc, 0, 0);
+    }
 }
 
 /* --- The dialog ------------------------------------------------------------------ */
@@ -858,7 +864,9 @@ static void fc_on_select(ui_context_t* ctx, int32_t id, int32_t index, void* use
     (void)ctx;
     (void)id;
     (void)user;
-    const fc_entry_t* e = fc_row_entry(index);
+    /* While an fs request is in flight the entries may already be the next
+     * directory's, which the rows do not show yet. */
+    const fc_entry_t* e = g_step == FS_IDLE ? fc_row_entry(index) : NULL;
     if (e && !e->is_dir) {
         ui_component_set_text(&g_ctx, g_name_id, e->name);
         ui_mark_dirty(&g_ctx);

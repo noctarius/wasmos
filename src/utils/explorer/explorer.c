@@ -1201,7 +1201,8 @@ static void explorer_fs_start(explorer_step_t step, const char* path) {
             return;
         }
         if (step == STEP_NAV_LINK) {
-            /* This link and the ones after it show as files. */
+            /* The filesystem takes no request from this process now: this
+             * link and the ones after it show as files. */
             explorer_nav_links_next(g_nav_entries.count);
             return;
         }

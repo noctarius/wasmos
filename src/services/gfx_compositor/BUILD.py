@@ -1,4 +1,4 @@
-"""gfx_compositor: native ring-3 Zig service (static ELF for the target architecture)."""
+"""gfx_compositor: native Zig service, run in ring 0 by the kernel's native driver loader (static ELF for the target architecture)."""
 
 from toolchains import arch
 from wasmos_rules import install, native, native_libsys_modules, translate_c, zig_object

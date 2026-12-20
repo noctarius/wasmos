@@ -17,6 +17,11 @@ pub const Rect = struct { x: i32, y: i32, w: i32, h: i32 };
 /// larger than the surface drawn into it -- a resize grows the window before
 /// the client presents a surface of the new size -- and the part of the
 /// window the surface does not reach keeps what is under it.
+///
+/// Only the backbuffer's own pixels are written: rows 0 up to
+/// `dst.len / dst_stride`, columns 0 up to `dst_stride`. A window, and the clip
+/// it is drawn with, can reach past any edge of the screen; the compositor runs
+/// in ring 0, so a store past the backbuffer is a kernel data abort.
 pub fn drawSurface(
     src: []const u32,
     buf_w: usize,
@@ -28,11 +33,13 @@ pub fn drawSurface(
     swap_rb: bool,
     passthrough_zero: bool,
 ) void {
-    if (cr.w <= 0 or cr.h <= 0) return;
-    const x0 = @max(clip.x, cr.x);
-    const y0 = @max(clip.y, cr.y);
-    const x1 = @min(clip.x + clip.w, cr.x + cr.w);
-    const y1 = @min(clip.y + clip.h, cr.y + cr.h);
+    if (cr.w <= 0 or cr.h <= 0 or dst_stride == 0) return;
+    const dst_w: i64 = @intCast(dst_stride);
+    const dst_h: i64 = @intCast(dst.len / dst_stride);
+    const x0: i64 = @max(@max(clip.x, cr.x), 0);
+    const y0: i64 = @max(@max(clip.y, cr.y), 0);
+    const x1: i64 = @min(@min(@as(i64, clip.x) + clip.w, @as(i64, cr.x) + cr.w), dst_w);
+    const y1: i64 = @min(@min(@as(i64, clip.y) + clip.h, @as(i64, cr.y) + cr.h), dst_h);
     if (x0 >= x1 or y0 >= y1) return;
 
     const sx0: usize = @intCast(x0 - cr.x);

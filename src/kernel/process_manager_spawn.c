@@ -3383,7 +3383,7 @@ static void pm_path_job_complete(uint32_t pm_context_id, pm_path_job_t* job) {
 /* The library search directories before the requester's own (doc 41, "Naming
  * and Search"): the system's first, so an installed library cannot replace a
  * system library of the same soname. */
-static const char* const k_pm_lib_dirs[] = {"/system/lib", "/user/lib"};
+static const char* const k_pm_lib_dirs[] = {"/boot/system/lib", "/user/lib"};
 #define PM_LIB_SEARCH_STEPS 3u
 
 /* The directory part of `path` (path_len bytes) into *dir: the bytes before its

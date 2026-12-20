@@ -11,6 +11,15 @@
  *   WARP_R3_MEMHELPER_TRAMPOLINE = RET page + 0x10, R-X, 1 stub
  *   WARP_R3_ENTRY_TRAMPOLINE = RET page + 0x20, R-X, 1 stub
  *   WARP_R3_STACK_BASE     = 0x00A080002000  user stack,    RW-, 256 KiB
+ *   WARP_R3_STUBS_BASE     = 0x00B000000000  cross-instance call stubs, R-X
+ *   WARP_R3_MEMBER_BASE    = 0x00C000000000  link-set library k (1..32): JIT
+ *                            at MEMBER_BASE + (k-1) * MEMBER_STRIDE, linear
+ *                            memory at that + MEMBER_LINMEM_OFFSET
+ *
+ * The main module of a dylink.0 link set (docs/architecture/41-dynamic-
+ * libraries.md, "WARP: One Instance per Module") uses the JIT and linear-memory
+ * bases a single module uses; each library instance has a member window of its
+ * own, and its linear-memory window maps the same frames as the main module's.
  *
  * Physical zone separation (prevents commitVirtualMemory from zeroing JIT):
  *   linmem: pfa_alloc_pages_between(WASMOS_BUFFER_PHYS_LIMIT = 64 MiB, window)
@@ -40,6 +49,23 @@
 #define WARP_R3_STACK_PAGES (WARP_R3_STACK_SIZE / 4096ULL)
 #define WARP_R3_STACK_TOP (WARP_R3_STACK_BASE + WARP_R3_STACK_SIZE)
 
+/* Cross-instance call stubs of a link set (arch_warp_r3_write_call_stub), one
+ * WARP_R3_CALL_STUB_BYTES apart, in pages mapped R-X. */
+#define WARP_R3_STUBS_BASE (USER_VA_MIN + 0x3000000000ULL)
+#define WARP_R3_STUBS_LIMIT (USER_VA_MIN + 0x4000000000ULL)
+
+/* Member windows of link-set library instances: 8 GiB each, the JIT code at the
+ * window's base (up to 4 GiB) and the linear-memory window, basedata below it,
+ * from MEMBER_LINMEM_OFFSET (up to 4 GiB, which a 2 GiB linear-memory slot and
+ * its basedata fit). They fill the rest of the user slot. */
+#define WARP_R3_MEMBER_BASE (USER_VA_MIN + 0x4000000000ULL)
+#define WARP_R3_MEMBER_STRIDE 0x200000000ULL
+#define WARP_R3_MEMBER_LINMEM_OFFSET 0x100000000ULL
+#define WARP_R3_MEMBER_MAX 32u
+#define WARP_R3_MEMBER_JIT_BASE(k)                                                                 \
+    (WARP_R3_MEMBER_BASE + ((uint64_t)(k) - 1u) * WARP_R3_MEMBER_STRIDE)
+#define WARP_R3_MEMBER_LINMEM_BASE(k) (WARP_R3_MEMBER_JIT_BASE(k) + WARP_R3_MEMBER_LINMEM_OFFSET)
+
 /* The call frame at the bottom of the ring-3 stack, as byte offsets from
  * WARP_R3_STACK_BASE (warp_r3_call_export fills it through the kernel alias).
  * The entry stub (arch_warp_r3_write_return_page) jumps through ENTRY_TARGET and
@@ -49,6 +75,12 @@
 #define WARP_R3_FRAME_RESULTS 48u
 #define WARP_R3_FRAME_ENTRY_TARGET 56u
 #define WARP_R3_FRAME_ENTRY_SP 64u
+/* The linear-memory proxy of link-set library instance k (1..WARP_R3_MEMBER_MAX)
+ * is at WARP_R3_FRAME_MEMBER_PROXIES + 8 * (k - 1); the main module's is at +0
+ * (warp_r3_patch_basedata). A link set's stack fence sits above them, at
+ * WARP_R3_LINK_SET_FENCE. */
+#define WARP_R3_FRAME_MEMBER_PROXIES 128u
+#define WARP_R3_LINK_SET_FENCE 4096u
 
 /* Syscall IDs. WASMOS_SYSCALL_WARP_RETURN is defined in syscall.h enum.
  * A ring-3 host call arrives as a syscall with number WARP_HC_SYSCALL_BASE + N, where N

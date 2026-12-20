@@ -378,7 +378,7 @@ def _simple(b, name, source=None, manifest=None, flags=(), libs=()):
 
 
 def _dylink_probe(b):
-    # A library staged where the loader looks first (/system/lib), and a
+    # A library staged where the loader looks first (/boot/system/lib), and a
     # fixed-layout main module that names it in its manifest
     # (docs/architecture/41-dynamic-libraries.md).
     wlp = guest(

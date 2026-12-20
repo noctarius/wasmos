@@ -1,0 +1,99 @@
+"""A program that loads a library at spawn (docs/architecture/41-dynamic-libraries.md).
+
+examples/c/dylink_probe is a fixed-layout main module (`dylink_probe.wap`, in
+/boot/apps) whose NEEDED list names `libdlprobe.wlp`, staged in
+/boot/system/lib. The process manager reads the library before the child
+exists ("Loading at Spawn"); under WARP the two modules run as one instance
+each over one linear memory ("WARP: One Instance per Module"). The library's
+constructor calls back into the main module (dylink_probe_scale(20) = 40) and
+each dlprobe_compute(1) returns dylink_probe_scale(40 + 1), so the line reads
+"82 82" only when: the library was found and loaded, its constructor ran
+before the program's entry, calls cross the instances in both directions, and
+the library's data (g_base, kept in the shared memory) persists between calls.
+wasm3 loads no link set and refuses the program by name ("wasm3").
+"""
+
+import os
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS = os.path.join(ROOT, "scripts")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from qemu_test_framework import QemuSession, build_config_enabled, default_config
+
+PROBE_LINE = b"dylink_probe: 82 82"
+# Kernel log (session.syslog_tail), not the console.
+WASM3_REFUSAL = "[wasmos-app] refused, a dynamically linked module needs the WARP runtime: dylink-probe"
+
+
+class _DylinkSession(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cfg = default_config()
+        cls.session = QemuSession(cfg, timeout_s=120, echo=True)
+        cls.session.start()
+        cls.session.require_prompt()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.session:
+            cls.session.send("halt")
+            cls.session.close()
+
+    def _cmd_expect(self, cmd: str, needles: list[bytes], timeout_s: int = 30) -> None:
+        start = self.session.send_command(cmd, timeout_s=timeout_s)
+        for needle in needles:
+            if not self.session.expect_from(start, needle, timeout_s=timeout_s):
+                self.fail(
+                    f"Expected output not found for '{cmd}': {needle!r}\n"
+                    f"--- tail ---\n{self.session.tail()}\n"
+                )
+        if not self.session.expect_from(start, b"wamos> ", timeout_s=timeout_s):
+            self.fail(
+                f"Prompt not found after '{cmd}'.\n--- tail ---\n{self.session.tail()}\n"
+            )
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
+    and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
+    "the tree does not run link sets or does not build dylink_probe",
+)
+class DylinkProbeWarpTest(_DylinkSession):
+    def test_a_program_runs_with_the_library_it_needs(self):
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("dylink_probe", [PROBE_LINE])
+
+    def test_a_link_set_loads_again_after_its_process_exits(self):
+        # Each run builds the link set's address space (a member window per
+        # library, the call stubs) and tears it down at exit; a teardown that
+        # left a mapping or freed a frame still in use faults a later run.
+        # Frames a teardown keeps are not measured here.
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        for _ in range(30):
+            self._cmd_expect("dylink_probe", [PROBE_LINE])
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WASM3")
+    and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
+    "the tree does not run wasm3 or does not build dylink_probe",
+)
+class DylinkProbeWasm3Test(_DylinkSession):
+    def test_wasm3_refuses_a_program_that_needs_a_library(self):
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("dylink_probe", [])
+        log = self.session.syslog_tail(1 << 20)
+        self.assertIn(
+            WASM3_REFUSAL, log, f"no refusal\n--- kernel log ---\n{log[-4096:]}"
+        )
+        self.assertNotIn(PROBE_LINE.decode(), self.session.tail())
+
+
+if __name__ == "__main__":
+    unittest.main()

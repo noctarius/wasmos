@@ -19,6 +19,20 @@
  * wasm_driver_start copies this struct by value but not the memory it points at, so the
  * module bytes, the name, the export name and the argument array must outlive the driver
  * instance.  stack_size and heap_size are in BYTES. */
+/* One library of a dylink.0 link set (docs/architecture/41-dynamic-libraries.md):
+ * its soname, its module bytes and the AOT entry chosen for the library's own
+ * trust (WASMOS_APP_AOT_*). The pointers are borrowed and must outlive the
+ * driver. */
+typedef struct {
+    const uint8_t* soname;
+    uint32_t soname_len;
+    const uint8_t* module_bytes;
+    uint32_t module_size;
+    const uint8_t* compiled_bytes;
+    uint32_t compiled_size;
+    uint32_t compiled_status;
+} wasm_driver_library_t;
+
 typedef struct {
     const char* name;
     const uint8_t* module_bytes;
@@ -32,6 +46,11 @@ typedef struct {
     uint32_t heap_size;
     uint32_t entry_argc; /* meaningful values in entry_argv; at most 4 */
     const uint32_t* entry_argv;
+    /* The libraries of the module's link set in load order, library_count of
+     * them; NULL and 0 for a module that needs none. The array is borrowed for
+     * wasm_driver_start only, the entries' bytes for the driver's life. */
+    const wasm_driver_library_t* libraries;
+    uint32_t library_count;
 } wasm_driver_manifest_t;
 
 #if WASMOS_WASM_RUNTIME == 1 /* WARP JIT backend */
@@ -52,6 +71,9 @@ typedef struct {
     uint64_t r3_stack_phys;  /* per-module ring-3 stack physical base */
     uint64_t r3_linmem_base; /* per-module user VA for WARP linMem register */
 #endif
+    /* The link set the module runs in (warp_driver.cpp, WarpLinkSet), NULL for
+     * a module that needs no library. */
+    void* link_set;
 } wasm_driver_t;
 
 #else /* wasm3 interpreter backend (default) */

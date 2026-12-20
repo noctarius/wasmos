@@ -68,6 +68,8 @@ static int wasmos_wasm_subsystem_start(wasmos_app_runtime_state_t* state,
     manifest.entry_argv = 0;
     manifest.stack_size = params->stack_size;
     manifest.heap_size = params->heap_size;
+    manifest.libraries = params->libraries;
+    manifest.library_count = params->library_count;
     return wasm_driver_start(&state->wasm, &manifest, owner_context_id);
 }
 

@@ -139,15 +139,7 @@ typedef struct {
  * bytes and the AOT entry wasmos_app_aot_select chose for the library's own
  * trust. Every pointer points into storage the process manager owns for the
  * life of the instance. */
-typedef struct {
-    const uint8_t* soname;
-    uint32_t soname_len;
-    const uint8_t* module_bytes;
-    uint32_t module_size;
-    const uint8_t* compiled_bytes;
-    uint32_t compiled_size;
-    uint32_t compiled_status; /* WASMOS_APP_AOT_* */
-} wasmos_app_start_library_t;
+typedef wasm_driver_library_t wasmos_app_start_library_t;
 
 /* Everything a subsystem's start hook needs, assembled by wasmos_app_start.  All
  * pointers are borrowed for the duration of the call: `name` and `entry_export` point at

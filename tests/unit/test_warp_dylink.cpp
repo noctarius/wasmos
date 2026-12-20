@@ -816,7 +816,7 @@ int test_got_func_entry_calls_the_defining_instance(void) {
     return 0;
 }
 
-/* b_div(0) traps (integer division by zero) inside libb's instance, entered
+/* b_div(0) traps (`unreachable`) inside libb's instance, entered
  * from liba by call_indirect: the trap unwinds to the native entry of the
  * chain and is reported as WARP's trap (doc 41, rule 6: the process ends). */
 int test_trap_in_the_target_instance_unwinds_the_chain(void) {
@@ -832,7 +832,7 @@ int test_trap_in_the_target_instance_unwinds_the_chain(void) {
         static_cast<void>(
             set[1].wasm->callExportedFunctionWithName<1>(stack_fence(), "a_apply", f[0].i32, 0));
     } catch (const vb::TrapException& trap) {
-        return trap.getTrapCode() == vb::TrapCode::DIV_ZERO ? 0 : __LINE__;
+        return trap.getTrapCode() == vb::TrapCode::UNREACHABLE ? 0 : __LINE__;
     }
     return __LINE__;
 }

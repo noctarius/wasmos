@@ -17,10 +17,16 @@ extern void sink(int*);
 /* A function only libb's own table slot names: liba calls it through a
  * pointer (a_apply), a call_indirect into libb's instance. It runs on libb's
  * shadow stack and calls main's sink through libb's own import, so it needs
- * libb's instance state; 100 / 0 traps inside that instance. */
+ * libb's instance state. sink increments v[0], so b_div(0) executes
+ * `unreachable` inside that instance: a trap WARP raises itself on every
+ * host, where a division by zero on x86_64 is a hardware fault the host
+ * delivers. */
 static int b_div(int x) {
     int v[4] = {x, 0, 0, 0};
     sink(v);
+    if (v[0] == 1) {
+        __builtin_trap();
+    }
     return 100 / (v[0] - 1);
 }
 int (*b_get_div(void))(int) {

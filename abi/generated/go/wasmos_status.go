@@ -66,6 +66,7 @@ const (
 	WASMOS_ERR_DOMAIN_APPREG uint16 = 37
 	WASMOS_ERR_DOMAIN_PROCESS uint16 = 38
 	WASMOS_ERR_DOMAIN_SYSFS uint16 = 39
+	WASMOS_ERR_DOMAIN_DL uint16 = 40
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -501,6 +502,14 @@ const (
 	WASMOS_ERR_SYSFS_NOT_ENTITLED int32 = -0x00270004 // the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service
 	WASMOS_ERR_SYSFS_OWNER_TIMEOUT int32 = -0x00270005 // the node's owner did not answer a render, list or lookup before the deadline
 	WASMOS_ERR_SYSFS_BAD_REQUEST int32 = -0x00270006 // the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name
+	WASMOS_ERR_DL_NOT_FOUND int32 = -0x00280001 // a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'
+	WASMOS_ERR_DL_BAD_FORMAT int32 = -0x00280002 // a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes
+	WASMOS_ERR_DL_UNSUPPORTED int32 = -0x00280003 // a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table
+	WASMOS_ERR_DL_UNRESOLVED int32 = -0x00280004 // a non-weak import is defined by no module of the link set and is no host call
+	WASMOS_ERR_DL_SIGNATURE int32 = -0x00280005 // a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type
+	WASMOS_ERR_DL_LAYOUT int32 = -0x00280006 // the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits
+	WASMOS_ERR_DL_NOT_LIBRARY int32 = -0x00280007 // a NEEDED name or a dl_load buffer holds a package that is not a library package
+	WASMOS_ERR_DL_RUNTIME int32 = -0x00280008 // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -625,6 +634,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "process"
 	case WASMOS_ERR_DOMAIN_SYSFS:
 		return "sysfs"
+	case WASMOS_ERR_DOMAIN_DL:
+		return "dl"
 	default:
 		return "unknown"
 	}
@@ -1492,6 +1503,22 @@ func WasmosStrerror(c int32) string {
 		return "the node's owner did not answer a render, list or lookup before the deadline"
 	case WASMOS_ERR_SYSFS_BAD_REQUEST:
 		return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name"
+	case WASMOS_ERR_DL_NOT_FOUND:
+		return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'"
+	case WASMOS_ERR_DL_BAD_FORMAT:
+		return "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes"
+	case WASMOS_ERR_DL_UNSUPPORTED:
+		return "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table"
+	case WASMOS_ERR_DL_UNRESOLVED:
+		return "a non-weak import is defined by no module of the link set and is no host call"
+	case WASMOS_ERR_DL_SIGNATURE:
+		return "a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type"
+	case WASMOS_ERR_DL_LAYOUT:
+		return "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits"
+	case WASMOS_ERR_DL_NOT_LIBRARY:
+		return "a NEEDED name or a dl_load buffer holds a package that is not a library package"
+	case WASMOS_ERR_DL_RUNTIME:
+		return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table"
 	default:
 		return "unknown error"
 	}

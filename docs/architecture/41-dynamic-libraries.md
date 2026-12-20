@@ -236,6 +236,8 @@ it. A consumer that is not C or C++ has a **fixed-layout main module**:
   without `-pie`; the SDK driver writes that list into the module's `dylink.0`
   NEEDED subsection, so the loader reads one NEEDED list for every module;
 - it reserves a library region (Memory Layout);
+- it exports its funcref table, which is the link set's: the libraries call
+  its elements through it;
 - its allocator: a Zig or Rust main module uses `libc.wlp`'s; for TinyGo and
   AssemblyScript, whose runtimes own the memory above `__heap_base`, the SDK
   driver exports `malloc`, `free`, `calloc` and `realloc` as a shim over the
@@ -293,7 +295,10 @@ contains no load address:
   link set, whose entries carry the target code, a canonical signature id
   assigned process-wide, and the target instance; a call into another
   instance switches the instance state (linear-memory base, job memory,
-  memory size, register-cached globals) and restores it on return;
+  memory size) and restores it on return, and hands the callee the call
+  chain's trap-unwind target;
+- every module of a link set keeps its globals in memory, none in a
+  register, so every instance has one internal calling convention;
 - `memory.size` and `memory.grow` go through one memory-size cell shared by
   the link set, and the maximum size comes from the link set, not from the
   module.

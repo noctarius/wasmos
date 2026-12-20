@@ -45,6 +45,13 @@ and backends that this requires are allowed:
 - a runtime-owned, growable funcref table shared by the instances of a link
   set, an instantiation API that binds imports, globals, the table and the
   memory-size cell, and explicit start-function control;
+- a compile option marking a module as a member of a link set: it keeps no
+  global in a register, so every instance has one internal calling
+  convention, and its `call_indirect` goes through the shared table whether
+  it imports its table or defines it (a fixed-layout main module);
+- the compiled binary recording, per exported function, the offset of its
+  body, and the position of the canonical signature map, under the binary
+  version's WASMOS revision;
 - in the x86_64 and AArch64 backends: `memory.size`/`memory.grow` through a
   memory-size cell shared by the link set, `call_indirect` and direct calls
   that switch to the target instance, and the trap path under such a switch.

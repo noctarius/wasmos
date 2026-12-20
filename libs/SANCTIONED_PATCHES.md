@@ -26,3 +26,27 @@ Sanctioned by the user on 2026-12-10. WebAssembly 2.0's `0xFC 0x00..0x07`
 - TriCore keeps its refusal.
 
 wasm3 implements them upstream.
+
+## Dynamic linking of `dylink.0` modules (WARP)
+
+Sanctioned by the user on 2026-12-20, for loadable shared libraries
+([Dynamic Libraries](../docs/architecture/41-dynamic-libraries.md)). WARP
+loads one instance per module of a link set, each precompiled, all sharing
+one linear memory and one funcref table. Changes to WARP's frontend, runtime
+and backends that this requires are allowed:
+
+- the frontend accepting the imported memory, the imported funcref table and
+  imported globals (mutable ones bound by value), immutable imported globals
+  bound at instantiation instead of folded into code, and data and element
+  segments placed at a `global.get` offset;
+- function imports left unresolved in an AOT binary and bound at
+  instantiation, and `call_indirect` signature checks against process-wide
+  canonical signature ids;
+- a runtime-owned, growable funcref table shared by the instances of a link
+  set, an instantiation API that binds imports, globals, the table and the
+  memory-size cell, and explicit start-function control;
+- in the x86_64 and AArch64 backends: `memory.size`/`memory.grow` through a
+  memory-size cell shared by the link set, `call_indirect` and direct calls
+  that switch to the target instance, and the trap path under such a switch.
+
+wasm3 is not patched for this: it refuses a module that carries `dylink.0`.

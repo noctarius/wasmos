@@ -81,6 +81,7 @@ in-kernel scheduler rather than an optional mode.
 - [Runtime and Packaging](architecture/13-runtime-and-packaging.md) (WARP JIT/AOT, the
   primary runtime; wasm3, a compatibility tier that must pass the core batteries)
 - [libsys and IPC Service Runtime](architecture/14-libsys-and-service-runtime.md)
+- [Dynamic Libraries](architecture/41-dynamic-libraries.md) - proposed loadable `dylink.0` libraries on WARP: `.wlp` library packages found by soname in `/system/lib`, one linear memory and one funcref table per link set, imported globals bound by value, one shadow stack per module, one WARP instance per module over aliased linear-memory windows, load-time linking collected by the process manager without a synchronous read, `dlopen` from a client-owned buffer; libraries in C/C++, consumers in every language; wasm3 refuses them
 - [Toolchain and SDK](toolchain.md) - the staged `wasmos-clang` SDK: sysroot, crt1/libc/libsys archives, the linker and packaging defaults an application never has to state, and the ABI a compiled module must satisfy
 
 ### Drivers and Services

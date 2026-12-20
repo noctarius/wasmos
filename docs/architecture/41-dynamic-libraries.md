@@ -1,0 +1,353 @@
+## Dynamic Libraries: Loadable `dylink.0` Modules
+
+> **Documentation status: Proposal.** Nothing here is implemented. The design
+> direction and the decisions below are settled (2026-12-20); the open
+> questions are listed under Open Questions and are settled by the first
+> implementation steps.
+
+**Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
+container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
+[Process and IPC](09-process-and-ipc.md), [Capability and Policy](10-capability-and-policy.md),
+[WARP Ring3 Implementation](31-warp-ring3-implementation.md) (the ring-3
+address space a link set lives in), [ABI IDL and Error Model](34-abi-idl-and-error-model.md),
+[Toolchain and SDK](../toolchain.md), `libs/SANCTIONED_PATCHES.md` (the WARP
+changes this needs).
+
+---
+
+### Goal
+
+A library is built once, shipped as its own package, loaded into every
+process that needs it, and updated independently of its consumers -- the
+semantics of an ELF `.so`, for wasm guests. A library is precompiled per
+architecture like any package, so a consumer pays no JIT cost for it.
+
+### Scope and Non-Goals
+
+- **In scope:** the standard WebAssembly dynamic-linking format,
+  tool-conventions `dylink.0`, as produced by `clang -fPIC` and
+  `wasm-ld -shared` / `-pie`; a library package kind (`.wlp`); load-time
+  linking at spawn and run-time loading with `dlopen`; WARP on x86_64 and
+  aarch64, JIT and AOT.
+- **Libraries are written in C or C++.** Programs in every supported language
+  -- C, C++, Rust, Zig, Go (TinyGo) and AssemblyScript -- can load them
+  (Consumers in Other Languages).
+- **Not on wasm3.** wasm3, the compatibility tier, refuses a module that
+  carries `dylink.0` with a named error. A package that uses libraries runs on
+  WARP only.
+- **No cross-process sharing.** Every process that loads a library gets its
+  own instance and its own copy of the library's code and data; invariant #3
+  of [Runtime and Packaging](13-runtime-and-packaging.md) ("No shared runtime
+  state") holds. Sharing code pages between processes is a possible later
+  optimisation, not part of this design.
+- **No unloading.** `dlclose` never unloads a library (musl semantics); the
+  memory of a library lives until its process exits.
+- **No threads or TLS** in a link set: no `--shared-memory`, no `__tls_base`.
+- **Not for bootstrap packages.** `STORAGE_BOOTSTRAP` packages, fs-manager and
+  everything in the storage chain that fs-manager depends on are statically
+  linked: the process manager reads libraries through fs-manager.
+
+### Vocabulary
+
+- **Main module**: the package's entry module (`wasmos_main` /
+  `initialize`).
+- **Library**: a `wasm-ld -shared` module. Its first section is a `dylink.0`
+  custom section carrying MEM_INFO (memory size and alignment, table size and
+  alignment), NEEDED (the libraries it depends on) and optionally EXPORT_INFO
+  and IMPORT_INFO.
+- **Link set**: a main module and the transitive closure of its NEEDED
+  libraries, instantiated into one process against **one linear memory** and
+  **one funcref table**. `dlopen` adds to the link set of a running process.
+- **Loader**: the kernel component that resolves NEEDED, lays out memory and
+  table, binds imports and runs initialisers. It runs inside the runtime's
+  `wasm_driver_start`, next to the runtime it drives, and moves with the
+  runtime if the runtime moves to ring 3 (Runtime and Packaging, "Target
+  Subsystem Delegation Model").
+
+### Library Packages (`.wlp`)
+
+A library is packaged in the same WASMOS-APP container as an application
+(`src/drivers/include/wasmos_wap_format.h`), with the file extension `.wlp`
+(WASMOS library package) and the flag `WASMOS_APP_FLAG_LIBRARY` (`1u << 8`).
+The flag is additive: a kernel that does not know it sees a package with none
+of APP/SERVICE/DRIVER set and refuses to spawn it, which is the correct
+behaviour for a library, so the container version is not bumped for it.
+
+A library package:
+
+- carries the wasm module, per-architecture AOT entries tagged with the
+  host-call ABI, and the package signature, under the same rules as any
+  package;
+- may carry assets and resources, which the library reads through the same
+  asset interface an application uses;
+- has no entry point, declares no capabilities and no regions, is not
+  `NATIVE`, and sets none of `WANTS_TTY`, `WANTS_GUI` and `STORAGE_BOOTSTRAP` --
+  the parser refuses a library package that does;
+- may name a shadow-stack size in its manifest (Memory Layout); the default is
+  64 KiB.
+
+The packer refuses an unknown `kind` instead of treating it as an
+application, and `kind = "library"` produces a `.wlp`.
+
+### Naming and Search
+
+The **soname** of a library is its package file name: `libtls.wlp`, or
+`libtls.3.wlp` where a library keeps incompatible major versions side by
+side. The SDK links a library so that its soname is that file name, which
+makes every NEEDED entry a consumer carries the literal file name the loader
+looks for.
+
+The loader searches, in order:
+
+1. `/system/lib` (staged from `esp/system/lib`);
+2. the directory of the package that requested the library (for the main
+   module, the directory it was spawned from).
+
+There is no search-path environment variable. A NEEDED name containing `/` is
+refused.
+
+### The Link-Set Profile
+
+`dylink.0` permits more than the loader implements; the profile is the subset
+every link set obeys. The loader validates it and refuses a violation with a
+named error (Errors).
+
+1. **One memory, one table.** The memory and the funcref table belong to the
+   link set and are imported by every module, the main module included. Data
+   segments are active, element segments use flag 0, there are no passive
+   segments and no reference-types instructions.
+2. **Imported mutable globals are bound by value.** `GOT.mem.*` and
+   `GOT.func.*` are written once by the loader before any code of the module
+   runs and never change afterwards: binding is eager, there is no lazy GOT.
+3. **One shadow stack per module.** `__stack_pointer` is bound by value like
+   any GOT entry: each module gets its own shadow-stack region inside the
+   shared memory. Shadow stacks are used LIFO within a module, a pointer into
+   any of them stays valid in the shared memory, and no wasm `setjmp` crosses a
+   module boundary, so a call from one module into another needs no
+   stack-pointer hand-over. The profile therefore has no shared mutable
+   global.
+4. **Base globals are bound at instantiation.** `__memory_base` and
+   `__table_base` are immutable imports whose values the loader supplies when
+   it instantiates the module; no compiled code depends on them, so one AOT
+   build of a library serves every load address.
+5. **One allocator per link set.** The main module provides `malloc`, `free`,
+   `calloc` and `realloc` (from libc, or from its language runtime -- see
+   Consumers in Other Languages); libraries import them and never execute
+   `memory.grow` themselves.
+6. **A trap anywhere ends the process.** A trap in any module of a link set
+   terminates the process, as a trap in a single module does today; no trap
+   crosses a module boundary to a handler.
+
+### Memory Layout
+
+The loader places every module of the link set in the one linear memory.
+
+**Position-independent main module** (C and C++, linked `-pie`), low to high:
+
+```
+0            null guard
+             main shadow stack
+__memory_base(main)    main data and bss
+__memory_base(lib 1)   library 1 data and bss   (aligned per its MEM_INFO)
+             library 1 shadow stack
+...          further libraries in load order
+__heap_base            heap (owned by the allocator)
+```
+
+The loader provides the main module's `__heap_base` and `__heap_end` after the
+last load-time library, so libc's allocator never hands out library memory.
+
+**Fixed-layout main module** (every other language, see below): the main
+module's data, stack and `__heap_base` are fixed at link time. The SDK links
+such a main module with a **library region**: a zero-initialised, page-aligned
+reserve inside its static data, of a size named in its manifest. The loader
+places load-time libraries and their shadow stacks inside that region and
+refuses the link set with a layout error when they do not fit.
+
+**Libraries loaded with `dlopen`** take their data and their shadow stack from
+`malloc`, so the allocator remains the sole owner of the memory above
+`__heap_base`.
+
+### Table Layout
+
+Slot 0 is the null entry. The main module's elements start at its
+`__table_base` (1 for a position-independent main module; the linked layout of
+a fixed-layout one); each library's elements are appended in load order at its
+own `__table_base`. `dlopen` grows the table.
+
+### Symbol Resolution
+
+Resolution is global and ordered like ELF's: the main module, then the
+libraries in breadth-first NEEDED order; the first definition wins and a
+later module may interpose on an earlier one's import. Only a symbol no module
+defines falls through to the host-call table (`abi/hostcalls.yaml`), so a
+library such as `libc.wlp` defining `abort` takes precedence over the `env`
+host call of the same name. A function import binds only to a definition of
+the identical signature.
+
+An unresolved non-weak symbol fails the load with a named error; an
+unresolved weak symbol binds to 0.
+
+### Initialisation
+
+Each module is initialised in three steps: its start function
+(`__wasm_init_memory`, which clears its bss), then `__wasm_apply_data_relocs`,
+then `__wasm_call_ctors`. Modules are initialised dependencies first, in
+reverse topological order over NEEDED, and the main module last. NEEDED may
+contain cycles, as ELF allows; the modules of a cycle are initialised in load
+order. There are no destructors at exit (the SDK builds with
+`-fno-use-cxa-atexit`).
+
+### Consumers in Other Languages
+
+A library is a C or C++ module; a program in any supported language may load
+it. A consumer that is not C or C++ has a **fixed-layout main module**:
+
+- it is linked without `-pie`, with the library's functions left as `env`
+  imports (`--unresolved-symbols=import-dynamic`) or declared as imports in the
+  language's own syntax;
+- it reserves a library region (Memory Layout);
+- it exports `malloc`, `free`, `calloc` and `realloc` as the link set's
+  allocator: the SDK driver links libc's allocator into a Zig or Rust main
+  module, and exports a shim over the language runtime's own allocator for
+  TinyGo and AssemblyScript, whose runtimes own the memory above
+  `__heap_base`.
+
+Calls from the main module into a library and callbacks from a library into
+the main module go through the shared table like any cross-module call.
+
+### Loading at Spawn
+
+The process manager collects the link set before the child exists. After it
+has read and parsed the main module's package (the deferred path read,
+`pm_path_job_t`), it reads the NEEDED list from the module's `dylink.0`
+section, reads each library with a further deferred read, and recurses until
+the closure is complete; it never waits synchronously. The packages of the
+link set are owned blobs of the child's slot and live as long as the runtime.
+Each package passes the same admission checks as the main package (signature
+and trust, host-call imports); a package that is not a library is refused as
+a NEEDED target.
+
+The process manager hands the runtime an ordered module list. The loader in
+`wasm_driver_start` validates the profile, plans the layout, instantiates,
+binds and initialises; no fetch happens on the child's side.
+
+### `dlopen`
+
+`dlopen` does not involve the process manager. The program reads the library
+file itself, through its ordinary asynchronous file client, into a transfer
+buffer it owns, and passes the buffer to the `dl_load` host call; the kernel
+validates the package and links it into the running link set, resolving the
+new library's own NEEDED entries against the libraries already loaded. A
+NEEDED library that is not yet loaded is reported back by name, and libc's
+`dlopen` loads it first. `dl_sym` looks up a symbol; `dl_error` returns the
+packed error of the last failure. Loading the same soname twice returns the
+same handle.
+
+### WARP: One Instance per Module
+
+WARP keeps every per-instance field (its basedata) at a fixed negative offset
+from the linear-memory base and bakes the size of that area into the compiled
+code, so two instances cannot sit in front of one linear memory at one
+virtual address. A link set therefore runs as **one WARP instance per module,
+each with its own job memory, and every instance's linear-memory window maps
+the same physical frames**. A wasm pointer is an offset from the
+linear-memory base, so it designates the same byte in every instance.
+
+Every module is precompiled per architecture; the AOT build of a library
+contains no load address:
+
+- immutable imported globals, data-segment and element-segment offsets are
+  bound at instantiation instead of folded into the code;
+- function imports are left unresolved in the AOT binary and bound at
+  instantiation, to a host call or to another instance's export;
+- `call_indirect` goes through a table owned by the runtime and shared by the
+  link set, whose entries carry the target code, a canonical signature id
+  assigned process-wide, and the target instance; a call into another
+  instance switches the instance state (linear-memory base, job memory,
+  memory size, register-cached globals) and restores it on return;
+- `memory.size` and `memory.grow` go through one memory-size cell shared by
+  the link set, and the maximum size comes from the link set, not from the
+  module.
+
+The kernel gives a link set one ring-3 address space holding every
+instance's code and linear-memory window; a commit in one window is visible
+in all of them. The per-process bookkeeping of the WARP integration (bound
+module, linear-memory publication on context switch, teardown) covers the
+whole link set. The changes to WARP itself are sanctioned in
+`libs/SANCTIONED_PATCHES.md`.
+
+### wasm3
+
+wasm3 does not load link sets. Its loader refuses a main module whose
+`dylink.0` section names NEEDED libraries, and any module that imports a memory
+or a table, with the `DL` error for an unsupported runtime. The core
+batteries of the compatibility tier contain no package that uses libraries.
+
+### Trust and Capabilities
+
+A library runs with the capabilities of the process that loads it and
+declares none of its own. Signature and trust rules apply to each package of
+the link set individually: AOT code of a library is used only when that
+library's package is trusted.
+
+### Errors
+
+Failures are packed codes in a `DL` domain of `abi/errors.yaml`: library not
+found, malformed `dylink.0`, profile violation (unsupported feature),
+unresolved symbol, signature mismatch, layout (the libraries do not fit),
+not a library package, and unsupported runtime.
+
+### ABI
+
+- `WASMOS_APP_FLAG_LIBRARY` in `wasmos_wap_format.h`; packer
+  `kind = "library"`.
+- Host calls `dl_load`, `dl_sym`, `dl_error` in `abi/hostcalls.yaml`.
+  Adding them changes the host-call ABI tag, so AOT entries packed earlier
+  fall back to JIT until repacked.
+- libc `dlopen`, `dlsym`, `dlerror`, `dlclose` (`dlclose` only drops the
+  handle).
+- SDK: `wasmos-clang -shared` for a library (`-fPIC`, `wasm-ld -shared`,
+  exports kept, no initial or maximum memory, no `crt1.o`); `-pie` for a C or
+  C++ main module that uses libraries; `-l<name>` against the staged
+  libraries; the library-region and allocator-export defaults for the other
+  languages' SDK drivers.
+
+### Open Questions
+
+- What LLVM 20 (CI) and the local LLVM emit for `-shared` and `-pie` modules:
+  target features, how `__heap_base`/`__heap_end` reach a position-independent
+  main module, table export and growth flags.
+- Whether `wasm-ld` links a fixed-layout main module against a library's data
+  symbols, or only its functions; which import form each non-C language
+  produces; whether TinyGo's and AssemblyScript's allocators can serve a
+  library's `malloc` without a second heap.
+- Whether WARP's existing native-callable wrappers can serve as the
+  instance-switching thunk, which decides the size of the backend changes.
+- How the linear-memory slot pool (48 slots of 2 GiB system-wide) serves one
+  window per module of every link set.
+- Whether user-installed packages (`pkg install`) may install libraries, and
+  where they are found.
+
+### Implementation Order
+
+1. Host-only spike: a library and a main module in C, and a fixed-layout main
+   module in each other language; dump what the toolchains emit (Open
+   Questions).
+2. Loader core, host-testable: the `dylink.0` parser, the profile validator,
+   the layout planner, the symbol resolver, the initialisation planner, the
+   `DL` error domain.
+3. Packaging: the library flag, `kind = "library"`, the `.wlp` build rule
+   with per-architecture AOT and signing, staging to `/system/lib`; the process
+   manager collecting the link set; wasm3's refusal.
+4. WARP frontend and runtime (x86_64): imported memory, table and globals,
+   base-relative segments, late-bound imports, canonical signatures, the
+   shared table, the instantiation API.
+5. WARP backends, x86_64 then aarch64: the memory-size cell, instance
+   switching on indirect and direct calls, the trap path.
+6. Kernel WARP integration: one address space per link set, shared commits,
+   link-set-wide bookkeeping and teardown; a smoke test on both architectures,
+   JIT and AOT.
+7. `dlopen`: the `dl_*` host calls and the libc functions.
+8. `libc.wlp` and one real library (mbedTLS as `libtls.wlp`), with
+   package-size and spawn-time measurements; consumers in each language.

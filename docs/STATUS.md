@@ -1908,7 +1908,8 @@ linked feature documents for rationale and rollout plans.
 - A directory listing is written into a buffer the client owns and lends
   fs-manager WRITE, one reply per chunk with the cursor of the next
   (`FS_IPC_READDIR_REQ`; backends via `wasmos/fs_listing.h` and Zig
-  `driver.FsListing`). `FS_IPC_STREAM` (four bytes per message) is retired: a
+  `driver.FsListing`); every libc binding reads it that way, Go's `ReadDir` in
+  4 KiB chunks (#627). `FS_IPC_STREAM` (four bytes per message) is retired: a
   large directory filled the client's 32-message endpoint, fs-manager's
   yield-retry did not let the lower-priority app drain it, and the rest of the
   listing was dropped -- explorer's large-directory test failed every run on a

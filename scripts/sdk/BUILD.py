@@ -57,6 +57,8 @@ def build(b):
         "abi/generated/c/*.h",
         "src/libc/zig/*.zig",
         "src/libc/zig/compat/*.h",
+        "src/libc/rust/*.rs",
+        "src/libc/go/*.go",
         "libs/monocypher/src/monocypher.h",
         "libs/monocypher/src/optional/monocypher-ed25519.h",
         "libs/tinycbor/src/cbor.h",
@@ -74,6 +76,17 @@ def build(b):
         root / "scripts/wasm_stack_check.py",
         root / "tools/as_coroutine_transform.mjs",
         *as_sources,
+    ]
+    # The libsys sources the stage copies into share/wasmos/go/c for TinyGo.
+    inputs += [
+        root / "src/libsys/wasm" / c
+        for c in (
+            "coroutine_wasm.c",
+            "ipc_future_wasm.c",
+            "go_coroutine_trampoline.c",
+            "service_runtime_wasm.c",
+            "go_async_app_wasm.c",
+        )
     ]
 
     stage = root / "scripts/sdk_stage.py"

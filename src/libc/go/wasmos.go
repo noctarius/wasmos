@@ -19,7 +19,6 @@ const (
 	// final link itself.
 	fsPathNoFollow int32 = 0x20000
 	fsIPCResp      int32 = 0x480
-	fsIPCStream    int32 = 0x481
 )
 
 const (
@@ -659,59 +658,6 @@ func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (i
 	return ipcLastField(ipcFieldArg0), ipcLastField(ipcFieldArg1), ErrOK
 }
 
-func fsRequestStream(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32, out []byte) (int, Error) {
-	endpoint := fsEndpoint()
-	if endpoint < 0 || len(out) == 0 {
-		return 0, ErrNotAvailable
-	}
-	replyEndpoint, err := ensureFSReplyEndpoint()
-	if err != ErrOK {
-		return 0, err
-	}
-	requestID := nextFSRequestID()
-	if ipcSend(endpoint, replyEndpoint, msgType, requestID, arg0, arg1, arg2, arg3) != 0 {
-		return 0, ErrHostCallFailed
-	}
-	outLen := 0
-	for {
-		if ipcRecv(replyEndpoint) < 0 {
-			return 0, ErrHostCallFailed
-		}
-		if ipcLastField(ipcFieldRequestID) != requestID {
-			continue
-		}
-		t := ipcLastField(ipcFieldType)
-		if t == fsIPCStream {
-			args := [4]int32{
-				ipcLastField(ipcFieldArg0),
-				ipcLastField(ipcFieldArg1),
-				ipcLastField(ipcFieldArg2),
-				ipcLastField(ipcFieldArg3),
-			}
-			for i := 0; i < 4; i++ {
-				c := byte(args[i] & 0xFF)
-				if c == 0 {
-					continue
-				}
-				if outLen+1 >= len(out) {
-					out[len(out)-1] = 0
-					return outLen, ErrOK
-				}
-				out[outLen] = c
-				outLen++
-			}
-			continue
-		}
-		if t != fsIPCResp || ipcLastField(ipcFieldArg0) != 0 {
-			return 0, ErrBadResponse
-		}
-		if outLen < len(out) {
-			out[outLen] = 0
-		}
-		return outLen, ErrOK
-	}
-}
-
 // WriteString writes s verbatim to the console. No newline is added, an empty
 // string is a no-op success, and ErrHostCallFailed means the console write was
 // refused.
@@ -1088,13 +1034,63 @@ func (fsAPI) Rmdir(path string) Error {
 	return err
 }
 
+// readDirChunk is the capacity of each READDIR request: a listing larger than
+// it is read in several, so a call costs a buffer this size rather than the
+// whole transfer-buffer capacity.
+const readDirChunk = 4096
+
 // ReadDir lists the current directory into buffer as a NUL-terminated text blob
-// and returns its length excluding the terminator.
+// and returns its length excluding the terminator: one line per entry, the name
+// followed by "/" for a directory or "/@" for a symbolic link, then '\n'.
 //
-// The listing arrives as a stream of messages carrying four bytes each, and zero
-// bytes inside a message are skipped rather than stored. A buffer too small is
-// filled, terminated and returned truncated -- the remaining stream messages
-// keep arriving on the reply endpoint and are not drained.
+// The listing is written by the filesystem into a buffer this call owns and
+// lends fs-manager WRITE (READDIR, docs/architecture/18-filesystem-stack.md):
+// arg0 = the cursor, arg1 = the capacity, arg2 = the buffer, arg3 = the grant.
+// Each answer carries whole lines -- arg1 = bytes, arg3 = the cursor to go on
+// from, 0 at the end -- and a listing longer than one chunk takes several
+// requests. A buffer too small is filled, terminated and returned truncated,
+// possibly inside a line; the rest of the listing is not asked for.
 func (fsAPI) ReadDir(buffer []byte) (int, Error) {
-	return fsRequestStream(fsIPCReaddirReq, 0, 0, 0, 0, buffer)
+	if len(buffer) == 0 {
+		return 0, ErrNotAvailable
+	}
+	chunk := fsBufferSize()
+	if chunk <= 0 {
+		return 0, ErrNotAvailable
+	}
+	if chunk > readDirChunk {
+		chunk = readDirChunk
+	}
+	lent, err := borrowFSBuffer(chunk)
+	if err != ErrOK {
+		return 0, err
+	}
+	defer xferBufferRelease(lent.bid)
+
+	done := 0
+	cursor := int32(0)
+	for {
+		if _, _, err := fsRequest(fsIPCReaddirReq, cursor, chunk, lent.bid, lent.b1); err != ErrOK {
+			return 0, err
+		}
+		size := ipcLastField(ipcFieldArg1)
+		next := ipcLastField(ipcFieldArg3)
+		if size < 0 || size > chunk || next < 0 {
+			return 0, ErrBadResponse
+		}
+		take := int(size)
+		if room := len(buffer) - 1 - done; take > room {
+			take = room
+		}
+		if take > 0 && fsBufferCopy(lent.bid, uint32(uintptr(unsafe.Pointer(&buffer[done]))), uint32(take), 0) != 0 {
+			return 0, ErrHostCallFailed
+		}
+		done += take
+		if next == 0 || done == len(buffer)-1 {
+			break
+		}
+		cursor = next
+	}
+	buffer[done] = 0
+	return done, ErrOK
 }

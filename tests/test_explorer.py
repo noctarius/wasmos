@@ -334,16 +334,19 @@ class ExplorerTrustTest(unittest.TestCase):
             )
             match = pattern.search(bytes(self.session.buf[start:]))
             rows[name] = int(match.group(2))
-        # -v prints the status line once a frame showing it is presented,
-        # which can come after the row lines; the window stays open past this
-        # case, so a status line still due would land inside the next case's
-        # command echo (#657).
-        self.assertTrue(
-            self.session.expect_from(
-                start, b"explorer: /tmp/linkview: 3 items", timeout_s=60
-            ),
-            f"the status line never came\n--- tail ---\n{self.session.tail()}\n",
-        )
+        # The window stays open past this case, so every line it prints
+        # unprompted is awaited here: one still due would land inside the next
+        # case's command echo (#657). -v prints the status line once a frame
+        # showing it is presented, in either order with the rows; -vv ends the
+        # row report with "packages read", a write of its own after the last row.
+        for tail_line in (
+            b"explorer: /tmp/linkview: 3 items",
+            b"explorer: /tmp/linkview: packages read",
+        ):
+            self.assertTrue(
+                self.session.expect_from(start, tail_line, timeout_s=60),
+                f"{tail_line!r} never came\n--- tail ---\n{self.session.tail()}\n",
+            )
         self.assertLess(
             rows[b"alink"],
             rows[b"zfolder"],

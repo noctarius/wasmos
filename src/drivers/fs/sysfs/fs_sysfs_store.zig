@@ -49,8 +49,10 @@ pub const Kind = enum(u8) {
     _,
 };
 
-/// The nodes sysfs serves itself, by what serves them.
-pub const Builtin = enum(u8) { none, version };
+/// The nodes sysfs serves itself, by what serves them
+/// (docs/architecture/40-sysfs.md, "Node Kinds"): `version` is a leaf, the
+/// device nodes are streams.
+pub const Builtin = enum(u8) { none, version, dev_null, dev_zero, dev_urandom };
 
 pub const Node = struct {
     /// Null only for the root, which is its own parent for `..`.
@@ -274,6 +276,8 @@ pub const Fd = struct {
     len: u32,
     offset: u32,
     builtin: Builtin,
+    /// Opened for writing. Only the built-in `null` admits such an open.
+    writable: bool = false,
 };
 
 /// The first descriptor number. Above zero so that no descriptor reads as a
@@ -362,6 +366,20 @@ pub const Store = struct {
     /// Add one of sysfs's own nodes under `parent` (the root when null).
     pub fn addBuiltin(self: *Store, parent: ?*Node, name: []const u8, kind: Kind, builtin: Builtin) error{OutOfMemory}!*Node {
         return self.makeNode(parent orelse self.root, name, kind, SELF, -1, 0, &.{}, builtin);
+    }
+
+    /// Add every node sysfs serves itself: /sys/version, and the device
+    /// streams null, zero and urandom in devices/char. The two directories on
+    /// the way are sysfs's too, so the owners of devices/ (device-manager) and
+    /// devices/char/tty (vt) attach below them and can neither claim nor
+    /// remove them, and a sweep of either leaves them in place.
+    pub fn addBuiltins(self: *Store) error{OutOfMemory}!void {
+        _ = try self.addBuiltin(null, "version", .leaf, .version);
+        const devices = try self.addBuiltin(null, "devices", .dir, .none);
+        const char = try self.addBuiltin(devices, "char", .dir, .none);
+        _ = try self.addBuiltin(char, "null", .stream, .dev_null);
+        _ = try self.addBuiltin(char, "zero", .stream, .dev_zero);
+        _ = try self.addBuiltin(char, "urandom", .stream, .dev_urandom);
     }
 
     /// Detach `node` from its parent and free it with everything below it,

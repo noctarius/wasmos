@@ -1,0 +1,106 @@
+/* dev_probe - checks the device nodes sysfs serves itself, through /dev.
+ *
+ * /dev links to /sys/devices/char (docs/architecture/40-sysfs.md, "Layout"),
+ * whose null, zero and urandom are STREAMS: no size, no position, every read
+ * and write served as it comes. A shell cannot read a bounded amount of an
+ * endless stream, so this program does, with plain libc calls:
+ *
+ *   - stat follows /dev into sysfs and reports a character device of size 0;
+ *   - null reads as end of file and takes a write whole;
+ *   - zero fills a read with zeros, and a seek on it succeeds;
+ *   - zero refuses an open for writing (only null takes writes);
+ *   - urandom fills two reads with bytes from the hardware entropy provider,
+ *     which are neither all zero nor equal.
+ *
+ * Prints one "dev-probe: <check> ok" line per check, then "dev-probe: ok" and
+ * exits 0; the first failing check prints "dev-probe: <check> FAILED" and the
+ * program exits 1. */
+#include "fcntl.h"
+#include "stdio.h"
+#include "string.h"
+#include "sys/stat.h"
+#include "unistd.h"
+
+#define ENTROPY_BYTES 32
+
+static int failed(const char* check) {
+    printf("dev-probe: %s FAILED\n", check);
+    return 1;
+}
+
+static void passed(const char* check) {
+    printf("dev-probe: %s ok\n", check);
+}
+
+static int all_zero(const unsigned char* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (p[i] != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int main(int argc, char** argv) {
+    static unsigned char buf[64];
+    static unsigned char first[ENTROPY_BYTES];
+    static unsigned char second[ENTROPY_BYTES];
+    struct stat st;
+    int fd;
+
+    (void)argc;
+    (void)argv;
+
+    if (stat("/dev/null", &st) != 0 || (st.st_mode & S_IFMT) != S_IFCHR || st.st_size != 0) {
+        return failed("null stat");
+    }
+    passed("null stat");
+
+    fd = open("/dev/null", O_RDONLY);
+    if (fd < 0 || read(fd, buf, sizeof(buf)) != 0) {
+        return failed("null read");
+    }
+    close(fd);
+    passed("null read");
+
+    memset(buf, 'x', sizeof(buf));
+    fd = open("/dev/null", O_WRONLY);
+    if (fd < 0 || write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
+        return failed("null write");
+    }
+    close(fd);
+    passed("null write");
+
+    memset(buf, 0xAA, sizeof(buf));
+    fd = open("/dev/zero", O_RDONLY);
+    if (fd < 0 || read(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf) ||
+        !all_zero(buf, sizeof(buf))) {
+        return failed("zero read");
+    }
+    if (lseek(fd, 10, SEEK_SET) < 0) {
+        return failed("zero seek");
+    }
+    close(fd);
+    passed("zero read");
+
+    fd = open("/dev/zero", O_WRONLY);
+    if (fd >= 0) {
+        close(fd);
+        return failed("zero write refused");
+    }
+    passed("zero write refused");
+
+    fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0 || read(fd, first, sizeof(first)) != (ssize_t)sizeof(first) ||
+        read(fd, second, sizeof(second)) != (ssize_t)sizeof(second)) {
+        return failed("urandom read");
+    }
+    close(fd);
+    if (all_zero(first, sizeof(first)) || memcmp(first, second, sizeof(first)) == 0) {
+        return failed("urandom read");
+    }
+    passed("urandom read");
+
+    puts("dev-probe: ok");
+    return 0;
+}

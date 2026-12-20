@@ -8,6 +8,7 @@ SIMPLE = [
     "console_flood",
     "console_claim_deny",
     "desktop_layer",
+    "dev_probe",
     "fs_leave_open",
     "fs_open_smoke",
     "fs_write_smoke",

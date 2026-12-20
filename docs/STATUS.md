@@ -2016,27 +2016,33 @@ linked feature documents for rationale and rollout plans.
   (filesystem battery; a WFS link into the `/wfs/nested` tmpfs, unmount, fsck,
   remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store
   cases, `test_wfs_namespace` and `test_wfs_populate` link cases.
-- sysfs (#639; `architecture/40-sysfs.md`), implementation order step 1.
+- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-2.
   `fs-sysfs` (`src/drivers/fs/sysfs/`, Zig, async) is mounted at `/sys` by a
   device-manager rule (`fs_sysfs@/sys`, `FS_TYPE_SYSFS`, `mount` lists it as
   `fs-sysfs`) and serves the names owners register; values are rendered by the
   owner at every OPEN into a sysfs-owned buffer lent READ|WRITE, held as the
   descriptor's snapshot until CLOSE (64 at most, then `FS_BUSY`), with a 5 s
   owner deadline (`OWNER_TIMEOUT`). DIR, LEAF, LINK (a real redirect) and
-  LISTED_DIR (LIST paged by cursor, LOOKUP per name) are served; STREAM and
-  WRITABLE are refused as unsupported; every write is `FS_READ_ONLY`. Owner
+  LISTED_DIR (LIST paged by cursor, LOOKUP per name) are served; an owner's
+  STREAM and WRITABLE are refused as unsupported; every write but null's is
+  `FS_READ_ONLY`. Owner
   protocol on a second endpoint registered as `sysfs` (class `sysfs`):
   REGISTER (owner-owned descriptor, whole-or-nothing, idempotent replay),
   UNREGISTER, sweep on the owner's hangup. Entitlement: `CAP_SYSFS_REGISTER`
   plus the path table (`devices` devmgr.inv, `devices/char/tty` vt, `units`
   supervisor, `mounts` fs.vfs, `services`/`class`/`proc` the process manager,
   `test` sysfs.test), service names resolved by a deferred PM lookup. Built in:
-  `version`. No real owner registers yet, and the libsys owner helper arrives
-  with the first one (step 3); `/dev` and `null`/`zero`/`urandom` are step 2.
-  Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
+  `version`, the directories `devices` and `devices/char`, and the streams
+  `null` (EOF; takes and discards writes), `zero` and `urandom` (one
+  `HRNG_IPC_GET_BYTES_REQ` to the `hrng` provider per READ, found by an async
+  class subscribe + enumerate; `HRNG_NOT_READY` without one), all `S_IFCHR`
+  size 0. `sysinit.rc` links `/dev -> /sys/devices/char`. No real owner
+  registers yet, and the libsys owner helper arrives with the first one (step
+  3). Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
   `examples/c/sysfs_probe` registers `/sys/test`: render per open, links,
   listed directory, NODE_GONE, timeout, unregister, sweep on death, replay
-  after a sysfs restart), `tests/unit/test_fs_sysfs_store.zig` (22 cases).
+  after a sysfs restart; `examples/c/dev_probe` checks the device nodes through
+  `/dev`), `tests/unit/test_fs_sysfs_store.zig` (27 cases).
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such
   path prefixing it on a whole-segment boundary, so `/` is the owner of last

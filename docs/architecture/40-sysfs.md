@@ -1,9 +1,10 @@
 ## sysfs: The System Introspection Filesystem
 
 > **Documentation status: Mixed reference and proposal.** The backend, the
-> registration and render protocol, entitlement, sweeping and the built-in
-> `version` (Implementation Order, step 1) are implemented; no real owner
-> registers yet, and steps 2-7 are proposed. The work is tracked by #639.
+> registration and render protocol, entitlement, sweeping, the built-in
+> `version`, `/dev` and the built-in device nodes `null`, `zero` and `urandom`
+> (Implementation Order, steps 1 and 2) are implemented; no real owner
+> registers yet, and steps 3-7 are proposed. The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
 class discovery), [Capability and Policy](10-capability-and-policy.md),
@@ -94,10 +95,15 @@ subtree (Implementation Order, step 3). The test-only owner,
     <pid>/                       name state runtime ring memory ipc
 ```
 
-`/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs at
-boot once `/sys` is mounted, so `open("/dev/null")` resolves through fs-manager
-like any link ([Filesystem Stack](18-filesystem-stack.md), "Symbolic Links").
-Until sysfs is mounted it dangles, and an open through it is NOT_FOUND.
+`/dev` is a symbolic link to `/sys/devices/char`, created in the root tmpfs by
+`sysinit.rc`, so `open("/dev/null")` resolves through fs-manager like any link
+([Filesystem Stack](18-filesystem-stack.md), "Symbolic Links"). Until the boot
+rule has mounted sysfs it dangles, and an open through it is NOT_FOUND.
+
+The directories `devices` and `devices/char` are sysfs's own, built in with the
+device nodes in them. device-manager attaches its records below `devices` and
+vt attaches `tty` in `devices/char`; neither can claim or remove the
+directories, and a sweep of either owner leaves them in place.
 
 **Stable names.** A node is named by an identity that survives a restart of its
 owner: a PCI function by `SSSS:BB:DD.F`, an ACPI device by `_HID` plus `_UID`
@@ -139,12 +145,19 @@ list is one item per line.
   which answers a token and a kind for the child; from there on the child is
   read like a registered node.
 - **`STREAM`.** No snapshot and no size: STAT reports size 0 and the
-  character-device type, SEEK succeeds and moves nothing, and each READ or WRITE
-  is served as it arrives. `null`, `zero` and `urandom` are streams sysfs serves
-  itself: `null` reads as end of file and accepts and discards every write,
-  `zero` fills every read, and `urandom` fills every read from the runtime's
-  entropy source (WASI `random_get`). `tty` is a stream its owner serves
-  (Writes).
+  character-device type (`S_IFCHR`; mode `0666` for `null`, `0444` for the
+  rest), SEEK succeeds and moves nothing, and each READ or WRITE is served as
+  it arrives. `null`, `zero` and `urandom` are streams sysfs serves itself:
+  `null` reads as end of file and accepts and discards every write, `zero`
+  fills every read, and `urandom` fills every read from the `hrng` class
+  provider (`virtio-rng`, [Drivers and Services](15-drivers-and-services.md)).
+  Each READ of `urandom` is one `HRNG_IPC_GET_BYTES_REQ` of at most 4096 bytes
+  into a buffer sysfs owns and lends WRITE, answered when the provider replies
+  and bounded by the owner deadline. With no provider the READ fails with
+  `WASMOS_ERR_HRNG_NOT_READY`; a stream never reads as end of file. sysfs
+  finds the provider by subscribing to the class and then enumerating it, and
+  follows its ADD and REMOVE events. WASI `random_get` is no source: it fills
+  with zeros. `tty` is a stream its owner serves (Writes).
 
 ---
 
@@ -309,7 +322,8 @@ appears on either side.
 The first version serves no write to a registered node: WRITE, MKDIR, UNLINK,
 RMDIR, RENAME and SYMLINK are refused with `WASMOS_ERR_FS_READ_ONLY`, and the
 `flags` field of a registration entry must be 0. The built-in `null` is the one
-node that accepts writes, and it discards them.
+node that admits an OPEN for writing and accepts writes, and it discards them;
+a writing OPEN of any other node is refused before its owner is asked.
 
 Writes are reserved in the protocol as follows, so that adding them changes no
 existing message:
@@ -342,8 +356,8 @@ SUBSYSTEM=="boot", ENV{MOUNT}="/sys", ENV{FSTYPE}="sysfs"
 fs-manager submits it to the supervisor as `fs_sysfs@/sys` with
 `restart=on-failure`. It answers `FSMGR_IPC_BACKEND_INFO_REQ` with
 `kind = FSMGR_BACKEND_PSEUDO` and `fs_type = FS_TYPE_SYSFS`, and `mount` lists
-it as `fs-sysfs`. The boot script creates `/dev -> /sys/devices/char` after the
-rule has run.
+it as `fs-sysfs`. The boot script creates `/dev -> /sys/devices/char`, which
+dangles until the rule has run.
 
 ### ABI
 

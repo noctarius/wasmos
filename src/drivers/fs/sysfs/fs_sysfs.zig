@@ -28,6 +28,16 @@
 //! which asks fs-manager: both serve from their loops, so neither waits on the
 //! other (docs/architecture/40-sysfs.md, "Never Blocking").
 //!
+//! Built-in nodes
+//! --------------
+//! sysfs serves /sys/version and the device streams in /sys/devices/char
+//! itself (/dev links there): `null` reads as end of file and discards every
+//! write, `zero` fills every read, and `urandom` fills every read from the
+//! `hrng` class provider (virtio-rng), asked once per READ as an ENTROPY job,
+//! as a render is asked of an owner. The provider is found by class: sysfs
+//! subscribes to `hrng`, then enumerates it, and follows its ADD and REMOVE
+//! events. WASI random_get is no source: it fills with zeros.
+//!
 //! Lifetimes
 //! ---------
 //! An owner's context ending (WASMOS_IPC_HANGUP on the owner endpoint) sweeps
@@ -81,6 +91,16 @@ const REQUEST_ID_BASE: i32 = 0x5359_0000;
 /// What /sys/version reads: the protocol version, one line.
 const VERSION_TEXT = "1\n";
 
+/// The class of the entropy provider urandom is read from, and the most bytes
+/// one HRNG_IPC_GET_BYTES_REQ asks for (HRNG_MAX_BYTES_PER_REQ,
+/// wasmos_driver_abi.h; docs/architecture/15-drivers-and-services.md).
+const HRNG_CLASS = "hrng";
+const HRNG_MAX_BYTES_PER_REQ: usize = 4096;
+/// WASMOS_SVC_CLASS_MAX: a class name travels zero-padded to this many bytes.
+const SVC_CLASS_MAX: usize = 16;
+/// Providers one hrng enumeration reads; the first is used.
+const HRNG_LOOKUP_ENTRIES: usize = 4;
+
 const BACKEND_CLASS = "fs.backend";
 const SYSFS_CLASS = "sysfs";
 const SYSFS_SERVICE = "sysfs";
@@ -108,8 +128,10 @@ const SEEK_SET: i32 = 0;
 const SEEK_CUR: i32 = 1;
 const SEEK_END: i32 = 2;
 
-/// File-type bits of a STAT reply's mode word. Nothing here is writable, so the
-/// permission bits are read-only ones.
+/// File-type bits of a STAT reply's mode word, POSIX-valued
+/// (src/libc/include/sys/stat.h). Only the built-in null is writable, so every
+/// other node reports read-only permission bits.
+const S_IFCHR: i32 = 0x2000;
 const S_IFREG: i32 = 0x8000;
 const S_IFDIR: i32 = 0x4000;
 const S_IFLNK: i32 = 0xA000;
@@ -143,6 +165,20 @@ var g_backend_register: driver.ClassRegister = .{};
 var g_sysfs_register: driver.ClassRegister = .{};
 var g_backend_register_id: i32 = 0;
 var g_sysfs_register_id: i32 = 0;
+
+/// The entropy provider urandom reads from: the endpoint and context of the
+/// first `hrng` provider, or -1 while there is none.
+var g_hrng_ep: i32 = -1;
+var g_hrng_ctx: i32 = -1;
+/// The class request in flight to the process manager (subscribe, then
+/// enumerate), by id; 0 when none. One buffer, owned here and acquired once,
+/// carries the class name in and the enumerated providers out: the process
+/// manager is the kernel and reads it without a grant.
+const HrngQuery = enum { none, subscribe, lookup };
+var g_hrng_query: HrngQuery = .none;
+var g_hrng_query_id: i32 = 0;
+var g_hrng_subscribed: bool = false;
+var g_hrng_bid: i32 = -1;
 
 /// Scratch, static rather than stack: a Zig WASM module here runs on an 8 KiB
 /// shadow stack.
@@ -272,6 +308,8 @@ const FsCtx = struct {
     path: []u8 = &.{},
     pos: usize = 0,
     follow_final: bool = true,
+    /// An OPEN for writing: admitted only by the built-in null.
+    writing: bool = false,
     listing: driver.FsListing = .{},
 
     fn free(self: *FsCtx) void {
@@ -280,9 +318,10 @@ const FsCtx = struct {
     }
 };
 
-const JobOp = enum { render, list, lookup };
+const JobOp = enum { render, list, lookup, entropy };
 
-/// A request sysfs sent an owner, waiting for its answer.
+/// A request sysfs sent an owner -- or, for `entropy`, the hrng provider --
+/// waiting for its answer.
 const Job = struct {
     id: i32,
     op: JobOp,
@@ -296,6 +335,8 @@ const Job = struct {
     /// Where the owner's answer starts in `bid`: after the request record and,
     /// for a LOOKUP, the name it carries.
     out_offset: u32,
+    /// ENTROPY: the bytes asked for, the most the provider may answer.
+    want: u32 = 0,
     fs: FsCtx,
 };
 
@@ -383,15 +424,25 @@ fn startJob(fs_in: FsCtx, ref: Ref, job_op: JobOp, msg_type: i32, cursor: u32, n
     updatePollTimeout();
 }
 
-/// Fail every job whose deadline has passed with OWNER_TIMEOUT. A late answer
-/// then matches no job and is dropped.
+/// What a job ends with when its peer misses the deadline, and when its peer
+/// goes: an owner's in the sysfs domain, the entropy provider's in hrng's.
+fn timeoutCode(job_op: JobOp) i32 {
+    return if (job_op == .entropy) status.WASMOS_ERR_HRNG_TIMEOUT else status.WASMOS_ERR_SYSFS_OWNER_TIMEOUT;
+}
+
+fn goneCode(job_op: JobOp) i32 {
+    return if (job_op == .entropy) status.WASMOS_ERR_HRNG_NOT_READY else status.WASMOS_ERR_SYSFS_NODE_GONE;
+}
+
+/// Fail every job whose deadline has passed. A late answer then matches no job
+/// and is dropped.
 fn expireJobs() void {
     const now = ticks();
     var i: usize = 0;
     while (i < g_jobs.items.len) {
         const left: i32 = @bitCast(g_jobs.items[i].deadline -% now);
         if (left <= 0) {
-            failJob(i, status.WASMOS_ERR_SYSFS_OWNER_TIMEOUT);
+            failJob(i, timeoutCode(g_jobs.items[i].op));
         } else {
             i += 1;
         }
@@ -434,6 +485,12 @@ fn handleJobAnswer(msg: *const co.IpcMessage) void {
         .render => finishRender(&job, bytes),
         .list => finishList(&job, bytes, msg.arg2, msg.arg3),
         .lookup => finishLookup(&job, bytes),
+        // Entropy answers are HRNG_IPC_*, matched in handleEntropyAnswer.
+        .entropy => {
+            driver.bufferRelease(job.bid);
+            failMsg(&job.fs.msg, status.WASMOS_ERR_HRNG_PROTOCOL);
+            job.fs.free();
+        },
     }
 }
 
@@ -549,10 +606,16 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
             return switch (ref.kind) {
                 .dir, .listed_dir => reply(msg.source, msg.request_id, 0, S_IFDIR | 0o555),
                 .link => reply(msg.source, msg.request_id, @intCast(ref.target_len), S_IFLNK | 0o777),
+                // A stream has no size; null alone takes writes.
+                .stream => reply(msg.source, msg.request_id, 0, S_IFCHR | @as(i32, if (ref.builtin == .dev_null) 0o666 else 0o444)),
                 else => reply(msg.source, msg.request_id, 0, S_IFREG | 0o444),
             };
         },
-        op.FS_IPC_OPEN_REQ => switch (ref.kind) {
+        op.FS_IPC_OPEN_REQ => if (fs.writing and ref.builtin != .dev_null) {
+            // Refused before an owner renders for nothing.
+            failMsg(msg, if (ref.kind == .dir or ref.kind == .listed_dir) status.WASMOS_ERR_FS_IS_DIR else status.WASMOS_ERR_FS_READ_ONLY);
+            return fs.free();
+        } else switch (ref.kind) {
             .dir, .listed_dir => {
                 failMsg(msg, status.WASMOS_ERR_FS_IS_DIR);
                 return fs.free();
@@ -573,6 +636,16 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
                     return fs.free();
                 }
                 return startJob(fs, ref, .render, op.SYSFS_RENDER_REQ, 0, &.{});
+            },
+            .stream => {
+                defer fs.free();
+                // An owner's stream is served with the write path
+                // (docs/architecture/40-sysfs.md, "Writes"), and registering
+                // one is refused until then: every stream here is built in.
+                if (ref.builtin == .none) return failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED);
+                const fd = g_store.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = ref.builtin, .writable = fs.writing }) catch
+                    return failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
+                return reply(msg.source, msg.request_id, fd, 0);
             },
             else => {
                 failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED);
@@ -627,6 +700,141 @@ fn beginWalk(fs_in: FsCtx, path: []const u8, creating: bool) void {
     }
 }
 
+// --- the entropy provider ------------------------------------------------------
+
+/// A READ of urandom: ask the hrng provider for up to `want_in` bytes in a
+/// buffer sysfs owns and lends WRITE -- sysfs is the client of this exchange
+/// (docs/architecture/12-dma-transfers.md) -- and answer the READ when the
+/// provider does. Without a provider the READ fails with HRNG_NOT_READY; a
+/// stream never reads as end of file.
+fn startEntropy(msg: *const co.IpcMessage, want_in: usize) void {
+    var want = want_in;
+    if (want > HRNG_MAX_BYTES_PER_REQ) want = HRNG_MAX_BYTES_PER_REQ;
+    if (want == 0) return reply(msg.source, msg.request_id, 0, 0);
+    if (g_hrng_ep < 0) return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+    const bid = driver.bufferAcquire(want) orelse return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
+    const borrow = driver.bufferBorrow(g_hrng_ep, bid, driver.BUFFER_GRANT_WRITE) orelse {
+        driver.bufferRelease(bid);
+        return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+    };
+    const id = nextId();
+    if (driver.send(g_hrng_ep, g_owner_ep, op.HRNG_IPC_GET_BYTES_REQ, id, bid, @intCast(want), 0, 0) != 0) {
+        driver.bufferRelease(bid);
+        return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+    }
+    g_jobs.append(alloc, .{
+        .id = id,
+        .op = .entropy,
+        .owner_ep = g_hrng_ep,
+        .owner_ctx = g_hrng_ctx,
+        .bid = bid,
+        .borrow = borrow,
+        .deadline = ticks() +% OWNER_TIMEOUT_TICKS,
+        .out_offset = 0,
+        .want = @intCast(want),
+        .fs = .{ .msg = msg.* },
+    }) catch {
+        driver.bufferRelease(bid);
+        return failMsg(msg, status.WASMOS_ERR_FS_NO_SPACE);
+    };
+    updatePollTimeout();
+}
+
+/// The provider's answer to an ENTROPY job: HRNG_IPC_RESP with the bytes
+/// written in arg0, or HRNG_IPC_ERROR with a packed hrng code.
+fn handleEntropyAnswer(msg: *const co.IpcMessage) void {
+    const i = findJob(msg.source, msg.request_id) orelse return;
+    if (g_jobs.items[i].op != .entropy) return failJob(i, status.WASMOS_ERR_SYSFS_BAD_REQUEST);
+    if (msg.type == op.HRNG_IPC_ERROR) {
+        return failJob(i, if (msg.arg0 < 0) msg.arg0 else status.WASMOS_ERR_HRNG_PROTOCOL);
+    }
+    var job = g_jobs.orderedRemove(i);
+    updatePollTimeout();
+    defer job.fs.free();
+    defer driver.bufferRelease(job.bid);
+    driver.bufferUnborrow(job.borrow);
+    const reader = &job.fs.msg;
+    // No bytes would read as end of file, which a stream never is.
+    if (msg.arg0 == 0) return failMsg(reader, status.WASMOS_ERR_HRNG_NOT_READY);
+    if (msg.arg0 < 0 or @as(u32, @intCast(msg.arg0)) > job.want) return failMsg(reader, status.WASMOS_ERR_HRNG_PROTOCOL);
+    const n: usize = @intCast(msg.arg0);
+    if (!driver.bufferReadBytes(job.bid, g_stage[0..n], 0) or !driver.bufferWrite(reader.arg2, g_stage[0..n], 0)) {
+        return failMsg(reader, status.WASMOS_ERR_FS_BUFFER);
+    }
+    reply(reader.source, reader.request_id, @intCast(n), 0);
+}
+
+/// Send the process manager the next class request for `hrng`: the
+/// subscription first, then the enumeration, so a provider that registers in
+/// between is reported by an event rather than missed. One request at a time.
+fn hrngQuery(kind: HrngQuery) void {
+    if (kind == .none or g_hrng_query != .none or g_hrng_bid < 0) return;
+    var name: [SVC_CLASS_MAX]u8 = @splat(0);
+    @memcpy(name[0..HRNG_CLASS.len], HRNG_CLASS);
+    if (!driver.bufferWrite(g_hrng_bid, &name, 0)) return;
+    const id = nextId();
+    const rc = if (kind == .subscribe)
+        driver.send(g_proc_endpoint, g_owner_ep, op.SVC_IPC_SUBSCRIBE_CLASS_REQ, id, g_owner_ep, g_hrng_bid, 0, 0)
+    else
+        driver.send(g_proc_endpoint, g_owner_ep, op.SVC_IPC_LOOKUP_CLASS_REQ, id, g_hrng_bid, @intCast(HRNG_LOOKUP_ENTRIES), 0, 0);
+    if (rc != 0) {
+        driver.log("[fs-sysfs] hrng class request could not be sent; urandom has no provider");
+        return;
+    }
+    g_hrng_query = kind;
+    g_hrng_query_id = id;
+}
+
+fn adoptHrng(ep: i32) void {
+    g_hrng_ep = ep;
+    g_hrng_ctx = driver.endpointOwner(ep);
+}
+
+/// The process manager's answer to the class request in flight; false when
+/// `msg` answers something else.
+fn handleHrngAnswer(msg: *const co.IpcMessage) bool {
+    if (g_hrng_query == .none or msg.request_id != g_hrng_query_id) return false;
+    const was = g_hrng_query;
+    g_hrng_query = .none;
+    g_hrng_query_id = 0;
+    if (was == .subscribe) {
+        if (msg.type != op.SVC_IPC_SUBSCRIBE_CLASS_RESP) {
+            var line = driver.Line{};
+            _ = line.str("[fs-sysfs] hrng subscription refused: ").str(status.errorCodeName(msg.arg0));
+            line.end();
+            return true;
+        }
+        hrngQuery(.lookup);
+        return true;
+    }
+    if (msg.type != op.SVC_IPC_LOOKUP_CLASS_RESP or msg.arg0 < 1 or g_hrng_ep >= 0) return true;
+    var entries: [HRNG_LOOKUP_ENTRIES]driver.ClassEntry = undefined;
+    if (driver.bufferRead(g_hrng_bid, &entries, 0)) adoptHrng(@bitCast(entries[0].endpoint));
+    return true;
+}
+
+/// An existence event of the one class sysfs subscribes to, hrng: adopt a
+/// provider when there is none, and when the one in use goes, fail what waits
+/// on it and enumerate again for another.
+fn handleClassEvent(msg: *const co.IpcMessage) void {
+    if (msg.arg0 == abi.SVC_CLASS_EVENT_ADD) {
+        if (g_hrng_ep < 0) adoptHrng(msg.arg2);
+        return;
+    }
+    if (msg.arg0 != abi.SVC_CLASS_EVENT_REMOVE or msg.arg2 != g_hrng_ep) return;
+    g_hrng_ep = -1;
+    g_hrng_ctx = -1;
+    var i: usize = 0;
+    while (i < g_jobs.items.len) {
+        if (g_jobs.items[i].op == .entropy) {
+            failJob(i, status.WASMOS_ERR_HRNG_NOT_READY);
+        } else {
+            i += 1;
+        }
+    }
+    hrngQuery(.lookup);
+}
+
 // --- FS operations -------------------------------------------------------------
 
 /// Report this backend's identity into the buffer fs-manager supplied.
@@ -638,8 +846,9 @@ fn handleBackendInfo(msg: *const co.IpcMessage) void {
     _ = driver.send(msg.source, endpoint(), op.FSMGR_IPC_BACKEND_INFO_RESP, msg.request_id, BACKEND_PSEUDO, abi.FS_TYPE_SYSFS, name_len, NO_DEVICE_ID);
 }
 
-/// OPEN: arg0 = path length, arg1 = flags, arg2 = the path's buffer. Every
-/// writing open is refused: the first version serves no write
+/// OPEN: arg0 = path length, arg1 = flags, arg2 = the path's buffer. A writing
+/// open is admitted by the built-in null alone and refused as read-only
+/// everywhere else, a creating one of a missing name included
 /// (docs/architecture/40-sysfs.md, "Writes").
 fn handleOpen(msg: *const co.IpcMessage) void {
     const flags = msg.arg1;
@@ -650,12 +859,8 @@ fn handleOpen(msg: *const co.IpcMessage) void {
         .err => |code| return failMsg(msg, code),
         .ok => |p| p,
     };
-    if ((flags & O_WRITING) != 0) {
-        // A creating open of a missing name is refused as read-only too; one of
-        // an existing node is refused before an owner renders for nothing.
-        return failMsg(msg, status.WASMOS_ERR_FS_READ_ONLY);
-    }
-    beginWalk(.{ .msg = msg.*, .follow_final = (flags & abi.FS_PATH_NOFOLLOW) == 0 }, path, false);
+    const writing = (flags & O_WRITING) != 0;
+    beginWalk(.{ .msg = msg.*, .follow_final = (flags & abi.FS_PATH_NOFOLLOW) == 0, .writing = writing }, path, writing);
 }
 
 /// STAT: arg0 = path length, arg1 = FS_PATH_NOFOLLOW or 0, arg2 = the buffer.
@@ -685,13 +890,26 @@ fn fdLookup(fd: i32) ?*store.Fd {
     return g_store.getFd(fd);
 }
 
-/// READ: arg0 = fd, arg1 = byte count, arg2 = the client's buffer.
+/// READ: arg0 = fd, arg1 = byte count, arg2 = the client's buffer. A stream
+/// is served as it comes: null is at end of file, zero fills the read, and
+/// urandom asks the entropy provider for the bytes.
 fn handleRead(msg: *const co.IpcMessage) void {
     const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
     if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
     var want: usize = @intCast(msg.arg1);
     const room = driver.xferBufferSize();
     if (want > room) want = room;
+    if (want > g_stage.len) want = g_stage.len;
+    switch (fd.builtin) {
+        .dev_null => return reply(msg.source, msg.request_id, 0, 0),
+        .dev_zero => {
+            @memset(g_stage[0..want], 0);
+            if (want > 0 and !driver.bufferWrite(msg.arg2, g_stage[0..want], 0)) return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
+            return reply(msg.source, msg.request_id, @intCast(want), 0);
+        },
+        .dev_urandom => return startEntropy(msg, want),
+        .none, .version => {},
+    }
     const left: usize = fd.len - fd.offset;
     if (want > left) want = left;
     if (want > g_stage.len) want = g_stage.len;
@@ -710,10 +928,33 @@ fn handleRead(msg: *const co.IpcMessage) void {
     reply(msg.source, msg.request_id, @intCast(want), 0);
 }
 
+/// WRITE: arg0 = fd, arg1 = byte count, arg2 = the client's buffer. Only a
+/// descriptor of null opened for writing exists to take one, and null discards
+/// the bytes unread: a write of what one transfer carries is answered whole.
+fn handleWrite(msg: *const co.IpcMessage) void {
+    const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
+    if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
+    // An access-mode violation on the descriptor, as tmpfs reports it.
+    if (!fd.writable) return failMsg(msg, status.WASMOS_ERR_FS_ACCESS);
+    var want: usize = @intCast(msg.arg1);
+    const room = driver.xferBufferSize();
+    if (want > room) want = room;
+    reply(msg.source, msg.request_id, @intCast(want), 0);
+}
+
 /// SEEK: arg0 = fd, arg1 = delta, arg2 = whence; an offset outside [0, size]
-/// is refused.
+/// is refused. A stream has no position: every seek succeeds and moves
+/// nothing.
 fn handleSeek(msg: *const co.IpcMessage) void {
     const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
+    switch (msg.arg2) {
+        SEEK_SET, SEEK_CUR, SEEK_END => {},
+        else => return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS),
+    }
+    switch (fd.builtin) {
+        .dev_null, .dev_zero, .dev_urandom => return reply(msg.source, msg.request_id, 0, 0),
+        .none, .version => {},
+    }
     const size: i64 = fd.len;
     const base: i64 = switch (msg.arg2) {
         SEEK_SET => 0,
@@ -987,7 +1228,7 @@ fn handleHangup(msg: *const co.IpcMessage) void {
     var i: usize = 0;
     while (i < g_jobs.items.len) {
         if (g_jobs.items[i].owner_ctx == ctx) {
-            failJob(i, status.WASMOS_ERR_SYSFS_NODE_GONE);
+            failJob(i, goneCode(g_jobs.items[i].op));
         } else {
             i += 1;
         }
@@ -1034,7 +1275,13 @@ fn fromProcessManager(msg: *const co.IpcMessage) bool {
 
 fn onOwnerMessage(msg: *const co.IpcMessage) void {
     switch (msg.type) {
-        op.SVC_IPC_LOOKUP_RESP, op.SVC_IPC_REGISTER_RESP, op.SVC_IPC_ERROR => if (!fromProcessManager(msg)) return,
+        op.SVC_IPC_LOOKUP_RESP,
+        op.SVC_IPC_REGISTER_RESP,
+        op.SVC_IPC_ERROR,
+        op.SVC_IPC_SUBSCRIBE_CLASS_RESP,
+        op.SVC_IPC_LOOKUP_CLASS_RESP,
+        op.SVC_IPC_CLASS_EVENT,
+        => if (!fromProcessManager(msg)) return,
         else => {},
     }
     switch (msg.type) {
@@ -1043,7 +1290,10 @@ fn onOwnerMessage(msg: *const co.IpcMessage) void {
         op.SYSFS_IPC_RESP, op.SYSFS_IPC_ERROR => handleJobAnswer(msg),
         op.SVC_IPC_LOOKUP_RESP => handleLookupAnswer(msg),
         op.SVC_IPC_REGISTER_RESP => _ = handleRegisterAnswer(msg),
-        op.SVC_IPC_ERROR => if (!handleRegisterAnswer(msg)) handleLookupAnswer(msg),
+        op.SVC_IPC_ERROR => if (!handleRegisterAnswer(msg) and !handleHrngAnswer(msg)) handleLookupAnswer(msg),
+        op.SVC_IPC_SUBSCRIBE_CLASS_RESP, op.SVC_IPC_LOOKUP_CLASS_RESP => _ = handleHrngAnswer(msg),
+        op.SVC_IPC_CLASS_EVENT => handleClassEvent(msg),
+        op.HRNG_IPC_RESP, op.HRNG_IPC_ERROR => handleEntropyAnswer(msg),
         op.WASMOS_IPC_HANGUP => handleHangup(msg),
         // A request this endpoint does not serve is answered, so the sender is
         // not left waiting for an answer that never comes.
@@ -1094,10 +1344,10 @@ fn onMessage(user: ?*anyopaque, msg: *const co.IpcMessage) callconv(.c) void {
         op.FS_IPC_SEEK_REQ => handleSeek(msg),
         op.FS_IPC_CLOSE_REQ => handleClose(msg),
         op.FS_IPC_READDIR_REQ => handleReaddir(msg),
-        // TODO(#639): every write is refused as read-only, so no node accepts
-        // one: the built-in null (step 2) and the owner write path
-        // (architecture/40-sysfs.md, "Writes") are not served yet.
-        op.FS_IPC_WRITE_REQ,
+        op.FS_IPC_WRITE_REQ => handleWrite(msg),
+        // TODO(#639): no registered node takes a write until the owner write
+        // path (architecture/40-sysfs.md, "Writes") is served, so tty and
+        // writable settings cannot be offered yet.
         op.FS_IPC_MKDIR_REQ,
         op.FS_IPC_UNLINK_REQ,
         op.FS_IPC_RMDIR_REQ,
@@ -1144,7 +1394,7 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
     };
     g_store_ready = true;
     // The built-in nodes are in place before the first registration is taken.
-    _ = g_store.addBuiltin(null, "version", .leaf, .version) catch {
+    g_store.addBuiltins() catch {
         driver.log("[fs-sysfs] no memory for the built-in nodes; not registering");
         return;
     };
@@ -1156,6 +1406,12 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
         driver.log("[fs-sysfs] owner endpoint could not be created; not registering");
         return;
     }
+
+    // urandom's provider, found by class; until one is known its reads fail
+    // with HRNG_NOT_READY.
+    g_hrng_bid = driver.bufferAcquire(SVC_CLASS_MAX + HRNG_LOOKUP_ENTRIES * @sizeOf(driver.ClassEntry)) orelse -1;
+    if (g_hrng_bid < 0) driver.log("[fs-sysfs] no buffer for the hrng lookup; urandom has no provider");
+    hrngQuery(.subscribe);
 
     // Both registrations are asynchronous: their answers arrive on the
     // endpoint each is sent from and are matched in the dispatcher.

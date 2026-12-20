@@ -383,7 +383,8 @@ buffer, and replies asynchronously.
 | `HRNG_IPC_ERROR`         | `0xCFF` | `arg0=HRNG_STATUS_*`                         |
 
 `HRNG_MAX_BYTES_PER_REQ` is 4096. `libsys` splits larger byte-array requests
-through its event-loop intent mechanism.
+through its event-loop intent mechanism. sysfs serves `/dev/urandom` from this
+class, one request per READ ([sysfs](40-sysfs.md), "Node Kinds").
 
 #### `virtio_snd` — virtio Sound Driver
 

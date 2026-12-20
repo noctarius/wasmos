@@ -365,6 +365,60 @@ test "a node built into sysfs cannot be claimed or unregistered" {
     try std.testing.expect(!s.unregister(store.SELF, 0));
 }
 
+fn expectBuiltin(s: *Store, path: []const u8, kind: store.Kind, builtin: store.Builtin) !void {
+    switch (s.walk(path, true)) {
+        .node => |n| {
+            try std.testing.expectEqual(kind, n.kind);
+            try std.testing.expectEqual(builtin, n.builtin);
+            try std.testing.expectEqual(store.SELF, n.owner);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "the built-in tree holds version and the device streams under devices/char" {
+    var s = try newStore();
+    defer s.deinit();
+    try s.addBuiltins();
+    try expectBuiltin(&s, "version", .leaf, .version);
+    try expectBuiltin(&s, "devices", .dir, .none);
+    try expectBuiltin(&s, "devices/char", .dir, .none);
+    try expectBuiltin(&s, "devices/char/null", .stream, .dev_null);
+    try expectBuiltin(&s, "devices/char/zero", .stream, .dev_zero);
+    try expectBuiltin(&s, "devices/char/urandom", .stream, .dev_urandom);
+}
+
+test "an owner attaches below the built-in directories, cannot claim them, and its sweep leaves them" {
+    var s = try newStore();
+    defer s.deinit();
+    try s.addBuiltins();
+    var c = TestChecker{ .allow = "devices" };
+    var claim = Desc{};
+    _ = claim.add(0, 1, DIR, "devices", "");
+    try expectRefused(register(&s, OWNER_A, EP_A, &claim, &c), 0, .name_taken);
+    var dev = Desc{};
+    _ = dev.add(0, 2, LEAF, "devices/char/null", "");
+    try expectRefused(register(&s, OWNER_A, EP_A, &dev, &c), 0, .name_taken);
+    var d = Desc{};
+    _ = d.add(0, 3, DIR, "devices/pci", "")
+        .add(3, 4, LEAF, "vendor", "");
+    try expectApplied(register(&s, OWNER_A, EP_A, &d, &c), 2);
+    try std.testing.expect(s.walk("devices/pci/vendor", true) == .node);
+    try std.testing.expectEqual(@as(usize, 2), s.sweep(OWNER_A));
+    try expectBuiltin(&s, "devices", .dir, .none);
+    try expectBuiltin(&s, "devices/char/urandom", .stream, .dev_urandom);
+    try std.testing.expect(s.walk("devices/pci", true) == .missing);
+}
+
+test "a writable descriptor is recorded as one" {
+    var s = try newStore();
+    defer s.deinit();
+    const fd = try s.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = .dev_null, .writable = true });
+    try std.testing.expect(s.getFd(fd).?.writable);
+    try std.testing.expectEqual(@as(u32, 0), s.snapshots);
+    _ = s.closeFd(fd);
+}
+
 // --- walking -----------------------------------------------------------------
 
 fn populated() !Store {

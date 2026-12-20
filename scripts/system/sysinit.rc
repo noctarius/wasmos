@@ -26,6 +26,14 @@ wait-svc keyring
 # scratch space on the same root for programs that hand data on through a file:
 # Doom's OPL music writes each song there for its MIDI file reader.
 exec /boot/system/utils/mkdir.wap -p /var/log /tmp
+
+# /dev is a link into sysfs's device nodes (docs/architecture/40-sysfs.md,
+# "Layout"): null, zero and urandom, so a program opening /dev/null finds it
+# through fs-manager like any link. It dangles until the boot rule has mounted
+# /sys, and an open through it is NOT_FOUND until then.
+if -f /boot/system/drivers/fs_sysfs.wap then
+    exec /boot/system/utils/ln.wap -s /sys/devices/char /dev
+endif
 if -f /boot/system/services/logger.wap then
     service logger /boot/system/services/logger.wap
 endif

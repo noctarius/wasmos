@@ -46,6 +46,8 @@ export const S_IFMT: i32 = 0xf000;
 export const S_IFREG: i32 = 0x8000;
 export const S_IFDIR: i32 = 0x4000;
 export const S_IFLNK: i32 = 0xa000;
+/** A character device: a sysfs stream such as /dev/null (no size). */
+export const S_IFCHR: i32 = 0x2000;
 export const O_RDONLY: i32 = 0;
 export const O_WRONLY: i32 = 1;
 export const O_APPEND: i32 = 0x0008;

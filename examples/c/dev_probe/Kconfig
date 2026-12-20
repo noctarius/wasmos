@@ -1,0 +1,3 @@
+config WASMOS_PROBE_DEV_PROBE
+    bool "dev_probe"
+    default y

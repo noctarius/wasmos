@@ -37,7 +37,8 @@
 /* On-wire width of the subsystem tag. */
 #define WASMOS_APP_SUBSYSTEM_TAG_LEN 8u
 
-/* Header flags. DRIVER / SERVICE / APP are the package kind; exactly one is set.
+/* Header flags. DRIVER / SERVICE / APP / LIBRARY are the package kind; exactly
+ * one is set.
  * NATIVE marks an ELF payload and is valid only with DRIVER or SERVICE.
  * WANTS_TTY and WANTS_GUI are requests the package makes of its spawner:
  * WANTS_TTY asks for a controlling TTY (the process manager fills
@@ -53,6 +54,14 @@
 #define WASMOS_APP_FLAG_STORAGE_BOOTSTRAP (1u << 5)
 #define WASMOS_APP_FLAG_WANTS_TTY (1u << 6)
 #define WASMOS_APP_FLAG_WANTS_GUI (1u << 7)
+/* A library package (.wlp; docs/architecture/41-dynamic-libraries.md): loaded
+ * into the link set of a process that needs it, never spawned. It is a kind of
+ * its own -- none of DRIVER / SERVICE / APP is set beside it -- and carries no
+ * capabilities, no regions, and none of NATIVE, NEEDS_PRIV, STORAGE_BOOTSTRAP,
+ * WANTS_TTY and WANTS_GUI. Its entry is empty. A kernel that predates the flag
+ * refuses to spawn it because no spawnable kind is set, so the flag needs no
+ * format version of its own. */
+#define WASMOS_APP_FLAG_LIBRARY (1u << 8)
 
 /* Most WARP AOT binaries one package carries: one per architecture it ships
  * compiled code for (v12; each tagged with its host-call table since v13). */

@@ -56,6 +56,10 @@ extern "C" uint32_t warp_mem_charge_bound(uint64_t bytes);
 extern "C" void warp_mem_discharge(uint32_t pid, uint64_t bytes);
 
 #ifdef WASMOS_WASM_RUNTIME_WARP
+extern "C" int warp_mem_ring3_map_jit_at(uint64_t user_root, uint8_t const* jit_kernel_ptr,
+                                         size_t jit_size, uint64_t user_base);
+extern "C" int warp_mem_ring3_map_linmem_at(uint64_t user_root, uint8_t const* linmem_kernel_ptr,
+                                            uint64_t user_linmem_base);
 extern "C" int warp_linmem_kernel_window_query(const uint8_t* linmem_kernel_ptr,
                                                uint64_t* out_slot_va_base,
                                                uint64_t* out_basedata_length,
@@ -419,6 +423,13 @@ extern "C" void warp_mem_kmalloc_unregister(uint64_t phys) {
  * pages mapped so far are left in place. */
 extern "C" int warp_mem_ring3_map_jit(uint64_t user_root, uint8_t const* jit_kernel_ptr,
                                       size_t jit_size) {
+    return warp_mem_ring3_map_jit_at(user_root, jit_kernel_ptr, jit_size, WARP_R3_JIT_BASE);
+}
+
+/* warp_mem_ring3_map_jit at the page-aligned user VA `user_base` (a link-set
+ * library's member window, warp_ring3.h). */
+extern "C" int warp_mem_ring3_map_jit_at(uint64_t user_root, uint8_t const* jit_kernel_ptr,
+                                         size_t jit_size, uint64_t user_base) {
     if (!jit_kernel_ptr || jit_size == 0)
         return -1;
     uint64_t jit_virt = reinterpret_cast<uint64_t>(jit_kernel_ptr);
@@ -429,7 +440,7 @@ extern "C" int warp_mem_ring3_map_jit(uint64_t user_root, uint8_t const* jit_ker
     uint64_t flags = MEM_REGION_FLAG_READ | MEM_REGION_FLAG_EXEC | MEM_REGION_FLAG_USER;
     for (uint64_t i = 0; i < pages; ++i) {
         if (paging_map_4k_in_root(
-                user_root, WARP_R3_JIT_BASE + i * kPageSize, phys + i * kPageSize, flags) != 0) {
+                user_root, user_base + i * kPageSize, phys + i * kPageSize, flags) != 0) {
             return -1;
         }
     }
@@ -540,6 +551,16 @@ extern "C" void warp_mem_ring3_release_root(uint64_t user_root) {
 }
 
 extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linmem_kernel_ptr) {
+    return warp_mem_ring3_map_linmem_at(user_root, linmem_kernel_ptr, WARP_R3_LINMEM_BASE);
+}
+
+/* warp_mem_ring3_map_linmem with the linear-memory window at the page-aligned
+ * user VA `user_linmem_base` instead of WARP_R3_LINMEM_BASE: a link-set library
+ * instance's member window (warp_ring3.h). A library's block is always a
+ * dedicated slot (warp_linmem_link_set_hint); the contiguous layout is
+ * published only at WARP_R3_LINMEM_BASE, the one window its root state covers. */
+extern "C" int warp_mem_ring3_map_linmem_at(uint64_t user_root, uint8_t const* linmem_kernel_ptr,
+                                            uint64_t user_linmem_base) {
     if (!linmem_kernel_ptr) {
         klog_write("[warp] r3 linmem: null kernel base\n");
         return -1;
@@ -555,9 +576,19 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
             klog_write("[warp] r3 linmem: slot window query failed\n");
             return -1;
         }
+        /* The slot's whole pages before the block's data hold only the allocator
+         * header (warp/shim.cpp, linmem_slot_header): kernel-only, not published. */
         uint64_t data_offset = linmem_virt - basedataLength - slot_va_base;
-        uint64_t user_linmem_base = WARP_R3_LINMEM_BASE + (linmem_virt & (kPageSize - 1ULL));
-        uint64_t user_va_base = user_linmem_base - data_offset - basedataLength;
+        uint64_t header_bytes = data_offset & ~(kPageSize - 1ULL);
+        if (header_bytes / kPageSize >= total_pages) {
+            klog_write("[warp] r3 linmem: slot has no committed data page\n");
+            return -1;
+        }
+        uint64_t data_va_base = slot_va_base + header_bytes;
+        data_offset -= header_bytes;
+        total_pages -= header_bytes / kPageSize;
+        uint64_t user_linmem = user_linmem_base + (linmem_virt & (kPageSize - 1ULL));
+        uint64_t user_va_base = user_linmem - data_offset - basedataLength;
         Ring3LinmemMapState* state = ring3_slot_map(slot_va_base, true);
         if (!state) {
             klog_write("[warp] r3 linmem: no state for the slot (outside the window, or out of "
@@ -571,7 +602,7 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         int rc = ring3_map_linmem_locked(state,
                                          user_root,
                                          user_va_base,
-                                         slot_va_base,
+                                         data_va_base,
                                          total_pages,
                                          basedataLength,
                                          data_offset,
@@ -580,7 +611,7 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         return rc;
     }
 
-    if (linmem_virt < kHalfBase) {
+    if (linmem_virt < kHalfBase || user_linmem_base != WARP_R3_LINMEM_BASE) {
         klog_write("[warp] r3 linmem: base is not a kernel alias\n");
         return -1;
     }

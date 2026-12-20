@@ -78,6 +78,83 @@ void arch_warp_r3_write_return_page(uint8_t* page) {
     et[28] = 0xe3;
 }
 
+/* SysV: the stub is entered with params in rdi, results in rsi, ctx in rdx and
+ * rsp 8 bytes below a 16-byte boundary; the wrapper takes (rdi, rsi, rdx, rcx).
+ *   sub rsp, 24 ; mov qword [rsp], 0        trap slot at [rsp], rsp aligned
+ *   mov rcx, rsi ; mov rdx, rsp             results, &trap
+ *   movabs rsi, linmem ; movabs rax, wrapper ; call rax
+ *   mov rax, [rsp] ; test rax, rax ; jnz trap
+ *   add rsp, 24 ; ret
+ * trap:
+ *   movabs rcx, trap_slot ; mov [rcx], rax ; movabs rax, return ; jmp rax */
+void arch_warp_r3_write_call_stub(uint8_t* dst, uint64_t wrapper_va, uint64_t linmem_va,
+                                  uint64_t trap_slot_va, uint64_t return_va) {
+    static const uint8_t k_head[] = {0x48,
+                                     0x83,
+                                     0xEC,
+                                     0x18,
+                                     0x48,
+                                     0xC7,
+                                     0x04,
+                                     0x24,
+                                     0x00,
+                                     0x00,
+                                     0x00,
+                                     0x00,
+                                     0x48,
+                                     0x89,
+                                     0xF1,
+                                     0x48,
+                                     0x89,
+                                     0xE2};
+    uint8_t* p = dst;
+    for (uint32_t i = 0; i < sizeof(k_head); ++i) {
+        *p++ = k_head[i];
+    }
+    *p++ = 0x48; /* movabs rsi, imm64 */
+    *p++ = 0xBE;
+    put_u64(p, linmem_va);
+    p += 8;
+    *p++ = 0x48; /* movabs rax, imm64 */
+    *p++ = 0xB8;
+    put_u64(p, wrapper_va);
+    p += 8;
+    static const uint8_t k_call[] = {0xFF,
+                                     0xD0, /* call rax */
+                                     0x48,
+                                     0x8B,
+                                     0x04,
+                                     0x24, /* mov rax, [rsp] */
+                                     0x48,
+                                     0x85,
+                                     0xC0, /* test rax, rax */
+                                     0x75,
+                                     0x05, /* jnz +5 */
+                                     0x48,
+                                     0x83,
+                                     0xC4,
+                                     0x18,
+                                     0xC3, /* add rsp, 24 ; ret */
+                                     0x48,
+                                     0xB9}; /* movabs rcx, imm64 */
+    for (uint32_t i = 0; i < sizeof(k_call); ++i) {
+        *p++ = k_call[i];
+    }
+    put_u64(p, trap_slot_va);
+    p += 8;
+    *p++ = 0x48; /* mov [rcx], rax */
+    *p++ = 0x89;
+    *p++ = 0x01;
+    *p++ = 0x48; /* movabs rax, imm64 */
+    *p++ = 0xB8;
+    put_u64(p, return_va);
+    p += 8;
+    *p++ = 0xFF; /* jmp rax */
+    *p++ = 0xE0;
+    *p++ = 0x0F; /* ud2 */
+    *p++ = 0x0B;
+}
+
 /* The return address is the top stack slot, as a call would leave it, so the
  * wrapper's ret pops call->return_va. The four argument registers are loaded
  * from memory operands so the compiler cannot allocate the iretq frame values

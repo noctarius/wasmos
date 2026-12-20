@@ -79,6 +79,24 @@ typedef struct {
     uint64_t args[4];          /* the wrapper's first four integer arguments */
 } arch_warp_r3_call_t;
 
+/* The bytes one cross-instance call stub takes (arch_warp_r3_write_call_stub). */
+#define WARP_R3_CALL_STUB_BYTES 128u
+
+/* Write the stub through which one instance of a dylink.0 link set calls a
+ * function another instance exports (docs/architecture/41-dynamic-libraries.md,
+ * "WARP: One Instance per Module"), at `dst`, at most WARP_R3_CALL_STUB_BYTES.
+ * The caller binds it as a WARP V2 import, f(params, results, ctx) with the
+ * native calling convention: params and results are 8-byte slots in signature
+ * order, the slot layout the export wrapper `wrapper_va` reads its serialized
+ * arguments in. The stub calls wrapper(params, linmem_va, &trap, results), the
+ * target instance's linear-memory base as linMem, and returns when trap is 0.
+ * A trap ends the process (doc 41, rule 6): the stub stores the trap code at
+ * `trap_slot_va`, the outermost ring-3 frame's trap code, and jumps to
+ * `return_va`, the return trampoline, which leaves ring 3 through
+ * WASMOS_SYSCALL_WARP_RETURN. Only caller-saved registers are written. */
+void arch_warp_r3_write_call_stub(uint8_t* dst, uint64_t wrapper_va, uint64_t linmem_va,
+                                  uint64_t trap_slot_va, uint64_t return_va);
+
 /* Leave the kernel for user mode at call->entry_va, with interrupts enabled,
  * call->args in the first four argument registers, and the stack pointer and
  * return address arranged so that the wrapper's return lands on

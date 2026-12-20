@@ -80,6 +80,7 @@ def build(b):
                 b.src("scripts/make_wasmos_app.c"),
                 b.src("scripts/make_wasmos_app_manifest.c"),
                 b.src("scripts/make_wasmos_app_rsa.c"),
+                b.src("scripts/make_wasmos_app_needed.c"),
                 *b.exports["monocypher"]["sources"],
                 *b.exports["tinycbor"]["sources"],
                 *b.exports["nanosvg"]["sources"],

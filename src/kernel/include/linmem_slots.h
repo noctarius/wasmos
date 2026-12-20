@@ -55,11 +55,24 @@ void linmem_slot_release(uint32_t slot);
 /* Kernel VA base of a slot index. */
 uint64_t linmem_slot_va(uint32_t slot);
 
-/* Commit (map + zero) scattered physical pages into slot-VA pages [from,to).
- * SUPERVISOR-only mapping.  Returns 0 on success, or -1 if a frame could not be
- * allocated or mapped (pages already committed earlier in this call stay
- * mapped; the caller treats a partial failure as fatal for the slot). */
+/* Commit (map + zero) scattered physical pages into slot-VA pages [from,to);
+ * a page already mapped keeps its frame.  SUPERVISOR-only mapping.  Returns 0 on
+ * success, or -1 if a frame could not be allocated or mapped (pages already
+ * committed earlier in this call stay mapped; the caller treats a partial
+ * failure as fatal for the slot). */
 int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page);
+
+/* Map the committed frames of another slot's pages, starting at src_from_page,
+ * into pages [from,to) of the slot at dst_va_base: one linear memory seen
+ * through the slots of several WARP instances (a dylink.0 link set,
+ * docs/architecture/41-dynamic-libraries.md).  Returns 0, or -1 when a source
+ * page is not committed or a destination page holds another frame. */
+int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page,
+                      uint64_t src_va_base, uint64_t src_from_page);
+
+/* Unmap pages [from,to) of a slot on every CPU without freeing their frames:
+ * how a slot drops the aliases linmem_slot_alias made. */
+void linmem_slot_unmap(uint64_t va_base, uint64_t from_page, uint64_t to_page);
 
 /* Walk-unmap and free `pages` committed pages starting at va_base. */
 void linmem_slot_decommit(uint64_t va_base, uint64_t pages);

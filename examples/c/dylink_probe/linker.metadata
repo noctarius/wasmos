@@ -1,0 +1,24 @@
+version = 1
+
+[package]
+name = "dylink-probe"
+entry = "wasmos_main"
+kind = "app"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+[link]
+# Below this module's data: the libraries' data and shadow stacks.
+library_region = 131072
+initial_memory = 262144
+max_memory = 262144
+
+[libraries]
+needed = ["libdlprobe.wlp"]
+
+[[capabilities]]
+name = "ipc.basic"
+flags = 0

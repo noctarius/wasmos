@@ -794,8 +794,13 @@ void Backend::execIndirectWasmCall(uint32_t const sigIndex, uint32_t const table
   indirectCallImpl.resolveRegisterCopies();
   common_.markLocalsAsSpilled(spilledLocalsRegMask);
 
+  uint32_t const instanceSwitchOffset{indirectCallImpl.getInstanceSwitchOffset()};
   indirectCallImpl.emitFncCallWrapper(
-      UnknownIndex, FunctionRef<void()>([this, sigIndex]() {
+      UnknownIndex, FunctionRef<void()>([this, sigIndex, instanceSwitchOffset]() {
+        if (moduleInfo_.usesLinkSetTable()) {
+          emitLinkSetIndirectCall(sigIndex, instanceSwitchOffset);
+          return;
+        }
         // Trap if EDX (Register where target table index is stored) is greater than the tableSize
         as_.INSTR(CMP_rm32_imm32).setR4RM(WasmABI::REGS::indirectCallReg).setImm32(moduleInfo_.tableInitialSize)();
         as_.cTRAP(TrapCode::INDIRECTCALL_OUTOFBOUNDS, CC::AE);
@@ -833,6 +838,99 @@ void Backend::execIndirectWasmCall(uint32_t const sigIndex, uint32_t const table
   as_.INSTR(SUB_rm64_imm8sx).setR4RM(WasmABI::REGS::memSize).setImm8(8_U8)();
 #endif
   indirectCallImpl.iterateResults();
+}
+
+// call_indirect of a dylink.0 link-set member (ModuleInfo::usesLinkSetTable): the link set's shared table (LinkSetTable), whose entry names
+// the target instance; a call into another instance switches linMem and memSize to it and back (WASMOS
+// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"). Link data is addressed from linMem, so
+// linMem alone selects the instance; such a module keeps no global in a register (Frontend::parseGlobalSection). The
+// callee instance takes over the caller's trap-unwind target, so a trap in it unwinds to the native entry of the whole
+// call chain; its previous target is restored on return, for a later native entry into it. A trap restores nothing: the
+// entry it unwinds to clears the trapping instance's target, not its own, and the instances between keep the chain's,
+// so no instance of the link set may be entered after a trap (doc 41 rule 6: a trap ends the process).
+void Backend::emitLinkSetIndirectCall(uint32_t const sigIndex, uint32_t const of_switch) const {
+  REG const entryReg{callScrRegs[0]};
+  REG const codeReg{callScrRegs[1]};
+  REG const calleeLinMemReg{callScrRegs[2]};
+  // EDX holds the table index and is free after the entry is located; it is no return register
+  REG const tmpReg{WasmABI::REGS::indirectCallReg};
+  int32_t const sw{static_cast<int32_t>(of_switch)};
+
+  // entryReg = table, bounds check against the shared entry count
+  as_.INSTR(MOV_r64_rm64).setR(entryReg).setM4RM(WasmABI::REGS::linMem, -Basedata::FromEnd::tableAddressOffset)();
+  as_.INSTR(CMP_r32_rm32).setR(WasmABI::REGS::indirectCallReg).setM4RM(entryReg, LinkSetTable::entryCount)();
+  as_.cTRAP(TrapCode::INDIRECTCALL_OUTOFBOUNDS, CC::AE);
+  as_.INSTR(MOV_r32_rm32).setR(tmpReg).setR4RM(WasmABI::REGS::indirectCallReg)(); // zero-extend the index
+  as_.INSTR(SHL_rm64_imm8).setR4RM(tmpReg).setImm8(static_cast<uint8_t>(LinkSetTable::entrySizeLog2))();
+  as_.INSTR(ADD_r64_rm64).setR(entryReg).setR4RM(tmpReg)();
+
+  // An empty entry has no code
+  as_.INSTR(MOV_r64_rm64).setR(codeReg).setM4RM(entryReg, static_cast<int32_t>(LinkSetTable::code))();
+  as_.INSTR(TEST_rm64_r64_t).setR4RM(codeReg).setR(codeReg)();
+  as_.cTRAP(TrapCode::CALLED_FUNCTION_NOT_LINKED, CC::E);
+
+  // The entry's canonical signature id against this module's id for sigIndex (canonical signature map in link data)
+  int64_t const sigMapEntryDisp{(-static_cast<int64_t>(moduleInfo_.getBasedataLength()) + static_cast<int64_t>(Basedata::FromStart::linkData)) +
+                                static_cast<int64_t>(moduleInfo_.sigMapLinkDataOffset) + (static_cast<int64_t>(sigIndex) * 4)};
+  as_.INSTR(MOV_r32_rm32).setR(tmpReg).setM4RM(entryReg, static_cast<int32_t>(LinkSetTable::sigId))();
+  as_.INSTR(CMP_r32_rm32).setR(tmpReg).setM4RM(WasmABI::REGS::linMem, static_cast<int32_t>(sigMapEntryDisp))();
+  as_.cTRAP(TrapCode::INDIRECTCALL_WRONGSIG, CC::NE);
+
+  // A target in this instance is an ordinary internal call
+  as_.INSTR(MOV_r64_rm64).setR(calleeLinMemReg).setM4RM(entryReg, static_cast<int32_t>(LinkSetTable::linMem))();
+  as_.INSTR(CMP_r64_rm64).setR(calleeLinMemReg).setR4RM(WasmABI::REGS::linMem)();
+  RelPatchObj const sameInstance{as_.prepareJMP(false, CC::E)};
+
+  // Save this instance and the callee's trap-unwind target, then hand the callee this chain's target
+  as_.INSTR(MOV_rm64_r64).setM4RM(REG::SP, sw + static_cast<int32_t>(LinkSetTable::saveLinMem)).setR(WasmABI::REGS::linMem)();
+  // coverity[autosar_cpp14_a8_5_2_violation]
+  auto const handOver = [this, sw](int32_t const field, int32_t const saveSlot) {
+    if (saveSlot >= 0) {
+      as_.INSTR(MOV_r64_rm64).setR(tmpReg).setM4RM(calleeLinMemReg, -field)();
+      as_.INSTR(MOV_rm64_r64).setM4RM(REG::SP, sw + saveSlot).setR(tmpReg)();
+    }
+    as_.INSTR(MOV_r64_rm64).setR(tmpReg).setM4RM(WasmABI::REGS::linMem, -field)();
+    as_.INSTR(MOV_rm64_r64).setM4RM(calleeLinMemReg, -field).setR(tmpReg)();
+  };
+  handOver(Basedata::FromEnd::trapStackReentry, static_cast<int32_t>(LinkSetTable::saveTrapReentry));
+  handOver(Basedata::FromEnd::trapHandlerPtr, static_cast<int32_t>(LinkSetTable::saveTrapHandler));
+  if (compiler_.shallRecordStacktrace()) {
+    // The stacktrace frame chain continues through the callee
+    handOver(Basedata::FromEnd::lastFrameRefPtr, static_cast<int32_t>(LinkSetTable::saveFrameRef));
+  }
+#if ACTIVE_STACK_OVERFLOW_CHECK
+  // One native stack runs the whole chain: the callee checks against this chain's fence
+  handOver(Basedata::FromEnd::stackFence, -1);
+#endif
+#if (MAX_WASM_STACKSIZE_BEFORE_NATIVE_CALL != 0 && !ACTIVE_STACK_OVERFLOW_CHECK) ||                                                                  \
+    (STACKSIZE_LEFT_BEFORE_NATIVE_CALL != 0 && ACTIVE_STACK_OVERFLOW_CHECK)
+  handOver(Basedata::FromEnd::nativeStackFence, -1);
+#endif
+
+  // Switch to the callee instance and call
+  as_.INSTR(MOV_r64_rm64).setR(WasmABI::REGS::linMem).setR4RM(calleeLinMemReg)();
+#if LINEAR_MEMORY_BOUNDS_CHECKS
+  as_.INSTR(MOV_r32_rm32).setR(WasmABI::REGS::memSize).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::actualLinMemByteSize)();
+  as_.INSTR(SUB_rm64_imm8sx).setR4RM(WasmABI::REGS::memSize).setImm8(8_U8)();
+#endif
+  as_.INSTR(CALL_rm64_t).setR4RM(codeReg)();
+
+  // linMem is still the callee's: restore its trap-unwind target and frame chain, then this instance (the caller
+  // reloads memSize after every call)
+  as_.INSTR(MOV_r64_rm64).setR(entryReg).setM4RM(REG::SP, sw + static_cast<int32_t>(LinkSetTable::saveTrapReentry))();
+  as_.INSTR(MOV_rm64_r64).setM4RM(WasmABI::REGS::linMem, -Basedata::FromEnd::trapStackReentry).setR(entryReg)();
+  as_.INSTR(MOV_r64_rm64).setR(entryReg).setM4RM(REG::SP, sw + static_cast<int32_t>(LinkSetTable::saveTrapHandler))();
+  as_.INSTR(MOV_rm64_r64).setM4RM(WasmABI::REGS::linMem, -Basedata::FromEnd::trapHandlerPtr).setR(entryReg)();
+  if (compiler_.shallRecordStacktrace()) {
+    as_.INSTR(MOV_r64_rm64).setR(entryReg).setM4RM(REG::SP, sw + static_cast<int32_t>(LinkSetTable::saveFrameRef))();
+    as_.INSTR(MOV_rm64_r64).setM4RM(WasmABI::REGS::linMem, -Basedata::FromEnd::lastFrameRefPtr).setR(entryReg)();
+  }
+  as_.INSTR(MOV_r64_rm64).setR(WasmABI::REGS::linMem).setM4RM(REG::SP, sw + static_cast<int32_t>(LinkSetTable::saveLinMem))();
+  RelPatchObj const switched{as_.prepareJMP(false)};
+
+  sameInstance.linkToHere();
+  as_.INSTR(CALL_rm64_t).setR4RM(codeReg)();
+  switched.linkToHere();
 }
 
 uint32_t Backend::getStackParamWidth(uint32_t const sigIndex, bool const imported) const VB_NOEXCEPT {
@@ -2800,12 +2898,28 @@ void Backend::executeLinearMemoryFill(Stack::iterator const dst, Stack::iterator
 
 /// @details Loads the current "Wasm" memory size into a scratch register (i32) and
 /// pushes it onto the stack
+void Backend::emitMemSizeCellAddress(REG const dst) const {
+  int64_t const sizeCellDisp{(-static_cast<int64_t>(moduleInfo_.getBasedataLength()) + static_cast<int64_t>(Basedata::FromStart::linkData)) +
+                             static_cast<int64_t>(moduleInfo_.memCellLinkDataOffset) + static_cast<int64_t>(LinkSetMemory::sizeCell)};
+  as_.INSTR(MOV_r64_rm64).setR(dst).setM4RM(WasmABI::REGS::linMem, static_cast<int32_t>(sizeCellDisp))();
+  as_.INSTR(TEST_rm64_r64_t).setR4RM(dst).setR(dst)();
+  RelPatchObj const bound{as_.prepareJMP(true, CC::NE)};
+  as_.INSTR(LEA_r64_m_t).setR(dst).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)();
+  bound.linkToHere();
+}
+
 void Backend::executeGetMemSize() const {
   assert(moduleInfo_.hasMemory && "No memory defined");
 
   RegAllocTracker regAllocTracker{};
   RegElement const targetRegElem{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false)};
-  as_.INSTR(MOV_r32_rm32).setR(targetRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)(); // mov r32, [rbx - ??]
+  if (moduleInfo_.memCellLinkDataOffset != UINT32_MAX) {
+    // A link-set member reads the link set's size (LinkSetMemory)
+    emitMemSizeCellAddress(targetRegElem.reg);
+    as_.INSTR(MOV_r32_rm32).setR(targetRegElem.reg).setM4RM(targetRegElem.reg, 0)();
+  } else {
+    as_.INSTR(MOV_r32_rm32).setR(targetRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)(); // mov r32, [rbx - ??]
+  }
   common_.pushAndUpdateReference(targetRegElem.elem);
 }
 
@@ -2817,9 +2931,17 @@ void Backend::executeMemGrow() {
 
   Stack::iterator const deltaElement{common_.condenseValentBlockBelow(stack_.end())};
 
+  // A link-set member grows the link set's size up to the link set's maximum (LinkSetMemory)
+  bool const linkSetSize{moduleInfo_.memCellLinkDataOffset != UINT32_MAX};
+
   RegAllocTracker regAllocTracker{};
   RegElement gpOutputRegElem{common_.reqScratchRegProt(MachineType::I32, regAllocTracker, false)};
-  as_.INSTR(MOV_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)();
+  if (linkSetSize) {
+    emitMemSizeCellAddress(gpOutputRegElem.reg);
+    as_.INSTR(MOV_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(gpOutputRegElem.reg, 0)();
+  } else {
+    as_.INSTR(MOV_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize)();
+  }
 
   // coverity[autosar_cpp14_a8_5_2_violation]
   constexpr auto ops = make_array(ADD_rm32_imm8sx, ADD_rm32_imm32, ADD_rm32_r32, ADD_r32_rm32);
@@ -2827,10 +2949,17 @@ void Backend::executeMemGrow() {
   gpOutputRegElem.elem = as_.selectInstr(ops, &gpOutputRegElem.elem, deltaElement.unwrap(), nullptr, RegMask::none(), false).element;
   gpOutputRegElem.reg =
       common_.liftToRegInPlaceProt(gpOutputRegElem.elem, true, regAllocTracker).reg; // Let's make absolutely sure it's in a register
+  // Holds the size cell's address for the store; taken before the first branch so both paths see one register state
+  REG const cellReg{linkSetSize ? common_.reqScratchRegProt(MachineType::I64, regAllocTracker, false).reg : REG::NONE};
 
   RelPatchObj const error{as_.prepareJMP(true, CC::C)};
   RelPatchObj noError{};
-  if (moduleInfo_.memoryHasSizeLimit) {
+  if (linkSetSize) {
+    int64_t const maxPagesDisp{(-static_cast<int64_t>(moduleInfo_.getBasedataLength()) + static_cast<int64_t>(Basedata::FromStart::linkData)) +
+                               static_cast<int64_t>(moduleInfo_.memCellLinkDataOffset) + static_cast<int64_t>(LinkSetMemory::maxPages)};
+    as_.INSTR(CMP_r32_rm32).setR(gpOutputRegElem.reg).setM4RM(WasmABI::REGS::linMem, static_cast<int32_t>(maxPagesDisp))();
+    noError = as_.prepareJMP(true, CC::BE);
+  } else if (moduleInfo_.memoryHasSizeLimit) {
     StackElement const constElem{StackElement::i32Const(moduleInfo_.memoryMaximumSize)};
     bool const reversed{emitComparison(OPCode::I32_LE_U, &gpOutputRegElem.elem, &constElem)};
     noError = as_.prepareJMP(true, reversed ? CC::AE : CC::BE);
@@ -2875,7 +3004,12 @@ void Backend::executeMemGrow() {
   as_.INSTR(ADD_rm64_imm32sx).setR4RM(REG::SP).setImm32(stackFrameSizeDelta)();
 #endif
 
-  as_.INSTR(XCHG_rm32_r32_t).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize).setR(gpOutputRegElem.reg)();
+  if (linkSetSize) {
+    emitMemSizeCellAddress(cellReg);
+    as_.INSTR(XCHG_rm32_r32_t).setM4RM(cellReg, 0).setR(gpOutputRegElem.reg)();
+  } else {
+    as_.INSTR(XCHG_rm32_r32_t).setM4RM(WasmABI::REGS::linMem, -BD::FromEnd::linMemWasmSize).setR(gpOutputRegElem.reg)();
+  }
 
   toEnd.linkToHere();
   common_.replaceAndUpdateReference(deltaElement, gpOutputRegElem.elem);

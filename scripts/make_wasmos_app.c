@@ -17,6 +17,7 @@
  * little-endian (the format is not byte-order portable). */
 #include "wasmos_wap_format.h"
 #include "make_wasmos_app_manifest.h"
+#include "make_wasmos_app_needed.h"
 
 /* ELF e_machine values that tag the WARP AOT binaries. */
 #define EM_X86_64 62u
@@ -105,9 +106,9 @@ typedef struct {
 /* Parsed form of a linker manifest: the packer's whole input apart from the
  * payload bytes. Fixed-capacity throughout, and parse_linker_manifest() fails
  * rather than truncating when a table overflows. `kind` is the manifest's kind
- * string ("driver"/"service"/anything else meaning app) and is mapped to a
- * FLAG_* bit in main(). Strings are NUL-terminated here but are written to the package as raw bytes
- * with an explicit length. */
+ * string ("driver", "service", "app" or "library"; main() maps it to a FLAG_*
+ * bit and refuses any other). Strings are NUL-terminated here but are written to the package as raw
+ * bytes with an explicit length. */
 typedef struct {
     char name[64];
     char entry[64];
@@ -522,7 +523,8 @@ static int parse_linker_manifest(const char* path, linker_manifest_t* out) {
         }
     }
     fclose(f);
-    if (out->name[0] == '\0' || out->entry[0] == '\0') {
+    /* A library has no entry; every other kind names one. */
+    if (out->name[0] == '\0' || (out->entry[0] == '\0') != (strcmp(out->kind, "library") == 0)) {
         return -1;
     }
     if (out->subsystem[0] == '\0') {
@@ -948,6 +950,11 @@ static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
  *   --check-deps <manifest>...
  *       Writes nothing; fails on a cycle of [deps] needs edges (check_deps).
  *
+ *   --set-needed <manifest> <in.wasm> <out.wasm>
+ *       Writes the manifest's [libraries] needed list into the module's
+ *       dylink.0 NEEDED subsection (wap_set_needed), for a fixed-layout main
+ *       module; <in.wasm> and <out.wasm> may be the same file.
+ *
  *   --svg2tvg <in.svg> <out.tvg>
  *       Converts an SVG icon to TinyVG (wap_svg_to_tvg), for icons a build
  *       compiles in.
@@ -1002,6 +1009,9 @@ int main(int argc, char** argv) {
         ok &= f && fclose(f) == 0;
         free(cbor);
         return ok ? 0 : 1;
+    }
+    if (argc == 5 && strcmp(argv[1], "--set-needed") == 0) {
+        return wap_set_needed(argv[2], argv[3], argv[4]) == 0 ? 0 : 1;
     }
     if (argc >= 2 && strcmp(argv[1], "--check-deps") == 0) {
         return check_deps(argc - 2, argv + 2);
@@ -1065,8 +1075,27 @@ int main(int argc, char** argv) {
             flags |= WASMOS_APP_FLAG_DRIVER;
         else if (strcmp(lm.kind, "service") == 0)
             flags |= WASMOS_APP_FLAG_SERVICE;
-        else
+        else if (strcmp(lm.kind, "app") == 0)
             flags |= WASMOS_APP_FLAG_APP;
+        else if (strcmp(lm.kind, "library") == 0)
+            flags |= WASMOS_APP_FLAG_LIBRARY;
+        else {
+            fprintf(stderr,
+                    "%s: unknown package kind \"%s\" (driver, service, app or library)\n",
+                    manifest_path,
+                    lm.kind);
+            return 1;
+        }
+        if ((flags & WASMOS_APP_FLAG_LIBRARY) != 0u &&
+            (lm.native || lm.storage_bootstrap || lm.wants_tty || lm.wants_gui ||
+             lm.cap_count != 0u || lm.region_count != 0u)) {
+            fprintf(stderr,
+                    "%s: a library requests nothing of a spawner: no capabilities, regions, "
+                    "native, storage_bootstrap, wants_tty or wants_gui "
+                    "(docs/architecture/41-dynamic-libraries.md)\n",
+                    manifest_path);
+            return 1;
+        }
         if (lm.native)
             flags |= WASMOS_APP_FLAG_NATIVE;
         if (lm.storage_bootstrap)

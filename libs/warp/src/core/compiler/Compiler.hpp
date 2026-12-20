@@ -190,6 +190,15 @@ public:
     return debugMap_.toManagedBinary();
   }
 
+  /// @brief Compile the module as a member of a dylink.0 link set (WasmModule::setLinkSetMember)
+  inline void setLinkSetMember(bool const member) VB_NOEXCEPT {
+    linkSetMember_ = member;
+  }
+  /// @brief Whether the module is compiled as a member of a dylink.0 link set
+  inline bool isLinkSetMember() const VB_NOEXCEPT {
+    return linkSetMember_;
+  }
+
   ///
   /// @brief Set number of stacktrace records that are stored and are available after a trap
   ///
@@ -267,6 +276,8 @@ private:
 
   bool allowUnknownImports_; ///< Whether unknown imports are allowed. If this is true, unknown imports lead to a trap
                              ///< when called
+
+  bool linkSetMember_; ///< Whether the module is compiled as a member of a dylink.0 link set
 
   Common common_; ///< Instance of common utility library
 #if ENABLE_EXTENSIONS

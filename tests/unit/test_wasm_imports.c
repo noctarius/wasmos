@@ -1,7 +1,9 @@
 /* Host unit test for wasm_imports_find_unknown (src/kernel/wasm_imports.c), the
  * import-section walk spawn admission uses to refuse a package that imports a
- * host call its runtime does not provide, and for wasmos_app_check_imports
- * (src/kernel/wasmos_app.c), the admission check built on it.
+ * host call its runtime does not provide, for wasmos_app_check_imports
+ * (src/kernel/wasmos_app.c), the admission check built on it, and for
+ * wasmos_app_check_link_set, its counterpart over a dylink.0 link set, run
+ * against the modules in tests/unit/fixtures/dylink (the only argument).
  *
  * Regression: 2026-12-06-unknown-hostcall-starts -- a package importing a host
  * call the kernel does not provide was admitted and started: both runtimes left
@@ -17,9 +19,11 @@
 #include "wasm_driver.h"
 #include "wasmos_app.h"
 
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_shuffle.h"
 
@@ -300,6 +304,72 @@ static int test_admission_passes_known_hostcalls(void) {
     return wasmos_app_check_imports(&desc) == 0 ? 0 : __LINE__;
 }
 
+/* A module carrying an empty dylink.0 (MEM_INFO only, no NEEDED library). */
+static const uint8_t k_dylink_no_needed[] = {
+    0x00,
+    0x0F,
+    0x08,
+    'd',
+    'y',
+    'l',
+    'i',
+    'n',
+    'k',
+    '.',
+    '0', /* custom "dylink.0" */
+    0x01,
+    0x04,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* MEM_INFO, all 0 */
+};
+
+#if WASMOS_WASM_RUNTIME != 1
+/* wasm3 loads no link set (docs/architecture/41-dynamic-libraries.md,
+ * "Runtimes"): a module carrying dylink.0 is refused with the code that says
+ * so, not admitted to fail at its first library import. This binary is the
+ * wasm3 build (WASMOS_WASM_RUNTIME is not 1). */
+static int test_admission_refuses_a_dylink_module_under_wasm3(void) {
+    mod_begin();
+    put(k_dylink_no_needed, sizeof(k_dylink_no_needed));
+    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
+}
+
+/* A module that imports its memory expects a link set to provide it. */
+static int test_admission_refuses_an_imported_memory_under_wasm3(void) {
+    mod_begin();
+    sec_begin();
+    sec_memory("env", "memory");
+    mod_import_section();
+    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
+}
+#else
+/* Regression: PR #660 review -- under WARP a dynamically linked module that
+ * needs no library was admitted, then started as a single module and failed
+ * without a named reason. It is refused at admission. */
+static int test_admission_refuses_a_dylink_module_without_libraries_under_warp(void) {
+    mod_begin();
+    put(k_dylink_no_needed, sizeof(k_dylink_no_needed));
+    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_UNSUPPORTED ? 0 : __LINE__;
+}
+#endif
+
 /* A native image (only a driver or a service may be one) has no wasm imports
  * to judge, whatever its payload bytes. */
 static int test_admission_does_not_judge_a_native_image(void) {
@@ -316,7 +386,145 @@ static int test_admission_does_not_judge_a_native_image(void) {
     return wasmos_app_check_imports(&desc) == 0 ? 0 : __LINE__;
 }
 
-int main(void) {
+/* --- wasmos_app_check_link_set, over the dylink fixtures ----------------- */
+
+/* tests/unit/fixtures/dylink (build.sh): main.wasm needs liba.wlp, which needs
+ * libb.wlp; the .wlp files there are the bare modules. */
+static const char* g_fixtures;
+
+/* Reads fixture `name` into `buf`; returns its length, or 0. */
+static uint32_t fixture_read(const char* name, uint8_t* buf, uint32_t cap) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", g_fixtures, name);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    ssize_t n = read(fd, buf, cap);
+    close(fd);
+    return n <= 0 || (uint32_t)n == cap ? 0u : (uint32_t)n;
+}
+
+/* An unsigned package of the module `wasm` with package flags `flags`, into
+ * `out`: named "t", with the entry "m" unless it is a library. Returns its
+ * length. */
+static uint32_t pkg_build(uint8_t* out, const uint8_t* wasm, uint32_t len, uint32_t flags) {
+    int library = (flags & WASMOS_APP_FLAG_LIBRARY) != 0u;
+    test_header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    memcpy(hdr.magic, "WASMOSAP", 8);
+    hdr.version = WASMOS_APP_VERSION;
+    hdr.header_size = (uint16_t)sizeof(hdr);
+    hdr.flags = flags;
+    hdr.name_len = 1;
+    hdr.entry_len = library ? 0u : 1u;
+    hdr.wasm_size = len;
+    memcpy(hdr.subsystem_tag, WASMOS_SUBSYSTEM_TAG_WASM, strlen(WASMOS_SUBSYSTEM_TAG_WASM));
+    uint32_t off = 0;
+    memcpy(&out[off], &hdr, sizeof(hdr));
+    off += (uint32_t)sizeof(hdr);
+    out[off++] = 't';
+    if (!library) {
+        out[off++] = 'm';
+    }
+    memcpy(&out[off], wasm, len);
+    return off + len;
+}
+
+static uint8_t g_main_pkg[4096];
+static uint8_t g_liba_pkg[4096];
+static uint8_t g_libb_pkg[4096];
+static wasmos_app_desc_t g_main_desc;
+static wasmos_app_library_t g_link_libs[2];
+
+/* The fixture link set as the process manager hands it over: the main package
+ * parsed into g_main_desc, liba and libb (as `lib_flags` packages) in
+ * g_link_libs in load order. Returns 0, or __LINE__. */
+static int link_set_build(uint32_t lib_flags) {
+    uint8_t wasm[4096];
+    uint32_t len = fixture_read("main.wasm", wasm, sizeof(wasm));
+    if (len == 0u) {
+        return __LINE__;
+    }
+    uint32_t main_len = pkg_build(g_main_pkg, wasm, len, WASMOS_APP_FLAG_APP);
+    if (wasmos_app_parse(g_main_pkg, main_len, &g_main_desc) != 0) {
+        return __LINE__;
+    }
+    static const char* const names[2] = {"liba.wlp", "libb.wlp"};
+    uint8_t* pkgs[2] = {g_liba_pkg, g_libb_pkg};
+    for (uint32_t i = 0; i < 2u; ++i) {
+        len = fixture_read(names[i], wasm, sizeof(wasm));
+        if (len == 0u) {
+            return __LINE__;
+        }
+        g_link_libs[i].blob = pkgs[i];
+        g_link_libs[i].blob_size = pkg_build(pkgs[i], wasm, len, lib_flags);
+        g_link_libs[i].soname = (const uint8_t*)names[i];
+        g_link_libs[i].soname_len = (uint32_t)strlen(names[i]);
+        g_link_libs[i].trust = WASMOS_APP_TRUST_UNSIGNED;
+    }
+    return 0;
+}
+
+#if WASMOS_WASM_RUNTIME == 1
+/* A main module with NEEDED libraries is judged over its link set
+ * (wasmos_app_check_link_set), not by wasmos_app_check_imports. */
+static int test_admission_defers_a_main_module_with_libraries_under_warp(void) {
+    int line = link_set_build(WASMOS_APP_FLAG_LIBRARY);
+    if (line != 0) {
+        return line;
+    }
+    return wasmos_app_check_imports(&g_main_desc) == 0 ? 0 : __LINE__;
+}
+#endif
+
+/* The whole closure resolves: every member's imports bind to the link set. */
+static int test_a_complete_link_set_is_admitted(void) {
+    int line = link_set_build(WASMOS_APP_FLAG_LIBRARY);
+    if (line != 0) {
+        return line;
+    }
+    return wasmos_app_check_link_set(&g_main_desc, g_link_libs, 2u) == 0 ? 0 : __LINE__;
+}
+
+/* A library that liba names in NEEDED but that is not in the set. */
+static int test_a_link_set_missing_a_needed_library_is_refused(void) {
+    int line = link_set_build(WASMOS_APP_FLAG_LIBRARY);
+    if (line != 0) {
+        return line;
+    }
+    return wasmos_app_check_link_set(&g_main_desc, g_link_libs, 1u) == WASMOS_ERR_DL_NOT_FOUND
+               ? 0
+               : __LINE__;
+}
+
+/* An application package where a library is needed (doc 41, "Loading at
+ * Spawn": a package that is not a library is refused as a NEEDED target). */
+static int test_a_link_set_member_that_is_no_library_is_refused(void) {
+    int line = link_set_build(WASMOS_APP_FLAG_APP);
+    if (line != 0) {
+        return line;
+    }
+    return wasmos_app_check_link_set(&g_main_desc, g_link_libs, 2u) == WASMOS_ERR_DL_NOT_LIBRARY
+               ? 0
+               : __LINE__;
+}
+
+/* A main module alone: its imports from liba resolve nowhere. */
+static int test_a_link_set_without_its_libraries_is_refused(void) {
+    int line = link_set_build(WASMOS_APP_FLAG_LIBRARY);
+    if (line != 0) {
+        return line;
+    }
+    return wasmos_app_check_link_set(&g_main_desc, 0, 0u) == WASMOS_ERR_DL_NOT_FOUND ? 0 : __LINE__;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        printf("usage: test_wasm_imports <tests/unit/fixtures/dylink>\n");
+        return 2;
+    }
+    g_fixtures = argv[1];
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_module_without_imports_has_none_unknown),
         WASMOS_TEST_CASE(test_known_function_imports_pass),
@@ -328,6 +536,17 @@ int main(void) {
         WASMOS_TEST_CASE(test_admission_refuses_an_unknown_hostcall_with_its_code),
         WASMOS_TEST_CASE(test_admission_passes_known_hostcalls),
         WASMOS_TEST_CASE(test_admission_does_not_judge_a_native_image),
+#if WASMOS_WASM_RUNTIME != 1
+        WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_under_wasm3),
+        WASMOS_TEST_CASE(test_admission_refuses_an_imported_memory_under_wasm3),
+#else
+        WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_without_libraries_under_warp),
+        WASMOS_TEST_CASE(test_admission_defers_a_main_module_with_libraries_under_warp),
+#endif
+        WASMOS_TEST_CASE(test_a_complete_link_set_is_admitted),
+        WASMOS_TEST_CASE(test_a_link_set_missing_a_needed_library_is_refused),
+        WASMOS_TEST_CASE(test_a_link_set_member_that_is_no_library_is_refused),
+        WASMOS_TEST_CASE(test_a_link_set_without_its_libraries_is_refused),
     };
     /* The kernel registers the built-in subsystems at boot; admission resolves
      * a package's subsystem through that registry. */

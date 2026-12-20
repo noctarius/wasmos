@@ -40,9 +40,17 @@ ActiveMemoryManager::ActiveMemoryManager(ReallocFnc const extensionRequestPtr, v
       maxDesiredRamOnMemoryExtendFailed_(0U) {
 }
 
+uint32_t ActiveMemoryManager::linkSetPages(uint32_t const pages) const VB_NOEXCEPT {
+  if (linkSetPagesFnc_ == nullptr) {
+    return pages;
+  }
+  uint32_t const linkSet{linkSetPagesFnc_(linkSetPagesCtx_)};
+  return (linkSet > pages) ? linkSet : pages;
+}
+
 void ActiveMemoryManager::init(uint32_t const basedataSize, uint32_t const initialLinMemPages) {
   basedataSize_ = basedataSize;
-  allowedLinMemPages_ = initialLinMemPages;
+  allowedLinMemPages_ = linkSetPages(initialLinMemPages);
   usableLinMemBytes_ = 0U;
   maxDesiredRamOnMemoryExtendFailed_ = 0U;
 
@@ -57,7 +65,7 @@ uint8_t *ActiveMemoryManager::getBasedataStart() const VB_NOEXCEPT {
 }
 
 bool ActiveMemoryManager::extend(uint32_t const newTotalLinMemPages) VB_NOEXCEPT {
-  allowedLinMemPages_ = newTotalLinMemPages;
+  allowedLinMemPages_ = linkSetPages(newTotalLinMemPages);
   return true;
 }
 
@@ -178,9 +186,11 @@ bool ActiveMemoryManager::ensureLinearSize(uint32_t const requiredLinearBytes) V
     return false;
   }
 
-  uint8_t *const linearMemoryStart{basedataStart + basedataSize_};
-  static_cast<void>(
-      std::memset(linearMemoryStart + usableLinMemBytes_, 0x00, static_cast<size_t>(requiredLinearBytes) - static_cast<size_t>(usableLinMemBytes_)));
+  if (!sharedLinearMemory_) {
+    uint8_t *const linearMemoryStart{basedataStart + basedataSize_};
+    static_cast<void>(std::memset(linearMemoryStart + usableLinMemBytes_, 0x00,
+                                  static_cast<size_t>(requiredLinearBytes) - static_cast<size_t>(usableLinMemBytes_)));
+  }
   usableLinMemBytes_ = requiredLinearBytes;
   return true;
 }

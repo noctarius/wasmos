@@ -16,7 +16,7 @@ import time
 import shutil
 import platform
 from dataclasses import dataclass, replace
-from typing import Optional, Pattern, Union
+from typing import Callable, Optional, Pattern, Union
 
 # The per-architecture QEMU machine description is buildgen's ARCHES table, so
 # the harness and the run-qemu targets boot the same machine.
@@ -82,6 +82,10 @@ class QemuConfig:
     # ("linmem.slots=36",). Non-empty implies isolate_esp: the options go into a
     # private copy of the ESP, never the shared one other sessions boot.
     kernel_options: tuple = ()
+    # Called with the path of this session's private ESP copy before it boots,
+    # to rearrange the files a test is about (a library moved, a directory in
+    # its place). Set implies isolate_esp, like kernel_options.
+    esp_prepare: Optional[Callable[[str], None]] = None
     # QMP monitor: set enable_monitor=True to have QemuSession auto-create the
     # socket, or set monitor_socket directly to a path to use a specific one.
     enable_monitor: bool = False
@@ -1380,10 +1384,16 @@ class QemuSession:
                 runtime_cfg,
                 kernel_options=(*runtime_cfg.kernel_options, "log.serial=com2"),
             )
-        if runtime_cfg.isolate_esp or runtime_cfg.kernel_options:
+        if (
+            runtime_cfg.isolate_esp
+            or runtime_cfg.kernel_options
+            or runtime_cfg.esp_prepare
+        ):
             temp_root = tempfile.mkdtemp(prefix="wasmos-esp-")
             runtime_esp = os.path.join(temp_root, "esp")
             shutil.copytree(runtime_cfg.esp_dir, runtime_esp)
+            if runtime_cfg.esp_prepare:
+                runtime_cfg.esp_prepare(runtime_esp)
             if runtime_cfg.kernel_options:
                 cmdline_path = os.path.join(runtime_esp, "kernel.cmdline")
                 shipped = ""
@@ -1397,7 +1407,9 @@ class QemuSession:
             # replace() rather than a field-by-field rebuild: this used to list
             # every field, so a field added to QemuConfig was silently dropped
             # from an isolated-ESP run and the test quietly ran without it.
-            runtime_cfg = replace(runtime_cfg, esp_dir=runtime_esp, isolate_esp=False)
+            runtime_cfg = replace(
+                runtime_cfg, esp_dir=runtime_esp, isolate_esp=False, esp_prepare=None
+            )
             self._esp_runtime_dir = temp_root
             atexit.register(self._cleanup_esp_runtime_dir)
 

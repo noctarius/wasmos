@@ -351,6 +351,8 @@ def build(b):
         # builds with -mno-nontrapping-fptoint, and this module turns them
         # back on.
         _simple(c, "trunc_sat", flags=["-mnontrapping-fptoint"])
+    with b.component(switch("dylink_probe")) as c:
+        _dylink_probe(c)
     for name in SIMPLE:
         if name in UNSWITCHED:
             _simple(b, name)
@@ -373,6 +375,21 @@ def _simple(b, name, source=None, manifest=None, flags=(), libs=()):
         libs=list(libs),
     )
     install(b, f"apps/{name}.wap", wap)
+
+
+def _dylink_probe(b):
+    # A library staged where the loader looks first (/boot/system/lib), and a
+    # fixed-layout main module that names it in its manifest
+    # (docs/architecture/41-dynamic-libraries.md).
+    wlp = guest(
+        b,
+        "libdlprobe",
+        [b.src("dylink_probe/libdlprobe.c")],
+        manifest=b.src("dylink_probe/lib.metadata"),
+        shared=True,
+    )
+    install(b, "system/lib/libdlprobe.wlp", wlp)
+    _simple(b, "dylink_probe")
 
 
 def _aot_probe(b):

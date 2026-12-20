@@ -128,11 +128,41 @@ void paging_invalidate_range_all(uint64_t virt, uint64_t len) {
     }
 }
 
+/* Alias fixture: a page table of ALIAS_ENTRIES mappings that paging_map_4k
+ * fills while g_alias_mode is set (commit is not used then: it would zero a
+ * higher-half VA through the host). */
+#define ALIAS_ENTRIES 16u
+static int g_alias_mode;
+static uint64_t g_alias_va[ALIAS_ENTRIES];
+static uint64_t g_alias_phys[ALIAS_ENTRIES];
+
+static int alias_find(uint64_t virt) {
+    for (unsigned i = 0; i < ALIAS_ENTRIES; ++i) {
+        if (g_alias_phys[i] != 0 && g_alias_va[i] == (virt & ~(PAGE - 1u))) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int alias_put(uint64_t virt, uint64_t phys) {
+    for (unsigned i = 0; i < ALIAS_ENTRIES; ++i) {
+        if (g_alias_phys[i] == 0) {
+            g_alias_va[i] = virt & ~(PAGE - 1u);
+            g_alias_phys[i] = phys;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int paging_map_4k(uint64_t virt, uint64_t phys, uint64_t flags) {
-    (void)virt;
     (void)flags;
     g_map_calls++;
     g_offered_phys = phys;
+    if (g_alias_mode) {
+        return alias_find(virt) >= 0 ? -1 : alias_put(virt, phys);
+    }
     return -1;
 }
 
@@ -140,6 +170,10 @@ int paging_unmap_4k(uint64_t virt) {
     unsigned i = 0;
     if (decommit_page(virt, &i)) {
         g_mapped[i] = 0;
+    }
+    int a = alias_find(virt);
+    if (a >= 0) {
+        g_alias_phys[a] = 0;
     }
     return 0;
 }
@@ -165,7 +199,53 @@ uint64_t paging_virt_to_phys(uint64_t virt) {
     if (decommit_page(virt, &i) && g_mapped[i]) {
         return DECOMMIT_PHYS + i * PAGE;
     }
-    return 0;
+    int a = alias_find(virt);
+    return a >= 0 ? g_alias_phys[a] + (virt & (PAGE - 1u)) : 0;
+}
+
+static void alias_reset(void) {
+    reset(WASMOS_BUFFER_PHYS_LIMIT + 16 * PAGE);
+    memset(g_alias_phys, 0, sizeof(g_alias_phys));
+    g_alias_mode = 1;
+}
+
+/* The instances of a dylink.0 link set see one linear memory through their own
+ * slots, at different page offsets (each slot's basedata pages come first). */
+static void test_alias_maps_the_source_frames_at_the_destination(void) {
+    alias_reset();
+    uint64_t src = linmem_slot_va(2);
+    uint64_t dst = linmem_slot_va(3);
+    alias_put(src + 2 * PAGE, 0xA000000ull);
+    alias_put(src + 3 * PAGE, 0xB000000ull);
+    CHECK(linmem_slot_alias(dst, 5, 7, src, 2) == 0, "two source pages are aliased");
+    CHECK(paging_virt_to_phys(dst + 5 * PAGE + 8) == 0xA000008ull &&
+              paging_virt_to_phys(dst + 6 * PAGE) == 0xB000000ull,
+          "destination pages 5 and 6 resolve to source pages 2 and 3");
+    unsigned maps = g_map_calls;
+    CHECK(linmem_slot_alias(dst, 5, 7, src, 2) == 0 && g_map_calls == maps,
+          "aliasing pages already aliased to the same frames maps nothing");
+    CHECK(linmem_slot_alias(dst, 6, 8, src, 3) == -1,
+          "a source page that is not committed is refused");
+    CHECK(linmem_slot_alias(dst, 5, 6, src, 3) == -1,
+          "a destination page holding another frame is refused");
+    linmem_slot_unmap(dst, 5, 7);
+    CHECK(paging_virt_to_phys(dst + 5 * PAGE) == 0 && paging_virt_to_phys(dst + 6 * PAGE) == 0,
+          "unmap drops the aliases");
+    CHECK(g_frees == 0 && paging_virt_to_phys(src + 2 * PAGE) == 0xA000000ull,
+          "unmap frees no frame and leaves the source mapped");
+    g_alias_mode = 0;
+}
+
+/* The main module's slot of a link set has pages committed through another
+ * instance's slot before its own grow reaches them. */
+static void test_commit_keeps_a_page_that_is_already_mapped(void) {
+    alias_reset();
+    uint64_t slot = linmem_slot_va(4);
+    alias_put(slot + PAGE, 0xC000000ull);
+    CHECK(linmem_slot_commit(slot, 1, 2) == 0, "committing a mapped page succeeds");
+    CHECK(g_map_calls == 0 && paging_virt_to_phys(slot + PAGE) == 0xC000000ull,
+          "the page keeps its frame: nothing is allocated or mapped");
+    g_alias_mode = 0;
 }
 
 static void test_commit_backs_linear_memory_above_the_floor(void) {
@@ -341,6 +421,8 @@ int main(void) {
     test_commit_backs_linear_memory_above_the_floor();
     test_commit_fails_when_no_frame_lies_above_the_floor();
     test_decommit_frees_a_frame_only_after_every_cpu_dropped_it();
+    test_alias_maps_the_source_frames_at_the_destination();
+    test_commit_keeps_a_page_that_is_already_mapped();
     printf("test_linmem_slots: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

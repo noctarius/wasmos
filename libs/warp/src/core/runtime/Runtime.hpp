@@ -497,6 +497,46 @@ public:
   RawModuleFunction getRawExportedFunctionByName(Span<char const> const &name, Span<char const> const &signature = Span<char const>()) const;
 
   ///
+  /// @brief Number of entries of the module's own compiled table (for an imported table: the link set's size the module
+  /// was compiled with), 0 without a table
+  inline uint32_t getTableSize() const VB_NOEXCEPT {
+    return binaryModule_.getTableSize();
+  }
+
+  ///
+  /// @brief Read entry `index` of the module's own table as compiled: the function body's offset from the binary start
+  /// (0 for an entry this module does not define) and the module-local signature index
+  ///
+  /// @return bool false for an empty entry or an index past the table
+  bool getTableElement(uint32_t const index, uint32_t &bodyOffset, uint32_t &sigIndex) const VB_NOEXCEPT;
+
+  ///
+  /// @brief Offset from the binary start of the body of the exported function `name`, the code a dylink.0 link set's
+  /// shared table entry calls (WASMOS docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module")
+  ///
+  /// @return uint32_t The body offset, UINT32_MAX for an exported function without a body in this module
+  /// @throws vb::RuntimeError If no function is exported under `name`
+  uint32_t findExportedFunctionBodyOffset(char const *const name, size_t nameLength = SIZE_MAX) const;
+
+  ///
+  /// @brief Bind the instance to its link set's shared funcref table: `tableAddress` is the address the code reads the
+  /// table at (entry 0; the u32 entry count precedes it by 8 bytes), and `canonicalSigIds` holds the link set's id of
+  /// every type index of the module, which call_indirect compares with an entry's id
+  ///
+  /// @throws vb::RuntimeError If the module does not call through a link set's table (WasmModule::setLinkSetMember)
+  /// or the id count is not its type count
+  void bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds);
+
+  ///
+  /// @brief Bind the instance's memory.size and memory.grow to its link set's memory size (LinkSetMemory):
+  /// `sizeCell` is the address the code reads and writes the u32 size in wasm pages at, as one cell for every instance
+  /// of the link set (0: the instance's own size), and memory.grow fails past `maxPages`
+  ///
+  /// @throws vb::RuntimeError If the module is not a link-set member with a memory (WasmModule::setLinkSetMember) or
+  /// `maxPages` exceeds 65536
+  void bindLinkSetMemory(uintptr_t const sizeCell, uint32_t const maxPages);
+
+  ///
   /// @brief Check whether this module has an exported function for the given name
   ///
   /// @param name Name under which the function has been exported

@@ -134,6 +134,13 @@ typedef struct {
     uint32_t reserved[4];
 } wasmos_app_desc_t;
 
+/* One library of a link set as a subsystem's start hook receives it
+ * (docs/architecture/41-dynamic-libraries.md, "Loading at Spawn"): the module
+ * bytes and the AOT entry wasmos_app_aot_select chose for the library's own
+ * trust. Every pointer points into storage the process manager owns for the
+ * life of the instance. */
+typedef wasm_driver_library_t wasmos_app_start_library_t;
+
 /* Everything a subsystem's start hook needs, assembled by wasmos_app_start.  All
  * pointers are borrowed for the duration of the call: `name` and `entry_export` point at
  * the instance's own NUL-terminated copies, the byte pointers into the package blob, and
@@ -151,6 +158,11 @@ typedef struct {
     uint32_t heap_size;
     uint32_t entry_argc;
     const uint32_t* entry_argv;
+    /* The libraries of the module's link set in load order, library_count of
+     * them; NULL and 0 for a module that needs none. Borrowed for the call;
+     * the bytes they point at outlive the instance. */
+    const wasmos_app_start_library_t* libraries;
+    uint32_t library_count;
 } wasmos_app_start_params_t;
 
 /* Runtime state of a NATIVE package.  A native payload runs its entry point during
@@ -321,15 +333,49 @@ int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint3
  * the trust to wasmos_app_start: the package is verified once. */
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
 
-/* The refusal of a package that imports a function its runtime does not provide:
- * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL, after logging the first such import by
+/* The refusal of a package its runtime cannot run, else 0: under wasm3,
+ * WASMOS_ERR_DL_RUNTIME for a module that carries dylink.0 or imports its memory
+ * or table (docs/architecture/41-dynamic-libraries.md, "Runtimes"), after logging
+ * "[wasmos-app] refused, a dynamically linked module needs the WARP runtime:
+ * <package>"; WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL for a package that imports a
+ * function its runtime does not provide, after logging the first such import by
  * name ("[wasmos-app] refused, imports a host call this kernel does not provide
- * (<module>.<name>): <package>"), else 0. Asked of the subsystem the package
+ * (<module>.<name>): <package>"). Asked of the subsystem the package
  * resolves to (its import_known hook), so a package is judged against the runtime
  * that would run it; a native image, a broker subsystem and a payload whose import
  * section does not parse (the runtime refuses that itself) are not refused here.
+ * Under WARP a module that carries dylink.0 is a link set's main module, whose
+ * imports may resolve to its libraries: its imports are judged by
+ * wasmos_app_check_link_set instead, and this returns 0.
  * Spawn admission calls it after wasmos_app_admit, before a process exists. */
 int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc);
+
+/* One library package of a link set as the process manager holds it: the
+ * package bytes, the soname it was found under, and wasmos_app_admit's
+ * decision for those bytes. */
+typedef struct {
+    const uint8_t* blob;
+    uint32_t blob_size;
+    const uint8_t* soname;
+    uint32_t soname_len;
+    uint32_t trust; /* WASMOS_APP_TRUST_* */
+} wasmos_app_library_t;
+
+/* Admission's import check for a link set (docs/architecture/41-dynamic-
+ * libraries.md, "Loading at Spawn" and "Symbol Resolution"): the main package
+ * `desc` and its libraries `libs` in load order, each already parsed and
+ * admitted. Every member must parse within the link-set profile and have the
+ * role its place gives it (dylink_check_roles), every NEEDED name must name a
+ * member, and every import of every member must resolve to the link set, a
+ * host call the runtime provides (its import_known hook), or a weak zero.
+ * Returns 0, WASMOS_ERR_DL_NOT_LIBRARY for a library package without
+ * WASMOS_APP_FLAG_LIBRARY, a WASMOS_ERR_DL_* code from dylink.h, or
+ * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL when the subsystem cannot judge
+ * imports; each refusal is logged with the member and, for an import, its
+ * name. Independent of the configured runtime: the caller decides whether the
+ * runtime loads link sets. */
+int32_t wasmos_app_check_link_set(const wasmos_app_desc_t* desc, const wasmos_app_library_t* libs,
+                                  uint32_t lib_count);
 
 /* The system key's id: the first WASMOS_APP_SIG_KEY_ID_LEN bytes of BLAKE2b-256
  * over the DER SubjectPublicKeyInfo of the compiled-in public key, derived from
@@ -467,10 +513,16 @@ int wasmos_app_requires_explicit_ready(const wasmos_app_desc_t* desc);
  * `trust` is what wasmos_app_admit decided for these same bytes; the package is not
  * verified again.  It decides the AOT binary and, with requester_cap_mask -- what
  * the process that asked for this spawn held when it asked (wasmos_app_grant_ctx_t)
- * -- every capability. */
+ * -- every capability.
+ *
+ * `libs` are the libraries of the package's link set in load order, lib_count of
+ * them (NULL and 0 for a package that needs none), already admitted and checked
+ * with wasmos_app_check_link_set; each library's AOT entry is chosen for its own
+ * trust. Their bytes must outlive the instance. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
                      uint32_t owner_context_id, uint32_t requester_cap_mask, uint32_t trust,
-                     const uint32_t* init_argv, uint32_t init_argc);
+                     const uint32_t* init_argv, uint32_t init_argc,
+                     const wasmos_app_library_t* libs, uint32_t lib_count);
 
 /* Invoke the started instance's entry export through its subsystem's call_entry hook,
  * with the arguments captured at start.  Returns the hook's status (0 = the entry

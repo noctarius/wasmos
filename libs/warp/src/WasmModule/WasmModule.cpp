@@ -129,6 +129,7 @@ WasmModule::CompileResult WasmModule::compile(Span<uint8_t const> const &bytecod
   // coverity[autosar_cpp14_a16_2_3_violation] fake positive
   Compiler compiler{&compilerRealloc, &compilerMemoryAllocFnc, &compilerMemoryFreeFnc, this, &jitRealloc, allowUnknownImports};
   compiler.setLogger(&logger_);
+  compiler.setLinkSetMember(linkSetMember_);
   if (stackRecordCount_ != 0U) {
     compiler.setStacktraceRecordCount(stackRecordCount_);
   }

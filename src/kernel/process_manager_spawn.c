@@ -3,6 +3,7 @@
  * process address space, grants IPC endpoints and capabilities, then starts the WASM
  * or native driver.  Responds with PROC_IPC_RESP when the child is ready. */
 #include "process_manager_internal.h"
+#include "dylink.h"
 #include "klog.h"
 #include "kmem.h"
 #include "serial.h"
@@ -60,7 +61,11 @@ typedef enum {
     PM_SPAWN_INTERNAL_ERR_RECV = -1009,
     PM_SPAWN_INTERNAL_ERR_SEND = -1010,
     PM_SPAWN_INTERNAL_ERR_BOUNDS = -1011,
-    PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012
+    PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012,
+    /* A link-set library's STAT answered that the path does not exist: the
+     * one read failure after which the library search tries its next
+     * directory (pm_link_on_read). */
+    PM_SPAWN_INTERNAL_ERR_LIB_ABSENT = -1013
 } pm_spawn_internal_error_t;
 
 /* --- PM's per-operation transfer buffers ----------------------------------
@@ -205,11 +210,74 @@ static void pm_slot_release_owned_blob(pm_app_state_t* slot) {
     slot->owned_blob_storage_pages = 0;
 }
 
+/* Frees the package pages of every library record in `libs`, then the list. */
+static void pm_link_libs_release(list_t* libs) {
+    list_iter_t it;
+    for (pm_link_lib_t* lib = (pm_link_lib_t*)list_first(libs, &it); lib;
+         lib = (pm_link_lib_t*)list_next(&it)) {
+        if (lib->data_phys != 0u && lib->data_pages != 0u) {
+            pfa_free_pages(lib->data_phys, (uint64_t)lib->data_pages);
+        }
+    }
+    list_destroy(libs);
+}
+
+/* The record of load-order place `index`, or NULL. */
+static pm_link_lib_t* pm_link_lib_at(list_t* libs, uint32_t index) {
+    list_iter_t it;
+    for (pm_link_lib_t* lib = (pm_link_lib_t*)list_first(libs, &it); lib;
+         lib = (pm_link_lib_t*)list_next(&it)) {
+        if (lib->index == index) {
+            return lib;
+        }
+    }
+    return 0;
+}
+
+static uint32_t pm_link_lib_count(list_t* libs) {
+    list_iter_t it;
+    uint32_t n = 0;
+    for (void* lib = list_first(libs, &it); lib; lib = list_next(&it)) {
+        ++n;
+    }
+    return n;
+}
+
+/* The libraries of `libs` in load order as wasmos_app takes them, in an array
+ * the caller frees with kmem_free; NULL with *out_count 0 for none, or NULL
+ * with *out_count non-zero when the array cannot be allocated. The entries
+ * borrow the records' bytes. */
+static wasmos_app_library_t* pm_link_libs_array(list_t* libs, uint32_t* out_count) {
+    uint32_t n = pm_link_lib_count(libs);
+    *out_count = n;
+    if (n == 0u) {
+        return 0;
+    }
+    wasmos_app_library_t* out = (wasmos_app_library_t*)kmem_alloc(sizeof(*out) * n);
+    if (!out) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        pm_link_lib_t* lib = pm_link_lib_at(libs, i);
+        if (!lib) {
+            kmem_free(out);
+            return 0;
+        }
+        out[i].blob = lib->data;
+        out[i].blob_size = lib->size;
+        out[i].soname = (const uint8_t*)lib->soname;
+        out[i].soname_len = lib->soname_len;
+        out[i].trust = lib->trust;
+    }
+    return out;
+}
+
 static void pm_slot_reset(pm_app_state_t* slot) {
     if (!slot) {
         return;
     }
     pm_slot_release_owned_blob(slot);
+    pm_link_libs_release(&slot->libs);
     slot->in_use = 0;
     slot->pid = 0;
     slot->flags = 0;
@@ -512,15 +580,24 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         /* TODO: a native module runs its whole entry inside the start hook, so
          * a native driver that returns a non-zero status after running is
          * reported as START_FAILED here instead of EXITED with its status. */
-        if (wasmos_app_start(&state->app,
-                             &desc,
-                             process->context_id,
-                             state->requester_cap_mask,
-                             state->trust,
-                             init_args,
-                             state->entry_argc) != 0) {
+        uint32_t lib_count = 0;
+        wasmos_app_library_t* libs = pm_link_libs_array(&state->libs, &lib_count);
+        int start_rc = (lib_count != 0u && !libs) ? WASMOS_NOMEM
+                                                  : wasmos_app_start(&state->app,
+                                                                     &desc,
+                                                                     process->context_id,
+                                                                     state->requester_cap_mask,
+                                                                     state->trust,
+                                                                     init_args,
+                                                                     state->entry_argc,
+                                                                     libs,
+                                                                     lib_count);
+        kmem_free(libs);
+        if (start_rc != 0) {
             klog_write("[pm] app start failed\n");
-            process_set_exit(process, -1, PROC_EXIT_REASON_START_FAILED);
+            /* A link set's failure is a packed code (wasmos_app_start), the
+             * exit status its spawner reads; any other is -1. */
+            process_set_exit(process, start_rc, PROC_EXIT_REASON_START_FAILED);
             pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
             preempt_enable();
@@ -695,9 +772,20 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     if (!pm_spawn_caps_grantable(&desc, slot->trust, requester_cap_mask)) {
         return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
-    if (wasmos_app_check_imports(&desc) != 0) {
-        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
+    int32_t imports_rc = wasmos_app_check_imports(&desc);
+    if (imports_rc != 0) {
+        return imports_rc;
     }
+#if WASMOS_WASM_RUNTIME == 1
+    /* A boot module's NEEDED libraries are searched for nowhere: a link set is
+     * collected only for a spawn read from the filesystem (doc 41, "Loading at
+     * Spawn"). */
+    dylink_module_t payload;
+    if (dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &payload) == 0 && payload.has_dylink) {
+        klog_write("[pm] spawn_module: a boot module loads no library\n");
+        return WASMOS_ERR_DL_NOT_FOUND;
+    }
+#endif
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
         klog_write("[pm] spawn_module subsystem resolve failed\n");
         return WASMOS_ERR_PROC_SPAWN_NO_RUNTIME;
@@ -813,9 +901,12 @@ static int pm_apply_spawn_caps(uint32_t pid, const pm_spawn_caps_t* caps) {
  * code for a refusal or a failed step of its own, or the WASMOS_ERR_PROCESS_*
  * code of the kernel's process creation (pm_spawn_error wraps that one under
  * the caller's head). */
+/* `libs`, when not NULL, holds the libraries of the image's link set
+ * (pm_link_lib_t, collected by the path job): on success the slot takes them
+ * over and *libs is left empty; on failure they stay the caller's. */
 static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask,
                                 const uint8_t* blob, uint32_t blob_size, const char* spawn_cli_args,
-                                uint32_t spawn_cli_args_len, uint32_t requested_tty,
+                                uint32_t spawn_cli_args_len, uint32_t requested_tty, list_t* libs,
                                 uint32_t* out_pid) {
     if (!blob || blob_size == 0 || !out_pid) {
         return WASMOS_ERR_PROC_SPAWN_BAD_PACKAGE;
@@ -882,9 +973,26 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
         pm_slot_reset(slot);
         return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
-    if (wasmos_app_check_imports(&owned) != 0) {
+    int32_t imports_rc = wasmos_app_check_imports(&owned);
+#if WASMOS_WASM_RUNTIME == 1
+    dylink_module_t payload;
+    if (imports_rc == 0 && dylink_module_parse(owned.wasm_bytes, owned.wasm_size, &payload) == 0 &&
+        payload.has_dylink) {
+        uint32_t lib_count = 0;
+        wasmos_app_library_t* lib_array = libs ? pm_link_libs_array(libs, &lib_count) : 0;
+        imports_rc = (lib_count != 0u && !lib_array)
+                         ? WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE
+                         : wasmos_app_check_link_set(&owned, lib_array, lib_count);
+        kmem_free(lib_array);
+    }
+#endif
+    if (imports_rc != 0) {
         pm_slot_reset(slot);
-        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
+        return imports_rc;
+    }
+    if (libs) {
+        slot->libs = *libs;
+        memset(libs, 0, sizeof(*libs));
     }
 
     slot->started = 0;
@@ -1241,6 +1349,13 @@ static void pm_path_job_free(pm_path_job_t* job) {
         job->has_buf = 0;
     }
     pm_path_job_drop_data(job);
+    if (job->main_data_phys != 0u && job->main_data_pages != 0u) {
+        pfa_free_pages(job->main_data_phys, (uint64_t)job->main_data_pages);
+    }
+    job->main_data = 0;
+    job->main_data_phys = 0u;
+    job->main_data_pages = 0u;
+    pm_link_libs_release(&job->libs);
     job->in_use = 0;
 }
 
@@ -1402,6 +1517,9 @@ static void pm_path_job_finish_read(uint32_t pm_context_id, pm_path_job_t* job, 
 
 /* The request a path job serves, as its log lines name it. */
 static const char* pm_path_job_label(const pm_path_job_t* job) {
+    if (job->collecting) {
+        return "link_set";
+    }
     if (job->kind == PM_PATH_JOB_META_FILE) {
         return "module_meta_file";
     }
@@ -1411,9 +1529,23 @@ static const char* pm_path_job_label(const pm_path_job_t* job) {
     return "spawn_path";
 }
 
+/* Whether fs-manager's answer `result` to a link-set library's STAT says the
+ * path does not exist, the one answer that sends the library search on to its
+ * next directory (docs/architecture/41-dynamic-libraries.md, "Naming and
+ * Search"). */
+static int pm_path_job_lib_absent(const pm_path_job_t* job, int32_t result) {
+    return job->collecting && job->step == PM_PATH_READ_STAT &&
+           (result == WASMOS_ERR_FS_NOT_FOUND || result == WASMOS_NOENT);
+}
+
 /* Logs why a read stopped: the caller's reply carries only a packed code, and a
  * spawn that cannot be read is otherwise anonymous. */
 static void pm_path_job_log_failure(const pm_path_job_t* job, const char* why, int32_t code) {
+    /* A library absent from one search directory is looked for in the next;
+     * only its absence from all of them is a failure, logged then. */
+    if (pm_path_job_lib_absent(job, code)) {
+        return;
+    }
     klog_printf("[pm] %s fs read failed: %s (%s", pm_path_job_label(job), job->path, why);
     if (code < 0) {
         klog_printf(": %s", wasmos_strerror((wasmos_error_code_t)code));
@@ -1451,7 +1583,11 @@ static void pm_path_job_on_reply(uint32_t pm_context_id, pm_path_job_t* job,
                                 : job->step == PM_PATH_READ_OPEN ? "open"
                                                                  : "read",
                                 result);
-        pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_BAD_REPLY);
+        pm_path_job_finish_read(pm_context_id,
+                                job,
+                                pm_path_job_lib_absent(job, result)
+                                    ? PM_SPAWN_INTERNAL_ERR_LIB_ABSENT
+                                    : PM_SPAWN_INTERNAL_ERR_BAD_REPLY);
         return;
     }
     switch (job->step) {
@@ -1727,6 +1863,7 @@ static int pm_spawn_path_sync_complete(uint32_t pm_context_id, pm_path_job_t* jo
                                         job->args_len > 0u ? job->args : 0,
                                         job->args_len,
                                         PROC_SPAWN_PATH_TTY_OF(job->spawn_flags),
+                                        &job->libs,
                                         &child_pid);
     if (spawn_rc != 0) {
         /* The internal reason, which the packed code cannot carry: several
@@ -2261,6 +2398,7 @@ static int pm_spawn_path_complete(uint32_t pm_context_id, pm_path_job_t* job) {
                                       job->args_len > 0u ? job->args : 0,
                                       job->args_len,
                                       PROC_SPAWN_PATH_TTY_OF(spawn_req_flags),
+                                      &job->libs,
                                       &pid);
     if (sfb_rc != 0) {
         /* This reply carries one code, the head: SPAWN_FAILED stands for the
@@ -2667,6 +2805,7 @@ static int pm_spawn_watched_complete(uint32_t pm_context_id, pm_path_job_t* job)
                                       job->args_len > 0u ? job->args : 0,
                                       job->args_len,
                                       job->watch.tty,
+                                      &job->libs,
                                       &pid);
     }
     if (sfb_rc != 0) {
@@ -3238,6 +3377,262 @@ static int pm_path_job_start_broker(uint32_t pm_context_id, pm_path_job_t* job,
     return pm_path_job_start_read(pm_context_id, job) == 0 ? 0 : WASMOS_ERR_PROC_SPAWN_BROKER_PLAN;
 }
 
+/* Answers the request of a job whose package (and link set) is read, and frees
+ * the job or fails it with the completion's code. */
+static void pm_path_job_complete(uint32_t pm_context_id, pm_path_job_t* job) {
+    int rc = 0;
+    switch (job->kind) {
+    case PM_PATH_JOB_SPAWN:
+        rc = pm_spawn_path_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_SPAWN_SYNC:
+        rc = pm_spawn_path_sync_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_SPAWN_WATCHED:
+        rc = pm_spawn_watched_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_META_FILE:
+        rc = pm_module_meta_file_complete(pm_context_id, job);
+        break;
+    case PM_PATH_JOB_APP_VERIFY:
+        rc = pm_app_verify_complete(pm_context_id, job);
+        break;
+    default:
+        rc = WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
+        break;
+    }
+    if (rc != 0) {
+        pm_path_job_fail(pm_context_id, job, rc);
+        return;
+    }
+    pm_path_job_free(job);
+}
+
+#if WASMOS_WASM_RUNTIME == 1
+/* The library search directories before the requester's own (doc 41, "Naming
+ * and Search"): the system's first, so an installed library cannot replace a
+ * system library of the same soname. */
+static const char* const k_pm_lib_dirs[] = {"/boot/system/lib", "/user/lib"};
+#define PM_LIB_SEARCH_STEPS 3u
+
+/* The directory part of `path` (path_len bytes) into *dir: the bytes before its
+ * last '/', so a package at the root has the empty directory. Returns 1, or 0
+ * when the path names no directory or the directory does not fit. */
+static int pm_link_dir_of(const char* path, uint32_t path_len, char* dir, uint32_t dir_cap,
+                          uint32_t* dir_len) {
+    uint32_t slash = path_len;
+    for (uint32_t i = 0; i < path_len; ++i) {
+        if (path[i] == '/') {
+            slash = i;
+        }
+    }
+    if (slash == path_len || slash >= dir_cap) {
+        return 0;
+    }
+    memcpy(dir, path, slash);
+    dir[slash] = '\0';
+    *dir_len = slash;
+    return 1;
+}
+
+/* Queues each NEEDED name of `m` that no record of the link set carries yet,
+ * in order, after the records already queued; each is searched last in the
+ * directory of `requester_path`. Returns 0, WASMOS_ERR_DL_NOT_FOUND for an
+ * empty name, one containing '/' or one longer than a record holds, or
+ * WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE when a record cannot be allocated. */
+static int pm_link_queue_needed(pm_path_job_t* job, const dylink_module_t* m,
+                                const char* requester_path, uint32_t requester_path_len) {
+    dylink_iter_t it;
+    dylink_str_t name;
+    uint32_t count = pm_link_lib_count(&job->libs);
+    memset(&it, 0, sizeof(it));
+    while (dylink_needed_next(m, &it, &name)) {
+        int bad = name.len == 0u || name.len >= sizeof(((pm_link_lib_t*)0)->soname);
+        for (uint32_t i = 0; i < name.len && !bad; ++i) {
+            bad = name.bytes[i] == '/' || name.bytes[i] == '\0';
+        }
+        if (bad) {
+            klog_write("[pm] link set: a NEEDED name is empty, too long or has a '/'\n");
+            return WASMOS_ERR_DL_NOT_FOUND;
+        }
+        int queued = 0;
+        list_iter_t lit;
+        for (pm_link_lib_t* lib = (pm_link_lib_t*)list_first(&job->libs, &lit); lib && !queued;
+             lib = (pm_link_lib_t*)list_next(&lit)) {
+            queued = lib->soname_len == name.len && memcmp(lib->soname, name.bytes, name.len) == 0;
+        }
+        if (queued) {
+            continue;
+        }
+        pm_link_lib_t* lib = (pm_link_lib_t*)list_alloc(&job->libs);
+        if (!lib) {
+            return WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE;
+        }
+        lib->index = count++;
+        memcpy(lib->soname, name.bytes, name.len);
+        lib->soname[name.len] = '\0';
+        lib->soname_len = name.len;
+        lib->trust = WASMOS_APP_TRUST_INVALID;
+        lib->dir_known = (uint8_t)pm_link_dir_of(
+            requester_path, requester_path_len, lib->dir, sizeof(lib->dir), &lib->dir_len);
+    }
+    return 0;
+}
+
+/* Starts the read of the next library still to be found, from the search
+ * directory the job is at. Returns 1 with the read outstanding, 0 when every
+ * queued library is read, or a packed code. */
+static int pm_link_read_next(uint32_t pm_context_id, pm_path_job_t* job) {
+    for (;;) {
+        pm_link_lib_t* lib = pm_link_lib_at(&job->libs, job->lib_next);
+        if (!lib) {
+            return 0;
+        }
+        if (job->search_step >= PM_LIB_SEARCH_STEPS) {
+            klog_printf("[pm] link set: library %s is in no search directory\n", lib->soname);
+            return WASMOS_ERR_DL_NOT_FOUND;
+        }
+        const char* dir = job->search_step < 2u ? k_pm_lib_dirs[job->search_step] : lib->dir;
+        uint32_t dir_len = job->search_step < 2u ? (uint32_t)strlen(dir) : lib->dir_len;
+        if (job->search_step == 2u && !lib->dir_known) {
+            job->search_step++;
+            continue;
+        }
+        if (dir_len + 1u + lib->soname_len >= sizeof(job->path)) {
+            job->search_step++;
+            continue;
+        }
+        memcpy(job->path, dir, dir_len);
+        job->path[dir_len] = '/';
+        memcpy(job->path + dir_len + 1u, lib->soname, lib->soname_len);
+        job->path_len = dir_len + 1u + lib->soname_len;
+        job->path[job->path_len] = '\0';
+        job->collecting = 1;
+        if (pm_path_job_start_read(pm_context_id, job) != 0) {
+            return WASMOS_ERR_PROC_SPAWN_FS_READ;
+        }
+        return 1;
+    }
+}
+
+/* Takes the package just read for the library being looked for: it must parse,
+ * be a library package, be admitted, and carry a module within the link-set
+ * profile; its NEEDED names are queued. The record takes the package pages
+ * over. Returns 0 or a packed code. */
+static int pm_link_take_library(pm_path_job_t* job, pm_link_lib_t* lib) {
+    wasmos_app_desc_t desc;
+    dylink_module_t m;
+    if (wasmos_app_parse(job->data, job->size, &desc) != 0) {
+        klog_printf("[pm] link set: %s is not a package\n", job->path);
+        return WASMOS_ERR_DL_BAD_FORMAT;
+    }
+    if ((desc.flags & WASMOS_APP_FLAG_LIBRARY) == 0u) {
+        klog_printf("[pm] link set: %s is not a library package\n", job->path);
+        return WASMOS_ERR_DL_NOT_LIBRARY;
+    }
+    if (wasmos_app_admit(&desc, &lib->trust) != 0) {
+        return WASMOS_ERR_PROC_SPAWN_UNTRUSTED;
+    }
+    int32_t rc = dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &m);
+    if (rc != 0) {
+        klog_printf("[pm] link set: %s: %s\n", job->path, wasmos_strerror((wasmos_error_code_t)rc));
+        return rc;
+    }
+    lib->data = job->data;
+    lib->data_phys = job->data_phys;
+    lib->data_pages = job->data_pages;
+    lib->size = job->size;
+    job->data = 0;
+    job->data_phys = 0u;
+    job->data_pages = 0u;
+    job->size = 0u;
+    job->got = 0u;
+    return pm_link_queue_needed(job, &m, job->path, job->path_len);
+}
+
+/* Puts the main package back where the completions read it. */
+static void pm_link_collect_end(pm_path_job_t* job) {
+    pm_path_job_drop_data(job);
+    job->data = job->main_data;
+    job->data_phys = job->main_data_phys;
+    job->data_pages = job->main_data_pages;
+    job->size = job->main_size;
+    job->got = job->main_size;
+    job->main_data = 0;
+    job->main_data_phys = 0u;
+    job->main_data_pages = 0u;
+    memcpy(job->path, job->main_path, sizeof(job->path));
+    job->path_len = job->main_path_len;
+    job->collecting = 0;
+}
+
+/* Starts collecting the link set of the spawn whose package is in the job
+ * (doc 41, "Loading at Spawn"). Returns 0 when the module needs no library,
+ * 1 with the first library read outstanding, or a packed code. */
+static int pm_link_collect_start(uint32_t pm_context_id, pm_path_job_t* job) {
+    wasmos_app_desc_t desc;
+    dylink_module_t m;
+    if (wasmos_app_parse(job->data, job->size, &desc) != 0 ||
+        dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &m) != 0 || !m.has_dylink ||
+        m.needed_count == 0u) {
+        return 0;
+    }
+    if (list_init(&job->libs, sizeof(pm_link_lib_t), LIST_IMPL_LINKED, 0) != 0) {
+        return WASMOS_ERR_PROC_SPAWN_PACKAGE_STORAGE;
+    }
+    memcpy(job->main_path, job->path, sizeof(job->main_path));
+    job->main_path_len = job->path_len;
+    job->main_data = job->data;
+    job->main_data_phys = job->data_phys;
+    job->main_data_pages = job->data_pages;
+    job->main_size = job->size;
+    job->data = 0;
+    job->data_phys = 0u;
+    job->data_pages = 0u;
+    job->size = 0u;
+    job->got = 0u;
+    job->lib_next = 0;
+    job->search_step = 0;
+    int rc = pm_link_queue_needed(job, &m, job->main_path, job->main_path_len);
+    return rc != 0 ? rc : pm_link_read_next(pm_context_id, job);
+}
+
+/* Advances the link-set collection on the end of one library read. */
+static void pm_link_on_read(uint32_t pm_context_id, pm_path_job_t* job, int status) {
+    int rc = 0;
+    if (status == PM_SPAWN_INTERNAL_ERR_LIB_ABSENT) {
+        /* Not in this directory: the next one. Any other failure ends the
+         * search, so a library in a later directory never stands in for one
+         * an earlier directory holds but could not be read
+         * (docs/architecture/41-dynamic-libraries.md, "Naming and Search"). */
+        pm_path_job_drop_data(job);
+        job->search_step++;
+        rc = pm_link_read_next(pm_context_id, job);
+    } else if (status != 0) {
+        pm_path_job_drop_data(job);
+        klog_printf("[pm] link set: %s could not be read\n", job->path);
+        rc = WASMOS_ERR_PROC_SPAWN_FS_READ;
+    } else {
+        pm_link_lib_t* lib = pm_link_lib_at(&job->libs, job->lib_next);
+        rc = lib ? pm_link_take_library(job, lib) : WASMOS_ERR_DL_NOT_FOUND;
+        if (rc == 0) {
+            job->lib_next++;
+            job->search_step = 0;
+            rc = pm_link_read_next(pm_context_id, job);
+        }
+    }
+    if (rc == 1) {
+        return;
+    }
+    pm_link_collect_end(job);
+    if (rc != 0) {
+        pm_path_job_fail(pm_context_id, job, rc);
+        return;
+    }
+    pm_path_job_complete(pm_context_id, job);
+}
+#endif
+
 static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, int status) {
     wasmos_exec_format_match_t match;
     int rc = 0;
@@ -3259,6 +3654,12 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
         pm_path_job_free(job);
         return;
     }
+#if WASMOS_WASM_RUNTIME == 1
+    if (job->collecting) {
+        pm_link_on_read(pm_context_id, job, status);
+        return;
+    }
+#endif
     if (status != 0) {
         pm_path_job_fail(pm_context_id,
                          job,
@@ -3290,30 +3691,16 @@ static void pm_path_job_read_done(uint32_t pm_context_id, pm_path_job_t* job, in
                              pm_path_job_resolve_code(job, WASMOS_ERR_PROC_SPAWN_BROKER_PLAN));
             return;
         }
+#if WASMOS_WASM_RUNTIME == 1
+        rc = pm_link_collect_start(pm_context_id, job);
+        if (rc == 1) {
+            return;
+        }
+        if (rc != 0) {
+            pm_path_job_fail(pm_context_id, job, rc);
+            return;
+        }
+#endif
     }
-    switch (job->kind) {
-    case PM_PATH_JOB_SPAWN:
-        rc = pm_spawn_path_complete(pm_context_id, job);
-        break;
-    case PM_PATH_JOB_SPAWN_SYNC:
-        rc = pm_spawn_path_sync_complete(pm_context_id, job);
-        break;
-    case PM_PATH_JOB_SPAWN_WATCHED:
-        rc = pm_spawn_watched_complete(pm_context_id, job);
-        break;
-    case PM_PATH_JOB_META_FILE:
-        rc = pm_module_meta_file_complete(pm_context_id, job);
-        break;
-    case PM_PATH_JOB_APP_VERIFY:
-        rc = pm_app_verify_complete(pm_context_id, job);
-        break;
-    default:
-        rc = WASMOS_ERR_PROC_SPAWN_SPAWN_FAILED;
-        break;
-    }
-    if (rc != 0) {
-        pm_path_job_fail(pm_context_id, job, rc);
-        return;
-    }
-    pm_path_job_free(job);
+    pm_path_job_complete(pm_context_id, job);
 }

@@ -132,7 +132,8 @@ public:
         runtimeMemoryManager_{&runtimeMemoryAllocFncRaw, this},
 #endif
         debugBuild_{debugBuild},
-        stackRecordCount_{stackRecordCount} {
+        stackRecordCount_{stackRecordCount},
+        linkSetMember_{false} {
   }
 
   /// @brief Constructor with default Wasm Linear memory control
@@ -399,6 +400,15 @@ public:
     stackRecordCount_ = count;
   }
 
+  /// @brief Compile the module as a member of a dylink.0 link set (WASMOS docs/architecture/41-dynamic-libraries.md,
+  /// "WARP: One Instance per Module"), whether it imports the link set's memory and table or defines them as a
+  /// fixed-layout main module: it keeps no global in a register, so every instance of the link set calls with one
+  /// register convention, and its call_indirect goes through the link set's shared table (LinkSetTable).
+  /// Call before compile.
+  inline void setLinkSetMember(bool const member) VB_NOEXCEPT {
+    linkSetMember_ = member;
+  }
+
   /// @brief get exported global variable
   /// @param name name of the global variable
   /// @throw vb::RuntimeError If the global variable with the given name does not exist or has a different type
@@ -416,6 +426,42 @@ public:
     assert(runtime_.hasBinaryModule() && "WasmModule must be initialized before calling this function");
     runtime_.iterateMutableGlobals(callback);
   }
+
+  ///
+  /// @brief The dylink.0 link-set binding of a link-set member with a table (setLinkSetMember; WASMOS
+  /// docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"); Runtime documents each call
+  ///
+  inline uint32_t getTableSize() const VB_NOEXCEPT {
+    return runtime_.getTableSize();
+  }
+  /// @brief Start of the executable binary the body offsets are relative to
+  inline uint8_t const *getBinaryModuleStart() const VB_NOEXCEPT {
+    return runtime_.getBinaryModule().getStartAddress();
+  }
+  inline bool getTableElement(uint32_t const index, uint32_t &bodyOffset, uint32_t &sigIndex) const VB_NOEXCEPT {
+    return runtime_.getTableElement(index, bodyOffset, sigIndex);
+  }
+  inline uint32_t findExportedFunctionBodyOffset(char const *const name, size_t const length = SIZE_MAX) const VB_THROW {
+    return runtime_.findExportedFunctionBodyOffset(name, length);
+  }
+  inline void bindLinkSetTable(uintptr_t const tableAddress, Span<uint32_t const> const &canonicalSigIds) VB_THROW {
+    runtime_.bindLinkSetTable(tableAddress, canonicalSigIds);
+  }
+  inline void bindLinkSetMemory(uintptr_t const sizeCell, uint32_t const maxPages) VB_THROW {
+    runtime_.bindLinkSetMemory(sizeCell, maxPages);
+  }
+
+#if LINEAR_MEMORY_BOUNDS_CHECKS
+  ///
+  /// @brief Declare the linear memory shared with the other instances of a dylink.0 link set (WASMOS
+  /// docs/architecture/41-dynamic-libraries.md): the memory provider zero-fills it, the instance never clears it, and
+  /// its bounds follow `linkSetPages(ctx)`, the largest size in wasm pages any instance of the link set has grown to
+  /// (ActiveMemoryManager::setSharedLinearMemory). Call before initFromCompiledBinary.
+  ///
+  inline void setSharedLinearMemory(uint32_t (*const linkSetPages)(void *ctx), void *const ctx) VB_NOEXCEPT {
+    runtimeMemoryManager_.setSharedLinearMemory(linkSetPages, ctx);
+  }
+#endif
 
   ///
   /// @brief Get the Linear Memory Region
@@ -621,6 +667,7 @@ private:
   bool debugBuild_;                    ///< Debug mode flag
   Span<uint8_t const> rawDebugSymbol_; ///< Raw debug symbol
   uint8_t stackRecordCount_;           ///< Number of Wasm function stack record in backtrace
+  bool linkSetMember_;                 ///< Whether the module is compiled as a dylink.0 link-set member
 };
 } // namespace vb
 

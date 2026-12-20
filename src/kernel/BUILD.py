@@ -168,6 +168,7 @@ CORE = [
     "shutdown_order.c",
     "wasmos_app.c",
     "wasm_imports.c",
+    "dylink.c",
     "wasmos_app_meta.c",
     "native_driver.c",
     "serial.c",

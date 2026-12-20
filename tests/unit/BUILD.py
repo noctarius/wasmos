@@ -158,7 +158,7 @@ KERNEL_MBEDTLS_FLAGS = ['-I', R('libs/mbedtls/include'), '-I', R('src/kernel/cry
                         '-DMBEDTLS_CONFIG_FILE="kernel_mbedtls_config.h"']
 KERNEL_MBEDTLS = [R('src/kernel/crypto/kernel_mbedtls.c'), KERNEL_MBEDTLS_LIB]
 
-WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/wasm_imports.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c'), *KERNEL_MBEDTLS_FLAGS, *KERNEL_MBEDTLS]
+WASMOS_APP_PARSER = [*C11, "-I" + R('tests/unit/include'), "-I" + R('src/drivers/include'), "-I" + R('src/kernel/include'), "-I" + R('src/shared'), "-I" + R('abi/generated/c'), "-I" + R('libs/wasm3/source'), "-I" + R('libs/monocypher/src'), "-I" + R('libs/monocypher/src/optional'), '-iquote', R('src/libc/include'), R('tests/unit/stubs_signing_pubkey.c'), R('libs/monocypher/src/monocypher.c'), R('libs/monocypher/src/optional/monocypher-ed25519.c'), R('tests/unit/stubs_app_runtime.c'), R('tests/unit/stubs_spinlock.c'), R('src/kernel/wasmos_app.c'), R('src/kernel/wasm_imports.c'), R('src/kernel/dylink.c'), R('src/kernel/subsystem_registry.c'), R('src/kernel/hashmap.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c'), R('src/libc/src/string.c'), *KERNEL_MBEDTLS_FLAGS, *KERNEL_MBEDTLS]
 
 TESTS = [
     (CC, 'test_list', [*C11, "-I" + R('src/kernel/include'), "-I" + R('src/shared'), R('tests/unit/test_list.c'), R('src/shared/list.c'), R('src/shared/list_linked.c'), R('src/shared/list_array_chunk.c'), R('src/kernel/kmem.c'), R('tests/unit/stubs_slab.c')]),
@@ -198,11 +198,21 @@ TESTS = [
     (CC, 'test_workbench_scan', [*C11, "-I" + R('src/services/workbench'), "-I" + R('src/libsys/wasm/include'), "-I" + R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), "-I" + R('libs/tinycbor/src'), "-I" + R('src/shared/tinycbor'), '-DCBOR_NO_FLOATING_POINT', '-DCBOR_PARSER_MAX_RECURSIONS=9', R('tests/unit/test_workbench_scan.c'), R('src/services/workbench/app_scan.c'), R('src/services/workbench/app_catalog.c'), R('src/libsys/wasm/wap_meta.c'), *(R('libs/tinycbor/src/' + f) for f in ('cborparser.c', 'cborencoder.c', 'cborencoder_close_container_checked.c', 'cborvalidation.c', 'cborerrorstrings.c'))]),
     (RUN, 'test_workbench_scan', []),
     (CC, 'test_wasm_imports', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER]),
-    (RUN, 'test_wasm_imports', []),
+    (RUN, 'test_wasm_imports', [R('tests/unit/fixtures/dylink')]),
+    # The same admission tests against wasmos_app.c built for WARP, which
+    # admits a link set's main module.
+    (CC, 'test_wasm_imports_warp', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER, '-DWASMOS_WASM_RUNTIME=1']),
+    (RUN, 'test_wasm_imports_warp', [R('tests/unit/fixtures/dylink')]),
+    (CC, 'test_dylink', [*C11, '-iquote', R('src/kernel/include'), R('tests/unit/test_dylink.c'), R('src/kernel/dylink.c')]),
+    (RUN, 'test_dylink', [R('tests/unit/fixtures/dylink')]),
+    (SAN, 'test_dylink_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', '-iquote', R('src/kernel/include'), R('tests/unit/test_dylink.c'), R('src/kernel/dylink.c')]),
+    (RUN, 'test_dylink_asan', [R('tests/unit/fixtures/dylink')]),
     (CC, 'test_wasmos_app_rsa', [R('tests/unit/test_wasmos_app_rsa.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_rsa', []),
     (CC, 'test_wasmos_app_allow', [R('tests/unit/test_wasmos_app_allow.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasmos_app_allow', []),
+    (CC, 'test_wasmos_app_library', [R('tests/unit/test_wasmos_app_library.c'), *WASMOS_APP_PARSER]),
+    (RUN, 'test_wasmos_app_library', []),
     (CC, 'test_device_manager_rules', [*C11, "-I" + R('src/services/device_manager'), "-I" + R('src/libsys/wasm/include'), '-iquote', R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), R('tests/unit/test_device_manager_rules.c'), R('src/services/device_manager/device_manager_rules.c'), R('src/libc/src/string.c')]),
     (RUN, 'test_device_manager_rules', []),
     (CC, 'test_acpi_enum', [*C11, '-iquote', R('src/services/acpi_bus'), '-iquote', R('src/libc/include'), "-I" + R('src/drivers/include'), "-I" + R('abi/generated/c'), '-iquote', R('tests/unit'), '-I' + R('libs/uacpi/include'), '-DUACPI_REDUCED_HARDWARE', '-DUACPI_OVERRIDE_ATOMIC', R('tests/unit/test_acpi_enum.c'), R('src/services/acpi_bus/acpi_enum.c'), R('src/libc/src/string.c'), *(str(s) for s in sorted((ROOT / 'libs/uacpi/source').glob('*.c')))]),
@@ -1319,6 +1329,95 @@ def build(b):
         )
         built += [test, fixture]
         steps.append([f"./{test}", fixture])
+
+    # dylink.0 link sets through host WARP (docs/architecture/41-dynamic-
+    # libraries.md): the link-set core binds, WARP's host JIT runs. Both host
+    # architectures WARP generates code for.
+    dylink_test = unit / "test_warp_dylink.cpp"
+    if warp_host:
+        b.index(
+            dylink_test,
+            [
+                clangxx,
+                *warp_host["flags"],
+                "-DENABLE_ADVANCED_APIS=1",
+                "-iquote",
+                str(R("src/kernel/include")),
+                f"-I{unit}",
+            ],
+        )
+    if warp_host and _ARCH in ("x86_64", "amd64", "arm64", "aarch64"):
+        host = b.toolchain("host")
+        objs = host.compile(
+            warp_host["sources"] + [dylink_test],
+            # ENABLE_ADVANCED_APIS: the compile overload that binds imported
+            # globals (WasmModule.hpp), which a link set's __memory_base,
+            # __table_base and GOT entries need.
+            cxxflags=warp_host["flags"]
+            + [
+                "-DENABLE_ADVANCED_APIS=1",
+                "-iquote",
+                str(R("src/kernel/include")),
+                f"-I{unit}",
+            ],
+            subdir="obj/warp_dylink_test",
+        )
+        objs += host.compile(
+            [R("src/kernel/dylink.c")],
+            cflags=["-std=c11", "-iquote", str(R("src/kernel/include"))],
+            subdir="obj/warp_dylink_test",
+        )
+        test = "test_warp_dylink"
+        b.command(
+            [test],
+            [clangxx, *objs, "-o", test],
+            inputs=objs,
+            description=f"LINK[host] {test}",
+        )
+        built.append(test)
+        steps.append([f"./{test}", str(R("tests/unit/fixtures/dylink"))])
+
+    # The cross-instance call stub of a link set, run for the host's own
+    # architecture (its machine code is that architecture's).
+    stub_arch = {
+        "x86_64": "x86_64",
+        "amd64": "x86_64",
+        "arm64": "aarch64",
+        "aarch64": "aarch64",
+    }.get(_ARCH)
+    stub_test = unit / "test_warp_r3_call_stub.c"
+    # gnu11: mmap's MAP_ANON is a POSIX extension glibc hides under -std=c11.
+    stub_flags = [
+        "-std=gnu11",
+        "-Wall",
+        "-include",
+        str(R("src/libc/include/wasmos_cast.h")),
+        "-iquote",
+        str(R("src/kernel/include")),
+        "-iquote",
+        str(R("src/shared")),
+        "-iquote",
+        str(R("abi/generated/c")),
+        f"-I{unit}",
+    ]
+    if stub_arch == "aarch64":
+        stub_flags.append("-DWASMOS_ARCH_AARCH64")
+    if stub_arch:
+        b.index(stub_test, [clang, *stub_flags])
+        objs = b.toolchain("host").compile(
+            [stub_test, R(f"src/kernel/arch/{stub_arch}/warp_ring3_{stub_arch}.c")],
+            cflags=stub_flags,
+            subdir="obj/warp_r3_call_stub",
+        )
+        test = "test_warp_r3_call_stub"
+        b.command(
+            [test],
+            [clang, *objs, "-o", test],
+            inputs=objs,
+            description=f"LINK[host] {test}",
+        )
+        built.append(test)
+        steps.append([f"./{test}"])
 
     b.run_target(
         "run-kernel-unit-tests",

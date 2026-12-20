@@ -404,3 +404,206 @@ class MakeWasmosAppAotTagTest(unittest.TestCase):
                 (td_path / "m.warpbin.abi").write_text(text)
                 result = self._pack(td_path)
                 self.assertNotEqual(result.returncode, 0, f"tag {text!r} was accepted")
+
+
+_FLAG_APP, _FLAG_LIBRARY = 1 << 2, 1 << 8
+
+
+class MakeWasmosAppLibraryTest(unittest.TestCase):
+    """kind = "library" packs a library package (.wlp): the LIBRARY flag, no
+    entry, nothing requested of a spawner; any kind the packer does not know is
+    refused instead of becoming an app
+    (docs/architecture/41-dynamic-libraries.md, "Library Packages")."""
+
+    def _pack(self, td: Path, package: str, extra: str = ""):
+        packer = Path(default_host_tool_path("make_wasmos_app"))
+        self.assertTrue(packer.exists(), f"{packer} must exist")
+        manifest = td / "linker.metadata"
+        manifest.write_text(f"[package]\n{package}\n{extra}", encoding="utf-8")
+        wasm = td / "m.wasm"
+        wasm.write_bytes(b"\x00asm\x01\x00\x00\x00")
+        return subprocess.run(
+            [
+                str(packer),
+                "--manifest",
+                str(manifest),
+                "--in",
+                str(wasm),
+                "--out",
+                str(td / "m.wlp"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @staticmethod
+    def _header(wap: bytes):
+        return struct.unpack_from(_HEADER_PREFIX, wap, 0)
+
+    def test_library_kind_sets_the_library_flag_and_no_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            result = self._pack(td_path, 'name = "libt"\nkind = "library"')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            hdr = self._header((td_path / "m.wlp").read_bytes())
+            flags, entry_len, cap_count = hdr[3], hdr[5], hdr[8]
+            self.assertEqual(flags, _FLAG_LIBRARY)
+            self.assertEqual(entry_len, 0)
+            self.assertEqual(cap_count, 0)
+
+    def test_library_with_an_entry_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = self._pack(
+                Path(td), 'name = "libt"\nentry = "wasmos_main"\nkind = "library"'
+            )
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_library_requesting_anything_of_a_spawner_is_refused(self):
+        for request, extra in (
+            ("native = true", ""),
+            ("wants_tty = true", ""),
+            ("wants_gui = true", ""),
+            ("storage_bootstrap = true", ""),
+            ("", '[[capabilities]]\nname = "ipc.basic"\n'),
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                result = self._pack(
+                    Path(td), f'name = "libt"\nkind = "library"\n{request}', extra
+                )
+                self.assertNotEqual(
+                    result.returncode, 0, f"library with {request or extra!r} packed"
+                )
+                self.assertIn("library requests nothing", result.stderr)
+
+    def test_an_unknown_kind_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = self._pack(
+                Path(td), 'name = "t"\nentry = "wasmos_main"\nkind = "aplication"'
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('unknown package kind "aplication"', result.stderr)
+
+    def test_an_app_still_packs_as_an_app(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            result = self._pack(
+                td_path, 'name = "t"\nentry = "wasmos_main"\nkind = "app"'
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self._header((td_path / "m.wlp").read_bytes())[3], _FLAG_APP
+            )
+
+
+def _dylink_needed(wasm: bytes):
+    """The first section's name and its dylink.0 NEEDED list (None when the
+    first section is no dylink.0 or has no NEEDED subsection)."""
+
+    def leb(b, i):
+        v = s = 0
+        while True:
+            x = b[i]
+            i += 1
+            v |= (x & 0x7F) << s
+            s += 7
+            if x < 0x80:
+                return v, i
+
+    i = 8
+    if wasm[i] != 0:
+        return None
+    size, i = leb(wasm, i + 1)
+    end = i + size
+    n, i = leb(wasm, i)
+    if wasm[i : i + n] != b"dylink.0":
+        return None
+    i += n
+    while i < end:
+        kind = wasm[i]
+        length, i = leb(wasm, i + 1)
+        if kind == 2:
+            count, j = leb(wasm, i)
+            names = []
+            for _ in range(count):
+                k, j = leb(wasm, j)
+                names.append(wasm[j : j + k].decode())
+                j += k
+            return names
+        i += length
+    return None
+
+
+class MakeWasmosAppSetNeededTest(unittest.TestCase):
+    """--set-needed writes a fixed-layout main module's [libraries] needed list
+    into its dylink.0 NEEDED subsection, which the loader reads for every
+    link-set member (docs/architecture/41-dynamic-libraries.md)."""
+
+    # A module with a type section only: (func) type, nothing else.
+    _PLAIN = b"\x00asm\x01\x00\x00\x00" + b"\x01\x04\x01\x60\x00\x00"
+    # The same with a leading dylink.0 carrying MEM_INFO 16/2/1/0 and NEEDED
+    # ["old.wlp"].
+    _DYLINK = (
+        b"\x00asm\x01\x00\x00\x00"
+        + b"\x00\x1a\x08dylink.0"
+        + b"\x01\x04\x10\x02\x01\x00"
+        + b"\x02\x09\x01\x07old.wlp"
+        + b"\x01\x04\x01\x60\x00\x00"
+    )
+
+    def _run(self, td: Path, wasm: bytes, libraries: str):
+        packer = Path(default_host_tool_path("make_wasmos_app"))
+        self.assertTrue(packer.exists(), f"{packer} must exist")
+        manifest = td / "linker.metadata"
+        manifest.write_text(
+            '[package]\nname = "m"\nentry = "wasmos_main"\nkind = "app"\n' + libraries,
+            encoding="utf-8",
+        )
+        (td / "in.wasm").write_bytes(wasm)
+        result = subprocess.run(
+            [
+                str(packer),
+                "--set-needed",
+                str(manifest),
+                str(td / "in.wasm"),
+                str(td / "out.wasm"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out = td / "out.wasm"
+        return result, out.read_bytes() if out.exists() else b""
+
+    def test_a_module_without_dylink_gets_one_first(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, out = self._run(
+                Path(td), self._PLAIN, '[libraries]\nneeded = ["a.wlp", "b.wlp"]\n'
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(_dylink_needed(out), ["a.wlp", "b.wlp"])
+            self.assertTrue(out.endswith(b"\x01\x04\x01\x60\x00\x00"))
+
+    def test_the_list_replaces_needed_and_keeps_mem_info(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, out = self._run(
+                Path(td), self._DYLINK, '[libraries]\nneeded = ["new.wlp"]\n'
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(_dylink_needed(out), ["new.wlp"])
+            self.assertIn(b"\x01\x04\x10\x02\x01\x00", out)
+            self.assertNotIn(b"old.wlp", out)
+
+    def test_no_list_leaves_the_module_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            result, out = self._run(Path(td), self._DYLINK, "")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(out, self._DYLINK)
+
+    def test_a_name_that_is_no_library_package_is_refused(self):
+        for bad in ('"liba.so"', '"dir/liba.wlp"', '""'):
+            with tempfile.TemporaryDirectory() as td:
+                result, _ = self._run(
+                    Path(td), self._PLAIN, f"[libraries]\nneeded = [{bad}]\n"
+                )
+                self.assertNotEqual(result.returncode, 0, f"{bad} was accepted")

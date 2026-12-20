@@ -215,11 +215,15 @@ uint64_t linmem_slot_va(uint32_t slot) {
  * earlier in the loop stay mapped, so the caller must decommit the range to
  * unwind.  Only the frame that failed to map is returned immediately.
  *
- * Committing a page that is already mapped replaces the mapping and leaks the
- * previous frame, so ranges must not overlap an existing commit. */
+ * A page of the range that is already mapped keeps its frame and contents: the
+ * slot of a dylink.0 link set's main module has pages committed through the
+ * slots of the other instances (linmem_slot_alias). */
 int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
     for (uint64_t p = from_page; p < to_page; ++p) {
         uint64_t va = va_base + p * LINMEM_PAGE_SIZE;
+        if (paging_virt_to_phys(va) != 0) {
+            continue;
+        }
         uint64_t phys = pfa_alloc_pages_above(1, WASMOS_BUFFER_PHYS_LIMIT);
         if (!phys) {
             return -1;
@@ -240,6 +244,53 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
     return 0;
 }
 
+/* Maps the frames behind pages [src_from_page, src_from_page + (to_page -
+ * from_page)) of the slot at src_va_base at pages [from_page, to_page) of the
+ * slot at dst_va_base, in the CURRENT root, SUPERVISOR-only like a commit. A
+ * destination page already mapped to the same frame is skipped. Returns 0, or
+ * -1 when a source page is not committed, a destination page is mapped to
+ * another frame, or a mapping fails; pages aliased before the failure stay
+ * mapped. The frames stay the source slot's: the destination releases its
+ * aliases with linmem_slot_unmap, never linmem_slot_decommit. */
+int linmem_slot_alias(uint64_t dst_va_base, uint64_t from_page, uint64_t to_page,
+                      uint64_t src_va_base, uint64_t src_from_page) {
+    for (uint64_t p = from_page; p < to_page; ++p) {
+        uint64_t src_va = src_va_base + (src_from_page + (p - from_page)) * LINMEM_PAGE_SIZE;
+        uint64_t dst_va = dst_va_base + p * LINMEM_PAGE_SIZE;
+        uint64_t phys = paging_virt_to_phys(src_va) & ~0xFFFULL;
+        if (phys == 0) {
+            return -1;
+        }
+        uint64_t held = paging_virt_to_phys(dst_va) & ~0xFFFULL;
+        if (held == phys) {
+            continue;
+        }
+        if (held != 0) {
+            return -1;
+        }
+        /* The page was absent: no CPU holds a translation of it (see
+         * linmem_slot_commit). */
+        if (paging_map_4k(dst_va, phys, MEM_REGION_FLAG_READ | MEM_REGION_FLAG_WRITE) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Unmaps pages [from_page, to_page) of the slot at va_base from the CURRENT
+ * root, on every CPU, without freeing their frames: the aliases
+ * linmem_slot_alias made. */
+void linmem_slot_unmap(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
+    if (to_page <= from_page) {
+        return;
+    }
+    (void)paging_unmap_range_in_root(paging_get_current_root_table(),
+                                     va_base + from_page * LINMEM_PAGE_SIZE,
+                                     (to_page - from_page) * LINMEM_PAGE_SIZE);
+}
+
+#define LINMEM_DECOMMIT_BATCH 64u
+
 /* Unmaps `pages` pages from va_base in the CURRENT root and frees the frame each
  * one resolved to.  A page that is not mapped is skipped, so the range may be
  * larger than what was committed and calling it twice for the same range is
@@ -255,8 +306,6 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
  * It must run under the same root the pages were committed in: the frame to free
  * is recovered by walking that root, and a walk in the wrong address space frees
  * nothing (or, if the VA resolves elsewhere, the wrong frame). */
-#define LINMEM_DECOMMIT_BATCH 64u
-
 void linmem_slot_decommit(uint64_t va_base, uint64_t pages) {
     uint64_t frames[LINMEM_DECOMMIT_BATCH];
     for (uint64_t first = 0; first < pages; first += LINMEM_DECOMMIT_BATCH) {

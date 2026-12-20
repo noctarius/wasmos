@@ -70,6 +70,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_APPREG = 37, /* app registry failures (APPREG_IPC_*; docs/architecture/23-cli-and-user-space.md, App Registry) */
     WASMOS_ERR_DOMAIN_PROCESS = 38, /* the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED */
     WASMOS_ERR_DOMAIN_SYSFS = 39, /* sysfs registration and rendering failures (SYSFS_IPC_*; docs/architecture/40-sysfs.md) */
+    WASMOS_ERR_DOMAIN_DL = 40, /* loading a link set of dylink.0 modules: spawn-time linking and dl_load (docs/architecture/41-dynamic-libraries.md) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -511,6 +512,15 @@ enum {
     WASMOS_ERR_SYSFS_NOT_ENTITLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 4), /* the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service */
     WASMOS_ERR_SYSFS_OWNER_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 5), /* the node's owner did not answer a render, list or lookup before the deadline */
     WASMOS_ERR_SYSFS_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 6), /* the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name */
+    WASMOS_ERR_DL_NOT_FOUND = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 1), /* a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/' */
+    WASMOS_ERR_DL_BAD_FORMAT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 2), /* a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes */
+    WASMOS_ERR_DL_UNSUPPORTED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 3), /* a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table */
+    WASMOS_ERR_DL_UNRESOLVED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 4), /* a non-weak import is defined by no module of the link set and is no host call */
+    WASMOS_ERR_DL_SIGNATURE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 5), /* a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type */
+    WASMOS_ERR_DL_LAYOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 6), /* the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits */
+    WASMOS_ERR_DL_NOT_LIBRARY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 7), /* a NEEDED name or a dl_load buffer holds a package that is not a library package */
+    WASMOS_ERR_DL_RUNTIME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 8), /* the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table */
+    WASMOS_ERR_DL_INSTANTIATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 9), /* the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -591,6 +601,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_APPREG: return "appreg";
     case WASMOS_ERR_DOMAIN_PROCESS: return "process";
     case WASMOS_ERR_DOMAIN_SYSFS: return "sysfs";
+    case WASMOS_ERR_DOMAIN_DL: return "dl";
     default: return "unknown";
     }
 }
@@ -1028,6 +1039,15 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "sysfs.NOT_ENTITLED";
     case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "sysfs.OWNER_TIMEOUT";
     case WASMOS_ERR_SYSFS_BAD_REQUEST: return "sysfs.BAD_REQUEST";
+    case WASMOS_ERR_DL_NOT_FOUND: return "dl.NOT_FOUND";
+    case WASMOS_ERR_DL_BAD_FORMAT: return "dl.BAD_FORMAT";
+    case WASMOS_ERR_DL_UNSUPPORTED: return "dl.UNSUPPORTED";
+    case WASMOS_ERR_DL_UNRESOLVED: return "dl.UNRESOLVED";
+    case WASMOS_ERR_DL_SIGNATURE: return "dl.SIGNATURE";
+    case WASMOS_ERR_DL_LAYOUT: return "dl.LAYOUT";
+    case WASMOS_ERR_DL_NOT_LIBRARY: return "dl.NOT_LIBRARY";
+    case WASMOS_ERR_DL_RUNTIME: return "dl.RUNTIME";
+    case WASMOS_ERR_DL_INSTANTIATE: return "dl.INSTANTIATE";
     default: return "unknown";
     }
 }
@@ -1465,6 +1485,15 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service";
     case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "the node's owner did not answer a render, list or lookup before the deadline";
     case WASMOS_ERR_SYSFS_BAD_REQUEST: return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name";
+    case WASMOS_ERR_DL_NOT_FOUND: return "a NEEDED library is in none of the search directories, or a NEEDED name is empty or contains '/'";
+    case WASMOS_ERR_DL_BAD_FORMAT: return "a module or its dylink.0 section does not parse: a section, entry or subsection does not fit its bytes";
+    case WASMOS_ERR_DL_UNSUPPORTED: return "a module uses a feature outside the link-set profile: shared or 64-bit memory, passive or non-zero-memory data segments, element segments other than flag 0, a second table or memory, a non-funcref table, threads or TLS, or a library that defines its own memory or table";
+    case WASMOS_ERR_DL_UNRESOLVED: return "a non-weak import is defined by no module of the link set and is no host call";
+    case WASMOS_ERR_DL_SIGNATURE: return "a function import binds to a definition of a different signature, or a GOT/global import to an export of another kind or type";
+    case WASMOS_ERR_DL_LAYOUT: return "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits";
+    case WASMOS_ERR_DL_NOT_LIBRARY: return "a NEEDED name or a dl_load buffer holds a package that is not a library package";
+    case WASMOS_ERR_DL_RUNTIME: return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table";
+    case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module";
     default: return "unknown error";
     }
 }

@@ -136,8 +136,9 @@ def _signing_seed(b, name, manifest: Path):
     return b.exports["signing.seed"]
 
 
-def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None):
-    """Pack a module image (.wasm or native .elf) into <name>.wap.
+def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None, ext="wap"):
+    """Pack a module image (.wasm or native .elf) into <name>.<ext>: .wap, or
+    .wlp for a library package (docs/architecture/41-dynamic-libraries.md).
 
     Under WARP, a wasm module whose manifest says `aot = true` is compiled
     ahead of time for the tree's architecture and the .warpbin is bundled next
@@ -157,7 +158,7 @@ def pack(b, name, image, manifest, aot=None, sign=True, hostcall_abi=None):
     sdk = b.exports["sdk"]
     manifest = Path(manifest)
     b.regen_on(manifest)  # `aot = true` is read at generation time
-    wap = f"{name}.wap"
+    wap = f"{name}.{ext}"
     argv = [_run(sdk["packer"]), "--manifest", manifest, "--in", image]
     implicit = [manifest, sdk["packer"], *_manifest_icons(manifest)]
     if aot is None:
@@ -217,6 +218,7 @@ def guest(
     cxx=False,
     libs=(),
     embeds=(),
+    shared=False,
 ):
     """Build a guest module with the staged SDK and pack it into <name>.wap.
 
@@ -232,13 +234,22 @@ def guest(
     file before it exists, and so does `lint` (exports "lint.inputs"), whose
     compile of the same sources needs them too.
     Returns the .wap path, or None when the language is disabled or its
-    toolchain is missing."""
+    toolchain is missing.
+
+    `shared=True` builds a library instead (C only, docs/architecture/
+    41-dynamic-libraries.md): position-independent objects linked -shared into
+    dylib/<name>.wlp, the module itself, and packed into <name>.wlp. A module
+    linking against a library names the module file among its link inputs
+    (`libs`), and wasm-ld records that file's name, <name>.wlp, in its NEEDED
+    list; returns the package path, and `library_stub(name)` the module's."""
     if not lang_available(b, lang):
         return None
+    if shared and lang != "c":
+        raise SystemExit(f"guest({name}): shared libraries are built from C only")
     sdk = b.exports["sdk"]
     manifest = Path(manifest) if manifest else b.src("linker.metadata")
     sources = [Path(s) for s in sources]
-    wasm = wasm or f"{name}.wasm"
+    wasm = wasm or (library_stub(name) if shared else f"{name}.wasm")
     driver = f"{sdk['bin']}/{DRIVERS[lang]}"
     head = [driver]
     if cxx:
@@ -248,6 +259,8 @@ def guest(
     if lang == "c":
         b.exports.setdefault("lint.inputs", []).extend(embeds)
         cflags = [f"-DWASMOS_TRACE={b.cfg.flag('WASMOS_TRACE')}", *flags]
+        if shared:
+            cflags.append("-fPIC")
         objs = []
         for src in sources:
             obj = b.obj_path(src, subdir=f"obj/guest/{name}")
@@ -268,6 +281,7 @@ def guest(
         b.command(
             [wasm],
             head
+            + (["-shared"] if shared else [])
             + [
                 "--emit-wasm",
                 f"--wasmos-manifest={manifest}",
@@ -277,7 +291,7 @@ def guest(
                 wasm,
             ],
             inputs=objs,
-            implicit=deps,
+            implicit=deps + [lib for lib in libs if str(lib).endswith(".wlp")],
             description=f"LINK[guest] {wasm}",
         )
     else:
@@ -303,7 +317,13 @@ def guest(
             implicit=deps,
             description=f"WASM[{lang}] {wasm}",
         )
-    return pack(b, name, wasm, manifest, aot=aot)
+    return pack(b, name, wasm, manifest, aot=aot, ext="wlp" if shared else "wap")
+
+
+def library_stub(name):
+    """The module file of the library guest(name, shared=True) builds: the
+    link input that makes a module NEED <name>.wlp."""
+    return f"dylib/{name}.wlp"
 
 
 def svg_to_tvg(b, svg, out):

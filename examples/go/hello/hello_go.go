@@ -41,11 +41,25 @@ const (
 
 // listing holds the directory text and listNames the names made; package
 // state, off the small guest stack. The guest's GC never frees, so the names
-// are built once and compared in place rather than as fresh strings.
+// are built once and compared byte by byte (sameName): a []byte-to-string
+// conversion allocates.
 var (
 	listing   [8192]byte
 	listNames [listEntries][listNameLen]byte
 )
+
+// sameName reports whether line is exactly name.
+func sameName(line []byte, name *[listNameLen]byte) bool {
+	if len(line) != listNameLen {
+		return false
+	}
+	for i := range line {
+		if line[i] != name[i] {
+			return false
+		}
+	}
+	return true
+}
 
 // listDir is the listdir mode: make directories "entry-NN-" padded with 'x' to
 // listNameLen bytes, list the working directory, and check that each appears
@@ -85,7 +99,7 @@ func listDir() int32 {
 			continue
 		}
 		for i := 0; i < listEntries; i++ {
-			if !seen[i] && string(line[:listNameLen]) == string(listNames[i][:]) {
+			if !seen[i] && sameName(line[:listNameLen], &listNames[i]) {
 				seen[i] = true
 				found++
 				break

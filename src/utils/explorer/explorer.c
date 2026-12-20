@@ -9,7 +9,11 @@
  * opened by a single click) above the folder tree. The main view lists the
  * directory's entries with an icon, a kind derived from the name and the
  * size, which arrives after the listing (one STAT per file, while nothing
- * else needs the filesystem). A `.wap` package's row then shows the
+ * else needs the filesystem). A symbolic link carries the link arrow
+ * (UI_BADGE_LINK) and shows as what it leads to: before the listing shows,
+ * a STAT that follows each link decides whether it is a folder, which sorts
+ * and opens as one (fs-manager moves to the folder it leads to); one that
+ * leads nowhere is a file. A `.wap` package's row then shows the
  * package's own icon and its manifest's display_name, read from the
  * package's header and asset table (docs/architecture/13, "App manifest");
  * rows stay in file-name order. The app registry then describes each package
@@ -75,6 +79,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
@@ -128,10 +133,12 @@
 #define COLOR_ICON_FILE 0xFF8798ADu
 
 /* One parsed directory entry; `name` is malloc'd. `size` is valid once
- * `size_known` is set by the entry's STAT. */
+ * `size_known` is set by the entry's STAT. A symbolic link (`is_link`) is a
+ * folder when the STAT that follows it found one. */
 typedef struct {
     char* name;
     int32_t is_dir;
+    int32_t is_link;
     int32_t size_known;
     uint32_t size;
     /* A package's display_name (NULL: the file name is shown) and its icon as
@@ -166,6 +173,8 @@ typedef struct {
 /* What the fs request in flight is for.
  *   NAV_CHDIR    CHDIR to the navigation target.
  *   NAV_LIST     READDIR of the target, which becomes the file list.
+ *   NAV_LINK     STAT, following it, of link `g_link_index` of that listing:
+ *                whether it shows as a folder.
  *   TREE_CHDIR   CHDIR to ancestor `tree_level` of the target.
  *   TREE_LIST    READDIR of that ancestor, which becomes one tree level.
  *   RESTORE      CHDIR back to the displayed directory.
@@ -178,6 +187,7 @@ typedef enum {
     STEP_IDLE = 0,
     STEP_NAV_CHDIR,
     STEP_NAV_LIST,
+    STEP_NAV_LINK,
     STEP_TREE_CHDIR,
     STEP_TREE_LIST,
     STEP_RESTORE,
@@ -236,6 +246,8 @@ static int32_t g_history_cap = 0;
 static int32_t g_history_pos = -1;
 /* The next file of g_entries whose size is not known yet. */
 static int32_t g_size_index = 0;
+/* The link of g_nav_entries whose STAT is in flight (STEP_NAV_LINK). */
+static int32_t g_link_index = 0;
 /* The package being read: its entry in g_entries, its descriptor (-1 when not
  * open), and its first g_pkg_len bytes, read until g_pkg_need (the header,
  * then the end of the asset table). g_pkg_want is the READ in flight. */
@@ -529,6 +541,7 @@ static int explorer_entries_add(explorer_entries_t* e, const char* name, size_t 
     copy[len] = '\0';
     e->items[e->count].name = copy;
     e->items[e->count].is_dir = is_dir;
+    e->items[e->count].is_link = 0;
     e->items[e->count].size_known = 0;
     e->items[e->count].size = 0;
     e->items[e->count].title = NULL;
@@ -577,11 +590,9 @@ static void explorer_entries_sort(explorer_entries_t* e) {
 
 /* Parse a READDIR listing: names separated by '\n' (or NUL), a folder marked
  * by a trailing "/" and a symbolic link by a trailing "/@". "." and ".." are
- * skipped. A link is listed as an entry that is not known to be a folder: what
- * it leads to is decided when it is opened, which follows it.
- *
- * TODO(#629): a link to a folder shows and opens as a file; a STAT of each link
- * would decide its kind and give it a link badge. */
+ * skipped. A link is listed as a file until the STAT that follows it
+ * (STEP_NAV_LINK) finds a folder; `dirs_only` leaves links out, so the folder
+ * tree shows a directory's own folders only. */
 static int explorer_parse_listing(explorer_entries_t* out, const char* text, int32_t len,
                                   int32_t dirs_only) {
     int32_t start = 0;
@@ -600,9 +611,11 @@ static int explorer_parse_listing(explorer_entries_t* out, const char* text, int
                 name_len--;
             }
             if (name_len > 0 && (!dirs_only || is_dir) && !(name_len == 1 && text[start] == '.') &&
-                !(name_len == 2 && text[start] == '.' && text[start + 1] == '.') &&
-                explorer_entries_add(out, text + start, name_len, is_dir) != 0) {
-                return -1;
+                !(name_len == 2 && text[start] == '.' && text[start + 1] == '.')) {
+                if (explorer_entries_add(out, text + start, name_len, is_dir) != 0) {
+                    return -1;
+                }
+                out->items[out->count - 1].is_link = is_link;
             }
         }
         start = i + 1;
@@ -733,6 +746,12 @@ static void explorer_row_text(char* out, size_t cap, int32_t i) {
              size);
 }
 
+/* The badge entry `e`'s row carries: its trust mark (explorer_badge), with
+ * the link arrow when it is a symbolic link. */
+static uint32_t explorer_row_badge(const explorer_entry_t* e) {
+    return explorer_badge(e) | (e->is_link ? UI_BADGE_LINK : UI_BADGE_NONE);
+}
+
 /* Show entry `i`'s row as its fields say: text, icon and badge. */
 static void explorer_row_update(int32_t i) {
     char line[EXPLORER_PATH_MAX + 64];
@@ -742,7 +761,7 @@ static void explorer_row_update(int32_t i) {
     (void)ui_component_list_set_item(&g_ctx, g_list_id, i, line);
     const uint32_t icon = explorer_shown_icon(e, k.icon);
     (void)ui_component_list_set_icon(&g_ctx, g_list_id, i, icon, icon == k.icon ? k.color : 0);
-    (void)ui_component_list_set_badge(&g_ctx, g_list_id, i, explorer_badge(e));
+    (void)ui_component_list_set_badge(&g_ctx, g_list_id, i, explorer_row_badge(e));
     ui_mark_dirty(&g_ctx);
 }
 
@@ -756,6 +775,8 @@ static void explorer_list_rebuild(void) {
             const uint32_t icon = g_entries.items[i].icon;
             (void)ui_component_list_set_icon(
                 &g_ctx, g_list_id, i, icon != UI_ICON_NONE ? icon : k.icon, k.color);
+            (void)ui_component_list_set_badge(
+                &g_ctx, g_list_id, i, explorer_row_badge(&g_entries.items[i]));
         }
     }
     g_size_index = 0;
@@ -1136,6 +1157,7 @@ static int32_t explorer_fs_issue(explorer_step_t step) {
         return explorer_fs_send_path(FS_IPC_CHDIR_REQ, g_step_path);
     case STEP_STAT:
     case STEP_SIZE:
+    case STEP_NAV_LINK:
         return explorer_fs_send_path(FS_IPC_STAT_REQ, g_step_path);
     case STEP_NAV_LIST:
     case STEP_TREE_LIST:
@@ -1151,6 +1173,8 @@ static int32_t explorer_fs_issue(explorer_step_t step) {
     }
     return 0;
 }
+
+static void explorer_nav_links_next(int32_t from);
 
 static void explorer_fs_start(explorer_step_t step, const char* path) {
     int32_t rc;
@@ -1174,6 +1198,12 @@ static void explorer_fs_start(explorer_step_t step, const char* path) {
             g_pkg_header_read = 0;
             g_pkg_need = g_pkg_len;
             explorer_fs_start(STEP_PKG_CLOSE, path);
+            return;
+        }
+        if (step == STEP_NAV_LINK) {
+            /* The filesystem takes no request from this process now: this
+             * link and the ones after it show as files. */
+            explorer_nav_links_next(g_nav_entries.count);
             return;
         }
         if (step == STEP_PKG_OPEN || step == STEP_PKG_CLOSE) {
@@ -1406,6 +1436,24 @@ static void explorer_pkg_take(int32_t code, int32_t got) {
     explorer_pkg_continue();
 }
 
+/* STAT the next link of g_nav_entries from `from` on (STEP_NAV_LINK); once
+ * none is left, sort the listing again -- a link to a folder sorts with the
+ * folders -- make it the displayed directory, and list the folder tree. */
+static void explorer_nav_links_next(int32_t from) {
+    char path[EXPLORER_PATH_MAX];
+    for (g_link_index = from; g_link_index < g_nav_entries.count; ++g_link_index) {
+        const explorer_entry_t* e = &g_nav_entries.items[g_link_index];
+        if (e->is_link && explorer_path_join(path, sizeof(path), g_nav_path, e->name) == 0) {
+            explorer_fs_start(STEP_NAV_LINK, path);
+            return;
+        }
+    }
+    explorer_entries_sort(&g_nav_entries);
+    explorer_commit_listing();
+    explorer_tree_levels_reset(explorer_path_depth(g_current_path));
+    explorer_tree_next(0);
+}
+
 /* The request in flight was answered (or failed with `code`); decide the next
  * step. `r1` is the reply's arg1. */
 static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
@@ -1452,9 +1500,21 @@ static void explorer_fs_advance(int32_t code, int32_t r0, int32_t r1) {
             explorer_fs_start(STEP_RESTORE, g_current_path);
             break;
         }
-        explorer_commit_listing();
-        explorer_tree_levels_reset(explorer_path_depth(g_current_path));
-        explorer_tree_next(0);
+        explorer_nav_links_next(0);
+        break;
+    case STEP_NAV_LINK:
+        explorer_fs_release_buffer();
+        if (g_link_index < g_nav_entries.count) {
+            explorer_entry_t* e = &g_nav_entries.items[g_link_index];
+            /* A link that leads nowhere stays a file: opening it reports why. */
+            if (code == 0 && ((uint32_t)r1 & S_IFMT) == S_IFDIR) {
+                e->is_dir = 1;
+            } else if (code == 0) {
+                e->size_known = 1;
+                e->size = (uint32_t)r0;
+            }
+        }
+        explorer_nav_links_next(g_link_index + 1);
         break;
     case STEP_TREE_CHDIR:
         explorer_fs_release_buffer();
@@ -1603,8 +1663,8 @@ static void explorer_fs_on_message(const wasmos_ipc_message_t* msg) {
         explorer_fs_advance(WASMOS_NOMEM, 0, 0);
         return;
     }
-    const int counts = g_step == STEP_STAT || g_step == STEP_SIZE || g_step == STEP_PKG_OPEN ||
-                       g_step == STEP_PKG_READ;
+    const int counts = g_step == STEP_STAT || g_step == STEP_SIZE || g_step == STEP_NAV_LINK ||
+                       g_step == STEP_PKG_OPEN || g_step == STEP_PKG_READ;
     if (msg->type == FS_IPC_RESP && (counts ? msg->arg0 >= 0 : msg->arg0 == 0)) {
         explorer_fs_advance(0, msg->arg0, msg->arg1);
         return;

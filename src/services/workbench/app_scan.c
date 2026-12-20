@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "wasmos/api.h"
 #include "wasmos/ipc.h"
@@ -28,6 +29,7 @@ typedef enum {
     SCAN_OPEN,    /* the package being read */
     SCAN_READ,    /* a chunk of its prefix */
     SCAN_CLOSE,   /* it */
+    SCAN_LINK,    /* a desktop link, followed: whether it leads to a directory */
     SCAN_RESTORE, /* the working directory back to the VFS root */
 } scan_step_t;
 
@@ -67,6 +69,7 @@ struct app_scan {
     uint32_t need; /* bytes of prefix it takes: the header, then the table's end */
     uint32_t want; /* bytes the READ in flight asked for */
     int header_read;
+    uint32_t link_at; /* the desktop entry SCAN_LINK asks about */
 
     app_catalog_t catalog;
     desktop_listing_t desktop;
@@ -87,6 +90,7 @@ int app_scan_busy(const app_scan_t* scan) {
 
 static void on_reply(void* user, const wasmos_ipc_message_t* msg);
 static void next_package(app_scan_t* s);
+static void next_link(app_scan_t* s);
 static void next_directory(app_scan_t* s);
 
 static void names_clear(app_scan_t* s) {
@@ -216,6 +220,8 @@ static int32_t resend(app_scan_t* s) {
         return send_read(s);
     case SCAN_CLOSE:
         return send_close(s);
+    case SCAN_LINK:
+        return send_path(s, SCAN_LINK, FS_IPC_STAT_REQ, s->file);
     case SCAN_RESTORE:
         return send_path(s, SCAN_RESTORE, FS_IPC_CHDIR_REQ, "");
     case SCAN_IDLE:
@@ -256,8 +262,9 @@ static int ends_with_wap(const char* name, size_t len) {
 }
 
 /* Record one desktop entry: `len` bytes of `line`, a trailing "/" marking a
- * directory and a trailing "/@" a symbolic link, which is recorded as a file:
- * opening it follows it. Names starting with '.' are not shown. */
+ * directory and a trailing "/@" a symbolic link, a file until the STAT that
+ * follows it (SCAN_LINK) finds a directory. Names starting with '.' are not
+ * shown. */
 static int32_t desktop_add(app_scan_t* s, const char* line, size_t len) {
     const uint8_t is_link = len >= 2 && line[len - 2] == '/' && line[len - 1] == '@';
     const uint8_t is_dir = !is_link && len > 0 && line[len - 1] == '/';
@@ -281,7 +288,7 @@ static int32_t desktop_add(app_scan_t* s, const char* line, size_t len) {
         return WASMOS_NOMEM;
     memcpy(name, line, len);
     name[len] = '\0';
-    d->items[d->count++] = (desktop_entry_t){name, is_dir};
+    d->items[d->count++] = (desktop_entry_t){name, is_dir, is_link};
     return WASMOS_ERR_NONE;
 }
 
@@ -371,6 +378,33 @@ static void next_package(app_scan_t* s) {
         if (rc != WASMOS_ERR_NONE)
             fail(s, rc);
         return;
+    }
+    if (s->in_desktop) {
+        s->link_at = 0;
+        next_link(s);
+        return;
+    }
+    next_directory(s);
+}
+
+/* STAT, following it, the next desktop link from s->link_at on; once none is
+ * left, move on. A link whose path does not fit stays a file. */
+static void next_link(app_scan_t* s) {
+    for (; s->link_at < s->desktop.count; ++s->link_at) {
+        const desktop_entry_t* d = &s->desktop.items[s->link_at];
+        if (!d->is_link)
+            continue;
+        const int n = snprintf(s->file, sizeof(s->file), "%s/%s", s->dir, d->name);
+        if (n <= 0 || (size_t)n >= sizeof(s->file))
+            continue;
+        s->busy_retries = 0;
+        const int32_t rc = send_path(s, SCAN_LINK, FS_IPC_STAT_REQ, s->file);
+        if (rc == WASMOS_ERR_NONE)
+            return;
+        if (rc != WASMOS_ERR_FS_PATH_TOO_LONG) {
+            fail(s, rc);
+            return;
+        }
     }
     next_directory(s);
 }
@@ -555,6 +589,13 @@ static void on_reply(void* user, const wasmos_ipc_message_t* msg) {
     case SCAN_CLOSE:
         s->fd = -1;
         next_package(s);
+        return;
+    case SCAN_LINK:
+        /* A link that leads nowhere stays a file: opening it reports why. */
+        if (ok && ((uint32_t)msg->arg1 & S_IFMT) == S_IFDIR)
+            s->desktop.items[s->link_at].is_dir = 1;
+        s->link_at++;
+        next_link(s);
         return;
     case SCAN_RESTORE:
         if (ok)

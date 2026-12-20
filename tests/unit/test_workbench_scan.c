@@ -8,7 +8,8 @@
  * silent one, and that it leaves the root as the working directory and its
  * transfer buffer released however it ends. The desktop cases pin the
  * desktop directory's listing: every visible entry, directories marked, its
- * packages read into a catalog of their own, a missing directory empty.
+ * packages read into a catalog of their own, a missing directory empty, and
+ * a symbolic link a directory when the STAT that follows it finds one.
  *
  * The fake transport records every send; pump() answers them in order. The
  * transfer buffer is host memory whose size the case chooses, so listings and
@@ -132,6 +133,14 @@ static file_t g_files[16];
 static int g_file_count;
 static const char* g_dirs[8]; /* directories that exist besides "/" */
 static int g_dir_count;
+/* Symbolic links: listed with a trailing "/@", followed by STAT. */
+typedef struct {
+    const char* path;   /* absolute */
+    const char* target; /* absolute */
+} link_t;
+static link_t g_links[8];
+static int g_link_count;
+static int g_stats;
 static char g_cwd[256];
 static int g_open_fd = -1, g_open_file;
 static uint32_t g_open_pos;
@@ -146,6 +155,8 @@ static void fs_reset(int32_t cap) {
     memset(g_files, 0, sizeof(g_files));
     g_file_count = 0;
     g_dir_count = 0;
+    g_link_count = 0;
+    g_stats = 0;
     strcpy(g_cwd, "/");
     g_open_fd = -1;
     g_busy_left = 0;
@@ -188,6 +199,11 @@ static int listing(char lines[][64], int max) {
         const char* p = g_dirs[i];
         if (strncmp(p, g_cwd, cl) == 0 && p[cl] == '/' && !strchr(p + cl + 1, '/'))
             snprintf(lines[n++], 64, "%s/\n", p + cl + 1);
+    }
+    for (int i = 0; i < g_link_count && n < max; ++i) {
+        const char* p = g_links[i].path;
+        if (strncmp(p, g_cwd, cl) == 0 && p[cl] == '/' && !strchr(p + cl + 1, '/'))
+            snprintf(lines[n++], 64, "%s/@\n", p + cl + 1);
     }
     return n;
 }
@@ -262,6 +278,22 @@ static wasmos_ipc_message_t answer(const wasmos_ipc_message_t* req) {
         memcpy(g_buffer, f->bytes + g_open_pos, n);
         g_open_pos += n;
         return reply(req, FS_IPC_RESP, (int32_t)n + g_read_overreport, 0, 0, 0);
+    }
+    case FS_IPC_STAT_REQ: {
+        /* Follows a link (the scan never asks FS_PATH_NOFOLLOW). */
+        g_stats++;
+        expect(req->arg1 == 0, "a STAT follows the link");
+        memcpy(path, g_buffer, (size_t)req->arg0);
+        path[req->arg0] = '\0';
+        for (int i = 0; i < g_link_count; ++i)
+            if (strcmp(g_links[i].path, path) == 0)
+                strcpy(path, g_links[i].target);
+        if (dir_exists(path))
+            return reply(req, FS_IPC_RESP, 0, 0x4000 | 0755, 0, 0);
+        for (int i = 0; i < g_file_count; ++i)
+            if (strcmp(g_files[i].path, path) == 0)
+                return reply(req, FS_IPC_RESP, (int32_t)g_files[i].size, 0x8000 | 0644, 0, 0);
+        return reply(req, FS_IPC_ERROR, WASMOS_ERR_FS_NOT_FOUND, 0, 0, 0);
     }
     case FS_IPC_CLOSE_REQ:
         expect(req->arg0 == g_open_fd, "a close names the open package");
@@ -546,6 +578,31 @@ static void test_lists_the_desktop_after_the_apps(void) {
     finish_case();
 }
 
+/* Regression: #629 */
+static void test_a_desktop_link_shows_as_what_it_leads_to(void) {
+    fs_reset(4096);
+    g_dirs[g_dir_count++] = "/user/desktop";
+    g_dirs[g_dir_count++] = "/user/work";
+    add_file("/user/notes.txt", (const uint8_t*)"hello", 5);
+    g_links[g_link_count++] = (link_t){"/user/desktop/work", "/user/work"};
+    g_links[g_link_count++] = (link_t){"/user/desktop/notes", "/user/notes.txt"};
+    g_links[g_link_count++] = (link_t){"/user/desktop/gone", "/user/nowhere"};
+    start_scan(APP_SCAN_DESKTOP, "", "/user/desktop");
+    pump(200);
+    expect(g_done == 1 && g_status == WASMOS_ERR_NONE, "the scan completes");
+    expect(g_desktop.count == 3, "every link is listed");
+    const desktop_entry_t* work = desktop_find("work");
+    const desktop_entry_t* notes = desktop_find("notes");
+    const desktop_entry_t* gone = desktop_find("gone");
+    expect(work && work->is_link && work->is_dir, "a link to a directory is a directory");
+    expect(notes && notes->is_link && !notes->is_dir, "a link to a file is a file");
+    expect(gone && gone->is_link && !gone->is_dir, "a link that leads nowhere is a file");
+    expect(g_stats == 3, "each link is asked about once");
+    expect(g_chdirs_to_root == 1 && strcmp(g_cwd, "/") == 0 && g_released == 1,
+           "the root is the working directory again and the buffer released");
+    finish_case();
+}
+
 static void test_a_missing_desktop_is_an_empty_listing(void) {
     fs_reset(4096);
     g_dirs[g_dir_count++] = "/apps";
@@ -588,6 +645,7 @@ int main(void) {
          test_a_backend_that_stays_busy_fails_the_scan_at_the_root},
         {"a silent filesystem ends the scan", test_a_silent_filesystem_ends_the_scan},
         {"lists the desktop after the apps", test_lists_the_desktop_after_the_apps},
+        {"a desktop link shows as what it leads to", test_a_desktop_link_shows_as_what_it_leads_to},
         {"a missing desktop is an empty listing", test_a_missing_desktop_is_an_empty_listing},
         {"a desktop scan leaves the search path alone",
          test_a_desktop_scan_leaves_the_search_path_alone},

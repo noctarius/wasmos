@@ -918,6 +918,29 @@ static void test_a_badge_survives_an_icon_that_does_not_draw(void) {
     teardown();
 }
 
+static void test_a_link_badge_takes_the_bottom_left_corner(void) {
+    setup();
+    glyph_ready(UI_ICON_ARROW_UP_RIGHT, 16, 4, 4, ink_all);
+    glyph_ready(UI_ICON_LOCK_OPEN, 16, 4, 4, ink_all);
+    const int32_t rc = ui_draw_icon_badged(
+        &g_ctx, UI_ICON_NONE, UI_BADGE_LINK | UI_BADGE_UNVERIFIED, 0, 0, 40, 0xFFFFFFFFu, full());
+    expect(rc == WASMOS_ERR_NONE, "a link that is also unverified draws");
+    /* Both corner squares are 16 px: (0, 24) and (24, 24); each centres its
+     * glyph at +6..+9. */
+    expect(px(6, 30) == UI_BADGE_LINK_COLOR && px(9, 33) == UI_BADGE_LINK_COLOR,
+           "the arrow is in the bottom-left corner");
+    expect(px(5, 30) == UI_BADGE_OUTLINE, "outlined like every mark");
+    expect(px(30, 30) == UI_BADGE_AMBER, "and the padlock keeps the bottom-right one");
+    expect(ui_draw_badge(&g_ctx, UI_BADGE_LINK | UI_BADGE_ALTERED, 0, 0, 16, full()) ==
+                   WASMOS_ERR_NONE &&
+               g_ctx.text_misses == 2,
+           "drawn as one mark, a link that is altered shows its struck padlock");
+    expect(ui_badge_valid(UI_BADGE_LINK) && ui_badge_valid(UI_BADGE_LINK | UI_BADGE_ALTERED) &&
+               !ui_badge_valid(UI_BADGE_LINK | (UI_BADGE_ALTERED + 1)) && !ui_badge_valid(0x200u),
+           "the link flag combines with a trust mark and nothing else");
+    teardown();
+}
+
 static void test_a_row_draws_its_badge_over_its_icon_s_corner(void) {
     setup();
     ui_component_t* c = make_view(UI_COMPONENT_LIST_VIEW, 3, 0, 0, 64, 64);
@@ -1033,6 +1056,8 @@ int main(void) {
          test_a_corner_badge_sits_flush_with_the_icon_s_corner},
         {"a badge survives an icon that does not draw",
          test_a_badge_survives_an_icon_that_does_not_draw},
+        {"a link badge takes the bottom-left corner",
+         test_a_link_badge_takes_the_bottom_left_corner},
         {"a row draws its badge over its icon's corner",
          test_a_row_draws_its_badge_over_its_icon_s_corner},
         {"a menu row's badge sits at its right end", test_a_menu_row_s_badge_sits_at_its_right_end},

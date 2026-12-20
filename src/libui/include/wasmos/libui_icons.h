@@ -54,9 +54,10 @@
 #define UI_ICON_PLUS 0xE13Du         /* lucide: plus */
 #define UI_ICON_TRASH 0xE18Eu        /* lucide: trash-2 */
 
-/* Trust badges (ui_draw_badge, libui_text.h). */
-#define UI_ICON_LOCK 0xE10Bu      /* lucide: lock */
-#define UI_ICON_LOCK_OPEN 0xE10Cu /* lucide: lock-open */
-#define UI_ICON_SLASH 0xE51Du     /* lucide: slash */
+/* Badges (ui_draw_badge, libui_text.h). */
+#define UI_ICON_LOCK 0xE10Bu           /* lucide: lock */
+#define UI_ICON_LOCK_OPEN 0xE10Cu      /* lucide: lock-open */
+#define UI_ICON_SLASH 0xE51Du          /* lucide: slash */
+#define UI_ICON_ARROW_UP_RIGHT 0xE04Du /* lucide: arrow-up-right */
 
 #endif /* WASMOS_LIBUI_ICONS_H */

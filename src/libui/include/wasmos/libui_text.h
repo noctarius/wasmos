@@ -607,30 +607,40 @@ static inline int32_t ui_draw_icon(ui_context_t* ctx, uint32_t icon, int32_t x, 
  * beside it (menu rows) that says something about what the icon stands for.
  * Each is made of icon-font glyphs in fixed colors, every glyph ringed by a
  * one-pixel UI_BADGE_OUTLINE halo, so it reads over any icon and any
- * background. Badges mark package trust (docs/architecture/10-capability-and-
- * policy.md, "Signed Packages"):
+ * background. A badge value is at most one trust mark (docs/architecture/
+ * 10-capability-and-policy.md, "Signed Packages"), optionally combined with
+ * UI_BADGE_LINK:
  *
  * UI_BADGE_UNVERIFIED  an open padlock in amber: no trusted key signed the
  *                      package (unsigned, or let start with `trust allow`).
  * UI_BADGE_ALTERED     a padlock struck through, in red: the package is signed
  *                      but no trusted key verifies it; the process manager
- *                      refuses to start it. */
+ *                      refuses to start it.
+ * UI_BADGE_LINK        an arrow pointing up and right, in UI_BADGE_LINK_COLOR:
+ *                      the entry is a symbolic link, shown as what it leads
+ *                      to (docs/architecture/18-filesystem-stack.md, "Symbolic
+ *                      Links"). A flag: OR it with a trust mark. Over an icon
+ *                      it takes the bottom-left corner, the trust mark the
+ *                      bottom-right one. */
 #define UI_BADGE_NONE 0u
 #define UI_BADGE_UNVERIFIED 1u
 #define UI_BADGE_ALTERED 2u
+#define UI_BADGE_LINK 0x100u
 
 #define UI_BADGE_OUTLINE 0xFF14181Eu
 #define UI_BADGE_AMBER 0xFFF5A524u
 #define UI_BADGE_RED 0xFFE5484Du
+#define UI_BADGE_LINK_COLOR 0xFFF2F5F8u
 
 /* A corner badge's edge: UI_BADGE_CORNER_PERCENT of the icon's edge, never
  * below UI_BADGE_MIN_PX nor above the icon's own. */
 #define UI_BADGE_CORNER_PERCENT 40
 #define UI_BADGE_MIN_PX 10
 
-/* Whether `badge` is a UI_BADGE_* value, UI_BADGE_NONE included. */
+/* Whether `badge` is a UI_BADGE_* value: UI_BADGE_NONE, one trust mark, or
+ * either with UI_BADGE_LINK. */
 static inline int32_t ui_badge_valid(uint32_t badge) {
-    return badge <= UI_BADGE_ALTERED;
+    return (badge & ~UI_BADGE_LINK) <= UI_BADGE_ALTERED;
 }
 
 /* One badge glyph: `icon` in UI_BADGE_OUTLINE at the eight one-pixel offsets,
@@ -650,44 +660,59 @@ static inline int32_t ui_badge_glyph(ui_context_t* ctx, uint32_t icon, int32_t x
     return ui_draw_icon(ctx, icon, x, y, size_px, color, clip);
 }
 
-/* Draw `badge` (UI_BADGE_*) in the `size_px` square whose top-left is (x, y),
- * clipped like ui_draw_icon. The outline reaches one pixel past the square.
- * A badge is drawn whole or not at all: until every glyph of it is fetched,
- * none is drawn and the frame counts a miss per missing glyph, so a struck-
- * through padlock never shows as a plain one.
- * Returns WASMOS_ERR_NONE when the badge was drawn, will be drawn by a later
- * frame, or is UI_BADGE_NONE; WASMOS_INVAL for another value or a size below
- * 1; otherwise what ui_draw_icon() answered for one of its glyphs. */
+/* Draw one mark of `badge` (UI_BADGE_*) in the `size_px` square whose
+ * top-left is (x, y), clipped like ui_draw_icon: its trust mark when it has
+ * one, else the link arrow when it carries UI_BADGE_LINK. The outline reaches
+ * one pixel past the square. A mark is drawn whole or not at all: until every
+ * glyph of it is fetched, none is drawn and the frame counts a miss per
+ * missing glyph, so a struck-through padlock never shows as a plain one.
+ * Returns WASMOS_ERR_NONE when the mark was drawn, will be drawn by a later
+ * frame, or `badge` is UI_BADGE_NONE; WASMOS_INVAL for a value that is not a
+ * UI_BADGE_* or a size below 1; otherwise what ui_draw_icon() answered for
+ * one of its glyphs. */
 static inline int32_t ui_draw_badge(ui_context_t* ctx, uint32_t badge, int32_t x, int32_t y,
                                     int32_t size_px, ui_rect_t clip) {
     if (!ctx || size_px <= 0 || !ui_badge_valid(badge))
         return WASMOS_INVAL;
+    /* The glyphs of the mark, in drawing order: a slash is drawn last, so its
+     * outline cuts it out of the padlock. */
+    uint32_t glyphs[2];
+    uint32_t color;
+    int32_t count;
+    if ((badge & ~UI_BADGE_LINK) == UI_BADGE_UNVERIFIED) {
+        glyphs[0] = UI_ICON_LOCK_OPEN;
+        color = UI_BADGE_AMBER;
+        count = 1;
+    } else if ((badge & ~UI_BADGE_LINK) == UI_BADGE_ALTERED) {
+        glyphs[0] = UI_ICON_LOCK;
+        glyphs[1] = UI_ICON_SLASH;
+        color = UI_BADGE_RED;
+        count = 2;
+    } else if (badge & UI_BADGE_LINK) {
+        glyphs[0] = UI_ICON_ARROW_UP_RIGHT;
+        color = UI_BADGE_LINK_COLOR;
+        count = 1;
+    } else {
+        return WASMOS_ERR_NONE;
+    }
     /* Every glyph is asked for once with nothing to draw into: a glyph not yet
      * fetched is queued and counted as a miss, and none is drawn this frame. */
     uint8_t* const base = ctx->mapped_base;
     const int32_t misses = ctx->text_misses;
     int32_t rc = WASMOS_ERR_NONE;
     ctx->mapped_base = NULL;
-    if (badge == UI_BADGE_UNVERIFIED) {
-        rc = ui_draw_icon(ctx, UI_ICON_LOCK_OPEN, x, y, size_px, UI_BADGE_AMBER, clip);
-    } else if (badge == UI_BADGE_ALTERED) {
-        rc = ui_draw_icon(ctx, UI_ICON_LOCK, x, y, size_px, UI_BADGE_RED, clip);
-        const int32_t slash_rc =
-            ui_draw_icon(ctx, UI_ICON_SLASH, x, y, size_px, UI_BADGE_RED, clip);
+    for (int32_t i = 0; i < count; ++i) {
+        const int32_t glyph_rc = ui_draw_icon(ctx, glyphs[i], x, y, size_px, color, clip);
         if (rc == WASMOS_ERR_NONE)
-            rc = slash_rc;
+            rc = glyph_rc;
     }
     ctx->mapped_base = base;
     if (rc != WASMOS_ERR_NONE || ctx->text_misses != misses)
         return rc;
-    if (badge == UI_BADGE_UNVERIFIED)
-        return ui_badge_glyph(ctx, UI_ICON_LOCK_OPEN, x, y, size_px, UI_BADGE_AMBER, clip);
-    if (badge == UI_BADGE_ALTERED) {
-        /* The slash is drawn last, so its outline cuts it out of the padlock. */
-        const int32_t rc = ui_badge_glyph(ctx, UI_ICON_LOCK, x, y, size_px, UI_BADGE_RED, clip);
+    for (int32_t i = 0; i < count; ++i) {
+        rc = ui_badge_glyph(ctx, glyphs[i], x, y, size_px, color, clip);
         if (rc != WASMOS_ERR_NONE)
             return rc;
-        return ui_badge_glyph(ctx, UI_ICON_SLASH, x, y, size_px, UI_BADGE_RED, clip);
     }
     return WASMOS_ERR_NONE;
 }
@@ -704,11 +729,12 @@ static inline ui_rect_t ui_badge_corner(int32_t x, int32_t y, int32_t icon_px) {
     return r;
 }
 
-/* ui_draw_icon(), then `badge` over the icon's bottom-right corner
- * (ui_badge_corner). The badge is drawn even when the icon is not, so what it
- * marks is never hidden by an icon that failed. UI_ICON_NONE draws the badge
- * alone. Returns the icon's answer, or the badge's when the icon drew or was
- * UI_ICON_NONE. */
+/* ui_draw_icon(), then `badge`'s trust mark over the icon's bottom-right
+ * corner (ui_badge_corner) and its link arrow (UI_BADGE_LINK) over the
+ * bottom-left one, a square of the same size. The badge is drawn even when
+ * the icon is not, so what it marks is never hidden by an icon that failed.
+ * UI_ICON_NONE draws the badge alone. Returns the icon's answer, or the
+ * first mark's that failed when the icon drew or was UI_ICON_NONE. */
 static inline int32_t ui_draw_icon_badged(ui_context_t* ctx, uint32_t icon, uint32_t badge,
                                           int32_t x, int32_t y, int32_t size_px, uint32_t color,
                                           ui_rect_t clip) {
@@ -718,7 +744,14 @@ static inline int32_t ui_draw_icon_badged(ui_context_t* ctx, uint32_t icon, uint
     if (badge == UI_BADGE_NONE || size_px <= 0)
         return icon_rc;
     const ui_rect_t r = ui_badge_corner(x, y, size_px);
-    const int32_t badge_rc = ui_draw_badge(ctx, badge, r.x, r.y, r.w, clip);
+    int32_t badge_rc = WASMOS_ERR_NONE;
+    if (badge & ~UI_BADGE_LINK)
+        badge_rc = ui_draw_badge(ctx, badge & ~UI_BADGE_LINK, r.x, r.y, r.w, clip);
+    if (badge & UI_BADGE_LINK) {
+        const int32_t link_rc = ui_draw_badge(ctx, UI_BADGE_LINK, x, r.y, r.w, clip);
+        if (badge_rc == WASMOS_ERR_NONE)
+            badge_rc = link_rc;
+    }
     return icon_rc != WASMOS_ERR_NONE ? icon_rc : badge_rc;
 }
 

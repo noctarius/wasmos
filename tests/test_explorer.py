@@ -309,6 +309,40 @@ class ExplorerTrustTest(unittest.TestCase):
             f"--- tail ---\n{self.session.tail()}\n",
         )
 
+    @requires_package("system/utils/ln.wap")
+    def test_a_link_shows_as_what_it_leads_to(self):
+        """Regression: #629. A link to a folder sorts with the folders, ahead
+        of a real folder after it in name order; a link to a file stays among
+        the files. -vv reports where each row is on screen."""
+        for line in (
+            "mkdir -p /tmp/linkview/zfolder",
+            "ln -s /boot/system /tmp/linkview/alink",
+            "ln -s /boot/system/sysinit.rc /tmp/linkview/brc",
+        ):
+            at = self.session.send_command(line)
+            self.assertTrue(
+                self.session.expect_from(at, b"wamos> ", timeout_s=30),
+                f"{line} never ended\n--- tail ---\n{self.session.tail()}\n",
+            )
+        start = self.session.send_command("spawn explorer -vv /tmp/linkview")
+        rows = {}
+        for name in (b"alink", b"zfolder", b"brc"):
+            pattern = re.compile(rb"explorer: row " + name + rb" at (\d+) (\d+)\r?\n")
+            self.assertTrue(
+                self.session.expect_from(start, pattern, timeout_s=60),
+                f"row {name!r} never showed\n--- tail ---\n{self.session.tail()}\n",
+            )
+            match = pattern.search(bytes(self.session.buf[start:]))
+            rows[name] = int(match.group(2))
+        self.assertLess(
+            rows[b"alink"],
+            rows[b"zfolder"],
+            "the link to a folder is listed as a folder",
+        )
+        self.assertLess(
+            rows[b"zfolder"], rows[b"brc"], "the link to a file is listed as a file"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

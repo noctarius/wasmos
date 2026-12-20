@@ -761,6 +761,14 @@ FAT has no on-disk link type and its volumes are read by firmware and other
 systems, so it answers SYMLINK with `WASMOS_ERR_FS_UNSUPPORTED`, as initfs does;
 an opt-in emulation is #625. A MOUNT path is not resolved through links (#628).
 
+**Graphical views.** The explorer, the file chooser and the desktop show a link
+as what it leads to: once a listing is in, each `/@` entry is STATed, following
+it, before the listing shows; a link to a directory sorts and opens as a folder
+(fs-manager's CHDIR moves to the physical directory it names), any other -- one
+that leads nowhere included -- as a file. Each carries the link arrow
+(`UI_BADGE_LINK`, `libui_text.h`) over the bottom-left corner of its icon. The
+explorer's folder tree lists a directory's own folders only.
+
 ### Backend Identity
 
 A backend reports two independent things in `FSMGR_IPC_BACKEND_INFO_RESP`, and

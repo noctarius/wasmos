@@ -290,7 +290,7 @@ typedef struct {
 
 /* A row's icon (ui_component_list_set_icon): a UI_ICON_* value and the color
  * it is drawn in, 0 for the view's style.icon_fg; and the UI_BADGE_* value
- * drawn over the icon's corner (ui_component_list_set_badge). */
+ * drawn over the icon's corners (ui_component_list_set_badge). */
 typedef struct {
     uint32_t icon;
     uint32_t color;
@@ -2087,9 +2087,10 @@ static inline int32_t ui_component_list_set_icon(ui_context_t* ctx, int32_t id, 
 }
 
 /* Give row `index` of a LIST_VIEW or TREE_VIEW the badge `badge` (UI_BADGE_*,
- * UI_BADGE_NONE for none), drawn over the bottom-right corner of the row's
- * icon square (ui_badge_corner) when the view's style has an icon column, with
- * or without an icon. Cleared with the rows by ui_component_collection_clear().
+ * UI_BADGE_NONE for none), drawn over the row's icon square as
+ * ui_draw_icon_badged draws it -- the trust mark bottom-right, the link arrow
+ * bottom-left -- when the view's style has an icon column, with or without an
+ * icon. Cleared with the rows by ui_component_collection_clear().
  * Returns 0, or -1 for a value that is not a UI_BADGE_*, another kind, an
  * unknown id, an index outside the rows, or a failed allocation. */
 static inline int32_t ui_component_list_set_badge(ui_context_t* ctx, int32_t id, int32_t index,

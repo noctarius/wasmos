@@ -74,6 +74,20 @@ class HelloGoTest(unittest.TestCase):
             ],
         )
 
+    def test_readdir_lists_a_directory_larger_than_one_chunk(self):
+        """Regression: #627. fs.ReadDir lists the working directory through a
+        buffer the guest lends fs-manager, in as many requests as the listing
+        needs: 48 directories with 100-byte names are more than one 4 KiB
+        chunk, and every name arrives whole, once."""
+        self._cmd_expect("mkdir -p /tmp/golist627", [b"wamos>"])
+        self._cmd_expect("cd /tmp/golist627", [b"/tmp/golist627 wamos>"])
+        self._cmd_expect(
+            "/boot/apps/hello_go listdir",
+            [b"listdir: 48 entries, all present: true"],
+            timeout_s=60,
+        )
+        self._cmd_expect("cd /", [b"/ wamos>"])
+
 
 if __name__ == "__main__":
     unittest.main()

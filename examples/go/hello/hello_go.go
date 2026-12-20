@@ -19,6 +19,11 @@
 //
 // Preconditions: /boot/startup.nsh must exist and be at least one byte, and the
 // working directory must be writable — the test file uses a relative path.
+//
+// `hello_go listdir` instead creates listEntries directories with
+// listNameLen-byte names in the working directory and lists it with
+// fs.ReadDir, reporting "listdir: <n> entries, all present: <bool>". The
+// listing is larger than one READDIR chunk, so it is read in several requests.
 package main
 
 const helloPath = "go-long-file-check.txt"
@@ -27,6 +32,86 @@ var helloData struct {
 	startup [1]byte
 	check   [32]byte
 	content []byte
+}
+
+const (
+	listEntries = 48
+	listNameLen = 100
+)
+
+// listing holds the directory text and listNames the names made; package
+// state, off the small guest stack. The guest's GC never frees, so the names
+// are built once and compared byte by byte (sameName): a []byte-to-string
+// conversion allocates.
+var (
+	listing   [8192]byte
+	listNames [listEntries][listNameLen]byte
+)
+
+// sameName reports whether line is exactly name.
+func sameName(line []byte, name *[listNameLen]byte) bool {
+	if len(line) != listNameLen {
+		return false
+	}
+	for i := range line {
+		if line[i] != name[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// listDir is the listdir mode: make directories "entry-NN-" padded with 'x' to
+// listNameLen bytes, list the working directory, and check that each appears
+// exactly once as "<name>/" on a line of its own. Returns 0 when all do.
+func listDir() int32 {
+	for i := 0; i < listEntries; i++ {
+		name := &listNames[i]
+		copy(name[:], "entry-")
+		name[6] = byte('0' + i/10)
+		name[7] = byte('0' + i%10)
+		name[8] = '-'
+		for j := 9; j < listNameLen; j++ {
+			name[j] = 'x'
+		}
+		if err := fs.Mkdir(string(name[:])); err != ErrOK {
+			_ = std.Puts("listdir: mkdir failed\n")
+			return 1
+		}
+	}
+	n, err := fs.ReadDir(listing[:])
+	if err != ErrOK {
+		_ = std.Puts("listdir: ReadDir failed\n")
+		return 1
+	}
+	var seen [listEntries]bool
+	lines := 0
+	found := 0
+	start := 0
+	for k := 0; k < n; k++ {
+		if listing[k] != '\n' {
+			continue
+		}
+		line := listing[start:k]
+		start = k + 1
+		lines++
+		if len(line) != listNameLen+1 || line[listNameLen] != '/' {
+			continue
+		}
+		for i := 0; i < listEntries; i++ {
+			if !seen[i] && sameName(line[:listNameLen], &listNames[i]) {
+				seen[i] = true
+				found++
+				break
+			}
+		}
+	}
+	all := "false"
+	if found == listEntries && lines == listEntries {
+		all = "true"
+	}
+	_ = std.Puts("listdir: " + digit(lines/10) + digit(lines%10) + " entries, all present: " + all + "\n")
+	return 0
 }
 
 // digit renders a small non-negative count. Only single digits are expected
@@ -133,6 +218,9 @@ func fileUnlinked(unlink *AsyncFSOperation) *Future {
 // per-step outcomes are reported through the printed lines the boot test
 // matches on, not through this value.
 func Main(args []string) int32 {
+	if len(args) == 1 && args[0] == "listdir" {
+		return listDir()
+	}
 	helloData.content = []byte("go shim long filename\n")
 	_ = std.Puts("Hello from Go on WASMOS!\n")
 	_ = std.Puts("This is a tiny WASMOS-APP written in Go.\n")

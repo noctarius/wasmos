@@ -32,18 +32,22 @@ import {
     ipc_send,
 } from "./wasmos_imports";
 import {Box, Coroutine, Future, FutureState, Promise, Runtime, Task} from "./coroutine";
+import {
+    WASMOS_ERR_DRIVER_EVENT_LOOP,
+    WASMOS_ERR_LIBSYS_BAD_ARGS,
+    WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS,
+    WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID,
+    WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL,
+    WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
+    WASMOS_FULL,
+    WASMOS_INVAL,
+    WASMOS_NOENT,
+} from "./wasmos_status";
 
 /* abi/opcodes.yaml, system band. Spelled out because the AS libc stage holds
  * no generated opcode file. */
 const WASMOS_IPC_HEALTH_REQ: i32 = 0xff05;
 const WASMOS_IPC_HEALTH_RESP: i32 = 0xff85;
-/* abi/errors.yaml transport codes (wasmos_status), spelled out likewise. */
-const WASMOS_INVAL: i32 = -1;
-const WASMOS_FULL: i32 = -3;
-const WASMOS_NOENT: i32 = -4;
-/* abi/errors.yaml, driver.EVENT_LOOP, spelled out for the same reason: the
- * driver's event loop could not be set up, or failed while serving. */
-const WASMOS_ERR_DRIVER_EVENT_LOOP: i32 = -0x00070009;
 
 const IPC_FIELD_TYPE: i32 = 0;
 const IPC_FIELD_REQUEST_ID: i32 = 1;
@@ -138,10 +142,11 @@ class Handler {
     onMessage: OnMessage | null = null;
 }
 
-/* Rejections carry the transport status when there is one; a refusal with no
- * status of its own would be a bare -1 crossing a boundary. */
+/* The status a future rejects with: a negative status is a code and passes
+ * through; a non-negative one names no failure and becomes
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. */
 function bridgeStatus(status: i32): i32 {
-    return status < 0 ? status : -1;
+    return status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS;
 }
 
 /**
@@ -244,7 +249,8 @@ export class EventLoop {
         return 0;
     }
 
-    /** Register (or replace) the handler for `msgType`. -1 when the table is full. */
+    /** Register (or replace) the handler for `msgType`. Returns 0, or
+     * WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL when every slot holds another type. */
     register(msgType: i32, onMessage: OnMessage): i32 {
         for (let i = 0; i < HANDLER_MAX; ++i) {
             const handler = unchecked(this.handlers[i]);
@@ -262,7 +268,7 @@ export class EventLoop {
                 return 0;
             }
         }
-        return -1;
+        return WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL;
     }
 
     private claimIntent(requestId: i32, destination: i32, onResolve: OnMessage): i32 {
@@ -290,7 +296,8 @@ export class EventLoop {
     /**
      * Send a request and route its reply -- the message carrying its request
      * id from `destinationEndpoint` -- to `onResolve`. Returns the allocated
-     * request id, or -1 when the intent table is full or the send fails.
+     * request id, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the status of a send
+     * that failed; on a failure no slot is held.
      */
     intentSend(
         destinationEndpoint: i32,
@@ -304,21 +311,20 @@ export class EventLoop {
     ): i32 {
         const requestId = this.nextRequestId++;
         const index = this.claimIntent(requestId, destinationEndpoint, onResolve);
-        if (index < 0) return -1;
-        if (
-            ipc_send(
-                destinationEndpoint,
-                sourceEndpoint,
-                type,
-                requestId,
-                arg0,
-                arg1,
-                arg2,
-                arg3,
-            ) != 0
-        ) {
+        if (index < 0) return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
+        const rc = ipc_send(
+            destinationEndpoint,
+            sourceEndpoint,
+            type,
+            requestId,
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        );
+        if (rc != 0) {
             this.releaseIntent(index);
-            return -1;
+            return rc;
         }
         return requestId;
     }
@@ -326,7 +332,10 @@ export class EventLoop {
     /**
      * As intentSend, but for a protocol that dictates the request id. A live
      * intent already holding that id is refused rather than shadowed, since two
-     * intents on one id would make the reply route ambiguous.
+     * intents on one id would make the reply route ambiguous. Returns 0;
+     * WASMOS_ERR_LIBSYS_BAD_ARGS for a non-positive id,
+     * WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
+     * or the status of a send that failed.
      */
     intentSendWithRequestId(
         destinationEndpoint: i32,
@@ -339,27 +348,28 @@ export class EventLoop {
         arg3: i32,
         onResolve: OnMessage,
     ): i32 {
-        if (requestId <= 0) return -1;
+        if (requestId <= 0) return WASMOS_ERR_LIBSYS_BAD_ARGS;
         for (let i = 0; i < INTENT_MAX; ++i) {
             const intent = unchecked(this.intents[i]);
-            if (intent.inUse && intent.requestId == requestId) return -1;
+            if (intent.inUse && intent.requestId == requestId) {
+                return WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID;
+            }
         }
         const index = this.claimIntent(requestId, destinationEndpoint, onResolve);
-        if (index < 0) return -1;
-        if (
-            ipc_send(
-                destinationEndpoint,
-                sourceEndpoint,
-                type,
-                requestId,
-                arg0,
-                arg1,
-                arg2,
-                arg3,
-            ) != 0
-        ) {
+        if (index < 0) return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
+        const rc = ipc_send(
+            destinationEndpoint,
+            sourceEndpoint,
+            type,
+            requestId,
+            arg0,
+            arg1,
+            arg2,
+            arg3,
+        );
+        if (rc != 0) {
             this.releaseIntent(index);
-            return -1;
+            return rc;
         }
         return 0;
     }
@@ -709,7 +719,7 @@ export class IpcFuture extends OnMessage {
             this,
         );
         if (requestId < 0) {
-            this.promise.reject(bridgeStatus(-1));
+            this.promise.reject(requestId);
             return this.future;
         }
         this.loop = loop;

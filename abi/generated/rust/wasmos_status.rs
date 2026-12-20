@@ -59,6 +59,7 @@ pub const WASMOS_ERR_DOMAIN_APPREG: u16 = 37;
 pub const WASMOS_ERR_DOMAIN_PROCESS: u16 = 38;
 pub const WASMOS_ERR_DOMAIN_SYSFS: u16 = 39;
 pub const WASMOS_ERR_DOMAIN_DL: u16 = 40;
+pub const WASMOS_ERR_DOMAIN_LIBSYS: u16 = 41;
 
 pub const WASMOS_ERR_NONE: i32 = 0;
 // A domain error is the negative of (domain << 16) | local_code.
@@ -500,6 +501,16 @@ pub const WASMOS_ERR_DL_LAYOUT: i32 = -0x00280006; // the link set's data, shado
 pub const WASMOS_ERR_DL_NOT_LIBRARY: i32 = -0x00280007; // a NEEDED name or a dl_load buffer holds a package that is not a library package
 pub const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
 pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+pub const WASMOS_ERR_LIBSYS_BAD_ARGS: i32 = -0x00290001; // a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path
+pub const WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL: i32 = -0x00290002; // every intent slot of the event loop holds a pending request
+pub const WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID: i32 = -0x00290003; // the caller-chosen request id is already pending on the event loop
+pub const WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL: i32 = -0x00290004; // every typed-handler slot of the event loop holds another message type
+pub const WASMOS_ERR_LIBSYS_RECEIVE_FAILED: i32 = -0x00290005; // the blocking receive on the reply endpoint failed: ipc_select_one reports no cause
+pub const WASMOS_ERR_LIBSYS_NO_REPLY: i32 = -0x00290006; // the awaited reply did not arrive within the caller's retry budget
+pub const WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY: i32 = -0x00290007; // the peer answered with a message type the helper does not accept, carrying no error code of its own
+pub const WASMOS_ERR_LIBSYS_NOT_REGISTERED: i32 = -0x00290008; // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
+pub const WASMOS_ERR_LIBSYS_PATH_TOO_LONG: i32 = -0x00290009; // the path does not fit the transfer buffer
+pub const WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS: i32 = -0x0029000A; // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
 
 #[inline]
 pub const fn wasmos_err_make(dom: u16, code: u16) -> i32 {
@@ -573,6 +584,7 @@ pub fn wasmos_error_domain_name(d: u16) -> &'static str {
         WASMOS_ERR_DOMAIN_PROCESS => "process",
         WASMOS_ERR_DOMAIN_SYSFS => "sysfs",
         WASMOS_ERR_DOMAIN_DL => "dl",
+        WASMOS_ERR_DOMAIN_LIBSYS => "libsys",
         _ => "unknown",
     }
 }
@@ -1018,6 +1030,16 @@ pub fn wasmos_strerror(c: i32) -> &'static str {
         WASMOS_ERR_DL_NOT_LIBRARY => "a NEEDED name or a dl_load buffer holds a package that is not a library package",
         WASMOS_ERR_DL_RUNTIME => "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table",
         WASMOS_ERR_DL_INSTANTIATE => "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module",
+        WASMOS_ERR_LIBSYS_BAD_ARGS => "a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path",
+        WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL => "every intent slot of the event loop holds a pending request",
+        WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID => "the caller-chosen request id is already pending on the event loop",
+        WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL => "every typed-handler slot of the event loop holds another message type",
+        WASMOS_ERR_LIBSYS_RECEIVE_FAILED => "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause",
+        WASMOS_ERR_LIBSYS_NO_REPLY => "the awaited reply did not arrive within the caller's retry budget",
+        WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY => "the peer answered with a message type the helper does not accept, carrying no error code of its own",
+        WASMOS_ERR_LIBSYS_NOT_REGISTERED => "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked",
+        WASMOS_ERR_LIBSYS_PATH_TOO_LONG => "the path does not fit the transfer buffer",
+        WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS => "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure",
         _ => "unknown error",
     }
 }

@@ -663,3 +663,18 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
 | `WASMOS_ERR_DL_NOT_LIBRARY` | -0x00280007 | a NEEDED name or a dl_load buffer holds a package that is not a library package |
 | `WASMOS_ERR_DL_RUNTIME` | -0x00280008 | the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table |
 | `WASMOS_ERR_DL_INSTANTIATE` | -0x00280009 | the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module |
+
+### `libsys` (domain 41) — refusals of the libsys helpers themselves: event loops, intents, IPC futures and the blocking request helpers (src/libsys; docs/architecture/32-coroutines-futures-promises.md). A host call's or a peer's own code is passed on unchanged
+
+| Code | Value | Description |
+|---|---|---|
+| `WASMOS_ERR_LIBSYS_BAD_ARGS` | -0x00290001 | a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path |
+| `WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL` | -0x00290002 | every intent slot of the event loop holds a pending request |
+| `WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID` | -0x00290003 | the caller-chosen request id is already pending on the event loop |
+| `WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL` | -0x00290004 | every typed-handler slot of the event loop holds another message type |
+| `WASMOS_ERR_LIBSYS_RECEIVE_FAILED` | -0x00290005 | the blocking receive on the reply endpoint failed: ipc_select_one reports no cause |
+| `WASMOS_ERR_LIBSYS_NO_REPLY` | -0x00290006 | the awaited reply did not arrive within the caller's retry budget |
+| `WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY` | -0x00290007 | the peer answered with a message type the helper does not accept, carrying no error code of its own |
+| `WASMOS_ERR_LIBSYS_NOT_REGISTERED` | -0x00290008 | a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked |
+| `WASMOS_ERR_LIBSYS_PATH_TOO_LONG` | -0x00290009 | the path does not fit the transfer buffer |
+| `WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS` | -0x0029000A | a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure |

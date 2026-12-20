@@ -184,7 +184,7 @@ pub fn ipcFutureSend(loop: *NativeEventLoop, operation: *NativeIpcFuture, destin
 }
 
 /// Stop tracking the reply and reject the future with `status` (a non-negative
-/// status is normalised to -1). The transport request is not recalled: a late
+/// status becomes WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS). The transport request is not recalled: a late
 /// reply falls through to the loop's handlers. Pass-through.
 pub fn ipcFutureCancel(operation: *NativeIpcFuture, status: i32) void {
     c.wasmos_sys_native_ipc_future_cancel(operation, status);
@@ -203,13 +203,15 @@ pub const NativeSvcBindFn = c.wasmos_sys_native_svc_bind_fn;
 pub const NativeSvcFailFn = c.wasmos_sys_native_svc_fail_fn;
 
 /// Bind `set` to an initialised loop and install its name-event handler.
-/// Returns 0, or -1 when the loop's handler table is full. Pass-through.
+/// Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS for a null set or loop, or
+/// WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL. Pass-through.
 pub fn svcWatchSetInit(set: *NativeSvcWatchSet, loop: *NativeEventLoop, proc_endpoint: u32) i32 {
     return c.wasmos_sys_native_svc_watch_set_init(set, loop, proc_endpoint);
 }
 
-/// Start following `name` (at most 16 bytes, NUL-terminated). Returns 0, -1
-/// for invalid arguments, or a packed WASMOS_ERR_PROC_PM_SVC_WATCH_* code.
+/// Start following `name` (at most 16 bytes, NUL-terminated). Returns 0,
+/// WASMOS_ERR_LIBSYS_BAD_ARGS for invalid arguments, or a packed
+/// WASMOS_ERR_PROC_PM_SVC_WATCH_* code.
 /// Pass-through.
 pub fn svcWatchStart(set: *NativeSvcWatchSet, watch: *NativeSvcWatch, name: [*:0]const u8, timeout_ms: i32, on_bind: NativeSvcBindFn, on_fail: NativeSvcFailFn, user: ?*anyopaque) i32 {
     return c.wasmos_sys_native_svc_watch_start(set, watch, name, timeout_ms, on_bind, on_fail, user);
@@ -321,7 +323,8 @@ pub fn ipcRecvLoop(api: anytype, receiver_endpoint: u32) void {
 }
 
 /// Receive until a message carrying `request_id` arrives; returns 0 with it in
-/// `out_message`, or -1 on a receive error. Everything else on the endpoint is
+/// `out_message`, the receive's own status when it fails, or
+/// WASMOS_ERR_LIBSYS_BAD_ARGS for an unusable api table. Everything else on the endpoint is
 /// consumed and DISCARDED, so this belongs on a private reply endpoint. Blocks
 /// by yield-spinning, forever if the reply never comes. Pass-through.
 pub fn ipcRecvMatching(api: anytype, receiver_endpoint: u32, request_id: u32, out_message: anytype) i32 {
@@ -337,7 +340,9 @@ pub fn ipcSendRetry(api: anytype, destination_endpoint: u32, source_endpoint: u3
 }
 
 /// Send and block on `source_endpoint` for the matching reply; returns 0 with
-/// the reply in `out_message`, -1 on error. Inherits `ipcRecvMatching`'s
+/// the reply in `out_message`, WASMOS_PEER_GONE when the server ends, the status
+/// of a send or receive that failed, or WASMOS_ERR_LIBSYS_BAD_ARGS for an
+/// unusable api table. Inherits `ipcRecvMatching`'s
 /// discard-and-yield-spin behaviour. Pass-through.
 pub fn ipcCall(api: anytype, source_endpoint: u32, destination: u32, request_id: u32, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32, out_message: anytype) i32 {
     return c.wasmos_sys_ipc_call_native(asApi(api), source_endpoint, destination, request_id, msg_type, arg0, arg1, arg2, arg3, asMsg(out_message));
@@ -351,7 +356,9 @@ pub fn svcRegister(api: anytype, proc_endpoint: u32, source_endpoint: u32, name:
 }
 
 /// Resolve `name` to a service endpoint, blocking for the reply. Returns the
-/// endpoint id (>= 0), or -1 when the lookup fails or the name is unknown.
+/// endpoint id (>= 0), WASMOS_ERR_LIBSYS_NOT_REGISTERED for an unknown name,
+/// WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY, or the status of a send or receive that
+/// failed.
 /// Passes the slice as the C pointer/length pair.
 pub fn svcLookup(api: anytype, proc_endpoint: u32, source_endpoint: u32, name: []const u8, request_id: u32) i32 {
     return c.wasmos_sys_svc_lookup_native(asApi(api), proc_endpoint, source_endpoint, name.ptr, @intCast(name.len), request_id);
@@ -360,7 +367,7 @@ pub fn svcLookup(api: anytype, proc_endpoint: u32, source_endpoint: u32, name: [
 /// `svcLookup` retried up to `attempts` times (0 means one attempt), yielding
 /// between tries so a service that has not registered yet gets a chance to run.
 /// Each attempt consumes one id from `request_id_base` upwards. Returns the
-/// endpoint id or -1. Pass-through.
+/// endpoint id, or WASMOS_ERR_LIBSYS_NOT_REGISTERED. Pass-through.
 pub fn svcLookupRetry(api: anytype, proc_endpoint: u32, source_endpoint: u32, name: []const u8, request_id_base: u32, attempts: u32) i32 {
     return c.wasmos_sys_svc_lookup_retry_native(asApi(api), proc_endpoint, source_endpoint, name.ptr, @intCast(name.len), request_id_base, attempts);
 }
@@ -460,15 +467,16 @@ pub fn eventLoopInit(loop: *NativeEventLoop, api: anytype, receiver_endpoint: u3
     c.wasmos_sys_native_event_loop_init(loop, asApi(api), receiver_endpoint, request_id_base);
 }
 
-/// Register (or replace) the handler for `msg_type`; returns 0, or -1 when the
-/// handler table is full of other types. The callback receives the message as
+/// Register (or replace) the handler for `msg_type`; returns 0, or
+/// WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL when the handler table is full of other
+/// types. The callback receives the message as
 /// an opaque pointer to cast to the driver message type. Pass-through.
 pub fn eventRegister(loop: *NativeEventLoop, msg_type: u32, on_message: *const fn (?*anyopaque, ?*const anyopaque) callconv(.c) void, user: ?*anyopaque) i32 {
     return c.wasmos_sys_native_event_register(loop, msg_type, @ptrCast(on_message), user);
 }
 
 /// Install the fallback handler for messages matching no intent and no
-/// registered type; returns 0, or -1 on a null callback. Replaces any previous
+/// registered type; returns 0, or WASMOS_ERR_LIBSYS_BAD_ARGS on a null callback. Replaces any previous
 /// default. Pass-through.
 pub fn eventSetDefault(loop: *NativeEventLoop, on_message: *const fn (?*anyopaque, ?*const anyopaque) callconv(.c) void, user: ?*anyopaque) i32 {
     return c.wasmos_sys_native_event_set_default(loop, @ptrCast(on_message), user);
@@ -476,8 +484,9 @@ pub fn eventSetDefault(loop: *NativeEventLoop, on_message: *const fn (?*anyopaqu
 
 /// Send a request and register `on_resolve` for the reply carrying the
 /// allocated id, reported through `out_request_id`. Non-blocking: the reply is
-/// delivered from `eventLoopPoll`. Returns 0, -1 for a full intent table or an
-/// unusable api table, or the transport status when the send fails.
+/// delivered from `eventLoopPoll`. Returns 0, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL,
+/// WASMOS_ERR_LIBSYS_BAD_ARGS for an unusable api table, or the transport status
+/// when the send fails.
 /// Pass-through.
 pub fn intentSend(loop: *NativeEventLoop, destination_endpoint: u32, source_endpoint: u32, msg_type: u32, arg0: u32, arg1: u32, arg2: u32, arg3: u32, on_resolve: *const fn (?*anyopaque, ?*const anyopaque) callconv(.c) void, user: ?*anyopaque, out_request_id: ?*u32) i32 {
     return c.wasmos_sys_native_intent_send(loop, destination_endpoint, source_endpoint, msg_type, arg0, arg1, arg2, arg3, @ptrCast(on_resolve), user, out_request_id);
@@ -498,7 +507,8 @@ pub fn intentCancel(loop: *NativeEventLoop, request_id: u32) void {
 }
 
 /// Dispatch at most `budget` queued messages (0 means 1) and return how many
-/// ran, or -1 on an unusable api table or a receive error. NEVER blocks: the
+/// ran, WASMOS_ERR_LIBSYS_BAD_ARGS for an unusable api table, or the status of
+/// a receive that failed. NEVER blocks: the
 /// native loop owns no select-set, so a service that must sleep at idle does so
 /// in its service idle hook. Pass-through.
 pub fn eventLoopPoll(loop: *NativeEventLoop, budget: u32) i32 {

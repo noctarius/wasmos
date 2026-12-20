@@ -230,8 +230,9 @@ static inline int wasmos_sys_wait_parked(int32_t rc) {
 }
 
 /* Block on `reply_endpoint` until a message carrying `request_id` arrives, copy
- * it to out_reply (optional) and return 0; returns -1 as soon as the underlying
- * blocking receive fails. Messages with any other request_id are consumed and
+ * it to out_reply (optional) and return 0; returns
+ * WASMOS_ERR_LIBSYS_RECEIVE_FAILED as soon as the underlying blocking receive
+ * fails (ipc_select_one reports no cause). Messages with any other request_id are consumed and
  * DISCARDED, so this belongs on a private reply endpoint, never on a live
  * service endpoint where it would silently drop incoming requests. It does not
  * check the sender, so a request_id must be unique per reply endpoint. */
@@ -239,7 +240,7 @@ static inline int32_t wasmos_sys_ipc_recv_matching(int32_t reply_endpoint, int32
                                                    wasmos_ipc_message_t* out_reply) {
     for (;;) {
         if (wasmos_ipc_select_one(reply_endpoint) < 0) {
-            return -1;
+            return WASMOS_ERR_LIBSYS_RECEIVE_FAILED;
         }
         wasmos_ipc_message_t msg;
         wasmos_ipc_message_read_last(&msg);
@@ -310,14 +311,14 @@ static inline void wasmos_sys_event_loop_init(wasmos_sys_event_loop_t* loop,
 }
 
 /* Install the fallback handler for messages that match no intent and no typed
- * handler. Returns 0 on success, -1 for a NULL loop or callback. Replaces any
- * previous default. */
+ * handler. Returns 0 on success, WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or
+ * callback. Replaces any previous default. */
 static inline int32_t
 wasmos_sys_event_set_default(wasmos_sys_event_loop_t* loop,
                              void (*on_message)(void* user, const wasmos_ipc_message_t* msg),
                              void* user) {
     if (!loop || !on_message) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     loop->default_on_message = on_message;
     loop->default_user = user;
@@ -380,8 +381,9 @@ static inline int32_t wasmos_sys_event_loop_take(wasmos_sys_event_loop_t* loop,
     return 0;
 }
 
-/* Register (or replace) the handler for `msg_type`. Returns 0 on success, -1
- * for a NULL loop or callback, or when all WASMOS_SYS_HANDLER_MAX slots are
+/* Register (or replace) the handler for `msg_type`. Returns 0 on success,
+ * WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback, or
+ * WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL when all WASMOS_SYS_HANDLER_MAX slots are
  * taken by other types. Registering the same type again rewrites its callback
  * and user pointer rather than consuming a second slot. */
 static inline int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, int32_t msg_type,
@@ -389,7 +391,7 @@ static inline int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, i
                                                                    const wasmos_ipc_message_t* msg),
                                                 void* user) {
     if (!loop || !on_message) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     for (int32_t i = 0; i < WASMOS_SYS_HANDLER_MAX; ++i) {
         if (loop->handlers[i].in_use && loop->handlers[i].msg_type == msg_type) {
@@ -407,15 +409,16 @@ static inline int32_t wasmos_sys_event_register(wasmos_sys_event_loop_t* loop, i
             return 0;
         }
     }
-    return -1;
+    return WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL;
 }
 
 /* Send a request and register `on_resolve` for the reply that carries the
  * allocated request_id and comes from `destination_endpoint`; the id is
  * reported through out_request_id (optional).
  * Non-blocking: the reply is delivered from wasmos_sys_event_loop_poll().
- * Returns 0 on success, or -1 for a NULL loop/callback, an exhausted intent
- * table, or a failed send - in which case the slot is released and no callback
+ * Returns 0 on success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback,
+ * WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL when every intent slot is pending, or the
+ * status of a send that failed. On any failure no slot is held and no callback
  * will run. The request_id counter advances even on a failed send. */
 static inline int32_t
 wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoint,
@@ -425,7 +428,7 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
                        int32_t* out_request_id) {
     int32_t request_id = 0;
     if (!loop || !on_resolve) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
         if (!loop->intents[i].in_use) {
@@ -435,19 +438,14 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
             loop->intents[i].on_resolve = on_resolve;
             loop->intents[i].user = user;
             loop->intent_destination[i] = destination_endpoint;
-            if (wasmos_ipc_send(destination_endpoint,
-                                source_endpoint,
-                                type,
-                                request_id,
-                                arg0,
-                                arg1,
-                                arg2,
-                                arg3) != 0) {
+            const int32_t rc = wasmos_ipc_send(
+                destination_endpoint, source_endpoint, type, request_id, arg0, arg1, arg2, arg3);
+            if (rc != 0) {
                 loop->intents[i].in_use = 0;
                 loop->intents[i].request_id = 0;
                 loop->intents[i].on_resolve = 0;
                 loop->intents[i].user = 0;
-                return -1;
+                return rc;
             }
             if (out_request_id) {
                 *out_request_id = request_id;
@@ -455,37 +453,27 @@ wasmos_sys_intent_send(wasmos_sys_event_loop_t* loop, int32_t destination_endpoi
             return 0;
         }
     }
-    return -1;
+    return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
 }
 
 /* intent_send() with a caller-chosen `request_id`, for protocols where the id
  * is derived rather than allocated. It must be positive and must not already be
  * pending on this loop; the loop's own counter is left untouched, so a caller
  * mixing both forms is responsible for keeping the ranges disjoint. Returns 0
- * on success, -1 on a NULL loop/callback, a non-positive or duplicate id, a
- * full intent table, or a failed send.
- * TODO(#658): those refusals share one bare -1, so a caller cannot tell them
- * apart. The other bare -1 returns of this header have the same defect:
- * wasmos_sys_wait_parked, wasmos_sys_ipc_recv_matching,
- * wasmos_sys_event_loop_add_endpoint, wasmos_sys_event_loop_take,
- * wasmos_sys_event_register, wasmos_sys_svc_watch_set_init,
- * wasmos_sys_svc_watch_start, wasmos_sys_event_loop_poll,
- * wasmos_sys_event_loop_drain, wasmos_sys_notify_ready_nowait,
- * wasmos_sys_spawn_sync, wasmos_sys_spawn_path_sync,
- * wasmos_sys_svc_lookup_retry, wasmos_sys_ipc_send_retry,
- * wasmos_sys_ipc_await_reply, wasmos_sys_buffer_read, wasmos_sys_buffer_write,
- * wasmos_sys_random_issue, wasmos_sys_random_int_async,
- * wasmos_sys_random_float_async and wasmos_sys_fs_read_path. */
+ * on success; WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL loop or callback or a
+ * non-positive id, WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID for an id already
+ * pending, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the status of a send that
+ * failed. */
 static inline int32_t wasmos_sys_intent_send_with_request_id(
     wasmos_sys_event_loop_t* loop, int32_t destination_endpoint, int32_t source_endpoint,
     int32_t request_id, int32_t type, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
     void (*on_resolve)(void* user, const wasmos_ipc_message_t* msg), void* user) {
     if (!loop || !on_resolve || request_id <= 0) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
         if (loop->intents[i].in_use && loop->intents[i].request_id == request_id) {
-            return -1;
+            return WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID;
         }
     }
     for (int32_t i = 0; i < WASMOS_SYS_INTENT_MAX; ++i) {
@@ -495,24 +483,19 @@ static inline int32_t wasmos_sys_intent_send_with_request_id(
             loop->intents[i].on_resolve = on_resolve;
             loop->intents[i].user = user;
             loop->intent_destination[i] = destination_endpoint;
-            if (wasmos_ipc_send(destination_endpoint,
-                                source_endpoint,
-                                type,
-                                request_id,
-                                arg0,
-                                arg1,
-                                arg2,
-                                arg3) != 0) {
+            const int32_t rc = wasmos_ipc_send(
+                destination_endpoint, source_endpoint, type, request_id, arg0, arg1, arg2, arg3);
+            if (rc != 0) {
                 loop->intents[i].in_use = 0;
                 loop->intents[i].request_id = 0;
                 loop->intents[i].on_resolve = 0;
                 loop->intents[i].user = 0;
-                return -1;
+                return rc;
             }
             return 0;
         }
     }
-    return -1;
+    return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
 }
 
 /* Drop local tracking of a pending request so its callback can no longer run.
@@ -606,8 +589,8 @@ typedef struct {
 } wasmos_sys_svc_await_t;
 
 /* Bind a set to `loop`, which must already be initialised, and install the
- * SVC_IPC_NAME_EVENT handler on it. Returns 0, or -1 for a NULL argument or a
- * full handler table. */
+ * SVC_IPC_NAME_EVENT handler on it. Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS for a
+ * NULL argument, or WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL. */
 int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
                                       wasmos_sys_event_loop_t* loop, int32_t proc_endpoint);
 
@@ -620,8 +603,9 @@ int32_t wasmos_sys_svc_watch_set_init(wasmos_sys_svc_watch_set_t* set,
  * TODO: a longer name is refused rather than watched by events alone; a
  * descriptor-based lookup would lift the limit.
  *
- * Returns 0 once the subscription is on its way, -1 for invalid arguments or a
- * watch that is already active, WASMOS_ERR_PROC_PM_SVC_WATCH_NO_BUFFER when the
+ * Returns 0 once the subscription is on its way, WASMOS_ERR_LIBSYS_BAD_ARGS for
+ * invalid arguments or a watch that is already active,
+ * WASMOS_ERR_PROC_PM_SVC_WATCH_NO_BUFFER when the
  * descriptor could not be staged, or WASMOS_ERR_PROC_PM_SVC_WATCH_SEND when the
  * request could not be sent. On any non-zero return the record is inactive. */
 int32_t wasmos_sys_svc_watch_start(wasmos_sys_svc_watch_set_t* set, wasmos_sys_svc_watch_t* watch,
@@ -738,7 +722,9 @@ struct wasmos_sys_sysfs_owner {
 /* Bind an owner to `loop`, which must already be initialised and whose
  * endpoint serves nothing but this owner, install its handlers, and start
  * finding sysfs. on_refused may be NULL. Returns 0, or -1 for a NULL argument,
- * a full handler table, or a subscription that could not be staged or sent. */
+ * a full handler table, or a subscription that could not be staged or sent.
+ * TODO(#664): wasmos_sys_sysfs_owner_init, _add and _unregister return a bare
+ * -1 that names none of these refusals, so a caller cannot tell them apart. */
 int32_t wasmos_sys_sysfs_owner_init(wasmos_sys_sysfs_owner_t* owner, wasmos_sys_event_loop_t* loop,
                                     int32_t proc_endpoint, wasmos_sys_sysfs_render_fn on_render,
                                     wasmos_sys_sysfs_replay_fn on_replay,
@@ -797,8 +783,8 @@ wasmos_future_t* wasmos_sys_wasm_ipc_future_send(wasmos_sys_event_loop_t* loop,
                                                  int32_t arg0, int32_t arg1, int32_t arg2,
                                                  int32_t arg3, int32_t* out_request_id);
 /* Stop tracking the reply and reject the future with `status` (a non-negative
- * status is normalised to -1). Does nothing when the record is not in flight.
- * The transport request is not recalled - see the type comment above. */
+ * status becomes WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS). Does nothing when the record is not in
+ * flight. The transport request is not recalled - see the type comment above. */
 void wasmos_sys_wasm_ipc_future_cancel(wasmos_sys_wasm_ipc_future_t* operation, int32_t status);
 /* The record's stored reply, valid for the record's lifetime, or NULL for a
  * NULL record. It is zeroed until a reply lands, so read it only after the
@@ -1098,57 +1084,67 @@ static inline int32_t wasmos_sys_notify_ready_nowait(int32_t proc_endpoint) {
     return wasmos_ipc_send(proc_endpoint, ep, PROC_IPC_NOTIFY_READY, 0, 0, 0, 0, 0);
 }
 
+/* The outcome of a sync spawn: the child PID from PROC_IPC_RESP, the code a
+ * PROC_IPC_ERROR carries in arg1 (arg0 names the request; the PM answers one on
+ * a timeout and on a child that died before becoming ready), or
+ * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply. */
+static inline int32_t wasmos_sys_spawn_reply_status(const wasmos_ipc_message_t* reply) {
+    if (reply->type == PROC_IPC_RESP) {
+        return (int32_t)reply->arg0;
+    }
+    if (reply->type == PROC_IPC_ERROR && (int32_t)reply->arg1 < 0) {
+        return (int32_t)reply->arg1;
+    }
+    return WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
+}
+
 /* Spawn a module by index and block until the child signals ready or until
- * timeout_ms milliseconds have elapsed (0 = wait forever).  Returns the child
- * PID, or -1 if the call fails or PM answers anything other than
- * PROC_IPC_RESP (it answers PROC_IPC_ERROR on timeout and on a child that
- * died before becoming ready). */
+ * timeout_ms milliseconds have elapsed (0 = wait forever). Returns the child
+ * PID, the status of a wasmos_ipc_call that failed, or the PM's verdict as
+ * wasmos_sys_spawn_reply_status() reads it. */
 static inline int32_t wasmos_sys_spawn_sync(int32_t proc_endpoint, int32_t reply_endpoint,
                                             int32_t module_index, int32_t timeout_ms,
                                             int32_t request_id) {
     wasmos_ipc_message_t reply;
-    if (wasmos_ipc_call(proc_endpoint,
-                        reply_endpoint,
-                        PROC_IPC_SPAWN_SYNC,
-                        request_id,
-                        module_index,
-                        timeout_ms,
-                        0,
-                        0,
-                        &reply) != 0) {
-        return -1;
-    }
-    return reply.type == PROC_IPC_RESP ? (int32_t)reply.arg0 : -1;
+    const int32_t rc = wasmos_ipc_call(proc_endpoint,
+                                       reply_endpoint,
+                                       PROC_IPC_SPAWN_SYNC,
+                                       request_id,
+                                       module_index,
+                                       timeout_ms,
+                                       0,
+                                       0,
+                                       &reply);
+    return rc != 0 ? rc : wasmos_sys_spawn_reply_status(&reply);
 }
 
 /* Spawn by path and block until the child signals ready or until timeout_ms
- * milliseconds have elapsed (0 = wait forever).  The caller must write the path
- * bytes to the xfer buffer before calling.  Returns the child PID, or -1 if the
- * call fails or PM answers anything other than PROC_IPC_RESP. */
+ * milliseconds have elapsed (0 = wait forever). The caller must write the path
+ * bytes to the xfer buffer before calling. Returns as wasmos_sys_spawn_sync
+ * does. */
 static inline int32_t wasmos_sys_spawn_path_sync(int32_t proc_endpoint, int32_t reply_endpoint,
                                                  int32_t path_len, int32_t timeout_ms,
                                                  int32_t request_id) {
     wasmos_ipc_message_t reply;
-    if (wasmos_ipc_call(proc_endpoint,
-                        reply_endpoint,
-                        PROC_IPC_SPAWN_PATH_SYNC,
-                        request_id,
-                        0,
-                        path_len,
-                        0,
-                        timeout_ms,
-                        &reply) != 0) {
-        return -1;
-    }
-    return reply.type == PROC_IPC_RESP ? (int32_t)reply.arg0 : -1;
+    const int32_t rc = wasmos_ipc_call(proc_endpoint,
+                                       reply_endpoint,
+                                       PROC_IPC_SPAWN_PATH_SYNC,
+                                       request_id,
+                                       0,
+                                       path_len,
+                                       0,
+                                       timeout_ms,
+                                       &reply);
+    return rc != 0 ? rc : wasmos_sys_spawn_reply_status(&reply);
 }
 
 /* Resolve `service_name` through the process manager, retrying up to `attempts`
  * times (values <= 0 mean one attempt) and yielding between tries so a service
  * that has not registered yet gets a chance to run. Each attempt consumes one
- * request id from request_id_base upwards. Returns the endpoint id (>= 0) or -1
- * once the attempts are exhausted. Blocks on `reply_endpoint` inside every
- * attempt, which must therefore be a private reply endpoint. */
+ * request id from request_id_base upwards. Returns the endpoint id (>= 0), or
+ * WASMOS_ERR_LIBSYS_NOT_REGISTERED once the attempts are exhausted
+ * (wasmos_svc_lookup reports an unknown name and a failed call alike). Blocks on `reply_endpoint`
+ * inside every attempt, which must therefore be a private reply endpoint. */
 static inline int32_t wasmos_sys_svc_lookup_retry(int32_t proc_endpoint, int32_t reply_endpoint,
                                                   const char* service_name, int32_t request_id_base,
                                                   int32_t attempts) {
@@ -1163,21 +1159,20 @@ static inline int32_t wasmos_sys_svc_lookup_retry(int32_t proc_endpoint, int32_t
         }
         (void)wasmos_sched_yield();
     }
-    return -1;
+    return WASMOS_ERR_LIBSYS_NOT_REGISTERED;
 }
 
 /* Send, retrying up to `retries` times (values <= 0 mean one attempt) with a
  * yield between tries. Returns 0 on success, the send's status unchanged for
- * any failure other than a full destination queue, and IPC_ERR_FULL (-3) once
- * the retries are used up. Does not wait for a reply. */
+ * any failure other than a full destination queue, and WASMOS_FULL once the
+ * retries are used up. Does not wait for a reply. */
 static inline int32_t wasmos_sys_ipc_send_retry(int32_t destination_endpoint,
                                                 int32_t source_endpoint, int32_t type,
                                                 int32_t request_id, int32_t arg0, int32_t arg1,
                                                 int32_t arg2, int32_t arg3, int32_t retries) {
-    /* Mirrors IPC_ERR_FULL / WASMOS_FULL (kernel include/ipc.h, abi/errors.yaml):
-     * the only send failure worth retrying, because it means the destination
-     * queue is momentarily full rather than misnamed or forbidden. */
-    const int32_t ipc_err_full = -3;
+    /* WASMOS_FULL (IPC_ERR_FULL in the kernel's include/ipc.h) is the only send
+     * failure worth retrying: the destination queue is momentarily full rather
+     * than misnamed or forbidden. */
     int32_t tries = 0;
     if (retries <= 0) {
         retries = 1;
@@ -1185,11 +1180,11 @@ static inline int32_t wasmos_sys_ipc_send_retry(int32_t destination_endpoint,
     for (;;) {
         int32_t rc = wasmos_ipc_send(
             destination_endpoint, source_endpoint, type, request_id, arg0, arg1, arg2, arg3);
-        if (rc == 0 || rc != ipc_err_full) {
+        if (rc != WASMOS_FULL) {
             return rc;
         }
         if (++tries >= retries) {
-            return ipc_err_full;
+            return WASMOS_FULL;
         }
         (void)wasmos_sched_yield();
     }
@@ -1221,8 +1216,10 @@ typedef int32_t (*wasmos_sys_ipc_other_fn)(const wasmos_ipc_message_t* message, 
  * stays correct and silent; pass NULL when any other message really is a
  * discard. `who` is the caller's name, printed in the report.
  *
- * Returns 0 with `out` filled, or -1 when the endpoint fails or `retries` empty
- * receives pass without the reply (values <= 0 wait forever). It does not
+ * Returns 0 with `out` filled; WASMOS_ERR_LIBSYS_BAD_ARGS for a negative
+ * endpoint or a NULL `out`, WASMOS_ERR_LIBSYS_RECEIVE_FAILED when the receive
+ * fails, or WASMOS_ERR_LIBSYS_NO_REPLY once `retries` other messages pass
+ * without the reply (values <= 0 wait forever). It does not
  * validate the reply's type -- callers check that themselves, since the type
  * that is legal varies per request. */
 #ifndef WASMOS_IPC_DISCARD_REPORT_MAX
@@ -1256,12 +1253,11 @@ static inline int32_t wasmos_sys_ipc_await_reply(int32_t endpoint, int32_t reque
                                                  const char* who, int32_t retries) {
     int32_t empty_polls = 0;
     if (endpoint < 0 || !out) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     for (;;) {
-        int32_t rc = wasmos_ipc_select_one(endpoint);
-        if (rc < 0) {
-            return -1;
+        if (wasmos_ipc_select_one(endpoint) < 0) {
+            return WASMOS_ERR_LIBSYS_RECEIVE_FAILED;
         }
         wasmos_ipc_message_read_last(out);
         if (out->request_id == request_id) {
@@ -1272,7 +1268,7 @@ static inline int32_t wasmos_sys_ipc_await_reply(int32_t endpoint, int32_t reque
         }
         wasmos_sys_ipc_report_discard(who, endpoint, request_id, out);
         if (retries > 0 && ++empty_polls >= retries) {
-            return -1;
+            return WASMOS_ERR_LIBSYS_NO_REPLY;
         }
     }
 }
@@ -1281,27 +1277,27 @@ static inline int32_t wasmos_sys_ipc_await_reply(int32_t endpoint, int32_t reque
  * must already have granted this context READ (via borrow/reborrow) before
  * sending buffer_id; the kernel enforces access. No borrow is taken here.
  * Copies `len` bytes from `offset` in the object into `dst`. Returns 0 on
- * success, -1 for a NULL dst, a non-positive buffer_id, a negative len/offset,
- * or a hostcall that refused the read. */
+ * success, WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL dst, a non-positive buffer_id
+ * or a negative len/offset, or the host call's WASMOS_ERR_XFER_BUFFER_* code. */
 static inline int32_t wasmos_sys_buffer_read(int32_t buffer_id, void* dst, int32_t len,
                                              int32_t offset) {
     if (!dst || buffer_id <= 0 || len < 0 || offset < 0) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
-    return wasmos_xfer_buffer_read(buffer_id, dst, len, offset) == 0 ? 0 : -1;
+    return wasmos_xfer_buffer_read(buffer_id, dst, len, offset);
 }
 
 /* Grantee-side write of a transfer buffer object named by `buffer_id`. The owner
  * must already have granted this context WRITE before sending buffer_id.
  * Copies `len` bytes from `src` to `offset` in the object. Returns 0 on
- * success, -1 for a NULL src, a non-positive buffer_id, a negative len/offset,
- * or a hostcall that refused the write. */
+ * success, WASMOS_ERR_LIBSYS_BAD_ARGS for a NULL src, a non-positive buffer_id
+ * or a negative len/offset, or the host call's WASMOS_ERR_XFER_BUFFER_* code. */
 static inline int32_t wasmos_sys_buffer_write(int32_t buffer_id, const void* src, int32_t len,
                                               int32_t offset) {
     if (!src || buffer_id <= 0 || len < 0 || offset < 0) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
-    return wasmos_xfer_buffer_write(buffer_id, src, len, offset) == 0 ? 0 : -1;
+    return wasmos_xfer_buffer_write(buffer_id, src, len, offset);
 }
 
 /* Terminate an entropy request with `status`: release the transfer buffer,
@@ -1364,7 +1360,8 @@ static inline void wasmos_sys_random_reply(void* user, const wasmos_ipc_message_
 
 /* Send the next chunk of an entropy request as a loop intent, capped at
  * chunk_max. Returns 0 on success, WASMOS_ERR_HRNG_INVALID for a request that
- * has no loop or is already complete, and -1 when the intent could not be sent.
+ * has no loop or is already complete, or wasmos_sys_intent_send's status when
+ * the intent could not be sent.
  * Internal to the random helpers. */
 static inline int32_t wasmos_sys_random_issue(wasmos_sys_random_request_t* request) {
     int32_t chunk;
@@ -1493,17 +1490,22 @@ static inline int32_t wasmos_sys_random_float_async(wasmos_sys_event_loop_t* loo
  * endpoint R|W over it (borrow -> b1), and ships buffer_id (arg2) + b1 (arg3).
  * fs-manager reborrows to the backend, which writes the blob straight back into
  * this buffer, then fs-manager unborrows b1 before replying so release()
- * succeeds. Returns bytes read or -1.
+ * succeeds.
  *
  * Blocking: waits for the reply on `reply_endpoint` via
  * wasmos_sys_ipc_recv_matching(), so that must be a private reply endpoint.
  * `out_text` needs room for at least 2 bytes and is always NUL-terminated on
  * success; a blob longer than out_text_len-1 is silently TRUNCATED and the
- * truncated length is what is returned. Returns -1 for a NULL argument, an
- * empty path, a path that does not fit the transfer buffer, a transport or
- * buffer failure, a reply that is not FS_IPC_RESP, or an FS status below zero -
- * the FS status itself is not propagated. The transfer buffer is released on
- * every exit path. */
+ * truncated length is what is returned.
+ *
+ * Returns the bytes read, or a negative code: WASMOS_ERR_LIBSYS_BAD_ARGS for a
+ * NULL argument, an empty path or out_text_len below 2;
+ * WASMOS_ERR_LIBSYS_PATH_TOO_LONG for a path that does not fit the transfer
+ * buffer; the host call's code for a refused acquire, write, grant or read; the
+ * send's status; WASMOS_ERR_LIBSYS_RECEIVE_FAILED; the filesystem's code from
+ * FS_IPC_ERROR or from a negative FS_IPC_RESP length; or
+ * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply. The transfer buffer
+ * is released on every exit path that acquired it. */
 static inline int32_t wasmos_sys_fs_read_path(int32_t fs_endpoint, int32_t reply_endpoint,
                                               int32_t request_id, const char* path, char* out_text,
                                               int32_t out_text_len) {
@@ -1513,58 +1515,61 @@ static inline int32_t wasmos_sys_fs_read_path(int32_t fs_endpoint, int32_t reply
     int32_t buf_size = 0;
     int32_t bid = -1;
     int32_t b1 = -1;
+    int32_t rc = 0;
     if (!path || !out_text || out_text_len < 2) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     path_len = (int32_t)strlen(path);
-    if (path_len <= 0 || path_len >= wasmos_xfer_buffer_size()) {
-        return -1;
+    if (path_len <= 0) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
+    }
+    if (path_len >= wasmos_xfer_buffer_size()) {
+        return WASMOS_ERR_LIBSYS_PATH_TOO_LONG;
     }
     /* The one object holds the path (in) then the blob (out): size for both. */
     buf_size = out_text_len > path_len ? out_text_len : path_len;
     bid = wasmos_xfer_buffer_acquire(buf_size);
     if (bid < 0) {
-        return -1;
+        return bid;
     }
-    if (wasmos_xfer_buffer_write(bid, path, path_len, 0) != 0) {
+    rc = wasmos_xfer_buffer_write(bid, path, path_len, 0);
+    if (rc != 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return rc;
     }
     b1 = wasmos_xfer_buffer_borrow(
         fs_endpoint, bid, WASMOS_BUFFER_GRANT_READ | WASMOS_BUFFER_GRANT_WRITE);
     if (b1 < 0) {
         (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+        return b1;
     }
-    if (wasmos_ipc_send(fs_endpoint,
-                        reply_endpoint,
-                        FS_IPC_READ_PATH_REQ,
-                        request_id,
-                        path_len,
-                        buf_size,
-                        bid,
-                        b1) != 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+    rc = wasmos_ipc_send(
+        fs_endpoint, reply_endpoint, FS_IPC_READ_PATH_REQ, request_id, path_len, buf_size, bid, b1);
+    if (rc == 0) {
+        rc = wasmos_sys_ipc_recv_matching(reply_endpoint, request_id, &resp);
     }
-    if (wasmos_sys_ipc_recv_matching(reply_endpoint, request_id, &resp) != 0 ||
-        resp.type != FS_IPC_RESP) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+    if (rc == 0) {
+        if (resp.type == FS_IPC_RESP) {
+            read_len = (int32_t)resp.arg0;
+            rc = read_len < 0 ? read_len : 0;
+        } else if (resp.type == FS_IPC_ERROR && (int32_t)resp.arg0 < 0) {
+            rc = (int32_t)resp.arg0;
+        } else {
+            rc = WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
+        }
     }
-    read_len = resp.arg0;
-    if (read_len < 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return -1;
-    }
-    if (read_len >= out_text_len) {
-        read_len = out_text_len - 1;
-    }
-    if (read_len > 0 && wasmos_xfer_buffer_read(bid, out_text, read_len, 0) != 0) {
-        (void)wasmos_xfer_buffer_release(bid);
-        return -1;
+    if (rc == 0) {
+        if (read_len >= out_text_len) {
+            read_len = out_text_len - 1;
+        }
+        if (read_len > 0) {
+            rc = wasmos_xfer_buffer_read(bid, out_text, read_len, 0);
+        }
     }
     (void)wasmos_xfer_buffer_release(bid);
+    if (rc != 0) {
+        return rc;
+    }
     out_text[read_len] = '\0';
     return read_len;
 }

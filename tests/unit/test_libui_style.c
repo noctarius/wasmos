@@ -660,6 +660,10 @@ static void test_only_the_compositor_s_notification_starts_a_fetch(void) {
     wasmos_gfx_events_t ev;
     expect(wasmos_gfx_events_init(&ev, &loop, 5, ui_on_gfx_event, &g_ctx) == 0,
            "an event pump is set up on the window's loop");
+    /* Regression: #658: a missing argument is named, not a bare -1. */
+    expect(wasmos_gfx_events_init(&ev, &loop, -1, ui_on_gfx_event, &g_ctx) ==
+               WASMOS_ERR_LIBSYS_BAD_ARGS,
+           "a pump without an endpoint is refused as BAD_ARGS");
     ev.gfx_endpoint = GFX_EP;
     ev.buffer_id = 3;
     g_fetches = 0;

@@ -416,6 +416,12 @@ static int32_t reject_arg0(void* user, const wasmos_ipc_message_t* reply) {
     return reply->arg0 < 0 ? reply->arg0 : 0;
 }
 
+/* A reply-status callback that returns arg0 as is, positive values included. */
+static int32_t status_from_arg0(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    return reply->arg0;
+}
+
 static int test_ipc_future(void) {
     wasmos_sys_event_loop_t loop;
     wasmos_sys_wasm_ipc_future_t operation;
@@ -451,11 +457,47 @@ static int test_ipc_future(void) {
         !wasmos_future_poll(future, &status, &value) || status != -29 || value != 0) {
         return __LINE__;
     }
-    send_status = 1;
+    /* Regression: #658: a refused send rejects with the send's own status. */
+    send_status = WASMOS_FULL;
     wasmos_sys_wasm_ipc_future_init(&operation, NULL, NULL);
     future = wasmos_sys_wasm_ipc_future_send(&loop, &operation, 44, 55, 1, 0, 0, 0, 0, NULL);
     if (future != &operation.future || operation.active ||
-        !wasmos_future_poll(future, &status, &value) || status != -1) {
+        !wasmos_future_poll(future, &status, &value) || status != WASMOS_FULL) {
+        return __LINE__;
+    }
+    send_status = 0;
+    return 0;
+}
+
+/* Regression: #658. A non-negative status names no failure, so a reply-status
+ * callback returning one, or a cancel given one, rejects the future with
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS rather than a bare -1. */
+static int test_a_non_negative_rejection_is_named(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_ipc_future_t positive;
+    wasmos_sys_wasm_ipc_future_t cancelled;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 750);
+    wasmos_sys_wasm_ipc_future_init(&positive, status_from_arg0, NULL);
+    future = wasmos_sys_wasm_ipc_future_send(&loop, &positive, 44, 55, 1, 0, 0, 0, 0, NULL);
+    queued_message =
+        (wasmos_ipc_message_t){.request_id = sent_message.request_id, .arg0 = 5, .source = 44};
+    queued_reply = 1;
+    if (!future || wasmos_sys_event_loop_poll(&loop, 1) != 1 ||
+        !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) {
+        return __LINE__;
+    }
+    wasmos_sys_wasm_ipc_future_init(&cancelled, NULL, NULL);
+    future = wasmos_sys_wasm_ipc_future_send(&loop, &cancelled, 44, 55, 1, 0, 0, 0, 0, NULL);
+    wasmos_sys_wasm_ipc_future_cancel(&cancelled, 0);
+    if (!future || !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) {
         return __LINE__;
     }
     return 0;
@@ -691,7 +733,8 @@ static int test_ipc_future_resent_without_a_send_rejects(void) {
     queued_message = (wasmos_ipc_message_t){.type = 0x280, .request_id = sent_message.request_id};
     queued_reply = 1;
     (void)wasmos_sys_event_loop_poll(&loop, 1);
-    if (!future || !wasmos_future_poll(future, &status, &value) || status >= 0) {
+    if (!future || !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS) {
         return __LINE__;
     }
     return 0;
@@ -1186,6 +1229,7 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_race_and_all),
     WASMOS_TEST_CASE(test_contracts),
     WASMOS_TEST_CASE(test_ipc_future),
+    WASMOS_TEST_CASE(test_a_non_negative_rejection_is_named),
     WASMOS_TEST_CASE(test_exported_loop_calls),
     WASMOS_TEST_CASE(test_fs_request_future),
     WASMOS_TEST_CASE(test_fs_request_rejects_with_the_reply_code),

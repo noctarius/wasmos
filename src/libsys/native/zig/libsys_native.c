@@ -29,6 +29,12 @@ void wasmos_sys_byte_copy_native(uint8_t* dst, const uint8_t* src, uint32_t len)
     byte_copy(dst, src, len);
 }
 
+/* TODO(#664): wasmos_sys_be_u16_native, _be_i16_native, _be_u32_native,
+ * wasmos_sys_find_table_native, wasmos_sys_net_resolve_native,
+ * wasmos_sys_svc_register_native, wasmos_sys_svc_register_class_flags_native,
+ * wasmos_sys_svc_lookup_class_native and wasmos_sys_svc_subscribe_class_native
+ * return a bare -1 that names no refusal; callers cannot tell a bad argument
+ * from a transport failure or a refused request. */
 int32_t wasmos_sys_be_u16_native(const uint8_t* data, uint32_t data_len, uint32_t off,
                                  uint16_t* out) {
     if (!data || !out || off + 2u > data_len) {
@@ -263,7 +269,7 @@ int32_t wasmos_sys_native_event_set_default(wasmos_sys_native_event_loop_t* loop
                                                                const nd_ipc_message_t* msg),
                                             void* user) {
     if (!loop || !on_message) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     loop->default_on_message = on_message;
     loop->default_user = user;
@@ -276,7 +282,7 @@ int32_t wasmos_sys_native_event_register(wasmos_sys_native_event_loop_t* loop, u
                                          void* user) {
     uint32_t i = 0;
     if (!loop || !on_message) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     for (i = 0; i < WASMOS_SYS_NATIVE_HANDLER_MAX; ++i) {
         if (loop->handlers[i].in_use && loop->handlers[i].msg_type == msg_type) {
@@ -294,7 +300,7 @@ int32_t wasmos_sys_native_event_register(wasmos_sys_native_event_loop_t* loop, u
             return 0;
         }
     }
-    return -1;
+    return WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL;
 }
 
 int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
@@ -309,11 +315,11 @@ int32_t wasmos_sys_native_intent_send(wasmos_sys_native_event_loop_t* loop,
     int32_t send_rc = 0;
     if (!loop || !loop->api || !loop->api->ipc_send || !loop->api->sched_current_pid ||
         !on_resolve) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     slot = native_intent_alloc(loop);
     if (!slot) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
     }
     req.type = msg_type;
     req.source = source_endpoint;
@@ -349,14 +355,14 @@ int32_t wasmos_sys_native_intent_send_with_request_id(
     int32_t send_rc = 0;
     if (!loop || !loop->api || !loop->api->ipc_send || !loop->api->sched_current_pid ||
         !on_resolve || request_id == 0) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     if (native_intent_find(loop, request_id)) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID;
     }
     slot = native_intent_alloc(loop);
     if (!slot) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL;
     }
     req.type = msg_type;
     req.source = source_endpoint;
@@ -610,7 +616,7 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
     uint32_t i = 0;
     uint32_t handled = 0;
     if (!loop || !loop->api || !loop->api->ipc_recv || !loop->api->sched_current_pid) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     if (budget == 0u) {
         budget = 1u;
@@ -623,7 +629,7 @@ int32_t wasmos_sys_native_event_loop_poll(wasmos_sys_native_event_loop_t* loop, 
             break;
         }
         if (rc != 0) {
-            return -1;
+            return rc;
         }
         handled++;
         /* A liveness probe is answered by the loop itself, before the intents:
@@ -666,7 +672,7 @@ int32_t wasmos_sys_ipc_recv_matching_native(wasmos_driver_api_t* api, uint32_t r
     uint32_t ctx_id = 0;
     int32_t rc = 0;
     if (!api || !out_message || !api->ipc_recv || !api->sched_current_pid) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     ctx_id = api->sched_current_pid();
     for (;;) {
@@ -678,7 +684,7 @@ int32_t wasmos_sys_ipc_recv_matching_native(wasmos_driver_api_t* api, uint32_t r
             continue;
         }
         if (rc != 0) {
-            return -1;
+            return rc;
         }
         if (out_message->request_id == request_id) {
             return 0;
@@ -686,8 +692,9 @@ int32_t wasmos_sys_ipc_recv_matching_native(wasmos_driver_api_t* api, uint32_t r
     }
 }
 
-/* Retries only IPC_ERR_FULL (-3, kernel include/ipc.h): a momentarily full
- * destination queue. Any other status is returned to the caller unchanged. */
+/* Retries only WASMOS_FULL (IPC_ERR_FULL in the kernel's include/ipc.h): a
+ * momentarily full destination queue. Any other status is returned to the
+ * caller unchanged; WASMOS_ERR_LIBSYS_BAD_ARGS for an api without ipc_send. */
 int32_t wasmos_sys_ipc_send_retry_native(wasmos_driver_api_t* api, uint32_t destination_endpoint,
                                          uint32_t source_endpoint, uint32_t msg_type,
                                          uint32_t request_id, uint32_t arg0, uint32_t arg1,
@@ -696,7 +703,7 @@ int32_t wasmos_sys_ipc_send_retry_native(wasmos_driver_api_t* api, uint32_t dest
     uint32_t ctx_id = 0;
     uint32_t tries = 0;
     if (!api || !api->ipc_send || !api->sched_current_pid) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     if (retries == 0u) {
         retries = 1u;
@@ -715,11 +722,11 @@ int32_t wasmos_sys_ipc_send_retry_native(wasmos_driver_api_t* api, uint32_t dest
         if (rc == 0) {
             return 0;
         }
-        if (rc != -3) {
+        if (rc != WASMOS_FULL) {
             return rc;
         }
         if (++tries >= retries) {
-            return -3;
+            return WASMOS_FULL;
         }
         if (api->sched_yield) {
             api->sched_yield();
@@ -732,16 +739,17 @@ int32_t wasmos_sys_ipc_send_retry_native(wasmos_driver_api_t* api, uint32_t dest
  * as wasmos_ipc_call does in the libc, with an await registered first
  * (api->ipc_peer_await) so a server that dies before it first answers ends the
  * wait. Returns 0 on success, WASMOS_PEER_GONE when the destination has no
- * owner or the kernel reports its end (WASMOS_IPC_HANGUP naming it in arg0), or
- * -1 on error. */
+ * owner or the kernel reports its end (WASMOS_IPC_HANGUP naming it in arg0),
+ * the status of a send or receive that failed, or WASMOS_ERR_LIBSYS_BAD_ARGS
+ * for a NULL reply record or an api without ipc_send or ipc_recv. */
 int32_t wasmos_sys_ipc_call_native(wasmos_driver_api_t* api, uint32_t source_endpoint,
                                    uint32_t destination, uint32_t request_id, uint32_t msg_type,
                                    uint32_t arg0, uint32_t arg1, uint32_t arg2, uint32_t arg3,
                                    nd_ipc_message_t* out_message) {
     nd_ipc_message_t req;
     uint32_t ctx_id = 0;
-    if (!api || !out_message || !api->ipc_send || !api->sched_current_pid) {
-        return -1;
+    if (!api || !out_message || !api->ipc_send || !api->ipc_recv || !api->sched_current_pid) {
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     req.type = msg_type;
     req.source = source_endpoint;
@@ -756,11 +764,12 @@ int32_t wasmos_sys_ipc_call_native(wasmos_driver_api_t* api, uint32_t source_end
         api->ipc_peer_await(ctx_id, source_endpoint, destination) == WASMOS_NOENT) {
         return WASMOS_PEER_GONE;
     }
-    if (api->ipc_send(ctx_id, destination, &req) != 0 || !api->ipc_recv) {
-        return -1;
+    int32_t rc = api->ipc_send(ctx_id, destination, &req);
+    if (rc != 0) {
+        return rc;
     }
     for (;;) {
-        int rc = api->ipc_recv(ctx_id, source_endpoint, out_message);
+        rc = api->ipc_recv(ctx_id, source_endpoint, out_message);
         if (rc == 1) {
             if (api->sched_yield) {
                 api->sched_yield();
@@ -768,7 +777,7 @@ int32_t wasmos_sys_ipc_call_native(wasmos_driver_api_t* api, uint32_t source_end
             continue;
         }
         if (rc != 0) {
-            return -1;
+            return rc;
         }
         if (out_message->type == WASMOS_IPC_HANGUP && out_message->arg0 == destination) {
             return WASMOS_PEER_GONE;
@@ -861,8 +870,9 @@ int32_t wasmos_sys_svc_lookup_native(wasmos_driver_api_t* api, uint32_t proc_end
     nd_ipc_message_t msg;
     uint32_t args[4];
     uint32_t ctx_id = 0;
+    int32_t rc = 0;
     if (!api || !api->ipc_send || !api->sched_current_pid) {
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     }
     wasmos_sys_ipc_pack_name16_native(name, name_len, args);
     msg.type = SVC_IPC_LOOKUP_REQ;
@@ -874,14 +884,19 @@ int32_t wasmos_sys_svc_lookup_native(wasmos_driver_api_t* api, uint32_t proc_end
     msg.arg2 = args[2];
     msg.arg3 = args[3];
     ctx_id = api->sched_current_pid();
-    if (api->ipc_send(ctx_id, proc_endpoint, &msg) != 0) {
-        return -1;
+    rc = api->ipc_send(ctx_id, proc_endpoint, &msg);
+    if (rc != 0) {
+        return rc;
     }
-    if (wasmos_sys_ipc_recv_matching_native(api, source_endpoint, request_id, &msg) != 0) {
-        return -1;
+    rc = wasmos_sys_ipc_recv_matching_native(api, source_endpoint, request_id, &msg);
+    if (rc != 0) {
+        return rc;
     }
-    if (msg.type != SVC_IPC_LOOKUP_RESP || msg.arg0 == 0xFFFFFFFFu) {
-        return -1;
+    if (msg.type != SVC_IPC_LOOKUP_RESP) {
+        return WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY;
+    }
+    if (msg.arg0 == 0xFFFFFFFFu) {
+        return WASMOS_ERR_LIBSYS_NOT_REGISTERED;
     }
     return (int32_t)msg.arg0;
 }
@@ -904,7 +919,7 @@ int32_t wasmos_sys_svc_lookup_retry_native(wasmos_driver_api_t* api, uint32_t pr
             api->sched_yield();
         }
     }
-    return -1;
+    return WASMOS_ERR_LIBSYS_NOT_REGISTERED;
 }
 
 /* Register service_endpoint under a name and (optionally) a virtual class +

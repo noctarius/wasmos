@@ -2,10 +2,11 @@
 #include "wasmos/gfx_events.h"
 #include "wasmos/libsys.h"
 
-/* TODO(#658): a non-negative status, and the -1 an intent that cannot be posted
- * reports, reject a generic IPC future with a bare -1 that names no condition. */
+/* The status a future rejects with: a negative status is a code and passes
+ * through; a non-negative one names no failure and becomes
+ * WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS. */
 static int32_t ipc_future_status(int32_t status) {
-    return status < 0 ? status : -1;
+    return status < 0 ? status : WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS;
 }
 
 /* libsys exposes the event loop as header inlines for C.  Language bindings

@@ -250,6 +250,28 @@ static int test_refused_subscribe_carries_the_pm_code(void) {
     return 0;
 }
 
+/* Regression: #658: every argument refusal is WASMOS_ERR_LIBSYS_BAD_ARGS, and
+ * a refused start holds nothing. */
+static int test_argument_refusals_are_named(void) {
+    fresh();
+    obs_t o = {0};
+    wasmos_sys_native_svc_watch_t w = {0};
+    if (wasmos_sys_native_svc_watch_set_init(NULL, &g_loop, PROC_EP) != WASMOS_ERR_LIBSYS_BAD_ARGS)
+        return __LINE__;
+    if (wasmos_sys_native_svc_watch_start(&g_set, &w, "", 0, on_bind, on_fail, &o) !=
+        WASMOS_ERR_LIBSYS_BAD_ARGS)
+        return __LINE__;
+    if (wasmos_sys_native_svc_watch_start(
+            &g_set, &w, "seventeen-chars-x", 0, on_bind, on_fail, &o) != WASMOS_ERR_LIBSYS_BAD_ARGS)
+        return __LINE__;
+    if (wasmos_sys_native_svc_watch_start(&g_set, &w, "kbd", -1, on_bind, on_fail, &o) !=
+        WASMOS_ERR_LIBSYS_BAD_ARGS)
+        return __LINE__;
+    if (w.active || g_buf_live || g_sent_count != 0)
+        return __LINE__;
+    return 0;
+}
+
 static int test_stop_with_subscribe_in_flight(void) {
     fresh();
     obs_t o = {0};
@@ -310,6 +332,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_order_descriptor_and_lookup_bind),
         WASMOS_TEST_CASE(test_event_bind_dedupe_and_rebind),
         WASMOS_TEST_CASE(test_refused_subscribe_carries_the_pm_code),
+        WASMOS_TEST_CASE(test_argument_refusals_are_named),
         WASMOS_TEST_CASE(test_stop_with_subscribe_in_flight),
         WASMOS_TEST_CASE(test_await_resolves),
         WASMOS_TEST_CASE(test_await_timeout_is_wrap_safe),

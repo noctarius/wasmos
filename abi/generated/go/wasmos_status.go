@@ -67,6 +67,7 @@ const (
 	WASMOS_ERR_DOMAIN_PROCESS uint16 = 38
 	WASMOS_ERR_DOMAIN_SYSFS uint16 = 39
 	WASMOS_ERR_DOMAIN_DL uint16 = 40
+	WASMOS_ERR_DOMAIN_LIBSYS uint16 = 41
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -511,6 +512,16 @@ const (
 	WASMOS_ERR_DL_NOT_LIBRARY int32 = -0x00280007 // a NEEDED name or a dl_load buffer holds a package that is not a library package
 	WASMOS_ERR_DL_RUNTIME int32 = -0x00280008 // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
 	WASMOS_ERR_DL_INSTANTIATE int32 = -0x00280009 // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
+	WASMOS_ERR_LIBSYS_BAD_ARGS int32 = -0x00290001 // a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path
+	WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL int32 = -0x00290002 // every intent slot of the event loop holds a pending request
+	WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID int32 = -0x00290003 // the caller-chosen request id is already pending on the event loop
+	WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL int32 = -0x00290004 // every typed-handler slot of the event loop holds another message type
+	WASMOS_ERR_LIBSYS_RECEIVE_FAILED int32 = -0x00290005 // the blocking receive on the reply endpoint failed: ipc_select_one reports no cause
+	WASMOS_ERR_LIBSYS_NO_REPLY int32 = -0x00290006 // the awaited reply did not arrive within the caller's retry budget
+	WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY int32 = -0x00290007 // the peer answered with a message type the helper does not accept, carrying no error code of its own
+	WASMOS_ERR_LIBSYS_NOT_REGISTERED int32 = -0x00290008 // a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked
+	WASMOS_ERR_LIBSYS_PATH_TOO_LONG int32 = -0x00290009 // the path does not fit the transfer buffer
+	WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS int32 = -0x0029000A // a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -637,6 +648,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "sysfs"
 	case WASMOS_ERR_DOMAIN_DL:
 		return "dl"
+	case WASMOS_ERR_DOMAIN_LIBSYS:
+		return "libsys"
 	default:
 		return "unknown"
 	}
@@ -1522,6 +1535,26 @@ func WasmosStrerror(c int32) string {
 		return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table"
 	case WASMOS_ERR_DL_INSTANTIATE:
 		return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module"
+	case WASMOS_ERR_LIBSYS_BAD_ARGS:
+		return "a NULL record, loop or callback, a non-positive request or buffer id, a negative length or offset, or an empty path"
+	case WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL:
+		return "every intent slot of the event loop holds a pending request"
+	case WASMOS_ERR_LIBSYS_DUPLICATE_REQUEST_ID:
+		return "the caller-chosen request id is already pending on the event loop"
+	case WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL:
+		return "every typed-handler slot of the event loop holds another message type"
+	case WASMOS_ERR_LIBSYS_RECEIVE_FAILED:
+		return "the blocking receive on the reply endpoint failed: ipc_select_one reports no cause"
+	case WASMOS_ERR_LIBSYS_NO_REPLY:
+		return "the awaited reply did not arrive within the caller's retry budget"
+	case WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY:
+		return "the peer answered with a message type the helper does not accept, carrying no error code of its own"
+	case WASMOS_ERR_LIBSYS_NOT_REGISTERED:
+		return "a service-name lookup resolved no endpoint within its attempts: the name is unknown, or the lookup could not be asked"
+	case WASMOS_ERR_LIBSYS_PATH_TOO_LONG:
+		return "the path does not fit the transfer buffer"
+	case WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS:
+		return "a reply-status callback or a cancel gave an IPC future a non-negative status, which names no failure"
 	default:
 		return "unknown error"
 	}

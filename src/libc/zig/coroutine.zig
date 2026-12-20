@@ -336,16 +336,17 @@ pub const EventLoop = extern struct {
         return wasmos_sys_wasm_event_loop_drain(self, budget);
     }
     /// Registers (or replaces) the handler for messages of `msg_type` that no
-    /// in-flight request claims. Returns 0, or -1 for a null handler or a full
-    /// handler table.
+    /// in-flight request claims. Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS for a null
+    /// handler, or WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL.
     pub fn register(self: *EventLoop, msg_type: i32, on_message: MessageFn, user: ?*anyopaque) i32 {
         return wasmos_sys_wasm_event_register(self, msg_type, on_message, user);
     }
     /// Sends a request from `source` to `destination` and registers
     /// `on_resolve` for the reply carrying its request id from `destination`;
     /// the id goes to `request_id` when not null. Never waits: the reply
-    /// arrives through `poll`/`drain`. Returns 0, or -1 for a null callback, a full intent
-    /// table or a failed send, after which no callback runs.
+    /// arrives through `poll`/`drain`. Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS for a
+    /// null callback, WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL, or the status of a send
+    /// that failed; after a failure no callback runs.
     pub fn intentSend(self: *EventLoop, destination: i32, source: i32, msg_type: i32, args: [4]i32, on_resolve: MessageFn, user: ?*anyopaque, request_id: ?*i32) i32 {
         return wasmos_sys_wasm_intent_send(self, destination, source, msg_type, args[0], args[1], args[2], args[3], on_resolve, user, request_id);
     }
@@ -466,8 +467,8 @@ pub const GfxEvents = extern struct {
 
     /// Pulls the events queued for `endpoint` (one of `loop`'s) and registers
     /// the loop's GFX_IPC_EVENTS_PENDING handler. `on_event` must not tear
-    /// the pump down. Returns 0, or -1 for a missing argument or a full
-    /// handler table.
+    /// the pump down. Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS for a missing
+    /// argument, or WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL.
     pub fn init(self: *GfxEvents, loop: *EventLoop, endpoint: i32, on_event: GfxEventFn, user: ?*anyopaque) i32 {
         return wasmos_sys_wasm_gfx_events_init(self, loop, endpoint, on_event, user);
     }

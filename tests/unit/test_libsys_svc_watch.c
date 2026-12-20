@@ -486,15 +486,21 @@ static int test_start_failures(void) {
               WASMOS_ERR_PROC_PM_SVC_WATCH_NO_BUFFER,
           "failed stage");
     g_acquire_fail = 0;
-    CHECK(wasmos_sys_svc_watch_start(&g_set, &w, "", 0, on_bind, on_fail, &g_obs) == -1,
+    /* Regression: #658: every argument refusal is WASMOS_ERR_LIBSYS_BAD_ARGS. */
+    CHECK(wasmos_sys_svc_watch_start(&g_set, &w, "", 0, on_bind, on_fail, &g_obs) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "empty name");
-    CHECK(wasmos_sys_svc_watch_start(
-              &g_set, &w, "seventeen-chars-x", 0, on_bind, on_fail, &g_obs) == -1,
-          "name longer than the packed lookup carries");
+    CHECK(
+        wasmos_sys_svc_watch_start(&g_set, &w, "seventeen-chars-x", 0, on_bind, on_fail, &g_obs) ==
+            WASMOS_ERR_LIBSYS_BAD_ARGS,
+        "name longer than the packed lookup carries");
+    CHECK(wasmos_sys_svc_watch_set_init(0, g_set.loop, 1) == WASMOS_ERR_LIBSYS_BAD_ARGS,
+          "a set_init with no set");
     CHECK(wasmos_sys_svc_watch_start(&g_set, &w, "sixteen-chars-xx", 0, on_bind, on_fail, &g_obs) ==
               0,
           "a 16-character name is accepted");
-    CHECK(wasmos_sys_svc_watch_start(&g_set, &w, "kbd", 0, on_bind, on_fail, &g_obs) == -1,
+    CHECK(wasmos_sys_svc_watch_start(&g_set, &w, "kbd", 0, on_bind, on_fail, &g_obs) ==
+              WASMOS_ERR_LIBSYS_BAD_ARGS,
           "an active record is refused");
 
     fresh();

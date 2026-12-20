@@ -103,13 +103,14 @@ static inline void wasmos_gfx_events_on_pending(void* user, const wasmos_ipc_mes
 /* Set up `ev` to pull the events queued for `endpoint` (the receiver or an
  * endpoint of `loop`) and hand each to on_event(user, record). Registers the
  * loop's GFX_IPC_EVENTS_PENDING handler. on_event must not destroy `ev`; tear
- * it down from the loop's next pass. Returns 0, or -1 for a missing argument
- * or a full handler table. */
+ * it down from the loop's next pass. Returns 0, WASMOS_ERR_LIBSYS_BAD_ARGS for
+ * a missing argument or a negative endpoint, or
+ * WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL. */
 static inline int32_t wasmos_gfx_events_init(wasmos_gfx_events_t* ev, wasmos_sys_event_loop_t* loop,
                                              int32_t endpoint, wasmos_gfx_event_cb_t on_event,
                                              void* user) {
     if (!ev || !loop || !on_event || endpoint < 0)
-        return -1;
+        return WASMOS_ERR_LIBSYS_BAD_ARGS;
     ev->loop = loop;
     ev->endpoint = endpoint;
     ev->gfx_endpoint = -1;

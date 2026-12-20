@@ -1,0 +1,6 @@
+version = 1
+
+[package]
+name = "libdlprobe"
+kind = "library"
+native = false

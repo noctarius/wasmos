@@ -12,6 +12,8 @@
 #   wasmos-clang hello.c -o hello           # -> hello.wap (packed, runnable)
 #   wasmos-clang --emit-wasm hello.c -o h.wasm
 #   wasmos-clang --wasmos-manifest=m.toml app.c -o app
+#   wasmos-clang -fPIC -shared --wasmos-manifest=m.toml lib.c -o libfoo.wlp
+#                                           # -> a library package (.wlp)
 #
 # Link-time memory configuration comes from the manifest's [link] section, so one
 # file describes the application (see share/wasmos/default-manifest.toml). The
@@ -57,6 +59,8 @@ manifest_get() {
 emit_wasm=0
 lang_cxx=0
 compile_only=0
+shared=0
+pic=0
 output=
 # Pass-through arguments, accumulated as one word-split string. A path containing
 # a space therefore does not survive; the in-tree build has none and neither does
@@ -68,6 +72,8 @@ args=
 for arg in "$@"; do
     case $arg in
     -c) compile_only=1; args="$args -c" ;;
+    -shared) shared=1 ;;
+    -fPIC | -fpic) pic=1 ;;
     --emit-wasm) emit_wasm=1 ;;
     --wasmos-manifest=*) manifest=${arg#--wasmos-manifest=} ;;
     --wasmos-cxx) lang_cxx=1 ;;
@@ -139,6 +145,14 @@ fi
 common="--target=$WASMOS_SDK_TARGET_LLVM --sysroot=$sysroot -D__wasmos__=1
     -Oz -matomics -mno-nontrapping-fptoint -nostdlib -fno-builtin -include $sysroot/include/wasmos_cast.h $langflags"
 
+# Position-independent code, for a library or a main module that loads one
+# (docs/architecture/41-dynamic-libraries.md). Default visibility, because the
+# wasm32 target makes symbols hidden by default and a hidden symbol is neither
+# exported to the other modules of a link set nor interposable.
+if [ "$pic" = 1 ] || [ "$shared" = 1 ]; then
+    common="$common -fPIC -fvisibility=default"
+fi
+
 # Compile-only: no crt, no libraries, no packaging. This is the shape a build
 # system drives, compiling each source before linking the objects.
 if [ "$compile_only" = 1 ]; then
@@ -163,11 +177,27 @@ initmem=$(manifest_get link initial_memory "$manifest")
 [ -n "$initmem" ] || initmem=65536
 maxmem=$(manifest_get link max_memory "$manifest")
 [ -n "$maxmem" ] || maxmem=65536
+# A main module that loads libraries without being position-independent (a
+# fixed-layout main module, docs/architecture/41-dynamic-libraries.md): its
+# data starts `library_region` bytes above wasm-ld's default global base of
+# 1024, and the loader places the libraries' data and shadow stacks in
+# [1024, __global_base), which the module exports. The functions the libraries
+# define stay imports of the module, bound when the link set is loaded; its own
+# default-visibility symbols are exported for the libraries to call back.
+region=$(manifest_get link library_region "$manifest")
+fixed_main=
+if [ -n "$region" ] && [ "$region" != 0 ]; then
+    fixed_main="-Wl,--global-base=$((1024 + region)) -Wl,--export=__global_base
+        -Wl,--unresolved-symbols=import-dynamic -Wl,--export-dynamic"
+fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
     output=a.out
 fi
 case $output in
+*.wlp)
+    wasm=${output%.wlp}.wasm
+    ;;
 *.wasm)
     # An explicit .wasm output means the developer wants the module itself.
     emit_wasm=1
@@ -181,6 +211,40 @@ case $output in
     [ "$emit_wasm" = 1 ] || output=$output.wap
     ;;
 esac
+
+# A library (-shared): a dylink.0 side module. It imports the link set's memory
+# and table and leaves every undefined symbol an import the loader binds, so it
+# links no crt, no libc and no libsys (one allocator and one libc per link set,
+# provided by the main module), and has no memory size of its own. Its exports
+# are what the other modules link against, so they are not stripped; the loader
+# runs its constructors through __wasm_call_ctors, which wasm-ld exports only
+# when asked once --no-entry replaces clang's default entry (_initialize). With
+# --emit-wasm and an output that is not *.wasm, the module is written under that
+# exact name: a module linking against it records that file name as the
+# library's soname (wasm-ld's NEEDED), so the link stub of libfoo.wlp is a file
+# named libfoo.wlp.
+if [ "$shared" = 1 ]; then
+    if [ "$emit_wasm" = 1 ] && [ -n "$output" ] && [ "$output" != PENDING ]; then
+        wasm=$output
+    fi
+    # shellcheck disable=SC2086
+    "$cc" $common \
+        -fuse-ld=lld \
+        -shared \
+        -Wl,--no-entry \
+        -Wl,--export-if-defined=__wasm_call_ctors \
+        -Wl,--experimental-pic \
+        -Wl,--unresolved-symbols=import-dynamic \
+        -Wl,--strip-debug \
+        $args \
+        -o "$wasm" 2> "$wasm.ld-stderr" || { cat "$wasm.ld-stderr" >&2; rm -f "$wasm.ld-stderr"; exit 1; }
+    # wasm-ld notes that dynamic imports are "not yet stable"; anything else it
+    # says is passed on.
+    grep -v 'dynamic imports are not yet stable' "$wasm.ld-stderr" >&2 || true
+    rm -f "$wasm.ld-stderr"
+    [ "$emit_wasm" = 1 ] && exit 0
+    exec "$bindir/wasmos-pack" --manifest "$manifest" --in "$wasm" --out "$output"
+fi
 
 # crt1.o supplies the wasmos_main export and calls main(). It is linked only for a
 # package whose entry IS wasmos_main: a driver or service exports `initialize` and
@@ -199,10 +263,21 @@ fi
     -Wl,--initial-memory="$initmem" \
     -Wl,--max-memory="$maxmem" \
     -Wl,--export="$entry" \
+    $fixed_main \
     $crt \
     $args \
     -L"$libdir" -lc -lsys \
-    -o "$wasm"
+    -o "$wasm" 2> "$wasm.ld-stderr" || { cat "$wasm.ld-stderr" >&2; rm -f "$wasm.ld-stderr"; exit 1; }
+# A fixed-layout main module's dynamic imports draw wasm-ld's "not yet stable"
+# note; anything else it says is passed on.
+grep -v 'dynamic imports are not yet stable' "$wasm.ld-stderr" >&2 || true
+rm -f "$wasm.ld-stderr"
+
+# A fixed-layout main module names its libraries in the manifest; they go into
+# its dylink.0 NEEDED list (make_wasmos_app_needed.h).
+if [ -n "$fixed_main" ]; then
+    "$bindir/wasmos-pack" --set-needed "$manifest" "$wasm" "$wasm"
+fi
 
 [ "$emit_wasm" = 1 ] && exit 0
 

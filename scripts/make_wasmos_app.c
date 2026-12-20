@@ -17,6 +17,7 @@
  * little-endian (the format is not byte-order portable). */
 #include "wasmos_wap_format.h"
 #include "make_wasmos_app_manifest.h"
+#include "make_wasmos_app_needed.h"
 
 /* ELF e_machine values that tag the WARP AOT binaries. */
 #define EM_X86_64 62u
@@ -949,6 +950,11 @@ static int emit_pubkey_pem(const char* seed_path, const char* out_path) {
  *   --check-deps <manifest>...
  *       Writes nothing; fails on a cycle of [deps] needs edges (check_deps).
  *
+ *   --set-needed <manifest> <in.wasm> <out.wasm>
+ *       Writes the manifest's [libraries] needed list into the module's
+ *       dylink.0 NEEDED subsection (wap_set_needed), for a fixed-layout main
+ *       module; <in.wasm> and <out.wasm> may be the same file.
+ *
  *   --svg2tvg <in.svg> <out.tvg>
  *       Converts an SVG icon to TinyVG (wap_svg_to_tvg), for icons a build
  *       compiles in.
@@ -1003,6 +1009,9 @@ int main(int argc, char** argv) {
         ok &= f && fclose(f) == 0;
         free(cbor);
         return ok ? 0 : 1;
+    }
+    if (argc == 5 && strcmp(argv[1], "--set-needed") == 0) {
+        return wap_set_needed(argv[2], argv[3], argv[4]) == 0 ? 0 : 1;
     }
     if (argc >= 2 && strcmp(argv[1], "--check-deps") == 0) {
         return check_deps(argc - 2, argv + 2);

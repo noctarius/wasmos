@@ -1,0 +1,3 @@
+config WASMOS_PROBE_DYLINK_PROBE
+    bool "dylink_probe (a library and a fixed-layout main module that loads it)"
+    default y

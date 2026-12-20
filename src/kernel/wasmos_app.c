@@ -6,6 +6,7 @@
 #include "capability.h"
 #include "dylink.h"
 #include "klog.h"
+#include "kmem.h"
 #include "native_driver.h"
 #include "serial.h"
 #include "sync/spinlock.h"
@@ -1269,6 +1270,14 @@ int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
                     refused);
         return WASMOS_ERR_DL_RUNTIME;
     }
+#else
+    /* A link set's main module: its imports are judged over the whole link
+     * set, by wasmos_app_check_link_set once its libraries are read. */
+    dylink_module_t payload;
+    if (dylink_module_parse(desc->wasm_bytes, desc->wasm_size, &payload) == 0 &&
+        payload.has_dylink) {
+        return 0;
+    }
 #endif
     wasm_import_ref_t unknown;
     if (wasm_imports_find_unknown(
@@ -1288,6 +1297,103 @@ int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
                 field,
                 name);
     return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
+}
+
+/* Logs a link-set refusal: the member by name (the main package's name for
+ * member 0, else its soname), why, and the import concerned when there is one. */
+static void wasmos_app_log_link_refusal(const wasmos_app_desc_t* desc,
+                                        const wasmos_app_library_t* libs, uint32_t member,
+                                        const dylink_import_t* imp, int32_t code) {
+    char who[64];
+    if (member == 0u) {
+        wasmos_app_log_name(who, sizeof(who), desc->name, desc->name_len);
+    } else {
+        wasmos_app_log_name(
+            who, sizeof(who), libs[member - 1u].soname, libs[member - 1u].soname_len);
+    }
+    klog_printf("[wasmos-app] refused, link set member %s: %s",
+                who,
+                wasmos_strerror((wasmos_error_code_t)code));
+    if (imp) {
+        char module[32];
+        char field[48];
+        wasmos_app_log_name(module, sizeof(module), imp->module.bytes, imp->module.len);
+        wasmos_app_log_name(field, sizeof(field), imp->name.bytes, imp->name.len);
+        klog_printf(" (%s.%s)", module, field);
+    }
+    klog_write("\n");
+}
+
+int32_t wasmos_app_check_link_set(const wasmos_app_desc_t* desc, const wasmos_app_library_t* libs,
+                                  uint32_t lib_count) {
+    wasmos_app_subsystem_info_t subsystem;
+    if (!desc || (lib_count != 0u && !libs) || lib_count > 0xFFFFu) {
+        return WASMOS_ERR_DL_BAD_FORMAT;
+    }
+    if (wasmos_app_resolve_subsystem(desc, &subsystem) != 0 || !subsystem.ops ||
+        !subsystem.ops->import_known) {
+        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
+    }
+    uint32_t count = lib_count + 1u;
+    dylink_module_t* modules = (dylink_module_t*)kmem_alloc(sizeof(dylink_module_t) * count);
+    dylink_member_t* members = (dylink_member_t*)kmem_alloc(sizeof(dylink_member_t) * count);
+    uint32_t* order = (uint32_t*)kmem_alloc(sizeof(uint32_t) * count);
+    int32_t rc = 0;
+    if (!modules || !members || !order) {
+        rc = WASMOS_ERR_DL_LAYOUT;
+        goto out;
+    }
+    memset(members, 0, sizeof(dylink_member_t) * count);
+    for (uint32_t i = 0; i < count && rc == 0; ++i) {
+        const uint8_t* wasm = desc->wasm_bytes;
+        uint32_t size = desc->wasm_size;
+        if (i > 0u) {
+            wasmos_app_desc_t lib;
+            if (wasmos_app_parse(libs[i - 1u].blob, libs[i - 1u].blob_size, &lib) != 0) {
+                rc = WASMOS_ERR_DL_BAD_FORMAT;
+            } else if ((lib.flags & WASMOS_APP_FLAG_LIBRARY) == 0u) {
+                rc = WASMOS_ERR_DL_NOT_LIBRARY;
+            }
+            wasm = lib.wasm_bytes;
+            size = lib.wasm_size;
+            members[i].soname.bytes = libs[i - 1u].soname;
+            members[i].soname.len = libs[i - 1u].soname_len;
+        }
+        if (rc == 0) {
+            rc = dylink_module_parse(wasm, size, &modules[i]);
+        }
+        members[i].module = &modules[i];
+        if (rc != 0) {
+            wasmos_app_log_link_refusal(desc, libs, i, 0, rc);
+        }
+    }
+    if (rc == 0) {
+        rc = dylink_check_roles(members, count);
+        if (rc == 0) {
+            rc = dylink_plan_init_order(members, count, order);
+        }
+        if (rc != 0) {
+            wasmos_app_log_link_refusal(desc, libs, 0, 0, rc);
+        }
+    }
+    for (uint32_t i = 0; i < count && rc == 0; ++i) {
+        dylink_iter_t it;
+        dylink_import_t imp;
+        memset(&it, 0, sizeof(it));
+        while (rc == 0 && dylink_import_next(&modules[i], &it, &imp)) {
+            dylink_binding_t binding;
+            rc = dylink_resolve(
+                members, count, i, &imp, 0u, 0u, subsystem.ops->import_known, &binding);
+            if (rc != 0) {
+                wasmos_app_log_link_refusal(desc, libs, i, &imp, rc);
+            }
+        }
+    }
+out:
+    kmem_free(order);
+    kmem_free(members);
+    kmem_free(modules);
+    return rc;
 }
 
 int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
@@ -1320,8 +1426,9 @@ int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
  * context are NOT withdrawn. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
                      uint32_t owner_context_id, uint32_t requester_cap_mask, uint32_t trust,
-                     const uint32_t* init_argv, uint32_t init_argc) {
-    if (!instance || !desc || owner_context_id == 0) {
+                     const uint32_t* init_argv, uint32_t init_argc,
+                     const wasmos_app_library_t* libs, uint32_t lib_count) {
+    if (!instance || !desc || owner_context_id == 0 || (lib_count != 0u && !libs)) {
         return -1;
     }
     if (str_copy_bytes(instance->name, sizeof(instance->name), desc->name, desc->name_len) != 0 ||
@@ -1401,8 +1508,44 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     params.entry_export = instance->entry;
     params.entry_argc = instance->entry_argc;
     params.entry_argv = instance->entry_argv;
+    params.libraries = 0;
+    params.library_count = 0;
 
-    if (instance->ops->start(&instance->runtime, &params, owner_context_id, desc->flags) != 0) {
+    wasmos_app_start_library_t* start_libs = 0;
+    if (lib_count != 0u) {
+        start_libs =
+            (wasmos_app_start_library_t*)kmem_alloc(sizeof(wasmos_app_start_library_t) * lib_count);
+        if (!start_libs) {
+            klog_write("[wasmos-app] start failed: no memory for the link set\n");
+            instance->ops = 0;
+            return -1;
+        }
+        for (uint32_t i = 0; i < lib_count; ++i) {
+            wasmos_app_desc_t lib;
+            if (wasmos_app_parse(libs[i].blob, libs[i].blob_size, &lib) != 0 ||
+                (lib.flags & WASMOS_APP_FLAG_LIBRARY) == 0u) {
+                klog_write("[wasmos-app] start failed: a library package does not parse\n");
+                kmem_free(start_libs);
+                instance->ops = 0;
+                return -1;
+            }
+            start_libs[i].soname = libs[i].soname;
+            start_libs[i].soname_len = libs[i].soname_len;
+            start_libs[i].module_bytes = lib.wasm_bytes;
+            start_libs[i].module_size = lib.wasm_size;
+            start_libs[i].compiled_status = wasmos_app_aot_select(&lib,
+                                                                  libs[i].trust,
+                                                                  ARCH_ELF_MACHINE,
+                                                                  &start_libs[i].compiled_bytes,
+                                                                  &start_libs[i].compiled_size);
+        }
+        params.libraries = start_libs;
+        params.library_count = lib_count;
+    }
+
+    int start_rc = instance->ops->start(&instance->runtime, &params, owner_context_id, desc->flags);
+    kmem_free(start_libs);
+    if (start_rc != 0) {
         klog_write("[wasmos-app] start failed\n");
         instance->ops = 0;
         return -1;

@@ -42,6 +42,29 @@
  * profile is copied into. */
 #define PM_DMA_WINDOW_LIMIT 16u
 
+/* One library package of a link set (docs/architecture/41-dynamic-libraries.md,
+ * "Loading at Spawn"): the package bytes in physical pages the record owns, read
+ * by a path job and then owned by the child's slot for the life of its runtime.
+ * `index` is the library's place in load order, 0 for the first library after
+ * the main module: list_t iterates in no stated order, so the order lives
+ * here. `trust` is wasmos_app_admit's decision for these bytes. */
+typedef struct {
+    uint32_t index;
+    char soname[64];
+    uint32_t soname_len;
+    /* The directory of the package that needs this library, searched last
+     * (doc 41, "Naming and Search"); dir_known is 0 when that package was
+     * named by a path without a directory. */
+    char dir[192];
+    uint32_t dir_len;
+    uint8_t dir_known;
+    uint8_t* data;
+    uint64_t data_phys;
+    uint32_t data_pages;
+    uint32_t size;
+    uint32_t trust; /* WASMOS_APP_TRUST_* */
+} pm_link_lib_t;
+
 /* One WASMOS-APP the PM has launched and still tracks. Slots live in the
  * g_pm.apps list and are recycled: in_use == 0 marks a free one, and
  * pm_slot_reset both frees any owned blob and clears the slot. The state is
@@ -60,6 +83,9 @@ typedef struct {
      * pm_slot_release_owned_blob via pfa_free_pages. */
     uint8_t* owned_blob_storage;
     uint64_t owned_blob_storage_phys;
+    /* The libraries of the image's link set (pm_link_lib_t), empty for a
+     * module that needs none; released with the slot. */
+    list_t libs;
     uint32_t owned_blob_storage_pages;
     uint8_t started; /* the child's first entry call has run */
     /* capability_mask_of the process that requested this spawn, taken when it
@@ -214,6 +240,22 @@ typedef struct {
     uint32_t data_pages;
     uint32_t size; /* the file's size, from STAT */
     uint32_t got;  /* bytes of it in `data` */
+    /* A spawn whose module names NEEDED libraries reads them before the child
+     * exists (docs/architecture/41-dynamic-libraries.md, "Loading at Spawn"):
+     * the main package moves to main_*, each library is read through the same
+     * fields as the main package, from the search directories in turn, and
+     * lands in `libs` (pm_link_lib_t, load order). A job that collects nothing
+     * leaves `libs` zeroed, which list.h treats as an empty list. */
+    uint8_t collecting;  /* the read in progress is a library's */
+    uint8_t search_step; /* the search directory being tried, 0..2 */
+    uint32_t lib_next;   /* the index in `libs` of the library being read */
+    list_t libs;
+    char main_path[256];
+    uint32_t main_path_len;
+    uint8_t* main_data;
+    uint64_t main_data_phys;
+    uint32_t main_data_pages;
+    uint32_t main_size;
 } pm_path_job_t;
 
 /* Parses a wasmos_spawn_caps_v2_t and its tail arrays (wasmos_driver_abi.h)

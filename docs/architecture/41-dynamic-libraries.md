@@ -112,7 +112,10 @@ The loader searches, in order:
 
 There is no search-path environment variable. A NEEDED name containing `/` is
 refused. The system directory comes first, so an installed library cannot
-replace a system library of the same soname.
+replace a system library of the same soname. Only a library's absence from a
+directory moves the search on; an entry that is there but cannot be read as a
+package fails the spawn. A boot module loads no library: its NEEDED names are
+searched for nowhere, and a dynamically linked boot module is refused.
 
 `pkg install` installs a `.wlp` the way it installs an application, with the
 same trust check and the same `apps.install` entitlement, into `/user/lib`

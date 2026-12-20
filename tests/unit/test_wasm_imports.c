@@ -300,6 +300,54 @@ static int test_admission_passes_known_hostcalls(void) {
     return wasmos_app_check_imports(&desc) == 0 ? 0 : __LINE__;
 }
 
+/* wasm3 loads no link set (docs/architecture/41-dynamic-libraries.md,
+ * "Runtimes"): a module carrying dylink.0 is refused with the code that says
+ * so, not admitted to fail at its first library import. The host build is the
+ * wasm3 build (WASMOS_WASM_RUNTIME is not 1). */
+static int test_admission_refuses_a_dylink_module_under_wasm3(void) {
+    static const uint8_t dylink[] = {
+        0x00,
+        0x0F,
+        0x08,
+        'd',
+        'y',
+        'l',
+        'i',
+        'n',
+        'k',
+        '.',
+        '0', /* custom "dylink.0" */
+        0x01,
+        0x04,
+        0x00,
+        0x00,
+        0x00,
+        0x00, /* MEM_INFO, all 0 */
+    };
+    mod_begin();
+    put(dylink, sizeof(dylink));
+    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
+}
+
+/* A module that imports its memory expects a link set to provide it. */
+static int test_admission_refuses_an_imported_memory_under_wasm3(void) {
+    mod_begin();
+    sec_begin();
+    sec_memory("env", "memory");
+    mod_import_section();
+    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
+}
+
 /* A native image (only a driver or a service may be one) has no wasm imports
  * to judge, whatever its payload bytes. */
 static int test_admission_does_not_judge_a_native_image(void) {
@@ -328,6 +376,8 @@ int main(void) {
         WASMOS_TEST_CASE(test_admission_refuses_an_unknown_hostcall_with_its_code),
         WASMOS_TEST_CASE(test_admission_passes_known_hostcalls),
         WASMOS_TEST_CASE(test_admission_does_not_judge_a_native_image),
+        WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_under_wasm3),
+        WASMOS_TEST_CASE(test_admission_refuses_an_imported_memory_under_wasm3),
     };
     /* The kernel registers the built-in subsystems at boot; admission resolves
      * a package's subsystem through that registry. */

@@ -4,6 +4,7 @@
  * driver instance, grants capabilities, and prepares entry args. */
 #include "arch/arch_cpu.h"
 #include "capability.h"
+#include "dylink.h"
 #include "klog.h"
 #include "native_driver.h"
 #include "serial.h"
@@ -1253,6 +1254,22 @@ int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
         !subsystem.ops->import_known || !subsystem.uses_wasm_payload) {
         return 0;
     }
+#if WASMOS_WASM_RUNTIME != 1
+    /* wasm3 runs one module per process and loads no link set
+     * (docs/architecture/41-dynamic-libraries.md, "Runtimes"): a module that
+     * carries dylink.0, or imports the memory or table a link set would share,
+     * is refused by name rather than failing at its first unresolved import. */
+    dylink_module_t payload;
+    if (dylink_module_parse(desc->wasm_bytes, desc->wasm_size, &payload) == 0 &&
+        (payload.has_dylink || payload.imports_memory || payload.imports_table)) {
+        char refused[64];
+        wasmos_app_log_name(refused, sizeof(refused), desc->name, desc->name_len);
+        klog_printf("[wasmos-app] refused, a dynamically linked module needs the WARP "
+                    "runtime: %s\n",
+                    refused);
+        return WASMOS_ERR_DL_RUNTIME;
+    }
+#endif
     wasm_import_ref_t unknown;
     if (wasm_imports_find_unknown(
             desc->wasm_bytes, desc->wasm_size, subsystem.ops->import_known, &unknown) !=

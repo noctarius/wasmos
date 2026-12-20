@@ -695,8 +695,9 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     if (!pm_spawn_caps_grantable(&desc, slot->trust, requester_cap_mask)) {
         return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
-    if (wasmos_app_check_imports(&desc) != 0) {
-        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
+    int32_t imports_rc = wasmos_app_check_imports(&desc);
+    if (imports_rc != 0) {
+        return imports_rc;
     }
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
         klog_write("[pm] spawn_module subsystem resolve failed\n");
@@ -882,9 +883,10 @@ static int pm_spawn_from_buffer(uint32_t parent_pid, uint32_t requester_cap_mask
         pm_slot_reset(slot);
         return WASMOS_ERR_PROC_SPAWN_CAP_NOT_GRANTABLE;
     }
-    if (wasmos_app_check_imports(&owned) != 0) {
+    int32_t imports_rc = wasmos_app_check_imports(&owned);
+    if (imports_rc != 0) {
         pm_slot_reset(slot);
-        return WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL;
+        return imports_rc;
     }
 
     slot->started = 0;

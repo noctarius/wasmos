@@ -321,10 +321,14 @@ int wasmos_app_allow_register_as(uint32_t context_id, const uint8_t* hash, uint3
  * the trust to wasmos_app_start: the package is verified once. */
 int wasmos_app_admit(const wasmos_app_desc_t* desc, uint32_t* out_trust);
 
-/* The refusal of a package that imports a function its runtime does not provide:
- * WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL, after logging the first such import by
+/* The refusal of a package its runtime cannot run, else 0: under wasm3,
+ * WASMOS_ERR_DL_RUNTIME for a module that carries dylink.0 or imports its memory
+ * or table (docs/architecture/41-dynamic-libraries.md, "Runtimes"), after logging
+ * "[wasmos-app] refused, a dynamically linked module needs the WARP runtime:
+ * <package>"; WASMOS_ERR_PROC_SPAWN_UNKNOWN_HOSTCALL for a package that imports a
+ * function its runtime does not provide, after logging the first such import by
  * name ("[wasmos-app] refused, imports a host call this kernel does not provide
- * (<module>.<name>): <package>"), else 0. Asked of the subsystem the package
+ * (<module>.<name>): <package>"). Asked of the subsystem the package
  * resolves to (its import_known hook), so a package is judged against the runtime
  * that would run it; a native image, a broker subsystem and a payload whose import
  * section does not parse (the runtime refuses that itself) are not refused here.

@@ -55,7 +55,7 @@ static reader_t reader(const uint8_t* p, const uint8_t* end) {
 }
 
 static uint8_t rd_byte(reader_t* r) {
-    if (!r->ok || r->p >= r->end) {
+    if (!r->ok || !r->p || r->p >= r->end) {
         r->ok = 0;
         return 0;
     }
@@ -954,7 +954,7 @@ int32_t dylink_resolve(const dylink_member_t* members, uint32_t count, uint32_t 
     if (!members || importer >= count || !imp || !out) {
         return WASMOS_ERR_DL_UNRESOLVED;
     }
-    dylink_binding_t b = {0};
+    dylink_binding_t b = {.value = 0u};
     const dylink_member_t* self = &members[importer];
     int env = dylink_str_eq(imp->module, "env");
 

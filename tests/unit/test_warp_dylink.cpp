@@ -81,6 +81,7 @@ struct Window {
 };
 
 std::vector<Window> g_windows;
+std::vector<vb::WasmModule*> g_link_set;
 Window* g_pending = nullptr;
 
 void* hook_realloc(void* ptr, size_t size) {
@@ -110,6 +111,7 @@ struct SharedMemory {
     int fd = -1;
     size_t size = 0;
     ~SharedMemory() {
+        g_link_set.clear();
         for (const Window& w : g_windows) {
             munmap(w.reserve, w.reserve_len);
         }
@@ -211,6 +213,18 @@ std::string warp_signature(dylink_str_t type) {
     out += ')';
     vec();
     return out;
+}
+
+/* The instances of the loaded link set, whose largest own memory size is the
+ * link set's (WasmModule::setSharedLinearMemory). */
+uint32_t link_set_pages(void* ctx) {
+    static_cast<void>(ctx);
+    uint32_t pages = 0;
+    for (vb::WasmModule* m : g_link_set) {
+        uint32_t own = m->getLinearMemorySizeInPages();
+        pages = own > pages ? own : pages;
+    }
+    return pages;
 }
 
 /* --- A link set ----------------------------------------------------------- */
@@ -321,7 +335,8 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
     const char* sonames[] = {"", "liba.wlp", "libb.wlp"};
     constexpr uint32_t kPages = 16u;
     g_closures_used = 0;
-    if (!shared_memory_create(shm, kPages * 65536u)) {
+    /* Room for the memory to grow (test_memory_grown_by_one_instance_is_seen_by_all). */
+    if (!shared_memory_create(shm, 2u * kPages * 65536u)) {
         return __LINE__;
     }
     set.resize(3);
@@ -353,6 +368,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
     }
 
     vb::ILogger logger;
+    g_link_set.clear();
     g_windows.reserve(3);
     for (uint32_t i = 0; i < 3u; ++i) {
         set[i].wasm.reset(new vb::WasmModule(logger));
@@ -378,7 +394,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
             return __LINE__;
         }
         g_pending = &g_windows.back();
-        m.wasm->setSharedLinearMemory();
+        m.wasm->setSharedLinearMemory(link_set_pages, nullptr);
         m.wasm->initFromCompiledBinary(
             compiled.getModule().span(),
             vb::Span<vb::NativeSymbol const>(m.functions.data(), m.functions.size()),
@@ -387,6 +403,7 @@ int load_fixture_set(SharedMemory& shm, std::vector<Member>& set) {
             m.wasm->getLinearMemoryRegion(0u, 0u) != g_windows.back().job + basedata) {
             return __LINE__;
         }
+        g_link_set.push_back(m.wasm.get());
     }
     /* Initialisation (doc 41, "Initialisation"): dependencies first. */
     for (uint32_t k = 0; k < 3u; ++k) {
@@ -496,6 +513,37 @@ int test_a_link_set_shares_memory_and_calls_across_modules(void) {
     return *b == 0x5A ? 0 : __LINE__;
 }
 
+/* libb executes memory.grow (as the allocator's module does, doc 41 rule 5);
+ * main, whose own memory.size never changed, reads and writes the grown pages,
+ * and the bytes are the same through libb's window. */
+int test_memory_grown_by_one_instance_is_seen_by_all(void) {
+    SharedMemory shm;
+    std::vector<Member> set;
+    int rc = load_fixture_set(shm, set);
+    if (rc != 0) {
+        return rc;
+    }
+    auto r = set[2].wasm->callExportedFunctionWithName<1>(stack_fence(), "b_grow", 1);
+    if (r[0].i32 != 16) {
+        std::fprintf(stderr, "b_grow(1) = %d\n", r[0].i32);
+        return __LINE__;
+    }
+    uint32_t const offset = 16u * 65536u + 100u;
+    uint8_t* from_main = set[0].wasm->getLinearMemoryRegion(offset, 4u);
+    uint8_t* from_b = set[2].wasm->getLinearMemoryRegion(offset, 4u);
+    *from_main = 0xA5;
+    if (*from_b != 0xA5) {
+        return __LINE__;
+    }
+    /* Past the grown size stays out of bounds for every instance. */
+    try {
+        static_cast<void>(set[0].wasm->getLinearMemoryRegion(17u * 65536u, 1u));
+    } catch (const std::exception&) {
+        return 0;
+    }
+    return __LINE__;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -507,6 +555,7 @@ int main(int argc, char** argv) {
     static const wasmos_test_case_t cases[] = {
         WASMOS_TEST_CASE(test_a_library_runs_at_its_memory_base),
         WASMOS_TEST_CASE(test_a_link_set_shares_memory_and_calls_across_modules),
+        WASMOS_TEST_CASE(test_memory_grown_by_one_instance_is_seen_by_all),
     };
     vb::WasmModule::initEnvironment(std::malloc, hook_realloc, hook_free);
     int rc = 1;

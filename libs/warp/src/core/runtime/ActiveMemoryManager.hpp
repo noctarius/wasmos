@@ -82,10 +82,15 @@ public:
   uint8_t *const *getBasedataStartPtrPtr() const VB_NOEXCEPT;
   /// @brief Declare the linear memory shared with other instances (a dylink.0 link set, WASMOS
   /// docs/architecture/41-dynamic-libraries.md): the extension request maps memory its provider zero-filled when it was
-  /// committed, which another instance may since have written, so newly usable bytes are not cleared here. Call before
-  /// init.
-  inline void setSharedLinearMemory() VB_NOEXCEPT {
+  /// committed, which another instance may since have written, so newly usable bytes are not cleared here. A
+  /// memory.grow writes only the growing instance's own size (with LINEAR_MEMORY_BOUNDS_CHECKS it makes no call), so
+  /// the bounds of every instance follow `linkSetPages(ctx)`, the embedder's answer for the largest size any instance
+  /// of the link set has grown to, in wasm pages; an instance's own memory.size keeps the size it last grew to. Call
+  /// before init.
+  inline void setSharedLinearMemory(uint32_t (*const linkSetPages)(void *ctx), void *const ctx) VB_NOEXCEPT {
     sharedLinearMemory_ = true;
+    linkSetPagesFnc_ = linkSetPages;
+    linkSetPagesCtx_ = ctx;
   }
 
 private:
@@ -114,6 +119,12 @@ private:
   uint64_t maxDesiredRamOnMemoryExtendFailed_;
   /// @brief Whether the linear memory is shared with other instances (@ref setSharedLinearMemory).
   bool sharedLinearMemory_ = false;
+  /// @brief The embedder's link-set memory size in wasm pages (@ref setSharedLinearMemory), or nullptr.
+  uint32_t (*linkSetPagesFnc_)(void *ctx) = nullptr;
+  /// @brief Argument of @ref linkSetPagesFnc_.
+  void *linkSetPagesCtx_ = nullptr;
+  /// @brief `pages` raised to the link set's size (@ref setSharedLinearMemory).
+  uint32_t linkSetPages(uint32_t const pages) const VB_NOEXCEPT;
 };
 
 } // namespace vb

@@ -56,7 +56,9 @@ and backends that this requires are allowed:
 - the basedata padded to a 4 KiB multiple, so each instance's window onto the
   shared memory starts page-aligned, with the binary-module version carrying
   a WASMOS revision in its high half so binaries of another layout are
-  refused; and an active memory manager that does not zero a shared memory;
+  refused; and an active memory manager that, for a shared memory, does not
+  zero it and bounds every instance by the link set's size, which the
+  embedder reports through a callback;
 - in the x86_64 and AArch64 backends: `memory.size`/`memory.grow` through a
   memory-size cell shared by the link set, `call_indirect` and direct calls
   that switch to the target instance, and the trap path under such a switch.

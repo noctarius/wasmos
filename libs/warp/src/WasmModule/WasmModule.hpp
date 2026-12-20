@@ -420,11 +420,12 @@ public:
 #if LINEAR_MEMORY_BOUNDS_CHECKS
   ///
   /// @brief Declare the linear memory shared with the other instances of a dylink.0 link set (WASMOS
-  /// docs/architecture/41-dynamic-libraries.md): the memory provider zero-fills it, the instance never clears it. Call
-  /// before initFromCompiledBinary.
+  /// docs/architecture/41-dynamic-libraries.md): the memory provider zero-fills it, the instance never clears it, and
+  /// its bounds follow `linkSetPages(ctx)`, the largest size in wasm pages any instance of the link set has grown to
+  /// (ActiveMemoryManager::setSharedLinearMemory). Call before initFromCompiledBinary.
   ///
-  inline void setSharedLinearMemory() VB_NOEXCEPT {
-    runtimeMemoryManager_.setSharedLinearMemory();
+  inline void setSharedLinearMemory(uint32_t (*const linkSetPages)(void *ctx), void *const ctx) VB_NOEXCEPT {
+    runtimeMemoryManager_.setSharedLinearMemory(linkSetPages, ctx);
   }
 #endif
 

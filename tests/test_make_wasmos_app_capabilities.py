@@ -404,3 +404,93 @@ class MakeWasmosAppAotTagTest(unittest.TestCase):
                 (td_path / "m.warpbin.abi").write_text(text)
                 result = self._pack(td_path)
                 self.assertNotEqual(result.returncode, 0, f"tag {text!r} was accepted")
+
+
+_FLAG_APP, _FLAG_LIBRARY = 1 << 2, 1 << 8
+
+
+class MakeWasmosAppLibraryTest(unittest.TestCase):
+    """kind = "library" packs a library package (.wlp): the LIBRARY flag, no
+    entry, nothing requested of a spawner; any kind the packer does not know is
+    refused instead of becoming an app
+    (docs/architecture/41-dynamic-libraries.md, "Library Packages")."""
+
+    def _pack(self, td: Path, package: str, extra: str = ""):
+        packer = Path(default_host_tool_path("make_wasmos_app"))
+        self.assertTrue(packer.exists(), f"{packer} must exist")
+        manifest = td / "linker.metadata"
+        manifest.write_text(f"[package]\n{package}\n{extra}", encoding="utf-8")
+        wasm = td / "m.wasm"
+        wasm.write_bytes(b"\x00asm\x01\x00\x00\x00")
+        return subprocess.run(
+            [
+                str(packer),
+                "--manifest",
+                str(manifest),
+                "--in",
+                str(wasm),
+                "--out",
+                str(td / "m.wlp"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @staticmethod
+    def _header(wap: bytes):
+        return struct.unpack_from(_HEADER_PREFIX, wap, 0)
+
+    def test_library_kind_sets_the_library_flag_and_no_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            result = self._pack(td_path, 'name = "libt"\nkind = "library"')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            hdr = self._header((td_path / "m.wlp").read_bytes())
+            flags, entry_len, cap_count = hdr[3], hdr[5], hdr[8]
+            self.assertEqual(flags, _FLAG_LIBRARY)
+            self.assertEqual(entry_len, 0)
+            self.assertEqual(cap_count, 0)
+
+    def test_library_with_an_entry_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = self._pack(
+                Path(td), 'name = "libt"\nentry = "wasmos_main"\nkind = "library"'
+            )
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_library_requesting_anything_of_a_spawner_is_refused(self):
+        for request, extra in (
+            ("native = true", ""),
+            ("wants_tty = true", ""),
+            ("wants_gui = true", ""),
+            ("storage_bootstrap = true", ""),
+            ("", '[[capabilities]]\nname = "ipc.basic"\n'),
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                result = self._pack(
+                    Path(td), f'name = "libt"\nkind = "library"\n{request}', extra
+                )
+                self.assertNotEqual(
+                    result.returncode, 0, f"library with {request or extra!r} packed"
+                )
+                self.assertIn("library requests nothing", result.stderr)
+
+    def test_an_unknown_kind_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            result = self._pack(
+                Path(td), 'name = "t"\nentry = "wasmos_main"\nkind = "aplication"'
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('unknown package kind "aplication"', result.stderr)
+
+    def test_an_app_still_packs_as_an_app(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            result = self._pack(
+                td_path, 'name = "t"\nentry = "wasmos_main"\nkind = "app"'
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self._header((td_path / "m.wlp").read_bytes())[3], _FLAG_APP
+            )

@@ -473,6 +473,13 @@ int wasmos_app_parse(const uint8_t* blob, uint32_t blob_size, wasmos_app_desc_t*
         (hdr->asset_count == 0u) != (hdr->asset_size == 0u)) {
         return -1;
     }
+    /* A library package is its own kind and requests nothing of a spawner
+     * (wasmos_wap_format.h, WASMOS_APP_FLAG_LIBRARY). */
+    if ((flags & WASMOS_APP_FLAG_LIBRARY) != 0u &&
+        ((flags & ~WASMOS_APP_FLAG_LIBRARY) != 0u || cap_count != 0u || region_count != 0u ||
+         entry_len != 0u)) {
+        return -1;
+    }
     /* Native payloads are privileged and valid for driver/service kinds. */
     if ((flags & WASMOS_APP_FLAG_NATIVE) &&
         !(flags & (WASMOS_APP_FLAG_DRIVER | WASMOS_APP_FLAG_SERVICE))) {

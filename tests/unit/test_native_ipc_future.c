@@ -357,7 +357,23 @@ static int test_native_blocking_helpers_name_their_failure(void) {
     send_status = 0;
     rc = wasmos_sys_svc_lookup_retry_native(&api, 20u, 50u, (const uint8_t*)"absent", 6u, 60u, 2u);
     empty_is_error = 0u;
-    return rc == WASMOS_ERR_LIBSYS_NOT_REGISTERED ? 0 : __LINE__;
+    if (rc != WASMOS_ERR_LIBSYS_NOT_REGISTERED) {
+        return __LINE__;
+    }
+    queued_reply =
+        (nd_ipc_message_t){.type = SVC_IPC_LOOKUP_RESP, .request_id = 70u, .arg0 = 0xFFFFFFFFu};
+    reply_queued = 1u;
+    if (wasmos_sys_svc_lookup_native(&api, 20u, 50u, (const uint8_t*)"absent", 6u, 70u) !=
+        WASMOS_ERR_LIBSYS_NOT_REGISTERED) {
+        return __LINE__; /* the PM's unknown-name answer */
+    }
+    queued_reply = (nd_ipc_message_t){.type = 0x777u, .request_id = 71u};
+    reply_queued = 1u;
+    if (wasmos_sys_svc_lookup_native(&api, 20u, 50u, (const uint8_t*)"other", 5u, 71u) !=
+        WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY) {
+        return __LINE__; /* a reply of another type */
+    }
+    return 0;
 }
 
 static int test_service_root_runtime(void) {

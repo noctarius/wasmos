@@ -399,7 +399,7 @@ pub const IpcFuture = extern struct {
         return wasmos_sys_wasm_ipc_future_send(loop, self, destination, source, msg_type, args[0], args[1], args[2], args[3], request_id);
     }
     /// Stops tracking an in-flight request and rejects its future with `status`
-    /// (a non-negative status is replaced by -1). Only local tracking stops: a
+    /// (a non-negative status becomes WASMOS_ERR_LIBSYS_BAD_FUTURE_STATUS). Only local tracking stops: a
     /// late reply from the peer is then dispatched as an ordinary message.
     pub fn cancel(self: *IpcFuture, status: i32) void {
         wasmos_sys_wasm_ipc_future_cancel(self, status);

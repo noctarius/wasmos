@@ -496,6 +496,14 @@ static int test_start_failures(void) {
         "name longer than the packed lookup carries");
     CHECK(wasmos_sys_svc_watch_set_init(0, g_set.loop, 1) == WASMOS_ERR_LIBSYS_BAD_ARGS,
           "a set_init with no set");
+    /* Regression: #658: an await refused for its arguments returns no future,
+     * as its contract says, rather than a rejected one. */
+    wasmos_sys_svc_await_t bad;
+    memset(&bad, 0, sizeof(bad));
+    CHECK(wasmos_sys_svc_await_start(&g_set, &bad, "seventeen-chars-x", 0) == 0,
+          "an await on a name past the packed lookup is no future");
+    CHECK(wasmos_sys_svc_await_start(&g_set, &bad, "", 0) == 0,
+          "an await on an empty name is no future");
     CHECK(wasmos_sys_svc_watch_start(&g_set, &w, "sixteen-chars-xx", 0, on_bind, on_fail, &g_obs) ==
               0,
           "a 16-character name is accepted");

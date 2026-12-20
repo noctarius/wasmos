@@ -81,7 +81,7 @@ and Go (`EventLoop.AddEndpoint`) bind it.
 - Registers a persistent callback for a specific IPC message type.
 - At most `WASMOS_SYS_HANDLER_MAX` (16) type-specific handlers per loop.
 - If the type is already registered, the callback is replaced in-place.
-- Returns -1 if the handler table is full.
+- Returns `WASMOS_ERR_LIBSYS_HANDLER_TABLE_FULL` if the handler table is full.
 
 `wasmos_sys_event_set_default(loop, on_message, user)`:
 - Sets a catch-all handler for message types with no registered handler.
@@ -102,7 +102,8 @@ its answer (#554).
 - Sends an IPC message with an auto-assigned request ID.
 - Registers `on_resolve` to fire when a reply with that `request_id` arrives
   from `dest_ep`.
-- Returns -1 if the intent table is full (16 in-flight intents maximum).
+- Returns `WASMOS_ERR_LIBSYS_INTENT_TABLE_FULL` if the intent table is full (16
+  in-flight intents maximum), or the send's status when the send fails.
 - The callback fires exactly once; the slot is freed before calling `on_resolve`.
 
 `wasmos_sys_intent_send_with_request_id(...)`:
@@ -143,7 +144,8 @@ loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
 `wasmos_sys_ipc_recv_matching(reply_endpoint, request_id, *out_reply)`:
 - Loops on `wasmos_ipc_recv` (blocking), discarding messages whose
   `request_id` does not match.
-- Returns 0 when the matching reply arrives, -1 on receive error.
+- Returns 0 when the matching reply arrives, `WASMOS_ERR_LIBSYS_RECEIVE_FAILED`
+  on a receive error.
 - Used for synchronous one-shot requests where out-of-order replies must be
   filtered out without losing them.
 
@@ -176,7 +178,8 @@ loop's queue handled after waking. Zig (`EventLoop.drain`), Rust
 
 `wasmos_sys_svc_lookup_retry(proc_endpoint, src_endpoint, name, request_id, retries)`:
 - Sends `SVC_IPC_LOOKUP_REQ (0x221)` for the named service, retrying up to
-  `retries` times with `sched_yield()` between attempts; -1 when none answers.
+  `retries` times with `sched_yield()` between attempts;
+  `WASMOS_ERR_LIBSYS_NOT_REGISTERED` when none answers.
 - Superseded by name watches for new code: its bound is a yield count, so how
   long it waits depends on CPU speed, and a provider that registers late or
   restarts is missed. The remaining callers are tracked in #216.

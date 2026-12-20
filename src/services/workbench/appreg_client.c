@@ -291,7 +291,7 @@ int32_t appreg_client_start(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_
     const int32_t rc =
         wasmos_sys_svc_watch_start(set, &g_watch, WASMOS_APPREG_NAME, 0, on_bound, NULL, NULL);
     if (rc != 0)
-        return rc == -1 ? WASMOS_INVAL : rc;
+        return rc;
     g_started = 1;
     return WASMOS_ERR_NONE;
 }

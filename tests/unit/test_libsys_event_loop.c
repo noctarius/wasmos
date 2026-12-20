@@ -909,6 +909,29 @@ static void test_fs_read_path_reports_the_fs_code(void) {
     CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 88, "/a", out, sizeof(out)) == WASMOS_DENIED,
           "a refused send is the send's status");
     CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    g_xfer_write_result = WASMOS_ERR_XFER_BUFFER_NO_ACCESS;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 89, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_XFER_BUFFER_NO_ACCESS,
+          "a refused path write is the host call's code");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    inbox_push_from(FS_EP, FS_IPC_RESP, 90, 3);
+    g_xfer_read_result = WASMOS_ERR_XFER_BUFFER_NOT_FOUND;
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 90, "/a", out, sizeof(out)) ==
+              WASMOS_ERR_XFER_BUFFER_NOT_FOUND,
+          "a refused read of the blob is the host call's code");
+    CHECK(g_xfer_releases == 1, "and the buffer is released");
+
+    reset();
+    char small[4];
+    g_xfer_contents = "abcdefgh";
+    inbox_push_from(FS_EP, FS_IPC_RESP, 91, 8);
+    CHECK(wasmos_sys_fs_read_path(FS_EP, REPLY_EP, 91, "/a", small, sizeof(small)) == 3 &&
+              strcmp(small, "abc") == 0,
+          "a blob past out_text is truncated to its room and terminated");
 }
 
 /* -------------------------------------------------------------------- main */

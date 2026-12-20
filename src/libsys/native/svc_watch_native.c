@@ -310,7 +310,7 @@ wasmos_future_t* wasmos_sys_native_svc_await_start(wasmos_sys_native_svc_watch_s
                                            native_svc_await_on_bind,
                                            native_svc_await_on_fail,
                                            await);
-    if (rc == -1) {
+    if (rc == WASMOS_ERR_LIBSYS_BAD_ARGS) {
         return 0;
     }
     if (rc != 0) {

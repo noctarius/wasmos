@@ -1084,10 +1084,12 @@ static inline int32_t wasmos_sys_notify_ready_nowait(int32_t proc_endpoint) {
     return wasmos_ipc_send(proc_endpoint, ep, PROC_IPC_NOTIFY_READY, 0, 0, 0, 0, 0);
 }
 
-/* The outcome of a sync spawn: the child PID from PROC_IPC_RESP, the code a
- * PROC_IPC_ERROR carries in arg1 (arg0 names the request; the PM answers one on
- * a timeout and on a child that died before becoming ready), or
- * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply. */
+/* The outcome of a sync spawn: the child PID from PROC_IPC_RESP, the value a
+ * PROC_IPC_ERROR carries in arg1 (arg0 names the request), or
+ * WASMOS_ERR_LIBSYS_UNEXPECTED_REPLY for any other reply.
+ * TODO(#664): the PM's sync-spawn timeout and its child-died-before-READY
+ * answer carry a bare -1 / -2 in arg1 (pm_poll_sync_spawn), which this passes
+ * on and which decode as WASMOS_INVAL / WASMOS_DENIED. */
 static inline int32_t wasmos_sys_spawn_reply_status(const wasmos_ipc_message_t* reply) {
     if (reply->type == PROC_IPC_RESP) {
         return (int32_t)reply->arg0;
@@ -1121,7 +1123,9 @@ static inline int32_t wasmos_sys_spawn_sync(int32_t proc_endpoint, int32_t reply
 /* Spawn by path and block until the child signals ready or until timeout_ms
  * milliseconds have elapsed (0 = wait forever). The caller must write the path
  * bytes to the xfer buffer before calling. Returns as wasmos_sys_spawn_sync
- * does. */
+ * does.
+ * FIXME(#667): no buffer id reaches the PM, which reads it from arg1's high
+ * bits, so the PM refuses every call (WASMOS_ERR_PROC_SPAWN_CALLER_FSBUF). */
 static inline int32_t wasmos_sys_spawn_path_sync(int32_t proc_endpoint, int32_t reply_endpoint,
                                                  int32_t path_len, int32_t timeout_ms,
                                                  int32_t request_id) {

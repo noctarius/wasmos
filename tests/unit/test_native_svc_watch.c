@@ -269,6 +269,13 @@ static int test_argument_refusals_are_named(void) {
         return __LINE__;
     if (w.active || g_buf_live || g_sent_count != 0)
         return __LINE__;
+    /* An await refused for its arguments returns no future, as its contract
+     * says, rather than a rejected one. */
+    wasmos_sys_native_svc_await_t a = {0};
+    if (wasmos_sys_native_svc_await_start(&g_set, &a, "seventeen-chars-x", 0) != NULL)
+        return __LINE__;
+    if (wasmos_sys_native_svc_await_start(&g_set, &a, "kbd", -1) != NULL)
+        return __LINE__;
     return 0;
 }
 

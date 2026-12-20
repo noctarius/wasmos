@@ -307,6 +307,11 @@ function testIntentTable(): i32 {
         /* Regression: #658: the send's own status is what the caller gets. */
         if (drained.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) != WASMOS_FULL) return 306;
     }
+    if (
+        drained.intentSendWithRequestId(PEER, SELF, 950, TYPE_REQ, 0, 0, 0, 0, sink) != WASMOS_FULL
+    ) {
+        return 308;
+    }
     failSendsTo(-1);
     if (drained.intentSend(PEER, SELF, TYPE_REQ, 0, 0, 0, 0, sink) < 0) return 307;
     return 0;

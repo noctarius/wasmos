@@ -290,7 +290,7 @@ wasmos_future_t* wasmos_sys_svc_await_start(wasmos_sys_svc_watch_set_t* set,
     wasmos_future_init(&await->future, &await->promise);
     rc = wasmos_sys_svc_watch_start(
         set, &await->watch, name, timeout_ms, svc_await_on_bind, svc_await_on_fail, await);
-    if (rc == -1) {
+    if (rc == WASMOS_ERR_LIBSYS_BAD_ARGS) {
         return 0;
     }
     if (rc != 0) {

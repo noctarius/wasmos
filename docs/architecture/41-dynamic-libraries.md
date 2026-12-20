@@ -104,7 +104,8 @@ looks for.
 
 The loader searches, in order:
 
-1. `/system/lib` (staged from `esp/system/lib`);
+1. `/boot/system/lib`, the boot volume's `system/lib` (staged from
+   `esp/system/lib`);
 2. `/user/lib`, where `pkg install` puts a library package;
 3. the directory of the package that requested the library (for the main
    module, the directory it was spawned from).
@@ -372,7 +373,7 @@ both. A library with no initialised data has no start function.
    the layout planner, the symbol resolver, the initialisation planner, the
    `DL` error domain.
 3. Packaging: the library flag, `kind = "library"`, the `.wlp` build rule
-   with per-architecture AOT and signing, staging to `/system/lib`; the process
+   with per-architecture AOT and signing, staging to `/boot/system/lib`; the process
    manager collecting the link set; wasm3's refusal; `pkg install` of a
    library into `/user/lib`.
 4. WARP frontend and runtime (x86_64): imported memory, table and globals,

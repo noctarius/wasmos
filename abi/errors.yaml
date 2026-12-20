@@ -717,3 +717,4 @@ domains:
       - { name: LAYOUT,        description: "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits" }
       - { name: NOT_LIBRARY,   description: "a NEEDED name or a dl_load buffer holds a package that is not a library package" }
       - { name: RUNTIME,       description: "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table" }
+      - { name: INSTANTIATE,   description: "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module" }

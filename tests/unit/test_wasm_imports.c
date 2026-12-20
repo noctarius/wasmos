@@ -304,32 +304,35 @@ static int test_admission_passes_known_hostcalls(void) {
     return wasmos_app_check_imports(&desc) == 0 ? 0 : __LINE__;
 }
 
+/* A module carrying an empty dylink.0 (MEM_INFO only, no NEEDED library). */
+static const uint8_t k_dylink_no_needed[] = {
+    0x00,
+    0x0F,
+    0x08,
+    'd',
+    'y',
+    'l',
+    'i',
+    'n',
+    'k',
+    '.',
+    '0', /* custom "dylink.0" */
+    0x01,
+    0x04,
+    0x00,
+    0x00,
+    0x00,
+    0x00, /* MEM_INFO, all 0 */
+};
+
+#if WASMOS_WASM_RUNTIME != 1
 /* wasm3 loads no link set (docs/architecture/41-dynamic-libraries.md,
  * "Runtimes"): a module carrying dylink.0 is refused with the code that says
- * so, not admitted to fail at its first library import. The host build is the
+ * so, not admitted to fail at its first library import. This binary is the
  * wasm3 build (WASMOS_WASM_RUNTIME is not 1). */
 static int test_admission_refuses_a_dylink_module_under_wasm3(void) {
-    static const uint8_t dylink[] = {
-        0x00,
-        0x0F,
-        0x08,
-        'd',
-        'y',
-        'l',
-        'i',
-        'n',
-        'k',
-        '.',
-        '0', /* custom "dylink.0" */
-        0x01,
-        0x04,
-        0x00,
-        0x00,
-        0x00,
-        0x00, /* MEM_INFO, all 0 */
-    };
     mod_begin();
-    put(dylink, sizeof(dylink));
+    put(k_dylink_no_needed, sizeof(k_dylink_no_needed));
     uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
     wasmos_app_desc_t desc;
     if (wasmos_app_parse(g_wap, len, &desc) != 0) {
@@ -351,6 +354,21 @@ static int test_admission_refuses_an_imported_memory_under_wasm3(void) {
     }
     return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_RUNTIME ? 0 : __LINE__;
 }
+#else
+/* Regression: PR #660 review -- under WARP a dynamically linked module that
+ * needs no library was admitted, then started as a single module and failed
+ * without a named reason. It is refused at admission. */
+static int test_admission_refuses_a_dylink_module_without_libraries_under_warp(void) {
+    mod_begin();
+    put(k_dylink_no_needed, sizeof(k_dylink_no_needed));
+    uint32_t len = wap_build(WASMOS_SUBSYSTEM_TAG_WASM, WASMOS_APP_FLAG_APP);
+    wasmos_app_desc_t desc;
+    if (wasmos_app_parse(g_wap, len, &desc) != 0) {
+        return __LINE__;
+    }
+    return wasmos_app_check_imports(&desc) == WASMOS_ERR_DL_UNSUPPORTED ? 0 : __LINE__;
+}
+#endif
 
 /* A native image (only a driver or a service may be one) has no wasm imports
  * to judge, whatever its payload bytes. */
@@ -448,6 +466,18 @@ static int link_set_build(uint32_t lib_flags) {
     return 0;
 }
 
+#if WASMOS_WASM_RUNTIME == 1
+/* A main module with NEEDED libraries is judged over its link set
+ * (wasmos_app_check_link_set), not by wasmos_app_check_imports. */
+static int test_admission_defers_a_main_module_with_libraries_under_warp(void) {
+    int line = link_set_build(WASMOS_APP_FLAG_LIBRARY);
+    if (line != 0) {
+        return line;
+    }
+    return wasmos_app_check_imports(&g_main_desc) == 0 ? 0 : __LINE__;
+}
+#endif
+
 /* The whole closure resolves: every member's imports bind to the link set. */
 static int test_a_complete_link_set_is_admitted(void) {
     int line = link_set_build(WASMOS_APP_FLAG_LIBRARY);
@@ -506,8 +536,13 @@ int main(int argc, char** argv) {
         WASMOS_TEST_CASE(test_admission_refuses_an_unknown_hostcall_with_its_code),
         WASMOS_TEST_CASE(test_admission_passes_known_hostcalls),
         WASMOS_TEST_CASE(test_admission_does_not_judge_a_native_image),
+#if WASMOS_WASM_RUNTIME != 1
         WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_under_wasm3),
         WASMOS_TEST_CASE(test_admission_refuses_an_imported_memory_under_wasm3),
+#else
+        WASMOS_TEST_CASE(test_admission_refuses_a_dylink_module_without_libraries_under_warp),
+        WASMOS_TEST_CASE(test_admission_defers_a_main_module_with_libraries_under_warp),
+#endif
         WASMOS_TEST_CASE(test_a_complete_link_set_is_admitted),
         WASMOS_TEST_CASE(test_a_link_set_missing_a_needed_library_is_refused),
         WASMOS_TEST_CASE(test_a_link_set_member_that_is_no_library_is_refused),

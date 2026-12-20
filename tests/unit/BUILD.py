@@ -199,6 +199,10 @@ TESTS = [
     (RUN, 'test_workbench_scan', []),
     (CC, 'test_wasm_imports', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER]),
     (RUN, 'test_wasm_imports', [R('tests/unit/fixtures/dylink')]),
+    # The same admission tests against wasmos_app.c built for WARP, which
+    # admits a link set's main module.
+    (CC, 'test_wasm_imports_warp', [R('tests/unit/test_wasm_imports.c'), *WASMOS_APP_PARSER, '-DWASMOS_WASM_RUNTIME=1']),
+    (RUN, 'test_wasm_imports_warp', [R('tests/unit/fixtures/dylink')]),
     (CC, 'test_dylink', [*C11, '-iquote', R('src/kernel/include'), R('tests/unit/test_dylink.c'), R('src/kernel/dylink.c')]),
     (RUN, 'test_dylink', [R('tests/unit/fixtures/dylink')]),
     (SAN, 'test_dylink_asan', ['-std=c11', '-Wall', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-g', '-O1', '-iquote', R('src/kernel/include'), R('tests/unit/test_dylink.c'), R('src/kernel/dylink.c')]),

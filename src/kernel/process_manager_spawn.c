@@ -61,7 +61,11 @@ typedef enum {
     PM_SPAWN_INTERNAL_ERR_RECV = -1009,
     PM_SPAWN_INTERNAL_ERR_SEND = -1010,
     PM_SPAWN_INTERNAL_ERR_BOUNDS = -1011,
-    PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012
+    PM_SPAWN_INTERNAL_ERR_BAD_REPLY = -1012,
+    /* A link-set library's STAT answered that the path does not exist: the
+     * one read failure after which the library search tries its next
+     * directory (pm_link_on_read). */
+    PM_SPAWN_INTERNAL_ERR_LIB_ABSENT = -1013
 } pm_spawn_internal_error_t;
 
 /* --- PM's per-operation transfer buffers ----------------------------------
@@ -578,7 +582,7 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
          * reported as START_FAILED here instead of EXITED with its status. */
         uint32_t lib_count = 0;
         wasmos_app_library_t* libs = pm_link_libs_array(&state->libs, &lib_count);
-        int start_rc = (lib_count != 0u && !libs) ? -1
+        int start_rc = (lib_count != 0u && !libs) ? WASMOS_NOMEM
                                                   : wasmos_app_start(&state->app,
                                                                      &desc,
                                                                      process->context_id,
@@ -591,7 +595,9 @@ static process_run_result_t pm_app_entry(process_t* process, void* arg) {
         kmem_free(libs);
         if (start_rc != 0) {
             klog_write("[pm] app start failed\n");
-            process_set_exit(process, -1, PROC_EXIT_REASON_START_FAILED);
+            /* A link set's failure is a packed code (wasmos_app_start), the
+             * exit status its spawner reads; any other is -1. */
+            process_set_exit(process, start_rc, PROC_EXIT_REASON_START_FAILED);
             pm_app_release_slot(state, process->pid);
 #if defined(WASMOS_ENABLE_PREEMPT_GUARD)
             preempt_enable();
@@ -770,6 +776,16 @@ static int pm_spawn_module(uint32_t parent_pid, uint32_t requester_cap_mask, uin
     if (imports_rc != 0) {
         return imports_rc;
     }
+#if WASMOS_WASM_RUNTIME == 1
+    /* A boot module's NEEDED libraries are searched for nowhere: a link set is
+     * collected only for a spawn read from the filesystem (doc 41, "Loading at
+     * Spawn"). */
+    dylink_module_t payload;
+    if (dylink_module_parse(desc.wasm_bytes, desc.wasm_size, &payload) == 0 && payload.has_dylink) {
+        klog_write("[pm] spawn_module: a boot module loads no library\n");
+        return WASMOS_ERR_DL_NOT_FOUND;
+    }
+#endif
     if (wasmos_app_resolve_subsystem(&desc, &subsystem) != 0) {
         klog_write("[pm] spawn_module subsystem resolve failed\n");
         return WASMOS_ERR_PROC_SPAWN_NO_RUNTIME;
@@ -1513,12 +1529,21 @@ static const char* pm_path_job_label(const pm_path_job_t* job) {
     return "spawn_path";
 }
 
+/* Whether fs-manager's answer `result` to a link-set library's STAT says the
+ * path does not exist, the one answer that sends the library search on to its
+ * next directory (docs/architecture/41-dynamic-libraries.md, "Naming and
+ * Search"). */
+static int pm_path_job_lib_absent(const pm_path_job_t* job, int32_t result) {
+    return job->collecting && job->step == PM_PATH_READ_STAT &&
+           (result == WASMOS_ERR_FS_NOT_FOUND || result == WASMOS_NOENT);
+}
+
 /* Logs why a read stopped: the caller's reply carries only a packed code, and a
  * spawn that cannot be read is otherwise anonymous. */
 static void pm_path_job_log_failure(const pm_path_job_t* job, const char* why, int32_t code) {
     /* A library absent from one search directory is looked for in the next;
      * only its absence from all of them is a failure, logged then. */
-    if (job->collecting && job->step == PM_PATH_READ_STAT) {
+    if (pm_path_job_lib_absent(job, code)) {
         return;
     }
     klog_printf("[pm] %s fs read failed: %s (%s", pm_path_job_label(job), job->path, why);
@@ -1558,7 +1583,11 @@ static void pm_path_job_on_reply(uint32_t pm_context_id, pm_path_job_t* job,
                                 : job->step == PM_PATH_READ_OPEN ? "open"
                                                                  : "read",
                                 result);
-        pm_path_job_finish_read(pm_context_id, job, PM_SPAWN_INTERNAL_ERR_BAD_REPLY);
+        pm_path_job_finish_read(pm_context_id,
+                                job,
+                                pm_path_job_lib_absent(job, result)
+                                    ? PM_SPAWN_INTERNAL_ERR_LIB_ABSENT
+                                    : PM_SPAWN_INTERNAL_ERR_BAD_REPLY);
         return;
     }
     switch (job->step) {
@@ -3571,10 +3600,18 @@ static int pm_link_collect_start(uint32_t pm_context_id, pm_path_job_t* job) {
 /* Advances the link-set collection on the end of one library read. */
 static void pm_link_on_read(uint32_t pm_context_id, pm_path_job_t* job, int status) {
     int rc = 0;
-    if (status != 0) {
+    if (status == PM_SPAWN_INTERNAL_ERR_LIB_ABSENT) {
+        /* Not in this directory: the next one. Any other failure ends the
+         * search, so a library in a later directory never stands in for one
+         * an earlier directory holds but could not be read
+         * (docs/architecture/41-dynamic-libraries.md, "Naming and Search"). */
         pm_path_job_drop_data(job);
         job->search_step++;
         rc = pm_link_read_next(pm_context_id, job);
+    } else if (status != 0) {
+        pm_path_job_drop_data(job);
+        klog_printf("[pm] link set: %s could not be read\n", job->path);
+        rc = WASMOS_ERR_PROC_SPAWN_FS_READ;
     } else {
         pm_link_lib_t* lib = pm_link_lib_at(&job->libs, job->lib_next);
         rc = lib ? pm_link_take_library(job, lib) : WASMOS_ERR_DL_NOT_FOUND;

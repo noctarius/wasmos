@@ -499,6 +499,7 @@ pub const WASMOS_ERR_DL_SIGNATURE: i32 = -0x00280005; // a function import binds
 pub const WASMOS_ERR_DL_LAYOUT: i32 = -0x00280006; // the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits
 pub const WASMOS_ERR_DL_NOT_LIBRARY: i32 = -0x00280007; // a NEEDED name or a dl_load buffer holds a package that is not a library package
 pub const WASMOS_ERR_DL_RUNTIME: i32 = -0x00280008; // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
+pub const WASMOS_ERR_DL_INSTANTIATE: i32 = -0x00280009; // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
 
 pub fn errMake(dom: u16, code: u16) i32 {
     return -@as(i32, @intCast((@as(u32, dom) << 16) | @as(u32, code)));
@@ -1014,6 +1015,7 @@ pub fn errorCodeName(c: i32) []const u8 {
         WASMOS_ERR_DL_LAYOUT => "dl.LAYOUT",
         WASMOS_ERR_DL_NOT_LIBRARY => "dl.NOT_LIBRARY",
         WASMOS_ERR_DL_RUNTIME => "dl.RUNTIME",
+        WASMOS_ERR_DL_INSTANTIATE => "dl.INSTANTIATE",
         else => "unknown",
     };
 }
@@ -1458,6 +1460,7 @@ pub fn strerror(c: i32) []const u8 {
         WASMOS_ERR_DL_LAYOUT => "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits",
         WASMOS_ERR_DL_NOT_LIBRARY => "a NEEDED name or a dl_load buffer holds a package that is not a library package",
         WASMOS_ERR_DL_RUNTIME => "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table",
+        WASMOS_ERR_DL_INSTANTIATE => "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module",
         else => "unknown error",
     };
 }
@@ -3373,8 +3376,51 @@ pub fn sysfsErrorCode(e: anyerror) ?i32 {
     };
 }
 
+/// The `dl` domain's codes as Zig errors, `Dl<Code>`.
+pub const DlError = error{
+    DlNotFound,
+    DlBadFormat,
+    DlUnsupported,
+    DlUnresolved,
+    DlSignature,
+    DlLayout,
+    DlNotLibrary,
+    DlRuntime,
+    DlInstantiate,
+};
+/// The `DlError` a packed `dl` code names, or null for any other code.
+pub fn dlErrorFromCode(c: i32) ?DlError {
+    return switch (c) {
+        WASMOS_ERR_DL_NOT_FOUND => error.DlNotFound,
+        WASMOS_ERR_DL_BAD_FORMAT => error.DlBadFormat,
+        WASMOS_ERR_DL_UNSUPPORTED => error.DlUnsupported,
+        WASMOS_ERR_DL_UNRESOLVED => error.DlUnresolved,
+        WASMOS_ERR_DL_SIGNATURE => error.DlSignature,
+        WASMOS_ERR_DL_LAYOUT => error.DlLayout,
+        WASMOS_ERR_DL_NOT_LIBRARY => error.DlNotLibrary,
+        WASMOS_ERR_DL_RUNTIME => error.DlRuntime,
+        WASMOS_ERR_DL_INSTANTIATE => error.DlInstantiate,
+        else => null,
+    };
+}
+/// The packed code a `DlError` stands for, or null for any other error.
+pub fn dlErrorCode(e: anyerror) ?i32 {
+    return switch (e) {
+        error.DlNotFound => WASMOS_ERR_DL_NOT_FOUND,
+        error.DlBadFormat => WASMOS_ERR_DL_BAD_FORMAT,
+        error.DlUnsupported => WASMOS_ERR_DL_UNSUPPORTED,
+        error.DlUnresolved => WASMOS_ERR_DL_UNRESOLVED,
+        error.DlSignature => WASMOS_ERR_DL_SIGNATURE,
+        error.DlLayout => WASMOS_ERR_DL_LAYOUT,
+        error.DlNotLibrary => WASMOS_ERR_DL_NOT_LIBRARY,
+        error.DlRuntime => WASMOS_ERR_DL_RUNTIME,
+        error.DlInstantiate => WASMOS_ERR_DL_INSTANTIATE,
+        else => null,
+    };
+}
+
 /// Every domain's codes as Zig errors.
-pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError;
+pub const DomainError = ProcSpawnError || ProcPmError || LinmemError || FsError || NetError || GfxError || DriverError || VtError || ChardevError || HrngError || DmaError || IrqError || MsiError || IoError || FontError || RtcError || XferBufferError || KernelError || BlockError || ThreadError || EnvError || FramebufferError || DevmgrError || VirtioBlkError || BlockDevError || SupervisorError || DisplayError || KeyringError || AudioError || MidiError || AudioCodecError || PackageError || FilechooserError || UiError || ArgsError || WorkbenchError || AppregError || ProcessError || SysfsError || DlError;
 /// The `DomainError` a packed code of any domain names, or null for a code
 /// abi/errors.yaml does not declare.
 pub fn domainErrorFromCode(c: i32) ?DomainError {
@@ -3417,6 +3463,7 @@ pub fn domainErrorFromCode(c: i32) ?DomainError {
     if (appregErrorFromCode(c)) |e| return e;
     if (processErrorFromCode(c)) |e| return e;
     if (sysfsErrorFromCode(c)) |e| return e;
+    if (dlErrorFromCode(c)) |e| return e;
     return null;
 }
 /// The packed code a `DomainError` stands for, or null for any other error.
@@ -3460,6 +3507,7 @@ pub fn domainErrorCode(e: anyerror) ?i32 {
     if (appregErrorCode(e)) |c| return c;
     if (processErrorCode(e)) |c| return c;
     if (sysfsErrorCode(e)) |c| return c;
+    if (dlErrorCode(e)) |c| return c;
     return null;
 }
 

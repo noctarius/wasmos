@@ -1866,7 +1866,9 @@ void Backend::execIndirectWasmCall(uint32_t const sigIndex, uint32_t const table
 // docs/architecture/41-dynamic-libraries.md, "WARP: One Instance per Module"). Such a module keeps no global in a
 // register (Frontend::parseGlobalSection), so the switch carries no other state. The callee instance takes over the
 // caller's trap-unwind target, so a trap in it unwinds to the native entry of the whole call chain; its previous target
-// is restored on return, for a later native entry into it.
+// is restored on return, for a later native entry into it. A trap restores nothing: the entry it unwinds to clears the
+// trapping instance's target, not its own, and the instances between keep the chain's, so no instance of the link set
+// may be entered after a trap (doc 41 rule 6: a trap ends the process).
 void Backend::emitLinkSetIndirectCall(uint32_t const sigIndex, uint32_t const of_switch) const {
   REG const entryReg{callScrRegs[0]};
   REG const codeReg{callScrRegs[1]};

@@ -520,6 +520,7 @@ enum {
     WASMOS_ERR_DL_LAYOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 6), /* the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits */
     WASMOS_ERR_DL_NOT_LIBRARY = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 7), /* a NEEDED name or a dl_load buffer holds a package that is not a library package */
     WASMOS_ERR_DL_RUNTIME = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 8), /* the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table */
+    WASMOS_ERR_DL_INSTANTIATE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_DL, 9), /* the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -1046,6 +1047,7 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_DL_LAYOUT: return "dl.LAYOUT";
     case WASMOS_ERR_DL_NOT_LIBRARY: return "dl.NOT_LIBRARY";
     case WASMOS_ERR_DL_RUNTIME: return "dl.RUNTIME";
+    case WASMOS_ERR_DL_INSTANTIATE: return "dl.INSTANTIATE";
     default: return "unknown";
     }
 }
@@ -1491,6 +1493,7 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_DL_LAYOUT: return "the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits";
     case WASMOS_ERR_DL_NOT_LIBRARY: return "a NEEDED name or a dl_load buffer holds a package that is not a library package";
     case WASMOS_ERR_DL_RUNTIME: return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table";
+    case WASMOS_ERR_DL_INSTANTIATE: return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module";
     default: return "unknown error";
     }
 }

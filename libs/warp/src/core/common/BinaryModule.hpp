@@ -89,8 +89,6 @@ public:
     return linkDataLength_;
   }
 
-  ///@see tableStart_
-  ///@return Non nullptr
   /// @brief Link-data offset of the canonical signature map of a module calling through a link set's table,
   /// UINT32_MAX for any other
   inline uint32_t getSigMapLinkDataOffset() const VB_NOEXCEPT {
@@ -110,6 +108,8 @@ public:
     return declaredMaxMemoryPages_;
   }
 
+  ///@see tableStart_
+  ///@return Non nullptr
   inline uint8_t const *getTableStart() const VB_NOEXCEPT {
     return tableStart_;
   }

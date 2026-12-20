@@ -14,8 +14,10 @@ wasm3 loads no link set and refuses the program by name ("wasm3").
 """
 
 import os
+import shutil
 import sys
 import unittest
+from dataclasses import replace
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS = os.path.join(ROOT, "scripts")
@@ -36,14 +38,22 @@ POINTERS_LINE = b"dylink_probe: pointers 7 10 52 54"
 # grow is refused past the main module's maximum of 4 pages, and both modules
 # read 4 (doc 41, "WARP: One Instance per Module").
 MEMORY_LINE = b"dylink_probe: memory -1 4 4"
+# Kernel log: the system directory's entry could not be read, which ends the
+# library search instead of moving on (doc 41, "Naming and Search").
+UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
 # Kernel log (session.syslog_tail), not the console.
 WASM3_REFUSAL = "[wasmos-app] refused, a dynamically linked module needs the WARP runtime: dylink-probe"
 
 
 class _DylinkSession(unittest.TestCase):
+    # Rearranges the session's private ESP copy before boot (QemuConfig.esp_prepare).
+    esp_prepare = None
+
     @classmethod
     def setUpClass(cls):
         cfg = default_config()
+        if cls.esp_prepare is not None:
+            cfg = replace(cfg, esp_prepare=cls.esp_prepare)
         cls.session = QemuSession(cfg, timeout_s=120, echo=True)
         cls.session.start()
         cls.session.require_prompt()
@@ -94,6 +104,38 @@ class DylinkProbeWarpTest(_DylinkSession):
         self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
         for _ in range(30):
             self._cmd_expect("dylink_probe", [PROBE_LINE])
+
+
+def _system_library_unreadable(esp: str) -> None:
+    # The library moves next to the program (search directory 3) and a
+    # directory of its name takes its place in system/lib (directory 1): STAT
+    # finds an entry there that is no package, which is not an absent library.
+    lib = os.path.join(esp, "system", "lib", "libdlprobe.wlp")
+    shutil.move(lib, os.path.join(esp, "apps", "libdlprobe.wlp"))
+    os.mkdir(lib)
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP")
+    and build_config_enabled("WASMOS_PROBE_DYLINK_PROBE"),
+    "the tree does not run link sets or does not build dylink_probe",
+)
+class DylinkProbeSearchTest(_DylinkSession):
+    # Regression: PR #660 review -- any failed read moved the library search
+    # on, so a later directory's copy replaced a system library that was
+    # present but could not be read.
+    esp_prepare = staticmethod(_system_library_unreadable)
+
+    def test_an_unreadable_system_library_is_not_replaced_by_a_later_one(self):
+        self._cmd_expect("cd /boot/apps", [b"/boot/apps wamos>"])
+        self._cmd_expect("dylink_probe", [])
+        self.assertNotIn(PROBE_LINE.decode(), self.session.tail())
+        log = self.session.syslog_tail(1 << 20)
+        self.assertIn(
+            UNREADABLE_LIBRARY,
+            log,
+            f"no read failure\n--- kernel log ---\n{log[-4096:]}",
+        )
 
 
 @unittest.skipUnless(

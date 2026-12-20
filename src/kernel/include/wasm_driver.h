@@ -104,7 +104,10 @@ void wasm_driver_init(void);
  * by manifest, registering all host-call imports before returning. The manifest
  * is copied into *driver, but the pointers it holds (name, module_bytes,
  * entry_export, entry_argv) are borrowed and must outlive the driver. Returns 0
- * on success, -1 on failure. */
+ * on success, non-zero on failure: for a link set (manifest->library_count != 0)
+ * a negative packed code, WASMOS_ERR_DL_* or a transport status.
+ * TODO: a single module's failure is a bare -1, so its spawner learns only
+ * PROC_EXIT_REASON_START_FAILED, not why. */
 int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manifest,
                       uint32_t owner_context_id);
 

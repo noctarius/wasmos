@@ -510,6 +510,7 @@ const (
 	WASMOS_ERR_DL_LAYOUT int32 = -0x00280006 // the link set's data, shadow stacks or table do not fit: the address space, the library region of a fixed-layout main module, or 32 bits
 	WASMOS_ERR_DL_NOT_LIBRARY int32 = -0x00280007 // a NEEDED name or a dl_load buffer holds a package that is not a library package
 	WASMOS_ERR_DL_RUNTIME int32 = -0x00280008 // the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table
+	WASMOS_ERR_DL_INSTANTIATE int32 = -0x00280009 // the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -1519,6 +1520,8 @@ func WasmosStrerror(c int32) string {
 		return "a NEEDED name or a dl_load buffer holds a package that is not a library package"
 	case WASMOS_ERR_DL_RUNTIME:
 		return "the runtime does not load link sets: wasm3 refuses a module that carries dylink.0 or imports its memory or table"
+	case WASMOS_ERR_DL_INSTANTIATE:
+		return "the runtime could not compile or instantiate a module of the link set, or build the link set's address space: invalid code, or no memory; the kernel log names the module"
 	default:
 		return "unknown error"
 	}

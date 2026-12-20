@@ -190,14 +190,6 @@ public:
     return debugMap_.toManagedBinary();
   }
 
-  ///
-  /// @brief Set number of stacktrace records that are stored and are available after a trap
-  ///
-  /// Exceeding this number by a deeply nested function call and returning from it will make the records greater than
-  /// this number available again.
-  ///
-  /// @param count Maximum number of stacktrace records (maximum allowed value is 50)
-  /// @throws std::runtime_error If maximum value (50) is exceeded
   /// @brief Compile the module as a member of a dylink.0 link set (WasmModule::setLinkSetMember)
   inline void setLinkSetMember(bool const member) VB_NOEXCEPT {
     linkSetMember_ = member;
@@ -207,6 +199,14 @@ public:
     return linkSetMember_;
   }
 
+  ///
+  /// @brief Set number of stacktrace records that are stored and are available after a trap
+  ///
+  /// Exceeding this number by a deeply nested function call and returning from it will make the records greater than
+  /// this number available again.
+  ///
+  /// @param count Maximum number of stacktrace records (maximum allowed value is 50)
+  /// @throws std::runtime_error If maximum value (50) is exceeded
   inline void setStacktraceRecordCount(uint8_t const count) {
     if (count > 50U) {
       throw RuntimeError(ErrorCode::Maximum_stack_trace_record_count_is_50);

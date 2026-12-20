@@ -244,21 +244,6 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
     return 0;
 }
 
-/* Unmaps `pages` pages from va_base in the CURRENT root and frees the frame each
- * one resolved to.  A page that is not mapped is skipped, so the range may be
- * larger than what was committed and calling it twice for the same range is
- * safe — the second pass finds nothing to resolve.
- *
- * A frame is freed only after paging_unmap_range_in_root has dropped its
- * page's translation on every CPU: the slot VA is in the shared kernel half,
- * so any CPU that ran a host call for the owner may still hold it, and a frame
- * freed earlier could be reached through that stale entry once the allocator
- * hands it to someone else.  Pages go in batches of LINMEM_DECOMMIT_BATCH, one
- * cross-CPU invalidation per batch.
- *
- * It must run under the same root the pages were committed in: the frame to free
- * is recovered by walking that root, and a walk in the wrong address space frees
- * nothing (or, if the VA resolves elsewhere, the wrong frame). */
 /* Maps the frames behind pages [src_from_page, src_from_page + (to_page -
  * from_page)) of the slot at src_va_base at pages [from_page, to_page) of the
  * slot at dst_va_base, in the CURRENT root, SUPERVISOR-only like a commit. A
@@ -306,6 +291,21 @@ void linmem_slot_unmap(uint64_t va_base, uint64_t from_page, uint64_t to_page) {
 
 #define LINMEM_DECOMMIT_BATCH 64u
 
+/* Unmaps `pages` pages from va_base in the CURRENT root and frees the frame each
+ * one resolved to.  A page that is not mapped is skipped, so the range may be
+ * larger than what was committed and calling it twice for the same range is
+ * safe — the second pass finds nothing to resolve.
+ *
+ * A frame is freed only after paging_unmap_range_in_root has dropped its
+ * page's translation on every CPU: the slot VA is in the shared kernel half,
+ * so any CPU that ran a host call for the owner may still hold it, and a frame
+ * freed earlier could be reached through that stale entry once the allocator
+ * hands it to someone else.  Pages go in batches of LINMEM_DECOMMIT_BATCH, one
+ * cross-CPU invalidation per batch.
+ *
+ * It must run under the same root the pages were committed in: the frame to free
+ * is recovered by walking that root, and a walk in the wrong address space frees
+ * nothing (or, if the VA resolves elsewhere, the wrong frame). */
 void linmem_slot_decommit(uint64_t va_base, uint64_t pages) {
     uint64_t frames[LINMEM_DECOMMIT_BATCH];
     for (uint64_t first = 0; first < pages; first += LINMEM_DECOMMIT_BATCH) {

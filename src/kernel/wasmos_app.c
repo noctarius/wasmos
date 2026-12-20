@@ -1274,11 +1274,23 @@ int32_t wasmos_app_check_imports(const wasmos_app_desc_t* desc) {
     }
 #else
     /* A link set's main module: its imports are judged over the whole link
-     * set, by wasmos_app_check_link_set once its libraries are read. */
+     * set, by wasmos_app_check_link_set once its libraries are read. A
+     * dynamically linked module that needs no library would start as a single
+     * module, which imports no memory or table, and is refused here.
+     * TODO: a link set of the main module alone (position-independent code
+     * with no NEEDED library) is not loaded as a link set. */
     dylink_module_t payload;
     if (dylink_module_parse(desc->wasm_bytes, desc->wasm_size, &payload) == 0 &&
         payload.has_dylink) {
-        return 0;
+        if (payload.needed_count != 0u) {
+            return 0;
+        }
+        char refused[64];
+        wasmos_app_log_name(refused, sizeof(refused), desc->name, desc->name_len);
+        klog_printf("[wasmos-app] refused, a dynamically linked module that needs no "
+                    "library: %s\n",
+                    refused);
+        return WASMOS_ERR_DL_UNSUPPORTED;
     }
 #endif
     wasm_import_ref_t unknown;
@@ -1423,7 +1435,11 @@ int wasmos_app_signature_valid(const wasmos_app_desc_t* desc) {
  *
  * Returns 0 with the instance marked active, or -1 for a NULL instance or desc,
  * a zero owner context, a name or entry that does not fit, an INVALID trust, a
- * refused capability, an unresolvable subsystem, or a failed start hook.  On
+ * refused capability, an unresolvable subsystem, or a failed start hook.  A
+ * link set (lib_count != 0) fails with a negative packed code instead: the
+ * start hook's (wasm_driver_start), WASMOS_NOMEM, or WASMOS_ERR_DL_NOT_LIBRARY.
+ * TODO: the other failures are a bare -1, which the spawner sees only as
+ * PROC_EXIT_REASON_START_FAILED.  On
  * failure the instance is left inactive, but capabilities already granted to the
  * context are NOT withdrawn. */
 int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* desc,
@@ -1520,7 +1536,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
         if (!start_libs) {
             klog_write("[wasmos-app] start failed: no memory for the link set\n");
             instance->ops = 0;
-            return -1;
+            return WASMOS_NOMEM;
         }
         for (uint32_t i = 0; i < lib_count; ++i) {
             wasmos_app_desc_t lib;
@@ -1529,7 +1545,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
                 klog_write("[wasmos-app] start failed: a library package does not parse\n");
                 kmem_free(start_libs);
                 instance->ops = 0;
-                return -1;
+                return WASMOS_ERR_DL_NOT_LIBRARY;
             }
             start_libs[i].soname = libs[i].soname;
             start_libs[i].soname_len = libs[i].soname_len;
@@ -1550,7 +1566,7 @@ int wasmos_app_start(wasmos_app_instance_t* instance, const wasmos_app_desc_t* d
     if (start_rc != 0) {
         klog_write("[wasmos-app] start failed\n");
         instance->ops = 0;
-        return -1;
+        return lib_count != 0u ? start_rc : -1;
     }
 
     instance->flags = desc->flags;

@@ -33,10 +33,10 @@ import "unsafe"
 //	IPCFuture    one in-flight request as a future; Init re-arms it, Send refuses
 //	             while the previous round trip is live, and the reply is copied
 //	             into the record before the future settles
-//	FSRequest    an IPCFuture pre-armed for the filesystem protocol: it resolves
-//	             only on an FS_IPC_RESP reply and rejects anything else, error
-//	             replies included, so the backend's packed status is not surfaced
-//	             (TODO(#655): reject with the reply's WASMOS_ERR_FS_* code)
+//	FSRequest    an IPCFuture pre-armed for the filesystem protocol, plus the
+//	             message it sent: it resolves only on an FS_IPC_RESP reply,
+//	             sends the message again on WASMOS_ERR_FS_BUSY, and rejects with
+//	             the packed code an FS_IPC_ERROR reply carries
 //	FSOperation  one typed filesystem request plus the transfer buffer the C
 //	             helpers acquire, borrow to the FS manager, and release in Finish
 type Runtime struct{ storage [6]uint32 }
@@ -47,8 +47,8 @@ type Continuation struct{ storage [15]uint32 }
 type FutureGroup struct{ storage [14]uint32 }
 type EventLoop struct{ storage [161]uint32 }
 type IPCFuture struct{ storage [20]uint32 }
-type FSRequest struct{ storage [20]uint32 }
-type FSOperation struct{ storage [24]uint32 }
+type FSRequest struct{ storage [28]uint32 }
+type FSOperation struct{ storage [32]uint32 }
 
 // AsyncFSOperation owns the ABI operation, continuation records, and path
 // storage needed by one typed filesystem thenable.
@@ -759,7 +759,8 @@ func (op *FSOperation) Stat(loop *EventLoop, endpoint, reply int32, path []byte)
 // Finish copies a settled read payload into dst, copies the reply into reply
 // when non-nil, releases the operation's transfer buffer (idempotently) and
 // returns the reply's Arg0 -- an fd for open, a byte count for read/write, a
-// size for stat -- or -1 when the payload could not be copied out.
+// size for stat -- or, for a rejected request, the negative packed code it
+// rejected with; WASMOS_ERR_FS_BUFFER when the payload could not be copied out.
 //
 // Call it only after the future has settled: the stored reply starts zeroed, so
 // an early call reports 0 rather than a real status. An empty dst skips the copy
@@ -837,8 +838,8 @@ func asyncFSOperation() *AsyncFSOperation {
 // are only usable inside a live RunAsyncApp: outside it the wrapper has no loop
 // or reply endpoint and the request cannot be sent. None of them blocks; the
 // outcome is taken with Result once the operation settles, and a backend refusal
-// arrives as an FS error message that rejects the future with -1, losing the
-// packed WASMOS_ERR_FS_* code. path is copied into the operation and must be
+// rejects the future with the packed code its FS error reply carries. path is
+// copied into the operation and must be
 // non-empty and under 256 bytes.
 func (fsAPI) OpenAsync(path string, flags int32) *AsyncFSOperation {
 	op := asyncFSOperation()

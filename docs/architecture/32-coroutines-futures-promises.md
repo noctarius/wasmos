@@ -2690,10 +2690,19 @@ not cancel transport work, so any late reply follows ordinary event-loop
 dispatch. Rust, Zig, and Go expose the same event-loop and IPC-future storage
 records over that C implementation.
 
+A protocol callback may also answer `WASMOS_SYS_IPC_FUTURE_RESENT`: it has sent
+the request again on the same record, the reply settles nothing, and the future
+waits for the next one.
+
 The synchronous filesystem shims remain available. Their additive async entry
 points (`fs.RequestAsync`, `wasmos::fs::request_async`, and
 `wasmos.fs.requestAsync`) submit an FS protocol message through a caller-owned
-`FSRequest` and return its future. Any transfer buffer named by the request
+`FSRequest` and return its future. The future reports a request the way the
+synchronous bindings do (`libc_fs_exchange`): it resolves on `FS_IPC_RESP`,
+rejects with the packed code an `FS_IPC_ERROR` reply carries, and on
+`WASMOS_ERR_FS_BUSY` yields and sends the recorded message again, up to
+`WASMOS_SYS_FS_BUSY_RETRY_LIMIT` (256) tries; a failed send or a reply that is
+neither rejects with `WASMOS_ERR_FS_BACKEND_IPC`. Any transfer buffer named by the request
 remains caller-owned until that future settles; this is the building block for
 typed async open/read/write/close/unlink/stat state machines.
 

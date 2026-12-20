@@ -77,6 +77,12 @@ int32_t wasmos_ipc_last_field(int32_t field) {
         return 0;
     }
 }
+/* The FS request future (ipc_future_wasm.c) yields before re-sending a request
+ * fs-manager answered BUSY; nothing here runs concurrently, so it returns. */
+int32_t wasmos_sched_yield(void) {
+    return 0;
+}
+
 int32_t wasmos_ipc_select_create(void) {
     return -1;
 }

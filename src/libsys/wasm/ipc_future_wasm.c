@@ -2,6 +2,8 @@
 #include "wasmos/gfx_events.h"
 #include "wasmos/libsys.h"
 
+/* TODO(#658): a non-negative status, and the -1 an intent that cannot be posted
+ * reports, reject a generic IPC future with a bare -1 that names no condition. */
 static int32_t ipc_future_status(int32_t status) {
     return status < 0 ? status : -1;
 }
@@ -64,6 +66,12 @@ static void ipc_future_reply(void* user, const wasmos_ipc_message_t* reply) {
     if (operation->reply_status) {
         status = operation->reply_status(operation->user, &operation->reply);
     }
+    /* RESENT keeps the future waiting only when a request is in flight again;
+     * a predicate that answers it without sending rejects below instead, as
+     * nothing would ever settle the future otherwise. */
+    if (status == WASMOS_SYS_IPC_FUTURE_RESENT && operation->active) {
+        return;
+    }
     if (status == 0) {
         (void)wasmos_promise_resolve(&operation->promise, (uintptr_t)&operation->reply);
     } else {
@@ -83,42 +91,70 @@ void wasmos_sys_wasm_ipc_future_init(wasmos_sys_wasm_ipc_future_t* operation,
     operation->user = user;
 }
 
-wasmos_future_t* wasmos_sys_wasm_ipc_future_send(wasmos_sys_event_loop_t* loop,
-                                                 wasmos_sys_wasm_ipc_future_t* operation,
-                                                 int32_t destination_endpoint,
-                                                 int32_t source_endpoint, int32_t msg_type,
-                                                 int32_t arg0, int32_t arg1, int32_t arg2,
-                                                 int32_t arg3, int32_t* out_request_id) {
+/* Posts one request for a pending, inactive record and arms the record for its
+ * reply. Returns the intent's status; the record is left untouched when the
+ * post fails, so the caller chooses what the future rejects with. */
+static int32_t ipc_future_post(wasmos_sys_event_loop_t* loop,
+                               wasmos_sys_wasm_ipc_future_t* operation,
+                               int32_t destination_endpoint, int32_t source_endpoint,
+                               int32_t msg_type, int32_t arg0, int32_t arg1, int32_t arg2,
+                               int32_t arg3, int32_t* out_request_id) {
     int32_t request_id = 0;
-    int32_t status;
-
-    if (out_request_id) {
-        *out_request_id = 0;
-    }
-    if (!loop || !operation || operation->active ||
-        operation->future.state != WASMOS_FUTURE_PENDING) {
-        return NULL;
-    }
-    status = wasmos_sys_intent_send(loop,
-                                    destination_endpoint,
-                                    source_endpoint,
-                                    msg_type,
-                                    arg0,
-                                    arg1,
-                                    arg2,
-                                    arg3,
-                                    ipc_future_reply,
-                                    operation,
-                                    &request_id);
+    int32_t status = wasmos_sys_intent_send(loop,
+                                            destination_endpoint,
+                                            source_endpoint,
+                                            msg_type,
+                                            arg0,
+                                            arg1,
+                                            arg2,
+                                            arg3,
+                                            ipc_future_reply,
+                                            operation,
+                                            &request_id);
     if (status != 0) {
-        (void)wasmos_promise_reject(&operation->promise, ipc_future_status(status));
-        return &operation->future;
+        return status;
     }
     operation->loop = loop;
     operation->request_id = request_id;
     operation->active = 1u;
     if (out_request_id) {
         *out_request_id = request_id;
+    }
+    return 0;
+}
+
+static int ipc_future_sendable(const wasmos_sys_event_loop_t* loop,
+                               const wasmos_sys_wasm_ipc_future_t* operation) {
+    return loop && operation && !operation->active &&
+           operation->future.state == WASMOS_FUTURE_PENDING;
+}
+
+wasmos_future_t* wasmos_sys_wasm_ipc_future_send(wasmos_sys_event_loop_t* loop,
+                                                 wasmos_sys_wasm_ipc_future_t* operation,
+                                                 int32_t destination_endpoint,
+                                                 int32_t source_endpoint, int32_t msg_type,
+                                                 int32_t arg0, int32_t arg1, int32_t arg2,
+                                                 int32_t arg3, int32_t* out_request_id) {
+    int32_t status;
+
+    if (out_request_id) {
+        *out_request_id = 0;
+    }
+    if (!ipc_future_sendable(loop, operation)) {
+        return NULL;
+    }
+    status = ipc_future_post(loop,
+                             operation,
+                             destination_endpoint,
+                             source_endpoint,
+                             msg_type,
+                             arg0,
+                             arg1,
+                             arg2,
+                             arg3,
+                             out_request_id);
+    if (status != 0) {
+        (void)wasmos_promise_reject(&operation->promise, ipc_future_status(status));
     }
     return &operation->future;
 }
@@ -138,18 +174,52 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation) 
     return operation ? &operation->reply : NULL;
 }
 
-/* TODO(#655): an FS_IPC_ERROR reply rejects as -1, so the future drops the
- * packed WASMOS_ERR_FS_* code the reply carries and BUSY is not retried. */
+/* Sends the request's recorded message on its record. */
+static int32_t fs_request_post(wasmos_sys_wasm_fs_request_t* request, wasmos_sys_event_loop_t* loop,
+                               int32_t* out_request_id) {
+    return ipc_future_post(loop,
+                           &request->ipc,
+                           request->fs_endpoint,
+                           request->reply_endpoint,
+                           request->msg_type,
+                           request->args[0],
+                           request->args[1],
+                           request->args[2],
+                           request->args[3],
+                           out_request_id);
+}
+
+/* The FS reply predicate (wasmos_sys_wasm_fs_request_init). An FS_IPC_ERROR
+ * carries the backend's packed code in arg0, relayed unchanged by fs-manager;
+ * BUSY says fs-manager had no record free, so the backend is given a turn and
+ * the same message goes again, as libc_fs_exchange does. */
 static int32_t fs_reply_status(void* user, const wasmos_ipc_message_t* reply) {
-    (void)user;
-    return reply && reply->type == FS_IPC_RESP ? 0 : -1;
+    wasmos_sys_wasm_fs_request_t* request = user;
+
+    if (!request || !reply) {
+        return WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    if (reply->type == FS_IPC_RESP) {
+        return 0;
+    }
+    if (reply->type != FS_IPC_ERROR || reply->arg0 >= 0) {
+        return WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    if (reply->arg0 == WASMOS_ERR_FS_BUSY &&
+        ++request->busy_tries < WASMOS_SYS_FS_BUSY_RETRY_LIMIT) {
+        (void)wasmos_sched_yield();
+        return fs_request_post(request, request->ipc.loop, NULL) == 0 ? WASMOS_SYS_IPC_FUTURE_RESENT
+                                                                      : WASMOS_ERR_FS_BACKEND_IPC;
+    }
+    return reply->arg0;
 }
 
 void wasmos_sys_wasm_fs_request_init(wasmos_sys_wasm_fs_request_t* request) {
     if (!request) {
         return;
     }
-    wasmos_sys_wasm_ipc_future_init(&request->ipc, fs_reply_status, NULL);
+    *request = (wasmos_sys_wasm_fs_request_t){0};
+    wasmos_sys_wasm_ipc_future_init(&request->ipc, fs_reply_status, request);
 }
 
 wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
@@ -158,19 +228,25 @@ wasmos_future_t* wasmos_sys_wasm_fs_request_send(wasmos_sys_event_loop_t* loop,
                                                  int32_t msg_type, int32_t arg0, int32_t arg1,
                                                  int32_t arg2, int32_t arg3,
                                                  int32_t* out_request_id) {
-    if (!request || fs_endpoint < 0 || reply_endpoint < 0) {
+    if (out_request_id) {
+        *out_request_id = 0;
+    }
+    if (!request || fs_endpoint < 0 || reply_endpoint < 0 ||
+        !ipc_future_sendable(loop, &request->ipc)) {
         return NULL;
     }
-    return wasmos_sys_wasm_ipc_future_send(loop,
-                                           &request->ipc,
-                                           fs_endpoint,
-                                           reply_endpoint,
-                                           msg_type,
-                                           arg0,
-                                           arg1,
-                                           arg2,
-                                           arg3,
-                                           out_request_id);
+    request->fs_endpoint = fs_endpoint;
+    request->reply_endpoint = reply_endpoint;
+    request->msg_type = msg_type;
+    request->args[0] = arg0;
+    request->args[1] = arg1;
+    request->args[2] = arg2;
+    request->args[3] = arg3;
+    request->busy_tries = 0;
+    if (fs_request_post(request, loop, out_request_id) != 0) {
+        (void)wasmos_promise_reject(&request->ipc.promise, WASMOS_ERR_FS_BACKEND_IPC);
+    }
+    return &request->ipc.future;
 }
 
 const wasmos_ipc_message_t*
@@ -351,18 +427,24 @@ int32_t wasmos_sys_wasm_fs_operation_finish(wasmos_sys_wasm_fs_operation_t* oper
                                             void* read_dst, int32_t read_capacity,
                                             wasmos_ipc_message_t* out_reply) {
     const wasmos_ipc_message_t* reply;
-    int32_t result = -1;
+    int32_t result;
+    int32_t status = 0;
+    uintptr_t value = 0;
     if (!operation)
-        return -1;
+        return WASMOS_ERR_FS_BAD_ARGS;
     reply = wasmos_sys_wasm_fs_request_reply(&operation->request);
-    if (reply) {
-        if (out_reply)
-            *out_reply = *reply;
+    if (out_reply)
+        *out_reply = *reply;
+    /* A rejected request reports its rejection: a send that failed, or a reply
+     * that was no response, leaves no arg0 that means anything. */
+    if (wasmos_future_poll(&operation->request.ipc.future, &status, &value) && status < 0) {
+        result = status;
+    } else {
         result = reply->arg0;
         if (read_dst && result >= 0 && result <= read_capacity && result <= operation->length &&
             operation->has_buffer &&
             wasmos_xfer_buffer_read(operation->buffer_id, read_dst, result, 0) != 0)
-            result = -1;
+            result = WASMOS_ERR_FS_BUFFER;
     }
     fs_operation_release(operation);
     return result;

@@ -32,6 +32,14 @@ static wasmos_ipc_message_t sent_message;
 static wasmos_ipc_message_t queued_message;
 static int queued_reply;
 static int send_status;
+/* Sends and yields since a case last zeroed them. */
+static int send_count;
+static int yield_count;
+
+int32_t wasmos_sched_yield(void) {
+    ++yield_count;
+    return 0;
+}
 
 /* Typed filesystem operations use transfer buffers.  This coroutine unit
  * fixture only validates IPC/future behaviour, so minimal hostcall stubs keep
@@ -80,6 +88,7 @@ int32_t wasmos_ipc_send(int32_t destination, int32_t source, int32_t type, int32
                                           .arg3 = arg3,
                                           .source = source,
                                           .destination = destination};
+    ++send_count;
     return send_status;
 }
 
@@ -543,6 +552,189 @@ static int test_fs_request_future(void) {
     return 0;
 }
 
+/* Regression: #655 -- an FS request's future rejected every FS_IPC_ERROR reply
+ * with -1, dropping the packed code the reply carries, and failed at once on
+ * fs-manager's retryable WASMOS_ERR_FS_BUSY. The synchronous bindings
+ * (libc_fs_exchange, src/libc/src/unistd.c) return the reply's code and retry
+ * BUSY up to 256 tries, yielding between them. */
+
+/* Sends `msg_type` on a fresh FS request and answers it with one reply. */
+static wasmos_future_t* fs_request_answered(wasmos_sys_event_loop_t* loop,
+                                            wasmos_sys_wasm_fs_request_t* request, int32_t type,
+                                            int32_t arg0) {
+    wasmos_future_t* future;
+
+    wasmos_sys_wasm_fs_request_init(request);
+    future =
+        wasmos_sys_wasm_fs_request_send(loop, request, 44, 55, FS_IPC_OPEN_REQ, 1, 2, 3, 4, NULL);
+    queued_message =
+        (wasmos_ipc_message_t){.type = type, .request_id = sent_message.request_id, .arg0 = arg0};
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(loop, 1);
+    return future;
+}
+
+static int test_fs_request_rejects_with_the_reply_code(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t request;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    future = fs_request_answered(&loop, &request, FS_IPC_ERROR, WASMOS_ERR_FS_NOT_FOUND);
+    if (!future || !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_FS_NOT_FOUND) {
+        return __LINE__;
+    }
+    /* An error reply that carries no code, and a reply of an unexpected type,
+     * are a broken exchange rather than a verdict on the request. */
+    future = fs_request_answered(&loop, &request, FS_IPC_ERROR, 0);
+    if (!future || !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_FS_BACKEND_IPC) {
+        return __LINE__;
+    }
+    future = fs_request_answered(&loop, &request, 0x77, 0);
+    if (!future || !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_FS_BACKEND_IPC) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+static int test_fs_request_retries_busy(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t request;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+    int32_t first_id;
+
+    send_status = 0;
+    queued_reply = 0;
+    send_count = 0;
+    yield_count = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    future = fs_request_answered(&loop, &request, FS_IPC_ERROR, WASMOS_ERR_FS_BUSY);
+    first_id = queued_message.request_id;
+    if (!future || wasmos_future_poll(future, &status, &value) || send_count != 2 ||
+        sent_message.request_id == first_id || sent_message.type != FS_IPC_OPEN_REQ ||
+        sent_message.destination != 44 || sent_message.source != 55 || sent_message.arg0 != 1 ||
+        sent_message.arg1 != 2 || sent_message.arg2 != 3 || sent_message.arg3 != 4) {
+        return __LINE__;
+    }
+    queued_message = (wasmos_ipc_message_t){
+        .type = FS_IPC_ERROR, .request_id = sent_message.request_id, .arg0 = WASMOS_ERR_FS_BUSY};
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    queued_message = (wasmos_ipc_message_t){
+        .type = FS_IPC_RESP, .request_id = sent_message.request_id, .arg0 = 17};
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    if (!wasmos_future_poll(future, &status, &value) || status != 0 || send_count != 3 ||
+        yield_count != 2 || wasmos_sys_wasm_fs_request_reply(&request)->arg0 != 17) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+static int test_fs_request_busy_that_never_clears(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_request_t request;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    send_count = 0;
+    yield_count = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    future = fs_request_answered(&loop, &request, FS_IPC_ERROR, WASMOS_ERR_FS_BUSY);
+    for (int i = 0; i < 1000 && future && !wasmos_future_poll(future, &status, &value); ++i) {
+        queued_message = (wasmos_ipc_message_t){.type = FS_IPC_ERROR,
+                                                .request_id = sent_message.request_id,
+                                                .arg0 = WASMOS_ERR_FS_BUSY};
+        queued_reply = 1;
+        (void)wasmos_sys_event_loop_poll(&loop, 1);
+    }
+    if (!future || !wasmos_future_poll(future, &status, &value) || status != WASMOS_ERR_FS_BUSY ||
+        send_count != 256 || yield_count != 255) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* A predicate that answers WASMOS_SYS_IPC_FUTURE_RESENT without having sent
+ * anything (a boolean "mismatch" result is 1) rejects the future: with no intent
+ * behind it, nothing would ever settle a future left pending. */
+static int32_t answers_one(void* user, const wasmos_ipc_message_t* reply) {
+    (void)user;
+    (void)reply;
+    return 1;
+}
+
+static int test_ipc_future_resent_without_a_send_rejects(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_ipc_future_t operation;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    send_status = 0;
+    queued_reply = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    wasmos_sys_wasm_ipc_future_init(&operation, answers_one, NULL);
+    future = wasmos_sys_wasm_ipc_future_send(&loop, &operation, 44, 55, 0x280, 0, 0, 0, 0, NULL);
+    queued_message = (wasmos_ipc_message_t){.type = 0x280, .request_id = sent_message.request_id};
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    if (!future || !wasmos_future_poll(future, &status, &value) || status >= 0) {
+        return __LINE__;
+    }
+    return 0;
+}
+
+/* finish() reports how the operation settled: a rejected request's status, not
+ * the zeroed reply a send failure leaves behind, which would read as success. */
+static int test_fs_operation_finish_reports_a_rejection(void) {
+    wasmos_sys_event_loop_t loop;
+    wasmos_sys_wasm_fs_operation_t operation;
+    wasmos_future_t* future;
+    int32_t status = 0;
+    uintptr_t value = 0;
+
+    queued_reply = 0;
+    wasmos_sys_event_loop_init(&loop, 55, 900);
+    wasmos_sys_wasm_fs_operation_init(&operation);
+    send_status = 1;
+    future = wasmos_sys_wasm_fs_close_async(&loop, &operation, 44, 55, 3, NULL);
+    send_status = 0;
+    if (!future || !wasmos_future_poll(future, &status, &value) ||
+        status != WASMOS_ERR_FS_BACKEND_IPC) {
+        return __LINE__;
+    }
+    if (wasmos_sys_wasm_fs_operation_finish(&operation, NULL, 0, NULL) !=
+        WASMOS_ERR_FS_BACKEND_IPC) {
+        return __LINE__;
+    }
+    future = wasmos_sys_wasm_fs_close_async(&loop, &operation, 44, 55, 3, NULL);
+    queued_message = (wasmos_ipc_message_t){
+        .type = FS_IPC_ERROR, .request_id = sent_message.request_id, .arg0 = WASMOS_ERR_FS_BAD_FD};
+    queued_reply = 1;
+    (void)wasmos_sys_event_loop_poll(&loop, 1);
+    if (!future ||
+        wasmos_sys_wasm_fs_operation_finish(&operation, NULL, 0, NULL) != WASMOS_ERR_FS_BAD_FD) {
+        return __LINE__;
+    }
+    if (wasmos_sys_wasm_fs_operation_finish(NULL, NULL, 0, NULL) != WASMOS_ERR_FS_BAD_ARGS) {
+        return __LINE__;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------------
  * Parity with the native suite (tests/unit/test_native_coroutine.c). None of
  * the scenarios below depend on the stackful model, so they apply to the
@@ -996,6 +1188,11 @@ static const wasmos_test_case_t k_cases[] = {
     WASMOS_TEST_CASE(test_ipc_future),
     WASMOS_TEST_CASE(test_exported_loop_calls),
     WASMOS_TEST_CASE(test_fs_request_future),
+    WASMOS_TEST_CASE(test_fs_request_rejects_with_the_reply_code),
+    WASMOS_TEST_CASE(test_fs_request_retries_busy),
+    WASMOS_TEST_CASE(test_fs_request_busy_that_never_clears),
+    WASMOS_TEST_CASE(test_fs_operation_finish_reports_a_rejection),
+    WASMOS_TEST_CASE(test_ipc_future_resent_without_a_send_rejects),
     WASMOS_TEST_CASE(test_multiple_waiters),
     WASMOS_TEST_CASE(test_multiple_joiners),
     WASMOS_TEST_CASE(test_scheduler_stress),

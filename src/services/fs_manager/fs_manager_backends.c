@@ -1,6 +1,8 @@
 /* fs_manager_backends.c - backend-table decisions for the FS manager service */
 #include "fs_manager_backends.h"
 
+#include <stdio.h>
+
 /* FS_TYPE_* arrives through this header, which pulls the generated
  * abi/constants.yaml values. */
 #include "wasmos_driver_abi.h"
@@ -106,4 +108,36 @@ const char* fsmgr_backend_fs_name(const fs_backend_t* backend) {
         }
     }
     return "fs";
+}
+
+static const char* const k_sysfs_attrs[] = {0, "path", "type", "source", "backend_pid"};
+_Static_assert(sizeof(k_sysfs_attrs) / sizeof(k_sysfs_attrs[0]) == FSMGR_SYSFS_ATTR_COUNT + 1u,
+               "one file name per attribute");
+
+const char* fsmgr_sysfs_attr_name(uint32_t attr) {
+    return attr >= 1u && attr <= FSMGR_SYSFS_ATTR_COUNT ? k_sysfs_attrs[attr] : 0;
+}
+
+int32_t fsmgr_backend_render(const fs_backend_t* backend, uint32_t attr, char* out, uint32_t cap) {
+    int n;
+    switch (attr) {
+    case FSMGR_SYSFS_PATH:
+        n = snprintf(out, cap, "%s\n", backend->mount_path);
+        break;
+    case FSMGR_SYSFS_TYPE:
+        n = snprintf(out, cap, "%s\n", fsmgr_backend_fs_name(backend));
+        break;
+    case FSMGR_SYSFS_SOURCE:
+        n = snprintf(out, cap, "%s\n", backend->source_id);
+        break;
+    case FSMGR_SYSFS_BACKEND_PID:
+        n = snprintf(out, cap, "%d\n", (int)backend->pid);
+        break;
+    default:
+        return WASMOS_ERR_SYSFS_NODE_GONE;
+    }
+    if (n < 0 || (uint32_t)n >= cap) {
+        return WASMOS_ERR_SYSFS_BAD_REQUEST;
+    }
+    return (int32_t)n;
 }

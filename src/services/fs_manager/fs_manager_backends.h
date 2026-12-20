@@ -56,4 +56,23 @@ const char* fsmgr_backend_fs_name(const fs_backend_t* backend);
  * mount path nothing can route to, and is refused for that reason. */
 int32_t fsmgr_mount_path_from_reported(const char* reported, char* out, uint32_t out_cap);
 
+/* /sys/mounts (docs/architecture/40-sysfs.md, "Layout"): one directory per
+ * mount, named by its mount_id, holding one value per attribute. */
+typedef enum {
+    FSMGR_SYSFS_PATH = 1,    /* the mount path */
+    FSMGR_SYSFS_TYPE,        /* fsmgr_backend_fs_name, as `mount` prints it */
+    FSMGR_SYSFS_SOURCE,      /* the device's canonical id; empty for none */
+    FSMGR_SYSFS_BACKEND_PID, /* the backend's process */
+    FSMGR_SYSFS_ATTR_COUNT = FSMGR_SYSFS_BACKEND_PID,
+} fsmgr_sysfs_attr_t;
+
+/* The file name of attribute `attr`, or NULL outside 1..FSMGR_SYSFS_ATTR_COUNT. */
+const char* fsmgr_sysfs_attr_name(uint32_t attr);
+
+/* Writes attribute `attr` of `backend` into `out` (`cap` bytes) as one
+ * newline-terminated line and returns its length. A value that does not fit
+ * is refused with WASMOS_ERR_SYSFS_BAD_REQUEST rather than cut; an unknown
+ * attribute is WASMOS_ERR_SYSFS_NODE_GONE. */
+int32_t fsmgr_backend_render(const fs_backend_t* backend, uint32_t attr, char* out, uint32_t cap);
+
 #endif

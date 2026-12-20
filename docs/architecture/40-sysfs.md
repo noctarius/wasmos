@@ -3,9 +3,9 @@
 > **Documentation status: Mixed reference and proposal.** The backend, the
 > registration and render protocol, entitlement, sweeping, the built-in
 > `version`, `/dev` and the built-in device nodes `null`, `zero` and `urandom`,
-> the libsys owner helper and device-manager's `devices/` (Implementation
-> Order, steps 1-3) are implemented; steps 4-7 are proposed. The work is
-> tracked by #639.
+> the libsys owner helper, device-manager's `devices/`, fs-manager's `mounts/`
+> and the supervisor's `units/` (Implementation Order, steps 1-4) are
+> implemented; steps 5-7 are proposed. The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
 class discovery), [Capability and Policy](10-capability-and-policy.md),
@@ -75,8 +75,8 @@ registration descriptors -- one subtree per request, so a refusal costs only
 that subtree -- sends one request at a time in the order the owner made them,
 registers everything again when a sysfs appears, and answers each
 render by calling the owner's render function with the node's token.
-device-manager uses it. The test-only owner, `examples/c/sysfs_probe`, speaks
-the protocol directly.
+device-manager, fs-manager and the supervisor use it. The test-only owner,
+`examples/c/sysfs_probe`, speaks the protocol directly.
 
 ### Layout
 
@@ -115,7 +115,19 @@ ordinal among the devices of that `_HID` in acpi-bus's namespace order (acpi-bus
 reports no `_UID`), a block device or a volume by its canonical id
 ([Partition Manager](36-partition-manager-and-block-identity.md)), a service by
 its name, a class by `class/instance`, a process by its
-pid, a unit by its unit name. Never by a slot index or a table position.
+pid, a unit by its unit name, a mount by its number. Never by a slot index or a
+table position.
+
+- **Unit names.** A unit name may hold a path (`fs_sysfs@/sys`), and a node's
+  name is one path component, so the directory writes `/` as `%2F` and `%` as
+  `%25`: `units/fs_sysfs@%2Fsys`. The escape is reversible, so two units never
+  share a directory.
+- **Mount numbers.** A mount is named by the number fs-manager gives it when it
+  is made, counting from 0, never given again while fs-manager runs. A mount
+  path is not a component, and the order mounts are made in varies from boot to
+  boot, so a reader finds a mount by its `path` file, not by its number.
+  fs-manager is a critical unit and never restarts, so a number lasts as long
+  as the mount.
 
 **Values.** One value per file, as text, newline-terminated:
 `cat /sys/devices/pci/0000:00:03.0/vendor` prints `0x1af4`. A value that is a
@@ -290,7 +302,8 @@ registration and carries on. Two loops make any wait a deadlock:
 - **fs-manager → sysfs → fs-manager.** Reading `/sys/mounts/0/path` is a
   request fs-manager routes to sysfs, which asks fs-manager to render it. Both
   ends serve from their loops, so the render is answered while the read is
-  pending.
+  pending: fs-manager's owner endpoint is in the select set its main loop parks
+  on, and the loop serves the owner endpoint at the top of every turn.
 - **fs-manager → sysfs → device-manager → fs-manager.** device-manager reads its
   rules and spawns its drivers through fs-manager. If it waited on a REGISTER
   reply while sysfs waited on one of its renders, neither would move. It does

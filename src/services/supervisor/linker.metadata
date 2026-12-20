@@ -27,3 +27,9 @@ flags = 0
 [[capabilities]]
 name = "spawn.grant"
 flags = 0
+
+# sysfs.register: /sys/units is the supervisor's (docs/architecture/40-sysfs.md,
+# "Entitlement"; sysfs's table gives it to the service name "supervisor").
+[[capabilities]]
+name = "sysfs.register"
+flags = 0

@@ -696,6 +696,18 @@ asks again with room for `total`, as `svc list` does. `svc` asks three times;
 a listing still short after that is reported as incomplete, and `svc status`
 then does not claim that a unit missing from it does not exist.
 
+**`/sys/units`.** The unit table is also a sysfs subtree
+([sysfs](40-sysfs.md)): one directory per held unit, named by the unit name with
+`/` written `%2F`, holding `state`, `restart`, `pid` and `exit` (the reason and
+status of the last end, `none` before one), each rendered from the unit when it
+is read. A unit is registered when it is admitted and unregistered when it is
+released; its id, never reused, is in the node's token, so a render for a
+released unit answers "node gone". Registration and renders run through the
+libsys sysfs owner helper on an owner endpoint of the supervisor's own. That
+endpoint is in the select set of the supervisor's event loop, without being
+one of the loop's endpoints: a render wakes the loop's park, and the owner
+endpoint is served after every poll. Neither side waits for the other.
+
 **Lifecycle.** Every spawn is a `PROC_IPC_SPAWN_WATCHED` whose notify
 endpoint is the supervisor's own, one in flight at a time, so the spawn reply
 precedes every event of the child. The earliest-submitted due unit is sent

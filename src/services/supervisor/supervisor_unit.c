@@ -1,6 +1,7 @@
 #include "wasmos/args.h"
 #include "supervisor_unit.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "../../../abi/generated/c/wasmos_constants.h"
@@ -958,4 +959,75 @@ const char* sv_reason_name(uint32_t reason) {
     default:
         return "unknown";
     }
+}
+
+const char* sv_restart_name(sv_restart_t restart) {
+    switch (restart) {
+    case SV_RESTART_NEVER:
+        return "never";
+    case SV_RESTART_ALWAYS:
+        return "always";
+    default:
+        return "on-failure";
+    }
+}
+
+static const char* const k_sysfs_attrs[] = {0, "state", "restart", "pid", "exit"};
+_Static_assert(sizeof(k_sysfs_attrs) / sizeof(k_sysfs_attrs[0]) == SV_SYSFS_ATTR_COUNT + 1u,
+               "one file name per attribute");
+
+const char* sv_sysfs_attr_name(uint32_t attr) {
+    return attr >= 1u && attr <= SV_SYSFS_ATTR_COUNT ? k_sysfs_attrs[attr] : 0;
+}
+
+int32_t sv_unit_sysfs_name(const char* name, char* out, uint32_t cap) {
+    uint32_t len = 0;
+    if (!out || cap == 0u) {
+        return WASMOS_ERR_SYSFS_BAD_REQUEST;
+    }
+    for (const char* c = name ? name : ""; *c != '\0'; ++c) {
+        const char* esc = *c == '%' ? "%25" : *c == '/' ? "%2F" : 0;
+        uint32_t n = esc ? 3u : 1u;
+        if (len + n >= cap) {
+            out[0] = '\0';
+            return WASMOS_ERR_SYSFS_BAD_REQUEST;
+        }
+        if (esc) {
+            memcpy(out + len, esc, 3u);
+        } else {
+            out[len] = *c;
+        }
+        len += n;
+    }
+    out[len] = '\0';
+    return (int32_t)len;
+}
+
+int32_t sv_unit_render(const sv_unit_t* unit, uint32_t attr, char* out, uint32_t cap) {
+    int n;
+    switch (attr) {
+    case SV_SYSFS_STATE:
+        n = snprintf(out, cap, "%s\n", sv_state_name(unit->state));
+        break;
+    case SV_SYSFS_RESTART:
+        n = snprintf(out, cap, "%s\n", sv_restart_name(unit->restart));
+        break;
+    case SV_SYSFS_PID:
+        n = snprintf(out, cap, "%u\n", (unsigned)unit->pid);
+        break;
+    case SV_SYSFS_EXIT:
+        n = unit->last_reason == 0u ? snprintf(out, cap, "none\n")
+                                    : snprintf(out,
+                                               cap,
+                                               "%s %d\n",
+                                               sv_reason_name(unit->last_reason),
+                                               (int)unit->last_status);
+        break;
+    default:
+        return WASMOS_ERR_SYSFS_NODE_GONE;
+    }
+    if (n < 0 || (uint32_t)n >= cap) {
+        return WASMOS_ERR_SYSFS_BAD_REQUEST;
+    }
+    return (int32_t)n;
 }

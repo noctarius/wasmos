@@ -326,8 +326,12 @@ So every request `fs_manager` sends a backend is a RECORD
   id. Two clients may use one id at one backend, and their replies would be
   indistinguishable; the client's id is kept in the record and is what the
   client is answered with.
-- The main loop parks on the service, reply and release endpoints together and
-  drains the reply endpoint each turn. An answer is matched to its record by id
+- The main loop parks on the service, reply and release endpoints and the
+  sysfs owner endpoint together, serves the owner endpoint and drains the reply
+  endpoint each turn. The owner endpoint carries the renders of `/sys/mounts`
+  ([sysfs](40-sysfs.md), "Never Blocking"): a read of it is a request
+  `fs_manager` routes to sysfs and holds as a record, and sysfs asks
+  `fs_manager` for the value, which this loop answers while the record waits. An answer is matched to its record by id
   and completes it: the client is answered, an OPEN's backend fd becomes a client
   fd, a CLOSE releases one. Every request is answered with one message, so a
   record ends with its first answer.

@@ -417,9 +417,11 @@ static uint32_t warp_wasi_random_get(uint32_t buf_offset, uint32_t len, void* ct
     if (!buf) {
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-    /* Minimal WASI compatibility for guest runtimes that probe randomness
-     * during startup. Deterministic zero-fill is sufficient for current WASMOS
-     * guests, which only require the call not to trap. */
+    /* TODO(#646): zeros reported as success are indistinguishable from
+     * entropy, so a guest whose toolchain draws randomness through WASI (Rust
+     * std's HashMap seeds, Zig std.crypto.random, Go crypto/rand) gets
+     * predictable values; this needs a hardware source (RDSEED/RDRAND, RNDR)
+     * or an error. In-tree consumers use the hrng service instead. */
     __builtin_memset(buf, 0, len);
     return 0;
 }

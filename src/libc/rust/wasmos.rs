@@ -48,6 +48,8 @@ pub const S_IFMT: u32 = 0xF000;
 pub const S_IFREG: u32 = 0x8000;
 pub const S_IFDIR: u32 = 0x4000;
 pub const S_IFLNK: u32 = 0xA000;
+// A character device: a sysfs stream such as /dev/null (no size).
+pub const S_IFCHR: u32 = 0x2000;
 // Open flags, POSIX-valued. Bit 0 is the access mode (O_RDONLY or O_WRONLY);
 // O_APPEND, O_CREAT and O_TRUNC are modifiers the FS backend accepts only
 // alongside O_WRONLY, O_NOFOLLOW with either. There is no read/write mode: any

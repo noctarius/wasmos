@@ -59,6 +59,7 @@ const (
 	SIFREG      int32 = 0x8000
 	SIFDIR      int32 = 0x4000
 	SIFLNK      int32 = 0xA000
+	SIFCHR      int32 = 0x2000 // a character device: a sysfs stream such as /dev/null
 	O_RDONLY    int32 = 0
 	O_WRONLY    int32 = 1
 	O_APPEND    int32 = 0x0008

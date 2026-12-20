@@ -14,7 +14,10 @@ check from the shell what a reader sees:
 - an owner's NODE_GONE fails the open, and an owner that does not answer fails
   it at the deadline, both named in the kernel log,
 - an owner's unregister removes a node, and its death removes all of them,
-- a restarted sysfs starts empty and the owner registers everything again.
+- a restarted sysfs starts empty and the owner registers everything again,
+- /dev links to the device nodes sysfs serves itself -- null, zero, urandom --
+  which examples/c/dev_probe reads and writes (a shell cannot read a bounded
+  amount of an endless stream); a restarted sysfs serves them again.
 
 One session serves every case, in the order of their names: the later ones
 build on what the earlier ones registered and removed.
@@ -44,7 +47,9 @@ HELLO = b"hello from sysfs-probe"
 READ_ONLY_TEXT = b"the volume is mounted read-only"
 
 
-@requires_package("system/drivers/fs_sysfs.wap", "apps/sysfs_probe.wap")
+@requires_package(
+    "system/drivers/fs_sysfs.wap", "apps/sysfs_probe.wap", "apps/dev_probe.wap"
+)
 class SysfsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -191,6 +196,16 @@ class SysfsTest(unittest.TestCase):
         )
         self._syslog_wait(r"\[sysfs-probe\] tree ok 8", trees + 1)
         self.assertIn(HELLO, self._run("cat /sys/test/hello"))
+
+    def test_9_dev_links_to_the_built_in_device_nodes(self):
+        """/dev lists sysfs's device streams; null reads empty, and dev_probe
+        checks each node's contract, urandom's entropy included."""
+        listing = self._ls("/dev")
+        for name in (b"null", b"zero", b"urandom"):
+            self.assertIn(name, listing, f"ls /dev\n{listing!r}")
+        self.assertEqual(self._value("/dev/null"), b"")
+        out = self._run("dev_probe", timeout_s=60)
+        self.assertIn(b"dev-probe: ok", out, f"dev_probe\n{out!r}")
 
 
 if __name__ == "__main__":

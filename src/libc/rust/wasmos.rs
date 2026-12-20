@@ -19,6 +19,7 @@ const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 const FS_IPC_READLINK_REQ: i32 = 0x417;
 const FS_IPC_RESP: i32 = 0x480;
+const FS_IPC_ERROR: i32 = 0x4FF;
 /// FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself.
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
@@ -98,14 +99,14 @@ unsafe extern "C" {
     fn mutex_unlock(ptr: i32) -> i32;
 }
 
-/// Failure modes of this module. The filesystem protocol's own packed
-/// `WASMOS_ERR_FS_*` status is not surfaced: a request the backend refuses comes
-/// back as an FS error message, which every entry point reports as
-/// `BadResponse`.
+/// Failure modes of this module. A request the filesystem refuses fails with
+/// `Fs`, carrying its packed `WASMOS_ERR_FS_*` code unchanged
+/// (abi/errors.yaml); the rest are this module's own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// A reply arrived but did not match the request: wrong message type (an
-    /// error reply included), wrong request id, or a negative status field.
+    /// A reply arrived but did not match the request: an unexpected message
+    /// type, an error reply carrying no code, or a field out of the range the
+    /// protocol allows.
     BadResponse,
     /// The path plus its NUL does not fit the transfer buffer the FS manager
     /// reads it from.
@@ -124,7 +125,19 @@ pub enum Error {
     /// The server of an IPC call has no owner, or its owner ended before
     /// answering (`ipc::call`).
     PeerGone,
+    /// The filesystem refused the request; the value is the negative packed
+    /// `WASMOS_ERR_FS_*` code its error reply carried, e.g.
+    /// `WASMOS_ERR_FS_NOT_FOUND`.
+    Fs(i32),
 }
+
+/// `WASMOS_ERR_FS_BUSY` (abi/errors.yaml): fs-manager had no record free for
+/// the request. It says nothing about the request itself, which goes again.
+const WASMOS_ERR_FS_BUSY: i32 = -0x0004_000B;
+
+/// How many `WASMOS_ERR_FS_BUSY` answers one FS request takes before it reports
+/// BUSY, as the C binding does (`LIBC_FS_BUSY_RETRY_LIMIT`, unistd.c).
+const FS_BUSY_RETRY_LIMIT: u32 = 256;
 
 static mut G_FS_REPLY_ENDPOINT: i32 = -1;
 static mut G_FS_REQUEST_ID: i32 = 1;
@@ -460,41 +473,61 @@ fn fs_request_words(
     }
 
     let reply_endpoint = ensure_fs_reply_endpoint()?;
-    let request_id = next_fs_request_id();
+    let mut busy_tries: u32 = 0;
+    loop {
+        let request_id = next_fs_request_id();
+        if unsafe {
+            ipc_send(
+                endpoint,
+                reply_endpoint,
+                msg_type,
+                request_id,
+                arg0,
+                arg1,
+                arg2,
+                arg3,
+            )
+        } != 0
+        {
+            return Err(Error::HostCallFailed);
+        }
+        // A reply carrying another request's id is a leftover from a call that
+        // already returned; it is dropped and the wait goes on.
+        loop {
+            if unsafe { ipc_select_one(reply_endpoint) } < 0 {
+                return Err(Error::HostCallFailed);
+            }
+            if unsafe { ipc_last_field(IPC_FIELD_REQUEST_ID) } == request_id {
+                break;
+            }
+        }
 
-    if unsafe {
-        ipc_send(
-            endpoint,
-            reply_endpoint,
-            msg_type,
-            request_id,
-            arg0,
-            arg1,
-            arg2,
-            arg3,
-        )
-    } != 0
-    {
-        return Err(Error::HostCallFailed);
+        let response_type = unsafe { ipc_last_field(IPC_FIELD_TYPE) };
+        let code = unsafe { ipc_last_field(IPC_FIELD_ARG0) };
+        if response_type == FS_IPC_RESP {
+            return Ok(unsafe {
+                [
+                    code,
+                    ipc_last_field(IPC_FIELD_ARG1),
+                    ipc_last_field(IPC_FIELD_ARG2),
+                    ipc_last_field(IPC_FIELD_ARG3),
+                ]
+            });
+        }
+        if response_type != FS_IPC_ERROR || code >= 0 {
+            return Err(Error::BadResponse);
+        }
+        // The backend is given a turn to retire a record, and the request goes
+        // again.
+        busy_tries += 1;
+        if code == WASMOS_ERR_FS_BUSY && busy_tries < FS_BUSY_RETRY_LIMIT {
+            unsafe {
+                let _ = thread_yield();
+            }
+            continue;
+        }
+        return Err(Error::Fs(code));
     }
-    if unsafe { ipc_select_one(reply_endpoint) } < 0 {
-        return Err(Error::HostCallFailed);
-    }
-
-    let response_request_id = unsafe { ipc_last_field(IPC_FIELD_REQUEST_ID) };
-    let response_type = unsafe { ipc_last_field(IPC_FIELD_TYPE) };
-    if response_request_id != request_id || response_type != FS_IPC_RESP {
-        return Err(Error::BadResponse);
-    }
-
-    Ok(unsafe {
-        [
-            ipc_last_field(IPC_FIELD_ARG0),
-            ipc_last_field(IPC_FIELD_ARG1),
-            ipc_last_field(IPC_FIELD_ARG2),
-            ipc_last_field(IPC_FIELD_ARG3),
-        ]
-    })
 }
 
 fn fs_request(
@@ -868,7 +901,7 @@ pub mod fs {
         }
 
         /// Releases the descriptor at the FS manager, consuming the handle. A
-        /// refusal surfaces as `BadResponse`; the status word of a successful
+        /// refusal fails with `Error::Fs`; the status word of a successful
         /// response is ignored.
         pub fn close(self) -> Result<(), Error> {
             let _ = fs_request(FS_IPC_CLOSE_REQ, self.fd, 0, 0, 0)?;
@@ -931,8 +964,8 @@ pub mod fs {
 
         /// Moves the file offset to `offset` bytes from the `SEEK_SET` /
         /// `SEEK_CUR` / `SEEK_END` origin and returns the new absolute offset.
-        /// A target outside [0, size] is refused by the backend and surfaces as
-        /// `BadResponse`; seeking past the end does not extend the file.
+        /// A target outside [0, size] is refused by the backend
+        /// (`WASMOS_ERR_FS_RANGE`); seeking past the end does not extend the file.
         pub fn seek(&self, offset: i32, whence: i32) -> Result<i32, Error> {
             let (position, _) = fs_request(FS_IPC_SEEK_REQ, self.fd, offset, whence, 0)?;
             if position < 0 {
@@ -1000,7 +1033,7 @@ pub mod fs {
 
     /// Opens an existing file for reading. `path` is borrowed for the call and
     /// must be non-empty and shorter than 256 bytes including its NUL. A missing
-    /// file is reported as `BadResponse`.
+    /// file fails with `WASMOS_ERR_FS_NOT_FOUND`.
     pub fn open_read(path: &str) -> Result<File, Error> {
         open_with_flags(path, O_RDONLY)
     }
@@ -1022,8 +1055,8 @@ pub mod fs {
     }
 
     /// Returns the size and file-type bits of `path` without opening it,
-    /// following a link at any component. `BadResponse` when the path does not
-    /// exist.
+    /// following a link at any component. `WASMOS_ERR_FS_NOT_FOUND` when the
+    /// path does not exist.
     pub fn stat(path: &str) -> Result<Stat, Error> {
         stat_flags(path, 0)
     }
@@ -1054,8 +1087,9 @@ pub mod fs {
     }
 
     /// Creates a symbolic link at `link_path` holding `target` verbatim. The
-    /// target need not exist. An existing entry at `link_path`, or a filesystem
-    /// with no links (FAT), surfaces as `BadResponse`.
+    /// target need not exist. An existing entry at `link_path` fails with
+    /// `WASMOS_ERR_FS_EXISTS`, a filesystem with no links (FAT) with
+    /// `WASMOS_ERR_FS_UNSUPPORTED`.
     pub fn symlink(target: &str, link_path: &str) -> Result<(), Error> {
         let link = link_path.as_bytes();
         let tgt = target.as_bytes();
@@ -1097,8 +1131,8 @@ pub mod fs {
 
     /// Copies the target of the symbolic link `path` into `buffer`, at most
     /// `buffer.len()` bytes and with no NUL appended, and returns how many were
-    /// copied. A path whose last component is not a link surfaces as
-    /// `BadResponse`.
+    /// copied. A path whose last component is not a link fails with
+    /// `WASMOS_ERR_FS_NOT_SYMLINK`.
     pub fn read_link(path: &str, buffer: &mut [u8]) -> Result<usize, Error> {
         let p = path.as_bytes();
         if p.is_empty() || buffer.is_empty() {
@@ -1137,8 +1171,8 @@ pub mod fs {
     }
 
     /// Removes a file. A refusal by the backend (missing file, directory,
-    /// read-only mount) arrives as an FS error message and surfaces as
-    /// `BadResponse`; the status word of a successful response is not inspected.
+    /// read-only mount) fails with `Error::Fs` and its code; the status word of
+    /// a successful response is not inspected.
     pub fn unlink(path: &str) -> Result<(), Error> {
         let staged = stage_path(path)?;
         let _ = fs_request(

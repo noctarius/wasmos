@@ -641,6 +641,8 @@ run_go_lint() {
     cp "examples/go/hello/hello_go.go" "$stage_dir/hello_go.go"
     cp "src/libc/go/wasmos.go" "$stage_dir/wasmos.go"
     cp "src/libc/go/coroutine.go" "$stage_dir/coroutine.go"
+    # wasmos.go uses the generated error constants, staged beside it as in the SDK.
+    cp "abi/generated/go/wasmos_status.go" "$stage_dir/wasmos_status.go"
 
     (
         cd "$stage_dir"

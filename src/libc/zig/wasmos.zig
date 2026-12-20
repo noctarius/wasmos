@@ -20,6 +20,7 @@ const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 const FS_IPC_READLINK_REQ: i32 = 0x417;
 const FS_IPC_RESP: i32 = 0x480;
+const FS_IPC_ERROR: i32 = 0x4FF;
 /// FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself.
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
@@ -127,12 +128,22 @@ extern "wasmos" fn thread_yield() callconv(.c) i32;
 extern "wasmos" fn mutex_try_lock(ptr: i32) callconv(.c) i32;
 extern "wasmos" fn mutex_unlock(ptr: i32) callconv(.c) i32;
 
-/// Failure modes of this module. The FS protocol's own packed WASMOS_ERR_FS_*
-/// status is not surfaced: a request the backend rejects comes back as an
-/// FS_IPC_ERROR message, which every entry point here reports as BadResponse.
+/// The generated error vocabulary (abi/errors.yaml): packed codes, names and
+/// each domain's codes as a Zig error set.
+pub const status = @import("wasmos_status.zig");
+
+/// How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
+/// BUSY, as the C binding does (LIBC_FS_BUSY_RETRY_LIMIT, unistd.c).
+const FS_BUSY_RETRY_LIMIT: u32 = 256;
+
+/// Failure modes of this module. A request the filesystem refuses fails with
+/// the `status.FsError` its packed WASMOS_ERR_FS_* code names -- `FsNotFound`,
+/// `FsNotDir`, ... -- and `status.fsErrorCode` gives the code back; the rest
+/// are this module's own.
 pub const Error = error{
-    /// A reply arrived but did not match the request: wrong message type (an
-    /// error reply included), wrong request id, or a negative status field.
+    /// A reply arrived but did not match the request: an unexpected message
+    /// type, an error reply carrying no filesystem code, or a field out of the
+    /// range the protocol allows.
     BadResponse,
     /// The value does not fit the destination: a formatted line longer than
     /// stdlib.print's 256-byte buffer, or a path longer than the transfer
@@ -156,7 +167,7 @@ pub const Error = error{
     /// Declared for parity with the other language ports; no function in this
     /// module returns it.
     Unsupported,
-};
+} || status.FsError;
 
 var g_fs_reply_endpoint: i32 = -1;
 var g_fs_request_id: i32 = 1;
@@ -383,23 +394,42 @@ fn fsRequest(msg_type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32) Error!st
     }
 
     const reply_endpoint = try ensureFsReplyEndpoint();
-    const request_id = nextFsRequestId();
-
-    if (ipc_send(endpoint, reply_endpoint, msg_type, request_id, arg0, arg1, arg2, arg3) != 0) {
-        return Error.HostCallFailed;
+    var busy_tries: u32 = 0;
+    while (true) {
+        const request_id = nextFsRequestId();
+        if (ipc_send(endpoint, reply_endpoint, msg_type, request_id, arg0, arg1, arg2, arg3) != 0) {
+            return Error.HostCallFailed;
+        }
+        // A reply carrying another request's id is a leftover from a call that
+        // already returned; it is dropped and the wait goes on.
+        while (true) {
+            if (ipc_select_one(reply_endpoint) < 0) {
+                return Error.HostCallFailed;
+            }
+            if (ipc_last_field(IPC_FIELD_REQUEST_ID) == request_id) break;
+        }
+        const reply_type = ipc_last_field(IPC_FIELD_TYPE);
+        const code = ipc_last_field(IPC_FIELD_ARG0);
+        if (reply_type == FS_IPC_RESP) {
+            return .{
+                .arg0 = code,
+                .arg1 = ipc_last_field(IPC_FIELD_ARG1),
+                .arg2 = ipc_last_field(IPC_FIELD_ARG2),
+                .arg3 = ipc_last_field(IPC_FIELD_ARG3),
+            };
+        }
+        if (reply_type != FS_IPC_ERROR) {
+            return Error.BadResponse;
+        }
+        // BUSY says nothing about the request: fs-manager had no record free.
+        // The backend is given a turn to retire one, and the request goes again.
+        busy_tries += 1;
+        if (code == status.WASMOS_ERR_FS_BUSY and busy_tries < FS_BUSY_RETRY_LIMIT) {
+            _ = thread_yield();
+            continue;
+        }
+        return status.fsErrorFromCode(code) orelse Error.BadResponse;
     }
-    if (ipc_select_one(reply_endpoint) < 0) {
-        return Error.HostCallFailed;
-    }
-    if (ipc_last_field(IPC_FIELD_REQUEST_ID) != request_id or ipc_last_field(IPC_FIELD_TYPE) != FS_IPC_RESP) {
-        return Error.BadResponse;
-    }
-    return .{
-        .arg0 = ipc_last_field(IPC_FIELD_ARG0),
-        .arg1 = ipc_last_field(IPC_FIELD_ARG1),
-        .arg2 = ipc_last_field(IPC_FIELD_ARG2),
-        .arg3 = ipc_last_field(IPC_FIELD_ARG3),
-    };
 }
 
 /// Console output and line input. Everything here writes to the process's
@@ -668,8 +698,8 @@ pub const fs = struct {
             return done;
         }
 
-        /// Releases the descriptor at the FS manager. A refusal surfaces as
-        /// BadResponse; the status word of a successful response is ignored.
+        /// Releases the descriptor at the FS manager. A refusal fails with its
+        /// `FsError`; the status word of a successful response is ignored.
         pub fn close(self: File) Error!void {
             _ = try fsRequest(FS_IPC_CLOSE_REQ, self.fd, 0, 0, 0);
         }
@@ -723,8 +753,8 @@ pub const fs = struct {
 
         /// Moves the file offset to `offset` bytes from the SEEK_SET / SEEK_CUR
         /// / SEEK_END origin and returns the new absolute offset. A target
-        /// outside [0, size] is refused by the backend and surfaces as
-        /// BadResponse; seeking past the end does not extend the file.
+        /// outside [0, size] is refused by the backend (`FsRange`); seeking
+        /// past the end does not extend the file.
         pub fn seek(self: File, offset: i32, whence: i32) Error!i32 {
             const response = try fsRequest(FS_IPC_SEEK_REQ, self.fd, offset, whence, 0);
             if (response.arg0 < 0) {
@@ -798,7 +828,7 @@ pub const fs = struct {
 
     /// Opens an existing file for reading. `path` is borrowed for the call and
     /// must be non-empty and shorter than 256 bytes including its NUL. A
-    /// missing file is reported as BadResponse.
+    /// missing file is `FsNotFound`.
     pub fn openRead(path: []const u8) Error!File {
         return openWithFlags(path, O_RDONLY);
     }
@@ -820,7 +850,7 @@ pub const fs = struct {
     }
 
     /// Returns the size and file-type bits of `path` without opening it.
-    /// BadResponse when the path does not exist.
+    /// `FsNotFound` when the path does not exist.
     /// A link at any component is followed.
     pub fn stat(path: []const u8) Error!Stat {
         return statFlags(path, 0);
@@ -846,8 +876,8 @@ pub const fs = struct {
     }
 
     /// Creates a symbolic link at `link_path` holding `target` verbatim. The
-    /// target need not exist. An existing entry at `link_path`, or a filesystem
-    /// with no links (FAT), surfaces as BadResponse.
+    /// target need not exist. An existing entry at `link_path` is `FsExists`;
+    /// a filesystem with no links (FAT) is `FsUnsupported`.
     pub fn symlink(target: []const u8, link_path: []const u8) Error!void {
         if (target.len == 0 or link_path.len == 0) return Error.InvalidArgument;
         const max_buffer = xfer_buffer_size();
@@ -875,8 +905,7 @@ pub const fs = struct {
 
     /// Copies the target of the symbolic link `path` into `buffer`, at most
     /// `buffer.len` bytes and with no NUL appended, and returns how many were
-    /// copied. A path whose last component is not a link surfaces as
-    /// BadResponse.
+    /// copied. A path whose last component is not a link is `FsNotSymlink`.
     pub fn readLink(path: []const u8, buffer: []u8) Error!usize {
         if (path.len == 0 or buffer.len == 0) return Error.InvalidArgument;
         const cap = xfer_buffer_size();
@@ -906,8 +935,8 @@ pub const fs = struct {
     }
 
     /// Removes a file. A refusal by the backend (missing file, directory,
-    /// read-only mount) arrives as an FS error message and surfaces as
-    /// BadResponse; the status word of a successful response is not inspected.
+    /// read-only mount) fails with its `FsError`; the status word of a
+    /// successful response is not inspected.
     pub fn unlink(path: []const u8) Error!void {
         const s = try stagePath(path);
         defer _ = xfer_buffer_release(s.bid);

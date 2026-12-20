@@ -846,8 +846,11 @@ def emit_go(m):
     w(f"// {BANNER2}")
     w("// Value ABI: constants, packed accessors, decode lookups, and the fixed")
     w("// error object + chain helpers (pure value ops). IPC framing lives in libsys.")
+    w("//")
+    w("// package main: a Go guest compiles flat, this file beside the binding")
+    w("// (src/libc/go/wasmos.go), as the SDK stages them in share/wasmos/go.")
     w("")
-    w("package wasmosstatus")
+    w("package main")
     w("")
     w(f"const WasmosABIErrorsVersion uint32 = {m.version}")
     w("")
@@ -925,6 +928,55 @@ def emit_go(m):
 # -------------------------------------------------------------------------- Zig
 
 
+def zig_camel(name):
+    """`proc_spawn` / `NOT_FOUND` -> `ProcSpawn` / `NotFound`."""
+    return "".join(part.capitalize() for part in name.lower().split("_"))
+
+
+def emit_zig_error_sets(m, w):
+    """Each domain's codes as a Zig error set: a Zig error carries no value, so
+    a packed code is given a name of its own, `<Domain><Code>`, to travel up a
+    Zig call chain as. The prefix keeps the names of one domain apart from
+    another's and from a binding's own errors, since Zig error names are global.
+    `<domain>ErrorFromCode` and `<domain>ErrorCode` convert both ways."""
+    by_domain = {}
+    for p in m.packed:
+        by_domain.setdefault(p["label"].split(".")[0], []).append(p)
+    for dname, codes in by_domain.items():
+        camel = zig_camel(dname)
+        lower = camel[0].lower() + camel[1:]
+        w(f"/// The `{dname}` domain's codes as Zig errors, `{camel}<Code>`.")
+        w(f"pub const {camel}Error = error{{")
+        for p in codes:
+            w(f"    {camel}{zig_camel(p['label'].split('.', 1)[1])},")
+        w("};")
+        w(
+            f"/// The `{camel}Error` a packed `{dname}` code names, or null for any other code."
+        )
+        w(f"pub fn {lower}ErrorFromCode(c: i32) ?{camel}Error {{")
+        w("    return switch (c) {")
+        for p in codes:
+            w(
+                f"        {p['const']} => error.{camel}{zig_camel(p['label'].split('.', 1)[1])},"
+            )
+        w("        else => null,")
+        w("    };")
+        w("}")
+        w(
+            f"/// The packed code a `{camel}Error` stands for, or null for any other error."
+        )
+        w(f"pub fn {lower}ErrorCode(e: anyerror) ?i32 {{")
+        w("    return switch (e) {")
+        for p in codes:
+            w(
+                f"        error.{camel}{zig_camel(p['label'].split('.', 1)[1])} => {p['const']},"
+            )
+        w("        else => null,")
+        w("    };")
+        w("}")
+        w("")
+
+
 def emit_zig(m):
     o = []
     w = o.append
@@ -995,6 +1047,7 @@ def emit_zig(m):
     w("    };")
     w("}")
     w("")
+    emit_zig_error_sets(m, w)
     w(ZIG_HELPERS)
     return "\n".join(o)
 

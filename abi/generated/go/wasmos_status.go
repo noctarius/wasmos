@@ -2,8 +2,11 @@
 // Edit the IDL and regenerate; see docs/architecture/34-abi-idl-and-error-model.md.
 // Value ABI: constants, packed accessors, decode lookups, and the fixed
 // error object + chain helpers (pure value ops). IPC framing lives in libsys.
+//
+// package main: a Go guest compiles flat, this file beside the binding
+// (src/libc/go/wasmos.go), as the SDK stages them in share/wasmos/go.
 
-package wasmosstatus
+package main
 
 const WasmosABIErrorsVersion uint32 = 1
 

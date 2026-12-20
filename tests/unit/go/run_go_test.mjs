@@ -51,7 +51,9 @@ function fakeMailbox() {
     if (!queues.has(endpoint)) queues.set(endpoint, []);
     queues.get(endpoint).push(m);
   };
+  const fs = fakeFs(push);
   return {
+    fs,
     ipc_create_endpoint: () => CALL_REPLY_ENDPOINT,
     ipc_peer_await: (waiter, endpoint) => {
       if (endpoint === DEAD) return WASMOS_NOENT;
@@ -69,6 +71,10 @@ function fakeMailbox() {
       if (src === CALL_REPLY_ENDPOINT) {
         sends++;
         if (awaited !== dest) sendsUnawaited++;
+      }
+      if (dest === FS_ENDPOINT) {
+        fs.send(src, requestId, arg0);
+        return 0;
       }
       if (dest !== SERVER) return 0;
       if (arg1 === 3) {
@@ -88,6 +94,57 @@ function fakeMailbox() {
     },
     ipc_last_field: (field) => last[field],
     ipc_pending: (endpoint) => (queues.get(endpoint) || []).length,
+  };
+}
+/* A fake fs-manager on FS_ENDPOINT for the FS request path
+ * (test_fs_request.go). A request is answered on the sender's endpoint
+ * according to its arg0 -- for CLOSE, the fd: 1 an FS_IPC_ERROR carrying
+ * WASMOS_ERR_FS_NOT_FOUND, 2 BUSY twice and then a response, 3 a reply for
+ * another request id and then a response, 4 BUSY every time. Every other value
+ * is answered with a response. fs_sends and fs_yields (module wasmos_test)
+ * report the requests sent and the yields taken since they were last read. */
+const FS_ENDPOINT = 11;
+const FS_IPC_RESP = 0x480;
+const FS_IPC_ERROR = 0x4ff;
+const WASMOS_ERR_FS_NOT_FOUND = -0x00040005;
+const WASMOS_ERR_FS_BUSY = -0x0004000b;
+const WASMOS_ERR_FS_IO = -0x0004000d;
+function fakeFs(push) {
+  let sends = 0;
+  let busy = 0;
+  let yields = 0;
+  return {
+    send: (src, requestId, arg0) => {
+      sends++;
+      if (arg0 === 1) {
+        push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_NOT_FOUND);
+      } else if (arg0 === 2 && busy < 2) {
+        busy++;
+        push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_BUSY);
+      } else if (arg0 === 3) {
+        push(src, FS_IPC_ERROR, requestId + 1000, FS_ENDPOINT, WASMOS_ERR_FS_IO);
+        push(src, FS_IPC_RESP, requestId, FS_ENDPOINT, 0);
+      } else if (arg0 === 4) {
+        push(src, FS_IPC_ERROR, requestId, FS_ENDPOINT, WASMOS_ERR_FS_BUSY);
+      } else {
+        push(src, FS_IPC_RESP, requestId, FS_ENDPOINT, 0);
+      }
+    },
+    yield: () => {
+      yields++;
+      return 0;
+    },
+    sends: () => {
+      const n = sends;
+      sends = 0;
+      busy = 0;
+      return n;
+    },
+    yields: () => {
+      const n = yields;
+      yields = 0;
+      return n;
+    },
   };
 }
 const mailbox = fakeMailbox();
@@ -117,10 +174,14 @@ const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {
     ipc_select_one: mailbox.ipc_select_one,
     ipc_last_field: mailbox.ipc_last_field,
     ipc_peer_await: mailbox.ipc_peer_await,
+    fs_endpoint: () => FS_ENDPOINT,
+    thread_yield: mailbox.fs.yield,
   },
   wasmos_test: {
     ipc_pending: mailbox.ipc_pending,
     ipc_call_stats: mailbox.ipc_call_stats,
+    fs_sends: mailbox.fs.sends,
+    fs_yields: mailbox.fs.yields,
   },
 });
 

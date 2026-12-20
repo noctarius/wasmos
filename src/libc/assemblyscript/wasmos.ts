@@ -1,3 +1,5 @@
+import {WASMOS_ERR_FS_BUSY} from "./wasmos_status";
+
 const FS_IPC_OPEN_REQ: i32 = 0x400;
 const FS_IPC_READ_REQ: i32 = 0x401;
 const FS_IPC_WRITE_REQ: i32 = 0x406;
@@ -11,6 +13,7 @@ const FS_IPC_READDIR_REQ: i32 = 0x410;
 const FS_IPC_SYMLINK_REQ: i32 = 0x416;
 const FS_IPC_READLINK_REQ: i32 = 0x417;
 const FS_IPC_RESP: i32 = 0x480;
+const FS_IPC_ERROR: i32 = 0x4ff;
 /** FS_PATH_NOFOLLOW (abi/constants.yaml): STAT reports a final link itself. */
 const FS_PATH_NOFOLLOW: i32 = 0x20000;
 
@@ -135,6 +138,26 @@ const XFER_GRANT_RW: i32 = 0x3;
 
 let g_fsReplyEndpoint: i32 = -1;
 let g_fsRequestId: i32 = 1;
+/* The packed code of the last FS request the filesystem refused (fsLastError). */
+let g_fsLastError: i32 = 0;
+
+/**
+ * How many WASMOS_ERR_FS_BUSY answers one FS request takes before it reports
+ * BUSY, as the C binding does (LIBC_FS_BUSY_RETRY_LIMIT, src/libc/src/unistd.c).
+ */
+const FS_BUSY_RETRY_LIMIT: i32 = 256;
+
+/**
+ * The negative packed WASMOS_ERR_FS_* code (abi/errors.yaml, generated in
+ * wasmos_status.ts) of the last FS request the filesystem refused, such as
+ * WASMOS_ERR_FS_NOT_FOUND. An fs call or File method that returned null or
+ * false failed with this code when it is nonzero and the call reached the
+ * filesystem; it is 0 after a request that succeeded, and is left alone by a
+ * failure before any request was sent (an empty path, no FS service).
+ */
+export function fsLastError(): i32 {
+    return g_fsLastError;
+}
 let g_ipcReplyEndpoint: i32 = -1;
 let g_ipcRequestId: i32 = 1;
 let g_startupArgs = new StaticArray<i32>(4);
@@ -412,25 +435,42 @@ function fsRequest(type: i32, arg0: i32, arg1: i32, arg2: i32, arg3: i32): FsRes
         return null;
     }
 
-    const requestId = nextFsRequestId();
-    if (ipc_send(endpoint, replyEndpoint, type, requestId, arg0, arg1, arg2, arg3) != 0) {
+    for (let busyTries = 1; ; busyTries++) {
+        const requestId = nextFsRequestId();
+        if (ipc_send(endpoint, replyEndpoint, type, requestId, arg0, arg1, arg2, arg3) != 0) {
+            return null;
+        }
+        // A reply carrying another request's id is a leftover from a call that
+        // already returned; it is dropped and the wait goes on.
+        do {
+            if (ipc_recv(replyEndpoint) < 0) {
+                return null;
+            }
+        } while (ipc_last_field(IPC_FIELD_REQUEST_ID) != requestId);
+
+        const replyType = ipc_last_field(IPC_FIELD_TYPE);
+        const code = ipc_last_field(IPC_FIELD_ARG0);
+        if (replyType == FS_IPC_RESP) {
+            g_fsLastError = 0;
+            return new FsResponse(
+                code,
+                ipc_last_field(IPC_FIELD_ARG1),
+                ipc_last_field(IPC_FIELD_ARG2),
+                ipc_last_field(IPC_FIELD_ARG3),
+            );
+        }
+        if (replyType != FS_IPC_ERROR || code >= 0) {
+            return null;
+        }
+        // BUSY says nothing about the request: fs-manager had no record free.
+        // The backend is given a turn to retire one, and the request goes again.
+        if (code == WASMOS_ERR_FS_BUSY && busyTries < FS_BUSY_RETRY_LIMIT) {
+            thread_yield();
+            continue;
+        }
+        g_fsLastError = code;
         return null;
     }
-    if (ipc_recv(replyEndpoint) < 0) {
-        return null;
-    }
-    if (
-        ipc_last_field(IPC_FIELD_REQUEST_ID) != requestId ||
-        ipc_last_field(IPC_FIELD_TYPE) != FS_IPC_RESP
-    ) {
-        return null;
-    }
-    return new FsResponse(
-        ipc_last_field(IPC_FIELD_ARG0),
-        ipc_last_field(IPC_FIELD_ARG1),
-        ipc_last_field(IPC_FIELD_ARG2),
-        ipc_last_field(IPC_FIELD_ARG3),
-    );
 }
 
 /**
@@ -851,9 +891,9 @@ export namespace ipc {
  * stages its payload through an owned transfer buffer, sends one request and
  * parks until the reply arrives.
  *
- * Failures collapse to null / false: a request the backend refuses comes back as
- * an FS error message rather than a response, so the packed WASMOS_ERR_FS_*
- * status it carries is not surfaced.
+ * Failures collapse to null / false. When the filesystem refused the request,
+ * fsLastError() names its packed WASMOS_ERR_FS_* code; WASMOS_ERR_FS_BUSY is
+ * retried before it is reported.
  */
 export namespace fs {
     // Owner-push staging: own a buffer holding the NUL-terminated path, grant the

@@ -138,6 +138,8 @@ wasmos_sys_wasm_ipc_future_reply(const wasmos_sys_wasm_ipc_future_t* operation) 
     return operation ? &operation->reply : NULL;
 }
 
+/* TODO(#655): an FS_IPC_ERROR reply rejects as -1, so the future drops the
+ * packed WASMOS_ERR_FS_* code the reply carries and BUSY is not retried. */
 static int32_t fs_reply_status(void* user, const wasmos_ipc_message_t* reply) {
     (void)user;
     return reply && reply->type == FS_IPC_RESP ? 0 : -1;

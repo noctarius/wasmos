@@ -19,7 +19,13 @@ const (
 	// final link itself.
 	fsPathNoFollow int32 = 0x20000
 	fsIPCResp      int32 = 0x480
+	fsIPCError     int32 = 0x4FF
 )
+
+// fsBusyRetryLimit is how many WASMOS_ERR_FS_BUSY answers one FS request takes
+// before it reports BUSY, as the C binding does (LIBC_FS_BUSY_RETRY_LIMIT,
+// src/libc/src/unistd.c).
+const fsBusyRetryLimit = 256
 
 const (
 	ipcFieldType        int32 = 0
@@ -68,17 +74,19 @@ const (
 	xferGrantRW int32 = 0x3
 )
 
-// Error is this port's own failure taxonomy, not a packed abi/errors.yaml code:
-// the filesystem protocol's WASMOS_ERR_FS_* status is not surfaced, because a
-// request the backend refuses comes back as an FS error message that every entry
-// point here reports as ErrBadResponse.
+// Error is a call's outcome. ErrOK and the positive values below are this
+// port's own; a NEGATIVE value is a packed abi/errors.yaml code passed through
+// unchanged -- a request the filesystem refuses fails with its WASMOS_ERR_FS_*
+// code, so int32(err) == WASMOS_ERR_FS_NOT_FOUND tests for a missing path. The
+// constants are generated beside this file (wasmos_status.go).
 type Error int32
 
 // Error values. ErrOK is success and is what a call returns when it worked; the
-// rest are the failure modes:
+// rest are the port's own failure modes:
 //
-//	ErrBadResponse     a reply arrived but did not match the request (wrong
-//	                   message type, wrong request id, or a negative status)
+//	ErrBadResponse     a reply arrived but did not match the request: an
+//	                   unexpected message type, an error reply carrying no
+//	                   code, or a field out of the range the protocol allows
 //	ErrBufferTooSmall  the path plus its NUL does not fit the transfer buffer
 //	ErrHostCallFailed  a host call refused the operation
 //	ErrInvalidArgument an empty path, or a ReadLine buffer under two bytes
@@ -645,17 +653,37 @@ func fsRequest(msgType int32, arg0 int32, arg1 int32, arg2 int32, arg3 int32) (i
 		return -1, 0, err
 	}
 
-	requestID := nextFSRequestID()
-	if ipcSend(endpoint, replyEndpoint, msgType, requestID, arg0, arg1, arg2, arg3) != 0 {
-		return -1, 0, ErrHostCallFailed
+	for busyTries := 1; ; busyTries++ {
+		requestID := nextFSRequestID()
+		if ipcSend(endpoint, replyEndpoint, msgType, requestID, arg0, arg1, arg2, arg3) != 0 {
+			return -1, 0, ErrHostCallFailed
+		}
+		// A reply carrying another request's id is a leftover from a call that
+		// already returned; it is dropped and the wait goes on.
+		for {
+			if ipcRecv(replyEndpoint) < 0 {
+				return -1, 0, ErrHostCallFailed
+			}
+			if ipcLastField(ipcFieldRequestID) == requestID {
+				break
+			}
+		}
+		replyType := ipcLastField(ipcFieldType)
+		code := ipcLastField(ipcFieldArg0)
+		if replyType == fsIPCResp {
+			return code, ipcLastField(ipcFieldArg1), ErrOK
+		}
+		if replyType != fsIPCError || code >= 0 {
+			return -1, 0, ErrBadResponse
+		}
+		// BUSY says nothing about the request: fs-manager had no record free.
+		// The backend is given a turn to retire one, and the request goes again.
+		if code == WASMOS_ERR_FS_BUSY && busyTries < fsBusyRetryLimit {
+			_ = threadYield()
+			continue
+		}
+		return -1, 0, Error(code)
 	}
-	if ipcRecv(replyEndpoint) < 0 {
-		return -1, 0, ErrHostCallFailed
-	}
-	if ipcLastField(ipcFieldRequestID) != requestID || ipcLastField(ipcFieldType) != fsIPCResp {
-		return -1, 0, ErrBadResponse
-	}
-	return ipcLastField(ipcFieldArg0), ipcLastField(ipcFieldArg1), ErrOK
 }
 
 // WriteString writes s verbatim to the console. No newline is added, an empty
@@ -784,8 +812,8 @@ func (f File) Read(buffer []byte) (int, Error) {
 	return done, ErrOK
 }
 
-// Close releases the descriptor at the FS manager. A refusal surfaces as
-// ErrBadResponse and the status word of a successful response is ignored; the
+// Close releases the descriptor at the FS manager. A refusal fails with its
+// WASMOS_ERR_FS_* code and the status word of a successful response is ignored; the
 // File value itself is unchanged, so closing twice sends a second request.
 func (f File) Close() Error {
 	_, _, err := fsRequest(fsIPCCloseReq, f.fd, 0, 0, 0)
@@ -840,7 +868,7 @@ func (f File) Write(buffer []byte) (int, Error) {
 
 // Seek moves the file offset to offset bytes from the SeekSet / SeekCur /
 // SeekEnd origin and returns the new absolute offset. A target outside
-// [0, size] is refused by the backend and surfaces as (-1, ErrBadResponse);
+// [0, size] is refused by the backend with WASMOS_ERR_FS_RANGE;
 // seeking past the end does not extend the file.
 func (f File) Seek(offset int32, whence int32) (int32, Error) {
 	position, _, err := fsRequest(fsIPCSeekReq, f.fd, offset, whence, 0)
@@ -871,8 +899,8 @@ func (fsAPI) openWithFlags(path string, flags int32) (File, Error) {
 }
 
 // OpenRead opens an existing file for reading. path must be non-empty and
-// shorter than 256 bytes including its NUL. A missing file yields
-// (Invalid, ErrBadResponse).
+// shorter than 256 bytes including its NUL. A missing file fails with
+// WASMOS_ERR_FS_NOT_FOUND.
 func (api fsAPI) OpenRead(path string) (File, Error) {
 	return api.openWithFlags(path, O_RDONLY)
 }
@@ -896,7 +924,8 @@ func (api fsAPI) OpenAppend(path string) (File, Error) {
 }
 
 // Stat returns the size and file-type bits of path without opening it,
-// following a link at any component. A missing path yields ErrBadResponse.
+// following a link at any component. A missing path fails with
+// WASMOS_ERR_FS_NOT_FOUND.
 func (fsAPI) Stat(path string) (FileStat, Error) {
 	return statFlags(path, 0)
 }
@@ -925,8 +954,9 @@ func statFlags(path string, flags int32) (FileStat, Error) {
 }
 
 // Symlink creates a symbolic link at linkPath holding target verbatim. The
-// target need not exist. An existing entry at linkPath, or a filesystem with no
-// links (FAT), surfaces as ErrBadResponse.
+// target need not exist. An existing entry at linkPath fails with
+// WASMOS_ERR_FS_EXISTS, a filesystem with no links (FAT) with
+// WASMOS_ERR_FS_UNSUPPORTED.
 func (fsAPI) Symlink(target string, linkPath string) Error {
 	if len(target) == 0 || len(linkPath) == 0 {
 		return ErrInvalidArgument
@@ -958,7 +988,7 @@ func (fsAPI) Symlink(target string, linkPath string) Error {
 
 // ReadLink copies the target of the symbolic link path into buffer, at most
 // len(buffer) bytes and with no NUL appended, and returns how many were copied.
-// A path whose last component is not a link yields ErrBadResponse.
+// A path whose last component is not a link fails with WASMOS_ERR_FS_NOT_SYMLINK.
 func (fsAPI) ReadLink(path string, buffer []byte) (int, Error) {
 	if len(path) == 0 || len(buffer) == 0 {
 		return 0, ErrInvalidArgument
@@ -1000,8 +1030,8 @@ func (fsAPI) ReadLink(path string, buffer []byte) (int, Error) {
 }
 
 // Unlink removes a file. A refusal by the backend (missing file, directory,
-// read-only mount) arrives as an FS error message and surfaces as
-// ErrBadResponse; the status word of a successful response is not inspected.
+// read-only mount) fails with its WASMOS_ERR_FS_* code; the status word of a
+// successful response is not inspected.
 func (fsAPI) Unlink(path string) Error {
 	staged, err := stagePath(path)
 	if err != ErrOK {

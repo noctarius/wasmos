@@ -1,0 +1,235 @@
+//! The FS request path of the Rust binding (src/libc/rust/wasmos.rs), run on
+//! the build host against a fake fs-manager that stands in for the IPC and
+//! transfer-buffer host calls it reaches.
+//!
+//! Regression: #653 -- every reply other than FS_IPC_RESP surfaced as
+//! `Error::BadResponse`, so a caller could not tell NOT_FOUND from NOT_DIR or a
+//! protocol fault, and fs-manager's retryable WASMOS_ERR_FS_BUSY failed the call
+//! at once. The C binding (libc_fs_exchange, src/libc/src/unistd.c) retries BUSY
+//! and returns the packed code the error reply carries; a reply carrying
+//! another request's id is a leftover and is skipped.
+//!
+//! `fs::mkdir` is the request under test. `Scenario` selects the answers the
+//! fake queues for each request on the caller's reply endpoint.
+//!
+//! The harness must run single-threaded (`--test-threads=1`): the binding keeps
+//! its reply endpoint and request-id counter in statics, as a guest does.
+#![allow(dead_code)]
+
+#[path = "../../src/libc/rust/wasmos.rs"]
+mod wasmos;
+
+#[path = "../../abi/generated/rust/wasmos_status.rs"]
+mod status;
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+/// The guest entry point wasmos.rs calls from `wasmos_main`; unused here.
+fn main(_args: &[&str]) -> i32 {
+    0
+}
+
+const FS_ENDPOINT: i32 = 5;
+const REPLY_ENDPOINT: i32 = 90;
+const BUFFER_ID: i32 = 7;
+const FS_IPC_RESP: i32 = 0x480;
+const FS_IPC_ERROR: i32 = 0x4FF;
+
+/// Field indices of `ipc_last_field` (abi/hostcalls.yaml).
+const F_TYPE: usize = 0;
+const F_REQUEST_ID: usize = 1;
+const F_ARG0: usize = 2;
+const F_SOURCE: usize = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    NotFound,
+    BusyTwice,
+    StaleFirst,
+    BusyAlways,
+}
+
+struct Fake {
+    queue: VecDeque<[i32; 8]>,
+    last: [i32; 8],
+    scenario: Scenario,
+    sends: u32,
+    yields: u32,
+}
+
+static FAKE: Mutex<Fake> = Mutex::new(Fake {
+    queue: VecDeque::new(),
+    last: [0; 8],
+    scenario: Scenario::NotFound,
+    sends: 0,
+    yields: 0,
+});
+
+fn reply(msg_type: i32, request_id: i32, arg0: i32) -> [i32; 8] {
+    let mut m = [0; 8];
+    m[F_TYPE] = msg_type;
+    m[F_REQUEST_ID] = request_id;
+    m[F_SOURCE] = FS_ENDPOINT;
+    m[F_ARG0] = arg0;
+    m
+}
+
+#[no_mangle]
+pub extern "C" fn fs_endpoint() -> i32 {
+    FS_ENDPOINT
+}
+
+#[no_mangle]
+pub extern "C" fn ipc_create_endpoint() -> i32 {
+    REPLY_ENDPOINT
+}
+
+#[no_mangle]
+pub extern "C" fn thread_yield() -> i32 {
+    FAKE.lock().unwrap().yields += 1;
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn xfer_buffer_size() -> i32 {
+    4096
+}
+
+#[no_mangle]
+pub extern "C" fn xfer_buffer_acquire(_minimum_size: i32) -> i32 {
+    BUFFER_ID
+}
+
+#[no_mangle]
+pub extern "C" fn xfer_buffer_borrow(grantee: i32, buffer_id: i32, _flags: i32) -> i32 {
+    assert_eq!((grantee, buffer_id), (FS_ENDPOINT, BUFFER_ID));
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn xfer_buffer_write(buffer_id: i32, _ptr: i32, _len: i32, _offset: i32) -> i32 {
+    assert_eq!(buffer_id, BUFFER_ID);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn xfer_buffer_release(buffer_id: i32) -> i32 {
+    assert_eq!(buffer_id, BUFFER_ID);
+    0
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn ipc_send(
+    destination: i32,
+    source: i32,
+    _msg_type: i32,
+    request_id: i32,
+    _arg0: i32,
+    _arg1: i32,
+    _arg2: i32,
+    _arg3: i32,
+) -> i32 {
+    assert_eq!((destination, source), (FS_ENDPOINT, REPLY_ENDPOINT));
+    let mut f = FAKE.lock().unwrap();
+    f.sends += 1;
+    let sends = f.sends;
+    match f.scenario {
+        Scenario::NotFound => f.queue.push_back(reply(
+            FS_IPC_ERROR,
+            request_id,
+            status::WASMOS_ERR_FS_NOT_FOUND,
+        )),
+        Scenario::BusyTwice if sends <= 2 => {
+            f.queue
+                .push_back(reply(FS_IPC_ERROR, request_id, status::WASMOS_ERR_FS_BUSY))
+        }
+        Scenario::BusyTwice => f.queue.push_back(reply(FS_IPC_RESP, request_id, 0)),
+        Scenario::StaleFirst => {
+            f.queue.push_back(reply(
+                FS_IPC_ERROR,
+                request_id + 1000,
+                status::WASMOS_ERR_FS_IO,
+            ));
+            f.queue.push_back(reply(FS_IPC_RESP, request_id, 0));
+        }
+        Scenario::BusyAlways => {
+            f.queue
+                .push_back(reply(FS_IPC_ERROR, request_id, status::WASMOS_ERR_FS_BUSY))
+        }
+    }
+    0
+}
+
+/// Pops the next message into the "last received" slot; an empty queue is a
+/// receive error rather than a block, so a request that keeps waiting fails
+/// the case instead of hanging it.
+#[no_mangle]
+pub extern "C" fn ipc_select_one(endpoint: i32) -> i32 {
+    assert_eq!(endpoint, REPLY_ENDPOINT);
+    let mut f = FAKE.lock().unwrap();
+    match f.queue.pop_front() {
+        Some(m) => {
+            f.last = m;
+            0
+        }
+        None => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ipc_last_field(field: i32) -> i32 {
+    FAKE.lock().unwrap().last[field as usize]
+}
+
+fn reset(scenario: Scenario) {
+    let mut f = FAKE.lock().unwrap();
+    f.queue.clear();
+    f.last = [0; 8];
+    f.scenario = scenario;
+    f.sends = 0;
+    f.yields = 0;
+}
+
+fn counts() -> (u32, u32, usize) {
+    let f = FAKE.lock().unwrap();
+    (f.sends, f.yields, f.queue.len())
+}
+
+#[test]
+fn an_error_reply_carries_its_code() {
+    reset(Scenario::NotFound);
+    assert_eq!(
+        wasmos::fs::mkdir("/a"),
+        Err(wasmos::Error::Fs(status::WASMOS_ERR_FS_NOT_FOUND))
+    );
+    assert_eq!(counts().0, 1);
+}
+
+#[test]
+fn busy_is_retried_until_the_request_is_answered() {
+    reset(Scenario::BusyTwice);
+    assert_eq!(wasmos::fs::mkdir("/a"), Ok(()));
+    let (sends, yields, _) = counts();
+    assert_eq!(sends, 3);
+    assert!(yields >= 2);
+}
+
+#[test]
+fn a_reply_for_another_request_is_skipped() {
+    reset(Scenario::StaleFirst);
+    assert_eq!(wasmos::fs::mkdir("/a"), Ok(()));
+    let (sends, _, left) = counts();
+    assert_eq!((sends, left), (1, 0));
+}
+
+#[test]
+fn busy_that_never_clears_ends_as_busy() {
+    reset(Scenario::BusyAlways);
+    assert_eq!(
+        wasmos::fs::mkdir("/a"),
+        Err(wasmos::Error::Fs(status::WASMOS_ERR_FS_BUSY))
+    );
+    assert!(counts().0 > 1);
+}

@@ -248,6 +248,7 @@ pub struct IpcFuture {
 /// An `IpcFuture` pre-armed for the filesystem protocol: its future resolves
 /// only on an `FS_IPC_RESP` reply and rejects anything else, error replies
 /// included, so the backend's packed status is not surfaced.
+// TODO(#655): reject with the reply's packed `WASMOS_ERR_FS_*` code.
 #[repr(transparent)]
 pub struct FsRequest(pub IpcFuture);
 

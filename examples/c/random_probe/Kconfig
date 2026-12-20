@@ -1,0 +1,3 @@
+config WASMOS_PROBE_RANDOM_PROBE
+    bool "random_probe"
+    default y

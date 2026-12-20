@@ -24,4 +24,12 @@ void cpu_relocate_tables_high(void);
  * place. x86_64: TSS.rsp0. */
 void cpu_set_kernel_stack(uint64_t rsp0);
 
+/* Fill `len` bytes at `buf` from the CPU's random-number instruction. Returns
+ * 0 when every byte came from it, and -1 when the CPU has no such instruction
+ * or it kept reporting failure; then `buf` holds nothing to use. Never fills
+ * with a fallback value. x86_64: RDRAND (CPUID.01H:ECX[30]); aarch64: RNDR
+ * (FEAT_RNG, ID_AA64ISAR0_EL1.RNDR). Callable from any CPU, with interrupts
+ * in any state. */
+int cpu_random_fill(uint8_t* buf, uint64_t len);
+
 #endif

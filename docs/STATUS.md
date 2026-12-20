@@ -3289,7 +3289,10 @@ linked feature documents for rationale and rollout plans.
   foreground/background launches and broker handoff use the same ownership
   contract.
 - Rust and Go shims use the transfer-buffer object ABI. Minimal WARP WASI
-  compatibility includes `proc_exit` and `random_get` for TinyGo workloads.
+  compatibility includes `proc_exit` and `random_get`. `random_get` fills from
+  the CPU's random-number instruction (RDRAND; RNDR under FEAT_RNG) and fails
+  with `WASMOS_UNSUPPORTED` on a CPU without one, never with fake bytes (#646;
+  `tests/test_random_get.py`). wasm3 links neither.
 - `examples/rust/tetris` is a graphical, double-buffered Rust game for the gfx
   compositor: it talks the GFX IPC directly (create window, alloc BGRA32 shared
   buffer, present), renders into an app-owned back buffer, and reads keyboard via

@@ -36,7 +36,8 @@
 //! `hrng` class provider (virtio-rng), asked once per READ as an ENTROPY job,
 //! as a render is asked of an owner. The provider is found by class: sysfs
 //! subscribes to `hrng`, then enumerates it, and follows its ADD and REMOVE
-//! events. WASI random_get is no source: it fills with zeros (#646).
+//! events. WASI random_get is not used: it reads the CPU's random-number
+//! instruction and fails on a CPU without one.
 //!
 //! Lifetimes
 //! ---------

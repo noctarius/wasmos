@@ -922,6 +922,48 @@ void cpu_init(void) {
     (void)USER_DS_SELECTOR;
 }
 
+/* RDRAND attempts per 64-bit word before the fill is refused: Intel's DRNG
+ * guide recommends 10 retries for a transient underflow (CF clear). */
+#define RDRAND_TRIES 10u
+
+/* Whether the CPU implements RDRAND: CPUID.01H:ECX bit 30 (Intel SDM Vol. 2A,
+ * CPUID). Asked once and kept: under KVM every CPUID is a VM exit. -1 until
+ * asked; a race to ask stores the same answer, since every CPU of one machine
+ * reports the same feature. */
+static int g_rdrand_implemented = -1;
+
+static int x86_rdrand_implemented(void) {
+    int known = __atomic_load_n(&g_rdrand_implemented, __ATOMIC_RELAXED);
+    if (known >= 0) {
+        return known;
+    }
+    uint32_t eax = 1, ebx = 0, ecx = 0, edx = 0;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    known = (int)((ecx >> 30) & 1u);
+    __atomic_store_n(&g_rdrand_implemented, known, __ATOMIC_RELAXED);
+    return known;
+}
+
+int cpu_random_fill(uint8_t* buf, uint64_t len) {
+    if (!x86_rdrand_implemented()) {
+        return -1;
+    }
+    for (uint64_t at = 0; at < len;) {
+        uint64_t word = 0;
+        uint8_t ok = 0;
+        for (uint32_t tries = 0; tries < RDRAND_TRIES && !ok; ++tries) {
+            __asm__ volatile("rdrand %0\n\tsetc %1" : "=r"(word), "=qm"(ok) : : "cc");
+        }
+        if (!ok) {
+            return -1;
+        }
+        for (uint32_t i = 0; i < 8u && at < len; ++i, ++at) {
+            buf[at] = (uint8_t)(word >> (i * 8u));
+        }
+    }
+    return 0;
+}
+
 /* Publish the kernel stack the CPU switches to on a ring 3 -> ring 0 transition.
  * rsp0 is the stack TOP (stacks grow down) and affects only the calling CPU's
  * TSS, so it must be re-issued on every CPU that will run the thread. A zero

@@ -33,6 +33,7 @@
 
 extern "C" {
 #include "boot.h"
+#include "cpu.h"
 #include "warp/shim.h"
 #include "block_buffer.h"
 #include "hostcall_value.h"
@@ -404,10 +405,12 @@ static void warp_wasi_proc_exit(uint32_t code, void* ctx_) {
 }
 
 /* wasi_snapshot_preview1.random_get — registered under WARP only.  Fills `len` bytes of
- * guest memory at `buf_offset` with ZEROS, so it satisfies a startup probe but is not a
- * source of randomness; guests needing entropy must use the hardware RNG service.
- * Returns 0 on success and for len == 0, WASMOS_ERR_KERNEL_BAD_POINTER for a range
- * outside the caller's linear memory. */
+ * guest memory at `buf_offset` from the CPU's random-number instruction (cpu.h,
+ * cpu_random_fill).  Guest toolchains call it unasked -- Rust std's HashMap seeds, Zig
+ * std.crypto.random, Go crypto/rand -- so a CPU with no such instruction fails the call
+ * rather than answering predictable bytes as success.  Returns 0 on success and for
+ * len == 0, WASMOS_ERR_KERNEL_BAD_POINTER for a range outside the caller's linear memory,
+ * and WASMOS_UNSUPPORTED when the CPU cannot supply the bytes. */
 static uint32_t warp_wasi_random_get(uint32_t buf_offset, uint32_t len, void* ctx_) {
     auto* ctx = warp_call_ctx(ctx_);
     if (len == 0) {
@@ -417,12 +420,9 @@ static uint32_t warp_wasi_random_get(uint32_t buf_offset, uint32_t len, void* ct
     if (!buf) {
         return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
     }
-    /* TODO(#646): zeros reported as success are indistinguishable from
-     * entropy, so a guest whose toolchain draws randomness through WASI (Rust
-     * std's HashMap seeds, Zig std.crypto.random, Go crypto/rand) gets
-     * predictable values; this needs a hardware source (RDSEED/RDRAND, RNDR)
-     * or an error. In-tree consumers use the hrng service instead. */
-    __builtin_memset(buf, 0, len);
+    if (cpu_random_fill(buf, len) != 0) {
+        return (uint32_t)WASMOS_UNSUPPORTED;
+    }
     return 0;
 }
 

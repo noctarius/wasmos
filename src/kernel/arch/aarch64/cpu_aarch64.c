@@ -98,6 +98,43 @@ static int aarch64_ras_implemented(void) {
     return ((pfr0 >> 28) & 0xFu) != 0u;
 }
 
+/* RNDR draws attempted per 64-bit word before the fill is refused. RNDR reports
+ * a transient failure with PSTATE.NZCV = 0b0100, and success with 0b0000 (Arm
+ * ARM, "RNDR, Random Number"). */
+#define RNDR_TRIES 10u
+
+/* Whether the PE implements FEAT_RNG: ID_AA64ISAR0_EL1.RNDR, bits [63:60], is
+ * non-zero (ARM ARM D17.2.61). */
+static int aarch64_rng_implemented(void) {
+    uint64_t isar0;
+    __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    return ((isar0 >> 60) & 0xFu) != 0u;
+}
+
+int cpu_random_fill(uint8_t* buf, uint64_t len) {
+    if (!aarch64_rng_implemented()) {
+        return -1;
+    }
+    for (uint64_t at = 0; at < len;) {
+        uint64_t word = 0;
+        uint32_t ok = 0;
+        for (uint32_t tries = 0; tries < RNDR_TRIES && !ok; ++tries) {
+            /* RNDR is s3_3_c2_c4_0; NZCV is 0b0000 on success. */
+            __asm__ volatile("mrs %0, s3_3_c2_c4_0\n\tcset %w1, ne"
+                             : "=r"(word), "=r"(ok)
+                             :
+                             : "cc");
+        }
+        if (!ok) {
+            return -1;
+        }
+        for (uint32_t i = 0; i < 8u && at < len; ++i, ++at) {
+            buf[at] = (uint8_t)(word >> (i * 8u));
+        }
+    }
+    return 0;
+}
+
 /* The only FIQ is kpanic's stop request (gic_send_stop_others): capture the
  * interrupted state and halt. Ended first, since a panicking capture does not
  * return. Anything else Group 0 is ended and ignored. */

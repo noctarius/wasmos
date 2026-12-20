@@ -145,7 +145,8 @@
         "test_xfer_borrow.py",
         "test_xfer_map_alias.py",
         "test_xfer_map_churn.py",
-        "test_hostcall_refused.py"
+        "test_hostcall_refused.py",
+        "test_random_get.py"
       ]
     },
     {

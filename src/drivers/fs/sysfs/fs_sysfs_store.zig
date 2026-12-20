@@ -278,6 +278,8 @@ pub const Fd = struct {
     builtin: Builtin,
     /// Opened for writing. Only the built-in `null` admits such an open.
     writable: bool = false,
+    /// Not opened write-only: READ is served.
+    readable: bool = true,
 };
 
 /// The first descriptor number. Above zero so that no descriptor reads as a

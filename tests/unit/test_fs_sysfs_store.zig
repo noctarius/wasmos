@@ -415,6 +415,7 @@ test "a writable descriptor is recorded as one" {
     defer s.deinit();
     const fd = try s.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = .dev_null, .writable = true });
     try std.testing.expect(s.getFd(fd).?.writable);
+    try std.testing.expect(s.getFd(fd).?.readable);
     try std.testing.expectEqual(@as(u32, 0), s.snapshots);
     _ = s.closeFd(fd);
 }

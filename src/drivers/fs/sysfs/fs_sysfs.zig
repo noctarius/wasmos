@@ -36,7 +36,7 @@
 //! `hrng` class provider (virtio-rng), asked once per READ as an ENTROPY job,
 //! as a render is asked of an owner. The provider is found by class: sysfs
 //! subscribes to `hrng`, then enumerates it, and follows its ADD and REMOVE
-//! events. WASI random_get is no source: it fills with zeros.
+//! events. WASI random_get is no source: it fills with zeros (#646).
 //!
 //! Lifetimes
 //! ---------
@@ -171,9 +171,10 @@ var g_sysfs_register_id: i32 = 0;
 var g_hrng_ep: i32 = -1;
 var g_hrng_ctx: i32 = -1;
 /// The class request in flight to the process manager (subscribe, then
-/// enumerate), by id; 0 when none. One buffer, owned here and acquired once,
-/// carries the class name in and the enumerated providers out: the process
-/// manager is the kernel and reads it without a grant.
+/// enumerate) and its id. `g_hrng_subscribed` records that the subscription
+/// stands, so a retry enumerates rather than subscribing again. One buffer,
+/// owned here, carries the class name in and the enumerated providers out:
+/// the process manager is the kernel and reads it without a grant.
 const HrngQuery = enum { none, subscribe, lookup };
 var g_hrng_query: HrngQuery = .none;
 var g_hrng_query_id: i32 = 0;
@@ -310,6 +311,8 @@ const FsCtx = struct {
     follow_final: bool = true,
     /// An OPEN for writing: admitted only by the built-in null.
     writing: bool = false,
+    /// An OPEN for writing only: its descriptor takes no READ.
+    write_only: bool = false,
     listing: driver.FsListing = .{},
 
     fn free(self: *FsCtx) void {
@@ -643,7 +646,7 @@ fn finish(fs_in: *FsCtx, ref: Ref) void {
                 // (docs/architecture/40-sysfs.md, "Writes"), and registering
                 // one is refused until then: every stream here is built in.
                 if (ref.builtin == .none) return failMsg(msg, status.WASMOS_ERR_FS_UNSUPPORTED);
-                const fd = g_store.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = ref.builtin, .writable = fs.writing }) catch
+                const fd = g_store.openFd(.{ .buffer = -1, .len = 0, .offset = 0, .builtin = ref.builtin, .writable = fs.writing, .readable = !fs.write_only }) catch
                     return failMsg(msg, status.WASMOS_ERR_FS_NO_FD);
                 return reply(msg.source, msg.request_id, fd, 0);
             },
@@ -690,6 +693,8 @@ fn beginWalk(fs_in: FsCtx, path: []const u8, creating: bool) void {
             redirect(&fs.msg, l.node.target, l.consumed);
         },
         .listed => |l| {
+            // Nothing an owner lists takes a write: refuse before asking it.
+            if (fs.writing) return failMsg(&fs.msg, status.WASMOS_ERR_FS_READ_ONLY);
             fs.path = alloc.dupe(u8, path) catch return failMsg(&fs.msg, status.WASMOS_ERR_FS_NO_SPACE);
             fs.pos = l.consumed;
             lookupNext(fs, refOf(l.node));
@@ -711,7 +716,13 @@ fn startEntropy(msg: *const co.IpcMessage, want_in: usize) void {
     var want = want_in;
     if (want > HRNG_MAX_BYTES_PER_REQ) want = HRNG_MAX_BYTES_PER_REQ;
     if (want == 0) return reply(msg.source, msg.request_id, 0, 0);
-    if (g_hrng_ep < 0) return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+    if (g_hrng_ep < 0) {
+        // Ask again: an earlier request may have failed, or a provider may
+        // have registered before the subscription stood. Driven by readers,
+        // so nothing polls while nobody reads.
+        hrngQuery(if (g_hrng_subscribed) .lookup else .subscribe);
+        return failMsg(msg, status.WASMOS_ERR_HRNG_NOT_READY);
+    }
     const bid = driver.bufferAcquire(want) orelse return failMsg(msg, status.WASMOS_ERR_FS_BUFFER);
     const borrow = driver.bufferBorrow(g_hrng_ep, bid, driver.BUFFER_GRANT_WRITE) orelse {
         driver.bufferRelease(bid);
@@ -768,7 +779,13 @@ fn handleEntropyAnswer(msg: *const co.IpcMessage) void {
 /// subscription first, then the enumeration, so a provider that registers in
 /// between is reported by an event rather than missed. One request at a time.
 fn hrngQuery(kind: HrngQuery) void {
-    if (kind == .none or g_hrng_query != .none or g_hrng_bid < 0) return;
+    if (kind == .none or g_hrng_query != .none) return;
+    if (g_hrng_bid < 0) {
+        g_hrng_bid = driver.bufferAcquire(SVC_CLASS_MAX + HRNG_LOOKUP_ENTRIES * @sizeOf(driver.ClassEntry)) orelse {
+            driver.log("[fs-sysfs] no buffer for the hrng lookup; urandom has no provider yet");
+            return;
+        };
+    }
     var name: [SVC_CLASS_MAX]u8 = @splat(0);
     @memcpy(name[0..HRNG_CLASS.len], HRNG_CLASS);
     if (!driver.bufferWrite(g_hrng_bid, &name, 0)) return;
@@ -778,7 +795,7 @@ fn hrngQuery(kind: HrngQuery) void {
     else
         driver.send(g_proc_endpoint, g_owner_ep, op.SVC_IPC_LOOKUP_CLASS_REQ, id, g_hrng_bid, @intCast(HRNG_LOOKUP_ENTRIES), 0, 0);
     if (rc != 0) {
-        driver.log("[fs-sysfs] hrng class request could not be sent; urandom has no provider");
+        driver.log("[fs-sysfs] hrng class request could not be sent; urandom has no provider yet");
         return;
     }
     g_hrng_query = kind;
@@ -804,6 +821,7 @@ fn handleHrngAnswer(msg: *const co.IpcMessage) bool {
             line.end();
             return true;
         }
+        g_hrng_subscribed = true;
         hrngQuery(.lookup);
         return true;
     }
@@ -822,6 +840,14 @@ fn handleClassEvent(msg: *const co.IpcMessage) void {
         return;
     }
     if (msg.arg0 != abi.SVC_CLASS_EVENT_REMOVE or msg.arg2 != g_hrng_ep) return;
+    dropHrng();
+}
+
+/// Forget the provider in use -- its REMOVE arrived, or its context ended --
+/// fail what waits on it and enumerate again for another. Either signal
+/// suffices: the process manager does not guarantee delivery of an event, and
+/// an endpoint number kept after its owner ended could name another process.
+fn dropHrng() void {
     g_hrng_ep = -1;
     g_hrng_ctx = -1;
     var i: usize = 0;
@@ -832,7 +858,7 @@ fn handleClassEvent(msg: *const co.IpcMessage) void {
             i += 1;
         }
     }
-    hrngQuery(.lookup);
+    hrngQuery(if (g_hrng_subscribed) .lookup else .subscribe);
 }
 
 // --- FS operations -------------------------------------------------------------
@@ -860,7 +886,12 @@ fn handleOpen(msg: *const co.IpcMessage) void {
         .ok => |p| p,
     };
     const writing = (flags & O_WRITING) != 0;
-    beginWalk(.{ .msg = msg.*, .follow_final = (flags & abi.FS_PATH_NOFOLLOW) == 0, .writing = writing }, path, writing);
+    beginWalk(.{
+        .msg = msg.*,
+        .follow_final = (flags & abi.FS_PATH_NOFOLLOW) == 0,
+        .writing = writing,
+        .write_only = (flags & O_ACCESS_MASK) == O_WRONLY,
+    }, path, writing);
 }
 
 /// STAT: arg0 = path length, arg1 = FS_PATH_NOFOLLOW or 0, arg2 = the buffer.
@@ -896,6 +927,8 @@ fn fdLookup(fd: i32) ?*store.Fd {
 fn handleRead(msg: *const co.IpcMessage) void {
     const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
     if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
+    // An access-mode violation on the descriptor: it was opened write-only.
+    if (!fd.readable) return failMsg(msg, status.WASMOS_ERR_FS_ACCESS);
     var want: usize = @intCast(msg.arg1);
     const room = driver.xferBufferSize();
     if (want > room) want = room;
@@ -929,13 +962,17 @@ fn handleRead(msg: *const co.IpcMessage) void {
 }
 
 /// WRITE: arg0 = fd, arg1 = byte count, arg2 = the client's buffer. Only a
-/// descriptor of null opened for writing exists to take one, and null discards
-/// the bytes unread: a write of what one transfer carries is answered whole.
+/// descriptor of null opened for writing takes one, and null discards the
+/// bytes unread: a write of what one transfer carries is answered whole. Any
+/// other node is read-only (docs/architecture/40-sysfs.md, "Writes"); null
+/// opened for reading is an access-mode violation on the descriptor, as tmpfs
+/// reports one.
 fn handleWrite(msg: *const co.IpcMessage) void {
     const fd = fdLookup(msg.arg0) orelse return failMsg(msg, status.WASMOS_ERR_FS_BAD_FD);
     if (msg.arg1 < 0) return failMsg(msg, status.WASMOS_ERR_FS_BAD_ARGS);
-    // An access-mode violation on the descriptor, as tmpfs reports it.
-    if (!fd.writable) return failMsg(msg, status.WASMOS_ERR_FS_ACCESS);
+    if (!fd.writable) {
+        return failMsg(msg, if (fd.builtin == .dev_null) status.WASMOS_ERR_FS_ACCESS else status.WASMOS_ERR_FS_READ_ONLY);
+    }
     var want: usize = @intCast(msg.arg1);
     const room = driver.xferBufferSize();
     if (want > room) want = room;
@@ -1219,6 +1256,7 @@ fn handleFsHangup(msg: *const co.IpcMessage) void {
 fn handleHangup(msg: *const co.IpcMessage) void {
     const ctx = msg.arg1;
     if (ctx <= 0) return;
+    if (ctx == g_hrng_ctx) dropHrng();
     const swept = g_store.sweep(ctx);
     if (swept != 0) {
         var line = driver.Line{};
@@ -1409,8 +1447,6 @@ fn prepare(user: ?*anyopaque, arg0: i32, arg1: i32, arg2: i32, arg3: i32) callco
 
     // urandom's provider, found by class; until one is known its reads fail
     // with HRNG_NOT_READY.
-    g_hrng_bid = driver.bufferAcquire(SVC_CLASS_MAX + HRNG_LOOKUP_ENTRIES * @sizeOf(driver.ClassEntry)) orelse -1;
-    if (g_hrng_bid < 0) driver.log("[fs-sysfs] no buffer for the hrng lookup; urandom has no provider");
     hrngQuery(.subscribe);
 
     // Both registrations are asynchronous: their answers arrive on the

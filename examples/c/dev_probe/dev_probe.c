@@ -8,7 +8,8 @@
  *   - stat follows /dev into sysfs and reports a character device of size 0;
  *   - null reads as end of file and takes a write whole;
  *   - zero fills a read with zeros, and a seek on it succeeds;
- *   - zero refuses an open for writing (only null takes writes);
+ *   - zero refuses an open for writing (only null takes writes), and null
+ *     opened write-only refuses a read;
  *   - urandom fills two reads with bytes from the hardware entropy provider,
  *     which are neither all zero nor equal.
  *
@@ -30,6 +31,21 @@ static int failed(const char* check) {
 
 static void passed(const char* check) {
     printf("dev-probe: %s ok\n", check);
+}
+
+/* Reads exactly `n` bytes of a stream: a stream may answer a read short (the
+ * entropy provider returns what it has), and only an error or end of file ends
+ * it early. Returns 1 when all `n` bytes arrived. */
+static int read_full(int fd, unsigned char* p, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t rc = read(fd, p + got, n - got);
+        if (rc <= 0) {
+            return 0;
+        }
+        got += (size_t)rc;
+    }
+    return 1;
 }
 
 static int all_zero(const unsigned char* p, size_t n) {
@@ -68,6 +84,9 @@ int main(int argc, char** argv) {
     if (fd < 0 || write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
         return failed("null write");
     }
+    if (read(fd, buf, sizeof(buf)) >= 0) {
+        return failed("null write-only read refused");
+    }
     close(fd);
     passed("null write");
 
@@ -91,8 +110,7 @@ int main(int argc, char** argv) {
     passed("zero write refused");
 
     fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0 || read(fd, first, sizeof(first)) != (ssize_t)sizeof(first) ||
-        read(fd, second, sizeof(second)) != (ssize_t)sizeof(second)) {
+    if (fd < 0 || !read_full(fd, first, sizeof(first)) || !read_full(fd, second, sizeof(second))) {
         return failed("urandom read");
     }
     close(fd);

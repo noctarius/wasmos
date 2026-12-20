@@ -17,7 +17,10 @@
  * The desktop directory is listed the same way, after the search path, when
  * the scan is asked for it: every entry whose name does not start with '.',
  * each marked a directory or not, and the `*.wap` files among them read like
- * the search path's into a catalog of their own. One scan does both because
+ * the search path's into a catalog of their own. Each symbolic link among them
+ * is then STATed, following it (FS_IPC_STAT_REQ without FS_PATH_NOFOLLOW): a
+ * link to a directory is marked one; any other, one that leads nowhere
+ * included, is a file. One scan does both because
  * both move the one working directory this process has. A desktop directory
  * that is not there is an empty listing (`found` 0), not a failure.
  *
@@ -39,10 +42,12 @@
 #define APP_SCAN_APPS 1u    /* the packages of the search path */
 #define APP_SCAN_DESKTOP 2u /* the entries of the desktop directory */
 
-/* One entry of the desktop directory. */
+/* One entry of the desktop directory. A symbolic link (`is_link`) is a
+ * directory when the STAT that follows it found one. */
 typedef struct {
     char* name;
     uint8_t is_dir;
+    uint8_t is_link;
 } desktop_entry_t;
 
 /* The desktop directory as one scan found it, in listing order. */

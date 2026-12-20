@@ -571,7 +571,9 @@ typedef struct __attribute__((packed)) {
   then the files the filters allow); a name field; Cancel and Open. A double
   click opens a folder or chooses a file; Enter or Open takes the field -- a
   directory opens (`CHDIR`), anything else is chosen if `STAT` finds it; in directory mode an empty field chooses the folder shown. The
-  close button cancels; the window hides and the process stays.
+  close button cancels; the window hides and the process stays. A symbolic
+  link carries the link arrow and is a folder or a file as the STAT that
+  follows it finds (doc 18, "Symbolic Links", "Graphical views").
 - **Browsing** is fs-manager's per-connection working directory: `CHDIR`
   (answering the canonical path) and chunked `READDIR` into a buffer the
   chooser owns. Nothing blocks: one fs request is in flight at a time and
@@ -605,7 +607,9 @@ policy; the workbench is an app like any other.
   `/user`, shown while the desktop directory, which lives on the user volume,
   is there), then the entries of the desktop directory `/user/desktop`:
   folders, then files, each by name (letters folded), names starting with `.`
-  left out. Computer, User files and folders are drawn with the workbench's
+  left out. A symbolic link is a folder or a file as the STAT that follows it
+  finds and carries the link arrow (`UI_BADGE_LINK`) at its icon's
+  bottom-left corner (doc 18, "Symbolic Links", "Graphical views"). Computer, User files and folders are drawn with the workbench's
   own full-color SVG icons (`src/services/workbench/desktop_icons/`, converted
   to TinyVG at build time, embedded with `#embed` and registered with the window when it opens; an icon that
   does not register keeps its Lucide glyph). A folder opens in the explorer;

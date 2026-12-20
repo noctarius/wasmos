@@ -88,6 +88,7 @@ typedef struct {
     char* name; /* shown */
     char* path; /* absolute */
     uint32_t icon;
+    uint8_t is_link; /* a symbolic link: drawn with the link arrow */
     /* What the scan shows a package as, before the registry's answer: its
      * manifest's name and icon, and a hash of the manifest's name, icon bytes
      * and capabilities -- a package whose hash changes is a different one. */
@@ -320,18 +321,22 @@ static void items_build(void) {
         const int n = snprintf(path, sizeof(path), "%s/%s", DESKTOP_DIR, d->name);
         if (n <= 0 || (size_t)n >= sizeof(path))
             continue;
+        int added;
         if (d->is_dir) {
-            (void)item_add(ITEM_FOLDER, d->name, path, g_icon_folder);
+            added = item_add(ITEM_FOLDER, d->name, path, g_icon_folder) == 0;
         } else if (ends_with(d->name, ".wap")) {
             /* Named and drawn as its app manifest says, when it has one. */
             const app_entry_t* e = package_entry(path);
             const uint32_t icon =
                 e ? icon_cache_entry_icon(&g_icons, &g_desk, e, UI_ICON_PACKAGE) : UI_ICON_PACKAGE;
-            if (item_add(ITEM_PACKAGE, e ? e->name : d->name, path, icon) == 0)
+            added = item_add(ITEM_PACKAGE, e ? e->name : d->name, path, icon) == 0;
+            if (added)
                 g_items[g_item_count - 1].print = entry_print(e);
         } else {
-            (void)item_add(ITEM_FILE, d->name, path, UI_ICON_FILE);
+            added = item_add(ITEM_FILE, d->name, path, UI_ICON_FILE) == 0;
         }
+        if (added)
+            g_items[g_item_count - 1].is_link = d->is_link;
     }
     for (uint32_t i = 0; i < g_item_count; ++i) {
         item_t* it = &g_items[i];
@@ -553,7 +558,7 @@ static void desktop_paint(ui_context_t* ctx, int32_t id, ui_rect_t bounds, ui_re
         }
         (void)ui_draw_icon_badged(ctx,
                                   it->icon,
-                                  item_badge(it),
+                                  item_badge(it) | (it->is_link ? UI_BADGE_LINK : UI_BADGE_NONE),
                                   x + (CELL_W - ICON_PX) / 2,
                                   y + ICON_TOP,
                                   ICON_PX,

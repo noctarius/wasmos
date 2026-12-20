@@ -2029,8 +2029,11 @@ linked feature documents for rationale and rollout plans.
   rejects an empty target, and the host `mkfs_wfs` records host symlinks
   (`scripts/wfs/hello-near`, `hello-far`). FAT and initfs answer SYMLINK with
   UNSUPPORTED (opt-in mfsymlinks is #625). Not yet: MOUNT through a link
-  (#628), GUI views treat a link as a file (#629), RENAME compares mounts
-  before following links (#632).
+  (#628), RENAME compares mounts before following links (#632). The explorer,
+  file chooser and desktop show a link as what it leads to (#629): each link
+  of a listing is STATed, following it, before the listing shows; a link to a
+  directory is a folder, and every link carries the link arrow
+  (`UI_BADGE_LINK`, bottom-left corner, beside a trust padlock).
   Validation: `tests/test_symlinks.py`, `tests/test_wfs_symlinks.py`
   (filesystem battery; a WFS link into the `/wfs/nested` tmpfs, unmount, fsck,
   remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store

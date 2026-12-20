@@ -20,7 +20,9 @@ The workbench opens its desktop at start: Computer, User files (the desktop
 directory is on the user volume, which ships one), then the entries of
 /user/desktop. A folder made in /user/desktop appears and opens the same way.
 A document made there opens in the app whose manifest claims its extension:
-/boot/apps/launch_probe claims `.lpd` (#527), and is started on it.
+/boot/apps/launch_probe claims `.lpd` (#527), and is started on it. A
+symbolic link to a folder (on a tmpfs over /user/desktop: FAT holds no links)
+opens in the explorer like a folder (#629).
 
 The explorer opens a menu at the pointer on a right click on a row (#527,
 libui's context menu, ui_menu_popup): its "Open with" lists every app that
@@ -400,6 +402,44 @@ class DesktopTest(unittest.TestCase):
             ),
             "the package that replaced another kept the other's look",
             120,
+        )
+
+    @requires_package("system/utils/ln.wap", "system/utils/mount.wap")
+    def test_g_a_link_to_a_folder_opens_as_a_folder(self):
+        """Regression: #629. A symbolic link on the desktop to a folder is a
+        folder: the scan STATs it, following it, and Enter opens it in the
+        explorer rather than asking which app opens a file. FAT holds no links,
+        so a tmpfs covers /user/desktop. Runs after f: the mount hides what
+        the earlier cases put there."""
+        for line in ("mkdir -p /tmp/deskwork", "mount -t tmpfs /user/desktop"):
+            at = self.session.send_command(line, timeout_s=60)
+            self.expect(at, b"wamos> ", f"{line} never ended")
+        corner = self.corner()
+        mark = self.session.mark()
+        at = self.session.send_command(
+            "ln -s /tmp/deskwork /user/desktop/work", timeout_s=60
+        )
+        self.expect(at, b"wamos> ", "ln never ended")
+        self.expect(
+            mark,
+            b"[workbench] desktop: 3 items",
+            "the link never appeared beside Computer and User files",
+            60,
+        )
+
+        mark = self.session.mark()
+        self.pointer_to(*corner)
+        self.click()
+        for _ in range(3):  # Computer, User files, work
+            self.key("down")
+        self.key("ret")
+        self.expect(
+            mark,
+            re.compile(rb"\[workbench\] desktop open work\r?\n"),
+            "Enter did not open it",
+        )
+        self.expect(
+            mark, EXPLORER_STARTED, "the link to a folder did not open in the explorer"
         )
 
 

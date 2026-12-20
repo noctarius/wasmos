@@ -20,7 +20,10 @@
  *
  * The dialog: an Up button and the current directory, the directory's
  * entries (folders first, then the files the request's filters allow), a
- * name field, and Cancel / Open. A double click opens a folder or chooses a
+ * name field, and Cancel / Open. A symbolic link carries the link arrow
+ * (UI_BADGE_LINK) and shows as what it leads to: a STAT that follows it,
+ * before the listing shows, decides whether it is a folder; one that leads
+ * nowhere is a file. A double click opens a folder or chooses a
  * file; a single click on a file puts its name in the field. Enter or Open
  * takes the field: a path naming a directory opens it (CHDIR), anything else
  * is chosen as a file if STAT finds it.
@@ -33,12 +36,13 @@
  * this process owns.
  *
  * What the dialog does is logged ("[filechooser] ..."): a request shown, a
- * directory listed, a typed path taken and whether it was found, a path
- * chosen, a request cancelled. Tests observe those lines. */
+ * directory listed (with how many of its entries are folders), a typed path taken and whether it
+ * was found, a path chosen, a request cancelled. Tests observe those lines. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "wasmos/api.h"
 #include "wasmos/gfx_ipc.h"
@@ -191,9 +195,12 @@ static fc_request_t* fc_parse(const wasmos_ipc_message_t* msg, int32_t* code) {
 
 /* --- The directory shown ------------------------------------------------------- */
 
+/* A symbolic link (`is_link`) is a folder when the STAT that follows it found
+ * one (FS_NAV_LINK). */
 typedef struct {
     char* name;
     int is_dir;
+    int is_link;
 } fc_entry_t;
 
 static fc_entry_t* g_entries = NULL;
@@ -207,7 +214,7 @@ static void fc_entries_clear(void) {
     g_entry_count = 0;
 }
 
-static int fc_entries_add(const char* name, size_t len, int is_dir) {
+static int fc_entries_add(const char* name, size_t len, int is_dir, int is_link) {
     if (g_entry_count == g_entry_cap) {
         int32_t cap = g_entry_cap ? g_entry_cap * 2 : 32;
         fc_entry_t* grown = (fc_entry_t*)realloc(g_entries, (size_t)cap * sizeof(*grown));
@@ -223,6 +230,7 @@ static int fc_entries_add(const char* name, size_t len, int is_dir) {
     copy[len] = '\0';
     g_entries[g_entry_count].name = copy;
     g_entries[g_entry_count].is_dir = is_dir;
+    g_entries[g_entry_count].is_link = is_link;
     g_entry_count++;
     return 0;
 }
@@ -286,6 +294,7 @@ typedef enum {
     FS_IDLE,
     FS_NAV_CHDIR, /* move to the directory to show */
     FS_NAV_LIST,  /* list it */
+    FS_NAV_LINK,  /* STAT, following it, link g_link_index of the listing */
     FS_TRY_CHDIR, /* the typed path: a directory? */
     FS_TRY_STAT,  /* the typed path: a file? */
     FS_RESTORE,   /* back to the directory shown */
@@ -304,6 +313,7 @@ static char* g_stream = NULL;
 static int32_t g_stream_len = 0;
 static int32_t g_stream_cap = 0;
 static int g_stream_failed = 0;
+static int32_t g_link_index = 0;
 
 static void fc_fs_release(void) {
     if (g_fs_buffer >= 0) {
@@ -396,6 +406,7 @@ static int32_t fc_fs_issue(void) {
     case FS_RESTORE:
         return fc_fs_send_path(FS_IPC_CHDIR_REQ, g_step_path);
     case FS_TRY_STAT:
+    case FS_NAV_LINK:
         return fc_fs_send_path(FS_IPC_STAT_REQ, g_step_path);
     case FS_NAV_LIST:
         return fc_fs_send_readdir();
@@ -460,6 +471,8 @@ static void fc_list_rebuild(void) {
                                              row,
                                              e->is_dir ? UI_ICON_FOLDER : UI_ICON_FILE_MUSIC,
                                              e->is_dir ? COLOR_ICON_FOLDER : COLOR_ICON_FILE);
+            if (e->is_link)
+                (void)ui_component_list_set_badge(&g_ctx, g_list_id, row, UI_BADGE_LINK);
         }
         row++;
     }
@@ -547,6 +560,29 @@ static void fc_submit(void) {
 
 static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step);
 
+/* STAT the next link of the listing from `from` on (FS_NAV_LINK); once none
+ * is left, show the listing, a link to a folder among the folders. */
+static void fc_links_next(int32_t from) {
+    char path[FC_PATH_MAX];
+    for (g_link_index = from; g_link_index < g_entry_count; ++g_link_index) {
+        if (g_entries[g_link_index].is_link) {
+            fc_join(path, sizeof(path), g_cwd, g_entries[g_link_index].name);
+            fc_fs_start(FS_NAV_LINK, path);
+            return;
+        }
+    }
+    int32_t folders = 0;
+    for (int32_t i = 0; i < g_entry_count; ++i)
+        folders += g_entries[i].is_dir ? 1 : 0;
+    fc_entries_sort();
+    ui_component_set_text(&g_ctx, g_path_id, g_cwd);
+    fc_list_rebuild();
+    FC_LOG("[filechooser] showing %s (%d entries, %d folders)\n",
+           g_cwd,
+           (int)g_entry_count,
+           (int)folders);
+}
+
 static void fc_fs_advance(int32_t code, int32_t r0, int32_t r1) {
     const fc_fs_step_t step = g_step;
     (void)r0;
@@ -601,7 +637,7 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
                 end++;
             int32_t len = end - at;
             /* A trailing "/" marks a directory and a trailing "/@" a symbolic
-             * link, which is offered as a file: choosing it follows it. */
+             * link, a file until its STAT finds a folder. */
             const int is_link =
                 len >= 2 && g_stream[at + len - 2] == '/' && g_stream[at + len - 1] == '@';
             const int is_dir = !is_link && len > 0 && g_stream[at + len - 1] == '/';
@@ -611,13 +647,17 @@ static void fc_fs_step_done(int32_t code, int32_t r1, fc_fs_step_t step) {
                 len--;
             if (len > 0 && !(len == 1 && g_stream[at] == '.') &&
                 !(len == 2 && g_stream[at] == '.' && g_stream[at + 1] == '.'))
-                (void)fc_entries_add(g_stream + at, (size_t)len, is_dir);
+                (void)fc_entries_add(g_stream + at, (size_t)len, is_dir, is_link);
             at = end + 1;
         }
-        fc_entries_sort();
-        ui_component_set_text(&g_ctx, g_path_id, g_cwd);
-        fc_list_rebuild();
-        FC_LOG("[filechooser] showing %s (%d entries)\n", g_cwd, (int)g_entry_count);
+        fc_links_next(0);
+        break;
+    case FS_NAV_LINK:
+        fc_fs_release();
+        /* A link that leads nowhere stays a file: choosing it fails. */
+        if (code == 0 && g_link_index < g_entry_count && ((uint32_t)r1 & S_IFMT) == S_IFDIR)
+            g_entries[g_link_index].is_dir = 1;
+        fc_links_next(g_link_index + 1);
         break;
     case FS_TRY_STAT:
         fc_fs_release();
@@ -684,7 +724,8 @@ static void fc_on_fs(void* user, const wasmos_ipc_message_t* msg) {
         if (fc_fs_issue() == 0)
             return;
     }
-    if (msg->type == FS_IPC_RESP && (g_step == FS_TRY_STAT ? msg->arg0 >= 0 : msg->arg0 == 0)) {
+    const int counts = g_step == FS_TRY_STAT || g_step == FS_NAV_LINK;
+    if (msg->type == FS_IPC_RESP && (counts ? msg->arg0 >= 0 : msg->arg0 == 0)) {
         fc_fs_advance(0, msg->arg0, msg->arg1);
         return;
     }

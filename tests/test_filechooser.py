@@ -16,9 +16,11 @@ shows the directory -- an event, never a delay.
                 on an empty field chooses the folder shown
   withdrawn     an app that ends while its dialog shows withdraws it; the
                 dialog hides and serves the next request
+  a link        a symbolic link to a folder is listed as a folder
 """
 
 import os
+import re
 import sys
 import time
 import unittest
@@ -116,6 +118,42 @@ class FileChooserTest(unittest.TestCase):
         self._showing(start, "/boot/system/sounds")
         self._type("tone587.mp3\n")
         self._expect(start, b"[test] filechooser chose /boot/system/sounds/tone587.mp3")
+
+    @requires_package("system/utils/ln.wap")
+    def test_d_a_link_to_a_folder_is_a_folder(self):
+        """Regression: #629. A link to a folder is listed as a folder (the
+        STAT that follows it decides), one to a file as a file."""
+        for line in (
+            "mkdir -p /tmp/fclinks/inner",
+            "ln -s /boot/system /tmp/fclinks/system",
+            "ln -s /boot/system/sysinit.rc /tmp/fclinks/rc",
+        ):
+            at = self.session.send_command(line, timeout_s=30)
+            self.assertTrue(
+                self.session.expect_from(at, b"wamos> ", timeout_s=30),
+                f"{line} never ended\n--- tail ---\n{self.session.tail()}\n",
+            )
+        start = self.session.send_command(f"spawn {PROBE} folder")
+        self._showing(start, "/boot/system")
+        self._type("/tmp/fclinks\n")
+        self._showing(start, "/tmp/fclinks")
+        shown = re.compile(
+            rb"\[filechooser\] showing /tmp/fclinks \((\d+) entries, (\d+) folders\)"
+        )
+        text = bytes(self.session.buf[start:]) + self.session.syslog_tail(
+            131072
+        ).encode(errors="replace")
+        match = shown.search(text)
+        self.assertIsNotNone(
+            match, f"no listing line\n--- tail ---\n{self.session.tail()}\n"
+        )
+        self.assertEqual(
+            (int(match.group(1)), int(match.group(2))),
+            (3, 2),
+            "inner and the link to /boot/system are folders, the link to a file is not",
+        )
+        self._type("\n")
+        self._expect(start, b"[test] filechooser chose /tmp/fclinks")
 
 
 if __name__ == "__main__":

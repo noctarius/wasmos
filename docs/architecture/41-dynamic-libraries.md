@@ -100,11 +100,19 @@ looks for.
 The loader searches, in order:
 
 1. `/system/lib` (staged from `esp/system/lib`);
-2. the directory of the package that requested the library (for the main
+2. `/user/lib`, where `pkg install` puts a library package;
+3. the directory of the package that requested the library (for the main
    module, the directory it was spawned from).
 
 There is no search-path environment variable. A NEEDED name containing `/` is
-refused.
+refused. The system directory comes first, so an installed library cannot
+replace a system library of the same soname.
+
+`pkg install` installs a `.wlp` the way it installs an application, with the
+same trust check and the same `apps.install` entitlement, into `/user/lib`
+instead of `/user/apps`; `pkg remove` removes it. The app registry lists an
+installed library with the `library` kind and never offers it as something to
+launch or to open a file with.
 
 ### The Link-Set Profile
 
@@ -326,8 +334,6 @@ not a library package, and unsupported runtime.
   instance-switching thunk, which decides the size of the backend changes.
 - How the linear-memory slot pool (48 slots of 2 GiB system-wide) serves one
   window per module of every link set.
-- Whether user-installed packages (`pkg install`) may install libraries, and
-  where they are found.
 
 ### Implementation Order
 
@@ -339,7 +345,8 @@ not a library package, and unsupported runtime.
    `DL` error domain.
 3. Packaging: the library flag, `kind = "library"`, the `.wlp` build rule
    with per-architecture AOT and signing, staging to `/system/lib`; the process
-   manager collecting the link set; wasm3's refusal.
+   manager collecting the link set; wasm3's refusal; `pkg install` of a
+   library into `/user/lib`.
 4. WARP frontend and runtime (x86_64): imported memory, table and globals,
    base-relative segments, late-bound imports, canonical signatures, the
    shared table, the instantiation API.

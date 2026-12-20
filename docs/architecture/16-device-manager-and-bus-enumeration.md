@@ -399,8 +399,8 @@ driver (`dm_acpi_device_driven`).
 
 ### Event Loop Architecture
 
-The device manager maintains four independent event loops, each on its own
-IPC endpoint:
+The device manager maintains independent event loops, each on its own IPC
+endpoint, among them:
 
 | Loop variable          | Endpoint purpose                                         |
 |------------------------|----------------------------------------------------------|
@@ -408,10 +408,21 @@ IPC endpoint:
 | `g_dm_inventory_loop`  | Inventory endpoint — device records from bus scanners    |
 | `g_dm_query_loop`      | Query endpoint — device info requests                    |
 | `g_dm_rules_loop`      | Rules endpoint — file reads from the filesystem manager  |
+| `g_sysfs_loop`         | sysfs owner endpoint — renders of `/sys/devices` (`device_manager_sysfs.c`) |
 
 Each loop polls its own endpoint and dispatches to its own handler set. This
 lets the device manager interleave rule loading with device arrival events
 without blocking either path.
+
+The sysfs owner endpoint is served from every wait the device manager makes:
+its main loop, the IDLE select set, the synchronous-call select set and the
+PCI inventory wait. A read of `/sys/devices` can be what a blocking request
+of the device manager's is waiting on -- fs-manager routes it to sysfs, which
+asks the device manager to render it -- so a render is answered wherever the
+device manager waits ([sysfs](40-sysfs.md), "Never Blocking"). It registers
+`devices/pci`, `devices/acpi`, `devices/block` and `devices/volume` with one
+directory per record, again whenever a sysfs appears, registers a record when
+it is published and unregisters a block device or volume when it is retired.
 
 ---
 

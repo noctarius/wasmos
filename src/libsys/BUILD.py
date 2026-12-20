@@ -6,6 +6,7 @@ SOURCES = [
     "ipc_future_wasm.c",
     "service_runtime_wasm.c",
     "svc_watch_wasm.c",
+    "sysfs_owner_wasm.c",
     "wap_meta.c",
 ]
 

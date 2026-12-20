@@ -10,6 +10,7 @@ def build(b):
         [
             b.src("device_manager.c"),
             b.src("device_manager_rules.c"),
+            b.src("device_manager_sysfs.c"),
             b.src("device_manager_unit.c"),
         ],
     )

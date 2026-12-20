@@ -194,3 +194,32 @@ int32_t wasmos_sync_user_read(int32_t ptr, int32_t len) {
     (void)len;
     return 0;
 }
+
+/* device_manager_sysfs.c is not linked: the block-rule matcher registers
+ * nothing in /sys. No owner endpoint, and every publish or retire is a no-op. */
+int32_t dm_sysfs_endpoint(void) {
+    return -1;
+}
+void dm_sysfs_poll(void) {}
+void dm_sysfs_publish_device(uint32_t slot) {
+    (void)slot;
+}
+void dm_sysfs_publish_block(uint32_t slot) {
+    (void)slot;
+}
+void dm_sysfs_publish_volume(uint32_t slot) {
+    (void)slot;
+}
+void dm_sysfs_retire_block(uint32_t slot) {
+    (void)slot;
+}
+void dm_sysfs_retire_volume(uint32_t slot) {
+    (void)slot;
+}
+void dm_sysfs_init(const void* dm, int32_t proc_endpoint, const int32_t* select_ids,
+                   uint32_t count) {
+    (void)dm;
+    (void)proc_endpoint;
+    (void)select_ids;
+    (void)count;
+}

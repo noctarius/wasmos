@@ -17,6 +17,7 @@
 #include "wasmos_driver_abi.h"
 #include "device_manager_types.h"
 #include "device_manager_rules.h"
+#include "device_manager_sysfs.h"
 #include "device_manager_unit.h"
 
 static device_manager_state_t g_dm = {
@@ -193,7 +194,12 @@ static int dm_register_mount_handlers(void);
  * max_empty_polls > 0 bounds how many times the source endpoint may wake with
  * nothing to dequeue before giving up; <= 0 means wait indefinitely.
  * Returns 0 and fills *out_msg on success, -1 on send failure, a select error,
- * or budget exhaustion. */
+ * or budget exhaustion.
+ * TODO(#139): a synchronous request/reply; a peer that needs this service to
+ * answer something before it replies stalls it for the whole wait. Callers:
+ * is_mount_already_active, dm_spawn_sync_call, query_module_meta_by_path,
+ * query_driver_module_meta. The query and sysfs endpoints are served from the
+ * wait, which keeps the known loops (40-sysfs.md, "Never Blocking") open. */
 static int dm_ipc_call(int32_t destination_endpoint, int32_t source_endpoint, int32_t msg_type,
                        int32_t request_id, int32_t arg0, int32_t arg1, int32_t arg2, int32_t arg3,
                        wasmos_ipc_message_t* out_msg, int32_t max_empty_polls) {
@@ -240,6 +246,13 @@ static int dm_ipc_call(int32_t destination_endpoint, int32_t source_endpoint, in
             if (handled < 0) {
                 return -1;
             }
+            empty_polls = 0;
+            continue;
+        }
+        /* A sysfs render waits on this service while a read of /sys may be
+         * what the call is waiting for (40-sysfs.md, "Never Blocking"). */
+        if (ready_ep == dm_sysfs_endpoint()) {
+            dm_sysfs_poll();
             empty_polls = 0;
             continue;
         }
@@ -1262,6 +1275,7 @@ static void registry_add_from_desc(int32_t buffer_id, int32_t offset, int32_t si
     } else if (desc.bars[0].kind != WASMOS_PCI_BAR_NONE) {
         rec->mmio_hint = 1u;
     }
+    dm_sysfs_publish_device(g_dm.registry_count - 1u);
     queue_block_fs_rule_spawns();
 }
 
@@ -1309,6 +1323,7 @@ static void registry_add_from_acpi_desc(int32_t buffer_id, int32_t offset, int32
             rec->mmio_hint = 1u;
         }
     }
+    dm_sysfs_publish_device(g_dm.registry_count - 1u);
     queue_block_fs_rule_spawns();
 }
 
@@ -1951,6 +1966,7 @@ static wasmos_error_code_t registry_remove_block(const char* id) {
     char msg[160];
     (void)snprintf(msg, sizeof(msg), "[device-manager] block retire id=%s\n", id);
     console_write(msg);
+    dm_sysfs_retire_block((uint32_t)(rec - g_dm.block_registry));
     memset(rec, 0, sizeof(*rec));
     return WASMOS_ERR_NONE;
 }
@@ -1977,6 +1993,7 @@ static wasmos_error_code_t registry_remove_volume(const char* id) {
     char msg[160];
     (void)snprintf(msg, sizeof(msg), "[device-manager] volume retire id=%s\n", id);
     console_write(msg);
+    dm_sysfs_retire_volume((uint32_t)(rec - g_dm.volume_registry));
     memset(rec, 0, sizeof(*rec));
     return WASMOS_ERR_NONE;
 }
@@ -2051,6 +2068,7 @@ static void registry_add_block(const wasmos_block_descriptor_t* in) {
     }
     rec->desc = desc;
     hex16_from_sha256(rec->desc.canonical_id, rec->hash_id);
+    dm_sysfs_publish_block((uint32_t)(rec - g_dm.block_registry));
 
     char msg[224];
     (void)snprintf(msg,
@@ -2225,6 +2243,7 @@ static void registry_add_volume(const wasmos_volume_descriptor_t* in) {
     }
     rec->desc = desc;
     mark_volume_if_booted(rec);
+    dm_sysfs_publish_volume((uint32_t)(rec - g_dm.volume_registry));
 
     char msg[224];
     (void)snprintf(msg,
@@ -2786,6 +2805,7 @@ static void consume_pci_inventory(void) {
     g_dm_pci_scan_done = 0;
     console_write("[device-manager] waiting for pci-bus inventory\n");
     while (!g_dm_pci_scan_done) {
+        dm_sysfs_poll();
         int32_t handled = wasmos_sys_event_loop_poll(&g_dm_inventory_loop, 16);
         if (handled < 0) {
             console_write("[device-manager] pci inventory recv failed\n");
@@ -3682,6 +3702,8 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
     }
     dm_supervisor_init();
     dm_spawn_loop_init();
+    const int32_t sysfs_waits[] = {g_dm_idle_select_id, g_dm_call_select_id};
+    dm_sysfs_init(&g_dm, g_dm.proc_endpoint, sysfs_waits, 2u);
     /* READY once every endpoint and handler is set up -- a setup failure above
      * parks before it, so the supervisor's READY deadline still catches it --
      * and before rule loading and enumeration, which take as long as the boot
@@ -3727,6 +3749,7 @@ WASMOS_WASM_EXPORT int32_t initialize(void) {
 
     for (;;) {
         handle_query_endpoint_nonblocking();
+        dm_sysfs_poll();
         /* Refetch the per-rule module descriptors a rules load invalidated. Only
          * here: the refresh makes blocking requests, and doing that with a rule
          * spawn in flight drains the reply endpoint under it and corrupts

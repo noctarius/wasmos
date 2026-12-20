@@ -2,9 +2,10 @@
 
 > **Documentation status: Mixed reference and proposal.** The backend, the
 > registration and render protocol, entitlement, sweeping, the built-in
-> `version`, `/dev` and the built-in device nodes `null`, `zero` and `urandom`
-> (Implementation Order, steps 1 and 2) are implemented; no real owner
-> registers yet, and steps 3-7 are proposed. The work is tracked by #639.
+> `version`, `/dev` and the built-in device nodes `null`, `zero` and `urandom`,
+> the libsys owner helper and device-manager's `devices/` (Implementation
+> Order, steps 1-3) are implemented; steps 4-7 are proposed. The work is
+> tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
 class discovery), [Capability and Policy](10-capability-and-policy.md),
@@ -68,11 +69,13 @@ owner's own table; asking the owner is the only read that cannot be stale.
 | `version` | sysfs itself | built in |
 
 An owner implements the sysfs owner protocol (Registration, Rendering) on an
-endpoint of its own, not the FS protocol. A shared helper in libsys builds the
-registration descriptor, re-registers on a sysfs restart and dispatches render
-requests to per-token callbacks; it arrives with the first owner of a real
-subtree (Implementation Order, step 3). The test-only owner,
-`examples/c/sysfs_probe`, speaks the protocol directly.
+endpoint of its own, not the FS protocol. libsys's owner helper
+(`wasmos/libsys.h`, "sysfs owners") finds sysfs through its class, builds the
+registration descriptors, sends one request at a time in the order the owner
+made them, registers everything again when a sysfs appears, and answers each
+render by calling the owner's render function with the node's token.
+device-manager uses it. The test-only owner, `examples/c/sysfs_probe`, speaks
+the protocol directly.
 
 ### Layout
 
@@ -80,10 +83,10 @@ subtree (Implementation Order, step 3). The test-only owner,
 /sys/
   version                      sysfs: the protocol version, one line
   devices/                     device-manager
-    pci/<SSSS:BB:DD.F>/          vendor device class subclass prog_if irq bars driver rule
-    acpi/<HID.uid>/              hid class irq windows driver console
-    block/<id>/                  size block_size model removable parent driver
-    volume/<uuid>/               fstype label uuid device mount
+    pci/<SSSS:BB:DD.F>/          vendor device class subclass prog_if irq bars
+    acpi/<HID.n>/                hid class irq windows
+    block/<id>/                  size block_size partition fstype label
+    volume/<id>/                 size fstype label uuid
     char/                        the device nodes
       null zero urandom          sysfs, built in
       tty                        vt
@@ -106,10 +109,11 @@ vt attaches `tty` in `devices/char`; neither can claim or remove the
 directories, and a sweep of either owner leaves them in place.
 
 **Stable names.** A node is named by an identity that survives a restart of its
-owner: a PCI function by `SSSS:BB:DD.F`, an ACPI device by `_HID` plus `_UID`
-(or its namespace path when it has none), a block device by its canonical id
-([Partition Manager](36-partition-manager-and-block-identity.md)), a volume by
-its uuid, a service by its name, a class by `class/instance`, a process by its
+owner: a PCI function by `SSSS:BB:DD.F`, an ACPI device by `_HID` plus its
+ordinal among the devices of that `_HID` in acpi-bus's namespace order (acpi-bus
+reports no `_UID`), a block device or a volume by its canonical id
+([Partition Manager](36-partition-manager-and-block-identity.md)), a service by
+its name, a class by `class/instance`, a process by its
 pid, a unit by its unit name. Never by a slot index or a table position.
 
 **Values.** One value per file, as text, newline-terminated:
@@ -158,7 +162,8 @@ list is one item per line.
   finds the provider by subscribing to the class and then enumerating it, and
   follows its ADD and REMOVE events. WASI `random_get` is not used: it reads
   the CPU's random-number instruction and fails on a CPU without one, while
-  the `hrng` provider serves every machine with a virtio-rng. `tty` is a stream its owner serves (Writes).
+  the `hrng` provider serves every machine with a virtio-rng. `tty` is a
+  stream its owner serves (Writes).
 
 ---
 

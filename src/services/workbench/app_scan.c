@@ -240,8 +240,19 @@ static void fail(app_scan_t* s, int32_t status) {
 
 /* ---- packages ---------------------------------------------------------------- */
 
+/* Whether `name` ends in ".wap", in any case: a FAT volume without long names
+ * lists a file in capitals. */
 static int ends_with_wap(const char* name, size_t len) {
-    return len > 4 && memcmp(name + len - 4, ".wap", 4) == 0;
+    if (len <= 4)
+        return 0;
+    for (size_t i = 0; i < 4; ++i) {
+        char c = name[len - 4 + i];
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c + ('a' - 'A'));
+        if (c != ".wap"[i])
+            return 0;
+    }
+    return 1;
 }
 
 /* Record one desktop entry: `len` bytes of `line`, a trailing "/" marking a

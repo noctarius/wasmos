@@ -534,12 +534,13 @@ holds it when the console shell starts it.
 The **workbench** (doc 20, "Workbench") watches the registry and takes its
 LIST as the Applications menu, marking an entry no trusted key verified with a
 padlock badge and saying so in its start question; it opens a document on the
-desktop with the first app OPENERS names. The **explorer** asks OPENERS for a
+desktop with the first app OPENERS names, and has the registry DESCRIBE each
+package on the desktop to badge it the same way. The **explorer** asks OPENERS for a
 file it opens and for its "Open with" menu, and hands the chosen package to
 the workbench to start; it has the registry DESCRIBE each package row of the
 folder it shows, one at a time, and marks one no trusted key verified with the
-padlock and the Kind "Application (unverified)" (the crossed-out padlock and
-"Application (altered)" for a package whose signature does not match its
+padlock and the Kind "Package (unverified)" (the crossed-out padlock and
+"Package (altered)" for a package whose signature does not match its
 bytes), under the name and with the icon the naming rule leaves it. A row
 the registry answers with an error is unverified, under its file name and
 with its kind's icon.

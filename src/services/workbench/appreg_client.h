@@ -47,10 +47,24 @@ int32_t appreg_client_start(wasmos_sys_event_loop_t* loop, wasmos_sys_svc_watch_
 typedef void (*appreg_client_opener_fn)(void* user, int32_t status, const char* app_path);
 int32_t appreg_client_first_opener(const char* name, appreg_client_opener_fn done, void* user);
 
+/* Ask the registry about the package file at `path` (absolute;
+ * APPREG_IPC_DESCRIBE_REQ, verified afresh), in a buffer of its own this client
+ * owns and lends READ|WRITE. `done` gets `path`, then WASMOS_ERR_NONE with the
+ * trust level (APP_TRUST_*), the WASMOS_APPREG_ENTRY_* flags and the name the
+ * registry gives the package; or the registry's error code (WASMOS_INVAL for
+ * an answer that does not parse) and NULL; or WASMOS_PEER_GONE when the
+ * registry ended before answering. Strings are valid only during the call.
+ * Returns WASMOS_ERR_NONE when `done` will be called, WASMOS_AGAIN while a
+ * describe is in flight, WASMOS_PEER_GONE without a registry, WASMOS_INVAL for
+ * a path past SPAWN_WATCH_PATH_MAX, or WASMOS_NOMEM. */
+typedef void (*appreg_client_described_fn)(void* user, const char* path, int32_t status,
+                                           uint8_t trust, uint8_t flags, const char* name);
+int32_t appreg_client_describe(const char* path, appreg_client_described_fn done, void* user);
+
 /* A WASMOS_IPC_HANGUP for `endpoint` arrived on the loop (the client awaits
  * the registry's end): when it is the registry, everything held for it is
  * dropped -- the intents in flight, the lent buffers, an opener question
- * (answered WASMOS_PEER_GONE) -- and its next binding is followed even on the
+ * and a describe (answered WASMOS_PEER_GONE) -- and its next binding is followed even on the
  * same endpoint id. Returns 1 when it was the registry, else 0. */
 int appreg_client_hangup(int32_t endpoint);
 
@@ -61,5 +75,9 @@ void appreg_client_tick(int32_t now);
 
 /* The registry's endpoint while one is bound, else -1. */
 int32_t appreg_client_endpoint(void);
+
+/* How many registries have been bound so far: a new one, even on the same
+ * endpoint id and at the same generation, is another instance. */
+uint32_t appreg_client_instance(void);
 
 #endif /* WORKBENCH_APPREG_CLIENT_H */

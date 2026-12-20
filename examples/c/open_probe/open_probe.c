@@ -11,6 +11,9 @@
  *     status=<packed code>" when nothing starts (none, when no app opens it).
  *   open_probe write /path/to/file
  *     creates the file with a line of text: "[test] open_probe wrote <path>".
+ *   open_probe copy /from /to
+ *     copies the file at /from to /to, made anew: "[test] open_probe copied
+ *     <to> <bytes>", for a test to place a package where a scan finds it.
  *   open_probe asset <process name> <asset name> <room>
  *     asks the process manager for the asset of the first live process of
  *     that name (PROC_IPC_APP_ASSET, #529) with room for <room> bytes, and
@@ -241,6 +244,41 @@ static int write_file(const char* path) {
         return 1;
     }
     printf("[test] open_probe wrote %s\n", path);
+    return 0;
+}
+
+/* Static: the probe's stack is too small for a chunk this size. */
+static char g_copy_chunk[4096];
+
+static int copy_file(const char* from, const char* to) {
+    char* const chunk = g_copy_chunk;
+    const int in = open(from, O_RDONLY, 0);
+    if (in < 0) {
+        printf("[test] open_probe cannot open %s: %d\n", from, in);
+        return 1;
+    }
+    const int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) {
+        close(in);
+        printf("[test] open_probe cannot create %s: %d\n", to, out);
+        return 1;
+    }
+    long total = 0;
+    ssize_t n;
+    while ((n = read(in, chunk, sizeof(g_copy_chunk))) > 0) {
+        if (write(out, chunk, (size_t)n) != n) {
+            n = -1;
+            break;
+        }
+        total += n;
+    }
+    close(in);
+    close(out);
+    if (n < 0) {
+        printf("[test] open_probe cannot copy %s to %s\n", from, to);
+        return 1;
+    }
+    printf("[test] open_probe copied %s %ld\n", to, total);
     return 0;
 }
 
@@ -535,6 +573,8 @@ int main(int argc, char** argv) {
     const int32_t proc_endpoint = wasmos_startup_arg(0);
     if (argc == 3 && strcmp(argv[1], "write") == 0 && argv[2][0] == '/')
         return write_file(argv[2]);
+    if (argc == 4 && strcmp(argv[1], "copy") == 0 && argv[2][0] == '/' && argv[3][0] == '/')
+        return copy_file(argv[2], argv[3]);
     const int32_t endpoint = wasmos_ipc_create_endpoint();
     if (argc == 5 && strcmp(argv[1], "asset") == 0 && proc_endpoint > 0 && endpoint >= 0)
         return ask_asset(proc_endpoint, endpoint, argv[2], argv[3], argv[4]);
@@ -546,7 +586,8 @@ int main(int argc, char** argv) {
         return ask_bad_verify(proc_endpoint, endpoint, argv[2]);
     if (argc != 3 || strcmp(argv[1], "openers") != 0 || argv[2][0] != '/' || proc_endpoint <= 0 ||
         endpoint < 0) {
-        printf("usage: open_probe openers|write /path | asset <process> <asset> <room> | "
+        printf("usage: open_probe openers|write /path | copy /from /to | asset <process> <asset> "
+               "<room> | "
                "badasset <case> | verify /path | badverify <case>\n");
         return 2;
     }

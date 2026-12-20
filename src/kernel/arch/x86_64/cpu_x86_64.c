@@ -741,6 +741,13 @@ int x86_page_fault_handler(uint64_t error_code, const uint64_t* frame) {
     uint64_t cr2 = 0;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
 
+    /* A kernel access to linear memory under a root made before the window
+     * entry it needs: copy the kernel root's entry and retry. Ahead of
+     * everything else, since this can happen with no process current. */
+    if (!(error_code & ((1ULL << 0) | (1ULL << 2))) && paging_sync_linmem_window(cr2)) {
+        return 0;
+    }
+
     uint32_t pid = process_current_pid();
     process_t* proc = process_get(pid);
     if (!proc) {
@@ -753,9 +760,7 @@ int x86_page_fault_handler(uint64_t error_code, const uint64_t* frame) {
     uint8_t from_user = (uint8_t)((cs & 0x3u) == 0x3u);
     pf_reason_t reason = pf_classify_reason(error_code, cr2, from_user);
 
-    if (!from_user && !(error_code & (1ULL << 0)) && cr2 >= WARP_LINMEM_VA_BASE &&
-        cr2 <
-            WARP_LINMEM_VA_BASE + (uint64_t)(WARP_LINMEM_PDPT_COUNT / 2u) * WARP_LINMEM_VA_STRIDE &&
+    if (!from_user && !(error_code & (1ULL << 0)) && linmem_slot_contains(cr2) &&
         paging_virt_to_phys(cr2) != 0) {
         /* A not-present fault on a linmem slot page whose PTE is present now:
          * the page was committed on another CPU after this access walked the

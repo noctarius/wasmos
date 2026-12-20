@@ -155,11 +155,20 @@ uint64_t paging_virt_to_phys(uint64_t virt);
  * retried; 0 otherwise. x86_64 replaces a live entry in place and answers 0. */
 int paging_fault_retry_after_remap(uint64_t virt);
 
+/* After a kernel not-present fault at `virt` on this CPU's live root: when
+ * `virt` lies in the linear-memory window (vm_layout.h) and the live root lacks
+ * the window entry the kernel root has made there, copy it and answer 1, so
+ * the faulting access is retried; 0 otherwise. Lock-free, so it is safe from
+ * the fault path. x86_64 only has work here: a user root copies the window's
+ * entries, made in the kernel root as slots are first used. aarch64's TTBR1
+ * tables are shared by every address space and it answers 0. */
+int paging_sync_linmem_window(uint64_t virt);
+
 /* Check that a user root still has the shape paging_create_address_space produced:
- * PML4[511] identical to the kernel root's, no present PML4 slot other than 0, 1 and
- * 511, exactly the kernel and MMIO slots present in the shared higher-half PDPT (the
- * WARP linmem window is skipped, since it commits on demand), and no low PDPT entry
- * beyond IDENTITY_PD_COUNT.  Returns 0 when the root is well-formed and -1 otherwise;
+ * PML4[511] identical to the kernel root's, no present PML4 slot other than 0, 1, 511
+ * and the linear-memory window's (each absent or identical to the kernel root's),
+ * exactly the kernel and MMIO slots present in the shared higher-half PDPT, and no low
+ * PDPT entry beyond IDENTITY_PD_COUNT.  Returns 0 when the root is well-formed and -1 otherwise;
  * a non-zero log_failures prints the first offending entry.  Read-only. */
 int paging_verify_user_root(uint64_t root_table, int log_failures);
 

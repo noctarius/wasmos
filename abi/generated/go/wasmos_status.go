@@ -62,6 +62,7 @@ const (
 	WASMOS_ERR_DOMAIN_WORKBENCH uint16 = 36
 	WASMOS_ERR_DOMAIN_APPREG uint16 = 37
 	WASMOS_ERR_DOMAIN_PROCESS uint16 = 38
+	WASMOS_ERR_DOMAIN_SYSFS uint16 = 39
 )
 
 const WASMOS_ERR_NONE int32 = 0
@@ -491,6 +492,12 @@ const (
 	WASMOS_ERR_PROCESS_THREAD_TABLE_FULL int32 = -0x00260004 // every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created
 	WASMOS_ERR_PROCESS_MAIN_THREAD int32 = -0x00260005 // the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published
 	WASMOS_ERR_PROCESS_KERNEL_STACK int32 = -0x00260006 // no memory for the process's kernel stack (PROCESS_STACK_SIZE)
+	WASMOS_ERR_SYSFS_NODE_GONE int32 = -0x00270001 // the node is gone: its owner no longer knows the token, or unregistered it while the request was in flight
+	WASMOS_ERR_SYSFS_NAME_TAKEN int32 = -0x00270002 // another node already holds that name at that place
+	WASMOS_ERR_SYSFS_PARENT_UNKNOWN int32 = -0x00270003 // the parent token names no node this owner registered, or the attach path's directory does not exist
+	WASMOS_ERR_SYSFS_NOT_ENTITLED int32 = -0x00270004 // the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service
+	WASMOS_ERR_SYSFS_OWNER_TIMEOUT int32 = -0x00270005 // the node's owner did not answer a render, list or lookup before the deadline
+	WASMOS_ERR_SYSFS_BAD_REQUEST int32 = -0x00270006 // the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name
 )
 
 func WasmosErrMake(dom uint16, code uint16) int32 {
@@ -613,6 +620,8 @@ func WasmosErrorDomainName(d uint16) string {
 		return "appreg"
 	case WASMOS_ERR_DOMAIN_PROCESS:
 		return "process"
+	case WASMOS_ERR_DOMAIN_SYSFS:
+		return "sysfs"
 	default:
 		return "unknown"
 	}
@@ -1468,6 +1477,18 @@ func WasmosStrerror(c int32) string {
 		return "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published"
 	case WASMOS_ERR_PROCESS_KERNEL_STACK:
 		return "no memory for the process's kernel stack (PROCESS_STACK_SIZE)"
+	case WASMOS_ERR_SYSFS_NODE_GONE:
+		return "the node is gone: its owner no longer knows the token, or unregistered it while the request was in flight"
+	case WASMOS_ERR_SYSFS_NAME_TAKEN:
+		return "another node already holds that name at that place"
+	case WASMOS_ERR_SYSFS_PARENT_UNKNOWN:
+		return "the parent token names no node this owner registered, or the attach path's directory does not exist"
+	case WASMOS_ERR_SYSFS_NOT_ENTITLED:
+		return "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service"
+	case WASMOS_ERR_SYSFS_OWNER_TIMEOUT:
+		return "the node's owner did not answer a render, list or lookup before the deadline"
+	case WASMOS_ERR_SYSFS_BAD_REQUEST:
+		return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name"
 	default:
 		return "unknown error"
 	}

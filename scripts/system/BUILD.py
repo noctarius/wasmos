@@ -385,14 +385,22 @@ def games_image(b, mkfs):
     return "games.img"
 
 
+# Boot rules selected by a Kconfig symbol, appended to the architecture's rules
+# file when the symbol is set.
+#
 # The aarch64 "rtc" service, by Kconfig choice (WASMOS_RTC_*): the PL031 that
 # acpi-bus publishes from its board table, or the firmware clock, which has no
 # device to match and starts at boot (a boot rule takes no ENV{RESTART}).
 # x86_64's CMOS rule is in its rules file.
-RTC_RULES = {
+#
+# sysfs at /sys (docs/architecture/40-sysfs.md, "Placement and Identity"), on
+# both architectures, whenever its driver is built: fs-manager places it from
+# ENV{FSTYPE}, so a switched-off driver must take the rule with it.
+CONFIG_RULES = {
     "WASMOS_RTC_PL031": 'SUBSYSTEM=="acpi", ATTR{hid}=="PL031", '
     'ENV{RESTART}="on-failure", RUN+="system/drivers/pl031.wap"',
     "WASMOS_RTC_EFI": 'SUBSYSTEM=="boot", RUN+="system/drivers/rtc_efi.wap"',
+    "WASMOS_DRV_FS_SYSFS": 'SUBSYSTEM=="boot", ENV{MOUNT}="/sys", ENV{FSTYPE}="sysfs"',
 }
 
 
@@ -412,8 +420,8 @@ def initfs_paths(b):
 def boot_rules(b):
     """The architecture's boot-FAT rules file without the rules whose package a
     switched-off component would have installed (the export "esp.files.off",
-    scripts/buildgen/buildgen.py load_manifest), and with the configured RTC
-    rule appended, staged as default.rules. A RUN+= package that neither the
+    scripts/buildgen/buildgen.py load_manifest), and with the Kconfig-selected
+    rules (CONFIG_RULES) appended, staged as default.rules. A RUN+= package that neither the
     ESP, the initfs nor a switched-off component provides is a configure
     error: device-manager would fail to spawn it at boot."""
     base = b.dir / f"devmgr/rules/default.{arch(b.cfg).name}.rules"
@@ -429,11 +437,11 @@ def boot_rules(b):
                 f'buildgen: {base}: RUN+="{target}" names a package nothing builds'
             )
         dropped.append(f'RUN+="{target}"')
-    lines = [rule for symbol, rule in RTC_RULES.items() if b.cfg.get(symbol, False)]
+    lines = [rule for symbol, rule in CONFIG_RULES.items() if b.cfg.get(symbol, False)]
     extra = b.write_file(
         "devmgr-rules-config.rules",
         "".join(
-            ["# Selected by Kconfig (scripts/system/BUILD.py RTC_RULES).\n"]
+            ["# Selected by Kconfig (scripts/system/BUILD.py CONFIG_RULES).\n"]
             + [line + "\n" for line in lines]
         ),
     )

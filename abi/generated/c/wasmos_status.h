@@ -69,6 +69,7 @@ Argument validation that a guest CAN act on stays on the transport axis (WASMOS_
     WASMOS_ERR_DOMAIN_WORKBENCH = 36, /* workbench service failures (WORKBENCH_IPC_*; docs/architecture/20-graphics-framebuffer-and-compositor.md, Workbench) */
     WASMOS_ERR_DOMAIN_APPREG = 37, /* app registry failures (APPREG_IPC_*; docs/architecture/23-cli-and-user-space.md, App Registry) */
     WASMOS_ERR_DOMAIN_PROCESS = 38, /* the kernel's creation of a process and its main thread (process_spawn_as*; docs/architecture/09-process-and-ipc.md); the process manager carries one as the cause under proc_spawn.SPAWN_FAILED */
+    WASMOS_ERR_DOMAIN_SYSFS = 39, /* sysfs registration and rendering failures (SYSFS_IPC_*; docs/architecture/40-sysfs.md) */
 };
 
 /* A domain error is the negative of (domain << 16) | local_code. */
@@ -504,6 +505,12 @@ enum {
     WASMOS_ERR_PROCESS_THREAD_TABLE_FULL = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 4), /* every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created */
     WASMOS_ERR_PROCESS_MAIN_THREAD = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 5), /* the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published */
     WASMOS_ERR_PROCESS_KERNEL_STACK = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_PROCESS, 6), /* no memory for the process's kernel stack (PROCESS_STACK_SIZE) */
+    WASMOS_ERR_SYSFS_NODE_GONE = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 1), /* the node is gone: its owner no longer knows the token, or unregistered it while the request was in flight */
+    WASMOS_ERR_SYSFS_NAME_TAKEN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 2), /* another node already holds that name at that place */
+    WASMOS_ERR_SYSFS_PARENT_UNKNOWN = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 3), /* the parent token names no node this owner registered, or the attach path's directory does not exist */
+    WASMOS_ERR_SYSFS_NOT_ENTITLED = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 4), /* the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service */
+    WASMOS_ERR_SYSFS_OWNER_TIMEOUT = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 5), /* the node's owner did not answer a render, list or lookup before the deadline */
+    WASMOS_ERR_SYSFS_BAD_REQUEST = WASMOS_ERR_MAKE(WASMOS_ERR_DOMAIN_SYSFS, 6), /* the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name */
 };
 
 #define WASMOS_ERR_CHAIN_DEPTH 4
@@ -583,6 +590,7 @@ static inline const char *wasmos_error_domain_name(wasmos_error_domain_t d) {
     case WASMOS_ERR_DOMAIN_WORKBENCH: return "workbench";
     case WASMOS_ERR_DOMAIN_APPREG: return "appreg";
     case WASMOS_ERR_DOMAIN_PROCESS: return "process";
+    case WASMOS_ERR_DOMAIN_SYSFS: return "sysfs";
     default: return "unknown";
     }
 }
@@ -1014,6 +1022,12 @@ static inline const char *wasmos_error_code_name(wasmos_error_code_t c) {
     case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "process.THREAD_TABLE_FULL";
     case WASMOS_ERR_PROCESS_MAIN_THREAD: return "process.MAIN_THREAD";
     case WASMOS_ERR_PROCESS_KERNEL_STACK: return "process.KERNEL_STACK";
+    case WASMOS_ERR_SYSFS_NODE_GONE: return "sysfs.NODE_GONE";
+    case WASMOS_ERR_SYSFS_NAME_TAKEN: return "sysfs.NAME_TAKEN";
+    case WASMOS_ERR_SYSFS_PARENT_UNKNOWN: return "sysfs.PARENT_UNKNOWN";
+    case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "sysfs.NOT_ENTITLED";
+    case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "sysfs.OWNER_TIMEOUT";
+    case WASMOS_ERR_SYSFS_BAD_REQUEST: return "sysfs.BAD_REQUEST";
     default: return "unknown";
     }
 }
@@ -1445,6 +1459,12 @@ static inline const char *wasmos_strerror(wasmos_error_code_t c) {
     case WASMOS_ERR_PROCESS_THREAD_TABLE_FULL: return "every slot of the thread table is in use and no memory is left to grow it, so the main thread could not be created";
     case WASMOS_ERR_PROCESS_MAIN_THREAD: return "the main thread could not be set up: its name does not fit THREAD_NAME_MAX, or it could not be published";
     case WASMOS_ERR_PROCESS_KERNEL_STACK: return "no memory for the process's kernel stack (PROCESS_STACK_SIZE)";
+    case WASMOS_ERR_SYSFS_NODE_GONE: return "the node is gone: its owner no longer knows the token, or unregistered it while the request was in flight";
+    case WASMOS_ERR_SYSFS_NAME_TAKEN: return "another node already holds that name at that place";
+    case WASMOS_ERR_SYSFS_PARENT_UNKNOWN: return "the parent token names no node this owner registered, or the attach path's directory does not exist";
+    case WASMOS_ERR_SYSFS_NOT_ENTITLED: return "the sender lacks sysfs.register, or the path is outside the subtree sysfs's entitlement table gives the sender's service";
+    case WASMOS_ERR_SYSFS_OWNER_TIMEOUT: return "the node's owner did not answer a render, list or lookup before the deadline";
+    case WASMOS_ERR_SYSFS_BAD_REQUEST: return "the registration descriptor is not lent READ by the sender, is of another version, or holds an entry that does not fit it or names an unknown kind, a non-zero flag or an empty or malformed name";
     default: return "unknown error";
     }
 }

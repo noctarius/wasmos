@@ -1,0 +1,3 @@
+config WASMOS_PROBE_SYSFS_PROBE
+    bool "sysfs_probe"
+    default y

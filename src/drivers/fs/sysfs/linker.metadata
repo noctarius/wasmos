@@ -1,0 +1,35 @@
+version = 1
+
+[package]
+aot = true
+name = "fs-sysfs"
+# The libsys async-service entry: it creates the endpoint, the event loop and the
+# coroutine runtime, then pumps the root task this driver supplies.
+entry = "async_initialize"
+# A filesystem backend, like every other: `kind` sets the scheduler band
+# (SCHED_PRIO_DRIVER), so a reader of /sys is served ahead of the services whose
+# state it shows.
+kind = "driver"
+native = false
+
+[resources]
+stack_pages = 16
+heap_pages = 16
+
+# Link-time memory in bytes (docs/toolchain.md). The tree, its names and the
+# pending requests are allocated with std.heap.wasm_allocator, which grows linear
+# memory with `memory.grow`, so max_memory must exceed initial_memory.
+[link]
+initial_memory = 1048576
+max_memory = 8388608
+
+# ipc.basic to reach the process manager, fs-manager and the owners; svc.class to
+# claim the `fs.backend` instance of its mount and the `sysfs` class. No device,
+# no ports, no interrupt and no DMA.
+[[capabilities]]
+name = "ipc.basic"
+flags = 0
+
+[[capabilities]]
+name = "svc.class"
+flags = 0

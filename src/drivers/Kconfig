@@ -46,6 +46,7 @@ endmenu
 menu "File systems"
 rsource "fs/fat/Kconfig"
 rsource "fs/init/Kconfig"
+rsource "fs/sysfs/Kconfig"
 rsource "fs/tmpfs/Kconfig"
 rsource "fs/wfs/Kconfig"
 endmenu

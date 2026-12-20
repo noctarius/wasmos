@@ -55,9 +55,10 @@ typedef enum {
     CAP_FS_INSPECT        = 16,  // mask bit 16: list other processes' open files
     CAP_ACPI_OPREGION     = 17,  // mask bit 17: AML SystemIO ports outside the deny-list
     CAP_APPS_INSTALL      = 18,  // mask bit 18: install/remove packages in /user/apps
+    CAP_SYSFS_REGISTER    = 19,  // mask bit 19: register nodes in /sys with sysfs
 } capability_kind_t;
 
-#define CAPABILITY_KIND_COUNT 19u
+#define CAPABILITY_KIND_COUNT 20u
 #define CAP_ALL_MASK  ((1u << CAPABILITY_KIND_COUNT) - 1u)   // every kind
 #define CAPABILITY_DMA_WINDOW_LIMIT 16u
 ```
@@ -86,6 +87,7 @@ these kinds via `capability_grant_name`:
 | `"fs.inspect"`         | `CAP_FS_INSPECT`         |
 | `"acpi.opregion"`      | `CAP_ACPI_OPREGION`      |
 | `"apps.install"`       | `CAP_APPS_INSTALL`       |
+| `"sysfs.register"`     | `CAP_SYSFS_REGISTER`     |
 
 The kind values are ABI: `abi/constants.yaml` publishes them as `WASMOS_CAP_*`,
 and `capability.h` asserts that the enum matches. Any unrecognized name returns
@@ -124,6 +126,12 @@ directory, `/user/apps`: it checks `ipc_endpoint_has_cap` on the sender of each
 `APPREG_IPC_INSTALL_REQ` and `APPREG_IPC_REMOVE_REQ` when it arrives
 ([CLI and User Space](23-cli-and-user-space.md), "App Registry"). The `pkg`
 utility declares it; listing needs nothing.
+
+`CAP_SYSFS_REGISTER` says a service may register nodes in `/sys` at all: sysfs
+checks `ipc_endpoint_has_cap` on the sender of each `SYSFS_REGISTER_REQ`. WHERE
+it may register is sysfs's own entitlement table, which maps each subtree to
+the service that owns it ([sysfs](40-sysfs.md), "Entitlement"). The services
+that own a subtree declare it.
 
 `CAP_ACPI_OPREGION` gates the port I/O of AML SystemIO operation regions:
 firmware AML reads and writes whatever ports its `OperationRegion`s declare,
@@ -386,7 +394,7 @@ any child exists, and again when the child starts and is granted them):
 2. **A kind that acts on requests follows the requester.** `system.control`,
    `subsystem.register`, `svc.class`, `console.owner`, `spawn.grant`,
    `svc.control`, `pci.config`, `rtc.efi`, `inventory.device`,
-   `inventory.storage`, `keyring.register`, `keyring.admin`, `fs.inspect` and `apps.install` are granted only when the process that asked for the
+   `inventory.storage`, `keyring.register`, `keyring.admin`, `fs.inspect`, `apps.install` and `sysfs.register` are granted only when the process that asked for the
    spawn holds the same kind, or holds `spawn.grant`. Otherwise any process
    could start a signed privileged utility -- `svc kill vt` -- as a deputy and
    steer it with arguments. What the requester holds is taken when the

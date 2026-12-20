@@ -32,6 +32,7 @@ static ksync_spinlock_t g_paging_lock;
 #define PT_FLAG_USER (1ULL << 2)
 #define PT_FLAG_PWT (1ULL << 3)
 #define PT_FLAG_PCD (1ULL << 4)
+#define PT_FLAG_ACCESSED (1ULL << 5)
 #define PT_FLAG_LARGE_PAGE (1ULL << 7)
 #define PT_FLAG_NX (1ULL << 63)
 
@@ -61,6 +62,13 @@ uint64_t g_current_pml4_phys;
 static uint64_t entry_phys(uint64_t entry);
 static volatile uint64_t* table_ptr(uint64_t phys_addr);
 
+/* Whether PML4 index `pml4_idx` is one of the linear-memory window's
+ * (vm_layout.h), whose tables the kernel root owns and user roots copy. */
+static uint8_t is_linmem_top_index(uint64_t pml4_idx) {
+    return (uint8_t)(pml4_idx >= WARP_LINMEM_TOP_INDEX &&
+                     pml4_idx < WARP_LINMEM_TOP_INDEX + WARP_LINMEM_TOP_COUNT);
+}
+
 static uint8_t is_user_slot_virt(uint64_t virt) {
     return (uint8_t)(((virt >> 39) & 0x1FFULL) == USER_PML4_INDEX);
 }
@@ -84,6 +92,11 @@ static int paging_verify_user_root_impl(uint64_t root_table, int log_failures) {
         if (i == 0 || i == 511 || i == USER_PML4_INDEX) {
             continue;
         }
+        /* A linear-memory window entry is absent until a walk or fault copies
+         * the kernel root's, and is never anything else. */
+        if (is_linmem_top_index(i) && (!(root[i] & PT_FLAG_PRESENT) || root[i] == kernel[i])) {
+            continue;
+        }
         if (root[i] & PT_FLAG_PRESENT) {
             if (log_failures) {
                 klog_printf("[paging] verify fail: unexpected pml4[%u]=%016llx\n",
@@ -97,15 +110,6 @@ static int paging_verify_user_root_impl(uint64_t root_table, int log_failures) {
     uint64_t pdpt_high_phys = entry_phys(root[511]);
     volatile uint64_t* pdpt_high = table_ptr(pdpt_high_phys);
     for (uint32_t i = 0; i < ENTRIES_PER_TABLE; ++i) {
-        /* Dedicated WARP linmem window: populated on demand in this shared
-         * higher-half PDPT, so its slots may be present OR absent - skip the
-         * strict present==allowed check and the PD descent.  No validation is
-         * needed: paging_map_4k_in_root forbids the USER bit on higher-half
-         * VAs, so this supervisor-only alias is unreachable from ring-3, and a
-         * PD descent would spuriously fail as pages commit incrementally. */
-        if (i >= WARP_LINMEM_PDPT_INDEX && i < WARP_LINMEM_PDPT_INDEX + WARP_LINMEM_PDPT_COUNT) {
-            continue;
-        }
         uint8_t is_kernel_slot =
             (i >= HIGHER_HALF_PDPT_INDEX && i < (HIGHER_HALF_PDPT_INDEX + HIGHER_HALF_PD_COUNT));
         uint8_t is_mmio_slot = (i == KERNEL_MMIO_PDPT_INDEX);
@@ -295,6 +299,52 @@ static int ensure_table(uint64_t* entry, uint64_t* out_phys, uint64_t table_flag
     *entry = phys | PT_FLAG_PRESENT | PT_FLAG_WRITE | table_flags;
     *out_phys = phys;
     return 0;
+}
+
+/* Brings `root`'s entry for linear-memory window index `pml4_idx` in line with
+ * the kernel root's, which owns the window's page-directory-pointer tables
+ * (vm_layout.h). With `create`, the kernel root's table is made first when it
+ * has none; that needs g_paging_lock. Without it the copy is lock-free: a
+ * window entry of the kernel root is written once, under the lock, and never
+ * changes or goes, so every CPU copying it stores the same value. The entry is
+ * made with Accessed already set (Intel SDM Vol. 3A §4.8): the processor sets
+ * that bit only in the copy it walks, which would otherwise leave copies that
+ * differ and fail paging_verify_user_root's identity check.
+ *
+ * Returns 0 when root[pml4_idx] is present afterwards, -1 when the kernel root
+ * has no table there (and `create` is clear) or one could not be allocated. */
+static int sync_linmem_top(volatile uint64_t* root, uint64_t pml4_idx, int create) {
+    volatile uint64_t* kernel = table_ptr(g_pml4_phys);
+    uint64_t entry = __atomic_load_n(&kernel[pml4_idx], __ATOMIC_ACQUIRE);
+    if (!(entry & PT_FLAG_PRESENT)) {
+        uint64_t pdpt_phys = 0;
+        if (!create || alloc_table(&pdpt_phys) != 0) {
+            return -1;
+        }
+        /* Release: a lock-free reader that sees the entry sees the zeroed table. */
+        entry = pdpt_phys | PT_FLAG_PRESENT | PT_FLAG_WRITE | PT_FLAG_ACCESSED;
+        __atomic_store_n(&kernel[pml4_idx], entry, __ATOMIC_RELEASE);
+    }
+    if (root != kernel) {
+        __atomic_store_n(&root[pml4_idx], entry, __ATOMIC_RELEASE);
+    }
+    return 0;
+}
+
+int paging_sync_linmem_window(uint64_t virt) {
+    uint64_t pml4_idx = (virt >> 39) & 0x1FF;
+    if (!g_pml4_phys || !is_linmem_top_index(pml4_idx) || (virt >> 48) != 0xFFFFu) {
+        return 0;
+    }
+    uint64_t root_table = paging_get_current_root_table();
+    if (!root_table) {
+        return 0;
+    }
+    volatile uint64_t* root = table_ptr(root_table);
+    if (root[pml4_idx] & PT_FLAG_PRESENT) {
+        return 0;
+    }
+    return sync_linmem_top(root, pml4_idx, 0) == 0 ? 1 : 0;
 }
 
 /* Ensure that a Page Directory entry points to a valid 4 KiB Page Table.
@@ -549,6 +599,12 @@ static int paging_create_address_space_locked(uint64_t* out_root_table) {
      * process-owned mappings. */
     dst[0] = (IDENTITY_PD_COUNT > 0) ? (child_pdpt_low | PT_FLAG_PRESENT | PT_FLAG_WRITE) : 0;
     dst[511] = src[511];
+    /* The linear-memory window entries the kernel root has made so far; one
+     * made later is copied when a walk or fault here meets it. */
+    for (uint32_t i = WARP_LINMEM_TOP_INDEX; i < WARP_LINMEM_TOP_INDEX + WARP_LINMEM_TOP_COUNT;
+         ++i) {
+        dst[i] = __atomic_load_n(&src[i], __ATOMIC_ACQUIRE);
+    }
     if (paging_verify_user_root_impl(root, 1) != 0) {
         pfa_free_pages(child_pdpt_low, 1);
         pfa_free_pages(root, 1);
@@ -795,6 +851,12 @@ static int paging_map_4k_in_root_locked(uint64_t root_table, uint64_t virt, uint
     }
 
     volatile uint64_t* pml4 = table_ptr(root_table);
+    /* The window's tables are the kernel root's, shared by every root: one made
+     * here in a user root would be private to it. */
+    if (is_linmem_top_index(pml4_idx) && !(pml4[pml4_idx] & PT_FLAG_PRESENT) &&
+        sync_linmem_top(pml4, pml4_idx, 1) != 0) {
+        return -1;
+    }
     uint64_t pdpt_phys = 0;
     if (ensure_table((uint64_t*)&pml4[pml4_idx], &pdpt_phys, table_flags) != 0) {
         return -1;
@@ -875,7 +937,8 @@ uint64_t paging_virt_to_phys_in_root(uint64_t root_table, uint64_t virt) {
     uint64_t pt_idx = (virt >> 12) & 0x1FF;
 
     volatile uint64_t* pml4 = table_ptr(root_table);
-    if (!(pml4[pml4_idx] & PT_FLAG_PRESENT)) {
+    if (!(pml4[pml4_idx] & PT_FLAG_PRESENT) &&
+        (!is_linmem_top_index(pml4_idx) || sync_linmem_top(pml4, pml4_idx, 0) != 0)) {
         return 0;
     }
     volatile uint64_t* pdpt = table_ptr(pml4[pml4_idx] & PHYS_MASK);
@@ -971,7 +1034,8 @@ static int paging_unmap_4k_in_root_locked(uint64_t root_table, uint64_t virt) {
     uint64_t pt_idx = (virt >> 12) & 0x1FF;
 
     volatile uint64_t* pml4 = table_ptr(root_table);
-    if (!(pml4[pml4_idx] & PT_FLAG_PRESENT)) {
+    if (!(pml4[pml4_idx] & PT_FLAG_PRESENT) &&
+        (!is_linmem_top_index(pml4_idx) || sync_linmem_top(pml4, pml4_idx, 0) != 0)) {
         return -1;
     }
     volatile uint64_t* pdpt = table_ptr(entry_phys(pml4[pml4_idx]));
@@ -1040,9 +1104,9 @@ int paging_unmap_4k(uint64_t virt) {
 
 /* Checks that root_table still carries exactly the shared-kernel layout every
  * user root is required to have: PML4[511] bit-identical to the kernel root's,
- * no populated PML4 slot other than 0, 1 and 511, the higher-half PDPT populated
- * only in the kernel and MMIO slots (the WARP linmem window is exempt because it
- * commits on demand), each shared higher-half PD present exactly over its first
+ * no populated PML4 slot other than 0, 1, 511 and the linear-memory window's (each
+ * absent or identical to the kernel root's), the higher-half PDPT populated only in
+ * the kernel and MMIO slots, each shared higher-half PD present exactly over its first
  * HIGHER_HALF_PDE_COUNT entries, and — when slot 0 exists — its PDPT populated
  * exactly over the first IDENTITY_PD_COUNT entries.
  *

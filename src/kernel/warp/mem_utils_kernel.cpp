@@ -20,6 +20,8 @@ extern "C" {
 #include "paging.h"
 #include "slab.h"
 #include "klog.h"
+#include "container_alloc.h"
+#include "linmem_slots.h"
 #include "list.h"
 #include "memory.h"
 #include "serial.h"
@@ -60,9 +62,7 @@ extern "C" int warp_linmem_kernel_window_query(const uint8_t* linmem_kernel_ptr,
                                                uint64_t* out_committed_pages);
 
 static inline bool is_ring3_linmem_kernel_window(uint64_t virt) {
-    return virt >= WARP_LINMEM_VA_BASE &&
-           virt < WARP_LINMEM_VA_BASE +
-                      (uint64_t)(WARP_LINMEM_PDPT_COUNT / 2u) * WARP_LINMEM_VA_STRIDE;
+    return linmem_slot_contains(virt) != 0;
 }
 #endif
 
@@ -182,8 +182,8 @@ static MmapEntry* find_entry_by_phys(uint64_t phys) {
  * incremental extension (same base, same phys identity, more pages — map only the tail)
  * from a relocation (unmap the old range first).  Two homes:
  *
- *  - a block in a dedicated VA slot publishes through g_ring3_slot_maps, one state per
- *    slot (the VA layout fixes the slot count, and a slot has one owner at a time).
+ *  - a block in a dedicated VA slot publishes through the slot's own state (a slot has
+ *    one owner at a time), held in chunks made as slots are first published.
  *    warp_mem_ring3_linmem_slot_forget clears it when the slot is released, so the
  *    next owner -- whose root may be a recycled frame of the old one -- starts with a
  *    full publication;
@@ -286,20 +286,47 @@ static Ring3LinmemMapState* lock_ring3_linmem_map(uint64_t user_root) {
     }
 }
 
-static constexpr uint32_t kLinmemSlots = WARP_LINMEM_PDPT_COUNT / 2u;
-static Ring3LinmemMapState g_ring3_slot_maps[kLinmemSlots];
+/* Slot states, LINMEM_STATES_PER_CHUNK to a chunk, made the first time a slot in the
+ * chunk is published and never freed, so a state pointer stays valid for the kernel's
+ * lifetime and the states grow with the slots in use, not with the window
+ * (linmem_slots.h). The directory has one entry per chunk the window can hold; an entry
+ * is published with a release store after its chunk is initialised, and made under
+ * g_ring3_slot_chunk_lock. */
+constexpr uint32_t kSlotStatesPerChunk = 64u;
+constexpr uint64_t kSlotWindow = WARP_LINMEM_VA_BYTES / WARP_LINMEM_VA_STRIDE;
+constexpr uint64_t kSlotChunkCount = (kSlotWindow + kSlotStatesPerChunk - 1u) / kSlotStatesPerChunk;
+static Ring3LinmemMapState* g_ring3_slot_chunks[kSlotChunkCount];
+static ksync_spinlock_t g_ring3_slot_chunk_lock;
 
 /* The state of the dedicated slot whose VA base is `slot_va_base`, or nullptr for an
- * address that is not a slot base. */
-static Ring3LinmemMapState* ring3_slot_map(uint64_t slot_va_base) {
-    if (slot_va_base < WARP_LINMEM_VA_BASE) {
+ * address that is not a slot base. With `make`, a missing chunk is allocated (nullptr
+ * then also means the allocator is exhausted); without it, a slot whose chunk was never
+ * made has no state. */
+static Ring3LinmemMapState* ring3_slot_map(uint64_t slot_va_base, bool make) {
+    uint32_t slot = 0;
+    if (linmem_slot_of(slot_va_base, &slot) != 0 ||
+        (slot_va_base - WARP_LINMEM_VA_BASE) % WARP_LINMEM_VA_STRIDE != 0) {
         return nullptr;
     }
-    uint64_t rel = slot_va_base - WARP_LINMEM_VA_BASE;
-    if (rel % WARP_LINMEM_VA_STRIDE != 0 || rel / WARP_LINMEM_VA_STRIDE >= kLinmemSlots) {
-        return nullptr;
+    Ring3LinmemMapState** entry = &g_ring3_slot_chunks[slot / kSlotStatesPerChunk];
+    Ring3LinmemMapState* chunk = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+    if (!chunk && make) {
+        ksync_spinlock_lock(&g_ring3_slot_chunk_lock);
+        chunk = *entry;
+        if (!chunk) {
+            chunk = static_cast<Ring3LinmemMapState*>(
+                container_alloc(sizeof(Ring3LinmemMapState) * kSlotStatesPerChunk));
+            if (chunk) {
+                __builtin_memset(chunk, 0, sizeof(Ring3LinmemMapState) * kSlotStatesPerChunk);
+                for (uint32_t i = 0; i < kSlotStatesPerChunk; ++i) {
+                    ksync_spinlock_init(&chunk[i].lock);
+                }
+                __atomic_store_n(entry, chunk, __ATOMIC_RELEASE);
+            }
+        }
+        ksync_spinlock_unlock(&g_ring3_slot_chunk_lock);
     }
-    return &g_ring3_slot_maps[rel / WARP_LINMEM_VA_STRIDE];
+    return chunk ? &chunk[slot % kSlotStatesPerChunk] : nullptr;
 }
 #endif /* WASMOS_WASM_RUNTIME_WARP */
 
@@ -314,9 +341,7 @@ static Ring3LinmemMapState* ring3_slot_map(uint64_t slot_va_base) {
  * virt-kHalfBase phys.  Direct-mapped pointers (JIT, ad-hoc) fall back to
  * `virt - kHalfBase` (identical to a tracked contiguous entry). */
 extern "C" uint64_t warp_mem_alias_phys(uint64_t virt) {
-    if (virt >= WARP_LINMEM_VA_BASE &&
-        virt <
-            WARP_LINMEM_VA_BASE + (uint64_t)(WARP_LINMEM_PDPT_COUNT / 2u) * WARP_LINMEM_VA_STRIDE) {
+    if (linmem_slot_contains(virt)) {
         uint64_t phys = paging_virt_to_phys(virt);
         if (!phys) {
             klog_write("[warp-mem] linmem VA unmapped in alias_phys (tracking gap)\n");
@@ -533,9 +558,10 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
         uint64_t data_offset = linmem_virt - basedataLength - slot_va_base;
         uint64_t user_linmem_base = WARP_R3_LINMEM_BASE + (linmem_virt & (kPageSize - 1ULL));
         uint64_t user_va_base = user_linmem_base - data_offset - basedataLength;
-        Ring3LinmemMapState* state = ring3_slot_map(slot_va_base);
+        Ring3LinmemMapState* state = ring3_slot_map(slot_va_base, true);
         if (!state) {
-            klog_write("[warp] r3 linmem: slot base outside the slot window\n");
+            klog_write("[warp] r3 linmem: no state for the slot (outside the window, or out of "
+                       "memory)\n");
             return -1;
         }
         ksync_spinlock_lock_noirq(&state->lock);
@@ -597,7 +623,7 @@ extern "C" int warp_mem_ring3_map_linmem(uint64_t user_root, uint8_t const* linm
  * recycled from the old one must not pass for an up-to-date mapping.  The user mappings
  * themselves go with the old root's address space. */
 extern "C" void warp_mem_ring3_linmem_slot_forget(uint64_t slot_va_base) {
-    Ring3LinmemMapState* state = ring3_slot_map(slot_va_base);
+    Ring3LinmemMapState* state = ring3_slot_map(slot_va_base, false);
     if (!state) {
         return;
     }

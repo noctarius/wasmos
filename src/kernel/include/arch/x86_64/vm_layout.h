@@ -38,17 +38,18 @@
 #define KERNEL_MMIO_DEVICE_VA 0xFFFFFFFF60000000ULL
 #define KERNEL_MMIO_DEVICE_BYTES (512ULL * 1024ULL * 1024ULL)
 
-/* Dedicated per-app WARP linear-memory kernel-VA window, carved from free PDPT
- * slots in the shared higher-half (PML4[511]).  2 GiB (2 PDPT slots) per app,
- * up to 48 apps -> slots [64, 160), all free (only 509=MMIO, 510=direct-map are
- * used).  The higher-half PDPT is a single shared page, so entries installed
- * here appear in every CR3 automatically (the kernel-side linmem alias).
- * Populated on demand by the WARP linmem allocator, so the verifier permits
- * these slots present-or-absent.  Isolation: this alias is mapped SUPERVISOR
- * ONLY (never MEM_REGION_FLAG_USER - enforced in paging_map_4k_in_root's
- * higher-half no-USER check), so ring-3 code cannot reach it; ring-3 wasm uses
- * the separate per-app user mapping at WARP_R3_LINMEM_BASE (PML4 slot 1). */
-#define WARP_LINMEM_PDPT_INDEX 64u
-#define WARP_LINMEM_PDPT_COUNT 96u
-#define WARP_LINMEM_VA_BASE 0xFFFFFF9000000000ULL /* 0xFFFFFF8000000000 + 64*1GiB */
+/* Per-app linear-memory kernel-VA window: PML4 entries [256, 511), the whole
+ * kernel half below the kernel's own entry 511, in 2 GiB slots (65280). Each
+ * slot backs one WASM process's linear memory, reserved once and committed on
+ * demand (linmem_slots.h). The window's page-directory-pointer tables are made
+ * in the kernel root as slots are first used and copied into a user root when
+ * a walk or a kernel fault meets one missing there (paging.c), so a slot VA is
+ * dereferenceable from every CR3 and no table is made before it is needed.
+ * Isolation: supervisor-only (paging_map_4k_in_root refuses the USER bit
+ * outside the user slot); ring-3 wasm reaches its linear memory through the
+ * separate per-app user mapping at WARP_R3_LINMEM_BASE (PML4 slot 1). */
+#define WARP_LINMEM_TOP_INDEX 256u
+#define WARP_LINMEM_TOP_COUNT 255u
+#define WARP_LINMEM_VA_BASE 0xFFFF800000000000ULL
+#define WARP_LINMEM_VA_BYTES ((WARP_LINMEM_TOP_COUNT * 1ULL) << 39)
 #define WARP_LINMEM_VA_STRIDE (2ULL * 1024ULL * 1024ULL * 1024ULL) /* 2 GiB / app */

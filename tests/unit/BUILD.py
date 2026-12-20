@@ -1106,6 +1106,7 @@ def build(b):
             ("partition-inflight", "inflight", pm / "inflight.zig"),
             ("partition-backends", "backends", pm / "backends.zig"),
             ("fs-tmpfs", "fs_tmpfs_store", drivers / "fs/tmpfs/fs_tmpfs_store.zig"),
+            ("fs-sysfs", "fs_sysfs_store", drivers / "fs/sysfs/fs_sysfs_store.zig"),
         ):
             test = {
                 "reconcile": "test_partition_reconcile.zig",
@@ -1113,6 +1114,7 @@ def build(b):
                 "inflight": "test_partition_inflight.zig",
                 "backends": "test_partition_backends.zig",
                 "fs_tmpfs_store": "test_fs_tmpfs_store.zig",
+                "fs_sysfs_store": "test_fs_sysfs_store.zig",
             }[mod]
             steps.append(zig_test(b, label, {mod: src}, unit / test, deps=[mod]))
         # recognise.zig imports its siblings by bare name, so they are staged

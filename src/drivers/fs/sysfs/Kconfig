@@ -1,0 +1,7 @@
+config WASMOS_DRV_FS_SYSFS
+    bool "sysfs (fs_sysfs)"
+    default y
+    help
+      The system introspection filesystem mounted at /sys: names its
+      owners register, values they render when a file is opened
+      (docs/architecture/40-sysfs.md).

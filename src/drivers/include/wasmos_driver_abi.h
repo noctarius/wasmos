@@ -323,8 +323,8 @@ typedef struct {
 #define FSMGR_BACKEND_CLASS "fs.backend"
 
 /* Backend kinds fs-manager distinguishes, on the axis of WHAT A BACKEND SITS ON:
- * BLOCK is served from a block device, PSEUDO from anything else -- initfs
- * today, a devfs or sysfs later, all of them PSEUDO rather than a value each.
+ * BLOCK is served from a block device, PSEUDO from anything else -- initfs,
+ * tmpfs and sysfs, all of them PSEUDO rather than a value each.
  * That is the whole of it -- a kind says nothing about WHICH filesystem
  * is served (that is the backend's FS_TYPE_*, reported in
  * FSMGR_IPC_BACKEND_INFO_RESP arg1) and nothing about WHICH volume it is.
@@ -816,6 +816,64 @@ typedef struct {
 } wasmos_fs_readdir_desc_t;
 _Static_assert(sizeof(wasmos_fs_readdir_desc_t) == 24u,
                "wasmos_fs_readdir_desc_t is part of the FS_IPC_READDIR_REQ ABI");
+
+/* SYSFS_REGISTER_REQ descriptor (abi/opcodes.yaml; docs/architecture/40-sysfs.md,
+ * "Registration"), in a transfer buffer the OWNER owns and lends READ to sysfs:
+ * this header, then `count` entries. Each entry is a wasmos_sysfs_entry_t
+ * followed by its name (name_len bytes) and, for a LINK, its target
+ * (target_len bytes), neither NUL-terminated; the next entry starts at the byte
+ * after them, with no padding, so a reader copies each header out rather than
+ * addressing it in place.
+ *
+ * parent_token 0 makes `name` a path from /sys whose last component is the new
+ * node and whose directory must exist; otherwise `name` is one component under
+ * the node the same owner registered as parent_token. `token` is the owner's
+ * own name for the node: non-zero and unique among the owner's nodes, chosen
+ * by the owner and never assigned by sysfs. `kind` is a SYSFS_NODE_*, `flags`
+ * SYSFS_ENTRY_* bits (0 in the first version), and target_len is 0 unless the
+ * kind is SYSFS_NODE_LINK.
+ *
+ * The same entry layout answers SYSFS_LIST_REQ (several) and SYSFS_LOOKUP_REQ
+ * (one), with parent_token naming the listed directory. */
+#define WASMOS_SYSFS_REGISTER_VERSION 1u
+typedef struct {
+    uint32_t version; /* WASMOS_SYSFS_REGISTER_VERSION */
+    uint32_t count;
+} wasmos_sysfs_register_header_t;
+_Static_assert(sizeof(wasmos_sysfs_register_header_t) == 8u,
+               "wasmos_sysfs_register_header_t is part of the SYSFS_REGISTER_REQ ABI");
+
+typedef struct {
+    uint64_t parent_token;
+    uint64_t token;
+    uint8_t kind;  /* SYSFS_NODE_* */
+    uint8_t flags; /* SYSFS_ENTRY_*; 0 */
+    uint16_t name_len;
+    uint16_t target_len;
+    uint16_t reserved; /* 0 */
+} wasmos_sysfs_entry_t;
+_Static_assert(sizeof(wasmos_sysfs_entry_t) == 24u,
+               "wasmos_sysfs_entry_t is part of the SYSFS_REGISTER_REQ ABI");
+
+/* SYSFS_RENDER_REQ, SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ request record, at the
+ * start of a buffer SYSFS owns and lends READ|WRITE to the owner: sysfs is the
+ * client of those exchanges. The owner writes its answer into
+ * [out_offset, out_offset + out_cap) and nowhere else. LIST reads `cursor`, the
+ * index of the first child to name; LOOKUP's name follows this record
+ * (name_len bytes). */
+#define WASMOS_SYSFS_REQUEST_VERSION 1u
+typedef struct {
+    uint32_t version; /* WASMOS_SYSFS_REQUEST_VERSION */
+    uint32_t cursor;
+    uint64_t token;
+    uint32_t out_offset;
+    uint32_t out_cap;
+    uint16_t name_len;
+    uint16_t reserved0; /* 0 */
+    uint32_t reserved1; /* 0 */
+} wasmos_sysfs_request_t;
+_Static_assert(sizeof(wasmos_sysfs_request_t) == 32u,
+               "wasmos_sysfs_request_t is part of the SYSFS_RENDER_REQ ABI");
 
 /* One open file in an FSMGR_IPC_LIST_OPEN_REQ listing: the client context that
  * holds it, the fd that client knows it by, and the length of the absolute path

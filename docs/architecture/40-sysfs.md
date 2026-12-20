@@ -1,7 +1,9 @@
 ## sysfs: The System Introspection Filesystem
 
-> **Documentation status: Proposed.** Nothing described here is implemented.
-> The work is tracked by #639.
+> **Documentation status: Mixed reference and proposal.** The backend, the
+> registration and render protocol, entitlement, sweeping and the built-in
+> `version` (Implementation Order, step 1) are implemented; no real owner
+> registers yet, and steps 2-7 are proposed. The work is tracked by #639.
 
 **Related**: [Process and IPC](09-process-and-ipc.md) (endpoints, peer hangup,
 class discovery), [Capability and Policy](10-capability-and-policy.md),
@@ -67,7 +69,9 @@ owner's own table; asking the owner is the only read that cannot be stale.
 An owner implements the sysfs owner protocol (Registration, Rendering) on an
 endpoint of its own, not the FS protocol. A shared helper in libsys builds the
 registration descriptor, re-registers on a sysfs restart and dispatches render
-requests to per-token callbacks.
+requests to per-token callbacks; it arrives with the first owner of a real
+subtree (Implementation Order, step 3). The test-only owner,
+`examples/c/sysfs_probe`, speaks the protocol directly.
 
 ### Layout
 
@@ -156,10 +160,14 @@ not through fs-manager:
   names grow, so none of it travels in argument words.
 - **`SYSFS_UNREGISTER_REQ`** removes the node a token names and everything below
   it: removing a device is one message.
-- Both are answered with `FS_IPC_RESP` or `FS_IPC_ERROR` and a packed code. The
-  owner handles the answer in its own loop and never waits for it.
+- Both are answered with `SYSFS_IPC_RESP` or `SYSFS_IPC_ERROR` and a packed
+  code in `arg0`. A REGISTER's RESP carries the number of entries applied in
+  `arg1`, its ERROR the index of the entry refused. The owner handles the
+  answer in its own loop and never waits for it.
 
-The descriptor is a header -- version, entry count -- followed by entries:
+The descriptor is a `wasmos_sysfs_register_header_t` -- version, entry count --
+followed by `wasmos_sysfs_entry_t` entries, packed in order with no padding
+between them; names and targets carry no terminator:
 
 ```
 uint64_t parent_token;   /* 0: `name` is a path from /sys at which to attach  */
@@ -168,6 +176,7 @@ uint8_t  kind;           /* DIR, LEAF, LINK, LISTED_DIR, STREAM                *
 uint8_t  flags;          /* reserved for WRITABLE (Writes); 0 until served     */
 uint16_t name_len;       /* bytes of name that follow                          */
 uint16_t target_len;     /* LINK: bytes of target after the name; else 0      */
+uint16_t reserved;       /* 0                                                  */
 char     name[name_len], target[target_len];
 ```
 
@@ -180,7 +189,9 @@ render for a node that has since gone.
 
 A request is applied whole or not at all, and is refused for a name already
 taken at that place, an unknown parent, a path outside the owner's entitlement,
-or a full tree.
+a token already naming another of the owner's nodes, a malformed entry, or a
+full tree. An entry identical to a node the same owner holds -- same place,
+token, kind and target -- is accepted and changes nothing.
 
 ### Entitlement
 
@@ -196,6 +207,7 @@ table, mapping a path to the service name its owner registers under:
 | `units` | supervisor | service name `supervisor` |
 | `mounts` | fs-manager | service name `fs.vfs` |
 | `services`, `class`, `proc` | process manager | the process-manager endpoint every process is given in its spawn-info |
+| `test` | the test-only owner | service name `sysfs.test` |
 
 The longest entry prefixing a path decides, as mount routing does: `vt` may
 register `devices/char/tty` and nothing else under `devices/`. A REGISTER
@@ -203,7 +215,13 @@ whose source context is not the context that holds the entry's service name in
 the process manager's registry (or, for the process manager's subtrees, the
 context of its endpoint) is refused as not entitled. sysfs resolves that
 name with a deferred lookup and keeps the result until the owner's context
-ends. The built-in nodes belong to sysfs, are in place before the first
+ends. It takes the answer only from the process manager's endpoint, which no
+guest can send as, and refuses on it only when the lookup was sent after the
+registration arrived: an older answer may predate the owner's own name
+registration. A lookup unanswered within the owner deadline refuses the
+registrations waiting on it with `WASMOS_TIMEOUT`. The process manager runs in
+the kernel, so its endpoint's context is 0; identifying it for its own
+subtrees by that endpoint is part of step 5. The built-in nodes belong to sysfs, are in place before the first
 registration is accepted, and cannot be claimed.
 
 ---
@@ -213,28 +231,35 @@ registration is accepted, and cannot be claimed.
 A read of a `LEAF` is an exchange in which sysfs is the client:
 
 1. fs-manager sends OPEN. sysfs walks its tree to the leaf, acquires a render
-   buffer it OWNS, lends it WRITE to the owner, and sends
-   `SYSFS_RENDER_REQ` with the token. The OPEN is now a pending record; sysfs
-   returns to its loop.
-2. The owner writes the value into the buffer and answers with its length, or
-   with the packed code for a token it no longer knows (node gone).
+   buffer it OWNS, writes a `wasmos_sysfs_request_t` (token, cursor, the
+   offset and capacity of the answer region, and for a LOOKUP the length of
+   the name that follows it) at its start, lends it READ and WRITE to the
+   owner, and sends `SYSFS_RENDER_REQ` naming the buffer. The OPEN is now a
+   pending record; sysfs returns to its loop.
+2. The owner reads the request, writes the value into the answer region and
+   answers with its length in `arg1`, or with the packed code for a token it
+   no longer knows (node gone).
 3. sysfs keeps the buffer as the descriptor's snapshot and answers the OPEN.
    READ copies from it into the reader's buffer; CLOSE releases it, which
    revokes the owner's grant with it.
 
 `SYSFS_LIST_REQ` (token, cursor) and `SYSFS_LOOKUP_REQ` (token, name) follow the
 same shape for a `LISTED_DIR`: sysfs owns the page buffer, the owner fills one
-page of names and kinds and the cursor to continue from, and READDIR of
+page of names and kinds -- entries in the registration format -- and answers
+with the bytes and entries written and the cursor to continue from (0 when
+the listing is complete), and READDIR of
 `proc/` with many processes pages through the owner rather than rendering
 everything at once.
 
-A render has a deadline. An owner that does not answer in time fails the OPEN
+A render has a deadline of 5 s. An owner that does not answer in time fails the OPEN
 with an owner-timeout code; an owner whose endpoint hangs up fails it at once.
 Neither is retried.
 
-Snapshots are bounded in total. An OPEN that would exceed the bound is refused
-with `WASMOS_ERR_FS_BUSY`, which is retryable, rather than growing sysfs's
-memory with the number of open descriptors.
+Snapshots are bounded in total, renders still in flight counted with them. An
+OPEN that would exceed the bound is refused with `WASMOS_ERR_FS_BUSY`, which is
+retryable, rather than growing sysfs's memory with the number of open
+descriptors. A request waiting on an owner holds its buffer until the answer
+or the deadline. fs-manager holds every descriptor, so its end closes them all.
 
 ### Never Blocking
 
@@ -317,7 +342,7 @@ SUBSYSTEM=="boot", ENV{MOUNT}="/sys", ENV{FSTYPE}="sysfs"
 fs-manager submits it to the supervisor as `fs_sysfs@/sys` with
 `restart=on-failure`. It answers `FSMGR_IPC_BACKEND_INFO_REQ` with
 `kind = FSMGR_BACKEND_PSEUDO` and `fs_type = FS_TYPE_SYSFS`, and `mount` lists
-it as `sysfs`. The boot script creates `/dev -> /sys/devices/char` after the
+it as `fs-sysfs`. The boot script creates `/dev -> /sys/devices/char` after the
 rule has run.
 
 ### ABI
@@ -326,11 +351,14 @@ rule has run.
   `fsmgr_backend_fs_name` and in fs-manager's filesystem-type table.
 - A `sysfs` subsystem in `abi/opcodes.yaml`: `SYSFS_REGISTER_REQ`,
   `SYSFS_UNREGISTER_REQ`, `SYSFS_RENDER_REQ`, `SYSFS_LIST_REQ`,
-  `SYSFS_LOOKUP_REQ`, their responses, and `SYSFS_WRITE_REQ` reserved; the
-  registration descriptor in a generated header.
-- Packed codes in `abi/errors.yaml` for: node gone, name taken, parent unknown,
-  not entitled, owner timeout.
-- The `sysfs.register` capability kind.
+  `SYSFS_LOOKUP_REQ`, `SYSFS_IPC_RESP`, `SYSFS_IPC_ERROR`, and
+  `SYSFS_WRITE_REQ` reserved. The registration descriptor and the request
+  record are hand-written in `wasmos_driver_abi.h`, as the block descriptors
+  are; the node kinds and entry flags are generated constants.
+- Packed codes in the `sysfs` domain of `abi/errors.yaml`: node gone, name
+  taken, parent unknown, not entitled, owner timeout, bad request.
+- The `sysfs.register` capability kind (`CAP_SYSFS_REGISTER`,
+  [Capability and Policy](10-capability-and-policy.md)).
 
 ### Implementation Order
 
@@ -339,7 +367,8 @@ rule has run.
    owner; the tree and its bookkeeping behind a host-testable seam, as
    `fs_tmpfs_store.zig` is for tmpfs.
 2. `/dev` and the built-in device nodes `null`, `zero` and `urandom`.
-3. device-manager registers `devices/`.
+3. device-manager registers `devices/`, through the libsys owner helper that
+   arrives with it.
 4. fs-manager registers `mounts/`; the supervisor registers `units/`.
 5. The process manager registers `services/` and `class/`, and lists `proc/`.
 6. The write path: owner streams with `tty` as the first, and writable

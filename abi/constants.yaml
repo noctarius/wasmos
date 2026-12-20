@@ -179,7 +179,7 @@ groups:
         distinguish an EFI System Partition from any other FAT volume. A rule may
         require both.
       - A BACKEND self-reports what it serves, and may name a PSEUDO-FILESYSTEM
-        (INITFS, and a future devfs or sysfs) that sits on no block device and
+        (INITFS, TMPFS, SYSFS) that sits on no block device and
         that no recogniser can ever return.
 
       A pseudo-filesystem therefore belongs in this enum rather than beside it:
@@ -198,6 +198,7 @@ groups:
       - { symbol: FS_TYPE_WFS, value: 2, doc: "WFS; superblock magic 'WFS1' at byte 1024 of the volume (docs/WFS_WASMOS_FILE_SYSTEM.md section 4)." }
       - { symbol: FS_TYPE_INITFS, value: 3, doc: "initfs; the boot-image filesystem served from memory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser." }
       - { symbol: FS_TYPE_TMPFS, value: 4, doc: "tmpfs; a read-write filesystem held in its backend's own memory, which serves the VFS root so that a mount point is a real directory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser." }
+      - { symbol: FS_TYPE_SYSFS, value: 5, doc: "sysfs; the system introspection filesystem at /sys, whose names its owners register and whose values they render when a file is opened (docs/architecture/40-sysfs.md). Pseudo-filesystem: self-reported by its backend, never returned by a recogniser." }
 
   - name: fs_path_flags
     bits: true
@@ -216,6 +217,29 @@ groups:
       (docs/architecture/18-filesystem-stack.md, "Symbolic Links").
     constants:
       - { symbol: FS_PATH_NOFOLLOW, value: 0x20000, doc: "Act on a final-component symbolic link instead of following it. Same value as libc O_NOFOLLOW." }
+
+  - name: sysfs_node_kind
+    doc: |
+      The kind of a sysfs node, in the `kind` byte of a registration entry
+      (wasmos_sysfs_entry_t, wasmos_driver_abi.h) and of the entries an owner
+      answers SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ with
+      (docs/architecture/40-sysfs.md, "Node Kinds"). 0 is no kind, so a zeroed
+      entry is refused rather than read as a directory.
+    constants:
+      - { symbol: SYSFS_NODE_DIR, value: 1, doc: "A directory whose children are registered." }
+      - { symbol: SYSFS_NODE_LEAF, value: 2, doc: "A file whose value the owner renders when it is opened (SYSFS_RENDER_REQ)." }
+      - { symbol: SYSFS_NODE_LINK, value: 3, doc: "A symbolic link; its target is registered with it and answered as FS_IPC_SYMLINK_REDIRECT." }
+      - { symbol: SYSFS_NODE_LISTED_DIR, value: 4, doc: "A directory whose children the owner names on demand (SYSFS_LIST_REQ, SYSFS_LOOKUP_REQ)." }
+      - { symbol: SYSFS_NODE_STREAM, value: 5, doc: "A character stream: no snapshot and no size, each READ and WRITE served as it arrives. Served by sysfs itself in the first version; an owner registering one is refused." }
+
+  - name: sysfs_entry_flags
+    bits: true
+    doc: |
+      Bits of the `flags` byte of a sysfs registration entry. The first version
+      serves no write to a registered node, so a registration naming any bit is
+      refused (docs/architecture/40-sysfs.md, "Writes").
+    constants:
+      - { symbol: SYSFS_ENTRY_WRITABLE, value: 0x1, doc: "Reserved: the node admits WRITE, forwarded to its owner as SYSFS_WRITE_REQ." }
 
   - name: block_descriptor_flags
     bits: true
@@ -660,3 +684,4 @@ groups:
       - { symbol: WASMOS_CAP_FS_INSPECT, value: 16, doc: "fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell)." }
       - { symbol: WASMOS_CAP_ACPI_OPREGION, value: 17, doc: "acpi.opregion: port I/O for AML SystemIO operation regions, on any port outside the kernel's deny-list (acpi-bus; docs/architecture/10)." }
       - { symbol: WASMOS_CAP_APPS_INSTALL, value: 18, doc: "apps.install: install packages into and remove them from /user/apps through the app registry (APPREG_IPC_INSTALL_REQ/REMOVE_REQ; the pkg utility, the console shell)." }
+      - { symbol: WASMOS_CAP_SYSFS_REGISTER, value: 19, doc: "sysfs.register: register nodes in /sys with sysfs (SYSFS_REGISTER_REQ); where a holder may register is sysfs's own entitlement table (docs/architecture/40-sysfs.md, Entitlement)." }

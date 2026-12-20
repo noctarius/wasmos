@@ -311,7 +311,8 @@ static int test_the_image_policy_decides_each_kind(void) {
                                         CAP_KEYRING_REGISTER,
                                         CAP_KEYRING_ADMIN,
                                         CAP_FS_INSPECT,
-                                        CAP_APPS_INSTALL};
+                                        CAP_APPS_INSTALL,
+                                        CAP_SYSFS_REGISTER};
     for (uint32_t i = 0; i < sizeof(acting) / sizeof(acting[0]); ++i) {
         if (capability_manifest_grant_check(acting[i], WASMOS_APP_TRUST_SYSTEM, none) !=
             CAPABILITY_GRANT_REQUESTER) {
@@ -358,7 +359,8 @@ static int test_a_publisher_image_gets_the_app_kinds_only(void) {
                                           CAP_KEYRING_REGISTER,
                                           CAP_KEYRING_ADMIN,
                                           CAP_FS_INSPECT,
-                                          CAP_APPS_INSTALL};
+                                          CAP_APPS_INSTALL,
+                                          CAP_SYSFS_REGISTER};
     for (uint32_t i = 0; i < sizeof(critical) / sizeof(critical[0]); ++i) {
         if (capability_manifest_grant_check(critical[i], WASMOS_APP_TRUST_PUBLISHER, all) !=
             CAPABILITY_GRANT_SYSTEM_ONLY) {
@@ -425,6 +427,24 @@ static int test_apps_install_is_granted_by_name(void) {
         return __LINE__;
     }
     capability_release_context(0x5353u);
+    return 0;
+}
+
+/* sysfs.register is a capability a manifest can name and a context can hold:
+ * sysfs asks the kernel whether a REGISTER's sender holds it before it consults
+ * its own entitlement table (docs/architecture/40-sysfs.md, Entitlement). */
+static int test_sysfs_register_is_granted_by_name(void) {
+    capability_init();
+    capability_kind_t kind;
+    if (capability_kind_from_name((const uint8_t*)"sysfs.register", 14u, &kind) != 0 ||
+        kind != CAP_SYSFS_REGISTER) {
+        return __LINE__;
+    }
+    if (grant(0x5454u, "sysfs.register") != 0 || !capability_has(0x5454u, CAP_SYSFS_REGISTER) ||
+        capability_has(0x5454u, CAP_APPS_INSTALL)) {
+        return __LINE__;
+    }
+    capability_release_context(0x5454u);
     return 0;
 }
 
@@ -618,6 +638,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_concurrent_grants_keep_their_own_records),
         WASMOS_TEST_CASE(test_keyring_admin_is_granted_by_name),
         WASMOS_TEST_CASE(test_apps_install_is_granted_by_name),
+        WASMOS_TEST_CASE(test_sysfs_register_is_granted_by_name),
         WASMOS_TEST_CASE(test_fs_inspect_is_granted_by_name),
     };
     if (wasmos_test_run_all(cases, (int)(sizeof(cases) / sizeof(cases[0]))) != 0) {

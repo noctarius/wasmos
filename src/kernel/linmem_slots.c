@@ -9,34 +9,61 @@
 #include "memory.h"
 #include "sync/spinlock.h"
 
+#include "container_alloc.h"
+
 #define LINMEM_PAGE_SIZE 4096ULL
 
-/* One slot per bit of g_linmem_slot_bitmap.  A slot spans WARP_LINMEM_VA_STRIDE
- * (2 GiB) of reserved VA, i.e. two 1 GiB PDPT entries, so the window holds
- * WARP_LINMEM_PDPT_COUNT/2 slots.
- * TODO: LINMEM_SLOT_COUNT caps CONCURRENT slot holders (concurrent WASM apps,
- * not total spawned); allocation fails once they are all taken.  Raising it past
- * 64 needs the bitmap widened to an array as well as a wider VA window. */
-#define LINMEM_SLOT_COUNT (WARP_LINMEM_PDPT_COUNT / 2u)
+/* Slots the window holds: one per WARP_LINMEM_VA_STRIDE of WARP_LINMEM_VA_BYTES.
+ * This is a property of the VA layout, not a capacity chosen for a workload:
+ * each slot still needs memory to back its pages, which runs out long before
+ * the window does. */
+#define LINMEM_SLOT_WINDOW ((uint32_t)(WARP_LINMEM_VA_BYTES / WARP_LINMEM_VA_STRIDE))
 
-static uint64_t g_linmem_slot_bitmap = 0;
-/* Owning pid per slot, for fault reporting only; 0 = untagged. */
-static uint32_t g_linmem_slot_owner[LINMEM_SLOT_COUNT];
-/* Guards the slot bitmap.  WARP runs one CPU at a time inside the runtime, but
- * wasm3 executes concurrently across CPUs, so the pool must be SMP-safe. */
+/* Slot state lives in chunks of LINMEM_CHUNK_SLOTS, allocated the first time a
+ * slot in them is needed and never freed, so the pool grows with the number of
+ * slots held at once and a pointer to a chunk stays valid for the kernel's
+ * lifetime. That is what lets linmem_slot_fault_info read them without the
+ * lock. The directory has one entry per chunk the window can hold. */
+#define LINMEM_CHUNK_SLOTS 64u
+#define LINMEM_CHUNK_COUNT ((LINMEM_SLOT_WINDOW + LINMEM_CHUNK_SLOTS - 1u) / LINMEM_CHUNK_SLOTS)
+
+typedef struct {
+    /* Bit i set: slot (chunk index * 64 + i) is held. */
+    uint64_t held;
+    /* Owning pid per slot, for fault reporting only; 0 = untagged. */
+    uint32_t owner[LINMEM_CHUNK_SLOTS];
+} linmem_chunk_t;
+
+/* Chunks in use are [0, g_linmem_chunks_made); an entry is published with a
+ * release store after its chunk is zeroed. */
+static linmem_chunk_t* g_linmem_chunks[LINMEM_CHUNK_COUNT];
+static uint32_t g_linmem_chunks_made;
+static uint32_t g_linmem_slots_held;
+/* Guards the chunks, their bitmaps and owners, and the counters.  WARP runs one
+ * CPU at a time inside the runtime, but wasm3 executes concurrently across
+ * CPUs, so the pool must be SMP-safe. */
 static ksync_spinlock_t g_linmem_slot_lock;
 
-/* Slots linmem_slot_alloc may hand out: indices [0, limit).  LINMEM_SLOT_COUNT
+/* Slots linmem_slot_alloc may hand out: indices [0, limit).  The whole window
  * unless the boot command line lowers it (linmem.slots=N). */
-static uint32_t g_linmem_slot_limit = LINMEM_SLOT_COUNT;
+static uint32_t g_linmem_slot_limit = LINMEM_SLOT_WINDOW;
+
+/* The chunk holding `slot`, or NULL when none has been made for it.  Lock-free:
+ * a published chunk is never freed or moved. */
+static linmem_chunk_t* chunk_of(uint32_t slot) {
+    if (slot >= LINMEM_SLOT_WINDOW) {
+        return 0;
+    }
+    return __atomic_load_n(&g_linmem_chunks[slot / LINMEM_CHUNK_SLOTS], __ATOMIC_ACQUIRE);
+}
 
 uint32_t linmem_slot_count(void) {
-    return LINMEM_SLOT_COUNT;
+    return LINMEM_SLOT_WINDOW;
 }
 
 void linmem_slot_stats(uint32_t* used, uint32_t* limit, uint32_t* total) {
     ksync_spinlock_lock(&g_linmem_slot_lock);
-    uint32_t in_use = (uint32_t)__builtin_popcountll(g_linmem_slot_bitmap);
+    uint32_t in_use = g_linmem_slots_held;
     uint32_t cap = g_linmem_slot_limit;
     ksync_spinlock_unlock(&g_linmem_slot_lock);
     if (used) {
@@ -46,13 +73,13 @@ void linmem_slot_stats(uint32_t* used, uint32_t* limit, uint32_t* total) {
         *limit = cap;
     }
     if (total) {
-        *total = LINMEM_SLOT_COUNT;
+        *total = LINMEM_SLOT_WINDOW;
     }
 }
 
 uint32_t linmem_slot_set_limit(uint32_t limit) {
-    if (limit > LINMEM_SLOT_COUNT) {
-        limit = LINMEM_SLOT_COUNT;
+    if (limit > LINMEM_SLOT_WINDOW) {
+        limit = LINMEM_SLOT_WINDOW;
     }
     ksync_spinlock_lock(&g_linmem_slot_lock);
     g_linmem_slot_limit = limit;
@@ -60,17 +87,37 @@ uint32_t linmem_slot_set_limit(uint32_t limit) {
     return limit;
 }
 
-/* Claims the lowest free slot and returns its index, or -1 when all slots below
- * the limit (linmem_slot_set_limit) are taken.  Reserving a slot only reserves VA: no
- * frame is allocated and nothing is mapped until linmem_slot_commit.  Takes
- * g_linmem_slot_lock. */
+/* Claims the lowest free slot below the limit (linmem_slot_set_limit) and
+ * returns its index, making a chunk when every made one is full.  Returns -1
+ * when the limit is reached or a chunk cannot be allocated: allocation failure
+ * is the only refusal short of an explicit limit.  Lowest-first keeps the VA in
+ * use, and the page tables under it, as small as the number of slots held at
+ * once.  Reserving a slot only reserves VA: no frame is allocated and nothing
+ * is mapped until linmem_slot_commit.  Takes g_linmem_slot_lock. */
 int linmem_slot_alloc(void) {
     ksync_spinlock_lock(&g_linmem_slot_lock);
-    for (uint32_t i = 0; i < g_linmem_slot_limit; ++i) {
-        if (!(g_linmem_slot_bitmap & (1ULL << i))) {
-            g_linmem_slot_bitmap |= (1ULL << i);
-            ksync_spinlock_unlock(&g_linmem_slot_lock);
-            return (int)i;
+    for (uint32_t c = 0; c <= g_linmem_chunks_made && c < LINMEM_CHUNK_COUNT; ++c) {
+        uint32_t first = c * LINMEM_CHUNK_SLOTS;
+        if (first >= g_linmem_slot_limit) {
+            break;
+        }
+        linmem_chunk_t* chunk = g_linmem_chunks[c];
+        if (!chunk) {
+            chunk = (linmem_chunk_t*)container_alloc(sizeof(*chunk));
+            if (!chunk) {
+                break;
+            }
+            __builtin_memset(chunk, 0, sizeof(*chunk));
+            __atomic_store_n(&g_linmem_chunks[c], chunk, __ATOMIC_RELEASE);
+            g_linmem_chunks_made = c + 1u;
+        }
+        for (uint32_t i = 0; i < LINMEM_CHUNK_SLOTS && first + i < g_linmem_slot_limit; ++i) {
+            if (!(chunk->held & (1ULL << i))) {
+                chunk->held |= (1ULL << i);
+                g_linmem_slots_held++;
+                ksync_spinlock_unlock(&g_linmem_slot_lock);
+                return (int)(first + i);
+            }
         }
     }
     ksync_spinlock_unlock(&g_linmem_slot_lock);
@@ -79,36 +126,33 @@ int linmem_slot_alloc(void) {
 
 /* Marks the slot free and clears its owner tag.  It does NOT unmap or free the
  * committed frames — call linmem_slot_decommit first, or the next holder of this
- * slot inherits the previous one's mappings.  An out-of-range slot is ignored.
- * Takes g_linmem_slot_lock. */
+ * slot inherits the previous one's mappings.  A slot that is not held is
+ * ignored.  Takes g_linmem_slot_lock. */
 void linmem_slot_release(uint32_t slot) {
-    if (slot >= LINMEM_SLOT_COUNT) {
+    linmem_chunk_t* chunk = chunk_of(slot);
+    if (!chunk) {
         return;
     }
+    uint32_t bit = slot % LINMEM_CHUNK_SLOTS;
     ksync_spinlock_lock(&g_linmem_slot_lock);
-    g_linmem_slot_bitmap &= ~(1ULL << slot);
-    g_linmem_slot_owner[slot] = 0;
+    if (chunk->held & (1ULL << bit)) {
+        chunk->held &= ~(1ULL << bit);
+        g_linmem_slots_held--;
+    }
+    chunk->owner[bit] = 0;
     ksync_spinlock_unlock(&g_linmem_slot_lock);
 }
 
-/* Whether va falls anywhere in the reserved linmem VA window.  1 means inside,
- * 0 outside; it says nothing about whether that slot is allocated or the page
- * committed, which is what linmem_slot_fault_info reports.  Lock-free, so it is
- * usable from the fault path. */
-int linmem_slot_contains(uint64_t va) {
-    uint64_t window = (uint64_t)LINMEM_SLOT_COUNT * WARP_LINMEM_VA_STRIDE;
-    return (va >= WARP_LINMEM_VA_BASE && va < WARP_LINMEM_VA_BASE + window) ? 1 : 0;
-}
-
 /* Tags a slot with the pid that owns it, for fault reporting only — nothing
- * enforces the tag, and 0 means untagged.  An out-of-range slot is ignored.
+ * enforces the tag, and 0 means untagged.  A slot with no chunk is ignored.
  * Takes g_linmem_slot_lock. */
 void linmem_slot_set_owner(uint32_t slot, uint32_t pid) {
-    if (slot >= LINMEM_SLOT_COUNT) {
+    linmem_chunk_t* chunk = chunk_of(slot);
+    if (!chunk) {
         return;
     }
     ksync_spinlock_lock(&g_linmem_slot_lock);
-    g_linmem_slot_owner[slot] = pid;
+    chunk->owner[slot % LINMEM_CHUNK_SLOTS] = pid;
     ksync_spinlock_unlock(&g_linmem_slot_lock);
 }
 
@@ -122,28 +166,27 @@ void linmem_slot_set_owner(uint32_t slot, uint32_t pid) {
  * committed" from a permission fault on a committed page.
  *
  * Deliberately lock-free, because the interrupted CPU may itself be the lock
- * holder, so a concurrent alloc/release can make the answer inconsistent. */
+ * holder, so a concurrent alloc/release can make the answer inconsistent; a
+ * chunk, once made, is never freed, so reading one is always safe. */
 int linmem_slot_fault_info(uint64_t va, uint32_t* out_slot, uint32_t* out_owner_pid,
                            uint64_t* out_slot_offset, int* out_reserved, int* out_present) {
-    uint64_t window_bytes = (uint64_t)LINMEM_SLOT_COUNT * WARP_LINMEM_VA_STRIDE;
-    if (va < WARP_LINMEM_VA_BASE || va >= WARP_LINMEM_VA_BASE + window_bytes) {
+    uint32_t slot = 0;
+    if (linmem_slot_of(va, &slot) != 0) {
         return -1;
     }
-    uint64_t rel = va - WARP_LINMEM_VA_BASE;
-    uint32_t slot = (uint32_t)(rel / WARP_LINMEM_VA_STRIDE);
+    linmem_chunk_t* chunk = chunk_of(slot);
+    uint32_t bit = slot % LINMEM_CHUNK_SLOTS;
     if (out_slot) {
         *out_slot = slot;
     }
     if (out_slot_offset) {
-        *out_slot_offset = rel % WARP_LINMEM_VA_STRIDE;
+        *out_slot_offset = (va - WARP_LINMEM_VA_BASE) % WARP_LINMEM_VA_STRIDE;
     }
-    /* Read without the lock: this runs from the exception path, where the lock
-     * holder may be the interrupted CPU itself. */
     if (out_owner_pid) {
-        *out_owner_pid = g_linmem_slot_owner[slot];
+        *out_owner_pid = chunk ? chunk->owner[bit] : 0u;
     }
     if (out_reserved) {
-        *out_reserved = (g_linmem_slot_bitmap & (1ULL << slot)) ? 1 : 0;
+        *out_reserved = (chunk && (chunk->held & (1ULL << bit))) ? 1 : 0;
     }
     if (out_present) {
         *out_present = paging_virt_to_phys(va & ~0xFFFULL) ? 1 : 0;
@@ -152,7 +195,7 @@ int linmem_slot_fault_info(uint64_t va, uint32_t* out_slot, uint32_t* out_owner_
 }
 
 /* Base VA of a slot, computed arithmetically with no range check: an index at or
- * above LINMEM_SLOT_COUNT yields an address past the window. */
+ * above linmem_slot_count() yields an address past the window. */
 uint64_t linmem_slot_va(uint32_t slot) {
     return WARP_LINMEM_VA_BASE + (uint64_t)slot * WARP_LINMEM_VA_STRIDE;
 }

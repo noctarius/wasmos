@@ -3,9 +3,13 @@
  * Backs a WASM module's linear memory in a dedicated kernel higher-half VA slot
  * (the paging.h WARP_LINMEM_* window): the VA is reserved once, and scattered
  * physical pages are committed on demand as the block grows, so the base is
- * pinned for the module's lifetime and never relocates.  The window lives under
- * the shared PML4[511], so a slot VA is dereferenceable from any CR3 without a
- * switch, and the mapping is SUPERVISOR-only (unreachable from ring 3).
+ * pinned for the module's lifetime and never relocates.  The window is the
+ * kernel half's top-level entries below 511 (vm_layout.h); its tables are
+ * shared by every address space (aarch64: TTBR1; x86_64: copied into a root as
+ * a walk or fault meets them, paging.c), so a slot VA is dereferenceable from
+ * any CR3 without a switch, and the mapping is SUPERVISOR-only (unreachable
+ * from ring 3).  The pool's own state grows with the slots held, so allocation
+ * failure is its only refusal.
  *
  * Shared by the WARP and wasm3 kernel shims so both backends use one
  * non-relocating linear-memory mechanism.  Callers layer their own per-block
@@ -16,13 +20,17 @@
 
 #include <stdint.h>
 
+#include "arch/vm_layout.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define LINMEM_SLOT_NONE 0xFFFFFFFFu
 
-/* Number of slots in the pool. */
+/* Number of slots the VA window holds.  The pool's state grows on demand, so
+ * this bounds slot indices, not memory: concurrent holders are limited by the
+ * memory their pages need long before the window. */
 uint32_t linmem_slot_count(void);
 
 /* Cap the slots linmem_slot_alloc hands out to indices below `limit` (clamped to
@@ -35,9 +43,9 @@ uint32_t linmem_slot_set_limit(uint32_t limit);
  * size.  A snapshot taken under the pool lock; any argument may be NULL. */
 void linmem_slot_stats(uint32_t* used, uint32_t* limit, uint32_t* total);
 
-/* Reserve a free slot index, or -1 if the pool is exhausted.  Slots are
- * recycled by linmem_slot_release, so this bounds concurrent WASM apps, not
- * total spawned. */
+/* Reserve the lowest free slot index, or -1 when the limit is reached or the
+ * pool's state cannot grow (allocation failure).  Slots are recycled by
+ * linmem_slot_release. */
 int linmem_slot_alloc(void);
 
 /* Return a reserved slot to the pool.  Does NOT unmap pages; call
@@ -56,8 +64,22 @@ int linmem_slot_commit(uint64_t va_base, uint64_t from_page, uint64_t to_page);
 /* Walk-unmap and free `pages` committed pages starting at va_base. */
 void linmem_slot_decommit(uint64_t va_base, uint64_t pages);
 
-/* True when va lies inside the slot VA window (any slot, allocated or not). */
-int linmem_slot_contains(uint64_t va);
+/* True when va lies inside the slot VA window (any slot, allocated or not).
+ * Pure arithmetic on the layout, so usable from the fault path. */
+static inline int linmem_slot_contains(uint64_t va) {
+    return (va >= WARP_LINMEM_VA_BASE && va - WARP_LINMEM_VA_BASE < WARP_LINMEM_VA_BYTES) ? 1 : 0;
+}
+/* The slot whose VA range holds `va`: 0 and *out_slot (when non-NULL) for an
+ * address inside the window, allocated or not; -1 outside it. */
+static inline int linmem_slot_of(uint64_t va, uint32_t* out_slot) {
+    if (!linmem_slot_contains(va)) {
+        return -1;
+    }
+    if (out_slot) {
+        *out_slot = (uint32_t)((va - WARP_LINMEM_VA_BASE) / WARP_LINMEM_VA_STRIDE);
+    }
+    return 0;
+}
 
 /* Tag a slot with the pid whose linear memory it backs, for fault reporting.
  * Pass 0 to clear. */

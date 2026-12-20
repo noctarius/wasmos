@@ -840,8 +840,8 @@ void warp_linmem_reserve_hint(uint32_t pid, uint64_t reserve_bytes) {
  * alias), not a user VA and not a guest offset.  On success writes the slot's VA base,
  * the basedata length — the byte distance from the block's data start to
  * `linmem_kernel_ptr` — and the number of pages currently committed, and returns 0.
- * Returns -1 for a null argument, an address below the window, a slot index past the
- * pool, a slot whose header is not a linmem block, or an address below the block's data
+ * Returns -1 for a null argument, an address outside the window, a slot whose header
+ * is not a linmem block, or an address below the block's data
  * start.  Declared locally by warp/mem_utils_kernel.cpp; there is no shared header. */
 int warp_linmem_kernel_window_query(const uint8_t* linmem_kernel_ptr, uint64_t* out_slot_va_base,
                                     uint64_t* out_basedata_length, uint64_t* out_committed_pages) {
@@ -849,14 +849,11 @@ int warp_linmem_kernel_window_query(const uint8_t* linmem_kernel_ptr, uint64_t* 
         return -1;
     }
     uint64_t linmem_virt = reinterpret_cast<uint64_t>(linmem_kernel_ptr);
-    if (linmem_virt < WARP_LINMEM_VA_BASE) {
+    uint32_t slot = 0;
+    if (linmem_slot_of(linmem_virt, &slot) != 0) {
         return -1;
     }
-    uint64_t slot = (linmem_virt - WARP_LINMEM_VA_BASE) / WARP_LINMEM_VA_STRIDE;
-    if (slot >= linmem_slot_count()) {
-        return -1;
-    }
-    uint64_t slot_va_base = WARP_LINMEM_VA_BASE + slot * WARP_LINMEM_VA_STRIDE;
+    uint64_t slot_va_base = linmem_slot_va(slot);
     AllocHeader* hdr = reinterpret_cast<AllocHeader*>(static_cast<uintptr_t>(slot_va_base));
     if (hdr->is_pages != 2) {
         return -1;

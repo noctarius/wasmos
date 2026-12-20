@@ -42,9 +42,14 @@
 #define KERNEL_ECAM_VA 0xFFFFFFC040000000ULL
 #define KERNEL_ECAM_BYTES (256ULL * 1024ULL * 1024ULL)
 
-/* Per-app linear-memory kernel-VA window (base + 128 GiB): 48 slots of 2 GiB.
- * WARP_LINMEM_PDPT_COUNT counts the window in 1 GiB units (level-1 entries of
- * TTBR1 slot 511, as PDPT entries on x86_64). Supervisor-only. */
-#define WARP_LINMEM_PDPT_COUNT 96u
-#define WARP_LINMEM_VA_BASE 0xFFFFFFA000000000ULL
+/* Per-app linear-memory kernel-VA window: TTBR1 level-0 entries [256, 511),
+ * the whole kernel half below the kernel's own entry 511, in 2 GiB slots
+ * (65280). Each slot backs one WASM process's linear memory, reserved once and
+ * committed on demand (linmem_slots.h). The TTBR1 tables are shared by every
+ * address space, so a table made here as a slot is first used is seen from
+ * all of them. Supervisor-only. */
+#define WARP_LINMEM_TOP_INDEX 256u
+#define WARP_LINMEM_TOP_COUNT 255u
+#define WARP_LINMEM_VA_BASE 0xFFFF800000000000ULL
+#define WARP_LINMEM_VA_BYTES ((WARP_LINMEM_TOP_COUNT * 1ULL) << 39)
 #define WARP_LINMEM_VA_STRIDE (2ULL * 1024ULL * 1024ULL * 1024ULL)

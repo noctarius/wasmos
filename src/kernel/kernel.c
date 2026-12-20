@@ -135,8 +135,10 @@ static void kernel_apply_linmem_slots(void) {
     }
     uint32_t limit = 0;
     uint32_t i = 0;
-    for (; value[i] >= '0' && value[i] <= '9' && limit < 1000u; ++i) {
-        limit = limit * 10u + (uint32_t)(value[i] - '0');
+    /* Saturates rather than wraps; linmem_slot_set_limit clamps to the window. */
+    for (; value[i] >= '0' && value[i] <= '9'; ++i) {
+        limit =
+            limit > (UINT32_MAX - 9u) / 10u ? UINT32_MAX : limit * 10u + (uint32_t)(value[i] - '0');
     }
     if (i == 0 || value[i] != '\0') {
         klog_printf("[kernel] linmem.slots=%s: not a decimal slot count, ignored\n", value);

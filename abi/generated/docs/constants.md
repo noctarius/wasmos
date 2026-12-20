@@ -133,7 +133,7 @@ each can emit:
   distinguish an EFI System Partition from any other FAT volume. A rule may
   require both.
 - A BACKEND self-reports what it serves, and may name a PSEUDO-FILESYSTEM
-  (INITFS, and a future devfs or sysfs) that sits on no block device and
+  (INITFS, TMPFS, SYSFS) that sits on no block device and
   that no recogniser can ever return.
 
 A pseudo-filesystem therefore belongs in this enum rather than beside it:
@@ -154,6 +154,7 @@ empty one from here.
 | `FS_TYPE_WFS` | 2 | WFS; superblock magic 'WFS1' at byte 1024 of the volume (docs/WFS_WASMOS_FILE_SYSTEM.md section 4). |
 | `FS_TYPE_INITFS` | 3 | initfs; the boot-image filesystem served from memory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser. |
 | `FS_TYPE_TMPFS` | 4 | tmpfs; a read-write filesystem held in its backend's own memory, which serves the VFS root so that a mount point is a real directory. Pseudo-filesystem: self-reported by its backend, never returned by a recogniser. |
+| `FS_TYPE_SYSFS` | 5 | sysfs; the system introspection filesystem at /sys, whose names its owners register and whose values they render when a file is opened (docs/architecture/40-sysfs.md). Pseudo-filesystem: self-reported by its backend, never returned by a recogniser. |
 
 ## fs_path_flags
 
@@ -175,6 +176,34 @@ Flag bits: members are OR-able rather than alternatives.
 | Symbol | Value | Meaning |
 | --- | --- | --- |
 | `FS_PATH_NOFOLLOW` | 0x20000 | Act on a final-component symbolic link instead of following it. Same value as libc O_NOFOLLOW. |
+
+## sysfs_node_kind
+
+The kind of a sysfs node, in the `kind` byte of a registration entry
+(wasmos_sysfs_entry_t, wasmos_driver_abi.h) and of the entries an owner
+answers SYSFS_LIST_REQ and SYSFS_LOOKUP_REQ with
+(docs/architecture/40-sysfs.md, "Node Kinds"). 0 is no kind, so a zeroed
+entry is refused rather than read as a directory.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `SYSFS_NODE_DIR` | 1 | A directory whose children are registered. |
+| `SYSFS_NODE_LEAF` | 2 | A file whose value the owner renders when it is opened (SYSFS_RENDER_REQ). |
+| `SYSFS_NODE_LINK` | 3 | A symbolic link; its target is registered with it and answered as FS_IPC_SYMLINK_REDIRECT. |
+| `SYSFS_NODE_LISTED_DIR` | 4 | A directory whose children the owner names on demand (SYSFS_LIST_REQ, SYSFS_LOOKUP_REQ). |
+| `SYSFS_NODE_STREAM` | 5 | A character stream: no snapshot and no size, each READ and WRITE served as it arrives. Served by sysfs itself in the first version; an owner registering one is refused. |
+
+## sysfs_entry_flags
+
+Bits of the `flags` byte of a sysfs registration entry. The first version
+serves no write to a registered node, so a registration naming any bit is
+refused (docs/architecture/40-sysfs.md, "Writes").
+
+Flag bits: members are OR-able rather than alternatives.
+
+| Symbol | Value | Meaning |
+| --- | --- | --- |
+| `SYSFS_ENTRY_WRITABLE` | 0x1 | Reserved: the node admits WRITE, forwarded to its owner as SYSFS_WRITE_REQ. |
 
 ## block_descriptor_flags
 
@@ -589,3 +618,4 @@ the kernel's capability_kind_t takes the same values.
 | `WASMOS_CAP_FS_INSPECT` | 16 | fs.inspect: list the files other processes hold open (FSMGR_IPC_LIST_OPEN_REQ; the lsof utility, the console shell). |
 | `WASMOS_CAP_ACPI_OPREGION` | 17 | acpi.opregion: port I/O for AML SystemIO operation regions, on any port outside the kernel's deny-list (acpi-bus; docs/architecture/10). |
 | `WASMOS_CAP_APPS_INSTALL` | 18 | apps.install: install packages into and remove them from /user/apps through the app registry (APPREG_IPC_INSTALL_REQ/REMOVE_REQ; the pkg utility, the console shell). |
+| `WASMOS_CAP_SYSFS_REGISTER` | 19 | sysfs.register: register nodes in /sys with sysfs (SYSFS_REGISTER_REQ); where a holder may register is sysfs's own entitlement table (docs/architecture/40-sysfs.md, Entitlement). |

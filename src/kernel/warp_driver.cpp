@@ -1739,6 +1739,7 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
         int lm_rc = warp_mem_ring3_map_linmem(user_root, linmem);
         if (jit_rc != 0 || lm_rc != 0) {
             klog_write("[warp-r3] dual-map failed\n");
+            warp_mem_ring3_release_root(user_root);
             warp_r3_teardown(user_root, stack_phys);
             delete mod;
             warp_runtime_leave(prev);
@@ -1753,6 +1754,13 @@ int wasm_driver_start(wasm_driver_t* driver, const wasm_driver_manifest_t* manif
 
     if (ipc_endpoint_create(owner_context_id, &driver->endpoint) != IPC_OK) {
         klog_write("[warp-driver] endpoint alloc failed\n");
+#ifdef WASMOS_WASM_RUNTIME_WARP
+        warp_mem_ring3_release_root(driver->r3_user_root);
+        warp_r3_teardown(driver->r3_user_root, driver->r3_stack_phys);
+        driver->r3_user_root = 0;
+        driver->r3_stack_phys = 0;
+        driver->r3_linmem_base = 0;
+#endif
         delete mod;
         warp_runtime_leave(prev);
         return WASMOS_FULL;

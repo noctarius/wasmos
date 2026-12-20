@@ -72,7 +72,8 @@ typedef struct {
     uint64_t r3_linmem_base; /* per-module user VA for WARP linMem register */
 #endif
     /* The link set the module runs in (warp_driver.cpp, WarpLinkSet), NULL for
-     * a module that needs no library. */
+     * a module without dylink.0; one with an empty NEEDED list has a link set
+     * of itself alone. */
     void* link_set;
 } wasm_driver_t;
 

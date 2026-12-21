@@ -142,24 +142,8 @@ const uint8_t* pm_foreign_xfer_ptr(uint32_t buffer_id, uint32_t owner_context, u
     return ptr_cast(uint8_t, (phys | KERNEL_HIGHER_HALF_BASE));
 }
 
-/* A region of a transfer buffer a client lent PM, pinned for PM to touch from
- * the kernel (doc 12, "Buffer ownership"): `ptr` is its kernel VA. */
-typedef struct {
-    uint8_t* ptr;
-    uint64_t phys_base;
-    uint64_t pages;
-} pm_lent_region_t;
-
-/* Pin `size` bytes at `off` of buffer `buffer_id`, which the process of
- * `client_context` must have lent PM (`pm_context_id`) with at least `flags`
- * (xfer_buffer_check_lent): a server acting on a buffer a request names may
- * only use the grant that client made, never one another client made. The
- * frames are held (xfer_buffer_cpu_pin) until pm_lent_region_unpin, so a
- * release or the client's end meanwhile cannot hand them to someone else under
- * PM's copy. WASMOS_ERR_NONE, or WASMOS_ERR_PROC_PM_CALLER_FSBUF for a buffer
- * not so lent, without the rights, or a range outside it. */
-static int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, uint32_t buffer_id,
-                              uint32_t flags, uint32_t off, uint32_t size, pm_lent_region_t* out) {
+int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, uint32_t buffer_id,
+                       uint32_t flags, uint32_t off, uint32_t size, pm_lent_region_t* out) {
     uint32_t borrow_id = 0;
     xfer_buffer_cpu_window_t win;
 
@@ -183,8 +167,7 @@ static int pm_lent_region_pin(uint32_t pm_context_id, uint32_t client_context, u
     return WASMOS_ERR_NONE;
 }
 
-/* Drop the frame references pm_lent_region_pin took. */
-static void pm_lent_region_unpin(pm_lent_region_t* region) {
+void pm_lent_region_unpin(pm_lent_region_t* region) {
     if (region->pages != 0u) {
         pfa_free_pages(region->phys_base, region->pages);
     }

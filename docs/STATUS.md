@@ -2076,7 +2076,7 @@ linked feature documents for rationale and rollout plans.
   (filesystem battery; a WFS link into the `/wfs/nested` tmpfs, unmount, fsck,
   remount), `test_fs_manager_path` splice cases, `test_cli_path`, tmpfs store
   cases, `test_wfs_namespace` and `test_wfs_populate` link cases.
-- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-4.
+- sysfs (#639; `architecture/40-sysfs.md`), implementation order steps 1-5.
   `fs-sysfs` (`src/drivers/fs/sysfs/`, Zig, async) is mounted at `/sys` by a
   device-manager rule (`fs_sysfs@/sys`, `FS_TYPE_SYSFS`, `mount` lists it as
   `fs-sysfs`) and serves the names owners register; values are rendered by the
@@ -2125,7 +2125,21 @@ linked feature documents for rationale and rollout plans.
   every poll. Renders are `fsmgr_backend_render` and `sv_unit_render`, both
   host-tested (`test_fs_manager_backends`, `test_supervisor_unit`).
   fs-manager's four start-up calls to the process manager stay synchronous
-  (TODO(#139) in `initialize`).
+  (TODO(#139) in `initialize`). The process manager (`process_manager_sysfs.c`,
+  in the kernel) speaks the protocol itself: its context is granted
+  `sysfs.register` at start, it subscribes an owner endpoint of its own -- in
+  the select set its loop parks on, drained every turn -- to the `sysfs` class
+  it keeps, and registers `services/`, `class/` and `proc/` as LISTED_DIRs with
+  each sysfs that appears, from a buffer it owns and lends READ. Everything
+  below them is named on LIST and LOOKUP from its tables: `services/<name>`
+  (pid endpoint classes) for name-table entries whose owner is alive -- the
+  table keeps a dead owner's name -- named by a never-reused serial;
+  `class/<class>/<instance>` a LINK to `../../services/<name>` by provider
+  endpoint (`service_class_registry_class_at` / `_provider_at`); `proc/<pid>`
+  (name state runtime memory ipc) from `process_stats_for_pid` /
+  `process_next_reportable_pid`, the `ps` snapshot, zombies included. `ring`
+  is not served (#669). Tokens, escaping, entry packing and value text are
+  `pm_sysfs_format.c`, host-tested (`test_pm_sysfs_format`).
   Validation: `tests/test_sysfs.py` (filesystem battery; the test-only owner
   `examples/c/sysfs_probe` registers `/sys/test`: render per open, links,
   listed directory, NODE_GONE, timeout, unregister, sweep on death, replay
@@ -2134,7 +2148,10 @@ linked feature documents for rationale and rollout plans.
   and a block size among its values; `mounts/` and `units/` after that
   restart, sysfs's own mount and unit agreeing on its pid and the unit reading
   test_8's kill, and a tmpfs mount and its unit appearing on mount and going on
-  umount), `tests/unit/test_fs_sysfs_store.zig`
+  umount; `services/`, `class/` and `proc/` after that restart, a class
+  instance's link read through, fs-manager's process values, and a killed
+  service dropping out of `services/` while its name stays in the table),
+  `tests/unit/test_fs_sysfs_store.zig`
   (27 cases).
 - MOUNTED AT `/`. `fs-manager` holds a mount as an absolute canonical PATH
   (`fs_backend_t.mount_path`, 64 bytes) and routes a request to the longest such

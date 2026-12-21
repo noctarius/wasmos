@@ -39,14 +39,18 @@ static void pm_service_class_event_sink(void* user, uint32_t notify_endpoint, ui
 
 /* A provider/subscriber owner is alive while its process exists and has not
  * exited (process_get_exit_status returns 0 only once a status is available). */
-static int pm_service_class_alive(void* user, uint32_t owner_ctx) {
-    process_t* p = process_find_by_context(owner_ctx);
+int pm_service_owner_alive(uint32_t owner_context_id) {
+    process_t* p = process_find_by_context(owner_context_id);
     int32_t status = 0;
-    (void)user;
     if (!p) {
         return 0;
     }
     return process_get_exit_status(p->pid, &status) != 0;
+}
+
+static int pm_service_class_alive(void* user, uint32_t owner_ctx) {
+    (void)user;
+    return pm_service_owner_alive(owner_ctx);
 }
 
 /* Push an SVC_IPC_NAME_EVENT to a name subscriber's notify endpoint. A full
@@ -250,6 +254,9 @@ int pm_service_set(const char* name, uint32_t endpoint, uint32_t owner_context_i
                 return -1;
             }
             entry->flags = 0;
+            /* A new owner is a new service under the old name: a token
+             * /sys/services gave out for the dead one names nothing. */
+            entry->serial = ++g_pm.next_service_serial;
         }
         int rebound = entry->owner_context_id != owner_context_id || entry->endpoint != endpoint;
         entry->owner_context_id = owner_context_id;
@@ -278,6 +285,7 @@ int pm_service_set(const char* name, uint32_t endpoint, uint32_t owner_context_i
     empty->endpoint = endpoint;
     empty->flags = flags & WASMOS_SVC_FLAG_MASK;
     empty->owner_context_id = owner_context_id;
+    empty->serial = ++g_pm.next_service_serial;
     pm_service_name_bound(empty->name, endpoint, owner_context_id);
     return 0;
 }

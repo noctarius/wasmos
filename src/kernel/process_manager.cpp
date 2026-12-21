@@ -335,21 +335,34 @@ class ProcessManager {
                 return PROCESS_RUN_EXITED;
             }
             pm_atomic_store_u32(&g_pm.broker_reply_endpoint, broker_reply_endpoint);
+            uint32_t sysfs_endpoint = IPC_ENDPOINT_NONE;
+            if (ipc_endpoint_create(process->context_id, &sysfs_endpoint) != IPC_OK) {
+                klog_write("[pm] sysfs owner endpoint create failed\n");
+                process_set_exit_status(process, -1);
+                return PROCESS_RUN_EXITED;
+            }
 
-            /* One select set over the three endpoints the run loop drains, so
+            /* One select set over the four endpoints the run loop drains, so
              * the entry can block instead of busy-polling until any of them has
              * traffic.  broker_reply_endpoint is deliberately NOT in the set:
              * it is drained synchronously inside pm_request_broker_spawn_plan
              * via ipc_recv_blocking_for, never from this loop. */
-            uint32_t pm_eps[3] = {proc_endpoint, fs_ctrl_endpoint, fs_reply_endpoint};
+            uint32_t pm_eps[4] = {
+                proc_endpoint, fs_ctrl_endpoint, fs_reply_endpoint, sysfs_endpoint};
             uint32_t pm_select = 0;
-            if (ipc_select_listen(process->context_id, pm_eps, 3, &pm_select) != IPC_OK) {
+            if (ipc_select_listen(process->context_id, pm_eps, 4, &pm_select) != IPC_OK) {
                 klog_write("[pm] select setup failed\n");
                 process_set_exit_status(process, -1);
                 return PROCESS_RUN_EXITED;
             }
             pm_atomic_store_u32(&g_pm.select_id, pm_select);
             g_pm.started = 1;
+            /* Without it /sys has no services/, class/ or proc/; the PM's own
+             * work does not depend on it. */
+            int sysfs_rc = pm_sysfs_init(process->context_id, sysfs_endpoint);
+            if (sysfs_rc != 0) {
+                klog_printf("[pm] sysfs owner not started: 0x%x\n", (uint32_t)sysfs_rc);
+            }
         }
 
         pm_check_waits(process->context_id);
@@ -357,6 +370,7 @@ class ProcessManager {
         pm_services_reap(process->context_id);
         pm_poll_spawn(process->context_id);
         pm_path_jobs_step(process->context_id);
+        pm_sysfs_poll(process->context_id);
         /* Stepped here, before the receive, so a shutdown makes progress on the
          * idle path too: with no request queued the receive below parks on the
          * select set for the poll interval, which bounds how long a participant
@@ -373,7 +387,7 @@ class ProcessManager {
         int recv_rc = ipc_recv_for(process->context_id, proc_endpoint, &msg);
         if (recv_rc != IPC_OK) {
             /* No request queued.  Block on the select set (proc / fs_ctrl /
-             * fs_reply) until any endpoint has traffic, or the poll interval
+             * fs_reply / sysfs owner) until any endpoint has traffic, or the poll interval
              * elapses so the exit-driven periodic work above still runs.
              * Returning YIELDED immediately instead would busy-poll and spin the
              * scheduler.  A pending request is drained one-per-dispatch

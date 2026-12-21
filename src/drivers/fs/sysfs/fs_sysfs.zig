@@ -363,11 +363,17 @@ fn updatePollTimeout() void {
 /// End job `i` with `code` to its FS requester, releasing everything it held.
 /// The failure is logged with the owner's context: a reader that sees only
 /// "fs failed" learns from the kernel log which owner did not answer and why.
+/// A LOOKUP's NOT_FOUND is the one answer not logged.
 fn failJob(i: usize, code: i32) void {
-    var line = driver.Line{};
-    _ = line.str("[fs-sysfs] ").str(@tagName(g_jobs.items[i].op)).str(" for context ");
-    _ = line.dec(@intCast(g_jobs.items[i].owner_ctx)).str(" failed: ").str(status.errorCodeName(code));
-    line.end();
+    // A LOOKUP answered NOT_FOUND names a path that does not exist, which a
+    // reader browsing a listed directory meets at every typo: an answer, not
+    // an owner failure, so it is not logged.
+    if (g_jobs.items[i].op != .lookup or code != status.WASMOS_ERR_FS_NOT_FOUND) {
+        var line = driver.Line{};
+        _ = line.str("[fs-sysfs] ").str(@tagName(g_jobs.items[i].op)).str(" for context ");
+        _ = line.dec(@intCast(g_jobs.items[i].owner_ctx)).str(" failed: ").str(status.errorCodeName(code));
+        line.end();
+    }
     var job = g_jobs.orderedRemove(i);
     driver.bufferRelease(job.bid);
     failMsg(&job.fs.msg, code);
@@ -1065,10 +1071,8 @@ const Entitle = struct {
         const self: *Entitle = @ptrCast(@alignCast(raw));
         const holder = store.entitledHolder(path) orelse return .refused;
         switch (holder) {
-            // TODO(#639): the process manager runs in the kernel, so its
-            // endpoint's context is 0, which handleRegister refuses before
-            // this check: services/, class/ and proc/ cannot be registered
-            // until step 5 identifies the process manager by its endpoint.
+            // The process manager is a kernel process with a context of its
+            // own, which owns its endpoint; no guest can send as it.
             .process_manager => return if (g_pm_ctx > 0 and self.ctx == g_pm_ctx) .allowed else .refused,
             .service => |name| {
                 const slot = nameSlot(name) orelse return .refused;

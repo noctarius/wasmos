@@ -625,6 +625,37 @@ static int test_unsubscribe_is_idempotent_and_rejects_bad_names(void) {
     return 0;
 }
 
+/* class_at names each class with a provider once, in byte order, whatever
+ * order the providers came in and however many a class has; past the last it
+ * fails, and a class whose last provider goes drops out. */
+static int test_class_at_enumerates_each_class_once_in_order(void) {
+    char name[SVC_CLASS_NAME_MAX];
+    fresh();
+    if (service_class_registry_class_at(0, name) == 0)
+        return __LINE__;
+    if (service_class_registry_add("sysfs", 0, 300, 9, 90) != 0 ||
+        service_class_registry_add("block", 1, 201, 8, 80) != 0 ||
+        service_class_registry_add("block", 0, 200, 7, 70) != 0 ||
+        service_class_registry_add("net.ifc", 0, 100, 6, 60) != 0)
+        return __LINE__;
+    static const char* const want[] = {"block", "net.ifc", "sysfs"};
+    for (uint32_t i = 0; i < 3u; ++i) {
+        if (service_class_registry_class_at(i, name) != 0 || strcmp(name, want[i]) != 0)
+            return __LINE__;
+    }
+    if (service_class_registry_class_at(3, name) == 0)
+        return __LINE__;
+    if (service_class_registry_class_at(0, 0) == 0)
+        return __LINE__;
+    if (service_class_registry_remove("net.ifc", 0, 6) != 0)
+        return __LINE__;
+    if (service_class_registry_class_at(1, name) != 0 || strcmp(name, "sysfs") != 0)
+        return __LINE__;
+    if (service_class_registry_class_at(2, name) == 0)
+        return __LINE__;
+    return 0;
+}
+
 int main(void) {
     /* Randomized order: a case that leaks state must not be able to make its
      * neighbour pass. Replay a failure with WASMOS_TEST_SEED. */
@@ -655,6 +686,7 @@ int main(void) {
         WASMOS_TEST_CASE(test_unsubscribe_stops_events_for_that_endpoint_only),
         WASMOS_TEST_CASE(test_unsubscribe_is_scoped_to_its_class),
         WASMOS_TEST_CASE(test_unsubscribe_is_idempotent_and_rejects_bad_names),
+        WASMOS_TEST_CASE(test_class_at_enumerates_each_class_once_in_order),
     };
     const int groups = (int)(sizeof(cases) / sizeof(cases[0]));
     if (wasmos_test_run_all(cases, groups) != 0) {

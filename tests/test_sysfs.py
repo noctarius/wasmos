@@ -24,7 +24,11 @@ check from the shell what a reader sees:
 - fs-manager registers /sys/mounts and the supervisor /sys/units from their
   tables, again for the restarted sysfs; a mount and its unit appear when
   mounted and go when unmounted, and a read of /sys/mounts, which fs-manager
-  routes to sysfs, is rendered by fs-manager while it is pending.
+  routes to sysfs, is rendered by fs-manager while it is pending,
+- the process manager lists /sys/services, /sys/class and /sys/proc from its
+  tables, again for the restarted sysfs; a class instance links to the service
+  that provides it, a service whose owner has died is not listed although the
+  name table keeps its name, and a process that has gone is not listed.
 
 One session serves every case, in the order of their names: the later ones
 build on what the earlier ones registered and removed.
@@ -344,6 +348,96 @@ class SysfsTest(unittest.TestCase):
         self.assertNotEqual(again, number, "a mount number was given twice")
         out = self._run(f"umount {MNT}", timeout_s=40)
         self.assertIn(f"umount: {MNT} unmounted".encode(), out, out)
+
+    def test_9d_the_process_manager_lists_services_classes_and_processes(self):
+        """/sys/services, /sys/class and /sys/proc, registered again for the
+        sysfs test_8 restarted and listed by the process manager on demand: a
+        service's values agree with the supervisor's unit, a class instance
+        links to its service, a process reads its name, state, runtime, memory
+        and endpoints, and a killed service and its process drop out."""
+        self._until(
+            "services, class and proc under /sys",
+            lambda: {b"services", b"class", b"proc"} <= set(self._names("/sys")),
+        )
+
+        services = self._names("/sys/services")
+        for name in (b"fs.vfs", b"supervisor", b"devmgr.inv", b"sysfs", b"sysfs.test"):
+            self.assertIn(name, services, f"ls /sys/services\n{services!r}")
+        # A name holding a path is one component, '/' written %2F.
+        self.assertIn(b"sysfs%2Fsys", services, f"ls /sys/services\n{services!r}")
+        fs_pid = self._value("/sys/services/fs.vfs/pid")
+        self.assertEqual(fs_pid, self._value("/sys/units/fs-manager/pid"))
+        fs_ep = self._value("/sys/services/fs.vfs/endpoint")
+        self.assertRegex(fs_ep, rb"^[1-9][0-9]*$")
+        sysfs_pid = self._value(f"/sys/units/{SYSFS_UNIT_DIR}/pid")
+        self.assertEqual(self._value("/sys/services/sysfs/pid"), sysfs_pid)
+        # The restarted sysfs's instance need not be 0: the old one's may not
+        # have been retired when the new one registered.
+        provided = self._value("/sys/services/sysfs/classes").split()
+        instances = [c.split(b"/")[1] for c in provided if c.startswith(b"sysfs/")]
+        self.assertEqual(len(instances), 1, f"classes of sysfs {provided!r}")
+        instance = instances[0].decode()
+
+        classes = self._names("/sys/class")
+        for name in (b"sysfs", b"block", b"fs.backend"):
+            self.assertIn(name, classes, f"ls /sys/class\n{classes!r}")
+        listing = self._ls("/sys/class/sysfs")
+        self.assertIn(
+            f"{instance}@ -> ../../services/sysfs".encode(),
+            listing,
+            f"ls /sys/class/sysfs\n{listing!r}",
+        )
+        # The instance is a link into services/: reading through it reads the
+        # service that provides the class.
+        self.assertEqual(self._value(f"/sys/class/sysfs/{instance}/pid"), sysfs_pid)
+        self.assertIn(b"failed", self._run("cat /sys/class/nosuch/0/pid"))
+
+        self.assertIn(fs_pid, self._names("/sys/proc"))
+        proc = f"/sys/proc/{fs_pid.decode()}"
+        self.assertEqual(
+            set(self._names(proc)), {b"name", b"state", b"runtime", b"memory", b"ipc"}
+        )
+        self.assertEqual(self._value(f"{proc}/name"), b"fs-manager")
+        self.assertIn(self._value(f"{proc}/state"), (b"blocked", b"ready", b"running"))
+        self.assertRegex(self._value(f"{proc}/runtime"), rb"^[A-Z0-9]+$")
+        self.assertRegex(self._value(f"{proc}/memory"), rb"^[1-9][0-9]*$")
+        self.assertIn(fs_ep, self._value(f"{proc}/ipc").split())
+        not_found = r"\[fs-sysfs\] lookup for context \d+ failed: fs\.NOT_FOUND"
+        quiet = self._syslog_count(not_found)
+        for bad in ("4294967295", "0" + fs_pid.decode(), "x"):
+            self.assertIn(b"failed", self._run(f"cat /sys/proc/{bad}/name"))
+        self.assertIn(b"failed", self._run("cat /sys/services/nosuch/pid"))
+        # A name a listed directory does not hold is an answer, not an owner
+        # failure: the kernel log stays quiet. The probe's NODE_GONE render,
+        # logged after those lookups, shows the log has caught up.
+        gone = self._syslog_count(
+            r"\[fs-sysfs\] render for context \d+ failed: sysfs\.NODE_GONE"
+        )
+        self.assertIn(b"failed", self._run("cat /sys/test/gone"))
+        self._syslog_wait(
+            r"\[fs-sysfs\] render for context \d+ failed: sysfs\.NODE_GONE", gone + 1
+        )
+        self.assertEqual(
+            self._syslog_count(not_found), quiet, "a plain not-found was logged"
+        )
+
+        # The probe test_8 started registered sysfs.test. The name table keeps
+        # a name after its owner dies; services/ lists only live owners.
+        probe_pid = self._value("/sys/services/sysfs.test/pid")
+        self.assertIn(probe_pid, self._names("/sys/proc"))
+        self._run(f"svc kill {UNIT}")
+        self._until(
+            "sysfs.test gone from /sys/services",
+            lambda: b"sysfs.test" not in self._names("/sys/services"),
+        )
+        self.assertIn(b"failed", self._run("cat /sys/services/sysfs.test/pid"))
+        # proc/ lists a zombie, as ps does, until it is reaped.
+        self._until(
+            f"pid {probe_pid.decode()} gone from /sys/proc or a zombie",
+            lambda: probe_pid not in self._names("/sys/proc")
+            or self._value(f"/sys/proc/{probe_pid.decode()}/state") == b"zombie",
+        )
+        self._run(f"svc retract {UNIT}")
 
 
 if __name__ == "__main__":

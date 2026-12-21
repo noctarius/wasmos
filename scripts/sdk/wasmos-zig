@@ -118,6 +118,33 @@ entry=$(manifest_get package entry "$manifest")
 [ -n "$entry" ] || entry=wasmos_main
 initmem=$(manifest_get link initial_memory "$manifest")
 maxmem=$(manifest_get link max_memory "$manifest")
+# A main module that loads shared libraries (a fixed-layout main module,
+# docs/architecture/41-dynamic-libraries.md): Zig links it stack-first, so its
+# shadow stack is [0, stack size), the library region follows it, and its data
+# starts `library_region` bytes above the stack. It exports __stack_pointer
+# (where the region starts), __global_base (where it ends) and __heap_base (the
+# heap libc.wlp's allocator manages), and its table, which is the link set's.
+# Functions it does not define are left as env imports, bound to the libraries
+# when the link set is loaded; an -l<name> archive whose lib<name>.wlp the
+# manifest names is not linked, as the library provides it.
+region=$(manifest_get link library_region "$manifest")
+needed=$(manifest_get libraries needed "$manifest")
+fixed_main=
+va_limit=$WASMOS_SDK_ZIG_VA_LIMIT
+if [ -n "$region" ] && [ "$region" != 0 ]; then
+    fixed_main="--global-base=$((WASMOS_SDK_ZIG_STACK_SIZE + region)) --export=__stack_pointer
+        --export=__global_base --export=__heap_base --import-symbols --export-table"
+    va_limit=$((WASMOS_SDK_ZIG_VA_LIMIT + region))
+    kept=
+    for lib in $libs; do
+        base=$(basename "$lib" .a)
+        case $needed in
+        *"\"$base.wlp\""*) ;;
+        *) kept="$kept $lib" ;;
+        esac
+    done
+    libs=$kept
+fi
 
 if [ -z "$output" ] || [ "$output" = PENDING ]; then
     output=a.out
@@ -179,6 +206,7 @@ maxmem_flag=
     -femit-bin="$wasm" \
     $initmem_flag \
     $maxmem_flag \
+    $fixed_main \
     "$stage/$name.zig" \
     $cflags \
     $extra_c \
@@ -186,7 +214,13 @@ maxmem_flag=
 
 python3 "$sdkroot/libexec/wasmos/wasm_stack_check.py" "$wasm" \
     --stack-size "$WASMOS_SDK_ZIG_STACK_SIZE" \
-    --max-addr "$WASMOS_SDK_ZIG_VA_LIMIT"
+    --max-addr "$va_limit"
+
+# A fixed-layout main module names its libraries in the manifest; they go into
+# its dylink.0 NEEDED list (make_wasmos_app_needed.h).
+if [ -n "$fixed_main" ]; then
+    "$bindir/wasmos-pack" --set-needed "$manifest" "$wasm" "$wasm"
+fi
 
 [ "$emit_wasm" = 1 ] && exit 0
 

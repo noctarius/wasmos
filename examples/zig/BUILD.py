@@ -11,6 +11,7 @@ def build(b):
         ("WASMOS_PROBE_WINDOW_PARENT", _window_parent),
         ("WASMOS_PROBE_SYSTEM_MODAL", _system_modal),
         ("WASMOS_PROBE_FILECHOOSER_PROBE", _filechooser_probe),
+        ("WASMOS_PROBE_DYLINK_ZIG", _dylink_zig),
     ):
         with b.component(symbol) as c:
             item(c)
@@ -118,3 +119,17 @@ def _hello(b):
         lang="zig",
     )
     install(b, "apps/hello_zig.wap", wap)
+
+
+def _dylink_zig(b):
+    # A fixed-layout main module that takes libsys.wlp and libc.wlp
+    # (docs/architecture/41-dynamic-libraries.md, "Consumers in Other
+    # Languages").
+    wap = guest(
+        b,
+        "dylink_zig",
+        [b.src("dylink_zig/dylink_zig.zig")],
+        manifest=b.src("dylink_zig/linker.metadata"),
+        lang="zig",
+    )
+    install(b, "examples/dylink_zig.wap", wap)

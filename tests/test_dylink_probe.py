@@ -53,6 +53,12 @@ LIBSYS_LINE = b"libsys_pie: 3 42 0"
 # examples/c/libui_pie: libui.wlp, which needs libsys.wlp and libc.wlp, answers
 # a hit test for a point inside and one outside a rectangle.
 LIBUI_LINE = b"libui_pie: 1 0"
+# examples/zig/dylink_zig and examples/rust/dylink_rust: fixed-layout main
+# modules in Zig and Rust (doc 41, "Consumers in Other Languages") whose task
+# libsys.wlp resumes three times (7) and continues (x6), and whose block from
+# libc.wlp's allocator lies above their own data, which it leaves intact.
+ZIG_LINE = b"dylink_zig: 3 42 heap ok"
+RUST_LINE = b"dylink_rust: 3 42 heap ok"
 # Kernel log: the system directory's entry could not be read, which ends the
 # library search instead of moving on (doc 41, "Naming and Search").
 UNREADABLE_LIBRARY = "[pm] link set: /boot/system/lib/libdlprobe.wlp could not be read"
@@ -172,6 +178,39 @@ class DylinkProbeAotTest(_DylinkSession):
                 log,
                 f"{member} not from AOT\n--- kernel log ---\n{log[-4096:]}",
             )
+
+
+@unittest.skipUnless(
+    build_config_enabled("WASMOS_WASM_RUNTIME_WARP"),
+    "the tree does not run link sets",
+)
+class DylinkLanguagesTest(_DylinkSession):
+    def _runs_with_system_libraries(
+        self, command: str, line: bytes, package: str
+    ) -> None:
+        self._cmd_expect("cd /boot/examples", [b"/boot/examples wamos>"])
+        self._cmd_expect(command, [line])
+        if not build_config_enabled("WASMOS_WARP_RUNTIME_LOAD_AOT"):
+            return
+        log = self.session.syslog_tail(1 << 20)
+        for member in (package, "libsys.wlp", "libc.wlp"):
+            self.assertIn(
+                AOT_MEMBER.format(member),
+                log,
+                f"{member} not from AOT\n--- kernel log ---\n{log[-4096:]}",
+            )
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_DYLINK_ZIG"), "the tree does not build Zig"
+    )
+    def test_a_zig_program_takes_libsys_and_libc_from_libraries(self):
+        self._runs_with_system_libraries("dylink_zig", ZIG_LINE, "dylink-zig")
+
+    @unittest.skipUnless(
+        build_config_enabled("WASMOS_PROBE_DYLINK_RUST"), "the tree does not build Rust"
+    )
+    def test_a_rust_program_takes_libsys_and_libc_from_libraries(self):
+        self._runs_with_system_libraries("dylink_rust", RUST_LINE, "dylink-rust")
 
 
 def _system_library_unreadable(esp: str) -> None:

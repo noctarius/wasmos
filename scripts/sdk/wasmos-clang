@@ -193,6 +193,12 @@ maxmem=$(manifest_get link max_memory "$manifest")
 # so it is exported: wasm-opt treats an element of an unexported table that the
 # module itself never calls indirectly as dead and replaces its body with
 # `unreachable`.
+# TODO: a fixed-layout C main module links libc.a and libsys.a even when its
+# manifest names libc.wlp or libsys.wlp, so it carries its own allocator and
+# does not export __heap_base: the libraries' allocator gets an empty heap
+# (malloc in libc.wlp returns NULL) instead of the main module's. Linking
+# neither archive when the manifest names its library, and exporting
+# __heap_base, as wasmos-zig and wasmos-rustc do, gives them the heap.
 region=$(manifest_get link library_region "$manifest")
 fixed_main=
 if [ -n "$region" ] && [ "$region" != 0 ]; then

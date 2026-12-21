@@ -1,0 +1,3 @@
+config WASMOS_PROBE_SLEEP_PROBE
+    bool "sleep_probe"
+    default y

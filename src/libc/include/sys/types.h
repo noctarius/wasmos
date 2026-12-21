@@ -12,5 +12,7 @@
 typedef long ssize_t;
 typedef long off_t;
 typedef unsigned int mode_t;
+/* Microseconds, as usleep takes them. */
+typedef unsigned int useconds_t;
 
 #endif

@@ -148,4 +148,5 @@
     LINK("wasmos", "pci_config_write_width", warp_pci_config_write_width) , \
     LINK("wasmos", "ipc_recv_messages", warp_ipc_recv_messages) , \
     LINK("wasmos", "ipc_try_recv_messages", warp_ipc_try_recv_messages) , \
-    LINK("wasmos", "ipc_last_message", warp_ipc_last_message)
+    LINK("wasmos", "ipc_last_message", warp_ipc_last_message) , \
+    LINK("wasmos", "sched_sleep_ms", warp_sched_sleep_ms)

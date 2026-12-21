@@ -251,6 +251,7 @@ Process-level `ctx`, `ctx_canary_pre/post`, `in_ready_queue`, and
 | `pend_data`           | `uint64_t`              | Data from waker (futex return value, etc.)            |
 | `blocking_transition` | `uint8_t` (atomic)      | 1 while transitioning to BLOCKED; prevents early wake |
 | `join_event`          | `sched_event_t`         | Embedded event for thread-join waiters                |
+| `sleep_event`         | `sched_event_t`         | Embedded event `sched_sleep_ms` parks on; never woken |
 | `kstack_base/top`     | `uintptr_t`             | Thread-private kernel stack                           |
 
 All kernel-worker threads now use `thread->ctx` for context save/restore; the
@@ -323,6 +324,7 @@ typedef struct {
 | `SCHED_EVENT_TYPE_PROCESS` | Process-level wait (child exit)               |
 | `SCHED_EVENT_TYPE_SELECT`  | Select-set multi-endpoint wait                |
 | `SCHED_EVENT_TYPE_FUTEX`   | Futex wait                                    |
+| `SCHED_EVENT_TYPE_TIMER`   | Sleep (`sched_sleep_ms`)                      |
 
 **Blocking a thread** (`sched_event_wait`):
 - Sets `thread->blocking_transition = 1` (prevents premature wake before context save)
@@ -341,6 +343,17 @@ ensuring the sleeping CPU has finished its context save.
 The `single-registration invariant`: a thread's `event_node` may only be in one
 `wait_list` at a time.  Before adding to a new event, any existing membership
 is removed.
+
+**Sleeping** (`sched_sleep_ms`, the guest's `sched_sleep_ms` host call and libc
+`sleep`/`usleep`): the thread waits on its own embedded `sleep_event` with a
+deadline of `ms` rounded up to ticks plus one tick, because a tick read can lag
+real time by up to one. Nothing else can reach that event, so only the deadline
+ends the sleep, and a resume before it parks again on the same absolute tick: a
+sleep lasts from `ms` to `ms` plus two ticks. A message to one of the thread's
+endpoints does not end it; a timed select-set wait is the call that waits for
+either. `ms` 0 yields. A thread killed while asleep is never resumed, and its
+node stays linked on its own `sleep_event` until `sched_thread_init` re-initialises
+the slot.
 
 ---
 

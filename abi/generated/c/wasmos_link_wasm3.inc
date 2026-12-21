@@ -193,4 +193,5 @@ static const wasmos_w3_out_range_t wasmos_w3_outs_ipc_last_message[] = {{0u, WAS
     X("wasmos", "pci_config_write_width", "i(iiii)", wasmos_pci_config_write_width, 0, 0u) \
     X("wasmos", "ipc_recv_messages", "i(i*i)", wasmos_ipc_recv_messages, wasmos_w3_outs_ipc_recv_messages, 1u) \
     X("wasmos", "ipc_try_recv_messages", "i(i*i)", wasmos_ipc_try_recv_messages, wasmos_w3_outs_ipc_try_recv_messages, 1u) \
-    X("wasmos", "ipc_last_message", "i(*)", wasmos_ipc_last_message, wasmos_w3_outs_ipc_last_message, 1u)
+    X("wasmos", "ipc_last_message", "i(*)", wasmos_ipc_last_message, wasmos_w3_outs_ipc_last_message, 1u) \
+    X("wasmos", "sched_sleep_ms", "i(i)", wasmos_sched_sleep_ms, 0, 0u)

@@ -691,3 +691,23 @@ int readline(char* s, int size) {
 int remove(const char* path) {
     return unlink(path);
 }
+
+/* The host call takes a non-negative i32 of milliseconds, so a longer request is
+ * slept in chunks of at most INT32_MAX ms (about 24.8 days). */
+static void libc_sleep_ms(uint64_t ms) {
+    do {
+        const int32_t chunk = ms > (uint64_t)INT32_MAX ? INT32_MAX : (int32_t)ms;
+        (void)wasmos_sched_sleep_ms(chunk);
+        ms -= (uint64_t)chunk;
+    } while (ms > 0u);
+}
+
+unsigned int sleep(unsigned int seconds) {
+    libc_sleep_ms((uint64_t)seconds * 1000u);
+    return 0;
+}
+
+int usleep(useconds_t usec) {
+    libc_sleep_ms(((uint64_t)usec + 999u) / 1000u);
+    return 0;
+}

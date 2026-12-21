@@ -35,6 +35,7 @@ SIMPLE = [
     "priv_deputy",
     "priv_probe",
     "random_probe",
+    "sleep_probe",
     "spawn_refusal",
     "surface_attach",
     "surface_revoke",

@@ -1846,6 +1846,17 @@ hostcalls:
       WASMOS_ERR_KERNEL_BAD_POINTER when `out` is not writable linear memory.
     params:
       - { name: out, kind: out, bytes: 32, c_type: "wasmos_ipc_message_t*" }
+  - name: sched_sleep_ms
+    returns: status
+    doc: |
+      Block the calling thread for at least `ms` milliseconds. Nothing but the
+      deadline ends the sleep: a message arriving on one of the caller's
+      endpoints does not wake it (a select-set wait with a timeout is the call
+      for that). The clock advances in scheduler ticks (WASMOS_SCHED_TICK_HZ),
+      so a sleep lasts from `ms` to `ms` plus two ticks. `ms` 0 yields the CPU
+      like sched_yield. Returns 0, or WASMOS_INVAL for a negative `ms`.
+    params:
+      - { name: ms, kind: scalar }
 
 # Extra links outside the ring-3/AOT id space (no `id`).
 extra:

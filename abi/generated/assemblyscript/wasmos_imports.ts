@@ -1215,3 +1215,11 @@ export declare function ipc_try_recv_messages(a0: i32, a1: i32, a2: i32): i32;
 // WASMOS_ERR_KERNEL_BAD_POINTER when `out` is not writable linear memory.
 @external("wasmos", "ipc_last_message")
 export declare function ipc_last_message(a0: i32): i32;
+// Block the calling thread for at least `ms` milliseconds. Nothing but the
+// deadline ends the sleep: a message arriving on one of the caller's
+// endpoints does not wake it (a select-set wait with a timeout is the call
+// for that). The clock advances in scheduler ticks (WASMOS_SCHED_TICK_HZ),
+// so a sleep lasts from `ms` to `ms` plus two ticks. `ms` 0 yields the CPU
+// like sched_yield. Returns 0, or WASMOS_INVAL for a negative `ms`.
+@external("wasmos", "sched_sleep_ms")
+export declare function sched_sleep_ms(a0: i32): i32;

@@ -36,10 +36,6 @@ typedef struct {
     uint64_t rsdp_phys;
     uint8_t rsdp[ACPI_RSDP_MAX_LEN];
     uint32_t rsdp_len;
-    /* AML Sleep blocks on a select set watching an endpoint nothing sends to,
-     * so only its timeout ends the wait. Created on the first Sleep. */
-    int sleep_ready;
-    int32_t sleep_sel;
 } acpi_bus_state_t;
 
 /* Map the firmware table bytes [phys, phys+size) and return a pointer to the byte at phys,
@@ -152,27 +148,16 @@ static void platform_stall_us(void* ctx, uint32_t us) {
     }
 }
 
-/* At least `ms` milliseconds. The clock reads in whole ticks and can lag real
- * time by up to one, so the deadline carries one tick more than asked. */
+/* At least `ms` milliseconds (the sched_sleep_ms host call, which already
+ * allows for the clock's tick granularity), slept in chunks its non-negative
+ * i32 can carry. */
 static void platform_sleep_ms(void* ctx, uint64_t ms) {
-    acpi_bus_state_t* st = (acpi_bus_state_t*)ctx;
-    if (!st->sleep_ready) {
-        int32_t ep = wasmos_ipc_create_endpoint();
-        int32_t sel = ep >= 0 ? wasmos_ipc_select_create() : -1;
-        if (sel < 0 || wasmos_ipc_select_add(sel, ep) != 0) {
-            (void)printf("[acpi-bus] AML Sleep unavailable: no select set\n");
-            return;
-        }
-        st->sleep_sel = sel;
-        st->sleep_ready = 1;
-    }
-    uint64_t end = platform_now_ns(ctx) + ms * 1000000ull + 1000000000ull / WASMOS_SCHED_TICK_HZ;
-    for (uint64_t now = platform_now_ns(ctx); now < end; now = platform_now_ns(ctx)) {
-        uint64_t left_ms = (end - now + 999999ull) / 1000000ull;
-        /* A timeout of 0 would wait forever. */
-        (void)wasmos_ipc_select_wait_timeout(
-            st->sleep_sel, (int32_t)(left_ms > 0x7FFFFFFFull ? 0x7FFFFFFF : left_ms));
-    }
+    (void)ctx;
+    do {
+        const int32_t chunk = ms > (uint64_t)INT32_MAX ? INT32_MAX : (int32_t)ms;
+        (void)wasmos_sched_sleep_ms(chunk);
+        ms -= (uint64_t)chunk;
+    } while (ms > 0u);
 }
 
 /* Write `desc` into the next descriptor slot of the buffer lent to

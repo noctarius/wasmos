@@ -94,4 +94,19 @@ void sched_event_abort_all(sched_event_t* ev);
  */
 void sched_timeout_check(void);
 
+/*
+ * Block the calling thread for at least `ms` milliseconds; `ms == 0` yields
+ * instead (PROCESS_RUN_YIELDED) and returns when the thread is next dispatched.
+ * Returns at once when there is no current thread.
+ *
+ * The wait is on the thread's own sleep_event, which nothing else can reach, so
+ * only the deadline ends it. The clock advances in whole ticks and a read can lag
+ * real time by up to one, so the deadline is one tick past ms rounded up to ticks:
+ * the sleep lasts from `ms` to `ms` plus two ticks. A resume before the deadline
+ * goes back to sleep. A thread killed while asleep is never resumed; its node
+ * stays linked on its own sleep_event until sched_thread_init re-initialises the
+ * slot.
+ */
+void sched_sleep_ms(uint32_t ms);
+
 #endif /* WASMOS_SCHED_EVENT_H */

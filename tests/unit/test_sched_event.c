@@ -145,11 +145,28 @@ void sched_wake_thread(thread_t* t) {
     }
 }
 
+/* What a sleep case lets the "scheduler" do while the caller is parked: advance
+ * the clock by g_yield_advance ticks, then, when g_yield_runs_timeouts is set,
+ * sweep deadlines as a dispatch would. g_yield_deadlines records the deadline
+ * armed on the yielding thread at each yield, g_last_yield_result the result. */
+static uint64_t g_yield_advance;
+static int g_yield_runs_timeouts;
+static uint64_t g_yield_deadlines[32];
+static process_run_result_t g_last_yield_result;
+
 /* The real one never returns to the caller in kernel context; here it must, so
  * sched_event_wait's post-resume tail can be observed. */
 void process_yield(process_run_result_t result) {
-    (void)result;
+    thread_t* t = thread_get(g_current_tid);
+    if (g_yield_calls < 32) {
+        g_yield_deadlines[g_yield_calls] = t ? t->sched_timeout_tick : 0u;
+    }
     g_yield_calls++;
+    g_last_yield_result = result;
+    g_now += g_yield_advance;
+    if (g_yield_runs_timeouts) {
+        sched_timeout_check();
+    }
 }
 
 /* --------------------------------------------------------------- fixtures */
@@ -181,6 +198,10 @@ static void reset(void) {
     g_arm_hook = NULL;
     g_arm_at_index = 0;
     g_block_hook = NULL;
+    g_yield_advance = 0;
+    g_yield_runs_timeouts = 0;
+    memset(g_yield_deadlines, 0, sizeof(g_yield_deadlines));
+    g_last_yield_result = PROCESS_RUN_IDLE;
 }
 
 /* Hand out the next pool slot as a fresh RUNNING thread with tid = its index + 1. The
@@ -190,6 +211,7 @@ static thread_t* mk(void) {
     thread_t* t = &g_pool[g_pool_used];
     t->tid = g_pool_used + 1u;
     t->state = THREAD_STATE_RUNNING;
+    sched_event_init(&t->sleep_event, SCHED_EVENT_TYPE_TIMER); /* as sched_thread_init does */
     g_pool_used++;
     return t;
 }
@@ -719,6 +741,82 @@ static void test_wait_list_survives_interleaved_waits_and_wakes(void) {
     CHECK(ok, "FIFO order and list structure hold across interleaved waits and wakes");
 }
 
+/* ------------------------------------------------------------------ sleep */
+
+/* With the clock at 100 and one tick per ms, sleep(10) owns the deadline
+ * 100 + 10 + 1 = 111: ms rounded up to ticks, plus the tick a read can lag.
+ * Each yield is one tick of a scheduler that sweeps deadlines, so the
+ * resumes before tick 111 are spurious ones the sleep must park through, and the
+ * resume at 111 is the timeout firing. */
+static void test_sleep_ends_at_its_deadline_and_not_before(void) {
+    reset();
+    thread_t* t = mk();
+    g_current_tid = t->tid;
+    g_yield_advance = 1;
+    g_yield_runs_timeouts = 1;
+
+    sched_sleep_ms(10);
+
+    CHECK(g_now == 111, "the sleep returns at its deadline tick, not before or after");
+    CHECK(g_yield_calls == 11, "one park per tick until the deadline");
+    int same = 1;
+    for (int i = 0; i < 11; ++i) {
+        same &= g_yield_deadlines[i] == 111u;
+    }
+    CHECK(same, "every re-park waits for the same deadline");
+    CHECK(g_last_yield_result == PROCESS_RUN_BLOCKED, "a sleep blocks, it does not yield");
+    CHECK(g_last_woken == t && t->pend_state == SCHED_PEND_TIMEOUT,
+          "the sleep is ended by its own timeout firing");
+    CHECK(list_head_empty(&t->sleep_event.wait_list) && t->wait_event == NULL,
+          "the thread is off its sleep event once it returns");
+    CHECK(t->sched_timeout_tick == 0, "no deadline is left armed after the sleep");
+}
+
+/* A resume nobody asked for -- here, a scheduler that never sweeps deadlines --
+ * must not end the sleep early, and the deadline it re-parks on must not move
+ * with the clock. */
+static void test_sleep_parks_again_after_an_early_resume(void) {
+    reset();
+    thread_t* t = mk();
+    g_current_tid = t->tid;
+    g_yield_advance = 3;
+
+    sched_sleep_ms(10);
+
+    CHECK(g_now == 112, "the sleep outlasts every resume before tick 111");
+    CHECK(g_yield_calls == 4, "four parks of three ticks each reach the deadline");
+    CHECK(g_yield_deadlines[0] == 111u && g_yield_deadlines[3] == 111u,
+          "the deadline does not slide with the resumes");
+    CHECK(wait_list_len(&t->sleep_event) == 1 && wait_list_intact(&t->sleep_event),
+          "re-parking does not link the thread twice");
+}
+
+/* sleep(0) is a yield: the thread stays runnable and arms nothing. */
+static void test_sleep_zero_yields(void) {
+    reset();
+    thread_t* t = mk();
+    g_current_tid = t->tid;
+
+    sched_sleep_ms(0);
+
+    CHECK(g_yield_calls == 1 && g_last_yield_result == PROCESS_RUN_YIELDED,
+          "sleep(0) yields exactly once");
+    CHECK(t->state == THREAD_STATE_RUNNING, "sleep(0) does not block");
+    CHECK(list_head_empty(&t->sleep_event.wait_list), "sleep(0) does not park");
+    CHECK(t->sched_timeout_tick == 0, "sleep(0) arms no deadline");
+}
+
+/* Before the thread table is live there is no caller to park. */
+static void test_sleep_without_a_current_thread_returns(void) {
+    reset();
+    g_thread_get_null = 1;
+    g_yield_advance = 1;
+
+    sched_sleep_ms(10);
+
+    CHECK(g_yield_calls == 0 && g_now == 100, "no thread, no park, no wait");
+}
+
 /* -------------------------------------------------------------------- main */
 
 int main(void) {
@@ -750,6 +848,12 @@ int main(void) {
         {"V18 a deadline armed before the block survives a scan",
          test_deadline_armed_before_the_block_survives_a_scan},
         {"V19 an arm before the publish is not lost", test_arm_before_the_publish_is_not_lost},
+        {"V20 a sleep ends at its deadline", test_sleep_ends_at_its_deadline_and_not_before},
+        {"V21 a sleep parks again after an early resume",
+         test_sleep_parks_again_after_an_early_resume},
+        {"V22 sleep(0) yields", test_sleep_zero_yields},
+        {"V23 a sleep without a current thread returns",
+         test_sleep_without_a_current_thread_returns},
     };
 
     /* Randomized order: a case that leaks state must not be able to make its

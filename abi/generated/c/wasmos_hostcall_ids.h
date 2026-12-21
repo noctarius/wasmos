@@ -10,7 +10,7 @@
  * it per AOT binary, and a kernel runs only a binary compiled against its
  * own table: an AOT binary rebinds imports by POSITION, so one compiled
  * against another table would call the wrong host functions. */
-#define WASMOS_HOSTCALL_ABI_TAG 0x0DAADB77u
+#define WASMOS_HOSTCALL_ABI_TAG 0xBACC169Au
 
 /* Ordered hostcall IDs — must match WASMOS_SYMBOLS expansion order. */
 typedef enum {
@@ -158,7 +158,8 @@ typedef enum {
     HC_IPC_RECV_MESSAGES = 141,
     HC_IPC_TRY_RECV_MESSAGES = 142,
     HC_IPC_LAST_MESSAGE = 143,
-    HC_COUNT = 144,
+    HC_SCHED_SLEEP_MS = 144,
+    HC_COUNT = 145,
 } warp_hostcall_id_t;
 
 #endif /* WASMOS_HOSTCALL_IDS_H */

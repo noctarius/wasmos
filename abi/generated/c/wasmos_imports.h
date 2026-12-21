@@ -1212,6 +1212,14 @@ extern int32_t wasmos_ipc_try_recv_messages(int32_t endpoint, wasmos_ipc_message
  * WASMOS_ERR_KERNEL_BAD_POINTER when `out` is not writable linear memory.
  */
 extern int32_t wasmos_ipc_last_message(wasmos_ipc_message_t* out) WASMOS_WASM_IMPORT("wasmos", "ipc_last_message");
+/* Block the calling thread for at least `ms` milliseconds. Nothing but the
+ * deadline ends the sleep: a message arriving on one of the caller's
+ * endpoints does not wake it (a select-set wait with a timeout is the call
+ * for that). The clock advances in scheduler ticks (WASMOS_SCHED_TICK_HZ),
+ * so a sleep lasts from `ms` to `ms` plus two ticks. `ms` 0 yields the CPU
+ * like sched_yield. Returns 0, or WASMOS_INVAL for a negative `ms`.
+ */
+extern int32_t wasmos_sched_sleep_ms(int32_t ms) WASMOS_WASM_IMPORT("wasmos", "sched_sleep_ms");
 
 /* Each fixed `bytes:` extent in abi/hostcalls.yaml is the wasm32 size of
  * the type the call writes (the read-only window check relies on it). */

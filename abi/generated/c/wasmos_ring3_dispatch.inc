@@ -436,6 +436,8 @@ static inline uint32_t warp_ring3_dispatch_table(uint32_t hc_id,
             return (uint32_t)WASMOS_ERR_KERNEL_BAD_POINTER;
         }
         return warp_ipc_last_message((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
+    case HC_SCHED_SLEEP_MS:
+        return warp_sched_sleep_ms((uint32_t)arg(0), reinterpret_cast<void*>(arg(1)));
     default:
         return (uint32_t)WASMOS_ERR_KERNEL_UNKNOWN_HOSTCALL;
     }

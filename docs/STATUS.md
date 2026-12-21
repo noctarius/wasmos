@@ -1421,6 +1421,18 @@ linked feature documents for rationale and rollout plans.
   empty). The Zig, Rust, Go and AssemblyScript libraries still read fields one
   call at a time; their callers follow in the rest of the #671 stack, and the
   sync exchanges and bare `-1`s left in the touched files are #673.
+- fs-manager takes from the endpoint its select-set wait names, in batches of
+  eight, and reads the clock once per turn, so a wake costs one receive and one
+  `sched_ticks` (HVF boot: its `ipc_try_recv_messages` calls 60k → 13k). The
+  libsys event loop still probes an empty queue once per message it polls with
+  a budget of 1, which every async service's runtime does.
+- Guests sleep with the `sched_sleep_ms` host call (libc `sleep`/`usleep`):
+  the thread waits on its own `sleep_event`, so only its deadline ends the
+  sleep, which lasts from `ms` to `ms` plus two ticks (doc 07, "Sleeping"). It
+  replaces the select set over an endpoint nothing sends to that acpi-bus's AML
+  `Sleep`, Doom's `DG_SleepMs` and the xfer_borrow example used as a timer.
+  `tests/unit/test_sched_event.c` V20-V23 drive the real deadline sweep;
+  `tests/test_sched_sleep.py` (`sleep_probe`) checks the call on both runtimes.
 - Guests' libm is openlibm (`libs/openlibm`, v0.8.8 subtree, #538): libc.a
   carries one object per C99 function in both precisions
   (`src/libc/BUILD.py` OPENLIBM, declared exactly in `src/libc/include/math.h`),

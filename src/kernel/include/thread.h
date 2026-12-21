@@ -249,6 +249,9 @@ typedef struct thread {
     /* Waiters block here until this thread exits. join_waiter_tid above still
      * records WHO is joining, so that a second joiner can be refused. */
     sched_event_t join_event;
+    /* The event sched_sleep_ms parks this thread on. Private to the thread:
+     * nothing wakes it, so a sleep ends only at its deadline. */
+    sched_event_t sleep_event;
 } thread_t;
 
 /* Wake/block Dekker.  A waker on one CPU and the blocked-yield completion path

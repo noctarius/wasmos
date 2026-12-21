@@ -357,8 +357,9 @@ not a library package, and unsupported runtime.
   `__wasm_call_ctors` exported, exports kept, no initial or maximum memory, no
   `crt1.o`, no libc); `[link] library_region` and `[libraries] needed` for a
   fixed-layout main module; `-pie` for a C or C++ main module that uses
-  libraries, which needs a position-independent `crt1.o`, `libc.a` and
-  `libsys.a` in the sysroot; the library-region and allocator-export defaults
+  libraries, which links a position-independent `crt1.o` and `libm.a`
+  (`lib/pic` in the sysroot) and takes the C library and the service runtime
+  from `libc.wlp` and `libsys.wlp`; the library-region and allocator-export defaults
   for the other languages' SDK drivers.
 - Build: `guest(..., shared=True)` in `scripts/buildgen/wasmos_rules.py`
   builds `<name>.wlp`; the module file a consumer links against is named

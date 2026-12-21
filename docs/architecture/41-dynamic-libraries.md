@@ -6,9 +6,8 @@
 > search, and link sets with a shared table and cross-instance calls. Step 7 has
 > `libc.wlp`, `libsys.wlp` and `libui.wlp` and `wasmos-clang -pie` for C and
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
-> unless they opt in. The Zig and Rust drivers build fixed-layout main
-> modules that load them; the TinyGo and AssemblyScript drivers do not use
-> the libraries yet. Not implemented: `pkg install` of a library into
+> unless they opt in. The Zig, Rust, TinyGo and AssemblyScript drivers build
+> fixed-layout main modules that load them. Not implemented: `pkg install` of a library into
 > `/user/lib`, and `dlopen` (step 8) and later steps.
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
@@ -156,10 +155,10 @@ named error (Errors).
    build of a library serves every load address.
 5. **One allocator per link set.** `libc.wlp` provides `malloc`, `free`,
    `calloc` and `realloc`; a main module that defines them (libc linked
-   statically, or a shim over its language runtime's allocator -- see
-   Consumers in Other Languages) interposes on them by the resolution order
-   (Symbol Resolution). Only the module that provides the allocator executes
-   `memory.grow`.
+   statically) interposes on them by the resolution order (Symbol
+   Resolution), and a main module whose language runtime owns its heap hands
+   `libc.wlp` that runtime's allocator (Consumers in Other Languages). Only
+   the module that provides the allocator executes `memory.grow`.
 6. **A trap anywhere ends the process.** A trap in any module of a link set
    terminates the process, as a trap in a single module does today; no trap
    crosses a module boundary to a handler.
@@ -188,10 +187,11 @@ last load-time library, so libc's allocator never hands out library memory.
 at link time. The SDK links such a main module with a **library region** of
 `[link] library_region` bytes (from its manifest) below its data, and the
 module exports `__global_base`, where its data starts and the region ends. The
-region starts at `wasm-ld`'s default global base of 1024 for a module whose
-shadow stack follows its data (C), and at the top of the shadow stack for a
-module linked stack-first (Zig and Rust, whose stack is `[0, stack size)`),
-which exports `__stack_pointer` to say so. No data segment covers the region.
+region starts at 1024 (`wasm-ld`'s default global base) for a module whose
+shadow stack follows its data (C) or that has none (AssemblyScript), and at
+the top of the shadow stack for a module linked stack-first (Zig, Rust and
+TinyGo, whose stack is `[0, stack size)`), which exports `__stack_pointer` to
+say so. No data segment covers the region.
 The loader places load-time libraries and their shadow stacks inside it and
 refuses the link set with a layout error when they do not fit.
 
@@ -255,13 +255,25 @@ it. A consumer that is not C or C++ has a **fixed-layout main module**:
   ["libfoo.wlp"]`, because `wasm-ld` refuses a library as an input to a link
   without `-pie`; the SDK driver writes that list into the module's `dylink.0`
   NEEDED subsection, so the loader reads one NEEDED list for every module;
-- it reserves a library region (Memory Layout) and exports `__heap_base`;
+- it reserves a library region (Memory Layout) and exports `__global_base`,
+  and `__heap_base` when `libc.wlp`'s allocator manages its heap;
 - it exports its funcref table, which is the link set's: the libraries call
   its elements through it;
-- its allocator: a Zig or Rust main module uses `libc.wlp`'s; for TinyGo and
-  AssemblyScript, whose runtimes own the memory above `__heap_base`, the SDK
-  driver exports `malloc`, `free`, `calloc` and `realloc` as a shim over the
-  language runtime's own allocator, which interposes on `libc.wlp`'s.
+- its allocator: a Zig or Rust main module uses `libc.wlp`'s. TinyGo's and
+  AssemblyScript's runtimes own the memory above `__heap_base` and grow it by
+  bumping through every page up to `memory.size`, which would overwrite a
+  second allocator's pages; the SDK driver therefore exports the runtime's
+  allocator as `__wasmos_app_malloc`, `__wasmos_app_free` and
+  `__wasmos_app_realloc`, and `libc.wlp`'s `malloc`, `free`, `calloc` and
+  `realloc` forward to them when the main module exports all three. `libc.wlp`
+  reaches them through `GOT.func` entries rather than function imports, so a
+  link set without them leaves its AOT binary valid. Allocation failure then
+  traps instead of returning NULL. The runtimes' heaps also grow over pages
+  the kernel committed for a transfer-buffer mapping, which `libc.wlp`'s own
+  heap skips (#686);
+- an AssemblyScript main module binds asc's `abort` to its own handler: an
+  `env.abort` import would bind to `libc.wlp`'s `abort`, of another
+  signature, and refuse the link set.
 
 Calls from the main module into a library and callbacks from a library into
 the main module go through the shared table like any cross-module call.
@@ -394,9 +406,6 @@ both. A library with no initialised data has no start function.
 
 ### Open Questions
 
-- Which import form each non-C language produces; whether TinyGo's and
-  AssemblyScript's allocators can serve a library's `malloc` without a second
-  heap.
 - Whether WARP's existing native-callable wrappers can serve as the
   instance-switching thunk, which decides the size of the backend changes.
 - How the linear-memory slot pool (48 slots of 2 GiB system-wide) serves one

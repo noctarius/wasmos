@@ -447,8 +447,15 @@ stack, its data starts `library_region` bytes above the stack, functions it
 does not define are imported from the libraries named in `[libraries] needed`,
 and the archive a named library replaces is not linked (`libsys.a`; for Zig,
 an `-l<name>` whose `lib<name>.wlp` is named). Such a module calls a library's
-functions but cannot address a library's data. The TinyGo and AssemblyScript
-drivers do not use the shared libraries yet. nanosvg, TinyVG and Monocypher have no position-independent
+functions but cannot address a library's data.
+
+`wasmos-tinygo` does the same with a 64 KiB shadow stack, and leaves the libsys
+runtime shims out when `libsys.wlp` is named; the Go binding declares C
+functions with `//export`, which gives them the C signature a library export
+has. `wasmos-asc` starts the data at `1024 + library_region` (an AssemblyScript
+module has no shadow stack) and binds asc's `abort` to a trapping handler in
+the module. Both export the language runtime's allocator, which `libc.wlp`'s
+`malloc` family forwards to (doc 41, "Consumers in Other Languages"). nanosvg, TinyVG and Monocypher have no position-independent
 build, so a program linking them is linked statically.
 
 ### Headers and compiler-rt

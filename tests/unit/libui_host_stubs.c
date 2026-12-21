@@ -5,6 +5,7 @@
  * a call the test did not arrange for is a test bug. */
 #include <stdlib.h>
 
+#include "stubs_ipc_message.h"
 #include "wasmos/libui.h"
 
 /* The tests compile against the WASMOS libc headers, so the host's stdio is
@@ -25,6 +26,13 @@ __attribute__((weak)) int32_t wasmos_ipc_drain(int32_t endpoint) {
 __attribute__((weak)) int32_t wasmos_ipc_last_field(int32_t field) {
     (void)field;
     LIBUI_HOST_STUB("wasmos_ipc_last_field");
+}
+/* Over the drain and last_field a test scripts, one message per call
+ * (stubs_ipc_message.h). */
+__attribute__((weak)) int32_t wasmos_ipc_try_recv_messages(int32_t endpoint,
+                                                           wasmos_ipc_message_t* out, int32_t len) {
+    (void)len;
+    return stub_ipc_message_take(wasmos_ipc_drain(endpoint), out);
 }
 __attribute__((weak)) int32_t wasmos_ipc_peer_await(int32_t waiter, int32_t awaited) {
     (void)waiter;

@@ -66,6 +66,12 @@ LIBS = {
     name: ["-lui"] for name in ("desktop_layer", "gfx_smoke", "window_resize_churn")
 }
 
+# TODO(#676): the probes staged in /boot/examples, not /boot/apps: a guest
+# create that grows a directory on the fat:rw: ESP aborts QEMU's vvfat, and
+# /boot/apps sits a few entries below its first cluster's edge. They move with
+# the examples off the ESP to the /examples volume.
+EXAMPLES_FOLDER = {"sleep_probe"}
+
 # Files an example reads from the boot volume, installed with it.
 DATA = {
     # 6858 bytes, read across several transfer-buffer chunks.
@@ -368,7 +374,8 @@ def build(b):
             _simple(b, name)
         elif name != "priv_probe":
             with b.component(switch(name)) as c:
-                _simple(c, name, libs=LIBS.get(name, ()))
+                folder = "examples" if name in EXAMPLES_FOLDER else "apps"
+                _simple(c, name, libs=LIBS.get(name, ()), folder=folder)
                 for dest, source in DATA.get(name, ()):
                     install(c, dest, c.root / source)
 

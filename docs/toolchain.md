@@ -437,8 +437,8 @@ The whole link set lives in the main module's memory, bounded by its
 module's shadow stack (`[resources] stack_pages`), a 64 KiB shadow stack per
 library and the initial memory, and a `-pie` module without a manifest of its
 own may grow to 16 MiB. `wasmos-clang -fPIC -shared` builds a library package
-(`.wlp`) of one's own. A link set runs on WARP only (JIT; link-set AOT is not
-built yet), and the Zig, Rust, TinyGo and AssemblyScript drivers do not use the
+(`.wlp`) of one's own. A link set runs on WARP only, each member from its
+package's AOT binary when the manifest sets `aot = true`, and the Zig, Rust, TinyGo and AssemblyScript drivers do not use the
 shared libraries yet. nanosvg, TinyVG and Monocypher have no position-independent
 build, so a program linking them is linked statically.
 

@@ -1,15 +1,14 @@
 ## Dynamic Libraries: Loadable `dylink.0` Modules
 
 > **Documentation status: Partially implemented.** Implementation Order
-> steps 2 to 6 are in place for WARP JIT on x86_64 and aarch64: the loader
-> core, the library package kind, the process manager's NEEDED search, and
-> link sets with a shared table and cross-instance calls. Step 7 has
+> steps 2 to 6 are in place for WARP, JIT and AOT, on x86_64 and aarch64:
+> the loader core, the library package kind, the process manager's NEEDED
+> search, and link sets with a shared table and cross-instance calls. Step 7 has
 > `libc.wlp`, `libsys.wlp` and `libui.wlp` and `wasmos-clang -pie` for C and
 > C++ ([Toolchain and SDK](../toolchain.md)); programs stay statically linked
 > unless they opt in, and the other languages' SDK drivers do not use the
-> libraries yet. Not implemented: AOT of a link set (a dynamically linked
-> package runs JIT), `pkg install` of a library into `/user/lib`, and
-> `dlopen` (step 8) and later steps.
+> libraries yet. Not implemented: `pkg install` of a library into
+> `/user/lib`, and `dlopen` (step 8) and later steps.
 
 **Related**: [Runtime and Packaging](13-runtime-and-packaging.md) (the `.wap`
 container, the runtimes, AOT), [libsys and IPC Service Runtime](14-libsys-and-service-runtime.md),
@@ -314,6 +313,16 @@ contains no load address:
 - `memory.size` and `memory.grow` go through one memory-size cell shared by
   the link set, and the maximum size comes from the link set, not from the
   module.
+
+`warp_aot --link-set-member` builds a member's AOT binary; the packer passes
+it for a module that carries `dylink.0` or a manifest that names
+`[libraries] needed`. Every function import the host-call table names is
+compiled as that host call, and every other one is bound at load to another
+member's export. The kernel compiles a member at load instead of using its
+AOT binary when the binary is not a link-set member of the runtime's binary
+layout, when the link set binds a host-call name to another member's
+definition (interposition), or when a weak function import stays
+unresolved; it logs which binary each member runs.
 
 The kernel gives a link set one ring-3 address space holding every
 instance's code and linear-memory window; a commit in one window is visible

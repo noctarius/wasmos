@@ -27,6 +27,10 @@ void fsmgr_sysfs_init(const fs_backend_t* backends, uint32_t count, int32_t proc
  * class events. Never blocks. */
 void fsmgr_sysfs_poll(void);
 
+/* The owner endpoint fsmgr_sysfs_poll serves, a member of the select set given to
+ * fsmgr_sysfs_init; -1 when init failed and nothing is served. */
+int32_t fsmgr_sysfs_endpoint(void);
+
 /* A backend's mount was registered or updated in the table: register its
  * directory. Idempotent for a mount already registered. */
 void fsmgr_sysfs_publish(const fs_backend_t* backend);

@@ -103,8 +103,8 @@ class AppVerifyTest(unittest.TestCase):
         tail = bytes(self.session.buf[start:]).decode(errors="replace")
         self.fail(f"the answer about {path} did not parse:\n{tail}")
 
-    def esp_size(self, name):
-        return os.path.getsize(os.path.join(default_config().esp_dir, "apps", name))
+    def esp_size(self, name, folder="examples"):
+        return os.path.getsize(os.path.join(default_config().esp_dir, folder, name))
 
     def test_a_system_signed_package_is_system(self):
         self.assertIn("system.pem", self.keys, "trust list shows no system key")
@@ -117,7 +117,7 @@ class AppVerifyTest(unittest.TestCase):
         self.assertIn("apps.pem", self.keys, "trust list shows no app key")
         status, trust, size, key = self.verify("/boot/apps/hello_c.wap")
         self.assertEqual((status, trust), ("none", "publisher"))
-        self.assertEqual(size, self.esp_size("hello_c.wap"))
+        self.assertEqual(size, self.esp_size("hello_c.wap", "apps"))
         self.assertEqual(key, self.keys["apps.pem"])
 
     def test_an_unsigned_package_names_no_key(self):

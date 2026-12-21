@@ -82,7 +82,7 @@ var g_pair = false;
 var g_outside_mode = false;
 var g_partner_buffer: i32 = -1;
 
-const PARTNER_PATH = "/boot/apps/system_modal_unprivileged.wap";
+const PARTNER_PATH = "/boot/examples/system_modal_unprivileged.wap";
 const PARTNER_ARGS = "outside\x00";
 var g_status: u8 = 0;
 

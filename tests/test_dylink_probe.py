@@ -142,7 +142,7 @@ def _system_library_unreadable(esp: str) -> None:
     # directory of its name takes its place in system/lib (directory 1): STAT
     # finds an entry there that is no package, which is not an absent library.
     lib = os.path.join(esp, "system", "lib", "libdlprobe.wlp")
-    shutil.move(lib, os.path.join(esp, "apps", "libdlprobe.wlp"))
+    shutil.move(lib, os.path.join(esp, "examples", "libdlprobe.wlp"))
     os.mkdir(lib)
 
 
